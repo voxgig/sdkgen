@@ -69,6 +69,15 @@ const sdk = new SDK({
 > `netsim`. In tests that need a specific order, activate them in that
 > order or use the `__after__` / `__before__` feature-add controls.
 
+## File content offline
+
+The `test` feature also keeps the bytes of each entity's binary slots, apart
+from its records: seed them under the test options' `binary` key, and a
+slot's reads and writes answer from that store, honouring ranges and
+conditions. [Move files with a generated SDK](./move-files.md#test-offline)
+shows a seeded client, and the [`test` feature](../reference/features.md#test)
+lists what the store honours.
+
 ## Determinism
 
 Timing-sensitive features (`retry` backoff, `ratelimit` refill, `timeout`,

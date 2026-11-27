@@ -45,7 +45,7 @@ let make_factory (cl : sdk_client) (made : value list ref) : entity_obj =
     e_remove = (fun _ _ -> failwith "unused");
     e_deleted = false; e_mark_deleted = (fun () -> ());
     e_stream = (fun _ _ _ -> Seq.empty);
-    e_binary = (fun _ -> failwith "unused");
+    e_binary = (fun _ -> failwith "unused"); e_info = [];
   } in
   child ()
 

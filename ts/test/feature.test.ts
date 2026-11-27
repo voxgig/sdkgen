@@ -1585,7 +1585,18 @@ describe('feature:file-transfer-joins', () => {
     const docs = Fs.readFileSync(DOCS, 'utf8')
     const section = docs.slice(docs.indexOf('## `binary`'))
     const table = section.slice(section.indexOf('| Option |'), section.indexOf('\n\n', section.indexOf('| Option |')))
-    for (const name of [...options.matchAll(/\n\s*([a-zA-Z]+):/g)].map((m) => m[1]).filter((n) => 'options' !== n)) {
+    // An option that is a map is documented by its leaves, dotted.
+    const names: string[] = []
+    const open: { indent: number, name: string }[] = []
+    for (const line of options.split('\n')) {
+      const m = /^(\s*)([a-zA-Z]+):\s*(.*)$/.exec(line)
+      if (null == m || 'options' === m[2]) continue
+      while (0 < open.length && m[1].length <= open[open.length - 1].indent) open.pop()
+      if ('{' === m[3].trim()) open.push({ indent: m[1].length, name: m[2] })
+      else names.push([...open.map((o) => o.name), m[2]].join('.'))
+    }
+    ok(names.includes('session.chunk') && names.includes('connect'), 'the option names were not read: ' + names)
+    for (const name of names) {
       ok(table.includes('| `' + name + '` |'), 'the binary option table lacks ' + name)
     }
   })

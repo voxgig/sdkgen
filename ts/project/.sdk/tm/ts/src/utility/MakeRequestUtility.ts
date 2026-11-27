@@ -3,6 +3,7 @@ import { Context, Response, Result } from '../types'
 
 import { BodyPlan } from './BinaryUtility'
 import { isStream, readStreamWithin } from './MediaUtility'
+import { registerLocation } from './TransferUtility'
 
 
 async function makeRequest(ctx: Context): Promise<Response | Error> {
@@ -66,6 +67,7 @@ async function makeRequest(ctx: Context): Promise<Response | Error> {
       response = new Response({ err: abortError(ctx, fetched) })
     }
     else {
+      registerLocation(ctx, fetchdef.url, fetched)
       response = new Response(fetched)
     }
   }

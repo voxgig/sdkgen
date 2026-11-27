@@ -59,6 +59,8 @@ function slots() {
   for (const ename of Object.keys(CONFIG.entity).sort()) {
     const accessor = acc[ename]
     if (null == accessor) continue
+    // An upload session's append is its driver's, not a slot.
+    if ('function' === typeof PROBE[accessor]().send) continue
     const ops = CONFIG.entity[ename].op || {}
     for (const opname of Object.keys(ops).sort()) {
       for (const point of ops[opname].points || []) {
@@ -1146,5 +1148,302 @@ describe('binary: resume', () => {
         throw err
       }
     })
+  }
+})
+
+
+// Every upload session entity this SDK has, driven by send() against a
+// listener that speaks the entity's dialect (tus 1.0.0, or the IETF draft
+// "Resumable Uploads for HTTP", revision 15) and misbehaves per case: drops
+// the connection mid-append, moves the offset on, expires the session, or
+// puts it on another origin.
+
+
+const SESSION_SIZE = 5000
+
+function sessionContent(seed) {
+  const buf = Buffer.alloc(SESSION_SIZE)
+  for (let i = 0; i < SESSION_SIZE; i++) buf[i] = (i * 13 + seed) & 255
+  return buf
+}
+
+
+function sessions() {
+  const acc = accessors(PROBE)
+  const out = []
+  for (const ename of Object.keys(CONFIG.entity).sort()) {
+    const accessor = acc[ename]
+    if (null == accessor || 'function' !== typeof PROBE[accessor]().send) continue
+    let dialect = ''
+    try { dialect = client('http://127.0.0.1:1')[accessor]().token().dialect } catch (_e) { }
+    const create = (CONFIG.entity[ename].op?.create?.points || [])[0]
+    if (null == create || '' === dialect) continue
+    out.push({ entity: ename, accessor, path: '/' + create.parts.join('/'), dialect })
+  }
+  return out
+}
+
+
+describe('binary: session', () => {
+  const FOUND = sessions()
+  let server
+  let elsewhere
+  let base = ''
+  let other = ''
+  let fault = undefined
+  let ran = 0
+  let failed = 0
+  const kept = {}
+  const patches = []
+  const reads = []
+
+  const dialectOf = (url) => FOUND.find((f) => url.startsWith(f.path))?.dialect
+
+  const answer = (res, status, headers, body) => {
+    res.writeHead(status, headers)
+    res.end(null == body ? undefined : JSON.stringify(body))
+  }
+
+  before(async () => {
+    server = createServer((req, res) => {
+      const url = String(req.url).split('?')[0]
+      const dialect = dialectOf(url)
+      const chunks = []
+      let dropped = false
+      req.on('data', (c) => {
+        chunks.push(c)
+        if ('drop' === fault && 'PATCH' === req.method && 1000 <= Buffer.concat(chunks).length) {
+          fault = undefined
+          dropped = true
+          const at = /\/([^/]+)$/.exec(url)?.[1] || ''
+          const k = kept[at]
+          if (null != k) k.bytes = Buffer.concat([k.bytes, Buffer.concat(chunks).subarray(0, 600)])
+          req.socket.destroy()
+        }
+      })
+      req.on('end', () => {
+        if (dropped) return
+        const body = Buffer.concat(chunks)
+        const own = 'tus' === dialect ? { 'tus-resumable': '1.0.0' } : {}
+        if ('POST' === req.method) {
+          const spec = JSON.parse(body.toString('utf8') || '{}')
+          const id = 's' + Object.keys(kept).length
+          const location = 'elsewhere' === fault ? other + url + '/' + id : url + '/' + id
+          kept[id] = { id, size: Number(spec.size), bytes: Buffer.alloc(0), dialect: String(dialect), location }
+          return answer(res, 201, { 'content-type': 'application/json', location, ...own },
+            { id, size: kept[id].size, offset: 0 })
+        }
+        const id = /\/([^/]+)$/.exec(url)?.[1] || ''
+        const k = kept[id]
+        if (null == k || 'expire' === fault || ('lapse' === fault && 'PATCH' === req.method)) {
+          return answer(res, 404, { 'content-type': 'application/json' }, { error: 'gone' })
+        }
+        if ('GET' === req.method) {
+          reads.push(id)
+          return answer(res, 200, {
+            'content-type': 'application/json', ...own,
+            ...('ietf' === k.dialect ? { 'upload-offset': String(k.bytes.length) } : {}),
+            ...('limit' === fault ? { 'upload-limit': 'max-append-size=700' } : {}),
+          }, { id, size: k.size, offset: k.bytes.length })
+        }
+        if ('DELETE' === req.method) {
+          delete kept[id]
+          return answer(res, 204, own)
+        }
+        patches.push({ headers: req.headers, length: body.length })
+        const type = String(req.headers['content-type'] || '')
+        const offset = Number(req.headers['upload-offset'])
+        if ('tus' === k.dialect && ('1.0.0' !== req.headers['tus-resumable'] ||
+          'application/offset+octet-stream' !== type)) {
+          return answer(res, 412, own)
+        }
+        if ('ietf' === k.dialect && ('10' !== req.headers['upload-draft-interop-version'] ||
+          'application/partial-upload' !== type)) {
+          return answer(res, 400, {})
+        }
+        if ('advance' === fault) {
+          fault = undefined
+          k.bytes = Buffer.concat([k.bytes, body.subarray(0, 100)])
+        }
+        if (offset !== k.bytes.length) {
+          return answer(res, 409, { ...own, 'upload-offset': String(k.bytes.length),
+            ...('ietf' === k.dialect ? { 'upload-complete': '?0' } : {}) })
+        }
+        k.bytes = Buffer.concat([k.bytes, body])
+        const complete = k.bytes.length === k.size
+        if ('ietf' === k.dialect && complete !== ('?1' === req.headers['upload-complete'])) {
+          return answer(res, 400, {})
+        }
+        return answer(res, 204, { ...own, 'upload-offset': String(k.bytes.length),
+          ...('ietf' === k.dialect ? { 'upload-complete': complete ? '?1' : '?0' } : {}) })
+      })
+    })
+    elsewhere = createServer((_req, res) => answer(res, 500, {}))
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+    await new Promise((resolve) => elsewhere.listen(0, 'localhost', resolve))
+    base = 'http://127.0.0.1:' + (server.address() ).port
+    other = 'http://localhost:' + (elsewhere.address() ).port
+  })
+
+  after(async () => {
+    console.log('binary: session ran ' + ran + ' case(s), ' + failed + ' failed')
+    server.closeAllConnections?.()
+    await new Promise((resolve) => server.close(resolve))
+    await new Promise((resolve) => elsewhere.close(resolve))
+  })
+
+  const opened = async (sdk, ref) => {
+    const ent = sdk[ref.accessor]()
+    await ent.create({ size: SESSION_SIZE })
+    return ent
+  }
+
+  const stored = (ent) => kept[ent.data().id]?.bytes
+
+  const cases = []
+  const add = (name, run) => cases.push({ name, run })
+  const plugin = (ref) => 'tus' === ref.dialect ? 'session-tus' : 'session-rufh'
+
+  add('send() moves the whole source in chunks, with the dialect\'s own headers', async (ref) => {
+    const sdk = client(base, { session: { chunk: 1000 } })
+    const ent = await opened(sdk, ref)
+    const seen = []
+    strictEqual(await ent.send(sessionContent(1), undefined, { progress: (p) => seen.push(p) }), ent)
+    deepStrictEqual(stored(ent), sessionContent(1))
+    strictEqual(patches.length, 5)
+    const last = patches[patches.length - 1].headers
+    if ('tus' === ref.dialect) strictEqual(last['tus-resumable'], '1.0.0')
+    else {
+      strictEqual(last['upload-complete'], '?1')
+      strictEqual(patches[0].headers['upload-complete'], '?0')
+    }
+    strictEqual(seen[seen.length - 1].count, SESSION_SIZE)
+  })
+
+  add('a dropped append resumes from the offset the server holds', async (ref) => {
+    if (!has('fs')) return
+    const file = Path.join(tmpdir(), 'up.bin')
+    Fs.writeFileSync(file, sessionContent(2))
+    const sdk = client(base, { session: { chunk: 2000 } })
+    const ent = await opened(sdk, ref)
+    fault = 'drop'
+    await ent.send(sdk.binary.path(file))
+    deepStrictEqual(stored(ent), sessionContent(2))
+  })
+
+  add('a stream source that failed after bytes left is spent, never buffered', async (ref) => {
+    if (!has('stream')) return
+    const sdk = client(base, { session: { chunk: 2000 } })
+    const ent = await opened(sdk, ref)
+    fault = 'drop'
+    const content = sessionContent(3)
+    const src = sdk.binary.stream((async function* () {
+      for (let i = 0; i < content.length; i += 500) yield content.subarray(i, i + 500)
+    })(), { size: content.length })
+    strictEqual((await refused(ent.send(src))).code, 'binary_source_spent')
+    strictEqual(reads.length, 1)
+  })
+
+  add('a 409 moves the append to the offset it names', async (ref) => {
+    const sdk = client(base, { session: { chunk: 1000 } })
+    const ent = await opened(sdk, ref)
+    fault = 'advance'
+    await ent.send(sessionContent(4))
+    deepStrictEqual(stored(ent), sessionContent(4))
+    strictEqual(reads.length, 1)
+  })
+
+  add('an expired session is final, with its status', async (ref) => {
+    for (const lapse of ['expire', 'lapse']) {
+      const sdk = client(base)
+      const ent = await opened(sdk, ref)
+      fault = lapse
+      const err = await refused(ent.send(sessionContent(5)))
+      strictEqual(err.code, 'binary_session_expired', lapse)
+      strictEqual(err.status, 404, lapse)
+    }
+  })
+
+  add('a token resumes the session in another client', async (ref) => {
+    const sdk = client(base, { session: { chunk: 2000, attempts: 1 } })
+    const ent = await opened(sdk, ref)
+    fault = 'drop'
+    ok(null != (await refused(ent.send(sessionContent(6)))))
+    const token = JSON.parse(JSON.stringify(ent.token()))
+    strictEqual(token.binary$, 'session')
+    strictEqual(token.entity, ref.entity)
+    const again = client(base, { session: { chunk: 2000 } })[ref.accessor]().resume(token)
+    await again.send(sessionContent(6))
+    deepStrictEqual(kept[token.match.id].bytes, sessionContent(6))
+  })
+
+  add('a token for another entity, or none, is refused', async (ref) => {
+    const ent = client(base)[ref.accessor]()
+    for (const token of [null, { binary$: 'session', entity: 'other', dialect: ref.dialect, match: {},
+      offset: 0 }, { binary$: 'session', entity: ref.entity, dialect: ref.dialect, match: { id: {} },
+      offset: 0 }, { binary$: 'session', entity: ref.entity, dialect: ref.dialect, match: {},
+      offset: -1 }]) {
+      let err
+      try { ent.resume(token) } catch (e) { err = e }
+      strictEqual(err?.code, 'binary_resume_invalid', JSON.stringify(token))
+    }
+  })
+
+  add('a session on another origin is refused, and its URL is a secret', async (ref) => {
+    const sdk = client(base)
+    fault = 'elsewhere'
+    const ent = await opened(sdk, ref)
+    fault = undefined
+    const told = kept[ent.data().id].location
+    ok(!JSON.stringify(sdk._utility.clean(sdk._rootctx, { told })).includes(told))
+    strictEqual((await refused(ent.send(sessionContent(7)))).code, 'binary_redirect_refused')
+    const url = ent.token().url
+    ok(url.startsWith(other), url)
+    ok(!JSON.stringify(sdk._utility.clean(sdk._rootctx, { url })).includes(url))
+  })
+
+  add('write: false refuses before any request', async (ref) => {
+    const ent = await opened(client(base, { write: false }), ref)
+    patches.length = 0
+    strictEqual((await refused(ent.send(sessionContent(8)))).code, 'binary_denied')
+    strictEqual(patches.length, 0)
+  })
+
+  add('a server\'s max-append-size bounds each append', async (ref) => {
+    if ('ietf' !== ref.dialect) return
+    const sdk = client(base, { session: { chunk: 4000 } })
+    const ent = await opened(sdk, ref)
+    fault = 'limit'
+    await ent.send(sessionContent(9))
+    ok(patches.every((p) => p.length <= 700), JSON.stringify(patches.map((p) => p.length)))
+    deepStrictEqual(stored(ent), sessionContent(9))
+  })
+
+  add('send() names the dialect\'s plugin when the SDK lacks it', async (ref) => {
+    if (has(plugin(ref))) return
+    const ent = await opened(client(base), ref)
+    const err = await refused(ent.send(sessionContent(10)))
+    strictEqual(err.code, 'binary_feature_inactive')
+    ok(err.message.includes(plugin(ref) + ' plugin'), err.message)
+  })
+
+  for (const ref of FOUND) {
+    for (const kase of cases) {
+      const named = kase.name.startsWith('send() names')
+      if (named === has(plugin(ref))) continue
+      test(ref.entity + ' (' + ref.dialect + '): ' + kase.name, async () => {
+        ran++
+        fault = undefined
+        patches.length = 0
+        reads.length = 0
+        try {
+          await kase.run(ref)
+        }
+        catch (err) {
+          failed++
+          throw err
+        }
+      })
+    }
   }
 })

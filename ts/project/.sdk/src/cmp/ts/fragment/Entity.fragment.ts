@@ -35,6 +35,8 @@ class EntyClass extends ProjectNameEntityBase<EntityDataType> {
 
   // #BinarySlot
 
+  // #SessionDriver
+
 
   // #LoadOp
 

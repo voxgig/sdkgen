@@ -286,6 +286,9 @@ and entity_obj = {
   mutable e_stream : string -> value -> value -> value Seq.t;
   (* The handle on a binary slot (None: the entity's own bytes). *)
   mutable e_binary : string option -> binary_handle;
+  (* What the last transfer of each slot recorded: kept on the entity, so it
+   * lives exactly as long as the entity does. *)
+  mutable e_info : (string * transfer_info) list;
 }
 
 (* An entity's named bytes. Each call is one run of the entity's own

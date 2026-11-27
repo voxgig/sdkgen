@@ -49,7 +49,7 @@ import {
 } from './nonjsonprobes'
 import { HOOK_KINDS, HOOK_PROBES, hookCounts } from './hookprobes'
 import { LOAD_LIVE, LOAD_PROBES, loadOutcomes } from './loadprobes'
-import { CODEC_MODEL } from './codeccases'
+import { APP_SESSION_MODEL, CODEC_MODEL, SESSION_MODEL } from './codeccases'
 
 
 // A list requiring a Lua keyword and `__proto__`, which an object literal must compute.
@@ -12652,6 +12652,20 @@ const FILEFLOW_LANES: FileFlowLane[] = [
       env: nestedTestEnv(),
     }),
   },
+  {
+    target: 'ocaml',
+    needs: 'ocamlc and make',
+    prepare: (sdkroot) => {
+      const built = run(toolchain('make')!, ['OCAMLC=' + toolchain('ocamlc'), 'build'], sdkroot)
+      return built.ok ? null : 'the generated SDK does not type-check:\n' + tail(built.out)
+    },
+    command: () => {
+      const make = toolchain('make')
+      const ocamlc = toolchain('ocamlc')
+      return null == make || null == ocamlc ? null
+        : { bin: make, args: ['OCAMLC=' + ocamlc, 'test-sdk'] }
+    },
+  },
 ]
 
 describe('the codec model\'s file flows run as generated entity tests', () => {
@@ -12730,7 +12744,7 @@ const STORE_LINE = /binary: store ran (\d+) case\(s\), (\d+) failed/
 
 // The targets whose binary suite also runs against the test feature's byte
 // store.
-const STORE_TARGETS = ['js', 'ts']
+const STORE_TARGETS = ['js', 'ocaml', 'ts']
 
 const BINARY_PLUGINS = ['digest', 'fs', 'resume', 'stream']
 
@@ -12740,8 +12754,20 @@ const RESUME_TARGETS = ['js', 'ts']
 
 const RESUME_LINE = /binary: resume ran (\d+) case\(s\), (\d+) failed/
 
-const binaryModel = (plugins: string[]) => CODEC_MODEL + '\n' +
-  plugins.map((p) => `main: kit: feature: binary: plugin: ${p}: active: true`).join('\n')
+const binaryModel = (plugins: string[], sessions = false) => CODEC_MODEL + '\n' +
+  (sessions ? SESSION_MODEL + '\n' : '') +
+  plugins.map((p) => `main: kit: feature: binary: plugin: '${p}': active: true`).join('\n')
+
+const SESSION_LINE = /binary: session ran (\d+) case\(s\), (\d+) failed/
+
+// The targets whose binary suite drives upload sessions, in both dialects:
+// their lane generates the session entities and turns the dialect plugins on.
+const SESSION_TARGETS = ['js', 'ts']
+
+const SESSION_PLUGINS = ['session-rufh', 'session-tus']
+
+const lanePlugins = (target: string) =>
+  [...BINARY_PLUGINS, ...(SESSION_TARGETS.includes(target) ? SESSION_PLUGINS : [])]
 
 // Go cannot run the JavaScript probe: the same calls, in Go, against
 // the generated SDK without the feature. GOMODULE is the SDK's module path.
@@ -13809,6 +13835,74 @@ describe('a resumed download against the example app', () => {
 })
 
 
+
+// The real example app, in process, when its dependencies are installed: a
+// generated ts SDK opens an upload session there and sends a file through
+// it, past a failed append the app is armed to answer, and the file the app
+// stores is the one sent.
+const PODCASTDEMO = Path.resolve(__dirname, '..', 'test', 'podcastdemo', 'app')
+
+const APP_SESSION_PROBE = `
+const sdk = require('.')
+const SDK = Object.values(sdk).find((v) => 'function' === typeof v && /SDK$/.test(v.name))
+const base = process.env.APP_BASE
+const authorization = 'Bearer ' + process.env.APP_TOKEN
+const size = 20000
+const bytes = Buffer.alloc(size)
+for (let i = 0; i < size; i++) bytes[i] = (i * 31 + 7) & 255
+;(async () => {
+  const client = new SDK({ base, headers: { authorization },
+    feature: { binary: { active: true, session: { chunk: 6000 } } } })
+  const up = client.Upload()
+  await up.create({ show_id: 'studio', episode_id: 'pilot', slot: 'audio', size })
+  const armed = await fetch(base + '/debug/fault', { method: 'POST',
+    headers: { 'content-type': 'application/json', authorization },
+    body: JSON.stringify({ fault: 'status', match: { method: 'PATCH' }, status: 503 }) })
+  if (201 !== armed.status) throw new Error('fault not armed: ' + armed.status)
+  await up.send(bytes)
+  const fired = await (await fetch(base + '/debug/fault', { headers: { authorization } })).json()
+  const res = await fetch(base + '/api/show/studio/episode/pilot/audio', { headers: { authorization } })
+  const got = Buffer.from(await res.arrayBuffer())
+  console.log('APP-SESSION ' + JSON.stringify({ status: res.status, same: 0 === Buffer.compare(got, bytes),
+    fired: fired.fired.length }))
+})().catch((err) => { console.log('APP-SESSION-ERROR ' + err.code + ' ' + err.message); process.exit(1) })
+`
+
+describe('an upload session runs against the example app', () => {
+
+  test('ts: a session sends a file to the example app, past a failed append', async (t) => {
+    if (!Fs.existsSync(Path.join(PODCASTDEMO, 'node_modules', 'fastify'))) {
+      return t.skip('the example app\'s dependencies are not installed (npm ci in ' +
+        'ts/test/podcastdemo/app)')
+    }
+    const load = new Function('p', 'return import(p)')
+    const helpers = await load(require('node:url').pathToFileURL(
+      Path.join(PODCASTDEMO, 'dist', 'test', 'helpers.js')).href)
+    const app = await helpers.start({ config: { faults: true } })
+    const tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-appsession-'))
+    try {
+      const root = Path.join(tmp, 'ts')
+      await generateTo('ts', root, APP_SESSION_MODEL + '\n' +
+        "main: kit: feature: binary: plugin: 'session-tus': active: true", ['test', 'log', 'binary'])
+      linkDeps(root)
+      const built = tsc(root, 'src')
+      ok(built.ok, 'ts: the generated src does not compile:\n' + tail(built.out))
+      Fs.writeFileSync(Path.join(root, 'probe.js'), APP_SESSION_PROBE)
+      // Asynchronously: the app answers from this process.
+      const ran = await runWatched(process.execPath, ['probe.js'], root, 'APP-SESSION',
+        { ...nestedTestEnv(), APP_BASE: app.base, APP_TOKEN: helpers.TOKEN })
+      const line = /APP-SESSION (\{.*\})/.exec(ran.out)
+      ok(null != line, 'the probe did not finish:\n' + tail(ran.out))
+      deepStrictEqual(JSON.parse(line![1]), { status: 200, same: true, fired: 1 })
+    }
+    finally {
+      await app.close()
+      Fs.rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+})
+
+
 describe('the binary feature runs from a generated SDK', () => {
 
   let tmp = ''
@@ -13824,7 +13918,8 @@ describe('the binary feature runs from a generated SDK', () => {
   for (const lane of BINARY_LANES) {
     test(lane.target + ': binary lane: every slot moves through the feature', async (t) => {
       const sdkroot = Path.join(tmp, lane.target)
-      const files = await generateTo(lane.target, sdkroot, binaryModel(BINARY_PLUGINS),
+      const files = await generateTo(lane.target, sdkroot,
+        binaryModel(lanePlugins(lane.target), SESSION_TARGETS.includes(lane.target)),
         ['test', 'log', 'binary'])
 
       ok(null != files[lane.runner], 'the binary suite was not generated into the SDK: expected ' +
@@ -13860,6 +13955,14 @@ describe('the binary feature runs from a generated SDK', () => {
         strictEqual(Number(resumed![2]), 0, 'the ' + lane.target + ' resume block reported failures')
       }
 
+      if (SESSION_TARGETS.includes(lane.target)) {
+        const session = ran.out.match(SESSION_LINE)
+        ok(null != session, 'the ' + lane.target + ' binary suite did not run its session block:\n' +
+          tail(ran.out))
+        ok(0 < Number(session![1]), 'the ' + lane.target + ' session block ran nothing')
+        strictEqual(Number(session![2]), 0, 'the ' + lane.target + ' session block reported failures')
+      }
+
       if (!STORE_TARGETS.includes(lane.target)) return
 
       // The same handle against the test feature's byte store, offline.
@@ -13886,10 +13989,12 @@ describe('the binary feature runs from a generated SDK', () => {
       ok(probed.out.includes('BINARY-OFF binary_feature_inactive,binary_feature_inactive,' +
         'binary_feature_inactive,binary_feature_inactive'), tail(probed.out))
 
-      for (const without of BINARY_PLUGINS) {
+      const sessions = SESSION_TARGETS.includes(lane.target)
+      for (const without of lanePlugins(lane.target)) {
         const root = Path.join(tmp, lane.target + '-no-' + without)
         const files = await generateTo(lane.target, root,
-          binaryModel(BINARY_PLUGINS.filter((p) => p !== without)), ['test', 'log', 'binary'])
+          binaryModel(lanePlugins(lane.target).filter((p) => p !== without), sessions),
+          ['test', 'log', 'binary'])
         deepStrictEqual(Object.keys(files).filter((f) => f.includes('feature/binary/plugin/' + without + '/')),
           [], lane.target + ': the ' + without + ' plugin shipped while off')
         ok(Object.keys(files).some((f) => binaryFeatureFile(lane, f)),

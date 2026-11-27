@@ -8,6 +8,8 @@ exports.opTypeName = opTypeName;
 exports.opParams = opParams;
 exports.selectablePoints = selectablePoints;
 exports.pointRequires = pointRequires;
+exports.activeArgs = activeArgs;
+exports.entitySession = entitySession;
 exports.opReachable = opReachable;
 exports.opReachableAt = opReachableAt;
 exports.opNeedsHandle = opNeedsHandle;
@@ -16,6 +18,7 @@ exports.ownPoint = ownPoint;
 exports.opActions = opActions;
 exports.entityActions = entityActions;
 exports.entitySlots = entitySlots;
+exports.slotMedia = slotMedia;
 exports.modelCodecs = modelCodecs;
 exports.entityPath = entityPath;
 exports.directRoute = directRoute;
@@ -118,6 +121,36 @@ function entitySlots(entity) {
         }
     }
     return Object.keys(slots).sort().map((key) => slots[key]);
+}
+// The media types a slot's points declare, and the smallest size bound the
+// definition gave them (`bn.max`).
+function slotMedia(entity, slot) {
+    const out = {};
+    const ops = (entity && entity.op) || {};
+    const bounds = [];
+    for (const [way, side] of [['read', 'rs'], ['write', 'rb']]) {
+        const opname = slot[way];
+        if (null == opname) {
+            continue;
+        }
+        for (const pt of (0, jostraca_1.each)(ops[opname]?.points || [])) {
+            const body = pt?.[side];
+            const action = null == pt?.q?.['$action'] ? '' : String(pt.q['$action']);
+            if (false === pt?.a || true !== body?.binary || 'raw' !== body?.kind || slot.action !== action) {
+                continue;
+            }
+            if (null == out[way] && 'string' === typeof body.media) {
+                out[way] = body.media;
+            }
+            if (Number.isSafeInteger(pt?.bn?.max) && 0 <= pt.bn.max) {
+                bounds.push(pt.bn.max);
+            }
+        }
+    }
+    if (0 < bounds.length) {
+        out.max = Math.min(...bounds);
+    }
+    return out;
 }
 // The body codecs a model's active points need: a request of each kind
 // besides JSON, and a raw response.
@@ -246,12 +279,33 @@ function selectablePoints(op) {
     const canonical = points.filter((pt) => null == (pt && pt.q && pt.q['$action']));
     return 0 < canonical.length ? canonical : points;
 }
+const SESSION_DIALECTS = ['tus', 'ietf'];
+// The upload session an entity is, by its model fact; undefined when it is
+// switched off, in a dialect no plugin speaks, or lacks its append.
+function entitySession(entity) {
+    const session = entity?.session;
+    const ops = entity?.op || {};
+    if (null == session || false === session.active || !SESSION_DIALECTS.includes(session.dialect) ||
+        null == ops[session.append]) {
+        return undefined;
+    }
+    const offset = 'string' === typeof session.offset && null != ops[session.offset] ?
+        session.offset : 'load';
+    return { dialect: session.dialect, append: session.append, offset };
+}
+// A point's arguments by kind, less those the model switches off (`a: false`).
+function activeArgs(g) {
+    const out = {};
+    for (const kind of Object.keys(g || {})) {
+        const args = Array.isArray(g[kind]) ? g[kind] : Object.values(g[kind] || {});
+        out[kind] = args.filter((arg) => null != arg && false !== arg.a);
+    }
+    return out;
+}
 // The route and query parameters a point requires.
 function pointRequires(pt) {
-    const params = [
-        ...(pt && pt.g && pt.g.params ? (0, jostraca_1.each)(pt.g.params) : []),
-        ...(pt && pt.g && pt.g.query ? (0, jostraca_1.each)(pt.g.query) : []),
-    ];
+    const g = activeArgs(pt?.g);
+    const params = [...(g.params || []), ...(g.query || [])];
     return params.filter((p) => p && null != p.n && false !== p.r).map((p) => p.n);
 }
 function opParams(op) {
@@ -263,8 +317,9 @@ function opParams(op) {
     points.forEach((pt, pointIndex) => {
         // Path AND query: a path-param-only read misses e.g. GET /result?trace_id=,
         // which has no path param at all but still addresses one record.
-        const pathParams = pt && pt.g && pt.g.params ? (0, jostraca_1.each)(pt.g.params) : [];
-        const queryParams = pt && pt.g && pt.g.query ? (0, jostraca_1.each)(pt.g.query) : [];
+        const g = activeArgs(pt?.g);
+        const pathParams = g.params || [];
+        const queryParams = g.query || [];
         const params = [...pathParams, ...queryParams];
         const requiredHere = Object.create(null);
         params.forEach((p) => {

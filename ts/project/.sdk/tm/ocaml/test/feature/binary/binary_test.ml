@@ -490,7 +490,20 @@ let write_cases (s : slot) =
       let (ent, h) = handle (client ()) s in
       check "entity" (h.bh_put (Sdk_binary.bytes content) == ent);
       check_eq "body" (first_arrival ()).a_body content;
-      check "etag" ((info_of h).ti_etag = Some "\"v2\""));
+      check "etag" ((info_of h).ti_etag = Some "\"v2\"");
+      Gc.full_major ();
+      check "info after a collection" ((info_of h).ti_etag = Some "\"v2\""));
+
+  add "a finished transfer keeps nothing of its entity alive" (fun () ->
+      let cl = client () in
+      let finalised = ref false in
+      let run () =
+        let (ent, h) = handle cl s in
+        ignore (h.bh_put (Sdk_binary.bytes content));
+        Gc.finalise (fun _ -> finalised := true) ent in
+      run ();
+      Gc.full_major (); Gc.full_major ();
+      check "the entity was collected" !finalised);
 
   add "a string is content, never a path" (fun () ->
       let (_, h) = handle (client ()) s in
@@ -621,22 +634,281 @@ let vector_cases () =
         "abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu",
         "jpWbddrjE9qM9PcoFPwUP493ecbrn3+hcpmurbaIkBhQHSieSQD35DMbmd7EtUM6x9Mp7rbdJlReluVbh0vpCQ==")]
 
-let () =
-  print_endline "binary: the listener is a system.fetch in memory: this SDK ships no transport";
-  let (read, write, multipart) = slots () in
-  let all = List.concat_map read_cases read @ List.concat_map write_cases write
-            @ List.concat_map multipart_cases multipart @ vector_cases () in
+
+(* ---- the joins, through a recording system.fetch ---- *)
+
+let recorded : value list ref = ref []
+
+let recording fetch_body =
+  Func (fun _ args _ _ ->
+      let def = getelem args (Num 1.) in
+      recorded := !recorded @ [def];
+      let got = fetch_body def in
+      arrivals := !arrivals @ [{ a_method = get_str_d def "method" "PUT"; a_url = ""; a_headers = []; a_body = got }];
+      json_answer 200 [("etag", Str "\"v2\"")] "{\"id\":\"p1\"}")
+
+let join_client ?(sdk = []) fetch =
+  Sdk_client.make (jo ([("base", Str "http://listener.test"); ("system", jo [("fetch", fetch)]);
+                        ("feature", jo [("binary", jo [("active", Bool true); ("connect", Num 5000.); ("idle", Num 5000.)])])] @ sdk))
+
+let join_cases (s : slot) =
+  let label = s.s_entity ^ "." ^ s.s_op ^ (if s.s_slot = "" then "" else ":" ^ s.s_slot) in
+  let out = ref [] in
+  let add name run = out := !out @ [(label ^ ": " ^ name, run)] in
+  let chunks n size = let q = ref (List.init n (fun i -> String.make size (Char.chr (65 + i mod 26)))) in
+    (fun () -> match !q with [] -> None | c :: t -> q := t; Some c) in
+  if has "stream" then begin
+    add "the transport sees a write transfer and no reopen for a stream" (fun () ->
+        recorded := [];
+        let cl = join_client (recording (fun d -> pull (getp d "body"))) in
+        let (_, h) = handle cl s in
+        ignore (h.bh_put (Sdk_binary.stream cl (chunks 2 3)));
+        match !recorded with
+        | d :: _ ->
+          let t = getp d "transfer" in
+          check "direction" (getp t "direction" = Str "write");
+          check "slot" (getp t "slot" = Str s.s_slot);
+          check "no reopen" (is_nullish (getp d "reopen"))
+        | [] -> raise (Check "nothing sent"));
+    add "a source's own failure wins over the transport's" (fun () ->
+        let cl = join_client (recording (fun d -> pull (getp d "body"))) in
+        let (_, h) = handle cl s in
+        let first = ref true in
+        let src = Sdk_binary.stream cl (fun () ->
+            if !first then (first := false; Some (String.make 65536 'x'))
+            else failwith "the source broke mid-send") in
+        let e = refused (fun () -> h.bh_put src) in
+        check ("message: " ^ e.err_msg) (contains e.err_msg "the source broke mid-send"));
+    add "a stream source moves past maxBuffer" (fun () ->
+        arrivals := [];
+        let cl = join_client ~sdk:[("maxBuffer", Num 1024.)] (recording (fun d -> pull (getp d "body"))) in
+        let (_, h) = handle cl s in
+        ignore (h.bh_put (Sdk_binary.stream cl (chunks 64 512)));
+        check "arrived" (String.length (first_arrival ()).a_body = 32768))
+  end;
+  if has "fs" then
+    add "the transport sees a reopen for a file, which reads the file" (fun () ->
+        recorded := [];
+        let path = Filename.concat (tmpdir ()) "join.bin" in
+        write_file path "join-content";
+        let cl = join_client (recording (fun d -> pull (getp d "body"))) in
+        let (_, h) = handle cl s in
+        ignore (h.bh_put (Sdk_binary.path cl path));
+        match !recorded with
+        | d :: _ ->
+          (match getp d "reopen" with
+           | Func _ as r -> check_eq "reopen" (pull (call_vfn r Noval)) "join-content"
+           | _ -> raise (Check "no reopen"))
+        | [] -> raise (Check "nothing sent"));
+  !out
+
+(* ---- connect and idle limits, around a supplied fetch, on a virtual clock ---- *)
+
+let clock = ref 0.
+
+let limit_fetch = Func (fun _ args _ _ ->
+    let url = match getelem args (Num 0.) with Str u -> u | _ -> "" in
+    let def = getelem args (Num 1.) in
+    let ends p = let n = String.length p in String.length url >= n && String.sub url (String.length url - n) n = p in
+    let answer chunk_fn = jo [("status", vint_of 200); ("statusText", Str "OK");
+                              ("headers", jo [("content-type", Str "application/octet-stream")]);
+                              ("json", json_thunk Noval); ("stream", Func (fun _ _ _ _ -> chunk_fn ()))] in
+    if ends "/silent" then (clock := !clock +. 100.; answer (fun () -> Noval))
+    else if ends "/stall-headers" then answer (fun () -> clock := !clock +. 100.; Str "late")
+    else if ends "/stall-body" then begin
+      let n = ref 0 in
+      answer (fun () -> incr n; if !n = 1 then Str "abc" else (clock := !clock +. 100.; Str "late"))
+    end
+    else if ends "/stall-upload" then begin
+      (match getp def "body" with
+       | Func _ as b -> ignore (call_vfn b Noval); clock := !clock +. 200.; ignore (call_vfn b Noval)
+       | _ -> ());
+      answer (fun () -> Noval)
+    end
+    else if ends "/trickle" then begin
+      let n = ref 0 in
+      answer (fun () -> if !n >= 8 then Noval else (incr n; clock := !clock +. 25.; Str "x"))
+    end
+    else answer (fun () -> Noval))
+
+let limit_client ?(timeout = []) opts =
+  clock := 0.;
+  let now = Func (fun _ _ _ _ -> Num !clock) in
+  Sdk_client.make (jo [("base", Str "http://limits.test"); ("system", jo [("fetch", limit_fetch)]);
+                       ("feature", jo ([("binary", jo (("now", now) :: opts))]
+                                       @ (if timeout = [] then [] else [("timeout", jo (("now", now) :: timeout))])))])
+
+let exchange ?(transfer = true) ?(body = Noval) cl path =
+  let u = cl.cl_utility in
+  let ctx = u.u_make_context (Sdk_runtime.default_ctxspec ()) cl.cl_rootctx in
+  let fd = jo [("method", Str (if is_nullish body then "GET" else "PUT")); ("headers", empty_map ())] in
+  if transfer then setp fd "transfer" (jo [("direction", Str (if is_nullish body then "read" else "write"))]);
+  (match body with Noval -> () | b -> setp fd "body" b);
+  match u.u_fetcher ctx ("http://limits.test" ^ path) fd with
+  | (_, Some e) -> Error e
+  | (res, None) ->
+    (match pull (match getp res "stream" with Func _ as f -> f | _ -> Noval) with
+     | text -> Ok text
+     | exception Sdk_error_exc e -> Error e)
+
+let timed_out kind ms = function
+  | Error e -> e.err_code = "timeout" && contains e.err_msg (kind ^ " timeout of " ^ string_of_int ms ^ "ms")
+  | Ok _ -> false
+
+let limit_cases () =
+  [("limits: no answer within connect", fun () ->
+       check "connect" (timed_out "connect" 60 (exchange (limit_client [("connect", Num 60.)]) "/silent")));
+   ("limits: headers, then no byte within idle", fun () ->
+       check "idle" (timed_out "idle" 60 (exchange (limit_client [("idle", Num 60.)]) "/stall-headers")));
+   ("limits: some body, then no byte within idle", fun () ->
+       check "idle" (timed_out "idle" 60 (exchange (limit_client [("idle", Num 60.)]) "/stall-body")));
+   ("limits: an upload the server stops reading", fun () ->
+       let endless = Func (fun _ _ _ _ -> Str "xxxx") in
+       check "idle" (timed_out "idle" 100 (exchange ~body:endless (limit_client [("idle", Num 100.)]) "/stall-upload")));
+   ("limits: a trickle within idle arrives whole", fun () ->
+       check "trickle" (exchange (limit_client [("idle", Num 80.)]) "/trickle" = Ok "xxxxxxxx"));
+   ("limits: a record request is not timed by them", fun () ->
+       check "record" (exchange ~transfer:false (limit_client [("connect", Num 1.); ("idle", Num 1.)]) "/trickle"
+                       = Ok "xxxxxxxx"));
+   ("limits: the timeout feature times a transfer by them, a record by its deadline", fun () ->
+       if (Sdk_config.make_feature "timeout").f_name <> "timeout" then ()
+       else begin
+         let opts = [("idle", Num 80.)] and t = [("active", Bool true); ("ms", Num 50.)] in
+         check "trickle" (exchange (limit_client ~timeout:t opts) "/trickle" = Ok "xxxxxxxx");
+         check "stall" (timed_out "idle" 80 (exchange (limit_client ~timeout:t opts) "/stall-body"));
+         match exchange ~transfer:false (limit_client ~timeout:t opts) "/silent" with
+         | Error e -> check ("own timeout: " ^ e.err_msg) (e.err_code = "timeout" && contains e.err_msg "exceeded timeout")
+         | Ok _ -> raise (Check "the record request was not timed")
+       end)]
+
+(* ---- the store meets the feature, offline ---- *)
+
+let seed_of (slot : string) = String.init 1000 (fun i -> Char.chr ((i * 13 + String.length slot) land 255))
+
+let store_client (reads : slot list) =
+  let records = jo (List.map (fun s -> (s.s_entity, jo [("p1", jo (params s.s_point))])) reads) in
+  let seeds = empty_map () in
+  List.iter (fun s ->
+      let em = match getp seeds s.s_entity with Map _ as m -> m | _ -> let m = empty_map () in setp seeds s.s_entity m; m in
+      let im = match getp em "p1" with Map _ as m -> m | _ -> let m = empty_map () in setp em "p1" m; m in
+      setp im (if s.s_slot = "" then "$body" else s.s_slot)
+        (jo [("data", ja (List.init 1000 (fun i -> vint_of (Char.code (seed_of s.s_slot).[i]))));
+             ("type", Str (get_str_d (getp s.s_point "response") "media" "application/octet-stream"))]))
+    reads;
+  Sdk_client.test_with (jo [("entity", records); ("binary", seeds)])
+    (jo [("feature", jo [("binary", jo [("active", Bool true)])])])
+
+let store_cases (reads : slot list) (writes : slot list) =
+  let out = ref [] in
+  let add name run = out := !out @ [(name, run)] in
+  List.iter (fun s ->
+      let label = "store " ^ s.s_entity ^ "." ^ s.s_op ^ (if s.s_slot = "" then "" else ":" ^ s.s_slot) in
+      let seed = seed_of s.s_slot in
+      let at () = handle (store_client reads) s in
+      add (label ^ ": bytes() reads the seed") (fun () ->
+          let (_, h) = at () in
+          check_eq "bytes" (h.bh_bytes ()) seed;
+          let i = info_of h in
+          check "size" (i.ti_size = Some 1000);
+          check "etag" (match i.ti_etag with Some e -> String.length e = 34 | None -> false);
+          check "verified" (i.ti_digest = Some ("sha-256", has "digest")));
+      add (label ^ ": ranges") (fun () ->
+          let (_, h) = at () in
+          check_eq "start" (h.bh_bytes ~opts:(jo [("range", jo [("start", Num 10.); ("length", Num 5.)])]) ()) (String.sub seed 10 5);
+          check "info range" ((info_of h).ti_range = Some (10, 14, Some 1000));
+          check_eq "last" (h.bh_bytes ~opts:(jo [("range", jo [("last", Num 4.)])]) ()) (String.sub seed 996 4));
+      add (label ^ ": ifMatch") (fun () ->
+          let (_, h) = at () in
+          ignore (h.bh_bytes ());
+          let etag = match (info_of h).ti_etag with Some e -> e | None -> "" in
+          check_eq "match" (h.bh_bytes ~opts:(jo [("ifMatch", Str etag)]) ()) seed;
+          let e = refused (fun () -> h.bh_bytes ~opts:(jo [("ifMatch", Str "\"other\"")]) ()) in
+          check "412" (getp e.err_result "status" = Num 412.));
+      add (label ^ ": a seeded digest that does not match") (fun () ->
+          let cl = store_client reads in
+          Sdk_features.test_seed_slots cl
+            (jo [(s.s_entity, jo [("p1", jo [((if s.s_slot = "" then "$body" else s.s_slot),
+                                              jo [("data", ja (List.init 1000 (fun i -> vint_of (Char.code seed.[i]))));
+                                                  ("type", Str (get_str_d (getp s.s_point "response") "media" ""));
+                                                  ("digest", Str ("sha-256=:" ^ base64_encode (Sdk_sha2.digest "sha-256" "not the content") ^ ":"))])])])]);
+          let (_, h) = handle cl s in
+          if has "digest" then check_eq "code" (code (fun () -> h.bh_bytes ())) "binary_digest_mismatch"
+          else (ignore (h.bh_bytes ()); check "unverified" ((info_of h).ti_digest = Some ("sha-256", false))));
+      if has "stream" then
+        add (label ^ ": stream() and pipe()") (fun () ->
+            let (_, h) = at () in
+            let r = h.bh_stream () in
+            let b = Buffer.create 1000 in
+            let rec go () = match r.br_read () with Some c -> Buffer.add_string b c; go () | None -> () in
+            go ();
+            check_eq "stream" (Buffer.contents b) seed;
+            let p = Buffer.create 1000 in
+            ignore (h.bh_pipe (Sink_fn (Buffer.add_string p)));
+            check_eq "pipe" (Buffer.contents p) seed);
+      if has "fs" then
+        add (label ^ ": save()") (fun () ->
+            let (ent, h) = at () in
+            let path = Filename.concat (tmpdir ()) "seed.bin" in
+            check "entity" (h.bh_save path == ent);
+            check_eq "file" (read_file path) seed))
+    reads;
+  List.iter (fun w ->
+      match List.find_opt (fun r -> r.s_entity = w.s_entity && r.s_slot = w.s_slot) reads with
+      | None -> ()
+      | Some r ->
+        let label = "store " ^ w.s_entity ^ "." ^ w.s_op ^ (if w.s_slot = "" then "" else ":" ^ w.s_slot) in
+        add (label ^ ": conditional puts, then read back") (fun () ->
+            let cl = store_client reads in
+            let (_, h) = handle cl w in
+            let (_, rh) = handle cl r in
+            let status e = getp e.err_result "status" in
+            check "412 other" (status (refused (fun () -> h.bh_put ~opts:(jo [("ifMatch", Str "\"other\"")]) (Sdk_binary.bytes "new"))) = Num 412.);
+            check "412 none" (status (refused (fun () -> h.bh_put ~opts:(jo [("ifNoneMatch", Str "*")]) (Sdk_binary.bytes "new"))) = Num 412.);
+            ignore (rh.bh_bytes ());
+            let etag = (info_of rh).ti_etag in
+            ignore (h.bh_put ~opts:(jo [("ifMatch", Str (Option.get etag))]) (Sdk_binary.bytes "new content"));
+            check "new etag" ((info_of h).ti_etag <> etag);
+            check_eq "read back" (rh.bh_bytes ()) "new content");
+        if has "digest" then
+          add (label ^ ": a put with a digest is accepted by the store") (fun () ->
+              let cl = store_client reads in
+              let (_, h) = handle cl w and (_, rh) = handle cl r in
+              ignore (h.bh_put ~opts:(jo [("digest", Str "sha-256")]) (Sdk_binary.bytes "digested"));
+              check_eq "read back" (rh.bh_bytes ()) "digested");
+        if has "stream" then
+          add (label ^ ": a stream put is read back whole") (fun () ->
+              let cl = store_client reads in
+              let (_, h) = handle cl w and (_, rh) = handle cl r in
+              let q = ref ["two "; "chunks"] in
+              ignore (h.bh_put (Sdk_binary.stream cl (fun () -> match !q with [] -> None | c :: t -> q := t; Some c)));
+              check_eq "read back" (rh.bh_bytes ()) "two chunks"))
+    writes;
+  !out
+
+let run_block label cases =
   let ran = ref 0 and failed = ref 0 in
-  if all = [] then print_endline "FAIL this SDK has a binary slot to drive: none was found";
   List.iter (fun (name, run) ->
       incr ran;
-      arrivals := []; fault := ""; served_name := "take.bin"; reads := 0;
+      arrivals := []; fault := ""; served_name := "take.bin"; reads := 0; recorded := [];
       match run () with
       | () -> print_endline ("PASS " ^ name)
       | exception e ->
         incr failed;
         print_endline ("FAIL " ^ name ^ " :: " ^ (match e with Check m -> m | e -> Printexc.to_string e)))
-    all;
+    cases;
+  Printf.printf "%s %d case(s), %d failed\n%!" label !ran !failed;
+  (!ran, !failed)
+
+let () =
+  print_endline ("binary: the listener is a system.fetch in memory: this SDK ships no transport, " ^
+                 "so redirects are the supplied fetch's to follow or refuse");
+  let (read, write, multipart) = slots () in
+  let all = List.concat_map read_cases read @ List.concat_map write_cases write
+            @ List.concat_map multipart_cases multipart @ vector_cases ()
+            @ List.concat_map join_cases write @ limit_cases () in
+  if all = [] then print_endline "FAIL this SDK has a binary slot to drive: none was found";
+  let stored = store_cases read write in
+  let (sran, sfailed) = run_block "binary: store ran" stored in
+  let (ran, failed) = run_block "binary: ran" all in
   cleanup ();
-  Printf.printf "binary: ran %d case(s), %d failed\n%!" !ran !failed;
-  exit (if all = [] || !failed > 0 then 1 else 0)
+  exit (if all = [] || stored = [] || failed > 0 || sfailed > 0 || sran = 0 || ran = 0 then 1 else 0)

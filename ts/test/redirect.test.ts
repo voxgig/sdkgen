@@ -625,6 +625,11 @@ describe('the ts and js transports: a file transfer is bounded by connect and id
   let server: Http.Server
   let base = ''
 
+  // The whole trickle outlasts the idle limit, and the limit is far above
+  // the gap between bytes, so a slow runner cannot stretch a gap past it.
+  const TRICKLE_GAP = 250
+  const TRICKLE_IDLE = 1500
+
   before(async () => {
     server = Http.createServer((req, res) => {
       const url = String(req.url)
@@ -652,7 +657,7 @@ describe('the ts and js transports: a file transfer is bounded by connect and id
             clearInterval(timer)
             res.end()
           }
-        }, 25)
+        }, TRICKLE_GAP)
         return
       }
       res.end('done')
@@ -713,7 +718,7 @@ describe('the ts and js transports: a file transfer is bounded by connect and id
     })
 
     test(target + ': a transfer that keeps moving outlasts its idle limit', async () => {
-      const res = await load()(limitCtx({ connect: 5000, idle: 80 }), base + '/trickle',
+      const res = await load()(limitCtx({ connect: 5000, idle: TRICKLE_IDLE }), base + '/trickle',
         { method: 'GET', headers: {}, transfer: READ })
       assert.equal(await drain(res), 'xxxxxxxx')
     })
@@ -728,7 +733,7 @@ describe('the ts and js transports: a file transfer is bounded by connect and id
   test('ts: the timeout feature applies no whole-exchange deadline to a transfer', async () => {
     const Timeout = loadFeature('timeout')
     const fetcher = loadTemplate('ts/src/utility/FetcherUtility.ts').fetcher
-    const ctx = limitCtx({ connect: 5000, idle: 80 })
+    const ctx = limitCtx({ connect: 5000, idle: TRICKLE_IDLE })
     ctx.utility.fetcher = fetcher
     new Timeout().init(ctx, { active: true, ms: 50 })
     const res = await ctx.utility.fetcher(ctx, base + '/trickle',

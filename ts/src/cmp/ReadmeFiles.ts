@@ -1,0 +1,246 @@
+import { Content, camelify } from 'jostraca'
+import { cmp } from '../helpers/component'
+
+import { KIT, getModelPath } from '../types'
+import { atTier } from '../helpers/codec'
+import { entitySlots, slotMedia } from '../helpers/opShape'
+import { featureDocs, codeList } from './FeatureDocs'
+
+
+type FileMethod = 'bytes' | 'put' | 'info' | 'stream' | 'open' | 'pipe' | 'save' | 'saveInto'
+
+type FileMethodDoc = {
+  // The method as prose names it, such as `bytes()`.
+  name: string
+  sig: string
+  returns: string
+  desc: string
+}
+
+// What a target writes in its own idiom; everything else here is shared.
+type FileLang = {
+  fence: string
+  data: string
+  handle: (slot: string) => string
+  methods: Record<FileMethod, FileMethodDoc>
+  control?: string
+  read?: string
+  write?: string
+}
+
+
+const CORE_METHODS: FileMethod[] = ['bytes', 'put']
+
+const PLUGIN_METHODS: Record<string, FileMethod[]> = {
+  stream: ['stream', 'open', 'pipe'],
+  fs: ['save', 'saveInto'],
+}
+
+
+// The handle methods a target's SDK carries: the two of core, then what the
+// binary feature and the plugins the project turned on add.
+function fileMethods(model: any, target: any): {
+  feature: boolean, plugins: string[], methods: FileMethod[]
+} {
+  const feature = featureDocs(model, target).some((f: any) => 'binary' === f.name)
+  const plugins = !feature ? [] : Object.keys(getModelPath(model,
+    `main.${KIT}.feature.binary.plugin`, { required: false }) || {}).sort()
+  const methods: FileMethod[] = [...CORE_METHODS]
+  if (feature) {
+    methods.push('info')
+    for (const plugin of plugins) {
+      methods.push(...(PLUGIN_METHODS[plugin] || []))
+    }
+  }
+  return { feature, plugins, methods }
+}
+
+
+// Names already in code spans, listed as prose.
+function codeListOf(names: string[]): string {
+  return names.length < 2 ? names.join('') :
+    names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1]
+}
+
+
+function slotName(name: string): string {
+  return '' === name ? '(unnamed)' : '`' + name + '`'
+}
+
+
+function slotMediaCell(media: { read?: string, write?: string }): string {
+  if (null != media.read && null != media.write && media.read !== media.write) {
+    return '`' + media.read + '` (read), `' + media.write + '` (write)'
+  }
+  const one = media.read ?? media.write
+  return null == one ? '' : '`' + one + '`'
+}
+
+
+// What the handle does while the binary feature is inactive, or, in an SDK
+// without it, all it does.
+function coreSentence(lang: FileLang, feature: boolean): string {
+  const m = lang.methods
+  return feature ?
+    'While the `binary` feature is inactive, ' + m.bytes.name + ' reads the whole content ' +
+    'and refuses a range, ' + m.put.name + ' sends its source without conditions, ' +
+    m.info.name + ' answers nothing, and every other method fails with ' +
+    '`binary_feature_inactive`.' :
+    m.bytes.name + ' reads the whole content into memory, within the client\'s `maxBuffer` ' +
+    'option, and ' + m.put.name + ' sends content held in memory.'
+}
+
+
+// A section of an entity's REFERENCE entry: its slots, the handle's methods,
+// and a read and a write. Called from inside a target's own reference.
+const ReadmeRefFiles = cmp(function ReadmeRefFiles(props: any) {
+  const { target, entity, ctx$ } = props
+  const lang: FileLang = props.lang
+  const slots = entitySlots(entity)
+
+  if (0 === slots.length || !atTier(target, 'encoded')) {
+    return
+  }
+
+  const { feature, plugins, methods } = fileMethods(ctx$.model, target)
+  const rows = slots.map((slot: any) => ({ slot, media: slotMedia(entity, slot) }))
+  const bounded = rows.some((r: any) => null != r.media.max)
+
+  Content(`### Files
+
+This entity keeps file content in ${1 === slots.length ? 'a binary slot' : 'binary slots'} beside its record. A slot's
+bytes never enter ${lang.data}: they move through the slot's handle,
+\`${lang.handle(slots[0].name)}\`, and each call of the handle is one run
+of the entity's own operation on the slot's endpoint, so every pipeline
+hook and every active feature applies to it.
+
+| Slot | Read by | Written by | Media type |${bounded ? ' Size bound (bytes) |' : ''}
+| --- | --- | --- | --- |${bounded ? ' --- |' : ''}
+`)
+
+  for (const r of rows) {
+    Content(`| ${slotName(r.slot.name)} | ${null == r.slot.read ? '' : '`' + r.slot.read + '`'} | ${
+      null == r.slot.write ? '' : '`' + r.slot.write + '`'} | ${slotMediaCell(r.media)} |${
+      bounded ? ' ' + (r.media.max ?? '') + ' |' : ''}
+`)
+  }
+
+  Content(`
+#### Handle methods
+
+| Method | Resolves to | Description |
+| --- | --- | --- |
+`)
+
+  for (const key of methods) {
+    const m = lang.methods[key]
+    Content(`| \`${m.sig}\` | \`${m.returns.replace(/\|/g, '\\|')}\` | ${m.desc} |
+`)
+  }
+
+  Content(`
+${coreSentence(lang, feature)}${feature && 0 < plugins.length ? ' This SDK carries the ' +
+    codeList(plugins) + ' plugin' + (1 === plugins.length ? '' : 's') + ' of the feature.' : ''}${
+    null == lang.control ? '' : '\n' + lang.control}
+A slot the entity does not have fails with \`binary_slot_unknown\`, and a
+read or a write the slot does not offer with \`binary_slot_direction\`.
+
+`)
+
+  if (null != lang.read && slots.some((s: any) => null != s.read)) {
+    Content(`Read a slot:
+
+\`\`\`${lang.fence}
+${lang.read}
+\`\`\`
+
+`)
+  }
+
+  if (null != lang.write && slots.some((s: any) => null != s.write)) {
+    Content(`Write a slot:
+
+\`\`\`${lang.fence}
+${lang.write}
+\`\`\`
+
+`)
+  }
+})
+
+
+// The README's look at one entity's files: what its slots are, and one call.
+const ReadmeEntityFiles = cmp(function ReadmeEntityFiles(props: any) {
+  const { target, entity } = props
+  const lang: FileLang = props.lang
+  const slots = entitySlots(entity)
+
+  if (0 === slots.length || !atTier(target, 'encoded')) {
+    return
+  }
+
+  const named = slots.filter((s: any) => '' !== s.name).map((s: any) => slotName(s.name))
+  const unnamed = slots.some((s: any) => '' === s.name)
+  const where = 0 === named.length ? 'its unnamed binary slot' :
+    'its binary slot' + (1 === named.length && !unnamed ? ' ' + named[0] :
+      's ' + (unnamed ? named.join(', ') + ' and its unnamed one' : codeListOf(named)))
+  const reads = null != lang.read && slots.some((s: any) => null != s.read)
+  const example = reads ? lang.read : lang.write
+
+  Content(`#### Files
+
+\`${entity.Name}\` keeps file content beside its record, in ${where}.
+The bytes never enter ${lang.data}; the slot's handle,
+\`${lang.handle(slots[0].name)}\`, reads and writes them.
+`)
+
+  if (null != example) {
+    Content(`
+${reads ? 'Read' : 'Write'} the slot:
+
+\`\`\`${lang.fence}
+${example}
+\`\`\`
+`)
+  }
+
+  Content(`
+[REFERENCE.md](REFERENCE.md) lists every method of the handle.
+
+`)
+})
+
+
+// One line in the features section: which entities the binary feature serves.
+const ReadmeFeatureFiles = cmp(function ReadmeFeatureFiles(props: any) {
+  const { ctx$ } = props
+  const entities: any = getModelPath(ctx$.model, `main.${KIT}.entity`, { required: false }) || {}
+  const holders = Object.keys(entities).sort()
+    .map((key: string) => entities[key])
+    .filter((e: any) => null != e && false !== e.active && 0 < entitySlots(e).length)
+    .map((e: any) => e.Name || camelify(e.name))
+
+  if (0 === holders.length) {
+    return
+  }
+
+  Content(`In this SDK, ${codeList(holders)} ${1 === holders.length ? 'keeps' : 'keep'} file content in
+binary slots, which this feature moves with ranges, conditional requests,
+progress, cancellation and verified downloads.
+
+`)
+})
+
+
+export type {
+  FileLang,
+  FileMethod,
+  FileMethodDoc,
+}
+
+export {
+  ReadmeRefFiles,
+  ReadmeEntityFiles,
+  ReadmeFeatureFiles,
+  fileMethods,
+}

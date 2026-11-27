@@ -24,6 +24,11 @@ type BinarySlot = {
     write?: string;
 };
 declare function entitySlots(entity: any): BinarySlot[];
+declare function slotMedia(entity: any, slot: BinarySlot): {
+    read?: string;
+    write?: string;
+    max?: number;
+};
 declare function modelCodecs(model: any): {
     form: boolean;
     multipart: boolean;
@@ -43,6 +48,12 @@ declare function opReachableAt(op: any, given: string[], action: string): boolea
 declare function opNeedsHandle(op: any): boolean;
 declare function opNeedsAction(op: any): boolean;
 declare function selectablePoints(op: any): any[];
+declare function entitySession(entity: any): {
+    dialect: string;
+    append: string;
+    offset: string;
+} | undefined;
+declare function activeArgs(g: any): Record<string, any[]>;
 declare function pointRequires(pt: any): string[];
 declare function opParams(op: any): any[];
 declare function bodyFieldNames(pt: any, fields: any[]): string[];
@@ -78,5 +89,5 @@ declare function pickExampleEntity(entity: any): {
 };
 declare function entityDataIdField(ent: any): string | null;
 declare function entityRecordIdField(ent: any): string;
-export { CANON_OP_ORDER, OP_SUFFIX, bodyFieldNames, deriveEntityNames, entityCollection, opTypeName, opParams, selectablePoints, pointRequires, opReachable, opReachableAt, opNeedsHandle, opNeedsAction, ownPoint, opActions, entityActions, entitySlots, modelCodecs, entityPath, directRoute, opRequestShape, entityIdField, entityDataIdField, entityRecordIdField, entityOps, introOps, generatedOps, invalidRequest, entityPrimaryOp, pickExampleEntity, entityClassName, entityConstructorName, entityTypeCollisions, warnEntityTypeCollisions, ungeneratedOps, warnUngeneratedOps, };
+export { CANON_OP_ORDER, OP_SUFFIX, bodyFieldNames, deriveEntityNames, entityCollection, opTypeName, opParams, selectablePoints, pointRequires, activeArgs, entitySession, opReachable, opReachableAt, opNeedsHandle, opNeedsAction, ownPoint, opActions, entityActions, entitySlots, slotMedia, modelCodecs, entityPath, directRoute, opRequestShape, entityIdField, entityDataIdField, entityRecordIdField, entityOps, introOps, generatedOps, invalidRequest, entityPrimaryOp, pickExampleEntity, entityClassName, entityConstructorName, entityTypeCollisions, warnEntityTypeCollisions, ungeneratedOps, warnUngeneratedOps, };
 export type { BinarySlot, DirectRoute, OpShapeItem, UngeneratedOp, };

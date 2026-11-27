@@ -355,11 +355,104 @@ let cases (client : unit -> sdk_client) : (string * (unit -> unit)) list =
         (List.sort compare (keysof ops)))
     (List.sort compare (keysof entities))
 
+
+let contains hay needle =
+  let n = String.length needle in
+  let rec go i = i + n <= String.length hay && (String.sub hay i n = needle || go (i + 1)) in
+  go 0
+
+let refusal (f : unit -> 'a) : sdk_error =
+  match f () with
+  | _ -> raise (Check "expected a refusal")
+  | exception Sdk_error_exc e -> e
+
+(* A caller's bare reader as a raw body is read into memory first, within
+ * maxBuffer; and the test feature's byte store keeps a slot outside the
+ * record, offline. *)
+let file_cases (base : string) (port : int) : (string * (unit -> unit)) list =
+  let config = Sdk_config.make_config () in
+  let entities = getp config "entity" in
+  let points ename op = match getp (getp (getp (getp entities ename) "op") op) "points" with
+    | List r -> !r | _ -> [] in
+  let out = ref [] in
+  let add name run = out := !out @ [(name, run)] in
+  let first_raw = List.find_map (fun ename ->
+      List.find_map (fun op ->
+          List.find_map (fun p ->
+              if get_str_d (getp p "body") "kind" "" = "raw" then Some (ename, op, p) else None) (points ename op))
+        ["update"; "patch"; "create"]) (List.sort compare (keysof entities)) in
+  (match first_raw with
+   | None -> ()
+   | Some (ename, op, point) ->
+     let send n size =
+       let pulled = ref 0 in
+       let reader = Func (fun _ _ _ _ -> if !pulled >= n then Noval else (incr pulled; Str (String.make size 'b'))) in
+       let cl = Sdk_client.make (jo [("base", Str base); ("system", jo [("fetch", fetch port)]); ("maxBuffer", Num 1024.)]) in
+       let ent = match Sdk_client.entity cl ename Noval with Some e -> e | None -> raise (Check "entity") in
+       at_params ent point;
+       let data = jo (params point @ select point @ [("$body", reader)]) in
+       let run () = match op with
+         | "create" -> ent.e_create data Noval | "patch" -> ent.e_patch data Noval | _ -> ent.e_update data Noval in
+       (run, pulled) in
+     add (ename ^ "." ^ op ^ ": a bare reader past maxBuffer is refused before any request") (fun () ->
+         answer json_answer;
+         let (run, pulled) = send 64 512 in
+         let e = refusal run in
+         check_eq "code" e.err_code "binary_too_large";
+         check ("message: " ^ e.err_msg) (contains e.err_msg "Sdk_binary.stream");
+         check "pulled" (!pulled <= 4);
+         Mutex.lock lock; let none = !arrivals = [] in Mutex.unlock lock;
+         check "nothing arrived" none);
+     add (ename ^ "." ^ op ^ ": a bare reader within maxBuffer is sent whole") (fun () ->
+         answer json_answer;
+         let (run, _) = send 2 512 in
+         ignore (run ());
+         check_eq "body" (arrived ()).a_body (String.make 1024 'b')));
+  List.iter (fun ename ->
+      let reads = List.filter_map (fun p ->
+          let rs = getp p "response" in
+          if getp rs "kind" = Str "raw" && getp rs "binary" = Bool true then Some (action p, p) else None)
+          (points ename "load") in
+      let offline extra =
+        let cl = Sdk_client.test_with (jo ([("entity", jo [(ename, jo [("p1", jo [("id", Str "p1")])])])] @ extra)) Noval in
+        let ent = match Sdk_client.entity cl ename Noval with Some e -> e | None -> raise (Check "entity") in
+        ent.e_data_set (jo [("id", Str "p1")]); ent.e_match_set (jo [("id", Str "p1")]);
+        (cl, ent) in
+      let handle ent slot = ent.e_binary (match slot with None -> None | Some a -> Some a) in
+      List.iter (fun (slot, point) ->
+          let name = Option.value slot ~default:"" in
+          add (ename ^ ": slot \"" ^ name ^ "\" never written answers 404, and a seeded one its bytes") (fun () ->
+              let (_, ent) = offline [] in
+              check "404" (getp (refusal (fun () -> (handle ent slot).bh_bytes ())).err_result "status" = Num 404.);
+              let seed = "seed\000" ^ name in
+              let (_, seeded) = offline [("binary", jo [(ename, jo [("p1", jo [((if name = "" then "$body" else name),
+                                                                                jo [("data", Str seed);
+                                                                                    ("type", Str (get_str_d (getp point "response") "media" ""))])])])])] in
+              check_eq "seeded" ((handle seeded slot).bh_bytes ()) seed);
+          List.iter (fun op ->
+              List.iter (fun wp ->
+                  let rb = getp wp "body" in
+                  if getp rb "kind" = Str "raw" && getp rb "binary" = Bool true && action wp = slot then
+                    add (ename ^ "." ^ op ^ ": slot \"" ^ name ^ "\" round-trips offline, outside the record") (fun () ->
+                        let (cl, ent) = offline [] in
+                        let bytes = "offline " ^ name in
+                        let got = (handle ent slot).bh_put (Sdk_binary.bytes ?type_:(get_str rb "media") bytes) in
+                        check "entity" (got == ent);
+                        check_eq "read back" ((handle ent slot).bh_bytes ()) bytes;
+                        check "not in the record" (not (contains (jsonify (ent.e_data_get ())) "offline"));
+                        let desc = getp (getp (getp (Sdk_features.test_slots cl) ename) "p1") (if name = "" then "$body" else name) in
+                        check "described" (List.sort compare (keysof desc) = ["etag"; "size"; "type"]);
+                        check "size" (getp desc "size" = Num (float_of_int (String.length bytes)))))
+                (points ename op)) ["update"; "patch"; "create"])
+        reads)
+    (List.sort compare (keysof entities));
+  !out
+
 let () =
   let port = listen () in
   let base = "http://127.0.0.1:" ^ string_of_int port in
   let client () = Sdk_client.make (jo [("base", Str base); ("system", jo [("fetch", fetch port)])]) in
-  let all = cases client in
+  let all = cases client @ file_cases base port in
   let ran = ref 0 and failed = ref 0 in
   if all = [] then print_endline "FAIL this SDK has a point to drive: no form, multipart or raw point was found";
   List.iter (fun (name, run) ->

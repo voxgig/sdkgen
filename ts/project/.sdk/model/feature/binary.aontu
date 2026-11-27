@@ -29,6 +29,14 @@ main: kit: feature: binary: {
       idle: 30000
       attempts: 5
       restart: true
+      # an upload session's appends: the driver is the feature's own, and
+      # each wire dialect is a plugin chosen by the session entity's model fact
+      session: {
+        # bytes per append; a server's declared maximum lowers it
+        chunk: 8388608
+        # appends that fail in a row before send() gives up
+        attempts: 5
+      }
     }
   }
 
@@ -141,6 +149,26 @@ main: kit: feature: binary: {
       def: kotlin: { binaryDigest: 'feature/binary/plugin/digest/DigestPlugin.kt' }
       def: c: { binary_digest_plugin: 'feature/binary/plugin/digest/digest.c' }
       def: cpp: { binaryDigestPlugin: 'feature/binary/plugin/digest/DigestPlugin.hpp' }
+    }
+
+    'session-tus': {
+      title: 'Upload sessions in tus 1.0.0'
+      needs: {}
+      path: [
+        'src/feature/binary/plugin/session-tus/'
+      ]
+      def: ts: { binarySessionTus: 'src/feature/binary/plugin/session-tus/TusPlugin.ts' }
+      def: js: { binarySessionTus: 'src/feature/binary/plugin/session-tus/TusPlugin.js' }
+    }
+
+    'session-rufh': {
+      title: 'Upload sessions in the IETF draft Resumable Uploads for HTTP'
+      needs: {}
+      path: [
+        'src/feature/binary/plugin/session-rufh/'
+      ]
+      def: ts: { binarySessionRufh: 'src/feature/binary/plugin/session-rufh/RufhPlugin.ts' }
+      def: js: { binarySessionRufh: 'src/feature/binary/plugin/session-rufh/RufhPlugin.js' }
     }
   }
 

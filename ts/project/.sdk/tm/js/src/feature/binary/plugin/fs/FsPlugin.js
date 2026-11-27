@@ -44,7 +44,11 @@ class BinaryPathSource extends BinarySourceBase {
     return true
   }
 
-  async *open(ctx) {
+  open(ctx) {
+    return this.openAt(ctx, 0)
+  }
+
+  async *openAt(ctx, offset) {
     const changed = () => ctx.error('binary_source_refused', 'The file given to binary.path() ' +
       'changed size since it was named.')
     const file = await Fsp.open(this.#path, 'r')
@@ -52,10 +56,12 @@ class BinaryPathSource extends BinarySourceBase {
       if ((await file.stat()).size !== this.#size) {
         throw changed()
       }
-      let left = this.#size
+      let at = offset
+      let left = this.#size - offset
       while (0 < left) {
         const buf = new Uint8Array(Math.min(CHUNK, left))
-        const { bytesRead } = await file.read(buf, 0, buf.length, null)
+        const { bytesRead } = await file.read(buf, 0, buf.length, at)
+        at += bytesRead
         if (0 === bytesRead) {
           throw changed()
         }

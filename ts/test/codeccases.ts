@@ -400,7 +400,126 @@ main: kit: flow: FileArtworkFlow: {
 `
 
 
+// Upload sessions, in the shape apidef writes for an entity whose append
+// speaks a dialect (its `session` fact, apidef docs/reference/model.md,
+// ModelSession): JSON create, load and remove, and a PATCH append whose
+// dialect headers are switched off as arguments (`a: false`). `upload` speaks
+// tus 1.0.0, as the example app's does; `part` speaks the IETF draft.
+const SESSION_MODEL = sessionEntity('upload', 'tus', 'application/offset+octet-stream',
+  ['tus_resumable', 'Tus-Resumable'], ['upload_offset', 'Upload-Offset']) +
+  sessionEntity('part', 'ietf', 'application/partial-upload',
+    ['upload_complete', 'Upload-Complete'], ['upload_offset', 'Upload-Offset'])
+
+
+function sessionEntity(name: string, dialect: string, media: string, ...own: [string, string][]):
+  string {
+  const id = `{ k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`", ex: "${name}01" }`
+  const headers = own.map(([n, or]) =>
+    `{ k: "header", n: "${n}", or: "${or}", r: true, t: "\`$STRING\`", a: false }`).join(' ')
+  return `
+main: kit: entity: ${name}: {
+  alias: field: {}
+  name: "${name}"
+  id: { field: "id", name: "id" }
+  session: { dialect: "${dialect}", append: "update", offset: "load" }
+  field: {
+    id:     { name: "id",     kind: "field", type: "\`$STRING\`", required: true }
+    size:   { name: "size",   kind: "field", type: "\`$INTEGER\`" }
+    offset: { name: "offset", kind: "field", type: "\`$INTEGER\`" }
+  }
+  fields: {
+    "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" }
+    "offset": { h: 'Offset', n: "offset", r: false, t: "\`$INTEGER\`", ro: true }
+    "size": { h: 'Size', n: "size", r: true, t: "\`$INTEGER\`" }
+  }
+  op: {
+    create: { name: "create", points: [ {
+      g: {}, m: "POST", o: "/${name}", s: [{ lit: "${name}" }]
+      t: { req: "\`reqdata\`", res: "\`body\`" }
+    } ] }
+    load: { name: "load", points: [ {
+      g: { params: [ ${id} ] }
+      m: "GET", o: "/${name}/{id}", s: [{ lit: "${name}" }, { var: "id" }]
+      t: { req: "\`reqdata\`", res: "\`body\`" }
+    } ] }
+    update: { name: "update", points: [ {
+      g: { params: [ ${id} ], header: [ ${headers} ] }
+      m: "PATCH", o: "/${name}/{id}", s: [{ lit: "${name}" }, { var: "id" }]
+      q: { exist: ["id"] }
+      rb: { kind: "raw", media: "${media}", binary: true }
+      t: { req: "\`reqdata\`", res: "\`body\`" }
+    } ] }
+    remove: { name: "remove", points: [ {
+      g: { params: [ ${id} ] }
+      m: "DELETE", o: "/${name}/{id}", s: [{ lit: "${name}" }, { var: "id" }]
+      t: { req: "\`reqdata\`", res: "\`body\`" }
+    } ] }
+  }
+}
+
+main: kit: flow: Basic${name[0].toUpperCase() + name.slice(1)}Flow: { entity: "${name}", kind: "basic", name: "Basic${name[0].toUpperCase() + name.slice(1)}Flow", step: [] }
+`
+}
+
+
+// The example app's upload session (ts/test/podcastdemo/app), as apidef would
+// write it from the app's definition once it writes the session fact: tus
+// 1.0.0 on PATCH /api/upload/{upload_id}, its dialect headers switched off.
+const APP_SESSION_MODEL = `
+main: kit: entity: upload: {
+  alias: field: {}
+  name: "upload"
+  id: { field: "id", name: "upload_id" }
+  session: { dialect: "tus", append: "update", offset: "load" }
+  field: {
+    id:         { name: "id",         kind: "field", type: "\`$STRING\`", required: true }
+    show_id:    { name: "show_id",    kind: "field", type: "\`$STRING\`" }
+    episode_id: { name: "episode_id", kind: "field", type: "\`$STRING\`" }
+    slot:       { name: "slot",       kind: "field", type: "\`$STRING\`" }
+    size:       { name: "size",       kind: "field", type: "\`$INTEGER\`" }
+    offset:     { name: "offset",     kind: "field", type: "\`$INTEGER\`" }
+  }
+  fields: {
+    "episode_id": { h: 'Episode Id', n: "episode_id", r: true, t: "\`$STRING\`" }
+    "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" }
+    "offset": { h: 'Offset', n: "offset", r: false, t: "\`$INTEGER\`", ro: true }
+    "show_id": { h: 'Show Id', n: "show_id", r: true, t: "\`$STRING\`" }
+    "size": { h: 'Size', n: "size", r: true, t: "\`$INTEGER\`" }
+    "slot": { h: 'Slot', n: "slot", r: false, t: "\`$STRING\`" }
+  }
+  op: {
+    create: { name: "create", points: [ {
+      g: {}, m: "POST", o: "/api/upload", s: [{ lit: "api" }, { lit: "upload" }]
+      t: { req: "\`reqdata\`", res: "\`body\`" }
+    } ] }
+    load: { name: "load", points: [ {
+      g: { params: [ { k: "param", n: "upload_id", or: "upload_id", r: true, t: "\`$STRING\`", ex: "u01" } ] }
+      m: "GET", o: "/api/upload/{upload_id}", s: [{ lit: "api" }, { lit: "upload" }, { var: "upload_id" }]
+      t: { req: "\`reqdata\`", res: "\`body\`" }
+    } ] }
+    update: { name: "update", points: [ {
+      g: {
+        params: [ { k: "param", n: "upload_id", or: "upload_id", r: true, t: "\`$STRING\`", ex: "u01" } ]
+        header: [
+          { k: "header", n: "tus_resumable", or: "Tus-Resumable", r: true, t: "\`$STRING\`", a: false }
+          { k: "header", n: "upload_offset", or: "Upload-Offset", r: true, t: "\`$INTEGER\`", a: false }
+        ]
+      }
+      m: "PATCH", o: "/api/upload/{upload_id}", s: [{ lit: "api" }, { lit: "upload" }, { var: "upload_id" }]
+      q: { exist: ["upload_id"] }
+      rb: { kind: "raw", media: "application/offset+octet-stream", binary: true }
+      t: { req: "\`reqdata\`", res: "\`body\`" }
+    } ] }
+  }
+}
+
+main: kit: flow: BasicUploadFlow: { entity: "upload", kind: "basic", name: "BasicUploadFlow", step: [] }
+`
+
+
 export {
+  APP_SESSION_MODEL,
   CODEC_CASES,
   CODEC_MODEL,
+  SESSION_MODEL,
 }

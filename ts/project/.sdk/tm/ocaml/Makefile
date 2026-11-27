@@ -83,7 +83,7 @@ CODEC_SRC = $(wildcard codec/form_codec.ml codec/multipart_codec.ml \
   codec/raw_codec.ml codec/handle_codec.ml)
 
 RUNTIME = utility/vregex.ml utility/voxgig_struct.ml sdk_json.ml \
-  sdk_types.ml sdk_helpers.ml sdk_schema.ml sdk_prepare_auth.ml \
+  sdk_types.ml sdk_helpers.ml sdk_sha2.ml sdk_schema.ml sdk_prepare_auth.ml \
   sdk_binary.ml $(CODEC_SRC) sdk_codec.ml \
   sdk_runtime.ml sdk_features.ml $(FEATURE_SRC)
 
@@ -114,12 +114,12 @@ CONCURRENCY_SRC = $(RUNTIME) sdk_config.ml $(ENTITIES) sdk_client.ml sdk_error.m
 # feature suites, summary last.
 SDK_TEST = $(RUNTIME) sdk_config.ml $(ENTITIES) sdk_client.ml sdk_error.ml \
   test/testutil.ml test/harness.ml \
-  test/t_pipeline.ml test/t_feature.ml test/custom_utility.ml \
-  $(ENTITY_TESTS) $(CLEAN_TESTS) $(DOC_TESTS) $(FEATURE_TESTS) test/t_main.ml
+  test/t_pipeline.ml test/t_feature.ml test/t_transfer.ml test/custom_utility.ml \
+  test/file_content.ml test/filecontent_test.ml $(ENTITY_TESTS) $(CLEAN_TESTS) $(DOC_TESTS) $(FEATURE_TESTS) test/t_main.ml
 
 # The feature suite alone.
 FEATURE_SUITE = $(RUNTIME) sdk_config.ml $(ENTITIES) sdk_client.ml sdk_error.ml \
-  test/testutil.ml test/harness.ml test/t_feature.ml test/t_main.ml
+  test/testutil.ml test/harness.ml test/t_feature.ml test/t_transfer.ml test/t_main.ml
 
 # Every body point through a local listener, when the SDK has codecs.
 CODEC_TESTS = $(wildcard test/codec_test.ml)

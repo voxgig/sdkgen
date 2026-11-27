@@ -1,10 +1,12 @@
 
-import { cmp, Content, File, fact } from '@voxgig/sdkgen'
+import { cmp, Content, File, fact, featureDocs } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
+
+import { fileSeed } from './fileexample_ts'
 
 
 const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
@@ -33,7 +35,19 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
       }
     }
   })
-  const seedLiteral = JSON.stringify({ entity: seedEntities })
+  // The records and slot content the file examples read.
+  const files = fileSeed(model, Object.values(entity)
+    .filter((e: any) => e && false !== e.active && 'string' === typeof e.name))
+  for (const [name, records] of Object.entries(files.entity)) {
+    seedEntities[name] = { ...seedEntities[name], ...records }
+  }
+  const seedLiteral = JSON.stringify({
+    entity: seedEntities,
+    ...(0 < Object.keys(files.binary).length ? { binary: files.binary } : {}),
+  })
+  // The examples of an SDK with the binary feature turn it on.
+  const sdkopts = featureDocs(model, target).some((f: any) => 'binary' === f.name) ?
+    ' + \', \' + JSON.stringify({ feature: { binary: { active: true } } })' : ''
 
   File({ name: 'readme_examples.test.ts' }, () => {
     Content(`// Completeness gate over every TypeScript example in this SDK's docs.
@@ -81,7 +95,7 @@ const SDK_ROOT = Path.join(__dirname, '..').split(Path.sep).join('/')
 // network. Snippet client construction is rewritten to seed this.
 const TEST_SEED = ${seedLiteral}
 const SEED_ARG = JSON.stringify(TEST_SEED)
-const SEEDED_CTOR = SDK_NAME + '.test(' + SEED_ARG + ')'
+const SEEDED_CTOR = SDK_NAME + '.test(' + SEED_ARG${sdkopts} + ')'
 
 // The client VARIABLE, not the word: a package name carries the word between
 // hyphens (@voxgig-sdk/multifon-client-sdk).

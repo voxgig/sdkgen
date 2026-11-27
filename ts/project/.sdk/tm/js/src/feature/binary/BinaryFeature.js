@@ -3,6 +3,7 @@
 const { BaseFeature } = require('../base/BaseFeature')
 const { BinarySourceBase, isBlob, isBytes, isSource, toBytes } = require('../../utility/BinaryUtility')
 const { RAW_BODY, headerValue, isStream } = require('../../utility/MediaUtility')
+const { BinarySessions, sessionAnswer } = require('./BinarySession')
 
 
 const PROGRESS_INTERVAL = 100
@@ -165,6 +166,7 @@ class BinaryFeature extends BaseFeature {
   _mine = new WeakSet()
   _info = new WeakMap()
   _tokens = new WeakMap()
+  _sessions = new BinarySessions(this)
 
   init(ctx, options) {
     this._options = options || {}
@@ -202,6 +204,12 @@ class BinaryFeature extends BaseFeature {
   }
 
 
+  // An upload session entity's driver: send(), token() and resume().
+  session(entity, def) {
+    return this._sessions.driver(entity, def)
+  }
+
+
   info(entity, slot) {
     const info = this._info.get(entity)?.[slot]
     return null == info ? undefined : JSON.parse(JSON.stringify(info))
@@ -231,6 +239,10 @@ class BinaryFeature extends BaseFeature {
       headers[name] = String(value)
     }
 
+    for (const [name, value] of Object.entries(transfer.session?.headers || {})) {
+      set(name, value)
+    }
+
     if ('read' === transfer.direction) {
       if (null != transfer.range) {
         set('range', rangeHeader(transfer.range))
@@ -257,6 +269,8 @@ class BinaryFeature extends BaseFeature {
   // What an upload's answer says of the stored version.
   PreDone(ctx) {
     const transfer = ctx.transfer
+    sessionAnswer(transfer, ctx.result?.headers)
+    this._sessions.done(ctx)
     if (null == transfer || !this._mine.has(transfer) || 'write' !== transfer.direction) {
       return
     }

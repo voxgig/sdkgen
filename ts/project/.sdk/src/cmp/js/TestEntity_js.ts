@@ -130,7 +130,8 @@ const TestEntity = cmp(function TestEntity(props: any) {
         const fileflow = getModelPath(model, `main.${KIT}.flow.File${nom(entity, 'Name')}Flow`, { required: false })
 
         const dobasic = basicflow && true === basicflow.active
-        const dofile = fileflow && true === fileflow.active && 'file' === fileflow.kind
+        const dofile = fileflow && true === fileflow.active && 'file' === fileflow.kind &&
+          (null == (entity as any).session || false === (entity as any).session.active)
         const liveFacts = Object.fromEntries(Object.values(entity.op || {}).flatMap((op: any) =>
           (op.points || []).map((point: any) => [point.m + ' ' + point.o, boundedFacts(pointFacts(ctx$, point))])))
 

@@ -63,6 +63,11 @@ class BinarySource extends BinarySourceBase {
     yield isBlob(this.data) ? new Uint8Array(await this.data.arrayBuffer()) :
       this.data
   }
+
+  async *openAt(_ctx, offset) {
+    yield isBlob(this.data) ? new Uint8Array(await this.data.slice(offset).arrayBuffer()) :
+      this.data.subarray(offset)
+  }
 }
 
 

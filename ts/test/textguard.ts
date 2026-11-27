@@ -113,7 +113,37 @@ function overlay(src: string): string {
   return out
 }
 
-const API = overlay(API_MODEL)
+// An entity with a binary slot read and written by its action, so the
+// documents of an entity's files are generated under every variation.
+const SLOT_ENTITY = `
+main: kit: entity: zqzz: {
+  alias: field: {}
+  name: "zqzz"
+  id: { field: "id", name: "id" }
+  field: { id: { name: "id", kind: "field", type: "\`$STRING\`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" } }
+  op: {
+    load: { name: "load", points: [ {
+      g: { params: [ { k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`", ex: "z01" } ] }
+      m: "GET", o: "/zqzz/{id}/clip", s: [{ lit: "zqzz" }, { var: "id" }, { lit: "clip" }]
+      q: { "$action": "clip", exist: ["id"] }
+      rs: { kind: "raw", media: "audio/wav", binary: true }
+      t: { req: "\`reqdata\`", res: "\`body\`" }
+    } ] }
+    update: { name: "update", points: [ {
+      g: { params: [ { k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`", ex: "z01" } ] }
+      m: "PUT", o: "/zqzz/{id}/clip", s: [{ lit: "zqzz" }, { var: "id" }, { lit: "clip" }]
+      q: { "$action": "clip", exist: ["id"] }
+      rb: { kind: "raw", media: "audio/wav", binary: true }
+      t: { req: "\`reqdata\`", res: "\`body\`" }
+    } ] }
+  }
+}
+
+main: kit: flow: BasicZqzzFlow: { entity: "zqzz", kind: "basic", name: "BasicZqzzFlow", step: [] }
+`
+
+const API = overlay(API_MODEL) + SLOT_ENTITY
 
 // The SDK targets, which share one document layout; a consumer switches
 // every phase off and is a different product.

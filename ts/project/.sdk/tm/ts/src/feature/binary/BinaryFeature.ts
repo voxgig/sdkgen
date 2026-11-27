@@ -4,6 +4,7 @@ import { BaseFeature } from '../base/BaseFeature'
 import { FEATURE_PLUGINS } from '../../Config'
 import { BinarySourceBase, isBlob, isBytes, isSource, toBytes } from '../../utility/BinaryUtility'
 import { RAW_BODY, headerValue, isStream } from '../../utility/MediaUtility'
+import { BinarySessions, sessionAnswer } from './BinarySession'
 
 
 const PROGRESS_INTERVAL = 100
@@ -184,6 +185,7 @@ class BinaryFeature extends BaseFeature {
   _mine: WeakSet<object> = new WeakSet()
   _info: WeakMap<object, Record<string, any>> = new WeakMap()
   _tokens: WeakMap<object, Record<string, any>> = new WeakMap()
+  _sessions: BinarySessions = new BinarySessions(this)
 
 
   init(ctx: Context, options: FeatureOptions): void {
@@ -222,6 +224,12 @@ class BinaryFeature extends BaseFeature {
   }
 
 
+  // An upload session entity's driver: send(), token() and resume().
+  session(entity: any, def: any): any {
+    return this._sessions.driver(entity, def)
+  }
+
+
   info(entity: object, slot: string): Record<string, any> | undefined {
     const info = this._info.get(entity)?.[slot]
     return null == info ? undefined : JSON.parse(JSON.stringify(info))
@@ -252,6 +260,10 @@ class BinaryFeature extends BaseFeature {
       headers[name] = String(value)
     }
 
+    for (const [name, value] of Object.entries(transfer.session?.headers || {})) {
+      set(name, value)
+    }
+
     if ('read' === transfer.direction) {
       if (null != transfer.range) {
         set('range', rangeHeader(transfer.range))
@@ -279,6 +291,8 @@ class BinaryFeature extends BaseFeature {
   // What an upload's answer says of the stored version.
   PreDone(this: any, ctx: any): void {
     const transfer = ctx.transfer
+    sessionAnswer(transfer, ctx.result?.headers)
+    this._sessions.done(ctx)
     if (null == transfer || !this._mine.has(transfer) || 'write' !== transfer.direction) {
       return
     }

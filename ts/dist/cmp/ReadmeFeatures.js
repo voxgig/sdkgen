@@ -5,6 +5,7 @@ const jostraca_1 = require("jostraca");
 const component_1 = require("../helpers/component");
 const optional_1 = require("../helpers/optional");
 const FeatureDocs_1 = require("./FeatureDocs");
+const ReadmeFiles_1 = require("./ReadmeFiles");
 const ReadmeFeatures = (0, component_1.cmp)(function ReadmeFeatures(props) {
     const { target, ctx$ } = props;
     const { model } = ctx$;
@@ -68,6 +69,9 @@ Activate a feature by name in the \`feature\` client option:
 ${f.title}.
 
 `);
+        if ('binary' === f.name) {
+            (0, ReadmeFiles_1.ReadmeFeatureFiles)({ target });
+        }
         if (0 < f.options.length) {
             ReadmeFeatureOptions({ feature: f });
         }

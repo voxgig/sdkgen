@@ -94,9 +94,17 @@ const RAW_BINARY_OP = {
   points: [{ rb: { kind: 'raw', media: 'audio/wav', binary: true } }],
 }
 
+// The plugins the streamed tier needs; a later tier's are its own.
+const STREAMED_PLUGINS = ['digest', 'fs', 'stream']
+
+function shippedPlugins(files: string[], names: string[]): string[] {
+  return names.filter((name) => (BINARY_FEATURE.plugin[name].path || []).some((p: string) =>
+    files.some((f) => f.startsWith(p) || f === p)))
+}
+
 function streamedShipped(target: string): { feature: boolean, plugins: string[], suites: string[] } {
   const files = walk(Path.join(TM, target))
-  const plugins = Object.keys(BINARY_FEATURE.plugin).sort().filter((name) =>
+  const plugins = STREAMED_PLUGINS.filter((name) =>
     (BINARY_FEATURE.plugin[name].path || []).some((p: string) =>
       files.some((f) => f.startsWith(p) || f === p)))
   const suites = files.filter((f) => f.split('/').includes('binary') &&
@@ -120,6 +128,21 @@ function resumeTargets(): string[] {
   const src = readFileSync(Path.resolve(__dirname, '..', 'test', 'generatedcompile.test.ts'), 'utf8')
   const m = /const RESUME_TARGETS = \[([^\]]*)\]/.exec(src)
   ok(null != m, 'the compile suite has no RESUME_TARGETS')
+  return [...m![1].matchAll(/'([\w-]+)'/g)].map((x) => x[1]).sort()
+}
+
+
+// What the resumable tier requires of a target's upload sessions, as data:
+// both dialect plugins' declared paths in its templates, and a row in the
+// compile suite's SESSION_TARGETS, whose lane requires the suite's
+// `binary: session ran N case(s), 0 failed` line. A target that ships either
+// dialect has both and the lane, whatever its tier says yet.
+const SESSION_PLUGINS = ['session-rufh', 'session-tus']
+
+function sessionLaneTargets(): string[] {
+  const src = readFileSync(Path.resolve(__dirname, '..', 'test', 'generatedcompile.test.ts'), 'utf8')
+  const m = /const SESSION_TARGETS = \[([^\]]*)\]/.exec(src)
+  ok(null != m, 'the compile suite has no SESSION_TARGETS')
   return [...m![1].matchAll(/'([\w-]+)'/g)].map((x) => x[1]).sort()
 }
 
@@ -158,8 +181,7 @@ describe('codec tier', () => {
       if (atTier(TARGETS[t], 'streamed')) {
         ok(gated, t + ': the binary feature is not gated to it (provides.binary)')
         ok(shipped.feature, t + ': no binary feature source')
-        deepStrictEqual(shipped.plugins.filter((p) => !RESUMABLE_PLUGINS.includes(p)),
-          Object.keys(BINARY_FEATURE.plugin).filter((p) => !RESUMABLE_PLUGINS.includes(p)).sort(),
+        deepStrictEqual(shipped.plugins, STREAMED_PLUGINS,
           t + ': a binary plugin\'s declared paths are missing')
         strictEqual(shipped.suites.length, 1, t + ': no binary suite, or more than one: ' + shipped.suites)
         ok(lane, t + ': no binary lane in generatedcompile.test.ts')
@@ -187,14 +209,27 @@ describe('codec tier', () => {
         return
       }
       const shipped = streamedShipped(t)
+      const resumable = shippedPlugins(walk(Path.join(TM, t)), RESUMABLE_PLUGINS)
       for (const name of RESUMABLE_PLUGINS) {
-        ok(shipped.plugins.includes(name), t + ': no ' + name + ' plugin')
+        ok(resumable.includes(name), t + ': no ' + name + ' plugin')
       }
       const suite = readFileSync(Path.join(TM, t, shipped.suites[0]), 'utf8')
       for (const line of RESUMABLE_LINES) {
         ok(suite.includes(line), t + ': its binary suite never prints ' + line)
       }
       ok(resumeTargets().includes(t), t + ': not in RESUME_TARGETS')
+    })
+  }
+
+  for (const t of SDK_TARGETS) {
+    test(t + ': drives upload sessions exactly where it ships them', () => {
+      const shipped = shippedPlugins(walk(Path.join(TM, t)), SESSION_PLUGINS)
+      const lane = sessionLaneTargets().includes(t)
+      if (atTier(TARGETS[t], 'resumable') || 0 < shipped.length || lane) {
+        deepStrictEqual(shipped, SESSION_PLUGINS, t + ': a session dialect plugin\'s paths are missing')
+        ok(lane, t + ': ships session dialects with no row in SESSION_TARGETS')
+        ok(atTier(TARGETS[t], 'streamed'), t + ': sessions below the streamed tier')
+      }
     })
   }
 

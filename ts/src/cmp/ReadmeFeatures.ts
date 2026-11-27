@@ -3,6 +3,7 @@ import { cmp } from '../helpers/component'
 
 import { optionalComponent } from '../helpers/optional'
 import { featureDocs, codeList, honoursActivationOrder } from './FeatureDocs'
+import { ReadmeFeatureFiles } from './ReadmeFiles'
 import type { FeatureDoc } from './FeatureDocs'
 
 
@@ -80,6 +81,10 @@ Activate a feature by name in the \`feature\` client option:
 ${f.title}.
 
 `)
+
+    if ('binary' === f.name) {
+      ReadmeFeatureFiles({ target })
+    }
 
     if (0 < f.options.length) {
       ReadmeFeatureOptions({ feature: f })

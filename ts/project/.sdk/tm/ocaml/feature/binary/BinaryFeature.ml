@@ -236,8 +236,9 @@ let make ?(plugins : binary_plugin list = []) () : feature =
   let guarded fn =
     while not (Atomic.compare_and_set lock false true) do () done;
     Fun.protect ~finally:(fun () -> Atomic.set lock false) fn in
+  (* A transfer record is known by identity while its operation runs, and
+   * dropped from this list when the operation returns. *)
   let flight : xfer list ref = ref [] in
-  let infos : (entity_obj * (string * transfer_info) list) list ref = ref [] in
 
   let flag key dflt = match getp !options key with Bool b -> b | _ -> dflt in
 
@@ -262,9 +263,7 @@ let make ?(plugins : binary_plugin list = []) () : feature =
     | Some info ->
       let ent = x.x_call.bc_entity in
       guarded (fun () ->
-          let slots = Option.value (List.assq_opt ent !infos) ~default:[] in
-          let slots = (x.x_call.bc_slot, info) :: List.remove_assoc x.x_call.bc_slot slots in
-          infos := (ent, slots) :: List.filter (fun (e, _) -> e != ent) !infos) in
+          ent.e_info <- (x.x_call.bc_slot, info) :: List.remove_assoc x.x_call.bc_slot ent.e_info) in
 
   let tick_of (tmap : value) (ctrl : value) =
     let last = ref neg_infinity in
@@ -641,9 +640,7 @@ let make ?(plugins : binary_plugin list = []) () : feature =
         ent);
 
     ba_info = (fun ent slot ->
-        guarded (fun () ->
-            Option.bind (List.assq_opt ent !infos) (fun slots ->
-                Option.map copy_info (List.assoc_opt slot slots))));
+        guarded (fun () -> Option.map copy_info (List.assoc_opt slot ent.e_info)));
 
     ba_plugins = plugins;
   } in

@@ -1,6 +1,6 @@
 
 import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, safeVarName, exampleVarName, jsKey, entityOps, bodyNote, listMatchArg, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, clientOptions, requiredItems } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures } from '@voxgig/sdkgen'
+import { ReadmeRefFeatures, ReadmeRefFiles } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,6 +8,7 @@ import {
 } from '@voxgig/apidef'
 
 import { exampleValue } from './utility_js'
+import { fileLang } from './fileexample_js'
 
 
 const OP_SIGNATURES: Record<string, { sig: string, returns: string, desc: string }> = {
@@ -353,6 +354,7 @@ ${updateLines}  // ${'patch' === opname ? 'Only the fields to change' : 'Fields 
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
             const note = bodyNote(ent.op[opname], {
               tier: codecTier(target),
+              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
               values: 'a `Buffer`, `Uint8Array`, `ArrayBuffer`, `Blob`, stream or string',
               once: 'a stream',
               source: 'a source made by `client.binary.bytes(data, { name, type })`, a `Blob` or a `File`',
@@ -362,6 +364,8 @@ ${updateLines}  // ${'patch' === opname ? 'Only the fields to change' : 'Fields 
         })
       }
 
+
+      ReadmeRefFiles({ target, entity: ent, lang: fileLang(model, ent, target) })
 
       // Common methods
       Content(`### Common Methods

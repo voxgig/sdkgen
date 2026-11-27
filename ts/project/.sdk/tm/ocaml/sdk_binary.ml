@@ -116,6 +116,9 @@ let plan_open (ctx : ctx) (plan : body_plan) : unit -> string option =
     try next ()
     with
     | Sdk_error_exc e | Body_error e -> plan.bp_failure <- Some e; raise (Sdk_error_exc e)
+    | Failure msg ->
+      let e = mk_error "binary_source_refused" msg in
+      plan.bp_failure <- Some e; raise (Sdk_error_exc e)
 
 let header_value (headers : value) (name : string) : string =
   let want = String.lowercase_ascii name in
@@ -240,3 +243,22 @@ let body_items (body : value) (data : value) (lifted : (string * lifted) list) :
             | LSource _ -> [item l]
             | LValue v -> of_value v) given)
     names
+
+(* The bytes a transfer moved, for a record of it; never the bytes
+ * themselves: its count, else a read's in-memory bytes, else the request
+ * body's size. *)
+let transfer_moved (ctx : ctx) : (string * string * int) option =
+  match ctx.c_ctrl.ctrl_transfer with
+  | Map _ as t ->
+    let direction = match getp t "direction" with Str d -> d | _ -> "" in
+    let bytes = match getp t "count" with
+      | Num n -> int_of_float n
+      | _ ->
+        if direction = "read" then (match getp t "bytes" with Str b -> String.length b | _ -> 0)
+        else match ctx.c_spec with
+          | Some sp -> (match sp.sp_plan with
+              | Some plan -> Option.value (plan_size plan) ~default:0
+              | None -> (match sp.sp_body with Str b -> String.length b | _ -> 0))
+          | None -> 0 in
+    Some ((match getp t "slot" with Str sl -> sl | _ -> ""), direction, bytes)
+  | _ -> None

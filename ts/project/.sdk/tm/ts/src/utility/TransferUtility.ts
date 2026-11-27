@@ -90,6 +90,27 @@ function registerCapability(ctx: any, url: URL): void {
 }
 
 
+// A Location an answer gives on another origin than the request's names a
+// resource there, such as an upload session: a capability from the moment
+// the answer arrives.
+function registerLocation(ctx: any, requested: any, response: any): void {
+  const headers = response?.headers
+  const location = 'function' === typeof headers?.get ? headers.get('location') :
+    headers?.location ?? headers?.Location
+  if ('string' !== typeof location || '' === location) {
+    return
+  }
+  try {
+    const from = new URL(String(requested))
+    const to = new URL(location, from)
+    if (to.origin !== from.origin) {
+      registerCapability(ctx, to)
+    }
+  }
+  catch (_e) { }
+}
+
+
 function loopback(url: URL): boolean {
   return LOOPBACK.includes(url.hostname.toLowerCase())
 }
@@ -429,6 +450,7 @@ export {
   isUpload,
   redirectRefused,
   registerCapability,
+  registerLocation,
   resendBody,
   timedTransfer,
   transferHosts,

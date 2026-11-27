@@ -1050,6 +1050,27 @@ let encode_body (ctx : ctx) (kind : string) (data : value) : value =
        | EBytes b -> Str b
        | EPlan plan -> set_plan ctx plan)
 
+(* A caller's bare reader given as the raw body, not a stream source: read
+ * into memory before the first attempt, within maxBuffer, so that a retry
+ * sends the same bytes. Past the bound the read stops before any request. *)
+let read_within (ctx : ctx) (reader : value) : value =
+  let max = match getp ctx.c_options "maxBuffer" with
+    | Num n -> int_of_float n
+    | _ -> (match getp (Sdk_schema.opt_spec_value ()) "maxBuffer" with Num n -> int_of_float n | _ -> 16777216) in
+  let b = Buffer.create 1024 in
+  let rec go () =
+    match call_vfn reader Noval with
+    | Str c ->
+      Buffer.add_string b c;
+      if Buffer.length b > max then
+        raise (Body_error (mk_error "binary_too_large"
+                             ("A stream given as the body is read into memory before it is sent, and this one is longer than maxBuffer (" ^
+                              string_of_int max ^ " bytes): send it as Sdk_binary.stream client reader, which the binary feature streams.")));
+      go ()
+    | _ -> () in
+  go ();
+  Str (Buffer.contents b)
+
 (* A refusal raises Body_error, which make_spec turns into the operation's
  * error. *)
 let prepare_body_util (ctx : ctx) : value =
@@ -1064,6 +1085,7 @@ let prepare_body_util (ctx : ctx) : value =
       (match List.assoc_opt raw_body_key lifted with
        | Some (LSource s) when Sdk_binary.in_memory s -> Str s.bs_data
        | Some (LSource s) -> set_plan ctx { bp_parts = [PSource s]; bp_type = s.bs_type; bp_failure = None }
+       | Some (LValue (Func _ as reader)) -> read_within ctx reader
        | Some (LValue v) -> v
        | None -> Noval)
     else begin
@@ -1827,6 +1849,77 @@ let getonly_refusal (ctx : ctx) (fullurl : string) (fetchdef : value) : sdk_erro
       ("[GET-ONLY GUARD] blocked " ^ meth ^ " " ^ path))
   end
 
+(* A file transfer is bounded by a connect and an idle limit, never by a
+ * deadline on the whole exchange. The SDK ships no transport and cannot
+ * interrupt a supplied system.fetch, so the limits are checked where it
+ * sees time pass: connect when the fetch first pulls the request body or
+ * returns, idle at each pull of the request body and each chunk of the
+ * response stream. The clock is options.feature.binary.now when given (a
+ * suite's), else the process clock of Sdk_helpers. *)
+let timed_transfer (options : value) (fetchdef : value) (send : value -> value * sdk_error option)
+  : value * sdk_error option =
+  let bopts = getpath_s options "feature.binary" in
+  let limit key dflt = match getp bopts key with Num n when n >= 0. -> n | _ -> dflt in
+  let connect = limit "connect" 10000. and idle = limit "idle" 30000. in
+  if connect <= 0. && idle <= 0. then send fetchdef
+  else begin
+    let now () = match getp bopts "now" with
+      | Func _ as f -> (match call_vfn f Noval with Num n -> n | _ -> default_now_ms ())
+      | _ -> default_now_ms () in
+    let start = now () in
+    let last = ref start and moved = ref false and expired = ref None in
+    let expire kind ms =
+      let e = mk_error "timeout"
+          ("File transfer " ^ (if kind = "connect" then "did not start within its connect timeout"
+                               else "moved no byte within its idle timeout") ^
+           " of " ^ string_of_int (int_of_float ms) ^ "ms") in
+      expired := Some e;
+      raise (Sdk_error_exc e) in
+    (* Each byte moved resets idle; once a limit has expired nothing is read again. *)
+    let tick () =
+      (match !expired with Some e -> raise (Sdk_error_exc e) | None -> ());
+      let t = now () in
+      if not !moved then begin
+        moved := true;
+        if connect > 0. && t -. start > connect then expire "connect" connect
+      end
+      else if idle > 0. && t -. !last > idle then expire "idle" idle;
+      last := t in
+    let wrap reader = Func (fun _ v _ _ ->
+        (match !expired with Some e -> raise (Sdk_error_exc e) | None -> ());
+        let r = call_vfn reader v in
+        (match r with Str _ -> tick () | _ -> ());
+        r) in
+    let fd = empty_map () in
+    List.iter (fun k -> setp fd k (getp fetchdef k)) (keysof fetchdef);
+    (match getp fetchdef "body" with Func _ as b -> setp fd "body" (wrap b) | _ -> ());
+    (match getp fetchdef "reopen" with
+     | Func _ as r -> setp fd "reopen" (Func (fun _ v _ _ -> wrap (call_vfn r v)))
+     | _ -> ());
+    match send fd with
+    | exception Sdk_error_exc e when e.err_code = "timeout" -> (Noval, Some e)
+    | (res, err) ->
+      match res with
+      | Map _ ->
+        (match tick () with
+         | exception Sdk_error_exc e -> (Noval, Some e)
+         | () ->
+           let cancel () = match getp res "cancel" with
+             | Func _ as c -> (try ignore (call_vfn c Noval) with _ -> ())
+             | _ -> () in
+           List.iter (fun key ->
+               match getp res key with
+               | Func _ as st ->
+                 setp res key (Func (fun _ v _ _ ->
+                     (match !expired with Some e -> cancel (); raise (Sdk_error_exc e) | None -> ());
+                     let r = call_vfn st v in
+                     (match r with Str _ -> (try tick () with e -> cancel (); raise e) | _ -> ());
+                     r))
+               | _ -> ()) ["stream"; "body"];
+           (res, err))
+      | _ -> (res, err)
+  end
+
 let fetcher_util (ctx : ctx) (fullurl : string) (fetchdef : value) : (value * sdk_error option) =
   let client = cc ctx in
   if client.cl_mode <> "live" then
@@ -1841,10 +1934,14 @@ let fetcher_util (ctx : ctx) (fullurl : string) (fetchdef : value) : (value * sd
       let sys_fetch = getpath_s options "system.fetch" in
       match sys_fetch with
       | Func _ ->
-        let out = call_vfn sys_fetch (ja [Str fullurl; fetchdef]) in
-        (match get_str out "__err__" with
-         | Some msg -> (Noval, Some (ctx_make_error ctx "fetch_system" msg))
-         | None -> (out, None))
+        let send fd =
+          let out = call_vfn sys_fetch (ja [Str fullurl; fd]) in
+          (match get_str out "__err__" with
+           | Some msg -> (Noval, Some (ctx_make_error ctx "fetch_system" msg))
+           | None -> (out, None)) in
+        (match getp fetchdef "transfer" with
+         | Map _ -> timed_transfer options fetchdef send
+         | _ -> send fetchdef)
       | Noval | Null ->
         (* No live HTTP transport is bundled (dependency-free build); tests
          * run against the test-feature mock or a system.fetch injection. *)

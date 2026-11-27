@@ -10,7 +10,7 @@ import {
   opRequestShape, opTypeName, OP_SUFFIX, entityClassName, entityConstructorName, pickExampleEntity,
   opReachable, opNeedsAction, opNeedsHandle, entityOps, introOps, guardFlowSteps, ungeneratedOps, warnUngeneratedOps,
   entityIdField, pointPlaceholders, requiredItems, matchArg, requestExampleItems, dataArg,
-  entitySlots, modelCodecs, codecExcludes, fileContentDigest,
+  entitySlots, modelCodecs, codecExcludes, fileContentDigest, activeArgs, opParams,
 } from '../dist/sdkgen.js'
 import { targetOrigins, resolvesBundled, resolveSource, BUNDLED } from '../dist/action/resolve.js'
 
@@ -1232,5 +1232,30 @@ describe('fileContentDigest', () => {
     strictEqual(fileContentDigest('bytes', 0, 3), sha(Buffer.alloc(0)))
     strictEqual(fileContentDigest('text', 3, 95), sha(Buffer.from('\n\n&', 'latin1')))
     strictEqual(fileContentDigest('text', 4, 94), sha(Buffer.from('~~%%', 'latin1')))
+  })
+})
+
+
+// A session dialect's own headers are switched off in the model: they are no
+// argument of the operation anywhere the generator reads one.
+describe('an argument switched off is no argument', () => {
+  const g = {
+    params: [{ n: 'id', k: 'param', r: true }],
+    query: [{ n: 'trace', k: 'query', r: true, a: false }, { n: 'page', k: 'query', r: false }],
+    header: [{ n: 'upload_offset', or: 'Upload-Offset', k: 'header', r: true, a: false },
+      { n: 'x_trace', or: 'X-Trace', k: 'header', r: false }],
+  }
+
+  test('activeArgs drops it from every kind', () => {
+    deepStrictEqual(activeArgs(g), {
+      params: [{ n: 'id', k: 'param', r: true }],
+      query: [{ n: 'page', k: 'query', r: false }],
+      header: [{ n: 'x_trace', or: 'X-Trace', k: 'header', r: false }],
+    })
+  })
+
+  test('a typed signature leaves it out', () => {
+    const names = opParams({ points: [{ g, q: { exist: ['id'] } }] }).map((p: any) => p.n).sort()
+    deepStrictEqual(names, ['id', 'page'])
   })
 })

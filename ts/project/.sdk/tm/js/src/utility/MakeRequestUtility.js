@@ -3,6 +3,7 @@ const { Response } = require('../Response')
 const { Result } = require('../Result')
 const { BodyPlan } = require('./BinaryUtility')
 const { isStream, readStreamWithin } = require('./MediaUtility')
+const { registerLocation } = require('./TransferUtility')
 
 async function makeRequest(ctx) {
   // PreRequest feature hook has already provided a result.
@@ -64,6 +65,7 @@ async function makeRequest(ctx) {
       response = new Response({ err: abortError(ctx, fetched) })
     }
     else {
+      registerLocation(ctx, fetchdef.url, fetched)
       response = new Response(fetched)
     }
   }

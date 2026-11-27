@@ -102,7 +102,7 @@ its entity, named for the action. An entity whose own `load` answers bytes
 has an unnamed slot as well. A target at the `encoded` tier gives such an
 entity a `binary(slot)` method, whose handle has two calls: `bytes()` runs
 the slot's `load` and resolves to the body, and `put(source)` runs its
-`update`, or its `create` where that is the only writer, and resolves to the
+`update`, else its `patch`, else its `create`, and resolves to the
 entity. A slot's other methods fail with `binary_feature_inactive`. A plain
 operation on a route that answers bytes is refused with
 `binary_sink_required`, whose message names the handle.
@@ -129,6 +129,38 @@ a body yet.
 | `response_too_large` | A raw text body past `maxBuffer`. |
 | `binary_feature_inactive` | A binary handle method that needs the binary feature. |
 | `binary_slot_unknown`, `binary_slot_direction` | A slot the entity lacks, or a read or write the slot does not offer. |
+
+### Files: what a project declares and reads
+
+Everything a generated SDK knows about files comes from these model keys.
+The task-first guide is [Move files with a generated SDK](../how-to/move-files.md).
+
+| Key | Where | Meaning |
+| --- | --- | --- |
+| `rb`, `rs` with `kind: raw` and `binary: true` | a point | A body of bytes. An action whose points carry one is a slot of its entity; nothing else declares a slot. `entitySlots(entity)` derives them. |
+| `bn.max` | a binary point | The size bound the definition declares for the bytes. In generated code and documents, only a ts or js REFERENCE reads it, as the slot's size bound. |
+| `bn.field`, `bn.head` | a binary point | The record field holding the slot's metadata, and a `HEAD` declared on the route. Carried in the model; read by nothing in this release. |
+| `codec.tier` | `main.kit.target.<t>` | How far the target moves bodies that are not JSON; see the target table below. |
+| `provides.binary` | `main.kit.target.<t>` | The applicability tag the `binary` feature `needs`. A target that does not declare it gets none of the feature's source, and its documents never name the feature. `ts` and `js` declare it. |
+| `plugin.<p>.active` | `main.kit.feature.binary` | Turns on the `stream`, `fs` or `digest` plugin; each is `false` until the project sets it. An inactive plugin's files are not generated. |
+| `plugin.<p>.path` | `main.kit.feature.binary` | The plugin's folders in each target's template tree, which the trim drops when the plugin is inactive. |
+| `plugin.<p>.def.<lang>` | `main.kit.feature.binary` | The exported plugin object and its module, which the generated config lists for the feature. The feature reads its plugins from that list and imports no plugin file. |
+| `plugin.<p>.needs` | `main.kit.feature.binary` | What the plugin's files require of the platform: `fs` for `fs`, `crypto` for `digest`. Recorded; generation gates nothing on it in this release. |
+| `main.kit.flow.File<Name>Flow` | the model | A flow of `kind: file`, which apidef writes beside the basic flow for an entity with file routes. Its steps carry `f`, the content each step moves (`via`, `action`, `field`, `dir`, `content`, `size`, `seed`). |
+| `config.optspec.binary` | `main.kit.feature.test` | The `test` feature's `binary` option: bytes to seed per entity, record and slot. See [the `test` feature](./features.md#test). |
+
+A project turns the feature's plugins on in its own model:
+
+```aontu
+main: kit: feature: binary: plugin: { stream: active: true, fs: active: true, digest: active: true }
+```
+
+The `ts` and `js` targets turn an active file flow into a generated entity
+test named `file`. Each step's content is checked against a SHA-256 the
+generator computes from the same rule, and the test prints
+`file: <FlowName> moved <N> transfer(s), <M> left to a live run`; a step
+that moves text runs live only and is counted in `M`. Pinned by the file
+flow lane of `ts/test/generatedcompile.test.ts`.
 
 ## `.aontu` / aontu syntax primer
 

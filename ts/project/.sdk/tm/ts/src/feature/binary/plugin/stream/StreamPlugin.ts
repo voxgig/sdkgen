@@ -45,7 +45,13 @@ class BinaryStreamSource extends BinarySourceBase {
     return this.#spent
   }
 
-  async *open(ctx: Context): AsyncIterable<Uint8Array> {
+  open(ctx: Context): AsyncIterable<Uint8Array> {
+    return this.openAt(ctx, 0)
+  }
+
+  // From an offset, the bytes before it are read and dropped: a stream
+  // cannot seek, and is read once either way.
+  async *openAt(ctx: Context, offset: number): AsyncIterable<Uint8Array> {
     if (this.#spent) {
       throw ctx.error('binary_source_spent', 'A stream source is read once, and this one ' +
         'has been: build a new one to send it again.')
@@ -58,7 +64,10 @@ class BinaryStreamSource extends BinarySourceBase {
         throw ctx.error('binary_source_refused', 'A stream source gave more than the ' +
           this.#size + ' bytes it declared.')
       }
-      yield chunk
+      const skip = Math.max(0, offset - (count - chunk.byteLength))
+      if (skip < chunk.byteLength) {
+        yield 0 === skip ? chunk : chunk.subarray(skip)
+      }
     }
     if (null != this.#size && count !== this.#size) {
       throw ctx.error('binary_source_refused', 'A stream source gave ' + count + ' of the ' +

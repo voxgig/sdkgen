@@ -102,6 +102,7 @@ let rec make (client : sdk_client) (entopts_in : value) : entity_obj =
     e_stream = (fun _ _ _ -> Seq.empty);
     e_binary = (fun slot -> raise (Sdk_error_exc (mk_error "binary_slot_unknown"
       ("Entity \\"${ocamlString(entity.name)}\\" has no binary slot \\"" ^ Option.value slot ~default:"" ^ "\\"."))));
+    e_info = [];
   } in
   let entctx = utility.u_make_context
       { (default_ctxspec ()) with cs_entity = Some ent; cs_entopts = Some entopts } (Some root) in

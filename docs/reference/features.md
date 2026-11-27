@@ -777,6 +777,11 @@ const client = MyapiSDK.test({
 })
 ```
 
+A seed's `digest`, such as `{ data, type, digest }`, is answered as given
+rather than computed, so a test can serve a file whose digest does not
+match. A record that a `create` adds where nothing was seeded is kept, and
+a following `load` in the same test finds it.
+
 **Notes.** `feature add test` runs automatically as part of `target add`,
 because every target's generated test suite depends on it. The inline
 `net` block covers the common simulation cases; reach for
@@ -1621,6 +1626,8 @@ SDK that does not turn it on:
 | `fs` | `client.binary.path(...)` sources, `save()`, `saveInto()` | `fs` |
 | `digest` | SHA-256 and SHA-512 checks of a download, and a digest sent with an upload | `crypto` |
 | `resume` | a `save()` that continues a broken download, and its resume token | nothing more |
+| `session-tus` | `send()` on an upload session that speaks `tus` 1.0.0 | nothing more |
+| `session-rufh` | `send()` on an upload session that speaks the IETF draft "Resumable Uploads for HTTP", revision 15 | nothing more |
 
 A method or source constructor whose plugin the SDK lacks fails with
 `binary_feature_inactive`, and the message names the plugin. A project turns
@@ -1648,6 +1655,8 @@ inside the response step, so `PreResult` and `PreDone` see final counts.
 | `idle` | `30000` | Milliseconds a file transfer may move no byte. `0` is no limit. Both limits replace a deadline on the whole exchange: see [`timeout`](#timeout). |
 | `attempts` | `5` | Attempts of one `save()` with the `resume` plugin, the first included. |
 | `restart` | `true` | A file that changed between attempts restarts from zero; `false` fails with `binary_changed` instead. |
+| `session.chunk` | `8388608` | Bytes an upload session sends per append. A server's declared maximum lowers it. |
+| `session.attempts` | `5` | Appends of an upload session that may fail in a row before `send()` gives up. |
 
 ```ts
 const client = new ProjectNameSDK({ feature: { binary: { active: true } } })
@@ -1666,6 +1675,7 @@ await audio.put(client.binary.path('./pilot-v2.wav'), { ifMatch: audio.info()?.e
 | --- | --- | --- |
 | `bytes(opts, ctrl)` | the bytes, within `maxBuffer` | `range`, `acceptWhole`, `ifMatch` |
 | `stream(opts, ctrl)` | a stream of chunks for `for await`, with `info` and `cancel()` | as `bytes` |
+| `open(opts, ctrl)` | the same stream as `stream()` | as `bytes` |
 | `pipe(sink, opts, ctrl)` | the entity; `sink` is a `WritableStream` or a function | as `bytes` |
 | `save(path, opts, ctrl)` | the entity | as `bytes`, and `overwrite`; with the `resume` plugin, `keepPartial` and `resume` |
 | `saveInto(dir, opts, ctrl)` | the entity | as `save`, and `name` |
@@ -1687,6 +1697,42 @@ A source is built in the caller's code: `client.binary.bytes(data)`, a
 `client.binary.path(file)`. A string is always content and never read as a
 path. A stream source is read once, and sending it again fails with
 `binary_source_spent`; nothing buffers it to make it repeatable.
+
+### Upload sessions
+
+An entity the model marks as a session (its `session` fact names a dialect,
+the operation that appends and the one that reads the offset) is an ordinary
+entity: `create` opens it, `load` reads it and `remove` abandons it. It also
+gains three methods:
+
+```ts
+const up = await client.Upload().create({ show_id, episode_id, slot: 'audio', size })
+await up.send(client.binary.path('./big.wav'), undefined, { progress })
+const token = up.token()
+await client.Upload().resume(token).send(client.binary.path('./big.wav'))
+```
+
+`send(source, opts, ctrl)` reads the offset the server holds, appends from it
+in chunks, and after a failed append reads the offset again and carries on,
+until the session holds the whole source; it resolves to the entity. Each
+offset read and each append is one run of the entity's own operation, so
+every hook and feature applies. The dialect's own headers are the plugin's
+to send: a caller never supplies them. A `409` answer moves the next append
+to the offset it names. An answer of `404` or `410` ends the call with
+`binary_session_expired`. Bytes, a `Blob`, a string, and a file source are
+sent again from any offset; a stream source is read once, so an append that
+fails after its bytes left ends the call with `binary_source_spent`.
+
+`token()` returns plain data: the entity, its match, the offset, the size and
+the session URL where the server gave one. It is a capability, registered as
+a secret when it is made, and the SDK writes it nowhere. `resume(token)`
+returns a new instance of the entity, ready to send; a token for another
+entity or dialect, or one that is malformed, fails with
+`binary_resume_invalid`. A session URL on another origin is followed by no
+append unless its host is in `hosts` (`binary_redirect_refused`), and a
+`Location` an answer gives on another origin is registered as a secret as
+the answer arrives. Without the dialect's plugin, `send()` fails with
+`binary_feature_inactive`, naming the plugin.
 
 ### What a download must be
 
@@ -1750,6 +1796,38 @@ pipeline, so `retry`, `timeout` and the other transport wrappers wrap the
 requests it makes. The fetch definition carries the transfer as
 `fetchdef.transfer`, and a body streamed from a source carries
 `fetchdef.reopen` only when every source can be read again.
+
+### Errors
+
+Each refusal has a code of its own, the same in every target that carries
+the feature; the HTTP status of an answer the server refused stays on
+`err.status`, as for any operation.
+
+| `err.code` | Raised when |
+| --- | --- |
+| `binary_feature_inactive` | A method or source constructor needs the feature, inactive, or a plugin the SDK lacks; the message names the plugin. Also an offered digest under `requireDigest` without the `digest` plugin. |
+| `binary_denied` | `read: false` or `write: false` refuses a download or an upload of bytes, by the handle or by a plain operation, before any request. |
+| `binary_range_invalid` | A `range` that is neither `{ start, length }` nor `{ last }` in whole bytes, before any request. |
+| `binary_range_ignored` | The server answered the whole file to a range, without `acceptWhole`. |
+| `binary_truncated` | The body is not the length declared, or a partial answer is not the range asked for, or answers a request for the whole file. |
+| `binary_type_unexpected` | A media type the operation does not declare, or a compressed answer with `identity` on. |
+| `binary_digest_mismatch` | An offered SHA-256 or SHA-512 digest does not match. |
+| `binary_digest_required` | `requireDigest` is set and no SHA-256 or SHA-512 digest is offered. |
+| `binary_too_large` | Past `maxBuffer` in memory, or past `maxBytes` with no declared length. |
+| `binary_exists` | `save` or `saveInto` onto an existing file without `overwrite`. |
+| `binary_path_refused` | A link, directory or special file at the destination, a `saveInto` directory that does not exist, or no usable filename. |
+| `binary_source_spent` | A stream source sent a second time, or a stream body that failed and has no fresh copy to retry with. |
+| `binary_source_refused` | A path that is not a readable file or changed size, a stream that gave more or fewer bytes than its `size`, a stream or path source in a form body, or a digest asked for over a stream. |
+| `binary_sink_required` | `pipe()` given neither a `WritableStream` nor a function. |
+| `binary_redirect_refused` | A redirect the transfer may not follow; see [A file transfer and other origins](#a-file-transfer-and-other-origins). |
+| `request_aborted` | The caller's signal cancelled the transfer; a `save` removes its partial file. |
+
+The binary suite each generated `ts` and `js` SDK ships,
+`test/feature/binary/Binary.test.ts`, drives most of these refusals case by
+case. The guide
+[Move files with a generated SDK](../how-to/move-files.md) shows each
+method in use, and [Files in the entity model](../explanation/files-in-the-entity-model.md)
+explains the rules behind them.
 
 ## Combining features
 
