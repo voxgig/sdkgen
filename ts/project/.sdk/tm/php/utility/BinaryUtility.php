@@ -340,6 +340,13 @@ class ProjectNameBinaryUtility
         return is_string($value) ? $value : self::itemText($value);
     }
 
+    // The dotted path of the first source anywhere in a value, or null.
+    public static function sourceIn(mixed $value): ?string
+    {
+        $seen = [];
+        return self::sourceAt($value, '', 0, $seen);
+    }
+
     // The path of the first source in a value, or null.
     private static function sourceAt(mixed $value, string $path, int $depth, array &$seen): ?string
     {

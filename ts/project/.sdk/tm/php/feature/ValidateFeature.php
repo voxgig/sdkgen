@@ -6,6 +6,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/BaseFeature.php';
 require_once __DIR__ . '/../core/Helpers.php';
 require_once __DIR__ . '/../schema.php';
+require_once __DIR__ . '/../utility/BinaryUtility.php';
 
 // Payload validation against the model's own field types. The php port of
 // tm/ts/src/feature/validate/ValidateFeature.ts.
@@ -94,7 +95,9 @@ class ProjectNameValidateFeature extends ProjectNameBaseFeature
             return;
         }
 
-        $errs = $this->_check($ctx, $this->_payload($ctx, $opname), $opspec, 'request');
+        $payload = $this->_payload($ctx, $opname);
+        [$checked, $contenterrs] = $this->_lifted_content($ctx, $opspec, $payload);
+        $errs = array_merge($contenterrs, $this->_check($ctx, $payload, $checked, 'request'));
         if (count($errs) === 0 || $this->mode === 'report') {
             return;
         }
@@ -219,6 +222,64 @@ class ProjectNameValidateFeature extends ProjectNameBaseFeature
         unset($out['$body']);
 
         return $out;
+    }
+
+    // A binary field's value was lifted out of the data before this hook: it
+    // is checked as file content and described in the payload, never typed
+    // as text.
+    private function _lifted_content(ProjectNameContext $ctx, mixed $opspec, array &$payload): array
+    {
+        $names = array_values(array_filter(array_keys($ctx->sources ?? []),
+            fn ($name) => '$body' !== $name));
+        if (0 === count($names) || !(is_array($opspec) || $opspec instanceof \stdClass)) {
+            return [$opspec, []];
+        }
+        $spec = is_array($opspec) ? $opspec : clone $opspec;
+        $errs = [];
+        foreach ($names as $name) {
+            $value = $ctx->sources[$name];
+            $desc = self::_describe_content($value);
+            if (null === $desc) {
+                $found = is_array($value) ? 'a list holding other values' : get_debug_type($value);
+                $errs[] = "Expected field {$name} to be file content (a binary source, bytes or a string), " .
+                    "but found {$found}.";
+            }
+            if (is_array($spec)) {
+                $spec[$name] = '`$ANY`';
+            } else {
+                $spec->{$name} = '`$ANY`';
+            }
+            $payload[$name] = $desc;
+        }
+        return [$spec, $errs];
+    }
+
+    private static function _describe_content(mixed $value): mixed
+    {
+        if (is_array($value)) {
+            $items = [];
+            foreach ($value as $item) {
+                if (null === $item) {
+                    continue;
+                }
+                $desc = self::_describe_content($item);
+                if (null === $desc) {
+                    return null;
+                }
+                $items[] = $desc;
+            }
+            return $items;
+        }
+        if (ProjectNameBinaryUtility::isSource($value)) {
+            return $value->jsonSerialize();
+        }
+        if (is_string($value)) {
+            return ['binary$' => 'bytes', 'size' => strlen($value)];
+        }
+        if (ProjectNameBinaryUtility::isStream($value) || $value instanceof \Traversable) {
+            return ['binary$' => 'stream'];
+        }
+        return null;
     }
 
     private function _entity_spec(ProjectNameContext $ctx): mixed

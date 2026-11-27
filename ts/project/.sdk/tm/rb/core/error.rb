@@ -4,6 +4,14 @@ require 'json'
 
 class ProjectNameError < StandardError
   attr_accessor :is_sdk_error, :sdk, :code, :msg, :ctx, :result, :spec, :status
+  # A file transfer's limit that expired: `{ "kind" => connect | idle, "ms" }`.
+  attr_accessor :timeout
+  # What a refusal was caused by, where it is not the exception raised under it.
+  attr_writer :failure
+
+  def cause
+    @failure || super
+  end
 
   # The message is the one positional argument, as for any Ruby exception, so
   # `e.class.new(e.message)` rebuilds an error that still says what failed.

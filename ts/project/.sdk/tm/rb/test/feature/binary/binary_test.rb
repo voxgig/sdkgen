@@ -274,6 +274,14 @@ class ProjectNameBinaryTest < Minitest::Test
     end
   end
 
+  # A transport that keeps each fetch definition it is handed, then sends it.
+  def self.recording(defs)
+    lambda do |url, fetchdef|
+      defs << fetchdef
+      ProjectNameUtilities::DefaultHttpFetch.call(url, fetchdef)
+    end
+  end
+
   def self.tmpdir
     Dir.mktmpdir("binary-test-")
   end
@@ -545,6 +553,17 @@ class ProjectNameBinaryTest < Minitest::Test
       t.assert_equal '"v2"', h.info["etag"]
     end)
 
+    add.call("info() outlives a collection while the entity lives, and no record is kept", lambda do |t|
+      sdk = client
+      ent, h = handle(sdk, slot)
+      h.put(sdk.binary.bytes(content))
+      3.times { GC.start(full_mark: true, immediate_sweep: true) }
+      t.assert_equal '"v2"', h.info["etag"]
+      t.assert_same ent, ent
+      mine = sdk._binary.instance_variable_get(:@mine)
+      t.assert_kind_of ObjectSpace::WeakMap, mine, "the feature holds its transfer records strongly"
+    end)
+
     add.call("a string is content, never a path", lambda do |t|
       _, h = handle(client, slot)
       h.put("/etc/passwd")
@@ -610,6 +629,20 @@ class ProjectNameBinaryTest < Minitest::Test
       end)
     end
 
+    if has?("fs")
+      add.call("a file upload is marked a transfer, with a reopen for another attempt", lambda do |t|
+        file = File.join(tmpdir, "again.bin")
+        File.binwrite(file, content)
+        defs = []
+        sdk = client({}, { "system" => { "fetch" => recording(defs) } })
+        _, h = handle(sdk, slot)
+        h.put(sdk.binary.path(file))
+        t.assert_equal "write", defs[0]["transfer"]["direction"]
+        t.assert_respond_to defs[0]["reopen"], :call
+        t.assert_equal content, defs[0]["reopen"].call.read
+      end)
+    end
+
     if has?("stream")
       add.call("put() streams a source once, and refuses it spent", lambda do |t|
         sdk = client
@@ -618,6 +651,45 @@ class ProjectNameBinaryTest < Minitest::Test
         h.put(src)
         t.assert_equal content, NET.arrivals[0]["body"]
         t.assert_equal "binary_source_spent", refused { h.put(src) }.code
+      end)
+
+      add.call("a streamed upload is marked a transfer, with no reopen", lambda do |t|
+        defs = []
+        sdk = client({}, { "system" => { "fetch" => recording(defs) } })
+        _, h = handle(sdk, slot)
+        h.put(sdk.binary.stream([content]))
+        t.assert_equal "write", defs[0]["transfer"]["direction"]
+        t.assert_equal slot["slot"], defs[0]["transfer"]["slot"]
+        t.assert_nil defs[0]["reopen"]
+      end)
+
+      add.call("a stream source past maxBuffer still moves, unbuffered", lambda do |t|
+        sdk = client({}, { "maxBuffer" => 1024 })
+        _, h = handle(sdk, slot)
+        h.put(sdk.binary.stream(Enumerator.new { |y| 64.times { |i| y << ([i] * 512).pack("C*") } }))
+        t.assert_equal 64 * 512, NET.arrivals[0]["body"].bytesize
+        t.assert_equal 63, NET.arrivals[0]["body"].getbyte(64 * 512 - 1)
+      end)
+
+      add.call("a source that fails mid-send under its transfer limits reports its own error", lambda do |t|
+        sdk = client({ "idle" => 5000, "connect" => 5000 })
+        _, h = handle(sdk, slot)
+        src = sdk.binary.stream(Enumerator.new do |y|
+          y << ("\0" * 65536).b
+          raise "the source broke mid-send"
+        end)
+        err = begin
+          h.put(src)
+          nil
+        rescue StandardError => e
+          e
+        end
+        t.refute_nil err, "the upload succeeded"
+        t.assert_includes err.message, "the source broke mid-send"
+        # The listener records the cut request late; a later case must not see it.
+        deadline = Time.now + 5
+        sleep 0.01 while NET.arrivals.empty? && Time.now < deadline
+        NET.arrivals.clear
       end)
     else
       add.call("binary.stream() names the stream plugin", lambda do |t|
@@ -668,6 +740,144 @@ class ProjectNameBinaryTest < Minitest::Test
     define_method("test_binary_#{i.to_s.rjust(3, '0')}_#{name.gsub(/\W+/, '_')}") do
       @@ran += 1
       NET.reset
+      begin
+        run.call(self)
+      rescue StandardError, Minitest::Assertion
+        @@failed += 1
+        raise
+      end
+    end
+  end
+end
+
+
+# The same handle in test mode, against the test feature's byte store: no
+# listener, every slot seeded or written through the feature itself.
+class ProjectNameBinaryStoreTest < Minitest::Test
+  STORE = 1000
+  T = ProjectNameBinaryTest
+
+  @@ran = 0
+  @@failed = 0
+
+  Minitest.after_run do
+    puts "binary: store ran #{@@ran} case(s), #{@@failed} failed"
+  end
+
+  def self.seeded(slot)
+    (0...STORE).map { |i| (i * 13 + slot["slot"].length) & 255 }.pack("C*")
+  end
+
+  # A test client whose slot holds the seed, served as the point declares.
+  def self.offline(slot, extra = {})
+    media = (slot["point"]["response"] || {})["media"] || (slot["point"]["body"] || {})["media"] ||
+      "application/octet-stream"
+    ProjectNameSDK.test({
+      "entity" => { slot["entity"] => { "p1" => T.params(slot["point"]) } },
+      "binary" => { slot["entity"] => { "p1" => { (slot["slot"].empty? ? "$body" : slot["slot"]) =>
+        { "data" => seeded(slot).bytes, "type" => media }.merge(extra) } } },
+    }, { "feature" => { "binary" => { "active" => true } } })
+  end
+
+  def self.cases
+    out = []
+    add = ->(slot, name, run) { out << ["#{slot['entity']}:#{slot['slot'].empty? ? '(unnamed)' : slot['slot']}: #{name}", run] }
+    T::FOUND["read"].each do |slot|
+      add.call(slot, "bytes() reads the seeded slot, verified where it can be", lambda do |t|
+        _, h = T.handle(offline(slot), slot)
+        t.assert_equal seeded(slot), h.bytes
+        info = h.info
+        t.assert_equal STORE, info["size"]
+        t.assert_match(/\A"[0-9a-f]{32}"\z/, info["etag"])
+        t.assert_equal T.has?("digest"), info.dig("digest", "verified")
+      end)
+      add.call(slot, "bytes() reads a range of each form", lambda do |t|
+        _, h = T.handle(offline(slot), slot)
+        t.assert_equal seeded(slot).byteslice(10, 5), h.bytes({ "range" => { "start" => 10, "length" => 5 } })
+        t.assert_equal({ "start" => 10, "end" => 14, "total" => STORE }, h.info["range"])
+        t.assert_equal seeded(slot).byteslice(STORE - 4, 4), h.bytes({ "range" => { "last" => 4 } })
+      end)
+      add.call(slot, "ifMatch reads the version named, and refuses another", lambda do |t|
+        _, h = T.handle(offline(slot), slot)
+        h.bytes
+        etag = h.info["etag"]
+        t.assert_equal seeded(slot), h.bytes({ "ifMatch" => etag })
+        t.assert_equal 412, T.refused { h.bytes({ "ifMatch" => '"other"' }) }.status
+      end)
+      add.call(slot, "a seeded digest that does not match fails closed", lambda do |t|
+        _, h = T.handle(offline(slot, { "digest" => T::NET.sha("sha-256", "not the content") }), slot)
+        if T.has?("digest")
+          t.assert_equal "binary_digest_mismatch", T.refused { h.bytes }.code
+        else
+          h.bytes
+          t.assert_equal false, h.info.dig("digest", "verified")
+        end
+      end)
+      if T.has?("stream")
+        add.call(slot, "stream() and pipe() read the slot", lambda do |t|
+          _, h = T.handle(offline(slot), slot)
+          got = "".b
+          h.stream.each { |chunk| got << chunk }
+          t.assert_equal seeded(slot), got
+          piped = "".b
+          h.pipe(->(chunk) { piped << chunk })
+          t.assert_equal seeded(slot), piped
+        end)
+      end
+      if T.has?("fs")
+        add.call(slot, "save() writes the slot to a file", lambda do |t|
+          ent, h = T.handle(offline(slot), slot)
+          file = File.join(T.tmpdir, "saved.bin")
+          t.assert_same ent, h.save(file)
+          t.assert_equal seeded(slot), File.binread(file)
+        end)
+      end
+    end
+
+    T::FOUND["write"].each do |slot|
+      read = T::FOUND["read"].find { |r| r["entity"] == slot["entity"] && r["slot"] == slot["slot"] }
+      next if read.nil?
+      content = "stored\x00\xFF".b + slot["slot"].b
+      add.call(slot, "put() stores what bytes() then reads, under its conditions", lambda do |t|
+        sdk = offline(read)
+        _, h = T.handle(sdk, slot)
+        h.bytes
+        before = h.info["etag"]
+        t.assert_equal 412, T.refused { h.put(sdk.binary.bytes(content), { "ifMatch" => '"other"' }) }.status
+        t.assert_equal 412, T.refused { h.put(sdk.binary.bytes(content), { "ifNoneMatch" => "*" }) }.status
+        h.put(sdk.binary.bytes(content), { "ifMatch" => before })
+        t.refute_equal before, h.info["etag"], "the stored version did not change"
+        t.assert_equal content, h.bytes
+      end)
+      if T.has?("digest")
+        add.call(slot, "put() with a digest is checked by the store", lambda do |t|
+          sdk = offline(read)
+          _, h = T.handle(sdk, slot)
+          h.put(sdk.binary.bytes(content), { "digest" => "sha-256" })
+          t.assert_equal content, h.bytes
+        end)
+      end
+      if T.has?("stream")
+        add.call(slot, "put() of a stream source stores it whole", lambda do |t|
+          sdk = offline(read)
+          _, h = T.handle(sdk, slot)
+          h.put(sdk.binary.stream([content.byteslice(0, 3), content.byteslice(3..)]))
+          t.assert_equal content, h.bytes
+        end)
+      end
+    end
+    out
+  end
+
+  CASES = cases
+
+  def test_this_sdk_has_a_slot_to_store
+    refute_empty CASES, "no binary slot was found"
+  end
+
+  CASES.each_with_index do |(name, run), i|
+    define_method("test_store_#{i.to_s.rjust(3, '0')}_#{name.gsub(/\W+/, '_')}") do
+      @@ran += 1
       begin
         run.call(self)
       rescue StandardError, Minitest::Assertion

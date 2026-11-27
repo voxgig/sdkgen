@@ -10,6 +10,7 @@
 require 'timeout'
 
 require_relative 'base_feature'
+require_relative '../utility/transfer_utility'
 
 class ProjectNameTimeoutFeature < ProjectNameBaseFeature
   def initialize
@@ -38,7 +39,10 @@ class ProjectNameTimeoutFeature < ProjectNameBaseFeature
     }
   end
 
+  # A file transfer is bounded by its connect and idle limits, which the core
+  # fetcher applies; the deadline is for a record request alone.
   def with_timeout(ctx, url, fetchdef, inner)
+    return inner.call(ctx, url, fetchdef) unless ProjectNameUtilities.transfer_of(ctx, fetchdef).nil?
     ms = @options["ms"].nil? ? 30000 : @options["ms"]
     return inner.call(ctx, url, fetchdef) if ms <= 0
 

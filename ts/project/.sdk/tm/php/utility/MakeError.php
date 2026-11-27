@@ -40,6 +40,9 @@ class ProjectNameMakeError
 
         $sdk_err = new ProjectNameError(
             ($err instanceof ProjectNameError) ? $err->sdk_code : '', $msg, $ctx);
+        if ($err instanceof ProjectNameError && null !== $err->timeout) {
+            $sdk_err->timeout = $err->timeout;
+        }
         ($ctx->utility->clean)($ctx, $sdk_err);
 
         if ($ctx->ctrl->explain) {

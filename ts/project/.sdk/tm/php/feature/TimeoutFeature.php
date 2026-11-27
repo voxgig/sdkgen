@@ -4,6 +4,7 @@ declare(strict_types=1);
 // ProjectName SDK timeout feature
 
 require_once __DIR__ . '/BaseFeature.php';
+require_once __DIR__ . '/../utility/TransferUtility.php';
 
 // Per-request timeout. Wraps the active transport with a deadline of `ms`
 // milliseconds (default 30000; <= 0 disables). PHP transports are
@@ -51,7 +52,9 @@ class ProjectNameTimeoutFeature extends ProjectNameBaseFeature
     private function _with_timeout(ProjectNameContext $ctx, string $url, array $fetchdef, callable $inner): array
     {
         $ms = is_numeric($this->options['ms'] ?? null) ? (float)$this->options['ms'] : 30000.0;
-        if ($ms <= 0) {
+        // A file transfer is held to its connect and idle limits, by the
+        // transport, never to this deadline on the whole exchange.
+        if ($ms <= 0 || null !== ProjectNameTransfer::of($ctx, $fetchdef)) {
             return $inner($ctx, $url, $fetchdef);
         }
 

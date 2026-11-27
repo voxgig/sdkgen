@@ -4,6 +4,7 @@ declare(strict_types=1);
 // ProjectName SDK retry feature
 
 require_once __DIR__ . '/BaseFeature.php';
+require_once __DIR__ . '/../utility/TransferUtility.php';
 
 // Automatic retry of transient failures with exponential backoff and
 // jitter. Wraps the active transport so a single operation call may make
@@ -72,11 +73,34 @@ class ProjectNameRetryFeature extends ProjectNameBaseFeature
                 return [$res, $err];
             }
 
+            // A stream body is sent again only from its reopen, and only
+            // where the method may be repeated.
+            $streamed = ProjectNameTransfer::isStreamBody($fetchdef['body'] ?? null);
+            if ($streamed && !ProjectNameTransfer::idempotent($ctx, $fetchdef)) {
+                return [$res, $err];
+            }
+            if ($streamed && !is_callable($fetchdef['reopen'] ?? null)) {
+                return [null, $this->_spent($ctx, $res, $err)];
+            }
+
             $wait = $this->_backoff($res, $attempt, $min_delay, $max_delay, $factor);
             $this->_track($ctx, $attempt + 1, $res, $err, $wait);
             $this->_sleep($wait);
+            if ($streamed) {
+                $fetchdef['body'] = ProjectNameTransfer::resendBody($fetchdef)['body'];
+            }
             $attempt++;
         }
+    }
+
+    private function _spent(ProjectNameContext $ctx, mixed $res, mixed $err): ProjectNameError
+    {
+        $failed = null !== $err ? ($err instanceof \Throwable ? $err->getMessage() : (string)$err) :
+            'status ' . (is_array($res) ? ($res['status'] ?? 'none') : 'none');
+        $spent = $ctx->make_error('binary_source_spent', "The request failed ({$failed}) and is not " .
+            'retried: its body is a stream, which cannot be sent again.');
+        $spent->cause = $err ?? $res;
+        return $spent;
     }
 
     private function _retryable(mixed $res, mixed $err): bool

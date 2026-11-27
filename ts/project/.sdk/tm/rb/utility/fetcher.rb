@@ -4,17 +4,21 @@ require 'net/http'
 require 'uri'
 require 'json'
 require 'zlib'
+require 'timeout'
+require_relative 'transfer_utility'
 
 # A response body as it arrives: each chunk read from the connection when the
 # caller takes it, so nothing is held but the chunk in hand.
 class ProjectNameResponseStream
   class Cancelled < StandardError; end
 
-  def initialize(fiber)
+  def initialize(fiber, idle = 0)
     @fiber = fiber
+    @idle = idle
     @done = false
   end
 
+  # Once a limit has expired the stream refuses to read again.
   def each
     until @done
       kind, chunk = @fiber.resume(:next)
@@ -24,6 +28,9 @@ class ProjectNameResponseStream
         @done = true
       end
     end
+  rescue Net::ReadTimeout
+    @done = true
+    raise ProjectNameUtilities.timeout_error("idle", @idle)
   rescue StandardError
     @done = true
     raise
@@ -157,15 +164,19 @@ module ProjectNameUtilities
   # fetch definition says "manual", each hop passing the GET-only guard first;
   # past REDIRECT_MAX hops, or where a body would go to another origin, the
   # 3xx is the answer. Another origin is not sent the request's credentials.
-  def self.follow_redirects(ctx, fullurl, fetchdef)
+  # A file transfer (rule: the fetch definition carries its record) decides
+  # each hop for itself, whatever its method: another origin, a scheme, a
+  # body that cannot be sent again. Any other request keeps the rule above.
+  def self.follow_redirects(ctx, fullurl, fetchdef, limits = nil)
     method = fetchdef["method"].to_s.upcase
-    follow = ["", "GET", "HEAD"].include?(method) && fetchdef["redirect"] != "manual"
+    transfer = fetchdef["transfer"]
+    follow = (!transfer.nil? || ["", "GET", "HEAD"].include?(method)) && fetchdef["redirect"] != "manual"
     url = fullurl
     hops = 0
     loop do
       refused = getonly_refusal(ctx, url, fetchdef["method"])
       return nil, refused if refused
-      res, err = DefaultHttpFetch.call(url, fetchdef)
+      res, err = DefaultHttpFetch.call(url, fetchdef, limits)
       location = res.is_a?(Hash) && res["headers"].is_a?(Hash) ? res["headers"]["location"] : nil
       return res, err unless follow && location.is_a?(String) && hops < REDIRECT_MAX &&
         REDIRECT_STATUS.include?(res["status"])
@@ -175,8 +186,24 @@ module ProjectNameUtilities
         nil
       end
       return res, err if nxt.nil?
-      if redirect_origin(nxt) != redirect_origin(url)
-        return res, err unless fetchdef["body"].nil?
+      cross = redirect_origin(nxt) != redirect_origin(url)
+      unless transfer.nil?
+        to = URI.parse(nxt)
+        register_capability(ctx, to) if cross
+        toget = res["status"] == 303 ? !["GET", "HEAD"].include?(method) :
+          method == "POST" && ![307, 308].include?(res["status"])
+        resent = toget || fetchdef["body"].nil? ? { "body" => nil, "spent" => false } : resend_body(fetchdef)
+        why = hop_refusal(ctx, transfer, fetchdef, URI.parse(url), to) ||
+          (resent["spent"] ? "its body, a stream, cannot be sent again" : nil)
+        return nil, redirect_refused(ctx, res["status"], why) unless why.nil?
+        fetchdef = fetchdef.merge("body" => resent["body"])
+        if toget
+          fetchdef = fetchdef.merge("method" => "GET")
+          method = "GET"
+        end
+      end
+      if cross
+        return res, err if transfer.nil? && !fetchdef["body"].nil?
         headers = (fetchdef["headers"] || {}).reject { |k, v| credential?(ctx, k, v) }
         fetchdef = fetchdef.merge("headers" => headers)
       end
@@ -202,7 +229,12 @@ module ProjectNameUtilities
   # request runs in a Fiber that hands out its headers, then one chunk per
   # resume. A connection of its own is closed when the body ends or is
   # cancelled. A redirect or an error status is read whole, as before.
-  def self.stream_fetch(uri, proxy, request)
+  def self.stream_fetch(uri, proxy, request, limits = nil, streamed = true)
+    connect = limits.nil? ? 0 : limits["connect"]
+    idle = limits.nil? ? 0 : limits["idle"]
+    seconds = ->(ms) { ms.to_f > 0 ? ms.to_f / 1000.0 : nil }
+    sent = !request.body_stream.nil? || !request.body.nil?
+    headed = false
     http = if proxy
              purl = URI.parse(proxy)
              Net::HTTP.new(uri.host, uri.port, purl.host, purl.port, purl.user, purl.password)
@@ -210,11 +242,26 @@ module ProjectNameUtilities
              Net::HTTP.new(uri.host, uri.port)
            end
     http.use_ssl = (uri.scheme == "https")
+    # The connect limit runs from the start to the first byte moved: the TCP
+    # connect, then the answer's headers, or the first byte of a body sent.
+    # Net::HTTP sees each phase, so the limits are its own timeouts.
+    http.open_timeout = seconds.call(connect)
+    http.write_timeout = seconds.call(idle)
+    http.read_timeout = seconds.call(sent ? idle : connect)
+    # A transfer is never sent again by Net::HTTP itself: retry and its
+    # reopen own that.
+    http.max_retries = 0
     fiber = Fiber.new do
       begin
-        http.start
+        begin
+          http.start
+        rescue Net::OpenTimeout
+          raise timeout_error("connect", connect)
+        end
         http.request(request) do |res|
           res.decode_content = false
+          http.read_timeout = seconds.call(idle)
+          headed = true
           raise ProjectNameResponseStream::Cancelled if Fiber.yield([:head, res]) == :cancel
           res.read_body do |chunk|
             raise ProjectNameResponseStream::Cancelled if Fiber.yield([:chunk, chunk]) == :cancel
@@ -223,6 +270,11 @@ module ProjectNameUtilities
         [:end]
       rescue ProjectNameResponseStream::Cancelled
         [:end]
+      rescue Net::WriteTimeout
+        raise timeout_error("idle", idle)
+      rescue Net::ReadTimeout
+        moved = sent || headed
+        raise timeout_error(moved ? "idle" : "connect", moved ? idle : connect)
       ensure
         ProjectNameUtilities.http_discard(http)
       end
@@ -230,21 +282,24 @@ module ProjectNameUtilities
 
     kind, resp = fiber.resume
     raise IOError, "no response" unless kind == :head
-    stream = ProjectNameResponseStream.new(fiber)
+    stream = ProjectNameResponseStream.new(fiber, idle)
     headers = response_headers(resp)
     status = resp.code.to_i
-    unless (200..299).cover?(status)
+    unless streamed && (200..299).cover?(status)
       body = +""
       stream.each { |chunk| body << chunk }
       body = decode_body(body.b, headers["content-encoding"].to_s.strip.downcase)
+      unreadable = false
       json_body = begin
         body.strip.empty? ? nil : JSON.parse(body)
       rescue JSON::ParserError
+        unreadable = true
         nil
       end
+      headers.delete("content-encoding")
       return {
         "status" => status, "statusText" => resp.message, "headers" => headers,
-        "json" => -> { json_body }, "body" => body, "unreadable" => false,
+        "json" => -> { json_body }, "body" => body, "unreadable" => unreadable,
       }, nil
     end
 
@@ -257,7 +312,38 @@ module ProjectNameUtilities
     }, nil
   end
 
-  DefaultHttpFetch = ->(fullurl, fetchdef) {
+  # A supplied fetch is timed from outside: connect until it answers, idle
+  # between the chunks of the response stream it returns. Ruby cannot see
+  # inside it, so the limits are Timeout's, which interrupts the call.
+  def self.timed_system_fetch(fetch, fullurl, fetchdef, limits)
+    connect = limits["connect"].to_f
+    idle = limits["idle"].to_f
+    res, err = begin
+      connect > 0 ? Timeout.timeout(connect / 1000.0) { fetch.call(fullurl, fetchdef) } :
+        fetch.call(fullurl, fetchdef)
+    rescue Timeout::Error
+      return nil, timeout_error("connect", connect)
+    end
+    return res, err unless res.is_a?(Hash) && idle > 0
+    stream = res["stream"]
+    return res, err if stream.nil? || stream.is_a?(String) || !stream.respond_to?(:each)
+    source = stream.is_a?(Enumerator) ? stream : stream.each
+    timed = Enumerator.new do |out|
+      loop do
+        chunk = begin
+          Timeout.timeout(idle / 1000.0) { source.next }
+        rescue StopIteration
+          break
+        rescue Timeout::Error
+          raise timeout_error("idle", idle)
+        end
+        out << chunk
+      end
+    end
+    [res.merge("stream" => timed), err]
+  end
+
+  DefaultHttpFetch = ->(fullurl, fetchdef, limits = nil) {
     method_str = fetchdef["method"] || "GET"
     body_str = fetchdef["body"]
     headers = fetchdef["headers"] || {}
@@ -303,8 +389,10 @@ module ProjectNameUtilities
         end
       end
 
-      if ProjectNameUtilities.streamed_read?(fetchdef)
-        return ProjectNameUtilities.stream_fetch(uri, proxy, request)
+      # A file transfer runs on a connection of its own, under its limits.
+      unless fetchdef["transfer"].nil?
+        return ProjectNameUtilities.stream_fetch(uri, proxy, request, limits,
+          ProjectNameUtilities.streamed_read?(fetchdef))
       end
 
       http = ProjectNameUtilities.http_checkout(key, uri, proxy)
@@ -347,6 +435,8 @@ module ProjectNameUtilities
         "body" => body,
         "unreadable" => unreadable,
       }, nil
+    rescue ProjectNameError => e
+      return nil, e
     rescue StandardError => e
       # A request that got no answer (DNS, TCP, TLS, a timeout) fails the operation.
       return nil, "#{e.class}: #{e.message}"
@@ -366,9 +456,14 @@ module ProjectNameUtilities
     end
 
     sys_fetch = VoxgigStruct.getpath(options, "system.fetch")
+    transfer = ProjectNameUtilities.transfer_of(ctx, fetchdef)
+    limits = transfer.nil? ? nil : ProjectNameUtilities.transfer_limits(ctx)
 
-    return ProjectNameUtilities.follow_redirects(ctx, fullurl, fetchdef) if sys_fetch.nil?
-    return sys_fetch.call(fullurl, fetchdef) if sys_fetch.is_a?(Proc)
+    return ProjectNameUtilities.follow_redirects(ctx, fullurl, fetchdef, limits) if sys_fetch.nil?
+    if sys_fetch.is_a?(Proc)
+      return sys_fetch.call(fullurl, fetchdef) if limits.nil?
+      return ProjectNameUtilities.timed_system_fetch(sys_fetch, fullurl, fetchdef, limits)
+    end
 
     return nil, ctx.make_error("fetch_invalid", "system.fetch is not a valid function")
   }

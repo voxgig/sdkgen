@@ -7,6 +7,18 @@ class ProjectNameTestRunner
 {
     private static array $env = [];
 
+    // The content a file flow moves, by the rule apidef's content fixture pins.
+    public static function file_content(string $content, int $size, int $seed): string
+    {
+        $n = 'text' === $content ? 96 : 256;
+        $out = '';
+        for ($i = 0; $i < $size; $i++) {
+            $k = ($seed + 7 * intdiv($i, 2)) % $n;
+            $out .= 'text' === $content ? (95 === $k ? "\n" : chr(32 + $k)) : chr($k);
+        }
+        return $out;
+    }
+
     public static function load_env_local(): void
     {
         $env_file = __DIR__ . '/../SDKREL/.env.local';

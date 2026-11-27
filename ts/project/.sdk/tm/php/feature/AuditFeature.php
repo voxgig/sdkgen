@@ -4,6 +4,7 @@ declare(strict_types=1);
 // ProjectName SDK audit feature
 
 require_once __DIR__ . '/BaseFeature.php';
+require_once __DIR__ . '/../utility/TransferUtility.php';
 require_once __DIR__ . '/../utility/OpKey.php';
 
 // Audit trail. Emits one structured record per operation — who (actor),
@@ -100,6 +101,11 @@ class ProjectNameAuditFeature extends ProjectNameBaseFeature
         $action = ProjectNameOpKey::action($ctx);
         if (null !== $action) {
             $entry['action'] = $action;
+        }
+        $moved = ProjectNameTransfer::moved($ctx);
+        if (null !== $moved) {
+            $entry['slot'] = $moved['slot'];
+            $entry['bytes'] = $moved['bytes'];
         }
         $record = ($ctx->utility->clean)($ctx, $entry);
 

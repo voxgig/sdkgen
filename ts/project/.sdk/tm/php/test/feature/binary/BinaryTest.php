@@ -186,6 +186,7 @@ class BinaryTest extends TestCase
     public static function tearDownAfterClass(): void
     {
         fwrite(STDOUT, 'binary: ran ' . self::$ran . ' case(s), ' . self::$failed . " failed\n");
+        fwrite(STDOUT, 'binary: store ran ' . self::$storeRan . ' case(s), ' . self::$storeFailed . " failed\n");
         if (null !== self::$proc) {
             fclose(self::$pipes[0]);
             proc_terminate(self::$proc);
@@ -320,12 +321,13 @@ class BinaryTest extends TestCase
             }
         }
         foreach ($found['write'] as $s) {
-            $names = ['put', 'string', 'conditional', 'write-false'];
+            $names = ['put', 'collected', 'string', 'conditional', 'write-false'];
             if (self::has('digest')) {
                 $names[] = 'digest';
             }
-            $names = array_merge($names, self::has('fs') ? ['path', 'path-fail'] : ['no-path']);
-            $names[] = self::has('stream') ? 'stream' : 'no-stream';
+            $names = array_merge($names, self::has('fs') ? ['path', 'path-fail', 'path-reopen'] : ['no-path']);
+            $names = array_merge($names, self::has('stream') ?
+                ['stream', 'stream-noreopen', 'stream-maxbuffer', 'stream-broken'] : ['no-stream']);
             foreach ($names as $n) {
                 $out[$label($s) . ': ' . $n] = ['write', $n, $s];
             }
@@ -406,6 +408,15 @@ class BinaryTest extends TestCase
         };
     }
 
+    // A transport that keeps each fetch definition it is handed, then sends it.
+    private static function recording(array &$defs): \Closure
+    {
+        return function (string $url, array $fetchdef) use (&$defs): array {
+            $defs[] = $fetchdef;
+            return ProjectNameFetcher::defaultHttpFetch($url, $fetchdef);
+        };
+    }
+
     private static function tmpdir(): string
     {
         $dir = sys_get_temp_dir() . '/binary-test-' . bin2hex(random_bytes(6));
@@ -425,6 +436,7 @@ class BinaryTest extends TestCase
         $this->assertNotEmpty(self::cases(), 'no binary slot was found');
     }
 
+    /** @dataProvider cases */
     #[DataProvider('cases')]
     public function test_binary(string $kind, string $name, array $slot): void
     {
@@ -671,6 +683,16 @@ class BinaryTest extends TestCase
                 $this->assertSame($content, $this->arrivals()[0]['body']);
                 $this->assertSame('"v2"', $h->info()['etag']);
                 return;
+            case 'collected':
+                $sdk = self::client();
+                [$ent, $h] = self::handle($sdk, $slot);
+                $h->put($sdk->binary()->bytes($content));
+                gc_collect_cycles();
+                $this->assertSame('"v2"', $h->info()['etag'] ?? null);
+                $this->assertSame($ent, $ent);
+                $mine = (new \ReflectionProperty($sdk->_binary, 'mine'))->getValue($sdk->_binary);
+                $this->assertSame(0, count($mine), 'a finished transfer record is still held');
+                return;
             case 'string':
                 [, $h] = self::handle(self::client(), $slot);
                 $h->put('/etc/passwd');
@@ -723,6 +745,17 @@ class BinaryTest extends TestCase
                 $this->assertStringNotContainsString($label, $text);
                 $this->assertStringNotContainsString('secret-name', $text);
                 return;
+            case 'path-reopen':
+                $file = self::tmpdir() . '/again.bin';
+                file_put_contents($file, $content);
+                $defs = [];
+                $sdk = self::client([], ['system' => ['fetch' => self::recording($defs)]]);
+                [, $h] = self::handle($sdk, $slot);
+                $h->put($sdk->binary()->path($file));
+                $this->assertSame('write', $defs[0]['transfer']['direction']);
+                $this->assertTrue(is_callable($defs[0]['reopen'] ?? null));
+                $this->assertSame($content, $defs[0]['reopen']()->readAll());
+                return;
             case 'no-path':
                 $err = self::refused(fn () => self::client()->binary()->path('x'));
                 $this->assertSame('binary_feature_inactive', $err->sdk_code);
@@ -735,6 +768,48 @@ class BinaryTest extends TestCase
                 $h->put($src);
                 $this->assertSame($content, $this->arrivals()[0]['body']);
                 $this->assertSame('binary_source_spent', self::refused(fn () => $h->put($src))->sdk_code);
+                return;
+            case 'stream-noreopen':
+                $defs = [];
+                $sdk = self::client([], ['system' => ['fetch' => self::recording($defs)]]);
+                [, $h] = self::handle($sdk, $slot);
+                $h->put($sdk->binary()->stream([$content]));
+                $this->assertSame('write', $defs[0]['transfer']['direction']);
+                $this->assertSame($slot['slot'], $defs[0]['transfer']['slot']);
+                $this->assertArrayNotHasKey('reopen', $defs[0]);
+                return;
+            case 'stream-maxbuffer':
+                $sdk = self::client([], ['maxBuffer' => 1024]);
+                [, $h] = self::handle($sdk, $slot);
+                $h->put($sdk->binary()->stream((function () {
+                    for ($i = 0; $i < 64; $i++) {
+                        yield str_repeat(chr($i), 512);
+                    }
+                })()));
+                $body = $this->arrivals()[0]['body'];
+                $this->assertSame(64 * 512, strlen($body));
+                $this->assertSame(63, ord($body[64 * 512 - 1]));
+                return;
+            case 'stream-broken':
+                $sdk = self::client(['idle' => 5000, 'connect' => 5000]);
+                [, $h] = self::handle($sdk, $slot);
+                $src = $sdk->binary()->stream((function () {
+                    yield str_repeat("\0", 65536);
+                    throw new \RuntimeException('the source broke mid-send');
+                })());
+                $err = null;
+                try {
+                    $h->put($src);
+                } catch (\Throwable $e) {
+                    $err = $e;
+                }
+                $this->assertNotNull($err, 'the upload succeeded');
+                $this->assertStringContainsString('the source broke mid-send', $err->getMessage());
+                // The listener records the cut request late; a later case must not see it.
+                $deadline = microtime(true) + 5;
+                while ([] === $this->arrivals() && microtime(true) < $deadline) {
+                    usleep(10000);
+                }
                 return;
             case 'no-stream':
                 $err = self::refused(fn () => self::client()->binary()->stream([]));
@@ -766,4 +841,166 @@ class BinaryTest extends TestCase
         $this->assertStringContainsString('filename="part.bin"', $body);
         $this->assertStringContainsString($content, $body);
     }
+
+    // The same handle in test mode, against the test feature's byte store:
+    // no listener, every slot seeded or written through the feature itself.
+    private const STORE = 1000;
+    private static int $storeRan = 0;
+    private static int $storeFailed = 0;
+
+    private static function seeded(array $slot): string
+    {
+        $out = '';
+        for ($i = 0; $i < self::STORE; $i++) {
+            $out .= chr(($i * 13 + strlen($slot['slot'])) & 255);
+        }
+        return $out;
+    }
+
+    // A test client whose slot holds the seed, served as the point declares.
+    private static function offline(array $slot, array $extra = []): ProjectNameSDK
+    {
+        $media = $slot['point']['response']['media'] ?? $slot['point']['body']['media'] ?? 'application/octet-stream';
+        return ProjectNameSDK::test([
+            'entity' => [$slot['entity'] => ['p1' => self::params($slot['point'])]],
+            'binary' => [$slot['entity'] => ['p1' => [('' === $slot['slot'] ? '$body' : $slot['slot']) =>
+                ['data' => array_values(unpack('C*', self::seeded($slot))), 'type' => $media] + $extra]]],
+        ], ['feature' => ['binary' => ['active' => true]]]);
+    }
+
+    public static function storeCases(): array
+    {
+        $found = self::found();
+        $out = [];
+        $label = fn (array $s, string $n) => $s['entity'] . ':' . ('' === $s['slot'] ? '(unnamed)' : $s['slot']) . ': ' . $n;
+        foreach ($found['read'] as $s) {
+            $names = ['bytes', 'range', 'ifmatch', 'digest'];
+            if (self::has('stream')) {
+                $names[] = 'stream';
+            }
+            if (self::has('fs')) {
+                $names[] = 'save';
+            }
+            foreach ($names as $n) {
+                $out[$label($s, $n)] = [$n, $s, $s];
+            }
+        }
+        foreach ($found['write'] as $s) {
+            $read = array_values(array_filter($found['read'],
+                fn ($r) => $r['entity'] === $s['entity'] && $r['slot'] === $s['slot']))[0] ?? null;
+            if (null === $read) {
+                continue;
+            }
+            $names = ['put'];
+            if (self::has('digest')) {
+                $names[] = 'put-digest';
+            }
+            if (self::has('stream')) {
+                $names[] = 'put-stream';
+            }
+            foreach ($names as $n) {
+                $out[$label($s, $n)] = [$n, $s, $read];
+            }
+        }
+        return $out;
+    }
+
+    public function test_this_sdk_has_a_slot_to_store(): void
+    {
+        $this->assertNotEmpty(self::storeCases(), 'no binary slot was found');
+    }
+
+    /** @dataProvider storeCases */
+    #[DataProvider('storeCases')]
+    public function test_store(string $name, array $slot, array $read): void
+    {
+        self::$storeRan++;
+        try {
+            $this->storeCase($name, $slot, $read);
+        } catch (\Throwable $err) {
+            self::$storeFailed++;
+            throw $err;
+        }
+    }
+
+    private function storeCase(string $name, array $slot, array $read): void
+    {
+        $seed = self::seeded($read);
+        $content = "stored\x00\xFF" . $slot['slot'];
+        switch ($name) {
+            case 'bytes':
+                [, $h] = self::handle(self::offline($slot), $slot);
+                $this->assertSame($seed, $h->bytes());
+                $info = $h->info();
+                $this->assertSame(self::STORE, $info['size']);
+                $this->assertSame(1, preg_match('/^"[0-9a-f]{32}"$/', (string)$info['etag']));
+                $this->assertSame(self::has('digest'), $info['digest']['verified'] ?? null);
+                return;
+            case 'range':
+                [, $h] = self::handle(self::offline($slot), $slot);
+                $this->assertSame(substr($seed, 10, 5), $h->bytes(['range' => ['start' => 10, 'length' => 5]]));
+                $this->assertSame(['start' => 10, 'end' => 14, 'total' => self::STORE], $h->info()['range']);
+                $this->assertSame(substr($seed, self::STORE - 4), $h->bytes(['range' => ['last' => 4]]));
+                return;
+            case 'ifmatch':
+                [, $h] = self::handle(self::offline($slot), $slot);
+                $h->bytes();
+                $etag = $h->info()['etag'];
+                $this->assertSame($seed, $h->bytes(['ifMatch' => $etag]));
+                $this->assertSame(412, self::refused(fn () => $h->bytes(['ifMatch' => '"other"']))->status);
+                return;
+            case 'digest':
+                [, $h] = self::handle(self::offline($slot, ['digest' => self::sha('sha-256', 'not the content')]), $slot);
+                if (self::has('digest')) {
+                    $this->assertSame('binary_digest_mismatch', self::refused(fn () => $h->bytes())->sdk_code);
+                } else {
+                    $h->bytes();
+                    $this->assertFalse($h->info()['digest']['verified']);
+                }
+                return;
+            case 'stream':
+                [, $h] = self::handle(self::offline($slot), $slot);
+                $got = '';
+                foreach ($h->stream() as $chunk) {
+                    $got .= $chunk;
+                }
+                $this->assertSame($seed, $got);
+                $piped = '';
+                $h->pipe(function (string $chunk) use (&$piped): void { $piped .= $chunk; });
+                $this->assertSame($seed, $piped);
+                return;
+            case 'save':
+                [$ent, $h] = self::handle(self::offline($slot), $slot);
+                $file = self::tmpdir() . '/saved.bin';
+                $this->assertSame($ent, $h->save($file));
+                $this->assertSame($seed, file_get_contents($file));
+                return;
+            case 'put':
+                $sdk = self::offline($read);
+                [, $h] = self::handle($sdk, $slot);
+                $h->bytes();
+                $before = $h->info()['etag'];
+                $this->assertSame(412, self::refused(fn () => $h->put($sdk->binary()->bytes($content),
+                    ['ifMatch' => '"other"']))->status);
+                $this->assertSame(412, self::refused(fn () => $h->put($sdk->binary()->bytes($content),
+                    ['ifNoneMatch' => '*']))->status);
+                $h->put($sdk->binary()->bytes($content), ['ifMatch' => $before]);
+                $this->assertNotSame($before, $h->info()['etag'], 'the stored version did not change');
+                $this->assertSame($content, $h->bytes());
+                return;
+            case 'put-digest':
+                $sdk = self::offline($read);
+                [, $h] = self::handle($sdk, $slot);
+                $h->put($sdk->binary()->bytes($content), ['digest' => 'sha-256']);
+                $this->assertSame($content, $h->bytes());
+                return;
+            case 'put-stream':
+                $sdk = self::offline($read);
+                [, $h] = self::handle($sdk, $slot);
+                $h->put($sdk->binary()->stream([substr($content, 0, 3), substr($content, 3)]));
+                $this->assertSame($content, $h->bytes());
+                return;
+        }
+    }
+
 }

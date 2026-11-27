@@ -12287,7 +12287,7 @@ const ORIGINS_LINE = /binary: origins refused (\d+) redirect\(s\), followed (\d+
 
 // The targets whose codec suite also proves the rule for other origins. One
 // that ships no transport follows no redirect and never joins.
-const ORIGINS_TARGETS = ['js', 'scala', 'ts']
+const ORIGINS_TARGETS = ['js', 'php', 'rb', 'scala', 'ts']
 
 const CODEC_LANES: CodecLane[] = [
   {
@@ -12606,6 +12606,7 @@ describe('the body codecs run from a generated SDK', () => {
 // test `file`, through the mock's byte store, and prints what it moved.
 const FILE_LINE = /file: (\w+) moved (\d+) transfer\(s\), (\d+) left to a live run/g
 
+
 // A row per target: build the generated SDK, then run the tests of each
 // entity with a file flow, and the content rule's own test.
 type FileFlowLane = {
@@ -12679,6 +12680,42 @@ const FILEFLOW_LANES: FileFlowLane[] = [
       const scalacli = toolchain('scala-cli')
       return null == scalacli ? null
         : { bin: scalacli, args: ['run', '.', '--main-class', 'SdkFileFlowTestMain'] }
+    },
+  },
+  {
+    target: 'rb',
+    needs: 'ruby with minitest',
+    prepare: () => null,
+    command: () => {
+      const rb = toolchain('ruby')
+      if (null == rb || !probeOk(rb, ['-e', 'require "minitest/autorun"'])) return null
+      return {
+        bin: rb,
+        args: ['-e', 'files = ARGV.dup; ARGV.clear; files.each { |f| require File.expand_path(f) }',
+          Path.join('test', 'episode_entity_test.rb'), Path.join('test', 'artwork_entity_test.rb'),
+          Path.join('test', 'filecontent_test.rb')],
+        env: rubyEnv(),
+      }
+    },
+  },
+  {
+    target: 'php',
+    needs: 'php with phpunit (on PATH, or PHPUNIT=<path to phpunit.phar>)',
+    prepare: () => null,
+    command: () => {
+      const php = toolchain('php')
+      if (null == php) return null
+      const phar = process.env.PHPUNIT
+      const phpunit = null != phar && '' !== phar && Fs.existsSync(phar) ? [php, phar] : [toolchain('phpunit')]
+      if (null == phpunit[0]) return null
+      // A run per file: an older PHPUnit takes one test file a run.
+      return {
+        bin: php,
+        args: ['-r', '$rc = 0; foreach (array_slice($argv, 2) as $f) { passthru($argv[1] . ' +
+          '" --no-configuration " . escapeshellarg($f), $code); $rc = $rc ?: $code; } exit($rc);',
+          phpunit.map((p) => "'" + p + "'").join(' '),
+          ...['EpisodeEntityTest.php', 'ArtworkEntityTest.php', 'FileContentTest.php'].map((f) => Path.join('test', f))],
+      }
     },
   },
 ]
@@ -12759,7 +12796,7 @@ const STORE_LINE = /binary: store ran (\d+) case\(s\), (\d+) failed/
 
 // The targets whose binary suite also runs against the test feature's byte
 // store.
-const STORE_TARGETS = ['js', 'ocaml', 'scala', 'ts']
+const STORE_TARGETS = ['js', 'ocaml', 'php', 'rb', 'scala', 'ts']
 
 const BINARY_PLUGINS = ['digest', 'fs', 'resume', 'stream']
 

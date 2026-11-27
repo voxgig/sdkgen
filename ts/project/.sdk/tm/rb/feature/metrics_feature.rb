@@ -9,6 +9,7 @@
 
 require_relative 'base_feature'
 require_relative '../utility/op_key'
+require_relative '../utility/transfer_utility'
 
 class ProjectNameMetricsFeature < ProjectNameBaseFeature
   def initialize
@@ -76,6 +77,15 @@ class ProjectNameMetricsFeature < ProjectNameBaseFeature
 
     _bump(m["total"], ok, dur)
     _bump(op, ok, dur)
+
+    # Bytes a file transfer moved, beside the counts; never the bytes.
+    moved = ProjectNameUtilities.transfer_moved(ctx)
+    return if moved.nil?
+    way = moved["direction"] == "read" ? "read" : "written"
+    [m["total"], op].each do |bucket|
+      bucket["bytes"] ||= { "read" => 0, "written" => 0 }
+      bucket["bytes"][way] += moved["bytes"]
+    end
   end
 
   def _bump(bucket, ok, dur)

@@ -74,6 +74,12 @@ class EntyClass
   end
 
   def data_set(args)
+    stray = ProjectNameUtilities.source_at(args, "", 0, [])
+    unless stray.nil?
+      raise ProjectNameError.new("A binary source was passed to data() in \"#{stray}\": a record never " \
+        "holds one. Send it with the operation that declares the field, or with " \
+        "entity.binary(slot).put.", code: "binary_source_refused")
+    end
     unless args.nil?
       @_data = VoxgigStruct.clone(args)
       @_utility.feature_hook.call(@_entctx, "SetData")

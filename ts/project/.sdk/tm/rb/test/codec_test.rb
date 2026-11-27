@@ -196,6 +196,32 @@ class ProjectNameCodecTest < Minitest::Test
             end]
           end
 
+          if rb["kind"] == "raw" && writes
+            out << ["#{label} refuses a bare stream past maxBuffer, read no further", lambda do |t, _client|
+              small = ProjectNameSDK.new({ "base" => listener, "maxBuffer" => 1024 })
+              pulled = 0
+              stream = Enumerator.new { |y| 64.times { pulled += 1; y << ("\0" * 512).b } }
+              ent = small.public_send(accessor)
+              ent.data_set(params(point))
+              ent.match_set(params(point))
+              refused = begin
+                ent.public_send(opname, params(point).merge(select(point)).merge("$body" => stream))
+                nil
+              rescue ProjectNameError => e
+                e
+              end
+              t.assert_equal "binary_too_large", refused&.code
+              t.assert_includes refused.message, "client.binary.stream("
+              t.assert pulled <= 4, "the stream was read on to chunk #{pulled}"
+              t.assert_empty @@arrivals, "the body was sent"
+
+              @@answer = { "body" => JSON.generate({ "id" => "p1" }) }
+              ent.public_send(opname, params(point).merge(select(point))
+                .merge("$body" => Enumerator.new { |y| y << ("\0" * 1024).b }))
+              t.assert_equal 1024, t.arrived["body"].bytesize
+            end]
+          end
+
           if rs["kind"] == "raw" && opname == "load"
             out << ["#{label} reads a raw #{true == rs['binary'] ? 'binary' : 'text'} body", lambda do |t, client|
               ent = client.public_send(accessor)
@@ -216,6 +242,99 @@ class ProjectNameCodecTest < Minitest::Test
                 t.assert_same ent, ent.load(params(point).merge(select(point)))
                 t.assert_equal "café #{label}", ent.data_get["$body"]
               end
+            end]
+          end
+        end
+      end
+    end
+    out + store_cases(acc)
+  end
+
+  # The slots of an entity that answer bytes, by name, and the write points of
+  # any binary field, so the test feature's byte store is driven offline.
+  def self.store_cases(acc)
+    out = []
+    CONFIG["entity"].keys.sort.each do |ename|
+      accessor = acc[ename]
+      next if accessor.nil?
+      ops = CONFIG["entity"][ename]["op"] || {}
+      reads = {}
+      ((ops["load"] || {})["points"] || []).each do |point|
+        res = point["response"] || {}
+        reads[(point["select"] || {})["$action"] || ""] = point if res["kind"] == "raw" && res["binary"] == true
+      end
+
+      unless reads.empty?
+        out << ["#{ename}: data() refuses a binary source, and keeps the record it had", lambda do |t, client|
+          ent = client.public_send(accessor)
+          ent.data_set({ "title" => "kept" })
+          refused = begin
+            ent.data_set({ "title" => "lost", "meta" => { "file" => client.binary.bytes("x") } })
+            nil
+          rescue ProjectNameError => e
+            e
+          end
+          t.assert_equal "binary_source_refused", refused&.code
+          t.assert_includes refused.message, "meta.file"
+          t.assert_equal({ "title" => "kept" }, ent.data_get)
+        end]
+      end
+
+      offline = lambda do |point, extra = {}|
+        id = params(point)
+        client = ProjectNameSDK.test({ "entity" => { ename => { "p1" => id } } }.merge(extra))
+        ent = client.public_send(accessor)
+        ent.data_set(id)
+        ent.match_set(id)
+        [client, ent]
+      end
+
+      reads.each do |slot, point|
+        out << ["#{ename}: slot \"#{slot}\" never written answers 404, and a seeded one its bytes", lambda do |t, _client|
+          _, ent = offline.call(point)
+          missing = begin
+            handle(ent, slot.empty? ? nil : slot).bytes
+            nil
+          rescue ProjectNameError => e
+            e
+          end
+          t.assert_equal 404, missing&.status
+          _, seeded = offline.call(point, { "binary" => { ename => { "p1" => {
+            (slot.empty? ? "$body" : slot) => { "data" => ("seed\0" + slot).bytes, "type" => point["response"]["media"] } } } } })
+          t.assert_equal ("seed\0" + slot).b, handle(seeded, slot.empty? ? nil : slot).bytes
+        end]
+      end
+
+      ["create", "update", "patch"].each do |opname|
+        ((ops[opname] || {})["points"] || []).each do |point|
+          rb = point["body"] || {}
+          slot = (point["select"] || {})["$action"] || ""
+          if rb["kind"] == "raw" && rb["binary"] == true && reads.key?(slot)
+            out << ["#{ename}.#{opname}: slot \"#{slot}\" round-trips offline, outside the record", lambda do |t, _client|
+              client, ent = offline.call(point)
+              bytes = content("offline #{slot}")
+              got = handle(ent, slot.empty? ? nil : slot).put(client.binary.bytes(bytes, { "type" => rb["media"] }))
+              t.assert_same ent, got
+              t.assert_equal bytes, handle(ent, slot.empty? ? nil : slot).bytes
+              t.refute_includes JSON.generate(ent.data_get), "offline", "the bytes reached the record"
+              store = client.features.find { |f| f.get_name == "test" }.slots
+              t.assert_equal ["etag", "size", "type"], store[ename]["p1"][slot].keys.sort
+              t.assert_equal bytes.bytesize, store[ename]["p1"][slot]["size"]
+            end]
+          end
+          next unless rb["kind"] == "multipart" && opname == "create"
+          (rb["fields"] || []).select { |f| f["binary"] == true }.each do |field|
+            next unless reads.key?(field["name"])
+            out << ["#{ename}.create: multipart field \"#{field['name']}\" fills its slot offline", lambda do |t, _client|
+              client = ProjectNameSDK.test({ "entity" => { ename => {} } })
+              bytes = content("part #{field['name']}")
+              ent = client.public_send(accessor)
+              ent.create(params(point).merge(select(point))
+                .merge(field["name"] => client.binary.bytes(bytes, { "type" => field["media"] })))
+              t.refute_includes JSON.generate(ent.data_get), "part ", "the bytes reached the record"
+              made = ent.data_get
+              ent.match_set(params(reads[field["name"]]).keys.to_h { |name| [name, made[name] || made["id"]] })
+              t.assert_equal bytes, ent.binary(field["name"]).bytes
             end]
           end
         end
@@ -245,6 +364,137 @@ class ProjectNameCodecTest < Minitest::Test
       rescue StandardError, Minitest::Assertion
         @@failed += 1
         raise
+      end
+    end
+  end
+end
+
+
+# A slot's transfer and other origins, through the client's own handle: the
+# API redirects, a second origin records what reaches it. A download follows
+# bare of every credential, an upload is refused, and the Location's query
+# never reaches a diagnostic.
+class ProjectNameCodecOriginsTest < Minitest::Test
+  SECRET = "ORIGIN-SECRET-w2e3r4t5"
+  CAPABILITY = "CAPSIG-q1w2e3r4t5"
+  C = ProjectNameCodecTest
+
+  @@tally = { "refused" => 0, "followed" => 0, "leaked" => 0 }
+  @@arrived = []
+  @@bases = nil
+
+  Minitest.after_run do
+    puts "binary: origins refused #{@@tally['refused']} redirect(s), followed " \
+      "#{@@tally['followed']}, leaked #{@@tally['leaked']} credential(s)"
+  end
+
+  def self.bases
+    return @@bases unless @@bases.nil?
+    api = TCPServer.new("127.0.0.1", 0)
+    other = TCPServer.new("127.0.0.1", 0)
+    otherbase = "http://localhost:#{other.addr[1]}"
+    serve = lambda do |server, where|
+      Thread.new do
+        loop do
+          sock = server.accept
+          begin
+            method = sock.gets("\r\n").to_s.split(" ")[0]
+            headers = {}
+            while (line = sock.gets("\r\n")) && line != "\r\n"
+              k, v = line.split(":", 2)
+              headers[k.strip.downcase] = v.to_s.strip
+            end
+            length = headers["content-length"].to_i
+            sock.read(length) if length > 0
+            @@arrived << { "where" => where, "method" => method, "headers" => headers }
+            if where == "other"
+              body = method == "GET" ? "FAR-BYTES" : "{}"
+              sock.write("HTTP/1.1 200 OK\r\ncontent-type: #{headers['x-want'] || 'application/octet-stream'}\r\n" \
+                "content-length: #{body.bytesize}\r\nconnection: close\r\n\r\n#{body}")
+            else
+              sock.write("HTTP/1.1 #{method == 'GET' ? 302 : 307} Found\r\nlocation: #{otherbase}/far?sig=#{CAPABILITY}\r\n" \
+                "content-length: 0\r\nconnection: close\r\n\r\n")
+            end
+          rescue StandardError
+            nil
+          ensure
+            sock.close
+          end
+        end
+      end
+    end
+    serve.call(api, "api")
+    serve.call(other, "other")
+    @@bases = "http://127.0.0.1:#{api.addr[1]}"
+  end
+
+  def self.slots
+    acc = C.accessors
+    out = []
+    C::CONFIG["entity"].keys.sort.each do |ename|
+      next if acc[ename].nil?
+      ops = C::CONFIG["entity"][ename]["op"] || {}
+      ["load", "update", "patch", "create"].each do |opname|
+        ((ops[opname] || {})["points"] || []).each do |point|
+          res = point["response"] || {}
+          body = point["body"] || {}
+          read = opname == "load" && res["kind"] == "raw" && res["binary"] == true
+          write = opname != "load" && body["kind"] == "raw" && body["binary"] == true
+          next unless read || write
+          out << { "accessor" => acc[ename], "slot" => (point["select"] || {})["$action"] || "", "point" => point,
+            "way" => read ? "read" : "write" }
+        end
+      end
+    end
+    out
+  end
+
+  SLOTS = slots
+
+  def bare
+    assert @@arrived.any? { |a| a["where"] == "api" && a["headers"]["authorization"].to_s.include?(SECRET) },
+      "the API itself was not sent the credential"
+    @@arrived.select { |a| a["where"] == "other" }.each do |a|
+      @@tally["leaked"] += 1 if JSON.generate(a["headers"]).include?(SECRET)
+    end
+    assert_equal 0, @@tally["leaked"], "a credential reached another origin"
+  end
+
+  def test_this_sdk_has_a_slot_to_send_to_another_origin
+    refute_empty SLOTS, "no binary slot was found"
+  end
+
+  SLOTS.each_with_index do |s, i|
+    name = "test_origins_#{i}_#{s['accessor']}_#{s['slot']}_#{s['way'] == 'read' ? 'download_follows_bare' : 'upload_refused'}"
+    define_method(name) do
+      @@arrived.clear
+      want = s["way"] == "read" ? s["point"]["response"]["media"] : "application/json"
+      client = ProjectNameSDK.new({ "base" => self.class.bases, "clean" => { "values" => SECRET },
+        "headers" => { "authorization" => "Bearer #{SECRET}", "x-want" => want } })
+      ent = client.public_send(s["accessor"])
+      ent.data_set(C.params(s["point"]))
+      ent.match_set(C.params(s["point"]))
+      h = C.handle(ent, s["slot"].empty? ? nil : s["slot"])
+      explain = {}
+      if s["way"] == "read"
+        assert_equal "FAR-BYTES", h.bytes(nil, { "explain" => explain })
+        assert_equal ["api", "other"], @@arrived.map { |a| a["where"] }
+        bare
+        @@tally["followed"] += 1
+      else
+        refused = begin
+          h.put(client.binary.bytes("UP", { "type" => s["point"]["body"]["media"] }), nil, { "explain" => explain })
+          nil
+        rescue ProjectNameError => e
+          e
+        end
+        assert_equal "binary_redirect_refused", refused&.code
+        assert_equal ["api"], @@arrived.map { |a| a["where"] }
+        refute_nil explain["fetchdef"], "the explain record is empty"
+        refute_nil explain["err"], "the explain record is empty"
+        text = JSON.generate({ "refused" => refused.to_h, "message" => refused.message, "explain" => client.get_utility.clean.call(client.get_root_ctx, explain) })
+        refute_includes text, CAPABILITY, "the Location reached a diagnostic"
+        @@tally["refused"] += 1
       end
     end
   end

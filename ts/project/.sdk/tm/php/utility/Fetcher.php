@@ -5,10 +5,13 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/../core/Error.php';
 require_once __DIR__ . '/BinaryUtility.php';
+require_once __DIR__ . '/TransferUtility.php';
 
 
 // A response body as it arrives: each chunk taken from the connection when
-// the caller asks for it, so little is held but the chunk in hand.
+// the caller asks for it, so little is held but the chunk in hand. A file
+// transfer's exchange is held to its connect and idle limits here, since
+// this loop, not cURL's own clock, decides when to wait for the connection.
 class ProjectNameResponseStream implements \IteratorAggregate, \JsonSerializable
 {
     public int $status = 0;
@@ -18,14 +21,30 @@ class ProjectNameResponseStream implements \IteratorAggregate, \JsonSerializable
     private array $chunks = [];
     private mixed $multi;
     private bool $done = false;
+    private float $started;
+    private ?float $moved = null;
+    private ?ProjectNameError $expired = null;
 
-    public function __construct(private mixed $handle)
+    public function __construct(private mixed $handle, private ?array $limits = null)
     {
         $this->multi = curl_multi_init();
+        $this->started = self::now();
+    }
+
+    private static function now(): float
+    {
+        return hrtime(true) / 1e6;
+    }
+
+    // A byte moved, in either direction.
+    public function touch(): void
+    {
+        $this->moved = self::now();
     }
 
     public function header(mixed $_ch, string $line): int
     {
+        $this->touch();
         $trimmed = trim($line);
         if (1 === preg_match('/^HTTP\/\S+\s+(\d+)\s*(.*)$/i', $trimmed, $m)) {
             $this->status = (int)$m[1];
@@ -44,16 +63,20 @@ class ProjectNameResponseStream implements \IteratorAggregate, \JsonSerializable
 
     public function write(mixed $_ch, string $chunk): int
     {
+        $this->touch();
         $this->chunks[] = $chunk;
         return strlen($chunk);
     }
 
     // Runs the request until its headers are in; an error answers why.
-    public function start(): ?string
+    public function start(): ProjectNameError|string|null
     {
         curl_multi_add_handle($this->multi, $this->handle);
         while (!$this->headed && !$this->done) {
             $this->pump();
+        }
+        if (null !== $this->expired) {
+            return $this->expired;
         }
         if (!$this->headed) {
             $err = curl_error($this->handle) ?: 'the request got no answer';
@@ -61,6 +84,20 @@ class ProjectNameResponseStream implements \IteratorAggregate, \JsonSerializable
             return $err;
         }
         return null;
+    }
+
+    // The limit that runs now, and the time left on it in ms, or null.
+    private function remaining(): ?array
+    {
+        if (null === $this->limits) {
+            return null;
+        }
+        $kind = null === $this->moved ? 'connect' : 'idle';
+        $ms = $this->limits[$kind];
+        if (0 >= $ms) {
+            return null;
+        }
+        return [$kind, $ms, $ms - (self::now() - ($this->moved ?? $this->started))];
     }
 
     private function pump(): void
@@ -72,14 +109,26 @@ class ProjectNameResponseStream implements \IteratorAggregate, \JsonSerializable
             $this->done = true;
             return;
         }
+        $left = $this->remaining();
+        if (null !== $left && 0 >= $left[2]) {
+            $this->expired = ProjectNameTransfer::timeoutError($left[0], (int)$left[1]);
+            $this->close();
+            return;
+        }
         if (empty($this->chunks)) {
-            curl_multi_select($this->multi, 1.0);
+            $wait = null === $left ? 1.0 : min(1.0, max(0.001, $left[2] / 1000));
+            if (-1 === curl_multi_select($this->multi, $wait)) {
+                usleep((int)($wait * 1e6));
+            }
         }
     }
 
     public function getIterator(): \Generator
     {
         for (;;) {
+            if (null !== $this->expired) {
+                throw $this->expired;
+            }
             if (!empty($this->chunks)) {
                 yield array_shift($this->chunks);
                 continue;
@@ -174,23 +223,29 @@ class ProjectNameFetcher
         return is_callable($secret) && true === $secret($ctx, $name, $value);
     }
 
-    // Neither transport below follows a redirect. A GET or HEAD follows one
-    // here, unless the fetch definition says "manual", each hop passing the
-    // GET-only guard first; past REDIRECT_MAX hops, or where a body would go
-    // to another origin, the 3xx is the answer. Another origin is not sent
-    // the request's credentials.
+    // Neither transport below follows a redirect: this loop does, reading
+    // each Location itself. A GET or HEAD follows one here, unless the fetch
+    // definition says "manual", each hop passing the GET-only guard first;
+    // past REDIRECT_MAX hops, or where a body would go to another origin, the
+    // 3xx is the answer. Another origin is not sent the request's
+    // credentials. A file transfer follows a hop of any method under its own
+    // rule (ProjectNameTransfer::hopRefusal), its capability URL registered
+    // as a secret before anything can record it.
     public static function defaultHttpFetch(
         string $fullurl, array $fetchdef, ?ProjectNameContext $ctx = null
     ): array {
         $method_str = strtoupper($fetchdef['method'] ?? 'GET');
-        $follow = in_array($method_str, ['GET', 'HEAD'], true) && ($fetchdef['redirect'] ?? null) !== 'manual';
+        $transfer = ProjectNameTransfer::of($ctx, $fetchdef);
+        $limits = null === $transfer ? null : ProjectNameTransfer::limits($ctx);
+        $follow = (null !== $transfer || in_array($method_str, ['GET', 'HEAD'], true))
+            && ($fetchdef['redirect'] ?? null) !== 'manual';
         $url = $fullurl;
         for ($hops = 0; ; $hops++) {
             $refused = self::getOnlyRefusal($url, $method_str);
             if (null !== $refused) {
                 return [null, $refused];
             }
-            [$res, $err] = self::sendOnce($url, $method_str, $fetchdef);
+            [$res, $err] = self::sendOnce($url, $method_str, $fetchdef, $limits);
             $location = is_array($res) ? ($res['headers']['location'] ?? null) : null;
             $next = $follow && is_string($location) && $hops < self::REDIRECT_MAX
                 && in_array($res['status'], self::REDIRECT_STATUS, true)
@@ -198,10 +253,34 @@ class ProjectNameFetcher
             if (null === $next) {
                 return [$res, $err];
             }
-            if (self::origin($next) !== self::origin($url)) {
-                if (null !== ($fetchdef['body'] ?? null)) {
-                    return [$res, $err];
+            $other = self::origin($next) !== self::origin($url);
+            if (null !== $transfer) {
+                if ($other) {
+                    ProjectNameTransfer::registerCapability($ctx, $next);
                 }
+                $why = ProjectNameTransfer::hopRefusal($ctx, $transfer, $fetchdef, $url, $next);
+                if (null === $why && (303 === $res['status'] ||
+                    (in_array($res['status'], [301, 302], true) && 'POST' === $method_str))) {
+                    $method_str = 'GET';
+                    unset($fetchdef['body'], $fetchdef['reopen']);
+                    $fetchdef['headers'] = array_filter($fetchdef['headers'] ?? [],
+                        fn($k) => !in_array(strtolower((string)$k), ['content-length', 'content-type'], true),
+                        ARRAY_FILTER_USE_KEY);
+                } elseif (null === $why && null !== ($fetchdef['body'] ?? null)) {
+                    $again = ProjectNameTransfer::resendBody($fetchdef);
+                    if ($again['spent']) {
+                        $why = 'its body, a stream, cannot be sent again';
+                    } else {
+                        $fetchdef['body'] = $again['body'];
+                    }
+                }
+                if (null !== $why) {
+                    return [null, ProjectNameTransfer::redirectRefused($ctx, $res['status'], $why)];
+                }
+            } elseif ($other && null !== ($fetchdef['body'] ?? null)) {
+                return [$res, $err];
+            }
+            if ($other) {
                 $fetchdef['headers'] = array_filter($fetchdef['headers'] ?? [],
                     fn($v, $k) => !self::isCredential($ctx, (string)$k, $v), ARRAY_FILTER_USE_BOTH);
             }
@@ -256,7 +335,7 @@ class ProjectNameFetcher
         return $scheme . '://' . ($p['host'] ?? '') . ':' . ($p['port'] ?? ('https' === $scheme ? 443 : 80));
     }
 
-    private static function sendOnce(string $fullurl, string $method_str, array $fetchdef): array
+    private static function sendOnce(string $fullurl, string $method_str, array $fetchdef, ?array $limits = null): array
     {
         $body_str = $fetchdef['body'] ?? null;
         if (is_resource($body_str)) {
@@ -287,11 +366,16 @@ class ProjectNameFetcher
         // don't propagate $http_response_header for user-defined wrappers
         // in PHP 8.3+.
         if (function_exists('curl_init')) {
-            $transfer = $fetchdef['transfer'] ?? null;
-            if (null !== $transfer && 'read' === ($transfer['direction'] ?? null)) {
-                return self::curlStream($fullurl, $method_str, $header_lines);
+            if (null !== $limits) {
+                $transfer = $fetchdef['transfer'] ?? null;
+                $streamed = null === $body_str && 'read' === ($transfer['direction'] ?? null);
+                try {
+                    return self::curlStream($fullurl, $method_str, $header_lines, $body_str, $limits, $streamed);
+                } catch (\Throwable $err) {
+                    return [null, $err];
+                }
             }
-            return self::curlFetch($fullurl, $method_str, $body_str, $header_lines);
+            return self::curlFetch($fullurl, $method_str, $body_str, $header_lines, $fetchdef['timeout'] ?? null);
         }
 
         $opts = [
@@ -400,13 +484,16 @@ class ProjectNameFetcher
         return [$decoded, null];
     }
 
-    private static function curlFetch(string $fullurl, string $method, $body_str, array $header_lines): array
+    // A record request is held to a deadline on the whole exchange: the
+    // timeout feature's, where it set one, else the transport's own.
+    private static function curlFetch(string $fullurl, string $method, $body_str, array $header_lines,
+        mixed $timeout = null): array
     {
         $ch = self::curlHandle($fullurl);
         curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
         curl_setopt($ch, CURLOPT_HEADER, false);
         curl_setopt($ch, CURLOPT_FOLLOWLOCATION, false);
-        curl_setopt($ch, CURLOPT_TIMEOUT, 30);
+        curl_setopt($ch, CURLOPT_TIMEOUT_MS, is_numeric($timeout) && 0 < $timeout ? (int)ceil((float)$timeout) : 30000);
         curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 10);
         curl_setopt($ch, CURLOPT_CUSTOMREQUEST, $method);
         // '' offers every encoding this cURL decodes, and decodes it: a
@@ -500,17 +587,45 @@ class ProjectNameFetcher
         ];
     }
 
-    // A download of a binary transfer is answered as a stream: its headers
-    // first, its body read as the caller takes it. cURL's multi interface is
-    // driven only when the reader needs another chunk. A redirect or an error
-    // status is read whole, as before, and the body is never decoded here.
-    private static function curlStream(string $fullurl, string $method, array $header_lines): array
+    // A file transfer, on a handle of its own: a download is answered as a
+    // stream, its headers first and its body read as the caller takes it,
+    // cURL's multi interface driven only when the reader needs another
+    // chunk; an upload, a redirect or an error status is read whole, and
+    // only that is decoded. The transfer's limits replace the deadline a
+    // record request is held to: cURL's connect timeout covers the real
+    // connect, and the stream's own clock runs the connect limit on until
+    // the first byte moves, then idle between bytes.
+    private static function curlStream(string $fullurl, string $method, array $header_lines,
+        mixed $body, array $limits, bool $streamed): array
     {
         $ch = curl_init($fullurl);
-        $stream = new ProjectNameResponseStream($ch);
+        $stream = new ProjectNameResponseStream($ch, $limits);
         curl_setopt($ch, CURLOPT_FOLLOWLOCATION, false);
-        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 10);
+        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT_MS, 0 < $limits['connect'] ? $limits['connect'] : 2147483647);
         curl_setopt($ch, CURLOPT_CUSTOMREQUEST, $method);
+        if (is_string($body)) {
+            curl_setopt($ch, CURLOPT_POSTFIELDS, $body);
+        } elseif ($body instanceof ProjectNameBodyReader) {
+            curl_setopt($ch, CURLOPT_UPLOAD, true);
+            curl_setopt($ch, CURLOPT_READFUNCTION, function ($_ch, $_fd, int $length) use ($body, $stream): string {
+                $chunk = $body->read($length);
+                $stream->touch();
+                return $chunk;
+            });
+            // No wait on a 100-continue before the body moves.
+            $header_lines[] = 'Expect:';
+            $length = null;
+            foreach ($header_lines as $line) {
+                if (1 === preg_match('/^content-length:\s*(\d+)$/i', $line, $m)) {
+                    $length = (int)$m[1];
+                }
+            }
+            if (null !== $length) {
+                curl_setopt($ch, CURLOPT_INFILESIZE, $length);
+            } else {
+                $header_lines[] = 'Transfer-Encoding: chunked';
+            }
+        }
         if (!empty($header_lines)) {
             curl_setopt($ch, CURLOPT_HTTPHEADER, $header_lines);
         }
@@ -523,21 +638,26 @@ class ProjectNameFetcher
         }
 
         $status = $stream->status;
-        if ($status < 200 || 299 < $status) {
-            $body = '';
+        if (!$streamed || $status < 200 || 299 < $status) {
+            $whole = '';
             foreach ($stream as $chunk) {
-                $body .= $chunk;
+                $whole .= $chunk;
             }
-            [$body, $decode_err] = self::decodeBody($body, $stream->headers['content-encoding'] ?? '');
-            $body = $body ?? '';
-            $decoded = '' === trim($body) ? null : json_decode($body, true);
+            [$whole, $decode_err] = self::decodeBody($whole, $stream->headers['content-encoding'] ?? '');
+            if (null !== $decode_err) {
+                return [null, $decode_err];
+            }
+            $headers = $stream->headers;
+            unset($headers['content-encoding']);
+            $decoded = '' === trim($whole) ? null : json_decode($whole, true);
+            $unreadable = '' !== trim($whole) && JSON_ERROR_NONE !== json_last_error();
             return [[
                 'status' => $status,
                 'statusText' => $stream->statusText,
-                'headers' => $stream->headers,
+                'headers' => $headers,
                 'json' => fn () => $decoded,
-                'body' => $body,
-                'unreadable' => false,
+                'body' => $whole,
+                'unreadable' => $unreadable && 200 <= $status && $status <= 299,
             ], null];
         }
 
@@ -571,6 +691,9 @@ class ProjectNameFetcher
             }
             return self::defaultHttpFetch($fullurl, $fetchdef, $ctx);
         }
+        // A supplied fetch holds its own clock: a php call cannot be
+        // interrupted from outside it, so a transfer's limits bind only the
+        // default transport here.
         if (is_callable($sys_fetch)) {
             return $sys_fetch($fullurl, $fetchdef);
         }

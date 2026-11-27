@@ -1,4 +1,4 @@
-import { flowSteps, opReachable, validateSeeds, fact } from '@voxgig/sdkgen'
+import { flowSteps, opReachable, validateSeeds, fact, fileContentDigest } from '@voxgig/sdkgen'
 
 import {
   flatten,
@@ -123,8 +123,12 @@ const TestEntity = cmp(function TestEntity(props: any) {
   const hasList = opReachable((entity.op as any)?.list, [])
 
   const basicflow: ModelEntityFlow | undefined =
-    getModelPath(model, `main.${KIT}.flow.Basic${nom(entity, 'Name')}Flow`)
-  if (null == basicflow || true !== basicflow.active) {
+    getModelPath(model, `main.${KIT}.flow.Basic${nom(entity, 'Name')}Flow`, { required: false })
+  const fileflow: any =
+    getModelPath(model, `main.${KIT}.flow.File${nom(entity, 'Name')}Flow`, { required: false })
+  const dobasic = null != basicflow && true === basicflow.active
+  const dofile = null != fileflow && true === fileflow.active && 'file' === fileflow.kind
+  if (!dobasic && !dofile) {
     return
   }
 
@@ -153,16 +157,18 @@ const TestEntity = cmp(function TestEntity(props: any) {
           "${v.name}" => env["${ENVVAR.server[v.name]}"],`).join('')}
         },`
 
-  const idnames = buildIdNames(entity, basicflow)
+  const idnames = [...new Set([...(dobasic ? buildIdNames(entity, basicflow as any) : []),
+    ...(dofile ? buildIdNames(entity, fileflow) : [])])]
   const idnamesStr = idnames.map(n => `"${n}"`).join(', ')
 
-  const allSteps = Object.values(flowSteps(basicflow)) as any[]
+  const allSteps = (dobasic ? Object.values(flowSteps(basicflow as any)) : []) as any[]
   const updateData = Object.entries(Object.assign({}, ...allSteps
     .filter((s: any) => 'update' === s.o || 'patch' === s.o).map((s: any) => s.d || {})))
     .filter(([k]: any) => k !== 'id' && !k.endsWith('$'))
   const aliases = updateData.map(([k, v]: any) => [k, v])
 
-  const genCtx: GenCtx = { model, entity, flow: basicflow, PROJUPPER }
+  const genCtx: GenCtx = { model, entity, flow: basicflow as any, PROJUPPER }
+  const filetest = dofile ? fileFlowTest(model, entity, fileflow) : ''
 
   const strict = liveStrict(model, target.name)
   const entidEnv = ENVVAR.entid[entity.name]
@@ -173,13 +179,16 @@ const TestEntity = cmp(function TestEntity(props: any) {
 
 require "minitest/autorun"
 require "json"
-require_relative "../${model.const.Name}_sdk"
+${dofile ? 'require "digest"\n' : ''}require_relative "../${model.const.Name}_sdk"
 require_relative "runner"
 
 class ${entity.Name}EntityTest < Minitest::Test
 ${liveStrictNote(strict, '#', '  ')}
   LIVE_STRICT = ${strict}
+${dobasic ? '' : filetest + 'end\n\n'}`)
 
+    if (dobasic) {
+      Content(`
   def test_create_instance
     testsdk = ${model.const.Name}SDK.test(nil, nil)
     ent = testsdk.${entity.Name}(nil)
@@ -239,7 +248,7 @@ ${hasList ? `
       assert_equal 3, got.length
     end
   end
-${failureTests(model, entity)}${validateListTest(model, entity)}` : ''}${validateTest(model, entity)}
+${failureTests(model, entity)}${validateListTest(model, entity)}` : ''}${validateTest(model, entity)}${filetest}
   def test_basic_flow
     setup = ${entity.name}_basic_setup(nil)
     # Per-op sdk-test-control.json skip.
@@ -290,7 +299,7 @@ ${failureTests(model, entity)}${validateListTest(model, entity)}` : ''}${validat
       })
     }
 
-    for (const { getOnly, plan, runs } of liveGates(entity, basicflow)) {
+    for (const { getOnly, plan, runs } of liveGates(entity, basicflow!)) {
       Content(`    if setup[:live]${getOnly ? ` && ENV[${formatRubyValue(LIVE_GETONLY_ENV)}] == "TRUE"` : ''}
 ${liveExcludedLines(plan).map((line) => '      puts ' + formatRubyValue(line) + '\n').join('')}`)
       if (!runs) {
@@ -308,7 +317,7 @@ ${liveExcludedLines(plan).map((line) => '      puts ' + formatRubyValue(line) + 
       }
     }
 
-    flowBody(basicflow)
+    flowBody(basicflow!)
 
     Content(`${strict ? '' : `  rescue Minitest::Skip
     raise
@@ -318,6 +327,7 @@ ${liveExcludedLines(plan).map((line) => '      puts ' + formatRubyValue(line) + 
 end
 
 `)
+    }
 
     // Generate setup function
     Content(`def ${entity.name}_basic_setup(extra)
@@ -402,6 +412,146 @@ end
 `)
   })
 })
+
+
+// The entity's file flow: each step moves content the model describes by
+// size and seed, through the slot's handle, a binary field, or the raw body,
+// and a read compares with what the flow wrote. Steps switched off are left
+// out, as in a basic flow. See TestEntity_ts.ts for the reference.
+function fileFlowTest(model: any, entity: any, flow: any): string {
+  const steps: any[] = (flowSteps(flow) as any[]).filter((step: any) => false !== step.a)
+  const writes = steps.some((step: any) => 'create' === step.o ||
+    (step.f || []).some((file: any) => 'put' === file.dir))
+  const ops = [...new Set(steps.map((step: any) => step.o))]
+  const created = steps.some((step: any) => 'create' === step.o)
+  const recid = `record[${null == entity.id ? '"id"' : rid(entity)}]`
+  const content = (file: any) =>
+    `Runner.file_content("${file.content}", ${Number(file.size)}, ${Number(file.seed)})`
+  const source = (file: any) => 'bytes' === file.content ?
+    `client.binary.bytes(${content(file)})` : content(file)
+  const select = (file: any) => '' === (file.action ?? '') ? '' :
+    `"$action" => ${JSON.stringify(file.action)}, `
+  const handle = (file: any) => '' === (file.action ?? '') ? 'binary' :
+    `binary(${JSON.stringify(file.action)})`
+
+  const lines: string[] = []
+  for (const step of steps) {
+    const files: any[] = step.f || []
+    const suffix = step.i?.suffix ?? ''
+    const match = '{ ' + Object.entries(step.m || {})
+      .filter(([k]) => !k.endsWith('$'))
+      .map(([k, v]) => `${JSON.stringify(k)} => ` + ('id' === k && created ? recid :
+        `(setup[:idmap][${JSON.stringify(v)}] || setup[:idmap][${JSON.stringify(k)}])`))
+      .join(', ') + ' }'
+
+    lines.push(`
+    # ${step.o.toUpperCase()}${0 < files.length ? ': ' + files.map((f) =>
+      f.via + ' ' + (f.field ?? (f.action || '(own)')) + ' ' + f.dir).join(', ') : ''}`)
+
+    if ('create' === step.o) {
+      const data = 'create' + suffix
+      lines.push(`    ${data} = (Helpers.to_map(Vs.getprop(Vs.getpath(setup[:data], "new.${entity.name}"), ${JSON.stringify(step.i?.ref ?? entity.name + '_ref01')})) || {}).dup`)
+      for (const [k, v] of Object.entries(step.m || {})) {
+        if (!k.endsWith('$')) lines.push(`    ${data}[${JSON.stringify(k)}] = setup[:idmap][${JSON.stringify(v)}]`)
+      }
+      for (const file of files) {
+        const key = 'field' === file.via ? file.field : '$body'
+        lines.push(`    ${data}[${JSON.stringify(key)}] = ${source(file)}`)
+        if ('' !== (file.action ?? '')) lines.push(`    ${data}["$action"] = ${JSON.stringify(file.action)}`)
+      }
+      lines.push(`    record = Helpers.to_map(client.${entity.Name}(nil).create(${data}, nil).data_get)
+    assert !${recid}.nil?
+    moved += ${files.length}`)
+      continue
+    }
+
+    if ('remove' === step.o) {
+      lines.push(`    at.call(${match}).remove(${match}, nil)`)
+      continue
+    }
+
+    for (const file of files) {
+      const got = 'got' + suffix
+      if ('put' === file.dir && 'slot' === file.via) {
+        lines.push(`    at.call(${match}).${handle(file)}.put(${source(file)})`)
+      }
+      else if ('put' === file.dir && 'text' === file.content) {
+        lines.push(`    if setup[:live]
+      at.call(${match}).${step.o}(${match}.merge({ ${select(file)}"$body" => ${source(file)} }), nil)
+    end`)
+      }
+      else if ('put' === file.dir) {
+        const key = 'field' === file.via ? file.field : '$body'
+        lines.push(`    at.call(${match}).${step.o}(${match}.merge({ ${select(file)}${JSON.stringify(key)} => ${source(file)} }), nil)`)
+      }
+      else if ('slot' === file.via) {
+        if (null == file.size) {
+          lines.push(`    seed.call(${match}, ${JSON.stringify(file.action ?? '')}) unless setup[:live]`)
+        }
+        lines.push(`    ${got} = at.call(${match}).${handle(file)}.bytes`)
+        lines.push(null == file.size ? `    assert ${got}.bytesize > 0` :
+          `    assert_equal ${content(file)}, ${got}.b
+    assert_equal ${JSON.stringify(fileContentDigest(file.content, file.size, file.seed))}, sha256.call(${got})`)
+      }
+      else {
+        lines.push(`    if setup[:live]
+      ${got} = Helpers.to_map(at.call(${match}).load(${match}.merge({ ${select(file)}}), nil).data_get)["$body"]
+      ${null == file.size ? `assert ${got}.is_a?(String) && !${got}.empty?` :
+          `assert_equal ${content(file)}, ${got}
+      assert_equal ${JSON.stringify(fileContentDigest(file.content, file.size, file.seed))}, sha256.call(${got}.b)`}
+    end`)
+      }
+      // The mock keeps no text body: a text step runs live only.
+      lines.push('text' === file.content ? `    if setup[:live]
+      moved += 1
+    else
+      offline += 1
+    end` : '    moved += 1')
+    }
+  }
+
+  return `
+  def test_file
+    setup = ${entity.name}_basic_setup(nil)
+    _live = setup[:live] || false
+    ${JSON.stringify(ops).replace(/,/g, ', ')}.each do |_op|
+      _should_skip, _reason = Runner.is_control_skipped("entityOp", "${entity.name}." + _op, _live ? "live" : "unit")
+      if _should_skip
+        skip(_reason || "skipped via sdk-test-control.json")
+        return
+      end
+    end
+${writes ? `    if _live && ENV[${JSON.stringify(LIVE_GETONLY_ENV)}] == "TRUE"
+      skip("GET-only live run: the ${flow.name} flow writes")
+    end
+` : ''}    client = setup[:client]
+    record = {}
+    moved = 0
+    offline = 0
+
+    # Each step addresses its record afresh: a read of text replaces an entity's data.
+    at = lambda do |match|
+      ent = client.${entity.Name}(nil)
+      ent.data_set(record.merge(match))
+      ent.match_set(match)
+      ent
+    end
+
+    # The model's digest of what a read must return, independent of file_content.
+    sha256 = ->(data) { Digest::SHA256.hexdigest(data) }
+
+    # Offline, a read of content the flow did not write reads what the mock is seeded with.
+    seed = lambda do |match, slot|
+      mock = client.features.find { |f| f.get_name == "test" }
+      mock.seed_slots({ ${JSON.stringify(entity.name)} => { match["id"].to_s =>
+        { (slot == "" ? "$body" : slot) => Runner.file_content("bytes", 64, 0) } } })
+    end
+${lines.join('\n')}
+
+    puts "file: ${flow.name} moved #{moved} transfer(s), #{offline} left to a live run"
+  end
+`
+}
 
 
 const generateCreate: OpGen = (ctx, step, index) => {

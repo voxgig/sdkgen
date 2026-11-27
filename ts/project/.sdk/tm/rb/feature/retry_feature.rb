@@ -8,6 +8,7 @@
 # "Retry-After" header overrides the computed backoff.
 
 require_relative 'base_feature'
+require_relative '../utility/transfer_utility'
 
 class ProjectNameRetryFeature < ProjectNameBaseFeature
   def initialize
@@ -53,11 +54,27 @@ class ProjectNameRetryFeature < ProjectNameBaseFeature
         return res, err
       end
 
+      # A stream body is sent again only from its reopen, and only where the
+      # method may be repeated; nothing buffers it to make it so.
+      streamed = ProjectNameUtilities.stream_body?(fetchdef["body"])
+      return res, err if streamed && !ProjectNameUtilities.idempotent?(ctx, fetchdef)
+      return nil, _spent(ctx, res, err) if streamed && !fetchdef["reopen"].respond_to?(:call)
+
       wait = _backoff(res, attempt, min_delay, max_delay, factor)
       _track(ctx, attempt + 1, res, err, wait)
       _sleep(wait)
       attempt += 1
+      fetchdef = fetchdef.merge("body" => ProjectNameUtilities.resend_body(fetchdef)["body"]) if streamed
     end
+  end
+
+  def _spent(ctx, res, err)
+    failed = err.nil? ? "status #{res.is_a?(Hash) ? res['status'] : 'none'}" :
+      (err.respond_to?(:message) ? err.message : err.to_s)
+    spent = ctx.make_error("binary_source_spent", "The request failed (#{failed}) and is not " \
+      "retried: its body is a stream, which cannot be sent again.")
+    spent.failure = err.nil? ? res : err
+    spent
   end
 
   def _retryable(res, err)
