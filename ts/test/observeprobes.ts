@@ -709,6 +709,89 @@ ${OBSERVE_CASES.map(([name, ent, op, data]) => `    print("observe-probe: match 
 `
 
 
+const RUST_PROBE = String.raw`
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use demo_sdk::{getp, jo, json_parse, test_sdk, vfn, DemoEntityBase, DemoError, DemoSDK, Entity, Value};
+
+fn seed() -> Value {
+    json_parse(${JSON.stringify(JSON.stringify(OBSERVE_SEED))}).unwrap()
+}
+
+fn client(sdkopts: Value) -> Rc<DemoSDK> {
+    test_sdk(jo(vec![("entity", seed())]), sdkopts)
+}
+
+fn outcome<E: Entity>(res: Result<Rc<E>, DemoError>) -> String {
+    match res {
+        Ok(ent) => match getp(&ent.data(None), "id") {
+            Value::Str(s) => format!("ok:{}", s),
+            _ => "ok:".to_string(),
+        },
+        Err(e) => e.status.to_string(),
+    }
+}
+
+fn call<E: DemoEntityBase>(ent: Rc<E>, op: &str, data: Value) -> String {
+    outcome(if "update" == op { ent.update(data, Value::Noval) } else { ent.patch(data, Value::Noval) })
+}
+
+fn text(v: &Value) -> String {
+    match v {
+        Value::Str(s) => s.to_string(),
+        Value::Num(n) => format!("{}", n),
+        _ => String::new(),
+    }
+}
+
+#[test]
+fn observe_probe() {
+    let cases = json_parse(${JSON.stringify(JSON.stringify(OBSERVE_CASES))}).unwrap();
+    if let Value::List(l) = &cases {
+        for c in l.borrow().iter() {
+            let get = |i: f64| demo_sdk::utility::voxgigstruct::get_elem(c, &Value::Num(i), Value::Noval);
+            let (name, entity, op, data) = (text(&get(0.0)), text(&get(1.0)), text(&get(2.0)), get(3.0));
+            let out = if "kitten" == entity {
+                call(client(Value::Noval).kitten(Value::Noval), &op, data)
+            } else {
+                call(client(Value::Noval).rate(Value::Noval), &op, data)
+            };
+            println!("observe-probe: match {} {}", name, out);
+        }
+    }
+
+    let cat = client(Value::Noval).cat(Value::Noval);
+    let _ = cat.load(jo(vec![("id", Value::str("c2"))]), Value::Noval);
+    println!("observe-probe: match stored {}", outcome(cat.update(jo(vec![("title", Value::str("z"))]), Value::Noval)));
+
+    let spans: Rc<RefCell<Vec<Value>>> = Rc::new(RefCell::new(Vec::new()));
+    let sinks: Rc<RefCell<Vec<Value>>> = Rc::new(RefCell::new(Vec::new()));
+    let (sp, sk) = (spans.clone(), sinks.clone());
+    let c = client(jo(vec![("feature", jo(vec![
+        ("telemetry", jo(vec![("active", Value::Bool(true)),
+            ("exporter", vfn(move |s| { sp.borrow_mut().push(s.clone()); Value::Noval }))])),
+        ("metrics", jo(vec![("active", Value::Bool(true)),
+            ("sink", vfn(move |m| { sk.borrow_mut().push(m.clone()); Value::Noval }))])),
+    ]))]));
+    let _ = c.kitten(Value::Noval).update(
+        jo(vec![("id", Value::str("k1")), ("cat_id", Value::str("c1")), ("title", Value::str("b"))]), Value::Noval);
+    let _ = c.kitten(Value::Noval).update(
+        jo(vec![("id", Value::str("k1")), ("cat_id", Value::str("cX")), ("title", Value::str("b"))]), Value::Noval);
+    for span in spans.borrow().iter() {
+        println!("observe-probe: span {} {}", text(&getp(span, "traceId")), text(&getp(span, "spanId")));
+    }
+    let calls = sinks.borrow().len();
+    let last = sinks.borrow().last().cloned();
+    if let Some(last) = last {
+        let total = getp(&last, "total");
+        println!("observe-probe: sink {} {} {}", calls,
+            text(&getp(&total, "count")), text(&getp(&total, "err")));
+    }
+}
+`
+
+
 const OBSERVE_PROBES: Record<string, string> = {
   node: NODE_PROBE,
   go: GO_PROBE,
@@ -721,6 +804,7 @@ const OBSERVE_PROBES: Record<string, string> = {
   scala: SCALA_PROBE,
   csharp: CSHARP_PROBE,
   swift: SWIFT_PROBE,
+  rust: RUST_PROBE,
 }
 
 
