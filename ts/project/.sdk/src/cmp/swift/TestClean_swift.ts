@@ -677,9 +677,8 @@ ${candidateLines}
       ("err", .nat(${Name}Error("denied_" + canaryValue, "coded failure", nil))))))
     box.sinks += ${Name}CleanTest.formsOf("coded-nested", nested)
 
-    // With no clean option at all, or one that is not a map, the schema
-    // defaults still apply.
-    for clean in [Value.noval, Value.bool(true)] {
+    // With no clean option at all, or a null one, the schema defaults still apply.
+    for clean in [Value.noval, Value.null] {
       let fetch404: FetcherFunc = { _, url, fetchdef in
         try ${Name}CleanTest.scenarios[1].respond(url, fetchdef)
       }
@@ -688,7 +687,7 @@ ${candidateLines}
       bareopts.entries["secret"] = .string(canarySecret)
       bareopts.entries["headers"] = .map(vm(("X-Custom-Token", .string(canaryHeader))))
       bareopts.entries["utility"] = .map(vm(("fetcher", .nat(fetch404))))
-      if !isNil(clean) {
+      if !clean.isNoval {
         bareopts.entries["clean"] = clean
       }
       let bareerr = ${Name}CleanTest.drive(

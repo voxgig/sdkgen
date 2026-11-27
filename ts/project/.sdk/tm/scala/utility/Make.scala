@@ -404,6 +404,7 @@ object MakeOptions {
     mergeList.add(Struct.clone(cfgopts))
     mergeList.add(opts)
     val merged = Struct.merge(mergeList)
+    val callbacks = holdCallbacks(merged)
 
     // A rejection quotes the value it rejected.
     val validated =
@@ -414,6 +415,7 @@ object MakeOptions {
           throw new SdkError("options_invalid", Clean.cleanWith(cleancfg, text).asInstanceOf[String], ctx)
       }
     opts = validated.asInstanceOf[JMap[String, Object]]
+    restoreCallbacks(opts, callbacks)
 
     // Restore the suppression the optspec default would otherwise erase.
     if (authSuppressed) opts.put("auth", null)
@@ -485,6 +487,35 @@ object MakeOptions {
     addSensitiveOptions(cleancfg, opts, "clean", "__derived__")
 
     opts
+  }
+
+  // This struct port's `$FUNCTION` admits only a java.util.function Function or
+  // Supplier, so a feature callback is held out of validation and put back.
+  private def holdCallbacks(opts: Object): java.util.List[Array[Object]] = {
+    val held = new ArrayList[Array[Object]]()
+    val feature = Helpers.toMapAny(Helpers.toMapAny(opts) match { case null => null; case m => m.get("feature") })
+    if (feature != null) feature.forEach((name, fopts) => {
+      val fm = Helpers.toMapAny(fopts)
+      if (fm != null) new ArrayList[String](fm.keySet()).forEach(key => {
+        if (isCallback(fm.get(key))) held.add(Array[Object](name, key, fm.remove(key)))
+      })
+    })
+    held
+  }
+
+  private def isCallback(v: Object): Boolean = v match {
+    case null => false
+    case _: Function0[_] | _: Function1[_, _] | _: Function2[_, _, _] | _: Function3[_, _, _, _] => true
+    case _ => v.getClass.getInterfaces.exists(i =>
+      i.isAnnotationPresent(classOf[FunctionalInterface]) || i.getName.startsWith("java.util.function."))
+  }
+
+  private def restoreCallbacks(opts: JMap[String, Object], held: java.util.List[Array[Object]]): Unit = {
+    val feature = Helpers.toMapAny(opts.get("feature"))
+    if (feature != null) held.forEach(h => {
+      val fm = Helpers.toMapAny(feature.get(h(0)))
+      if (fm != null) fm.put(h(1).asInstanceOf[String], h(2))
+    })
   }
 
   // The model's options for a feature sit beneath the caller's, key by key: a
