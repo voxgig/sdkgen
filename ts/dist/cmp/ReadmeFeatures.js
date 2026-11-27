@@ -68,10 +68,10 @@ Activate a feature by name in the \`feature\` client option:
 ${f.title}.
 
 `);
-        if (0 < f.options.length) {
+        if (0 < f.options.length || 0 < f.extras.length) {
             ReadmeFeatureOptions({ feature: f });
         }
-        (0, jostraca_1.Content)(`Set \`feature.${f.name}.active\` to enable it${0 < f.options.length ? ', then override any of the options above' : ''}.
+        (0, jostraca_1.Content)(`Set \`feature.${f.name}.active\` to enable it${0 < f.options.length || 0 < f.extras.length ? ', then override any of the options above' : ''}.
 
 `);
         if (f.wraps) {
@@ -86,14 +86,28 @@ activated earlier.
 exports.ReadmeFeatures = ReadmeFeatures;
 const ReadmeFeatureOptions = (0, component_1.cmp)(function ReadmeFeatureOptions(props) {
     const f = props.feature;
-    (0, jostraca_1.Content)(`| Option | Default |
+    if (0 < f.options.length) {
+        (0, jostraca_1.Content)(`| Option | Default |
 |---|---|
 `);
-    for (const o of f.options) {
-        (0, jostraca_1.Content)(`| \`${o.name}\` | ${o.code} |
+        for (const o of f.options) {
+            (0, jostraca_1.Content)(`| \`${o.name}\` | ${o.code} |
+`);
+        }
+        (0, jostraca_1.Content)(`
 `);
     }
-    (0, jostraca_1.Content)(`
+    // An option with no default still changes what the feature does.
+    if (0 < f.extras.length) {
+        (0, jostraca_1.Content)(`| Option | Type |
+|---|---|
 `);
+        for (const o of f.extras) {
+            (0, jostraca_1.Content)(`| \`${o.name}\` | ${o.type} |
+`);
+        }
+        (0, jostraca_1.Content)(`
+`);
+    }
 });
 //# sourceMappingURL=ReadmeFeatures.js.map
