@@ -929,11 +929,23 @@ Signals understood:
 
 Normalised result: `{ page, totalCount, nextPage, next, cursor, hasMore }`.
 
+A body `next` that is not a URL is a cursor, so the record holds it as
+both `next` and `cursor`. A `next` that is a URL, or a path starting with
+`/`, from the body or from the `Link` header, is a link to the next page,
+and the record holds it as `next` alone.
+
 After every list operation the record is written back into the call's
 control argument as `ctrl.paging`, so the object the caller passed in
 carries it once the call returns. Passing the same control object to the
-next call continues from where the last one stopped: a `cursor` is sent as
-the cursor parameter, otherwise `nextPage` as the page parameter.
+next call continues from where the last one stopped, by the first of these
+the record holds:
+
+1. A `cursor` is sent as the cursor parameter.
+2. A `next` link becomes the next request: its path and its query replace
+   the operation's own, on the origin of the SDK's `base`. A link to another
+   host is followed on the SDK's own host, so a credential never goes
+   elsewhere, and a credential sent in the query is kept.
+3. A `nextPage` is sent as the page parameter.
 
 **Seam:** `PreRequest`, `PreResult`.
 
@@ -1026,6 +1038,11 @@ for await (const product of client.Product().stream('list')) {
   console.log(product.name)
 }
 ```
+
+A result that carries an error gets no stream, so when the body is cut
+off partway the entity's `stream()` raises the same error, such as
+`response_body_read`, that `list()` raises. A whole body yields every item,
+and an empty list yields none, without error.
 
 **Notes.** The entity-level `stream()` also takes an `AbortSignal` in
 `callopts.signal`, which cancels the request as well as ending the
