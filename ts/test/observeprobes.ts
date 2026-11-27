@@ -792,6 +792,95 @@ fn observe_probe() {
 `
 
 
+const C_PROBE = String.raw`
+#include "sdk.h"
+#include "api.h"
+#include <stdio.h>
+#include <string.h>
+
+static voxgig_value* seed(void) {
+  return json_parse(${JSON.stringify(JSON.stringify(OBSERVE_SEED))});
+}
+
+static DemoSDK* client(voxgig_value* sdkopts) {
+  return test_sdk(cmap(1, "entity", seed()), sdkopts);
+}
+
+static void outcome(char* out, size_t n, Entity* res, PNError* err) {
+  if (err) snprintf(out, n, "%d", err->status);
+  else {
+    voxgig_value* id = getp(res->vt->data(res, NULL), "id");
+    snprintf(out, n, "ok:%s", voxgig_is_string(id) ? voxgig_as_string(id) : "");
+  }
+}
+
+static voxgig_value* spans;
+static voxgig_value* sinks;
+
+static voxgig_value* keep(void* ud, voxgig_value* arg) {
+  voxgig_list_push(voxgig_as_list((voxgig_value*)ud), voxgig_retain(arg));
+  return v_undef();
+}
+
+static const char* text(voxgig_value* v) {
+  static char buf[64];
+  if (voxgig_is_string(v)) return voxgig_as_string(v);
+  snprintf(buf, sizeof(buf), "%.0f", voxgig_is_number(v) ? voxgig_as_double(v) : -1.0);
+  return buf;
+}
+
+int main(void) {
+  voxgig_value* cases = json_parse(${JSON.stringify(JSON.stringify(OBSERVE_CASES))});
+  voxgig_list* cl = voxgig_as_list(cases);
+  char out[64];
+  for (size_t i = 0; i < cl->len; i++) {
+    voxgig_list* c = voxgig_as_list(cl->items[i]);
+    const char* name = voxgig_as_string(c->items[0]);
+    const char* entity = voxgig_as_string(c->items[1]);
+    const char* op = voxgig_as_string(c->items[2]);
+    Entity* e = 0 == strcmp(entity, "kitten") ? demo_kitten(client(NULL), NULL) : demo_rate(client(NULL), NULL);
+    PNError* err = NULL;
+    Entity* res = 0 == strcmp(op, "update") ? e->vt->update(e, c->items[3], v_map(), &err)
+                                            : e->vt->patch(e, c->items[3], v_map(), &err);
+    outcome(out, sizeof(out), res, err);
+    printf("observe-probe: match %s %s\n", name, out);
+  }
+
+  Entity* cat = demo_cat(client(NULL), NULL);
+  PNError* err = NULL;
+  cat->vt->load(cat, cmap(1, "id", v_str("c2")), v_map(), &err);
+  err = NULL;
+  Entity* res = cat->vt->update(cat, cmap(1, "title", v_str("z")), v_map(), &err);
+  outcome(out, sizeof(out), res, err);
+  printf("observe-probe: match stored %s\n", out);
+
+  spans = v_list();
+  sinks = v_list();
+  DemoSDK* sdk = client(cmap(1, "feature", cmap(2,
+    "telemetry", cmap(2, "active", v_bool(true), "exporter", vfn(keep, spans)),
+    "metrics", cmap(2, "active", v_bool(true), "sink", vfn(keep, sinks)))));
+  Entity* k1 = demo_kitten(sdk, NULL);
+  err = NULL;
+  k1->vt->update(k1, cmap(3, "id", v_str("k1"), "cat_id", v_str("c1"), "title", v_str("b")), v_map(), &err);
+  Entity* k2 = demo_kitten(sdk, NULL);
+  err = NULL;
+  k2->vt->update(k2, cmap(3, "id", v_str("k1"), "cat_id", v_str("cX"), "title", v_str("b")), v_map(), &err);
+  voxgig_list* sl = voxgig_as_list(spans);
+  for (size_t i = 0; i < sl->len; i++) {
+    printf("observe-probe: span %s", text(getp(sl->items[i], "traceId")));
+    printf(" %s\n", text(getp(sl->items[i], "spanId")));
+  }
+  voxgig_list* kl = voxgig_as_list(sinks);
+  if (0 < kl->len) {
+    voxgig_value* total = getp(kl->items[kl->len - 1], "total");
+    printf("observe-probe: sink %zu %s", kl->len, text(getp(total, "count")));
+    printf(" %s\n", text(getp(total, "err")));
+  }
+  return 0;
+}
+`
+
+
 const OBSERVE_PROBES: Record<string, string> = {
   node: NODE_PROBE,
   go: GO_PROBE,
@@ -805,6 +894,7 @@ const OBSERVE_PROBES: Record<string, string> = {
   csharp: CSHARP_PROBE,
   swift: SWIFT_PROBE,
   rust: RUST_PROBE,
+  c: C_PROBE,
 }
 
 

@@ -110,21 +110,17 @@ static voxgig_value* respond(Context* ctx, int64_t status, voxgig_value* data) {
               json_thunk(envelope(ctx, data)), "body", v_str("not-used"));
 }
 
-// For single-entity ops (load, remove) with an empty explicit match, fall
-// back to the id the entity client already knows from a prior create/load
-// (in ctx.mtch / ctx.data).
-static voxgig_value* resolve_match(Context* ctx, voxgig_value* explicit) {
-  if (voxgig_size(explicit) > 0) {
-    return explicit;
+static bool held(voxgig_value* src, const char* key) {
+  voxgig_value* v = getp(src, key);
+  return !v_is_noval(v) && !v_is_null(v) && !v_str_eq(v, "__UNDEFINED__");
+}
+
+static bool names_has(voxgig_value* names, const char* key) {
+  voxgig_list* l = voxgig_as_list(names);
+  for (size_t i = 0; i < l->len; i++) {
+    if (0 == strcmp(voxgig_as_string(l->items[i]), key)) return true;
   }
-  voxgig_value* srcs[2] = {ctx->mtch, ctx->data};
-  for (int i = 0; i < 2; i++) {
-    voxgig_value* v = getp(srcs[i], "id");
-    if (!v_is_noval(v) && !v_is_null(v) && !v_str_eq(v, "__UNDEFINED__")) {
-      return cmap(1, "id", v);
-    }
-  }
-  return v_map();
+  return false;
 }
 
 static const char* test_entity_name(Context* ctx) {
@@ -191,28 +187,74 @@ static voxgig_value* build_args(Context* ctx, voxgig_value* args) {
   voxgig_value* qand = v_list();
   voxgig_value* q = cmap(1, "`$AND`", qand);
 
+  const char* frompath[5] = {"entity", entname, "id", "from", NULL};
+  voxgig_value* idfrom = getpath_c(ctx->config, frompath);
+
+  voxgig_value* names = v_list();
   if (voxgig_is_map(args)) {
     voxgig_strvec keys = voxgig_keysof(args);
     for (size_t ki = 0; ki < keys.len; ki++) {
-      const char* key = keys.data[ki];
-      bool is_id = strcmp(key, "id") == 0;
-      bool is_reqd = !voxgig_isempty(voxgig_select(reqd_params, v_str(key))) ||
-                     !voxgig_isempty(voxgig_select(reqd_query, v_str(key)));
-
-      if (is_id || is_reqd) {
-        voxgig_value* v = param_util(ctx, v_str(key));
-        voxgig_value* ka = getp(op->alias, key);
-
-        voxgig_value* qor = clist(1, cmap(1, key, v));
-        if (voxgig_is_string(ka)) {
-          const char* kas = voxgig_as_string(ka);
-          voxgig_list_push(voxgig_as_list(qor), cmap(1, kas, v));
-        }
-
-        voxgig_list_push(voxgig_as_list(qand), cmap(1, "`$OR`", qor));
-      }
+      voxgig_list_push(voxgig_as_list(names), v_str(keys.data[ki]));
     }
     voxgig_strvec_free(&keys);
+  }
+
+  // With no id in the call, the entity's held id (or composite parts) stands in.
+  if (!held(args, "id")) {
+    const char* partspath[5] = {"entity", entname, "id", "parts", NULL};
+    voxgig_value* parts = getpath_c(ctx->config, partspath);
+    if (!voxgig_is_list(parts)) {
+      parts = 0 == strcmp(opname, "list") ? v_list() : clist(1, v_str("id"));
+    }
+    voxgig_list* pl = voxgig_as_list(parts);
+    for (size_t i = 0; i < pl->len; i++) {
+      if (!voxgig_is_string(pl->items[i])) continue;
+      const char* pname = voxgig_as_string(pl->items[i]);
+      if (!names_has(names, pname) && (held(ctx->mtch, pname) || held(ctx->data, pname))) {
+        voxgig_list_push(voxgig_as_list(names), v_str(pname));
+      }
+    }
+  }
+
+  voxgig_list* nl = voxgig_as_list(names);
+  for (size_t ki = 0; ki < nl->len; ki++) {
+    const char* key = voxgig_as_string(nl->items[ki]);
+    bool is_id = strcmp(key, "id") == 0;
+    bool is_reqd = !voxgig_isempty(voxgig_select(reqd_params, v_str(key))) ||
+                   !voxgig_isempty(voxgig_select(reqd_query, v_str(key)));
+
+    if (is_id || is_reqd) {
+      voxgig_value* v = param_util(ctx, v_str(key));
+      voxgig_value* ka = getp(op->alias, key);
+
+      voxgig_value* qor = clist(1, cmap(1, key, v));
+      if (voxgig_is_string(ka)) {
+        const char* kas = voxgig_as_string(ka);
+        voxgig_list_push(voxgig_as_list(qor), cmap(1, kas, v));
+      }
+
+      // An alternative, never a replacement: a seed keeping the parameter
+      // flat is still found.
+      voxgig_value* kf = getp(idfrom, key);
+      if (voxgig_is_string(kf) && 0 != strcmp(voxgig_as_string(kf), key)) {
+        const char* path = voxgig_as_string(kf);
+        voxgig_value* nest = v;
+        const char* end = path + strlen(path);
+        while (end > path) {
+          const char* start = end;
+          while (start > path && '.' != start[-1]) start--;
+          char seg[256];
+          size_t n = (size_t)(end - start) < sizeof(seg) - 1 ? (size_t)(end - start) : sizeof(seg) - 1;
+          memcpy(seg, start, n);
+          seg[n] = '\0';
+          nest = cmap(1, seg, nest);
+          end = start > path ? start - 1 : path;
+        }
+        voxgig_list_push(voxgig_as_list(qor), nest);
+      }
+
+      voxgig_list_push(voxgig_as_list(qand), cmap(1, "`$OR`", qor));
+    }
   }
 
   Control* c = ctx->ctrl;
@@ -247,8 +289,7 @@ static voxgig_value* test_fetch(voxgig_value* entity, Context* ctx, const char* 
   const char* opname = op->name;
 
   if (strcmp(opname, "load") == 0) {
-    voxgig_value* m = resolve_match(ctx, ctx->reqmatch);
-    voxgig_value* args = build_args(ctx, m);
+    voxgig_value* args = build_args(ctx, ctx->reqmatch);
     voxgig_value* found = voxgig_select(entmap, args);
     voxgig_value* ent = voxgig_getelem(found, v_int(0), NULL);
     if (v_is_noval(ent) || v_is_null(ent)) {
@@ -278,24 +319,11 @@ static voxgig_value* test_fetch(voxgig_value* entity, Context* ctx, const char* 
   }
 
   if (strcmp(opname, "update") == 0 || strcmp(opname, "patch") == 0) {
-    // Match the existing entity by id only (or its alias); reqdata's new
-    // field values would otherwise cause select to filter it out.
+    // `$body` travels on the wire alone; the record is the rest.
     voxgig_value* reqdata = ctx->reqdata;
-    voxgig_value* update_match = v_map();
-    if (voxgig_is_map(reqdata)) {
-      voxgig_value* idv = getp(reqdata, "id");
-      if (!v_is_noval(idv)) setp(update_match, "id", idv);
-      voxgig_value* alias_id = getp(op->alias, "id");
-      if (voxgig_is_string(alias_id)) {
-        const char* aid = voxgig_as_string(alias_id);
-        voxgig_value* av = getp(reqdata, aid);
-        if (!v_is_noval(av)) setp(update_match, aid, av);
-      }
-    }
-    if (voxgig_size(update_match) == 0) {
-      update_match = resolve_match(ctx, v_map());
-    }
-    voxgig_value* args = build_args(ctx, update_match);
+    voxgig_value* rec = voxgig_is_map(reqdata) ? voxgig_clone(reqdata) : v_map();
+    voxgig_delprop(rec, v_str("$body"));
+    voxgig_value* args = build_args(ctx, rec);
     voxgig_value* found = voxgig_select(entmap, args);
     voxgig_value* ent = voxgig_getelem(found, v_int(0), NULL);
     if (v_is_noval(ent) || v_is_null(ent)) {
@@ -305,9 +333,6 @@ static voxgig_value* test_fetch(voxgig_value* entity, Context* ctx, const char* 
       return r;
     }
     if (voxgig_is_map(ent) && voxgig_is_map(reqdata)) {
-      // `$body` travels on the wire alone; the record is the rest.
-      voxgig_value* rec = voxgig_clone(reqdata);
-      voxgig_delprop(rec, v_str("$body"));
       ent = voxgig_merge(clist(2, v_share(ent), rec), VOXGIG_MAXDEPTH);
     }
     voxgig_delprop(ent, v_str("$KEY"));
@@ -315,8 +340,7 @@ static voxgig_value* test_fetch(voxgig_value* entity, Context* ctx, const char* 
   }
 
   if (strcmp(opname, "remove") == 0) {
-    voxgig_value* m = resolve_match(ctx, ctx->reqmatch);
-    voxgig_value* args = build_args(ctx, m);
+    voxgig_value* args = build_args(ctx, ctx->reqmatch);
     voxgig_value* found = voxgig_select(entmap, args);
     voxgig_value* ent = voxgig_getelem(found, v_int(0), NULL);
     // Remove only the first matched entity; a miss succeeds as a no-op.
