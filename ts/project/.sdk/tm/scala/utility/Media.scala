@@ -90,6 +90,8 @@ object Media {
     val body = if (sources == null) null else sources.get(RawBody)
     body match {
       case source: SCALAPACKAGE.core.BinarySource => source.data
+      case source: SCALAPACKAGE.core.BinarySourceBase =>
+        new SCALAPACKAGE.core.BodyPlan(Seq(source), source.mediaType)
       case stream: java.io.InputStream => stream.readAllBytes()
       case other => other
     }

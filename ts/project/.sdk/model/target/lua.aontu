@@ -8,8 +8,8 @@ main: kit: target: lua: {
   base: 'BASE'
   srcfeature: false
 
-  provides: { sekreto: true, schema: true }
-  codec: tier: 'encoded'
+  provides: { sekreto: true, schema: true, binary: true }
+  codec: tier: 'streamed'
 
   # Files earlier toolchains generated that this target has RETIRED
   # (vendor-tag rollout): the struct-corpus runner (test/runner.lua is

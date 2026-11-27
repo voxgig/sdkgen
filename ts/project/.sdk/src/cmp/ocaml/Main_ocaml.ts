@@ -24,7 +24,7 @@ import {
 
 
 import { Package } from './Package_ocaml'
-import { Config, secretsBuild } from './Config_ocaml'
+import { Config, binaryBuild, secretsBuild } from './Config_ocaml'
 import { Schema } from './Schema_ocaml'
 import { Gitignore } from './Gitignore_ocaml'
 import { MainEntity } from './MainEntity_ocaml'
@@ -34,7 +34,7 @@ import { CodecIndex } from './CodecIndex_ocaml'
 import { entityModule, ocamlString } from './utility_ocaml'
 
 
-const CONTAINED = ['secrets']
+const CONTAINED = ['binary', 'secrets']
 
 
 const Main = cmp(async function Main(props: any) {
@@ -65,13 +65,35 @@ const Main = cmp(async function Main(props: any) {
     from: 'tm/' + target.name,
     exclude: [/src\//, /\.(cmi|cmo|cmx|cma|cmxa|o|a)$/, /a\.out$/,
       /run_sdk_test$/, /run_omni_smoke$/, /run_struct_corpus$/, /run_primary_corpus$/,
-      /run_codec_test$/,
+      /run_codec_test$/, /run_binary_test$/,
       ...containerExcludes, ...inactiveFeatureExcludes(props.ctx$, target), ...pluginExcludes(model),
       ...codecExcludes(model)],
     replace: {
       ...props.ctx$.stdrep,
     }
   })
+
+  const binary = binaryBuild(model, target)
+  if (null != binary) {
+    Folder({ name: 'feature' }, () => {
+      Folder({ name: 'binary' }, () => {
+        File({ name: 'feature.mk' }, () => {
+          Content(`# ${model.const.Name} SDK: the binary feature build.
+#
+# GENERATED because the model activates \`binary\` for this target (plugins:
+# ${0 === binary.plugins.length ? 'none' : binary.plugins.join(', ')}). Each plugin's module comes before the feature,
+# which names none of them: Sdk_config lists them. Do not hand-edit.
+
+FEATURE_INC += -I feature/binary${binary.dirs.map((d: string) => ' -I ' + d).join('')}${binary.unix ? ' -I +unix' : ''}
+${binary.unix ? 'FEATURE_LIB := $(filter-out unix.cma,$(FEATURE_LIB)) unix.cma\n' : ''}
+FEATURE_SRC += ${[...binary.files, 'feature/binary/BinaryFeature.ml'].join(' \\\n  ')}
+
+BINARY_TESTS = test/feature/binary/binary_test.ml
+`)
+        })
+      })
+    })
+  }
 
   const build = secretsBuild(model, target)
   if (null != build) {
@@ -89,9 +111,9 @@ const Main = cmp(async function Main(props: any) {
 # MODULE ORDER IS THE DEPENDENCY ORDER: the voxgig/plugin host, the sekreto
 # core, the shared helpers the selected kinds open, the kinds, the feature.
 
-FEATURE_INC = -I +unix -I feature -I feature/secrets/plugin \\
+FEATURE_INC += -I +unix -I feature -I feature/secrets/plugin \\
   -I feature/secrets/sekreto -I feature/secrets/plugins
-FEATURE_LIB = unix.cma
+FEATURE_LIB := $(filter-out unix.cma,$(FEATURE_LIB)) unix.cma
 
 SECRETS_PLUGIN = ${build.plugin.join(' \\\n  ')}
 
@@ -101,10 +123,10 @@ SECRETS_HELPERS =${0 === build.helpers.length ? '' : ' ' + build.helpers.join(' 
 
 SECRETS_KINDS =${0 === build.kinds.length ? '' : ' ' + build.kinds.join(' \\\n  ')}
 
-FEATURE_SRC = $(SECRETS_PLUGIN) $(SECRETS_CORE) $(SECRETS_HELPERS) $(SECRETS_KINDS) \\
+FEATURE_SRC += $(SECRETS_PLUGIN) $(SECRETS_CORE) $(SECRETS_HELPERS) $(SECRETS_KINDS) \\
   feature/secrets_feature.ml
 
-FEATURE_TESTS = test/feature/secrets/t_secrets.ml
+FEATURE_TESTS += test/feature/secrets/t_secrets.ml
 `)
 
           const objs = [
@@ -127,8 +149,8 @@ FEATURE_TESTS = test/feature/secrets/t_secrets.ml
 # here and the bytecode executables are linked \`-custom\`, and each is fed
 # to the compiler from line four (past the provenance header, see above).
 OCAMLLIB = $(shell $(OCAMLC) -where)
-FEATURE_OBJ = ${objs.join(' ')}
-FEATURE_LINK = -custom ${libs.join(' ')}
+FEATURE_OBJ += ${objs.join(' ')}
+FEATURE_LINK += -custom ${libs.join(' ')}
 ${objs.map((obj) => `
 ${obj}: ${obj.replace(/\.o$/, '.c')}
 	@command -v $(CC) >/dev/null 2>&1 || { echo "secrets: a C compiler ($(CC)) is needed to build the C stub that this SDK's secrets plugin kinds (${build.groups.join(', ')}) run - install one, or use only the built-in provider kinds" >&2; exit 1; }
@@ -139,8 +161,6 @@ ${obj}: ${obj.replace(/\.o$/, '.c')}
             Content(`
 # No active plugin group needs a transport or a C stub, so nothing is
 # compiled and nothing is linked beyond the OCaml distribution.
-FEATURE_OBJ =
-FEATURE_LINK =
 `)
           }
         })

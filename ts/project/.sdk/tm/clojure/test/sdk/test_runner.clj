@@ -94,6 +94,13 @@
     (require 'sdk.test.codec-test)
     ((resolve 'sdk.test.codec-test/run) rec)))
 
+;; The binary feature's suite ships only with the feature, so it is required
+;; by the file that shipped.
+(defn- run-binary-suite [rec]
+  (when (io/resource "sdk/test/feature/binary/binary_test.clj")
+    (require 'sdk.test.feature.binary.binary-test)
+    ((resolve 'sdk.test.feature.binary.binary-test/run) rec)))
+
 (defn- find-corpus-file []
   (first (filter (fn [p] (.exists (java.io.File. ^String p)))
                  ["SDKREL/.sdk/test/test.json" ".sdk/test/test.json" "../SDKREL/.sdk/test/test.json" "test/test.json"])))
@@ -136,6 +143,7 @@
     ;; `clean: swept N surface(s), M leak(s)` line, which sdkgen's lane reads.
     (clean/run rec)
     (run-codec-suite rec)
+    (run-binary-suite rec)
     (let [fails (filter (complement :ok) @results)
           np (count (filter :ok @results))
           nf (count fails)]

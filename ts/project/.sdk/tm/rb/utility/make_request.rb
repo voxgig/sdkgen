@@ -1,8 +1,11 @@
 # ProjectName SDK utility: make_request
 require_relative '../core/response'
 require_relative '../core/result'
+require_relative 'binary_utility'
 module ProjectNameUtilities
   MakeRequest = ->(ctx) {
+    # A PreRequest hook refuses the operation by placing its error here.
+    return nil, ctx.out["request"] if ctx.out["request"].is_a?(ProjectNameError)
     return ctx.out["request"], nil if ctx.out["request"]
 
     spec = ctx.spec
@@ -36,6 +39,11 @@ module ProjectNameUtilities
     else
       response.err = ctx.make_error("request_invalid_response", "response: invalid type")
     end
+
+    # A source that failed while the transport read it says why; the
+    # transport's own report names only itself.
+    failure = spec.body.is_a?(ProjectNameBodyPlan) ? spec.body.failure : nil
+    response.err = failure if !failure.nil? && !response.err.nil?
 
     spec.step = "postrequest"
     ctx.response = response

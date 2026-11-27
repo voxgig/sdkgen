@@ -4,7 +4,7 @@ declare(strict_types=1);
 // ProjectName SDK utility: prepare_body
 
 require_once __DIR__ . '/Media.php';
-require_once __DIR__ . '/Binary.php';
+require_once __DIR__ . '/BinaryUtility.php';
 
 class ProjectNamePrepareBody
 {
@@ -45,8 +45,11 @@ class ProjectNamePrepareBody
     private static function rawSource(ProjectNameContext $ctx): mixed
     {
         $raw = ($ctx->sources ?? [])[ProjectNameMedia::RAW_BODY] ?? null;
-        if (ProjectNameBinaryUtility::isSource($raw)) {
+        if ($raw instanceof ProjectNameBinarySource) {
             return $raw->data;
+        }
+        if (ProjectNameBinaryUtility::isSource($raw)) {
+            return new ProjectNameBodyPlan([$raw], $raw->type);
         }
         return is_resource($raw) ? stream_get_contents($raw) : $raw;
     }

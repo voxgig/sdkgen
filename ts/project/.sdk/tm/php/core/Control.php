@@ -29,6 +29,13 @@ class ProjectNameControl
     // Set by an entity's binary handle: the slot and the direction its bytes move.
     public mixed $transfer;
 
+    // Called as a binary transfer moves, at most every 100 ms and once at the end.
+    public mixed $progress;
+
+    // A callable answering true once the caller cancels: checked between the
+    // chunks of a transfer.
+    public mixed $signal;
+
     public function __construct(array $opts = [])
     {
         $this->throw_err = $opts['throw_err'] ?? null;
@@ -37,5 +44,7 @@ class ProjectNameControl
         $this->actor = $opts['actor'] ?? null;
         $this->paging = $opts['paging'] ?? null;
         $this->transfer = $opts['transfer'] ?? null;
+        $this->progress = $opts['progress'] ?? null;
+        $this->signal = $opts['signal'] ?? null;
     }
 }

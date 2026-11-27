@@ -22,6 +22,8 @@ public final class ProjectNameSDK {
   private let utility: ProjectNameSdk.Utility
   public var features: [BaseFeature] = []
   private var rootctx: ProjectNameSdk.Context!
+  // The active binary feature, set by its initFeature.
+  var binaryTransfers: ProjectNameSdk.BinaryTransfers? = nil
 
   public init(_ optionsIn: ProjectNameSdk.VMap? = nil) {
     utility = ProjectNameSdk.Utility()

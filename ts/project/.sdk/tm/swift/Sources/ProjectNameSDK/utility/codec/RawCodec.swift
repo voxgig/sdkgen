@@ -23,17 +23,28 @@ private func rawTooLarge(_ ctx: Context, _ code: String, _ max: Int64, _ declare
   return ctx.makeError(code, "response: body \(what) maxBuffer (\(max) bytes)")
 }
 
-// The whole body, refused past the bound: by its declared length, then by
-// its count. URLSession hands over a body already read, so the default
-// transport holds it once before the bound applies; a supplied fetch that
-// answers with the declared length alone is refused before its body is read.
+// The whole body, refused past the bound: by its declared length before a
+// byte is read, else by the count as it arrives.
 func readBounded(_ ctx: Context, _ response: Response?, _ max: Int64, _ code: String) throws -> Data {
   let length = Response.headerValue(response?.headers ?? .noval, "content-length")
     .trimmingCharacters(in: .whitespaces)
   if !length.isEmpty, length.unicodeScalars.allSatisfy({ ("0"..."9").contains($0) }),
     let declared = Int64(length), max < declared
   {
+    response?.cancel?()
     throw rawTooLarge(ctx, code, max, declared)
+  }
+
+  if let reader = response?.stream {
+    var all = Data()
+    while let chunk = try reader() {
+      all.append(chunk)
+      if max < Int64(all.count) {
+        response?.cancel?()
+        throw rawTooLarge(ctx, code, max, nil)
+      }
+    }
+    return all
   }
 
   let body = response?.body ?? .noval
@@ -62,9 +73,15 @@ func readRawUtil(_ ctx: Context) throws {
 
   if gpath(ctx.point, "response", "binary").asBool == true {
     result.body = .noval
-    if let transfer = transfer, transfer.entries["direction"]?.asString == "read" {
+    if let receive = transfer?.entries["receive"]?.asNative as? ((Context, Response) throws -> Void),
+      let response = ctx.response
+    {
+      try receive(ctx, response)
+    } else if let transfer = transfer, transfer.entries["direction"]?.asString == "read" {
       let bytes = try readBounded(ctx, ctx.response, max, "binary_too_large")
       transfer.entries["bytes"] = .nat(bytes)
+    } else {
+      ctx.response?.cancel?()
     }
     return
   }

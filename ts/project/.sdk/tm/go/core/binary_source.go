@@ -1,0 +1,578 @@
+package core
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"math"
+	"reflect"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// What every source answers: its size when known, whether it can be read
+// again for another attempt, and a fresh reader of its content. A source
+// serialised anywhere is described, never copied, and never names a path.
+// The methods use standard types alone, so a plugin's source satisfies this
+// without importing core: Go's config imports the plugins.
+type BinarySourceBase interface {
+	SourceKind() string
+	SourceName() string
+	SourceType() string
+	SourceSize() (int64, bool)
+	Replayable() bool
+	Spent() bool
+	Open() (io.ReadCloser, error)
+}
+
+// File content a caller hands the SDK, held as given. A string is content,
+// sent encoded as UTF-8: nothing here reads a path.
+type BinarySource struct {
+	Data []byte
+	Name string
+	Type string
+}
+
+func (s *BinarySource) Size() int {
+	return len(s.Data)
+}
+
+func (s *BinarySource) SourceKind() string { return "bytes" }
+func (s *BinarySource) SourceName() string { return s.Name }
+func (s *BinarySource) SourceType() string { return s.Type }
+func (s *BinarySource) Replayable() bool   { return true }
+func (s *BinarySource) Spent() bool        { return false }
+
+func (s *BinarySource) SourceSize() (int64, bool) {
+	return int64(len(s.Data)), true
+}
+
+func (s *BinarySource) Open() (io.ReadCloser, error) {
+	return io.NopCloser(bytes.NewReader(s.Data)), nil
+}
+
+// A source serialised anywhere is described, never copied.
+func (s *BinarySource) MarshalJSON() ([]byte, error) {
+	return json.Marshal(DescribeSource(s))
+}
+
+func (s *BinarySource) String() string {
+	desc, _ := s.MarshalJSON()
+	return "BinarySource " + string(desc)
+}
+
+func (s *BinarySource) GoString() string {
+	return s.String()
+}
+
+func DescribeSource(src BinarySourceBase) map[string]any {
+	desc := map[string]any{"binary$": src.SourceKind()}
+	if size, known := src.SourceSize(); known {
+		desc["size"] = size
+	}
+	if "" != src.SourceType() {
+		desc["type"] = src.SourceType()
+	}
+	return desc
+}
+
+// A client's source constructors. Those beyond bytes belong to a plugin of
+// the binary feature, reached through the client while it is active.
+type BinaryMaker struct {
+	client *ProjectNameSDK
+}
+
+func (BinaryMaker) Bytes(data any, opts map[string]any) *BinarySource {
+	src := &BinarySource{Data: ToBytes(data)}
+	if name, ok := opts["name"].(string); ok {
+		src.Name = name
+	}
+	if mtype, ok := opts["type"].(string); ok {
+		src.Type = mtype
+	}
+	return src
+}
+
+// A reader of bytes or strings, read once as it is sent.
+func (m BinaryMaker) Stream(stream any, opts map[string]any) (BinarySourceBase, error) {
+	return m.make("stream plugin", "stream", stream, opts)
+}
+
+// A file named in the caller's code; the fs plugin alone reads it.
+func (m BinaryMaker) Path(path string, opts map[string]any) (BinarySourceBase, error) {
+	return m.make("fs plugin", "path", path, opts)
+}
+
+func (m BinaryMaker) make(plugin string, kind string, value any,
+	opts map[string]any) (BinarySourceBase, error) {
+	var seam BinarySeam
+	var ctx *Context
+	if nil != m.client {
+		seam, ctx = m.client.binarySeam, m.client.rootctx
+	}
+	var source func(*Context, any, map[string]any) (BinarySourceBase, error)
+	if nil != seam {
+		source = seam.Source(kind)
+	}
+	if nil == source {
+		return nil, NewProjectNameError("binary_feature_inactive", "client.Binary."+
+			strings.ToUpper(kind[:1])+kind[1:]+"() needs the binary feature's "+plugin+
+			", which this SDK does not have active.", ctx)
+	}
+	return source(ctx, value, opts)
+}
+
+// An error a plugin raises names its own code; it becomes the SDK's error.
+func BinaryError(ctx *Context, err error) error {
+	if coded, ok := err.(interface{ BinaryCode() string }); ok {
+		if nil == ctx {
+			return NewProjectNameError(coded.BinaryCode(), err.Error(), nil)
+		}
+		return ctx.MakeError(coded.BinaryCode(), err.Error())
+	}
+	return err
+}
+
+// A source of any kind, the bytes source included.
+func AsAnySource(value any) (BinarySourceBase, bool) {
+	if src, ok := AsSource(value); ok {
+		return src, true
+	}
+	src, ok := value.(BinarySourceBase)
+	return src, ok && !isNil(src)
+}
+
+// The slot and direction a binary handle moves bytes in, and, with the
+// binary feature, what it moved: plain data plus the feature's functions.
+// A read without the feature leaves its bytes in Bytes.
+type Transfer struct {
+	Slot        string
+	Direction   string
+	Count       int64
+	Total       int64
+	HasTotal    bool
+	Attempt     int
+	Status      int
+	Range       *BinaryRange
+	IfMatch     string
+	IfNoneMatch string
+	AcceptWhole bool
+	ReprDigest  string
+	Info        map[string]any
+	Bytes       []byte
+	Receive     func(ctx *Context, response *Response) error
+	Tick        func(final bool)
+	// A stream() read's chunks, taken after the operation completes, and
+	// what releases its body unread.
+	Chunks func() ([]byte, error)
+	Cancel func()
+}
+
+// One run of the entity's own operation, by name.
+func RunBinaryCall(call *BinaryCall, args map[string]any, ctrl map[string]any) (any, error) {
+	return RunBinaryOp(call.Entity, call.Op, args, ctrl)
+}
+
+func RunBinaryOp(entity ProjectNameEntityBase, opname string, args map[string]any,
+	ctrl map[string]any) (any, error) {
+	switch opname {
+	case "load":
+		return entity.Load(args, ctrl)
+	case "create":
+		return entity.Create(args, ctrl)
+	case "update":
+		return entity.Update(args, ctrl)
+	case "patch":
+		return entity.Patch(args, ctrl)
+	}
+	return UnsupportedOp(opname, entity.GetName())
+}
+
+// One range: a start and a length, or the last bytes.
+type BinaryRange struct {
+	Start  int64
+	Length int64
+	Last   int64
+}
+
+func (r *BinaryRange) Header() string {
+	if 0 < r.Last {
+		return "bytes=-" + strconv.FormatInt(r.Last, 10)
+	}
+	return "bytes=" + strconv.FormatInt(r.Start, 10) + "-" + strconv.FormatInt(r.Start+r.Length-1, 10)
+}
+
+func (t *Transfer) tick() {
+	if nil != t && nil != t.Tick {
+		t.Tick(false)
+	}
+}
+
+// What an entity's handle hands the binary feature.
+type BinaryCall struct {
+	Entity    ProjectNameEntityBase
+	Ctx       *Context
+	Slot      string
+	Op        string
+	Direction string
+	Select    map[string]any
+}
+
+// A download as it arrives, with what the server said of it.
+type BinaryReader interface {
+	io.ReadCloser
+	Info() map[string]any
+}
+
+// The active binary feature, as a client holds it. The context.Context is
+// the cancellation of the call.
+type BinarySeam interface {
+	Bytes(gctx context.Context, call *BinaryCall, opts, ctrl map[string]any) ([]byte, error)
+	Put(gctx context.Context, call *BinaryCall, source any, opts, ctrl map[string]any) error
+	Stream(gctx context.Context, call *BinaryCall, opts, ctrl map[string]any) (BinaryReader, error)
+	Pipe(gctx context.Context, call *BinaryCall, sink any, opts, ctrl map[string]any) error
+	Save(gctx context.Context, call *BinaryCall, path string, opts, ctrl map[string]any) error
+	SaveInto(gctx context.Context, call *BinaryCall, dir string, opts, ctrl map[string]any) error
+	Info(entity any, slot string) map[string]any
+	Source(kind string) func(ctx *Context, value any, opts map[string]any) (BinarySourceBase, error)
+}
+
+// A body that streams from its sources, read part by part per attempt. Only
+// a source of the binary feature's plugins makes one.
+type BodyPlan struct {
+	Parts []any
+	Type  string
+	// What a source failed with while the transport read it.
+	Failure error
+}
+
+func (p *BodyPlan) Size() (int64, bool) {
+	var size int64
+	for _, part := range p.Parts {
+		if src, ok := part.(BinarySourceBase); ok {
+			n, known := src.SourceSize()
+			if !known {
+				return 0, false
+			}
+			size += n
+		} else if data, ok := part.([]byte); ok {
+			size += int64(len(data))
+		}
+	}
+	return size, true
+}
+
+func (p *BodyPlan) Replayable() bool {
+	for _, part := range p.Parts {
+		if src, ok := part.(BinarySourceBase); ok && !src.Replayable() {
+			return false
+		}
+	}
+	return true
+}
+
+func (p *BodyPlan) Spent() bool {
+	for _, part := range p.Parts {
+		if src, ok := part.(BinarySourceBase); ok && src.Spent() {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *BodyPlan) MarshalJSON() ([]byte, error) {
+	desc := map[string]any{"binary$": "stream"}
+	if size, known := p.Size(); known {
+		desc["size"] = size
+	}
+	if "" != p.Type {
+		desc["type"] = p.Type
+	}
+	return json.Marshal(desc)
+}
+
+// One attempt's body, at constant memory: every chunk is counted into the
+// transfer, and a source's failure is kept for the transport to report.
+func (p *BodyPlan) Open(ctx *Context) io.ReadCloser {
+	transfer := ctx.Transfer
+	if nil != transfer {
+		transfer.Attempt++
+		transfer.Count = 0
+	}
+	return &planReader{plan: p, ctx: ctx, transfer: transfer}
+}
+
+type planReader struct {
+	plan     *BodyPlan
+	ctx      *Context
+	transfer *Transfer
+	at       int
+	current  io.Reader
+	closer   io.Closer
+}
+
+func (r *planReader) Read(buf []byte) (int, error) {
+	for {
+		if nil != r.current {
+			n, err := r.current.Read(buf)
+			if 0 < n {
+				r.count(n)
+			}
+			if io.EOF == err {
+				r.closeCurrent()
+				if 0 < n {
+					return n, nil
+				}
+				continue
+			}
+			if nil != err {
+				r.plan.Failure = BinaryError(r.ctx, err)
+				return n, r.plan.Failure
+			}
+			return n, nil
+		}
+		if len(r.plan.Parts) <= r.at {
+			return 0, io.EOF
+		}
+		part := r.plan.Parts[r.at]
+		r.at++
+		if src, ok := part.(BinarySourceBase); ok {
+			rc, err := src.Open()
+			if nil != err {
+				r.plan.Failure = BinaryError(r.ctx, err)
+				return 0, r.plan.Failure
+			}
+			r.current, r.closer = rc, rc
+		} else if data, ok := part.([]byte); ok && 0 < len(data) {
+			r.current = bytes.NewReader(data)
+		}
+	}
+}
+
+func (r *planReader) count(n int) {
+	if nil != r.transfer {
+		r.transfer.Count += int64(n)
+		r.transfer.tick()
+	}
+}
+
+func (r *planReader) closeCurrent() {
+	if nil != r.closer {
+		r.closer.Close()
+	}
+	r.current, r.closer = nil, nil
+}
+
+func (r *planReader) Close() error {
+	r.closeCurrent()
+	return nil
+}
+
+// An encoder's answer: the body and the content type it was encoded for.
+type Encoded struct {
+	Type string
+	Body any
+}
+
+// The body codecs an SDK was generated with; an absent codec is nil.
+type Codec struct {
+	Form      func(ctx *Context, data any, lifted map[string]any) (*Encoded, error)
+	Multipart func(ctx *Context, data any, lifted map[string]any) (*Encoded, error)
+	Raw       func(ctx *Context) error
+}
+
+// The bytes source: content held in memory.
+func AsSource(value any) (*BinarySource, bool) {
+	switch src := value.(type) {
+	case *BinarySource:
+		return src, nil != src
+	case BinarySource:
+		return &src, true
+	}
+	return nil, false
+}
+
+func IsBytes(value any) bool {
+	_, ok := value.([]byte)
+	return ok
+}
+
+func IsStream(value any) bool {
+	_, ok := value.(io.Reader)
+	return ok
+}
+
+func ToBytes(value any) []byte {
+	switch v := value.(type) {
+	case []byte:
+		return v
+	case string:
+		return []byte(v)
+	case nil:
+		return []byte{}
+	}
+	return []byte(ItemText(value))
+}
+
+// A plain value as the text of a form pair or a multipart part. A map is
+// compact JSON with its keys sorted, as encoding/json writes every map.
+func ItemText(value any) string {
+	switch v := value.(type) {
+	case string:
+		return v
+	case bool:
+		return strconv.FormatBool(v)
+	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
+		return fmt.Sprint(v)
+	case float32:
+		return numberText(float64(v))
+	case float64:
+		return numberText(v)
+	case json.Number:
+		return v.String()
+	}
+	var out bytes.Buffer
+	enc := json.NewEncoder(&out)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(value); err != nil {
+		return fmt.Sprint(value)
+	}
+	return strings.TrimSuffix(out.String(), "\n")
+}
+
+// The shortest text that reads back as the number, with an exponent only
+// where JavaScript would write one.
+func numberText(f float64) string {
+	abs := math.Abs(f)
+	if 0 == f || (1e-7 <= abs && abs < 1e21) {
+		return strconv.FormatFloat(f, 'f', -1, 64)
+	}
+	text := strconv.FormatFloat(f, 'e', -1, 64)
+	mant, exp, _ := strings.Cut(text, "e")
+	sign := exp[:1]
+	digits := strings.TrimLeft(exp[1:], "0")
+	return mant + "e" + sign + digits
+}
+
+// One value a form or multipart body carries, under its name.
+type BodyItem struct {
+	Name   string
+	Field  map[string]any
+	Value  any
+	Binary bool
+}
+
+// A list the caller passed, whatever its element type; bytes are one value.
+func listItems(value any) ([]any, bool) {
+	if list, ok := value.([]any); ok {
+		return list, true
+	}
+	rv := reflect.ValueOf(value)
+	if !rv.IsValid() || (reflect.Slice != rv.Kind() && reflect.Array != rv.Kind()) ||
+		reflect.Uint8 == rv.Type().Elem().Kind() {
+		return nil, false
+	}
+	out := make([]any, rv.Len())
+	for i := range out {
+		out[i] = rv.Index(i).Interface()
+	}
+	return out, true
+}
+
+func isNil(value any) bool {
+	if nil == value {
+		return true
+	}
+	rv := reflect.ValueOf(value)
+	switch rv.Kind() {
+	case reflect.Map, reflect.Ptr, reflect.Slice, reflect.Interface, reflect.Func, reflect.Chan:
+		return rv.IsNil()
+	}
+	return false
+}
+
+// The values a form or multipart body carries, in wire order: the fields the
+// model declares, in its order, then any other key of the data, in code point
+// order. A list repeats its field per item, or is one value joined by the
+// field's `join`; an absent or nil value sends nothing.
+func BodyItems(body any, data any, lifted map[string]any) []BodyItem {
+	fields := []map[string]any{}
+	if bm, ok := body.(map[string]any); ok {
+		if fl, ok := bm["fields"].([]any); ok {
+			for _, f := range fl {
+				if fm, ok := f.(map[string]any); ok {
+					if _, named := fm["name"].(string); named {
+						fields = append(fields, fm)
+					}
+				}
+			}
+		}
+	}
+	plain, _ := data.(map[string]any)
+	if nil == plain {
+		plain = map[string]any{}
+	}
+
+	declared := map[string]map[string]any{}
+	names := []string{}
+	for _, field := range fields {
+		name := field["name"].(string)
+		if _, seen := declared[name]; seen {
+			continue
+		}
+		declared[name] = field
+		_, inData := plain[name]
+		_, inLifted := lifted[name]
+		if inData || inLifted {
+			names = append(names, name)
+		}
+	}
+	rest := []string{}
+	for key := range plain {
+		if _, ok := declared[key]; !ok {
+			rest = append(rest, key)
+		}
+	}
+	sort.Strings(rest)
+	names = append(names, rest...)
+
+	items := []BodyItem{}
+	for _, name := range names {
+		field := declared[name]
+		if nil == field {
+			field = map[string]any{"name": name}
+		}
+		value, inLifted := lifted[name]
+		if !inLifted {
+			value = plain[name]
+		}
+		file := true == field["binary"]
+		if isNil(value) {
+			continue
+		}
+		if list, ok := listItems(value); ok {
+			join, joined := field["join"].(string)
+			if !file && joined {
+				texts := []string{}
+				for _, item := range list {
+					if !isNil(item) {
+						texts = append(texts, ItemText(item))
+					}
+				}
+				items = append(items, BodyItem{name, field, strings.Join(texts, join), file})
+			} else {
+				for _, item := range list {
+					if !isNil(item) {
+						items = append(items, BodyItem{name, field, item, file})
+					}
+				}
+			}
+		} else {
+			items = append(items, BodyItem{name, field, value, file})
+		}
+	}
+	return items
+}

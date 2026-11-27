@@ -1692,7 +1692,7 @@ let make_client_base ~(config : value) ~(make_feature : string -> feature) (opti
   let utility = new_utility () in
   register utility;
   let client = { cl_mode = "live"; cl_features = []; cl_options = Noval;
-                 cl_utility = utility; cl_rootctx = None; cl_track = empty_map () } in
+                 cl_utility = utility; cl_rootctx = None; cl_track = empty_map (); cl_binary = None } in
   let rootopts = if is_noval options then empty_map () else options in
   let rootctx = utility.u_make_context
       { (default_ctxspec ()) with cs_client = Some client; cs_utility = Some utility;

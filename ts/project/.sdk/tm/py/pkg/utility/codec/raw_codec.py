@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
-from projectname_sdk.core.binary import is_bytes, to_bytes
+from projectname_sdk.core.binary_source import is_bytes, to_bytes
 from projectname_sdk.utility.media import RAW_BODY, header_value
 from projectname_sdk.schema import OPTSPEC
 
@@ -50,7 +50,7 @@ def _chunks(body):
 # The whole body, refused past the bound: by its declared length before a
 # byte is read, else by the count as it arrives.
 def read_bounded(ctx, response, limit, code):
-    body = response.body
+    body = response.stream if getattr(response, "stream", None) is not None else response.body
     length = header_value(response.headers, "content-length").strip()
     declared = int(length) if re.fullmatch(r"\d+", length) else None
 
@@ -90,7 +90,9 @@ def read_raw(ctx):
 
     if vs.getpath(ctx.point, "response.binary") is True:
         result.body = None
-        if isinstance(transfer, dict) and "read" == transfer.get("direction"):
+        if isinstance(transfer, dict) and callable(transfer.get("receive")):
+            transfer["receive"](ctx, response)
+        elif isinstance(transfer, dict) and "read" == transfer.get("direction"):
             transfer["bytes"] = read_bounded(ctx, response, limit, "binary_too_large")
         else:
             _cancel(response.body)

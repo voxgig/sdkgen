@@ -8,9 +8,9 @@ main: kit: target: zig: {
   base: 'BASE'
   srcfeature: false
 
-  provides: { sekreto: true, schema: true }
+  provides: { sekreto: true, schema: true, binary: true }
 
-  codec: tier: 'encoded'
+  codec: tier: 'streamed'
 
   # Files earlier toolchains generated that this target has RETIRED
   # (vendor-tag rollout): the hand-written struct runner, whose engine half

@@ -6771,6 +6771,17 @@ const CLEAN_CONTENT_LINE = /clean: content swept (\d+) surface\(s\), (\d+) leak\
 // The third: the same search, for a response of bytes.
 const CLEAN_RESPONSE_LINE = /clean: response swept (\d+) surface\(s\), (\d+) leak\(s\)/
 
+// The fourth: a capability URL, the Location of a redirect to another origin.
+// A target with no transport of its own follows no redirect and says so.
+const CLEAN_CAPABILITY_LINE =
+  /clean: capability swept (\d+) surface\(s\), (\d+) leak\(s\)(: no transport follows a redirect here)?/
+
+// The targets whose sweep carries the capability canary.
+const CAPABILITY_TARGETS = ['js', 'ts']
+
+// The targets that follow no redirect, whose sweep has nothing to follow.
+const CAPABILITY_NO_TRANSPORT = ['cpp', 'zig', 'ocaml']
+
 // An operation that sends a raw body the model marks binary, which no
 // fixture entity has and the content sweep needs: an action point, as
 // apidef models a file route beneath an item.
@@ -7300,6 +7311,23 @@ describe('the canary sweep runs from a generated SDK', () => {
           ok(0 < Number(answered![1]), 'the ' + lane.target + ' sweep answered with no bytes')
           strictEqual(Number(answered![2]), 0,
             'the ' + lane.target + ' sweep found a response of bytes that left the SDK')
+
+          if (CAPABILITY_TARGETS.includes(lane.target)) {
+            const capability = ran.out.match(CLEAN_CAPABILITY_LINE)
+            ok(null != capability, 'the ' + lane.target + ' sweep did not report a search ' +
+              'for a capability URL:\n' + tail(ran.out))
+            if (null != capability![3]) {
+              ok(CAPABILITY_NO_TRANSPORT.includes(lane.target),
+                'the ' + lane.target + ' sweep followed no redirect, and it has a transport')
+              strictEqual(Number(capability![1]), 0)
+            }
+            else {
+              ok(0 < Number(capability![1]),
+                'the ' + lane.target + ' sweep followed no redirect to another origin')
+            }
+            strictEqual(Number(capability![2]), 0,
+              'the ' + lane.target + ' sweep found a capability URL that left the SDK')
+          }
 
           const noise = null == lane.quiet ? null : ran.out.match(lane.quiet)
           strictEqual(noise?.[0], undefined, 'the ' + lane.target + ' sweep run printed noise')
@@ -12670,6 +12698,17 @@ type BinaryLane = {
   command: () => { bin: string, args: string[], env?: NodeJS.ProcessEnv } | null
   // Runs a script of the client's surface against the generated SDK.
   probe: (sdkroot: string, script: string) => Run
+  // Where the feature's own source lands, when not at a path the default
+  // pattern knows.
+  feature?: string | RegExp
+  // Core files a name scan would mistake for the feature's.
+  core?: RegExp
+}
+
+// Whether a generated file is the binary feature's own source.
+function binaryFeatureFile(lane: BinaryLane, file: string): boolean {
+  return null == lane.feature ? /(^|\/)feature\/(binary\/)?binary_?feature\./i.test(file) :
+    'string' === typeof lane.feature ? file.includes(lane.feature) : lane.feature.test(file)
 }
 
 const BINARY_LINE = /binary: ran (\d+) case\(s\), (\d+) failed/
@@ -12684,6 +12723,364 @@ const BINARY_PLUGINS = ['digest', 'fs', 'stream']
 
 const binaryModel = (plugins: string[]) => CODEC_MODEL + '\n' +
   plugins.map((p) => `main: kit: feature: binary: plugin: ${p}: active: true`).join('\n')
+
+// Go cannot run the JavaScript probe: the same calls, in Go, against
+// the generated SDK without the feature. GOMODULE is the SDK's module path.
+const BINARY_OFF_PROBE_GO = `package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	sdk "GOMODULE"
+	"GOMODULE/entity"
+)
+
+func code(err error) string {
+	var rec struct{ Code string }
+	raw, _ := json.Marshal(err)
+	json.Unmarshal(raw, &rec)
+	return rec.Code
+}
+
+func main() {
+	client, _ := sdk.New()
+	h := client.Episode(nil).(*entity.EpisodeEntity).Binary("audio")
+	codes := []string{}
+	_, err := h.Save(context.Background(), "x", nil, nil)
+	codes = append(codes, code(err))
+	_, err = h.Stream(context.Background(), nil, nil)
+	codes = append(codes, code(err))
+	_, err = client.Binary.Path("x", nil)
+	codes = append(codes, code(err))
+	_, err = client.Binary.Stream(bytes.NewReader(nil), nil)
+	codes = append(codes, code(err))
+	fmt.Println("BINARY-OFF " + strings.Join(codes, ","))
+}
+`
+
+
+// Python cannot run the JavaScript probe: the same calls, in Python, against
+// the generated SDK without the feature. SDKPKG is the SDK's package name.
+const BINARY_OFF_PROBE_PY = `import io
+import SDKPKG as sdk
+
+SDK = next(v for k, v in vars(sdk).items() if isinstance(v, type) and k.endswith("SDK"))
+client = SDK({"base": "http://127.0.0.1:1"})
+ent = client.Episode()
+codes = []
+
+def tryit(fn):
+    try:
+        fn()
+        codes.append("none")
+    except Exception as err:
+        codes.append(getattr(err, "code", None))
+
+tryit(lambda: ent.binary("audio").save("x"))
+tryit(lambda: ent.binary("audio").stream())
+tryit(lambda: client.binary.path("x"))
+tryit(lambda: client.binary.stream(io.BytesIO(b"")))
+print("BINARY-OFF " + ",".join(str(c) for c in codes))
+`
+
+
+// BINARY_OFF_PROBE in ocaml: the client's surface without the feature.
+const OCAML_BINARY_OFF_PROBE = `open Voxgig_struct
+open Sdk_types
+open Sdk_helpers
+
+let () =
+  let client = Sdk_client.make (jo [("base", Str "http://127.0.0.1:1")]) in
+  match Sdk_client.entity client "episode" Noval with
+  | None -> print_endline "BINARY-OFF no episode entity"
+  | Some ent ->
+    let codes = ref [] in
+    let tryit f =
+      codes := (try f (); "none" with Sdk_error_exc e -> e.err_code) :: !codes in
+    tryit (fun () -> ignore ((ent.e_binary (Some "audio")).bh_save "x"));
+    tryit (fun () -> ignore ((ent.e_binary (Some "audio")).bh_stream ()));
+    tryit (fun () -> ignore (Sdk_binary.path client "x"));
+    tryit (fun () -> ignore (Sdk_binary.stream client (fun () -> None)));
+    print_endline ("BINARY-OFF " ^ String.concat "," (List.rev !codes))
+`
+
+
+// The rb peer of BINARY_OFF_PROBE: the entity's slot refuses save and stream,
+// and the client refuses path and stream, each by the feature's name.
+const BINARY_OFF_PROBE_RB = `
+require_relative 'Demo_sdk'
+client = DemoSDK.new({ "base" => "http://127.0.0.1:1" })
+ent = client.Episode
+codes = []
+tryit = lambda do |&fn|
+  fn.call
+  codes << "none"
+rescue DemoError => e
+  codes << e.code
+end
+tryit.call { ent.binary("audio").save("x") }
+tryit.call { ent.binary("audio").stream }
+tryit.call { client.binary.path("x") }
+tryit.call { client.binary.stream([]) }
+puts "BINARY-OFF " + codes.join(",")
+`
+
+
+// The php peer of BINARY_OFF_PROBE: the entity's slot refuses save and stream,
+// and the client refuses path and stream, each by the feature's name.
+const BINARY_OFF_PROBE_PHP = `<?php
+require_once __DIR__ . '/demo_sdk.php';
+$client = new DemoSDK(['base' => 'http://127.0.0.1:1']);
+$ent = $client->Episode();
+$codes = [];
+$tryit = function (callable $fn) use (&$codes) {
+    try {
+        $fn();
+        $codes[] = 'none';
+    } catch (DemoError $e) {
+        $codes[] = $e->sdk_code;
+    }
+};
+$tryit(fn () => $ent->binary('audio')->save('x'));
+$tryit(fn () => $ent->binary('audio')->stream());
+$tryit(fn () => $client->binary()->path('x'));
+$tryit(fn () => $client->binary()->stream([]));
+echo 'BINARY-OFF ' . implode(',', $codes) . "\\n";
+`
+
+
+
+// The csharp twin of BINARY_OFF_PROBE, as a test of the generated SDK.
+const BINARY_OFF_PROBE_CSHARP = `using Xunit;
+using Xunit.Abstractions;
+
+using DemoSdk;
+
+namespace DemoSdk.Test;
+
+public class BinaryOffProbe
+{
+    private readonly ITestOutputHelper _out;
+
+    public BinaryOffProbe(ITestOutputHelper output)
+    {
+        _out = output;
+    }
+
+    [Fact]
+    public void Probe()
+    {
+        var client = new DemoSDK(new Dictionary<string, object?> { ["base"] = "http://127.0.0.1:1" });
+        var ent = (DemoSdk.Entity.EpisodeEntity)client.Episode(null);
+        var codes = new List<string>();
+        void Try(Action fn)
+        {
+            try { fn(); codes.Add("none"); }
+            catch (DemoError e) { codes.Add(e.Code); }
+        }
+        Try(() => ent.Binary("audio").Save("x"));
+        Try(() => ent.Binary("audio").Stream());
+        Try(() => BinarySource.Path(client, "x"));
+        Try(() => BinarySource.Stream(client, new List<byte[]>()));
+        var line = "BINARY-OFF " + string.Join(",", codes);
+        Console.WriteLine(line);
+        _out.WriteLine(line);
+    }
+}
+`
+
+
+// The trim lane's probe in scala: the SDK's package and client class are
+// read from the generated client, since both follow the model's name.
+function scalaBinaryOffProbe(sdkroot: string): string {
+  const core = Path.join(sdkroot, 'core')
+  const file = Fs.readdirSync(core).find((f: string) => /SDK\.scala$/.test(f))!
+  const src = Fs.readFileSync(Path.join(core, file), 'utf8')
+  const pkg = src.match(/^package\s+([\w.]+)\.core/m)![1]
+  const cls = file.replace(/\.scala$/, '')
+  return `import ${pkg}.core.{${cls}, SdkError}
+import ${pkg}.entity.EpisodeEntity
+
+object BinaryOffProbe {
+  def main(args: Array[String]): Unit = {
+    val client = new ${cls}(java.util.Map.of("base", "http://127.0.0.1:1"))
+    val ent = client.episode(null).asInstanceOf[EpisodeEntity]
+    def tryit(f: => Any): String =
+      try { f; "none" } catch { case e: SdkError => e.code; case e: Throwable => "other:" + e }
+    val codes = Seq(
+      tryit(ent.binary("audio").save("x")),
+      tryit(ent.binary("audio").stream()),
+      tryit(client.binary.path("x")),
+      tryit(client.binary.stream(Iterator.empty)))
+    println("BINARY-OFF " + codes.mkString(","))
+  }
+}
+`
+}
+
+
+// The perl form of BINARY_OFF_PROBE.
+const PERL_BINARY_OFF_PROBE = `
+use strict;
+use warnings;
+use lib 'lib';
+my ($pm) = glob('lib/*SDK.pm');
+require "./$pm";
+(my $cls = $pm) =~ s{.*/|\\.pm$}{}g;
+my $client = $cls->new({ base => 'http://127.0.0.1:1' });
+my $ent = $client->Episode;
+my @codes;
+for my $fn (sub { $ent->binary('audio')->save('x') }, sub { $ent->binary('audio')->stream },
+  sub { $client->binary->path('x') }, sub { $client->binary->stream(sub { undef }) }) {
+  my $ok = eval { $fn->(); 1 };
+  push @codes, $ok ? 'none' : (ref $@ && $@->can('code') ? $@->code : "$@");
+}
+print 'BINARY-OFF ' . join(',', @codes) . "\\n";
+`
+
+
+// The lua form of BINARY_OFF_PROBE.
+const LUA_BINARY_OFF_PROBE = `
+local ls = io.popen('ls *_sdk.lua')
+local mod = ls:read('*l'):gsub('%.lua$', '')
+ls:close()
+local sdk = require(mod)
+local client = sdk.new({ base = 'http://127.0.0.1:1' })
+local ent = client:Episode()
+local codes = {}
+local function code(fn)
+  local ok, out, err = pcall(fn)
+  local e = (not ok) and out or err
+  codes[#codes + 1] = e == nil and 'none' or (type(e) == 'table' and e.code or tostring(e))
+end
+code(function() return ent:binary('audio'):save('x') end)
+code(function() return ent:binary('audio'):stream() end)
+code(function() return client.binary.path('x') end)
+code(function() return client.binary.stream(function() return nil end) end)
+print('BINARY-OFF ' .. table.concat(codes, ','))
+`
+
+
+// The probe of BINARY_OFF_PROBE, for a crate: the entity's slot refuses
+// save and stream by the feature's name, the client's constructors theirs.
+const BINARY_OFF_PROBE_RUST = `
+use SDKCRATE::Value;
+
+#[test]
+fn probe() {
+    let client = SDKCRATE::new().expect("a client");
+    let ent = client.episode(Value::Noval);
+    let codes: Vec<String> = vec![
+        ent.binary("audio").save("x", Value::Noval, Value::Noval).err().map(|e| e.code),
+        ent.binary("audio").stream(Value::Noval, Value::Noval).err().map(|e| e.code),
+        client.binary().path("x", None, None).err().map(|e| e.code),
+        client.binary().stream(std::io::empty(), None, None, None).err().map(|e| e.code),
+    ]
+    .into_iter()
+    .map(|c| c.unwrap_or_else(|| "none".to_string()))
+    .collect();
+    println!("BINARY-OFF {}", codes.join(","));
+}
+`
+
+
+// The probe of BINARY_OFF_PROBE, for zig, through the generated entity table.
+const BINARY_OFF_PROBE_ZIG = `
+const std = @import("std");
+const sdk = @import("sdk");
+const ents = @import("codec_entities.zig");
+
+fn code(r: anytype) []const u8 {
+    return switch (r) {
+        .err => |x| x.code,
+        .ok => "none",
+    };
+}
+
+test "probe" {
+    const client = switch (sdk.SDK.new(sdk.h.jo(&.{.{ "base", sdk.h.vstr("http://127.0.0.1:1") }}))) {
+        .ok => |c| c,
+        .err => |e| std.debug.panic("{s}", .{e.msg}),
+    };
+    const e = ents.entity(client, "episode").?;
+    const off = e.inactive.?(e.ptr, "audio");
+    std.debug.print("BINARY-OFF {s},{s},{s},{s}\\n", .{
+        if (off[0]) |x| x.code else "none",
+        if (off[1]) |x| x.code else "none",
+        code(client.Binary().path("x", null, null)),
+        code(client.Binary().stream(sdk.binary.bytesReader(""), null, null, null)),
+    });
+}
+`
+
+
+// The trim probe in elixir: the client's surface without the feature, each
+// refusal by its code. The project's module is read from its mix project.
+const BINARY_OFF_PROBE_ELIXIR = `
+alias Voxgig.Struct, as: S
+sdk = Module.concat([Macro.camelize(to_string(Mix.Project.config()[:app]))])
+client = sdk.new(S.jm(["base", "http://127.0.0.1:1"]))
+ent = sdk.episode(client, nil)
+h = S.getprop(ent, "_module").binary(ent, "audio")
+handle = Module.concat(sdk, BinaryHandle)
+bin = Module.concat(sdk, Binary)
+tryit = fn f -> try do f.(); "none" rescue e -> Map.get(e, :code) || inspect(e) end end
+codes = [tryit.(fn -> handle.save(h, "x") end), tryit.(fn -> handle.stream(h) end),
+  tryit.(fn -> bin.path(client, "x") end), tryit.(fn -> bin.stream(client, ["x"]) end)]
+IO.puts("BINARY-OFF " <> Enum.join(codes, ","))
+`
+
+
+// The trim probe in clojure: the client's surface without the feature, each
+// refusal by its code.
+const BINARY_OFF_PROBE_CLOJURE = `
+(require '[voxgig.struct :as vs] '[sdk.core :as core] '[sdk.client :as client]
+         '[sdk.codec.handle :as handle] '[sdk.entity.episode :as ep])
+(let [c (client/make-sdk (vs/jm "base" "http://127.0.0.1:1"))
+      h (ep/binary (ep/make c nil) "audio")
+      code (fn [f] (try (f) "none" (catch Throwable e (or (:code (core/ex->sdk e)) (str e)))))]
+  (println (str "BINARY-OFF " (clojure.string/join "," [(code #(handle/save h "x")) (code #(handle/stream h))
+                                                         (code #(client/binary-path c "x"))
+                                                         (code #(client/binary-stream c [(.getBytes "x")]))])))
+  (shutdown-agents))
+`
+
+
+// The swift twin of BINARY_OFF_PROBE, as a test of the generated SDK. Swift
+// finds no accessor by name, so the handle is the codec suite's.
+const BINARY_OFF_PROBE_SWIFT = `import Foundation
+import XCTest
+
+@testable import DemoSdk
+
+final class BinaryOffProbe: XCTestCase {
+  func testProbe() {
+    let client = DemoSDK(vm(("base", .string("http://127.0.0.1:1"))))
+    var codes: [String] = []
+    func attempt(_ fn: () throws -> Void) {
+      do {
+        try fn()
+        codes.append("none")
+      } catch let err as DemoError {
+        codes.append(err.code)
+      } catch {
+        codes.append("other")
+      }
+    }
+    let handle = CodecTest.handle(client.Episode(), "audio")
+    attempt { _ = try handle?.save("x", nil, nil) }
+    attempt { _ = try handle?.stream(nil, nil) }
+    attempt { _ = try BinarySource.path(client, "x") }
+    attempt { _ = try BinarySource.stream(client, [Data]()) }
+    print("BINARY-OFF " + codes.joined(separator: ","))
+  }
+}
+`
+
 
 const BINARY_LANES: BinaryLane[] = [
   {
@@ -12723,6 +13120,303 @@ const BINARY_LANES: BinaryLane[] = [
     probe: (sdkroot, script) => {
       Fs.writeFileSync(Path.join(sdkroot, 'probe.js'), script.replace(/'SDKPATH'/, '\'.\''))
       return run(process.execPath, ['probe.js'], sdkroot, nestedTestEnv())
+    },
+  },
+  {
+    target: 'go',
+    runner: 'test/feature/binary/binary_test.go',
+    needs: 'go',
+    prepare: (sdkroot) => {
+      const built = run(toolchain('go')!, ['vet', './...'], sdkroot)
+      return built.ok ? null : 'the generated SDK does not build:\n' + tail(built.out)
+    },
+    command: () => {
+      const go = toolchain('go')
+      return null == go ? null : {
+        bin: go,
+        args: ['test', './test/feature/binary/', '-run', '^TestBinary$', '-v', '-count=1'],
+      }
+    },
+    probe: (sdkroot, _script) => {
+      const mod = Fs.readFileSync(Path.join(sdkroot, 'go.mod'), 'utf8').match(/^module (.+)$/m)![1]
+      Fs.mkdirSync(Path.join(sdkroot, 'zz_probe'), { recursive: true })
+      Fs.writeFileSync(Path.join(sdkroot, 'zz_probe', 'main.go'),
+        BINARY_OFF_PROBE_GO.replace(/GOMODULE/g, mod))
+      return run(toolchain('go')!, ['run', './zz_probe'], sdkroot)
+    },
+  },
+  {
+    target: 'py',
+    runner: 'test/feature/binary/test_binary.py',
+    needs: 'python3 with pytest and requests',
+    prepare: (sdkroot) => {
+      const py = toolchain('python3') || toolchain('python')
+      const built = run(py!, ['-m', 'compileall', '-q', '.'], sdkroot, pythonEnv())
+      return built.ok ? null : 'the generated SDK does not compile:\n' + tail(built.out)
+    },
+    command: () => {
+      const py = toolchain('python3') || toolchain('python')
+      if (null == py || !probeOk(py, ['-c', 'import pytest, requests'])) return null
+      return { bin: py, args: ['-m', 'pytest', 'test/feature/binary/test_binary.py', '-q', '-s',
+        '-p', 'no:cacheprovider'], env: pythonEnv() }
+    },
+    probe: (sdkroot, _script) => {
+      const pkg = Fs.readdirSync(sdkroot).find((f) => f.endsWith('_sdk'))!
+      Fs.writeFileSync(Path.join(sdkroot, 'zz_probe.py'), BINARY_OFF_PROBE_PY.replace('SDKPKG', pkg))
+      return run((toolchain('python3') || toolchain('python'))!, ['zz_probe.py'], sdkroot, pythonEnv())
+    },
+  },
+  {
+    target: 'ocaml',
+    runner: 'test/feature/binary/binary_test.ml',
+    needs: 'ocamlc with its unix library, and make',
+    prepare: (sdkroot) => {
+      const built = run(toolchain('make')!, ['OCAMLC=' + toolchain('ocamlc'), 'build'], sdkroot)
+      return built.ok ? null : 'the generated SDK does not type-check:\n' + tail(built.out)
+    },
+    command: () => {
+      const make = toolchain('make')
+      const ocamlc = toolchain('ocamlc')
+      return null == make || null == ocamlc ? null
+        : { bin: make, args: ['OCAMLC=' + ocamlc, 'test-binary'] }
+    },
+    probe: (sdkroot) => {
+      Fs.writeFileSync(Path.join(sdkroot, 'test', 'binary_off_probe.ml'), OCAML_BINARY_OFF_PROBE)
+      Fs.writeFileSync(Path.join(sdkroot, 'binary_off_probe.mk'), 'include Makefile\n' +
+        'run_binary_off_probe: $(SDK) test/binary_off_probe.ml\n' +
+        '\t$(OCAMLC) $(INC) $(FEATURE_LIB) $(SDK) test/binary_off_probe.ml ' +
+        '$(FEATURE_OBJ) $(FEATURE_LINK) -o run_binary_off_probe\n')
+      const built = run(toolchain('make')!, ['-f', 'binary_off_probe.mk',
+        'OCAMLC=' + toolchain('ocamlc'), 'run_binary_off_probe'], sdkroot)
+      return built.ok ? run(Path.join(sdkroot, 'run_binary_off_probe'), [], sdkroot) : built
+    },
+  },
+  {
+    target: 'rb',
+    runner: 'test/feature/binary/binary_test.rb',
+    needs: 'ruby with minitest',
+    prepare: () => null,
+    command: () => {
+      const rb = toolchain('ruby')
+      if (null == rb || !probeOk(rb, ['-e', 'require "minitest/autorun"'])) return null
+      return { bin: rb, args: [Path.join('test', 'feature', 'binary', 'binary_test.rb')], env: rubyEnv() }
+    },
+    probe: (sdkroot) => {
+      Fs.writeFileSync(Path.join(sdkroot, 'probe.rb'), BINARY_OFF_PROBE_RB)
+      return run(toolchain('ruby')!, ['probe.rb'], sdkroot, rubyEnv())
+    },
+  },
+  {
+    target: 'php',
+    runner: 'test/feature/binary/BinaryTest.php',
+    needs: 'php with phpunit (on PATH, or PHPUNIT=<path to phpunit.phar>)',
+    prepare: () => null,
+    command: () => {
+      const php = toolchain('php')
+      if (null == php) return null
+      const suite = Path.join('test', 'feature', 'binary', 'BinaryTest.php')
+      const phar = process.env.PHPUNIT
+      if (null != phar && '' !== phar && Fs.existsSync(phar)) {
+        return { bin: php, args: [phar, '--no-configuration', suite] }
+      }
+      const phpunit = toolchain('phpunit')
+      return null == phpunit ? null : { bin: phpunit, args: ['--no-configuration', suite] }
+    },
+    probe: (sdkroot) => {
+      Fs.writeFileSync(Path.join(sdkroot, 'probe.php'), BINARY_OFF_PROBE_PHP)
+      return run(toolchain('php')!, ['probe.php'], sdkroot)
+    },
+  },
+  {
+    target: 'csharp',
+    runner: 'test/feature/binary/BinaryTest.cs',
+    needs: 'dotnet',
+    // The core sits where every csharp feature does, beside its plugin folders.
+    feature: /(^|\/)feature\/BinaryFeature\.cs$/,
+    // Built here, under the budget a restore needs; the suite then runs
+    // `--no-build`, and the detailed console logger shows its line.
+    prepare: (sdkroot) => {
+      const dotnet = toolchain('dotnet')
+      if (null == dotnet) return null
+      const built = run(dotnet, ['build', '--nologo', '-v', 'quiet', 'test'],
+        sdkroot, undefined, 30 * 60 * 1000)
+      return built.ok ? null : 'the generated csharp test project does not build:\n' + tail(built.out)
+    },
+    command: () => {
+      const dotnet = toolchain('dotnet')
+      return null == dotnet ? null : {
+        bin: dotnet,
+        args: ['test', '--nologo', '--no-build', '-v', 'quiet',
+          '--logger', 'console;verbosity=detailed',
+          '--filter', 'FullyQualifiedName~BinaryTest', 'test'],
+      }
+    },
+    // Its own probe, a test of the generated SDK: the script given is js.
+    probe: (sdkroot) => {
+      const dotnet = toolchain('dotnet')!
+      Fs.writeFileSync(Path.join(sdkroot, 'test', 'BinaryOffProbe.cs'), BINARY_OFF_PROBE_CSHARP)
+      return run(dotnet, ['test', '--nologo', '-v', 'quiet', '--logger', 'console;verbosity=detailed',
+        '--filter', 'FullyQualifiedName~BinaryOffProbe', 'test'], sdkroot, undefined, 30 * 60 * 1000)
+    },
+  },
+  {
+    target: 'swift',
+    runner: 'Tests/DemoSdkTests/feature/binary/BinaryTest.swift',
+    needs: 'swift',
+    // The core sits where every swift feature does, beside its plugin folders.
+    feature: /(^|\/)feature\/BinaryFeature\.swift$/,
+    // Built here, under the budget a first SwiftPM build needs; the filtered
+    // run is then quick, and XCTest shows the line the suite prints.
+    prepare: (sdkroot) => {
+      const swift = toolchain('swift')
+      if (null == swift) return null
+      const built = run(swift, ['build', '--build-tests', '-j', '2'],
+        sdkroot, undefined, 30 * 60 * 1000)
+      return built.ok ? null : 'the generated swift package does not build:\n' + tail(built.out)
+    },
+    command: () => {
+      const swift = toolchain('swift')
+      return null == swift
+        ? null
+        : { bin: swift, args: ['test', '-j', '2', '--skip-build', '--filter', 'BinaryTest'] }
+    },
+    // Its own probe, a test of the generated SDK: the script given is js.
+    probe: (sdkroot) => {
+      const swift = toolchain('swift')!
+      Fs.writeFileSync(Path.join(sdkroot, 'Tests', 'DemoSdkTests', 'BinaryOffProbe.swift'),
+        BINARY_OFF_PROBE_SWIFT)
+      return run(swift, ['test', '-j', '2', '--filter', 'BinaryOffProbe'], sdkroot, undefined,
+        30 * 60 * 1000)
+    },
+  },
+  {
+    target: 'scala',
+    runner: 'sdktest/feature/binary/BinaryTest.scala',
+    needs: 'scala-cli (which resolves the Scala compiler from the network)',
+    prepare: (sdkroot) => {
+      const built = run(toolchain('scala-cli')!, ['compile', '.'], sdkroot, undefined, 30 * 60 * 1000)
+      return built.ok ? null : 'the generated SDK does not compile:\n' + tail(built.out)
+    },
+    command: () => {
+      const scalacli = toolchain('scala-cli')
+      return null == scalacli ? null
+        : { bin: scalacli, args: ['run', '.', '--main-class', 'SdkBinaryTestMain'] }
+    },
+    // The JS probe cannot run here: scala's own, in the SDK's package.
+    probe: (sdkroot, _script) => {
+      Fs.writeFileSync(Path.join(sdkroot, 'sdktest', 'BinaryOffProbe.scala'), scalaBinaryOffProbe(sdkroot))
+      return run(toolchain('scala-cli')!, ['run', '.', '--main-class', 'BinaryOffProbe'], sdkroot,
+        undefined, 30 * 60 * 1000)
+    },
+  },
+  {
+    target: 'perl',
+    runner: 't/feature/binary/binary_test.t',
+    needs: 'perl',
+    prepare: () => null,
+    command: () => {
+      const perl = toolchain('perl')
+      return null == perl ? null :
+        { bin: perl, args: ['-Ilib', Path.join('t', 'feature', 'binary', 'binary_test.t')] }
+    },
+    probe: (sdkroot) => {
+      Fs.writeFileSync(Path.join(sdkroot, 'probe.pl'), PERL_BINARY_OFF_PROBE)
+      return run(toolchain('perl')!, ['probe.pl'], sdkroot)
+    },
+  },
+  {
+    target: 'lua',
+    runner: 'test/feature/binary/binary_test.lua',
+    needs: 'lua with busted, dkjson and luasocket',
+    prepare: () => null,
+    command: () => {
+      const lua = mediaLua()
+      const suite = busted(['--no-auto-insulate', Path.join('test', 'feature', 'binary', 'binary_test.lua')])
+      if (null == lua || null == suite || !probeOk(lua, ['-e', 'require "socket"'])) return null
+      return { ...suite, env: { ...process.env, LUA: lua } }
+    },
+    probe: (sdkroot) => {
+      Fs.writeFileSync(Path.join(sdkroot, 'probe.lua'), LUA_BINARY_OFF_PROBE)
+      return run(mediaLua()!, ['probe.lua'], sdkroot)
+    },
+  },
+  {
+    target: 'rust',
+    runner: 'tests/feature/binary/test_binary.rs',
+    needs: 'cargo',
+    feature: 'feature/binary.rs',
+    core: /^utility\/binary\.rs$/,
+    prepare: (sdkroot) => {
+      const cargo = toolchain('cargo')
+      if (null == cargo) return 'no cargo'
+      const built = run(cargo, ['build'], sdkroot,
+        { ...process.env, CARGO_TARGET_DIR: Path.join('..', 'rust-target') })
+      return built.ok ? null : 'the generated SDK does not build:\n' + tail(built.out)
+    },
+    // cargo hides a passing test's stdout; the case line must reach the lane.
+    command: () => cargoTest(['--test', 'binary_feature', '--', '--nocapture']),
+    probe: (sdkroot, _script) => {
+      const lib = /\[lib\][^[]*name\s*=\s*"([^"]+)"/.exec(
+        Fs.readFileSync(Path.join(sdkroot, 'Cargo.toml'), 'utf8'))?.[1] ?? ''
+      Fs.writeFileSync(Path.join(sdkroot, 'tests', 'binary_off_probe.rs'),
+        BINARY_OFF_PROBE_RUST.replace(/SDKCRATE/g, lib))
+      const cmd = cargoTest(['--test', 'binary_off_probe', '--', '--nocapture'])!
+      return run(cmd.bin, cmd.args, sdkroot, cmd.env)
+    },
+  },
+  {
+    target: 'zig',
+    runner: 'test/feature/binary/test_binary.zig',
+    needs: 'zig 0.16, which the generated build.zig requires',
+    feature: 'feature/binary.zig',
+    core: /^core\/binary\.zig$/,
+    // zig builds what a step reaches, so the suite's own step is the build.
+    prepare: () => null,
+    command: () => {
+      const zig = toolchain('zig')
+      if (null == zig) return null
+      const version = run(zig, ['version'], process.cwd())
+      return version.ok && /^0\.16\./.test(version.out.trim())
+        ? { bin: zig, args: ['build', 'test-binary', '--summary', 'all'] }
+        : null
+    },
+    // Without the feature there is no binary step: the probe stands in for
+    // the codec suite, whose step and entity table such an SDK still has.
+    probe: (sdkroot, _script) => {
+      Fs.writeFileSync(Path.join(sdkroot, 'test', 'codec_test.zig'), BINARY_OFF_PROBE_ZIG)
+      const zig = toolchain('zig')!
+      return run(zig, ['build', 'test-codec', '--summary', 'all'], sdkroot)
+    },
+  },
+  {
+    target: 'elixir',
+    runner: 'test/feature/binary/binary_test.exs',
+    needs: 'elixir + mix',
+    prepare: (sdkroot) => {
+      const built = run(toolchain('mix')!, ['compile'], sdkroot, { ...process.env, MIX_ENV: 'test' })
+      return built.ok ? null : 'the generated SDK does not compile:\n' + tail(built.out)
+    },
+    command: () => mixTest([Path.join('test', 'feature', 'binary', 'binary_test.exs')]),
+    probe: (sdkroot) => {
+      Fs.writeFileSync(Path.join(sdkroot, 'probe.exs'), BINARY_OFF_PROBE_ELIXIR)
+      return run(toolchain('mix')!, ['run', 'probe.exs'], sdkroot, { ...process.env, MIX_ENV: 'test' })
+    },
+  },
+  {
+    target: 'clojure',
+    runner: 'test/sdk/test/feature/binary/binary_test.clj',
+    needs: 'the clojure CLI (`clojure`)',
+    // The SDK's own runner loads every namespace, so a build failure fails it.
+    prepare: () => null,
+    // sdk.test-runner requires the binary suite where it shipped and prints
+    // its line; --sdk-only skips the corpus steps.
+    command: () => {
+      const clj = toolchain('clojure')
+      return null == clj ? null : { bin: clj, args: ['-M:test', '--sdk-only'] }
+    },
+    probe: (sdkroot) => {
+      Fs.writeFileSync(Path.join(sdkroot, 'probe.clj'), BINARY_OFF_PROBE_CLOJURE)
+      return run(toolchain('clojure')!, ['-M', 'probe.clj'], sdkroot)
     },
   },
 ]
@@ -12808,7 +13502,8 @@ describe('the binary feature runs from a generated SDK', () => {
       const offroot = Path.join(tmp, lane.target + '-off')
       const off = await generateTo(lane.target, offroot, CODEC_MODEL, ['test', 'log', 'binary'],
         undefined, (model: any) => { model.main.kit.feature.binary.active = false })
-      deepStrictEqual(Object.keys(off).filter((f) => /(^|\/)binary(\/|\.)/i.test(f)), [],
+      deepStrictEqual(Object.keys(off).filter((f) => /(^|\/)binary(\/|\.)/i.test(f) &&
+        !(lane.core?.test(f) ?? false)), [],
         lane.target + ': the binary feature shipped without being on')
       ok(null == lane.prepare(offroot), lane.target + ': the SDK without the feature does not build')
       const probed = lane.probe(offroot, BINARY_OFF_PROBE)
@@ -12821,7 +13516,7 @@ describe('the binary feature runs from a generated SDK', () => {
           binaryModel(BINARY_PLUGINS.filter((p) => p !== without)), ['test', 'log', 'binary'])
         deepStrictEqual(Object.keys(files).filter((f) => f.includes('feature/binary/plugin/' + without + '/')),
           [], lane.target + ': the ' + without + ' plugin shipped while off')
-        ok(Object.keys(files).some((f) => f.includes('feature/binary/BinaryFeature.')),
+        ok(Object.keys(files).some((f) => binaryFeatureFile(lane, f)),
           lane.target + ': the feature itself was trimmed with its ' + without + ' plugin')
         const notready = lane.prepare(root)
         ok(null == notready, lane.target + ' without ' + without + ': ' + notready)

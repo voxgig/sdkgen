@@ -1,0 +1,1097 @@
+package binarytest
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"crypto/sha512"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+
+	sdk "GOMODULE"
+	"GOMODULE/core"
+)
+
+// Every binary slot this SDK has, moved through the binary feature against a
+// local listener that honours ranges and validators, serves digests and a
+// file name, and misbehaves when a case asks it to. The slots come from the
+// client's own config, so no case names an entity.
+
+const etag = `"v1"`
+
+const size = 70000
+
+type handle interface {
+	Bytes(gctx context.Context, opts map[string]any, ctrl map[string]any) ([]byte, error)
+	Put(gctx context.Context, source any, opts map[string]any, ctrl map[string]any) (sdk.ProjectNameEntityBase, error)
+	Stream(gctx context.Context, opts map[string]any, ctrl map[string]any) (core.BinaryReader, error)
+	Pipe(gctx context.Context, sink any, opts map[string]any, ctrl map[string]any) (sdk.ProjectNameEntityBase, error)
+	Save(gctx context.Context, path string, opts map[string]any, ctrl map[string]any) (sdk.ProjectNameEntityBase, error)
+	SaveInto(gctx context.Context, dir string, opts map[string]any, ctrl map[string]any) (sdk.ProjectNameEntityBase, error)
+	Info() map[string]any
+}
+
+type slot struct {
+	entity   string
+	accessor string
+	slot     string
+	op       string
+	point    map[string]any
+}
+
+type arrival struct {
+	method  string
+	url     string
+	headers http.Header
+	body    []byte
+}
+
+type listener struct {
+	mu       sync.Mutex
+	base     string
+	fault    string
+	name     string
+	arrivals []arrival
+	files    map[string][]byte
+	points   map[string]map[string]any
+}
+
+func (n *listener) setFault(fault string, name string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.fault = fault
+	n.name = name
+	if "" == name {
+		n.name = "take.bin"
+	}
+}
+
+func (n *listener) arrived() []arrival {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return append([]arrival(nil), n.arrivals...)
+}
+
+func (n *listener) file(u string) []byte {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if nil == n.files[u] {
+		buf := make([]byte, size)
+		for i := range buf {
+			buf[i] = byte((i*7 + len(u)) & 255)
+		}
+		n.files[u] = buf
+	}
+	return n.files[u]
+}
+
+type kase struct {
+	name string
+	run  func(t *testing.T, net *listener)
+}
+
+func newClient(t *testing.T, base string, opts map[string]any, sdkopts map[string]any) *sdk.ProjectNameSDK {
+	t.Helper()
+	binary := map[string]any{"active": true}
+	for k, v := range opts {
+		binary[k] = v
+	}
+	options := map[string]any{"base": base, "feature": map[string]any{"binary": binary}}
+	for k, v := range sdkopts {
+		options[k] = v
+	}
+	client, err := sdk.NewProjectNameSDK(options)
+	if nil != err {
+		t.Fatal(err)
+	}
+	return client
+}
+
+func plugins() map[string]bool {
+	client, err := sdk.NewProjectNameSDK(map[string]any{"base": "http://127.0.0.1:1",
+		"feature": map[string]any{"binary": map[string]any{"active": true}}})
+	out := map[string]bool{}
+	if nil != err {
+		return out
+	}
+	if seam, ok := client.BinarySeam().(interface{ Plugins() []string }); ok {
+		for _, name := range seam.Plugins() {
+			out[name] = true
+		}
+	}
+	return out
+}
+
+var has = plugins()
+
+func accessors(client *sdk.ProjectNameSDK) map[string]string {
+	out := map[string]string{}
+	cv := reflect.ValueOf(client)
+	ct := cv.Type()
+	mapType := reflect.TypeOf(map[string]any{})
+	for i := 0; i < ct.NumMethod(); i++ {
+		mt := ct.Method(i).Type
+		if mt.NumIn() != 2 || mt.NumOut() != 1 || mt.In(1) != mapType {
+			continue
+		}
+		ent, ok := cv.Method(i).Call([]reflect.Value{reflect.ValueOf(map[string]any(nil))})[0].
+			Interface().(sdk.ProjectNameEntityBase)
+		if ok && nil != ent && "" != ent.GetName() {
+			out[ent.GetName()] = ct.Method(i).Name
+		}
+	}
+	return out
+}
+
+var paramRe = regexp.MustCompile(`^\{(.+)\}$`)
+
+func params(point map[string]any) map[string]any {
+	out := map[string]any{}
+	parts, _ := point["parts"].([]any)
+	for _, part := range parts {
+		if m := paramRe.FindStringSubmatch(fmt.Sprint(part)); nil != m {
+			out[m[1]] = "p1"
+		}
+	}
+	return out
+}
+
+func pointURL(point map[string]any) string {
+	parts, _ := point["parts"].([]any)
+	segs := []string{}
+	for _, part := range parts {
+		text := fmt.Sprint(part)
+		if strings.HasPrefix(text, "{") {
+			text = "p1"
+		}
+		segs = append(segs, text)
+	}
+	return "/" + strings.Join(segs, "/")
+}
+
+func action(point map[string]any) string {
+	sel, _ := point["select"].(map[string]any)
+	a, _ := sel["$action"].(string)
+	return a
+}
+
+// The slots: an action's (or the entity's own) raw binary load, and its raw
+// binary upload by update, patch or create.
+func slots() (reads []slot, writes []slot, multiparts []slot) {
+	probe, err := sdk.NewProjectNameSDK(map[string]any{"base": "http://127.0.0.1:1"})
+	if nil != err {
+		return
+	}
+	acc := accessors(probe)
+	entities, _ := probe.GetRootCtx().Config["entity"].(map[string]any)
+	names := []string{}
+	for name := range entities {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, ename := range names {
+		accessor, ok := acc[ename]
+		if !ok {
+			continue
+		}
+		entcfg, _ := entities[ename].(map[string]any)
+		ops, _ := entcfg["op"].(map[string]any)
+		opnames := []string{}
+		for opname := range ops {
+			opnames = append(opnames, opname)
+		}
+		sort.Strings(opnames)
+		for _, opname := range opnames {
+			opcfg, _ := ops[opname].(map[string]any)
+			points, _ := opcfg["points"].([]any)
+			for _, p := range points {
+				point, _ := p.(map[string]any)
+				one := slot{entity: ename, accessor: accessor, slot: action(point), op: opname, point: point}
+				rs, _ := point["response"].(map[string]any)
+				rb, _ := point["body"].(map[string]any)
+				if "load" == opname && "raw" == rs["kind"] && true == rs["binary"] {
+					reads = append(reads, one)
+				}
+				writer := "update" == opname || "patch" == opname || "create" == opname
+				if writer && "raw" == rb["kind"] && true == rb["binary"] {
+					seen := false
+					for _, w := range writes {
+						seen = seen || (w.entity == ename && w.slot == one.slot)
+					}
+					if !seen {
+						writes = append(writes, one)
+					}
+				}
+				if writer && "multipart" == rb["kind"] {
+					fields, _ := rb["fields"].([]any)
+					for _, f := range fields {
+						if fm, _ := f.(map[string]any); true == fm["binary"] {
+							multiparts = append(multiparts, one)
+							break
+						}
+					}
+				}
+			}
+		}
+	}
+	return
+}
+
+func entityOf(client *sdk.ProjectNameSDK, accessor string) sdk.ProjectNameEntityBase {
+	return reflect.ValueOf(client).MethodByName(accessor).
+		Call([]reflect.Value{reflect.ValueOf(map[string]any(nil))})[0].
+		Interface().(sdk.ProjectNameEntityBase)
+}
+
+func handleOf(t *testing.T, client *sdk.ProjectNameSDK, s slot) (sdk.ProjectNameEntityBase, handle) {
+	t.Helper()
+	ent := entityOf(client, s.accessor)
+	ent.Data(params(s.point))
+	ent.Match(params(s.point))
+	m := reflect.ValueOf(ent).MethodByName("Binary")
+	var args []reflect.Value
+	if 0 < m.Type().NumIn() && ("" != s.slot || !m.Type().IsVariadic()) {
+		args = []reflect.Value{reflect.ValueOf(s.slot)}
+	}
+	h, ok := m.Call(args)[0].Interface().(handle)
+	if !ok {
+		t.Fatal("the binary handle lacks a method of the feature")
+	}
+	return ent, h
+}
+
+func code(err error) string {
+	if perr, ok := err.(*sdk.ProjectNameError); ok {
+		return perr.Code
+	}
+	return ""
+}
+
+func refused(t *testing.T, err error, want string) error {
+	t.Helper()
+	if nil == err {
+		t.Fatalf("expected %s, got success", want)
+	}
+	if want != code(err) {
+		t.Fatalf("expected %s, got %q: %v", want, code(err), err)
+	}
+	return err
+}
+
+func sha(alg string, body []byte) string {
+	var sum []byte
+	if "sha-512" == alg {
+		s := sha512.Sum512(body)
+		sum = s[:]
+	} else {
+		s := sha256.Sum256(body)
+		sum = s[:]
+	}
+	return alg + "=:" + base64.StdEncoding.EncodeToString(sum) + ":"
+}
+
+func tmpdir(t *testing.T) string {
+	dir, err := os.MkdirTemp("", "binary-test-")
+	if nil != err {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	return dir
+}
+
+func entries(t *testing.T, dir string) []string {
+	list, err := os.ReadDir(dir)
+	if nil != err {
+		t.Fatal(err)
+	}
+	out := []string{}
+	for _, e := range list {
+		out = append(out, e.Name())
+	}
+	return out
+}
+
+// A transport that answers with the listener's headers and fewer bytes than
+// they declare, as a reader: the response stream of the transport contract.
+func shortFetch() func(string, map[string]any) (map[string]any, error) {
+	return func(fullurl string, def map[string]any) (map[string]any, error) {
+		method, _ := def["method"].(string)
+		req, err := http.NewRequest(method, fullurl, nil)
+		if nil != err {
+			return nil, err
+		}
+		if headers, ok := def["headers"].(map[string]any); ok {
+			for k, v := range headers {
+				req.Header.Set(k, fmt.Sprint(v))
+			}
+		}
+		res, err := http.DefaultClient.Do(req)
+		if nil != err {
+			return nil, err
+		}
+		defer res.Body.Close()
+		all, _ := io.ReadAll(res.Body)
+		headers := map[string]any{}
+		for k, v := range res.Header {
+			headers[strings.ToLower(k)] = strings.Join(v, ", ")
+		}
+		return map[string]any{
+			"status": res.StatusCode, "statusText": res.Status, "headers": headers,
+			"stream": bytes.NewReader(all[:len(all)-1]),
+		}, nil
+	}
+}
+
+func label(s slot) string {
+	out := s.entity + "." + s.op
+	if "" != s.slot {
+		out += ":" + s.slot
+	}
+	return out
+}
+
+func bg() context.Context {
+	return context.Background()
+}
+
+func readCases(s slot) []kase {
+	u := pointURL(s.point)
+	out := []kase{}
+	add := func(name string, run func(t *testing.T, net *listener)) {
+		out = append(out, kase{label(s) + ": " + name, run})
+	}
+
+	add("Bytes() reads the whole file, verified", func(t *testing.T, net *listener) {
+		_, h := handleOf(t, newClient(t, net.base, nil, nil), s)
+		got, err := h.Bytes(bg(), nil, nil)
+		if nil != err {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, net.file(u)) {
+			t.Fatal("the bytes differ")
+		}
+		info := h.Info()
+		digest, _ := info["digest"].(map[string]any)
+		if float64(size) != info["size"] || etag != info["etag"] || "take.bin" != info["name"] ||
+			has["digest"] != digest["verified"] {
+			t.Fatalf("info %v", info)
+		}
+		if "identity" != net.arrived()[0].headers.Get("Accept-Encoding") {
+			t.Fatal("no accept-encoding: identity")
+		}
+	})
+
+	add("Bytes() reads a range { start, length }", func(t *testing.T, net *listener) {
+		_, h := handleOf(t, newClient(t, net.base, nil, nil), s)
+		got, err := h.Bytes(bg(), map[string]any{"range": map[string]any{"start": 10, "length": 5}}, nil)
+		if nil != err || !bytes.Equal(got, net.file(u)[10:15]) {
+			t.Fatalf("%v %v", got, err)
+		}
+		if "bytes=10-14" != net.arrived()[0].headers.Get("Range") {
+			t.Fatal("range header " + net.arrived()[0].headers.Get("Range"))
+		}
+		rng, _ := h.Info()["range"].(map[string]any)
+		if float64(10) != rng["start"] || float64(14) != rng["end"] || float64(size) != rng["total"] {
+			t.Fatalf("range info %v", rng)
+		}
+	})
+
+	add("Bytes() reads a range { last }", func(t *testing.T, net *listener) {
+		_, h := handleOf(t, newClient(t, net.base, nil, nil), s)
+		got, err := h.Bytes(bg(), map[string]any{"range": map[string]any{"last": 4}}, nil)
+		if nil != err || !bytes.Equal(got, net.file(u)[size-4:]) {
+			t.Fatalf("%v %v", got, err)
+		}
+	})
+
+	add("a range the server ignores is refused, unless taken whole", func(t *testing.T, net *listener) {
+		net.setFault("norange", "")
+		_, h := handleOf(t, newClient(t, net.base, nil, nil), s)
+		_, err := h.Bytes(bg(), map[string]any{"range": map[string]any{"start": 0, "length": 4}}, nil)
+		refused(t, err, "binary_range_ignored")
+		whole, err := h.Bytes(bg(), map[string]any{"range": map[string]any{"start": 0, "length": 4},
+			"acceptWhole": true}, nil)
+		if nil != err || size != len(whole) {
+			t.Fatalf("%d %v", len(whole), err)
+		}
+	})
+
+	add("a 206 for another range is refused", func(t *testing.T, net *listener) {
+		net.setFault("badrange", "")
+		_, h := handleOf(t, newClient(t, net.base, nil, nil), s)
+		_, err := h.Bytes(bg(), map[string]any{"range": map[string]any{"start": 0, "length": 4}}, nil)
+		refused(t, err, "binary_truncated")
+	})
+
+	add("an invalid range is refused before any request", func(t *testing.T, net *listener) {
+		_, h := handleOf(t, newClient(t, net.base, nil, nil), s)
+		_, err := h.Bytes(bg(), map[string]any{"range": map[string]any{"start": -1, "length": 4}}, nil)
+		refused(t, err, "binary_range_invalid")
+		if 0 != len(net.arrived()) {
+			t.Fatal("a request was sent")
+		}
+	})
+
+	add("an undeclared media type is refused", func(t *testing.T, net *listener) {
+		net.setFault("wrongtype", "")
+		_, h := handleOf(t, newClient(t, net.base, nil, nil), s)
+		_, err := h.Bytes(bg(), nil, nil)
+		refused(t, err, "binary_type_unexpected")
+	})
+
+	add("a compressed answer is refused", func(t *testing.T, net *listener) {
+		net.setFault("gzip", "")
+		_, h := handleOf(t, newClient(t, net.base, nil, nil), s)
+		_, err := h.Bytes(bg(), nil, nil)
+		refused(t, err, "binary_type_unexpected")
+	})
+
+	add("fewer bytes than declared is a failed transfer", func(t *testing.T, net *listener) {
+		_, h := handleOf(t, newClient(t, net.base, nil, map[string]any{
+			"system": map[string]any{"fetch": shortFetch()}}), s)
+		_, err := h.Bytes(bg(), nil, nil)
+		refused(t, err, "binary_truncated")
+	})
+
+	add("past maxBuffer is refused in memory", func(t *testing.T, net *listener) {
+		_, h := handleOf(t, newClient(t, net.base, nil, map[string]any{"maxBuffer": 100}), s)
+		_, err := h.Bytes(bg(), nil, nil)
+		refused(t, err, "binary_too_large")
+	})
+
+	add("past maxBuffer with no declared length is refused as it arrives", func(t *testing.T, net *listener) {
+		net.setFault("chunked", "")
+		_, h := handleOf(t, newClient(t, net.base, nil, map[string]any{"maxBuffer": 100}), s)
+		_, err := h.Bytes(bg(), nil, nil)
+		refused(t, err, "binary_too_large")
+	})
+
+	add("a digest that does not match fails closed", func(t *testing.T, net *listener) {
+		net.setFault("corrupt", "")
+		_, h := handleOf(t, newClient(t, net.base, nil, nil), s)
+		_, err := h.Bytes(bg(), nil, nil)
+		if has["digest"] {
+			refused(t, err, "binary_digest_mismatch")
+		} else {
+			digest, _ := h.Info()["digest"].(map[string]any)
+			if nil != err || false != digest["verified"] {
+				t.Fatalf("%v %v", err, h.Info())
+			}
+		}
+	})
+
+	add("a SHA-512 Content-Digest is verified", func(t *testing.T, net *listener) {
+		net.setFault("sha512", "")
+		_, h := handleOf(t, newClient(t, net.base, nil, nil), s)
+		if _, err := h.Bytes(bg(), nil, nil); nil != err {
+			t.Fatal(err)
+		}
+		digest, _ := h.Info()["digest"].(map[string]any)
+		if "sha-512" != digest["algorithm"] || has["digest"] != digest["verified"] {
+			t.Fatalf("digest %v", digest)
+		}
+	})
+
+	add("requireDigest refuses a file with no digest", func(t *testing.T, net *listener) {
+		net.setFault("nodigest", "")
+		_, h := handleOf(t, newClient(t, net.base, map[string]any{"requireDigest": true}, nil), s)
+		_, err := h.Bytes(bg(), nil, nil)
+		refused(t, err, "binary_digest_required")
+	})
+
+	add("read: false refuses before any request", func(t *testing.T, net *listener) {
+		_, h := handleOf(t, newClient(t, net.base, map[string]any{"read": false}, nil), s)
+		_, err := h.Bytes(bg(), nil, nil)
+		refused(t, err, "binary_denied")
+		if has["fs"] {
+			dir := tmpdir(t)
+			os.WriteFile(filepath.Join(dir, "kept.bin"), []byte("mine"), 0o600)
+			_, err := h.Save(bg(), filepath.Join(dir, "kept.bin"), nil, nil)
+			refused(t, err, "binary_denied")
+		}
+		if 0 != len(net.arrived()) {
+			t.Fatal("a request was sent")
+		}
+	})
+
+	add("progress reports the count, and once at the end", func(t *testing.T, net *listener) {
+		seen := []map[string]any{}
+		_, h := handleOf(t, newClient(t, net.base, nil, nil), s)
+		_, err := h.Bytes(bg(), nil, map[string]any{"progress": func(p map[string]any) { seen = append(seen, p) }})
+		if nil != err || 0 == len(seen) {
+			t.Fatalf("%v %d", err, len(seen))
+		}
+		last := seen[len(seen)-1]
+		if fmt.Sprint(last) != fmt.Sprint(map[string]any{"slot": s.slot, "direction": "read",
+			"count": int64(size), "total": int64(size), "attempt": 1, "restarted": false}) {
+			t.Fatalf("last progress %v", last)
+		}
+	})
+
+	if has["stream"] {
+		add("Stream() yields the file a chunk at a time", func(t *testing.T, net *listener) {
+			_, h := handleOf(t, newClient(t, net.base, nil, nil), s)
+			reader, err := h.Stream(bg(), nil, nil)
+			if nil != err {
+				t.Fatal(err)
+			}
+			got, err := io.ReadAll(reader)
+			if nil != err || !bytes.Equal(got, net.file(u)) {
+				t.Fatalf("%d %v", len(got), err)
+			}
+			if float64(size) != reader.Info()["size"] {
+				t.Fatalf("info %v", reader.Info())
+			}
+			reader.Close()
+		})
+
+		add("Stream() fails on its last read when bytes are missing", func(t *testing.T, net *listener) {
+			_, h := handleOf(t, newClient(t, net.base, nil, map[string]any{
+				"system": map[string]any{"fetch": shortFetch()}}), s)
+			reader, err := h.Stream(bg(), nil, nil)
+			if nil != err {
+				t.Fatal(err)
+			}
+			_, err = io.ReadAll(reader)
+			refused(t, err, "binary_truncated")
+		})
+
+		add("Pipe() writes into a callback and an io.Writer", func(t *testing.T, net *listener) {
+			ent, h := handleOf(t, newClient(t, net.base, nil, nil), s)
+			var got bytes.Buffer
+			back, err := h.Pipe(bg(), func(chunk []byte) error { got.Write(chunk); return nil }, nil, nil)
+			if nil != err || back != ent || !bytes.Equal(got.Bytes(), net.file(u)) {
+				t.Fatalf("%v", err)
+			}
+			var written bytes.Buffer
+			if _, err := h.Pipe(bg(), &written, nil, nil); nil != err || !bytes.Equal(written.Bytes(), net.file(u)) {
+				t.Fatalf("%v", err)
+			}
+		})
+	} else {
+		add("Stream() and Pipe() name the stream plugin", func(t *testing.T, net *listener) {
+			_, h := handleOf(t, newClient(t, net.base, nil, nil), s)
+			_, serr := h.Stream(bg(), nil, nil)
+			_, perr := h.Pipe(bg(), func([]byte) error { return nil }, nil, nil)
+			for _, err := range []error{serr, perr} {
+				refused(t, err, "binary_feature_inactive")
+				if !strings.Contains(err.Error(), "stream plugin") {
+					t.Fatal(err.Error())
+				}
+			}
+		})
+	}
+
+	if has["fs"] {
+		add("Save() writes the file whole, owner-only, and never over one", func(t *testing.T, net *listener) {
+			dir := tmpdir(t)
+			file := filepath.Join(dir, "out.bin")
+			ent, h := handleOf(t, newClient(t, net.base, nil, nil), s)
+			back, err := h.Save(bg(), file, nil, nil)
+			if nil != err || back != ent {
+				t.Fatal(err)
+			}
+			got, _ := os.ReadFile(file)
+			if !bytes.Equal(got, net.file(u)) {
+				t.Fatal("the file differs")
+			}
+			if stat, _ := os.Stat(file); "windows" != runtime.GOOS && 0o600 != stat.Mode().Perm() {
+				t.Fatalf("mode %v", stat.Mode())
+			}
+			os.WriteFile(file, []byte("mine"), 0o600)
+			net.mu.Lock()
+			net.arrivals = nil
+			net.mu.Unlock()
+			_, err = h.Save(bg(), file, nil, nil)
+			refused(t, err, "binary_exists")
+			if kept, _ := os.ReadFile(file); "mine" != string(kept) || 0 != len(net.arrived()) {
+				t.Fatal("an existing file was not refused before any request")
+			}
+			if _, err := h.Save(bg(), file, map[string]any{"overwrite": true}, nil); nil != err {
+				t.Fatal(err)
+			}
+			got, _ = os.ReadFile(file)
+			if !bytes.Equal(got, net.file(u)) {
+				t.Fatal("overwrite did not replace the file")
+			}
+			if names := entries(t, dir); 1 != len(names) {
+				t.Fatalf("left %v", names)
+			}
+		})
+
+		add("Save() never writes through a link", func(t *testing.T, net *listener) {
+			dir := tmpdir(t)
+			aim := filepath.Join(dir, "aim.txt")
+			os.WriteFile(aim, []byte("kept"), 0o600)
+			link := filepath.Join(dir, "link.bin")
+			if err := os.Symlink(aim, link); nil != err {
+				return
+			}
+			_, h := handleOf(t, newClient(t, net.base, nil, nil), s)
+			_, err := h.Save(bg(), link, map[string]any{"overwrite": true}, nil)
+			refused(t, err, "binary_path_refused")
+			if kept, _ := os.ReadFile(aim); "kept" != string(kept) || 0 != len(net.arrived()) {
+				t.Fatal("the link was written through, or a request was sent")
+			}
+		})
+
+		add("a failed Save() leaves no partial file", func(t *testing.T, net *listener) {
+			dir := tmpdir(t)
+			_, h := handleOf(t, newClient(t, net.base, nil, map[string]any{
+				"system": map[string]any{"fetch": shortFetch()}}), s)
+			_, err := h.Save(bg(), filepath.Join(dir, "x.bin"), nil, nil)
+			refused(t, err, "binary_truncated")
+			if 0 != len(entries(t, dir)) {
+				t.Fatalf("left %v", entries(t, dir))
+			}
+		})
+
+		add("an undeclared length past maxBytes fails, and leaves no partial file", func(t *testing.T, net *listener) {
+			net.setFault("chunked", "")
+			dir := tmpdir(t)
+			_, h := handleOf(t, newClient(t, net.base, map[string]any{"maxBytes": 100}, nil), s)
+			_, err := h.Save(bg(), filepath.Join(dir, "x.bin"), nil, nil)
+			refused(t, err, "binary_too_large")
+			if 0 != len(entries(t, dir)) {
+				t.Fatalf("left %v", entries(t, dir))
+			}
+		})
+
+		add("a cancelled Save() leaves no partial file", func(t *testing.T, net *listener) {
+			net.setFault("stall", "")
+			dir := tmpdir(t)
+			gctx, cancel := context.WithCancel(bg())
+			defer cancel()
+			_, h := handleOf(t, newClient(t, net.base, nil, nil), s)
+			_, err := h.Save(gctx, filepath.Join(dir, "x.bin"), nil,
+				map[string]any{"progress": func(map[string]any) { cancel() }})
+			refused(t, err, "request_aborted")
+			if 0 != len(entries(t, dir)) {
+				t.Fatalf("left %v", entries(t, dir))
+			}
+		})
+
+		for _, pair := range [][2]string{
+			{"../../etc/passwd", "passwd"}, {"/abs/x.wav", "x.wav"}, {`C:\dir\y.wav`, "y.wav"},
+			{"CON.wav", "_CON.wav"}, {"a\x01b\r\n.wav", "ab.wav"}, {"..", ""},
+		} {
+			given, expected := pair[0], pair[1]
+			add("SaveInto() makes the name "+strconv.Quote(given)+" safe", func(t *testing.T, net *listener) {
+				net.setFault("", given)
+				dir := tmpdir(t)
+				_, h := handleOf(t, newClient(t, net.base, nil, nil), s)
+				if "" == expected {
+					_, err := h.SaveInto(bg(), dir, nil, nil)
+					refused(t, err, "binary_path_refused")
+					if _, err := h.SaveInto(bg(), dir, map[string]any{"name": "mine.bin"}, nil); nil != err {
+						t.Fatal(err)
+					}
+					if names := entries(t, dir); 1 != len(names) || "mine.bin" != names[0] {
+						t.Fatalf("saved %v", names)
+					}
+					return
+				}
+				if _, err := h.SaveInto(bg(), dir, nil, nil); nil != err {
+					t.Fatal(err)
+				}
+				if names := entries(t, dir); 1 != len(names) || expected != names[0] {
+					t.Fatalf("saved %v", names)
+				}
+				got, _ := os.ReadFile(filepath.Join(dir, expected))
+				if !bytes.Equal(got, net.file(u)) {
+					t.Fatal("the file differs")
+				}
+			})
+		}
+	} else {
+		add("Save() and SaveInto() name the fs plugin", func(t *testing.T, net *listener) {
+			_, h := handleOf(t, newClient(t, net.base, nil, nil), s)
+			_, serr := h.Save(bg(), "x", nil, nil)
+			_, ierr := h.SaveInto(bg(), ".", nil, nil)
+			for _, err := range []error{serr, ierr} {
+				refused(t, err, "binary_feature_inactive")
+				if !strings.Contains(err.Error(), "fs plugin") {
+					t.Fatal(err.Error())
+				}
+			}
+		})
+	}
+
+	return out
+}
+
+func writeCases(s slot) []kase {
+	out := []kase{}
+	add := func(name string, run func(t *testing.T, net *listener)) {
+		out = append(out, kase{label(s) + ": " + name, run})
+	}
+	content := []byte("RIFF\x00\xff" + label(s) + "\r\n--")
+
+	add("Put() sends bytes and answers the entity", func(t *testing.T, net *listener) {
+		client := newClient(t, net.base, nil, nil)
+		ent, h := handleOf(t, client, s)
+		back, err := h.Put(bg(), client.Binary.Bytes(content, nil), nil, nil)
+		if nil != err || back != ent {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(net.arrived()[0].body, content) || `"v2"` != h.Info()["etag"] {
+			t.Fatalf("arrived %q, info %v", net.arrived()[0].body, h.Info())
+		}
+	})
+
+	add("a string is content, never a path", func(t *testing.T, net *listener) {
+		_, h := handleOf(t, newClient(t, net.base, nil, nil), s)
+		if _, err := h.Put(bg(), "/etc/passwd", nil, nil); nil != err {
+			t.Fatal(err)
+		}
+		if "/etc/passwd" != string(net.arrived()[0].body) {
+			t.Fatalf("arrived %q", net.arrived()[0].body)
+		}
+	})
+
+	add("Put() is conditional", func(t *testing.T, net *listener) {
+		client := newClient(t, net.base, nil, nil)
+		_, h := handleOf(t, client, s)
+		_, err := h.Put(bg(), client.Binary.Bytes(content, nil), map[string]any{"ifMatch": `"other"`}, nil)
+		if perr, ok := err.(*sdk.ProjectNameError); !ok || 412 != perr.Status {
+			t.Fatalf("expected a 412, got %v", err)
+		}
+		if _, err := h.Put(bg(), client.Binary.Bytes(content, nil), map[string]any{"ifMatch": etag}, nil); nil != err {
+			t.Fatal(err)
+		}
+		if etag != net.arrived()[1].headers.Get("If-Match") {
+			t.Fatal("no if-match")
+		}
+		_, err = h.Put(bg(), client.Binary.Bytes(content, nil), map[string]any{"ifNoneMatch": "*"}, nil)
+		if perr, ok := err.(*sdk.ProjectNameError); !ok || 412 != perr.Status {
+			t.Fatalf("expected a 412, got %v", err)
+		}
+	})
+
+	add("write: false refuses before any request, by handle and by operation", func(t *testing.T, net *listener) {
+		client := newClient(t, net.base, map[string]any{"write": false}, nil)
+		ent, h := handleOf(t, client, s)
+		_, err := h.Put(bg(), client.Binary.Bytes(content, nil), nil, nil)
+		refused(t, err, "binary_denied")
+		args := params(s.point)
+		if "" != s.slot {
+			args["$action"] = s.slot
+		}
+		args["$body"] = client.Binary.Bytes(content, nil)
+		_, err = core.RunBinaryOp(ent, s.op, args, nil)
+		refused(t, err, "binary_denied")
+		if 0 != len(net.arrived()) {
+			t.Fatal("a request was sent")
+		}
+	})
+
+	if has["digest"] {
+		add("Put() sends a digest of the content", func(t *testing.T, net *listener) {
+			client := newClient(t, net.base, nil, nil)
+			_, h := handleOf(t, client, s)
+			if _, err := h.Put(bg(), client.Binary.Bytes(content, nil), map[string]any{"digest": "sha-256"}, nil); nil != err {
+				t.Fatal(err)
+			}
+			if sha("sha-256", content) != net.arrived()[0].headers.Get("Repr-Digest") {
+				t.Fatal("repr-digest " + net.arrived()[0].headers.Get("Repr-Digest"))
+			}
+		})
+	}
+
+	if has["fs"] {
+		add("Put() streams a file named in code", func(t *testing.T, net *listener) {
+			file := filepath.Join(tmpdir(t), "up.bin")
+			os.WriteFile(file, content, 0o600)
+			client := newClient(t, net.base, nil, nil)
+			_, h := handleOf(t, client, s)
+			src, err := client.Binary.Path(file, nil)
+			if nil != err {
+				t.Fatal(err)
+			}
+			seen := []map[string]any{}
+			if _, err := h.Put(bg(), src, nil, map[string]any{"progress": func(p map[string]any) { seen = append(seen, p) }}); nil != err {
+				t.Fatal(err)
+			}
+			arrived := net.arrived()[0]
+			if !bytes.Equal(arrived.body, content) || strconv.Itoa(len(content)) != arrived.headers.Get("Content-Length") {
+				t.Fatalf("arrived %q with %v", arrived.body, arrived.headers)
+			}
+			if int64(len(content)) != seen[len(seen)-1]["count"] {
+				t.Fatalf("last progress %v", seen[len(seen)-1])
+			}
+		})
+
+		add("a failed upload of a file carries neither its bytes nor its path", func(t *testing.T, net *listener) {
+			file := filepath.Join(tmpdir(t), "secret-name.bin")
+			os.WriteFile(file, content, 0o600)
+			client := newClient(t, net.base, nil, nil)
+			_, h := handleOf(t, client, s)
+			src, err := client.Binary.Path(file, nil)
+			if nil != err {
+				t.Fatal(err)
+			}
+			_, err = h.Put(bg(), src, map[string]any{"ifMatch": `"other"`}, nil)
+			if nil == err {
+				t.Fatal("expected a refusal")
+			}
+			raw, _ := json.Marshal(err)
+			text := string(raw) + err.Error() + fmt.Sprintf("%v", err)
+			if strings.Contains(text, label(s)) || strings.Contains(text, "secret-name") {
+				t.Fatal(text)
+			}
+		})
+	} else {
+		add("Binary.Path() names the fs plugin", func(t *testing.T, net *listener) {
+			_, err := newClient(t, net.base, nil, nil).Binary.Path("x", nil)
+			refused(t, err, "binary_feature_inactive")
+			if !strings.Contains(err.Error(), "fs plugin") {
+				t.Fatal(err.Error())
+			}
+		})
+	}
+
+	if has["stream"] {
+		add("Put() streams a source once, and refuses it spent", func(t *testing.T, net *listener) {
+			client := newClient(t, net.base, nil, nil)
+			_, h := handleOf(t, client, s)
+			src, err := client.Binary.Stream(io.MultiReader(bytes.NewReader(content[:3]),
+				bytes.NewReader(content[3:])), nil)
+			if nil != err {
+				t.Fatal(err)
+			}
+			if _, err := h.Put(bg(), src, nil, nil); nil != err {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(net.arrived()[0].body, content) {
+				t.Fatalf("arrived %q", net.arrived()[0].body)
+			}
+			_, err = h.Put(bg(), src, nil, nil)
+			refused(t, err, "binary_source_spent")
+		})
+	} else {
+		add("Binary.Stream() names the stream plugin", func(t *testing.T, net *listener) {
+			_, err := newClient(t, net.base, nil, nil).Binary.Stream(bytes.NewReader(nil), nil)
+			refused(t, err, "binary_feature_inactive")
+			if !strings.Contains(err.Error(), "stream plugin") {
+				t.Fatal(err.Error())
+			}
+		})
+	}
+
+	return out
+}
+
+func multipartCases(s slot) []kase {
+	if !has["fs"] && !has["stream"] {
+		return nil
+	}
+	rb, _ := s.point["body"].(map[string]any)
+	fields, _ := rb["fields"].([]any)
+	field := ""
+	for _, f := range fields {
+		if fm, _ := f.(map[string]any); true == fm["binary"] {
+			field, _ = fm["name"].(string)
+			break
+		}
+	}
+	content := []byte("part\x00\xff" + label(s))
+	return []kase{{label(s) + ": a multipart body streams its file part", func(t *testing.T, net *listener) {
+		client := newClient(t, net.base, nil, nil)
+		var src core.BinarySourceBase
+		var err error
+		if has["fs"] {
+			file := filepath.Join(tmpdir(t), "part.bin")
+			os.WriteFile(file, content, 0o600)
+			src, err = client.Binary.Path(file, map[string]any{"type": "application/octet-stream"})
+		} else {
+			src, err = client.Binary.Stream(bytes.NewReader(content), map[string]any{"name": "part.bin"})
+		}
+		if nil != err {
+			t.Fatal(err)
+		}
+		args := params(s.point)
+		if "" != s.slot {
+			args["$action"] = s.slot
+		}
+		args[field] = src
+		if _, err := core.RunBinaryOp(entityOf(client, s.accessor), s.op, args, nil); nil != err {
+			t.Fatal(err)
+		}
+		body := string(net.arrived()[0].body)
+		if !strings.Contains(body, `filename="part.bin"`) || !strings.Contains(body, string(content)) {
+			t.Fatalf("body %q", body)
+		}
+	}}}
+}
+
+func (n *listener) serve(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+	u := strings.SplitN(r.URL.String(), "?", 2)[0]
+	n.mu.Lock()
+	n.arrivals = append(n.arrivals, arrival{method: r.Method, url: u, headers: r.Header.Clone(), body: body})
+	fault, name := n.fault, n.name
+	point := n.points[u]
+	n.mu.Unlock()
+
+	if "GET" != r.Method {
+		if ifm := r.Header.Get("If-Match"); ("" != ifm && etag != ifm) || "*" == r.Header.Get("If-None-Match") {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(412)
+			w.Write([]byte(`{"error":"precondition"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Etag", `"v2"`)
+		w.WriteHeader(200)
+		w.Write([]byte(`{"id":"p1"}`))
+		return
+	}
+
+	file := n.file(u)
+	rs, _ := point["response"].(map[string]any)
+	media, _ := rs["media"].(string)
+	if "" == media {
+		media = "application/octet-stream"
+	}
+	h := w.Header()
+	h.Set("Content-Type", media)
+	if "wrongtype" == fault {
+		h.Set("Content-Type", "text/html")
+	}
+	h.Set("Etag", etag)
+	h.Set("Accept-Ranges", "bytes")
+	if regexp.MustCompile(`^[\x20-\x7e]*$`).MatchString(name) {
+		h.Set("Content-Disposition", `attachment; filename="`+
+			strings.NewReplacer(`"`, `\"`, `\`, `\\`).Replace(name)+`"`)
+	} else {
+		h.Set("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(name))
+	}
+	if "nodigest" != fault && "sha512" != fault {
+		digested := file
+		if "corrupt" == fault {
+			digested = []byte("x")
+		}
+		h.Set("Repr-Digest", sha("sha-256", digested))
+	}
+	if "sha512" == fault {
+		h.Set("Content-Digest", sha("sha-512", file))
+	}
+
+	if m := regexp.MustCompile(`^bytes=(\d*)-(\d*)$`).FindStringSubmatch(r.Header.Get("Range")); nil != m && "norange" != fault {
+		var start, end int
+		if "" == m[1] {
+			last, _ := strconv.Atoi(m[2])
+			start, end = size-last, size-1
+		} else {
+			start, _ = strconv.Atoi(m[1])
+			end, _ = strconv.Atoi(m[2])
+			if end > size-1 {
+				end = size - 1
+			}
+		}
+		if "badrange" == fault {
+			start, end = start+1, end+1
+		}
+		part := file[start : end+1]
+		h.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, size))
+		h.Set("Content-Length", strconv.Itoa(len(part)))
+		w.WriteHeader(206)
+		w.Write(part)
+		return
+	}
+
+	switch fault {
+	case "gzip":
+		var zipped bytes.Buffer
+		zw := gzip.NewWriter(&zipped)
+		zw.Write(file)
+		zw.Close()
+		h.Set("Content-Encoding", "gzip")
+		h.Set("Content-Length", strconv.Itoa(zipped.Len()))
+		w.WriteHeader(200)
+		w.Write(zipped.Bytes())
+		return
+	case "chunked":
+		w.WriteHeader(200)
+		w.Write(file[:1000])
+		w.(http.Flusher).Flush()
+		w.Write(file[1000:])
+		return
+	}
+
+	h.Set("Content-Length", strconv.Itoa(len(file)))
+	w.WriteHeader(200)
+	if "stall" == fault {
+		w.Write(file[:1000])
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+		return
+	}
+	w.Write(file)
+}
+
+func TestBinary(t *testing.T) {
+	reads, writes, multiparts := slots()
+	cases := []kase{}
+	for _, s := range reads {
+		cases = append(cases, readCases(s)...)
+	}
+	for _, s := range writes {
+		cases = append(cases, writeCases(s)...)
+	}
+	for _, s := range multiparts {
+		cases = append(cases, multipartCases(s)...)
+	}
+
+	net := &listener{files: map[string][]byte{}, points: map[string]map[string]any{}, name: "take.bin"}
+	for _, s := range append(append([]slot{}, reads...), writes...) {
+		if _, seen := net.points[pointURL(s.point)]; !seen {
+			net.points[pointURL(s.point)] = s.point
+		}
+	}
+	server := httptest.NewServer(http.HandlerFunc(net.serve))
+	defer server.Close()
+	net.base = server.URL
+
+	ran, failed := 0, 0
+	defer func() {
+		fmt.Printf("binary: ran %d case(s), %d failed\n", ran, failed)
+	}()
+
+	t.Run("this SDK has a binary slot to drive", func(t *testing.T) {
+		if 0 == len(cases) {
+			t.Fatal("no binary slot was found")
+		}
+	})
+
+	for _, k := range cases {
+		k := k
+		ok := t.Run(k.name, func(t *testing.T) {
+			ran++
+			net.mu.Lock()
+			net.arrivals = nil
+			net.mu.Unlock()
+			net.setFault("", "")
+			k.run(t, net)
+		})
+		if !ok {
+			failed++
+		}
+	}
+}

@@ -2,10 +2,17 @@
 
 local Response = require("core.response")
 local Result = require("core.result")
+local binary = require("utility.binary_source")
 
 local function make_request_util(ctx)
-  if ctx.out["request"] ~= nil then
-    return ctx.out["request"], nil
+  local preset = ctx.out["request"]
+  -- A PreRequest hook (binary's read and write switches) refuses the request
+  -- by placing its error here.
+  if type(preset) == "table" and preset.is_sdk_error == true then
+    return nil, preset
+  end
+  if preset ~= nil then
+    return preset, nil
   end
 
   local spec = ctx.spec
@@ -47,6 +54,12 @@ local function make_request_util(ctx)
     response = Response.new(fetched)
   else
     response.err = ctx:make_error("request_invalid_response", "response: invalid type")
+  end
+
+  -- A source that failed while the transport read it says why; the
+  -- transport's own report names only itself.
+  if binary.is_plan(spec.body) and spec.body.failure ~= nil and response.err ~= nil then
+    response.err = spec.body.failure
   end
 
   spec.step = "postrequest"

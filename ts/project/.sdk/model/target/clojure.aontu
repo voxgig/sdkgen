@@ -8,9 +8,9 @@ main: kit: target: clojure: {
   base: 'BASE'
   srcfeature: false
 
-  codec: tier: 'encoded'
+  codec: tier: 'streamed'
 
-  provides: { sekreto: true, schema: true }
+  provides: { sekreto: true, schema: true, binary: true }
 
   deps: &: {
     kind: *'prod' | string

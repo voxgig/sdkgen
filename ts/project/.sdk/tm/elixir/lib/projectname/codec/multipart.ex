@@ -32,9 +32,11 @@ defmodule ProjectName.Codec.Multipart do
 
   defp file_part(ctx, name, field, value) do
     {content, filename, type} =
-      if is_struct(value, BinarySource),
-        do: {value.data, base_name(value.name), value.type},
-        else: {value, nil, nil}
+      cond do
+        not is_struct(value, BinarySource) -> {value, nil, nil}
+        BinarySource.in_memory?(value) -> {value.data, base_name(value.name), value.type}
+        true -> {value, base_name(value.name), value.type}
+      end
 
     if Binary.stream?(content) do
       Context.make_error(ctx, "binary_feature_inactive", "The multipart field \"" <> name <>
@@ -44,7 +46,7 @@ defmodule ProjectName.Codec.Multipart do
         name: name,
         filename: filename,
         type: type || S.getprop(field, "media") || @octet_media,
-        content: Binary.item_text(content)
+        content: if(is_struct(content, BinarySource), do: content, else: Binary.item_text(content))
       }
     end
   end
@@ -79,7 +81,7 @@ defmodule ProjectName.Codec.Multipart do
                 if(part.filename == nil, do: "", else: "; filename=\"" <> quoted(part.filename) <> "\"") <>
                 @crlf <> if(part.type == nil, do: "", else: "Content-Type: " <> part.type <> @crlf) <> @crlf
 
-            {:cont, [acc, head, part.content, @crlf]}
+            {:cont, [@crlf, part.content, head | acc]}
         end
       end)
 
@@ -89,10 +91,16 @@ defmodule ProjectName.Codec.Multipart do
       media = S.getprop(body, "media")
       declared = if is_binary(media), do: media |> String.split(";") |> hd() |> String.trim(), else: ""
 
-      %{
-        "type" => if(declared == "", do: @multipart_media, else: declared) <> "; boundary=" <> b,
-        "body" => IO.iodata_to_binary([parts, "--", b, "--", @crlf])
-      }
+      type = if(declared == "", do: @multipart_media, else: declared) <> "; boundary=" <> b
+      chunks = Enum.reverse(["--" <> b <> "--" <> @crlf | parts])
+
+      # A part from a stream or a file makes the body a plan, read as it is sent.
+      body =
+        if Enum.any?(chunks, &is_struct(&1, BinarySource)),
+          do: ProjectName.BodyPlan.new(chunks, type),
+          else: IO.iodata_to_binary(chunks)
+
+      %{"type" => type, "body" => body}
     end
   end
 end

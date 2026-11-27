@@ -76,7 +76,10 @@ const Main = cmp(async function Main(props: any) {
       to: elixirApp(model, target),
       exclude: [
         ...inactiveFeatureExcludes(props.ctx$, target, 'tm/' + target.name + '/lib/projectname'),
-        ...pluginExcludes(model),
+        // Declared plugin paths are rooted at tm/elixir; this copy is
+        // rooted at its lib/projectname.
+        ...pluginExcludes(model).map((re: RegExp) => new RegExp(re.source
+          .replace('lib\\/projectname\\/', '').replace('lib/projectname/', ''), re.flags)),
         ...codecExcludes(model),
       ],
       replace: {

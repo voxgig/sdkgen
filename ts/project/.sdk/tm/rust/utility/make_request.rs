@@ -12,8 +12,11 @@ use crate::utility::voxgigstruct::Value;
 pub fn make_request_util(
     ctx: &Rc<Context>,
 ) -> Result<Rc<RefCell<Response>>, ProjectNameError> {
-    if let Some(OutVal::Response(resp)) = ctx.out_get("request") {
-        return Ok(resp);
+    match ctx.out_get("request") {
+        Some(OutVal::Response(resp)) => return Ok(resp),
+        // A PreRequest hook (the binary feature's switches) refuses here.
+        Some(OutVal::Err(err)) => return Err(err),
+        _ => {}
     }
 
     let response = Rc::new(RefCell::new(Response::new(&Value::empty_map())));
@@ -65,6 +68,14 @@ pub fn make_request_util(
             response
         }
     };
+
+    // A source that failed while the transport read it says why; the
+    // transport's own report names only itself.
+    let failure = ctx.plan.borrow().as_ref().and_then(|p| p.failure.borrow().clone());
+    if let (Some(failure), true) = (failure, response.borrow().err.is_some()) {
+        response.borrow_mut().err = Some(failure);
+    }
+    response.borrow_mut().stream = ctx.stream_in.borrow_mut().take();
 
     spec.borrow_mut().step = "postrequest".to_string();
     *ctx.response.borrow_mut() = Some(response.clone());

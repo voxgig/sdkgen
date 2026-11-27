@@ -14,6 +14,9 @@ pub const Response = struct {
     err: ?*err.ProjectNameError = null,
     // Set by a transport that could not read a non-blank body as JSON.
     unreadable: bool = false,
+    // The body unread, as the transport contract's `stream`: a function
+    // answering the next chunk, and an empty one at the end.
+    stream: Value = .{ .null = {} },
 
     pub fn make(resmap: Value) *Response {
         const r = h.A().create(Response) catch unreachable;
@@ -29,6 +32,7 @@ pub const Response = struct {
             .body = h.getp(resmap, "body"),
             .err = null,
             .unreadable = h.get_bool(resmap, "unreadable") orelse false,
+            .stream = h.getp(resmap, "stream"),
         };
         return r;
     }

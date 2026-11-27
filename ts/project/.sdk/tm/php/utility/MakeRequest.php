@@ -5,11 +5,16 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/../core/Response.php';
 require_once __DIR__ . '/../core/Result.php';
+require_once __DIR__ . '/BinaryUtility.php';
 
 class ProjectNameMakeRequest
 {
     public static function call(ProjectNameContext $ctx): array
     {
+        // A PreRequest hook refuses the operation by placing its error here.
+        if (($ctx->out['request'] ?? null) instanceof ProjectNameError) {
+            return [null, $ctx->out['request']];
+        }
         if (isset($ctx->out['request'])) {
             return [$ctx->out['request'], null];
         }
@@ -48,6 +53,13 @@ class ProjectNameMakeRequest
             $response = new ProjectNameResponse($fetched);
         } else {
             $response->err = $ctx->make_error('request_invalid_response', 'response: invalid type');
+        }
+
+        // A source that failed while the transport read it says why; the
+        // transport's own report names only itself.
+        $failure = $spec->body instanceof ProjectNameBodyPlan ? $spec->body->failure : null;
+        if (null !== $failure && null !== $response->err) {
+            $response->err = $failure;
         }
 
         $spec->step = 'postrequest';

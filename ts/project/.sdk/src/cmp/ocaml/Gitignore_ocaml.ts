@@ -23,6 +23,7 @@ run_omni_smoke
 run_struct_corpus
 run_primary_corpus
 run_codec_test
+run_binary_test
 
 # dune (unused; the build is stock ocamlc via the Makefile)
 _build/

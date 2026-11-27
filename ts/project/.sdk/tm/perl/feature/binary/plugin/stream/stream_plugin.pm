@@ -1,0 +1,128 @@
+# ProjectName SDK binary feature: stream plugin
+
+use strict;
+use warnings;
+
+use File::Basename ();
+use Cwd ();
+use Scalar::Util ();
+
+my $__dir;
+BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
+require(Cwd::abs_path("$__dir/../../../../utility/binary_source.pm"));
+
+
+# Content read as it is sent, once. Perl's reader idiom: a coderef answering
+# the next chunk and undef at the end, or a filehandle the caller opened. It
+# is never buffered to be sent again.
+package ProjectNameBinaryStreamSource;
+
+our @ISA = ('ProjectNameBinarySourceBase');
+
+sub new {
+  my ($class, $ctx, $stream, $opts) = @_;
+  $opts = {} unless ref $opts eq 'HASH';
+  my $handle = ref $stream && Scalar::Util::openhandle($stream);
+  die $ctx->make_error('binary_source_refused', 'binary->stream() takes a coderef answering '
+    . 'the next chunk, or an open filehandle.') unless ref $stream eq 'CODE' || $handle;
+  my $size = $opts->{size};
+  die $ctx->make_error('binary_source_refused', 'The size given to binary->stream() is not a '
+    . 'whole number of bytes.') if defined $size && "$size" !~ /\A\d+\z/;
+  my $self = bless { kind => 'stream', stream => $stream, size => $size, spent => 0 }, $class;
+  return $self->_named($opts);
+}
+
+sub size { $_[0]->{size} }
+sub replayable { 0 }
+sub spent { $_[0]->{spent} }
+
+sub open {
+  my ($self, $ctx) = @_;
+  die $ctx->make_error('binary_source_spent', 'A stream source is read once, and this one has '
+    . 'been: build a new one to send it again.') if $self->{spent};
+  $self->{spent} = 1;
+  my $stream = $self->{stream};
+  my $next = ref $stream eq 'CODE' ? $stream : do {
+    binmode($stream);
+    sub { my $n = read($stream, my $chunk, 65536); $n ? $chunk : undef };
+  };
+  my $size = $self->{size};
+  my $count = 0;
+  my $done = 0;
+  return sub {
+    return undef if $done;
+    my $chunk = $next->();
+    if (defined $chunk) {
+      $chunk = ProjectNameBinary::to_bytes($chunk);
+      $count += length $chunk;
+      die $ctx->make_error('binary_source_refused', "A stream source gave more than the $size "
+        . 'bytes it declared.') if defined $size && $size < $count;
+      return $chunk;
+    }
+    $done = 1;
+    die $ctx->make_error('binary_source_refused', "A stream source gave $count of the $size "
+      . 'bytes it declared.') if defined $size && $count != $size;
+    return undef;
+  };
+}
+
+
+# A download as it arrives, one chunk in memory: `read` answers the next
+# chunk, undef at the end. Its last read verifies the length and the digest;
+# it does not resume.
+package ProjectNameBinaryReadStream;
+
+sub new {
+  my ($class, $chunks, $transfer) = @_;
+  return bless { chunks => $chunks, transfer => $transfer, done => 0 }, $class;
+}
+
+sub info { $_[0]->{transfer}{info} }
+
+sub read {
+  my ($self) = @_;
+  return undef if $self->{done};
+  my $chunk = $self->{chunks}->();
+  return $chunk if defined $chunk;
+  $self->{done} = 1;
+  $self->{transfer}{tick}->(1);
+  return undef;
+}
+
+sub cancel {
+  my ($self) = @_;
+  $self->{done} = 1;
+  return;
+}
+
+
+package ProjectNameFeaturePlugins;
+
+# Where pipe() writes: a filehandle, or a coderef called per chunk.
+sub _stream_sink {
+  my ($ctx, $target) = @_;
+  if (ref $target && (Scalar::Util::openhandle($target)
+    || (Scalar::Util::blessed($target) && $target->can('print')))) {
+    binmode($target) if Scalar::Util::openhandle($target);
+    return {
+      write => sub { print {$target} $_[0] or die "write failed: $!\n" },
+      commit => sub { $target->flush if Scalar::Util::blessed($target) && $target->can('flush') },
+      abort => sub { },
+    };
+  }
+  if (ref $target eq 'CODE') {
+    return { write => sub { $target->($_[0]) }, commit => sub { }, abort => sub { } };
+  }
+  die $ctx->make_error('binary_sink_required', 'pipe() takes a filehandle or a coderef.');
+}
+
+sub binaryStream {
+  return {
+    name => 'stream',
+    source => sub { ProjectNameBinaryStreamSource->new(@_) },
+    readable => sub { ProjectNameBinaryReadStream->new(@_) },
+    sink => \&_stream_sink,
+  };
+}
+
+1;

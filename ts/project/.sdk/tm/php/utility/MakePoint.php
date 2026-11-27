@@ -7,7 +7,7 @@ require_once __DIR__ . '/../core/Helpers.php';
 require_once __DIR__ . '/Param.php';
 require_once __DIR__ . '/PrepareMethod.php';
 require_once __DIR__ . '/OpKey.php';
-require_once __DIR__ . '/Binary.php';
+require_once __DIR__ . '/BinaryUtility.php';
 
 class ProjectNameMakePoint
 {

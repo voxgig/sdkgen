@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 // ProjectName SDK utility: form codec
 
-require_once __DIR__ . '/../Binary.php';
+require_once __DIR__ . '/../BinaryUtility.php';
 
 class ProjectNameFormCodec
 {
@@ -32,8 +32,8 @@ class ProjectNameFormCodec
 
     private static function value(ProjectNameContext $ctx, string $name, mixed $value): string|ProjectNameError
     {
-        $content = ProjectNameBinaryUtility::isSource($value) ? $value->data : $value;
-        if (ProjectNameBinaryUtility::isStream($content)) {
+        $content = $value instanceof ProjectNameBinarySource ? $value->data : $value;
+        if (ProjectNameBinaryUtility::isStream($content) || ProjectNameBinaryUtility::isSource($content)) {
             return $ctx->make_error('binary_source_refused', "The form field \"{$name}\" holds a Blob or a " .
                 'stream, which a form body cannot carry: pass its bytes.');
         }

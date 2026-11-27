@@ -2,7 +2,7 @@
 
 local vs = require("utility.struct.struct")
 local helpers = require("core.helpers")
-local binary = require("utility.binary")
+local binary = require("utility.binary_source")
 
 -- How many path segments a point has.
 local function parts_len(point)

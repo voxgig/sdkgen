@@ -128,7 +128,7 @@ let new_spec (m : value) : spec =
     sp_step = gs "step" ""; sp_method = gs "method" "GET";
     sp_body = getp m "body";
     sp_url = gs "url" ""; sp_path = gs "path" "";
-    sp_authquery = [] }
+    sp_authquery = []; sp_plan = None }
 
 let new_response (m : value) : response =
   { rs_status = (match getp m "status" with Num n -> int_of_float n | _ -> -1);
@@ -137,7 +137,11 @@ let new_response (m : value) : response =
     rs_json = (match getp m "json" with Func _ as f -> f | _ -> Noval);
     rs_body = getp m "body";
     rs_err = None;
-    rs_unreadable = (getp m "unreadable" = Bool true) }
+    rs_unreadable = (getp m "unreadable" = Bool true);
+    rs_stream = (match getp m "stream", getp m "body" with
+        | (Func _ as f), _ | _, (Func _ as f) -> f
+        | _ -> Noval);
+    rs_cancel = (match getp m "cancel" with Func _ as f -> f | _ -> Noval) }
 
 let new_result (m : value) : result =
   { rt_ok = (getp m "ok" = Bool true);
@@ -157,6 +161,7 @@ let spec_to_value (sp : spec) : value =
     ("params", sp.sp_params); ("query", sp.sp_query); ("headers", sp.sp_headers);
     ("step", Str sp.sp_step); ("alias", sp.sp_alias) ] in
   if not (is_noval sp.sp_body) then setp out "body" sp.sp_body;
+  (match sp.sp_plan with Some plan -> setp out "body" (Sdk_binary.describe_plan plan) | None -> ());
   if sp.sp_url <> "" then setp out "url" (Str sp.sp_url);
   out
 
@@ -1002,6 +1007,12 @@ let match_body (ctx : ctx) (fields : value list) : value =
       | _ -> ()) fields;
   body
 
+(* A body that streams from its sources travels on the spec, as sp_body is a
+ * value and holds no reader. *)
+let set_plan (ctx : ctx) (plan : body_plan) : value =
+  (match ctx.c_spec with Some sp -> sp.sp_plan <- Some plan | None -> ());
+  Noval
+
 (* The encoded body, with its content type replacing any the headers carry:
  * a multipart boundary is the encoder's alone to choose. *)
 let encode_body (ctx : ctx) (kind : string) (data : value) : value =
@@ -1023,7 +1034,9 @@ let encode_body (ctx : ctx) (kind : string) (data : value) : value =
            (keysof sp.sp_headers);
          setp sp.sp_headers "content-type" (Str ctype)
        | None -> ());
-      Str body
+      (match body with
+       | EBytes b -> Str b
+       | EPlan plan -> set_plan ctx plan)
 
 (* A refusal raises Body_error, which make_spec turns into the operation's
  * error. *)
@@ -1037,7 +1050,8 @@ let prepare_body_util (ctx : ctx) : value =
     let lifted = Option.value ctx.c_sources ~default:[] in
     if is_raw_request ctx.c_point then
       (match List.assoc_opt raw_body_key lifted with
-       | Some (LSource s) -> Str s.bs_data
+       | Some (LSource s) when Sdk_binary.in_memory s -> Str s.bs_data
+       | Some (LSource s) -> set_plan ctx { bp_parts = [PSource s]; bp_type = s.bs_type; bp_failure = None }
        | Some (LValue v) -> v
        | None -> Noval)
     else begin
@@ -1620,6 +1634,26 @@ let make_url_util (ctx : ctx) : (string * sdk_error option) =
       result.rt_resmatch <- resmatch;
       (!url, None)
 
+(* A body streamed from its sources: a reader system.fetch pulls as it sends,
+ * sized where every part is, and opened again for another attempt only
+ * where every source can be read again. Never buffered here. *)
+let plan_body (ctx : ctx) (plan : body_plan) (fetchdef : value) : unit =
+  let reader () =
+    let read = Sdk_binary.plan_open ctx plan in
+    Func (fun _ _ _ _ -> match read () with Some chunk -> Str chunk | None -> Noval) in
+  setp fetchdef "body" (reader ());
+  let headers = empty_map () in
+  let given = getp fetchdef "headers" in
+  List.iter (fun k ->
+      if String.lowercase_ascii k <> "content-length" then setp headers k (getp given k))
+    (keysof given);
+  (match Sdk_binary.plan_size plan with
+   | Some n -> setp headers "content-length" (Str (string_of_int n))
+   | None -> ());
+  setp fetchdef "headers" headers;
+  if Sdk_binary.plan_replayable plan then
+    setp fetchdef "reopen" (Func (fun _ _ _ _ -> reader ()))
+
 let make_fetch_def_util (ctx : ctx) : (value * sdk_error option) =
   match ctx.c_spec with
   | None -> (Noval, Some (ctx_make_error ctx "fetchdef_no_spec" "Expected context spec property to be defined."))
@@ -1631,15 +1665,22 @@ let make_fetch_def_util (ctx : ctx) : (value * sdk_error option) =
      | (url, None) ->
        spec.sp_url <- url;
        let fetchdef = jo [("url", Str url); ("method", Str spec.sp_method); ("headers", spec.sp_headers)] in
-       (* A map or a list is JSON, and so is a scalar on a point that declares
-          a JSON body. Anything else goes as given. *)
-       (match spec.sp_body with
-        | Noval -> ()
-        | (Map _ | List _) as b -> setp fetchdef "body" (Str (jsonify b))
-        | (Str _ | Num _ | Bool _) as b when is_json_request ctx.c_point ->
-          setp fetchdef "body" (Str (jsonify b))
-        | b -> setp fetchdef "body" b);
-       (fetchdef, None))
+       (match ctx.c_ctrl.ctrl_transfer with
+        | Map _ as t -> setp fetchdef "transfer" t
+        | _ -> ());
+       match spec.sp_plan with
+       | Some plan when Sdk_binary.plan_spent plan -> (Noval, Some (Sdk_binary.spent_error ()))
+       | Some plan -> plan_body ctx plan fetchdef; (fetchdef, None)
+       | None ->
+         (* A map or a list is JSON, and so is a scalar on a point that declares
+            a JSON body. Anything else goes as given. *)
+         (match spec.sp_body with
+          | Noval -> ()
+          | (Map _ | List _) as b -> setp fetchdef "body" (Str (jsonify b))
+          | (Str _ | Num _ | Bool _) as b when is_json_request ctx.c_point ->
+            setp fetchdef "body" (Str (jsonify b))
+          | b -> setp fetchdef "body" b);
+         (fetchdef, None))
 
 let make_request_util (ctx : ctx) : (response option * sdk_error option) =
   match Hashtbl.find_opt ctx.c_out "request" with
@@ -1663,7 +1704,15 @@ let make_request_util (ctx : ctx) : (response option * sdk_error option) =
           (match ctx.c_ctrl.ctrl_explain with Map _ -> setp ctx.c_ctrl.ctrl_explain "fetchdef" fetchdef | _ -> ());
           spec.sp_step <- "prerequest";
           let url = match getp fetchdef "url" with Str s -> s | _ -> "" in
-          let (fetched, fetch_err) = u.u_fetcher ctx url fetchdef in
+          (* A source that failed while the transport read it says why; the
+           * transport's own report names only itself. *)
+          let failure () = match spec.sp_plan with Some p -> p.bp_failure | None -> None in
+          let (fetched, fetch_err) =
+            try u.u_fetcher ctx url fetchdef
+            with e -> (match failure () with Some f -> (Noval, Some f) | None -> raise e) in
+          let fetch_err = match fetch_err, failure () with
+            | Some _, Some f -> Some f
+            | e, _ -> e in
           (match fetch_err with
            | Some fe -> (!response).rs_err <- Some fe
            | None ->

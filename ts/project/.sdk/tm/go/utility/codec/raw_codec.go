@@ -53,7 +53,10 @@ func tooLarge(ctx *core.Context, code string, max int64, declared int64) error {
 // The whole body, refused past the bound: by its declared length before a
 // byte is read, else by the count as it arrives.
 func readBounded(ctx *core.Context, response *core.Response, max int64, code string) ([]byte, error) {
-	body := response.Body
+	var body any = response.Body
+	if nil != response.Stream {
+		body = response.Stream
+	}
 	length := strings.TrimSpace(core.HeaderValue(response.Headers, "content-length"))
 	if digitsRe.MatchString(length) {
 		if declared, err := strconv.ParseInt(length, 10, 64); err != nil || max < declared {
@@ -104,6 +107,9 @@ func ReadRaw(ctx *core.Context) error {
 
 	if true == vs.GetPath(ctx.Point, []any{"response", "binary"}) {
 		result.Body = nil
+		if nil != transfer && nil != transfer.Receive {
+			return transfer.Receive(ctx, response)
+		}
 		if nil != transfer && "read" == transfer.Direction {
 			data, err := readBounded(ctx, response, max, "binary_too_large")
 			if err != nil {

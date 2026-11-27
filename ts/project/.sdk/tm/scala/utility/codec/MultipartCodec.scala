@@ -35,8 +35,9 @@ object MultipartCodec {
     if (base.isEmpty) null else base
   }
 
+  // The content is bytes, or a source the binary feature streams.
   private final class Part(val name: String, val filename: String, val mediaType: String,
-      val content: Array[Byte])
+      val content: Object)
 
   private def media(field: JMap[String, Object]): String = field.get("media") match {
     case s: String => s
@@ -48,8 +49,8 @@ object MultipartCodec {
     var filename: String = null
     var mediaType: String = null
     value match {
-      case s: BinarySource =>
-        content = s.data
+      case s: BinarySourceBase =>
+        content = s match { case b: BinarySource => b.data; case other => other }
         filename = baseName(s.name)
         mediaType = s.mediaType
       case _ =>
@@ -60,7 +61,8 @@ object MultipartCodec {
     }
     if (mediaType == null) mediaType = media(field)
     if (mediaType == null) mediaType = OctetMedia
-    new Part(name, filename, mediaType, Binary.toBytes(content))
+    new Part(name, filename, mediaType,
+      if (content.isInstanceOf[BinarySourceBase]) content else Binary.toBytes(content))
   }
 
   private def textPart(name: String, field: JMap[String, Object], value: Object): Part =
@@ -69,7 +71,8 @@ object MultipartCodec {
   def encodeMultipart(ctx: Context, data: Object, lifted: JMap[String, Object]): BodyEncoded = {
     val body = Struct.getprop(ctx.point, "body")
     val boundary = ctx.utility.multipartBoundary(ctx)
-    val out = new ByteArrayOutputStream()
+    val chunks = scala.collection.mutable.ArrayBuffer[Object]()
+    var out = new ByteArrayOutputStream()
     def write(text: String): Unit = out.write(text.getBytes(StandardCharsets.UTF_8))
 
     for (item <- Binary.bodyItems(body, data, lifted)) {
@@ -85,7 +88,14 @@ object MultipartCodec {
         "Content-Disposition: form-data; name=\"" + quoted(part.name) + "\"" +
         (if (part.filename == null) "" else "; filename=\"" + quoted(part.filename) + "\"") + Crlf +
         (if (part.mediaType == null) "" else "Content-Type: " + part.mediaType + Crlf) + Crlf)
-      out.write(part.content)
+      part.content match {
+        case source: BinarySourceBase =>
+          chunks += out.toByteArray
+          chunks += source
+          out = new ByteArrayOutputStream()
+        case bytes: Array[Byte] => out.write(bytes)
+        case _ =>
+      }
       write(Crlf)
     }
 
@@ -95,7 +105,11 @@ object MultipartCodec {
       case s: String => s.split(";", 2)(0).trim
       case _ => ""
     }
-    new BodyEncoded((if (declared.isEmpty) MultipartMedia else declared) + "; boundary=" + boundary,
-      out.toByteArray)
+    val mediaType = (if (declared.isEmpty) MultipartMedia else declared) + "; boundary=" + boundary
+    if (chunks.isEmpty) new BodyEncoded(mediaType, out.toByteArray)
+    else {
+      chunks += out.toByteArray
+      new BodyEncoded(mediaType, new BodyPlan(chunks.toSeq, mediaType))
+    }
   }
 }

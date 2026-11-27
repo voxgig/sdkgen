@@ -17,11 +17,48 @@ pub const RAW_BODY = "$body";
 
 pub const DEFAULT_MAX_BUFFER: usize = 16777216;
 
-// Held as given. A string is content, sent as it is: nothing here reads a path.
+pub const SdkError = err.ProjectNameError;
+
+pub const ReadResult = union(enum) {
+    n: usize,
+    err: *SdkError,
+};
+
+// A reader of bytes: a source's content, a plan, a response body. Zero is
+// the end.
+pub const Reader = struct {
+    ptr: *anyopaque,
+    readFn: *const fn (ptr: *anyopaque, buf: []u8) ReadResult,
+
+    pub fn read(self: Reader, buf: []u8) ReadResult {
+        return self.readFn(self.ptr, buf);
+    }
+};
+
+pub const OpenResult = union(enum) {
+    ok: Reader,
+    err: *SdkError,
+};
+
+// What a source beyond bytes answers: its size when known, whether it can
+// be read again for another attempt, and a fresh reader for one attempt. Only
+// a plugin of the binary feature makes one.
+pub const SourceContent = struct {
+    ptr: *anyopaque,
+    kind: []const u8,
+    size: ?u64,
+    replayable: bool,
+    spentFn: ?*const fn (ptr: *anyopaque) bool = null,
+    openFn: *const fn (ptr: *anyopaque) OpenResult,
+};
+
+// Held as given. A string is content, sent as it is: nothing here reads a
+// path. `content` is a plugin's stream or file, read only as it is sent.
 pub const BinarySource = struct {
     data: []const u8,
     name: ?[]const u8 = null,
     ty: ?[]const u8 = null,
+    content: ?SourceContent = null,
 
     // The one source core builds: `BinarySource.bytes(data, name, type)`.
     pub fn bytes(data: []const u8, name: ?[]const u8, ty: ?[]const u8) BinarySource {
@@ -33,14 +70,268 @@ pub const BinarySource = struct {
         return self.data.len;
     }
 
-    // A source serialised anywhere is described, never copied.
+    pub fn kind(self: BinarySource) []const u8 {
+        return if (self.content) |c| c.kind else "bytes";
+    }
+
+    pub fn knownSize(self: BinarySource) ?u64 {
+        return if (self.content) |c| c.size else self.data.len;
+    }
+
+    pub fn replayable(self: BinarySource) bool {
+        return if (self.content) |c| c.replayable else true;
+    }
+
+    pub fn spent(self: BinarySource) bool {
+        const c = self.content orelse return false;
+        const f = c.spentFn orelse return false;
+        return f(c.ptr);
+    }
+
+    // Read as it is sent, never held whole: a plugin's stream or file.
+    pub fn streams(self: BinarySource) bool {
+        return self.content != null;
+    }
+
+    pub fn open(self: BinarySource) OpenResult {
+        if (self.content) |c| return c.openFn(c.ptr);
+        return .{ .ok = bytesReader(self.data) };
+    }
+
+    // A source serialised anywhere is described, never copied, and never
+    // names a path.
     pub fn to_value(self: BinarySource) Value {
-        const desc = h.jo(&.{
-            .{ "binary$", h.vstr("bytes") },
-            .{ "size", h.vnum(@intCast(self.data.len)) },
-        });
+        const desc = h.jo(&.{.{ "binary$", h.vstr(self.kind()) }});
+        if (self.knownSize()) |n| h.setp(desc, "size", h.vnum(@intCast(n)));
         if (self.ty) |t| h.setp(desc, "type", h.vstr(t));
         return desc;
+    }
+};
+
+const BytesReader = struct {
+    data: []const u8,
+    at: usize = 0,
+
+    fn read(p: *anyopaque, buf: []u8) ReadResult {
+        const self: *BytesReader = @ptrCast(@alignCast(p));
+        const n = @min(buf.len, self.data.len - self.at);
+        @memcpy(buf[0..n], self.data[self.at .. self.at + n]);
+        self.at += n;
+        return .{ .n = n };
+    }
+};
+
+pub fn bytesReader(data: []const u8) Reader {
+    const r = h.A().create(BytesReader) catch unreachable;
+    r.* = .{ .data = data };
+    return .{ .ptr = @ptrCast(r), .readFn = BytesReader.read };
+}
+
+pub fn plugin_inactive(what: []const u8, plugin: []const u8) *SdkError {
+    return SdkError.make("binary_feature_inactive", fmt("{s} needs the binary feature's {s} plugin, " ++
+        "which this SDK does not have active.", .{ what, plugin }));
+}
+
+pub fn aborted() *SdkError {
+    return SdkError.make("request_aborted", "The request was aborted.");
+}
+
+pub const PlanPart = union(enum) {
+    bytes: []const u8,
+    source: BinarySource,
+};
+
+// A body that streams from its sources, read part by part per attempt. Only
+// a source of the binary feature's plugins makes one.
+pub const BodyPlan = struct {
+    parts: []const PlanPart,
+    ty: ?[]const u8 = null,
+    // What a source returned while the transport read it, which the
+    // transport reports as its own failure.
+    failure: ?*SdkError = null,
+
+    pub fn make(parts: []const PlanPart, ty: ?[]const u8) *BodyPlan {
+        const p = h.A().create(BodyPlan) catch unreachable;
+        p.* = .{ .parts = parts, .ty = ty };
+        return p;
+    }
+
+    pub fn size(self: *const BodyPlan) ?u64 {
+        var total: u64 = 0;
+        for (self.parts) |part| {
+            total += switch (part) {
+                .bytes => |b| b.len,
+                .source => |s| s.knownSize() orelse return null,
+            };
+        }
+        return total;
+    }
+
+    pub fn replayable(self: *const BodyPlan) bool {
+        for (self.parts) |part| {
+            if (part == .source and !part.source.replayable()) return false;
+        }
+        return true;
+    }
+
+    pub fn spent(self: *const BodyPlan) bool {
+        for (self.parts) |part| {
+            if (part == .source and part.source.spent()) return true;
+        }
+        return false;
+    }
+
+    // One attempt's body, at constant memory.
+    pub fn open(self: *BodyPlan, transfer: ?*control_mod.Transfer) Reader {
+        if (transfer) |t| {
+            t.attempt += 1;
+            t.count = 0;
+        }
+        const r = h.A().create(PlanReader) catch unreachable;
+        r.* = .{ .plan = self, .transfer = transfer };
+        return .{ .ptr = @ptrCast(r), .readFn = PlanReader.read };
+    }
+
+    pub fn to_value(self: *const BodyPlan) Value {
+        const desc = h.jo(&.{.{ "binary$", h.vstr("stream") }});
+        if (self.size()) |n| h.setp(desc, "size", h.vnum(@intCast(n)));
+        if (self.ty) |t| h.setp(desc, "type", h.vstr(t));
+        return desc;
+    }
+};
+
+const PlanReader = struct {
+    plan: *BodyPlan,
+    transfer: ?*control_mod.Transfer,
+    at: usize = 0,
+    cur: ?Reader = null,
+
+    fn fail(self: *PlanReader, e: *SdkError) ReadResult {
+        self.plan.failure = e;
+        return .{ .err = e };
+    }
+
+    fn read(p: *anyopaque, buf: []u8) ReadResult {
+        const self: *PlanReader = @ptrCast(@alignCast(p));
+        while (true) {
+            if (self.transfer) |t| {
+                if (t.cancelled()) return self.fail(aborted());
+            }
+            if (self.cur) |cur| {
+                switch (cur.read(buf)) {
+                    .err => |e| return self.fail(e),
+                    .n => |n| {
+                        if (0 < n) {
+                            if (self.transfer) |t| {
+                                t.count += n;
+                                t.tickNow(false);
+                            }
+                            return .{ .n = n };
+                        }
+                        self.cur = null;
+                    },
+                }
+            }
+            if (self.plan.parts.len <= self.at) return .{ .n = 0 };
+            const part = self.plan.parts[self.at];
+            self.at += 1;
+            self.cur = switch (part) {
+                .bytes => |b| bytesReader(b),
+                .source => |src| switch (src.open()) {
+                    .err => |e| return self.fail(e),
+                    .ok => |rd| rd,
+                },
+            };
+        }
+    }
+};
+
+// The call a binary handle hands the feature: the slot, its direction and
+// point selection, and one run of the entity's own operation.
+pub const BinaryCall = struct {
+    entity: usize,
+    entity_name: []const u8,
+    slot: []const u8,
+    direction: []const u8,
+    select: Value,
+    run_ptr: *anyopaque,
+    run: *const fn (ptr: *anyopaque, select: Value, ctrl: Value, opwith: OpWith) ?*SdkError,
+
+    pub fn runOp(self: BinaryCall, ctrl: Value, opwith: OpWith) ?*SdkError {
+        return self.run(self.run_ptr, self.select, ctrl, opwith);
+    }
+};
+
+// Where pipe() writes: a callback per chunk.
+pub const Sink = struct {
+    ptr: *anyopaque,
+    write: *const fn (ptr: *anyopaque, chunk: []const u8) ?*SdkError,
+};
+
+// A download as it arrives, one chunk in memory. Its last read verifies the
+// length and the digest; it does not resume.
+pub const BinaryReadStream = struct {
+    inner: ?Reader,
+    transfer: *control_mod.Transfer,
+
+    pub fn read(self: *BinaryReadStream, buf: []u8) ReadResult {
+        const inner = self.inner orelse return .{ .n = 0 };
+        const got = inner.read(buf);
+        if (got == .n and 0 == got.n) {
+            self.inner = null;
+            self.transfer.tickNow(true);
+        }
+        return got;
+    }
+
+    pub fn info(self: *const BinaryReadStream) ?control_mod.TransferInfo {
+        return self.transfer.info;
+    }
+
+    pub fn cancel(self: *BinaryReadStream) void {
+        self.inner = null;
+    }
+};
+
+pub fn Res(comptime T: type) type {
+    return union(enum) {
+        ok: T,
+        err: *SdkError,
+    };
+}
+
+// The active binary feature, as the client holds it: the seam the handle and
+// the client's source constructors delegate to.
+pub const BinaryExt = struct {
+    ptr: *anyopaque,
+    streamSource: *const fn (ptr: *anyopaque, reader: Reader, size: ?u64, name: ?[]const u8, ty: ?[]const u8) Res(BinarySource),
+    pathSource: *const fn (ptr: *anyopaque, path: []const u8, name: ?[]const u8, ty: ?[]const u8) Res(BinarySource),
+    bytes: *const fn (ptr: *anyopaque, call: BinaryCall, opts: Value, ctrl: control_mod.BinaryCtrl) Res([]const u8),
+    stream: *const fn (ptr: *anyopaque, call: BinaryCall, opts: Value, ctrl: control_mod.BinaryCtrl) Res(*BinaryReadStream),
+    pipe: *const fn (ptr: *anyopaque, call: BinaryCall, sink: Sink, opts: Value, ctrl: control_mod.BinaryCtrl) ?*SdkError,
+    save: *const fn (ptr: *anyopaque, call: BinaryCall, path: []const u8, opts: Value, ctrl: control_mod.BinaryCtrl) ?*SdkError,
+    saveInto: *const fn (ptr: *anyopaque, call: BinaryCall, dir: []const u8, opts: Value, ctrl: control_mod.BinaryCtrl) ?*SdkError,
+    put: *const fn (ptr: *anyopaque, call: BinaryCall, source: BinarySource, opts: Value, ctrl: control_mod.BinaryCtrl) ?*SdkError,
+    info: *const fn (ptr: *anyopaque, entity: usize, slot: []const u8) ?control_mod.TransferInfo,
+};
+
+// A client's source constructors, `client.binary()`. Those beyond bytes
+// belong to a plugin of the binary feature, reached while it is active.
+pub const Binary = struct {
+    ext: ?*const BinaryExt,
+
+    pub fn bytes(_: Binary, data: []const u8, name: ?[]const u8, ty: ?[]const u8) BinarySource {
+        return BinarySource.bytes(data, name, ty);
+    }
+
+    pub fn stream(self: Binary, reader: Reader, size: ?u64, name: ?[]const u8, ty: ?[]const u8) Res(BinarySource) {
+        const ext = self.ext orelse return .{ .err = plugin_inactive("client.binary.stream()", "stream") };
+        return ext.streamSource(ext.ptr, reader, size, name, ty);
+    }
+
+    pub fn path(self: Binary, p: []const u8, name: ?[]const u8, ty: ?[]const u8) Res(BinarySource) {
+        const ext = self.ext orelse return .{ .err = plugin_inactive("client.binary.path()", "fs") };
+        return ext.pathSource(ext.ptr, p, name, ty);
     }
 };
 
@@ -70,6 +361,7 @@ pub const Lifted = struct {
 pub const Encoded = struct {
     ty: []const u8,
     body: Value,
+    plan: ?*BodyPlan = null,
 };
 
 pub const EncodeFn = *const fn (ctx: *Context, data: Value, lifted: []const Lifted) E!Encoded;

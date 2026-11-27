@@ -16,6 +16,12 @@ abstract class SdkClient(options0: JMap[String, Object]) {
   protected var utility: Utility = new Utility()
   protected var rootctx: Context = null
 
+  // The active binary feature, set by its init; null while it is off.
+  var binaryFeature: BinaryTransfers = null
+
+  // Builds the file sources a binary field or a raw body takes.
+  lazy val binary: BinarySources = new BinarySources(this)
+
   locally {
     // The process-wide config (sdkgen rung L2): read-only on the request path,
     // so every client shares one rather than rebuilding it.

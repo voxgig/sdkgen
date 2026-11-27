@@ -58,6 +58,13 @@ pub fn read_raw(ctx: &Rc<Context>) -> Result<(), ProjectNameError> {
         Some(r) => r,
         None => return Ok(()),
     };
+    // The binary feature's copy, when it moves this transfer.
+    let receive = ctx.transfer().and_then(|t| t.borrow().receive.clone());
+    if let Some(receive) = receive {
+        result.borrow_mut().body = Value::Noval;
+        return receive(ctx, &response);
+    }
+
     let max = max_buffer(ctx);
     let binary = crate::core::helpers::getp(
         &crate::core::helpers::getp(&ctx.point.borrow(), "response"),

@@ -35,6 +35,10 @@ class EntyClass
     @_name
   end
 
+  def get_client
+    @_client
+  end
+
   # #BinarySlot
 
   # The entity serialises and prints as its data (clean honours `to_h`),

@@ -40,12 +40,13 @@ func encodeMultipart(_ ctx: Context, _ data: Value, _ lifted: VMap) throws
   let body = gp(ctx.point, "body")
   let boundary = (ctx.utility?.multipartBoundary ?? multipartBoundaryUtil)(ctx)
   var out = Data()
+  var parts: [Any] = []
 
   for item in bodyItems(body, data, lifted) {
     var filename: String? = nil
     var type: String? = gp(item.field, "media").asString
     if item.binary {
-      if let source = item.value.asNative as? BinarySource {
+      if let source = item.value.asNative as? BinarySourceBase {
         filename = baseName(source.name)
         type = source.type ?? type
       }
@@ -70,7 +71,13 @@ func encodeMultipart(_ ctx: Context, _ data: Value, _ lifted: VMap) throws
     head += crlf
 
     out.append(Data(head.utf8))
-    out.append(toBytes(item.value))
+    if let streamed = item.value.asNative as? BinarySourceBase, !(streamed is BinarySource) {
+      parts.append(out)
+      parts.append(streamed)
+      out = Data()
+    } else {
+      out.append(toBytes(item.value))
+    }
     out.append(Data(crlf.utf8))
   }
 
@@ -79,6 +86,10 @@ func encodeMultipart(_ ctx: Context, _ data: Value, _ lifted: VMap) throws
   let declared = (gp(body, "media").asString ?? "").split(separator: ";", maxSplits: 1,
     omittingEmptySubsequences: false).first.map(String.init)?
     .trimmingCharacters(in: .whitespaces) ?? ""
-  return (media: (declared.isEmpty ? multipartMedia : declared) + "; boundary=" + boundary,
-    body: .nat(out))
+  let media = (declared.isEmpty ? multipartMedia : declared) + "; boundary=" + boundary
+  if !parts.isEmpty {
+    parts.append(out)
+    return (media: media, body: .nat(BodyPlan(parts, media)))
+  }
+  return (media: media, body: .nat(out))
 }

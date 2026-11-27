@@ -547,11 +547,37 @@ object MakeFetchDef {
     fetchdef.put("method", spec.method)
     fetchdef.put("headers", spec.headers)
 
-    if (spec.body != null) {
-      fetchdef.put("body", Media.requestBody(ctx.point, spec.body))
+    if (ctx.transfer != null) fetchdef.put("transfer", ctx.transfer)
+
+    spec.body match {
+      case plan: BodyPlan =>
+        if (plan.spent) {
+          throw ctx.makeError("binary_source_spent", "A stream source is read once, and this one " +
+            "has been: build a new one to send it again.")
+        }
+        planBody(ctx, plan, fetchdef)
+      case null =>
+      case body => fetchdef.put("body", Media.requestBody(ctx.point, body))
     }
 
     fetchdef
+  }
+
+  // A body streamed from its sources: sized where every part is, and opened
+  // again for another attempt only where every source can be read again.
+  private def planBody(ctx: Context, plan: BodyPlan, fetchdef: JMap[String, Object]): Unit = {
+    fetchdef.put("body", plan.open(ctx))
+    val headers = new LinkedHashMap[String, Object]()
+    Helpers.toMapAny(fetchdef.get("headers")) match {
+      case null =>
+      case hm => hm.forEach((k, v) => if ("content-length" != k.toLowerCase(java.util.Locale.ROOT)) headers.put(k, v))
+    }
+    if (0 <= plan.size) headers.put("content-length", String.valueOf(plan.size))
+    fetchdef.put("headers", headers)
+    if (plan.replayable) {
+      val reopen: java.util.function.Supplier[java.io.InputStream] = () => plan.open(ctx)
+      fetchdef.put("reopen", reopen)
+    }
   }
 }
 
@@ -584,6 +610,17 @@ object MakeRequest {
     var fetchErr: RuntimeException = null
     try fetched = utility.fetcher(ctx, url match { case s: String => s; case _ => "" }, fetchdef)
     catch { case err: RuntimeException => fetchErr = err }
+
+    // A source that failed while the transport read it says why; the
+    // transport's own report names only itself.
+    spec.body match {
+      case plan: BodyPlan if plan.failure != null && fetchErr != null =>
+        fetchErr = plan.failure match {
+          case e: RuntimeException => e
+          case e => ctx.makeError("binary_source_refused", String.valueOf(e.getMessage))
+        }
+      case _ =>
+    }
 
     if (fetchErr != null) response.err = fetchErr
     else if (fetched == null) {

@@ -13,6 +13,8 @@ class ProjectNameResponse
     public mixed $err;
     // Set by a transport that could not read a non-blank body as JSON.
     public bool $unreadable;
+    // A reader of the body, its headers readable before the first byte.
+    public mixed $stream;
 
     public function __construct(array $resmap = [])
     {
@@ -29,5 +31,7 @@ class ProjectNameResponse
         $e = \Voxgig\Struct\Struct::getprop($resmap, 'err');
         $this->err = ($e === '__UNDEFINED__') ? null : $e;
         $this->unreadable = true === \Voxgig\Struct\Struct::getprop($resmap, 'unreadable');
+        $st = $resmap['stream'] ?? null;
+        $this->stream = null !== $st ? $st : (is_resource($this->body) ? $this->body : null);
     }
 }

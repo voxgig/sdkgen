@@ -1,7 +1,11 @@
 // Per-call control state (mirrors go core/control.go).
 
+const std = @import("std");
 const h = @import("helpers.zig");
 const err = @import("error.zig");
+const binary = @import("binary.zig");
+const ctxmod = @import("context.zig");
+const response_mod = @import("response.zig");
 const Value = h.Value;
 
 pub const Control = struct {
@@ -27,14 +31,103 @@ pub const Control = struct {
     }
 };
 
+// The record of one move of an entity's bytes, made by its binary handle and
+// shared by the context, the transport and the feature that moves them.
 pub const Transfer = struct {
     slot: []const u8 = "",
     direction: []const u8 = "",
     bytes: ?[]const u8 = null,
+    count: u64 = 0,
+    total: ?u64 = null,
+    attempt: u32 = 0,
+    status: ?i64 = null,
+    range: ?ByteRange = null,
+    if_match: ?[]const u8 = null,
+    if_none_match: ?[]const u8 = null,
+    accept_whole: bool = false,
+    repr_digest: ?[]const u8 = null,
+    info: ?TransferInfo = null,
+    // Set by the binary feature: its copy of a response body, and the
+    // progress counter the body plan and the copy call.
+    receive: ?Receive = null,
+    tick: ?Tick = null,
+    // Polled between chunks; set means the caller cancelled.
+    cancel: ?*std.atomic.Value(bool) = null,
+    // A download stream() defers until the operation is done.
+    chunks: ?binary.Reader = null,
 
     pub fn make(slot: []const u8, direction: []const u8) *Transfer {
         const t = h.A().create(Transfer) catch unreachable;
         t.* = .{ .slot = slot, .direction = direction };
         return t;
     }
+
+    pub fn cancelled(self: *const Transfer) bool {
+        const c = self.cancel orelse return false;
+        return c.load(.seq_cst);
+    }
+
+    pub fn tickNow(self: *Transfer, last: bool) void {
+        if (self.tick) |t| t.call(t.ptr, self, last);
+    }
+};
+
+pub const Receive = struct {
+    ptr: *anyopaque,
+    call: *const fn (ptr: *anyopaque, ctx: *ctxmod.Context, response: *response_mod.Response) err.E!void,
+};
+
+pub const Tick = struct {
+    ptr: *anyopaque,
+    call: *const fn (ptr: *anyopaque, transfer: *Transfer, last: bool) void,
+};
+
+pub const ByteRange = union(enum) {
+    span: struct { start: u64, length: u64 },
+    last: u64,
+};
+
+pub const DigestInfo = struct {
+    algorithm: []const u8,
+    verified: bool,
+};
+
+pub const RangeInfo = struct {
+    start: u64,
+    end: u64,
+    total: ?u64 = null,
+};
+
+// What the server said of a transfer, as plain data.
+pub const TransferInfo = struct {
+    status: i64 = 0,
+    name: ?[]const u8 = null,
+    size: ?u64 = null,
+    ty: ?[]const u8 = null,
+    etag: ?[]const u8 = null,
+    digest: ?DigestInfo = null,
+    range: ?RangeInfo = null,
+};
+
+pub const Progress = struct {
+    slot: []const u8,
+    direction: []const u8,
+    count: u64,
+    total: ?u64,
+    attempt: u32,
+    restarted: bool,
+};
+
+pub const ProgressFn = struct {
+    ptr: *anyopaque,
+    call: *const fn (ptr: *anyopaque, p: Progress) void,
+};
+
+// A binary handle's control: the operation's own control map, a progress
+// callback, and the cancellation flag (zig's primitive here, polled between
+// chunks).
+pub const BinaryCtrl = struct {
+    ctrl: Value = .{ .null = {} },
+    progress: ?ProgressFn = null,
+    cancel: ?*std.atomic.Value(bool) = null,
 };

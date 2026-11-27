@@ -32,9 +32,15 @@ end
 -- function answering the next chunk and nil at the end.
 -- Answers (bytes, nil) or (nil, error).
 function M.read_bounded(ctx, response, max, code)
-  local body = response.body
+  local body = response.stream or response.body
   local length = string.match(media.header_value(response.headers, "content-length"), "^%s*(%d+)%s*$")
+  local function cancel()
+    if type(response.cancel) == "function" then
+      response.cancel()
+    end
+  end
   if length ~= nil and max < tonumber(length) then
+    cancel()
     return nil, too_large(ctx, code, max, tonumber(length))
   end
 
@@ -53,13 +59,17 @@ function M.read_bounded(ctx, response, max, code)
   local chunks = {}
   local count = 0
   while true do
-    local chunk = next_chunk()
+    local chunk, failed = next_chunk()
     if chunk == nil then
+      if failed ~= nil then
+        return nil, failed
+      end
       break
     end
     chunk = tostring(chunk)
     count = count + #chunk
     if max < count then
+      cancel()
       return nil, too_large(ctx, code, max, nil)
     end
     chunks[#chunks + 1] = chunk
@@ -78,12 +88,17 @@ function M.read_raw(ctx)
 
   if vs.getpath(ctx.point, "response.binary") == true then
     result.body = nil
-    if type(transfer) == "table" and transfer.direction == "read" then
+    if type(transfer) == "table" and type(transfer.receive) == "function" then
+      local ok, err = pcall(transfer.receive, ctx, response)
+      return (not ok) and err or nil
+    elseif type(transfer) == "table" and transfer.direction == "read" then
       local bytes, err = M.read_bounded(ctx, response, max, "binary_too_large")
       if err ~= nil then
         return err
       end
       transfer.bytes = bytes
+    elseif type(response.cancel) == "function" then
+      response.cancel()
     end
     return nil
   end

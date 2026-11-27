@@ -49,8 +49,9 @@ const Config = cmp(async function Config(props: any) {
       // arrive filtered (the trap Config_ts documents): naming a symbol the
       // trim just deleted is a build break, not a warning.
       if (false === plugin.active || null == plugin.active) return
+      // A plugin of the SDK's own package names it by the template token.
       for (const sym of Object.keys(plugin.def?.scala || {})) {
-        syms.push(sym)
+        syms.push(sym.replace(/SCALAPACKAGE/g, scalapackage))
       }
     })
     if (0 < syms.length) {

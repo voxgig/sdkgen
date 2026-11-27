@@ -4,6 +4,11 @@ import "GOMODULE/core"
 
 func makeRequestUtil(ctx *core.Context) (*core.Response, error) {
 	if ctx.Out["request"] != nil {
+		// A PreRequest hook (the binary feature's switches) refuses the
+		// operation by placing its error here.
+		if err, ok := ctx.Out["request"].(error); ok {
+			return nil, err
+		}
 		if resp, ok := ctx.Out["request"].(*core.Response); ok {
 			return resp, nil
 		}
@@ -52,8 +57,19 @@ func makeRequestUtil(ctx *core.Context) (*core.Response, error) {
 		}
 	}
 
+	// A source that failed while the transport read it says why; the
+	// transport's own report names only itself.
+	if plan, ok := spec.Body.(*core.BodyPlan); ok && nil != plan.Failure && nil != response.Err &&
+		!aborted(ctx) {
+		response.Err = plan.Failure
+	}
+
 	spec.Step = "postrequest"
 	ctx.Response = response
 
 	return response, nil
+}
+
+func aborted(ctx *core.Context) bool {
+	return nil != ctx.Ctrl && nil != ctx.Ctrl.Context && nil != ctx.Ctrl.Context.Err()
 }

@@ -1,6 +1,6 @@
 import {
   cmp, each, File, Content,
-  codecsUsed, entityCollection, entitySlots,
+  codecsUsed, entityCollection, entitySlots, targetFeatures, Folder,
 } from '@voxgig/sdkgen'
 
 import { zigVarName } from './utility_zig'
@@ -24,7 +24,8 @@ const TestCodec = cmp(function TestCodec(props: any) {
   const { target } = props
 
   const used = codecsUsed(model)
-  if (!Object.values(used).some((u) => u)) {
+  const binary = null != targetFeatures(model, target).binary
+  if (!binary && !Object.values(used).some((u) => u)) {
     return
   }
 
@@ -38,20 +39,47 @@ const TestCodec = cmp(function TestCodec(props: any) {
       .join(', ')
     const handle = 0 === slots.length ? '' : `
     fn bytes(p: *anyopaque, slot: []const u8, opts: Value, ctrl: Value) Bytes {
+        return xbytes(p, slot, opts, .{ .ctrl = ctrl });
+    }
+    fn put(p: *anyopaque, slot: []const u8, src: sdk.BinarySource, ctrl: Value) Same {
+        return xput(p, slot, src, h.vnull(), .{ .ctrl = ctrl });
+    }
+    fn inactive(p: *anyopaque, slot: []const u8) [3]?*Err {
+        const b = of(p).binary(slot);
+        return .{ errOf(b.save("x", h.vnull(), .{})), errOf(b.stream(h.vnull(), .{})), errOf(b.open(h.vnull(), .{})) };
+    }
+    fn xbytes(p: *anyopaque, slot: []const u8, opts: Value, ctrl: Ctrl) Bytes {
         return switch (of(p).binary(slot).bytes(opts, ctrl)) {
             .err => |x| .{ .err = x },
             .ok => |b| .{ .ok = b },
         };
     }
-    fn put(p: *anyopaque, slot: []const u8, src: sdk.BinarySource, ctrl: Value) Same {
-        return switch (of(p).binary(slot).put(src, ctrl)) {
+    fn xput(p: *anyopaque, slot: []const u8, src: sdk.BinarySource, opts: Value, ctrl: Ctrl) Same {
+        return same(p, of(p).binary(slot).put(src, opts, ctrl));
+    }
+    fn xstream(p: *anyopaque, slot: []const u8, opts: Value, ctrl: Ctrl) Stream {
+        return switch (of(p).binary(slot).stream(opts, ctrl)) {
+            .err => |x| .{ .err = x },
+            .ok => |rs| .{ .ok = rs },
+        };
+    }
+    fn xpipe(p: *anyopaque, slot: []const u8, sink: sdk.binary.Sink, opts: Value, ctrl: Ctrl) Same {
+        return same(p, of(p).binary(slot).pipe(sink, opts, ctrl));
+    }
+    fn xsave(p: *anyopaque, slot: []const u8, path: []const u8, opts: Value, ctrl: Ctrl) Same {
+        return same(p, of(p).binary(slot).save(path, opts, ctrl));
+    }
+    fn xsaveInto(p: *anyopaque, slot: []const u8, dir: []const u8, opts: Value, ctrl: Ctrl) Same {
+        return same(p, of(p).binary(slot).save_into(dir, opts, ctrl));
+    }
+    fn xinfo(p: *anyopaque, slot: []const u8) ?sdk.control.TransferInfo {
+        return of(p).binary(slot).info();
+    }
+    fn same(p: *anyopaque, r: T.Result) Same {
+        return switch (r) {
             .err => |x| .{ .err = x },
             .ok => |got| .{ .ok = got == of(p) },
         };
-    }
-    fn inactive(p: *anyopaque, slot: []const u8) [3]?*Err {
-        const b = of(p).binary(slot);
-        return .{ b.save(), b.stream(), b.open() };
     }`
     return `const ent_${m} = struct {
     const T = @typeInfo(@typeInfo(@TypeOf(sdk.SDK.${m})).@"fn".return_type.?).pointer.child;
@@ -82,14 +110,20 @@ ${CODEC_OPS.map((op, i) => `        ${0 === i ? '' : '} else '}if (std.mem.eql(u
 ${0 === slots.length ? '' : `            .bytes = bytes,
             .put = put,
             .inactive = inactive,
+            .xbytes = xbytes,
+            .xput = xput,
+            .xstream = xstream,
+            .xpipe = xpipe,
+            .xsave = xsave,
+            .xsaveInto = xsaveInto,
+            .xinfo = xinfo,
 `}        };
     }
 };
 `
   })
 
-  File({ name: 'codec_entities.' + target.ext }, () => {
-    Content(`// The entities the codec suite drives, generated per model (see TestCodec_zig).
+  const table = () => Content(`// The entities the codec suite drives, generated per model (see TestCodec_zig).
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -113,6 +147,20 @@ pub const Same = union(enum) {
     err: *Err,
 };
 
+pub const Ctrl = sdk.control.BinaryCtrl;
+
+pub const Stream = union(enum) {
+    ok: *sdk.binary.BinaryReadStream,
+    err: *Err,
+};
+
+fn errOf(r: anytype) ?*Err {
+    return switch (r) {
+        .err => |x| x,
+        .ok => null,
+    };
+}
+
 pub const SlotInfo = struct {
     name: []const u8,
     read: bool,
@@ -127,6 +175,13 @@ pub const CodecEntity = struct {
     bytes: ?*const fn (*anyopaque, []const u8, Value, Value) Bytes = null,
     put: ?*const fn (*anyopaque, []const u8, sdk.BinarySource, Value) Same = null,
     inactive: ?*const fn (*anyopaque, []const u8) [3]?*Err = null,
+    xbytes: ?*const fn (*anyopaque, []const u8, Value, Ctrl) Bytes = null,
+    xput: ?*const fn (*anyopaque, []const u8, sdk.BinarySource, Value, Ctrl) Same = null,
+    xstream: ?*const fn (*anyopaque, []const u8, Value, Ctrl) Stream = null,
+    xpipe: ?*const fn (*anyopaque, []const u8, sdk.binary.Sink, Value, Ctrl) Same = null,
+    xsave: ?*const fn (*anyopaque, []const u8, []const u8, Value, Ctrl) Same = null,
+    xsaveInto: ?*const fn (*anyopaque, []const u8, []const u8, Value, Ctrl) Same = null,
+    xinfo: ?*const fn (*anyopaque, []const u8) ?sdk.control.TransferInfo = null,
 };
 
 ${decls.join('\n')}
@@ -135,7 +190,15 @@ ${entities.map((e: any) => `    if (std.mem.eql(u8, name, "${e.name}")) return e
 ${0 === entities.length ? '    _ = client;\n    _ = name;\n' : ''}    return null;
 }
 `)
-  })
+
+  File({ name: 'codec_entities.' + target.ext }, table)
+  // The binary suite's module root is its own folder, which an import may
+  // not leave, so the table is written beside it too.
+  if (binary) {
+    Folder({ name: 'feature/binary' }, () => {
+      File({ name: 'codec_entities.' + target.ext }, table)
+    })
+  }
 })
 
 

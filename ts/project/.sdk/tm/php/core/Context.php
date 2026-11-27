@@ -39,6 +39,8 @@ class ProjectNameContext implements \JsonSerializable
     public bool $unexpected_fired = false;
     // The values of the point's binary fields, lifted out of reqdata.
     public ?array $sources = null;
+    // A binary handle's transfer: the control's own record, counted in place.
+    public mixed $transfer = null;
 
     public function __construct(array $ctxmap = [], ?self $basectx = null)
     {
@@ -66,6 +68,12 @@ class ProjectNameContext implements \JsonSerializable
             if (isset($ctrl_raw['transfer']) &&
                 (is_array($ctrl_raw['transfer']) || $ctrl_raw['transfer'] instanceof \ArrayAccess)) {
                 $this->ctrl->transfer = $ctrl_raw['transfer'];
+            }
+            if (isset($ctrl_raw['progress']) && is_callable($ctrl_raw['progress'])) {
+                $this->ctrl->progress = $ctrl_raw['progress'];
+            }
+            if (isset($ctrl_raw['signal'])) {
+                $this->ctrl->signal = $ctrl_raw['signal'];
             }
         } elseif ($basectx !== null && $basectx->ctrl !== null
             && ProjectNameHelpers::get_ctx_prop($ctxmap, "opname") === null) {
@@ -109,6 +117,8 @@ class ProjectNameContext implements \JsonSerializable
 
         $rp = ProjectNameHelpers::get_ctx_prop($ctxmap, 'response');
         $this->response = ($rp instanceof ProjectNameResponse) ? $rp : ($basectx ? $basectx->response : null);
+
+        $this->transfer = $this->ctrl->transfer;
 
         $opname = ProjectNameHelpers::get_ctx_prop($ctxmap, 'opname') ?? '';
         $this->op = $this->resolve_op($opname);

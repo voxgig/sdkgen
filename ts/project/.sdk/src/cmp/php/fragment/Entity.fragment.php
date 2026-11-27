@@ -51,6 +51,11 @@ class EntyClass
         return $this->_name;
     }
 
+    public function get_client(): mixed
+    {
+        return $this->_client;
+    }
+
     // #BinarySlot
 
     // What print_r shows: the record, cleaned. The client and utility this

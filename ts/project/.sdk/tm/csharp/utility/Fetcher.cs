@@ -30,6 +30,18 @@ public static partial class SdkUtility
 
     private static readonly HttpClient DefaultHttpClient = new(CookielessHandler());
 
+    // A file transfer is sent and read as the bytes are stored: no decoding,
+    // so the binary feature sees an encoded answer and refuses it, and no
+    // deadline on the whole exchange, which a large file would outlast.
+    private static readonly HttpClient TransferHttpClient = new(new HttpClientHandler
+    {
+        AllowAutoRedirect = false,
+        UseCookies = false,
+    })
+    {
+        Timeout = System.Threading.Timeout.InfiniteTimeSpan,
+    };
+
     // Proxy-routed clients, cached per proxy URL (see the proxy feature's
     // fetchdef annotation).
     private static readonly Dictionary<string, HttpClient> ProxyClients = new();
@@ -52,7 +64,13 @@ public static partial class SdkUtility
                 return client;
             }
         }
-        return DefaultHttpClient;
+        return fetchdef.GetValueOrDefault("transfer") != null ? TransferHttpClient : DefaultHttpClient;
+    }
+
+    internal static ProjectNameError AbortError(Context? ctx)
+    {
+        return ctx?.MakeError("request_aborted", "The request was aborted.") ??
+            new ProjectNameError("request_aborted", "The request was aborted.", null);
     }
 
     internal const string GetOnlyEnv = "VOXGIG_GETONLY_GUARD";
@@ -213,6 +231,13 @@ public static partial class SdkUtility
                     {
                         hasUA = true;
                     }
+                    if (req.Content != null &&
+                        string.Equals(kv.Key, "content-length", StringComparison.OrdinalIgnoreCase) &&
+                        long.TryParse(sv, out var length))
+                    {
+                        req.Content.Headers.ContentLength = length;
+                        continue;
+                    }
                     if (string.Equals(kv.Key, "content-type", StringComparison.OrdinalIgnoreCase))
                     {
                         // Content headers live on the content object.
@@ -242,8 +267,18 @@ public static partial class SdkUtility
         // A raw response is left unread for the raw codec, which reads it to
         // maxBuffer and disposes it; a failure is read as text, as ever.
         var raw = "raw".Equals(StructUtils.GetProp(StructUtils.GetProp(ctx?.Point, "response"), "kind"));
-        var resp = ClientFor(fetchdef).Send(req, raw
-            ? HttpCompletionOption.ResponseHeadersRead : HttpCompletionOption.ResponseContentRead);
+        var signal = fetchdef.GetValueOrDefault("signal") is CancellationToken given
+            ? given : CancellationToken.None;
+        HttpResponseMessage resp;
+        try
+        {
+            resp = ClientFor(fetchdef).Send(req, raw
+                ? HttpCompletionOption.ResponseHeadersRead : HttpCompletionOption.ResponseContentRead, signal);
+        }
+        catch (OperationCanceledException) when (signal.IsCancellationRequested)
+        {
+            throw AbortError(ctx);
+        }
 
         var resheaders = new Dictionary<string, object?>();
         foreach (var kv in resp.Headers.Concat(resp.Content.Headers))

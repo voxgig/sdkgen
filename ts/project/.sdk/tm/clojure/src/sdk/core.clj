@@ -14,7 +14,7 @@
 
 (ns sdk.core
   (:require [voxgig.struct :as vs]
-            [sdk.binary :as binary]
+            [sdk.binary-source :as binary]
             [sdk.schema :as schema]
             [clojure.string :as str])
   (:import [java.net URI]
@@ -320,6 +320,9 @@
            :json (when (vs/isfunc jf) jf)
            :body (g "body")
            :err (g "err")
+           ;; A reader of the body, its headers readable before the first byte.
+           :stream (or (g "stream") (when (instance? java.io.InputStream (g "body")) (g "body")))
+           :cancel (let [c (g "cancel")] (when (vs/isfunc c) c))
            ;; The undecoded bytes, where a transport keeps them beside the text.
            :bytes (let [b (g "bytes")] (when (vs/isfunc b) b))
            ;; Set by a transport that could not read a non-blank body as JSON.
@@ -329,7 +332,8 @@
 ;; Control (atom-map). Shared with the base context when not overridden.
 ;; ---------------------------------------------------------------------------
 
-(defn make-control [] (atom {:throw nil :err nil :explain nil :actor nil :paging nil :transfer nil}))
+(defn make-control [] (atom {:throw nil :err nil :explain nil :actor nil :paging nil :transfer nil
+                             :progress nil :signal nil}))
 
 ;; ---------------------------------------------------------------------------
 ;; Context (atom-map).
@@ -356,6 +360,10 @@
                  (when (vs/ismap (mget ctrl-raw "paging")) (oset! c :paging (mget ctrl-raw "paging")))
                  ;; Set by an entity's binary handle: the slot and the direction its bytes move.
                  (when (vs/ismap (mget ctrl-raw "transfer")) (oset! c :transfer (mget ctrl-raw "transfer")))
+                 ;; Called as a binary transfer moves, at most every 100 ms and once at the end.
+                 (when (fn? (mget ctrl-raw "progress")) (oset! c :progress (mget ctrl-raw "progress")))
+                 ;; The cancellation: a function of no arguments that answers true once cancelled.
+                 (when (fn? (mget ctrl-raw "signal")) (oset! c :signal (mget ctrl-raw "signal")))
                  c)
                (and (nil? (cprop "opname")) (bget :ctrl)) (bget :ctrl)
                :else (make-control))
@@ -383,6 +391,8 @@
                    :data (dmap "data") :reqdata (dmap "reqdata")
                    :match (dmap "match") :reqmatch (dmap "reqmatch")
                    :point point :spec spec :result result :response response
+                   ;; A binary handle's transfer: the control's own record, counted in place.
+                   :transfer (:transfer @ctrl)
                    :op nil}
                   :meta {:type ::context})]
     (oset! ctx :op (resolve-op ctx opname))
@@ -657,7 +667,7 @@
                [(when (and (= "raw" (mget body "kind")) (true? (mget body "binary")))
                   (let [raw (or (get (oget ctx :sources) RAW-BODY) (mget (oget ctx :reqdata) RAW-BODY))]
                     {:live (live [(when (instance? clojure.lang.IDeref spec) (:body (deref spec)))
-                                  raw (when (binary/source? raw) (.-data ^sdk.binary.BinarySource raw))])
+                                  raw (when (binary/source? raw) (.-data ^sdk.binary_source.BinarySource raw))])
                      :type (when (string? media) media)
                      :sized true}))
                 ;; An encoded multipart body, and a form body that carries a
@@ -703,6 +713,7 @@
                     (or (describe-binary val bin) (clean-string cfg val)))
     (fn? val) DROP
     (binary/source? val) (binary/describe val)
+    (binary/plan? val) (binary/describe-plan val)
     (or (number? val) (boolean? val) (keyword? val) (symbol? val) (char? val))
     (if (sensitive-key? cfg key) (mget cfg "mask") val)
     (or (<= CLEAN-MAXDEPTH depth) (some #(identical? % val) seen)) CLEAN-CIRCULAR
@@ -1243,7 +1254,8 @@
         refused (ctx-error ctx (first refused) (second refused))
         (= "raw" kind) (let [raw (get (oget ctx :sources) RAW-BODY)]
                          (cond
-                           (binary/source? raw) (.-data ^sdk.binary.BinarySource raw)
+                           (and (binary/source? raw) (binary/in-memory? raw)) (.-data ^sdk.binary_source.BinarySource raw)
+                           (binary/source? raw) (binary/body-plan [raw] (.-type ^sdk.binary_source.BinarySource raw))
                            (instance? java.io.InputStream raw) (.readAllBytes ^java.io.InputStream raw)
                            :else raw))
         (#{"form" "multipart"} kind) (encode-body ctx kind (ucall ctx :transform-request))
@@ -1640,6 +1652,8 @@
               (oset! result :resmatch resmatch)
               [@url nil])))))))
 
+(declare plan-body)
+
 (defn u-make-fetch-def [ctx]
   (let [spec (oget ctx :spec)]
     (if (nil? spec) [nil (ctx-error ctx "fetchdef_no_spec" "Expected context spec property to be defined.")]
@@ -1651,13 +1665,44 @@
                 (do
                   (oset! spec :url url)
                   (let [fetchdef (vs/jm "url" url "method" (oget spec :method) "headers" (oget spec :headers))
-                        body (oget spec :body)]
-                    (when (some? body)
-                      (.put ^java.util.Map fetchdef "body" (request-body (oget ctx :point) body)))
-                    [fetchdef nil]))))))))
+                        body (oget spec :body)
+                        transfer (oget ctx :transfer)
+                        signal (oget (oget ctx :ctrl) :signal)]
+                    (when (instance? java.util.Map transfer) (.put ^java.util.Map fetchdef "transfer" transfer))
+                    (when (fn? signal) (.put ^java.util.Map fetchdef "signal" signal))
+                    (cond
+                      (and (binary/plan? body) (binary/plan-spent? body))
+                      [nil (ctx-error ctx "binary_source_spent"
+                                      "A stream source is read once, and this one has been: build a new one to send it again.")]
+
+                      (binary/plan? body)
+                      (do (plan-body ctx body fetchdef) [fetchdef nil])
+
+                      :else
+                      (do (when (some? body)
+                            (.put ^java.util.Map fetchdef "body" (request-body (oget ctx :point) body)))
+                          [fetchdef nil]))))))))))
+
+;; A body streamed from its sources: sized where every part is, and opened
+;; again for another attempt only where every source can be read again. The
+;; transport reads it as an InputStream as it sends, never buffered.
+(defn- plan-body [ctx plan ^java.util.Map fetchdef]
+  (let [headers (vs/jm)
+        size (binary/plan-size plan)]
+    (doseq [item (or (vs/items (vs/getprop fetchdef "headers")) [])]
+      (when-not (= "content-length" (str/lower-case (str (vs/getprop item 0))))
+        (.put ^java.util.Map headers (vs/getprop item 0) (vs/getprop item 1))))
+    (when (some? size) (.put ^java.util.Map headers "content-length" (str size)))
+    (.put fetchdef "headers" headers)
+    (.put fetchdef "body" (binary/chunks-stream (binary/plan-open plan ctx)))
+    (.put fetchdef "duplex" "half")
+    (when (binary/plan-replayable? plan)
+      (.put fetchdef "reopen" (fn [] (binary/chunks-stream (binary/plan-open plan ctx)))))))
 
 (defn u-make-request [ctx]
-  (if (some? (out-get ctx "request")) [(out-get ctx "request") nil]
+  (if (some? (out-get ctx "request"))
+    ;; A PreRequest feature hook may short-circuit by storing an error here.
+    (if (sdk-error? (out-get ctx "request")) [nil (out-get ctx "request")] [(out-get ctx "request") nil])
       (let [spec (oget ctx :spec)
             response (make-response (vs/jm))
             result (make-result (vs/jm))]
@@ -1671,6 +1716,13 @@
                   (oset! spec :step "prerequest")
                   (let [url (or (vs/getprop fetchdef "url") "")
                         [fetched fetch-err] ((uget ctx :fetcher) ctx url fetchdef)
+                        ;; A source that failed while the transport read it
+                        ;; says why; the transport's own report names only itself.
+                        plan (oget spec :body)
+                        fetch-err (if (and fetch-err (binary/plan? plan) (some? (binary/plan-failure plan)))
+                                    (let [f (binary/plan-failure plan)]
+                                      (or (ex->sdk f) (when (sdk-error? f) f) (make-error-obj "fetch_transport" (str (.getMessage ^Throwable f)))))
+                                    fetch-err)
                         resp (cond
                                fetch-err (do (oset! response :err fetch-err) response)
                                (nil? fetched) (make-response (vs/jm "err" (ctx-error ctx "request_no_response" "response: undefined")))
@@ -2086,9 +2138,21 @@
 
 ;; A stream is read once: the definition keeps its bytes, for a redirect that
 ;; sends them again.
+(declare plain-publisher)
+
 (defn- body-publisher [fetchdef]
   (let [given (vs/getprop fetchdef "body")
-        body (if (instance? java.io.InputStream given) (.readAllBytes ^java.io.InputStream given) given)]
+        streamed (and (instance? java.io.InputStream given) (= "half" (vs/getprop fetchdef "duplex")))
+        length (some (fn [item] (when (= "content-length" (str/lower-case (str (vs/getprop item 0))))
+                                  (Long/parseLong (str (vs/getprop item 1)))))
+                     (or (vs/items (vs/getprop fetchdef "headers")) []))]
+    (if streamed
+      (let [pub (HttpRequest$BodyPublishers/ofInputStream (reify java.util.function.Supplier (get [_] given)))]
+        (if (some? length) (HttpRequest$BodyPublishers/fromPublisher pub (long length)) pub))
+      (plain-publisher fetchdef given))))
+
+(defn- plain-publisher [fetchdef given]
+  (let [body (if (instance? java.io.InputStream given) (.readAllBytes ^java.io.InputStream given) given)]
     (when-not (identical? body given) (vs/setprop fetchdef "body" body))
     (cond
       (string? body) (HttpRequest$BodyPublishers/ofString body)
@@ -2108,6 +2172,8 @@
         (ctx-error ctx "fetch_getonly_block"
                    (str "[GET-ONLY GUARD] blocked " method " " (if (str/blank? path) "/" path)))))))
 
+(declare RESTRICTED-HEADERS streamed-answer whole-answer)
+
 (defn default-http-fetch [fullurl fetchdef]
   (let [method-str (or (vs/getprop fetchdef "method") "GET")
         headers (or (vs/getprop fetchdef "headers") (vs/jm))]
@@ -2117,7 +2183,7 @@
         (.method builder (str/upper-case method-str) (body-publisher fetchdef))
         (doseq [item (or (vs/items headers) [])]
           (let [k (vs/getprop item 0) v (vs/getprop item 1)]
-            (when (string? v)
+            (when (and (string? v) (not (RESTRICTED-HEADERS (str/lower-case (str k)))))
               (when (= (str/lower-case (str k)) "user-agent") (reset! has-ua true))
               (.setHeader builder (str k) v))))
         ;; The default User-Agent is recorded with the headers the request sent.
@@ -2125,23 +2191,47 @@
           (let [ua "PROJECTUSERAGENT"]
             (.setHeader builder "User-Agent" ua)
             (vs/setprop headers "user-agent" ua)))
-        (let [client (if (= "manual" (vs/getprop fetchdef "redirect")) @manual-http-client @http-client)
-              resp (.send ^HttpClient client (.build builder) (HttpResponse$BodyHandlers/ofByteArray))
-              raw (decode-body (.body resp) (.orElse (.firstValue (.headers resp) "content-encoding") ""))
-              body (String. ^bytes raw "UTF-8")
-              resp-headers (vs/jm)]
-          (doseq [[k vlist] (.map (.headers resp))]
-            (.put ^java.util.Map resp-headers (str/lower-case k) (str/join "," vlist)))
-          (let [[json-body unreadable] (if (str/blank? body)
-                                         [nil false]
-                                         (try [(json-parse body) false] (catch Exception _ [nil true])))]
-            [(vs/jm "status" (.statusCode resp) "statusText" "" "headers" resp-headers
-                    "json" (fn [] json-body) "body" body "bytes" (fn [] raw) "unreadable" unreadable) nil])))
+        (let [streamed (= "half" (vs/getprop fetchdef "duplex"))
+              transfer (vs/getprop fetchdef "transfer")
+              reading (and (instance? java.util.Map transfer) (= "read" (vs/getprop transfer "direction"))
+                           (= "GET" (str/upper-case method-str)))
+              ;; A streamed body is never sent twice by the client itself.
+              client (if (or streamed (= "manual" (vs/getprop fetchdef "redirect"))) @manual-http-client @http-client)
+              resp (if reading
+                     (.send ^HttpClient client (.build builder) (HttpResponse$BodyHandlers/ofInputStream))
+                     (.send ^HttpClient client (.build builder) (HttpResponse$BodyHandlers/ofByteArray)))]
+          (if (and reading (<= 200 (.statusCode resp) 299))
+            (streamed-answer resp)
+            (whole-answer resp (if reading (.readAllBytes ^java.io.InputStream (.body resp)) (.body resp))))))
       ;; A request that got no answer fails the operation.
       (catch Throwable e
         (when (instance? InterruptedException e) (.interrupt (Thread/currentThread)))
         [nil (make-error-obj "fetch_transport"
                              (str (.getName (class e)) (when-let [m (.getMessage e)] (str ": " m))))]))))
+
+(def ^:private RESTRICTED-HEADERS #{"content-length" "host" "connection" "expect" "upgrade"})
+
+(defn- answer-headers [resp]
+  (let [resp-headers (vs/jm)]
+    (doseq [[k vlist] (.map (.headers ^java.net.http.HttpResponse resp))]
+      (.put ^java.util.Map resp-headers (str/lower-case k) (str/join "," vlist)))
+    resp-headers))
+
+;; A file's 2xx body as the caller takes it: the response's InputStream,
+;; closed to release the connection unread.
+(defn- streamed-answer [resp]
+  (let [^java.io.InputStream in (.body ^java.net.http.HttpResponse resp)]
+    [(vs/jm "status" (.statusCode ^java.net.http.HttpResponse resp) "statusText" "" "headers" (answer-headers resp)
+            "json" (fn [] nil) "stream" in "cancel" (fn [] (try (.close in) (catch Throwable _ nil)))) nil]))
+
+(defn- whole-answer [resp body-bytes]
+  (let [raw (decode-body body-bytes (.orElse (.firstValue (.headers ^java.net.http.HttpResponse resp) "content-encoding") ""))
+        body (String. ^bytes raw "UTF-8")
+        [json-body unreadable] (if (str/blank? body)
+                                 [nil false]
+                                 (try [(json-parse body) false] (catch Exception _ [nil true])))]
+    [(vs/jm "status" (.statusCode ^java.net.http.HttpResponse resp) "statusText" "" "headers" (answer-headers resp)
+            "json" (fn [] json-body) "body" body "bytes" (fn [] raw) "unreadable" unreadable) nil]))
 
 (def ^:private REDIRECT-STATUS #{301 302 303 307 308})
 (def ^:private REDIRECT-MAX 5)
@@ -2185,8 +2275,12 @@
       (let [method (.toUpperCase (str (or (vs/getprop fetchdef "method") "GET")) java.util.Locale/ROOT)
             toget (or (= 303 status) (and (= "POST" method) (contains? #{301 302} status)))
             cross (not= (origin-of to) (origin-of from))
-            body (when-not toget (vs/getprop fetchdef "body"))]
-        (when-not (and cross (some? body))
+            body (when-not toget (vs/getprop fetchdef "body"))
+            reopen (vs/getprop fetchdef "reopen")
+            ;; A streamed body is sent again only from its reopen, never read twice.
+            streamed (and (some? body) (= "half" (vs/getprop fetchdef "duplex")))
+            body (if (and streamed (fn? reopen)) (reopen) body)]
+        (when-not (or (and cross (some? body)) (and streamed (not (fn? reopen))))
           (let [headers (vs/jm)
                 hop (java.util.LinkedHashMap. ^java.util.Map fetchdef)]
             (doseq [item (or (vs/items (vs/getprop fetchdef "headers")) [])]
@@ -2197,7 +2291,7 @@
                   (.put ^java.util.Map headers k v))))
             (.put hop "method" (if toget "GET" method))
             (.put hop "headers" headers)
-            (when (nil? body) (.remove hop "body"))
+            (if (nil? body) (.remove hop "body") (.put hop "body" body))
             [(str to) hop]))))))
 
 ;; java.net.http has no hook on a redirect, so the hops its NORMAL policy took

@@ -1,0 +1,162 @@
+<?php
+declare(strict_types=1);
+
+// ProjectName SDK binary feature: stream plugin
+
+require_once __DIR__ . '/../../../../utility/BinaryUtility.php';
+
+// Content read as it is sent, once: an iterable of byte chunks, or a stream
+// resource. It is never buffered to be sent again.
+class ProjectNameBinaryStreamSource extends ProjectNameBinarySourceBase
+{
+    private const CHUNK = 65536;
+    private bool $spent = false;
+
+    public function __construct(ProjectNameContext $ctx, private mixed $stream, array $opts = [])
+    {
+        parent::__construct($opts);
+        if (!is_iterable($stream) && !is_resource($stream)) {
+            throw $ctx->make_error('binary_source_refused', 'binary()->stream() takes an iterable of ' .
+                'chunks or a stream resource.');
+        }
+        $size = $opts['size'] ?? null;
+        if (null !== $size && !(is_int($size) && 0 <= $size)) {
+            throw $ctx->make_error('binary_source_refused', 'The size given to binary()->stream() is not ' .
+                'a whole number of bytes.');
+        }
+        $this->declared = $size;
+    }
+
+    private ?int $declared = null;
+
+    public function kind(): string
+    {
+        return 'stream';
+    }
+
+    public function size(): ?int
+    {
+        return $this->declared;
+    }
+
+    public function spent(): bool
+    {
+        return $this->spent;
+    }
+
+    public function open(ProjectNameContext $ctx): iterable
+    {
+        if ($this->spent) {
+            throw $ctx->make_error('binary_source_spent', 'A stream source is read once, and this one ' .
+                'has been: build a new one to send it again.');
+        }
+        $this->spent = true;
+        return $this->chunks($ctx);
+    }
+
+    private function chunks(ProjectNameContext $ctx): \Generator
+    {
+        $count = 0;
+        $size = $this->declared;
+        $take = function (string $chunk) use ($ctx, $size, &$count): string {
+            $count += strlen($chunk);
+            if (null !== $size && $size < $count) {
+                throw $ctx->make_error('binary_source_refused', "A stream source gave more than the {$size} " .
+                    'bytes it declared.');
+            }
+            return $chunk;
+        };
+        if (is_resource($this->stream)) {
+            while (!feof($this->stream)) {
+                $piece = fread($this->stream, self::CHUNK);
+                if (false === $piece || '' === $piece) {
+                    break;
+                }
+                yield $take($piece);
+            }
+        } else {
+            foreach ($this->stream as $chunk) {
+                yield $take(ProjectNameBinaryUtility::toBytes($chunk));
+            }
+        }
+        if (null !== $size && $count !== $size) {
+            throw $ctx->make_error('binary_source_refused', "A stream source gave {$count} of the {$size} " .
+                'bytes it declared.');
+        }
+    }
+}
+
+
+// A download as it arrives, one chunk in memory. Its last read verifies the
+// length and the digest; it does not resume.
+class ProjectNameBinaryReadStream implements \IteratorAggregate
+{
+    private bool $taken = false;
+
+    public function __construct(private iterable $chunks, private \ArrayObject $transfer)
+    {
+    }
+
+    public function info(): ?array
+    {
+        return $this->transfer['info'] ?? null;
+    }
+
+    public function getIterator(): \Generator
+    {
+        if ($this->taken) {
+            return;
+        }
+        $this->taken = true;
+        yield from $this->chunks;
+        ($this->transfer['tick'])(true);
+    }
+
+    public function cancel(): void
+    {
+        $this->taken = true;
+        $cancel = $this->transfer['cancel'] ?? null;
+        if (is_callable($cancel)) {
+            $cancel();
+        }
+    }
+}
+
+
+// Where pipe() writes: a stream resource, which stays the caller's to close,
+// or a callable given each chunk.
+class ProjectNameBinaryStreamPlugin
+{
+    public static function plugin(): array
+    {
+        return [
+            'name' => 'stream',
+            'source' => fn (ProjectNameContext $ctx, mixed $stream, array $opts) =>
+                new ProjectNameBinaryStreamSource($ctx, $stream, $opts),
+            'readable' => fn (iterable $chunks, \ArrayObject $transfer) =>
+                new ProjectNameBinaryReadStream($chunks, $transfer),
+            'sink' => function (ProjectNameContext $ctx, mixed $target): array {
+                if (is_resource($target)) {
+                    return [
+                        'write' => function (string $chunk) use ($target): void {
+                            for ($at = 0; $at < strlen($chunk);) {
+                                $wrote = fwrite($target, substr($chunk, $at));
+                                if (false === $wrote || 0 === $wrote) {
+                                    throw new \RuntimeException('pipe(): the stream refused the write');
+                                }
+                                $at += $wrote;
+                            }
+                        },
+                        'commit' => fn () => fflush($target),
+                        'abort' => fn () => null,
+                    ];
+                }
+                if (is_callable($target)) {
+                    return ['write' => fn (string $chunk) => $target($chunk), 'commit' => fn () => null,
+                        'abort' => fn () => null];
+                }
+                throw $ctx->make_error('binary_sink_required', 'pipe() takes a stream resource or a callable.');
+            },
+        ];
+    }
+}

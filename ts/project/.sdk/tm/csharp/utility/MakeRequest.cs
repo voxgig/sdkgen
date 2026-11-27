@@ -8,9 +8,18 @@ public static partial class SdkUtility
 {
     internal static Response MakeRequestUtil(Context ctx)
     {
-        if (ctx.Out.TryGetValue("request", out var outReq) && outReq is Response cached)
+        if (ctx.Out.TryGetValue("request", out var outReq))
         {
-            return cached;
+            // A PreRequest hook (the binary feature's switches) refuses the
+            // request by placing its error here.
+            if (outReq is Exception refused)
+            {
+                throw refused;
+            }
+            if (outReq is Response cached)
+            {
+                return cached;
+            }
         }
 
         var spec = ctx.Spec;
@@ -77,6 +86,14 @@ public static partial class SdkUtility
         else
         {
             response.Err = ctx.MakeError("request_invalid_response", "response: invalid type");
+        }
+
+        // A source that failed while the transport read it says why; the
+        // transport's own report names only itself.
+        if (spec.Body is BodyPlan plan && plan.Failure != null && response.Err != null &&
+            !ctx.Ctrl.Signal.IsCancellationRequested)
+        {
+            response.Err = plan.Failure;
         }
 
         spec.Step = "postrequest";

@@ -117,6 +117,10 @@ public static partial class SdkUtility
         {
             return source.Data;
         }
+        if (body is BinarySourceBase streamed)
+        {
+            return new BodyPlan(new List<object> { streamed }, streamed.Type);
+        }
         if (body is Stream stream)
         {
             using var buffer = new MemoryStream();

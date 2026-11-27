@@ -51,6 +51,7 @@ FEATURE_SRC ?=
 FEATURE_TESTS ?=
 FEATURE_OBJ ?=
 FEATURE_LINK ?=
+BINARY_TESTS ?=
 -include $(wildcard feature/*/feature.mk)
 
 INC = -I utility -I codec -I . -I test -I test/vendor/omni $(FEATURE_INC)
@@ -124,6 +125,10 @@ FEATURE_SUITE = $(RUNTIME) sdk_config.ml $(ENTITIES) sdk_client.ml sdk_error.ml 
 CODEC_TESTS = $(wildcard test/codec_test.ml)
 CODEC_SUITE = $(RUNTIME) sdk_config.ml $(ENTITIES) sdk_client.ml sdk_error.ml $(CODEC_TESTS)
 
+# Every binary slot through the binary feature; its generated build fragment
+# names the suite when the SDK carries the feature.
+BINARY_SUITE = $(RUNTIME) sdk_config.ml $(ENTITIES) sdk_client.ml sdk_error.ml $(BINARY_TESTS)
+
 # The struct corpus needs only the struct library and the corpus engine —
 # omni carries its own JSON reader and regex engine, so nothing of the SDK
 # runtime is linked here.
@@ -139,9 +144,9 @@ PRIMARY_SRC = $(RUNTIME) sdk_config.ml $(ENTITIES) sdk_client.ml sdk_error.ml \
 SMOKE_SRC = utility/vregex.ml utility/voxgig_struct.ml \
   $(OMNI) test/omni_smoke_test.ml
 
-.PHONY: test test-sdk test-feature test-omni test-corpus test-primary test-concurrency test-codec build lint clean
+.PHONY: test test-sdk test-feature test-omni test-corpus test-primary test-concurrency test-codec test-binary build lint clean
 
-test: test-sdk test-omni test-corpus test-primary test-concurrency $(if $(CODEC_TESTS),test-codec)
+test: test-sdk test-omni test-corpus test-primary test-concurrency $(if $(CODEC_TESTS),test-codec) $(if $(BINARY_TESTS),test-binary)
 
 test-sdk: run_sdk_test
 	./run_sdk_test
@@ -163,6 +168,9 @@ test-concurrency: run_concurrency_test
 
 test-codec: run_codec_test
 	./run_codec_test
+
+test-binary: run_binary_test
+	./run_binary_test
 
 # The sdk suite sets the GET-only flag with Unix.putenv; a feature tier that
 # links unix.cma already brings it.
@@ -194,6 +202,10 @@ run_codec_test: $(CODEC_SUITE) $(FEATURE_OBJ)
 	$(OCAMLC) $(INC) -I +unix -I +threads unix.cma threads.cma $(filter-out unix.cma,$(FEATURE_LIB)) \
 	  $(CODEC_SUITE) $(FEATURE_OBJ) $(FEATURE_LINK) -o run_codec_test
 
+run_binary_test: $(BINARY_SUITE) $(FEATURE_OBJ)
+	$(OCAMLC) $(INC) -I +unix unix.cma $(filter-out unix.cma,$(FEATURE_LIB)) \
+	  $(BINARY_SUITE) $(FEATURE_OBJ) $(FEATURE_LINK) -o run_binary_test
+
 # Type-check the SDK library (a clean compile means it is sound).
 build: lint
 lint:
@@ -205,4 +217,5 @@ clean:
 	  test/vendor/omni/*.cmi test/vendor/omni/*.cmo \
 	  feature/*.cmi feature/*.cmo feature/*/*/*.cmi feature/*/*/*.cmo \
 	  feature/*/*/*.o test/feature/*/*.cmi test/feature/*/*.cmo \
-	  run_sdk_test run_feature_test run_omni_smoke run_struct_corpus run_primary_corpus run_concurrency_test run_codec_test a.out
+	  codec/*.cmi codec/*.cmo feature/*/*/*/*.cmi feature/*/*/*/*.cmo \
+	  run_sdk_test run_feature_test run_omni_smoke run_struct_corpus run_primary_corpus run_concurrency_test run_codec_test run_binary_test a.out

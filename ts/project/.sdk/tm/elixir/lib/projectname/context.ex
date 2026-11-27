@@ -77,6 +77,12 @@ defmodule ProjectName.Context do
         # Set by an entity's binary handle: the slot and the direction its bytes move.
         tr = S.getprop(ctrl_raw, "transfer")
         if S.ismap(tr), do: S.setprop(ctrl, "transfer", tr)
+        # Called as a binary transfer moves, at most every 100 ms and once at the end.
+        pr = S.getprop(ctrl_raw, "progress")
+        if S.isfunc(pr), do: S.setprop(ctrl, "progress", pr)
+        # The cancellation: a function of no arguments that answers true once cancelled.
+        sg = S.getprop(ctrl_raw, "signal")
+        if S.isfunc(sg), do: S.setprop(ctrl, "signal", sg)
         S.setprop(ctx, "ctrl", ctrl)
 
       basectx != nil and bp.("ctrl") != nil and gp.("opname") == nil ->
@@ -107,6 +113,9 @@ defmodule ProjectName.Context do
     S.setprop(ctx, "reqdata", H.or_(H.to_map(gp.("reqdata")), S.jm([])))
     S.setprop(ctx, "match", H.or_(H.to_map(gp.("match")), S.jm([])))
     S.setprop(ctx, "reqmatch", H.or_(H.to_map(gp.("reqmatch")), S.jm([])))
+
+    # A binary handle's transfer: the control's own record, counted in place.
+    S.setprop(ctx, "transfer", S.getprop(S.getprop(ctx, "ctrl"), "transfer"))
 
     S.setprop(ctx, "point", inh.("point"))
     S.setprop(ctx, "spec", inh.("spec"))

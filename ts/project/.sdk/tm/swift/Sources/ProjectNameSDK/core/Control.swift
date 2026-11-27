@@ -13,6 +13,10 @@ public final class Control {
   // Set by an entity's binary handle: the slot, the direction its bytes
   // move, and the bytes a read leaves.
   public var transfer: VMap? = nil
+  // Called as a binary transfer moves, at most every 100 ms and once at the end.
+  public var progress: ((VMap) -> Void)? = nil
+  // Answers true once the caller has cancelled: read between chunks.
+  public var signal: (() -> Bool)? = nil
 
   public init() {}
 }

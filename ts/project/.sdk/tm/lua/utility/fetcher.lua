@@ -226,6 +226,161 @@ local function decode_body(body, encoding)
   return inflate_raw(body, 1)
 end
 
+-- A file transfer's download, read as it is taken: the transport contract's
+-- response `stream`, an ltn12 source answering the next chunk and nil at the
+-- end, with the headers known before the first byte. http.request reads a
+-- whole body into its sink before it returns, so this drives luasocket's own
+-- connection methods, as http.request does, and answers what each socket
+-- read gives, however short. `cancel` closes the connection.
+local IDLE = 60
+
+local function stream_once(http, fullurl, method, headers, body_str, body_source, create)
+  local url = require("socket.url")
+  local parsed = url.parse(fullurl, { path = "/", scheme = "http" })
+  local port = tonumber(parsed.port) or (parsed.scheme == "https" and 443 or 80)
+  local ok, h = pcall(http.open, parsed.host, port, create or require("socket").tcp)
+  if not ok then
+    return nil, tostring(h)
+  end
+  local send = {}
+  for k, v in pairs(headers) do
+    send[string.lower(k)] = tostring(v)
+  end
+  send["host"] = parsed.host .. ((port == 80 or port == 443) and "" or ":" .. port)
+  send["connection"] = "close"
+  local source = body_source or (body_str and require("ltn12").source.string(body_str)) or nil
+  if source ~= nil and send["content-length"] == nil then
+    send["transfer-encoding"] = "chunked"
+  end
+  local uri = url.build({ path = parsed.path, params = parsed.params, query = parsed.query })
+  local sent, code, rheaders = pcall(function()
+    h:sendrequestline(method, uri)
+    h:sendheaders(send)
+    if source ~= nil then
+      h:sendbody(send, source)
+    end
+    local c = h:receivestatusline()
+    while c == 100 do
+      h:receiveheaders()
+      c = h:receivestatusline()
+    end
+    return c, h:receiveheaders()
+  end)
+  if not sent then
+    pcall(h.close, h)
+    return nil, tostring(code)
+  end
+
+  local sock = h.c
+  sock:settimeout(0.1)
+  local done = method == "HEAD" or code == 204 or code == 304
+  local left = tonumber(rheaders["content-length"])
+  local chunked = string.find(string.lower(rheaders["transfer-encoding"] or ""), "chunked") ~= nil
+  local inchunk = 0
+  local function close()
+    done = true
+    pcall(h.close, h)
+  end
+
+  -- Up to `max` bytes, as soon as any have arrived.
+  local function some(max)
+    local idle = 0
+    while true do
+      local chunk, err, partial = sock:receive(max)
+      if chunk ~= nil then
+        return chunk
+      end
+      if partial ~= nil and partial ~= "" then
+        return partial
+      end
+      if err ~= "timeout" then
+        return ""
+      end
+      idle = idle + 0.1
+      if IDLE <= idle then
+        error("timeout", 0)
+      end
+    end
+  end
+
+  local function line()
+    local idle, got = 0, ""
+    while true do
+      local text, err, partial = sock:receive("*l")
+      if text ~= nil then
+        return got .. text
+      end
+      got = got .. (partial or "")
+      if err ~= "timeout" then
+        error("Unexpected end of stream", 0)
+      end
+      idle = idle + 0.1
+      if IDLE <= idle then
+        error("timeout", 0)
+      end
+    end
+  end
+
+  local stream = function()
+    if done then
+      return nil
+    end
+    local ok2, chunk = pcall(function()
+      if chunked then
+        if inchunk == 0 then
+          inchunk = tonumber(string.match(line(), "^%s*(%x+)") or "", 16)
+          if inchunk == nil then
+            error("Malformed chunk head", 0)
+          end
+          if inchunk == 0 then
+            close()
+            return nil
+          end
+        end
+        local got = some(math.min(inchunk, 65536))
+        if got == "" then
+          error("Unexpected end of stream", 0)
+        end
+        inchunk = inchunk - #got
+        if inchunk == 0 then
+          line()
+        end
+        return got
+      end
+      local got = some(left ~= nil and math.min(left, 65536) or 65536)
+      if left ~= nil then
+        left = left - #got
+      end
+      if got == "" or left == 0 then
+        close()
+      end
+      return got ~= "" and got or nil
+    end)
+    if not ok2 then
+      close()
+      return nil, chunk
+    end
+    return chunk
+  end
+  if done then
+    close()
+  end
+
+  local resp_headers = {}
+  for k, v in pairs(rheaders or {}) do
+    resp_headers[string.lower(k)] = v
+  end
+  return {
+    status = code,
+    statusText = code >= 400 and "Error" or "OK",
+    headers = resp_headers,
+    stream = stream,
+    cancel = close,
+    json = function() return nil end,
+  }, nil
+end
+
+
 local function send_once(fullurl, fetchdef)
   -- Use LuaSocket or similar for real HTTP requests.
   -- This is the default live implementation.
@@ -239,6 +394,8 @@ local function send_once(fullurl, fetchdef)
   local method = fetchdef["method"] or "GET"
   local body_str = fetchdef["body"]
   local headers = fetchdef["headers"] or {}
+  -- The transport contract's request reader: an ltn12 source, read as sent.
+  local body_source = type(body_str) == "function" and body_str or nil
 
   if type(body_str) ~= "string" then
     body_str = nil
@@ -267,12 +424,17 @@ local function send_once(fullurl, fetchdef)
     return nil, refused
   end
 
+  local transfer = fetchdef["transfer"]
+  if type(transfer) == "table" and transfer.direction == "read" and type(http.open) == "function" then
+    return stream_once(http, fullurl, method, headers, body_str, body_source, create)
+  end
+
   local response_body = {}
   local res, code, response_headers = http.request({
     url = fullurl,
     method = method,
     headers = headers,
-    source = body_str and ltn12.source.string(body_str) or nil,
+    source = body_source or (body_str and ltn12.source.string(body_str)) or nil,
     sink = ltn12.sink.table(response_body),
     redirect = false,
     create = create,
@@ -368,6 +530,9 @@ local function default_http_fetch(ctx, fullurl, fetchdef)
     if not follow or type(location) ~= "string" or hops >= REDIRECT_MAX
         or not REDIRECT_STATUS[res.status] then
       return res, err
+    end
+    if type(res.cancel) == "function" then
+      res.cancel()
     end
     local nexturl = string.gsub(require("socket.url").absolute(url, (string.gsub(location, "%s", ""))), "#.*$", "")
     if origin(nexturl) ~= origin(url) then

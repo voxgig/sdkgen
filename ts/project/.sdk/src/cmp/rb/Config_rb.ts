@@ -57,7 +57,9 @@ function rbPlugins(model: any, feature: any) {
       // load, rather than one that merely carries too much.
       if (false === plugin.active || null == plugin.active) return
 
-      for (const [sym, one] of Object.entries(plugin.def?.rb || {})) {
+      for (const [given, one] of Object.entries(plugin.def?.rb || {})) {
+        // A plugin of the SDK's own is named for the project, as its templates are.
+        const sym = given.replace(/^ProjectName/, model.const.Name)
         const path = String(one)
         ; (bypath[path] = bypath[path] || []).push(sym)
         syms.push(sym)

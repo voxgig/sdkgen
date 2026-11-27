@@ -1,0 +1,434 @@
+-- ProjectName SDK utility: binary sources
+
+local vs = require("utility.struct.struct")
+local media = require("utility.media")
+
+local M = {}
+
+local MAXDEPTH = 32
+local NULLMARK = "__NULL__"
+
+
+-- What every source answers: its size when known, whether it can be read
+-- again for another attempt, and a fresh reader of its content. A string is
+-- the only carrier of bytes here, so a source is a table whose metatable
+-- marks it one, which tells file content from any other string. Lua's reader
+-- idiom is an ltn12 source: a function answering the next chunk, nil at the
+-- end, or nil and an error. A source serialised anywhere is described, never
+-- copied, and never names a path.
+local SourceBase = { binary_source = true }
+SourceBase.__index = SourceBase
+M.SourceBase = SourceBase
+
+
+-- A source class: its instances share these methods, and the marker.
+function M.source_class(kind)
+  local class = setmetatable({ binary_source = true, kind = kind }, { __index = SourceBase })
+  class.__index = class
+  class.to_record = function(self) return self:describe() end
+  class.__tojson = function(self) return require("dkjson").encode(self:describe()) end
+  class.__tostring = function(self) return "BinarySource " .. kind end
+  return class
+end
+
+
+function SourceBase:size() return nil end
+function SourceBase:replayable() return false end
+
+-- A source that is not replayable and has been read.
+function SourceBase:spent() return false end
+
+function SourceBase:describe()
+  return { ["binary$"] = self.kind, size = self:size(), type = self.type }
+end
+
+function SourceBase:named(opts)
+  opts = type(opts) == "table" and opts or {}
+  if type(opts.name) == "string" then
+    self.name = opts.name
+  end
+  if type(opts.type) == "string" and opts.type ~= "" then
+    self.type = opts.type
+  end
+  return self
+end
+
+
+-- File content a caller hands the SDK, held as given: nothing here reads a
+-- path.
+local BinarySource = M.source_class("bytes")
+M.BinarySource = BinarySource
+
+function BinarySource:size() return #self.data end
+function BinarySource:replayable() return true end
+
+function BinarySource:open(_ctx)
+  local data = self.data
+  return function()
+    local out = data
+    data = nil
+    return out
+  end
+end
+
+
+function M.is_source(value)
+  local mt = getmetatable(value)
+  return type(mt) == "table" and mt.binary_source == true
+end
+
+
+-- A source read from memory: core sends its bytes as they are.
+function M.in_memory(value)
+  return getmetatable(value) == BinarySource
+end
+
+
+local function bytes(data, opts)
+  local self = setmetatable({ kind = "bytes" }, BinarySource)
+  self.data = data == nil and "" or tostring(data)
+  return self:named(opts)
+end
+
+
+-- The one source core builds: `client.binary.bytes(data, { name =, type = })`.
+M.binary = { bytes = bytes }
+
+
+-- A client's source constructors. Those beyond bytes belong to a plugin of
+-- the binary feature, reached through the client while it is active.
+function M.make_binary(client)
+  local function make(plugin, kind, ...)
+    local feature = rawget(client, "_binary")
+    local source = feature ~= nil and feature:source(kind) or nil
+    if type(source) ~= "function" then
+      error(client:get_root_ctx():make_error("binary_feature_inactive", "client.binary." .. kind ..
+        "() needs the binary feature's " .. plugin .. ", which this SDK does not have active."), 0)
+    end
+    return source(client:get_root_ctx(), ...)
+  end
+  return {
+    bytes = bytes,
+    stream = function(...) return make("stream plugin", "stream", ...) end,
+    path = function(...) return make("fs plugin", "path", ...) end,
+  }
+end
+
+
+-- A body that streams from its sources, read part by part per attempt: only
+-- a source of the binary feature's plugins makes one. Parts are literal
+-- bytes and sources, in wire order.
+local BodyPlan = {}
+BodyPlan.__index = BodyPlan
+M.BodyPlan = BodyPlan
+
+function M.plan(parts, mtype)
+  -- `failure`: what a source raised while the transport read it, which the
+  -- transport reports as its own failure.
+  return setmetatable({ parts = parts, type = mtype }, BodyPlan)
+end
+
+function M.is_plan(value)
+  return getmetatable(value) == BodyPlan
+end
+
+function BodyPlan:size()
+  local size = 0
+  for _, part in ipairs(self.parts) do
+    local n = type(part) == "string" and #part or part:size()
+    if n == nil then
+      return nil
+    end
+    size = size + n
+  end
+  return size
+end
+
+function BodyPlan:replayable()
+  for _, part in ipairs(self.parts) do
+    if type(part) ~= "string" and not part:replayable() then
+      return false
+    end
+  end
+  return true
+end
+
+function BodyPlan:spent()
+  for _, part in ipairs(self.parts) do
+    if type(part) ~= "string" and part:spent() then
+      return true
+    end
+  end
+  return false
+end
+
+-- One attempt's body, as an ltn12 source counted into the transfer. A
+-- source's failure is kept, and the transport told only that the body
+-- failed.
+function BodyPlan:open(ctx)
+  local plan = self
+  local at = 1
+  local reader = nil
+  local transfer = ctx.transfer
+  if type(transfer) == "table" then
+    transfer.attempt = (transfer.attempt or 0) + 1
+    transfer.count = 0
+  end
+  local function next_chunk()
+    while true do
+      if reader ~= nil then
+        local chunk = reader()
+        if chunk ~= nil and chunk ~= "" then
+          return chunk
+        end
+        if chunk == nil then
+          reader = nil
+        end
+      else
+        local part = plan.parts[at]
+        if part == nil then
+          return nil
+        end
+        at = at + 1
+        if type(part) == "string" then
+          if part ~= "" then
+            return part
+          end
+        else
+          reader = part:open(ctx)
+        end
+      end
+    end
+  end
+  return function()
+    local ok, chunk = pcall(next_chunk)
+    if not ok then
+      plan.failure = chunk
+      return nil, "the request body failed"
+    end
+    if chunk ~= nil and type(transfer) == "table" then
+      transfer.count = transfer.count + #chunk
+      if type(transfer.tick) == "function" then
+        transfer.tick()
+      end
+    end
+    return chunk
+  end
+end
+
+function BodyPlan:describe()
+  return { ["binary$"] = "stream", size = self:size(), type = self.type }
+end
+
+BodyPlan.to_record = BodyPlan.describe
+BodyPlan.__tojson = function(self) return require("dkjson").encode(self:describe()) end
+
+
+local function sorted_keys(tbl)
+  local keys = {}
+  for k in pairs(tbl) do
+    keys[#keys + 1] = k
+  end
+  table.sort(keys, function(a, b)
+    if type(a) == type(b) then
+      return a < b
+    end
+    return type(a) == "number"
+  end)
+  return keys
+end
+
+
+-- The path of the first source in a value, or nil.
+local function source_at(value, path, depth, seen)
+  if type(value) ~= "table" or MAXDEPTH <= depth or seen[value] then
+    return nil
+  end
+  if M.is_source(value) then
+    return path
+  end
+  seen[value] = true
+  for _, key in ipairs(sorted_keys(value)) do
+    local kp = type(key) == "number" and tostring(key - 1) or tostring(key)
+    local found = source_at(value[key], path == "" and kp or path .. "." .. kp, depth + 1, seen)
+    if found ~= nil then
+      return found
+    end
+  end
+  return nil
+end
+
+
+-- The data keys whose values are file content: a multipart or form body's
+-- binary fields, and the whole of a raw body.
+function M.binary_names(point)
+  local body = vs.getprop(point, "body")
+  local kind = vs.getprop(body, "kind")
+  if kind == "raw" then
+    return { media.RAW_BODY }
+  end
+  local names = {}
+  if kind == "multipart" or kind == "form" then
+    local fields = vs.getprop(body, "fields")
+    for _, field in ipairs(type(fields) == "table" and fields or {}) do
+      if type(field) == "table" and field.binary == true and type(field.name) == "string" then
+        names[#names + 1] = field.name
+      end
+    end
+  end
+  return names
+end
+
+
+-- Moves the values of binary fields out of the request data, before a hook,
+-- a transform, validation or clean reads it. A source anywhere else is
+-- refused: answers the error, else nil.
+function M.lift_sources(ctx)
+  if ctx.sources ~= nil then
+    return nil
+  end
+
+  local lifted = {}
+  local reqdata = ctx.reqdata
+  if type(reqdata) == "table" then
+    local copy = nil
+    for _, name in ipairs(M.binary_names(ctx.point)) do
+      if reqdata[name] ~= nil then
+        if copy == nil then
+          copy = {}
+          for k, v in pairs(reqdata) do
+            copy[k] = v
+          end
+        end
+        lifted[name] = copy[name]
+        copy[name] = nil
+      end
+    end
+    reqdata = copy or reqdata
+  end
+
+  local stray = source_at(reqdata, "", 0, {}) or source_at(ctx.reqmatch, "", 0, {})
+  if stray ~= nil then
+    return ctx:make_error("binary_source_refused", 'A binary source was passed in "' ..
+      stray .. '", which is not a field the operation declares binary.')
+  end
+
+  ctx.reqdata = reqdata
+  ctx.sources = lifted
+  return nil
+end
+
+
+-- A response the model declares to be bytes is read only through the
+-- entity's binary handle, never into its data.
+function M.bytes_refused(ctx)
+  local response = vs.getprop(ctx.point, "response")
+  if vs.getprop(response, "kind") ~= "raw" or vs.getprop(response, "binary") ~= true
+      or (ctx.ctrl ~= nil and ctx.ctrl.transfer ~= nil) then
+    return nil
+  end
+  local action = vs.getprop(vs.getprop(ctx.point, "select"), "$action")
+  local call = action == nil and "binary()" or "binary('" .. tostring(action) .. "')"
+  local op = ctx.op or {}
+  return ctx:make_error("binary_sink_required", 'Operation "' .. tostring(op.name) ..
+    '" on entity "' .. tostring(op.entity) .. '" answers bytes, which never enter the ' ..
+    "entity's data: read them with entity:" .. call .. ":bytes().")
+end
+
+
+local function absent(value)
+  return value == nil or value == NULLMARK
+end
+
+
+-- A plain value as the text of a form pair or a multipart part.
+function M.item_text(value)
+  local t = type(value)
+  if t == "string" then
+    return value
+  end
+  if t == "number" then
+    if value % 1 == 0 and value == value and value ~= math.huge and value ~= -math.huge then
+      return string.format("%d", value)
+    end
+    return tostring(value)
+  end
+  if t == "boolean" then
+    return tostring(value)
+  end
+  return vs.jsonify(value, { indent = 0 })
+end
+
+
+-- The values a form or multipart body carries, in wire order: the fields the
+-- model declares, in its order, then any other key of the data, in code point
+-- order. An array repeats its field per item, or is one value joined by the
+-- field's `join`; an absent or null value sends nothing.
+function M.body_items(body, data, lifted)
+  local fields = {}
+  local declared = {}
+  local fdefs = vs.getprop(body, "fields")
+  for _, field in ipairs(type(fdefs) == "table" and fdefs or {}) do
+    if type(field) == "table" and type(field.name) == "string" then
+      fields[#fields + 1] = field
+      declared[field.name] = field
+    end
+  end
+  local plain = type(data) == "table" and not M.is_source(data) and data or {}
+  lifted = lifted or {}
+
+  local names = {}
+  for _, field in ipairs(fields) do
+    if plain[field.name] ~= nil or lifted[field.name] ~= nil then
+      names[#names + 1] = field.name
+    end
+  end
+  local rest = {}
+  for key in pairs(plain) do
+    if type(key) == "string" and declared[key] == nil then
+      rest[#rest + 1] = key
+    end
+  end
+  table.sort(rest)
+  for _, key in ipairs(rest) do
+    names[#names + 1] = key
+  end
+
+  local items = {}
+  for _, name in ipairs(names) do
+    local field = declared[name] or { name = name }
+    local value = lifted[name]
+    if value == nil then
+      value = plain[name]
+    end
+    local file = field.binary == true
+    if not absent(value) then
+      if type(value) == "table" and not M.is_source(value) and vs.islist(value) then
+        local present = {}
+        for _, item in ipairs(value) do
+          if not absent(item) then
+            present[#present + 1] = item
+          end
+        end
+        if not file and type(field.join) == "string" then
+          local texts = {}
+          for i, item in ipairs(present) do
+            texts[i] = M.item_text(item)
+          end
+          items[#items + 1] = { name = name, field = field, binary = file,
+            value = table.concat(texts, field.join) }
+        else
+          for _, item in ipairs(present) do
+            items[#items + 1] = { name = name, field = field, binary = file, value = item }
+          end
+        end
+      else
+        items[#items + 1] = { name = name, field = field, binary = file, value = value }
+      end
+    end
+  end
+  return items
+end
+
+
+return M

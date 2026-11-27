@@ -168,6 +168,12 @@ module ProjectNameUtilities
         }
       end
 
+      # What a binary handle read into memory travels in its transfer record.
+      transfer = ctx.respond_to?(:transfer) ? ctx.transfer : nil
+      if transfer.is_a?(Hash) && transfer["bytes"].is_a?(String)
+        bodies << { "live" => [transfer["bytes"]].select(&known), "type" => nil, "sized" => true }
+      end
+
       response = ctx.respond_to?(:response) ? ctx.response : nil
       if response.respond_to?(:body) && response.respond_to?(:headers)
         type = ProjectNameUtilities.header_value(response.headers, "content-type")

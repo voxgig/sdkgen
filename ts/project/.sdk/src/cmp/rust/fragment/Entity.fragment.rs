@@ -239,6 +239,10 @@ fn stream_items(data: Value) -> std::vec::IntoIter<Value> {
 }
 
 impl Entity for EntyClass {
+    fn binary_ext(&self) -> Option<Rc<dyn crate::utility::binary::BinaryExt>> {
+        self.client.binary_ext()
+    }
+
     fn get_name(&self) -> String {
         self.name.clone()
     }

@@ -1371,6 +1371,37 @@ pub fn make_fetch_def_util(ctx: *Context) E!Value {
     h.setp(fetchdef, "method", h.vstr(spec.method));
     h.setp(fetchdef, "headers", spec.headers);
 
+    // The context's transfer record, named so a transport can tell a file
+    // transfer from a record request.
+    if (ctx.transfer()) |t| {
+        h.setp(fetchdef, "transfer", h.jo(&.{ .{ "slot", h.vstr(t.slot) }, .{ "direction", h.vstr(t.direction) } }));
+    }
+
+    // A body that streams goes to the transport as a reader: `body` is a
+    // function answering the next chunk ("" at the end), and `reopen` one
+    // answering a fresh body, present only when every source can be read again.
+    if (ctx.plan) |plan| {
+        if (plan.spent()) {
+            return ctx.fail("binary_source_spent", "A stream source is read once, and this one has been: build a new one to send it again.");
+        }
+        while (true) {
+            var kit = spec.headers.object.iterator();
+            const named: ?[]const u8 = while (kit.next()) |kv| {
+                if (std.ascii.eqlIgnoreCase(kv.key_ptr.*, "content-length")) break kv.key_ptr.*;
+            } else null;
+            _ = spec.headers.object.fetchOrderedRemove(named orelse break);
+        }
+        if (plan.size()) |n| h.setp(spec.headers, "content-length", h.vstr(fmt("{d}", .{n})));
+        h.setp(fetchdef, "headers", spec.headers);
+        h.setp(fetchdef, "body", planBody(ctx, plan));
+        if (plan.replayable()) {
+            const again = h.A().create(PlanOpen) catch unreachable;
+            again.* = .{ .ctx = ctx, .plan = plan };
+            h.setp(fetchdef, "reopen", h.callable(@ptrCast(again), PlanOpen.call));
+        }
+        return fetchdef;
+    }
+
     // A map or a list is JSON, and so is a scalar on a point that declares a
     // JSON body. Anything else goes as given.
     const body = spec.body;
@@ -1390,6 +1421,35 @@ pub fn make_fetch_def_util(ctx: *Context) E!Value {
     return fetchdef;
 }
 
+const PlanChunks = struct {
+    reader: binary.Reader,
+    fn call(p: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
+        const self: *PlanChunks = @ptrCast(@alignCast(p));
+        const buf = h.A().alloc(u8, 65536) catch return h.vnull();
+        return switch (self.reader.read(buf)) {
+            .n => |n| h.vstr(buf[0..n]),
+            .err => h.vnull(),
+        };
+    }
+};
+
+const PlanOpen = struct {
+    ctx: *Context,
+    plan: *binary.BodyPlan,
+    fn call(p: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
+        const self: *PlanOpen = @ptrCast(@alignCast(p));
+        return planBody(self.ctx, self.plan);
+    }
+};
+
+// One attempt's body as the transport reads it: the next chunk per call, an
+// empty one at the end, null on a source's failure (the plan records it).
+fn planBody(ctx: *Context, plan: *binary.BodyPlan) Value {
+    const c = h.A().create(PlanChunks) catch unreachable;
+    c.* = .{ .reader = plan.open(ctx.transfer()) };
+    return h.callable(@ptrCast(c), PlanChunks.call);
+}
+
 // ============================================================================
 // make_request / make_response / make_result
 // ============================================================================
@@ -1398,6 +1458,8 @@ pub fn make_request_util(ctx: *Context) E!*Response {
     if (ctx.out_get("request")) |ov| {
         switch (ov) {
             .response => |resp| return resp,
+            // A PreRequest hook (the binary feature's switches) refuses here.
+            .err => |e| return ctx.fail_err(e),
             else => {},
         }
     }
@@ -1439,6 +1501,14 @@ pub fn make_request_util(ctx: *Context) E!*Response {
     } else |_| {
         response.err = ctx.take_err();
         out_resp = response;
+    }
+
+    // A source that failed while the transport read it says why; the
+    // transport's own report names only itself.
+    if (ctx.plan) |plan| {
+        if (plan.failure) |f| {
+            if (out_resp.err != null) out_resp.err = f;
+        }
     }
 
     spec.step = "postrequest";
@@ -1726,7 +1796,14 @@ fn lifted_raw_body(ctx: *Context) Value {
     var out: Value = h.vnull();
     for (ctx.sources orelse &.{}) |l| {
         if (!std.mem.eql(u8, l.name, RAW_BODY)) continue;
-        if (l.source) |src| return h.vstr(src.data);
+        if (l.source) |src| {
+            if (!src.streams()) return h.vstr(src.data);
+            const parts = h.A().alloc(binary.PlanPart, 1) catch unreachable;
+            parts[0] = .{ .source = src };
+            const plan = binary.BodyPlan.make(parts, src.ty);
+            ctx.plan = plan;
+            return plan.to_value();
+        }
         out = l.data;
     }
     return out;
@@ -1751,6 +1828,7 @@ fn encode_body(ctx: *Context, kind: []const u8, data: Value) E!Value {
             h.setp(headers, "content-type", h.vstr(encoded.ty));
         }
     }
+    if (encoded.plan) |plan| ctx.plan = plan;
     return encoded.body;
 }
 

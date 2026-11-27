@@ -3,6 +3,7 @@
 from __future__ import annotations
 from projectname_sdk.core.response import ProjectNameResponse
 from projectname_sdk.core.result import ProjectNameResult
+from projectname_sdk.core.binary_source import BodyPlan
 
 
 def make_request_util(ctx):
@@ -50,7 +51,18 @@ def make_request_util(ctx):
     else:
         response.err = ctx.make_error("request_invalid_response", "response: invalid type")
 
+    # A source that failed while the transport read it says why; the
+    # transport's own report names only itself.
+    failure = getattr(spec.body, "failure", None) if isinstance(spec.body, BodyPlan) else None
+    if failure is not None and response.err is not None and not _aborted(ctx):
+        response.err = failure
+
     spec.step = "postrequest"
     ctx.response = response
 
     return response, None
+
+
+def _aborted(ctx):
+    signal = getattr(ctx.ctrl, "signal", None)
+    return signal is not None and signal.is_set()

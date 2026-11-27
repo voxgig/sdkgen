@@ -16,6 +16,12 @@ func prepareBodyUtil(ctx *core.Context) any {
 			return err
 		}
 		if isRawRequest(ctx.Point) {
+			raw := ctx.Sources[rawBodyKey]
+			if src, ok := core.AsAnySource(raw); ok {
+				if _, inMemory := core.AsSource(raw); !inMemory {
+					return &core.BodyPlan{Parts: []any{src}, Type: src.SourceType()}
+				}
+			}
 			return rawBody(ctx.Sources)
 		}
 		body := ctx.Utility.TransformRequest(ctx)

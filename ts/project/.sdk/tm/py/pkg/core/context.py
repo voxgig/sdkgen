@@ -58,6 +58,10 @@ class ProjectNameContext:
                 self.ctrl.paging = ctrl_raw["paging"]
             if isinstance(ctrl_raw.get("transfer"), dict):
                 self.ctrl.transfer = ctrl_raw["transfer"]
+            if callable(ctrl_raw.get("progress")):
+                self.ctrl.progress = ctrl_raw["progress"]
+            if ctrl_raw.get("signal") is not None:
+                self.ctrl.signal = ctrl_raw["signal"]
         elif (basectx is not None and basectx.ctrl is not None
               and get_ctx_prop(ctxmap, "opname") is None):
             self.ctrl = basectx.ctrl
@@ -135,6 +139,9 @@ class ProjectNameContext:
         # The values of the point's binary fields, lifted out of reqdata;
         # None until the lift has run.
         self.sources = None
+
+        # A binary handle's transfer: the control's own record, counted in place.
+        self.transfer = getattr(self.ctrl, "transfer", None)
 
         # Point
         pt = get_ctx_prop(ctxmap, "point")

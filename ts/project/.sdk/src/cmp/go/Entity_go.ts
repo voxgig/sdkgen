@@ -105,7 +105,7 @@ ${slotConsts}
 `}
 // Binary reaches the entity's bytes by slot: they never enter its data.
 func (e *${cls}) Binary(${slotParam}) *codec.BinaryHandle {
-	return codec.NewBinaryHandle(e, ${slotsVar}, ${slotArg})
+	return codec.NewBinaryHandle(e, e.client, e.entctx, ${slotsVar}, ${slotArg})
 }
 `),
 

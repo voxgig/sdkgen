@@ -32,6 +32,14 @@ function Response.new(resmap)
 
   self.body = vs.getprop(resmap, "body")
 
+  -- A reader of the body, its headers readable before the first byte: an
+  -- ltn12 source answering the next chunk, or a source given as the body.
+  local stream = vs.getprop(resmap, "stream")
+  self.stream = type(stream) == "function" and stream
+    or (type(self.body) == "function" and self.body or nil)
+  local cancel = vs.getprop(resmap, "cancel")
+  self.cancel = type(cancel) == "function" and cancel or nil
+
   -- Set by a transport that could not read a non-blank body as JSON.
   self.unreadable = vs.getprop(resmap, "unreadable") == true
 

@@ -1,10 +1,12 @@
 ;; ProjectName SDK binary handle: an entity's named bytes.
 ;;
-;; Each call is one run of the entity's own operation on the slot's point; in
-;; core only whole, in-memory bodies move. A slot is the action whose points
-;; move its bytes ("" for the entity's own) and the operations that read and
-;; write them: {"action" "read" "write"}. `ops` maps an operation name to the
-;; entity namespace's function.
+;; Each call is one run of the entity's own operation on the slot's point. In
+;; core only whole, in-memory bodies move; with the binary feature active,
+;; every call is the feature's, given the call {:entity :slot :op :select
+;; :direction :ops}. A slot is the action whose points move its bytes (""
+;; for the entity's own) and the operations that read and write them:
+;; {"action" "read" "write"}. `ops` maps an operation name to the entity
+;; namespace's function. Options are a map, keyword or string keys.
 (ns sdk.codec.handle
   (:refer-clojure :exclude [bytes])
   (:require [voxgig.struct :as vs]
@@ -35,42 +37,96 @@
                                      (if (= "read" way) "read" "written") "."))
       :else d)))
 
-(defn- select [d] (if (= "" (get d "action")) (vs/jm) (vs/jm "$action" (get d "action"))))
+;; Options as a map with string keys.
+(defn options [opts]
+  (if (instance? java.util.Map opts)
+    (into {} (map (fn [^java.util.Map$Entry e]
+                    (let [k (.getKey e) v (.getValue e)]
+                      [(if (keyword? k) (name k) (str k)) (if (and (map? v) (not (record? v))) (options v) v)]))
+                  (.entrySet ^java.util.Map opts)))
+    {}))
 
-;; The caller's control, with the transfer beside its own keys.
-(defn- call [h opname arg ctrl transfer]
+(defn- call [h way]
+  (let [d (direction h way)]
+    {:entity (:entity h) :slot (:slot h) :op (get d way) :ops (:ops h) :direction way
+     :select (if (= "" (get d "action")) (vs/jm) (vs/jm "$action" (get d "action")))}))
+
+;; One run of the entity's operation: the caller's control, with the
+;; transfer beside its own keys.
+(defn run [c arg ctrl transfer]
   (let [out (vs/jm)]
     (when (instance? java.util.Map ctrl)
       (doseq [^java.util.Map$Entry e (.entrySet ^java.util.Map ctrl)]
         (.put ^java.util.Map out (let [k (.getKey e)] (if (keyword? k) (name k) k)) (.getValue e))))
     (.put ^java.util.Map out "transfer" transfer)
-    ((get (:ops h) opname) (:entity h) arg out)))
+    ((get (:ops c) (:op c)) (:entity c) arg out)))
 
-(defn- range-of [opts]
-  (when (instance? java.util.Map opts)
-    (or (.get ^java.util.Map opts :range) (.get ^java.util.Map opts "range"))))
+(defn- feature [h]
+  (let [client (:_client (:entity h))]
+    (when client (core/client-track client :_binary))))
 
-;; The whole body, within maxBuffer.
+(defn- feature! [h what]
+  (or (feature h) (inactive h what)))
+
+(defn- method [f k] (get @f k))
+
+;; The whole body, or one range of it, within maxBuffer.
 (defn bytes
   ([h] (bytes h nil nil))
   ([h opts] (bytes h opts nil))
   ([h opts ctrl]
-   (when (some? (range-of opts)) (inactive h "read a range"))
-   (let [d (direction h "read")
-         transfer (vs/jm "slot" (:slot h) "direction" "read")]
-     (call h (get d "read") (select d) ctrl transfer)
-     (or (vs/getprop transfer "bytes") (byte-array 0)))))
+   (let [c (call h "read") opts (options opts)]
+     (if-let [f (feature h)]
+       ((method f "bytes") c opts ctrl)
+       (do
+         (when (some? (get opts "range")) (inactive h "read a range"))
+         (let [transfer (vs/jm "slot" (:slot h) "direction" "read")]
+           (run c (:select c) ctrl transfer)
+           (or (vs/getprop transfer "bytes") (byte-array 0))))))))
 
-;; Sends in-memory content as the slot's body; resolves to the entity.
+;; Sends a source as the slot's body; resolves to the entity.
 (defn put
-  ([h source] (put h source nil))
-  ([h source ctrl]
-   (let [d (direction h "write")
-         arg (select d)]
-     (.put ^java.util.Map arg "$body" source)
-     (call h (get d "write") arg ctrl (vs/jm "slot" (:slot h) "direction" "write"))
-     (:entity h))))
+  ([h source] (put h source nil nil))
+  ([h source opts] (put h source opts nil))
+  ([h source opts ctrl]
+   (let [c (call h "write")]
+     (if-let [f (feature h)]
+       ((method f "put") c source (options opts) ctrl)
+       (let [arg (vs/clone (:select c))]
+         (.put ^java.util.Map arg "$body" source)
+         (run c arg ctrl (vs/jm "slot" (:slot h) "direction" "write"))
+         (:entity h))))))
 
-(defn save [h & _] (inactive h "save"))
-(defn stream [h & _] (inactive h "stream"))
-(defn open [h & _] (inactive h "open"))
+;; The body as it arrives, at constant memory: a seq of byte arrays.
+(defn stream
+  ([h] (stream h nil nil))
+  ([h opts] (stream h opts nil))
+  ([h opts ctrl] ((method (feature! h "stream") "stream") (call h "read") (options opts) ctrl)))
+
+(defn open
+  ([h] (open h nil nil))
+  ([h opts] (open h opts nil))
+  ([h opts ctrl] ((method (feature! h "open") "stream") (call h "read") (options opts) ctrl)))
+
+;; The body given to a function per chunk, or written to an OutputStream;
+;; resolves to the entity.
+(defn pipe
+  ([h sink] (pipe h sink nil nil))
+  ([h sink opts] (pipe h sink opts nil))
+  ([h sink opts ctrl] ((method (feature! h "pipe") "pipe") (call h "read") sink (options opts) ctrl)))
+
+;; The body written to the caller's path; resolves to the entity.
+(defn save
+  ([h path] (save h path nil nil))
+  ([h path opts] (save h path opts nil))
+  ([h path opts ctrl] ((method (feature! h "save") "save") (call h "read") path (options opts) ctrl)))
+
+;; Under the server's name, once made safe; resolves to the entity.
+(defn save-into
+  ([h dir] (save-into h dir nil nil))
+  ([h dir opts] (save-into h dir opts nil))
+  ([h dir opts ctrl] ((method (feature! h "save-into") "save-into") (call h "read") dir (options opts) ctrl)))
+
+;; What the server said of the last completed transfer of this slot.
+(defn info [h]
+  (when-let [f (feature h)] ((method f "info") (:entity h) (:slot h))))

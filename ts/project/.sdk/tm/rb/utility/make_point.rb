@@ -5,7 +5,7 @@ require_relative '../core/error'
 require_relative 'param'
 require_relative 'prepare_method'
 require_relative 'op_key'
-require_relative 'binary'
+require_relative 'binary_utility'
 module ProjectNameUtilities
   # The path parameters of a point that neither the call nor the entity gives
   # a value for, looked up as prepare_params looks them up.

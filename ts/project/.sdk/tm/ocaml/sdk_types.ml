@@ -34,13 +34,34 @@ exception Sdk_error_exc of sdk_error
  * that called the codec turns it into the operation's error. *)
 exception Body_error of sdk_error
 
-(* File content a caller hands the SDK, held as given. A string here is
- * content, never a path. OCaml's string is the byte carrier: the request
- * body is a `Str` and system.fetch carries it as one. *)
+(* File content a caller hands the SDK. A string is content, never a path,
+ * and OCaml's string is the byte carrier. Every source answers its size when
+ * known, whether it can be read again, and a fresh pull reader for one
+ * attempt (`Some chunk` until `None`). Only a plugin builds a `stream` or a
+ * `path` source; `bs_data` holds a `bytes` source's content. *)
 type binary_source = {
+  bs_kind : string;
   bs_data : string;
   bs_name : string option;
   bs_type : string option;
+  bs_size : int option;
+  bs_replayable : bool;
+  bs_spent : unit -> bool;
+  bs_open : unit -> (unit -> string option);
+}
+
+(* A body sent from its sources as the transport reads it: literal bytes
+ * and sources in wire order. A source's failure while the transport reads
+ * it is kept, to be reported in place of the transport's own. *)
+type plan_part = PBytes of string | PSource of binary_source
+
+(* What an encoder answers: the body's bytes, or a plan when a part streams. *)
+type encoded_body = EBytes of string | EPlan of body_plan
+
+and body_plan = {
+  bp_parts : plan_part list;
+  bp_type : string option;
+  mutable bp_failure : sdk_error option;
 }
 
 (* A value lifted out of the request data under a binary name: a source the
@@ -92,6 +113,8 @@ and spec = {
   (* The query parameters prepare_auth placed: the credential, which the
    * request sends and the entity's match leaves out. *)
   mutable sp_authquery : string list;
+  (* A body streamed from its sources, in place of sp_body. *)
+  mutable sp_plan : body_plan option;
 }
 
 and response = {
@@ -103,6 +126,10 @@ and response = {
   mutable rs_err : sdk_error option;
   (* Set by a transport that could not read a non-blank body as JSON. *)
   mutable rs_unreadable : bool;
+  (* A reader of the body (a Func answering Str chunks, then Noval), its
+   * headers readable before the first byte; and how to release it unread. *)
+  mutable rs_stream : value;
+  mutable rs_cancel : value;
 }
 
 and result = {
@@ -193,8 +220,8 @@ and utility = {
 }
 
 and codec = {
-  cd_form : (ctx -> value -> (string * lifted) list -> (string * string, sdk_error) Stdlib.result) option;
-  cd_multipart : (ctx -> value -> (string * lifted) list -> (string * string, sdk_error) Stdlib.result) option;
+  cd_form : (ctx -> value -> (string * lifted) list -> (string * encoded_body, sdk_error) Stdlib.result) option;
+  cd_multipart : (ctx -> value -> (string * lifted) list -> (string * encoded_body, sdk_error) Stdlib.result) option;
   cd_raw : (ctx -> unit) option;
 }
 
@@ -221,6 +248,8 @@ and sdk_client = {
    * struct Map keyed by feature name. Reference-stable so a feature can grab
    * its bucket once and keep mutating it. *)
   mutable cl_track : value;
+  (* The active binary feature, which a binary handle delegates to. *)
+  mutable cl_binary : binary_api option;
 }
 
 and entity_obj = {
@@ -264,11 +293,93 @@ and entity_obj = {
  * A read answers the bytes as a string, the target's byte carrier. *)
 and binary_handle = {
   bh_name : string;
-  bh_bytes : ?range:value -> ?ctrl:value -> unit -> string;
-  bh_put : ?ctrl:value -> binary_source -> entity_obj;
-  bh_save : unit -> unit;
-  bh_stream : unit -> unit;
-  bh_open : unit -> unit;
+  bh_bytes : ?opts:value -> ?ctrl:value -> unit -> string;
+  bh_put : ?opts:value -> ?ctrl:value -> binary_source -> entity_obj;
+  bh_stream : ?opts:value -> ?ctrl:value -> unit -> binary_reader;
+  bh_open : ?opts:value -> ?ctrl:value -> unit -> binary_reader;
+  bh_pipe : ?opts:value -> ?ctrl:value -> binary_sink -> entity_obj;
+  bh_save : ?opts:value -> ?ctrl:value -> string -> entity_obj;
+  bh_save_into : ?opts:value -> ?ctrl:value -> string -> entity_obj;
+  bh_info : unit -> transfer_info option;
+}
+
+(* A download as it arrives: `br_read` answers chunks until None, and its
+ * last read verifies the length and the digest. *)
+and binary_reader = {
+  br_read : unit -> string option;
+  br_info : unit -> transfer_info option;
+  br_cancel : unit -> unit;
+}
+
+(* Where pipe() writes: a callback per chunk, or a channel the caller opened. *)
+and binary_sink = Sink_fn of (string -> unit) | Sink_channel of out_channel
+
+(* What the server said of a transfer: plain data, copied out by info(). *)
+and transfer_info = {
+  mutable ti_status : int;
+  mutable ti_name : string option;
+  mutable ti_size : int option;
+  mutable ti_type : string option;
+  mutable ti_etag : string option;
+  mutable ti_digest : (string * bool) option;
+  mutable ti_range : (int * int * int option) option;
+}
+
+(* A handle call as the feature receives it. *)
+and binary_call = {
+  bc_entity : entity_obj;
+  bc_slot : string;
+  bc_op : string;
+  bc_select : value;
+  bc_direction : string;
+}
+
+(* The active feature as the handle and the source constructors reach it:
+ * each method takes the call, its options map and the caller's control. *)
+and binary_api = {
+  ba_bytes : binary_call -> value -> value -> string;
+  ba_put : binary_call -> binary_source -> value -> value -> entity_obj;
+  ba_stream : binary_call -> value -> value -> binary_reader;
+  ba_pipe : binary_call -> binary_sink -> value -> value -> entity_obj;
+  ba_save : binary_call -> string -> value -> value -> entity_obj;
+  ba_save_into : binary_call -> string -> value -> value -> entity_obj;
+  ba_info : entity_obj -> string -> transfer_info option;
+  ba_plugins : binary_plugin list;
+}
+
+(* The feature's plugins, as Config lists the active ones. The feature never
+ * names a plugin module, so a trimmed plugin leaves nothing dangling. *)
+and binary_plugin =
+  | Stream_plugin of stream_plugin
+  | Fs_plugin of fs_plugin
+  | Digest_plugin of digest_plugin
+
+and sink_ops = {
+  so_write : string -> unit;
+  so_commit : unit -> unit;
+  so_abort : unit -> unit;
+}
+
+and stream_plugin = {
+  sm_source : ?size:int -> ?name:string -> ?type_:string -> (unit -> string option) -> binary_source;
+  sm_sink : binary_sink -> sink_ops;
+}
+
+and fs_plugin = {
+  fp_source : ?name:string -> ?type_:string -> string -> binary_source;
+  fp_target : string -> bool -> string;
+  fp_directory : string -> string;
+  fp_inside : string -> string -> string;
+  fp_sink : string -> bool -> sink_ops;
+}
+
+and digest_plugin = {
+  dg_hasher : string -> hasher;
+}
+
+and hasher = {
+  hs_update : string -> unit;
+  hs_digest : unit -> string;
 }
 
 (* Construction spec for a context (py passes an untyped ctxmap dict that

@@ -57,6 +57,14 @@ pub fn read_bounded(ctx: *Context, response: *Response, max: usize, code: []cons
 pub fn read_raw(ctx: *Context) err.E!void {
     const response = ctx.response orelse return;
     const result = ctx.result orelse return;
+    // The binary feature's copy, when it moves this transfer.
+    if (ctx.transfer()) |t| {
+        if (t.receive) |recv| {
+            result.body = h.vnull();
+            return recv.call(recv.ptr, ctx, response);
+        }
+    }
+
     const max = binary.max_buffer(ctx);
     const rs = h.getp(ctx.point, "response");
 

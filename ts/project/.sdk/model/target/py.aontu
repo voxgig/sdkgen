@@ -8,12 +8,12 @@ main: kit: target: py: {
   base: 'BASE'
   srcfeature: false
 
-  codec: tier: 'encoded'
+  codec: tier: 'streamed'
 
   # Applicability (docs/design/feature-tags.md). A vendored sekreto port
   # lives in this target's feature container (tm/py/pkg/feature/secrets/),
   # so a feature that resolves secrets through sekreto can apply here.
-  provides: { sekreto: true, schema: true }
+  provides: { sekreto: true, schema: true, binary: true }
 
   # Files earlier toolchains generated that this target has RETIRED
   # (vendor-tag rollout): the struct-corpus runner (test/runner.py is

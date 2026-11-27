@@ -119,7 +119,11 @@ public static partial class SdkUtility
         if (StructUtils.GetProp(StructUtils.GetProp(ctx.Point, "response"), "binary") is true)
         {
             result.Body = null;
-            if (transfer != null && "read".Equals(transfer.GetValueOrDefault("direction")))
+            if (transfer?.GetValueOrDefault("receive") is Action<Context, Response> receive && response != null)
+            {
+                receive(ctx, response);
+            }
+            else if (transfer != null && "read".Equals(transfer.GetValueOrDefault("direction")))
             {
                 transfer["bytes"] = ReadBounded(ctx, response, max, "binary_too_large");
             }

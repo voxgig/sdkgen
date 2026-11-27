@@ -82,7 +82,9 @@ object RawCodec {
 
     if (java.lang.Boolean.TRUE == Struct.getprop(Struct.getprop(ctx.point, "response"), "binary")) {
       result.body = null
-      if (transfer != null && "read" == transfer.get("direction"))
+      if (transfer != null && transfer.get("receive").isInstanceOf[Function2[_, _, _]])
+        transfer.get("receive").asInstanceOf[(Context, Response) => Unit](ctx, response)
+      else if (transfer != null && "read" == transfer.get("direction"))
         transfer.put("bytes", readBounded(ctx, response, max, "binary_too_large"))
       else cancel(if (response == null) null else response.body)
       return

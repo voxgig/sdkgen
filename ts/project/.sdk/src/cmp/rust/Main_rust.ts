@@ -128,6 +128,11 @@ pub mod base;
         return
       }
 
+      if ('binary' === feat.name) {
+        BinaryPlugins({ target, declared })
+        return
+      }
+
       const mods = new Set<string>()
       const syms = new Set<string>()
 
@@ -241,6 +246,38 @@ pub fn test() -> Rc<${model.const.Name}SDK> {
 `)
   })
 
+})
+
+
+// feature/binary/plugin/mod.rs: the binary feature's plugin table, one module
+// per ACTIVE plugin, so a trimmed plugin's folder is never named.
+const BinaryPlugins = cmp(function BinaryPlugins(props: any) {
+  const { target, declared } = props
+  const active: Record<string, string> = {}
+  each(declared, (plugin: any) => {
+    if (true !== plugin.active) return
+    for (const one of Object.values(plugin.def?.rust || {})) {
+      active[plugin.key$] = String(one).split('/').slice(-2, -1)[0]
+    }
+  })
+  const slot = (name: string) => null == active[name] ? 'None' :
+    'Some(' + active[name] + '::plugin())'
+
+  Folder({ name: 'binary/plugin' }, () => {
+    File({ name: 'mod.' + target.ext }, () => {
+      Content(`// The binary feature's active plugins (generated - see Main_rust).
+
+${Object.values(active).sort().map((m) => 'pub mod ' + m + ';\n').join('')}
+pub fn plugins() -> super::Plugins {
+    super::Plugins {
+        stream: ${slot('stream')},
+        fs: ${slot('fs')},
+        digest: ${slot('digest')},
+    }
+}
+`)
+    })
+  })
 })
 
 

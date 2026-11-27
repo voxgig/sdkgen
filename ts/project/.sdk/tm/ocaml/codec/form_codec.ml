@@ -17,17 +17,26 @@ let escape (bytes : string) : string =
       | c -> Buffer.add_string b (Printf.sprintf "%%%02X" (Char.code c))) bytes;
   Buffer.contents b
 
-(* No blob or stream exists to refuse here: a string is the only carrier. *)
-let value_bytes (l : lifted) : string =
+(* A stream or a file is refused here: a form body is built whole. *)
+let value_bytes (name : string) (l : lifted) : (string, sdk_error) Stdlib.result =
   match l with
-  | LSource s -> s.bs_data
-  | LValue v -> Sdk_binary.item_text v
+  | LSource s when Sdk_binary.in_memory s -> Ok s.bs_data
+  | LSource _ ->
+    Error (mk_error "binary_source_refused"
+             ("The form field \"" ^ name ^
+              "\" holds a Blob or a stream, which a form body cannot carry: pass its bytes."))
+  | LValue v -> Ok (Sdk_binary.item_text v)
 
 let encode (ctx : ctx) (data : value) (lifted : (string * lifted) list)
-  : (string * string, sdk_error) Stdlib.result =
+  : (string * encoded_body, sdk_error) Stdlib.result =
   let body = getp ctx.c_point "body" in
-  let pairs = List.map (fun (it : Sdk_binary.body_item) ->
-      escape it.it_name ^ "=" ^ escape (value_bytes it.it_value))
-      (Sdk_binary.body_items body data lifted) in
+  let rec pairs acc = function
+    | [] -> Ok (List.rev acc)
+    | (it : Sdk_binary.body_item) :: rest ->
+      (match value_bytes it.it_name it.it_value with
+       | Error e -> Error e
+       | Ok v -> pairs ((escape it.it_name ^ "=" ^ escape v) :: acc) rest) in
   let media = match getp body "media" with Str m when m <> "" -> m | _ -> form_media in
-  Ok (media, String.concat "&" pairs)
+  match pairs [] (Sdk_binary.body_items body data lifted) with
+  | Error e -> Error e
+  | Ok items -> Ok (media, EBytes (String.concat "&" items))

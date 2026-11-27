@@ -112,6 +112,7 @@ our $DefaultHttpFetch = sub {
     my $next = $follow && defined $location && !ref $location && $hops < $REDIRECT_MAX
       && (grep { $_ == $res->{status} } @REDIRECT_STATUS) ? resolve_location($url, $location) : undef;
     return ($res, $err) unless defined $next;
+    $res->{cancel}->() if ref $res->{cancel} eq 'CODE';
     if (_origin($next) ne _origin($url)) {
       return ($res, $err) if defined $fetchdef->{body};
       my $headers = Voxgig::Struct::ismap($fetchdef->{headers}) ? $fetchdef->{headers} : {};
@@ -156,6 +157,10 @@ sub _send_once {
     utf8::encode($content) if utf8::is_utf8($content);
     $opts->{content} = $content;
   }
+  # The transport contract's request reader: HTTP::Tiny reads it as it sends.
+  elsif (ref $body eq 'CODE') {
+    $opts->{content} = $body;
+  }
 
   my %new_args = (max_redirect => 0);
   # Both keys: HTTP::Tiny lets the environment override its generic proxy.
@@ -163,8 +168,14 @@ sub _send_once {
     if defined $fetchdef->{proxy} && !ref $fetchdef->{proxy}
       && length $fetchdef->{proxy};
 
+  my $tiny = _http_client(%new_args);
+  my $transfer = $fetchdef->{transfer};
+  return _stream_once($tiny, $method, $fullurl, $opts)
+    if ref $transfer eq 'HASH' && 'read' eq ($transfer->{direction} // '')
+      && $tiny->can('_open_handle') && $tiny->can('_prepare_headers_and_cb');
+
   # A request that got no answer fails the operation.
-  my $res = eval { _http_client(%new_args)->request($method, $fullurl, $opts) };
+  my $res = eval { $tiny->request($method, $fullurl, $opts) };
   if (!$res) {
     my $e = (defined $@ && length $@) ? "$@" : 'request failed';
     $e =~ s/\s+\z//;
@@ -212,6 +223,100 @@ sub _send_once {
     'json' => sub { $captured },
     'body' => $content,
     'unreadable' => $unreadable,
+  }, undef);
+}
+
+# A file transfer's download, read as it is taken: the transport contract's
+# response `stream`, a coderef answering the next chunk and undef at the end,
+# with the headers known before the first byte. HTTP::Tiny's public request
+# reads a whole body before it returns, so this drives its connection
+# methods itself, as its own `request` does, and reads one socket read at a
+# time. `cancel` closes the connection.
+sub _stream_once {
+  my ($tiny, $method, $url, $args) = @_;
+  my ($handle, $res);
+  my $sent = eval {
+    my ($scheme, $host, $port, $path_query, $auth) = $tiny->_split_url($url);
+    my $request = {
+      method => $method, scheme => $scheme, host => $host, port => $port,
+      host_port => ($port == ('https' eq $scheme ? 443 : 80) ? $host : "$host:$port"),
+      uri => $path_query, headers => {},
+    };
+    $handle = $tiny->_open_handle($request, $scheme, $host, $port, $host);
+    $tiny->_prepare_headers_and_cb($request, $args, $url, $auth);
+    $request->{headers}{connection} = 'close';
+    $handle->write_request($request);
+    do { $res = $handle->read_response_header } until substr($res->{status}, 0, 1) ne '1';
+    1;
+  };
+  unless ($sent) {
+    my $e = "$@";
+    $e =~ s/\s+\z//;
+    $handle->close if $handle;
+    return (undef, length $e ? $e : 'request failed');
+  }
+
+  my $headers = {};
+  for my $k (keys %{ $res->{headers} || {} }) {
+    my $v = $res->{headers}{$k};
+    $headers->{lc "$k"} = ref $v eq 'ARRAY' ? join(', ', @$v) : $v;
+  }
+
+  my $some = sub {
+    my ($max) = @_;
+    return substr($handle->{rbuf}, 0, $max, '') if length $handle->{rbuf};
+    $handle->can_read or die "Timed out while waiting for socket to become ready for reading\n";
+    my $r = sysread($handle->{fh}, my $buf, $max);
+    die "Could not read from socket: '$!'\n" unless defined $r;
+    return $r ? $buf : '';
+  };
+
+  my $te = $headers->{'transfer-encoding'} // '';
+  my $length = $headers->{'content-length'};
+  my $none = 'HEAD' eq $method || $res->{status} =~ /^[23]04$/;
+  my ($left, $done) = (($length // '') =~ /\A\d+\z/ ? $length : undef, $none ? 1 : 0);
+  my $chunked = $te =~ /chunked/i;
+  my $inchunk = 0;
+
+  my $stream = sub {
+    return undef if $done;
+    my $chunk;
+    if ($chunked) {
+      if (0 == $inchunk) {
+        my $head = $handle->readline;
+        $head =~ /\A([A-Fa-f0-9]+)/ or die "Malformed chunk head\n";
+        $inchunk = hex $1;
+        if (0 == $inchunk) {
+          $handle->read_header_lines;
+          $done = 1;
+          $handle->close;
+          return undef;
+        }
+      }
+      $chunk = $some->($inchunk < 65536 ? $inchunk : 65536);
+      die "Unexpected end of stream\n" unless length $chunk;
+      $inchunk -= length $chunk;
+      $handle->read(2) if 0 == $inchunk;
+    }
+    else {
+      $chunk = $some->(defined $left && $left < 65536 ? $left : 65536);
+      $left -= length $chunk if defined $left;
+      if (!length $chunk || (defined $left && 0 == $left)) {
+        $done = 1;
+        $handle->close;
+      }
+      return undef unless length $chunk;
+    }
+    return $chunk;
+  };
+
+  return ({
+    'status' => int($res->{status} || 0),
+    'statusText' => (defined $res->{reason} ? "$res->{reason}" : ''),
+    'headers' => $headers,
+    'stream' => $stream,
+    'cancel' => sub { $done = 1; $handle->close if $handle },
+    'json' => sub { undef },
   }, undef);
 }
 

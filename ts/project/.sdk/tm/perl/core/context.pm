@@ -48,6 +48,10 @@ sub new {
     $self->{ctrl}{actor} = $ctrl_raw->{actor} if exists $ctrl_raw->{actor};
     $self->{ctrl}{paging} = $ctrl_raw->{paging} if Voxgig::Struct::ismap($ctrl_raw->{paging});
     $self->{ctrl}{transfer} = $ctrl_raw->{transfer} if Voxgig::Struct::ismap($ctrl_raw->{transfer});
+    $self->{ctrl}{progress} = $ctrl_raw->{progress} if ref $ctrl_raw->{progress} eq 'CODE';
+    # Perl's cancellation primitive: a coderef answering true once the call
+    # is to stop, asked between chunks.
+    $self->{ctrl}{signal} = $ctrl_raw->{signal} if ref $ctrl_raw->{signal} eq 'CODE';
   }
   elsif ($basectx && $basectx->{ctrl}
       && !defined ProjectNameHelpers::get_ctx_prop($ctxmap, 'opname')) {
@@ -83,6 +87,9 @@ sub new {
   # The values of the point's binary fields, lifted out of reqdata.
   my $src = $gcp->($ctxmap, 'sources');
   $self->{sources} = Voxgig::Struct::ismap($src) ? $src : undef;
+
+  # A binary handle's transfer: the control's own record, counted in place.
+  $self->{transfer} = $self->{ctrl}{transfer};
 
   my $pt = $gcp->($ctxmap, 'point');
   $self->{point} = Voxgig::Struct::ismap($pt) ? $pt : ($basectx ? $basectx->{point} : undef);

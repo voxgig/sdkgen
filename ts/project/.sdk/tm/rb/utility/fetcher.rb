@@ -5,6 +5,48 @@ require 'uri'
 require 'json'
 require 'zlib'
 
+# A response body as it arrives: each chunk read from the connection when the
+# caller takes it, so nothing is held but the chunk in hand.
+class ProjectNameResponseStream
+  class Cancelled < StandardError; end
+
+  def initialize(fiber)
+    @fiber = fiber
+    @done = false
+  end
+
+  def each
+    until @done
+      kind, chunk = @fiber.resume(:next)
+      if kind == :chunk
+        yield chunk.b
+      else
+        @done = true
+      end
+    end
+  rescue StandardError
+    @done = true
+    raise
+  end
+
+  # Releases the connection without reading the rest.
+  def close
+    return if @done
+    @done = true
+    @fiber.resume(:cancel) if @fiber.alive?
+  rescue StandardError
+    nil
+  end
+
+  def to_h
+    { "binary$" => "stream" }
+  end
+
+  def inspect
+    "ResponseStream"
+  end
+end
+
 module ProjectNameUtilities
   # Started Net::HTTP connections keyed by scheme, host, port and proxy,
   # checked out for one request and returned. A Net::HTTP serves one
@@ -143,6 +185,78 @@ module ProjectNameUtilities
     end
   end
 
+  # A download of a binary transfer is answered as a stream: its headers
+  # first, its body read as the caller takes it.
+  def self.streamed_read?(fetchdef)
+    transfer = fetchdef["transfer"]
+    transfer.is_a?(Hash) && transfer["direction"] == "read"
+  end
+
+  def self.response_headers(resp)
+    out = {}
+    resp.each_header { |k, v| out[k.downcase] = v }
+    out
+  end
+
+  # Net::HTTP reads a body only inside the block a request is given, so the
+  # request runs in a Fiber that hands out its headers, then one chunk per
+  # resume. A connection of its own is closed when the body ends or is
+  # cancelled. A redirect or an error status is read whole, as before.
+  def self.stream_fetch(uri, proxy, request)
+    http = if proxy
+             purl = URI.parse(proxy)
+             Net::HTTP.new(uri.host, uri.port, purl.host, purl.port, purl.user, purl.password)
+           else
+             Net::HTTP.new(uri.host, uri.port)
+           end
+    http.use_ssl = (uri.scheme == "https")
+    fiber = Fiber.new do
+      begin
+        http.start
+        http.request(request) do |res|
+          res.decode_content = false
+          raise ProjectNameResponseStream::Cancelled if Fiber.yield([:head, res]) == :cancel
+          res.read_body do |chunk|
+            raise ProjectNameResponseStream::Cancelled if Fiber.yield([:chunk, chunk]) == :cancel
+          end
+        end
+        [:end]
+      rescue ProjectNameResponseStream::Cancelled
+        [:end]
+      ensure
+        ProjectNameUtilities.http_discard(http)
+      end
+    end
+
+    kind, resp = fiber.resume
+    raise IOError, "no response" unless kind == :head
+    stream = ProjectNameResponseStream.new(fiber)
+    headers = response_headers(resp)
+    status = resp.code.to_i
+    unless (200..299).cover?(status)
+      body = +""
+      stream.each { |chunk| body << chunk }
+      body = decode_body(body.b, headers["content-encoding"].to_s.strip.downcase)
+      json_body = begin
+        body.strip.empty? ? nil : JSON.parse(body)
+      rescue JSON::ParserError
+        nil
+      end
+      return {
+        "status" => status, "statusText" => resp.message, "headers" => headers,
+        "json" => -> { json_body }, "body" => body, "unreadable" => false,
+      }, nil
+    end
+
+    return {
+      "status" => status,
+      "statusText" => resp.message,
+      "headers" => headers,
+      "json" => -> { nil },
+      "stream" => stream,
+    }, nil
+  end
+
   DefaultHttpFetch = ->(fullurl, fetchdef) {
     method_str = fetchdef["method"] || "GET"
     body_str = fetchdef["body"]
@@ -180,12 +294,17 @@ module ProjectNameUtilities
       if body_str.is_a?(String)
         request.body = body_str
       elsif body_str.respond_to?(:read)
+        # Read as it is sent: a declared length, else chunked.
         request.body_stream = body_str
-        if body_str.respond_to?(:size)
+        if request['Content-Length'].nil? && body_str.respond_to?(:size) && body_str.size
           request['Content-Length'] = body_str.size.to_s
-        else
+        elsif request['Content-Length'].nil?
           request['Transfer-Encoding'] = 'chunked'
         end
+      end
+
+      if ProjectNameUtilities.streamed_read?(fetchdef)
+        return ProjectNameUtilities.stream_fetch(uri, proxy, request)
       end
 
       http = ProjectNameUtilities.http_checkout(key, uri, proxy)

@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use crate::core::context::Context;
 use crate::core::error::ProjectNameError;
-use crate::core::helpers::setp;
+use crate::core::helpers::{jo, setp};
 use crate::core::result::SdkResult;
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
@@ -28,6 +28,43 @@ pub fn make_fetch_def_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError>
     setp(&fetchdef, "url", Value::str(url));
     setp(&fetchdef, "method", Value::str(spec.borrow().method.clone()));
     setp(&fetchdef, "headers", spec.borrow().headers.clone());
+
+    // A transport wrapper reads the record itself from ctx.transfer(); the
+    // fetch definition names it, as a description.
+    if let Some(t) = ctx.transfer() {
+        let t = t.borrow();
+        setp(&fetchdef, "transfer", jo(vec![
+            ("slot", Value::str(t.slot.clone())),
+            ("direction", Value::str(t.direction.clone())),
+        ]));
+    }
+
+    // A body that streams stays beside the definition, in ctx.plan, as the
+    // closed value union cannot carry a reader: the transport opens it there,
+    // and opens it again for another attempt only when it is replayable.
+    let plan = ctx.plan.borrow().clone();
+    if let Some(plan) = plan {
+        if plan.spent() {
+            return Err(ctx.make_error(
+                "binary_source_spent",
+                "A stream source is read once, and this one has been: build a new one to send it again.",
+            ));
+        }
+        let headers = spec.borrow().headers.clone();
+        if let Value::Map(m) = &headers {
+            let named: Vec<String> =
+                m.borrow().keys().filter(|k| k.eq_ignore_ascii_case("content-length")).cloned().collect();
+            for k in named {
+                m.borrow_mut().shift_remove(&k);
+            }
+            if let Some(size) = plan.size() {
+                setp(&headers, "content-length", Value::str(size.to_string()));
+            }
+        }
+        setp(&fetchdef, "headers", headers);
+        setp(&fetchdef, "body", plan.to_value());
+        return Ok(fetchdef);
+    }
 
     // A list is a raw or encoded body's bytes. A map, any other list, and a scalar on a
     // point that declares a JSON body are JSON.

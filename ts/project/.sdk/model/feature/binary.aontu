@@ -37,9 +37,28 @@ main: kit: feature: binary: {
       needs: {}
       path: [
         'src/feature/binary/plugin/stream/'
+        'feature/binary/plugin/stream/'
+        'pkg/feature/binary/plugin/stream/'
+        'Sources/ProjectNameSDK/feature/binary/plugin/stream/'
+        'lib/projectname/feature/binary/plugin/stream/'
+        'feature/binary/sdk/feature/binary/plugin/stream/'
       ]
       def: ts: { binaryStream: 'src/feature/binary/plugin/stream/StreamPlugin.ts' }
       def: js: { binaryStream: 'src/feature/binary/plugin/stream/StreamPlugin.js' }
+      def: go: { 'stream.Plugin': 'feature/binary/plugin/stream/stream.go' }
+      def: py: { binary_stream: 'pkg/feature/binary/plugin/stream/stream_plugin.py' }
+      def: ocaml: { 'Stream_plugin.plugin': 'feature/binary/plugin/stream/stream_plugin.ml' }
+      def: rb: { ProjectNameBinaryStreamPlugin: 'feature/binary/plugin/stream/stream_plugin.rb' }
+      def: php: { 'ProjectNameBinaryStreamPlugin::plugin': 'feature/binary/plugin/stream/StreamPlugin.php' }
+      def: csharp: { 'BinaryStreamPlugin.Instance': 'feature/binary/plugin/stream/StreamPlugin.cs' }
+      def: swift: { 'BinaryPlugin.stream': 'Sources/ProjectNameSDK/feature/binary/plugin/stream/StreamPlugin.swift' }
+      def: scala: { 'SCALAPACKAGE.feature.binary.StreamPlugin': 'feature/binary/plugin/stream/StreamPlugin.scala' }
+      def: perl: { binaryStream: 'feature/binary/plugin/stream/stream_plugin.pm' }
+      def: lua: { binaryStream: 'feature/binary/plugin/stream/stream_plugin.lua' }
+      def: rust: { 'stream::plugin': 'feature/binary/plugin/stream/mod.rs' }
+      def: zig: { stream: 'feature/binary/plugin/stream/stream.zig' }
+      def: elixir: { 'ProjectName.Feature.Binary.Plugin.Stream.plugin': 'lib/projectname/feature/binary/plugin/stream/stream.ex' }
+      def: clojure: { 'sdk.feature.binary.plugin.stream.stream/plugin': 'feature/binary/sdk/feature/binary/plugin/stream/stream.clj' }
     }
 
     fs: {
@@ -47,9 +66,28 @@ main: kit: feature: binary: {
       needs: { fs: true }
       path: [
         'src/feature/binary/plugin/fs/'
+        'feature/binary/plugin/fs/'
+        'pkg/feature/binary/plugin/fs/'
+        'Sources/ProjectNameSDK/feature/binary/plugin/fs/'
+        'lib/projectname/feature/binary/plugin/fs/'
+        'feature/binary/sdk/feature/binary/plugin/fs/'
       ]
       def: ts: { binaryFs: 'src/feature/binary/plugin/fs/FsPlugin.ts' }
       def: js: { binaryFs: 'src/feature/binary/plugin/fs/FsPlugin.js' }
+      def: go: { 'fs.Plugin': 'feature/binary/plugin/fs/fs.go' }
+      def: py: { binary_fs: 'pkg/feature/binary/plugin/fs/fs_plugin.py' }
+      def: ocaml: { 'Fs_plugin.plugin': 'feature/binary/plugin/fs/fs_plugin.ml' }
+      def: rb: { ProjectNameBinaryFsPlugin: 'feature/binary/plugin/fs/fs_plugin.rb' }
+      def: php: { 'ProjectNameBinaryFsPlugin::plugin': 'feature/binary/plugin/fs/FsPlugin.php' }
+      def: csharp: { 'BinaryFsPlugin.Instance': 'feature/binary/plugin/fs/FsPlugin.cs' }
+      def: swift: { 'BinaryPlugin.fs': 'Sources/ProjectNameSDK/feature/binary/plugin/fs/FsPlugin.swift' }
+      def: scala: { 'SCALAPACKAGE.feature.binary.FsPlugin': 'feature/binary/plugin/fs/FsPlugin.scala' }
+      def: perl: { binaryFs: 'feature/binary/plugin/fs/fs_plugin.pm' }
+      def: lua: { binaryFs: 'feature/binary/plugin/fs/fs_plugin.lua' }
+      def: rust: { 'fs::plugin': 'feature/binary/plugin/fs/mod.rs' }
+      def: zig: { fs: 'feature/binary/plugin/fs/fs.zig' }
+      def: elixir: { 'ProjectName.Feature.Binary.Plugin.Fs.plugin': 'lib/projectname/feature/binary/plugin/fs/fs.ex' }
+      def: clojure: { 'sdk.feature.binary.plugin.fs.fs/plugin': 'feature/binary/sdk/feature/binary/plugin/fs/fs.clj' }
     }
 
     digest: {
@@ -57,9 +95,28 @@ main: kit: feature: binary: {
       needs: { crypto: true }
       path: [
         'src/feature/binary/plugin/digest/'
+        'feature/binary/plugin/digest/'
+        'pkg/feature/binary/plugin/digest/'
+        'Sources/ProjectNameSDK/feature/binary/plugin/digest/'
+        'lib/projectname/feature/binary/plugin/digest/'
+        'feature/binary/sdk/feature/binary/plugin/digest/'
       ]
       def: ts: { binaryDigest: 'src/feature/binary/plugin/digest/DigestPlugin.ts' }
       def: js: { binaryDigest: 'src/feature/binary/plugin/digest/DigestPlugin.js' }
+      def: go: { 'digest.Plugin': 'feature/binary/plugin/digest/digest.go' }
+      def: py: { binary_digest: 'pkg/feature/binary/plugin/digest/digest_plugin.py' }
+      def: ocaml: { 'Digest_plugin.plugin': 'feature/binary/plugin/digest/digest_plugin.ml' }
+      def: rb: { ProjectNameBinaryDigestPlugin: 'feature/binary/plugin/digest/digest_plugin.rb' }
+      def: php: { 'ProjectNameBinaryDigestPlugin::plugin': 'feature/binary/plugin/digest/DigestPlugin.php' }
+      def: csharp: { 'BinaryDigestPlugin.Instance': 'feature/binary/plugin/digest/DigestPlugin.cs' }
+      def: swift: { 'BinaryPlugin.digest': 'Sources/ProjectNameSDK/feature/binary/plugin/digest/DigestPlugin.swift' }
+      def: scala: { 'SCALAPACKAGE.feature.binary.DigestPlugin': 'feature/binary/plugin/digest/DigestPlugin.scala' }
+      def: perl: { binaryDigest: 'feature/binary/plugin/digest/digest_plugin.pm' }
+      def: lua: { binaryDigest: 'feature/binary/plugin/digest/digest_plugin.lua' }
+      def: rust: { 'digest::plugin': 'feature/binary/plugin/digest/mod.rs' }
+      def: zig: { digest: 'feature/binary/plugin/digest/digest.zig' }
+      def: elixir: { 'ProjectName.Feature.Binary.Plugin.Digest.plugin': 'lib/projectname/feature/binary/plugin/digest/digest.ex' }
+      def: clojure: { 'sdk.feature.binary.plugin.digest.digest/plugin': 'feature/binary/sdk/feature/binary/plugin/digest/digest.clj' }
     }
   }
 

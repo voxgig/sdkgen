@@ -65,6 +65,8 @@ public abstract class ProjectNameEntityBase : IEntity
 
     public string GetName() => name;
 
+    internal ProjectNameSDK GetClient() => client;
+
     public abstract IEntity Make();
 
     protected Dictionary<string, object?> CloneOpts()

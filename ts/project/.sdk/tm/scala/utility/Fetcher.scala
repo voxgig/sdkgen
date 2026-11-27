@@ -167,7 +167,11 @@ object Fetcher {
     fetchdef.get("body") match {
       case b: String if b != "" => bodyPublisher = HttpRequest.BodyPublishers.ofString(b)
       case b: Array[Byte] => bodyPublisher = HttpRequest.BodyPublishers.ofByteArray(b)
-      case b: java.io.InputStream => bodyPublisher = HttpRequest.BodyPublishers.ofInputStream(() => b)
+      case b: java.io.InputStream =>
+        // Sent as it is read; sized when the plan declares its length, else chunked.
+        val stream = HttpRequest.BodyPublishers.ofInputStream(() => b)
+        val length = headerLong(fetchdef.get("headers"), "content-length")
+        bodyPublisher = if (0 <= length) HttpRequest.BodyPublishers.fromPublisher(stream, length) else stream
       case _ =>
     }
 
@@ -182,6 +186,8 @@ object Fetcher {
         while (it.hasNext) {
           val e = it.next()
           e.getValue match {
+            // The JDK client sets the length itself, from the body publisher.
+            case _ if "content-length".equalsIgnoreCase(e.getKey) =>
             case v: String =>
               if ("user-agent".equalsIgnoreCase(e.getKey)) hasUA = true
               reqb.setHeader(e.getKey, v)
@@ -269,6 +275,19 @@ object Fetcher {
             throw new UncheckedIOException(
               "response body is not valid " + encoding + " data: " + e.getMessage, e)
         })
+  }
+
+  private def headerLong(headers: Object, name: String): Long = headers match {
+    case hm: JMap[_, _] =>
+      val it = hm.asInstanceOf[JMap[String, Object]].entrySet().iterator()
+      while (it.hasNext) {
+        val e = it.next()
+        if (name.equalsIgnoreCase(e.getKey)) {
+          return try String.valueOf(e.getValue).trim.toLong catch { case _: NumberFormatException => -1L }
+        }
+      }
+      -1L
+    case _ => -1L
   }
 
   // A body read as it arrives, a gzip or deflate Content-Encoding undone.

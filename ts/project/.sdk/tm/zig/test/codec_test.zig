@@ -378,12 +378,15 @@ fn runCase(c: Case) !void {
         },
         .refusals => {
             const inactive = e.inactive orelse return error.NoSlot;
-            for (inactive(e.ptr, "")) |x| try expectCode("binary_feature_inactive", x);
             const bytes = e.bytes.?;
             const put = e.put.?;
-            switch (bytes(e.ptr, "", h.jo(&.{.{ "range", h.vstr("bytes=0-1") }}), h.vnull())) {
-                .err => |x| try expectCode("binary_feature_inactive", x),
-                .ok => return error.NotRefused,
+            // With the binary feature on, these are its to answer.
+            if (client().binaryExt == null) {
+                for (inactive(e.ptr, "")) |x| try expectCode("binary_feature_inactive", x);
+                switch (bytes(e.ptr, "", h.jo(&.{.{ "range", h.vstr("bytes=0-1") }}), h.vnull())) {
+                    .err => |x| try expectCode("binary_feature_inactive", x),
+                    .ok => return error.NotRefused,
+                }
             }
             switch (bytes(e.ptr, "nope", h.vnull(), h.vnull())) {
                 .err => |x| try expectCode("binary_slot_unknown", x),

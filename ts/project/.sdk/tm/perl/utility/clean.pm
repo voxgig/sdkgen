@@ -14,7 +14,7 @@ require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/../schema.pm"));
 require(Cwd::abs_path("$__dir/media.pm"));
-require(Cwd::abs_path("$__dir/binary.pm"));
+require(Cwd::abs_path("$__dir/binary_source.pm"));
 
 # Everything that leaves the pipeline passes through clean: the error, the
 # explain record, the serialised context, and whatever a feature emits.
@@ -208,7 +208,7 @@ sub binary_bodies {
       // ProjectNameHelpers::gp($ctx->{reqdata}, $ProjectNameUtilities::RAW_BODY);
     push @bodies, {
       'live' => $known->(ProjectNameHelpers::gp($ctx->{spec}, 'body'), $raw,
-        (ProjectNameUtilities::is_source($raw) ? $raw->data : undef)),
+        (ProjectNameUtilities::in_memory($raw) ? $raw->data : undef)),
       'type' => (defined $media && !ref $media ? $media : undef),
       'sized' => 1,
     };

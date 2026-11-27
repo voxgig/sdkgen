@@ -416,18 +416,18 @@ describe('codec: core opens no file', () => {
   // The multipart boundary reads the operating system's random source, which
   // is the one file core may open.
   test('no perl codec utility opens a file', () => {
-    for (const rel of ['utility/binary.pm', 'utility/prepare_body.pm', 'utility/make_point.pm',
+    for (const rel of ['utility/binary_source.pm', 'utility/prepare_body.pm', 'utility/make_point.pm',
       'utility/codec/form.pm', 'utility/codec/multipart.pm', 'utility/codec/raw.pm',
       'utility/codec/handle.pm']) {
       const src = readFileSync(Path.join(TM, 'perl', rel), 'utf8')
         .replace(/open\(my \$fh, '<:raw', '\/dev\/urandom'\)/g, '')
-      ok(!/\b(sys)?open(dir)?\s*\(|\bopen\s+my\b|IO::File|File::Slurp|Path::Tiny|-[ef]\s+\$/
+      ok(!/(?<!->)\b(sys)?open(dir)?\s*\(|\bopen\s+my\b|IO::File|File::Slurp|Path::Tiny|-[ef]\s+\$/
         .test(src), 'perl ' + rel + ' opens a file')
     }
   })
 
   test('no lua codec utility opens a file', () => {
-    for (const rel of ['utility/binary.lua', 'utility/prepare_body.lua', 'utility/make_point.lua',
+    for (const rel of ['utility/binary_source.lua', 'utility/prepare_body.lua', 'utility/make_point.lua',
       'utility/codec/form.lua', 'utility/codec/multipart.lua', 'utility/codec/raw.lua',
       'utility/codec/handle.lua']) {
       const src = readFileSync(Path.join(TM, 'lua', rel), 'utf8')
@@ -449,7 +449,7 @@ describe('codec: core opens no file', () => {
 
   // C# has no import to scan: System.IO is implicit, and Stream lives in it.
   test('no csharp codec source touches a file', () => {
-    for (const rel of ['core/BinarySource.cs', 'utility/Binary.cs', 'utility/PrepareBody.cs',
+    for (const rel of ['core/BinarySource.cs', 'utility/BinaryUtility.cs', 'utility/PrepareBody.cs',
       'utility/MakePoint.cs', 'utility/codec/FormCodec.cs', 'utility/codec/MultipartCodec.cs',
       'utility/codec/RawCodec.cs', 'utility/codec/HandleCodec.cs']) {
       const src = readFileSync(Path.join(TM, 'csharp', rel), 'utf8')
@@ -459,7 +459,7 @@ describe('codec: core opens no file', () => {
   })
 
   test('no swift codec source touches a file', () => {
-    for (const rel of ['core/BinarySource.swift', 'utility/Binary.swift', 'utility/Prepare.swift',
+    for (const rel of ['core/BinarySource.swift', 'utility/BinaryUtility.swift', 'utility/Prepare.swift',
       'utility/Make.swift', 'utility/codec/FormCodec.swift', 'utility/codec/MultipartCodec.swift',
       'utility/codec/RawCodec.swift', 'utility/codec/HandleCodec.swift']) {
       const src = readFileSync(Path.join(TM, 'swift', 'Sources', 'ProjectNameSDK', rel), 'utf8')
@@ -469,7 +469,7 @@ describe('codec: core opens no file', () => {
   })
 
   test('no rb codec, lift or handle source reaches the filesystem', () => {
-    for (const rel of ['binary', 'prepare_body', 'make_point', 'codec/form_codec',
+    for (const rel of ['binary_utility', 'prepare_body', 'make_point', 'codec/form_codec',
       'codec/multipart_codec', 'codec/raw_codec', 'codec/handle_codec']) {
       const src = readFileSync(Path.join(TM, 'rb', 'utility', rel + '.rb'), 'utf8')
       ok(!/(^|[^.\w])(File|IO|Dir|Pathname|Kernel|URI)\.(open|read|new|binread|foreach)\b|require\s+['"](fileutils|pathname|open-uri)['"]/m
@@ -478,7 +478,7 @@ describe('codec: core opens no file', () => {
   })
 
   test('no php codec, lift or handle source reaches the filesystem', () => {
-    for (const rel of ['Binary', 'PrepareBody', 'MakePoint', 'codec/FormCodec',
+    for (const rel of ['BinaryUtility', 'PrepareBody', 'MakePoint', 'codec/FormCodec',
       'codec/MultipartCodec', 'codec/RawCodec', 'codec/HandleCodec']) {
       const src = readFileSync(Path.join(TM, 'php', 'utility', rel + '.php'), 'utf8')
       ok(!/\b(fopen|file_get_contents|file_put_contents|readfile|file|opendir|scandir|tmpfile|tempnam|SplFileObject|SplFileInfo)\s*\(/
@@ -513,10 +513,10 @@ describe('codec: core opens no file', () => {
 
   test('no elixir or clojure codec source names the filesystem', () => {
     const scans: [string, string[], RegExp][] = [
-      ['elixir', ['lib/projectname/binary.ex', 'lib/projectname/codec/form.ex',
+      ['elixir', ['lib/projectname/binary_source.ex', 'lib/projectname/codec/form.ex',
         'lib/projectname/codec/multipart.ex', 'lib/projectname/codec/raw.ex',
         'lib/projectname/codec/handle.ex'], /\bFile\.(?!Stream\b)|:file\.|\bPath\./],
-      ['clojure', ['src/sdk/binary.clj', 'src/sdk/codec/form.clj', 'src/sdk/codec/multipart.clj',
+      ['clojure', ['src/sdk/binary_source.clj', 'src/sdk/codec/form.clj', 'src/sdk/codec/multipart.clj',
         'src/sdk/codec/raw.clj', 'src/sdk/codec/handle.clj'],
       /clojure\.java\.io|java\.io\.File\b|java\.nio\.file|\bslurp\b|FileInputStream/],
     ]
@@ -529,7 +529,7 @@ describe('codec: core opens no file', () => {
   })
 
   test('no scala codec source touches a file', () => {
-    for (const rel of ['core/BinarySource.scala', 'utility/Binary.scala', 'utility/Prepare.scala',
+    for (const rel of ['core/BinarySource.scala', 'utility/BodySources.scala', 'utility/Prepare.scala',
       'utility/Make.scala', 'utility/codec/FormCodec.scala', 'utility/codec/MultipartCodec.scala',
       'utility/codec/RawCodec.scala', 'utility/codec/HandleCodec.scala']) {
       const src = readFileSync(Path.join(TM, 'scala', rel), 'utf8')
@@ -562,7 +562,7 @@ describe('codec: core opens no file', () => {
 // or path/filepath, and none of them may be imported by the core codec path.
 describe('codec: core opens no file, in go', () => {
   test('no go codec, lift or prepareBody source imports a filesystem package', () => {
-    const files = ['core/binary.go', 'utility/binary.go', 'utility/prepare_body.go',
+    const files = ['core/binary_source.go', 'utility/binary_lift.go', 'utility/prepare_body.go',
       'utility/make_point.go', 'utility/codec/form_codec.go', 'utility/codec/multipart_codec.go',
       'utility/codec/raw_codec.go', 'utility/codec/handle_codec.go']
     for (const rel of files) {
@@ -578,7 +578,7 @@ describe('codec: core opens no file, in go', () => {
 // shutil: the core codec path names none of them.
 describe('codec: core opens no file, in py', () => {
   test('no py codec, lift or prepare_body source opens a file', () => {
-    const files = ['core/binary.py', 'utility/binary.py', 'utility/prepare_body.py',
+    const files = ['core/binary_source.py', 'utility/binary_lift.py', 'utility/prepare_body.py',
       'utility/make_point.py', 'utility/codec/form_codec.py', 'utility/codec/multipart_codec.py',
       'utility/codec/raw_codec.py', 'utility/codec/handle_codec.py']
     for (const rel of files) {
@@ -648,5 +648,299 @@ describe('binary: only the fs plugin opens a file', () => {
       ok(opens.some((rel) => FILE_OPENERS['binary fs plugin'][0].test(rel)),
         lang + ': the scan found no fs import in the fs plugin, so it reads nothing')
     }
+  })
+})
+
+
+// S1 in go: a file is opened through os or io/ioutil, and only by the binary
+// feature's fs plugin, at the folder it declares. The secrets feature's
+// vendored sekreto and its provider plugins read the secret files they are
+// configured with. Tests and the vendored struct library are not SDK code paths.
+describe('binary: only the fs plugin opens a file, in go', () => {
+  const GO_OPEN = /\bos\.(Open|OpenFile|Create|CreateTemp|ReadFile|WriteFile|Stat|Lstat|Link|Rename|Remove|RemoveAll|MkdirTemp|ReadDir)\(|"io\/ioutil"/
+  const GO_OPENERS = [/^feature\/binary\/plugin\/fs\//, /^feature\/secrets\//]
+
+  test('no go source outside the declared openers opens a file', () => {
+    const model = readFileSync(Path.resolve(TM, '..', 'model', 'feature', 'binary.aontu'), 'utf8')
+    ok(model.includes("'feature/binary/plugin/fs/'"), 'the go fs plugin no longer declares its folder')
+    const root = Path.join(TM, 'go')
+    const opens = files(root)
+      .filter((rel) => rel.endsWith('.go') && !rel.startsWith('test/') && !rel.startsWith('utility/struct/'))
+      .filter((rel) => GO_OPEN.test(readFileSync(Path.join(root, rel), 'utf8')))
+    deepStrictEqual(opens.filter((rel) => !GO_OPENERS.some((re) => re.test(rel))), [],
+      'go: a file is opened outside the fs plugin')
+    ok(opens.some((rel) => GO_OPENERS[0].test(rel)),
+      'go: the scan found no file opened in the fs plugin, so it reads nothing')
+  })
+})
+
+
+// S1 in py: a file is opened by the open builtin, os, io, pathlib, shutil or
+// tempfile, and only by the binary feature's fs plugin, at the folder it
+// declares. The secrets feature's vendored sekreto reads the secret files
+// its providers are configured with; the vendored struct library is not an
+// SDK code path. A method named open is not a file opened.
+describe('binary: only the fs plugin opens a file, in py', () => {
+  const PY_OPEN = /(^|[^.\w])open\(|\bos\.(open|stat|lstat|link|rename|replace|unlink|remove|fstat|fsync|scandir|listdir)\(|\bio\.open\(|\bpathlib\b|\bshutil\.|\btempfile\./
+  const PY_OPENERS = [/^feature\/binary\/plugin\/fs\//, /^feature\/secrets\//]
+
+  test('no py source outside the declared openers opens a file', () => {
+    const model = readFileSync(Path.resolve(TM, '..', 'model', 'feature', 'binary.aontu'), 'utf8')
+    ok(model.includes("'pkg/feature/binary/plugin/fs/'"), 'the py fs plugin no longer declares its folder')
+    const root = Path.join(TM, 'py', 'pkg')
+    const opens = files(root)
+      .filter((rel) => rel.endsWith('.py') && !rel.startsWith('utility/voxgig_struct/'))
+      .filter((rel) => PY_OPEN.test(readFileSync(Path.join(root, rel), 'utf8').replace(/def open\(/g, '')))
+    deepStrictEqual(opens.filter((rel) => !PY_OPENERS.some((re) => re.test(rel))), [],
+      'py: a file is opened outside the fs plugin')
+    ok(opens.some((rel) => PY_OPENERS[0].test(rel)),
+      'py: the scan found no file opened in the fs plugin, so it reads nothing')
+  })
+})
+
+
+describe('binary: only the ocaml fs plugin opens a file', () => {
+  const OCAML_FS = /\b(open_in\w*|open_out\w*|In_channel|Out_channel|Unix\.(openfile|stat|lstat|link|rename|unlink|realpath|mkdir|opendir|symlink)|Sys\.(file_exists|readdir|is_directory|remove|rename))\b/
+  // The fs plugin, and the secrets feature's container, whose vendored
+  // sekreto providers read their own stores.
+  const OCAML_OPENERS = [/^feature\/binary\/plugin\/fs\//, /^feature\/secrets(_feature\.ml$|\/)/]
+
+  function mlFiles(dir: string, rel = ''): string[] {
+    if (!existsSync(dir)) return []
+    return readdirSync(dir).sort().flatMap((name: string) => {
+      const abs = Path.join(dir, name)
+      const sub = '' === rel ? name : rel + '/' + name
+      return statSync(abs).isDirectory() ? ('test' === sub ? [] : mlFiles(abs, sub)) :
+        sub.endsWith('.ml') ? [sub] : []
+    })
+  }
+
+  test('no ocaml source outside the declared openers reaches the filesystem', () => {
+    const model = readFileSync(Path.resolve(TM, '..', 'model', 'feature', 'binary.aontu'), 'utf8')
+    ok(model.includes("'feature/binary/plugin/fs/'"), 'the ocaml fs plugin no longer declares its folder')
+    const root = Path.join(TM, 'ocaml')
+    const opens = mlFiles(root).filter((rel) => OCAML_FS.test(readFileSync(Path.join(root, rel), 'utf8')))
+    deepStrictEqual(opens.filter((rel) => !OCAML_OPENERS.some((re) => re.test(rel))), [],
+      'ocaml: a file is opened outside the fs plugin')
+    ok(opens.some((rel) => OCAML_OPENERS[0].test(rel)),
+      'ocaml: the scan found no file call in the fs plugin, so it reads nothing')
+  })
+})
+
+
+// S1 in rb and php: a file is opened only by the binary feature's fs plugin
+// and by the secrets feature's vendored sekreto providers. Their tests open
+// files of their own and are not scanned.
+describe('binary: only the fs plugin opens a file, in rb and php', () => {
+  const SCANS: Record<string, { ext: string, opens: RegExp, allowed: RegExp[] }> = {
+    rb: {
+      ext: '.rb',
+      opens: /(^|[^.\w])(File|IO|Dir|FileUtils|Pathname)\.(open|new|read|binread|readlines|foreach|write|binwrite|stat|lstat|link|rename|unlink|delete|realpath|mkdir|exist\?|file\?)\b|require\s+['"](fileutils|pathname|open-uri)['"]|(?<!def )(?<![.\w])open\(/m,
+      allowed: [/^feature\/binary\/plugin\/fs\//, /^feature\/secrets\/voxgig_sekreto\//],
+    },
+    php: {
+      ext: '.php',
+      opens: /\b(fopen|file_get_contents|file_put_contents|readfile|file|opendir|scandir|tmpfile|tempnam|unlink|rename|link|symlink|lstat|stat|realpath|is_file|is_dir|filesize|mkdir|chmod)\s*\(|\bnew\s+\\?Spl(FileObject|FileInfo)\b/,
+      // The transport's fallback without cURL reads a URL through a stream wrapper.
+      allowed: [/^feature\/binary\/plugin\/fs\//, /^feature\/secrets\/sekreto\//, /^utility\/Fetcher\.php$/],
+    },
+  }
+
+  for (const [lang, scan] of Object.entries(SCANS)) {
+    test(lang + ': no source outside the declared openers touches a file', () => {
+      const model = readFileSync(Path.resolve(TM, '..', 'model', 'feature', 'binary.aontu'), 'utf8')
+      ok(model.includes("'feature/binary/plugin/fs/'"), lang + ': the fs plugin no longer declares its folder')
+      const root = Path.join(TM, lang)
+      const opens = files(root)
+        .filter((rel) => rel.endsWith(scan.ext) && !rel.startsWith('test/') && !rel.startsWith('src/'))
+        .filter((rel) => scan.opens.test(readFileSync(Path.join(root, rel), 'utf8')))
+      deepStrictEqual(opens.filter((rel) => !scan.allowed.some((re) => re.test(rel))), [],
+        lang + ': a file is opened outside the fs plugin')
+      ok(opens.some((rel) => scan.allowed[0].test(rel)),
+        lang + ': the scan found no file access in the fs plugin, so it reads nothing')
+    })
+  }
+})
+
+
+// S1 in csharp: System.IO is implicit, so the scan looks for the file API
+// itself. The secrets feature's vendored sekreto and its plugins read the
+// secret files their providers are configured with.
+describe('binary: only the fs plugin opens a file, in csharp', () => {
+  const OPENERS = [/^feature\/binary\/plugin\/fs\//, /^feature\/secrets\/sekreto\//,
+    /^feature\/secrets\/plugins\//]
+  const FILE_API = /\b(File|FileInfo|FileStream|Directory|DirectoryInfo)\s*[.(]|\bnew\s+(FileStream|FileInfo|StreamReader|StreamWriter|DirectoryInfo)\b/
+
+  test('no csharp source outside the declared openers names the file API', () => {
+    const root = Path.join(TM, 'csharp')
+    const opens = files(root).filter((rel) => rel.endsWith('.cs') && !rel.startsWith('test/'))
+      .filter((rel) => FILE_API.test(readFileSync(Path.join(root, rel), 'utf8')))
+    deepStrictEqual(opens.filter((rel) => !OPENERS.some((re) => re.test(rel))), [],
+      'csharp: a file is opened outside the fs plugin')
+    ok(opens.some((rel) => OPENERS[0].test(rel)),
+      'csharp: the scan found no file API in the fs plugin, so it reads nothing')
+  })
+})
+
+
+describe('binary: only the fs plugin opens a file, in swift', () => {
+  const SOURCES = 'Sources/ProjectNameSDK/'
+  const OPENERS = [/^feature\/binary\/plugin\/fs\//, /^feature\/secrets\/sekreto\//,
+    /^feature\/secrets\/plugins\//]
+  const FILE_API = /\bFileHandle\s*\(|\bFileManager\b|\bfopen\(|Data\(contentsOf|contentsOfFile|\.write\(to(File)?:|InputStream\((fileAtPath|url)|OutputStream\(toFileAtPath|\bopen\(\w+,\s*O_/
+
+  test('no swift source outside the declared openers names the file API', () => {
+    const root = Path.join(TM, 'swift')
+    const opens = files(root).filter((rel) => rel.startsWith(SOURCES) && rel.endsWith('.swift'))
+      .filter((rel) => FILE_API.test(readFileSync(Path.join(root, rel), 'utf8')))
+      .map((rel) => rel.slice(SOURCES.length))
+    deepStrictEqual(opens.filter((rel) => !OPENERS.some((re) => re.test(rel))), [],
+      'swift: a file is opened outside the fs plugin')
+    ok(opens.some((rel) => OPENERS[0].test(rel)),
+      'swift: the scan found no file API in the fs plugin, so it reads nothing')
+  })
+})
+
+
+// scala: java.nio.file, java.io.File and the file streams are the ways in.
+// The test tree under sdktest/ reads its own fixtures and is not shipped code.
+describe('binary: only the scala fs plugin opens a file', () => {
+  const SCALA_OPENS =
+    /\bjava\.nio\.file\b|\bjava\.io\.(File|RandomAccessFile)\b|\b(FileInputStream|FileOutputStream|FileReader|FileWriter|FileChannel|Files|Paths)\b|\bscala\.io\.Source\b|\bfromFile\b/
+  const SCALA_OPENERS = [/^feature\/binary\/plugin\/fs\//, /^feature\/secrets\/sekreto\//]
+
+  test('no scala source outside the declared openers names a file API', () => {
+    const model = readFileSync(Path.resolve(TM, '..', 'model', 'feature', 'binary.aontu'), 'utf8')
+    ok(model.includes("'feature/binary/plugin/fs/'"), 'the scala fs plugin no longer declares its folder')
+    const root = Path.join(TM, 'scala')
+    const opens = files(root)
+      .filter((rel) => /\.(scala|java)$/.test(rel) && !rel.startsWith('sdktest/'))
+      .filter((rel) => SCALA_OPENS.test(readFileSync(Path.join(root, rel), 'utf8')))
+    deepStrictEqual(opens.filter((rel) => !SCALA_OPENERS.some((re) => re.test(rel))), [],
+      'scala: a file is opened outside the fs plugin')
+    ok(opens.some((rel) => SCALA_OPENERS[0].test(rel)),
+      'scala: the scan found no file API in the fs plugin, so it reads nothing')
+  })
+})
+
+
+// S1 in perl: a file is opened only by the binary feature's fs plugin, and the
+// operating system's random device by the multipart boundary.
+describe('binary: only the fs plugin opens a file (perl)', () => {
+  const PERL_OPEN = /(?<!->)\b(?:CORE::)?(?:sys)?open(?:dir)?\s*\(|\bopen\s+(?:my\b|\$)|\bIO::File\b|\bFile::Slurp\b|\bPath::Tiny\b|(?<!->)\b(?:unlink|rename|link|symlink|mkdir|rmdir)\s*\(/
+  const URANDOM = /(?:CORE::)?open\(my \$fh, '<:raw', '\/dev\/urandom'\)/g
+  const PERL_OPENERS: RegExp[] = [
+    /^feature\/binary\/plugin\/fs\//,
+    /^feature\/secrets\//,
+  ]
+
+  test('no perl source outside the declared openers opens a file', () => {
+    const model = readFileSync(Path.resolve(TM, '..', 'model', 'feature', 'binary.aontu'), 'utf8')
+    ok(model.includes("'feature/binary/plugin/fs/'"), 'the fs plugin no longer declares its perl folder')
+    const root = Path.join(TM, 'perl')
+    const opens = ['utility', 'core', 'feature']
+      .flatMap((dir) => files(Path.join(root, dir)).map((rel) => dir + '/' + rel))
+      .filter((rel) => rel.endsWith('.pm'))
+      .filter((rel) => PERL_OPEN.test(readFileSync(Path.join(root, rel), 'utf8').replace(URANDOM, '')))
+    deepStrictEqual(opens.filter((rel) => !PERL_OPENERS.some((re) => re.test(rel))), [],
+      'perl: a file is opened outside the fs plugin')
+    ok(opens.some((rel) => PERL_OPENERS[0].test(rel)),
+      'perl: the scan found no file open in the fs plugin, so it reads nothing')
+  })
+})
+
+
+// S1 in lua: a file is opened only by the binary feature's fs plugin. The
+// multipart boundary reads the operating system's random device, and the TLS
+// setup probes the system's trust store; neither moves transfer content.
+describe('binary: only the fs plugin opens a file (lua)', () => {
+  const LUA_OPEN = /\bio\.(?:open|lines|input|output|popen)\b|\bos\.(?:remove|rename|execute|tmpname)\b|require\(?\s*["'](?:lfs|posix)/
+  const URANDOM = /io\.open\("\/dev\/urandom", "rb"\)/g
+  const LUA_OPENERS: RegExp[] = [
+    /^feature\/binary\/plugin\/fs\//,
+    /^feature\/secrets\//,
+    /^utility\/tls\.lua$/,
+  ]
+
+  test('no lua source outside the declared openers opens a file', () => {
+    const model = readFileSync(Path.resolve(TM, '..', 'model', 'feature', 'binary.aontu'), 'utf8')
+    ok(model.includes("'feature/binary/plugin/fs/fs_plugin.lua'"), 'the fs plugin no longer declares its lua file')
+    const root = Path.join(TM, 'lua')
+    const opens = ['utility', 'core', 'feature']
+      .flatMap((dir) => files(Path.join(root, dir)).map((rel) => dir + '/' + rel))
+      .filter((rel) => rel.endsWith('.lua'))
+      .filter((rel) => LUA_OPEN.test(readFileSync(Path.join(root, rel), 'utf8').replace(URANDOM, '')))
+    deepStrictEqual(opens.filter((rel) => !LUA_OPENERS.some((re) => re.test(rel))), [],
+      'lua: a file is opened outside the fs plugin')
+    ok(opens.some((rel) => LUA_OPENERS[0].test(rel)),
+      'lua: the scan found no file open in the fs plugin, so it reads nothing')
+  })
+})
+
+
+describe('binary: only the rust fs plugin opens a file', () => {
+  test('no rust source outside the declared openers names the filesystem', () => {
+    const OPEN = /\bstd::fs\b|\bfs::|\bFile::(open|create)\b|\bOpenOptions\b/
+    const ALLOWED = [/^feature\/binary\/plugin\/fs\//, /^feature\/secrets\/(sekreto|plugins)\//]
+    const root = Path.join(TM, 'rust')
+    const opens = files(root)
+      .filter((rel) => rel.endsWith('.rs') && !rel.startsWith('tests/'))
+      .filter((rel) => OPEN.test(readFileSync(Path.join(root, rel), 'utf8')))
+    deepStrictEqual(opens.filter((rel) => !ALLOWED.some((re) => re.test(rel))), [],
+      'rust: a file is opened outside the fs plugin')
+    ok(opens.some((rel) => ALLOWED[0].test(rel)),
+      'rust: the scan found no file open in the fs plugin, so it reads nothing')
+  })
+})
+
+
+describe('binary: only the zig fs plugin opens a file', () => {
+  test('no zig source outside the declared openers names the filesystem', () => {
+    const OPEN = /\bstd\.fs\b|\bIo\.Dir\b|\.openFile\(|\.createFile\(/
+    const ALLOWED = [/^feature\/binary\/plugin\/fs\//, /^feature\/secrets\/(sekreto|plugins)\//]
+    const root = Path.join(TM, 'zig')
+    const code = (rel: string) => readFileSync(Path.join(root, rel), 'utf8')
+      .split('\n').map((line) => line.replace(/\/\/.*$/, '')).join('\n')
+    const opens = files(root)
+      .filter((rel) => rel.endsWith('.zig') && !rel.startsWith('test/'))
+      .filter((rel) => OPEN.test(code(rel)))
+    deepStrictEqual(opens.filter((rel) => !ALLOWED.some((re) => re.test(rel))), [],
+      'zig: a file is opened outside the fs plugin')
+    ok(opens.some((rel) => ALLOWED[0].test(rel)),
+      'zig: the scan found no file open in the fs plugin, so it reads nothing')
+  })
+})
+
+
+// S1 in elixir: only the fs plugin, and the secrets feature's vendored
+// sekreto providers, name a file API.
+describe('binary: only the fs plugin opens a file, in elixir', () => {
+  const OPENERS = [/^lib\/projectname\/feature\/binary\/plugin\/fs\//, /^lib\/projectname\/feature\/secrets\/sekreto\//]
+  const FILE_API = /\bFile\.(?!Stream\b|Stat\b|Error\b)|:file\./
+
+  test('no elixir source outside the declared openers names a file API', () => {
+    const root = Path.join(TM, 'elixir')
+    const opens = files(Path.join(root, 'lib')).map((rel) => 'lib/' + rel)
+      .filter((rel) => rel.endsWith('.ex') && FILE_API.test(readFileSync(Path.join(root, rel), 'utf8')))
+    deepStrictEqual(opens.filter((rel) => !OPENERS.some((re) => re.test(rel))), [],
+      'elixir: a file is opened outside the fs plugin')
+    ok(opens.some((rel) => OPENERS[0].test(rel)), 'elixir: the scan found nothing in the fs plugin')
+  })
+})
+
+
+// S1 in clojure: only the fs plugin, and the secrets feature's vendored
+// sekreto providers, name a file API.
+describe('binary: only the fs plugin opens a file, in clojure', () => {
+  const OPENERS = [/^feature\/binary\/sdk\/feature\/binary\/plugin\/fs\//, /^feature\/secrets\/voxgig\//]
+  const FILE_API = /java\.nio\.file|java\.io\.File\b|clojure\.java\.io|\bslurp\b|\bspit\b|File(In|Out)putStream|RandomAccessFile/
+
+  test('no clojure source outside the declared openers names a file API', () => {
+    const root = Path.join(TM, 'clojure')
+    const opens = ['src', 'feature'].flatMap((top) => files(Path.join(root, top)).map((rel) => top + '/' + rel))
+      .filter((rel) => rel.endsWith('.clj') && FILE_API.test(readFileSync(Path.join(root, rel), 'utf8')))
+    deepStrictEqual(opens.filter((rel) => !OPENERS.some((re) => re.test(rel))), [],
+      'clojure: a file is opened outside the fs plugin')
+    ok(opens.some((rel) => OPENERS[0].test(rel)), 'clojure: the scan found nothing in the fs plugin')
   })
 })

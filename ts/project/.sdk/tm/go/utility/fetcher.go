@@ -6,12 +6,14 @@ import (
 	"compress/flate"
 	"compress/gzip"
 	"compress/zlib"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -162,9 +164,23 @@ func defaultHTTPFetch(ctx *core.Context, fullurl string, fetchdef map[string]any
 		bodyReader = body
 	}
 
-	req, err := http.NewRequest(method, fullurl, bodyReader)
+	gctx := context.Background()
+	if nil != ctx && nil != ctx.Ctrl && nil != ctx.Ctrl.Context {
+		gctx = ctx.Ctrl.Context
+	}
+	req, err := http.NewRequestWithContext(gctx, method, fullurl, bodyReader)
 	if err != nil {
 		return nil, err
+	}
+	// A streamed body is sent with its declared length, else chunked.
+	if _, streamed := fetchdef["body"].(io.Reader); streamed {
+		if headers, ok := fetchdef["headers"].(map[string]any); ok {
+			for k, v := range headers {
+				if n, perr := strconv.ParseInt(fmt.Sprint(v), 10, 64); strings.EqualFold(k, "content-length") && nil == perr {
+					req.ContentLength = n
+				}
+			}
+		}
 	}
 
 	hasUA := false
@@ -192,6 +208,9 @@ func defaultHTTPFetch(ctx *core.Context, fullurl string, fetchdef map[string]any
 
 	resp, err := clientFor(ctx, fetchdef).Do(req)
 	if err != nil {
+		if nil != gctx.Err() {
+			return nil, abortError(ctx)
+		}
 		return nil, err
 	}
 
@@ -311,6 +330,11 @@ func decodeReader(body io.ReadCloser, encoding string) (io.ReadCloser, error) {
 		return readCloser{flate.NewReader(buffered), body}, nil
 	}
 	return body, nil
+}
+
+// A request its caller's context cancelled.
+func abortError(ctx *core.Context) error {
+	return ctx.MakeError("request_aborted", "request: aborted by the caller's context")
 }
 
 func fetcherUtil(ctx *core.Context, fullurl string, fetchdef map[string]any) (any, error) {

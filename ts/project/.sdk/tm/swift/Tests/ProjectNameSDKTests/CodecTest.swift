@@ -29,6 +29,17 @@ final class CodecTest: XCTestCase {
     let run: (Listener) throws -> Void
   }
 
+  // An entity's binary handle, whatever the entity's class.
+  struct AnyHandle {
+    let bytes: (VMap?, VMap?) throws -> Data
+    let put: (Any, VMap?, VMap?) throws -> ProjectNameEntityBase
+    let stream: (VMap?, VMap?) throws -> BinaryReadStream
+    let pipe: (Any, VMap?, VMap?) throws -> ProjectNameEntityBase
+    let save: (String, VMap?, VMap?) throws -> ProjectNameEntityBase
+    let saveInto: (String, VMap?, VMap?) throws -> ProjectNameEntityBase
+    let info: () -> VMap?
+  }
+
   struct CheckFailed: Error, CustomStringConvertible {
     let description: String
   }
@@ -390,7 +401,7 @@ final class CodecTest: XCTestCase {
                 guard let handle = CodecTest.handle(ent, act) else {
                   throw CheckFailed(description: "no binary handle")
                 }
-                let got = try handle.put(BinarySource.bytes(content(label), type: gp(rb, "media").asString))
+                let got = try handle.put(BinarySource.bytes(content(label), type: gp(rb, "media").asString), nil, nil)
                 try check(got === ent, "put did not resolve to the entity")
                 try check(net.last()?.body == content(label), "the bytes did not arrive")
               } else {
@@ -416,7 +427,7 @@ final class CodecTest: XCTestCase {
                 guard let handle = CodecTest.handle(ent, act) else {
                   throw CheckFailed(description: "no binary handle")
                 }
-                let read = try handle.bytes()
+                let read = try handle.bytes(nil, nil)
                 try check(read == content(label), "the bytes read differ")
                 var code = ""
                 do {

@@ -31,7 +31,13 @@ defmodule ProjectName.Codec.Raw do
   # a body that arrives in chunks is an enumerable of binaries.
   defp body_of(response) do
     read = S.getprop(response, "bytes_func")
-    if is_function(read, 0), do: read.(), else: S.getprop(response, "body")
+    stream = S.getprop(response, "stream")
+
+    cond do
+      stream != nil -> stream
+      is_function(read, 0) -> read.()
+      true -> S.getprop(response, "body")
+    end
   end
 
   # {:ok, bytes} or {:error, err}: refused by the declared length before a
@@ -40,6 +46,7 @@ defmodule ProjectName.Codec.Raw do
     declared = declared_length(S.getprop(response, "headers"))
 
     if declared != nil and declared > max do
+      cancel(response)
       {:error, too_large(ctx, code, max, declared)}
     else
       body = body_of(response)
@@ -60,6 +67,13 @@ defmodule ProjectName.Codec.Raw do
     end
   end
 
+  # Releases a body left unread.
+  def cancel(response) do
+    cancel = S.getprop(response, "cancel")
+    if is_function(cancel, 0), do: cancel.()
+    :ok
+  end
+
   # Text into the record under `$body`; bytes only into a binary handle's
   # read, never into the record.
   def read(ctx) do
@@ -67,7 +81,24 @@ defmodule ProjectName.Codec.Raw do
     result = S.getprop(ctx, "result")
     transfer = S.getprop(S.getprop(ctx, "ctrl"), "transfer")
     max = max_buffer(ctx)
+    take = S.getprop(transfer, "receive")
 
+    cond do
+      # The binary feature's sink copy, when a transfer of its own asks.
+      is_function(take, 2) ->
+        case take.(ctx, response) do
+          {:error, err} -> S.setprop(result, "err", err)
+          _ -> :ok
+        end
+
+      true ->
+        read_phase1(ctx, response, result, transfer, max)
+    end
+
+    result
+  end
+
+  defp read_phase1(ctx, response, result, transfer, max) do
     if S.getprop(S.getprop(S.getprop(ctx, "point"), "response"), "binary") == true do
       S.setprop(result, "body", nil)
 
@@ -83,7 +114,5 @@ defmodule ProjectName.Codec.Raw do
         {:error, err} -> S.setprop(result, "err", err)
       end
     end
-
-    result
   end
 end

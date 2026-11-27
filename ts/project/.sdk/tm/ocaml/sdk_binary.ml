@@ -11,14 +11,111 @@ let raw_body_key = "$body"
 (* The one source core builds. A string is its own bytes: OCaml's string is
  * the byte carrier, so UTF-8 text is already its encoding. *)
 let bytes ?name ?type_ (data : string) : binary_source =
-  { bs_data = data; bs_name = name;
-    bs_type = (match type_ with Some "" -> None | t -> t) }
+  { bs_kind = "bytes"; bs_data = data; bs_name = name;
+    bs_type = (match type_ with Some "" -> None | t -> t);
+    bs_size = Some (String.length data); bs_replayable = true;
+    bs_spent = (fun () -> false);
+    bs_open = (fun () ->
+        let given = ref false in
+        fun () -> if !given then None else (given := true; Some data)) }
 
-(* A source serialised anywhere is described, never copied. *)
+(* A source serialised anywhere is described, never copied, and never names
+ * a path. *)
 let describe (src : binary_source) : value =
-  let desc = jo [("binary$", Str "bytes"); ("size", vint_of (String.length src.bs_data))] in
+  let desc = jo [("binary$", Str src.bs_kind)] in
+  (match src.bs_size with Some n -> setp desc "size" (vint_of n) | None -> ());
   (match src.bs_type with Some t -> setp desc "type" (Str t) | None -> ());
   desc
+
+let inactive (what : string) (plugin : string) : exn =
+  Sdk_error_exc (mk_error "binary_feature_inactive"
+                   (what ^ " needs the binary feature's " ^ plugin ^
+                    " plugin, which this SDK does not have active."))
+
+(* A client's source constructors beyond bytes belong to a plugin of the
+ * binary feature, reached through the client while the feature is active. *)
+let stream (client : sdk_client) ?size ?name ?type_ (reader : unit -> string option)
+  : binary_source =
+  let found = match client.cl_binary with
+    | Some api -> List.find_map (function Stream_plugin p -> Some p | _ -> None) api.ba_plugins
+    | None -> None in
+  match found with
+  | Some p -> p.sm_source ?size ?name ?type_ reader
+  | None -> raise (inactive "binary.stream()" "stream")
+
+let path (client : sdk_client) ?name ?type_ (file : string) : binary_source =
+  let found = match client.cl_binary with
+    | Some api -> List.find_map (function Fs_plugin p -> Some p | _ -> None) api.ba_plugins
+    | None -> None in
+  match found with
+  | Some p -> p.fp_source ?name ?type_ file
+  | None -> raise (inactive "binary.path()" "fs")
+
+(* ---- body plans ---- *)
+
+let in_memory (src : binary_source) : bool = src.bs_kind = "bytes"
+
+let plan_size (plan : body_plan) : int option =
+  List.fold_left (fun acc part -> match acc, part with
+      | None, _ -> None
+      | Some n, PBytes b -> Some (n + String.length b)
+      | Some n, PSource s -> Option.map (( + ) n) s.bs_size) (Some 0) plan.bp_parts
+
+let plan_replayable (plan : body_plan) : bool =
+  List.for_all (function PSource s -> s.bs_replayable | PBytes _ -> true) plan.bp_parts
+
+let plan_spent (plan : body_plan) : bool =
+  List.exists (function PSource s -> s.bs_spent () | PBytes _ -> false) plan.bp_parts
+
+let describe_plan (plan : body_plan) : value =
+  let desc = jo [("binary$", Str "stream")] in
+  (match plan_size plan with Some n -> setp desc "size" (vint_of n) | None -> ());
+  (match plan.bp_type with Some t -> setp desc "type" (Str t) | None -> ());
+  desc
+
+let num_of (v : value) : int = match v with Num n -> int_of_float n | _ -> 0
+
+let spent_error () : sdk_error =
+  mk_error "binary_source_spent"
+    "A stream source is read once, and this one has been: build a new one to send it again."
+
+(* One attempt's body: counts each chunk into the transfer record and ticks
+ * its progress. What a source raises is kept on the plan, then raised. *)
+let plan_open (ctx : ctx) (plan : body_plan) : unit -> string option =
+  let transfer = ctx.c_ctrl.ctrl_transfer in
+  let tracked = match transfer with Map _ -> true | _ -> false in
+  if tracked then begin
+    setp transfer "attempt" (vint_of (num_of (getp transfer "attempt") + 1));
+    setp transfer "count" (vint_of 0)
+  end;
+  let parts = ref plan.bp_parts in
+  let reader : (unit -> string option) option ref = ref None in
+  let count chunk =
+    if tracked then begin
+      setp transfer "count" (vint_of (num_of (getp transfer "count") + String.length chunk));
+      (match getp transfer "tick" with Func _ as f -> ignore (call_vfn f Noval) | _ -> ())
+    end;
+    Some chunk in
+  let rec next () =
+    match !reader with
+    | Some read ->
+      (match read () with
+       | Some "" -> next ()
+       | Some chunk -> count chunk
+       | None -> reader := None; next ())
+    | None ->
+      (match !parts with
+       | [] -> None
+       | part :: rest ->
+         parts := rest;
+         (match part with
+          | PSource s -> reader := Some (s.bs_open ()); next ()
+          | PBytes "" -> next ()
+          | PBytes b -> count b)) in
+  fun () ->
+    try next ()
+    with
+    | Sdk_error_exc e | Body_error e -> plan.bp_failure <- Some e; raise (Sdk_error_exc e)
 
 let header_value (headers : value) (name : string) : string =
   let want = String.lowercase_ascii name in

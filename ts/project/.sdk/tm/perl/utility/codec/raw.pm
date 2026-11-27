@@ -9,7 +9,7 @@ use Scalar::Util ();
 
 my $__dir;
 BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
-require(Cwd::abs_path("$__dir/../binary.pm"));
+require(Cwd::abs_path("$__dir/../binary_source.pm"));
 require(Cwd::abs_path("$__dir/../media.pm"));
 require(Cwd::abs_path("$__dir/../../schema.pm"));
 
@@ -34,8 +34,10 @@ sub _too_large {
 }
 
 sub _close_body {
-  my ($body) = @_;
+  my ($body, $response) = @_;
   close($body) if ref $body && Scalar::Util::openhandle($body);
+  $response->{cancel}->()
+    if 'HASH' eq (Scalar::Util::reftype($response) // '') && ref $response->{cancel} eq 'CODE';
   return;
 }
 
@@ -45,12 +47,12 @@ sub _close_body {
 # Answers (bytes, undef) or (undef, error).
 sub read_bounded {
   my ($ctx, $response, $max, $code) = @_;
-  my $body = $response->{body};
+  my $body = defined $response->{stream} ? $response->{stream} : $response->{body};
   my $length = header_value($response->{headers}, 'content-length');
   $length =~ s/^\s+|\s+$//g;
 
   if ($length =~ /\A\d+\z/ && $max < $length) {
-    _close_body($body);
+    _close_body($body, $response);
     return (undef, _too_large($ctx, $code, $max, $length));
   }
 
@@ -74,7 +76,7 @@ sub read_bounded {
   while (defined(my $chunk = $next->())) {
     $out .= ProjectNameBinary::to_bytes($chunk);
     if ($max < length $out) {
-      _close_body($body);
+      _close_body($body, $response);
       return (undef, _too_large($ctx, $code, $max));
     }
   }
@@ -93,13 +95,17 @@ sub read_raw {
   if (ProjectNameHelpers::is_true(
     ProjectNameHelpers::gpath($ctx->{point}, 'response.binary'))) {
     $result->{body} = undef;
-    if (ref $transfer eq 'HASH' && 'read' eq ($transfer->{direction} // '')) {
+    if (ref $transfer eq 'HASH' && ref $transfer->{receive} eq 'CODE') {
+      my $ok = eval { $transfer->{receive}->($ctx, $response); 1 };
+      return $ok ? undef : $@;
+    }
+    elsif (ref $transfer eq 'HASH' && 'read' eq ($transfer->{direction} // '')) {
       my ($bytes, $err) = read_bounded($ctx, $response, $max, 'binary_too_large');
       return $err if $err;
       $transfer->{bytes} = $bytes;
     }
     else {
-      _close_body($response->{body});
+      _close_body($response->{body}, $response);
     }
     return undef;
   }

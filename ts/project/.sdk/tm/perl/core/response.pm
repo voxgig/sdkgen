@@ -36,7 +36,25 @@ sub new {
     err         => ProjectNameHelpers::gp($resmap, 'err'),
     # Set by a transport that could not read a non-blank body as JSON.
     unreadable  => (ProjectNameHelpers::gp($resmap, 'unreadable') ? 1 : 0),
+    # A reader of the body, its headers readable before the first byte: a
+    # coderef answering the next chunk, or a filehandle given as the body.
+    stream      => _reader(ProjectNameHelpers::gp($resmap, 'stream'),
+      ProjectNameHelpers::gp($resmap, 'body')),
+    cancel      => (ref ProjectNameHelpers::gp($resmap, 'cancel') eq 'CODE'
+      ? ProjectNameHelpers::gp($resmap, 'cancel') : undef),
   }, $class;
 }
+
+sub _reader {
+  my ($stream, $body) = @_;
+  return $stream if ref $stream eq 'CODE';
+  return $body if ref $body eq 'CODE';
+  return undef unless ref $body && Scalar::Util::openhandle($body);
+  return sub {
+    my $n = read($body, my $chunk, 65536);
+    return $n ? $chunk : undef;
+  };
+}
+
 
 1;

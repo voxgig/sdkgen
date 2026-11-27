@@ -1,0 +1,336 @@
+# ProjectName SDK binary feature
+#
+# Moves an entity's bytes through its binary handle: ranges, conditional
+# requests, verified downloads into memory or a plugin's sink, uploads from
+# any source, progress and cancellation. Each call is one run of the
+# entity's own operation. The plugins (stream, fs, digest) are read from the
+# config's feature-plugins table; nothing here names one.
+
+defmodule ProjectName.Feature.Binary do
+  alias Voxgig.Struct, as: S
+  alias ProjectName.Feature, as: F
+  alias ProjectName.{BinaryFeature, BinaryHandle, BinarySource, Context}
+
+  @progress_interval 100
+
+  @digests ["sha-512", "sha-256"]
+
+  def new do
+    f = F.base("binary", "0.1.0")
+    S.setprop(f, "plugins", %{})
+    S.setprop(f, "infos", %{})
+    F.install(f, "init", fn ctx, opts -> init(f, ctx, opts) end)
+    F.install(f, "PreRequest", fn ctx -> pre_request(f, ctx) end)
+    F.install(f, "PreDone", fn ctx -> pre_done(f, ctx) end)
+    F.install(f, "source", fn kind -> source(f, kind) end)
+    F.install(f, "info", fn ent, slot -> Map.get(S.getprop(f, "infos"), {ent, slot}) end)
+    F.install(f, "bytes", fn c, opts, ctrl -> bytes(f, c, opts, ctrl) end)
+    F.install(f, "stream", fn c, opts, ctrl -> stream(f, c, opts, ctrl) end)
+    F.install(f, "pipe", fn c, sink, opts, ctrl -> pipe(f, c, sink, opts, ctrl) end)
+    F.install(f, "save", fn c, path, opts, ctrl -> save(f, c, path, opts, ctrl) end)
+    F.install(f, "save_into", fn c, dir, opts, ctrl -> save_into(f, c, dir, opts, ctrl) end)
+    F.install(f, "put", fn c, src, opts, ctrl -> put(f, c, src, opts, ctrl) end)
+    f
+  end
+
+  def init(f, ctx, options) do
+    active = F.init_common(f, ctx, options)
+    Code.ensure_loaded(ProjectName.Config)
+
+    defs =
+      if function_exported?(ProjectName.Config, :feature_plugins, 1),
+        do: apply(ProjectName.Config, :feature_plugins, ["binary"]),
+        else: []
+
+    S.setprop(f, "plugins", Map.new(defs, &{&1.name, &1}))
+    if active, do: S.setprop(S.getprop(ctx, "client"), "_binary", f)
+    nil
+  end
+
+  # A source constructor of an active plugin, for the client's Binary.
+  defp source(f, kind) do
+    plugins = S.getprop(f, "plugins")
+
+    case kind do
+      "stream" -> plugins["stream"] && plugins["stream"].source
+      "path" -> plugins["fs"] && plugins["fs"].source
+      _ -> nil
+    end
+  end
+
+  defp option(f, name), do: S.getprop(S.getprop(f, "options"), name)
+
+  # A plain operation that moves bytes is held to the switches too; a
+  # transfer of this feature's also gets its headers.
+  defp pre_request(f, ctx) do
+    transfer = S.getprop(ctx, "transfer")
+    way = moves(ctx)
+
+    cond do
+      way != nil and option(f, way) == false ->
+        S.setprop(S.getprop(ctx, "out"), "request", denied(ctx, way))
+
+      not S.ismap(transfer) or S.getprop(transfer, "owner") != "binary" or S.getprop(ctx, "spec") == nil ->
+        nil
+
+      true ->
+        headers = S.getprop(S.getprop(ctx, "spec"), "headers")
+        set = fn name, value -> set_header(headers, name, value) end
+
+        if S.getprop(transfer, "direction") == "read" do
+          range = S.getprop(transfer, "range")
+          if range != nil, do: set.("range", BinaryFeature.range_header(range))
+          if option(f, "identity") != false, do: set.("accept-encoding", "identity")
+        else
+          digest = S.getprop(transfer, "reprDigest")
+          if digest != nil, do: set.("repr-digest", digest)
+        end
+
+        if S.getprop(transfer, "ifMatch") != nil, do: set.("if-match", S.getprop(transfer, "ifMatch"))
+        if S.getprop(transfer, "ifNoneMatch") != nil, do: set.("if-none-match", S.getprop(transfer, "ifNoneMatch"))
+        nil
+    end
+  end
+
+  defp set_header(headers, name, value) do
+    Enum.each(ProjectName.Helpers.entries(headers), fn {k, _} ->
+      if String.downcase(to_string(k)) == name, do: S.delprop(headers, k)
+    end)
+
+    S.setprop(headers, name, to_string(value))
+  end
+
+  # What an upload's answer says of the stored version.
+  defp pre_done(_f, ctx) do
+    transfer = S.getprop(ctx, "transfer")
+
+    if S.ismap(transfer) and S.getprop(transfer, "owner") == "binary" and
+         S.getprop(transfer, "direction") == "write" do
+      result = S.getprop(ctx, "result")
+      status = S.getprop(result, "status")
+      etag = BinaryFeature.header(S.getprop(result, "headers"), "etag")
+      info = %{"status" => status, "size" => S.getprop(transfer, "count")}
+      info = if etag != "", do: Map.put(info, "etag", etag), else: info
+      S.setprop(transfer, "status", status)
+      S.setprop(transfer, "info", info)
+    end
+
+    nil
+  end
+
+  defp moves(ctx) do
+    point = S.getprop(ctx, "point")
+    res = S.getprop(point, "response")
+    body = S.getprop(point, "body")
+
+    cond do
+      S.getprop(res, "kind") == "raw" and S.getprop(res, "binary") == true and
+          S.ismap(S.getprop(ctx, "transfer")) ->
+        "read"
+
+      (S.getprop(body, "kind") == "raw" and S.getprop(body, "binary") == true) or
+          map_size(S.getprop(ctx, "sources") || %{}) > 0 ->
+        "write"
+
+      true ->
+        nil
+    end
+  end
+
+  defp denied(ctx, way) do
+    Context.make_error(ctx, "binary_denied", "This SDK's binary feature is set not to " <>
+      if(way == "read", do: "download", else: "upload") <> " bytes (option " <> way <> ": false).")
+  end
+
+  defp entctx(c), do: S.getprop(c.entity, "_entctx")
+
+  defp allowed(f, c) do
+    if option(f, c.direction) == false, do: raise(denied(entctx(c), c.direction))
+  end
+
+  defp plugin(f, c, name, what) do
+    case (S.getprop(f, "plugins") || %{})[name] do
+      nil ->
+        raise Context.make_error(entctx(c), "binary_feature_inactive", what <> " needs the binary " <>
+          "feature's " <> name <> " plugin, which this SDK does not have active.")
+
+      p ->
+        p
+    end
+  end
+
+  defp ctrl_get(ctrl, key) do
+    cond do
+      S.ismap(ctrl) -> S.getprop(ctrl, key)
+      is_list(ctrl) -> Keyword.get(ctrl, String.to_atom(key))
+      is_map(ctrl) -> Map.get(ctrl, key, Map.get(ctrl, String.to_atom(key)))
+      true -> nil
+    end
+  end
+
+  defp transfer(c, opts, ctrl) do
+    t = S.jm(["slot", c.slot, "direction", c.direction, "count", 0, "attempt", 0, "owner", "binary"])
+    if is_binary(opts["ifMatch"]), do: S.setprop(t, "ifMatch", opts["ifMatch"])
+    if is_binary(opts["ifNoneMatch"]), do: S.setprop(t, "ifNoneMatch", opts["ifNoneMatch"])
+    progress = ctrl_get(ctrl, "progress")
+
+    S.setprop(t, "tick", fn final ->
+      now = System.monotonic_time(:millisecond)
+      last = S.getprop(t, "last")
+
+      if is_function(progress, 1) and (final or last == nil or now - last >= @progress_interval) do
+        S.setprop(t, "last", now)
+        attempt = S.getprop(t, "attempt")
+
+        progress.(%{
+          "slot" => S.getprop(t, "slot"),
+          "direction" => S.getprop(t, "direction"),
+          "count" => S.getprop(t, "count"),
+          "total" => S.getprop(t, "total"),
+          "attempt" => attempt,
+          "restarted" => attempt > 1
+        })
+      end
+
+      :ok
+    end)
+
+    t
+  end
+
+  defp read(f, c, opts, ctrl, sink, mode) do
+    allowed(f, c)
+    range = opts["range"]
+
+    if range != nil and not BinaryFeature.valid_range?(range) do
+      raise Context.make_error(entctx(c), "binary_range_invalid", "A range is [start: s, length: n] " <>
+        "or [last: n], in whole bytes, with length and last at least 1.")
+    end
+
+    t = transfer(c, opts, ctrl)
+    if range != nil, do: S.setprop(t, "range", range)
+    S.setprop(t, "acceptWhole", opts["acceptWhole"] == true)
+
+    S.setprop(t, "receive", fn ctx, response ->
+      BinaryFeature.receive_body(f, ctx, response, t, sink, mode)
+    end)
+
+    BinaryHandle.run(c, c.select, ctrl, t)
+    if mode != "defer", do: finish(f, c, t)
+    t
+  end
+
+  defp finish(f, c, t) do
+    S.getprop(t, "tick").(true)
+    record(f, c, t)
+  end
+
+  defp record(f, c, t) do
+    info = S.getprop(t, "info")
+    if info != nil, do: S.setprop(f, "infos", Map.put(S.getprop(f, "infos"), {c.entity, c.slot}, info))
+  end
+
+  defp memory_sink(_ctx, t) do
+    %{
+      state: [],
+      write: fn acc, chunk -> [acc, chunk] end,
+      commit: fn acc -> S.setprop(t, "bytes", IO.iodata_to_binary(acc)) end,
+      abort: fn _ -> :ok end
+    }
+  end
+
+  defp bytes(f, c, opts, ctrl) do
+    t = read(f, c, opts, ctrl, &memory_sink/2, "memory")
+    S.getprop(t, "bytes") || ""
+  end
+
+  defp stream(f, c, opts, ctrl) do
+    p = plugin(f, c, "stream", "stream()")
+    t = read(f, c, opts, ctrl, nil, "defer")
+    record(f, c, t)
+    p.readable.(S.getprop(t, "chunks"), t)
+  end
+
+  defp pipe(f, c, sink, opts, ctrl) do
+    p = plugin(f, c, "stream", "pipe()")
+    target = p.sink.(entctx(c), sink)
+    read(f, c, opts, ctrl, fn _ctx, _t -> target end, "sink")
+    c.entity
+  end
+
+  defp save(f, c, path, opts, ctrl) do
+    p = plugin(f, c, "fs", "save()")
+    allowed(f, c)
+    file = p.target.(entctx(c), path, opts)
+    read(f, c, opts, ctrl, fn ctx, _t -> p.sink.(ctx, file, opts) end, "sink")
+    c.entity
+  end
+
+  defp save_into(f, c, dir, opts, ctrl) do
+    p = plugin(f, c, "fs", "save_into()")
+    allowed(f, c)
+    into = p.directory.(entctx(c), dir)
+
+    read(f, c, opts, ctrl, fn ctx, t ->
+      name = S.getprop(t, "info")["name"] || BinaryFeature.safe_name(opts["name"])
+
+      if name == nil do
+        raise Context.make_error(ctx, "binary_path_refused", "The server gave no usable file name, " <>
+          "and save_into() was given none in its name option.")
+      end
+
+      p.sink.(ctx, p.target.(ctx, p.inside.(ctx, into, name), opts), opts)
+    end, "sink")
+
+    c.entity
+  end
+
+  defp put(f, c, source, opts, ctrl) do
+    allowed(f, c)
+    t = transfer(c, opts, ctrl)
+
+    S.setprop(t, "total", cond do
+      is_struct(source, BinarySource) -> BinarySource.size(source)
+      is_binary(source) -> byte_size(source)
+      true -> nil
+    end)
+
+    if opts["digest"] != nil, do: S.setprop(t, "reprDigest", upload_digest(f, c, source, opts["digest"]))
+
+    reqdata = S.clone(c.select)
+    S.setprop(reqdata, "$body", source)
+    BinaryHandle.run(c, reqdata, ctrl, t)
+
+    if S.getprop(t, "attempt") == 0 do
+      S.setprop(t, "attempt", 1)
+      S.setprop(t, "count", S.getprop(t, "total") || 0)
+    end
+
+    finish(f, c, t)
+    c.entity
+  end
+
+  defp upload_digest(f, c, source, algorithm) do
+    p = plugin(f, c, "digest", "put() with a digest")
+    ctx = entctx(c)
+
+    if algorithm not in @digests do
+      raise Context.make_error(ctx, "binary_source_refused", "A digest is sha-256 or sha-512.")
+    end
+
+    src =
+      cond do
+        is_struct(source, BinarySource) -> source
+        is_binary(source) -> ProjectName.Binary.bytes(source)
+        true -> nil
+      end
+
+    if src == nil or not src.replayable do
+      raise Context.make_error(ctx, "binary_source_refused", "A digest is sent only for a source that " <>
+        "can be read twice: bytes or a file.")
+    end
+
+    h = Enum.reduce(BinarySource.open(src, ctx), p.hasher.(algorithm), fn chunk, h -> h.update.(h, chunk) end)
+    algorithm <> "=:" <> h.final.(h) <> ":"
+  end
+end

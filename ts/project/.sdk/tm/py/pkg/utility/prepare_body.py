@@ -1,8 +1,8 @@
 # ProjectName SDK utility: prepare_body
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
-from projectname_sdk.core.binary import is_source
-from projectname_sdk.utility.binary import lift_sources
+from projectname_sdk.core.binary_source import BodyPlan, in_memory, is_source
+from projectname_sdk.utility.binary_lift import lift_sources
 from projectname_sdk.utility.media import RAW_BODY, is_raw_request, raw_body
 
 
@@ -16,7 +16,9 @@ def prepare_body_util(ctx):
 
         if is_raw_request(ctx.point):
             raw = (ctx.sources or {}).get(RAW_BODY)
-            return raw.data if is_source(raw) else raw_body(ctx.sources)
+            if in_memory(raw):
+                return raw.data
+            return BodyPlan([raw], raw.type) if is_source(raw) else raw_body(ctx.sources)
 
         body = ctx.utility.transform_request(ctx)
 

@@ -8,12 +8,12 @@ main: kit: target: go: {
   base: 'BASE'
   srcfeature: false
 
-  codec: tier: 'encoded'
+  codec: tier: 'streamed'
 
   # Applicability (docs/design/feature-tags.md). A vendored sekreto port
   # lives in this target's feature container (tm/go/feature/secrets/), so
   # a feature that resolves secrets through sekreto can apply here.
-  provides: { sekreto: true, schema: true }
+  provides: { sekreto: true, schema: true, binary: true }
 
   superseded: [
     'test/runner_test.go'

@@ -5,6 +5,7 @@ use warnings;
 
 use File::Basename ();
 use Cwd ();
+use Scalar::Util ();
 
 my $__dir;
 BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
@@ -18,7 +19,11 @@ our %REGISTRY;
 
 $REGISTRY{make_request} = sub {
   my ($ctx) = @_;
-  return ($ctx->{out}{request}, undef) if $ctx->{out}{request};
+  my $preset = $ctx->{out}{request};
+  # A PreRequest hook (binary's read and write switches) refuses the request
+  # by placing its error here.
+  return (undef, $preset) if Scalar::Util::blessed($preset) && $preset->isa('ProjectNameError');
+  return ($preset, undef) if $preset;
 
   my $spec = $ctx->{spec};
   my $utility = $ctx->{utility};
@@ -56,6 +61,14 @@ $REGISTRY{make_request} = sub {
   }
   else {
     $response->{err} = $ctx->make_error('request_invalid_response', 'response: invalid type');
+  }
+
+  # A source that failed while the transport read it says why; the
+  # transport's own report names only itself.
+  my $plan = $spec->{body};
+  if (Scalar::Util::blessed($plan) && $plan->isa('ProjectNameBodyPlan')
+    && defined $plan->failure && defined $response->{err}) {
+    $response->{err} = $plan->failure;
   }
 
   $spec->{step} = 'postrequest';

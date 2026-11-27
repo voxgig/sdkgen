@@ -1,11 +1,11 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use crate::core::control::Transfer;
+use crate::core::control::{BinaryCtrl, Transfer, TransferInfo};
 use crate::core::error::ProjectNameError;
 use crate::core::helpers::{getp, jo};
 use crate::core::types::{OpWith, ProjectNameEntityBase};
-use crate::utility::binary::BinarySource;
+use crate::utility::binary::{BinaryCall, BinaryExt, BinaryReadStream, BinarySource, Sink};
 use crate::utility::media::RAW_BODY;
 use crate::utility::voxgigstruct::Value;
 
@@ -20,14 +20,16 @@ pub struct BinarySlot {
 }
 
 // An entity's named bytes. Each call is one run of the entity's own
-// operation on the slot's point; in core only whole, in-memory bodies move.
+// operation on the slot's point. In core only whole, in-memory bodies move;
+// with the binary feature active, every call is the feature's, given the slot,
+// its direction and selection, and a run of the operation.
 pub struct BinaryHandle<E: ProjectNameEntityBase> {
     entity: Rc<E>,
     slot: String,
     def: Option<&'static BinarySlot>,
 }
 
-impl<E: ProjectNameEntityBase> BinaryHandle<E> {
+impl<E: ProjectNameEntityBase + 'static> BinaryHandle<E> {
     pub fn new(entity: Rc<E>, slots: &'static [BinarySlot], slot: &str) -> BinaryHandle<E> {
         BinaryHandle {
             entity,
@@ -40,56 +42,141 @@ impl<E: ProjectNameEntityBase> BinaryHandle<E> {
         &self.slot
     }
 
-    // The whole body, within maxBuffer. `opts` takes no key in core but
-    // `range`, which needs the binary feature.
-    pub fn bytes(&self, opts: Value, ctrl: Value) -> Result<Vec<u8>, ProjectNameError> {
-        if !getp(&opts, "range").is_nullish() {
+    // The whole body, or one range of it, within maxBuffer.
+    pub fn bytes(&self, opts: Value, ctrl: impl Into<BinaryCtrl>) -> Result<Vec<u8>, ProjectNameError> {
+        let ctrl = ctrl.into();
+        let ext = self.entity.binary_ext();
+        if ext.is_none() && !getp(&opts, "range").is_nullish() {
             return Err(self.inactive("read a range"));
         }
         let def = self.direction("read")?;
+        if let Some(ext) = ext {
+            return self.call(def, "read", |call| ext.bytes(call, &opts, ctrl.clone()));
+        }
         let transfer = self.transfer("read");
         self.entity.load_with(
             self.select(def),
-            ctrl,
+            ctrl.ctrl,
             OpWith { sources: Vec::new(), transfer: Some(transfer.clone()) },
         )?;
         let bytes = transfer.borrow_mut().bytes.take();
         Ok(bytes.unwrap_or_default())
     }
 
-    // Sends in-memory content as the slot's body; resolves to the entity.
-    pub fn put(&self, source: BinarySource, ctrl: Value) -> Result<Rc<E>, ProjectNameError> {
+    // Sends a source as the slot's body; resolves to the entity.
+    pub fn put(
+        &self,
+        source: BinarySource,
+        opts: Value,
+        ctrl: impl Into<BinaryCtrl>,
+    ) -> Result<Rc<E>, ProjectNameError> {
+        let ctrl = ctrl.into();
         let def = self.direction("write")?;
+        if let Some(ext) = self.entity.binary_ext() {
+            self.call(def, "write", |call| ext.put(call, source.clone(), &opts, ctrl.clone()))?;
+            return Ok(self.entity.clone());
+        }
         let opwith = OpWith {
             sources: vec![(RAW_BODY.to_string(), source)],
             transfer: Some(self.transfer("write")),
         };
-        let data = self.select(def);
-        match def.write {
-            Some("create") => self.entity.create_with(data, ctrl, opwith),
-            Some("patch") => self.entity.patch_with(data, ctrl, opwith),
-            _ => self.entity.update_with(data, ctrl, opwith),
+        self.run(def, "write", self.select(def), ctrl.ctrl, opwith)?;
+        Ok(self.entity.clone())
+    }
+
+    // The body as it arrives, at constant memory.
+    pub fn stream(&self, opts: Value, ctrl: impl Into<BinaryCtrl>) -> Result<BinaryReadStream, ProjectNameError> {
+        let ctrl = ctrl.into();
+        let ext = self.feature("stream")?;
+        let def = self.direction("read")?;
+        self.call(def, "read", |call| ext.stream(call, &opts, ctrl.clone()))
+    }
+
+    // The body as a reader, as stream() gives it.
+    pub fn open(&self, opts: Value, ctrl: impl Into<BinaryCtrl>) -> Result<BinaryReadStream, ProjectNameError> {
+        let ctrl = ctrl.into();
+        let ext = self.feature("open")?;
+        let def = self.direction("read")?;
+        self.call(def, "read", |call| ext.stream(call, &opts, ctrl.clone()))
+    }
+
+    // The body copied into a writer or a callback; resolves to the entity.
+    pub fn pipe(&self, sink: Sink, opts: Value, ctrl: impl Into<BinaryCtrl>) -> Result<Rc<E>, ProjectNameError> {
+        let ctrl = ctrl.into();
+        let ext = self.feature("pipe")?;
+        let def = self.direction("read")?;
+        let mut sink = Some(sink);
+        self.call(def, "read", |call| match sink.take() {
+            Some(sink) => ext.pipe(call, sink, &opts, ctrl.clone()),
+            None => Ok(()),
+        })?;
+        Ok(self.entity.clone())
+    }
+
+    // The body written to the caller's path; resolves to the entity.
+    pub fn save(&self, path: &str, opts: Value, ctrl: impl Into<BinaryCtrl>) -> Result<Rc<E>, ProjectNameError> {
+        let ctrl = ctrl.into();
+        let ext = self.feature("save")?;
+        let def = self.direction("read")?;
+        self.call(def, "read", |call| ext.save(call, path, &opts, ctrl.clone()))?;
+        Ok(self.entity.clone())
+    }
+
+    // Under the server's name, once made safe; resolves to the entity.
+    pub fn save_into(&self, dir: &str, opts: Value, ctrl: impl Into<BinaryCtrl>) -> Result<Rc<E>, ProjectNameError> {
+        let ctrl = ctrl.into();
+        let ext = self.feature("saveInto")?;
+        let def = self.direction("read")?;
+        self.call(def, "read", |call| ext.save_into(call, dir, &opts, ctrl.clone()))?;
+        Ok(self.entity.clone())
+    }
+
+    // What the server said of the last completed transfer of this slot.
+    pub fn info(&self) -> Option<TransferInfo> {
+        self.entity.binary_ext()?.info(Rc::as_ptr(&self.entity) as *const () as usize, &self.slot)
+    }
+
+    fn feature(&self, what: &str) -> Result<Rc<dyn BinaryExt>, ProjectNameError> {
+        self.entity.binary_ext().ok_or_else(|| self.inactive(what))
+    }
+
+    fn run(
+        &self,
+        def: &BinarySlot,
+        way: &str,
+        select: Value,
+        ctrl: Value,
+        opwith: OpWith,
+    ) -> Result<(), ProjectNameError> {
+        let op = if "read" == way { def.read } else { def.write };
+        match op {
+            Some("load") => self.entity.load_with(select, ctrl, opwith).map(|_| ()),
+            Some("create") => self.entity.create_with(select, ctrl, opwith).map(|_| ()),
+            Some("patch") => self.entity.patch_with(select, ctrl, opwith).map(|_| ()),
+            _ => self.entity.update_with(select, ctrl, opwith).map(|_| ()),
         }
     }
 
-    pub fn save(&self) -> Result<(), ProjectNameError> {
-        Err(self.inactive("save"))
-    }
-
-    pub fn stream(&self) -> Result<(), ProjectNameError> {
-        Err(self.inactive("stream"))
-    }
-
-    pub fn open(&self) -> Result<(), ProjectNameError> {
-        Err(self.inactive("open"))
+    fn call<T>(
+        &self,
+        def: &'static BinarySlot,
+        way: &'static str,
+        then: impl FnOnce(&BinaryCall) -> Result<T, ProjectNameError>,
+    ) -> Result<T, ProjectNameError> {
+        let run = |select: Value, ctrl: Value, opwith: OpWith| self.run(def, way, select, ctrl, opwith);
+        let call = BinaryCall {
+            entity: Rc::as_ptr(&self.entity) as *const () as usize,
+            entity_name: self.entity.get_name(),
+            slot: self.slot.clone(),
+            direction: way,
+            select: self.select(def),
+            run: &run,
+        };
+        then(&call)
     }
 
     fn transfer(&self, direction: &str) -> Rc<RefCell<Transfer>> {
-        Rc::new(RefCell::new(Transfer {
-            slot: self.slot.clone(),
-            direction: direction.to_string(),
-            bytes: None,
-        }))
+        Rc::new(RefCell::new(Transfer::new(&self.slot, direction)))
     }
 
     fn select(&self, def: &BinarySlot) -> Value {

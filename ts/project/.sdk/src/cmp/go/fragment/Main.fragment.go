@@ -16,6 +16,16 @@ type ProjectNameSDK struct {
 	rootctx  *Context
 	// Builds the file sources a binary field or a raw body takes.
 	Binary BinaryMaker
+	// The active binary feature, set by its Init.
+	binarySeam BinarySeam
+}
+
+func (sdk *ProjectNameSDK) BinarySeam() BinarySeam {
+	return sdk.binarySeam
+}
+
+func (sdk *ProjectNameSDK) SetBinarySeam(seam BinarySeam) {
+	sdk.binarySeam = seam
 }
 
 func NewProjectNameSDK(options map[string]any) (*ProjectNameSDK, error) {
@@ -23,6 +33,7 @@ func NewProjectNameSDK(options map[string]any) (*ProjectNameSDK, error) {
 		Mode:     "live",
 		Features: []Feature{},
 	}
+	sdk.Binary = BinaryMaker{client: sdk}
 
 	sdk.utility = NewUtility()
 

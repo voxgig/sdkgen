@@ -127,8 +127,14 @@ fn default_http_fetch(
     }
 
     let mut url = fullurl.to_string();
-    let mut body =
-        crate::utility::media::body_bytes(&getp(fetchdef, "body")).filter(|b| !b.is_empty());
+    // A streamed body is read as it is sent; a hop never carries a body, so
+    // it is sent at most once.
+    let mut plan = ctx.plan.borrow().clone();
+    let mut body = if plan.is_some() {
+        None
+    } else {
+        crate::utility::media::body_bytes(&getp(fetchdef, "body")).filter(|b| !b.is_empty())
+    };
     let mut hops = 0;
 
     let resp = loop {
@@ -136,9 +142,10 @@ fn default_http_fetch(
         for (name, value) in &headers {
             req = req.set(name, value);
         }
-        let sent = match &body {
-            Some(bytes) => req.send_bytes(bytes),
-            None => req.call(),
+        let sent = match (&body, plan.take()) {
+            (_, Some(plan)) => req.send(plan.open(ctx)),
+            (Some(bytes), None) => req.send_bytes(bytes),
+            (None, None) => req.call(),
         };
 
         // ureq reports non-2xx as Err(Status) — unwrap those back into normal
@@ -166,7 +173,7 @@ fn default_http_fetch(
         };
 
         // No hop carries a body, so the headers that describe one go too.
-        if body.is_some() || !next_method.eq_ignore_ascii_case(&method) {
+        if body.is_some() || ctx.plan.borrow().is_some() || !next_method.eq_ignore_ascii_case(&method) {
             headers.retain(|(name, _)| !name.to_ascii_lowercase().starts_with("content-"));
         }
         if cross {
@@ -192,21 +199,34 @@ fn default_http_fetch(
         }
     }
 
+    // A file the binary feature reads is handed over unread, encoding and
+    // all, with its headers: the transport contract's response stream.
+    let streamed = ctx
+        .transfer()
+        .map_or(false, |t| t.borrow().receive.is_some() && "read" == t.borrow().direction);
+    if streamed {
+        *ctx.stream_in.borrow_mut() = Some(Box::new(resp.into_reader()));
+        return Ok(jo(vec![
+            ("status", Value::Num(status as f64)),
+            ("statusText", Value::str(status_text)),
+            ("headers", headers),
+        ]));
+    }
+
     if crate::utility::media::is_raw_response(&ctx.point.borrow()) {
         return raw_response(ctx, resp, status, status_text, headers);
     }
 
-    // ureq decodes gzip and no deflate, which a server may send whatever the
-    // request asked for.
-    let deflate = resp
-        .header("content-encoding")
-        .map(|v| v.trim().eq_ignore_ascii_case("deflate"))
-        .unwrap_or(false);
-    let body_txt = if deflate {
-        read_deflate(resp.into_reader())?
-    } else {
-        resp.into_string()
-            .map_err(|e| ProjectNameError::new("fetch_body", &format!("{}", e)))?
+    // ureq decodes nothing here (its gzip feature is off, so the binary
+    // feature sees a file's own encoding): gzip and deflate are read below,
+    // whatever the request asked for.
+    let encoding = resp.header("content-encoding").map(|v| v.trim().to_ascii_lowercase());
+    let body_txt = match encoding.as_deref() {
+        Some("deflate") => read_deflate(resp.into_reader())?,
+        Some("gzip") | Some("x-gzip") => read_gzip(resp.into_reader())?,
+        _ => resp
+            .into_string()
+            .map_err(|e| ProjectNameError::new("fetch_body", &format!("{}", e)))?,
     };
 
     let parsed = if body_txt.trim().is_empty() {
@@ -240,9 +260,17 @@ fn raw_response(
     use std::io::Read;
     let max = crate::utility::binary::max_buffer(ctx);
     let declared = resp.header("content-length").and_then(|v| v.trim().parse::<usize>().ok());
+    let gzip = resp
+        .header("content-encoding")
+        .map_or(false, |v| matches!(v.trim().to_ascii_lowercase().as_str(), "gzip" | "x-gzip"));
     let mut bytes: Vec<u8> = Vec::new();
     if declared.map_or(true, |n| n <= max) {
-        resp.into_reader()
+        let reader: Box<dyn Read> = if gzip {
+            Box::new(flate2::read::GzDecoder::new(resp.into_reader()))
+        } else {
+            resp.into_reader()
+        };
+        reader
             .take(max as u64 + 1)
             .read_to_end(&mut bytes)
             .map_err(|e| ProjectNameError::new("fetch_body", &format!("{}", e)))?;
@@ -268,6 +296,21 @@ fn raw_response(
         ("body", body),
         ("unreadable", Value::Bool(unreadable)),
     ]))
+}
+
+// A gzip body as text, bounded as ureq's into_string bounds one.
+fn read_gzip(reader: impl std::io::Read) -> Result<String, ProjectNameError> {
+    use std::io::Read;
+    const LIMIT: usize = 10 * 1_024 * 1_024;
+    let mut out: Vec<u8> = Vec::new();
+    flate2::read::GzDecoder::new(reader)
+        .take((LIMIT + 1) as u64)
+        .read_to_end(&mut out)
+        .map_err(|e| ProjectNameError::new("fetch_body", &format!("response body is not valid gzip data: {}", e)))?;
+    if out.len() > LIMIT {
+        return Err(ProjectNameError::new("fetch_body", "response too big for into_string"));
+    }
+    Ok(String::from_utf8_lossy(&out).to_string())
 }
 
 // A deflate body as text, bounded as ureq's into_string bounds one. Deflate is
@@ -343,6 +386,30 @@ pub fn fetcher_util(
     if let Value::Func(_) = sys_fetch {
         // Caller-supplied transport: called with [url, fetchdef]; returns a
         // transport-shaped response map (an "__err__" entry signals failure).
+        // It is a function of values, which hold no reader: a body that
+        // streams reaches it read whole, within maxBuffer, as a Phase 1 body.
+        let plan = ctx.plan.borrow().clone();
+        if let Some(plan) = plan {
+            use std::io::Read;
+            let max = crate::utility::binary::max_buffer(ctx);
+            let mut bytes = Vec::new();
+            plan.open(ctx)
+                .take(max as u64 + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|e| crate::utility::binary::sdk_error(&e)
+                    .unwrap_or_else(|| ctx.make_error("fetch_body", &e.to_string())))?;
+            if max < bytes.len() {
+                return Err(ctx.make_error(
+                    "binary_too_large",
+                    &format!("request: body is longer than maxBuffer ({} bytes)", max),
+                ));
+            }
+            let body = match String::from_utf8(bytes) {
+                Ok(text) => Value::str(text),
+                Err(e) => crate::utility::media::bytes_value(e.as_bytes()),
+            };
+            setp(fetchdef, "body", body);
+        }
         let out = call_vfn(
             &sys_fetch,
             &ja(vec![Value::str(fullurl), fetchdef.clone()]),

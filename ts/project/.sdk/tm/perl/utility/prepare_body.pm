@@ -11,7 +11,7 @@ BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
 require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/media.pm"));
-require(Cwd::abs_path("$__dir/binary.pm"));
+require(Cwd::abs_path("$__dir/binary_source.pm"));
 
 package ProjectNameUtilities;
 
@@ -74,7 +74,8 @@ $REGISTRY{prepare_body} = sub {
 
     if (is_raw_request($ctx->{point})) {
       my $raw = raw_body($ctx->{sources});
-      return is_source($raw) ? $raw->data : $raw;
+      return in_memory($raw) ? $raw->data
+        : is_source($raw) ? ProjectNameBodyPlan->new([$raw], $raw->type) : $raw;
     }
 
     my $body = $ctx->{utility}{transform_request}->($ctx);

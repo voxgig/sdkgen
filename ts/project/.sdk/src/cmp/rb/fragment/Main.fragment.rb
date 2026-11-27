@@ -7,7 +7,7 @@ require_relative 'core/helpers'
 
 # Load utility registration
 require_relative 'utility/register'
-require_relative 'utility/binary'
+require_relative 'utility/binary_utility'
 
 # Load config and features
 require_relative 'config'
@@ -96,9 +96,12 @@ class ProjectNameSDK
     @_rootctx
   end
 
+  # The active binary feature, set by its init; nil without it.
+  attr_accessor :_binary
+
   # Builds the file sources a binary field or a raw body takes.
   def binary
-    ProjectNameBinary
+    @binary ||= ProjectNameBinaryMaker.new(self)
   end
 
   # The options and the root context both hold the credential, so the

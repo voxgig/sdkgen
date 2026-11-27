@@ -410,7 +410,7 @@ public class CodecTest
                             if (binary)
                             {
                                 var got = Call(Handle(ent, action), "Put",
-                                    BinarySource.Bytes(Content(label), type: rb["media"] as string), null);
+                                    BinarySource.Bytes(Content(label), type: rb["media"] as string), null, null);
                                 Assert.Same(ent, got);
                                 Assert.Equal(Content(label), net.Last().Body);
                             }

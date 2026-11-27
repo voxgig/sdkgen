@@ -441,14 +441,18 @@ fn cases() -> Vec<Case> {
                     name: format!("{} refuses what needs the binary feature", ename),
                     run: Box::new(move |base, _net| {
                         let e = ent(base, &ename);
-                        let inactive = e.inactive.as_ref().unwrap();
-                        for res in inactive("") {
-                            assert_eq!(code(res), "binary_feature_inactive");
-                        }
                         let bytes = e.bytes.as_ref().unwrap();
                         let put = e.put.as_ref().unwrap();
-                        let range = jo(vec![("range", Value::str("bytes=0-1"))]);
-                        assert_eq!(code(bytes("", range, Value::Noval)), "binary_feature_inactive");
+                        // With the binary feature on, these are its to answer.
+                        let featured = new_client(jo(vec![("base", Value::str(base))])).binary_ext().is_some();
+                        if !featured {
+                            let inactive = e.inactive.as_ref().unwrap();
+                            for res in inactive("") {
+                                assert_eq!(code(res), "binary_feature_inactive");
+                            }
+                            let range = jo(vec![("range", Value::str("bytes=0-1"))]);
+                            assert_eq!(code(bytes("", range, Value::Noval)), "binary_feature_inactive");
+                        }
                         if e.named {
                             assert_eq!(code(bytes("nope", Value::Noval, Value::Noval)), "binary_slot_unknown");
                         }

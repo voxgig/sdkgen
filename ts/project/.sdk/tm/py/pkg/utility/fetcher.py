@@ -125,15 +125,15 @@ def _getonly_refusal(fullurl, method):
 class _StreamBody:
     def __init__(self, resp):
         self._resp = resp
-        self._chunks = resp.iter_content(65536)
 
+    # What has arrived, up to size, without waiting for the rest of it.
     def read(self, size=-1):
-        out = b""
-        for chunk in self._chunks:
-            out += chunk
-            if 0 <= size <= len(out):
-                break
-        return out
+        n = 65536 if size is None or size < 0 else size
+        raw = self._resp.raw
+        read1 = getattr(raw, "read1", None)
+        if callable(read1):
+            return read1(n, decode_content=True)
+        return raw.read(n, decode_content=True)
 
     def close(self):
         self._resp.close()
@@ -220,6 +220,10 @@ def _default_http_fetch(fullurl, fetchdef, ctx=None):
 
 
 def fetcher_util(ctx, fullurl, fetchdef):
+    signal = getattr(getattr(ctx, "ctrl", None), "signal", None)
+    if signal is not None and signal.is_set():
+        return None, ctx.make_error("request_aborted", "request: aborted by the caller's signal")
+
     if ctx.client.mode != "live":
         return None, ctx.make_error("fetch_mode_block",
             'Request blocked by mode: "' + ctx.client.mode +

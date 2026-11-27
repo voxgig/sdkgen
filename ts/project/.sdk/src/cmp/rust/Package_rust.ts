@@ -92,6 +92,7 @@ path = "${FEATURE_TESTS[name]}"
 // this may only name suites the templates actually carry.
 const FEATURE_TESTS: Record<string, string> = {
   secrets: 'tests/feature/secrets/main.rs',
+  binary: 'tests/feature/binary/test_binary.rs',
 }
 
 

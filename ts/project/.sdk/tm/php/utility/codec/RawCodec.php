@@ -4,7 +4,7 @@ declare(strict_types=1);
 // ProjectName SDK utility: raw codec
 
 require_once __DIR__ . '/../../schema.php';
-require_once __DIR__ . '/../Binary.php';
+require_once __DIR__ . '/../BinaryUtility.php';
 require_once __DIR__ . '/../Media.php';
 
 class ProjectNameRawCodec
@@ -27,6 +27,8 @@ class ProjectNameRawCodec
     {
         if (is_resource($body)) {
             @fclose($body);
+        } elseif (is_object($body) && method_exists($body, 'close')) {
+            $body->close();
         }
     }
 
@@ -68,7 +70,7 @@ class ProjectNameRawCodec
     public static function readBounded(ProjectNameContext $ctx, ?ProjectNameResponse $response, int $max,
         string $code): string|ProjectNameError
     {
-        $body = $response?->body;
+        $body = $response?->stream ?? $response?->body;
         $length = trim(ProjectNameMedia::headerValue($response?->headers, 'content-length'));
         $declared = 1 === preg_match('/^\d+$/D', $length) ? (int)$length : null;
 
@@ -103,7 +105,14 @@ class ProjectNameRawCodec
         if (true === \Voxgig\Struct\Struct::getpath($ctx->point, 'response.binary')) {
             $result->body = null;
             $transfer = $ctx->ctrl->transfer;
-            if (null !== $transfer && 'read' === ($transfer['direction'] ?? null)) {
+            $receive = null === $transfer ? null : ($transfer['receive'] ?? null);
+            if (is_callable($receive)) {
+                try {
+                    $receive($ctx, $response);
+                } catch (ProjectNameError $err) {
+                    $result->err = $err;
+                }
+            } elseif (null !== $transfer && 'read' === ($transfer['direction'] ?? null)) {
                 $bytes = self::readBounded($ctx, $response, $max, 'binary_too_large');
                 if ($bytes instanceof ProjectNameError) {
                     $result->err = $bytes;
@@ -111,7 +120,7 @@ class ProjectNameRawCodec
                 }
                 $ctx->ctrl->transfer['bytes'] = $bytes;
             } else {
-                self::cancel($response?->body);
+                self::cancel($response?->stream ?? $response?->body);
             }
             return;
         }

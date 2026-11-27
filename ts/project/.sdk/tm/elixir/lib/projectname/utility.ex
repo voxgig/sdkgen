@@ -468,6 +468,15 @@ defmodule ProjectName.Utility do
       is_struct(val, ProjectName.BinarySource) ->
         ProjectName.BinarySource.to_data(val)
 
+      is_struct(val, ProjectName.BodyPlan) ->
+        ProjectName.BodyPlan.to_data(val)
+
+      is_struct(val, ProjectName.BodyStream) ->
+        ProjectName.BodyStream.to_data(val)
+
+      is_struct(val, Stream) ->
+        S.jm(["binary$", "stream"])
+
       is_exception(val) ->
         S.jm(["message", clean_string(cfg, Exception.message(val))])
 
@@ -1365,6 +1374,16 @@ defmodule ProjectName.Utility do
           url = H.or_(S.getprop(fetchdef, "url"), "")
           {fetched, fetch_err} = fetcher(ctx, url, fetchdef)
 
+          # A source that failed while the transport read it says why; the
+          # transport's own report names only itself.
+          plan = S.getprop(spec, "body")
+
+          fetch_err =
+            if fetch_err != nil and is_struct(plan, ProjectName.BodyPlan) and
+                 ProjectName.BodyPlan.failure(plan) != nil,
+               do: ProjectName.BodyPlan.failure(plan),
+               else: fetch_err
+
           response2 =
             cond do
               fetch_err != nil ->
@@ -1626,22 +1645,53 @@ defmodule ProjectName.Utility do
         body = S.getprop(spec, "body")
         scalar = is_binary(body) or is_number(body) or is_boolean(body)
 
+        transfer = S.getprop(ctx, "transfer")
+        if S.ismap(transfer), do: S.setprop(fetchdef, "transfer", transfer)
+        signal = S.getprop(S.getprop(ctx, "ctrl"), "signal")
+        if is_function(signal, 0), do: S.setprop(fetchdef, "signal", signal)
+
         # A map or a list is JSON, and so is a scalar on a point that declares
         # a JSON body. Anything else goes as given.
         cond do
           body == nil ->
-            :ok
+            {fetchdef, nil}
+
+          is_struct(body, ProjectName.BodyPlan) and ProjectName.BodyPlan.spent?(body) ->
+            {nil, Context.make_error(ctx, "binary_source_spent",
+              "A stream source is read once, and this one has been: build a new one to send it again.")}
+
+          is_struct(body, ProjectName.BodyPlan) ->
+            plan_body(ctx, body, fetchdef)
+            {fetchdef, nil}
 
           S.isnode(body) or (scalar and json_request?(S.getprop(ctx, "point"))) ->
             S.setprop(fetchdef, "body", S.jsonify(body))
+            {fetchdef, nil}
 
           true ->
             S.setprop(fetchdef, "body", body)
+            {fetchdef, nil}
         end
-
-        {fetchdef, nil}
       end
     end
+  end
+
+  # A body streamed from its sources: sized where every part is, and opened
+  # again for another attempt only where every source can be read again.
+  defp plan_body(ctx, plan, fetchdef) do
+    S.setprop(fetchdef, "body", ProjectName.BodyPlan.open(plan, ctx))
+    headers = S.jm([])
+
+    Enum.each(H.entries(H.or_(S.getprop(fetchdef, "headers"), S.jm([]))), fn {k, v} ->
+      if String.downcase(to_string(k)) != "content-length", do: S.setprop(headers, k, v)
+    end)
+
+    size = ProjectName.BodyPlan.size(plan)
+    if size != nil, do: S.setprop(headers, "content-length", Integer.to_string(size))
+    S.setprop(fetchdef, "headers", headers)
+
+    if ProjectName.BodyPlan.replayable?(plan),
+      do: S.setprop(fetchdef, "reopen", fn -> ProjectName.BodyPlan.open(plan, ctx) end)
   end
 
   def make_url_impl(ctx) do
@@ -2075,7 +2125,8 @@ defmodule ProjectName.Utility do
 
         kind == "raw" ->
           case Map.get(S.getprop(ctx, "sources") || %{}, @raw_body) do
-            %ProjectName.BinarySource{data: data} -> data
+            %ProjectName.BinarySource{kind: "bytes", data: data} -> data
+            %ProjectName.BinarySource{} = src -> ProjectName.BodyPlan.new([src], src.type)
             raw -> raw
           end
 
@@ -2773,7 +2824,7 @@ defmodule ProjectName.Utility do
   # @redirect_max hops, or where a body would go to another origin, the 3xx
   # is the answer.
   defp follow_redirects(ctx, url, fetchdef, hops) do
-    {res, err} = default_http_fetch(url, fetchdef)
+    {res, err} = default_http_fetch(ctx, url, fetchdef)
 
     case next_hop(ctx, url, fetchdef, res, err, hops) do
       nil -> {res, err}
@@ -2800,8 +2851,13 @@ defmodule ProjectName.Utility do
       toget = method == "POST" and status in [301, 302, 303]
       cross = origin_of(next) != origin_of(url)
       body = if toget, do: nil, else: S.getprop(fetchdef, "body")
+      reopen = S.getprop(fetchdef, "reopen")
+      # A streamed body is sent again only from its reopen, never read twice.
+      stream = body != nil and not is_binary(body)
+      body = if stream and is_function(reopen, 0), do: reopen.(), else: body
 
-      if cross and is_binary(body) and method in ["POST", "PUT", "PATCH", "DELETE"] do
+      if (stream and not is_function(reopen, 0)) or
+           (cross and body != nil and method in ["POST", "PUT", "PATCH", "DELETE"]) do
         nil
       else
         headers = S.jm([])
@@ -2845,7 +2901,7 @@ defmodule ProjectName.Utility do
     String.downcase(to_string(name)) in @credential_headers or clean_secret(ctx, name, value) == true
   end
 
-  defp default_http_fetch(fullurl, fetchdef) do
+  defp default_http_fetch(ctx, fullurl, fetchdef) do
     Application.ensure_all_started(:inets)
     Application.ensure_all_started(:ssl)
 
@@ -2858,7 +2914,8 @@ defmodule ProjectName.Utility do
     has_ua =
       Enum.any?(H.entries(headers_node), fn {k, _v} -> String.downcase(to_string(k)) == "user-agent" end)
 
-    with_body = method in [:post, :put, :patch, :delete] and is_binary(body)
+    streamed = body != nil and not is_binary(body) and Enumerable.impl_for(body) != nil
+    with_body = method in [:post, :put, :patch, :delete] and (is_binary(body) or streamed)
     content_type? = fn {k, _v} -> String.downcase(to_string(k)) == "content-type" end
 
     # :httpc takes a body's content type beside the headers, not among them.
@@ -2885,56 +2942,195 @@ defmodule ProjectName.Utility do
     if not has_ua, do: S.setprop(headers_node, "user-agent", @default_user_agent)
 
     url = String.to_charlist(fullurl)
+    failure = if is_struct(body, ProjectName.BodyStream), do: body.failure, else: S.jm([])
+    sized = Enum.any?(pairs, fn {k, _} -> String.downcase(to_string(k)) == "content-length" end)
 
     request =
-      if with_body do
-        {url, hlist, String.to_charlist(ctype), body}
-      else
-        {url, hlist}
+      cond do
+        not with_body -> {url, hlist}
+        streamed -> {url, hlist, String.to_charlist(ctype), body_feed(body, failure, sized)}
+        true -> {url, hlist, String.to_charlist(ctype), body}
       end
+
+    transfer = S.getprop(fetchdef, "transfer")
+    reading = S.ismap(transfer) and S.getprop(transfer, "direction") == "read" and method == :get
 
     # A 3xx rides back as a normal response: follow_redirects decides the
     # next request, and a `redirect: "manual"` annotation (set by the station
     # feature when a hosts egress policy is active) makes the 3xx the answer.
-    case :httpc.request(method, request, [autoredirect: false], body_format: :binary) do
-      {:ok, {{_v, status, _reason}, resp_headers, resp_body}} ->
-        rh =
-          Enum.reduce(resp_headers, S.jm([]), fn {k, v}, acc ->
-            S.setprop(acc, String.downcase(to_string(k)), to_string(v))
-          end)
+    if streamed or reading do
+      exchange(ctx, method, request, fetchdef, failure, reading)
+    else
+      case :httpc.request(method, request, [autoredirect: false], body_format: :binary) do
+        {:ok, {{_v, status, _reason}, resp_headers, resp_body}} -> answered(status, resp_headers, resp_body)
+        {:error, reason} -> {nil, inspect(reason)}
+      end
+    end
+  end
 
-        raw_body = if is_binary(resp_body), do: resp_body, else: to_string(resp_body)
+  defp answered(status, resp_headers, resp_body) do
+    rh = header_node(resp_headers)
+    raw_body = if is_binary(resp_body), do: resp_body, else: to_string(resp_body)
 
-        case decode_body(raw_body, S.getprop(rh, "content-encoding")) do
-          {:ok, body_str} ->
-            {json_body, unreadable} =
-              if String.trim(body_str) != "" do
-                case safe_json(body_str) do
-                  {:ok, v} -> {v, false}
-                  _ -> {nil, true}
-                end
-              else
-                {nil, false}
-              end
+    case decode_body(raw_body, S.getprop(rh, "content-encoding")) do
+      {:ok, body_str} ->
+        {json_body, unreadable} =
+          if String.trim(body_str) != "" do
+            case safe_json(body_str) do
+              {:ok, v} -> {v, false}
+              _ -> {nil, true}
+            end
+          else
+            {nil, false}
+          end
 
-            status_text = if status < 400, do: "OK", else: "Error"
+        status_text = if status < 400, do: "OK", else: "Error"
 
-            {S.jm([
-               "status", status,
-               "statusText", status_text,
-               "headers", rh,
-               "json", fn -> json_body end,
-               "body", lossy_text(body_str),
-               "bytes", fn -> body_str end,
-               "unreadable", unreadable
-             ]), nil}
+        {S.jm([
+           "status", status,
+           "statusText", status_text,
+           "headers", rh,
+           "json", fn -> json_body end,
+           "body", lossy_text(body_str),
+           "bytes", fn -> body_str end,
+           "unreadable", unreadable
+         ]), nil}
 
-          {:error, message} ->
-            {nil, message}
+      {:error, message} ->
+        {nil, message}
+    end
+  end
+
+  defp header_node(resp_headers) do
+    Enum.reduce(resp_headers, S.jm([]), fn {k, v}, acc ->
+      S.setprop(acc, String.downcase(to_string(k)), to_string(v))
+    end)
+  end
+
+  @poll_ms 50
+
+  # A streamed body as :httpc reads it, one chunk per call, in its own
+  # process: a sized body is sent as it is, an unsized one chunked. What a
+  # source raises cannot stop :httpc from there, so it is recorded for the
+  # exchange to cancel on.
+  defp body_feed(body, failure, sized) do
+    feed = fn
+      :done ->
+        :eof
+
+      state ->
+        try do
+          step =
+            case state do
+              {:start, enum} -> Enumerable.reduce(enum, {:cont, nil}, fn x, _ -> {:suspend, x} end)
+              {:cont, k} -> k.({:cont, nil})
+            end
+
+          case step do
+            {:suspended, chunk, k} -> {:ok, chunk, {:cont, k}}
+            _ -> :eof
+          end
+        rescue
+          e ->
+            if S.getprop(failure, "err") == nil, do: S.setprop(failure, "err", e)
+            :eof
         end
+    end
 
-      {:error, reason} ->
-        {nil, inspect(reason)}
+    if sized, do: {feed, {:start, body}}, else: {:chunkify, feed, {:start, body}}
+  end
+
+  # An exchange that streams a request body or a file's response body:
+  # asynchronous, so a failed source or a caller's signal can end it, and a
+  # 200 or 206 body is read a chunk at a time as the caller takes it.
+  defp exchange(ctx, method, request, fetchdef, failure, reading) do
+    opts = [sync: false, body_format: :binary] ++ if(reading, do: [stream: {:self, :once}], else: [])
+
+    case :httpc.request(method, request, [autoredirect: false], opts) do
+      {:ok, ref} -> await(ctx, ref, fetchdef, failure)
+      {:error, reason} -> {nil, inspect(reason)}
+    end
+  end
+
+  defp await(ctx, ref, fetchdef, failure) do
+    receive do
+      {:http, {^ref, :stream_start, headers, pid}} ->
+        rh = header_node(headers)
+        # :httpc streams a 200 or a 206 and says not which: a 206 alone
+        # carries a content-range.
+        status = if S.getprop(rh, "content-range") != nil, do: 206, else: 200
+
+        {S.jm([
+           "status", status,
+           "statusText", "OK",
+           "headers", rh,
+           "json", fn -> nil end,
+           "stream", answer_stream(ctx, ref, pid, fetchdef),
+           "cancel", fn -> :httpc.cancel_request(ref) end
+         ]), nil}
+
+      {:http, {^ref, {:error, reason}}} ->
+        {nil, S.getprop(failure, "err") || inspect(reason)}
+
+      {:http, {^ref, {{_v, status, _reason}, resp_headers, resp_body}}} ->
+        answered(status, resp_headers, resp_body)
+    after
+      @poll_ms ->
+        cond do
+          S.getprop(failure, "err") != nil ->
+            :httpc.cancel_request(ref)
+            {nil, S.getprop(failure, "err")}
+
+          signalled?(fetchdef) ->
+            :httpc.cancel_request(ref)
+            {nil, aborted(ctx)}
+
+          true ->
+            await(ctx, ref, fetchdef, failure)
+        end
+    end
+  end
+
+  defp signalled?(fetchdef) do
+    signal = S.getprop(fetchdef, "signal")
+    is_function(signal, 0) and signal.() == true
+  end
+
+  def aborted(ctx), do: Context.make_error(ctx, "request_aborted", "request aborted by its signal")
+
+  # The body's chunks as the caller takes them; halting early cancels the
+  # request and releases the connection.
+  defp answer_stream(ctx, ref, pid, fetchdef) do
+    Stream.resource(
+      fn -> :open end,
+      fn
+        :done ->
+          {:halt, :done}
+
+        :open ->
+          :httpc.stream_next(pid)
+          next_chunk(ctx, ref, fetchdef)
+      end,
+      fn
+        :done -> :ok
+        :open -> :httpc.cancel_request(ref)
+      end
+    )
+  end
+
+  defp next_chunk(ctx, ref, fetchdef) do
+    receive do
+      {:http, {^ref, :stream, chunk}} -> {[chunk], :open}
+      {:http, {^ref, :stream_end, _headers}} -> {:halt, :done}
+      {:http, {^ref, {:error, reason}}} -> raise Context.make_error(ctx, "fetch_transport", inspect(reason))
+    after
+      @poll_ms ->
+        if signalled?(fetchdef) do
+          :httpc.cancel_request(ref)
+          raise aborted(ctx)
+        else
+          next_chunk(ctx, ref, fetchdef)
+        end
     end
   end
 

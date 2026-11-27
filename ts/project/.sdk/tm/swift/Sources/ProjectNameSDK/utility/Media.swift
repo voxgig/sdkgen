@@ -77,5 +77,8 @@ func rawBodyOf(_ sources: VMap) -> Value {
   if let source = body.asNative as? BinarySource {
     return .nat(source.data)
   }
+  if let streamed = body.asNative as? BinarySourceBase {
+    return .nat(BodyPlan([streamed], streamed.type))
+  }
   return body
 }

@@ -3,7 +3,7 @@
   (:require [voxgig.struct :as vs]
             [clojure.string :as str]
             [sdk.core :as core]
-            [sdk.binary :as binary]))
+            [sdk.binary-source :as binary]))
 
 (def ^:private MULTIPART-MEDIA "multipart/form-data")
 (def ^:private OCTET-MEDIA "application/octet-stream")
@@ -27,8 +27,8 @@
 
 (defn- file-part [ctx name field value]
   (let [src? (binary/source? value)
-        ^sdk.binary.BinarySource s (when src? value)
-        content (if src? (.-data s) value)]
+        ^sdk.binary_source.BinarySource s (when src? value)
+        content (cond (not src?) value (binary/in-memory? s) (.-data s) :else s)]
     (if (binary/stream? content)
       (core/ctx-error ctx "binary_feature_inactive"
                       (str "The multipart field \"" name
@@ -36,7 +36,7 @@
       {:name name
        :filename (when src? (base-name (.-name s)))
        :type (or (when src? (.-type s)) (vs/getprop field "media") OCTET-MEDIA)
-       :content (binary/to-bytes content)})))
+       :content (if (binary/source? content) content (binary/to-bytes content))})))
 
 (defn- text-part [name field value]
   {:name name :type (vs/getprop field "media") :content (binary/to-bytes value)})
@@ -46,7 +46,13 @@
   (let [body (vs/getprop (core/oget ctx :point) "body")
         b ((core/uget ctx :multipart-boundary) ctx)
         out (java.io.ByteArrayOutputStream.)
-        put (fn [^bytes bs] (.write out bs 0 (alength bs)))
+        ;; A part from a stream or a file splits the body into a plan, read as
+        ;; it is sent.
+        sources (atom [])
+        put (fn [part]
+              (if (binary/source? part)
+                (do (swap! sources conj (.toByteArray out) part) (.reset out))
+                (.write out ^bytes part 0 (alength ^bytes part))))
         text (fn [^String s] (put (.getBytes s "UTF-8")))]
     (or
      (some (fn [{:keys [name field value] :as item}]
@@ -68,5 +74,8 @@
      (let [media (vs/getprop body "media")
            declared (if (string? media) (str/trim (first (str/split media #";" 2))) "")]
        (text (str "--" b "--" CRLF))
-       {"type" (str (if (= "" declared) MULTIPART-MEDIA declared) "; boundary=" b)
-        "body" (.toByteArray out)}))))
+       (let [type (str (if (= "" declared) MULTIPART-MEDIA declared) "; boundary=" b)]
+         {"type" type
+          "body" (if (empty? @sources)
+                   (.toByteArray out)
+                   (binary/body-plan (conj @sources (.toByteArray out)) type))})))))

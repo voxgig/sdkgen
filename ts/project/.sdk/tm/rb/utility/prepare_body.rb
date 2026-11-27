@@ -1,7 +1,7 @@
 # ProjectName SDK utility: prepare_body
 require_relative 'struct/voxgig_struct'
 require_relative 'media'
-require_relative 'binary'
+require_relative 'binary_utility'
 module ProjectNameUtilities
   # A refusal is answered as the body; make_spec raises it.
   PrepareBody = ->(ctx) {
@@ -23,7 +23,8 @@ module ProjectNameUtilities
   # here, before the first attempt, and a retry sends the same bytes again.
   def self.raw_source(ctx)
     raw = (ctx.sources || {})[RAW_BODY]
-    raw = raw.data if source?(raw)
+    raw = raw.data if raw.is_a?(ProjectNameBinarySource)
+    return ProjectNameBodyPlan.new([raw], raw.type) if source?(raw)
     raw.respond_to?(:read) && !raw.is_a?(String) ? raw.read : raw
   end
 

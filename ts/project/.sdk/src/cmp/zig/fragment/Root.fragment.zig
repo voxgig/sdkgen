@@ -36,6 +36,7 @@ pub const BinarySource = binary.BinarySource;
 pub const SourceEntry = binary.SourceEntry;
 pub const OpWith = binary.OpWith;
 pub const Transfer = @import("core/control.zig").Transfer;
+pub const control = @import("core/control.zig");
 pub const codec = @import("utility/codec/index.zig");
 
 // Internals exposed for the template test suite.

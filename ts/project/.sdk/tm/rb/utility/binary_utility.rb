@@ -1,0 +1,422 @@
+# ProjectName SDK utility: binary_utility
+require 'json'
+require_relative 'struct/voxgig_struct'
+require_relative 'media'
+
+# What every source answers: its size when known, whether it can be read
+# again for another attempt, and a fresh reader of its content. A source
+# serialised anywhere is described, never copied, and never names a path.
+class ProjectNameBinarySourceBase
+  attr_reader :name, :type
+
+  def initialize(opts = {})
+    name = ProjectNameUtilities.binary_opt(opts, "name")
+    type = ProjectNameUtilities.binary_opt(opts, "type")
+    @name = name if name.is_a?(String)
+    @type = type if type.is_a?(String) && !type.empty?
+  end
+
+  def size
+    nil
+  end
+
+  def replayable
+    false
+  end
+
+  # A source that is not replayable and has been read.
+  def spent
+    false
+  end
+
+  def to_h
+    desc = { "binary$" => kind }
+    desc["size"] = size unless size.nil?
+    desc["type"] = @type unless @type.nil?
+    desc
+  end
+
+  def to_json(*args)
+    to_h.to_json(*args)
+  end
+
+  def to_s
+    "BinarySource " + JSON.generate(to_h)
+  end
+
+  def inspect
+    to_s
+  end
+end
+
+# File content a caller hands the SDK, held as bytes. A String is content,
+# sent as its UTF-8 encoding: nothing here reads a path.
+class ProjectNameBinarySource < ProjectNameBinarySourceBase
+  attr_reader :data
+
+  def initialize(data, opts = {})
+    super(opts)
+    @data = data
+  end
+
+  def kind
+    "bytes"
+  end
+
+  def size
+    @data.bytesize
+  end
+
+  def replayable
+    true
+  end
+
+  # Each chunk of the content for one attempt.
+  def open(_ctx)
+    [@data].each
+  end
+end
+
+# The one source core builds. Ruby has no platform blob: a String of bytes
+# (binary encoding) is taken as it is, any other String as its UTF-8.
+module ProjectNameBinary
+  def self.bytes(data, opts = {})
+    ProjectNameBinarySource.new(ProjectNameUtilities.to_bytes(data), opts || {})
+  end
+end
+
+# A client's source constructors. Those beyond bytes belong to a plugin of
+# the binary feature, reached through the client while it is active.
+class ProjectNameBinaryMaker
+  def initialize(client)
+    @client = client
+  end
+
+  def bytes(data, opts = {})
+    ProjectNameBinary.bytes(data, opts)
+  end
+
+  def stream(stream, opts = {})
+    make("stream plugin", "stream", stream, opts)
+  end
+
+  def path(path, opts = {})
+    make("fs plugin", "path", path, opts)
+  end
+
+  def inspect
+    "BinaryMaker"
+  end
+
+  private
+
+  def make(plugin, kind, arg, opts)
+    feature = @client._binary
+    source = feature.nil? ? nil : feature.source(kind)
+    if source.nil?
+      raise @client.get_root_ctx.make_error("binary_feature_inactive", "client.binary.#{kind}() " \
+        "needs the binary feature's #{plugin}, which this SDK does not have active.")
+    end
+    source.call(@client.get_root_ctx, arg, opts || {})
+  end
+end
+
+# A body that streams from its sources, read part by part per attempt. Only
+# a source of the binary feature's plugins makes one.
+class ProjectNameBodyPlan
+  attr_reader :parts, :type
+  # What a source raised while the transport read it, which the transport
+  # reports as its own failure.
+  attr_accessor :failure
+
+  def initialize(parts, type = nil)
+    @parts = parts
+    @type = type
+    @failure = nil
+  end
+
+  def size
+    @parts.sum do |part|
+      n = part.is_a?(ProjectNameBinarySourceBase) ? part.size : part.bytesize
+      return nil if n.nil?
+      n
+    end
+  end
+
+  def replayable
+    @parts.all? { |part| !part.is_a?(ProjectNameBinarySourceBase) || part.replayable }
+  end
+
+  def spent
+    @parts.any? { |part| part.is_a?(ProjectNameBinarySourceBase) && part.spent }
+  end
+
+  def open(ctx)
+    ProjectNameBodyReader.new(self, ctx)
+  end
+
+  def to_h
+    desc = { "binary$" => "stream" }
+    desc["size"] = size unless size.nil?
+    desc["type"] = @type unless @type.nil?
+    desc
+  end
+
+  def to_json(*args)
+    to_h.to_json(*args)
+  end
+
+  def inspect
+    "BodyPlan " + JSON.generate(to_h)
+  end
+end
+
+# One attempt's request body, read as the transport sends it: the IO a
+# Net::HTTP body_stream reads, one part at a time, counted into the transfer.
+class ProjectNameBodyReader
+  def initialize(plan, ctx)
+    @plan = plan
+    @ctx = ctx
+    @at = 0
+    @reader = nil
+    @pending = "".b
+    @transfer = ctx.respond_to?(:transfer) ? ctx.transfer : nil
+    return if @transfer.nil?
+    @transfer["attempt"] = (@transfer["attempt"] || 0) + 1
+    @transfer["count"] = 0
+  end
+
+  # IO#read semantics: up to length bytes, nil at the end; everything when
+  # length is nil.
+  def read(length = nil, outbuf = nil)
+    if length.nil?
+      out = "".b
+      while (chunk = next_chunk)
+        out << chunk
+      end
+      return outbuf.nil? ? out : outbuf.replace(out)
+    end
+    while @pending.bytesize < length
+      chunk = next_chunk
+      break if chunk.nil?
+      @pending << chunk
+    end
+    return nil if @pending.empty? && 0 < length
+    out = @pending.byteslice(0, length)
+    @pending = @pending.byteslice(length..) || "".b
+    outbuf.nil? ? out : outbuf.replace(out)
+  end
+
+  def readpartial(length, outbuf = nil)
+    got = read(length, outbuf)
+    raise EOFError if got.nil?
+    got
+  end
+
+  def close
+    @reader = nil
+  end
+
+  def to_h
+    @plan.to_h
+  end
+
+  def inspect
+    "BodyReader"
+  end
+
+  private
+
+  def next_chunk
+    loop do
+      ProjectNameUtilities.binary_cancelled!(@ctx)
+      unless @reader.nil?
+        begin
+          chunk = @reader.next
+          return count(ProjectNameUtilities.to_bytes(chunk))
+        rescue StopIteration
+          @reader = nil
+        end
+      end
+      return nil if @plan.parts.length <= @at
+      part = @plan.parts[@at]
+      @at += 1
+      if part.is_a?(ProjectNameBinarySourceBase)
+        @reader = part.open(@ctx)
+      elsif 0 < part.bytesize
+        return count(part.b)
+      end
+    end
+  rescue StandardError => e
+    @plan.failure = e
+    raise
+  end
+
+  def count(chunk)
+    unless @transfer.nil?
+      @transfer["count"] = (@transfer["count"] || 0) + chunk.bytesize
+      tick = @transfer["tick"]
+      tick.call(false) if tick.respond_to?(:call)
+    end
+    chunk
+  end
+end
+
+module ProjectNameUtilities
+  BINARY_MAXDEPTH = 32
+
+  def self.binary_opt(opts, key)
+    return nil unless opts.is_a?(Hash)
+    opts.key?(key) ? opts[key] : opts[key.to_sym]
+  end
+
+  def self.bytes?(value)
+    value.is_a?(String) && value.encoding == Encoding::BINARY
+  end
+
+  def self.stream?(value)
+    !value.is_a?(String) && value.respond_to?(:read)
+  end
+
+  def self.to_bytes(value)
+    return value.b if value.is_a?(String) && value.encoding == Encoding::BINARY
+    return value.encode(Encoding::UTF_8).b if value.is_a?(String)
+    value.to_s.encode(Encoding::UTF_8).b
+  end
+
+  def self.source?(value)
+    value.is_a?(ProjectNameBinarySourceBase)
+  end
+
+  # A caller's cancellation: a callable answering true, or an object that
+  # answers aborted? or aborted. Checked between chunks.
+  def self.binary_cancelled?(ctx)
+    ctrl = ctx.respond_to?(:ctrl) ? ctx.ctrl : nil
+    signal = ctrl.respond_to?(:signal) ? ctrl.signal : nil
+    return false if signal.nil?
+    return !!signal.call if signal.respond_to?(:call)
+    return !!signal.aborted? if signal.respond_to?(:aborted?)
+    signal.respond_to?(:aborted) ? !!signal.aborted : false
+  end
+
+  def self.binary_cancelled!(ctx)
+    return unless binary_cancelled?(ctx)
+    raise ctx.make_error("request_aborted", "request: aborted by the caller's signal")
+  end
+
+  # The path of the first source in a value, or nil.
+  def self.source_at(value, path, depth, seen)
+    return nil if depth >= BINARY_MAXDEPTH || seen.any? { |s| s.equal?(value) }
+    return path if source?(value)
+    pairs = if value.is_a?(Hash)
+              value.map { |k, v| [k.to_s, v] }
+            elsif value.is_a?(Array)
+              value.each_with_index.map { |v, i| [i.to_s, v] }
+            end
+    return nil if pairs.nil?
+    seen.push(value)
+    pairs.each do |key, item|
+      found = source_at(item, path.empty? ? key : path + "." + key, depth + 1, seen)
+      return found unless found.nil?
+    end
+    nil
+  end
+
+  # The data keys whose values are file content: a multipart or form body's
+  # binary fields, and the whole of a raw body.
+  def self.binary_names(point)
+    body = VoxgigStruct.getprop(point, "body")
+    kind = VoxgigStruct.getprop(body, "kind")
+    return [RAW_BODY] if kind == "raw"
+    return [] unless kind == "multipart" || kind == "form"
+    fields = VoxgigStruct.getprop(body, "fields")
+    (fields.is_a?(Array) ? fields : []).select { |f|
+      f.is_a?(Hash) && true == f["binary"] && f["name"].is_a?(String)
+    }.map { |f| f["name"] }
+  end
+
+  # Moves the values of binary fields out of the request data, before a hook,
+  # a transform, validation or clean reads it. A source anywhere else is
+  # refused. Answers the refusal, or nil.
+  def self.lift_sources(ctx)
+    return nil unless ctx.sources.nil?
+
+    names = binary_names(ctx.point)
+    lifted = {}
+    reqdata = ctx.reqdata
+
+    if reqdata.is_a?(Hash) && names.any? { |name| reqdata.key?(name) }
+      reqdata = reqdata.dup
+      names.each do |name|
+        lifted[name] = reqdata.delete(name) if reqdata.key?(name)
+      end
+    end
+
+    stray = source_at(reqdata, "", 0, []) || source_at(ctx.reqmatch, "", 0, [])
+    unless stray.nil?
+      return ctx.make_error("binary_source_refused",
+        "A binary source was passed in \"#{stray}\", which is not a field the operation declares binary.")
+    end
+
+    ctx.reqdata = reqdata
+    ctx.sources = lifted
+    nil
+  end
+
+  # A response the model declares to be bytes is read only through the
+  # entity's binary handle, never into its data.
+  def self.bytes_refused(ctx)
+    response = VoxgigStruct.getprop(ctx.point, "response")
+    return nil unless VoxgigStruct.getprop(response, "kind") == "raw" &&
+      true == VoxgigStruct.getprop(response, "binary") && ctx.ctrl.transfer.nil?
+    action = VoxgigStruct.getprop(VoxgigStruct.getprop(ctx.point, "select"), "$action")
+    call = action.nil? ? "binary" : "binary(\"#{action}\")"
+    ctx.make_error("binary_sink_required",
+      "Operation \"#{ctx.op&.name}\" on entity \"#{ctx.op&.entity}\" answers bytes, which never " \
+      "enter the entity's data: read them with entity.#{call}.bytes.")
+  end
+
+  # A plain value as the text of a form pair or a multipart part.
+  def self.item_text(value)
+    return value if value.is_a?(String)
+    if value.is_a?(Float) && value.finite? && value == value.floor && value.abs < 1e21
+      return value.to_i.to_s
+    end
+    return value.to_s if value.is_a?(Numeric) || value == true || value == false
+    JSON.generate(value)
+  end
+
+  # The values a form or multipart body carries, in wire order: the fields
+  # the model declares, in its order, then any other key of the data, in
+  # code point order. An array repeats its field per item, or is one value
+  # joined by the field's `join`; an absent or nil value sends nothing.
+  def self.body_items(body, data, lifted)
+    fields = VoxgigStruct.getprop(body, "fields")
+    fields = (fields.is_a?(Array) ? fields : []).select { |f| f.is_a?(Hash) && f["name"].is_a?(String) }
+    declared = fields.map { |f| f["name"] }
+    plain = data.is_a?(Hash) ? data : {}
+
+    names = declared.select { |name| plain.key?(name) || lifted.key?(name) } +
+      plain.keys.map(&:to_s).reject { |key| declared.include?(key) }.sort
+
+    items = []
+    names.each do |name|
+      field = fields.find { |f| f["name"] == name } || { "name" => name }
+      value = lifted.key?(name) ? lifted[name] : plain[name]
+      file = true == field["binary"]
+      next if value.nil?
+      if value.is_a?(Array)
+        present = value.reject(&:nil?)
+        if !file && field["join"].is_a?(String)
+          items << { "name" => name, "field" => field, "binary" => file,
+            "value" => present.map { |item| item_text(item) }.join(field["join"]) }
+        else
+          present.each { |item| items << { "name" => name, "field" => field, "value" => item, "binary" => file } }
+        end
+      else
+        items << { "name" => name, "field" => field, "value" => value, "binary" => file }
+      end
+    end
+    items
+  end
+end

@@ -276,7 +276,7 @@ object SdkCodecTestMain {
             ent.matchArgs(params(point))
             if (binary) {
               val got = call(handle(ent, action), "put",
-                BinarySource.bytes(content(label), null, rb.get("media").asInstanceOf[String]), null)
+                BinarySource.bytes(content(label), null, rb.get("media").asInstanceOf[String]), null, null)
               check(got eq ent, "put did not resolve to the entity")
               same("body", text(content(label)), text(net.last().body))
             }

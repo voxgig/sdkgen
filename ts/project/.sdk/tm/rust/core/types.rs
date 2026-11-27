@@ -76,6 +76,11 @@ pub trait Entity {
 
     fn mark_deleted(&self);
     fn deleted(&self) -> bool;
+
+    // The client's active binary feature, which a binary handle delegates to.
+    fn binary_ext(&self) -> Option<Rc<dyn crate::utility::binary::BinaryExt>> {
+        None
+    }
 }
 
 /// ProjectNameEntityBase: the full CRUD contract every generated entity

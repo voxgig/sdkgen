@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"math/rand"
@@ -36,6 +37,8 @@ type Context struct {
 	Sources map[string]any
 	Entity  Entity
 	Shared  map[string]any
+	// A binary handle's transfer: the control's own record, counted in place.
+	Transfer *Transfer
 }
 
 func NewContext(ctxmap map[string]any, basectx *Context) *Context {
@@ -89,6 +92,12 @@ func NewContext(ctxmap map[string]any, basectx *Context) *Context {
 				}
 			}
 			ctx.Ctrl.Transfer = transferOf(cm["transfer"])
+			if p, ok := cm["progress"].(func(map[string]any)); ok {
+				ctx.Ctrl.Progress = p
+			}
+			if c, ok := cm["context"].(context.Context); ok {
+				ctx.Ctrl.Context = c
+			}
 		} else if ctrl, ok := c.(*Control); ok {
 			ctx.Ctrl = ctrl
 		}
@@ -234,6 +243,8 @@ func NewContext(ctxmap map[string]any, basectx *Context) *Context {
 	// Resolve operation
 	opname, _ := getCtxProp(ctxmap, "opname").(string)
 	ctx.Op = ctx.resolveOp(opname)
+
+	ctx.Transfer = ctx.Ctrl.Transfer
 
 	return ctx
 }

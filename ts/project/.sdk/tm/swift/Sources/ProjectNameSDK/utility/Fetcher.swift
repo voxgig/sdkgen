@@ -145,6 +145,14 @@ private func sendOnce(_ fullurl: String, _ fetchdef: VMap, _ ctx: Context?) thro
       req.httpBody = data
     } else if let bytes = ref.value as? [UInt8] {
       req.httpBody = Data(bytes)
+    } else if let reader = ref.value as? (() throws -> Data?) {
+      // A data task sends a body it holds whole, so a streamed body is read
+      // here, at the request, rather than as the connection takes it.
+      var all = Data()
+      while let chunk = try reader() {
+        all.append(chunk)
+      }
+      req.httpBody = all
     }
   }
 
@@ -170,23 +178,41 @@ private func sendOnce(_ fullurl: String, _ fetchdef: VMap, _ ctx: Context?) thro
   // Cookie header set above — an `apiKey in: cookie` scheme sets one.
   req.httpShouldHandleCookies = false
 
-  final class FetchBox: @unchecked Sendable {
-    var data: Data?
-    var resp: URLResponse?
-    var err: Error?
+  let raw = gpath(ctx?.point, "response", "kind").asString == "raw"
+  let signal = ctx?.ctrl.signal
+  let aborted: () -> Error = {
+    ctx?.makeError("request_aborted", "The request was aborted.") ??
+      ProjectNameError("request_aborted", "The request was aborted.", nil)
   }
-  let box = FetchBox()
-  let sem = DispatchSemaphore(value: 0)
-  let task = manualRedirectSession.dataTask(with: req) { d, r, e in
-    box.data = d; box.resp = r; box.err = e; sem.signal()
+
+  var respData: Data? = nil
+  var http: HTTPURLResponse? = nil
+  var exchange: Response.Exchange? = nil
+
+  if raw {
+    let streamed = Response.Exchange()
+    http = try streamed.start(req, signal, aborted)
+    exchange = streamed
+  } else {
+    final class FetchBox: @unchecked Sendable {
+      var data: Data?
+      var resp: URLResponse?
+      var err: Error?
+    }
+    let box = FetchBox()
+    let sem = DispatchSemaphore(value: 0)
+    let task = manualRedirectSession.dataTask(with: req) { d, r, e in
+      box.data = d; box.resp = r; box.err = e; sem.signal()
+    }
+    task.resume()
+    sem.wait()
+
+    if let e = box.err { throw e }
+
+    respData = box.data
+    http = box.resp as? HTTPURLResponse
   }
-  task.resume()
-  sem.wait()
 
-  if let e = box.err { throw e }
-
-  let respData = box.data
-  let http = box.resp as? HTTPURLResponse
   let status = http?.statusCode ?? 0
 
   let resheaders = VMap()
@@ -198,15 +224,25 @@ private func sendOnce(_ fullurl: String, _ fetchdef: VMap, _ ctx: Context?) thro
     }
   }
 
-  // A raw success body is the raw codec's to read, as the bytes that came:
-  // decoding it as text would replace what is not UTF-8.
-  if gpath(ctx?.point, "response", "kind").asString == "raw", 200 <= status, status < 300 {
-    let m = VMap()
-    m.entries["status"] = .int(Int64(status))
-    m.entries["statusText"] = .string(HTTPURLResponse.localizedString(forStatusCode: status))
-    m.entries["headers"] = .map(resheaders)
-    m.entries["body"] = .nat(respData ?? Data())
-    return .map(m)
+  // A raw success body is the raw codec's to read as it arrives; any other
+  // answer to a raw point is read whole, as every answer is.
+  if let streamed = exchange {
+    if 200 <= status, status < 300 {
+      let reader: () throws -> Data? = { try streamed.next(signal, aborted) }
+      let release: () -> Void = { streamed.cancel() }
+      let m = VMap()
+      m.entries["status"] = .int(Int64(status))
+      m.entries["statusText"] = .string(HTTPURLResponse.localizedString(forStatusCode: status))
+      m.entries["headers"] = .map(resheaders)
+      m.entries["stream"] = .nat(reader)
+      m.entries["cancel"] = .nat(release)
+      return .map(m)
+    }
+    var all = Data()
+    while let chunk = try streamed.next(signal, aborted) {
+      all.append(chunk)
+    }
+    respData = all
   }
 
   // Bytes that are not text still reach the unreadable-body error.
@@ -251,4 +287,117 @@ func fetcherUtil(_ ctx: Context, _ fullurl: String, _ fetchdef: VMap) throws -> 
   }
 
   throw ctx.makeError("fetch_invalid", "system.fetch is not a valid function")
+}
+
+
+extension Response {
+  // An answer read as it arrives: URLSession hands each chunk in on its own
+  // queue, and the pipeline takes them in order, waiting for the next. Every
+  // wait is short, so a caller's cancellation is seen while the body stalls.
+  final class Exchange: NSObject, URLSessionDataDelegate {
+    private let lock = NSLock()
+    private let headed = DispatchSemaphore(value: 0)
+    private let arrived = DispatchSemaphore(value: 0)
+    private var chunks: [Data] = []
+    private var finished = false
+    private var failure: Error? = nil
+    private var answer: URLResponse? = nil
+    private var task: URLSessionDataTask? = nil
+
+    // Sends the request, and returns once the headers are in.
+    func start(_ req: URLRequest, _ signal: (() -> Bool)?, _ aborted: () -> Error) throws
+      -> HTTPURLResponse?
+    {
+      let session = URLSession(configuration: cookielessConfiguration(), delegate: self,
+        delegateQueue: nil)
+      let started = session.dataTask(with: req)
+      lock.lock()
+      task = started
+      lock.unlock()
+      started.resume()
+      session.finishTasksAndInvalidate()
+
+      while headed.wait(timeout: .now() + .milliseconds(50)) == .timedOut {
+        if signal?() == true {
+          cancel()
+          throw aborted()
+        }
+      }
+      lock.lock()
+      defer { lock.unlock() }
+      if answer == nil, let failure = failure {
+        throw failure
+      }
+      return answer as? HTTPURLResponse
+    }
+
+    // The next chunk of the body, nil at its end.
+    func next(_ signal: (() -> Bool)?, _ aborted: () -> Error) throws -> Data? {
+      while true {
+        lock.lock()
+        if !chunks.isEmpty {
+          let chunk = chunks.removeFirst()
+          lock.unlock()
+          return chunk
+        }
+        if finished {
+          let failed = failure
+          lock.unlock()
+          if let failed = failed {
+            throw failed
+          }
+          return nil
+        }
+        lock.unlock()
+        if signal?() == true {
+          cancel()
+          throw aborted()
+        }
+        _ = arrived.wait(timeout: .now() + .milliseconds(50))
+      }
+    }
+
+    func cancel() {
+      lock.lock()
+      let running = task
+      lock.unlock()
+      running?.cancel()
+    }
+
+    func urlSession(
+      _ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+      completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+      lock.lock()
+      answer = response
+      lock.unlock()
+      headed.signal()
+      completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+      lock.lock()
+      chunks.append(data)
+      lock.unlock()
+      arrived.signal()
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+      lock.lock()
+      finished = true
+      failure = error
+      lock.unlock()
+      headed.signal()
+      arrived.signal()
+    }
+
+    // Every 3xx comes back as the answer, as for every other request.
+    func urlSession(
+      _ session: URLSession, task: URLSessionTask,
+      willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+      completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+      completionHandler(nil)
+    }
+  }
 }

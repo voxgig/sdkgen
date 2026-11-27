@@ -1,7 +1,7 @@
 # ProjectName SDK utility: raw codec
 require 'json'
 require_relative '../../schema'
-require_relative '../binary'
+require_relative '../binary_utility'
 require_relative '../media'
 
 module ProjectNameUtilities
@@ -32,6 +32,7 @@ module ProjectNameUtilities
   # in pieces, and a list of Strings is its items.
   def self.raw_chunks(body)
     return [body] if body.is_a?(String)
+    return body if body.is_a?(ProjectNameResponseStream)
     if body.respond_to?(:read)
       return Enumerator.new do |out|
         loop do
@@ -49,7 +50,7 @@ module ProjectNameUtilities
   # The whole body, refused past the bound: by its declared length before a
   # byte is read, else by the count as it arrives. Answers bytes or the refusal.
   def self.read_bounded(ctx, response, max, code)
-    body = response.body
+    body = response.stream.nil? ? response.body : response.stream
     length = header_value(response.headers, "content-length").strip
     declared = length.match?(/\A\d+\z/) ? length.to_i : nil
 
@@ -81,12 +82,19 @@ module ProjectNameUtilities
 
     if true == VoxgigStruct.getpath(ctx.point, "response.binary")
       result.body = nil
-      if transfer.is_a?(Hash) && transfer["direction"] == "read"
+      receive = transfer.is_a?(Hash) ? transfer["receive"] : nil
+      if receive.respond_to?(:call)
+        begin
+          receive.call(ctx, response)
+        rescue ProjectNameError => e
+          result.err = e
+        end
+      elsif transfer.is_a?(Hash) && transfer["direction"] == "read"
         bytes = ProjectNameUtilities.read_bounded(ctx, response, max, "binary_too_large")
         return result.err = bytes if bytes.is_a?(ProjectNameError)
         transfer["bytes"] = bytes
       else
-        ProjectNameUtilities.raw_cancel(response.body)
+        ProjectNameUtilities.raw_cancel(response.stream.nil? ? response.body : response.stream)
       end
       return nil
     end

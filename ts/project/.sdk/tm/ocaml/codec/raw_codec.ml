@@ -39,7 +39,7 @@ let read_bounded (response : response) (max : int) (code : string) : string =
     let bytes = match chunk with Str s -> s | v -> Sdk_binary.item_text v in
     if max < Buffer.length out + String.length bytes then raise (too_large code max None);
     Buffer.add_string out bytes in
-  (match response.rs_body with
+  (match (match response.rs_stream with Func _ as f -> f | _ -> response.rs_body) with
    | Noval | Null -> ()
    | List r -> List.iter take !r
    | Func _ as reader ->
@@ -60,6 +60,9 @@ let read (ctx : ctx) : unit =
     if getp (getp ctx.c_point "response") "binary" = Bool true then begin
       result.rt_body <- Noval;
       let transfer = ctx.c_ctrl.ctrl_transfer in
+      match getp transfer "receive" with
+      | Func _ as receive -> ignore (call_vfn receive Noval)
+      | _ ->
       if getp transfer "direction" = Str "read" then
         setp transfer "bytes" (Str (read_bounded response max "binary_too_large"))
     end

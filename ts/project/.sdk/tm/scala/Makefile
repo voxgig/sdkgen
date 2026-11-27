@@ -20,7 +20,8 @@ build:
 # checks how a templated base URL takes its server variables.
 # SdkConcurrencyTestMain races first requests on one client. SdkCodecTestMain
 # sends and reads every non-JSON body against a local listener, and ships
-# only where the model has such a body.
+# only where the model has such a body. SdkBinaryTestMain moves every binary
+# slot through the binary feature, and ships only with that feature.
 test:
 	scala-cli run . --main-class OmniSmoke
 	scala-cli run . --main-class SdkTestMain
@@ -30,6 +31,7 @@ test:
 	scala-cli run . --main-class SdkConcurrencyTestMain
 	scala-cli run . --main-class SecretsTestMain
 	if [ -f sdktest/CodecTest.scala ]; then scala-cli run . --main-class SdkCodecTestMain; fi
+	if [ -f sdktest/feature/binary/BinaryTest.scala ]; then scala-cli run . --main-class SdkBinaryTestMain; fi
 	scala-cli run . --main-class Runner -- SDKREL/.sdk/test/test.json
 	scala-cli run . --main-class PrimaryCorpusMain -- SDKREL/.sdk/test/test.json
 

@@ -52,9 +52,10 @@ const Part = struct {
     filename: ?[]const u8 = null,
     ty: ?[]const u8 = null,
     content: []const u8,
+    source: ?binary.BinarySource = null,
 };
 
-// A file part's content is bytes: zig has no stream to refuse here.
+// A file part is bytes, or a plugin's source the plan reads as it sends.
 fn file_part(field: Value, value: binary.ItemValue) Part {
     const media = h.get_str(field, "media");
     return switch (value) {
@@ -62,19 +63,22 @@ fn file_part(field: Value, value: binary.ItemValue) Part {
             .filename = base_name(s.name),
             .ty = s.ty orelse media orelse OCTET_MEDIA,
             .content = s.data,
+            .source = if (s.streams()) s else null,
         },
         .data => |v| .{ .ty = media orelse OCTET_MEDIA, .content = binary.item_text(v) },
     };
 }
 
 fn text_part(field: Value, value: binary.ItemValue) Part {
-    return .{ .ty = h.get_str(field, "media"), .content = binary.item_bytes(value) };
+    const source: ?binary.BinarySource = if (value == .source and value.source.streams()) value.source else null;
+    return .{ .ty = h.get_str(field, "media"), .content = binary.item_bytes(value), .source = source };
 }
 
 pub fn encode_multipart(ctx: *Context, data: Value, lifted: []const binary.Lifted) err.E!binary.Encoded {
     const body = h.getp(ctx.point, "body");
     const boundary = if (ctx.utility) |u| u.boundary(ctx) else multipart_boundary(ctx);
     var out: std.ArrayList(u8) = .empty;
+    var parts: std.ArrayList(binary.PlanPart) = .empty;
     const A = h.A();
 
     for (binary.body_items(body, data, lifted)) |item| {
@@ -102,7 +106,12 @@ pub fn encode_multipart(ctx: *Context, data: Value, lifted: []const binary.Lifte
             out.appendSlice(A, CRLF) catch {};
         }
         out.appendSlice(A, CRLF) catch {};
-        out.appendSlice(A, part.content) catch {};
+        if (part.source) |src| {
+            parts.append(A, .{ .bytes = out.toOwnedSlice(A) catch "" }) catch {};
+            parts.append(A, .{ .source = src }) catch {};
+        } else {
+            out.appendSlice(A, part.content) catch {};
+        }
         out.appendSlice(A, CRLF) catch {};
     }
     out.appendSlice(A, "--") catch {};
@@ -112,8 +121,11 @@ pub fn encode_multipart(ctx: *Context, data: Value, lifted: []const binary.Lifte
     const media = h.get_str(body, "media") orelse "";
     const semi = std.mem.indexOfScalar(u8, media, ';') orelse media.len;
     const essence = std.mem.trim(u8, media[0..semi], " \t");
-    return .{
-        .ty = std.fmt.allocPrint(A, "{s}; boundary={s}", .{ if (0 == essence.len) MULTIPART_MEDIA else essence, boundary }) catch "",
-        .body = h.vstr(out.toOwnedSlice(A) catch ""),
-    };
+    const ty = std.fmt.allocPrint(A, "{s}; boundary={s}", .{ if (0 == essence.len) MULTIPART_MEDIA else essence, boundary }) catch "";
+    if (0 == parts.items.len) {
+        return .{ .ty = ty, .body = h.vstr(out.toOwnedSlice(A) catch "") };
+    }
+    parts.append(A, .{ .bytes = out.toOwnedSlice(A) catch "" }) catch {};
+    const plan = binary.BodyPlan.make(parts.items, ty);
+    return .{ .ty = ty, .body = plan.to_value(), .plan = plan };
 }

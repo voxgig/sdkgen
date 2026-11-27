@@ -1,6 +1,7 @@
 package sdktest
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -68,8 +69,8 @@ type codecCase struct {
 }
 
 type codecHandle interface {
-	Bytes(opts map[string]any, ctrl map[string]any) ([]byte, error)
-	Put(source any, ctrl map[string]any) (sdk.ProjectNameEntityBase, error)
+	Bytes(gctx context.Context, opts map[string]any, ctrl map[string]any) ([]byte, error)
+	Put(gctx context.Context, source any, opts map[string]any, ctrl map[string]any) (sdk.ProjectNameEntityBase, error)
 }
 
 // The entity accessors of a client, by entity name.
@@ -348,8 +349,8 @@ func codecCases(client *sdk.ProjectNameSDK) []codecCase {
 							ent.Match(codecParams(point))
 							if binary {
 								mtype, _ := rb["media"].(string)
-								got, err := codecBinary(t, ent, codecAction(point)).Put(
-									client.Binary.Bytes(codecContent(label), map[string]any{"type": mtype}), nil)
+								got, err := codecBinary(t, ent, codecAction(point)).Put(context.Background(),
+									client.Binary.Bytes(codecContent(label), map[string]any{"type": mtype}), nil, nil)
 								if err != nil {
 									t.Fatal(err)
 								}
@@ -393,7 +394,7 @@ func codecCases(client *sdk.ProjectNameSDK) []codecCase {
 							mtype, _ := rs["media"].(string)
 							if binary {
 								net.answerWith(mtype, codecContent(label))
-								data, err := codecBinary(t, ent, codecAction(point)).Bytes(nil, nil)
+								data, err := codecBinary(t, ent, codecAction(point)).Bytes(context.Background(), nil, nil)
 								if err != nil {
 									t.Fatal(err)
 								}

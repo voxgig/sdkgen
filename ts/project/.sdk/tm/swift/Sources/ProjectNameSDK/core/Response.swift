@@ -8,6 +8,11 @@ public final class Response {
   public var headers: Value = .noval
   public var jsonFunc: NativeCall0? = nil
   public var body: Value = .noval
+  // A reader of the body, its headers readable before the first byte: each
+  // call the next chunk, nil at the end.
+  public var stream: (() throws -> Data?)? = nil
+  // Releases a body that is not read to its end.
+  public var cancel: (() -> Void)? = nil
   public var err: Error? = nil
   // Set by a transport that could not read a non-blank body as JSON.
   public var unreadable: Bool = false
@@ -27,6 +32,9 @@ public final class Response {
     if let jf = getprop(m, .string("json")).asNative as? NativeCall0 { jsonFunc = jf }
 
     body = getprop(m, .string("body"))
+
+    if let reader = getprop(m, .string("stream")).asNative as? (() throws -> Data?) { stream = reader }
+    if let release = getprop(m, .string("cancel")).asNative as? (() -> Void) { cancel = release }
 
     if let e = getprop(m, .string("err")).asNative as? Error { err = e }
 

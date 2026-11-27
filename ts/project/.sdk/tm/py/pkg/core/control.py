@@ -16,3 +16,7 @@ class ProjectNameControl:
         # Set by an entity's binary handle: the slot and the direction its
         # bytes move, and the bytes a read leaves.
         self.transfer = opts.get("transfer")
+        # Called as a binary transfer moves, at most every 100 ms and once at the end.
+        self.progress = opts.get("progress")
+        # The call's cancellation: an event, set to cancel.
+        self.signal = opts.get("signal")

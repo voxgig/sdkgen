@@ -11,10 +11,12 @@ BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
 require(Cwd::abs_path("$__dir/../media.pm"));
 
 # An entity's named bytes. Each call is one run of the entity's own
-# operation on the slot's point; in core only whole, in-memory bodies move.
-# A slot, as the entity component derived it from the model, is the action
-# whose points move its bytes ('' for the entity's own) and the operations
-# that read and write them: `{ action, read?, write? }`.
+# operation on the slot's point. In core only whole, in-memory bodies move;
+# with the binary feature active, every call is the feature's, given
+# `{ entity, slot, op, select, direction }`. A slot, as the entity component
+# derived it from the model, is the action whose points move its bytes ('' for
+# the entity's own) and the operations that read and write them:
+# `{ action, read?, write? }`.
 package ProjectNameBinaryHandle;
 
 sub new {
@@ -29,37 +31,87 @@ sub new {
 
 sub name { $_[0]->{slot} }
 
-# The whole body, within maxBuffer.
+# The whole body, or one range of it, within maxBuffer.
 sub bytes {
   my ($self, $opts, $ctrl) = @_;
+  my $call = $self->_call('read');
+  my $feature = $self->_feature;
+  return $feature->bytes($call, $opts, $ctrl) if $feature;
   die $self->_inactive('read a range') if ref $opts eq 'HASH' && defined $opts->{range};
-  my $def = $self->_direction('read');
   my $transfer = { slot => $self->{slot}, direction => 'read' };
-  my $op = $def->{read};
-  $self->{entity}->$op($self->_select($def), { %{ $ctrl || {} }, transfer => $transfer });
+  my $op = $call->{op};
+  $self->{entity}->$op($call->{select}, { %{ $ctrl || {} }, transfer => $transfer });
   return defined $transfer->{bytes} ? $transfer->{bytes} : '';
 }
 
-# Sends in-memory content as the slot's body; answers the entity.
+# Sends a source as the slot's body; answers the entity.
 sub put {
-  my ($self, $source, $ctrl) = @_;
-  my $def = $self->_direction('write');
+  my ($self, $source, $opts, $ctrl) = @_;
+  my $call = $self->_call('write');
+  my $feature = $self->_feature;
+  return $feature->put($call, $source, $opts, $ctrl) if $feature;
   my $transfer = { slot => $self->{slot}, direction => 'write' };
-  my $op = $def->{write};
-  $self->{entity}->$op({ %{ $self->_select($def) }, $ProjectNameUtilities::RAW_BODY => $source },
+  my $op = $call->{op};
+  $self->{entity}->$op({ %{ $call->{select} }, $ProjectNameUtilities::RAW_BODY => $source },
     { %{ $ctrl || {} }, transfer => $transfer });
   return $self->{entity};
 }
 
-sub save { die $_[0]->_inactive('save') }
+# The body as it arrives, at constant memory: a coderef answering the next
+# chunk, undef at the end.
+sub stream {
+  my ($self, $opts, $ctrl) = @_;
+  return $self->_feature('stream')->stream($self->_call('read'), $opts, $ctrl);
+}
 
-sub stream { die $_[0]->_inactive('stream') }
+sub open {
+  my ($self, $opts, $ctrl) = @_;
+  return $self->_feature('open')->stream($self->_call('read'), $opts, $ctrl);
+}
 
-sub open { die $_[0]->_inactive('open') }
+# The body copied into a filehandle or a callback; answers the entity.
+sub pipe {
+  my ($self, $sink, $opts, $ctrl) = @_;
+  return $self->_feature('pipe')->pipe($self->_call('read'), $sink, $opts, $ctrl);
+}
 
-sub _select {
-  my ($self, $def) = @_;
-  return '' eq $def->{action} ? {} : { '$action' => $def->{action} };
+# The body written to the caller's path; answers the entity.
+sub save {
+  my ($self, $path, $opts, $ctrl) = @_;
+  return $self->_feature('save')->save($self->_call('read'), $path, $opts, $ctrl);
+}
+
+# Under the server's name, once made safe; answers the entity.
+sub saveInto {
+  my ($self, $dir, $opts, $ctrl) = @_;
+  return $self->_feature('saveInto')->saveInto($self->_call('read'), $dir, $opts, $ctrl);
+}
+
+# What the server said of the last completed transfer of this slot.
+sub info {
+  my ($self) = @_;
+  my $feature = $self->_feature;
+  return $feature ? $feature->info($self->{entity}, $self->{slot}) : undef;
+}
+
+sub _feature {
+  my ($self, $what) = @_;
+  my $client = $self->{entity}{_client};
+  my $feature = ref $client ? $client->{_binary} : undef;
+  die $self->_inactive($what) if !$feature && defined $what;
+  return $feature;
+}
+
+sub _call {
+  my ($self, $way) = @_;
+  my $def = $self->_direction($way);
+  return {
+    entity => $self->{entity},
+    slot => $self->{slot},
+    op => $def->{$way},
+    select => ('' eq $def->{action} ? {} : { '$action' => $def->{action} }),
+    direction => $way,
+  };
 }
 
 sub _direction {

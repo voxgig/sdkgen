@@ -4,6 +4,118 @@ declare(strict_types=1);
 // ProjectName SDK utility: fetcher
 
 require_once __DIR__ . '/../core/Error.php';
+require_once __DIR__ . '/BinaryUtility.php';
+
+
+// A response body as it arrives: each chunk taken from the connection when
+// the caller asks for it, so little is held but the chunk in hand.
+class ProjectNameResponseStream implements \IteratorAggregate, \JsonSerializable
+{
+    public int $status = 0;
+    public string $statusText = '';
+    public array $headers = [];
+    private bool $headed = false;
+    private array $chunks = [];
+    private mixed $multi;
+    private bool $done = false;
+
+    public function __construct(private mixed $handle)
+    {
+        $this->multi = curl_multi_init();
+    }
+
+    public function header(mixed $_ch, string $line): int
+    {
+        $trimmed = trim($line);
+        if (1 === preg_match('/^HTTP\/\S+\s+(\d+)\s*(.*)$/i', $trimmed, $m)) {
+            $this->status = (int)$m[1];
+            $this->statusText = trim($m[2]);
+            $this->headers = [];
+        } elseif ('' === $trimmed) {
+            $this->headed = $this->status >= 200;
+        } else {
+            $parts = explode(':', $trimmed, 2);
+            if (2 === count($parts)) {
+                $this->headers[strtolower(trim($parts[0]))] = trim($parts[1]);
+            }
+        }
+        return strlen($line);
+    }
+
+    public function write(mixed $_ch, string $chunk): int
+    {
+        $this->chunks[] = $chunk;
+        return strlen($chunk);
+    }
+
+    // Runs the request until its headers are in; an error answers why.
+    public function start(): ?string
+    {
+        curl_multi_add_handle($this->multi, $this->handle);
+        while (!$this->headed && !$this->done) {
+            $this->pump();
+        }
+        if (!$this->headed) {
+            $err = curl_error($this->handle) ?: 'the request got no answer';
+            $this->close();
+            return $err;
+        }
+        return null;
+    }
+
+    private function pump(): void
+    {
+        do {
+            $status = curl_multi_exec($this->multi, $running);
+        } while (CURLM_CALL_MULTI_PERFORM === $status);
+        if (0 === $running) {
+            $this->done = true;
+            return;
+        }
+        if (empty($this->chunks)) {
+            curl_multi_select($this->multi, 1.0);
+        }
+    }
+
+    public function getIterator(): \Generator
+    {
+        for (;;) {
+            if (!empty($this->chunks)) {
+                yield array_shift($this->chunks);
+                continue;
+            }
+            if ($this->done) {
+                break;
+            }
+            $this->pump();
+        }
+        $this->close();
+    }
+
+    // Releases the connection without reading the rest.
+    public function close(): void
+    {
+        $this->done = true;
+        $this->chunks = [];
+        if (null !== $this->handle) {
+            curl_multi_remove_handle($this->multi, $this->handle);
+            curl_close($this->handle);
+            curl_multi_close($this->multi);
+            $this->handle = null;
+        }
+    }
+
+    public function jsonSerialize(): array
+    {
+        return ['binary$' => 'stream'];
+    }
+
+    public function __debugInfo(): array
+    {
+        return $this->jsonSerialize();
+    }
+}
+
 
 class ProjectNameFetcher
 {
@@ -150,6 +262,10 @@ class ProjectNameFetcher
         if (is_resource($body_str)) {
             $body_str = stream_get_contents($body_str);
         }
+        // Without cURL a body read from its sources is sent whole.
+        if ($body_str instanceof ProjectNameBodyReader && !function_exists('curl_init')) {
+            $body_str = $body_str->readAll();
+        }
         $headers = $fetchdef['headers'] ?? [];
 
         $header_lines = [];
@@ -171,6 +287,10 @@ class ProjectNameFetcher
         // don't propagate $http_response_header for user-defined wrappers
         // in PHP 8.3+.
         if (function_exists('curl_init')) {
+            $transfer = $fetchdef['transfer'] ?? null;
+            if (null !== $transfer && 'read' === ($transfer['direction'] ?? null)) {
+                return self::curlStream($fullurl, $method_str, $header_lines);
+            }
             return self::curlFetch($fullurl, $method_str, $body_str, $header_lines);
         }
 
@@ -297,6 +417,23 @@ class ProjectNameFetcher
         }
         if (is_string($body_str)) {
             curl_setopt($ch, CURLOPT_POSTFIELDS, $body_str);
+        } elseif ($body_str instanceof ProjectNameBodyReader) {
+            // Read as it is sent: a declared length, else chunked.
+            curl_setopt($ch, CURLOPT_UPLOAD, true);
+            curl_setopt($ch, CURLOPT_READFUNCTION,
+                fn ($_ch, $_fd, int $length): string => $body_str->read($length));
+            $length = null;
+            foreach ($header_lines as $line) {
+                if (1 === preg_match('/^content-length:\s*(\d+)$/i', $line, $m)) {
+                    $length = (int)$m[1];
+                }
+            }
+            if (null !== $length) {
+                curl_setopt($ch, CURLOPT_INFILESIZE, $length);
+            } else {
+                $header_lines[] = 'Transfer-Encoding: chunked';
+                curl_setopt($ch, CURLOPT_HTTPHEADER, $header_lines);
+            }
         }
 
         $resp_headers = [];
@@ -361,6 +498,56 @@ class ProjectNameFetcher
             ],
             null,
         ];
+    }
+
+    // A download of a binary transfer is answered as a stream: its headers
+    // first, its body read as the caller takes it. cURL's multi interface is
+    // driven only when the reader needs another chunk. A redirect or an error
+    // status is read whole, as before, and the body is never decoded here.
+    private static function curlStream(string $fullurl, string $method, array $header_lines): array
+    {
+        $ch = curl_init($fullurl);
+        $stream = new ProjectNameResponseStream($ch);
+        curl_setopt($ch, CURLOPT_FOLLOWLOCATION, false);
+        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 10);
+        curl_setopt($ch, CURLOPT_CUSTOMREQUEST, $method);
+        if (!empty($header_lines)) {
+            curl_setopt($ch, CURLOPT_HTTPHEADER, $header_lines);
+        }
+        curl_setopt($ch, CURLOPT_HEADERFUNCTION, [$stream, 'header']);
+        curl_setopt($ch, CURLOPT_WRITEFUNCTION, [$stream, 'write']);
+
+        $err = $stream->start();
+        if (null !== $err) {
+            return [null, $err];
+        }
+
+        $status = $stream->status;
+        if ($status < 200 || 299 < $status) {
+            $body = '';
+            foreach ($stream as $chunk) {
+                $body .= $chunk;
+            }
+            [$body, $decode_err] = self::decodeBody($body, $stream->headers['content-encoding'] ?? '');
+            $body = $body ?? '';
+            $decoded = '' === trim($body) ? null : json_decode($body, true);
+            return [[
+                'status' => $status,
+                'statusText' => $stream->statusText,
+                'headers' => $stream->headers,
+                'json' => fn () => $decoded,
+                'body' => $body,
+                'unreadable' => false,
+            ], null];
+        }
+
+        return [[
+            'status' => $status,
+            'statusText' => $stream->statusText,
+            'headers' => $stream->headers,
+            'json' => fn () => null,
+            'stream' => $stream,
+        ], null];
     }
 
     public static function call(ProjectNameContext $ctx, string $fullurl, array $fetchdef): array

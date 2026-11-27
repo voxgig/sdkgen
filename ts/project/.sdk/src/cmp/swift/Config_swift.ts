@@ -48,7 +48,9 @@ const Config = cmp(async function Config(props: any) {
     }
   })
 
-  const pluginImport = 0 === Object.keys(featurePlugins).length ? '' :
+  // The secrets plugins are a module of their own; the binary feature's are
+  // in the SDK's.
+  const pluginImport = null == featurePlugins.secrets ? '' :
     '\nimport SekretoPlugins\n'
 
   const featurePluginsBlock = 0 === Object.keys(featurePlugins).length ?

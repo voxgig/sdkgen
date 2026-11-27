@@ -37,7 +37,14 @@ const CodecEntities = cmp(function CodecEntities(props: any) {
     return [
       `    if let ent = entity as? ${entityClassName(e, entityColl)} {`,
       `      let handle = ent.${call}`,
-      '      return (bytes: { try handle.bytes() }, put: { try handle.put($0) as ' + Name + 'EntityBase })',
+      '      return AnyHandle(',
+      '        bytes: { try handle.bytes($0, $1) },',
+      '        put: { try handle.put($0, $1, $2) as ' + Name + 'EntityBase },',
+      '        stream: { try handle.stream($0, $1) },',
+      '        pipe: { try handle.pipe($0, $1, $2) as ' + Name + 'EntityBase },',
+      '        save: { try handle.save($0, $1, $2) as ' + Name + 'EntityBase },',
+      '        saveInto: { try handle.saveInto($0, $1, $2) as ' + Name + 'EntityBase },',
+      '        info: { handle.info() })',
       '    }',
     ].join('\n')
   })
@@ -53,9 +60,7 @@ extension CodecTest {
   static let entities: [String: (${Name}SDK) -> ${Name}EntityBase] = ${0 === accessors.length ? '[:]' :
     '[\n' + accessors.join('\n') + '\n  ]'}
 
-  static func handle(_ entity: ${Name}EntityBase, _ slot: String?)
-    -> (bytes: () throws -> Data, put: (Any) throws -> ${Name}EntityBase)?
-  {
+  static func handle(_ entity: ${Name}EntityBase, _ slot: String?) -> AnyHandle? {
 ${handles.join('\n')}${0 < handles.length ? '\n' : ''}    return nil
   }
 }

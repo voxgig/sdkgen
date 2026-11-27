@@ -66,6 +66,25 @@
     client))
 
 (defn options-map [client] (core/client-options-map client))
+
+;; A client's source constructors beyond bytes belong to a plugin of the
+;; binary feature, reached through the client while it is active.
+(defn- plugin-source [client kind plugin args]
+  (let [fa (core/client-track client :_binary)
+        source (when fa ((get @fa "source") kind))]
+    (if (fn? source)
+      (apply source (core/client-root-ctx client) args)
+      (core/sdk-throw (core/ctx-error (core/client-root-ctx client) "binary_feature_inactive"
+                                      (str "binary-" kind " needs the binary feature's " plugin
+                                           ", which this SDK does not have active."))))))
+
+(defn binary-stream
+  ([client stream] (binary-stream client stream nil))
+  ([client stream opts] (plugin-source client "stream" "stream plugin" [stream opts])))
+
+(defn binary-path
+  ([client path] (binary-path client path nil))
+  ([client path opts] (plugin-source client "path" "fs plugin" [path opts])))
 (defn get-utility [client] (core/get-utility client))
 (defn get-root-ctx [client] (core/client-root-ctx client))
 

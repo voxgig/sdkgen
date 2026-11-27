@@ -6,7 +6,7 @@ from projectname_sdk.core.spec import ProjectNameSpec
 from projectname_sdk.core import helpers
 from projectname_sdk.utility.prepare_method import allowed
 from projectname_sdk.utility.result_body import unreadable_body
-from projectname_sdk.core.binary import BinarySource, binary
+from projectname_sdk.core.binary_source import BinarySource, ClientBinary, binary
 
 # Load utility registration (populates Utility._registrar)
 from projectname_sdk.utility import register
@@ -22,11 +22,11 @@ class ProjectNameSDK:
     # the dict entry keeps the instance open for everything else.
     __slots__ = ("_options", "__dict__")
 
-    # Builds the file sources a binary field or a raw body takes.
-    binary = binary
-
     def __init__(self, options=None):
         self.mode = "live"
+        # Builds the file sources a binary field or a raw body takes, per client:
+        # the stream and path sources belong to the binary feature.
+        self.binary = ClientBinary(self)
         self.features = []
         self._options = None
 

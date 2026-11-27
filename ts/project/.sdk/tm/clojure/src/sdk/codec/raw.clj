@@ -27,7 +27,8 @@
 ;; body that arrives in chunks is a stream or a sequence of chunks.
 (defn- chunks [response]
   (let [read (core/oget response :bytes)
-        body (if (fn? read) (read) (core/oget response :body))]
+        stream (core/oget response :stream)
+        body (cond (some? stream) stream (fn? read) (read) :else (core/oget response :body))]
     (cond
       (nil? body) []
       (bytes? body) [body]
@@ -43,18 +44,22 @@
                                          (cons (if (bytes? c) c (.getBytes (str c) "UTF-8")) (step (rest cs)))))))
              body))))
 
+;; Releases a body left unread.
+(defn cancel [response]
+  (let [c (core/oget response :cancel)] (when (fn? c) (c))))
+
 ;; [bytes nil] or [nil err]: refused by the declared length before a byte is
 ;; pulled, else by the count as it arrives.
 (defn read-bounded [ctx response max code]
   (let [declared (declared-length (core/oget response :headers))]
     (if (and declared (< max declared))
-      [nil (too-large ctx code max declared)]
+      (do (cancel response) [nil (too-large ctx code max declared)])
       (let [out (java.io.ByteArrayOutputStream.)]
         (loop [cs (chunks response) n 0]
           (if-let [^bytes c (first cs)]
             (let [n (+ n (alength c))]
               (if (< max n)
-                [nil (too-large ctx code max nil)]
+                (do (cancel response) [nil (too-large ctx code max nil)])
                 (do (.write out c 0 (alength c)) (recur (rest cs) n))))
             [(.toByteArray out) nil]))))))
 
@@ -64,12 +69,21 @@
   (let [response (core/oget ctx :response)
         result (core/oget ctx :result)
         transfer (core/oget (core/oget ctx :ctrl) :transfer)
-        max (max-buffer ctx)]
-    (if (true? (vs/getprop (vs/getprop (core/oget ctx :point) "response") "binary"))
+        max (max-buffer ctx)
+        take (when (vs/ismap transfer) (vs/getprop transfer "receive"))]
+    (cond
+      ;; The binary feature's sink copy, when a transfer of its own asks.
+      (fn? take)
+      (let [err (take ctx response)]
+        (when (some? err) (core/oset! result :err err)))
+
+      (true? (vs/getprop (vs/getprop (core/oget ctx :point) "response") "binary"))
       (do (core/oset! result :body nil)
           (when (and (vs/ismap transfer) (= "read" (vs/getprop transfer "direction")))
             (let [[bs err] (read-bounded ctx response max "binary_too_large")]
               (if err (core/oset! result :err err) (.put ^java.util.Map transfer "bytes" bs)))))
+
+      :else
       (let [[bs err] (read-bounded ctx response max "response_too_large")]
         (if err
           (core/oset! result :err err)

@@ -401,9 +401,14 @@ public static partial class SdkUtility
             return cfg.Mask;
         }
 
-        if (val is BinarySource source)
+        if (val is BinarySourceBase source)
         {
             return source.Describe();
+        }
+
+        if (val is BodyPlan plan)
+        {
+            return plan.Describe();
         }
 
         var desc = CleanDescribeBinary(val, bin);
