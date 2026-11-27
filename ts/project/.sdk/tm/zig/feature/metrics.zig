@@ -78,6 +78,15 @@ pub const MetricsFeature = struct {
         const gop = self.ops.getOrPut(key) catch return;
         if (!gop.found_existing) gop.value_ptr.* = .{};
         bump(gop.value_ptr, ok, dur);
+
+        const sink = h.getp(self.options, "sink");
+        if (sink == .function) {
+            const ops = h.omap();
+            var it = self.ops.iterator();
+            while (it.next()) |e| h.setp(ops, e.key_ptr.*, bucket_value(e.value_ptr.*));
+            const counters = h.jo(&.{ .{ "total", bucket_value(self.total) }, .{ "ops", ops } });
+            _ = h.call_vfn(sink, ctx.util().clean(ctx, counters));
+        }
     }
 
     fn vname(p: *anyopaque) []const u8 {
@@ -132,6 +141,16 @@ pub const MetricsFeature = struct {
         .dispatch = vdispatch,
     };
 };
+
+fn bucket_value(b: MetricsBucket) Value {
+    return h.jo(&.{
+        .{ "count", h.vnum(b.count) },
+        .{ "ok", h.vnum(b.ok) },
+        .{ "err", h.vnum(b.err) },
+        .{ "totalMs", h.vnum(b.total_ms) },
+        .{ "maxMs", h.vnum(b.max_ms) },
+    });
+}
 
 fn bump(bucket: *MetricsBucket, ok: bool, dur: i64) void {
     bucket.count += 1;

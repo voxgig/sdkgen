@@ -25,7 +25,6 @@ pub const TelemetryFeature = struct {
     active: bool = true,
     add_opts: Value = .{ .null = {} },
     options: Value = .{ .null = {} },
-    seq: i64 = 0,
 
     // Activity tracking (mirrors the ts client._telemetry record).
     spans: std.ArrayList(Value),
@@ -47,13 +46,7 @@ pub const TelemetryFeature = struct {
             const r = h.call_vfn(idgen, h.vstr(kind));
             if (r == .string) return r.string;
         }
-        // Deterministic-ish sequential id; unique within a client instance.
-        self.seq += 1;
-        var buf: std.ArrayList(u8) = .empty;
-        buf.print(h.A(), "{x:0>4}", .{@as(u64, @intCast(self.seq))}) catch {};
-        while (buf.items.len < 16) buf.append(h.A(), '0') catch {};
-        const prefix: []const u8 = if (std.mem.eql(u8, kind, "trace")) "t" else "s";
-        return std.fmt.allocPrint(h.A(), "{s}{s}", .{ prefix, buf.items }) catch "";
+        return if (std.mem.eql(u8, kind, "trace")) random_hex(16) else random_hex(8);
     }
 
     fn close(self: *TelemetryFeature, ctx: *Context, ok: bool) void {
@@ -143,7 +136,6 @@ pub const TelemetryFeature = struct {
         const self = self_of(p);
         self.options = options;
         self.active = sup.fopt_bool(options, "active", false);
-        self.seq = 0;
     }
     fn vdispatch(p: *anyopaque, name: []const u8, ctx: *Context) void {
         const self = self_of(p);
@@ -166,3 +158,17 @@ pub const TelemetryFeature = struct {
         .dispatch = vdispatch,
     };
 };
+
+// W3C trace context: lowercase hex from the platform's random source, never all zeros.
+fn random_hex(comptime nbytes: usize) []const u8 {
+    var buf: [nbytes]u8 = undefined;
+    while (true) {
+        h.IO().randomSecure(&buf) catch h.IO().random(&buf);
+        for (buf) |b| {
+            if (b != 0) {
+                const hex = std.fmt.bytesToHex(buf, .lower);
+                return h.A().dupe(u8, &hex) catch "";
+            }
+        }
+    }
+}

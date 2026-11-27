@@ -1170,6 +1170,68 @@ let () =
 `
 
 
+const ZIG_LIT: Lit = {
+  str: (s) => JSON.stringify(s),
+  map: (p) => 'h.jo(&.{ ' + p.map(([k, v]) => '.{ ' + k + ', ' + (v.startsWith('h.jo') ? v : 'h.vstr(' + v + ')') + ' }').join(', ') + ' })',
+}
+
+const ZIG_PROBE = String.raw`
+const std = @import("std");
+const sdk = @import("sdk");
+const fh = @import("fh.zig");
+const h = sdk.h;
+const Value = sdk.Value;
+
+fn vnull() Value {
+    return Value{ .null = {} };
+}
+
+fn client(sdkopts: Value) *sdk.DemoSDK {
+    return sdk.test_sdk(h.jo(&.{.{ "entity", ${lit(OBSERVE_SEED, ZIG_LIT)} }}), sdkopts);
+}
+
+fn text(v: Value) []const u8 {
+    return switch (v) {
+        .string => |t| t,
+        .integer => |n| std.fmt.allocPrint(h.A(), "{d}", .{n}) catch "",
+        else => "",
+    };
+}
+
+fn outcome(res: anytype) []const u8 {
+    return switch (res) {
+        .ok => |e| std.fmt.allocPrint(h.A(), "ok:{s}", .{text(h.getp(e.data, "id"))}) catch "",
+        .err => |e| std.fmt.allocPrint(h.A(), "{d}", .{e.status}) catch "",
+    };
+}
+
+test "observe probe" {
+${OBSERVE_CASES.map(([name, ent, op, data]) => `    std.debug.print("observe-probe: match ${name} {s}\\n", .{outcome(client(vnull()).${ent}(vnull()).${op}(${lit(data, ZIG_LIT)}, h.omap()))});`).join('\n')}
+
+    const cat = client(vnull()).cat(vnull());
+    _ = cat.load(h.jo(&.{.{ "id", h.vstr("c2") }}), h.omap());
+    std.debug.print("observe-probe: match stored {s}\n", .{outcome(cat.update(h.jo(&.{.{ "title", h.vstr("z") }}), h.omap()))});
+
+    const spans = fh.Collector.new();
+    const sinks = fh.Collector.new();
+    const c = client(h.jo(&.{.{ "feature", h.jo(&.{
+        .{ "telemetry", h.jo(&.{ .{ "active", h.vbool(true) }, .{ "exporter", spans.fn_val() } }) },
+        .{ "metrics", h.jo(&.{ .{ "active", h.vbool(true) }, .{ "sink", sinks.fn_val() } }) },
+    }) }}));
+    _ = c.kitten(vnull()).update(h.jo(&.{ .{ "id", h.vstr("k1") }, .{ "cat_id", h.vstr("c1") }, .{ "title", h.vstr("b") } }), h.omap());
+    _ = c.kitten(vnull()).update(h.jo(&.{ .{ "id", h.vstr("k1") }, .{ "cat_id", h.vstr("cX") }, .{ "title", h.vstr("b") } }), h.omap());
+    for (0..spans.len()) |i| {
+        const span = spans.at(i);
+        std.debug.print("observe-probe: span {s} {s}\n", .{ text(h.getp(span, "traceId")), text(h.getp(span, "spanId")) });
+    }
+    if (sinks.len() > 0) {
+        const total = h.getp(sinks.at(sinks.len() - 1), "total");
+        std.debug.print("observe-probe: sink {d} {s} {s}\n", .{ sinks.len(), text(h.getp(total, "count")), text(h.getp(total, "err")) });
+    }
+}
+`
+
+
 const OBSERVE_PROBES: Record<string, string> = {
   node: NODE_PROBE,
   go: GO_PROBE,
@@ -1189,6 +1251,7 @@ const OBSERVE_PROBES: Record<string, string> = {
   clojure: CLOJURE_PROBE,
   elixir: ELIXIR_PROBE,
   ocaml: OCAML_PROBE,
+  zig: ZIG_PROBE,
 }
 
 
