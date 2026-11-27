@@ -68,6 +68,8 @@ function makeOptions(ctx) {
     opts = { ...opts, feature: fmap }
   }
 
+  opts = { ...opts, feature: featureDefaults(struct, config.feature, opts.feature) }
+
   const customUtils = opts.utility || {}
   for (let [key, val] of items(customUtils)) {
     setprop(utility, key, val)
@@ -142,11 +144,12 @@ function makeOptions(ctx) {
       })
   }
 
-  // Resolve the feature add-order: an explicit array order (above) wins;
-  // otherwise order the map test-first, then the remaining names sorted, so
-  // the outcome is deterministic and `test` is always the base transport.
-  if (0 === featureorder.length) {
-    let names = Object.keys(opts.feature || {}).sort()
+  // Resolve the feature add-order: an explicit array order (above) wins, and
+  // the names it leaves out follow it test-first, then sorted, so the outcome
+  // is deterministic and `test` is the base transport of a map.
+  {
+    let names = Object.keys(opts.feature || {})
+      .filter((n) => !featureorder.includes(n)).sort()
     names = names.indexOf('test') < 0
       ? names
       : ['test'].concat(names.filter((n) => 'test' !== n))
@@ -161,7 +164,7 @@ function makeOptions(ctx) {
       names.splice(si, 1)
       names.splice(names.indexOf('test') + 1, 0, 'station')
     }
-    featureorder = names
+    featureorder = featureorder.concat(names)
   }
 
   opts.__derived__ = { featureorder }
@@ -173,6 +176,26 @@ function makeOptions(ctx) {
   cleanAddSensitive(cleanctx, settings(opts))
 
   return opts
+}
+
+// The model's options for a feature sit beneath the caller's, key by key: a
+// key the caller sets replaces the default whole, so a list is never merged.
+function featureDefaults(struct, cfgfeature, feature) {
+  const isMap = (b) => null != b && 'object' === typeof b && !Array.isArray(b)
+  if (null != feature && !isMap(feature)) {
+    return feature
+  }
+  const out = { ...(feature || {}) }
+  for (const name of Object.keys(cfgfeature || {})) {
+    const dflt = cfgfeature[name]?.options
+    const given = out[name]
+    if (!isMap(dflt) || (null == given && true !== dflt.active) ||
+      (null != given && !isMap(given))) {
+      continue
+    }
+    out[name] = { ...struct.clone(dflt), ...(given || {}) }
+  }
+  return out
 }
 
 // Registration skips entity blocks, and rbac's rules, keyed by entity and op names.

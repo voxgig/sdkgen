@@ -72,8 +72,13 @@ there rather than at the end.
 
 | Feature | Purpose | Active by default |
 | --- | --- | --- |
-| **`log`** | Structured request/response logging | options active |
-| **`test`** | In-memory mock transport so unit tests run offline | options inactive (opt-in) |
+| **`log`** | Structured request/response logging | yes: its model sets `config.options.active: true` |
+| **`test`** | In-memory mock transport so unit tests run offline | no: switched on by `SDK.test()` or by the caller |
+
+A feature's `config.options` in the model are the defaults its options
+start from at construction: the caller's own options for that feature sit
+on top, key by key. So a feature whose model sets `active: true` is on
+without a caller option, and a caller turns it off with `active: false`.
 
 `test` is special: every generated target depends on it (the generated
 test suite calls `SDK.test()`), so `target add` always ensures the

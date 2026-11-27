@@ -49,6 +49,9 @@ import {
 } from './nonjsonprobes'
 import { HOOK_PROBES, hookCounts, hookKinds } from './hookprobes'
 import { EXTEND_EXPECT, EXTEND_PROBES, extendOutcome } from './extendprobes'
+import {
+  OPTION_EXPECT, OPTION_FEATURES, OPTION_MODEL, OPTION_PROBES, optionOutcomes,
+} from './optionprobes'
 import { LOAD_LIVE, LOAD_PROBES, loadOutcomes } from './loadprobes'
 import {
   GETONLY_FEATURES, GETONLY_PATH, GETONLY_PROBES, GETONLY_STALL_MS, getOnlyModel, getOnlyOutcome,
@@ -11948,6 +11951,27 @@ describe('probes driven through a generated SDK', () => {
 
           ok(ran.ok, lane.target + ': the extend probe failed:\n' + tail(ran.out, 60))
           strictEqual(extendOutcome(ran.out), EXTEND_EXPECT,
+            lane.target + ' probe output:\n' + tail(ran.out))
+        })
+    }
+
+    if (null == lane.label) {
+      test(lane.target + ': a misspelled feature option is refused, and a model default is on',
+        async (t) => {
+          const missing = lane.ready()
+          if (null != missing) return t.skip(missing)
+          ok(null != OPTION_PROBES[probeKey], lane.target + ': no option probe')
+
+          const sdkroot = await sdkFor(lane.target, OPTION_FEATURES, OPTION_MODEL)
+          const ran = lane.exec(sdkroot, nestedTestEnv(), writer(sdkroot),
+            { name: 'option', source: OPTION_PROBES })
+
+          if (ran.unlaunchable) {
+            return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+          }
+
+          ok(ran.ok, lane.target + ': the option probe failed:\n' + tail(ran.out, 60))
+          deepStrictEqual(optionOutcomes(ran.out), OPTION_EXPECT,
             lane.target + ' probe output:\n' + tail(ran.out))
         })
     }

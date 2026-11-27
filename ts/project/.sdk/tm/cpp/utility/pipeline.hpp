@@ -2151,6 +2151,33 @@ inline Value makeOptions(CtxPtr ctx) {
     }
   }
 
+  // The model's options for a feature sit beneath the caller's, key by key: a
+  // key the caller sets replaces the default whole, so a list is never merged.
+  {
+    Value cfgfeature = getp(config, "feature");
+    Value given = mapget(opts, "feature");
+    if (cfgfeature.is_map() && (given.is_map() || is_nullish(given))) {
+      Value out = vmap();
+      if (given.is_map()) {
+        for (const auto& g : *given.as_map()) map_put(out, g.first, g.second);
+      }
+      for (const auto& c : *cfgfeature.as_map()) {
+        Value dflt = getp(c.second, "options");
+        Value fopts = mapget(out, c.first);
+        if (!dflt.is_map() || (is_nullish(fopts) && !is_true(getp(dflt, "active"))) ||
+            (!is_nullish(fopts) && !fopts.is_map())) {
+          continue;
+        }
+        Value merged = Struct::clone(dflt);
+        if (fopts.is_map()) {
+          for (const auto& f : *fopts.as_map()) map_put(merged, f.first, f.second);
+        }
+        map_put(out, c.first, merged);
+      }
+      map_put(opts, "feature", out);
+    }
+  }
+
   // A feature option given as null or no value is absent, as the ts reference
   // validates it. This port's validate refuses such a key of an open map
   // under `$ONE` ("Unexpected keys"), so it is dropped first.
@@ -2230,15 +2257,18 @@ inline Value makeOptions(CtxPtr ctx) {
     map_put(opts, "base", Value(resolveServerBase(baseV.as_string(), opts, config, ctx)));
   }
 
-  // Resolve the feature add-order: an explicit list order (above) wins;
-  // otherwise order the map test-first, then the remaining names sorted, so
-  // the outcome is deterministic and `test` is always the base transport.
-  if (featureOrder.empty()) {
+  // Resolve the feature add-order: an explicit list order (above) wins, and
+  // the names it leaves out follow it test-first, then sorted, so the outcome
+  // is deterministic and `test` is the base transport of a map.
+  {
     Value featureMap = Helpers::toMapAny(getp(opts, "feature"));
     if (featureMap.is_map()) {
       std::vector<std::string> names;
       for (const auto& item : Struct::items(featureMap)) {
-        names.push_back(as_str(pair_key(item)));
+        std::string n = as_str(pair_key(item));
+        if (std::find(featureOrder.begin(), featureOrder.end(), n) == featureOrder.end()) {
+          names.push_back(n);
+        }
       }
       std::sort(names.begin(), names.end());
       bool hasTest = std::find(names.begin(), names.end(), "test") != names.end();

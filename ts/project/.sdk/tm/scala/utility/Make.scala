@@ -375,6 +375,9 @@ object MakeOptions {
       case _ =>
     }
 
+    val fdefaults = featureDefaults(config.get("feature"), opts.get("feature"))
+    if (fdefaults != null) opts.put("feature", fdefaults)
+
     // THE OPTION SPEC IS GENERATED, NOT WRITTEN HERE.
     //
     // Built from the model: `main.kit.optspec` for the standard options, plus
@@ -402,13 +405,10 @@ object MakeOptions {
     mergeList.add(opts)
     val merged = Struct.merge(mergeList)
 
-    // Errors are collected, not thrown, so a mistyped option is not rejected.
-    val vopts = new LinkedHashMap[String, Object]()
-    vopts.put("errs", new ArrayList[Object]())
+    // A rejection quotes the value it rejected.
     val validated =
-      try Struct.validate(merged, optspec, vopts)
+      try Struct.validate(merged, optspec)
       catch {
-        // A rejection quotes the value it rejected.
         case err: RuntimeException =>
           val text = if (err.getMessage == null) String.valueOf(err) else err.getMessage
           throw new SdkError("options_invalid", Clean.cleanWith(cleancfg, text).asInstanceOf[String], ctx)
@@ -457,13 +457,13 @@ object MakeOptions {
       case _ =>
     }
 
-    // Resolve the feature add-order: an explicit list order (above) wins;
-    // otherwise order the map test-first, then the remaining names sorted, so
-    // the outcome is deterministic and `test` is always the base transport.
-    if (featureorder.isEmpty) {
+    // Resolve the feature add-order: an explicit list order (above) wins, and
+    // the names it leaves out follow it test-first, then sorted, so the outcome
+    // is deterministic and `test` is the base transport of a map.
+    {
       val fmap = Helpers.toMapAny(opts.get("feature"))
       val names = new ArrayList[String]()
-      if (fmap != null) names.addAll(fmap.keySet())
+      if (fmap != null) fmap.keySet().forEach(n => if (!featureorder.contains(n)) names.add(n))
       java.util.Collections.sort(names)
       if (names.contains("test")) {
         featureorder.add("test")
@@ -485,6 +485,29 @@ object MakeOptions {
     addSensitiveOptions(cleancfg, opts, "clean", "__derived__")
 
     opts
+  }
+
+  // The model's options for a feature sit beneath the caller's, key by key: a
+  // key the caller sets replaces the default whole, so a list is never merged.
+  private def featureDefaults(cfgfeature: Object, feature: Object): JMap[String, Object] = {
+    if (feature != null && !feature.isInstanceOf[JMap[_, _]]) return null
+    val out = new LinkedHashMap[String, Object]()
+    if (feature != null) out.putAll(feature.asInstanceOf[JMap[String, Object]])
+    val cfg = Helpers.toMapAny(cfgfeature)
+    if (cfg != null) cfg.forEach((name, fdef) => {
+      val fm = Helpers.toMapAny(fdef)
+      val dflt = if (fm == null) null else Helpers.toMapAny(fm.get("options"))
+      val supplied = out.get(name)
+      val skip = dflt == null ||
+        (supplied == null && java.lang.Boolean.TRUE != dflt.get("active")) ||
+        (supplied != null && !supplied.isInstanceOf[JMap[_, _]])
+      if (!skip) {
+        val merged = new LinkedHashMap[String, Object](Helpers.toMapAny(Struct.clone(dflt)))
+        if (supplied != null) merged.putAll(supplied.asInstanceOf[JMap[String, Object]])
+        out.put(name, merged)
+      }
+    })
+    out
   }
 
   // A feature's name is not a field name: a feature called `secrets` does not
