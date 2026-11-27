@@ -65,6 +65,8 @@ public final class PagingFeature: BaseFeature {
 
     if hasCursor {
       spec.query.entries[cursorParam] = cursor
+    } else if let paging = paging, let link = gp(paging, "next").asString, PagingFeature.isUrl(link) {
+      PagingFeature.follow(spec, link)
     } else if isNil(gp(spec.query, pageParam)) {
       var page: Value? = nil
       if let paging = paging {
@@ -183,8 +185,13 @@ public final class PagingFeature: BaseFeature {
     // Body-level signals; snake_case forms are read first so camelCase wins.
     if let bm = body.asMap {
       let next = gp(bm, "next")
-      if !isNil(next) && isNil(gp(paging, "next")) {
-        paging.entries["next"] = next
+      if !isNil(next) {
+        if isNil(gp(paging, "next")) {
+          paging.entries["next"] = next
+        }
+        if !PagingFeature.isUrl(next.asString) {
+          paging.entries["cursor"] = next
+        }
       }
       let snakeCursor = gp(bm, "next_cursor")
       if !isNil(snakeCursor) {
@@ -237,6 +244,57 @@ public final class PagingFeature: BaseFeature {
     } else {
       ctx.ctrl.paging = paging
     }
+  }
+
+  private static let origin = try! NSRegularExpression(
+    pattern: "^[a-z][a-z0-9+.-]*://[^/?#]*", options: [.caseInsensitive])
+
+  private static func originOf(_ text: String) -> String {
+    let range = NSRange(text.startIndex..., in: text)
+    guard let m = origin.firstMatch(in: text, options: [], range: range),
+          let r = Range(m.range, in: text) else {
+      return ""
+    }
+    return String(text[r])
+  }
+
+  // A next link is a URL or an absolute path; anything else is a cursor.
+  static func isUrl(_ next: String?) -> Bool {
+    guard let next = next else { return false }
+    return originOf(next) != "" || next.hasPrefix("/")
+  }
+
+  // The request goes to the link's path and query on the SDK's own origin, so
+  // a credential never follows a link to another host.
+  static func follow(_ spec: Spec, _ next: String) {
+    var rest = String(next.dropFirst(originOf(next).count))
+    if let hash = rest.firstIndex(of: "#") {
+      rest = String(rest[..<hash])
+    }
+    let parts = rest.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
+    let path = parts.isEmpty ? "" : String(parts[0])
+    let rawquery = parts.count > 1 ? String(parts[1]) : ""
+
+    let query = VMap()
+    for pair in rawquery.split(separator: "&") {
+      let kv = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+      let key = unescape(String(kv[0]))
+      query.entries[key] = .string(unescape(kv.count > 1 ? String(kv[1]) : ""))
+    }
+    for key in spec.authquery {
+      query.entries[key] = gp(spec.query, key)
+    }
+
+    spec.base = originOf(spec.base)
+    spec.prefix = ""
+    spec.path = path
+    spec.suffix = ""
+    spec.query = query
+  }
+
+  private static func unescape(_ text: String) -> String {
+    let spaced = text.replacingOccurrences(of: "+", with: " ")
+    return spaced.removingPercentEncoding ?? spaced
   }
 
   private func isList(_ ctx: Context) -> Bool {

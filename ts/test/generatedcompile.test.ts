@@ -12167,3 +12167,105 @@ describe('per-call feature state ends with the call', () => {
 })
 
 
+
+
+// The targets with no corpus runner pin paging and streaming in their own
+// feature suites: a body cursor, a body URL and a Link URL each walked one
+// request per page, and a failed result left without a stream. Each named
+// test must be reported as passing, or a trimmed or skipped suite would pass.
+const PAGING_STREAMING_TESTS = {
+  csharp: ['BodyNextIsSentAsTheCursor', 'BodyNextUrlIsTheNextRequest',
+    'LinkNextUrlIsTheNextRequest', 'FailedResultIsNotStreamed', 'EmptyListStreamsNothing'],
+  swift: ['testBodyNextIsSentAsTheCursor', 'testBodyNextUrlIsTheNextRequest',
+    'testLinkNextUrlIsTheNextRequest', 'testFailedResultIsNotStreamed', 'testEmptyListStreamsNothing'],
+  rust: ['feature_paging_body_next_is_sent_as_the_cursor', 'feature_paging_body_next_url_is_the_next_request',
+    'feature_paging_link_next_url_is_the_next_request', 'feature_streaming_failed_result_is_not_streamed',
+    'feature_streaming_empty_list_streams_nothing'],
+}
+
+const PAGING_STREAMING_LANES: {
+  target: keyof typeof PAGING_STREAMING_TESTS,
+  needs: string,
+  prepare?: (sdkroot: string) => string | null,
+  command: (sdkroot: string) =>
+    { bin: string, args: string[], env?: NodeJS.ProcessEnv, timeout?: number } | null,
+  passed: (out: string, name: string) => boolean,
+}[] = [
+  {
+    target: 'csharp',
+    needs: 'dotnet',
+    command: (sdkroot) => {
+      const dotnet = toolchain('dotnet')
+      if (null == dotnet) return null
+      const proj = Fs.readdirSync(Path.join(sdkroot, 'test')).find((n) => n.endsWith('.csproj'))
+      return { bin: dotnet, args: ['test', '--nologo', '-v', 'quiet',
+        '--logger', 'console;verbosity=detailed',
+        '--filter', 'FullyQualifiedName~FeaturePagingTest|FullyQualifiedName~FeatureStreamingTest',
+        Path.join('test', proj || 'missing.csproj')] }
+    },
+    passed: (out, name) => new RegExp('^\\s*Passed \\S*\\.' + name + '\\b', 'm').test(out),
+  },
+  {
+    target: 'swift',
+    needs: 'swift',
+    command: () => {
+      const swift = toolchain('swift')
+      return null == swift ? null : { bin: swift,
+        args: ['test', '-j', '2', '--filter', 'FeaturePagingTest|FeatureStreamingTest'],
+        timeout: 30 * 60 * 1000 }
+    },
+    passed: (out, name) => new RegExp("Test Case '\\S*[. ]" + name + "\\]?' passed").test(out),
+  },
+  {
+    target: 'rust',
+    needs: 'cargo',
+    command: () => {
+      const cargo = toolchain('cargo')
+      return null == cargo ? null : { bin: cargo,
+        args: ['test', '--test', 'feature_test', '--', 'feature_paging', 'feature_streaming'],
+        timeout: 30 * 60 * 1000 }
+    },
+    passed: (out, name) => new RegExp('^test ' + name + ' \\.\\.\\. ok$', 'm').test(out),
+  },
+]
+
+
+describe('paging walks and streaming errors in each target\'s feature suite', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-pagingstream-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  for (const lane of PAGING_STREAMING_LANES) {
+    test(lane.target + ': the paging and streaming tests pass', async (t) => {
+      const sdkroot = Path.join(tmp, lane.target)
+      const every = Fs.readdirSync(Path.join(SCAFFOLD, 'model', 'feature'))
+        .filter((f: string) => f.endsWith('.aontu') && 'feature-index.aontu' !== f)
+        .map((f: string) => f.replace(/\.aontu$/, ''))
+      await generateTo(lane.target, sdkroot, undefined, every)
+
+      const cmd = lane.command(sdkroot)
+      if (null == cmd) {
+        return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+      }
+      const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
+      ok(null == notready, lane.target + ': ' + notready)
+
+      const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env, cmd.timeout)
+      if (ran.unlaunchable || ran.timedOut) {
+        return t.skip(lane.target + ': the toolchain could not run here: ' + tail(ran.out, 3))
+      }
+      ok(ran.ok, 'the generated ' + lane.target + ' feature suite FAILED:\n' + tail(ran.out, 60))
+      for (const name of PAGING_STREAMING_TESTS[lane.target]) {
+        ok(lane.passed(ran.out, name), lane.target + ': ' + name + ' did not pass:\n' +
+          tail(ran.out))
+      }
+    })
+  }
+})

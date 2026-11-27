@@ -55,9 +55,10 @@ impl Feature for StreamingFeature {
         if !self.active || !self.streamable(ctx) {
             return;
         }
+        // A failed result keeps no stream, so the entity's stream raises its error.
         let result = match ctx.result.borrow().clone() {
-            Some(r) => r,
-            None => return,
+            Some(r) if r.borrow().err.is_none() => r,
+            _ => return,
         };
 
         let options = self.options.clone();

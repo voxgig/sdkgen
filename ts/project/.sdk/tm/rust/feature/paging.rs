@@ -104,6 +104,86 @@ impl PagingFeature {
     }
 }
 
+// The length of a URL's scheme and authority, when it has them.
+fn origin_len(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    if bytes.is_empty() || !bytes[0].is_ascii_alphabetic() {
+        return None;
+    }
+    let scheme = bytes
+        .iter()
+        .position(|b| !(b.is_ascii_alphanumeric() || b"+.-".contains(b)))?;
+    if !text[scheme..].starts_with("://") {
+        return None;
+    }
+    let host = scheme + 3;
+    Some(text[host..].find(|c| c == '/' || c == '?' || c == '#').map_or(text.len(), |i| host + i))
+}
+
+// A next link is a URL or an absolute path; anything else is a cursor.
+fn is_url(next: &Value) -> bool {
+    match next.as_str() {
+        Some(s) => origin_len(s).is_some() || s.starts_with('/'),
+        None => false,
+    }
+}
+
+fn unescape(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => out.push(b' '),
+            b'%' if i + 2 < bytes.len() => {
+                let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok()
+                    .and_then(|h| u8::from_str_radix(h, 16).ok());
+                match hex {
+                    Some(b) => {
+                        out.push(b);
+                        i += 2;
+                    }
+                    None => out.push(b'%'),
+                }
+            }
+            b => out.push(b),
+        }
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| text.to_string())
+}
+
+// The request goes to the link's path and query on the SDK's own origin, so a
+// credential never follows a link to another host.
+fn follow(spec: &Rc<RefCell<Spec>>, next: &str) {
+    let rest = &next[origin_len(next).unwrap_or(0)..];
+    let rest = rest.split('#').next().unwrap_or("");
+    let (path, rawquery) = match rest.find('?') {
+        Some(i) => (&rest[..i], &rest[i + 1..]),
+        None => (rest, ""),
+    };
+
+    let query = Value::empty_map();
+    for pair in rawquery.split('&').filter(|p| !p.is_empty()) {
+        let (key, val) = match pair.find('=') {
+            Some(i) => (&pair[..i], &pair[i + 1..]),
+            None => (pair, ""),
+        };
+        setp(&query, &unescape(key), Value::str(unescape(val)));
+    }
+
+    let mut sp = spec.borrow_mut();
+    for key in sp.authquery.clone() {
+        setp(&query, &key, getp(&sp.query, &key));
+    }
+    let base = sp.base.clone();
+    sp.base = base[..origin_len(&base).unwrap_or(0)].to_string();
+    sp.prefix = String::new();
+    sp.path = path.to_string();
+    sp.suffix = String::new();
+    sp.query = query;
+}
+
 // Extract the URL of the `rel="next"` entry from a Link header value.
 fn link_next(link: &str) -> Option<String> {
     for seg in link.split(',') {
@@ -162,7 +242,7 @@ impl Feature for PagingFeature {
             Some(s) => s,
             None => return,
         };
-        let query = {
+        let mut query = {
             let q = spec.borrow().query.clone();
             if matches!(q, Value::Map(_)) {
                 q
@@ -191,8 +271,12 @@ impl Feature for PagingFeature {
         }
 
         let cursor = getp(&paging, "cursor");
+        let next = getp(&paging, "next");
         if !cursor.is_noval() && !cursor.is_null() {
             setp(&query, &cursor_param, cursor);
+        } else if is_url(&next) {
+            follow(&spec, next.as_str().unwrap_or(""));
+            query = spec.borrow().query.clone();
         } else if getp(&query, &page_param).is_noval() {
             // A record written back by pre_result holds the page just fetched
             // as "page" and the one to fetch as "nextPage", so nextPage wins.
@@ -290,8 +374,13 @@ impl Feature for PagingFeature {
         // Body-level signals; snake_case forms are read first so camelCase wins.
         if let Value::Map(_) = body {
             let next = getp(&body, "next");
-            if !next.is_noval() && !next.is_null() && getp(&paging, "next").is_noval() {
-                setp(&paging, "next", next);
+            if !next.is_noval() && !next.is_null() {
+                if getp(&paging, "next").is_noval() {
+                    setp(&paging, "next", next.clone());
+                }
+                if !is_url(&next) {
+                    setp(&paging, "cursor", next);
+                }
             }
             let snake_cursor = getp(&body, "next_cursor");
             if !snake_cursor.is_noval() && !snake_cursor.is_null() {

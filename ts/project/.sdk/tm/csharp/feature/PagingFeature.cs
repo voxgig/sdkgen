@@ -73,9 +73,14 @@ public class PagingFeature : BaseFeature
 
         object? cursor = null;
         var hasCursor = paging != null && paging.TryGetValue("cursor", out cursor) && cursor != null;
+        object? nextLink = null;
         if (hasCursor)
         {
             spec.Query[cursorParam] = cursor;
+        }
+        else if (paging != null && paging.TryGetValue("next", out nextLink) && IsUrl(nextLink))
+        {
+            Follow(spec, (string)nextLink!);
         }
         else if (!spec.Query.TryGetValue(pageParam, out var existing) || existing == null)
         {
@@ -231,10 +236,16 @@ public class PagingFeature : BaseFeature
         // Body-level signals; snake_case forms are read first so camelCase wins.
         if (body is Dictionary<string, object?> bm)
         {
-            if (bm.TryGetValue("next", out var next) && next != null &&
-                (!paging.TryGetValue("next", out var pn) || pn == null))
+            if (bm.TryGetValue("next", out var next) && next != null)
             {
-                paging["next"] = next;
+                if (!paging.TryGetValue("next", out var pn) || pn == null)
+                {
+                    paging["next"] = next;
+                }
+                if (!IsUrl(next))
+                {
+                    paging["cursor"] = next;
+                }
             }
             if (bm.TryGetValue("next_cursor", out var snakeCursor) && snakeCursor != null)
             {
@@ -315,6 +326,64 @@ public class PagingFeature : BaseFeature
             {
                 ctx.Ctrl.Paging = paging;
             }
+        }
+    }
+
+    private static readonly Regex Origin =
+        new(@"^[a-z][a-z0-9+.-]*://[^/?#]*", RegexOptions.IgnoreCase);
+
+    // A next link is a URL or an absolute path; anything else is a cursor.
+    internal static bool IsUrl(object? next) =>
+        next is string s && (Origin.IsMatch(s) || s.StartsWith("/"));
+
+    // The request goes to the link's path and query on the SDK's own origin, so
+    // a credential never follows a link to another host.
+    internal static void Follow(Spec spec, string next)
+    {
+        var rest = Origin.Replace(next, "", 1);
+        var hash = rest.IndexOf('#');
+        if (hash >= 0)
+        {
+            rest = rest.Substring(0, hash);
+        }
+        var mark = rest.IndexOf('?');
+        var path = mark < 0 ? rest : rest.Substring(0, mark);
+        var rawquery = mark < 0 ? "" : rest.Substring(mark + 1);
+
+        var query = new Dictionary<string, object?>();
+        foreach (var pair in rawquery.Split('&'))
+        {
+            if (pair.Length == 0)
+            {
+                continue;
+            }
+            var eq = pair.IndexOf('=');
+            var key = eq < 0 ? pair : pair.Substring(0, eq);
+            var val = eq < 0 ? "" : pair.Substring(eq + 1);
+            query[Unescape(key)] = Unescape(val);
+        }
+        foreach (var key in spec.AuthQuery)
+        {
+            query[key] = spec.Query.TryGetValue(key, out var v) ? v : null;
+        }
+
+        var origin = Origin.Match(spec.Base ?? "");
+        spec.Base = origin.Success ? origin.Value : "";
+        spec.Prefix = "";
+        spec.Path = path;
+        spec.Suffix = "";
+        spec.Query = query;
+    }
+
+    private static string Unescape(string text)
+    {
+        try
+        {
+            return System.Uri.UnescapeDataString(text.Replace('+', ' '));
+        }
+        catch (System.UriFormatException)
+        {
+            return text;
         }
     }
 

@@ -1729,6 +1729,76 @@ fn feature_paging_body_cursor_and_explicit_cursor() {
     assert_eq!(getp(&paging, "hasMore"), Value::Bool(true));
 }
 
+// The documented hasMore loop, one request per page.
+fn paging_walk(reply: FhReply) -> (Vec<String>, Value) {
+    let (server, calls) = fh_recorder(Some(reply));
+    let f = Rc::new(RefCell::new(PagingFeature::new()));
+    let h = fh_make(Some(server), vec![(fr(&f), Value::Noval)]);
+    let paging = jo(vec![]);
+    let ctrl = jo(vec![("paging", paging.clone())]);
+    let list = || FhOpSpec {
+        op: "list".to_string(),
+        path: "/w".to_string(),
+        ctrl: ctrl.clone(),
+        ..Default::default()
+    };
+    h.op(list());
+    while getp(&paging, "hasMore") == Value::Bool(true) && calls.borrow().len() < 4 {
+        h.op(list());
+    }
+    let n = calls.borrow().len();
+    ((0..n).map(|i| rec_url(&calls, i)).collect(), paging)
+}
+
+#[test]
+fn feature_paging_body_next_is_sent_as_the_cursor() {
+    if !fh_present(&["paging"]) {
+        return;
+    }
+    let (urls, paging) = paging_walk(Rc::new(|n, _fd| {
+        let next = ["c3", "c6"].get(n as usize - 1).map_or(Value::Null, |c| Value::str(*c));
+        Ok(fh_response(200, jo(vec![("next", next)]), Value::Noval))
+    }));
+    assert_eq!(urls, vec![
+        "http://api.test/w?page=1", "http://api.test/w?cursor=c3", "http://api.test/w?cursor=c6",
+    ]);
+    assert_eq!(getp(&paging, "hasMore"), Value::Bool(false));
+}
+
+#[test]
+fn feature_paging_body_next_url_is_the_next_request() {
+    if !fh_present(&["paging"]) {
+        return;
+    }
+    let (urls, paging) = paging_walk(Rc::new(|n, _fd| {
+        let next = ["https://elsewhere.test/v2/w?cursor=c%2F3&limit=3", "/v2/w?cursor=c6"]
+            .get(n as usize - 1).map_or(Value::Null, |c| Value::str(*c));
+        Ok(fh_response(200, jo(vec![("next", next)]), Value::Noval))
+    }));
+    assert_eq!(urls, vec![
+        "http://api.test/w?page=1",
+        "http://api.test/v2/w?cursor=c%2F3&limit=3",
+        "http://api.test/v2/w?cursor=c6",
+    ]);
+    assert_eq!(getp(&paging, "hasMore"), Value::Bool(false));
+}
+
+#[test]
+fn feature_paging_link_next_url_is_the_next_request() {
+    if !fh_present(&["paging"]) {
+        return;
+    }
+    let (urls, paging) = paging_walk(Rc::new(|n, _fd| {
+        let headers = ["<http://api.test/w?after=b3>; rel=\"next\"", "</w?after=b6>; rel=\"next\""]
+            .get(n as usize - 1).map_or(Value::Noval, |l| jo(vec![("link", Value::str(*l))]));
+        Ok(fh_response(200, ja(vec![]), headers))
+    }));
+    assert_eq!(urls, vec![
+        "http://api.test/w?page=1", "http://api.test/w?after=b3", "http://api.test/w?after=b6",
+    ]);
+    assert_eq!(getp(&paging, "hasMore"), Value::Bool(false));
+}
+
 #[test]
 fn feature_paging_non_list_not_paged() {
     if !fh_present(&["paging"]) {
@@ -1852,6 +1922,49 @@ fn feature_streaming_batches_with_chunksize() {
         ja(vec![Value::Num(5.0)]),
     ]);
     assert_eq!(batches, want, "expected chunked batches");
+}
+
+#[test]
+fn feature_streaming_failed_result_is_not_streamed() {
+    if !fh_present(&["streaming"]) {
+        return;
+    }
+    let (server, _calls) = fh_recorder(Some(Rc::new(|_n, _fd| {
+        Ok(fh_response(503, ja(vec![]), Value::Noval))
+    })));
+    let f = Rc::new(RefCell::new(StreamingFeature::new()));
+    let h = fh_make(Some(server), vec![(fr(&f), Value::Noval)]);
+    let res = h.op(FhOpSpec {
+        op: "list".to_string(),
+        path: "/w".to_string(),
+        ..Default::default()
+    });
+    let result = res.result.unwrap();
+    assert!(
+        !result.borrow().streaming && result.borrow().stream.is_none(),
+        "a failed result must keep no stream"
+    );
+    assert_eq!(f.borrow().opened, 0, "expected no opened streams");
+}
+
+#[test]
+fn feature_streaming_empty_list_streams_nothing() {
+    if !fh_present(&["streaming"]) {
+        return;
+    }
+    let (server, _calls) = fh_recorder(Some(Rc::new(|_n, _fd| {
+        Ok(fh_response(200, ja(vec![]), Value::Noval))
+    })));
+    let f = Rc::new(RefCell::new(StreamingFeature::new()));
+    let h = fh_make(Some(server), vec![(fr(&f), Value::Noval)]);
+    let res = h.op(FhOpSpec {
+        op: "list".to_string(),
+        path: "/w".to_string(),
+        ..Default::default()
+    });
+    let result = res.result.unwrap();
+    let stream = result.borrow().stream.clone().expect("expected stream fn");
+    assert!(stream().is_empty(), "an empty list streams nothing");
 }
 
 #[test]
