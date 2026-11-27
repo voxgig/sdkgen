@@ -152,6 +152,13 @@ async function cancelBody(response: any): Promise<void> {
 }
 
 
+// A resume's own transfer fields, out of reach of a caller's options.
+const RESUMING = Symbol('resuming')
+
+// What the resume plugin's loop needs of this module.
+const RESUME_ENV = { bodyChunks, cancelBody, offeredDigest, headerValue }
+
+
 function concat(chunks: Uint8Array[], size: number): Uint8Array {
   const out = new Uint8Array(size)
   let at = 0
@@ -176,6 +183,7 @@ class BinaryFeature extends BaseFeature {
   _plugins: Record<string, any> = {}
   _mine: WeakSet<object> = new WeakSet()
   _info: WeakMap<object, Record<string, any>> = new WeakMap()
+  _tokens: WeakMap<object, Record<string, any>> = new WeakMap()
 
 
   init(ctx: Context, options: FeatureOptions): void {
@@ -198,6 +206,19 @@ class BinaryFeature extends BaseFeature {
     const plugin = 'stream' === kind ? this._plugins.stream :
       'path' === kind ? this._plugins.fs : undefined
     return plugin?.source
+  }
+
+
+  token(entity: object, slot: string): Record<string, any> | undefined {
+    const token = this._tokens.get(entity)?.[slot]
+    return null == token ? undefined : JSON.parse(JSON.stringify(token))
+  }
+
+
+  _keepToken(entity: object, slot: string, token: Record<string, any> | undefined): void {
+    const slots = this._tokens.get(entity) || {}
+    slots[slot] = token
+    this._tokens.set(entity, slots)
   }
 
 
@@ -237,6 +258,9 @@ class BinaryFeature extends BaseFeature {
       }
       if (false !== this._options.identity) {
         set('accept-encoding', 'identity')
+      }
+      if (null != transfer.ifRange) {
+        set('if-range', transfer.ifRange)
       }
     }
     else if (null != transfer.reprDigest) {
@@ -301,15 +325,51 @@ class BinaryFeature extends BaseFeature {
   async save(call: any, path: any, opts?: any, ctrl?: any): Promise<any> {
     const plugin = this._plugin(call, 'fs', 'save()')
     this._allowed(call)
+    const resume = this._resumeFrom(call, opts)
     const file = await plugin.target(call.entity._entctx, path, opts)
-    await this._read(call, opts, ctrl, (ctx: Context) => plugin.sink(ctx, file, opts), 'sink')
+    if (null != resume) {
+      const kept = await plugin.resumePart(call.entity._entctx, file, resume.token.part)
+      if (kept.size !== resume.token.offset) {
+        throw call.entity._entctx.error('binary_resume_invalid', 'The resume token does not fit ' +
+          'this download: its partial file holds ' + kept.size + ' bytes, not ' +
+          resume.token.offset + '.')
+      }
+    }
+    await this._read(call, resume?.opts ?? opts, ctrl,
+      (ctx: Context) => plugin.sink(ctx, file, opts, resume?.token), 'sink')
     return call.entity
+  }
+
+
+  // A save asked to continue a kept partial: its token checked against this
+  // call, and the request it makes, from the offset, only if unchanged.
+  _resumeFrom(call: any, opts: any): { opts: any, token: any } | undefined {
+    if (null == opts?.resume) {
+      return undefined
+    }
+    const plugin = this._plugin(call, 'resume', 'save() with a resume token')
+    const token = plugin.check(call.entity._entctx, opts.resume, {
+      entity: call.entity.name, match: call.entity.match(), slot: call.slot,
+    })
+    return {
+      token,
+      opts: {
+        ...opts,
+        range: { start: token.offset, length: token.size - token.offset },
+        acceptWhole: true,
+        [RESUMING]: { ifRange: token.etag, resumeFrom: token },
+      },
+    }
   }
 
 
   async saveInto(call: any, dir: any, opts?: any, ctrl?: any): Promise<any> {
     const plugin = this._plugin(call, 'fs', 'saveInto()')
     this._allowed(call)
+    if (null != opts?.resume) {
+      throw call.entity._entctx.error('binary_resume_invalid', 'saveInto() takes no resume ' +
+        'token: resume with save() and the path the partial belongs to.')
+    }
     const into = await plugin.directory(call.entity._entctx, dir)
     await this._read(call, opts, ctrl, async (ctx: Context, transfer: any) => {
       const name = transfer.info.name ?? safeName(opts?.name)
@@ -404,7 +464,8 @@ class BinaryFeature extends BaseFeature {
         last = now
         progress({
           slot: transfer.slot, direction: transfer.direction, count: transfer.count,
-          total: transfer.total, attempt: transfer.attempt, restarted: 1 < transfer.attempt,
+          total: transfer.total, attempt: transfer.attempt,
+          restarted: null != transfer.restarted ? transfer.restarted : 1 < transfer.attempt,
         })
       }
     }
@@ -424,7 +485,9 @@ class BinaryFeature extends BaseFeature {
     if (null != opts?.range) {
       transfer.range = { ...opts.range }
     }
+    Object.assign(transfer, opts?.[RESUMING])
     transfer.acceptWhole = true === opts?.acceptWhole
+    transfer.keepPartial = true === opts?.keepPartial
     transfer.receive = (ctx: Context, response: any) =>
       this._receive(ctx, response, transfer, sink, mode)
 
@@ -476,6 +539,13 @@ class BinaryFeature extends BaseFeature {
     catch (err) {
       await cancelBody(response)
       throw err
+    }
+
+    // A sink that can be kept is resumed through, where the plugin is.
+    const resume = this._plugins.resume
+    if (null != resume && 'function' === typeof (out as any).keep) {
+      await chunks.return(undefined)
+      return resume.receive(this, RESUME_ENV, ctx, response, transfer, expect, out)
     }
     try {
       for await (const chunk of chunks) {

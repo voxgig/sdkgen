@@ -27,6 +27,8 @@ main: kit: feature: binary: {
       hosts: []
       connect: 10000
       idle: 30000
+      attempts: 5
+      restart: true
     }
   }
 
@@ -96,6 +98,16 @@ main: kit: feature: binary: {
       def: kotlin: { binaryFs: 'feature/binary/plugin/fs/FsPlugin.kt' }
       def: c: { binary_fs_plugin: 'feature/binary/plugin/fs/fs.c' }
       def: cpp: { binaryFsPlugin: 'feature/binary/plugin/fs/FsPlugin.hpp' }
+    }
+
+    resume: {
+      title: 'Resume: a broken save() asked again from where it stopped, and its token'
+      needs: {}
+      path: [
+        'src/feature/binary/plugin/resume/'
+      ]
+      def: ts: { binaryResume: 'src/feature/binary/plugin/resume/ResumePlugin.ts' }
+      def: js: { binaryResume: 'src/feature/binary/plugin/resume/ResumePlugin.js' }
     }
 
     digest: {

@@ -36,6 +36,8 @@ main: kit: feature: netsim: {
 
       # Injected clock, for tests that must not really wait.
       sleep: '`$FUNCTION`'
+
+      body: '`$MAP`'
     }
   }
 

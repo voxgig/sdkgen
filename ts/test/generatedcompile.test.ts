@@ -5316,7 +5316,7 @@ describe('the feature corpus runs from a generated SDK', () => {
 
 
 // The targets whose corpus runner drives the binary section.
-const BINCORPUS_TARGETS = ['js', 'ts']
+const BINCORPUS_TARGETS = ['go', 'js', 'perl', 'php', 'py', 'rb', 'ts']
 
 // The binary section runs where the SDK has the feature and a slot: generated
 // from the codec model, with that section alone.
@@ -12719,7 +12719,13 @@ const STORE_LINE = /binary: store ran (\d+) case\(s\), (\d+) failed/
 // store.
 const STORE_TARGETS = ['js', 'ts']
 
-const BINARY_PLUGINS = ['digest', 'fs', 'stream']
+const BINARY_PLUGINS = ['digest', 'fs', 'resume', 'stream']
+
+// The targets whose binary suite resumes a broken save(): their lane
+// requires the resume line. Another joins as its resume port lands.
+const RESUME_TARGETS = ['js', 'ts']
+
+const RESUME_LINE = /binary: resume ran (\d+) case\(s\), (\d+) failed/
 
 const binaryModel = (plugins: string[]) => CODEC_MODEL + '\n' +
   plugins.map((p) => `main: kit: feature: binary: plugin: ${p}: active: true`).join('\n')
@@ -13675,6 +13681,121 @@ const tryit = async (fn) => { try { await fn(); codes.push('none') } catch (e) {
 `
 
 
+// The example app's episode, as apidef would model it: a record and its
+// audio slot, the slot answering bytes.
+const PODCAST_MODEL = `
+main: kit: entity: pod: {
+  alias: field: {}
+  name: "pod"
+  id: { field: "id", name: "id" }
+  field: {
+    id:      { name: "id",      kind: "field", type: "\`$STRING\`", required: true }
+    show_id: { name: "show_id", kind: "field", type: "\`$STRING\`" }
+  }
+  fields: {
+    "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" }
+    "show_id": { h: 'ShowId', n: "show_id", r: false, t: "\`$STRING\`" }
+  }
+  op: { load: { name: "load", points: [
+    {
+      g: { params: [
+        { k: "param", n: "show_id", or: "show_id", r: true, t: "\`$STRING\`", ex: "studio" }
+        { k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`", ex: "pilot" }
+      ] }
+      m: "GET", o: "/api/show/{show_id}/episode/{id}"
+      s: [{ lit: "api" }, { lit: "show" }, { var: "show_id" }, { lit: "episode" }, { var: "id" }]
+      t: { req: "\`reqdata\`", res: "\`body\`" }
+    }
+    {
+      g: { params: [
+        { k: "param", n: "show_id", or: "show_id", r: true, t: "\`$STRING\`", ex: "studio" }
+        { k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`", ex: "pilot" }
+      ] }
+      m: "GET", o: "/api/show/{show_id}/episode/{id}/audio"
+      s: [{ lit: "api" }, { lit: "show" }, { var: "show_id" }, { lit: "episode" }, { var: "id" },
+        { lit: "audio" }]
+      q: { "$action": "audio", exist: ["id"] }
+      rs: { kind: "raw", media: "audio/wav", binary: true }
+      t: { req: "\`reqdata\`", res: "\`body\`" }
+    }
+  ] } }
+}
+main: kit: flow: BasicPodFlow: { entity: "pod", kind: "basic", name: "BasicPodFlow", step: [] }
+main: kit: feature: binary: plugin: { fs: active: true, digest: active: true, resume: active: true }
+`
+
+
+// A generated SDK's save() against the example app's own faults: a cut body
+// resumed, and a file replaced between attempts restarted rather than joined.
+describe('a resumed download against the example app', () => {
+  const APP = Path.resolve(__dirname, '..', 'test', 'podcastdemo', 'app')
+  const esm = new Function('url', 'return import(url)') as (url: string) => Promise<any>
+
+  test('ts: resume against the example app: a cut and a changed file', async (t) => {
+    if (!Fs.existsSync(Path.join(APP, 'node_modules', 'fastify'))) {
+      return t.skip('the example app\'s dependencies are not installed (npm ci in ' + APP + ')')
+    }
+    if (!Fs.existsSync(TSC)) {
+      return t.skip('no usable ts toolchain here (the local typescript)')
+    }
+    const tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-podcast-'))
+    const helpers = await esm(require('node:url').pathToFileURL(Path.join(APP, 'dist', 'test', 'helpers.js')).href)
+    const app = await helpers.start({ config: { faults: true } })
+    try {
+      const sdkroot = Path.join(tmp, 'ts')
+      await generateTo('ts', sdkroot, PODCAST_MODEL, ['test', 'log', 'binary'])
+      linkDeps(sdkroot)
+      const built = tsc(sdkroot, 'src')
+      ok(built.ok, 'the generated SDK does not compile:\n' + tail(built.out))
+      const main = JSON.parse(Fs.readFileSync(Path.join(sdkroot, 'package.json'), 'utf8')).main
+      const SDK: any = Object.values(require(Path.join(sdkroot, main)))
+        .find((v: any) => 'function' === typeof v && /SDK$/.test(v.name))
+
+      const path = '/api/show/studio/episode/pilot/audio'
+      const audio = async () => Buffer.from(await (await app.call(path)).arrayBuffer())
+      const arm = async (fault: any) => {
+        const res = await fetch(app.base + '/debug/fault', { method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ match: { method: 'GET', path }, ...fault }) })
+        strictEqual(res.status, 201, await res.text())
+      }
+      const fired = async () => (await (await fetch(app.base + '/debug/fault')).json()).fired
+        .map((f: any) => f.fault)
+      const save = async (file: string) => {
+        const client = new SDK({ base: app.base, headers: { authorization: 'Bearer ' + helpers.TOKEN },
+          feature: { binary: { active: true } } })
+        const ent = client.Pod()
+        ent.data({ show_id: 'studio', id: 'pilot' })
+        ent.match({ show_id: 'studio', id: 'pilot' })
+        await ent.binary('audio').save(file)
+        return ent.binary('audio').info()
+      }
+
+      const before = await audio()
+      await arm({ fault: 'cut', after: 200000 })
+      const info = await save(Path.join(tmp, 'cut.wav'))
+      ok(Fs.readFileSync(Path.join(tmp, 'cut.wav')).equals(before), 'the resumed file differs')
+      deepStrictEqual(await fired(), ['cut'])
+      deepStrictEqual(info.digest, { algorithm: 'sha-256', verified: true })
+
+      await fetch(app.base + '/debug/fault', { method: 'DELETE' })
+      await arm({ fault: 'cut', after: 300000 })
+      await arm({ fault: 'retag' })
+      await save(Path.join(tmp, 'retag.wav'))
+      const after = await audio()
+      ok(!after.equals(before), 'the retag fault did not change the file')
+      ok(Fs.readFileSync(Path.join(tmp, 'retag.wav')).equals(after),
+        'the saved file is not the new version whole')
+      deepStrictEqual(await fired(), ['cut', 'retag'])
+    }
+    finally {
+      await app.close()
+      Fs.rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+})
+
+
 describe('the binary feature runs from a generated SDK', () => {
 
   let tmp = ''
@@ -13716,6 +13837,15 @@ describe('the binary feature runs from a generated SDK', () => {
         tail(ran.out))
       ok(0 < Number(line![1]), 'the ' + lane.target + ' binary suite ran nothing')
       strictEqual(Number(line![2]), 0, 'the ' + lane.target + ' binary suite reported failures')
+
+      // A broken save() resumed, against a listener and the store's faults.
+      if (RESUME_TARGETS.includes(lane.target)) {
+        const resumed = ran.out.match(RESUME_LINE)
+        ok(null != resumed, 'the ' + lane.target + ' binary suite did not run its resume block:\n' +
+          tail(ran.out))
+        ok(0 < Number(resumed![1]), 'the ' + lane.target + ' resume block ran nothing')
+        strictEqual(Number(resumed![2]), 0, 'the ' + lane.target + ' resume block reported failures')
+      }
 
       if (!STORE_TARGETS.includes(lane.target)) return
 

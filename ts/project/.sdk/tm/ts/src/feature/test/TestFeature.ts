@@ -4,6 +4,7 @@ import type { ProjectNameSDK } from '../../ProjectNameSDK'
 
 import { BaseFeature } from '../base/BaseFeature'
 import { RAW_BODY, headerValue, isStream, readStream } from '../../utility/MediaUtility'
+import { bodyFaults } from '../../utility/TransferUtility'
 
 
 const S_NOT_FOUND = 'Not found'
@@ -575,6 +576,8 @@ class TestFeature extends BaseFeature {
         () => clearTimeout(timer))
     }
 
+    const faults = bodyFaults(net.body, (ms: number) => sleep(ms))
+
     return async function netsimFetcher(ctx: any, url: string, fetchdef: any) {
       self._netcalls++
       const call = self._netcalls
@@ -599,7 +602,7 @@ class TestFeature extends BaseFeature {
         }
       }
       await sleep(pickLatency(), fetchdef?.signal)
-      return inner(ctx, url, fetchdef)
+      return faults(ctx, await inner(ctx, url, fetchdef))
     }
   }
 

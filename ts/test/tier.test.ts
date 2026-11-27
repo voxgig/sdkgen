@@ -109,6 +109,21 @@ function streamedShipped(target: string): { feature: boolean, plugins: string[],
 }
 
 
+// What the resumable tier adds, as data: the binary plugins only it requires
+// (the streamed tier does not), and the lines its binary suite prints, which
+// the binary lane requires of the targets named in RESUME_TARGETS. A target
+// below the tier may ship them: the reference does until both halves land.
+const RESUMABLE_PLUGINS = ['resume']
+const RESUMABLE_LINES = ['binary: resume ran ']
+
+function resumeTargets(): string[] {
+  const src = readFileSync(Path.resolve(__dirname, '..', 'test', 'generatedcompile.test.ts'), 'utf8')
+  const m = /const RESUME_TARGETS = \[([^\]]*)\]/.exec(src)
+  ok(null != m, 'the compile suite has no RESUME_TARGETS')
+  return [...m![1].matchAll(/'([\w-]+)'/g)].map((x) => x[1]).sort()
+}
+
+
 const MULTIPART_OP = {
   points: [{ rb: { kind: 'multipart', media: 'multipart/form-data',
     fields: [{ name: 'file', binary: true }] } }],
@@ -143,7 +158,8 @@ describe('codec tier', () => {
       if (atTier(TARGETS[t], 'streamed')) {
         ok(gated, t + ': the binary feature is not gated to it (provides.binary)')
         ok(shipped.feature, t + ': no binary feature source')
-        deepStrictEqual(shipped.plugins, Object.keys(BINARY_FEATURE.plugin).sort(),
+        deepStrictEqual(shipped.plugins.filter((p) => !RESUMABLE_PLUGINS.includes(p)),
+          Object.keys(BINARY_FEATURE.plugin).filter((p) => !RESUMABLE_PLUGINS.includes(p)).sort(),
           t + ': a binary plugin\'s declared paths are missing')
         strictEqual(shipped.suites.length, 1, t + ': no binary suite, or more than one: ' + shipped.suites)
         ok(lane, t + ': no binary lane in generatedcompile.test.ts')
@@ -156,6 +172,29 @@ describe('codec tier', () => {
         ok(!lane, t + ': has a binary lane below the streamed tier')
         ok(note.includes('does not stream a body yet'), t + ': ' + note)
       }
+    })
+  }
+
+  test('the resumable tier names plugins the feature declares', () => {
+    for (const name of RESUMABLE_PLUGINS) {
+      ok(null != BINARY_FEATURE.plugin[name], 'no binary plugin ' + name)
+    }
+  })
+
+  for (const t of SDK_TARGETS) {
+    test(t + ': ships what the resumable tier requires when its tier says so', () => {
+      if (!atTier(TARGETS[t], 'resumable')) {
+        return
+      }
+      const shipped = streamedShipped(t)
+      for (const name of RESUMABLE_PLUGINS) {
+        ok(shipped.plugins.includes(name), t + ': no ' + name + ' plugin')
+      }
+      const suite = readFileSync(Path.join(TM, t, shipped.suites[0]), 'utf8')
+      for (const line of RESUMABLE_LINES) {
+        ok(suite.includes(line), t + ': its binary suite never prints ' + line)
+      }
+      ok(resumeTargets().includes(t), t + ': not in RESUME_TARGETS')
     })
   }
 

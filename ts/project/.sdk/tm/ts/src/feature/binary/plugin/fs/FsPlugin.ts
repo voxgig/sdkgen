@@ -144,12 +144,34 @@ function partName(file: string): string {
 }
 
 
+// The partial a resume token names, beside the destination: a regular file
+// of this SDK's own partial name, never a link.
+const PART_NAME = /^\.[^/\\]+\.[0-9a-f]{16}\.part$/
+
+async function resumePart(ctx: Context, file: string, name: any): Promise<{ part: string, size: number }> {
+  const refused = () => ctx.error('binary_resume_invalid', 'The resume token names no partial ' +
+    'file of this download beside its destination.')
+  if ('string' !== typeof name || !PART_NAME.test(name)) {
+    throw refused()
+  }
+  const part = Path.join(Path.dirname(file), name)
+  const stat = await Fsp.lstat(part).catch(() => undefined)
+  if (null == stat || stat.isSymbolicLink() || !stat.isFile()) {
+    throw refused()
+  }
+  return { part, size: stat.size }
+}
+
+
 // A temporary file beside the destination, owner-only and created afresh,
-// moved into place whole or removed.
-async function sink(ctx: Context, file: string, opts?: any) {
-  const part = partName(file)
-  const handle = await Fsp.open(part, 'wx', 0o600)
+// or a partial a resume names, moved into place whole or removed, or kept
+// for a later resume.
+async function sink(ctx: Context, file: string, opts?: any, resume?: { part?: string }) {
+  const found = null == resume?.part ? undefined : await resumePart(ctx, file, resume.part)
+  const part = found?.part ?? partName(file)
+  const handle = await Fsp.open(part, null == found ? 'wx' : 'r+', 0o600)
   let open = true
+  let position = found?.size ?? 0
 
   const close = async () => {
     if (open) {
@@ -185,12 +207,36 @@ async function sink(ctx: Context, file: string, opts?: any) {
   }
 
   return {
+    part: Path.basename(part),
+    size: () => position,
     write: async (chunk: Uint8Array) => {
       let at = 0
       while (at < chunk.byteLength) {
-        const { bytesWritten } = await handle.write(chunk, at, chunk.byteLength - at)
+        const { bytesWritten } = await handle.write(chunk, at, chunk.byteLength - at, position)
         at += bytesWritten
+        position += bytesWritten
       }
+    },
+    truncate: async () => {
+      await handle.truncate(0)
+      position = 0
+    },
+    // The partial's bytes so far, for a digest carried over from a token.
+    read: async function* (): AsyncGenerator<Uint8Array> {
+      let at = 0
+      while (at < position) {
+        const buf = new Uint8Array(Math.min(CHUNK, position - at))
+        const { bytesRead } = await handle.read(buf, 0, buf.length, at)
+        if (0 === bytesRead) {
+          return
+        }
+        at += bytesRead
+        yield buf.subarray(0, bytesRead)
+      }
+    },
+    keep: async () => {
+      await handle.sync().catch(() => undefined)
+      await close().catch(() => undefined)
     },
     commit: async () => {
       await handle.sync()
@@ -209,6 +255,7 @@ const binaryFs = {
   name: 'fs',
   source: (ctx: Context, path: any, opts?: PathOptions) => new BinaryPathSource(ctx, path, opts),
   target,
+  resumePart,
   directory,
   inside,
   sink,

@@ -653,6 +653,16 @@ call.
 | `retryAfter` | `0` | Seconds advertised in that header. |
 | `offline` | `false` | Hard outage: every call fails (`netsim_offline`). |
 | `sleep(ms)` | `setTimeout` | Injectable wait. |
+| `body` | none | Faults inside a body: `{ cut: { after, times }, stall: { after, ms, times }, corrupt: { at, times } }`. |
+
+**Faults inside a body.** `body` breaks an answer after its headers, which
+is where a download fails in practice. `cut` ends the body with a
+`netsim_cut` error after `after` bytes; `stall` waits `ms` after `after`
+bytes, through `sleep` when it is given; `corrupt` flips the byte at offset
+`at`. Each applies to the next `times` answers, one by default, that have a
+`2xx` status and a body, and composes with `retry`, `timeout` and a
+resumed `save()` like the other faults. The `test` feature's `net` block
+takes the same `body`, so a resume can be tested offline.
 
 ```ts
 feature: {
@@ -704,7 +714,7 @@ calling production.
 | --- | --- | --- |
 | `active` | `false` | Enable the feature. |
 | `entity` | `{}` | Seed data: `{ <entity>: { <id>: { ...fields } } }`. |
-| `net` | none | Inline network simulation: `{ latency, failTimes, failStatus, errorTimes, offline, sleep }`. |
+| `net` | none | Inline network simulation: `{ latency, failTimes, failStatus, errorTimes, offline, sleep, body }`, `body` as in [`netsim`](#netsim). |
 | `binary` | none | Seed bytes for binary slots: `{ <entity>: { <id>: { <slot>: content } } }`. |
 
 Every generated SDK also exposes a static `test()` shortcut that switches
@@ -1602,6 +1612,7 @@ SDK that does not turn it on:
 | `stream` | `client.binary.stream(...)` sources, `stream()`, `pipe()` | nothing more |
 | `fs` | `client.binary.path(...)` sources, `save()`, `saveInto()` | `fs` |
 | `digest` | SHA-256 and SHA-512 checks of a download, and a digest sent with an upload | `crypto` |
+| `resume` | a `save()` that continues a broken download, and its resume token | nothing more |
 
 A method or source constructor whose plugin the SDK lacks fails with
 `binary_feature_inactive`, and the message names the plugin. A project turns
@@ -1627,6 +1638,8 @@ inside the response step, so `PreResult` and `PreDone` see final counts.
 | `hosts` | `[]` | Hosts a file transfer may reach by a redirect to another origin: when it names any, a download goes only to those, and an upload may go to them. See [A file transfer and other origins](#a-file-transfer-and-other-origins). |
 | `connect` | `10000` | Milliseconds from the start of a file transfer to its first byte moved, in either direction. `0` is no limit. |
 | `idle` | `30000` | Milliseconds a file transfer may move no byte. `0` is no limit. Both limits replace a deadline on the whole exchange: see [`timeout`](#timeout). |
+| `attempts` | `5` | Attempts of one `save()` with the `resume` plugin, the first included. |
+| `restart` | `true` | A file that changed between attempts restarts from zero; `false` fails with `binary_changed` instead. |
 
 ```ts
 const client = new ProjectNameSDK({ feature: { binary: { active: true } } })
@@ -1646,10 +1659,11 @@ await audio.put(client.binary.path('./pilot-v2.wav'), { ifMatch: audio.info()?.e
 | `bytes(opts, ctrl)` | the bytes, within `maxBuffer` | `range`, `acceptWhole`, `ifMatch` |
 | `stream(opts, ctrl)` | a stream of chunks for `for await`, with `info` and `cancel()` | as `bytes` |
 | `pipe(sink, opts, ctrl)` | the entity; `sink` is a `WritableStream` or a function | as `bytes` |
-| `save(path, opts, ctrl)` | the entity | as `bytes`, and `overwrite` |
+| `save(path, opts, ctrl)` | the entity | as `bytes`, and `overwrite`; with the `resume` plugin, `keepPartial` and `resume` |
 | `saveInto(dir, opts, ctrl)` | the entity | as `save`, and `name` |
 | `put(source, opts, ctrl)` | the entity | `ifMatch`, `ifNoneMatch`, `digest` |
 | `info()` | what the server said of the last transfer of this slot | |
+| `token()` | the resume token of this slot's last kept partial, if any | |
 
 A `range` is `{ start, length }` or `{ last }`, one per call. A range the
 server answers with the whole file fails with `binary_range_ignored` unless
@@ -1686,6 +1700,37 @@ whole. It does not replace an existing file without `overwrite: true`
 control or reserved characters, and refuses one that is empty, `.` or `..`
 unless the call gives `name`. The SDK never unpacks, renames by extension or
 marks executable what it saves.
+
+### Resuming a download
+
+With the `resume` plugin, `save()` survives a body that breaks after its
+first byte. It asks again for the rest, with `Range` from the offset written
+so far and `If-Range` naming the file's `ETag`, and appends the answer when
+it is the rest of the same version. It does so up to `attempts` times in
+all, each request passing through `retry`, `timeout` and the other transport
+wrappers like the first; `retry` answers a request that fails before its
+body, and the resume answers one that fails inside it.
+
+A resume never joins two versions of a file. An answer of the whole file,
+because the file changed or the server ignored the range, restarts the
+download from zero, truncating what was written, and progress reports
+`restarted: true`; with `restart: false` it fails with `binary_changed`
+instead. A partial answer naming another version fails with
+`binary_truncated`. A file whose `ETag` is weak, or that has none, is not
+resumed: the first failure is final. The declared length and an offered
+digest are checked over the whole file, the digest's state carried across
+attempts.
+
+On a final failure the partial file is removed, unless the call passed
+`keepPartial: true`. Then `handle.token()` returns plain data that resumes
+it later, in another client or another process:
+`{ binary$: 'resume', entity, match, slot, part, offset, size, etag }`,
+where `part` is the base name of the partial beside the destination. It
+holds no bytes and no path. Pass it back as `save(path, { resume: token })`:
+a token for another slot, entity, record or version, or a partial of another
+size, fails with `binary_resume_invalid` before any request. The SDK writes
+no state file of its own. `stream()`, `pipe()` and `bytes()` do not resume,
+and without the plugin a `resume` option fails with `binary_feature_inactive`.
 
 **Recorded state.** `handle.info()` returns `{ status, name, size, type,
 etag, digest: { algorithm, verified }, range }`, each where the answer

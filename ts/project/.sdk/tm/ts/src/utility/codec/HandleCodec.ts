@@ -101,6 +101,11 @@ class BinaryHandle<E = any> {
     return this.#entity._client?._binary?.info(this.#entity, this.#slot)
   }
 
+  // The resume token of this slot's last download kept partial, if any.
+  token(): Record<string, any> | undefined {
+    return this.#entity._client?._binary?.token?.(this.#entity, this.#slot)
+  }
+
   #feature(what?: string): any {
     const feature = this.#entity._client?._binary
     if (null == feature && null != what) {

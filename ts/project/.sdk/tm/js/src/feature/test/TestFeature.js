@@ -1,6 +1,7 @@
 
 const { BaseFeature } = require('../base/BaseFeature')
 const { RAW_BODY, headerValue, isStream, readStream } = require('../../utility/MediaUtility')
+const { bodyFaults } = require('../../utility/TransferUtility')
 
 
 const S_NOT_FOUND = 'Not found'
@@ -506,6 +507,8 @@ class TestFeature extends BaseFeature {
         () => clearTimeout(timer))
     }
 
+    const faults = bodyFaults(net.body, (ms) => sleep(ms))
+
     return async function netsimFetcher(ctx, url, fetchdef) {
       self._netcalls++
       const call = self._netcalls
@@ -530,7 +533,7 @@ class TestFeature extends BaseFeature {
         }
       }
       await sleep(pickLatency(), fetchdef?.signal)
-      return inner(ctx, url, fetchdef)
+      return faults(ctx, await inner(ctx, url, fetchdef))
     }
   }
 

@@ -243,6 +243,160 @@ class FeatureCorpusTest < Minitest::Test
     nil
   end
 
+  # A binary slot the corpus can drive: the first read slot, by entity then
+  # slot name, whose entity can also write one. `#SLOT1` names it, and
+  # `#MEDIA` is the media type its read declares.
+  def slot_for(client)
+    entities = ProjectNameConfig.shared_config["entity"] || {}
+    accessor = {}
+    candidates(client).each { |op| accessor[op["key"].split(".").first] = op["accessor"] }
+    slot_of = ->(pt) { act = (pt["select"] || {})["$action"]; act.nil? ? "" : act.to_s }
+    entities.keys.sort.each do |entity|
+      next if accessor[entity].nil?
+      ops = entities[entity]["op"] || {}
+      points = ->(name) { (ops[name] || {})["points"] || [] }
+      reads = points.call("load").select { |pt| (pt["response"] || {})["kind"] == "raw" && (pt["response"] || {})["binary"] == true }
+      writes = %w[update patch create].flat_map { |n| points.call(n) }
+        .select { |pt| (pt["body"] || {})["kind"] == "raw" && (pt["body"] || {})["binary"] == true }
+        .map { |pt| slot_of.call(pt) }
+      read = reads.sort_by { |pt| slot_of.call(pt) }.find { |pt| writes.include?(slot_of.call(pt)) }
+      next if read.nil?
+      params = {}
+      (read["parts"] || []).each do |part|
+        m = /\A\{(.+)\}\z/.match(part.to_s)
+        params[m[1]] = "p1" unless m.nil?
+      end
+      return { "accessor" => accessor[entity], "slot" => slot_of.call(read),
+               "media" => read["response"]["media"].to_s, "params" => params }
+    end
+    nil
+  end
+
+  # The text a case states as a string or as a repeat rule.
+  def case_text(body)
+    return body if body.is_a?(String)
+    return body["repeat"].to_s * body["times"].to_i if body.is_a?(Hash) && !body["repeat"].nil?
+    ""
+  end
+
+  # A scripted transport for byte bodies: each answer's body is the case's
+  # text as bytes, a download's as the stream the transport answers it with,
+  # and every request is kept as it was sent.
+  def bytes_fetcher(res, sent)
+    n = -1
+    lambda do |_ctx, _fullurl, fetchdef|
+      n += 1
+      headers = {}
+      (fetchdef["headers"] || {}).each { |k, v| headers[k.to_s.downcase] = v.to_s }
+      body = fetchdef["body"]
+      text = if body.nil?
+               ""
+             elsif body.is_a?(String)
+               body
+             elsif body.respond_to?(:read)
+               body.read.to_s
+             else
+               out = +""
+               body.each { |chunk| out << chunk.to_s }
+               out
+             end
+      sent << { "headers" => headers, "body" => text.dup.force_encoding("UTF-8") }
+      spec = res[n < res.length ? n : res.length - 1] || {}
+      answer = {}
+      (spec["headers"] || {}).each { |k, v| answer[k.to_s.downcase] = v.to_s }
+      status = spec["status"].nil? ? 200 : spec["status"].to_i
+      bytes = case_text(spec["body"]).b
+      json = begin
+        bytes.strip.empty? ? nil : JSON.parse(bytes)
+      rescue JSON::ParserError
+        nil
+      end
+      reply = { "status" => status, "statusText" => status < 400 ? "OK" : "ERR",
+                "headers" => answer, "json" => -> { json } }
+      transfer = fetchdef["transfer"]
+      if transfer.is_a?(Hash) && transfer["direction"] == "read" && (200..299).cover?(status)
+        reply["stream"] = [bytes].each
+      else
+        reply["body"] = bytes
+      end
+      [reply, nil]
+    end
+  end
+
+  # A feature.binary case: one handle call on #SLOT1, and what it resolved
+  # to, what it refused with, what the handle records, and what was sent.
+  def run_binary_case(kase, ref)
+    label = kase["name"].to_s
+    sent = []
+    opts = (kase["options"] || {}).merge(
+      "test" => { "active" => true },
+      "utility" => { "fetcher" => bytes_fetcher(kase["res"] || [{ "status" => 200, "body" => "" }], sent) })
+    opts["feature"] = kase["feature"] unless kase["feature"].nil?
+    client = ProjectNameSDK.new(opts)
+    ent = client.public_send(ref["accessor"])
+    ent.data_set(ref["params"])
+    ent.match_set(ref["params"])
+    handle = ref["slot"].empty? ? ent.binary : ent.binary(ref["slot"])
+    call = kase["slot"] || {}
+
+    got = nil
+    err = nil
+    begin
+      got = if call["call"] == "put"
+              handle.put(call["source"], call["opts"], call["ctrl"])
+            else
+              handle.bytes(call["opts"], call["ctrl"])
+            end
+    rescue StandardError => e
+      err = e
+    end
+
+    out = kase["out"] || {}
+    if out["err"].nil?
+      assert_nil err, "#{label}: failed unexpectedly: #{err.respond_to?(:code) ? err.code : ''} #{err}"
+    else
+      refute_nil err, "#{label}: was expected to fail, and did not"
+      status = /\Astatus:(\d+)\z/.match(out["err"].to_s)
+      if status.nil?
+        assert_equal out["err"], (err.respond_to?(:code) ? err.code : nil), "#{label}: wrong error code (#{err})"
+      else
+        assert_equal status[1].to_i, (err.respond_to?(:status) ? err.status : nil), "#{label}: wrong status (#{err})"
+      end
+    end
+    unless out["bytes"].nil?
+      assert_equal case_text(out["bytes"]), got.to_s.dup.force_encoding("UTF-8"), "#{label}: bytes"
+    end
+    subset(handle.info, out["info"], "#{label}: info") unless out["info"].nil?
+    if out["sent"].is_a?(Numeric)
+      assert_equal out["sent"], sent.length, "#{label}: requests sent"
+    elsif !out["sent"].nil?
+      refute_empty sent, "#{label}: nothing was sent"
+      subset(sent[-1], out["sent"], "#{label}: sent")
+    end
+  end
+
+  # The binary section drives a slot's handle rather than an operation.
+  def run_binary_section(cases, failed)
+    ref = slot_for(build_client({}))
+    if ref.nil?
+      puts "feature.binary: this SDK has no binary slot to drive"
+      return
+    end
+    ran = 0
+    cases.each do |raw|
+      kase = resolve(raw, { "#SLOT1" => ref["slot"], "#MEDIA" => ref["media"] })
+      label = kase["name"].to_s
+      ran += 1
+      begin
+        run_binary_case(kase, ref)
+      rescue Minitest::Assertion, StandardError => e
+        failed << (e.message.start_with?(label) ? e.message : "#{label}: #{e.message}")
+      end
+    end
+    puts "feature.binary: ran #{ran} of #{cases.length} case(s) against slot #{JSON.generate(ref['slot'])}"
+    failed << "every feature.binary case was skipped" if ran.zero?
+  end
+
   def test_corpus_carries_a_feature_section
     # A corpus with no `feature` section is a SKIP, not a failure. Each
     # project carries its OWN materialised copy of .sdk/test/test.json, so a
@@ -282,6 +436,11 @@ class FeatureCorpusTest < Minitest::Test
       unless present?(probe, name)
         # The one line every runner prints for an inert section.
         puts "feature.#{name}: inert (this SDK does not generate the feature)"
+        next
+      end
+
+      if name == "binary"
+        run_binary_section(cases, failed)
         next
       end
 

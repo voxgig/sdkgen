@@ -294,8 +294,135 @@ async function timedTransfer(
 }
 
 
+type BodyFaults = {
+  cut?: { after?: number, times?: number }
+  stall?: { after?: number, ms?: number, times?: number }
+  corrupt?: { at?: number, times?: number }
+}
+
+
+// Faults inside an answer's body, for a simulated network: the body fails
+// after N bytes, waits T ms after N bytes, or has byte N flipped. Each kind
+// applies to the next `times` answers (default 1) that have a 2xx status and
+// a body of bytes or a stream.
+function bodyFaults(spec: BodyFaults | undefined, sleep: (ms: number) => any):
+  (ctx: any, res: any) => any {
+  const left: Record<string, number> = {}
+  for (const kind of ['cut', 'stall', 'corrupt']) {
+    const fault = (spec as any)?.[kind]
+    left[kind] = null == fault ? 0 : null == fault.times ? 1 : Math.max(0, fault.times | 0)
+  }
+
+  return (ctx: any, res: any) => {
+    const raw = res?.stream ?? res?.body
+    const bodied = isStream(raw) || raw instanceof ArrayBuffer || ArrayBuffer.isView(raw)
+    if (null == spec || res instanceof Error || !bodied || !(200 <= res.status && res.status < 300)) {
+      return res
+    }
+    const apply: Record<string, any> = {}
+    for (const kind of Object.keys(left)) {
+      if (0 < left[kind]) {
+        left[kind]--
+        apply[kind] = (spec as any)[kind]
+      }
+    }
+    if (0 === Object.keys(apply).length) {
+      return res
+    }
+    const body = faultyBody(ctx, raw, apply, sleep)
+    if ('undefined' !== typeof Response && res instanceof Response) {
+      return new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers })
+    }
+    return { ...res, body, ...(null == res.stream ? {} : { stream: body }) }
+  }
+}
+
+
+function faultyBody(ctx: any, raw: any, apply: Record<string, any>, sleep: (ms: number) => any):
+  ReadableStream<Uint8Array> {
+  const cut = null == apply.cut ? undefined : Math.max(0, apply.cut.after | 0)
+  const stall = null == apply.stall ? undefined : Math.max(0, apply.stall.after | 0)
+  const corrupt = null == apply.corrupt ? undefined : Math.max(0, apply.corrupt.at | 0)
+  const marks = [cut, stall].filter((n) => null != n) as number[]
+  let stalled = false
+
+  async function* chunks(): AsyncGenerator<Uint8Array> {
+    if (!isStream(raw)) {
+      yield raw instanceof Uint8Array ? raw : new Uint8Array(raw.buffer ?? raw, raw.byteOffset ?? 0,
+        raw.byteLength)
+      return
+    }
+    const reader = 'function' === typeof raw.getReader ? raw.getReader() : undefined
+    const iterator = null == reader ? raw[Symbol.asyncIterator]() : undefined
+    try {
+      for (; ;) {
+        const next = null != reader ? await reader.read() : await iterator.next()
+        if (next.done) {
+          return
+        }
+        yield 'string' === typeof next.value ? new TextEncoder().encode(next.value) : next.value
+      }
+    }
+    finally {
+      await (null != reader ? reader.cancel() : iterator.return?.())?.catch?.(() => undefined)
+    }
+  }
+
+  // Each chunk split at the marks, so a cut or a stall falls on its byte.
+  async function* faulted(): AsyncGenerator<Uint8Array> {
+    let at = 0
+    for await (const whole of chunks()) {
+      let chunk = whole
+      while (0 < chunk.byteLength) {
+        const mark = marks.filter((m) => at < m && m < at + chunk.byteLength).sort((a, b) => a - b)[0]
+        let piece = null == mark ? chunk : chunk.subarray(0, mark - at)
+        chunk = null == mark ? new Uint8Array(0) : chunk.subarray(mark - at)
+        if (null != corrupt && at <= corrupt && corrupt < at + piece.byteLength) {
+          piece = piece.slice()
+          piece[corrupt - at] ^= 0xff
+        }
+        if (null != cut && cut <= at) {
+          throw ctx.error('netsim_cut', 'Simulated connection cut after ' + cut + ' bytes')
+        }
+        if (null != stall && !stalled && stall <= at) {
+          stalled = true
+          await sleep(Math.max(0, apply.stall.ms | 0))
+        }
+        at += piece.byteLength
+        yield piece
+      }
+    }
+    if (null != cut && cut <= at) {
+      throw ctx.error('netsim_cut', 'Simulated connection cut after ' + cut + ' bytes')
+    }
+  }
+
+  const source = faulted()
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const next = await source.next()
+        if (next.done) {
+          controller.close()
+        }
+        else {
+          controller.enqueue(next.value)
+        }
+      }
+      catch (err) {
+        controller.error(err)
+      }
+    },
+    async cancel() {
+      await source.return(undefined)
+    },
+  })
+}
+
+
 export {
   TRANSFER_CONNECT,
+  bodyFaults,
   TRANSFER_IDLE,
   hopRefusal,
   idempotent,

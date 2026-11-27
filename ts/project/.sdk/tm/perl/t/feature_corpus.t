@@ -303,6 +303,200 @@ sub missing_feature {
 }
 
 
+# A binary slot the corpus can drive: the first read slot, by entity then
+# slot name, whose entity can also write one. `#SLOT1` names it, and `#MEDIA`
+# is the media type its read declares.
+sub slot_for {
+  my ($client) = @_;
+  my $entities = ProjectNameConfig::make_config()->{entity} || {};
+  my %accessor;
+  for my $op (candidates($client)) {
+    my ($entity) = split /\./, $op->{key};
+    $accessor{$entity} = $op->{accessor};
+  }
+  my $slot_of = sub {
+    my ($pt) = @_;
+    my $act = ref $pt->{select} eq 'HASH' ? $pt->{select}{'$action'} : undef;
+    return defined $act ? "$act" : '';
+  };
+  my $binary = sub {
+    my ($node) = @_;
+    return ref $node eq 'HASH' && 'raw' eq ($node->{kind} // '') && $node->{binary} ? 1 : 0;
+  };
+  for my $entity (sort keys %$entities) {
+    next unless defined $accessor{$entity};
+    my $ops = $entities->{$entity}{op} || {};
+    my $points = sub { my $op = $ops->{ $_[0] }; return @{ (ref $op eq 'HASH' ? $op->{points} : undef) || [] } };
+    my @reads = grep { $binary->($_->{response}) } $points->('load');
+    my %writes = map { $slot_of->($_) => 1 }
+      grep { $binary->($_->{body}) } map { $points->($_) } qw(update patch create);
+    my ($read) = grep { $writes{ $slot_of->($_) } }
+      sort { $slot_of->($a) cmp $slot_of->($b) } @reads;
+    next unless defined $read;
+    my %params;
+    for my $part (@{ $read->{parts} || [] }) {
+      $params{$1} = 'p1' if defined $part && "$part" =~ /\A\{(.+)\}\z/;
+    }
+    return { accessor => $accessor{$entity}, slot => $slot_of->($read),
+      media => '' . ($read->{response}{media} // ''), params => \%params };
+  }
+  return undef;
+}
+
+
+# The text a case states as a string or as a repeat rule.
+sub case_text {
+  my ($body) = @_;
+  return "$body" if defined $body && !ref $body;
+  return ('' . $body->{repeat}) x int($body->{times} || 0)
+    if ref $body eq 'HASH' && defined $body->{repeat};
+  return '';
+}
+
+
+# A scripted transport for byte bodies: each answer's body is the case's text
+# as bytes, a download's as the stream the transport answers it with, and
+# every request is kept as it was sent.
+sub bytes_fetcher {
+  my ($res, $sent) = @_;
+  my $n = -1;
+  return sub {
+    my ($ctx, $fullurl, $fetchdef) = @_;
+    $n++;
+    my %headers;
+    my $fh = Voxgig::Struct::ismap($fetchdef->{headers}) ? $fetchdef->{headers} : {};
+    $headers{ lc $_ } = '' . ($fh->{$_} // '') for keys %$fh;
+    my $body = $fetchdef->{body};
+    my $text = '';
+    if (ref $body eq 'CODE') {
+      while (defined(my $chunk = $body->())) { last unless length $chunk; $text .= $chunk }
+    }
+    elsif (ref $body eq 'GLOB' || (Scalar::Util::blessed($body) && $body->can('read'))) {
+      local $/;
+      my $in = $body;
+      $text = <$in> // '';
+    }
+    elsif (defined $body) {
+      $text = "$body";
+    }
+    utf8::decode($text) unless utf8::is_utf8($text);
+    push @$sent, { headers => \%headers, body => $text };
+
+    my $spec = $res->[$n < scalar(@$res) ? $n : scalar(@$res) - 1] || {};
+    my %answer;
+    my $sh = $spec->{headers} || {};
+    $answer{ lc $_ } = '' . $sh->{$_} for keys %$sh;
+    my $status = defined $spec->{status} ? int($spec->{status}) : 200;
+    my $bytes = case_text($spec->{body});
+    utf8::encode($bytes) if utf8::is_utf8($bytes);
+    my $json = $bytes =~ /\S/ ? eval { Voxgig::Struct::parse_json($bytes) } : undef;
+    my $reply = {
+      'status' => $status,
+      'statusText' => ($status < 400 ? 'OK' : 'ERR'),
+      'headers' => \%answer,
+      'json' => sub { $json },
+    };
+    my $transfer = $fetchdef->{transfer};
+    if (ref $transfer eq 'HASH' && 'read' eq ($transfer->{direction} // '')
+      && $status >= 200 && $status < 300) {
+      my $left = $bytes;
+      $reply->{stream} = sub { my $out = $left; $left = undef; return $out };
+      $reply->{cancel} = sub { $left = undef };
+    }
+    else {
+      $reply->{body} = $bytes;
+    }
+    return ($reply, undef);
+  };
+}
+
+
+# A feature.binary case: one handle call on #SLOT1, and what it resolved to,
+# what it refused with, what the handle records, and what was sent.
+sub run_binary_case {
+  my ($kase, $ref) = @_;
+  my $label = $kase->{name} || '';
+  my @sent;
+  my $opts = {
+    %{ $kase->{options} || {} },
+    'test' => { 'active' => 1 },
+    'utility' => { 'fetcher' => bytes_fetcher($kase->{res} || [ { status => 200, body => '' } ], \@sent) },
+  };
+  $opts->{feature} = $kase->{feature} if defined $kase->{feature};
+  my $client = ProjectNameSDK->new($opts);
+  my $acc = $ref->{accessor};
+  my $ent = $client->$acc();
+  $ent->data_set({ %{ $ref->{params} } });
+  $ent->match_set({ %{ $ref->{params} } });
+  my $handle = '' eq $ref->{slot} ? $ent->binary : $ent->binary($ref->{slot});
+  my $call = $kase->{slot} || {};
+
+  my $got;
+  my $ok = eval {
+    $got = 'put' eq ($call->{call} // '')
+      ? $handle->put($call->{source}, $call->{opts}, $call->{ctrl})
+      : $handle->bytes($call->{opts}, $call->{ctrl});
+    1;
+  };
+  my $err = $ok ? undef : $@;
+
+  my $out = $kase->{out} || {};
+  if (!defined $out->{err}) {
+    ok($ok, "$label: succeeded") or diag('failed unexpectedly: '
+      . ((Scalar::Util::blessed($err) && $err->can('code')) ? $err->code . ' ' : '') . "$err");
+  }
+  else {
+    ok(!$ok, "$label: failed as expected");
+    if ("$out->{err}" =~ /\Astatus:(\d+)\z/) {
+      my $want = $1;
+      is((Scalar::Util::blessed($err) && $err->can('status')) ? $err->status : undef, $want,
+        "$label: error status");
+    }
+    else {
+      is((Scalar::Util::blessed($err) && $err->can('code')) ? $err->code : undef, $out->{err},
+        "$label: error code");
+    }
+  }
+  if (defined $out->{bytes}) {
+    my $text = defined $got ? "$got" : '';
+    utf8::decode($text) unless utf8::is_utf8($text);
+    is($text, case_text($out->{bytes}), "$label: bytes");
+  }
+  subset($handle->info, $out->{info}, "$label: info") if defined $out->{info};
+  if (defined $out->{sent} && !ref $out->{sent}) {
+    is(scalar(@sent), $out->{sent}, "$label: requests sent");
+  }
+  elsif (defined $out->{sent}) {
+    ok(scalar(@sent) > 0, "$label: something was sent")
+      and subset($sent[-1], $out->{sent}, "$label: sent");
+  }
+  return;
+}
+
+
+# The binary section drives a slot's handle rather than an operation.
+sub run_binary_section {
+  my ($cases) = @_;
+  my $ref = slot_for(build_client({}));
+  unless (defined $ref) {
+    diag('feature.binary: this SDK has no binary slot to drive');
+    return;
+  }
+  my $ran = 0;
+  for my $raw (@$cases) {
+    my $kase = resolve($raw, { '#SLOT1' => $ref->{slot}, '#MEDIA' => $ref->{media} });
+    my $label = $kase->{name} || '';
+    $ran++;
+    my $done = eval { run_binary_case($kase, $ref); 1 };
+    fail("$label: $@") unless $done;
+  }
+  diag(sprintf('feature.binary: ran %d of %d case(s) against slot "%s"',
+    $ran, scalar(@$cases), $ref->{slot}));
+  ok($ran > 0, 'at least one feature.binary case ran');
+  return;
+}
+
+
 my @ops = usable_ops(2);
 
 # At least one operation, or every case would skip and this file would report
@@ -330,6 +524,11 @@ for my $name (sort keys %{ $CORPUS->{feature} || {} }) {
   unless (present($probe, $name)) {
     # The one line every runner prints for an inert section.
     diag("feature.$name: inert (this SDK does not generate the feature)");
+    next;
+  }
+
+  if ('binary' eq $name) {
+    run_binary_section($cases);
     next;
   }
 

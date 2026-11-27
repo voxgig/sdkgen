@@ -1,0 +1,289 @@
+const ATTEMPTS = 5
+
+// Failures another attempt cannot mend.
+const FINAL = ['binary_truncated', 'binary_too_large', 'binary_digest_mismatch',
+  'binary_type_unexpected', 'binary_changed', 'binary_range_ignored', 'binary_resume_invalid',
+  'binary_path_refused', 'binary_exists', 'request_aborted']
+
+
+// Only a strong validator names one version of a file.
+function strong(etag) {
+  return 'string' === typeof etag && /^"[^"]*"$/.test(etag.trim())
+}
+
+
+function sorted(value) {
+  return JSON.stringify(value, (_k, v) => null != v && 'object' === typeof v && !Array.isArray(v) ?
+    Object.keys(v).sort().reduce((o, k) => { o[k] = v[k]; return o }, {}) : v)
+}
+
+
+function invalid(ctx, why) {
+  return ctx.error('binary_resume_invalid', 'The resume token does not fit this download: ' + why + '.')
+}
+
+
+// A token the caller kept, checked against the call that would use it.
+function check(ctx, token, call) {
+  if (null == token || 'object' !== typeof token || 'resume' !== token.binary$) {
+    throw invalid(ctx, 'it is not a resume token')
+  }
+  if (token.entity !== call.entity || token.slot !== call.slot) {
+    throw invalid(ctx, 'it is for another entity or slot')
+  }
+  if (sorted(token.match || {}) !== sorted(call.match || {})) {
+    throw invalid(ctx, 'it is for another record')
+  }
+  if (!strong(token.etag)) {
+    throw invalid(ctx, 'it holds no strong validator')
+  }
+  if (!Number.isSafeInteger(token.offset) || !Number.isSafeInteger(token.size) ||
+    token.offset < 1 || token.size <= token.offset) {
+    throw invalid(ctx, 'its offset is not within its size')
+  }
+  return {
+    binary$: 'resume', entity: token.entity, match: JSON.parse(JSON.stringify(token.match || {})),
+    slot: token.slot, part: String(token.part), offset: token.offset, size: token.size,
+    etag: token.etag,
+  }
+}
+
+
+// A download into a file that survives a broken body: asked again from the
+// verified offset with If-Range, appended where the answer is the same
+// version, restarted from zero where it is not, and never a file that joins
+// one version to another. Runs in the receive step, so the operation is still one.
+async function receive(feature, env, ctx, response,
+  transfer, expect, out) {
+  const opts = feature._options
+  const from = transfer.resumeFrom
+  // A range the caller asked for is one answer, never resumed.
+  const attempts = null != transfer.range && null == from ? 1 :
+    Number.isSafeInteger(opts.attempts) && 1 <= opts.attempts ? opts.attempts : ATTEMPTS
+  const restart = false !== opts.restart
+  const hasher = (digest) => null == digest ? undefined :
+    feature._plugins.digest?.hasher(digest.algorithm)
+  const shorts = new WeakSet()
+
+  let res = response
+  let etag = env.headerValue(res.headers, 'etag').trim()
+  let total = expect.length
+  let digest = expect.digest
+  let offset = 0
+
+  const fail = async (err) => {
+    await env.cancelBody(res)
+    const keep = true === transfer.keepPartial && 0 < offset && strong(etag) &&
+      null != total && offset < total && 'binary_digest_mismatch' !== err?.code
+    if (keep) {
+      await out.keep()
+      feature._keepToken(ctx.entity, transfer.slot, {
+        binary$: 'resume', entity: ctx.entity?.name, match: JSON.parse(JSON.stringify(ctx.match || {})),
+        slot: transfer.slot, part: out.part, offset, size: total, etag,
+      })
+    }
+    else {
+      await out.abort()
+      feature._keepToken(ctx.entity, transfer.slot, undefined)
+    }
+    throw err
+  }
+
+  // A whole answer (a 200) replaces whatever the partial held.
+  const whole = async (answer, ex) => {
+    await out.truncate()
+    offset = 0
+    total = ex.length
+    digest = ex.digest
+    etag = env.headerValue(answer.headers, 'etag').trim()
+  }
+
+  try {
+    if (null != from) {
+      if (206 === res.status && etag === from.etag) {
+        offset = from.offset
+        total = from.size
+        digest = null == feature._plugins.digest ? undefined :
+          env.offeredDigest(env.headerValue(res.headers, 'repr-digest'))
+        transfer.restarted = false
+      }
+      else if (!restart && etag !== from.etag) {
+        await fail(ctx.error('binary_changed', 'The file changed since the partial was kept.'))
+      }
+      else {
+        await whole(res, expect)
+        transfer.restarted = true
+      }
+    }
+  }
+  catch (err) {
+    await fail(err)
+  }
+
+  let hash = hasher(digest)
+  if (null != hash && 0 < offset) {
+    for await (const chunk of out.read()) {
+      hash.update(chunk)
+    }
+  }
+  transfer.total = total
+  transfer.count = offset
+
+  // One answer's body appended to the partial: undefined when it is whole.
+  const drain = async () => {
+    try {
+      for await (const chunk of env.bodyChunks(res)) {
+        if (null != total && total < offset + chunk.byteLength) {
+          throw ctx.error('binary_truncated', 'The server sent more than the ' + total +
+            ' bytes it declared.')
+        }
+        if (null != expect.cap && expect.cap < offset + chunk.byteLength) {
+          throw ctx.error('binary_too_large', 'response: body is longer than ' +
+            expect.capName + ' (' + expect.cap + ' bytes)')
+        }
+        hash?.update(chunk)
+        await out.write(chunk)
+        offset += chunk.byteLength
+        transfer.count = offset
+        transfer.tick()
+      }
+    }
+    catch (err) {
+      return err
+    }
+    if (null != total && offset !== total) {
+      const short = ctx.error('binary_truncated', 'The server sent ' + offset + ' of the ' +
+        total + ' bytes it declared.')
+      shorts.add(short)
+      return short
+    }
+    return undefined
+  }
+
+  const resumable = (err) => null != err && (shorts.has(err) || !FINAL.includes(err?.code)) &&
+    true !== ctx.ctrl?.signal?.aborted
+
+  // The rest of the file asked again, from what is verified so far.
+  const again = async () => {
+    const def = ctx.utility.makeFetchDef(ctx)
+    if (def instanceof Error) {
+      return def
+    }
+    const headers = {}
+    for (const [name, value] of Object.entries(def.headers || {})) {
+      if (!['range', 'if-range'].includes(name.toLowerCase())) {
+        headers[name] = value
+      }
+    }
+    headers.range = 'bytes=' + offset + '-' + (null == total ? '' : String(total - 1))
+    headers['if-range'] = etag
+    def.headers = headers
+    try {
+      return await ctx.utility.fetcher(ctx, def.url, def)
+    }
+    catch (err) {
+      return err
+    }
+  }
+
+  let attempt = 1
+  transfer.attempt = attempt
+  for (let failure = await drain(); null != failure; failure = await drain()) {
+    if (!resumable(failure) || 0 === offset || !strong(etag) || attempts <= attempt) {
+      await fail(failure)
+    }
+
+    for (; ;) {
+      attempt++
+      transfer.attempt = attempt
+      const next = await again()
+      if (null == next || next instanceof Error) {
+        if (attempts <= attempt || (null != next && !resumable(next))) {
+          await fail(next ?? failure)
+        }
+        continue
+      }
+
+      if (206 === next.status) {
+        const m = /^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i.exec(env.headerValue(next.headers, 'content-range').trim())
+        const answered = env.headerValue(next.headers, 'etag').trim()
+        if (null == m || Number(m[1]) !== offset ||
+          (null != total && ('*' === m[3] || Number(m[3]) !== total)) || ('' !== answered && answered !== etag)) {
+          res = next
+          await fail(ctx.error('binary_truncated', 'The server answered a resume with a range ' +
+            'other than the rest of the file.'))
+        }
+        res = next
+        transfer.restarted = false
+        break
+      }
+
+      if (200 === next.status) {
+        const answered = env.headerValue(next.headers, 'etag').trim()
+        if (!restart && answered !== etag) {
+          res = next
+          await fail(ctx.error('binary_changed', 'The file changed during the download, and ' +
+            'this SDK does not restart one (option restart: false).'))
+        }
+        let ex
+        const asked = transfer.range
+        transfer.range = undefined
+        try {
+          ex = feature._expect(ctx, next, transfer, 'sink')
+        }
+        catch (err) {
+          res = next
+          await fail(err)
+        }
+        finally {
+          transfer.range = asked
+        }
+        res = next
+        await whole(next, ex)
+        expect = ex
+        hash = hasher(digest)
+        transfer.total = total
+        transfer.count = 0
+        transfer.restarted = true
+        break
+      }
+
+      res = next
+      await fail(ctx.error('binary_truncated', 'The download broke at ' + offset +
+        (null == total ? '' : ' of ' + total) + ' bytes, and a resume was answered with status ' +
+        next.status + '.'))
+    }
+  }
+
+  if (null != hash) {
+    if (hash.digest() !== digest.value) {
+      await fail(ctx.error('binary_digest_mismatch', 'The file does not match its ' +
+        digest.algorithm + ' digest.'))
+    }
+    transfer.info = { ...(transfer.info || {}), digest: { algorithm: digest.algorithm, verified: true } }
+  }
+  else if (null != digest) {
+    transfer.info = { ...(transfer.info || {}), digest: { algorithm: digest.algorithm, verified: false } }
+  }
+
+  try {
+    await out.commit()
+  }
+  catch (err) {
+    await out.abort()
+    throw err
+  }
+  feature._keepToken(ctx.entity, transfer.slot, undefined)
+}
+
+
+const binaryResume = {
+  name: 'resume',
+  check,
+  receive,
+}
+
+
+module.exports = {
+  binaryResume,
+}

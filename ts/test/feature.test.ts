@@ -1600,6 +1600,96 @@ describe('feature:file-transfer-joins', () => {
 })
 
 
+// Faults inside a response body, in netsim and in the test feature's own
+// network simulation: one shape, applied to an answer that has a body.
+describe('feature:body-faults', () => {
+
+  const TM = Path.join(__dirname, '..', 'project', '.sdk', 'tm')
+  const errCtx: any = {
+    error: (c: string, m: string) => Object.assign(new Error(m), { code: c }),
+    utility: { struct: vstruct },
+  }
+
+  function load(lang: string, name: string): any {
+    const cls = name.charAt(0).toUpperCase() + name.slice(1) + 'Feature'
+    return 'ts' === lang ? loadFeature(name) :
+      require(Path.join(TM, 'js', 'src', 'feature', name, cls + '.js'))[cls]
+  }
+
+  function answer(text = 'abcdefghij', status = 200): any {
+    const body = new ReadableStream({
+      start(c) {
+        const bytes = new TextEncoder().encode(text)
+        c.enqueue(bytes.subarray(0, 5))
+        c.enqueue(bytes.subarray(5))
+        c.close()
+      },
+    })
+    return { ...makeResponse(status, {}), body, stream: body }
+  }
+
+  async function read(res: any): Promise<string> {
+    let out = ''
+    for await (const chunk of (res.stream ?? res.body)) out += Buffer.from(chunk).toString('latin1')
+    return out
+  }
+
+  // The wrappers that carry the faults: netsim's, and the test feature's.
+  function wrappers(lang: string, opts: any): Record<string, (inner: any) => any> {
+    return {
+      netsim: (inner: any) => {
+        const ctx: any = { client: {}, utility: { fetcher: inner, struct: vstruct } }
+        new (load(lang, 'netsim'))().init(ctx, { active: true, ...opts })
+        return ctx.utility.fetcher
+      },
+      test: (inner: any) => new (load(lang, 'test'))().makeNetsim(opts, inner),
+    }
+  }
+
+  for (const lang of ['ts', 'js']) {
+    for (const via of ['netsim', 'test']) {
+      test(lang + ' ' + via + ': a cut ends the body with an error after N bytes, K times', async () => {
+        const f = wrappers(lang, { body: { cut: { after: 4, times: 1 } } })[via](async () => answer())
+        const first = await f(errCtx, 'u', {})
+        strictEqual(first.status, 200)
+        let got = ''
+        let failed: any
+        try { for await (const c of (first.stream ?? first.body)) got += Buffer.from(c).toString() }
+        catch (err) { failed = err }
+        strictEqual(got, 'abcd')
+        strictEqual(failed?.code, 'netsim_cut')
+        strictEqual(await read(await f(errCtx, 'u', {})), 'abcdefghij')
+      })
+
+      test(lang + ' ' + via + ': corrupt flips the byte at an offset', async () => {
+        const f = wrappers(lang, { body: { corrupt: { at: 6, times: 2 } } })[via](async () => answer())
+        const flipped = String.fromCharCode('g'.charCodeAt(0) ^ 0xff)
+        strictEqual(await read(await f(errCtx, 'u', {})), 'abcdef' + flipped + 'hij')
+        strictEqual(await read(await f(errCtx, 'u', {})), 'abcdef' + flipped + 'hij')
+        strictEqual(await read(await f(errCtx, 'u', {})), 'abcdefghij')
+      })
+
+      test(lang + ' ' + via + ': a stall waits after N bytes, through the injected sleep', async () => {
+        const slept: number[] = []
+        const f = wrappers(lang, { sleep: (ms: number) => { slept.push(ms) },
+          body: { stall: { after: 3, ms: 250 } } })[via](async () => answer())
+        strictEqual(await read(await f(errCtx, 'u', {})), 'abcdefghij')
+        deepStrictEqual(slept, [250])
+      })
+
+      test(lang + ' ' + via + ': an answer without a body, or not 2xx, takes no fault', async () => {
+        const f = wrappers(lang, { body: { cut: { after: 1 } } })[via](async (_c: any, url: string) =>
+          'u404' === url ? answer('nope', 404) : makeResponse(200, { ok: true }))
+        strictEqual(await read(await f(errCtx, 'u404', {})), 'nope')
+        deepStrictEqual(await (await f(errCtx, 'ujson', {})).json(), { ok: true })
+        const cut = await f(errCtx, 'u', {})
+        strictEqual(cut.status, 200)
+      })
+    }
+  }
+})
+
+
 describe('feature:composition', () => {
 
   test('cache + netsim: a hit skips the simulated failure', async () => {

@@ -876,3 +876,275 @@ describe('binary: store', () => {
     })
   }
 })
+
+
+// A save() that survives a broken body, against a listener that cuts its
+// answers, changes its file, ignores ranges or offers only a weak validator;
+// then the same against the test feature's store, offline.
+describe('binary: resume', () => {
+  const found = slots()
+  const read = found.read[0]
+  let server
+  let base = ''
+  let ran = 0
+  let failed = 0
+
+  
+
+  let plan = { cuts: [], version: 1, weak: false, norange: false, lie: false }
+  const gets = []
+
+  const version = (v) => {
+    const buf = Buffer.alloc(SIZE)
+    for (let i = 0; i < SIZE; i++) buf[i] = (i * 7 + v * 31) & 255
+    return buf
+  }
+  const tag = (v) => (plan.weak ? 'W/' : '') + '"r' + v + '"'
+
+  before(async () => {
+    server = createServer((req, res) => {
+      gets.push(req.headers)
+      if (null != plan.retagAfter && plan.retagAfter < gets.length) plan.version = 2
+      const body = version(plan.version)
+      const media = String(read?.point?.response?.media || 'application/octet-stream')
+      const headers = {
+        'content-type': media, etag: tag(plan.version), 'accept-ranges': 'bytes',
+        'repr-digest': sha('sha-256', body),
+      }
+      const range = /^bytes=(\d+)-(\d*)$/.exec(String(req.headers.range || ''))
+      const ifRange = req.headers['if-range']
+      const honour = null != range && !plan.norange && (null == ifRange || ifRange === tag(plan.version))
+      let status = 200
+      let part = body
+      if (honour || (plan.lie && null != range)) {
+        const start = Number(range[1])
+        const end = '' === range[2] ? SIZE - 1 : Number(range[2])
+        part = body.subarray(start, end + 1)
+        status = 206
+        headers['content-range'] = 'bytes ' + start + '-' + end + '/' + SIZE
+      }
+      headers['content-length'] = part.byteLength
+      res.writeHead(status, headers)
+      const cut = plan.cuts.shift()
+      if (null == cut) return res.end(part)
+      res.write(part.subarray(0, cut), () => setTimeout(() => res.socket?.destroy(), 20))
+    })
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+    base = 'http://127.0.0.1:' + server.address().port
+  })
+
+  after(async () => {
+    console.log('binary: resume ran ' + ran + ' case(s), ' + failed + ' failed')
+    server.closeAllConnections?.()
+    await new Promise((resolve) => server.close(resolve))
+  })
+
+  const cases = []
+  const add = (name, run) => cases.push({ name, run })
+
+  if (null != read && has('fs') && has('resume')) {
+    add('a cut body is asked again from where it stopped, If-Range on its validator', async () => {
+      plan.cuts = [1000]
+      const { h } = handle(client(base), read)
+      const file = Path.join(tmpdir(), 'r.bin')
+      const seen = []
+      await h.save(file, undefined, { progress: (p) => seen.push(p) })
+      deepStrictEqual(Fs.readFileSync(file), version(1))
+      strictEqual(gets.length, 2)
+      strictEqual(gets[1].range, 'bytes=1000-' + (SIZE - 1))
+      strictEqual(gets[1]['if-range'], '"r1"')
+      const last = seen[seen.length - 1]
+      strictEqual(last.count, SIZE)
+      strictEqual(last.attempt, 2)
+      strictEqual(last.restarted, false)
+      deepStrictEqual(partials(Path.dirname(file)), [])
+    })
+
+    add('three cuts at different offsets still make one whole file', async () => {
+      plan.cuts = [500, 20000, 9000]
+      const { h } = handle(client(base), read)
+      const file = Path.join(tmpdir(), 'r.bin')
+      await h.save(file)
+      deepStrictEqual(Fs.readFileSync(file), version(1))
+      strictEqual(gets.length, 4)
+      deepStrictEqual(gets.slice(1).map((g) => g.range),
+        ['bytes=500-69999', 'bytes=20500-69999', 'bytes=29500-69999'])
+    })
+
+    add('a server that ignores the range restarts the file from zero, and says so', async () => {
+      plan.cuts = [4000]
+      plan.norange = true
+      const { h } = handle(client(base), read)
+      const file = Path.join(tmpdir(), 'r.bin')
+      const seen = []
+      await h.save(file, undefined, { progress: (p) => seen.push(p) })
+      deepStrictEqual(Fs.readFileSync(file), version(1))
+      strictEqual(seen[seen.length - 1].restarted, true)
+    })
+
+    add('a file that changes between attempts is never joined: it restarts whole', async () => {
+      plan.cuts = [30000]
+      plan.retagAfter = 1
+      const { h } = handle(client(base), read)
+      const file = Path.join(tmpdir(), 'r.bin')
+      await h.save(file)
+      deepStrictEqual(Fs.readFileSync(file), version(2))
+      strictEqual(gets[1]['if-range'], '"r1"')
+    })
+
+    add('with restart: false a changed file fails binary_changed, and leaves nothing', async () => {
+      plan.cuts = [30000]
+      plan.retagAfter = 1
+      const { h } = handle(client(base, { restart: false }), read)
+      const dir = tmpdir()
+      strictEqual((await refused(h.save(Path.join(dir, 'r.bin')))).code, 'binary_changed')
+      deepStrictEqual(Fs.readdirSync(dir), [])
+    })
+
+    add('a server that answers a resume with another version is refused', async () => {
+      plan.cuts = [30000]
+      plan.retagAfter = 1
+      plan.lie = true
+      const { h } = handle(client(base), read)
+      const dir = tmpdir()
+      strictEqual((await refused(h.save(Path.join(dir, 'r.bin')))).code, 'binary_truncated')
+      deepStrictEqual(Fs.readdirSync(dir), [])
+    })
+
+    add('a weak validator means no resume: one request, and the failure is final', async () => {
+      plan.cuts = [1000]
+      plan.weak = true
+      const { h } = handle(client(base), read)
+      const dir = tmpdir()
+      await refused(h.save(Path.join(dir, 'r.bin'), { keepPartial: true }))
+      strictEqual(gets.length, 1)
+      deepStrictEqual(Fs.readdirSync(dir), [])
+      strictEqual(h.token(), undefined)
+    })
+
+    add('the attempts option bounds the loop', async () => {
+      plan.cuts = [100, 100, 100, 100]
+      const { h } = handle(client(base, { attempts: 3 }), read)
+      const dir = tmpdir()
+      await refused(h.save(Path.join(dir, 'r.bin')))
+      strictEqual(gets.length, 3)
+      deepStrictEqual(Fs.readdirSync(dir), [])
+    })
+
+    if (has('digest')) {
+      add('the digest is verified over the whole resumed file', async () => {
+        plan.cuts = [33333]
+        const { h } = handle(client(base), read)
+        await h.save(Path.join(tmpdir(), 'r.bin'))
+        deepStrictEqual(h.info().digest, { algorithm: 'sha-256', verified: true })
+      })
+    }
+
+    add('a kept partial resumes in another client from its token', async () => {
+      plan.cuts = [5000]
+      const dir = tmpdir()
+      const file = Path.join(dir, 'r.bin')
+      const first = handle(client(base, { attempts: 1 }), read).h
+      await refused(first.save(file, { keepPartial: true }))
+      const token = first.token()
+      strictEqual(token.offset, 5000)
+      strictEqual(token.size, SIZE)
+      strictEqual(token.etag, '"r1"')
+      ok(!JSON.stringify(token).includes(dir), 'the token names a path')
+      strictEqual(partials(dir).length, 1)
+
+      const other = handle(client(base), read).h
+      for (const bad of [{ ...token, slot: 'other' }, { ...token, offset: 4000 },
+        { ...token, etag: 'W/"r1"' }, { ...token, part: '../x.part' }]) {
+        strictEqual((await refused(other.save(file, { resume: bad }))).code, 'binary_resume_invalid')
+      }
+      strictEqual(gets.length, 1)
+      await other.save(file, { resume: token })
+      deepStrictEqual(Fs.readFileSync(file), version(1))
+      strictEqual(gets[1].range, 'bytes=5000-69999')
+      strictEqual(gets[1]['if-range'], '"r1"')
+      deepStrictEqual(partials(dir), [])
+    })
+
+    if (has('stream')) {
+      add('stream() is not resumed: a cut stream fails once', async () => {
+        plan.cuts = [1000]
+        const { h } = handle(client(base), read)
+        const reader = await h.stream()
+        await refused((async () => { for await (const _c of reader) { } })())
+        strictEqual(gets.length, 1)
+      })
+    }
+  }
+  else if (null != read && has('fs')) {
+    add('without the resume plugin a cut save fails once, and a token is refused', async () => {
+      plan.cuts = [1000]
+      const { h } = handle(client(base), read)
+      const dir = tmpdir()
+      await refused(h.save(Path.join(dir, 'r.bin'), { keepPartial: true }))
+      strictEqual(gets.length, 1)
+      deepStrictEqual(Fs.readdirSync(dir), [])
+      const err = await refused(h.save(Path.join(dir, 'r.bin'), { resume: { binary$: 'resume' } }))
+      strictEqual(err.code, 'binary_feature_inactive')
+      ok(err.message.includes('resume plugin'), err.message)
+    })
+  }
+
+  // The same loop against the store and its simulated faults: no socket.
+  if (null != read && has('fs') && has('resume')) {
+    const seed = version(3)
+    const offline = (net, opts = {}) => ProjectNameSDK.test({
+      entity: { [read.entity]: { p1: params(read.point) } },
+      binary: { [read.entity]: { p1: { [read.slot || '$body']: {
+        data: new Uint8Array(seed), type: read.point.response.media } } } },
+      net,
+    }, { feature: { binary: { active: true, ...opts } } })
+
+    add('offline: a cut in the store\'s answer is resumed to the whole file', async () => {
+      const { h } = handle(offline({ body: { cut: { after: 12345, times: 2 } } }), read)
+      const file = Path.join(tmpdir(), 'r.bin')
+      await h.save(file)
+      deepStrictEqual(Fs.readFileSync(file), seed)
+      if (has('digest')) strictEqual(h.info().digest?.verified, true)
+    })
+
+    if (has('digest')) {
+      add('offline: a corrupt byte fails the digest, and nothing is kept', async () => {
+        const { h } = handle(offline({ body: { corrupt: { at: 777 } } }), read)
+        const dir = tmpdir()
+        strictEqual((await refused(h.save(Path.join(dir, 'r.bin'), { keepPartial: true }))).code,
+          'binary_digest_mismatch')
+        deepStrictEqual(Fs.readdirSync(dir), [])
+      })
+    }
+
+    add('offline: a stall shorter than the idle limit is waited through', async () => {
+      const slept = []
+      const { h } = handle(offline({ sleep: (ms) => { slept.push(ms) },
+        body: { stall: { after: 100, ms: 5 } } }), read)
+      const file = Path.join(tmpdir(), 'r.bin')
+      await h.save(file)
+      deepStrictEqual(Fs.readFileSync(file), seed)
+      deepStrictEqual(slept, [5])
+    })
+  }
+
+  test('this SDK has a save() to resume, or says why not', () => {
+    ok(0 < cases.length || null == read || !has('fs'), 'no resume case was built')
+  })
+
+  for (const kase of cases) {
+    test(kase.name, async () => {
+      ran++
+      gets.length = 0
+      plan = { cuts: [], version: 1, weak: false, norange: false, lie: false }
+      try {
+        await kase.run()
+      }
+      catch (err) {
+        failed++
+        throw err
+      }
+    })
+  }
+})
