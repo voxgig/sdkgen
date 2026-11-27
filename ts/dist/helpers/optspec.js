@@ -29,7 +29,7 @@ function checkedSpec(targetname, spec) {
 function featureOptionSpec(feat) {
     const config = (feat && feat.config) || {};
     const spec = {};
-    if (true !== config.strict) {
+    if (false === config.strict) {
         spec[S_OPEN] = true;
     }
     spec.active = (0, canonSpec_1.optionalSpec)((0, canonSpec_1.byExampleSpec)(false));

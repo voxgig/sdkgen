@@ -509,7 +509,7 @@
     ;; ---- debug ----
     (check "debug-redacted-trace-on-entry-max" "debug"
            (fn [] (let [seen (atom [])
-                        h (make-harness [(fspec "debug" "max" 1 "on_entry" (fn [e] (swap! seen conj e)))])]
+                        h (make-harness [(fspec "debug" "max" 1 "onEntry" (fn [e] (swap! seen conj e)))])]
                     (h-op h :headers (vs/jm "authorization" "Bearer secret"))
                     (h-op h :opname "list")
                     (let [entries (mget (h-track h "_debug") "entries")]

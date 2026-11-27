@@ -188,16 +188,25 @@ describe('featureOptionSpec', () => {
     ok(accepts({ active: true }, spec))
   })
 
-  test('open by default, closed by config.strict', () => {
-    const open = featureOptionSpec(FEATURES.cache)
-    ok(accepts({ active: true, undeclared: 1 }, open))
+  test('closed by default, open only by config.strict false', () => {
+    const closed = featureOptionSpec(FEATURES.cache)
+    ok(!accepts({ active: true, retires: 5 }, closed))
+    ok(accepts({ active: true, ttl: 1 }, closed))
+    ok(check({ active: true, retires: 5 }, closed).join(' ').includes('retires'),
+      'the refusal names the misspelled key')
 
-    const strict = featureOptionSpec({
+    const open = featureOptionSpec({
       name: 'cache',
-      config: { strict: true, options: { active: false, ttl: 5000 } },
+      config: { strict: false, options: { active: false, ttl: 5000 } },
     })
-    ok(!accepts({ active: true, undeclared: 1 }, strict))
-    ok(accepts({ active: true, ttl: 1 }, strict))
+    ok(accepts({ active: true, undeclared: 1 }, open))
+  })
+
+  test('the shipped schema defaults strict to true', () => {
+    const feature = new Aontu().generate(readFileSync(MODEL, 'utf8') +
+      '\nmain: kit: feature: x: { title: "x", config: options: { active: false } }\n',
+    { path: MODEL, errs: [] }).main.kit.feature.x
+    strictEqual(feature.config.strict, true)
   })
 
   test('a type-only declaration wins over a default of the same name', () => {

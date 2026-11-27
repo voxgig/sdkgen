@@ -854,12 +854,12 @@ else { note('feature "telemetry" not present in this SDK') }
 if (has_feature('debug')) {
   {
     my $seen = [];
-    my $h = harness([fspec('debug', 'max' => 1, 'on_entry' => sub { push @$seen, $_[0] })]);
+    my $h = harness([fspec('debug', 'max' => 1, 'onEntry' => sub { push @$seen, $_[0] })]);
     $h->op('headers' => { 'authorization' => 'Bearer secret' });
     $h->op('opname' => 'list');
     my $entries = $h->track('_debug')->{entries};
     is(scalar @$entries, 1, 'debug ring buffer capped at max');
-    is(scalar @$seen, 2, 'debug on_entry saw each op');
+    is(scalar @$seen, 2, 'debug onEntry saw each op');
     # Masked by the SDK's own clean rule (authorization is a clean.keys
     # name), which the feature's redact list now sits on top of.
     is($seen->[0]{headers}{authorization}, '[redacted]', 'debug redacts authorization');

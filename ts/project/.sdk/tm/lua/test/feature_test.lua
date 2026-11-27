@@ -1017,11 +1017,11 @@ describe("feature", function()
   -- debug -----------------------------------------------------------------
   if has_feature("debug") then describe("debug", function()
 
-    it("captures a redacted trace and honours on_entry + max", function()
+    it("captures a redacted trace and honours onEntry + max", function()
       local seen = {}
       local h = make_client({ features = {
         { name = "debug", options = {
-          max = 1, on_entry = function(e) table.insert(seen, e) end } },
+          max = 1, onEntry = function(e) table.insert(seen, e) end } },
       } })
       h.op({ op = "load", headers = { authorization = "Bearer secret" } })
       h.op({ op = "list" })

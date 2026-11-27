@@ -5,7 +5,7 @@
 # timing. The SDK's own clean rules (clean.keys and every registered secret
 # value) apply to the whole entry, and the "redact" option ADDS header names
 # on top of them. An optional
-# "on_entry" callback receives each finished entry (e.g. to stream to a
+# "onEntry" callback receives each finished entry (e.g. to stream to a
 # console). "max" caps the buffer (default 100). The clock is injectable
 # ("now", ms) for deterministic tests.
 
@@ -141,7 +141,7 @@ sub _finish {
   my $max = defined $self->{options}{max} ? $self->{options}{max} : 100;
   shift @$buf while @$buf > $max;
 
-  my $on_entry = $self->{options}{on_entry};
+  my $on_entry = $self->{options}{onEntry};
   if (ref $on_entry eq 'CODE') {
     eval { $on_entry->($entry) };
   }

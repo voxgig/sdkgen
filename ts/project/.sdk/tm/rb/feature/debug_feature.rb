@@ -5,7 +5,7 @@
 # timing. The SDK's own clean rules (clean.keys and every registered secret
 # value) apply to the whole entry, and the "redact" option ADDS header names
 # on top of them. An optional
-# "on_entry" callback receives each finished entry (e.g. to stream to a
+# "onEntry" callback receives each finished entry (e.g. to stream to a
 # console). "max" caps the buffer (default 100). The clock is injectable
 # ("now", ms) for deterministic tests.
 
@@ -113,7 +113,7 @@ class ProjectNameDebugFeature < ProjectNameBaseFeature
     max = @options["max"].nil? ? 100 : @options["max"]
     buf.shift while buf.length > max
 
-    on_entry = @options["on_entry"]
+    on_entry = @options["onEntry"]
     if on_entry.is_a?(Proc)
       begin
         on_entry.call(entry)

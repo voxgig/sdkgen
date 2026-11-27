@@ -38,7 +38,7 @@ function featureOptionSpec(feat: any): Record<string, any> {
   const config = (feat && feat.config) || {}
   const spec: Record<string, any> = {}
 
-  if (true !== config.strict) {
+  if (false === config.strict) {
     spec[S_OPEN] = true
   }
 

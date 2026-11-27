@@ -1307,9 +1307,7 @@
                              max (opt fa "max" 100)]
                          (.add ^java.util.List buf entry)
                          (while (> (.size ^java.util.List buf) max) (.remove ^java.util.List buf 0))
-                         ;; `onEntry` is the option spec's spelling; the
-                         ;; older `on_entry` is kept for callers that used it.
-                         (let [on-entry (or (opt fa "onEntry") (opt fa "on_entry"))]
+                         (let [on-entry (opt fa "onEntry")]
                            (when (fn? on-entry) (try (on-entry entry) (catch Throwable _ nil)))))))))]
     (swap! fa assoc :entries {})
     (swap! fa assoc

@@ -829,7 +829,7 @@ class FeatureTest < Minitest::Test
   def test_debug_captures_a_redacted_trace_and_honours_on_entry_and_max
     skip_unless_feature("debug")
     seen = []
-    h = harness([fspec("debug", "max" => 1, "on_entry" => ->(e) { seen << e })])
+    h = harness([fspec("debug", "max" => 1, "onEntry" => ->(e) { seen << e })])
     h.op(headers: { "authorization" => "Bearer secret" })
     h.op(opname: "list")
     entries = h.track(:@_debug)["entries"]
