@@ -22,6 +22,9 @@ class SdkError(code0: String, msg0: String, ctx0: Context) extends RuntimeExcept
 
   def notFound: Boolean = 404 == this.status
 
+  // A file transfer's limit that expired: `{ kind: connect | idle, ms }`.
+  var timeout: JMap[String, Object] = null
+
   override def getMessage: String = this.msg
 
   // What makeError attached is already cleaned; the context is not part of

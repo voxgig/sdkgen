@@ -12287,7 +12287,7 @@ const ORIGINS_LINE = /binary: origins refused (\d+) redirect\(s\), followed (\d+
 
 // The targets whose codec suite also proves the rule for other origins. One
 // that ships no transport follows no redirect and never joins.
-const ORIGINS_TARGETS = ['js', 'ts']
+const ORIGINS_TARGETS = ['js', 'scala', 'ts']
 
 const CODEC_LANES: CodecLane[] = [
   {
@@ -12666,6 +12666,21 @@ const FILEFLOW_LANES: FileFlowLane[] = [
         : { bin: make, args: ['OCAMLC=' + ocamlc, 'test-sdk'] }
     },
   },
+  {
+    target: 'scala',
+    needs: 'scala-cli (which resolves the Scala compiler from the network)',
+    prepare: (sdkroot) => {
+      const built = run(toolchain('scala-cli')!, ['compile', '.'], sdkroot, undefined, 30 * 60 * 1000)
+      return built.ok ? null : 'the generated SDK does not compile:\n' + tail(built.out)
+    },
+    // scala's entity tests are objects driven by one main; this one runs the
+    // file flows and the content rule alone.
+    command: () => {
+      const scalacli = toolchain('scala-cli')
+      return null == scalacli ? null
+        : { bin: scalacli, args: ['run', '.', '--main-class', 'SdkFileFlowTestMain'] }
+    },
+  },
 ]
 
 describe('the codec model\'s file flows run as generated entity tests', () => {
@@ -12744,7 +12759,7 @@ const STORE_LINE = /binary: store ran (\d+) case\(s\), (\d+) failed/
 
 // The targets whose binary suite also runs against the test feature's byte
 // store.
-const STORE_TARGETS = ['js', 'ocaml', 'ts']
+const STORE_TARGETS = ['js', 'ocaml', 'scala', 'ts']
 
 const BINARY_PLUGINS = ['digest', 'fs', 'resume', 'stream']
 

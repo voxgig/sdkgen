@@ -32,6 +32,7 @@ object SdkBinaryTestMain {
 
   private val Latin1 = StandardCharsets.ISO_8859_1
   private val ETAG = "\"v1\""
+  private val CAPABILITY = "CAP-k3y-q8w2"
   private val SIZE = 70000
 
   final case class Arrived(method: String, url: String, headers: Map[String, String], body: Array[Byte])
@@ -62,6 +63,7 @@ object SdkBinaryTestMain {
 
     def reset(): Unit = {
       arrivals.synchronized(arrivals.clear())
+      farArrivals.synchronized(farArrivals.clear())
       fault = null
       name = "take.bin"
     }
@@ -69,6 +71,28 @@ object SdkBinaryTestMain {
     def arrived(): Int = arrivals.synchronized(arrivals.size())
 
     def at(i: Int): Arrived = arrivals.synchronized(arrivals.get(i))
+
+    // The other origin, on localhost: it answers FAR-BYTES in the media asked for.
+    val farArrivals = new ArrayList[Arrived]()
+    @volatile var farMedia: String = "application/octet-stream"
+    private val far = HttpServer.create(new InetSocketAddress("localhost", 0), 0)
+    val farBase: String = "http://localhost:" + far.getAddress.getPort
+    far.setExecutor(pool)
+    far.createContext("/", (ex: HttpExchange) => {
+      try {
+        val headers = scala.collection.mutable.Map[String, String]()
+        ex.getRequestHeaders.forEach((k, v) => headers.put(k.toLowerCase, String.join(", ", v)))
+        val sent = ex.getRequestBody.readAllBytes()
+        farArrivals.synchronized(farArrivals.add(Arrived(ex.getRequestMethod, ex.getRequestURI.toString, headers.toMap, sent)))
+        val body = "FAR-BYTES".getBytes(StandardCharsets.UTF_8)
+        ex.getResponseHeaders.set("Content-Type", farMedia)
+        ex.sendResponseHeaders(200, body.length.toLong)
+        ex.getResponseBody.write(body)
+      }
+      catch { case _: java.io.IOException => }
+      finally ex.close()
+    })
+    far.start()
 
     private def media(url: String): String =
       points.find(s => urlOf(s.point) == url).map(s => Helpers.toMapAny(s.point.get("response"))) match {
@@ -91,6 +115,12 @@ object SdkBinaryTestMain {
       val url = ex.getRequestURI.getPath
       arrivals.synchronized(arrivals.add(Arrived(ex.getRequestMethod, url, headers.toMap, sent)))
       val out = ex.getResponseHeaders
+
+      if ("far" == fault) {
+        out.set("Location", if ("GET" == ex.getRequestMethod) farBase + "/far?sig=" + CAPABILITY else farBase + "/up")
+        ex.sendResponseHeaders(if ("GET" == ex.getRequestMethod) 302 else 307, -1)
+        return
+      }
 
       if ("GET" != ex.getRequestMethod) {
         val reply = if ((headers.contains("if-match") && ETAG != headers("if-match")) ||
@@ -166,6 +196,7 @@ object SdkBinaryTestMain {
     def stop(): Unit = {
       released.countDown()
       server.stop(0)
+      far.stop(0)
       pool.shutdownNow()
     }
   }
@@ -482,6 +513,30 @@ object SdkBinaryTestMain {
       same("restarted", B(false), last.get("restarted"))
     }
 
+    add("origins through the handle: a download follows, an upload does not") { net =>
+      net.fault = "far"
+      net.farMedia = Helpers.toMapAny(slot.point.get("response")).get("media").asInstanceOf[String]
+      val sdk = new ProjectNameSDK(om("base" -> net.base, "headers" -> om("authorization" -> "Bearer CRED-z7x1"),
+        "feature" -> om("binary" -> om("active" -> B(true)))))
+      val (ent, h) = handle(sdk, slot)
+      same("bytes", "FAR-BYTES", new String(bytes(h), StandardCharsets.UTF_8))
+      check(net.at(0).headers.contains("authorization"), "the API did not get the credential")
+      check(!net.farArrivals.toArray.exists(_.asInstanceOf[Arrived].headers.contains("authorization")),
+        "the other origin got the credential")
+      writer(slot) match {
+        case Some(w) =>
+          net.farArrivals.synchronized(net.farArrivals.clear())
+          val explain = om()
+          val wh = handle(sdk, w)._2
+          same("put", "binary_redirect_refused", code(call(wh, "put", sdk.binary.bytes("up".getBytes), null,
+            om("explain" -> explain))))
+          same("far", I(0), I(net.farArrivals.size()))
+          check(!explain.isEmpty, "the explain record is empty")
+          check(!String.valueOf(explain).contains(CAPABILITY), String.valueOf(explain))
+        case None =>
+      }
+    }
+
     if (has("stream")) {
       add("stream() yields the file a chunk at a time") { net =>
         val (_, h) = handle(client(net.base), slot)
@@ -625,6 +680,72 @@ object SdkBinaryTestMain {
       same("etag", "\"v2\"", info(h).get("etag"))
     }
 
+    add("info() answers after a collection while the entity lives") { net =>
+      val sdk = client(net.base)
+      val (ent, h) = handle(sdk, slot)
+      call(h, "put", sdk.binary.bytes(content), null, null)
+      for (_ <- 1 to 3) { System.gc(); Thread.sleep(20) }
+      same("etag", "\"v2\"", info(h).get("etag"))
+      check(ent != null, "the entity is gone")
+    }
+
+    if (has("stream")) {
+      add("G1 the transport sees a write transfer, and no reopen for a stream") { net =>
+        val seen = new ArrayList[JMap[String, Object]]()
+        val recording: BiFunction[String, JMap[String, Object], Object] = (url, fetchdef) => {
+          seen.add(fetchdef)
+          fetchdef.get("body") match { case in: InputStream => in.readAllBytes(); case _ => }
+          val js: Supplier[Object] = () => om("id" -> "p1")
+          om("status" -> I(200), "statusText" -> "OK", "headers" -> om(), "json" -> js, "body" -> "{}")
+        }
+        val sdk = client(net.base, om(), om("system" -> om("fetch" -> recording)))
+        val (_, h) = handle(sdk, slot)
+        call(h, "put", sdk.binary.stream(Iterator(content)), null, null)
+        val t = Helpers.toMapAny(seen.get(0).get("transfer"))
+        same("direction", "write", t.get("direction"))
+        same("slot", slot.slot, t.get("slot"))
+        check(!seen.get(0).containsKey("reopen"), "a stream source offered a reopen")
+      }
+
+      add("G3 a source that breaks mid-send fails with its own error") { net =>
+        val sdk = client(net.base, om("idle" -> I(5000), "connect" -> I(5000)))
+        val (_, h) = handle(sdk, slot)
+        val broken = Iterator.tabulate(3) { i =>
+          if (0 == i) new Array[Byte](65536) else throw new RuntimeException("the source broke mid-send")
+        }
+        val err = try { call(h, "put", sdk.binary.stream(broken), null, null); null } catch { case e: Throwable => unwrapped(e) }
+        check(err != null && String.valueOf(err.getMessage).contains("the source broke mid-send"), String.valueOf(err))
+      }
+
+      add("G5 a stream source moves past maxBuffer") { net =>
+        val sdk = client(net.base, om(), om("maxBuffer" -> I(1024)))
+        val (_, h) = handle(sdk, slot)
+        call(h, "put", sdk.binary.stream(Iterator.fill(64)(new Array[Byte](512))), null, null)
+        same("arrived", I(32768), I(net.at(0).body.length))
+      }
+    }
+
+    if (has("fs")) {
+      add("G2 the transport sees a reopen for a file, and it reads the file") { net =>
+        val file = tmpdir().resolve("g2.bin")
+        Files.write(file, content)
+        var reopened: Array[Byte] = null
+        val recording: BiFunction[String, JMap[String, Object], Object] = (url, fetchdef) => {
+          fetchdef.get("body") match { case in: InputStream => in.readAllBytes(); case _ => }
+          fetchdef.get("reopen") match {
+            case r: Supplier[_] => reopened = r.get().asInstanceOf[InputStream].readAllBytes()
+            case _ =>
+          }
+          val js: Supplier[Object] = () => om("id" -> "p1")
+          om("status" -> I(200), "statusText" -> "OK", "headers" -> om(), "json" -> js, "body" -> "{}")
+        }
+        val sdk = client(net.base, om(), om("system" -> om("fetch" -> recording)))
+        val (_, h) = handle(sdk, slot)
+        call(h, "put", sdk.binary.path(file.toString), null, null)
+        same("reopen", content, reopened)
+      }
+    }
+
     add("a string is content, never a path") { net =>
       val (_, h) = handle(client(net.base), slot)
       call(h, "put", "/etc/passwd", null, null)
@@ -748,8 +869,114 @@ object SdkBinaryTestMain {
     }))
   }
 
+  private var writers: Seq[Slot] = Nil
+
+  private def writer(read: Slot): Option[Slot] = writers.find(w => w.entity == read.entity && w.slot == read.slot)
+
+  private def seedOf(slot: String): Array[Byte] = Array.tabulate[Byte](1000)(i => ((i * 13 + slot.length) & 255).toByte)
+
+  // The binary feature against the test feature's byte store, offline.
+  private def storeCases(read: Seq[Slot]): Seq[(String, () => Unit)] = read.flatMap { slot =>
+    val label = "store " + slot.entity + "." + slot.op + (if ("" == slot.slot) "" else ":" + slot.slot)
+    val media = Helpers.toMapAny(slot.point.get("response")).get("media").asInstanceOf[String]
+    val seed = seedOf(slot.slot)
+    def mock(seedopts: (String, Object)*): ProjectNameSDK = {
+      val values = new ArrayList[Object]()
+      seed.foreach(b => values.add(I(b & 0xff)))
+      val content = merge(om("data" -> values, "type" -> media), om(seedopts*))
+      val id = params(slot.point).values().toArray.headOption.map(String.valueOf).getOrElse("p1")
+      ProjectNameSDK.testSDK(om(
+        "entity" -> om(slot.entity -> om(id -> om("id" -> id))),
+        "binary" -> om(slot.entity -> om(id -> om((if ("" == slot.slot) "$body" else slot.slot) -> content)))),
+        om("feature" -> om("binary" -> om("active" -> B(true)))))
+    }
+    val out = scala.collection.mutable.ArrayBuffer[(String, () => Unit)]()
+    def add(name: String)(run: => Unit): Unit = out += ((label + ": " + name, () => run))
+
+    add("S1 bytes() reads the seed") {
+      val (_, h) = handle(mock(), slot)
+      same("bytes", seed, bytes(h))
+      same("size", I(1000), info(h).get("size"))
+      same("etag", I(34), I(String.valueOf(info(h).get("etag")).length))
+      same("verified", B(has("digest")), prop(info(h).get("digest"), "verified"))
+    }
+    add("S2 ranges") {
+      val (_, h) = handle(mock(), slot)
+      same("start", java.util.Arrays.copyOfRange(seed, 10, 15), bytes(h, om("range" -> om("start" -> I(10), "length" -> I(5)))))
+      val r = Helpers.toMapAny(info(h).get("range"))
+      same("range", "10 14 1000", String.valueOf(r.get("start")) + " " + r.get("end") + " " + r.get("total"))
+      same("last", java.util.Arrays.copyOfRange(seed, 996, 1000), bytes(h, om("range" -> om("last" -> I(4)))))
+    }
+    add("S3 ifMatch") {
+      val (_, h) = handle(mock(), slot)
+      bytes(h)
+      val etag = info(h).get("etag")
+      same("match", seed, bytes(h, om("ifMatch" -> etag)))
+      same("other", I(412), I(refused(bytes(h, om("ifMatch" -> "\"other\""))).status))
+    }
+    add("S4 a seeded digest that does not match") {
+      val wrong = "sha-256=:" + Base64.getEncoder.encodeToString(
+        MessageDigest.getInstance("SHA-256").digest("not the content".getBytes)) + ":"
+      val (_, h) = handle(mock("digest" -> wrong), slot)
+      if (has("digest")) same("code", "binary_digest_mismatch", code(bytes(h)))
+      else {
+        bytes(h)
+        same("verified", B(false), prop(info(h).get("digest"), "verified"))
+      }
+    }
+    if (has("stream")) add("S5 stream() and pipe()") {
+      val (_, h) = handle(mock(), slot)
+      same("stream", seed, readAll(call(h, "stream", null, null).asInstanceOf[InputStream]))
+      val got = new ByteArrayOutputStream()
+      call(h, "pipe", ((chunk: Array[Byte]) => got.write(chunk)), null, null)
+      same("pipe", seed, got.toByteArray)
+    }
+    if (has("fs")) add("S6 save()") {
+      val (ent, h) = handle(mock(), slot)
+      val file = tmpdir().resolve("s6.bin")
+      check(call(h, "save", file.toString, null, null) eq ent, "save did not resolve to the entity")
+      same("file", seed, Files.readAllBytes(file))
+    }
+    writer(slot).foreach { w =>
+      add("S7 a conditional put, then read back") {
+        val sdk = mock()
+        val (_, rh) = handle(sdk, slot)
+        val (_, wh) = handle(sdk, w)
+        bytes(rh)
+        val etag = info(rh).get("etag")
+        val next = "next content".getBytes
+        same("other", I(412), I(refused(call(wh, "put", sdk.binary.bytes(next), om("ifMatch" -> "\"other\""), null)).status))
+        same("none", I(412), I(refused(call(wh, "put", sdk.binary.bytes(next), om("ifNoneMatch" -> "*"), null)).status))
+        call(wh, "put", sdk.binary.bytes(next), om("ifMatch" -> etag), null)
+        same("read back", next, bytes(rh))
+        check(etag != info(rh).get("etag"), "the etag did not change")
+      }
+      if (has("digest")) add("S8 a put with a digest is accepted") {
+        val sdk = mock()
+        call(handle(sdk, w)._2, "put", sdk.binary.bytes("digested".getBytes), om("digest" -> "sha-256"), null)
+        same("read back", "digested".getBytes, bytes(handle(sdk, slot)._2))
+      }
+      if (has("stream")) add("S9 a stream put, read back whole") {
+        val sdk = mock()
+        call(handle(sdk, w)._2, "put", sdk.binary.stream(Iterator("two ".getBytes, "chunks".getBytes)), null, null)
+        same("read back", "two chunks".getBytes, bytes(handle(sdk, slot)._2))
+      }
+    }
+    out.toSeq
+  }
+
   def main(args: Array[String]): Unit = {
     val (read, write, multipart) = slots()
+    writers = write
+
+    val store = storeCases(read)
+    val storeFailures = new ArrayList[String]()
+    for ((name, run) <- store) {
+      try { run(); println("ok " + name) }
+      catch { case e: Throwable => storeFailures.add(name + ": " + unwrapped(e)) }
+    }
+    storeFailures.forEach(f => println("FAILED " + f))
+    println("binary: store ran " + store.size + " case(s), " + storeFailures.size() + " failed")
     val all = read.flatMap(readCases) ++ write.flatMap(writeCases) ++ multipart.flatMap(multipartCases)
     val failures = new ArrayList[String]()
     var ran = 0
@@ -772,6 +999,6 @@ object SdkBinaryTestMain {
     failures.forEach(f => println("FAILED " + f))
     println("binary: ran " + ran + " case(s), " + failures.size() + " failed")
     if (all.isEmpty) println("FAILED this SDK has no binary slot to drive")
-    if (all.isEmpty || 0 < failures.size()) System.exit(1)
+    if (all.isEmpty || store.isEmpty || 0 < failures.size() || 0 < storeFailures.size()) System.exit(1)
   }
 }

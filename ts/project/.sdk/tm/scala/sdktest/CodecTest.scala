@@ -10,7 +10,7 @@ import java.util.{ArrayList, LinkedHashMap, List => JList, Map => JMap}
 
 import com.sun.net.httpserver.{HttpExchange, HttpServer}
 
-import SCALAPACKAGE.core.{BinarySource, Config, Helpers, ProjectNameSDK, SdkEntity, SdkError}
+import SCALAPACKAGE.core.{BinarySource, Config, Context, Helpers, ProjectNameSDK, SdkEntity, SdkError}
 
 object SdkCodecTestMain {
 
@@ -62,6 +62,8 @@ object SdkCodecTestMain {
       mediaType = "application/json"
       body = Array.emptyByteArray
     }
+
+    def arrivedCount(): Int = arrivals.synchronized(arrivals.size())
 
     def last(): Arrived = arrivals.synchronized {
       check(0 < arrivals.size(), "nothing arrived")
@@ -318,7 +320,7 @@ object SdkCodecTestMain {
   }
 
   def main(args: Array[String]): Unit = {
-    val all = cases()
+    val all = cases() ++ CodecJoins.cases()
     val failures = new ArrayList[String]()
     var ran = 0
 
@@ -334,11 +336,725 @@ object SdkCodecTestMain {
         catch { case e: Throwable => failures.add(kase.name + ": " + unwrapped(e)) }
       }
     }
-    finally net.stop()
+    finally {
+      net.stop()
+      CodecJoins.stop()
+    }
 
     failures.forEach(f => println("FAILED " + f))
+    println(CodecJoins.originsLine())
     println("codec: ran " + ran + " case(s), " + failures.size() + " failed")
     if (all.isEmpty) println("FAILED no form, multipart or raw point was found")
     if (all.isEmpty || 0 < failures.size()) System.exit(1)
   }
+}
+
+
+// What the other features and the transport learn about files, through the
+// client: the test feature's byte store, other origins and the connect and
+// idle limits at the fetcher, retry, metrics, audit, validate, and the joins.
+object CodecJoins {
+
+  import SdkCodecTestMain.{CodecCase, Listener}
+  import SCALAPACKAGE.feature.{AuditFeature, MetricsFeature, RetryFeature, TestFeature, TimeoutFeature,
+    ValidateFeature}
+  import SCALAPACKAGE.utility.{Binary, Transfer}
+
+  private val CAPABILITY = "CAP-k3y-q8w2"
+  private val CREDENTIAL = "CRED-z7x1v5"
+
+  private var refusedCount = 0
+  private var followedCount = 0
+  private var leakedCount = 0
+
+  def originsLine(): String =
+    "binary: origins refused " + refusedCount + " redirect(s), followed " + followedCount +
+      ", leaked " + leakedCount + " credential(s)"
+
+  private def check(cond: Boolean, msg: => String): Unit = if (!cond) throw new AssertionError(msg)
+
+  private def same(label: String, exp: Object, act: Object): Unit = {
+    val ok = (exp, act) match {
+      case (a: java.lang.Number, b: java.lang.Number) => a.doubleValue == b.doubleValue
+      case _ => java.util.Objects.equals(exp, act)
+    }
+    check(ok, label + ": expected " + exp + ", got " + act)
+  }
+
+  private def om(kv: (String, Object)*): JMap[String, Object] = {
+    val m = new LinkedHashMap[String, Object]()
+    kv.foreach { case (k, v) => m.put(k, v) }
+    m
+  }
+
+  private def I(n: Int): Object = java.lang.Integer.valueOf(n)
+
+  private def refused(what: => Any): SdkError =
+    try { what; throw new AssertionError("expected a refusal") }
+    catch {
+      case e: AssertionError => throw e
+      case e: SdkError => e
+      case e: Throwable => throw new AssertionError("expected an SDK error, got " + e, e)
+    }
+
+  private def bytesOf(v: Object): Array[Byte] = v match {
+    case b: Array[Byte] => b
+    case s: String => s.getBytes(StandardCharsets.UTF_8)
+    case in: java.io.InputStream => try in.readAllBytes() finally in.close()
+    case _ => Array.emptyByteArray
+  }
+
+  private def text(v: Object): String = new String(bytesOf(v), StandardCharsets.ISO_8859_1)
+
+  private def status(res: Object): Int = Helpers.toMapAny(res).get("status").asInstanceOf[java.lang.Number].intValue
+
+  private def header(res: Object, name: String): String =
+    SCALAPACKAGE.core.Response.headerValue(Helpers.toMapAny(res).get("headers"), name)
+
+  // A context for one call through a client's utility.
+  private def ctxOf(client: ProjectNameSDK, opname: String, extra: (String, Object)*): Context = {
+    val u = client.getUtility()
+    val ctx = u.makeContext(merge(om("opname" -> opname, "utility" -> u), om(extra*)), client.getRootCtx())
+    ctx
+  }
+
+  private def merge(a: JMap[String, Object], b: JMap[String, Object]): JMap[String, Object] = {
+    val m = new LinkedHashMap[String, Object](a)
+    m.putAll(b)
+    m
+  }
+
+  private def rawRead(): JMap[String, Object] = om("response" -> om("kind" -> "raw", "binary" -> java.lang.Boolean.TRUE))
+
+  // The two origins: the API on 127.0.0.1, the other on localhost.
+  final class Origin(host: String, route: (String, Int) => (Int, Seq[(String, String)], String)) {
+    private val server = HttpServer.create(new InetSocketAddress(host, 0), 0)
+    val arrivals = new ArrayList[(String, String, Map[String, String], Array[Byte])]()
+    val base: String = "http://" + host + ":" + server.getAddress.getPort
+    server.setExecutor(java.util.concurrent.Executors.newCachedThreadPool())
+    server.createContext("/", (ex: HttpExchange) => {
+      val headers = scala.collection.mutable.Map[String, String]()
+      ex.getRequestHeaders.forEach((k, v) => headers.put(k.toLowerCase, String.join(", ", v)))
+      val body = ex.getRequestBody.readAllBytes()
+      arrivals.synchronized(arrivals.add((ex.getRequestMethod, ex.getRequestURI.toString, headers.toMap, body)))
+      val (code, hs, out) = route(ex.getRequestURI.getPath, 0)
+      hs.foreach { case (k, v) => ex.getResponseHeaders.set(k, v) }
+      val bytes = out.getBytes(StandardCharsets.UTF_8)
+      ex.sendResponseHeaders(code, if (bytes.isEmpty) -1 else bytes.length.toLong)
+      if (bytes.nonEmpty) ex.getResponseBody.write(bytes)
+      ex.close()
+    })
+    server.start()
+    def reset(): Unit = arrivals.synchronized(arrivals.clear())
+    def stop(): Unit = server.stop(0)
+    def paths: Seq[String] = arrivals.synchronized(arrivals.toArray.toSeq.map(_.asInstanceOf[(String, String, Map[String, String], Array[Byte])]._2))
+    def all: Seq[(String, String, Map[String, String], Array[Byte])] =
+      arrivals.synchronized(arrivals.toArray.toSeq.map(_.asInstanceOf[(String, String, Map[String, String], Array[Byte])]))
+  }
+
+  private lazy val other = new Origin("localhost", (_, _) => (200, Seq("Content-Type" -> "text/plain"), "BYTES"))
+  private lazy val api = new Origin("127.0.0.1", (path, _) => path match {
+    case "/dl-out" => (302, Seq("Location" -> (other.base + "/file?sig=" + CAPABILITY + "&x=1")), "")
+    case "/dl-in" => (302, Seq("Location" -> "/file"), "")
+    case "/up-out" => (307, Seq("Location" -> (other.base + "/up")), "")
+    case "/up-in" => (307, Seq("Location" -> "/up-landed"), "")
+    case "/far" => (302, Seq("Location" -> (other.base + "/far?sig=" + CAPABILITY)), "")
+    case _ => (200, Seq("Content-Type" -> "text/plain"), "BYTES")
+  })
+
+  // The limits listener: a stall never answers until the suite ends.
+  private val released = new java.util.concurrent.CountDownLatch(1)
+  private lazy val limits: HttpServer = {
+    val server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0)
+    server.setExecutor(java.util.concurrent.Executors.newCachedThreadPool(r => {
+      val t = new Thread(r); t.setDaemon(true); t
+    }))
+    server.createContext("/", (ex: HttpExchange) => {
+      try {
+        ex.getRequestURI.getPath match {
+          case "/silent" => released.await(20, java.util.concurrent.TimeUnit.SECONDS)
+          case "/stall-headers" =>
+            ex.sendResponseHeaders(200, 0); ex.getResponseBody.flush()
+            released.await(20, java.util.concurrent.TimeUnit.SECONDS)
+          case "/stall-body" =>
+            ex.sendResponseHeaders(200, 0); ex.getResponseBody.write("abc".getBytes); ex.getResponseBody.flush()
+            released.await(20, java.util.concurrent.TimeUnit.SECONDS)
+          case "/stall-upload" => released.await(20, java.util.concurrent.TimeUnit.SECONDS)
+          case "/trickle" =>
+            ex.getRequestBody.readAllBytes()
+            ex.sendResponseHeaders(200, 0)
+            for (_ <- 1 to 8) { ex.getResponseBody.write('x'); ex.getResponseBody.flush(); Thread.sleep(25) }
+          case _ => ex.sendResponseHeaders(200, -1)
+        }
+      }
+      catch { case _: Exception => }
+      finally ex.close()
+    })
+    server.start()
+    server
+  }
+  private def limitsBase = "http://127.0.0.1:" + limits.getAddress.getPort
+
+  def stop(): Unit = {
+    released.countDown()
+    for (s <- Seq(() => api.stop(), () => other.stop(), () => limits.stop(0))) try s() catch { case _: Exception => }
+  }
+
+  private def credentialHeaders(): JMap[String, Object] =
+    om("authorization" -> ("Bearer " + CREDENTIAL), "cookie" -> ("s=" + CREDENTIAL))
+
+  private def leaked(): Int = other.all.count { case (_, _, hs, _) =>
+    hs.values.exists(_.contains(CREDENTIAL)) || hs.contains("authorization") || hs.contains("cookie")
+  }
+
+  private def live(binary: (String, Object)*): ProjectNameSDK =
+    new ProjectNameSDK(om("base" -> api.base, "feature" -> om("binary" -> om(binary*))))
+
+  private def fetch(client: ProjectNameSDK, url: String, fetchdef: JMap[String, Object], point: JMap[String, Object] = null): (Context, Object) = {
+    val ctx = ctxOf(client, "load")
+    if (point != null) ctx.point = point
+    (ctx, ctx.utility.fetcher(ctx, url, fetchdef))
+  }
+
+  private def stream(bytes: Array[Byte]): java.io.InputStream = new java.io.ByteArrayInputStream(bytes)
+
+  private def originCases(): Seq[CodecCase] = {
+    def add(name: String)(run: => Unit): CodecCase = CodecCase("origins " + name, _ => {
+      api.reset(); other.reset()
+      try run
+      finally leakedCount += leaked()
+    })
+
+    Seq(
+      add("O1 a download follows to another loopback origin, the capability masked") {
+        val client = live()
+        val (ctx, res) = fetch(client, api.base + "/dl-out", om("method" -> "GET", "headers" -> credentialHeaders(),
+          "transfer" -> om("direction" -> "read", "slot" -> "s")))
+        same("status", I(200), I(status(res)))
+        same("body", "BYTES", text(Helpers.toMapAny(res).get("body")))
+        same("arrivals", Seq("/dl-out"), api.paths)
+        same("other", Seq("/file?sig=" + CAPABILITY + "&x=1"), other.paths)
+        check(0 == leaked(), "the other origin got a credential")
+        val quoted = String.valueOf(ctx.utility.clean(ctx, "redirected to " + other.base + "/file?sig=" + CAPABILITY + "&x=1"))
+        check(!quoted.contains(CAPABILITY), quoted)
+        followedCount += 1
+      },
+      add("O2 without a transfer the rule is as before") {
+        val client = live()
+        val (ctx, res) = fetch(client, api.base + "/dl-out", om("method" -> "GET", "headers" -> credentialHeaders()))
+        same("status", I(200), I(status(res)))
+        val quoted = String.valueOf(ctx.utility.clean(ctx, "sig=" + CAPABILITY))
+        check(quoted.contains(CAPABILITY), "a capability was registered without a transfer: " + quoted)
+        val (_, put) = fetch(client, api.base + "/up-out", om("method" -> "PUT", "body" -> "abc".getBytes))
+        same("put", I(307), I(status(put)))
+        followedCount += 1
+      },
+      add("O3 an upload never follows to another origin") {
+        val client = live()
+        for (fetchdef <- Seq(
+            om("method" -> "PUT", "body" -> "abc".getBytes, "transfer" -> om("direction" -> "write")),
+            om("method" -> "PUT", "body" -> stream("abc".getBytes), "transfer" -> om("direction" -> "write")),
+            om("method" -> "PUT", "body" -> "abc".getBytes, "transfer" -> om("direction" -> "read")))) {
+          val err = refused(fetch(client, api.base + "/up-out", merge(fetchdef, om("headers" -> credentialHeaders()))))
+          same("code", "binary_redirect_refused", err.code)
+          check(err.msg.contains("an upload never follows a redirect to another origin"), err.msg)
+          refusedCount += 1
+        }
+        same("other", Nil, other.paths)
+      },
+      add("O4 an allow-listed host takes the upload, without the credential") {
+        val client = live("hosts" -> java.util.List.of("localhost"))
+        val (_, res) = fetch(client, api.base + "/up-out", om("method" -> "PUT", "body" -> "abc".getBytes,
+          "headers" -> credentialHeaders(), "transfer" -> om("direction" -> "write")))
+        same("status", I(200), I(status(res)))
+        same("body", "abc", new String(other.all.head._4))
+        check(0 == leaked(), "the other origin got a credential")
+        followedCount += 1
+      },
+      add("O5 a stream without reopen is not sent again") {
+        val err = refused(fetch(live(), api.base + "/up-in", om("method" -> "PUT", "body" -> stream("abc".getBytes),
+          "transfer" -> om("direction" -> "write"))))
+        same("code", "binary_redirect_refused", err.code)
+        check(err.msg.contains("cannot be sent again"), err.msg)
+        same("arrivals", I(1), I(api.paths.size))
+        refusedCount += 1
+      },
+      add("O6 a stream with reopen is sent again on the same origin") {
+        var reopened = 0
+        val reopen: java.util.function.Supplier[java.io.InputStream] = () => { reopened += 1; stream("abc".getBytes) }
+        val (_, res) = fetch(live(), api.base + "/up-in", om("method" -> "PUT", "body" -> stream("abc".getBytes),
+          "reopen" -> reopen, "headers" -> credentialHeaders(), "transfer" -> om("direction" -> "write")))
+        same("status", I(200), I(status(res)))
+        same("reopened", I(1), I(reopened))
+        same("bodies", Seq("abc", "abc"), api.all.map(a => new String(a._4)))
+        check(api.all.last._3.contains("authorization"), "the same origin lost its credential")
+        followedCount += 1
+      },
+      add("O7 a download to a host the list does not name is refused") {
+        val err = refused(fetch(live("hosts" -> java.util.List.of("cdn.example.com")), api.base + "/dl-out",
+          om("method" -> "GET", "transfer" -> om("direction" -> "read"))))
+        same("code", "binary_redirect_refused", err.code)
+        check(!err.msg.contains(CAPABILITY), err.msg)
+        same("other", Nil, other.paths)
+        refusedCount += 1
+      },
+      add("O8 the hop rule") {
+        val client = live()
+        val ctx = ctxOf(client, "load")
+        def hop(from: String, to: String, write: Boolean = false, hosts: Seq[String] = Nil): String = {
+          val c = if (hosts.isEmpty) ctx else ctxOf(new ProjectNameSDK(om("base" -> api.base,
+            "feature" -> om("binary" -> om("hosts" -> java.util.List.of(hosts*))))), "load")
+          Transfer.hopRefusal(c, om("direction" -> (if (write) "write" else "read")), om(),
+            java.net.URI.create(from), java.net.URI.create(to))
+        }
+        check(null == hop("https://a.test/x", "https://b.test/y"), "https to another https origin")
+        check(null != hop("https://a.test/x", "http://b.test/y"), "https to http elsewhere")
+        check(null != hop("https://a.test/x", "http://a.test/y"), "https to http on the same host")
+        check(null != hop("https://127.0.0.1/x", "http://localhost/y"), "https loopback to http")
+        check(null != hop("http://a.test/x", "http://b.test/y"), "http to another non-loopback origin")
+        check(null != hop("http://a.test/x", "ftp://a.test/y"), "ftp")
+        check(null == hop("http://127.0.0.1:1/x", "http://localhost:2/y"), "loopback over http")
+        check(null == hop("http://a.test/x", "http://b.test/y", hosts = Seq("b.test")), "a listed http host")
+        check(null != hop("https://a.test/x", "http://b.test/y", hosts = Seq("b.test")), "listed, but https to http")
+        check(null != hop("https://a.test/x", "https://b.test/y", write = true), "an upload elsewhere")
+      },
+    )
+  }
+
+  private def timeoutOf(err: SdkError): String =
+    if (err.timeout == null) "none" else String.valueOf(err.timeout.get("kind")) + " " + err.timeout.get("ms")
+
+  private def limitCases(): Seq[CodecCase] = {
+    def client(opts: (String, Object)*): ProjectNameSDK =
+      new ProjectNameSDK(om("base" -> limitsBase, "feature" -> om("binary" -> om(opts*))))
+    def get(c: ProjectNameSDK, path: String, transfer: Boolean = true): Object = {
+      val fetchdef = om("method" -> "GET")
+      if (transfer) fetchdef.put("transfer", om("direction" -> "read"))
+      fetch(c, limitsBase + path, fetchdef, rawRead())._2
+    }
+    def add(name: String)(run: => Unit): CodecCase = CodecCase("limits " + name, _ => run)
+    Seq(
+      add("L1 nothing answers within connect") {
+        val err = refused(get(client("connect" -> I(60)), "/silent"))
+        same("timeout", "connect 60", timeoutOf(err))
+      },
+      add("L2 headers, then no byte within idle") {
+        val res = get(client("idle" -> I(60)), "/stall-headers")
+        same("status", I(200), I(status(res)))
+        same("timeout", "idle 60", timeoutOf(refused(text(Helpers.toMapAny(res).get("body")))))
+      },
+      add("L3 a body that stops within idle") {
+        val res = get(client("idle" -> I(60)), "/stall-body")
+        same("timeout", "idle 60", timeoutOf(refused(text(Helpers.toMapAny(res).get("body")))))
+      },
+      add("L4 an upload the server never reads") {
+        val endless = new java.io.InputStream {
+          override def read(): Int = 'z'
+          override def read(b: Array[Byte], off: Int, len: Int): Int = { java.util.Arrays.fill(b, off, off + len, 'z'.toByte); len }
+        }
+        val err = refused(fetch(client("idle" -> I(100)), limitsBase + "/stall-upload",
+          om("method" -> "PUT", "body" -> endless, "transfer" -> om("direction" -> "write")))._2)
+        same("timeout", "idle 100", timeoutOf(err))
+      },
+      add("L5 a trickle within idle arrives") {
+        same("body", "xxxxxxxx", text(Helpers.toMapAny(get(client("idle" -> I(80)), "/trickle")).get("body")))
+      },
+      add("L6 a record request is not timed") {
+        same("body", "xxxxxxxx", text(Helpers.toMapAny(get(client("connect" -> I(1), "idle" -> I(1)), "/trickle", false)).get("body")))
+      },
+      add("L7 the timeout feature applies the limits to a transfer and its deadline to a record") {
+        def timed(c: ProjectNameSDK): Context = {
+          val ctx = ctxOf(c, "load")
+          ctx.point = rawRead()
+          val f = new TimeoutFeature()
+          f.init(ctx, om("active" -> java.lang.Boolean.TRUE, "ms" -> I(50)))
+          ctx
+        }
+        val c = client("idle" -> I(80))
+        val ctx = timed(c)
+        val res = ctx.utility.fetcher(ctx, limitsBase + "/trickle", om("method" -> "GET", "transfer" -> om("direction" -> "read")))
+        same("trickle", "xxxxxxxx", text(Helpers.toMapAny(res).get("body")))
+        val ctx2 = timed(c)
+        val stalled = ctx2.utility.fetcher(ctx2, limitsBase + "/stall-body", om("method" -> "GET", "transfer" -> om("direction" -> "read")))
+        same("stall", "idle 80", timeoutOf(refused(text(Helpers.toMapAny(stalled).get("body")))))
+        val ctx3 = timed(c)
+        val err = refused(ctx3.utility.fetcher(ctx3, limitsBase + "/silent", om("method" -> "GET")))
+        same("code", "timeout", err.code)
+        same("kind", "none", timeoutOf(err))
+      },
+    )
+  }
+
+  // Retry over a scripted transport.
+  private def retryCases(): Seq[CodecCase] = {
+    final class Script(statuses: Int*) {
+      val bodies = new ArrayList[Object]()
+      val sent = new ArrayList[String]()
+      private var at = 0
+      val fetcher: SCALAPACKAGE.core.FetcherFn = (_, _, fetchdef) => {
+        bodies.add(fetchdef.get("body"))
+        fetchdef.get("body") match {
+          case in: java.io.InputStream => sent.add(new String(in.readAllBytes()))
+          case b: Array[Byte] => sent.add(new String(b))
+          case _ =>
+        }
+        val code = statuses(Math.min(at, statuses.length - 1)); at += 1
+        om("status" -> I(code), "statusText" -> "", "headers" -> om(), "body" -> "", "json" -> ((() => null): java.util.function.Supplier[Object]))
+      }
+    }
+    def retried(script: Script): Context = {
+      val ctx = ctxOf(live(), "update")
+      ctx.utility.fetcher = script.fetcher
+      new RetryFeature().init(ctx, om("active" -> java.lang.Boolean.TRUE, "minDelay" -> I(1), "maxDelay" -> I(2),
+        "retries" -> I(2), "jitter" -> java.lang.Boolean.FALSE))
+      ctx
+    }
+    def add(name: String)(run: => Unit): CodecCase = CodecCase("retry " + name, _ => run)
+    Seq(
+      add("D1 a stream with reopen is sent again, fresh each time") {
+        val script = new Script(503, 503, 200)
+        var reopened = 0
+        val reopen: java.util.function.Supplier[java.io.InputStream] = () => { reopened += 1; stream("abc".getBytes) }
+        val ctx = retried(script)
+        val res = ctx.utility.fetcher(ctx, "u", om("method" -> "PUT", "body" -> stream("abc".getBytes), "reopen" -> reopen))
+        same("status", I(200), I(status(res)))
+        same("reopened", I(2), I(reopened))
+        same("sent", java.util.List.of("abc", "abc", "abc"), script.sent)
+        check(3 == script.bodies.stream().distinct().count(), "a body was sent twice")
+      },
+      add("D2 a stream without reopen is spent, not retried") {
+        val script = new Script(503)
+        val ctx = retried(script)
+        val err = refused(ctx.utility.fetcher(ctx, "u", om("method" -> "PUT", "body" -> stream("abc".getBytes))))
+        same("code", "binary_source_spent", err.code)
+        check(err.msg.contains("status 503") && err.msg.contains("cannot be sent again"), err.msg)
+        same("cause", "status 503", err.getCause.getMessage)
+        same("calls", I(1), I(script.bodies.size()))
+      },
+      add("D3 a POST stream is not repeated") {
+        val script = new Script(503)
+        val reopen: java.util.function.Supplier[java.io.InputStream] = () => stream("abc".getBytes)
+        val ctx = retried(script)
+        same("status", I(503), I(status(ctx.utility.fetcher(ctx, "u",
+          om("method" -> "POST", "body" -> stream("abc".getBytes), "reopen" -> reopen)))))
+        same("calls", I(1), I(script.bodies.size()))
+      },
+      add("D4 a POST stream with an idempotency key is repeated") {
+        val script = new Script(503, 200)
+        val reopen: java.util.function.Supplier[java.io.InputStream] = () => stream("abc".getBytes)
+        val ctx = retried(script)
+        same("status", I(200), I(status(ctx.utility.fetcher(ctx, "u", om("method" -> "POST",
+          "headers" -> om("Idempotency-Key" -> "k1"), "body" -> stream("abc".getBytes), "reopen" -> reopen)))))
+        same("calls", I(2), I(script.bodies.size()))
+      },
+      add("D5 bytes are retried as before") {
+        val script = new Script(503, 503, 200)
+        val ctx = retried(script)
+        same("status", I(200), I(status(ctx.utility.fetcher(ctx, "u", om("method" -> "POST", "body" -> "abc".getBytes)))))
+        same("calls", I(3), I(script.bodies.size()))
+      },
+      add("D6 a download that fails inside its body is not requested again") {
+        var calls = 0
+        val ctx = ctxOf(live(), "load")
+        ctx.utility.fetcher = (_, _, _) => {
+          calls += 1
+          val broken = new java.io.InputStream {
+            private var n = 0
+            override def read(): Int = { n += 1; if (n > 2) throw new java.io.IOException("half") else 'h' }
+          }
+          om("status" -> I(200), "headers" -> om(), "body" -> broken)
+        }
+        new RetryFeature().init(ctx, om("active" -> java.lang.Boolean.TRUE, "minDelay" -> I(1)))
+        val res = ctx.utility.fetcher(ctx, "u", om("method" -> "GET", "transfer" -> om("direction" -> "read")))
+        same("status", I(200), I(status(res)))
+        same("calls", I(1), I(calls))
+        val failed = try { bytesOf(Helpers.toMapAny(res).get("body")); false } catch { case _: java.io.IOException => true }
+        check(failed, "the body read did not fail")
+      },
+    )
+  }
+
+  // Metrics and audit over contexts that carry a transfer.
+  private def countCases(): Seq[CodecCase] = Seq(CodecCase("metrics and audit E1 count bytes, never hold them", _ => {
+    val client = live()
+    val metrics = new MetricsFeature()
+    val audit = new AuditFeature()
+    val root = client.getRootCtx()
+    metrics.init(root, om("active" -> java.lang.Boolean.TRUE))
+    audit.init(root, om("active" -> java.lang.Boolean.TRUE))
+    def run(opname: String, action: String, transfer: JMap[String, Object], body: Array[Byte]): Unit = {
+      val ctrl = if (transfer == null) om() else om("transfer" -> transfer)
+      val req = if (action == null) om() else om("$action" -> action)
+      val ctx = ctxOf(client, opname, "ctrl" -> ctrl,
+        (if ("update" == opname) "reqdata" else "reqmatch") -> req)
+      if (body != null) {
+        ctx.spec = new SCALAPACKAGE.core.Spec(om())
+        ctx.spec.body = body
+      }
+      metrics.prePoint(ctx)
+      metrics.preDone(ctx)
+      audit.preDone(ctx)
+    }
+    run("load", "audio", om("slot" -> "audio", "direction" -> "read", "count" -> I(5)), null)
+    run("load", "audio", om("slot" -> "audio", "direction" -> "read", "bytes" -> Array[Byte](1, 2, 3)), null)
+    run("update", "audio", om("slot" -> "audio", "direction" -> "write"), Array[Byte](1, 2, 3, 4))
+    run("list", null, null, null)
+    same("total", "{read=8, written=4}", String.valueOf(metrics.total.bytes))
+    val ops = metrics.ops.keySet().toArray.toSeq.map(String.valueOf)
+    val load = metrics.ops.values().toArray.toSeq.map(_.asInstanceOf[SCALAPACKAGE.feature.MetricsBucket])
+      .zip(ops).find(_._2.endsWith("load:audio")).map(_._1).orNull
+    check(load != null, "no load:audio bucket in " + ops)
+    same("load", "{read=8, written=0}", String.valueOf(load.bytes))
+    val list = metrics.ops.values().toArray.toSeq.map(_.asInstanceOf[SCALAPACKAGE.feature.MetricsBucket])
+      .zip(ops).find(_._2.endsWith(".list")).map(_._1).orNull
+    check(list != null && list.bytes == null, "the list bucket gained bytes")
+    val records = audit.records.toArray.toSeq.map(r => Helpers.toMapAny(r))
+    same("audit", "List(audio 5, audio 3, audio 4, none)", records.map(r =>
+      if (r.containsKey("slot")) String.valueOf(r.get("slot")) + " " + r.get("bytes") else "none").toList.toString)
+  }))
+
+  // Validate's check of what the lift moved out of the data.
+  private def validateCases(): Seq[CodecCase] = {
+    val spec = om("`$OPEN`" -> java.lang.Boolean.TRUE, "title" -> "`$STRING`", "audio" -> "`$STRING`")
+    def lifted(value: Object): (Object, Seq[String], JMap[String, Object]) = {
+      val ctx = ctxOf(live(), "create")
+      ctx.sources = om("audio" -> value)
+      val payload = om("title" -> "t")
+      val (checked, errs) = ValidateFeature.liftedContent(ctx, spec, payload)
+      (checked, errs, payload)
+    }
+    def add(name: String)(run: => Unit): CodecCase = CodecCase("validate " + name, _ => run)
+    Seq(
+      add("F1 a source is file content, described") {
+        val (checked, errs, payload) = lifted(BinarySource.bytes("secret-content"))
+        same("errs", Nil, errs)
+        same("spec", "`$ANY`", Helpers.toMapAny(checked).get("audio"))
+        check(!String.valueOf(payload).contains("secret-content"), String.valueOf(payload))
+      },
+      add("F2 a list of sources, bytes and text") {
+        same("errs", Nil, lifted(java.util.List.of(BinarySource.bytes("a"), "b".getBytes, "c"))._2)
+      },
+      add("F3 a number is not file content") {
+        val errs = lifted(I(7))._2
+        check(1 == errs.size && errs.head.contains("audio to be file content"), String.valueOf(errs))
+      },
+      add("F6 a source in a field that is not binary never reaches validate") {
+        val ctx = ctxOf(live(), "create", "reqdata" -> om("title" -> BinarySource.bytes("x")))
+        ctx.point = om("body" -> om("kind" -> "multipart", "fields" -> java.util.List.of(
+          om("name" -> "audio", "binary" -> java.lang.Boolean.TRUE), om("name" -> "title"))))
+        same("code", "binary_source_refused", refused(Binary.liftSources(ctx)).code)
+      },
+    )
+  }
+
+  // The test feature's byte store, at the mock transport.
+  private def storeCases(): Seq[CodecCase] = {
+    val entities = Helpers.toMapAny(Config.sharedConfig().get("entity"))
+    val reads = for {
+      ename <- entities.keySet().toArray(Array.empty[String]).sorted.toSeq
+      ops = Helpers.toMapAny(Helpers.toMapAny(entities.get(ename)).get("op"))
+      if ops != null && ops.get("load") != null
+      p <- Helpers.toMapAny(ops.get("load")).get("points").asInstanceOf[JList[Object]].toArray.toSeq.map(Helpers.toMapAny)
+      if TestFeature.slotKind(p, "load") == "read" && TestFeature.pathParams(p).nonEmpty
+    } yield (ename, p)
+    if (reads.isEmpty) return Nil
+    val (ename, point) = reads.head
+    val slot = Helpers.toMapAny(point.get("select")) match {
+      case null => ""
+      case sel => String.valueOf(sel.getOrDefault("$action", ""))
+    }
+    val writePoint = Helpers.toMapAny(Helpers.toMapAny(entities.get(ename)).get("op")) match {
+      case null => null
+      case ops => Seq("update", "patch", "create").flatMap(o => Option(Helpers.toMapAny(ops.get(o)))
+        .map(_.get("points").asInstanceOf[JList[Object]].toArray.toSeq.map(Helpers.toMapAny)).getOrElse(Nil)
+        .filter(p => TestFeature.slotKind(p, o) == "write" && slot == (Helpers.toMapAny(p.get("select")) match {
+          case null => ""; case sel => String.valueOf(sel.getOrDefault("$action", "")) }))
+        .map(p => (o, p))).headOption.orNull
+    }
+    val idName = TestFeature.pathParams(point).last
+
+    def mock(): ProjectNameSDK = ProjectNameSDK.testSDK(om(
+      "entity" -> om(ename -> om("d1" -> om("id" -> "d1", "title" -> "t"))),
+      "binary" -> om(ename -> om("d1" -> om((if ("" == slot) "$body" else slot) ->
+        om("data" -> "0123456789", "type" -> "text/plain"))))), null)
+
+    def call(c: ProjectNameSDK, opname: String, p: JMap[String, Object], headers: JMap[String, Object],
+        body: Object = null, explain: JMap[String, Object] = null): Object = {
+      val ent = c.getClass.getMethods.toSeq
+        .filter(m => classOf[SdkEntity].isAssignableFrom(m.getReturnType) && 1 == m.getParameterCount)
+        .map(m => m.invoke(c, Seq[Object](null)*).asInstanceOf[SdkEntity]).find(_.getName() == ename).get
+      val req = om(idName -> "d1")
+      if ("" != slot) req.put("$action", slot)
+      val ctx = ctxOf(c, opname, "entity" -> ent, (if ("load" == opname) "reqmatch" else "reqdata") -> req,
+        "ctrl" -> (if (explain == null) om() else om("explain" -> explain)))
+      ctx.point = p
+      val fetchdef = om("method" -> (if ("load" == opname) "GET" else "PUT"), "headers" -> headers)
+      if (body != null) fetchdef.put("body", body)
+      ctx.utility.fetcher(ctx, "http://mock/", fetchdef)
+    }
+    def get(c: ProjectNameSDK, hs: (String, Object)*): Object = call(c, "load", point, om(hs*))
+    def body(res: Object): String = text(Option(Helpers.toMapAny(res).get("stream")).getOrElse(Helpers.toMapAny(res).get("body")))
+    def add(name: String)(run: => Unit): CodecCase = CodecCase("store " + name, _ => run)
+
+    val reads0 = Seq(
+      add("a read answers the slot with its validators") {
+        val res = get(mock())
+        same("status", I(200), I(status(res)))
+        same("body", "0123456789", body(res))
+        same("length", "10", header(res, "content-length"))
+        same("ranges", "bytes", header(res, "accept-ranges"))
+        same("etag", I(34), I(header(res, "etag").length))
+        check(header(res, "repr-digest").startsWith("sha-256=:"), header(res, "repr-digest"))
+      },
+      add("ranges") {
+        val c = mock()
+        for ((range, code, want, cr) <- Seq(("bytes=2-4", 206, "234", "bytes 2-4/10"), ("bytes=7-", 206, "789", "bytes 7-9/10"),
+            ("bytes=-3", 206, "789", "bytes 7-9/10"), ("bytes=8-20", 206, "89", "bytes 8-9/10"),
+            ("bytes=-20", 206, "0123456789", "bytes 0-9/10"), ("bytes=10-", 416, "", "bytes */10"),
+            ("bytes=-0", 416, "", "bytes */10"), ("bytes=4-2", 200, "0123456789", ""),
+            ("bytes=0-1,4-5", 200, "0123456789", ""))) {
+          val res = get(c, "range" -> range)
+          same(range + " status", I(code), I(status(res)))
+          same(range + " body", want, body(res))
+          same(range + " content-range", cr, header(res, "content-range"))
+        }
+      },
+      add("conditions") {
+        val c = mock()
+        val etag = header(get(c), "etag")
+        same("none-match", I(304), I(status(get(c, "if-none-match" -> etag))))
+        same("none-match weak", I(304), I(status(get(c, "if-none-match" -> ("\"other\", W/" + etag)))))
+        same("none-match other", I(200), I(status(get(c, "if-none-match" -> "\"other\""))))
+        same("match other", I(412), I(status(get(c, "if-match" -> "\"other\""))))
+        same("match", I(200), I(status(get(c, "if-match" -> etag))))
+        same("match weak", I(412), I(status(get(c, "if-match" -> ("W/" + etag)))))
+        same("if-range other", I(200), I(status(get(c, "range" -> "bytes=0-0", "if-range" -> "\"other\""))))
+        same("if-range", I(206), I(status(get(c, "range" -> "bytes=0-0", "if-range" -> etag))))
+      },
+      add("a never-written slot and a missing record") {
+        val c = ProjectNameSDK.testSDK(om("entity" -> om(ename -> om("d1" -> om("id" -> "d1")))), null)
+        same("unwritten", I(404), I(status(get(c))))
+        same("unwritten if-match *", I(404), I(status(get(c, "if-match" -> "*"))))
+      },
+      add("the debug view and explain describe, never copy") {
+        val c = mock()
+        val explain = om()
+        call(c, "load", point, om(), explain = explain)
+        val tf = c.features.toArray.toSeq.collectFirst { case t: TestFeature => t }.get
+        val view = String.valueOf(tf.slots()) + String.valueOf(explain.get("test"))
+        check(!view.contains("0123456789"), view)
+        check(view.contains("size=10"), view)
+      },
+    )
+    val writes = if (writePoint == null) Nil else Seq(
+      add("writes and their conditions") {
+        val c = mock()
+        val (wop, wpoint) = writePoint
+        val etag = header(get(c), "etag")
+        same("match other", I(412), I(status(call(c, wop, wpoint, om("if-match" -> "\"other\""), "x".getBytes))))
+        same("none-match *", I(412), I(status(call(c, wop, wpoint, om("if-none-match" -> "*"), "x".getBytes))))
+        same("digest", I(400), I(status(call(c, wop, wpoint, om("repr-digest" -> "sha-256=:AAAA:"), "x".getBytes))))
+        same("write", I(200), I(status(call(c, wop, wpoint, om("content-type" -> "image/png", "if-match" -> etag),
+          Array[Byte](0, -1, 1)))))
+        val res = get(c)
+        same("read back", "\u0000ÿ\u0001", body(res))
+        same("type", "image/png", header(res, "content-type"))
+        check(etag != header(res, "etag"), "the etag did not change")
+        val sum = java.util.Base64.getEncoder.encodeToString(java.security.MessageDigest.getInstance("SHA-256").digest("abc".getBytes))
+        same("stream", I(200), I(status(call(c, wop, wpoint, om("repr-digest" -> ("sha-256=:" + sum + ":")), stream("abc".getBytes)))))
+        same("stream read back", "abc", body(get(c)))
+        val missing = ProjectNameSDK.testSDK(om("entity" -> om(ename -> om())), null)
+        same("missing record", I(404), I(status(call(missing, wop, wpoint, om(), "x".getBytes))))
+      },
+    )
+    val creatable = entities.keySet().toArray(Array.empty[String]).sorted.find { n =>
+      val ops = Helpers.toMapAny(Helpers.toMapAny(entities.get(n)).get("op"))
+      ops != null && ops.get("create") != null && ops.get("load") != null
+    }
+    val created = creatable.toSeq.map(ename => add("a record created where nothing was seeded is kept") {
+      val idName = "id"
+      val c = ProjectNameSDK.testSDK(null, null)
+      val ent = c.getClass.getMethods.toSeq
+        .filter(m => classOf[SdkEntity].isAssignableFrom(m.getReturnType) && 1 == m.getParameterCount)
+        .map(m => m.invoke(c, Seq[Object](null)*).asInstanceOf[SdkEntity]).find(_.getName() == ename).get
+      val made = ent.create(om("title" -> "kept"), null).asInstanceOf[SdkEntity]
+      val id = Helpers.toMapAny(made.data()).get("id")
+      val again = c.getClass.getMethods.toSeq
+        .filter(m => classOf[SdkEntity].isAssignableFrom(m.getReturnType) && 1 == m.getParameterCount)
+        .map(m => m.invoke(c, Seq[Object](null)*).asInstanceOf[SdkEntity]).find(_.getName() == ename).get
+      again.load(om(idName -> id), null)
+      same("title", "kept", Helpers.toMapAny(again.data()).get("title"))
+    })
+    reads0 ++ writes ++ created
+  }
+
+  // The joins the client makes: a bare stream bound, and a record that never holds a source.
+  private def joinCases(): Seq[CodecCase] = {
+    val entities = Helpers.toMapAny(Config.sharedConfig().get("entity"))
+    val rawWrite = (for {
+      ename <- entities.keySet().toArray(Array.empty[String]).sorted.toSeq
+      ops = Helpers.toMapAny(Helpers.toMapAny(entities.get(ename)).get("op"))
+      if ops != null
+      o <- Seq("update", "patch", "create")
+      if ops.get(o) != null
+      p <- Helpers.toMapAny(ops.get(o)).get("points").asInstanceOf[JList[Object]].toArray.toSeq.map(Helpers.toMapAny)
+      if "raw" == Struct(p, "body", "kind")
+    } yield (ename, o, p)).headOption
+    def entityOf(c: ProjectNameSDK, ename: String): SdkEntity = c.getClass.getMethods.toSeq
+      .filter(m => classOf[SdkEntity].isAssignableFrom(m.getReturnType) && 1 == m.getParameterCount)
+      .map(m => m.invoke(c, Seq[Object](null)*).asInstanceOf[SdkEntity]).find(_.getName() == ename).get
+    val bare = rawWrite.toSeq.map { case (ename, o, p) =>
+      CodecCase("joins G4 a bare stream is read within maxBuffer", (net: Listener) => {
+        net.answer("application/json", "{\"id\":\"p1\"}".getBytes)
+        val c = new ProjectNameSDK(om("base" -> net.base, "maxBuffer" -> I(1024)))
+        var pulled = 0
+        def chunks(n: Int): java.io.InputStream = new java.io.InputStream {
+          private var left = n
+          override def read(): Int = throw new UnsupportedOperationException()
+          override def read(b: Array[Byte], off: Int, len: Int): Int =
+            if (left <= 0) -1 else { pulled += 1; left -= 1; val k = Math.min(len, 512); java.util.Arrays.fill(b, off, off + k, 'b'.toByte); k }
+        }
+        val args = om("$body" -> chunks(64))
+        listOf(p.get("parts")).foreach { case s: String if s.startsWith("{") => args.put(s.substring(1, s.length - 1), "p1"); case _ => }
+        Helpers.toMapAny(p.get("select")) match { case null => ; case sel => if (sel.get("$action") != null) args.put("$action", sel.get("$action")) }
+        val ent = entityOf(c, ename)
+        def run(a: JMap[String, Object]): Object = o match {
+          case "create" => ent.create(a, null)
+          case "patch" => ent.patch(a, null)
+          case _ => ent.update(a, null)
+        }
+        val err = refused(run(args))
+        same("code", "binary_too_large", err.code)
+        check(err.msg.contains("client.binary.stream("), err.msg)
+        check(pulled <= 4, "pulled " + pulled)
+        same("arrived", I(0), I(net.arrivedCount()))
+        args.put("$body", chunks(2))
+        run(args)
+        same("sent", I(1024), I(net.last().body.length))
+      })
+    }
+    val record = Seq(CodecCase("joins G6 a record never holds a source", _ => {
+      val ent = entityOf(live(), entities.keySet().toArray(Array.empty[String]).sorted.head)
+      ent.data(om("title" -> "kept"))
+      val err = refused(ent.data(om("title" -> "lost", "meta" -> om("file" -> BinarySource.bytes("x")))))
+      same("code", "binary_source_refused", err.code)
+      check(err.msg.contains("\"meta.file\""), err.msg)
+      same("data", "{title=kept}", String.valueOf(ent.data()))
+    }))
+    bare ++ record
+  }
+
+  private def listOf(v: Object): Seq[Object] = v match {
+    case l: JList[_] => l.toArray.toSeq
+    case _ => Nil
+  }
+
+  private def Struct(v: Object, a: String, b: String): Object =
+    Helpers.toMapAny(Helpers.toMapAny(v) match { case null => null; case m => m.get(a) }) match {
+      case null => null
+      case m => m.get(b)
+    }
+
+  def cases(): Seq[CodecCase] =
+    storeCases() ++ originCases() ++ limitCases() ++ retryCases() ++ countCases() ++ validateCases() ++ joinCases()
 }

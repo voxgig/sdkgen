@@ -1,6 +1,9 @@
 package SCALAPACKAGE.feature
 
-import java.util.{LinkedHashMap, List => JList, Map => JMap}
+import java.io.{ByteArrayInputStream, InputStream}
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.util.{Base64, LinkedHashMap, List => JList, Map => JMap}
 import java.util.concurrent.ThreadLocalRandom
 import java.util.function.Supplier
 import SCALAPACKAGE.core.{Context, FetcherFn, Helpers, Operation, SdkClient}
@@ -15,6 +18,10 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
   private var options: JMap[String, Object] = null
   private var netcalls: Int = 0
 
+  // A slot's bytes, kept beside the records and never inside one, keyed by
+  // (entity, record id, slot).
+  private val store = new LinkedHashMap[(String, String, String), TestFeature.StoredSlot]()
+
   override def init(ctx: Context, options: JMap[String, Object]): Unit = {
     this.client = ctx.client
     this.options = options
@@ -22,6 +29,9 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
     val entity = Helpers.toMapAny(Struct.getprop(options, "entity"))
 
     this.client.mode = "test"
+
+    store.synchronized(store.clear())
+    seedSlots(Struct.getprop(options, "binary"))
 
     // Ensure entity ids are correct.
     Struct.walk(entity, (key: String, valx: Object, parent: Object, path: java.util.List[String]) => {
@@ -35,7 +45,7 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
 
     val entities: JMap[String, Object] = if (entity == null) new LinkedHashMap[String, Object]() else entity
 
-    val testFetcher: FetcherFn = (fctx, fullurl, fetchdef) => serve(fctx, entities)
+    val testFetcher: FetcherFn = (fctx, fullurl, fetchdef) => serve(fctx, entities, fetchdef)
 
     val net = Helpers.toMapAny(Struct.getprop(options, "net"))
     if (net == null) ctx.utility.fetcher = testFetcher
@@ -146,10 +156,17 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
     new LinkedHashMap[String, Object]()
   }
 
-  private def serve(ctx: Context, entity: JMap[String, Object]): Object = {
+  private def serve(ctx: Context, entity: JMap[String, Object], fetchdef: JMap[String, Object]): Object = {
     val op = ctx.op
+    // A record created for an entity nothing seeded is kept for the next call.
     var entmap = Helpers.toMapAny(Struct.getprop(entity, op.entity))
-    if (entmap == null) entmap = new LinkedHashMap[String, Object]()
+    if (entmap == null) {
+      entmap = new LinkedHashMap[String, Object]()
+      entity.put(op.entity, entmap)
+    }
+
+    val slotkind = TestFeature.slotKind(ctx.point, op.name)
+    if ("read" == slotkind || "write" == slotkind) return slotAnswer(ctx, op, entmap, fetchdef, slotkind)
 
     if ("load" == op.name) {
       val args = buildArgs(ctx, op, resolveMatch(ctx, ctx.reqmatch))
@@ -187,7 +204,8 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
       ent match { case _: JMap[_, _] if ctx.reqdata != null => Struct.merge(Struct.jt(ent, record(ctx.reqdata))); case _ => }
       Struct.delprop(ent, "$KEY")
       val out = Struct.clone(ent)
-      respond(ctx, 200, out, null)
+      if ("parts" == slotkind) partsAnswer(ctx, op.entity, Struct.getprop(ent, "id"), fetchdef, respond(ctx, 200, out, null))
+      else respond(ctx, 200, out, null)
     } else if ("remove" == op.name) {
       val args = buildArgs(ctx, op, resolveMatch(ctx, ctx.reqmatch))
       val found = Struct.select(entmap, args)
@@ -219,12 +237,154 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
           id match { case s: String => entmap.put(s, entm); case _ => }
           Struct.delprop(entm, "$KEY")
           val out = Struct.clone(entm)
-          respond(ctx, 200, out, null)
+          if ("parts" == slotkind) partsAnswer(ctx, op.entity, id, fetchdef, respond(ctx, 200, out, null))
+          else respond(ctx, 200, out, null)
         case _ => respond(ctx, 200, ent, null)
       }
     } else {
       respond(ctx, 404, null, extra("statusText", "Unknown operation"))
     }
+  }
+
+
+  // Slots described, never their bytes: `{ entity: { id: { slot: { size, type, etag } } } }`.
+  def slots(): JMap[String, Object] = store.synchronized {
+    val out = new LinkedHashMap[String, Object]()
+    store.forEach { (key, stored) =>
+      val ids = out.computeIfAbsent(key._1, _ => new LinkedHashMap[String, Object]()).asInstanceOf[JMap[String, Object]]
+      val slots = ids.computeIfAbsent(key._2, _ => new LinkedHashMap[String, Object]()).asInstanceOf[JMap[String, Object]]
+      slots.put(key._3, TestFeature.describe(stored))
+    }
+    out
+  }
+
+  // `binary: { <entity>: { <id>: { <slot>: content | { data, type, digest } } } }`, where
+  // content is a string (its UTF-8), bytes, or a list of byte values. The
+  // entity's unnamed slot is seeded as `$body`. A seeded digest is answered
+  // as given, so a test can serve one that does not match.
+  def seedSlots(seeds: Object): Unit = Helpers.toMapAny(seeds) match {
+    case null =>
+    case entities => entities.forEach { (entity, ids) =>
+      Helpers.toMapAny(ids) match {
+        case null =>
+        case idm => idm.forEach { (id, slots) =>
+          Helpers.toMapAny(slots) match {
+            case null =>
+            case slotm => slotm.forEach { (slot, seed) =>
+              val plain = Helpers.toMapAny(seed)
+              val stored = new TestFeature.StoredSlot(
+                TestFeature.seedBytes(if (plain != null) plain.get("data") else seed),
+                if (plain != null && plain.get("type").isInstanceOf[String]) plain.get("type").asInstanceOf[String]
+                else "application/octet-stream")
+              if (plain != null && plain.get("digest").isInstanceOf[String]) stored.digest = plain.get("digest").asInstanceOf[String]
+              store.synchronized(store.put((entity, id, if ("$body" == slot) "" else slot), stored))
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // The record a slot point names by its path parameters.
+  private def slotRecord(ctx: Context, op: Operation, entmap: JMap[String, Object]): Object = {
+    val names = TestFeature.pathParams(ctx.point)
+    if (names.isEmpty) return null
+    val args = new LinkedHashMap[String, Object]()
+    names.foreach(name => args.put(name, ctx.utility.param(ctx, name)))
+    val found = Struct.select(entmap, buildArgs(ctx, op, args))
+    val ent = Struct.getelem(found, java.lang.Integer.valueOf(0), null)
+    if (ent != null) Struct.delprop(ent, "$KEY")
+    ent
+  }
+
+  private def slotAnswer(ctx: Context, op: Operation, entmap: JMap[String, Object],
+      fetchdef: JMap[String, Object], way: String): Object = {
+    val ent = slotRecord(ctx, op, entmap)
+    if (ent == null) return respond(ctx, 404, null, extra("statusText", "Not found"))
+
+    val slot = Struct.getpath(ctx.point, java.util.List.of("select", "$action")) match {
+      case s: String => s
+      case _ => ""
+    }
+    val key = (op.entity, String.valueOf(Struct.getprop(ent, "id")), slot)
+    val headers = if (fetchdef == null) null else fetchdef.get("headers")
+    var stored = store.synchronized(store.get(key))
+
+    if ("write" == way) {
+      val data = TestFeature.bodyBytes(if (fetchdef == null) null else fetchdef.get("body"))
+      if (0 != TestFeature.precondition(stored, headers, false)) {
+        return respond(ctx, 412, null, extra("statusText", "Precondition Failed"))
+      }
+      if (!TestFeature.digestHolds(TestFeature.header(headers, "repr-digest"), data)) {
+        return respond(ctx, 400, null, extra("statusText", "Digest Mismatch"))
+      }
+      val ctype = TestFeature.header(headers, "content-type").trim
+      stored = new TestFeature.StoredSlot(data, if (ctype.isEmpty) "application/octet-stream" else ctype)
+      store.synchronized(store.put(key, stored))
+      explainSlot(ctx, stored)
+      val out = extra("headers", TestFeature.headerMap("etag" -> stored.tag))
+      return respond(ctx, 200, Struct.clone(ent), out)
+    }
+
+    if (stored == null) return respond(ctx, 404, null, extra("statusText", "Not found"))
+    explainSlot(ctx, stored)
+
+    val size = stored.data.length
+    val tags = Seq("etag" -> stored.tag, "accept-ranges" -> "bytes", "repr-digest" -> stored.reprDigest)
+
+    TestFeature.precondition(stored, headers, true) match {
+      case 412 => return TestFeature.bytesAnswer(412, "Precondition Failed", Nil, null)
+      case 304 => return TestFeature.bytesAnswer(304, "Not Modified", Seq("etag" -> stored.tag), null)
+      case _ =>
+    }
+
+    val ifRange = TestFeature.header(headers, "if-range").trim
+    val range = if (ifRange.isEmpty || ifRange == stored.tag)
+      TestFeature.rangeOf(TestFeature.header(headers, "range"), size) else null
+
+    range match {
+      case TestFeature.NoRange =>
+        TestFeature.bytesAnswer(416, "Range Not Satisfiable", Seq("content-range" -> ("bytes */" + size)), null)
+      case (start: Int, end: Int) =>
+        TestFeature.bytesAnswer(206, "Partial Content", tags ++ Seq("content-type" -> stored.mediaType,
+          "content-length" -> String.valueOf(end - start + 1),
+          "content-range" -> ("bytes " + start + "-" + end + "/" + size)),
+          java.util.Arrays.copyOfRange(stored.data, start, end + 1))
+      case _ =>
+        TestFeature.bytesAnswer(200, "OK", tags ++ Seq("content-type" -> stored.mediaType,
+          "content-length" -> String.valueOf(size)), stored.data)
+    }
+  }
+
+  // A multipart write fills a slot per binary field, named for the field.
+  private def partsAnswer(ctx: Context, entity: String, id: Object, fetchdef: JMap[String, Object],
+      answer: => Object): Object = {
+    val binary = Struct.getpath(ctx.point, java.util.List.of("body", "fields")) match {
+      case l: JList[_] => l.toArray.toSeq.collect {
+        case f: JMap[_, _] if java.lang.Boolean.TRUE == f.get("binary") => String.valueOf(f.get("name"))
+      }
+      case _ => Nil
+    }
+    val headers = if (fetchdef == null) null else fetchdef.get("headers")
+    val parts = TestFeature.multipartParts(
+      TestFeature.bodyBytes(if (fetchdef == null) null else fetchdef.get("body")),
+      TestFeature.header(headers, "content-type"))
+    if (parts == null) return respond(ctx, 400, null, extra("statusText", "Bad Request"))
+    for ((name, ptype, data) <- parts if binary.contains(name)) {
+      store.synchronized(store.put((entity, String.valueOf(id), name),
+        new TestFeature.StoredSlot(data, if (ptype == null) "application/octet-stream" else ptype)))
+    }
+    answer
+  }
+
+  private def explainSlot(ctx: Context, stored: TestFeature.StoredSlot): Unit = {
+    if (ctx.ctrl == null || ctx.ctrl.explain == null) return
+    val test = Helpers.toMapAny(ctx.ctrl.explain.get("test")) match {
+      case null => new LinkedHashMap[String, Object]()
+      case m => new LinkedHashMap[String, Object](m)
+    }
+    test.put("slot", TestFeature.describe(stored))
+    ctx.ctrl.explain.put("test", test)
   }
 
   private def makeNetsim(net: JMap[String, Object], inner: FetcherFn): FetcherFn = {
@@ -355,5 +515,181 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
     if (ctx.ctrl.explain != null) ctx.ctrl.explain.put("test", Struct.jm("query", q))
 
     q
+  }
+}
+
+object TestFeature {
+
+  val Chunk: Int = 65536
+
+  // A range that cannot be satisfied: answered 416.
+  val NoRange: String = "none"
+
+  // A slot's bytes, its type, and validators made from the bytes on first use.
+  final class StoredSlot(val data: Array[Byte], val mediaType: String) {
+    var etag: String = null
+    var digest: String = null
+
+    private def sum(): Array[Byte] = MessageDigest.getInstance("SHA-256").digest(data)
+
+    def tag: String = synchronized {
+      if (etag == null) etag = "\"" + sum().take(16).map(b => "%02x".format(b & 0xff)).mkString + "\""
+      etag
+    }
+
+    def reprDigest: String = synchronized {
+      if (digest == null) digest = "sha-256=:" + Base64.getEncoder.encodeToString(sum()) + ":"
+      digest
+    }
+  }
+
+  def describe(stored: StoredSlot): JMap[String, Object] = {
+    val out = new LinkedHashMap[String, Object]()
+    out.put("size", java.lang.Integer.valueOf(stored.data.length))
+    out.put("type", stored.mediaType)
+    out.put("etag", stored.tag)
+    out
+  }
+
+  // What a point moves: bytes out of a slot, bytes into one, or a multipart
+  // body whose binary fields each fill a slot.
+  def slotKind(point: Object, opname: String): String = {
+    val writes = "create" == opname || "update" == opname || "patch" == opname
+    val response = Struct.getprop(point, "response")
+    val body = Struct.getprop(point, "body")
+    if ("load" == opname && "raw" == Struct.getprop(response, "kind") &&
+        java.lang.Boolean.TRUE == Struct.getprop(response, "binary")) "read"
+    else if (writes && "raw" == Struct.getprop(body, "kind") &&
+        java.lang.Boolean.TRUE == Struct.getprop(body, "binary")) "write"
+    else if (writes && "multipart" == Struct.getprop(body, "kind") && (Struct.getprop(body, "fields") match {
+      case l: JList[_] => l.toArray.exists(f => java.lang.Boolean.TRUE == Struct.getprop(f, "binary"))
+      case _ => false
+    })) "parts"
+    else null
+  }
+
+  def pathParams(point: Object): Seq[String] = Struct.getprop(point, "parts") match {
+    case l: JList[_] => l.toArray.toSeq.collect {
+      case s: String if s.startsWith("{") && s.endsWith("}") && 2 < s.length => s.substring(1, s.length - 1)
+    }
+    case _ => Nil
+  }
+
+  def seedBytes(value: Object): Array[Byte] = value match {
+    case s: String => s.getBytes(StandardCharsets.UTF_8)
+    case b: Array[Byte] => b.clone()
+    case l: JList[_] => l.toArray.map {
+      case n: java.lang.Number => n.intValue.toByte
+      case _ => 0.toByte
+    }
+    case _ => Array.emptyByteArray
+  }
+
+  // The whole request body as bytes, copied: the caller keeps its own buffer.
+  def bodyBytes(body: Object): Array[Byte] = body match {
+    case null => Array.emptyByteArray
+    case b: Array[Byte] => b.clone()
+    case s: String => s.getBytes(StandardCharsets.UTF_8)
+    case in: InputStream => try in.readAllBytes() finally in.close()
+    case other => String.valueOf(other).getBytes(StandardCharsets.UTF_8)
+  }
+
+  def header(headers: Object, name: String): String =
+    SCALAPACKAGE.core.Response.headerValue(headers, name)
+
+  def headerMap(kv: (String, String)*): JMap[String, Object] = {
+    val out = new LinkedHashMap[String, Object]()
+    kv.foreach { case (k, v) => out.put(k, v) }
+    out
+  }
+
+  // The parts of a multipart body: name, the declared content type, the bytes.
+  def multipartParts(bytes: Array[Byte], ctype: String): Seq[(String, String, Array[Byte])] = {
+    val boundary = "(?i)boundary=(?:\"([^\"]+)\"|([^;\\s]+))".r.findFirstMatchIn(ctype) match {
+      case Some(m) => if (m.group(1) != null) m.group(1) else m.group(2)
+      case None => return null
+    }
+    val delim = "--" + boundary
+    val text = new String(bytes, StandardCharsets.ISO_8859_1)
+    val parts = scala.collection.mutable.ArrayBuffer[(String, String, Array[Byte])]()
+    var at = text.indexOf(delim)
+    while (0 <= at) {
+      val start = at + delim.length
+      if (text.startsWith("--", start)) return parts.toSeq
+      val next = text.indexOf("\r\n" + delim, start)
+      if (next < 0) return null
+      val part = text.substring(start + 2, next)
+      val split = part.indexOf("\r\n\r\n")
+      if (split < 0) return null
+      val head = part.substring(0, split)
+      "(?im)^content-disposition:[^\r\n]*;\\s*name=\"([^\"]*)\"".r.findFirstMatchIn(head).foreach { m =>
+        val ptype = "(?im)^content-type:\\s*([^\r\n]*)$".r.findFirstMatchIn(head).map(_.group(1)).orNull
+        val from = start + 2 + split + 4
+        parts += ((m.group(1), ptype, java.util.Arrays.copyOfRange(bytes, from, next)))
+      }
+      at = next + 2
+    }
+    null
+  }
+
+  private def etagList(header: String): Seq[String] = header.split(",").toSeq.map(_.trim).filter(_.nonEmpty)
+
+  private def weakEq(a: String, b: String): Boolean = a.stripPrefix("W/") == b.stripPrefix("W/")
+
+  // The 412 or 304 a request's conditions call for (RFC 9110 13.2.2), else 0.
+  def precondition(stored: StoredSlot, headers: Object, read: Boolean): Int = {
+    val ifMatch = header(headers, "if-match").trim
+    if (ifMatch.nonEmpty && (stored == null || ("*" != ifMatch && !etagList(ifMatch).contains(stored.tag)))) {
+      return 412
+    }
+    val ifNone = header(headers, "if-none-match").trim
+    if (ifNone.nonEmpty && stored != null && ("*" == ifNone || etagList(ifNone).exists(t => weakEq(t, stored.tag)))) {
+      return if (read) 304 else 412
+    }
+    0
+  }
+
+  // One range of `bytes=a-b`, `bytes=a-` or `bytes=-n` as (start, end);
+  // NoRange for one that cannot be met; null where the whole answers.
+  def rangeOf(header: String, size: Int): Object = {
+    val m = "(?i)^\\s*bytes\\s*=\\s*(\\d*)\\s*-\\s*(\\d*)\\s*$".r.findFirstMatchIn(header).orNull
+    if (m == null || (m.group(1).isEmpty && m.group(2).isEmpty)) return null
+    if (m.group(1).isEmpty) {
+      val last = BigInt(m.group(2))
+      return if (0 == last || 0 == size) NoRange else ((size - last.min(size).toInt).max(0), size - 1)
+    }
+    val start = BigInt(m.group(1))
+    if (size <= start) return NoRange
+    val end = if (m.group(2).isEmpty) BigInt(size - 1) else BigInt(m.group(2))
+    if (end < start) null else (start.toInt, end.min(size - 1).toInt)
+  }
+
+  // An upload's `Repr-Digest` in SHA-256 or SHA-512, where it sends one, must
+  // match what arrived.
+  def digestHolds(header: String, data: Array[Byte]): Boolean = {
+    for ((label, algo) <- Seq("sha-256" -> "SHA-256", "sha-512" -> "SHA-512")) {
+      ("(?i)(?:^|,)\\s*" + label + "\\s*=\\s*:([^:]*):").r.findFirstMatchIn(header) match {
+        case Some(m) =>
+          return m.group(1) == Base64.getEncoder.encodeToString(MessageDigest.getInstance(algo).digest(data))
+        case None =>
+      }
+    }
+    true
+  }
+
+  // An answer of bytes, as a transport that streams gives one.
+  def bytesAnswer(status: Int, statusText: String, headers: Seq[(String, String)], data: Array[Byte]): JMap[String, Object] = {
+    val js: Supplier[Object] = () => null
+    val out = new LinkedHashMap[String, Object]()
+    out.put("status", java.lang.Integer.valueOf(status))
+    out.put("statusText", statusText)
+    out.put("headers", headerMap(headers*))
+    out.put("json", js)
+    if (data != null) {
+      val stream = new ByteArrayInputStream(data)
+      out.put("body", stream)
+      out.put("stream", stream)
+    }
+    out
   }
 }

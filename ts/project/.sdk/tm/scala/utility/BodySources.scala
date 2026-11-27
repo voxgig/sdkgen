@@ -78,6 +78,9 @@ object Binary {
     null
   }
 
+  // The dotted path of the first source anywhere in a value, or null.
+  def sourceIn(value: Object): String = sourceAt(value, "", 0, new IdentityHashMap[Object, Object]())
+
   private def fieldsOf(body: Object): Seq[JMap[String, Object]] =
     Struct.getprop(body, "fields") match {
       case l: JList[_] => l.toArray.toSeq.collect {

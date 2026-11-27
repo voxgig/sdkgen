@@ -100,11 +100,6 @@ object Fetcher {
     }
     catch { case _: RuntimeException => return res }
 
-    // As the JDK client follows: to the same scheme, or up to https.
-    val scheme = next.getScheme
-    if (scheme == null ||
-        !(scheme.equalsIgnoreCase(from.getScheme) || "https".equalsIgnoreCase(scheme))) return res
-
     // As the JDK client rewrites it: a 303, and a 301 or 302 answering a
     // POST, become a GET without the body.
     val method = fetchdef.get("method") match {
@@ -113,10 +108,31 @@ object Fetcher {
     }
     val toget = 303 == status || ("POST" == method && 307 != status && 308 != status)
     val cross = originOf(next) != originOf(from)
-    val body = if (toget) null else fetchdef.get("body")
+    var body = if (toget) null else fetchdef.get("body")
 
-    // A stream is read once, so it cannot be sent again either.
-    if (body != null && (cross || body.isInstanceOf[java.io.InputStream])) return res
+    // A file transfer decides each hop for itself, here in the SDK's own
+    // loop: the JDK client is told to follow nothing.
+    val transfer = Transfer.transferOf(ctx, fetchdef)
+    if (transfer != null) {
+      if (cross) Transfer.registerCapability(ctx, next)
+      val resent = if (body == null) (null, false) else Transfer.resendBody(fetchdef)
+      var why = Transfer.hopRefusal(ctx, transfer, fetchdef, from, next)
+      if (why == null && resent._2) why = "its body, a stream, cannot be sent again"
+      if (why != null) {
+        closeBody(res)
+        throw Transfer.redirectRefused(ctx, status, why)
+      }
+      body = resent._1
+    }
+    else {
+      // As the JDK client follows: to the same scheme, or up to https.
+      val scheme = next.getScheme
+      if (scheme == null ||
+          !(scheme.equalsIgnoreCase(from.getScheme) || "https".equalsIgnoreCase(scheme))) return res
+
+      // A stream is read once, so it cannot be sent again either.
+      if (body != null && (cross || body.isInstanceOf[java.io.InputStream])) return res
+    }
 
     val headers = new LinkedHashMap[String, Object]()
     fetchdef.get("headers") match {
@@ -135,9 +151,14 @@ object Fetcher {
     val nextdef = new LinkedHashMap[String, Object](fetchdef)
     nextdef.put("method", if (toget) "GET" else method)
     nextdef.put("headers", headers)
-    if (body == null) nextdef.remove("body")
+    if (body == null) nextdef.remove("body") else nextdef.put("body", body)
 
     followRedirects(ctx, next.toString, nextdef, hops + 1)
+  }
+
+  private def closeBody(res: JMap[String, Object]): Unit = res.get("body") match {
+    case in: java.io.InputStream => try in.close() catch { case _: Exception => }
+    case _ =>
   }
 
   // A reference of a query alone keeps the path, as RFC 3986 resolves it;
@@ -363,13 +384,16 @@ object Fetcher {
     var sysFetch = Struct.getpath(options, java.util.List.of("system", "fetch"))
     if (sysFetch eq Struct.UNDEF) sysFetch = null
 
-    if (sysFetch == null) return followRedirects(ctx, fullurl, fetchdef)
+    val transfer = Transfer.transferOf(ctx, fetchdef)
+    if (sysFetch == null && transfer == null) return followRedirects(ctx, fullurl, fetchdef)
 
-    sysFetch match {
+    val send: JMap[String, Object] => Object = sysFetch match {
+      case null => (d) => followRedirects(ctx, fullurl, d)
       case bf: BiFunction[_, _, _] =>
-        bf.asInstanceOf[BiFunction[String, JMap[String, Object], Object]].apply(fullurl, fetchdef)
+        (d) => bf.asInstanceOf[BiFunction[String, JMap[String, Object], Object]].apply(fullurl, d)
       case _ =>
         throw ctx.makeError("fetch_invalid", "system.fetch is not a valid function")
     }
+    if (transfer == null) send(fetchdef) else Transfer.timed(ctx, fetchdef, send)
   }
 }

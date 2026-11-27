@@ -40,6 +40,13 @@ abstract class EntityBase(name0: String, client0: SdkClient, entopts0: JMap[Stri
 
   override def data(args: Object*): Object = {
     if (args.length > 0 && args(0) != null) {
+      // A record never holds bytes or a source: they move with an operation.
+      val stray = SCALAPACKAGE.utility.Binary.sourceIn(args(0))
+      if (stray != null) {
+        throw this.entctx.makeError("binary_source_refused", "A binary source was passed to " +
+          "data() in \"" + stray + "\": a record never holds one. Send it with the operation " +
+          "that declares the field, or with entity.binary(slot).put().")
+      }
       val cloned = Struct.clone(args(0))
       val d = Helpers.toMapAny(cloned)
       this.dataState = if (d == null) cloned else d

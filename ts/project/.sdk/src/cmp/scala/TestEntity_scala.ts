@@ -1,4 +1,4 @@
-import { flowSteps, opReachable, invalidRequest, flowLoadRoute, flowLoadReadsRecord } from '@voxgig/sdkgen'
+import { flowSteps, opReachable, invalidRequest, flowLoadRoute, flowLoadReadsRecord, fileContentDigest, entityClassName, entityCollection } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -49,7 +49,10 @@ const TestEntity = cmp(function TestEntity(props: any) {
 
   const basicflow: ModelEntityFlow | undefined =
     getModelPath(model, `main.${KIT}.flow.Basic${EntityName}Flow`)
-  if (null == basicflow || true !== basicflow.active) {
+  const fileflow: any = getModelPath(model, `main.${KIT}.flow.File${EntityName}Flow`, { required: false })
+  const hasBasic = null != basicflow && true === basicflow.active
+  const hasFile = null != fileflow && true === fileflow.active && 'file' === fileflow.kind
+  if (!hasBasic && !hasFile) {
     return
   }
 
@@ -60,12 +63,15 @@ const TestEntity = cmp(function TestEntity(props: any) {
   // Build the placeholder idmap (name -> UPPER(name)), matching the java
   // setup's Struct.transform(idnames, {upper}). Aliases from the update
   // step's data are pre-resolved so update ops fetch ancestor ids by name.
-  const idnames = buildIdNames(entity, basicflow)
+  const idnames = [...new Set([
+    ...(hasBasic ? buildIdNames(entity, basicflow as any) : []),
+    ...(hasFile ? buildIdNames(entity, fileflow) : []),
+  ])]
   const idmapObj: Record<string, string> = {}
   for (const n of idnames) {
     idmapObj[n] = String(n).toUpperCase()
   }
-  const allSteps = Object.values(flowSteps(basicflow)) as any[]
+  const allSteps = (hasBasic ? Object.values(flowSteps(basicflow as any)) : []) as any[]
   const updateData = Object.entries(Object.assign({}, ...allSteps
     .filter((s: any) => 'update' === s.o || 'patch' === s.o).map((s: any) => s.d || {})))
     .filter(([k]: any) => k !== 'id' && !k.endsWith('$'))
@@ -75,7 +81,7 @@ const TestEntity = cmp(function TestEntity(props: any) {
     }
   }
 
-  const genCtx: GenCtx = { model, entity, flow: basicflow, accessor, ENTLOWER }
+  const genCtx: GenCtx = { model, entity, flow: basicflow as any, accessor, ENTLOWER }
 
   File({ name: EntityName + 'EntityTest.' + target.ext }, () => {
 
@@ -100,24 +106,18 @@ ${failureTests(SDK, entity, accessor)}
       val ent = testsdk.${accessor}(null)
       rep.check("${ENTLOWER}.instance", ent != null, "expected non-null ${ENTLOWER} entity")
     }
-${failureScopes(SDK, entity, accessor)}
+${failureScopes(SDK, entity, accessor)}${hasFile ? `
+    runFile(rep)
+` : ''}`)
+
+    if (hasBasic) {
+    Content(`
     rep.scope("${ENTLOWER}.basic") {
-      val entityData = Helpers.toMapAny(SdkTestSupport.readJson(
-          "${ctx$.stdrep.SDKREL}/.sdk/test/entity/${ENTLOWER}/${EntityName}TestData.json"))
-${fixtureIdentity(entity)}      val options = new LinkedHashMap[String, Object]()
-      options.put("entity", entityData.get("existing"))
-      val client = ${SDK}.testSDK(options, null)
-
-      val idmap = new LinkedHashMap[String, Object]()
-`)
-
-    for (const key of Object.keys(idmapObj)) {
-      Content(`      idmap.put("${key}", "${idmapObj[key]}")
-`)
-    }
+${setupSource(ctx$, SDK, entity, EntityName, idmapObj)}`)
 
     Content(`      val now = System.currentTimeMillis()
 `)
+    }
 
     // Preamble bootstrap: a flow with no `create` step (e.g. a read-only
     // load/list entity) has nothing to declare the standard `<ref>_data` var
@@ -128,7 +128,7 @@ ${fixtureIdentity(entity)}      val options = new LinkedHashMap[String, Object](
     const needsPreambleData = !flowHasCreate && (null != entityDataIdField(entity) ?
       allSteps.some((s: any) => ['load', 'update', 'patch', 'remove'].includes(s.o)) :
       allSteps.some((s: any) => flowLoadReadsRecord(entity, s)))
-    if (needsPreambleData) {
+    if (hasBasic && needsPreambleData) {
       const preambleData = scalaVarName(entity.name + '_ref01_data')
       Content(`      val ${preambleData}Raw = Struct.items(Helpers.toMapAny(
           Struct.getpath(entityData, "existing.${ENTLOWER}")))
@@ -137,20 +137,150 @@ ${fixtureIdentity(entity)}      val options = new LinkedHashMap[String, Object](
     }
 
     // Model-driven step iteration (sorted-key order for byte-stable output).
-    each(flowSteps(basicflow), (step: any, index: any) => {
-      const opgen: OpGen = GENERATE_OP[step.o]
-      if (opgen) {
-        Content('\n')
-        opgen(genCtx, step, index)
-      }
-    })
+    if (hasBasic) {
+      each(flowSteps(basicflow as any), (step: any, index: any) => {
+        const opgen: OpGen = GENERATE_OP[step.o]
+        if (opgen) {
+          Content('\n')
+          opgen(genCtx, step, index)
+        }
+      })
 
-    Content(`    }
-  }
-}
+      Content(`    }
+`)
+    }
+
+    Content(`  }
+${hasFile ? fileFlowTest(SDK, scalapackage, entity, EntityName, fileflow, accessor,
+    setupSource(ctx$, SDK, entity, EntityName, idmapObj), entityClassName(entity, entityCollection(model))) : ''}}
 `)
   })
 })
+
+
+// The shared setup of an entity's flow tests: the test client over the
+// fixture's records, and the id map of every id the flows name.
+function setupSource(ctx$: any, SDK: string, entity: any, EntityName: string,
+  idmapObj: Record<string, string>): string {
+  return `      val entityData = Helpers.toMapAny(SdkTestSupport.readJson(
+          "${ctx$.stdrep.SDKREL}/.sdk/test/entity/${entity.name}/${EntityName}TestData.json"))
+${fixtureIdentity(entity)}      val options = new LinkedHashMap[String, Object]()
+      options.put("entity", entityData.get("existing"))
+      val client = ${SDK}.testSDK(options, null)
+
+      val idmap = new LinkedHashMap[String, Object]()
+` + Object.keys(idmapObj).map((key) => `      idmap.put("${key}", "${idmapObj[key]}")
+`).join('')
+}
+
+
+// The file flow apidef writes beside the basic flow, as the named case
+// `<entity>.file` of this object's report: scala's entity tests are objects
+// driven by one main, and run offline only (no live switch), so a text body,
+// which the mock does not keep, is left to a live run.
+function fileFlowTest(SDK: string, pkg: string, entity: any, EntityName: string, flow: any,
+  accessor: string, setup: string, cls: string): string {
+  const steps: any[] = (flowSteps(flow) as any[]).filter((step: any) => false !== step.a)
+  const created = steps.some((step: any) => 'create' === step.o)
+  const recField = JSON.stringify(entityRecordIdField(entity) || 'id')
+  const content = (file: any) =>
+    `SdkTestSupport.fileContent("${file.content}", ${Number(file.size)}, ${Number(file.seed)})`
+  const source = (file: any) => 'bytes' === file.content ?
+    `client.binary.bytes(${content(file)}.asInstanceOf[Array[Byte]])` : `${content(file)}`
+  const handle = (file: any) => '' === (file.action ?? '') ? 'binary()' :
+    `binary(${JSON.stringify(file.action)})`
+  const lines: string[] = []
+
+  steps.forEach((step: any, n: number) => {
+    const files: any[] = step.f || []
+    const entries = Object.entries(step.m || {}).filter(([k]) => !k.endsWith('$'))
+    const match = `m${n}`
+    lines.push(`
+      // ${step.o.toUpperCase()}${0 < files.length ? ': ' + files.map((f) =>
+      f.via + ' ' + (f.field ?? (f.action || '(own)')) + ' ' + f.dir).join(', ') : ''}
+      val ${match} = om(${entries.map(([k, v]) => `${JSON.stringify(k)} -> ` + ('id' === k && created ?
+      `record.get(${recField})` : `Option(idmap.get(${JSON.stringify(v)})).getOrElse(idmap.get(${JSON.stringify(k)}))`)).join(', ')})`)
+
+    if ('create' === step.o) {
+      lines.push(`      val create${n} = new LinkedHashMap[String, Object](Helpers.toMapAny(Struct.getprop(
+        Struct.getpath(entityData, "new.${entity.name}"), ${JSON.stringify(step.i?.ref ?? entity.name + '_ref01')})))`)
+      for (const [k, v] of entries) {
+        lines.push(`      create${n}.put(${JSON.stringify(k)}, idmap.get(${JSON.stringify(v)}))`)
+      }
+      for (const file of files) {
+        lines.push(`      create${n}.put(${JSON.stringify('field' === file.via ? file.field : '$body')}, ${source(file)})`)
+        if ('' !== (file.action ?? '')) lines.push(`      create${n}.put("$action", ${JSON.stringify(file.action)})`)
+      }
+      lines.push(`      record = Helpers.toMapAny(client.${accessor}(null).create(create${n}, null).asInstanceOf[SdkEntity].data())
+      rep.check("${entity.name}.file.create", record != null && record.get(${recField}) != null, "expected the created record to have an id")
+      moved += ${files.length}`)
+      return
+    }
+
+    if ('remove' === step.o) {
+      lines.push(`      at(${match}).remove(${match}, null)`)
+      return
+    }
+
+    for (const file of files) {
+      const select = '' === (file.action ?? '') ? '' : `, "$action" -> ${JSON.stringify(file.action)}`
+      if ('put' === file.dir && 'slot' === file.via) {
+        lines.push(`      at(${match}).${handle(file)}.put(${source(file)})`)
+      }
+      else if ('put' === file.dir && 'text' === file.content) {
+        lines.push(`      // A text body runs live only: the mock keeps none.`)
+      }
+      else if ('put' === file.dir) {
+        const key = 'field' === file.via ? file.field : '$body'
+        lines.push(`      at(${match}).${step.o}(SdkTestSupport.merge(${match}, om(${JSON.stringify(key)} -> ${source(file)}${select})), null)`)
+      }
+      else if ('slot' === file.via) {
+        if (null == file.size) {
+          lines.push(`      seed(${match}, ${JSON.stringify(file.action ?? '')})`)
+        }
+        const got = `got${n}`
+        lines.push(`      val ${got} = at(${match}).${handle(file)}.bytes()`)
+        lines.push(null == file.size ?
+          `      rep.check("${entity.name}.file.${n}", 0 < ${got}.length, "expected content to arrive")` :
+          `      rep.check("${entity.name}.file.${n}", java.util.Arrays.equals(${got}, ${content(file)}.asInstanceOf[Array[Byte]]), "the content read back differs")
+      rep.eq("${entity.name}.file.${n}.digest", ${JSON.stringify(fileContentDigest(file.content, file.size, file.seed))}, SdkTestSupport.sha256(${got}))`)
+      }
+      else {
+        lines.push(`      // A text body runs live only: the mock keeps none.`)
+      }
+      lines.push('text' === file.content ? '      offline += 1' : '      moved += 1')
+    }
+  })
+
+  return `
+  def runFile(rep: SdkTestReport): Unit = {
+    rep.scope("${entity.name}.file") {
+${setup}
+      var record: JMap[String, Object] = new LinkedHashMap[String, Object]()
+      var moved = 0
+      var offline = 0
+
+      // Each step addresses its record afresh: a read of text replaces an entity's data.
+      def at(m: JMap[String, Object]): ${pkg}.entity.${cls} = {
+        val ent = client.${accessor}(null).asInstanceOf[${pkg}.entity.${cls}]
+        ent.data(SdkTestSupport.merge(record, m))
+        ent.matchArgs(m)
+        ent
+      }
+
+      // A read of content the flow did not write reads what the mock is seeded with.
+      def seed(m: JMap[String, Object], slot: String): Unit =
+        client.features.toArray.collectFirst { case t: ${pkg}.feature.TestFeature => t }.foreach(
+          _.seedSlots(om(${JSON.stringify(entity.name)} -> om(String.valueOf(m.get("id")) ->
+            om((if ("" == slot) "$body" else slot) -> SdkTestSupport.fileContent("bytes", 64, 0))))))
+${lines.join('\n')}
+
+      println("file: ${flow.name} moved " + moved + " transfer(s), " + offline + " left to a live run")
+      rep.check("${entity.name}.file.moved", 0 < moved, "the flow moved nothing")
+    }
+  }
+`
+}
 
 
 const generateCreate: OpGen = (ctx, step, index) => {
