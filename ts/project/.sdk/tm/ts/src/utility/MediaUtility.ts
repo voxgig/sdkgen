@@ -113,24 +113,32 @@ function isStream(value: any): boolean {
 // A stream can be read once. makeRequest reads it before the first attempt,
 // so that a retry sends the same bytes again.
 async function readStream(stream: any): Promise<Uint8Array> {
+  return (await readStreamWithin(stream, Infinity)) as Uint8Array
+}
+
+
+// As readStream, but undefined once past `max` bytes, read no further.
+async function readStreamWithin(stream: any, max: number): Promise<Uint8Array | undefined> {
   const chunks: Uint8Array[] = []
-  if ('undefined' !== typeof ReadableStream && stream instanceof ReadableStream) {
-    const reader = stream.getReader()
-    for (; ;) {
-      const { done, value } = await reader.read()
-      if (done) {
-        break
-      }
-      chunks.push(chunkBytes(value))
+  let count = 0
+  const reader = 'undefined' !== typeof ReadableStream && stream instanceof ReadableStream ?
+    stream.getReader() : undefined
+  const iterator = null == reader ? stream[Symbol.asyncIterator]() : undefined
+  for (; ;) {
+    const { done, value } = null != reader ? await reader.read() : await iterator.next()
+    if (done) {
+      break
     }
-  }
-  else {
-    for await (const chunk of stream) {
-      chunks.push(chunkBytes(chunk))
+    const chunk = chunkBytes(value)
+    count += chunk.byteLength
+    if (max < count) {
+      await (null != reader ? reader.cancel() : iterator.return?.())
+      return undefined
     }
+    chunks.push(chunk)
   }
 
-  const out = new Uint8Array(chunks.reduce((n, c) => n + c.byteLength, 0))
+  const out = new Uint8Array(count)
   let at = 0
   for (const chunk of chunks) {
     out.set(chunk, at)
@@ -172,4 +180,5 @@ export {
   mediaHeaders,
   rawBody,
   readStream,
+  readStreamWithin,
 }

@@ -1624,6 +1624,9 @@ inside the response step, so `PreResult` and `PreDone` see final counts.
 | `maxBytes` | `1073741824` | The cap on a download whose length the server does not declare. |
 | `requireDigest` | `false` | Refuse a download that offers no SHA-256 or SHA-512 digest. |
 | `identity` | `true` | Ask for `accept-encoding: identity`, and refuse a compressed answer. |
+| `hosts` | `[]` | Hosts a file transfer may reach by a redirect to another origin: when it names any, a download goes only to those, and an upload may go to them. See [A file transfer and other origins](#a-file-transfer-and-other-origins). |
+| `connect` | `10000` | Milliseconds from the start of a file transfer to its first byte moved, in either direction. `0` is no limit. |
+| `idle` | `30000` | Milliseconds a file transfer may move no byte. `0` is no limit. Both limits replace a deadline on the whole exchange: see [`timeout`](#timeout). |
 
 ```ts
 const client = new ProjectNameSDK({ feature: { binary: { active: true } } })

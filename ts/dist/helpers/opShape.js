@@ -9,6 +9,7 @@ exports.opParams = opParams;
 exports.selectablePoints = selectablePoints;
 exports.pointRequires = pointRequires;
 exports.opReachable = opReachable;
+exports.opReachableAt = opReachableAt;
 exports.opNeedsHandle = opNeedsHandle;
 exports.opNeedsAction = opNeedsAction;
 exports.ownPoint = ownPoint;
@@ -215,6 +216,15 @@ function opReachable(op, given) {
     const fills = (pt) => (0, pointPath_1.pointPlaceholders)(pt).every((name) => have.has(name));
     return points.some((pt) => null == (pt && pt.q && pt.q['$action']) && fills(pt) &&
         !answersBytes(pt));
+}
+// A file flow's step calls the point its content names: a slot's through the
+// handle, a field's or a body's by its action. '' is the plain point.
+function opReachableAt(op, given, action) {
+    const points = op && op.points ? (0, jostraca_1.each)(op.points) : [];
+    const have = new Set(given);
+    return points.some((pt) => false !== pt?.a &&
+        action === String(pt?.q?.['$action'] ?? '') &&
+        (0, pointPath_1.pointPlaceholders)(pt).every((name) => have.has(name)));
 }
 // A point whose response is bytes is read through its slot's handle: a plain
 // call of it is refused.

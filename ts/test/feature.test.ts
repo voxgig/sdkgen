@@ -1542,6 +1542,64 @@ describe('feature:file-transfer', () => {
 })
 
 
+// Where the binary feature and what the other features learn about files
+// meet: the options the transport reads, the mock's records.
+describe('feature:file-transfer-joins', () => {
+
+  const SDK = Path.join(__dirname, '..', 'project', '.sdk')
+  const TM = Path.join(SDK, 'tm')
+  const DOCS = Path.join(__dirname, '..', '..', 'docs', 'reference', 'features.md')
+
+  test('the binary feature declares the transfer options the transport reads, at its defaults', () => {
+    const model = Fs.readFileSync(Path.join(SDK, 'model', 'feature', 'binary.aontu'), 'utf8')
+    const options = model.slice(model.indexOf('options:'), model.indexOf('plugin:'))
+    for (const lang of ['ts', 'js']) {
+      const mod = 'ts' === lang ?
+        sandboxLoad(Path.join(UTILITY_DIR, 'TransferUtility.ts'), {}) :
+        require(Path.join(TM, 'js', 'src', 'utility', 'TransferUtility.js'))
+      ok(new RegExp('\\n\\s*connect: ' + mod.TRANSFER_CONNECT + '\\n').test(options),
+        lang + ': connect is not declared at ' + mod.TRANSFER_CONNECT)
+      ok(new RegExp('\\n\\s*idle: ' + mod.TRANSFER_IDLE + '\\n').test(options),
+        lang + ': idle is not declared at ' + mod.TRANSFER_IDLE)
+    }
+    ok(/\n\s*hosts: \[\]\n/.test(options), 'hosts is not declared empty')
+
+    const docs = Fs.readFileSync(DOCS, 'utf8')
+    const section = docs.slice(docs.indexOf('## `binary`'))
+    const table = section.slice(section.indexOf('| Option |'), section.indexOf('\n\n', section.indexOf('| Option |')))
+    for (const name of [...options.matchAll(/\n\s*([a-zA-Z]+):/g)].map((m) => m[1]).filter((n) => 'options' !== n)) {
+      ok(table.includes('| `' + name + '` |'), 'the binary option table lacks ' + name)
+    }
+  })
+
+  for (const lang of ['ts', 'js']) {
+    test(lang + ': the mock keeps a record created where nothing was seeded', async () => {
+      const Test = 'ts' === lang ? loadFeature('test') :
+        require(Path.join(TM, 'js', 'src', 'feature', 'test', 'TestFeature.js')).TestFeature
+      const param = sandboxLoad(Path.join(UTILITY_DIR, 'ParamUtility.ts'), { '../types': {} }).param
+      const config = { entity: { note: { op: {
+        create: { points: [{ parts: ['note'], args: {}, alias: {} }] },
+        load: { points: [{ parts: ['note', '{id}'], args: { params: [{ name: 'id', reqd: true }] } }] },
+      } } } }
+      for (const seeds of [{}, { entity: {} }]) {
+        const utility: any = { struct: vstruct, param }
+        new Test().init({ client: {}, config, utility }, seeds)
+        const ctx = (opname: string, over: any) => ({
+          op: { name: opname, entity: 'note', alias: {} }, entity: { name: 'note' }, config,
+          point: config.entity.note.op[opname as 'load'].points[0], utility, match: {}, data: {},
+          reqmatch: {}, reqdata: {}, ctrl: {}, ...over,
+        })
+        const made = await (await utility.fetcher(ctx('create', { reqdata: { text: 'kept' } }),
+          'note', { method: 'POST' })).json()
+        const got = await utility.fetcher(ctx('load', { reqmatch: { id: made.id } }), 'note/x', {})
+        strictEqual(got.status, 200, JSON.stringify(seeds))
+        deepStrictEqual(await got.json(), { text: 'kept', id: made.id })
+      }
+    })
+  }
+})
+
+
 describe('feature:composition', () => {
 
   test('cache + netsim: a hit skips the simulated failure', async () => {

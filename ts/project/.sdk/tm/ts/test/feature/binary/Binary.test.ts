@@ -156,6 +156,13 @@ function shortFetch(): any {
 }
 
 
+// A transport that keeps each fetch definition it is handed, then sends it.
+function recording(): { defs: any[], fetch: any } {
+  const defs: any[] = []
+  return { defs, fetch: async (url: string, def: any) => { defs.push(def); return fetch(url, def) } }
+}
+
+
 function readCases(slot: Slot): BinaryCase[] {
   const label = slot.entity + '.' + slot.op + (('' === slot.slot) ? '' : ':' + slot.slot)
   const url = '/' + (slot.point.parts || []).map((p: string) => /^\{/.test(p) ? 'p1' : p).join('/')
@@ -478,6 +485,18 @@ function writeCases(slot: Slot): BinaryCase[] {
       strictEqual(seen[seen.length - 1].count, content.byteLength)
     })
 
+    add('a file upload is marked a transfer, with a reopen for another attempt', async (_net, base) => {
+      const file = Path.join(tmpdir(), 'again.bin')
+      Fs.writeFileSync(file, content)
+      const seen = recording()
+      const sdk = client(base, {}, { system: { fetch: seen.fetch } })
+      const { h } = handle(sdk, slot)
+      await h.put(sdk.binary.path(file))
+      strictEqual(seen.defs[0].transfer?.direction, 'write')
+      strictEqual(typeof seen.defs[0].reopen, 'function')
+      deepStrictEqual(Buffer.from(await new Response(seen.defs[0].reopen()).arrayBuffer()), content)
+    })
+
     add('a failed upload of a file carries neither its bytes nor its path', async (net, base) => {
       const dir = tmpdir()
       const file = Path.join(dir, 'secret-name.bin')
@@ -507,6 +526,37 @@ function writeCases(slot: Slot): BinaryCase[] {
       await h.put(src)
       deepStrictEqual(net.arrivals[0].body, content)
       strictEqual((await refused(h.put(src))).code, 'binary_source_spent')
+    })
+
+    add('a streamed upload is marked a transfer, with no reopen', async (_net, base) => {
+      const seen = recording()
+      const sdk = client(base, {}, { system: { fetch: seen.fetch } })
+      const { h } = handle(sdk, slot)
+      await h.put(sdk.binary.stream((async function* () { yield content })()))
+      strictEqual(seen.defs[0].transfer?.direction, 'write')
+      strictEqual(seen.defs[0].transfer?.slot, slot.slot)
+      strictEqual(seen.defs[0].reopen, undefined)
+    })
+
+    add('a stream source past maxBuffer still moves, unbuffered', async (net, base) => {
+      const sdk = client(base, {}, { maxBuffer: 1024 })
+      const { h } = handle(sdk, slot)
+      await h.put(sdk.binary.stream((async function* () {
+        for (let i = 0; i < 64; i++) yield new Uint8Array(512).fill(i)
+      })()))
+      strictEqual(net.arrivals[0].body.length, 64 * 512)
+      strictEqual(net.arrivals[0].body[64 * 512 - 1], 63)
+    })
+
+    add('a source that fails mid-send under its transfer limits reports its own error', async (_net, base) => {
+      const sdk = client(base, { idle: 5000, connect: 5000 })
+      const { h } = handle(sdk, slot)
+      const src = sdk.binary.stream((async function* () {
+        yield new Uint8Array(65536)
+        throw new Error('the source broke mid-send')
+      })())
+      const err = await refused(h.put(src))
+      ok(/the source broke mid-send/.test(err.message), err.message)
     })
   }
   else {
@@ -684,6 +734,157 @@ describe('binary', () => {
       name = 'take.bin'
       try {
         await kase.run(net)
+      }
+      catch (err) {
+        failed++
+        throw err
+      }
+    })
+  }
+})
+
+
+// The same handle in test mode, against the test feature's byte store: no
+// listener, every slot seeded or written through the feature itself.
+describe('binary: store', () => {
+  const found = slots()
+  const STORE = 1000
+  let ran = 0
+  let failed = 0
+
+  const seeded = (slot: Slot): Buffer => {
+    const buf = Buffer.alloc(STORE)
+    for (let i = 0; i < STORE; i++) buf[i] = (i * 13 + slot.slot.length) & 255
+    return buf
+  }
+
+  // A test client whose slot holds `content`, served as the point declares.
+  function offline(slot: Slot, extra: Record<string, any> = {}): any {
+    const media = String(slot.point.response?.media || slot.point.body?.media ||
+      'application/octet-stream')
+    return (ProjectNameSDK as any).test({
+      entity: { [slot.entity]: { p1: params(slot.point) } },
+      binary: { [slot.entity]: { p1: { [slot.slot || '$body']: {
+        data: new Uint8Array(seeded(slot)), type: media, ...extra } } } },
+    }, { feature: { binary: { active: true } } })
+  }
+
+  const cases: BinaryCase[] = []
+  const add = (slot: Slot, name: string, run: () => Promise<void>) => cases.push({
+    name: slot.entity + ':' + (slot.slot || '(unnamed)') + ': ' + name, run: () => run() })
+
+  for (const slot of found.read) {
+    add(slot, 'bytes() reads the seeded slot, verified where it can be', async () => {
+      const { h } = handle(offline(slot), slot)
+      deepStrictEqual(Buffer.from(await h.bytes()), seeded(slot))
+      const info = h.info()
+      strictEqual(info.size, STORE)
+      ok(/^"[0-9a-f]{32}"$/.test(info.etag), info.etag)
+      strictEqual(info.digest?.verified, has('digest'))
+    })
+
+    add(slot, 'bytes() reads a range of each form', async () => {
+      const { h } = handle(offline(slot), slot)
+      deepStrictEqual(Buffer.from(await h.bytes({ range: { start: 10, length: 5 } })),
+        seeded(slot).subarray(10, 15))
+      deepStrictEqual(h.info().range, { start: 10, end: 14, total: STORE })
+      deepStrictEqual(Buffer.from(await h.bytes({ range: { last: 4 } })), seeded(slot).subarray(STORE - 4))
+    })
+
+    add(slot, 'ifMatch reads the version named, and refuses another', async () => {
+      const { h } = handle(offline(slot), slot)
+      await h.bytes()
+      const etag = h.info().etag
+      deepStrictEqual(Buffer.from(await h.bytes({ ifMatch: etag })), seeded(slot))
+      strictEqual((await refused(h.bytes({ ifMatch: '"other"' }))).status, 412)
+    })
+
+    add(slot, 'a seeded digest that does not match fails closed', async () => {
+      const wrong = sha('sha-256', Buffer.from('not the content'))
+      const { h } = handle(offline(slot, { digest: wrong }), slot)
+      if (has('digest')) {
+        strictEqual((await refused(h.bytes())).code, 'binary_digest_mismatch')
+      }
+      else {
+        await h.bytes()
+        strictEqual(h.info().digest?.verified, false)
+      }
+    })
+
+    if (has('stream')) {
+      add(slot, 'stream() and pipe() read the slot', async () => {
+        const { h } = handle(offline(slot), slot)
+        const chunks: Buffer[] = []
+        for await (const chunk of await h.stream()) chunks.push(Buffer.from(chunk))
+        deepStrictEqual(Buffer.concat(chunks), seeded(slot))
+        const piped: Buffer[] = []
+        await h.pipe((chunk: Uint8Array) => { piped.push(Buffer.from(chunk)) })
+        deepStrictEqual(Buffer.concat(piped), seeded(slot))
+      })
+    }
+
+    if (has('fs')) {
+      add(slot, 'save() writes the slot to a file', async () => {
+        const { ent, h } = handle(offline(slot), slot)
+        const file = Path.join(tmpdir(), 'saved.bin')
+        strictEqual(await h.save(file), ent)
+        deepStrictEqual(Fs.readFileSync(file), seeded(slot))
+      })
+    }
+  }
+
+  for (const slot of found.write) {
+    const read = found.read.find((r) => r.entity === slot.entity && r.slot === slot.slot)
+    if (null == read) continue
+    const content = Buffer.from('stored\u0000ÿ' + slot.slot, 'latin1')
+
+    add(slot, 'put() stores what bytes() then reads, under its conditions', async () => {
+      const sdk = offline(read)
+      const { h } = handle(sdk, slot)
+      await h.bytes()
+      const before = h.info().etag
+      strictEqual((await refused(h.put(sdk.binary.bytes(content), { ifMatch: '"other"' }))).status, 412)
+      strictEqual((await refused(h.put(sdk.binary.bytes(content), { ifNoneMatch: '*' }))).status, 412)
+      await h.put(sdk.binary.bytes(content), { ifMatch: before })
+      ok(before !== h.info().etag, 'the stored version did not change')
+      deepStrictEqual(Buffer.from(await h.bytes()), content)
+    })
+
+    if (has('digest')) {
+      add(slot, 'put() with a digest is checked by the store', async () => {
+        const sdk = offline(read)
+        const { h } = handle(sdk, slot)
+        await h.put(sdk.binary.bytes(content), { digest: 'sha-256' })
+        deepStrictEqual(Buffer.from(await h.bytes()), content)
+      })
+    }
+
+    if (has('stream')) {
+      add(slot, 'put() of a stream source stores it whole', async () => {
+        const sdk = offline(read)
+        const { h } = handle(sdk, slot)
+        await h.put(sdk.binary.stream((async function* () {
+          yield content.subarray(0, 3)
+          yield content.subarray(3)
+        })()))
+        deepStrictEqual(Buffer.from(await h.bytes()), content)
+      })
+    }
+  }
+
+  after(() => {
+    console.log('binary: store ran ' + ran + ' case(s), ' + failed + ' failed')
+  })
+
+  test('this SDK has a slot to store', () => {
+    ok(0 < cases.length, 'no binary slot was found')
+  })
+
+  for (const kase of cases) {
+    test(kase.name, async () => {
+      ran++
+      try {
+        await kase.run({} as Net)
       }
       catch (err) {
         failed++

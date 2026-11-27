@@ -3357,7 +3357,7 @@ function inertLine(name: string): RegExp {
 
 // Sections of the fixture whose feature the lane does NOT generate, to pin
 // the inert line. Every other section must run.
-const CORPUS_INERT = ['audit']
+const CORPUS_INERT = ['audit', 'binary']
 
 // A case that composes a feature the SDK lacks is skipped, by name, while the
 // rest of its section runs.
@@ -5315,6 +5315,158 @@ describe('the feature corpus runs from a generated SDK', () => {
 })
 
 
+// The targets whose corpus runner drives the binary section.
+const BINCORPUS_TARGETS = ['js', 'ts']
+
+// The binary section runs where the SDK has the feature and a slot: generated
+// from the codec model, with that section alone.
+describe('the binary corpus section runs from a generated SDK', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-bincorpus-'))
+    const testdir = Path.join(tmp, '.sdk', 'test')
+    Fs.mkdirSync(testdir, { recursive: true })
+    Fs.writeFileSync(Path.join(testdir, 'test.json'),
+      JSON.stringify({ feature: { binary: { basic: { set: BINARY_CASES } } } }, null, 2))
+  })
+
+  after(() => {
+    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  for (const target of BINCORPUS_TARGETS) {
+    test(target + ': the binary corpus section executes against the generated client', async (t) => {
+      const lane = CORPUS_LANES.find((l) => target === l.target)!
+      const sdkroot = Path.join(tmp, target)
+      const files = await generateTo(target, sdkroot, CODEC_MODEL, ['test', 'log', 'binary'])
+      ok(null != files[lane.runner], target + ': no corpus runner')
+      const cmd = lane.command()
+      if (null == cmd) return t.skip('no usable ' + target + ' toolchain here (' + lane.needs + ')')
+      const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
+      ok(null == notready, target + ': ' + notready)
+      const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+      ok(ran.ok, target + ': the binary corpus FAILED:\n' + tail(ran.out, 60))
+      const counted = ran.out.match(ranLine('binary'))
+      ok(null != counted, target + ': the runner did not run feature.binary:\n' + tail(ran.out))
+      strictEqual(Number(counted![1]), BINARY_CASES.length, counted![0])
+      strictEqual(Number(counted![2]), BINARY_CASES.length, counted![0])
+    })
+  }
+})
+
+
+// The feature.binary section, as create-sdkgen would compile it. `#SLOT1` is
+// a slot the runner finds on the client and `#MEDIA` the type its read
+// declares; a body is text or a repeat rule.
+const BINARY_HEAD = { 'content-type': '#MEDIA' }
+const BINARY_CASES: any[] = [
+  {
+    name: 'bytes() reads the whole body and records what the server said',
+    feature: [{ name: 'binary', active: true }],
+    res: [{ status: 200, headers: { ...BINARY_HEAD, 'content-length': '5', etag: '"v1"',
+      'content-disposition': 'attachment; filename="take.wav"' }, body: 'RIFF!' }],
+    slot: { call: 'bytes' },
+    out: { bytes: 'RIFF!', info: { status: 200, size: 5, etag: '"v1"', name: 'take.wav' },
+      sent: { headers: { 'accept-encoding': 'identity' } } },
+  },
+  {
+    name: 'a range is asked for and its partial answer taken',
+    feature: [{ name: 'binary', active: true }],
+    res: [{ status: 206, headers: { ...BINARY_HEAD, 'content-range': 'bytes 2-4/10',
+      'content-length': '3' }, body: 'abc' }],
+    slot: { call: 'bytes', opts: { range: { start: 2, length: 3 } } },
+    out: { bytes: 'abc', info: { range: { start: 2, end: 4, total: 10 } },
+      sent: { headers: { range: 'bytes=2-4' } } },
+  },
+  {
+    name: 'a range answered whole is refused',
+    feature: [{ name: 'binary', active: true }],
+    res: [{ status: 200, headers: { ...BINARY_HEAD, 'content-length': '10' }, body: '0123456789' }],
+    slot: { call: 'bytes', opts: { range: { last: 2 } } },
+    out: { err: 'binary_range_ignored' },
+  },
+  {
+    name: 'a range answered whole is taken with acceptWhole',
+    feature: [{ name: 'binary', active: true }],
+    res: [{ status: 200, headers: { ...BINARY_HEAD, 'content-length': '10' }, body: '0123456789' }],
+    slot: { call: 'bytes', opts: { range: { last: 2 }, acceptWhole: true } },
+    out: { bytes: '0123456789' },
+  },
+  {
+    name: 'a partial answer for another range is a failed transfer',
+    feature: [{ name: 'binary', active: true }],
+    res: [{ status: 206, headers: { ...BINARY_HEAD, 'content-range': 'bytes 3-5/10' }, body: 'def' }],
+    slot: { call: 'bytes', opts: { range: { start: 2, length: 3 } } },
+    out: { err: 'binary_truncated' },
+  },
+  {
+    name: 'an undeclared media type is refused',
+    feature: [{ name: 'binary', active: true }],
+    res: [{ status: 200, headers: { 'content-type': 'text/html' }, body: '<html>' }],
+    slot: { call: 'bytes' },
+    out: { err: 'binary_type_unexpected' },
+  },
+  {
+    name: 'a compressed answer is refused',
+    feature: [{ name: 'binary', active: true }],
+    res: [{ status: 200, headers: { ...BINARY_HEAD, 'content-encoding': 'gzip' }, body: 'zz' }],
+    slot: { call: 'bytes' },
+    out: { err: 'binary_type_unexpected' },
+  },
+  {
+    name: 'fewer bytes than declared is a failed transfer',
+    feature: [{ name: 'binary', active: true }],
+    res: [{ status: 200, headers: { ...BINARY_HEAD, 'content-length': '9' }, body: 'short' }],
+    slot: { call: 'bytes' },
+    out: { err: 'binary_truncated' },
+  },
+  {
+    name: 'past maxBuffer in memory is refused',
+    feature: [{ name: 'binary', active: true }],
+    options: { maxBuffer: 8 },
+    res: [{ status: 200, headers: BINARY_HEAD, body: { repeat: 'x', times: 9 } }],
+    slot: { call: 'bytes' },
+    out: { err: 'binary_too_large' },
+  },
+  {
+    name: 'requireDigest refuses a body with no SHA-2 digest, MD5 included',
+    feature: [{ name: 'binary', active: true, requireDigest: true }],
+    res: [{ status: 200, headers: { ...BINARY_HEAD, 'repr-digest': 'md5=:XUFAKrxLKna5cZ2REBfFkg==:' },
+      body: 'hello' }],
+    slot: { call: 'bytes' },
+    out: { err: 'binary_digest_required' },
+  },
+  {
+    name: 'read: false refuses a download before any request',
+    feature: [{ name: 'binary', active: true, read: false }],
+    slot: { call: 'bytes' },
+    out: { err: 'binary_denied', sent: 0 },
+  },
+  {
+    name: 'a string sent as a slot body is content, never a path',
+    feature: [{ name: 'binary', active: true }],
+    res: [{ status: 200, headers: { 'content-type': 'application/json' }, body: '{"id":"p1"}' }],
+    slot: { call: 'put', source: '/etc/passwd' },
+    out: { sent: { body: '/etc/passwd' } },
+  },
+  {
+    name: 'put() is conditional',
+    feature: [{ name: 'binary', active: true }],
+    res: [{ status: 412, headers: { 'content-type': 'application/json' }, body: '{}' }],
+    slot: { call: 'put', source: 'v2', opts: { ifMatch: '"v1"' } },
+    out: { err: 'status:412', sent: { headers: { 'if-match': '"v1"' } } },
+  },
+  {
+    name: 'write: false refuses an upload before any request',
+    feature: [{ name: 'binary', active: true, write: false }],
+    slot: { call: 'put', source: 'x' },
+    out: { err: 'binary_denied', sent: 0 },
+  },
+]
+
+
 // A corpus in the shape create-sdkgen compiles: one section per shipped
 // feature whose behaviour is observable from its activity record. `#OP1` is
 // substituted by the runner with an operation found on the generated client.
@@ -5322,6 +5474,8 @@ describe('the feature corpus runs from a generated SDK', () => {
 // the section and fails on the missing ran line.
 const CORPUS_FIXTURE: { feature: Record<string, any> } = {
   feature: {
+    // Not generated by the lane (see CORPUS_INERT); the binary corpus lane runs it.
+    binary: { basic: { set: BINARY_CASES } },
     // Not generated by the lane (see CORPUS_INERT): pins the inert line. Its
     // name is not ASCII, so every runner must read the corpus as UTF-8.
     audit: {
@@ -12090,6 +12244,10 @@ const CODEC_LINE = /codec: ran (\d+) case\(s\), (\d+) failed/
 
 const ORIGINS_LINE = /binary: origins refused (\d+) redirect\(s\), followed (\d+), leaked (\d+) credential\(s\)/
 
+// The targets whose codec suite also proves the rule for other origins. One
+// that ships no transport follows no redirect and never joins.
+const ORIGINS_TARGETS = ['js', 'ts']
+
 const CODEC_LANES: CodecLane[] = [
   {
     target: 'ts',
@@ -12377,6 +12535,8 @@ describe('the body codecs run from a generated SDK', () => {
       ok(0 < Number(line![1]), 'the ' + lane.target + ' codec suite ran nothing')
       strictEqual(Number(line![2]), 0, 'the ' + lane.target + ' codec suite reported failures')
 
+      if (!ORIGINS_TARGETS.includes(lane.target)) return
+
       // A slot's transfer redirected to another origin: refused for an
       // upload, followed bare for a download, and nothing leaked.
       const origins = ran.out.match(ORIGINS_LINE)
@@ -12401,6 +12561,103 @@ describe('the body codecs run from a generated SDK', () => {
 })
 
 
+// A file flow apidef writes beside a basic flow runs as the generated entity
+// test `file`, through the mock's byte store, and prints what it moved.
+const FILE_LINE = /file: (\w+) moved (\d+) transfer\(s\), (\d+) left to a live run/g
+
+// A row per target: build the generated SDK, then run the tests of each
+// entity with a file flow, and the content rule's own test.
+type FileFlowLane = {
+  target: string
+  needs: string
+  prepare: (sdkroot: string) => string | null
+  command: () => { bin: string, args: string[], env?: NodeJS.ProcessEnv } | null
+}
+
+const fileFlowTests = (dir: string) => [
+  Path.join(dir, 'entity', 'episode', 'EpisodeEntity.test.js'),
+  Path.join(dir, 'entity', 'artwork', 'ArtworkEntity.test.js'),
+  Path.join(dir, 'filecontent.test.js'),
+]
+
+const FILEFLOW_LANES: FileFlowLane[] = [
+  {
+    target: 'ts',
+    needs: 'the local typescript (run `npm install`)',
+    prepare: (sdkroot) => {
+      linkDeps(sdkroot)
+      for (const tree of ['src', 'test']) {
+        const built = tsc(sdkroot, tree)
+        if (!built.ok) return 'the generated ' + tree + ' does not compile:\n' + tail(built.out)
+      }
+      return null
+    },
+    command: () => Fs.existsSync(TSC) ? {
+      bin: process.execPath,
+      args: ['--test', '--test-reporter=tap', ...fileFlowTests('dist-test')],
+      env: nestedTestEnv(),
+    } : null,
+  },
+  {
+    target: 'js',
+    needs: 'node',
+    prepare: (sdkroot) => {
+      linkDeps(sdkroot)
+      return null
+    },
+    command: () => ({
+      bin: process.execPath,
+      args: ['--test', '--test-reporter=tap', ...fileFlowTests('test')],
+      env: nestedTestEnv(),
+    }),
+  },
+]
+
+describe('the codec model\'s file flows run as generated entity tests', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-fileflow-'))
+    for (const entity of Object.values(makeModel(['ts'], undefined, CODEC_MODEL).main.kit.entity) as any[]) {
+      const Name = entity.name.split('_').map((w: string) => w[0].toUpperCase() + w.slice(1)).join('')
+      const dir = Path.join(tmp, '.sdk', 'test', 'entity', entity.name)
+      Fs.mkdirSync(dir, { recursive: true })
+      Fs.writeFileSync(Path.join(dir, Name + 'TestData.json'), JSON.stringify(entityTestData(entity)))
+    }
+  })
+
+  after(() => {
+    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  for (const lane of FILEFLOW_LANES) {
+    test(lane.target + ': file flow lane: every file step runs', async (t) => {
+      const root = Path.join(tmp, lane.target)
+      await generateTo(lane.target, root, CODEC_MODEL)
+
+      const cmd = lane.command()
+      if (null == cmd) {
+        return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+      }
+
+      const notready = lane.prepare(root)
+      ok(null == notready, lane.target + ': ' + notready)
+
+      const res = run(cmd.bin, cmd.args, root, cmd.env)
+      if (res.unlaunchable) {
+        return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(res.out, 3))
+      }
+
+      ok(res.ok, lane.target + ': the file flows failed:\n' + tail(res.out, 60))
+      const moved = Object.fromEntries([...res.out.matchAll(FILE_LINE)].map((m) => [m[1], Number(m[2])]))
+      deepStrictEqual(Object.keys(moved).sort(), ['FileArtworkFlow', 'FileEpisodeFlow'], tail(res.out))
+      ok(Object.values(moved).every((n) => 0 < n), JSON.stringify(moved))
+    })
+  }
+})
+
+
 // A target at the streamed tier ships the binary feature, its plugins and a
 // suite that moves every slot through the feature against a local listener,
 // and prints `binary: ran N case(s), F failed`. Adding a target is a row here,
@@ -12416,6 +12673,12 @@ type BinaryLane = {
 }
 
 const BINARY_LINE = /binary: ran (\d+) case\(s\), (\d+) failed/
+
+const STORE_LINE = /binary: store ran (\d+) case\(s\), (\d+) failed/
+
+// The targets whose binary suite also runs against the test feature's byte
+// store.
+const STORE_TARGETS = ['js', 'ts']
 
 const BINARY_PLUGINS = ['digest', 'fs', 'stream']
 
@@ -12526,6 +12789,15 @@ describe('the binary feature runs from a generated SDK', () => {
         tail(ran.out))
       ok(0 < Number(line![1]), 'the ' + lane.target + ' binary suite ran nothing')
       strictEqual(Number(line![2]), 0, 'the ' + lane.target + ' binary suite reported failures')
+
+      if (!STORE_TARGETS.includes(lane.target)) return
+
+      // The same handle against the test feature's byte store, offline.
+      const store = ran.out.match(STORE_LINE)
+      ok(null != store, 'the ' + lane.target + ' binary suite did not run its store block:\n' +
+        tail(ran.out))
+      ok(0 < Number(store![1]), 'the ' + lane.target + ' store block ran nothing')
+      strictEqual(Number(store![2]), 0, 'the ' + lane.target + ' store block reported failures')
     })
 
     test(lane.target + ': binary trim: the feature and each plugin leave nothing behind', async (t) => {

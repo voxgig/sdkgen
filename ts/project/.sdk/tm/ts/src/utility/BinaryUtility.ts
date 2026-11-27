@@ -281,6 +281,12 @@ function sourceAt(value: any, path: string, depth: number, seen: any[]): string 
 }
 
 
+// The path of the first source anywhere in a value, or undefined.
+function sourceIn(value: any): string | undefined {
+  return sourceAt(value, '', 0, [])
+}
+
+
 // The data keys whose values are file content: a multipart or form body's
 // binary fields, and the whole of a raw body.
 function binaryNames(point: any): string[] {
@@ -417,6 +423,7 @@ export {
   isBytes,
   isSource,
   liftSources,
+  sourceIn,
   toBytes,
 }
 

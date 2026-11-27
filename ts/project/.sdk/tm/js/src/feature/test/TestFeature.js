@@ -296,7 +296,7 @@ class TestFeature extends BaseFeature {
     const size = struct.size
     const setprop = struct.setprop
 
-    const entity = this._options.entity
+    const entity = this._options.entity = this._options.entity ?? {}
 
     this._client._mode = 'test'
 
@@ -386,7 +386,9 @@ class TestFeature extends BaseFeature {
 
 
       const op = ctx.op
-      const entmap = getprop(entity, op.entity, {})
+      // A record created for an entity nothing seeded is kept for the next call.
+      const entmap = getprop(entity, op.entity) ??
+        getprop(setprop(entity, op.entity, {}), op.entity)
 
       const slotkind = slotKind(ctx.point, op.name)
       if ('read' === slotkind || 'write' === slotkind) {
@@ -551,9 +553,10 @@ class TestFeature extends BaseFeature {
   }
 
 
-  // `binary: { <entity>: { <id>: { <slot>: content | { data, type } } } }`, where
+  // `binary: { <entity>: { <id>: { <slot>: content | { data, type, digest } } } }`, where
   // content is a string (its UTF-8), bytes, or a list of byte values. The
-  // entity's unnamed slot is seeded as `$body`.
+  // entity's unnamed slot is seeded as `$body`. A seeded digest is answered
+  // as given, so a test can serve one that does not match.
   _seedSlots(seeds) {
     if (null == seeds || 'object' !== typeof seeds) {
       return
@@ -567,6 +570,7 @@ class TestFeature extends BaseFeature {
           this._bytes.set(this._slotKey(entity, id, RAW_BODY === slot ? '' : slot), {
             data: seedBytes(plain ? seed.data : seed),
             type: plain && 'string' === typeof seed.type ? seed.type : 'application/octet-stream',
+            ...(plain && 'string' === typeof seed.digest ? { digest: seed.digest } : {}),
           })
         }
       }
@@ -577,7 +581,7 @@ class TestFeature extends BaseFeature {
   async _tagged(stored) {
     if (null == stored.etag) {
       const sum = await digestOf('SHA-256', stored.data)
-      stored.digest = 'sha-256=:' + base64(sum) + ':'
+      stored.digest = stored.digest ?? 'sha-256=:' + base64(sum) + ':'
       stored.etag = '"' + Array.from(sum.subarray(0, 16))
         .map((b) => b.toString(16).padStart(2, '0')).join('') + '"'
     }

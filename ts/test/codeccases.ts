@@ -364,6 +364,39 @@ main: kit: entity: artwork: {
 main: kit: flow: BasicEpisodeFlow: { entity: "episode", kind: "basic", name: "BasicEpisodeFlow", step: [] }
 
 main: kit: flow: BasicArtworkFlow: { entity: "artwork", kind: "basic", name: "BasicArtworkFlow", step: [] }
+
+# The file flows apidef writes for these entities (its fileSteps rule,
+# apidef ts/src/transform/flowstep.ts, pinned there by test/flow-file-step.tsv):
+# the multipart create sends the audio field and its slot is read; each slot,
+# then each text body, is written and read back; with no create, the write is
+# off and the read only checks that content arrives.
+main: kit: flow: FileEpisodeFlow: {
+  entity: "episode", kind: "file", name: "FileEpisodeFlow"
+  step: [
+    { o: "create", i: { ref: "episode_ref01" }, m: {}, d: {}, s: [], v: []
+      f: [ { via: "field", action: "", field: "audio", dir: "put", content: "bytes", size: 512, seed: 1 } ] }
+    { o: "load", i: { ref: "episode_ref01", suffix: "_tf0" }, m: { id: "episode01" }, d: {}, s: [], v: []
+      f: [ { via: "slot", action: "audio", dir: "get", content: "bytes", size: 512, seed: 1 } ] }
+    { o: "update", i: { ref: "episode_ref01", suffix: "_tf1" }, m: { id: "episode01" }, d: {}, s: [], v: []
+      f: [ { via: "slot", action: "audio", dir: "put", content: "bytes", size: 512, seed: 2 } ] }
+    { o: "load", i: { ref: "episode_ref01", suffix: "_tf2" }, m: { id: "episode01" }, d: {}, s: [], v: []
+      f: [ { via: "slot", action: "audio", dir: "get", content: "bytes", size: 512, seed: 2 } ] }
+    { o: "update", i: { ref: "episode_ref01", suffix: "_tf3" }, m: { id: "episode01" }, d: {}, s: [], v: []
+      f: [ { via: "body", action: "transcript", dir: "put", content: "text", size: 192, seed: 3 } ] }
+    { o: "load", i: { ref: "episode_ref01", suffix: "_tf4" }, m: { id: "episode01" }, d: {}, s: [], v: []
+      f: [ { via: "body", action: "transcript", dir: "get", content: "text", size: 192, seed: 3 } ] }
+  ]
+}
+
+main: kit: flow: FileArtworkFlow: {
+  entity: "artwork", kind: "file", name: "FileArtworkFlow"
+  step: [
+    { a: false, o: "update", i: { ref: "artwork_ref01", suffix: "_tf0" }, m: { id: "artwork01" }, d: {}, s: [], v: []
+      f: [ { via: "slot", action: "", dir: "put", content: "bytes", size: 512, seed: 1 } ] }
+    { o: "load", i: { ref: "artwork_ref01", suffix: "_tf1" }, m: { id: "artwork01" }, d: {}, s: [], v: []
+      f: [ { via: "slot", action: "", dir: "get", content: "bytes" } ] }
+  ]
+}
 `
 
 

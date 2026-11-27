@@ -24,6 +24,9 @@ main: kit: feature: binary: {
       requireDigest: false
       # ask for the bytes as stored, and refuse a compressed answer
       identity: true
+      hosts: []
+      connect: 10000
+      idle: 30000
     }
   }
 

@@ -251,6 +251,17 @@ function opReachable(op: any, given: string[]): boolean {
 }
 
 
+// A file flow's step calls the point its content names: a slot's through the
+// handle, a field's or a body's by its action. '' is the plain point.
+function opReachableAt(op: any, given: string[], action: string): boolean {
+  const points: any[] = op && op.points ? each(op.points) : []
+  const have = new Set(given)
+  return points.some((pt: any) => false !== pt?.a &&
+    action === String(pt?.q?.['$action'] ?? '') &&
+    pointPlaceholders(pt).every((name) => have.has(name)))
+}
+
+
 // A point whose response is bytes is read through its slot's handle: a plain
 // call of it is refused.
 function answersBytes(pt: any): boolean {
@@ -906,6 +917,7 @@ export {
   selectablePoints,
   pointRequires,
   opReachable,
+  opReachableAt,
   opNeedsHandle,
   opNeedsAction,
   ownPoint,

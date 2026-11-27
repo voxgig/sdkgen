@@ -412,6 +412,13 @@ The typed-model subsystem (full picture:
   call must name one with `$action`. **`opNeedsHandle(op) → boolean`** —
   whether every route a plain call of the op can select answers bytes, which
   are read through the entity's binary handle.
+- **`opReachableAt(op, given, action) → boolean`** — whether a call that
+  gives these parameter names and names this action reaches a route of the
+  op; `''` is the plain route. A file flow's step is reached this way, since
+  its content travels through a slot or an action.
+  **`fileContentDigest(content, size, seed) → string`** — the SHA-256, as
+  hex, of the content a file flow step describes (`bytes` or `text`), by the
+  rule the model states. A generated test compares what it read with this.
 
 ---
 

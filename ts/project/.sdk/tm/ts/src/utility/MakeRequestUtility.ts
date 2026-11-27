@@ -2,7 +2,7 @@
 import { Context, Response, Result } from '../types'
 
 import { BodyPlan } from './BinaryUtility'
-import { isStream, readStream } from './MediaUtility'
+import { isStream, readStreamWithin } from './MediaUtility'
 
 
 async function makeRequest(ctx: Context): Promise<Response | Error> {
@@ -37,10 +37,17 @@ async function makeRequest(ctx: Context): Promise<Response | Error> {
       throw fetchdef.signal.reason
     }
 
-    // A caller's bare stream can be read once; read it now, so that a retry
-    // sends the same bytes. A source's stream is never buffered.
+    // A caller's bare stream can be read once; read it now, within maxBuffer,
+    // so that a retry sends the same bytes. A source's stream is never buffered.
     if (isStream(fetchdef.body) && !(spec.body instanceof BodyPlan)) {
-      fetchdef.body = await readStream(fetchdef.body)
+      const max = maxBuffer(ctx)
+      const bytes = await readStreamWithin(fetchdef.body, max)
+      if (null == bytes) {
+        throw ctx.error('binary_too_large', 'A stream given as the body is read into memory ' +
+          'before it is sent, and this one is longer than maxBuffer (' + max + ' bytes): ' +
+          'send it as client.binary.stream(...), which the binary feature streams.')
+      }
+      fetchdef.body = bytes
       delete fetchdef.duplex
     }
 
@@ -78,6 +85,12 @@ async function makeRequest(ctx: Context): Promise<Response | Error> {
   ctx.response = response
 
   return response
+}
+
+
+function maxBuffer(ctx: Context): number {
+  const max = null == ctx.options?.maxBuffer ? NaN : Number(ctx.options.maxBuffer)
+  return Number.isFinite(max) && 0 <= max ? max : 16777216
 }
 
 

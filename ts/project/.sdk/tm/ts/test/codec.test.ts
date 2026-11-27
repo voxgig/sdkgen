@@ -190,6 +190,34 @@ function cases(): CodecCase[] {
           })
         }
 
+        if ('raw' === rb?.kind && ['create', 'update', 'patch'].includes(opname)) {
+          out.push({
+            name: label + ' refuses a bare stream past maxBuffer, read no further',
+            run: async (client, net) => {
+              const small = new (ProjectNameSDK as any)({ base: client.options().base, maxBuffer: 1024 })
+              let pulled = 0
+              const stream = (async function* () {
+                for (let i = 0; i < 64; i++) { pulled++; yield new Uint8Array(512) }
+              })()
+              const ent = small[accessor]()
+              ent.data(params(point))
+              ent.match(params(point))
+              let refused: any
+              try { await ent[opname]({ ...params(point), ...select(point), $body: stream }) }
+              catch (err) { refused = err }
+              strictEqual(refused?.code, 'binary_too_large')
+              ok(/client\.binary\.stream\(/.test(refused.message), refused.message)
+              ok(pulled <= 4, 'the stream was read on to chunk ' + pulled)
+              try { net.arrived(); ok(false, 'the body was sent') } catch (e: any) { ok(/nothing arrived/.test(e.message)) }
+
+              net.answer({ type: 'application/json', body: JSON.stringify({ id: 'p1' }) })
+              await ent[opname]({ ...params(point), ...select(point),
+                $body: (async function* () { yield new Uint8Array(1024) })() })
+              strictEqual(net.arrived().body.length, 1024)
+            },
+          })
+        }
+
         if ('raw' === rs?.kind && 'load' === opname) {
           out.push({
             name: label + ' reads a raw ' + (true === rs.binary ? 'binary' : 'text') + ' body',
@@ -235,6 +263,22 @@ function storeCases(acc: Record<string, string>): CodecCase[] {
       if ('raw' === point.response?.kind && true === point.response.binary) {
         reads[point.select?.$action ?? ''] = point
       }
+    }
+
+    if (0 < Object.keys(reads).length) {
+      out.push({
+        name: ename + ': data() refuses a binary source, and keeps the record it had',
+        run: async (client: any) => {
+          const ent = client[accessor]()
+          ent.data({ title: 'kept' })
+          let refused: any
+          try { ent.data({ title: 'lost', meta: { file: client.binary.bytes('x') } }) }
+          catch (err) { refused = err }
+          strictEqual(refused?.code, 'binary_source_refused')
+          ok(refused.message.includes('meta.file'), refused.message)
+          deepStrictEqual(ent.data(), { title: 'kept' })
+        },
+      })
     }
 
     const offline = (point: any) => {
@@ -479,10 +523,11 @@ describe('binary: origins', () => {
       }
       else {
         let refused: any
-        try { await handle.put(client.binary.bytes('UP', { type: point.body.media }), { explain }) }
+        try { await handle.put(client.binary.bytes('UP', { type: point.body.media }), undefined, { explain }) }
         catch (err) { refused = err }
         strictEqual(refused?.code, 'binary_redirect_refused')
         deepStrictEqual(arrived.map((a) => a.where), ['api'])
+        ok(null != explain.fetchdef && null != explain.err, 'the explain record is empty')
         ok(!JSON.stringify({ refused, message: refused.message, explain }).includes(CAPABILITY),
           'the Location reached a diagnostic')
         tally.refused++
