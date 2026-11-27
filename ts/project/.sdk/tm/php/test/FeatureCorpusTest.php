@@ -51,11 +51,12 @@ class FeatureCorpusTest extends TestCase
      * script that only set `body` would look like an empty result, which reads
      * as a feature defect rather than a mis-shaped script.
      */
-    private static function scriptedFetcher($res): callable
+    private static function scriptedFetcher($res, array &$sent): callable
     {
         $n = -1;
-        return function ($ctx, $fullurl, $fetchdef) use ($res, &$n) {
+        return function ($ctx, $fullurl, $fetchdef) use ($res, &$n, &$sent) {
             $n++;
+            $sent[] = hrtime(true) / 1e6;
             $spec = [];
             if (is_array($res) && count($res) > 0) {
                 $i = $n >= count($res) ? count($res) - 1 : $n;
@@ -89,8 +90,9 @@ class FeatureCorpusTest extends TestCase
      * transport: 'base' and REPLACES the transport, so a client in test mode
      * would shadow the script.
      */
-    private static function buildClient(array $kase)
+    private static function buildClient(array $kase, ?array &$sent = null)
     {
+        $sent = $sent ?? [];
         // 'test' here is the OPTION, not the `test` FEATURE. It says "this
         // client is not live", which is what makes a REQUIRED OpenAPI server
         // variable resolve to a deterministic test-<name> rather than throw
@@ -99,7 +101,7 @@ class FeatureCorpusTest extends TestCase
         // and would shadow it.
         $opts = [
             'test' => ['active' => true],
-            'utility' => ['fetcher' => self::scriptedFetcher($kase['res'] ?? null)],
+            'utility' => ['fetcher' => self::scriptedFetcher($kase['res'] ?? null, $sent)],
         ];
         if (isset($kase['feature'])) {
             $opts['feature'] = $kase['feature'];
@@ -265,6 +267,34 @@ class FeatureCorpusTest extends TestCase
     }
 
     /** Replace #OPn throughout a case, keys included. */
+    /**
+     * A step with `together: N` is N calls. PHP runs one call at a time, so
+     * they go in turn; each call's throwable, or null, is returned.
+     */
+    private static function calls($client, array $op, array $step, array $ctrl): array
+    {
+        $errs = [];
+        for ($i = 0; $i < (int)($step['together'] ?? 1); $i++) {
+            try {
+                self::step($client, $op, $step, $ctrl);
+                $errs[] = null;
+            } catch (\Throwable $err) {
+                $errs[] = $err;
+            }
+        }
+        return $errs;
+    }
+
+    /** The most requests seen in any window of `ms`. */
+    private static function busiest(array $sent, float $ms): int
+    {
+        $most = 0;
+        foreach ($sent as $from) {
+            $most = max($most, count(array_filter($sent, fn ($t) => $from <= $t && $t < $from + $ms)));
+        }
+        return $most;
+    }
+
     private static function resolve($node, array $tokens)
     {
         if (is_string($node)) {
@@ -315,6 +345,15 @@ class FeatureCorpusTest extends TestCase
                 [$got, $found] = self::member($actual, (string)$k);
                 $this->assertTrue($found, "$path.$k: no such member");
                 $this->subset($got, $want, "$path.$k");
+            }
+            return;
+        }
+
+        if (is_array($expect)) {
+            $this->assertTrue(is_array($actual) && array_is_list($actual) && count($actual) === count($expect),
+                "$path: want " . count($expect) . ' item(s), got ' . var_export($actual, true));
+            foreach ($expect as $i => $want) {
+                $this->subset($actual[$i], $want, "{$path}[$i]");
             }
             return;
         }
@@ -525,7 +564,8 @@ class FeatureCorpusTest extends TestCase
 
                 // Every failing case is reported, not only the first.
                 try {
-                    $client = self::buildClient($kase);
+                    $sent = [];
+                    $client = self::buildClient($kase, $sent);
 
                     foreach (($kase['op'] ?? []) as $step) {
                         $op = $byKey[$step['op']] ?? null;
@@ -533,13 +573,15 @@ class FeatureCorpusTest extends TestCase
                         $ctrl = $step['ctrl'] ?? [];
                         $wanterr = $step['err'] ?? null;
 
-                        try {
-                            self::step($client, $op, $step, $ctrl);
-                            $this->assertNull($wanterr,
-                                "$label: {$step['op']} was expected to fail, and did not");
-                        } catch (\PHPUnit\Framework\AssertionFailedError $e) {
-                            throw $e;
-                        } catch (\Throwable $err) {
+                        foreach (self::calls($client, $op, $step, $ctrl) as $err) {
+                            if (null === $err) {
+                                $this->assertNull($wanterr,
+                                    "$label: {$step['op']} was expected to fail, and did not");
+                                continue;
+                            }
+                            if ($err instanceof \PHPUnit\Framework\AssertionFailedError) {
+                                throw $err;
+                            }
                             $this->assertNotNull($wanterr,
                                 "$label: {$step['op']} failed unexpectedly: " . $err->getMessage());
                             if (is_string($wanterr)) {
@@ -555,6 +597,13 @@ class FeatureCorpusTest extends TestCase
                                     "$label: wrong error code (" . $err->getMessage() . ')');
                             }
                         }
+                    }
+
+                    if (isset($kase['pace'])) {
+                        $most = self::busiest($sent, (float)$kase['pace']['ms']);
+                        $this->assertLessThanOrEqual($kase['pace']['max'], $most,
+                            "$label: $most requests within {$kase['pace']['ms']} ms, "
+                            . "want at most {$kase['pace']['max']}");
                     }
 
                     $this->subset(self::record($client, $name), $kase['out'] ?? [],

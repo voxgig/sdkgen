@@ -40,13 +40,17 @@ class FeatureCorpusTest < Minitest::Test
   # the parsed body behind a `json` lambda and `body` as the raw string. A
   # script that only set `body` would look like an empty result, which reads
   # as a feature defect rather than a mis-shaped script.
-  def scripted_fetcher(res)
+  def scripted_fetcher(res, sent)
     n = -1
+    lock = Mutex.new
     lambda do |_ctx, _fullurl, _fetchdef|
-      n += 1
+      at = lock.synchronize do
+        sent << Process.clock_gettime(Process::CLOCK_MONOTONIC, :millisecond)
+        n += 1
+      end
       spec = {}
       if res.is_a?(Array) && !res.empty?
-        i = n >= res.length ? res.length - 1 : n
+        i = at >= res.length ? res.length - 1 : at
         spec = res[i] || {}
       end
 
@@ -70,7 +74,7 @@ class FeatureCorpusTest < Minitest::Test
   # ProjectNameSDK.new, not ProjectNameSDK.test: the `test` feature is
   # transport: 'base' and REPLACES the transport, so a client in test mode
   # would shadow the script.
-  def build_client(kase)
+  def build_client(kase, sent = [])
     # "test" here is the OPTION, not the `test` FEATURE. It says "this
     # client is not live", which is what makes a REQUIRED OpenAPI server
     # variable resolve to a deterministic test-<name> rather than raise at
@@ -78,7 +82,7 @@ class FeatureCorpusTest < Minitest::Test
     # scripted fetcher still stands.
     opts = {
       "test" => { "active" => true },
-      "utility" => { "fetcher" => scripted_fetcher(kase["res"]) },
+      "utility" => { "fetcher" => scripted_fetcher(kase["res"], sent) },
     }
     opts["feature"] = kase["feature"] unless kase["feature"].nil?
     ProjectNameSDK.new(opts)
@@ -205,6 +209,24 @@ class FeatureCorpusTest < Minitest::Test
     end
   end
 
+  # Runs a step once, or with `together: N` as N overlapping calls, and
+  # returns each call's error or nil.
+  def calls(client, op, step, ctrl)
+    Array.new((step["together"] || 1).to_i) do
+      Thread.new do
+        step_call(client, op, step, ctrl)
+        nil
+      rescue StandardError => e
+        e
+      end
+    end.map(&:value)
+  end
+
+  # The most requests seen in any window of `ms`.
+  def busiest(sent, ms)
+    sent.map { |from| sent.count { |t| from <= t && t < from + ms } }.max || 0
+  end
+
   # Replace #OPn throughout a case, keys included.
   def resolve(node, tokens)
     case node
@@ -243,6 +265,13 @@ class FeatureCorpusTest < Minitest::Test
         assert found, "#{path}.#{k}: no such member"
         subset(got, want, "#{path}.#{k}")
       end
+      return
+    end
+
+    if expect.is_a?(Array)
+      assert actual.is_a?(Array) && actual.length == expect.length,
+             "#{path}: want #{expect.length} item(s), got #{actual.inspect}"
+      expect.each_with_index { |want, i| subset(actual[i], want, "#{path}[#{i}]") }
       return
     end
 
@@ -392,7 +421,8 @@ class FeatureCorpusTest < Minitest::Test
 
         # Every failing case is reported, not only the first.
         begin
-          client = build_client(kase)
+          sent = []
+          client = build_client(kase, sent)
 
           (kase["op"] || []).each do |step|
             op = by_key[step["op"]]
@@ -400,22 +430,26 @@ class FeatureCorpusTest < Minitest::Test
             ctrl = step["ctrl"] || {}
             wanterr = step["err"]
 
-            begin
-              step_call(client, op, step, ctrl)
-              assert_nil wanterr, "#{label}: #{step['op']} was expected to fail, and did not"
-            rescue Minitest::Assertion
-              raise
-            rescue StandardError => e
-              refute_nil wanterr, "#{label}: #{step['op']} failed unexpectedly: #{e}"
-              if wanterr.is_a?(String)
-                # The CODE, not the message: make_error prefixes and humanises
-                # the text, so matching it would pass on any error that
-                # happened to mention the word.
-                code = e.respond_to?(:code) ? e.code : nil
-                assert_equal wanterr, code,
-                             "#{label}: wrong error code (#{e})"
+            calls(client, op, step, ctrl).each do |e|
+              if e.nil?
+                assert_nil wanterr, "#{label}: #{step['op']} was expected to fail, and did not"
+                next
               end
+              refute_nil wanterr, "#{label}: #{step['op']} failed unexpectedly: #{e}"
+              next unless wanterr.is_a?(String)
+              # The CODE, not the message: make_error prefixes and humanises
+              # the text, so matching it would pass on any error that
+              # happened to mention the word.
+              code = e.respond_to?(:code) ? e.code : nil
+              assert_equal wanterr, code, "#{label}: wrong error code (#{e})"
             end
+          end
+
+          pace = kase["pace"]
+          unless pace.nil?
+            most = busiest(sent, pace["ms"])
+            assert most <= pace["max"],
+                   "#{label}: #{most} requests within #{pace['ms']} ms, want at most #{pace['max']}"
           end
 
           subset(record(client, name), kase["out"], "#{label}: _#{name}")

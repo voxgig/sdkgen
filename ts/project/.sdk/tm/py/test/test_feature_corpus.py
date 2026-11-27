@@ -16,6 +16,7 @@
 import json
 import os
 import re
+import threading
 import time
 
 import pytest
@@ -48,19 +49,24 @@ def _load_corpus():
         return json.loads(f.read())
 
 
-def _scripted_fetcher(res):
+def _scripted_fetcher(res, sent):
     """A scripted transport built from a case's `res` list.
 
     Responses are consumed in order and the last one repeats, so a case that
-    does not care how many attempts happen need only declare one.
+    does not care how many attempts happen need only declare one. `sent`
+    records when each request arrived.
     """
     state = {"n": -1}
+    lock = threading.Lock()
 
     def fetcher(ctx, fullurl, fetchdef):
-        state["n"] += 1
+        with lock:
+            state["n"] += 1
+            at = state["n"]
+            sent.append(time.monotonic() * 1000)
         spec = {}
         if res:
-            i = state["n"]
+            i = at
             if i >= len(res):
                 i = len(res) - 1
             spec = res[i] or {}
@@ -89,7 +95,7 @@ def _scripted_fetcher(res):
     return fetcher
 
 
-def _client(kase):
+def _client(kase, sent=None):
     """Build a client the way a caller would.
 
     ProjectNameSDK(...), not ProjectNameSDK.test(...): the `test` feature is
@@ -104,7 +110,7 @@ def _client(kase):
     # would shadow it, which is why this cannot just turn the feature on.
     opts = {
         "test": {"active": True},
-        "utility": {"fetcher": _scripted_fetcher(kase.get("res"))},
+        "utility": {"fetcher": _scripted_fetcher(kase.get("res"), [] if sent is None else sent)},
     }
     if kase.get("feature") is not None:
         opts["feature"] = kase["feature"]
@@ -242,6 +248,30 @@ def _step(client, op, step, ctrl):
                 options["headers"] = prior
 
 
+def _calls(client, op, step, ctrl):
+    """Run a step once, or with `together: N` as N overlapping calls, and
+    return each call's exception or None."""
+    errs = [None] * int(step.get("together") or 1)
+
+    def call(i):
+        try:
+            _step(client, op, step, ctrl)
+        except Exception as err:
+            errs[i] = err
+
+    threads = [threading.Thread(target=call, args=(i,)) for i in range(len(errs))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    return errs
+
+
+def _busiest(sent, ms):
+    """The most requests seen in any window of `ms`."""
+    return max([len([t for t in sent if start <= t < start + ms]) for start in sent], default=0)
+
+
 def _resolve(node, tokens):
     """Replace #OPn throughout a case, keys included."""
     if isinstance(node, str):
@@ -285,6 +315,13 @@ def _subset(actual, expect, path):
             got, found = _member(actual, k)
             assert found, "{}.{}: no such member".format(path, k)
             _subset(got, want, "{}.{}".format(path, k))
+        return
+
+    if isinstance(expect, list):
+        assert isinstance(actual, list) and len(actual) == len(expect), \
+            "{}: want {} item(s), got {!r}".format(path, len(expect), actual)
+        for i, want in enumerate(expect):
+            _subset(actual[i], want, "{}[{}]".format(path, i))
         return
 
     if isinstance(expect, bool) or not isinstance(expect, (int, float)):
@@ -426,7 +463,8 @@ class TestFeatureCorpus:
 
             # Every failing case is reported, not only the first.
             try:
-                client = _client(kase)
+                sent = []
+                client = _client(kase, sent)
 
                 for step in (kase.get("op") or []):
                     op = by_key.get(step["op"])
@@ -434,13 +472,11 @@ class TestFeatureCorpus:
                     ctrl = step.get("ctrl") or {}
                     wanterr = step.get("err")
 
-                    try:
-                        _step(client, op, step, ctrl)
-                        assert wanterr is None, \
-                            "{}: {} was expected to fail, and did not".format(label, step["op"])
-                    except AssertionError:
-                        raise
-                    except Exception as err:
+                    for err in _calls(client, op, step, ctrl):
+                        if err is None:
+                            assert wanterr is None, \
+                                "{}: {} was expected to fail, and did not".format(label, step["op"])
+                            continue
                         assert wanterr is not None, \
                             "{}: {} failed unexpectedly: {}".format(label, step["op"], err)
                         if isinstance(wanterr, str):
@@ -451,6 +487,13 @@ class TestFeatureCorpus:
                             assert code == wanterr, \
                                 "{}: wrong error code: got {!r} ({}), want {!r}".format(
                                     label, code, err, wanterr)
+
+                pace = kase.get("pace")
+                if pace is not None:
+                    most = _busiest(sent, pace["ms"])
+                    assert most <= pace["max"], \
+                        "{}: {} requests within {} ms, want at most {}".format(
+                            label, most, pace["ms"], pace["max"])
 
                 _subset(_record(client, name), kase.get("out"), "{}: _{}".format(label, name))
             except Exception as err:

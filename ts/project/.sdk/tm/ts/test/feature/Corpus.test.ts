@@ -30,10 +30,11 @@ type OpRef = {
 // A scripted transport built from a case's `res` list. Responses are consumed
 // in order and the last one repeats, so a case that does not care how many
 // attempts happen need only declare one.
-function scriptedFetcher(res: any[]) {
+function scriptedFetcher(res: any[], sent: number[]) {
   let n = -1
   return async function (_ctx: any, _url: string, _fetchdef: any) {
     n++
+    sent.push(Date.now())
     const spec = res[n < res.length ? n : res.length - 1] || {}
 
     if (true === spec.throw) {
@@ -63,11 +64,11 @@ function scriptedFetcher(res: any[]) {
 }
 
 
-function makeClient(kase: any): any {
+function makeClient(kase: any, sent: number[] = []): any {
   return new (SDK as any)({
     test: { active: true },
     feature: kase.feature,
-    utility: { fetcher: scriptedFetcher(kase.res || [{ status: 200, body: {} }]) },
+    utility: { fetcher: scriptedFetcher(kase.res || [{ status: 200, body: {} }], sent) },
   })
 }
 
@@ -179,6 +180,14 @@ async function runStep(client: any, ref: OpRef, step: any) {
   }
 }
 
+// A step with `together: N` makes N overlapping calls; each call's error, or
+// undefined, is returned.
+async function runCalls(client: any, ref: OpRef, step: any): Promise<any[]> {
+  const calls = Array.from({ length: null == step.together ? 1 : step.together },
+    () => runStep(client, ref, step).then(() => undefined, (e: any) => e))
+  return Promise.all(calls)
+}
+
 // Replace #OP1/#OP2 throughout a case, keys included.
 function resolve(node: any, tokens: Record<string, string>): any {
   if ('string' === typeof node) {
@@ -239,7 +248,23 @@ function subset(actual: any, expect: any, path: string) {
     }
     return
   }
+  if (Array.isArray(expect)) {
+    ok(Array.isArray(actual) && actual.length === expect.length,
+      `${path}: want ${expect.length} item(s), got ${JSON.stringify(actual)}`)
+    expect.forEach((e: any, i: number) => subset(actual[i], e, `${path}[${i}]`))
+    return
+  }
   deepStrictEqual(actual, expect, path)
+}
+
+
+// The most requests the transport saw in any window of `ms`.
+function busiest(sent: number[], ms: number): number {
+  let most = 0
+  for (let i = 0; i < sent.length; i++) {
+    most = Math.max(most, sent.filter((t) => sent[i] <= t && t < sent[i] + ms).length)
+  }
+  return most
 }
 
 
@@ -346,27 +371,29 @@ describe('FeatureCorpus', () => {
 
         // Every failing case is reported, not only the first.
         try {
-          const client = makeClient(kase)
+          const sent: number[] = []
+          const client = makeClient(kase, sent)
 
           for (const step of (kase.op || [])) {
             const ref = byKey[step.op]
             ok(null != ref, `${kase.name}: no operation ${step.op}`)
-            let err: any = undefined
-            try {
-              await runStep(client, ref, step)
+            for (const err of await runCalls(client, ref, step)) {
+              if (null == step.err) {
+                ok(undefined === err,
+                  `${kase.name}: ${step.op} failed unexpectedly: ${err?.message}`)
+                continue
+              }
+              ok(undefined !== err, `${kase.name}: ${step.op} was expected to fail, and did not`)
+              if ('string' === typeof step.err) {
+                deepStrictEqual(err.code, step.err, `${kase.name}: wrong error code`)
+              }
             }
-            catch (e: any) {
-              err = e
-            }
-            if (null == step.err) {
-              ok(undefined === err,
-                `${kase.name}: ${step.op} failed unexpectedly: ${err?.message}`)
-              continue
-            }
-            ok(undefined !== err, `${kase.name}: ${step.op} was expected to fail, and did not`)
-            if ('string' === typeof step.err) {
-              deepStrictEqual(err.code, step.err, `${kase.name}: wrong error code`)
-            }
+          }
+
+          if (null != kase.pace) {
+            const most = busiest(sent, kase.pace.ms)
+            ok(most <= kase.pace.max, `${kase.name}: ${most} requests within ${kase.pace.ms} ms, ` +
+              `want at most ${kase.pace.max}`)
           }
 
           subset(client[`_${name}`], kase.out, `${kase.name}: _${name}`)

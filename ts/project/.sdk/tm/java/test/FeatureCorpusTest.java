@@ -79,14 +79,18 @@ public class FeatureCorpusTest {
    * `body` would look like an empty result, which reads as a feature defect
    * rather than a mis-shaped script.
    */
-  private static Utility.FetcherFn scriptedFetcher(Object resRaw) {
+  private static Utility.FetcherFn scriptedFetcher(Object resRaw, List<Long> sent) {
     List<Object> res = resRaw instanceof List ? (List<Object>) resRaw : List.of();
     int[] n = {-1};
     return (ctx, fullurl, fetchdef) -> {
-      n[0]++;
+      int at;
+      synchronized (n) {
+        at = ++n[0];
+        sent.add(System.nanoTime() / 1_000_000);
+      }
       Map<String, Object> spec = new LinkedHashMap<>();
       if (!res.isEmpty()) {
-        int i = n[0] >= res.size() ? res.size() - 1 : n[0];
+        int i = at >= res.size() ? res.size() - 1 : at;
         Object entry = res.get(i);
         if (entry instanceof Map) {
           spec = (Map<String, Object>) entry;
@@ -125,8 +129,12 @@ public class FeatureCorpusTest {
    * would shadow the script.
    */
   private static ProjectNameSDK buildClient(Map<String, Object> kase) {
+    return buildClient(kase, new ArrayList<>());
+  }
+
+  private static ProjectNameSDK buildClient(Map<String, Object> kase, List<Long> sent) {
     Map<String, Object> utility = new LinkedHashMap<>();
-    utility.put("fetcher", scriptedFetcher(kase.get("res")));
+    utility.put("fetcher", scriptedFetcher(kase.get("res"), sent));
 
     // "test" is the OPTION, not the `test` FEATURE: it says "this client is
     // not live", so a REQUIRED OpenAPI server variable resolves to a
@@ -332,6 +340,49 @@ public class FeatureCorpusTest {
     }
   }
 
+  /**
+   * Runs a step once, or with `together: N` as N overlapping calls, and
+   * returns each call's exception, or null.
+   */
+  private static List<Throwable> calls(ProjectNameSDK client, Op op, Map<String, Object> step,
+      Map<String, Object> ctrl) throws InterruptedException {
+    int n = step.get("together") instanceof Number ? ((Number) step.get("together")).intValue() : 1;
+    Throwable[] errs = new Throwable[n];
+    List<Thread> threads = new ArrayList<>();
+    for (int i = 0; i < n; i++) {
+      final int k = i;
+      Thread t = new Thread(() -> {
+        try {
+          step(client, op, step, ctrl);
+        }
+        catch (Throwable e) {
+          errs[k] = e;
+        }
+      });
+      threads.add(t);
+      t.start();
+    }
+    for (Thread t : threads) {
+      t.join();
+    }
+    return java.util.Arrays.asList(errs);
+  }
+
+  /** The most requests seen in any window of `ms`. */
+  private static int busiest(List<Long> sent, long ms) {
+    int most = 0;
+    for (long from : sent) {
+      int count = 0;
+      for (long t : sent) {
+        if (from <= t && t < from + ms) {
+          count++;
+        }
+      }
+      most = Math.max(most, count);
+    }
+    return most;
+  }
+
   /** Replace #OPn throughout a case, keys included. */
   private static Object resolve(Object node, Map<String, String> tokens) {
     if (node instanceof String) {
@@ -405,6 +456,16 @@ public class FeatureCorpusTest {
         Object[] got = member(actual, e.getKey());
         assertTrue((Boolean) got[1], path + "." + e.getKey() + ": no such member");
         subset(got[0], e.getValue(), path + "." + e.getKey());
+      }
+      return;
+    }
+
+    if (expect instanceof List) {
+      List<Object> want = (List<Object>) expect;
+      assertTrue(actual instanceof List && ((List<Object>) actual).size() == want.size(),
+          path + ": want " + want.size() + " item(s), got " + actual);
+      for (int i = 0; i < want.size(); i++) {
+        subset(((List<Object>) actual).get(i), want.get(i), path + "[" + i + "]");
       }
       return;
     }
@@ -617,7 +678,8 @@ public class FeatureCorpusTest {
 
         // Every failing case is reported, not only the first.
         try {
-          ProjectNameSDK client = buildClient(kase);
+          List<Long> sent = java.util.Collections.synchronizedList(new ArrayList<>());
+          ProjectNameSDK client = buildClient(kase, sent);
 
           List<Object> steps = kase.get("op") instanceof List
               ? (List<Object>) kase.get("op") : List.of();
@@ -630,16 +692,13 @@ public class FeatureCorpusTest {
                 : new LinkedHashMap<>();
             Object wanterr = step.get("err");
 
-            try {
-              step(client, op, step, ctrl);
-              if (null != wanterr) {
-                fail(label + ": " + step.get("op") + " was expected to fail, and did not");
+            for (Throwable err : calls(client, op, step, ctrl)) {
+              if (null == err) {
+                if (null != wanterr) {
+                  fail(label + ": " + step.get("op") + " was expected to fail, and did not");
+                }
+                continue;
               }
-            }
-            catch (org.opentest4j.AssertionFailedError e) {
-              throw e;
-            }
-            catch (Exception err) {
               assertNotNull(wanterr,
                   label + ": " + step.get("op") + " failed unexpectedly: " + err);
               if (wanterr instanceof String) {
@@ -650,6 +709,15 @@ public class FeatureCorpusTest {
                 assertEquals(wanterr, code, label + ": wrong error code (" + err + ")");
               }
             }
+          }
+
+          if (kase.get("pace") instanceof Map) {
+            Map<String, Object> pace = (Map<String, Object>) kase.get("pace");
+            long ms = ((Number) pace.get("ms")).longValue();
+            int max = ((Number) pace.get("max")).intValue();
+            int most = busiest(new ArrayList<>(sent), ms);
+            assertTrue(most <= max,
+                label + ": " + most + " requests within " + ms + " ms, want at most " + max);
           }
 
           subset(record(client, name), kase.get("out"), label + ": _" + name);

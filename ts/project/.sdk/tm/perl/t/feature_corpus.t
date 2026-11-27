@@ -69,11 +69,12 @@ ok(defined $CORPUS->{feature}, 'the corpus carries a feature section');
 # that only set `body` would look like an empty result, which reads as a
 # feature defect rather than a mis-shaped script.
 sub scripted_fetcher {
-  my ($res) = @_;
+  my ($res, $sent) = @_;
   my $n = -1;
   return sub {
     my ($ctx, $fullurl, $fetchdef) = @_;
     $n++;
+    push @$sent, Time::HiRes::time() * 1000;
     my $spec = {};
     if (ref $res eq 'ARRAY' && @$res) {
       my $i = $n >= scalar(@$res) ? scalar(@$res) - 1 : $n;
@@ -105,10 +106,10 @@ sub scripted_fetcher {
 # would shadow the script. The `test` OPTION installs no transport: it says
 # the client is not live, so a required server variable becomes test-<name>.
 sub build_client {
-  my ($kase) = @_;
+  my ($kase, $sent) = @_;
   my $opts = {
     'test' => { 'active' => 1 },
-    'utility' => { 'fetcher' => scripted_fetcher($kase->{res}) },
+    'utility' => { 'fetcher' => scripted_fetcher($kase->{res}, $sent || []) },
   };
   $opts->{feature} = $kase->{feature} if defined $kase->{feature};
   return ProjectNameSDK->new($opts);
@@ -286,6 +287,31 @@ sub member {
 }
 
 
+# A step with `together: N` is N calls. Perl runs one call at a time, so
+# they go in turn; each call's error, or undef, is returned.
+sub calls {
+  my ($client, $op, $step, $ctrl) = @_;
+  my @errs;
+  for (1 .. ($step->{together} || 1)) {
+    my $ok = eval { step_call($client, $op, $step, $ctrl); 1 };
+    push @errs, $ok ? undef : ($@ || 'failed');
+  }
+  return @errs;
+}
+
+
+# The most requests seen in any window of `ms`.
+sub busiest {
+  my ($sent, $ms) = @_;
+  my $most = 0;
+  for my $from (@$sent) {
+    my $n = grep { $from <= $_ && $_ < $from + $ms } @$sent;
+    $most = $n if $n > $most;
+  }
+  return $most;
+}
+
+
 # Assert that `actual` contains `expect`, recursively. Cases assert only the
 # fields they are about, so a full deep comparison would force every case to
 # restate the whole record.
@@ -298,6 +324,13 @@ sub subset {
       ok($found, "$path.$k exists") or next;
       subset($got, $expect->{$k}, "$path.$k");
     }
+    return;
+  }
+
+  if (ref $expect eq 'ARRAY') {
+    ok(ref $actual eq 'ARRAY' && scalar(@$actual) == scalar(@$expect),
+      "$path has " . scalar(@$expect) . ' item(s)') or return;
+    subset($actual->[$_], $expect->[$_], "$path\[$_\]") for 0 .. $#$expect;
     return;
   }
 
@@ -437,7 +470,8 @@ for my $name (sort keys %{ $CORPUS->{feature} || {} }) {
 
     # Every failing case is reported, not only the first.
     my $done = eval {
-      my $client = build_client($kase);
+      my @sent;
+      my $client = build_client($kase, \@sent);
 
       for my $step (@{ $kase->{op} || [] }) {
         my $op = $by_key{ $step->{op} };
@@ -445,24 +479,29 @@ for my $name (sort keys %{ $CORPUS->{feature} || {} }) {
         my $ctrl = $step->{ctrl} || {};
         my $wanterr = $step->{err};
 
-        my $ok = eval { step_call($client, $op, $step, $ctrl); 1 };
-        my $err = $@;
+        for my $err (calls($client, $op, $step, $ctrl)) {
+          if (!defined $wanterr) {
+            ok(!defined $err, "$label: $step->{op} succeeded")
+              or diag("failed unexpectedly: $err");
+            next;
+          }
 
-        if (!defined $wanterr) {
-          ok($ok, "$label: $step->{op} succeeded")
-            or diag("failed unexpectedly: $err");
-          next;
+          ok(defined $err, "$label: $step->{op} failed as expected") or next;
+
+          if (!ref $wanterr) {
+            # The CODE, not the message: make_error prefixes and humanises the
+            # text, so matching it would pass on any error mentioning the word.
+            my $code = (Scalar::Util::blessed($err) && $err->can('code'))
+              ? $err->code : undef;
+            is($code, $wanterr, "$label: error code");
+          }
         }
+      }
 
-        ok(!$ok, "$label: $step->{op} failed as expected") or next;
-
-        if (!ref $wanterr) {
-          # The CODE, not the message: make_error prefixes and humanises the
-          # text, so matching it would pass on any error mentioning the word.
-          my $code = (Scalar::Util::blessed($err) && $err->can('code'))
-            ? $err->code : undef;
-          is($code, $wanterr, "$label: error code");
-        }
+      if (my $pace = $kase->{pace}) {
+        my $most = busiest(\@sent, $pace->{ms});
+        ok($most <= $pace->{max},
+          "$label: $most requests within $pace->{ms} ms, want at most $pace->{max}");
       }
 
       subset(record($client, $name), $kase->{out}, "$label: _$name");
