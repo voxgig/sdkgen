@@ -968,6 +968,52 @@ int main() {
 `
 
 
+const CLOJURE_PROBE = String.raw`
+(require '[sdk.api :as api]
+         '[sdk.core :as core]
+         '[voxgig.struct :as vs]
+         '[sdk.entity.cat :as e-cat]
+         '[sdk.entity.kitten :as e-kitten]
+         '[sdk.entity.rate :as e-rate])
+
+(defn seed [] (core/json-parse ${JSON.stringify(JSON.stringify(OBSERVE_SEED))}))
+
+(defn client [sdkopts] (api/test-sdk (vs/jm "entity" (seed)) sdkopts))
+
+(defn outcome [f]
+  (try
+    (str "ok:" (vs/getprop ((:data-get (f))) "id"))
+    (catch clojure.lang.ExceptionInfo t
+      (str (core/err-status (core/ex->sdk t))))))
+
+(doseq [c (vec (core/json-parse ${JSON.stringify(JSON.stringify(OBSERVE_CASES))}))]
+  (let [[name entity op data] (vec c)
+        sdk (client nil)
+        [ent opfn] (if (= "kitten" entity)
+                     [(api/kitten sdk nil) (if (= "update" op) e-kitten/update e-kitten/patch)]
+                     [(api/rate sdk nil) e-rate/update])]
+    (println (str "observe-probe: match " name " " (outcome #(opfn ent data nil))))))
+
+(let [cat (api/cat (client nil) nil)]
+  (e-cat/load cat (vs/jm "id" "c2") nil)
+  (println (str "observe-probe: match stored " (outcome #(e-cat/update cat (vs/jm "title" "z") nil)))))
+
+(let [spans (atom [])
+      sinks (atom [])
+      sdk (client (vs/jm "feature" (vs/jm
+                    "telemetry" (vs/jm "active" true "exporter" (fn [s] (swap! spans conj s)))
+                    "metrics" (vs/jm "active" true "sink" (fn [m] (swap! sinks conj m))))))]
+  (e-kitten/update (api/kitten sdk nil) (vs/jm "id" "k1" "cat_id" "c1" "title" "b") nil)
+  (try (e-kitten/update (api/kitten sdk nil) (vs/jm "id" "k1" "cat_id" "cX" "title" "b") nil)
+       (catch clojure.lang.ExceptionInfo _ nil))
+  (doseq [span @spans]
+    (println (str "observe-probe: span " (vs/getprop span "traceId") " " (vs/getprop span "spanId"))))
+  (when (seq @sinks)
+    (let [total (vs/getprop (last @sinks) "total")]
+      (println (str "observe-probe: sink " (count @sinks) " " (vs/getprop total "count") " " (vs/getprop total "err"))))))
+`
+
+
 const OBSERVE_PROBES: Record<string, string> = {
   node: NODE_PROBE,
   go: GO_PROBE,
@@ -983,6 +1029,7 @@ const OBSERVE_PROBES: Record<string, string> = {
   rust: RUST_PROBE,
   c: C_PROBE,
   cpp: CPP_PROBE,
+  clojure: CLOJURE_PROBE,
 }
 
 

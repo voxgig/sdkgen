@@ -178,18 +178,10 @@
                                          [out nil]))
                              op (core/oget fctx :op)
                              entmap (let [em (vs/getprop entity (core/op-entity op))] (if (vs/ismap em) em (vs/jm)))
-                             resolve-match (fn [explicit]
-                                             (if (and (vs/ismap explicit) (pos? (vs/size explicit))) explicit
-                                                 (loop [srcs [(core/oget fctx :match) (core/oget fctx :data)]]
-                                                   (if (empty? srcs) (vs/jm)
-                                                       (let [src (first srcs)
-                                                             v (when src (vs/getprop src "id"))]
-                                                         (if (and (some? v) (not= v "__UNDEFINED__")) (vs/jm "id" v)
-                                                             (recur (rest srcs))))))))
                              opn (core/op-name op)]
                          (cond
                            (= opn "load")
-                           (let [args (test-build-args fctx op (resolve-match (core/oget fctx :reqmatch)))
+                           (let [args (test-build-args fctx op (core/oget fctx :reqmatch))
                                  found (vs/select entmap args)
                                  ent (vs/getelem found 0)]
                              (if (nil? ent) (respond 404 nil (vs/jm "statusText" "Not found"))
@@ -201,28 +193,20 @@
                                  (do (when (vs/islist found) (doseq [item (vec found)] (vs/delprop item "$KEY")))
                                      (respond 200 (vs/clone found) nil))))
                            (or (= opn "update") (= opn "patch"))
-                           (let [update-match (vs/jm)
-                                 reqdata (core/oget fctx :reqdata)]
-                             (when (vs/ismap reqdata)
-                               (when (contains? (into #{} (vs/keysof reqdata)) "id")
-                                 (.put ^java.util.Map update-match "id" (vs/getprop reqdata "id")))
-                               (when-let [am (core/op-alias op)]
-                                 (let [alias-id (vs/getprop am "id")]
-                                   (when (and alias-id (contains? (into #{} (vs/keysof reqdata)) alias-id))
-                                     (.put ^java.util.Map update-match alias-id (vs/getprop reqdata alias-id))))))
-                             (let [update-match (if (zero? (vs/size update-match)) (resolve-match (vs/jm)) update-match)
-                                   args (test-build-args fctx op update-match)
-                                   found (vs/select entmap args)
-                                   ent (vs/getelem found 0)]
-                               ;; update miss: 404, never another record
-                               (if (nil? ent) (respond 404 nil (vs/jm "statusText" "Not found"))
-                                   (do (when (and (vs/ismap ent) (vs/ismap reqdata))
-                                         ;; `$body` travels on the wire alone; the record is the rest.
-                                         (vs/merge (vs/jt ent (doto (vs/clone reqdata) (vs/delprop "$body")))))
-                                       (vs/delprop ent "$KEY")
-                                       (respond 200 (vs/clone ent) nil)))))
+                           (let [reqdata (core/oget fctx :reqdata)
+                                 ;; `$body` travels on the wire alone; the record is the rest.
+                                 rec (if (vs/ismap reqdata) (doto (vs/clone reqdata) (vs/delprop "$body")) (vs/jm))
+                                 args (test-build-args fctx op rec)
+                                 found (vs/select entmap args)
+                                 ent (vs/getelem found 0)]
+                             ;; update miss: 404, never another record
+                             (if (nil? ent) (respond 404 nil (vs/jm "statusText" "Not found"))
+                                 (do (when (and (vs/ismap ent) (vs/ismap reqdata))
+                                       (vs/merge (vs/jt ent rec)))
+                                     (vs/delprop ent "$KEY")
+                                     (respond 200 (vs/clone ent) nil))))
                            (= opn "remove")
-                           (let [args (test-build-args fctx op (resolve-match (core/oget fctx :reqmatch)))
+                           (let [args (test-build-args fctx op (core/oget fctx :reqmatch))
                                  found (vs/select entmap args)
                                  ent (vs/getelem found 0)]
                              (when (vs/ismap ent) (vs/delprop entmap (vs/getprop ent "id")))
@@ -283,18 +267,36 @@
         ;; (e.g. GET /result?trace_id=), which has no path param at all.
         reqd-params (reqd-names point "params")
         reqd-query (reqd-names point "query")
-        qand (vs/jt)]
-    (when args
-      (doseq [key (or (vs/keysof args) [])]
-        (let [is-id (= key "id")
-              is-reqd (or (not (vs/isempty (vs/select reqd-params key)))
-                          (not (vs/isempty (vs/select reqd-query key))))]
-          (when (or is-id is-reqd)
-            (let [v ((core/uget ctx :param) ctx key)
-                  ka (when (core/op-alias op) (vs/getprop (core/op-alias op) key))
-                  qor (vs/jt (vs/jm key v))]
-              (when (string? ka) (.add ^java.util.List qor (vs/jm ka v)))
-              (.add ^java.util.List qand (vs/jm "`$OR`" qor)))))))
+        qand (vs/jt)
+        ename (core/entity-get-name (core/oget ctx :entity))
+        idfrom (vs/getpath (core/oget ctx :config) (str "entity." ename ".id.from"))
+        held (fn [src k] (let [v (when src (vs/getprop src k))] (and (some? v) (not= v "__UNDEFINED__"))))
+        given (vec (or (when args (vs/keysof args)) []))
+        ;; With no id in the call, the entity's held id (or composite parts) stands in.
+        names (if (held args "id") given
+                  (let [declared (vs/getpath (core/oget ctx :config) (str "entity." ename ".id.parts"))
+                        parts (if (vs/islist declared) (map str (vec declared)) (if (= opname "list") [] ["id"]))]
+                    (reduce (fn [acc p]
+                              (if (and (not (some #{p} acc))
+                                       (or (held (core/oget ctx :match) p) (held (core/oget ctx :data) p)))
+                                (conj acc p) acc))
+                            given parts)))]
+    (doseq [key names]
+      (let [is-id (= key "id")
+            is-reqd (or (not (vs/isempty (vs/select reqd-params key)))
+                        (not (vs/isempty (vs/select reqd-query key))))]
+        (when (or is-id is-reqd)
+          (let [v ((core/uget ctx :param) ctx key)
+                ka (when (core/op-alias op) (vs/getprop (core/op-alias op) key))
+                kf (when (vs/ismap idfrom) (vs/getprop idfrom key))
+                qor (vs/jt (vs/jm key v))]
+            (when (string? ka) (.add ^java.util.List qor (vs/jm ka v)))
+            ;; An alternative, never a replacement: a seed keeping the parameter
+            ;; flat is still found.
+            (when (and (string? kf) (not= kf key))
+              (.add ^java.util.List qor (reduce (fn [acc seg] (vs/jm seg acc)) v
+                                                (reverse (clojure.string/split kf #"\.")))))
+            (.add ^java.util.List qand (vs/jm "`$OR`" qor))))))
     (let [q (vs/jm "`$AND`" qand)]
       (when-let [ex (core/oget (core/oget ctx :ctrl) :explain)] (.put ^java.util.Map ex "test" (vs/jm "query" q)))
       q)))
@@ -1168,17 +1170,23 @@
 ;; telemetry
 ;; ---------------------------------------------------------------------------
 
+;; W3C trace context: lowercase hex from the platform's random source, never all zeros.
+(def ^:private secure-random (java.security.SecureRandom.))
+
+(defn- random-hex [nbytes]
+  (let [buf (byte-array nbytes)]
+    (loop []
+      (.nextBytes ^java.security.SecureRandom secure-random buf)
+      (if (every? zero? buf) (recur)
+          (apply str (map #(format "%02x" (bit-and (long %) 0xff)) buf))))))
+
 (defn telemetry-feature []
   (let [fa (new-feature "telemetry" false "0.0.1")
         telem (fn [] (track-get fa "_telemetry"))
         gen-id2 (fn [kind]
                   (let [idgen (opt fa "idgen")]
                     (if (fn? idgen) (idgen kind)
-                        (do (swap! fa update :seq inc)
-                            (let [n (let [h (Long/toHexString (long (:seq @fa)))]
-                                      (str (apply str (repeat (max 0 (- 4 (count h))) "0")) h))
-                                  padded (apply str n (repeat (max 0 (- 16 (count n))) "0"))]
-                              (str (if (= kind "trace") "t" "s") (subs padded 0 16)))))))
+                        (random-hex (if (= kind "trace") 16 8)))))
         close (fn [ctx ok]
                 (let [span (get (:spans @fa) ctx)]
                   (when span
@@ -1192,11 +1200,11 @@
                         (.add ^java.util.List (mget t "spans") out))
                       (let [exporter (opt fa "exporter")]
                         (when (fn? exporter) (try (exporter out) (catch Throwable _ nil))))))))]
-    (swap! fa assoc :spans {} :seq 0)
+    (swap! fa assoc :spans {})
     (swap! fa assoc
            "init" (fn [ctx options]
                     (swap! fa assoc :client (core/oget ctx :client)
-                           :options (if (vs/ismap options) options (vs/jm)) :active (opts-active? options) :spans {} :seq 0)
+                           :options (if (vs/ismap options) options (vs/jm)) :active (opts-active? options) :spans {})
                     (when (active? fa)
                       (when (nil? (track-get fa "_telemetry"))
                         (track-set! fa "_telemetry" (vs/jm "spans" (vs/jt) "active" 0)))))
@@ -1254,7 +1262,9 @@
                                       (let [b (vs/jm "count" 0 "ok" 0 "err" 0 "totalMs" 0 "maxMs" 0)]
                                         (.put ^java.util.Map (mget m "ops") key b) b))]
                           (bump! (mget m "total") ok dur)
-                          (bump! opm ok dur))))))]
+                          (bump! opm ok dur)
+                          (let [sink (opt fa "sink")]
+                            (when (fn? sink) (try (sink (core/ucall ctx :clean m)) (catch Throwable _ nil)))))))))]
     (swap! fa assoc :starts {})
     (swap! fa assoc
            "init" (fn [ctx options]
