@@ -12518,7 +12518,8 @@ const CODEC_LANES: CodecLane[] = [
       const built = run(toolchain('make')!, ['CC=' + cCompiler(), 'tests/codec_test.out'], sdkroot)
       return built.ok ? null : 'the generated SDK or its codec suite does not build:\n' + tail(built.out)
     },
-    command: () => null == toolchain('make') || null == cCompiler() || null == toolchain('sh') ? null
+    command: () => null == toolchain('make') || null == cCompiler() || null == toolchain('sh') ||
+      !cHasHeaders(cCompiler()!, ['sys/socket.h']) ? null
       : { bin: toolchain('sh')!, args: ['-c', './tests/codec_test.out'] },
   },
   {
@@ -13743,7 +13744,8 @@ const BINARY_LANES: BinaryLane[] = [
         suite ? 'tests/feature/binary/binary_test.out' : 'libsdk.a'], sdkroot)
       return built.ok ? null : 'the generated SDK does not build:\n' + tail(built.out)
     },
-    command: () => null == toolchain('make') || null == cCompiler() || null == toolchain('sh') ? null
+    command: () => null == toolchain('make') || null == cCompiler() || null == toolchain('sh') ||
+      !cHasHeaders(cCompiler()!, ['sys/socket.h']) ? null
       : { bin: toolchain('sh')!, args: ['-c', './tests/feature/binary/binary_test.out'] },
     probe: (sdkroot) => {
       Fs.writeFileSync(Path.join(sdkroot, 'tests', 'off_probe.c'), C_BINARY_OFF_PROBE)
