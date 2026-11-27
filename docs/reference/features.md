@@ -133,12 +133,26 @@ Hook dispatch follows the same order, so where two features both act at
 a host application injects a feature the generated SDK does not carry:
 
 ```ts
-const client = new MyapiSDK({ extend: [new MyOwnFeature()] })
+const client = new MyapiSDK({
+  feature: { mine: { active: true } },
+  extend: [new MyOwnFeature()],
+})
 ```
 
-Extended instances are added after the configured ones. An instance can
-place itself precisely by carrying `__before__`, `__after__` or
-`__replace__` in its own `_options`, naming another feature:
+An extended instance is installed, and its hooks fire, only while it is
+active. `feature.<name>.active` in the options decides, as it does for a
+configured feature; where the options do not set it, the instance's own
+`active` flag decides. An inactive instance is left out, and none of its
+hooks fire.
+
+An instance whose name the feature order holds, but which the SDK was
+generated without, takes that slot in the order. That is how an adapter
+carried in `extend`, such as station's, sits at the base of the transport
+features in live mode as well as in test mode. Other extended instances
+are added after the configured ones. An instance can place itself
+precisely by carrying `__before__`, `__after__` or `__replace__` in its
+own `_options`, naming another feature; when the named feature is absent,
+the instance keeps the place it would otherwise have:
 
 ```ts
 class MyOwnFeature extends BaseFeature {

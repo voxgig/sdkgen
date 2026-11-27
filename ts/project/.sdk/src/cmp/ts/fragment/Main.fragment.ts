@@ -73,23 +73,30 @@ class ProjectNameSDK {
     const extend = this._options.extend || []
 
     const featureorder = getpath(this._options, '__derived__.featureorder') || []
+    const placed = new Set()
     for (const fname of featureorder) {
       const fopts = this._options.feature[fname] || {}
       if (fopts.active) {
         // An active name with no generated class is legal when an
         // extend-supplied instance carries that name (station's adopt
-        // path): the instance is added below, positioned by its own
-        // __after__ entry, so skip it here rather than fail construction.
-        if (!this._rootctx.config.hasFeature(fname) &&
-          extend.some((f: any) => fname === f.name)) {
+        // path): the instance takes the slot the order gives its name.
+        const carried = this._rootctx.config.hasFeature(fname) ? undefined :
+          extend.find((f: any) => fname === f.name)
+        if (null != carried) {
+          placed.add(carried)
+          featureAdd(this._rootctx, carried)
           continue
         }
         featureAdd(this._rootctx, this._rootctx.config.makeFeature(fname))
       }
     }
 
+    // An extend feature is active by its option, else by its own flag.
     for (let f of extend) {
-      featureAdd(this._rootctx, f)
+      const fa = this._options.feature[f.name]?.active
+      if (!placed.has(f) && (true === fa || (null == fa && true === f.active))) {
+        featureAdd(this._rootctx, f)
+      }
     }
 
     for (let f of this._features) {

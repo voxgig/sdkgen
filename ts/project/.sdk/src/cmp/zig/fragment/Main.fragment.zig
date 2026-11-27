@@ -102,26 +102,45 @@ pub const ProjectNameSDK = struct {
         // the transport wrapper chain.
         const feature_opts = h.to_map(h.getp(opts, "feature"));
         const feature_order = h.getpath(&.{ "__derived__", "featureorder" }, opts);
+        var placed: std.ArrayList([]const u8) = .empty;
         if (feature_opts == .object and feature_order == .array) {
             for (feature_order.array.data.items) |fname_v| {
                 if (fname_v != .string) continue;
                 const fname = fname_v.string;
-                const fopts = h.getp(feature_opts, fname);
-                if (fopts == .object) {
-                    if (h.get_bool(fopts, "active") orelse false) {
-                        sdk.sdkUtility.feature_add(rootctx, config.make_feature(fname));
+                if (!featureActive(feature_opts, fname)) continue;
+                const gen = config.make_feature(fname);
+                // An active name with no generated class is legal when an
+                // extend-supplied instance carries that name (station's adopt
+                // path): the instance takes the slot the order gives its name.
+                var carried: ?Feature = null;
+                if (!std.mem.eql(u8, gen.name(), fname)) {
+                    for (extend) |f| {
+                        if (std.mem.eql(u8, f.name(), fname)) {
+                            carried = f;
+                            break;
+                        }
                     }
+                }
+                if (carried) |f| {
+                    placed.append(h.A(), fname) catch {};
+                    sdk.sdkUtility.feature_add(rootctx, f);
+                } else {
+                    sdk.sdkUtility.feature_add(rootctx, gen);
                 }
             }
         }
 
-        // Add extension features (see new_with).
+        // Add extension features (see new_with). An extend feature is
+        // active by its option, else by its own flag.
         for (extend) |f| {
             var present = false;
+            for (placed.items) |name| {
+                if (std.mem.eql(u8, name, f.name())) present = true;
+            }
             for (sdk.features.items) |have| {
                 if (std.mem.eql(u8, have.name(), f.name())) present = true;
             }
-            if (!present) sdk.sdkUtility.feature_add(rootctx, f);
+            if (!present and extActive(feature_opts, f)) sdk.sdkUtility.feature_add(rootctx, f);
         }
 
         // Initialize features.
@@ -132,6 +151,22 @@ pub const ProjectNameSDK = struct {
         sdk.sdkUtility.feature_hook(rootctx, "PostConstruct");
 
         return .{ .ok = sdk };
+    }
+
+    fn featureActive(feature_opts: Value, fname: []const u8) bool {
+        if (feature_opts != .object) return false;
+        const fopts = h.getp(feature_opts, fname);
+        return fopts == .object and (h.get_bool(fopts, "active") orelse false);
+    }
+
+    fn extActive(feature_opts: Value, f: Feature) bool {
+        if (feature_opts == .object) {
+            const fopts = h.getp(feature_opts, f.name());
+            if (fopts == .object) {
+                if (h.get_bool(fopts, "active")) |b| return b;
+            }
+        }
+        return f.active();
     }
 
     pub fn options_map(self: *ProjectNameSDK) Value {

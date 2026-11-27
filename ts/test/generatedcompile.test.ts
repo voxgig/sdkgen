@@ -48,6 +48,7 @@ import {
   NONJSON_PROBES, NONJSON_SERVER, nonjsonCases, nonjsonFailures, nonjsonTsv,
 } from './nonjsonprobes'
 import { HOOK_KINDS, HOOK_PROBES, hookCounts } from './hookprobes'
+import { EXTEND_EXPECT, EXTEND_PROBES, extendOutcome } from './extendprobes'
 import { LOAD_LIVE, LOAD_PROBES, loadOutcomes } from './loadprobes'
 import {
   GETONLY_FEATURES, GETONLY_PATH, GETONLY_PROBES, GETONLY_STALL_MS, getOnlyModel, getOnlyOutcome,
@@ -11929,6 +11930,26 @@ describe('probes driven through a generated SDK', () => {
         deepStrictEqual(hookCounts(ran.out), Object.fromEntries(HOOK_KINDS.map((k) => [k, '1 1'])),
           lane.target + ' probe output:\n' + tail(ran.out))
       })
+    }
+
+    if (null == lane.label && null != EXTEND_PROBES[probeKey]) {
+      test(lane.target + ': an active extend feature takes its slot, an inactive one is left out',
+        async (t) => {
+          const missing = lane.ready()
+          if (null != missing) return t.skip(missing)
+
+          const sdkroot = await sdkFor(lane.target, ['test', 'log', 'cache'])
+          const ran = lane.exec(sdkroot, nestedTestEnv(), writer(sdkroot),
+            { name: 'extend', source: EXTEND_PROBES })
+
+          if (ran.unlaunchable) {
+            return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+          }
+
+          ok(ran.ok, lane.target + ': the extend probe failed:\n' + tail(ran.out, 60))
+          strictEqual(extendOutcome(ran.out), EXTEND_EXPECT,
+            lane.target + ' probe output:\n' + tail(ran.out))
+        })
     }
 
     if (null == lane.label) {

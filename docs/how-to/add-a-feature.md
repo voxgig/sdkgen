@@ -213,7 +213,9 @@ generated with, and skips the rest.
 `feature add` copies the feature model and, for every active target, that
 feature's source into the project. The generator then wires it into the
 per-stage dispatch via the `FeatureHook` component. At construction time,
-callers can also pass extra features through the `extend` option.
+callers can also pass extra features through the `extend` option; each is
+installed only while it is active, by `feature.<name>.active` or, where the
+options do not set it, by its own `active` flag.
 
 Only features the model declares **and activates** get source. `target
 add` copies the rest of the template tree without them, so a project

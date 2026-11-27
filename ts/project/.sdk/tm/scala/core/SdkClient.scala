@@ -46,28 +46,62 @@ abstract class SdkClient(options0: JMap[String, Object]) {
     // must be added before them to sit at the base of the chain.
     var featureOpts = Helpers.toMapAny(Struct.getprop(this.options, "feature"))
     if (featureOpts == null) featureOpts = new LinkedHashMap[String, Object]()
+    val opts = featureOpts
+    def active(fname: String): Boolean = {
+      val fopts = Helpers.toMapAny(Struct.getprop(opts, fname))
+      fopts != null && (java.lang.Boolean.TRUE == fopts.get("active"))
+    }
+    val extend = new ArrayList[Feature]()
+    Struct.getprop(this.options, "extend") match {
+      case ext: JList[_] =>
+        val it = ext.asInstanceOf[JList[Object]].iterator()
+        while (it.hasNext) {
+          it.next() match { case f: Feature => extend.add(f); case _ => }
+        }
+      case _ =>
+    }
+    val placed = new ArrayList[Feature]()
     Struct.getpath(this.options, java.util.List.of("__derived__", "featureorder")) match {
       case order: JList[_] =>
         val it = order.asInstanceOf[JList[Object]].iterator()
         while (it.hasNext) {
           val fname = it.next() match { case s: String => s; case _ => null }
-          val fopts = Helpers.toMapAny(Struct.getprop(featureOpts, fname))
-          if (fname != null && fopts != null && (java.lang.Boolean.TRUE == fopts.get("active"))) {
+          if (fname != null && active(fname)) {
             val f = Config.makeFeature(fname)
-            if (f != null) this.utility.featureAdd(this.rootctx, f)
+            // An active name with no generated class is legal when an
+            // extend-supplied instance carries that name (station's adopt
+            // path): the instance takes the slot the order gives its name.
+            var carried: Feature = null
+            if (f == null || fname != f.getName()) {
+              val eit = extend.iterator()
+              while (carried == null && eit.hasNext) {
+                val ef = eit.next()
+                if (fname == ef.getName()) carried = ef
+              }
+            }
+            if (carried != null) {
+              placed.add(carried)
+              this.utility.featureAdd(this.rootctx, carried)
+            }
+            else if (f != null) this.utility.featureAdd(this.rootctx, f)
           }
         }
       case _ =>
     }
 
-    // Add extension features.
-    Struct.getprop(this.options, "extend") match {
-      case ext: JList[_] =>
-        val it = ext.asInstanceOf[JList[Object]].iterator()
-        while (it.hasNext) {
-          it.next() match { case f: Feature => this.utility.featureAdd(this.rootctx, f); case _ => }
-        }
-      case _ =>
+    // An extend feature is active by its option, else by its own flag.
+    val xit = extend.iterator()
+    while (xit.hasNext) {
+      val f = xit.next()
+      var seen = false
+      val pit = placed.iterator()
+      while (pit.hasNext) if (pit.next() eq f) seen = true
+      val fopts = Helpers.toMapAny(Struct.getprop(opts, f.getName()))
+      val on = (if (fopts == null) null else fopts.get("active")) match {
+        case b: java.lang.Boolean => b.booleanValue
+        case _ => f.getActive()
+      }
+      if (!seen && on) this.utility.featureAdd(this.rootctx, f)
     }
 
     // Initialize features.

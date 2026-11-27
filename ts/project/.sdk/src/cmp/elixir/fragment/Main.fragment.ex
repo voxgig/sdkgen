@@ -50,25 +50,61 @@ defmodule ProjectName do
     feature_opts = H.or_(H.to_map(S.getprop(opts, "feature")), S.jm([]))
     feature_order = S.getpath(opts, "__derived__.featureorder")
 
-    if S.islist(feature_order) and S.size(feature_order) > 0 do
-      Enum.each(0..(S.size(feature_order) - 1), fn i ->
-        fname = S.getelem(feature_order, i)
-        fom = H.to_map(S.getprop(feature_opts, fname))
-
-        if fom != nil and S.getprop(fom, "active") == true do
-          Utility.feature_add(rootctx, ProjectName.Features.make_feature(fname))
-        end
-      end)
+    active = fn fname ->
+      fom = H.to_map(S.getprop(feature_opts, fname))
+      fom != nil and S.getprop(fom, "active") == true
     end
 
-    extend = S.getprop(opts, "extend")
+    given = S.getprop(opts, "extend")
 
-    if S.islist(extend) and S.size(extend) > 0 do
-      Enum.each(0..(S.size(extend) - 1), fn i ->
-        fx = S.getelem(extend, i)
-        if S.ismap(fx), do: Utility.feature_add(rootctx, fx)
-      end)
+    extend =
+      if S.islist(given) and S.size(given) > 0,
+        do: Enum.filter(Enum.map(0..(S.size(given) - 1), &S.getelem(given, &1)), &S.ismap/1),
+        else: []
+
+    placed =
+      if S.islist(feature_order) and S.size(feature_order) > 0 do
+        Enum.flat_map(0..(S.size(feature_order) - 1), fn i ->
+          fname = S.getelem(feature_order, i)
+
+          if active.(fname) do
+            gen = ProjectName.Features.make_feature(fname)
+
+            # An active name with no generated class is legal when an
+            # extend-supplied instance carries that name (station's adopt
+            # path): the instance takes the slot the order gives its name.
+            carried =
+              if S.getprop(gen, "name") != fname,
+                do: Enum.find(extend, fn fx -> S.getprop(fx, "name") == fname end)
+
+            if carried != nil do
+              Utility.feature_add(rootctx, carried)
+              [carried]
+            else
+              Utility.feature_add(rootctx, gen)
+              []
+            end
+          else
+            []
+          end
+        end)
+      else
+        []
+      end
+
+    # An extend feature is active by its option, else by its own flag.
+    ext_active = fn fx ->
+      fom = H.to_map(S.getprop(feature_opts, S.getprop(fx, "name")))
+      fa = if fom != nil, do: S.getprop(fom, "active")
+
+      if is_boolean(fa), do: fa, else: S.getprop(fx, "active") == true
     end
+
+    Enum.each(extend, fn fx ->
+      unless Enum.any?(placed, &(&1 === fx)) or not ext_active.(fx) do
+        Utility.feature_add(rootctx, fx)
+      end
+    end)
 
     Enum.each(S.getprop(client, "features"), fn fe -> Utility.feature_init(rootctx, fe) end)
     Utility.feature_hook(rootctx, "PostConstruct")
