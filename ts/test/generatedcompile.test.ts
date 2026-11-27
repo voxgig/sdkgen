@@ -5316,7 +5316,7 @@ describe('the feature corpus runs from a generated SDK', () => {
 
 
 // The targets whose corpus runner drives the binary section.
-const BINCORPUS_TARGETS = ['go', 'js', 'perl', 'php', 'py', 'rb', 'ts']
+const BINCORPUS_TARGETS = ['go', 'java', 'js', 'perl', 'php', 'py', 'rb', 'ts']
 
 // The binary section runs where the SDK has the feature and a slot: generated
 // from the codec model, with that section alone.
