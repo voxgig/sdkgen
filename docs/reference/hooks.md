@@ -34,7 +34,7 @@ what the shipped features actually do with these hooks, see
 
 ### Operation pipeline (in order)
 
-Each stage hook fires before its step runs, so it sees what the earlier
+Each stage hook fires before its step runs, so it can read what the earlier
 steps built and nothing of its own step yet.
 
 | Hook | Fires before | What the context holds |
