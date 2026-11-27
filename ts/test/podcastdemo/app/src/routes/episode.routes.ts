@@ -148,16 +148,18 @@ export default function episodeRoutes(ctx: AppContext) {
 
     const audioSlot = (request: FastifyRequest<EpisodeParams>) => {
       const episode = findEpisode(ctx, request.params.show_id, request.params.episode_id)
-      const slot = ctx.slots.get(episodeSlot(episode.id, 'audio'))
+      const key = episodeSlot(episode.id, 'audio')
+      const slot = ctx.slots.get(key)
       if (!slot) throw notFound('Audio of episode', episode.id)
-      return { episode, slot }
+      return { episode, key, slot }
     }
 
     const sendAudio = async (request: FastifyRequest<EpisodeParams>, reply: any) => {
-      const { episode, slot } = audioSlot(request)
+      const { episode, key, slot } = audioSlot(request)
       return sendDownload(
         request,
         reply,
+        key,
         slot,
         {
           ranges: true,
@@ -195,9 +197,10 @@ export default function episodeRoutes(ctx: AppContext) {
 
     fastify.get<EpisodeParams>(`${item}/transcript`, async (request, reply) => {
       const episode = findEpisode(ctx, request.params.show_id, request.params.episode_id)
-      const slot = ctx.slots.get(episodeSlot(episode.id, 'transcript'))
+      const key = episodeSlot(episode.id, 'transcript')
+      const slot = ctx.slots.get(key)
       if (!slot) throw notFound('Transcript of episode', episode.id)
-      return sendDownload(request, reply, slot, { ranges: false, conditional: false }, ctx.intercept)
+      return sendDownload(request, reply, key, slot, { ranges: false, conditional: false }, ctx.intercept)
     })
 
     fastify.put<EpisodeParams>(

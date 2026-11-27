@@ -13,6 +13,9 @@ import { episodeSlot, makeContext, showSlot } from './context.js';
 import routes from './routes/index.js';
 import { OFFSET_TYPE } from './routes/upload.routes.js';
 import { VTT_TYPE } from './routes/episode.routes.js';
+import { FaultStore, registerFaultRoutes } from './faults.js';
+import { buildSecond } from './second.js';
+import { composeIntercepts } from './transfer.js';
 function appRoot() {
     let dir = dirname(fileURLToPath(import.meta.url));
     while (!existsSync(resolve(dir, 'package.json')))
@@ -27,6 +30,7 @@ const STATUS_NAMES = {
     413: 'ContentTooLarge',
     415: 'UnsupportedMediaType',
 };
+const onApi = (request) => request.routeOptions.url?.startsWith('/api/') ?? false;
 async function loadSeed(ctx, path) {
     const data = JSON.parse(readFileSync(path, 'utf-8'));
     for (const { artwork, ...show } of Object.values(data.show)) {
@@ -53,6 +57,12 @@ export async function buildApp(options = {}) {
     };
     const ctx = makeContext(config, options.intercept);
     await loadSeed(ctx, config.dataPath ?? DEFAULT_DATA_PATH);
+    const second = options.second
+        ? buildSecond({ logLevel: config.logLevel, maxBody: config.limits.audio })
+        : undefined;
+    const faults = config.faults ? new FaultStore(ctx, second) : undefined;
+    if (faults)
+        ctx.intercept = composeIntercepts(faults.intercept(), options.intercept);
     const fastify = Fastify({
         logger: { level: config.logLevel },
         exposeHeadRoutes: false,
@@ -73,13 +83,21 @@ export async function buildApp(options = {}) {
     });
     fastify.setNotFoundHandler((request, reply) => reply.status(404).send({ error: 'NotFoundError', message: `No route ${request.method} ${request.url}` }));
     registerBearer(fastify, config.token);
-    if (ctx.intercept.request) {
-        const intercept = ctx.intercept.request;
-        fastify.addHook('preHandler', async (request, reply) => {
-            if (await intercept(request, reply))
+    const { request: early, answer } = ctx.intercept;
+    if (early) {
+        fastify.addHook('onRequest', async (request, reply) => {
+            if (onApi(request) && (await early(request, reply)))
                 return reply;
         });
     }
+    if (answer) {
+        fastify.addHook('preHandler', async (request, reply) => {
+            if (onApi(request) && (await answer(request, reply)))
+                return reply;
+        });
+    }
+    if (faults)
+        registerFaultRoutes(fastify, faults);
     fastify.addContentTypeParser(RAW_TYPES, { parseAs: 'buffer' }, (_request, body, done) => done(null, body));
     // A DELETE that declares JSON and sends nothing is read as an empty object.
     fastify.addHook('preParsing', async (request, _reply, payload) => {
@@ -107,7 +125,7 @@ export async function buildApp(options = {}) {
         },
     });
     await fastify.register(routes(ctx));
-    return { fastify, ctx };
+    return { fastify, ctx, second, faults };
 }
 export async function build(options = {}) {
     return (await buildApp(options)).fastify;
@@ -117,9 +135,13 @@ export async function main() {
     if (!LOOPBACK_HOSTS.has(config.host)) {
         throw new Error(`Refusing to listen on ${config.host}: only a loopback host is allowed`);
     }
-    const fastify = await build({ config });
+    const { fastify, second } = await buildApp({ config, second: true });
+    await second.fastify.listen({ host: config.host, port: config.secondPort });
     await fastify.listen({ host: config.host, port: config.port });
     console.log(`Base URL: http://${config.host}:${config.port}`);
+    console.log(`Second origin: http://${config.host}:${config.secondPort}`);
+    if (config.faults)
+        console.log('Fault arming is on: POST /debug/fault');
 }
 if (import.meta.url === `file://${process.argv[1]}`) {
     main().catch((err) => {
