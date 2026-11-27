@@ -116,6 +116,7 @@ const SWIFT_SDK_TYPES = new Set<string>([
   'ManualRedirectDelegate',
   'BinaryCall', 'BinaryHandle', 'BinaryPlugin', 'BinaryReadStream',
   'BinarySource', 'BinarySourceBase', 'BinaryTransfers', 'BodyPlan',
+  'TimedReader', 'TransferWatch',
   'AuditFeature', 'BaseFeature', 'BinaryFeature', 'CacheFeature',
   'ClienttrackFeature',
   'CostBucket', 'CostBudget', 'CostFeature', 'CostPending', 'CostRecord',

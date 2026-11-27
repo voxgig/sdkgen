@@ -107,6 +107,11 @@ public class AuditFeature : BaseFeature
         {
             record["action"] = action;
         }
+        if (SdkUtility.TransferMoved(ctx) is { } moved)
+        {
+            record["slot"] = moved.Slot;
+            record["bytes"] = moved.Bytes;
+        }
         record = Fclean(ctx, record);
 
         Records.Add(record);

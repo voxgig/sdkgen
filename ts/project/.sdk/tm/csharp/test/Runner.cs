@@ -139,6 +139,18 @@ public static class TestRunner
 
     public static string TestDir() => SourceDir();
 
+    // The content a file flow's step moves, by apidef's rule: byte or
+    // character k = (seed + 7 * floor(i / 2)) mod n, where text maps k to the
+    // character 32 + k, or a line feed for k = 95.
+    public static object FileContent(string content, int size, int seed)
+    {
+        var n = "text" == content ? 96 : 256;
+        var ks = Enumerable.Range(0, size).Select(i => (seed + 7 * (i / 2)) % n).ToArray();
+        return "text" == content
+            ? new string(ks.Select(k => 95 == k ? '\n' : (char)(32 + k)).ToArray())
+            : ks.Select(k => (byte)k).ToArray();
+    }
+
     public static void LoadEnvLocal()
     {
         lock (EnvLock)

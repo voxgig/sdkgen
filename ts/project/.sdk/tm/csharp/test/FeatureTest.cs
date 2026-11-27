@@ -7,6 +7,8 @@
 // compiles with the COMPLETE feature set - it is listed in the csharp
 // target's `feature.fullset` and dropped when a project trims its features.
 
+using System.Reflection;
+using System.Text;
 using System.Text.RegularExpressions;
 
 using Voxgig.Struct;
@@ -1622,5 +1624,272 @@ public class FeatureCompositionTest
         var second = h.Op(new FhOpSpec { Op = "load", Path = "/w" });
         Assert.True(second.Ok, $"second load should hit the cache: {second.Err}");
         Assert.Equal(1, nf.Calls);
+    }
+}
+
+// --- file transfers ----------------------------------------------------------------
+// What retry, metrics, audit and validate do around a file transfer.
+
+public class FeatureFileTransferTest
+{
+    private static readonly byte[] Abc = Encoding.UTF8.GetBytes("abc");
+
+    // A transport answering each call in turn, keeping the body each one sent.
+    private sealed class Answers
+    {
+        public readonly List<byte[]?> Bodies = new();
+        private readonly int[] _statuses;
+
+        public Answers(params int[] statuses)
+        {
+            _statuses = statuses;
+        }
+
+        public object? Fetch(Context ctx, string url, Dictionary<string, object?> def)
+        {
+            var body = def.GetValueOrDefault("body");
+            if (body is Stream stream)
+            {
+                using var all = new MemoryStream();
+                stream.CopyTo(all);
+                Bodies.Add(all.ToArray());
+            }
+            else
+            {
+                Bodies.Add(body as byte[]);
+            }
+            var status = _statuses[Math.Min(Bodies.Count - 1, _statuses.Length - 1)];
+            return Fh.Response(status, null, null);
+        }
+    }
+
+    private static (FetcherFunc Fetch, FhHarness H) Retrying(Answers answers)
+    {
+        var h = Fh.Make(answers.Fetch, (new RetryFeature(), new Dictionary<string, object?>
+        {
+            ["retries"] = 3,
+            ["minDelay"] = 0,
+            ["jitter"] = false,
+            ["sleep"] = (Action<int>)(_ => { }),
+        }));
+        return (h.Utility.Fetcher, h);
+    }
+
+    private static Dictionary<string, object?> Def(string method, object? body, Func<Stream>? reopen = null,
+        Dictionary<string, object?>? headers = null)
+    {
+        var def = new Dictionary<string, object?>
+        {
+            ["method"] = method,
+            ["headers"] = headers ?? new Dictionary<string, object?>(),
+            ["body"] = body,
+        };
+        if (reopen != null)
+        {
+            def["reopen"] = reopen;
+        }
+        return def;
+    }
+
+    [Fact]
+    public void AStreamIsSentAgainOnlyFromItsReopen()
+    {
+        if (Fh.SkipWithout("retry")) return;
+        var answers = new Answers(503, 503, 200);
+        var (fetch, h) = Retrying(answers);
+        var reopened = 0;
+        var res = fetch(h.Rootctx, "http://api.test/x", Def("PUT", new MemoryStream(Abc),
+            () => { reopened++; return new MemoryStream(Abc); }));
+        Assert.Equal(200, (res as Dictionary<string, object?>)?["status"]);
+        Assert.Equal(2, reopened);
+        Assert.Equal(3, answers.Bodies.Count);
+        Assert.All(answers.Bodies, body => Assert.Equal(Abc, body));
+    }
+
+    [Fact]
+    public void AStreamWithNoReopenIsSpent()
+    {
+        if (Fh.SkipWithout("retry")) return;
+        var answers = new Answers(503);
+        var (fetch, h) = Retrying(answers);
+        var err = Assert.Throws<ProjectNameError>(() =>
+            fetch(h.Rootctx, "http://api.test/x", Def("PUT", new MemoryStream(Abc))));
+        Assert.Single(answers.Bodies);
+        Assert.Equal("binary_source_spent", err.Code);
+        Assert.Contains("status 503", err.Message);
+        Assert.Contains("cannot be sent again", err.Message);
+        Assert.Equal(503, (err.Cause as Dictionary<string, object?>)?["status"]);
+    }
+
+    [Fact]
+    public void AStreamIsRetriedOnlyWhereTheMethodMayBeRepeated()
+    {
+        if (Fh.SkipWithout("retry")) return;
+        var answers = new Answers(503, 200);
+        var (fetch, h) = Retrying(answers);
+        var res = fetch(h.Rootctx, "http://api.test/x", Def("POST", new MemoryStream(Abc),
+            () => new MemoryStream(Abc)));
+        Assert.Equal(503, (res as Dictionary<string, object?>)?["status"]);
+        Assert.Single(answers.Bodies);
+
+        var keyed = new Answers(503, 200);
+        (fetch, h) = Retrying(keyed);
+        res = fetch(h.Rootctx, "http://api.test/x", Def("POST", new MemoryStream(Abc),
+            () => new MemoryStream(Abc), new Dictionary<string, object?> { ["Idempotency-Key"] = "k1" }));
+        Assert.Equal(200, (res as Dictionary<string, object?>)?["status"]);
+        Assert.Equal(2, keyed.Bodies.Count);
+    }
+
+    [Fact]
+    public void BytesAreRetriedAsEver()
+    {
+        if (Fh.SkipWithout("retry")) return;
+        var answers = new Answers(503, 503, 200);
+        var (fetch, h) = Retrying(answers);
+        var res = fetch(h.Rootctx, "http://api.test/x", Def("POST", Abc));
+        Assert.Equal(200, (res as Dictionary<string, object?>)?["status"]);
+        Assert.Equal(3, answers.Bodies.Count);
+    }
+
+    private sealed class Breaks : Stream
+    {
+        private bool _sent;
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (_sent)
+            {
+                throw new IOException("the body broke");
+            }
+            _sent = true;
+            Encoding.UTF8.GetBytes("half").CopyTo(buffer, offset);
+            return 4;
+        }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    [Fact]
+    public void ADownloadThatFailsInsideItsBodyIsNotRequestedAgain()
+    {
+        if (Fh.SkipWithout("retry")) return;
+        var calls = 0;
+        var h = Fh.Make((ctx, url, def) =>
+        {
+            calls++;
+            var res = Fh.Response(200, null, null);
+            res["body"] = new Breaks();
+            return res;
+        }, (new RetryFeature(), new Dictionary<string, object?> { ["retries"] = 3, ["minDelay"] = 0 }));
+        var got = h.Utility.Fetcher(h.Rootctx, "http://api.test/x", Def("GET", null));
+        Assert.Equal(1, calls);
+        var body = (Stream)((Dictionary<string, object?>)got!)["body"]!;
+        Assert.Throws<IOException>(() => body.CopyTo(Stream.Null));
+    }
+
+    private static void Transfers(FhHarness h)
+    {
+        Dictionary<string, object?> Ctrl(params (string, object?)[] pairs) => new()
+        {
+            ["transfer"] = pairs.ToDictionary(p => p.Item1, p => p.Item2),
+        };
+        var audio = new Dictionary<string, object?> { ["$action"] = "audio" };
+        h.Op(new FhOpSpec { Entity = "episode", Op = "load", Reqmatch = audio,
+            Ctrl = Ctrl(("slot", "audio"), ("direction", "read"), ("count", 5L)) });
+        h.Op(new FhOpSpec { Entity = "episode", Op = "load", Reqmatch = audio,
+            Ctrl = Ctrl(("slot", "audio"), ("direction", "read"), ("bytes", new byte[3])) });
+        h.Op(new FhOpSpec { Entity = "episode", Op = "update", Reqdata = audio, Body = "abcd",
+            Ctrl = Ctrl(("slot", "audio"), ("direction", "write")) });
+        h.Op(new FhOpSpec { Entity = "episode", Op = "list" });
+    }
+
+    [Fact]
+    public void MetricsCountTheBytesATransferMoved()
+    {
+        if (Fh.SkipWithout("metrics")) return;
+        var f = new MetricsFeature();
+        Transfers(Fh.Make(null, (f, null)));
+        Assert.Equal(8, f.Total.Bytes?.Read);
+        Assert.Equal(4, f.Total.Bytes?.Written);
+        Assert.Equal(8, f.Ops["episode.load:audio"].Bytes?.Read);
+        Assert.Equal(0, f.Ops["episode.load:audio"].Bytes?.Written);
+        Assert.Null(f.Ops["episode.list"].Bytes);
+    }
+
+    [Fact]
+    public void AuditRecordsTheSlotAndBytesOfATransfer()
+    {
+        if (Fh.SkipWithout("audit")) return;
+        var f = new AuditFeature();
+        Transfers(Fh.Make(null, (f, null)));
+        Assert.Equal(new object?[] { "load", "audio", 5L },
+            new[] { f.Records[0]["op"], f.Records[0]["slot"], f.Records[0]["bytes"] });
+        Assert.Equal(new object?[] { "load", "audio", 3L },
+            new[] { f.Records[1]["op"], f.Records[1]["slot"], f.Records[1]["bytes"] });
+        Assert.Equal(new object?[] { "update", "audio", 4L },
+            new[] { f.Records[2]["op"], f.Records[2]["slot"], f.Records[2]["bytes"] });
+        Assert.Equal("list", f.Records[3]["op"]);
+        Assert.False(f.Records[3].ContainsKey("slot") || f.Records[3].ContainsKey("bytes"));
+    }
+
+    private static readonly string Open = ((char)96) + "$OPEN" + ((char)96);
+    private static readonly string Str = ((char)96) + "$STRING" + ((char)96);
+
+    // validate's verdict on a create whose `audio` field was lifted.
+    private static (ProjectNameError? Err, List<Dictionary<string, object?>> Invalid) Validate(
+        object? audio, bool lifted = true, bool strict = false)
+    {
+        var invalid = new List<Dictionary<string, object?>>();
+        var f = new ValidateFeature();
+        var h = Fh.Make(null, (f, new Dictionary<string, object?>
+        {
+            ["strict"] = strict,
+            ["onInvalid"] = (Action<Dictionary<string, object?>>)(r => invalid.Add(r)),
+        }));
+        var spec = new Dictionary<string, object?>
+        {
+            ["doc"] = new Dictionary<string, object?>
+            {
+                ["op"] = new Dictionary<string, object?>
+                {
+                    ["create"] = strict
+                        ? new Dictionary<string, object?> { ["title"] = Str, ["audio"] = Str }
+                        : new Dictionary<string, object?> { [Open] = true, ["title"] = Str, ["audio"] = Str },
+                },
+            },
+        };
+        typeof(ValidateFeature).GetField("_spec", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(f, spec);
+        var ctx = h.Utility.MakeContext(new Dictionary<string, object?> { ["opname"] = "create" }, h.Rootctx);
+        ctx.Op = new Operation(new Dictionary<string, object?> { ["entity"] = "doc", ["name"] = "create" });
+        ctx.Reqdata = new Dictionary<string, object?> { ["title"] = "t" };
+        ctx.Sources = lifted ? new Dictionary<string, object?> { ["audio"] = audio } : new Dictionary<string, object?>();
+        f.PreSpec(ctx);
+        return (ctx.Out.GetValueOrDefault("spec") as ProjectNameError, invalid);
+    }
+
+    [Fact]
+    public void ValidateChecksABinaryFieldAsFileContent()
+    {
+        if (Fh.SkipWithout("validate")) return;
+        Assert.Null(Validate(BinarySource.Bytes("x")).Err);
+        Assert.Null(Validate(BinarySource.Bytes("x"), strict: true).Err);
+        Assert.Null(Validate(new List<object?> { BinarySource.Bytes("x"), new byte[] { 1 }, "text" }).Err);
+        var (wrong, _) = Validate(7L);
+        Assert.Equal("validate_failed", wrong?.Code);
+        Assert.Contains("audio to be file content", wrong!.Message);
+        var (missing, _) = Validate(null, lifted: false);
+        Assert.Contains("audio", missing?.Message ?? "");
+        var (_, invalid) = Validate(BinarySource.Bytes("SECRET-CONTENT-x1y2"), strict: true);
+        Assert.DoesNotContain(invalid, r => StructUtils.Jsonify(r, 0).Contains("SECRET-CONTENT"));
     }
 }

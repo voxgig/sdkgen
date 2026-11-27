@@ -35,6 +35,12 @@ func itemText(_ value: Value) -> String {
 }
 
 // The path of the first source in a value, or nil.
+// The path of the first source anywhere in a value, or nil.
+func sourceIn(_ value: Value) -> String? {
+  var seen: [ObjectIdentifier] = []
+  return sourceAt(value, "", 0, &seen)
+}
+
 private func sourceAt(_ value: Value, _ path: String, _ depth: Int, _ seen: inout [ObjectIdentifier])
   -> String?
 {

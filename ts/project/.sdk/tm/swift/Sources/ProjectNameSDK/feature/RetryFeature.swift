@@ -46,12 +46,13 @@ public final class RetryFeature: BaseFeature {
     let factor = foptNum(options, "factor", 2)
 
     var attempt = 0
+    var def = fetchdef
 
     while true {
       var res: Value = .noval
       var err: Error? = nil
       do {
-        res = try inner(ctx, url, fetchdef)
+        res = try inner(ctx, url, def)
       } catch {
         err = error
       }
@@ -65,11 +66,38 @@ public final class RetryFeature: BaseFeature {
         return res
       }
 
+      // A stream body is sent again only from its reopen, and only where the
+      // method may be repeated; nothing buffers it to make it so.
+      let streamed = isStreamBody(gp(def, "body"))
+      if streamed && !isIdempotent(ctx, def) {
+        if let err = err {
+          throw err
+        }
+        return res
+      }
+      if streamed && !(gp(def, "reopen").asNative is () -> (() throws -> Data?)) {
+        throw spent(ctx, res, err)
+      }
+
       let wait = backoff(res, attempt, minDelay, maxDelay, factor)
       track(attempt + 1, res, err, wait)
       sleepMs(wait)
       attempt += 1
+
+      if streamed {
+        def = VMap(def.entries)
+        def.entries["body"] = resendBody(fetchdef).body
+      }
     }
+  }
+
+  private func spent(_ ctx: Context, _ res: Value, _ err: Error?) -> ProjectNameError {
+    let (status, _) = fresStatus(res)
+    let failed = err.map { errMessage($0) } ?? "status \(status)"
+    let out = ctx.makeError("binary_source_spent", "The request failed (" + failed +
+      ") and is not retried: its body is a stream, which cannot be sent again.")
+    out.cause = err.map { $0 as Any } ?? res
+    return out
   }
 
   private func retryable(_ res: Value, _ err: Error?) -> Bool {

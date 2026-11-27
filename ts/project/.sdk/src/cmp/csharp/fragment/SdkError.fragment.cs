@@ -24,6 +24,13 @@ public class ProjectNameError : Exception
     public object? ResultVal;
     public object? SpecVal;
 
+    // A file transfer's lapsed limit: { kind: connect | idle, ms }.
+    public Dictionary<string, object?>? Timeout;
+
+    // What failed beneath this error: an exception or a response.
+    [JsonIgnore]
+    public object? Cause;
+
     private string _message;
 
     public ProjectNameError(string code, string msg, Context? ctx)

@@ -14,6 +14,16 @@ public final class MetricsBucket {
   public var err = 0
   public var totalMs: Int64 = 0
   public var maxMs: Int64 = 0
+
+  // Bytes the file transfers recorded here moved; nil until one is.
+  public var bytes: Bytes? = nil
+
+  public final class Bytes {
+    public var read: Int64 = 0
+    public var written: Int64 = 0
+    public init() {}
+  }
+
   public init() {}
 }
 
@@ -85,6 +95,19 @@ public final class MetricsFeature: BaseFeature {
 
     bump(total, ok, dur)
     bump(op, ok, dur)
+
+    // Bytes a file transfer moved, beside the counts; never the bytes.
+    if let moved = transferMoved(ctx) {
+      for bucket in [total, op] {
+        let bytes = bucket.bytes ?? MetricsBucket.Bytes()
+        if moved.direction == "read" {
+          bytes.read += moved.bytes
+        } else {
+          bytes.written += moved.bytes
+        }
+        bucket.bytes = bytes
+      }
+    }
   }
 
   private func bump(_ bucket: MetricsBucket, _ ok: Bool, _ dur: Int64) {

@@ -16,7 +16,7 @@ public static partial class SdkUtility
 
             if (IsRawRequest(ctx.Point))
             {
-                return RawBodyOf(ctx.Sources);
+                return RawBodyOf(ctx, ctx.Sources);
             }
             var body = ctx.Utility!.TransformRequest(ctx);
 

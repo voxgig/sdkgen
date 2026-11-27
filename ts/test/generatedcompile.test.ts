@@ -12287,7 +12287,7 @@ const ORIGINS_LINE = /binary: origins refused (\d+) redirect\(s\), followed (\d+
 
 // The targets whose codec suite also proves the rule for other origins. One
 // that ships no transport follows no redirect and never joins.
-const ORIGINS_TARGETS = ['js', 'php', 'rb', 'scala', 'ts']
+const ORIGINS_TARGETS = ['csharp', 'js', 'php', 'rb', 'scala', 'swift', 'ts']
 
 const CODEC_LANES: CodecLane[] = [
   {
@@ -12718,6 +12718,29 @@ const FILEFLOW_LANES: FileFlowLane[] = [
       }
     },
   },
+  {
+    target: 'csharp',
+    needs: 'dotnet',
+    // Built here, under the budget a restore needs; the tests then run
+    // `--no-build`, and the detailed console logger shows their lines.
+    prepare: (sdkroot) => {
+      const dotnet = toolchain('dotnet')
+      if (null == dotnet) return null
+      const built = run(dotnet, ['build', '--nologo', '-v', 'quiet', 'test'],
+        sdkroot, undefined, 30 * 60 * 1000)
+      return built.ok ? null : 'the generated csharp test project does not build:\n' + tail(built.out)
+    },
+    command: () => {
+      const dotnet = toolchain('dotnet')
+      return null == dotnet ? null : {
+        bin: dotnet,
+        args: ['test', '--nologo', '--no-build', '-v', 'quiet',
+          '--logger', 'console;verbosity=detailed', '--filter',
+          'FullyQualifiedName~EpisodeEntityTest|FullyQualifiedName~ArtworkEntityTest|' +
+          'FullyQualifiedName~FileContentTest', 'test'],
+      }
+    },
+  },
 ]
 
 describe('the codec model\'s file flows run as generated entity tests', () => {
@@ -12796,7 +12819,7 @@ const STORE_LINE = /binary: store ran (\d+) case\(s\), (\d+) failed/
 
 // The targets whose binary suite also runs against the test feature's byte
 // store.
-const STORE_TARGETS = ['js', 'ocaml', 'php', 'rb', 'scala', 'ts']
+const STORE_TARGETS = ['csharp', 'js', 'ocaml', 'php', 'rb', 'scala', 'swift', 'ts']
 
 const BINARY_PLUGINS = ['digest', 'fs', 'resume', 'stream']
 

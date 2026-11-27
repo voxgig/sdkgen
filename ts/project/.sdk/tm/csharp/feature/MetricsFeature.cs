@@ -19,6 +19,15 @@ public class MetricsBucket
     public int Err;
     public long TotalMs;
     public long MaxMs;
+
+    // Bytes the file transfers recorded here moved; null until one is.
+    public MetricsBytes? Bytes;
+}
+
+public class MetricsBytes
+{
+    public long Read;
+    public long Written;
 }
 
 public class MetricsFeature : BaseFeature
@@ -96,6 +105,23 @@ public class MetricsFeature : BaseFeature
 
         Bump(Total, ok, dur);
         Bump(op, ok, dur);
+
+        // Bytes a file transfer moved, beside the counts; never the bytes.
+        if (SdkUtility.TransferMoved(ctx) is { } moved)
+        {
+            foreach (var bucket in new[] { Total, op })
+            {
+                bucket.Bytes ??= new MetricsBytes();
+                if ("read" == moved.Direction)
+                {
+                    bucket.Bytes.Read += moved.Bytes;
+                }
+                else
+                {
+                    bucket.Bytes.Written += moved.Bytes;
+                }
+            }
+        }
     }
 
     private static void Bump(MetricsBucket bucket, bool ok, long dur)

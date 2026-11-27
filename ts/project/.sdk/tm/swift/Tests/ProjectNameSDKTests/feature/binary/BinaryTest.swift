@@ -910,7 +910,61 @@ final class BinaryTest: XCTestCase {
       }
     }
 
+    if has("fs") {
+      add("a file upload is marked a transfer, with a reopen for another attempt") { net in
+        let file = tmpdir() + "/again.bin"
+        FileManager.default.createFile(atPath: file, contents: content)
+        let seen = Recording()
+        let sdk = client(net, nil, vm(("system", .map(vm(("fetch", .nat(seen.fetch)))))))
+        let (_, h) = try handleOf(sdk, slot)
+        _ = try h.put(try BinarySource.path(sdk, file), nil, nil)
+        try check(gpath(seen.defs.first, "transfer", "direction").asString == "write", "direction")
+        guard let reopen = gp(seen.defs.first, "reopen").asNative as? () -> (() throws -> Data?) else {
+          throw Failed(description: "no reopen")
+        }
+        let again = reopen()
+        var all = Data()
+        while let chunk = try again() {
+          all.append(chunk)
+        }
+        try check(all == content, "reopen() differs")
+      }
+    }
+
     if has("stream") {
+      add("a streamed upload is marked a transfer, with no reopen") { net in
+        let seen = Recording()
+        let sdk = client(net, nil, vm(("system", .map(vm(("fetch", .nat(seen.fetch)))))))
+        let (_, h) = try handleOf(sdk, slot)
+        _ = try h.put(try BinarySource.stream(sdk, [content]), nil, nil)
+        try check(gpath(seen.defs.first, "transfer", "direction").asString == "write", "direction")
+        try check(gpath(seen.defs.first, "transfer", "slot").asString == slot.name, "slot")
+        try check(isNil(gp(seen.defs.first, "reopen")), "a stream has a reopen")
+      }
+
+      add("a stream source past maxBuffer still moves, unbuffered") { net in
+        let sdk = client(net, nil, vm(("maxBuffer", .int(1024))))
+        let (_, h) = try handleOf(sdk, slot)
+        _ = try h.put(try BinarySource.stream(sdk, (0..<64).map { Data(repeating: UInt8($0), count: 512) }), nil, nil)
+        try check(net.seen().first?.body.count == 64 * 512, "the length differs")
+        try check(net.seen().first?.body.last == 63, "the last byte differs")
+      }
+
+      add("a source that fails mid-send under its transfer limits reports its own error") { net in
+        let sdk = client(net, vm(("idle", .int(5000)), ("connect", .int(5000))))
+        let (_, h) = try handleOf(sdk, slot)
+        var sent = false
+        let breaking: () throws -> Data? = {
+          if sent {
+            throw ProjectNameError("broken", "the source broke mid-send", nil)
+          }
+          sent = true
+          return Data(count: 65536)
+        }
+        let err = refused { _ = try h.put(try BinarySource.stream(sdk, breaking), nil, nil) }
+        try check(err?.message.contains("the source broke mid-send") == true, err?.message ?? "none")
+      }
+
       add("put() streams a source once, and refuses it spent") { net in
         let sdk = client(net)
         let (_, h) = try handleOf(sdk, slot)
@@ -1010,5 +1064,188 @@ final class BinaryTest: XCTestCase {
 
     XCTAssertTrue(0 < cases.count, "no binary slot was found")
     XCTAssertEqual(failures, [])
+  }
+  // The same handle in test mode, against the test feature's byte store: no
+  // listener, every slot seeded or written through the feature itself.
+  static let store = 1000
+
+  static func seeded(_ slot: Slot) -> Data {
+    return Data((0..<store).map { UInt8(truncatingIfNeeded: $0 * 13 + slot.name.count) })
+  }
+
+  static func offline(_ slot: Slot, _ digest: String? = nil) -> ProjectNameSDK {
+    let media = gpath(slot.point, "response", "media").asString ??
+      gpath(slot.point, "body", "media").asString ?? "application/octet-stream"
+    let seed = vm(("data", .list(seeded(slot).map { Value.int(Int64($0)) })), ("type", .string(media)))
+    if let digest = digest {
+      seed.entries["digest"] = .string(digest)
+    }
+    return ProjectNameSDK.testSDK(
+      vm(("entity", .map(vm((slot.entity, .map(vm(("p1", .map(params(slot.point)))))))))),
+        ("binary", .map(vm((slot.entity, .map(vm(("p1", .map(vm((slot.name.isEmpty ? "$body" : slot.name,
+          .map(seed))))))))))))),
+      vm(("feature", .map(vm(("binary", .map(vm(("active", .bool(true))))))))))
+  }
+
+  static func storeCases() -> [Case] {
+    let found = slots()
+    var out: [Case] = []
+    func add(_ slot: Slot, _ name: String, _ run: @escaping () throws -> Void) {
+      out.append(Case(name: slot.entity + ":" + (slot.name.isEmpty ? "(unnamed)" : slot.name) + ": " + name) { _ in
+        try run()
+      })
+    }
+
+    for slot in found.read {
+      add(slot, "bytes() reads the seeded slot, verified where it can be") {
+        let (_, h) = try handleOf(offline(slot), slot)
+        try check(try h.bytes(nil, nil) == seeded(slot), "the seed differs")
+        let info = h.info()
+        try check(info?.entries["size"]?.asInt == Int64(store), "size")
+        let etag = info?.entries["etag"]?.asString ?? ""
+        try check(etag.count == 34 && etag.hasPrefix("\"") && etag.hasSuffix("\""), etag)
+        try check(gp(info?.entries["digest"] ?? .noval, "verified").asBool == has("digest"), "verified")
+      }
+
+      add(slot, "info() answers while the entity lives") {
+        let (ent, h) = try handleOf(offline(slot), slot)
+        _ = try h.bytes(nil, nil)
+        try check(h.info()?.entries["size"]?.asInt == Int64(store), "the info was lost")
+        withExtendedLifetime(ent) {}
+      }
+
+      add(slot, "bytes() reads a range of each form") {
+        let (_, h) = try handleOf(offline(slot), slot)
+        try check(try h.bytes(range(10, 5), nil) == seeded(slot).subdata(in: 10..<15), "start/length")
+        let span = h.info()?.entries["range"]?.asMap
+        try check(span?.entries["start"]?.asInt == 10 && span?.entries["end"]?.asInt == 14 &&
+          span?.entries["total"]?.asInt == Int64(store), "the info range")
+        try check(try h.bytes(vm(("range", .map(vm(("last", .int(4)))))), nil) ==
+          seeded(slot).subdata(in: (store - 4)..<store), "last")
+      }
+
+      add(slot, "ifMatch reads the version named, and refuses another") {
+        let (_, h) = try handleOf(offline(slot), slot)
+        _ = try h.bytes(nil, nil)
+        let etag = h.info()?.entries["etag"] ?? .noval
+        try check(try h.bytes(vm(("ifMatch", etag)), nil) == seeded(slot), "ifMatch")
+        try check(refused { _ = try h.bytes(vm(("ifMatch", .string("\"other\""))), nil) }?.status == 412, "412")
+      }
+
+      add(slot, "a seeded digest that does not match fails closed") {
+        let (_, h) = try handleOf(offline(slot, sha("sha-256", Data("not the content".utf8))), slot)
+        if has("digest") {
+          try check(code(refused { _ = try h.bytes(nil, nil) }) == "binary_digest_mismatch", "mismatch")
+        } else {
+          _ = try h.bytes(nil, nil)
+          try check(gp(h.info()?.entries["digest"] ?? .noval, "verified").asBool == false, "verified")
+        }
+      }
+
+      if has("stream") {
+        add(slot, "stream() and pipe() read the slot") {
+          let (_, h) = try handleOf(offline(slot), slot)
+          try check(try h.stream(nil, nil).readAll() == seeded(slot), "stream")
+          final class Into {
+            var data = Data()
+          }
+          let into = Into()
+          let each: (Data) -> Void = { chunk in into.data.append(chunk) }
+          _ = try h.pipe(each, nil, nil)
+          try check(into.data == seeded(slot), "pipe")
+        }
+      }
+
+      if has("fs") {
+        add(slot, "save() writes the slot to a file") {
+          let (ent, h) = try handleOf(offline(slot), slot)
+          let file = tmpdir() + "/saved.bin"
+          try check(try h.save(file, nil, nil) === ent, "save entity")
+          try check(read(file) == seeded(slot), "saved")
+        }
+      }
+    }
+
+    for slot in found.write {
+      guard let reading = found.read.first(where: { $0.entity == slot.entity && $0.name == slot.name }) else {
+        continue
+      }
+      let content = Data("stored".utf8) + Data([0x00, 0xff]) + Data(slot.name.utf8)
+
+      add(slot, "put() stores what bytes() then reads, under its conditions") {
+        let sdk = offline(reading)
+        let (_, h) = try handleOf(sdk, slot)
+        _ = try h.bytes(nil, nil)
+        let before = h.info()?.entries["etag"] ?? .noval
+        try check(refused { _ = try h.put(BinarySource.bytes(content), vm(("ifMatch", .string("\"other\""))), nil) }?.status == 412,
+          "if-match other")
+        try check(refused { _ = try h.put(BinarySource.bytes(content), vm(("ifNoneMatch", .string("*"))), nil) }?.status == 412,
+          "if-none-match")
+        _ = try h.put(BinarySource.bytes(content), vm(("ifMatch", before)), nil)
+        try check(h.info()?.entries["etag"] != before, "the stored version did not change")
+        try check(try h.bytes(nil, nil) == content, "read back")
+      }
+
+      if has("digest") {
+        add(slot, "put() with a digest is checked by the store") {
+          let sdk = offline(reading)
+          let (_, h) = try handleOf(sdk, slot)
+          _ = try h.put(BinarySource.bytes(content), vm(("digest", .string("sha-256"))), nil)
+          try check(try h.bytes(nil, nil) == content, "read back")
+        }
+      }
+
+      if has("stream") {
+        add(slot, "put() of a stream source stores it whole") {
+          let sdk = offline(reading)
+          let (_, h) = try handleOf(sdk, slot)
+          _ = try h.put(try BinarySource.stream(sdk, [content.subdata(in: 0..<3), content.subdata(in: 3..<content.count)]),
+            nil, nil)
+          try check(try h.bytes(nil, nil) == content, "read back")
+        }
+      }
+    }
+    return out
+  }
+
+  func testTheStoreAnswersEverySlotOffline() {
+    let cases = BinaryTest.storeCases()
+    var failures: [String] = []
+    for kase in cases {
+      do {
+        try kase.run(BinaryTest.idle)
+        print("ok " + kase.name)
+      } catch {
+        failures.append(kase.name + ": " + errMessage(error))
+      }
+    }
+    print("binary: store ran \(cases.count) case(s), \(failures.count) failed")
+    for failure in failures {
+      print("FAILED " + failure)
+    }
+    XCTAssertTrue(0 < cases.count, "no binary slot was found")
+    XCTAssertEqual(failures, [])
+  }
+
+  // No case of the store's reaches a listener; this one stands in for it.
+  static let idle = Server()
+
+  // A transport that keeps each fetch definition it is handed and answers 200.
+  final class Recording {
+    var defs: [VMap] = []
+
+    lazy var fetch: SystemFetch = { [unowned self] _, def in
+      self.defs.append(def)
+      if let reader = gp(def, "body").asNative as? () throws -> Data? {
+        while (try? reader()) ?? nil != nil {}
+      }
+      let res = VMap()
+      res.entries["status"] = .int(200)
+      res.entries["statusText"] = .string("OK")
+      res.entries["headers"] = .map(vm(("content-type", .string("application/json"))))
+      res.entries["json"] = .nat({ () -> Value in .map(VMap()) } as NativeCall0)
+      res.entries["body"] = .string("{}")
+      return .map(res)
+    }
   }
 }

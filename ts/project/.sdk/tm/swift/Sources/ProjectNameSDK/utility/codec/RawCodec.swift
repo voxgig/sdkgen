@@ -2,20 +2,6 @@
 
 import Foundation
 
-private let rawMaxBuffer: Int64 = 16777216
-
-func maxBuffer(_ ctx: Context) -> Int64 {
-  for val in [gp(ctx.options, "maxBuffer"), gp(SdkSchema.optspec, "maxBuffer")] {
-    if let n = val.asInt, 0 <= n {
-      return n
-    }
-    if let d = val.asDouble, d.isFinite, 0 <= d {
-      return Int64(d)
-    }
-  }
-  return rawMaxBuffer
-}
-
 private func rawTooLarge(_ ctx: Context, _ code: String, _ max: Int64, _ declared: Int64?)
   -> ProjectNameError
 {

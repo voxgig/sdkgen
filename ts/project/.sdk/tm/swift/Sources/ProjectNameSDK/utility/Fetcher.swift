@@ -100,8 +100,9 @@ private func withoutCredentials(_ ctx: Context?, _ fetchdef: VMap) -> VMap {
 // the answer. Another origin is not sent the request's credentials.
 func defaultHttpFetch(_ fullurl: String, _ fetchdef: VMap, _ ctx: Context? = nil) throws -> Value {
   let raw = gp(fetchdef, "method").asString ?? "GET"
-  let method = raw.isEmpty ? "GET" : raw.uppercased()
-  let follow = (method == "GET" || method == "HEAD") && gp(fetchdef, "redirect").asString != "manual"
+  var method = raw.isEmpty ? "GET" : raw.uppercased()
+  let manual = gp(fetchdef, "redirect").asString == "manual"
+  let transfer = transferOf(ctx, fetchdef)
   var url = fullurl
   var def = fetchdef
   var hops = 0
@@ -110,13 +111,51 @@ func defaultHttpFetch(_ fullurl: String, _ fetchdef: VMap, _ ctx: Context? = nil
       throw refused
     }
     let res = try sendOnce(url, def, ctx)
+    let follow = !manual && (transfer != nil || method == "GET" || method == "HEAD")
     guard follow, hops < redirectMax, let status = gp(res, "status").asInt,
       redirectStatus.contains(status), let location = gp(gp(res, "headers"), "location").asString,
       let next = resolveLocation(url, location)
     else {
       return res
     }
-    if redirectOrigin(next) != redirectOrigin(url) {
+    let cross = redirectOrigin(next) != redirectOrigin(url)
+
+    // A file transfer decides each hop for itself: a 303, or a 301 or 302 to
+    // a POST, becomes a GET without the body, as a platform would.
+    if let transfer = transfer {
+      let toget = 303 == status ? method != "HEAD" && method != "GET" :
+        method == "POST" && 307 != status && 308 != status
+      let body = toget ? Value.noval : gp(def, "body")
+      if cross {
+        registerCapability(ctx, next)
+      }
+      let resent = isNil(body) ? (body: Value.noval, spent: false) : resendBody(def)
+      if let why = hopRefusal(ctx, transfer, def, url, next) ??
+        (resent.spent ? "its body, a stream, cannot be sent again" : nil)
+      {
+        (gp(res, "cancel").asNative as? () -> Void)?()
+        throw redirectRefused(ctx, status, why)
+      }
+      (gp(res, "cancel").asNative as? () -> Void)?()
+      let nextdef = cross ? withoutCredentials(ctx, def) : VMap(def.entries)
+      if toget, let headers = gp(nextdef, "headers").asMap {
+        let kept = VMap(headers.entries)
+        for key in headers.entries.keys where key.lowercased().hasPrefix("content-") {
+          _ = kept.entries.removeValue(forKey: key)
+        }
+        nextdef.entries["headers"] = .map(kept)
+      }
+      if toget {
+        method = "GET"
+        nextdef.entries["method"] = .string("GET")
+      }
+      if isNil(resent.body) {
+        _ = nextdef.entries.removeValue(forKey: "body")
+      } else {
+        nextdef.entries["body"] = resent.body
+      }
+      def = nextdef
+    } else if cross {
       if !isNil(gp(def, "body")) {
         return res
       }
@@ -179,6 +218,10 @@ private func sendOnce(_ fullurl: String, _ fetchdef: VMap, _ ctx: Context?) thro
   req.httpShouldHandleCookies = false
 
   let raw = gpath(ctx?.point, "response", "kind").asString == "raw"
+  let transfer = transferOf(ctx, fetchdef)
+  let limits = transferLimits(ctx)
+  let watch = transfer == nil || (0 >= limits.connect && 0 >= limits.idle) ? nil :
+    TransferWatch(ctx, limits.connect, limits.idle)
   let signal = ctx?.ctrl.signal
   let aborted: () -> Error = {
     ctx?.makeError("request_aborted", "The request was aborted.") ??
@@ -189,8 +232,10 @@ private func sendOnce(_ fullurl: String, _ fetchdef: VMap, _ ctx: Context?) thro
   var http: HTTPURLResponse? = nil
   var exchange: Response.Exchange? = nil
 
-  if raw {
-    let streamed = Response.Exchange()
+  // A file transfer is read as it arrives, under its connect and idle
+  // limits, which replace any deadline on the whole exchange.
+  if raw || transfer != nil {
+    let streamed = Response.Exchange(watch)
     http = try streamed.start(req, signal, aborted)
     exchange = streamed
   } else {
@@ -227,7 +272,7 @@ private func sendOnce(_ fullurl: String, _ fetchdef: VMap, _ ctx: Context?) thro
   // A raw success body is the raw codec's to read as it arrives; any other
   // answer to a raw point is read whole, as every answer is.
   if let streamed = exchange {
-    if 200 <= status, status < 300 {
+    if raw, 200 <= status, status < 300 {
       let reader: () throws -> Data? = { try streamed.next(signal, aborted) }
       let release: () -> Void = { streamed.cancel() }
       let m = VMap()
@@ -283,7 +328,8 @@ func fetcherUtil(_ ctx: Context, _ fullurl: String, _ fetchdef: VMap) throws -> 
   }
 
   if let fn = sysFetch.asNative as? SystemFetch {
-    return fn(fullurl, fetchdef)
+    return transferOf(ctx, fetchdef) == nil ? fn(fullurl, fetchdef) :
+      try timedTransfer(ctx, fetchdef) { def in fn(fullurl, def) }
   }
 
   throw ctx.makeError("fetch_invalid", "system.fetch is not a valid function")
@@ -295,6 +341,7 @@ extension Response {
   // queue, and the pipeline takes them in order, waiting for the next. Every
   // wait is short, so a caller's cancellation is seen while the body stalls.
   final class Exchange: NSObject, URLSessionDataDelegate {
+    private let watch: TransferWatch?
     private let lock = NSLock()
     private let headed = DispatchSemaphore(value: 0)
     private let arrived = DispatchSemaphore(value: 0)
@@ -303,6 +350,11 @@ extension Response {
     private var failure: Error? = nil
     private var answer: URLResponse? = nil
     private var task: URLSessionDataTask? = nil
+
+    init(_ watch: TransferWatch? = nil) {
+      self.watch = watch
+      super.init()
+    }
 
     // Sends the request, and returns once the headers are in.
     func start(_ req: URLRequest, _ signal: (() -> Bool)?, _ aborted: () -> Error) throws
@@ -321,6 +373,10 @@ extension Response {
         if signal?() == true {
           cancel()
           throw aborted()
+        }
+        if let lapsed = watch?.lapsed() {
+          cancel()
+          throw lapsed
         }
       }
       lock.lock()
@@ -353,6 +409,10 @@ extension Response {
           cancel()
           throw aborted()
         }
+        if let lapsed = watch?.lapsed() {
+          cancel()
+          throw lapsed
+        }
         _ = arrived.wait(timeout: .now() + .milliseconds(50))
       }
     }
@@ -371,6 +431,7 @@ extension Response {
       lock.lock()
       answer = response
       lock.unlock()
+      watch?.moved()
       headed.signal()
       completionHandler(.allow)
     }
@@ -379,7 +440,15 @@ extension Response {
       lock.lock()
       chunks.append(data)
       lock.unlock()
+      watch?.moved()
       arrived.signal()
+    }
+
+    func urlSession(
+      _ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
+      totalBytesSent: Int64, totalBytesExpectedToSend: Int64
+    ) {
+      watch?.moved()
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {

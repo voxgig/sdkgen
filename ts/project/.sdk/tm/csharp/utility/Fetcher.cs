@@ -31,8 +31,9 @@ public static partial class SdkUtility
     private static readonly HttpClient DefaultHttpClient = new(CookielessHandler());
 
     // A file transfer is sent and read as the bytes are stored: no decoding,
-    // so the binary feature sees an encoded answer and refuses it, and no
-    // deadline on the whole exchange, which a large file would outlast.
+    // so the binary feature sees an encoded answer and refuses it. Its
+    // connect and idle limits replace HttpClient's deadline on the whole
+    // exchange, which a large file would outlast; a record request keeps it.
     private static readonly HttpClient TransferHttpClient = new(new HttpClientHandler
     {
         AllowAutoRedirect = false,
@@ -150,12 +151,6 @@ public static partial class SdkUtility
                 return res;
             }
 
-            // As HttpClient refused to: from https to any other scheme.
-            if (here.Scheme == Uri.UriSchemeHttps && next.Scheme != Uri.UriSchemeHttps)
-            {
-                return res;
-            }
-
             // As HttpClient rewrote it: a 303, and any other but a 307 or 308
             // answering a POST, become a GET without the body.
             method = method.ToUpperInvariant();
@@ -164,11 +159,39 @@ public static partial class SdkUtility
             var cross = !SameOrigin(here, next);
             var body = toget ? null : def.GetValueOrDefault("body");
 
-            // A stream is read once, so it cannot be sent again either.
-            if (body != null && (cross || body is Stream))
+            // A file transfer decides each hop for itself.
+            var transfer = TransferOf(ctx, def);
+            if (transfer != null)
             {
-                return res;
+                if (cross)
+                {
+                    RegisterCapability(ctx, next);
+                }
+                var resent = body == null ? (Body: (object?)null, Spent: false) : ResendBody(def);
+                var why = HopRefusal(ctx, transfer, def, here, next) ??
+                    (resent.Spent ? "its body, a stream, cannot be sent again" : null);
+                if (why != null)
+                {
+                    Release(res);
+                    throw RedirectRefused(ctx, status, why);
+                }
+                body = resent.Body;
             }
+            else
+            {
+                // As HttpClient refused to: from https to any other scheme.
+                if (here.Scheme == Uri.UriSchemeHttps && next.Scheme != Uri.UriSchemeHttps)
+                {
+                    return res;
+                }
+
+                // A stream is read once, so it cannot be sent again either.
+                if (body != null && (cross || body is Stream))
+                {
+                    return res;
+                }
+            }
+            Release(res);
 
             var headers = new Dictionary<string, object?>();
             if (def.GetValueOrDefault("headers") is Dictionary<string, object?> held)
@@ -194,7 +217,19 @@ public static partial class SdkUtility
             {
                 def.Remove("body");
             }
+            else
+            {
+                def["body"] = body;
+            }
             url = next.AbsoluteUri;
+        }
+    }
+
+    private static void Release(Dictionary<string, object?> res)
+    {
+        if (res.GetValueOrDefault("body") is Stream unread)
+        {
+            unread.Dispose();
         }
     }
 
@@ -371,20 +406,24 @@ public static partial class SdkUtility
 
         var sysFetch = StructUtils.GetPath(options, StructUtils.Jt("system", "fetch"));
 
+        Func<Dictionary<string, object?>, object?> send;
         if (sysFetch == null)
         {
-            return DefaultHttpFetch(fullurl, fetchdef, ctx);
+            send = def => DefaultHttpFetch(fullurl, def, ctx);
+        }
+        else if (sysFetch is Func<string, Dictionary<string, object?>, Dictionary<string, object?>> fetchFunc)
+        {
+            send = def => fetchFunc(fullurl, def);
+        }
+        else if (sysFetch is Func<string, Dictionary<string, object?>, object?> fetchFuncAny)
+        {
+            send = def => fetchFuncAny(fullurl, def);
+        }
+        else
+        {
+            throw ctx.MakeError("fetch_invalid", "system.fetch is not a valid function");
         }
 
-        if (sysFetch is Func<string, Dictionary<string, object?>, Dictionary<string, object?>> fetchFunc)
-        {
-            return fetchFunc(fullurl, fetchdef);
-        }
-        if (sysFetch is Func<string, Dictionary<string, object?>, object?> fetchFuncAny)
-        {
-            return fetchFuncAny(fullurl, fetchdef);
-        }
-
-        throw ctx.MakeError("fetch_invalid", "system.fetch is not a valid function");
+        return TransferOf(ctx, fetchdef) == null ? send(fetchdef) : TimedTransfer(ctx, fetchdef, send);
     }
 }

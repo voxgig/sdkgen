@@ -41,7 +41,7 @@ extension BinaryPlugin {
   }
 
   // Content read as it is sent, once: an InputStream, an array of Data or of
-  // String, or a () -> Data? that answers nil at the end. It is never buffered
+  // String, or a () -> Data?, throwing or not, that answers nil at the end. It is never buffered
   // to be sent again.
   final class StreamSource: BinarySourceBase {
     private let next: () throws -> Data?
@@ -66,6 +66,8 @@ extension BinaryPlugin {
           return Data(texts[at - 1].utf8)
         }
       } else if let each = from as? (() -> Data?) {
+        next = each
+      } else if let each = from as? (() throws -> Data?) {
         next = each
       } else {
         throw ctx.makeError("binary_source_refused", "BinarySource.stream() takes an InputStream, " +

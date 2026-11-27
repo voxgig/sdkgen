@@ -107,10 +107,11 @@ public static partial class SdkUtility
         return headers;
     }
 
-    // Bytes, a Stream, a source or a string, sent as they are. A Stream can be
-    // read once, so it is read here, before the first attempt, and a retry
-    // sends the same bytes again.
-    internal static object? RawBodyOf(Dictionary<string, object?>? sources)
+    // Bytes, a Stream, a source or a string, sent as they are. A caller's bare
+    // Stream, or enumerable of byte arrays, can be read once, so it is read
+    // here, within maxBuffer, before the first attempt, and a retry sends the
+    // same bytes again. A source's stream is never buffered.
+    internal static object? RawBodyOf(Context ctx, Dictionary<string, object?>? sources)
     {
         var body = sources != null && sources.TryGetValue(RawBody, out var found) ? found : null;
         if (body is BinarySource source)
@@ -121,12 +122,77 @@ public static partial class SdkUtility
         {
             return new BodyPlan(new List<object> { streamed }, streamed.Type);
         }
-        if (body is Stream stream)
+        if (body is Stream || body is IEnumerable<byte[]>)
         {
-            using var buffer = new MemoryStream();
-            stream.CopyTo(buffer);
-            return buffer.ToArray();
+            var max = MaxBuffer(ctx);
+            return ReadWithin(body, max) ?? throw ctx.MakeError("binary_too_large",
+                "A stream given as the body is read into memory before it is sent, and this one " +
+                "is longer than maxBuffer (" + max + " bytes): send it as BinarySource.Stream(...), " +
+                "which the binary feature streams.");
         }
         return body;
+    }
+
+    private const long RawMaxBuffer = 16777216;
+
+    // The bound on a body held in memory: the client's maxBuffer, else the schema's.
+    internal static long MaxBuffer(Context ctx)
+    {
+        foreach (var val in new[]
+        {
+            StructUtils.GetProp(ctx.Options, "maxBuffer"),
+            SdkSchema.Optspec.GetValueOrDefault("maxBuffer"),
+        })
+        {
+            var n = val switch
+            {
+                int i => i,
+                long l => l,
+                double d when double.IsFinite(d) => (long)d,
+                _ => -1L,
+            };
+            if (0 <= n)
+            {
+                return n;
+            }
+        }
+        return RawMaxBuffer;
+    }
+
+    // The whole of a bare stream, or null once past `max` bytes, read no further.
+    private static byte[]? ReadWithin(object body, long max)
+    {
+        using var buffer = new MemoryStream();
+        if (body is Stream stream)
+        {
+            var chunk = new byte[65536];
+            try
+            {
+                int n;
+                while (0 < (n = stream.Read(chunk, 0, chunk.Length)))
+                {
+                    if (max < buffer.Length + n)
+                    {
+                        return null;
+                    }
+                    buffer.Write(chunk, 0, n);
+                }
+            }
+            finally
+            {
+                stream.Dispose();
+            }
+            return buffer.ToArray();
+        }
+        using var parts = ((IEnumerable<byte[]>)body).GetEnumerator();
+        while (parts.MoveNext())
+        {
+            if (max < buffer.Length + parts.Current.Length)
+            {
+                return null;
+            }
+            buffer.Write(parts.Current, 0, parts.Current.Length);
+        }
+        return buffer.ToArray();
     }
 }

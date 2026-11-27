@@ -39,13 +39,14 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
     let value: String?
   }
 
-  // The last transfer's answer per slot, for an entity while it lives.
-  private final class Seen {
-    weak var entity: AnyObject?
-    var slots: [String: VMap] = [:]
+  // The mark a transfer record of this feature's carries, by identity: no
+  // table of records outlives one, and an object's identifier, reused once
+  // it is gone, is never what tells them apart.
+  private final class Mark {
+    weak var owner: BinaryFeature?
 
-    init(_ entity: AnyObject) {
-      self.entity = entity
+    init(_ owner: BinaryFeature) {
+      self.owner = owner
     }
   }
 
@@ -57,8 +58,6 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
 
   private var options = VMap()
   private var plugins: [String: BinaryPlugin] = [:]
-  private var mine = Set<ObjectIdentifier>()
-  private var seen: [ObjectIdentifier: Seen] = [:]
   private let lock = NSLock()
 
   public override init() {
@@ -100,9 +99,7 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
   public func info(_ entity: AnyObject, _ slot: String) -> VMap? {
     lock.lock()
     defer { lock.unlock() }
-    guard let record = seen[ObjectIdentifier(entity)], record.entity === entity,
-      let info = record.slots[slot]
-    else {
+    guard let info = (entity as? ProjectNameEntityBase)?.binaryInfo[slot] else {
       return nil
     }
     return clone(.map(info)).asMap
@@ -294,9 +291,7 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
   }
 
   private func isMine(_ transfer: VMap) -> Bool {
-    lock.lock()
-    defer { lock.unlock() }
-    return mine.contains(ObjectIdentifier(transfer))
+    return (transfer.entries["mark$"]?.asNative as? Mark)?.owner === self
   }
 
   private func withTransfer(_ ctrl: VMap?, _ transfer: VMap) -> VMap {
@@ -334,9 +329,7 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
       }
     }
     transfer.entries["tick"] = .nat(tick)
-    lock.lock()
-    mine.insert(ObjectIdentifier(transfer))
-    lock.unlock()
+    transfer.entries["mark$"] = .nat(Mark(self))
     return transfer
   }
 
@@ -385,15 +378,7 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
     }
     lock.lock()
     defer { lock.unlock() }
-    let key = ObjectIdentifier(call.entity)
-    if let record = seen[key], record.entity === call.entity {
-      record.slots[call.slot] = info
-    } else {
-      let record = Seen(call.entity)
-      record.slots[call.slot] = info
-      seen = seen.filter { $0.value.entity != nil }
-      seen[key] = record
-    }
+    call.entity.binaryInfo[call.slot] = info
   }
 
   private func receive(

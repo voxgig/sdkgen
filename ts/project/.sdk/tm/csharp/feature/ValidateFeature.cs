@@ -18,6 +18,8 @@
 // schemas, no enums, formats or bounds, so this checks the shape the model
 // knows and nothing more.
 
+using ProjectNameSdk.Util;
+
 using Voxgig.Struct;
 
 using static ProjectNameSdk.Feature.FeatureOptions;
@@ -89,7 +91,9 @@ public class ValidateFeature : BaseFeature
             return;
         }
 
-        var errs = Check(ctx, Payload(ctx, opname), opspec, "request");
+        var payload = Payload(ctx, opname);
+        var (checkedSpec, errs) = LiftedContent(ctx, opspec, payload);
+        errs.AddRange(Check(ctx, payload, checkedSpec, "request"));
         if (errs.Count == 0 || "report" == _mode)
         {
             return;
@@ -210,6 +214,64 @@ public class ValidateFeature : BaseFeature
         outmap.Remove("$body");
 
         return outmap;
+    }
+
+    private static readonly string ANY = ((char)96) + "$ANY" + ((char)96);
+
+    // A binary field's value was lifted out of the data before this hook: it
+    // is checked as file content and described in the payload, never typed
+    // as text.
+    private static (object? Spec, List<string> Errs) LiftedContent(Context ctx, object? opspec,
+        Dictionary<string, object?> payload)
+    {
+        var errs = new List<string>();
+        var names = (ctx.Sources ?? new Dictionary<string, object?>()).Keys
+            .Where(name => SdkUtility.RawBody != name).ToList();
+        if (names.Count == 0 || opspec is not Dictionary<string, object?> given)
+        {
+            return (opspec, errs);
+        }
+        var spec = new Dictionary<string, object?>(given);
+        foreach (var name in names)
+        {
+            var value = ctx.Sources![name];
+            var desc = DescribeContent(value);
+            if (desc == null)
+            {
+                errs.Add("Expected field " + name + " to be file content (a binary source, bytes or " +
+                    "a string), but found " + (value is List<object?> ? "a list holding other values" :
+                        value == null ? "null" : value.GetType().Name) + ".");
+            }
+            spec[name] = ANY;
+            payload[name] = desc;
+        }
+        return (spec, errs);
+    }
+
+    private static object? DescribeContent(object? value)
+    {
+        switch (value)
+        {
+            case List<object?> list:
+                var items = list.Where(item => item != null).Select(DescribeContent).ToList();
+                return items.Contains(null) ? null : items.Cast<object?>().ToList();
+            case BinarySourceBase source:
+                return source.Describe();
+            case byte[] bytes:
+                return new Dictionary<string, object?> { ["binary$"] = "bytes", ["size"] = bytes.LongLength };
+            case ReadOnlyMemory<byte> memory:
+                return new Dictionary<string, object?> { ["binary$"] = "bytes", ["size"] = (long)memory.Length };
+            case string text:
+                return new Dictionary<string, object?>
+                {
+                    ["binary$"] = "bytes",
+                    ["size"] = (long)System.Text.Encoding.UTF8.GetByteCount(text),
+                };
+            case Stream:
+                return new Dictionary<string, object?> { ["binary$"] = "stream" };
+            default:
+                return null;
+        }
     }
 
     private Dictionary<string, object?>? EntitySpec(Context ctx)

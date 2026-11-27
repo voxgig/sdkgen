@@ -78,6 +78,14 @@ public abstract class ProjectNameEntityBase : IEntity
     {
         if (newdata != null)
         {
+            // A record never holds bytes or a source: they move with an operation.
+            var stray = global::ProjectNameSdk.Util.SdkUtility.SourceIn(newdata);
+            if (stray != null)
+            {
+                throw entctx.MakeError("binary_source_refused", "A binary source was passed to " +
+                    "Data() in \"" + stray + "\": a record never holds one. Send it with the " +
+                    "operation that declares the field, or with entity.Binary(slot).Put().");
+            }
             var cloned = StructUtils.Clone(newdata);
             data = (object?)Helpers.ToMapAny(cloned) ?? cloned;
             utility.FeatureHook(entctx, "SetData");

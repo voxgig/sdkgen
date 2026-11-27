@@ -33,6 +33,11 @@ func makeErrorUtil(_ ctx: Context, _ err: Error?) throws -> Value {
 
   _ = cleanUtil(ctx, .nat(sdkErr))
 
+  if let inner = e as? ProjectNameError {
+    sdkErr.timeout = inner.timeout
+    sdkErr.cause = inner.cause
+  }
+
   // The HTTP status at the top level, so a consumer can branch on
   // err.status instead of reaching into err.resultVal.
   sdkErr.status = result.status

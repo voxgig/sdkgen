@@ -520,6 +520,35 @@ public class BinaryTest
         ["system"] = new Dictionary<string, object?> { ["fetch"] = ShortFetch() },
     };
 
+    // A transport that keeps each fetch definition it is handed and answers 200.
+    private static (List<Dictionary<string, object?>> Defs,
+        Func<string, Dictionary<string, object?>, Dictionary<string, object?>> Fetch) Recording()
+    {
+        var defs = new List<Dictionary<string, object?>>();
+        return (defs, (url, def) =>
+        {
+            defs.Add(def);
+            if (def.GetValueOrDefault("body") is Stream body)
+            {
+                body.CopyTo(Stream.Null);
+            }
+            return new Dictionary<string, object?>
+            {
+                ["status"] = 200,
+                ["statusText"] = "OK",
+                ["headers"] = new Dictionary<string, object?> { ["content-type"] = "application/json" },
+                ["json"] = (Func<object?>)(() => new Dictionary<string, object?>()),
+                ["body"] = "{}",
+            };
+        });
+    }
+
+    private static IEnumerable<byte[]> Breaking()
+    {
+        yield return new byte[65536];
+        throw new IOException("the source broke mid-send");
+    }
+
     private static Dictionary<string, object?> Map(params (string, object?)[] pairs)
     {
         var out_ = new Dictionary<string, object?>();
@@ -946,8 +975,58 @@ public class BinaryTest
             });
         }
 
+        if (Has("fs"))
+        {
+            Add("a file upload is marked a transfer, with a reopen for another attempt", net =>
+            {
+                var file = Path.Combine(Tmpdir(), "again.bin");
+                File.WriteAllBytes(file, content);
+                var (defs, fetch) = Recording();
+                var sdk = Client(net, null, Map(("system", Map(("fetch", fetch)))));
+                var (_, h) = HandleOf(sdk, slot);
+                h.Put(BinarySource.Path(sdk, file));
+                var transfer = defs[0].GetValueOrDefault("transfer") as Dictionary<string, object?>;
+                Check("write".Equals(transfer?.GetValueOrDefault("direction")), Text(transfer?.Keys));
+                var reopen = defs[0].GetValueOrDefault("reopen") as Func<Stream>;
+                Check(reopen != null, "no reopen");
+                using var again = new MemoryStream();
+                reopen!().CopyTo(again);
+                Check(again.ToArray().SequenceEqual(content), "reopen() differs");
+            });
+        }
+
         if (Has("stream"))
         {
+            Add("a streamed upload is marked a transfer, with no reopen", net =>
+            {
+                var (defs, fetch) = Recording();
+                var sdk = Client(net, null, Map(("system", Map(("fetch", fetch)))));
+                var (_, h) = HandleOf(sdk, slot);
+                h.Put(BinarySource.Stream(sdk, new List<byte[]> { content }));
+                var transfer = defs[0].GetValueOrDefault("transfer") as Dictionary<string, object?>;
+                Check("write".Equals(transfer?.GetValueOrDefault("direction")), "direction");
+                Check(slot.Name.Equals(transfer?.GetValueOrDefault("slot")), "slot");
+                Check(!defs[0].ContainsKey("reopen"), "a stream has a reopen");
+            });
+
+            Add("a stream source past maxBuffer still moves, unbuffered", net =>
+            {
+                var sdk = Client(net, null, Map(("maxBuffer", 1024)));
+                var (_, h) = HandleOf(sdk, slot);
+                h.Put(BinarySource.Stream(sdk, Enumerable.Range(0, 64)
+                    .Select(i => Enumerable.Repeat((byte)i, 512).ToArray()).ToList()));
+                Check(64 * 512 == net.Seen()[0].Body.Length, "length " + net.Seen()[0].Body.Length);
+                Check(63 == net.Seen()[0].Body[64 * 512 - 1], "the last byte");
+            });
+
+            Add("a source that fails mid-send under its transfer limits reports its own error", net =>
+            {
+                var sdk = Client(net, Map(("idle", 5000), ("connect", 5000)));
+                var (_, h) = HandleOf(sdk, slot);
+                var err = Refused(() => h.Put(BinarySource.Stream(sdk, Breaking())));
+                Check(err.Message.Contains("the source broke mid-send"), err.Message);
+            });
+
             Add("Put() streams a source once, and refuses it spent", net =>
             {
                 var sdk = Client(net);
@@ -1055,6 +1134,206 @@ public class BinaryTest
         }
 
         var line = "binary: ran " + ran + " case(s), " + failures.Count + " failed";
+        Console.WriteLine(line);
+        _out.WriteLine(line);
+        foreach (var failure in failures)
+        {
+            _out.WriteLine("FAILED " + failure);
+        }
+
+        Assert.True(0 < cases.Count, "no binary slot was found");
+        Assert.Empty(failures);
+    }
+    private const int Store = 1000;
+
+    private static byte[] Seeded(Slot slot)
+    {
+        var bytes = new byte[Store];
+        for (var i = 0; i < Store; i++)
+        {
+            bytes[i] = (byte)((i * 13 + slot.Name.Length) & 255);
+        }
+        return bytes;
+    }
+
+    // A test client whose slot holds the seeded bytes, served as the point declares.
+    private static ProjectNameSDK Offline(Slot slot, string? digest = null)
+    {
+        var media = ((slot.Point.GetValueOrDefault("response") ?? slot.Point.GetValueOrDefault("body"))
+            as Dictionary<string, object?>)?.GetValueOrDefault("media") as string ?? "application/octet-stream";
+        var seed = Map(("data", Seeded(slot).Select(b => (object?)(int)b).ToList()), ("type", media));
+        if (digest != null)
+        {
+            seed["digest"] = digest;
+        }
+        return ProjectNameSDK.TestSDK(Map(
+            ("entity", Map((slot.Entity, Map(("p1", Params(slot.Point)))))),
+            ("binary", Map((slot.Entity, Map(("p1", Map(("" == slot.Name ? "$body" : slot.Name, seed)))))))),
+            Map(("feature", Map(("binary", Map(("active", true)))))));
+    }
+
+    private static List<(string Name, Action Run)> StoreCases()
+    {
+        var (read, write, _) = Slots();
+        var out_ = new List<(string, Action)>();
+        void Add(Slot slot, string name, Action run) =>
+            out_.Add((slot.Entity + ":" + ("" == slot.Name ? "(unnamed)" : slot.Name) + ": " + name, run));
+
+        foreach (var slot in read)
+        {
+            Add(slot, "Bytes() reads the seeded slot, verified where it can be", () =>
+            {
+                var (_, h) = HandleOf(Offline(slot), slot);
+                Check(h.Bytes().SequenceEqual(Seeded(slot)), "the seed differs");
+                var info = h.Info()!;
+                Check(Equals((long)Store, info["size"]), Text(info));
+                Check(Regex.IsMatch(info["etag"] as string ?? "", "^\"[0-9a-f]{32}\"$"), Text(info["etag"]));
+                Check(Equals(Has("digest"), (info.GetValueOrDefault("digest") as Dictionary<string, object?>)
+                    ?.GetValueOrDefault("verified")), Text(info));
+            });
+
+            Add(slot, "Info() still answers after a collection, while the entity lives", () =>
+            {
+                var (ent, h) = HandleOf(Offline(slot), slot);
+                h.Bytes();
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                GC.Collect();
+                Check(h.Info() != null && Equals((long)Store, h.Info()!["size"]), "the info was lost");
+                GC.KeepAlive(ent);
+            });
+
+            Add(slot, "Bytes() reads a range of each form", () =>
+            {
+                var (_, h) = HandleOf(Offline(slot), slot);
+                Check(h.Bytes(Map(("range", Map(("start", 10), ("length", 5))))).SequenceEqual(Seeded(slot)[10..15]),
+                    "start/length");
+                var span = h.Info()!["range"] as Dictionary<string, object?>;
+                Check(Equals(10L, span?["start"]) && Equals(14L, span?["end"]) && Equals((long)Store, span?["total"]),
+                    Text(span));
+                Check(h.Bytes(Map(("range", Map(("last", 4))))).SequenceEqual(Seeded(slot)[(Store - 4)..]), "last");
+            });
+
+            Add(slot, "ifMatch reads the version named, and refuses another", () =>
+            {
+                var (_, h) = HandleOf(Offline(slot), slot);
+                h.Bytes();
+                var etag = h.Info()!["etag"];
+                Check(h.Bytes(Map(("ifMatch", etag))).SequenceEqual(Seeded(slot)), "ifMatch");
+                Check(412 == Refused(() => h.Bytes(Map(("ifMatch", "\"other\"")))).Status, "412");
+            });
+
+            Add(slot, "a seeded digest that does not match fails closed", () =>
+            {
+                var (_, h) = HandleOf(Offline(slot, Sha("sha-256", Encoding.UTF8.GetBytes("not the content"))), slot);
+                if (Has("digest"))
+                {
+                    Check("binary_digest_mismatch" == Refused(() => h.Bytes()).Code, "mismatch");
+                }
+                else
+                {
+                    h.Bytes();
+                    Check(Equals(false, (h.Info()!.GetValueOrDefault("digest") as Dictionary<string, object?>)
+                        ?.GetValueOrDefault("verified")), "verified");
+                }
+            });
+
+            if (Has("stream"))
+            {
+                Add(slot, "Stream() and Pipe() read the slot", () =>
+                {
+                    var (_, h) = HandleOf(Offline(slot), slot);
+                    using var all = new MemoryStream();
+                    h.Stream().CopyTo(all);
+                    Check(all.ToArray().SequenceEqual(Seeded(slot)), "stream");
+                    var piped = new MemoryStream();
+                    h.Pipe((Action<byte[]>)(chunk => piped.Write(chunk)));
+                    Check(piped.ToArray().SequenceEqual(Seeded(slot)), "pipe");
+                });
+            }
+
+            if (Has("fs"))
+            {
+                Add(slot, "Save() writes the slot to a file", () =>
+                {
+                    var (ent, h) = HandleOf(Offline(slot), slot);
+                    var file = Path.Combine(Tmpdir(), "saved.bin");
+                    Check(ReferenceEquals(ent, h.Save(file)), "save entity");
+                    Check(File.ReadAllBytes(file).SequenceEqual(Seeded(slot)), "saved");
+                });
+            }
+        }
+
+        foreach (var slot in write)
+        {
+            var reading = read.FirstOrDefault(r => r.Entity == slot.Entity && r.Name == slot.Name);
+            if (reading == null)
+            {
+                continue;
+            }
+            var content = Latin1.GetBytes("stored\u0000ÿ" + slot.Name);
+
+            Add(slot, "Put() stores what Bytes() then reads, under its conditions", () =>
+            {
+                var sdk = Offline(reading);
+                var (_, h) = HandleOf(sdk, slot);
+                h.Bytes();
+                var before = h.Info()!["etag"];
+                Check(412 == Refused(() => h.Put(BinarySource.Bytes(content), Map(("ifMatch", "\"other\"")))).Status,
+                    "if-match other");
+                Check(412 == Refused(() => h.Put(BinarySource.Bytes(content), Map(("ifNoneMatch", "*")))).Status,
+                    "if-none-match");
+                h.Put(BinarySource.Bytes(content), Map(("ifMatch", before)));
+                Check(!Equals(before, h.Info()!["etag"]), "the stored version did not change");
+                Check(h.Bytes().SequenceEqual(content), "read back");
+            });
+
+            if (Has("digest"))
+            {
+                Add(slot, "Put() with a digest is checked by the store", () =>
+                {
+                    var sdk = Offline(reading);
+                    var (_, h) = HandleOf(sdk, slot);
+                    h.Put(BinarySource.Bytes(content), Map(("digest", "sha-256")));
+                    Check(h.Bytes().SequenceEqual(content), "read back");
+                });
+            }
+
+            if (Has("stream"))
+            {
+                Add(slot, "Put() of a stream source stores it whole", () =>
+                {
+                    var sdk = Offline(reading);
+                    var (_, h) = HandleOf(sdk, slot);
+                    h.Put(BinarySource.Stream(sdk, new List<byte[]> { content[..3], content[3..] }));
+                    Check(h.Bytes().SequenceEqual(content), "read back");
+                });
+            }
+        }
+        return out_;
+    }
+
+    // The same handle in test mode, against the test feature's byte store: no
+    // listener, every slot seeded or written through the feature itself.
+    [Fact]
+    public void TheStoreAnswersEverySlotOffline()
+    {
+        var cases = StoreCases();
+        var failures = new List<string>();
+        foreach (var (name, run) in cases)
+        {
+            try
+            {
+                run();
+                _out.WriteLine("ok " + name);
+            }
+            catch (Exception err)
+            {
+                failures.Add(name + ": " + Unwrapped(err));
+            }
+        }
+
+        var line = "binary: store ran " + cases.Count + " case(s), " + failures.Count + " failed";
         Console.WriteLine(line);
         _out.WriteLine(line);
         foreach (var failure in failures)

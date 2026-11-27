@@ -59,6 +59,12 @@ public static partial class SdkUtility
     }
 
     // The path of the first source in a value, or null.
+    // The path of the first source anywhere in a value, or null.
+    internal static string? SourceIn(object? value)
+    {
+        return SourceAt(value, "", 0, new List<object>());
+    }
+
     private static string? SourceAt(object? value, string path, int depth, List<object> seen)
     {
         if (value == null || value is string || BinaryMaxDepth <= depth ||

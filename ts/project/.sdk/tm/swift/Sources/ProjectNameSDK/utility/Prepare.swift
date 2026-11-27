@@ -207,7 +207,7 @@ func prepareBodyUtil(_ ctx: Context) throws -> Value {
   let op = ctx.op!
   if op.input == "data" {
     try liftSources(ctx)
-    if isRawRequest(ctx.point) { return rawBodyOf(ctx.sources ?? VMap()) }
+    if isRawRequest(ctx.point) { return try rawBodyOf(ctx, ctx.sources ?? VMap()) }
     let body = ctx.utility!.transformRequest(ctx)
     if let kind = gpath(ctx.point, "body", "kind").asString, kind == "form" || kind == "multipart" {
       return try encodeBody(ctx, kind, body)

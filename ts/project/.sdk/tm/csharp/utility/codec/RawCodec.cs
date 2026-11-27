@@ -9,32 +9,7 @@ namespace ProjectNameSdk.Util;
 
 public static partial class SdkUtility
 {
-    private const long RawMaxBuffer = 16777216;
-
     private static readonly Regex RawDigits = new("^[0-9]+$");
-
-    internal static long MaxBuffer(Context ctx)
-    {
-        foreach (var val in new[]
-        {
-            StructUtils.GetProp(ctx.Options, "maxBuffer"),
-            SdkSchema.Optspec.GetValueOrDefault("maxBuffer"),
-        })
-        {
-            var n = val switch
-            {
-                int i => i,
-                long l => l,
-                double d when double.IsFinite(d) => (long)d,
-                _ => -1L,
-            };
-            if (0 <= n)
-            {
-                return n;
-            }
-        }
-        return RawMaxBuffer;
-    }
 
     private static void RawCancel(object? body)
     {

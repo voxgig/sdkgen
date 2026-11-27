@@ -14,6 +14,10 @@ open class ProjectNameEntityBase: Entity {
   var match = VMap()
   var entctx: Context!
 
+  // What the last transfer of each binary slot recorded: kept here, so it
+  // lives exactly as long as the entity.
+  var binaryInfo: [String: VMap] = [:]
+
   public init(_ client: ProjectNameSDK, _ entoptsIn: VMap?, _ name: String) {
     let entopts = entoptsIn ?? VMap()
     if entopts.entries["active"] == nil {
@@ -44,9 +48,21 @@ open class ProjectNameEntityBase: Entity {
     return m
   }
 
+  // A record never holds bytes or a source: they move with an operation. A
+  // non-throwing data() cannot raise the refusal, so the record stays as it
+  // was and dataRefusal says why; an operation then raises it.
+  public private(set) var dataRefusal: ProjectNameError? = nil
+
   @discardableResult
   public func data(_ newdata: Value?) -> Value {
+    if let nd = newdata, !isNil(nd), let stray = sourceIn(nd) {
+      dataRefusal = entctx.makeError("binary_source_refused", "A binary source was passed to " +
+        "data() in \"" + stray + "\": a record never holds one. Send it with the operation that " +
+        "declares the field, or with entity.binary(slot).put().")
+      return clone(data)
+    }
     if let nd = newdata, !isNil(nd) {
+      dataRefusal = nil
       data = clone(nd)
       utility.featureHook(entctx, "SetData")
     }
@@ -103,6 +119,11 @@ open class ProjectNameEntityBase: Entity {
 
 
   func runOp(_ ctx: Context, _ postDone: () -> Void) throws -> Value {
+    if let refused = dataRefusal {
+      dataRefusal = nil
+      return try utility.makeError(ctx, refused)
+    }
+
     // #PrePoint-Hook
 
     do {
