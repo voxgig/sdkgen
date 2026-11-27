@@ -760,6 +760,24 @@ describe('feature:audit', () => {
 })
 
 
+
+describe('feature:telemetry+debug+audit', () => {
+
+  test("one operation's span, debug entry and audit record carry its context id", async () => {
+    const h = makeClient({ features: [{ name: 'telemetry' }, { name: 'debug' }, { name: 'audit' }] })
+    await h.op({ op: 'load' })
+    await h.op({ op: 'list' })
+    const ids = (recs: any[]) => recs.map((rec: any) => rec.correlationId)
+    const calls = ids(h.client._audit.records)
+    deepStrictEqual(calls.length, 2)
+    ok(calls.every((id: any) => 'string' === typeof id && '' !== id), JSON.stringify(calls))
+    ok(calls[0] !== calls[1], 'each operation has its own id')
+    deepStrictEqual(ids(h.client._telemetry.spans), calls)
+    deepStrictEqual(ids(h.client._debug.entries), calls)
+  })
+})
+
+
 describe('feature:clienttrack', () => {
 
   test('stamps stable client id and unique request ids', async () => {
@@ -2254,6 +2272,70 @@ describe('feature:action-keys', () => {
     strictEqual(pointFor('episode.load', AUDIO), 'audio')
     strictEqual(pointFor('episode.load:video', AUDIO), 'point_op_allow')
     strictEqual(pointFor('list', { id: 'e1' }), 'point_op_allow')
+  })
+
+  // A registered secret as the action: what a consumer reads carries it
+  // cleaned, and a rule naming the raw action still decides.
+  const SECRET = 'act10n-s3cret-canary'
+  const SECRET_CALL = { $action: SECRET, id: 'e1' }
+  const withSecret = (h: any) => {
+    h.utility.cleanAdd(h.rootctx, SECRET)
+    return h
+  }
+  const leaks = (bucket: any) => Object.keys(bucket).filter((k) => k.includes(SECRET))
+
+  test('rbac: the record carries the action cleaned', async () => {
+    const h = withSecret(makeClient({
+      features: [{ name: 'rbac', options: { rules: { ['episode.load:' + SECRET]: 'never' }, permissions: [] } }],
+    }))
+    strictEqual((await h.op({ entity: 'episode', op: 'load', reqmatch: SECRET_CALL })).error.code,
+      'rbac_denied')
+    strictEqual(h.client._rbac.last.action, '[redacted]')
+    ok(!JSON.stringify(h.client._rbac.last).includes(SECRET))
+    strictEqual(h.client._rbac.denied, 1)
+  })
+
+  test('metrics: a bucket name carries the action cleaned', async () => {
+    const h = withSecret(makeClient({ features: [{ name: 'metrics' }] }))
+    await h.op({ entity: 'episode', op: 'load', reqmatch: SECRET_CALL })
+    deepStrictEqual(leaks(h.client._metrics.ops), [])
+    strictEqual(h.client._metrics.ops['episode.load:[redacted]'].count, 1)
+  })
+
+  test('cost: a bucket name carries the action cleaned, priced by the raw action', async () => {
+    const h = withSecret(makeClient({
+      features: [{ name: 'cost', options: { rates: { ['episode.load:' + SECRET]: 7, 'episode.load': 1 } } }],
+    }))
+    await h.op({ entity: 'episode', op: 'load', reqmatch: SECRET_CALL })
+    deepStrictEqual(leaks(h.client._cost.ops), [])
+    deepStrictEqual(h.client._cost.ops['episode.load:[redacted]'], { calls: 1, amount: 7 })
+  })
+
+  test('an action under a sensitive key name is filed and recorded under the mask', async () => {
+    const h = makeClient({
+      options: { clean: { keys: 'action' } },
+      features: [
+        { name: 'metrics' },
+        { name: 'cost', options: { rates: { 'episode.load:audio': 5, 'episode.load': 1 } } },
+        { name: 'rbac', options: { rules: { 'episode.load:audio': 'audio' }, permissions: ['audio'] } },
+      ],
+    })
+    strictEqual((await h.op({ entity: 'episode', op: 'load', reqmatch: AUDIO })).ok, true)
+    strictEqual(h.client._rbac.last.required, 'audio')
+    strictEqual(h.client._rbac.last.action, '[redacted]')
+    deepStrictEqual(Object.keys(h.client._metrics.ops), ['episode.load:[redacted]'])
+    deepStrictEqual(h.client._cost.ops['episode.load:[redacted]'], { calls: 1, amount: 5 })
+    ok(null == h.client._cost.ops['episode.load:audio'])
+  })
+
+  test('with clean off the action is kept as given', async () => {
+    const h = withSecret(makeClient({
+      features: [{ name: 'metrics' }, { name: 'rbac', options: { permissions: ['*'], rules: { '*': 'x' } } }],
+      options: { clean: { active: false } },
+    }))
+    await h.op({ entity: 'episode', op: 'load', reqmatch: SECRET_CALL })
+    strictEqual(h.client._metrics.ops['episode.load:' + SECRET].count, 1)
+    strictEqual(h.client._rbac.last.action, SECRET)
   })
 })
 

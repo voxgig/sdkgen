@@ -23,6 +23,7 @@ import static JAVAPACKAGE.sdktest.FeatureHarness.fhErrCode;
 import static JAVAPACKAGE.sdktest.FeatureHarness.fhF;
 import static JAVAPACKAGE.sdktest.FeatureHarness.fhHasFeature;
 import static JAVAPACKAGE.sdktest.FeatureHarness.fhMake;
+import static JAVAPACKAGE.sdktest.FeatureHarness.fhMakeWith;
 import static JAVAPACKAGE.sdktest.FeatureHarness.fhMap;
 import static JAVAPACKAGE.sdktest.FeatureHarness.fhOp;
 import static JAVAPACKAGE.sdktest.FeatureHarness.fhResponse;
@@ -758,6 +759,77 @@ public class FeatureTest {
     assertEquals(2.0, f.ops.get("episode.load:audio").amount);
   }
 
+  // The caller's action can carry a registered secret; what a consumer reads
+  // is cleaned, while a rule or rate still names the raw action.
+  static final String AK_SECRET = "SECRETACTION9";
+
+  static Map<String, Object> akSecret() {
+    return fhMap("$action", AK_SECRET, "id", "e1");
+  }
+
+  static void akNoSecret(String what, Iterable<String> keys) {
+    for (String key : keys) {
+      assertFalse(key.contains(AK_SECRET), what + " names the secret: " + key);
+    }
+  }
+
+  @Test
+  public void actionKeys_rbacCleansTheRecordedAction() {
+    assumeFeatures("rbac");
+    RbacFeature f = new RbacFeature();
+    FhHarness h = fhMakeWith(fhMap("apikey", AK_SECRET), null, fhF(f, fhMap(
+        "rules", fhMap("episode.load:" + AK_SECRET, "audio"),
+        "permissions", akList())));
+    assertEquals("rbac_denied",
+        fhErrCode(h.op(fhOp("load").entity("episode").reqmatch(akSecret())).err));
+    assertFalse(String.valueOf(f.last.get("action")).contains(AK_SECRET),
+        "the recorded action is the secret: " + f.last.get("action"));
+    assertEquals("[redacted]", f.last.get("action"));
+  }
+
+  @Test
+  public void actionKeys_metricsCleansTheBucketName() {
+    assumeFeatures("metrics");
+    MetricsFeature f = new MetricsFeature();
+    FhHarness h = fhMakeWith(fhMap("apikey", AK_SECRET), null, fhF(f, null));
+    h.op(fhOp("load").entity("episode").reqmatch(akSecret()));
+    h.op(fhOp("load").entity("episode").reqmatch(akAudio()));
+    akNoSecret("metrics.ops", f.ops.keySet());
+    assertEquals(1, f.ops.get("episode.load:[redacted]").count);
+    assertEquals(1, f.ops.get("episode.load:audio").count);
+  }
+
+  @Test
+  public void actionKeys_costCleansTheBucketName() {
+    assumeFeatures("cost");
+    CostFeature f = new CostFeature();
+    FhHarness h = fhMakeWith(fhMap("apikey", AK_SECRET), null, fhF(f, fhMap(
+        "rates", fhMap("episode.load:" + AK_SECRET, 7, "episode.load", 1))));
+    h.op(fhOp("load").entity("episode").reqmatch(akSecret()));
+    h.op(fhOp("load").entity("episode").reqmatch(akAudio()));
+    akNoSecret("cost.ops", f.ops.keySet());
+    assertEquals(7.0, f.ops.get("episode.load:[redacted]").amount);
+    assertEquals(1.0, f.ops.get("episode.load:audio").amount);
+  }
+
+  @Test
+  public void actionKeys_actionAsSensitiveKeyIsMasked() {
+    assumeFeatures("rbac", "metrics", "cost");
+    RbacFeature rbac = new RbacFeature();
+    MetricsFeature metrics = new MetricsFeature();
+    CostFeature cost = new CostFeature();
+    FhHarness h = fhMakeWith(fhMap("clean", fhMap("keys", "action")), null,
+        fhF(rbac, fhMap("rules", fhMap("episode.load:audio", "audio"),
+            "permissions", akList("audio"))),
+        fhF(metrics, null),
+        fhF(cost, fhMap("rates", fhMap("episode.load:audio", 5))));
+    FhOpResult res = h.op(fhOp("load").entity("episode").reqmatch(akAudio()));
+    assertTrue(res.ok, "expected the raw action's rule to grant: " + res.err);
+    assertEquals("[redacted]", rbac.last.get("action"));
+    assertEquals(1, metrics.ops.get("episode.load:[redacted]").count);
+    assertEquals(5.0, cost.ops.get("episode.load:[redacted]").amount);
+  }
+
   // --- metrics --------------------------------------------------------------------
 
   @Test
@@ -959,6 +1031,34 @@ public class FeatureTest {
     FhHarness h = fhMake(null, fhF(f, fhMap("active", false)));
     h.op(fhOp("load"));
     assertEquals(0, f.records.size(), "expected no records");
+  }
+
+  // --- one call, one id -----------------------------------------------------------
+
+  @Test
+  public void correlation_telemetryDebugAndAuditCarryOneCallsContextId() {
+    assumeFeatures("telemetry", "debug", "audit");
+    TelemetryFeature telemetry = new TelemetryFeature();
+    DebugFeature debug = new DebugFeature();
+    AuditFeature audit = new AuditFeature();
+    FhHarness h = fhMake(null, fhF(telemetry, null), fhF(debug, null), fhF(audit, null));
+    h.op(fhOp("load"));
+    h.op(fhOp("list"));
+    Function<List<Map<String, Object>>, List<Object>> ids = (recs) -> {
+      List<Object> out = new ArrayList<>();
+      for (Map<String, Object> rec : recs) {
+        out.add(rec.get("correlationId"));
+      }
+      return out;
+    };
+    List<Object> calls = ids.apply(audit.records);
+    assertEquals(2, calls.size(), "expected one audit record per call");
+    for (Object id : calls) {
+      assertTrue(id instanceof String && !"".equals(id), "expected a context id, got " + calls);
+    }
+    assertNotEquals(calls.get(0), calls.get(1), "expected a different id per call");
+    assertEquals(calls, ids.apply(telemetry.spans), "expected the spans to carry the audit ids");
+    assertEquals(calls, ids.apply(debug.entries), "expected the debug entries to carry the audit ids");
   }
 
   // --- clienttrack ----------------------------------------------------------------

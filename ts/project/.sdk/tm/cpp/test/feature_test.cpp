@@ -765,6 +765,82 @@ static void actionKeys_costPricedApart() {
   ASSERT_EQ_VAL(getp(f->last, "action"), Value("audio"), "expected last.action audio");
 }
 
+// An action that holds a registered secret (the client's apikey) is cleaned
+// wherever a consumer reads it, and still matched raw by a rule or a rate.
+static const std::string AK_SECRET = "ak-secret-action-canary-5d1e";
+static Value akSecretOpts() { return fhMap({{"apikey", Value(AK_SECRET)}}); }
+static Value akSecret() { return fhMap({{"$action", Value(AK_SECRET)}, {"id", Value("e1")}}); }
+
+template <typename M>
+static bool akKeysHoldSecret(const M& ops) {
+  for (const auto& kv : ops) if (kv.first.find(AK_SECRET) != std::string::npos) return true;
+  return false;
+}
+template <typename M>
+static bool akKeysHavePrefix(const M& ops, const std::string& prefix) {
+  for (const auto& kv : ops) if (0 == kv.first.rfind(prefix, 0)) return true;
+  return false;
+}
+
+static void actionKeys_rbacRecordCleansTheAction() {
+  if (!have({"rbac"})) return;
+  auto f = std::make_shared<RbacFeature>();
+  auto h = fhMakeOpts(akSecretOpts(), nullptr, {FF(f, fhMap({
+      {"rules", fhMap({{"episode.load:" + AK_SECRET, Value("secret")}})}, {"permissions", vlist()}}))});
+  ASSERT_EQ(fhErrCode(h->op(akLoad(akSecret())).err), std::string("rbac_denied"),
+            "expected the raw rule to decide");
+  Value got = getp(f->last, "action");
+  ASSERT_TRUE(got.is_string() && !got.as_string().empty(), "expected last.action to be set");
+  ASSERT_TRUE(got.is_string() && got.as_string().find(AK_SECRET) == std::string::npos,
+              "expected last.action to be masked");
+}
+
+static void actionKeys_metricsBucketCleansTheAction() {
+  if (!have({"metrics"})) return;
+  auto f = std::make_shared<MetricsFeature>();
+  auto h = fhMakeOpts(akSecretOpts(), nullptr, {FF(f, Value::undef())});
+  h->op(akLoad(akSecret()));
+  ASSERT_TRUE(akKeysHavePrefix(f->ops, "episode.load:"), "expected the call filed as an action");
+  ASSERT_FALSE(akKeysHoldSecret(f->ops), "expected no bucket to name the secret");
+}
+
+static void actionKeys_costBucketCleansTheAction() {
+  if (!have({"cost"})) return;
+  auto f = std::make_shared<CostFeature>();
+  auto h = fhMakeOpts(akSecretOpts(), nullptr, {FF(f, fhMap({
+      {"rates", fhMap({{"episode.load:" + AK_SECRET, Value(7)}})}}))});
+  h->op(akLoad(akSecret()));
+  ASSERT_EQ(f->total.amount, 7.0, "expected the raw rate to decide");
+  ASSERT_TRUE(akKeysHavePrefix(f->ops, "episode.load:"), "expected the call filed as an action");
+  ASSERT_FALSE(akKeysHoldSecret(f->ops), "expected no bucket to name the secret");
+}
+
+// With `action` a sensitive key name, a plain action is masked where a
+// consumer reads it, and the raw rule still decides.
+static void actionKeys_sensitiveKeyMasksTheAction() {
+  if (!have({"rbac", "metrics", "cost"})) return;
+  Value opts = fhMap({{"clean", fhMap({{"keys", Value("action")}})}});
+  const std::string masked = "episode.load:[redacted]";
+
+  auto rf = std::make_shared<RbacFeature>();
+  auto rh = fhMakeOpts(opts, nullptr, {FF(rf, fhMap({
+      {"rules", fhMap({{"episode.load:audio", Value("audio")}})},
+      {"permissions", vlist({Value("audio")})}}))});
+  ASSERT_TRUE(rh->op(akLoad(akAudio())).ok, "expected the raw rule to admit");
+  ASSERT_EQ_VAL(getp(rf->last, "action"), Value("[redacted]"), "expected last.action to be the mask");
+
+  auto mf = std::make_shared<MetricsFeature>();
+  auto mh = fhMakeOpts(opts, nullptr, {FF(mf, Value::undef())});
+  mh->op(akLoad(akAudio()));
+  ASSERT_EQ(mf->ops[masked].count, 1, "expected metrics to file under the mask");
+
+  auto cf = std::make_shared<CostFeature>();
+  auto ch = fhMakeOpts(opts, nullptr, {FF(cf, fhMap({{"rates", fhMap({{"episode.load:audio", Value(5)}})}}))});
+  ch->op(akLoad(akAudio()));
+  ASSERT_EQ(cf->ops[masked].calls, 1, "expected cost to file under the mask");
+  ASSERT_EQ(cf->ops[masked].amount, 5.0, "expected the raw rate to decide");
+}
+
 static void actionKeys_costActionFallsBackToOperationRate() {
   if (!have({"cost"})) return;
   auto f = std::make_shared<CostFeature>();
@@ -815,6 +891,33 @@ static void audit_inactiveRecordsNothing() {
   auto h = fhMake(nullptr, {FF(f, fhMap({{"active", Value(false)}}))});
   h->op(fhOp("load"));
   ASSERT_EQ((int)f->records.as_list()->size(), 0, "expected no records");
+}
+
+// ============================ one call, one id =========================
+
+static void telemetryDebugAudit_carryOneCallsContextId() {
+  if (!have({"telemetry", "debug", "audit"})) return;
+  auto tf = std::make_shared<TelemetryFeature>();
+  auto df = std::make_shared<DebugFeature>();
+  auto af = std::make_shared<AuditFeature>();
+  auto h = fhMake(nullptr, {FF(tf, Value::undef()), FF(df, Value::undef()), FF(af, Value::undef())});
+  h->op(fhOp("load"));
+  h->op(fhOp("list"));
+  auto ids = [](const Value& recs) {
+    Value out = vlist();
+    for (const auto& rec : *recs.as_list()) out.as_list()->push_back(getp(rec, "correlationId"));
+    return out;
+  };
+  Value calls = ids(af->records);
+  ASSERT_EQ((int)calls.as_list()->size(), 2, "expected 2 audit records");
+  for (const auto& id : *calls.as_list()) {
+    ASSERT_TRUE(id.is_string() && !id.as_string().empty(),
+                "expected a non-empty string id, got " + sdktest::vstr(calls));
+  }
+  ASSERT_TRUE(vs::getelem(calls, Value(int64_t(0))) != vs::getelem(calls, Value(int64_t(1))),
+              "expected one id per call");
+  ASSERT_EQ_VAL(ids(tf->spans), calls, "expected the spans' ids");
+  ASSERT_EQ_VAL(ids(df->entries), calls, "expected the debug entries' ids");
 }
 
 // ============================ clienttrack ==============================
@@ -1088,10 +1191,16 @@ int main() {
   T_RUN(actionKeys_auditRecordNamesAction);
   T_RUN(actionKeys_costPricedApart);
   T_RUN(actionKeys_costActionFallsBackToOperationRate);
+  T_RUN(actionKeys_rbacRecordCleansTheAction);
+  T_RUN(actionKeys_metricsBucketCleansTheAction);
+  T_RUN(actionKeys_costBucketCleansTheAction);
+  T_RUN(actionKeys_sensitiveKeyMasksTheAction);
   T_RUN(audit_oneRecordPerOpSinkActor);
   T_RUN(audit_defaultActorAnonymous);
   T_RUN(audit_injectedClock);
   T_RUN(audit_inactiveRecordsNothing);
+
+  T_RUN(telemetryDebugAudit_carryOneCallsContextId);
 
   T_RUN(clienttrack_stableClientIdUniqueRequestIdsUa);
   T_RUN(clienttrack_doesNotClobberCallerUa);

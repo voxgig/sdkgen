@@ -361,7 +361,11 @@ A call with no action keeps the `<entity>.<op>` name it always had; a call
 naming an action is counted under `<entity>.<op>:<action>` and no longer
 adds to `<entity>.<op>`, and `total` counts both. A consumer that wants the
 old combined figure for an operation adds the `<entity>.<op>` bucket to
-every bucket whose name starts `<entity>.<op>:`.
+every bucket whose name starts `<entity>.<op>:`. A bucket's name and the
+`rbac` record carry the action as cleaned, as a field named `action`: an
+action holding a secret the SDK masks, or any action when `clean.keys`
+names `action`, is filed and recorded under the mask, while rules and rates
+still match the action as given.
 
 An `allow.op` entry may take any of these forms. A call is admitted when
 any of its keys is in the list, so `load` and `episode.load` admit every
@@ -1160,8 +1164,10 @@ feature: {
 }
 ```
 
-A finished span is `{ traceId, spanId, name, start, end, durationMs, ok }`,
-where `name` is `<entity>.<op>`.
+A finished span is
+`{ traceId, spanId, correlationId, name, start, end, durationMs, ok }`,
+where `name` is `<entity>.<op>` and `correlationId` is the operation's own
+id, the one its `audit` record and `debug` entry carry.
 
 ## `metrics`
 
@@ -1260,7 +1266,9 @@ feature: { debug: { active: true, onEntry: (e) => console.error(e) } }
 ```
 
 An entry is
-`{ op, method, url, headers, start, status, ok, durationMs, error }`.
+`{ op, correlationId, method, url, headers, start, status, ok, durationMs, error }`,
+where `correlationId` is the operation's own id, as on its `telemetry`
+span and its `audit` record, so one call's three records can be joined.
 
 **Notes.** Replacing `redact` replaces only the feature's own additions;
 the SDK's `clean` rules still apply to every entry. A throwing `onEntry` is
