@@ -233,9 +233,52 @@ func TestObserveProbe(t *testing.T) {
 `
 
 
+const PY_PROBE = String.raw`
+import json
+
+from demo_sdk import DemoSDK
+
+SEED = ${JSON.stringify(JSON.stringify(OBSERVE_SEED))}
+
+
+def outcome(fn):
+    try:
+        return "ok:" + str(fn().data_get()["id"])
+    except Exception as e:
+        return str(getattr(e, "status", "none"))
+
+
+for name, entity, op, data, _ in json.loads(${JSON.stringify(JSON.stringify(OBSERVE_CASES))}):
+    ent = getattr(DemoSDK.test({"entity": json.loads(SEED)}, None), entity.capitalize())(None)
+    print("observe-probe: match %s %s" % (name, outcome(lambda: getattr(ent, op)(data, None))))
+
+cat = DemoSDK.test({"entity": json.loads(SEED)}, None).Cat(None)
+cat.load({"id": "c2"}, None)
+print("observe-probe: match stored %s" % outcome(lambda: cat.update({"title": "z"}, None)))
+
+spans = []
+sinks = []
+client = DemoSDK.test({"entity": json.loads(SEED)}, {"feature": {
+    "telemetry": {"active": True, "exporter": spans.append},
+    "metrics": {"active": True, "sink": sinks.append},
+}})
+client.Kitten(None).update({"id": "k1", "cat_id": "c1", "title": "b"}, None)
+try:
+    client.Kitten(None).update({"id": "k1", "cat_id": "cX", "title": "b"}, None)
+except Exception:
+    pass
+for span in spans:
+    print("observe-probe: span %s %s" % (span["traceId"], span["spanId"]))
+if sinks:
+    total = sinks[-1]["total"]
+    print("observe-probe: sink %d %d %d" % (len(sinks), total["count"], total["err"]))
+`
+
+
 const OBSERVE_PROBES: Record<string, string> = {
   node: NODE_PROBE,
   go: GO_PROBE,
+  py: PY_PROBE,
 }
 
 
