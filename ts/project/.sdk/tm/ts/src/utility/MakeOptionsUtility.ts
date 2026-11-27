@@ -45,7 +45,10 @@ function makeOptions(ctx: Context) {
     opts = { ...opts, feature: fmap }
   }
 
-  opts = { ...opts, feature: featureDefaults(struct, config.feature, opts.feature) }
+  const fdefaults = featureDefaults(struct, config.feature, opts.feature)
+  if (fdefaults !== opts.feature) {
+    opts = { ...opts, feature: fdefaults }
+  }
 
   const customUtils = opts.utility || {}
   for (let [key, val] of items(customUtils)) {
@@ -143,7 +146,7 @@ function featureDefaults(struct: any, cfgfeature: any, feature: any): any {
     }
     out[name] = { ...struct.clone(dflt), ...(given || {}) }
   }
-  return out
+  return null == feature && 0 === Object.keys(out).length ? feature : out
 }
 
 
