@@ -14,7 +14,7 @@ import Fs from 'node:fs'
 import * as struct from '@voxgig/struct'
 
 import {
-  makeClient, makeClock, makeResponse, loadFeature, loadFeatureModule,
+  makeClient, makeClock, makeResponse, loadBase, loadFeature, loadFeatureModule,
   sandboxLoad, struct as vstruct, UTILITY_DIR,
 } from './featureharness'
 
@@ -1165,6 +1165,383 @@ describe('feature:test-seed', () => {
 })
 
 
+// The test feature's byte store, at the mock transport itself: a slot per
+// entity, record and slot name, answered with ranges and validators.
+describe('feature:test-bytes', () => {
+
+  const TM = Path.join(__dirname, '..', 'project', '.sdk', 'tm')
+
+  const FILE_POINT = {
+    parts: ['doc', '{id}', 'file'], select: { $action: 'file', exist: ['id'] },
+    args: { params: [{ name: 'id', reqd: true }] }, alias: {},
+  }
+  const CONFIG = {
+    entity: {
+      doc: {
+        op: {
+          load: { points: [{ parts: ['doc', '{id}'], args: { params: [{ name: 'id', reqd: true }] } },
+            { ...FILE_POINT, response: { kind: 'raw', media: 'text/plain', binary: true } }] },
+          update: { points: [{ ...FILE_POINT, body: { kind: 'raw', media: 'text/plain', binary: true } }] },
+          create: { points: [{ parts: ['doc'], args: {}, alias: {},
+            body: { kind: 'multipart', media: 'multipart/form-data',
+              fields: [{ name: 'file', binary: true }, { name: 'title' }] } }] },
+        },
+      },
+    },
+  }
+
+  const LOADERS: Record<string, () => any> = {
+    ts: () => loadFeature('test'),
+    js: () => require(Path.join(TM, 'js', 'src', 'feature', 'test', 'TestFeature.js')).TestFeature,
+  }
+
+  const param = sandboxLoad(Path.join(UTILITY_DIR, 'ParamUtility.ts'), { '../types': {} }).param
+
+  function mock(lang: string, seeds: any) {
+    const inst: any = new (LOADERS[lang]())()
+    const utility: any = { struct: vstruct, param }
+    inst.init({ client: {}, config: CONFIG, utility }, seeds)
+    return { inst, fetcher: utility.fetcher }
+  }
+
+  function call(fetcher: any, opname: string, point: any, headers: any = {}, body?: any, explain?: any) {
+    const ctx: any = {
+      op: { name: opname, entity: 'doc', alias: {} }, entity: { name: 'doc' }, config: CONFIG,
+      point, utility: { struct: vstruct, param }, reqmatch: { id: 'd1', $action: 'file' },
+      reqdata: { $action: 'file' }, match: {}, data: {}, ctrl: { explain },
+    }
+    return fetcher(ctx, 'doc/d1/file', { method: 'GET', headers, body })
+  }
+
+  async function bodyOf(res: any): Promise<string> {
+    if (null == res.body) return ''
+    const chunks: Buffer[] = []
+    for await (const chunk of res.body) chunks.push(Buffer.from(chunk))
+    return Buffer.concat(chunks).toString('latin1')
+  }
+
+  const read = CONFIG.entity.doc.op.load.points[1]
+  const write = CONFIG.entity.doc.op.update.points[0]
+  const SEED = { entity: { doc: { d1: { title: 't' } } },
+    binary: { doc: { d1: { file: { data: '0123456789', type: 'text/plain' } } } } }
+
+  for (const lang of Object.keys(LOADERS)) {
+    test(lang + ': a read answers the bytes with their validators', async () => {
+      const { fetcher } = mock(lang, structuredClone(SEED))
+      const res = await call(fetcher, 'load', read)
+      strictEqual(res.status, 200)
+      strictEqual(await bodyOf(res), '0123456789')
+      strictEqual(res.headers.get('content-type'), 'text/plain')
+      strictEqual(res.headers.get('content-length'), '10')
+      strictEqual(res.headers.get('accept-ranges'), 'bytes')
+      ok(/^"[0-9a-f]{32}"$/.test(res.headers.get('etag')))
+      strictEqual(res.headers.get('repr-digest'), 'sha-256=:' +
+        require('node:crypto').createHash('sha256').update('0123456789').digest('base64') + ':')
+    })
+
+    test(lang + ': one range answers 206, and an unsatisfiable one 416', async () => {
+      const { fetcher } = mock(lang, structuredClone(SEED))
+      const cases: [string, number, string, string][] = [
+        ['bytes=2-4', 206, '234', 'bytes 2-4/10'],
+        ['bytes=7-', 206, '789', 'bytes 7-9/10'],
+        ['bytes=-3', 206, '789', 'bytes 7-9/10'],
+        ['bytes=8-20', 206, '89', 'bytes 8-9/10'],
+        ['bytes=-20', 206, '0123456789', 'bytes 0-9/10'],
+        ['bytes=10-', 416, '', 'bytes */10'],
+        ['bytes=-0', 416, '', 'bytes */10'],
+        ['bytes=4-2', 200, '0123456789', ''],
+        ['bytes=0-1,4-5', 200, '0123456789', ''],
+      ]
+      for (const [range, status, body, crange] of cases) {
+        const res = await call(fetcher, 'load', read, { Range: range })
+        strictEqual(res.status, status, range)
+        strictEqual(await bodyOf(res), body, range)
+        strictEqual(res.headers.get('content-range') ?? '', crange, range)
+        if (206 === status) strictEqual(res.headers.get('content-length'), String(body.length))
+      }
+    })
+
+    test(lang + ': If-None-Match answers 304, If-Match 412, a stale If-Range the whole', async () => {
+      const { fetcher } = mock(lang, structuredClone(SEED))
+      const etag = (await call(fetcher, 'load', read)).headers.get('etag')
+      strictEqual((await call(fetcher, 'load', read, { 'if-none-match': etag })).status, 304)
+      strictEqual((await call(fetcher, 'load', read, { 'if-none-match': '"other", W/' + etag })).status, 304)
+      strictEqual((await call(fetcher, 'load', read, { 'if-none-match': '"other"' })).status, 200)
+      strictEqual((await call(fetcher, 'load', read, { 'if-match': '"other"' })).status, 412)
+      strictEqual((await call(fetcher, 'load', read, { 'if-match': etag })).status, 200)
+      strictEqual((await call(fetcher, 'load', read, { 'if-match': 'W/' + etag })).status, 412)
+      const stale = await call(fetcher, 'load', read, { range: 'bytes=0-0', 'if-range': '"other"' })
+      strictEqual(stale.status, 200)
+      strictEqual((await call(fetcher, 'load', read, { range: 'bytes=0-0', 'if-range': etag })).status, 206)
+    })
+
+    test(lang + ': a write stores the bytes, honours its conditions and a digest', async () => {
+      const { inst, fetcher } = mock(lang, structuredClone(SEED))
+      const before = (await call(fetcher, 'load', read)).headers.get('etag')
+
+      strictEqual((await call(fetcher, 'update', write, { 'if-match': '"other"' }, 'x')).status, 412)
+      strictEqual((await call(fetcher, 'update', write, { 'if-none-match': '*' }, 'x')).status, 412)
+      strictEqual((await call(fetcher, 'update', write,
+        { 'repr-digest': 'sha-256=:AAAA:' }, 'x')).status, 400)
+
+      const put = await call(fetcher, 'update', write,
+        { 'content-type': 'image/png', 'if-match': before }, new Uint8Array([0, 255, 1]))
+      strictEqual(put.status, 200)
+      deepStrictEqual(await put.json(), { title: 't', id: 'd1' })
+      const res = await call(fetcher, 'load', read)
+      strictEqual(await bodyOf(res), '\u0000ÿ\u0001')
+      strictEqual(res.headers.get('content-type'), 'image/png')
+      ok(before !== res.headers.get('etag'), 'the etag did not follow the content')
+
+      const sum = require('node:crypto').createHash('sha256').update('abc').digest('base64')
+      strictEqual((await call(fetcher, 'update', write,
+        { 'repr-digest': 'sha-256=:' + sum + ':' },
+        new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode('abc')); c.close() } })))
+        .status, 200)
+      strictEqual(await bodyOf(await call(fetcher, 'load', read)), 'abc')
+      deepStrictEqual(Object.keys(inst.slots().doc.d1.file).sort(), ['etag', 'size', 'type'])
+    })
+
+    test(lang + ': a slot never written, or of a missing record, answers 404', async () => {
+      const { fetcher } = mock(lang, { entity: { doc: { d1: {} } } })
+      strictEqual((await call(fetcher, 'load', read)).status, 404)
+      strictEqual((await call(fetcher, 'load', read, { 'if-match': '*' })).status, 404)
+      const { fetcher: none } = mock(lang, { entity: { doc: {} } })
+      strictEqual((await call(none, 'update', write, {}, 'x')).status, 404)
+    })
+
+    test(lang + ': bytes never enter a record, the explain output or the debug view', async () => {
+      const { inst, fetcher } = mock(lang, structuredClone(SEED))
+      const explain: any = {}
+      await bodyOf(await call(fetcher, 'load', read, {}, undefined, explain))
+      deepStrictEqual(explain.test.slot, inst.slots().doc.d1.file)
+      strictEqual(explain.test.slot.size, 10)
+      const leaked = JSON.stringify({ explain, slots: inst.slots(), seeds: inst._options.entity })
+      ok(!leaked.includes('0123456789'), leaked)
+    })
+
+    test(lang + ': a multipart create fills the slot of its binary field', async () => {
+      const { fetcher } = mock(lang, { entity: { doc: {} } })
+      const body = '--B\r\nContent-Disposition: form-data; name="file"; filename="a.bin"\r\n' +
+        'Content-Type: image/png\r\n\r\n\u0000PART\r\n--B\r\nContent-Disposition: form-data; ' +
+        'name="title"\r\n\r\nT\r\n--B--\r\n'
+      const ctx: any = {
+        op: { name: 'create', entity: 'doc', alias: {} }, entity: { name: 'doc' }, config: CONFIG,
+        point: CONFIG.entity.doc.op.create.points[0], utility: { struct: vstruct, param },
+        reqmatch: {}, reqdata: { title: 'T', id: 'd9' }, match: {}, data: {}, ctrl: {},
+      }
+      const made = await fetcher(ctx, 'doc', { method: 'POST', body: Buffer.from(body, 'latin1'),
+        headers: { 'content-type': 'multipart/form-data; boundary=B' } })
+      deepStrictEqual(await made.json(), { title: 'T', id: 'd9' })
+      const res = await fetcher({ ...ctx, op: { name: 'load', entity: 'doc', alias: {} }, point: read,
+        reqmatch: { id: 'd9', $action: 'file' } }, 'doc/d9/file', { headers: {} })
+      strictEqual(await bodyOf(res), '\u0000PART')
+      strictEqual(res.headers.get('content-type'), 'image/png')
+    })
+  }
+})
+
+
+// What retry, metrics, audit and validate learn about a file transfer, in the
+// ts and js templates alike.
+describe('feature:file-transfer', () => {
+
+  const TM = Path.join(__dirname, '..', 'project', '.sdk', 'tm')
+  const LANGS = ['ts', 'js']
+  const OPEN = '`$OPEN`'
+
+  function featureClass(lang: string, name: string): any {
+    const cls = name.charAt(0).toUpperCase() + name.slice(1) + 'Feature'
+    return 'ts' === lang ? loadFeature(name) :
+      require(Path.join(TM, 'js', 'src', 'feature', name, cls + '.js'))[cls]
+  }
+
+  function binaryUtility(lang: string): any {
+    return 'ts' === lang ? sandboxLoad(Path.join(UTILITY_DIR, 'BinaryUtility.ts'), { '../types': {} }) :
+      require(Path.join(TM, 'js', 'src', 'utility', 'BinaryUtility.js'))
+  }
+
+  function bareCtx(extra: any = {}): any {
+    return {
+      client: {}, options: { feature: {} }, ctrl: {},
+      utility: { struct: vstruct, clean: (_ctx: any, v: any) => JSON.parse(JSON.stringify(v)) },
+      error: (code: string, msg: string) => Object.assign(new Error(msg), { code }),
+      ...extra,
+    }
+  }
+
+  // A retry wrapped round a scripted transport.
+  function retrying(lang: string, reply: (n: number, def: any) => any, options: any = {}) {
+    const calls: any[] = []
+    const ctx = bareCtx()
+    ctx.utility.fetcher = async (_ctx: any, _url: string, def: any) => {
+      calls.push(def)
+      return reply(calls.length, def)
+    }
+    new (featureClass(lang, 'retry'))().init(ctx, { active: true, minDelay: 0, jitter: false, ...options })
+    return { ctx, calls, fetch: (def: any) => ctx.utility.fetcher(ctx, 'http://api.test/x', def) }
+  }
+
+  function stream(text: string) {
+    return new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode(text)); c.close() } })
+  }
+
+  async function text(body: any): Promise<string> {
+    let out = ''
+    for await (const chunk of body) out += Buffer.from(chunk).toString()
+    return out
+  }
+
+  for (const lang of LANGS) {
+    test(lang + ': retry sends a stream body again only from its reopen', async () => {
+      const bodies: string[] = []
+      let opened = 0
+      const r = retrying(lang, async (n, def) => {
+        bodies.push(await text(def.body))
+        return makeResponse(n < 3 ? 503 : 200, {})
+      })
+      const res = await r.fetch({ method: 'PUT', headers: {}, body: stream('B'),
+        reopen: () => { opened++; return stream('B') } })
+      strictEqual(res.status, 200)
+      strictEqual(opened, 2)
+      deepStrictEqual(bodies, ['B', 'B', 'B'])
+      ok(r.calls[0].body !== r.calls[1].body, 'the same stream was sent twice')
+    })
+
+    test(lang + ': without a reopen the first failure is final: the source is spent', async () => {
+      const r = retrying(lang, () => makeResponse(503, {}))
+      const res = await r.fetch({ method: 'PUT', headers: {}, body: stream('B') })
+      strictEqual(r.calls.length, 1)
+      strictEqual(res.code, 'binary_source_spent')
+      ok(/status 503/.test(res.message) && /cannot be sent again/.test(res.message), res.message)
+      strictEqual(res.cause.status, 503)
+    })
+
+    test(lang + ': a stream body is retried only on a method that may be repeated', async () => {
+      const post = retrying(lang, () => makeResponse(503, {}))
+      const res = await post.fetch({ method: 'POST', headers: {}, body: stream('B'),
+        reopen: () => stream('B') })
+      strictEqual(post.calls.length, 1)
+      strictEqual(res.status, 503)
+
+      const keyed = retrying(lang, (n) => makeResponse(n < 2 ? 503 : 200, {}))
+      strictEqual((await keyed.fetch({ method: 'POST', headers: { 'Idempotency-Key': 'k1' },
+        body: stream('B'), reopen: () => stream('B') })).status, 200)
+      strictEqual(keyed.calls.length, 2)
+
+      const bytes = retrying(lang, (n) => makeResponse(n < 3 ? 503 : 200, {}))
+      strictEqual((await bytes.fetch({ method: 'POST', headers: {}, body: new Uint8Array([1]) }))
+        .status, 200)
+      strictEqual(bytes.calls.length, 3)
+    })
+
+    test(lang + ': retry never re-requests a download that failed inside its body', async () => {
+      const r = retrying(lang, () => ({
+        ...makeResponse(200, {}),
+        body: new ReadableStream({
+          start(c) { c.enqueue(new TextEncoder().encode('half')); c.error(new Error('cut')) },
+        }),
+      }))
+      const res = await r.fetch({ method: 'GET', headers: {}, transfer: { slot: 'a', direction: 'read' } })
+      strictEqual(res.status, 200)
+      await rejects(text(res.body), /cut/)
+      strictEqual(r.calls.length, 1)
+    })
+
+    test(lang + ': metrics and audit count the bytes a transfer moved, and only that', () => {
+      const ctx = bareCtx()
+      const metrics: any = new (featureClass(lang, 'metrics'))()
+      const audit: any = new (featureClass(lang, 'audit'))()
+      metrics.init(ctx, { active: true })
+      audit.init(ctx, { active: true })
+      const op = (opname: string, ctrl: any, spec: any = {}) => {
+        const octx = bareCtx({
+          op: { name: opname, entity: 'episode', input: 'load' === opname ? 'match' : 'data' },
+          ctrl, spec, result: { ok: true, status: 200 }, id: 'c' + opname,
+          ...(null == ctrl.transfer ? {} : { reqmatch: { $action: 'audio' }, reqdata: { $action: 'audio' } }),
+        })
+        metrics.PrePoint(octx)
+        metrics.PreDone(octx)
+        audit.PreDone(octx)
+      }
+      op('load', { transfer: { slot: 'audio', direction: 'read', count: 5 } })
+      op('load', { transfer: { slot: 'audio', direction: 'read', bytes: new Uint8Array([9, 9, 9]) } })
+      op('update', { transfer: { slot: 'audio', direction: 'write' } }, { body: new Uint8Array(4) })
+      op('list', {})
+      const m = ctx.client._metrics
+      deepStrictEqual(m.total.bytes, { read: 8, written: 4 })
+      deepStrictEqual(m.ops['episode.load:audio'].bytes, { read: 8, written: 0 })
+      strictEqual(m.ops['episode.list'].bytes, undefined)
+      const recs = ctx.client._audit.records
+      deepStrictEqual(recs.map((r: any) => [r.op, r.slot, r.bytes]),
+        [['load', 'audio', 5], ['load', 'audio', 3], ['update', 'audio', 4], ['list', undefined, undefined]])
+      ok(!('slot' in recs[3]) && !('bytes' in recs[3]))
+      ok(!JSON.stringify({ m, recs }).includes('9,9,9'))
+    })
+
+    test(lang + ': validate checks a lifted binary field as file content', () => {
+      const ENTITYSPEC = { episode: { op: { create: {
+        [OPEN]: true, title: '`$STRING`', audio: '`$STRING`',
+      } } } }
+      let Validate: any
+      const B = binaryUtility(lang)
+      if ('ts' === lang) {
+        Validate = sandboxLoad(Path.join(TM, 'ts', 'src', 'feature', 'validate', 'ValidateFeature.ts'), {
+          '../base/BaseFeature': { BaseFeature: loadBase() },
+          '../../types': {}, '../../ProjectNameSDK': {}, '../../Schema': { OPTSPEC: {}, ENTITYSPEC },
+          '../../utility/BinaryUtility': B,
+        }).ValidateFeature
+      }
+      else {
+        // The generated Schema module exists only in an SDK: resolved here to a stand-in.
+        const Module: any = require('node:module')
+        const schema = Path.join(TM, 'js', 'src', 'Schema.js')
+        const vfile = require.resolve(Path.join(TM, 'js', 'src', 'feature', 'validate', 'ValidateFeature.js'))
+        const resolve = Module._resolveFilename
+        Module._resolveFilename = function (req: string, parent: any, ...rest: any[]) {
+          return '../../Schema' === req ? schema : resolve.call(this, req, parent, ...rest)
+        }
+        require.cache[schema] = { id: schema, filename: schema, loaded: true, exports: { ENTITYSPEC } } as any
+        delete require.cache[vfile]
+        try { Validate = require(vfile).ValidateFeature }
+        finally {
+          Module._resolveFilename = resolve
+          delete require.cache[schema]
+          delete require.cache[vfile]
+        }
+      }
+      const seen: any[] = []
+      const run = (sources: any, strict = false) => {
+        const v: any = new Validate()
+        v.init({ client: {} }, { active: true, strict, onInvalid: (x: any) => seen.push(x) })
+        const ctx: any = bareCtx({
+          op: { name: 'create', entity: 'episode' }, entity: { name: 'episode' }, out: {},
+          data: {}, reqdata: { title: 't' }, sources,
+        })
+        return v.PreSpec(ctx)
+      }
+      const src = B.binary.bytes('RIFF-CONTENT', { type: 'audio/wav' })
+      strictEqual(run({ audio: src }), undefined)
+      strictEqual(run({ audio: src }, true), undefined)
+      strictEqual(run({ audio: [src, new Uint8Array(2), 'text'] }), undefined)
+      const bad = run({ audio: 7 })
+      strictEqual(bad.code, 'validate_failed')
+      ok(/audio to be file content/.test(bad.message), bad.message)
+      ok(/audio/.test(run({}).message), 'a required binary field may be left out')
+      ok(!JSON.stringify(seen).includes('RIFF-CONTENT'))
+
+      // A source anywhere else never reaches validate: the lift refuses it.
+      const refused = B.liftSources({
+        point: { body: { kind: 'multipart', fields: [{ name: 'audio', binary: true }, { name: 'title' }] } },
+        reqdata: { title: src }, reqmatch: {},
+        error: (code: string, msg: string) => Object.assign(new Error(msg), { code }),
+      })
+      strictEqual(refused.code, 'binary_source_refused')
+    })
+  }
+})
+
+
 describe('feature:composition', () => {
 
   test('cache + netsim: a hit skips the simulated failure', async () => {
@@ -1729,5 +2106,40 @@ describe('feature:action-keys', () => {
     strictEqual(pointFor('episode.load', AUDIO), 'audio')
     strictEqual(pointFor('episode.load:video', AUDIO), 'point_op_allow')
     strictEqual(pointFor('list', { id: 'e1' }), 'point_op_allow')
+  })
+})
+
+
+// The binary feature's rules that are functions: the server's file name made
+// safe (S2), and which digest fields count (S11).
+describe('binary: a server file name and a digest field', () => {
+  const mod = loadFeatureModule('binary')
+
+  test('a file name is its base name, without what would escape or hide', () => {
+    const cases: [string, string | undefined][] = [
+      ['attachment; filename="take.wav"', 'take.wav'],
+      ['attachment; filename="../../etc/passwd"', 'passwd'],
+      ['attachment; filename="/abs/x.wav"', 'x.wav'],
+      ['attachment; filename="C:\\\\dir\\\\y.wav"', 'y.wav'],
+      ['attachment; filename="CON.wav"', '_CON.wav'],
+      ['attachment; filename="lpt1"', '_lpt1'],
+      ['attachment; filename*=UTF-8\'\'a%01b%0D%0A.wav', 'ab.wav'],
+      ['attachment; filename*=UTF-8\'\'caf%C3%A9.wav; filename="x.wav"', 'café.wav'],
+      ['attachment; filename="..."', undefined],
+      ['attachment; filename=".."', undefined],
+      ['attachment; filename="name. . "', 'name'],
+      ['attachment', undefined],
+    ]
+    for (const [header, name] of cases) {
+      strictEqual(mod.dispositionName(header), name, header)
+    }
+  })
+
+  test('only SHA-256 and SHA-512 are digests, the stronger first', () => {
+    deepStrictEqual(mod.offeredDigest('sha-256=:YQ==:, sha-512=:Yg==:'),
+      { algorithm: 'sha-512', value: 'Yg==' })
+    deepStrictEqual(mod.offeredDigest('md5=:YQ==:'), undefined)
+    deepStrictEqual(mod.offeredDigest('"abc"'), undefined)
+    deepStrictEqual(mod.offeredDigest('SHA-256=:YQ==:'), { algorithm: 'sha-256', value: 'YQ==' })
   })
 })

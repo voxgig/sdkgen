@@ -2,6 +2,9 @@
 import { Context, Response } from '../types'
 
 import { isStream } from './MediaUtility'
+import {
+  hopRefusal, redirectRefused, registerCapability, resendBody, timedTransfer, transferOf,
+} from './TransferUtility'
 
 
 // Outside a browser a request without an agent carries the project's
@@ -92,9 +95,28 @@ async function followRedirects(
     const toget = 303 === res.status ? 'HEAD' !== method && 'GET' !== method :
       'POST' === method && 307 !== res.status && 308 !== res.status
     const cross = originOf(next) !== originOf(url)
-    const body = toget ? undefined : def.body
+    let body = toget ? undefined : def.body
 
-    if (null != body && (cross || isStream(body))) {
+    // A file transfer decides each hop for itself.
+    const transfer = transferOf(ctx, def)
+    if (null != transfer) {
+      const to = new URL(next)
+      if (cross) {
+        registerCapability(ctx, to)
+      }
+      const resent = null == body ? { body, spent: false } : resendBody(def)
+      const why = hopRefusal(ctx, transfer, def, new URL(url), to) ??
+        (resent.spent ? 'its body, a stream, cannot be sent again' : undefined)
+      if (null != why) {
+        try {
+          await res.body?.cancel?.()
+        }
+        catch (_e) { }
+        return redirectRefused(ctx, res.status, why)
+      }
+      body = resent.body
+    }
+    else if (null != body && (cross || isStream(body))) {
       return res
     }
 
@@ -111,6 +133,9 @@ async function followRedirects(
     if (null == body) {
       delete nextdef.body
       delete nextdef.duplex
+    }
+    else {
+      nextdef.body = body
     }
 
     const refused = getOnlyRefusal(ctx, next, nextdef)
@@ -169,10 +194,11 @@ async function fetcher(
   // Elsewhere a request with a body refuses a redirect: nothing could be dropped.
   const refuses = follows && !readable && null != fetchdef.body
 
-  const response = follows && readable ? await followRedirects(ctx, fetch, fullurl, fetchdef) :
-    await fetch(fullurl, refuses ? { ...fetchdef, redirect: 'error' } : fetchdef)
+  const send = (def: Record<string, any>) => follows && readable ?
+    followRedirects(ctx, fetch, fullurl, def) :
+    fetch(fullurl, refuses ? { ...def, redirect: 'error' } : def)
 
-  return response
+  return null == transferOf(ctx, fetchdef) ? send(fetchdef) : timedTransfer(ctx, fetchdef, send)
 }
 
 

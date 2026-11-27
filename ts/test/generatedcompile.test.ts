@@ -335,7 +335,7 @@ function tsc(cwd: string, project: string) {
 // directory above `root`, where a generated suite reading them looks.
 async function generateTo(
   target: string, root: string, extra?: string, features?: string[],
-  project?: { name?: string, top?: boolean },
+  project?: { name?: string, top?: boolean }, adjust?: (model: any) => void,
 ): Promise<Record<string, string>> {
   const { fs, vol } = memfs({})
 
@@ -346,10 +346,12 @@ async function generateTo(
     pino: makeLog(),
   })
 
+  const model = makeModel([target], project?.name, extra, features)
+  adjust?.(model)
+
   const cwd = process.cwd()
   process.chdir(SCAFFOLD)
-  const res = await sdkgen.generate({
-    model: makeModel([target], project?.name, extra, features), root: makeRoot() })
+  const res = await sdkgen.generate({ model, root: makeRoot() })
   process.chdir(cwd)
   strictEqual(res.ok, true, target + ': generation did not report ok')
 
@@ -12075,6 +12077,8 @@ type CodecLane = {
 
 const CODEC_LINE = /codec: ran (\d+) case\(s\), (\d+) failed/
 
+const ORIGINS_LINE = /binary: origins refused (\d+) redirect\(s\), followed (\d+), leaked (\d+) credential\(s\)/
+
 const CODEC_LANES: CodecLane[] = [
   {
     target: 'ts',
@@ -12361,6 +12365,15 @@ describe('the body codecs run from a generated SDK', () => {
         tail(ran.out))
       ok(0 < Number(line![1]), 'the ' + lane.target + ' codec suite ran nothing')
       strictEqual(Number(line![2]), 0, 'the ' + lane.target + ' codec suite reported failures')
+
+      // A slot's transfer redirected to another origin: refused for an
+      // upload, followed bare for a download, and nothing leaked.
+      const origins = ran.out.match(ORIGINS_LINE)
+      ok(null != origins, 'the ' + lane.target + ' codec suite did not report its origins run:\n' +
+        tail(ran.out))
+      ok(0 < Number(origins![1]) && 0 < Number(origins![2]),
+        'the ' + lane.target + ' origins run refused or followed nothing: ' + origins![0])
+      strictEqual(Number(origins![3]), 0, 'the ' + lane.target + ' origins run leaked a credential')
     })
   }
 
@@ -12374,4 +12387,168 @@ describe('the body codecs run from a generated SDK', () => {
       ok(!files.includes(lane.runner), lane.target + ' ships a codec suite with no codec to run')
     }
   })
+})
+
+
+// A target at the streamed tier ships the binary feature, its plugins and a
+// suite that moves every slot through the feature against a local listener,
+// and prints `binary: ran N case(s), F failed`. Adding a target is a row here,
+// its tier and `provides.binary` in its model, and its row in GATED.
+type BinaryLane = {
+  target: string
+  runner: string
+  needs: string
+  prepare: (sdkroot: string) => string | null
+  command: () => { bin: string, args: string[], env?: NodeJS.ProcessEnv } | null
+  // Runs a script of the client's surface against the generated SDK.
+  probe: (sdkroot: string, script: string) => Run
+}
+
+const BINARY_LINE = /binary: ran (\d+) case\(s\), (\d+) failed/
+
+const BINARY_PLUGINS = ['digest', 'fs', 'stream']
+
+const binaryModel = (plugins: string[]) => CODEC_MODEL + '\n' +
+  plugins.map((p) => `main: kit: feature: binary: plugin: ${p}: active: true`).join('\n')
+
+const BINARY_LANES: BinaryLane[] = [
+  {
+    target: 'ts',
+    runner: 'test/feature/binary/Binary.test.ts',
+    needs: 'the local typescript (run `npm install`)',
+    prepare: (sdkroot) => {
+      linkDeps(sdkroot)
+      const src = tsc(sdkroot, 'src')
+      if (!src.ok) return 'generated src does not compile:\n' + tail(src.out)
+      const suite = tsc(sdkroot, 'test')
+      return suite.ok ? null : 'the generated test suite does not compile:\n' + tail(suite.out)
+    },
+    command: () => Fs.existsSync(TSC) ? {
+      bin: process.execPath,
+      args: ['--test', '--test-reporter=tap', Path.join('dist-test', 'feature', 'binary', 'Binary.test.js')],
+      env: nestedTestEnv(),
+    } : null,
+    probe: (sdkroot, script) => {
+      Fs.writeFileSync(Path.join(sdkroot, 'probe.js'), script.replace(/'SDKPATH'/, '\'.\''))
+      return run(process.execPath, ['probe.js'], sdkroot, nestedTestEnv())
+    },
+  },
+  {
+    target: 'js',
+    runner: 'test/feature/binary/Binary.test.js',
+    needs: 'node',
+    prepare: (sdkroot) => {
+      linkDeps(sdkroot)
+      return null
+    },
+    command: () => ({
+      bin: process.execPath,
+      args: ['--test', '--test-reporter=tap', Path.join('test', 'feature', 'binary', 'Binary.test.js')],
+      env: nestedTestEnv(),
+    }),
+    probe: (sdkroot, script) => {
+      Fs.writeFileSync(Path.join(sdkroot, 'probe.js'), script.replace(/'SDKPATH'/, '\'.\''))
+      return run(process.execPath, ['probe.js'], sdkroot, nestedTestEnv())
+    },
+  },
+]
+
+
+// Without the feature an entity's slot answers bytes() and put() and refuses
+// the rest by the feature's name, and the client's plugin constructors refuse
+// by theirs.
+const BINARY_OFF_PROBE = `
+const sdk = require('SDKPATH')
+const SDK = Object.values(sdk).find((v) => 'function' === typeof v && /SDK$/.test(v.name))
+const client = new SDK({ base: 'http://127.0.0.1:1' })
+const ent = client.Episode()
+const codes = []
+const tryit = async (fn) => { try { await fn(); codes.push('none') } catch (e) { codes.push(e.code) } }
+;(async () => {
+  await tryit(() => ent.binary('audio').save('x'))
+  await tryit(() => ent.binary('audio').stream())
+  await tryit(() => client.binary.path('x'))
+  await tryit(() => client.binary.stream((async function* () {})()))
+  console.log('BINARY-OFF ' + codes.join(','))
+})()
+`
+
+
+describe('the binary feature runs from a generated SDK', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-binary-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  for (const lane of BINARY_LANES) {
+    test(lane.target + ': binary lane: every slot moves through the feature', async (t) => {
+      const sdkroot = Path.join(tmp, lane.target)
+      const files = await generateTo(lane.target, sdkroot, binaryModel(BINARY_PLUGINS),
+        ['test', 'log', 'binary'])
+
+      ok(null != files[lane.runner], 'the binary suite was not generated into the SDK: expected ' +
+        lane.runner + ' among ' + Object.keys(files).length + ' files')
+
+      const cmd = lane.command()
+      if (null == cmd) {
+        return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+      }
+
+      const notready = lane.prepare(sdkroot)
+      ok(null == notready, lane.target + ': ' + notready)
+
+      const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+      if (ran.unlaunchable) {
+        return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+      }
+
+      ok(ran.ok, 'the binary suite FAILED against the generated ' + lane.target + ' SDK:\n' +
+        tail(ran.out, 60))
+      const line = ran.out.match(BINARY_LINE)
+      ok(null != line, 'the ' + lane.target + ' binary suite did not report what it ran:\n' +
+        tail(ran.out))
+      ok(0 < Number(line![1]), 'the ' + lane.target + ' binary suite ran nothing')
+      strictEqual(Number(line![2]), 0, 'the ' + lane.target + ' binary suite reported failures')
+    })
+
+    test(lane.target + ': binary trim: the feature and each plugin leave nothing behind', async (t) => {
+      if (null == lane.command()) {
+        return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+      }
+
+      const offroot = Path.join(tmp, lane.target + '-off')
+      const off = await generateTo(lane.target, offroot, CODEC_MODEL, ['test', 'log', 'binary'],
+        undefined, (model: any) => { model.main.kit.feature.binary.active = false })
+      deepStrictEqual(Object.keys(off).filter((f) => /(^|\/)binary(\/|\.)/i.test(f)), [],
+        lane.target + ': the binary feature shipped without being on')
+      ok(null == lane.prepare(offroot), lane.target + ': the SDK without the feature does not build')
+      const probed = lane.probe(offroot, BINARY_OFF_PROBE)
+      ok(probed.out.includes('BINARY-OFF binary_feature_inactive,binary_feature_inactive,' +
+        'binary_feature_inactive,binary_feature_inactive'), tail(probed.out))
+
+      for (const without of BINARY_PLUGINS) {
+        const root = Path.join(tmp, lane.target + '-no-' + without)
+        const files = await generateTo(lane.target, root,
+          binaryModel(BINARY_PLUGINS.filter((p) => p !== without)), ['test', 'log', 'binary'])
+        deepStrictEqual(Object.keys(files).filter((f) => f.includes('feature/binary/plugin/' + without + '/')),
+          [], lane.target + ': the ' + without + ' plugin shipped while off')
+        ok(Object.keys(files).some((f) => f.includes('feature/binary/BinaryFeature.')),
+          lane.target + ': the feature itself was trimmed with its ' + without + ' plugin')
+        const notready = lane.prepare(root)
+        ok(null == notready, lane.target + ' without ' + without + ': ' + notready)
+        const cmd = lane.command()!
+        const ran = run(cmd.bin, cmd.args, root, cmd.env)
+        ok(ran.ok, lane.target + ' without ' + without + ': the binary suite FAILED:\n' + tail(ran.out, 60))
+        const line = ran.out.match(BINARY_LINE)
+        ok(null != line && 0 < Number(line[1]) && 0 === Number(line[2]),
+          lane.target + ' without ' + without + ':\n' + tail(ran.out))
+      }
+    })
+  }
 })

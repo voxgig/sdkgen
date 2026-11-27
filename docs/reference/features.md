@@ -48,12 +48,14 @@ is no runtime to install and no service to call.
 | [`log`](#log) | Structured logging at every pipeline stage | every stage |
 | [`secrets`](#secrets) | Resolves the API credential through a provider chain, and exchanges a refresh token for short-lived access tokens | `PreSpec` + transport |
 | [`validate`](#validate) | Checks payloads against the entity field types the model already carries | `PreSpec`, `PreDone` |
+| [`binary`](#binary) | Moves an entity's file content through its binary handle: ranges, conditional requests, verified downloads, streams and files | `PreRequest`, `PreDone` |
 
 Loosely, they group as **resilience** (`retry`, `timeout`, `ratelimit`,
 `cache`), **correctness under retry** (`idempotency`), **large result sets**
 (`paging`, `streaming`), **observability** (`telemetry`, `metrics`, `audit`,
 `debug`, `log`, `clienttrack`), **governance** (`rbac`, `proxy`, `cost`), and
-**testing** (`test`, `netsim`, `validate`), and **credentials** (`secrets`).
+**testing** (`test`, `netsim`, `validate`), **credentials** (`secrets`), and
+**files** (`binary`).
 
 ---
 
@@ -279,6 +281,32 @@ A fetch definition whose `redirect` is `manual`, which a transport feature
 sets under a hosts policy, is answered by the redirect response itself in
 every target.
 
+#### A file transfer and other origins
+
+In `ts` and `js` a request that moves a binary slot's bytes is a file
+transfer, and a redirect that answers it follows a stricter rule. An upload
+never follows a redirect to another origin, whatever its status: the call
+fails with `binary_redirect_refused` and the other origin receives nothing.
+On its own origin an upload follows a redirect that keeps its body only
+when the body can be sent again: bytes are sent as they are, and a stream
+only from a fresh copy the body plan supplies. A stream is never buffered
+to make it re-sendable. A download may follow a redirect to another origin
+over `https`, without any credential, as any request does. No hop of a file
+transfer goes from `https` to `http`, and a hop to another origin over
+`http` is followed only between two loopback hosts, such as `127.0.0.1` and
+`localhost`, which is what a local test server needs.
+
+The `hosts` option of the `binary` feature, a list of host names, narrows
+this: when it names any, a download follows a redirect to another origin
+only on those hosts, and an upload may follow one to them. A host is matched
+by its name, or by its name and port.
+
+A `Location` on another origin, such as a signed storage link, is a secret
+from the moment the SDK reads it: the whole URL and each value its query
+carries are masked in every error, explain record and log, as any
+credential is. A request that is not a file transfer keeps the earlier
+rule unchanged.
+
 The token exchange of the [`secrets`](#secrets) feature makes its own
 request and follows no redirect: a redirect that answers it is a failed
 exchange, unless `exchange.redirect` allows one on its own origin.
@@ -443,6 +471,15 @@ have done without retry. Pair `retry` with [`idempotency`](#idempotency)
 before retrying writes. In `ts` and `js` a request whose signal has
 aborted is not retried, and an abort ends the backoff at once.
 
+In `ts` and `js` a request whose body is a stream is sent again only from
+a fresh copy its body plan supplies, and only on a method that may be
+repeated: `GET`, `HEAD`, `OPTIONS`, `PUT`, `DELETE` or `TRACE`, or any
+method whose request carries the idempotency key. Without a fresh copy the
+first failure is final, and the call fails with `binary_source_spent`, its
+cause the failure itself. Nothing buffers a stream to make it re-sendable.
+`retry` owns an attempt that failed before the response body; a download
+that fails inside its body is not requested again.
+
 ## `timeout`
 
 > Per-request timeout with transport abort
@@ -473,6 +510,17 @@ feature: { timeout: { active: true, ms: 10000 } }
 sequence is a question of [ordering](#ordering-and-why-it-matters). With
 the default map ordering `timeout` sits outside `retry` and bounds the
 lot; put it first in the array form for a per-attempt deadline.
+
+**A file transfer has no deadline.** In `ts` and `js` a request that moves
+a binary slot's bytes is bounded instead by two limits, whether `timeout`
+is active or not: `connect`, from the start of the request to the first
+byte moved either way, which is the request body starting to send or the
+response headers arriving; and `idle`, the longest time between two bytes
+moved, the response body included. Each limit fails the call with the
+`timeout` code, and the error's `timeout` field names which one,
+`{ kind: 'connect' | 'idle', ms }`. The limits are options of the `binary`
+feature, `connect` and `idle`, 10 and 30 seconds by default, `0` to switch
+one off. A transfer that keeps moving runs as long as it needs.
 
 ## `ratelimit`
 
@@ -657,6 +705,7 @@ calling production.
 | `active` | `false` | Enable the feature. |
 | `entity` | `{}` | Seed data: `{ <entity>: { <id>: { ...fields } } }`. |
 | `net` | none | Inline network simulation: `{ latency, failTimes, failStatus, errorTimes, offline, sleep }`. |
+| `binary` | none | Seed bytes for binary slots: `{ <entity>: { <id>: { <slot>: content } } }`. |
 
 Every generated SDK also exposes a static `test()` shortcut that switches
 the feature on for you, so a test does not have to spell out the options
@@ -680,6 +729,37 @@ const client = new MyapiSDK({
   feature: {
     test: { active: true, entity: { product: { p1: { name: 'Panel' } } } },
   },
+})
+```
+
+**Binary slots.** The mock keeps the bytes of each entity's binary slots in
+a store of its own, per entity, record and slot, beside the records and
+never in one. A raw write to a binary point stores the bytes with the media
+type the request declares, and so does a binary field of a multipart
+`create` or `update`, under the field's name. A read of the slot answers
+them with `content-type`, `content-length`, a strong `etag` derived from the
+content, `accept-ranges: bytes` and a SHA-256 `repr-digest`, as a stream in
+chunks. It honours one `Range` of the form `bytes=a-b`, `bytes=a-` or
+`bytes=-n` with a `206` and its `content-range`, answers an unsatisfiable
+range with `416`, ignores any other range, and drops a range whose
+`If-Range` names another `etag`. `If-None-Match` answers a read with `304`
+and refuses a write with `412`; `If-Match` that does not match refuses
+either with `412`. A write that sends a SHA-256 or SHA-512 `repr-digest`
+that does not match its bytes is answered with `400`. A slot never written,
+or of a missing record, answers `404`. A text raw point is unchanged: it
+travels as a string under `$body`.
+
+A seeded slot's content is a string, sent as its UTF-8, bytes, a list of
+byte values, or `{ data, type }`; the entity's unnamed slot is seeded under
+`$body`. The feature's `slots()` describes what the store holds,
+`{ <entity>: { <id>: { <slot>: { size, type, etag } } } }`, and an explain
+record of a slot read or write carries the same description under
+`test.slot`. Neither ever holds the bytes.
+
+```ts
+const client = MyapiSDK.test({
+  entity: { episode: { e01: { title: 'Pilot' } } },
+  binary: { episode: { e01: { audio: { data: 'RIFF', type: 'audio/wav' } } } },
 })
 ```
 
@@ -1081,7 +1161,9 @@ Counts every call and times it from endpoint resolution to return: a
 total, plus a breakdown keyed by the most specific
 [operation key](#operation-keys): `<entity>.<op>`, or
 `<entity>.<op>:<action>` for a custom action. Each bucket is
-`{ count, ok, err, totalMs, maxMs }`.
+`{ count, ok, err, totalMs, maxMs }`. In `ts` and `js`, once a file
+transfer has been recorded in a bucket, it also holds
+`bytes: { read, written }`, the bytes moved by the transfers counted there.
 
 **Seam:** `PrePoint`, `PreDone`, `PreUnexpected`.
 
@@ -1134,7 +1216,10 @@ await client.Invoice().remove({ id: 'i1' }, { actor: 'user:42' })
 
 A record is
 `{ seq, ts, actor, entity, op, outcome, status, correlationId }`, plus
-`action` when the call named a [custom action](#operation-keys).
+`action` when the call named a [custom action](#operation-keys). In `ts`
+and `js` the record of a file transfer also holds `slot`, the slot's name,
+and `bytes`, the count of bytes it moved; a plain operation's record holds
+neither, and no record ever holds the bytes themselves.
 
 **Notes.** Exactly one record per operation: a `PreDone` followed by
 `PreUnexpected` on a non-2xx does not double-log. A throwing `sink` is
@@ -1457,6 +1542,16 @@ neither does this. It catches a number where a string belongs, a required
 field left out, and — with `strict` — a misspelled key. It is not a
 substitute for the server's own validation.
 
+**A binary field is file content.** In `ts` and `js` the value of a field
+the operation declares binary has left the data before this check, so it is
+checked as file content: a binary source, bytes or a string, or a list of
+them for a list field. Anything else fails as `validate_failed`. The field's
+declared type is not applied to it, and a required binary field left out
+still fails. What `onInvalid` receives describes the content by its kind,
+size and type, never its bytes. A binary source in a field that is not
+binary never reaches this check: the call is refused with
+`binary_source_refused` first.
+
 One more gap worth naming: a field that is both required and nullable
 (`string | null`) also passes when the key is absent. A stored null and a
 missing key cannot be told apart here, and a nullable field that rejects
@@ -1483,6 +1578,122 @@ it can be absorbed into the entity's state.
 this feature reads is emitted everywhere — it is what each SDK validates its
 own options against — and each target now carries an implementation of the
 feature beside it.
+
+## `binary`
+
+> Files in the entity model
+
+An entity whose model has a binary slot reaches its bytes through
+`entity.binary(slot)`, never through its data. Without this feature the
+handle answers `bytes()` and a `put()` of content held in memory, and refuses
+everything else with `binary_feature_inactive`. With it on, every handle
+call is still one run of the entity's own operation on the slot's endpoint,
+so every hook fires and every other feature applies, and the call gains
+ranges, conditional requests, progress, cancellation, and a verified
+download.
+
+The feature ships in the TypeScript and JavaScript SDKs, the targets at the
+`streamed` codec tier. Its optional parts are plugins, each trimmed from an
+SDK that does not turn it on:
+
+| Plugin | Adds | Needs |
+| --- | --- | --- |
+| (none) | `bytes()` with a range, `put()`, `info()`, progress, cancellation, verification | `fetch` |
+| `stream` | `client.binary.stream(...)` sources, `stream()`, `pipe()` | nothing more |
+| `fs` | `client.binary.path(...)` sources, `save()`, `saveInto()` | `fs` |
+| `digest` | SHA-256 and SHA-512 checks of a download, and a digest sent with an upload | `crypto` |
+
+A method or source constructor whose plugin the SDK lacks fails with
+`binary_feature_inactive`, and the message names the plugin. A project turns
+a plugin on in its model:
+
+```aontu
+main: kit: feature: binary: plugin: { stream: active: true, fs: active: true }
+```
+
+**Seam:** `PreRequest` (the headers of a transfer, and the read and write
+switches for every operation that moves bytes), `PreDone` (what
+the answer to an upload says of the new version). The response body is copied to its sink
+inside the response step, so `PreResult` and `PreDone` see final counts.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `active` | `false` | Enable the feature. |
+| `read` | `true` | `false` refuses every download of bytes with `binary_denied`, before any request. |
+| `write` | `true` | `false` refuses every upload of bytes with `binary_denied`, before any request. |
+| `maxBytes` | `1073741824` | The cap on a download whose length the server does not declare. |
+| `requireDigest` | `false` | Refuse a download that offers no SHA-256 or SHA-512 digest. |
+| `identity` | `true` | Ask for `accept-encoding: identity`, and refuse a compressed answer. |
+
+```ts
+const client = new ProjectNameSDK({ feature: { binary: { active: true } } })
+const episode = await client.Episode().load({ show_id, id })
+const audio = episode.binary('audio')
+
+const head = await audio.bytes({ range: { start: 0, length: 44 } })
+await audio.save('./pilot.wav')                       // fs plugin
+for await (const chunk of await audio.stream()) { }   // stream plugin
+await audio.put(client.binary.path('./pilot-v2.wav'), { ifMatch: audio.info()?.etag })
+```
+
+### The handle
+
+| Method | Resolves to | Options |
+| --- | --- | --- |
+| `bytes(opts, ctrl)` | the bytes, within `maxBuffer` | `range`, `acceptWhole`, `ifMatch` |
+| `stream(opts, ctrl)` | a stream of chunks for `for await`, with `info` and `cancel()` | as `bytes` |
+| `pipe(sink, opts, ctrl)` | the entity; `sink` is a `WritableStream` or a function | as `bytes` |
+| `save(path, opts, ctrl)` | the entity | as `bytes`, and `overwrite` |
+| `saveInto(dir, opts, ctrl)` | the entity | as `save`, and `name` |
+| `put(source, opts, ctrl)` | the entity | `ifMatch`, `ifNoneMatch`, `digest` |
+| `info()` | what the server said of the last transfer of this slot | |
+
+A `range` is `{ start, length }` or `{ last }`, one per call. A range the
+server answers with the whole file fails with `binary_range_ignored` unless
+`acceptWhole` is set. The control (`ctrl`) takes the caller's `signal`, and a
+`progress` callback called with `{ slot, direction, count, total, attempt,
+restarted }` at most every 100 ms and once at the end. A cancelled or failed
+`save` removes its partial file. `stream()` completes the operation when the
+headers arrive and verifies the length and the digest on its last read; it
+does not resume.
+
+A source is built in the caller's code: `client.binary.bytes(data)`, a
+`Blob` or `File`, `client.binary.stream(readable, { size })`, or
+`client.binary.path(file)`. A string is always content and never read as a
+path. A stream source is read once, and sending it again fails with
+`binary_source_spent`; nothing buffers it to make it repeatable.
+
+### What a download must be
+
+A download is refused when its media type is not the one the operation
+declares (`binary_type_unexpected`), when it arrives compressed with
+`identity` on (`binary_type_unexpected`), when a partial answer is not the
+range asked for or the body is not the length declared
+(`binary_truncated`), when it passes `maxBuffer` in memory or `maxBytes`
+undeclared (`binary_too_large`), and when an offered SHA-256 or SHA-512
+digest does not match (`binary_digest_mismatch`). MD5 and an `ETag` are
+never treated as digests.
+
+`save` writes a temporary file beside the destination, created afresh with
+owner-only permissions, and moves it into place only when the download is
+whole. It does not replace an existing file without `overwrite: true`
+(`binary_exists`), and never writes through a link or onto a directory
+(`binary_path_refused`). `saveInto` uses the server's
+`Content-Disposition` name only after reducing it to a base name without
+control or reserved characters, and refuses one that is empty, `.` or `..`
+unless the call gives `name`. The SDK never unpacks, renames by extension or
+marks executable what it saves.
+
+**Recorded state.** `handle.info()` returns `{ status, name, size, type,
+etag, digest: { algorithm, verified }, range }`, each where the answer
+stated it. During the call the context carries `ctx.transfer`, with the
+slot, the direction and the counts, for any hook to read.
+
+**Ordering.** The feature has no transport role: it runs inside the
+pipeline, so `retry`, `timeout` and the other transport wrappers wrap the
+requests it makes. The fetch definition carries the transfer as
+`fetchdef.transfer`, and a body streamed from a source carries
+`fetchdef.reopen` only when every source can be read again.
 
 ## Combining features
 

@@ -1,0 +1,309 @@
+const { isStream } = require('./MediaUtility')
+
+
+// A file transfer is bounded by connect and idle time, never by a deadline on
+// the whole exchange.
+const TRANSFER_CONNECT = 10000
+const TRANSFER_IDLE = 30000
+
+const LOOPBACK = ['127.0.0.1', '[::1]', 'localhost']
+
+const IDEMPOTENT = ['GET', 'HEAD', 'OPTIONS', 'PUT', 'DELETE', 'TRACE']
+
+const NULL_BODY_STATUS = [101, 103, 204, 205, 304]
+
+const TIMED = new WeakSet()
+
+
+// The transfer record a request carries: the fetch definition's mark, else
+// the call's own.
+function transferOf(ctx, fetchdef) {
+  return fetchdef?.transfer ?? ctx?.transfer ?? ctx?.ctrl?.transfer
+}
+
+
+function binaryOptions(ctx) {
+  const options = ctx?.options ?? ctx?.client?.options?.()
+  return options?.feature?.binary ?? {}
+}
+
+
+function limit(value, fallback) {
+  const n = Number(value)
+  return null != value && '' !== value && Number.isFinite(n) && 0 <= n ? n : fallback
+}
+
+
+// Zero switches a limit off.
+function transferLimits(ctx) {
+  const opts = binaryOptions(ctx)
+  return {
+    connect: limit(opts.connect, TRANSFER_CONNECT),
+    idle: limit(opts.idle, TRANSFER_IDLE),
+  }
+}
+
+
+function transferHosts(ctx) {
+  const hosts = binaryOptions(ctx).hosts
+  return Array.isArray(hosts) ?
+    hosts.filter((host) => 'string' === typeof host && '' !== host)
+      .map((host) => host.trim().toLowerCase()) : []
+}
+
+
+function isUpload(transfer, fetchdef) {
+  return 'write' === transfer?.direction || null != fetchdef?.body
+}
+
+
+// The bytes a transfer moved, for a record of it; never the bytes themselves.
+function transferMoved(ctx) {
+  const transfer = transferOf(ctx)
+  if (null == transfer || 'object' !== typeof transfer) {
+    return undefined
+  }
+  let bytes = transfer.count
+  if ('number' !== typeof bytes) {
+    const body = 'read' === transfer.direction ? transfer.bytes : ctx.spec?.body
+    bytes = 'string' === typeof body ? new TextEncoder().encode(body).byteLength :
+      body instanceof ArrayBuffer || ArrayBuffer.isView(body) ? body.byteLength :
+        'undefined' !== typeof Blob && body instanceof Blob ? body.size : 0
+  }
+  return { slot: String(transfer.slot ?? ''), direction: String(transfer.direction ?? ''), bytes }
+}
+
+
+// A capability URL on another origin is a secret from the moment it is
+// seen: the whole of it, and what its query carries.
+function registerCapability(ctx, url) {
+  const add = ctx?.utility?.cleanAdd
+  if ('function' !== typeof add) {
+    return
+  }
+  add(ctx, url.href)
+  add(ctx, url.host + url.pathname + url.search)
+  if ('' !== url.search) {
+    add(ctx, url.search.slice(1))
+    url.searchParams.forEach((value) => add(ctx, value))
+  }
+}
+
+
+function loopback(url) {
+  return LOOPBACK.includes(url.hostname.toLowerCase())
+}
+
+
+// Why a file transfer may not take a redirect hop, or undefined.
+function hopRefusal(ctx, transfer, fetchdef, from, to) {
+  if ('http:' !== to.protocol && 'https:' !== to.protocol) {
+    return 'it leaves http and https'
+  }
+  if ('https:' === from.protocol && 'http:' === to.protocol) {
+    return 'it leaves https for http'
+  }
+  if (from.origin === to.origin) {
+    return undefined
+  }
+  const hosts = transferHosts(ctx)
+  const listed = hosts.includes(to.hostname.toLowerCase()) || hosts.includes(to.host.toLowerCase())
+  if (isUpload(transfer, fetchdef) && !listed) {
+    return 'an upload never follows a redirect to another origin'
+  }
+  if (0 < hosts.length && !listed) {
+    return 'its host is not one the binary feature\'s hosts option names'
+  }
+  if ('http:' === to.protocol && !listed && !(loopback(from) && loopback(to))) {
+    return 'another origin is reached only over https'
+  }
+  return undefined
+}
+
+
+function redirectRefused(ctx, status, why) {
+  return ctx.error('binary_redirect_refused', 'The file transfer was answered by a redirect (' +
+    status + ') that it does not follow: ' + why + '.')
+}
+
+
+// A method whose request may be sent again with the same effect, or one the
+// idempotency feature keyed.
+function idempotent(ctx, fetchdef) {
+  const method = String(fetchdef?.method || 'GET').toUpperCase()
+  if (IDEMPOTENT.includes(method)) {
+    return true
+  }
+  const name = String(ctx?.options?.feature?.idempotency?.header || 'idempotency-key').toLowerCase()
+  return Object.keys(fetchdef?.headers || {}).some((key) => name === key.toLowerCase())
+}
+
+
+// The body for another attempt: a stream only from its reopen, never a stream
+// read twice and never one buffered to make it re-sendable.
+function resendBody(fetchdef) {
+  if (!isStream(fetchdef?.body)) {
+    return { body: fetchdef?.body, spent: false }
+  }
+  if ('function' === typeof fetchdef.reopen) {
+    return { body: fetchdef.reopen(), spent: false }
+  }
+  return { spent: true }
+}
+
+
+function timeoutError(ctx, kind, ms) {
+  const err = ctx.error('timeout', 'File transfer ' + ('connect' === kind ?
+    'did not start within its connect timeout' : 'moved no byte within its idle timeout') +
+    ' of ' + ms + 'ms')
+  err.timeout = { kind, ms }
+  return err
+}
+
+
+// Each chunk that passes is a byte moved; a lapse fails the read waiting on it.
+function ticking(source, moved, lapse, stopped, done) {
+  let reader
+  let iterator
+  return new ReadableStream({
+    async pull(controller) {
+      try {
+        const stop = stopped()
+        if (null != stop) {
+          throw stop
+        }
+        const next = await Promise.race([
+          'function' === typeof source.getReader ?
+            (reader = reader ?? source.getReader()).read() :
+            (iterator = iterator ?? source[Symbol.asyncIterator]()).next(),
+          lapse,
+        ])
+        if (next.done) {
+          done?.()
+          controller.close()
+          return
+        }
+        moved()
+        controller.enqueue('string' === typeof next.value ?
+          new TextEncoder().encode(next.value) : next.value)
+      }
+      catch (err) {
+        done?.()
+        controller.error(err)
+        await (reader ? reader.cancel(err) : iterator?.return?.())?.catch?.(() => undefined)
+      }
+    },
+    async cancel(reason) {
+      done?.()
+      await (reader ? reader.cancel(reason) : iterator?.return?.())?.catch?.(() => undefined)
+    },
+  })
+}
+
+
+// Runs one exchange of a file transfer under its connect and idle limits:
+// connect until the first byte moves either way (request body sent or
+// response headers read), then idle between bytes, the response body
+// included. Each expiry aborts the exchange and fails it with `timeout`.
+async function timedTransfer(
+  ctx, fetchdef, send
+) {
+  const { connect, idle } = transferLimits(ctx)
+  if (TIMED.has(fetchdef) || (0 >= connect && 0 >= idle) ||
+    'function' !== typeof (globalThis ).AbortController) {
+    return send(fetchdef)
+  }
+
+  const controller = new AbortController()
+  const caller = fetchdef.signal
+  const follow = () => controller.abort(caller.reason)
+  if (null != caller) {
+    caller.aborted ? follow() : caller.addEventListener('abort', follow, { once: true })
+  }
+
+  let timer
+  let expired
+  let fail = () => undefined
+  const lapse = new Promise((_resolve, reject) => { fail = reject })
+  lapse.catch(() => undefined)
+
+  const arm = (kind) => {
+    clearTimeout(timer)
+    const ms = 'connect' === kind ? connect : idle
+    if (null == expired && 0 < ms) {
+      timer = setTimeout(() => {
+        expired = timeoutError(ctx, kind, ms)
+        controller.abort(expired)
+        fail(expired)
+      }, ms)
+      timer?.unref?.()
+    }
+  }
+  const moved = () => arm('idle')
+  const stopped = () => expired
+  const settle = () => {
+    clearTimeout(timer)
+    caller?.removeEventListener?.('abort', follow)
+  }
+
+  const def = { ...fetchdef, signal: controller.signal }
+  if (isStream(def.body)) {
+    def.body = ticking(def.body, moved, lapse, stopped)
+  }
+  if ('function' === typeof fetchdef.reopen) {
+    def.reopen = () => ticking(fetchdef.reopen(), moved, lapse, stopped)
+  }
+  TIMED.add(def)
+
+  arm('connect')
+  let res
+  try {
+    res = await Promise.race([send(def), lapse])
+  }
+  catch (err) {
+    settle()
+    if (null != expired) {
+      return expired
+    }
+    throw err
+  }
+
+  if (null != expired) {
+    settle()
+    return expired
+  }
+  if (null == res || res instanceof Error) {
+    settle()
+    return res
+  }
+  moved()
+
+  const raw = res.stream ?? res.body
+  if (!isStream(raw) || NULL_BODY_STATUS.includes(res.status)) {
+    settle()
+    return res
+  }
+
+  const body = ticking(raw, moved, lapse, stopped, settle)
+  if ('undefined' !== typeof Response && res instanceof Response) {
+    return new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers })
+  }
+  return { ...res, body, ...(null == res.stream ? {} : { stream: body }) }
+}
+
+
+module.exports = {
+  TRANSFER_CONNECT,
+  TRANSFER_IDLE,
+  hopRefusal,
+  idempotent,
+  isUpload,
+  redirectRefused,
+  registerCapability,
+  resendBody,
+  timedTransfer,
+  transferHosts,
+  transferLimits,
+  transferMoved,
+  transferOf,
+}

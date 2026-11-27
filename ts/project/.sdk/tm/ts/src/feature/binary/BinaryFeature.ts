@@ -1,0 +1,661 @@
+import type { Context, FeatureOptions } from '../../types'
+
+import { BaseFeature } from '../base/BaseFeature'
+import { FEATURE_PLUGINS } from '../../Config'
+import { BinarySourceBase, isBlob, isBytes, isSource, toBytes } from '../../utility/BinaryUtility'
+import { RAW_BODY, headerValue, isStream } from '../../utility/MediaUtility'
+
+
+const PROGRESS_INTERVAL = 100
+
+const DIGESTS = ['sha-512', 'sha-256']
+
+
+type Sink = {
+  write: (chunk: Uint8Array) => any
+  commit: () => any
+  abort: () => any
+}
+
+type SinkMaker = (ctx: Context, transfer: Record<string, any>) => Sink | Promise<Sink>
+
+// What a body must add up to: its declared length, else a bound named by
+// the option that sets it.
+type Expect = {
+  length?: number
+  cap?: number
+  capName?: string
+  digest?: { algorithm: string, value: string }
+}
+
+
+// The name a server gives a file, made safe to join to a directory: its base
+// name, without control or reserved characters, never `.` or `..`.
+function safeName(name: any): string | undefined {
+  if ('string' !== typeof name) {
+    return undefined
+  }
+  let base = (name.split(/[\\/]/).pop() || '')
+    .replace(/[\u0000-\u001f\u007f:*?"<>|]/g, '')
+    .replace(/[. ]+$/, '')
+  if ('' === base.replace(/\./g, '').trim()) {
+    return undefined
+  }
+  if (/^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)/i.test(base)) {
+    base = '_' + base
+  }
+  while (255 < new TextEncoder().encode(base).length) {
+    base = base.slice(0, -1)
+  }
+  return base
+}
+
+
+// RFC 6266: an extended `filename*` wins over a plain `filename`.
+function dispositionName(header: string): string | undefined {
+  const ext = /filename\*\s*=\s*[^']*'[^']*'([^;]*)/i.exec(header)
+  if (null != ext) {
+    try {
+      return safeName(decodeURIComponent(ext[1].trim()))
+    }
+    catch (_e) { }
+  }
+  const plain = /filename\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;]*))/i.exec(header)
+  return null == plain ? undefined :
+    safeName(null != plain[1] ? plain[1].replace(/\\(.)/g, '$1') : plain[2].trim())
+}
+
+
+// Digest fields: the strongest SHA-2 digest offered, if any.
+function offeredDigest(header: string): { algorithm: string, value: string } | undefined {
+  const found: Record<string, string> = {}
+  for (const item of header.split(',')) {
+    const m = /^\s*([a-z0-9-]+)\s*=\s*:([A-Za-z0-9+/=]*):\s*$/i.exec(item)
+    if (null != m) {
+      found[m[1].toLowerCase()] = m[2]
+    }
+  }
+  const algorithm = DIGESTS.find((alg) => null != found[alg])
+  return null == algorithm ? undefined : { algorithm, value: found[algorithm] }
+}
+
+
+function essence(type: any): string {
+  return String(null == type ? '' : type).split(';')[0].trim().toLowerCase()
+}
+
+
+// A declared type, or a `type/*` or `*/*` pattern, that the answered one is.
+function declaredType(point: any, answered: string): boolean {
+  const res = point?.response
+  const declared = [res?.media, ...(Array.isArray(res?.alternatives) ?
+    res.alternatives.map((alt: any) => alt?.media) : [])].map(essence).filter((m) => '' !== m)
+  return '' !== answered && declared.some((media) => media === answered || '*/*' === media ||
+    (media.endsWith('/*') && answered.startsWith(media.slice(0, -1))))
+}
+
+
+function rangeHeader(range: any): string {
+  return null != range.last ? 'bytes=-' + range.last :
+    'bytes=' + range.start + '-' + (range.start + range.length - 1)
+}
+
+
+function validRange(range: any): boolean {
+  const whole = (n: any, min: number) => Number.isSafeInteger(n) && min <= n
+  return null != range && 'object' === typeof range && (
+    (whole(range.last, 1) && null == range.start && null == range.length) ||
+    (whole(range.start, 0) && whole(range.length, 1) && null == range.last))
+}
+
+
+// Every chunk of a response body, as bytes: from its reader where it has one.
+async function* bodyChunks(response: any): AsyncGenerator<Uint8Array> {
+  const stream = response?.stream ?? (isStream(response?.body) ? response.body : undefined)
+  if ('undefined' !== typeof ReadableStream && stream instanceof ReadableStream) {
+    const reader = stream.getReader()
+    try {
+      for (; ;) {
+        const { done, value } = await reader.read()
+        if (done) {
+          return
+        }
+        yield toBytes(value)
+      }
+    }
+    finally {
+      await reader.cancel().catch(() => undefined)
+    }
+  }
+  else if (null != stream) {
+    for await (const chunk of stream) {
+      yield toBytes(chunk)
+    }
+  }
+  else if (isBlob(response?.body)) {
+    yield new Uint8Array(await response.body.arrayBuffer())
+  }
+  else if (null != response?.body) {
+    yield isBytes(response.body) ? toBytes(response.body) : toBytes(String(response.body))
+  }
+  else if ('function' === typeof response?.text) {
+    yield toBytes(await response.text())
+  }
+}
+
+
+async function cancelBody(response: any): Promise<void> {
+  try {
+    await (response?.stream ?? response?.body)?.cancel?.()
+  }
+  catch (_e) { }
+}
+
+
+function concat(chunks: Uint8Array[], size: number): Uint8Array {
+  const out = new Uint8Array(size)
+  let at = 0
+  for (const chunk of chunks) {
+    out.set(chunk, at)
+    at += chunk.byteLength
+  }
+  return out
+}
+
+
+// Moves an entity's bytes through its binary handle: ranges, conditional
+// requests, verified downloads into memory or a plugin's sink, uploads from
+// any source, progress and cancellation. Each call is one run of the
+// entity's own operation.
+class BinaryFeature extends BaseFeature {
+  version = '0.1.0'
+  name = 'binary'
+  active = true
+
+  _options: any = {}
+  _plugins: Record<string, any> = {}
+  _mine: WeakSet<object> = new WeakSet()
+  _info: WeakMap<object, Record<string, any>> = new WeakMap()
+
+
+  init(ctx: Context, options: FeatureOptions): void {
+    this._options = options || {}
+    this.active = true === (options as any).active
+    this._plugins = {}
+    for (const plugin of (FEATURE_PLUGINS as any)[this.name] || []) {
+      this._plugins[plugin.name] = plugin
+    }
+    if (this.active) {
+      Object.defineProperty(ctx.client, '_binary', {
+        value: this, enumerable: false, writable: true, configurable: true,
+      })
+    }
+  }
+
+
+  // A source constructor of an active plugin, for the client's `binary`.
+  source(kind: string): any {
+    const plugin = 'stream' === kind ? this._plugins.stream :
+      'path' === kind ? this._plugins.fs : undefined
+    return plugin?.source
+  }
+
+
+  info(entity: object, slot: string): Record<string, any> | undefined {
+    const info = this._info.get(entity)?.[slot]
+    return null == info ? undefined : JSON.parse(JSON.stringify(info))
+  }
+
+
+  // A plain operation that moves bytes is held to the switches too; a
+  // transfer of this feature's also gets its headers.
+  PreRequest(this: any, ctx: any): void {
+    const transfer = ctx.transfer
+    const way = this._moves(ctx)
+    if (null != way && false === this._options[way]) {
+      ctx.out.request = this._denied(ctx, way)
+      return
+    }
+
+    if (null == transfer || !this._mine.has(transfer) || null == ctx.spec) {
+      return
+    }
+
+    const headers = ctx.spec.headers = ctx.spec.headers || {}
+    const set = (name: string, value: any) => {
+      for (const key of Object.keys(headers)) {
+        if (name === key.toLowerCase()) {
+          delete headers[key]
+        }
+      }
+      headers[name] = String(value)
+    }
+
+    if ('read' === transfer.direction) {
+      if (null != transfer.range) {
+        set('range', rangeHeader(transfer.range))
+      }
+      if (false !== this._options.identity) {
+        set('accept-encoding', 'identity')
+      }
+    }
+    else if (null != transfer.reprDigest) {
+      set('repr-digest', transfer.reprDigest)
+    }
+
+    if (null != transfer.ifMatch) {
+      set('if-match', transfer.ifMatch)
+    }
+    if (null != transfer.ifNoneMatch) {
+      set('if-none-match', transfer.ifNoneMatch)
+    }
+  }
+
+
+  // What an upload's answer says of the stored version.
+  PreDone(this: any, ctx: any): void {
+    const transfer = ctx.transfer
+    if (null == transfer || !this._mine.has(transfer) || 'write' !== transfer.direction) {
+      return
+    }
+    const headers = ctx.result?.headers
+    const info: Record<string, any> = { status: ctx.result?.status, size: transfer.count }
+    const etag = headerValue(headers, 'etag')
+    if ('' !== etag) {
+      info.etag = etag
+    }
+    transfer.status = info.status
+    transfer.info = info
+  }
+
+
+  async bytes(call: any, opts?: any, ctrl?: any): Promise<Uint8Array> {
+    const transfer = await this._read(call, opts, ctrl, (_ctx: Context, into: any) => {
+      const chunks: Uint8Array[] = []
+      return {
+        write: (chunk: Uint8Array) => { chunks.push(chunk) },
+        commit: () => { into.bytes = concat(chunks, into.count) },
+        abort: () => { chunks.length = 0 },
+      }
+    }, 'memory')
+    return transfer.bytes ?? new Uint8Array(0)
+  }
+
+
+  async stream(call: any, opts?: any, ctrl?: any): Promise<any> {
+    const plugin = this._plugin(call, 'stream', 'stream()')
+    const transfer = await this._read(call, opts, ctrl, undefined, 'defer')
+    this._record(call, transfer)
+    return plugin.readable(transfer.chunks, transfer)
+  }
+
+
+  async pipe(call: any, sink: any, opts?: any, ctrl?: any): Promise<any> {
+    const plugin = this._plugin(call, 'stream', 'pipe()')
+    const target = plugin.sink(call.entity._entctx, sink)
+    await this._read(call, opts, ctrl, () => target, 'sink')
+    return call.entity
+  }
+
+
+  async save(call: any, path: any, opts?: any, ctrl?: any): Promise<any> {
+    const plugin = this._plugin(call, 'fs', 'save()')
+    this._allowed(call)
+    const file = await plugin.target(call.entity._entctx, path, opts)
+    await this._read(call, opts, ctrl, (ctx: Context) => plugin.sink(ctx, file, opts), 'sink')
+    return call.entity
+  }
+
+
+  async saveInto(call: any, dir: any, opts?: any, ctrl?: any): Promise<any> {
+    const plugin = this._plugin(call, 'fs', 'saveInto()')
+    this._allowed(call)
+    const into = await plugin.directory(call.entity._entctx, dir)
+    await this._read(call, opts, ctrl, async (ctx: Context, transfer: any) => {
+      const name = transfer.info.name ?? safeName(opts?.name)
+      if (null == name) {
+        throw ctx.error('binary_path_refused', 'The server gave no usable file name, and ' +
+          'saveInto() was given none in its name option.')
+      }
+      const file = await plugin.target(ctx, plugin.inside(ctx, into, name), opts)
+      return plugin.sink(ctx, file, opts)
+    }, 'sink')
+    return call.entity
+  }
+
+
+  async put(call: any, source: any, opts?: any, ctrl?: any): Promise<any> {
+    this._allowed(call)
+    const transfer = this._transfer(call, opts, ctrl)
+    transfer.total = isSource(source) ? (source as any).size :
+      isBytes(source) ? toBytes(source).byteLength : undefined
+
+    if (null != opts?.digest) {
+      transfer.reprDigest = await this._uploadDigest(call, source, opts.digest)
+    }
+
+    await call.entity[call.op]({ ...call.select, [RAW_BODY]: source },
+      { ...(ctrl || {}), transfer })
+
+    if (0 === transfer.attempt) {
+      transfer.attempt = 1
+      transfer.count = transfer.total ?? 0
+    }
+    this._finish(call, transfer)
+    return call.entity
+  }
+
+
+  _moves(ctx: any): 'read' | 'write' | undefined {
+    const point = ctx.point
+    if ('raw' === point?.response?.kind && true === point.response.binary &&
+      null != ctx.transfer) {
+      return 'read'
+    }
+    const body = point?.body
+    if (('raw' === body?.kind && true === body.binary) ||
+      0 < Object.keys(ctx.sources || {}).length) {
+      return 'write'
+    }
+    return undefined
+  }
+
+
+  _denied(ctx: any, way: string): Error {
+    return ctx.error('binary_denied', 'This SDK\'s binary feature is set not to ' +
+      ('read' === way ? 'download' : 'upload') + ' bytes (option ' + way + ': false).')
+  }
+
+
+  _allowed(call: any): void {
+    if (false === this._options[call.direction]) {
+      throw this._denied(call.entity._entctx, call.direction)
+    }
+  }
+
+
+  _plugin(call: any, name: string, what: string): any {
+    const plugin = this._plugins[name]
+    if (null == plugin) {
+      throw call.entity._entctx.error('binary_feature_inactive', what + ' needs the binary ' +
+        'feature\'s ' + name + ' plugin, which this SDK does not have active.')
+    }
+    return plugin
+  }
+
+
+  _transfer(call: any, opts: any, ctrl: any): Record<string, any> {
+    const transfer: Record<string, any> = {
+      slot: call.slot,
+      direction: call.direction,
+      count: 0,
+      attempt: 0,
+    }
+    for (const key of ['ifMatch', 'ifNoneMatch']) {
+      if ('string' === typeof opts?.[key]) {
+        transfer[key] = opts[key]
+      }
+    }
+    let last = 0
+    const progress = ctrl?.progress
+    transfer.tick = (final?: boolean) => {
+      const now = Date.now()
+      if ('function' === typeof progress && (true === final || PROGRESS_INTERVAL <= now - last)) {
+        last = now
+        progress({
+          slot: transfer.slot, direction: transfer.direction, count: transfer.count,
+          total: transfer.total, attempt: transfer.attempt, restarted: 1 < transfer.attempt,
+        })
+      }
+    }
+    this._mine.add(transfer)
+    return transfer
+  }
+
+
+  async _read(call: any, opts: any, ctrl: any, sink: SinkMaker | undefined,
+    mode: 'memory' | 'sink' | 'defer'): Promise<Record<string, any>> {
+    this._allowed(call)
+    if (null != opts?.range && !validRange(opts.range)) {
+      throw call.entity._entctx.error('binary_range_invalid', 'A range is { start, length } ' +
+        'or { last }, in whole bytes, with length and last at least 1.')
+    }
+    const transfer = this._transfer(call, opts, ctrl)
+    if (null != opts?.range) {
+      transfer.range = { ...opts.range }
+    }
+    transfer.acceptWhole = true === opts?.acceptWhole
+    transfer.receive = (ctx: Context, response: any) =>
+      this._receive(ctx, response, transfer, sink, mode)
+
+    await call.entity[call.op](call.select, { ...(ctrl || {}), transfer })
+
+    if ('defer' !== mode) {
+      this._finish(call, transfer)
+    }
+    return transfer
+  }
+
+
+  _finish(call: any, transfer: Record<string, any>): void {
+    transfer.tick(true)
+    this._record(call, transfer)
+  }
+
+
+  _record(call: any, transfer: Record<string, any>): void {
+    if (null != transfer.info) {
+      const slots = this._info.get(call.entity) || {}
+      slots[call.slot] = transfer.info
+      this._info.set(call.entity, slots)
+    }
+  }
+
+
+  async _receive(ctx: Context, response: any, transfer: Record<string, any>,
+    sink: SinkMaker | undefined, mode: string): Promise<void> {
+    let expect: Expect
+    try {
+      expect = this._expect(ctx, response, transfer, mode)
+    }
+    catch (err) {
+      await cancelBody(response)
+      throw err
+    }
+
+    const chunks = this._verified(ctx, response, transfer, expect)
+    if ('defer' === mode || null == sink) {
+      transfer.chunks = chunks
+      return
+    }
+
+    let out: Sink
+    try {
+      out = await sink(ctx, transfer)
+    }
+    catch (err) {
+      await cancelBody(response)
+      throw err
+    }
+    try {
+      for await (const chunk of chunks) {
+        await out.write(chunk)
+      }
+      await out.commit()
+    }
+    catch (err) {
+      await out.abort()
+      await chunks.return(undefined)
+      throw err
+    }
+  }
+
+
+  // The checks an answer must pass before a byte of it is taken, and what
+  // its body must then add up to.
+  _expect(ctx: any, response: any, transfer: Record<string, any>, mode: string): Expect {
+    const headers = response?.headers
+    const status = Number(response?.status)
+    const info: Record<string, any> = { status }
+    transfer.status = status
+    transfer.info = info
+
+    const encoding = essence(headerValue(headers, 'content-encoding'))
+    const encoded = '' !== encoding && 'identity' !== encoding
+    if (encoded && false !== this._options.identity) {
+      throw ctx.error('binary_type_unexpected', 'The server answered a file compressed (' +
+        'content-encoding ' + encoding + '), which a file transfer never decodes.')
+    }
+
+    const type = essence(headerValue(headers, 'content-type'))
+    if (!declaredType(ctx.point, type)) {
+      throw ctx.error('binary_type_unexpected', 'The server answered ' +
+        ('' === type ? 'no media type' : type) + ' where the operation declares ' +
+        essence(ctx.point?.response?.media) + '.')
+    }
+    info.type = type
+
+    const etag = headerValue(headers, 'etag')
+    if ('' !== etag) {
+      info.etag = etag
+    }
+    const name = dispositionName(headerValue(headers, 'content-disposition'))
+    if (null != name) {
+      info.name = name
+    }
+
+    const declared = /^\d+$/.test(headerValue(headers, 'content-length').trim()) && !encoded ?
+      Number(headerValue(headers, 'content-length').trim()) : undefined
+    let length = declared
+
+    if (206 === status) {
+      const m = /^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i.exec(headerValue(headers, 'content-range').trim())
+      const range = transfer.range
+      const first = null == m ? NaN : Number(m[1])
+      const lastbyte = null == m ? NaN : Number(m[2])
+      const total = null == m || '*' === m[3] ? undefined : Number(m[3])
+      const asked = null == range ? false : null != range.last ?
+        (null == total ? lastbyte - first + 1 <= range.last : lastbyte === total - 1 &&
+          lastbyte - first + 1 === Math.min(range.last, total)) :
+        first === range.start && first <= lastbyte && (lastbyte === range.start + range.length - 1 ||
+          (null != total && lastbyte === total - 1 && lastbyte < range.start + range.length - 1))
+      if (!asked) {
+        throw ctx.error('binary_truncated', null == range ?
+          'The server answered part of a file where the whole was asked for.' :
+          'The server answered a range other than the one asked for (' +
+          rangeHeader(range).replace('bytes=', '') + ').')
+      }
+      length = lastbyte - first + 1
+      info.range = { start: first, end: lastbyte, ...(null == total ? {} : { total }) }
+      if (null != total) {
+        info.size = total
+      }
+    }
+    else if (null != transfer.range && !transfer.acceptWhole) {
+      throw ctx.error('binary_range_ignored', 'The server answered the whole file where a ' +
+        'range was asked for; pass acceptWhole: true to take it.')
+    }
+    else if (null != declared) {
+      info.size = declared
+    }
+
+    transfer.total = length
+
+    const memory = 'memory' === mode
+    const max = Number(ctx.options?.maxBuffer)
+    if (memory && null != length && length > max) {
+      throw ctx.error('binary_too_large', 'response: body of ' + length +
+        ' bytes exceeds maxBuffer (' + max + ' bytes)')
+    }
+
+    const offered = 206 === status ? undefined : headerValue(headers, 'repr-digest')
+    const digest = offeredDigest(headerValue(headers, 'content-digest')) ??
+      (null == offered ? undefined : offeredDigest(offered))
+    if (null == digest && true === this._options.requireDigest) {
+      throw ctx.error('binary_digest_required', 'The server offered no SHA-256 or SHA-512 ' +
+        'digest, and this SDK requires one (option requireDigest).')
+    }
+    if (null != digest) {
+      if (null == this._plugins.digest && true === this._options.requireDigest) {
+        throw ctx.error('binary_feature_inactive', 'A digest cannot be verified without the ' +
+          'binary feature\'s digest plugin, which this SDK does not have active.')
+      }
+      info.digest = { algorithm: digest.algorithm, verified: false }
+    }
+
+    return {
+      length,
+      cap: memory ? max : null == length ? Number(this._options.maxBytes) : undefined,
+      capName: memory ? 'maxBuffer' : 'maxBytes',
+      digest: null == this._plugins.digest ? undefined : digest,
+    }
+  }
+
+
+  // The body's chunks, counted and hashed as they pass; the last read fails
+  // when the count or the digest is not what the answer declared.
+  async *_verified(ctx: any, response: any, transfer: Record<string, any>,
+    expect: Expect): AsyncGenerator<Uint8Array> {
+    const hasher = null == expect.digest ? undefined :
+      this._plugins.digest.hasher(expect.digest.algorithm)
+    transfer.attempt += 1
+    transfer.count = 0
+
+    for await (const chunk of bodyChunks(response)) {
+      transfer.count += chunk.byteLength
+      if (null != expect.length && expect.length < transfer.count) {
+        throw ctx.error('binary_truncated', 'The server sent more than the ' +
+          expect.length + ' bytes it declared.')
+      }
+      if (null != expect.cap && expect.cap < transfer.count) {
+        throw ctx.error('binary_too_large', 'response: body is longer than ' +
+          expect.capName + ' (' + expect.cap + ' bytes)')
+      }
+      hasher?.update(chunk)
+      transfer.tick()
+      yield chunk
+    }
+
+    if (null != expect.length && transfer.count !== expect.length) {
+      throw ctx.error('binary_truncated', 'The server sent ' + transfer.count +
+        ' of the ' + expect.length + ' bytes it declared.')
+    }
+
+    if (null != hasher) {
+      if (hasher.digest() !== expect.digest!.value) {
+        throw ctx.error('binary_digest_mismatch', 'The file does not match its ' +
+          expect.digest!.algorithm + ' digest.')
+      }
+      transfer.info.digest.verified = true
+    }
+  }
+
+
+  async _uploadDigest(call: any, source: any, algorithm: any): Promise<string> {
+    const plugin = this._plugin(call, 'digest', 'put() with a digest')
+    const ctx = call.entity._entctx
+    if (!DIGESTS.includes(algorithm)) {
+      throw ctx.error('binary_source_refused', 'A digest is sha-256 or sha-512.')
+    }
+    const src = source instanceof BinarySourceBase ? source :
+      isBlob(source) || isBytes(source) || 'string' === typeof source ?
+        call.entity._client.binary.bytes(source) : undefined
+    if (null == src || !src.replayable) {
+      throw ctx.error('binary_source_refused', 'A digest is sent only for a source that can ' +
+        'be read twice: bytes, a Blob or a file.')
+    }
+    const hasher = plugin.hasher(algorithm)
+    for await (const chunk of src.open(ctx)) {
+      hasher.update(chunk)
+    }
+    return algorithm + '=:' + hasher.digest() + ':'
+  }
+}
+
+
+export {
+  BinaryFeature,
+  dispositionName,
+  offeredDigest,
+  safeName,
+}

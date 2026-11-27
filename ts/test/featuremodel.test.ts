@@ -31,6 +31,8 @@ const ENTERPRISE = [
   // generated Schema module, so it applies only where the module AND this
   // feature's own source both exist.
   'validate',
+  // Gated on `binary`: only the targets at the streamed tier carry it.
+  'binary',
 ]
 
 const HOOK_NAMES = [
@@ -99,6 +101,7 @@ describe('feature-model', () => {
     secrets: 'wrap',
     streaming: 'none', telemetry: 'none',
     validate: 'none',
+    binary: 'none',
   }
 
   test('every feature model declares its transport role', () => {
@@ -239,6 +242,8 @@ describe('feature-language-parity', () => {
     validate: ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js',
       'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala',
       'swift', 'ts', 'zig'],
+
+    binary: ['js', 'ts'],
   }
 
   function expectedTargets(name: string, all: string[]): string[] {

@@ -1,6 +1,7 @@
 
 const { Response } = require('../Response')
 const { Result } = require('../Result')
+const { BodyPlan } = require('./BinaryUtility')
 const { isStream, readStream } = require('./MediaUtility')
 
 async function makeRequest(ctx) {
@@ -34,8 +35,9 @@ async function makeRequest(ctx) {
       throw fetchdef.signal.reason
     }
 
-    // A stream can be read once; read it now, so that a retry sends the same bytes.
-    if (isStream(fetchdef.body)) {
+    // A caller's bare stream can be read once; read it now, so that a retry
+    // sends the same bytes. A source's stream is never buffered.
+    if (isStream(fetchdef.body) && !(spec.body instanceof BodyPlan)) {
       fetchdef.body = await readStream(fetchdef.body)
       delete fetchdef.duplex
     }
@@ -60,6 +62,13 @@ async function makeRequest(ctx) {
   }
   catch (err) {
     response.err = abortError(ctx, err)
+  }
+
+  // A source that failed while the transport read it says why; the
+  // transport's own report names only itself.
+  const failure = spec.body instanceof BodyPlan ? spec.body.failure : undefined
+  if (null != failure && null != response.err && true !== ctx.ctrl?.signal?.aborted) {
+    response.err = failure
   }
 
   spec.step = 'postrequest'

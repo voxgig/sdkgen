@@ -12,16 +12,15 @@ type SourceOptions = {
 }
 
 
-// File content a caller hands the SDK, held as given. A string is content,
-// sent encoded as UTF-8: nothing here reads a path.
-class BinarySource {
-  readonly kind = 'bytes'
-  readonly data: Uint8Array | Blob
+// What every source answers: its size when known, whether it can be read
+// again for another attempt, and a fresh reader of its content. A source
+// serialised anywhere is described, never copied, and never names a path.
+abstract class BinarySourceBase {
+  abstract readonly kind: string
   readonly name?: string
   readonly type?: string
 
-  constructor(data: Uint8Array | Blob, opts: SourceOptions = {}) {
-    this.data = data
+  constructor(opts: SourceOptions = {}) {
     if ('string' === typeof opts.name) {
       this.name = opts.name
     }
@@ -30,17 +29,52 @@ class BinarySource {
     }
   }
 
-  get size(): number {
-    return isBlob(this.data) ? (this.data as Blob).size : (this.data as Uint8Array).byteLength
+  abstract get size(): number | undefined
+
+  abstract get replayable(): boolean
+
+  // A source that is not replayable and has been read.
+  get spent(): boolean {
+    return false
   }
 
-  // A source serialised anywhere is described, never copied.
+  abstract open(ctx: Context): AsyncIterable<Uint8Array>
+
   toJSON() {
-    const desc: Record<string, any> = { binary$: 'bytes', size: this.size }
+    const desc: Record<string, any> = { binary$: this.kind }
+    if (null != this.size) {
+      desc.size = this.size
+    }
     if (null != this.type) {
       desc.type = this.type
     }
     return desc
+  }
+}
+
+
+// File content a caller hands the SDK, held as given. A string is content,
+// sent encoded as UTF-8: nothing here reads a path.
+class BinarySource extends BinarySourceBase {
+  readonly kind = 'bytes'
+  readonly data: Uint8Array | Blob
+
+  constructor(data: Uint8Array | Blob, opts: SourceOptions = {}) {
+    super(opts)
+    this.data = data
+  }
+
+  get size(): number {
+    return isBlob(this.data) ? (this.data as Blob).size : (this.data as Uint8Array).byteLength
+  }
+
+  get replayable(): boolean {
+    return true
+  }
+
+  async *open(_ctx: Context): AsyncIterable<Uint8Array> {
+    yield isBlob(this.data) ? new Uint8Array(await (this.data as Blob).arrayBuffer()) :
+      this.data as Uint8Array
   }
 }
 
@@ -86,7 +120,142 @@ const binary = {
 
 
 function isSource(value: any): boolean {
+  return value instanceof BinarySourceBase || isBlob(value)
+}
+
+
+// A source read from memory: core sends its bytes or Blob as they are.
+function inMemory(value: any): boolean {
   return value instanceof BinarySource || isBlob(value)
+}
+
+
+type BinarySources = {
+  bytes: typeof binary.bytes
+  stream: (stream: any, opts?: SourceOptions & { size?: number }) => BinarySourceBase
+  path: (path: string, opts?: SourceOptions) => BinarySourceBase
+}
+
+
+// A client's source constructors. Those beyond bytes belong to a plugin of
+// the binary feature, reached through the client while it is active.
+function makeBinary(client: any): BinarySources {
+  const make = (plugin: string, kind: string, args: any[]) => {
+    const source = client._binary?.source?.(kind)
+    if ('function' !== typeof source) {
+      throw client._rootctx.error('binary_feature_inactive', 'client.binary.' + kind +
+        '() needs the binary feature\'s ' + plugin + ', which this SDK does not have active.')
+    }
+    return source(client._rootctx, ...args)
+  }
+  return {
+    bytes: binary.bytes,
+    stream: (stream: any, opts?: any) => make('stream plugin', 'stream', [stream, opts]),
+    path: (path: string, opts?: any) => make('fs plugin', 'path', [path, opts]),
+  }
+}
+
+
+// A body that streams from its sources, read part by part per attempt. Only
+// a source of the binary feature's plugins makes one.
+class BodyPlan {
+  readonly parts: (Uint8Array | BinarySourceBase)[]
+  readonly type?: string
+  // What a source threw while the transport read it, which the transport
+  // reports as its own failure.
+  failure?: Error
+
+  constructor(parts: (Uint8Array | BinarySourceBase)[], type?: string) {
+    this.parts = parts
+    this.type = type
+  }
+
+  get size(): number | undefined {
+    let size = 0
+    for (const part of this.parts) {
+      const n = part instanceof BinarySourceBase ? part.size : part.byteLength
+      if (null == n) {
+        return undefined
+      }
+      size += n
+    }
+    return size
+  }
+
+  get replayable(): boolean {
+    return this.parts.every((part) => !(part instanceof BinarySourceBase) || part.replayable)
+  }
+
+  open(ctx: Context): ReadableStream<Uint8Array> {
+    const plan = this
+    const parts = this.parts
+    const transfer = (ctx as any).transfer
+    let at = 0
+    let reader: AsyncIterator<Uint8Array> | undefined = undefined
+    if (null != transfer) {
+      transfer.attempt = (transfer.attempt || 0) + 1
+      transfer.count = 0
+    }
+    const count = (chunk: Uint8Array) => {
+      if (null != transfer) {
+        transfer.count += chunk.byteLength
+        transfer.tick?.()
+      }
+      return chunk
+    }
+    const next = async (): Promise<Uint8Array | undefined> => {
+      for (; ;) {
+        if (null != reader) {
+          const got = await reader.next()
+          if (!got.done) {
+            return count(toBytes(got.value))
+          }
+          reader = undefined
+        }
+        if (parts.length <= at) {
+          return undefined
+        }
+        const part = parts[at++]
+        if (part instanceof BinarySourceBase) {
+          reader = part.open(ctx)[Symbol.asyncIterator]()
+        }
+        else if (0 < part.byteLength) {
+          return count(part)
+        }
+      }
+    }
+    return new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        try {
+          const chunk = await next()
+          if (null == chunk) {
+            controller.close()
+          }
+          else {
+            controller.enqueue(chunk)
+          }
+        }
+        catch (err: any) {
+          plan.failure = err
+          throw err
+        }
+      },
+      async cancel() {
+        await reader?.return?.()
+      },
+    })
+  }
+
+  toJSON() {
+    const desc: Record<string, any> = { binary$: 'stream' }
+    if (null != this.size) {
+      desc.size = this.size
+    }
+    if (null != this.type) {
+      desc.type = this.type
+    }
+    return desc
+  }
 }
 
 
@@ -236,6 +405,10 @@ function bodyItems(body: any, data: any, lifted: Record<string, any>): BodyItem[
 
 export {
   BinarySource,
+  BinarySourceBase,
+  BodyPlan,
+  inMemory,
+  makeBinary,
   bodyItems,
   itemText,
   binary,
@@ -248,6 +421,7 @@ export {
 }
 
 export type {
+  BinarySources,
   BodyItem,
   SourceOptions,
 }

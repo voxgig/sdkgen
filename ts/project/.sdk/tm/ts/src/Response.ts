@@ -1,5 +1,6 @@
 
 import { getprop } from './utility/StructUtility'
+import { isStream } from './utility/MediaUtility'
 
 
 class Response {
@@ -10,6 +11,8 @@ class Response {
   text?: Function
   err?: Error
   body?: any
+  // A reader of the body, its headers readable before the first byte.
+  stream?: any
 
   constructor(resmap: Record<string, any>) {
     this.status = getprop(resmap, 'status', -1)
@@ -20,6 +23,7 @@ class Response {
       this.text = resmap.text.bind(resmap)
     }
     this.body = getprop(resmap, 'body')
+    this.stream = getprop(resmap, 'stream') ?? (isStream(this.body) ? this.body : undefined)
     this.err = getprop(resmap, 'err')
   }
 }

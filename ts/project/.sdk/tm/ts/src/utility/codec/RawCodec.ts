@@ -109,7 +109,10 @@ async function readRaw(ctx: Context): Promise<void> {
 
   if (true === ctx.point?.response?.binary) {
     result.body = undefined
-    if ('read' === transfer?.direction) {
+    if ('function' === typeof transfer?.receive) {
+      await transfer.receive(ctx, response)
+    }
+    else if ('read' === transfer?.direction) {
       transfer.bytes = await readBounded(ctx, response, max, 'binary_too_large')
     }
     else {

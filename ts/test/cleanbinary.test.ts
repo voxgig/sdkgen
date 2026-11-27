@@ -460,3 +460,46 @@ for (const lang of ['ts', 'js']) {
     })
   })
 }
+
+
+// The binary feature's carriers: a stream source, a source of a file, and a
+// body streamed from sources. Each is described by what it serialises to,
+// which carries no bytes, no path and no name.
+for (const lang of ['ts', 'js']) {
+  describe('clean: the binary feature\'s carriers are described (' + lang + ')', () => {
+    const util = sandboxLoad(Path.join(TM, lang, 'src', 'utility', 'BinaryUtility.' + lang), {
+      '../types': {},
+      './MediaUtility': sandboxLoad(Path.join(TM, lang, 'src', 'utility', 'MediaUtility.' + lang), {}),
+    })
+
+    class FileSource extends util.BinarySourceBase {
+      kind = 'path'
+      #path = '/home/me/' + MARK + '.wav'
+      get size() { return 4 }
+      get replayable() { return true }
+      async *open() { yield Buffer.from(this.#path) }
+    }
+
+    class StreamSource extends util.BinarySourceBase {
+      kind = 'stream'
+      get size() { return undefined }
+      get replayable() { return false }
+      async *open() { yield Buffer.from(MARK) }
+    }
+
+    test('a source of a file, a stream source and a body plan', () => {
+      const mod = loadClean(lang)
+      const ctx = ctxWith(mod)
+      const file = new (FileSource as any)({ name: MARK + '.wav', type: 'audio/wav' })
+      const stream = new (StreamSource as any)({ name: MARK })
+      const plan = new util.BodyPlan([Buffer.from('--b\r\n' + MARK), file, stream],
+        'multipart/form-data; boundary=b')
+      const out = mod.clean(ctx, { spec: { body: plan }, sources: { file, stream } })
+      const text = JSON.stringify(out) + inspect(out)
+      ok(!text.includes(MARK), text)
+      deepStrictEqual(out.spec.body, { binary$: 'stream', type: 'multipart/form-data; boundary=b' })
+      deepStrictEqual(out.sources.file, { binary$: 'path', size: 4, type: 'audio/wav' })
+      deepStrictEqual(out.sources.stream, { binary$: 'stream' })
+    })
+  })
+}

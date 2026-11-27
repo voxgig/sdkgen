@@ -1,4 +1,4 @@
-const { BinarySource, liftSources } = require('./BinaryUtility')
+const { BinarySource, BinarySourceBase, BodyPlan, liftSources } = require('./BinaryUtility')
 const { RAW_BODY, isRawRequest } = require('./MediaUtility')
 
 function prepareBody(ctx) {
@@ -18,7 +18,8 @@ function prepareBody(ctx) {
 
     if (isRawRequest(ctx.point)) {
       const raw = ctx.sources?.[RAW_BODY]
-      return raw instanceof BinarySource ? raw.data : raw
+      return raw instanceof BinarySource ? raw.data :
+        raw instanceof BinarySourceBase ? new BodyPlan([raw], raw.type) : raw
     }
 
     try {

@@ -218,6 +218,101 @@ function cases(): CodecCase[] {
       }
     }
   }
+  return out.concat(storeCases(acc))
+}
+
+
+// The slots of an entity that answer bytes, by name, and the write points of
+// any binary field, so the test feature's byte store is driven offline.
+function storeCases(acc: Record<string, string>): CodecCase[] {
+  const out: CodecCase[] = []
+  for (const ename of Object.keys(CONFIG.entity).sort()) {
+    const accessor = acc[ename]
+    if (null == accessor) continue
+    const ops = CONFIG.entity[ename].op || {}
+    const reads: Record<string, any> = {}
+    for (const point of ops.load?.points || []) {
+      if ('raw' === point.response?.kind && true === point.response.binary) {
+        reads[point.select?.$action ?? ''] = point
+      }
+    }
+
+    const offline = (point: any) => {
+      const id = params(point)
+      const client = (ProjectNameSDK as any).test({ entity: { [ename]: { p1: { ...id } } } })
+      const ent = client[accessor]()
+      ent.data(id)
+      ent.match(id)
+      return { client, ent }
+    }
+
+    for (const [slot, point] of Object.entries(reads)) {
+      out.push({
+        name: ename + ': slot "' + slot + '" never written answers 404, and a seeded one its bytes',
+        run: async () => {
+          const { ent } = offline(point)
+          let missing: any
+          try { await ent.binary(slot || undefined).bytes() }
+          catch (err) { missing = err }
+          strictEqual(missing?.status, 404)
+
+          const seeded = (ProjectNameSDK as any).test({
+            entity: { [ename]: { p1: params(point) } },
+            binary: { [ename]: { p1: { [slot || '$body']: { data: 'seed\u0000' + slot,
+              type: point.response.media } } } },
+          })[accessor]()
+          seeded.data(params(point))
+          seeded.match(params(point))
+          deepStrictEqual(Buffer.from(await seeded.binary(slot || undefined).bytes()),
+            Buffer.from('seed\u0000' + slot))
+        },
+      })
+    }
+
+    for (const opname of ['create', 'update', 'patch']) {
+      for (const point of ops[opname]?.points || []) {
+        const rb = point.body
+        const slot = point.select?.$action ?? ''
+        if ('raw' === rb?.kind && true === rb.binary && null != reads[slot]) {
+          out.push({
+            name: ename + '.' + opname + ': slot "' + slot + '" round-trips offline, outside the record',
+            run: async () => {
+              const { client, ent } = offline(point)
+              const bytes = content('offline ' + slot)
+              const got = await ent.binary(slot || undefined).put(
+                client.binary.bytes(new Uint8Array(bytes), { type: rb.media }))
+              strictEqual(got, ent)
+              deepStrictEqual(Buffer.from(await ent.binary(slot || undefined).bytes()), bytes)
+              ok(!JSON.stringify(ent.data()).includes('offline'), 'the bytes reached the record')
+              const store = client._features.find((f: any) => 'test' === f.name).slots()
+              deepStrictEqual(Object.keys(store[ename].p1[slot]).sort(), ['etag', 'size', 'type'])
+              strictEqual(store[ename].p1[slot].size, bytes.length)
+            },
+          })
+        }
+        if ('multipart' === rb?.kind && 'create' === opname) {
+          for (const field of (rb.fields || []).filter((f: any) => true === f.binary)) {
+            if (null == reads[field.name]) continue
+            out.push({
+              name: ename + '.create: multipart field "' + field.name + '" fills its slot offline',
+              run: async () => {
+                const client = (ProjectNameSDK as any).test({ entity: { [ename]: {} } })
+                const bytes = content('part ' + field.name)
+                const ent = client[accessor]()
+                await ent.create({ ...params(point), ...select(point),
+                  [field.name]: client.binary.bytes(new Uint8Array(bytes), { type: field.media }) })
+                ok(!JSON.stringify(ent.data()).includes('part '), 'the bytes reached the record')
+                const made = ent.data()
+                ent.match(Object.fromEntries(Object.keys(params(reads[field.name]))
+                  .map((name) => [name, made[name] ?? made.id])))
+                deepStrictEqual(Buffer.from(await ent.binary(field.name).bytes()), bytes)
+              },
+            })
+          }
+        }
+      }
+    }
+  }
   return out
 }
 
@@ -278,6 +373,119 @@ describe('codec', () => {
       catch (err) {
         failed++
         throw err
+      }
+    })
+  }
+})
+
+
+// A slot's transfer and other origins, through the client's own handle: the
+// API redirects, a second origin records what reaches it. A download follows
+// bare of every credential, an upload is refused, and the Location's query
+// never reaches a diagnostic.
+describe('binary: origins', () => {
+  const SECRET = 'ORIGIN-SECRET-w2e3r4t5'
+  const CAPABILITY = 'CAPSIG-q1w2e3r4t5'
+  const tally = { refused: 0, followed: 0, leaked: 0 }
+  const arrived: { where: string, method: string, url: string, headers: any }[] = []
+  let api: any
+  let other: any
+  let apibase = ''
+  let otherbase = ''
+
+  const slots: { accessor: string, slot: string, point: any, way: 'read' | 'write' }[] = []
+  const acc = accessors(PROBE)
+  for (const ename of Object.keys(CONFIG.entity).sort()) {
+    if (null == acc[ename]) continue
+    const ops = CONFIG.entity[ename].op || {}
+    for (const opname of ['load', 'update', 'patch', 'create']) {
+      for (const point of ops[opname]?.points || []) {
+        const read = 'load' === opname && 'raw' === point.response?.kind && true === point.response.binary
+        const write = 'load' !== opname && 'raw' === point.body?.kind && true === point.body.binary
+        if (read || write) {
+          slots.push({ accessor: acc[ename], slot: point.select?.$action ?? '', point,
+            way: read ? 'read' : 'write' })
+        }
+      }
+    }
+  }
+
+  function listener(where: string) {
+    return createServer((req, res) => {
+      req.on('data', () => undefined)
+      req.on('end', () => {
+        arrived.push({ where, method: String(req.method), url: String(req.url), headers: req.headers })
+        if ('other' === where) {
+          res.writeHead(200, { 'content-type': String(req.headers['x-want'] || 'application/octet-stream'),
+            connection: 'close' })
+          res.end('GET' === req.method ? 'FAR-BYTES' : '{}')
+          return
+        }
+        res.writeHead('GET' === req.method ? 302 : 307, {
+          location: otherbase + '/far?sig=' + CAPABILITY, connection: 'close',
+        })
+        res.end()
+      })
+    })
+  }
+
+  before(async () => {
+    api = listener('api')
+    other = listener('other')
+    await new Promise<void>((resolve) => api.listen(0, '127.0.0.1', resolve))
+    await new Promise<void>((resolve) => other.listen(0, '127.0.0.1', resolve))
+    apibase = 'http://127.0.0.1:' + (api.address() as AddressInfo).port
+    otherbase = 'http://localhost:' + (other.address() as AddressInfo).port
+  })
+
+  after(async () => {
+    console.log('binary: origins refused ' + tally.refused + ' redirect(s), followed ' +
+      tally.followed + ', leaked ' + tally.leaked + ' credential(s)')
+    await new Promise((resolve) => api.close(resolve))
+    await new Promise((resolve) => other.close(resolve))
+  })
+
+  function bare() {
+    ok(arrived.some((a) => 'api' === a.where && String(a.headers.authorization).includes(SECRET)),
+      'the API itself was not sent the credential')
+    for (const a of arrived.filter((a) => 'other' === a.where)) {
+      if (JSON.stringify(a.headers).includes(SECRET)) tally.leaked++
+    }
+    strictEqual(tally.leaked, 0, 'a credential reached another origin')
+  }
+
+  test('this SDK has a slot to send to another origin', () => {
+    ok(0 < slots.length, 'no binary slot was found')
+  })
+
+  for (const { accessor, slot, point, way } of slots) {
+    test(accessor + ' slot "' + slot + '": ' + ('read' === way ?
+      'a download follows to another origin, bare' : 'an upload never follows to another origin'),
+    async () => {
+      arrived.length = 0
+      const want = 'read' === way ? point.response.media : 'application/json'
+      const client = new (ProjectNameSDK as any)({ base: apibase, clean: { values: SECRET },
+        headers: { authorization: 'Bearer ' + SECRET, 'x-want': want } })
+      const ent = client[accessor]()
+      ent.data(params(point))
+      ent.match(params(point))
+      const handle = ent.binary(slot || undefined)
+      const explain: any = {}
+      if ('read' === way) {
+        deepStrictEqual(Buffer.from(await handle.bytes(undefined, { explain })).toString(), 'FAR-BYTES')
+        deepStrictEqual(arrived.map((a) => a.where), ['api', 'other'])
+        bare()
+        tally.followed++
+      }
+      else {
+        let refused: any
+        try { await handle.put(client.binary.bytes('UP', { type: point.body.media }), { explain }) }
+        catch (err) { refused = err }
+        strictEqual(refused?.code, 'binary_redirect_refused')
+        deepStrictEqual(arrived.map((a) => a.where), ['api'])
+        ok(!JSON.stringify({ refused, message: refused.message, explain }).includes(CAPABILITY),
+          'the Location reached a diagnostic')
+        tally.refused++
       }
     })
   }

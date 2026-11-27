@@ -3,7 +3,7 @@
 
 ## target c
 model/feature/feature-index.aontu 0351fe150e6a
-model/feature/test.aontu e0921bbb3a26
+model/feature/test.aontu 284c36dc3c51
 model/sdk.aontu deb90c7d4659
 model/target/c.aontu 94ed349c7f31
 model/target/target-index.aontu 221a8f331196
@@ -133,7 +133,7 @@ tm/c/utility/transform_response.c 51ac106169eb
 
 ## target clojure
 model/feature/feature-index.aontu 0351fe150e6a
-model/feature/test.aontu e0921bbb3a26
+model/feature/test.aontu 284c36dc3c51
 model/sdk.aontu deb90c7d4659
 model/target/clojure.aontu 931113976d78
 model/target/target-index.aontu ef2f3c2f2351
@@ -260,7 +260,7 @@ tm/clojure/test/vendor/omni/voxgig/omni/util.clj 3087871b2351
 
 ## target cpp
 model/feature/feature-index.aontu 0351fe150e6a
-model/feature/test.aontu e0921bbb3a26
+model/feature/test.aontu 284c36dc3c51
 model/sdk.aontu deb90c7d4659
 model/target/cpp.aontu c6216f8244da
 model/target/target-index.aontu cbd80772cfc1
@@ -344,7 +344,7 @@ tm/cpp/utility/voxgigstruct/voxgig_struct.hpp 0950d4b20676
 
 ## target csharp
 model/feature/feature-index.aontu 0351fe150e6a
-model/feature/test.aontu e0921bbb3a26
+model/feature/test.aontu 284c36dc3c51
 model/sdk.aontu deb90c7d4659
 model/target/csharp.aontu be47ceea36dc
 model/target/target-index.aontu c862ffdb5f93
@@ -464,7 +464,7 @@ tm/csharp/utility/struct/Struct.cs 1869439cc446
 
 ## target elixir
 model/feature/feature-index.aontu 0351fe150e6a
-model/feature/test.aontu e0921bbb3a26
+model/feature/test.aontu 284c36dc3c51
 model/sdk.aontu deb90c7d4659
 model/target/elixir.aontu f3fbe1524f21
 model/target/target-index.aontu 40e30f8962fd
@@ -544,7 +544,7 @@ tm/elixir/test/vendor/omni/util.ex d99e62b4ba17
 
 ## target go
 model/feature/feature-index.aontu 0351fe150e6a
-model/feature/test.aontu e0921bbb3a26
+model/feature/test.aontu 284c36dc3c51
 model/sdk.aontu deb90c7d4659
 model/target/go.aontu 5e51369bf7f3
 model/target/target-index.aontu c475d1cec12b
@@ -661,7 +661,7 @@ tm/go/utility/transform_response.go 3c0e1101ed39
 
 ## target go-cli
 model/feature/feature-index.aontu 0351fe150e6a
-model/feature/test.aontu e0921bbb3a26
+model/feature/test.aontu 284c36dc3c51
 model/sdk.aontu deb90c7d4659
 model/target/go-cli.aontu 7a329ea5bf3b
 model/target/target-index.aontu fbd86a3a35fb
@@ -674,7 +674,7 @@ tm/go-cli/src/feature/test/.gitkeep e3b0c44298fc
 
 ## target go-mcp
 model/feature/feature-index.aontu 0351fe150e6a
-model/feature/test.aontu e0921bbb3a26
+model/feature/test.aontu 284c36dc3c51
 model/sdk.aontu deb90c7d4659
 model/target/go-mcp.aontu 301894f321c1
 model/target/target-index.aontu d043228b9b1a
@@ -687,7 +687,7 @@ tm/go-mcp/src/feature/test/.gitkeep e3b0c44298fc
 
 ## target java
 model/feature/feature-index.aontu 0351fe150e6a
-model/feature/test.aontu e0921bbb3a26
+model/feature/test.aontu 284c36dc3c51
 model/sdk.aontu deb90c7d4659
 model/target/java.aontu 2fd56c6207bd
 model/target/target-index.aontu 8d89e7d2f73a
@@ -813,9 +813,9 @@ tm/java/utility/struct/Struct.java d551d07016d0
 
 ## target js
 model/feature/feature-index.aontu 0351fe150e6a
-model/feature/test.aontu e0921bbb3a26
+model/feature/test.aontu 284c36dc3c51
 model/sdk.aontu deb90c7d4659
-model/target/js.aontu cb3e41176549
+model/target/js.aontu d112d19ea456
 model/target/target-index.aontu 13dc9d60ce5c
 src/cmp/js/CodecIndex_js.ts a8038f32da98
 src/cmp/js/Config_js.ts e599e7bdc872
@@ -860,38 +860,38 @@ src/cmp/js/fragment/EntityLoadOp.fragment.js 663abdb106a8
 src/cmp/js/fragment/EntityPatchOp.fragment.js 490ebb0bfe4c
 src/cmp/js/fragment/EntityRemoveOp.fragment.js 8fe9344de60e
 src/cmp/js/fragment/EntityUpdateOp.fragment.js ea0e2353e12f
-src/cmp/js/fragment/Main.fragment.js 69ce17e07bbc
+src/cmp/js/fragment/Main.fragment.js 9d5cc050ec7d
 src/cmp/js/fragment/MainStation.fragment.js c19757d85e46
 src/cmp/js/fragment/SdkError.fragment.js 22b5a9cd3050
 src/cmp/js/utility_js.ts ddc2dcd4344a
 tm/js/Makefile 43d4bd6d5621
 tm/js/jsconfig.json 2a568c53a9fc
-tm/js/src/Context.js 79036af10ff7
-tm/js/src/Control.js 1ce14df6a63f
+tm/js/src/Context.js 82c94ad3023e
+tm/js/src/Control.js 66e0f9831a07
 tm/js/src/Operation.js 6bfeaa721d05
 tm/js/src/Point.js e5bd1db8371f
 tm/js/src/README.md 595588a11ce3
-tm/js/src/Response.js 07cbff68a6eb
+tm/js/src/Response.js 1cf07066bbbc
 tm/js/src/Result.js f5ca4fe99283
 tm/js/src/Spec.js 641da1cfddbd
 tm/js/src/feature/README.md 630422c5567f
 tm/js/src/feature/base/BaseFeature.js 264e0b98075b
-tm/js/src/feature/test/TestFeature.js b36e7eb4b414
+tm/js/src/feature/test/TestFeature.js ddd66c8f3da6
 tm/js/src/types.js f49c15c403b4
-tm/js/src/utility/BinaryUtility.js 3cbf67fe53c6
+tm/js/src/utility/BinaryUtility.js 115cc11e7bf4
 tm/js/src/utility/CleanUtility.js 1f533d8855e6
 tm/js/src/utility/DoneUtility.js 7da13c3a73d2
 tm/js/src/utility/FeatureAddUtility.js 7053d7f60b27
 tm/js/src/utility/FeatureHookUtility.js 55ecc0949c72
 tm/js/src/utility/FeatureInitUtility.js 8626f12492c2
-tm/js/src/utility/FetcherUtility.js 284f50c6c7fc
+tm/js/src/utility/FetcherUtility.js 0618b3b2ed0b
 tm/js/src/utility/GraphqlUtility.js e8aed31713c4
 tm/js/src/utility/MakeContextUtility.js bbc1c9839da2
 tm/js/src/utility/MakeErrorUtility.js 3698cc5448f0
-tm/js/src/utility/MakeFetchDefUtility.js 1a8ea2f2fd01
+tm/js/src/utility/MakeFetchDefUtility.js c79ff812eb51
 tm/js/src/utility/MakeOptionsUtility.js 0abc0501bc52
 tm/js/src/utility/MakePointUtility.js f9255490a462
-tm/js/src/utility/MakeRequestUtility.js 5c68108de666
+tm/js/src/utility/MakeRequestUtility.js d08bc3f885b0
 tm/js/src/utility/MakeResponseUtility.js e6fe699ed109
 tm/js/src/utility/MakeResultUtility.js 854b07e67081
 tm/js/src/utility/MakeSpecUtility.js 307291aa02b7
@@ -899,7 +899,7 @@ tm/js/src/utility/MakeUrlUtility.js 8b4bcb2e6f32
 tm/js/src/utility/MediaUtility.js 4ca496d0cc3a
 tm/js/src/utility/OpKeyUtility.js 19d0e8d4f00d
 tm/js/src/utility/ParamUtility.js a537a0dae300
-tm/js/src/utility/PrepareBodyUtility.js 89c8103e7554
+tm/js/src/utility/PrepareBodyUtility.js cf0912b968d1
 tm/js/src/utility/PrepareHeadersUtility.js 9e983acc1d4b
 tm/js/src/utility/PrepareMethodUtility.js c75ddd18b255
 tm/js/src/utility/PrepareParamsUtility.js 56e72e646448
@@ -910,15 +910,16 @@ tm/js/src/utility/ResultBasicUtility.js 5cbbeb7567d8
 tm/js/src/utility/ResultBodyUtility.js 74b038b35a30
 tm/js/src/utility/ResultHeadersUtility.js 152bcfc7ac7b
 tm/js/src/utility/StructUtility.js 7f743bd7d9c3
+tm/js/src/utility/TransferUtility.js 5d4632f906b6
 tm/js/src/utility/TransformRequestUtility.js 2f8242b5493f
 tm/js/src/utility/TransformResponseUtility.js 36fb184e55c9
 tm/js/src/utility/Utility.js b797323b667d
-tm/js/src/utility/codec/FormCodec.js b0e7cb9de5d4
-tm/js/src/utility/codec/HandleCodec.js 15befac63230
-tm/js/src/utility/codec/MultipartCodec.js 893f8b412725
-tm/js/src/utility/codec/RawCodec.js 5462aafb5921
+tm/js/src/utility/codec/FormCodec.js 74c5116dc5dc
+tm/js/src/utility/codec/HandleCodec.js b14ec99a04e3
+tm/js/src/utility/codec/MultipartCodec.js 5ebbe95b7e67
+tm/js/src/utility/codec/RawCodec.js b0919a0413e8
 tm/js/test/README.md e621bcce9282
-tm/js/test/codec.test.js 9518ba42a085
+tm/js/test/codec.test.js ad4f74ea7d7c
 tm/js/test/definition-runner.js 159cbf5d1b8b
 tm/js/test/exists.test.js ba7655664d5c
 tm/js/test/feature.test.js 205fb8777fdf
@@ -944,7 +945,7 @@ tm/js/test/vendor/omni/util.js d8f7aa6d9d14
 
 ## target kotlin
 model/feature/feature-index.aontu 0351fe150e6a
-model/feature/test.aontu e0921bbb3a26
+model/feature/test.aontu 284c36dc3c51
 model/sdk.aontu deb90c7d4659
 model/target/kotlin.aontu ae6f610cb4d7
 model/target/target-index.aontu 5312fdf85ea6
@@ -1049,7 +1050,7 @@ tm/kotlin/utility/struct/Struct.kt edddf10ef0b4
 
 ## target lua
 model/feature/feature-index.aontu 0351fe150e6a
-model/feature/test.aontu e0921bbb3a26
+model/feature/test.aontu 284c36dc3c51
 model/sdk.aontu deb90c7d4659
 model/target/lua.aontu 81e0ff7a7c33
 model/target/target-index.aontu aaceadc98c0a
@@ -1165,7 +1166,7 @@ tm/lua/utility/unreadable_body.lua c34f8477838b
 
 ## target ocaml
 model/feature/feature-index.aontu 0351fe150e6a
-model/feature/test.aontu e0921bbb3a26
+model/feature/test.aontu 284c36dc3c51
 model/sdk.aontu deb90c7d4659
 model/target/ocaml.aontu 15a223fd1076
 model/target/target-index.aontu 52806c23ff35
@@ -1231,7 +1232,7 @@ tm/ocaml/utility/vregex.ml 4fe044e7375d
 
 ## target perl
 model/feature/feature-index.aontu 0351fe150e6a
-model/feature/test.aontu e0921bbb3a26
+model/feature/test.aontu 284c36dc3c51
 model/sdk.aontu deb90c7d4659
 model/target/perl.aontu e4070b44f606
 model/target/target-index.aontu 5539e1afd228
@@ -1343,7 +1344,7 @@ tm/perl/utility/transform_response.pm 842c083a6204
 
 ## target php
 model/feature/feature-index.aontu 0351fe150e6a
-model/feature/test.aontu e0921bbb3a26
+model/feature/test.aontu 284c36dc3c51
 model/sdk.aontu deb90c7d4659
 model/target/php.aontu be3b62ceda07
 model/target/target-index.aontu b740fbe2da08
@@ -1453,7 +1454,7 @@ tm/php/utility/struct/Struct.php a018bafe8c3c
 
 ## target py
 model/feature/feature-index.aontu 0351fe150e6a
-model/feature/test.aontu e0921bbb3a26
+model/feature/test.aontu 284c36dc3c51
 model/sdk.aontu deb90c7d4659
 model/target/py.aontu 282ea112e48c
 model/target/target-index.aontu 945daca4c66d
@@ -1574,7 +1575,7 @@ tm/py/test/voxgig_omni/util.py 0c2cdf078b3b
 
 ## target py-data
 model/feature/feature-index.aontu 0351fe150e6a
-model/feature/test.aontu e0921bbb3a26
+model/feature/test.aontu 284c36dc3c51
 model/sdk.aontu deb90c7d4659
 model/target/py-data.aontu 45b0b0ae0829
 model/target/target-index.aontu fab6a58fafb8
@@ -1594,7 +1595,7 @@ tm/py-data/test/test_frames.py 1ca04ad46a4b
 
 ## target rb
 model/feature/feature-index.aontu 0351fe150e6a
-model/feature/test.aontu e0921bbb3a26
+model/feature/test.aontu 284c36dc3c51
 model/sdk.aontu deb90c7d4659
 model/target/rb.aontu 789c8b586298
 model/target/target-index.aontu 96fa2666bdd8
@@ -1707,7 +1708,7 @@ tm/rb/utility/transform_response.rb 13e4100890d3
 
 ## target rust
 model/feature/feature-index.aontu 0351fe150e6a
-model/feature/test.aontu e0921bbb3a26
+model/feature/test.aontu 284c36dc3c51
 model/sdk.aontu deb90c7d4659
 model/target/rust.aontu 116ebaede35b
 model/target/target-index.aontu aace94ec721e
@@ -1833,7 +1834,7 @@ tm/rust/utility/voxgigstruct/value.rs 3f045d85febe
 
 ## target scala
 model/feature/feature-index.aontu 0351fe150e6a
-model/feature/test.aontu e0921bbb3a26
+model/feature/test.aontu 284c36dc3c51
 model/sdk.aontu deb90c7d4659
 model/target/scala.aontu 1272effe6705
 model/target/target-index.aontu e1085548f758
@@ -2006,7 +2007,7 @@ tm/scala/utility/struct/voxgig_struct.scala c2f8554a4c45
 
 ## target swift
 model/feature/feature-index.aontu 0351fe150e6a
-model/feature/test.aontu e0921bbb3a26
+model/feature/test.aontu 284c36dc3c51
 model/sdk.aontu deb90c7d4659
 model/target/swift.aontu 26b924a84797
 model/target/target-index.aontu 92d61f40cdbf
@@ -2118,10 +2119,10 @@ tm/swift/src/feature/test/.gitkeep e3b0c44298fc
 
 ## target ts
 model/feature/feature-index.aontu 0351fe150e6a
-model/feature/test.aontu e0921bbb3a26
+model/feature/test.aontu 284c36dc3c51
 model/sdk.aontu deb90c7d4659
 model/target/target-index.aontu a647be8acc33
-model/target/ts.aontu 19e26bcac86a
+model/target/ts.aontu c478a32d84ce
 src/cmp/ts/CodecIndex_ts.ts 636428b35964
 src/cmp/ts/Config_ts.ts 75a214686979
 src/cmp/ts/EntityBase_ts.ts 2f55fa7ec160
@@ -2167,39 +2168,39 @@ src/cmp/ts/fragment/EntityLoadOp.fragment.ts 2688abf1b687
 src/cmp/ts/fragment/EntityPatchOp.fragment.ts ceccecf54411
 src/cmp/ts/fragment/EntityRemoveOp.fragment.ts 755834ca34c6
 src/cmp/ts/fragment/EntityUpdateOp.fragment.ts 34d28a36214c
-src/cmp/ts/fragment/Main.fragment.ts 2b93e7d190be
+src/cmp/ts/fragment/Main.fragment.ts 0174f804d340
 src/cmp/ts/fragment/MainStation.fragment.ts 87d629c6b32f
 src/cmp/ts/fragment/SdkError.fragment.ts cbfaeffafd6a
 src/cmp/ts/tsconfig.json 720a3f229019
 src/cmp/ts/utility_ts.ts e480b7d17e3a
 tm/ts/Makefile 347b29cf40e1
-tm/ts/src/Context.ts 3ca97a3dab02
-tm/ts/src/Control.ts 73b40dd51734
+tm/ts/src/Context.ts 5c594668e1de
+tm/ts/src/Control.ts 98c4861c3af3
 tm/ts/src/Operation.ts ca7fe2dc17d6
 tm/ts/src/Point.ts 40c4aa0f66b3
 tm/ts/src/README.md 595588a11ce3
-tm/ts/src/Response.ts ba54bdc8a8c0
+tm/ts/src/Response.ts c360696e016e
 tm/ts/src/Result.ts 45a656e9d5df
 tm/ts/src/Spec.ts 4cda481b4c0b
 tm/ts/src/feature/README.md 630422c5567f
 tm/ts/src/feature/base/BaseFeature.ts f42ad986da12
-tm/ts/src/feature/test/TestFeature.ts c6930bbbd35a
+tm/ts/src/feature/test/TestFeature.ts cf43bb08ac63
 tm/ts/src/tsconfig.json 8276b533f6e4
 tm/ts/src/types.ts 5e1f5518bba6
-tm/ts/src/utility/BinaryUtility.ts d57a080be976
+tm/ts/src/utility/BinaryUtility.ts cc5967732922
 tm/ts/src/utility/CleanUtility.ts d257b72250e4
 tm/ts/src/utility/DoneUtility.ts 228a75d46df4
 tm/ts/src/utility/FeatureAddUtility.ts c391267d72a9
 tm/ts/src/utility/FeatureHookUtility.ts 95985140459e
 tm/ts/src/utility/FeatureInitUtility.ts 389de58bea48
-tm/ts/src/utility/FetcherUtility.ts b86391dbef61
+tm/ts/src/utility/FetcherUtility.ts e6b5859171e6
 tm/ts/src/utility/GraphqlUtility.ts bd8ce7cadbad
 tm/ts/src/utility/MakeContextUtility.ts 50caf1a75850
 tm/ts/src/utility/MakeErrorUtility.ts d97cd55e7381
-tm/ts/src/utility/MakeFetchDefUtility.ts 3db0a1c9a799
+tm/ts/src/utility/MakeFetchDefUtility.ts 8a70c01eb321
 tm/ts/src/utility/MakeOptionsUtility.ts 85abff0eae1e
 tm/ts/src/utility/MakePointUtility.ts 76644a99d098
-tm/ts/src/utility/MakeRequestUtility.ts 1c327f62dffe
+tm/ts/src/utility/MakeRequestUtility.ts a6095ec89f54
 tm/ts/src/utility/MakeResponseUtility.ts 0048e08c5db1
 tm/ts/src/utility/MakeResultUtility.ts a7d93a642ec2
 tm/ts/src/utility/MakeSpecUtility.ts ed6ada3c37d8
@@ -2207,7 +2208,7 @@ tm/ts/src/utility/MakeUrlUtility.ts 33991aca13d9
 tm/ts/src/utility/MediaUtility.ts d9cbac0601a1
 tm/ts/src/utility/OpKeyUtility.ts a0b6b7a0be0c
 tm/ts/src/utility/ParamUtility.ts e4e7866b92af
-tm/ts/src/utility/PrepareBodyUtility.ts 0684d2e9b847
+tm/ts/src/utility/PrepareBodyUtility.ts 321788aea3cb
 tm/ts/src/utility/PrepareHeadersUtility.ts 100bf122e42d
 tm/ts/src/utility/PrepareMethodUtility.ts a4d2338a9fb3
 tm/ts/src/utility/PrepareParamsUtility.ts ed716d38ff21
@@ -2218,15 +2219,16 @@ tm/ts/src/utility/ResultBasicUtility.ts 76208bbfaf7d
 tm/ts/src/utility/ResultBodyUtility.ts cacc468a7ad7
 tm/ts/src/utility/ResultHeadersUtility.ts 974461285293
 tm/ts/src/utility/StructUtility.ts b26acddd8aa3
+tm/ts/src/utility/TransferUtility.ts 2afdd37dfab8
 tm/ts/src/utility/TransformRequestUtility.ts 121f2308888e
 tm/ts/src/utility/TransformResponseUtility.ts 41fb5e4d265a
 tm/ts/src/utility/Utility.ts 14c85c4fc7e4
-tm/ts/src/utility/codec/FormCodec.ts 4ba40bf0463d
-tm/ts/src/utility/codec/HandleCodec.ts 1f168c0e5526
-tm/ts/src/utility/codec/MultipartCodec.ts 3165d4b35db6
-tm/ts/src/utility/codec/RawCodec.ts 635cfc0057cb
+tm/ts/src/utility/codec/FormCodec.ts e7330a16d504
+tm/ts/src/utility/codec/HandleCodec.ts ae215a938ffa
+tm/ts/src/utility/codec/MultipartCodec.ts 5f11a2c0b162
+tm/ts/src/utility/codec/RawCodec.ts cb04ae3e78b3
 tm/ts/test/README.md 087d364e7b4f
-tm/ts/test/codec.test.ts 137bb4103871
+tm/ts/test/codec.test.ts f37262f11482
 tm/ts/test/definition-runner.ts 586faea432cb
 tm/ts/test/exists.test.ts 0b0e94cf2d76
 tm/ts/test/feature.test.ts 276ce9998a49
@@ -2254,7 +2256,7 @@ tm/ts/test/vendor/omni/index.ts a306b1549afc
 
 ## target zig
 model/feature/feature-index.aontu 0351fe150e6a
-model/feature/test.aontu e0921bbb3a26
+model/feature/test.aontu 284c36dc3c51
 model/sdk.aontu deb90c7d4659
 model/target/target-index.aontu 98b75581970f
 model/target/zig.aontu f953d9df8d57
@@ -2410,6 +2412,8 @@ tm/zig/utility/voxgigstruct/regex.zig 37e1a8357ac3
 tm/zig/utility/voxgigstruct/struct.zig 21b833b99b66
 
 ## feature audit
+
+## feature binary
 
 ## feature cache
 

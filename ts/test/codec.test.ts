@@ -2,7 +2,7 @@
 import { test, describe } from 'node:test'
 import { ok, deepStrictEqual, strictEqual } from 'node:assert'
 
-import { readFileSync, existsSync } from 'node:fs'
+import { readFileSync, existsSync, readdirSync, statSync } from 'node:fs'
 import Path from 'node:path'
 
 import { transform } from 'sucrase'
@@ -611,4 +611,42 @@ describe('codec: core opens no file, in the closed-union targets', () => {
       }
     })
   }
+})
+
+
+// S1: a file is opened only by the binary feature's fs plugin, at the paths
+// it declares. The secrets feature's vendored sekreto reads the secret files
+// its providers are configured with, and moves no transfer content.
+const FILE_OPENERS: Record<string, RegExp[]> = {
+  'binary fs plugin': [/^src\/feature\/binary\/plugin\/fs\//],
+  'secrets providers': [/^src\/feature\/secrets\/sekreto\//],
+}
+
+const FS_IMPORT =
+  /require\(\s*['"](node:)?fs(\/promises)?['"]\s*\)|from\s+['"](node:)?fs(\/promises)?['"]|import\(\s*['"](node:)?fs/
+
+function files(dir: string, rel = ''): string[] {
+  return readdirSync(dir).sort().flatMap((name: string) => {
+    const abs = Path.join(dir, name)
+    const sub = '' === rel ? name : rel + '/' + name
+    return statSync(abs).isDirectory() ? files(abs, sub) : [sub]
+  })
+}
+
+describe('binary: only the fs plugin opens a file', () => {
+  test('no ts or js source outside the declared openers imports fs', () => {
+    const model = readFileSync(Path.resolve(TM, '..', 'model', 'feature', 'binary.aontu'), 'utf8')
+    ok(model.includes("'src/feature/binary/plugin/fs/'"), 'the fs plugin no longer declares its folder')
+    const allowed = Object.values(FILE_OPENERS).flat()
+    for (const lang of LANGS) {
+      const root = Path.join(TM, lang)
+      const opens = files(Path.join(root, 'src'))
+        .map((rel) => 'src/' + rel)
+        .filter((rel) => FS_IMPORT.test(readFileSync(Path.join(root, rel), 'utf8')))
+      deepStrictEqual(opens.filter((rel) => !allowed.some((re) => re.test(rel))), [],
+        lang + ': a file is opened outside the fs plugin')
+      ok(opens.some((rel) => FILE_OPENERS['binary fs plugin'][0].test(rel)),
+        lang + ': the scan found no fs import in the fs plugin, so it reads nothing')
+    }
+  })
 })

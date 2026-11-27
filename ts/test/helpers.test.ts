@@ -1,10 +1,11 @@
 
 import { test, describe } from 'node:test'
-import { deepStrictEqual, strictEqual } from 'node:assert'
+import { deepStrictEqual, ok, strictEqual } from 'node:assert'
 import Fs from 'node:fs'
 import Path from 'node:path'
 
 import {
+  pluginExcludesFor,
   pluginExcludes,
   collectDeps,
   buildIdNames,
@@ -927,6 +928,16 @@ describe('pluginExcludes', () => {
   test('an active plugin is kept', () => {
     deepStrictEqual(
       pluginExcludes(model({ dotenv: { name: 'dotenv', active: true } })), [])
+  })
+
+  // A declared path ending in a slash is a folder and everything under it.
+  test('a declared folder path excludes the folder, from either copy', () => {
+    const plugins = { fs: { name: 'fs', active: false, path: ['src/feature/secrets/plugin/fs/'] } }
+    const main = pluginExcludes(model(plugins))
+    const own = pluginExcludesFor(model(plugins), 'secrets')
+    ok(main.some((re: RegExp) => re.test('src/feature/secrets/plugin/fs/FsPlugin.ts')), String(main))
+    ok(own.some((re: RegExp) => re.test('plugin/fs/FsPlugin.ts')), String(own))
+    ok(!own.some((re: RegExp) => re.test('plugin/fsx/FsPlugin.ts')), String(own))
   })
 
   test('a feature with no plugins excludes nothing', () => {

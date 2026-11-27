@@ -226,7 +226,7 @@ function pluginExcludesFor(model: any, fname: string): RegExp[] {
         const rel = String(one).replace(
           new RegExp('^src/feature/' + esc(fname) + '/'), '')
         const pat = esc(rel)
-        out.push(new RegExp('(^|/)' + pat.replace(/\\\/$/, '') +
+        out.push(new RegExp('(^|/)' + pat.replace(/\/$/, '') +
           (/\/$/.test(rel) ? '/' : '$')))
       }
       continue
@@ -273,7 +273,7 @@ function pluginExcludes(model: any): RegExp[] {
           // A trailing slash means a folder and everything under it;
           // anything else matches that path exactly, as featureExcludes
           // does for a file source.
-          out.push(new RegExp('(^|/)' + pat.replace(/\\\/$/, '') +
+          out.push(new RegExp('(^|/)' + pat.replace(/\/$/, '') +
             (/\/$/.test(String(one)) ? '/' : '$')))
         }
         continue

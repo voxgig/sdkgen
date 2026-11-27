@@ -1,5 +1,6 @@
 
 const { Result } = require('../Result')
+const { BodyPlan } = require('./BinaryUtility')
 const { isJsonRequest, isRawValue, isStream } = require('./MediaUtility')
 
 function makeFetchDef(ctx) {
@@ -36,7 +37,19 @@ function makeFetchDef(ctx) {
     fetchdef.signal = ctx.ctrl.signal
   }
 
-  if (null != spec.body) {
+  if (null != ctx.transfer) {
+    fetchdef.transfer = ctx.transfer
+  }
+
+  if (spec.body instanceof BodyPlan) {
+    const spent = spec.body.parts.some((part) => true === part?.spent)
+    if (spent) {
+      return ctx.error('binary_source_spent', 'A stream source is read once, and this one ' +
+        'has been: build a new one to send it again.')
+    }
+    planBody(ctx, spec.body, fetchdef)
+  }
+  else if (null != spec.body) {
     const body = spec.body
     // A JSON point's body is JSON whatever its value; a scalar elsewhere goes as given.
     fetchdef.body = isRawValue(body) || ('object' !== typeof body && !isJsonRequest(ctx.point)) ?
@@ -50,6 +63,28 @@ function makeFetchDef(ctx) {
 
   return fetchdef
 }
+
+// A body streamed from its sources: sized where every part is, and opened
+// again for another attempt only where every source can be read again.
+function planBody(ctx, plan, fetchdef) {
+  fetchdef.body = plan.open(ctx)
+  fetchdef.duplex = 'half'
+  const size = plan.size
+  const headers = {}
+  for (const [name, value] of Object.entries(fetchdef.headers || {})) {
+    if ('content-length' !== name.toLowerCase()) {
+      headers[name] = value
+    }
+  }
+  if (null != size) {
+    headers['content-length'] = String(size)
+  }
+  fetchdef.headers = headers
+  if (plan.replayable) {
+    fetchdef.reopen = () => plan.open(ctx)
+  }
+}
+
 
 module.exports = {
   makeFetchDef

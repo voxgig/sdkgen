@@ -1,4 +1,6 @@
-const { BinarySource, bodyItems, isBlob, isBytes, itemText, toBytes } = require('../BinaryUtility')
+const {
+  BinarySource, BinarySourceBase, bodyItems, isBlob, isBytes, itemText, toBytes,
+} = require('../BinaryUtility')
 const { isStream } = require('../MediaUtility')
 
 
@@ -30,7 +32,7 @@ function formEscape(bytes) {
 
 function formValue(ctx, name, value) {
   const content = value instanceof BinarySource ? value.data : value
-  if (isBlob(content) || isStream(content)) {
+  if (isBlob(content) || isStream(content) || content instanceof BinarySourceBase) {
     return ctx.error('binary_source_refused', 'The form field "' + name +
       '" holds a Blob or a stream, which a form body cannot carry: pass its bytes.')
   }

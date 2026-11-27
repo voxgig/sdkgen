@@ -2,6 +2,7 @@
 
 const { BaseFeature } = require('../base/BaseFeature')
 const { opKeys } = require('../../utility/OpKeyUtility')
+const { transferMoved } = require('../../utility/TransferUtility')
 
 
 // Statistics capture. Records per-operation counters and latency for every
@@ -76,6 +77,16 @@ class MetricsFeature extends BaseFeature {
 
     this._bump(m.total, ok, dur)
     this._bump(op, ok, dur)
+
+    // Bytes a file transfer moved, beside the counts; never the bytes.
+    const moved = transferMoved(ctx)
+    if (null != moved) {
+      for (const bucket of [m.total, op]) {
+        const way = 'read' === moved.direction ? 'read' : 'written'
+        bucket.bytes = bucket.bytes || { read: 0, written: 0 }
+        bucket.bytes[way] += moved.bytes
+      }
+    }
   }
 
 

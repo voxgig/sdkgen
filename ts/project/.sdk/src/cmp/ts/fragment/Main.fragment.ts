@@ -9,7 +9,8 @@ import { Utility } from './utility/Utility'
 import { unreadableBody } from './utility/ResultBodyUtility'
 import { abortError } from './utility/MakeRequestUtility'
 import { allowed } from './utility/PrepareMethodUtility'
-import { BinarySource, binary } from './utility/BinaryUtility'
+import { BinarySource, binary, makeBinary } from './utility/BinaryUtility'
+import type { BinarySources } from './utility/BinaryUtility'
 
 
 import { BaseFeature } from './feature/base/BaseFeature'
@@ -35,7 +36,7 @@ class ProjectNameSDK {
   // #SecretsField
 
   // Builds the file sources a binary field or a raw body takes.
-  binary = binary
+  binary: BinarySources = makeBinary(this)
 
   constructor(options?: any) {
 

@@ -1,6 +1,8 @@
 
 
 const { BaseFeature } = require('../base/BaseFeature')
+const { isStream } = require('../../utility/MediaUtility')
+const { idempotent, resendBody } = require('../../utility/TransferUtility')
 
 
 // Automatic retry of transient failures with exponential backoff and
@@ -81,11 +83,37 @@ class RetryFeature extends BaseFeature {
         throw signal.reason
       }
 
+      // A stream body is sent again only from its reopen, and only where the
+      // method may be repeated; nothing buffers it to make it so.
+      const streamed = isStream(fetchdef?.body)
+      if (streamed && !idempotent(ctx, fetchdef)) {
+        if (threw) {
+          throw res
+        }
+        return res
+      }
+      if (streamed && 'function' !== typeof fetchdef.reopen) {
+        return this._spent(ctx, res)
+      }
+
       const wait = this._backoff(res, attempt, minDelay, maxDelay, factor)
       this._track(ctx, attempt + 1, res, wait)
       await this._sleep(wait, signal)
       attempt++
+
+      if (streamed) {
+        fetchdef = { ...fetchdef, body: resendBody(fetchdef).body }
+      }
     }
+  }
+
+
+  _spent(ctx, res) {
+    const failed = res instanceof Error ? res.message : 'status ' + res?.status
+    const err = ctx.error('binary_source_spent', 'The request failed (' + failed +
+      ') and is not retried: its body is a stream, which cannot be sent again.')
+    Object.defineProperty(err, 'cause', { value: res, writable: true, configurable: true })
+    return err
   }
 
 

@@ -1,6 +1,6 @@
 
 
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import Path from 'node:path'
 
 import { transform } from 'sucrase'
@@ -43,6 +43,11 @@ function sandboxLoad(file: string, shims: Record<string, any>): any {
         return shims[key]
       }
     }
+    // A sibling template no shim names is loaded from the tree as well.
+    const sibling = Path.resolve(Path.dirname(file), p + Path.extname(file))
+    if (p.startsWith('.') && existsSync(sibling)) {
+      return sandboxLoad(sibling, shims)
+    }
     return require(p)
   }
 
@@ -61,6 +66,9 @@ const struct: any = sandboxLoad(Path.join(UTILITY_DIR, 'StructUtility.ts'), {})
 const media: any = sandboxLoad(Path.join(UTILITY_DIR, 'MediaUtility.ts'), {})
 
 const opkey: any = sandboxLoad(Path.join(UTILITY_DIR, 'OpKeyUtility.ts'), {})
+
+const binary: any = sandboxLoad(Path.join(UTILITY_DIR, 'BinaryUtility.ts'),
+  { '../types': {}, './MediaUtility': media })
 
 
 // The real BaseFeature template, loaded once and shared as the superclass.
@@ -86,6 +94,7 @@ function loadFeatureModule(name: string): any {
 
     '../../utility/MediaUtility': media,
     '../../utility/OpKeyUtility': opkey,
+    '../../utility/BinaryUtility': binary,
 
     // The GENERATED schema module, which exists only inside a real SDK: the
     // validate feature reads its per-entity specs from it. Stubbed EMPTY so

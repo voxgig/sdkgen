@@ -1,4 +1,6 @@
-const { BinarySource, bodyItems, isBlob, isBytes, itemText, toBytes } = require('../BinaryUtility')
+const {
+  BinarySource, BinarySourceBase, BodyPlan, bodyItems, isBlob, isBytes, itemText, toBytes,
+} = require('../BinaryUtility')
 const { isStream } = require('../MediaUtility')
 
 
@@ -38,8 +40,8 @@ function filePart(ctx, name, field, value) {
   let filename = undefined
   let type = undefined
 
-  if (value instanceof BinarySource) {
-    content = value.data
+  if (value instanceof BinarySourceBase) {
+    content = value instanceof BinarySource ? value.data : value
     filename = baseName(value.name)
     type = value.type
   }
@@ -57,7 +59,8 @@ function filePart(ctx, name, field, value) {
     name,
     filename,
     type: type ?? field.media ?? OCTET_MEDIA,
-    content: isBlob(content) ? content : isBytes(content) ? toBytes(content) :
+    content: isBlob(content) || content instanceof BinarySourceBase ? content :
+      isBytes(content) ? toBytes(content) :
       toBytes(itemText(content)),
   }
 }
@@ -101,6 +104,11 @@ function encodeMultipart(ctx, data, lifted) {
 
   const declared = 'string' === typeof body?.media ? body.media.split(';')[0].trim() : ''
   const type = ('' === declared ? MULTIPART_MEDIA : declared) + '; boundary=' + boundary
+
+  if (chunks.some((chunk) => chunk instanceof BinarySourceBase)) {
+    return { type, body: new BodyPlan(chunks.map((chunk) =>
+      isBlob(chunk) ? new BinarySource(chunk) : chunk), type) }
+  }
 
   if (chunks.some(isBlob)) {
     return { type, body: new Blob(chunks, { type }) }

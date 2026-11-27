@@ -1,0 +1,67 @@
+main: kit: feature: binary: {
+
+  name: key()
+  title: "Binary"
+  description: "Files in the entity model: an entity's bytes moved through its binary handle, with ranges, conditional requests, progress, cancellation and verified downloads"
+  version: '0.1.0'
+  active: true
+  base: 'BASE'
+  transport: 'none'
+
+  # Applies only where the target carries the feature's source.
+  needs: { binary: true }
+
+  config: {
+    options: {
+      active: false
+      # refuse every download of bytes when false, before any request
+      read: true
+      # refuse every upload of bytes when false, before any request
+      write: true
+      # cap on a download whose length the server does not declare
+      maxBytes: 1073741824
+      # refuse a download that offers no SHA-256 or SHA-512 digest
+      requireDigest: false
+      # ask for the bytes as stored, and refuse a compressed answer
+      identity: true
+    }
+  }
+
+  plugin: {
+
+    stream: {
+      title: 'Streams: stream sources, stream and callback sinks, stream()'
+      needs: {}
+      path: [
+        'src/feature/binary/plugin/stream/'
+      ]
+      def: ts: { binaryStream: 'src/feature/binary/plugin/stream/StreamPlugin.ts' }
+      def: js: { binaryStream: 'src/feature/binary/plugin/stream/StreamPlugin.js' }
+    }
+
+    fs: {
+      title: 'Files: path sources, save and saveInto, atomic writes'
+      needs: { fs: true }
+      path: [
+        'src/feature/binary/plugin/fs/'
+      ]
+      def: ts: { binaryFs: 'src/feature/binary/plugin/fs/FsPlugin.ts' }
+      def: js: { binaryFs: 'src/feature/binary/plugin/fs/FsPlugin.js' }
+    }
+
+    digest: {
+      title: 'Digests: SHA-256 and SHA-512 verification and sending'
+      needs: { crypto: true }
+      path: [
+        'src/feature/binary/plugin/digest/'
+      ]
+      def: ts: { binaryDigest: 'src/feature/binary/plugin/digest/DigestPlugin.ts' }
+      def: js: { binaryDigest: 'src/feature/binary/plugin/digest/DigestPlugin.js' }
+    }
+  }
+
+  hook: {
+    PreRequest: { active: true, await: true }
+    PreDone: { active: true }
+  }
+}

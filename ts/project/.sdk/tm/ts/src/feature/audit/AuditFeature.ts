@@ -4,6 +4,7 @@ import type { ProjectNameSDK } from '../../ProjectNameSDK'
 
 import { BaseFeature } from '../base/BaseFeature'
 import { opAction } from '../../utility/OpKeyUtility'
+import { transferMoved } from '../../utility/TransferUtility'
 
 
 class AuditFeature extends BaseFeature {
@@ -64,6 +65,11 @@ class AuditFeature extends BaseFeature {
     const action = opAction(ctx)
     if (null != action) {
       entry.action = action
+    }
+    const moved = transferMoved(ctx)
+    if (null != moved) {
+      entry.slot = moved.slot
+      entry.bytes = moved.bytes
     }
     const record = ctx.utility.clean(ctx, entry)
 
