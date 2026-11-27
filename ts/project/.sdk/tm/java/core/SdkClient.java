@@ -21,7 +21,18 @@ public abstract class SdkClient {
   public List<Feature> features = new ArrayList<>();
 
   // Builds the file sources a binary field or a raw body takes.
-  public final Binary binary = new Binary();
+  public final BinarySources binary = new BinarySources(this);
+
+  // The active binary feature, set by its init; every handle call is its.
+  private BinaryDelegate binaryFeature;
+
+  public BinaryDelegate binaryFeature() {
+    return this.binaryFeature;
+  }
+
+  public void binaryFeature(BinaryDelegate feature) {
+    this.binaryFeature = feature;
+  }
 
   protected Map<String, Object> options;
   protected Utility utility;

@@ -13082,6 +13082,156 @@ final class BinaryOffProbe: XCTestCase {
 `
 
 
+// The java form of BINARY_OFF_PROBE: an SDK without the binary feature
+// refuses save(), stream(), binary.path() and binary.stream() by name.
+const BINARY_OFF_PROBE_JAVA = `
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+public class BinaryOffProbe {
+  interface Call { void run() throws Exception; }
+
+  static void tryit(List<String> codes, Call call) {
+    try {
+      call.run();
+      codes.add("none");
+    }
+    catch (Exception e) {
+      Throwable t = e instanceof java.lang.reflect.InvocationTargetException ? e.getCause() : e;
+      try {
+        codes.add(String.valueOf(t.getClass().getField("code").get(t)));
+      }
+      catch (Exception f) {
+        codes.add(String.valueOf(t));
+      }
+    }
+  }
+
+  public static void main(String[] args) throws Exception {
+    Map<String, Object> opts = new LinkedHashMap<>();
+    opts.put("base", "http://127.0.0.1:1");
+    SDKCLASS client = new SDKCLASS(opts);
+    Object ent = null;
+    for (java.lang.reflect.Method m : client.getClass().getMethods()) {
+      if (1 == m.getParameterCount() && Map.class == m.getParameterTypes()[0]
+          && "episode".equalsIgnoreCase(m.getName())) {
+        ent = m.invoke(client, new Object[] {null});
+      }
+    }
+    Object h = ent.getClass().getMethod("binary", String.class).invoke(ent, "audio");
+    List<String> codes = new ArrayList<>();
+    tryit(codes, () -> h.getClass().getMethod("save", Object.class).invoke(h, "x"));
+    tryit(codes, () -> h.getClass().getMethod("stream").invoke(h));
+    tryit(codes, () -> client.binary.path("x"));
+    tryit(codes, () -> client.binary.stream(List.of()));
+    System.out.println("BINARY-OFF " + String.join(",", codes));
+  }
+}
+`
+
+
+// The kotlin form of BINARY_OFF_PROBE, as a test the lane runs by name: an
+// SDK without the binary feature refuses save(), stream(), binary.path() and
+// binary.stream() by name.
+const BINARY_OFF_PROBE_KOTLIN = `
+import org.junit.jupiter.api.Test
+
+class BinaryOffProbe {
+  private fun code(run: () -> Unit): String = try {
+    run()
+    "none"
+  } catch (e: Throwable) {
+    val t = if (e is java.lang.reflect.InvocationTargetException) e.cause!! else e
+    try {
+      t.javaClass.getMethod("getCode").invoke(t).toString()
+    } catch (f: Exception) {
+      t.toString()
+    }
+  }
+
+  @Test
+  fun probe() {
+    val client = SDKCLASS(linkedMapOf<String, Any?>("base" to "http://127.0.0.1:1"))
+    val accessor = client.javaClass.methods.first {
+      1 == it.parameterCount && Map::class.java == it.parameterTypes[0] &&
+        "episode".equals(it.name, ignoreCase = true)
+    }
+    val ent = accessor.invoke(client, *arrayOf<Any?>(null))
+    val h = ent.javaClass.getMethod("binary", String::class.java).invoke(ent, "audio")
+    val m = Map::class.java
+    val codes = listOf(
+      code { h.javaClass.getMethod("save", Any::class.java, m, m).invoke(h, "x", null, null) },
+      code { h.javaClass.getMethod("stream", m, m).invoke(h, null, null) },
+      code { client.binary.path("x") },
+      code { client.binary.stream(listOf<ByteArray>()) },
+    )
+    println("BINARY-OFF " + codes.joinToString(","))
+  }
+}
+`
+
+
+// The c lane's BINARY-OFF probe: the same calls as BINARY_OFF_PROBE,
+// against an SDK generated without the binary feature.
+const C_BINARY_OFF_PROBE = `#include "ctest.h"
+
+static size_t none(void* user, uint8_t* buf, size_t n) {
+  (void)user; (void)buf; (void)n;
+  return 0;
+}
+
+int main(void) {
+  Entity* ent = sdk_entity(test_sdk(NULL, NULL), "episode", NULL);
+  BinaryHandle h = entity_binary(ent, "audio");
+  PNError* errs[4] = { NULL, NULL, NULL, NULL };
+  binary_handle_save(&h, "x", NULL, NULL, &errs[0]);
+  binary_handle_stream(&h, NULL, NULL, &errs[1]);
+  binary_path(test_sdk(NULL, NULL), "x", NULL, NULL, &errs[2]);
+  binary_stream(test_sdk(NULL, NULL), none, NULL, -1, NULL, NULL, &errs[3]);
+  printf("BINARY-OFF");
+  for (int i = 0; i < 4; i++) printf("%s%s", 0 == i ? " " : ",", NULL == errs[i] ? "none" : errs[i]->code);
+  printf("\\n");
+  return 0;
+}
+`
+
+
+// The cpp lane's BINARY-OFF probe: the same calls as BINARY_OFF_PROBE, against
+// an SDK generated without the binary feature. CLIENTCLASS is the generated
+// client's class, read from core/client.hpp.
+const CPP_BINARY_OFF_PROBE = `#include <iostream>
+#include <optional>
+#include <string>
+
+#include "../core/sdk.hpp"
+
+using namespace sdk;
+
+template <typename F>
+static std::string codeOf(F fn) {
+  try {
+    fn();
+  } catch (const SdkErrorPtr& err) {
+    return err->code;
+  }
+  return "none";
+}
+
+int main() {
+  auto client = CLIENTCLASS::testSDK();
+  auto h = binaryHandle(client->entityByName("episode"), std::string("audio"));
+  std::cout << "BINARY-OFF " << codeOf([&]() { h.save("x"); }) << ","
+            << codeOf([&]() { h.stream(); }) << ","
+            << codeOf([&]() { binary::path(*client, "x"); }) << ","
+            << codeOf([&]() { binary::stream(*client, []() { return std::optional<std::string>(); }); })
+            << "\\n";
+  return 0;
+}
+`
+
+
 const BINARY_LANES: BinaryLane[] = [
   {
     target: 'ts',
@@ -13417,6 +13567,89 @@ const BINARY_LANES: BinaryLane[] = [
     probe: (sdkroot) => {
       Fs.writeFileSync(Path.join(sdkroot, 'probe.clj'), BINARY_OFF_PROBE_CLOJURE)
       return run(toolchain('clojure')!, ['-M', 'probe.clj'], sdkroot)
+    },
+  },
+  {
+    target: 'java',
+    runner: 'test/feature/binary/BinaryTest.java',
+    needs: 'java and maven',
+    prepare: (sdkroot) => {
+      const classes = Path.join(sdkroot, 'zz-classes')
+      Fs.mkdirSync(classes, { recursive: true })
+      const sources = listFiles(sdkroot, '.java').filter((f) => !f.split(Path.sep).includes('test'))
+      const built = run(toolchain('javac')!, ['-d', classes, ...sources], sdkroot)
+      return built.ok ? null : 'generated source does not compile:\n' + tail(built.out)
+    },
+    command: () => null == toolchain('javac') ? null : maven(['-Dtest=BinaryTest']),
+    probe: (sdkroot) => {
+      const sdk = Fs.readdirSync(Path.join(sdkroot, 'core')).find((f) => /.SDK\.java$/.test(f))!
+      const pkg = /^package\s+([\w.]+)\s*;/m.exec(
+        Fs.readFileSync(Path.join(sdkroot, 'core', sdk), 'utf8'))![1]
+      Fs.writeFileSync(Path.join(sdkroot, 'BinaryOffProbe.java'),
+        BINARY_OFF_PROBE_JAVA.replace(/SDKCLASS/g, pkg + '.' + sdk.replace(/\.java$/, '')))
+      const classes = Path.join(sdkroot, 'zz-classes')
+      const built = run(toolchain('javac')!, ['-cp', classes, '-d', classes,
+        'BinaryOffProbe.java'], sdkroot)
+      if (!built.ok) return built
+      return run(toolchain('java')!, ['-cp', classes, 'BinaryOffProbe'], sdkroot)
+    },
+  },
+  {
+    target: 'kotlin',
+    runner: 'test/feature/binary/BinaryTest.kt',
+    needs: 'gradle (which resolves the Kotlin plugin from the network)',
+    prepare: (sdkroot) => {
+      const built = run(toolchain('gradle')!, ['--console=plain', 'compileTestKotlin'], sdkroot)
+      return built.ok ? null : 'generated source does not compile:\n' + tail(built.out)
+    },
+    // gradle hangs on windows rather than failing, as the other kotlin lanes note.
+    command: () => gradleTest('*.BinaryTest'),
+    probe: (sdkroot) => {
+      const sdk = Fs.readdirSync(Path.join(sdkroot, 'core')).find((f) => /.SDK\.kt$/.test(f))!
+      const pkg = /^package\s+([\w.]+)/m.exec(Fs.readFileSync(Path.join(sdkroot, 'core', sdk), 'utf8'))![1]
+      Fs.writeFileSync(Path.join(sdkroot, 'test', 'BinaryOffProbe.kt'),
+        BINARY_OFF_PROBE_KOTLIN.replace(/SDKCLASS/g, pkg + '.' + sdk.replace(/\.kt$/, '')))
+      return run(toolchain('gradle')!, ['--console=plain', 'cleanTest', 'test',
+        '--tests', '*BinaryOffProbe*'], sdkroot)
+    },
+  },
+  {
+    target: 'c',
+    runner: 'tests/feature/binary/binary_test.c',
+    needs: 'make and a C compiler with POSIX sockets',
+    prepare: (sdkroot) => {
+      const suite = Fs.existsSync(Path.join(sdkroot, 'tests', 'feature', 'binary', 'binary_test.c'))
+      const built = run(toolchain('make')!, ['CC=' + cCompiler(),
+        suite ? 'tests/feature/binary/binary_test.out' : 'libsdk.a'], sdkroot)
+      return built.ok ? null : 'the generated SDK does not build:\n' + tail(built.out)
+    },
+    command: () => null == toolchain('make') || null == cCompiler() || null == toolchain('sh') ? null
+      : { bin: toolchain('sh')!, args: ['-c', './tests/feature/binary/binary_test.out'] },
+    probe: (sdkroot) => {
+      Fs.writeFileSync(Path.join(sdkroot, 'tests', 'off_probe.c'), C_BINARY_OFF_PROBE)
+      const built = run(toolchain('make')!, ['CC=' + cCompiler(), 'tests/off_probe.out'], sdkroot)
+      return built.ok ? run(Path.join(sdkroot, 'tests', 'off_probe.out'), [], sdkroot) : built
+    },
+  },
+  {
+    target: 'cpp',
+    runner: 'test/feature/binary/binary_test.cpp',
+    needs: 'make and a C++17 compiler',
+    prepare: (sdkroot) => {
+      const suite = Fs.existsSync(Path.join(sdkroot, 'test', 'feature', 'binary', 'binary_test.cpp'))
+      const built = run(toolchain('make')!, ['CXX=' + cleanCxx(),
+        suite ? 'test/feature/binary/binary_test.out' : 'test/codec_test.out'], sdkroot)
+      return built.ok ? null : 'the generated SDK does not build:\n' + tail(built.out)
+    },
+    command: () => null == toolchain('make') || null == cleanCxx() || null == toolchain('sh') ? null
+      : { bin: toolchain('sh')!, args: ['-c', './test/feature/binary/binary_test.out'] },
+    probe: (sdkroot) => {
+      const header = Fs.readFileSync(Path.join(sdkroot, 'core', 'client.hpp'), 'utf8')
+      const cls = /class (\w+) : public SdkClient/.exec(header)?.[1] ?? 'SdkClient'
+      Fs.writeFileSync(Path.join(sdkroot, 'test', 'off_probe.cpp'),
+        CPP_BINARY_OFF_PROBE.replace('CLIENTCLASS', cls))
+      const built = run(toolchain('make')!, ['CXX=' + cleanCxx(), 'test/off_probe.out'], sdkroot)
+      return built.ok ? run(Path.join(sdkroot, 'test', 'off_probe.out'), [], sdkroot) : built
     },
   },
 ]

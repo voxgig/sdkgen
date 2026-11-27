@@ -55,6 +55,8 @@ static voxgig_value* read_bounded(Context* ctx, size_t max, const char* code, PN
 // Text into the record under `$body`; bytes only into a binary handle's
 // read, never into the record.
 PNError* codec_read_raw(Context* ctx) {
+  BinaryTransfer* record = ctx->transfer;
+  if (NULL != record && NULL != record->receive) return record->receive(record, ctx, ctx->response);
   SdkResult* result = ctx->result;
   voxgig_value* transfer = NULL != ctx->ctrl ? ctx->ctrl->transfer : NULL;
   size_t max = binary_max_buffer(ctx);

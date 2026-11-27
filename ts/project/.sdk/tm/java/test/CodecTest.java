@@ -503,7 +503,12 @@ public class CodecTest {
     for (String what : List.of("save", "stream", "open")) {
       Exception err = null;
       try {
-        call(h, what, new Class<?>[] {Object[].class}, (Object) new Object[0]);
+        if ("save".equals(what)) {
+          call(h, what, new Class<?>[] {Object.class}, "x");
+        }
+        else {
+          call(h, what, new Class<?>[] {});
+        }
       }
       catch (Exception e) {
         err = e;

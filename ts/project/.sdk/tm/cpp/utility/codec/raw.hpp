@@ -7,7 +7,7 @@
 #include <cctype>
 #include <string>
 
-#include "../binary.hpp"
+#include "../source.hpp"
 
 namespace sdk {
 namespace util {
@@ -45,6 +45,10 @@ inline Value rawReadBounded(CtxPtr ctx, std::size_t max, const std::string& code
 // Text into the record under `$body`; bytes only into a binary handle's
 // read, never into the record.
 inline void readRaw(CtxPtr ctx) {
+  if (ctx->transfer && ctx->transfer->receive) {
+    ctx->transfer->receive(ctx);
+    return;
+  }
   ResultPtr result = ctx->result;
   Value transfer = ctx->ctrl ? ctx->ctrl->transfer : Value::undef();
   std::size_t max = maxBuffer(ctx);

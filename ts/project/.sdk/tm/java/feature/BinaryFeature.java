@@ -1,0 +1,930 @@
+package JAVAPACKAGE.feature;
+
+import java.io.ByteArrayOutputStream;
+import java.io.Closeable;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.WeakHashMap;
+import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import JAVAPACKAGE.core.BinaryDelegate;
+import JAVAPACKAGE.core.BinarySourceBase;
+import JAVAPACKAGE.core.Config;
+import JAVAPACKAGE.core.Context;
+import JAVAPACKAGE.core.Response;
+import JAVAPACKAGE.core.Schema;
+import JAVAPACKAGE.core.SdkError;
+
+/**
+ * Moves an entity's bytes through its binary handle: ranges, conditional
+ * requests, verified downloads into memory or a plugin's sink, uploads from
+ * any source, progress and cancellation. Each call is one run of the
+ * entity's own operation. Its plugins arrive through Config.featurePlugins;
+ * this class never names one, so a trimmed plugin leaves nothing behind.
+ */
+@SuppressWarnings({"unchecked"})
+public class BinaryFeature extends BaseFeature implements BinaryDelegate {
+
+  private static final long PROGRESS_INTERVAL = 100;
+
+  private static final int CHUNK = 65536;
+
+  private static final List<String> DIGESTS = List.of("sha-512", "sha-256");
+
+  /** What a download is written into: memory, a caller's sink, a file. */
+  public interface Sink {
+    void write(byte[] buf, int off, int len);
+
+    void commit();
+
+    void abort();
+  }
+
+  /** A hash fed chunk by chunk, read once as base64. */
+  public interface Hasher {
+    void update(byte[] buf, int off, int len);
+
+    String digest();
+  }
+
+  public interface Plugin {
+    String name();
+  }
+
+  /** The stream plugin: stream sources, stream() readers and pipe() sinks. */
+  public interface Streams extends Plugin {
+    BinarySourceBase source(Context ctx, Object stream, Map<String, Object> opts);
+
+    InputStream readable(InputStream chunks, Map<String, Object> transfer);
+
+    Sink sink(Context ctx, Object target);
+  }
+
+  /** The fs plugin: path sources and the files save() and saveInto() write. */
+  public interface Files extends Plugin {
+    BinarySourceBase source(Context ctx, Object path, Map<String, Object> opts);
+
+    Object target(Context ctx, Object path, Map<String, Object> opts);
+
+    Object directory(Context ctx, Object dir);
+
+    Object inside(Context ctx, Object dir, String name);
+
+    Sink sink(Context ctx, Object file, Map<String, Object> opts);
+  }
+
+  /** The digest plugin: SHA-256 and SHA-512. */
+  public interface Digests extends Plugin {
+    Hasher hasher(String algorithm);
+  }
+
+  @FunctionalInterface
+  private interface SinkMaker {
+    Sink make(Context ctx, Map<String, Object> transfer);
+  }
+
+  // What a body must add up to: its declared length, else a bound named by
+  // the option that sets it.
+  private record Expect(Long length, Long cap, String capName, String[] digest) {}
+
+  // The progress counter of a transfer this feature made; its presence on a
+  // transfer is how the feature knows the transfer is its own.
+  private final class Tick implements Consumer<Boolean> {
+    private final Map<String, Object> transfer;
+    private final Consumer<Map<String, Object>> progress;
+    private long last = 0;
+
+    Tick(Map<String, Object> transfer, Consumer<Map<String, Object>> progress) {
+      this.transfer = transfer;
+      this.progress = progress;
+    }
+
+    BinaryFeature owner() {
+      return BinaryFeature.this;
+    }
+
+    @Override
+    public void accept(Boolean last) {
+      long now = System.currentTimeMillis();
+      if (this.progress != null
+          && (Boolean.TRUE.equals(last) || PROGRESS_INTERVAL <= now - this.last)) {
+        this.last = now;
+        Map<String, Object> p = new LinkedHashMap<>();
+        p.put("slot", this.transfer.get("slot"));
+        p.put("direction", this.transfer.get("direction"));
+        p.put("count", this.transfer.get("count"));
+        p.put("total", this.transfer.get("total"));
+        p.put("attempt", this.transfer.get("attempt"));
+        p.put("restarted", 1 < ((Number) this.transfer.get("attempt")).intValue());
+        this.progress.accept(p);
+      }
+    }
+  }
+
+  private Map<String, Object> options = new LinkedHashMap<>();
+  private final Map<String, Plugin> plugins = new LinkedHashMap<>();
+  private final Map<Object, Map<String, Map<String, Object>>> infos =
+      Collections.synchronizedMap(new WeakHashMap<>());
+
+  public BinaryFeature() {
+    this.version = "0.1.0";
+    this.name = "binary";
+    this.active = true;
+  }
+
+  @Override
+  public void init(Context ctx, Map<String, Object> options) {
+    this.options = options == null ? new LinkedHashMap<>() : options;
+    this.active = Boolean.TRUE.equals(this.options.get("active"));
+    this.plugins.clear();
+    for (Object plugin : Config.featurePlugins(this.name)) {
+      if (plugin instanceof Plugin) {
+        this.plugins.put(((Plugin) plugin).name(), (Plugin) plugin);
+      }
+    }
+    if (this.active && ctx.client != null) {
+      ctx.client.binaryFeature(this);
+    }
+  }
+
+  /** The plugins this SDK was generated with, by name. */
+  public List<String> plugins() {
+    return new ArrayList<>(this.plugins.keySet());
+  }
+
+  @Override
+  public SourceMaker source(String kind) {
+    if ("stream".equals(kind) && this.plugins.get("stream") instanceof Streams) {
+      Streams streams = (Streams) this.plugins.get("stream");
+      return streams::source;
+    }
+    if ("path".equals(kind) && this.plugins.get("fs") instanceof Files) {
+      Files files = (Files) this.plugins.get("fs");
+      return files::source;
+    }
+    return null;
+  }
+
+  @Override
+  public Map<String, Object> info(Object entity, String slot) {
+    Map<String, Map<String, Object>> slots = this.infos.get(entity);
+    Map<String, Object> info = slots == null ? null : slots.get(slot);
+    return info == null ? null : (Map<String, Object>) copy(info);
+  }
+
+  private static Object copy(Object val) {
+    if (val instanceof Map) {
+      Map<String, Object> out = new LinkedHashMap<>();
+      for (Map.Entry<?, ?> e : ((Map<?, ?>) val).entrySet()) {
+        out.put(String.valueOf(e.getKey()), copy(e.getValue()));
+      }
+      return out;
+    }
+    return val;
+  }
+
+  // A plain operation that moves bytes is held to the switches too; a
+  // transfer of this feature's also gets its headers.
+  @Override
+  public void preRequest(Context ctx) {
+    String way = moves(ctx);
+    if (way != null && Boolean.FALSE.equals(this.options.get(way))) {
+      throw denied(ctx, way);
+    }
+
+    Map<String, Object> transfer = ctx.transfer;
+    if (!mine(transfer) || ctx.spec == null) {
+      return;
+    }
+
+    Map<String, Object> headers = ctx.spec.headers;
+    if ("read".equals(transfer.get("direction"))) {
+      Object range = transfer.get("range");
+      if (range instanceof Map) {
+        set(headers, "range", rangeHeader((Map<String, Object>) range));
+      }
+      if (!Boolean.FALSE.equals(this.options.get("identity"))) {
+        set(headers, "accept-encoding", "identity");
+      }
+    }
+    else if (transfer.get("reprDigest") != null) {
+      set(headers, "repr-digest", transfer.get("reprDigest"));
+    }
+
+    if (transfer.get("ifMatch") != null) {
+      set(headers, "if-match", transfer.get("ifMatch"));
+    }
+    if (transfer.get("ifNoneMatch") != null) {
+      set(headers, "if-none-match", transfer.get("ifNoneMatch"));
+    }
+  }
+
+  // What an upload's answer says of the stored version.
+  @Override
+  public void preDone(Context ctx) {
+    Map<String, Object> transfer = ctx.transfer;
+    if (!mine(transfer) || !"write".equals(transfer.get("direction"))) {
+      return;
+    }
+    Map<String, Object> info = new LinkedHashMap<>();
+    info.put("status", ctx.result == null ? null : ctx.result.status);
+    info.put("size", transfer.get("count"));
+    String etag = Response.headerValue(ctx.result == null ? null : ctx.result.headers, "etag");
+    if (!etag.isEmpty()) {
+      info.put("etag", etag);
+    }
+    transfer.put("status", info.get("status"));
+    transfer.put("info", info);
+  }
+
+  @Override
+  public byte[] bytes(Call call, Map<String, Object> opts, Map<String, Object> ctrl) {
+    Map<String, Object> transfer = read(call, opts, ctrl, (ctx, into) -> {
+      ByteArrayOutputStream out = new ByteArrayOutputStream();
+      return new Sink() {
+        public void write(byte[] buf, int off, int len) {
+          out.write(buf, off, len);
+        }
+
+        public void commit() {
+          into.put("bytes", out.toByteArray());
+        }
+
+        public void abort() {
+          out.reset();
+        }
+      };
+    }, "memory");
+    Object bytes = transfer.get("bytes");
+    return bytes instanceof byte[] ? (byte[]) bytes : new byte[0];
+  }
+
+  @Override
+  public InputStream stream(Call call, Map<String, Object> opts, Map<String, Object> ctrl) {
+    Streams plugin = (Streams) plugin(call, "stream", "stream()");
+    Map<String, Object> transfer = read(call, opts, ctrl, null, "defer");
+    record(call, transfer);
+    Object chunks = transfer.remove("chunks");
+    return plugin.readable(chunks instanceof InputStream ? (InputStream) chunks
+        : InputStream.nullInputStream(), transfer);
+  }
+
+  @Override
+  public Object pipe(Call call, Object sink, Map<String, Object> opts,
+      Map<String, Object> ctrl) {
+    Streams plugin = (Streams) plugin(call, "stream", "pipe()");
+    Sink target = plugin.sink(call.entctx(), sink);
+    read(call, opts, ctrl, (ctx, transfer) -> target, "sink");
+    return call.entity();
+  }
+
+  @Override
+  public Object save(Call call, Object path, Map<String, Object> opts,
+      Map<String, Object> ctrl) {
+    Files plugin = (Files) plugin(call, "fs", "save()");
+    allowed(call);
+    Object file = plugin.target(call.entctx(), path, opts);
+    read(call, opts, ctrl, (ctx, transfer) -> plugin.sink(ctx, file, opts), "sink");
+    return call.entity();
+  }
+
+  @Override
+  public Object saveInto(Call call, Object dir, Map<String, Object> opts,
+      Map<String, Object> ctrl) {
+    Files plugin = (Files) plugin(call, "fs", "saveInto()");
+    allowed(call);
+    Object into = plugin.directory(call.entctx(), dir);
+    read(call, opts, ctrl, (ctx, transfer) -> {
+      Object given = ((Map<String, Object>) transfer.get("info")).get("name");
+      String name = given instanceof String ? (String) given
+          : safeName(opts == null ? null : opts.get("name"));
+      if (name == null) {
+        throw ctx.makeError("binary_path_refused", "The server gave no usable file name, and "
+            + "saveInto() was given none in its name option.");
+      }
+      Object file = plugin.target(ctx, plugin.inside(ctx, into, name), opts);
+      return plugin.sink(ctx, file, opts);
+    }, "sink");
+    return call.entity();
+  }
+
+  @Override
+  public Object put(Call call, Object source, Map<String, Object> opts,
+      Map<String, Object> ctrl) {
+    allowed(call);
+    Map<String, Object> transfer = transfer(call, opts, ctrl);
+    long size = source instanceof BinarySourceBase ? ((BinarySourceBase) source).size()
+        : source instanceof byte[] ? ((byte[]) source).length : -1;
+    transfer.put("total", 0 <= size ? (Object) size : null);
+
+    Object digest = opts == null ? null : opts.get("digest");
+    if (digest != null) {
+      transfer.put("reprDigest", uploadDigest(call, source, digest));
+    }
+
+    Map<String, Object> data = new LinkedHashMap<>(call.select());
+    data.put("$body", source);
+    call.run(data, withTransfer(ctrl, transfer));
+
+    if (0 == ((Number) transfer.get("attempt")).intValue()) {
+      transfer.put("attempt", 1);
+      transfer.put("count", 0 <= size ? size : 0L);
+    }
+    finish(call, transfer);
+    return call.entity();
+  }
+
+  private boolean mine(Map<String, Object> transfer) {
+    return transfer != null && transfer.get("tick") instanceof Tick
+        && ((Tick) transfer.get("tick")).owner() == this;
+  }
+
+  private static void set(Map<String, Object> headers, String name, Object value) {
+    headers.keySet().removeIf((key) -> key != null && name.equalsIgnoreCase(key));
+    headers.put(name, String.valueOf(value));
+  }
+
+  private String moves(Context ctx) {
+    Object response = ctx.point == null ? null : ctx.point.get("response");
+    if (response instanceof Map && "raw".equals(((Map<String, Object>) response).get("kind"))
+        && Boolean.TRUE.equals(((Map<String, Object>) response).get("binary"))
+        && ctx.transfer != null) {
+      return "read";
+    }
+    Object body = ctx.point == null ? null : ctx.point.get("body");
+    if ((body instanceof Map && "raw".equals(((Map<String, Object>) body).get("kind"))
+        && Boolean.TRUE.equals(((Map<String, Object>) body).get("binary")))
+        || (ctx.sources != null && !ctx.sources.isEmpty())) {
+      return "write";
+    }
+    return null;
+  }
+
+  private static SdkError denied(Context ctx, String way) {
+    return ctx.makeError("binary_denied", "This SDK's binary feature is set not to "
+        + ("read".equals(way) ? "download" : "upload") + " bytes (option " + way + ": false).");
+  }
+
+  private void allowed(Call call) {
+    if (Boolean.FALSE.equals(this.options.get(call.direction()))) {
+      throw denied(call.entctx(), call.direction());
+    }
+  }
+
+  private Plugin plugin(Call call, String name, String what) {
+    Plugin plugin = this.plugins.get(name);
+    if (plugin == null) {
+      throw call.entctx().makeError("binary_feature_inactive", what + " needs the binary "
+          + "feature's " + name + " plugin, which this SDK does not have active.");
+    }
+    return plugin;
+  }
+
+  private Map<String, Object> transfer(Call call, Map<String, Object> opts,
+      Map<String, Object> ctrl) {
+    Map<String, Object> transfer = new LinkedHashMap<>();
+    transfer.put("slot", call.slot());
+    transfer.put("direction", call.direction());
+    transfer.put("count", 0L);
+    transfer.put("attempt", 0);
+    for (String key : List.of("ifMatch", "ifNoneMatch")) {
+      if (opts != null && opts.get(key) instanceof String) {
+        transfer.put(key, opts.get(key));
+      }
+    }
+    Object progress = ctrl == null ? null : ctrl.get("progress");
+    transfer.put("tick", new Tick(transfer,
+        progress instanceof Consumer ? (Consumer<Map<String, Object>>) progress : null));
+    return transfer;
+  }
+
+  private static Map<String, Object> withTransfer(Map<String, Object> ctrl,
+      Map<String, Object> transfer) {
+    Map<String, Object> out = new LinkedHashMap<>();
+    if (ctrl != null) {
+      out.putAll(ctrl);
+    }
+    out.put("transfer", transfer);
+    return out;
+  }
+
+  private Map<String, Object> read(Call call, Map<String, Object> opts,
+      Map<String, Object> ctrl, SinkMaker sink, String mode) {
+    allowed(call);
+    Object range = opts == null ? null : opts.get("range");
+    if (range != null && !validRange(range)) {
+      throw call.entctx().makeError("binary_range_invalid", "A range is { start, length } "
+          + "or { last }, in whole bytes, with length and last at least 1.");
+    }
+    Map<String, Object> transfer = transfer(call, opts, ctrl);
+    if (range != null) {
+      transfer.put("range", new LinkedHashMap<>((Map<String, Object>) range));
+    }
+    transfer.put("acceptWhole", opts != null && Boolean.TRUE.equals(opts.get("acceptWhole")));
+    transfer.put("receive", (BiConsumer<Context, Response>) (ctx, response) ->
+        receive(ctx, response, transfer, sink, mode));
+
+    call.run(call.select(), withTransfer(ctrl, transfer));
+
+    if (!"defer".equals(mode)) {
+      finish(call, transfer);
+    }
+    return transfer;
+  }
+
+  private void finish(Call call, Map<String, Object> transfer) {
+    ((Tick) transfer.get("tick")).accept(true);
+    record(call, transfer);
+  }
+
+  private void record(Call call, Map<String, Object> transfer) {
+    Object info = transfer.get("info");
+    if (info instanceof Map) {
+      this.infos.computeIfAbsent(call.entity(), (k) -> new LinkedHashMap<>())
+          .put(call.slot(), (Map<String, Object>) info);
+    }
+  }
+
+  private void receive(Context ctx, Response response, Map<String, Object> transfer,
+      SinkMaker sink, String mode) {
+    Expect expect;
+    try {
+      expect = expect(ctx, response, transfer, mode);
+    }
+    catch (RuntimeException err) {
+      cancelBody(response);
+      throw err;
+    }
+
+    InputStream chunks = verified(ctx, response, transfer, expect);
+    if ("defer".equals(mode) || sink == null) {
+      transfer.put("chunks", chunks);
+      return;
+    }
+
+    Sink out;
+    try {
+      out = sink.make(ctx, transfer);
+    }
+    catch (RuntimeException err) {
+      cancelBody(response);
+      throw err;
+    }
+    try {
+      byte[] buf = new byte[CHUNK];
+      for (int n = chunks.read(buf); 0 <= n; n = chunks.read(buf)) {
+        out.write(buf, 0, n);
+      }
+      out.commit();
+    }
+    catch (IOException err) {
+      out.abort();
+      close(chunks);
+      throw new UncheckedIOException(err);
+    }
+    catch (RuntimeException err) {
+      out.abort();
+      close(chunks);
+      throw err;
+    }
+  }
+
+  // The checks an answer must pass before a byte of it is taken, and what
+  // its body must then add up to.
+  private Expect expect(Context ctx, Response response, Map<String, Object> transfer,
+      String mode) {
+    Object headers = response == null ? null : response.headers;
+    int status = response == null ? -1 : response.status;
+    Map<String, Object> info = new LinkedHashMap<>();
+    info.put("status", status);
+    transfer.put("status", status);
+    transfer.put("info", info);
+
+    String encoding = essence(Response.headerValue(headers, "content-encoding"));
+    boolean encoded = !encoding.isEmpty() && !"identity".equals(encoding);
+    if (encoded && !Boolean.FALSE.equals(this.options.get("identity"))) {
+      throw ctx.makeError("binary_type_unexpected", "The server answered a file compressed ("
+          + "content-encoding " + encoding + "), which a file transfer never decodes.");
+    }
+
+    String type = essence(Response.headerValue(headers, "content-type"));
+    if (!declaredType(ctx.point, type)) {
+      Object declared = ctx.point == null ? null
+          : ((Map<String, Object>) ctx.point.getOrDefault("response", Map.of())).get("media");
+      throw ctx.makeError("binary_type_unexpected", "The server answered "
+          + (type.isEmpty() ? "no media type" : type) + " where the operation declares "
+          + essence(declared) + ".");
+    }
+    info.put("type", type);
+
+    String etag = Response.headerValue(headers, "etag");
+    if (!etag.isEmpty()) {
+      info.put("etag", etag);
+    }
+    String name = dispositionName(Response.headerValue(headers, "content-disposition"));
+    if (name != null) {
+      info.put("name", name);
+    }
+
+    String lengthText = Response.headerValue(headers, "content-length").trim();
+    Long declared = lengthText.matches("\\d{1,18}") && !encoded ? Long.valueOf(lengthText) : null;
+    Long length = declared;
+
+    Map<String, Object> range = (Map<String, Object>) transfer.get("range");
+    if (206 == status) {
+      Matcher m = Pattern.compile("^bytes\\s+(\\d+)-(\\d+)/(\\d+|\\*)$",
+          Pattern.CASE_INSENSITIVE).matcher(Response.headerValue(headers, "content-range").trim());
+      boolean found = m.matches();
+      long first = found ? Long.parseLong(m.group(1)) : -1;
+      long lastbyte = found ? Long.parseLong(m.group(2)) : -1;
+      Long total = !found || "*".equals(m.group(3)) ? null : Long.valueOf(m.group(3));
+      boolean asked = false;
+      if (found && range != null) {
+        if (range.get("last") != null) {
+          long last = ((Number) range.get("last")).longValue();
+          asked = total == null ? lastbyte - first + 1 <= last
+              : lastbyte == total - 1 && lastbyte - first + 1 == Math.min(last, total);
+        }
+        else {
+          long start = ((Number) range.get("start")).longValue();
+          long end = start + ((Number) range.get("length")).longValue() - 1;
+          asked = first == start && first <= lastbyte
+              && (lastbyte == end || (total != null && lastbyte == total - 1 && lastbyte < end));
+        }
+      }
+      if (!asked) {
+        throw ctx.makeError("binary_truncated", range == null
+            ? "The server answered part of a file where the whole was asked for."
+            : "The server answered a range other than the one asked for ("
+                + rangeHeader(range).replace("bytes=", "") + ").");
+      }
+      length = lastbyte - first + 1;
+      Map<String, Object> got = new LinkedHashMap<>();
+      got.put("start", first);
+      got.put("end", lastbyte);
+      if (total != null) {
+        got.put("total", total);
+        info.put("size", total);
+      }
+      info.put("range", got);
+    }
+    else if (range != null && !Boolean.TRUE.equals(transfer.get("acceptWhole"))) {
+      throw ctx.makeError("binary_range_ignored", "The server answered the whole file where a "
+          + "range was asked for; pass acceptWhole: true to take it.");
+    }
+    else if (declared != null) {
+      info.put("size", declared);
+    }
+
+    transfer.put("total", length);
+
+    boolean memory = "memory".equals(mode);
+    long max = maxBuffer(ctx);
+    if (memory && length != null && length > max) {
+      throw ctx.makeError("binary_too_large", "response: body of " + length
+          + " bytes exceeds maxBuffer (" + max + " bytes)");
+    }
+
+    String[] digest = offeredDigest(Response.headerValue(headers, "content-digest"));
+    if (digest == null && 206 != status) {
+      digest = offeredDigest(Response.headerValue(headers, "repr-digest"));
+    }
+    boolean require = Boolean.TRUE.equals(this.options.get("requireDigest"));
+    if (digest == null && require) {
+      throw ctx.makeError("binary_digest_required", "The server offered no SHA-256 or SHA-512 "
+          + "digest, and this SDK requires one (option requireDigest).");
+    }
+    if (digest != null) {
+      if (this.plugins.get("digest") == null && require) {
+        throw ctx.makeError("binary_feature_inactive", "A digest cannot be verified without the "
+            + "binary feature's digest plugin, which this SDK does not have active.");
+      }
+      Map<String, Object> verified = new LinkedHashMap<>();
+      verified.put("algorithm", digest[0]);
+      verified.put("verified", false);
+      info.put("digest", verified);
+    }
+
+    Long cap = memory ? Long.valueOf(max) : length == null ? Long.valueOf(maxBytes()) : null;
+    return new Expect(length, cap, memory ? "maxBuffer" : "maxBytes",
+        this.plugins.get("digest") == null ? null : digest);
+  }
+
+  private long maxBytes() {
+    Object val = this.options.get("maxBytes");
+    return val instanceof Number ? ((Number) val).longValue() : 1073741824L;
+  }
+
+  private static long maxBuffer(Context ctx) {
+    for (Object val : new Object[] {
+        ctx.options == null ? null : ctx.options.get("maxBuffer"),
+        Schema.optspec().get("maxBuffer")}) {
+      if (val instanceof Number && 0 <= ((Number) val).doubleValue()) {
+        return ((Number) val).longValue();
+      }
+    }
+    return 16777216L;
+  }
+
+  // The body's chunks, counted and hashed as they pass; the last read fails
+  // when the count or the digest is not what the answer declared, and a read
+  // after the caller's signal fails request_aborted.
+  private InputStream verified(Context ctx, Response response, Map<String, Object> transfer,
+      Expect expect) {
+    Hasher hasher = expect.digest() == null ? null
+        : ((Digests) this.plugins.get("digest")).hasher(expect.digest()[0]);
+    InputStream body = bodyOf(response);
+    Tick tick = (Tick) transfer.get("tick");
+    BooleanSupplier signal = ctx.ctrl == null ? null : ctx.ctrl.signal;
+    transfer.put("attempt", ((Number) transfer.get("attempt")).intValue() + 1);
+    transfer.put("count", 0L);
+
+    return new InputStream() {
+      private boolean done = false;
+
+      @Override
+      public int read() throws IOException {
+        byte[] one = new byte[1];
+        int n = read(one, 0, 1);
+        return n < 0 ? -1 : one[0] & 0xff;
+      }
+
+      @Override
+      public int read(byte[] buf, int off, int len) throws IOException {
+        if (this.done) {
+          return -1;
+        }
+        int n = body.read(buf, off, len);
+        if (n < 0) {
+          this.done = true;
+          close();
+          finished();
+          return -1;
+        }
+        long count = ((Number) transfer.get("count")).longValue() + n;
+        transfer.put("count", count);
+        if (expect.length() != null && expect.length() < count) {
+          fail(ctx.makeError("binary_truncated", "The server sent more than the "
+              + expect.length() + " bytes it declared."));
+        }
+        if (expect.cap() != null && expect.cap() < count) {
+          fail(ctx.makeError("binary_too_large", "response: body is longer than "
+              + expect.capName() + " (" + expect.cap() + " bytes)"));
+        }
+        if (hasher != null) {
+          hasher.update(buf, off, n);
+        }
+        tick.accept(false);
+        if (signal != null && signal.getAsBoolean()) {
+          fail(ctx.makeError("request_aborted", "The request was cancelled."));
+        }
+        return n;
+      }
+
+      private void fail(SdkError err) {
+        this.done = true;
+        BinaryFeature.close(body);
+        throw err;
+      }
+
+      private void finished() {
+        long count = ((Number) transfer.get("count")).longValue();
+        if (expect.length() != null && count != expect.length()) {
+          throw ctx.makeError("binary_truncated", "The server sent " + count
+              + " of the " + expect.length() + " bytes it declared.");
+        }
+        if (hasher != null) {
+          if (!hasher.digest().equals(expect.digest()[1])) {
+            throw ctx.makeError("binary_digest_mismatch", "The file does not match its "
+                + expect.digest()[0] + " digest.");
+          }
+          ((Map<String, Object>) ((Map<String, Object>) transfer.get("info")).get("digest"))
+              .put("verified", true);
+        }
+      }
+
+      @Override
+      public void close() {
+        BinaryFeature.close(body);
+      }
+    };
+  }
+
+  // Every chunk of a response body: from its reader where it has one.
+  private static InputStream bodyOf(Response response) {
+    Object stream = response == null ? null : response.stream;
+    if (stream instanceof InputStream) {
+      return (InputStream) stream;
+    }
+    Object body = response == null ? null : response.body;
+    if (body instanceof InputStream) {
+      return (InputStream) body;
+    }
+    if (body instanceof byte[]) {
+      return new java.io.ByteArrayInputStream((byte[]) body);
+    }
+    return new java.io.ByteArrayInputStream(body == null ? new byte[0]
+        : String.valueOf(body).getBytes(StandardCharsets.UTF_8));
+  }
+
+  private static void cancelBody(Response response) {
+    if (response != null) {
+      close(response.stream);
+      close(response.body);
+    }
+  }
+
+  private static void close(Object body) {
+    if (body instanceof Closeable) {
+      try {
+        ((Closeable) body).close();
+      }
+      catch (IOException e) {
+        // Nothing more is read from it either way.
+      }
+    }
+  }
+
+  private String uploadDigest(Call call, Object source, Object algorithm) {
+    Digests plugin = (Digests) plugin(call, "digest", "put() with a digest");
+    Context ctx = call.entctx();
+    if (!DIGESTS.contains(algorithm)) {
+      throw ctx.makeError("binary_source_refused", "A digest is sha-256 or sha-512.");
+    }
+    BinarySourceBase src = source instanceof BinarySourceBase ? (BinarySourceBase) source
+        : source instanceof byte[] || source instanceof String
+            ? ctx.client.binary.bytes(source) : null;
+    if (src == null || !src.replayable()) {
+      throw ctx.makeError("binary_source_refused", "A digest is sent only for a source that can "
+          + "be read twice: bytes or a file.");
+    }
+    Hasher hasher = plugin.hasher((String) algorithm);
+    try (InputStream in = src.open(ctx)) {
+      byte[] buf = new byte[CHUNK];
+      for (int n = in.read(buf); 0 <= n; n = in.read(buf)) {
+        hasher.update(buf, 0, n);
+      }
+    }
+    catch (IOException err) {
+      throw new UncheckedIOException(err);
+    }
+    return algorithm + "=:" + hasher.digest() + ":";
+  }
+
+  // The name a server gives a file, made safe to join to a directory: its
+  // base name, without control or reserved characters, never `.` or `..`.
+  public static String safeName(Object name) {
+    if (!(name instanceof String)) {
+      return null;
+    }
+    String text = (String) name;
+    int cut = Math.max(text.lastIndexOf('/'), text.lastIndexOf('\\'));
+    String base = text.substring(cut + 1)
+        .replaceAll("[\\u0000-\\u001f\\u007f:*?\"<>|]", "")
+        .replaceAll("[. ]+$", "");
+    if (base.replace(".", "").trim().isEmpty()) {
+      return null;
+    }
+    if (Pattern.compile("^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\\.|$)", Pattern.CASE_INSENSITIVE)
+        .matcher(base).find()) {
+      base = "_" + base;
+    }
+    while (255 < base.getBytes(StandardCharsets.UTF_8).length) {
+      base = base.substring(0, base.length() - 1);
+    }
+    return base;
+  }
+
+  // RFC 6266: an extended `filename*` wins over a plain `filename`.
+  public static String dispositionName(String header) {
+    Matcher ext = Pattern.compile("filename\\*\\s*=\\s*[^']*'[^']*'([^;]*)",
+        Pattern.CASE_INSENSITIVE).matcher(header);
+    if (ext.find()) {
+      String decoded = percentDecode(ext.group(1).trim());
+      if (decoded != null) {
+        return safeName(decoded);
+      }
+    }
+    Matcher plain = Pattern.compile("filename\\s*=\\s*(?:\"((?:[^\"\\\\]|\\\\.)*)\"|([^;]*))",
+        Pattern.CASE_INSENSITIVE).matcher(header);
+    if (!plain.find()) {
+      return null;
+    }
+    return safeName(plain.group(1) != null ? plain.group(1).replaceAll("\\\\(.)", "$1")
+        : plain.group(2).trim());
+  }
+
+  private static String percentDecode(String text) {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    for (int i = 0; i < text.length(); i++) {
+      char c = text.charAt(i);
+      if ('%' == c) {
+        if (text.length() < i + 3) {
+          return null;
+        }
+        try {
+          out.write(Integer.parseInt(text.substring(i + 1, i + 3), 16));
+        }
+        catch (NumberFormatException e) {
+          return null;
+        }
+        i += 2;
+      }
+      else {
+        out.writeBytes(String.valueOf(c).getBytes(StandardCharsets.UTF_8));
+      }
+    }
+    return out.toString(StandardCharsets.UTF_8);
+  }
+
+  // Digest fields: the strongest SHA-2 digest offered, as { algorithm, base64 }.
+  public static String[] offeredDigest(String header) {
+    Map<String, String> found = new LinkedHashMap<>();
+    for (String item : header.split(",")) {
+      Matcher m = Pattern.compile("^\\s*([a-z0-9-]+)\\s*=\\s*:([A-Za-z0-9+/=]*):\\s*$",
+          Pattern.CASE_INSENSITIVE).matcher(item);
+      if (m.matches()) {
+        found.put(m.group(1).toLowerCase(java.util.Locale.ROOT), m.group(2));
+      }
+    }
+    for (String algorithm : DIGESTS) {
+      if (found.containsKey(algorithm)) {
+        return new String[] {algorithm, found.get(algorithm)};
+      }
+    }
+    return null;
+  }
+
+  private static String essence(Object type) {
+    return String.valueOf(type == null ? "" : type).split(";", 2)[0].trim()
+        .toLowerCase(java.util.Locale.ROOT);
+  }
+
+  // A declared type, or a `type/*` or `*/*` pattern, that the answered one is.
+  private static boolean declaredType(Map<String, Object> point, String answered) {
+    Object res = point == null ? null : point.get("response");
+    List<String> declared = new ArrayList<>();
+    if (res instanceof Map) {
+      declared.add(essence(((Map<String, Object>) res).get("media")));
+      Object alts = ((Map<String, Object>) res).get("alternatives");
+      if (alts instanceof List) {
+        for (Object alt : (List<Object>) alts) {
+          if (alt instanceof Map) {
+            declared.add(essence(((Map<String, Object>) alt).get("media")));
+          }
+        }
+      }
+    }
+    if (answered.isEmpty()) {
+      return false;
+    }
+    for (String media : declared) {
+      if (!media.isEmpty() && (media.equals(answered) || "*/*".equals(media)
+          || (media.endsWith("/*") && answered.startsWith(media.substring(0, media.length() - 1))))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static String rangeHeader(Map<String, Object> range) {
+    if (range.get("last") != null) {
+      return "bytes=-" + ((Number) range.get("last")).longValue();
+    }
+    long start = ((Number) range.get("start")).longValue();
+    return "bytes=" + start + "-" + (start + ((Number) range.get("length")).longValue() - 1);
+  }
+
+  private static boolean whole(Object n, long min) {
+    if (n instanceof Integer || n instanceof Long || n instanceof Short) {
+      return min <= ((Number) n).longValue();
+    }
+    if (n instanceof Double || n instanceof Float) {
+      double d = ((Number) n).doubleValue();
+      return Math.floor(d) == d && Math.abs(d) <= 9007199254740991d && min <= d;
+    }
+    return false;
+  }
+
+  private static boolean validRange(Object given) {
+    if (!(given instanceof Map)) {
+      return false;
+    }
+    Map<String, Object> range = (Map<String, Object>) given;
+    return (whole(range.get("last"), 1) && range.get("start") == null
+        && range.get("length") == null)
+        || (whole(range.get("start"), 0) && whole(range.get("length"), 1)
+            && range.get("last") == null);
+  }
+}

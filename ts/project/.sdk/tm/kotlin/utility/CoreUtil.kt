@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets
 import java.util.Base64
 
 import KOTLINPACKAGE.core.BinarySource
+import KOTLINPACKAGE.core.BinarySourceBase
 import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.Entity
 import KOTLINPACKAGE.core.Helpers
@@ -469,7 +470,10 @@ private fun snapshot(
     return cfg.mask
   }
 
-  if (v is BinarySource) {
+  if (v is BinarySourceBase) {
+    return v.describe()
+  }
+  if (v is BodyPlan) {
     return v.describe()
   }
 

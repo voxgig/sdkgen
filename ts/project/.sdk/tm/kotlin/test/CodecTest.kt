@@ -257,8 +257,8 @@ class CodecTest {
               ent.match(params(point))
               if (bin) {
                 val got = call(handle(ent, action(point)), "put",
-                  arrayOf(Any::class.java, Map::class.java),
-                  client.binary.bytes(content(label), null, rb["media"] as? String), null)
+                  arrayOf(Any::class.java, Map::class.java, Map::class.java),
+                  client.binary.bytes(content(label), null, rb["media"] as? String), null, null)
                 assertSame(ent, got)
                 assertArrayEquals(content(label), arrived().body)
               } else {
@@ -419,8 +419,8 @@ class CodecTest {
   fun aHandleWriteSendsTheSourceAndResolvesToTheEntity() {
     val calls = mutableListOf<Array<Any?>>()
     val src = probe.binary.bytes(content("put"), null, "audio/wav")
-    val got = call(stubHandle(calls, "audio"), "put", arrayOf(Any::class.java, Map::class.java),
-      src, null)
+    val got = call(stubHandle(calls, "audio"), "put",
+      arrayOf(Any::class.java, Map::class.java, Map::class.java), src, null, null)
     assertEquals("update", calls[0][0])
     assertEquals(mapOf("\$action" to "audio", "\$body" to src), calls[0][1])
     assertEquals("write",
@@ -428,7 +428,8 @@ class CodecTest {
     assertTrue(got is SdkEntity)
 
     calls.clear()
-    call(stubHandle(calls, "cover"), "put", arrayOf(Any::class.java, Map::class.java), src, null)
+    call(stubHandle(calls, "cover"), "put",
+      arrayOf(Any::class.java, Map::class.java, Map::class.java), src, null, null)
     assertEquals("create", calls[0][0])
     assertEquals(1, calls.size)
   }
@@ -438,7 +439,13 @@ class CodecTest {
     val calls = mutableListOf<Array<Any?>>()
     val h = stubHandle(calls, "audio")
     for (what in listOf("save", "stream", "open")) {
-      val err = failure { call(h, what, arrayOf(Array<Any?>::class.java), arrayOf<Any?>()) }
+      val err = failure {
+        if ("save" == what) {
+          call(h, what, arrayOf(Any::class.java, Map::class.java, Map::class.java), "x", null, null)
+        } else {
+          call(h, what, arrayOf(Map::class.java, Map::class.java), null, null)
+        }
+      }
       assertEquals("binary_feature_inactive", code(err), what)
     }
     assertEquals("binary_feature_inactive", code(failure {
@@ -454,7 +461,7 @@ class CodecTest {
         if ("bytes" == way) {
           call(hh, "bytes", arrayOf(Map::class.java, Map::class.java), null, null)
         } else {
-          call(hh, "put", arrayOf(Any::class.java, Map::class.java), "x", null)
+          call(hh, "put", arrayOf(Any::class.java, Map::class.java, Map::class.java), "x", null, null)
         }
       }
       assertEquals(expected, code(err), "$slot $way")

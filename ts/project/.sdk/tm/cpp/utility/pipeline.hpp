@@ -37,7 +37,7 @@
 // `namespace sdk { namespace util {`.
 #include "prepare_auth.hpp"
 
-#include "binary.hpp"
+#include "source.hpp"
 
 namespace sdk {
 namespace util {
@@ -723,6 +723,41 @@ inline Value fetcher(CtxPtr ctx, const std::string& fullurl, const Value& fetchd
 
 inline bool isJsonRequest(const Value& point);
 
+inline std::string mediaLower(std::string s);
+
+// A plan's body as the transport contract's function: each call answers the
+// next chunk, undef at the end; a source's failure is thrown through it.
+inline Value planReader(const BodyPlanPtr& plan) {
+  return Value(vs::Injector([plan](vs::Injection&, const Value&, const std::string&,
+                                   const Value&) -> Value {
+    std::string chunk = plan->read();
+    return chunk.empty() ? Value::undef() : Value(chunk);
+  }));
+}
+
+// A body streamed from its sources: sized where every part is, and opened
+// again for another attempt only where every source can be read again.
+inline void planBody(CtxPtr ctx, const BodyPlanPtr& plan, Value fetchdef) {
+  plan->begin(ctx);
+  Value headers = vmap();
+  Value given = getp(fetchdef, "headers");
+  if (given.is_map()) {
+    for (const auto& kv : *given.as_map()) {
+      if ("content-length" != mediaLower(kv.first)) map_put(headers, kv.first, kv.second);
+    }
+  }
+  if (0 <= plan->size()) map_put(headers, "content-length", Value(std::to_string(plan->size())));
+  map_put(fetchdef, "headers", headers);
+  map_put(fetchdef, "body", planReader(plan));
+  if (plan->replayable()) {
+    map_put(fetchdef, "reopen", Value(vs::Injector([plan, ctx](vs::Injection&, const Value&,
+        const std::string&, const Value&) -> Value {
+      plan->begin(ctx);
+      return planReader(plan);
+    })));
+  }
+}
+
 inline Value makeFetchDef(CtxPtr ctx) {
   SpecPtr spec = ctx->spec;
   if (!spec) {
@@ -740,6 +775,17 @@ inline Value makeFetchDef(CtxPtr ctx) {
   map_put(fetchdef, "url", Value(url));
   map_put(fetchdef, "method", Value(spec->method));
   map_put(fetchdef, "headers", spec->headers);
+
+  if (ctx->transfer) map_put(fetchdef, "transfer", binaryTransferValue(ctx->transfer));
+
+  if (spec->plan) {
+    if (spec->plan->spent()) {
+      throw ctx->makeError("binary_source_spent", "A stream source is read once, and this one "
+        "has been: build a new one to send it again.");
+    }
+    planBody(ctx, spec->plan, fetchdef);
+    return fetchdef;
+  }
 
   // A map or a list is JSON, and so is a scalar on a point that declares a
   // JSON body. Anything else goes as given.
@@ -1336,6 +1382,10 @@ inline ResponsePtr makeRequest(CtxPtr ctx) {
     response->err = ctx->makeError("request_invalid_response", "response: invalid type");
   }
 
+  // A source that failed while the transport read it says why; the
+  // transport's own report names only itself.
+  if (spec->plan && spec->plan->failure && response->err) response->err = spec->plan->failure;
+
   spec->step = "postrequest";
   ctx->response = response;
   return response;
@@ -1705,6 +1755,14 @@ inline Value prepareBody(CtxPtr ctx) {
     liftSources(ctx);
     if (isRawRequest(ctx->point)) {
       const BinarySource* src = liftedSource(ctx, rawBodyKey());
+      // A stream or file source makes the body a plan.
+      if (nullptr != src && src->reader && ctx->spec) {
+        auto plan = std::make_shared<BodyPlan>();
+        plan->type = src->type;
+        plan->addSource(*src);
+        ctx->spec->plan = plan;
+        return Value::undef();
+      }
       return nullptr != src ? Value(src->data) : rawBody(ctx->lifted);
     }
     Value body = ctx->utility->transformRequest(ctx);

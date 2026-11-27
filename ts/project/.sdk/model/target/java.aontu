@@ -7,9 +7,9 @@ main: kit: target: java: {
   base: 'BASE'
   srcfeature: false
 
-  codec: tier: 'encoded'
+  codec: tier: 'streamed'
 
-  provides: { sekreto: true, schema: true }
+  provides: { sekreto: true, schema: true, binary: true }
 
   # Files earlier toolchains generated that this target has RETIRED
   # (vendor-tag rollout): the struct-corpus runner class

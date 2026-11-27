@@ -130,8 +130,8 @@ describe('codec tier', () => {
     deepStrictEqual(encoded, ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift', 'ts', 'zig'], JSON.stringify(table))
   })
 
-  test('the tier table: ts and js stream; the others do not yet', () => {
-    deepStrictEqual(SDK_TARGETS.filter((t) => atTier(TARGETS[t], 'streamed')), ['clojure', 'csharp', 'elixir', 'go', 'js', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift', 'ts', 'zig'])
+  test('the tier table: every target streams', () => {
+    deepStrictEqual(SDK_TARGETS.filter((t) => atTier(TARGETS[t], 'streamed')), ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift', 'ts', 'zig'])
   })
 
   for (const t of SDK_TARGETS) {

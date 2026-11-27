@@ -203,6 +203,12 @@ private fun fetchOnce(
     bodyPublisher = HttpRequest.BodyPublishers.ofByteArray(body)
   } else if (body is InputStream) {
     bodyPublisher = HttpRequest.BodyPublishers.ofInputStream { body }
+    // The client sets the length itself: a declared one makes the body
+    // fixed-length rather than chunked.
+    val declared = (fetchdef["headers"] as? Map<*, *>)?.get("content-length") as? String
+    if (declared != null && Regex("\\d{1,18}").matches(declared)) {
+      bodyPublisher = HttpRequest.BodyPublishers.fromPublisher(bodyPublisher, declared.toLong())
+    }
   }
 
   val reqb: HttpRequest.Builder
@@ -217,7 +223,7 @@ private fun fetchOnce(
   if (headersRaw is MutableMap<*, *>) {
     for (h in (headersRaw as MutableMap<String, Any?>).entries) {
       val hv = h.value
-      if (hv is String) {
+      if (hv is String && !"content-length".equals(h.key, ignoreCase = true)) {
         if ("user-agent".equals(h.key, ignoreCase = true)) {
           hasUA = true
         }

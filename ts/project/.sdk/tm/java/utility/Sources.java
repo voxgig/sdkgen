@@ -10,7 +10,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-import JAVAPACKAGE.core.BinarySource;
+import JAVAPACKAGE.core.BinarySourceBase;
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.utility.struct.Struct;
 
@@ -54,7 +54,7 @@ public final class Sources {
     if (value == null || MAXDEPTH <= depth || seen.containsKey(value)) {
       return null;
     }
-    if (value instanceof BinarySource) {
+    if (value instanceof BinarySourceBase) {
       return path;
     }
     if (!(value instanceof Map || value instanceof List)) {

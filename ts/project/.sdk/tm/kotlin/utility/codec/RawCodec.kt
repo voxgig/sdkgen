@@ -104,7 +104,11 @@ object RawCodec {
 
     if (true == Struct.getprop(Struct.getprop(ctx.point, "response", null), "binary", null)) {
       result.body = null
-      if (transfer != null && "read" == transfer["direction"]) {
+      @Suppress("UNCHECKED_CAST")
+      val receive = transfer?.get("receive") as? (Context, Response?) -> Unit
+      if (receive != null) {
+        receive(ctx, response)
+      } else if (transfer != null && "read" == transfer["direction"]) {
         transfer["bytes"] = readBounded(ctx, response, max, "binary_too_large")
       } else {
         cancel(response?.body)

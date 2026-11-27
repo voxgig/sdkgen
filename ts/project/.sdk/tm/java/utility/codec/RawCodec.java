@@ -19,6 +19,7 @@ import JAVAPACKAGE.utility.Sources;
 import JAVAPACKAGE.utility.struct.Struct;
 
 /** The bounded reader of a raw response body. */
+@SuppressWarnings({"unchecked"})
 public final class RawCodec {
 
   private static final long DEFAULT_MAX = 16777216L;
@@ -124,7 +125,11 @@ public final class RawCodec {
 
     if (Boolean.TRUE.equals(Struct.getprop(Struct.getprop(ctx.point, "response"), "binary"))) {
       result.body = null;
-      if (transfer != null && "read".equals(transfer.get("direction"))) {
+      Object receive = transfer == null ? null : transfer.get("receive");
+      if (receive instanceof java.util.function.BiConsumer) {
+        ((java.util.function.BiConsumer<Context, Response>) receive).accept(ctx, response);
+      }
+      else if (transfer != null && "read".equals(transfer.get("direction"))) {
         transfer.put("bytes", readBounded(ctx, response, max, "binary_too_large"));
       }
       else {

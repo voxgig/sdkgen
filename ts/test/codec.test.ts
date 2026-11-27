@@ -540,9 +540,9 @@ describe('codec: core opens no file', () => {
 
   test('no java or kotlin core source, lift or codec reaches the filesystem', () => {
     const files: [string, string[]][] = [
-      ['java', ['core/Binary', 'core/BinarySource', 'utility/Sources', 'utility/PrepareBody',
+      ['java', ['core/BinarySources', 'core/BinarySource', 'utility/Sources', 'utility/PrepareBody',
         'utility/MakePoint']],
-      ['kotlin', ['core/Binary', 'core/BinarySource', 'utility/Sources', 'utility/Prepare',
+      ['kotlin', ['core/BinarySources', 'core/BinarySource', 'utility/Sources', 'utility/Prepare',
         'utility/MakePoint']],
     ]
     for (const [lang, rels] of files) {
@@ -593,13 +593,13 @@ describe('codec: core opens no file, in py', () => {
 
 
 describe('codec: core opens no file, in the closed-union targets', () => {
-  const FILE_API = /\bf?open\s*\(\s*[^)\s]|<(fcntl|dirent|sys\/stat)\.h>|\bstd::(i|o)?fstream\b|<fstream>|<filesystem>/
+  const FILE_API = /\bfopen\s*\(|::open\s*\(|<(fcntl|dirent|sys\/stat)\.h>|\bstd::(i|o)?fstream\b|<fstream>|<filesystem>/
 
   const SOURCES: Record<string, string[]> = {
-    c: ['utility/binary.c', 'utility/prepare_body.c', 'utility/make_point.c',
+    c: ['utility/source.c', 'utility/prepare_body.c', 'utility/make_point.c',
       'utility/codec/form.c', 'utility/codec/multipart.c', 'utility/codec/raw.c',
       'utility/codec/handle.c'],
-    cpp: ['utility/binary.hpp', 'utility/pipeline.hpp', 'utility/codec/form.hpp',
+    cpp: ['utility/source.hpp', 'utility/pipeline.hpp', 'utility/codec/form.hpp',
       'utility/codec/multipart.hpp', 'utility/codec/raw.hpp', 'utility/codec/handle.hpp'],
   }
 
@@ -943,4 +943,77 @@ describe('binary: only the fs plugin opens a file, in clojure', () => {
       'clojure: a file is opened outside the fs plugin')
     ok(opens.some((rel) => OPENERS[0].test(rel)), 'clojure: the scan found nothing in the fs plugin')
   })
+})
+
+
+describe('binary: only the java fs plugin opens a file', () => {
+  test('no java source outside the declared openers names a file API', () => {
+    const model = readFileSync(Path.resolve(TM, '..', 'model', 'feature', 'binary.aontu'), 'utf8')
+    ok(model.includes("'feature/binary/plugin/fs/'"), 'the java fs plugin no longer declares its folder')
+    const opener = /\bjava\.nio\.file\b|\bjava\.io\.(File|RandomAccessFile)\b|\bFile(Input|Output)Stream\b|\bFile(Reader|Writer)\b/
+    const allowed = [/^feature\/binary\/plugin\/fs\//, /^feature\/secrets\/sekreto\//]
+    const root = Path.join(TM, 'java')
+    const opens = files(root)
+      .filter((rel) => rel.endsWith('.java') && !rel.startsWith('test/'))
+      .filter((rel) => opener.test(readFileSync(Path.join(root, rel), 'utf8')))
+    deepStrictEqual(opens.filter((rel) => !allowed.some((re) => re.test(rel))), [],
+      'java: a file is opened outside the fs plugin')
+    ok(opens.some((rel) => allowed[0].test(rel)),
+      'java: the scan found no file API in the fs plugin, so it reads nothing')
+  })
+})
+
+
+describe('binary: only the kotlin fs plugin opens a file', () => {
+  test('no kotlin source outside the declared openers names a file API', () => {
+    const model = readFileSync(Path.resolve(TM, '..', 'model', 'feature', 'binary.aontu'), 'utf8')
+    ok(model.includes("'feature/binary/plugin/fs/'"), 'the kotlin fs plugin no longer declares its folder')
+    const opener = /\b(java|kotlin)\.(nio\.file|io\.path)\b|\bjava\.io\.(File|RandomAccessFile)\b|\bFile(Input|Output)Stream\b|\bFile(Reader|Writer)\b|\bFile\(/
+    const allowed = [/^feature\/binary\/plugin\/fs\//, /^feature\/secrets\/sekreto\//]
+    const root = Path.join(TM, 'kotlin')
+    const opens = files(root)
+      .filter((rel) => rel.endsWith('.kt') && !rel.startsWith('test/'))
+      .filter((rel) => opener.test(readFileSync(Path.join(root, rel), 'utf8')))
+    deepStrictEqual(opens.filter((rel) => !allowed.some((re) => re.test(rel))), [],
+      'kotlin: a file is opened outside the fs plugin')
+    ok(opens.some((rel) => allowed[0].test(rel)),
+      'kotlin: the scan found no file API in the fs plugin, so it reads nothing')
+  })
+})
+
+
+// S1 in c and cpp: a file is opened only by the binary feature's fs plugin.
+// The secrets feature's vendored providers read the files they are
+// configured with, and the vendored struct library's file reader is never
+// handed transfer content.
+describe('binary: only the fs plugin opens a file, in c and cpp', () => {
+  const SCANS: Record<string, { open: RegExp, openers: RegExp[], ext: RegExp }> = {
+    c: {
+      open: /(^|[^\w>.])(fopen|open|openat|creat|opendir|stat|lstat|realpath)\(|<(dirent|sys\/stat)\.h>/m,
+      openers: [/^feature\/binary\/plugin\/fs\//, /^feature\/secrets\/(sekreto|plugins)\//,
+        /^utility\/struct\/value_io\.c$/],
+      ext: /\.[ch]$/,
+    },
+    cpp: {
+      open: /<(fstream|filesystem|fcntl\.h|sys\/stat\.h|dirent\.h)>|\bfopen\(|::open\(|std::(i|o)?fstream/,
+      openers: [/^feature\/binary\/plugin\/fs\//, /^feature\/secrets\/(sekreto|plugins)\//,
+        /^utility\/voxgigstruct\/value_io\.hpp$/],
+      ext: /\.(hpp|cpp)$/,
+    },
+  }
+
+  for (const [lang, scan] of Object.entries(SCANS)) {
+    test(lang + ': no source outside the declared openers opens a file', () => {
+      const model = readFileSync(Path.resolve(TM, '..', 'model', 'feature', 'binary.aontu'), 'utf8')
+      ok(model.includes("'feature/binary/plugin/fs/'"), lang + ': the fs plugin no longer declares its folder')
+      const root = Path.join(TM, lang)
+      const opens = ['core', 'utility', 'feature'].flatMap((dir) =>
+        files(Path.join(root, dir)).map((rel) => dir + '/' + rel))
+        .filter((rel) => scan.ext.test(rel))
+        .filter((rel) => scan.open.test(readFileSync(Path.join(root, rel), 'utf8')))
+      deepStrictEqual(opens.filter((rel) => !scan.openers.some((re) => re.test(rel))), [],
+        lang + ': a file is opened outside the fs plugin')
+      ok(opens.some((rel) => scan.openers[0].test(rel)), lang + ': the scan found no open in the fs plugin')
+    })
+  }
 })

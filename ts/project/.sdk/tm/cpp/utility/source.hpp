@@ -83,7 +83,7 @@ inline bool isRawResponse(const Value& point) {
 inline void bytesRefused(CtxPtr ctx) {
   Value response = getp(ctx->point, "response");
   if (!isRawResponse(ctx->point) || !is_true(getp(response, "binary")) ||
-      (ctx->ctrl && ctx->ctrl->transfer.is_map())) {
+      ctx->transfer || (ctx->ctrl && ctx->ctrl->transfer.is_map())) {
     return;
   }
   Value action = getp(getp(ctx->point, "select"), "$action");

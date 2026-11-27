@@ -17,12 +17,272 @@ BinarySource binary_bytes(const void* data, size_t len, const char* name, const 
   src.len = NULL == data ? 0 : len;
   src.name = name;
   src.type = NULL != type && '\0' != type[0] ? type : NULL;
+  src.reader = NULL;
   return src;
 }
 
 voxgig_value* binary_source_describe(const BinarySource* src) {
-  voxgig_value* desc = cmap(2, "binary$", v_str("bytes"), "size", v_int((int64_t)src->len));
+  BinaryReader* r = src->reader;
+  voxgig_value* desc = cmap(1, "binary$", v_str(NULL == r ? "bytes" : r->kind));
+  int64_t size = NULL == r ? (int64_t)src->len : r->size;
+  if (0 <= size) setp(desc, "size", v_int(size));
   if (NULL != src->type) setp(desc, "type", v_str(src->type));
+  return desc;
+}
+
+void binary_source_free(BinarySource* src) {
+  if (NULL != src && NULL != src->reader) {
+    src->reader->destroy(src->reader);
+    src->reader = NULL;
+  }
+}
+
+static PNError* plugin_inactive(Context* ctx, const char* what, const char* plugin) {
+  char msg[192];
+  snprintf(msg, sizeof(msg), "%s needs the binary feature's %s plugin, which this SDK does "
+    "not have active.", what, plugin);
+  return context_make_error(ctx, "binary_feature_inactive", msg);
+}
+
+BinarySource binary_stream(ProjectNameSDK* client, BinaryReadFn read, void* user, int64_t size,
+                           const char* name, const char* type, PNError** err) {
+  *err = NULL;
+  BinaryApi* api = client->binary;
+  if (NULL == api || NULL == api->stream_source || !api->has(api->feature, "stream")) {
+    *err = plugin_inactive(client->rootctx, "binary_stream()", "stream");
+    return binary_bytes(NULL, 0, NULL, NULL);
+  }
+  return api->stream_source(api->feature, client->rootctx, read, user, size, name, type, err);
+}
+
+BinarySource binary_path(ProjectNameSDK* client, const char* path, const char* name,
+                         const char* type, PNError** err) {
+  *err = NULL;
+  BinaryApi* api = client->binary;
+  if (NULL == api || NULL == api->path_source || !api->has(api->feature, "fs")) {
+    *err = plugin_inactive(client->rootctx, "binary_path()", "fs");
+    return binary_bytes(NULL, 0, NULL, NULL);
+  }
+  return api->path_source(api->feature, client->rootctx, path, name, type, err);
+}
+
+bool binary_has_plugin(ProjectNameSDK* client, const char* name) {
+  BinaryApi* api = NULL == client ? NULL : client->binary;
+  return NULL != api && api->has(api->feature, name);
+}
+
+static voxgig_value* signal_fn(void* ud, voxgig_value* arg) {
+  (void)arg;
+  return v_bool(0 != *(volatile int*)ud);
+}
+
+voxgig_value* binary_signal(volatile int* flag) {
+  return vfn(signal_fn, (void*)flag);
+}
+
+bool binary_aborted(Context* ctx) {
+  voxgig_value* signal = NULL == ctx || NULL == ctx->ctrl ? NULL : ctx->ctrl->signal;
+  if (NULL == signal || !voxgig_is_func(signal)) return false;
+  voxgig_value* got = call_vfn(signal, voxgig_new_undef());
+  return voxgig_is_bool(got) && voxgig_as_bool(got);
+}
+
+static voxgig_value* transfer_inj(voxgig_injection* inj, voxgig_value* val, const char* ref,
+                                  voxgig_value* store, void* ud) {
+  (void)inj; (void)val; (void)ref; (void)store; (void)ud;
+  return voxgig_new_undef();
+}
+
+voxgig_value* binary_transfer_value(BinaryTransfer* t) {
+  return voxgig_new_injector(transfer_inj, t);
+}
+
+BinaryTransfer* binary_transfer_of(voxgig_value* v) {
+  if (NULL == v || !voxgig_is_func(v)) return NULL;
+  const voxgig_func* f = &v->as.fn;
+  return f->kind == VOXGIG_FUNC_INJECTOR && f->fn.inj == transfer_inj ? (BinaryTransfer*)f->ud : NULL;
+}
+
+// ---- a response body, as it arrives ----------------------------------------
+
+size_t response_body_read(Response* r, uint8_t* buf, size_t n, PNError** err) {
+  *err = NULL;
+  if (voxgig_is_func(r->stream)) {
+    for (;;) {
+      if (NULL != r->pending) {
+        size_t left = voxgig_string_len(r->pending) - r->pending_at;
+        if (0 < left) {
+          size_t take = left < n ? left : n;
+          memcpy(buf, voxgig_as_string(r->pending) + r->pending_at, take);
+          r->pending_at += take;
+          return take;
+        }
+        r->pending = NULL;
+      }
+      voxgig_value* chunk = call_vfn(r->stream, voxgig_new_undef());
+      if (voxgig_is_map(chunk)) {
+        const char* why = get_str(chunk, "error");
+        *err = pn_error_new("response_body_read", NULL == why ? "response: body could not be read" : why);
+        return 0;
+      }
+      if (!voxgig_is_string(chunk)) return 0;
+      r->pending = chunk;
+      r->pending_at = 0;
+    }
+  }
+  if (!r->body_taken && voxgig_is_string(r->body)) {
+    if (NULL == r->pending) {
+      r->pending = r->body;
+      r->pending_at = 0;
+    }
+    size_t left = voxgig_string_len(r->pending) - r->pending_at;
+    size_t take = left < n ? left : n;
+    memcpy(buf, voxgig_as_string(r->pending) + r->pending_at, take);
+    r->pending_at += take;
+    if (0 == take) r->body_taken = true;
+    return take;
+  }
+  return 0;
+}
+
+void response_body_cancel(Response* r) {
+  if (voxgig_is_func(r->stream)) call_vfn(r->stream, v_str("cancel"));
+  r->stream = voxgig_new_undef();
+  r->body_taken = true;
+}
+
+// ---- the body plan ---------------------------------------------------------
+
+BodyPlan* body_plan_new(const char* type) {
+  BodyPlan* plan = (BodyPlan*)calloc(1, sizeof(BodyPlan));
+  plan->type = NULL == type ? NULL : strdup(type);
+  return plan;
+}
+
+static BodyPlanPart* plan_part(BodyPlan* plan) {
+  plan->parts = (BodyPlanPart*)realloc(plan->parts, (plan->n + 1) * sizeof(BodyPlanPart));
+  BodyPlanPart* part = &plan->parts[plan->n++];
+  memset(part, 0, sizeof(*part));
+  return part;
+}
+
+void body_plan_add_bytes(BodyPlan* plan, const void* data, size_t len) {
+  if (0 == len) return;
+  BodyPlanPart* part = plan_part(plan);
+  uint8_t* copy = (uint8_t*)malloc(len);
+  memcpy(copy, data, len);
+  part->data = copy;
+  part->len = len;
+}
+
+void body_plan_add_source(BodyPlan* plan, BinarySource source) {
+  if (NULL == source.reader) {
+    body_plan_add_bytes(plan, source.data, source.len);
+    return;
+  }
+  plan_part(plan)->source = source;
+}
+
+int64_t body_plan_size(const BodyPlan* plan) {
+  int64_t size = 0;
+  for (size_t i = 0; i < plan->n; i++) {
+    BinaryReader* r = plan->parts[i].source.reader;
+    int64_t one = NULL == r ? (int64_t)plan->parts[i].len : r->size;
+    if (one < 0) return -1;
+    size += one;
+  }
+  return size;
+}
+
+bool body_plan_replayable(const BodyPlan* plan) {
+  for (size_t i = 0; i < plan->n; i++) {
+    BinaryReader* r = plan->parts[i].source.reader;
+    if (NULL != r && !r->replayable) return false;
+  }
+  return true;
+}
+
+bool body_plan_spent(const BodyPlan* plan) {
+  for (size_t i = 0; i < plan->n; i++) {
+    BinaryReader* r = plan->parts[i].source.reader;
+    if (NULL != r && r->spent) return true;
+  }
+  return false;
+}
+
+static void plan_close_part(BodyPlan* plan) {
+  if (plan->opened && plan->at < plan->n) {
+    BinaryReader* r = plan->parts[plan->at].source.reader;
+    if (NULL != r) r->close(r);
+  }
+  plan->opened = false;
+}
+
+PNError* body_plan_open(BodyPlan* plan, Context* ctx) {
+  plan_close_part(plan);
+  plan->ctx = ctx;
+  plan->at = 0;
+  plan->off = 0;
+  plan->failure = NULL;
+  BinaryTransfer* t = NULL == ctx ? NULL : ctx->transfer;
+  if (NULL != t) {
+    t->attempt += 1;
+    t->count = 0;
+  }
+  return NULL;
+}
+
+size_t body_plan_read(BodyPlan* plan, uint8_t* buf, size_t n, PNError** err) {
+  *err = NULL;
+  BinaryTransfer* t = NULL == plan->ctx ? NULL : plan->ctx->transfer;
+  while (plan->at < plan->n) {
+    BodyPlanPart* part = &plan->parts[plan->at];
+    BinaryReader* r = part->source.reader;
+    size_t got = 0;
+    if (NULL == r) {
+      size_t left = part->len - plan->off;
+      got = left < n ? left : n;
+      memcpy(buf, part->data + plan->off, got);
+      plan->off += got;
+    } else {
+      if (!plan->opened) {
+        PNError* refused = r->start(r, plan->ctx);
+        if (NULL != refused) {
+          plan->failure = *err = refused;
+          return 0;
+        }
+        plan->opened = true;
+      }
+      got = r->read(r, plan->ctx, buf, n, err);
+      if (NULL != *err) {
+        plan->failure = *err;
+        r->close(r);
+        plan->opened = false;
+        return 0;
+      }
+    }
+    if (0 < got) {
+      if (NULL != t) {
+        t->count += (int64_t)got;
+        if (NULL != t->tick) t->tick(t, false);
+      }
+      return got;
+    }
+    if (NULL != r) {
+      r->close(r);
+      plan->opened = false;
+    }
+    plan->at += 1;
+    plan->off = 0;
+  }
+  return 0;
+}
+
+voxgig_value* body_plan_describe(const BodyPlan* plan) {
+  voxgig_value* desc = cmap(1, "binary$", v_str("stream"));
+  int64_t size = body_plan_size(plan);
+  if (0 <= size) setp(desc, "size", v_int(size));
+  if (NULL != plan->type) setp(desc, "type", v_str(plan->type));
   return desc;
 }
 
@@ -126,7 +386,7 @@ PNError* binary_bytes_refused(Context* ctx) {
   voxgig_value* response = getp(ctx->point, "response");
   bool binary = false;
   if (!binary_raw_response(ctx->point) || !get_bool(response, "binary", &binary) || !binary ||
-      (NULL != ctx->ctrl && voxgig_is_map(ctx->ctrl->transfer))) {
+      NULL != ctx->transfer || (NULL != ctx->ctrl && voxgig_is_map(ctx->ctrl->transfer))) {
     return NULL;
   }
   const char* action = get_str(getp(ctx->point, "select"), "$action");

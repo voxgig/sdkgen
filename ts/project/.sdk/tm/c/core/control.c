@@ -14,6 +14,7 @@ Control* control_new(void) {
   c->actor = (char*)calloc(1, 1);
   c->paging = voxgig_new_undef();
   c->transfer = voxgig_new_undef();
+  c->signal = voxgig_new_undef();
   return c;
 }
 

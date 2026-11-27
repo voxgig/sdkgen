@@ -1,0 +1,1189 @@
+// Moves an entity's bytes through its binary handle (mirrors
+// tm/ts/src/feature/binary/BinaryFeature.ts): ranges, conditional requests,
+// verified downloads into memory or a plugin's sink, uploads from any
+// source, progress and cancellation. Each call is one run of the entity's
+// own operation. The runtime is synchronous: a reader is a function pulled
+// chunk by chunk, and cancellation is ctrl.signal, checked between chunks.
+
+#include "binary/BinaryFeature.h"
+
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+
+#define PROGRESS_INTERVAL 100
+#define CHUNK 65536
+
+typedef enum { MODE_MEMORY, MODE_SINK, MODE_DEFER } ReadMode;
+
+typedef struct {
+  Entity* entity;
+  char* slot;
+  BinaryInfo info;
+} InfoEntry;
+
+typedef struct {
+  Feature base;
+  char* name;
+  bool active;
+  voxgig_value* options;
+  const BinaryPlugin* stream;
+  const BinaryPlugin* fs;
+  const BinaryPlugin* digest;
+  BinaryApi api;
+  InfoEntry* infos;
+  size_t ninfo;
+} BinaryFeature;
+
+// What a body must add up to: its declared length, else a cap named by the
+// option that sets it.
+typedef struct {
+  int64_t length; // -1: undeclared
+  int64_t cap;    // -1: none
+  const char* cap_name;
+  char algorithm[16]; // "" when nothing is verified
+  char* value;
+} Expect;
+
+typedef struct Call Call;
+
+// A download's body, counted and hashed as it passes; its last read fails
+// when the count or the digest is not what the answer declared.
+typedef struct {
+  Call* call;
+  Context* ctx;
+  Response* response;
+  Expect expect;
+  BinaryHasher hasher;
+  bool hashing;
+  bool done;
+} Verified;
+
+// One handle call: the transfer record and how its body is taken.
+struct Call {
+  BinaryFeature* f;
+  // The handle's call, copied: a stream() reader outlives the handle's.
+  BinaryCall own;
+  BinaryCall* hcall;
+  BinaryTransfer t;
+  ReadMode mode;
+  voxgig_value* progress;
+  int64_t last_tick;
+  // A memory read's bytes, owned until handed to the caller.
+  uint8_t* bytes;
+  size_t nbytes;
+  size_t cap;
+  // A sink read's destination.
+  BinarySinkFn sinkfn;
+  void* user;
+  const char* path;
+  const char* dir;
+  voxgig_value* opts;
+  // A deferred read's body, for stream().
+  Verified* deferred;
+};
+
+struct BinaryReadStream {
+  Call* call;
+  Verified* v;
+  bool taken;
+};
+
+static PNError* err_of(Context* ctx, const char* code, const char* msg) {
+  return context_make_error(ctx, code, msg);
+}
+
+// ---- names and fields --------------------------------------------------------
+
+static bool reserved_stem(const char* base) {
+  static const char* const STEMS[] = { "con", "prn", "aux", "nul", NULL };
+  size_t stem = strcspn(base, ".");
+  for (const char* const* s = STEMS; *s; s++) {
+    if (3 == stem && 0 == strncasecmp(base, *s, 3)) return true;
+  }
+  return 4 == stem && (0 == strncasecmp(base, "com", 3) || 0 == strncasecmp(base, "lpt", 3)) &&
+    isdigit((unsigned char)base[3]);
+}
+
+// The name a server gives a file, made safe to join to a directory: its base
+// name, without control or reserved characters, never `.` or `..`. Into
+// out (256 bytes); false when nothing usable is left.
+static bool safe_name(const char* name, char* out) {
+  if (NULL == name) return false;
+  const char* base = name;
+  for (const char* p = name; *p; p++) {
+    if ('/' == *p || '\\' == *p) base = p + 1;
+  }
+  char buf[1024];
+  size_t n = 0;
+  for (const char* p = base; *p && n + 2 < sizeof(buf); p++) {
+    unsigned char c = (unsigned char)*p;
+    if (c < 0x20 || 0x7f == c || NULL != strchr(":*?\"<>|", c)) continue;
+    buf[n++] = (char)c;
+  }
+  while (0 < n && ('.' == buf[n - 1] || ' ' == buf[n - 1])) n--;
+  buf[n] = '\0';
+  bool content = false;
+  for (size_t i = 0; i < n; i++) {
+    if ('.' != buf[i] && !isspace((unsigned char)buf[i])) content = true;
+  }
+  if (!content) return false;
+  char safe[1024];
+  snprintf(safe, sizeof(safe), "%s%s", reserved_stem(buf) ? "_" : "", buf);
+  size_t len = strlen(safe);
+  if (255 < len) {
+    len = 255;
+    while (0 < len && 0x80 == ((unsigned char)safe[len] & 0xC0)) len--;
+  }
+  memcpy(out, safe, len);
+  out[len] = '\0';
+  return true;
+}
+
+static int hexv(char c) {
+  return '0' <= c && c <= '9' ? c - '0' : 'a' <= c && c <= 'f' ? c - 'a' + 10 :
+    'A' <= c && c <= 'F' ? c - 'A' + 10 : -1;
+}
+
+// RFC 6266: an extended `filename*` wins over a plain `filename`.
+static bool disposition_name(const char* header, char* out) {
+  const char* ext = strcasestr(header, "filename*");
+  if (NULL != ext) {
+    const char* eq = strchr(ext, '=');
+    const char* q1 = NULL == eq ? NULL : strchr(eq, '\'');
+    const char* q2 = NULL == q1 ? NULL : strchr(q1 + 1, '\'');
+    if (NULL != q2) {
+      char decoded[1024];
+      size_t n = 0;
+      for (const char* p = q2 + 1; *p && ';' != *p && n + 1 < sizeof(decoded); p++) {
+        if ('%' == *p && 0 <= hexv(p[1]) && 0 <= hexv(p[2])) {
+          decoded[n++] = (char)(hexv(p[1]) * 16 + hexv(p[2]));
+          p += 2;
+        } else if (!isspace((unsigned char)*p)) {
+          decoded[n++] = *p;
+        }
+      }
+      decoded[n] = '\0';
+      return safe_name(decoded, out);
+    }
+  }
+  const char* plain = header;
+  for (;;) {
+    plain = strcasestr(plain, "filename");
+    if (NULL == plain) return false;
+    const char* p = plain + 8;
+    while (' ' == *p) p++;
+    if ('=' == *p) {
+      plain = p + 1;
+      break;
+    }
+    plain = p;
+  }
+  while (' ' == *plain) plain++;
+  char name[1024];
+  size_t n = 0;
+  if ('"' == *plain) {
+    for (const char* p = plain + 1; *p && '"' != *p && n + 1 < sizeof(name); p++) {
+      if ('\\' == *p && p[1]) p++;
+      name[n++] = *p;
+    }
+  } else {
+    for (const char* p = plain; *p && ';' != *p && n + 1 < sizeof(name); p++) name[n++] = *p;
+    while (0 < n && isspace((unsigned char)name[n - 1])) n--;
+  }
+  name[n] = '\0';
+  return safe_name(name, out);
+}
+
+// Digest fields: the strongest SHA-2 digest offered, if any.
+static bool offered_digest(const char* header, char* algorithm, char** value) {
+  char* found256 = NULL;
+  char* found512 = NULL;
+  const char* p = header;
+  while (*p) {
+    size_t len = strcspn(p, ",");
+    char item[512];
+    snprintf(item, sizeof(item), "%.*s", (int)(len < sizeof(item) - 1 ? len : sizeof(item) - 1), p);
+    char* s = item;
+    while (isspace((unsigned char)*s)) s++;
+    char* eq = strchr(s, '=');
+    if (NULL != eq) {
+      char* name_end = eq;
+      while (name_end > s && isspace((unsigned char)name_end[-1])) name_end--;
+      char* v = eq + 1;
+      while (isspace((unsigned char)*v)) v++;
+      size_t vl = strlen(v);
+      while (0 < vl && isspace((unsigned char)v[vl - 1])) vl--;
+      if (2 <= vl && ':' == v[0] && ':' == v[vl - 1]) {
+        char* b64 = strndup(v + 1, vl - 2);
+        size_t nl = (size_t)(name_end - s);
+        if (7 == nl && 0 == strncasecmp(s, "sha-512", 7)) found512 = b64;
+        else if (7 == nl && 0 == strncasecmp(s, "sha-256", 7)) found256 = b64;
+        else free(b64);
+      }
+    }
+    p += len;
+    if (',' == *p) p++;
+  }
+  if (NULL != found512) {
+    strcpy(algorithm, "sha-512");
+    *value = found512;
+    free(found256);
+    return true;
+  }
+  if (NULL != found256) {
+    strcpy(algorithm, "sha-256");
+    *value = found256;
+    return true;
+  }
+  return false;
+}
+
+static void essence(const char* type, char* out, size_t cap) {
+  const char* t = NULL == type ? "" : type;
+  while (isspace((unsigned char)*t)) t++;
+  size_t n = strcspn(t, ";");
+  while (0 < n && isspace((unsigned char)t[n - 1])) n--;
+  if (n >= cap) n = cap - 1;
+  for (size_t i = 0; i < n; i++) out[i] = (char)tolower((unsigned char)t[i]);
+  out[n] = '\0';
+}
+
+static bool type_matches(const char* declared, const char* answered) {
+  char media[128];
+  essence(declared, media, sizeof(media));
+  if ('\0' == media[0]) return false;
+  size_t n = strlen(media);
+  return 0 == strcmp(media, answered) || 0 == strcmp(media, "*/*") ||
+    (2 <= n && 0 == strcmp(media + n - 2, "/*") && 0 == strncmp(answered, media, n - 1));
+}
+
+// A declared type, or a `type/*` or `*/*` pattern, that the answered one is.
+static bool declared_type(voxgig_value* point, const char* answered) {
+  if ('\0' == answered[0]) return false;
+  voxgig_value* res = getp(point, "response");
+  if (type_matches(get_str(res, "media"), answered)) return true;
+  voxgig_value* alts = getp(res, "alternatives");
+  voxgig_list* al = voxgig_is_list(alts) ? voxgig_as_list(alts) : NULL;
+  for (size_t i = 0; NULL != al && i < al->len; i++) {
+    if (type_matches(get_str(al->items[i], "media"), answered)) return true;
+  }
+  return false;
+}
+
+static void range_text(const BinaryTransfer* t, char* out, size_t cap) {
+  if (0 < t->last) snprintf(out, cap, "bytes=-%lld", (long long)t->last);
+  else snprintf(out, cap, "bytes=%lld-%lld", (long long)t->start,
+                (long long)(t->start + t->length - 1));
+}
+
+static bool whole(voxgig_value* v, int64_t min, int64_t* out) {
+  if (voxgig_is_int(v)) *out = voxgig_as_int(v);
+  else if (voxgig_is_double(v) && voxgig_as_double(v) == (double)(int64_t)voxgig_as_double(v) &&
+           voxgig_as_double(v) < 9007199254740992.0 && -9007199254740992.0 < voxgig_as_double(v)) {
+    *out = (int64_t)voxgig_as_double(v);
+  } else return false;
+  return min <= *out;
+}
+
+static bool absent(voxgig_value* v) {
+  return NULL == v || v_is_noval(v) || v_is_null(v);
+}
+
+// { start, length } or { last }, in whole bytes.
+static bool read_range(voxgig_value* range, BinaryTransfer* t) {
+  if (!voxgig_is_map(range)) return false;
+  voxgig_value* last = getp(range, "last");
+  voxgig_value* start = getp(range, "start");
+  voxgig_value* length = getp(range, "length");
+  if (!absent(last)) {
+    return absent(start) && absent(length) && whole(last, 1, &t->last);
+  }
+  t->last = 0;
+  return whole(start, 0, &t->start) && whole(length, 1, &t->length);
+}
+
+// ---- headers -----------------------------------------------------------------
+
+static void header_set(voxgig_value* headers, const char* name, const char* value) {
+  voxgig_map* hm = voxgig_as_map(headers);
+  for (size_t j = hm->len; j > 0; j--) {
+    if (0 == strcasecmp(hm->entries[j - 1].key, name)) {
+      voxgig_value* dk = voxgig_new_string(hm->entries[j - 1].key);
+      voxgig_delprop(headers, dk);
+      voxgig_release(dk);
+    }
+  }
+  setp(headers, name, v_str(value));
+}
+
+// ---- options -----------------------------------------------------------------
+
+static bool option_on(BinaryFeature* f, const char* key) {
+  return fopt_bool(f->options, key, true);
+}
+
+static PNError* denied(Context* ctx, const char* way) {
+  return err_of(ctx, "binary_denied", 0 == strcmp(way, "read")
+    ? "This SDK's binary feature is set not to download bytes (option read: false)."
+    : "This SDK's binary feature is set not to upload bytes (option write: false).");
+}
+
+static Context* ent_ctx(BinaryCall* call) {
+  ProjectNameSDK* client = call->entity->vt->client(call->entity);
+  return client->rootctx;
+}
+
+static PNError* plugin_missing(BinaryCall* call, const char* name, const char* what) {
+  char msg[192];
+  snprintf(msg, sizeof(msg), "%s needs the binary feature's %s plugin, which this SDK does "
+    "not have active.", what, name);
+  return err_of(ent_ctx(call), "binary_feature_inactive", msg);
+}
+
+// ---- progress and the record -------------------------------------------------
+
+static void tick(BinaryTransfer* t, bool final) {
+  Call* c = (Call*)t->feature;
+  if (NULL == c || !voxgig_is_func(c->progress)) return;
+  int64_t now = now_ms();
+  if (!final && now - c->last_tick < PROGRESS_INTERVAL) return;
+  c->last_tick = now;
+  voxgig_value* p = cmap(6,
+    "slot", v_str(t->slot),
+    "direction", v_str(t->direction),
+    "count", v_int(t->count),
+    "total", 0 <= t->total ? v_int(t->total) : voxgig_new_undef(),
+    "attempt", v_int(t->attempt),
+    "restarted", v_bool(1 < t->attempt));
+  call_vfn(c->progress, p);
+}
+
+static void record(BinaryFeature* f, Entity* e, const char* slot, const BinaryTransfer* t) {
+  if (!t->has_info) return;
+  for (size_t i = 0; i < f->ninfo; i++) {
+    if (f->infos[i].entity == e && 0 == strcmp(f->infos[i].slot, slot)) {
+      f->infos[i].info = t->info;
+      return;
+    }
+  }
+  f->infos = (InfoEntry*)realloc(f->infos, (f->ninfo + 1) * sizeof(InfoEntry));
+  f->infos[f->ninfo].entity = e;
+  f->infos[f->ninfo].slot = strdup(slot);
+  f->infos[f->ninfo].info = t->info;
+  f->ninfo++;
+}
+
+static bool info_of(void* feature, Entity* e, const char* slot, BinaryInfo* out) {
+  BinaryFeature* f = (BinaryFeature*)feature;
+  for (size_t i = 0; i < f->ninfo; i++) {
+    if (f->infos[i].entity == e && 0 == strcmp(f->infos[i].slot, slot)) {
+      *out = f->infos[i].info;
+      return true;
+    }
+  }
+  return false;
+}
+
+static void finish(Call* c) {
+  tick(&c->t, true);
+  record(c->f, c->hcall->entity, c->hcall->slot, &c->t);
+}
+
+// ---- the call ------------------------------------------------------------------
+
+static Call* call_new(BinaryFeature* f, BinaryCall* hcall, voxgig_value* opts, voxgig_value* ctrl) {
+  Call* c = (Call*)calloc(1, sizeof(Call));
+  c->f = f;
+  c->own = *hcall;
+  c->own.slot = strdup(hcall->slot);
+  c->hcall = &c->own;
+  c->opts = opts;
+  c->t.slot = c->own.slot;
+  c->t.direction = hcall->direction;
+  c->t.total = -1;
+  c->t.feature = c;
+  c->t.tick = tick;
+  c->last_tick = -PROGRESS_INTERVAL;
+  c->t.if_match = get_str(opts, "ifMatch");
+  c->t.if_none_match = get_str(opts, "ifNoneMatch");
+  voxgig_value* progress = getp(ctrl, "progress");
+  c->progress = voxgig_is_func(progress) ? progress : voxgig_new_undef();
+  return c;
+}
+
+static void call_free(Call* c) {
+  free((char*)c->own.slot);
+  free(c);
+}
+
+// The caller's ctrl, copied, with the transfer record: the caller's map
+// gains no key.
+static voxgig_value* run_ctrl(voxgig_value* ctrl, BinaryTransfer* t) {
+  voxgig_value* out = voxgig_new_map();
+  if (voxgig_is_map(ctrl)) {
+    voxgig_map* m = voxgig_as_map(ctrl);
+    for (size_t i = 0; i < m->len; i++) {
+      setp(out, m->entries[i].key, voxgig_retain(m->entries[i].value));
+    }
+  }
+  setp(out, "transfer", binary_transfer_value(t));
+  return out;
+}
+
+static void run_op(BinaryCall* hcall, voxgig_value* data, BinaryField* body, voxgig_value* ctrl,
+                   PNError** err) {
+  Entity* e = hcall->entity;
+  const char* op = hcall->op;
+  if (0 == strcmp(op, "load")) e->vt->load(e, data, ctrl, err);
+  else if (0 == strcmp(op, "update")) entity_update_with(e, data, body, NULL == body ? 0 : 1, ctrl, err);
+  else if (0 == strcmp(op, "patch")) entity_patch_with(e, data, body, NULL == body ? 0 : 1, ctrl, err);
+  else entity_create_with(e, data, body, NULL == body ? 0 : 1, ctrl, err);
+}
+
+// ---- the checks on an answer -------------------------------------------------
+
+// The checks an answer must pass before a byte of it is taken, and what its
+// body must then add up to.
+static PNError* expect_of(Call* c, Context* ctx, Response* response, Expect* out) {
+  BinaryFeature* f = c->f;
+  BinaryTransfer* t = &c->t;
+  voxgig_value* headers = response->headers;
+  memset(out, 0, sizeof(*out));
+  out->length = -1;
+  out->cap = -1;
+  memset(&t->info, 0, sizeof(t->info));
+  t->info.size = -1;
+  t->info.total = -1;
+  t->info.status = response->status;
+  t->status = response->status;
+  t->has_info = true;
+
+  char encoding[64];
+  essence(response_header(headers, "content-encoding"), encoding, sizeof(encoding));
+  bool encoded = '\0' != encoding[0] && 0 != strcmp(encoding, "identity");
+  if (encoded && option_on(f, "identity")) {
+    char msg[192];
+    snprintf(msg, sizeof(msg), "The server answered a file compressed (content-encoding %s), "
+      "which a file transfer never decodes.", encoding);
+    return err_of(ctx, "binary_type_unexpected", msg);
+  }
+
+  char type[128];
+  essence(response_header(headers, "content-type"), type, sizeof(type));
+  if (!declared_type(ctx->point, type)) {
+    char declared[128];
+    essence(get_str(getp(ctx->point, "response"), "media"), declared, sizeof(declared));
+    char msg[384];
+    snprintf(msg, sizeof(msg), "The server answered %s where the operation declares %s.",
+      '\0' == type[0] ? "no media type" : type, declared);
+    return err_of(ctx, "binary_type_unexpected", msg);
+  }
+  snprintf(t->info.type, sizeof(t->info.type), "%s", type);
+  snprintf(t->info.etag, sizeof(t->info.etag), "%s", response_header(headers, "etag"));
+  disposition_name(response_header(headers, "content-disposition"), t->info.name);
+
+  const char* cl = response_header(headers, "content-length");
+  while (isspace((unsigned char)*cl)) cl++;
+  int64_t declared = -1;
+  if ('\0' != *cl && !encoded) {
+    declared = 0;
+    for (const char* p = cl; *p && !isspace((unsigned char)*p); p++) {
+      if (!isdigit((unsigned char)*p)) {
+        declared = -1;
+        break;
+      }
+      declared = declared * 10 + (*p - '0');
+    }
+  }
+  int64_t length = declared;
+
+  if (206 == response->status) {
+    long long a = -1, b = -1, total = -1;
+    char star[2] = "";
+    const char* cr = response_header(headers, "content-range");
+    while (isspace((unsigned char)*cr)) cr++;
+    int got = sscanf(cr, "bytes %lld-%lld/%lld", &a, &b, &total);
+    if (got < 3 && 3 == sscanf(cr, "bytes %lld-%lld/%1[*]", &a, &b, star)) {
+      got = 3;
+      total = -1;
+    }
+    bool asked = false;
+    if (3 == got && 0 <= a && a <= b) {
+      if (!t->ranged) asked = false;
+      else if (0 < t->last) {
+        asked = total < 0 ? b - a + 1 <= t->last
+          : b == total - 1 && b - a + 1 == (t->last < total ? t->last : total);
+      } else {
+        asked = a == t->start && (b == t->start + t->length - 1 ||
+          (0 <= total && b == total - 1 && b < t->start + t->length - 1));
+      }
+    }
+    if (!asked) {
+      char msg[192];
+      char rt[64];
+      if (t->ranged) {
+        range_text(t, rt, sizeof(rt));
+        snprintf(msg, sizeof(msg), "The server answered a range other than the one asked for "
+          "(%s).", rt + 6);
+      } else {
+        snprintf(msg, sizeof(msg), "The server answered part of a file where the whole was "
+          "asked for.");
+      }
+      return err_of(ctx, "binary_truncated", msg);
+    }
+    length = b - a + 1;
+    t->info.ranged = true;
+    t->info.start = a;
+    t->info.end = b;
+    t->info.total = total;
+    if (0 <= total) t->info.size = total;
+  } else if (t->ranged && !t->accept_whole) {
+    return err_of(ctx, "binary_range_ignored", "The server answered the whole file where a "
+      "range was asked for; pass acceptWhole: true to take it.");
+  } else if (0 <= declared) {
+    t->info.size = declared;
+  }
+
+  t->total = length;
+
+  bool memory = MODE_MEMORY == c->mode;
+  int64_t max = (int64_t)binary_max_buffer(ctx);
+  if (memory && 0 <= length && length > max) {
+    char msg[160];
+    snprintf(msg, sizeof(msg), "response: body of %lld bytes exceeds maxBuffer (%lld bytes)",
+      (long long)length, (long long)max);
+    return err_of(ctx, "binary_too_large", msg);
+  }
+
+  char algorithm[16] = "";
+  char* value = NULL;
+  bool offered = offered_digest(response_header(headers, "content-digest"), algorithm, &value) ||
+    (206 != response->status &&
+     offered_digest(response_header(headers, "repr-digest"), algorithm, &value));
+  bool require = fopt_bool(f->options, "requireDigest", false);
+  if (!offered && require) {
+    return err_of(ctx, "binary_digest_required", "The server offered no SHA-256 or SHA-512 "
+      "digest, and this SDK requires one (option requireDigest).");
+  }
+  if (offered) {
+    if (NULL == f->digest && require) {
+      free(value);
+      return err_of(ctx, "binary_feature_inactive", "A digest cannot be verified without the "
+        "binary feature's digest plugin, which this SDK does not have active.");
+    }
+    snprintf(t->info.digest, sizeof(t->info.digest), "%s", algorithm);
+    t->info.verified = false;
+  }
+
+  out->length = length;
+  out->cap = memory ? max : length < 0 ? fopt_int(f->options, "maxBytes", 1073741824) : -1;
+  out->cap_name = memory ? "maxBuffer" : "maxBytes";
+  if (offered && NULL != f->digest) {
+    snprintf(out->algorithm, sizeof(out->algorithm), "%s", algorithm);
+    out->value = value;
+  } else {
+    free(value);
+  }
+  return NULL;
+}
+
+// ---- the verified body ---------------------------------------------------------
+
+static Verified* verified_new(Call* c, Context* ctx, Response* response, Expect* expect) {
+  Verified* v = (Verified*)calloc(1, sizeof(Verified));
+  v->call = c;
+  v->ctx = ctx;
+  v->response = response;
+  v->expect = *expect;
+  if ('\0' != expect->algorithm[0]) {
+    v->hashing = c->f->digest->hasher(expect->algorithm, &v->hasher);
+  }
+  c->t.attempt += 1;
+  c->t.count = 0;
+  return v;
+}
+
+static void verified_free(Verified* v) {
+  if (v->hashing) free(v->hasher.finish(v->hasher.state));
+  free(v->expect.value);
+  free(v);
+}
+
+static size_t verified_read(Verified* v, uint8_t* buf, size_t n, PNError** err) {
+  *err = NULL;
+  if (v->done) return 0;
+  BinaryTransfer* t = &v->call->t;
+  if (binary_aborted(v->ctx)) {
+    *err = err_of(v->ctx, "request_aborted", "request aborted");
+    return 0;
+  }
+  size_t got = response_body_read(v->response, buf, n, err);
+  if (NULL != *err) return 0;
+  if (0 < got) {
+    t->count += (int64_t)got;
+    char msg[192];
+    if (0 <= v->expect.length && v->expect.length < t->count) {
+      snprintf(msg, sizeof(msg), "The server sent more than the %lld bytes it declared.",
+        (long long)v->expect.length);
+      *err = err_of(v->ctx, "binary_truncated", msg);
+      return 0;
+    }
+    if (0 <= v->expect.cap && v->expect.cap < t->count) {
+      snprintf(msg, sizeof(msg), "response: body is longer than %s (%lld bytes)",
+        v->expect.cap_name, (long long)v->expect.cap);
+      *err = err_of(v->ctx, "binary_too_large", msg);
+      return 0;
+    }
+    if (v->hashing) v->hasher.update(v->hasher.state, buf, got);
+    tick(t, false);
+    return got;
+  }
+
+  v->done = true;
+  if (0 <= v->expect.length && t->count != v->expect.length) {
+    char msg[192];
+    snprintf(msg, sizeof(msg), "The server sent %lld of the %lld bytes it declared.",
+      (long long)t->count, (long long)v->expect.length);
+    *err = err_of(v->ctx, "binary_truncated", msg);
+    return 0;
+  }
+  if (v->hashing) {
+    char* digest = v->hasher.finish(v->hasher.state);
+    v->hashing = false;
+    bool same = 0 == strcmp(digest, v->expect.value);
+    free(digest);
+    if (!same) {
+      char msg[96];
+      snprintf(msg, sizeof(msg), "The file does not match its %s digest.", v->expect.algorithm);
+      *err = err_of(v->ctx, "binary_digest_mismatch", msg);
+      return 0;
+    }
+    t->info.verified = true;
+  }
+  return 0;
+}
+
+// ---- sinks ---------------------------------------------------------------------
+
+static PNError* memory_write(void* state, const uint8_t* chunk, size_t len) {
+  Call* c = (Call*)state;
+  if (c->cap < c->nbytes + len) {
+    c->cap = 2 * (c->nbytes + len);
+    c->bytes = (uint8_t*)realloc(c->bytes, c->cap);
+  }
+  memcpy(c->bytes + c->nbytes, chunk, len);
+  c->nbytes += len;
+  return NULL;
+}
+
+static PNError* memory_commit(void* state) {
+  (void)state;
+  return NULL;
+}
+
+static void memory_abort(void* state) {
+  Call* c = (Call*)state;
+  free(c->bytes);
+  c->bytes = NULL;
+  c->nbytes = 0;
+}
+
+typedef struct {
+  Call* call;
+  Context* ctx;
+} CallbackSink;
+
+static PNError* callback_write(void* state, const uint8_t* chunk, size_t len) {
+  CallbackSink* s = (CallbackSink*)state;
+  if (0 != s->call->sinkfn(s->call->user, chunk, len)) {
+    return err_of(s->ctx, "request_aborted", "request aborted");
+  }
+  return NULL;
+}
+
+static PNError* callback_commit(void* state) {
+  free(state);
+  return NULL;
+}
+
+static void callback_abort(void* state) {
+  free(state);
+}
+
+static PNError* make_sink(Call* c, Context* ctx, BinarySink* out) {
+  if (MODE_MEMORY == c->mode) {
+    out->state = c;
+    out->write = memory_write;
+    out->commit = memory_commit;
+    out->abort = memory_abort;
+    return NULL;
+  }
+  if (NULL != c->sinkfn) {
+    CallbackSink* s = (CallbackSink*)calloc(1, sizeof(CallbackSink));
+    s->call = c;
+    s->ctx = ctx;
+    out->state = s;
+    out->write = callback_write;
+    out->commit = callback_commit;
+    out->abort = callback_abort;
+    return NULL;
+  }
+  const BinaryPlugin* fs = c->f->fs;
+  bool overwrite = fopt_bool(c->opts, "overwrite", false);
+  if (NULL != c->dir) {
+    char name[256];
+    const char* chosen = c->t.info.name;
+    if ('\0' == chosen[0]) {
+      chosen = safe_name(get_str(c->opts, "name"), name) ? name : NULL;
+    }
+    if (NULL == chosen) {
+      return err_of(ctx, "binary_path_refused", "The server gave no usable file name, and "
+        "saveInto() was given none in its name option.");
+    }
+    PNError* err = NULL;
+    char* inside = fs->inside(ctx, c->dir, chosen, &err);
+    if (NULL != err) return err;
+    char* file = fs->target(ctx, inside, overwrite, &err);
+    free(inside);
+    if (NULL != err) return err;
+    err = fs->sink(ctx, file, overwrite, out);
+    free(file);
+    return err;
+  }
+  return fs->sink(ctx, c->path, overwrite, out);
+}
+
+// The feature's copy of a download, called by the raw reader.
+static PNError* receive(BinaryTransfer* t, Context* ctx, Response* response) {
+  Call* c = (Call*)t->feature;
+  ctx->result->body = voxgig_new_undef();
+  Expect expect;
+  PNError* err = expect_of(c, ctx, response, &expect);
+  if (NULL != err) {
+    response_body_cancel(response);
+    return err;
+  }
+
+  Verified* v = verified_new(c, ctx, response, &expect);
+  if (MODE_DEFER == c->mode) {
+    c->deferred = v;
+    return NULL;
+  }
+
+  BinarySink sink;
+  err = make_sink(c, ctx, &sink);
+  if (NULL != err) {
+    verified_free(v);
+    response_body_cancel(response);
+    return err;
+  }
+
+  uint8_t* buf = (uint8_t*)malloc(CHUNK);
+  for (;;) {
+    size_t got = verified_read(v, buf, CHUNK, &err);
+    if (NULL == err && 0 < got) err = sink.write(sink.state, buf, got);
+    if (NULL != err || 0 == got) break;
+  }
+  free(buf);
+  if (NULL == err) err = sink.commit(sink.state);
+  else {
+    sink.abort(sink.state);
+    response_body_cancel(response);
+  }
+  verified_free(v);
+  return err;
+}
+
+// ---- reads ---------------------------------------------------------------------
+
+static PNError* allowed(BinaryFeature* f, BinaryCall* hcall) {
+  return option_on(f, hcall->direction) ? NULL : denied(ent_ctx(hcall), hcall->direction);
+}
+
+static Call* read_call(BinaryFeature* f, BinaryCall* hcall, voxgig_value* opts,
+                       voxgig_value* ctrl, ReadMode mode, PNError** err) {
+  *err = allowed(f, hcall);
+  if (NULL != *err) return NULL;
+  voxgig_value* range = getp(opts, "range");
+  Call* c = call_new(f, hcall, opts, ctrl);
+  if (!absent(range)) {
+    if (!read_range(range, &c->t)) {
+      call_free(c);
+      *err = err_of(ent_ctx(hcall), "binary_range_invalid", "A range is { start, length } or "
+        "{ last }, in whole bytes, with length and last at least 1.");
+      return NULL;
+    }
+    c->t.ranged = true;
+  }
+  bool whole_ok = false;
+  get_bool(opts, "acceptWhole", &whole_ok);
+  c->t.accept_whole = whole_ok;
+  c->t.receive = receive;
+  c->mode = mode;
+  return c;
+}
+
+static void read_run(Call* c, voxgig_value* ctrl, PNError** err) {
+  voxgig_value* run = run_ctrl(ctrl, &c->t);
+  run_op(c->hcall, c->hcall->select, NULL, run, err);
+  if (MODE_DEFER != c->mode && NULL == *err) finish(c);
+  else if (MODE_DEFER != c->mode) record(c->f, c->hcall->entity, c->hcall->slot, &c->t);
+}
+
+static uint8_t* api_bytes(void* feature, BinaryCall* hcall, voxgig_value* opts,
+                          voxgig_value* ctrl, size_t* len, PNError** err) {
+  *len = 0;
+  Call* c = read_call((BinaryFeature*)feature, hcall, opts, ctrl, MODE_MEMORY, err);
+  if (NULL == c) return NULL;
+  read_run(c, ctrl, err);
+  uint8_t* out = c->bytes;
+  *len = c->nbytes;
+  call_free(c);
+  if (NULL != *err) {
+    free(out);
+    return NULL;
+  }
+  return NULL == out ? (uint8_t*)calloc(1, 1) : out;
+}
+
+static BinaryReadStream* api_stream(void* feature, BinaryCall* hcall, voxgig_value* opts,
+                                    voxgig_value* ctrl, PNError** err) {
+  BinaryFeature* f = (BinaryFeature*)feature;
+  if (NULL == f->stream) {
+    *err = plugin_missing(hcall, "stream", "stream()");
+    return NULL;
+  }
+  Call* c = read_call(f, hcall, opts, ctrl, MODE_DEFER, err);
+  if (NULL == c) return NULL;
+  read_run(c, ctrl, err);
+  record(f, hcall->entity, hcall->slot, &c->t);
+  if (NULL != *err || NULL == c->deferred) {
+    if (NULL == *err) *err = err_of(ent_ctx(hcall), "binary_truncated", "The server answered "
+      "no body.");
+    call_free(c);
+    return NULL;
+  }
+  BinaryReadStream* rs = (BinaryReadStream*)calloc(1, sizeof(BinaryReadStream));
+  rs->call = c;
+  rs->v = c->deferred;
+  return rs;
+}
+
+size_t binary_read_stream_read(BinaryReadStream* rs, uint8_t* buf, size_t n, PNError** err) {
+  *err = NULL;
+  if (NULL == rs->v || rs->taken) return 0;
+  size_t got = verified_read(rs->v, buf, n, err);
+  if (NULL != *err) {
+    response_body_cancel(rs->v->response);
+    rs->taken = true;
+    return 0;
+  }
+  if (0 == got) {
+    rs->taken = true;
+    finish(rs->call);
+  }
+  return got;
+}
+
+bool binary_read_stream_info(BinaryReadStream* rs, BinaryInfo* out) {
+  if (!rs->call->t.has_info) return false;
+  *out = rs->call->t.info;
+  return true;
+}
+
+void binary_read_stream_cancel(BinaryReadStream* rs) {
+  if (!rs->taken && NULL != rs->v) response_body_cancel(rs->v->response);
+  rs->taken = true;
+}
+
+void binary_read_stream_free(BinaryReadStream* rs) {
+  if (NULL == rs) return;
+  binary_read_stream_cancel(rs);
+  if (NULL != rs->v) verified_free(rs->v);
+  call_free(rs->call);
+  free(rs);
+}
+
+static Entity* api_pipe(void* feature, BinaryCall* hcall, BinarySinkFn sinkfn, void* user,
+                        voxgig_value* opts, voxgig_value* ctrl, PNError** err) {
+  BinaryFeature* f = (BinaryFeature*)feature;
+  if (NULL == f->stream) {
+    *err = plugin_missing(hcall, "stream", "pipe()");
+    return NULL;
+  }
+  if (NULL == sinkfn) {
+    *err = err_of(ent_ctx(hcall), "binary_sink_required", "pipe() takes a function.");
+    return NULL;
+  }
+  Call* c = read_call(f, hcall, opts, ctrl, MODE_SINK, err);
+  if (NULL == c) return NULL;
+  c->sinkfn = sinkfn;
+  c->user = user;
+  read_run(c, ctrl, err);
+  call_free(c);
+  return NULL == *err ? hcall->entity : NULL;
+}
+
+static Entity* api_save(void* feature, BinaryCall* hcall, const char* path, voxgig_value* opts,
+                        voxgig_value* ctrl, PNError** err) {
+  BinaryFeature* f = (BinaryFeature*)feature;
+  if (NULL == f->fs) {
+    *err = plugin_missing(hcall, "fs", "save()");
+    return NULL;
+  }
+  *err = allowed(f, hcall);
+  if (NULL != *err) return NULL;
+  char* file = f->fs->target(ent_ctx(hcall), path, fopt_bool(opts, "overwrite", false), err);
+  if (NULL != *err) return NULL;
+  Call* c = read_call(f, hcall, opts, ctrl, MODE_SINK, err);
+  if (NULL == c) {
+    free(file);
+    return NULL;
+  }
+  c->path = file;
+  read_run(c, ctrl, err);
+  call_free(c);
+  free(file);
+  return NULL == *err ? hcall->entity : NULL;
+}
+
+static Entity* api_save_into(void* feature, BinaryCall* hcall, const char* dir,
+                             voxgig_value* opts, voxgig_value* ctrl, PNError** err) {
+  BinaryFeature* f = (BinaryFeature*)feature;
+  if (NULL == f->fs) {
+    *err = plugin_missing(hcall, "fs", "saveInto()");
+    return NULL;
+  }
+  *err = allowed(f, hcall);
+  if (NULL != *err) return NULL;
+  char* into = f->fs->directory(ent_ctx(hcall), dir, err);
+  if (NULL != *err) return NULL;
+  Call* c = read_call(f, hcall, opts, ctrl, MODE_SINK, err);
+  if (NULL == c) {
+    free(into);
+    return NULL;
+  }
+  c->dir = into;
+  read_run(c, ctrl, err);
+  call_free(c);
+  free(into);
+  return NULL == *err ? hcall->entity : NULL;
+}
+
+// ---- uploads -------------------------------------------------------------------
+
+// A digest of a source that can be read twice: bytes or a file.
+static char* upload_digest(BinaryFeature* f, BinaryCall* hcall, BinarySource* src,
+                           const char* algorithm, PNError** err) {
+  Context* ctx = ent_ctx(hcall);
+  if (NULL == f->digest) {
+    *err = plugin_missing(hcall, "digest", "put() with a digest");
+    return NULL;
+  }
+  BinaryHasher h;
+  if (!f->digest->hasher(algorithm, &h)) {
+    *err = err_of(ctx, "binary_source_refused", "A digest is sha-256 or sha-512.");
+    return NULL;
+  }
+  BinaryReader* r = src->reader;
+  if (NULL != r && !r->replayable) {
+    free(h.finish(h.state));
+    *err = err_of(ctx, "binary_source_refused", "A digest is sent only for a source that can be "
+      "read twice: bytes or a file.");
+    return NULL;
+  }
+  if (NULL == r) {
+    h.update(h.state, src->data, src->len);
+  } else {
+    *err = r->start(r, ctx);
+    uint8_t* buf = (uint8_t*)malloc(CHUNK);
+    for (size_t got; NULL == *err && 0 < (got = r->read(r, ctx, buf, CHUNK, err));) {
+      h.update(h.state, buf, got);
+    }
+    free(buf);
+    r->close(r);
+    if (NULL != *err) {
+      free(h.finish(h.state));
+      return NULL;
+    }
+  }
+  char* b64 = h.finish(h.state);
+  size_t n = strlen(algorithm) + strlen(b64) + 4;
+  char* out = (char*)malloc(n);
+  snprintf(out, n, "%s=:%s:", algorithm, b64);
+  free(b64);
+  return out;
+}
+
+static Entity* api_put(void* feature, BinaryCall* hcall, BinarySource source, voxgig_value* opts,
+                       voxgig_value* ctrl, PNError** err) {
+  BinaryFeature* f = (BinaryFeature*)feature;
+  *err = allowed(f, hcall);
+  if (NULL != *err) return NULL;
+  Call* c = call_new(f, hcall, opts, ctrl);
+  c->t.total = NULL == source.reader ? (int64_t)source.len : source.reader->size;
+
+  const char* algorithm = get_str(opts, "digest");
+  if (NULL != algorithm) {
+    c->t.repr_digest = upload_digest(f, hcall, &source, algorithm, err);
+    if (NULL != *err) {
+      call_free(c);
+      return NULL;
+    }
+  }
+
+  BinaryField body = { "$body", source };
+  voxgig_value* run = run_ctrl(ctrl, &c->t);
+  run_op(hcall, hcall->select, &body, run, err);
+
+  if (0 == c->t.attempt) {
+    c->t.attempt = 1;
+    c->t.count = c->t.total < 0 ? 0 : c->t.total;
+  }
+  if (NULL == *err) finish(c);
+  else record(f, hcall->entity, hcall->slot, &c->t);
+  free(c->t.repr_digest);
+  call_free(c);
+  return NULL == *err ? hcall->entity : NULL;
+}
+
+// ---- hooks ---------------------------------------------------------------------
+
+static const char* moves(Context* ctx) {
+  voxgig_value* point = ctx->point;
+  voxgig_value* response = getp(point, "response");
+  bool binary = false;
+  if (v_str_eq(getp(response, "kind"), "raw") && get_bool(response, "binary", &binary) && binary &&
+      (NULL != ctx->transfer || (NULL != ctx->ctrl && voxgig_is_map(ctx->ctrl->transfer)))) {
+    return "read";
+  }
+  voxgig_value* body = getp(point, "body");
+  binary = false;
+  if ((v_str_eq(getp(body, "kind"), "raw") && get_bool(body, "binary", &binary) && binary) ||
+      0 < ctx->ngiven || (voxgig_is_map(ctx->lifted) && 0 < voxgig_as_map(ctx->lifted)->len)) {
+    return "write";
+  }
+  return NULL;
+}
+
+// A plain operation that moves bytes is held to the switches too; a
+// transfer of this feature's also gets its headers.
+static void pre_request(BinaryFeature* f, Context* ctx) {
+  const char* way = moves(ctx);
+  if (NULL != way && !option_on(f, way)) {
+    Response* r = response_new(voxgig_new_map());
+    r->err = denied(ctx, way);
+    if (NULL == ctx->result) ctx->result = result_new(voxgig_new_map());
+    ctx->response = r;
+    ctx->out_request = r;
+    return;
+  }
+
+  BinaryTransfer* t = ctx->transfer;
+  if (NULL == t || t->tick != tick || NULL == ctx->spec) return;
+  if (!voxgig_is_map(ctx->spec->headers)) ctx->spec->headers = voxgig_new_map();
+  voxgig_value* headers = ctx->spec->headers;
+
+  if (0 == strcmp(t->direction, "read")) {
+    if (t->ranged) {
+      char rt[64];
+      range_text(t, rt, sizeof(rt));
+      header_set(headers, "range", rt);
+    }
+    if (option_on(f, "identity")) header_set(headers, "accept-encoding", "identity");
+  } else if (NULL != t->repr_digest) {
+    header_set(headers, "repr-digest", t->repr_digest);
+  }
+  if (NULL != t->if_match) header_set(headers, "if-match", t->if_match);
+  if (NULL != t->if_none_match) header_set(headers, "if-none-match", t->if_none_match);
+}
+
+// What an upload's answer says of the stored version.
+static void pre_done(Context* ctx) {
+  BinaryTransfer* t = ctx->transfer;
+  if (NULL == t || t->tick != tick || 0 != strcmp(t->direction, "write") || NULL == ctx->result) {
+    return;
+  }
+  memset(&t->info, 0, sizeof(t->info));
+  t->info.status = ctx->result->status;
+  t->info.size = t->count;
+  t->info.total = -1;
+  snprintf(t->info.etag, sizeof(t->info.etag), "%s", response_header(ctx->result->headers, "etag"));
+  t->status = t->info.status;
+  t->has_info = true;
+}
+
+// ---- the api and the feature ---------------------------------------------------
+
+static bool api_has(void* feature, const char* plugin) {
+  BinaryFeature* f = (BinaryFeature*)feature;
+  return (0 == strcmp(plugin, "stream") && NULL != f->stream) ||
+    (0 == strcmp(plugin, "fs") && NULL != f->fs) ||
+    (0 == strcmp(plugin, "digest") && NULL != f->digest);
+}
+
+static BinarySource api_stream_source(void* feature, Context* ctx, BinaryReadFn read, void* user,
+                                      int64_t size, const char* name, const char* type,
+                                      PNError** err) {
+  return ((BinaryFeature*)feature)->stream->stream_source(ctx, read, user, size, name, type, err);
+}
+
+static BinarySource api_path_source(void* feature, Context* ctx, const char* path,
+                                    const char* name, const char* type, PNError** err) {
+  return ((BinaryFeature*)feature)->fs->path_source(ctx, path, name, type, err);
+}
+
+static const char* binary_name(Feature* f) { return ((BinaryFeature*)f)->name; }
+static bool binary_active(Feature* f) { return ((BinaryFeature*)f)->active; }
+static voxgig_value* binary_add_options(Feature* f) { (void)f; return NULL; }
+
+static void binary_init(Feature* feature, Context* ctx, voxgig_value* options) {
+  BinaryFeature* f = (BinaryFeature*)feature;
+  f->options = options;
+  f->active = fopt_bool(options, "active", false);
+  size_t n = 0;
+  void** plugins = feature_plugins("binary", &n);
+  for (size_t i = 0; i < n; i++) {
+    const BinaryPlugin* p = (const BinaryPlugin*)plugins[i];
+    if (0 == strcmp(p->name, "stream")) f->stream = p;
+    else if (0 == strcmp(p->name, "fs")) f->fs = p;
+    else if (0 == strcmp(p->name, "digest")) f->digest = p;
+  }
+  if (!f->active || NULL == ctx->client) return;
+  BinaryApi* api = &f->api;
+  api->feature = f;
+  api->has = api_has;
+  api->stream_source = api_stream_source;
+  api->path_source = api_path_source;
+  api->bytes = api_bytes;
+  api->put = api_put;
+  api->stream = api_stream;
+  api->pipe = api_pipe;
+  api->save = api_save;
+  api->save_into = api_save_into;
+  api->info = info_of;
+  ctx->client->binary = api;
+}
+
+static void binary_hook(Feature* feature, const char* name, Context* ctx) {
+  BinaryFeature* f = (BinaryFeature*)feature;
+  if (!f->active) return;
+  if (0 == strcmp(name, "PreRequest")) pre_request(f, ctx);
+  else if (0 == strcmp(name, "PreDone")) pre_done(ctx);
+}
+
+static const FeatureVT BINARY_VT = {
+  binary_name, binary_active, binary_add_options, binary_init, binary_hook, NULL,
+};
+
+Feature* feature_binary_new(void) {
+  BinaryFeature* f = (BinaryFeature*)calloc(1, sizeof(BinaryFeature));
+  f->base.vt = &BINARY_VT;
+  f->name = strdup("binary");
+  f->active = true;
+  f->options = voxgig_new_undef();
+  return (Feature*)f;
+}

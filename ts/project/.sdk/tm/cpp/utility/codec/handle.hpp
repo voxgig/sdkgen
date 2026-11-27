@@ -26,11 +26,13 @@ public:
 
   const std::string& name() const { return slot_; }
 
-  // The whole body, within maxBuffer. A range needs the binary feature.
+  // The whole body, or one range of it, within maxBuffer. With the binary
+  // feature active every call is the feature's.
   std::vector<uint8_t> bytes(const Value& opts = Value::undef(),
                              const Value& ctrl = Value::undef()) {
-    if (!is_nullish(getp(opts, "range"))) throw inactive("read a range");
     const BinarySlotDef& def = direction(true);
+    if (BinaryApi* api = feature()) return api->bytes(call(def, true), opts, ctrl);
+    if (!is_nullish(getp(opts, "range"))) throw inactive("read a range");
     Value transfer = vmap({ { "slot", Value(slot_) }, { "direction", Value("read") } });
     if ("load" == def.read) entity_->load(select(def), withTransfer(ctrl, transfer));
     Value got = getp(transfer, "bytes");
@@ -39,8 +41,10 @@ public:
   }
 
   // Sends the source as the slot's body; resolves to the entity.
-  SdkEntityPtr put(BinarySource source, const Value& ctrl = Value::undef()) {
+  SdkEntityPtr put(BinarySource source, const Value& opts = Value::undef(),
+                   const Value& ctrl = Value::undef()) {
     const BinarySlotDef& def = direction(false);
+    if (BinaryApi* api = feature()) return api->put(call(def, false), std::move(source), opts, ctrl);
     Value transfer = vmap({ { "slot", Value(slot_) }, { "direction", Value("write") } });
     BinarySources body{ { "$body", std::move(source) } };
     Value run = withTransfer(ctrl, transfer);
@@ -50,14 +54,58 @@ public:
     return entity_;
   }
 
-  void save() { throw inactive("save"); }
-  void stream() { throw inactive("stream"); }
-  void open() { throw inactive("open"); }
+  // The body as it arrives (stream plugin); open() is the same reader.
+  BinaryReadStreamPtr stream(const Value& opts = Value::undef(), const Value& ctrl = Value::undef()) {
+    return need("stream")->stream(call(direction(true), true), opts, ctrl);
+  }
+
+  BinaryReadStreamPtr open(const Value& opts = Value::undef(), const Value& ctrl = Value::undef()) {
+    return need("open")->stream(call(direction(true), true), opts, ctrl);
+  }
+
+  // The body handed to sink a chunk at a time (stream plugin).
+  SdkEntityPtr pipe(std::function<void(const std::string&)> sink, const Value& opts = Value::undef(),
+                    const Value& ctrl = Value::undef()) {
+    return need("pipe")->pipe(call(direction(true), true), std::move(sink), opts, ctrl);
+  }
+
+  // The body written to the caller's path, or under the server's name made
+  // safe inside dir (fs plugin).
+  SdkEntityPtr save(const std::string& path, const Value& opts = Value::undef(),
+                    const Value& ctrl = Value::undef()) {
+    return need("save")->save(call(direction(true), true), path, opts, ctrl);
+  }
+
+  SdkEntityPtr saveInto(const std::string& dir, const Value& opts = Value::undef(),
+                        const Value& ctrl = Value::undef()) {
+    return need("saveInto")->saveInto(call(direction(true), true), dir, opts, ctrl);
+  }
+
+  // The last completed transfer of this slot.
+  std::optional<BinaryInfo> info() {
+    BinaryApi* api = feature();
+    return nullptr == api ? std::nullopt : api->info(entity_.get(), slot_);
+  }
 
 private:
   SdkEntityPtr entity_;
   std::string slot_;
   std::optional<BinarySlotDef> def_;
+
+  BinaryApi* feature() {
+    SdkClient* client = entity_->sdkClient();
+    return nullptr == client ? nullptr : client->binary.get();
+  }
+
+  BinaryApi* need(const std::string& what) {
+    BinaryApi* api = feature();
+    if (nullptr == api) throw inactive(what);
+    return api;
+  }
+
+  BinaryCall call(const BinarySlotDef& def, bool read) {
+    return { entity_, slot_, read ? def.read : def.write, select(def), read ? "read" : "write" };
+  }
 
   static Value select(const BinarySlotDef& def) {
     return def.action.empty() ? vmap() : vmap({ { "$action", Value(def.action) } });

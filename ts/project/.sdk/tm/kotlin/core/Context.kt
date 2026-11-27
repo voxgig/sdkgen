@@ -30,6 +30,8 @@ class Context(ctxmap: MutableMap<String, Any?>?, basectx: Context?) {
   var reqmatch: MutableMap<String, Any?> = linkedMapOf()
   // The values of the point's binary fields, lifted out of reqdata.
   var sources: MutableMap<String, Any?>? = null
+  // A binary handle's transfer: the control's own record, counted in place.
+  var transfer: MutableMap<String, Any?>? = null
   var entity: Entity? = null
   var shared: MutableMap<String, Any?>? = null
 
@@ -80,12 +82,22 @@ class Context(ctxmap: MutableMap<String, Any?>?, basectx: Context?) {
         if (tr is MutableMap<*, *>) {
           this.ctrl.transfer = tr as MutableMap<String, Any?>
         }
+        val pg = cm["progress"]
+        if (pg is Function1<*, *>) {
+          this.ctrl.progress = pg as (Map<String, Any?>) -> Unit
+        }
+        val sg = cm["signal"]
+        if (sg is Function0<*>) {
+          this.ctrl.signal = sg as () -> Boolean
+        }
       } else if (cv is Control) {
         this.ctrl = cv
       }
     } else if (basectx != null && Helpers.getCtxProp(ctxmap, "opname") == null) {
       this.ctrl = basectx.ctrl
     }
+
+    this.transfer = this.ctrl.transfer
 
     // Meta
     this.meta = linkedMapOf()

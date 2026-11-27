@@ -4,7 +4,7 @@ import java.io.InputStream
 import java.io.Reader
 import java.nio.ByteBuffer
 
-import KOTLINPACKAGE.core.BinarySource
+import KOTLINPACKAGE.core.BinarySourceBase
 import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.utility.struct.Struct
 
@@ -35,7 +35,7 @@ object Sources {
   // The path of the first source in a value, or null.
   private fun sourceAt(value: Any?, path: String, depth: Int, seen: MutableList<Any>): String? {
     if (value == null || MAXDEPTH <= depth || seen.any { it === value }) return null
-    if (value is BinarySource) return path
+    if (value is BinarySourceBase) return path
     if (value !is Map<*, *> && value !is List<*>) return null
     seen.add(value)
     val entries: List<Pair<String, Any?>> = if (value is Map<*, *>) {

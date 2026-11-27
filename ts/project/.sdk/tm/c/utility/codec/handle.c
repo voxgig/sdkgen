@@ -67,16 +67,38 @@ static voxgig_value* select_of(BinaryHandle* h) {
     : cmap(1, "$action", v_str(h->def->action));
 }
 
+// The client's active binary feature, else NULL: Phase 1 behaviour.
+static BinaryApi* feature_of(BinaryHandle* h) {
+  Entity* e = h->entity;
+  ProjectNameSDK* client = NULL == e->vt->client ? NULL : e->vt->client(e);
+  return NULL == client ? NULL : client->binary;
+}
+
+static BinaryCall call_of(BinaryHandle* h, bool read) {
+  BinaryCall call;
+  call.entity = h->entity;
+  call.slot = h->slot;
+  call.op = read ? h->def->read : h->def->write;
+  call.select = select_of(h);
+  call.direction = read ? "read" : "write";
+  return call;
+}
+
 uint8_t* binary_handle_bytes(BinaryHandle* h, voxgig_value* opts, voxgig_value* ctrl,
                              size_t* len, PNError** err) {
   *err = NULL;
   *len = 0;
+  if (NULL != (*err = direction(h, true))) return NULL;
+  BinaryApi* api = feature_of(h);
+  if (NULL != api) {
+    BinaryCall call = call_of(h, true);
+    return api->bytes(api->feature, &call, opts, ctrl, len, err);
+  }
   voxgig_value* range = getp(opts, "range");
   if (!v_is_noval(range) && !v_is_null(range)) {
     *err = inactive(h, "read a range");
     return NULL;
   }
-  if (NULL != (*err = direction(h, true))) return NULL;
 
   voxgig_value* transfer = cmap(2, "slot", v_str(h->slot), "direction", v_str("read"));
   voxgig_value* run = transfer_ctrl(ctrl, transfer);
@@ -97,10 +119,15 @@ uint8_t* binary_handle_bytes(BinaryHandle* h, voxgig_value* opts, voxgig_value* 
   return out;
 }
 
-Entity* binary_handle_put(BinaryHandle* h, BinarySource source, voxgig_value* ctrl,
-                          PNError** err) {
+Entity* binary_handle_put(BinaryHandle* h, BinarySource source, voxgig_value* opts,
+                          voxgig_value* ctrl, PNError** err) {
   *err = NULL;
   if (NULL != (*err = direction(h, false))) return NULL;
+  BinaryApi* api = feature_of(h);
+  if (NULL != api) {
+    BinaryCall call = call_of(h, false);
+    return api->put(api->feature, &call, source, opts, ctrl, err);
+  }
 
   voxgig_value* transfer = cmap(2, "slot", v_str(h->slot), "direction", v_str("write"));
   voxgig_value* run = transfer_ctrl(ctrl, transfer);
@@ -115,8 +142,57 @@ Entity* binary_handle_put(BinaryHandle* h, BinarySource source, voxgig_value* ct
   return NULL == *err ? e : NULL;
 }
 
-PNError* binary_handle_save(BinaryHandle* h) { return inactive(h, "save"); }
+BinaryReadStream* binary_handle_stream(BinaryHandle* h, voxgig_value* opts, voxgig_value* ctrl,
+                                       PNError** err) {
+  *err = direction(h, true);
+  BinaryApi* api = NULL == *err ? feature_of(h) : NULL;
+  if (NULL == *err && NULL == api) *err = inactive(h, "stream");
+  if (NULL != *err) return NULL;
+  BinaryCall call = call_of(h, true);
+  return api->stream(api->feature, &call, opts, ctrl, err);
+}
 
-PNError* binary_handle_stream(BinaryHandle* h) { return inactive(h, "stream"); }
+BinaryReadStream* binary_handle_open(BinaryHandle* h, voxgig_value* opts, voxgig_value* ctrl,
+                                     PNError** err) {
+  *err = direction(h, true);
+  BinaryApi* api = NULL == *err ? feature_of(h) : NULL;
+  if (NULL == *err && NULL == api) *err = inactive(h, "open");
+  if (NULL != *err) return NULL;
+  BinaryCall call = call_of(h, true);
+  return api->stream(api->feature, &call, opts, ctrl, err);
+}
 
-PNError* binary_handle_open(BinaryHandle* h) { return inactive(h, "open"); }
+Entity* binary_handle_pipe(BinaryHandle* h, BinarySinkFn sink, void* user, voxgig_value* opts,
+                           voxgig_value* ctrl, PNError** err) {
+  *err = direction(h, true);
+  BinaryApi* api = NULL == *err ? feature_of(h) : NULL;
+  if (NULL == *err && NULL == api) *err = inactive(h, "pipe");
+  if (NULL != *err) return NULL;
+  BinaryCall call = call_of(h, true);
+  return api->pipe(api->feature, &call, sink, user, opts, ctrl, err);
+}
+
+Entity* binary_handle_save(BinaryHandle* h, const char* path, voxgig_value* opts,
+                           voxgig_value* ctrl, PNError** err) {
+  *err = direction(h, true);
+  BinaryApi* api = NULL == *err ? feature_of(h) : NULL;
+  if (NULL == *err && NULL == api) *err = inactive(h, "save");
+  if (NULL != *err) return NULL;
+  BinaryCall call = call_of(h, true);
+  return api->save(api->feature, &call, path, opts, ctrl, err);
+}
+
+Entity* binary_handle_save_into(BinaryHandle* h, const char* dir, voxgig_value* opts,
+                                voxgig_value* ctrl, PNError** err) {
+  *err = direction(h, true);
+  BinaryApi* api = NULL == *err ? feature_of(h) : NULL;
+  if (NULL == *err && NULL == api) *err = inactive(h, "saveInto");
+  if (NULL != *err) return NULL;
+  BinaryCall call = call_of(h, true);
+  return api->save_into(api->feature, &call, dir, opts, ctrl, err);
+}
+
+bool binary_handle_info(BinaryHandle* h, BinaryInfo* out) {
+  BinaryApi* api = feature_of(h);
+  return NULL != api && api->info(api->feature, h->entity, h->slot, out);
+}

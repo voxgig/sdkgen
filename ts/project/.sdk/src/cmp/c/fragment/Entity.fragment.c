@@ -40,6 +40,7 @@ static Entity* entyvar_update_with(Entity* e, voxgig_value* reqdata, const Binar
 static Entity* entyvar_patch_with(Entity* e, voxgig_value* reqdata, const BinaryField* sources,
                                   size_t nsources, voxgig_value* ctrl, PNError** err);
 static const BinarySlotDef* entyvar_binary_slots(Entity* e, size_t* n);
+static ProjectNameSDK* entyvar_client(Entity* e);
 static void entyvar_mark_deleted(Entity* e);
 static bool entyvar_deleted(Entity* e);
 
@@ -220,6 +221,10 @@ voxgig_value* entyvar_stream(Entity* e, const char* action, voxgig_value* args,
   return entyvar_stream_items(done_util(ctx, err), err);
 }
 
+static ProjectNameSDK* entyvar_client(Entity* e) {
+  return ((entyvar_entity*)e)->client;
+}
+
 static const char* entyvar_get_name(Entity* e) {
   return ((entyvar_entity*)e)->name;
 }
@@ -299,4 +304,5 @@ static const EntityVT entyvar_VT = {
   entyvar_update_with,
   entyvar_patch_with,
   entyvar_binary_slots,
+  entyvar_client,
 };

@@ -506,7 +506,8 @@ static void raw_send_case(const char* ename, const char* op, voxgig_value* point
 #if CODEC_HAS_HANDLE
     want = content(label);
     BinaryHandle h = entity_binary(e, action_of(point));
-    Entity* got = binary_handle_put(&h, binary_bytes(want.data, want.len, NULL, media), NULL, &err);
+    Entity* got = binary_handle_put(&h, binary_bytes(want.data, want.len, NULL, media), NULL, NULL,
+      &err);
     ok = got == e;
 #else
     ok = false;

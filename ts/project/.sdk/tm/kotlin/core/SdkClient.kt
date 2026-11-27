@@ -17,7 +17,10 @@ abstract class SdkClient(sdkopts: MutableMap<String, Any?>?) {
   var features: MutableList<Feature> = mutableListOf()
 
   // Builds the file sources a binary field or a raw body takes.
-  val binary: Binary = Binary()
+  val binary: BinarySources = BinarySources(this)
+
+  // The active binary feature, set by its init; every handle call is its.
+  var binaryFeature: BinaryDelegate? = null
 
   protected val util: Utility = Utility()
   protected var options: MutableMap<String, Any?> = linkedMapOf()

@@ -11,7 +11,7 @@
 #include <sys/random.h>
 #endif
 
-#include "../binary.hpp"
+#include "../source.hpp"
 
 namespace sdk {
 namespace util {
@@ -63,6 +63,8 @@ inline Utility::Encoded encodeMultipart(CtxPtr ctx, const Value& data) {
   std::string boundary = ctx->utility->multipartBoundary ? ctx->utility->multipartBoundary(ctx)
                                                          : multipartBoundary(ctx);
   std::string body;
+  // A stream or file part makes the body a plan: literal bytes between sources.
+  BodyPlanPtr plan;
   for (const auto& item : bodyItems(ctx, data)) {
     std::optional<std::string> filename;
     std::optional<std::string> type;
@@ -84,7 +86,14 @@ inline Utility::Encoded encodeMultipart(CtxPtr ctx, const Value& data) {
     body += "\r\n";
     if (type) body += "Content-Type: " + *type + "\r\n";
     body += "\r\n";
-    body += item.content;
+    if (item.source && item.source->reader) {
+      if (!plan) plan = std::make_shared<BodyPlan>();
+      plan->addBytes(body);
+      body.clear();
+      plan->addSource(*item.source);
+    } else {
+      body += item.content;
+    }
     body += "\r\n";
   }
   body += "--" + boundary + "--\r\n";
@@ -94,7 +103,14 @@ inline Utility::Encoded encodeMultipart(CtxPtr ctx, const Value& data) {
   std::size_t from = essence.find_first_not_of(" \t");
   std::size_t to = essence.find_last_not_of(" \t");
   essence = std::string::npos == from ? "" : essence.substr(from, to - from + 1);
-  return { (essence.empty() ? "multipart/form-data" : essence) + "; boundary=" + boundary, body };
+  std::string type = (essence.empty() ? "multipart/form-data" : essence) + "; boundary=" + boundary;
+  if (plan) {
+    plan->addBytes(body);
+    plan->type = type;
+    if (ctx->spec) ctx->spec->plan = plan;
+    return { type, std::string() };
+  }
+  return { type, body };
 }
 
 }  // namespace util

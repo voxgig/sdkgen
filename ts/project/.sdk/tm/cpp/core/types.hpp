@@ -43,6 +43,7 @@ class Feature;
 class Utility;
 class Context;
 class SdkClient;
+struct BinaryApi;
 
 using SdkErrorPtr = std::shared_ptr<SdkError>;
 using ControlPtr = std::shared_ptr<Control>;
@@ -160,6 +161,8 @@ public:
   // A binary handle's {slot, direction}: a map when supplied. A read leaves
   // the body under `bytes`, a string holding them.
   Value transfer = Value::undef();
+  // A function value answering true once the caller cancels, else undef.
+  Value signal = Value::undef();
 };
 
 // ---- Binary sources ---------------------------------------------------
@@ -168,21 +171,41 @@ public:
 // source travels as a typed argument BESIDE the data (createWith and its
 // siblings), never inside it. A string is content, never a path.
 
+// The content of a stream or path source, read one attempt at a time. A
+// failure is thrown as an SdkErrorPtr.
+class BinaryReader {
+public:
+  virtual ~BinaryReader() = default;
+  std::string kind;     // "stream" | "path"
+  int64_t size = -1;    // -1: not known
+  bool replayable = false;
+  bool spent = false;   // not replayable, and read
+  virtual void start(const CtxPtr& ctx) = 0;
+  // The next chunk, empty at the end.
+  virtual std::string read(const CtxPtr& ctx) = 0;
+  virtual void close() {}
+};
+
 // File content a caller hands the SDK, owned. The bytes are a std::string,
-// the byte container the request body and system.fetch already carry.
+// the byte container the request body and system.fetch already carry. A
+// stream or path source carries its reader instead.
 class BinarySource {
 public:
   std::string data;
   std::optional<std::string> name;
   std::optional<std::string> type;
+  std::shared_ptr<BinaryReader> reader;
 
-  std::size_t size() const { return data.size(); }
+  int64_t size() const {
+    return reader ? reader->size : static_cast<int64_t>(data.size());
+  }
 
-  // A source serialised anywhere is described, never copied.
+  // A source serialised anywhere is described, never copied, and never
+  // names a path or a name.
   Value describe() const {
     Value desc = vmap();
-    map_put(desc, "binary$", Value("bytes"));
-    map_put(desc, "size", Value(static_cast<long long>(data.size())));
+    map_put(desc, "binary$", Value(reader ? reader->kind : std::string("bytes")));
+    if (0 <= size()) map_put(desc, "size", Value(static_cast<long long>(size())));
     if (type) map_put(desc, "type", Value(*type));
     return desc;
   }
@@ -212,6 +235,140 @@ inline BinarySource bytes(const std::vector<uint8_t>& data,
 }
 
 }  // namespace binary
+
+// What the server said of a transfer: plain data.
+struct BinaryInfo {
+  int status = -1;
+  std::optional<std::string> name;
+  int64_t size = -1;
+  std::optional<std::string> type;
+  std::optional<std::string> etag;
+  std::optional<std::string> digest; // the algorithm offered
+  bool verified = false;
+  bool ranged = false;
+  int64_t start = 0;
+  int64_t end = 0;
+  int64_t total = -1;
+};
+
+// The transfer record: the handle's call, as the operation's own pipeline
+// sees it (ctx->transfer), shared by the handle's call.
+struct BinaryTransfer {
+  std::string slot;
+  std::string direction;
+  int64_t count = 0;
+  int64_t total = -1;
+  int attempt = 0;
+  int status = -1;
+  bool ranged = false;
+  int64_t start = 0;
+  int64_t length = 0;
+  int64_t last = 0; // > 0: the last bytes
+  std::optional<std::string> ifMatch;
+  std::optional<std::string> ifNoneMatch;
+  bool acceptWhole = false;
+  std::optional<std::string> reprDigest;
+  std::optional<BinaryInfo> info;
+  // The feature's copy of a response body, called by the raw reader.
+  std::function<void(const CtxPtr&)> receive;
+  std::function<void(bool)> tick;
+  const void* owner = nullptr;
+};
+using BinaryTransferPtr = std::shared_ptr<BinaryTransfer>;
+
+// The record as a function value for ctrl.transfer, and back.
+struct BinaryTransferBox {
+  BinaryTransferPtr transfer;
+  Value operator()(vs::Injection&, const Value&, const std::string&, const Value&) const {
+    return Value::undef();
+  }
+};
+
+inline Value binaryTransferValue(const BinaryTransferPtr& t) {
+  return Value(vs::Injector(BinaryTransferBox{ t }));
+}
+
+inline BinaryTransferPtr binaryTransferOf(const Value& v) {
+  if (!v.is_injector()) return nullptr;
+  const BinaryTransferBox* box = v.as_injector().target<BinaryTransferBox>();
+  return nullptr == box ? nullptr : box->transfer;
+}
+
+// A cancellation flag for ctrl.signal: the transfer stops at its next chunk
+// once it is set. The flag is shared with the caller.
+inline Value binarySignal(std::shared_ptr<std::atomic<bool>> flag) {
+  return Value(vs::Injector([flag](vs::Injection&, const Value&, const std::string&,
+                                   const Value&) -> Value { return Value(flag->load()); }));
+}
+
+// A download as it arrives (the stream plugin). Its last read verifies the
+// length and the digest; an empty chunk is the end.
+class BinaryReadStream {
+public:
+  std::function<std::string()> next;
+  std::function<std::optional<BinaryInfo>()> info;
+  std::function<void()> cancel;
+};
+using BinaryReadStreamPtr = std::shared_ptr<BinaryReadStream>;
+
+// A body streamed from its parts, part by part per attempt (7.4).
+class BodyPlan {
+public:
+  struct Part {
+    std::string data;
+    BinarySource source; // reader set: a source part
+  };
+  std::vector<Part> parts;
+  std::optional<std::string> type;
+  // What a source failed with while the transport read it.
+  SdkErrorPtr failure;
+
+  void addBytes(const std::string& data) {
+    if (!data.empty()) parts.push_back({ data, BinarySource() });
+  }
+  void addSource(const BinarySource& src) {
+    if (src.reader) parts.push_back({ std::string(), src });
+    else addBytes(src.data);
+  }
+  int64_t size() const {
+    int64_t n = 0;
+    for (const auto& p : parts) {
+      int64_t one = p.source.reader ? p.source.reader->size : static_cast<int64_t>(p.data.size());
+      if (one < 0) return -1;
+      n += one;
+    }
+    return n;
+  }
+  bool replayable() const {
+    for (const auto& p : parts) {
+      if (p.source.reader && !p.source.reader->replayable) return false;
+    }
+    return true;
+  }
+  bool spent() const {
+    for (const auto& p : parts) {
+      if (p.source.reader && p.source.reader->spent) return true;
+    }
+    return false;
+  }
+  Value describe() const {
+    Value desc = vmap({ { "binary$", Value("stream") } });
+    if (0 <= size()) map_put(desc, "size", Value(static_cast<long long>(size())));
+    if (type) map_put(desc, "type", Value(*type));
+    return desc;
+  }
+  // One attempt: counts into ctx->transfer as it reads.
+  void begin(const CtxPtr& ctx);
+  // The next chunk, empty at the end; a source's failure is kept and thrown.
+  std::string read();
+
+private:
+  // Weak: the context holds the spec that holds this plan.
+  std::weak_ptr<Context> ctx_;
+  std::size_t at_ = 0;
+  bool opened_ = false;
+};
+using BodyPlanPtr = std::shared_ptr<BodyPlan>;
 
 // A slot the entity component derived from the model: the action whose
 // points move its bytes ("" for the entity's own), and the operations that
@@ -243,6 +400,8 @@ public:
   // The query parameters prepareAuth placed: the credential, which the
   // request sends and the entity's match leaves out.
   std::vector<std::string> authquery;
+  // A body that streams from its sources, in place of `body`.
+  BodyPlanPtr plan;
 
   Spec() {
     headers = vmap();
@@ -293,7 +452,8 @@ public:
     map_put(o, "headers", headers);
     map_put(o, "params", params);
     map_put(o, "query", query);
-    if (!body.is_undef()) map_put(o, "body", body);
+    if (plan) map_put(o, "body", plan->describe());
+    else if (!body.is_undef()) map_put(o, "body", body);
     return o;
   }
 };
@@ -313,8 +473,27 @@ public:
   SdkErrorPtr err;
   // Set by a transport that could not read a non-blank body as JSON.
   bool unreadable = false;
+  // The transport contract's reader of the body (a function value: each
+  // call answers the next chunk, undef at the end; called with "cancel" it
+  // releases the body), else undef.
+  Value stream = Value::undef();
 
   Response() = default;
+
+  // The next chunk of the body as it arrives: from `stream`, else the whole
+  // body once. Empty at the end.
+  std::string readChunk(const CtxPtr& ctx);
+
+  void cancelBody() {
+    if (stream.is_injector()) {
+      vs::Injection inj(Value::undef(), Value::undef());
+      stream.as_injector()(inj, Value("cancel"), std::string(""), Value::undef());
+    }
+    stream = Value::undef();
+    bodyTaken = true;
+  }
+
+  bool bodyTaken = false;
 
   explicit Response(const Value& m) {
     if (!m.is_map()) return;
@@ -338,6 +517,8 @@ public:
     body = getp(m, "body");
     Value ur = getp(m, "unreadable");
     unreadable = ur.is_bool() && ur.as_bool();
+    Value reader = mapget(m, "stream");
+    if (reader.is_injector()) stream = reader;
   }
 };
 
@@ -593,6 +774,8 @@ public:
   // `lifted` then maps each name lifted from the data to its value.
   bool sourcesLifted = false;
   Value lifted = Value::undef();
+  // A binary feature transfer's record (ctrl.transfer), else null.
+  BinaryTransferPtr transfer;
 
   Context(const CtxSpec& cs, const CtxPtr& basectx);
 
@@ -749,6 +932,8 @@ public:
   Value options = Value::undef();
   UtilityPtr utility;
   CtxPtr rootctx;
+  // The active binary feature's answers, else null.
+  std::shared_ptr<BinaryApi> binary;
 
   explicit SdkClient(const Value& options_);
   virtual ~SdkClient() = default;
@@ -808,6 +993,40 @@ public:
                                  const Value& ctrl) = 0;
   // The entity's binary slots, sorted by name; empty when it has none.
   virtual std::vector<BinarySlotDef> binarySlots() const { return {}; }
+  // The client the entity is bound to.
+  virtual SdkClient* sdkClient() { return nullptr; }
+};
+
+// A handle's call, as the binary feature receives it.
+struct BinaryCall {
+  SdkEntityPtr entity;
+  std::string slot;
+  std::string op;
+  Value select;
+  std::string direction; // "read" | "write"
+};
+
+// What the active binary feature answers on the client. `opts` and `ctrl`
+// are maps: opts range, acceptWhole, ifMatch, ifNoneMatch, overwrite, name,
+// digest; ctrl the caller's explain and throw, `progress` and `signal`.
+struct BinaryApi {
+  std::function<bool(const std::string& plugin)> has;
+  std::function<BinarySource(std::function<std::optional<std::string>()> read, int64_t size,
+                             std::optional<std::string> name, std::optional<std::string> type)>
+      streamSource;
+  std::function<BinarySource(const std::string& path, std::optional<std::string> name,
+                             std::optional<std::string> type)>
+      pathSource;
+  std::function<std::vector<uint8_t>(const BinaryCall&, const Value& opts, const Value& ctrl)> bytes;
+  std::function<SdkEntityPtr(const BinaryCall&, BinarySource, const Value& opts, const Value& ctrl)> put;
+  std::function<BinaryReadStreamPtr(const BinaryCall&, const Value& opts, const Value& ctrl)> stream;
+  std::function<SdkEntityPtr(const BinaryCall&, std::function<void(const std::string&)> sink,
+                             const Value& opts, const Value& ctrl)> pipe;
+  std::function<SdkEntityPtr(const BinaryCall&, const std::string& path, const Value& opts,
+                             const Value& ctrl)> save;
+  std::function<SdkEntityPtr(const BinaryCall&, const std::string& dir, const Value& opts,
+                             const Value& ctrl)> saveInto;
+  std::function<std::optional<BinaryInfo>(const SdkEntity* entity, const std::string& slot)> info;
 };
 
 // ---- EntityBase (shared entity runtime + runOp) -----------------------
@@ -828,6 +1047,8 @@ public:
   EntityBase(const std::string& name, SdkClient* client_, const Value& entopts_);
 
   std::string getName() override { return name_; }
+
+  SdkClient* sdkClient() override { return client; }
 
   void markDeleted() override { deleted_ = true; }
   bool deleted() override { return deleted_; }
@@ -894,8 +1115,11 @@ inline Context::Context(const CtxSpec& cs, const CtxPtr& basectx) {
     if (a.is_string()) ctrl->actor = a.as_string();
     Value p = getp(cs.ctrlMap, "paging");
     if (p.is_map()) ctrl->paging = p;
-    Value tr = getp(cs.ctrlMap, "transfer");
+    Value tr = mapget(cs.ctrlMap, "transfer");
     if (tr.is_map()) ctrl->transfer = tr;
+    transfer = binaryTransferOf(tr);
+    Value sig = mapget(cs.ctrlMap, "signal");
+    if (sig.is_injector()) ctrl->signal = sig;
   } else if (basectx && basectx->ctrl && cs.opname.empty()) {
     ctrl = basectx->ctrl;
   }
@@ -1498,6 +1722,99 @@ inline Value EntityBase::match(const Value& arg) {
   }
   utility->featureHook(entctx, "GetMatch");
   return Struct::clone(match_);
+}
+
+namespace binary {
+
+// The client's constructors beyond bytes, each a plugin's of the binary
+// feature: binary_feature_inactive unless the feature and plugin are active.
+inline BinarySource stream(SdkClient& client, std::function<std::optional<std::string>()> read,
+                           int64_t size = -1, std::optional<std::string> name = std::nullopt,
+                           std::optional<std::string> type = std::nullopt) {
+  if (!client.binary || !client.binary->has("stream")) {
+    throw client.rootctx->makeError("binary_feature_inactive", "binary::stream() needs the "
+      "binary feature's stream plugin, which this SDK does not have active.");
+  }
+  return client.binary->streamSource(std::move(read), size, std::move(name), std::move(type));
+}
+
+inline BinarySource path(SdkClient& client, const std::string& p,
+                         std::optional<std::string> name = std::nullopt,
+                         std::optional<std::string> type = std::nullopt) {
+  if (!client.binary || !client.binary->has("fs")) {
+    throw client.rootctx->makeError("binary_feature_inactive", "binary::path() needs the "
+      "binary feature's fs plugin, which this SDK does not have active.");
+  }
+  return client.binary->pathSource(p, std::move(name), std::move(type));
+}
+
+} // namespace binary
+
+// ---- BodyPlan, Response ----
+inline void BodyPlan::begin(const CtxPtr& ctx) {
+  if (opened_ && at_ < parts.size() && parts[at_].source.reader) parts[at_].source.reader->close();
+  ctx_ = ctx;
+  at_ = 0;
+  opened_ = false;
+  failure = nullptr;
+  if (ctx && ctx->transfer) {
+    ctx->transfer->attempt += 1;
+    ctx->transfer->count = 0;
+  }
+}
+
+inline std::string BodyPlan::read() {
+  CtxPtr ctx = ctx_.lock();
+  while (at_ < parts.size()) {
+    Part& part = parts[at_];
+    std::string chunk;
+    if (!part.source.reader) {
+      chunk = part.data;
+      at_ += 1;
+    } else {
+      try {
+        if (!opened_) {
+          part.source.reader->start(ctx);
+          opened_ = true;
+        }
+        chunk = part.source.reader->read(ctx);
+      } catch (const SdkErrorPtr& err) {
+        failure = err;
+        part.source.reader->close();
+        opened_ = false;
+        throw;
+      }
+      if (chunk.empty()) {
+        part.source.reader->close();
+        opened_ = false;
+        at_ += 1;
+        continue;
+      }
+    }
+    if (ctx && ctx->transfer) {
+      ctx->transfer->count += static_cast<int64_t>(chunk.size());
+      if (ctx->transfer->tick) ctx->transfer->tick(false);
+    }
+    return chunk;
+  }
+  return std::string();
+}
+
+inline std::string Response::readChunk(const CtxPtr& ctx) {
+  if (stream.is_injector()) {
+    vs::Injection inj(Value::undef(), Value::undef());
+    Value chunk = stream.as_injector()(inj, Value::undef(), std::string(""), Value::undef());
+    if (chunk.is_map()) {
+      Value why = getp(chunk, "error");
+      throw ctx->makeError("response_body_read",
+        why.is_string() ? why.as_string() : std::string("response: body could not be read"));
+    }
+    return chunk.is_string() ? chunk.as_string() : std::string();
+  }
+  if (bodyTaken) return std::string();
+  bodyTaken = true;
+  if (body.is_string()) return body.as_string();
+  return is_nullish(body) ? std::string() : vs::jsonify(body, 0);
 }
 
 inline Value EntityBase::runOp(CtxPtr ctx, const std::function<void()>& postDone) {

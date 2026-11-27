@@ -163,6 +163,26 @@ static void answer(int c) {
     n += (size_t)got;
   }
   if ((size_t)(buf + n - body) < want) want = (size_t)(buf + n - body);
+  // A chunked body, read to its last chunk and decoded in place.
+  if (NULL != header_of(buf, "transfer-encoding")) {
+    while (NULL == strstr(body, "\r\n0\r\n\r\n") && 0 != strncmp(body, "0\r\n\r\n", 5) &&
+           n < sizeof(buf) - 1) {
+      ssize_t got = read(c, buf + n, sizeof(buf) - 1 - n);
+      if (got <= 0) break;
+      n += (size_t)got;
+      buf[n] = '\0';
+    }
+    char* in = body;
+    want = 0;
+    for (;;) {
+      size_t size = (size_t)strtoul(in, NULL, 16);
+      char* lf = strstr(in, "\r\n");
+      if (0 == size || NULL == lf) break;
+      memmove(body + want, lf + 2, size);
+      want += size;
+      in = lf + 2 + size + 2;
+    }
+  }
   body[want] = '\0';
 
   char method[16] = "";
@@ -202,7 +222,8 @@ static void answer(int c) {
   snprintf(path, sizeof(path), "%.*s", (int)(target + plen - seg), seg);
 
   if (0 == strcmp(path, "/echo")) {
-    const char* names[] = { "user-agent", "content-type", "content-length", "connection", "host" };
+    const char* names[] = { "user-agent", "content-type", "content-length", "connection", "host",
+      "transfer-encoding" };
     voxgig_value* seen = cmap(3, "method", v_str(method), "target", v_str(target),
       "body", v_str(body));
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
@@ -315,6 +336,48 @@ static voxgig_value* seen_by(ProjectNameSDK* sdk, int port) {
 
 static size_t count_of(voxgig_value* seen) { return voxgig_as_list(seen)->len; }
 
+// A request body read from a function as it is sent, a chunk per call.
+static voxgig_value* body_part(void* ud, voxgig_value* arg) {
+  (void)arg;
+  int* at = (int*)ud;
+  static const char* PARTS[] = { "one,", "two,", "three", NULL };
+  const char* part = PARTS[*at];
+  if (NULL == part) return voxgig_new_undef();
+  (*at)++;
+  return v_str(part);
+}
+
+static PNError* no_receive(BinaryTransfer* t, Context* ctx, Response* response) {
+  (void)t; (void)ctx; (void)response;
+  return NULL;
+}
+
+// A success body left on the connection, read as it arrives.
+static char* streamed(ProjectNameSDK* sdk, const char* url, PNError** err) {
+  CtxSpec cs;
+  memset(&cs, 0, sizeof(cs));
+  cs.opname = "load";
+  Context* ctx = make_context_util(cs, sdk_get_root_ctx(sdk));
+  BinaryTransfer t;
+  memset(&t, 0, sizeof(t));
+  t.receive = no_receive;
+  ctx->transfer = &t;
+  voxgig_value* res = http_fetch(ctx, url, cmap(2, "method", v_str("GET"), "headers", v_map()), err);
+  if (NULL != *err) return NULL;
+  if (!v_is_noval(getp(res, "body")) || !voxgig_is_func(getp(res, "stream"))) return strdup("(not streamed)");
+  Response* r = response_new(res);
+  char* out = (char*)calloc(1, 1);
+  size_t len = 0;
+  uint8_t buf[7];
+  for (size_t got; 0 < (got = response_body_read(r, buf, sizeof(buf), err));) {
+    out = (char*)realloc(out, len + got + 1);
+    memcpy(out + len, buf, got);
+    len += got;
+    out[len] = '\0';
+  }
+  return out;
+}
+
 static voxgig_value* headers_of(voxgig_value* seen, size_t at) {
   return at < count_of(seen) ? getp(voxgig_as_list(seen)->items[at], "headers") : NULL;
 }
@@ -378,6 +441,41 @@ int main(void) {
   CHECK_STR_EQ(get_str(seen, "content-type"), "application/json", "the caller's header is sent");
   CHECK_STR_EQ(get_str(seen, "content-length"), "17", "the body's length is sent");
   CHECK_STR_EQ(get_str(seen, "body"), "{\"a\":1,\"b\":\"two\"}", "the body arrives intact");
+
+  // A body read from a function as it is sent: sized where the length is
+  // declared, else chunked.
+  int at = 0;
+  err = NULL;
+  res = fetch(sdk, url, cmap(3, "method", v_str("PUT"),
+    "headers", cmap(1, "content-length", v_str("13")), "body", vfn(body_part, &at)), &err);
+  seen = json_of(res);
+  CHECK(NULL == err, "a streamed body is sent");
+  CHECK_STR_EQ(get_str(seen, "content-length"), "13", "a sized streamed body declares its length");
+  CHECK_STR_EQ(get_str(seen, "body"), "one,two,three", "a sized streamed body arrives intact");
+  at = 0;
+  err = NULL;
+  res = fetch(sdk, url, cmap(3, "method", v_str("PUT"), "headers", v_map(),
+    "body", vfn(body_part, &at)), &err);
+  seen = json_of(res);
+  CHECK(NULL == err, "an unsized streamed body is sent");
+  CHECK_STR_EQ(get_str(seen, "transfer-encoding"), "chunked", "an unsized streamed body is chunked");
+  CHECK(NULL == get_str(seen, "content-length"), "a chunked body declares no length");
+  CHECK_STR_EQ(get_str(seen, "body"), "one,two,three", "a chunked body arrives intact");
+
+  // A body a transfer copies itself is left on the connection, in each framing.
+  const char* left[][2] = {
+    { "/length", "{\"framing\":\"length\"}" }, { "/chunked", "{\"framing\":\"chunked\"}" },
+    { "/close", "{\"framing\":\"close\"}" },
+  };
+  for (size_t i = 0; i < 3; i++) {
+    snprintf(url, sizeof(url), "%s%s", base, left[i][0]);
+    err = NULL;
+    char* got = streamed(sdk, url, &err);
+    CHECK(NULL == err, left[i][0]);
+    CHECK_STR_EQ(got, left[i][1], left[i][0]);
+    free(got);
+  }
+  snprintf(url, sizeof(url), "%s/echo", base);
 
   // Three framings, a 1xx, a HEAD, a status and a body that is not JSON.
   const char* framed[][2] = {

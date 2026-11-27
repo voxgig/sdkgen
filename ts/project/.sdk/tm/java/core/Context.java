@@ -34,6 +34,8 @@ public class Context {
   public Map<String, Object> reqmatch;
   // The values of the point's binary fields, lifted out of reqdata.
   public Map<String, Object> sources;
+  // A binary handle's transfer: the control's own record, counted in place.
+  public Map<String, Object> transfer;
   public Entity entity;
   public Map<String, Object> shared;
 
@@ -84,6 +86,14 @@ public class Context {
         if (tr instanceof Map) {
           this.ctrl.transfer = (Map<String, Object>) tr;
         }
+        Object pg = cm.get("progress");
+        if (pg instanceof java.util.function.Consumer) {
+          this.ctrl.progress = (java.util.function.Consumer<Map<String, Object>>) pg;
+        }
+        Object sg = cm.get("signal");
+        if (sg instanceof java.util.function.BooleanSupplier) {
+          this.ctrl.signal = (java.util.function.BooleanSupplier) sg;
+        }
       }
       else if (cv instanceof Control) {
         this.ctrl = (Control) cv;
@@ -93,6 +103,8 @@ public class Context {
         && Helpers.getCtxProp(ctxmap, "opname") == null) {
       this.ctrl = basectx.ctrl;
     }
+
+    this.transfer = this.ctrl.transfer;
 
     // Meta
     this.meta = new LinkedHashMap<>();

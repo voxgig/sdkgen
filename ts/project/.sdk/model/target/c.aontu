@@ -11,9 +11,9 @@ main: kit: target: c: {
   # Applicability tags (docs/design/feature-tags.md): this target vendors
   # the c port of @voxgig/sekreto (with voxgig/plugin under it) inside its
   # gated `feature/secrets/` container, so the `secrets` feature applies.
-  codec: tier: 'encoded'
+  codec: tier: 'streamed'
 
-  provides: { sekreto: true, schema: true }
+  provides: { sekreto: true, schema: true, binary: true }
 
   superseded: [
     'tests/runner.h'

@@ -1072,6 +1072,101 @@ class PrimaryUtilityTest {
     }
   }
 
+  // A codec section a project's corpus has not pulled yet is skipped, as is one
+  // for a codec this SDK was generated without: its model has no such point.
+  private fun runcodec(name: String, kind: String, codec: String?, subject: OmniResolver.Subject) {
+    val run = run()
+    val section = Helpers.toMapAny(Helpers.toMapAny(run.spec[name])?.get(kind))
+    Assumptions.assumeTrue(section != null,
+      "this project's test.json has no $name.$kind section")
+    Assumptions.assumeTrue(codec == null || utility().codec[codec] != null,
+      "this SDK was generated without a $codec codec")
+    val set = section!!["set"]
+    assertTrue(set is List<*> && set.isNotEmpty(), "test corpus section '$name.$kind' is EMPTY")
+    run.runset(section, subject)
+  }
+
+  // `source$` is a source built by binary.bytes, `bytes$` bytes; both latin1.
+  private fun sourced(v: Any?): Any? {
+    if (v is List<*>) return v.mapTo(mutableListOf()) { sourced(it) }
+    if (v !is Map<*, *>) return v
+    val source = v["source\$"]
+    if (source is String) {
+      return client().binary.bytes(source.toByteArray(Charsets.ISO_8859_1),
+        v["name"] as? String, v["type"] as? String)
+    }
+    val bytes = v["bytes\$"]
+    if (bytes is String) return bytes.toByteArray(Charsets.ISO_8859_1)
+    return v.entries.associateTo(linkedMapOf<String, Any?>()) { it.key.toString() to sourced(it.value) }
+  }
+
+  private fun latin1(body: Any?): Any? =
+    if (body is ByteArray) String(body, Charsets.ISO_8859_1) else body
+
+  @Test
+  fun bodyForm() = runbody("form", "form")
+
+  @Test
+  fun bodyMultipart() = runbody("multipart", "multipart")
+
+  @Test
+  fun bodyRaw() = runbody("raw", null)
+
+  private fun runbody(kind: String, codec: String?) {
+    val boundary = utility().multipartBoundary
+    utility().multipartBoundary = { _ -> "BOUNDARY" }
+    try {
+      runcodec("prepareBody", kind, codec) { args ->
+        val ctx = OmniResolver.omniCtx(args[0], client(), utility())
+        ctx.reqdata = Helpers.toMapAny(sourced(ctx.reqdata)) ?: linkedMapOf()
+        ctx.reqmatch = Helpers.toMapAny(sourced(ctx.reqmatch)) ?: linkedMapOf()
+        ctx.spec = Spec()
+        val body = latin1(utility().prepareBody(ctx))
+        val type = ctx.spec!!.headers["content-type"]
+        if (null == type) fhMap("body", body) else fhMap("type", type, "body", body)
+      }
+    } finally {
+      utility().multipartBoundary = boundary
+    }
+  }
+
+  @Test
+  fun resbodyRaw() {
+    runcodec("resultBody", "raw", "raw") { args ->
+      val ctx = OmniResolver.omniCtx(args[0], client(), utility())
+      ctx.response!!.body = sourced(ctx.response!!.body)
+      utility().resultBody(ctx)
+      val transfer = ctx.ctrl.transfer
+      if (transfer?.get("bytes") != null) transfer["bytes"] = latin1(transfer["bytes"])
+      OmniResolver.omniSyncCtx(args[0], ctx)
+      null
+    }
+  }
+
+  @Test
+  fun fetchdefEncoded() {
+    runcodec("makeFetchDef", "encoded", null) { args ->
+      val ctx = OmniResolver.omniCtx(args[0], client(), utility())
+      ctx.spec!!.body = sourced(ctx.spec!!.body)
+      val own = utility().copy()
+      own.makeUrl = { c -> c.spec!!.url }
+      ctx.utility = own
+      val fetchdef = LinkedHashMap(own.makeFetchDef(ctx))
+      fetchdef["body"] = latin1(fetchdef["body"])
+      fetchdef
+    }
+  }
+
+  // `spec$` is the context's own spec, read from the same map the context was built from.
+  @Test
+  fun cleanBinary() {
+    runcodec("clean", "binary", null) { args ->
+      val cmap = Helpers.toMapAny(sourced(args[0]))
+      val ctx = OmniResolver.omniCtx(cmap, client(), utility())
+      utility().clean(ctx, if ("spec\$" == args[1]) cmap!!["spec"] else sourced(args[1]))
+    }
+  }
+
   @Test
   fun resultHeadersBasic() {
     runsection("resultHeaders") { args ->

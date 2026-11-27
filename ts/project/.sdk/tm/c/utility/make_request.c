@@ -55,6 +55,13 @@ Response* make_request_util(Context* ctx, PNError** err) {
     out_response = response;
   }
 
+  // A source that failed while the transport read it says why; the
+  // transport's own report names only itself.
+  if (NULL != spec->plan && NULL != spec->plan->failure && NULL != out_response->err &&
+      !binary_aborted(ctx)) {
+    out_response->err = spec->plan->failure;
+  }
+
   spec_set_step(spec, "postrequest");
   ctx->response = out_response;
 

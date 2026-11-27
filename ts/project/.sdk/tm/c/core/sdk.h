@@ -146,20 +146,38 @@ voxgig_value* v_clone(voxgig_value* v);   // deep
 voxgig_value* v_share(voxgig_value* v);   // retain (shallow)
 
 // ===========================================================================
-// Binary sources (utility/binary.c)
+// Binary sources (utility/source.c)
 // ===========================================================================
 //
 // `voxgig_value` has no variant for a source or for bytes held as bytes, so
 // a source travels as a typed argument BESIDE the data (entity_create_with
 // and friends), never inside it. A string value is content, never a path.
 
+// The content of a stream or path source, read one attempt at a time. Made
+// by a plugin of the binary feature; binary_source_free releases it.
+typedef struct BinaryReader BinaryReader;
+struct BinaryReader {
+  const char* kind; // "stream" | "path"
+  int64_t size;     // -1: not known
+  bool replayable;  // may be read again for another attempt
+  bool spent;       // not replayable, and read
+  // Starts one attempt: NULL, or why it cannot.
+  PNError* (*start)(BinaryReader* r, Context* ctx);
+  // Up to n bytes into buf: their count, 0 at the end, *err on a failure.
+  size_t (*read)(BinaryReader* r, Context* ctx, uint8_t* buf, size_t n, PNError** err);
+  void (*close)(BinaryReader* r);
+  void (*destroy)(BinaryReader* r);
+};
+
 // File content a caller hands the SDK. Borrowed: data, name and type must
-// outlive the operation call that takes the source.
+// outlive the operation call that takes the source. A stream or path source
+// carries its reader instead of data; the caller owns it.
 typedef struct BinarySource {
   const uint8_t* data;
   size_t len;
   const char* name; // NULL: none
   const char* type; // NULL: none
+  BinaryReader* reader;
 } BinarySource;
 
 // A source for a binary field of a create, update or patch. A repeated name
@@ -173,8 +191,57 @@ typedef struct BinaryField {
 // its UTF-8); an empty type is no type. Nothing is copied.
 BinarySource binary_bytes(const void* data, size_t len, const char* name, const char* type);
 
-// A source as it serialises: {binary$: "bytes", size, type?}, never its bytes.
+// A source as it serialises: {binary$: <kind>, size?, type?}, never its
+// bytes, its path or its name.
 voxgig_value* binary_source_describe(const BinarySource* src);
+
+// Releases a stream or path source's reader; a bytes source holds none.
+void binary_source_free(BinarySource* src);
+
+// A caller's stream: up to n bytes into buf, their count, 0 at the end, and
+// SIZE_MAX on a failure. `user` is the caller's, borrowed.
+typedef size_t (*BinaryReadFn)(void* user, uint8_t* buf, size_t n);
+
+// The client's constructors beyond bytes, each a plugin's of the binary
+// feature: binary_feature_inactive unless the feature and plugin are active.
+// The name and type are borrowed; the path is read only by the fs plugin.
+BinarySource binary_stream(ProjectNameSDK* client, BinaryReadFn read, void* user, int64_t size,
+                           const char* name, const char* type, PNError** err);
+BinarySource binary_path(ProjectNameSDK* client, const char* path, const char* name,
+                         const char* type, PNError** err);
+
+// Whether the client's active binary feature holds a plugin.
+bool binary_has_plugin(ProjectNameSDK* client, const char* name);
+
+// A cancellation flag for ctrl.signal: the transfer stops at its next chunk
+// once *flag is non-zero. The flag is borrowed.
+voxgig_value* binary_signal(volatile int* flag);
+
+// A sink for pipe(): a chunk of len bytes, borrowed for the call; non-zero
+// stops the transfer. `user` is the caller's, borrowed.
+typedef int (*BinarySinkFn)(void* user, const uint8_t* chunk, size_t len);
+
+// What the server said of a transfer: plain data, copied out.
+typedef struct BinaryInfo {
+  int64_t status;
+  char name[256];      // "" when none
+  int64_t size;        // -1 when not known
+  char type[128];
+  char etag[128];
+  char digest[16];     // "" when none was offered
+  bool verified;
+  bool ranged;
+  int64_t start, end, total; // total -1 when not known
+} BinaryInfo;
+
+// A download as it arrives (the stream plugin). Its last read verifies the
+// length and the digest. Owned by the caller: binary_read_stream_free.
+typedef struct BinaryReadStream BinaryReadStream;
+// Up to n bytes into buf: their count, 0 at the end, *err on a failure.
+size_t binary_read_stream_read(BinaryReadStream* rs, uint8_t* buf, size_t n, PNError** err);
+bool binary_read_stream_info(BinaryReadStream* rs, BinaryInfo* out);
+void binary_read_stream_cancel(BinaryReadStream* rs);
+void binary_read_stream_free(BinaryReadStream* rs);
 
 // A slot the entity component derived from the model: the action whose
 // points move its bytes ("" for the entity's own), and the operations that
@@ -196,18 +263,139 @@ typedef struct BinaryHandle {
 
 // The handle of slot `slot` (NULL: the entity's own, "").
 BinaryHandle entity_binary(Entity* e, const char* slot);
-// The whole body, within maxBuffer. Malloc'd, *len bytes, owned by the
-// caller; an empty body is a zero-length buffer, NULL only with *err set.
-// `opts` may be NULL; a `range` in it needs the binary feature.
+// `opts` and `ctrl` are maps, each may be NULL. opts: range ({start,
+// length} or {last}), acceptWhole, ifMatch, ifNoneMatch, overwrite, name,
+// digest. ctrl: the caller's explain and throw, `progress` (a function
+// value given {slot, direction, count, total, attempt, restarted}) and
+// `signal` (binary_signal). Without the binary feature only bytes() and
+// put() of in-memory content answer.
+
+// The whole body, or one range of it, within maxBuffer. Malloc'd, *len
+// bytes, owned by the caller; an empty body is a zero-length buffer, NULL
+// only with *err set.
 uint8_t* binary_handle_bytes(BinaryHandle* h, voxgig_value* opts, voxgig_value* ctrl,
                              size_t* len, PNError** err);
 // Sends the source as the slot's body; resolves to the entity.
-Entity* binary_handle_put(BinaryHandle* h, BinarySource source, voxgig_value* ctrl,
-                          PNError** err);
-// Each needs the binary feature: always an error in core.
-PNError* binary_handle_save(BinaryHandle* h);
-PNError* binary_handle_stream(BinaryHandle* h);
-PNError* binary_handle_open(BinaryHandle* h);
+Entity* binary_handle_put(BinaryHandle* h, BinarySource source, voxgig_value* opts,
+                          voxgig_value* ctrl, PNError** err);
+// The body as it arrives (stream plugin); binary_handle_open is the same reader.
+BinaryReadStream* binary_handle_stream(BinaryHandle* h, voxgig_value* opts, voxgig_value* ctrl,
+                                       PNError** err);
+BinaryReadStream* binary_handle_open(BinaryHandle* h, voxgig_value* opts, voxgig_value* ctrl,
+                                     PNError** err);
+// The body handed to sink a chunk at a time (stream plugin).
+Entity* binary_handle_pipe(BinaryHandle* h, BinarySinkFn sink, void* user, voxgig_value* opts,
+                           voxgig_value* ctrl, PNError** err);
+// The body written to the caller's path, or under the server's name made
+// safe inside dir (fs plugin). Both paths are borrowed.
+Entity* binary_handle_save(BinaryHandle* h, const char* path, voxgig_value* opts,
+                           voxgig_value* ctrl, PNError** err);
+Entity* binary_handle_save_into(BinaryHandle* h, const char* dir, voxgig_value* opts,
+                                voxgig_value* ctrl, PNError** err);
+// The last completed transfer of this slot: false when there is none.
+bool binary_handle_info(BinaryHandle* h, BinaryInfo* out);
+
+// ---- the binary feature's seam ----------------------------------------------
+
+// A handle's call, as the feature receives it.
+typedef struct BinaryCall {
+  Entity* entity;
+  const char* slot;
+  const char* op;
+  voxgig_value* select;
+  const char* direction; // "read" | "write"
+} BinaryCall;
+
+// What the active binary feature answers on the client; NULL without it.
+typedef struct BinaryApi {
+  void* feature;
+  bool (*has)(void* feature, const char* plugin);
+  BinarySource (*stream_source)(void* feature, Context* ctx, BinaryReadFn read, void* user,
+                                int64_t size, const char* name, const char* type, PNError** err);
+  BinarySource (*path_source)(void* feature, Context* ctx, const char* path, const char* name,
+                              const char* type, PNError** err);
+  uint8_t* (*bytes)(void* feature, BinaryCall* call, voxgig_value* opts, voxgig_value* ctrl,
+                    size_t* len, PNError** err);
+  Entity* (*put)(void* feature, BinaryCall* call, BinarySource source, voxgig_value* opts,
+                 voxgig_value* ctrl, PNError** err);
+  BinaryReadStream* (*stream)(void* feature, BinaryCall* call, voxgig_value* opts,
+                              voxgig_value* ctrl, PNError** err);
+  Entity* (*pipe)(void* feature, BinaryCall* call, BinarySinkFn sink, void* user,
+                  voxgig_value* opts, voxgig_value* ctrl, PNError** err);
+  Entity* (*save)(void* feature, BinaryCall* call, const char* path, voxgig_value* opts,
+                  voxgig_value* ctrl, PNError** err);
+  Entity* (*save_into)(void* feature, BinaryCall* call, const char* dir, voxgig_value* opts,
+                       voxgig_value* ctrl, PNError** err);
+  bool (*info)(void* feature, Entity* entity, const char* slot, BinaryInfo* out);
+} BinaryApi;
+
+// The transfer record: the handle's call, as the operation's own pipeline
+// sees it (ctx->transfer). Owned by the call that made it.
+typedef struct BinaryTransfer BinaryTransfer;
+struct BinaryTransfer {
+  const char* slot;
+  const char* direction;
+  int64_t count;
+  int64_t total;   // -1: not known
+  int attempt;
+  int64_t status;
+  bool ranged;
+  int64_t start, length, last; // last > 0: the last bytes
+  const char* if_match;
+  const char* if_none_match;
+  bool accept_whole;
+  char* repr_digest;
+  BinaryInfo info;
+  bool has_info;
+  // The feature's copy of a response body, called by the raw reader.
+  PNError* (*receive)(BinaryTransfer* t, Context* ctx, Response* response);
+  void (*tick)(BinaryTransfer* t, bool final);
+  void* feature;
+};
+
+// The record as a function value for ctrl.transfer, and back: NULL for any
+// other value. The value holds the record, borrowed.
+voxgig_value* binary_transfer_value(BinaryTransfer* t);
+BinaryTransfer* binary_transfer_of(voxgig_value* v);
+
+// Whether ctrl.signal says stop.
+bool binary_aborted(Context* ctx);
+
+// A response body as it arrives: a transport's `stream`, else its whole body.
+// Up to n bytes into buf: their count, 0 at the end, *err on a failure.
+size_t response_body_read(Response* r, uint8_t* buf, size_t n, PNError** err);
+void response_body_cancel(Response* r);
+
+// A body streamed from its parts, part by part per attempt (7.4). Literal
+// parts are owned by the plan; sources are the caller's.
+typedef struct BodyPlanPart {
+  const uint8_t* data;
+  size_t len;
+  BinarySource source; // reader set: a source part
+} BodyPlanPart;
+typedef struct BodyPlan {
+  BodyPlanPart* parts;
+  size_t n;
+  char* type;
+  // What a source failed with while the transport read it.
+  PNError* failure;
+  Context* ctx;
+  size_t at;
+  size_t off;
+  bool opened;
+} BodyPlan;
+
+BodyPlan* body_plan_new(const char* type);
+// A literal part, copied; a source part, borrowed.
+void body_plan_add_bytes(BodyPlan* plan, const void* data, size_t len);
+void body_plan_add_source(BodyPlan* plan, BinarySource source);
+int64_t body_plan_size(const BodyPlan* plan); // -1: not known
+bool body_plan_replayable(const BodyPlan* plan);
+bool body_plan_spent(const BodyPlan* plan);
+// One attempt: counts into ctx->transfer as it reads.
+PNError* body_plan_open(BodyPlan* plan, Context* ctx);
+size_t body_plan_read(BodyPlan* plan, uint8_t* buf, size_t n, PNError** err);
+voxgig_value* body_plan_describe(const BodyPlan* plan);
 
 // ===========================================================================
 // Control (mirrors core/control.rs)
@@ -220,6 +408,10 @@ typedef struct Control {
   voxgig_value* explain; // Map when supplied, else Noval
   char* actor;
   voxgig_value* paging;  // Map when supplied, else Noval
+  // A binary feature transfer's record, else NULL (borrowed from the handle).
+  BinaryTransfer* record;
+  // A function value answering true once the caller cancels, else Noval.
+  voxgig_value* signal;
   // A binary handle's {slot, direction}: Map when supplied, else Noval. A
   // read leaves the body under `bytes`, a string holding them.
   voxgig_value* transfer;
@@ -283,6 +475,8 @@ struct Spec {
   // List: the query parameters prepare_auth placed, the credential the
   // request sends and the entity's match leaves out.
   voxgig_value* authquery;
+  // A body that streams from its sources, in place of `body`.
+  BodyPlan* plan;
 };
 
 Spec* spec_new(voxgig_value* specmap);
@@ -309,6 +503,14 @@ struct Response {
   bool unreadable;
   // Set by a transport that stopped reading a success body past maxBuffer.
   bool overflow;
+  // The transport contract's reader of the body (a function value: each
+  // call answers the next chunk, or Noval at the end; called with "cancel"
+  // it releases the body), else Noval.
+  voxgig_value* stream;
+  // Where response_body_read is in the chunk it holds.
+  voxgig_value* pending;
+  size_t pending_at;
+  bool body_taken;
 };
 
 Response* response_new(voxgig_value* resmap);
@@ -455,6 +657,8 @@ typedef struct EntityVT {
                         voxgig_value* ctrl, PNError** err);
   // The entity's binary slots, sorted by name: *n of them, NULL when none.
   const BinarySlotDef* (*binary_slots)(Entity*, size_t* n);
+  // The client the entity is bound to.
+  ProjectNameSDK* (*client)(Entity*);
 } EntityVT;
 
 // The vtable calls, NULL-safe for an entity whose vtable predates them.
@@ -546,6 +750,8 @@ struct Context {
   // `lifted` then maps each name lifted from the data to its value.
   bool sources_lifted;
   voxgig_value* lifted;
+  // A binary feature transfer's record (ctrl->record), else NULL.
+  BinaryTransfer* transfer;
 };
 
 Context* context_new(CtxSpec spec, Context* basectx);
@@ -577,6 +783,8 @@ struct ProjectNameSDK {
   size_t features_len;
   size_t features_cap;
   Context* rootctx;
+  // The active binary feature's answers, else NULL.
+  BinaryApi* binary;
 };
 
 // Feature-list mutation (used by feature_add).
@@ -696,7 +904,7 @@ bool graphql_errors_util(Context* ctx);
 SdkResult* result_basic_util(Context* ctx);
 SdkResult* result_body_util(Context* ctx);
 
-// ---- body codecs (utility/binary.c, utility/codec/*.c) ----------------------
+// ---- body codecs (utility/source.c, utility/codec/*.c) ----------------------
 
 // An encoder: the content type in *type (malloc'd) and the body, a string
 // holding the bytes; NULL with *err set on a refusal.
@@ -794,6 +1002,7 @@ Feature* feature_audit_new(void);
 Feature* feature_clienttrack_new(void);
 Feature* feature_rbac_new(void);
 Feature* feature_netsim_new(void);
+Feature* feature_binary_new(void);
 
 // Test-support: snapshot a feature's activity counters (Noval if the feature
 // exposes none). Backed by the optional FeatureVT.track slot.

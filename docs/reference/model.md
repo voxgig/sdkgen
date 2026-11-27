@@ -114,7 +114,7 @@ name there that the point does not declare binary is refused. A target with
 no type for a file's content, such as a `Blob`, builds a source from bytes or
 a string alone.
 
-A target at the `streamed` tier also carries the
+Every bundled SDK target is also at the `streamed` tier, and carries the
 [`binary` feature](./features.md#binary). With it on, the same handle reads
 a range, streams, saves to a file and uploads from a stream or a file at
 constant memory, and verifies what it downloads. A target below `streamed`

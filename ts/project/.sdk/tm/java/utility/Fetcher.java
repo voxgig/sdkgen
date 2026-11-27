@@ -226,6 +226,13 @@ public final class Fetcher {
     else if (body instanceof InputStream) {
       InputStream stream = (InputStream) body;
       bodyPublisher = HttpRequest.BodyPublishers.ofInputStream(() -> stream);
+      // The client sets the length itself: a declared one makes the body
+      // fixed-length rather than chunked.
+      Object declared = Struct.getprop(fetchdef.get("headers"), "content-length", null);
+      if (declared instanceof String && ((String) declared).matches("\\d{1,18}")) {
+        bodyPublisher = HttpRequest.BodyPublishers.fromPublisher(bodyPublisher,
+            Long.parseLong((String) declared));
+      }
     }
 
     HttpRequest.Builder reqb;
@@ -240,7 +247,7 @@ public final class Fetcher {
     Object headersRaw = fetchdef.get("headers");
     if (headersRaw instanceof Map) {
       for (Map.Entry<String, Object> h : ((Map<String, Object>) headersRaw).entrySet()) {
-        if (h.getValue() instanceof String) {
+        if (h.getValue() instanceof String && !"content-length".equalsIgnoreCase(h.getKey())) {
           if ("user-agent".equalsIgnoreCase(h.getKey())) {
             hasUA = true;
           }
