@@ -36,6 +36,50 @@ local function header_get(headers, name)
 end
 
 
+-- A next link is a URL or an absolute path; anything else is a cursor.
+local function is_url(nxt)
+  if type(nxt) ~= "string" then
+    return false
+  end
+  return string.match(nxt, "^%a[%w+.-]*://") ~= nil or string.sub(nxt, 1, 1) == "/"
+end
+
+
+local function origin_of(text)
+  return string.match(text or "", "^%a[%w+.-]*://[^/?#]*") or ""
+end
+
+
+local function unescape(text)
+  text = string.gsub(text, "+", " ")
+  return (string.gsub(text, "%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end))
+end
+
+
+-- The request goes to the link's path and query on the SDK's own origin, so a
+-- credential never follows a link to another host.
+local function follow(spec, nxt)
+  local link = string.sub(nxt, #origin_of(nxt) + 1)
+  link = string.match(link, "^[^#]*")
+  local path, rawquery = string.match(link, "^([^?]*)%??(.*)$")
+
+  local query = {}
+  for pair in string.gmatch(rawquery or "", "[^&]+") do
+    local key, val = string.match(pair, "^([^=]*)=?(.*)$")
+    query[unescape(key)] = unescape(val)
+  end
+  for _, key in ipairs(spec.authquery or {}) do
+    query[key] = spec.query[key]
+  end
+
+  spec.base = origin_of(spec.base)
+  spec.prefix = ""
+  spec.path = path or ""
+  spec.suffix = ""
+  spec.query = query
+end
+
+
 function PagingFeature.new()
   local self = setmetatable(BaseFeature.new(), PagingFeature)
   self.version = "0.0.1"
@@ -95,6 +139,8 @@ function PagingFeature:PreRequest(ctx)
 
   if paging["cursor"] ~= nil then
     spec.query[cursor_param] = paging["cursor"]
+  elseif is_url(paging["next"]) then
+    follow(spec, paging["next"])
   elseif spec.query[page_param] == nil then
     -- A record written back by PreResult holds the page just fetched as
     -- "page" and the one to fetch as "nextPage", so nextPage wins.
@@ -229,6 +275,10 @@ function PagingFeature:PreResult(ctx)
   if type(body) == "table" then
     if body["next"] ~= nil and paging.next == nil then
       paging.next = body["next"]
+    end
+    local bnext = body["next"]
+    if (type(bnext) == "string" or type(bnext) == "number") and not is_url(bnext) then
+      paging.cursor = bnext
     end
     if body["next_cursor"] ~= nil then
       paging.cursor = body["next_cursor"]

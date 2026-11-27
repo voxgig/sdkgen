@@ -31,7 +31,11 @@ class StreamingFeature : BaseFeature("streaming", "0.0.1", true) {
     if (!this.active || !streamable(ctx)) {
       return
     }
+    // A failed result keeps no stream, so the entity's stream raises its error.
     val result = ctx.result ?: return
+    if (result.err != null) {
+      return
+    }
 
     result.streaming = true
     result.stream = Supplier { iterate(result) }

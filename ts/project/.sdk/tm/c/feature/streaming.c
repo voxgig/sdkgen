@@ -105,7 +105,8 @@ static void streaming_init(Feature* f, Context* ctx, voxgig_value* options) {
 
 static void streaming_pre_result(StreamingFeature* sf, Context* ctx) {
   if (!sf->active || !streamable_op(sf->options, ctx->op->name)) return;
-  if (!ctx->result) return;
+  // A failed result keeps no stream, so the entity's stream raises its error.
+  if (!ctx->result || ctx->result->err) return;
 
   StreamUd* ud = (StreamUd*)calloc(1, sizeof(StreamUd));
   ud->options = sf->options;

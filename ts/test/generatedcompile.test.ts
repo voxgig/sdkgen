@@ -12181,6 +12181,33 @@ const PAGING_STREAMING_TESTS = {
   rust: ['feature_paging_body_next_is_sent_as_the_cursor', 'feature_paging_body_next_url_is_the_next_request',
     'feature_paging_link_next_url_is_the_next_request', 'feature_streaming_failed_result_is_not_streamed',
     'feature_streaming_empty_list_streams_nothing'],
+  c: ['test_paging_body_next_is_sent_as_the_cursor', 'test_paging_body_next_url_is_the_next_request',
+    'test_paging_link_next_url_is_the_next_request', 'test_streaming_failed_result_is_not_streamed',
+    'test_streaming_empty_list_streams_nothing'],
+  cpp: ['paging_bodyNextIsSentAsTheCursor', 'paging_bodyNextUrlIsTheNextRequest',
+    'paging_linkNextUrlIsTheNextRequest', 'streaming_failedResultIsNotStreamed',
+    'streaming_emptyListStreamsNothing'],
+  clojure: ['paging-body-next-is-sent-as-the-cursor', 'paging-body-next-url-is-the-next-request',
+    'paging-link-next-url-is-the-next-request', 'streaming-failed-result-is-not-streamed',
+    'streaming-empty-list-streams-nothing'],
+  kotlin: ['paging_bodyNextIsSentAsTheCursor', 'paging_bodyNextUrlIsTheNextRequest',
+    'paging_linkNextUrlIsTheNextRequest', 'streaming_failedResultIsNotStreamed',
+    'streaming_emptyListStreamsNothing'],
+  lua: ['a body next that is not a URL is sent back as the cursor', 'a body next URL is the next request',
+    'a Link next URL is the next request', 'a failed result keeps no stream', 'an empty list streams nothing'],
+  elixir: ['paging body next that is not a URL is sent back as the cursor',
+    'paging body next URL is the next request', 'paging Link next URL is the next request',
+    'streaming keeps no stream on a failed result', 'streaming an empty list streams nothing'],
+  ocaml: ['paging.body_next_is_the_cursor', 'paging.body_next_url_is_the_next_request',
+    'paging.link_next_url_is_the_next_request', 'streaming.failed_result_not_streamed',
+    'streaming.empty_list_streams_nothing'],
+  zig: ['feature paging: a body next is sent back as the cursor',
+    'feature paging: a body next URL is the next request', 'feature paging: a Link next URL is the next request',
+    'feature streaming: a failed result keeps no stream', 'feature streaming: an empty list streams nothing'],
+}
+
+function escre(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
 const PAGING_STREAMING_LANES: {
@@ -12190,6 +12217,10 @@ const PAGING_STREAMING_LANES: {
   command: (sdkroot: string) =>
     { bin: string, args: string[], env?: NodeJS.ProcessEnv, timeout?: number } | null,
   passed: (out: string, name: string) => boolean,
+  // The runner has no filter, so the rest of the suite decides its exit.
+  whole?: boolean,
+  // A report the run leaves on disk, read beside its output.
+  report?: (sdkroot: string) => string,
 }[] = [
   {
     target: 'csharp',
@@ -12227,6 +12258,87 @@ const PAGING_STREAMING_LANES: {
     },
     passed: (out, name) => new RegExp('^test ' + name + ' \\.\\.\\. ok$', 'm').test(out),
   },
+  {
+    target: 'c',
+    needs: 'make and a C compiler',
+    prepare: (sdkroot) => {
+      const built = run(toolchain('make')!, ['CC=' + (toolchain('gcc') || 'cc'), 'tests/feature_test.out'], sdkroot)
+      return built.ok ? null : 'the generated feature suite does not compile:\n' + tail(built.out)
+    },
+    command: () => null == toolchain('make') || null == toolchain('gcc') ? null
+      : { bin: Path.join('tests', 'feature_test.out'), args: [] },
+    // The suite counts its failures and exits non-zero on one, so a named
+    // test that ran in a passing run passed.
+    passed: (out, name) => new RegExp('^ran ' + name + '$', 'm').test(out) &&
+      /: \d+ checks, 0 failed/.test(out),
+  },
+  {
+    target: 'cpp',
+    needs: 'make and a C++ compiler',
+    prepare: (sdkroot) => {
+      const built = run(toolchain('make')!, ['CXX=' + cleanCxx(), 'test/feature_test.out'], sdkroot)
+      return built.ok ? null : 'the generated feature suite does not compile:\n' + tail(built.out)
+    },
+    command: () => null == toolchain('make') || null == cleanCxx() ? null
+      : { bin: Path.join('test', 'feature_test.out'), args: [] },
+    passed: (out, name) => new RegExp('^ran ' + name + '$', 'm').test(out) &&
+      /feature_test: \d+ tests, \d+ checks, 0 fail/.test(out),
+  },
+  {
+    target: 'clojure',
+    needs: 'the Clojure CLI',
+    command: () => {
+      const clj = toolchain('clojure')
+      return null == clj ? null : { bin: clj, args: ['-M:test', '--sdk-only'] }
+    },
+    // The runner runs every suite and names only failing checks, and every
+    // feature is generated, so none of these skips: a run that reached its
+    // summary with no FAIL line for one passed it, whatever else failed.
+    whole: true,
+    passed: (out, name) => /^SDK: PASS \d+ {2}FAIL \d+$/m.test(out) &&
+      !new RegExp('^FAIL ' + name + ' ', 'm').test(out),
+  },
+  {
+    target: 'kotlin',
+    needs: 'gradle (which resolves the Kotlin plugin from the network)',
+    command: () => {
+      const gradle = gradleTest('*FeatureTest.paging_*')
+      return null == gradle ? null
+        : { ...gradle, args: [...gradle.args, '--tests', '*FeatureTest.streaming_*'] }
+    },
+    report: (sdkroot) => junitReport(sdkroot, 'FeatureTest'),
+    passed: (out, name) => new RegExp('<testcase name="' + name + '\\(\\)"').test(out) &&
+      /<testsuite name="[^"]*\.FeatureTest" tests="[1-9]\d*" skipped="0" failures="0" errors="0"/.test(out),
+  },
+  {
+    target: 'lua',
+    needs: 'lua with busted',
+    command: () => busted(['-o', 'TAP', 'test/feature_test.lua']),
+    passed: (out, name) => new RegExp('^ok \\d+ - .*' + escre(name) + '$', 'm').test(out),
+  },
+  {
+    target: 'elixir',
+    needs: 'elixir + mix',
+    command: () => mixTest([Path.join('test', 'feature_test.exs'), '--trace']),
+    passed: (out, name) => new RegExp('^\\s*\\* test ' + escre(name) + ' \\(', 'm').test(out) &&
+      exunitPassed().test(out),
+  },
+  {
+    target: 'ocaml',
+    needs: 'ocamlc, make and a C compiler',
+    command: () => ocamlMake('test-sdk'),
+    // The runner names only failing tests; a run with none failed them all.
+    passed: (out, name) => /^SDK PASS [1-9]\d* {2}FAIL 0$/m.test(out) &&
+      !out.includes(name + ' :: '),
+  },
+  {
+    target: 'zig',
+    needs: 'zig 0.16',
+    command: () => zigTest('feature '),
+    // The runner names only failing tests; a run with every test passed
+    // passed these.
+    passed: (out, name) => /\b([1-9]\d*)\/\1 tests passed/.test(out) && !out.includes(name + "' failed"),
+  },
 ]
 
 
@@ -12257,11 +12369,13 @@ describe('paging walks and streaming errors in each target\'s feature suite', ()
       const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
       ok(null == notready, lane.target + ': ' + notready)
 
-      const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env, cmd.timeout)
+      const done = run(cmd.bin, cmd.args, sdkroot, cmd.env, cmd.timeout)
+      const ran = null == lane.report ? done : { ...done, out: done.out + '\n' + lane.report(sdkroot) }
       if (ran.unlaunchable || ran.timedOut) {
         return t.skip(lane.target + ': the toolchain could not run here: ' + tail(ran.out, 3))
       }
-      ok(ran.ok, 'the generated ' + lane.target + ' feature suite FAILED:\n' + tail(ran.out, 60))
+      ok(ran.ok || true === lane.whole,
+        'the generated ' + lane.target + ' feature suite FAILED:\n' + tail(ran.out, 60))
       for (const name of PAGING_STREAMING_TESTS[lane.target]) {
         ok(lane.passed(ran.out, name), lane.target + ': ' + name + ' did not pass:\n' +
           tail(ran.out))

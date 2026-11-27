@@ -17,6 +17,7 @@ const sup = @import("support.zig");
 const Value = h.Value;
 const Context = types.Context;
 const Feature = types.Feature;
+const Spec = @import("../core/spec.zig").Spec;
 
 fn lowerAlloc(s: []const u8) []const u8 {
     const buf = h.A().alloc(u8, s.len) catch return s;
@@ -37,6 +38,78 @@ fn link_next(link: []const u8) ?[]const u8 {
         }
     }
     return null;
+}
+
+// The length of a URL's scheme and authority, or zero when it has none.
+fn origin_len(text: []const u8) usize {
+    if (text.len == 0 or !std.ascii.isAlphabetic(text[0])) return 0;
+    var i: usize = 1;
+    while (i < text.len and (std.ascii.isAlphanumeric(text[i]) or text[i] == '+' or text[i] == '.' or text[i] == '-')) i += 1;
+    if (!std.mem.startsWith(u8, text[i..], "://")) return 0;
+    var j: usize = i + 3;
+    while (j < text.len and text[j] != '/' and text[j] != '?' and text[j] != '#') j += 1;
+    return j;
+}
+
+// A next link is a URL or an absolute path; anything else is a cursor.
+fn is_url(next: Value) bool {
+    return switch (next) {
+        .string => |s| origin_len(s) > 0 or (s.len > 0 and s[0] == '/'),
+        else => false,
+    };
+}
+
+fn unescape(text: []const u8) []const u8 {
+    const buf = h.A().alloc(u8, text.len) catch return text;
+    var o: usize = 0;
+    var i: usize = 0;
+    while (i < text.len) : (i += 1) {
+        const c = text[i];
+        if (c == '+') {
+            buf[o] = ' ';
+        } else if (c == '%' and i + 2 < text.len) {
+            if (std.fmt.parseInt(u8, text[i + 1 .. i + 3], 16)) |b| {
+                buf[o] = b;
+                i += 2;
+            } else |_| {
+                buf[o] = c;
+            }
+        } else {
+            buf[o] = c;
+        }
+        o += 1;
+    }
+    return buf[0..o];
+}
+
+// The request goes to the link's path and query on the SDK's own origin, so a
+// credential never follows a link to another host.
+fn follow(sp: *Spec, next: []const u8) void {
+    var rest = next[origin_len(next)..];
+    if (std.mem.indexOfScalar(u8, rest, '#')) |at| rest = rest[0..at];
+    const mark = std.mem.indexOfScalar(u8, rest, '?');
+    const path = if (mark) |m| rest[0..m] else rest;
+    const rawquery = if (mark) |m| rest[m + 1 ..] else "";
+
+    const query = h.omap();
+    var it = std.mem.splitScalar(u8, rawquery, '&');
+    while (it.next()) |pair| {
+        if (pair.len == 0) continue;
+        if (std.mem.indexOfScalar(u8, pair, '=')) |eq| {
+            h.setp(query, unescape(pair[0..eq]), h.vstr(unescape(pair[eq + 1 ..])));
+        } else {
+            h.setp(query, unescape(pair), h.vstr(""));
+        }
+    }
+    for (sp.authquery) |key| {
+        h.setp(query, key, h.getp(sp.query, key));
+    }
+
+    sp.base = sp.base[0..origin_len(sp.base)];
+    sp.prefix = "";
+    sp.path = path;
+    sp.suffix = "";
+    sp.query = query;
 }
 
 fn header_num(headers: Value, name: []const u8, paging: Value, key: []const u8) void {
@@ -111,8 +184,11 @@ pub const PagingFeature = struct {
         }
 
         const cursor = h.getp(paging, "cursor");
+        const next = h.getp(paging, "next");
         if (!h.is_noval(cursor)) {
             h.setp(query, cursor_param, cursor);
+        } else if (is_url(next)) {
+            follow(sp, next.string);
         } else if (h.is_noval(h.getp(query, page_param))) {
             // A record written back by pre_result holds the page just fetched
             // as "page" and the one to fetch as "nextPage", so nextPage wins.
@@ -125,8 +201,8 @@ pub const PagingFeature = struct {
             }
         }
 
-        if (!h.is_noval(h.getp(self.options, "limit")) and h.is_noval(h.getp(query, limit_param))) {
-            h.setp(query, limit_param, h.vnum(sup.fopt_int(self.options, "limit", 0)));
+        if (!h.is_noval(h.getp(self.options, "limit")) and h.is_noval(h.getp(sp.query, limit_param))) {
+            h.setp(sp.query, limit_param, h.vnum(sup.fopt_int(self.options, "limit", 0)));
         }
     }
 
@@ -263,8 +339,9 @@ pub const PagingFeature = struct {
         // Body-level signals; snake_case forms are read first so camelCase wins.
         if (body == .object) {
             const next = h.getp(body, "next");
-            if (!h.is_noval(next) and h.is_noval(h.getp(paging, "next"))) {
-                h.setp(paging, "next", next);
+            if (!h.is_noval(next)) {
+                if (h.is_noval(h.getp(paging, "next"))) h.setp(paging, "next", next);
+                if (!is_url(next)) h.setp(paging, "cursor", next);
             }
             const snake_cursor = h.getp(body, "next_cursor");
             if (!h.is_noval(snake_cursor)) {

@@ -64,6 +64,8 @@ class PagingFeature extends BaseFeature("paging", "0.0.1", true) {
     val cursor = paging.get("cursor")
     if (cursor != null) {
       spec.query.put(cursorParam, cursor)
+    } else if (PagingFeature.isUrl(paging.get("next"))) {
+      PagingFeature.follow(spec, paging.get("next").asInstanceOf[String])
     } else if (spec.query.get(pageParam) == null) {
       // A record written back by preResult holds the page just fetched as
       // "page" and the one to fetch as "nextPage", so nextPage wins.
@@ -199,8 +201,13 @@ class PagingFeature extends BaseFeature("paging", "0.0.1", true) {
     body match {
       case bm0: JMap[_, _] =>
         val bm = bm0.asInstanceOf[JMap[String, Object]]
-        if (bm.get("next") != null && paging.get("next") == null) {
-          paging.put("next", bm.get("next"))
+        if (bm.get("next") != null) {
+          if (paging.get("next") == null) {
+            paging.put("next", bm.get("next"))
+          }
+          if (!PagingFeature.isUrl(bm.get("next"))) {
+            paging.put("cursor", bm.get("next"))
+          }
         }
         if (bm.get("next_cursor") != null) {
           paging.put("cursor", bm.get("next_cursor"))
@@ -305,4 +312,50 @@ class PagingFeature extends BaseFeature("paging", "0.0.1", true) {
       case _ =>
     }
   }
+}
+
+
+object PagingFeature {
+  private val Origin = Pattern.compile("^[a-z][a-z0-9+.-]*://[^/?#]*", Pattern.CASE_INSENSITIVE)
+
+  private def originOf(text: String): String = {
+    val m = Origin.matcher(text)
+    if (m.find()) m.group() else ""
+  }
+
+  // A next link is a URL or an absolute path; anything else is a cursor.
+  def isUrl(next: Object): Boolean = next match {
+    case s: String => originOf(s).nonEmpty || s.startsWith("/")
+    case _ => false
+  }
+
+  // The request goes to the link's path and query on the SDK's own origin, so
+  // a credential never follows a link to another host.
+  def follow(spec: SCALAPACKAGE.core.Spec, next: String): Unit = {
+    val link = next.substring(originOf(next).length).split("#", 2)(0)
+    val mark = link.indexOf('?')
+    val path = if (mark < 0) link else link.substring(0, mark)
+    val rawquery = if (mark < 0) "" else link.substring(mark + 1)
+
+    val query = new LinkedHashMap[String, Object]()
+    for (pair <- rawquery.split("&") if pair.nonEmpty) {
+      val eq = pair.indexOf('=')
+      val key = if (eq < 0) pair else pair.substring(0, eq)
+      val value = if (eq < 0) "" else pair.substring(eq + 1)
+      query.put(unescape(key), unescape(value))
+    }
+    if (spec.authquery != null) {
+      spec.authquery.forEach(key => query.put(key, spec.query.get(key)))
+    }
+
+    spec.base = originOf(if (spec.base == null) "" else spec.base)
+    spec.prefix = ""
+    spec.path = path
+    spec.suffix = ""
+    spec.query = query
+  }
+
+  private def unescape(text: String): String =
+    try java.net.URLDecoder.decode(text, java.nio.charset.StandardCharsets.UTF_8)
+    catch { case _: IllegalArgumentException => text }
 }

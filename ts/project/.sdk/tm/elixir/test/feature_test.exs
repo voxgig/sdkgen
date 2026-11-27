@@ -881,6 +881,67 @@ defmodule ProjectName.FeatureTest do
     end
   end
 
+  # The documented hasMore loop, one request per page.
+  defp paging_walk(reply) do
+    {server, calls} = FH.recording_server(fn n, _fd -> {reply.(n), nil} end)
+    h = harness([fspec("paging")], %{server: server})
+    paging = S.jm([])
+    ctrl = S.jm(["paging", paging])
+    FH.op(h, %{op: "list", path: "/w", ctrl: ctrl})
+
+    Enum.reduce_while(1..3, nil, fn _, _ ->
+      if S.getprop(paging, "hasMore") == true and S.size(calls) < 4 do
+        FH.op(h, %{op: "list", path: "/w", ctrl: ctrl})
+        {:cont, nil}
+      else
+        {:halt, nil}
+      end
+    end)
+
+    {for(i <- 0..(S.size(calls) - 1), do: call_url(calls, i)), paging}
+  end
+
+  test "paging body next that is not a URL is sent back as the cursor" do
+    if has?("paging") do
+      pages = ["c3", "c6", nil]
+      {urls, paging} = paging_walk(fn n -> FH.make_response(200, H.deep(%{"next" => Enum.at(pages, n - 1)})) end)
+      assert urls == ["http://api.test/w?page=1", "http://api.test/w?cursor=c3", "http://api.test/w?cursor=c6"]
+      assert S.getprop(paging, "hasMore") == false
+    end
+  end
+
+  test "paging body next URL is the next request" do
+    if has?("paging") do
+      pages = ["https://elsewhere.test/v2/w?cursor=c%2F3&limit=3", "/v2/w?cursor=c6", nil]
+      {urls, paging} = paging_walk(fn n -> FH.make_response(200, H.deep(%{"next" => Enum.at(pages, n - 1)})) end)
+
+      assert urls == [
+               "http://api.test/w?page=1",
+               "http://api.test/v2/w?cursor=c%2F3&limit=3",
+               "http://api.test/v2/w?cursor=c6"
+             ]
+
+      assert S.getprop(paging, "hasMore") == false
+    end
+  end
+
+  test "paging Link next URL is the next request" do
+    if has?("paging") do
+      links = ["<http://api.test/w?after=b3>; rel=\"next\"", "</w?after=b6>; rel=\"next\""]
+
+      {urls, paging} =
+        paging_walk(fn n ->
+          case Enum.at(links, n - 1) do
+            nil -> FH.make_response(200, H.deep([]))
+            link -> FH.make_response(200, H.deep([]), H.deep(%{"link" => link}))
+          end
+        end)
+
+      assert urls == ["http://api.test/w?page=1", "http://api.test/w?after=b3", "http://api.test/w?after=b6"]
+      assert S.getprop(paging, "hasMore") == false
+    end
+  end
+
   test "paging non-list op is not paged" do
     if has?("paging") do
       {server, calls} = FH.recording_server()
@@ -915,6 +976,25 @@ defmodule ProjectName.FeatureTest do
       h = harness([fspec("streaming", %{"chunkSize" => 2})], %{server: server})
       res = FH.op(h, %{op: "list", path: "/w"})
       assert S.getprop(res.result, "stream").() == [[1, 2], [3, 4], [5]]
+    end
+  end
+
+  test "streaming keeps no stream on a failed result" do
+    if has?("streaming") do
+      {server, _calls} = FH.recording_server(fn _n, _fd -> {FH.make_response(503, H.deep([])), nil} end)
+      h = harness([fspec("streaming")], %{server: server})
+      res = FH.op(h, %{op: "list", path: "/w"})
+      assert S.getprop(res.result, "stream") == nil
+      assert S.getprop(res.result, "streaming") == nil
+    end
+  end
+
+  test "streaming an empty list streams nothing" do
+    if has?("streaming") do
+      {server, _calls} = FH.recording_server(fn _n, _fd -> {FH.make_response(200, H.deep([])), nil} end)
+      h = harness([fspec("streaming")], %{server: server})
+      res = FH.op(h, %{op: "list", path: "/w"})
+      assert S.getprop(res.result, "stream").() == []
     end
   end
 

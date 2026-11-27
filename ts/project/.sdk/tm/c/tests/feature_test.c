@@ -16,6 +16,7 @@ static int TESTS = 0;
   do {                                                                         \
     TESTS++;                                                                   \
     fn();                                                                      \
+    printf("ran %s\n", #fn);                                                  \
   } while (0)
 
 // ---- reply callbacks for the mock transport --------------------------------
@@ -1119,6 +1120,81 @@ static void test_paging_body_cursor_and_explicit_cursor(void) {
   CHECK(get_bool(paging, "hasMore", &hm) && hm, "paging: hasMore true");
 }
 
+static voxgig_value* rep_paging_next_cursor(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
+  (void)ud; (void)fd; (void)ctx; *e = NULL;
+  const char* pages[] = { "c3", "c6" };
+  return fh_response(200, cmap(1, "next", n <= 2 ? v_str(pages[n - 1]) : v_null()), v_undef());
+}
+static voxgig_value* rep_paging_next_url(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
+  (void)ud; (void)fd; (void)ctx; *e = NULL;
+  const char* pages[] = { "https://elsewhere.test/v2/w?cursor=c%2F3&limit=3", "/v2/w?cursor=c6" };
+  return fh_response(200, cmap(1, "next", n <= 2 ? v_str(pages[n - 1]) : v_null()), v_undef());
+}
+static voxgig_value* rep_paging_link(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
+  (void)ud; (void)fd; (void)ctx; *e = NULL;
+  const char* links[] = { "<http://api.test/w?after=b3>; rel=\"next\"", "</w?after=b6>; rel=\"next\"" };
+  return fh_response(200, clist(0), n <= 2 ? cmap(1, "link", v_str(links[n - 1])) : v_undef());
+}
+
+// The documented hasMore loop, one request per page.
+static voxgig_value* paging_walk(FhReplyFn reply, voxgig_value** paging) {
+  voxgig_value* calls;
+  Fetcher* srv = fh_recorder(reply, NULL, &calls);
+  Feature* f = feature_paging_new();
+  FhFeat feats[] = {{f, v_undef()}};
+  FhHarness h = fh_make(srv, feats, 1);
+  *paging = v_map();
+  FhOpSpec o = op_list_path("/w");
+  o.ctrl = cmap(1, "paging", *paging);
+  fh_op(&h, o);
+  bool more = false;
+  while (get_bool(*paging, "hasMore", &more) && more && rec_count(calls) < 4) {
+    fh_op(&h, o);
+  }
+  return calls;
+}
+
+static void check_walk(voxgig_value* calls, voxgig_value* paging, const char** want, const char* label) {
+  CHECK_INT_EQ(rec_count(calls), 3, label);
+  for (int i = 0; i < 3 && i < rec_count(calls); i++) {
+    CHECK_STR_EQ(rec_url(calls, i), want[i], label);
+  }
+  bool more = true;
+  CHECK(get_bool(paging, "hasMore", &more) && !more, label);
+}
+
+static void test_paging_body_next_is_sent_as_the_cursor(void) {
+  if (!fh_present("paging")) return;
+  voxgig_value* paging;
+  voxgig_value* calls = paging_walk(rep_paging_next_cursor, &paging);
+  const char* want[] = {
+    "http://api.test/w?page=1", "http://api.test/w?cursor=c3", "http://api.test/w?cursor=c6",
+  };
+  check_walk(calls, paging, want, "paging: a body next is the cursor");
+}
+
+static void test_paging_body_next_url_is_the_next_request(void) {
+  if (!fh_present("paging")) return;
+  voxgig_value* paging;
+  voxgig_value* calls = paging_walk(rep_paging_next_url, &paging);
+  // The harness writes query values unescaped, so the decoded cursor shows.
+  const char* want[] = {
+    "http://api.test/w?page=1", "http://api.test/v2/w?cursor=c/3&limit=3",
+    "http://api.test/v2/w?cursor=c6",
+  };
+  check_walk(calls, paging, want, "paging: a body next URL is the next request");
+}
+
+static void test_paging_link_next_url_is_the_next_request(void) {
+  if (!fh_present("paging")) return;
+  voxgig_value* paging;
+  voxgig_value* calls = paging_walk(rep_paging_link, &paging);
+  const char* want[] = {
+    "http://api.test/w?page=1", "http://api.test/w?after=b3", "http://api.test/w?after=b6",
+  };
+  check_walk(calls, paging, want, "paging: a Link next URL is the next request");
+}
+
 static void test_paging_non_list_not_paged(void) {
   if (!fh_present("paging")) return;
   voxgig_value* calls;
@@ -1171,6 +1247,37 @@ static void test_streaming_batches_with_chunksize(void) {
   voxgig_value* want = clist(3, clist(2, v_num(1), v_num(2)), clist(2, v_num(3), v_num(4)),
                             clist(1, v_num(5)));
   CHECK(v_eq(batches, want), "streaming: chunked batches");
+}
+
+static voxgig_value* rep_stream_empty(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
+  (void)ud; (void)n; (void)fd; (void)ctx; *e = NULL;
+  return fh_response(200, clist(0), v_undef());
+}
+
+static void test_streaming_failed_result_is_not_streamed(void) {
+  if (!fh_present("streaming")) return;
+  Fetcher* srv = fh_recorder(rep_503, NULL, NULL);
+  Feature* f = feature_streaming_new();
+  FhFeat feats[] = {{f, v_undef()}};
+  FhHarness h = fh_make(srv, feats, 1);
+  FhOpResult res = fh_op(&h, op_list_path("/w"));
+  CHECK(!res.result->streaming && res.result->stream == NULL,
+        "streaming: a failed result keeps no stream");
+  CHECK_INT_EQ(fh_track_int(f, "opened"), 0, "streaming: a failed result opens nothing");
+}
+
+static void test_streaming_empty_list_streams_nothing(void) {
+  if (!fh_present("streaming")) return;
+  Fetcher* srv = fh_recorder(rep_stream_empty, NULL, NULL);
+  Feature* f = feature_streaming_new();
+  FhFeat feats[] = {{f, v_undef()}};
+  FhHarness h = fh_make(srv, feats, 1);
+  FhOpResult res = fh_op(&h, op_list_path("/w"));
+  CHECK(res.result->stream != NULL, "streaming: an empty list still streams");
+  if (res.result->stream != NULL) {
+    voxgig_value* seen = res.result->stream(res.result->stream_ud);
+    CHECK(v_eq(seen, clist(0)), "streaming: an empty list streams nothing");
+  }
 }
 
 static void test_streaming_non_list_not_streamed(void) {
@@ -1362,11 +1469,16 @@ int main(void) {
   // paging
   RUN(test_paging_stamps_page_limit_and_reads_headers);
   RUN(test_paging_body_cursor_and_explicit_cursor);
+  RUN(test_paging_body_next_is_sent_as_the_cursor);
+  RUN(test_paging_body_next_url_is_the_next_request);
+  RUN(test_paging_link_next_url_is_the_next_request);
   RUN(test_paging_non_list_not_paged);
   RUN(test_paging_inactive_stamps_nothing);
   // streaming
   RUN(test_streaming_streams_list_items);
   RUN(test_streaming_batches_with_chunksize);
+  RUN(test_streaming_failed_result_is_not_streamed);
+  RUN(test_streaming_empty_list_streams_nothing);
   RUN(test_streaming_non_list_not_streamed);
   RUN(test_streaming_inactive_is_noop);
   // proxy

@@ -16,6 +16,8 @@ defmodule ProjectName.Feature.Paging do
 
   @next_re ~r/<([^>]+)>\s*;\s*rel="?next"?/i
 
+  @origin_re ~r/^[a-z][a-z0-9+.-]*:\/\/[^\/?#]*/i
+
   def new do
     f = F.base("paging")
     F.install(f, "init", fn ctx, opts -> init(f, ctx, opts) end)
@@ -66,6 +68,9 @@ defmodule ProjectName.Feature.Paging do
             S.getprop(paging, "cursor") != nil ->
               S.setprop(query, cursor_param, S.getprop(paging, "cursor"))
 
+            url?(S.getprop(paging, "next")) ->
+              follow(spec, S.getprop(paging, "next"))
+
             S.getprop(query, page_param) == nil ->
               # A record written back by pre_result holds the page just fetched
               # as "page" and the one to fetch as "nextPage", so nextPage wins.
@@ -79,6 +84,7 @@ defmodule ProjectName.Feature.Paging do
           end
 
           limit = S.getprop(opts, "limit")
+          query = S.getprop(spec, "query")
 
           if limit != nil and S.getprop(query, limit_param) == nil do
             S.setprop(query, limit_param, limit)
@@ -191,6 +197,7 @@ defmodule ProjectName.Feature.Paging do
                 S.getprop(body, "nextCursor") != nil -> S.getprop(body, "nextCursor")
                 S.getprop(body, "cursor") != nil -> S.getprop(body, "cursor")
                 S.getprop(body, "next_cursor") != nil -> S.getprop(body, "next_cursor")
+                S.getprop(body, "next") != nil and not url?(S.getprop(body, "next")) -> S.getprop(body, "next")
                 true -> nil
               end
 
@@ -315,6 +322,56 @@ defmodule ProjectName.Feature.Paging do
       is_boolean(S.getprop(body, "has_more")) -> {S.getprop(body, "has_more"), true}
       true -> {false, false}
     end
+  end
+
+  # A next link is a URL or an absolute path; anything else is a cursor.
+  defp url?(next) when is_binary(next),
+    do: Regex.match?(@origin_re, next) or String.starts_with?(next, "/")
+
+  defp url?(_), do: false
+
+  defp origin_of(text) when is_binary(text) do
+    case Regex.run(@origin_re, text) do
+      [origin] -> origin
+      _ -> ""
+    end
+  end
+
+  defp origin_of(_), do: ""
+
+  # The request goes to the link's path and query on the SDK's own origin, so
+  # a credential never follows a link to another host.
+  defp follow(spec, next) do
+    origin = origin_of(next)
+    link = next |> String.slice(String.length(origin)..-1//1) |> String.split("#", parts: 2) |> hd()
+    [path | rest] = String.split(link, "?", parts: 2)
+    rawquery = List.first(rest) || ""
+
+    query = S.jm([])
+
+    for pair <- String.split(rawquery, "&"), pair != "" do
+      [key | val] = String.split(pair, "=", parts: 2)
+      S.setprop(query, unescape(key), unescape(List.first(val) || ""))
+    end
+
+    old = S.getprop(spec, "query")
+
+    for {_, key} <- ProjectName.Helpers.entries(S.getprop(spec, "authquery")) do
+      S.setprop(query, key, S.getprop(old, key))
+    end
+
+    S.setprop(spec, "base", origin_of(S.getprop(spec, "base")))
+    S.setprop(spec, "prefix", "")
+    S.setprop(spec, "path", path)
+    S.setprop(spec, "suffix", "")
+    S.setprop(spec, "query", query)
+    nil
+  end
+
+  defp unescape(text) do
+    URI.decode_www_form(text)
+  rescue
+    ArgumentError -> text
   end
 
   defp is_list_op(f, ctx) do

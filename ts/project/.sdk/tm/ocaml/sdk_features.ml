@@ -1255,6 +1255,73 @@ let graphql_pre_request (options : value) (spec : spec) (point : value)
        then setp variables first_var lim)
   | _ -> ()
 
+(* The length of a URL's scheme and authority, or zero when it has none. *)
+let paging_origin_len (s : string) : int =
+  let n = String.length s in
+  let is_alpha c = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') in
+  let is_scheme c = is_alpha c || (c >= '0' && c <= '9') || c = '+' || c = '.' || c = '-' in
+  if n = 0 || not (is_alpha s.[0]) then 0
+  else begin
+    let i = ref 1 in
+    while !i < n && is_scheme s.[!i] do incr i done;
+    if !i + 3 <= n && String.sub s !i 3 = "://" then begin
+      let j = ref (!i + 3) in
+      while !j < n && s.[!j] <> '/' && s.[!j] <> '?' && s.[!j] <> '#' do incr j done;
+      !j
+    end else 0
+  end
+
+(* A next link is a URL or an absolute path; anything else is a cursor. *)
+let paging_is_url (v : value) : bool = match v with
+  | Str s -> paging_origin_len s > 0 || (String.length s > 0 && s.[0] = '/')
+  | _ -> false
+
+let paging_unescape (s : string) : string =
+  let n = String.length s in
+  let b = Buffer.create n in
+  let hex c = match c with
+    | '0'..'9' -> Some (Char.code c - 48)
+    | 'a'..'f' -> Some (Char.code c - 87)
+    | 'A'..'F' -> Some (Char.code c - 55)
+    | _ -> None in
+  let i = ref 0 in
+  while !i < n do
+    (match s.[!i] with
+     | '+' -> Buffer.add_char b ' '
+     | '%' when !i + 2 < n ->
+       (match hex s.[!i + 1], hex s.[!i + 2] with
+        | Some h, Some l -> Buffer.add_char b (Char.chr (h * 16 + l)); i := !i + 2
+        | _ -> Buffer.add_char b '%')
+     | c -> Buffer.add_char b c);
+    incr i
+  done;
+  Buffer.contents b
+
+(* The request goes to the link's path and query on the SDK's own origin, so a
+ * credential never follows a link to another host. *)
+let paging_follow (spec : spec) (next : string) : unit =
+  let skip = paging_origin_len next in
+  let rest = String.sub next skip (String.length next - skip) in
+  let rest = match String.index_opt rest '#' with Some i -> String.sub rest 0 i | None -> rest in
+  let path, rawquery = match String.index_opt rest '?' with
+    | Some i -> String.sub rest 0 i, String.sub rest (i + 1) (String.length rest - i - 1)
+    | None -> rest, "" in
+  let query = empty_map () in
+  List.iter (fun pair ->
+      if pair <> "" then
+        match String.index_opt pair '=' with
+        | Some i ->
+          setp query (paging_unescape (String.sub pair 0 i))
+            (Str (paging_unescape (String.sub pair (i + 1) (String.length pair - i - 1))))
+        | None -> setp query (paging_unescape pair) (Str ""))
+    (String.split_on_char '&' rawquery);
+  List.iter (fun k -> setp query k (getp spec.sp_query k)) spec.sp_authquery;
+  spec.sp_base <- String.sub spec.sp_base 0 (paging_origin_len spec.sp_base);
+  spec.sp_prefix <- "";
+  spec.sp_path <- path;
+  spec.sp_suffix <- "";
+  spec.sp_query <- query
+
 let paging_feature () : feature =
   let options = ref (empty_map ()) in
   let f = { f_name = "paging"; f_version = "0.0.1"; f_active = true; f_options = Noval;
@@ -1296,6 +1363,8 @@ let paging_feature () : feature =
                graphql_pre_request !options spec ctx.c_point paging
              else begin
                (match getp paging "cursor" with
+                | Noval | Null when paging_is_url (getp paging "next") ->
+                  paging_follow spec (vstr_of (getp paging "next"))
                 | Noval | Null ->
                   (match getp q page_param with
                    | Noval ->
@@ -1313,7 +1382,10 @@ let paging_feature () : feature =
                 | c -> setp q cursor_param c);
                (match getp !options "limit" with
                 | Noval | Null -> ()
-                | lim -> (match getp q limit_param with Noval -> setp q limit_param lim | _ -> ()))
+                | lim ->
+                  (match getp spec.sp_query limit_param with
+                   | Noval -> setp spec.sp_query limit_param lim
+                   | _ -> ()))
              end)
         | "PreResult" ->
           (match ctx.c_result with
@@ -1359,7 +1431,11 @@ let paging_feature () : feature =
               | _ -> ());
              (match body with
               | Map _ ->
-                (match getp body "next" with Noval | Null -> () | n -> if is_nullish (getp paging "next") then setp paging "next" n);
+                (match getp body "next" with
+                 | Noval | Null -> ()
+                 | n ->
+                   if is_nullish (getp paging "next") then setp paging "next" n;
+                   if not (paging_is_url n) then setp paging "cursor" n);
                 (* Both spellings, camelCase last so it wins when a body
                  * carries the two. *)
                 (match getp body "next_cursor" with Noval | Null -> () | c -> setp paging "cursor" c);
@@ -1430,8 +1506,10 @@ let streaming_feature () : feature =
       f.f_active <- opt_active opts);
   f.f_hook <- (fun name ctx ->
       if name = "PreResult" && f.f_active && streamable ctx then
+        (* A failed result keeps no stream, so the entity's stream raises its error. *)
         match ctx.c_result with
         | None -> ()
+        | Some { rt_err = Some _; _ } -> ()
         | Some result ->
           result.rt_streaming <- true;
           result.rt_stream <- Some (fun () -> iterate result);

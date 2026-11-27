@@ -195,6 +195,93 @@ static void paging_graphql_pre_request(PagingFeature* pf, Context* ctx,
   }
 }
 
+// The length of a URL's scheme and authority, or zero when it has none.
+static size_t paging_origin_len(const char* text) {
+  if (!text || !isalpha((unsigned char)text[0])) return 0;
+  size_t i = 1;
+  while (isalnum((unsigned char)text[i]) || text[i] == '+' || text[i] == '.' || text[i] == '-') i++;
+  if (strncmp(text + i, "://", 3) != 0) return 0;
+  i += 3;
+  while (text[i] && text[i] != '/' && text[i] != '?' && text[i] != '#') i++;
+  return i;
+}
+
+// A next link is a URL or an absolute path; anything else is a cursor.
+static bool paging_is_url(voxgig_value* next) {
+  if (!voxgig_is_string(next)) return false;
+  const char* s = voxgig_as_string(next);
+  return paging_origin_len(s) > 0 || s[0] == '/';
+}
+
+static char* paging_unescape(const char* text, size_t len) {
+  char* out = (char*)malloc(len + 1);
+  size_t o = 0;
+  for (size_t i = 0; i < len; i++) {
+    if (text[i] == '+') {
+      out[o++] = ' ';
+    } else if (text[i] == '%' && i + 2 < len &&
+               isxdigit((unsigned char)text[i + 1]) && isxdigit((unsigned char)text[i + 2])) {
+      char hex[3] = { text[i + 1], text[i + 2], 0 };
+      out[o++] = (char)strtol(hex, NULL, 16);
+      i += 2;
+    } else {
+      out[o++] = text[i];
+    }
+  }
+  out[o] = 0;
+  return out;
+}
+
+static void paging_set_str(char** slot, const char* text, size_t len) {
+  char* d = (char*)malloc(len + 1);
+  memcpy(d, text, len);
+  d[len] = 0;
+  free(*slot);
+  *slot = d;
+}
+
+// The request goes to the link's path and query on the SDK's own origin, so a
+// credential never follows a link to another host.
+static void paging_follow(Spec* spec, const char* next) {
+  const char* rest = next + paging_origin_len(next);
+  size_t restlen = strcspn(rest, "#");
+  size_t pathlen = strcspn(rest, "?#");
+
+  voxgig_value* query = voxgig_new_map();
+  const char* q = rest + pathlen;
+  const char* end = rest + restlen;
+  if (q < end && *q == '?') q++;
+  while (q < end) {
+    size_t pairlen = 0;
+    while (q + pairlen < end && q[pairlen] != '&') pairlen++;
+    if (pairlen > 0) {
+      size_t keylen = 0;
+      while (keylen < pairlen && q[keylen] != '=') keylen++;
+      char* key = paging_unescape(q, keylen);
+      char* val = keylen < pairlen ? paging_unescape(q + keylen + 1, pairlen - keylen - 1)
+                                   : paging_unescape("", 0);
+      setp(query, key, v_str(val));
+      free(key);
+      free(val);
+    }
+    q += pairlen + 1;
+  }
+  if (v_is_list(spec->authquery)) {
+    voxgig_list* names = voxgig_as_list(spec->authquery);
+    for (size_t i = 0; i < names->len; i++) {
+      if (!voxgig_is_string(names->items[i])) continue;
+      const char* key = voxgig_as_string(names->items[i]);
+      setp(query, key, getp(spec->query, key));
+    }
+  }
+
+  paging_set_str(&spec->base, spec->base, paging_origin_len(spec->base));
+  paging_set_str(&spec->prefix, "", 0);
+  paging_set_str(&spec->path, rest, pathlen);
+  paging_set_str(&spec->suffix, "", 0);
+  spec->query = query;
+}
+
 static void paging_pre_request(PagingFeature* pf, Context* ctx) {
   voxgig_value* options = pf->options;
   if (!pf->active || !is_list_op(options, ctx->op->name)) return;
@@ -223,8 +310,12 @@ static void paging_pre_request(PagingFeature* pf, Context* ctx) {
   }
 
   voxgig_value* cursor = getp(paging, "cursor");
+  voxgig_value* next = getp(paging, "next");
   if (!v_is_noval(cursor) && !v_is_null(cursor)) {
     setp(query, cursor_param, cursor);
+  } else if (paging_is_url(next)) {
+    paging_follow(ctx->spec, voxgig_as_string(next));
+    query = ctx->spec->query;
   } else if (v_is_noval(getp(query, page_param))) {
     // A record written back by pre_result holds the page just fetched as
     // "page" and the one to fetch as "nextPage", so nextPage wins.
@@ -304,8 +395,9 @@ static void paging_pre_result(PagingFeature* pf, Context* ctx) {
   // Body-level signals; snake_case forms are read first so camelCase wins.
   if (voxgig_is_map(body)) {
     voxgig_value* next = getp(body, "next");
-    if (!v_is_noval(next) && !v_is_null(next) && v_is_noval(getp(paging, "next"))) {
-      setp(paging, "next", next);
+    if (!v_is_noval(next) && !v_is_null(next)) {
+      if (v_is_noval(getp(paging, "next"))) setp(paging, "next", next);
+      if (!paging_is_url(next)) setp(paging, "cursor", next);
     }
     voxgig_value* snake_cursor = getp(body, "next_cursor");
     if (!v_is_noval(snake_cursor) && !v_is_null(snake_cursor)) {

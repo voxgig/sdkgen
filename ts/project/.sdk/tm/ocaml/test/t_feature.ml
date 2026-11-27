@@ -514,6 +514,37 @@ let () =
         let pg = match r.or_result with Some x -> x.rt_paging | None -> Noval in
         check_vstr "cursor" (getp pg "cursor") "abc";
         check "hasMore" (getp pg "hasMore" = Bool true));
+    (* The documented hasMore loop, one request per page. *)
+    let walk reply =
+      let (srv, calls) = recording_server ~reply:(fun n _ -> (reply n, None)) () in
+      let h = make_client ~server:srv [("paging", empty_map ())] in
+      let paging = empty_map () in
+      let ctrl = jo [("paging", paging)] in
+      ignore (op h ~op:"list" ~path:"/w" ~ctrl ());
+      while getp paging "hasMore" = Bool true && List.length !calls < 4 do
+        ignore (op h ~op:"list" ~path:"/w" ~ctrl ())
+      done;
+      (List.map (fun c -> vs_str (getp c "url")) !calls, paging) in
+    let nth_or l n d = if n >= 1 && n <= List.length l then List.nth l (n - 1) else d in
+    test "paging.body_next_is_the_cursor" (fun () ->
+        let (urls, pg) = walk (fun n -> make_response 200 (jo [("next", nth_or [Str "c3"; Str "c6"] n Null)])) in
+        check "requests" (urls = ["http://api.test/w?page=1"; "http://api.test/w?cursor=c3";
+                                  "http://api.test/w?cursor=c6"]);
+        check "hasMore" (getp pg "hasMore" = Bool false));
+    test "paging.body_next_url_is_the_next_request" (fun () ->
+        let (urls, pg) = walk (fun n -> make_response 200 (jo [("next", nth_or
+            [Str "https://elsewhere.test/v2/w?cursor=c%2F3&limit=3"; Str "/v2/w?cursor=c6"] n Null)])) in
+        check "requests" (urls = ["http://api.test/w?page=1"; "http://api.test/v2/w?cursor=c%2F3&limit=3";
+                                  "http://api.test/v2/w?cursor=c6"]);
+        check "hasMore" (getp pg "hasMore" = Bool false));
+    test "paging.link_next_url_is_the_next_request" (fun () ->
+        let links = ["<http://api.test/w?after=b3>; rel=\"next\""; "</w?after=b6>; rel=\"next\""] in
+        let (urls, pg) = walk (fun n ->
+            let headers = if n <= List.length links then [("link", Str (List.nth links (n - 1)))] else [] in
+            make_response ~headers 200 (ja [])) in
+        check "requests" (urls = ["http://api.test/w?page=1"; "http://api.test/w?after=b3";
+                                  "http://api.test/w?after=b6"]);
+        check "hasMore" (getp pg "hasMore" = Bool false));
     test "paging.non_list_not_paged" (fun () ->
         let (srv, calls) = recording_server () in
         let h = make_client ~server:srv [("paging", empty_map ())] in
@@ -547,6 +578,20 @@ let () =
         check "3 batches" (List.length batches = 3);
         check "b0" (veq (List.nth batches 0) (ja [Num 1.; Num 2.]));
         check "b2" (veq (List.nth batches 2) (ja [Num 5.])));
+    test "streaming.failed_result_not_streamed" (fun () ->
+        let (srv, _) = recording_server ~reply:(fun _ _ -> (make_response 503 (ja []), None)) () in
+        let h = make_client ~server:srv [("streaming", empty_map ())] in
+        let r = op h ~op:"list" ~path:"/w" () in
+        check "no stream" (match r.or_result with
+            | Some x -> not x.rt_streaming && x.rt_stream = None
+            | None -> true));
+    test "streaming.empty_list_streams_nothing" (fun () ->
+        let (srv, _) = recording_server ~reply:(fun _ _ -> (make_response 200 (ja []), None)) () in
+        let h = make_client ~server:srv [("streaming", empty_map ())] in
+        let r = op h ~op:"list" ~path:"/w" () in
+        check "empty" (match r.or_result with
+            | Some { rt_stream = Some f; _ } -> f () = []
+            | _ -> false));
     test "streaming.non_list_not_streamed" (fun () ->
         let h = make_client [("streaming", empty_map ())] in
         let r = op h ~op:"load" () in

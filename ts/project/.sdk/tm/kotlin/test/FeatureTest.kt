@@ -926,6 +926,52 @@ class FeatureTest {
     assertEquals(true, res.result!!.paging!!["hasMore"], "expected hasMore")
   }
 
+  // The documented hasMore loop, one request per page.
+  private fun pagingWalk(reply: (Int) -> Any?): Pair<List<String>, MutableMap<String, Any?>> {
+    val rec = FhRecorder()
+    rec.reply = { n, _ -> reply(n) }
+    val h = fhMake(rec::fetch, fhF(PagingFeature(), null))
+    val paging = linkedMapOf<String, Any?>()
+    val ctrl = fhMap("paging", paging)
+    h.op(fhOp("list").path("/w").ctrl(ctrl))
+    while (paging["hasMore"] == true && rec.calls.size < 4) {
+      h.op(fhOp("list").path("/w").ctrl(ctrl))
+    }
+    return Pair(rec.calls.indices.map { rec.url(it) }, paging)
+  }
+
+  @Test
+  fun paging_bodyNextIsSentAsTheCursor() {
+    assumeFeatures("paging")
+    val pages = listOf("c3", "c6", null)
+    val (urls, paging) = pagingWalk { n -> fhResponse(200, fhMap("next", pages[n - 1]), null) }
+    assertEquals(listOf("http://api.test/w?page=1", "http://api.test/w?cursor=c3",
+      "http://api.test/w?cursor=c6"), urls)
+    assertEquals(false, paging["hasMore"])
+  }
+
+  @Test
+  fun paging_bodyNextUrlIsTheNextRequest() {
+    assumeFeatures("paging")
+    val pages = listOf("https://elsewhere.test/v2/w?cursor=c%2F3&limit=3", "/v2/w?cursor=c6", null)
+    val (urls, paging) = pagingWalk { n -> fhResponse(200, fhMap("next", pages[n - 1]), null) }
+    assertEquals(listOf("http://api.test/w?page=1", "http://api.test/v2/w?cursor=c%2F3&limit=3",
+      "http://api.test/v2/w?cursor=c6"), urls)
+    assertEquals(false, paging["hasMore"])
+  }
+
+  @Test
+  fun paging_linkNextUrlIsTheNextRequest() {
+    assumeFeatures("paging")
+    val links = listOf("<http://api.test/w?after=b3>; rel=\"next\"", "</w?after=b6>; rel=\"next\"")
+    val (urls, paging) = pagingWalk { n ->
+      fhResponse(200, mutableListOf<Any?>(), if (n <= links.size) fhMap("link", links[n - 1]) else null)
+    }
+    assertEquals(listOf("http://api.test/w?page=1", "http://api.test/w?after=b3",
+      "http://api.test/w?after=b6"), urls)
+    assertEquals(false, paging["hasMore"])
+  }
+
   @Test
   fun paging_nonListNotPaged() {
     assumeFeatures("paging")
@@ -977,6 +1023,29 @@ class FeatureTest {
       batches.add(it.next())
     }
     assertEquals(listOf(listOf(1, 2), listOf(3, 4), listOf(5)), batches, "expected chunked batches")
+  }
+
+  @Test
+  fun streaming_failedResultIsNotStreamed() {
+    assumeFeatures("streaming")
+    val rec = FhRecorder()
+    rec.reply = { _, _ -> fhResponse(503, mutableListOf<Any?>(), null) }
+    val f = StreamingFeature()
+    val h = fhMake(rec::fetch, fhF(f, null))
+    val res = h.op(fhOp("list").path("/w"))
+    assertFalse(res.result!!.streaming, "a failed result must keep no stream")
+    assertNull(res.result!!.stream, "a failed result must keep no stream fn")
+    assertEquals(0, f.opened, "expected no opened streams")
+  }
+
+  @Test
+  fun streaming_emptyListStreamsNothing() {
+    assumeFeatures("streaming")
+    val rec = FhRecorder()
+    rec.reply = { _, _ -> fhResponse(200, mutableListOf<Any?>(), null) }
+    val h = fhMake(rec::fetch, fhF(StreamingFeature(), null))
+    val res = h.op(fhOp("list").path("/w"))
+    assertFalse(res.result!!.stream!!.get().hasNext(), "an empty list streams nothing")
   }
 
   @Test

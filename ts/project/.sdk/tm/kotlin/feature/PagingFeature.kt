@@ -51,8 +51,11 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
     }
 
     val cursor = paging["cursor"]
+    val next = paging["next"]
     if (cursor != null) {
       spec.query[cursorParam] = cursor
+    } else if (isUrl(next)) {
+      follow(spec, next as String)
     } else if (spec.query[pageParam] == null) {
       // A record written back by preResult holds the page just fetched as
       // "page" and the one to fetch as "nextPage", so nextPage wins.
@@ -172,8 +175,13 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
     // Body-level signals; snake_case forms are read first so camelCase wins.
     if (body is MutableMap<*, *>) {
       val bm = body as MutableMap<String, Any?>
-      if (bm["next"] != null && paging["next"] == null) {
-        paging["next"] = bm["next"]
+      if (bm["next"] != null) {
+        if (paging["next"] == null) {
+          paging["next"] = bm["next"]
+        }
+        if (!isUrl(bm["next"])) {
+          paging["cursor"] = bm["next"]
+        }
       }
       if (bm["next_cursor"] != null) {
         paging["cursor"] = bm["next_cursor"]
@@ -262,5 +270,49 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
   companion object {
     private val LINK_NEXT_RE: Pattern =
       Pattern.compile("<([^>]+)>\\s*;\\s*rel=\"?next\"?", Pattern.CASE_INSENSITIVE)
+
+    private val ORIGIN_RE: Pattern =
+      Pattern.compile("^[a-z][a-z0-9+.-]*://[^/?#]*", Pattern.CASE_INSENSITIVE)
+
+    private fun originOf(text: String): String {
+      val m = ORIGIN_RE.matcher(text)
+      return if (m.find()) m.group() else ""
+    }
+
+    // A next link is a URL or an absolute path; anything else is a cursor.
+    fun isUrl(next: Any?): Boolean =
+      next is String && (originOf(next).isNotEmpty() || next.startsWith("/"))
+
+    // The request goes to the link's path and query on the SDK's own origin,
+    // so a credential never follows a link to another host.
+    fun follow(spec: KOTLINPACKAGE.core.Spec, next: String) {
+      val link = next.substring(originOf(next).length).substringBefore('#')
+      val path = link.substringBefore('?')
+      val rawquery = if (link.contains('?')) link.substringAfter('?') else ""
+
+      val query: MutableMap<String, Any?> = linkedMapOf()
+      for (pair in rawquery.split('&')) {
+        if (pair.isEmpty()) continue
+        val key = pair.substringBefore('=')
+        val value = if (pair.contains('=')) pair.substringAfter('=') else ""
+        query[unescape(key)] = unescape(value)
+      }
+      for (key in spec.authquery) {
+        query[key] = spec.query[key]
+      }
+
+      spec.base = originOf(spec.base)
+      spec.prefix = ""
+      spec.path = path
+      spec.suffix = ""
+      spec.query = query
+    }
+
+    private fun unescape(text: String): String =
+      try {
+        java.net.URLDecoder.decode(text, Charsets.UTF_8)
+      } catch (e: IllegalArgumentException) {
+        text
+      }
   }
 }

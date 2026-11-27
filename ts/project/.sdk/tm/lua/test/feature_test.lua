@@ -1229,6 +1229,47 @@ describe("feature", function()
       assert.is_true(res.result.paging.hasMore)
     end)
 
+    -- The documented hasMore loop, one request per page.
+    local function walk(reply)
+      local rec = recording_server(reply)
+      local h = make_client({ features = { { name = "paging" } }, server = rec.server })
+      local paging = {}
+      local ctrl = { paging = paging }
+      h.op({ op = "list", path = "/w", ctrl = ctrl })
+      while paging.hasMore == true and #rec.calls < 4 do
+        h.op({ op = "list", path = "/w", ctrl = ctrl })
+      end
+      local urls = {}
+      for i, call in ipairs(rec.calls) do urls[i] = call.url end
+      return urls, paging
+    end
+
+    it("a body next that is not a URL is sent back as the cursor", function()
+      local pages = { "c3", "c6" }
+      local urls, paging = walk(function(n) return make_response(200, { next = pages[n] }) end)
+      assert.are.same({ "http://api.test/w?page=1", "http://api.test/w?cursor=c3",
+        "http://api.test/w?cursor=c6" }, urls)
+      assert.is_false(paging.hasMore)
+    end)
+
+    it("a body next URL is the next request", function()
+      local pages = { "https://elsewhere.test/v2/w?cursor=c%2F3&limit=3", "/v2/w?cursor=c6" }
+      local urls, paging = walk(function(n) return make_response(200, { next = pages[n] }) end)
+      assert.are.same({ "http://api.test/w?page=1", "http://api.test/v2/w?cursor=c%2F3&limit=3",
+        "http://api.test/v2/w?cursor=c6" }, urls)
+      assert.is_false(paging.hasMore)
+    end)
+
+    it("a Link next URL is the next request", function()
+      local links = { '<http://api.test/w?after=b3>; rel="next"', '</w?after=b6>; rel="next"' }
+      local urls, paging = walk(function(n)
+        return make_response(200, {}, links[n] and { link = links[n] } or nil)
+      end)
+      assert.are.same({ "http://api.test/w?page=1", "http://api.test/w?after=b3",
+        "http://api.test/w?after=b6" }, urls)
+      assert.is_false(paging.hasMore)
+    end)
+
     it("non-list op is not paged", function()
       local rec = recording_server()
       local h = make_client({ features = {
@@ -1283,6 +1324,23 @@ describe("feature", function()
         table.insert(batches, b)
       end
       assert.are.same({ { 1, 2 }, { 3, 4 }, { 5 } }, batches)
+    end)
+
+    it("a failed result keeps no stream", function()
+      local rec = recording_server(function() return make_response(503, {}) end)
+      local h = make_client({ features = { { name = "streaming" } }, server = rec.server })
+      local res = h.op({ op = "list", path = "/w" })
+      assert.is_nil(res.result.stream)
+      assert.is_nil(res.result.streaming)
+    end)
+
+    it("an empty list streams nothing", function()
+      local rec = recording_server(function() return make_response(200, {}) end)
+      local h = make_client({ features = { { name = "streaming" } }, server = rec.server })
+      local res = h.op({ op = "list", path = "/w" })
+      local seen = {}
+      for item in res.result.stream() do table.insert(seen, item) end
+      assert.are.same({}, seen)
     end)
 
     it("non-list op is not streamed", function()

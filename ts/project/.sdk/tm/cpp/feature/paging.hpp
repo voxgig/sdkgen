@@ -59,8 +59,11 @@ public:
     }
 
     Value cursor = getp(paging, "cursor");
+    Value next = getp(paging, "next");
     if (!is_nullish(cursor)) {
       map_put(spec->query, cursorParam, cursor);
+    } else if (isUrl(next)) {
+      follow(spec, next.as_string());
     } else if (is_nullish(getp(spec->query, pageParam))) {
       // A record written back by preResult holds the page just fetched as
       // "page" and the one to fetch as "nextPage", so nextPage wins.
@@ -178,8 +181,9 @@ public:
     // Body-level signals; snake_case forms are read first so camelCase wins.
     if (body.is_map()) {
       Value bnext = getp(body, "next");
-      if (!is_nullish(bnext) && is_nullish(getp(paging, "next"))) {
-        map_put(paging, "next", bnext);
+      if (!is_nullish(bnext)) {
+        if (is_nullish(getp(paging, "next"))) map_put(paging, "next", bnext);
+        if (!isUrl(bnext)) map_put(paging, "cursor", bnext);
       }
       Value bsnakeCursor = getp(body, "next_cursor");
       if (!is_nullish(bsnakeCursor)) {
@@ -256,6 +260,71 @@ private:
       start = dot + 1;
     }
     return out;
+  }
+
+  static const std::regex& originRe() {
+    static const std::regex re("^[a-zA-Z][a-zA-Z0-9+.-]*://[^/?#]*");
+    return re;
+  }
+
+  static std::string originOf(const std::string& text) {
+    std::smatch m;
+    return std::regex_search(text, m, originRe()) ? m.str(0) : std::string();
+  }
+
+  // A next link is a URL or an absolute path; anything else is a cursor.
+  static bool isUrl(const Value& next) {
+    if (!next.is_string()) return false;
+    const std::string s = next.as_string();
+    return !originOf(s).empty() || (!s.empty() && s[0] == '/');
+  }
+
+  static std::string unescape(const std::string& text) {
+    std::string out;
+    for (size_t i = 0; i < text.size(); i++) {
+      if (text[i] == '+') {
+        out += ' ';
+      } else if (text[i] == '%' && i + 2 < text.size() &&
+                 std::isxdigit(static_cast<unsigned char>(text[i + 1])) &&
+                 std::isxdigit(static_cast<unsigned char>(text[i + 2]))) {
+        out += static_cast<char>(std::stoi(text.substr(i + 1, 2), nullptr, 16));
+        i += 2;
+      } else {
+        out += text[i];
+      }
+    }
+    return out;
+  }
+
+  // The request goes to the link's path and query on the SDK's own origin, so
+  // a credential never follows a link to another host.
+  static void follow(SpecPtr spec, const std::string& next) {
+    std::string rest = next.substr(originOf(next).size());
+    rest = rest.substr(0, rest.find('#'));
+    size_t mark = rest.find('?');
+    std::string path = rest.substr(0, mark);
+    std::string rawquery = mark == std::string::npos ? "" : rest.substr(mark + 1);
+
+    Value query = vmap();
+    size_t at = 0;
+    while (at <= rawquery.size()) {
+      size_t amp = rawquery.find('&', at);
+      std::string pair = rawquery.substr(at, amp == std::string::npos ? std::string::npos : amp - at);
+      if (!pair.empty()) {
+        size_t eq = pair.find('=');
+        map_put(query, unescape(pair.substr(0, eq)),
+                Value(eq == std::string::npos ? std::string() : unescape(pair.substr(eq + 1))));
+      }
+      if (amp == std::string::npos) break;
+      at = amp + 1;
+    }
+    for (const auto& key : spec->authquery) map_put(query, key, getp(spec->query, key));
+
+    spec->base = originOf(spec->base);
+    spec->prefix = "";
+    spec->path = path;
+    spec->suffix = "";
+    spec->query = query;
   }
 
   bool isList(CtxPtr ctx) {

@@ -692,6 +692,34 @@
       (or (try (Long/parseLong s) (catch Exception _ nil))
           (try (Double/parseDouble s) (catch Exception _ nil))))))
 
+;; A next link is a URL or an absolute path; anything else is a cursor.
+(def ^:private paging-origin #"(?i)^[a-z][a-z0-9+.-]*://[^/?#]*")
+
+(defn- paging-url? [nxt]
+  (and (string? nxt) (or (some? (re-find paging-origin nxt)) (str/starts-with? nxt "/"))))
+
+(defn- paging-unescape [text]
+  (try (java.net.URLDecoder/decode ^String text "UTF-8") (catch Exception _ text)))
+
+;; The request goes to the link's path and query on the SDK's own origin, so a
+;; credential never follows a link to another host.
+(defn- paging-follow! [spec nxt]
+  (let [link (first (str/split (str/replace-first nxt paging-origin "") #"#" 2))
+        [path rawquery] (str/split link #"\?" 2)
+        q (vs/jm)
+        old (core/oget spec :query)]
+    (doseq [pair (str/split (or rawquery "") #"&")
+            :when (seq pair)]
+      (let [[k v] (str/split pair #"=" 2)]
+        (.put ^java.util.Map q (paging-unescape k) (paging-unescape (or v "")))))
+    (doseq [k (core/oget spec :authquery [])]
+      (.put ^java.util.Map q k (mget old k)))
+    (core/oset! spec :base (or (re-find paging-origin (str (or (core/oget spec :base) ""))) ""))
+    (core/oset! spec :prefix "")
+    (core/oset! spec :path (or path ""))
+    (core/oset! spec :suffix "")
+    (core/oset! spec :query q)))
+
 ;; Relay pagination: the cursor is the `after` variable (or whatever the model
 ;; named it), and the page size is `first`.
 (defn- graphql-pre-request [fa spec point paging]
@@ -745,6 +773,7 @@
                        (do
                          (cond
                            (some? (mget paging "cursor")) (.put ^java.util.Map q cursor-param (mget paging "cursor"))
+                           (paging-url? (mget paging "next")) (paging-follow! spec (mget paging "next"))
                            (nil? (mget q page-param))
                            ;; A record written back by PreResult holds the page
                            ;; just fetched as `page` and the one to fetch as
@@ -754,8 +783,9 @@
                                    (some? (mget paging "nextPage")) (mget paging "nextPage")
                                    (some? (mget paging "page")) (mget paging "page")
                                    :else (opt fa "startPage" 1))))
-                         (when (and (some? (opt fa "limit")) (nil? (mget q limit-param)))
-                           (.put ^java.util.Map q limit-param (opt fa "limit"))))))))))
+                         (let [q (core/oget spec :query)]
+                           (when (and (some? (opt fa "limit")) (nil? (mget q limit-param)))
+                             (.put ^java.util.Map q limit-param (opt fa "limit")))))))))))
            "PreResult"
            (fn [ctx]
              (when (and (active? fa) (list? ctx))
@@ -797,7 +827,10 @@
                                  (.put ^java.util.Map paging "hasMore" more)
                                  (reset! explicit-more true))))))
                        (when (vs/ismap body)
-                         (when (some? (mget body "next")) (when (nil? (mget paging "next")) (.put ^java.util.Map paging "next" (mget body "next"))))
+                         (when (some? (mget body "next"))
+                           (when (nil? (mget paging "next")) (.put ^java.util.Map paging "next" (mget body "next")))
+                           (when-not (paging-url? (mget body "next"))
+                             (.put ^java.util.Map paging "cursor" (mget body "next"))))
                          ;; Both spellings, camelCase last so it wins when a
                          ;; body carries the two.
                          (when (some? (mget body "next_cursor")) (.put ^java.util.Map paging "cursor" (mget body "next_cursor")))
@@ -1042,8 +1075,9 @@
            "PreResult"
            (fn [ctx]
              (when (and (active? fa) (streamable? ctx))
+               ;; A failed result keeps no stream, so the entity's stream raises its error.
                (let [result (core/oget ctx :result)]
-                 (when result
+                 (when (and result (nil? (core/oget result :err)))
                    (core/oset! result :streaming true)
                    (core/oset! result :stream (make-stream result))
                    (let [t (track-ensure! fa "_streaming" (vs/jm "opened" 0))]
