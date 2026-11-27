@@ -1,6 +1,9 @@
 package KOTLINPACKAGE.feature
 
+import java.util.function.Consumer
+
 import KOTLINPACKAGE.core.Context
+import KOTLINPACKAGE.core.Helpers
 import KOTLINPACKAGE.core.SdkClient
 
 // Statistics capture. Records per-operation counters and latency for every
@@ -21,6 +24,9 @@ class MetricsFeature : BaseFeature("metrics", "0.0.1", true) {
     var err = 0
     var totalMs = 0L
     var maxMs = 0L
+
+    fun record(): MutableMap<String, Any?> =
+      linkedMapOf("count" to count, "ok" to ok, "err" to err, "totalMs" to totalMs, "maxMs" to maxMs)
   }
 
   override fun init(ctx: Context, options: MutableMap<String, Any?>) {
@@ -75,6 +81,18 @@ class MetricsFeature : BaseFeature("metrics", "0.0.1", true) {
 
     bump(this.total, ok, dur)
     bump(op, ok, dur)
+
+    val sink = this.options?.get("sink")
+    if (sink is Consumer<*>) {
+      val ops = linkedMapOf<String, Any?>()
+      for ((k, b) in this.ops) {
+        ops[k] = b.record()
+      }
+      val raw: MutableMap<String, Any?> = linkedMapOf("total" to this.total.record(), "ops" to ops)
+      @Suppress("UNCHECKED_CAST")
+      (sink as Consumer<MutableMap<String, Any?>>).accept(
+        Helpers.toMapAny(ctx.utility?.clean?.invoke(ctx, raw)) ?: raw)
+    }
   }
 
   private fun bump(bucket: MetricsBucket, ok: Boolean, dur: Long) {

@@ -402,6 +402,259 @@ if (@sinks) {
 `
 
 
+// A seed or a call's data as a literal in a probe's own language.
+type Lit = { str: (s: string) => string, map: (pairs: [string, string][]) => string }
+
+function lit(v: any, f: Lit): string {
+  return 'string' === typeof v ? f.str(v) :
+    f.map(Object.entries(v).map(([k, x]) => [f.str(k), lit(x, f)]))
+}
+
+const JAVA_LIT: Lit = { str: (s) => JSON.stringify(s), map: (p) => 'm(' + p.flat().join(', ') + ')' }
+
+
+const JAVA_PROBE = String.raw`
+import java.util.*;
+import java.util.function.Consumer;
+import voxgig.demosdk.core.*;
+
+public class ObserveProbe {
+  static Map<String, Object> m(Object... kv) {
+    Map<String, Object> out = new LinkedHashMap<>();
+    for (int i = 0; i < kv.length; i += 2) out.put((String) kv[i], kv[i + 1]);
+    return out;
+  }
+
+  static Map<String, Object> seed() {
+    return ${lit(OBSERVE_SEED, JAVA_LIT)};
+  }
+
+  static DemoSDK client(Map<String, Object> sdkopts) {
+    return DemoSDK.testSDK(m("entity", seed()), sdkopts);
+  }
+
+  static SdkEntity entity(DemoSDK client, String name) {
+    return "kitten".equals(name) ? client.kitten(null) : client.rate(null);
+  }
+
+  interface Op { Object run(); }
+
+  static String outcome(Op op) {
+    try {
+      return "ok:" + ((Map<String, Object>) ((Entity) op.run()).data()).get("id");
+    }
+    catch (SdkError e) {
+      return String.valueOf(e.status);
+    }
+  }
+
+  @SuppressWarnings("unchecked")
+  public static void main(String[] args) {
+${OBSERVE_CASES.map(([name, ent, op, data]) => `    System.out.println("observe-probe: match ${name} " + outcome(() ->
+      entity(client(null), "${ent}").${op}(${lit(data, JAVA_LIT)}, null)));`).join('\n')}
+
+    SdkEntity cat = client(null).cat(null);
+    cat.load(m("id", "c2"), null);
+    System.out.println("observe-probe: match stored " + outcome(() -> cat.update(m("title", "z"), null)));
+
+    List<Map<String, Object>> spans = new ArrayList<>();
+    List<Map<String, Object>> sinks = new ArrayList<>();
+    DemoSDK client = client(m("feature", m(
+      "telemetry", m("active", true, "exporter", (Consumer<Map<String, Object>>) spans::add),
+      "metrics", m("active", true, "sink", (Consumer<Map<String, Object>>) sinks::add))));
+    client.kitten(null).update(m("id", "k1", "cat_id", "c1", "title", "b"), null);
+    try {
+      client.kitten(null).update(m("id", "k1", "cat_id", "cX", "title", "b"), null);
+    }
+    catch (SdkError e) {
+    }
+    for (Map<String, Object> span : spans) {
+      System.out.println("observe-probe: span " + span.get("traceId") + " " + span.get("spanId"));
+    }
+    if (!sinks.isEmpty()) {
+      Map<String, Object> total = (Map<String, Object>) sinks.get(sinks.size() - 1).get("total");
+      System.out.println("observe-probe: sink " + sinks.size() + " " + total.get("count") + " " + total.get("err"));
+    }
+  }
+}
+`
+
+
+const KOTLIN_LIT: Lit = { str: (s) => JSON.stringify(s), map: (p) => 'm(' + p.flat().join(', ') + ')' }
+
+const KOTLIN_PROBE = String.raw`package voxgig.demosdk.sdktest
+
+import java.util.function.Consumer
+import org.junit.jupiter.api.Test
+
+import voxgig.demosdk.core.DemoSDK
+import voxgig.demosdk.core.Entity
+import voxgig.demosdk.core.SdkEntity
+import voxgig.demosdk.core.SdkError
+
+class ObserveProbe {
+  private fun m(vararg kv: Any?): MutableMap<String, Any?> {
+    val out = linkedMapOf<String, Any?>()
+    for (i in kv.indices step 2) out[kv[i] as String] = kv[i + 1]
+    return out
+  }
+
+  private fun client(sdkopts: MutableMap<String, Any?>?): DemoSDK =
+    DemoSDK.testSDK(m("entity", ${lit(OBSERVE_SEED, KOTLIN_LIT)}), sdkopts)
+
+  private fun entity(client: DemoSDK, name: String): SdkEntity =
+    if ("kitten" == name) client.kitten(null) else client.rate(null)
+
+  private fun outcome(op: () -> Any?): String =
+    try {
+      "ok:" + ((op() as Entity).data() as Map<*, *>)["id"]
+    } catch (e: SdkError) {
+      e.status.toString()
+    }
+
+  @Test
+  fun observeProbe() {
+${OBSERVE_CASES.map(([name, ent, op, data]) => `    println("observe-probe: match ${name} " + outcome { entity(client(null), "${ent}").${op}(${lit(data, KOTLIN_LIT)}, null) })`).join('\n')}
+
+    val cat = client(null).cat(null)
+    cat.load(m("id", "c2"), null)
+    println("observe-probe: match stored " + outcome { cat.update(m("title", "z"), null) })
+
+    val spans = mutableListOf<MutableMap<String, Any?>>()
+    val sinks = mutableListOf<MutableMap<String, Any?>>()
+    val client = client(m("feature", m(
+      "telemetry", m("active", true, "exporter", Consumer<MutableMap<String, Any?>> { spans.add(it) }),
+      "metrics", m("active", true, "sink", Consumer<MutableMap<String, Any?>> { sinks.add(it) }))))
+    client.kitten(null).update(m("id", "k1", "cat_id", "c1", "title", "b"), null)
+    try {
+      client.kitten(null).update(m("id", "k1", "cat_id", "cX", "title", "b"), null)
+    } catch (e: SdkError) {
+    }
+    for (span in spans) println("observe-probe: span " + span["traceId"] + " " + span["spanId"])
+    if (sinks.isNotEmpty()) {
+      val total = sinks.last()["total"] as Map<*, *>
+      println("observe-probe: sink " + sinks.size + " " + total["count"] + " " + total["err"])
+    }
+  }
+}
+`
+
+
+const SCALA_PROBE = String.raw`
+import java.util.{ArrayList, LinkedHashMap, Map => JMap}
+import java.util.function.Consumer
+import voxgig.demosdk.core.{DemoSDK, Entity, SdkEntity, SdkError}
+
+object ObserveProbeMain {
+  private def m(kv: Object*): JMap[String, Object] = {
+    val out = new LinkedHashMap[String, Object]()
+    kv.grouped(2).foreach(p => out.put(p(0).asInstanceOf[String], p(1)))
+    out
+  }
+
+  private def client(sdkopts: JMap[String, Object]): DemoSDK =
+    DemoSDK.testSDK(m("entity", ${lit(OBSERVE_SEED, KOTLIN_LIT)}), sdkopts)
+
+  private def entity(client: DemoSDK, name: String): SdkEntity =
+    if ("kitten" == name) client.kitten(null) else client.rate(null)
+
+  private def outcome(op: => Object): String =
+    try "ok:" + op.asInstanceOf[Entity].data().asInstanceOf[JMap[String, Object]].get("id")
+    catch { case e: SdkError => String.valueOf(e.status) }
+
+  def main(args: Array[String]): Unit = {
+${OBSERVE_CASES.map(([name, ent, op, data]) => `    println("observe-probe: match ${name} " + outcome(entity(client(null), "${ent}").${op}(${lit(data, KOTLIN_LIT)}, null)))`).join('\n')}
+
+    val cat = client(null).cat(null)
+    cat.load(m("id", "c2"), null)
+    println("observe-probe: match stored " + outcome(cat.update(m("title", "z"), null)))
+
+    val spans = new ArrayList[JMap[String, Object]]()
+    val sinks = new ArrayList[JMap[String, Object]]()
+    val c = client(m("feature", m(
+      "telemetry", m("active", java.lang.Boolean.TRUE, "exporter", (s => spans.add(s)): Consumer[JMap[String, Object]]),
+      "metrics", m("active", java.lang.Boolean.TRUE, "sink", (s => sinks.add(s)): Consumer[JMap[String, Object]]))))
+    c.kitten(null).update(m("id", "k1", "cat_id", "c1", "title", "b"), null)
+    try c.kitten(null).update(m("id", "k1", "cat_id", "cX", "title", "b"), null)
+    catch { case _: SdkError => }
+    spans.forEach(span => println("observe-probe: span " + span.get("traceId") + " " + span.get("spanId")))
+    if (!sinks.isEmpty) {
+      val total = sinks.get(sinks.size - 1).get("total").asInstanceOf[JMap[String, Object]]
+      println("observe-probe: sink " + sinks.size + " " + total.get("count") + " " + total.get("err"))
+    }
+  }
+}
+`
+
+
+const CSHARP_LIT: Lit = { str: (s) => JSON.stringify(s), map: (p) => 'M(' + p.flat().join(', ') + ')' }
+
+const CSHARP_PROBE = String.raw`
+using DemoSdk;
+
+public static class ObserveProbe
+{
+    static Dictionary<string, object?> M(params object?[] kv)
+    {
+        var outm = new Dictionary<string, object?>();
+        for (var i = 0; i < kv.Length; i += 2) outm[(string)kv[i]!] = kv[i + 1];
+        return outm;
+    }
+
+    static DemoSDK Client(Dictionary<string, object?>? sdkopts) =>
+        DemoSDK.TestSDK(M("entity", ${lit(OBSERVE_SEED, CSHARP_LIT)}), sdkopts);
+
+    static DemoEntityBase Entity(DemoSDK client, string name) =>
+        "kitten" == name ? client.Kitten() : client.Rate();
+
+    static string Outcome(Func<object?> op)
+    {
+        try
+        {
+            var data = (Dictionary<string, object?>)((IEntity)op()!).Data()!;
+            return "ok:" + data["id"];
+        }
+        catch (DemoError e)
+        {
+            return e.Status.ToString();
+        }
+    }
+
+    public static void Main()
+    {
+${OBSERVE_CASES.map(([name, ent, op, data]) => `        Console.WriteLine("observe-probe: match ${name} " + Outcome(() => Entity(Client(null), "${ent}").${op[0].toUpperCase() + op.slice(1)}(${lit(data, CSHARP_LIT)}, null)));`).join('\n')}
+
+        var cat = Client(null).Cat();
+        cat.Load(M("id", "c2"), null);
+        Console.WriteLine("observe-probe: match stored " + Outcome(() => cat.Update(M("title", "z"), null)));
+
+        var spans = new List<Dictionary<string, object?>>();
+        var sinks = new List<Dictionary<string, object?>>();
+        var client = Client(M("feature", M(
+            "telemetry", M("active", true, "exporter", (Action<Dictionary<string, object?>>)spans.Add),
+            "metrics", M("active", true, "sink", (Action<Dictionary<string, object?>>)sinks.Add))));
+        client.Kitten().Update(M("id", "k1", "cat_id", "c1", "title", "b"), null);
+        try
+        {
+            client.Kitten().Update(M("id", "k1", "cat_id", "cX", "title", "b"), null);
+        }
+        catch (DemoError)
+        {
+        }
+        foreach (var span in spans)
+        {
+            Console.WriteLine("observe-probe: span " + span["traceId"] + " " + span["spanId"]);
+        }
+        if (0 < sinks.Count)
+        {
+            var total = (Dictionary<string, object?>)sinks[^1]["total"]!;
+            Console.WriteLine("observe-probe: sink " + sinks.Count + " " + total["count"] + " " + total["err"]);
+        }
+    }
+}
+`
+
+
 const OBSERVE_PROBES: Record<string, string> = {
   node: NODE_PROBE,
   go: GO_PROBE,
@@ -409,6 +662,10 @@ const OBSERVE_PROBES: Record<string, string> = {
   rb: RB_PROBE,
   php: PHP_PROBE,
   perl: PERL_PROBE,
+  java: JAVA_PROBE,
+  kotlin: KOTLIN_PROBE,
+  scala: SCALA_PROBE,
+  csharp: CSHARP_PROBE,
 }
 
 
