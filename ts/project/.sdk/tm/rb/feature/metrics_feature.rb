@@ -74,6 +74,14 @@ class ProjectNameMetricsFeature < ProjectNameBaseFeature
 
     _bump(m["total"], ok, dur)
     _bump(op, ok, dur)
+
+    sink = @options["sink"]
+    if sink.is_a?(Proc)
+      begin
+        sink.call(ctx.utility.clean.call(ctx, m))
+      rescue StandardError
+      end
+    end
   end
 
   def _bump(bucket, ok, dur)

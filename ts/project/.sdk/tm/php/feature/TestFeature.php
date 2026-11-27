@@ -148,7 +148,15 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
             // filter that matches by exact-equality on each provided key,
             // with alias fallback. An empty match matches every entry, as an
             // empty `$AND` does in select; a non-empty miss matches nothing.
-            $find_first = function (array $entmap, $match, $alias) {
+            // `id.from` places a part in a nested field: an alternative to the flat key.
+            $idfrom = \Voxgig\Struct\Struct::getpath($fctx->config, ['entity', $entname, 'id', 'from']);
+            $nested_match = function ($e, $k, $v) use ($idfrom) {
+                $kf = is_array($idfrom) ? ($idfrom[$k] ?? null) : null;
+                return is_string($kf) && $kf !== $k &&
+                    \Voxgig\Struct\Struct::getpath($e, explode('.', $kf)) === $v;
+            };
+
+            $find_first = function (array $entmap, $match, $alias) use ($nested_match) {
                 if (!is_array($match) || empty($match)) {
                     foreach ($entmap as $e) {
                         if (is_array($e)) return $e;
@@ -161,7 +169,7 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
                     foreach ($match as $k => $v) {
                         if ($v === null || $v === '__UNDEFINED__') continue;
                         $ev = $e[$k] ?? null;
-                        if ($ev !== $v) {
+                        if ($ev !== $v && !$nested_match($e, $k, $v)) {
                             // Try alias key if any
                             $ka = is_array($alias) ? ($alias[$k] ?? null) : null;
                             $aliased = ($ka !== null) ? ($e[$ka] ?? null) : null;
@@ -176,7 +184,7 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
                 return null;
             };
 
-            $find_all = function (array $entmap, $match, $alias) use ($find_first) {
+            $find_all = function (array $entmap, $match, $alias) use ($nested_match) {
                 if (!is_array($match) || empty($match)) {
                     return array_values($entmap);
                 }
@@ -187,7 +195,7 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
                     foreach ($match as $k => $v) {
                         if ($v === null || $v === '__UNDEFINED__') continue;
                         $ev = $e[$k] ?? null;
-                        if ($ev !== $v) {
+                        if ($ev !== $v && !$nested_match($e, $k, $v)) {
                             $ka = is_array($alias) ? ($alias[$k] ?? null) : null;
                             $aliased = ($ka !== null) ? ($e[$ka] ?? null) : null;
                             if ($aliased !== $v) { $ok = false; break; }
@@ -217,25 +225,8 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
                 return $flat;
             };
 
-            // For single-entity ops (load, remove) with an empty explicit
-            // match, fall back to the id the entity client already knows from a
-            // prior create/load (carried in $fctx->match / $fctx->data). This
-            // mirrors the TS mock where param() resolves the id from that
-            // accumulated state — e.g. `create()` then `remove([])` removes the
-            // just-created entity, not an arbitrary fixture.
-            $resolve_match = function ($explicit) use ($fctx) {
-                if (is_array($explicit) && !empty($explicit)) return $explicit;
-                foreach ([$fctx->match, $fctx->data] as $src) {
-                    $arr = is_array($src) ? $src : (is_object($src) ? (array) $src : []);
-                    if (isset($arr['id']) && $arr['id'] !== null && $arr['id'] !== '__UNDEFINED__') {
-                        return ['id' => $arr['id']];
-                    }
-                }
-                return [];
-            };
-
             if ($op->name === 'load') {
-                $ent = $find_first($entmap, $query_match($resolve_match($fctx->reqmatch)), $alias);
+                $ent = $find_first($entmap, $query_match($fctx->reqmatch), $alias);
                 if ($ent === null) {
                     return $respond(404, null, ['statusText' => 'Not found']);
                 }
@@ -254,27 +245,7 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
                 return $respond(200, $out);
 
             } elseif ($op->name === 'update' || $op->name === 'patch') {
-                // Match the existing entity by id only (or its alias). reqdata
-                // also contains the new field values, which would otherwise
-                // cause find_first to filter out the entity we want to update.
-                // When reqdata has no id, fall back to the id the entity
-                // client carries from a prior create/load (in $fctx->match /
-                // $fctx->data), mirroring the TS mock where param(ctx,'id')
-                // resolves from accumulated state.
-                $update_match = [];
-                if (is_array($fctx->reqdata)) {
-                    if (array_key_exists('id', $fctx->reqdata)) {
-                        $update_match['id'] = $fctx->reqdata['id'];
-                    }
-                    $id_alias = is_array($alias) ? ($alias['id'] ?? null) : null;
-                    if ($id_alias !== null && array_key_exists($id_alias, $fctx->reqdata)) {
-                        $update_match[$id_alias] = $fctx->reqdata[$id_alias];
-                    }
-                }
-                if (empty($update_match)) {
-                    $update_match = $resolve_match([]);
-                }
-                $ent = $find_first($entmap, $query_match($update_match), $alias);
+                $ent = $find_first($entmap, $query_match(self::record($fctx->reqdata)), $alias);
                 if ($ent === null) {
                     // update miss: 404, never another record
                     return $respond(404, null, ['statusText' => 'Not found']);
@@ -292,7 +263,7 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
                 return $respond(200, $out);
 
             } elseif ($op->name === 'remove') {
-                $ent = $find_first($entmap, $query_match($resolve_match($fctx->reqmatch)), $alias);
+                $ent = $find_first($entmap, $query_match($fctx->reqmatch), $alias);
                 // Remove only the first matched entity. If nothing matches,
                 // succeed as a no-op rather than erroring.
                 $id = is_array($ent) ? ($ent['id'] ?? null) : null;
@@ -421,9 +392,6 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
         // every entry — the TS test feature relies on this for empty-match
         // load against fixture entries.
         $keys = is_array($args) ? \Voxgig\Struct\Struct::keysof($args) : [];
-        if (empty($keys)) {
-            return ['$AND' => []];
-        }
 
         $opname = is_object($op) ? ($op->name ?? null) : (\Voxgig\Struct\Struct::getprop($op, 'name'));
 
@@ -492,6 +460,28 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
         $alias = is_object($op) ? ($op->alias ?? null) : \Voxgig\Struct\Struct::getprop($op, 'alias');
         $qand = [];
 
+        $idpath = function ($leaf) use ($ctx, $entityName) {
+            return is_string($entityName) && isset($ctx->config)
+                ? \Voxgig\Struct\Struct::getpath($ctx->config, ['entity', $entityName, 'id', $leaf]) : null;
+        };
+
+        // With no id in the call, the entity's held id (or composite parts) stands in.
+        if (!is_array($args) || null === ($args['id'] ?? null)) {
+            $parts = $idpath('parts');
+            if (!is_array($parts)) {
+                $parts = 'list' === $opname ? [] : ['id'];
+            }
+            foreach ($parts as $part) {
+                $pname = (string) $part;
+                if (!in_array($pname, $keys, true) &&
+                    (self::held($ctx->match, $pname) || self::held($ctx->data, $pname))) {
+                    $keys[] = $pname;
+                }
+            }
+        }
+
+        $idfrom = $idpath('from');
+
         foreach ($keys as $k) {
             $is_id = ($k === 'id');
             $in_reqd = in_array($k, $reqd_names, true);
@@ -504,10 +494,28 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
                     $qor[] = [$ka => $v];
                 }
 
+                // An alternative, never a replacement: a seed keeping the
+                // parameter flat is still found.
+                $kf = is_array($idfrom) ? ($idfrom[$k] ?? null) : null;
+                if (is_string($kf) && $kf !== $k) {
+                    $nest = $v;
+                    foreach (array_reverse(explode('.', $kf)) as $seg) {
+                        $nest = [$seg => $nest];
+                    }
+                    $qor[] = $nest;
+                }
+
                 $qand[] = ['$OR' => $qor];
             }
         }
 
         return ['$AND' => $qand];
+    }
+
+    private static function held($src, string $key): bool
+    {
+        $arr = is_array($src) ? $src : (is_object($src) ? (array) $src : []);
+        $v = $arr[$key] ?? null;
+        return null !== $v && '__UNDEFINED__' !== $v;
     }
 }

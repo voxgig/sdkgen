@@ -275,10 +275,96 @@ if sinks:
 `
 
 
+const RB_PROBE = String.raw`
+require 'json'
+require_relative 'Demo_sdk'
+
+SEED = ${JSON.stringify(JSON.stringify(OBSERVE_SEED))}
+
+def outcome
+  "ok:#{yield.data_get['id']}"
+rescue StandardError => e
+  e.respond_to?(:status) ? e.status.to_s : 'none'
+end
+
+JSON.parse(${JSON.stringify(JSON.stringify(OBSERVE_CASES))}).each do |name, entity, op, data, _|
+  ent = DemoSDK.test({ 'entity' => JSON.parse(SEED) }, nil).send(entity.capitalize, nil)
+  puts "observe-probe: match #{name} #{outcome { ent.send(op, data, nil) }}"
+end
+
+cat = DemoSDK.test({ 'entity' => JSON.parse(SEED) }, nil).Cat(nil)
+cat.load({ 'id' => 'c2' }, nil)
+puts "observe-probe: match stored #{outcome { cat.update({ 'title' => 'z' }, nil) }}"
+
+spans = []
+sinks = []
+client = DemoSDK.test({ 'entity' => JSON.parse(SEED) }, { 'feature' => {
+  'telemetry' => { 'active' => true, 'exporter' => ->(span) { spans << span } },
+  'metrics' => { 'active' => true, 'sink' => ->(m) { sinks << m } },
+} })
+client.Kitten(nil).update({ 'id' => 'k1', 'cat_id' => 'c1', 'title' => 'b' }, nil)
+begin
+  client.Kitten(nil).update({ 'id' => 'k1', 'cat_id' => 'cX', 'title' => 'b' }, nil)
+rescue StandardError
+end
+spans.each { |span| puts "observe-probe: span #{span['traceId']} #{span['spanId']}" }
+unless sinks.empty?
+  total = sinks.last['total']
+  puts "observe-probe: sink #{sinks.length} #{total['count']} #{total['err']}"
+end
+`
+
+
+const PHP_PROBE = String.raw`<?php
+require_once __DIR__ . '/demo_sdk.php';
+
+$seed = fn () => json_decode(${JSON.stringify(JSON.stringify(OBSERVE_SEED))}, true);
+
+$outcome = function (callable $fn) {
+    try {
+        return 'ok:' . $fn()->data_get()['id'];
+    } catch (\Throwable $e) {
+        return isset($e->status) ? (string) $e->status : 'none';
+    }
+};
+
+foreach (json_decode(${JSON.stringify(JSON.stringify(OBSERVE_CASES))}, true) as [$name, $entity, $op, $data]) {
+    $ent = DemoSDK::test(['entity' => $seed()], null)->{ucfirst($entity)}(null);
+    echo 'observe-probe: match ' . $name . ' ' . $outcome(fn () => $ent->$op($data, null)) . "\n";
+}
+
+$cat = DemoSDK::test(['entity' => $seed()], null)->Cat(null);
+$cat->load(['id' => 'c2'], null);
+echo 'observe-probe: match stored ' . $outcome(fn () => $cat->update(['title' => 'z'], null)) . "\n";
+
+$spans = [];
+$sinks = [];
+$client = DemoSDK::test(['entity' => $seed()], ['feature' => [
+    'telemetry' => ['active' => true, 'exporter' => function ($span) use (&$spans) { $spans[] = $span; }],
+    'metrics' => ['active' => true, 'sink' => function ($m) use (&$sinks) { $sinks[] = $m; }],
+]]);
+// Kitten(null) is one cached entity per client; [] makes a fresh one each time.
+$client->Kitten([])->update(['id' => 'k1', 'cat_id' => 'c1', 'title' => 'b'], null);
+try {
+    $client->Kitten([])->update(['id' => 'k1', 'cat_id' => 'cX', 'title' => 'b'], null);
+} catch (\Throwable $e) {
+}
+foreach ($spans as $span) {
+    echo 'observe-probe: span ' . $span['traceId'] . ' ' . $span['spanId'] . "\n";
+}
+if (!empty($sinks)) {
+    $total = end($sinks)['total'];
+    echo 'observe-probe: sink ' . count($sinks) . ' ' . $total['count'] . ' ' . $total['err'] . "\n";
+}
+`
+
+
 const OBSERVE_PROBES: Record<string, string> = {
   node: NODE_PROBE,
   go: GO_PROBE,
   py: PY_PROBE,
+  rb: RB_PROBE,
+  php: PHP_PROBE,
 }
 
 
