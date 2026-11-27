@@ -1056,6 +1056,68 @@ end
 `
 
 
+const ELIXIR_PROBE = String.raw`
+defmodule Demo.ObserveProbeTest do
+  use ExUnit.Case
+
+  alias Voxgig.Struct, as: S
+
+  defp seed, do: Demo.Json.parse(${JSON.stringify(JSON.stringify(OBSERVE_SEED))})
+
+  defp client(sdkopts), do: Demo.test(S.jm(["entity", seed()]), sdkopts)
+
+  defp outcome(f) do
+    try do
+      ent = f.()
+      "ok:" <> to_string(S.getprop(Demo.EntityBase.data_get(ent), "id"))
+    rescue
+      e in Demo.Error -> to_string(Demo.Error.status(e))
+    end
+  end
+
+  test "observe probe" do
+    cases = Demo.Json.parse(${JSON.stringify(JSON.stringify(OBSERVE_CASES))})
+
+    for i <- 0..(S.size(cases) - 1) do
+      c = S.getelem(cases, i)
+      [name, entity, op, data] = Enum.map(0..3, &S.getelem(c, &1))
+      sdk = client(nil)
+      {mod, ent} = if entity == "kitten", do: {Demo.Entity.Kitten, Demo.kitten(sdk)}, else: {Demo.Entity.Rate, Demo.rate(sdk)}
+      IO.puts("observe-probe: match #{name} " <> outcome(fn -> apply(mod, String.to_atom(op), [ent, data]) end))
+    end
+
+    cat = Demo.cat(client(nil))
+    Demo.Entity.Cat.load(cat, S.jm(["id", "c2"]))
+    IO.puts("observe-probe: match stored " <> outcome(fn -> Demo.Entity.Cat.update(cat, S.jm(["title", "z"])) end))
+
+    spans = S.jt([])
+    sinks = S.jt([])
+    sdk = client(S.jm(["feature", S.jm([
+      "telemetry", S.jm(["active", true, "exporter", fn s -> S.setprop(spans, S.size(spans), s) end]),
+      "metrics", S.jm(["active", true, "sink", fn m -> S.setprop(sinks, S.size(sinks), m) end])
+    ])]))
+    Demo.Entity.Kitten.update(Demo.kitten(sdk), S.jm(["id", "k1", "cat_id", "c1", "title", "b"]))
+
+    try do
+      Demo.Entity.Kitten.update(Demo.kitten(sdk), S.jm(["id", "k1", "cat_id", "cX", "title", "b"]))
+    rescue
+      _ in Demo.Error -> nil
+    end
+
+    for i <- 0..(S.size(spans) - 1)//1 do
+      span = S.getelem(spans, i)
+      IO.puts("observe-probe: span #{S.getprop(span, "traceId")} #{S.getprop(span, "spanId")}")
+    end
+
+    if S.size(sinks) > 0 do
+      total = S.getprop(S.getelem(sinks, S.size(sinks) - 1), "total")
+      IO.puts("observe-probe: sink #{S.size(sinks)} #{S.getprop(total, "count")} #{S.getprop(total, "err")}")
+    end
+  end
+end
+`
+
+
 const OBSERVE_PROBES: Record<string, string> = {
   node: NODE_PROBE,
   go: GO_PROBE,
@@ -1073,6 +1135,7 @@ const OBSERVE_PROBES: Record<string, string> = {
   c: C_PROBE,
   cpp: CPP_PROBE,
   clojure: CLOJURE_PROBE,
+  elixir: ELIXIR_PROBE,
 }
 
 
