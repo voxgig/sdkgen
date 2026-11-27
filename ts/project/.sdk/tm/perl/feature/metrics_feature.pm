@@ -102,6 +102,11 @@ sub _record {
 
   $self->_bump($m->{total}, $ok, $dur);
   $self->_bump($op, $ok, $dur);
+
+  my $sink = $self->{options}{sink};
+  if (ref $sink eq 'CODE') {
+    eval { $sink->($ctx->{utility}{clean}->($ctx, $m)) };
+  }
   return;
 }
 

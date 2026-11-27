@@ -359,12 +359,56 @@ if (!empty($sinks)) {
 `
 
 
+const PERL_PROBE = String.raw`
+use strict;
+use warnings;
+use lib 'lib';
+use JSON::PP;
+use DemoSDK;
+
+my $seed = sub { decode_json(${JSON.stringify(JSON.stringify(OBSERVE_SEED))}) };
+
+sub outcome {
+  my ($fn) = @_;
+  my $ent = eval { $fn->() };
+  return 'ok:' . $ent->data_get->{id} if defined $ent;
+  my $e = $@;
+  return ref $e && $e->can('status') ? '' . $e->status : 'none';
+}
+
+for my $c (@{ decode_json(${JSON.stringify(JSON.stringify(OBSERVE_CASES))}) }) {
+  my ($name, $entity, $op, $data) = @$c;
+  my $accessor = ucfirst $entity;
+  my $ent = DemoSDK->test({ entity => $seed->() }, undef)->$accessor(undef);
+  print "observe-probe: match $name " . outcome(sub { $ent->$op($data, undef) }) . "\n";
+}
+
+my $cat = DemoSDK->test({ entity => $seed->() }, undef)->Cat(undef);
+$cat->load({ id => 'c2' }, undef);
+print 'observe-probe: match stored ' . outcome(sub { $cat->update({ title => 'z' }, undef) }) . "\n";
+
+my (@spans, @sinks);
+my $client = DemoSDK->test({ entity => $seed->() }, { feature => {
+  telemetry => { active => 1, exporter => sub { push @spans, $_[0] } },
+  metrics => { active => 1, sink => sub { push @sinks, $_[0] } },
+} });
+$client->Kitten(undef)->update({ id => 'k1', cat_id => 'c1', title => 'b' }, undef);
+eval { $client->Kitten(undef)->update({ id => 'k1', cat_id => 'cX', title => 'b' }, undef) };
+print "observe-probe: span $_->{traceId} $_->{spanId}\n" for @spans;
+if (@sinks) {
+  my $total = $sinks[-1]{total};
+  print 'observe-probe: sink ' . scalar(@sinks) . " $total->{count} $total->{err}\n";
+}
+`
+
+
 const OBSERVE_PROBES: Record<string, string> = {
   node: NODE_PROBE,
   go: GO_PROBE,
   py: PY_PROBE,
   rb: RB_PROBE,
   php: PHP_PROBE,
+  perl: PERL_PROBE,
 }
 
 
