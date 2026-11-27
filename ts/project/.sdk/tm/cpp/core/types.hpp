@@ -1371,44 +1371,63 @@ inline Value EntityBase::match(const Value& arg) {
 
 inline Value EntityBase::runOp(CtxPtr ctx, const std::function<void()>& postDone) {
   UtilityPtr u = utility;
+  bool predone = false;
+  // A refusal, a failed step or a throw left before PreDone.
+  auto late = [&]() {
+    if (!predone) {
+      predone = true;
+      u->featureHook(ctx, "PreDone");
+    }
+  };
+  auto steps = [&]() -> Value {
+    try {
+      u->featureHook(ctx, "PrePoint");
+
+      Value point = u->makePoint(ctx);
+      ctx->out.has_point = true;
+      ctx->out.point = point;
+
+      u->featureHook(ctx, "PreSpec");
+
+      SpecPtr spec = u->makeSpec(ctx);
+      ctx->out.spec = spec;
+
+      u->featureHook(ctx, "PreRequest");
+
+      ResponsePtr request = u->makeRequest(ctx);
+      ctx->out.request = request;
+
+      u->featureHook(ctx, "PreResponse");
+
+      ResponsePtr response = u->makeResponse(ctx);
+      ctx->out.response = response;
+
+      u->featureHook(ctx, "PreResult");
+
+      ResultPtr result = u->makeResult(ctx);
+      ctx->out.result = result;
+
+      predone = true;
+      u->featureHook(ctx, "PreDone");
+
+      postDone();
+
+      return u->done(ctx);
+    } catch (const SdkErrorPtr& err) {
+      if (ctx->ctrl->err && err == ctx->ctrl->err) throw;
+      return u->makeError(ctx, err);
+    } catch (const std::exception& e) {
+      // An exception a hook threw never passed through makeError.
+      return u->makeError(ctx, ctx->makeError("unexpected", e.what()));
+    }
+  };
   try {
-    u->featureHook(ctx, "PrePoint");
-
-    Value point = u->makePoint(ctx);
-    ctx->out.has_point = true;
-    ctx->out.point = point;
-
-    u->featureHook(ctx, "PreSpec");
-
-    SpecPtr spec = u->makeSpec(ctx);
-    ctx->out.spec = spec;
-
-    u->featureHook(ctx, "PreRequest");
-
-    ResponsePtr request = u->makeRequest(ctx);
-    ctx->out.request = request;
-
-    u->featureHook(ctx, "PreResponse");
-
-    ResponsePtr response = u->makeResponse(ctx);
-    ctx->out.response = response;
-
-    u->featureHook(ctx, "PreResult");
-
-    ResultPtr result = u->makeResult(ctx);
-    ctx->out.result = result;
-
-    u->featureHook(ctx, "PreDone");
-
-    postDone();
-
-    return u->done(ctx);
-  } catch (const SdkErrorPtr& err) {
-    if (ctx->ctrl->err && err == ctx->ctrl->err) throw;
-    return u->makeError(ctx, err);
-  } catch (const std::exception& e) {
-    // An exception a hook threw never passed through makeError.
-    return u->makeError(ctx, ctx->makeError("unexpected", e.what()));
+    Value out = steps();
+    late();
+    return out;
+  } catch (...) {
+    late();
+    throw;
   }
 }
 
@@ -1437,54 +1456,72 @@ inline std::vector<Value> EntityBase::stream(const std::string& action,
   cs.reqmatch = args.is_map() ? args : vmap();
   CtxPtr ctx = u->makeContext(cs, entctx);
 
+  bool predone = false;
+  auto late = [&]() {
+    if (!predone) {
+      predone = true;
+      u->featureHook(ctx, "PreDone");
+    }
+  };
+  auto steps = [&]() -> std::vector<Value> {
+    try {
+      u->featureHook(ctx, "PrePoint");
+      Value point = u->makePoint(ctx);
+      ctx->out.has_point = true;
+      ctx->out.point = point;
+
+      u->featureHook(ctx, "PreSpec");
+      SpecPtr spec = u->makeSpec(ctx);
+      ctx->out.spec = spec;
+
+      u->featureHook(ctx, "PreRequest");
+      ResponsePtr request = u->makeRequest(ctx);
+      ctx->out.request = request;
+
+      u->featureHook(ctx, "PreResponse");
+      ResponsePtr response = u->makeResponse(ctx);
+      ctx->out.response = response;
+
+      u->featureHook(ctx, "PreResult");
+      ResultPtr result = u->makeResult(ctx);
+      ctx->out.result = result;
+
+      predone = true;
+      u->featureHook(ctx, "PreDone");
+
+      // Inbound: prefer the streaming feature's incremental producer; else fall
+      // back to the materialised items so stream always yields.
+      ResultPtr res = ctx->result;
+      if (res && res->stream) {
+        // done() does not run on this path, so its record is cleaned here.
+        u->cleanExplain(ctx);
+        return res->stream();
+      }
+
+      Value data = u->done(ctx);
+      std::vector<Value> out;
+      if (data.is_list()) {
+        for (const auto& item : *data.as_list()) out.push_back(item);
+      } else if (!is_nullish(data)) {
+        out.push_back(data);
+      }
+      return out;
+    } catch (const SdkErrorPtr& err) {
+      if (ctx->ctrl->err && err == ctx->ctrl->err) throw;
+      u->makeError(ctx, err);
+      return std::vector<Value>();
+    } catch (const std::exception& e) {
+      u->makeError(ctx, ctx->makeError("unexpected", e.what()));
+      return std::vector<Value>();
+    }
+  };
   try {
-    u->featureHook(ctx, "PrePoint");
-    Value point = u->makePoint(ctx);
-    ctx->out.has_point = true;
-    ctx->out.point = point;
-
-    u->featureHook(ctx, "PreSpec");
-    SpecPtr spec = u->makeSpec(ctx);
-    ctx->out.spec = spec;
-
-    u->featureHook(ctx, "PreRequest");
-    ResponsePtr request = u->makeRequest(ctx);
-    ctx->out.request = request;
-
-    u->featureHook(ctx, "PreResponse");
-    ResponsePtr response = u->makeResponse(ctx);
-    ctx->out.response = response;
-
-    u->featureHook(ctx, "PreResult");
-    ResultPtr result = u->makeResult(ctx);
-    ctx->out.result = result;
-
-    u->featureHook(ctx, "PreDone");
-
-    // Inbound: prefer the streaming feature's incremental producer; else fall
-    // back to the materialised items so stream always yields.
-    ResultPtr res = ctx->result;
-    if (res && res->stream) {
-      // done() does not run on this path, so its record is cleaned here.
-      u->cleanExplain(ctx);
-      return res->stream();
-    }
-
-    Value data = u->done(ctx);
-    std::vector<Value> out;
-    if (data.is_list()) {
-      for (const auto& item : *data.as_list()) out.push_back(item);
-    } else if (!is_nullish(data)) {
-      out.push_back(data);
-    }
+    std::vector<Value> out = steps();
+    late();
     return out;
-  } catch (const SdkErrorPtr& err) {
-    if (ctx->ctrl->err && err == ctx->ctrl->err) throw;
-    u->makeError(ctx, err);
-    return std::vector<Value>();
-  } catch (const std::exception& e) {
-    u->makeError(ctx, ctx->makeError("unexpected", e.what()));
-    return std::vector<Value>();
+  } catch (...) {
+    late();
+    throw;
   }
 }
 

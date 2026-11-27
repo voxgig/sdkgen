@@ -27,6 +27,7 @@ class EntityOperation {
     } = utility
 
     let fres = undefined
+    let predone = false
 
     let ctx = makeContext({
       opname: 'remove',
@@ -78,6 +79,7 @@ class EntityOperation {
       }
 
 
+      predone = true
       // #PreDone-Hook
 
       if (null != ctx.result) {
@@ -124,6 +126,12 @@ class EntityOperation {
       }
       else {
         return undefined
+      }
+    }
+    finally {
+      // A refusal, a failed step or a throw left before PreDone.
+      if (!predone) {
+        await this._lateDone(ctx)
       }
     }
   }

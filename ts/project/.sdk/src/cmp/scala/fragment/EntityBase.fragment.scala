@@ -74,6 +74,7 @@ abstract class EntityBase(name0: String, client0: SdkClient, entopts0: JMap[Stri
 
   protected def runOp(ctx: Context, postDone: () => Unit): Object = {
     val utility = this.utility
+    var predone = false
 
     try {
 // #PrePoint-Hook
@@ -101,6 +102,7 @@ abstract class EntityBase(name0: String, client0: SdkClient, entopts0: JMap[Stri
       val result = utility.makeResult(ctx)
       ctx.out.put("result", result)
 
+      predone = true
 // #PreDone-Hook
 
       postDone()
@@ -124,8 +126,20 @@ abstract class EntityBase(name0: String, client0: SdkClient, entopts0: JMap[Stri
       else out
     } catch {
       case NonFatal(err) => unexpected(ctx, err)
+    } finally {
+      // A refusal, a failed step or a throw left before PreDone.
+      if (!predone) lateDone(ctx)
     }
   }
+
+  // PreDone on an exit that left before it. What the hook throws leaves
+  // cleaned, in place of the error already on its way out.
+  private def lateDone(ctx: Context): Unit =
+    try this.utility.featureHook(ctx, "PreDone")
+    catch {
+      case NonFatal(err) if !(java.lang.Boolean.FALSE == ctx.ctrl.throwing) => throw cleanError(ctx, err)
+      case NonFatal(_) => ()
+    }
 
   // The catch path. makeError fires PreUnexpected; an error a hook throws
   // there escapes it, even under throw false, so it is cleaned here.

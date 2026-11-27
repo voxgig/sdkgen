@@ -34,20 +34,33 @@ what the shipped features actually do with these hooks, see
 
 ### Operation pipeline (in order)
 
-| Hook | Fires before | Notes |
+Each stage hook fires before its step runs, so it sees what the earlier
+steps built and nothing of its own step yet.
+
+| Hook | Fires before | What the context holds |
 | --- | --- | --- |
-| `PrePoint` | Endpoint resolution | Choose which API point the operation maps to. |
-| `PreSpec` | Building the HTTP spec | URL, method, headers, query, body. |
-| `PreRequest` | Sending the request | Intercept to replace the transport (test mode mocks here). |
-| `PreResponse` | Parsing the response | |
-| `PreResult` | Extracting result data | |
-| `PreDone` | Returning to the caller | Entity state is updated here. |
-| `PreUnexpected` | (on unexpected error) | Fired once per failed operation: for the SDK's own error, and when an exception/panic escapes the pipeline. |
+| `PrePoint` | Endpoint resolution | The operation, its arguments and the entity's match and data. No point yet. A hook may refuse the call by placing an error in `ctx.out.point`, as `rbac` and `cost` do. |
+| `PreSpec` | Building the HTTP spec | The resolved point. No spec yet: a hook cannot read the URL, method or headers here. |
+| `PreRequest` | Sending the request | The spec, with URL, method, headers, query and body. Not the wire response: `ctx.out.request` is set by the step that follows. |
+| `PreResponse` | Parsing the response | The transport's answer in `ctx.out.request`. |
+| `PreResult` | Extracting result data | The parsed response. |
+| `PreDone` | Returning to the caller | The result, or the error the call failed with. Runs once on every exit. |
+| `PreUnexpected` | (on a failed operation) | The error, in `ctx.ctrl.err`. Fired once per failed operation: for the SDK's own error, and when an exception or panic escapes the pipeline. |
+
+`PreDone` runs on every exit path, as a `finally` does: after a success,
+after an HTTP error, after a hook refuses the call at `PrePoint`, after a
+step fails, and after a hook throws. On a path that reaches it in order,
+such as an HTTP error, it runs before `PreUnexpected`. On a path that
+leaves earlier, such as a refusal or a throw, it runs last, after
+`PreUnexpected`. What a hook throws from such a late `PreDone` replaces the
+error on its way out, cleaned.
 
 ```
 PrePoint → PreSpec → PreRequest → PreResponse → PreResult → PreDone
                                                               │
-                                            (exception) → PreUnexpected
+                                        (failed result) → PreUnexpected
+
+any stage: refusal, failed step or throw → PreUnexpected → PreDone
 ```
 
 These are the hooks the base schema lists for a feature, and

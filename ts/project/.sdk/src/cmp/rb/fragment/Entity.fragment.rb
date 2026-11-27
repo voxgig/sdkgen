@@ -134,9 +134,14 @@ class EntyClass
         yielder << item
         inblock = false
       end
+      predone = false
       begin
         catch(:stream_stop) do
           failed = _stream_steps(ctx)
+          if failed.nil?
+            predone = true
+            utility.feature_hook.call(ctx, "PreDone")
+          end
           result = ctx.result
 
           # Inbound: prefer the streaming feature's incremental Enumerator;
@@ -173,11 +178,13 @@ class EntyClass
 
         e = _unexpected(ctx, operr)
         raise e, cause: nil unless e.nil?
+      ensure
+        _late_done(ctx) unless predone
       end
     end
   end
 
-  # The steps an operation runs, with their hooks; the first that fails hands
+  # The steps before PreDone, with their hooks; the first that fails hands
   # back its error.
   private def _stream_steps(ctx)
     utility = @_utility
@@ -207,7 +214,6 @@ class EntyClass
     ctx.out["result"] = result
     return err if err
 
-    utility.feature_hook.call(ctx, "PreDone")
     nil
   end
 
@@ -227,6 +233,7 @@ class EntyClass
 
   def _run_op(ctx, &post_done)
     utility = @_utility
+    predone = false
 
     begin
       # #PrePoint-Hook
@@ -259,6 +266,7 @@ class EntyClass
       ctx.out["result"] = result
       return utility.make_error.call(ctx, err) if err
 
+      predone = true
       # #PreDone-Hook
 
       post_done.call
@@ -299,7 +307,20 @@ class EntyClass
       # Not a cause: the raw error would print beneath the cleaned one.
       raise e, cause: nil unless e.nil?
       nil
+    ensure
+      # A refusal, a failed step or a raise left before PreDone.
+      _late_done(ctx) unless predone
     end
+  end
+
+  # PreDone on an exit that left before it. What the hook raises leaves
+  # cleaned, in place of the error already on its way out.
+  def _late_done(ctx)
+    @_utility.feature_hook.call(ctx, "PreDone")
+  rescue StandardError => hookerr
+    ctx.ctrl.err = hookerr
+    e = _unexpected(ctx, hookerr)
+    raise e, cause: nil unless e.nil?
   end
 
   # An exception the pipeline did not build still leaves through the

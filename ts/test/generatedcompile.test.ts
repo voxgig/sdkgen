@@ -11913,7 +11913,7 @@ describe('probes driven through a generated SDK', () => {
     const probeKey = 'ts' === lane.target || 'js' === lane.target ? 'node' : lane.target
 
     if (null == lane.label && null != HOOK_PROBES[probeKey]) {
-      test(lane.target + ': one failed operation fires PreUnexpected once', async (t) => {
+      test(lane.target + ': one failed operation fires PreUnexpected and PreDone once', async (t) => {
         const missing = lane.ready()
         if (null != missing) return t.skip(missing)
 
@@ -11926,7 +11926,7 @@ describe('probes driven through a generated SDK', () => {
         }
 
         ok(ran.ok, lane.target + ': the hook probe failed:\n' + tail(ran.out, 60))
-        deepStrictEqual(hookCounts(ran.out), Object.fromEntries(HOOK_KINDS.map((k) => [k, 1])),
+        deepStrictEqual(hookCounts(ran.out), Object.fromEntries(HOOK_KINDS.map((k) => [k, '1 1'])),
           lane.target + ' probe output:\n' + tail(ran.out))
       })
     }
