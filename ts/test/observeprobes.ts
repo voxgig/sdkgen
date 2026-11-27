@@ -881,6 +881,93 @@ int main(void) {
 `
 
 
+const CPP_PROBE = String.raw`
+#include <functional>
+#include <iostream>
+#include <string>
+
+#include "harness.hpp"
+
+using namespace sdk;
+
+static Value seed() {
+  return vs::parse_json(${JSON.stringify(JSON.stringify(OBSERVE_SEED))});
+}
+
+static std::shared_ptr<DemoSDK> client(Value sdkopts) {
+  return DemoSDK::testSDK(vmap({{"entity", seed()}}), sdkopts);
+}
+
+static std::string outcome(std::function<SdkEntityPtr()> op) {
+  try {
+    Value id = getp(op()->data(), "id");
+    return "ok:" + (id.is_string() ? id.as_string() : std::string(""));
+  }
+  catch (const SdkErrorPtr& e) {
+    return std::to_string(e->status);
+  }
+}
+
+static Value collect(Value into) {
+  vs::Injector fn = [into](vs::Injection&, const Value& args, const std::string&, const Value&) {
+    into.as_list()->push_back(vs::getelem(args, Value(int64_t(0))));
+    return Value::undef();
+  };
+  return Value(fn);
+}
+
+static std::string text(const Value& v) {
+  return v.is_string() ? v.as_string() : vs::stringify(v);
+}
+
+int main() {
+  Value cases = vs::parse_json(${JSON.stringify(JSON.stringify(OBSERVE_CASES))});
+  for (const auto& c : *cases.as_list()) {
+    std::string name = text(vs::getelem(c, Value(int64_t(0))));
+    std::string entity = text(vs::getelem(c, Value(int64_t(1))));
+    std::string op = text(vs::getelem(c, Value(int64_t(2))));
+    Value data = vs::getelem(c, Value(int64_t(3)));
+    // An entity holds its client by a plain pointer, so the client must outlive it.
+    auto sdk = client(Value::undef());
+    std::cout << "observe-probe: match " << name << " " << outcome([&]() -> SdkEntityPtr {
+      std::shared_ptr<SdkEntity> e;
+      if ("kitten" == entity) e = sdk->kitten();
+      else e = sdk->rate();
+      return "update" == op ? e->update(data, vmap()) : e->patch(data, vmap());
+    }) << std::endl;
+  }
+
+  auto catsdk = client(Value::undef());
+  auto cat = catsdk->cat();
+  cat->load(vmap({{"id", Value("c2")}}), vmap());
+  std::cout << "observe-probe: match stored "
+            << outcome([&]() { return cat->update(vmap({{"title", Value("z")}}), vmap()); }) << std::endl;
+
+  Value spans = vlist();
+  Value sinks = vlist();
+  auto sdk = client(vmap({{"feature", vmap({
+    {"telemetry", vmap({{"active", Value(true)}, {"exporter", collect(spans)}})},
+    {"metrics", vmap({{"active", Value(true)}, {"sink", collect(sinks)}})},
+  })}}));
+  sdk->kitten()->update(vmap({{"id", Value("k1")}, {"cat_id", Value("c1")}, {"title", Value("b")}}), vmap());
+  try {
+    sdk->kitten()->update(vmap({{"id", Value("k1")}, {"cat_id", Value("cX")}, {"title", Value("b")}}), vmap());
+  }
+  catch (const SdkErrorPtr&) {
+  }
+  for (const auto& span : *spans.as_list()) {
+    std::cout << "observe-probe: span " << text(getp(span, "traceId")) << " " << text(getp(span, "spanId")) << std::endl;
+  }
+  if (!sinks.as_list()->empty()) {
+    Value total = getp(sinks.as_list()->back(), "total");
+    std::cout << "observe-probe: sink " << sinks.as_list()->size() << " " << text(getp(total, "count"))
+              << " " << text(getp(total, "err")) << std::endl;
+  }
+  return 0;
+}
+`
+
+
 const OBSERVE_PROBES: Record<string, string> = {
   node: NODE_PROBE,
   go: GO_PROBE,
@@ -895,6 +982,7 @@ const OBSERVE_PROBES: Record<string, string> = {
   swift: SWIFT_PROBE,
   rust: RUST_PROBE,
   c: C_PROBE,
+  cpp: CPP_PROBE,
 }
 
 
