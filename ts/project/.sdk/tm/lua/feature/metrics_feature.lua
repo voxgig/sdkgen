@@ -106,6 +106,11 @@ function MetricsFeature:_record(ctx, ok)
 
   self:_bump(m.total, ok, dur)
   self:_bump(op, ok, dur)
+
+  local sink = self.options["sink"]
+  if type(sink) == "function" then
+    pcall(sink, ctx.utility.clean(ctx, m))
+  end
 end
 
 

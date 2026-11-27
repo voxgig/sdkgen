@@ -147,27 +147,8 @@ function TestFeature:init(ctx, options)
       entmap = {}
     end
 
-    -- For single-entity ops (load, remove) with an empty explicit match, fall
-    -- back to the id the entity client already knows from a prior create/load
-    -- (in fctx.match / fctx.data). Mirrors the TS mock where param() resolves
-    -- the id from that accumulated state.
-    local function resolve_match(explicit)
-      if type(explicit) == "table" and next(explicit) ~= nil then
-        return explicit
-      end
-      local function id_of(src)
-        if src == nil then return nil end
-        local v = vs.getprop(src, "id")
-        if v ~= nil and v ~= "__UNDEFINED__" then return v end
-        return nil
-      end
-      local v = id_of(fctx.match) or id_of(fctx.data)
-      if v ~= nil then return { id = v } end
-      return {}
-    end
-
     if op.name == "load" then
-      local args = test_self:build_args(fctx, op, resolve_match(fctx.reqmatch))
+      local args = test_self:build_args(fctx, op, fctx.reqmatch)
       local found = vs.select(entmap, args)
       local ent = vs.getelem(found, 0)
       if ent == nil then
@@ -192,26 +173,7 @@ function TestFeature:init(ctx, options)
       return respond(200, out, nil)
 
     elseif op.name == "update" or op.name == "patch" then
-      -- Match the existing entity by id only (or its alias). reqdata also
-      -- contains the new field values, which would otherwise cause select
-      -- to filter out the entity we want to update. When reqdata has no id,
-      -- fall back to the id the entity client carries from a prior
-      -- create/load (in fctx.match / fctx.data), mirroring the TS mock
-      -- where param(ctx,'id') resolves from accumulated state.
-      local update_match = {}
-      if type(fctx.reqdata) == "table" then
-        if fctx.reqdata["id"] ~= nil then update_match["id"] = fctx.reqdata["id"] end
-        if op.alias_map ~= nil then
-          local alias_id = vs.getprop(op.alias_map, "id")
-          if alias_id ~= nil and fctx.reqdata[alias_id] ~= nil then
-            update_match[alias_id] = fctx.reqdata[alias_id]
-          end
-        end
-      end
-      if next(update_match) == nil then
-        update_match = resolve_match({})
-      end
-      local args = test_self:build_args(fctx, op, update_match)
+      local args = test_self:build_args(fctx, op, record(fctx.reqdata))
       local found = vs.select(entmap, args)
       local ent = vs.getelem(found, 0)
       if ent == nil then
@@ -226,7 +188,7 @@ function TestFeature:init(ctx, options)
       return respond(200, out, nil)
 
     elseif op.name == "remove" then
-      local args = test_self:build_args(fctx, op, resolve_match(fctx.reqmatch))
+      local args = test_self:build_args(fctx, op, fctx.reqmatch)
       local found = vs.select(entmap, args)
       local ent = vs.getelem(found, 0)
       -- Remove only the first matched entity. If nothing matches,
@@ -382,6 +344,12 @@ local function pick_point(points)
   return point
 end
 
+local function held(src, key)
+  if src == nil then return false end
+  local v = vs.getprop(src, key)
+  return v ~= nil and v ~= "__UNDEFINED__"
+end
+
 function TestFeature:build_args(ctx, op, args)
   local opname = op.name
 
@@ -400,29 +368,59 @@ function TestFeature:build_args(ctx, op, args)
   local qand = {}
   local q = { ["`$AND`"] = qand }
 
+  local ename = ctx.entity:get_name()
+  local idfrom = vs.getpath(ctx.config, "entity." .. ename .. ".id.from")
+
+  local names = {}
   if args ~= nil then
-    local keys = vs.keysof(args)
-    if keys ~= nil then
-      for _, key in ipairs(keys) do
-        local is_id = (key == "id")
-        local is_reqd = not vs.isempty(vs.select(reqd_from_params, key))
-          or not vs.isempty(vs.select(reqd_from_query, key))
+    for _, key in ipairs(vs.keysof(args) or {}) do table.insert(names, key) end
+  end
 
-        if is_id or is_reqd then
-          local v = ctx.utility.param(ctx, key)
-          local ka = nil
-          if op.alias ~= nil then
-            ka = vs.getprop(op.alias, key)
-          end
-
-          local qor = { { [key] = v } }
-          if ka ~= nil and type(ka) == "string" then
-            table.insert(qor, { [ka] = v })
-          end
-
-          table.insert(qand, { ["`$OR`"] = qor })
-        end
+  -- With no id in the call, the entity's held id (or composite parts) stands in.
+  if not held(args, "id") then
+    local parts = vs.getpath(ctx.config, "entity." .. ename .. ".id.parts")
+    if not vs.islist(parts) then
+      parts = (opname == "list") and {} or { "id" }
+    end
+    for _, part in ipairs(parts) do
+      local pname = tostring(part)
+      local seen = false
+      for _, n in ipairs(names) do seen = seen or n == pname end
+      if not seen and (held(ctx.match, pname) or held(ctx.data, pname)) then
+        table.insert(names, pname)
       end
+    end
+  end
+
+  for _, key in ipairs(names) do
+    local is_id = (key == "id")
+    local is_reqd = not vs.isempty(vs.select(reqd_from_params, key))
+      or not vs.isempty(vs.select(reqd_from_query, key))
+
+    if is_id or is_reqd then
+      local v = ctx.utility.param(ctx, key)
+      local ka = nil
+      if op.alias ~= nil then
+        ka = vs.getprop(op.alias, key)
+      end
+
+      local qor = { { [key] = v } }
+      if ka ~= nil and type(ka) == "string" then
+        table.insert(qor, { [ka] = v })
+      end
+
+      -- An alternative, never a replacement: a seed keeping the parameter
+      -- flat is still found.
+      local kf = idfrom ~= nil and vs.getprop(idfrom, key) or nil
+      if type(kf) == "string" and kf ~= key then
+        local segs = {}
+        for seg in string.gmatch(kf, "[^.]+") do table.insert(segs, seg) end
+        local nest = v
+        for i = #segs, 1, -1 do nest = { [segs[i]] = nest } end
+        table.insert(qor, nest)
+      end
+
+      table.insert(qand, { ["`$OR`"] = qor })
     end
   end
 

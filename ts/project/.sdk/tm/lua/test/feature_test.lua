@@ -990,7 +990,11 @@ describe("feature", function()
     it("default id generation and no exporter", function()
       local h = make_client({ features = { { name = "telemetry" } } })
       h.op({ op = "load" })
-      assert.is_truthy(string.match(h.client._telemetry.spans[1].traceId, "^t"))
+      local span = h.client._telemetry.spans[1]
+      assert.is_truthy(string.match(span.traceId, "^" .. string.rep("[0-9a-f]", 32) .. "$"))
+      assert.is_truthy(string.match(span.traceId, "[^0]"))
+      assert.is_truthy(string.match(span.spanId, "^" .. string.rep("[0-9a-f]", 16) .. "$"))
+      assert.is_truthy(string.match(span.spanId, "[^0]"))
     end)
 
     it("injected idgen + clock", function()

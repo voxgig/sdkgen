@@ -1014,6 +1014,48 @@ const CLOJURE_PROBE = String.raw`
 `
 
 
+const LUA_PROBE = String.raw`
+local json = require("dkjson")
+local sdk = require("demo_sdk")
+
+local function seed() return json.decode(${JSON.stringify(JSON.stringify(OBSERVE_SEED))}) end
+
+local function client(sdkopts) return sdk.test({ entity = seed() }, sdkopts) end
+
+local function outcome(ent, err)
+  if err ~= nil then return tostring(err.status) end
+  return "ok:" .. tostring(ent:data_get()["id"])
+end
+
+for _, c in ipairs(json.decode(${JSON.stringify(JSON.stringify(OBSERVE_CASES))})) do
+  local name, entity, op, data = c[1], c[2], c[3], c[4]
+  local cl = client(nil)
+  local ent = entity == "kitten" and cl:Kitten(nil) or cl:Rate(nil)
+  print("observe-probe: match " .. name .. " " .. outcome(ent[op](ent, data, nil)))
+end
+
+local cat = client(nil):Cat(nil)
+cat:load({ id = "c2" }, nil)
+print("observe-probe: match stored " .. outcome(cat:update({ title = "z" }, nil)))
+
+local spans, sinks = {}, {}
+local cl = client({ feature = {
+  telemetry = { active = true, exporter = function(span) table.insert(spans, span) end },
+  metrics = { active = true, sink = function(m) table.insert(sinks, m) end },
+} })
+-- Kitten(nil) is one cached entity per client; {} makes a fresh one each time.
+cl:Kitten({}):update({ id = "k1", cat_id = "c1", title = "b" }, nil)
+cl:Kitten({}):update({ id = "k1", cat_id = "cX", title = "b" }, nil)
+for _, span in ipairs(spans) do
+  print("observe-probe: span " .. span.traceId .. " " .. span.spanId)
+end
+if #sinks > 0 then
+  local total = sinks[#sinks].total
+  print("observe-probe: sink " .. #sinks .. " " .. string.format("%d %d", total.count, total.err))
+end
+`
+
+
 const OBSERVE_PROBES: Record<string, string> = {
   node: NODE_PROBE,
   go: GO_PROBE,
@@ -1021,6 +1063,7 @@ const OBSERVE_PROBES: Record<string, string> = {
   rb: RB_PROBE,
   php: PHP_PROBE,
   perl: PERL_PROBE,
+  lua: LUA_PROBE,
   java: JAVA_PROBE,
   kotlin: KOTLIN_PROBE,
   scala: SCALA_PROBE,
