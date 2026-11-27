@@ -113,6 +113,50 @@ let log_feature () : feature =
 (* retry                                                               *)
 (* ------------------------------------------------------------------ *)
 
+(* RFC 9110 Retry-After: delay-seconds or an IMF-fixdate, else None. A date
+   needs the wall clock, which the stdlib lacks: with no [now] it is None. *)
+let retry_after_ms value (now : float option) =
+  let is_ws c = c = ' ' || c = '\t' in
+  let n = String.length value in
+  let i = ref 0 and j = ref n in
+  while !i < n && is_ws value.[!i] do incr i done;
+  while !j > !i && is_ws value.[!j - 1] do decr j done;
+  let s = String.sub value !i (!j - !i) in
+  let len = String.length s in
+  let num a b =
+    let r = ref 0. in
+    (try for k = a to b - 1 do
+         match s.[k] with
+         | '0' .. '9' as c -> r := !r *. 10. +. float_of_int (Char.code c - 48)
+         | _ -> raise Exit
+       done; !r
+     with Exit -> -1.) in
+  let find hay x =
+    let rec go k = if k + 3 > String.length hay then -1
+      else if String.sub hay k 3 = x then k else go (k + 1) in go 0 in
+  if len > 0 && num 0 len >= 0. then Some (num 0 len *. 1000.)
+  else if now = None || len <> 29 || String.sub s 3 2 <> ", " || s.[7] <> ' ' || s.[11] <> ' '
+          || s.[16] <> ' ' || s.[19] <> ':' || s.[22] <> ':' || String.sub s 25 4 <> " GMT"
+          || not (List.mem (String.sub s 0 3) ["Mon"; "Tue"; "Wed"; "Thu"; "Fri"; "Sat"; "Sun"])
+  then None
+  else
+    let mi = find "JanFebMarAprMayJunJulAugSepOctNovDec" (String.sub s 8 3) in
+    let day = num 5 7 and year = num 12 16 and hour = num 17 19
+    and minute = num 20 22 and sec = num 23 25 in
+    if mi < 0 || mi mod 3 <> 0 || day < 1. || day > 31. || year < 0. || hour < 0. || hour > 23.
+       || minute < 0. || minute > 59. || sec < 0. || sec > 60. then None
+    else begin
+      let m = mi / 3 + 1 in
+      let y = int_of_float year - (if m <= 2 then 1 else 0) in
+      let era = (if y >= 0 then y else y - 399) / 400 in
+      let yoe = y - era * 400 in
+      let doy = (153 * ((m + 9) mod 12) + 2) / 5 + int_of_float day - 1 in
+      let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy in
+      let days = float_of_int (era * 146097 + doe - 719468) in
+      let at = (((days *. 24. +. hour) *. 60. +. minute) *. 60. +. sec) *. 1000. in
+      Some (Float.max 0. (at -. Option.get now))
+    end
+
 let retry_feature () : feature =
   let options = ref (empty_map ()) in
   let f = { f_name = "retry"; f_version = "0.0.1"; f_active = true; f_options = Noval;
@@ -123,7 +167,7 @@ let retry_feature () : feature =
       (match getp res_v "headers" with
        | Map _ as h -> (match header_ci h "retry-after" with
            | Noval | Null -> None
-           | v -> (try Some (float_of_string (vstr_of v) *. 1000.) with _ -> None))
+           | v -> retry_after_ms (vstr_of v) None)
        | _ -> None)
     | _ -> None
   in

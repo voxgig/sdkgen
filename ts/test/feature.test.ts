@@ -132,6 +132,61 @@ describe('feature:retry', () => {
     strictEqual(res.ok, true)
     strictEqual(clock.time, 2000, 'waited the Retry-After of 2 seconds')
   })
+
+  test('an empty statuses list retries no status', async () => {
+    const { server, calls } = recordingServer(() => makeResponse(503, {}))
+    const clock = makeClock()
+    const h = makeClient({
+      features: [{ name: 'retry', options: { retries: 2, minDelay: 1, statuses: [], sleep: clock.sleep } }],
+      server,
+    })
+    const res = await h.op({ op: 'load' })
+    strictEqual(res.ok, false)
+    strictEqual(calls.length, 1, 'one request, no retry')
+    strictEqual(h.client._retry, undefined)
+  })
+
+  // RFC 9110: delay-seconds or an HTTP-date; anything else is the backoff (7).
+  const RETRY_AFTER: [string, number][] = [
+    ['', 7], ['-5', 7], ['0x10', 7], ['1e3', 7], ['nan', 7], ['1.5', 7], ['+1', 7],
+    ['0', 0], ['1', 30], [' 1 ', 30], ['007', 30],
+    ['Wed, 21 Oct 2015 07:28:00 GMT', 0],
+    ['Fri, 01 Jan 2100 00:00:00 GMT', 30],
+    ['Friday, 01-Jan-2100 00:00:00 GMT', 7],
+    ['Fri, 01 Jan 2100 00:00:00 UTC', 7],
+    ['Fri, 41 Jan 2100 00:00:00 GMT', 7],
+  ]
+
+  for (const [value, wait] of RETRY_AFTER) {
+    test('Retry-After ' + JSON.stringify(value) + ' waits ' + wait + ' ms', async () => {
+      const clock = makeClock()
+      const { server } = recordingServer((n) =>
+        1 === n ? makeResponse(503, {}, { 'Retry-After': value }) : makeResponse(200, {}))
+      const h = makeClient({
+        features: [{ name: 'retry', options:
+          { retries: 1, minDelay: 7, maxDelay: 30, jitter: false, sleep: clock.sleep } }],
+        server,
+      })
+      const res = await h.op({ op: 'load' })
+      strictEqual(res.ok, true)
+      strictEqual(h.client._retry.retries[0].wait, wait)
+    })
+  }
+
+  test('a Retry-After date in the future waits until that date', async () => {
+    const clock = makeClock()
+    const date = new Date(Date.now() + 5000).toUTCString()
+    const { server } = recordingServer((n) =>
+      1 === n ? makeResponse(503, {}, { 'Retry-After': date }) : makeResponse(200, {}))
+    const h = makeClient({
+      features: [{ name: 'retry', options:
+        { retries: 1, minDelay: 7, maxDelay: 60000, jitter: false, sleep: clock.sleep } }],
+      server,
+    })
+    await h.op({ op: 'load' })
+    const wait = h.client._retry.retries[0].wait
+    ok(3000 < wait && wait <= 5000, 'waited until the date: ' + wait)
+  })
 })
 
 

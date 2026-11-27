@@ -385,7 +385,13 @@ wastes time.
 Backoff is `minDelay * factor ^ attempt`, plus a random jitter of up to
 `minDelay`, capped at `maxDelay`. A `Retry-After` header on the response
 overrides the computed delay (still capped at `maxDelay`), so a server that
-states its own recovery time is believed rather than guessed at.
+states its own recovery time is believed rather than guessed at. The header
+is read as RFC 9110 defines it: a whole number of seconds (`1*DIGIT`), or an
+HTTP date in the IMF-fixdate form (`Sun, 06 Nov 1994 08:49:37 GMT`), which
+waits until that time, or not at all when it has passed. Any other value,
+such as `""`, `-5`, `0x10`, `1e3`, `1.5` or `nan`, is ignored and the computed
+backoff applies. The `ocaml` target has no wall clock to measure a date
+against, so there a date falls back to the backoff too.
 
 **Seam:** transport wrapper. No pipeline hooks.
 
@@ -396,7 +402,7 @@ states its own recovery time is believed rather than guessed at.
 | `minDelay` | `50` | Base delay in ms, and the jitter ceiling. |
 | `maxDelay` | `2000` | Upper bound on any single wait, in ms. |
 | `factor` | `2` | Backoff multiplier. |
-| `statuses` | `[408, 425, 429, 500, 502, 503, 504]` | Response statuses treated as transient. |
+| `statuses` | `[408, 425, 429, 500, 502, 503, 504]` | Response statuses treated as transient. An empty list retries no status; only an absent or null value takes the default. |
 | `jitter` | on | Set `false` for exact, testable delays. |
 | `sleep(ms)` | `setTimeout` | Injectable wait. |
 

@@ -97,8 +97,11 @@ public class RetryFeature : BaseFeature
         {
             return false;
         }
-        var statuses = FoptList(_options, "statuses")
-            ?? new List<object?> { 408, 425, 429, 500, 502, 503, 504 };
+        // Only an absent or null option is unset: an empty list retries no status.
+        var given = _options != null && _options.TryGetValue("statuses", out var raw) ? raw : null;
+        var statuses = given is System.Collections.IEnumerable list && given is not string
+            ? list
+            : new List<object?> { 408, 425, 429, 500, 502, 503, 504 };
         foreach (var s in statuses)
         {
             if (Helpers.ToInt(s) == status)
@@ -111,7 +114,7 @@ public class RetryFeature : BaseFeature
 
     private int Backoff(object? res, int attempt, int minDelay, int maxDelay, double factor)
     {
-        // Honour a server-provided Retry-After (seconds) when present.
+        // A server-provided Retry-After wins over the computed backoff.
         var (ra, has) = RetryAfter(res);
         if (has)
         {
@@ -134,12 +137,43 @@ public class RetryFeature : BaseFeature
         {
             return (0, false);
         }
-        var seconds = FparseInt(v, -1);
-        if (seconds < 0)
+        var ms = RetryAfterMs(v, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        return ms < 0 ? (0, false) : (ms, true);
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex ImfFixdate = new(
+        "^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), ([0-9]{2}) ([A-Z][a-z]{2}) ([0-9]{4}) "
+        + "([0-9]{2}):([0-9]{2}):([0-9]{2}) GMT\\z");
+
+    private const string Months = "JanFebMarAprMayJunJulAugSepOctNovDec";
+
+    // RFC 9110 Retry-After: delay-seconds or an IMF-fixdate, else -1.
+    internal static int RetryAfterMs(string value, long now)
+    {
+        var s = value.Trim(' ', '\t');
+        if (s.Length > 0 && s.All(c => c >= '0' && c <= '9'))
         {
-            return (0, false);
+            return s.Length > 6 ? int.MaxValue : int.Parse(s) * 1000;
         }
-        return (seconds * 1000, true);
+        var m = ImfFixdate.Match(s);
+        var month = m.Success ? Months.IndexOf(m.Groups[2].Value, StringComparison.Ordinal) : -1;
+        if (month < 0 || month % 3 != 0)
+        {
+            return -1;
+        }
+        var sec = int.Parse(m.Groups[6].Value);
+        try
+        {
+            var at = new DateTimeOffset(int.Parse(m.Groups[3].Value), month / 3 + 1,
+                int.Parse(m.Groups[1].Value), int.Parse(m.Groups[4].Value),
+                int.Parse(m.Groups[5].Value), Math.Min(sec, 59), TimeSpan.Zero)
+                .ToUnixTimeMilliseconds() + (sec > 59 ? 1000 : 0);
+            return (int)Math.Min(int.MaxValue, Math.Max(0, at - now));
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            return -1;
+        }
     }
 
     private void SleepMs(int ms)

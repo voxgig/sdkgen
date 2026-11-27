@@ -348,6 +348,28 @@
                     (boolean (some #(= (long %) (long status)) (vec statuses))))
                   false))))
 
+(def ^:private imf-fixdate
+  #"(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), ([0-9]{2}) ([A-Z][a-z]{2}) ([0-9]{4}) ([0-9]{2}):([0-9]{2}):([0-9]{2}) GMT")
+
+(def ^:private months ["Jan" "Feb" "Mar" "Apr" "May" "Jun" "Jul" "Aug" "Sep" "Oct" "Nov" "Dec"])
+
+;; RFC 9110 Retry-After: delay-seconds or an IMF-fixdate, else nil.
+(defn retry-after-value [value now]
+  (let [s (str/replace value #"^[ \t]+|[ \t]+$" "")]
+    (if (re-matches #"[0-9]+" s)
+      (* 1000 (if (> (count s) 12) 999999999999 (Long/parseLong s)))
+      (when-let [[_ day mon year hour minute sec] (re-matches imf-fixdate s)]
+        (let [mi (.indexOf ^java.util.List months mon)
+              [d y hh mm ss] (map #(Long/parseLong %) [day year hour minute sec])]
+          (when (and (>= mi 0) (<= 1 d 31) (<= hh 23) (<= mm 59) (<= ss 60))
+            (try
+              (let [at (+ (* 1000 (.toEpochSecond (java.time.LocalDateTime/of (int y) (int (inc mi)) (int d)
+                                                                                (int hh) (int mm) (int (min ss 59)))
+                                                  java.time.ZoneOffset/UTC))
+                          (if (> ss 59) 1000 0))]
+                (max 0 (- at now)))
+              (catch java.time.DateTimeException _ nil))))))))
+
 (defn- retry-after-ms [res]
   (when (vs/ismap res)
     (let [headers (vs/getprop res "headers")]
@@ -357,7 +379,7 @@
             (when (= (str/lower-case (str (vs/getprop item 0))) "retry-after")
               (reset! v (vs/getprop item 1))))
           (when (some? @v)
-            (try (long (* (Double/parseDouble (str @v)) 1000)) (catch Exception _ nil))))))))
+            (retry-after-value (str @v) (System/currentTimeMillis))))))))
 
 (defn- retry-backoff [fa res attempt min-delay max-delay factor]
   (let [ra (retry-after-ms res)]
