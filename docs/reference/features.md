@@ -77,10 +77,11 @@ features it asked for.
 `active: true`. Those options start from the feature's `config.options` in
 the model, and the caller's options for the feature replace them key by
 key, so a key the caller sets replaces the default whole (a list is never
-merged into the default list). Of the bundled features only `log` defaults
-to on; every other one is **off until you switch it on**, and a caller
-turns `log` off with `feature: { log: { active: false } }`. An added but
-inactive feature is not even instantiated: it costs nothing.
+merged into the default list). Every bundled feature is **off until you
+switch it on**, in the constructor options or in the project's own model
+with `main: kit: feature: <name>: config: options: active: true`, which the
+bundled default `*false | boolean` gives way to. An added but inactive
+feature is not even instantiated: it costs nothing.
 
 Every key is checked against the feature's declared options when the
 client is constructed. A key the feature does not declare, such as a
@@ -100,14 +101,13 @@ errors without acting on them (`go`, `java`, `kotlin`, `scala`, `swift`,
 others already did; `swift`'s initializer cannot throw, so it traps.
 
 **Migration.** Before this release a feature's `config.options` in the
-model were documentation only: every feature, `log` included, stayed off
-until the caller switched it on. They are now the defaults a caller's
-options start from, so an SDK whose model carries the bundled `log` feature
-logs at every stage unless the caller passes
-`feature: { log: { active: false } }`, and a caller that names a feature
-gets the model's values for the keys it leaves out. A project that wants
-`log` off by default sets `main: kit: feature: log: config: options:
-active: false` in its own model.
+model were documentation only: every feature stayed off until the caller
+switched it on, whatever the model said. They are now the defaults a
+caller's options start from, so a caller that names a feature gets the
+model's values for the keys it leaves out. A project whose own model
+declares a feature active now gets it without a caller option. The bundled
+`log` model, which said `active: true` without effect, now says `false`, so
+no SDK starts logging.
 
 ```ts
 const client = new MyapiSDK({
@@ -1319,7 +1319,7 @@ and takes any pino-compatible logger instead.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `active` | `true` | The one feature on by default; `false` switches it off. |
+| `active` | `false` | Enable the feature. |
 | `level` | `'info'` | Log level. |
 | `logger` | pino + pino-pretty | Supply your own logger instead. |
 

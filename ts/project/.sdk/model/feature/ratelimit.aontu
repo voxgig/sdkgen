@@ -11,7 +11,7 @@ main: kit: feature: ratelimit: {
 
   config: {
     options: {
-      active: false
+      active: *false | boolean
       # tokens per second
       rate: 5
     }

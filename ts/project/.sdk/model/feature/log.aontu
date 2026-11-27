@@ -11,7 +11,7 @@ main: kit: feature: log: {
 
 
   config: {
-    options: active: true
+    options: active: *false | boolean
   }
 
   hook: {

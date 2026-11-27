@@ -11,7 +11,7 @@ main: kit: feature: telemetry: {
 
   config: {
     options: {
-      active: false
+      active: *false | boolean
     }
   }
 

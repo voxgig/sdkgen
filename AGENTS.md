@@ -1204,9 +1204,9 @@ updating both, plus the lists in this file, `README.md`,
 `docs/reference/cli.md`, `docs/reference/project-layout.md`,
 `docs/how-to/add-a-target.md` and `docs/explanation/architecture.md`.
 
-Features (all inactive by default except `log`, as each model's
-`config.options.active` says — switch one per SDK with
-`options.feature.<name>.active`):
+Features (all inactive by default, as each model's `config.options.active`
+says — switch one on per SDK with `options.feature.<name>.active`, or in a
+project's own model, whose `config.options` the constructor starts from):
 
 - **Core:** `log` (structured logging), `test` (in-memory mock transport;
   accepts an optional `net` block to simulate latency / failures / offline

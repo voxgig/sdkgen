@@ -72,7 +72,7 @@ there rather than at the end.
 
 | Feature | Purpose | Active by default |
 | --- | --- | --- |
-| **`log`** | Structured request/response logging | yes: its model sets `config.options.active: true` |
+| **`log`** | Structured request/response logging | no: switched on by the caller or the project's model |
 | **`test`** | In-memory mock transport so unit tests run offline | no: switched on by `SDK.test()` or by the caller |
 
 A feature's `config.options` in the model are the defaults its options

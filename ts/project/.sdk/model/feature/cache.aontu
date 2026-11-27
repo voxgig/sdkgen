@@ -11,7 +11,7 @@ main: kit: feature: cache: {
 
   config: {
     options: {
-      active: false
+      active: *false | boolean
       # time-to-live in milliseconds; a response's Cache-Control max-age caps it
       ttl: 5000
       # maximum cached entries in this client's store (oldest evicted)
