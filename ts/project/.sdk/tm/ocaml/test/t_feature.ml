@@ -372,7 +372,8 @@ let () =
         let h = make_client [("telemetry", empty_map ())] in
         ignore (op h ~op:"load" ());
         let tid = vs_str (getp (getelem (getp (track h "telemetry") "spans") (Num 0.)) "traceId") in
-        check "starts t" (String.length tid > 0 && tid.[0] = 't'));
+        let hex = String.for_all (fun c -> (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) in
+        check "w3c trace id" (String.length tid = 32 && hex tid && String.exists (fun c -> c <> '0') tid));
     test "telemetry.inactive" (fun () ->
         let h = make_client [("telemetry", jo [("active", Bool false)])] in
         ignore (op h ~op:"load" ());

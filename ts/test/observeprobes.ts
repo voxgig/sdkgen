@@ -1118,6 +1118,58 @@ end
 `
 
 
+const OCAML_PROBE = String.raw`
+open Voxgig_struct
+open Sdk_types
+open Sdk_helpers
+
+let seed () = Sdk_json.json_read ${JSON.stringify(JSON.stringify(OBSERVE_SEED))}
+
+let client sdkopts = Sdk_client.test_with (jo [("entity", seed ())]) sdkopts
+
+let text v = match v with Str s -> s | Num n -> Printf.sprintf "%.0f" n | _ -> ""
+
+let outcome f =
+  match f () with
+  | (ent : entity_obj) -> "ok:" ^ text (getp (ent.e_data_get ()) "id")
+  | exception Sdk_error_exc e -> string_of_int (Sdk_error.status e)
+
+let () =
+  (match Sdk_json.json_read ${JSON.stringify(JSON.stringify(OBSERVE_CASES))} with
+   | List r ->
+     List.iter (fun c ->
+         let at i = getelem c (Num (float_of_int i)) in
+         let name = text (at 0) and entity = text (at 1) and op = text (at 2) and data = at 3 in
+         let ent = if entity = "kitten" then Sdk_client.kitten (client Noval) Noval
+           else Sdk_client.rate (client Noval) Noval in
+         let run () = if op = "update" then ent.e_update data (empty_map ()) else ent.e_patch data (empty_map ()) in
+         Printf.printf "observe-probe: match %s %s\n%!" name (outcome run)) !r
+   | _ -> ());
+
+  let cat = Sdk_client.cat (client Noval) Noval in
+  ignore (cat.e_load (jo [("id", Str "c2")]) (empty_map ()));
+  Printf.printf "observe-probe: match stored %s\n%!"
+    (outcome (fun () -> cat.e_update (jo [("title", Str "z")]) (empty_map ())));
+
+  let spans = ref [] and sinks = ref [] in
+  let c = client (jo [("feature", jo [
+      ("telemetry", jo [("active", Bool true); ("exporter", vfunc1 (fun s -> spans := !spans @ [s]; Noval))]);
+      ("metrics", jo [("active", Bool true); ("sink", vfunc1 (fun m -> sinks := !sinks @ [m]; Noval))])])]) in
+  ignore ((Sdk_client.kitten c Noval).e_update
+            (jo [("id", Str "k1"); ("cat_id", Str "c1"); ("title", Str "b")]) (empty_map ()));
+  (try ignore ((Sdk_client.kitten c Noval).e_update
+                 (jo [("id", Str "k1"); ("cat_id", Str "cX"); ("title", Str "b")]) (empty_map ()))
+   with Sdk_error_exc _ -> ());
+  List.iter (fun span ->
+      Printf.printf "observe-probe: span %s %s\n%!" (text (getp span "traceId")) (text (getp span "spanId"))) !spans;
+  match List.rev !sinks with
+  | last :: _ ->
+    let total = getp last "total" in
+    Printf.printf "observe-probe: sink %d %s %s\n%!" (List.length !sinks) (text (getp total "count")) (text (getp total "err"))
+  | [] -> ()
+`
+
+
 const OBSERVE_PROBES: Record<string, string> = {
   node: NODE_PROBE,
   go: GO_PROBE,
@@ -1136,6 +1188,7 @@ const OBSERVE_PROBES: Record<string, string> = {
   cpp: CPP_PROBE,
   clojure: CLOJURE_PROBE,
   elixir: ELIXIR_PROBE,
+  ocaml: OCAML_PROBE,
 }
 
 
