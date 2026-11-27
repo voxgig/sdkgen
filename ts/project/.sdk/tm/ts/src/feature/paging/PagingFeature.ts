@@ -50,7 +50,7 @@ class PagingFeature extends BaseFeature {
     if (null != paging.cursor) {
       spec.query[cursorParam] = paging.cursor
     }
-    else if (this._isUrl(paging.next)) {
+    else if ('string' === typeof paging.next && !this._foreign(paging.next, spec.base)) {
       this._follow(spec, paging.next)
     }
     else if (null == spec.query[pageParam]) {
@@ -88,6 +88,7 @@ class PagingFeature extends BaseFeature {
       nextPage: this._num(this._header(headers, 'x-next-page')),
       next: undefined,
       cursor: undefined,
+      foreign: undefined,
       hasMore: false,
     }
 
@@ -124,8 +125,8 @@ class PagingFeature extends BaseFeature {
 
     if (body && 'object' === typeof body) {
       if (null != body.next) {
-        paging.next = paging.next || body.next
-        if (!this._isUrl(body.next)) { paging.cursor = body.next }
+        if (this._isLink(body.next)) { paging.next = paging.next || body.next }
+        else { paging.cursor = body.next }
       }
       if (null != body.next_cursor) { paging.cursor = body.next_cursor }
       if (null != body.cursor) { paging.cursor = body.cursor }
@@ -144,6 +145,13 @@ class PagingFeature extends BaseFeature {
       }
     }
 
+    // A link to another origin is recorded, never followed, and ends the walk.
+    const base = null == ctx.spec ? ctx.options?.base : ctx.spec.base
+    if (null != paging.next && this._foreign(paging.next, base)) {
+      paging.foreign = paging.next
+      paging.next = undefined
+    }
+
     // Cursor presence only INFERS another page. When the server stated the
     // answer outright — relay's `hasNextPage: false`, or a body `hasMore` —
     // that wins: a final page normally carries both an end cursor and
@@ -152,6 +160,10 @@ class PagingFeature extends BaseFeature {
     if (!explicitMore) {
       paging.hasMore = paging.hasMore ||
         null != paging.next || null != paging.cursor || null != paging.nextPage
+    }
+
+    if (null != paging.foreign && null == paging.cursor && null == paging.nextPage) {
+      paging.hasMore = false
     }
 
     result.paging = paging
@@ -197,15 +209,29 @@ class PagingFeature extends BaseFeature {
     }
   }
 
-  // A next link is a URL or an absolute path; anything else is a cursor.
-  _isUrl(this: any, next: any): boolean {
-    return 'string' === typeof next &&
-      (/^[a-z][a-z0-9+.-]*:\/\//i.test(next) || next.startsWith('/'))
+  // Under the `next` option's default, a URL or an absolute path is a link and
+  // anything else a cursor; `cursor` and `url` pin the reading.
+  _isLink(this: any, next: any): boolean {
+    if ('string' !== typeof next) { return false }
+    const mode = this._options.next || 'auto'
+    return 'url' === mode ||
+      ('cursor' !== mode && ('' !== this._origin(next) || next.startsWith('/')))
   }
 
 
-  // The request goes to the link's path and query on the SDK's own origin,
-  // so a credential never follows a link to another host.
+  _origin(this: any, text: any): string {
+    const m = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i.exec('string' === typeof text ? text : '')
+    return null == m ? '' : m[0].toLowerCase()
+  }
+
+
+  _foreign(this: any, link: any, base: any): boolean {
+    const origin = this._origin(link)
+    return '' !== origin && origin !== this._origin(base)
+  }
+
+
+  // The request goes to the link's path and query, on the SDK's own origin.
   _follow(this: any, spec: any, next: string) {
     const link = /^(?:[a-z][a-z0-9+.-]*:\/\/[^/?#]*)?([^?#]*)(?:\?([^#]*))?/i.exec(next) as any
     const origin = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i.exec(String(spec.base || ''))

@@ -54,8 +54,8 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
     val next = paging["next"]
     if (cursor != null) {
       spec.query[cursorParam] = cursor
-    } else if (isUrl(next)) {
-      follow(spec, next as String)
+    } else if (next is String && !foreign(next, spec.base)) {
+      follow(spec, next)
     } else if (spec.query[pageParam] == null) {
       // A record written back by preResult holds the page just fetched as
       // "page" and the one to fetch as "nextPage", so nextPage wins.
@@ -176,11 +176,10 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
     if (body is MutableMap<*, *>) {
       val bm = body as MutableMap<String, Any?>
       if (bm["next"] != null) {
-        if (paging["next"] == null) {
-          paging["next"] = bm["next"]
-        }
-        if (!isUrl(bm["next"])) {
+        if (!isLink(bm["next"], FeatureOptions.foptStr(this.options, "next", "auto"))) {
           paging["cursor"] = bm["next"]
+        } else if (paging["next"] == null) {
+          paging["next"] = bm["next"]
         }
       }
       if (bm["next_cursor"] != null) {
@@ -210,6 +209,14 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
       }
     }
 
+    // A link to another origin is recorded, never followed, and ends the walk.
+    val base = ctx.spec?.base ?: (ctx.options?.get("base") as? String) ?: ""
+    val nextLink = paging["next"]
+    if (nextLink is String && foreign(nextLink, base)) {
+      paging["foreign"] = nextLink
+      paging.remove("next")
+    }
+
     // Cursor presence only INFERS another page. When the server stated the
     // answer outright — relay's `hasNextPage: false`, or a body `hasMore` —
     // that wins: a final page normally carries both an end cursor and
@@ -219,6 +226,10 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
       (paging["next"] != null || paging["cursor"] != null || paging["nextPage"] != null)
     ) {
       paging["hasMore"] = true
+    }
+
+    if (paging["foreign"] != null && paging["cursor"] == null && paging["nextPage"] == null) {
+      paging["hasMore"] = false
     }
 
     result.paging = paging
@@ -279,12 +290,18 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
       return if (m.find()) m.group() else ""
     }
 
-    // A next link is a URL or an absolute path; anything else is a cursor.
-    fun isUrl(next: Any?): Boolean =
-      next is String && (originOf(next).isNotEmpty() || next.startsWith("/"))
+    // Under the `next` option's default, a URL or an absolute path is a link
+    // and anything else a cursor; `cursor` and `url` pin the reading.
+    fun isLink(next: Any?, mode: String): Boolean =
+      next is String && (mode == "url" ||
+        (mode != "cursor" && (originOf(next).isNotEmpty() || next.startsWith("/"))))
 
-    // The request goes to the link's path and query on the SDK's own origin,
-    // so a credential never follows a link to another host.
+    fun foreign(link: String, base: String?): Boolean {
+      val origin = originOf(link).lowercase()
+      return origin.isNotEmpty() && origin != originOf(base ?: "").lowercase()
+    }
+
+    // The request goes to the link's path and query, on the SDK's own origin.
     fun follow(spec: KOTLINPACKAGE.core.Spec, next: String) {
       val link = next.substring(originOf(next).length).substringBefore('#')
       val path = link.substringBefore('?')

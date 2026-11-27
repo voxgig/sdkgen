@@ -927,12 +927,18 @@ Signals understood:
   operation returns: at `data.issues` for a response path of
   `body.data.issues.nodes`, unless the model records a `connpath`
 
-Normalised result: `{ page, totalCount, nextPage, next, cursor, hasMore }`.
+Normalised result: `{ page, totalCount, nextPage, next, cursor, foreign, hasMore }`.
 
-A body `next` that is not a URL is a cursor, so the record holds it as
-both `next` and `cursor`. A `next` that is a URL, or a path starting with
-`/`, from the body or from the `Link` header, is a link to the next page,
-and the record holds it as `next` alone.
+The `Link` header always holds a link. A body `next` is read by the `next`
+option. Under the default, `'auto'`, a URL or a path starting with `/` is a
+link to the next page, and the record holds it as `next`; anything else is
+a cursor, and the record holds it as `cursor`. A page number in `next` is a
+cursor too. `'cursor'` reads every body `next` as a cursor, for an API whose
+cursors can start with `/`, and `'url'` reads every one as a link.
+
+A link to another origin than the SDK's `base` is never followed: the
+record holds it as `foreign`, with `hasMore` false, so the walk ends there
+and the caller can see where the server pointed.
 
 After every list operation the record is written back into the call's
 control argument as `ctrl.paging`, so the object the caller passed in
@@ -941,10 +947,9 @@ next call continues from where the last one stopped, by the first of these
 the record holds:
 
 1. A `cursor` is sent as the cursor parameter.
-2. A `next` link becomes the next request: its path and its query replace
-   the operation's own, on the origin of the SDK's `base`. A link to another
-   host is followed on the SDK's own host, so a credential never goes
-   elsewhere, and a credential sent in the query is kept.
+2. A `next` link, relative or on the origin of the SDK's `base`, becomes
+   the next request: its path and its query replace the operation's own,
+   and a credential sent in the query is kept.
 3. A `nextPage` is sent as the page parameter.
 
 **Seam:** `PreRequest`, `PreResult`.
@@ -956,6 +961,7 @@ the record holds:
 | `limitParam` | `'limit'` | Query parameter for the page size. |
 | `cursorParam` | `'cursor'` | Query parameter for a cursor. |
 | `startPage` | `1` | First page number. |
+| `next` | `'auto'` | How a body `next` is read: `'auto'`, `'cursor'` or `'url'`. |
 | `limit` | unset | Page size to send. Omitted entirely when unset. |
 | `ops` | `['list']` | Operation names treated as list operations. |
 | `afterVar` | `'after'` | GraphQL variable carrying the cursor. |

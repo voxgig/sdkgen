@@ -83,7 +83,8 @@ public class PagingFeature extends BaseFeature {
     if (cursor != null) {
       spec.query.put(cursorParam, cursor);
     }
-    else if (isUrl(paging.get("next"))) {
+    else if (paging.get("next") instanceof String
+        && !foreign((String) paging.get("next"), spec.base)) {
       follow(spec, (String) paging.get("next"));
     }
     else if (spec.query.get(pageParam) == null) {
@@ -220,11 +221,11 @@ public class PagingFeature extends BaseFeature {
     if (body instanceof Map) {
       Map<String, Object> bm = (Map<String, Object>) body;
       if (bm.get("next") != null) {
-        if (paging.get("next") == null) {
-          paging.put("next", bm.get("next"));
-        }
-        if (!isUrl(bm.get("next"))) {
+        if (!isLink(bm.get("next"), FeatureOptions.foptStr(this.options, "next", "auto"))) {
           paging.put("cursor", bm.get("next"));
+        }
+        else if (paging.get("next") == null) {
+          paging.put("next", bm.get("next"));
         }
       }
       if (bm.get("next_cursor") != null) {
@@ -258,6 +259,14 @@ public class PagingFeature extends BaseFeature {
       }
     }
 
+    // A link to another origin is recorded, never followed, and ends the walk.
+    String base = ctx.spec != null ? ctx.spec.base
+        : ctx.options != null && ctx.options.get("base") instanceof String
+            ? (String) ctx.options.get("base") : "";
+    if (paging.get("next") instanceof String && foreign((String) paging.get("next"), base)) {
+      paging.put("foreign", paging.remove("next"));
+    }
+
     // Cursor presence only INFERS another page. When the server stated the
     // answer outright — relay's `hasNextPage: false`, or a body `hasMore` —
     // that wins: a final page normally carries both an end cursor and
@@ -267,6 +276,11 @@ public class PagingFeature extends BaseFeature {
         && (paging.get("next") != null || paging.get("cursor") != null
             || paging.get("nextPage") != null)) {
       paging.put("hasMore", true);
+    }
+
+    if (paging.get("foreign") != null && paging.get("cursor") == null
+        && paging.get("nextPage") == null) {
+      paging.put("hasMore", false);
     }
 
     result.paging = paging;
@@ -294,14 +308,27 @@ public class PagingFeature extends BaseFeature {
   private static final Pattern ORIGIN =
       Pattern.compile("^[a-z][a-z0-9+.-]*://[^/?#]*", Pattern.CASE_INSENSITIVE);
 
-  // A next link is a URL or an absolute path; anything else is a cursor.
-  static boolean isUrl(Object next) {
-    return next instanceof String
-        && (ORIGIN.matcher((String) next).find() || ((String) next).startsWith("/"));
+  // Under the `next` option's default, a URL or an absolute path is a link
+  // and anything else a cursor; `cursor` and `url` pin the reading.
+  static boolean isLink(Object next, String mode) {
+    if (!(next instanceof String)) {
+      return false;
+    }
+    return "url".equals(mode) || (!"cursor".equals(mode)
+        && (ORIGIN.matcher((String) next).find() || ((String) next).startsWith("/")));
   }
 
-  // The request goes to the link's path and query on the SDK's own origin, so
-  // a credential never follows a link to another host.
+  static String origin(String text) {
+    Matcher m = ORIGIN.matcher(text == null ? "" : text);
+    return m.find() ? m.group().toLowerCase(java.util.Locale.ROOT) : "";
+  }
+
+  static boolean foreign(String link, String base) {
+    String origin = origin(link);
+    return !origin.isEmpty() && !origin.equals(origin(base));
+  }
+
+  // The request goes to the link's path and query, on the SDK's own origin.
   static void follow(Spec spec, String next) {
     String rest = ORIGIN.matcher(next).replaceFirst("");
     int hash = rest.indexOf('#');

@@ -75,7 +75,8 @@ sub PreRequest {
   if (defined $paging->{cursor}) {
     $spec->{query}{$cursor_param} = $paging->{cursor};
   }
-  elsif (_is_url($paging->{next})) {
+  elsif (defined $paging->{next} && !ref $paging->{next}
+    && !_foreign($paging->{next}, $spec->{base})) {
     _follow($spec, $paging->{next});
   }
   elsif (!defined $spec->{query}{$page_param}) {
@@ -148,6 +149,7 @@ sub PreResult {
     'nextPage' => $self->_num($self->_header($headers, 'x-next-page')),
     'next' => undef,
     'cursor' => undef,
+    'foreign' => undef,
     'hasMore' => 0,
   };
 
@@ -196,8 +198,12 @@ sub PreResult {
   if (Voxgig::Struct::ismap($body)) {
     my $bnext = ProjectNameHelpers::gp($body, 'next');
     if (defined $bnext) {
-      $paging->{next} = defined $paging->{next} ? $paging->{next} : $bnext;
-      $paging->{cursor} = $bnext unless _is_url($bnext);
+      if (_is_link($bnext, $self->{options}{next} // 'auto')) {
+        $paging->{next} = defined $paging->{next} ? $paging->{next} : $bnext;
+      }
+      else {
+        $paging->{cursor} = $bnext;
+      }
     }
     my $bsnakecursor = ProjectNameHelpers::gp($body, 'next_cursor');
     $paging->{cursor} = $bsnakecursor if defined $bsnakecursor;
@@ -222,6 +228,13 @@ sub PreResult {
     }
   }
 
+  # A link to another origin is recorded, never followed, and ends the walk.
+  my $base = $ctx->{spec} ? $ctx->{spec}{base} : ($ctx->{options} || {})->{base};
+  if (defined $paging->{next} && _foreign($paging->{next}, $base)) {
+    $paging->{foreign} = $paging->{next};
+    $paging->{next} = undef;
+  }
+
   # Cursor presence only INFERS another page. When the server stated the
   # answer outright - relay's `hasNextPage: false`, or a body `hasMore` -
   # that wins: a final page normally carries both an end cursor and
@@ -231,6 +244,10 @@ sub PreResult {
     $paging->{hasMore} = ($paging->{hasMore}
       || defined $paging->{next} || defined $paging->{cursor}
       || defined $paging->{nextPage}) ? 1 : 0;
+  }
+
+  if (defined $paging->{foreign} && !defined $paging->{cursor} && !defined $paging->{nextPage}) {
+    $paging->{hasMore} = 0;
   }
 
   $result->{paging} = $paging;
@@ -252,14 +269,30 @@ sub PreResult {
 
 my $ORIGIN = qr{\A[a-z][a-z0-9+.-]*://[^/?#]*}i;
 
-# A next link is a URL or an absolute path; anything else is a cursor.
-sub _is_url {
-  my ($next) = @_;
-  return defined $next && !ref $next && ($next =~ $ORIGIN || $next =~ m{\A/});
+# Under the `next` option's default, a URL or an absolute path is a link and
+# anything else a cursor; `cursor` and `url` pin the reading.
+sub _is_link {
+  my ($next, $mode) = @_;
+  return 0 unless defined $next && !ref $next;
+  return 1 if 'url' eq $mode;
+  return 0 if 'cursor' eq $mode;
+  return ($next =~ $ORIGIN || $next =~ m{\A/}) ? 1 : 0;
 }
 
-# The request goes to the link's path and query on the SDK's own origin, so a
-# credential never follows a link to another host.
+sub _origin {
+  my ($text) = @_;
+  return '' unless defined $text && !ref $text;
+  my ($origin) = $text =~ /($ORIGIN)/;
+  return defined $origin ? lc $origin : '';
+}
+
+sub _foreign {
+  my ($link, $base) = @_;
+  my $origin = _origin($link);
+  return '' ne $origin && $origin ne _origin($base);
+}
+
+# The request goes to the link's path and query, on the SDK's own origin.
 sub _follow {
   my ($spec, $next) = @_;
   (my $rest = $next) =~ s/$ORIGIN//;

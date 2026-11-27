@@ -1105,10 +1105,10 @@ describe('feature:paging', () => {
   })
 
   // The documented `while (ctrl.paging.hasMore)` loop, one request per page.
-  async function walk(reply: (n: number) => any) {
+  async function walk(reply: (n: number) => any, options?: any) {
     let calls = 0
     const rec = recordingServer(() => reply(++calls))
-    const h = makeClient({ features: [{ name: 'paging' }], server: rec.server })
+    const h = makeClient({ features: [{ name: 'paging', options }], server: rec.server })
     const ctrl: any = {}
     await h.op({ op: 'list', path: '/widget', ctrl })
     while (ctrl.paging.hasMore && rec.calls.length < 4) {
@@ -1128,9 +1128,9 @@ describe('feature:paging', () => {
     strictEqual(ctrl.paging.hasMore, false)
   })
 
-  test('a body next URL builds the next request on the SDK origin', async () => {
+  test('a body next URL on the SDK origin builds the next request', async () => {
     const pages = [
-      'https://elsewhere.test/v2/widget?cursor=c%2F3&limit=3',
+      'HTTP://api.test/v2/widget?cursor=c%2F3&limit=3',
       '/v2/widget?cursor=c6&limit=3',
       null,
     ]
@@ -1152,6 +1152,23 @@ describe('feature:paging', () => {
       'http://api.test/widget?after=b3',
       'http://api.test/widget?after=b6',
     ])
+    strictEqual(ctrl.paging.hasMore, false)
+  })
+
+  test('a link to another origin ends the walk and is recorded', async () => {
+    const { urls, ctrl } = await walk(() => makeResponse(200, [1],
+      { link: '<https://elsewhere.test/widget?after=b3>; rel="next"' }))
+    deepStrictEqual(urls, ['http://api.test/widget?page=1'])
+    strictEqual(ctrl.paging.hasMore, false)
+    strictEqual(ctrl.paging.next, undefined)
+    strictEqual(ctrl.paging.foreign, 'https://elsewhere.test/widget?after=b3')
+  })
+
+  test('next: cursor sends a value starting with / as the cursor', async () => {
+    const pages = ['/c3+x', null]
+    const { urls, ctrl } = await walk((n) => makeResponse(200, { items: [n], next: pages[n - 1] }),
+      { next: 'cursor' })
+    deepStrictEqual(urls, ['http://api.test/widget?page=1', 'http://api.test/widget?cursor=%2Fc3%2Bx'])
     strictEqual(ctrl.paging.hasMore, false)
   })
 

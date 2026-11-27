@@ -1049,10 +1049,10 @@ final class FeaturePagingTest: XCTestCase {
   }
 
   // The documented hasMore loop, one request per page.
-  private func walk(_ reply: @escaping (Int) -> Value) -> ([String], VMap) {
+  private func walk(_ reply: @escaping (Int) -> Value, _ options: VMap? = nil) -> ([String], VMap) {
     let rec = FhRecorder()
     rec.reply = { n, _ in reply(n) }
-    let h = Fh.make(rec.fetch, (PagingFeature(), nil))
+    let h = Fh.make(rec.fetch, (PagingFeature(), options))
     let paging = VMap()
     let ctrl = vm(("paging", .map(paging)))
     _ = h.op(FhOpSpec(op: "list", path: "/w", ctrl: ctrl))
@@ -1075,7 +1075,7 @@ final class FeaturePagingTest: XCTestCase {
   func testBodyNextUrlIsTheNextRequest() {
     if Fh.skipWithout("paging") { return }
     let pages: [Value] = [
-      .string("https://elsewhere.test/v2/w?cursor=c%2F3&limit=3"), .string("/v2/w?cursor=c6"), .null,
+      .string("http://api.test/v2/w?cursor=c%2F3&limit=3"), .string("/v2/w?cursor=c6"), .null,
     ]
     let (urls, paging) = walk { n in Fh.response(200, mapv(("next", pages[n - 1])), nil) }
     XCTAssertEqual(urls, [
@@ -1094,6 +1094,25 @@ final class FeaturePagingTest: XCTestCase {
     XCTAssertEqual(urls, [
       "http://api.test/w?page=1", "http://api.test/w?after=b3", "http://api.test/w?after=b6",
     ])
+    XCTAssertEqual(paging.entries["hasMore"], .bool(false))
+  }
+
+  func testForeignLinkEndsTheWalk() {
+    if Fh.skipWithout("paging") { return }
+    let (urls, paging) = walk { _ in
+      Fh.response(200, .list([]), vm(("link", .string("<https://elsewhere.test/w?after=b3>; rel=\"next\""))))
+    }
+    XCTAssertEqual(urls, ["http://api.test/w?page=1"])
+    XCTAssertEqual(paging.entries["hasMore"], .bool(false))
+    XCTAssertEqual(paging.entries["foreign"], .string("https://elsewhere.test/w?after=b3"))
+  }
+
+  func testCursorModeSendsASlashCursor() {
+    if Fh.skipWithout("paging") { return }
+    let pages: [Value] = [.string("/c3"), .null]
+    let (urls, paging) = walk({ n in Fh.response(200, mapv(("next", pages[n - 1])), nil) },
+      vm(("next", .string("cursor"))))
+    XCTAssertEqual(urls, ["http://api.test/w?page=1", "http://api.test/w?cursor=%2Fc3"])
     XCTAssertEqual(paging.entries["hasMore"], .bool(false))
   }
 

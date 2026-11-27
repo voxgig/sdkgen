@@ -62,7 +62,7 @@ public:
     Value next = getp(paging, "next");
     if (!is_nullish(cursor)) {
       map_put(spec->query, cursorParam, cursor);
-    } else if (isUrl(next)) {
+    } else if (next.is_string() && !foreign(next.as_string(), spec->base)) {
       follow(spec, next.as_string());
     } else if (is_nullish(getp(spec->query, pageParam))) {
       // A record written back by preResult holds the page just fetched as
@@ -182,8 +182,11 @@ public:
     if (body.is_map()) {
       Value bnext = getp(body, "next");
       if (!is_nullish(bnext)) {
-        if (is_nullish(getp(paging, "next"))) map_put(paging, "next", bnext);
-        if (!isUrl(bnext)) map_put(paging, "cursor", bnext);
+        if (!isLink(bnext, fopt::foptStr(options, "next", "auto"))) {
+          map_put(paging, "cursor", bnext);
+        } else if (is_nullish(getp(paging, "next"))) {
+          map_put(paging, "next", bnext);
+        }
       }
       Value bsnakeCursor = getp(body, "next_cursor");
       if (!is_nullish(bsnakeCursor)) {
@@ -216,6 +219,14 @@ public:
       }
     }
 
+    // A link to another origin is recorded, never followed, and ends the walk.
+    std::string base = ctx->spec ? ctx->spec->base : as_str(getp(ctx->options, "base"));
+    Value nextLink = getp(paging, "next");
+    if (nextLink.is_string() && foreign(nextLink.as_string(), base)) {
+      map_put(paging, "foreign", nextLink);
+      map_put(paging, "next", Value::undef());
+    }
+
     // Cursor presence only INFERS another page. When the server stated the
     // answer outright — relay's `hasNextPage: false`, or a body `hasMore` —
     // that wins: a final page normally carries both an end cursor and
@@ -225,6 +236,11 @@ public:
         (!is_nullish(getp(paging, "next")) || !is_nullish(getp(paging, "cursor")) ||
          !is_nullish(getp(paging, "nextPage")))) {
       map_put(paging, "hasMore", Value(true));
+    }
+
+    if (!is_nullish(getp(paging, "foreign")) && is_nullish(getp(paging, "cursor")) &&
+        is_nullish(getp(paging, "nextPage"))) {
+      map_put(paging, "hasMore", Value(false));
     }
 
     result->paging = paging;
@@ -272,11 +288,24 @@ private:
     return std::regex_search(text, m, originRe()) ? m.str(0) : std::string();
   }
 
-  // A next link is a URL or an absolute path; anything else is a cursor.
-  static bool isUrl(const Value& next) {
+  // Under the `next` option's default, a URL or an absolute path is a link and
+  // anything else a cursor; `cursor` and `url` pin the reading.
+  static bool isLink(const Value& next, const std::string& mode) {
     if (!next.is_string()) return false;
+    if (mode == "url") return true;
+    if (mode == "cursor") return false;
     const std::string s = next.as_string();
     return !originOf(s).empty() || (!s.empty() && s[0] == '/');
+  }
+
+  static std::string lower(std::string text) {
+    for (auto& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return text;
+  }
+
+  static bool foreign(const std::string& link, const std::string& base) {
+    std::string origin = lower(originOf(link));
+    return !origin.empty() && origin != lower(originOf(base));
   }
 
   static std::string unescape(const std::string& text) {
@@ -296,8 +325,7 @@ private:
     return out;
   }
 
-  // The request goes to the link's path and query on the SDK's own origin, so
-  // a credential never follows a link to another host.
+  // The request goes to the link's path and query, on the SDK's own origin.
   static void follow(SpecPtr spec, const std::string& next) {
     std::string rest = next.substr(originOf(next).size());
     rest = rest.substr(0, rest.find('#'));

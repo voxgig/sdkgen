@@ -1248,10 +1248,10 @@ public class FeaturePagingTest
 
     // The documented hasMore loop, one request per page.
     private static List<string> Walk(Func<int, Dictionary<string, object?>> reply,
-        out Dictionary<string, object?> paging)
+        out Dictionary<string, object?> paging, Dictionary<string, object?>? options = null)
     {
         var rec = new FhRecorder { Reply = (n, _) => reply(n) };
-        var h = Fh.Make(rec.Fetch, (new PagingFeature(), null));
+        var h = Fh.Make(rec.Fetch, (new PagingFeature(), options));
         paging = new Dictionary<string, object?>();
         var ctrl = new Dictionary<string, object?> { ["paging"] = paging };
         h.Op(new FhOpSpec { Op = "list", Path = "/w", Ctrl = ctrl });
@@ -1286,7 +1286,7 @@ public class FeaturePagingTest
         if (Fh.SkipWithout("paging")) return;
         var pages = new object?[]
         {
-            "https://elsewhere.test/v2/w?cursor=c%2F3&limit=3", "/v2/w?cursor=c6", null,
+            "http://api.test/v2/w?cursor=c%2F3&limit=3", "/v2/w?cursor=c6", null,
         };
         var urls = Walk(n => Fh.Response(200, new Dictionary<string, object?>
         {
@@ -1315,6 +1315,32 @@ public class FeaturePagingTest
             "http://api.test/w?after=b3",
             "http://api.test/w?after=b6",
         }, urls);
+        Assert.Equal(false, paging["hasMore"]);
+    }
+
+    [Fact]
+    public void ForeignLinkEndsTheWalk()
+    {
+        if (Fh.SkipWithout("paging")) return;
+        var urls = Walk(n => Fh.Response(200, new List<object?>(), new Dictionary<string, object?>
+        {
+            ["link"] = "<https://elsewhere.test/w?after=b3>; rel=\"next\"",
+        }), out var paging);
+        Assert.Equal(new List<string> { "http://api.test/w?page=1" }, urls);
+        Assert.Equal(false, paging["hasMore"]);
+        Assert.Equal("https://elsewhere.test/w?after=b3", paging["foreign"]);
+    }
+
+    [Fact]
+    public void CursorModeSendsASlashCursor()
+    {
+        if (Fh.SkipWithout("paging")) return;
+        var pages = new object?[] { "/c3", null };
+        var urls = Walk(n => Fh.Response(200, new Dictionary<string, object?>
+        {
+            ["next"] = pages[n - 1],
+        }, null), out var paging, new Dictionary<string, object?> { ["next"] = "cursor" });
+        Assert.Equal(new List<string> { "http://api.test/w?page=1", "http://api.test/w?cursor=%2Fc3" }, urls);
         Assert.Equal(false, paging["hasMore"]);
     }
 

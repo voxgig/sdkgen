@@ -97,6 +97,16 @@ describe('paging parity', () => {
   })
 
 
+  test('every port records a foreign link and reads the next option', () => {
+    const missing = Object.keys(PAGING_SOURCE).filter((t: string) => {
+      const src = source(t)
+      return !(/["']foreign["']|\.foreign\b/.test(src) && src.split('\n')
+        .some((line: string) => /next/.test(line) && /["']auto["']/.test(line)))
+    })
+    deepStrictEqual(missing, [], 'ports without the foreign record or the next option')
+  })
+
+
   test('every port writes the record back into the control object', () => {
     const missing = Object.keys(PAGING_SOURCE).filter((t: string) => {
       const src = source(t)

@@ -64,7 +64,8 @@ class PagingFeature extends BaseFeature("paging", "0.0.1", true) {
     val cursor = paging.get("cursor")
     if (cursor != null) {
       spec.query.put(cursorParam, cursor)
-    } else if (PagingFeature.isUrl(paging.get("next"))) {
+    } else if (paging.get("next").isInstanceOf[String]
+        && !PagingFeature.foreign(paging.get("next").asInstanceOf[String], spec.base)) {
       PagingFeature.follow(spec, paging.get("next").asInstanceOf[String])
     } else if (spec.query.get(pageParam) == null) {
       // A record written back by preResult holds the page just fetched as
@@ -202,11 +203,10 @@ class PagingFeature extends BaseFeature("paging", "0.0.1", true) {
       case bm0: JMap[_, _] =>
         val bm = bm0.asInstanceOf[JMap[String, Object]]
         if (bm.get("next") != null) {
-          if (paging.get("next") == null) {
-            paging.put("next", bm.get("next"))
-          }
-          if (!PagingFeature.isUrl(bm.get("next"))) {
+          if (!PagingFeature.isLink(bm.get("next"), FeatureOptions.foptStr(this.options, "next", "auto"))) {
             paging.put("cursor", bm.get("next"))
+          } else if (paging.get("next") == null) {
+            paging.put("next", bm.get("next"))
           }
         }
         if (bm.get("next_cursor") != null) {
@@ -242,6 +242,18 @@ class PagingFeature extends BaseFeature("paging", "0.0.1", true) {
       case _ =>
     }
 
+    // A link to another origin is recorded, never followed, and ends the walk.
+    val base: String =
+      if (ctx.spec != null) ctx.spec.base
+      else if (ctx.options != null && ctx.options.get("base").isInstanceOf[String]) ctx.options.get("base").asInstanceOf[String]
+      else ""
+    paging.get("next") match {
+      case link: String if PagingFeature.foreign(link, base) =>
+        paging.put("foreign", link)
+        paging.remove("next")
+      case _ =>
+    }
+
     // Cursor presence only INFERS another page. When the server stated the
     // answer outright — relay's `hasNextPage: false`, or a body `hasMore` —
     // that wins: a final page normally carries both an end cursor and
@@ -251,6 +263,10 @@ class PagingFeature extends BaseFeature("paging", "0.0.1", true) {
         && (paging.get("next") != null || paging.get("cursor") != null
             || paging.get("nextPage") != null)) {
       paging.put("hasMore", java.lang.Boolean.TRUE)
+    }
+
+    if (paging.get("foreign") != null && paging.get("cursor") == null && paging.get("nextPage") == null) {
+      paging.put("hasMore", java.lang.Boolean.FALSE)
     }
 
     result.paging = paging
@@ -323,14 +339,19 @@ object PagingFeature {
     if (m.find()) m.group() else ""
   }
 
-  // A next link is a URL or an absolute path; anything else is a cursor.
-  def isUrl(next: Object): Boolean = next match {
-    case s: String => originOf(s).nonEmpty || s.startsWith("/")
+  // Under the `next` option's default, a URL or an absolute path is a link and
+  // anything else a cursor; `cursor` and `url` pin the reading.
+  def isLink(next: Object, mode: String): Boolean = next match {
+    case s: String => mode == "url" || (mode != "cursor" && (originOf(s).nonEmpty || s.startsWith("/")))
     case _ => false
   }
 
-  // The request goes to the link's path and query on the SDK's own origin, so
-  // a credential never follows a link to another host.
+  def foreign(link: String, base: String): Boolean = {
+    val origin = originOf(link).toLowerCase
+    origin.nonEmpty && origin != originOf(if (base == null) "" else base).toLowerCase
+  }
+
+  // The request goes to the link's path and query, on the SDK's own origin.
   def follow(spec: SCALAPACKAGE.core.Spec, next: String): Unit = {
     val link = next.substring(originOf(next).length).split("#", 2)(0)
     val mark = link.indexOf('?')

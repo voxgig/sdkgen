@@ -515,9 +515,9 @@ let () =
         check_vstr "cursor" (getp pg "cursor") "abc";
         check "hasMore" (getp pg "hasMore" = Bool true));
     (* The documented hasMore loop, one request per page. *)
-    let walk reply =
+    let walk ?(options = empty_map ()) reply =
       let (srv, calls) = recording_server ~reply:(fun n _ -> (reply n, None)) () in
-      let h = make_client ~server:srv [("paging", empty_map ())] in
+      let h = make_client ~server:srv [("paging", options)] in
       let paging = empty_map () in
       let ctrl = jo [("paging", paging)] in
       ignore (op h ~op:"list" ~path:"/w" ~ctrl ());
@@ -533,7 +533,7 @@ let () =
         check "hasMore" (getp pg "hasMore" = Bool false));
     test "paging.body_next_url_is_the_next_request" (fun () ->
         let (urls, pg) = walk (fun n -> make_response 200 (jo [("next", nth_or
-            [Str "https://elsewhere.test/v2/w?cursor=c%2F3&limit=3"; Str "/v2/w?cursor=c6"] n Null)])) in
+            [Str "http://api.test/v2/w?cursor=c%2F3&limit=3"; Str "/v2/w?cursor=c6"] n Null)])) in
         check "requests" (urls = ["http://api.test/w?page=1"; "http://api.test/v2/w?cursor=c%2F3&limit=3";
                                   "http://api.test/v2/w?cursor=c6"]);
         check "hasMore" (getp pg "hasMore" = Bool false));
@@ -544,6 +544,17 @@ let () =
             make_response ~headers 200 (ja [])) in
         check "requests" (urls = ["http://api.test/w?page=1"; "http://api.test/w?after=b3";
                                   "http://api.test/w?after=b6"]);
+        check "hasMore" (getp pg "hasMore" = Bool false));
+    test "paging.foreign_link_ends_the_walk" (fun () ->
+        let (urls, pg) = walk (fun _ ->
+            make_response ~headers:[("link", Str "<https://elsewhere.test/w?after=b3>; rel=\"next\"")] 200 (ja [])) in
+        check "requests" (urls = ["http://api.test/w?page=1"]);
+        check "hasMore" (getp pg "hasMore" = Bool false);
+        check_vstr "foreign" (getp pg "foreign") "https://elsewhere.test/w?after=b3");
+    test "paging.cursor_mode_sends_a_slash_cursor" (fun () ->
+        let (urls, pg) = walk ~options:(jo [("next", Str "cursor")])
+            (fun n -> make_response 200 (jo [("next", nth_or [Str "/c3"] n Null)])) in
+        check "requests" (urls = ["http://api.test/w?page=1"; "http://api.test/w?cursor=%2Fc3"]);
         check "hasMore" (getp pg "hasMore" = Bool false));
     test "paging.non_list_not_paged" (fun () ->
         let (srv, calls) = recording_server () in

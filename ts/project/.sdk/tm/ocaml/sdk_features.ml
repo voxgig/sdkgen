@@ -1271,10 +1271,20 @@ let paging_origin_len (s : string) : int =
     end else 0
   end
 
-(* A next link is a URL or an absolute path; anything else is a cursor. *)
-let paging_is_url (v : value) : bool = match v with
-  | Str s -> paging_origin_len s > 0 || (String.length s > 0 && s.[0] = '/')
+(* Under the `next` option's default, a URL or an absolute path is a link and
+ * anything else a cursor; `cursor` and `url` pin the reading. *)
+let paging_is_link (v : value) (mode : string) : bool = match v with
+  | Str s ->
+    mode = "url" ||
+    (mode <> "cursor" && (paging_origin_len s > 0 || (String.length s > 0 && s.[0] = '/')))
   | _ -> false
+
+let paging_origin_of (s : string) : string =
+  String.lowercase_ascii (String.sub s 0 (paging_origin_len s))
+
+let paging_foreign (link : string) (base : string) : bool =
+  let origin = paging_origin_of link in
+  origin <> "" && origin <> paging_origin_of base
 
 let paging_unescape (s : string) : string =
   let n = String.length s in
@@ -1297,8 +1307,7 @@ let paging_unescape (s : string) : string =
   done;
   Buffer.contents b
 
-(* The request goes to the link's path and query on the SDK's own origin, so a
- * credential never follows a link to another host. *)
+(* The request goes to the link's path and query, on the SDK's own origin. *)
 let paging_follow (spec : spec) (next : string) : unit =
   let skip = paging_origin_len next in
   let rest = String.sub next skip (String.length next - skip) in
@@ -1363,7 +1372,9 @@ let paging_feature () : feature =
                graphql_pre_request !options spec ctx.c_point paging
              else begin
                (match getp paging "cursor" with
-                | Noval | Null when paging_is_url (getp paging "next") ->
+                | Noval | Null when (match getp paging "next" with
+                    | Str l -> not (paging_foreign l spec.sp_base)
+                    | _ -> false) ->
                   paging_follow spec (vstr_of (getp paging "next"))
                 | Noval | Null ->
                   (match getp q page_param with
@@ -1434,8 +1445,9 @@ let paging_feature () : feature =
                 (match getp body "next" with
                  | Noval | Null -> ()
                  | n ->
-                   if is_nullish (getp paging "next") then setp paging "next" n;
-                   if not (paging_is_url n) then setp paging "cursor" n);
+                   if not (paging_is_link n (opt_str !options "next" ~default:"auto")) then
+                     setp paging "cursor" n
+                   else if is_nullish (getp paging "next") then setp paging "next" n);
                 (* Both spellings, camelCase last so it wins when a body
                  * carries the two. *)
                 (match getp body "next_cursor" with Noval | Null -> () | c -> setp paging "cursor" c);
@@ -1451,6 +1463,15 @@ let paging_feature () : feature =
                     | Bool b -> setp paging "hasMore" (Bool b); explicit_more := true
                     | _ -> ()) ["has_more"; "hasMore"]
               | _ -> ());
+             (* A link to another origin is recorded, never followed, and
+              * ends the walk. *)
+             let base = match ctx.c_spec with
+               | Some sp -> sp.sp_base
+               | None -> get_str_d ctx.c_options "base" "" in
+             (match getp paging "next" with
+              | Str l when paging_foreign l base ->
+                setp paging "foreign" (Str l); setp paging "next" Noval
+              | _ -> ());
              (* Cursor presence only INFERS another page. When the server
               * stated the answer outright — relay's `hasNextPage: false`, or
               * a body `hasMore` — that wins: a final page normally carries
@@ -1464,6 +1485,9 @@ let paging_feature () : feature =
                         || not (is_nullish (getp paging "nextPage")) in
                setp paging "hasMore" (Bool hm)
              end;
+             if not (is_nullish (getp paging "foreign")) && is_nullish (getp paging "cursor")
+                && is_nullish (getp paging "nextPage") then
+               setp paging "hasMore" (Bool false);
              result.rt_paging <- paging;
              (* The record reached the caller through ctrl in every other typed
               * port and through nothing here, so a caller who asked for paging
@@ -1473,7 +1497,7 @@ let paging_feature () : feature =
                 (* The caller holds this map: refill it in place. Every key of
                  * the record is written, so no key of an earlier page lives on. *)
                 List.iter (fun k -> setp held k (getp paging k))
-                  ["page"; "totalCount"; "nextPage"; "next"; "cursor"; "hasMore"]
+                  ["page"; "totalCount"; "nextPage"; "next"; "cursor"; "foreign"; "hasMore"]
               | _ -> ctx.c_ctrl.ctrl_paging <- paging);
              track_set (cc ctx) "paging" (jo [("last", paging)]))
         | _ -> ());

@@ -900,11 +900,12 @@ static void paging_bodyCursorAndExplicitCursor() {
 }
 
 // The documented hasMore loop, one request per page.
-static std::vector<std::string> pagingWalk(std::function<Value(int)> reply, Value& paging) {
+static std::vector<std::string> pagingWalk(std::function<Value(int)> reply, Value& paging,
+                                           Value options = Value::undef()) {
   auto rec = std::make_shared<FhRecorder>();
   rec->reply = [reply](int n, const Value&) { return reply(n); };
   FetcherFn server = [rec](CtxPtr c, const std::string& u, const Value& fd) { return rec->fetch(c, u, fd); };
-  auto h = fhMake(server, {FF(std::make_shared<PagingFeature>(), Value::undef())});
+  auto h = fhMake(server, {FF(std::make_shared<PagingFeature>(), options)});
   paging = vmap();
   Value ctrl = fhMap({{"paging", paging}});
   h->op(fhOp("list").setPath("/w").setCtrl(ctrl));
@@ -938,7 +939,7 @@ static void paging_bodyNextUrlIsTheNextRequest() {
   if (!have({"paging"})) return;
   Value paging;
   auto urls = pagingWalk([](int n) {
-    Value next = n == 1 ? Value("https://elsewhere.test/v2/w?cursor=c%2F3&limit=3")
+    Value next = n == 1 ? Value("http://api.test/v2/w?cursor=c%2F3&limit=3")
       : n == 2 ? Value("/v2/w?cursor=c6") : Value(nullptr);
     return fhResponse(200, fhMap({{"next", next}}), Value::undef());
   }, paging);
@@ -956,6 +957,25 @@ static void paging_linkNextUrlIsTheNextRequest() {
   }, paging);
   checkWalk(urls, paging, {"http://api.test/w?page=1", "http://api.test/w?after=b3",
     "http://api.test/w?after=b6"}, __func__);
+}
+
+static void paging_foreignLinkEndsTheWalk() {
+  if (!have({"paging"})) return;
+  Value paging;
+  auto urls = pagingWalk([](int) {
+    return fhResponse(200, vlist(), fhMap({{"link", Value("<https://elsewhere.test/w?after=b3>; rel=\"next\"")}}));
+  }, paging);
+  checkWalk(urls, paging, {"http://api.test/w?page=1"}, __func__);
+  ASSERT_EQ_VAL(getp(paging, "foreign"), Value("https://elsewhere.test/w?after=b3"), "expected the foreign link");
+}
+
+static void paging_cursorModeSendsASlashCursor() {
+  if (!have({"paging"})) return;
+  Value paging;
+  auto urls = pagingWalk([](int n) {
+    return fhResponse(200, fhMap({{"next", n == 1 ? Value("/c3") : Value(nullptr)}}), Value::undef());
+  }, paging, fhMap({{"next", Value("cursor")}}));
+  checkWalk(urls, paging, {"http://api.test/w?page=1", "http://api.test/w?cursor=%2Fc3"}, __func__);
 }
 
 static void paging_nonListNotPaged() {
@@ -1192,6 +1212,8 @@ int main() {
   T_RUN(paging_bodyNextIsSentAsTheCursor);
   T_RUN(paging_bodyNextUrlIsTheNextRequest);
   T_RUN(paging_linkNextUrlIsTheNextRequest);
+  T_RUN(paging_foreignLinkEndsTheWalk);
+  T_RUN(paging_cursorModeSendsASlashCursor);
 
   T_RUN(streaming_streamsListItems);
   T_RUN(streaming_batchesWithChunkSize);

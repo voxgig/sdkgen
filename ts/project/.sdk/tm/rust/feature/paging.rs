@@ -120,12 +120,22 @@ fn origin_len(text: &str) -> Option<usize> {
     Some(text[host..].find(|c| c == '/' || c == '?' || c == '#').map_or(text.len(), |i| host + i))
 }
 
-// A next link is a URL or an absolute path; anything else is a cursor.
-fn is_url(next: &Value) -> bool {
+// Under the `next` option's default, a URL or an absolute path is a link and
+// anything else a cursor; `cursor` and `url` pin the reading.
+fn is_link(next: &Value, mode: &str) -> bool {
     match next.as_str() {
-        Some(s) => origin_len(s).is_some() || s.starts_with('/'),
+        Some(s) => mode == "url" || (mode != "cursor" && (origin_len(s).is_some() || s.starts_with('/'))),
         None => false,
     }
+}
+
+fn origin_of(text: &str) -> String {
+    text[..origin_len(text).unwrap_or(0)].to_lowercase()
+}
+
+fn foreign(link: &str, base: &str) -> bool {
+    let origin = origin_of(link);
+    !origin.is_empty() && origin != origin_of(base)
 }
 
 fn unescape(text: &str) -> String {
@@ -153,8 +163,7 @@ fn unescape(text: &str) -> String {
     String::from_utf8(out).unwrap_or_else(|_| text.to_string())
 }
 
-// The request goes to the link's path and query on the SDK's own origin, so a
-// credential never follows a link to another host.
+// The request goes to the link's path and query, on the SDK's own origin.
 fn follow(spec: &Rc<RefCell<Spec>>, next: &str) {
     let rest = &next[origin_len(next).unwrap_or(0)..];
     let rest = rest.split('#').next().unwrap_or("");
@@ -274,7 +283,7 @@ impl Feature for PagingFeature {
         let next = getp(&paging, "next");
         if !cursor.is_noval() && !cursor.is_null() {
             setp(&query, &cursor_param, cursor);
-        } else if is_url(&next) {
+        } else if next.as_str().map_or(false, |l| !foreign(l, &spec.borrow().base)) {
             follow(&spec, next.as_str().unwrap_or(""));
             query = spec.borrow().query.clone();
         } else if getp(&query, &page_param).is_noval() {
@@ -375,11 +384,10 @@ impl Feature for PagingFeature {
         if let Value::Map(_) = body {
             let next = getp(&body, "next");
             if !next.is_noval() && !next.is_null() {
-                if getp(&paging, "next").is_noval() {
-                    setp(&paging, "next", next.clone());
-                }
-                if !is_url(&next) {
+                if !is_link(&next, &fopt_str(&self.options, "next", "auto")) {
                     setp(&paging, "cursor", next);
+                } else if getp(&paging, "next").is_noval() {
+                    setp(&paging, "next", next);
                 }
             }
             let snake_cursor = getp(&body, "next_cursor");
@@ -413,6 +421,17 @@ impl Feature for PagingFeature {
             }
         }
 
+        // A link to another origin is recorded, never followed, and ends the walk.
+        let base = match ctx.spec.borrow().as_ref() {
+            Some(sp) => sp.borrow().base.clone(),
+            None => getp(&ctx.options.borrow(), "base").as_str().unwrap_or("").to_string(),
+        };
+        let link = getp(&paging, "next");
+        if link.as_str().map_or(false, |l| foreign(l, &base)) {
+            setp(&paging, "foreign", link);
+            setp(&paging, "next", Value::Noval);
+        }
+
         // Cursor presence only INFERS another page. When the server stated
         // the answer outright — relay's `hasNextPage: false`, or a body
         // `hasMore` — that wins: a final page normally carries both an end
@@ -425,6 +444,13 @@ impl Feature for PagingFeature {
                 || !getp(&paging, "nextPage").is_noval())
         {
             setp(&paging, "hasMore", Value::Bool(true));
+        }
+
+        if !getp(&paging, "foreign").is_noval()
+            && getp(&paging, "cursor").is_noval()
+            && getp(&paging, "nextPage").is_noval()
+        {
+            setp(&paging, "hasMore", Value::Bool(false));
         }
 
         result.borrow_mut().paging = paging.clone();

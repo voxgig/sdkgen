@@ -65,7 +65,8 @@ public final class PagingFeature: BaseFeature {
 
     if hasCursor {
       spec.query.entries[cursorParam] = cursor
-    } else if let paging = paging, let link = gp(paging, "next").asString, PagingFeature.isUrl(link) {
+    } else if let paging = paging, let link = gp(paging, "next").asString,
+      !PagingFeature.foreign(link, spec.base) {
       PagingFeature.follow(spec, link)
     } else if isNil(gp(spec.query, pageParam)) {
       var page: Value? = nil
@@ -186,11 +187,10 @@ public final class PagingFeature: BaseFeature {
     if let bm = body.asMap {
       let next = gp(bm, "next")
       if !isNil(next) {
-        if isNil(gp(paging, "next")) {
-          paging.entries["next"] = next
-        }
-        if !PagingFeature.isUrl(next.asString) {
+        if !PagingFeature.isLink(next.asString, foptStr(options, "next", "auto")) {
           paging.entries["cursor"] = next
+        } else if isNil(gp(paging, "next")) {
+          paging.entries["next"] = next
         }
       }
       let snakeCursor = gp(bm, "next_cursor")
@@ -223,6 +223,13 @@ public final class PagingFeature: BaseFeature {
       }
     }
 
+    // A link to another origin is recorded, never followed, and ends the walk.
+    let base = ctx.spec?.base ?? gp(ctx.options, "base").asString ?? ""
+    if let link = gp(paging, "next").asString, PagingFeature.foreign(link, base) {
+      paging.entries["foreign"] = .string(link)
+      _ = paging.entries.removeValue(forKey: "next")
+    }
+
     // Cursor presence only INFERS another page. When the server stated the
     // answer outright - relay's `hasNextPage: false`, or a body `hasMore` -
     // that wins: a final page normally carries both an end cursor and
@@ -232,6 +239,10 @@ public final class PagingFeature: BaseFeature {
     if !explicitMore && !hasMoreNow &&
       (!isNil(gp(paging, "next")) || !isNil(gp(paging, "cursor")) || !isNil(gp(paging, "nextPage"))) {
       paging.entries["hasMore"] = .bool(true)
+    }
+
+    if !isNil(gp(paging, "foreign")) && isNil(gp(paging, "cursor")) && isNil(gp(paging, "nextPage")) {
+      paging.entries["hasMore"] = .bool(false)
     }
 
     result.paging = paging
@@ -258,14 +269,19 @@ public final class PagingFeature: BaseFeature {
     return String(text[r])
   }
 
-  // A next link is a URL or an absolute path; anything else is a cursor.
-  static func isUrl(_ next: String?) -> Bool {
+  // Under the `next` option's default, a URL or an absolute path is a link and
+  // anything else a cursor; `cursor` and `url` pin the reading.
+  static func isLink(_ next: String?, _ mode: String) -> Bool {
     guard let next = next else { return false }
-    return originOf(next) != "" || next.hasPrefix("/")
+    return mode == "url" || (mode != "cursor" && (originOf(next) != "" || next.hasPrefix("/")))
   }
 
-  // The request goes to the link's path and query on the SDK's own origin, so
-  // a credential never follows a link to another host.
+  static func foreign(_ link: String, _ base: String) -> Bool {
+    let origin = originOf(link).lowercased()
+    return origin != "" && origin != originOf(base).lowercased()
+  }
+
+  // The request goes to the link's path and query, on the SDK's own origin.
   static func follow(_ spec: Spec, _ next: String) {
     var rest = String(next.dropFirst(originOf(next).count))
     if let hash = rest.firstIndex(of: "#") {

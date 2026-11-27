@@ -51,12 +51,20 @@ fn origin_len(text: []const u8) usize {
     return j;
 }
 
-// A next link is a URL or an absolute path; anything else is a cursor.
-fn is_url(next: Value) bool {
+// Under the `next` option's default, a URL or an absolute path is a link and
+// anything else a cursor; `cursor` and `url` pin the reading.
+fn is_link(next: Value, mode: []const u8) bool {
     return switch (next) {
-        .string => |s| origin_len(s) > 0 or (s.len > 0 and s[0] == '/'),
+        .string => |s| std.mem.eql(u8, mode, "url") or
+            (!std.mem.eql(u8, mode, "cursor") and (origin_len(s) > 0 or (s.len > 0 and s[0] == '/'))),
         else => false,
     };
+}
+
+fn foreign(link: []const u8, base: []const u8) bool {
+    const n = origin_len(link);
+    if (n == 0) return false;
+    return n != origin_len(base) or !std.ascii.eqlIgnoreCase(link[0..n], base[0..n]);
 }
 
 fn unescape(text: []const u8) []const u8 {
@@ -82,8 +90,7 @@ fn unescape(text: []const u8) []const u8 {
     return buf[0..o];
 }
 
-// The request goes to the link's path and query on the SDK's own origin, so a
-// credential never follows a link to another host.
+// The request goes to the link's path and query, on the SDK's own origin.
 fn follow(sp: *Spec, next: []const u8) void {
     var rest = next[origin_len(next)..];
     if (std.mem.indexOfScalar(u8, rest, '#')) |at| rest = rest[0..at];
@@ -187,7 +194,7 @@ pub const PagingFeature = struct {
         const next = h.getp(paging, "next");
         if (!h.is_noval(cursor)) {
             h.setp(query, cursor_param, cursor);
-        } else if (is_url(next)) {
+        } else if (next == .string and !foreign(next.string, sp.base)) {
             follow(sp, next.string);
         } else if (h.is_noval(h.getp(query, page_param))) {
             // A record written back by pre_result holds the page just fetched
@@ -340,8 +347,11 @@ pub const PagingFeature = struct {
         if (body == .object) {
             const next = h.getp(body, "next");
             if (!h.is_noval(next)) {
-                if (h.is_noval(h.getp(paging, "next"))) h.setp(paging, "next", next);
-                if (!is_url(next)) h.setp(paging, "cursor", next);
+                if (!is_link(next, sup.fopt_str(self.options, "next", "auto"))) {
+                    h.setp(paging, "cursor", next);
+                } else if (h.is_noval(h.getp(paging, "next"))) {
+                    h.setp(paging, "next", next);
+                }
             }
             const snake_cursor = h.getp(body, "next_cursor");
             if (!h.is_noval(snake_cursor)) {
@@ -373,6 +383,17 @@ pub const PagingFeature = struct {
             }
         }
 
+        // A link to another origin is recorded, never followed, and ends the walk.
+        const base: []const u8 = if (ctx.spec) |sp| sp.base else switch (h.getp(ctx.options, "base")) {
+            .string => |b| b,
+            else => "",
+        };
+        const link = h.getp(paging, "next");
+        if (link == .string and foreign(link.string, base)) {
+            h.setp(paging, "foreign", link);
+            h.setp(paging, "next", h.vnull());
+        }
+
         // Cursor presence only INFERS another page. When the server stated
         // the answer outright — relay's `hasNextPage: false`, or a body
         // `hasMore` — that wins: a final page normally carries both an end
@@ -384,6 +405,12 @@ pub const PagingFeature = struct {
                 !h.is_noval(h.getp(paging, "nextPage"))))
         {
             h.setp(paging, "hasMore", h.vbool(true));
+        }
+
+        if (!h.is_noval(h.getp(paging, "foreign")) and h.is_noval(h.getp(paging, "cursor")) and
+            h.is_noval(h.getp(paging, "nextPage")))
+        {
+            h.setp(paging, "hasMore", h.vbool(false));
         }
 
         result.paging = paging;

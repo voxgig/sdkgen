@@ -692,17 +692,27 @@
       (or (try (Long/parseLong s) (catch Exception _ nil))
           (try (Double/parseDouble s) (catch Exception _ nil))))))
 
-;; A next link is a URL or an absolute path; anything else is a cursor.
+;; Under the `next` option's default, a URL or an absolute path is a link and
+;; anything else a cursor; `cursor` and `url` pin the reading.
 (def ^:private paging-origin #"(?i)^[a-z][a-z0-9+.-]*://[^/?#]*")
 
-(defn- paging-url? [nxt]
-  (and (string? nxt) (or (some? (re-find paging-origin nxt)) (str/starts-with? nxt "/"))))
+(defn- paging-link? [nxt mode]
+  (and (string? nxt)
+       (or (= "url" mode)
+           (and (not= "cursor" mode)
+                (or (some? (re-find paging-origin nxt)) (str/starts-with? nxt "/"))))))
+
+(defn- paging-origin-of [text]
+  (str/lower-case (or (when (string? text) (re-find paging-origin text)) "")))
+
+(defn- paging-foreign? [link base]
+  (let [origin (paging-origin-of link)]
+    (and (seq origin) (not= origin (paging-origin-of base)))))
 
 (defn- paging-unescape [text]
   (try (java.net.URLDecoder/decode ^String text "UTF-8") (catch Exception _ text)))
 
-;; The request goes to the link's path and query on the SDK's own origin, so a
-;; credential never follows a link to another host.
+;; The request goes to the link's path and query, on the SDK's own origin.
 (defn- paging-follow! [spec nxt]
   (let [link (first (str/split (str/replace-first nxt paging-origin "") #"#" 2))
         [path rawquery] (str/split link #"\?" 2)
@@ -773,7 +783,9 @@
                        (do
                          (cond
                            (some? (mget paging "cursor")) (.put ^java.util.Map q cursor-param (mget paging "cursor"))
-                           (paging-url? (mget paging "next")) (paging-follow! spec (mget paging "next"))
+                           (and (string? (mget paging "next"))
+                                (not (paging-foreign? (mget paging "next") (core/oget spec :base))))
+                           (paging-follow! spec (mget paging "next"))
                            (nil? (mget q page-param))
                            ;; A record written back by PreResult holds the page
                            ;; just fetched as `page` and the one to fetch as
@@ -828,8 +840,8 @@
                                  (reset! explicit-more true))))))
                        (when (vs/ismap body)
                          (when (some? (mget body "next"))
-                           (when (nil? (mget paging "next")) (.put ^java.util.Map paging "next" (mget body "next")))
-                           (when-not (paging-url? (mget body "next"))
+                           (if (paging-link? (mget body "next") (opt fa "next" "auto"))
+                             (when (nil? (mget paging "next")) (.put ^java.util.Map paging "next" (mget body "next")))
                              (.put ^java.util.Map paging "cursor" (mget body "next"))))
                          ;; Both spellings, camelCase last so it wins when a
                          ;; body carries the two.
@@ -846,6 +858,13 @@
                              (when (or (= hm true) (= hm false))
                                (.put ^java.util.Map paging "hasMore" hm)
                                (reset! explicit-more true)))))
+                       ;; A link to another origin is recorded, never followed,
+                       ;; and ends the walk.
+                       (let [spec (core/oget ctx :spec)
+                             base (if spec (core/oget spec :base) (mget (core/oget ctx :options) "base"))]
+                         (when (and (string? (mget paging "next")) (paging-foreign? (mget paging "next") base))
+                           (.put ^java.util.Map paging "foreign" (mget paging "next"))
+                           (.put ^java.util.Map paging "next" nil)))
                        ;; Cursor presence only INFERS another page. When the
                        ;; server stated the answer outright — relay's
                        ;; `hasNextPage: false`, or a body `hasMore` — that
@@ -856,7 +875,10 @@
                        (when-not @explicit-more
                          (.put ^java.util.Map paging "hasMore"
                                (boolean (or (mget paging "hasMore") (some? (mget paging "next"))
-                                            (some? (mget paging "cursor")) (some? (mget paging "nextPage")))))))
+                                            (some? (mget paging "cursor")) (some? (mget paging "nextPage"))))))
+                       (when (and (some? (mget paging "foreign")) (nil? (mget paging "cursor"))
+                                  (nil? (mget paging "nextPage")))
+                         (.put ^java.util.Map paging "hasMore" false)))
                      (core/oset! result :paging paging)
                      (when-let [ctrl (core/oget ctx :ctrl)]
                        (let [held (core/oget ctrl :paging)]

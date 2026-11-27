@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 typedef struct {
   Feature base;
@@ -206,11 +207,21 @@ static size_t paging_origin_len(const char* text) {
   return i;
 }
 
-// A next link is a URL or an absolute path; anything else is a cursor.
-static bool paging_is_url(voxgig_value* next) {
+// Under the `next` option's default, a URL or an absolute path is a link and
+// anything else a cursor; `cursor` and `url` pin the reading.
+static bool paging_is_link(voxgig_value* next, const char* mode) {
   if (!voxgig_is_string(next)) return false;
+  if (strcmp(mode, "url") == 0) return true;
+  if (strcmp(mode, "cursor") == 0) return false;
   const char* s = voxgig_as_string(next);
   return paging_origin_len(s) > 0 || s[0] == '/';
+}
+
+static bool paging_foreign(const char* link, const char* base) {
+  size_t n = paging_origin_len(link);
+  if (n == 0) return false;
+  size_t b = paging_origin_len(base ? base : "");
+  return n != b || strncasecmp(link, base, n) != 0;
 }
 
 static char* paging_unescape(const char* text, size_t len) {
@@ -240,8 +251,7 @@ static void paging_set_str(char** slot, const char* text, size_t len) {
   *slot = d;
 }
 
-// The request goes to the link's path and query on the SDK's own origin, so a
-// credential never follows a link to another host.
+// The request goes to the link's path and query, on the SDK's own origin.
 static void paging_follow(Spec* spec, const char* next) {
   const char* rest = next + paging_origin_len(next);
   size_t restlen = strcspn(rest, "#");
@@ -313,7 +323,7 @@ static void paging_pre_request(PagingFeature* pf, Context* ctx) {
   voxgig_value* next = getp(paging, "next");
   if (!v_is_noval(cursor) && !v_is_null(cursor)) {
     setp(query, cursor_param, cursor);
-  } else if (paging_is_url(next)) {
+  } else if (voxgig_is_string(next) && !paging_foreign(voxgig_as_string(next), ctx->spec->base)) {
     paging_follow(ctx->spec, voxgig_as_string(next));
     query = ctx->spec->query;
   } else if (v_is_noval(getp(query, page_param))) {
@@ -396,8 +406,11 @@ static void paging_pre_result(PagingFeature* pf, Context* ctx) {
   if (voxgig_is_map(body)) {
     voxgig_value* next = getp(body, "next");
     if (!v_is_noval(next) && !v_is_null(next)) {
-      if (v_is_noval(getp(paging, "next"))) setp(paging, "next", next);
-      if (!paging_is_url(next)) setp(paging, "cursor", next);
+      if (!paging_is_link(next, fopt_str(options, "next", "auto"))) {
+        setp(paging, "cursor", next);
+      } else if (v_is_noval(getp(paging, "next"))) {
+        setp(paging, "next", next);
+      }
     }
     voxgig_value* snake_cursor = getp(body, "next_cursor");
     if (!v_is_noval(snake_cursor) && !v_is_null(snake_cursor)) {
@@ -429,6 +442,14 @@ static void paging_pre_result(PagingFeature* pf, Context* ctx) {
     }
   }
 
+  // A link to another origin is recorded, never followed, and ends the walk.
+  const char* base = ctx->spec ? ctx->spec->base : get_str(ctx->options, "base");
+  voxgig_value* link = getp(paging, "next");
+  if (voxgig_is_string(link) && paging_foreign(voxgig_as_string(link), base)) {
+    setp(paging, "foreign", link);
+    setp(paging, "next", v_undef());
+  }
+
   // Cursor presence only INFERS another page. When the server stated the
   // answer outright — relay's `hasNextPage: false`, or a body `hasMore` —
   // that wins: a final page normally carries both an end cursor and
@@ -441,6 +462,11 @@ static void paging_pre_result(PagingFeature* pf, Context* ctx) {
       (!v_is_noval(getp(paging, "next")) || !v_is_noval(getp(paging, "cursor")) ||
        !v_is_noval(getp(paging, "nextPage")))) {
     setp(paging, "hasMore", v_bool(true));
+  }
+
+  if (!v_is_noval(getp(paging, "foreign")) && v_is_noval(getp(paging, "cursor")) &&
+      v_is_noval(getp(paging, "nextPage"))) {
+    setp(paging, "hasMore", v_bool(false));
   }
 
   ctx->result->paging = paging;

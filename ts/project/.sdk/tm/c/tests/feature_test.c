@@ -1127,7 +1127,7 @@ static voxgig_value* rep_paging_next_cursor(void* ud, int64_t n, voxgig_value* f
 }
 static voxgig_value* rep_paging_next_url(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
   (void)ud; (void)fd; (void)ctx; *e = NULL;
-  const char* pages[] = { "https://elsewhere.test/v2/w?cursor=c%2F3&limit=3", "/v2/w?cursor=c6" };
+  const char* pages[] = { "http://api.test/v2/w?cursor=c%2F3&limit=3", "/v2/w?cursor=c6" };
   return fh_response(200, cmap(1, "next", n <= 2 ? v_str(pages[n - 1]) : v_null()), v_undef());
 }
 static voxgig_value* rep_paging_link(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
@@ -1136,12 +1136,21 @@ static voxgig_value* rep_paging_link(void* ud, int64_t n, voxgig_value* fd, Cont
   return fh_response(200, clist(0), n <= 2 ? cmap(1, "link", v_str(links[n - 1])) : v_undef());
 }
 
+static voxgig_value* rep_paging_foreign(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
+  (void)ud; (void)n; (void)fd; (void)ctx; *e = NULL;
+  return fh_response(200, clist(0), cmap(1, "link", v_str("<https://elsewhere.test/w?after=b3>; rel=\"next\"")));
+}
+static voxgig_value* rep_paging_slash_cursor(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
+  (void)ud; (void)fd; (void)ctx; *e = NULL;
+  return fh_response(200, cmap(1, "next", n == 1 ? v_str("/c3") : v_null()), v_undef());
+}
+
 // The documented hasMore loop, one request per page.
-static voxgig_value* paging_walk(FhReplyFn reply, voxgig_value** paging) {
+static voxgig_value* paging_walk_with(FhReplyFn reply, voxgig_value* options, voxgig_value** paging) {
   voxgig_value* calls;
   Fetcher* srv = fh_recorder(reply, NULL, &calls);
   Feature* f = feature_paging_new();
-  FhFeat feats[] = {{f, v_undef()}};
+  FhFeat feats[] = {{f, options}};
   FhHarness h = fh_make(srv, feats, 1);
   *paging = v_map();
   FhOpSpec o = op_list_path("/w");
@@ -1154,13 +1163,40 @@ static voxgig_value* paging_walk(FhReplyFn reply, voxgig_value** paging) {
   return calls;
 }
 
-static void check_walk(voxgig_value* calls, voxgig_value* paging, const char** want, const char* label) {
-  CHECK_INT_EQ(rec_count(calls), 3, label);
-  for (int i = 0; i < 3 && i < rec_count(calls); i++) {
+static voxgig_value* paging_walk(FhReplyFn reply, voxgig_value** paging) {
+  return paging_walk_with(reply, v_undef(), paging);
+}
+
+static void check_walk_n(voxgig_value* calls, voxgig_value* paging, const char** want, int n,
+                         const char* label) {
+  CHECK_INT_EQ(rec_count(calls), n, label);
+  for (int i = 0; i < n && i < rec_count(calls); i++) {
     CHECK_STR_EQ(rec_url(calls, i), want[i], label);
   }
   bool more = true;
   CHECK(get_bool(paging, "hasMore", &more) && !more, label);
+}
+
+static void check_walk(voxgig_value* calls, voxgig_value* paging, const char** want, const char* label) {
+  check_walk_n(calls, paging, want, 3, label);
+}
+
+static void test_paging_foreign_link_ends_the_walk(void) {
+  if (!fh_present("paging")) return;
+  voxgig_value* paging;
+  voxgig_value* calls = paging_walk(rep_paging_foreign, &paging);
+  const char* want[] = { "http://api.test/w?page=1" };
+  check_walk_n(calls, paging, want, 1, "paging: a foreign link ends the walk");
+  CHECK_STR_EQ(get_str(paging, "foreign"), "https://elsewhere.test/w?after=b3", "paging: the foreign link is kept");
+}
+
+static void test_paging_cursor_mode_sends_a_slash_cursor(void) {
+  if (!fh_present("paging")) return;
+  voxgig_value* paging;
+  voxgig_value* calls = paging_walk_with(rep_paging_slash_cursor, cmap(1, "next", v_str("cursor")), &paging);
+  // The harness writes query values unescaped.
+  const char* want[] = { "http://api.test/w?page=1", "http://api.test/w?cursor=/c3" };
+  check_walk_n(calls, paging, want, 2, "paging: next cursor sends a / cursor");
 }
 
 static void test_paging_body_next_is_sent_as_the_cursor(void) {
@@ -1472,6 +1508,8 @@ int main(void) {
   RUN(test_paging_body_next_is_sent_as_the_cursor);
   RUN(test_paging_body_next_url_is_the_next_request);
   RUN(test_paging_link_next_url_is_the_next_request);
+  RUN(test_paging_foreign_link_ends_the_walk);
+  RUN(test_paging_cursor_mode_sends_a_slash_cursor);
   RUN(test_paging_non_list_not_paged);
   RUN(test_paging_inactive_stamps_nothing);
   // streaming

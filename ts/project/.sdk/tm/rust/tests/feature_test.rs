@@ -1731,9 +1731,13 @@ fn feature_paging_body_cursor_and_explicit_cursor() {
 
 // The documented hasMore loop, one request per page.
 fn paging_walk(reply: FhReply) -> (Vec<String>, Value) {
+    paging_walk_with(reply, Value::Noval)
+}
+
+fn paging_walk_with(reply: FhReply, options: Value) -> (Vec<String>, Value) {
     let (server, calls) = fh_recorder(Some(reply));
     let f = Rc::new(RefCell::new(PagingFeature::new()));
-    let h = fh_make(Some(server), vec![(fr(&f), Value::Noval)]);
+    let h = fh_make(Some(server), vec![(fr(&f), options)]);
     let paging = jo(vec![]);
     let ctrl = jo(vec![("paging", paging.clone())]);
     let list = || FhOpSpec {
@@ -1771,7 +1775,7 @@ fn feature_paging_body_next_url_is_the_next_request() {
         return;
     }
     let (urls, paging) = paging_walk(Rc::new(|n, _fd| {
-        let next = ["https://elsewhere.test/v2/w?cursor=c%2F3&limit=3", "/v2/w?cursor=c6"]
+        let next = ["http://api.test/v2/w?cursor=c%2F3&limit=3", "/v2/w?cursor=c6"]
             .get(n as usize - 1).map_or(Value::Null, |c| Value::str(*c));
         Ok(fh_response(200, jo(vec![("next", next)]), Value::Noval))
     }));
@@ -1796,6 +1800,33 @@ fn feature_paging_link_next_url_is_the_next_request() {
     assert_eq!(urls, vec![
         "http://api.test/w?page=1", "http://api.test/w?after=b3", "http://api.test/w?after=b6",
     ]);
+    assert_eq!(getp(&paging, "hasMore"), Value::Bool(false));
+}
+
+#[test]
+fn feature_paging_foreign_link_ends_the_walk() {
+    if !fh_present(&["paging"]) {
+        return;
+    }
+    let (urls, paging) = paging_walk(Rc::new(|_n, _fd| {
+        Ok(fh_response(200, ja(vec![]),
+            jo(vec![("link", Value::str("<https://elsewhere.test/w?after=b3>; rel=\"next\""))])))
+    }));
+    assert_eq!(urls, vec!["http://api.test/w?page=1"]);
+    assert_eq!(getp(&paging, "hasMore"), Value::Bool(false));
+    assert_eq!(getp(&paging, "foreign"), Value::str("https://elsewhere.test/w?after=b3"));
+}
+
+#[test]
+fn feature_paging_cursor_mode_sends_a_slash_cursor() {
+    if !fh_present(&["paging"]) {
+        return;
+    }
+    let (urls, paging) = paging_walk_with(Rc::new(|n, _fd| {
+        let next = if n == 1 { Value::str("/c3") } else { Value::Null };
+        Ok(fh_response(200, jo(vec![("next", next)]), Value::Noval))
+    }), jo(vec![("next", Value::str("cursor"))]));
+    assert_eq!(urls, vec!["http://api.test/w?page=1", "http://api.test/w?cursor=%2Fc3"]);
     assert_eq!(getp(&paging, "hasMore"), Value::Bool(false));
 }
 

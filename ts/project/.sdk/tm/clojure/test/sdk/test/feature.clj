@@ -153,9 +153,9 @@
           {"ok" false "error" err "result" (core/oget ctx :result) "ctx" ctx})))))
 
 ;; The documented hasMore loop, one request per page.
-(defn- paging-walk [reply]
+(defn- paging-walk [reply & opts]
   (let [[server calls] (recording-server (fn [n _fd] [(reply n) nil]))
-        h (make-harness [(fspec "paging")] :server server)
+        h (make-harness [(apply fspec "paging" opts)] :server server)
         paging (vs/jm)
         ctrl (vs/jm "paging" paging)]
     (h-op h :opname "list" :path "/w" :ctrl ctrl)
@@ -634,7 +634,7 @@
                     (t/is-eq (mget paging "hasMore") false "hasMore"))))
     (check "paging-body-next-url-is-the-next-request" "paging"
            (fn [] (let [[urls paging] (paging-walk
-                                       (fn [n] (make-response 200 (vs/jm "next" (get ["https://elsewhere.test/v2/w?cursor=c%2F3&limit=3"
+                                       (fn [n] (make-response 200 (vs/jm "next" (get ["http://api.test/v2/w?cursor=c%2F3&limit=3"
                                                                                        "/v2/w?cursor=c6"] (dec n))) nil)))]
                     (t/is-deep urls ["http://api.test/w?page=1" "http://api.test/v2/w?cursor=c%2F3&limit=3"
                                      "http://api.test/v2/w?cursor=c6"] "requests")
@@ -646,6 +646,19 @@
                                                               (when-let [l (get links (dec n))] (vs/jm "link" l)))))]
                     (t/is-deep urls ["http://api.test/w?page=1" "http://api.test/w?after=b3"
                                      "http://api.test/w?after=b6"] "requests")
+                    (t/is-eq (mget paging "hasMore") false "hasMore"))))
+    (check "paging-foreign-link-ends-the-walk" "paging"
+           (fn [] (let [[urls paging] (paging-walk
+                                       (fn [_n] (make-response 200 (vs/jt)
+                                                              (vs/jm "link" "<https://elsewhere.test/w?after=b3>; rel=\"next\""))))]
+                    (t/is-deep urls ["http://api.test/w?page=1"] "one request")
+                    (t/is-eq (mget paging "hasMore") false "hasMore")
+                    (t/is-eq (mget paging "foreign") "https://elsewhere.test/w?after=b3" "foreign"))))
+    (check "paging-cursor-mode-sends-a-slash-cursor" "paging"
+           (fn [] (let [[urls paging] (paging-walk
+                                       (fn [n] (make-response 200 (vs/jm "next" (get ["/c3"] (dec n))) nil))
+                                       "next" "cursor")]
+                    (t/is-deep urls ["http://api.test/w?page=1" "http://api.test/w?cursor=%2Fc3"] "requests")
                     (t/is-eq (mget paging "hasMore") false "hasMore"))))
     (check "paging-non-list-not-paged" "paging"
            (fn [] (let [[server calls] (recording-server nil)

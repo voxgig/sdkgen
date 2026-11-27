@@ -36,9 +36,16 @@ local function header_get(headers, name)
 end
 
 
--- A next link is a URL or an absolute path; anything else is a cursor.
-local function is_url(nxt)
+-- Under the `next` option's default, a URL or an absolute path is a link and
+-- anything else a cursor; `cursor` and `url` pin the reading.
+local function is_link(nxt, mode)
   if type(nxt) ~= "string" then
+    return false
+  end
+  if mode == "url" then
+    return true
+  end
+  if mode == "cursor" then
     return false
   end
   return string.match(nxt, "^%a[%w+.-]*://") ~= nil or string.sub(nxt, 1, 1) == "/"
@@ -46,7 +53,16 @@ end
 
 
 local function origin_of(text)
-  return string.match(text or "", "^%a[%w+.-]*://[^/?#]*") or ""
+  if type(text) ~= "string" then
+    return ""
+  end
+  return string.match(text, "^%a[%w+.-]*://[^/?#]*") or ""
+end
+
+
+local function foreign(link, base)
+  local origin = string.lower(origin_of(link))
+  return origin ~= "" and origin ~= string.lower(origin_of(base))
 end
 
 
@@ -56,8 +72,7 @@ local function unescape(text)
 end
 
 
--- The request goes to the link's path and query on the SDK's own origin, so a
--- credential never follows a link to another host.
+-- The request goes to the link's path and query, on the SDK's own origin.
 local function follow(spec, nxt)
   local link = string.sub(nxt, #origin_of(nxt) + 1)
   link = string.match(link, "^[^#]*")
@@ -139,7 +154,7 @@ function PagingFeature:PreRequest(ctx)
 
   if paging["cursor"] ~= nil then
     spec.query[cursor_param] = paging["cursor"]
-  elseif is_url(paging["next"]) then
+  elseif type(paging["next"]) == "string" and not foreign(paging["next"], spec.base) then
     follow(spec, paging["next"])
   elseif spec.query[page_param] == nil then
     -- A record written back by PreResult holds the page just fetched as
@@ -273,11 +288,12 @@ function PagingFeature:PreResult(ctx)
 
   -- Body-level signals; snake_case forms are read first so camelCase wins.
   if type(body) == "table" then
-    if body["next"] ~= nil and paging.next == nil then
-      paging.next = body["next"]
-    end
     local bnext = body["next"]
-    if (type(bnext) == "string" or type(bnext) == "number") and not is_url(bnext) then
+    if is_link(bnext, self.options["next"] or "auto") then
+      if paging.next == nil then
+        paging.next = bnext
+      end
+    elseif type(bnext) == "string" or type(bnext) == "number" then
       paging.cursor = bnext
     end
     if body["next_cursor"] ~= nil then
@@ -308,6 +324,13 @@ function PagingFeature:PreResult(ctx)
     end
   end
 
+  -- A link to another origin is recorded, never followed, and ends the walk.
+  local base = ctx.spec ~= nil and ctx.spec.base or (ctx.options or {})["base"]
+  if paging.next ~= nil and foreign(paging.next, base) then
+    paging.foreign = paging.next
+    paging.next = nil
+  end
+
   -- Cursor presence only INFERS another page. When the server stated the
   -- answer outright — relay's `hasNextPage: false`, or a body `hasMore` —
   -- that wins: a final page normally carries both an end cursor and
@@ -316,6 +339,10 @@ function PagingFeature:PreResult(ctx)
   if not explicit_more then
     paging.hasMore = paging.hasMore or
       paging.next ~= nil or paging.cursor ~= nil or paging.nextPage ~= nil
+  end
+
+  if paging.foreign ~= nil and paging.cursor == nil and paging.nextPage == nil then
+    paging.hasMore = false
   end
 
   result.paging = paging

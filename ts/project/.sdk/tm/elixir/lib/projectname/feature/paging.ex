@@ -68,7 +68,8 @@ defmodule ProjectName.Feature.Paging do
             S.getprop(paging, "cursor") != nil ->
               S.setprop(query, cursor_param, S.getprop(paging, "cursor"))
 
-            url?(S.getprop(paging, "next")) ->
+            is_binary(S.getprop(paging, "next")) and
+                not foreign?(S.getprop(paging, "next"), S.getprop(spec, "base")) ->
               follow(spec, S.getprop(paging, "next"))
 
             S.getprop(query, page_param) == nil ->
@@ -183,13 +184,12 @@ defmodule ProjectName.Feature.Paging do
             nil
           end
 
+        mode = por(S.getprop(F.opts(f), "next"), "auto")
+
         {next_val, cursor_val, has_more} =
           if S.ismap(body) do
-            n =
-              case S.getprop(body, "next") do
-                nil -> next_from_link
-                bnext -> por(next_from_link, bnext)
-              end
+            bnext = S.getprop(body, "next")
+            n = if link?(bnext, mode), do: por(next_from_link, bnext), else: next_from_link
 
             # snake_case forms rank below the camelCase ones.
             c =
@@ -197,7 +197,7 @@ defmodule ProjectName.Feature.Paging do
                 S.getprop(body, "nextCursor") != nil -> S.getprop(body, "nextCursor")
                 S.getprop(body, "cursor") != nil -> S.getprop(body, "cursor")
                 S.getprop(body, "next_cursor") != nil -> S.getprop(body, "next_cursor")
-                S.getprop(body, "next") != nil and not url?(S.getprop(body, "next")) -> S.getprop(body, "next")
+                bnext != nil and not link?(bnext, mode) -> bnext
                 true -> nil
               end
 
@@ -262,6 +262,15 @@ defmodule ProjectName.Feature.Paging do
             next_page
           end
 
+        # A link to another origin is recorded, never followed, and ends the walk.
+        spec = S.getprop(ctx, "spec")
+        base = if spec != nil, do: S.getprop(spec, "base"), else: S.getprop(S.getprop(ctx, "options"), "base")
+
+        {next_val, foreign_val} =
+          if is_binary(next_val) and foreign?(next_val, base),
+            do: {nil, next_val},
+            else: {next_val, nil}
+
         # Cursor presence only INFERS another page. When the server stated the
         # answer outright — relay's `hasNextPage: false`, or a body `hasMore`
         # — that wins: a final page normally carries both an end cursor and
@@ -274,6 +283,8 @@ defmodule ProjectName.Feature.Paging do
             has_more or next_val != nil or cursor_val != nil or next_page != nil
           end
 
+        has_more = if foreign_val != nil and cursor_val == nil and next_page == nil, do: false, else: has_more
+
         paging =
           S.jm([
             "page", page,
@@ -281,6 +292,7 @@ defmodule ProjectName.Feature.Paging do
             "nextPage", next_page,
             "next", next_val,
             "cursor", cursor_val,
+            "foreign", foreign_val,
             "hasMore", has_more
           ])
 
@@ -324,11 +336,20 @@ defmodule ProjectName.Feature.Paging do
     end
   end
 
-  # A next link is a URL or an absolute path; anything else is a cursor.
-  defp url?(next) when is_binary(next),
+  # Under the `next` option's default, a URL or an absolute path is a link and
+  # anything else a cursor; `cursor` and `url` pin the reading.
+  defp link?(next, "url") when is_binary(next), do: true
+  defp link?(next, "cursor") when is_binary(next), do: false
+
+  defp link?(next, _) when is_binary(next),
     do: Regex.match?(@origin_re, next) or String.starts_with?(next, "/")
 
-  defp url?(_), do: false
+  defp link?(_, _), do: false
+
+  defp foreign?(link, base) do
+    origin = String.downcase(origin_of(link))
+    origin != "" and origin != String.downcase(origin_of(base))
+  end
 
   defp origin_of(text) when is_binary(text) do
     case Regex.run(@origin_re, text) do
@@ -339,8 +360,7 @@ defmodule ProjectName.Feature.Paging do
 
   defp origin_of(_), do: ""
 
-  # The request goes to the link's path and query on the SDK's own origin, so
-  # a credential never follows a link to another host.
+  # The request goes to the link's path and query, on the SDK's own origin.
   defp follow(spec, next) do
     origin = origin_of(next)
     link = next |> String.slice(String.length(origin)..-1//1) |> String.split("#", parts: 2) |> hd()

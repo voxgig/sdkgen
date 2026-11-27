@@ -1230,9 +1230,9 @@ describe("feature", function()
     end)
 
     -- The documented hasMore loop, one request per page.
-    local function walk(reply)
+    local function walk(reply, options)
       local rec = recording_server(reply)
-      local h = make_client({ features = { { name = "paging" } }, server = rec.server })
+      local h = make_client({ features = { { name = "paging", options = options } }, server = rec.server })
       local paging = {}
       local ctrl = { paging = paging }
       h.op({ op = "list", path = "/w", ctrl = ctrl })
@@ -1253,7 +1253,7 @@ describe("feature", function()
     end)
 
     it("a body next URL is the next request", function()
-      local pages = { "https://elsewhere.test/v2/w?cursor=c%2F3&limit=3", "/v2/w?cursor=c6" }
+      local pages = { "http://api.test/v2/w?cursor=c%2F3&limit=3", "/v2/w?cursor=c6" }
       local urls, paging = walk(function(n) return make_response(200, { next = pages[n] }) end)
       assert.are.same({ "http://api.test/w?page=1", "http://api.test/v2/w?cursor=c%2F3&limit=3",
         "http://api.test/v2/w?cursor=c6" }, urls)
@@ -1267,6 +1267,23 @@ describe("feature", function()
       end)
       assert.are.same({ "http://api.test/w?page=1", "http://api.test/w?after=b3",
         "http://api.test/w?after=b6" }, urls)
+      assert.is_false(paging.hasMore)
+    end)
+
+    it("a link to another origin ends the walk", function()
+      local urls, paging = walk(function()
+        return make_response(200, {}, { link = '<https://elsewhere.test/w?after=b3>; rel="next"' })
+      end)
+      assert.are.same({ "http://api.test/w?page=1" }, urls)
+      assert.is_false(paging.hasMore)
+      assert.are.equal("https://elsewhere.test/w?after=b3", paging.foreign)
+    end)
+
+    it("next cursor sends a value starting with a slash as the cursor", function()
+      local pages = { "/c3" }
+      local urls, paging = walk(function(n) return make_response(200, { next = pages[n] }) end,
+        { next = "cursor" })
+      assert.are.same({ "http://api.test/w?page=1", "http://api.test/w?cursor=%2Fc3" }, urls)
       assert.is_false(paging.hasMore)
     end)
 

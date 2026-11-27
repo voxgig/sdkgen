@@ -78,7 +78,8 @@ public class PagingFeature : BaseFeature
         {
             spec.Query[cursorParam] = cursor;
         }
-        else if (paging != null && paging.TryGetValue("next", out nextLink) && IsUrl(nextLink))
+        else if (paging != null && paging.TryGetValue("next", out nextLink) && nextLink is string link &&
+            !Foreign(link, spec.Base))
         {
             Follow(spec, (string)nextLink!);
         }
@@ -238,13 +239,13 @@ public class PagingFeature : BaseFeature
         {
             if (bm.TryGetValue("next", out var next) && next != null)
             {
-                if (!paging.TryGetValue("next", out var pn) || pn == null)
-                {
-                    paging["next"] = next;
-                }
-                if (!IsUrl(next))
+                if (!IsLink(next, FoptStr(_options, "next", "auto")))
                 {
                     paging["cursor"] = next;
+                }
+                else if (!paging.TryGetValue("next", out var pn) || pn == null)
+                {
+                    paging["next"] = next;
                 }
             }
             if (bm.TryGetValue("next_cursor", out var snakeCursor) && snakeCursor != null)
@@ -294,6 +295,14 @@ public class PagingFeature : BaseFeature
             }
         }
 
+        // A link to another origin is recorded, never followed, and ends the walk.
+        var baseUrl = ctx.Spec?.Base ?? (ctx.Options != null && ctx.Options.TryGetValue("base", out var ob) ? ob as string : null);
+        if (paging.TryGetValue("next", out var nl) && nl is string nextUrl && Foreign(nextUrl, baseUrl))
+        {
+            paging["foreign"] = nextUrl;
+            paging.Remove("next");
+        }
+
         // Cursor presence only INFERS another page. When the server stated
         // the answer outright - relay's `hasNextPage: false`, or a body
         // `hasMore` - that wins: a final page normally carries both an end
@@ -305,6 +314,13 @@ public class PagingFeature : BaseFeature
              (paging.TryGetValue("nextPage", out var np2) && np2 != null)))
         {
             paging["hasMore"] = true;
+        }
+
+        if (paging.ContainsKey("foreign") &&
+            (!paging.TryGetValue("cursor", out var c3) || c3 == null) &&
+            (!paging.TryGetValue("nextPage", out var np3) || np3 == null))
+        {
+            paging["hasMore"] = false;
         }
 
         result.Paging = paging;
@@ -332,12 +348,25 @@ public class PagingFeature : BaseFeature
     private static readonly Regex Origin =
         new(@"^[a-z][a-z0-9+.-]*://[^/?#]*", RegexOptions.IgnoreCase);
 
-    // A next link is a URL or an absolute path; anything else is a cursor.
-    internal static bool IsUrl(object? next) =>
-        next is string s && (Origin.IsMatch(s) || s.StartsWith("/"));
+    // Under the `next` option's default, a URL or an absolute path is a link
+    // and anything else a cursor; `cursor` and `url` pin the reading.
+    internal static bool IsLink(object? next, string mode) =>
+        next is string s && (mode == "url" ||
+            (mode != "cursor" && (Origin.IsMatch(s) || s.StartsWith("/"))));
 
-    // The request goes to the link's path and query on the SDK's own origin, so
-    // a credential never follows a link to another host.
+    private static string OriginOf(string? text)
+    {
+        var m = Origin.Match(text ?? "");
+        return m.Success ? m.Value.ToLowerInvariant() : "";
+    }
+
+    internal static bool Foreign(string link, string? baseUrl)
+    {
+        var origin = OriginOf(link);
+        return origin != "" && origin != OriginOf(baseUrl);
+    }
+
+    // The request goes to the link's path and query, on the SDK's own origin.
     internal static void Follow(Spec spec, string next)
     {
         var rest = Origin.Replace(next, "", 1);

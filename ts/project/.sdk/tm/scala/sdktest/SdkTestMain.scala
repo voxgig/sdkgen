@@ -633,10 +633,11 @@ object SdkTestMain {
       h.op(fhOp("list").withPath("/w")); check("paging.inactive", !rec.url(0).contains("page="), "url=" + rec.url(0)) }
 
     // The documented hasMore loop, one request per page.
-    def walk(name: String, reply: Int => JMap[String, Object], want: Seq[String]): Unit = {
+    def walk(name: String, reply: Int => JMap[String, Object], want: Seq[String],
+        options: JMap[String, Object] = null): JMap[String, Object] = {
       val rec = new FhRecorder()
       rec.reply = (n, fd) => reply(n.intValue)
-      val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(new PagingFeature(), null))
+      val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(new PagingFeature(), options))
       val paging = om()
       val ctrl = om("paging" -> paging)
       h.op(fhOp("list").withPath("/w").withCtrl(ctrl))
@@ -644,15 +645,22 @@ object SdkTestMain {
       val urls = (0 until rec.calls.size).map(rec.url)
       check(name, urls == want, "urls=" + urls.mkString(" | "))
       eq(name + ".end", B(false), paging.get("hasMore"))
+      paging
     }
     walk("paging.bodyNextCursor", n => fhResponse(200, if (n <= 2) om("next" -> Seq("c3", "c6")(n - 1)) else om(), null),
       Seq("http://api.test/w?page=1", "http://api.test/w?cursor=c3", "http://api.test/w?cursor=c6"))
     walk("paging.bodyNextUrl", n => fhResponse(200,
-      if (n <= 2) om("next" -> Seq("https://elsewhere.test/v2/w?cursor=c%2F3&limit=3", "/v2/w?cursor=c6")(n - 1)) else om(), null),
+      if (n <= 2) om("next" -> Seq("http://api.test/v2/w?cursor=c%2F3&limit=3", "/v2/w?cursor=c6")(n - 1)) else om(), null),
       Seq("http://api.test/w?page=1", "http://api.test/v2/w?cursor=c%2F3&limit=3", "http://api.test/v2/w?cursor=c6"))
     walk("paging.linkNextUrl", n => fhResponse(200, jl(),
       if (n <= 2) om("link" -> Seq("<http://api.test/w?after=b3>; rel=\"next\"", "</w?after=b6>; rel=\"next\"")(n - 1)) else null),
       Seq("http://api.test/w?page=1", "http://api.test/w?after=b3", "http://api.test/w?after=b6"))
+    val foreign = walk("paging.foreignLink", n => fhResponse(200, jl(),
+      om("link" -> "<https://elsewhere.test/w?after=b3>; rel=\"next\"")),
+      Seq("http://api.test/w?page=1"))
+    eq("paging.foreignLink.kept", "https://elsewhere.test/w?after=b3", foreign.get("foreign"))
+    walk("paging.cursorMode", n => fhResponse(200, if (n == 1) om("next" -> "/c3") else om(), null),
+      Seq("http://api.test/w?page=1", "http://api.test/w?cursor=%2Fc3"), om("next" -> "cursor"))
   }
 
   private def testStreaming(): Unit = {

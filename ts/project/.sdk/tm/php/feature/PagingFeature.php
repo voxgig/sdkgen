@@ -68,7 +68,7 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
 
         if (($paging['cursor'] ?? null) !== null) {
             $spec->query[$cursor_param] = $paging['cursor'];
-        } elseif (self::_is_url($paging['next'] ?? null)) {
+        } elseif (is_string($paging['next'] ?? null) && !self::_foreign($paging['next'], $spec->base)) {
             self::_follow($spec, $paging['next']);
         } elseif (($spec->query[$page_param] ?? null) === null) {
             $start_page = is_numeric($this->options['startPage'] ?? null)
@@ -151,6 +151,7 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
             'nextPage' => $this->_num($this->_header($headers, 'x-next-page')),
             'next' => null,
             'cursor' => null,
+            'foreign' => null,
             'hasMore' => false,
         ];
 
@@ -201,8 +202,9 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
         // Body-level signals; snake_case forms are read first so camelCase wins.
         if (is_array($body)) {
             if (($body['next'] ?? null) !== null) {
-                $paging['next'] = $paging['next'] ?? $body['next'];
-                if (!self::_is_url($body['next'])) {
+                if (self::_is_link($body['next'], $this->options['next'] ?? 'auto')) {
+                    $paging['next'] = $paging['next'] ?? $body['next'];
+                } else {
                     $paging['cursor'] = $body['next'];
                 }
             }
@@ -231,6 +233,13 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
             }
         }
 
+        // A link to another origin is recorded, never followed, and ends the walk.
+        $base = $ctx->spec !== null ? $ctx->spec->base : ($ctx->options['base'] ?? '');
+        if ($paging['next'] !== null && self::_foreign($paging['next'], $base)) {
+            $paging['foreign'] = $paging['next'];
+            $paging['next'] = null;
+        }
+
         // Cursor presence only INFERS another page. When the server stated
         // the answer outright — relay's `hasNextPage: false`, or a body
         // `hasMore` — that wins: a final page normally carries both an end
@@ -241,6 +250,10 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
                 || $paging['next'] !== null
                 || $paging['cursor'] !== null
                 || $paging['nextPage'] !== null;
+        }
+
+        if ($paging['foreign'] !== null && $paging['cursor'] === null && $paging['nextPage'] === null) {
+            $paging['hasMore'] = false;
         }
 
         $result->paging = $paging;
@@ -256,15 +269,29 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
 
     private const ORIGIN = '~^[a-z][a-z0-9+.-]*://[^/?#]*~i';
 
-    // A next link is a URL or an absolute path; anything else is a cursor.
-    private static function _is_url(mixed $next): bool
+    // Under the `next` option's default, a URL or an absolute path is a link
+    // and anything else a cursor; `cursor` and `url` pin the reading.
+    private static function _is_link(mixed $next, mixed $mode): bool
     {
-        return is_string($next)
-            && (preg_match(self::ORIGIN, $next) === 1 || str_starts_with($next, '/'));
+        if (!is_string($next)) {
+            return false;
+        }
+        return $mode === 'url' || ($mode !== 'cursor'
+            && (preg_match(self::ORIGIN, $next) === 1 || str_starts_with($next, '/')));
     }
 
-    // The request goes to the link's path and query on the SDK's own origin,
-    // so a credential never follows a link to another host.
+    private static function _origin(mixed $text): string
+    {
+        return is_string($text) && preg_match(self::ORIGIN, $text, $m) === 1 ? strtolower($m[0]) : '';
+    }
+
+    private static function _foreign(mixed $link, mixed $base): bool
+    {
+        $origin = self::_origin($link);
+        return $origin !== '' && $origin !== self::_origin($base);
+    }
+
+    // The request goes to the link's path and query, on the SDK's own origin.
     private static function _follow(ProjectNameSpec $spec, string $next): void
     {
         $rest = explode('#', (string)preg_replace(self::ORIGIN, '', $next), 2)[0];

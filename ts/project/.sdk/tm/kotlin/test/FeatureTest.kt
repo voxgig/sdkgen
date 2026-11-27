@@ -927,10 +927,13 @@ class FeatureTest {
   }
 
   // The documented hasMore loop, one request per page.
-  private fun pagingWalk(reply: (Int) -> Any?): Pair<List<String>, MutableMap<String, Any?>> {
+  private fun pagingWalk(
+    options: MutableMap<String, Any?>? = null,
+    reply: (Int) -> Any?,
+  ): Pair<List<String>, MutableMap<String, Any?>> {
     val rec = FhRecorder()
     rec.reply = { n, _ -> reply(n) }
-    val h = fhMake(rec::fetch, fhF(PagingFeature(), null))
+    val h = fhMake(rec::fetch, fhF(PagingFeature(), options))
     val paging = linkedMapOf<String, Any?>()
     val ctrl = fhMap("paging", paging)
     h.op(fhOp("list").path("/w").ctrl(ctrl))
@@ -953,7 +956,7 @@ class FeatureTest {
   @Test
   fun paging_bodyNextUrlIsTheNextRequest() {
     assumeFeatures("paging")
-    val pages = listOf("https://elsewhere.test/v2/w?cursor=c%2F3&limit=3", "/v2/w?cursor=c6", null)
+    val pages = listOf("http://api.test/v2/w?cursor=c%2F3&limit=3", "/v2/w?cursor=c6", null)
     val (urls, paging) = pagingWalk { n -> fhResponse(200, fhMap("next", pages[n - 1]), null) }
     assertEquals(listOf("http://api.test/w?page=1", "http://api.test/v2/w?cursor=c%2F3&limit=3",
       "http://api.test/v2/w?cursor=c6"), urls)
@@ -969,6 +972,26 @@ class FeatureTest {
     }
     assertEquals(listOf("http://api.test/w?page=1", "http://api.test/w?after=b3",
       "http://api.test/w?after=b6"), urls)
+    assertEquals(false, paging["hasMore"])
+  }
+
+  @Test
+  fun paging_foreignLinkEndsTheWalk() {
+    assumeFeatures("paging")
+    val (urls, paging) = pagingWalk { _ ->
+      fhResponse(200, mutableListOf<Any?>(), fhMap("link", "<https://elsewhere.test/w?after=b3>; rel=\"next\""))
+    }
+    assertEquals(listOf("http://api.test/w?page=1"), urls)
+    assertEquals(false, paging["hasMore"])
+    assertEquals("https://elsewhere.test/w?after=b3", paging["foreign"])
+  }
+
+  @Test
+  fun paging_cursorModeSendsASlashCursor() {
+    assumeFeatures("paging")
+    val pages = listOf("/c3", null)
+    val (urls, paging) = pagingWalk(fhMap("next", "cursor")) { n -> fhResponse(200, fhMap("next", pages[n - 1]), null) }
+    assertEquals(listOf("http://api.test/w?page=1", "http://api.test/w?cursor=%2Fc3"), urls)
     assertEquals(false, paging["hasMore"])
   }
 

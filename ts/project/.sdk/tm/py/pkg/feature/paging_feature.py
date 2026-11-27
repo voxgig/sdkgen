@@ -21,13 +21,26 @@ from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 _ORIGIN = re.compile(r"^[a-z][a-z0-9+.-]*://[^/?#]*", re.IGNORECASE)
 
 
-# A next link is a URL or an absolute path; anything else is a cursor.
-def _is_url(nxt):
-    return isinstance(nxt, str) and (_ORIGIN.match(nxt) is not None or nxt.startswith("/"))
+# Under the `next` option's default, a URL or an absolute path is a link and
+# anything else a cursor; `cursor` and `url` pin the reading.
+def _is_link(nxt, mode):
+    if not isinstance(nxt, str):
+        return False
+    return "url" == mode or ("cursor" != mode and (
+        _ORIGIN.match(nxt) is not None or nxt.startswith("/")))
 
 
-# The request goes to the link's path and query on the SDK's own origin, so a
-# credential never follows a link to another host.
+def _origin(text):
+    m = _ORIGIN.match(text) if isinstance(text, str) else None
+    return m.group(0).lower() if m else ""
+
+
+def _foreign(link, base):
+    origin = _origin(link)
+    return "" != origin and origin != _origin(base)
+
+
+# The request goes to the link's path and query, on the SDK's own origin.
 def _follow(spec, nxt):
     link = _ORIGIN.match(nxt)
     rest = nxt[link.end():] if link else nxt
@@ -99,7 +112,7 @@ class ProjectNamePagingFeature(ProjectNameBaseFeature):
 
         if paging.get("cursor") is not None:
             spec.query[cursor_param] = paging["cursor"]
-        elif _is_url(paging.get("next")):
+        elif isinstance(paging.get("next"), str) and not _foreign(paging["next"], spec.base):
             _follow(spec, paging["next"])
         elif spec.query.get(page_param) is None:
             # A record written back by PreResult holds the page just fetched
@@ -165,6 +178,7 @@ class ProjectNamePagingFeature(ProjectNameBaseFeature):
             "nextPage": self._num(self._header(headers, "x-next-page")),
             "next": None,
             "cursor": None,
+            "foreign": None,
             "hasMore": False,
         }
 
@@ -209,9 +223,10 @@ class ProjectNamePagingFeature(ProjectNameBaseFeature):
         # Body-level signals; snake_case forms are read first so camelCase wins.
         if isinstance(body, dict):
             if body.get("next") is not None:
-                paging["next"] = paging["next"] or body["next"]
-                if not _is_url(body["next"]):
+                if not _is_link(body["next"], self.options.get("next") or "auto"):
                     paging["cursor"] = body["next"]
+                else:
+                    paging["next"] = paging["next"] or body["next"]
             if body.get("next_cursor") is not None:
                 paging["cursor"] = body["next_cursor"]
             if body.get("cursor") is not None:
@@ -231,6 +246,13 @@ class ProjectNamePagingFeature(ProjectNameBaseFeature):
                 paging["hasMore"] = body["hasMore"]
                 explicit_more = True
 
+        # A link to another origin is recorded, never followed, and ends the walk.
+        spec = ctx.spec
+        base = spec.base if spec is not None else (ctx.options or {}).get("base")
+        if paging["next"] is not None and _foreign(paging["next"], base):
+            paging["foreign"] = paging["next"]
+            paging["next"] = None
+
         # Cursor presence only INFERS another page. When the server stated
         # the answer outright — relay's `hasNextPage: false`, or a body
         # `hasMore` — that wins: a final page normally carries both an end
@@ -241,6 +263,10 @@ class ProjectNamePagingFeature(ProjectNameBaseFeature):
                                  or paging["next"] is not None
                                  or paging["cursor"] is not None
                                  or paging["nextPage"] is not None)
+
+        if (paging["foreign"] is not None and paging["cursor"] is None
+                and paging["nextPage"] is None):
+            paging["hasMore"] = False
 
         result.paging = paging
 

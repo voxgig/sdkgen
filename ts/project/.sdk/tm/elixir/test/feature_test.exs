@@ -882,9 +882,9 @@ defmodule ProjectName.FeatureTest do
   end
 
   # The documented hasMore loop, one request per page.
-  defp paging_walk(reply) do
+  defp paging_walk(reply, options \\ %{}) do
     {server, calls} = FH.recording_server(fn n, _fd -> {reply.(n), nil} end)
-    h = harness([fspec("paging")], %{server: server})
+    h = harness([fspec("paging", options)], %{server: server})
     paging = S.jm([])
     ctrl = S.jm(["paging", paging])
     FH.op(h, %{op: "list", path: "/w", ctrl: ctrl})
@@ -912,7 +912,7 @@ defmodule ProjectName.FeatureTest do
 
   test "paging body next URL is the next request" do
     if has?("paging") do
-      pages = ["https://elsewhere.test/v2/w?cursor=c%2F3&limit=3", "/v2/w?cursor=c6", nil]
+      pages = ["http://api.test/v2/w?cursor=c%2F3&limit=3", "/v2/w?cursor=c6", nil]
       {urls, paging} = paging_walk(fn n -> FH.make_response(200, H.deep(%{"next" => Enum.at(pages, n - 1)})) end)
 
       assert urls == [
@@ -938,6 +938,31 @@ defmodule ProjectName.FeatureTest do
         end)
 
       assert urls == ["http://api.test/w?page=1", "http://api.test/w?after=b3", "http://api.test/w?after=b6"]
+      assert S.getprop(paging, "hasMore") == false
+    end
+  end
+
+  test "paging a link to another origin ends the walk" do
+    if has?("paging") do
+      {urls, paging} =
+        paging_walk(fn _n ->
+          FH.make_response(200, H.deep([]), H.deep(%{"link" => "<https://elsewhere.test/w?after=b3>; rel=\"next\""}))
+        end)
+
+      assert urls == ["http://api.test/w?page=1"]
+      assert S.getprop(paging, "hasMore") == false
+      assert S.getprop(paging, "foreign") == "https://elsewhere.test/w?after=b3"
+    end
+  end
+
+  test "paging next cursor sends a value starting with a slash as the cursor" do
+    if has?("paging") do
+      pages = ["/c3", nil]
+
+      {urls, paging} =
+        paging_walk(fn n -> FH.make_response(200, H.deep(%{"next" => Enum.at(pages, n - 1)})) end, %{"next" => "cursor"})
+
+      assert urls == ["http://api.test/w?page=1", "http://api.test/w?cursor=%2Fc3"]
       assert S.getprop(paging, "hasMore") == false
     end
   end
