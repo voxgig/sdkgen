@@ -381,8 +381,9 @@ of the way of your API's own surface.
 | `clienttrack` | `client._clienttrack` | `{ session, requests, clientName, lastRequestId }` |
 | `cost` | `client._cost` | `{ currency, total, ops, actors, budget, last }` |
 
-`audit`, `debug` and `telemetry` also take a callback (`sink`, `onEntry`,
-`exporter`) so records can be forwarded as they happen instead of polled.
+`audit`, `debug`, `telemetry` and `metrics` also take a callback (`sink`,
+`onEntry`, `exporter`, `sink`) so records can be forwarded as they happen
+instead of polled.
 
 ### Deterministic tests
 
@@ -733,7 +734,14 @@ identifier as the API names it, not a hardcoded `id`, so an API keyed on
 A `load`, `list` or `remove` answers only the seeded records that match the
 call on `id` and on each parameter the operation's route requires, in its
 path or its query. A seed for a list that requires `q` must carry the `q`
-the call sends; a parameter the route does not require is not compared.
+the call sends; a parameter the route does not require is not compared. An
+`update` or `patch` finds its record by the same rule, read from the request
+data: `id` or its alias, and each parameter its route requires, so an update
+under another parent answers 404 rather than moving the record. Where the
+entity declares a composite id (`id.parts`), a call whose data has no `id`
+also matches each part the entity's stored match holds, and a part that
+`id.from` locates in a nested field matches a record that keeps it there as
+well as one that keeps it flat. Every target applies the same rule.
 
 While `test` is active, the live transport refuses to send anything
 (`fetch_test_block`), so a mis-seeded test fails loudly instead of silently
@@ -1161,7 +1169,7 @@ span per operation, whatever the transport did underneath.
 | `active` | `false` | Enable the feature. |
 | `exporter(span)` | none | Called with each finished span. |
 | `headers` | `{ trace: 'X-Trace-Id', span: 'X-Span-Id', parent: 'traceparent' }` | Header names. |
-| `idgen(kind)` | sequential | Injectable trace/span id generation. |
+| `idgen(kind)` | random | Injectable trace/span id generation; `kind` is `trace` or `span`. |
 | `now()` | `Date.now` | Injectable clock. |
 
 ```ts
@@ -1174,6 +1182,11 @@ A finished span is
 `{ traceId, spanId, correlationId, name, start, end, durationMs, ok }`,
 where `name` is `<entity>.<op>` and `correlationId` is the operation's own
 id, the one its `audit` record and `debug` entry carry.
+
+By default the trace id is 32 and the span id 16 lowercase hex digits from
+the platform's random source, never all zeros, as W3C Trace Context requires
+of a `traceparent`. An `idgen` of your own replaces both, and its ids are sent
+as given, so they must keep that form for a W3C propagator to accept them.
 
 ## `metrics`
 
@@ -1189,9 +1202,10 @@ total, plus a breakdown keyed `<entity>.<op>`. Each bucket is
 | --- | --- | --- |
 | `active` | `false` | Enable the feature. |
 | `now()` | `Date.now` | Injectable clock. |
+| `sink(counters)` | none | Called with a copy of `{ total, ops }` after each operation. |
 
 ```ts
-feature: { metrics: { active: true } }
+feature: { metrics: { active: true, sink: (m) => exporter.export(m.total) } }
 
 // ... after some calls
 client._metrics.total          // { count: 12, ok: 11, err: 1, totalMs: 840, maxMs: 210 }
@@ -1203,7 +1217,9 @@ In ts and js, `ops` has no prototype, as `client._cost.ops` has none.
 **Notes.** A non-2xx result reaches `PreDone` before the pipeline throws,
 so `PreUnexpected` then fires for the same operation. The feature records
 once per operation and classifies by the actual result, so a failed call
-counts as one `err`, not one `ok` and one `err`.
+counts as one `err`, not one `ok` and one `err`, and the sink is called once
+for it. The sink receives a copy passed through the SDK's redaction, so
+changing it changes nothing the feature holds.
 
 ## `audit`
 

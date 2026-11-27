@@ -289,10 +289,7 @@ class TestFeature extends BaseFeature {
       return respond(404, undefined, { statusText: 'Unknown operation' })
     }
 
-    // Optional network behaviour simulation over the mock transport. Enable
-    // per test via `SDK.test({ net: { latency, failTimes, ... } })`. When
-    // `net` is absent the mock behaves exactly as before (no wrapping), so
-    // existing generated tests are unaffected.
+    // Network simulation over the mock, when `SDK.test({ net })` asks for it.
     const net = this._options.net
     ctx.utility.fetcher = (null == net) ? testFetcher : this.makeNetsim(net, testFetcher)
   }
@@ -416,13 +413,17 @@ class TestFeature extends BaseFeature {
     }
 
     const match = ctx.match || {}
+    const data = ctx.data || {}
     const names: any[] = [...keysof(args)]
 
+    // With no id in the call, the entity's held id (or composite parts) stands in.
     if (null == getprop(args, 'id')) {
-      for (const part of (getpath(ctx.config, [
-        'entity', getprop(ctx.entity, 'name'), 'id', 'parts']) || [])) {
+      const parts = getpath(ctx.config, ['entity', getprop(ctx.entity, 'name'), 'id', 'parts']) ||
+        ('list' === opname ? [] : ['id'])
+      for (const part of parts) {
         const pname = String(part)
-        if (!names.includes(pname) && null != getprop(match, pname)) {
+        if (!names.includes(pname) &&
+          (null != getprop(match, pname) || null != getprop(data, pname))) {
           names.push(pname)
         }
       }

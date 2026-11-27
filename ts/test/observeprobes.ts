@@ -1,0 +1,250 @@
+// The test feature's update and patch, telemetry's default ids and the metrics
+// sink, through a generated SDK in test mode: `observe-probe: match <case>
+// <ok:id|status>`, then a `span` line per span and one `sink` line.
+
+// The extra model: an update and a patch under a parent, and a composite id.
+const OBSERVE_MODEL = `
+main: kit: entity: kitten: {
+  alias: field: {}
+  name: "kitten"
+  id: { field: "id", name: "id" }
+  fields: {
+    "cat_id": { h: 'CatId', n: "cat_id", r: false, t: "\`$STRING\`" }
+    "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" }
+    "title": { h: 'Title', n: "title", r: false, t: "\`$STRING\`" }
+  }
+  op: {${['update', 'patch'].map((op) => `
+    ${op}: { name: "${op}", points: [ {
+      g: { params: [
+        { k: "param", n: "cat_id", or: "cat_id", r: true, t: "\`$STRING\`" }
+        { k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`" }
+      ] }
+      m: "${'update' === op ? 'PUT' : 'PATCH'}", o: "/cat/{cat_id}/kitten/{id}"
+      s: [{ lit: "cat" }, { var: "cat_id" }, { lit: "kitten" }, { var: "id" }]
+      t: { req: "\`reqdata\`", res: "\`body\`" }
+    } ] }`).join('')}
+  }
+}
+
+main: kit: flow: BasicKittenFlow: { entity: "kitten", kind: "basic", name: "BasicKittenFlow", step: [] }
+
+main: kit: entity: rate: {
+  alias: field: {}
+  name: "rate"
+  id: { field: "id", name: "id", parts: ["currency", "indicator"]
+    from: { currency: "meta.currency", indicator: "indicator" }, sep: "/" }
+  fields: {
+    "currency": { h: 'Currency', n: "currency", r: true, t: "\`$STRING\`" }
+    "id": { h: 'Id', n: "id", r: false, t: "\`$STRING\`" }
+    "indicator": { h: 'Indicator', n: "indicator", r: true, t: "\`$STRING\`" }
+    "title": { h: 'Title', n: "title", r: false, t: "\`$STRING\`" }
+  }
+  op: {
+    update: { name: "update", points: [ {
+      g: { params: [
+        { k: "param", n: "currency", or: "currency", r: true, t: "\`$STRING\`" }
+        { k: "param", n: "indicator", or: "indicator", r: true, t: "\`$STRING\`" }
+      ] }
+      m: "PUT", o: "/rate/{currency}/{indicator}"
+      s: [{ lit: "rate" }, { var: "currency" }, { var: "indicator" }]
+      t: { req: "\`reqdata\`", res: "\`body\`" }
+    } ] }
+  }
+}
+
+main: kit: flow: BasicRateFlow: { entity: "rate", kind: "basic", name: "BasicRateFlow", step: [] }
+`
+
+// ts and js copy a seed's key into the route's last parameter.
+const OBSERVE_SEED = {
+  cat: { c1: { title: 'one' }, c2: { title: 'two' } },
+  kitten: { k1: { cat_id: 'c1', title: 'a' } },
+  rate: {
+    cpi: { currency: 'USD', indicator: 'cpi' },
+    gdp: { currency: 'USD', indicator: 'gdp' },
+    jpy: { meta: { currency: 'JPY' }, indicator: 'jpy' },
+  },
+}
+
+// [case, entity, op, data, outcome]
+const OBSERVE_CASES: [string, string, string, Record<string, string>, string][] = [
+  ['wrongparent', 'kitten', 'update', { id: 'k1', cat_id: 'cX', title: 'b' }, '404'],
+  ['rightparent', 'kitten', 'update', { id: 'k1', cat_id: 'c1', title: 'b' }, 'ok:k1'],
+  ['patchwrongparent', 'kitten', 'patch', { id: 'k1', cat_id: 'cX', title: 'b' }, '404'],
+  ['patchrightparent', 'kitten', 'patch', { id: 'k1', cat_id: 'c1', title: 'b' }, 'ok:k1'],
+  ['composite', 'rate', 'update', { currency: 'USD', indicator: 'gdp', title: 'x' }, 'ok:gdp'],
+  ['compositemiss', 'rate', 'update', { currency: 'EUR', indicator: 'gdp', title: 'x' }, '404'],
+  ['nestedpart', 'rate', 'update', { currency: 'JPY', indicator: 'jpy', title: 'y' }, 'ok:jpy'],
+]
+
+type ObserveOut = {
+  match: Record<string, string>
+  spans: [string, string][]
+  sink: { calls: number, count: number, err: number } | null
+}
+
+function observeOutcomes(out: string): ObserveOut {
+  const found: ObserveOut = { match: {}, spans: [], sink: null }
+  for (const m of out.matchAll(/observe-probe: match ([a-z]+) (\S+)/g)) {
+    found.match[m[1]] = m[2]
+  }
+  for (const m of out.matchAll(/observe-probe: span (\S+) (\S+)/g)) {
+    found.spans.push([m[1], m[2]])
+  }
+  const sink = /observe-probe: sink (\d+) (\d+) (\d+)/.exec(out)
+  if (null != sink) {
+    found.sink = { calls: Number(sink[1]), count: Number(sink[2]), err: Number(sink[3]) }
+  }
+  return found
+}
+
+// What OpenTelemetry's W3C propagator accepts.
+function w3cFailures(spans: [string, string][]): string[] {
+  const bad: string[] = []
+  for (const [trace, span] of spans) {
+    if (!/^[0-9a-f]{32}$/.test(trace) || /^0+$/.test(trace)) bad.push('trace id ' + trace)
+    if (!/^[0-9a-f]{16}$/.test(span) || /^0+$/.test(span)) bad.push('span id ' + span)
+  }
+  if (new Set(spans.map(([t]) => t)).size !== spans.length) bad.push('a trace id repeats')
+  return bad
+}
+
+const OBSERVE_EXPECT = {
+  match: {
+    ...Object.fromEntries(OBSERVE_CASES.map(([name, , , , outcome]) => [name, outcome])),
+    stored: 'ok:c2',
+  },
+  sink: { calls: 2, count: 2, err: 1 },
+}
+
+
+const NODE_PROBE = `
+const { SDK } = require('SDK_MODULE')
+
+const seed = () => JSON.parse(${JSON.stringify(JSON.stringify(OBSERVE_SEED))})
+const accessor = { kitten: 'Kitten', rate: 'Rate' }
+
+;(async () => {
+  for (const [name, entity, op, data] of ${JSON.stringify(OBSERVE_CASES)}) {
+    try {
+      const ent = await SDK.test({ entity: seed() })[accessor[entity]]()[op](data)
+      console.log('observe-probe: match ' + name + ' ok:' + ent.data().id)
+    }
+    catch (e) {
+      console.log('observe-probe: match ' + name + ' ' + e.status)
+    }
+  }
+
+  const cat = SDK.test({ entity: seed() }).Cat()
+  await cat.load({ id: 'c2' })
+  console.log('observe-probe: match stored ok:' + (await cat.update({ title: 'z' })).data().id)
+
+  const spans = []
+  const sinks = []
+  const client = SDK.test({ entity: seed() }, { feature: {
+    telemetry: { active: true, exporter: (span) => spans.push(span) },
+    metrics: { active: true, sink: (m) => sinks.push(m) },
+  } })
+  await client.Kitten().update({ id: 'k1', cat_id: 'c1', title: 'b' })
+  try { await client.Kitten().update({ id: 'k1', cat_id: 'cX', title: 'b' }) } catch (e) { }
+  for (const span of spans) console.log('observe-probe: span ' + span.traceId + ' ' + span.spanId)
+  const last = sinks[sinks.length - 1]
+  console.log('observe-probe: sink ' + sinks.length + ' ' + last.total.count + ' ' + last.total.err)
+})()
+`
+
+
+const GO_PROBE = String.raw`package sdktest
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"testing"
+
+	sdk "GOMODULE"
+)
+
+func observeJSON(src string) []any {
+	var out []any
+	if err := json.Unmarshal([]byte(src), &out); err != nil {
+		panic(err)
+	}
+	return out
+}
+
+func observeSeed() map[string]any {
+	return observeJSON(${JSON.stringify(JSON.stringify([OBSERVE_SEED]))})[0].(map[string]any)
+}
+
+func observeEntity(client *sdk.DemoSDK, name string) sdk.DemoEntity {
+	if "kitten" == name {
+		return client.Kitten(nil)
+	}
+	return client.Rate(nil)
+}
+
+func observeOutcome(res any, err error) string {
+	var se *sdk.DemoError
+	if errors.As(err, &se) {
+		return fmt.Sprint(se.Status)
+	}
+	if err != nil {
+		return "none"
+	}
+	return fmt.Sprint("ok:", res.(sdk.Entity).Data().(map[string]any)["id"])
+}
+
+func TestObserveProbe(t *testing.T) {
+	for _, c := range observeJSON(${JSON.stringify(JSON.stringify(OBSERVE_CASES))}) {
+		kase := c.([]any)
+		ent := observeEntity(sdk.TestSDK(map[string]any{"entity": observeSeed()}, nil), kase[1].(string))
+		data := kase[3].(map[string]any)
+		var res any
+		var err error
+		if "update" == kase[2] {
+			res, err = ent.Update(data, nil)
+		} else {
+			res, err = ent.Patch(data, nil)
+		}
+		fmt.Printf("observe-probe: match %s %s\n", kase[0], observeOutcome(res, err))
+	}
+
+	cat := sdk.TestSDK(map[string]any{"entity": observeSeed()}, nil).Cat(nil)
+	cat.Load(map[string]any{"id": "c2"}, nil)
+	fmt.Printf("observe-probe: match stored %s\n", observeOutcome(cat.Update(map[string]any{"title": "z"}, nil)))
+
+	spans := []map[string]any{}
+	sinks := []map[string]any{}
+	client := sdk.TestSDK(map[string]any{"entity": observeSeed()}, map[string]any{"feature": map[string]any{
+		"telemetry": map[string]any{"active": true, "exporter": func(span map[string]any) { spans = append(spans, span) }},
+		"metrics":   map[string]any{"active": true, "sink": func(m map[string]any) { sinks = append(sinks, m) }},
+	}})
+	client.Kitten(nil).Update(map[string]any{"id": "k1", "cat_id": "c1", "title": "b"}, nil)
+	client.Kitten(nil).Update(map[string]any{"id": "k1", "cat_id": "cX", "title": "b"}, nil)
+	for _, span := range spans {
+		fmt.Printf("observe-probe: span %v %v\n", span["traceId"], span["spanId"])
+	}
+	if 0 < len(sinks) {
+		total := sinks[len(sinks)-1]["total"].(map[string]any)
+		fmt.Printf("observe-probe: sink %d %v %v\n", len(sinks), total["count"], total["err"])
+	}
+}
+`
+
+
+const OBSERVE_PROBES: Record<string, string> = {
+  node: NODE_PROBE,
+  go: GO_PROBE,
+}
+
+
+export {
+  OBSERVE_CASES,
+  OBSERVE_EXPECT,
+  OBSERVE_MODEL,
+  OBSERVE_PROBES,
+  OBSERVE_SEED,
+  observeOutcomes,
+  w3cFailures,
+}

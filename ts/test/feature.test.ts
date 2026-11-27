@@ -946,6 +946,24 @@ describe('feature:metrics', () => {
     strictEqual(m.ops['widget.load'].count, 2)
     strictEqual(m.ops['widget.list'].count, 1)
   })
+
+  test('the sink gets a copy of the counters once per operation', async () => {
+    const seen: any[] = []
+    const h = makeClient({
+      features: [
+        { name: 'netsim', options: { failTimes: 1, failStatus: 500 } },
+        { name: 'metrics', options: { sink: (m: any) => seen.push(m) } },
+      ],
+    })
+    await h.op({ op: 'load' })   // fails (500): PreDone, then PreUnexpected
+    await h.op({ op: 'list' })
+    strictEqual(seen.length, 2)
+    deepStrictEqual(seen.map((m) => m.total.count), [1, 2])
+    strictEqual(seen[0].total.err, 1)
+    strictEqual(seen[1].ops['widget.list'].ok, 1)
+    seen[1].total.count = 99
+    strictEqual(h.client._metrics.total.count, 2)
+  })
 })
 
 
@@ -966,6 +984,27 @@ describe('feature:telemetry', () => {
     const sent = rec.calls[0].fetchdef.headers
     strictEqual(sent['X-Trace-Id'], span.traceId)
     ok(/^00-.+-.+-01$/.test(sent['traceparent']))
+  })
+
+  // The patterns OpenTelemetry's W3C propagator accepts in a traceparent.
+  test('default ids are W3C trace context: random hex, never all zeros', async () => {
+    const h = makeClient({ features: [{ name: 'telemetry' }] })
+    for (let i = 0; i < 20; i++) await h.op({ op: 'load' })
+    const spans = h.client._telemetry.spans
+    for (const span of spans) {
+      ok(/^[0-9a-f]{32}$/.test(span.traceId) && !/^0+$/.test(span.traceId), span.traceId)
+      ok(/^[0-9a-f]{16}$/.test(span.spanId) && !/^0+$/.test(span.spanId), span.spanId)
+    }
+    strictEqual(new Set(spans.map((s: any) => s.traceId)).size, spans.length)
+  })
+
+  test('idgen still supplies the ids', async () => {
+    const h = makeClient({
+      features: [{ name: 'telemetry', options: { idgen: (kind: string) => kind + '-X' } }],
+    })
+    await h.op({ op: 'load' })
+    const span = h.client._telemetry.spans[0]
+    deepStrictEqual([span.traceId, span.spanId], ['trace-X', 'span-X'])
   })
 })
 

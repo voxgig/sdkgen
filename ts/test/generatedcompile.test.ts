@@ -54,6 +54,9 @@ import {
 } from './optionprobes'
 import { LOAD_LIVE, LOAD_PROBES, loadOutcomes } from './loadprobes'
 import {
+  OBSERVE_EXPECT, OBSERVE_MODEL, OBSERVE_PROBES, observeOutcomes, w3cFailures,
+} from './observeprobes'
+import {
   GETONLY_FEATURES, GETONLY_PATH, GETONLY_PROBES, GETONLY_STALL_MS, getOnlyModel, getOnlyOutcome,
 } from './getonlyprobes'
 
@@ -11997,6 +12000,33 @@ describe('probes driven through a generated SDK', () => {
           unsent: { code: 'url_param_missing', status: -1, notfound: 'false' },
         }, lane.target + ' probe output:\n' + tail(ran.out))
       })
+    }
+
+    // An update finds its record by the route's parameters as a load does,
+    // a default span id is W3C trace context, and the metrics sink is called.
+    if (null == lane.label) {
+      test(lane.target + ': the test, telemetry and metrics features do what their reference says',
+        async (t) => {
+          const missing = lane.ready()
+          if (null != missing) return t.skip(missing)
+          ok(null != OBSERVE_PROBES[probeKey], lane.target + ': no observe probe')
+
+          const sdkroot = await sdkFor(lane.target, ['test', 'log', 'telemetry', 'metrics'], OBSERVE_MODEL)
+          const ran = lane.exec(sdkroot, nestedTestEnv(), writer(sdkroot),
+            { name: 'observe', source: OBSERVE_PROBES })
+
+          if (ran.unlaunchable) {
+            return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+          }
+
+          ok(ran.ok, lane.target + ': the observe probe failed:\n' + tail(ran.out, 60))
+          const found = observeOutcomes(ran.out)
+          deepStrictEqual({ match: found.match, sink: found.sink }, OBSERVE_EXPECT,
+            lane.target + ' probe output:\n' + tail(ran.out))
+          strictEqual(found.spans.length, 2, lane.target + ': not one span per operation:\n' +
+            tail(ran.out))
+          deepStrictEqual(w3cFailures(found.spans), [], lane.target + ' probe output:\n' + tail(ran.out))
+        })
     }
 
     if (null == lane.label) {

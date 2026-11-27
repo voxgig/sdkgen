@@ -26,4 +26,6 @@ main: kit: feature: metrics: {
 main: kit: feature: metrics: config: optspec: {
   # injected clock, for deterministic durations
   now: '`$FUNCTION`'
+  # receives a copy of the counters after each operation
+  sink: '`$FUNCTION`'
 }
