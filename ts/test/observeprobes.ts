@@ -655,6 +655,60 @@ ${OBSERVE_CASES.map(([name, ent, op, data]) => `        Console.WriteLine("obser
 `
 
 
+const SWIFT_LIT: Lit = {
+  str: (s) => JSON.stringify(s),
+  map: (p) => '.map(vm(' + p.map(([k, v]) => '(' + k + ', ' + (v.startsWith('.map') ? v : '.string(' + v + ')') + ')').join(', ') + '))',
+}
+
+const SWIFT_PROBE = String.raw`import Foundation
+import XCTest
+@testable import DemoSdk
+
+final class ObserveProbeTest: XCTestCase {
+  func client(_ sdkopts: VMap?) -> DemoSDK {
+    return DemoSDK.testSDK(vm(("entity", ${lit(OBSERVE_SEED, SWIFT_LIT)})), sdkopts)
+  }
+
+  // An operation's entity is the one it was called on, whose data the op updates.
+  func outcome(_ ent: DemoEntityBase, _ op: (DemoEntityBase) throws -> Value) -> String {
+    do {
+      _ = try op(ent)
+      return "ok:" + (gp(ent.data(nil), "id").asString ?? "")
+    } catch let e as DemoError {
+      return String(e.status)
+    } catch {
+      return "none"
+    }
+  }
+
+  func testObserveProbe() throws {
+${OBSERVE_CASES.map(([name, ent, op, data]) => `    print("observe-probe: match ${name} " + outcome(client(nil).${ent[0].toUpperCase() + ent.slice(1)}()) { try $0.${op}(${lit(data, SWIFT_LIT).replace(/^\.map\(/, '').replace(/\)$/, '')}, nil) })`).join('\n')}
+
+    let cat = client(nil).Cat()
+    _ = try cat.load(vm(("id", .string("c2"))), nil)
+    print("observe-probe: match stored " + outcome(cat) { try $0.update(vm(("title", .string("z"))), nil) })
+
+    var spans: [VMap] = []
+    var sinks: [VMap] = []
+    let exporter: (VMap) -> Void = { spans.append($0) }
+    let sink: (VMap) -> Void = { sinks.append($0) }
+    let c = client(vm(("feature", .map(vm(
+      ("telemetry", .map(vm(("active", .bool(true)), ("exporter", .nat(exporter))))),
+      ("metrics", .map(vm(("active", .bool(true)), ("sink", .nat(sink))))))))))
+    _ = try c.Kitten().update(vm(("id", .string("k1")), ("cat_id", .string("c1")), ("title", .string("b"))), nil)
+    _ = try? c.Kitten().update(vm(("id", .string("k1")), ("cat_id", .string("cX")), ("title", .string("b"))), nil)
+    for span in spans {
+      print("observe-probe: span " + (gp(span, "traceId").asString ?? "") + " " + (gp(span, "spanId").asString ?? ""))
+    }
+    if let last = sinks.last {
+      let total = gp(last, "total")
+      print("observe-probe: sink \(sinks.count) " + stringify(gp(total, "count")) + " " + stringify(gp(total, "err")))
+    }
+  }
+}
+`
+
+
 const OBSERVE_PROBES: Record<string, string> = {
   node: NODE_PROBE,
   go: GO_PROBE,
@@ -666,6 +720,7 @@ const OBSERVE_PROBES: Record<string, string> = {
   kotlin: KOTLIN_PROBE,
   scala: SCALA_PROBE,
   csharp: CSHARP_PROBE,
+  swift: SWIFT_PROBE,
 }
 
 

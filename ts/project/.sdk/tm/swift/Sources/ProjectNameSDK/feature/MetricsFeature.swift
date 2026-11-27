@@ -14,6 +14,16 @@ public final class MetricsBucket {
   public var totalMs: Int64 = 0
   public var maxMs: Int64 = 0
   public init() {}
+
+  func record() -> VMap {
+    let out = VMap()
+    out.entries["count"] = .int(Int64(count))
+    out.entries["ok"] = .int(Int64(ok))
+    out.entries["err"] = .int(Int64(err))
+    out.entries["totalMs"] = .int(totalMs)
+    out.entries["maxMs"] = .int(maxMs)
+    return out
+  }
 }
 
 public final class MetricsFeature: BaseFeature {
@@ -86,6 +96,15 @@ public final class MetricsFeature: BaseFeature {
 
     bump(total, ok, dur)
     bump(op, ok, dur)
+
+    if let sink = gp(options, "sink").asNative as? (VMap) -> Void {
+      let opsOut = VMap()
+      for (k, b) in ops { opsOut.entries[k] = .map(b.record()) }
+      let raw = VMap()
+      raw.entries["total"] = .map(total.record())
+      raw.entries["ops"] = .map(opsOut)
+      sink(fclean(ctx, raw))
+    }
   }
 
   private func bump(_ bucket: MetricsBucket, _ ok: Bool, _ dur: Int64) {
