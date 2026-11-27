@@ -75,6 +75,9 @@ sub PreRequest {
   if (defined $paging->{cursor}) {
     $spec->{query}{$cursor_param} = $paging->{cursor};
   }
+  elsif (_is_url($paging->{next})) {
+    _follow($spec, $paging->{next});
+  }
   elsif (!defined $spec->{query}{$page_param}) {
     # A record written back by PreResult holds the page just fetched as
     # "page" and the one to fetch as "nextPage", so nextPage wins.
@@ -192,8 +195,10 @@ sub PreResult {
   # Body-level signals; snake_case forms are read first so camelCase wins.
   if (Voxgig::Struct::ismap($body)) {
     my $bnext = ProjectNameHelpers::gp($body, 'next');
-    $paging->{next} = defined $paging->{next} ? $paging->{next} : $bnext
-      if defined $bnext;
+    if (defined $bnext) {
+      $paging->{next} = defined $paging->{next} ? $paging->{next} : $bnext;
+      $paging->{cursor} = $bnext unless _is_url($bnext);
+    }
     my $bsnakecursor = ProjectNameHelpers::gp($body, 'next_cursor');
     $paging->{cursor} = $bsnakecursor if defined $bsnakecursor;
     my $bcursor = ProjectNameHelpers::gp($body, 'cursor');
@@ -243,6 +248,48 @@ sub PreResult {
 
   $self->{client}{_paging} = { 'last' => $paging };
   return;
+}
+
+my $ORIGIN = qr{\A[a-z][a-z0-9+.-]*://[^/?#]*}i;
+
+# A next link is a URL or an absolute path; anything else is a cursor.
+sub _is_url {
+  my ($next) = @_;
+  return defined $next && !ref $next && ($next =~ $ORIGIN || $next =~ m{\A/});
+}
+
+# The request goes to the link's path and query on the SDK's own origin, so a
+# credential never follows a link to another host.
+sub _follow {
+  my ($spec, $next) = @_;
+  (my $rest = $next) =~ s/$ORIGIN//;
+  $rest =~ s/#.*\z//s;
+  my ($path, $rawquery) = split /\?/, $rest, 2;
+
+  my %query;
+  for my $pair (split /&/, $rawquery // '') {
+    next if '' eq $pair;
+    my ($key, $val) = split /=/, $pair, 2;
+    $query{_unescape($key)} = _unescape($val // '');
+  }
+  for my $key (@{ $spec->{authquery} || [] }) {
+    $query{$key} = $spec->{query}{$key};
+  }
+
+  my ($origin) = ($spec->{base} // '') =~ /($ORIGIN)/;
+  $spec->{base} = $origin // '';
+  $spec->{prefix} = '';
+  $spec->{path} = $path // '';
+  $spec->{suffix} = '';
+  $spec->{query} = \%query;
+  return;
+}
+
+sub _unescape {
+  my ($text) = @_;
+  $text =~ tr/+/ /;
+  $text =~ s/%([0-9A-Fa-f]{2})/chr(hex($1))/ge;
+  return $text;
 }
 
 sub _list {

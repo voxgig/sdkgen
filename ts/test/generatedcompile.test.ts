@@ -3335,6 +3335,7 @@ echo get_class($client->ContactsField(null)), ' ',
 
 const CORPUS_FEATURES = [
   'test', 'log', 'cost', 'netsim', 'retry', 'cache', 'timeout', 'ratelimit', 'paging',
+  'streaming',
 ]
 
 
@@ -5241,10 +5242,12 @@ function runCorpus(t: any, lane: CorpusLane, sdkroot: string, files: Record<stri
       ' cases:\n' + tail(ran.out))
   }
 
-  const cache = ran.out.match(ranLine('cache'))!
-  strictEqual(cache[1], cache[2],
-    'the ' + lane.target + ' corpus runner skipped a cache case: ' + cache[0] +
-    '\n' + tail(ran.out))
+  for (const name of ['cache', 'paging', 'streaming']) {
+    const all = ran.out.match(ranLine(name))!
+    strictEqual(all[1], all[2],
+      'the ' + lane.target + ' corpus runner skipped a ' + name + ' case: ' + all[0] +
+      '\n' + tail(ran.out))
+  }
 
   ok(SKIPPED_LINE.test(ran.out),
     'the ' + lane.target + ' corpus runner did not skip, by name, a case ' +
@@ -5566,6 +5569,84 @@ const CORPUS_FIXTURE: { feature: Record<string, any> } = {
             res: [{ status: 200, headers: { 'x-next-page': '2' }, body: [] }],
             op: [{ op: '#OP1' }],
             out: { last: { hasMore: true, nextPage: 2 } },
+          },
+          {
+            name: 'a body next that is not a URL is sent back as the cursor',
+            feature: [{ name: 'paging', active: true }],
+            ctrl: { paging: {} },
+            res: [
+              { status: 200, body: { next: 'c3' } },
+              { status: 200, body: { next: 'c6' } },
+              { status: 200, body: { next: null } },
+            ],
+            op: [{ op: '#OP1' }, { op: '#OP1' }, { op: '#OP1' }],
+            sent: [
+              { query: { page: '1' } },
+              { query: { cursor: 'c3' } },
+              { query: { cursor: 'c6' } },
+            ],
+            out: { last: { hasMore: false } },
+          },
+          {
+            name: 'a body next URL is the next request',
+            feature: [{ name: 'paging', active: true }],
+            ctrl: { paging: {} },
+            res: [
+              { status: 200, body: { next: 'http://corpus.test/corpus/page?cursor=c3&limit=3' } },
+              { status: 200, body: { next: '/corpus/page?cursor=c6&limit=3' } },
+              { status: 200, body: { next: null } },
+            ],
+            op: [{ op: '#OP1' }, { op: '#OP1' }, { op: '#OP1' }],
+            sent: [
+              { query: { page: '1' } },
+              { path: '/corpus/page', query: { cursor: 'c3', limit: '3' } },
+              { path: '/corpus/page', query: { cursor: 'c6', limit: '3' } },
+            ],
+            out: { last: { hasMore: false } },
+          },
+          {
+            name: 'a Link next URL is the next request',
+            feature: [{ name: 'paging', active: true }],
+            ctrl: { paging: {} },
+            res: [
+              { status: 200, headers: { Link: '<http://corpus.test/corpus/page?after=b3>; rel="next"' }, body: [] },
+              { status: 200, headers: { Link: '</corpus/page?after=b6>; rel="next"' }, body: [] },
+              { status: 200, body: [] },
+            ],
+            op: [{ op: '#OP1' }, { op: '#OP1' }, { op: '#OP1' }],
+            sent: [
+              { query: { page: '1' } },
+              { path: '/corpus/page', query: { after: 'b3' } },
+              { path: '/corpus/page', query: { after: 'b6' } },
+            ],
+            out: { last: { hasMore: false } },
+          },
+        ],
+      },
+    },
+    streaming: {
+      basic: {
+        set: [
+          {
+            name: 'a whole list body streams every item',
+            feature: [{ name: 'streaming', active: true }],
+            res: [{ status: 200, body: [{ id: 's1' }, { id: 's2' }] }],
+            op: [{ op: '#OP1', stream: true, items: 2 }],
+            out: { opened: 1 },
+          },
+          {
+            name: 'an empty list streams nothing, without error',
+            feature: [{ name: 'streaming', active: true }],
+            res: [{ status: 200, body: [] }],
+            op: [{ op: '#OP1', stream: true, items: 0 }],
+            out: { opened: 1 },
+          },
+          {
+            name: 'a body cut off mid-stream raises from stream()',
+            feature: [{ name: 'streaming', active: true }],
+            res: [{ status: 200, cut: true, body: [{ id: 's1' }] }],
+            op: [{ op: '#OP1', stream: true, err: true }],
+            out: {},
           },
         ],
       },

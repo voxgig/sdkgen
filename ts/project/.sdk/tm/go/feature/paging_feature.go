@@ -1,7 +1,9 @@
 package feature
 
 import (
+	"net/url"
 	"regexp"
+	"strings"
 
 	vs "github.com/voxgig/struct"
 
@@ -18,6 +20,47 @@ type PagingFeature struct {
 }
 
 var pagingLinkNextRe = regexp.MustCompile(`(?i)<([^>]+)>\s*;\s*rel="?next"?`)
+
+var pagingOriginRe = regexp.MustCompile(`(?i)^[a-z][a-z0-9+.-]*://[^/?#]*`)
+
+// A next link is a URL or an absolute path; anything else is a cursor.
+func pagingIsUrl(next any) bool {
+	s, ok := next.(string)
+	return ok && (pagingOriginRe.MatchString(s) || strings.HasPrefix(s, "/"))
+}
+
+// The request goes to the link's path and query on the SDK's own origin,
+// so a credential never follows a link to another host.
+func pagingFollow(spec *core.Spec, next string) {
+	rest := strings.TrimPrefix(next, pagingOriginRe.FindString(next))
+	rest, _, _ = strings.Cut(rest, "#")
+	path, rawquery, _ := strings.Cut(rest, "?")
+
+	query := map[string]any{}
+	for _, pair := range strings.Split(rawquery, "&") {
+		if pair == "" {
+			continue
+		}
+		key, val, _ := strings.Cut(pair, "=")
+		query[pagingUnescape(key)] = pagingUnescape(val)
+	}
+	for _, key := range spec.AuthQuery {
+		query[key] = spec.Query[key]
+	}
+
+	spec.Base = pagingOriginRe.FindString(spec.Base)
+	spec.Prefix = ""
+	spec.Path = path
+	spec.Suffix = ""
+	spec.Query = query
+}
+
+func pagingUnescape(text string) string {
+	if out, err := url.QueryUnescape(text); err == nil {
+		return out
+	}
+	return text
+}
 
 func NewPagingFeature() *PagingFeature {
 	return &PagingFeature{
@@ -67,6 +110,8 @@ func (f *PagingFeature) PreRequest(ctx *core.Context) {
 
 	if cursor, has := paging["cursor"]; has && cursor != nil {
 		spec.Query[cursorParam] = cursor
+	} else if next, has := paging["next"]; has && pagingIsUrl(next) {
+		pagingFollow(spec, next.(string))
 	} else if spec.Query[pageParam] == nil {
 		// A record written back by PreResult holds the page just fetched as
 		// "page" and the one to fetch as "nextPage", so nextPage wins.
@@ -184,8 +229,13 @@ func (f *PagingFeature) PreResult(ctx *core.Context) {
 
 	// Body-level signals; snake_case forms are read first so camelCase wins.
 	if bm, ok := body.(map[string]any); ok {
-		if bm["next"] != nil && paging["next"] == nil {
-			paging["next"] = bm["next"]
+		if bm["next"] != nil {
+			if paging["next"] == nil {
+				paging["next"] = bm["next"]
+			}
+			if !pagingIsUrl(bm["next"]) {
+				paging["cursor"] = bm["next"]
+			}
 		}
 		if bm["next_cursor"] != nil {
 			paging["cursor"] = bm["next_cursor"]

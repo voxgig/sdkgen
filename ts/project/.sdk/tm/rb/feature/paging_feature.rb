@@ -9,6 +9,7 @@
 # priority. Parameter names ("pageParam", "limitParam", "cursorParam"),
 # "startPage" (default 1) and page size ("limit") are configurable.
 
+require 'uri'
 require_relative 'base_feature'
 
 class ProjectNamePagingFeature < ProjectNameBaseFeature
@@ -55,6 +56,8 @@ class ProjectNamePagingFeature < ProjectNameBaseFeature
 
     if !paging["cursor"].nil?
       spec.query[cursor_param] = paging["cursor"]
+    elsif _url?(paging["next"])
+      _follow(spec, paging["next"])
     elsif spec.query[page_param].nil?
       # A record written back by PreResult holds the page just fetched as
       # "page" and the one to fetch as "nextPage", so nextPage wins.
@@ -162,7 +165,10 @@ class ProjectNamePagingFeature < ProjectNameBaseFeature
 
     # Body-level signals; snake_case forms are read first so camelCase wins.
     if body.is_a?(Hash)
-      paging["next"] = paging["next"] || body["next"] unless body["next"].nil?
+      unless body["next"].nil?
+        paging["next"] = paging["next"] || body["next"]
+        paging["cursor"] = body["next"] unless _url?(body["next"])
+      end
       paging["cursor"] = body["next_cursor"] unless body["next_cursor"].nil?
       paging["cursor"] = body["cursor"] unless body["cursor"].nil?
       paging["cursor"] = body["nextCursor"] unless body["nextCursor"].nil?
@@ -204,6 +210,41 @@ class ProjectNamePagingFeature < ProjectNameBaseFeature
     end
 
     @client.instance_variable_set(:@_paging, { "last" => paging })
+  end
+
+  PAGING_ORIGIN = %r{\A[a-z][a-z0-9+.-]*://[^/?#]*}i
+
+  # A next link is a URL or an absolute path; anything else is a cursor.
+  def _url?(nxt)
+    nxt.is_a?(String) && (PAGING_ORIGIN.match?(nxt) || nxt.start_with?("/"))
+  end
+
+  # The request goes to the link's path and query on the SDK's own origin, so
+  # a credential never follows a link to another host.
+  def _follow(spec, nxt)
+    rest = nxt.sub(PAGING_ORIGIN, "").split("#", 2)[0] || ""
+    path, rawquery = rest.split("?", 2)
+
+    query = {}
+    (rawquery || "").split("&").each do |pair|
+      next if pair.empty?
+      key, val = pair.split("=", 2)
+      query[_unescape(key)] = _unescape(val || "")
+    end
+    (spec.authquery || []).each { |key| query[key] = spec.query[key] }
+
+    origin = PAGING_ORIGIN.match(spec.base.to_s)
+    spec.base = origin ? origin[0] : ""
+    spec.prefix = ""
+    spec.path = path || ""
+    spec.suffix = ""
+    spec.query = query
+  end
+
+  def _unescape(text)
+    URI.decode_www_form_component(text)
+  rescue ArgumentError
+    text
   end
 
   def _list?(ctx)

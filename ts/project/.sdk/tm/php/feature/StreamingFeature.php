@@ -40,8 +40,9 @@ class ProjectNameStreamingFeature extends ProjectNameBaseFeature
         if (!$this->active || !$this->_streamable($ctx)) {
             return;
         }
+        // A failed result keeps no stream, so the entity's stream() raises its error.
         $result = $ctx->result;
-        if ($result === null) {
+        if ($result === null || $result->err !== null) {
             return;
         }
 

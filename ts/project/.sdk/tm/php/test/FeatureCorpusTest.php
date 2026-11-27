@@ -49,14 +49,19 @@ class FeatureCorpusTest extends TestCase
      * Returns the shape the real fetcher returns: a [response, err] PAIR, with
      * the parsed body behind a `json` closure and `body` as the raw string. A
      * script that only set `body` would look like an empty result, which reads
-     * as a feature defect rather than a mis-shaped script.
+     * as a feature defect rather than a mis-shaped script. Each URL it is sent
+     * is kept in `$sent`, and the time it was sent in `$at`; a `cut` response
+     * is one whose body stops before its end.
      */
-    private static function scriptedFetcher($res, array &$sent): callable
+    private static function scriptedFetcher($res, ?array &$sent = null, ?array &$at = null): callable
     {
         $n = -1;
-        return function ($ctx, $fullurl, $fetchdef) use ($res, &$n, &$sent) {
+        $sent = $sent ?? [];
+        $at = $at ?? [];
+        return function ($ctx, $fullurl, $fetchdef) use ($res, &$n, &$sent, &$at) {
             $n++;
-            $sent[] = hrtime(true) / 1e6;
+            $sent[] = $fullurl;
+            $at[] = hrtime(true) / 1e6;
             $spec = [];
             if (is_array($res) && count($res) > 0) {
                 $i = $n >= count($res) ? count($res) - 1 : $n;
@@ -69,6 +74,21 @@ class FeatureCorpusTest extends TestCase
 
             $status = isset($spec['status']) ? (int)$spec['status'] : 200;
             $body = $spec['body'] ?? [];
+
+            if (($spec['cut'] ?? null) === true) {
+                $raw = (string)json_encode($body);
+                return [
+                    [
+                        'status' => $status,
+                        'statusText' => $status < 400 ? 'OK' : 'ERR',
+                        'headers' => (array)($spec['headers'] ?? []),
+                        'json' => function () { return null; },
+                        'body' => substr($raw, 0, intdiv(strlen($raw), 2)),
+                        'unreadable' => true,
+                    ],
+                    null,
+                ];
+            }
 
             return [
                 [
@@ -90,9 +110,10 @@ class FeatureCorpusTest extends TestCase
      * transport: 'base' and REPLACES the transport, so a client in test mode
      * would shadow the script.
      */
-    private static function buildClient(array $kase, ?array &$sent = null)
+    private static function buildClient(array $kase, ?array &$sent = null, ?array &$at = null)
     {
         $sent = $sent ?? [];
+        $at = $at ?? [];
         // 'test' here is the OPTION, not the `test` FEATURE. It says "this
         // client is not live", which is what makes a REQUIRED OpenAPI server
         // variable resolve to a deterministic test-<name> rather than throw
@@ -101,7 +122,7 @@ class FeatureCorpusTest extends TestCase
         // and would shadow it.
         $opts = [
             'test' => ['active' => true],
-            'utility' => ['fetcher' => self::scriptedFetcher($kase['res'] ?? null, $sent)],
+            'utility' => ['fetcher' => self::scriptedFetcher($kase['res'] ?? null, $sent, $at)],
         ];
         if (isset($kase['feature'])) {
             $opts['feature'] = $kase['feature'];
@@ -247,13 +268,67 @@ class FeatureCorpusTest extends TestCase
         return null;
     }
 
-    /** One step: it may wait, may add request headers, and may pass `args` as the first argument. */
+    /** Read one operation through the entity's stream(); how many it yields. */
+    private static function streamItems($client, array $op, array $ctrl, array $args): int
+    {
+        $acc = $op['accessor'];
+        $items = 0;
+        foreach ($client->$acc()->stream($op['op'], $args, ['ctrl' => $ctrl]) as $_item) {
+            $items++;
+        }
+        return $items;
+    }
+
+    /**
+     * Each request a case expects, in order: its path, and its whole query. A
+     * path is compared without its leading slash, which an SDK with no base
+     * omits.
+     */
+    private function checkSent(array $sent, array $expect, string $label): void
+    {
+        $this->assertCount(count($expect), $sent, "$label: requests sent: " . implode(' | ', $sent));
+        foreach ($expect as $i => $want) {
+            $url = parse_url($sent[$i]);
+            if (isset($want['path'])) {
+                $this->assertSame(ltrim($want['path'], '/'), ltrim($url['path'] ?? '', '/'),
+                    "$label: request $i path");
+            }
+            if (isset($want['query'])) {
+                $query = [];
+                foreach (explode('&', $url['query'] ?? '') as $pair) {
+                    if ($pair === '') {
+                        continue;
+                    }
+                    $kv = explode('=', $pair, 2);
+                    $query[urldecode($kv[0])] = urldecode($kv[1] ?? '');
+                }
+                ksort($query);
+                $wq = $want['query'];
+                ksort($wq);
+                $this->assertSame($wq, $query, "$label: request $i query");
+            }
+        }
+    }
+
+    /**
+     * One step: it may wait, may add request headers, and may pass `args` as
+     * the first argument. A `stream` step reads the operation through
+     * stream(), and `items` is how many it yields.
+     */
     private static function step($client, array $op, array $step, array $ctrl)
     {
         if (isset($step['wait'])) {
             usleep((int)($step['wait'] * 1000));
         }
         $args = is_array($step['args'] ?? null) ? $step['args'] : [];
+        if (($step['stream'] ?? null) === true) {
+            $items = self::streamItems($client, $op, $ctrl, $args);
+            if (isset($step['items']) && $items !== $step['items']) {
+                throw new \PHPUnit\Framework\AssertionFailedError(
+                    "{$op['key']}: streamed $items item(s), want {$step['items']}");
+            }
+            return $items;
+        }
         if (!isset($step['headers'])) {
             return self::invoke($client, $op, $ctrl, $args);
         }
@@ -565,12 +640,20 @@ class FeatureCorpusTest extends TestCase
                 // Every failing case is reported, not only the first.
                 try {
                     $sent = [];
-                    $client = self::buildClient($kase, $sent);
+                    $at = [];
+                    $client = self::buildClient($kase, $sent, $at);
 
+                    // A case-level ctrl is one control every step shares. PHP
+                    // passes arrays by value, so the paging record is carried
+                    // on by hand, as the features reference describes.
+                    $shared = $kase['ctrl'] ?? null;
                     foreach (($kase['op'] ?? []) as $step) {
                         $op = $byKey[$step['op']] ?? null;
                         $this->assertNotNull($op, "$label: no operation {$step['op']}");
-                        $ctrl = $step['ctrl'] ?? [];
+                        if (is_array($shared) && isset($client->_paging['last'])) {
+                            $shared['paging'] = $client->_paging['last'];
+                        }
+                        $ctrl = $step['ctrl'] ?? $shared ?? [];
                         $wanterr = $step['err'] ?? null;
 
                         foreach (self::calls($client, $op, $step, $ctrl) as $err) {
@@ -600,12 +683,15 @@ class FeatureCorpusTest extends TestCase
                     }
 
                     if (isset($kase['pace'])) {
-                        $most = self::busiest($sent, (float)$kase['pace']['ms']);
+                        $most = self::busiest($at, (float)$kase['pace']['ms']);
                         $this->assertLessThanOrEqual($kase['pace']['max'], $most,
                             "$label: $most requests within {$kase['pace']['ms']} ms, "
                             . "want at most {$kase['pace']['max']}");
                     }
 
+                    if (isset($kase['sent'])) {
+                        $this->checkSent($sent, $kase['sent'], $label);
+                    }
                     $this->subset(self::record($client, $name), $kase['out'] ?? [],
                         "$label: _$name");
                 } catch (\Throwable $e) {

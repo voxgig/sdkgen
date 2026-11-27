@@ -67,14 +67,19 @@ ok(defined $CORPUS->{feature}, 'the corpus carries a feature section');
 # Returns the shape the real fetcher returns: a (response, err) PAIR, with the
 # parsed body behind a `json` coderef and `body` as the raw string. A script
 # that only set `body` would look like an empty result, which reads as a
-# feature defect rather than a mis-shaped script.
+# feature defect rather than a mis-shaped script. Each URL it is sent is kept
+# in `$sent`, and the time it was sent in `$at`; a `cut` response is one whose
+# body stops before its end.
 sub scripted_fetcher {
-  my ($res, $sent) = @_;
+  my ($res, $sent, $at) = @_;
+  $sent ||= [];
+  $at ||= [];
   my $n = -1;
   return sub {
     my ($ctx, $fullurl, $fetchdef) = @_;
     $n++;
-    push @$sent, Time::HiRes::time() * 1000;
+    push @$sent, $fullurl;
+    push @$at, Time::HiRes::time() * 1000;
     my $spec = {};
     if (ref $res eq 'ARRAY' && @$res) {
       my $i = $n >= scalar(@$res) ? scalar(@$res) - 1 : $n;
@@ -87,6 +92,18 @@ sub scripted_fetcher {
 
     my $status = defined $spec->{status} ? int($spec->{status}) : 200;
     my $body = defined $spec->{body} ? $spec->{body} : {};
+
+    if ($spec->{cut}) {
+      my $raw = Voxgig::Struct::stringify($body);
+      return ({
+        'status'     => $status,
+        'statusText' => ($status < 400 ? 'OK' : 'ERR'),
+        'headers'    => { %{ $spec->{headers} || {} } },
+        'json'       => sub { undef },
+        'body'       => substr($raw, 0, int(length($raw) / 2)),
+        'unreadable' => 1,
+      }, undef);
+    }
 
     return ({
       'status'     => $status,
@@ -106,10 +123,10 @@ sub scripted_fetcher {
 # would shadow the script. The `test` OPTION installs no transport: it says
 # the client is not live, so a required server variable becomes test-<name>.
 sub build_client {
-  my ($kase, $sent) = @_;
+  my ($kase, $sent, $at) = @_;
   my $opts = {
     'test' => { 'active' => 1 },
-    'utility' => { 'fetcher' => scripted_fetcher($kase->{res}, $sent || []) },
+    'utility' => { 'fetcher' => scripted_fetcher($kase->{res}, $sent, $at) },
   };
   $opts->{feature} = $kase->{feature} if defined $kase->{feature};
   return ProjectNameSDK->new($opts);
@@ -246,12 +263,55 @@ sub usable_pair {
 }
 
 
+# Read one operation through the entity's stream; how many it yields.
+sub stream_items {
+  my ($client, $op, $ctrl, $args) = @_;
+  my $acc = $op->{accessor};
+  my $next = $client->$acc()->stream($op->{op}, { %{ $args || {} } }, { ctrl => $ctrl });
+  my $items = 0;
+  $items++ while defined $next->();
+  return $items;
+}
+
+
+# Each request a case expects, in order: its path, and its whole query. A path
+# is compared without its leading slash, which an SDK with no base omits.
+sub check_sent {
+  my ($sent, $expect, $label) = @_;
+  is(scalar(@$sent), scalar(@$expect), "$label: requests sent")
+    or diag(join(' | ', @$sent));
+  for my $i (0 .. $#$expect) {
+    my $want = $expect->[$i];
+    my ($path, $rawquery) = split /\?/, ($sent->[$i] // '') =~ s{\A[a-z][a-z0-9+.-]*://[^/?#]*}{}ir, 2;
+    if (defined $want->{path}) {
+      is($path =~ s{\A/+}{}r, $want->{path} =~ s{\A/+}{}r, "$label: request $i path");
+    }
+    if (defined $want->{query}) {
+      my %query;
+      for my $pair (split /&/, $rawquery // '') {
+        my ($k, $v) = map { my $t = $_ // ''; $t =~ tr/+/ /; $t =~ s/%([0-9A-Fa-f]{2})/chr(hex($1))/ge; $t }
+          split /=/, $pair, 2;
+        $query{$k} = $v;
+      }
+      is_deeply(\%query, $want->{query}, "$label: request $i query");
+    }
+  }
+  return;
+}
+
+
 # One step: it may wait before its call, may add request headers for its
-# call, and may pass `args` as the operation's first argument.
+# call, and may pass `args` as the operation's first argument. A `stream` step
+# reads the operation through stream, and `items` is how many it yields.
 sub step_call {
   my ($client, $op, $step, $ctrl) = @_;
   Time::HiRes::sleep($step->{wait} / 1000) if defined $step->{wait};
   my $args = Voxgig::Struct::ismap($step->{args}) ? $step->{args} : {};
+  if ($step->{stream}) {
+    my $items = stream_items($client, $op, $ctrl, $args);
+    is($items, $step->{items}, "$op->{key}: items streamed") if defined $step->{items};
+    return $items;
+  }
   return invoke($client, $op, $ctrl, $args) unless Voxgig::Struct::ismap($step->{headers});
   my $options = $client->{options};
   my $had = exists $options->{headers};
@@ -470,13 +530,16 @@ for my $name (sort keys %{ $CORPUS->{feature} || {} }) {
 
     # Every failing case is reported, not only the first.
     my $done = eval {
-      my @sent;
-      my $client = build_client($kase, \@sent);
+      my $sent = [];
+      my @at;
+      my $client = build_client($kase, $sent, \@at);
 
+      # A case-level ctrl is one control object every step shares.
+      my $shared = $kase->{ctrl};
       for my $step (@{ $kase->{op} || [] }) {
         my $op = $by_key{ $step->{op} };
         ok(defined $op, "$label: operation $step->{op} is known") or next;
-        my $ctrl = $step->{ctrl} || {};
+        my $ctrl = $step->{ctrl} || $shared || {};
         my $wanterr = $step->{err};
 
         for my $err (calls($client, $op, $step, $ctrl)) {
@@ -499,11 +562,12 @@ for my $name (sort keys %{ $CORPUS->{feature} || {} }) {
       }
 
       if (my $pace = $kase->{pace}) {
-        my $most = busiest(\@sent, $pace->{ms});
+        my $most = busiest(\@at, $pace->{ms});
         ok($most <= $pace->{max},
           "$label: $most requests within $pace->{ms} ms, want at most $pace->{max}");
       }
 
+      check_sent($sent, $kase->{sent}, $label) if defined $kase->{sent};
       subset(record($client, $name), $kase->{out}, "$label: _$name");
       1;
     };

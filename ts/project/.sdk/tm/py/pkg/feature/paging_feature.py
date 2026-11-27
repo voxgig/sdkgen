@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 import re
+from urllib.parse import unquote_plus
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 
@@ -17,6 +18,39 @@ from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 # paging takes priority (used by auto-iteration). Parameter names
 # (`pageParam`/`limitParam`/`cursorParam`), `startPage` and page size
 # (`limit`) are configurable.
+_ORIGIN = re.compile(r"^[a-z][a-z0-9+.-]*://[^/?#]*", re.IGNORECASE)
+
+
+# A next link is a URL or an absolute path; anything else is a cursor.
+def _is_url(nxt):
+    return isinstance(nxt, str) and (_ORIGIN.match(nxt) is not None or nxt.startswith("/"))
+
+
+# The request goes to the link's path and query on the SDK's own origin, so a
+# credential never follows a link to another host.
+def _follow(spec, nxt):
+    link = _ORIGIN.match(nxt)
+    rest = nxt[link.end():] if link else nxt
+    rest = rest.split("#", 1)[0]
+    path, _, rawquery = rest.partition("?")
+
+    query = {}
+    for pair in rawquery.split("&"):
+        if "" == pair:
+            continue
+        key, _, val = pair.partition("=")
+        query[unquote_plus(key)] = unquote_plus(val)
+    for key in (spec.authquery or []):
+        query[key] = spec.query.get(key)
+
+    origin = _ORIGIN.match(str(spec.base or ""))
+    spec.base = origin.group(0) if origin else ""
+    spec.prefix = ""
+    spec.path = path
+    spec.suffix = ""
+    spec.query = query
+
+
 class ProjectNamePagingFeature(ProjectNameBaseFeature):
     def __init__(self):
         super().__init__()
@@ -65,6 +99,8 @@ class ProjectNamePagingFeature(ProjectNameBaseFeature):
 
         if paging.get("cursor") is not None:
             spec.query[cursor_param] = paging["cursor"]
+        elif _is_url(paging.get("next")):
+            _follow(spec, paging["next"])
         elif spec.query.get(page_param) is None:
             # A record written back by PreResult holds the page just fetched
             # as "page" and the one to fetch as "nextPage", so nextPage wins.
@@ -174,6 +210,8 @@ class ProjectNamePagingFeature(ProjectNameBaseFeature):
         if isinstance(body, dict):
             if body.get("next") is not None:
                 paging["next"] = paging["next"] or body["next"]
+                if not _is_url(body["next"]):
+                    paging["cursor"] = body["next"]
             if body.get("next_cursor") is not None:
                 paging["cursor"] = body["next_cursor"]
             if body.get("cursor") is not None:

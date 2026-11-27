@@ -15,6 +15,7 @@
 
 require "minitest/autorun"
 require "json"
+require "uri"
 require_relative "../ProjectName_sdk"
 
 class FeatureCorpusTest < Minitest::Test
@@ -39,13 +40,16 @@ class FeatureCorpusTest < Minitest::Test
   # Returns the shape the real fetcher returns: a [response, err] PAIR, with
   # the parsed body behind a `json` lambda and `body` as the raw string. A
   # script that only set `body` would look like an empty result, which reads
-  # as a feature defect rather than a mis-shaped script.
-  def scripted_fetcher(res, sent)
+  # as a feature defect rather than a mis-shaped script. Each URL it is sent
+  # is kept in `sent`, and when it arrived in `times`; a `cut` response is one
+  # whose body stops before its end.
+  def scripted_fetcher(res, sent = [], times = [])
     n = -1
     lock = Mutex.new
-    lambda do |_ctx, _fullurl, _fetchdef|
+    lambda do |_ctx, fullurl, _fetchdef|
       at = lock.synchronize do
-        sent << Process.clock_gettime(Process::CLOCK_MONOTONIC, :millisecond)
+        sent << fullurl
+        times << Process.clock_gettime(Process::CLOCK_MONOTONIC, :millisecond)
         n += 1
       end
       spec = {}
@@ -58,6 +62,18 @@ class FeatureCorpusTest < Minitest::Test
 
       status = spec["status"].nil? ? 200 : spec["status"].to_i
       body = spec["body"].nil? ? {} : spec["body"]
+
+      if spec["cut"] == true
+        raw = JSON.generate(body)
+        return [{
+          "status" => status,
+          "statusText" => status < 400 ? "OK" : "ERR",
+          "headers" => (spec["headers"] || {}).dup,
+          "json" => -> { nil },
+          "body" => raw[0, raw.length / 2],
+          "unreadable" => true,
+        }, nil]
+      end
 
       [{
         "status" => status,
@@ -74,7 +90,7 @@ class FeatureCorpusTest < Minitest::Test
   # ProjectNameSDK.new, not ProjectNameSDK.test: the `test` feature is
   # transport: 'base' and REPLACES the transport, so a client in test mode
   # would shadow the script.
-  def build_client(kase, sent = [])
+  def build_client(kase, sent = [], times = [])
     # "test" here is the OPTION, not the `test` FEATURE. It says "this
     # client is not live", which is what makes a REQUIRED OpenAPI server
     # variable resolve to a deterministic test-<name> rather than raise at
@@ -82,7 +98,7 @@ class FeatureCorpusTest < Minitest::Test
     # scripted fetcher still stands.
     opts = {
       "test" => { "active" => true },
-      "utility" => { "fetcher" => scripted_fetcher(kase["res"], sent) },
+      "utility" => { "fetcher" => scripted_fetcher(kase["res"], sent, times) },
     }
     opts["feature"] = kase["feature"] unless kase["feature"].nil?
     ProjectNameSDK.new(opts)
@@ -189,10 +205,40 @@ class FeatureCorpusTest < Minitest::Test
     nil
   end
 
+  # Read one operation through the entity's stream; how many it yields.
+  def stream_call(client, op, ctrl, args = nil)
+    client.public_send(op["accessor"]).stream(op["op"], (args || {}).dup, { "ctrl" => ctrl }).count
+  end
+
+  # Each request a case expects, in order: its path, and its whole query. A
+  # path is compared without its leading slash, which an SDK with no base
+  # omits.
+  def check_sent(sent, expect, label)
+    assert_equal expect.length, sent.length, "#{label}: requests sent: #{sent.join(' | ')}"
+    expect.each_with_index do |want, i|
+      url = URI.parse(sent[i])
+      unless want["path"].nil?
+        assert_equal want["path"].sub(%r{\A/+}, ""), url.path.to_s.sub(%r{\A/+}, ""),
+                     "#{label}: request #{i} path"
+      end
+      unless want["query"].nil?
+        query = URI.decode_www_form(url.query || "").to_h
+        assert_equal want["query"], query, "#{label}: request #{i} query"
+      end
+    end
+  end
+
   # One step: it may wait before its call, may add request headers for its
-  # call, and may pass `args` as the operation's first argument.
+  # call, and may pass `args` as the operation's first argument. A `stream`
+  # step reads the operation through stream, and `items` is how many it
+  # yields.
   def step_call(client, op, step, ctrl)
     sleep(step["wait"] / 1000.0) unless step["wait"].nil?
+    if step["stream"] == true
+      items = stream_call(client, op, ctrl, step["args"])
+      assert_equal step["items"], items, "#{op['key']}: items streamed" unless step["items"].nil?
+      return items
+    end
     return invoke(client, op, ctrl, step["args"]) if step["headers"].nil?
     options = client.options
     had = options.key?("headers")
@@ -422,12 +468,15 @@ class FeatureCorpusTest < Minitest::Test
         # Every failing case is reported, not only the first.
         begin
           sent = []
-          client = build_client(kase, sent)
+          times = []
+          client = build_client(kase, sent, times)
 
+          # A case-level ctrl is one control object every step shares.
+          shared = kase["ctrl"]
           (kase["op"] || []).each do |step|
             op = by_key[step["op"]]
             refute_nil op, "#{label}: no operation #{step['op']}"
-            ctrl = step["ctrl"] || {}
+            ctrl = step["ctrl"] || shared || {}
             wanterr = step["err"]
 
             calls(client, op, step, ctrl).each do |e|
@@ -447,11 +496,12 @@ class FeatureCorpusTest < Minitest::Test
 
           pace = kase["pace"]
           unless pace.nil?
-            most = busiest(sent, pace["ms"])
+            most = busiest(times, pace["ms"])
             assert most <= pace["max"],
                    "#{label}: #{most} requests within #{pace['ms']} ms, want at most #{pace['max']}"
           end
 
+          check_sent(sent, kase["sent"], label) unless kase["sent"].nil?
           subset(record(client, name), kase["out"], "#{label}: _#{name}")
         rescue Minitest::Assertion, StandardError => e
           failed << (e.message.start_with?(label) ? e.message : "#{label}: #{e.message}")

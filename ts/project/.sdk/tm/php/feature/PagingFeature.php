@@ -68,6 +68,8 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
 
         if (($paging['cursor'] ?? null) !== null) {
             $spec->query[$cursor_param] = $paging['cursor'];
+        } elseif (self::_is_url($paging['next'] ?? null)) {
+            self::_follow($spec, $paging['next']);
         } elseif (($spec->query[$page_param] ?? null) === null) {
             $start_page = is_numeric($this->options['startPage'] ?? null)
                 ? $this->options['startPage'] : 1;
@@ -200,6 +202,9 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
         if (is_array($body)) {
             if (($body['next'] ?? null) !== null) {
                 $paging['next'] = $paging['next'] ?? $body['next'];
+                if (!self::_is_url($body['next'])) {
+                    $paging['cursor'] = $body['next'];
+                }
             }
             if (($body['next_cursor'] ?? null) !== null) {
                 $paging['cursor'] = $body['next_cursor'];
@@ -247,6 +252,41 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
         }
 
         $this->client->_paging = ['last' => $paging];
+    }
+
+    private const ORIGIN = '~^[a-z][a-z0-9+.-]*://[^/?#]*~i';
+
+    // A next link is a URL or an absolute path; anything else is a cursor.
+    private static function _is_url(mixed $next): bool
+    {
+        return is_string($next)
+            && (preg_match(self::ORIGIN, $next) === 1 || str_starts_with($next, '/'));
+    }
+
+    // The request goes to the link's path and query on the SDK's own origin,
+    // so a credential never follows a link to another host.
+    private static function _follow(ProjectNameSpec $spec, string $next): void
+    {
+        $rest = explode('#', (string)preg_replace(self::ORIGIN, '', $next), 2)[0];
+        $parts = explode('?', $rest, 2);
+
+        $query = [];
+        foreach (explode('&', $parts[1] ?? '') as $pair) {
+            if ($pair === '') {
+                continue;
+            }
+            $kv = explode('=', $pair, 2);
+            $query[urldecode($kv[0])] = urldecode($kv[1] ?? '');
+        }
+        foreach ($spec->authquery as $key) {
+            $query[$key] = $spec->query[$key] ?? null;
+        }
+
+        $spec->base = preg_match(self::ORIGIN, $spec->base, $m) === 1 ? $m[0] : '';
+        $spec->prefix = '';
+        $spec->path = $parts[0];
+        $spec->suffix = '';
+        $spec->query = $query;
     }
 
     private function _is_list(ProjectNameContext $ctx): bool

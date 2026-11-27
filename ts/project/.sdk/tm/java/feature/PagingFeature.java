@@ -1,5 +1,7 @@
 package JAVAPACKAGE.feature;
 
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -80,6 +82,9 @@ public class PagingFeature extends BaseFeature {
     Object cursor = paging.get("cursor");
     if (cursor != null) {
       spec.query.put(cursorParam, cursor);
+    }
+    else if (isUrl(paging.get("next"))) {
+      follow(spec, (String) paging.get("next"));
     }
     else if (spec.query.get(pageParam) == null) {
       // A record written back by preResult holds the page just fetched as
@@ -214,8 +219,13 @@ public class PagingFeature extends BaseFeature {
     // Body-level signals; snake_case forms are read first so camelCase wins.
     if (body instanceof Map) {
       Map<String, Object> bm = (Map<String, Object>) body;
-      if (bm.get("next") != null && paging.get("next") == null) {
-        paging.put("next", bm.get("next"));
+      if (bm.get("next") != null) {
+        if (paging.get("next") == null) {
+          paging.put("next", bm.get("next"));
+        }
+        if (!isUrl(bm.get("next"))) {
+          paging.put("cursor", bm.get("next"));
+        }
       }
       if (bm.get("next_cursor") != null) {
         paging.put("cursor", bm.get("next_cursor"));
@@ -278,6 +288,60 @@ public class PagingFeature extends BaseFeature {
           ctx.ctrl.paging = paging;
         }
       }
+    }
+  }
+
+  private static final Pattern ORIGIN =
+      Pattern.compile("^[a-z][a-z0-9+.-]*://[^/?#]*", Pattern.CASE_INSENSITIVE);
+
+  // A next link is a URL or an absolute path; anything else is a cursor.
+  static boolean isUrl(Object next) {
+    return next instanceof String
+        && (ORIGIN.matcher((String) next).find() || ((String) next).startsWith("/"));
+  }
+
+  // The request goes to the link's path and query on the SDK's own origin, so
+  // a credential never follows a link to another host.
+  static void follow(Spec spec, String next) {
+    String rest = ORIGIN.matcher(next).replaceFirst("");
+    int hash = rest.indexOf('#');
+    if (hash >= 0) {
+      rest = rest.substring(0, hash);
+    }
+    int mark = rest.indexOf('?');
+    String path = mark < 0 ? rest : rest.substring(0, mark);
+    String rawquery = mark < 0 ? "" : rest.substring(mark + 1);
+
+    Map<String, Object> query = new LinkedHashMap<>();
+    for (String pair : rawquery.split("&")) {
+      if (pair.isEmpty()) {
+        continue;
+      }
+      int eq = pair.indexOf('=');
+      String key = eq < 0 ? pair : pair.substring(0, eq);
+      String val = eq < 0 ? "" : pair.substring(eq + 1);
+      query.put(unescape(key), unescape(val));
+    }
+    if (spec.authquery != null) {
+      for (String key : spec.authquery) {
+        query.put(key, spec.query.get(key));
+      }
+    }
+
+    Matcher origin = ORIGIN.matcher(spec.base == null ? "" : spec.base);
+    spec.base = origin.find() ? origin.group() : "";
+    spec.prefix = "";
+    spec.path = path;
+    spec.suffix = "";
+    spec.query = query;
+  }
+
+  private static String unescape(String text) {
+    try {
+      return URLDecoder.decode(text, StandardCharsets.UTF_8);
+    }
+    catch (IllegalArgumentException e) {
+      return text;
     }
   }
 

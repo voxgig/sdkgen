@@ -29,12 +29,15 @@ type OpRef = {
 
 // A scripted transport built from a case's `res` list. Responses are consumed
 // in order and the last one repeats, so a case that does not care how many
-// attempts happen need only declare one.
-function scriptedFetcher(res: any[], sent: number[]) {
+// attempts happen need only declare one. Each URL it is sent is kept in `sent`,
+// and the time it was sent in `at`; a `cut` response is one whose body stops
+// before its end.
+function scriptedFetcher(res: any[], sent: string[] = [], at: number[] = []) {
   let n = -1
-  return async function (_ctx: any, _url: string, _fetchdef: any) {
+  return async function (_ctx: any, url: string, _fetchdef: any) {
     n++
-    sent.push(Date.now())
+    sent.push(url)
+    at.push(Date.now())
     const spec = res[n < res.length ? n : res.length - 1] || {}
 
     if (true === spec.throw) {
@@ -48,7 +51,10 @@ function scriptedFetcher(res: any[], sent: number[]) {
       status,
       statusText: status < 400 ? 'OK' : 'ERR',
       body: 'not-used',
-      json: async () => (undefined === spec.body ? {} : spec.body),
+      json: async () => {
+        if (true === spec.cut) { throw new TypeError('terminated') }
+        return undefined === spec.body ? {} : spec.body
+      },
       headers: {
         get(key: string) {
           const lower = String(key).toLowerCase()
@@ -64,11 +70,11 @@ function scriptedFetcher(res: any[], sent: number[]) {
 }
 
 
-function makeClient(kase: any, sent: number[] = []): any {
+function makeClient(kase: any, sent: string[] = [], at: number[] = []): any {
   return new (SDK as any)({
     test: { active: true },
     feature: kase.feature,
-    utility: { fetcher: scriptedFetcher(kase.res || [{ status: 200, body: {} }], sent) },
+    utility: { fetcher: scriptedFetcher(kase.res || [{ status: 200, body: {} }], sent, at) },
   })
 }
 
@@ -162,8 +168,9 @@ async function usableItem(entity: string): Promise<OpRef | undefined> {
 
 
 // A step may wait before its call, may add request headers for its call, and
-// may pass `args` as the operation's first argument.
-async function runStep(client: any, ref: OpRef, step: any) {
+// may pass `args` as the operation's first argument. A `stream` step reads the
+// operation through the entity's stream(), and `items` is how many it yields.
+async function runStep(client: any, ref: OpRef, step: any, ctrl: any) {
   if (null != step.wait) {
     await new Promise((resolve) => setTimeout(resolve, step.wait))
   }
@@ -173,7 +180,18 @@ async function runStep(client: any, ref: OpRef, step: any) {
     options.headers = { ...(prior || {}), ...step.headers }
   }
   try {
-    await client[ref.accessor]()[ref.op]({ ...(step.args || {}) }, step.ctrl || {})
+    if (true === step.stream) {
+      let items = 0
+      for await (const _item of client[ref.accessor]().stream(ref.op, { ...(step.args || {}) }, { ctrl })) {
+        items++
+      }
+      if (null != step.items) {
+        deepStrictEqual(items, step.items, `${ref.key}: items streamed`)
+      }
+    }
+    else {
+      await client[ref.accessor]()[ref.op]({ ...(step.args || {}) }, ctrl)
+    }
   }
   finally {
     options.headers = prior
@@ -182,11 +200,31 @@ async function runStep(client: any, ref: OpRef, step: any) {
 
 // A step with `together: N` makes N overlapping calls; each call's error, or
 // undefined, is returned.
-async function runCalls(client: any, ref: OpRef, step: any): Promise<any[]> {
+async function runCalls(client: any, ref: OpRef, step: any, ctrl: any): Promise<any[]> {
   const calls = Array.from({ length: null == step.together ? 1 : step.together },
-    () => runStep(client, ref, step).then(() => undefined, (e: any) => e))
+    () => runStep(client, ref, step, ctrl).then(() => undefined, (e: any) => e))
   return Promise.all(calls)
 }
+
+
+// Each request a case expects, in order: its path, and its whole query. A
+// path is compared without its leading slash, which an SDK with no base omits.
+function checkSent(sent: string[], expect: any[], label: string) {
+  deepStrictEqual(sent.length, expect.length, `${label}: requests sent: ${sent.join(' | ')}`)
+  expect.forEach((want: any, i: number) => {
+    const url = new URL(sent[i], 'http://corpus.invalid')
+    if (null != want.path) {
+      deepStrictEqual(url.pathname.replace(/^\/+/, ''), want.path.replace(/^\/+/, ''),
+        `${label}: request ${i} path`)
+    }
+    if (null != want.query) {
+      const query: Record<string, string> = {}
+      url.searchParams.forEach((v, k) => { query[k] = v })
+      deepStrictEqual(query, want.query, `${label}: request ${i} query`)
+    }
+  })
+}
+
 
 // Replace #OP1/#OP2 throughout a case, keys included.
 function resolve(node: any, tokens: Record<string, string>): any {
@@ -371,13 +409,15 @@ describe('FeatureCorpus', () => {
 
         // Every failing case is reported, not only the first.
         try {
-          const sent: number[] = []
-          const client = makeClient(kase, sent)
+          const sent: string[] = []
+          const at: number[] = []
+          const client = makeClient(kase, sent, at)
 
+          // A case-level ctrl is one control object every step shares.
           for (const step of (kase.op || [])) {
             const ref = byKey[step.op]
             ok(null != ref, `${kase.name}: no operation ${step.op}`)
-            for (const err of await runCalls(client, ref, step)) {
+            for (const err of await runCalls(client, ref, step, step.ctrl || kase.ctrl || {})) {
               if (null == step.err) {
                 ok(undefined === err,
                   `${kase.name}: ${step.op} failed unexpectedly: ${err?.message}`)
@@ -391,11 +431,14 @@ describe('FeatureCorpus', () => {
           }
 
           if (null != kase.pace) {
-            const most = busiest(sent, kase.pace.ms)
+            const most = busiest(at, kase.pace.ms)
             ok(most <= kase.pace.max, `${kase.name}: ${most} requests within ${kase.pace.ms} ms, ` +
               `want at most ${kase.pace.max}`)
           }
 
+          if (null != kase.sent) {
+            checkSent(sent, kase.sent, kase.name)
+          }
           subset(client[`_${name}`], kase.out, `${kase.name}: _${name}`)
           deepStrictEqual(shared(), PRISTINE,
             `${kase.name}: the case wrote onto Object or Object.prototype`)

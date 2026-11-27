@@ -1104,6 +1104,57 @@ describe('feature:paging', () => {
     strictEqual(ctrl.paging.hasMore, false)
   })
 
+  // The documented `while (ctrl.paging.hasMore)` loop, one request per page.
+  async function walk(reply: (n: number) => any) {
+    let calls = 0
+    const rec = recordingServer(() => reply(++calls))
+    const h = makeClient({ features: [{ name: 'paging' }], server: rec.server })
+    const ctrl: any = {}
+    await h.op({ op: 'list', path: '/widget', ctrl })
+    while (ctrl.paging.hasMore && rec.calls.length < 4) {
+      await h.op({ op: 'list', path: '/widget', ctrl })
+    }
+    return { urls: rec.calls.map((c: any) => c.url), ctrl }
+  }
+
+  test('a body next that is not a URL is sent back as the cursor', async () => {
+    const pages = ['c3', 'c6', null]
+    const { urls, ctrl } = await walk((n) => makeResponse(200, { items: [n], next: pages[n - 1] }))
+    deepStrictEqual(urls, [
+      'http://api.test/widget?page=1',
+      'http://api.test/widget?cursor=c3',
+      'http://api.test/widget?cursor=c6',
+    ])
+    strictEqual(ctrl.paging.hasMore, false)
+  })
+
+  test('a body next URL builds the next request on the SDK origin', async () => {
+    const pages = [
+      'https://elsewhere.test/v2/widget?cursor=c%2F3&limit=3',
+      '/v2/widget?cursor=c6&limit=3',
+      null,
+    ]
+    const { urls, ctrl } = await walk((n) => makeResponse(200, { items: [n], next: pages[n - 1] }))
+    deepStrictEqual(urls, [
+      'http://api.test/widget?page=1',
+      'http://api.test/v2/widget?cursor=c%2F3&limit=3',
+      'http://api.test/v2/widget?cursor=c6&limit=3',
+    ])
+    strictEqual(ctrl.paging.hasMore, false)
+  })
+
+  test('a Link rel="next" URL builds the next request', async () => {
+    const links = ['<http://api.test/widget?after=b3>; rel="next"', '</widget?after=b6>; rel="next"']
+    const { urls, ctrl } = await walk((n) => makeResponse(200, [n],
+      null == links[n - 1] ? {} : { link: links[n - 1] }))
+    deepStrictEqual(urls, [
+      'http://api.test/widget?page=1',
+      'http://api.test/widget?after=b3',
+      'http://api.test/widget?after=b6',
+    ])
+    strictEqual(ctrl.paging.hasMore, false)
+  })
+
   test('camelCase wins when both spellings are present', async () => {
     const rec = recordingServer(() =>
       makeResponse(200, { has_more: true, hasMore: false, next_cursor: 's', nextCursor: 'c' }))
@@ -1146,6 +1197,27 @@ describe('feature:streaming', () => {
     }
     deepStrictEqual(seen, ['a', 'b', 'c'])
     strictEqual(clock.time, 15, 'three chunk delays of 5ms')
+  })
+
+  test('a result carrying an error gets no stream, so the failure is raised', async () => {
+    const cut: any = new TypeError('terminated')
+    const rec = recordingServer(() => ({ ...makeResponse(200, []), err: cut }))
+    const h = makeClient({ features: [{ name: 'streaming' }], server: rec.server })
+    const res = await h.op({ op: 'list', path: '/widget' })
+    strictEqual(res.ok, false)
+    strictEqual(res.result.stream, undefined)
+    strictEqual(res.result.streaming, undefined)
+    strictEqual(h.client._streaming, undefined)
+  })
+
+  test('an empty list still streams, yielding nothing', async () => {
+    const rec = recordingServer(() => makeResponse(200, []))
+    const h = makeClient({ features: [{ name: 'streaming' }], server: rec.server })
+    const res = await h.op({ op: 'list', path: '/widget' })
+    const seen: any[] = []
+    for await (const item of res.result.stream()) { seen.push(item) }
+    deepStrictEqual(seen, [])
+    strictEqual(h.client._streaming.opened, 1)
   })
 })
 

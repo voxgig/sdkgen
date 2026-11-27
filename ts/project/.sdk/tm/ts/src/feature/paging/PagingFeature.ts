@@ -50,6 +50,9 @@ class PagingFeature extends BaseFeature {
     if (null != paging.cursor) {
       spec.query[cursorParam] = paging.cursor
     }
+    else if (this._isUrl(paging.next)) {
+      this._follow(spec, paging.next)
+    }
     else if (null == spec.query[pageParam]) {
       // A record written back by PreResult holds the page just fetched as
       // `page` and the one to fetch as `nextPage`, so nextPage wins.
@@ -120,7 +123,10 @@ class PagingFeature extends BaseFeature {
     }
 
     if (body && 'object' === typeof body) {
-      if (null != body.next) { paging.next = paging.next || body.next }
+      if (null != body.next) {
+        paging.next = paging.next || body.next
+        if (!this._isUrl(body.next)) { paging.cursor = body.next }
+      }
       if (null != body.next_cursor) { paging.cursor = body.next_cursor }
       if (null != body.cursor) { paging.cursor = body.cursor }
       if (null != body.nextCursor) { paging.cursor = body.nextCursor }
@@ -190,6 +196,49 @@ class PagingFeature extends BaseFeature {
       vars[firstVar] = this._options.limit
     }
   }
+
+  // A next link is a URL or an absolute path; anything else is a cursor.
+  _isUrl(this: any, next: any): boolean {
+    return 'string' === typeof next &&
+      (/^[a-z][a-z0-9+.-]*:\/\//i.test(next) || next.startsWith('/'))
+  }
+
+
+  // The request goes to the link's path and query on the SDK's own origin,
+  // so a credential never follows a link to another host.
+  _follow(this: any, spec: any, next: string) {
+    const link = /^(?:[a-z][a-z0-9+.-]*:\/\/[^/?#]*)?([^?#]*)(?:\?([^#]*))?/i.exec(next) as any
+    const origin = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i.exec(String(spec.base || ''))
+
+    const query: Record<string, any> = {}
+    for (const pair of (link[2] || '').split('&')) {
+      if ('' === pair) { continue }
+      const at = pair.indexOf('=')
+      const key = at < 0 ? pair : pair.slice(0, at)
+      const val = at < 0 ? '' : pair.slice(at + 1)
+      query[this._unescape(key)] = this._unescape(val)
+    }
+    for (const key of (spec.authquery || [])) {
+      query[key] = spec.query[key]
+    }
+
+    spec.base = null == origin ? '' : origin[0]
+    spec.prefix = ''
+    spec.path = link[1]
+    spec.suffix = ''
+    spec.query = query
+  }
+
+
+  _unescape(this: any, text: string): string {
+    try {
+      return decodeURIComponent(text.replace(/\+/g, ' '))
+    }
+    catch (err) {
+      return text
+    }
+  }
+
 
   _isList(this: any, ctx: any): boolean {
     const ops = this._options.ops || ['list']
