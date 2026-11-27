@@ -168,21 +168,26 @@ const testClient = client.tester()
 
 ${stateSection}### Add custom middleware
 
-Pass features via the \`extend\` option:
+Pass features via the \`extend\` option. A feature is an object with a
+\`name\`, an \`init\` method, and a method named after each pipeline stage it
+hooks. It is installed, and its hooks fire, only while it is active:
+\`feature.<name>.active\` decides, and where the options do not set it, the
+object's own \`active\` flag does:
 
 \`\`\`js
 const logger = {
-  hooks: {
-    PreRequest: (ctx) => {
-      console.log('Requesting:', ctx.spec.method, ctx.spec.path)
-    },
-    PreResponse: (ctx) => {
-      console.log('Status:', ctx.out.request?.status)
-    },
+  name: 'logger',
+  init() {},
+  PreRequest(ctx) {
+    console.log('Requesting:', ctx.spec.method, ctx.spec.path)
+  },
+  PreResponse(ctx) {
+    console.log('Status:', ctx.out.request?.status)
   },
 }
 
 const client = new ${model.const.Name}SDK({${apikeyExtendField}
+  feature: { logger: { active: true } },
   extend: [logger],
 })
 \`\`\`

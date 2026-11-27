@@ -18,17 +18,20 @@ PrePoint → PreSpec → PreRequest → PreResponse → PreResult → PreDone
 
 | Stage | Responsibility |
 | --- | --- |
-| **PrePoint** | Resolve which API endpoint (the "point") the operation maps to. |
-| **PreSpec** | Build the HTTP spec: URL, method, headers, query, body. |
-| **PreRequest** | Send the HTTP request. A feature can intercept here to replace the transport (this is how test mode injects a mock). |
-| **PreResponse** | Parse the raw HTTP response. |
-| **PreResult** | Extract the business data from the parsed response. |
-| **PreDone** | Final stage before returning; entity state (match, data) is updated here. |
+| **PrePoint** | Fires before the endpoint (the "point") is resolved. A hook can refuse the call here by placing an error in `ctx.out.point`. |
+| **PreSpec** | Fires before the HTTP spec is built, so the spec does not exist yet. |
+| **PreRequest** | Fires before the request is sent. The spec is complete; the response is not there yet. |
+| **PreResponse** | Fires before the raw HTTP response is parsed. |
+| **PreResult** | Fires before the business data is extracted from the parsed response. |
+| **PreDone** | Fires before the call returns, on every exit; entity state (match, data) is updated after it on success. |
 
 If a stage returns an error the pipeline short-circuits and the error is
 returned to the caller (the exact shape is language-idiomatic — a tuple
 in Python, a second return value in Go/Ruby/Lua, an exception elsewhere).
-An unexpected exception/panic fires **`PreUnexpected`**.
+A failed operation fires **`PreUnexpected`** once. **`PreDone`** still runs
+when a hook refuses the call, a step fails or a hook throws, last, as a
+`finally` does. The [hooks reference](../reference/hooks.md) lists what
+each stage can read.
 
 ## Beyond the pipeline: lifecycle and state hooks
 
@@ -48,8 +51,8 @@ The authoritative list is the base feature class shipped in each target
 A feature is a small unit that implements one or more hooks. In each
 language it takes the idiomatic shape:
 
-- **TypeScript/JavaScript** — an object with a `hooks` map (or a class
-  implementing the hook methods).
+- **TypeScript/JavaScript** — an object with a `name`, an `init` method
+  and a method named after each stage it hooks.
 - **Python / PHP / Ruby** — a class with methods named after the stages.
 - **Go** — a type implementing the `Feature` interface.
 - **Lua** — a table with hook functions.
@@ -57,7 +60,13 @@ language it takes the idiomatic shape:
 Features are initialised in order, and hooks fire in that order, so a
 later feature can override an earlier one. Built-in features are declared
 in the model under `main.kit.feature` and shipped as templates; callers
-add their own via the `extend` option at construction time.
+add their own via the `extend` option at construction time. A feature
+passed in `extend` is installed, and its hooks fire, only while it is
+active: `feature.<name>.active` in the client options decides, as it does
+for a built-in feature, and where the options do not set it, the
+instance's own `active` flag does. It takes the slot the feature order gives its
+name, so a `__before__` or `__after__` anchor that is absent leaves it
+there rather than at the end.
 
 ### The two built-in features
 
