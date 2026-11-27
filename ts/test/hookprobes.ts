@@ -362,9 +362,453 @@ let () =
 `
 
 
-// The targets whose operation catch path fires PreUnexpected beside makeError,
-// and go, which fires it in makeError alone. The rest fire it in makeError
-// alone too: an error raised outside it is routed into it.
+const JAVA_PROBE = String.raw`
+import java.util.*;
+import voxgig.demosdk.core.*;
+import voxgig.demosdk.feature.BaseFeature;
+
+public class HookProbe {
+  public static final class Probe extends BaseFeature {
+    final String kind;
+    int fired = 0;
+    int done = 0;
+
+    Probe(String kind) {
+      super("hookprobe", "0.0.1", true);
+      this.kind = kind;
+    }
+
+    @Override
+    public void prePoint(Context ctx) {
+      if ("refuse".equals(kind)) ctx.out.put("point", ctx.makeError("probe_refused", "hook-probe refused"));
+    }
+
+    @Override
+    public void preRequest(Context ctx) {
+      if ("hook".equals(kind)) throw new RuntimeException("hook-probe raised");
+    }
+
+    @Override
+    public void preUnexpected(Context ctx) { fired++; }
+
+    @Override
+    public void preDone(Context ctx) { done++; }
+  }
+
+  public static void main(String[] args) {
+    for (String kind : new String[] { "load", "hook", "refuse" }) {
+      Probe probe = new Probe(kind);
+      Map<String, Object> feature = new LinkedHashMap<>();
+      feature.put("test", new LinkedHashMap<>(Map.of("active", true)));
+      Map<String, Object> opts = new LinkedHashMap<>();
+      opts.put("feature", feature);
+      opts.put("extend", new ArrayList<Object>(List.of(probe)));
+      Map<String, Object> match = new LinkedHashMap<>();
+      match.put("id", "nope");
+      try {
+        new DemoSDK(opts).cat(null).load(match, null);
+      }
+      catch (RuntimeException e) {
+      }
+      System.out.println("hook-probe: " + kind + " " + probe.fired + " " + probe.done);
+    }
+  }
+}
+`
+
+
+const KOTLIN_PROBE = String.raw`package voxgig.demosdk.sdktest
+
+import org.junit.jupiter.api.Test
+
+import voxgig.demosdk.core.Context
+import voxgig.demosdk.core.DemoSDK
+import voxgig.demosdk.feature.BaseFeature
+
+class HookProbe {
+  class Probe(val kind: String) : BaseFeature("hookprobe", "0.0.1", true) {
+    var fired = 0
+    var done = 0
+
+    override fun prePoint(ctx: Context) {
+      if ("refuse" == kind) ctx.out["point"] = ctx.makeError("probe_refused", "hook-probe refused")
+    }
+
+    override fun preRequest(ctx: Context) {
+      if ("hook" == kind) throw RuntimeException("hook-probe raised")
+    }
+
+    override fun preUnexpected(ctx: Context) { fired++ }
+
+    override fun preDone(ctx: Context) { done++ }
+  }
+
+  @Test
+  fun hookProbe() {
+    for (kind in listOf("load", "hook", "refuse")) {
+      val probe = Probe(kind)
+      val client = DemoSDK(linkedMapOf<String, Any?>(
+        "feature" to linkedMapOf<String, Any?>("test" to linkedMapOf<String, Any?>("active" to true)),
+        "extend" to mutableListOf<Any?>(probe),
+      ))
+      try {
+        client.cat(null).load(linkedMapOf<String, Any?>("id" to "nope"), null)
+      } catch (e: RuntimeException) {
+      }
+      println("hook-probe: " + kind + " " + probe.fired + " " + probe.done)
+    }
+  }
+}
+`
+
+
+const SCALA_PROBE = String.raw`
+import java.util.{ArrayList, LinkedHashMap}
+import voxgig.demosdk.core.{Context, DemoSDK}
+import voxgig.demosdk.feature.BaseFeature
+
+object HookProbeMain {
+  final class Probe(kind: String) extends BaseFeature("hookprobe", "0.0.1", true) {
+    var fired = 0
+    var done = 0
+
+    override def prePoint(ctx: Context): Unit =
+      if ("refuse" == kind) ctx.out.put("point", ctx.makeError("probe_refused", "hook-probe refused"))
+
+    override def preRequest(ctx: Context): Unit =
+      if ("hook" == kind) throw new RuntimeException("hook-probe raised")
+
+    override def preUnexpected(ctx: Context): Unit = fired += 1
+
+    override def preDone(ctx: Context): Unit = done += 1
+  }
+
+  def main(args: Array[String]): Unit = {
+    for (kind <- List("load", "hook", "refuse")) {
+      val probe = new Probe(kind)
+      val test = new LinkedHashMap[String, Object]()
+      test.put("active", java.lang.Boolean.TRUE)
+      val feature = new LinkedHashMap[String, Object]()
+      feature.put("test", test)
+      val extend = new ArrayList[Object]()
+      extend.add(probe)
+      val opts = new LinkedHashMap[String, Object]()
+      opts.put("feature", feature)
+      opts.put("extend", extend)
+      val matcher = new LinkedHashMap[String, Object]()
+      matcher.put("id", "nope")
+      try new DemoSDK(opts).cat(null).load(matcher, null)
+      catch { case _: RuntimeException => () }
+      println("hook-probe: " + kind + " " + probe.fired + " " + probe.done)
+    }
+  }
+}
+`
+
+
+const CSHARP_PROBE = String.raw`
+using DemoSdk;
+using DemoSdk.Feature;
+
+public static class HookProbe
+{
+    private sealed class Probe : BaseFeature
+    {
+        private readonly string _kind;
+        public int Fired;
+        public int Done;
+
+        public Probe(string kind)
+        {
+            Name = "hookprobe";
+            Version = "0.0.1";
+            Active = true;
+            _kind = kind;
+        }
+
+        public override void PrePoint(Context ctx)
+        {
+            if ("refuse" == _kind) ctx.Out["point"] = ctx.MakeError("probe_refused", "hook-probe refused");
+        }
+
+        public override void PreRequest(Context ctx)
+        {
+            if ("hook" == _kind) throw new Exception("hook-probe raised");
+        }
+
+        public override void PreUnexpected(Context ctx) => Fired++;
+
+        public override void PreDone(Context ctx) => Done++;
+    }
+
+    public static void Main()
+    {
+        foreach (var kind in new[] { "load", "hook", "refuse" })
+        {
+            var probe = new Probe(kind);
+            var client = new DemoSDK(new Dictionary<string, object?>
+            {
+                ["feature"] = new Dictionary<string, object?>
+                {
+                    ["test"] = new Dictionary<string, object?> { ["active"] = true },
+                },
+                ["extend"] = new List<object?> { probe },
+            });
+            try
+            {
+                client.Cat().Load(new Dictionary<string, object?> { ["id"] = "nope" });
+            }
+            catch (Exception)
+            {
+            }
+            Console.WriteLine("hook-probe: " + kind + " " + probe.Fired + " " + probe.Done);
+        }
+    }
+}
+`
+
+
+// A swift, rust, c or zig hook cannot throw, so those probes have no hook kind.
+const SWIFT_PROBE = String.raw`import Foundation
+import XCTest
+@testable import DemoSdk
+
+final class HookProbeTest: XCTestCase {
+  final class Probe: BaseFeature {
+    let kind: String
+    var fired = 0
+    var done = 0
+
+    init(_ kind: String) {
+      self.kind = kind
+      super.init()
+      self.name = "hookprobe"
+      self.active = true
+    }
+
+    override func prePoint(_ ctx: Context) {
+      if kind == "refuse" { ctx.out["point"] = ctx.makeError("probe_refused", "hook-probe refused") }
+    }
+
+    override func preUnexpected(_ ctx: Context) { fired += 1 }
+    override func preDone(_ ctx: Context) { done += 1 }
+  }
+
+  func testHookProbe() throws {
+    for kind in ["load", "refuse"] {
+      let probe = Probe(kind)
+      let opts = vm(
+        ("feature", .map(vm(("test", .map(vm(("active", .bool(true)))))))),
+        ("extend", .list(VList([.nat(probe)]))))
+      _ = try? DemoSDK(opts).Cat(nil).load(vm(("id", .string("nope"))), nil)
+      print("hook-probe: \(kind) \(probe.fired) \(probe.done)")
+    }
+  }
+}
+`
+
+
+const RUST_PROBE = String.raw`
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use demo_sdk::core::helpers::jo;
+use demo_sdk::core::types::OutVal;
+use demo_sdk::{Context, DemoEntity, DemoSDK, Feature, FeatureRef, Value};
+
+struct Probe {
+    kind: &'static str,
+    counts: Rc<RefCell<(u32, u32)>>,
+}
+
+impl Feature for Probe {
+    fn name(&self) -> String {
+        "hookprobe".to_string()
+    }
+    fn active(&self) -> bool {
+        true
+    }
+    fn pre_point(&mut self, ctx: &Rc<Context>) {
+        if "refuse" == self.kind {
+            ctx.out_set("point", OutVal::Err(ctx.make_error("probe_refused", "hook-probe refused")));
+        }
+    }
+    fn pre_unexpected(&mut self, _ctx: &Rc<Context>) {
+        self.counts.borrow_mut().0 += 1;
+    }
+    fn pre_done(&mut self, _ctx: &Rc<Context>) {
+        self.counts.borrow_mut().1 += 1;
+    }
+}
+
+#[test]
+fn hook_probe() {
+    for kind in ["load", "refuse"] {
+        let counts = Rc::new(RefCell::new((0, 0)));
+        let opts = jo(vec![("feature", jo(vec![("test", jo(vec![("active", Value::Bool(true))]))]))]);
+        let client = DemoSDK::new(opts).unwrap();
+        let probe: FeatureRef = Rc::new(RefCell::new(Probe { kind, counts: counts.clone() }));
+        client.features.borrow_mut().push(probe);
+        let _ = client.cat(Value::Noval).load(jo(vec![("id", Value::str("nope"))]), Value::Noval);
+        let (fired, done) = *counts.borrow();
+        println!("hook-probe: {} {} {}", kind, fired, done);
+    }
+}
+`
+
+
+const C_PROBE = String.raw`
+#include "sdk.h"
+#include "api.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct {
+  Feature base;
+  const char* kind;
+  int fired;
+  int done;
+} HookProbe;
+
+static const char* probe_name(Feature* f) { (void)f; return "hookprobe"; }
+static bool probe_active(Feature* f) { (void)f; return true; }
+static voxgig_value* probe_add_options(Feature* f) { (void)f; return NULL; }
+static void probe_init(Feature* f, Context* ctx, voxgig_value* options) {
+  (void)f; (void)ctx; (void)options;
+}
+static void probe_hook(Feature* f, const char* name, Context* ctx) {
+  HookProbe* p = (HookProbe*)f;
+  if (0 == strcmp(name, "PrePoint") && 0 == strcmp(p->kind, "refuse")) {
+    ctx_out_set_point_err(ctx, context_make_error(ctx, "probe_refused", "hook-probe refused"));
+  } else if (0 == strcmp(name, "PreUnexpected")) {
+    p->fired++;
+  } else if (0 == strcmp(name, "PreDone")) {
+    p->done++;
+  }
+}
+
+static const FeatureVT PROBE_VT = {
+  probe_name, probe_active, probe_add_options, probe_init, probe_hook, NULL,
+};
+
+int main(void) {
+  const char* kinds[] = { "load", "refuse" };
+  for (int i = 0; i < 2; i++) {
+    DemoSDK* sdk = demo_sdk_new(cmap(1, "feature", cmap(1, "test", cmap(1, "active", v_bool(true)))), NULL);
+    HookProbe* p = (HookProbe*)calloc(1, sizeof(HookProbe));
+    p->base.vt = &PROBE_VT;
+    p->kind = kinds[i];
+    sdk_features_push(sdk, (Feature*)p);
+    Entity* e = demo_cat(sdk, NULL);
+    PNError* err = NULL;
+    e->vt->load(e, cmap(1, "id", v_str("nope")), v_map(), &err);
+    printf("hook-probe: %s %d %d\n", kinds[i], p->fired, p->done);
+  }
+  return 0;
+}
+`
+
+
+const CPP_PROBE = String.raw`
+#include <iostream>
+#include <stdexcept>
+#include <string>
+
+#include "harness.hpp"
+
+using namespace sdk;
+
+class Probe : public BaseFeature {
+public:
+  std::string kind;
+  int fired = 0;
+  int done = 0;
+  explicit Probe(std::string kind_) : BaseFeature("hookprobe", "0.0.1", true), kind(kind_) {}
+  void prePoint(CtxPtr ctx) override {
+    if ("refuse" == kind) ctx->out.pointError = ctx->makeError("probe_refused", "hook-probe refused");
+  }
+  void preRequest(CtxPtr ctx) override {
+    if ("hook" == kind) throw std::runtime_error("hook-probe raised");
+  }
+  void preUnexpected(CtxPtr ctx) override { fired++; }
+  void preDone(CtxPtr ctx) override { done++; }
+};
+
+int main() {
+  for (const std::string kind : { "load", "hook", "refuse" }) {
+    auto client = std::make_shared<DemoSDK>(vmap({{"feature", vmap({{"test", vmap({{"active", Value(true)}})}})}}));
+    auto probe = std::make_shared<Probe>(kind);
+    client->getRootCtx()->utility->featureAdd(client->getRootCtx(), probe);
+    try {
+      client->cat()->load(vmap({{"id", Value(std::string("nope"))}}), vmap());
+    }
+    catch (...) {
+    }
+    std::cout << "hook-probe: " << kind << " " << probe->fired << " " << probe->done << std::endl;
+  }
+  return 0;
+}
+`
+
+
+const ZIG_PROBE = String.raw`
+const std = @import("std");
+const sdk = @import("sdk");
+const h = sdk.h;
+const Value = sdk.Value;
+
+const Probe = struct {
+    kind: []const u8,
+    fired: usize = 0,
+    done: usize = 0,
+
+    fn self_of(p: *anyopaque) *Probe {
+        return @ptrCast(@alignCast(p));
+    }
+    fn vname(_: *anyopaque) []const u8 {
+        return "hookprobe";
+    }
+    fn vactive(_: *anyopaque) bool {
+        return true;
+    }
+    fn vaddopts(_: *anyopaque) Value {
+        return Value{ .null = {} };
+    }
+    fn vinit(_: *anyopaque, _: *sdk.Context, _: Value) void {}
+    fn vdispatch(p: *anyopaque, hook: []const u8, c: *sdk.Context) void {
+        const self = self_of(p);
+        if (std.mem.eql(u8, hook, "PrePoint") and std.mem.eql(u8, self.kind, "refuse")) {
+            c.out_set("point", .{ .err = c.make_error("probe_refused", "hook-probe refused") });
+        } else if (std.mem.eql(u8, hook, "PreUnexpected")) {
+            self.fired += 1;
+        } else if (std.mem.eql(u8, hook, "PreDone")) {
+            self.done += 1;
+        }
+    }
+    const vtable = sdk.Feature.VTable{
+        .name = vname,
+        .active = vactive,
+        .add_options = vaddopts,
+        .init = vinit,
+        .dispatch = vdispatch,
+    };
+};
+
+test "hook probe" {
+    for ([_][]const u8{ "load", "refuse" }) |kind| {
+        const probe = h.A().create(Probe) catch unreachable;
+        probe.* = .{ .kind = kind };
+        const opts = h.jo(&.{.{ "feature", h.jo(&.{.{ "test", h.jo(&.{.{ "active", h.vbool(true) }}) }}) }});
+        const client = sdk.SDK.new_with(opts, &.{.{ .ptr = @ptrCast(probe), .vtable = &Probe.vtable }}).ok;
+        _ = client.cat(Value{ .null = {} }).load(h.jo(&.{.{ "id", h.vstr("nope") }}), h.omap());
+        std.debug.print("hook-probe: {s} {d} {d}\n", .{ kind, probe.fired, probe.done });
+    }
+}
+`
+
+
+// Every target's probe, each driving the kinds its hooks can reach.
 const HOOK_PROBES: Record<string, string> = {
   node: NODE_PROBE,
   go: GO_PROBE,
@@ -376,11 +820,29 @@ const HOOK_PROBES: Record<string, string> = {
   elixir: ELIXIR_PROBE,
   clojure: CLOJURE_PROBE,
   ocaml: OCAML_PROBE,
+  java: JAVA_PROBE,
+  kotlin: KOTLIN_PROBE,
+  scala: SCALA_PROBE,
+  csharp: CSHARP_PROBE,
+  swift: SWIFT_PROBE,
+  rust: RUST_PROBE,
+  c: C_PROBE,
+  cpp: CPP_PROBE,
+  zig: ZIG_PROBE,
+}
+
+
+// The kinds each probe can drive: a hook in these targets has no way to throw.
+const NO_THROW = ['swift', 'rust', 'c', 'zig']
+
+function hookKinds(target: string): string[] {
+  return NO_THROW.includes(target) ? HOOK_KINDS.filter((k) => 'hook' !== k) : HOOK_KINDS
 }
 
 
 export {
   HOOK_KINDS,
+  hookKinds,
   HOOK_PROBES,
   hookCounts,
 }

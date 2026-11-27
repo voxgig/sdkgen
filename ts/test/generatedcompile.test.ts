@@ -47,7 +47,7 @@ import { ABORT_OUTCOMES, ABORT_PROBES, abortOutcomes } from './abortprobes'
 import {
   NONJSON_PROBES, NONJSON_SERVER, nonjsonCases, nonjsonFailures, nonjsonTsv,
 } from './nonjsonprobes'
-import { HOOK_KINDS, HOOK_PROBES, hookCounts } from './hookprobes'
+import { HOOK_PROBES, hookCounts, hookKinds } from './hookprobes'
 import { EXTEND_EXPECT, EXTEND_PROBES, extendOutcome } from './extendprobes'
 import { LOAD_LIVE, LOAD_PROBES, loadOutcomes } from './loadprobes'
 import {
@@ -11927,7 +11927,7 @@ describe('probes driven through a generated SDK', () => {
         }
 
         ok(ran.ok, lane.target + ': the hook probe failed:\n' + tail(ran.out, 60))
-        deepStrictEqual(hookCounts(ran.out), Object.fromEntries(HOOK_KINDS.map((k) => [k, '1 1'])),
+        deepStrictEqual(hookCounts(ran.out), Object.fromEntries(hookKinds(lane.target).map((k) => [k, '1 1'])),
           lane.target + ' probe output:\n' + tail(ran.out))
       })
     }
