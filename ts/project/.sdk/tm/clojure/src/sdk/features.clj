@@ -444,20 +444,22 @@
                  (let [t (track-ensure! fa "_ratelimit" (vs/jm "throttled" 0 "waitMs" 0))]
                    (.put ^java.util.Map t "throttled" (inc (long (mget t "throttled"))))
                    (.put ^java.util.Map t "waitMs" (+ (long (mget t "waitMs")) (long wait-ms)))))
+        ;; Refill, then reserve this call's token before any wait, under the
+        ;; lock: a negative count is the calls already queued, so overlapping
+        ;; calls pace in turn.
         acquire (fn [_ctx]
                   (let [rate (opt fa "rate" 5)
                         burst (opt fa "burst" rate)
-                        now (now-ms fa)
-                        elapsed (- now (:last @fa))]
-                    (swap! fa assoc :last now)
-                    (swap! fa assoc :tokens (min burst (+ (:tokens @fa) (* (/ elapsed 1000.0) rate))))
-                    (if (>= (:tokens @fa) 1)
-                      (swap! fa update :tokens dec)
-                      (let [needed (- 1 (:tokens @fa))
-                            wait-ms (long (Math/ceil (* (/ needed (double rate)) 1000)))]
-                        (track! wait-ms)
-                        (sleep-ms fa wait-ms)
-                        (swap! fa assoc :last (now-ms fa) :tokens 0)))))]
+                        wait-ms (locking fa
+                                  (let [now (now-ms fa)
+                                        refilled (+ (:tokens @fa) (* (/ (- now (:last @fa)) 1000.0) rate))
+                                        tokens (- (min burst refilled) 1)]
+                                    (swap! fa assoc :last now :tokens tokens)
+                                    (when (neg? tokens)
+                                      (let [w (long (Math/ceil (* (/ (- tokens) (double rate)) 1000)))]
+                                        (track! w)
+                                        w))))]
+                    (when wait-ms (sleep-ms fa wait-ms))))]
     (swap! fa assoc
            "init" (fn [ctx options]
                     (swap! fa assoc :client (core/oget ctx :client)

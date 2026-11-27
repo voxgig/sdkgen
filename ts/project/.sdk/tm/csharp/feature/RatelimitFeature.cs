@@ -13,6 +13,7 @@ public class RatelimitFeature : BaseFeature
 {
     private ProjectNameSDK? _client;
     private Dictionary<string, object?>? _options;
+    private readonly object _lock = new();
     private double _tokens;
     private long _last;
 
@@ -54,31 +55,37 @@ public class RatelimitFeature : BaseFeature
 
     private void Acquire()
     {
-        var rate = FoptNum(_options, "rate", 5);
-        var burst = FoptNum(_options, "burst", rate);
-
-        // Refill according to elapsed time.
-        var now = FoptNow(_options)();
-        var elapsed = now - _last;
-        _last = now;
-        _tokens = Math.Min(burst, _tokens + (elapsed / 1000.0) * rate);
-
-        if (_tokens >= 1)
-        {
-            _tokens -= 1;
-            return;
-        }
-
-        // Not enough tokens: wait for one to accrue, then consume it.
-        var needed = 1 - _tokens;
-        var waitMs = (int)Math.Ceiling((needed / rate) * 1000);
-        Track(waitMs);
+        var waitMs = Reserve();
         if (waitMs > 0)
         {
             FoptSleep(_options)(waitMs);
         }
-        _last = FoptNow(_options)();
-        _tokens = 0;
+    }
+
+    // Refill, then reserve this call's token before any wait, under the lock:
+    // a negative count is the calls already queued, so overlapping calls pace
+    // in turn.
+    private int Reserve()
+    {
+        var rate = FoptNum(_options, "rate", 5);
+        var burst = FoptNum(_options, "burst", rate);
+
+        lock (_lock)
+        {
+            var now = FoptNow(_options)();
+            var elapsed = now - _last;
+            _last = now;
+            _tokens = Math.Min(burst, _tokens + (elapsed / 1000.0) * rate) - 1;
+
+            if (_tokens >= 0)
+            {
+                return 0;
+            }
+
+            var waitMs = (int)Math.Ceiling((-_tokens / rate) * 1000);
+            Track(waitMs);
+            return waitMs;
+        }
     }
 
     private void Track(int waitMs)

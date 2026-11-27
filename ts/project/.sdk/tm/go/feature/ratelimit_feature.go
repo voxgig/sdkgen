@@ -2,6 +2,7 @@ package feature
 
 import (
 	"math"
+	"sync"
 
 	"GOMODULE/core"
 )
@@ -10,6 +11,7 @@ type RatelimitFeature struct {
 	BaseFeature
 	client  *core.ProjectNameSDK
 	options map[string]any
+	mu      sync.Mutex
 	tokens  float64
 	last    int64
 
@@ -51,32 +53,32 @@ func (f *RatelimitFeature) Init(ctx *core.Context, options map[string]any) {
 }
 
 func (f *RatelimitFeature) acquire() {
+	if waitMs := f.reserve(); waitMs > 0 {
+		foptSleep(f.options)(waitMs)
+	}
+}
+
+// reserve refills the bucket and takes this call's token under the lock,
+// before any wait: a negative count is the calls already queued, so
+// overlapping calls pace in turn.
+func (f *RatelimitFeature) reserve() int {
 	rate := foptNum(f.options, "rate", 5)
 	burst := foptNum(f.options, "burst", rate)
 
-	// Refill according to elapsed time.
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
 	now := foptNow(f.options)()
 	elapsed := now - f.last
 	f.last = now
-	f.tokens = math.Min(burst, f.tokens+(float64(elapsed)/1000)*rate)
+	f.tokens = math.Min(burst, f.tokens+(float64(elapsed)/1000)*rate) - 1
 
-	if f.tokens >= 1 {
-		f.tokens -= 1
-		return
+	if f.tokens >= 0 {
+		return 0
 	}
 
-	// Not enough tokens: wait for one to accrue, then consume it.
-	needed := 1 - f.tokens
-	waitMs := int(math.Ceil((needed / rate) * 1000))
-	f.track(waitMs)
-	if waitMs > 0 {
-		foptSleep(f.options)(waitMs)
-	}
-	f.last = foptNow(f.options)()
-	f.tokens = 0
-}
-
-func (f *RatelimitFeature) track(waitMs int) {
+	waitMs := int(math.Ceil((-f.tokens / rate) * 1000))
 	f.Throttled++
 	f.WaitMs += waitMs
+	return waitMs
 }

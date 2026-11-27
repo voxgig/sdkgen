@@ -10,6 +10,7 @@ import Foundation
 public final class RatelimitFeature: BaseFeature {
   private var client: ProjectNameSDK?
   private var options: VMap?
+  private let lock = NSLock()
   private var tokens: Double = 0
   private var last: Int64 = 0
 
@@ -47,29 +48,34 @@ public final class RatelimitFeature: BaseFeature {
   }
 
   private func acquire() {
-    let rate = foptNum(options, "rate", 5)
-    let burst = foptNum(options, "burst", rate)
-
-    // Refill according to elapsed time.
-    let now = foptNow(options)()
-    let elapsed = now - last
-    last = now
-    tokens = min(burst, tokens + (Double(elapsed) / 1000.0) * rate)
-
-    if tokens >= 1 {
-      tokens -= 1
-      return
-    }
-
-    // Not enough tokens: wait for one to accrue, then consume it.
-    let needed = 1 - tokens
-    let wait = Int(ceil((needed / rate) * 1000))
-    track(wait)
+    let wait = reserve()
     if wait > 0 {
       foptSleep(options)(wait)
     }
-    last = foptNow(options)()
-    tokens = 0
+  }
+
+  // Refill, then reserve this call's token before any wait, under the lock:
+  // a negative count is the calls already queued, so overlapping calls pace
+  // in turn.
+  private func reserve() -> Int {
+    let rate = foptNum(options, "rate", 5)
+    let burst = foptNum(options, "burst", rate)
+
+    lock.lock()
+    defer { lock.unlock() }
+
+    let now = foptNow(options)()
+    let elapsed = now - last
+    last = now
+    tokens = min(burst, tokens + (Double(elapsed) / 1000.0) * rate) - 1
+
+    if tokens >= 0 {
+      return 0
+    }
+
+    let wait = Int(ceil((-tokens / rate) * 1000))
+    track(wait)
+    return wait
   }
 
   private func track(_ wait: Int) {

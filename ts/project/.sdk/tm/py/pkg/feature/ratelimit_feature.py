@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 import math
+import threading
 import time
 
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
@@ -24,6 +25,7 @@ class ProjectNameRatelimitFeature(ProjectNameBaseFeature):
         self.options = {}
         self.tokens = 0
         self.last = 0
+        self._lock = threading.Lock()
 
     def init(self, ctx, options):
         self.client = ctx.client
@@ -55,23 +57,18 @@ class ProjectNameRatelimitFeature(ProjectNameBaseFeature):
         rate = self.options.get("rate") or 5
         burst = rate if self.options.get("burst") is None else self.options.get("burst")
 
-        # Refill according to elapsed time.
-        now = self._now()
-        elapsed = now - self.last
-        self.last = now
-        self.tokens = min(burst, self.tokens + (elapsed / 1000.0) * rate)
-
-        if self.tokens >= 1:
-            self.tokens -= 1
-            return
-
-        # Not enough tokens: wait for one to accrue, then consume it.
-        needed = 1 - self.tokens
-        wait_ms = int(math.ceil((needed / rate) * 1000))
-        self._track(ctx, wait_ms)
+        # Refill, then reserve this call's token before any wait: a negative
+        # count is the calls already queued, so overlapping calls pace in turn.
+        with self._lock:
+            now = self._now()
+            elapsed = now - self.last
+            self.last = now
+            self.tokens = min(burst, self.tokens + (elapsed / 1000.0) * rate) - 1
+            if self.tokens >= 0:
+                return
+            wait_ms = int(math.ceil((-self.tokens / rate) * 1000))
+            self._track(ctx, wait_ms)
         self._sleep(wait_ms)
-        self.last = self._now()
-        self.tokens = 0
 
     def _now(self):
         now = self.options.get("now")

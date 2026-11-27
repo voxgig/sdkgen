@@ -235,16 +235,14 @@ let ratelimit_feature () : feature =
     let r = rate () and b = burst () in
     let now = now_of !options in
     let elapsed = now -. !last in
+    (* Refill, then reserve this call's token before any wait: a negative
+       count is the calls already queued, so overlapping calls pace in turn. *)
     last := now;
-    tokens := Float.min b (!tokens +. (elapsed /. 1000.) *. r);
-    if !tokens >= 1. then tokens := !tokens -. 1.
-    else begin
-      let needed = 1. -. !tokens in
-      let wait_ms = Float.of_int (int_of_float (ceil ((needed /. r) *. 1000.))) in
+    tokens := Float.min b (!tokens +. (elapsed /. 1000.) *. r) -. 1.;
+    if !tokens < 0. then begin
+      let wait_ms = Float.of_int (int_of_float (ceil ((-. !tokens /. r) *. 1000.))) in
       track ctx wait_ms;
-      sleep_of !options wait_ms;
-      last := now_of !options;
-      tokens := 0.
+      sleep_of !options wait_ms
     end in
   f.f_init <- (fun ctx opts ->
       options := (match to_map opts with Map _ -> opts | _ -> empty_map ());

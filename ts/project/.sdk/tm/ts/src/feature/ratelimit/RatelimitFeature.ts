@@ -44,24 +44,20 @@ class RatelimitFeature extends BaseFeature {
     const rate = this._options.rate || 5
     const burst = null == this._options.burst ? rate : this._options.burst
 
-    // Refill according to elapsed time.
+    // Refill, then reserve this call's token before any wait: a negative
+    // count is the calls already queued, so overlapping calls pace in turn.
     const now = this._now()
     const elapsed = now - this._last
     this._last = now
-    this._tokens = Math.min(burst, this._tokens + (elapsed / 1000) * rate)
+    this._tokens = Math.min(burst, this._tokens + (elapsed / 1000) * rate) - 1
 
-    if (this._tokens >= 1) {
-      this._tokens -= 1
+    if (this._tokens >= 0) {
       return
     }
 
-    // Not enough tokens: wait for one to accrue, then consume it.
-    const needed = 1 - this._tokens
-    const waitMs = Math.ceil((needed / rate) * 1000)
+    const waitMs = Math.ceil((-this._tokens / rate) * 1000)
     this._track(ctx, waitMs)
     await this._sleep(waitMs, signal)
-    this._last = this._now()
-    this._tokens = 0
   }
 
 

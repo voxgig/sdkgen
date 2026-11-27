@@ -177,6 +177,32 @@ describe('feature:ratelimit', () => {
     strictEqual(h.client._ratelimit.throttled, 1)
     ok(clock.time > 0, 'the third call waited for a token')
   })
+
+  test('overlapping calls each reserve their own token', async () => {
+    const waits: number[] = []
+    const h = makeClient({
+      features: [{
+        name: 'ratelimit',
+        options: { rate: 4, burst: 1, now: () => 0, sleep: (ms: number) => { waits.push(ms) } },
+      }],
+    })
+    await Promise.all([1, 2, 3, 4].map(() => h.op({ op: 'load' })))
+    deepStrictEqual(waits, [250, 500, 750])
+    strictEqual(h.client._ratelimit.throttled, 3)
+    strictEqual(h.client._ratelimit.waitMs, 1500)
+  })
+
+  test('overlapping calls go out at the rate, on the real clock', async () => {
+    const sent: number[] = []
+    const { server } = recordingServer(() => {
+      sent.push(Date.now())
+      return makeResponse(200, {})
+    })
+    const h = makeClient({ features: [{ name: 'ratelimit', options: { rate: 20, burst: 1 } }], server })
+    await Promise.all([1, 2, 3, 4, 5, 6].map(() => h.op({ op: 'load' })))
+    strictEqual(sent.length, 6)
+    ok(240 <= sent[5] - sent[0], 'six calls at 20 a second span 250 ms: ' + (sent[5] - sent[0]))
+  })
 })
 
 

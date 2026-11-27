@@ -5398,6 +5398,13 @@ const CORPUS_FIXTURE: { feature: Record<string, any> } = {
             op: [{ op: '#OP1' }, { op: '#OP1' }],
             out: { throttled: 1 },
           },
+          {
+            name: 'overlapping calls each wait for their own token',
+            feature: [{ name: 'ratelimit', active: true, rate: 4, burst: 1 }],
+            op: [{ op: '#OP1', together: 6 }],
+            pace: { ms: 1000, max: 5 },
+            out: { throttled: 5 },
+          },
         ],
       },
     },

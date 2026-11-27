@@ -14,8 +14,6 @@ main: kit: feature: ratelimit: {
       active: false
       # tokens per second
       rate: 5
-      # bucket capacity (defaults to `rate` when unset)
-      burst: 5
     }
   }
 
@@ -25,6 +23,8 @@ main: kit: feature: ratelimit: {
 
 
 main: kit: feature: ratelimit: config: optspec: {
+  # bucket capacity; `rate` when unset
+  burst: '`$NUMBER`'
   # injected clock
   now: '`$FUNCTION`'
   # injected delay, so a test need not really wait

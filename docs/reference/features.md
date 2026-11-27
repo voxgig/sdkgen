@@ -449,6 +449,9 @@ Each request consumes a token. The bucket refills at `rate` tokens per
 second up to `burst` capacity; when it is empty the request waits for a
 token rather than being rejected. This keeps a client under a published
 quota by construction instead of discovering the quota through 429 responses.
+A request takes its token before it waits, so requests that overlap on one
+client are paced exactly as requests made one after another are: the second
+of two simultaneous requests waits one token's time, the third two.
 
 **Seam:** transport wrapper. No pipeline hooks.
 
