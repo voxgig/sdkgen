@@ -570,17 +570,17 @@ object SdkCleanTestMain {
     // out whichever name prepareAuth placed.
     drive(makeSdk(SCENARIOS.head, sinks, null, auth = om("name" -> "zzcred")), target, null, sinks)
 
-    // A credential mistyped as a map. Validation here collects its errors
-    // rather than throwing, so there is no rejection to sweep: sweep the
-    // client it built, an operation it runs, and a message quoting the value.
-    val fetch404: (Context, String, JMap[String, Object]) => Object =
-      (_, url, fetchdef) => SCENARIOS(1).respond(url, fetchdef)
-    val mistyped = new ${SDK}(offline(om("apikey" -> om("value" -> CANARY_APIKEY),
-      "clean" -> om("values" -> CANARY_VALUE), "utility" -> om("fetcher" -> fetch404))))
-    collect(sinks, "mistyped", mistyped)
-    drive(mistyped, target, null, sinks)
-    collect(sinks, "mistyped:quoted",
-      mistyped.getUtility().clean(mistyped.getRootCtx(), "found map: " + CANARY_APIKEY))
+    // A credential mistyped as a map is rejected by validation, whose message
+    // quotes the value it rejected.
+    val rejected =
+      try {
+        new ${SDK}(offline(om("apikey" -> om("value" -> CANARY_APIKEY),
+          "clean" -> om("values" -> CANARY_VALUE))))
+        null
+      }
+      catch { case e: RuntimeException => e }
+    rep.check("clean.mistyped", rejected != null, "a credential mistyped as a map should be rejected")
+    if (rejected != null) collect(sinks, "rejected", rejected)
 
     // An exception a feature hook throws, quoting the request, skips makeError.
     for (unexpected <- List(false, true)) {

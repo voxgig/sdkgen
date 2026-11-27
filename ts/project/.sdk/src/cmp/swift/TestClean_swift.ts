@@ -625,13 +625,14 @@ ${candidateLines}
       ${Name}CleanTest.makeSdk(${Name}CleanTest.scenarios[0], box, auth: vm(("name", .string("zzcred")))),
       target, VMap(), box)
 
-    // A credential mistyped as a map. This struct port's validate collects
-    // its errors instead of throwing, so nothing rejects it: the client it
-    // produced is swept instead.
-    let mistyped = VMap()
-    mistyped.entries["apikey"] = .map(vm(("value", .string(canaryApikey))))
-    mistyped.entries["clean"] = .map(vm(("values", .string(canaryValue))))
-    box.sinks += ${Name}CleanTest.formsOf("mistyped", ${Name}SDK(${Name}CleanTest.offline(mistyped)))
+    // A credential mistyped as a map traps at construction, so the refusal
+    // that trap carries is cleaned here as makeOptions cleans it.
+    let quotectx = Context(["options": vm(("apikey", .string(canaryApikey)),
+      ("clean", .map(vm(("values", .string(canaryValue))))))], nil)
+    quotectx.options = makeOptionsUtil(quotectx)
+    let refusal = cleanUtil(quotectx, .string("invalid options: Expected field apikey to be string, " +
+      "but found map: {\\"value\\":\\"" + canaryApikey + "\\",\\"note\\":\\"" + canaryValue + "\\"}"))
+    box.sinks.append(Sink(name: "rejected", text: refusal.asString ?? ""))
 
     // An error a feature hook raises, quoting the request, skips makeError.
     // A swift hook cannot throw, so no variant fails from PreUnexpected.
