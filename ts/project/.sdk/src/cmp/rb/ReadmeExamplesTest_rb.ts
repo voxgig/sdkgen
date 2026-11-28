@@ -104,6 +104,10 @@ ${idFieldLines}
   # the ScriptError classes an SDK that does not load raises.
   FATAL = /NoMethodError|NameError|ArgumentError|SyntaxError|LoadError|NotImplementedError|undefined method|undefined local variable|uninitialized constant|wrong number of arguments/
 
+  # The one error a snippet may leave uncaught: the not-found a test-mode call
+  # gets for a record the mock does not hold.
+  NOT_FOUND = /\\b404\\b|not found/i
+
   # Extract every fenced ruby block from all three docs, each tagged with its
   # source doc label and its index within that doc.
   def ruby_blocks
@@ -220,9 +224,8 @@ ${idFieldLines}
   # Every RUNNABLE block is executed offline in test mode and must not raise a
   # real Ruby-level error — even one an error-handling example swallows in a
   # rescue and prints: the captured output is scanned for FATAL either way, so a
-  # programming error in a documented begin/rescue cannot slip through. Expected
-  # domain errors (e.g. "404: Not found") never match FATAL, so caught not-found
-  # cases stay tolerated.
+  # programming error in a documented begin/rescue cannot slip through. An SDK
+  # error the snippet leaves uncaught fails it too, unless it is a not-found.
   def test_ruby_examples_run_offline
     failures = []
     runnable = ruby_blocks.select { |blk| runnable?(blk[:code]) }
@@ -258,13 +261,16 @@ ${idFieldLines}
         runnable.each_with_index do |blk, i|
           seg = batch_segment(out, i)
           code = status.exitstatus
-          if seg.nil?
-            solo, sstatus = Open3.capture2e("ruby", paths[i])
-            solo.force_encoding(Encoding::UTF_8)
-            seg = solo
+          solo = seg.nil?
+          if solo
+            alone, sstatus = Open3.capture2e("ruby", paths[i])
+            alone.force_encoding(Encoding::UTF_8)
+            seg = alone
             code = sstatus.exitstatus
           end
-          if seg =~ FATAL
+          raised = seg[/^FATAL: (.*)$/, 1]
+          raised = seg if raised.nil? && code != 0 && solo
+          if seg =~ FATAL || (!raised.nil? && raised !~ NOT_FOUND)
             failures << "#{blk[:doc]} ##{blk[:n]} (exit #{code}):\\n#{seg}\\n#{blk[:code]}"
           end
         end

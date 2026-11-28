@@ -113,6 +113,10 @@ ${idFieldLines}
     // these two patterns it could not, so a syntax error in a runnable example
     // would have passed both gates.
     private const FATAL = '/(Call to undefined method|Call to undefined function|Call to a member function|ArgumentCountError|Too few arguments|Undefined constant|Uncaught TypeError|ParseError|Parse error|Allowed memory size|Cannot use object of type)/';
+    // The one error a snippet may leave uncaught: the not-found a test-mode
+    // call gets for a record the mock does not hold.
+    private const UNCAUGHT = '/^(?:FATAL: |PHP Fatal error: +Uncaught |Fatal error: +Uncaught )(.*)$/m';
+    private const NOT_FOUND = '/\\b404\\b|not found/i';
 
     // The three documentation sources this gate covers.
     private function docs(): array
@@ -329,8 +333,8 @@ ${'' === link ? '' : `            'root README' => __DIR__ . '/../${link}',
      * real PHP-level error — even one an error-handling example swallows in a
      * catch (Throwable) and echoes via getMessage(): the captured output is
      * scanned for FATAL either way, so a programming error in a documented
-     * try/catch cannot slip through. Expected domain errors (e.g. "404: Not
-     * found") never match FATAL, so caught not-found cases stay tolerated.
+     * try/catch cannot slip through. An SDK error the snippet leaves uncaught
+     * fails it too, unless it is a not-found.
      */
     public function test_php_examples_run_offline(): void
     {
@@ -386,7 +390,9 @@ ${'' === link ? '' : `            'root README' => __DIR__ . '/../${link}',
                     [$seg, $src] = $this->runOutput('php ' . escapeshellarg($paths[$i]));
                     $rc = $src;
                 }
-                if (preg_match(self::FATAL, $seg) === 1) {
+                $uncaught = preg_match(self::UNCAUGHT, $seg, $raised) === 1 &&
+                    preg_match(self::NOT_FOUND, $raised[1]) !== 1;
+                if (preg_match(self::FATAL, $seg) === 1 || $uncaught) {
                     $failures[] = $blk['doc'] . ' #' . $blk['n'] . ' (exit ' . $rc . "):\\n" . $seg . "\\n" . $blk['code'];
                 }
             }
@@ -422,6 +428,9 @@ ${'' === link ? '' : `            'root README' => __DIR__ . '/../${link}',
                 $tail = '';
             }
             $window = $tail . $chunk;
+            if (preg_match(self::UNCAUGHT, $chunk) === 1) {
+                $summary .= "\\n" . substr(trim($chunk), 0, 512) . "\\n";
+            }
             if (!$reported && preg_match(self::FATAL, $window, $error, PREG_OFFSET_CAPTURE)) {
                 $summary .= "\\n" . substr($window, max(0, $error[0][1] - 100), 512) . "\\n";
                 $reported = true;

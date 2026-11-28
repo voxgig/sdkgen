@@ -277,11 +277,13 @@ ${'' === link ? '' : `		{"root README", filepath.Join(testDir, "..", ${link.spli
 }
 
 // runProgs executes each test-mode program variant with \`go run\` and reports
-// a genuine runtime panic (nil pointer / nil map / index / interface
-// conversion). A tolerated not-found domain error (panic(err) on an offline
-// fixture miss) is not a failure. A run-variant that fails to even compile is
-// skipped — the documented program already passed the strict build check, so
-// a rewrite artefact must not manufacture a false failure.
+// a panic: a runtime one (nil pointer / nil map / index / interface
+// conversion), or an SDK error other than the not-found a test-mode call gets
+// for a record the mock does not hold. A run-variant that fails to even
+// compile is skipped — the documented program already passed the strict build
+// check, so a rewrite artefact must not manufacture a false failure.
+var notFoundPanic = regexp.MustCompile(\`(?im)^panic: .*(\\b404\\b|not found)\`)
+
 func runProgs(moduleRoot string, dirs []string) string {
 	runtimeSigs := []string{
 		"runtime error",
@@ -310,7 +312,10 @@ func runProgs(moduleRoot string, dirs []string) string {
 					"(nil / type bug in a documented call):\\n" + s
 			}
 		}
-		// Domain-error panic (e.g. offline fixture miss) — tolerated.
+		if !notFoundPanic.MatchString(s) {
+			return "README go complete program panicked with an error a " +
+				"test-mode call cannot get (only a not-found is expected):\\n" + s
+		}
 	}
 	return ""
 }

@@ -351,7 +351,7 @@ src/cmp/csharp/ReadmeTopTest_csharp.ts 1719680896a3
 src/cmp/csharp/Schema_csharp.ts a898466bc43d
 src/cmp/csharp/SdkError_csharp.ts 1cd61a4cfec7
 src/cmp/csharp/TestClean_csharp.ts 908b8d3243fe
-src/cmp/csharp/TestDirect_csharp.ts ac236ada7f7a
+src/cmp/csharp/TestDirect_csharp.ts 495875dc7f6b
 src/cmp/csharp/TestEntity_csharp.ts c37880a70a00
 src/cmp/csharp/Test_csharp.ts 881ebab279a4
 src/cmp/csharp/fragment/Entity.fragment.cs 2e98f8d7683d
@@ -520,7 +520,7 @@ src/cmp/go/Main_go.ts 43996c455807
 src/cmp/go/Package_go.ts 111b2b904994
 src/cmp/go/PrepareAuth_go.ts 683ef17e720b
 src/cmp/go/ReadmeEntity_go.ts 95f84755fcee
-src/cmp/go/ReadmeExamplesTest_go.ts 294ec080c4a7
+src/cmp/go/ReadmeExamplesTest_go.ts b99cde62a8ed
 src/cmp/go/ReadmeExplanation_go.ts beb59ccca103
 src/cmp/go/ReadmeHowto_go.ts bd96839bc421
 src/cmp/go/ReadmeInstall_go.ts eebf5bfe33ae
@@ -533,7 +533,7 @@ src/cmp/go/ReadmeTopQuick_go.ts 083d28f38af6
 src/cmp/go/ReadmeTopTest_go.ts 91b120dc85f3
 src/cmp/go/Schema_go.ts c6b7e375dbfc
 src/cmp/go/TestClean_go.ts 1ac7c7dabfb8
-src/cmp/go/TestDirect_go.ts 0e829bff5a65
+src/cmp/go/TestDirect_go.ts 638be21ddbf3
 src/cmp/go/TestEntity_go.ts 6c2f224757e2
 src/cmp/go/Test_go.ts 836686c64aee
 src/cmp/go/fragment/Entity.fragment.go cb3091e7205a
@@ -669,7 +669,7 @@ src/cmp/java/ReadmeTopTest_java.ts 145149d54b4b
 src/cmp/java/Schema_java.ts b0793859cf67
 src/cmp/java/SdkError_java.ts 2957202451b0
 src/cmp/java/TestClean_java.ts d0e40d0100bb
-src/cmp/java/TestDirect_java.ts 017c6f4644ba
+src/cmp/java/TestDirect_java.ts 6a4c9764af8f
 src/cmp/java/TestEntity_java.ts 5675b2e02b09
 src/cmp/java/Test_java.ts 941460b7f312
 src/cmp/java/fragment/Entity.fragment.java 4a531d0e0922
@@ -786,7 +786,7 @@ src/cmp/js/Schema_js.ts a94653832d67
 src/cmp/js/SdkError_js.ts c3c526f2b624
 src/cmp/js/TestClean_js.ts 1cbdad6e5d0c
 src/cmp/js/TestDefinition_js.ts 9bd45df6b9d9
-src/cmp/js/TestDirect_js.ts e2d9ae50a490
+src/cmp/js/TestDirect_js.ts 672b70121a20
 src/cmp/js/TestEntity_js.ts 36087586e5ac
 src/cmp/js/TestLive_js.ts cadb8d1470ce
 src/cmp/js/TestMain_js.ts 8b45d4d8db1a
@@ -862,7 +862,7 @@ tm/js/test/feature/Corpus.test.js 2a52c5ba2b15
 tm/js/test/feature/harness.js 863ebec3d3af
 tm/js/test/live-contract.js 348bc8916e69
 tm/js/test/live-entity.js 65f42e90b65d
-tm/js/test/live-runner.js 7f5a2e172192
+tm/js/test/live-runner.js 815b06d9f0f0
 tm/js/test/live-scenarios.js 3d82fe88e2ab
 tm/js/test/netsim.test.js 11a4e4a385fa
 tm/js/test/omni.js 4cbe528e8289
@@ -909,7 +909,7 @@ src/cmp/kotlin/ReadmeTopTest_kotlin.ts 6707235865eb
 src/cmp/kotlin/Schema_kotlin.ts 4ad41ad6b320
 src/cmp/kotlin/SdkError_kotlin.ts dc0cd7ddcc31
 src/cmp/kotlin/TestClean_kotlin.ts 2feea2321c53
-src/cmp/kotlin/TestDirect_kotlin.ts 5ac5800688d1
+src/cmp/kotlin/TestDirect_kotlin.ts 08382595451c
 src/cmp/kotlin/TestEntity_kotlin.ts ae045b3f0bc7
 src/cmp/kotlin/Test_kotlin.ts 322f28ee5f6e
 src/cmp/kotlin/fragment/Entity.fragment.kt 39df6554e3aa
@@ -990,7 +990,7 @@ src/cmp/lua/Main_lua.ts 5720ea083eaa
 src/cmp/lua/Package_lua.ts d25412b412a6
 src/cmp/lua/PrepareAuth_lua.ts c43d35034fca
 src/cmp/lua/ReadmeEntity_lua.ts 8243c4f2ab88
-src/cmp/lua/ReadmeExamplesTest_lua.ts 6401e07075ab
+src/cmp/lua/ReadmeExamplesTest_lua.ts c65029b6058f
 src/cmp/lua/ReadmeExplanation_lua.ts 92961440f875
 src/cmp/lua/ReadmeHowto_lua.ts 72d028e63109
 src/cmp/lua/ReadmeInstall_lua.ts 7b73e18637c2
@@ -1003,7 +1003,7 @@ src/cmp/lua/ReadmeTopQuick_lua.ts 6a5f49d17ba0
 src/cmp/lua/ReadmeTopTest_lua.ts a5647e458051
 src/cmp/lua/Schema_lua.ts e64ff9cff3b1
 src/cmp/lua/TestClean_lua.ts 9096c8f38a40
-src/cmp/lua/TestDirect_lua.ts 9a6d2e08b575
+src/cmp/lua/TestDirect_lua.ts 24a0315b486d
 src/cmp/lua/TestEntity_lua.ts 870d77392b0d
 src/cmp/lua/Test_lua.ts c206f43dff79
 src/cmp/lua/fragment/Entity.fragment.lua e2aa22ca69c1
@@ -1156,7 +1156,7 @@ src/cmp/perl/Main_perl.ts 1680b8ede703
 src/cmp/perl/Package_perl.ts d2ec55eddbfc
 src/cmp/perl/PrepareAuth_perl.ts 9346cbd0217d
 src/cmp/perl/ReadmeEntity_perl.ts e6d82c15c6a6
-src/cmp/perl/ReadmeExamplesTest_perl.ts 73bd7652cc3a
+src/cmp/perl/ReadmeExamplesTest_perl.ts 8dc7b4c6b007
 src/cmp/perl/ReadmeExplanation_perl.ts 955c9fd61eee
 src/cmp/perl/ReadmeHowto_perl.ts a32492b0e8b6
 src/cmp/perl/ReadmeInstall_perl.ts 911456ae0bbe
@@ -1169,7 +1169,7 @@ src/cmp/perl/ReadmeTopQuick_perl.ts d62342a32c6d
 src/cmp/perl/ReadmeTopTest_perl.ts 950f8286521b
 src/cmp/perl/Schema_perl.ts 0591817e7773
 src/cmp/perl/TestClean_perl.ts 1eaa615e94ab
-src/cmp/perl/TestDirect_perl.ts a7a21fcef4d1
+src/cmp/perl/TestDirect_perl.ts 0ac77492224e
 src/cmp/perl/TestEntity_perl.ts 70a4695c5219
 src/cmp/perl/Test_perl.ts cb7b4d57d5d1
 src/cmp/perl/fragment/Entity.fragment.pm 411a33ac5e79
@@ -1260,21 +1260,21 @@ src/cmp/php/MainEntity_php.ts 63d270027217
 src/cmp/php/Main_php.ts bf067e76b22d
 src/cmp/php/Package_php.ts d6e54478a53a
 src/cmp/php/PrepareAuth_php.ts 6d7420c3deff
-src/cmp/php/ReadmeEntity_php.ts fc12bc4ec544
-src/cmp/php/ReadmeExamplesTest_php.ts af084114f216
+src/cmp/php/ReadmeEntity_php.ts dde2a91a3cdf
+src/cmp/php/ReadmeExamplesTest_php.ts 2e144e9b718b
 src/cmp/php/ReadmeExplanation_php.ts 7fe26ca80832
 src/cmp/php/ReadmeHowto_php.ts 9e284be1d688
 src/cmp/php/ReadmeInstall_php.ts 3d4e0d182519
 src/cmp/php/ReadmeIntro_php.ts 84c8a27cb7f0
 src/cmp/php/ReadmeModel_php.ts ce2d3c499c19
 src/cmp/php/ReadmeQuick_php.ts c24fbda6b653
-src/cmp/php/ReadmeRef_php.ts efd4dc0df313
+src/cmp/php/ReadmeRef_php.ts 82c7d85d1055
 src/cmp/php/ReadmeTopHowto_php.ts af2e65c4f889
 src/cmp/php/ReadmeTopQuick_php.ts deaa8e8f81ec
 src/cmp/php/ReadmeTopTest_php.ts c1a4a8bb5d36
 src/cmp/php/Schema_php.ts 247e70d3a652
 src/cmp/php/TestClean_php.ts da432eaabef3
-src/cmp/php/TestDirect_php.ts dca23974f10d
+src/cmp/php/TestDirect_php.ts d05481e23b21
 src/cmp/php/TestEntity_php.ts 3d6ea349c73c
 src/cmp/php/Test_php.ts 4b04d7202c7a
 src/cmp/php/fragment/Entity.fragment.php 7920096057e7
@@ -1376,7 +1376,7 @@ src/cmp/py/ReadmeTopQuick_py.ts b5e279bf8e1b
 src/cmp/py/ReadmeTopTest_py.ts 8b84dccc74bc
 src/cmp/py/Schema_py.ts ec7b0acb681d
 src/cmp/py/TestClean_py.ts 3d1080c2978e
-src/cmp/py/TestDirect_py.ts bc7512dcac9e
+src/cmp/py/TestDirect_py.ts dd22896ff49b
 src/cmp/py/TestEntity_py.ts cb226403dc1e
 src/cmp/py/Test_py.ts 637c586815a4
 src/cmp/py/fragment/Entity.fragment.py 4acb0f056802
@@ -1495,7 +1495,7 @@ src/cmp/rb/Main_rb.ts 412829e0209b
 src/cmp/rb/Package_rb.ts 2391c7fb8c9b
 src/cmp/rb/PrepareAuth_rb.ts 70e76b6cbff5
 src/cmp/rb/ReadmeEntity_rb.ts f58dd5220e4b
-src/cmp/rb/ReadmeExamplesTest_rb.ts 278bd2847686
+src/cmp/rb/ReadmeExamplesTest_rb.ts 87f8179fddfa
 src/cmp/rb/ReadmeExplanation_rb.ts c2a7bad0e0ad
 src/cmp/rb/ReadmeHowto_rb.ts 06c58fe0f35b
 src/cmp/rb/ReadmeInstall_rb.ts 9b902d4a86c9
@@ -1508,7 +1508,7 @@ src/cmp/rb/ReadmeTopQuick_rb.ts ee0c8f625ccf
 src/cmp/rb/ReadmeTopTest_rb.ts abcd96aab99b
 src/cmp/rb/Schema_rb.ts 278129f12df8
 src/cmp/rb/TestClean_rb.ts 0505fe82866a
-src/cmp/rb/TestDirect_rb.ts c155b8ae6dfc
+src/cmp/rb/TestDirect_rb.ts 2c1ba7b5178d
 src/cmp/rb/TestEntity_rb.ts b9fa58b7ed9f
 src/cmp/rb/Test_rb.ts a98c4dcbd2fb
 src/cmp/rb/fragment/Entity.fragment.rb 0c5ea869f05b
@@ -1615,7 +1615,7 @@ src/cmp/rust/ReadmeTopTest_rust.ts caefcf02393d
 src/cmp/rust/Schema_rust.ts 62516d49914a
 src/cmp/rust/SdkError_rust.ts 44f812a8460e
 src/cmp/rust/TestClean_rust.ts fc4abc44dcba
-src/cmp/rust/TestDirect_rust.ts f857617bc580
+src/cmp/rust/TestDirect_rust.ts 8ec3412c870c
 src/cmp/rust/TestEntity_rust.ts 62cf39216180
 src/cmp/rust/Test_rust.ts bacb4080dc83
 src/cmp/rust/fragment/Entity.fragment.rs cc4d95512634
@@ -2002,7 +2002,7 @@ src/cmp/ts/Schema_ts.ts 0797698d1129
 src/cmp/ts/SdkError_ts.ts 699cd45f2bf3
 src/cmp/ts/TestClean_ts.ts 67db3913f354
 src/cmp/ts/TestDefinition_ts.ts f75c97be6281
-src/cmp/ts/TestDirect_ts.ts 333ea0614ee8
+src/cmp/ts/TestDirect_ts.ts 9b5c2d270c83
 src/cmp/ts/TestEntity_ts.ts 2d6b7747910c
 src/cmp/ts/TestLive_ts.ts 9f9b5788f83f
 src/cmp/ts/TestMain_ts.ts 8b45d4d8db1a
@@ -2079,7 +2079,7 @@ tm/ts/test/feature/Corpus.test.ts dac800f26785
 tm/ts/test/feature/harness.ts 4989033b7298
 tm/ts/test/live-contract.ts 54ee4d2e6fe6
 tm/ts/test/live-entity.ts 8746be16e63b
-tm/ts/test/live-runner.ts b83964e7f843
+tm/ts/test/live-runner.ts 4e9bd0e296d5
 tm/ts/test/live-scenarios.ts 3543313296c4
 tm/ts/test/netsim.test.ts 350539c6a30b
 tm/ts/test/omni.test.ts 3a59ba8a1d8c

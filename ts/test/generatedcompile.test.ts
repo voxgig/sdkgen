@@ -10352,6 +10352,9 @@ const README_LANES: {
   // The module every example loads, and what the suite reports when it does not parse.
   entry: RegExp,
   unloaded: RegExp,
+  // A runnable block whose load the runtime refuses, left uncaught; go's
+  // program imports the module its README does.
+  refused: (readme: string) => string,
 }[] = [
   {
     target: 'rb',
@@ -10364,6 +10367,7 @@ const README_LANES: {
       'puts client.class\n```',
     entry: /^[^/]+_sdk\.rb$/,
     unloaded: /SyntaxError/,
+    refused: () => '```ruby\nclient = MultifonClientSDK.test\nclient.Planet.load({})\n```',
   },
   {
     target: 'go',
@@ -10378,6 +10382,9 @@ const README_LANES: {
     },
     entry: /^[^/]+(?<!_test)\.go$/,
     unloaded: /syntax error/,
+    refused: (readme) => '```go\npackage main\n\nimport (\n\t' + /^\s*(sdk "[^"]+")$/m.exec(readme)![1] +
+      '\n)\n\nfunc main() {\n\tclient := sdk.TestSDK(nil, nil)\n' +
+      '\tif _, err := client.Planet(nil).Load(map[string]any{}, nil); err != nil {\n\t\tpanic(err)\n\t}\n}\n```',
   },
   {
     target: 'lua',
@@ -10391,6 +10398,8 @@ const README_LANES: {
     },
     entry: /^[^/]+_sdk\.lua$/,
     unloaded: /error loading module/,
+    refused: () => '```lua\nlocal client = MultifonClientSDK.test()\nlocal _, err = client:Planet():load({})\n' +
+      'if err then error(err) end\n```',
   },
   {
     target: 'py',
@@ -10404,6 +10413,7 @@ const README_LANES: {
       'print(client.__class__.__name__)\n```',
     entry: /^(?!test\/)[^/]+\/__init__\.py$/,
     unloaded: /SyntaxError/,
+    refused: () => '```python\nclient = MultifonClientSDK.test()\nclient.Planet().load({})\n```',
   },
   {
     target: 'perl',
@@ -10418,6 +10428,7 @@ const README_LANES: {
       'print ref($client), "\\n";\n```',
     entry: /^lib\/[^/]+SDK\.pm$/,
     unloaded: /syntax error/,
+    refused: () => '```perl\nmy $client = MultifonClientSDK->test();\n$client->Planet->load({});\n```',
   },
   {
     target: 'php',
@@ -10429,6 +10440,7 @@ const README_LANES: {
       'echo get_class($client), "\\n";\n```',
     entry: /^[^/]+_sdk\.php$/,
     unloaded: /Unmatched '\)'|syntax error|ParseError/,
+    refused: () => '```php\n<?php\n$client = MultifonClientSDK::test();\n$client->Planet()->load([]);\n```',
   },
 ]
 
@@ -10575,6 +10587,26 @@ describe('the README examples run for a slug carrying the word client', () => {
         await readmeLane(t, lane, lane.target + '-basic-query', BASIC_QUERY, /APIKEY/,
           'constructor with its key and no secret', /^(?=[\s\S]*APIKEY)(?![\s\S]*SECRET)/)
       })
+
+    test(lane.target + ': the README examples fail for a load the runtime refuses', async (t) => {
+      const sdkroot = Path.join(tmp, lane.target + '-refused', lane.target)
+      const files = await generateTo(lane.target, sdkroot, undefined, undefined,
+        { name: README_SLUG, top: true })
+      Fs.appendFileSync(Path.join(sdkroot, 'README.md'), '\n' + lane.refused(String(files['README.md'])) + '\n')
+
+      const cmd = lane.command()
+      if (null == cmd) {
+        return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+      }
+      const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+      if (ran.unlaunchable) {
+        return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+      }
+      ok(!ran.ok, lane.target + ': the README examples passed a load the runtime refuses:\n' +
+        tail(ran.out))
+      ok(/URL path has no value|no endpoint|url_param_missing/i.test(ran.out), lane.target +
+        ': the README examples failed, but not on the refused load:\n' + tail(ran.out, 60))
+    })
 
     // `)(` parses in no target.
     test(lane.target + ': the README examples fail for an SDK that does not load', async (t) => {
