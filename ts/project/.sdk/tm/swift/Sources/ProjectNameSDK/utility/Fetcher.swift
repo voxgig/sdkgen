@@ -320,7 +320,17 @@ private func sendOnce(_ fullurl: String, _ fetchdef: VMap, _ trust: TlsTrust?) t
     box.data = d; box.resp = r; box.err = e; sem.signal()
   }
   task.resume()
-  sem.wait()
+  if let signal = gp(fetchdef, "signal").asNative as? () -> Bool {
+    while sem.wait(timeout: .now() + .milliseconds(10)) == .timedOut {
+      if signal() {
+        task.cancel()
+        sem.wait()
+        break
+      }
+    }
+  } else {
+    sem.wait()
+  }
 
   if let e = box.err { throw e }
 

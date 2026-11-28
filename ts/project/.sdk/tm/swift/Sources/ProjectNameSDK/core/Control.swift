@@ -10,6 +10,11 @@ public final class Control {
   public var explain: VMap? = nil
   public var actor: String = ""
   public var paging: VMap? = nil
+  // Cancels the request: true once cancelled. A Task bridges its own cancel
+  // to it with withTaskCancellationHandler.
+  public var signal: (() -> Bool)? = nil
+
+  public var cancelled: Bool { signal?() == true }
 
   public init() {}
 }

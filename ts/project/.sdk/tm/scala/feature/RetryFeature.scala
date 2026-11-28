@@ -36,14 +36,14 @@ class RetryFeature extends BaseFeature("retry", "0.0.1", true) {
       try res = inner(ctx, url, fetchdef)
       catch { case e: RuntimeException => err = e }
 
-      if (!retryable(res, err) || attempt >= max) {
+      if (FeatureOptions.fcancelled(fetchdef) || !retryable(res, err) || attempt >= max) {
         if (err != null) throw err
         return res
       }
 
       val wait = backoff(res, attempt, minDelay, maxDelay, factor)
       track(attempt + 1, res, err, wait)
-      sleep(wait)
+      sleep(ctx, fetchdef, wait)
       attempt += 1
     }
     null
@@ -81,9 +81,10 @@ class RetryFeature extends BaseFeature("retry", "0.0.1", true) {
   private def retryAfter(res: Object): Int =
     RetryFeature.retryAfterMs(FeatureOptions.fresHeader(res, "retry-after"), System.currentTimeMillis())
 
-  private def sleep(ms: Int): Unit = {
-    if (ms <= 0) return
-    FeatureOptions.foptSleep(this.options).accept(ms)
+  private def sleep(ctx: Context, fetchdef: JMap[String, Object], ms: Int): Unit = {
+    if (FeatureOptions.fwait(this.options, fetchdef, ms)) {
+      throw ctx.makeError("request_aborted", "request aborted")
+    }
   }
 
   private def track(attempt: Int, res: Object, err: RuntimeException, wait: Int): Unit = {

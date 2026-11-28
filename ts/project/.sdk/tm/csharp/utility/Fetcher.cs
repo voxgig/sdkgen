@@ -324,7 +324,9 @@ public static partial class SdkUtility
         }
 
         // A bound in milliseconds, for a caller beneath the timeout feature.
-        using var bound = new System.Threading.CancellationTokenSource();
+        using var bound = fetchdef.GetValueOrDefault("signal") is CancellationToken signal
+            ? CancellationTokenSource.CreateLinkedTokenSource(signal)
+            : new CancellationTokenSource();
         if (Helpers.ToInt(fetchdef.GetValueOrDefault("timeout")) is var ms && 0 < ms)
         {
             bound.CancelAfter(ms);

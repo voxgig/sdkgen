@@ -77,6 +77,10 @@ public class Context
             {
                 Ctrl.Paging = pm;
             }
+            if (cm.TryGetValue("signal", out var s) && s is CancellationToken token)
+            {
+                Ctrl.Signal = token;
+            }
         }
         else if (rawctrl is Control ctrl)
         {

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"math/rand"
@@ -85,6 +86,9 @@ func NewContext(ctxmap map[string]any, basectx *Context) *Context {
 				if pm, ok := p.(map[string]any); ok {
 					ctx.Ctrl.Paging = pm
 				}
+			}
+			if s, ok := cm["signal"].(context.Context); ok {
+				ctx.Ctrl.Signal = s
 			}
 		} else if ctrl, ok := c.(*Control); ok {
 			ctx.Ctrl = ctrl

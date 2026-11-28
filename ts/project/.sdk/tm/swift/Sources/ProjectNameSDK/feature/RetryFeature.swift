@@ -56,7 +56,7 @@ public final class RetryFeature: BaseFeature {
         err = error
       }
 
-      if !retryable(res, err) || attempt >= max {
+      if fcancelled(fetchdef) || !retryable(res, err) || attempt >= max {
         // Out of attempts (or not retryable): return the last response as-is
         // (or rethrow) to preserve pipeline semantics.
         if let err = err {
@@ -67,7 +67,7 @@ public final class RetryFeature: BaseFeature {
 
       let wait = backoff(res, attempt, minDelay, maxDelay, factor)
       track(attempt + 1, res, err, wait)
-      sleepMs(wait)
+      try sleepMs(ctx, fetchdef, wait)
       attempt += 1
     }
   }
@@ -160,11 +160,10 @@ public final class RetryFeature: BaseFeature {
     return Int(Swift.min(Int64(Int32.max), Swift.max(0, at - now)))
   }
 
-  private func sleepMs(_ ms: Int) {
-    if ms <= 0 {
-      return
+  private func sleepMs(_ ctx: Context, _ fetchdef: VMap, _ ms: Int) throws {
+    if fwait(options, fetchdef, ms) {
+      throw ctx.makeError("request_aborted", "request aborted")
     }
-    foptSleep(options)(ms)
   }
 
   private func track(_ attempt: Int, _ res: Value, _ err: Error?, _ wait: Int) {

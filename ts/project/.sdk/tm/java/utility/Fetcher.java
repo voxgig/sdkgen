@@ -23,7 +23,13 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.BiFunction;
 import java.util.function.Supplier;
 import java.util.zip.GZIPInputStream;
@@ -48,6 +54,27 @@ public final class Fetcher {
   // key pools across calls. None follows a redirect: followRedirects does.
   private static final ConcurrentHashMap<String, HttpClient> CLIENTS =
       new ConcurrentHashMap<>();
+
+  // The asynchronous send, cancelled once the caller's signal is done.
+  private static HttpResponse<String> sendUntil(HttpClient client, HttpRequest req,
+      Future<?> signal) throws Exception {
+    CompletableFuture<HttpResponse<String>> pending = client.sendAsync(req, decodedText());
+    while (true) {
+      if (signal.isDone()) {
+        pending.cancel(true);
+        throw new CancellationException("request aborted");
+      }
+      try {
+        return pending.get(10, TimeUnit.MILLISECONDS);
+      }
+      catch (TimeoutException e) {
+        // Still in flight: look at the signal again.
+      }
+      catch (ExecutionException e) {
+        throw e.getCause() instanceof Exception ? (Exception) e.getCause() : e;
+      }
+    }
+  }
 
   private static HttpClient clientFor(Map<String, Object> fetchdef, String[] trust) {
     Object praw = fetchdef.get("proxy");
@@ -360,8 +387,14 @@ public final class Fetcher {
     }
 
     HttpResponse<String> resp;
+    Object signal = fetchdef.get("signal");
     try {
-      resp = clientFor(fetchdef, trust).send(reqb.build(), decodedText());
+      if (signal instanceof Future) {
+        resp = sendUntil(clientFor(fetchdef, trust), reqb.build(), (Future<?>) signal);
+      }
+      else {
+        resp = clientFor(fetchdef, trust).send(reqb.build(), decodedText());
+      }
     }
     catch (Exception e) {
       throw new RuntimeException("fetch: " + e.getMessage(), e);

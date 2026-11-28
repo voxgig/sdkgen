@@ -375,15 +375,41 @@ public class FeatureCorpusTest {
   }
 
   /**
-   * One step: it may wait, may add request headers, and may pass `args` as
-   * the first argument. A `stream` step reads the operation through
-   * stream(), and `items` is how many it yields.
+   * One step: it may wait, may add request headers, may cancel its call
+   * `cancel` ms after it starts, and may pass `args` as the first argument.
+   * A `stream` step reads the operation through stream(), and `items` is
+   * how many it yields. The call must settle `within` ms of its start.
    */
   private static Object step(ProjectNameSDK client, Op op, Map<String, Object> step,
       Map<String, Object> ctrl) throws Exception {
     if (step.get("wait") instanceof Number) {
       Thread.sleep(((Number) step.get("wait")).longValue());
     }
+    long started = System.nanoTime();
+    if (step.get("cancel") instanceof Number) {
+      java.util.concurrent.CompletableFuture<Object> signal =
+          new java.util.concurrent.CompletableFuture<>();
+      java.util.concurrent.CompletableFuture.delayedExecutor(
+          ((Number) step.get("cancel")).longValue(), java.util.concurrent.TimeUnit.MILLISECONDS)
+          .execute(() -> signal.cancel(true));
+      Map<String, Object> withsignal = new LinkedHashMap<>(ctrl);
+      withsignal.put("signal", signal);
+      ctrl = withsignal;
+    }
+    try {
+      return stepCall(client, op, step, ctrl);
+    }
+    finally {
+      long took = (System.nanoTime() - started) / 1_000_000L;
+      if (step.get("within") instanceof Number && took > ((Number) step.get("within")).longValue()) {
+        throw new IllegalStateException(op.key + ": settled after " + took + " ms, want within " +
+            step.get("within") + " ms");
+      }
+    }
+  }
+
+  private static Object stepCall(ProjectNameSDK client, Op op, Map<String, Object> step,
+      Map<String, Object> ctrl) throws Exception {
     Map<String, Object> args = step.get("args") instanceof Map
         ? (Map<String, Object>) step.get("args") : new LinkedHashMap<>();
     if (Boolean.TRUE.equals(step.get("stream"))) {

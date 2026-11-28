@@ -45,16 +45,11 @@ public class RatelimitFeature extends BaseFeature {
     final Utility.FetcherFn inner = ctx.utility.fetcher;
 
     ctx.utility.fetcher = (ctx2, url, fetchdef) -> {
-      acquire();
+      if (FeatureOptions.fwait(this.options, fetchdef, reserve())) {
+        throw ctx2.makeError("request_aborted", "request aborted");
+      }
       return inner.fetch(ctx2, url, fetchdef);
     };
-  }
-
-  private void acquire() {
-    int wait = reserve();
-    if (wait > 0) {
-      FeatureOptions.foptSleep(this.options).accept(wait);
-    }
   }
 
   // Refill, then reserve this call's token before any wait, under the lock:

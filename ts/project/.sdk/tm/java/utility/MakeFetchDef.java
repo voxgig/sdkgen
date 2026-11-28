@@ -32,6 +32,9 @@ final class MakeFetchDef {
     fetchdef.put("url", url);
     fetchdef.put("method", spec.method);
     fetchdef.put("headers", spec.headers);
+    if (ctx.ctrl != null && ctx.ctrl.signal != null) {
+      fetchdef.put("signal", ctx.ctrl.signal);
+    }
 
     if (spec.body != null) {
       fetchdef.put("body", Media.requestBody(ctx.point, spec.body));

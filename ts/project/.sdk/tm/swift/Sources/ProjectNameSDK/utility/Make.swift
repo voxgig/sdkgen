@@ -339,6 +339,9 @@ func makeFetchDefUtil(_ ctx: Context) throws -> VMap {
   fetchdef.entries["url"] = .string(url)
   fetchdef.entries["method"] = .string(spec.method)
   fetchdef.entries["headers"] = .map(spec.headers)
+  if let signal = ctx.ctrl.signal {
+    fetchdef.entries["signal"] = .nat(signal)
+  }
 
   if !isNil(spec.body) {
     fetchdef.entries["body"] = requestBody(ctx.point, spec.body)
@@ -381,12 +384,19 @@ func makeRequestUtil(_ ctx: Context) throws -> Response {
   var fetched: Value = .noval
   var fetchErr: Error? = nil
   do {
+    if ctx.ctrl.cancelled {
+      throw ctx.makeError("request_aborted", "request aborted")
+    }
     fetched = try utility.fetcher(ctx, url, fetchdef)
   } catch {
     fetchErr = error
   }
 
-  if let fe = fetchErr {
+  // A request that failed once its signal cancelled failed because of it,
+  // whatever the transport threw for it.
+  if fetchErr != nil && ctx.ctrl.cancelled {
+    response.err = ctx.makeError("request_aborted", "request aborted")
+  } else if let fe = fetchErr {
     response.err = fe
   } else if isNil(fetched) {
     let m = VMap()

@@ -621,6 +621,7 @@ object MakeFetchDef {
     fetchdef.put("url", url)
     fetchdef.put("method", spec.method)
     fetchdef.put("headers", spec.headers)
+    if (ctx.ctrl != null && ctx.ctrl.signal != null) fetchdef.put("signal", ctx.ctrl.signal)
 
     if (spec.body != null) {
       fetchdef.put("body", Media.requestBody(ctx.point, spec.body))
@@ -657,10 +658,16 @@ object MakeRequest {
     val url = fetchdef.get("url")
     var fetched: Object = null
     var fetchErr: RuntimeException = null
-    try fetched = utility.fetcher(ctx, url match { case s: String => s; case _ => "" }, fetchdef)
+    try {
+      if (ctx.ctrl.cancelled) throw ctx.makeError("request_aborted", "request aborted")
+      fetched = utility.fetcher(ctx, url match { case s: String => s; case _ => "" }, fetchdef)
+    }
     catch { case err: RuntimeException => fetchErr = err }
 
-    if (fetchErr != null) response.err = fetchErr
+    // A request that failed once its signal was done failed because of it,
+    // whatever the transport threw for it.
+    if (fetchErr != null && ctx.ctrl.cancelled) response.err = ctx.makeError("request_aborted", "request aborted")
+    else if (fetchErr != null) response.err = fetchErr
     else if (fetched == null) {
       val resmap = new LinkedHashMap[String, Object]()
       resmap.put("err", ctx.makeError("request_no_response", "response: undefined"))

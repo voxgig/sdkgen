@@ -193,6 +193,7 @@ fun makeFetchDef(ctx: Context): MutableMap<String, Any?> {
   fetchdef["url"] = url
   fetchdef["method"] = spec.method
   fetchdef["headers"] = spec.headers
+  ctx.ctrl.signal?.let { fetchdef["signal"] = it }
 
   val body = spec.body
   if (body != null) {

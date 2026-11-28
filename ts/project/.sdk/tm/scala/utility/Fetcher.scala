@@ -21,6 +21,24 @@ object Fetcher {
   // key pools across calls. None follows a redirect: followRedirects does.
   private val clients = new ConcurrentHashMap[String, HttpClient]()
 
+  // The asynchronous send, cancelled once the caller's signal is done.
+  private def sendUntil(client: HttpClient, req: HttpRequest,
+      signal: java.util.concurrent.Future[_]): HttpResponse[String] = {
+    val pending = client.sendAsync(req, decodedText())
+    while (true) {
+      if (signal.isDone) {
+        pending.cancel(true)
+        throw new java.util.concurrent.CancellationException("request aborted")
+      }
+      try return pending.get(10, java.util.concurrent.TimeUnit.MILLISECONDS)
+      catch {
+        case _: java.util.concurrent.TimeoutException =>
+        case e: java.util.concurrent.ExecutionException => throw (if (e.getCause != null) e.getCause else e)
+      }
+    }
+    null
+  }
+
   private def clientFor(fetchdef: JMap[String, Object], trust: (String, String)): HttpClient = {
     val proxy = fetchdef.get("proxy") match { case p: String => p; case _ => "" }
     val (pin, ca) = if (trust == null) ("", "") else trust
@@ -276,7 +294,10 @@ object Fetcher {
     }
 
     val resp =
-      try clientFor(fetchdef, trust).send(reqb.build(), decodedText())
+      try fetchdef.get("signal") match {
+        case signal: java.util.concurrent.Future[_] => sendUntil(clientFor(fetchdef, trust), reqb.build(), signal)
+        case _ => clientFor(fetchdef, trust).send(reqb.build(), decodedText())
+      }
       catch { case e: Exception => throw new RuntimeException("fetch: " + e.getMessage, e) }
 
     val headers = new LinkedHashMap[String, Object]()

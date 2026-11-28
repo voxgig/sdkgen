@@ -15,4 +15,11 @@ public class Control {
   public String actor = "";
 
   public Map<String, Object> paging;
+
+  // Cancels the request: done, by cancel or completion, cancels the call.
+  public java.util.concurrent.Future<?> signal;
+
+  public boolean cancelled() {
+    return signal != null && signal.isDone();
+  }
 }

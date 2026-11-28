@@ -30,6 +30,10 @@ func makeFetchDefUtil(ctx *core.Context) (map[string]any, error) {
 		"headers": spec.Headers,
 	}
 
+	if ctx.Ctrl != nil && ctx.Ctrl.Signal != nil {
+		fetchdef["signal"] = ctx.Ctrl.Signal
+	}
+
 	if spec.Body != nil {
 		fetchdef["body"] = requestBody(ctx.Point, spec.Body)
 	}

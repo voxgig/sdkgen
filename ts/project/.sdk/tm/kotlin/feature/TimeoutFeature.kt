@@ -61,7 +61,7 @@ class TimeoutFeature : BaseFeature("timeout", "0.0.1", true) {
     try {
       val remaining = maxOf(0L, deadline - (now.asLong - start))
       val out = try {
-        fut.get(remaining, TimeUnit.MILLISECONDS)
+        await(ctx, fut, remaining, FeatureOptions.fsignal(fetchdef))
       } catch (e: ExecutionException) {
         if (deadline < arrived.get() - start) {
           throw timeout(ctx, deadline)
@@ -77,6 +77,30 @@ class TimeoutFeature : BaseFeature("timeout", "0.0.1", true) {
     } catch (e: InterruptedException) {
       Thread.currentThread().interrupt()
       throw RuntimeException(e)
+    }
+  }
+
+  // The response, or the caller's cancel, whichever comes first.
+  private fun await(ctx: Context, fut: CompletableFuture<Any?>, ms: Long,
+    signal: java.util.concurrent.Future<*>?): Any? {
+    if (signal == null) {
+      return fut.get(ms, TimeUnit.MILLISECONDS)
+    }
+    val end = System.nanoTime() + ms * 1_000_000L
+    while (true) {
+      if (signal.isDone) {
+        fut.cancel(true)
+        throw ctx.makeError("request_aborted", "request aborted")
+      }
+      val left = (end - System.nanoTime()) / 1_000_000L
+      if (left <= 0) {
+        throw TimeoutException()
+      }
+      try {
+        return fut.get(minOf(left, 10L), TimeUnit.MILLISECONDS)
+      } catch (e: TimeoutException) {
+        // Neither yet: look at the signal again.
+      }
     }
   }
 

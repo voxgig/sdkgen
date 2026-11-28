@@ -80,6 +80,10 @@ public class Context {
         if (p instanceof Map) {
           this.ctrl.paging = (Map<String, Object>) p;
         }
+        Object s = cm.get("signal");
+        if (s instanceof java.util.concurrent.Future) {
+          this.ctrl.signal = (java.util.concurrent.Future<?>) s;
+        }
       }
       else if (cv instanceof Control) {
         this.ctrl = (Control) cv;

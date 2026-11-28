@@ -74,7 +74,7 @@ public class TimeoutFeature extends BaseFeature {
       long remaining = Math.max(0L, deadline - (now.getAsLong() - start));
       Object out;
       try {
-        out = fut.get(remaining, TimeUnit.MILLISECONDS);
+        out = await(ctx, fut, remaining, FeatureOptions.fsignal(fetchdef));
       }
       catch (java.util.concurrent.ExecutionException e) {
         if (deadline < arrived.get() - start) {
@@ -93,6 +93,32 @@ public class TimeoutFeature extends BaseFeature {
     catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       throw new RuntimeException(e);
+    }
+  }
+
+  // The response, or the caller's cancel, whichever comes first.
+  private static Object await(Context ctx, CompletableFuture<Object> fut, long ms,
+      java.util.concurrent.Future<?> signal)
+      throws InterruptedException, java.util.concurrent.ExecutionException, TimeoutException {
+    if (signal == null) {
+      return fut.get(ms, TimeUnit.MILLISECONDS);
+    }
+    long end = System.nanoTime() + ms * 1_000_000L;
+    while (true) {
+      if (signal.isDone()) {
+        fut.cancel(true);
+        throw ctx.makeError("request_aborted", "request aborted");
+      }
+      long left = (end - System.nanoTime()) / 1_000_000L;
+      if (left <= 0) {
+        throw new TimeoutException();
+      }
+      try {
+        return fut.get(Math.min(left, 10L), TimeUnit.MILLISECONDS);
+      }
+      catch (TimeoutException e) {
+        // Neither yet: look at the signal again.
+      }
     }
   }
 

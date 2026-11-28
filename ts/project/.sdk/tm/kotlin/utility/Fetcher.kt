@@ -37,6 +37,25 @@ import KOTLINPACKAGE.utility.struct.Struct
 // pools across calls. None follows a redirect: followRedirects does.
 private val clients = ConcurrentHashMap<String, HttpClient>()
 
+// The asynchronous send, cancelled once the caller's signal is done.
+private fun sendUntil(client: HttpClient, req: HttpRequest,
+  signal: java.util.concurrent.Future<*>): HttpResponse<String> {
+  val pending = client.sendAsync(req, decodedText())
+  while (true) {
+    if (signal.isDone) {
+      pending.cancel(true)
+      throw java.util.concurrent.CancellationException("request aborted")
+    }
+    try {
+      return pending.get(10, java.util.concurrent.TimeUnit.MILLISECONDS)
+    } catch (e: java.util.concurrent.TimeoutException) {
+      // Still in flight: look at the signal again.
+    } catch (e: java.util.concurrent.ExecutionException) {
+      throw e.cause ?: e
+    }
+  }
+}
+
 private fun clientFor(fetchdef: MutableMap<String, Any?>, trust: Pair<String, String>?): HttpClient {
   val praw = fetchdef["proxy"]
   val proxy = if (praw is String) praw else ""
@@ -321,7 +340,12 @@ private fun fetchOnce(
 
   val resp: HttpResponse<String>
   try {
-    resp = clientFor(fetchdef, trust).send(reqb.build(), decodedText())
+    val signal = fetchdef["signal"]
+    resp = if (signal is java.util.concurrent.Future<*>) {
+      sendUntil(clientFor(fetchdef, trust), reqb.build(), signal)
+    } else {
+      clientFor(fetchdef, trust).send(reqb.build(), decodedText())
+    }
   } catch (e: Exception) {
     throw RuntimeException("fetch: " + e.message, e)
   }

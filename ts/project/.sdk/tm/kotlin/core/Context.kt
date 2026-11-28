@@ -76,6 +76,10 @@ class Context(ctxmap: MutableMap<String, Any?>?, basectx: Context?) {
         if (p is MutableMap<*, *>) {
           this.ctrl.paging = p as MutableMap<String, Any?>
         }
+        val s = cm["signal"]
+        if (s is java.util.concurrent.Future<*>) {
+          this.ctrl.signal = s
+        }
       } else if (cv is Control) {
         this.ctrl = cv
       }

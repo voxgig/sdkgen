@@ -1,6 +1,7 @@
 package feature
 
 import (
+	"context"
 	"fmt"
 	"time"
 
@@ -76,19 +77,39 @@ func (f *TimeoutFeature) withTimeout(ctx *core.Context, url string, fetchdef map
 		out <- landed{deadline: true}
 	})
 	defer timer.Stop()
+	// The request carries a context ending at the deadline or at the caller's
+	// own cancel, so a live request is cancelled rather than left running.
+	caller := fsignal(fetchdef)
+	parent := caller
+	if parent == nil {
+		parent = context.Background()
+	}
+	bounded, cancel := context.WithTimeout(parent, time.Duration(ms)*time.Millisecond)
+	defer cancel()
+	sent := make(map[string]any, len(fetchdef)+1)
+	for k, v := range fetchdef {
+		sent[k] = v
+	}
+	sent["signal"] = bounded
 	go func() {
-		res, err := inner(ctx, url, fetchdef)
+		res, err := inner(ctx, url, sent)
 		out <- landed{res: res, err: err, at: now()}
 	}()
 
-	got := <-out
+	var got landed
+	select {
+	case got = <-out:
+	case <-parent.Done():
+		return nil, parent.Err()
+	}
 	if got.deadline {
 		select {
 		case got = <-out:
 		default:
 		}
 	}
-	if got.deadline || int64(ms) < got.at-start {
+	expired := got.err != nil && bounded.Err() == context.DeadlineExceeded && parent.Err() == nil
+	if got.deadline || expired || int64(ms) < got.at-start {
 		return nil, f.timeout(ctx, ms)
 	}
 	return got.res, got.err

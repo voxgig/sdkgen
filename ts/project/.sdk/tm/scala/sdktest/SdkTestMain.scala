@@ -194,6 +194,7 @@ object SdkTestMain {
       val fetchdef = new LinkedHashMap[String, Object]()
       fetchdef.put("url", ctx.spec.url); fetchdef.put("method", ctx.spec.method); fetchdef.put("headers", ctx.spec.headers)
       if (ctx.spec.body != null) fetchdef.put("body", ctx.spec.body)
+      if (ctx.ctrl.signal != null) fetchdef.put("signal", ctx.ctrl.signal)
 
       var response: Object = null
       var fetchErr: RuntimeException = null
@@ -313,6 +314,34 @@ object SdkTestMain {
     { val clk = new FhClock(); val f = new NetsimFeature()
       val h = fhMake(null, fhF(f, om("latency" -> om("min" -> I(100), "max" -> I(300)), "seed" -> I(7), "sleep" -> f0(clk.sleepFn))))
       h.op(fhOp("load")); check("netsim.ranged", clk.t >= 100 && clk.t < 300, "expected latency in [100,300), got " + clk.t) }
+  }
+
+  // A signal done soon after the call starts ends each wait at once, and the
+  // call fails as request_aborted.
+  private def testCancel(): Unit = {
+    def cancelling(): JMap[String, Object] = {
+      val signal = new java.util.concurrent.CompletableFuture[Object]()
+      java.util.concurrent.CompletableFuture.delayedExecutor(50, java.util.concurrent.TimeUnit.MILLISECONDS)
+        .execute(() => signal.cancel(true))
+      om("signal" -> signal)
+    }
+    def aborted(name: String, h: FhHarness, within: Long): Unit = {
+      val started = System.nanoTime()
+      val r = h.op(fhOp("load").withCtrl(cancelling()))
+      val took = (System.nanoTime() - started) / 1000000L
+      eq(name + ".code", "request_aborted", fhErrCode(r.err))
+      check(name + ".prompt", took < within, "settled after " + took + " ms")
+    }
+    { val rec = new FhRecorder(); rec.reply = (n, fd) => fhResponse(503, null, null)
+      aborted("cancel.retry", fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(new RetryFeature(),
+        om("retries" -> I(3), "minDelay" -> I(20000), "maxDelay" -> I(20000), "jitter" -> B(false)))), 5000)
+      eqI("cancel.retry.calls", 1, rec.calls.size()) }
+    aborted("cancel.netsim", fhMake(null, fhF(new NetsimFeature(), om("latency" -> I(20000)))), 5000)
+    { val h = fhMake(null, fhF(new RatelimitFeature(), om("rate" -> java.lang.Double.valueOf(0.05), "burst" -> I(1))))
+      check("cancel.ratelimit.first", h.op(fhOp("load")).ok, "the first call has a token")
+      aborted("cancel.ratelimit", h, 5000) }
+    { val rec = new FhRecorder(); rec.reply = (n, fd) => { Thread.sleep(3000); fhResponse(200, null, null) }
+      aborted("cancel.timeout", fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(new TimeoutFeature(), om("ms" -> I(20000)))), 2000) }
   }
 
   private def testRetry(): Unit = {
@@ -1136,7 +1165,7 @@ object SdkTestMain {
 
   def main(args: Array[String]): Unit = {
     val suites: Seq[(String, () => Unit)] = Seq(
-      "netsim" -> testNetsim, "retry" -> testRetry, "timeout" -> testTimeout,
+      "netsim" -> testNetsim, "retry" -> testRetry, "timeout" -> testTimeout, "cancel" -> testCancel,
       "ratelimit" -> testRatelimit, "cache" -> testCache, "idempotency" -> testIdempotency,
       "rbac" -> testRbac, "metrics" -> testMetrics, "telemetry" -> testTelemetry,
       "debug" -> testDebug, "audit" -> testAudit, "correlation" -> testCorrelation,

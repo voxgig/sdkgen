@@ -2,6 +2,7 @@ package sdktest
 
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -422,13 +423,36 @@ func fcCheckSent(t *testing.T, sent []string, expect []any, label string) {
 }
 
 // fcStep runs one step: it may wait before its call, may add request headers
-// for its call, and may pass `args` as the operation's first argument. A
-// `stream` step reads the operation through Stream, and `items` is how many it
-// yields.
+// for its call, may cancel its call `cancel` ms after it starts, and may pass
+// `args` as the operation's first argument. A `stream` step reads the
+// operation through Stream, and `items` is how many it yields. The call must
+// settle `within` ms of its start.
 func fcStep(client *sdk.ProjectNameSDK, op fcOp, step map[string]any, ctrl map[string]any) error {
 	if wait, ok := fcNum(step["wait"]); ok {
 		time.Sleep(time.Duration(wait) * time.Millisecond)
 	}
+	started := time.Now()
+	if after, ok := fcNum(step["cancel"]); ok {
+		signal, cancel := context.WithCancel(context.Background())
+		timer := time.AfterFunc(time.Duration(after)*time.Millisecond, cancel)
+		defer timer.Stop()
+		defer cancel()
+		withsignal := map[string]any{"signal": signal}
+		for k, v := range ctrl {
+			withsignal[k] = v
+		}
+		ctrl = withsignal
+	}
+	err := fcStepCall(client, op, step, ctrl)
+	if within, ok := fcNum(step["within"]); ok {
+		if took := time.Since(started).Milliseconds(); float64(took) > within {
+			return fmt.Errorf("%s: settled after %d ms, want within %v ms (%v)", op.key, took, within, err)
+		}
+	}
+	return err
+}
+
+func fcStepCall(client *sdk.ProjectNameSDK, op fcOp, step map[string]any, ctrl map[string]any) error {
 	options := client.GetRootCtx().Options
 	prior, had := options["headers"]
 	if extra, ok := step["headers"].(map[string]any); ok {

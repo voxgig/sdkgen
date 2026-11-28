@@ -70,7 +70,7 @@ public class RetryFeature extends BaseFeature {
         err = e;
       }
 
-      if (!retryable(res, err) || attempt >= max) {
+      if (FeatureOptions.fcancelled(fetchdef) || !retryable(res, err) || attempt >= max) {
         // Out of attempts (or not retryable): return the last
         // response/error as-is to preserve pipeline semantics.
         if (err != null) {
@@ -81,7 +81,7 @@ public class RetryFeature extends BaseFeature {
 
       int wait = backoff(res, attempt, minDelay, maxDelay, factor);
       track(attempt + 1, res, err, wait);
-      sleep(wait);
+      sleep(ctx, fetchdef, wait);
       attempt++;
     }
   }
@@ -158,11 +158,10 @@ public class RetryFeature extends BaseFeature {
     }
   }
 
-  private void sleep(int ms) {
-    if (ms <= 0) {
-      return;
+  private void sleep(Context ctx, Map<String, Object> fetchdef, int ms) {
+    if (FeatureOptions.fwait(this.options, fetchdef, ms)) {
+      throw ctx.makeError("request_aborted", "request aborted");
     }
-    FeatureOptions.foptSleep(this.options).accept(ms);
   }
 
   private void track(int attempt, Object res, RuntimeException err, int wait) {

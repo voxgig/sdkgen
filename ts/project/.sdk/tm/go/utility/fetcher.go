@@ -266,7 +266,11 @@ func defaultHTTPFetch(ctx *core.Context, fullurl string, fetchdef map[string]any
 		bodyReader = body
 	}
 
-	req, err := http.NewRequest(method, fullurl, bodyReader)
+	signal, _ := fetchdef["signal"].(context.Context)
+	if signal == nil {
+		signal = context.Background()
+	}
+	req, err := http.NewRequestWithContext(signal, method, fullurl, bodyReader)
 	if err != nil {
 		return nil, err
 	}

@@ -122,6 +122,7 @@ final class FhHarness {
     fetchdef.entries["method"] = .string(ctx.spec!.method)
     fetchdef.entries["headers"] = .map(ctx.spec!.headers)
     if !isNil(ctx.spec!.body) { fetchdef.entries["body"] = ctx.spec!.body }
+    if let signal = ctx.ctrl.signal { fetchdef.entries["signal"] = .nat(signal) }
 
     var response: Value = .noval
     var fetchErr: Error?
@@ -513,6 +514,59 @@ final class FeatureRatelimitTest: XCTestCase {
     let h = Fh.make(nil, (f, vm(("active", .bool(false)))))
     XCTAssertTrue(h.op(FhOpSpec(op: "load")).ok)
     XCTAssertEqual(f.throttled, 0)
+  }
+}
+
+// --- cancel ------------------------------------------------------------------
+
+// A cancelled signal ends each wait at once, and the call fails as
+// request_aborted.
+final class FeatureCancelTest: XCTestCase {
+  private func cancelling(_ ms: Double) -> VMap {
+    let at = Date().addingTimeInterval(ms / 1000.0)
+    return vm(("signal", .nat({ Date() >= at } as () -> Bool)))
+  }
+
+  private func aborted(_ res: FhOpResult, _ started: Date) {
+    XCTAssertFalse(res.ok, "a cancelled call succeeded")
+    XCTAssertEqual(Fh.errCode(res.err), "request_aborted")
+    XCTAssertLessThan(Date().timeIntervalSince(started), 5.0)
+  }
+
+  func testCancelEndsTheRetryBackoff() {
+    if Fh.skipWithout("retry") { return }
+    let rec = FhRecorder()
+    rec.reply = { _, _ in Fh.response(503, .noval, nil) }
+    let h = Fh.make(rec.fetch, (RetryFeature(), vm(("retries", .int(3)), ("minDelay", .int(20000)),
+      ("maxDelay", .int(20000)), ("jitter", .bool(false)))))
+    let started = Date()
+    aborted(h.op(FhOpSpec(op: "load", ctrl: cancelling(50))), started)
+    XCTAssertEqual(rec.calls.count, 1)
+  }
+
+  func testCancelEndsTheNetsimLatency() {
+    if Fh.skipWithout("netsim") { return }
+    let h = Fh.make(nil, (NetsimFeature(), vm(("latency", .int(20000)))))
+    let started = Date()
+    aborted(h.op(FhOpSpec(op: "load", ctrl: cancelling(50))), started)
+  }
+
+  func testCancelEndsTheRatelimitWait() {
+    if Fh.skipWithout("ratelimit") { return }
+    let h = Fh.make(nil, (RatelimitFeature(), vm(("rate", .double(0.05)), ("burst", .int(1)))))
+    XCTAssertTrue(h.op(FhOpSpec(op: "load")).ok)
+    let started = Date()
+    aborted(h.op(FhOpSpec(op: "load", ctrl: cancelling(50))), started)
+  }
+
+  func testCancelEndsTheTimeoutWait() {
+    if Fh.skipWithout("timeout") { return }
+    let rec = FhRecorder()
+    rec.reply = { _, _ in Thread.sleep(forTimeInterval: 3); return Fh.response(200, .noval, nil) }
+    let h = Fh.make(rec.fetch, (TimeoutFeature(), vm(("ms", .int(20000)))))
+    let started = Date()
+    aborted(h.op(FhOpSpec(op: "load", ctrl: cancelling(50))), started)
+    XCTAssertLessThan(Date().timeIntervalSince(started), 2.0)
   }
 }
 

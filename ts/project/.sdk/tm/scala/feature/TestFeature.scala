@@ -209,15 +209,15 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
       val call = this.netcalls
 
       if (FeatureOptions.foptBool(net, "offline", false)) {
-        netSleep(net, pickLatency(net))
+        netSleep(ctx, fetchdef, net, pickLatency(net))
         throw ctx.makeError("netsim_offline", "Simulated network offline (URL was: \"" + url + "\")")
       }
       if (call <= FeatureOptions.foptInt(net, "errorTimes", 0)) {
-        netSleep(net, pickLatency(net))
+        netSleep(ctx, fetchdef, net, pickLatency(net))
         throw ctx.makeError("netsim_conn", "Simulated connection error (call " + call + ")")
       }
       if (call <= FeatureOptions.foptInt(net, "failTimes", 0)) {
-        netSleep(net, pickLatency(net))
+        netSleep(ctx, fetchdef, net, pickLatency(net))
         val status = FeatureOptions.foptInt(net, "failStatus", 503)
         val js: Supplier[Object] = () => null
         val out = new LinkedHashMap[String, Object]()
@@ -228,7 +228,7 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
         out.put("headers", new LinkedHashMap[String, Object]())
         out
       } else {
-        netSleep(net, pickLatency(net))
+        netSleep(ctx, fetchdef, net, pickLatency(net))
         inner(ctx, url, fetchdef)
       }
     }
@@ -248,9 +248,10 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
     }
   }
 
-  private def netSleep(net: JMap[String, Object], ms: Int): Unit = {
-    if (ms <= 0) return
-    FeatureOptions.foptSleep(net).accept(ms)
+  private def netSleep(ctx: Context, fetchdef: JMap[String, Object], net: JMap[String, Object], ms: Int): Unit = {
+    if (FeatureOptions.fwait(net, fetchdef, ms)) {
+      throw ctx.makeError("request_aborted", "request aborted")
+    }
   }
 
   private def buildArgs(ctx: Context, op: Operation, args: JMap[String, Object]): Object = {

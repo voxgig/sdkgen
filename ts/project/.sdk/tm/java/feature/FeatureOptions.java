@@ -3,6 +3,11 @@ package JAVAPACKAGE.feature;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.IntConsumer;
 import java.util.function.LongSupplier;
 
@@ -115,6 +120,45 @@ final class FeatureOptions {
         }
       }
     };
+  }
+
+  // fsignal is the caller's cancellation, carried to the transport as
+  // fetchdef "signal".
+  static Future<?> fsignal(Map<String, Object> fetchdef) {
+    Object signal = fetchdef == null ? null : fetchdef.get("signal");
+    return signal instanceof Future ? (Future<?>) signal : null;
+  }
+
+  static boolean fcancelled(Map<String, Object> fetchdef) {
+    Future<?> signal = fsignal(fetchdef);
+    return signal != null && signal.isDone();
+  }
+
+  // fwait sleeps as foptSleep does, ending at once when the signal is done;
+  // true when it is. An injected sleep is checked before and after.
+  static boolean fwait(Map<String, Object> options, Map<String, Object> fetchdef, int ms) {
+    Future<?> signal = fsignal(fetchdef);
+    if (signal != null && signal.isDone()) {
+      return true;
+    }
+    if (ms <= 0) {
+      return false;
+    }
+    if (signal == null || (options != null && options.get("sleep") instanceof IntConsumer)) {
+      foptSleep(options).accept(ms);
+    }
+    else {
+      try {
+        signal.get(ms, TimeUnit.MILLISECONDS);
+      }
+      catch (TimeoutException | ExecutionException | CancellationException e) {
+        // Slept, or the signal is done: either way the check below answers.
+      }
+      catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      }
+    }
+    return signal != null && signal.isDone();
   }
 
   // foptNow returns the injectable clock (option "now": LongSupplier of ms),

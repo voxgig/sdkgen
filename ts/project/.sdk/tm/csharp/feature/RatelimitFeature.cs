@@ -48,18 +48,12 @@ public class RatelimitFeature : BaseFeature
 
         ctx.Utility.Fetcher = (ctx2, url, fetchdef) =>
         {
-            Acquire();
+            if (FWait(_options, fetchdef, Reserve()))
+            {
+                throw ctx2.MakeError("request_aborted", "request aborted");
+            }
             return inner(ctx2, url, fetchdef);
         };
-    }
-
-    private void Acquire()
-    {
-        var waitMs = Reserve();
-        if (waitMs > 0)
-        {
-            FoptSleep(_options)(waitMs);
-        }
     }
 
     // Refill, then reserve this call's token before any wait, under the lock:
