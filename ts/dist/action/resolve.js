@@ -250,9 +250,7 @@ function providesStill(kind, declared, source, ctx$) {
     // makes.
     return fs.existsSync((0, definition_1.definitionPathAny)(fs, folder, kind, seek));
 }
-// The `base` the project recorded, while it still names this folder: the add
-// stamped it into the copies, so every later render (doctor, generate's copy
-// check, an update) must stamp the same string, whatever folder it runs from.
+// The recorded base while it still names this folder, as the add stamped it.
 function recordedBase(declared, root, folder) {
     const base = declared?.base;
     if ('string' !== typeof base || '' === base || '.' === base) {
