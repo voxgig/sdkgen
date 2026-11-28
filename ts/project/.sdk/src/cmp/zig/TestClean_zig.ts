@@ -709,18 +709,15 @@ test "clean: no credential leaves the SDK in any form" {
     _ = drive(makeSdkWith(.ok, &sinks, true, null, h.jo(&.{.{ "name", h.vstr("zzcred") }})),
         target, h.omap(), &sinks);
 
-    // A credential mistyped as a map. The zig validator's failure is not
-    // raised (make_options keeps its input), so what the constructor produced
-    // is swept instead: a string quoting the value, cleaned the way a
-    // validation message is.
-    const mistyped = sdk.SDK.new(offline(h.jo(&.{
+    // A credential mistyped as a map is rejected by validation, whose message
+    // quotes the value it rejected.
+    switch (sdk.SDK.new(offline(h.jo(&.{
         .{ "apikey", h.jo(&.{.{ "value", h.vstr(CANARY_APIKEY) }}) },
         .{ "clean", h.jo(&.{.{ "values", h.vstr(CANARY_VALUE) }}) },
-    }))).ok;
-    sinks.push("mistyped:quoted", sdk.utilmod.clean_str_util(
-        mistyped.get_root_ctx(),
-        fmt("apikey: expected string, got {{\\"value\\":\\"{s}\\"}}", .{CANARY_APIKEY}),
-    ));
+    })))) {
+        .ok => try testing.expect(false),
+        .err => |e| sinks.push("rejected", e.msg),
+    }
 
     // An error a feature hook raises, quoting the request, with explain on.
     const hooked = makeSdk(.ok, &sinks, true, ThrowFeature.make());
@@ -907,7 +904,10 @@ test "clean: a feature's name is read as a name" {
             .{ "secrets", h.jo(&.{
                 .{ "active", h.vbool(false) },
                 .{ "name", h.vstr("ZZNAME-feat123") },
-                .{ "token", h.vstr("ZZTOKEN-feat456") },
+                .{ "providers", h.ja(&.{h.jo(&.{
+                    .{ "name", h.vstr("static") },
+                    .{ "token", h.vstr("ZZTOKEN-feat456") },
+                })}) },
             }) },
             .{ "rbac", h.jo(&.{
                 .{ "active", h.vbool(false) },

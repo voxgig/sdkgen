@@ -100,7 +100,12 @@ class AuditFeature extends BaseFeature("audit", "0.0.1", true) {
 
     this.options.get("sink") match {
       case c: java.util.function.Consumer[_] =>
-        c.asInstanceOf[java.util.function.Consumer[JMap[String, Object]]].accept(record)
+        // A failing sink never changes the operation's outcome.
+        try {
+          c.asInstanceOf[java.util.function.Consumer[JMap[String, Object]]].accept(record)
+        } catch {
+          case _: Exception =>
+        }
       case _ =>
     }
   }

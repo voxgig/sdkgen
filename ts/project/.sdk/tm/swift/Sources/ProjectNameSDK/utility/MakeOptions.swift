@@ -97,6 +97,10 @@ func makeOptionsUtil(_ ctx: Context) -> VMap {
     opts.entries["feature"] = .map(fmap)
   }
 
+  if let fdefaults = featureDefaults(gp(config, "feature"), opts.entries["feature"] ?? .noval) {
+    opts.entries["feature"] = .map(fdefaults)
+  }
+
   // THE OPTION SPEC IS GENERATED, NOT WRITTEN HERE.
   //
   // Built from the model: `main.kit.optspec` for the standard options, plus
@@ -119,7 +123,16 @@ func makeOptionsUtil(_ ctx: Context) -> VMap {
   // so without this one client's options (headers, server, ...) are written
   // into the shared config and inherited by every client built afterwards.
   let merged = merge(.list([.map(VMap()), clone(.map(cfgopts)), .map(opts)]))
-  let validated = validateKept(merged, optspec)
+  let vinj = Injection(val: .noval, parent: .noval)
+  vinj.errs = VList()
+  let validated = (try? validate(merged, optspec, vinj)) ?? .noval
+  if !vinj.errs.items.isEmpty {
+    let verrs = vinj.errs
+    // The initializer cannot throw, so a construction error traps, as zig's panics.
+    let text = verrs.items.map { $0.asString ?? stringify($0) }.joined(separator: " | ")
+    fatalError(errMessage(ProjectNameError("options_invalid",
+      cleanUtil(cleanctx, .string("invalid options: " + text)).asString ?? "invalid options", nil)))
+  }
   let result = validated.asMap ?? VMap()
 
   // Restore the suppression the optspec default would otherwise erase.
@@ -148,17 +161,19 @@ func makeOptionsUtil(_ ctx: Context) -> VMap {
     }
   }
 
-  // Resolve the feature add-order: an explicit list order (above) wins;
-  // otherwise order the map test-first, then the remaining names sorted, so
-  // the outcome is deterministic and `test` is always the base transport.
-  if featureorder.isEmpty {
+  // Resolve the feature add-order: an explicit list order (above) wins, and
+  // the names it leaves out follow it test-first, then sorted, so the outcome
+  // is deterministic and `test` is the base transport of a map.
+  do {
     let fmap = gp(result, "feature").asMap ?? VMap()
-    let names = fmap.entries.keys.sorted()
+    let given = Set(featureorder.compactMap { $0.asString })
+    let names = fmap.entries.keys.filter { !given.contains($0) }.sorted()
+    var rest: [Value] = []
     if names.contains("test") {
-      featureorder.append(.string("test"))
-      for n in names where n != "test" { featureorder.append(.string(n)) }
+      rest.append(.string("test"))
+      for n in names where n != "test" { rest.append(.string(n)) }
     } else {
-      for n in names { featureorder.append(.string(n)) }
+      for n in names { rest.append(.string(n)) }
     }
 
     // Station special case, mirroring test's: its transport wrap must
@@ -167,11 +182,12 @@ func makeOptionsUtil(_ ctx: Context) -> VMap {
     // test - or first, when no test entry exists. Without this the
     // sorted default would init station last and wrap OUTSIDE the
     // recording features, turning its wire-truth events into fiction.
-    if let si = featureorder.firstIndex(where: { $0.asString == "station" }) {
-      featureorder.remove(at: si)
-      let ti = featureorder.firstIndex(where: { $0.asString == "test" })
-      featureorder.insert(.string("station"), at: (ti ?? -1) + 1)
+    if let si = rest.firstIndex(where: { $0.asString == "station" }) {
+      rest.remove(at: si)
+      let ti = rest.firstIndex(where: { $0.asString == "test" })
+      rest.insert(.string("station"), at: (ti ?? -1) + 1)
     }
+    featureorder.append(contentsOf: rest)
   }
 
   let derived = VMap()
@@ -185,6 +201,28 @@ func makeOptionsUtil(_ ctx: Context) -> VMap {
   cleanAddOptions(cleanctx, cleanOmit(result, ["clean", "__derived__"]))
 
   return result
+}
+
+// The model's options for a feature sit beneath the caller's, key by key: a
+// key the caller sets replaces the default whole, so a list is never merged.
+private func featureDefaults(_ cfgfeature: Value, _ feature: Value) -> VMap? {
+  if !isNil(feature) && feature.asMap == nil {
+    return nil
+  }
+  let out = VMap()
+  for (k, v) in feature.asMap?.entries ?? [:] { out.entries[k] = v }
+  for (name, fdef) in cfgfeature.asMap?.entries ?? [:] {
+    guard let dflt = gp(fdef, "options").asMap else { continue }
+    let given = out.entries[name] ?? .noval
+    if (isNil(given) && gp(.map(dflt), "active") != .bool(true)) ||
+      (!isNil(given) && given.asMap == nil) {
+      continue
+    }
+    let merged = clone(.map(dflt)).asMap ?? VMap()
+    for (k, v) in given.asMap?.entries ?? [:] { merged.entries[k] = v }
+    out.entries[name] = .map(merged)
+  }
+  return out
 }
 
 // A templated base URL takes each {name} from options.server. An empty value

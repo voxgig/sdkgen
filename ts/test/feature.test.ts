@@ -132,6 +132,61 @@ describe('feature:retry', () => {
     strictEqual(res.ok, true)
     strictEqual(clock.time, 2000, 'waited the Retry-After of 2 seconds')
   })
+
+  test('an empty statuses list retries no status', async () => {
+    const { server, calls } = recordingServer(() => makeResponse(503, {}))
+    const clock = makeClock()
+    const h = makeClient({
+      features: [{ name: 'retry', options: { retries: 2, minDelay: 1, statuses: [], sleep: clock.sleep } }],
+      server,
+    })
+    const res = await h.op({ op: 'load' })
+    strictEqual(res.ok, false)
+    strictEqual(calls.length, 1, 'one request, no retry')
+    strictEqual(h.client._retry, undefined)
+  })
+
+  // RFC 9110: delay-seconds or an HTTP-date; anything else is the backoff (7).
+  const RETRY_AFTER: [string, number][] = [
+    ['', 7], ['-5', 7], ['0x10', 7], ['1e3', 7], ['nan', 7], ['1.5', 7], ['+1', 7],
+    ['0', 0], ['1', 30], [' 1 ', 30], ['007', 30],
+    ['Wed, 21 Oct 2015 07:28:00 GMT', 0],
+    ['Fri, 01 Jan 2100 00:00:00 GMT', 30],
+    ['Friday, 01-Jan-2100 00:00:00 GMT', 7],
+    ['Fri, 01 Jan 2100 00:00:00 UTC', 7],
+    ['Fri, 41 Jan 2100 00:00:00 GMT', 7],
+  ]
+
+  for (const [value, wait] of RETRY_AFTER) {
+    test('Retry-After ' + JSON.stringify(value) + ' waits ' + wait + ' ms', async () => {
+      const clock = makeClock()
+      const { server } = recordingServer((n) =>
+        1 === n ? makeResponse(503, {}, { 'Retry-After': value }) : makeResponse(200, {}))
+      const h = makeClient({
+        features: [{ name: 'retry', options:
+          { retries: 1, minDelay: 7, maxDelay: 30, jitter: false, sleep: clock.sleep } }],
+        server,
+      })
+      const res = await h.op({ op: 'load' })
+      strictEqual(res.ok, true)
+      strictEqual(h.client._retry.retries[0].wait, wait)
+    })
+  }
+
+  test('a Retry-After date in the future waits until that date', async () => {
+    const clock = makeClock()
+    const date = new Date(Date.now() + 5000).toUTCString()
+    const { server } = recordingServer((n) =>
+      1 === n ? makeResponse(503, {}, { 'Retry-After': date }) : makeResponse(200, {}))
+    const h = makeClient({
+      features: [{ name: 'retry', options:
+        { retries: 1, minDelay: 7, maxDelay: 60000, jitter: false, sleep: clock.sleep } }],
+      server,
+    })
+    await h.op({ op: 'load' })
+    const wait = h.client._retry.retries[0].wait
+    ok(3000 < wait && wait <= 5000, 'waited until the date: ' + wait)
+  })
 })
 
 
@@ -176,6 +231,32 @@ describe('feature:ratelimit', () => {
     await h.op({ op: 'load' }) // must wait for refill
     strictEqual(h.client._ratelimit.throttled, 1)
     ok(clock.time > 0, 'the third call waited for a token')
+  })
+
+  test('overlapping calls each reserve their own token', async () => {
+    const waits: number[] = []
+    const h = makeClient({
+      features: [{
+        name: 'ratelimit',
+        options: { rate: 4, burst: 1, now: () => 0, sleep: (ms: number) => { waits.push(ms) } },
+      }],
+    })
+    await Promise.all([1, 2, 3, 4].map(() => h.op({ op: 'load' })))
+    deepStrictEqual(waits, [250, 500, 750])
+    strictEqual(h.client._ratelimit.throttled, 3)
+    strictEqual(h.client._ratelimit.waitMs, 1500)
+  })
+
+  test('overlapping calls go out at the rate, on the real clock', async () => {
+    const sent: number[] = []
+    const { server } = recordingServer(() => {
+      sent.push(Date.now())
+      return makeResponse(200, {})
+    })
+    const h = makeClient({ features: [{ name: 'ratelimit', options: { rate: 20, burst: 1 } }], server })
+    await Promise.all([1, 2, 3, 4, 5, 6].map(() => h.op({ op: 'load' })))
+    strictEqual(sent.length, 6)
+    ok(240 <= sent[5] - sent[0], 'six calls at 20 a second span 250 ms: ' + (sent[5] - sent[0]))
   })
 })
 
@@ -865,6 +946,24 @@ describe('feature:metrics', () => {
     strictEqual(m.ops['widget.load'].count, 2)
     strictEqual(m.ops['widget.list'].count, 1)
   })
+
+  test('the sink gets a copy of the counters once per operation', async () => {
+    const seen: any[] = []
+    const h = makeClient({
+      features: [
+        { name: 'netsim', options: { failTimes: 1, failStatus: 500 } },
+        { name: 'metrics', options: { sink: (m: any) => seen.push(m) } },
+      ],
+    })
+    await h.op({ op: 'load' })   // fails (500): PreDone, then PreUnexpected
+    await h.op({ op: 'list' })
+    strictEqual(seen.length, 2)
+    deepStrictEqual(seen.map((m) => m.total.count), [1, 2])
+    strictEqual(seen[0].total.err, 1)
+    strictEqual(seen[1].ops['widget.list'].ok, 1)
+    seen[1].total.count = 99
+    strictEqual(h.client._metrics.total.count, 2)
+  })
 })
 
 
@@ -885,6 +984,27 @@ describe('feature:telemetry', () => {
     const sent = rec.calls[0].fetchdef.headers
     strictEqual(sent['X-Trace-Id'], span.traceId)
     ok(/^00-.+-.+-01$/.test(sent['traceparent']))
+  })
+
+  // The patterns OpenTelemetry's W3C propagator accepts in a traceparent.
+  test('default ids are W3C trace context: random hex, never all zeros', async () => {
+    const h = makeClient({ features: [{ name: 'telemetry' }] })
+    for (let i = 0; i < 20; i++) await h.op({ op: 'load' })
+    const spans = h.client._telemetry.spans
+    for (const span of spans) {
+      ok(/^[0-9a-f]{32}$/.test(span.traceId) && !/^0+$/.test(span.traceId), span.traceId)
+      ok(/^[0-9a-f]{16}$/.test(span.spanId) && !/^0+$/.test(span.spanId), span.spanId)
+    }
+    strictEqual(new Set(spans.map((s: any) => s.traceId)).size, spans.length)
+  })
+
+  test('idgen still supplies the ids', async () => {
+    const h = makeClient({
+      features: [{ name: 'telemetry', options: { idgen: (kind: string) => kind + '-X' } }],
+    })
+    await h.op({ op: 'load' })
+    const span = h.client._telemetry.spans[0]
+    deepStrictEqual([span.traceId, span.spanId], ['trace-X', 'span-X'])
   })
 })
 
@@ -1023,6 +1143,74 @@ describe('feature:paging', () => {
     strictEqual(ctrl.paging.hasMore, false)
   })
 
+  // The documented `while (ctrl.paging.hasMore)` loop, one request per page.
+  async function walk(reply: (n: number) => any, options?: any) {
+    let calls = 0
+    const rec = recordingServer(() => reply(++calls))
+    const h = makeClient({ features: [{ name: 'paging', options }], server: rec.server })
+    const ctrl: any = {}
+    await h.op({ op: 'list', path: '/widget', ctrl })
+    while (ctrl.paging.hasMore && rec.calls.length < 4) {
+      await h.op({ op: 'list', path: '/widget', ctrl })
+    }
+    return { urls: rec.calls.map((c: any) => c.url), ctrl }
+  }
+
+  test('a body next that is not a URL is sent back as the cursor', async () => {
+    const pages = ['c3', 'c6', null]
+    const { urls, ctrl } = await walk((n) => makeResponse(200, { items: [n], next: pages[n - 1] }))
+    deepStrictEqual(urls, [
+      'http://api.test/widget?page=1',
+      'http://api.test/widget?cursor=c3',
+      'http://api.test/widget?cursor=c6',
+    ])
+    strictEqual(ctrl.paging.hasMore, false)
+  })
+
+  test('a body next URL on the SDK origin builds the next request', async () => {
+    const pages = [
+      'HTTP://api.test/v2/widget?cursor=c%2F3&limit=3',
+      '/v2/widget?cursor=c6&limit=3',
+      null,
+    ]
+    const { urls, ctrl } = await walk((n) => makeResponse(200, { items: [n], next: pages[n - 1] }))
+    deepStrictEqual(urls, [
+      'http://api.test/widget?page=1',
+      'http://api.test/v2/widget?cursor=c%2F3&limit=3',
+      'http://api.test/v2/widget?cursor=c6&limit=3',
+    ])
+    strictEqual(ctrl.paging.hasMore, false)
+  })
+
+  test('a Link rel="next" URL builds the next request', async () => {
+    const links = ['<http://api.test/widget?after=b3>; rel="next"', '</widget?after=b6>; rel="next"']
+    const { urls, ctrl } = await walk((n) => makeResponse(200, [n],
+      null == links[n - 1] ? {} : { link: links[n - 1] }))
+    deepStrictEqual(urls, [
+      'http://api.test/widget?page=1',
+      'http://api.test/widget?after=b3',
+      'http://api.test/widget?after=b6',
+    ])
+    strictEqual(ctrl.paging.hasMore, false)
+  })
+
+  test('a link to another origin ends the walk and is recorded', async () => {
+    const { urls, ctrl } = await walk(() => makeResponse(200, [1],
+      { link: '<https://elsewhere.test/widget?after=b3>; rel="next"' }))
+    deepStrictEqual(urls, ['http://api.test/widget?page=1'])
+    strictEqual(ctrl.paging.hasMore, false)
+    strictEqual(ctrl.paging.next, undefined)
+    strictEqual(ctrl.paging.foreign, 'https://elsewhere.test/widget?after=b3')
+  })
+
+  test('next: cursor sends a value starting with / as the cursor', async () => {
+    const pages = ['/c3+x', null]
+    const { urls, ctrl } = await walk((n) => makeResponse(200, { items: [n], next: pages[n - 1] }),
+      { next: 'cursor' })
+    deepStrictEqual(urls, ['http://api.test/widget?page=1', 'http://api.test/widget?cursor=%2Fc3%2Bx'])
+    strictEqual(ctrl.paging.hasMore, false)
+  })
+
   test('camelCase wins when both spellings are present', async () => {
     const rec = recordingServer(() =>
       makeResponse(200, { has_more: true, hasMore: false, next_cursor: 's', nextCursor: 'c' }))
@@ -1065,6 +1253,27 @@ describe('feature:streaming', () => {
     }
     deepStrictEqual(seen, ['a', 'b', 'c'])
     strictEqual(clock.time, 15, 'three chunk delays of 5ms')
+  })
+
+  test('a result carrying an error gets no stream, so the failure is raised', async () => {
+    const cut: any = new TypeError('terminated')
+    const rec = recordingServer(() => ({ ...makeResponse(200, []), err: cut }))
+    const h = makeClient({ features: [{ name: 'streaming' }], server: rec.server })
+    const res = await h.op({ op: 'list', path: '/widget' })
+    strictEqual(res.ok, false)
+    strictEqual(res.result.stream, undefined)
+    strictEqual(res.result.streaming, undefined)
+    strictEqual(h.client._streaming, undefined)
+  })
+
+  test('an empty list still streams, yielding nothing', async () => {
+    const rec = recordingServer(() => makeResponse(200, []))
+    const h = makeClient({ features: [{ name: 'streaming' }], server: rec.server })
+    const res = await h.op({ op: 'list', path: '/widget' })
+    const seen: any[] = []
+    for await (const item of res.result.stream()) { seen.push(item) }
+    deepStrictEqual(seen, [])
+    strictEqual(h.client._streaming.opened, 1)
   })
 })
 

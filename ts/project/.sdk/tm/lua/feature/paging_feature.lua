@@ -36,6 +36,126 @@ local function header_get(headers, name)
 end
 
 
+-- Under the `next` option's default, a URL or an absolute path is a link and
+-- anything else a cursor; `cursor` and `url` pin the reading.
+local function is_link(nxt, mode)
+  if type(nxt) ~= "string" then
+    return false
+  end
+  if mode == "url" then
+    return true
+  end
+  if mode == "cursor" then
+    return false
+  end
+  return string.match(nxt, "^%a[%w+.-]*://") ~= nil or string.sub(nxt, 1, 1) == "/"
+end
+
+
+local function origin_of(text)
+  if type(text) ~= "string" then
+    return ""
+  end
+  return string.match(text, "^%a[%w+.-]*://[^/?#]*") or ""
+end
+
+
+local function foreign(link, base)
+  local origin = string.lower(origin_of(link))
+  return origin ~= "" and origin ~= string.lower(origin_of(base))
+end
+
+
+local function unescape(text)
+  text = string.gsub(text, "+", " ")
+  return (string.gsub(text, "%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end))
+end
+
+
+-- RFC 3986 section 5.2.4.
+local function remove_dots(path)
+  local abs = string.sub(path, 1, 1) == "/"
+  local segs = {}
+  for seg in string.gmatch(path .. "/", "([^/]*)/") do
+    table.insert(segs, seg)
+  end
+  local out = {}
+  for i = abs and 2 or 1, #segs do
+    local seg = segs[i]
+    if seg == "." or seg == ".." then
+      if seg == ".." then
+        table.remove(out)
+      end
+      if i == #segs then
+        table.insert(out, "")
+      end
+    else
+      table.insert(out, seg)
+    end
+  end
+  return (abs and "/" or "") .. table.concat(out, "/")
+end
+
+
+-- RFC 3986 reference resolution against the URL of the request that returned
+-- the link, by hand: Lua has no resolver. A link on that URL's origin comes
+-- back as its path and query; an absolute link is left as it is.
+local function resolve(link, url)
+  if type(url) ~= "string" or url == "" or string.match(link, "^%a[%w+.-]*:") then
+    return link
+  end
+  link = string.match(link, "^[^#]*")
+  local origin = origin_of(url)
+  if string.sub(link, 1, 2) == "//" then
+    return origin == "" and link or (string.match(origin, "^[^:]*:") .. link)
+  end
+  local from = string.match(string.sub(url, #origin + 1), "^[^#]*")
+  local bpath, bquery = string.match(from, "^([^?]*)%??(.*)$")
+  if not string.find(from, "?", 1, true) then
+    bquery = nil
+  end
+  local rpath, rquery = string.match(link, "^([^?]*)%??(.*)$")
+  if not string.find(link, "?", 1, true) then
+    rquery = nil
+  end
+  local path, query
+  if rpath == "" then
+    path, query = bpath, rquery or bquery
+  elseif string.sub(rpath, 1, 1) == "/" then
+    path, query = remove_dots(rpath), rquery
+  else
+    path, query = remove_dots((string.match(bpath, "^(.*/)") or "") .. rpath), rquery
+  end
+  if string.sub(path, 1, 1) ~= "/" then
+    path = "/" .. path
+  end
+  return query == nil and path or (path .. "?" .. query)
+end
+
+
+-- The request goes to the link's path and query, on the SDK's own origin.
+local function follow(spec, nxt)
+  local link = string.sub(nxt, #origin_of(nxt) + 1)
+  link = string.match(link, "^[^#]*")
+  local path, rawquery = string.match(link, "^([^?]*)%??(.*)$")
+
+  local query = {}
+  for pair in string.gmatch(rawquery or "", "[^&]+") do
+    local key, val = string.match(pair, "^([^=]*)=?(.*)$")
+    query[unescape(key)] = unescape(val)
+  end
+  for _, key in ipairs(spec.authquery or {}) do
+    query[key] = spec.query[key]
+  end
+
+  spec.base = origin_of(spec.base)
+  spec.prefix = ""
+  spec.path = path or ""
+  spec.suffix = ""
+  spec.query = query
+end
+
+
 function PagingFeature.new()
   local self = setmetatable(BaseFeature.new(), PagingFeature)
   self.version = "0.0.1"
@@ -95,6 +215,8 @@ function PagingFeature:PreRequest(ctx)
 
   if paging["cursor"] ~= nil then
     spec.query[cursor_param] = paging["cursor"]
+  elseif type(paging["next"]) == "string" and not foreign(paging["next"], spec.base) then
+    follow(spec, paging["next"])
   elseif spec.query[page_param] == nil then
     -- A record written back by PreResult holds the page just fetched as
     -- "page" and the one to fetch as "nextPage", so nextPage wins.
@@ -227,8 +349,13 @@ function PagingFeature:PreResult(ctx)
 
   -- Body-level signals; snake_case forms are read first so camelCase wins.
   if type(body) == "table" then
-    if body["next"] ~= nil and paging.next == nil then
-      paging.next = body["next"]
+    local bnext = body["next"]
+    if is_link(bnext, self.options["next"] or "auto") then
+      if paging.next == nil then
+        paging.next = bnext
+      end
+    elseif type(bnext) == "string" or type(bnext) == "number" then
+      paging.cursor = bnext
     end
     if body["next_cursor"] ~= nil then
       paging.cursor = body["next_cursor"]
@@ -258,6 +385,16 @@ function PagingFeature:PreResult(ctx)
     end
   end
 
+  -- A link to another origin is recorded, never followed, and ends the walk.
+  local base = ctx.spec ~= nil and ctx.spec.base or (ctx.options or {})["base"]
+  if type(paging.next) == "string" and ctx.spec ~= nil then
+    paging.next = resolve(paging.next, ctx.spec.url)
+  end
+  if paging.next ~= nil and foreign(paging.next, base) then
+    paging.foreign = paging.next
+    paging.next = nil
+  end
+
   -- Cursor presence only INFERS another page. When the server stated the
   -- answer outright — relay's `hasNextPage: false`, or a body `hasMore` —
   -- that wins: a final page normally carries both an end cursor and
@@ -266,6 +403,10 @@ function PagingFeature:PreResult(ctx)
   if not explicit_more then
     paging.hasMore = paging.hasMore or
       paging.next ~= nil or paging.cursor ~= nil or paging.nextPage ~= nil
+  end
+
+  if paging.foreign ~= nil and paging.cursor == nil and paging.nextPage == nil then
+    paging.hasMore = false
   end
 
   result.paging = paging

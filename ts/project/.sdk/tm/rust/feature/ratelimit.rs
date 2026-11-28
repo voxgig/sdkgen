@@ -81,30 +81,25 @@ fn acquire(track: &Rc<RefCell<RatelimitTrack>>, options: &Value) {
     let burst = fopt_num(options, "burst", rate);
     let now_fn = fopt_now(options);
 
-    // Refill according to elapsed time.
+    // Refill, then reserve this call's token before any wait: a negative
+    // count is the calls already queued, so overlapping calls pace in turn.
     let now = now_fn();
     let wait_ms;
     {
         let mut t = track.borrow_mut();
         let elapsed = now - t.last;
         t.last = now;
-        t.tokens = burst.min(t.tokens + (elapsed as f64 / 1000.0) * rate);
+        t.tokens = burst.min(t.tokens + (elapsed as f64 / 1000.0) * rate) - 1.0;
 
-        if t.tokens >= 1.0 {
-            t.tokens -= 1.0;
+        if t.tokens >= 0.0 {
             return;
         }
 
-        // Not enough tokens: wait for one to accrue, then consume it.
-        let needed = 1.0 - t.tokens;
-        wait_ms = ((needed / rate) * 1000.0).ceil() as i64;
+        wait_ms = ((-t.tokens / rate) * 1000.0).ceil() as i64;
         t.throttled += 1;
         t.wait_ms += wait_ms;
     }
     if wait_ms > 0 {
         fopt_sleep(options)(wait_ms);
     }
-    let mut t = track.borrow_mut();
-    t.last = now_fn();
-    t.tokens = 0.0;
 }

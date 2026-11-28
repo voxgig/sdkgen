@@ -114,6 +114,7 @@ fn primary_utility_exists() {
     assert!(matches!(utility.prepare_headers(&ctx), Value::Map(_)));
     assert!(matches!(utility.prepare_query(&ctx), Value::Map(_)));
     assert!(matches!(utility.prepare_params(&ctx), Value::Map(_)));
+    *ctx.options.borrow_mut() = jo(vec![]);
     assert!(matches!(utility.make_options(&ctx), Ok(Value::Map(_))));
     let _ = utility.clean(&ctx, &Value::str("x"));
 }

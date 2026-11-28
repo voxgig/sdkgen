@@ -165,8 +165,14 @@ function EntyClass:stream(action, args, callopts)
     return false
   end
 
+  local predone = false
+
   local co = coroutine.create(function()
     local failed = self:_stream_steps(ctx)
+    if failed == nil then
+      predone = true
+      utility.feature_hook(ctx, "PreDone")
+    end
     local result = ctx.result
 
     -- Inbound: prefer the streaming feature's incremental iterator; else fall
@@ -223,6 +229,10 @@ function EntyClass:stream(action, args, callopts)
     if ok then
       if coroutine.status(co) == "dead" then
         utility.clean_explain(ctx)
+        if not predone then
+          predone = true
+          item = self:_late_done(ctx) or item
+        end
         if item ~= nil then
           error(item, 0)
         end
@@ -239,6 +249,10 @@ function EntyClass:stream(action, args, callopts)
       item = hookerr
     end
     local err = self:_unexpected(ctx, item)
+    if not predone then
+      predone = true
+      err = self:_late_done(ctx) or err
+    end
     if err ~= nil then
       error(err, 0)
     end
@@ -247,7 +261,7 @@ function EntyClass:stream(action, args, callopts)
 end
 
 
--- The steps an operation runs, with their hooks; the first that fails hands
+-- The steps before PreDone, with their hooks; the first that fails hands
 -- back its error.
 function EntyClass:_stream_steps(ctx)
   local utility = self._utility
@@ -291,7 +305,6 @@ function EntyClass:_stream_steps(ctx)
     return err
   end
 
-  utility.feature_hook(ctx, "PreDone")
   return nil
 end
 
@@ -313,8 +326,16 @@ end
 -- leaves cleaned, and so does the explain record it interrupted.
 function EntyClass:_run_op(ctx, post_done)
   local utility = self._utility
-  local ok, out, err = pcall(self._run_steps, self, ctx, post_done)
+  local state = { predone = false }
+  local ok, out, err = pcall(self._run_steps, self, ctx, post_done, state)
   if ok then
+    -- A refusal or a failed step left before PreDone.
+    if not state.predone then
+      local lerr = self:_late_done(ctx)
+      if lerr ~= nil then
+        return nil, lerr
+      end
+    end
     return out, err
   end
 
@@ -328,7 +349,22 @@ function EntyClass:_run_op(ctx, post_done)
   if not hookok then
     out = hookerr
   end
-  return nil, self:_unexpected(ctx, out)
+  local uerr = self:_unexpected(ctx, out)
+  if not state.predone then
+    uerr = self:_late_done(ctx) or uerr
+  end
+  return nil, uerr
+end
+
+
+-- PreDone on an exit that left before it. What the hook raises is the
+-- error, cleaned, in place of the one already on its way out.
+function EntyClass:_late_done(ctx)
+  local ok, hookerr = pcall(self._utility.feature_hook, ctx, "PreDone")
+  if ok then
+    return nil
+  end
+  return self:_unexpected(ctx, hookerr)
 end
 
 
@@ -353,7 +389,7 @@ function EntyClass:_unexpected(ctx, raised)
 end
 
 
-function EntyClass:_run_steps(ctx, post_done)
+function EntyClass:_run_steps(ctx, post_done, state)
   local utility = self._utility
 
   -- #PrePoint-Hook
@@ -400,6 +436,7 @@ function EntyClass:_run_steps(ctx, post_done)
     return utility.make_error(ctx, err)
   end
 
+  state.predone = true
   -- #PreDone-Hook
 
   post_done()

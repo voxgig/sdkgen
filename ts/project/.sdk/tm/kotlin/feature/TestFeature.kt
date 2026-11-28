@@ -125,21 +125,9 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
     return out
   }
 
-  // For single-entity ops (load, remove) with an empty explicit match, fall
-  // back to the id the entity client already knows from a prior create/load.
-  private fun resolveMatch(ctx: Context, explicit: MutableMap<String, Any?>?): MutableMap<String, Any?> {
-    if (explicit != null && explicit.isNotEmpty()) {
-      return explicit
-    }
-    for (src in listOf(ctx.match, ctx.data)) {
-      val v = Struct.getprop(src, "id", null)
-      if (v != null && "__UNDEFINED__" != v) {
-        val out = linkedMapOf<String, Any?>()
-        out["id"] = v
-        return out
-      }
-    }
-    return linkedMapOf()
+  private fun held(src: Map<String, Any?>?, key: String): Boolean {
+    val v = if (src == null) null else Struct.getprop(src, key, null)
+    return v != null && "__UNDEFINED__" != v
   }
 
   private fun serve(ctx: Context, entity: MutableMap<String, Any?>): Any? {
@@ -151,7 +139,7 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
 
     when (op.name) {
       "load" -> {
-        val args = buildArgs(ctx, op, resolveMatch(ctx, ctx.reqmatch))
+        val args = buildArgs(ctx, op, ctx.reqmatch)
         val found = Struct.select(entmap, args)
         val ent = Struct.getelem(found, 0, null)
         if (ent == null) {
@@ -171,25 +159,8 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
         return respond(ctx, 200, out, null)
       }
       "update", "patch" -> {
-        // Match the existing entity by id only (or its alias).
-        var updateMatch: MutableMap<String, Any?> = linkedMapOf()
         val reqdata = ctx.reqdata
-        if (reqdata.containsKey("id")) {
-          updateMatch["id"] = reqdata["id"]
-        }
-        val alias = op.alias
-        if (alias != null) {
-          val aliasIdRaw = Struct.getprop(alias, "id")
-          if (aliasIdRaw is String) {
-            if (reqdata.containsKey(aliasIdRaw)) {
-              updateMatch[aliasIdRaw] = reqdata[aliasIdRaw]
-            }
-          }
-        }
-        if (updateMatch.isEmpty()) {
-          updateMatch = resolveMatch(ctx, linkedMapOf())
-        }
-        val args = buildArgs(ctx, op, updateMatch)
+        val args = buildArgs(ctx, op, record(reqdata))
         val found = Struct.select(entmap, args)
         val ent = Struct.getelem(found, 0, null)
         if (ent == null) {
@@ -204,7 +175,7 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
         return respond(ctx, 200, out, null)
       }
       "remove" -> {
-        val args = buildArgs(ctx, op, resolveMatch(ctx, ctx.reqmatch))
+        val args = buildArgs(ctx, op, ctx.reqmatch)
         val found = Struct.select(entmap, args)
         val ent = Struct.getelem(found, 0, null)
         // Remove only the first matched entity. If nothing matches, no-op.
@@ -360,23 +331,49 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
     val qand = Struct.jt()
     val q = Struct.jm("`\$AND`", qand)
 
-    if (args != null) {
-      for (key in Struct.keysof(args)) {
-        val isId = "id" == key
-        val selected = Struct.select(reqd, key)
-        val isReqd = !Struct.isempty(selected)
+    val entityName = if (ctx.entity == null) "" else ctx.entity!!.name
+    val idfrom = Struct.getpath(ctx.config, listOf("entity", entityName, "id", "from"))
 
-        if (isId || isReqd) {
-          val v = ctx.utility!!.param(ctx, key)
-          val ka = Struct.getprop(op.alias, key)
+    val names = if (args == null) mutableListOf() else Struct.keysof(args).toMutableList()
 
-          val qor = Struct.jt(Struct.jm(key, v))
-          if (ka is String) {
-            qor.add(Struct.jm(ka, v))
-          }
-
-          qand.add(Struct.jm("`\$OR`", qor))
+    // With no id in the call, the entity's held id (or composite parts) stands in.
+    if (args == null || args["id"] == null) {
+      val declared = Struct.getpath(ctx.config, listOf("entity", entityName, "id", "parts"))
+      val parts: List<Any?> = if (declared is List<*>) declared else if ("list" == opname) listOf() else listOf("id")
+      for (part in parts) {
+        val pname = part.toString()
+        if (!names.contains(pname) && (held(ctx.match, pname) || held(ctx.data, pname))) {
+          names.add(pname)
         }
+      }
+    }
+
+    for (key in names) {
+      val isId = "id" == key
+      val selected = Struct.select(reqd, key)
+      val isReqd = !Struct.isempty(selected)
+
+      if (isId || isReqd) {
+        val v = ctx.utility!!.param(ctx, key)
+        val ka = Struct.getprop(op.alias, key)
+
+        val qor = Struct.jt(Struct.jm(key, v))
+        if (ka is String) {
+          qor.add(Struct.jm(ka, v))
+        }
+
+        // An alternative, never a replacement: a seed keeping the parameter
+        // flat is still found.
+        val kf = Struct.getprop(idfrom, key)
+        if (kf is String && key != kf) {
+          var nest: Any? = v
+          for (seg in kf.split(".").reversed()) {
+            nest = Struct.jm(seg, nest)
+          }
+          qor.add(nest)
+        }
+
+        qand.add(Struct.jm("`\$OR`", qor))
       }
     }
 

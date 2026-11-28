@@ -11,7 +11,7 @@ main: kit: feature: telemetry: {
 
   config: {
     options: {
-      active: false
+      active: *false | boolean
     }
   }
 
@@ -29,7 +29,7 @@ main: kit: feature: telemetry: config: optspec: {
   exporter: '`$FUNCTION`'
   # extra headers merged into the propagated context
   headers: '`$MAP`'
-  # supplies trace and span ids
+  # supplies trace and span ids in place of random W3C ones
   idgen: '`$FUNCTION`'
   # injected clock
   now: '`$FUNCTION`'

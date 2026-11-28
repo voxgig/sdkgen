@@ -59,8 +59,11 @@ public:
     }
 
     Value cursor = getp(paging, "cursor");
+    Value next = getp(paging, "next");
     if (!is_nullish(cursor)) {
       map_put(spec->query, cursorParam, cursor);
+    } else if (next.is_string() && !foreign(next.as_string(), spec->base)) {
+      follow(spec, next.as_string());
     } else if (is_nullish(getp(spec->query, pageParam))) {
       // A record written back by preResult holds the page just fetched as
       // "page" and the one to fetch as "nextPage", so nextPage wins.
@@ -178,8 +181,12 @@ public:
     // Body-level signals; snake_case forms are read first so camelCase wins.
     if (body.is_map()) {
       Value bnext = getp(body, "next");
-      if (!is_nullish(bnext) && is_nullish(getp(paging, "next"))) {
-        map_put(paging, "next", bnext);
+      if (!is_nullish(bnext)) {
+        if (!isLink(bnext, fopt::foptStr(options, "next", "auto"))) {
+          map_put(paging, "cursor", bnext);
+        } else if (is_nullish(getp(paging, "next"))) {
+          map_put(paging, "next", bnext);
+        }
       }
       Value bsnakeCursor = getp(body, "next_cursor");
       if (!is_nullish(bsnakeCursor)) {
@@ -212,6 +219,17 @@ public:
       }
     }
 
+    // A link to another origin is recorded, never followed, and ends the walk.
+    std::string base = ctx->spec ? ctx->spec->base : as_str(getp(ctx->options, "base"));
+    if (ctx->spec && getp(paging, "next").is_string()) {
+      map_put(paging, "next", Value(resolve(getp(paging, "next").as_string(), ctx->spec->url)));
+    }
+    Value nextLink = getp(paging, "next");
+    if (nextLink.is_string() && foreign(nextLink.as_string(), base)) {
+      map_put(paging, "foreign", nextLink);
+      map_put(paging, "next", Value::undef());
+    }
+
     // Cursor presence only INFERS another page. When the server stated the
     // answer outright — relay's `hasNextPage: false`, or a body `hasMore` —
     // that wins: a final page normally carries both an end cursor and
@@ -221,6 +239,11 @@ public:
         (!is_nullish(getp(paging, "next")) || !is_nullish(getp(paging, "cursor")) ||
          !is_nullish(getp(paging, "nextPage")))) {
       map_put(paging, "hasMore", Value(true));
+    }
+
+    if (!is_nullish(getp(paging, "foreign")) && is_nullish(getp(paging, "cursor")) &&
+        is_nullish(getp(paging, "nextPage"))) {
+      map_put(paging, "hasMore", Value(false));
     }
 
     result->paging = paging;
@@ -256,6 +279,141 @@ private:
       start = dot + 1;
     }
     return out;
+  }
+
+  static const std::regex& originRe() {
+    static const std::regex re("^[a-zA-Z][a-zA-Z0-9+.-]*://[^/?#]*");
+    return re;
+  }
+
+  static std::string originOf(const std::string& text) {
+    std::smatch m;
+    return std::regex_search(text, m, originRe()) ? m.str(0) : std::string();
+  }
+
+  // Under the `next` option's default, a URL or an absolute path is a link and
+  // anything else a cursor; `cursor` and `url` pin the reading.
+  static bool isLink(const Value& next, const std::string& mode) {
+    if (!next.is_string()) return false;
+    if (mode == "url") return true;
+    if (mode == "cursor") return false;
+    const std::string s = next.as_string();
+    return !originOf(s).empty() || (!s.empty() && s[0] == '/');
+  }
+
+  static std::string lower(std::string text) {
+    for (auto& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return text;
+  }
+
+  static bool foreign(const std::string& link, const std::string& base) {
+    std::string origin = lower(originOf(link));
+    return !origin.empty() && origin != lower(originOf(base));
+  }
+
+  static std::string unescape(const std::string& text) {
+    std::string out;
+    for (size_t i = 0; i < text.size(); i++) {
+      if (text[i] == '+') {
+        out += ' ';
+      } else if (text[i] == '%' && i + 2 < text.size() &&
+                 std::isxdigit(static_cast<unsigned char>(text[i + 1])) &&
+                 std::isxdigit(static_cast<unsigned char>(text[i + 2]))) {
+        out += static_cast<char>(std::stoi(text.substr(i + 1, 2), nullptr, 16));
+        i += 2;
+      } else {
+        out += text[i];
+      }
+    }
+    return out;
+  }
+
+  // RFC 3986 reference resolution against the URL of the request that
+  // returned the link, by hand: C++ has no resolver. A link on that URL's
+  // origin comes back as its path and query; an absolute link is left as it is.
+  static std::string resolve(const std::string& link0, const std::string& url) {
+    static const std::regex scheme("^[a-zA-Z][a-zA-Z0-9+.-]*:");
+    if (url.empty() || std::regex_search(link0, scheme)) return link0;
+    const std::string link = link0.substr(0, link0.find('#'));
+    const std::string origin = originOf(url);
+    if (0 == link.rfind("//", 0)) {
+      return origin.empty() ? link : origin.substr(0, origin.find(':') + 1) + link;
+    }
+    const std::string from = url.substr(origin.size(), url.find('#', origin.size()) - origin.size());
+    const size_t bq = from.find('?');
+    const std::string bpath = from.substr(0, bq);
+    const size_t rq = link.find('?');
+    const std::string rpath = link.substr(0, rq);
+    bool hasq = std::string::npos != rq;
+    std::string query = hasq ? link.substr(rq + 1) : "";
+    std::string path;
+    if (rpath.empty()) {
+      path = bpath;
+      if (!hasq && std::string::npos != bq) {
+        hasq = true;
+        query = from.substr(bq + 1);
+      }
+    } else if ('/' == rpath[0]) {
+      path = removeDots(rpath);
+    } else {
+      const size_t slash = bpath.rfind('/');
+      path = removeDots((std::string::npos == slash ? "" : bpath.substr(0, slash + 1)) + rpath);
+    }
+    if (path.empty() || '/' != path[0]) path = "/" + path;
+    return hasq ? path + "?" + query : path;
+  }
+
+  // RFC 3986 section 5.2.4.
+  static std::string removeDots(const std::string& path) {
+    const bool abs = !path.empty() && '/' == path[0];
+    std::vector<std::string> out;
+    size_t start = abs ? 1 : 0;
+    while (true) {
+      const size_t slash = path.find('/', start);
+      const bool last = std::string::npos == slash;
+      const std::string seg = path.substr(start, last ? std::string::npos : slash - start);
+      if ("." == seg || ".." == seg) {
+        if (".." == seg && !out.empty()) out.pop_back();
+        if (last) out.push_back("");
+      } else {
+        out.push_back(seg);
+      }
+      if (last) break;
+      start = slash + 1;
+    }
+    std::string joined = abs ? "/" : "";
+    for (size_t i = 0; i < out.size(); i++) joined += (0 == i ? "" : "/") + out[i];
+    return joined;
+  }
+
+  // The request goes to the link's path and query, on the SDK's own origin.
+  static void follow(SpecPtr spec, const std::string& next) {
+    std::string rest = next.substr(originOf(next).size());
+    rest = rest.substr(0, rest.find('#'));
+    size_t mark = rest.find('?');
+    std::string path = rest.substr(0, mark);
+    std::string rawquery = mark == std::string::npos ? "" : rest.substr(mark + 1);
+
+    Value query = vmap();
+    size_t at = 0;
+    while (at <= rawquery.size()) {
+      size_t amp = rawquery.find('&', at);
+      std::string pair = rawquery.substr(at, amp == std::string::npos ? std::string::npos : amp - at);
+      if (!pair.empty()) {
+        size_t eq = pair.find('=');
+        map_put(query, unescape(pair.substr(0, eq)),
+                Value(eq == std::string::npos ? std::string() : unescape(pair.substr(eq + 1))));
+      }
+      if (amp == std::string::npos) break;
+      at = amp + 1;
+    }
+    for (const auto& key : spec->authquery) map_put(query, key, getp(spec->query, key));
+
+    spec->base = originOf(spec->base);
+    spec->prefix = "";
+    spec->path = path;
+    spec->suffix = "";
+    spec->query = query;
   }
 
   bool isList(CtxPtr ctx) {

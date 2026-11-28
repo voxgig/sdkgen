@@ -229,6 +229,7 @@ sub stream {
 sub _run_op {
   my ($self, $ctx, $post_done) = @_;
   my $utility = $self->{_utility};
+  my $predone = 0;
 
   my $out = eval {
     # #PrePoint-Hook
@@ -261,6 +262,7 @@ sub _run_op {
     $ctx->{out}{result} = $result;
     return $utility->{make_error}->($ctx, $result_err) if $result_err;
 
+    $predone = 1;
     # #PreDone-Hook
 
     $post_done->();
@@ -302,10 +304,29 @@ sub _run_op {
     }
 
     my $e = $self->_unexpected($ctx, $operr);
+    # A refusal, a failed step or a die left before PreDone.
+    $self->_late_done($ctx) unless $predone;
     die $e if defined $e;
     return undef;
   }
+  $self->_late_done($ctx) unless $predone;
   return $out;
+}
+
+# PreDone on an exit that left before it. What the hook dies with leaves
+# cleaned, in place of the error already on its way out.
+sub _late_done {
+  my ($self, $ctx) = @_;
+  my $fired = eval {
+    $self->{_utility}{feature_hook}->($ctx, 'PreDone');
+    1;
+  };
+  return if $fired;
+  my $hookerr = $@;
+  $ctx->{ctrl}{err} = $hookerr;
+  my $e = $self->_unexpected($ctx, $hookerr);
+  die $e if defined $e;
+  return;
 }
 
 # An exception the pipeline did not build still leaves through the

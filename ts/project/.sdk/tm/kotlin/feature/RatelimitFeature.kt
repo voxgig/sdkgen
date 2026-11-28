@@ -45,29 +45,32 @@ class RatelimitFeature : BaseFeature("ratelimit", "0.0.1", true) {
   }
 
   private fun acquire() {
-    val rate = FeatureOptions.foptNum(this.options, "rate", 5.0)
-    val burst = FeatureOptions.foptNum(this.options, "burst", rate)
-
-    // Refill according to elapsed time.
-    val now = FeatureOptions.foptNow(this.options).getAsLong()
-    val elapsed = now - this.last
-    this.last = now
-    this.tokens = min(burst, this.tokens + (elapsed / 1000.0) * rate)
-
-    if (this.tokens >= 1) {
-      this.tokens -= 1
-      return
-    }
-
-    // Not enough tokens: wait for one to accrue, then consume it.
-    val needed = 1 - this.tokens
-    val wait = ceil((needed / rate) * 1000).toInt()
-    track(wait)
+    val wait = reserve()
     if (wait > 0) {
       FeatureOptions.foptSleep(this.options).accept(wait)
     }
-    this.last = FeatureOptions.foptNow(this.options).getAsLong()
-    this.tokens = 0.0
+  }
+
+  // Refill, then reserve this call's token before any wait, under the lock:
+  // a negative count is the calls already queued, so overlapping calls pace
+  // in turn.
+  @Synchronized
+  private fun reserve(): Int {
+    val rate = FeatureOptions.foptNum(this.options, "rate", 5.0)
+    val burst = FeatureOptions.foptNum(this.options, "burst", rate)
+
+    val now = FeatureOptions.foptNow(this.options).getAsLong()
+    val elapsed = now - this.last
+    this.last = now
+    this.tokens = min(burst, this.tokens + (elapsed / 1000.0) * rate) - 1
+
+    if (this.tokens >= 0) {
+      return 0
+    }
+
+    val wait = ceil((-this.tokens / rate) * 1000).toInt()
+    track(wait)
+    return wait
   }
 
   private fun track(wait: Int) {

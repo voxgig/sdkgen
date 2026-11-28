@@ -22,26 +22,41 @@ let unexpected (ctx : ctx) (e : exn) : value =
  * returns resdata when throw is disabled, or raises). *)
 let run_op (ctx : ctx) (post_done : unit -> unit) : value =
   let utility = cu ctx in
+  let predone = ref false in
   let bail (err : sdk_error option) = raise (Op_return (utility.u_make_error ctx err)) in
-  try
+  (* A refusal, a failed step or a raise left before PreDone. What the late
+   * hook raises leaves cleaned, in place of the error on its way out. *)
+  let late () =
+    if not !predone then begin
+      predone := true;
+      (try feature_hook ctx "PreDone"
+       with hookerr ->
+         if ctx.c_ctrl.ctrl_throw <> Some false then raise (clean_exn ctx hookerr))
+    end in
+  match
     (try
-       (* #PrePoint-Hook *)
-       let point = (match utility.u_make_point ctx with (p, None) -> p | (_, e) -> bail e) in
-       Hashtbl.replace ctx.c_out "point" (OPoint point);
-       (* #PreSpec-Hook *)
-       let spec = (match utility.u_make_spec ctx with (Some s, None) -> s | (_, e) -> bail e) in
-       Hashtbl.replace ctx.c_out "spec" (OSpec spec);
-       (* #PreRequest-Hook *)
-       let resp = (match utility.u_make_request ctx with (Some r, None) -> r | (_, e) -> bail e) in
-       Hashtbl.replace ctx.c_out "request" (OResponse resp);
-       (* #PreResponse-Hook *)
-       let resp2 = (match utility.u_make_response ctx with (Some r, None) -> r | (_, e) -> bail e) in
-       Hashtbl.replace ctx.c_out "response" (OResponse resp2);
-       (* #PreResult-Hook *)
-       let result = (match utility.u_make_result ctx with (Some r, None) -> r | (_, e) -> bail e) in
-       Hashtbl.replace ctx.c_out "result" (OResult result);
-       (* #PreDone-Hook *)
-       post_done ();
-       utility.u_done ctx
-     with Op_return v -> v)
-  with e -> unexpected ctx e
+       (try
+         (* #PrePoint-Hook *)
+         let point = (match utility.u_make_point ctx with (p, None) -> p | (_, e) -> bail e) in
+         Hashtbl.replace ctx.c_out "point" (OPoint point);
+         (* #PreSpec-Hook *)
+         let spec = (match utility.u_make_spec ctx with (Some s, None) -> s | (_, e) -> bail e) in
+         Hashtbl.replace ctx.c_out "spec" (OSpec spec);
+         (* #PreRequest-Hook *)
+         let resp = (match utility.u_make_request ctx with (Some r, None) -> r | (_, e) -> bail e) in
+         Hashtbl.replace ctx.c_out "request" (OResponse resp);
+         (* #PreResponse-Hook *)
+         let resp2 = (match utility.u_make_response ctx with (Some r, None) -> r | (_, e) -> bail e) in
+         Hashtbl.replace ctx.c_out "response" (OResponse resp2);
+         (* #PreResult-Hook *)
+         let result = (match utility.u_make_result ctx with (Some r, None) -> r | (_, e) -> bail e) in
+         Hashtbl.replace ctx.c_out "result" (OResult result);
+         predone := true;
+         (* #PreDone-Hook *)
+         post_done ();
+         utility.u_done ctx
+       with Op_return v -> v)
+     with e -> unexpected ctx e)
+  with
+  | v -> late (); v
+  | exception e -> late (); raise e

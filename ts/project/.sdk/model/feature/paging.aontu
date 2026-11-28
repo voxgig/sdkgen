@@ -11,11 +11,14 @@ main: kit: feature: paging: {
 
   config: {
     options: {
-      active: false
+      active: *false | boolean
       pageParam: 'page'
       limitParam: 'limit'
       cursorParam: 'cursor'
       startPage: 1
+
+      # how a body `next` is read: 'auto', 'cursor' or 'url'
+      next: 'auto'
 
       # GraphQL (relay) list ops paginate through operation variables
       # rather than query parameters. These name the variables to bind;

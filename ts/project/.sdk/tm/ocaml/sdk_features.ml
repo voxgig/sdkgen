@@ -113,6 +113,50 @@ let log_feature () : feature =
 (* retry                                                               *)
 (* ------------------------------------------------------------------ *)
 
+(* RFC 9110 Retry-After: delay-seconds or an IMF-fixdate, else None. A date
+   needs the wall clock, which the stdlib lacks: with no [now] it is None. *)
+let retry_after_ms value (now : float option) =
+  let is_ws c = c = ' ' || c = '\t' in
+  let n = String.length value in
+  let i = ref 0 and j = ref n in
+  while !i < n && is_ws value.[!i] do incr i done;
+  while !j > !i && is_ws value.[!j - 1] do decr j done;
+  let s = String.sub value !i (!j - !i) in
+  let len = String.length s in
+  let num a b =
+    let r = ref 0. in
+    (try for k = a to b - 1 do
+         match s.[k] with
+         | '0' .. '9' as c -> r := !r *. 10. +. float_of_int (Char.code c - 48)
+         | _ -> raise Exit
+       done; !r
+     with Exit -> -1.) in
+  let find hay x =
+    let rec go k = if k + 3 > String.length hay then -1
+      else if String.sub hay k 3 = x then k else go (k + 1) in go 0 in
+  if len > 0 && num 0 len >= 0. then Some (num 0 len *. 1000.)
+  else if now = None || len <> 29 || String.sub s 3 2 <> ", " || s.[7] <> ' ' || s.[11] <> ' '
+          || s.[16] <> ' ' || s.[19] <> ':' || s.[22] <> ':' || String.sub s 25 4 <> " GMT"
+          || not (List.mem (String.sub s 0 3) ["Mon"; "Tue"; "Wed"; "Thu"; "Fri"; "Sat"; "Sun"])
+  then None
+  else
+    let mi = find "JanFebMarAprMayJunJulAugSepOctNovDec" (String.sub s 8 3) in
+    let day = num 5 7 and year = num 12 16 and hour = num 17 19
+    and minute = num 20 22 and sec = num 23 25 in
+    if mi < 0 || mi mod 3 <> 0 || day < 1. || day > 31. || year < 0. || hour < 0. || hour > 23.
+       || minute < 0. || minute > 59. || sec < 0. || sec > 60. then None
+    else begin
+      let m = mi / 3 + 1 in
+      let y = int_of_float year - (if m <= 2 then 1 else 0) in
+      let era = (if y >= 0 then y else y - 399) / 400 in
+      let yoe = y - era * 400 in
+      let doy = (153 * ((m + 9) mod 12) + 2) / 5 + int_of_float day - 1 in
+      let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy in
+      let days = float_of_int (era * 146097 + doe - 719468) in
+      let at = (((days *. 24. +. hour) *. 60. +. minute) *. 60. +. sec) *. 1000. in
+      Some (Float.max 0. (at -. Option.get now))
+    end
+
 let retry_feature () : feature =
   let options = ref (empty_map ()) in
   let f = { f_name = "retry"; f_version = "0.0.1"; f_active = true; f_options = Noval;
@@ -123,7 +167,7 @@ let retry_feature () : feature =
       (match getp res_v "headers" with
        | Map _ as h -> (match header_ci h "retry-after" with
            | Noval | Null -> None
-           | v -> (try Some (float_of_string (vstr_of v) *. 1000.) with _ -> None))
+           | v -> retry_after_ms (vstr_of v) None)
        | _ -> None)
     | _ -> None
   in
@@ -235,16 +279,14 @@ let ratelimit_feature () : feature =
     let r = rate () and b = burst () in
     let now = now_of !options in
     let elapsed = now -. !last in
+    (* Refill, then reserve this call's token before any wait: a negative
+       count is the calls already queued, so overlapping calls pace in turn. *)
     last := now;
-    tokens := Float.min b (!tokens +. (elapsed /. 1000.) *. r);
-    if !tokens >= 1. then tokens := !tokens -. 1.
-    else begin
-      let needed = 1. -. !tokens in
-      let wait_ms = Float.of_int (int_of_float (ceil ((needed /. r) *. 1000.))) in
+    tokens := Float.min b (!tokens +. (elapsed /. 1000.) *. r) -. 1.;
+    if !tokens < 0. then begin
+      let wait_ms = Float.of_int (int_of_float (ceil ((-. !tokens /. r) *. 1000.))) in
       track ctx wait_ms;
-      sleep_of !options wait_ms;
-      last := now_of !options;
-      tokens := 0.
+      sleep_of !options wait_ms
     end in
   f.f_init <- (fun ctx opts ->
       options := (match to_map opts with Map _ -> opts | _ -> empty_map ());
@@ -703,7 +745,10 @@ let metrics_feature () : feature =
       let ops = getp m "ops" in
       let opb = match getp ops key with Map _ as b -> b
         | _ -> let b = jo [("count", Num 0.); ("ok", Num 0.); ("err", Num 0.); ("totalMs", Num 0.); ("maxMs", Num 0.)] in setp ops key b; b in
-      bump (getp m "total") ok dur; bump opb ok dur
+      bump (getp m "total") ok dur; bump opb ok dur;
+      (match getp !options "sink" with
+       | Func _ as fn -> (try ignore (call_vfn fn ((cu ctx).u_clean ctx m)) with _ -> ())
+       | _ -> ())
     | _ -> () in
   f.f_init <- (fun ctx opts ->
       options := (match to_map opts with Map _ -> opts | _ -> empty_map ());
@@ -723,9 +768,29 @@ let metrics_feature () : feature =
 (* telemetry                                                           *)
 (* ------------------------------------------------------------------ *)
 
+(* W3C trace context: lowercase hex from the platform's random source, never all
+   zeros. Where /dev/urandom cannot be read, Random stands in. *)
+let telemetry_random_hex nbytes =
+  let read () =
+    try
+      let ic = open_in_bin "/dev/urandom" in
+      let s = (try really_input_string ic nbytes with e -> close_in ic; raise e) in
+      close_in ic; s
+    with _ -> String.init nbytes (fun _ -> Char.chr (Random.int 256)) in
+  let rec go () =
+    let s = read () in
+    let zero = ref true in
+    String.iter (fun c -> if c <> '\000' then zero := false) s;
+    if !zero then go ()
+    else begin
+      let b = Buffer.create (2 * nbytes) in
+      String.iter (fun c -> Buffer.add_string b (Printf.sprintf "%02x" (Char.code c))) s;
+      Buffer.contents b
+    end in
+  go ()
+
 let telemetry_feature () : feature =
   let options = ref (empty_map ()) in
-  let seq = ref 0 in
   let f = { f_name = "telemetry"; f_version = "0.0.1"; f_active = true; f_options = Noval;
             f_init = (fun _ _ -> ()); f_hook = (fun _ _ -> ()) } in
   let telemetry ctx = track_bucket (cc ctx) "telemetry"
@@ -733,11 +798,7 @@ let telemetry_feature () : feature =
   let gen_id kind =
     match getp !options "idgen" with
     | Func _ as fn -> vstr_of (call_vfn fn (Str kind))
-    | _ ->
-      incr seq;
-      let n = Printf.sprintf "%04x" !seq in
-      let padded = n ^ String.make (max 0 (16 - String.length n)) '0' in
-      (if kind = "trace" then "t" else "s") ^ padded in
+    | _ -> telemetry_random_hex (if kind = "trace" then 16 else 8) in
   let close ctx ok =
     match scratch_get ctx "telemetry_span" with
     | Some (Map _ as span) ->
@@ -755,7 +816,6 @@ let telemetry_feature () : feature =
   f.f_init <- (fun ctx opts ->
       options := (match to_map opts with Map _ -> opts | _ -> empty_map ());
       f.f_active <- opt_active opts;
-      seq := 0;
       ignore (telemetry ctx));
   f.f_hook <- (fun name ctx ->
       if f.f_active then match name with
@@ -1213,6 +1273,143 @@ let graphql_pre_request (options : value) (spec : spec) (point : value)
        then setp variables first_var lim)
   | _ -> ()
 
+(* The length of a URL's scheme and authority, or zero when it has none. *)
+let paging_origin_len (s : string) : int =
+  let n = String.length s in
+  let is_alpha c = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') in
+  let is_scheme c = is_alpha c || (c >= '0' && c <= '9') || c = '+' || c = '.' || c = '-' in
+  if n = 0 || not (is_alpha s.[0]) then 0
+  else begin
+    let i = ref 1 in
+    while !i < n && is_scheme s.[!i] do incr i done;
+    if !i + 3 <= n && String.sub s !i 3 = "://" then begin
+      let j = ref (!i + 3) in
+      while !j < n && s.[!j] <> '/' && s.[!j] <> '?' && s.[!j] <> '#' do incr j done;
+      !j
+    end else 0
+  end
+
+(* Under the `next` option's default, a URL or an absolute path is a link and
+ * anything else a cursor; `cursor` and `url` pin the reading. *)
+let paging_is_link (v : value) (mode : string) : bool = match v with
+  | Str s ->
+    mode = "url" ||
+    (mode <> "cursor" && (paging_origin_len s > 0 || (String.length s > 0 && s.[0] = '/')))
+  | _ -> false
+
+let paging_origin_of (s : string) : string =
+  String.lowercase_ascii (String.sub s 0 (paging_origin_len s))
+
+let paging_foreign (link : string) (base : string) : bool =
+  let origin = paging_origin_of link in
+  origin <> "" && origin <> paging_origin_of base
+
+let paging_unescape (s : string) : string =
+  let n = String.length s in
+  let b = Buffer.create n in
+  let hex c = match c with
+    | '0'..'9' -> Some (Char.code c - 48)
+    | 'a'..'f' -> Some (Char.code c - 87)
+    | 'A'..'F' -> Some (Char.code c - 55)
+    | _ -> None in
+  let i = ref 0 in
+  while !i < n do
+    (match s.[!i] with
+     | '+' -> Buffer.add_char b ' '
+     | '%' when !i + 2 < n ->
+       (match hex s.[!i + 1], hex s.[!i + 2] with
+        | Some h, Some l -> Buffer.add_char b (Char.chr (h * 16 + l)); i := !i + 2
+        | _ -> Buffer.add_char b '%')
+     | c -> Buffer.add_char b c);
+    incr i
+  done;
+  Buffer.contents b
+
+let paging_has_scheme (s : string) : bool =
+  let n = String.length s in
+  let is_alpha c = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') in
+  let is_scheme c = is_alpha c || (c >= '0' && c <= '9') || c = '+' || c = '.' || c = '-' in
+  if n = 0 || not (is_alpha s.[0]) then false
+  else begin
+    let i = ref 1 in
+    while !i < n && is_scheme s.[!i] do incr i done;
+    !i < n && s.[!i] = ':'
+  end
+
+let paging_cut (s : string) (c : char) : string * string option =
+  match String.index_opt s c with
+  | Some k -> (String.sub s 0 k, Some (String.sub s (k + 1) (String.length s - k - 1)))
+  | None -> (s, None)
+
+(* RFC 3986 section 5.2.4. *)
+let paging_remove_dots (path : string) : string =
+  let abs = String.length path > 0 && path.[0] = '/' in
+  let segs = String.split_on_char '/' path in
+  let segs = if abs then List.tl segs else segs in
+  let n = List.length segs in
+  let step (i, acc) seg =
+    let acc =
+      if seg = "." || seg = ".." then begin
+        let acc = if seg = ".." then (match acc with _ :: tl -> tl | [] -> []) else acc in
+        if i = n - 1 then "" :: acc else acc
+      end else seg :: acc in
+    (i + 1, acc) in
+  let out = List.rev (snd (List.fold_left step (0, []) segs)) in
+  (if abs then "/" else "") ^ String.concat "/" out
+
+(* RFC 3986 reference resolution against the URL of the request that returned
+ * the link, by hand: the standard library has no resolver. A link on that
+ * URL's origin comes back as its path and query; an absolute link is left as
+ * it is. *)
+let paging_resolve (link : string) (url : string) : string =
+  if url = "" || paging_has_scheme link then link
+  else begin
+    let link = fst (paging_cut link '#') in
+    let on = paging_origin_len url in
+    if String.length link >= 2 && String.sub link 0 2 = "//" then
+      (if on = 0 then link else fst (paging_cut url ':') ^ ":" ^ link)
+    else begin
+      let from = fst (paging_cut (String.sub url on (String.length url - on)) '#') in
+      let (bpath, bquery) = paging_cut from '?' in
+      let (rpath, rquery) = paging_cut link '?' in
+      let (path, query) =
+        if rpath = "" then (bpath, (match rquery with Some _ -> rquery | None -> bquery))
+        else if rpath.[0] = '/' then (paging_remove_dots rpath, rquery)
+        else begin
+          let dir = match String.rindex_opt bpath '/' with
+            | Some k -> String.sub bpath 0 (k + 1)
+            | None -> "" in
+          (paging_remove_dots (dir ^ rpath), rquery)
+        end in
+      let path = if String.length path > 0 && path.[0] = '/' then path else "/" ^ path in
+      match query with Some q -> path ^ "?" ^ q | None -> path
+    end
+  end
+
+(* The request goes to the link's path and query, on the SDK's own origin. *)
+let paging_follow (spec : spec) (next : string) : unit =
+  let skip = paging_origin_len next in
+  let rest = String.sub next skip (String.length next - skip) in
+  let rest = match String.index_opt rest '#' with Some i -> String.sub rest 0 i | None -> rest in
+  let path, rawquery = match String.index_opt rest '?' with
+    | Some i -> String.sub rest 0 i, String.sub rest (i + 1) (String.length rest - i - 1)
+    | None -> rest, "" in
+  let query = empty_map () in
+  List.iter (fun pair ->
+      if pair <> "" then
+        match String.index_opt pair '=' with
+        | Some i ->
+          setp query (paging_unescape (String.sub pair 0 i))
+            (Str (paging_unescape (String.sub pair (i + 1) (String.length pair - i - 1))))
+        | None -> setp query (paging_unescape pair) (Str ""))
+    (String.split_on_char '&' rawquery);
+  List.iter (fun k -> setp query k (getp spec.sp_query k)) spec.sp_authquery;
+  spec.sp_base <- String.sub spec.sp_base 0 (paging_origin_len spec.sp_base);
+  spec.sp_prefix <- "";
+  spec.sp_path <- path;
+  spec.sp_suffix <- "";
+  spec.sp_query <- query
+
 let paging_feature () : feature =
   let options = ref (empty_map ()) in
   let f = { f_name = "paging"; f_version = "0.0.1"; f_active = true; f_options = Noval;
@@ -1254,6 +1451,10 @@ let paging_feature () : feature =
                graphql_pre_request !options spec ctx.c_point paging
              else begin
                (match getp paging "cursor" with
+                | Noval | Null when (match getp paging "next" with
+                    | Str l -> not (paging_foreign l spec.sp_base)
+                    | _ -> false) ->
+                  paging_follow spec (vstr_of (getp paging "next"))
                 | Noval | Null ->
                   (match getp q page_param with
                    | Noval ->
@@ -1271,7 +1472,10 @@ let paging_feature () : feature =
                 | c -> setp q cursor_param c);
                (match getp !options "limit" with
                 | Noval | Null -> ()
-                | lim -> (match getp q limit_param with Noval -> setp q limit_param lim | _ -> ()))
+                | lim ->
+                  (match getp spec.sp_query limit_param with
+                   | Noval -> setp spec.sp_query limit_param lim
+                   | _ -> ()))
              end)
         | "PreResult" ->
           (match ctx.c_result with
@@ -1317,7 +1521,12 @@ let paging_feature () : feature =
               | _ -> ());
              (match body with
               | Map _ ->
-                (match getp body "next" with Noval | Null -> () | n -> if is_nullish (getp paging "next") then setp paging "next" n);
+                (match getp body "next" with
+                 | Noval | Null -> ()
+                 | n ->
+                   if not (paging_is_link n (opt_str !options "next" ~default:"auto")) then
+                     setp paging "cursor" n
+                   else if is_nullish (getp paging "next") then setp paging "next" n);
                 (* Both spellings, camelCase last so it wins when a body
                  * carries the two. *)
                 (match getp body "next_cursor" with Noval | Null -> () | c -> setp paging "cursor" c);
@@ -1333,6 +1542,18 @@ let paging_feature () : feature =
                     | Bool b -> setp paging "hasMore" (Bool b); explicit_more := true
                     | _ -> ()) ["has_more"; "hasMore"]
               | _ -> ());
+             (* A link to another origin is recorded, never followed, and
+              * ends the walk. *)
+             let base = match ctx.c_spec with
+               | Some sp -> sp.sp_base
+               | None -> get_str_d ctx.c_options "base" "" in
+             (match ctx.c_spec, getp paging "next" with
+              | Some sp, Str l -> setp paging "next" (Str (paging_resolve l sp.sp_url))
+              | _ -> ());
+             (match getp paging "next" with
+              | Str l when paging_foreign l base ->
+                setp paging "foreign" (Str l); setp paging "next" Noval
+              | _ -> ());
              (* Cursor presence only INFERS another page. When the server
               * stated the answer outright — relay's `hasNextPage: false`, or
               * a body `hasMore` — that wins: a final page normally carries
@@ -1346,6 +1567,9 @@ let paging_feature () : feature =
                         || not (is_nullish (getp paging "nextPage")) in
                setp paging "hasMore" (Bool hm)
              end;
+             if not (is_nullish (getp paging "foreign")) && is_nullish (getp paging "cursor")
+                && is_nullish (getp paging "nextPage") then
+               setp paging "hasMore" (Bool false);
              result.rt_paging <- paging;
              (* The record reached the caller through ctrl in every other typed
               * port and through nothing here, so a caller who asked for paging
@@ -1355,7 +1579,7 @@ let paging_feature () : feature =
                 (* The caller holds this map: refill it in place. Every key of
                  * the record is written, so no key of an earlier page lives on. *)
                 List.iter (fun k -> setp held k (getp paging k))
-                  ["page"; "totalCount"; "nextPage"; "next"; "cursor"; "hasMore"]
+                  ["page"; "totalCount"; "nextPage"; "next"; "cursor"; "foreign"; "hasMore"]
               | _ -> ctx.c_ctrl.ctrl_paging <- paging);
              track_set (cc ctx) "paging" (jo [("last", paging)]))
         | _ -> ());
@@ -1388,8 +1612,10 @@ let streaming_feature () : feature =
       f.f_active <- opt_active opts);
   f.f_hook <- (fun name ctx ->
       if name = "PreResult" && f.f_active && streamable ctx then
+        (* A failed result keeps no stream, so the entity's stream raises its error. *)
         match ctx.c_result with
         | None -> ()
+        | Some { rt_err = Some _; _ } -> ()
         | Some result ->
           result.rt_streaming <- true;
           result.rt_stream <- Some (fun () -> iterate result);
@@ -1660,39 +1886,49 @@ let test_feature () : feature =
     let reqd_params = reqd_names point "params" in
     let reqd_query = reqd_names point "query" in
     let qand = ref [] in
-    (match args with
-     | Map _ ->
-       List.iter (fun key ->
-           let is_id = key = "id" in
-           let is_reqd = not (isempty (select reqd_params (Str key)))
-                         || not (isempty (select reqd_query (Str key))) in
-           if is_id || is_reqd then begin
-             let v = (cu ctx).u_param ctx (Str key) in
-             let ka = (match op.op_alias with Map _ -> (match getp op.op_alias key with Str s -> Some s | _ -> None) | _ -> None) in
-             let qor = ref [jo [(key, v)]] in
-             (match ka with Some k -> qor := !qor @ [jo [(k, v)]] | None -> ());
-             qand := !qand @ [jo [("`$OR`", ja !qor)]]
-           end) (keysof args)
-     | _ -> ());
+    let idfrom = getpath_s ctx.c_config ("entity." ^ entname ^ ".id.from") in
+    let held src key = match src with
+      | Map _ -> (match getp src key with Noval | Null | Str "__UNDEFINED__" -> false | _ -> true)
+      | _ -> false in
+    let given = match args with Map _ -> keysof args | _ -> [] in
+    (* With no id in the call, the entity's held id (or composite parts) stands in. *)
+    let names =
+      if held args "id" then given
+      else begin
+        let parts = match getpath_s ctx.c_config ("entity." ^ entname ^ ".id.parts") with
+          | List r -> List.filter_map (function Str s -> Some s | _ -> None) !r
+          | _ -> if opname = "list" then [] else ["id"] in
+        List.fold_left (fun acc p ->
+            if not (List.mem p acc) && (held ctx.c_match p || held ctx.c_data p) then acc @ [p] else acc)
+          given parts
+      end in
+    List.iter (fun key ->
+        let is_id = key = "id" in
+        let is_reqd = not (isempty (select reqd_params (Str key)))
+                      || not (isempty (select reqd_query (Str key))) in
+        if is_id || is_reqd then begin
+          let v = (cu ctx).u_param ctx (Str key) in
+          let ka = (match op.op_alias with Map _ -> (match getp op.op_alias key with Str s -> Some s | _ -> None) | _ -> None) in
+          let qor = ref [jo [(key, v)]] in
+          (match ka with Some k -> qor := !qor @ [jo [(k, v)]] | None -> ());
+          (* An alternative, never a replacement: a seed keeping the parameter
+             flat is still found. *)
+          (match (match idfrom with Map _ -> getp idfrom key | _ -> Noval) with
+           | Str kf when kf <> key ->
+             qor := !qor @ [List.fold_right (fun seg acc -> jo [(seg, acc)]) (String.split_on_char '.' kf) v]
+           | _ -> ());
+          qand := !qand @ [jo [("`$OR`", ja !qor)]]
+        end) names;
     let q = jo [("`$AND`", ja !qand)] in
     (match ctx.c_ctrl.ctrl_explain with Map _ -> setp ctx.c_ctrl.ctrl_explain "test" (jo [("query", q)]) | _ -> ());
     q in
   let make_mock entity =
-    let resolve_match fctx explicit =
-      if (match explicit with Map _ -> size explicit > 0 | _ -> false) then explicit
-      else begin
-        let try_src src = match src with
-          | Map _ -> (match getp src "id" with Noval -> None | Str "__UNDEFINED__" -> None | v -> Some v)
-          | _ -> None in
-        match try_src fctx.c_match with Some v -> jo [("id", v)]
-        | None -> (match try_src fctx.c_data with Some v -> jo [("id", v)] | None -> empty_map ())
-      end in
     fun fctx _url _fetchdef ->
       let op = fctx.c_op in
       let entmap = match getp entity op.op_entity with Map _ as m -> m | _ -> empty_map () in
       (match op.op_name with
        | "load" ->
-         let args = build_args fctx op (resolve_match fctx fctx.c_reqmatch) in
+         let args = build_args fctx op fctx.c_reqmatch in
          let ent = getelem (select entmap args) (Num 0.0) in
          if is_nullish ent then respond fctx 404 Noval (Some (jo [("statusText", Str "Not found")]))
          else (ignore (delprop ent (Str "$KEY")); respond fctx 200 (clone ent) None)
@@ -1705,32 +1941,22 @@ let test_feature () : feature =
            respond fctx 200 (clone found) None
          end
        | "update" | "patch" ->
-         let update_match = empty_map () in
-         (match fctx.c_reqdata with
-          | Map _ ->
-            (match getp fctx.c_reqdata "id" with Noval -> () | v -> setp update_match "id" v);
-            (match getp op.op_alias "id" with
-             | Str alias_id -> (match getp fctx.c_reqdata alias_id with Noval -> () | v -> setp update_match alias_id v)
-             | _ -> ())
-          | _ -> ());
-         let update_match = if size update_match > 0 then update_match else resolve_match fctx (empty_map ()) in
-         let args = build_args fctx op update_match in
+         (* `$body` travels on the wire alone; the record is the rest. *)
+         let rest = (match fctx.c_reqdata with Map _ -> clone fctx.c_reqdata | _ -> empty_map ()) in
+         ignore (delprop rest (Str "$body"));
+         let args = build_args fctx op rest in
          let ent = getelem (select entmap args) (Num 0.0) in
          (* update miss: 404, never another record *)
          if is_nullish ent then respond fctx 404 Noval (Some (jo [("statusText", Str "Not found")]))
          else begin
-           (* `$body` travels on the wire alone; the record is the rest. *)
            (match ent, fctx.c_reqdata with
-            | Map _, Map _ ->
-              let rest = clone fctx.c_reqdata in
-              ignore (delprop rest (Str "$body"));
-              ignore (merge (ja [ent; rest]))
+            | Map _, Map _ -> ignore (merge (ja [ent; rest]))
             | _ -> ());
            ignore (delprop ent (Str "$KEY"));
            respond fctx 200 (clone ent) None
          end
        | "remove" ->
-         let args = build_args fctx op (resolve_match fctx fctx.c_reqmatch) in
+         let args = build_args fctx op fctx.c_reqmatch in
          let ent = getelem (select entmap args) (Num 0.0) in
          (match ent with Map _ -> ignore (delprop entmap (getp ent "id")) | _ -> ());
          respond fctx 200 Noval None

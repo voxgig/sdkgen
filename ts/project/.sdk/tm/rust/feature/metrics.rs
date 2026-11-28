@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::core::context::Context;
-use crate::core::helpers::to_int;
+use crate::core::helpers::{getp, jo, setp, to_int};
 use crate::core::types::{Feature, OutVal};
 use crate::feature::support::*;
 use crate::utility::voxgigstruct::Value;
@@ -17,6 +17,18 @@ pub struct MetricsBucket {
     pub err: i64,
     pub total_ms: i64,
     pub max_ms: i64,
+}
+
+impl MetricsBucket {
+    fn record(&self) -> Value {
+        jo(vec![
+            ("count", Value::Num(self.count as f64)),
+            ("ok", Value::Num(self.ok as f64)),
+            ("err", Value::Num(self.err as f64)),
+            ("totalMs", Value::Num(self.total_ms as f64)),
+            ("maxMs", Value::Num(self.max_ms as f64)),
+        ])
+    }
 }
 
 pub struct MetricsFeature {
@@ -66,6 +78,17 @@ impl MetricsFeature {
 
         bump(&mut self.total, ok, dur);
         bump(self.ops.entry(key).or_default(), ok, dur);
+
+        let sink = getp(&self.options, "sink");
+        if let Value::Func(_) = sink {
+            let ops = jo(vec![]);
+            for (k, b) in self.ops.iter() {
+                setp(&ops, k, b.record());
+            }
+            let counters = jo(vec![("total", self.total.record()), ("ops", ops)]);
+            // A sink's panic never changes the operation's outcome.
+            call_sink(&sink, &ctx.util().clean(ctx, &counters));
+        }
     }
 }
 

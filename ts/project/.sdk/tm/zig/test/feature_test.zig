@@ -40,6 +40,36 @@ fn replyPaging(_: i64, _: *sdk.Context, _: Value) fh.E!Value {
         }),
     );
 }
+fn replyNextCursor(n: i64, _: *sdk.Context, _: Value) fh.E!Value {
+    const next = if (n == 1) h.vstr("c3") else if (n == 2) h.vstr("c6") else vnull();
+    return fh.fh_response(200, h.jo(&.{.{ "next", next }}), vnull());
+}
+fn replyNextUrl(n: i64, _: *sdk.Context, _: Value) fh.E!Value {
+    const next = if (n == 1) h.vstr("http://api.test/v2/w?cursor=c%2F3&limit=3") else if (n == 2) h.vstr("/v2/w?cursor=c6") else vnull();
+    return fh.fh_response(200, h.jo(&.{.{ "next", next }}), vnull());
+}
+fn replyLinkNext(n: i64, _: *sdk.Context, _: Value) fh.E!Value {
+    const headers = if (n == 1) h.jo(&.{.{ "link", h.vstr("<http://api.test/w?after=b3>; rel=\"next\"") }}) else if (n == 2) h.jo(&.{.{ "link", h.vstr("</w?after=b6>; rel=\"next\"") }}) else vnull();
+    return fh.fh_response(200, h.ja(&.{}), headers);
+}
+fn replyQueryOnlyLink(n: i64, _: *sdk.Context, _: Value) fh.E!Value {
+    const headers = if (n == 1) h.jo(&.{.{ "link", h.vstr("</v1/items?page=2>; rel=\"next\"") }}) else if (n == 2) h.jo(&.{.{ "link", h.vstr("<?page=3>; rel=\"next\"") }}) else vnull();
+    return fh.fh_response(200, h.ja(&.{}), headers);
+}
+fn replyPathRelativeLink(n: i64, _: *sdk.Context, _: Value) fh.E!Value {
+    const headers = if (n == 1) h.jo(&.{.{ "link", h.vstr("</v1/items?page=2>; rel=\"next\"") }}) else if (n == 2) h.jo(&.{.{ "link", h.vstr("<more?page=3>; rel=\"next\"") }}) else vnull();
+    return fh.fh_response(200, h.ja(&.{}), headers);
+}
+fn replyForeignLink(_: i64, _: *sdk.Context, _: Value) fh.E!Value {
+    return fh.fh_response(200, h.ja(&.{}), h.jo(&.{.{ "link", h.vstr("<https://elsewhere.test/w?after=b3>; rel=\"next\"") }}));
+}
+fn replySlashCursor(n: i64, _: *sdk.Context, _: Value) fh.E!Value {
+    const next = if (n == 1) h.vstr("/c3") else vnull();
+    return fh.fh_response(200, h.jo(&.{.{ "next", next }}), vnull());
+}
+fn replyEmptyList(_: i64, _: *sdk.Context, _: Value) fh.E!Value {
+    return fh.fh_response(200, h.ja(&.{}), vnull());
+}
 fn replyCursor(_: i64, _: *sdk.Context, _: Value) fh.E!Value {
     return fh.fh_response(
         200,
@@ -1017,6 +1047,63 @@ test "feature paging: body cursor and explicit cursor" {
     try testing.expect(h.veq(h.getp(paging, "hasMore"), h.vbool(true)));
 }
 
+// The documented hasMore loop, one request per page.
+fn pagingWalk(reply: fh.ReplyFn, want: []const []const u8) !void {
+    _ = try pagingWalkWith(reply, vnull(), want);
+}
+
+fn pagingWalkWith(reply: fh.ReplyFn, options: Value, want: []const []const u8) !Value {
+    const rec = fh.Recorder.new(reply);
+    const f = sdk.PagingFeature.make();
+    const hh = fh.fh_make(rec.fetcher(), &.{.{ .feat = f, .options = options }});
+    const paging = h.omap();
+    const ctrl = h.jo(&.{.{ "paging", paging }});
+    _ = hh.op(.{ .op = "list", .path = "/w", .ctrl = ctrl });
+    while (h.veq(h.getp(paging, "hasMore"), h.vbool(true)) and rec.calls.items.len < 4) {
+        _ = hh.op(.{ .op = "list", .path = "/w", .ctrl = ctrl });
+    }
+    try testing.expectEqual(want.len, rec.calls.items.len);
+    for (want, 0..) |url, i| try testing.expectEqualStrings(url, fh.rec_url(rec, i));
+    try testing.expect(h.veq(h.getp(paging, "hasMore"), h.vbool(false)));
+    return paging;
+}
+
+test "feature paging: a link to another origin ends the walk" {
+    if (!fh.fh_present(&.{"paging"})) return;
+    const paging = try pagingWalkWith(replyForeignLink, vnull(), &.{"http://api.test/w?page=1"});
+    try testing.expect(h.veq(h.getp(paging, "foreign"), h.vstr("https://elsewhere.test/w?after=b3")));
+}
+
+test "feature paging: next cursor sends a value starting with a slash as the cursor" {
+    if (!fh.fh_present(&.{"paging"})) return;
+    _ = try pagingWalkWith(replySlashCursor, h.jo(&.{.{ "next", h.vstr("cursor") }}), &.{ "http://api.test/w?page=1", "http://api.test/w?cursor=%2Fc3" });
+}
+
+test "feature paging: a body next is sent back as the cursor" {
+    if (!fh.fh_present(&.{"paging"})) return;
+    try pagingWalk(replyNextCursor, &.{ "http://api.test/w?page=1", "http://api.test/w?cursor=c3", "http://api.test/w?cursor=c6" });
+}
+
+test "feature paging: a body next URL is the next request" {
+    if (!fh.fh_present(&.{"paging"})) return;
+    try pagingWalk(replyNextUrl, &.{ "http://api.test/w?page=1", "http://api.test/v2/w?cursor=c%2F3&limit=3", "http://api.test/v2/w?cursor=c6" });
+}
+
+test "feature paging: a Link next URL is the next request" {
+    if (!fh.fh_present(&.{"paging"})) return;
+    try pagingWalk(replyLinkNext, &.{ "http://api.test/w?page=1", "http://api.test/w?after=b3", "http://api.test/w?after=b6" });
+}
+
+test "feature paging: a query-only Link keeps the path" {
+    if (!fh.fh_present(&.{"paging"})) return;
+    try pagingWalk(replyQueryOnlyLink, &.{ "http://api.test/w?page=1", "http://api.test/v1/items?page=2", "http://api.test/v1/items?page=3" });
+}
+
+test "feature paging: a path-relative Link resolves against the request" {
+    if (!fh.fh_present(&.{"paging"})) return;
+    try pagingWalk(replyPathRelativeLink, &.{ "http://api.test/w?page=1", "http://api.test/v1/items?page=2", "http://api.test/v1/more?page=3" });
+}
+
 test "feature paging: non-list not paged" {
     if (!fh.fh_present(&.{"paging"})) return;
     const rec = fh.Recorder.new(null);
@@ -1070,6 +1157,28 @@ test "feature streaming: batches with chunksize" {
         h.ja(&.{h.vnum(5)}),
     });
     try testing.expect(h.veq(h.ja(batches), want));
+}
+
+test "feature streaming: a failed result keeps no stream" {
+    if (!fh.fh_present(&.{"streaming"})) return;
+    const rec = fh.Recorder.new(reply503);
+    const f = sdk.StreamingFeature.make();
+    const sf: *sdk.StreamingFeature = @ptrCast(@alignCast(f.ptr));
+    const hh = fh.fh_make(rec.fetcher(), &.{.{ .feat = f, .options = vnull() }});
+    const res = hh.op(.{ .op = "list", .path = "/w" });
+    try testing.expect(!res.result.?.streaming);
+    try testing.expect(res.result.?.stream == null);
+    try testing.expect(sf.opened == 0);
+}
+
+test "feature streaming: an empty list streams nothing" {
+    if (!fh.fh_present(&.{"streaming"})) return;
+    const rec = fh.Recorder.new(replyEmptyList);
+    const f = sdk.StreamingFeature.make();
+    const hh = fh.fh_make(rec.fetcher(), &.{.{ .feat = f, .options = vnull() }});
+    const res = hh.op(.{ .op = "list", .path = "/w" });
+    const sf = res.result.?.stream orelse unreachable;
+    try testing.expectEqual(@as(usize, 0), sf.call(sf.ctx).len);
 }
 
 test "feature streaming: non-list not streamed" {

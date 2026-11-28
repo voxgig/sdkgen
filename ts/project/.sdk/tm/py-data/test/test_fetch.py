@@ -30,10 +30,10 @@ class FakeClient:
         return rows
 
 
-def paging(has_more=False, cursor=None, next_page=None):
+def paging(has_more=False, cursor=None, next_page=None, next_link=None):
     return {
         "page": None, "totalCount": None, "nextPage": next_page,
-        "next": None, "cursor": cursor, "hasMore": has_more,
+        "next": next_link, "cursor": cursor, "hasMore": has_more,
     }
 
 
@@ -125,9 +125,12 @@ class TestDrain:
             rows = drain(c.call, c, max_pages=3, quiet=True)
         assert len(rows) == 3
 
+    def test_a_next_link_is_passed_on(self):
+        # The paging feature builds the next request from the link.
+        nxt = _next_ctrl(paging(has_more=True, next_link="/w?after=b3", next_page=5))
+        assert nxt == {"paging": {"next": "/w?after=b3"}}
+
     def test_has_more_without_a_usable_token_stops(self):
-        # A Link: rel="next" URL with no cursor/page is not something we can
-        # turn into a ctrl; stopping beats guessing at query parsing.
         c = FakeClient([([{"a": 1}], paging(has_more=True))])
         rows = drain(c.call, c, quiet=True)
         assert len(rows) == 1

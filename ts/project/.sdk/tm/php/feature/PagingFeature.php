@@ -68,6 +68,8 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
 
         if (($paging['cursor'] ?? null) !== null) {
             $spec->query[$cursor_param] = $paging['cursor'];
+        } elseif (is_string($paging['next'] ?? null) && !self::_foreign($paging['next'], $spec->base)) {
+            self::_follow($spec, $paging['next']);
         } elseif (($spec->query[$page_param] ?? null) === null) {
             $start_page = is_numeric($this->options['startPage'] ?? null)
                 ? $this->options['startPage'] : 1;
@@ -149,6 +151,7 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
             'nextPage' => $this->_num($this->_header($headers, 'x-next-page')),
             'next' => null,
             'cursor' => null,
+            'foreign' => null,
             'hasMore' => false,
         ];
 
@@ -199,7 +202,11 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
         // Body-level signals; snake_case forms are read first so camelCase wins.
         if (is_array($body)) {
             if (($body['next'] ?? null) !== null) {
-                $paging['next'] = $paging['next'] ?? $body['next'];
+                if (self::_is_link($body['next'], $this->options['next'] ?? 'auto')) {
+                    $paging['next'] = $paging['next'] ?? $body['next'];
+                } else {
+                    $paging['cursor'] = $body['next'];
+                }
             }
             if (($body['next_cursor'] ?? null) !== null) {
                 $paging['cursor'] = $body['next_cursor'];
@@ -226,6 +233,16 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
             }
         }
 
+        // A link to another origin is recorded, never followed, and ends the walk.
+        $base = $ctx->spec !== null ? $ctx->spec->base : ($ctx->options['base'] ?? '');
+        if (is_string($paging['next']) && $ctx->spec !== null) {
+            $paging['next'] = self::_resolve($paging['next'], $ctx->spec->url ?? '');
+        }
+        if ($paging['next'] !== null && self::_foreign($paging['next'], $base)) {
+            $paging['foreign'] = $paging['next'];
+            $paging['next'] = null;
+        }
+
         // Cursor presence only INFERS another page. When the server stated
         // the answer outright — relay's `hasNextPage: false`, or a body
         // `hasMore` — that wins: a final page normally carries both an end
@@ -238,6 +255,10 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
                 || $paging['nextPage'] !== null;
         }
 
+        if ($paging['foreign'] !== null && $paging['cursor'] === null && $paging['nextPage'] === null) {
+            $paging['hasMore'] = false;
+        }
+
         $result->paging = $paging;
 
         // PHP arrays are values, so the record lands on this call's Control
@@ -247,6 +268,112 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
         }
 
         $this->client->_paging = ['last' => $paging];
+    }
+
+    private const ORIGIN = '~^[a-z][a-z0-9+.-]*://[^/?#]*~i';
+
+    // Under the `next` option's default, a URL or an absolute path is a link
+    // and anything else a cursor; `cursor` and `url` pin the reading.
+    private static function _is_link(mixed $next, mixed $mode): bool
+    {
+        if (!is_string($next)) {
+            return false;
+        }
+        return $mode === 'url' || ($mode !== 'cursor'
+            && (preg_match(self::ORIGIN, $next) === 1 || str_starts_with($next, '/')));
+    }
+
+    private static function _origin(mixed $text): string
+    {
+        return is_string($text) && preg_match(self::ORIGIN, $text, $m) === 1 ? strtolower($m[0]) : '';
+    }
+
+    private static function _foreign(mixed $link, mixed $base): bool
+    {
+        $origin = self::_origin($link);
+        return $origin !== '' && $origin !== self::_origin($base);
+    }
+
+    // RFC 3986 reference resolution against the URL of the request that
+    // returned the link, by hand: PHP has no resolver. A link on that URL's
+    // origin comes back as its path and query; an absolute link is left as
+    // the server wrote it.
+    private static function _resolve(string $link, mixed $url): string
+    {
+        if (!is_string($url) || $url === '' || preg_match('~^[a-z][a-z0-9+.-]*:~i', $link) === 1) {
+            return $link;
+        }
+        $link = explode('#', $link, 2)[0];
+        $origin = preg_match(self::ORIGIN, $url, $m) === 1 ? $m[0] : '';
+        if (str_starts_with($link, '//')) {
+            return $origin === '' ? $link : explode(':', $origin, 2)[0] . ':' . $link;
+        }
+        $from = explode('?', explode('#', substr($url, strlen($origin)), 2)[0], 2);
+        $ref = explode('?', $link, 2);
+        if ($ref[0] === '') {
+            $path = $from[0];
+            $query = count($ref) > 1 ? $ref[1] : ($from[1] ?? null);
+        } else {
+            $query = $ref[1] ?? null;
+            if (str_starts_with($ref[0], '/')) {
+                $path = $ref[0];
+            } else {
+                $k = strrpos($from[0], '/');
+                $path = ($k === false ? '' : substr($from[0], 0, $k + 1)) . $ref[0];
+            }
+            $path = self::_remove_dots($path);
+        }
+        if (!str_starts_with($path, '/')) {
+            $path = '/' . $path;
+        }
+        return $path . ($query === null ? '' : '?' . $query);
+    }
+
+    // RFC 3986 section 5.2.4.
+    private static function _remove_dots(string $path): string
+    {
+        $abs = str_starts_with($path, '/');
+        $segs = explode('/', $path);
+        $out = [];
+        for ($i = $abs ? 1 : 0, $n = count($segs); $i < $n; $i++) {
+            $seg = $segs[$i];
+            if ($seg === '.' || $seg === '..') {
+                if ($seg === '..') {
+                    array_pop($out);
+                }
+                if ($i === $n - 1) {
+                    $out[] = '';
+                }
+            } else {
+                $out[] = $seg;
+            }
+        }
+        return ($abs ? '/' : '') . implode('/', $out);
+    }
+
+    // The request goes to the link's path and query, on the SDK's own origin.
+    private static function _follow(ProjectNameSpec $spec, string $next): void
+    {
+        $rest = explode('#', (string)preg_replace(self::ORIGIN, '', $next), 2)[0];
+        $parts = explode('?', $rest, 2);
+
+        $query = [];
+        foreach (explode('&', $parts[1] ?? '') as $pair) {
+            if ($pair === '') {
+                continue;
+            }
+            $kv = explode('=', $pair, 2);
+            $query[urldecode($kv[0])] = urldecode($kv[1] ?? '');
+        }
+        foreach ($spec->authquery as $key) {
+            $query[$key] = $spec->query[$key] ?? null;
+        }
+
+        $spec->base = preg_match(self::ORIGIN, $spec->base, $m) === 1 ? $m[0] : '';
+        $spec->prefix = '';
+        $spec->path = $parts[0];
+        $spec->suffix = '';
+        $spec->query = $query;
     }
 
     private function _is_list(ProjectNameContext $ctx): bool

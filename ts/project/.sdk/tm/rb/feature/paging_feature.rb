@@ -9,6 +9,7 @@
 # priority. Parameter names ("pageParam", "limitParam", "cursorParam"),
 # "startPage" (default 1) and page size ("limit") are configurable.
 
+require 'uri'
 require_relative 'base_feature'
 
 class ProjectNamePagingFeature < ProjectNameBaseFeature
@@ -55,6 +56,8 @@ class ProjectNamePagingFeature < ProjectNameBaseFeature
 
     if !paging["cursor"].nil?
       spec.query[cursor_param] = paging["cursor"]
+    elsif paging["next"].is_a?(String) && !_foreign?(paging["next"], spec.base)
+      _follow(spec, paging["next"])
     elsif spec.query[page_param].nil?
       # A record written back by PreResult holds the page just fetched as
       # "page" and the one to fetch as "nextPage", so nextPage wins.
@@ -117,6 +120,7 @@ class ProjectNamePagingFeature < ProjectNameBaseFeature
       "nextPage" => _num(_header(headers, "x-next-page")),
       "next" => nil,
       "cursor" => nil,
+      "foreign" => nil,
       "hasMore" => false,
     }
 
@@ -162,7 +166,13 @@ class ProjectNamePagingFeature < ProjectNameBaseFeature
 
     # Body-level signals; snake_case forms are read first so camelCase wins.
     if body.is_a?(Hash)
-      paging["next"] = paging["next"] || body["next"] unless body["next"].nil?
+      unless body["next"].nil?
+        if _link?(body["next"])
+          paging["next"] = paging["next"] || body["next"]
+        else
+          paging["cursor"] = body["next"]
+        end
+      end
       paging["cursor"] = body["next_cursor"] unless body["next_cursor"].nil?
       paging["cursor"] = body["cursor"] unless body["cursor"].nil?
       paging["cursor"] = body["nextCursor"] unless body["nextCursor"].nil?
@@ -180,6 +190,14 @@ class ProjectNamePagingFeature < ProjectNameBaseFeature
       end
     end
 
+    # A link to another origin is recorded, never followed, and ends the walk.
+    base = ctx.spec ? ctx.spec.base : (ctx.options || {})["base"]
+    paging["next"] = _resolve(paging["next"], ctx.spec.url) if paging["next"].is_a?(String) && ctx.spec
+    if !paging["next"].nil? && _foreign?(paging["next"], base)
+      paging["foreign"] = paging["next"]
+      paging["next"] = nil
+    end
+
     # Cursor presence only INFERS another page. When the server stated the
     # answer outright — relay's `hasNextPage: false`, or a body `hasMore` —
     # that wins: a final page normally carries both an end cursor and
@@ -188,6 +206,10 @@ class ProjectNamePagingFeature < ProjectNameBaseFeature
     unless explicit_more
       paging["hasMore"] = paging["hasMore"] ||
         !paging["next"].nil? || !paging["cursor"].nil? || !paging["nextPage"].nil?
+    end
+
+    if !paging["foreign"].nil? && paging["cursor"].nil? && paging["nextPage"].nil?
+      paging["hasMore"] = false
     end
 
     result.paging = paging
@@ -204,6 +226,70 @@ class ProjectNamePagingFeature < ProjectNameBaseFeature
     end
 
     @client.instance_variable_set(:@_paging, { "last" => paging })
+  end
+
+  PAGING_ORIGIN = %r{\A[a-z][a-z0-9+.-]*://[^/?#]*}i
+
+  # Under the `next` option's default, a URL or an absolute path is a link and
+  # anything else a cursor; `cursor` and `url` pin the reading.
+  def _link?(nxt)
+    return false unless nxt.is_a?(String)
+    mode = @options["next"] || "auto"
+    mode == "url" ||
+      (mode != "cursor" && (PAGING_ORIGIN.match?(nxt) || nxt.start_with?("/")))
+  end
+
+  def _origin(text)
+    m = text.is_a?(String) ? PAGING_ORIGIN.match(text) : nil
+    m ? m[0].downcase : ""
+  end
+
+  def _foreign?(link, base)
+    origin = _origin(link)
+    origin != "" && origin != _origin(base)
+  end
+
+  PAGING_SCHEME = /\A[a-z][a-z0-9+.-]*:/i
+  PAGING_HOLDER = "http://placeholder.invalid"
+
+  # RFC 3986 reference resolution against the URL of the request that
+  # returned the link. A link on that URL's origin comes back as its path and
+  # query; an absolute link is left as the server wrote it.
+  def _resolve(link, url)
+    return link if !url.is_a?(String) || url.empty? || PAGING_SCHEME.match?(link)
+    from = URI(PAGING_ORIGIN.match?(url) ? url : PAGING_HOLDER + (url.start_with?("/") ? "" : "/") + url)
+    out = from.merge(link)
+    return out.to_s.sub(/#.*\z/, "") if out.scheme != from.scheme || out.authority != from.authority
+    out.path + (out.query.nil? ? "" : "?" + out.query)
+  rescue URI::Error
+    link
+  end
+
+  # The request goes to the link's path and query, on the SDK's own origin.
+  def _follow(spec, nxt)
+    rest = nxt.sub(PAGING_ORIGIN, "").split("#", 2)[0] || ""
+    path, rawquery = rest.split("?", 2)
+
+    query = {}
+    (rawquery || "").split("&").each do |pair|
+      next if pair.empty?
+      key, val = pair.split("=", 2)
+      query[_unescape(key)] = _unescape(val || "")
+    end
+    (spec.authquery || []).each { |key| query[key] = spec.query[key] }
+
+    origin = PAGING_ORIGIN.match(spec.base.to_s)
+    spec.base = origin ? origin[0] : ""
+    spec.prefix = ""
+    spec.path = path || ""
+    spec.suffix = ""
+    spec.query = query
+  end
+
+  def _unescape(text)
+    URI.decode_www_form_component(text)
+  rescue ArgumentError
+    text
   end
 
   def _list?(ctx)

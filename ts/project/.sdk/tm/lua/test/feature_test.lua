@@ -990,7 +990,11 @@ describe("feature", function()
     it("default id generation and no exporter", function()
       local h = make_client({ features = { { name = "telemetry" } } })
       h.op({ op = "load" })
-      assert.is_truthy(string.match(h.client._telemetry.spans[1].traceId, "^t"))
+      local span = h.client._telemetry.spans[1]
+      assert.is_truthy(string.match(span.traceId, "^" .. string.rep("[0-9a-f]", 32) .. "$"))
+      assert.is_truthy(string.match(span.traceId, "[^0]"))
+      assert.is_truthy(string.match(span.spanId, "^" .. string.rep("[0-9a-f]", 16) .. "$"))
+      assert.is_truthy(string.match(span.spanId, "[^0]"))
     end)
 
     it("injected idgen + clock", function()
@@ -1017,11 +1021,11 @@ describe("feature", function()
   -- debug -----------------------------------------------------------------
   if has_feature("debug") then describe("debug", function()
 
-    it("captures a redacted trace and honours on_entry + max", function()
+    it("captures a redacted trace and honours onEntry + max", function()
       local seen = {}
       local h = make_client({ features = {
         { name = "debug", options = {
-          max = 1, on_entry = function(e) table.insert(seen, e) end } },
+          max = 1, onEntry = function(e) table.insert(seen, e) end } },
       } })
       h.op({ op = "load", headers = { authorization = "Bearer secret" } })
       h.op({ op = "list" })
@@ -1229,6 +1233,82 @@ describe("feature", function()
       assert.is_true(res.result.paging.hasMore)
     end)
 
+    -- The documented hasMore loop, one request per page.
+    local function walk(reply, options)
+      local rec = recording_server(reply)
+      local h = make_client({ features = { { name = "paging", options = options } }, server = rec.server })
+      local paging = {}
+      local ctrl = { paging = paging }
+      h.op({ op = "list", path = "/w", ctrl = ctrl })
+      while paging.hasMore == true and #rec.calls < 4 do
+        h.op({ op = "list", path = "/w", ctrl = ctrl })
+      end
+      local urls = {}
+      for i, call in ipairs(rec.calls) do urls[i] = call.url end
+      return urls, paging
+    end
+
+    it("a body next that is not a URL is sent back as the cursor", function()
+      local pages = { "c3", "c6" }
+      local urls, paging = walk(function(n) return make_response(200, { next = pages[n] }) end)
+      assert.are.same({ "http://api.test/w?page=1", "http://api.test/w?cursor=c3",
+        "http://api.test/w?cursor=c6" }, urls)
+      assert.is_false(paging.hasMore)
+    end)
+
+    it("a body next URL is the next request", function()
+      local pages = { "http://api.test/v2/w?cursor=c%2F3&limit=3", "/v2/w?cursor=c6" }
+      local urls, paging = walk(function(n) return make_response(200, { next = pages[n] }) end)
+      assert.are.same({ "http://api.test/w?page=1", "http://api.test/v2/w?cursor=c%2F3&limit=3",
+        "http://api.test/v2/w?cursor=c6" }, urls)
+      assert.is_false(paging.hasMore)
+    end)
+
+    it("a Link next URL is the next request", function()
+      local links = { '<http://api.test/w?after=b3>; rel="next"', '</w?after=b6>; rel="next"' }
+      local urls, paging = walk(function(n)
+        return make_response(200, {}, links[n] and { link = links[n] } or nil)
+      end)
+      assert.are.same({ "http://api.test/w?page=1", "http://api.test/w?after=b3",
+        "http://api.test/w?after=b6" }, urls)
+      assert.is_false(paging.hasMore)
+    end)
+
+    it("a query-only Link keeps the path", function()
+      local links = { '</v1/items?page=2>; rel="next"', '<?page=3>; rel="next"' }
+      local urls = walk(function(n)
+        return make_response(200, {}, links[n] and { link = links[n] } or nil)
+      end)
+      assert.are.same({ "http://api.test/w?page=1", "http://api.test/v1/items?page=2",
+        "http://api.test/v1/items?page=3" }, urls)
+    end)
+
+    it("a path-relative Link resolves against the request", function()
+      local links = { '</v1/items?page=2>; rel="next"', '<more?page=3>; rel="next"' }
+      local urls = walk(function(n)
+        return make_response(200, {}, links[n] and { link = links[n] } or nil)
+      end)
+      assert.are.same({ "http://api.test/w?page=1", "http://api.test/v1/items?page=2",
+        "http://api.test/v1/more?page=3" }, urls)
+    end)
+
+    it("a link to another origin ends the walk", function()
+      local urls, paging = walk(function()
+        return make_response(200, {}, { link = '<https://elsewhere.test/w?after=b3>; rel="next"' })
+      end)
+      assert.are.same({ "http://api.test/w?page=1" }, urls)
+      assert.is_false(paging.hasMore)
+      assert.are.equal("https://elsewhere.test/w?after=b3", paging.foreign)
+    end)
+
+    it("next cursor sends a value starting with a slash as the cursor", function()
+      local pages = { "/c3" }
+      local urls, paging = walk(function(n) return make_response(200, { next = pages[n] }) end,
+        { next = "cursor" })
+      assert.are.same({ "http://api.test/w?page=1", "http://api.test/w?cursor=%2Fc3" }, urls)
+      assert.is_false(paging.hasMore)
+    end)
+
     it("non-list op is not paged", function()
       local rec = recording_server()
       local h = make_client({ features = {
@@ -1283,6 +1363,23 @@ describe("feature", function()
         table.insert(batches, b)
       end
       assert.are.same({ { 1, 2 }, { 3, 4 }, { 5 } }, batches)
+    end)
+
+    it("a failed result keeps no stream", function()
+      local rec = recording_server(function() return make_response(503, {}) end)
+      local h = make_client({ features = { { name = "streaming" } }, server = rec.server })
+      local res = h.op({ op = "list", path = "/w" })
+      assert.is_nil(res.result.stream)
+      assert.is_nil(res.result.streaming)
+    end)
+
+    it("an empty list streams nothing", function()
+      local rec = recording_server(function() return make_response(200, {}) end)
+      local h = make_client({ features = { { name = "streaming" } }, server = rec.server })
+      local res = h.op({ op = "list", path = "/w" })
+      local seen = {}
+      for item in res.result.stream() do table.insert(seen, item) end
+      assert.are.same({}, seen)
     end)
 
     it("non-list op is not streamed", function()

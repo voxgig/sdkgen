@@ -62,24 +62,20 @@ class ProjectNameRatelimitFeature extends ProjectNameBaseFeature
             ? (float)$this->options['rate'] : 5.0;
         $burst = is_numeric($this->options['burst'] ?? null) ? (float)$this->options['burst'] : $rate;
 
-        // Refill according to elapsed time.
+        // Refill, then reserve this call's token before any wait: a negative
+        // count is the calls already queued, so overlapping calls pace in turn.
         $now = $this->_now();
         $elapsed = $now - $this->last;
         $this->last = $now;
-        $this->tokens = min($burst, $this->tokens + ($elapsed / 1000.0) * $rate);
+        $this->tokens = min($burst, $this->tokens + ($elapsed / 1000.0) * $rate) - 1;
 
-        if ($this->tokens >= 1) {
-            $this->tokens -= 1;
+        if ($this->tokens >= 0) {
             return;
         }
 
-        // Not enough tokens: wait for one to accrue, then consume it.
-        $needed = 1 - $this->tokens;
-        $wait_ms = (float)ceil(($needed / $rate) * 1000.0);
+        $wait_ms = (float)ceil((-$this->tokens / $rate) * 1000.0);
         $this->_track($ctx, $wait_ms);
         $this->_sleep($wait_ms);
-        $this->last = $this->_now();
-        $this->tokens = 0.0;
     }
 
     private function _now(): float

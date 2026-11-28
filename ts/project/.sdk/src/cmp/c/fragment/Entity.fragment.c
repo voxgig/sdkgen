@@ -72,6 +72,13 @@ Entity* entyvar_entity_new(ProjectNameSDK* client, voxgig_value* entopts) {
   return (Entity*)self;
 }
 
+// A failed step leaves through make_error, then PreDone, which it skipped.
+static voxgig_value* entyvar_failed(Context* ctx, PNError* e, PNError** err) {
+  voxgig_value* out = make_error_util(ctx, e, err);
+  feature_hook_util(ctx, "PreDone");
+  return out;
+}
+
 // Pipeline: make_point -> make_spec -> make_request -> make_response ->
 // make_result -> post_done -> done. Feature hooks fire between stages.
 static voxgig_value* entyvar_run_op(entyvar_entity* self, Context* ctx,
@@ -83,31 +90,31 @@ static voxgig_value* entyvar_run_op(entyvar_entity* self, Context* ctx,
   // #PrePoint-Hook
 
   voxgig_value* point = make_point_util(ctx, &e);
-  if (e) return make_error_util(ctx, e, err);
+  if (e) return entyvar_failed(ctx, e, err);
   ctx_out_set_point_val(ctx, point);
 
   // #PreSpec-Hook
 
   Spec* spec = make_spec_util(ctx, &e);
-  if (e) return make_error_util(ctx, e, err);
+  if (e) return entyvar_failed(ctx, e, err);
   ctx->out_spec = spec;
 
   // #PreRequest-Hook
 
   Response* resp = make_request_util(ctx, &e);
-  if (e) return make_error_util(ctx, e, err);
+  if (e) return entyvar_failed(ctx, e, err);
   ctx->out_request = resp;
 
   // #PreResponse-Hook
 
   Response* resp2 = make_response_util(ctx, &e);
-  if (e) return make_error_util(ctx, e, err);
+  if (e) return entyvar_failed(ctx, e, err);
   ctx->out_response = resp2;
 
   // #PreResult-Hook
 
   SdkResult* result = make_result_util(ctx, &e);
-  if (e) return make_error_util(ctx, e, err);
+  if (e) return entyvar_failed(ctx, e, err);
   ctx->out_result = result;
 
   // #PreDone-Hook
@@ -176,27 +183,27 @@ voxgig_value* entyvar_stream(Entity* e, const char* action, voxgig_value* args,
 
   feature_hook_util(ctx, "PrePoint");
   voxgig_value* point = make_point_util(ctx, &pe);
-  if (pe) return entyvar_stream_items(make_error_util(ctx, pe, err), err);
+  if (pe) return entyvar_stream_items(entyvar_failed(ctx, pe, err), err);
   ctx_out_set_point_val(ctx, point);
 
   feature_hook_util(ctx, "PreSpec");
   Spec* spec = make_spec_util(ctx, &pe);
-  if (pe) return entyvar_stream_items(make_error_util(ctx, pe, err), err);
+  if (pe) return entyvar_stream_items(entyvar_failed(ctx, pe, err), err);
   ctx->out_spec = spec;
 
   feature_hook_util(ctx, "PreRequest");
   Response* resp = make_request_util(ctx, &pe);
-  if (pe) return entyvar_stream_items(make_error_util(ctx, pe, err), err);
+  if (pe) return entyvar_stream_items(entyvar_failed(ctx, pe, err), err);
   ctx->out_request = resp;
 
   feature_hook_util(ctx, "PreResponse");
   Response* resp2 = make_response_util(ctx, &pe);
-  if (pe) return entyvar_stream_items(make_error_util(ctx, pe, err), err);
+  if (pe) return entyvar_stream_items(entyvar_failed(ctx, pe, err), err);
   ctx->out_response = resp2;
 
   feature_hook_util(ctx, "PreResult");
   SdkResult* result = make_result_util(ctx, &pe);
-  if (pe) return entyvar_stream_items(make_error_util(ctx, pe, err), err);
+  if (pe) return entyvar_stream_items(entyvar_failed(ctx, pe, err), err);
   ctx->out_result = result;
 
   feature_hook_util(ctx, "PreDone");

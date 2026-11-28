@@ -889,7 +889,8 @@ describe("clean", function()
     local client = construct({
       apikey = CANARY.apikey,
       feature = {
-        secrets = { active = false, name = "ZZNAME-feat123", token = "ZZTOKEN-feat456" },
+        secrets = { active = false, name = "ZZNAME-feat123",
+                    providers = { { name = "static", token = "ZZTOKEN-feat456" } } },
         rbac = { active = false, rules = { ["zztoken.load"] = "PLAINRULE-k7j5h3g1" } },
         test = { active = false, entity = { zztoken = { ZZTOKEN01 = { note = "PLAINRECORD-t5r3e1w9" } } } },
       },

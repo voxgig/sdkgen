@@ -484,7 +484,7 @@ sub make_sdk {
   $feature{log} = { 'active' => 1,
     'logger' => sub { push @$sinks, { 'name' => 'log', 'text' => "$_[0]" }; return } }
     if has_feature('log');
-  $feature{debug} = { 'active' => 1, 'on_entry' => $capture->('debug') } if has_feature('debug');
+  $feature{debug} = { 'active' => 1, 'onEntry' => $capture->('debug') } if has_feature('debug');
   $feature{audit} = { 'active' => 1, 'sink' => $capture->('audit') } if has_feature('audit');
   $feature{telemetry} = { 'active' => 1, 'exporter' => $capture->('telemetry') }
     if has_feature('telemetry');

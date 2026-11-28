@@ -51,8 +51,11 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
     }
 
     val cursor = paging["cursor"]
+    val next = paging["next"]
     if (cursor != null) {
       spec.query[cursorParam] = cursor
+    } else if (next is String && !foreign(next, spec.base)) {
+      follow(spec, next)
     } else if (spec.query[pageParam] == null) {
       // A record written back by preResult holds the page just fetched as
       // "page" and the one to fetch as "nextPage", so nextPage wins.
@@ -172,8 +175,12 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
     // Body-level signals; snake_case forms are read first so camelCase wins.
     if (body is MutableMap<*, *>) {
       val bm = body as MutableMap<String, Any?>
-      if (bm["next"] != null && paging["next"] == null) {
-        paging["next"] = bm["next"]
+      if (bm["next"] != null) {
+        if (!isLink(bm["next"], FeatureOptions.foptStr(this.options, "next", "auto"))) {
+          paging["cursor"] = bm["next"]
+        } else if (paging["next"] == null) {
+          paging["next"] = bm["next"]
+        }
       }
       if (bm["next_cursor"] != null) {
         paging["cursor"] = bm["next_cursor"]
@@ -202,6 +209,19 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
       }
     }
 
+    // A link to another origin is recorded, never followed, and ends the walk.
+    val base = ctx.spec?.base ?: (ctx.options?.get("base") as? String) ?: ""
+    val spec = ctx.spec
+    var nextLink = paging["next"]
+    if (nextLink is String && spec != null) {
+      nextLink = resolve(nextLink, spec.url)
+      paging["next"] = nextLink
+    }
+    if (nextLink is String && foreign(nextLink, base)) {
+      paging["foreign"] = nextLink
+      paging.remove("next")
+    }
+
     // Cursor presence only INFERS another page. When the server stated the
     // answer outright — relay's `hasNextPage: false`, or a body `hasMore` —
     // that wins: a final page normally carries both an end cursor and
@@ -211,6 +231,10 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
       (paging["next"] != null || paging["cursor"] != null || paging["nextPage"] != null)
     ) {
       paging["hasMore"] = true
+    }
+
+    if (paging["foreign"] != null && paging["cursor"] == null && paging["nextPage"] == null) {
+      paging["hasMore"] = false
     }
 
     result.paging = paging
@@ -262,5 +286,104 @@ class PagingFeature : BaseFeature("paging", "0.0.1", true) {
   companion object {
     private val LINK_NEXT_RE: Pattern =
       Pattern.compile("<([^>]+)>\\s*;\\s*rel=\"?next\"?", Pattern.CASE_INSENSITIVE)
+
+    private val ORIGIN_RE: Pattern =
+      Pattern.compile("^[a-z][a-z0-9+.-]*://[^/?#]*", Pattern.CASE_INSENSITIVE)
+
+    private fun originOf(text: String): String {
+      val m = ORIGIN_RE.matcher(text)
+      return if (m.find()) m.group() else ""
+    }
+
+    // Under the `next` option's default, a URL or an absolute path is a link
+    // and anything else a cursor; `cursor` and `url` pin the reading.
+    fun isLink(next: Any?, mode: String): Boolean =
+      next is String && (mode == "url" ||
+        (mode != "cursor" && (originOf(next).isNotEmpty() || next.startsWith("/"))))
+
+    fun foreign(link: String, base: String?): Boolean {
+      val origin = originOf(link).lowercase()
+      return origin.isNotEmpty() && origin != originOf(base ?: "").lowercase()
+    }
+
+    private val SCHEME_RE: Pattern = Pattern.compile("^[a-z][a-z0-9+.-]*:", Pattern.CASE_INSENSITIVE)
+
+    // RFC 3986 reference resolution against the URL of the request that
+    // returned the link, by hand: java.net.URI resolves a query-only reference
+    // by RFC 2396 and drops the last path segment. A link on that URL's origin
+    // comes back as its path and query; an absolute link is left as it is.
+    fun resolve(link0: String, url: String?): String {
+      if (url.isNullOrEmpty() || SCHEME_RE.matcher(link0).find()) return link0
+      val link = link0.substringBefore('#')
+      val origin = originOf(url)
+      if (link.startsWith("//")) {
+        return if (origin.isEmpty()) link else origin.substringBefore(':') + ":" + link
+      }
+      val from = url.substring(origin.length).substringBefore('#')
+      val bpath = from.substringBefore('?')
+      val rpath = link.substringBefore('?')
+      val query: String?
+      val path: String
+      if (rpath.isEmpty()) {
+        path = bpath
+        query = if (link.contains('?')) link.substringAfter('?')
+          else if (from.contains('?')) from.substringAfter('?') else null
+      } else {
+        query = if (link.contains('?')) link.substringAfter('?') else null
+        val merged = if (rpath.startsWith("/")) rpath
+          else bpath.substring(0, bpath.lastIndexOf('/') + 1) + rpath
+        path = removeDots(merged)
+      }
+      val rooted = if (path.startsWith("/")) path else "/$path"
+      return if (query == null) rooted else "$rooted?$query"
+    }
+
+    // RFC 3986 section 5.2.4.
+    fun removeDots(path: String): String {
+      val abs = path.startsWith("/")
+      val segs = path.split("/")
+      val out = mutableListOf<String>()
+      for (i in (if (abs) 1 else 0) until segs.size) {
+        val seg = segs[i]
+        if (seg == "." || seg == "..") {
+          if (seg == ".." && out.isNotEmpty()) out.removeAt(out.size - 1)
+          if (i == segs.size - 1) out.add("")
+        } else {
+          out.add(seg)
+        }
+      }
+      return (if (abs) "/" else "") + out.joinToString("/")
+    }
+
+    // The request goes to the link's path and query, on the SDK's own origin.
+    fun follow(spec: KOTLINPACKAGE.core.Spec, next: String) {
+      val link = next.substring(originOf(next).length).substringBefore('#')
+      val path = link.substringBefore('?')
+      val rawquery = if (link.contains('?')) link.substringAfter('?') else ""
+
+      val query: MutableMap<String, Any?> = linkedMapOf()
+      for (pair in rawquery.split('&')) {
+        if (pair.isEmpty()) continue
+        val key = pair.substringBefore('=')
+        val value = if (pair.contains('=')) pair.substringAfter('=') else ""
+        query[unescape(key)] = unescape(value)
+      }
+      for (key in spec.authquery) {
+        query[key] = spec.query[key]
+      }
+
+      spec.base = originOf(spec.base)
+      spec.prefix = ""
+      spec.path = path
+      spec.suffix = ""
+      spec.query = query
+    }
+
+    private fun unescape(text: String): String =
+      try {
+        java.net.URLDecoder.decode(text, Charsets.UTF_8)
+      } catch (e: IllegalArgumentException) {
+        text
+      }
   }
 }

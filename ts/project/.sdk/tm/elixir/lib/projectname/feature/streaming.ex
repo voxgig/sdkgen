@@ -38,9 +38,10 @@ defmodule ProjectName.Feature.Streaming do
       if not streamable?(f, ctx) do
         nil
       else
+        # A failed result keeps no stream, so the entity's stream raises its error.
         result = S.getprop(ctx, "result")
 
-        if result == nil do
+        if result == nil or S.getprop(result, "err") != nil do
           nil
         else
           S.setprop(result, "streaming", true)

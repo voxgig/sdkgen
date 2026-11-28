@@ -14,7 +14,6 @@ pub struct TelemetryFeature {
     pub active: bool,
     pub add_opts: Option<Value>,
     options: Value,
-    seq: i64,
 
     // Activity tracking (mirrors the ts client._telemetry record).
     pub spans: Vec<Value>,
@@ -28,7 +27,6 @@ impl TelemetryFeature {
             active: true,
             add_opts: None,
             options: Value::Noval,
-            seq: 0,
             spans: Vec::new(),
             active_spans: 0,
         }
@@ -41,14 +39,7 @@ impl TelemetryFeature {
                 return s;
             }
         }
-        // Deterministic-ish sequential id; unique within a client instance.
-        self.seq += 1;
-        let mut n = format!("{:04x}", self.seq);
-        let prefix = if kind == "trace" { "t" } else { "s" };
-        while n.len() < 16 {
-            n.push('0');
-        }
-        format!("{}{}", prefix, n)
+        random_hex(if kind == "trace" { 16 } else { 8 })
     }
 
     fn close(&mut self, ctx: &Rc<Context>, ok: bool) {
@@ -92,7 +83,6 @@ impl Feature for TelemetryFeature {
     fn init(&mut self, _ctx: &Rc<Context>, options: &Value) {
         self.options = options.clone();
         self.active = fopt_bool(options, "active", false);
-        self.seq = 0;
     }
 
     fn pre_point(&mut self, ctx: &Rc<Context>) {
@@ -175,5 +165,26 @@ impl Feature for TelemetryFeature {
 
     fn pre_unexpected(&mut self, ctx: &Rc<Context>) {
         self.close(ctx, false);
+    }
+}
+
+// W3C trace context: lowercase hex from the platform's random source, never all
+// zeros. Without /dev/urandom, the OS-seeded hasher keys stand in.
+fn random_hex(bytes: usize) -> String {
+    use std::hash::{BuildHasher, Hasher};
+    use std::io::Read;
+    loop {
+        let mut buf = vec![0u8; bytes];
+        let read = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut buf));
+        if read.is_err() {
+            for chunk in buf.chunks_mut(8) {
+                let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+                h.write_usize(chunk.as_ptr() as usize);
+                chunk.copy_from_slice(&h.finish().to_le_bytes()[..chunk.len()]);
+            }
+        }
+        if buf.iter().any(|b| *b != 0) {
+            return buf.iter().map(|b| format!("{:02x}", b)).collect();
+        }
     }
 }

@@ -131,8 +131,15 @@ class ProjectNameEntityBase<D = any> {
       ...(args || {}),
     }, this._entctx)
 
+    let predone = false
+
     try {
       const failed = await this._streamSteps(ctx)
+      if (null == failed) {
+        predone = true
+        const fres = featureHook(ctx, 'PreDone')
+        if (fres instanceof Promise) { await fres }
+      }
       const result: any = ctx.result
 
       // Inbound: prefer the streaming feature's incremental iterator; else
@@ -171,10 +178,15 @@ class ProjectNameEntityBase<D = any> {
       const e = this._unexpected(ctx, err)
       if (e && true !== signal?.aborted) { throw e }
     }
+    finally {
+      if (!predone) {
+        await this._lateDone(ctx)
+      }
+    }
   }
 
 
-  // The steps an operation runs, with their hooks; the first that fails
+  // The steps before PreDone, with their hooks; the first that fails
   // hands back its error.
   async _streamSteps(this: any, ctx: Context): Promise<Error | undefined> {
     const {
@@ -197,8 +209,20 @@ class ProjectNameEntityBase<D = any> {
 
     fres = featureHook(ctx, 'PreResult'); if (fres instanceof Promise) { await fres }
     ctx.out.result = await makeResult(ctx); if (ctx.out.result instanceof Error) { return ctx.out.result }
+  }
 
-    fres = featureHook(ctx, 'PreDone'); if (fres instanceof Promise) { await fres }
+
+  // PreDone on an exit that left before it. What the hook throws leaves
+  // cleaned, in place of the error already on its way out.
+  async _lateDone(this: any, ctx: Context) {
+    try {
+      const fres = this._utility.featureHook(ctx, 'PreDone')
+      if (fres instanceof Promise) { await fres }
+    }
+    catch (err: any) {
+      const e = this._unexpected(ctx, err)
+      if (e) { throw e }
+    }
   }
 
 

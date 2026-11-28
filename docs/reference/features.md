@@ -73,9 +73,41 @@ npm run build && npm run generate
 that target's implementation of the feature. A project carries only the
 features it asked for.
 
-**2. Construction time.** Every feature is **off until you switch it on**.
-An added but unactivated feature is not even instantiated: it costs
-nothing.
+**2. Construction time.** A feature is on when its options say
+`active: true`. Those options start from the feature's `config.options` in
+the model, and the caller's options for the feature replace them key by
+key, so a key the caller sets replaces the default whole (a list is never
+merged into the default list). Every bundled feature is **off until you
+switch it on**, in the constructor options or in the project's own model
+with `main: kit: feature: <name>: config: options: active: true`, which the
+bundled default `*false | boolean` gives way to. An added but inactive
+feature is not even instantiated: it costs nothing.
+
+Every key is checked against the feature's declared options when the
+client is constructed. A key the feature does not declare, such as a
+misspelled `retires`, refuses construction with an error that names it. A
+feature that takes keys of its own choosing declares `config.strict: false`
+in its model; no bundled feature does.
+
+**Migration.** Before this release a feature's options accepted any key,
+so `feature: { retry: { active: true, retires: 5 } }` built a client that
+retried with the default count and said nothing. Such a key now refuses
+construction, naming it. A caller passing a key a feature does not declare
+removes it or corrects its spelling; a project feature of its own that reads
+undeclared keys declares them in `config.options` or `config.optspec`, or
+sets `config.strict: false`. The targets whose constructor collected option
+errors without acting on them (`go`, `java`, `kotlin`, `scala`, `swift`,
+`rust`, `c` and `zig`) now refuse a mistyped option of any kind, as the
+others already did; `swift`'s constructor cannot throw, so it traps.
+
+**Migration.** Before this release a feature's `config.options` in the
+model were documentation only: every feature stayed off until the caller
+switched it on, whatever the model said. They are now the defaults a
+caller's options start from, so a caller that names a feature gets the
+model's values for the keys it leaves out. A project whose own model
+declares a feature active now gets it without a caller option. The bundled
+`log` model, which said `active: true` without effect, now says `false`, so
+no SDK starts logging.
 
 ```ts
 const client = new MyapiSDK({
@@ -123,6 +155,8 @@ const client = new MyapiSDK({
 ```
 
 Both forms accept the same option keys; the array form just adds `name`.
+A feature on by its model default that the array does not name is added
+after the named ones, in the map order.
 
 Hook dispatch follows the same order, so where two features both act at
 `PreRequest` the earlier one runs first.
@@ -133,12 +167,26 @@ Hook dispatch follows the same order, so where two features both act at
 a host application injects a feature the generated SDK does not carry:
 
 ```ts
-const client = new MyapiSDK({ extend: [new MyOwnFeature()] })
+const client = new MyapiSDK({
+  feature: { mine: { active: true } },
+  extend: [new MyOwnFeature()],
+})
 ```
 
-Extended instances are added after the configured ones. An instance can
-place itself precisely by carrying `__before__`, `__after__` or
-`__replace__` in its own `_options`, naming another feature:
+An extended instance is installed, and its hooks fire, only while it is
+active. `feature.<name>.active` in the options decides, as it does for a
+configured feature; where the options do not set it, the instance's own
+`active` flag decides. An inactive instance is left out, and none of its
+hooks fire.
+
+An instance whose name the feature order holds, but which the SDK was
+generated without, takes that slot in the order. That is how an adapter
+carried in `extend`, such as station's, sits at the base of the transport
+features in live mode as well as in test mode. Other extended instances
+are added after the configured ones. An instance can place itself
+precisely by carrying `__before__`, `__after__` or `__replace__` in its
+own `_options`, naming another feature; when the named feature is absent,
+the instance keeps the place it would otherwise have:
 
 ```ts
 class MyOwnFeature extends BaseFeature {
@@ -333,8 +381,9 @@ of the way of your API's own surface.
 | `clienttrack` | `client._clienttrack` | `{ session, requests, clientName, lastRequestId }` |
 | `cost` | `client._cost` | `{ currency, total, ops, actors, budget, last }` |
 
-`audit`, `debug` and `telemetry` also take a callback (`sink`, `onEntry`,
-`exporter`) so records can be forwarded as they happen instead of polled.
+`audit`, `debug`, `telemetry` and `metrics` also take a callback (`sink`,
+`onEntry`, `exporter`, `sink`) so records can be forwarded as they happen
+instead of polled.
 
 ### Deterministic tests
 
@@ -385,7 +434,13 @@ wastes time.
 Backoff is `minDelay * factor ^ attempt`, plus a random jitter of up to
 `minDelay`, capped at `maxDelay`. A `Retry-After` header on the response
 overrides the computed delay (still capped at `maxDelay`), so a server that
-states its own recovery time is believed rather than guessed at.
+states its own recovery time is believed rather than guessed at. The header
+is read as RFC 9110 defines it: a whole number of seconds (`1*DIGIT`), or an
+HTTP date in the IMF-fixdate form (`Sun, 06 Nov 1994 08:49:37 GMT`), which
+waits until that time, or not at all when it has passed. Any other value,
+such as `""`, `-5`, `0x10`, `1e3`, `1.5` or `nan`, is ignored and the computed
+backoff applies. The `ocaml` target has no wall clock to measure a date
+against, so there a date falls back to the backoff too.
 
 **Seam:** transport wrapper. No pipeline hooks.
 
@@ -396,7 +451,7 @@ states its own recovery time is believed rather than guessed at.
 | `minDelay` | `50` | Base delay in ms, and the jitter ceiling. |
 | `maxDelay` | `2000` | Upper bound on any single wait, in ms. |
 | `factor` | `2` | Backoff multiplier. |
-| `statuses` | `[408, 425, 429, 500, 502, 503, 504]` | Response statuses treated as transient. |
+| `statuses` | `[408, 425, 429, 500, 502, 503, 504]` | Response statuses treated as transient. An empty list retries no status; only an absent or null value takes the default. |
 | `jitter` | on | Set `false` for exact, testable delays. |
 | `sleep(ms)` | `setTimeout` | Injectable wait. |
 
@@ -449,6 +504,9 @@ Each request consumes a token. The bucket refills at `rate` tokens per
 second up to `burst` capacity; when it is empty the request waits for a
 token rather than being rejected. This keeps a client under a published
 quota by construction instead of discovering the quota through 429 responses.
+A request takes its token before it waits, so requests that overlap on one
+client are paced exactly as requests made one after another are: the second
+of two simultaneous requests waits one token's time, the third two.
 
 **Seam:** transport wrapper. No pipeline hooks.
 
@@ -676,7 +734,14 @@ identifier as the API names it, not a hardcoded `id`, so an API keyed on
 A `load`, `list` or `remove` answers only the seeded records that match the
 call on `id` and on each parameter the operation's route requires, in its
 path or its query. A seed for a list that requires `q` must carry the `q`
-the call sends; a parameter the route does not require is not compared.
+the call sends; a parameter the route does not require is not compared. An
+`update` or `patch` finds its record by the same rule, read from the request
+data: `id` or its alias, and each parameter its route requires, so an update
+under another parent answers 404 rather than moving the record. Where the
+entity declares a composite id (`id.parts`), a call whose data has no `id`
+also matches each part the entity's stored match holds, and a part that
+`id.from` locates in a nested field matches a record that keeps it there as
+well as one that keeps it flat. Every target applies the same rule.
 
 While `test` is active, the live transport refuses to send anything
 (`fetch_test_block`), so a mis-seeded test fails loudly instead of silently
@@ -918,13 +983,35 @@ Signals understood:
   operation returns: at `data.issues` for a response path of
   `body.data.issues.nodes`, unless the model records a `connpath`
 
-Normalised result: `{ page, totalCount, nextPage, next, cursor, hasMore }`.
+Normalised result: `{ page, totalCount, nextPage, next, cursor, foreign, hasMore }`.
+
+The `Link` header always holds a link. A body `next` is read by the `next`
+option. Under the default, `'auto'`, a URL or a path starting with `/` is a
+link to the next page, and the record holds it as `next`; anything else is
+a cursor, and the record holds it as `cursor`. A page number in `next` is a
+cursor too. `'cursor'` reads every body `next` as a cursor, for an API whose
+cursors can start with `/`, and `'url'` reads every one as a link.
+
+A relative link is resolved against the URL of the request that returned
+it, by the rules of RFC 3986: `?page=2` keeps that request's path,
+`items?page=2` replaces its last segment, and the record holds the result
+as a path and query.
+
+A link to another origin than the SDK's `base` is never followed: the
+record holds it as `foreign`, with `hasMore` false, so the walk ends there
+and the caller can see where the server pointed.
 
 After every list operation the record is written back into the call's
 control argument as `ctrl.paging`, so the object the caller passed in
 carries it once the call returns. Passing the same control object to the
-next call continues from where the last one stopped: a `cursor` is sent as
-the cursor parameter, otherwise `nextPage` as the page parameter.
+next call continues from where the last one stopped, by the first of these
+the record holds:
+
+1. A `cursor` is sent as the cursor parameter.
+2. A `next` link, relative or on the origin of the SDK's `base`, becomes
+   the next request: its path and its query replace the operation's own,
+   and a credential sent in the query is kept.
+3. A `nextPage` is sent as the page parameter.
 
 **Seam:** `PreRequest`, `PreResult`.
 
@@ -935,6 +1022,7 @@ the cursor parameter, otherwise `nextPage` as the page parameter.
 | `limitParam` | `'limit'` | Query parameter for the page size. |
 | `cursorParam` | `'cursor'` | Query parameter for a cursor. |
 | `startPage` | `1` | First page number. |
+| `next` | `'auto'` | How a body `next` is read: `'auto'`, `'cursor'` or `'url'`. |
 | `limit` | unset | Page size to send. Omitted entirely when unset. |
 | `ops` | `['list']` | Operation names treated as list operations. |
 | `afterVar` | `'after'` | GraphQL variable carrying the cursor. |
@@ -1018,6 +1106,11 @@ for await (const product of client.Product().stream('list')) {
 }
 ```
 
+A result that carries an error gets no stream, so when the body is cut
+off partway the entity's `stream()` raises the same error, such as
+`response_body_read`, that `list()` raises. A whole body yields every item,
+and an empty list yields none, without error.
+
 **Notes.** The entity-level `stream()` also takes an `AbortSignal` in
 `callopts.signal`, which cancels the request as well as ending the
 iteration. It sends no request body of its own: a `body` in `callopts` is
@@ -1081,7 +1174,7 @@ span per operation, whatever the transport did underneath.
 | `active` | `false` | Enable the feature. |
 | `exporter(span)` | none | Called with each finished span. |
 | `headers` | `{ trace: 'X-Trace-Id', span: 'X-Span-Id', parent: 'traceparent' }` | Header names. |
-| `idgen(kind)` | sequential | Injectable trace/span id generation. |
+| `idgen(kind)` | random | Injectable trace/span id generation; `kind` is `trace` or `span`. |
 | `now()` | `Date.now` | Injectable clock. |
 
 ```ts
@@ -1094,6 +1187,11 @@ A finished span is
 `{ traceId, spanId, correlationId, name, start, end, durationMs, ok }`,
 where `name` is `<entity>.<op>` and `correlationId` is the operation's own
 id, the one its `audit` record and `debug` entry carry.
+
+By default the trace id is 32 and the span id 16 lowercase hex digits from
+the platform's random source, never all zeros, as W3C Trace Context requires
+of a `traceparent`. An `idgen` of your own replaces both, and its ids are sent
+as given, so they must keep that form for a W3C propagator to accept them.
 
 ## `metrics`
 
@@ -1109,9 +1207,10 @@ total, plus a breakdown keyed `<entity>.<op>`. Each bucket is
 | --- | --- | --- |
 | `active` | `false` | Enable the feature. |
 | `now()` | `Date.now` | Injectable clock. |
+| `sink(counters)` | none | Called with a copy of `{ total, ops }` after each operation. |
 
 ```ts
-feature: { metrics: { active: true } }
+feature: { metrics: { active: true, sink: (m) => exporter.export(m.total) } }
 
 // ... after some calls
 client._metrics.total          // { count: 12, ok: 11, err: 1, totalMs: 840, maxMs: 210 }
@@ -1123,7 +1222,11 @@ In ts and js, `ops` has no prototype, as `client._cost.ops` has none.
 **Notes.** A non-2xx result reaches `PreDone` before the pipeline throws,
 so `PreUnexpected` then fires for the same operation. The feature records
 once per operation and classifies by the actual result, so a failed call
-counts as one `err`, not one `ok` and one `err`.
+counts as one `err`, not one `ok` and one `err`, and the sink is called once
+for it. The sink receives a copy passed through the SDK's redaction, so
+changing it changes nothing the feature holds. A `sink` that throws, or
+returns an error, is ignored, as audit's is, so a failing exporter never
+changes the outcome of an operation.
 
 ## `audit`
 
@@ -1239,7 +1342,7 @@ and takes any pino-compatible logger instead.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `active` | `true` | The one feature on by default; `false` switches it off. |
+| `active` | `false` | Enable the feature. |
 | `level` | `'info'` | Log level. |
 | `logger` | pino + pino-pretty | Supply your own logger instead. |
 

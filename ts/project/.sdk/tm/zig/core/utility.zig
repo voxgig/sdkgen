@@ -677,6 +677,35 @@ pub fn feature_init_util(ctx: *Context, f: Feature) void {
 // make_options
 // ============================================================================
 
+// The model's options for a feature sit beneath the caller's, key by key: a
+// key the caller sets replaces the default whole, so a list is never merged.
+fn mo_feature_defaults(opts: Value, cfgfeature: Value) void {
+    if (cfgfeature != .object) return;
+    const given = h.getp(opts, "feature");
+    if (given != .object and given != .null and !h.is_noval(given)) return;
+    const out = h.omap();
+    if (given == .object) {
+        var git = given.object.iterator();
+        while (git.next()) |kv| h.setp(out, kv.key_ptr.*, kv.value_ptr.*);
+    }
+    var cit = cfgfeature.object.iterator();
+    while (cit.next()) |kv| {
+        const dflt = h.getp(kv.value_ptr.*, "options");
+        const fopts = h.getp(out, kv.key_ptr.*);
+        const named = fopts == .object;
+        if (dflt != .object) continue;
+        if (!named and fopts != .null and !h.is_noval(fopts)) continue;
+        if (!named and !is_true(h.getp(dflt, "active"))) continue;
+        const merged = h.clone(dflt);
+        if (named) {
+            var fit = fopts.object.iterator();
+            while (fit.next()) |f| h.setp(merged, f.key_ptr.*, f.value_ptr.*);
+        }
+        h.setp(out, kv.key_ptr.*, merged);
+    }
+    h.setp(opts, "feature", out);
+}
+
 fn mo_str_less(_: void, a: []const u8, b: []const u8) bool {
     return std.mem.order(u8, a, b) == .lt;
 }
@@ -809,6 +838,8 @@ pub fn make_options_util(ctx: *Context) E!Value {
         h.setp(opts, "feature", fmap);
     }
 
+    mo_feature_defaults(opts, h.getp(config, "feature"));
+
     // THE OPTION SPEC IS GENERATED, NOT WRITTEN HERE.
     //
     // Built from the model: `main.kit.optspec` for the standard options, plus
@@ -832,7 +863,10 @@ pub fn make_options_util(ctx: *Context) E!Value {
     const merged = vs.merge(h.A(), h.ja(&.{ h.omap(), h.clone(cfgopts), opts }), vs.MAXDEPTH) catch opts;
     const vres = vs.validate(h.A(), merged, optspec) catch null;
     if (vres) |vr| {
-        if (vr.err == null and vr.out == .object) opts = vr.out;
+        if (vr.err) |msg| {
+            return ctx.fail("options_invalid", clean_string(clean_view(cleancfg), msg));
+        }
+        if (vr.out == .object) opts = vr.out;
     }
 
     // Restore the suppression the optspec default would otherwise erase. setp
@@ -916,15 +950,21 @@ pub fn make_options_util(ctx: *Context) E!Value {
         }
     }
 
-    // Resolve the feature add-order: an explicit list order (above) wins;
-    // otherwise order the map test-first, then the remaining names sorted, so
-    // the outcome is deterministic and `test` is always the base transport.
-    if (feature_order.array.data.items.len == 0) {
+    // Resolve the feature add-order: an explicit list order (above) wins, and
+    // the names it leaves out follow it test-first, then sorted, so the outcome
+    // is deterministic and `test` is the base transport of a map.
+    {
         const fmapv = h.getp(opts, "feature");
         if (fmapv == .object) {
             var names: std.ArrayList([]const u8) = .empty;
             var nit = fmapv.object.iterator();
-            while (nit.next()) |kv| names.append(h.A(), kv.key_ptr.*) catch {};
+            while (nit.next()) |kv| {
+                var ordered = false;
+                for (feature_order.array.data.items) |g| {
+                    if (g == .string and std.mem.eql(u8, g.string, kv.key_ptr.*)) ordered = true;
+                }
+                if (!ordered) names.append(h.A(), kv.key_ptr.*) catch {};
+            }
             std.mem.sort([]const u8, names.items, {}, mo_str_less);
             var has_test = false;
             for (names.items) |nm| {

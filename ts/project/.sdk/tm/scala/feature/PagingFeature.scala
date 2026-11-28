@@ -64,6 +64,9 @@ class PagingFeature extends BaseFeature("paging", "0.0.1", true) {
     val cursor = paging.get("cursor")
     if (cursor != null) {
       spec.query.put(cursorParam, cursor)
+    } else if (paging.get("next").isInstanceOf[String]
+        && !PagingFeature.foreign(paging.get("next").asInstanceOf[String], spec.base)) {
+      PagingFeature.follow(spec, paging.get("next").asInstanceOf[String])
     } else if (spec.query.get(pageParam) == null) {
       // A record written back by preResult holds the page just fetched as
       // "page" and the one to fetch as "nextPage", so nextPage wins.
@@ -199,8 +202,12 @@ class PagingFeature extends BaseFeature("paging", "0.0.1", true) {
     body match {
       case bm0: JMap[_, _] =>
         val bm = bm0.asInstanceOf[JMap[String, Object]]
-        if (bm.get("next") != null && paging.get("next") == null) {
-          paging.put("next", bm.get("next"))
+        if (bm.get("next") != null) {
+          if (!PagingFeature.isLink(bm.get("next"), FeatureOptions.foptStr(this.options, "next", "auto"))) {
+            paging.put("cursor", bm.get("next"))
+          } else if (paging.get("next") == null) {
+            paging.put("next", bm.get("next"))
+          }
         }
         if (bm.get("next_cursor") != null) {
           paging.put("cursor", bm.get("next_cursor"))
@@ -235,6 +242,22 @@ class PagingFeature extends BaseFeature("paging", "0.0.1", true) {
       case _ =>
     }
 
+    // A link to another origin is recorded, never followed, and ends the walk.
+    val base: String =
+      if (ctx.spec != null) ctx.spec.base
+      else if (ctx.options != null && ctx.options.get("base").isInstanceOf[String]) ctx.options.get("base").asInstanceOf[String]
+      else ""
+    paging.get("next") match {
+      case link: String if ctx.spec != null => paging.put("next", PagingFeature.resolve(link, ctx.spec.url))
+      case _ =>
+    }
+    paging.get("next") match {
+      case link: String if PagingFeature.foreign(link, base) =>
+        paging.put("foreign", link)
+        paging.remove("next")
+      case _ =>
+    }
+
     // Cursor presence only INFERS another page. When the server stated the
     // answer outright — relay's `hasNextPage: false`, or a body `hasMore` —
     // that wins: a final page normally carries both an end cursor and
@@ -244,6 +267,10 @@ class PagingFeature extends BaseFeature("paging", "0.0.1", true) {
         && (paging.get("next") != null || paging.get("cursor") != null
             || paging.get("nextPage") != null)) {
       paging.put("hasMore", java.lang.Boolean.TRUE)
+    }
+
+    if (paging.get("foreign") != null && paging.get("cursor") == null && paging.get("nextPage") == null) {
+      paging.put("hasMore", java.lang.Boolean.FALSE)
     }
 
     result.paging = paging
@@ -305,4 +332,97 @@ class PagingFeature extends BaseFeature("paging", "0.0.1", true) {
       case _ =>
     }
   }
+}
+
+
+object PagingFeature {
+  private val Origin = Pattern.compile("^[a-z][a-z0-9+.-]*://[^/?#]*", Pattern.CASE_INSENSITIVE)
+
+  private def originOf(text: String): String = {
+    val m = Origin.matcher(text)
+    if (m.find()) m.group() else ""
+  }
+
+  // Under the `next` option's default, a URL or an absolute path is a link and
+  // anything else a cursor; `cursor` and `url` pin the reading.
+  def isLink(next: Object, mode: String): Boolean = next match {
+    case s: String => mode == "url" || (mode != "cursor" && (originOf(s).nonEmpty || s.startsWith("/")))
+    case _ => false
+  }
+
+  def foreign(link: String, base: String): Boolean = {
+    val origin = originOf(link).toLowerCase
+    origin.nonEmpty && origin != originOf(if (base == null) "" else base).toLowerCase
+  }
+
+  private val Scheme = Pattern.compile("^[a-z][a-z0-9+.-]*:", Pattern.CASE_INSENSITIVE)
+
+  // RFC 3986 reference resolution against the URL of the request that
+  // returned the link, by hand: java.net.URI resolves a query-only reference
+  // by RFC 2396 and drops the last path segment. A link on that URL's origin
+  // comes back as its path and query; an absolute link is left as it is.
+  def resolve(link0: String, url: String): String = {
+    if (url == null || url.isEmpty || Scheme.matcher(link0).find()) return link0
+    val link = link0.split("#", 2)(0)
+    val origin = originOf(url)
+    if (link.startsWith("//")) {
+      return if (origin.isEmpty) link else origin.split(":", 2)(0) + ":" + link
+    }
+    val from = url.substring(origin.length).split("#", 2)(0)
+    val bpath = from.split("\\?", 2)(0)
+    val rpath = link.split("\\?", 2)(0)
+    def after(s: String): Option[String] = { val k = s.indexOf('?'); if (k < 0) None else Some(s.substring(k + 1)) }
+    val (path, query) =
+      if (rpath.isEmpty) (bpath, after(link).orElse(after(from)))
+      else (removeDots(if (rpath.startsWith("/")) rpath else bpath.substring(0, bpath.lastIndexOf('/') + 1) + rpath),
+        after(link))
+    val rooted = if (path.startsWith("/")) path else "/" + path
+    query.fold(rooted)(q => rooted + "?" + q)
+  }
+
+  // RFC 3986 section 5.2.4.
+  def removeDots(path: String): String = {
+    val abs = path.startsWith("/")
+    val segs = path.split("/", -1)
+    val out = scala.collection.mutable.ArrayBuffer[String]()
+    for (i <- (if (abs) 1 else 0) until segs.length) {
+      val seg = segs(i)
+      if (seg == "." || seg == "..") {
+        if (seg == ".." && out.nonEmpty) out.remove(out.length - 1)
+        if (i == segs.length - 1) out += ""
+      } else {
+        out += seg
+      }
+    }
+    (if (abs) "/" else "") + out.mkString("/")
+  }
+
+  // The request goes to the link's path and query, on the SDK's own origin.
+  def follow(spec: SCALAPACKAGE.core.Spec, next: String): Unit = {
+    val link = next.substring(originOf(next).length).split("#", 2)(0)
+    val mark = link.indexOf('?')
+    val path = if (mark < 0) link else link.substring(0, mark)
+    val rawquery = if (mark < 0) "" else link.substring(mark + 1)
+
+    val query = new LinkedHashMap[String, Object]()
+    for (pair <- rawquery.split("&") if pair.nonEmpty) {
+      val eq = pair.indexOf('=')
+      val key = if (eq < 0) pair else pair.substring(0, eq)
+      val value = if (eq < 0) "" else pair.substring(eq + 1)
+      query.put(unescape(key), unescape(value))
+    }
+    if (spec.authquery != null) {
+      spec.authquery.forEach(key => query.put(key, spec.query.get(key)))
+    }
+
+    spec.base = originOf(if (spec.base == null) "" else spec.base)
+    spec.prefix = ""
+    spec.path = path
+    spec.suffix = ""
+    spec.query = query
+  }
+
+  private def unescape(text: String): String =
+    try java.net.URLDecoder.decode(text, java.nio.charset.StandardCharsets.UTF_8)
+    catch { case _: IllegalArgumentException => text }
 }

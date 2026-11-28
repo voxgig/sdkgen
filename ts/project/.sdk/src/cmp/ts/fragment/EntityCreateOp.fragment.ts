@@ -27,6 +27,7 @@ class EntityOperation {
     } = utility
 
     let fres: Promise<any> | undefined = undefined
+    let predone = false
 
     let ctx: Context = makeContext({
       opname: 'create',
@@ -77,6 +78,7 @@ class EntityOperation {
       }
 
 
+      predone = true
       // #PreDone-Hook
 
       if (null != ctx.result) {
@@ -110,6 +112,12 @@ class EntityOperation {
         // Off-happy-path (throw disabled): typed as any so the method's
         // Promise<EntyClass> return stays clean under strict null checks.
         return undefined as any
+      }
+    }
+    finally {
+      // A refusal, a failed step or a throw left before PreDone.
+      if (!predone) {
+        await this._lateDone(ctx)
       }
     }
   }

@@ -47,8 +47,15 @@ import { ABORT_OUTCOMES, ABORT_PROBES, abortOutcomes } from './abortprobes'
 import {
   NONJSON_PROBES, NONJSON_SERVER, nonjsonCases, nonjsonFailures, nonjsonTsv,
 } from './nonjsonprobes'
-import { HOOK_KINDS, HOOK_PROBES, hookCounts } from './hookprobes'
+import { HOOK_PROBES, hookCounts, hookKinds, lateFailures, lateProbed } from './hookprobes'
+import { EXTEND_EXPECT, EXTEND_PROBES, extendOutcome } from './extendprobes'
+import {
+  OPTION_EXPECT, OPTION_FEATURES, OPTION_MODEL, OPTION_PROBES, optionOutcomes,
+} from './optionprobes'
 import { LOAD_LIVE, LOAD_PROBES, loadOutcomes } from './loadprobes'
+import {
+  OBSERVE_EXPECT, OBSERVE_MODEL, OBSERVE_PROBES, observeOutcomes, w3cFailures,
+} from './observeprobes'
 import {
   GETONLY_FEATURES, GETONLY_PATH, GETONLY_PROBES, GETONLY_STALL_MS, getOnlyModel, getOnlyOutcome,
 } from './getonlyprobes'
@@ -3335,6 +3342,7 @@ echo get_class($client->ContactsField(null)), ' ',
 
 const CORPUS_FEATURES = [
   'test', 'log', 'cost', 'netsim', 'retry', 'cache', 'timeout', 'ratelimit', 'paging',
+  'streaming',
 ]
 
 
@@ -5241,10 +5249,12 @@ function runCorpus(t: any, lane: CorpusLane, sdkroot: string, files: Record<stri
       ' cases:\n' + tail(ran.out))
   }
 
-  const cache = ran.out.match(ranLine('cache'))!
-  strictEqual(cache[1], cache[2],
-    'the ' + lane.target + ' corpus runner skipped a cache case: ' + cache[0] +
-    '\n' + tail(ran.out))
+  for (const name of ['cache', 'paging', 'streaming']) {
+    const all = ran.out.match(ranLine(name))!
+    strictEqual(all[1], all[2],
+      'the ' + lane.target + ' corpus runner skipped a ' + name + ' case: ' + all[0] +
+      '\n' + tail(ran.out))
+  }
 
   ok(SKIPPED_LINE.test(ran.out),
     'the ' + lane.target + ' corpus runner did not skip, by name, a case ' +
@@ -5371,6 +5381,70 @@ const CORPUS_FIXTURE: { feature: Record<string, any> } = {
             op: [{ op: '#OP1' }],
             out: { attempts: 99 },
           },
+          {
+            // Only the thrown failure is retried: an empty list names no status.
+            name: 'an empty statuses list retries no status',
+            feature: [{ name: 'retry', active: true, retries: 2, minDelay: 1, jitter: false, statuses: [] }],
+            res: [{ throw: true }, { status: 503 }],
+            op: [{ op: '#OP1', err: true }],
+            out: { attempts: 1 },
+          },
+          {
+            name: 'a Retry-After of "" is the backoff',
+            feature: [{ name: 'retry', active: true, retries: 1, minDelay: 7, maxDelay: 30, jitter: false }],
+            res: [{ status: 503, headers: { 'Retry-After': '' } }, { status: 200, body: {} }],
+            op: [{ op: '#OP1' }],
+            out: { attempts: 1, retries: [{ wait: 7 }] },
+          },
+          {
+            name: 'a Retry-After of "-5" is the backoff',
+            feature: [{ name: 'retry', active: true, retries: 1, minDelay: 7, maxDelay: 30, jitter: false }],
+            res: [{ status: 503, headers: { 'Retry-After': '-5' } }, { status: 200, body: {} }],
+            op: [{ op: '#OP1' }],
+            out: { attempts: 1, retries: [{ wait: 7 }] },
+          },
+          {
+            name: 'a Retry-After of "0x10" is the backoff',
+            feature: [{ name: 'retry', active: true, retries: 1, minDelay: 7, maxDelay: 30, jitter: false }],
+            res: [{ status: 503, headers: { 'Retry-After': '0x10' } }, { status: 200, body: {} }],
+            op: [{ op: '#OP1' }],
+            out: { attempts: 1, retries: [{ wait: 7 }] },
+          },
+          {
+            name: 'a Retry-After of "1e3" is the backoff',
+            feature: [{ name: 'retry', active: true, retries: 1, minDelay: 7, maxDelay: 30, jitter: false }],
+            res: [{ status: 503, headers: { 'Retry-After': '1e3' } }, { status: 200, body: {} }],
+            op: [{ op: '#OP1' }],
+            out: { attempts: 1, retries: [{ wait: 7 }] },
+          },
+          {
+            name: 'a Retry-After of "nan" is the backoff',
+            feature: [{ name: 'retry', active: true, retries: 1, minDelay: 7, maxDelay: 30, jitter: false }],
+            res: [{ status: 503, headers: { 'Retry-After': 'nan' } }, { status: 200, body: {} }],
+            op: [{ op: '#OP1' }],
+            out: { attempts: 1, retries: [{ wait: 7 }] },
+          },
+          {
+            name: 'a Retry-After of a past date waits no time',
+            feature: [{ name: 'retry', active: true, retries: 1, minDelay: 7, maxDelay: 30, jitter: false }],
+            res: [{ status: 503, headers: { 'Retry-After': 'Wed, 21 Oct 2015 07:28:00 GMT' } }, { status: 200, body: {} }],
+            op: [{ op: '#OP1' }],
+            out: { attempts: 1, retries: [{ wait: 0 }] },
+          },
+          {
+            name: 'a Retry-After of a date past maxDelay waits, capped at maxDelay',
+            feature: [{ name: 'retry', active: true, retries: 1, minDelay: 7, maxDelay: 30, jitter: false }],
+            res: [{ status: 503, headers: { 'Retry-After': 'Fri, 01 Jan 2100 00:00:00 GMT' } }, { status: 200, body: {} }],
+            op: [{ op: '#OP1' }],
+            out: { attempts: 1, retries: [{ wait: 30 }] },
+          },
+          {
+            name: 'a Retry-After of "1" waits, capped at maxDelay',
+            feature: [{ name: 'retry', active: true, retries: 1, minDelay: 7, maxDelay: 30, jitter: false }],
+            res: [{ status: 503, headers: { 'Retry-After': '1' } }, { status: 200, body: {} }],
+            op: [{ op: '#OP1' }],
+            out: { attempts: 1, retries: [{ wait: 30 }] },
+          },
         ],
       },
     },
@@ -5397,6 +5471,13 @@ const CORPUS_FIXTURE: { feature: Record<string, any> } = {
             feature: [{ name: 'ratelimit', active: true, rate: 5, burst: 1 }],
             op: [{ op: '#OP1' }, { op: '#OP1' }],
             out: { throttled: 1 },
+          },
+          {
+            name: 'overlapping calls each wait for their own token',
+            feature: [{ name: 'ratelimit', active: true, rate: 4, burst: 1 }],
+            op: [{ op: '#OP1', together: 6 }],
+            pace: { ms: 1000, max: 5 },
+            out: { throttled: 5 },
           },
         ],
       },
@@ -5495,6 +5576,142 @@ const CORPUS_FIXTURE: { feature: Record<string, any> } = {
             res: [{ status: 200, headers: { 'x-next-page': '2' }, body: [] }],
             op: [{ op: '#OP1' }],
             out: { last: { hasMore: true, nextPage: 2 } },
+          },
+          {
+            name: 'a body next that is not a URL is sent back as the cursor',
+            feature: [{ name: 'paging', active: true }],
+            ctrl: { paging: {} },
+            res: [
+              { status: 200, body: { next: 'c3' } },
+              { status: 200, body: { next: 'c6' } },
+              { status: 200, body: { next: null } },
+            ],
+            op: [{ op: '#OP1' }, { op: '#OP1' }, { op: '#OP1' }],
+            sent: [
+              { query: { page: '1' } },
+              { query: { cursor: 'c3' } },
+              { query: { cursor: 'c6' } },
+            ],
+            out: { last: { hasMore: false } },
+          },
+          {
+            name: 'a body next URL is the next request',
+            feature: [{ name: 'paging', active: true }],
+            ctrl: { paging: {} },
+            res: [
+              { status: 200, body: { next: '/corpus/page?cursor=c3&limit=3' } },
+              { status: 200, body: { next: '/corpus/page?cursor=c6&limit=3' } },
+              { status: 200, body: { next: null } },
+            ],
+            op: [{ op: '#OP1' }, { op: '#OP1' }, { op: '#OP1' }],
+            sent: [
+              { query: { page: '1' } },
+              { path: '/corpus/page', query: { cursor: 'c3', limit: '3' } },
+              { path: '/corpus/page', query: { cursor: 'c6', limit: '3' } },
+            ],
+            out: { last: { hasMore: false } },
+          },
+          {
+            name: 'a Link next URL is the next request',
+            feature: [{ name: 'paging', active: true }],
+            ctrl: { paging: {} },
+            res: [
+              { status: 200, headers: { Link: '</corpus/page?after=b3>; rel="next"' }, body: [] },
+              { status: 200, headers: { Link: '</corpus/page?after=b6>; rel="next"' }, body: [] },
+              { status: 200, body: [] },
+            ],
+            op: [{ op: '#OP1' }, { op: '#OP1' }, { op: '#OP1' }],
+            sent: [
+              { query: { page: '1' } },
+              { path: '/corpus/page', query: { after: 'b3' } },
+              { path: '/corpus/page', query: { after: 'b6' } },
+            ],
+            out: { last: { hasMore: false } },
+          },
+          {
+            name: 'a query-only Link keeps the path of the request that returned it',
+            feature: [{ name: 'paging', active: true }],
+            ctrl: { paging: {} },
+            res: [
+              { status: 200, headers: { Link: '</corpus/v1/items?page=2>; rel="next"' }, body: [] },
+              { status: 200, headers: { Link: '<?page=3>; rel="next"' }, body: [] },
+              { status: 200, body: [] },
+            ],
+            op: [{ op: '#OP1' }, { op: '#OP1' }, { op: '#OP1' }],
+            sent: [
+              { query: { page: '1' } },
+              { path: '/corpus/v1/items', query: { page: '2' } },
+              { path: '/corpus/v1/items', query: { page: '3' } },
+            ],
+            out: { last: { hasMore: false } },
+          },
+          {
+            name: 'a path-relative Link resolves against the request that returned it',
+            feature: [{ name: 'paging', active: true }],
+            ctrl: { paging: {} },
+            res: [
+              { status: 200, headers: { Link: '</corpus/v1/items?page=2>; rel="next"' }, body: [] },
+              { status: 200, headers: { Link: '<more?page=3>; rel="next"' }, body: [] },
+              { status: 200, body: [] },
+            ],
+            op: [{ op: '#OP1' }, { op: '#OP1' }, { op: '#OP1' }],
+            sent: [
+              { query: { page: '1' } },
+              { path: '/corpus/v1/items', query: { page: '2' } },
+              { path: '/corpus/v1/more', query: { page: '3' } },
+            ],
+            out: { last: { hasMore: false } },
+          },
+          {
+            name: 'a Link to another origin ends the walk',
+            feature: [{ name: 'paging', active: true }],
+            ctrl: { paging: {} },
+            res: [
+              { status: 200, headers: { Link: '<http://elsewhere.test/corpus/page?after=b3>; rel="next"' }, body: [] },
+              { status: 200, body: [] },
+            ],
+            op: [{ op: '#OP1' }],
+            sent: [{ query: { page: '1' } }],
+            out: { last: { hasMore: false, foreign: 'http://elsewhere.test/corpus/page?after=b3' } },
+          },
+          {
+            name: 'next: cursor sends a value starting with / as the cursor',
+            feature: [{ name: 'paging', active: true, next: 'cursor' }],
+            ctrl: { paging: {} },
+            res: [
+              { status: 200, body: { next: '/c3' } },
+              { status: 200, body: { next: null } },
+            ],
+            op: [{ op: '#OP1' }, { op: '#OP1' }],
+            sent: [{ query: { page: '1' } }, { query: { cursor: '/c3' } }],
+            out: { last: { hasMore: false } },
+          },
+        ],
+      },
+    },
+    streaming: {
+      basic: {
+        set: [
+          {
+            name: 'a whole list body streams every item',
+            feature: [{ name: 'streaming', active: true }],
+            res: [{ status: 200, body: [{ id: 's1' }, { id: 's2' }] }],
+            op: [{ op: '#OP1', stream: true, items: 2 }],
+            out: { opened: 1 },
+          },
+          {
+            name: 'an empty list streams nothing, without error',
+            feature: [{ name: 'streaming', active: true }],
+            res: [{ status: 200, body: [] }],
+            op: [{ op: '#OP1', stream: true, items: 0 }],
+            out: { opened: 1 },
+          },
+          {
+            name: 'a body cut off mid-stream raises from stream()',
+            feature: [{ name: 'streaming', active: true }],
+            res: [{ status: 200, cut: true, body: [{ id: 's1' }] }],
+            op: [{ op: '#OP1', stream: true, err: true }],
+            out: {},
           },
         ],
       },
@@ -11737,7 +11954,7 @@ describe('probes driven through a generated SDK', () => {
     const probeKey = 'ts' === lane.target || 'js' === lane.target ? 'node' : lane.target
 
     if (null == lane.label && null != HOOK_PROBES[probeKey]) {
-      test(lane.target + ': one failed operation fires PreUnexpected once', async (t) => {
+      test(lane.target + ': one failed operation fires PreUnexpected and PreDone once', async (t) => {
         const missing = lane.ready()
         if (null != missing) return t.skip(missing)
 
@@ -11750,9 +11967,53 @@ describe('probes driven through a generated SDK', () => {
         }
 
         ok(ran.ok, lane.target + ': the hook probe failed:\n' + tail(ran.out, 60))
-        deepStrictEqual(hookCounts(ran.out), Object.fromEntries(HOOK_KINDS.map((k) => [k, 1])),
+        deepStrictEqual(hookCounts(ran.out), Object.fromEntries(hookKinds(lane.target).map((k) => [k, '1 1'])),
           lane.target + ' probe output:\n' + tail(ran.out))
+        if (lateProbed(lane.target)) {
+          deepStrictEqual(lateFailures(ran.out), [], lane.target + ' probe output:\n' + tail(ran.out))
+        }
       })
+    }
+
+    if (null == lane.label && null != EXTEND_PROBES[probeKey]) {
+      test(lane.target + ': an active extend feature takes its slot, an inactive one is left out',
+        async (t) => {
+          const missing = lane.ready()
+          if (null != missing) return t.skip(missing)
+
+          const sdkroot = await sdkFor(lane.target, ['test', 'log', 'cache'])
+          const ran = lane.exec(sdkroot, nestedTestEnv(), writer(sdkroot),
+            { name: 'extend', source: EXTEND_PROBES })
+
+          if (ran.unlaunchable) {
+            return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+          }
+
+          ok(ran.ok, lane.target + ': the extend probe failed:\n' + tail(ran.out, 60))
+          strictEqual(extendOutcome(ran.out), EXTEND_EXPECT,
+            lane.target + ' probe output:\n' + tail(ran.out))
+        })
+    }
+
+    if (null == lane.label) {
+      test(lane.target + ': a misspelled feature option is refused, and a model default is on',
+        async (t) => {
+          const missing = lane.ready()
+          if (null != missing) return t.skip(missing)
+          ok(null != OPTION_PROBES[probeKey], lane.target + ': no option probe')
+
+          const sdkroot = await sdkFor(lane.target, OPTION_FEATURES, OPTION_MODEL)
+          const ran = lane.exec(sdkroot, nestedTestEnv(), writer(sdkroot),
+            { name: 'option', source: OPTION_PROBES })
+
+          if (ran.unlaunchable) {
+            return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+          }
+
+          ok(ran.ok, lane.target + ': the option probe failed:\n' + tail(ran.out, 60))
+          deepStrictEqual(optionOutcomes(ran.out), OPTION_EXPECT,
+            lane.target + ' probe output:\n' + tail(ran.out))
+        })
     }
 
     if (null == lane.label) {
@@ -11776,6 +12037,34 @@ describe('probes driven through a generated SDK', () => {
           unsent: { code: 'url_param_missing', status: -1, notfound: 'false' },
         }, lane.target + ' probe output:\n' + tail(ran.out))
       })
+    }
+
+    // An update finds its record by the route's parameters as a load does,
+    // a default span id is W3C trace context, the metrics sink is called, and
+    // a failing metrics or audit sink leaves the operation's outcome alone.
+    if (null == lane.label) {
+      test(lane.target + ': the test, telemetry and metrics features do what their reference says',
+        async (t) => {
+          const missing = lane.ready()
+          if (null != missing) return t.skip(missing)
+          ok(null != OBSERVE_PROBES[probeKey], lane.target + ': no observe probe')
+
+          const sdkroot = await sdkFor(lane.target, ['test', 'log', 'telemetry', 'metrics', 'audit'], OBSERVE_MODEL)
+          const ran = lane.exec(sdkroot, nestedTestEnv(), writer(sdkroot),
+            { name: 'observe', source: OBSERVE_PROBES })
+
+          if (ran.unlaunchable) {
+            return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+          }
+
+          ok(ran.ok, lane.target + ': the observe probe failed:\n' + tail(ran.out, 60))
+          const found = observeOutcomes(ran.out)
+          deepStrictEqual({ match: found.match, sink: found.sink, throwing: found.throwing }, OBSERVE_EXPECT,
+            lane.target + ' probe output:\n' + tail(ran.out))
+          strictEqual(found.spans.length, 2, lane.target + ': not one span per operation:\n' +
+            tail(ran.out))
+          deepStrictEqual(w3cFailures(found.spans), [], lane.target + ' probe output:\n' + tail(ran.out))
+        })
     }
 
     if (null == lane.label) {
@@ -12015,3 +12304,252 @@ describe('per-call feature state ends with the call', () => {
 })
 
 
+
+
+// The targets with no corpus runner pin paging and streaming in their own
+// feature suites: body cursors, body and Link URLs, relative Links, a foreign
+// link ending the walk, `next: cursor`, and a failed result left without a
+// stream. Each named test must be reported as passing, or a trimmed or
+// skipped suite would pass.
+const PAGING_STREAMING_TESTS = {
+  csharp: ['ForeignLinkEndsTheWalk', 'CursorModeSendsASlashCursor',
+    'BodyNextIsSentAsTheCursor', 'BodyNextUrlIsTheNextRequest',
+    'LinkNextUrlIsTheNextRequest',
+    'QueryOnlyLinkKeepsThePath', 'PathRelativeLinkResolvesAgainstTheRequest',
+    'FailedResultIsNotStreamed', 'EmptyListStreamsNothing'],
+  swift: ['testForeignLinkEndsTheWalk', 'testCursorModeSendsASlashCursor',
+    'testBodyNextIsSentAsTheCursor', 'testBodyNextUrlIsTheNextRequest',
+    'testLinkNextUrlIsTheNextRequest',
+    'testQueryOnlyLinkKeepsThePath', 'testPathRelativeLinkResolvesAgainstTheRequest',
+    'testFailedResultIsNotStreamed', 'testEmptyListStreamsNothing'],
+  rust: ['feature_paging_foreign_link_ends_the_walk', 'feature_paging_cursor_mode_sends_a_slash_cursor',
+    'feature_paging_body_next_is_sent_as_the_cursor', 'feature_paging_body_next_url_is_the_next_request',
+    'feature_paging_link_next_url_is_the_next_request',
+    'feature_paging_query_only_link_keeps_the_path',
+    'feature_paging_path_relative_link_resolves_against_the_request',
+    'feature_streaming_failed_result_is_not_streamed',
+    'feature_streaming_empty_list_streams_nothing'],
+  c: ['test_paging_foreign_link_ends_the_walk', 'test_paging_cursor_mode_sends_a_slash_cursor',
+    'test_paging_body_next_is_sent_as_the_cursor', 'test_paging_body_next_url_is_the_next_request',
+    'test_paging_link_next_url_is_the_next_request',
+    'test_paging_query_only_link_keeps_the_path',
+    'test_paging_path_relative_link_resolves_against_the_request',
+    'test_streaming_failed_result_is_not_streamed',
+    'test_streaming_empty_list_streams_nothing'],
+  cpp: ['paging_foreignLinkEndsTheWalk', 'paging_cursorModeSendsASlashCursor',
+    'paging_bodyNextIsSentAsTheCursor', 'paging_bodyNextUrlIsTheNextRequest',
+    'paging_linkNextUrlIsTheNextRequest',
+    'paging_queryOnlyLinkKeepsThePath', 'paging_pathRelativeLinkResolvesAgainstTheRequest', 'streaming_failedResultIsNotStreamed',
+    'streaming_emptyListStreamsNothing'],
+  clojure: ['paging-foreign-link-ends-the-walk', 'paging-cursor-mode-sends-a-slash-cursor',
+    'paging-body-next-is-sent-as-the-cursor', 'paging-body-next-url-is-the-next-request',
+    'paging-link-next-url-is-the-next-request',
+    'paging-query-only-link-keeps-the-path', 'paging-path-relative-link-resolves-against-the-request',
+    'streaming-failed-result-is-not-streamed',
+    'streaming-empty-list-streams-nothing'],
+  kotlin: ['paging_foreignLinkEndsTheWalk', 'paging_cursorModeSendsASlashCursor',
+    'paging_bodyNextIsSentAsTheCursor', 'paging_bodyNextUrlIsTheNextRequest',
+    'paging_linkNextUrlIsTheNextRequest',
+    'paging_queryOnlyLinkKeepsThePath', 'paging_pathRelativeLinkResolvesAgainstTheRequest', 'streaming_failedResultIsNotStreamed',
+    'streaming_emptyListStreamsNothing'],
+  lua: ['a link to another origin ends the walk', 'next cursor sends a value starting with a slash as the cursor',
+    'a body next that is not a URL is sent back as the cursor', 'a body next URL is the next request',
+    'a Link next URL is the next request',
+    'a query-only Link keeps the path', 'a path-relative Link resolves against the request',
+    'a failed result keeps no stream', 'an empty list streams nothing'],
+  elixir: ['paging a link to another origin ends the walk', 'paging next cursor sends a value starting with a slash as the cursor',
+    'paging body next that is not a URL is sent back as the cursor',
+    'paging body next URL is the next request', 'paging Link next URL is the next request',
+    'paging a query-only Link keeps the path', 'paging a path-relative Link resolves against the request',
+    'streaming keeps no stream on a failed result', 'streaming an empty list streams nothing'],
+  ocaml: ['paging.foreign_link_ends_the_walk', 'paging.cursor_mode_sends_a_slash_cursor',
+    'paging.body_next_is_the_cursor', 'paging.body_next_url_is_the_next_request',
+    'paging.link_next_url_is_the_next_request',
+    'paging.query_only_link_keeps_the_path', 'paging.path_relative_link_resolves_against_the_request',
+    'streaming.failed_result_not_streamed',
+    'streaming.empty_list_streams_nothing'],
+  zig: ['feature paging: a link to another origin ends the walk', 'feature paging: next cursor sends a value starting with a slash as the cursor',
+    'feature paging: a body next is sent back as the cursor',
+    'feature paging: a body next URL is the next request', 'feature paging: a Link next URL is the next request',
+    'feature paging: a query-only Link keeps the path',
+    'feature paging: a path-relative Link resolves against the request',
+    'feature streaming: a failed result keeps no stream', 'feature streaming: an empty list streams nothing'],
+}
+
+function escre(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+const PAGING_STREAMING_LANES: {
+  target: keyof typeof PAGING_STREAMING_TESTS,
+  needs: string,
+  prepare?: (sdkroot: string) => string | null,
+  command: (sdkroot: string) =>
+    { bin: string, args: string[], env?: NodeJS.ProcessEnv, timeout?: number } | null,
+  passed: (out: string, name: string) => boolean,
+  // The runner has no filter, so the rest of the suite decides its exit.
+  whole?: boolean,
+  // A report the run leaves on disk, read beside its output.
+  report?: (sdkroot: string) => string,
+}[] = [
+  {
+    target: 'csharp',
+    needs: 'dotnet',
+    command: (sdkroot) => {
+      const dotnet = toolchain('dotnet')
+      if (null == dotnet) return null
+      const proj = Fs.readdirSync(Path.join(sdkroot, 'test')).find((n) => n.endsWith('.csproj'))
+      return { bin: dotnet, args: ['test', '--nologo', '-v', 'quiet',
+        '--logger', 'console;verbosity=detailed',
+        '--filter', 'FullyQualifiedName~FeaturePagingTest|FullyQualifiedName~FeatureStreamingTest',
+        Path.join('test', proj || 'missing.csproj')] }
+    },
+    passed: (out, name) => new RegExp('^\\s*Passed \\S*\\.' + name + '\\b', 'm').test(out),
+  },
+  {
+    target: 'swift',
+    needs: 'swift',
+    command: () => {
+      const swift = toolchain('swift')
+      return null == swift ? null : { bin: swift,
+        args: ['test', '-j', '2', '--filter', 'FeaturePagingTest|FeatureStreamingTest'],
+        timeout: 30 * 60 * 1000 }
+    },
+    passed: (out, name) => new RegExp("Test Case '\\S*[. ]" + name + "\\]?' passed").test(out),
+  },
+  {
+    target: 'rust',
+    needs: 'cargo',
+    command: () => {
+      const cargo = toolchain('cargo')
+      return null == cargo ? null : { bin: cargo,
+        args: ['test', '--test', 'feature_test', '--', 'feature_paging', 'feature_streaming'],
+        timeout: 30 * 60 * 1000 }
+    },
+    passed: (out, name) => new RegExp('^test ' + name + ' \\.\\.\\. ok$', 'm').test(out),
+  },
+  {
+    target: 'c',
+    needs: 'make and a C compiler',
+    prepare: (sdkroot) => {
+      const built = run(toolchain('make')!, ['CC=' + (toolchain('gcc') || 'cc'), 'tests/feature_test.out'], sdkroot)
+      return built.ok ? null : 'the generated feature suite does not compile:\n' + tail(built.out)
+    },
+    command: () => null == toolchain('make') || null == toolchain('gcc') ? null
+      : { bin: Path.join('tests', 'feature_test.out'), args: [] },
+    // The suite counts its failures and exits non-zero on one, so a named
+    // test that ran in a passing run passed.
+    passed: (out, name) => new RegExp('^ran ' + name + '$', 'm').test(out) &&
+      /: \d+ checks, 0 failed/.test(out),
+  },
+  {
+    target: 'cpp',
+    needs: 'make and a C++ compiler',
+    prepare: (sdkroot) => {
+      const built = run(toolchain('make')!, ['CXX=' + cleanCxx(), 'test/feature_test.out'], sdkroot)
+      return built.ok ? null : 'the generated feature suite does not compile:\n' + tail(built.out)
+    },
+    command: () => null == toolchain('make') || null == cleanCxx() ? null
+      : { bin: Path.join('test', 'feature_test.out'), args: [] },
+    passed: (out, name) => new RegExp('^ran ' + name + '$', 'm').test(out) &&
+      /feature_test: \d+ tests, \d+ checks, 0 fail/.test(out),
+  },
+  {
+    target: 'clojure',
+    needs: 'the Clojure CLI',
+    command: () => {
+      const clj = toolchain('clojure')
+      return null == clj ? null : { bin: clj, args: ['-M:test', '--sdk-only'] }
+    },
+    // The runner runs every suite and names only failing checks, and every
+    // feature is generated, so none of these skips: a run that reached its
+    // summary with no FAIL line for one passed it, whatever else failed.
+    whole: true,
+    passed: (out, name) => /^SDK: PASS \d+ {2}FAIL \d+$/m.test(out) &&
+      !new RegExp('^FAIL ' + name + ' ', 'm').test(out),
+  },
+  {
+    target: 'kotlin',
+    needs: 'gradle (which resolves the Kotlin plugin from the network)',
+    command: () => {
+      const gradle = gradleTest('*FeatureTest.paging_*')
+      return null == gradle ? null
+        : { ...gradle, args: [...gradle.args, '--tests', '*FeatureTest.streaming_*'] }
+    },
+    report: (sdkroot) => junitReport(sdkroot, 'FeatureTest'),
+    passed: (out, name) => new RegExp('<testcase name="' + name + '\\(\\)"').test(out) &&
+      /<testsuite name="[^"]*\.FeatureTest" tests="[1-9]\d*" skipped="0" failures="0" errors="0"/.test(out),
+  },
+  {
+    target: 'lua',
+    needs: 'lua with busted',
+    command: () => busted(['-o', 'TAP', 'test/feature_test.lua']),
+    passed: (out, name) => new RegExp('^ok \\d+ - .*' + escre(name) + '$', 'm').test(out),
+  },
+  {
+    target: 'elixir',
+    needs: 'elixir + mix',
+    command: () => mixTest([Path.join('test', 'feature_test.exs'), '--trace']),
+    passed: (out, name) => new RegExp('^\\s*\\* test ' + escre(name) + ' \\(', 'm').test(out) &&
+      exunitPassed().test(out),
+  },
+  {
+    target: 'ocaml',
+    needs: 'ocamlc, make and a C compiler',
+    command: () => ocamlMake('test-sdk'),
+    // The runner names only failing tests; a run with none failed them all.
+    passed: (out, name) => /^SDK PASS [1-9]\d* {2}FAIL 0$/m.test(out) &&
+      !out.includes(name + ' :: '),
+  },
+  {
+    target: 'zig',
+    needs: 'zig 0.16',
+    command: () => zigTest('feature '),
+    // The runner names only failing tests; a run with every test passed
+    // passed these.
+    passed: (out, name) => /\b([1-9]\d*)\/\1 tests passed/.test(out) && !out.includes(name + "' failed"),
+  },
+]
+
+
+describe('paging walks and streaming errors in each target\'s feature suite', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-pagingstream-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  for (const lane of PAGING_STREAMING_LANES) {
+    test(lane.target + ': the paging and streaming tests pass', async (t) => {
+      const sdkroot = Path.join(tmp, lane.target)
+      const every = Fs.readdirSync(Path.join(SCAFFOLD, 'model', 'feature'))
+        .filter((f: string) => f.endsWith('.aontu') && 'feature-index.aontu' !== f)
+        .map((f: string) => f.replace(/\.aontu$/, ''))
+      await generateTo(lane.target, sdkroot, undefined, every)
+
+      const cmd = lane.command(sdkroot)
+      if (null == cmd) {
+        return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+      }
+      const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
+      ok(null == notready, lane.target + ': ' + notready)
+
+      const done = run(cmd.bin, cmd.args, sdkroot, cmd.env, cmd.timeout)
+      const ran = null == lane.report ? done : { ...done, out: done.out + '\n' + lane.report(sdkroot) }
+      if (ran.unlaunchable || ran.timedOut) {
+        return t.skip(lane.target + ': the toolchain could not run here: ' + tail(ran.out, 3))
+      }
+      ok(ran.ok || true === lane.whole,
+        'the generated ' + lane.target + ' feature suite FAILED:\n' + tail(ran.out, 60))
+      for (const name of PAGING_STREAMING_TESTS[lane.target]) {
+        ok(lane.passed(ran.out, name), lane.target + ': ' + name + ' did not pass:\n' +
+          tail(ran.out))
+      }
+    })
+  }
+})

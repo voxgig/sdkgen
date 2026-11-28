@@ -15,7 +15,7 @@ main: kit: feature: cost: {
 
   config: {
     options: {
-      active: false
+      active: *false | boolean
       currency: 'USD'
       unit: 0
       rates: {}

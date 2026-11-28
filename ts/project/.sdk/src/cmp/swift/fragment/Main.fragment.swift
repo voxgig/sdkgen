@@ -54,23 +54,37 @@ public final class ProjectNameSDK {
     // declares `transport: 'wrap'` wrap whatever is current, so `test`
     // must be added before them to sit at the base of the chain.
     let featureOpts = gp(options, "feature").asMap ?? ProjectNameSdk.VMap()
+    func active(_ fname: String) -> Bool {
+      gp(featureOpts, fname).asMap?.entries["active"]?.asBool == true
+    }
+    let extend: [BaseFeature] = (gp(options, "extend").asList?.items ?? [])
+      .compactMap { $0.asNative as? BaseFeature }
+    var placed: [BaseFeature] = []
     if let featureOrder = gpath(options, "__derived__", "featureorder").asList {
       for fnameVal in featureOrder.items {
         let fname = fnameVal.asString ?? ""
-        if fname != "", let fopts = gp(featureOpts, fname).asMap,
-          fopts.entries["active"]?.asBool == true {
-          utility.featureAdd(rootctx, SdkConfig.makeFeature(fname))
+        if fname == "" || !active(fname) {
+          continue
+        }
+        let gen = SdkConfig.makeFeature(fname)
+        // An active name with no generated class is legal when an
+        // extend-supplied instance carries that name (station's adopt
+        // path): the instance takes the slot the order gives its name.
+        if gen.getName() != fname, let carried = extend.first(where: { $0.getName() == fname }) {
+          placed.append(carried)
+          utility.featureAdd(rootctx, carried)
+        } else {
+          utility.featureAdd(rootctx, gen)
         }
       }
     }
 
-    // Add extension features.
-    if let extList = gp(options, "extend").asList {
-      for f in extList.items {
-        if let feat = f.asNative as? BaseFeature {
-          utility.featureAdd(rootctx, feat)
-        }
-      }
+    // An extend feature is active by its option, else by its own flag.
+    func extActive(_ feat: BaseFeature) -> Bool {
+      gp(featureOpts, feat.getName()).asMap?.entries["active"]?.asBool ?? feat.getActive()
+    }
+    for feat in extend where !placed.contains(where: { $0 === feat }) && extActive(feat) {
+      utility.featureAdd(rootctx, feat)
     }
 
     // Initialize features.

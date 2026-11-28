@@ -2,6 +2,7 @@ package utility
 
 import (
 	"encoding/json"
+	"errors"
 	"regexp"
 	"sort"
 	"strings"
@@ -119,6 +120,10 @@ func makeOptionsUtil(ctx *core.Context) (map[string]any, error) {
 		opts["feature"] = fmap
 	}
 
+	if fm, ok := featureDefaults(core.ToMapAny(config["feature"]), opts["feature"]); ok {
+		opts["feature"] = fm
+	}
+
 	optspec := core.OPTSPEC
 
 	// Preserve system.fetch before merge/validate.
@@ -138,7 +143,15 @@ func makeOptionsUtil(ctx *core.Context) (map[string]any, error) {
 	// UseNumber() are otherwise judged by a rule nothing else applies.
 	canonNumbers(merged)
 
-	validated, _ := vs.Validate(merged, optspec)
+	verr := refuseStrayKeys(merged, optspec)
+	var validated any
+	if verr == nil {
+		validated, verr = vs.Validate(merged, optspec)
+	}
+	if verr != nil {
+		return nil, cleanUtil(cleanctx,
+			core.NewProjectNameError("options_invalid", verr.Error(), nil)).(*core.ProjectNameError)
+	}
 	opts = validated.(map[string]any)
 
 	// Restore the suppression the optspec default would otherwise erase.
@@ -193,14 +206,20 @@ func makeOptionsUtil(ctx *core.Context) (map[string]any, error) {
 		}
 	}
 
-	// Resolve the feature add-order: an explicit array order (above) wins;
-	// otherwise order the map test-first, then the remaining names sorted, so
-	// the outcome is deterministic and `test` is always the base transport.
-	if len(featureorder) == 0 {
+	// Resolve the feature add-order: an explicit array order (above) wins, and
+	// the names it leaves out follow it test-first, then sorted, so the outcome
+	// is deterministic and `test` is the base transport of a map.
+	{
+		given := map[string]bool{}
+		for _, n := range featureorder {
+			given[n.(string)] = true
+		}
 		fmap := core.ToMapAny(opts["feature"])
 		names := make([]string, 0, len(fmap))
 		for k := range fmap {
-			names = append(names, k)
+			if !given[k] {
+				names = append(names, k)
+			}
 		}
 		sort.Strings(names)
 		hasTest := false
@@ -255,6 +274,40 @@ func makeOptionsUtil(ctx *core.Context) (map[string]any, error) {
 	return opts, nil
 }
 
+// The model's options for a feature sit beneath the caller's, key by key: a
+// key the caller sets replaces the default whole, so a list is never merged.
+func featureDefaults(cfgfeature map[string]any, feature any) (map[string]any, bool) {
+	out := map[string]any{}
+	if feature != nil {
+		fm, ok := feature.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		for k, v := range fm {
+			out[k] = v
+		}
+	}
+	for name, fdef := range cfgfeature {
+		dflt := core.ToMapAny(core.ToMapAny(fdef)["options"])
+		given, named := out[name]
+		if dflt == nil || (!named && dflt["active"] != true) {
+			continue
+		}
+		gm := map[string]any{}
+		if named && given != nil {
+			if gm, _ = given.(map[string]any); gm == nil {
+				continue
+			}
+		}
+		merged := vs.Clone(dflt).(map[string]any)
+		for k, v := range gm {
+			merged[k] = v
+		}
+		out[name] = merged
+	}
+	return out, true
+}
+
 // A feature's name is not a field name: only the sensitive names inside its
 // settings count, so `secrets` does not make every setting a secret. Entity
 // blocks (per-entity settings, seeded records) hold no credential, and nor do
@@ -300,4 +353,56 @@ func cleanOmit(m map[string]any, keys ...string) map[string]any {
 		delete(out, k)
 	}
 	return out
+}
+
+
+// Before validate: the struct's own refusal prints the value without its
+// functions, so a misspelled callback key would go unnamed.
+func refuseStrayKeys(opts any, optspec map[string]any) error {
+	fspecs, _ := optspec["feature"].(map[string]any)
+	feature, _ := vs.GetProp(opts, "feature").(map[string]any)
+	for _, name := range sortedKeys(feature) {
+		fopts, ok := feature[name].(map[string]any)
+		spec := specMap(fspecs[name])
+		if !ok || spec == nil || spec["`$OPEN`"] != nil {
+			continue
+		}
+		stray := []string{}
+		for _, k := range sortedKeys(fopts) {
+			if _, has := spec[k]; !has {
+				stray = append(stray, k)
+			}
+		}
+		if 0 < len(stray) {
+			return errors.New("Unexpected keys at field feature." + name + ": " + strings.Join(stray, ", "))
+		}
+	}
+	return nil
+}
+
+func specMap(spec any) map[string]any {
+	alts, ok := spec.([]any)
+	if !ok {
+		m, _ := spec.(map[string]any)
+		return m
+	}
+	from := 0
+	if 0 < len(alts) && "`$NOF`" == alts[0] {
+		from = 2
+	}
+	for i := from; i < len(alts); i++ {
+		if m, ok := alts[i].(map[string]any); ok {
+			return m
+		}
+	}
+	return nil
+}
+
+func sortedKeys(m map[string]any) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }

@@ -96,7 +96,5 @@ func (f *AuditFeature) emit(ctx *core.Context, outcome string) {
 		f.Records = f.Records[1:]
 	}
 
-	if sink, ok := f.options["sink"].(func(map[string]any)); ok {
-		sink(record)
-	}
+	fsink(f.options["sink"], record)
 }

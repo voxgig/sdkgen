@@ -73,9 +73,15 @@ public class PagingFeature : BaseFeature
 
         object? cursor = null;
         var hasCursor = paging != null && paging.TryGetValue("cursor", out cursor) && cursor != null;
+        object? nextLink = null;
         if (hasCursor)
         {
             spec.Query[cursorParam] = cursor;
+        }
+        else if (paging != null && paging.TryGetValue("next", out nextLink) && nextLink is string link &&
+            !Foreign(link, spec.Base))
+        {
+            Follow(spec, (string)nextLink!);
         }
         else if (!spec.Query.TryGetValue(pageParam, out var existing) || existing == null)
         {
@@ -231,10 +237,16 @@ public class PagingFeature : BaseFeature
         // Body-level signals; snake_case forms are read first so camelCase wins.
         if (body is Dictionary<string, object?> bm)
         {
-            if (bm.TryGetValue("next", out var next) && next != null &&
-                (!paging.TryGetValue("next", out var pn) || pn == null))
+            if (bm.TryGetValue("next", out var next) && next != null)
             {
-                paging["next"] = next;
+                if (!IsLink(next, FoptStr(_options, "next", "auto")))
+                {
+                    paging["cursor"] = next;
+                }
+                else if (!paging.TryGetValue("next", out var pn) || pn == null)
+                {
+                    paging["next"] = next;
+                }
             }
             if (bm.TryGetValue("next_cursor", out var snakeCursor) && snakeCursor != null)
             {
@@ -283,6 +295,18 @@ public class PagingFeature : BaseFeature
             }
         }
 
+        // A link to another origin is recorded, never followed, and ends the walk.
+        var baseUrl = ctx.Spec?.Base ?? (ctx.Options != null && ctx.Options.TryGetValue("base", out var ob) ? ob as string : null);
+        if (paging.TryGetValue("next", out var rl) && rl is string rawNext && ctx.Spec != null)
+        {
+            paging["next"] = Resolve(rawNext, ctx.Spec.Url);
+        }
+        if (paging.TryGetValue("next", out var nl) && nl is string nextUrl && Foreign(nextUrl, baseUrl))
+        {
+            paging["foreign"] = nextUrl;
+            paging.Remove("next");
+        }
+
         // Cursor presence only INFERS another page. When the server stated
         // the answer outright - relay's `hasNextPage: false`, or a body
         // `hasMore` - that wins: a final page normally carries both an end
@@ -294,6 +318,13 @@ public class PagingFeature : BaseFeature
              (paging.TryGetValue("nextPage", out var np2) && np2 != null)))
         {
             paging["hasMore"] = true;
+        }
+
+        if (paging.ContainsKey("foreign") &&
+            (!paging.TryGetValue("cursor", out var c3) || c3 == null) &&
+            (!paging.TryGetValue("nextPage", out var np3) || np3 == null))
+        {
+            paging["hasMore"] = false;
         }
 
         result.Paging = paging;
@@ -315,6 +346,102 @@ public class PagingFeature : BaseFeature
             {
                 ctx.Ctrl.Paging = paging;
             }
+        }
+    }
+
+    private static readonly Regex Origin =
+        new(@"^[a-z][a-z0-9+.-]*://[^/?#]*", RegexOptions.IgnoreCase);
+
+    // Under the `next` option's default, a URL or an absolute path is a link
+    // and anything else a cursor; `cursor` and `url` pin the reading.
+    internal static bool IsLink(object? next, string mode) =>
+        next is string s && (mode == "url" ||
+            (mode != "cursor" && (Origin.IsMatch(s) || s.StartsWith("/"))));
+
+    private static string OriginOf(string? text)
+    {
+        var m = Origin.Match(text ?? "");
+        return m.Success ? m.Value.ToLowerInvariant() : "";
+    }
+
+    internal static bool Foreign(string link, string? baseUrl)
+    {
+        var origin = OriginOf(link);
+        return origin != "" && origin != OriginOf(baseUrl);
+    }
+
+    private static readonly Regex Scheme = new Regex("^[a-z][a-z0-9+.-]*:", RegexOptions.IgnoreCase);
+
+    // RFC 3986 reference resolution against the URL of the request that
+    // returned the link. A link on that URL's origin comes back as its path and
+    // query; an absolute link is left as the server wrote it.
+    internal static string Resolve(string link, string? url)
+    {
+        if (string.IsNullOrEmpty(url) || Scheme.IsMatch(link))
+        {
+            return link;
+        }
+        var bare = !Origin.IsMatch(url);
+        var holder = "http://placeholder.invalid" + (url.StartsWith("/") ? "" : "/");
+        if (!System.Uri.TryCreate(bare ? holder + url : url, System.UriKind.Absolute, out var from) ||
+            !System.Uri.TryCreate(from, link, out var to))
+        {
+            return link;
+        }
+        if (to.GetLeftPart(System.UriPartial.Authority) != from.GetLeftPart(System.UriPartial.Authority))
+        {
+            return to.GetComponents(System.UriComponents.HttpRequestUrl, System.UriFormat.UriEscaped);
+        }
+        return to.GetComponents(System.UriComponents.PathAndQuery, System.UriFormat.UriEscaped);
+    }
+
+    // The request goes to the link's path and query, on the SDK's own origin.
+    internal static void Follow(Spec spec, string next)
+    {
+        var rest = Origin.Replace(next, "", 1);
+        var hash = rest.IndexOf('#');
+        if (hash >= 0)
+        {
+            rest = rest.Substring(0, hash);
+        }
+        var mark = rest.IndexOf('?');
+        var path = mark < 0 ? rest : rest.Substring(0, mark);
+        var rawquery = mark < 0 ? "" : rest.Substring(mark + 1);
+
+        var query = new Dictionary<string, object?>();
+        foreach (var pair in rawquery.Split('&'))
+        {
+            if (pair.Length == 0)
+            {
+                continue;
+            }
+            var eq = pair.IndexOf('=');
+            var key = eq < 0 ? pair : pair.Substring(0, eq);
+            var val = eq < 0 ? "" : pair.Substring(eq + 1);
+            query[Unescape(key)] = Unescape(val);
+        }
+        foreach (var key in spec.AuthQuery)
+        {
+            query[key] = spec.Query.TryGetValue(key, out var v) ? v : null;
+        }
+
+        var origin = Origin.Match(spec.Base ?? "");
+        spec.Base = origin.Success ? origin.Value : "";
+        spec.Prefix = "";
+        spec.Path = path;
+        spec.Suffix = "";
+        spec.Query = query;
+    }
+
+    private static string Unescape(string text)
+    {
+        try
+        {
+            return System.Uri.UnescapeDataString(text.Replace('+', ' '));
+        }
+        catch (System.UriFormatException)
+        {
+            return text;
         }
     }
 

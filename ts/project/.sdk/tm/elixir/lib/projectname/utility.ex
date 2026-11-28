@@ -758,6 +758,8 @@ defmodule ProjectName.Utility do
     co = S.getprop(config, "options")
     cfgopts = if S.ismap(co), do: co, else: S.jm([])
 
+    feature_defaults(opts0, S.getprop(config, "feature"))
+
     # THE OPTION SPEC IS GENERATED, NOT WRITTEN HERE.
     #
     # `ProjectName.Schema.optspec/0` is built from the model:
@@ -865,46 +867,40 @@ defmodule ProjectName.Utility do
       end
     end
 
-    # Resolve the feature add-order: an explicit list order (above) wins;
-    # otherwise order the map test-first, then the remaining names sorted, so
-    # the outcome is deterministic and `test` is always the base transport.
-    feature_order =
-      case explicit_order do
-        nil ->
-          fmap = S.getprop(opts, "feature")
-          fmap = if S.ismap(fmap), do: fmap, else: S.jm([])
-          names = S.keysof(fmap)
+    # Resolve the feature add-order: an explicit list order (above) wins, and
+    # the names it leaves out follow it test-first, then sorted, so the outcome
+    # is deterministic and `test` is the base transport of a map.
+    given = explicit_order || []
+    fmap = S.getprop(opts, "feature")
+    fmap = if S.ismap(fmap), do: fmap, else: S.jm([])
+    names = Enum.reject(S.keysof(fmap), &(&1 in given))
 
-          names =
-            if Enum.member?(names, "test") do
-              ["test" | Enum.reject(names, &(&1 == "test"))]
-            else
-              names
-            end
+    names =
+      if Enum.member?(names, "test") do
+        ["test" | Enum.reject(names, &(&1 == "test"))]
+      else
+        names
+      end
 
-          # Station special case, mirroring test's: its transport wrap must
-          # sit immediately outside the base transport (inside every other
-          # transport wrap), so map-form activation hoists it to just after
-          # test - or first, when no test entry exists. Without this the
-          # sorted default would init station last and wrap OUTSIDE the
-          # recording features, turning its wire-truth events into fiction.
-          if Enum.member?(names, "station") do
-            rest = Enum.reject(names, &(&1 == "station"))
+    # Station special case, mirroring test's: its transport wrap must sit
+    # immediately outside the base transport, inside every other transport
+    # wrap, so map-form activation hoists it to just after test.
+    rest =
+      if Enum.member?(names, "station") do
+        others = Enum.reject(names, &(&1 == "station"))
 
-            at =
-              case Enum.find_index(rest, &(&1 == "test")) do
-                nil -> 0
-                ti -> ti + 1
-              end
-
-            List.insert_at(rest, at, "station")
-          else
-            names
+        at =
+          case Enum.find_index(others, &(&1 == "test")) do
+            nil -> 0
+            ti -> ti + 1
           end
 
-        list ->
-          list
+        List.insert_at(others, at, "station")
+      else
+        names
       end
+
+    feature_order = given ++ rest
 
     derived = S.jm(["featureorder", S.jt(feature_order)])
     S.setprop(opts, "__derived__", derived)
@@ -923,6 +919,34 @@ defmodule ProjectName.Utility do
   # make every setting of that feature a secret. Entity blocks hold entity
   # settings and seeded records, never a credential, so they are skipped, and
   # so are rbac's rules, keyed by entity and operation names.
+  # The model's options for a feature sit beneath the caller's, key by key: a
+  # key the caller sets replaces the default whole, so a list is never merged.
+  defp feature_defaults(opts, cfgfeature) do
+    given = S.getprop(opts, "feature")
+
+    if S.ismap(cfgfeature) and (given == nil or S.ismap(given)) do
+      out = S.jm([])
+      if S.ismap(given), do: Enum.each(H.entries(given), fn {k, v} -> S.setprop(out, k, v) end)
+
+      Enum.each(S.keysof(cfgfeature), fn name ->
+        dflt = S.getprop(S.getprop(cfgfeature, name), "options")
+        fopts = S.getprop(out, name)
+        wanted = if fopts == nil, do: S.getprop(dflt, "active") == true, else: S.ismap(fopts)
+
+        if S.ismap(dflt) and wanted do
+          merged = S.clone(dflt)
+
+          if S.ismap(fopts),
+            do: Enum.each(H.entries(fopts), fn {k, v} -> S.setprop(merged, k, v) end)
+
+          S.setprop(out, name, merged)
+        end
+      end)
+
+      S.setprop(opts, "feature", out)
+    end
+  end
+
   defp secret_scan(opts, names) do
     out = S.jm([])
 

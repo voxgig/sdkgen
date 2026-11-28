@@ -70,6 +70,11 @@ class MetricsFeature extends BaseFeature {
 
     this._bump(m.total, ok, dur)
     this._bump(op, ok, dur)
+
+    const sink = this._options.sink
+    if ('function' === typeof sink) {
+      try { sink(ctx.utility.clean(ctx, m)) } catch (_e) { }
+    }
   }
 
 

@@ -101,6 +101,8 @@ fun makeOptions(ctx: Context): MutableMap<String, Any?> {
     opts["feature"] = fmap
   }
 
+  featureDefaults(config["feature"], opts["feature"])?.let { opts["feature"] = it }
+
   // THE OPTION SPEC IS GENERATED, NOT WRITTEN HERE.
   //
   // Built from the model: `main.kit.optspec` for the standard options, plus
@@ -129,17 +131,17 @@ fun makeOptions(ctx: Context): MutableMap<String, Any?> {
   mergeList.add(Struct.clone(cfgopts))
   mergeList.add(opts)
   val merged = Struct.merge(mergeList)
+  val callbacks = holdCallbacks(merged, optspec)
 
-  val vopts = linkedMapOf<String, Any?>()
-  vopts["errs"] = mutableListOf<Any?>()
   val validated = try {
-    Struct.validate(merged, optspec, vopts)
+    Struct.validate(merged, optspec)
   } catch (err: RuntimeException) {
     // A rejection quotes the value it rejected.
     throw SdkError("options_invalid",
       cleanWith(cleancfg, err.message ?: err.toString()) as String, ctx)
   }
   opts = validated as MutableMap<String, Any?>
+  restoreCallbacks(opts, callbacks)
 
   // Restore the suppression the optspec default would otherwise erase.
   if (authSuppressed) {
@@ -181,21 +183,23 @@ fun makeOptions(ctx: Context): MutableMap<String, Any?> {
     }
   }
 
-  // Resolve the feature add-order: an explicit list order (above) wins;
-  // otherwise order the map test-first, then the remaining names sorted, so
-  // the outcome is deterministic and `test` is always the base transport.
-  if (featureorder.isEmpty()) {
+  // Resolve the feature add-order: an explicit list order (above) wins, and
+  // the names it leaves out follow it test-first, then sorted, so the outcome
+  // is deterministic and `test` is the base transport of a map.
+  run {
     val fmap = Helpers.toMapAny(opts["feature"])
-    val names = (fmap?.keys?.toMutableList() ?: mutableListOf()).also { it.sort() }
+    val names = (fmap?.keys?.filter { !featureorder.contains(it) }?.toMutableList()
+      ?: mutableListOf()).also { it.sort() }
+    val rest = mutableListOf<Any?>()
     if (names.contains("test")) {
-      featureorder.add("test")
+      rest.add("test")
       for (n in names) {
         if ("test" != n) {
-          featureorder.add(n)
+          rest.add(n)
         }
       }
     } else {
-      featureorder.addAll(names)
+      rest.addAll(names)
     }
     // Station special case, mirroring test's: its transport wrap must
     // sit immediately outside the base transport (inside every other
@@ -203,11 +207,12 @@ fun makeOptions(ctx: Context): MutableMap<String, Any?> {
     // test - or first, when no test entry exists. Without this the
     // sorted default would init station last and wrap OUTSIDE the
     // recording features, turning its wire-truth events into fiction.
-    val si = featureorder.indexOf("station")
+    val si = rest.indexOf("station")
     if (0 <= si) {
-      featureorder.removeAt(si)
-      featureorder.add(featureorder.indexOf("test") + 1, "station")
+      rest.removeAt(si)
+      rest.add(rest.indexOf("test") + 1, "station")
     }
+    featureorder.addAll(rest)
   }
 
   val derived = linkedMapOf<String, Any?>()
@@ -221,6 +226,70 @@ fun makeOptions(ctx: Context): MutableMap<String, Any?> {
   registerSensitive(cleancfg, opts - "clean" - "__derived__")
 
   return opts
+}
+
+
+// This struct port's `$FUNCTION` admits neither a Consumer nor most other JVM
+// callbacks, so a callback in a slot the spec types as a function is held out
+// of validation and put back; any other key is still validated.
+internal fun holdCallbacks(opts: Any?, optspec: Map<String, Any?>): Map<Pair<String, String>, Any?> {
+  val held = linkedMapOf<Pair<String, String>, Any?>()
+  val fspecs = Helpers.toMapAny(optspec["feature"]) ?: return held
+  for ((name, fopts) in Helpers.toMapAny(Helpers.toMapAny(opts)?.get("feature")) ?: return held) {
+    val fm = Helpers.toMapAny(fopts) ?: continue
+    val fspec = specMap(fspecs[name]) ?: continue
+    for (key in fm.keys.filter { isFunctionSpec(fspec[it]) && isCallback(fm[it]) }) {
+      held[name to key] = fm.remove(key)
+    }
+  }
+  return held
+}
+
+private fun specMap(spec: Any?): Map<String, Any?>? {
+  if (spec is List<*>) {
+    val from = if ("`\$NOF`" == spec.firstOrNull()) 2 else 0
+    return spec.drop(from).firstOrNull { it is Map<*, *> }?.let { Helpers.toMapAny(it) }
+  }
+  return Helpers.toMapAny(spec)
+}
+
+private fun isFunctionSpec(spec: Any?): Boolean =
+  "`\$FUNCTION`" == spec || (spec is List<*> && spec.contains("`\$FUNCTION`"))
+
+private fun isCallback(v: Any?): Boolean =
+  v is Function<*> || (null != v && v.javaClass.interfaces.any {
+    it.isAnnotationPresent(FunctionalInterface::class.java) || "java.util.function" == it.`package`?.name
+  })
+
+internal fun restoreCallbacks(opts: MutableMap<String, Any?>, held: Map<Pair<String, String>, Any?>) {
+  val feature = Helpers.toMapAny(opts["feature"]) ?: return
+  for ((at, fn) in held) {
+    Helpers.toMapAny(feature[at.first])?.put(at.second, fn)
+  }
+}
+
+
+// The model's options for a feature sit beneath the caller's, key by key: a
+// key the caller sets replaces the default whole, so a list is never merged.
+@Suppress("UNCHECKED_CAST")
+internal fun featureDefaults(cfgfeature: Any?, feature: Any?): MutableMap<String, Any?>? {
+  if (feature != null && feature !is Map<*, *>) {
+    return null
+  }
+  val out = linkedMapOf<String, Any?>()
+  (feature as? Map<String, Any?>)?.let { out.putAll(it) }
+  for ((name, fdef) in Helpers.toMapAny(cfgfeature) ?: emptyMap<String, Any?>()) {
+    val dflt = Helpers.toMapAny(Helpers.toMapAny(fdef)?.get("options")) ?: continue
+    val given = out[name]
+    if ((given == null && true != dflt["active"]) || (given != null && given !is Map<*, *>)) {
+      continue
+    }
+    val merged = linkedMapOf<String, Any?>()
+    merged.putAll(Struct.clone(dflt) as Map<String, Any?>)
+    (given as? Map<String, Any?>)?.let { merged.putAll(it) }
+    out[name] = merged
+  }
+  return out
 }
 
 

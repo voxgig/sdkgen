@@ -133,6 +133,11 @@ def make_options_util(ctx):
             featureorder.append(name)
         opts["feature"] = fmap
 
+    fdefaults = _feature_defaults(
+        config.get("feature") if isinstance(config, dict) else None, opts.get("feature"))
+    if fdefaults is not None:
+        opts["feature"] = fdefaults
+
     # THE OPTION SPEC IS GENERATED, NOT WRITTEN HERE.
     #
     # `schema.OPTSPEC` is built from the model: `main.kit.optspec` for the
@@ -156,6 +161,7 @@ def make_options_util(ctx):
     # ...) would contaminate every instance constructed after it.
     merged = vs.merge([{}, vs.clone(cfgopts), opts])
     try:
+        _refuse_stray_keys(merged, optspec)
         validated = vs.validate(merged, optspec)
     except Exception as err:
         # The message quotes the offending value.
@@ -211,26 +217,27 @@ def make_options_util(ctx):
         else:
             opts["system"] = {"fetch": sys_fetch}
 
-    # Resolve the feature add-order: an explicit list order (above) wins;
-    # otherwise order the map test-first, then the remaining names sorted, so
-    # the outcome is deterministic and `test` is always the base transport.
-    if len(featureorder) == 0:
-        fmap = opts.get("feature")
-        names = sorted(fmap.keys()) if isinstance(fmap, dict) else []
-        if "test" in names:
-            featureorder = ["test"] + [n for n in names if n != "test"]
-        else:
-            featureorder = names
-        # Station special case, mirroring test's: its transport wrap must
-        # sit immediately outside the base transport (inside every other
-        # transport wrap), so map-form activation hoists it to just after
-        # test - or first, when no test entry exists. Without this the
-        # sorted default would init station last and wrap OUTSIDE the
-        # recording features, turning its wire-truth events into fiction.
-        if "station" in featureorder:
-            featureorder = [n for n in featureorder if n != "station"]
-            at = featureorder.index("test") + 1 if "test" in featureorder else 0
-            featureorder.insert(at, "station")
+    # Resolve the feature add-order: an explicit list order (above) wins, and
+    # the names it leaves out follow it test-first, then sorted, so the outcome
+    # is deterministic and `test` is the base transport of a map.
+    fmap = opts.get("feature")
+    names = sorted(n for n in fmap.keys() if n not in featureorder) \
+        if isinstance(fmap, dict) else []
+    if "test" in names:
+        rest = ["test"] + [n for n in names if n != "test"]
+    else:
+        rest = names
+    # Station special case, mirroring test's: its transport wrap must
+    # sit immediately outside the base transport (inside every other
+    # transport wrap), so map-form activation hoists it to just after
+    # test - or first, when no test entry exists. Without this the
+    # sorted default would init station last and wrap OUTSIDE the
+    # recording features, turning its wire-truth events into fiction.
+    if "station" in rest:
+        rest = [n for n in rest if n != "station"]
+        at = rest.index("test") + 1 if "test" in rest else 0
+        rest.insert(at, "station")
+    featureorder = featureorder + rest
 
     opts["__derived__"] = {"featureorder": featureorder}
 
@@ -243,6 +250,24 @@ def make_options_util(ctx):
         k: v for k, v in opts.items() if k not in ("clean", "__derived__")})
 
     return opts
+
+
+# The model's options for a feature sit beneath the caller's, key by key: a
+# key the caller sets replaces the default whole, so a list is never merged.
+def _feature_defaults(cfgfeature, feature):
+    if feature is not None and not isinstance(feature, dict):
+        return None
+    out = dict(feature or {})
+    for name, fdef in (cfgfeature if isinstance(cfgfeature, dict) else {}).items():
+        dflt = fdef.get("options") if isinstance(fdef, dict) else None
+        given = out.get(name)
+        if not isinstance(dflt, dict) or (given is None and dflt.get("active") is not True) \
+                or (given is not None and not isinstance(given, dict)):
+            continue
+        merged = vs.clone(dflt)
+        merged.update(given or {})
+        out[name] = merged
+    return out
 
 
 # A feature's name is not a field name: only the sensitive names inside its
@@ -270,3 +295,26 @@ def _plain(block, name):
         omit = ("entity", "rules") if "rbac" == name else ("entity",)
         return {k: v for k, v in block.items() if k not in omit}
     return block
+
+
+# Before validate: the struct's own refusal prints the value without its
+# functions, so a misspelled callback key would go unnamed.
+def _refuse_stray_keys(opts, optspec):
+    fspecs = optspec.get("feature") if isinstance(optspec, dict) else None
+    feature = opts.get("feature") if isinstance(opts, dict) else None
+    if not isinstance(fspecs, dict) or not isinstance(feature, dict):
+        return
+    for name, fopts in feature.items():
+        spec = _spec_map(fspecs.get(name))
+        if spec is None or spec.get("`$OPEN`") or not isinstance(fopts, dict):
+            continue
+        stray = [k for k in fopts if k not in spec]
+        if stray:
+            raise ValueError("Unexpected keys at field feature." + name + ": " + ", ".join(stray))
+
+
+def _spec_map(spec):
+    if isinstance(spec, list):
+        start = 2 if spec and "`$NOF`" == spec[0] else 0
+        return next((a for a in spec[start:] if isinstance(a, dict)), None)
+    return spec if isinstance(spec, dict) else None

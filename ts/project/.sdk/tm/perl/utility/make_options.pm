@@ -18,6 +18,24 @@ package ProjectNameUtilities;
 
 our %REGISTRY;
 
+# The model's options for a feature sit beneath the caller's, key by key: a
+# key the caller sets replaces the default whole, so a list is never merged.
+sub feature_defaults {
+  my ($cfgfeature, $feature) = @_;
+  return undef if defined $feature && !Voxgig::Struct::ismap($feature);
+  my %out = %{ $feature || {} };
+  my $cfg = Voxgig::Struct::ismap($cfgfeature) ? $cfgfeature : {};
+  for my $name (keys %$cfg) {
+    my $dflt = Voxgig::Struct::ismap($cfg->{$name}) ? $cfg->{$name}{options} : undef;
+    my $given = $out{$name};
+    next unless Voxgig::Struct::ismap($dflt);
+    next if !defined $given && !ProjectNameHelpers::is_true($dflt->{active});
+    next if defined $given && !Voxgig::Struct::ismap($given);
+    $out{$name} = { %{ Voxgig::Struct::clone($dflt) }, %{ $given || {} } };
+  }
+  return \%out;
+}
+
 $REGISTRY{make_options} = sub {
   my ($ctx) = @_;
   my $options = $ctx->{options} || {};
@@ -134,6 +152,9 @@ $REGISTRY{make_options} = sub {
     $opts->{feature} = \%fmap;
   }
 
+  my $fdefaults = ProjectNameUtilities::feature_defaults($config->{feature}, $opts->{feature});
+  $opts->{feature} = $fdefaults if defined $fdefaults;
+
   # THE OPTION SPEC IS GENERATED, NOT WRITTEN HERE.
   #
   # Built from the model: `main.kit.optspec` for the standard options, plus one
@@ -208,14 +229,15 @@ $REGISTRY{make_options} = sub {
     $opts->{base} = $resolved;
   }
 
-  # Resolve the feature add-order: an explicit array order (above) wins;
-  # otherwise order the map test-first, then the remaining names sorted, so
-  # the outcome is deterministic and `test` is always the base transport.
-  if (!@featureorder) {
+  # Resolve the feature add-order: an explicit array order (above) wins, and
+  # the names it leaves out follow it test-first, then sorted, so the outcome
+  # is deterministic and `test` is the base transport of a map.
+  {
     my $fmap = ProjectNameHelpers::to_map(
       ProjectNameHelpers::gp($opts, 'feature')) || {};
-    my @names = sort keys %$fmap;
-    @featureorder = (grep { 'test' eq $_ } @names)
+    my %given = map { $_ => 1 } @featureorder;
+    my @names = sort grep { !$given{$_} } keys %$fmap;
+    my @rest = (grep { 'test' eq $_ } @names)
       ? ('test', grep { 'test' ne $_ } @names)
       : @names;
 
@@ -225,12 +247,13 @@ $REGISTRY{make_options} = sub {
     # test - or first, when no test entry exists. Without this the
     # sorted default would init station last and wrap OUTSIDE the
     # recording features, turning its wire-truth events into fiction.
-    my ($si) = grep { 'station' eq $featureorder[$_] } 0 .. $#featureorder;
+    my ($si) = grep { 'station' eq $rest[$_] } 0 .. $#rest;
     if (defined $si) {
-      splice @featureorder, $si, 1;
-      my ($ti) = grep { 'test' eq $featureorder[$_] } 0 .. $#featureorder;
-      splice @featureorder, (defined $ti ? $ti + 1 : 0), 0, 'station';
+      splice @rest, $si, 1;
+      my ($ti) = grep { 'test' eq $rest[$_] } 0 .. $#rest;
+      splice @rest, (defined $ti ? $ti + 1 : 0), 0, 'station';
     }
+    push @featureorder, @rest;
   }
 
   $opts->{__derived__} = { 'featureorder' => \@featureorder };

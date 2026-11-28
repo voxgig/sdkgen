@@ -894,7 +894,8 @@ static void a_feature_name_is_read_as_a_name() {
     {"apikey", Value(CANARY_APIKEY)},
     {"feature", vmap({
       {"secrets", vmap({
-        {"active", Value(false)}, {"name", Value("ZZNAME-feat123")}, {"token", Value("ZZTOKEN-feat456")},
+        {"active", Value(false)}, {"name", Value("ZZNAME-feat123")},
+        {"providers", vlist({vmap({{"name", Value("static")}, {"token", Value("ZZTOKEN-feat456")}})})},
       })},
       {"rbac", vmap({
         {"active", Value(false)}, {"rules", vmap({{"zztoken.load", Value("PLAINRULE-k7j5h3g1")}})},

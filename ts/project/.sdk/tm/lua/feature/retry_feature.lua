@@ -106,7 +106,10 @@ function RetryFeature:_retryable(res, err)
   if type(status) ~= "number" then
     return false
   end
-  local statuses = self.options["statuses"] or RETRY_STATUSES
+  local statuses = self.options["statuses"]
+  if statuses == nil then
+    statuses = RETRY_STATUSES
+  end
   for _, s in ipairs(statuses) do
     if s == status then
       return true
@@ -117,7 +120,7 @@ end
 
 
 function RetryFeature:_backoff(res, attempt, min_delay, max_delay, factor)
-  -- Honour a server-provided Retry-After (seconds) when present.
+  -- A server-provided Retry-After wins over the computed backoff.
   local ra = self:_retry_after(res)
   if ra ~= nil then
     return math.min(max_delay, ra)
@@ -139,11 +142,46 @@ function RetryFeature:_retry_after(res)
   if v == nil then
     return nil
   end
-  local n = tonumber(v)
-  if n == nil then
+  return RetryFeature.retry_after_ms(tostring(v), os.time() * 1000)
+end
+
+
+local MONTHS = "JanFebMarAprMayJunJulAugSepOctNovDec"
+local DAYS = " Mon Tue Wed Thu Fri Sat Sun "
+
+
+-- Days from 1970-01-01 to a proleptic Gregorian date.
+local function days_from_civil(y, m, d)
+  if m <= 2 then
+    y = y - 1
+  end
+  local era = math.floor(y / 400)
+  local yoe = y - era * 400
+  local mp = (m + 9) % 12
+  local doy = math.floor((153 * mp + 2) / 5) + d - 1
+  local doe = yoe * 365 + math.floor(yoe / 4) - math.floor(yoe / 100) + doy
+  return era * 146097 + doe - 719468
+end
+
+
+-- RFC 9110 Retry-After: delay-seconds or an IMF-fixdate, else nil.
+function RetryFeature.retry_after_ms(value, now)
+  local s = value:gsub("^[ \t]+", ""):gsub("[ \t]+$", "")
+  if s:match("^%d+$") then
+    return tonumber(s) * 1000
+  end
+  local wd, day, mon, year, hour, min, sec =
+    s:match("^(%a%a%a), (%d%d) (%a%a%a) (%d%d%d%d) (%d%d):(%d%d):(%d%d) GMT$")
+  if wd == nil or not DAYS:find(" " .. wd .. " ", 1, true) then
     return nil
   end
-  return n * 1000
+  local mi = MONTHS:find(mon, 1, true)
+  day, year, hour, min, sec = tonumber(day), tonumber(year), tonumber(hour), tonumber(min), tonumber(sec)
+  if mi == nil or (mi - 1) % 3 ~= 0 or day < 1 or day > 31 or hour > 23 or min > 59 or sec > 60 then
+    return nil
+  end
+  local at = (((days_from_civil(year, (mi - 1) / 3 + 1, day) * 24 + hour) * 60 + min) * 60 + sec) * 1000
+  return math.max(0, at - now)
 end
 
 

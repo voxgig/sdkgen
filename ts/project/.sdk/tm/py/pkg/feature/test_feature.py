@@ -124,21 +124,8 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
             if not isinstance(entmap, dict):
                 entmap = {}
 
-            # For single-entity ops (load, remove) with an empty explicit
-            # match, fall back to the id the entity client already knows from a
-            # prior create/load (in fctx.match / fctx.data). Mirrors the TS
-            # mock where param() resolves the id from that accumulated state.
-            def _resolve_match(explicit):
-                if isinstance(explicit, dict) and len(explicit) > 0:
-                    return explicit
-                for src in (getattr(fctx, "match", None), getattr(fctx, "data", None)):
-                    v = vs.getprop(src, "id") if src is not None else None
-                    if v is not None and v != "__UNDEFINED__":
-                        return {"id": v}
-                return {}
-
             if op.name == "load":
-                args = test_self.build_args(fctx, op, _resolve_match(fctx.reqmatch))
+                args = test_self.build_args(fctx, op, fctx.reqmatch)
                 found = vs.select(entmap, args)
                 ent = vs.getelem(found, 0)
                 if ent is None:
@@ -159,25 +146,7 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
                 return respond(200, out)
 
             elif op.name == "update" or op.name == "patch":
-                # Match the existing entity by id only (or its alias). reqdata
-                # also contains the new field values, which would otherwise
-                # cause select to filter out the entity we want to update.
-                # When reqdata has no id, fall back to the id the entity
-                # client carries from a prior create/load (in fctx.match /
-                # fctx.data), mirroring the TS mock where param(ctx,'id')
-                # resolves from accumulated state.
-                update_match = {}
-                if isinstance(fctx.reqdata, dict):
-                    if "id" in fctx.reqdata:
-                        update_match["id"] = fctx.reqdata["id"]
-                    alias_map = getattr(op, "alias_map", None)
-                    if alias_map is not None:
-                        alias_id = vs.getprop(alias_map, "id")
-                        if alias_id is not None and alias_id in fctx.reqdata:
-                            update_match[alias_id] = fctx.reqdata[alias_id]
-                if not update_match:
-                    update_match = _resolve_match({})
-                args = test_self.build_args(fctx, op, update_match)
+                args = test_self.build_args(fctx, op, _record(fctx.reqdata))
                 found = vs.select(entmap, args)
                 ent = vs.getelem(found, 0)
                 if ent is None:
@@ -190,7 +159,7 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
                 return respond(200, out)
 
             elif op.name == "remove":
-                args = test_self.build_args(fctx, op, _resolve_match(fctx.reqmatch))
+                args = test_self.build_args(fctx, op, fctx.reqmatch)
                 found = vs.select(entmap, args)
                 ent = vs.getelem(found, 0)
                 # Remove only the first matched entity. If nothing matches,
@@ -336,25 +305,46 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
         qand = []
         q = {"`$AND`": qand}
 
-        if args is not None:
-            keys = vs.keysof(args)
-            if keys is not None:
-                for key in keys:
-                    is_id = (key == "id")
-                    selected = vs.select(reqd, key)
-                    is_reqd = not vs.isempty(selected)
+        ename = ctx.entity.get_name()
+        idfrom = vs.getpath(ctx.config, "entity." + ename + ".id.from")
+        if not isinstance(idfrom, dict):
+            idfrom = {}
 
-                    if is_id or is_reqd:
-                        v = ctx.utility.param(ctx, key)
-                        ka = None
-                        if op.alias is not None:
-                            ka = vs.getprop(op.alias, key)
+        names = list(vs.keysof(args) or []) if args is not None else []
 
-                        qor = [{key: v}]
-                        if ka is not None and isinstance(ka, str):
-                            qor.append({ka: v})
+        # With no id in the call, the entity's held id (or composite parts) stands in.
+        if vs.getprop(args, "id") is None:
+            parts = vs.getpath(ctx.config, "entity." + ename + ".id.parts")
+            if not isinstance(parts, list):
+                parts = [] if opname == "list" else ["id"]
+            for part in parts:
+                pname = str(part)
+                if pname not in names and (_held(getattr(ctx, "match", None), pname) or
+                                           _held(getattr(ctx, "data", None), pname)):
+                    names.append(pname)
 
-                        qand.append({"`$OR`": qor})
+        for key in names:
+            is_id = (key == "id")
+            selected = vs.select(reqd, key)
+            is_reqd = not vs.isempty(selected)
+
+            if is_id or is_reqd:
+                v = ctx.utility.param(ctx, key)
+                ka = None
+                if op.alias is not None:
+                    ka = vs.getprop(op.alias, key)
+
+                qor = [{key: v}]
+                if ka is not None and isinstance(ka, str):
+                    qor.append({ka: v})
+
+                # An alternative, never a replacement: a seed keeping the
+                # parameter flat is still found.
+                kf = idfrom.get(key)
+                if isinstance(kf, str) and kf != key:
+                    qor.append(_nest(kf, v))
+
+                qand.append({"`$OR`": qor})
 
         q["`$AND`"] = qand
 
@@ -362,3 +352,16 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
             ctx.ctrl.explain["test"] = {"query": q}
 
         return q
+
+
+def _held(src, key):
+    v = vs.getprop(src, key) if src is not None else None
+    return v is not None and v != "__UNDEFINED__"
+
+
+# The value under a dotted record path, as a nested dict.
+def _nest(path, value):
+    out = value
+    for key in reversed(path.split(".")):
+        out = {key: out}
+    return out

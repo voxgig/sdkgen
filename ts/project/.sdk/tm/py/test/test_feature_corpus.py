@@ -16,7 +16,9 @@
 import json
 import os
 import re
+import threading
 import time
+from urllib.parse import parse_qsl, urlsplit
 
 import pytest
 
@@ -48,19 +50,28 @@ def _load_corpus():
         return json.loads(f.read())
 
 
-def _scripted_fetcher(res):
+def _scripted_fetcher(res, sent=None, at=None):
     """A scripted transport built from a case's `res` list.
 
     Responses are consumed in order and the last one repeats, so a case that
-    does not care how many attempts happen need only declare one.
+    does not care how many attempts happen need only declare one. Each URL it
+    is sent is kept in `sent`, and when it arrived in `at`; a `cut` response
+    is one whose body stops before its end.
     """
     state = {"n": -1}
+    lock = threading.Lock()
+    sent = [] if sent is None else sent
+    at = [] if at is None else at
 
     def fetcher(ctx, fullurl, fetchdef):
-        state["n"] += 1
+        with lock:
+            state["n"] += 1
+            n = state["n"]
+            sent.append(fullurl)
+            at.append(time.monotonic() * 1000)
         spec = {}
         if res:
-            i = state["n"]
+            i = n
             if i >= len(res):
                 i = len(res) - 1
             spec = res[i] or {}
@@ -78,6 +89,17 @@ def _scripted_fetcher(res):
         if spec.get("throw") is True:
             return None, RuntimeError("scripted transport failure")
 
+        if spec.get("cut") is True:
+            raw = json.dumps(body)
+            return {
+                "status": status,
+                "statusText": "OK" if status < 400 else "ERR",
+                "headers": dict(spec.get("headers") or {}),
+                "json": (lambda: None),
+                "body": raw[:len(raw) // 2],
+                "unreadable": True,
+            }, None
+
         return {
             "status": status,
             "statusText": "OK" if status < 400 else "ERR",
@@ -89,7 +111,7 @@ def _scripted_fetcher(res):
     return fetcher
 
 
-def _client(kase):
+def _client(kase, sent=None, at=None):
     """Build a client the way a caller would.
 
     ProjectNameSDK(...), not ProjectNameSDK.test(...): the `test` feature is
@@ -104,7 +126,7 @@ def _client(kase):
     # would shadow it, which is why this cannot just turn the feature on.
     opts = {
         "test": {"active": True},
-        "utility": {"fetcher": _scripted_fetcher(kase.get("res"))},
+        "utility": {"fetcher": _scripted_fetcher(kase.get("res"), sent, at)},
     }
     if kase.get("feature") is not None:
         opts["feature"] = kase["feature"]
@@ -223,9 +245,34 @@ def _usable_pair():
     return None
 
 
+def _stream(client, op, ctrl, args=None):
+    """Read one operation through the entity's stream(); how many it yields."""
+    ent = getattr(client, op["accessor"])()
+    return sum(1 for _ in ent.stream(op["op"], dict(args or {}), {"ctrl": ctrl}))
+
+
+def _check_sent(sent, expect, label):
+    """Each request a case expects, in order: its path, and its whole query.
+    A path is compared without its leading slash, which an SDK with no base
+    omits."""
+    assert len(sent) == len(expect), \
+        "{}: {} request(s) sent, want {}: {}".format(label, len(sent), len(expect), " | ".join(sent))
+    for i, want in enumerate(expect):
+        url = urlsplit(sent[i])
+        if want.get("path") is not None:
+            assert url.path.lstrip("/") == want["path"].lstrip("/"), \
+                "{}: request {} path: got {!r}, want {!r}".format(label, i, url.path, want["path"])
+        if want.get("query") is not None:
+            query = dict(parse_qsl(url.query, keep_blank_values=True))
+            assert query == want["query"], \
+                "{}: request {} query: got {!r}, want {!r}".format(label, i, query, want["query"])
+
+
 def _step(client, op, step, ctrl):
     """One step: it may wait before its call, may add request headers for
-    its call, and may pass `args` as the operation's first argument."""
+    its call, and may pass `args` as the operation's first argument. A
+    `stream` step reads the operation through stream(), and `items` is how
+    many it yields."""
     if step.get("wait") is not None:
         time.sleep(step["wait"] / 1000.0)
     options = client._rootctx.options
@@ -233,6 +280,12 @@ def _step(client, op, step, ctrl):
     if step.get("headers") is not None:
         options["headers"] = dict(prior or {}, **step["headers"])
     try:
+        if step.get("stream") is True:
+            items = _stream(client, op, ctrl, step.get("args"))
+            if step.get("items") is not None:
+                assert items == step["items"], \
+                    "{}: streamed {} item(s), want {}".format(op["key"], items, step["items"])
+            return items
         return _invoke(client, op, ctrl, step.get("args"))
     finally:
         if step.get("headers") is not None:
@@ -240,6 +293,30 @@ def _step(client, op, step, ctrl):
                 options.pop("headers", None)
             else:
                 options["headers"] = prior
+
+
+def _calls(client, op, step, ctrl):
+    """Run a step once, or with `together: N` as N overlapping calls, and
+    return each call's exception or None."""
+    errs = [None] * int(step.get("together") or 1)
+
+    def call(i):
+        try:
+            _step(client, op, step, ctrl)
+        except Exception as err:
+            errs[i] = err
+
+    threads = [threading.Thread(target=call, args=(i,)) for i in range(len(errs))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    return errs
+
+
+def _busiest(sent, ms):
+    """The most requests seen in any window of `ms`."""
+    return max([len([t for t in sent if start <= t < start + ms]) for start in sent], default=0)
 
 
 def _resolve(node, tokens):
@@ -285,6 +362,13 @@ def _subset(actual, expect, path):
             got, found = _member(actual, k)
             assert found, "{}.{}: no such member".format(path, k)
             _subset(got, want, "{}.{}".format(path, k))
+        return
+
+    if isinstance(expect, list):
+        assert isinstance(actual, list) and len(actual) == len(expect), \
+            "{}: want {} item(s), got {!r}".format(path, len(expect), actual)
+        for i, want in enumerate(expect):
+            _subset(actual[i], want, "{}[{}]".format(path, i))
         return
 
     if isinstance(expect, bool) or not isinstance(expect, (int, float)):
@@ -426,21 +510,23 @@ class TestFeatureCorpus:
 
             # Every failing case is reported, not only the first.
             try:
-                client = _client(kase)
+                sent = []
+                at = []
+                client = _client(kase, sent, at)
 
+                # A case-level ctrl is one control object every step shares.
+                shared = kase.get("ctrl")
                 for step in (kase.get("op") or []):
                     op = by_key.get(step["op"])
                     assert op is not None, "{}: no operation {}".format(label, step["op"])
-                    ctrl = step.get("ctrl") or {}
+                    ctrl = step.get("ctrl") or (shared if shared is not None else {})
                     wanterr = step.get("err")
 
-                    try:
-                        _step(client, op, step, ctrl)
-                        assert wanterr is None, \
-                            "{}: {} was expected to fail, and did not".format(label, step["op"])
-                    except AssertionError:
-                        raise
-                    except Exception as err:
+                    for err in _calls(client, op, step, ctrl):
+                        if err is None:
+                            assert wanterr is None, \
+                                "{}: {} was expected to fail, and did not".format(label, step["op"])
+                            continue
                         assert wanterr is not None, \
                             "{}: {} failed unexpectedly: {}".format(label, step["op"], err)
                         if isinstance(wanterr, str):
@@ -452,6 +538,15 @@ class TestFeatureCorpus:
                                 "{}: wrong error code: got {!r} ({}), want {!r}".format(
                                     label, code, err, wanterr)
 
+                pace = kase.get("pace")
+                if pace is not None:
+                    most = _busiest(at, pace["ms"])
+                    assert most <= pace["max"], \
+                        "{}: {} requests within {} ms, want at most {}".format(
+                            label, most, pace["ms"], pace["max"])
+
+                if kase.get("sent") is not None:
+                    _check_sent(sent, kase["sent"], label)
                 _subset(_record(client, name), kase.get("out"), "{}: _{}".format(label, name))
             except Exception as err:
                 msg = str(err)

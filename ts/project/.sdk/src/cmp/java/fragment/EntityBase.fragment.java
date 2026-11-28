@@ -112,6 +112,7 @@ public abstract class EntityBase implements SdkEntity {
   // ctrl.throw is false).
   protected Object runOp(Context ctx, Runnable postDone) {
     Utility utility = this.utility;
+    boolean predone = false;
 
     try {
 // #PrePoint-Hook
@@ -139,6 +140,7 @@ public abstract class EntityBase implements SdkEntity {
       Object result = utility.makeResult.apply(ctx);
       ctx.out.put("result", result);
 
+      predone = true;
 // #PreDone-Hook
 
       postDone.run();
@@ -166,6 +168,25 @@ public abstract class EntityBase implements SdkEntity {
     }
     catch (RuntimeException err) {
       return unexpected(ctx, err);
+    }
+    finally {
+      // A refusal, a failed step or a throw left before PreDone.
+      if (!predone) {
+        lateDone(ctx);
+      }
+    }
+  }
+
+  // PreDone on an exit that left before it. What the hook throws leaves
+  // cleaned, in place of the error already on its way out.
+  private void lateDone(Context ctx) {
+    try {
+      this.utility.featureHook.apply(ctx, "PreDone");
+    }
+    catch (RuntimeException err) {
+      if (!Boolean.FALSE.equals(ctx.ctrl.throwing)) {
+        throw cleanError(ctx, err);
+      }
     }
   }
 

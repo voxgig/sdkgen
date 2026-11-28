@@ -38,29 +38,25 @@ static void acquire(RatelimitTrack* t, voxgig_value* options) {
   double rate = fopt_num(options, "rate", 5.0);
   double burst = fopt_num(options, "burst", rate);
 
-  // Refill according to elapsed time.
+  // Refill, then reserve this call's token before any wait: a negative
+  // count is the calls already queued, so overlapping calls pace in turn.
   int64_t now = fopt_now_call(options);
   int64_t elapsed = now - t->last;
   t->last = now;
   double refilled = t->tokens + ((double)elapsed / 1000.0) * rate;
-  t->tokens = burst < refilled ? burst : refilled; // burst.min(...)
+  t->tokens = (burst < refilled ? burst : refilled) - 1.0;
 
-  if (t->tokens >= 1.0) {
-    t->tokens -= 1.0;
+  if (t->tokens >= 0.0) {
     return;
   }
 
-  // Not enough tokens: wait for one to accrue, then consume it.
-  double needed = 1.0 - t->tokens;
-  int64_t wait_ms = (int64_t)ceil((needed / rate) * 1000.0);
+  int64_t wait_ms = (int64_t)ceil((-t->tokens / rate) * 1000.0);
   t->throttled += 1;
   t->wait_ms += wait_ms;
 
   if (wait_ms > 0) {
     fopt_sleep_call(options, wait_ms);
   }
-  t->last = fopt_now_call(options);
-  t->tokens = 0.0;
 }
 
 static voxgig_value* ratelimit_fetch(Fetcher* self, Context* ctx, const char* url,

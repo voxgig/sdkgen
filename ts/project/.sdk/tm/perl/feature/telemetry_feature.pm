@@ -35,7 +35,6 @@ sub new {
   $self->{client} = undef;
   $self->{options} = {};
   $self->{spans} = {};
-  $self->{seq} = 0;
   return $self;
 }
 
@@ -45,7 +44,6 @@ sub init {
   $self->{options} = Voxgig::Struct::ismap($options) ? $options : {};
   $self->{active} = ProjectNameHelpers::is_true($self->{options}{active});
   $self->{spans} = {};
-  $self->{seq} = 0;
 
   return unless $self->{active};
 
@@ -140,12 +138,23 @@ sub _id {
   my ($self, $kind) = @_;
   my $idgen = $self->{options}{idgen};
   return $idgen->($kind) if ref $idgen eq 'CODE';
-  # Deterministic-ish sequential id; unique within a client instance.
-  $self->{seq} += 1;
-  my $n = sprintf('%04x', $self->{seq});
-  my $id = ('trace' eq $kind ? 't' : 's') . $n;
-  $id .= '0' x (17 - length $id) if length($id) < 17;
-  return $id;
+  return _random_hex('trace' eq $kind ? 16 : 8);
+}
+
+# W3C trace context: lowercase hex from the platform's random source, never all
+# zeros. Where the system has no /dev/urandom, perl's own rand stands in.
+sub _random_hex {
+  my ($nbytes) = @_;
+  while (1) {
+    my $buf = '';
+    if (open(my $fh, '<:raw', '/dev/urandom')) {
+      read($fh, $buf, $nbytes);
+      close $fh;
+    }
+    $buf = join('', map { chr(int(rand(256))) } 1 .. $nbytes) if $nbytes != length $buf;
+    my $hex = unpack('H*', $buf);
+    return $hex if $hex =~ /[^0]/;
+  }
 }
 
 sub _now {

@@ -44,24 +44,18 @@ defmodule ProjectName.Feature.Ratelimit do
     rate = por(S.getprop(opts, "rate"), 5)
     burst = case S.getprop(opts, "burst") do nil -> rate; v -> v end
 
-    # Refill according to elapsed time.
+    # Refill, then reserve this call's token before any wait: a negative
+    # count is the calls already queued, so overlapping calls pace in turn.
     now = F.now(f)
     elapsed = now - S.getprop(f, "last")
     S.setprop(f, "last", now)
-    S.setprop(f, "tokens", min(burst, S.getprop(f, "tokens") + (elapsed / 1000) * rate))
+    tokens = min(burst, S.getprop(f, "tokens") + elapsed / 1000 * rate) - 1
+    S.setprop(f, "tokens", tokens)
 
-    tokens = S.getprop(f, "tokens")
-
-    if tokens >= 1 do
-      S.setprop(f, "tokens", tokens - 1)
-    else
-      # Not enough tokens: wait for one to accrue, then consume it.
-      needed = 1 - tokens
-      wait_ms = ceil((needed / rate) * 1000)
+    if tokens < 0 do
+      wait_ms = ceil(-tokens / rate * 1000)
       track(f, wait_ms)
       F.sleep(f, wait_ms)
-      S.setprop(f, "last", F.now(f))
-      S.setprop(f, "tokens", 0)
     end
 
     nil

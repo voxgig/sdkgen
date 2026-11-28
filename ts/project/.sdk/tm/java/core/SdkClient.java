@@ -61,30 +61,54 @@ public abstract class SdkClient {
     if (featureOpts == null) {
       featureOpts = new java.util.LinkedHashMap<>();
     }
+    List<Feature> extend = new ArrayList<>();
+    Object extendRaw = Struct.getprop(this.options, "extend");
+    if (extendRaw instanceof List) {
+      for (Object f : (List<Object>) extendRaw) {
+        if (f instanceof Feature) {
+          extend.add((Feature) f);
+        }
+      }
+    }
+    List<Feature> placed = new ArrayList<>();
     Object featureOrderRaw =
         Struct.getpath(this.options, List.of("__derived__", "featureorder"));
     if (featureOrderRaw instanceof List) {
       for (Object fnameObj : (List<Object>) featureOrderRaw) {
         String fname = fnameObj instanceof String ? (String) fnameObj : null;
-        Map<String, Object> fopts =
-            Helpers.toMapAny(Struct.getprop(featureOpts, fname));
-        if (fname != null && fopts != null
-            && Boolean.TRUE.equals(fopts.get("active"))) {
-          Feature f = Config.makeFeature(fname);
-          if (f != null) {
-            this.utility.featureAdd.apply(this.rootctx, f);
+        if (fname == null || !featureActive(featureOpts, fname)) {
+          continue;
+        }
+        Feature f = Config.makeFeature(fname);
+        // An active name with no generated class is legal when an
+        // extend-supplied instance carries that name (station's adopt
+        // path): the instance takes the slot the order gives its name.
+        Feature carried = null;
+        if (f == null || !fname.equals(f.getName())) {
+          for (Feature ef : extend) {
+            if (fname.equals(ef.getName())) {
+              carried = ef;
+              break;
+            }
           }
+        }
+        if (carried != null) {
+          placed.add(carried);
+          this.utility.featureAdd.apply(this.rootctx, carried);
+        }
+        else if (f != null) {
+          this.utility.featureAdd.apply(this.rootctx, f);
         }
       }
     }
 
-    // Add extension features.
-    Object extend = Struct.getprop(this.options, "extend");
-    if (extend instanceof List) {
-      for (Object f : (List<Object>) extend) {
-        if (f instanceof Feature) {
-          this.utility.featureAdd.apply(this.rootctx, (Feature) f);
-        }
+    // An extend feature is active by its option, else by its own flag.
+    for (Feature f : extend) {
+      Map<String, Object> fopts = Helpers.toMapAny(Struct.getprop(featureOpts, f.getName()));
+      Object fa = fopts == null ? null : fopts.get("active");
+      boolean on = fa instanceof Boolean ? (Boolean) fa : f.getActive();
+      if (placed.stream().noneMatch(p -> p == f) && on) {
+        this.utility.featureAdd.apply(this.rootctx, f);
       }
     }
 
@@ -94,6 +118,11 @@ public abstract class SdkClient {
     }
 
     this.utility.featureHook.apply(this.rootctx, "PostConstruct");
+  }
+
+  private static boolean featureActive(Map<String, Object> featureOpts, String fname) {
+    Map<String, Object> fopts = Helpers.toMapAny(Struct.getprop(featureOpts, fname));
+    return fopts != null && Boolean.TRUE.equals(fopts.get("active"));
   }
 
   public Map<String, Object> optionsMap() {

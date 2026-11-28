@@ -544,6 +544,14 @@ class TestMetricsFeature:
         assert metrics["total"]["err"] == 1
         assert metrics["ops"]["widget.load"]["count"] == 2
 
+    def test_sink_gets_the_counters_once_per_operation(self):
+        seen = []
+        h = make_client([{"name": "metrics", "options": {"sink": seen.append}}])
+        h.op(op="load")
+        h.op(op="list")
+        assert [m["total"]["count"] for m in seen] == [1, 2]
+        assert seen[1]["ops"]["widget.list"]["count"] == 1
+
     def test_injected_clock_records_duration(self):
         clock = make_clock()
 
@@ -619,7 +627,9 @@ class TestTelemetryFeature:
     def test_default_id_generation_and_no_exporter(self):
         h = make_client([{"name": "telemetry"}])
         h.op(op="load")
-        assert h.client._telemetry["spans"][0]["traceId"].startswith("t")
+        span = h.client._telemetry["spans"][0]
+        assert re.fullmatch(r"[0-9a-f]{32}", span["traceId"]) and span["traceId"].strip("0")
+        assert re.fullmatch(r"[0-9a-f]{16}", span["spanId"]) and span["spanId"].strip("0")
 
     def test_inactive_telemetry_records_nothing(self):
         h = make_client([{"name": "telemetry", "options": {"active": False}}])
