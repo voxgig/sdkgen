@@ -281,8 +281,8 @@ to a function taking `(url, fetchdef)` and returning the response map
 goes through that function and the SDK opens no connection of its own. The
 `fetchdef` carries `method`, `headers` and `body`, plus the `proxy` and
 `redirect` annotations a transport feature adds, which a supplied client
-is expected to honour the same way the default one does. In `ts` and `js`
-it also carries the caller's `signal`, described next.
+is expected to honour the same way the default one does. It also carries
+the caller's `signal`, described next.
 
 ### Redirects are followed
 
@@ -333,25 +333,51 @@ exchange, unless `exchange.redirect` allows one on its own origin.
 
 ### Cancelling a request
 
-In `ts` and `js` a call takes an `AbortSignal`: as `ctrl.signal` on an
-entity operation, `fetchargs.ctrl.signal` on `direct()`, and
-`callopts.signal` on `stream()`. The signal goes to the transport as
-`fetchdef.signal`, so aborting it cancels the request in flight, and a
-request whose signal has already aborted is never sent.
+Every bundled target lets a caller cancel a call, each in its own idiom.
+The control of an entity operation takes a `signal`, which goes to the
+transport as `fetchdef.signal`, and a request whose signal has already
+cancelled is never sent. What the signal is depends on the target:
 
-An aborted operation fails with an error whose `code` is `request_aborted`
-and whose `cause` is the signal's reason. Each call gets an error of its
-own, so one signal can abort several calls at once. `direct()` returns
-that error as `err`, with `ok: false`, and `stream()` ends without one, as
-it does when the signal aborts between two items.
+| Target | The signal | What it cancels |
+| --- | --- | --- |
+| `ts`, `js` | an `AbortSignal` | the request in flight, and every wait |
+| `go` | a `context.Context` | the request in flight (`http.NewRequestWithContext`), and every wait |
+| `csharp` | a `CancellationToken` | the request in flight, and every wait |
+| `java`, `kotlin`, `scala` | a `Future`, cancelled once it is done | the request in flight (the asynchronous send), and every wait |
+| `swift` | a function answering `true` once cancelled; a `Task` bridges its own cancel to it with `withTaskCancellationHandler` | the request in flight, and every wait |
+| `py` | a `threading.Event`, or any object with `is_set()` | every wait |
+| `rb`, `php`, `perl`, `lua`, `elixir`, `clojure` | a function of no arguments answering `true` once cancelled | every wait |
+| `rust`, `c`, `cpp`, `zig`, `ocaml` | a function value answering `true` once cancelled, such as one over a flag another thread sets (`cancel_signal` in `c` and `zig`, `cancelSignal` in `cpp`) | every wait |
 
-The transport wrappers that wait stop when the signal aborts. `timeout`
-aborts its own request with it, `retry` makes no further attempt and ends
-its backoff, `ratelimit` ends the wait for a token, and the simulated
-latency of `netsim` and of the `test` feature's `net` block ends with it.
+In `ts` and `js` the signal is `ctrl.signal` on an entity operation,
+`fetchargs.ctrl.signal` on `direct()`, and `callopts.signal` on
+`stream()`.
+
+The default transports of `py`, `rb`, `php`, `perl`, `lua` and `rust` are
+synchronous, so a request already sent runs to its end; the call then
+fails as cancelled, and the next wait does not start. That is the most a
+synchronous transport can be given. In `c`, `cpp`, `zig` and `ocaml` the
+transport is the caller's own `system.fetch`, which receives the signal in
+`fetchdef.signal` and is the caller's to stop.
+
+A cancelled operation fails with an error whose `code` is
+`request_aborted`. In `ts` and `js` its `cause` is the signal's reason. Each
+call gets an error of its own, so one signal can cancel several calls at
+once. In `ts` and `js`, `direct()` returns that error as `err`, with
+`ok: false`, and `stream()` ends without one, as it does when the signal
+aborts between two items.
+
+The transport wrappers that wait stop when the signal cancels. `retry`
+makes no further attempt and ends its backoff, `ratelimit` ends the wait
+for a token, and the simulated latency of `netsim` and of the `test`
+feature's `net` block ends with it. `timeout` cancels its own request with
+the signal where the target cancels a request in flight. A wait given an
+injected `sleep(ms)` reads the signal before and after that sleep, since
+only the injected function can end itself early.
+
 A client supplied as `system.fetch` receives the signal in
-`fetchdef.signal`, and is expected to reject with `signal.reason` when it
-aborts, as `fetch` does.
+`fetchdef.signal`, and is expected to stop when it cancels. In `ts` and
+`js` it rejects with `signal.reason`, as `fetch` does.
 
 ---
 
@@ -462,8 +488,9 @@ feature: { retry: { active: true, retries: 4, minDelay: 100, maxDelay: 5000 } }
 **Notes.** When the budget is exhausted, a *thrown* error is rethrown and a
 failed *response* is returned, which preserves whatever the pipeline would
 have done without retry. Pair `retry` with [`idempotency`](#idempotency)
-before retrying writes. In `ts` and `js` a request whose signal has
-aborted is not retried, and an abort ends the backoff at once.
+before retrying writes. A request whose signal has cancelled is not
+retried, and a cancel ends the backoff at once, in every target: see
+[Cancelling a request](#cancelling-a-request).
 
 ## `timeout`
 
@@ -474,9 +501,10 @@ call resolves to a `timeout` error instead of hanging. The deadline runs
 from the request's start in every target: a response, or a transport
 failure, after it is a `timeout` error however late the caller observes it. An
 `AbortController` signal is attached to the request, so a live `fetch` is
-genuinely cancelled rather than left running. In `ts` and `js` that
-controller also follows the caller's own signal, so either one aborts the
-request: see [Cancelling a request](#cancelling-a-request).
+genuinely cancelled rather than left running. In the targets that cancel
+a request in flight (`ts`, `js`, `go`, `csharp`, `java`, `kotlin`, `scala`
+and `swift`) the deadline also follows the caller's own signal, so either
+one ends the request: see [Cancelling a request](#cancelling-a-request).
 
 **Seam:** transport wrapper. No pipeline hooks.
 
@@ -522,7 +550,9 @@ feature: { ratelimit: { active: true, rate: 10, burst: 20 } }
 ```
 
 **Notes.** This is a per-client-instance budget, not a distributed one.
-Two processes each get their own bucket.
+Two processes each get their own bucket. A cancelled call ends its wait
+for a token and fails as `request_aborted`: see
+[Cancelling a request](#cancelling-a-request).
 
 ## `cache`
 
@@ -707,7 +737,9 @@ feature: {
 to sit *inside* them in the chain, which the default ordering already
 does. The [`test`](#test) feature also accepts a smaller `net` block
 directly for the common cases. See
-[Simulate network conditions](../how-to/simulate-network.md).
+[Simulate network conditions](../how-to/simulate-network.md). A cancelled call ends its simulated
+latency and fails as `request_aborted`: see
+[Cancelling a request](#cancelling-a-request).
 
 ## `test`
 

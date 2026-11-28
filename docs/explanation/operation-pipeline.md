@@ -33,6 +33,17 @@ when a hook refuses the call, a step fails or a hook throws, last, as a
 `finally` does. The [hooks reference](../reference/hooks.md) lists what
 each stage can read.
 
+A caller can cancel an operation through its control's `signal`, in the
+idiom of each target: an `AbortSignal` in `ts` and `js`, a
+`context.Context` in `go`, a `CancellationToken` in `csharp`, and
+elsewhere a flag or function that the waits read. The pipeline hands the signal to the
+transport, sends no request once it has cancelled, and reports a call that
+failed after it as `request_aborted`, whatever the transport said. The
+transport features that wait (`retry`, `ratelimit`, `netsim`, `timeout`)
+end their waits on it. The
+[features reference](../reference/features.md#cancelling-a-request) lists
+the idiom of each target.
+
 ## Beyond the pipeline: lifecycle and state hooks
 
 Features can also hook points that are not part of a single request:
