@@ -17,6 +17,9 @@
 #   context object as the map omni walks, camelCase keys included.
 
 import http.server
+import os
+import subprocess
+import sys
 import threading
 
 import pytest
@@ -35,6 +38,18 @@ from test.omni import makeRunner
 # Resolved against test/omni.py's own directory, so the suite works from
 # any working directory.
 TEST_JSON_FILE = '../SDKREL/.sdk/test/test.json'
+
+
+# The client options of each transport: the default, and the opt-in
+# requests transport where requests is installed.
+def _transports():
+    out = [{}]
+    try:
+        from projectname_sdk.utility.requests_fetch import requests_fetch
+        out.append({"system": {"fetch": requests_fetch}})
+    except ImportError:
+        pass
+    return out
 
 
 _runner = makeRunner(TEST_JSON_FILE, ProjectNameSDK.test(None, None))
@@ -387,7 +402,6 @@ class TestPrimaryUtility:
     # A Django route answers its slashless form with a relative Location. The
     # transport follows each hop, and answers a "manual" fetch with the 3xx.
     def test_fetcher_redirect(self):
-        pytest.importorskip("requests")
         seen = []
         moved = {"/redirect/r1": (301, "/redirect/r1/"), "/redirect/r1/": (308, "done")}
 
@@ -413,22 +427,40 @@ class TestPrimaryUtility:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         base = "http://127.0.0.1:%d" % server.server_address[1]
         try:
-            live_client = ProjectNameSDK({"base": base})
-            live_utility = live_client._utility
-            ctx = live_utility.make_context({
-                "opname": "load",
-                "client": live_client,
-                "utility": live_utility,
-            }, None)
+            for transport in _transports():
+                live_client = ProjectNameSDK(dict(transport, base=base))
+                live_utility = live_client._utility
+                ctx = live_utility.make_context({
+                    "opname": "load",
+                    "client": live_client,
+                    "utility": live_utility,
+                }, None)
 
-            res, err = live_utility.fetcher(ctx, base + "/redirect/r1", {"method": "GET", "headers": {}})
-            assert err is None and res["status"] == 200
-            assert res["json"]() == {"id": "r1"}
+                del seen[:]
+                res, err = live_utility.fetcher(ctx, base + "/redirect/r1", {"method": "GET", "headers": {}})
+                assert err is None and res["status"] == 200
+                assert res["json"]() == {"id": "r1"}
+                assert seen == ["/redirect/r1", "/redirect/r1/", "/redirect/r1/done"]
+
+                res, err = live_utility.fetcher(ctx, base + "/redirect/r1",
+                                                {"method": "GET", "headers": {}, "redirect": "manual"})
+                assert err is None and res["status"] == 301
+
+            # The default transport with requests unimportable, as a machine
+            # without it has it.
+            del seen[:]
+            probe = (
+                "import sys\n"
+                "sys.modules['requests'] = None\n"
+                "from projectname_sdk.utility.fetcher import _default_http_fetch\n"
+                "res, err = _default_http_fetch(sys.argv[1], {'method': 'GET', 'headers': {}})\n"
+                "assert err is None and res['json']() == {'id': 'r1'}, (res, err)\n"
+                "print('fetched without requests')\n")
+            env = dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in sys.path if p))
+            ran = subprocess.run([sys.executable, "-c", probe, base + "/redirect/r1"],
+                                 capture_output=True, text=True, env=env, timeout=60)
+            assert "fetched without requests" in ran.stdout, ran.stdout + ran.stderr
             assert seen == ["/redirect/r1", "/redirect/r1/", "/redirect/r1/done"]
-
-            res, err = live_utility.fetcher(ctx, base + "/redirect/r1",
-                                            {"method": "GET", "headers": {}, "redirect": "manual"})
-            assert err is None and res["status"] == 301
         finally:
             server.shutdown()
             server.server_close()
@@ -437,7 +469,6 @@ class TestPrimaryUtility:
     # what reaches it. A credential, under any name, is sent to neither that
     # origin nor any hop after it, and a body is not sent on.
     def test_fetcher_redirect_origin(self):
-        pytest.importorskip("requests")
         secret = "REDIRECT-SECRET-q7w3e9r1"
         arrived = []
         bases = {}
@@ -502,8 +533,8 @@ class TestPrimaryUtility:
 
         # The secret is registered as a caller's is: it is the client's apikey.
         def fetch(path, fetchdef, cleanactive=True):
-            live_client = ProjectNameSDK(
-                {"base": bases["api"], "apikey": secret, "clean": {"active": cleanactive}})
+            live_client = ProjectNameSDK(dict(transport, **{
+                "base": bases["api"], "apikey": secret, "clean": {"active": cleanactive}}))
             live_utility = live_client._utility
             ctx = live_utility.make_context({"opname": "load"}, live_client.get_root_ctx())
             del arrived[:]
@@ -526,36 +557,37 @@ class TestPrimaryUtility:
                 assert secret not in str(a["headers"]), path + ": " + a["line"] + " was sent the secret"
 
         try:
-            for cleanactive in [True, False]:
-                path = "/out?api_key=" + secret
-                status, got = fetch(path, {"method": "GET", "headers": headers()}, cleanactive)
-                assert status == 200 and lines(got) == ["api GET /out", "other GET /landed"], lines(got)
-                stripped(path, got, 1)
+            for transport in _transports():
+                for cleanactive in [True, False]:
+                    path = "/out?api_key=" + secret
+                    status, got = fetch(path, {"method": "GET", "headers": headers()}, cleanactive)
+                    assert status == 200 and lines(got) == ["api GET /out", "other GET /landed"], lines(got)
+                    stripped(path, got, 1)
 
-            status, got = fetch("/chain", {"method": "GET", "headers": headers()})
-            assert status == 200 and lines(got) == [
-                "api GET /chain", "other GET /in", "other GET /landed"], lines(got)
-            stripped("/chain", got, 1)
+                status, got = fetch("/chain", {"method": "GET", "headers": headers()})
+                assert status == 200 and lines(got) == [
+                    "api GET /chain", "other GET /in", "other GET /landed"], lines(got)
+                stripped("/chain", got, 1)
 
-            status, got = fetch("/back", {"method": "GET", "headers": headers()})
-            assert status == 200 and lines(got) == [
-                "api GET /back", "other GET /home", "api GET /landed"], lines(got)
-            stripped("/back", got, 1)
+                status, got = fetch("/back", {"method": "GET", "headers": headers()})
+                assert status == 200 and lines(got) == [
+                    "api GET /back", "other GET /home", "api GET /landed"], lines(got)
+                stripped("/back", got, 1)
 
-            status, got = fetch("/in", {"method": "GET", "headers": headers()})
-            assert status == 200 and lines(got) == ["api GET /in", "api GET /landed"], lines(got)
-            for name in credentials + ["x-tenant"]:
-                assert name in got[1]["headers"], "/in: the same origin lost " + name
+                status, got = fetch("/in", {"method": "GET", "headers": headers()})
+                assert status == 200 and lines(got) == ["api GET /in", "api GET /landed"], lines(got)
+                for name in credentials + ["x-tenant"]:
+                    assert name in got[1]["headers"], "/in: the same origin lost " + name
 
-            def upload(body):
-                return {"method": "PUT", "body": body, "headers": headers({"content-type": "audio/wav"})}
+                def upload(body):
+                    return {"method": "PUT", "body": body, "headers": headers({"content-type": "audio/wav"})}
 
-            status, got = fetch("/out307", upload("BODY-" + secret))
-            assert status == 307 and lines(got) == ["api PUT /out307"], (status, lines(got))
+                status, got = fetch("/out307", upload("BODY-" + secret))
+                assert status == 307 and lines(got) == ["api PUT /out307"], (status, lines(got))
 
-            status, got = fetch("/in307", upload("BODY-1"))
-            assert status == 200 and lines(got) == ["api PUT /in307", "api PUT /landed"], lines(got)
-            assert got[1]["body"] == "BODY-1" and got[1]["headers"].get("content-type") == "audio/wav"
+                status, got = fetch("/in307", upload("BODY-1"))
+                assert status == 200 and lines(got) == ["api PUT /in307", "api PUT /landed"], lines(got)
+                assert got[1]["body"] == "BODY-1" and got[1]["headers"].get("content-type") == "audio/wav"
         finally:
             for server in servers.values():
                 server.shutdown()

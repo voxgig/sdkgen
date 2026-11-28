@@ -1,13 +1,20 @@
 # ProjectName SDK utility: fetcher
 
 from __future__ import annotations
+import base64
+import http.client
 import json
 import os
 import re
+import hashlib
+import select
+import socket
+import ssl
 import threading
+import zlib
 from contextvars import ContextVar
-from http.cookiejar import DefaultCookiePolicy
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
+from urllib.request import getproxies_environment, proxy_bypass_environment
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.core.error import ProjectNameError
 
@@ -20,14 +27,17 @@ from projectname_sdk.core.error import ProjectNameError
 _DEFAULT_USER_AGENT = "PROJECTUSERAGENT"
 
 
-_SESSION = None
-_SESSION_LOCK = threading.Lock()
-
 _CREDENTIAL_HEADERS = ("authorization", "cookie", "proxy-authorization")
 
-# The context of the request being sent, for the hops requests follows
+# The context of the request being sent, for the hops a transport follows
 # inside that one call.
 _SENDING = ContextVar("sending", default=None)
+
+_REDIRECT_MAX = 5
+_REDIRECT_STATUS = (301, 302, 303, 307, 308)
+
+# Methods a stale pooled connection may send again: they change nothing.
+_REPLAYABLE = ("GET", "HEAD", "OPTIONS")
 
 
 # What another origin is not sent: the names every client drops, and
@@ -51,55 +61,81 @@ def _origin_of(url):
         return url
 
 
-def _new_session():
-    import requests
-
-    # requests rebuilds each hop from the one before it, without its
-    # Cookie and, on a change of host or port, without its Authorization.
-    class Session(requests.Session):
-        # Another origin is sent no credential, under any name; the same
-        # origin keeps the Cookie it was sent.
-        def rebuild_auth(self, prepared_request, response):
-            sent = response.request
-            headers = prepared_request.headers
-            if _origin_of(prepared_request.url) != _origin_of(sent.url):
-                ctx = _SENDING.get()
-                for name in list(headers):
-                    if _is_credential(ctx, name, headers[name]):
-                        del headers[name]
-            elif "Cookie" in sent.headers:
-                headers.setdefault("Cookie", sent.headers["Cookie"])
-            super().rebuild_auth(prepared_request, response)
-
-        # A body is not sent on to another origin: the 3xx is the answer.
-        def get_redirect_target(self, resp):
-            target = super().get_redirect_target(resp)
-            crosses = target is not None and \
-                _origin_of(urljoin(resp.url, target)) != _origin_of(resp.url)
-            if crosses and resp.request.body is not None and resp.status_code in (307, 308):
-                return None
-            return target
-
-    session = Session()
-    session.max_redirects = 5
-    session.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
-    return session
+# Idle connections, keyed by scheme, host, port and proxy. An
+# http.client connection serves one request at a time, so a request
+# checks one out and returns it once its response is read whole.
+_POOL = {}
+_POOL_LOCK = threading.Lock()
+_POOL_IDLE_MAX = 4
 
 
-def _session():
-    # Pool connections without retaining response cookies between calls.
-    global _SESSION
-    if _SESSION is None:
-        with _SESSION_LOCK:
-            if _SESSION is None:
-                _SESSION = _new_session()
-    return _SESSION
+def _pool_close():
+    with _POOL_LOCK:
+        idle = [conn for conns in _POOL.values() for conn in conns]
+        _POOL.clear()
+    for conn in idle:
+        conn.close()
+
+
+# An idle connection the server has closed reads as ready: its EOF.
+def _dropped(conn):
+    sock = conn.sock
+    if sock is None:
+        return True
+    try:
+        ready, _, _ = select.select([sock], [], [], 0)
+    except (OSError, ValueError):
+        return True
+    return bool(ready)
+
+
+def _checkout(key):
+    with _POOL_LOCK:
+        idle = _POOL.get(key) or []
+        while idle:
+            conn = idle.pop()
+            if not _dropped(conn):
+                return conn
+            conn.close()
+    return None
+
+
+def _checkin(key, conn):
+    with _POOL_LOCK:
+        idle = _POOL.setdefault(key, [])
+        if len(idle) < _POOL_IDLE_MAX:
+            idle.append(conn)
+            return
+    conn.close()
+
+
+def _basic(user, password):
+    pair = unquote(user or "") + ":" + unquote(password or "")
+    return "Basic " + base64.b64encode(pair.encode("utf-8")).decode("ascii")
+
+
+# The proxy a request goes through: the fetch definition's, else the
+# environment's, as other HTTP clients read it. A pinned or trusted
+# connection takes no proxy from the environment.
+def _proxy_for(fullurl, fetchdef, env=True):
+    proxy = fetchdef.get("proxy")
+    if isinstance(proxy, str) and proxy:
+        return proxy
+    if not env:
+        return None
+    parts = urlsplit(fullurl)
+    env = getproxies_environment()
+    chosen = env.get(parts.scheme)
+    if not chosen or proxy_bypass_environment(parts.hostname or "", env):
+        return None
+    return chosen
 
 
 # The tls option: a SHA-256 pin, bare or colon-paired, and a PEM trusted as
 # the authority. Empty is unset.
 def _tls_trust(ctx):
-    options = ctx.client.options_map() if ctx is not None and ctx.client is not None else {}
+    client = getattr(ctx, "client", None)
+    options = client.options_map() if client is not None else {}
     fingerprint = vs.getpath(options, "tls.fingerprint")
     ca = vs.getpath(options, "tls.ca")
     fingerprint = fingerprint.strip() if isinstance(fingerprint, str) else ""
@@ -115,28 +151,13 @@ def _tls_trust(ctx):
     return bytes.fromhex(hexpin), ca, None
 
 
-_TLS_SESSIONS = {}
-
-
-# requests takes no pin, so the certificate is fetched first by a handshake
-# that sends nothing (verified against the ca where one is given) and
-# compared with the pin; the session then trusts exactly that certificate,
-# so its own handshake verifies the chain, the name and the dates.
-def _tls_session(fullurl, pin, ca, timeout):
-    import hashlib
-    import socket
-    import ssl
-    from requests.adapters import HTTPAdapter
-
-    parts = urlsplit(fullurl)
-    host = parts.hostname
-    port = parts.port or 443
-    key = (host, port, pin, ca)
-    with _SESSION_LOCK:
-        session = _TLS_SESSIONS.get(key)
-    if session is not None:
-        return session
-
+# A pin is checked by a handshake that sends nothing (verified against the
+# ca where one is given); the connection then trusts exactly that
+# certificate, so its own handshake still verifies the name and the dates.
+def _tls_context(host, port, trust, timeout):
+    if trust is None:
+        return ssl.create_default_context()
+    pin, ca = trust
     anchor = ca
     if pin is not None:
         if ca:
@@ -151,19 +172,115 @@ def _tls_session(fullurl, pin, ca, timeout):
         if der is None or hashlib.sha256(der).digest() != pin:
             raise ssl.SSLError("the server's certificate is not the one tls.fingerprint names")
         anchor = ssl.DER_cert_to_PEM_cert(der)
-
     context = ssl.create_default_context(cadata=anchor)
     context.verify_flags |= getattr(ssl, "VERIFY_X509_PARTIAL_CHAIN", 0)
+    return context
 
-    class TrustAdapter(HTTPAdapter):
-        def init_poolmanager(self, *args, **kwargs):
-            kwargs["ssl_context"] = context
-            return super().init_poolmanager(*args, **kwargs)
 
-    session = _new_session()
-    session.mount("https://", TrustAdapter())
-    with _SESSION_LOCK:
-        return _TLS_SESSIONS.setdefault(key, session)
+def _connect(parts, proxy, timeout, trust=None):
+    host = parts.hostname
+    port = parts.port or (443 if "https" == parts.scheme else 80)
+    if proxy is None:
+        if "https" == parts.scheme:
+            return http.client.HTTPSConnection(
+                host, port, timeout=timeout, context=_tls_context(host, port, trust, timeout))
+        return http.client.HTTPConnection(host, port, timeout=timeout)
+
+    via = urlsplit(proxy if "://" in proxy else "http://" + proxy)
+    vport = via.port or 80
+    if "https" == parts.scheme:
+        conn = http.client.HTTPSConnection(
+            via.hostname, vport, timeout=timeout, context=ssl.create_default_context())
+        tunnel = {"Proxy-Authorization": _basic(via.username, via.password)} \
+            if via.username else None
+        conn.set_tunnel(host, port, headers=tunnel)
+        return conn
+    return http.client.HTTPConnection(via.hostname, vport, timeout=timeout)
+
+
+# The body of a response, decoded from the content coding it names. A
+# gzip body sent as several members is read whole, every member.
+def _decode(raw, coding):
+    coding = (coding or "").strip().lower()
+    if not raw or coding not in ("gzip", "x-gzip", "deflate"):
+        return raw
+    try:
+        if "deflate" == coding:
+            try:
+                return zlib.decompress(raw)
+            except zlib.error:
+                return zlib.decompress(raw, -zlib.MAX_WBITS)
+        out = []
+        rest = raw
+        while rest[:2] == b"\x1f\x8b":
+            member = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            out.append(member.decompress(rest))
+            out.append(member.flush())
+            rest = member.unused_data
+        return b"".join(out)
+    except zlib.error:
+        return raw
+
+
+# One request and its response, read whole, on a pooled connection.
+def _exchange(method, url, data, headers, proxy, timeout, trust=None):
+    parts = urlsplit(url)
+    key = (parts.scheme, parts.hostname, parts.port, proxy, trust)
+    target = (parts.path or "/") + ("?" + parts.query if parts.query else "")
+    sent = dict(headers)
+    if proxy is not None and "https" != parts.scheme:
+        via = urlsplit(proxy if "://" in proxy else "http://" + proxy)
+        target = parts.scheme + "://" + parts.netloc.rsplit("@", 1)[-1] + target
+        if via.username:
+            sent["Proxy-Authorization"] = _basic(via.username, via.password)
+
+    replay = method in _REPLAYABLE and not hasattr(data, "read")
+    conn = _checkout(key)
+    while True:
+        reused = conn is not None
+        if conn is None:
+            conn = _connect(parts, proxy, timeout, trust)
+        elif conn.sock is not None:
+            conn.sock.settimeout(timeout)
+        conn.timeout = timeout
+        try:
+            conn.request(method, target, body=data, headers=sent)
+            resp = conn.getresponse()
+            raw = resp.read()
+        except (http.client.RemoteDisconnected, ConnectionResetError, BrokenPipeError):
+            conn.close()
+            if reused and replay:
+                conn = None
+                continue
+            raise
+        except BaseException:
+            conn.close()
+            raise
+        if resp.will_close:
+            conn.close()
+        else:
+            _checkin(key, conn)
+        return resp, raw
+
+
+# The hop a redirect asks for, as other HTTP clients make it: a 302 or 303
+# answering anything but HEAD, and a 301 answering a POST, become a GET
+# with no body.
+def _redirected(method, status, data, headers):
+    if status in (307, 308):
+        return method, data, headers
+    if status in (302, 303) and "HEAD" != method or 301 == status and "POST" == method:
+        method = "GET"
+    dropped = ("content-length", "content-type", "transfer-encoding")
+    return method, None, {k: v for k, v in headers.items() if k.lower() not in dropped}
+
+
+def _headers_of(resp):
+    out = {}
+    for name, value in resp.getheaders():
+        name = name.lower()
+        out[name] = out[name] + ", " + value if name in out else value
+    return out
 
 
 # Text as UTF-8, and bytes or a file object as they are.
@@ -194,62 +311,21 @@ def _getonly_refusal(fullurl, method):
         "fetch_getonly_block", "[GET-ONLY GUARD] blocked " + method + " " + path)
 
 
-def _default_http_fetch(fullurl, fetchdef, ctx=None):
-    method = fetchdef.get("method", "GET")
-    refused = _getonly_refusal(fullurl, method)
-    if refused is not None:
-        return None, refused
+# The request headers as sent, with the project's agent unless the caller
+# named one; the agent is recorded in the fetch definition too.
+def _request_headers(fetchdef):
     headers = fetchdef.get("headers", {})
-
-    data = _request_data(fetchdef.get("body"))
-
-    req_headers = {}
-    has_ua = False
+    out = {}
     for k, v in headers.items():
-        if k.lower() == "user-agent":
-            has_ua = True
-        req_headers[k] = v
-    if not has_ua:
-        req_headers["User-Agent"] = _DEFAULT_USER_AGENT
+        if v is not None:
+            out[k] = v if isinstance(v, (str, bytes)) else str(v)
+    if not any(k.lower() == "user-agent" for k in out):
+        out["User-Agent"] = _DEFAULT_USER_AGENT
         headers["user-agent"] = _DEFAULT_USER_AGENT
+    return out
 
-    # Manual redirects: fetchdef["redirect"] == "manual" surfaces a 3xx as
-    # an ordinary response instead of auto-following it, which would replay
-    # the request, headers included, against whatever host Location names.
-    # Set by the station feature's transport middleware under an egress
-    # hosts policy (mirrors the ts fetch option).
-    kwargs = {"allow_redirects": fetchdef.get("redirect") != "manual"}
 
-    proxy = fetchdef.get("proxy")
-    if isinstance(proxy, str) and proxy:
-        kwargs["proxies"] = {"http": proxy, "https": proxy}
-
-    timeout = fetchdef.get("timeout")
-    if isinstance(timeout, (int, float)) and timeout > 0:
-        kwargs["timeout"] = timeout
-
-    pin, ca, untrusted = _tls_trust(ctx)
-    if untrusted is not None:
-        return None, untrusted
-    trusted = (pin is not None or ca != "") and fullurl.lower().startswith("https:")
-    if trusted and "proxies" in kwargs:
-        return None, "tls cannot be honoured through a proxy"
-
-    sending = _SENDING.set(ctx)
-    try:
-        session = _tls_session(fullurl, pin, ca, kwargs.get("timeout")) if trusted else _session()
-        resp = session.request(method, fullurl, data=data, headers=req_headers, **kwargs)
-        # Bytes that are not text still reach the unreadable-body error.
-        body = resp.content.decode("utf-8", errors="replace")
-    except Exception as e:
-        return None, str(e)
-    finally:
-        _SENDING.reset(sending)
-
-    resp_headers = {}
-    for k, v in resp.headers.items():
-        resp_headers[k.lower()] = v
-
+def _response(status, reason, headers, body):
     json_body = None
     unreadable = False
     if body.strip():
@@ -258,17 +334,71 @@ def _default_http_fetch(fullurl, fetchdef, ctx=None):
         except Exception:
             unreadable = True
 
-    status = resp.status_code
-    status_text = resp.reason or ("OK" if status < 400 else "Error")
-
     return {
         "status": status,
-        "statusText": status_text,
-        "headers": resp_headers,
+        "statusText": reason or ("OK" if status < 400 else "Error"),
+        "headers": headers,
         "json": lambda: json_body,
         "body": body,
         "unreadable": unreadable,
-    }, None
+    }
+
+
+# The standard library's transport: pooled keep-alive connections, no
+# cookie store, and redirects followed by hand. Another origin is sent no
+# credential, and a body is not sent on to it: the 3xx is the answer.
+# fetchdef["redirect"] == "manual" answers with the 3xx itself.
+def _default_http_fetch(fullurl, fetchdef, ctx=None):
+    method = str(fetchdef.get("method", "GET") or "GET").upper()
+    refused = _getonly_refusal(fullurl, method)
+    if refused is not None:
+        return None, refused
+
+    headers = _request_headers(fetchdef)
+    data = _request_data(fetchdef.get("body"))
+    follow = fetchdef.get("redirect") != "manual"
+
+    timeout = fetchdef.get("timeout")
+    timeout = timeout if isinstance(timeout, (int, float)) and timeout > 0 else None
+
+    pin, ca, untrusted = _tls_trust(ctx)
+    if untrusted is not None:
+        return None, untrusted
+
+    url = fullurl
+    hops = 0
+    try:
+        while True:
+            trust = (pin, ca) if (pin is not None or ca != "") and url.lower().startswith("https:") else None
+            proxy = _proxy_for(url, fetchdef, trust is None)
+            if trust is not None and proxy is not None:
+                return None, "tls cannot be honoured through a proxy"
+            resp, raw = _exchange(method, url, data, headers, proxy, timeout, trust)
+            resp_headers = _headers_of(resp)
+            location = resp_headers.get("location")
+            if not follow or resp.status not in _REDIRECT_STATUS or not location:
+                break
+            nxt = urljoin(url, location.strip()).split("#", 1)[0]
+            crosses = _origin_of(nxt) != _origin_of(url)
+            if crosses and data is not None and resp.status in (307, 308):
+                break
+            if hops >= _REDIRECT_MAX:
+                return None, "Exceeded %d redirects." % _REDIRECT_MAX
+            method, data, headers = _redirected(method, resp.status, data, headers)
+            if crosses:
+                headers = {k: v for k, v in headers.items()
+                           if not _is_credential(ctx, k, v)}
+            refused = _getonly_refusal(nxt, method)
+            if refused is not None:
+                return None, refused
+            url = nxt
+            hops += 1
+    except Exception as e:
+        return None, str(e) or e.__class__.__name__
+
+    # Bytes that are not text still reach the unreadable-body error.
+    body = _decode(raw, resp_headers.get("content-encoding")).decode("utf-8", errors="replace")
+    return _response(resp.status, resp.reason, resp_headers, body), None
 
 
 def fetcher_util(ctx, fullurl, fetchdef):
@@ -289,6 +419,10 @@ def fetcher_util(ctx, fullurl, fetchdef):
         return _default_http_fetch(fullurl, fetchdef, ctx)
 
     if callable(sys_fetch):
-        return sys_fetch(fullurl, fetchdef)
+        sending = _SENDING.set(ctx)
+        try:
+            return sys_fetch(fullurl, fetchdef)
+        finally:
+            _SENDING.reset(sending)
 
     return None, ctx.make_error("fetch_invalid", "system.fetch is not a valid function")

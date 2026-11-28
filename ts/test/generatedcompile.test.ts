@@ -793,17 +793,18 @@ describe('generated SDK compiles', () => {
     const sdkroot = Path.join(tmp, 'py-cookies')
     const out = await generateTo('py', sdkroot)
 
-    // Read the transport BEFORE consulting the toolchain: `requests` is not
-    // installed on a GitHub runner, so a lane that skipped first proved
-    // nothing anywhere.
+    // The default transport is the standard library's, and the generated
+    // package declares no runtime dependency.
     const fetcher = pick(out, 'py', 'utility/fetcher.py')
-    ok(fetcher.includes('DefaultCookiePolicy(allowed_domains=[])'),
-      'py: the shared session does not refuse cookies')
+    strictEqual(/^\s*(import|from) requests\b/m.test(fetcher), false,
+      'py: the default transport imports requests')
+    ok(fetcher.includes('http.client'), 'py: the default transport is not http.client')
+    const pyproject = Fs.readFileSync(Path.join(sdkroot, 'pyproject.toml'), 'utf8')
+    ok(/^dependencies = \[\n\]/m.test(pyproject),
+      'py: the package declares a runtime dependency:\n' + pyproject)
 
     const py = toolchain('python3') || toolchain('python')
-    if (null == py || !probeOk(py, ['-c', 'import requests'])) {
-      return t.skip('generated source checked; needs Python with requests to run it')
-    }
+    if (null == py) return t.skip('generated source checked; needs Python to run it')
     Fs.copyFileSync(Path.join(PKG, 'test/fixture/transport/cookies.py'),
       Path.join(sdkroot, 'cookies.py'))
     const result = run(py, ['-B', 'cookies.py'], sdkroot, {
@@ -11449,7 +11450,6 @@ const PROBE_LANES: ProbeLane[] = [
   {
     target: 'py',
     ready: () => null == mediaPython() ? 'no python toolchain' : null,
-    seam: () => !probeOk(mediaPython()!, ['-c', 'import requests']),
     exec: (sdkroot, env, write, probe) => {
       write(probe.name + '_probe.py', probe.source.py)
       return run(mediaPython()!, [probe.name + '_probe.py'], sdkroot, pythonEnv(env))
@@ -11805,15 +11805,10 @@ function nonjsonServer(dir: string, cases: string): Promise<{ port: number, stop
 
 // Each target's SDK is generated once, and every probe runs beside it.
 // The exchange runs over each SDK's default transport, which some machines
-// cannot supply: py's needs the requests module, lua's luasocket, c's and
+// cannot supply: lua's needs luasocket, c's and
 // the vendored client cpp and ocaml fall back to POSIX sockets, and that
 // client the OpenSSL headers.
 function liveExchangeUnready(target: string): string | null {
-  if ('py' === target) {
-    const py = mediaPython()
-    return null == py || !probeOk(py, ['-c', 'import requests'])
-      ? 'needs Python with requests to send the exchange' : null
-  }
   if ('win32' === process.platform && ('c' === target || 'cpp' === target)) {
     return 'the default transport needs POSIX sockets, which windows lacks'
   }

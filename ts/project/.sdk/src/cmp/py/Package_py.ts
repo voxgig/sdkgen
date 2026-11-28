@@ -54,6 +54,10 @@ dependencies = [
 
     Content(`]
 
+# The opt-in requests transport (utility/requests_fetch.py).
+[project.optional-dependencies]
+requests = ["requests>=2.33"]
+
 [project.urls]
 Homepage = "${repoUrl}"
 Repository = "${repoUrl}"

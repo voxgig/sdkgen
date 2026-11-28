@@ -112,6 +112,21 @@ Under HTTP Basic, the feature now writes the header `prepareAuth` writes:
 `secret` option. Earlier releases wrote `Basic` and the bare value, which
 dropped the secret.
 
+## The Python SDK sends with the standard library
+
+From the release after 4.52.0, a generated Python SDK sends its requests
+with the standard library's `http.client`, and its `pyproject.toml` declares
+no runtime dependency, where earlier releases required `requests`. Proxies
+named in `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` still apply, cookies are
+still not kept between calls, and redirects follow the same rules. The
+certificate authorities are the platform's own rather than the `certifi`
+bundle `requests` reads.
+
+An application that wants `requests` back installs the package's `requests`
+extra and passes the shipped transport as `system.fetch`, as
+[the features reference](../reference/features.md#connections-are-reused)
+shows.
+
 ## An empty operation list in a README introduction
 
 From 4.48.0, `introOps` returns no operation for an API none of whose active

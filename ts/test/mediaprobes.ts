@@ -574,7 +574,7 @@ func TestMediaProbe(t *testing.T) {
 `
 
 
-// Without a live transport (py's needs requests), MEDIA_SEAM prints each
+// Without a live transport, MEDIA_SEAM prints each
 // request instead of sending it.
 const PY_PROBE = String.raw`
 import json, os

@@ -261,7 +261,7 @@ for the TCP and TLS handshake once rather than on every call.
 | `go` | `http.DefaultClient`, plus one cached client per proxy URL. |
 | `java`, `kotlin`, `scala`, `csharp` | One `HttpClient` per proxy, built once. |
 | `rust` | One `ureq::Agent` per proxy setting. |
-| `py` | One `requests.Session`. |
+| `py` | The standard library's `http.client`, through a pool of started connections keyed by scheme, host, port and proxy. A connection the server closed while it sat idle is dropped, and a `GET`, `HEAD` or `OPTIONS` is sent once more on a fresh one. It reads the proxy from `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` when no feature sets one, and the package declares no runtime dependency. |
 | `rb` | A pool of started `Net::HTTP` connections keyed by scheme, host, port and proxy. A connection the server closed while it sat idle is dropped and the request is sent once more on a fresh one. |
 | `php` | One cURL handle, reset between calls so its connection cache survives. |
 | `perl` | One `HTTP::Tiny` per proxy and redirect setting, which keeps its connection alive. |
@@ -273,6 +273,21 @@ for the TCP and TLS handshake once rather than on every call.
 The pool is per process, not per SDK instance, so two clients constructed
 in one process share it, and it is never closed explicitly: an idle
 connection is dropped by the library's own timeout or by the server.
+
+The `py` target also ships a transport built on `requests`, for a
+project that wants that library's connection handling. It is an opt-in:
+install the package's `requests` extra and pass the transport as
+`system.fetch`.
+
+```python
+from acme_sdk import AcmeSDK
+from acme_sdk.utility.requests_fetch import requests_fetch
+
+client = AcmeSDK({"system": {"fetch": requests_fetch}})
+```
+
+The module imports `requests` when it loads, so a missing package fails
+at that import rather than at the first request.
 
 To use a client of your own, whether to tune its pool, share it with the
 rest of an application or replace it in a test, set `options.system.fetch`

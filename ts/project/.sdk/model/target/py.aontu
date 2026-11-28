@@ -24,11 +24,6 @@ main: kit: target: py: {
   deps: &: {
     kind: *'prod' | string
   }
-
-  # struct utility is vendored under tm/py/utility/voxgig_struct - no manifest dep needed
-  deps: {
-    'requests': { active: true, version: '2.33' }
-  }
 }
 
 
