@@ -1,8 +1,9 @@
-// A live client with the cache feature and three `extend` stand-ins: `station`,
+// A live client with the cache feature and four `extend` stand-ins: `station`,
 // on by option alone, whose `__after__` anchor is absent in live mode, takes its
 // feature-order slot ahead of the transport; `own`, on by its flag alone, comes
-// after; `idle`, off by both, is not installed and none of its hooks fire.
-const EXTEND_EXPECT = 'station cache own | idle 0'
+// after; `mine`, on by its flag, with settings but no `active` in the options,
+// follows; `idle`, off by both, is not installed and none of its hooks fire.
+const EXTEND_EXPECT = 'station cache own mine | idle 0'
 
 // Each probe prints `extend-probe: <feature names in order> | idle <count>`.
 function extendOutcome(out: string): string | undefined {
@@ -21,8 +22,8 @@ const probe = (name, active, count) => ({
 })
 const client = new SDK({
   base: 'http://extend.test',
-  feature: { cache: { active: true }, station: { active: true } },
-  extend: [probe('station', false), probe('own', true), probe('idle', false, true)],
+  feature: { cache: { active: true }, station: { active: true }, mine: { endpoint: '/events' } },
+  extend: [probe('station', false), probe('own', true), probe('mine', true), probe('idle', false, true)],
 })
 console.log('extend-probe: ' + client._features.map((f) => f.name).join(' ') + ' | idle ' + idle)
 `
@@ -69,10 +70,12 @@ func TestExtendProbe(t *testing.T) {
 		"feature": map[string]any{
 			"cache":   map[string]any{"active": true},
 			"station": map[string]any{"active": true},
+			"mine":    map[string]any{"endpoint": "/events"},
 		},
 		"extend": []any{
 			newExtendProbe("station", false, nil),
 			newExtendProbe("own", true, nil),
+			newExtendProbe("mine", true, nil),
 			newExtendProbe("idle", false, &idle),
 		},
 	})
@@ -114,8 +117,10 @@ class Probe:
 
 client = DemoSDK({
     'base': 'http://extend.test',
-    'feature': {'cache': {'active': True}, 'station': {'active': True}},
-    'extend': [Probe('station', False), Probe('own', True), Probe('idle', False, True)],
+    'feature': {'cache': {'active': True}, 'station': {'active': True},
+                'mine': {'endpoint': '/events'}},
+    'extend': [Probe('station', False), Probe('own', True), Probe('mine', True),
+               Probe('idle', False, True)],
 })
 print('extend-probe: %s | idle %d' % (' '.join(
     f.get_name() if hasattr(f, 'get_name') else f.name for f in client.features), idle[0]))
@@ -153,9 +158,10 @@ end
 
 client = DemoSDK.new({
   'base' => 'http://extend.test',
-  'feature' => { 'cache' => { 'active' => true }, 'station' => { 'active' => true } },
+  'feature' => { 'cache' => { 'active' => true }, 'station' => { 'active' => true },
+                 'mine' => { 'endpoint' => '/events' } },
   'extend' => [ExtendProbe.new('station', false), ExtendProbe.new('own', true),
-               ExtendProbe.new('idle', false, true)],
+               ExtendProbe.new('mine', true), ExtendProbe.new('idle', false, true)],
 })
 puts "extend-probe: #{client.features.map(&:get_name).join(' ')} | idle #{$idle}"
 `
@@ -199,9 +205,10 @@ class ExtendProbe
 
 $client = new DemoSDK([
     'base' => 'http://extend.test',
-    'feature' => ['cache' => ['active' => true], 'station' => ['active' => true]],
+    'feature' => ['cache' => ['active' => true], 'station' => ['active' => true],
+                  'mine' => ['endpoint' => '/events']],
     'extend' => [new ExtendProbe('station', false), new ExtendProbe('own', true),
-                 new ExtendProbe('idle', false, true)],
+                 new ExtendProbe('mine', true), new ExtendProbe('idle', false, true)],
 ]);
 $names = array_map(fn ($f) => $f->get_name(), $client->features);
 echo 'extend-probe: ' . implode(' ', $names) . ' | idle ' . $GLOBALS['idle'] . "\n";
@@ -231,9 +238,10 @@ package main;
 
 my $client = DemoSDK->new({
   base => 'http://extend.test',
-  feature => { cache => { active => 1 }, station => { active => 1 } },
+  feature => { cache => { active => 1 }, station => { active => 1 },
+               mine => { endpoint => '/events' } },
   extend => [ExtendProbe->new('station', 0, 0), ExtendProbe->new('own', 1, 0),
-             ExtendProbe->new('idle', 0, 1)],
+             ExtendProbe->new('mine', 1, 0), ExtendProbe->new('idle', 0, 1)],
 });
 print 'extend-probe: ' . join(' ', map { $_->get_name } @{ $client->{features} })
   . ' | idle ' . $idle . "\n";
@@ -256,8 +264,8 @@ end
 
 local client = sdk.new({
   base = "http://extend.test",
-  feature = { cache = { active = true }, station = { active = true } },
-  extend = { probe("station", false), probe("own", true), probe("idle", false, true) },
+  feature = { cache = { active = true }, station = { active = true }, mine = { endpoint = "/events" } },
+  extend = { probe("station", false), probe("own", true), probe("mine", true), probe("idle", false, true) },
 })
 local names = {}
 for _, f in ipairs(client.features) do
@@ -288,8 +296,10 @@ defmodule Demo.ExtendProbeTest do
       Demo.new(
         S.jm([
           "base", "http://extend.test",
-          "feature", S.jm(["cache", S.jm(["active", true]), "station", S.jm(["active", true])]),
-          "extend", S.jt([probe("station", false, false), probe("own", true, false), probe("idle", false, true)])
+          "feature", S.jm(["cache", S.jm(["active", true]), "station", S.jm(["active", true]),
+                           "mine", S.jm(["endpoint", "/events"])]),
+          "extend", S.jt([probe("station", false, false), probe("own", true, false),
+                          probe("mine", true, false), probe("idle", false, true)])
         ])
       )
 
@@ -331,11 +341,13 @@ public class ExtendProbe {
     Map<String, Object> feature = new LinkedHashMap<>();
     feature.put("cache", new LinkedHashMap<>(Map.of("active", true)));
     feature.put("station", new LinkedHashMap<>(Map.of("active", true)));
+    feature.put("mine", new LinkedHashMap<>(Map.of("endpoint", "/events")));
     Map<String, Object> opts = new LinkedHashMap<>();
     opts.put("base", "http://extend.test");
     opts.put("feature", feature);
     opts.put("extend", new ArrayList<Object>(List.of(
-        new Probe("station", false, false), new Probe("own", true, false), new Probe("idle", false, true))));
+        new Probe("station", false, false), new Probe("own", true, false),
+        new Probe("mine", true, false), new Probe("idle", false, true))));
     DemoSDK client = new DemoSDK(opts);
     StringJoiner names = new StringJoiner(" ");
     for (Feature f : client.features) names.add(f.getName());
@@ -373,8 +385,10 @@ class ExtendProbe {
       "feature" to linkedMapOf<String, Any?>(
         "cache" to linkedMapOf<String, Any?>("active" to true),
         "station" to linkedMapOf<String, Any?>("active" to true),
+        "mine" to linkedMapOf<String, Any?>("endpoint" to "/events"),
       ),
-      "extend" to mutableListOf<Any?>(Probe("station", false, false), Probe("own", true, false), Probe("idle", false, true)),
+      "extend" to mutableListOf<Any?>(Probe("station", false, false), Probe("own", true, false),
+        Probe("mine", true, false), Probe("idle", false, true)),
     ))
     println("extend-probe: " + client.features.joinToString(" ") { it.name } + " | idle " + idle)
   }
@@ -405,9 +419,13 @@ object ExtendProbeMain {
     val feature = new LinkedHashMap[String, Object]()
     feature.put("cache", on())
     feature.put("station", on())
+    val mine = new LinkedHashMap[String, Object]()
+    mine.put("endpoint", "/events")
+    feature.put("mine", mine)
     val extend = new ArrayList[Object]()
     extend.add(new Probe("station", false, false))
     extend.add(new Probe("own", true, false))
+    extend.add(new Probe("mine", true, false))
     extend.add(new Probe("idle", false, true))
     val opts = new LinkedHashMap[String, Object]()
     opts.put("base", "http://extend.test")
@@ -466,10 +484,12 @@ public static class ExtendProbe
             {
                 ["cache"] = new Dictionary<string, object?> { ["active"] = true },
                 ["station"] = new Dictionary<string, object?> { ["active"] = true },
+                ["mine"] = new Dictionary<string, object?> { ["endpoint"] = "/events" },
             },
             ["extend"] = new List<object?>
             {
-                new Probe("station", false, false), new Probe("own", true, false), new Probe("idle", false, true),
+                new Probe("station", false, false), new Probe("own", true, false),
+                new Probe("mine", true, false), new Probe("idle", false, true),
             },
         });
         Console.WriteLine("extend-probe: " + string.Join(" ", client.Features.Select(f => f.GetName())) +
@@ -505,9 +525,11 @@ final class ExtendProbeTest: XCTestCase {
     let opts = vm(
       ("base", .string("http://extend.test")),
       ("feature", .map(vm(("cache", .map(vm(("active", .bool(true))))),
-                         ("station", .map(vm(("active", .bool(true)))))))),
+                         ("station", .map(vm(("active", .bool(true))))),
+                         ("mine", .map(vm(("endpoint", .string("/events")))))))),
       ("extend", .list(VList([
-        .nat(Probe("station", false)), .nat(Probe("own", true)), .nat(Probe("idle", false, counter)),
+        .nat(Probe("station", false)), .nat(Probe("own", true)), .nat(Probe("mine", true)),
+        .nat(Probe("idle", false, counter)),
       ]))))
     let client = DemoSDK(opts)
     print("extend-probe: " + client.features.map { $0.getName() }.joined(separator: " ") +
@@ -568,10 +590,12 @@ test "extend probe" {
         .{ "feature", h.jo(&.{
             .{ "cache", h.jo(&.{.{ "active", h.vbool(true) }}) },
             .{ "station", h.jo(&.{.{ "active", h.vbool(true) }}) },
+            .{ "mine", h.jo(&.{.{ "endpoint", h.vstr("/events") }}) },
         }) },
     });
     const client = sdk.SDK.new_with(opts, &.{
-        Probe.make("station", false, false), Probe.make("own", true, false), Probe.make("idle", false, true),
+        Probe.make("station", false, false), Probe.make("own", true, false),
+        Probe.make("mine", true, false), Probe.make("idle", false, true),
     }).ok;
     std.debug.print("extend-probe:", .{});
     for (client.features.items) |f| std.debug.print(" {s}", .{f.name()});

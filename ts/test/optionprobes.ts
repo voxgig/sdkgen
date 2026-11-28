@@ -1,17 +1,27 @@
 // Each probe prints `option-probe: strict <refused|accepted> <named|unnamed>`
-// for a misspelled retry option, and `option-probe: default <on|off>` for the
-// log feature the model switches on.
+// for a misspelled retry option, `option-probe: callback ...` the same for a
+// function under a misspelled debug option, and `option-probe: default <on|off>`
+// for the log feature the model switches on.
 const OPTION_MODEL = `
 main: kit: feature: log: config: options: active: true
 `
 
-const OPTION_FEATURES = ['test', 'log', 'retry']
+const OPTION_FEATURES = ['test', 'log', 'retry', 'debug']
 
-const OPTION_EXPECT = { strict: 'refused named', default: 'on' }
+const OPTION_EXPECT = { strict: 'refused named', callback: 'refused named', default: 'on' }
+
+// These struct ports print a rejected map without its function values, so
+// the refusal of a misspelled callback key cannot name it until upstream does.
+const CALLBACK_UNNAMED = ['ts', 'js', 'go', 'py', 'csharp', 'rust']
+
+function optionExpect(target: string): Record<string, string> {
+  return CALLBACK_UNNAMED.includes(target) ?
+    { ...OPTION_EXPECT, callback: 'refused unnamed' } : OPTION_EXPECT
+}
 
 function optionOutcomes(out: string): Record<string, string> {
   const found: Record<string, string> = {}
-  for (const m of out.matchAll(/option-probe: (strict|default) ([a-z]+(?: [a-z]+)?)/g)) {
+  for (const m of out.matchAll(/option-probe: (strict|callback|default) ([a-z]+(?: [a-z]+)?)/g)) {
     found[m[1]] = m[2]
   }
   return found
@@ -28,6 +38,15 @@ try {
 catch (e) {
   console.log('option-probe: strict refused ' +
     (String(e.message).includes('retires') ? 'named' : 'unnamed'))
+}
+
+try {
+  SDK.test(null, { feature: { debug: { active: true, onEnrty: () => {} } } })
+  console.log('option-probe: callback accepted unnamed')
+}
+catch (e) {
+  console.log('option-probe: callback refused ' +
+    (String(e.message).includes('onEnrty') ? 'named' : 'unnamed'))
 }
 
 const client = SDK.test()
@@ -59,6 +78,18 @@ func TestOptionProbe(t *testing.T) {
 		fmt.Println("option-probe: strict refused unnamed")
 	}
 
+	_, err = sdk.NewDemoSDK(map[string]any{"feature": map[string]any{
+		"test":  map[string]any{"active": true},
+		"debug": map[string]any{"active": true, "onEnrty": func(e map[string]any) {}},
+	}})
+	if nil == err {
+		fmt.Println("option-probe: callback accepted unnamed")
+	} else if strings.Contains(err.Error(), "onEnrty") {
+		fmt.Println("option-probe: callback refused named")
+	} else {
+		fmt.Println("option-probe: callback refused unnamed")
+	}
+
 	on := "off"
 	for _, f := range sdk.TestSDK(nil, nil).Features {
 		if "log" == f.GetName() {
@@ -79,6 +110,12 @@ try:
 except Exception as e:
     print("option-probe: strict refused " + ("named" if "retires" in str(e) else "unnamed"))
 
+try:
+    DemoSDK.test(None, {"feature": {"debug": {"active": True, "onEnrty": lambda e: None}}})
+    print("option-probe: callback accepted unnamed")
+except Exception as e:
+    print("option-probe: callback refused " + ("named" if "onEnrty" in str(e) else "unnamed"))
+
 client = DemoSDK.test(None, None)
 on = any("log" == getattr(f, "name", None) for f in client.features)
 print("option-probe: default " + ("on" if on else "off"))
@@ -95,6 +132,13 @@ rescue StandardError => e
   puts "option-probe: strict refused #{e.message.include?('retires') ? 'named' : 'unnamed'}"
 end
 
+begin
+  DemoSDK.test(nil, { "feature" => { "debug" => { "active" => true, "onEnrty" => ->(_e) {} } } })
+  puts "option-probe: callback accepted unnamed"
+rescue StandardError => e
+  puts "option-probe: callback refused #{e.message.include?('onEnrty') ? 'named' : 'unnamed'}"
+end
+
 client = DemoSDK.test(nil, nil)
 puts "option-probe: default #{client.features.any? { |f| f.name == 'log' } ? 'on' : 'off'}"
 `
@@ -109,6 +153,14 @@ try {
 } catch (\Throwable $e) {
     echo 'option-probe: strict refused ' .
         (str_contains($e->getMessage(), 'retires') ? 'named' : 'unnamed') . "\n";
+}
+
+try {
+    DemoSDK::test(null, ['feature' => ['debug' => ['active' => true, 'onEnrty' => function ($e) {}]]]);
+    echo "option-probe: callback accepted unnamed\n";
+} catch (\Throwable $e) {
+    echo 'option-probe: callback refused ' .
+        (str_contains($e->getMessage(), 'onEnrty') ? 'named' : 'unnamed') . "\n";
 }
 
 $on = 'off';
@@ -136,6 +188,15 @@ else {
   print 'option-probe: strict refused ' . ($msg =~ /retires/ ? 'named' : 'unnamed') . "\n";
 }
 
+if (eval { DemoSDK->test(undef, { feature => { debug => { active => 1, onEnrty => sub { } } } }); 1 }) {
+  print "option-probe: callback accepted unnamed\n";
+}
+else {
+  my $e = $@;
+  my $msg = (ref $e && eval { $e->can('message') }) ? $e->message : "$e";
+  print 'option-probe: callback refused ' . ($msg =~ /onEnrty/ ? 'named' : 'unnamed') . "\n";
+}
+
 my $client = DemoSDK->test(undef, undef);
 my $on = grep { 'log' eq ($_->{name} // '') } @{ $client->{features} };
 print 'option-probe: default ' . ($on ? 'on' : 'off') . "\n";
@@ -153,6 +214,16 @@ if ok then
 else
   local msg = type(err) == "table" and tostring(err.msg or err.message) or tostring(err)
   print("option-probe: strict refused " .. (string.find(msg, "retires", 1, true) and "named" or "unnamed"))
+end
+
+local cok, cerr = pcall(function()
+  return sdk.test(nil, { feature = { debug = { active = true, onEnrty = function(_e) end } } })
+end)
+if cok then
+  print("option-probe: callback accepted unnamed")
+else
+  local msg = type(cerr) == "table" and tostring(cerr.msg or cerr.message) or tostring(cerr)
+  print("option-probe: callback refused " .. (string.find(msg, "onEnrty", 1, true) and "named" or "unnamed"))
 end
 
 local on = "off"
@@ -185,6 +256,22 @@ public class OptionProbe {
           (String.valueOf(e.getMessage()).contains("retires") ? "named" : "unnamed"));
     }
 
+    Map<String, Object> debug = new LinkedHashMap<>();
+    debug.put("active", true);
+    debug.put("onEnrty", (java.util.function.Consumer<Object>) e -> { });
+    Map<String, Object> cfeature = new LinkedHashMap<>();
+    cfeature.put("debug", debug);
+    Map<String, Object> copts = new LinkedHashMap<>();
+    copts.put("feature", cfeature);
+    try {
+      DemoSDK.testSDK(null, copts);
+      System.out.println("option-probe: callback accepted unnamed");
+    }
+    catch (RuntimeException e) {
+      System.out.println("option-probe: callback refused " +
+          (String.valueOf(e.getMessage()).contains("onEnrty") ? "named" : "unnamed"));
+    }
+
     String on = "off";
     for (Feature f : DemoSDK.testSDK(null, null).features) {
       if ("log".equals(f.getName())) on = "on";
@@ -212,6 +299,17 @@ class OptionProbe {
     } catch (e: Exception) {
       println("option-probe: strict refused " +
         (if ((e.message ?: "").contains("retires")) "named" else "unnamed"))
+    }
+
+    val onEnrty: (Any?) -> Unit = { }
+    val copts = linkedMapOf<String, Any?>("feature" to linkedMapOf<String, Any?>(
+      "debug" to linkedMapOf<String, Any?>("active" to true, "onEnrty" to onEnrty)))
+    try {
+      DemoSDK.testSDK(null, copts)
+      println("option-probe: callback accepted unnamed")
+    } catch (e: Exception) {
+      println("option-probe: callback refused " +
+        (if ((e.message ?: "").contains("onEnrty")) "named" else "unnamed"))
     }
 
     val on = DemoSDK.testSDK(null, null).features.any { "log" == it.name }
@@ -242,6 +340,24 @@ object OptionProbeMain {
       case e: RuntimeException =>
         println("option-probe: strict refused " +
           (if (String.valueOf(e.getMessage).contains("retires")) "named" else "unnamed"))
+    }
+
+    val onEnrty: Object => Unit = _ => ()
+    val debug = new LinkedHashMap[String, Object]()
+    debug.put("active", java.lang.Boolean.TRUE)
+    debug.put("onEnrty", onEnrty)
+    val cfeature = new LinkedHashMap[String, Object]()
+    cfeature.put("debug", debug)
+    val copts = new LinkedHashMap[String, Object]()
+    copts.put("feature", cfeature)
+    try {
+      DemoSDK.testSDK(null, copts)
+      println("option-probe: callback accepted unnamed")
+    }
+    catch {
+      case e: RuntimeException =>
+        println("option-probe: callback refused " +
+          (if (String.valueOf(e.getMessage).contains("onEnrty")) "named" else "unnamed"))
     }
 
     var on = "off"
@@ -277,6 +393,28 @@ public static class OptionProbe
                 (e.Message.Contains("retires") ? "named" : "unnamed"));
         }
 
+        var copts = new Dictionary<string, object?>
+        {
+            ["feature"] = new Dictionary<string, object?>
+            {
+                ["debug"] = new Dictionary<string, object?>
+                {
+                    ["active"] = true,
+                    ["onEnrty"] = (Action<Dictionary<string, object?>>)(e => { }),
+                },
+            },
+        };
+        try
+        {
+            DemoSDK.TestSDK(null, copts);
+            Console.WriteLine("option-probe: callback accepted unnamed");
+        }
+        catch (Exception e)
+        {
+            Console.WriteLine("option-probe: callback refused " +
+                (e.Message.Contains("onEnrty") ? "named" : "unnamed"));
+        }
+
         var on = DemoSDK.TestSDK(null, null).Features.Any(f => "log" == f.Name);
         Console.WriteLine("option-probe: default " + (on ? "on" : "off"));
     }
@@ -305,6 +443,21 @@ final class OptionProbeTest: XCTestCase {
     print("option-probe: strict " + (inj.errs.items.isEmpty ? "accepted unnamed" :
       ("refused " + (text.contains("retires") ? "named" : "unnamed"))))
 
+    let onEnrty: (VMap) -> Void = { _ in }
+    let debug = VMap()
+    debug.entries["active"] = .bool(true)
+    debug.entries["onEnrty"] = .nat(onEnrty)
+    let cfeature = VMap()
+    cfeature.entries["debug"] = .map(debug)
+    let copts = VMap()
+    copts.entries["feature"] = .map(cfeature)
+    let cinj = Injection(val: .noval, parent: .noval)
+    cinj.errs = VList()
+    _ = try? validate(.map(copts), SdkSchema.optspec, cinj)
+    let ctext = cinj.errs.items.map { $0.asString ?? stringify($0) }.joined(separator: " | ")
+    print("option-probe: callback " + (cinj.errs.items.isEmpty ? "accepted unnamed" :
+      ("refused " + (ctext.contains("onEnrty") ? "named" : "unnamed"))))
+
     let on = DemoSDK.testSDK(nil, nil).features.contains { $0.name == "log" }
     print("option-probe: default " + (on ? "on" : "off"))
   }
@@ -330,6 +483,17 @@ defmodule Demo.OptionProbeTest do
         IO.puts("option-probe: strict refused #{named}")
     end
 
+    copts = S.jm(["feature", S.jm(["debug", S.jm(["active", true, "onEnrty", fn _e -> nil end])])])
+
+    try do
+      Demo.test(nil, copts)
+      IO.puts("option-probe: callback accepted unnamed")
+    rescue
+      e ->
+        named = if String.contains?(Exception.message(e), "onEnrty"), do: "named", else: "unnamed"
+        IO.puts("option-probe: callback refused #{named}")
+    end
+
     features = S.getprop(Demo.test(nil, nil), "features") || []
     on = Enum.any?(features, fn f -> S.getprop(f, "name") == "log" end)
     IO.puts("option-probe: default #{if on, do: "on", else: "off"}")
@@ -349,13 +513,20 @@ const CLOJURE_PROBE = String.raw`
     (println (str "option-probe: strict refused "
                   (if (.contains (str (.getMessage e)) "retires") "named" "unnamed")))))
 
+(try
+  (api/test-sdk nil (vs/jm "feature" (vs/jm "debug" (vs/jm "active" true "onEnrty" (fn [_] nil)))))
+  (println "option-probe: callback accepted unnamed")
+  (catch Throwable e
+    (println (str "option-probe: callback refused "
+                  (if (.contains (str (.getMessage e)) "onEnrty") "named" "unnamed")))))
+
 (let [on (some #(= "log" (:name (deref %))) (deref (:features (api/test-sdk nil nil))))]
   (println (str "option-probe: default " (if on "on" "off"))))
 `
 
 
 const RUST_PROBE = String.raw`
-use demo_sdk::core::helpers::jo;
+use demo_sdk::core::helpers::{jo, vfn};
 use demo_sdk::{test_sdk, DemoSDK, Value};
 
 #[test]
@@ -368,6 +539,16 @@ fn option_probe() {
         Ok(_) => println!("option-probe: strict accepted unnamed"),
         Err(e) => println!("option-probe: strict refused {}",
             if e.msg.contains("retires") { "named" } else { "unnamed" }),
+    }
+
+    let copts = jo(vec![("feature", jo(vec![
+        ("test", jo(vec![("active", Value::Bool(true))])),
+        ("debug", jo(vec![("active", Value::Bool(true)), ("onEnrty", vfn(|_| Value::Noval))])),
+    ]))]);
+    match DemoSDK::new(copts) {
+        Ok(_) => println!("option-probe: callback accepted unnamed"),
+        Err(e) => println!("option-probe: callback refused {}",
+            if e.msg.contains("onEnrty") { "named" } else { "unnamed" }),
     }
 
     let client = test_sdk(Value::Noval, Value::Noval);
@@ -383,6 +564,11 @@ const C_PROBE = String.raw`
 #include <stdio.h>
 #include <string.h>
 
+static voxgig_value* probe_fn(void* ud, voxgig_value* arg) {
+  (void)ud;
+  return arg;
+}
+
 int main(void) {
   PNError* err = NULL;
   DemoSDK* refused = demo_sdk_new(cmap(1, "feature", cmap(2,
@@ -391,6 +577,14 @@ int main(void) {
   if (refused) printf("option-probe: strict accepted unnamed\n");
   else printf("option-probe: strict refused %s\n",
     err && err->msg && strstr(err->msg, "retires") ? "named" : "unnamed");
+
+  PNError* cerr = NULL;
+  DemoSDK* crefused = demo_sdk_new(cmap(1, "feature", cmap(2,
+    "test", cmap(1, "active", v_bool(true)),
+    "debug", cmap(2, "active", v_bool(true), "onEnrty", vfn(probe_fn, NULL)))), &cerr);
+  if (crefused) printf("option-probe: callback accepted unnamed\n");
+  else printf("option-probe: callback refused %s\n",
+    cerr && cerr->msg && strstr(cerr->msg, "onEnrty") ? "named" : "unnamed");
 
   DemoSDK* client = test_sdk(NULL, NULL);
   int on = 0;
@@ -424,6 +618,20 @@ int main() {
               << (std::string::npos != e->msg.find("retires") ? "named" : "unnamed") << std::endl;
   }
 
+  vs::Injector onEnrty = [](vs::Injection&, const Value&, const std::string&, const Value&) {
+    return Value::undef();
+  };
+  Value copts = vmap({{"feature", vmap({{"debug", vmap({{"active", Value(true)},
+    {"onEnrty", Value(onEnrty)}})}})}});
+  try {
+    DemoSDK::testSDK(Value::undef(), copts);
+    std::cout << "option-probe: callback accepted unnamed" << std::endl;
+  }
+  catch (const SdkErrorPtr& e) {
+    std::cout << "option-probe: callback refused "
+              << (std::string::npos != e->msg.find("onEnrty") ? "named" : "unnamed") << std::endl;
+  }
+
   bool on = false;
   auto client = DemoSDK::testSDK(Value::undef(), Value::undef());
   for (const auto& f : client->features) {
@@ -441,6 +649,12 @@ const sdk = @import("sdk");
 const h = sdk.h;
 const Value = sdk.Value;
 
+var probe_ud: u8 = 0;
+
+fn probeFn(_: *anyopaque, _: std.mem.Allocator, arg: Value) anyerror!Value {
+    return arg;
+}
+
 test "option probe" {
     const opts = h.jo(&.{.{ "feature", h.jo(&.{
         .{ "test", h.jo(&.{.{ "active", h.vbool(true) }}) },
@@ -450,6 +664,17 @@ test "option probe" {
         .ok => std.debug.print("option-probe: strict accepted unnamed\n", .{}),
         .err => |e| std.debug.print("option-probe: strict refused {s}\n", .{
             if (null != std.mem.indexOf(u8, e.msg, "retires")) "named" else "unnamed",
+        }),
+    }
+
+    const copts = h.jo(&.{.{ "feature", h.jo(&.{
+        .{ "test", h.jo(&.{.{ "active", h.vbool(true) }}) },
+        .{ "debug", h.jo(&.{ .{ "active", h.vbool(true) }, .{ "onEnrty", h.callable(@ptrCast(&probe_ud), probeFn) } }) },
+    }) }});
+    switch (sdk.SDK.new(copts)) {
+        .ok => std.debug.print("option-probe: callback accepted unnamed\n", .{}),
+        .err => |e| std.debug.print("option-probe: callback refused {s}\n", .{
+            if (null != std.mem.indexOf(u8, e.msg, "onEnrty")) "named" else "unnamed",
         }),
     }
 
@@ -479,6 +704,17 @@ let () =
    | exception Sdk_error_exc e ->
      Printf.printf "option-probe: strict refused %s\n%!"
        (if has (Sdk_error.msg e) then "named" else "unnamed"));
+  let copts = jo [("feature", jo [("debug", jo [("active", Bool true);
+    ("onEnrty", vfunc1 (fun _ -> Noval))])])] in
+  let chas s = try ignore (Str.search_forward (Str.regexp_string "onEnrty") s 0); true
+    with Not_found -> false in
+  (match Sdk_client.test_with Noval copts with
+   | _ -> print_endline "option-probe: callback accepted unnamed"
+   | exception Struct_error msg ->
+     Printf.printf "option-probe: callback refused %s\n%!" (if chas msg then "named" else "unnamed")
+   | exception Sdk_error_exc e ->
+     Printf.printf "option-probe: callback refused %s\n%!"
+       (if chas (Sdk_error.msg e) then "named" else "unnamed"));
   let client = Sdk_client.test_with Noval Noval in
   let on = List.exists (fun f -> f.f_name = "log") client.cl_features in
   Printf.printf "option-probe: default %s\n%!" (if on then "on" else "off")
@@ -510,6 +746,7 @@ const OPTION_PROBES: Record<string, string> = {
 
 export {
   OPTION_EXPECT,
+  optionExpect,
   OPTION_FEATURES,
   OPTION_MODEL,
   OPTION_PROBES,

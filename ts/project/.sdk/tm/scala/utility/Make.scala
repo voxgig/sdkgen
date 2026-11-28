@@ -404,7 +404,7 @@ object MakeOptions {
     mergeList.add(Struct.clone(cfgopts))
     mergeList.add(opts)
     val merged = Struct.merge(mergeList)
-    val callbacks = holdCallbacks(merged)
+    val callbacks = holdCallbacks(merged, optspec)
 
     // A rejection quotes the value it rejected.
     val validated =
@@ -490,18 +490,38 @@ object MakeOptions {
   }
 
   // This struct port's `$FUNCTION` admits only a java.util.function Function or
-  // Supplier, so a feature callback is held out of validation and put back.
-  private def holdCallbacks(opts: Object): java.util.List[Array[Object]] = {
+  // Supplier, so a callback in a slot the spec types as a function is held out
+  // of validation and put back; any other key is still validated.
+  private def holdCallbacks(opts: Object, optspec: JMap[String, Object]): java.util.List[Array[Object]] = {
     val held = new ArrayList[Array[Object]]()
     val feature = Helpers.toMapAny(Helpers.toMapAny(opts) match { case null => null; case m => m.get("feature") })
-    if (feature != null) feature.forEach((name, fopts) => {
+    val fspecs = Helpers.toMapAny(optspec.get("feature"))
+    if (feature != null && fspecs != null) feature.forEach((name, fopts) => {
       val fm = Helpers.toMapAny(fopts)
-      if (fm != null) new ArrayList[String](fm.keySet()).forEach(key => {
-        if (isCallback(fm.get(key))) held.add(Array[Object](name, key, fm.remove(key)))
+      val fspec = specMap(fspecs.get(name))
+      if (fm != null && fspec != null) new ArrayList[String](fm.keySet()).forEach(key => {
+        if (isFunctionSpec(fspec.get(key)) && isCallback(fm.get(key)))
+          held.add(Array[Object](name, key, fm.remove(key)))
       })
     })
     held
   }
+
+  private def specMap(spec: Object): JMap[String, Object] = spec match {
+    case alts: java.util.List[_] =>
+      val from = if (!alts.isEmpty && "`$NOF`" == alts.get(0)) 2 else 0
+      var found: JMap[String, Object] = null
+      var i = from
+      while (found == null && i < alts.size) {
+        found = Helpers.toMapAny(alts.get(i))
+        i += 1
+      }
+      found
+    case _ => Helpers.toMapAny(spec)
+  }
+
+  private def isFunctionSpec(spec: Object): Boolean =
+    "`$FUNCTION`" == spec || (spec match { case l: java.util.List[_] => l.contains("`$FUNCTION`"); case _ => false })
 
   private def isCallback(v: Object): Boolean = v match {
     case null => false

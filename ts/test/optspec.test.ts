@@ -98,6 +98,15 @@ describe('optionSpec: the standard options', () => {
     ok(Array.isArray(out.extend) && out.extend[0] instanceof AFeature)
   })
 
+  test('an unknown feature block gains no `active` default', () => {
+    const spec = optionSpec(modelWith({}))
+    const out: any = struct.validate(
+      { feature: { mine: { endpoint: '/events' } } }, spec, { errs: [] })
+    deepStrictEqual(out.feature.mine, { endpoint: '/events' })
+    ok(accepts({ feature: { mine: { active: true } } }, spec))
+    ok(!accepts({ feature: { mine: { active: 'yes' } } }, spec))
+  })
+
   test('a caller-supplied fetch survives validation', () => {
     const fetch = async () => ({ status: 200 })
     const spec = optionSpec(modelWith({}))

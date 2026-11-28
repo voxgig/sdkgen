@@ -131,7 +131,7 @@ fun makeOptions(ctx: Context): MutableMap<String, Any?> {
   mergeList.add(Struct.clone(cfgopts))
   mergeList.add(opts)
   val merged = Struct.merge(mergeList)
-  val callbacks = holdCallbacks(merged)
+  val callbacks = holdCallbacks(merged, optspec)
 
   val validated = try {
     Struct.validate(merged, optspec)
@@ -230,17 +230,31 @@ fun makeOptions(ctx: Context): MutableMap<String, Any?> {
 
 
 // This struct port's `$FUNCTION` admits neither a Consumer nor most other JVM
-// callbacks, so a feature callback is held out of validation and put back.
-internal fun holdCallbacks(opts: Any?): Map<Pair<String, String>, Any?> {
+// callbacks, so a callback in a slot the spec types as a function is held out
+// of validation and put back; any other key is still validated.
+internal fun holdCallbacks(opts: Any?, optspec: Map<String, Any?>): Map<Pair<String, String>, Any?> {
   val held = linkedMapOf<Pair<String, String>, Any?>()
+  val fspecs = Helpers.toMapAny(optspec["feature"]) ?: return held
   for ((name, fopts) in Helpers.toMapAny(Helpers.toMapAny(opts)?.get("feature")) ?: return held) {
     val fm = Helpers.toMapAny(fopts) ?: continue
-    for (key in fm.keys.filter { isCallback(fm[it]) }) {
+    val fspec = specMap(fspecs[name]) ?: continue
+    for (key in fm.keys.filter { isFunctionSpec(fspec[it]) && isCallback(fm[it]) }) {
       held[name to key] = fm.remove(key)
     }
   }
   return held
 }
+
+private fun specMap(spec: Any?): Map<String, Any?>? {
+  if (spec is List<*>) {
+    val from = if ("`\$NOF`" == spec.firstOrNull()) 2 else 0
+    return spec.drop(from).firstOrNull { it is Map<*, *> }?.let { Helpers.toMapAny(it) }
+  }
+  return Helpers.toMapAny(spec)
+}
+
+private fun isFunctionSpec(spec: Any?): Boolean =
+  "`\$FUNCTION`" == spec || (spec is List<*> && spec.contains("`\$FUNCTION`"))
 
 private fun isCallback(v: Any?): Boolean =
   v is Function<*> || (null != v && v.javaClass.interfaces.any {

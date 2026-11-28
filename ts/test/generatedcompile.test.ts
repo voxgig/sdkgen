@@ -50,7 +50,7 @@ import {
 import { HOOK_PROBES, hookCounts, hookKinds, lateFailures, lateProbed } from './hookprobes'
 import { EXTEND_EXPECT, EXTEND_PROBES, extendOutcome } from './extendprobes'
 import {
-  OPTION_EXPECT, OPTION_FEATURES, OPTION_MODEL, OPTION_PROBES, optionOutcomes,
+  OPTION_FEATURES, OPTION_MODEL, OPTION_PROBES, optionExpect, optionOutcomes,
 } from './optionprobes'
 import { LOAD_LIVE, LOAD_PROBES, loadOutcomes } from './loadprobes'
 import {
@@ -11977,7 +11977,7 @@ describe('probes driven through a generated SDK', () => {
           }
 
           ok(ran.ok, lane.target + ': the option probe failed:\n' + tail(ran.out, 60))
-          deepStrictEqual(optionOutcomes(ran.out), OPTION_EXPECT,
+          deepStrictEqual(optionOutcomes(ran.out), optionExpect(lane.target),
             lane.target + ' probe output:\n' + tail(ran.out))
         })
     }

@@ -964,7 +964,7 @@ tm/kotlin/utility/FeatureUtil.kt 0afe6596ecdb
 tm/kotlin/utility/Fetcher.kt 8a6dbfac53e7
 tm/kotlin/utility/Graphql.kt a11645f053e2
 tm/kotlin/utility/Json.kt 300cfa023e24
-tm/kotlin/utility/MakeOptions.kt 3f5175f6bd00
+tm/kotlin/utility/MakeOptions.kt fbcf3a752ff2
 tm/kotlin/utility/MakePoint.kt 8a3fa287769b
 tm/kotlin/utility/MakeReqRes.kt 0e87e2bd6665
 tm/kotlin/utility/MakeSpecUrl.kt 198f198e9209
@@ -1855,7 +1855,7 @@ tm/scala/utility/FeatureUtils.scala 5dc80bb21e7b
 tm/scala/utility/Fetcher.scala 823dd7209627
 tm/scala/utility/Graphql.scala 42b7689276a6
 tm/scala/utility/Json.java d39717264d80
-tm/scala/utility/Make.scala eba9ce583dd3
+tm/scala/utility/Make.scala d961598b9904
 tm/scala/utility/MakeSpec.scala e130d70ae850
 tm/scala/utility/Media.scala 8453000252c4
 tm/scala/utility/Misc.scala 556ba5f7e421

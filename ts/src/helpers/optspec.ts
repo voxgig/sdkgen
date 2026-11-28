@@ -73,7 +73,7 @@ function optionSpec(model: any, targetname?: string): Record<string, any> {
   const feature: Record<string, any> = {
     [S_CHILD]: {
       [S_OPEN]: true,
-      active: false,
+      active: optional(sentinel('BOOLEAN')),
     },
   }
 
