@@ -2347,8 +2347,10 @@ main: kit: target: js: phase: feature: active: false
         undefined, undefined, undefined, ConsumersOnly)
       for (const target of ['go-cli', 'go-mcp']) {
         const mod = out[target + '/go.mod']
-        ok(/^require \S+\/golang v0\.0\.0$/m.test(mod) && /^replace \S+\/golang => \.\.\/golang$/m.test(mod),
-          target + ': go.mod does not reach golang:\n' + mod)
+        ok(/^require \S+\/golang v0\.0\.1$/m.test(mod) && !/^replace /m.test(mod),
+          target + ': go.mod does not require golang at its release:\n' + mod)
+        ok(/^\tgo work edit -replace \S+\/golang=\.\.\/golang$/m.test(out[target + '/Makefile']),
+          target + ': the workspace does not use golang:\n' + out[target + '/Makefile'])
         ok(out[target + '/README.md'].includes('the sibling Go SDK at `../golang`'), target + ': README')
         ok(!/`\.\.\/go`/.test(out[target + '/README.md']), target + ': README names ../go')
       }
@@ -6961,13 +6963,55 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
     ok(basic['go-cli/main.go'].includes(
       '"Env:      DEMO_APIKEY (api key), DEMO_SECRET (api secret), DEMO_SERVER_TENANT (tenant in the url), ' +
       'DEMO_BASE (base url override)"'), 'go-cli: the env help line')
-    ok(basic['go-mcp/tools.go'].includes('Returns the first page of records as JSON.'),
+    ok(basic['go-mcp/tools.go'].includes('Returns the first page of records under `items` as JSON.'),
       'go-mcp: the list tool of an SDK with paging')
     ok(basic['go-mcp/tools.go'].includes('match map naming the record, such as {\\"id\\":\\"example_id\\"}') ||
       basic['go-mcp/tools.go'].includes('match map naming the record by its identifying fields'), 'go-mcp: load help')
 
     const nested = await generate(['go', 'go-mcp'], undefined, ROUTING_MODEL)
     ok(nested['go-mcp/tools.go'].includes('moon needs one naming the parent'), 'go-mcp: the nested list')
+  })
+
+
+  // `go install` refuses a module with a replace and reads no workspace, so
+  // each binary requires the SDK at its release and builds locally through go.work.
+  test('go-cli, go-mcp: require the SDK at its release, and build locally through go.work', async () => {
+    const out = await generate(['go', 'go-cli', 'go-mcp'], undefined,
+      "main: kit: target: go: publish: version: '1.4.0'")
+    for (const target of ['go-cli', 'go-mcp']) {
+      const mod = out[target + '/go.mod']
+      ok(/^require github\.com\/\S+\/go v1\.4\.0$/m.test(mod), target + ': go.mod:\n' + mod)
+      ok(!/^replace /m.test(mod), target + ': go.mod keeps a replace:\n' + mod)
+      const make = out[target + '/Makefile']
+      ok(/^go\.work:\n\tgo work init \.\n\tgo work edit -replace github\.com\/\S+\/go=\.\.\/go$/m.test(make),
+        target + ': no go.work rule:\n' + make)
+      ok(/^build: go\.work$/m.test(make) && /^build-all: clean go\.work$/m.test(make), target + ': build skips go.work')
+      ok(/^\/go\.work$/m.test(out[target + '/.gitignore']), target + ': git does not ignore go.work')
+      const readme = out[target + '/README.md']
+      ok(new RegExp('^go install github\\.com/\\S+/' + target + '@latest ', 'm').test(readme),
+        target + ': the README gives no go install')
+      ok(readme.includes('at `v1.4.0`, the SDK\'s own release'), target + ': the README does not say what it requires')
+    }
+    const row = (out['README.md'].split('\n').find((line: string) => line.startsWith('| Go MCP server |')) || '')
+    ok(/`go install github\.com\/\S+\/go-mcp@latest`/.test(row), 'root README: ' + row)
+    ok(out['go-mcp/README.md'].includes('A list tool returns an object, `{ "items": [...] }`'),
+      'go-mcp: the README does not say a list returns an object')
+  })
+
+
+  // The vendored struct annotates with `str | None`, which 3.9 cannot evaluate,
+  // requests needs 3.10 too, and an older setuptools refuses `license = "MIT"`.
+  test('py, py-data: the Python floor and build backend admit only what installs and imports', async () => {
+    const out = await generate(['py', 'py-data'])
+    for (const target of ['py', 'py-data']) {
+      const toml = out[target + '/pyproject.toml']
+      ok(/^requires-python = ">=3\.10"$/m.test(toml), target + ': the Python floor:\n' + toml)
+      ok(/^license = "MIT"$/m.test(toml), target + ': the license is no SPDX string')
+      const floor = (toml.match(/^requires = \["setuptools>=(\d+)\.(\d+)\.(\d+)"\]$/m) || []).slice(1).map(Number)
+      ok(3 === floor.length && (77 < floor[0] || (77 === floor[0] && (0 < floor[1] || 3 <= floor[2]))),
+        target + ': setuptools may be one that refuses an SPDX license:\n' + toml)
+    }
+    ok(out['py/README.md'].includes('The package needs Python 3.10 or later.'), 'py: the README floor')
   })
 
 

@@ -115,7 +115,7 @@ deploy-${t.name}:
 
 deploy-dry-${t.name}:
 \tboru vault exec --dry-run ${ghArgs} -- $(MAKE) tag-push-${t.name}
-${tagPushRecipe(t.name, tag, (0, packageMeta_1.packageVersion)(model, t.name), 'tag-only port')}
+${tagPushRecipe(t.name, tag, (0, packageMeta_1.packageVersion)(model, t.name), 'tag-only port', requiredTag(model, t))}
 `;
         }
         if ('tag' !== rs && !uploads(model, t)) {
@@ -129,7 +129,7 @@ deploy-${t.name}:
 
 deploy-dry-${t.name}:
 \tboru vault exec --dry-run ${ghArgs} -- $(MAKE) tag-push-${t.name}
-${tagPushRecipe(t.name, tag, (0, packageMeta_1.packageVersion)(model, t.name), why + ' — tag-only deploy')}
+${tagPushRecipe(t.name, tag, (0, packageMeta_1.packageVersion)(model, t.name), why + ' — tag-only deploy', requiredTag(model, t))}
 `;
         }
         return `
@@ -223,10 +223,20 @@ function commentBlock(text, width) {
     lines.push(line);
     return lines.map((l) => '# ' + l).join('\n');
 }
+// The release tag a Go consumer's go.mod requires of the SDK it wraps, which
+// must be on origin before the consumer's own tag is; '' for any other target.
+function requiredTag(model, t) {
+    const name = (0, facts_1.fact)(t, 'consumes');
+    const sdk = model.main[types_1.KIT].target?.[name];
+    if ('go' !== t.ext || '' === name || null == sdk || 'go' !== sdk.ext || '' === (0, facts_1.fact)(sdk, 'tag')) {
+        return '';
+    }
+    return (0, facts_1.fact)(sdk, 'tag') + (0, packageMeta_1.packageVersion)(model, name);
+}
 // The root-level tag creation + push recipe for a target: boru --dry-run
 // filler cooperation, idempotent tag creation, token-authenticated https
 // push (works from an ssh-remote clone without ssh keys).
-function tagPushRecipe(name, tagPrefix, version, note) {
+function tagPushRecipe(name, tagPrefix, version, note, requires = '') {
     // The version is embedded in both Make and shell syntax.
     if (!/^[0-9A-Za-z][0-9A-Za-z.+-]*$/.test(version)) {
         throw new Error('Deploy: invalid publish.version for target "' + name + '": ' + JSON.stringify(version));
@@ -236,13 +246,15 @@ tag-push-${name}:
 \t@set -e; tag="${tagPrefix}${version}"; \\
 \ttoken="\$\${GITHUB_TOKEN:-$$GH_TOKEN}"; \\
 \tif [ "$$token" = "$(BORU_DRY_RUN_FILLER)" ]; then \\
-\t  echo "[dry-run] boru filler token detected: would create (if missing) and push tag $$tag; nothing pushed."; exit 0; fi; \\
+\t  echo "[dry-run] boru filler token detected: would ${'' === requires ? '' : 'check that origin has ' + requires + ', then '}create (if missing) and push tag $$tag; nothing pushed."; exit 0; fi; \\
 \tif [ -z "$$token" ]; then echo "tag-push-${name}: no GITHUB_TOKEN in env — run via make deploy-${name} (boru vault exec)"; exit 1; fi; \\
-\tif git rev-parse -q --verify "refs/tags/$$tag" >/dev/null; then \\
-\t  echo "tag $$tag already exists — pushing existing tag"; \\
-\telse git tag -a "$$tag" -m "Release $$tag"; fi; \\
 \turl=$$(git remote get-url origin | sed -E 's#^git@github.com:#https://github.com/#'); \\
 \thdr="AUTHORIZATION: basic $$(printf 'x-access-token:%s' "$$token" | base64 | tr -d '\\n')"; \\
+${'' === requires ? '' : `\tif [ -z "$$(git -c http.extraheader="$$hdr" ls-remote --tags "$$url" "refs/tags/${requires}")" ]; then \\
+\t  echo "tag-push-${name}: go.mod requires the SDK at ${requires}, which origin does not have yet: deploy that first."; exit 1; fi; \\
+`}\tif git rev-parse -q --verify "refs/tags/$$tag" >/dev/null; then \\
+\t  echo "tag $$tag already exists — pushing existing tag"; \\
+\telse git tag -a "$$tag" -m "Release $$tag"; fi; \\
 \tgit -c http.extraheader="$$hdr" push "$$url" "$$tag"; \\
 \techo "pushed $$tag (${note})"`;
 }

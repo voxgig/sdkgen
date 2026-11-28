@@ -6,6 +6,10 @@ const ReadmeInstall = cmp(function ReadmeInstall(props: any) {
   const { target, ctx$ } = props
   const { model } = ctx$
 
+  Content(`The package needs Python 3.10 or later.
+
+`)
+
   if (isPublished(model, target.name)) {
     Content(`\`\`\`bash
 ${installCommand(model, target.name)}

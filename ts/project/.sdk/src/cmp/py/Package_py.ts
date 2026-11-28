@@ -29,7 +29,7 @@ const Package = cmp(async function Package(props: any) {
 
   File({ name: 'pyproject.toml' }, () => {
     Content(`[build-system]
-requires = ["setuptools>=61.0"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -38,7 +38,7 @@ version = "${packageVersion(model, target.name)}"
 description = ${tomlString(pkgDescription(model, target.name))}
 readme = "README.md"
 license = "MIT"
-requires-python = ">=3.8"
+requires-python = ">=3.10"
 keywords = [${kw}]
 dependencies = [
 `)

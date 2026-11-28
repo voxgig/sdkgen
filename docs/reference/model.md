@@ -371,6 +371,48 @@ switch every one of them off and emit their whole package from `Main`: they wrap
 target's SDK rather than being one, so the standard components — which
 assume an SDK-shaped package — would emit the wrong content.
 
+### Releasing the Go CLI and MCP server
+
+`go-cli` and `go-mcp` require the Go SDK they wrap at that target's
+`publish.version`, the version its `go/vX.Y.Z` tag carries, and their
+`go.mod` has no `replace`. So `go install <module>@latest` installs either
+binary from the Go module proxy, and the root README's Packages table gives
+that command. A local `make build` writes a `go.work`, which git ignores,
+that replaces the SDK with the checkout beside it. The root Makefile's
+`tag-push-go-cli` and `tag-push-go-mcp` refuse to cut a tag until origin
+has the SDK tag the `go.mod` requires, so the order is `make deploy-go`
+first, then the CLI and the server.
+
+**Migration.** Before this release each `go.mod` required the SDK at
+`v0.0.0` and reached it through `replace => ../go`, so neither binary could
+be installed with `go install`, and the Install cells said to build from
+source. After regenerating, a build outside `make build` runs `make go.work`
+first, or it fetches the SDK release from the proxy. A repository that
+tagged `go-cli` or `go-mcp` ahead of `go` deploys `go` at the same version
+first.
+
+### What the MCP server's list tool returns
+
+The `go-mcp` list tool returns an object, `{ "items": [...] }`, in the
+result's `structuredContent` and as its text, because MCP requires
+`structuredContent` to be a JSON object. Every other tool returns the record.
+
+**Migration.** Before this release the list tool returned the array itself,
+which the official MCP clients refuse. A client that read the array from the
+text content reads `items` instead.
+
+### The Python floor
+
+The `py` and `py-data` packages declare `requires-python = ">=3.10"`, as
+the vendored struct library and `requests` 2.33 both need Python 3.10. They
+build with `setuptools>=77.0.3`, which accepts the SPDX string
+`license = "MIT"` that older releases refuse.
+
+**Migration.** Before this release the floor read `>=3.8`, and `>=3.9` for
+`py-data`, though neither package installed or imported below 3.10. Nothing
+changes on 3.10 and later; pip on an older Python now refuses the package
+by its metadata rather than failing midway.
+
 ### Generating outside the SDK repo (`output`)
 
 By default a target's files are written to `<sdk-repo>/<target>/`, a

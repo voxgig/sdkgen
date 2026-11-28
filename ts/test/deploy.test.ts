@@ -218,6 +218,50 @@ describe('Deploy', () => {
     doesNotMatch(makefile, /gem publication is pending|publish pending/)
   })
 
+  // go-cli requires the SDK at its release, which `go install` must find.
+  test('a Go consumer is tagged only once origin has the SDK tag its go.mod requires', async (t) => {
+    const makefile = await render({
+      go: { name: 'go', ext: 'go', publish: { version: '1.4.0' } },
+      'go-cli': { name: 'go-cli', ext: 'go', publish: { version: '1.4.0', recipe: false, tag: { via: 'root' } } },
+    })
+    const recipe = (name: string) => makefile.slice(makefile.indexOf('\ntag-push-' + name + ':'))
+      .split('\n\n')[0]
+    match(recipe('go-cli'), /ls-remote --tags "\$\$url" "refs\/tags\/go\/v1\.4\.0"/)
+    doesNotMatch(recipe('go'), /ls-remote/)
+    if (!canRunMake) {
+      return t.skip('generated recipes require make and /bin/bash on POSIX')
+    }
+    const root = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-deploy-gate-'))
+    try {
+      const env = { ...process.env, GITHUB_TOKEN: 'token', GIT_AUTHOR_NAME: 'a', GIT_AUTHOR_EMAIL: 'a@a',
+        GIT_COMMITTER_NAME: 'a', GIT_COMMITTER_EMAIL: 'a@a' }
+      const git = (cwd: string, ...args: string[]) => spawnSync('git', args, { cwd, env, encoding: 'utf8' })
+      const origin = Path.join(root, 'origin.git')
+      const work = Path.join(root, 'work')
+      git(root, 'init', '-q', '--bare', origin)
+      git(root, 'init', '-q', work)
+      Fs.writeFileSync(Path.join(work, 'Makefile'), makefile)
+      git(work, 'add', 'Makefile')
+      git(work, 'commit', '-q', '-m', 'one')
+      git(work, 'remote', 'add', 'origin', origin)
+      const make = () => spawnSync('make', ['tag-push-go-cli'], { cwd: work, env, encoding: 'utf8', timeout: 10000 })
+
+      const refused = make()
+      strictEqual(refused.status === 0, false, refused.stdout + refused.stderr)
+      match(refused.stdout + refused.stderr, /go\.mod requires the SDK at go\/v1\.4\.0, which origin does not have yet/)
+      strictEqual(git(origin, 'tag').stdout, '')
+
+      git(work, 'tag', 'go/v1.4.0')
+      git(work, 'push', '-q', 'origin', 'go/v1.4.0')
+      const tagged = make()
+      strictEqual(tagged.status, 0, tagged.stdout + tagged.stderr)
+      strictEqual(git(origin, 'tag').stdout, 'go-cli/v1.4.0\ngo/v1.4.0\n')
+    }
+    finally {
+      Fs.rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   test('does not emit a Makefile without active targets', async () => {
     strictEqual(await render({}), '')
     strictEqual(await render({ py: { name: 'py', active: false } }), '')

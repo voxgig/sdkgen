@@ -316,7 +316,8 @@ describe('external target', () => {
     ok(null != py.outside['setup.py'] || null != py.outside['pyproject.toml'], 'py was not written out of tree')
 
     const go = await generate(['go', 'go-cli'], 'go')
-    ok(/^replace \S+ => \/elsewhere\/acme-cli$/m.test(go.inside['go-cli/go.mod']), go.inside['go-cli/go.mod'])
+    ok(/^\tgo work edit -replace \S+=\/elsewhere\/acme-cli$/m.test(go.inside['go-cli/Makefile']), go.inside['go-cli/Makefile'])
+    ok(!/^replace /m.test(go.inside['go-cli/go.mod']), go.inside['go-cli/go.mod'])
   })
 
 
