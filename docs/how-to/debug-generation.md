@@ -25,6 +25,9 @@ Turn up logging and use a dry run to see the plan without writing:
 voxgig-sdkgen -g debug -y target add <lang>
 ```
 
+For generation itself, `npm run dry-generate` in the consumer `.sdk/`
+plans a whole run and changes no file, prune included.
+
 During generation (in the consumer `.sdk/`), a higher debug level surfaces
 per-file merge results and warnings. An `optional-component-missing`
 warning means a target has no component for one documentation section:

@@ -739,12 +739,19 @@ SdkGen.makeBuild = async function (opts) {
         model: opts.model ? (opts.model.folder + '/api.aontu') : 'no-model',
         meta: opts.meta || {},
     };
+    let made = undefined;
     return async function build(model, build, ctx) {
-        if (null == sdkgen) {
+        // The model build's fs and dry-run flag, so a dry run writes nothing.
+        const fs = opts.fs ?? build.fs;
+        const dryrun = !!(opts.dryrun || build.dryrun || build.spec?.dryrun);
+        if (null == sdkgen || made?.fs !== fs || made?.dryrun !== dryrun) {
+            made = { fs, dryrun };
             sdkgen = SdkGen({
                 ...opts,
+                fs,
+                dryrun,
                 pino: build.log,
-                debug: build.spec.debug,
+                debug: build.spec?.debug,
             });
         }
         return await sdkgen.generate({ model, build, config, buildctx: ctx });

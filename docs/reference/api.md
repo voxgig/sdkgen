@@ -63,6 +63,11 @@ const build = await SdkGen.makeBuild({ root, def, model, meta })
 await build(model, buildCtx, ctx)   // internally calls sdkgen.generate(...)
 ```
 
+The step writes through the model build's `fs` and honours its `dryrun`, so
+`voxgig-model --dryrun` and `npm run dry-generate` change no file: the
+generated sources are neither written nor pruned. An `fs` or `dryrun` passed
+to `makeBuild` itself takes precedence over the model build's.
+
 ---
 
 ## Component toolkit
