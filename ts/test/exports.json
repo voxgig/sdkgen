@@ -91,6 +91,7 @@
     "definitionPath",
     "definitionPlan",
     "deriveEntityNames",
+    "directPoint",
     "directRoute",
     "each",
     "elixirAccessor",

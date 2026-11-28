@@ -330,6 +330,14 @@ else an active entity's own, else the placeholder `/api/resource/{id}` when
 the model has neither. Each language's how-to, quick reference, and error
 section call it, so every example names a route the API has.
 
+### `directPoint(entity, opname) → point`
+
+The route an entity's generated direct test calls for `load` or `list`: the
+operation's primary route when examples fill its required parameters, else
+the first route that examples fill, else the primary route. Every target with
+a live direct test calls it, offline and live, so a test never blocks on a
+parameter that another route of the operation does not need.
+
 ### `featureDocs(model, target?) → FeatureDoc[]`
 
 The features a target's documents describe: every active feature of the
