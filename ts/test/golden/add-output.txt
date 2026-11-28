@@ -512,7 +512,7 @@ model/target/go.aontu ed986520b671
 model/target/target-index.aontu c475d1cec12b
 src/cmp/go/Config_go.ts f6d1db9cf848
 src/cmp/go/EntityOperation_go.ts 76a52d6224f2
-src/cmp/go/EntityTypes_go.ts 441fc1386e35
+src/cmp/go/EntityTypes_go.ts c4f225c460ad
 src/cmp/go/Entity_go.ts 7ee87e28bab9
 src/cmp/go/Gitignore_go.ts 93490d4fab7a
 src/cmp/go/MainEntity_go.ts b9f011d284f8

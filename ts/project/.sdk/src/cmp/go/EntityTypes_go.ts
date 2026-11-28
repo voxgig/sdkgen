@@ -149,6 +149,7 @@ import (
         const Name = ent.Name
         const fields = (ent.fields ? each(ent.fields) : [])
           .filter((f: any) => f.a !== false)
+          .map((f: any) => ({ name: f.n, type: f.t, optional: false === f.r }))
 
         Content(`// ${Name} is the typed data model for the ${ent.name} entity.
 type ${Name} struct {
@@ -157,7 +158,7 @@ type ${Name} struct {
           (f: any) => skipUntaggable(f, Name, log))
         const fieldIdents = uniqueGoFields(taggable)
         taggable.forEach((f: any, i: number) => {
-          Content(fieldLine(f.n, f.t, false === f.r, fieldIdents[i]))
+          Content(fieldLine(f.name, f.type, f.optional, fieldIdents[i]))
         })
         Content(`}
 
