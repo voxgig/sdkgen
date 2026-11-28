@@ -151,6 +151,7 @@ final class MakeOptions {
     mergeList.add(Struct.clone(cfgopts));
     mergeList.add(opts);
     Object merged = Struct.merge(mergeList);
+    List<Object[]> callbacks = holdCallbacks(merged, optspec);
 
     Object validated;
     try {
@@ -163,6 +164,7 @@ final class MakeOptions {
           (String) Clean.cleanWith(cleancfg, String.valueOf(err.getMessage())), err.getCause());
     }
     opts = (Map<String, Object>) validated;
+    restoreCallbacks(opts, callbacks);
 
     // Restore the suppression the optspec default would otherwise erase.
     if (authSuppressed) {
@@ -316,6 +318,78 @@ final class MakeOptions {
       out.put(e.getKey(), merged);
     }
     return out;
+  }
+
+  // This struct port's `$FUNCTION` admits only a java.util.function Function or
+  // Supplier, so a callback in a slot the spec types as a function is held out
+  // of validation and put back; any other key is still validated.
+  private static List<Object[]> holdCallbacks(Object opts, Map<String, Object> optspec) {
+    List<Object[]> held = new ArrayList<>();
+    Map<String, Object> om = Helpers.toMapAny(opts);
+    Map<String, Object> feature = om == null ? null : Helpers.toMapAny(om.get("feature"));
+    Map<String, Object> fspecs = Helpers.toMapAny(optspec.get("feature"));
+    if (feature == null || fspecs == null) {
+      return held;
+    }
+    for (Map.Entry<String, Object> fe : feature.entrySet()) {
+      Map<String, Object> fm = Helpers.toMapAny(fe.getValue());
+      Map<String, Object> fspec = specMap(fspecs.get(fe.getKey()));
+      if (fm == null || fspec == null) {
+        continue;
+      }
+      for (String key : new ArrayList<>(fm.keySet())) {
+        if (isFunctionSpec(fspec.get(key)) && isCallback(fm.get(key))) {
+          held.add(new Object[] {fe.getKey(), key, fm.remove(key)});
+        }
+      }
+    }
+    return held;
+  }
+
+  private static Map<String, Object> specMap(Object spec) {
+    if (spec instanceof List) {
+      List<Object> alts = (List<Object>) spec;
+      for (int i = "`$NOF`".equals(alts.isEmpty() ? null : alts.get(0)) ? 2 : 0; i < alts.size(); i++) {
+        if (alts.get(i) instanceof Map) {
+          return (Map<String, Object>) alts.get(i);
+        }
+      }
+      return null;
+    }
+    return Helpers.toMapAny(spec);
+  }
+
+  private static boolean isFunctionSpec(Object spec) {
+    return "`$FUNCTION`".equals(spec)
+        || (spec instanceof List && ((List<Object>) spec).contains("`$FUNCTION`"));
+  }
+
+  private static boolean isCallback(Object v) {
+    if (v == null) {
+      return false;
+    }
+    for (Class<?> c = v.getClass(); c != null; c = c.getSuperclass()) {
+      for (Class<?> i : c.getInterfaces()) {
+        if (i.isAnnotationPresent(FunctionalInterface.class)
+            || i.getName().startsWith("java.util.function.")) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private static void restoreCallbacks(Map<String, Object> opts, List<Object[]> held) {
+    Map<String, Object> feature = Helpers.toMapAny(opts.get("feature"));
+    if (feature == null) {
+      return;
+    }
+    for (Object[] h : held) {
+      Map<String, Object> fm = Helpers.toMapAny(feature.get((String) h[0]));
+      if (fm != null) {
+        fm.put((String) h[1], h[2]);
+      }
+    }
   }
 
   private static Map<String, Object> without(Map<String, Object> map, String... keys) {
