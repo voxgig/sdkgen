@@ -1219,6 +1219,30 @@ describe('generate', () => {
   })
 
 
+  // An add before the copy record left its rendered templates in `.sdk/tm`,
+  // and the prune keeps them; the model's files still win.
+  test('a VERSION or LICENSE left in .sdk/tm does not replace the generated one', async () => {
+    const tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-oldtm-'))
+    try {
+      for (const t of ['go', 'php']) {
+        Fs.cpSync(Path.join(SCAFFOLD, 'tm', t), Path.join(tmp, 'tm', t), { recursive: true })
+        writeFileSync(Path.join(tmp, 'tm', t, 'VERSION'), '0.0.1\n')
+        writeFileSync(Path.join(tmp, 'tm', t, 'LICENSE'), 'an older licence\n')
+      }
+      process.chdir(tmp)
+      const out = await generate(['go', 'php'], undefined, "main: kit: target: &: publish: version: '1.5.0'")
+      for (const t of ['go', 'php']) {
+        strictEqual(out[t + '/VERSION'], '1.5.0\n', t)
+        strictEqual(out[t + '/LICENSE'], out['LICENSE'], t)
+      }
+    }
+    finally {
+      process.chdir(SCAFFOLD)
+      Fs.rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
+
   // The rockspec's source dir is the target's folder in the cloned repository.
   test('the lua rockspec finds the package where the target is placed', async () => {
     const dir = (out: Record<string, string>, file: string) => /^\s*dir = "([^"]+)"/m.exec(out[file])?.[1]

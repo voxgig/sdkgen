@@ -37,7 +37,7 @@ import { ReadmeTop } from './cmp/ReadmeTop'
 import { AgentGuideTop } from './cmp/AgentGuideTop'
 import { AgentGuide } from './cmp/AgentGuide'
 import { AgentGuideFeature } from './cmp/AgentGuideFeature'
-import { License, TargetLicense, TargetVersion } from './cmp/License'
+import { License, TargetLicense, TargetVersion, LICENSE_EXCLUDE, VERSION_EXCLUDE } from './cmp/License'
 import { Security } from './cmp/Security'
 import { PublishWorkflow } from './cmp/PublishWorkflow'
 import { npmTrustScript } from './admin/npm-trust'
@@ -1095,6 +1095,8 @@ export {
   License,
   TargetLicense,
   TargetVersion,
+  LICENSE_EXCLUDE,
+  VERSION_EXCLUDE,
   Security,
   PublishWorkflow,
   npmTrustScript,

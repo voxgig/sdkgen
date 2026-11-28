@@ -138,6 +138,11 @@ MIT text, with the year and the publisher the root `LICENSE` names; the
 version file holds the target's `publish.version`. A template copied at
 `target add` would keep the year and the version of the day it was copied.
 
+`LICENSE_EXCLUDE` and `VERSION_EXCLUDE` go in the `exclude` list of the
+`Main`'s copy of its template tree, so a `LICENSE` or `VERSION` left in a
+project's `.sdk/tm/<target>/` by an older add cannot replace the file these
+components write.
+
 #### `FeatureHook`
 
 ```ts

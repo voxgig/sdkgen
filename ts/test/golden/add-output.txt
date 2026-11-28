@@ -14,7 +14,7 @@ src/cmp/c/EntityTypes_c.ts 9d86921068c1
 src/cmp/c/Entity_c.ts c3dbf7462270
 src/cmp/c/Gitignore_c.ts cfb70ab8b595
 src/cmp/c/MainEntity_c.ts d6e780384b49
-src/cmp/c/Main_c.ts 5f42273440e9
+src/cmp/c/Main_c.ts 6f8b13c23810
 src/cmp/c/Package_c.ts e1fcd4b774ba
 src/cmp/c/PrepareAuth_c.ts 47d989d52e11
 src/cmp/c/ReadmeEntity_c.ts 08aff94f0652
@@ -134,7 +134,7 @@ src/cmp/clojure/EntityOperation_clojure.ts 89f82bc53713
 src/cmp/clojure/Entity_clojure.ts 180f52ef5ca9
 src/cmp/clojure/Gitignore_clojure.ts 02def6714f53
 src/cmp/clojure/MainEntity_clojure.ts 7c402f26036e
-src/cmp/clojure/Main_clojure.ts 3cf0a7357a6a
+src/cmp/clojure/Main_clojure.ts 398568b95690
 src/cmp/clojure/Package_clojure.ts d675493d467e
 src/cmp/clojure/PrepareAuth_clojure.ts f0e221a41884
 src/cmp/clojure/ReadmeEntity_clojure.ts d2a1243c2762
@@ -256,7 +256,7 @@ src/cmp/cpp/EntityTypes_cpp.ts d3a09dea3f58
 src/cmp/cpp/Entity_cpp.ts 32524dfa5e12
 src/cmp/cpp/Gitignore_cpp.ts 164c931b3983
 src/cmp/cpp/MainEntity_cpp.ts e419d3bb76ae
-src/cmp/cpp/Main_cpp.ts bbf5180b9f61
+src/cmp/cpp/Main_cpp.ts 8db0e78a2467
 src/cmp/cpp/Package_cpp.ts e1fcd4b774ba
 src/cmp/cpp/PrepareAuth_cpp.ts 84bb6823f42b
 src/cmp/cpp/ReadmeEntity_cpp.ts 493dd2481d52
@@ -333,7 +333,7 @@ src/cmp/csharp/EntityTypes_csharp.ts 2179b2bd429e
 src/cmp/csharp/Entity_csharp.ts 5deffffa349f
 src/cmp/csharp/Gitignore_csharp.ts bd603cc2c5c7
 src/cmp/csharp/MainEntity_csharp.ts 1c24807ab2fe
-src/cmp/csharp/Main_csharp.ts 69a655474e80
+src/cmp/csharp/Main_csharp.ts ed484b5b9ccd
 src/cmp/csharp/Package_csharp.ts 7b9366f52cbe
 src/cmp/csharp/PrepareAuth_csharp.ts 388ee6e503c9
 src/cmp/csharp/ReadmeEntity_csharp.ts f7df97bd9113
@@ -443,7 +443,7 @@ src/cmp/elixir/EntityTypes_elixir.ts ad05b7363f2e
 src/cmp/elixir/Entity_elixir.ts 184381df5efb
 src/cmp/elixir/Gitignore_elixir.ts d98ec8dd42b0
 src/cmp/elixir/MainEntity_elixir.ts 9a4a93d98814
-src/cmp/elixir/Main_elixir.ts 915b77f5d2c7
+src/cmp/elixir/Main_elixir.ts 07d57a1a6e2f
 src/cmp/elixir/Package_elixir.ts 4000e161bbd7
 src/cmp/elixir/PrepareAuth_elixir.ts d0f377b1dd15
 src/cmp/elixir/ReadmeEntity_elixir.ts af1d96393ef7
@@ -516,7 +516,7 @@ src/cmp/go/EntityTypes_go.ts 441fc1386e35
 src/cmp/go/Entity_go.ts 7ee87e28bab9
 src/cmp/go/Gitignore_go.ts 93490d4fab7a
 src/cmp/go/MainEntity_go.ts b9f011d284f8
-src/cmp/go/Main_go.ts f55a77600814
+src/cmp/go/Main_go.ts 43996c455807
 src/cmp/go/Package_go.ts 111b2b904994
 src/cmp/go/PrepareAuth_go.ts 683ef17e720b
 src/cmp/go/ReadmeEntity_go.ts 95f84755fcee
@@ -651,7 +651,7 @@ src/cmp/java/EntityTypes_java.ts af7f77ea5bcc
 src/cmp/java/Entity_java.ts 234ee14a0a72
 src/cmp/java/Gitignore_java.ts 549792550319
 src/cmp/java/MainEntity_java.ts 3f146ec80ca7
-src/cmp/java/Main_java.ts 9f711cf5ec30
+src/cmp/java/Main_java.ts bc446ee0054a
 src/cmp/java/Package_java.ts 109eb01eae15
 src/cmp/java/PrepareAuth_java.ts aef42104c65e
 src/cmp/java/ReadmeEntity_java.ts 8ee19080e883
@@ -768,7 +768,7 @@ src/cmp/js/EntityTypes_js.ts c01a6959e9c8
 src/cmp/js/Entity_js.ts 5bdbad58840c
 src/cmp/js/Gitignore_js.ts 7e1f5ab06113
 src/cmp/js/MainEntity_js.ts 2d4bef66f0c1
-src/cmp/js/Main_js.ts 504b5586f22a
+src/cmp/js/Main_js.ts 78b5419f4ded
 src/cmp/js/Package_js.ts f7c52bb50dc0
 src/cmp/js/PrepareAuth_js.ts 5065aebf2dca
 src/cmp/js/ReadmeEntity_js.ts 4d0b6f17e897
@@ -891,7 +891,7 @@ src/cmp/kotlin/EntityTypes_kotlin.ts bc9d3ecb1b85
 src/cmp/kotlin/Entity_kotlin.ts 2e21c82ab01c
 src/cmp/kotlin/Gitignore_kotlin.ts f164b2f3bdde
 src/cmp/kotlin/MainEntity_kotlin.ts bca2e71d5f00
-src/cmp/kotlin/Main_kotlin.ts dbb0cc8a783e
+src/cmp/kotlin/Main_kotlin.ts 4350330cb765
 src/cmp/kotlin/Package_kotlin.ts 028b99bc328c
 src/cmp/kotlin/PrepareAuth_kotlin.ts 3b908b6d42e0
 src/cmp/kotlin/ReadmeEntity_kotlin.ts 24d0ce59ebd7
@@ -986,7 +986,7 @@ src/cmp/lua/EntityTypes_lua.ts 1f204b8f17f1
 src/cmp/lua/Entity_lua.ts 480ffabdb329
 src/cmp/lua/Gitignore_lua.ts ddf4d3003936
 src/cmp/lua/MainEntity_lua.ts 5dcd807504e4
-src/cmp/lua/Main_lua.ts d9684f14a0a4
+src/cmp/lua/Main_lua.ts 5720ea083eaa
 src/cmp/lua/Package_lua.ts d25412b412a6
 src/cmp/lua/PrepareAuth_lua.ts c43d35034fca
 src/cmp/lua/ReadmeEntity_lua.ts 8243c4f2ab88
@@ -1093,7 +1093,7 @@ src/cmp/ocaml/EntityOperation_ocaml.ts a015984bac63
 src/cmp/ocaml/Entity_ocaml.ts 1f7399a3fc19
 src/cmp/ocaml/Gitignore_ocaml.ts 17f97d494254
 src/cmp/ocaml/MainEntity_ocaml.ts ab4c2d6c3549
-src/cmp/ocaml/Main_ocaml.ts d5bc146ad714
+src/cmp/ocaml/Main_ocaml.ts 82012db66a48
 src/cmp/ocaml/Package_ocaml.ts e81aafa466ed
 src/cmp/ocaml/PrepareAuth_ocaml.ts aa26f3c31de3
 src/cmp/ocaml/ReadmeEntity_ocaml.ts 20fdad09ca3a
@@ -1152,7 +1152,7 @@ src/cmp/perl/EntityOperation_perl.ts 8d50a8beeb42
 src/cmp/perl/Entity_perl.ts 7f52bce83f14
 src/cmp/perl/Gitignore_perl.ts cef200d91d8f
 src/cmp/perl/MainEntity_perl.ts 49d50e77add8
-src/cmp/perl/Main_perl.ts ce8121a59458
+src/cmp/perl/Main_perl.ts 1680b8ede703
 src/cmp/perl/Package_perl.ts d2ec55eddbfc
 src/cmp/perl/PrepareAuth_perl.ts 9346cbd0217d
 src/cmp/perl/ReadmeEntity_perl.ts e6d82c15c6a6
@@ -1257,7 +1257,7 @@ src/cmp/php/EntityTypes_php.ts 673b3e963db6
 src/cmp/php/Entity_php.ts 11d4cc8b9dae
 src/cmp/php/Gitignore_php.ts e6379c0edbe7
 src/cmp/php/MainEntity_php.ts 63d270027217
-src/cmp/php/Main_php.ts 92b6eda6e534
+src/cmp/php/Main_php.ts bf067e76b22d
 src/cmp/php/Package_php.ts d6e54478a53a
 src/cmp/php/PrepareAuth_php.ts 6d7420c3deff
 src/cmp/php/ReadmeEntity_php.ts fc12bc4ec544
@@ -1359,7 +1359,7 @@ src/cmp/py/EntityTypes_py.ts 9aff6486ff4f
 src/cmp/py/Entity_py.ts 4cd98dd60bc0
 src/cmp/py/Gitignore_py.ts 07f7135b0381
 src/cmp/py/MainEntity_py.ts 853d7533f8fb
-src/cmp/py/Main_py.ts 713d3348e331
+src/cmp/py/Main_py.ts c8fe180ddcbf
 src/cmp/py/Package_py.ts 69c4ddb165ed
 src/cmp/py/PrepareAuth_py.ts c46b2034b2b8
 src/cmp/py/ReadmeEntity_py.ts cbc9ea6dc433
@@ -1465,7 +1465,7 @@ model/feature/test.aontu bdcbef6ea684
 model/sdk.aontu deb90c7d4659
 model/target/py-data.aontu 45b0b0ae0829
 model/target/target-index.aontu fab6a58fafb8
-src/cmp/py-data/Main_py-data.ts 512d23d8cf22
+src/cmp/py-data/Main_py-data.ts 2a2c96161a16
 tm/py-data/Makefile 43f5e411fa15
 tm/py-data/pkg/auth.py c3d9f24cd480
 tm/py-data/pkg/fetch.py 22b1ba52bec5
@@ -1491,7 +1491,7 @@ src/cmp/rb/EntityTypes_rb.ts 632232bd2ef4
 src/cmp/rb/Entity_rb.ts a7ca2f61dccf
 src/cmp/rb/Gitignore_rb.ts d6ab9def4134
 src/cmp/rb/MainEntity_rb.ts a88eedc19290
-src/cmp/rb/Main_rb.ts 96f1761ff20f
+src/cmp/rb/Main_rb.ts 412829e0209b
 src/cmp/rb/Package_rb.ts 2391c7fb8c9b
 src/cmp/rb/PrepareAuth_rb.ts 70e76b6cbff5
 src/cmp/rb/ReadmeEntity_rb.ts f58dd5220e4b
@@ -1597,7 +1597,7 @@ src/cmp/rust/EntityTypes_rust.ts 325d3237d76b
 src/cmp/rust/Entity_rust.ts 5136b405582f
 src/cmp/rust/Gitignore_rust.ts 285a6decc9dd
 src/cmp/rust/MainEntity_rust.ts cfab71599f0a
-src/cmp/rust/Main_rust.ts a55672cbabec
+src/cmp/rust/Main_rust.ts 1db3283c2f4c
 src/cmp/rust/Package_rust.ts c8b8bc33ced5
 src/cmp/rust/PrepareAuth_rust.ts 68f9d338564f
 src/cmp/rust/ReadmeEntity_rust.ts a1f2e51bdf49
@@ -1715,7 +1715,7 @@ src/cmp/scala/EntityTypes_scala.ts a2a35dc56543
 src/cmp/scala/Entity_scala.ts db47d209fd9d
 src/cmp/scala/Gitignore_scala.ts 4c75b5801ca5
 src/cmp/scala/MainEntity_scala.ts 911328e9d2ca
-src/cmp/scala/Main_scala.ts 586d5c0dd872
+src/cmp/scala/Main_scala.ts 75844bfe0fd2
 src/cmp/scala/Package_scala.ts 8ae04e6b348b
 src/cmp/scala/PrepareAuth_scala.ts bf62100e9305
 src/cmp/scala/ReadmeEntity_scala.ts d7b930118f4f
@@ -1880,7 +1880,7 @@ src/cmp/swift/EntityTypes_swift.ts e08dd0b8b286
 src/cmp/swift/Entity_swift.ts 4d27dc352489
 src/cmp/swift/Gitignore_swift.ts 335a862c06a8
 src/cmp/swift/MainEntity_swift.ts a077a33118e1
-src/cmp/swift/Main_swift.ts e04cc7f28542
+src/cmp/swift/Main_swift.ts 56157e6de9b9
 src/cmp/swift/Package_swift.ts 3867408088b4
 src/cmp/swift/PrepareAuth_swift.ts 80b9dc108d9a
 src/cmp/swift/ReadmeEntity_swift.ts 7bb70fb77327
@@ -1982,7 +1982,7 @@ src/cmp/ts/EntityTypes_ts.ts a67c2b9aa22e
 src/cmp/ts/Entity_ts.ts 4d5d16a8efe9
 src/cmp/ts/Gitignore_ts.ts e445d077a3ac
 src/cmp/ts/MainEntity_ts.ts 17072010d850
-src/cmp/ts/Main_ts.ts 5da020e57f04
+src/cmp/ts/Main_ts.ts 5e06227f5920
 src/cmp/ts/Package_ts.ts fd10307cf18b
 src/cmp/ts/PrepareAuth_ts.ts 5f39d2b48237
 src/cmp/ts/ReadmeEntity_ts.ts 205e377c818d
@@ -2108,7 +2108,7 @@ src/cmp/zig/EntityOperation_zig.ts 04bd390df007
 src/cmp/zig/Entity_zig.ts 5e0f147b7e57
 src/cmp/zig/Gitignore_zig.ts ec49760abeae
 src/cmp/zig/MainEntity_zig.ts d0d2ec1fe12a
-src/cmp/zig/Main_zig.ts eecc2f1df415
+src/cmp/zig/Main_zig.ts 80ff8dbb4ab5
 src/cmp/zig/Package_zig.ts 5da49f4a8d5b
 src/cmp/zig/PrepareAuth_zig.ts 20cd2a1aa39c
 src/cmp/zig/ReadmeEntity_zig.ts 2d84e9191b03

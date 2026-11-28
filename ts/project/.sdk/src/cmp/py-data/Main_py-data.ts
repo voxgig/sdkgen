@@ -7,6 +7,7 @@ import {
   packageName, registryState, consumedTarget, fact, targetFeatures,
   packageVersion,
   TargetLicense,
+  LICENSE_EXCLUDE,
 } from '@voxgig/sdkgen'
 
 import type { Consumed } from '@voxgig/sdkgen'
@@ -62,7 +63,7 @@ const Main = cmp(function Main(props: any) {
 
   Copy({
     from: 'tm/' + target.name,
-    exclude: [/src\//, /pkg\//],
+    exclude: [LICENSE_EXCLUDE, /src\//, /pkg\//],
     replace: { ...ctx$.stdrep, CONSUMEDREL: sdk.path },
   })
 
