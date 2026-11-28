@@ -388,6 +388,7 @@ gate. What it checks:
 | `target-facts` | error | The fact rules fail on the target's model alone, so a project that installs it cannot generate. |
 | `target-entity-off` | error | An SDK target switches its entity phase off. Its main module and documents still name the entity classes that phase writes, so the SDK does not build, and `generate` refuses it. |
 | `target-title-missing` | warn | A target model with no `title`. The generated documents name the target by the label of its origin, else by its name. |
+| `feature-option-required` | warn | A feature option declared with a type and no default, such as `product: string`. It is required: a project that installs the feature sets it under `main: kit: feature: <f>: config: options:`, or its model does not compile. The rest of the checks read the file with a sample value in its place. Give the option a default if it is optional. |
 | `feature-deps-misplaced` | warn | Dependencies under `feature.<f>.target.<t>.deps`, which nothing reads. They go directly under the feature: `deps: <target>: {…}`. |
 | `feature-source-undelivered` | warn | `targetsSupported` claims a target for which no feature source can be found. |
 | `feature-source-unrecognised` | warn | A file named like feature source (`<name>_feature.<ext>`, `<Name>Feature.<ext>`, a directory) that no `model/feature/<name>.aontu` declares — so the trim cannot recognise it and every project receives it whatever its model selects. |
