@@ -10101,7 +10101,8 @@ function writeProbe(target: string, root: string): void {
 describe('a flow over an identity its live record may lack compiles and passes offline', () => {
 
   let tmp = ''
-  const names = ['venue', 'saying', 'pokemon', 'badge', 'year', 'box', 'motto', 'announcement', 'episode', 'track']
+  const names = ['venue', 'saying', 'pokemon', 'badge', 'year', 'box', 'motto', 'announcement', 'episode', 'track',
+    'group']
   const Names = names.map((name) => name[0].toUpperCase() + name.slice(1))
   const LONG = 30 * 60 * 1000
 

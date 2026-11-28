@@ -1236,10 +1236,48 @@ main: kit: flow: BasicTrackFlow: {
 `
 
 
+// emojihub's group lists first by a name it gives no example for, then by
+// no name; its load takes the name the list gives.
+const GROUP_ENTITY = `
+main: kit: entity: group: {
+  alias: field: {}
+  name: "group"
+  id: { field: "id", name: "id" }
+  fields: {
+    "id": { h: 'Id', n: "id", r: false, t: "\`$STRING\`" }
+    "name": { h: 'Name', n: "name", r: false, t: "\`$STRING\`" }
+  }
+  op: {
+    list: { name: "list", points: [
+      {
+        g: { params: [ { k: "param", n: "group_name", or: "group-name", r: true, t: "\`$STRING\`" } ] }
+        m: "GET", o: "/api/all/group/{group-name}", q: { exist: ["group_name"] }
+        r: { param: { "group-name": "group_name" } }
+        s: [{ lit: "api" }, { lit: "all" }, { lit: "group" }, { var: "group_name" }]
+        t: { req: "\`reqdata\`", res: "\`body\`" } }
+      { g: {}, m: "GET", o: "/api/groups", q: { exist: [] }
+        s: [{ lit: "api" }, { lit: "groups" }], t: { req: "\`reqdata\`", res: "\`body\`" } }
+    ] }
+    load: { name: "load", points: [ ${identityPoint('/api/random/group', 'groupName')} ] }
+  }
+}
+
+main: kit: flow: BasicGroupFlow: {
+  entity: "group", kind: "basic", name: "BasicGroupFlow"
+  step: [
+    { o: "list" }
+    { o: "load", m: { id: "group01" }
+      i: { ref: "group_ref01", srcdatavar: "group_ref01_data", suffix: "_dt0" } }
+  ]
+}
+`
+
+
 // Live identities unlike the fixture's: by slug (venue), position (saying),
 // absent from listed records (pokemon), with no example (badge), an integer
 // (year), `_id` (box), only a model-added field (motto), route parts
-// (announcement); and lists whose first route takes no binding (episode, track).
+// (announcement); lists whose first route takes no binding (episode, track);
+// and a list whose first route has no example for its binding (group).
 const LIVE_IDENTITY_ENTITIES = [
   identityEntity('venue', 'slug', [['id', 'INTEGER'], ['name', 'STRING'], ['slug', 'STRING']],
     identityPoint('/v1/venues', 'slug', 'hq')),
@@ -1257,6 +1295,7 @@ const LIVE_IDENTITY_ENTITIES = [
     identityPoint('/mottos', 'index', 2, 'INTEGER'), true),
   PARTS_ENTITY,
   UNROUTED_ENTITIES,
+  GROUP_ENTITY,
 ].join('')
 
 

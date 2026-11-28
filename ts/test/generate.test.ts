@@ -4628,6 +4628,21 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
   })
 
 
+  // emojihub's group: its primary list route needs a name with no example,
+  // and its other list route needs none, so the direct test calls that one.
+  test('every live direct test calls the first route examples fill', async () => {
+    const out = await generate(LIVE_SUITE_TARGETS, undefined, liveIdentities())
+    const gaps: string[] = []
+    for (const target of LIVE_SUITE_TARGETS) {
+      const text = testFiles(out, target).find(([n]) => /group_?direct/i.test(n))?.[1]
+      if (null == text) gaps.push(`${target}: no group direct test`)
+      else if (!text.includes('api/groups')) gaps.push(`${target}: the direct list does not call /api/groups`)
+      else if (/api\/all\/group/.test(text)) gaps.push(`${target}: the direct test calls the unexemplified route`)
+    }
+    deepStrictEqual(gaps, [])
+  })
+
+
   // A GET-only live run sends nothing but GET: each target leaves out a step
   // no GET route reaches, and a step reading the record only such a step
   // gives, says so, and skips a flow it leaves nothing of. Any live run

@@ -1,7 +1,7 @@
 import { KIT } from '../types'
 
 import { flowSteps } from './buildIdNames'
-import { primaryPoint } from './graphqlPoint'
+import { pointIsGraphql, primaryPoint } from './graphqlPoint'
 import { getMatchEntries } from './getMatchEntries'
 import { pointFacts } from './resolved'
 import { entityRecordIdField } from './opShape'
@@ -131,8 +131,7 @@ function scalarExample(arg: any): Scalar | undefined {
 function liveExampleIds(entity: any): [string, string | number | boolean][] {
   const ids: Record<string, string | number | boolean> = {}
   for (const opname of ['list', 'load']) {
-    const points = entity?.op?.[opname]?.points
-    const point: any = null == points ? undefined : primaryPoint(points, entity.name, opname)
+    const point: any = directPoint(entity, opname)
     for (const arg of point?.g?.params || []) {
       const key = liveIdKey(entity.name, arg.n)
       const ex = scalarExample(arg)
@@ -210,6 +209,18 @@ function liveRouteExamples(entity: any, opname: string, bound: string[], pathBou
     if (null != fill) return fill
   }
   return []
+}
+
+
+// A direct test's route: the primary when examples fill its required
+// parameters, else the first plain route they fill, else the primary.
+function directPoint(entity: any, opname: string): any {
+  const points = entity?.op?.[opname]?.points
+  if (!Array.isArray(points) || 0 === points.length) return undefined
+  const primary: any = primaryPoint(points, entity.name, opname)
+  const filled = (point: any) => !pointIsGraphql(point) && null != routeExamples(point, [], false)
+  if (pointIsGraphql(primary) || filled(primary)) return primary
+  return plainPoints(entity, opname).find(filled) ?? primary
 }
 
 
@@ -571,7 +582,7 @@ export type { LiveFlowNeeds, LiveIdentity, LiveExcluded, LiveGetOnly, LiveGate, 
 export {
   liveStrict, liveStrictNote, liveFlowNeeds, liveIdentity,
   liveRepeatsId, liveLoadComparesId, liveUnrouted,
-  liveIdKey, liveExampleIds, liveQueryExamples, liveRouteExamples, liveStepExamples,
+  liveIdKey, liveExampleIds, liveQueryExamples, liveRouteExamples, liveStepExamples, directPoint,
   flowLoadRoute, flowLoadReadsRecord, liveFlowRoutes,
   liveEntity, LIVE_GETONLY_ENV, liveFlowSteps, liveStepId, liveGetOnly, liveGetOnlyReason,
   liveFlowPlan, liveGates,

@@ -18,8 +18,8 @@ import {
   pointSlash,
   pointPlaceholders,
   pointIsGraphql,
-  primaryPoint,
   liveExampleIds,
+  directPoint,
   liveQueryExamples,
   liveEntity,
   liveGetOnlyReason, LIVE_GETONLY_ENV,
@@ -118,8 +118,7 @@ const TestDirect = cmp(function TestDirect(props: any) {
   const loadOp = entity.op?.load
   const listOp = entity.op?.list
 
-  const loadPoint = null == loadOp?.points ? undefined :
-    primaryPoint(loadOp.points, entity.name, 'load')
+  const loadPoint = directPoint(entity, 'load')
   const loadIsGraphql = pointIsGraphql(loadPoint)
   const loadPath = loadPoint ? normalizePathParams(pointParts(loadPoint), loadPoint?.g?.params || [], loadPoint?.r?.param) + pointSlash(loadPoint) : ''
   const allLoadParams = loadPoint?.g?.params || []
@@ -140,8 +139,7 @@ const TestDirect = cmp(function TestDirect(props: any) {
   const loadParams = allLoadParams.filter((p: any) =>
     _renamedPlaceholders.has(p.n) || _renamedPlaceholders.has(p.or))
 
-  const listPoint = null == listOp?.points ? undefined :
-    primaryPoint(listOp.points, entity.name, 'list')
+  const listPoint = directPoint(entity, 'list')
   const listIsGraphql = pointIsGraphql(listPoint)
   const listPath = listPoint ? normalizePathParams(pointParts(listPoint), listPoint?.g?.params || [], listPoint?.r?.param) + pointSlash(listPoint) : ''
   const listParams = listPoint?.g?.params || []
@@ -372,7 +370,7 @@ ${listLiveQueryLines}
       const liveKey = (p: any) => p.n === 'id' ? entity.name + '01' : p.n.replace(/_id$/, '') + '01'
       let loadLiveIdKeys: string[] = []
       if (loadParams.length > 0 && !loadAllHaveExamples) {
-        loadLiveIdKeys = [...new Set((discovery ?
+        loadLiveIdKeys = [...new Set<string>((discovery ?
           [...listParams, ...ancestorParams] : loadParams).map(liveKey))]
       }
       const loadSkipBlock = getOnlyKeysBlock(model, entity, 'direct-load-' + entity.name, loadLiveIdKeys) +
