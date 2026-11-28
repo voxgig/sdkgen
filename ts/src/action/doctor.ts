@@ -642,7 +642,7 @@ function resolveDeclared(
 
   try {
     return resolveSource(
-      ref, kind, { folder: actx.folder, fs: actx.fs, log: actx.log })
+      ref, kind, { folder: actx.folder, fs: actx.fs, log: actx.log, model: actx.model })
   }
   catch (err: any) {
     actx.log.warn({

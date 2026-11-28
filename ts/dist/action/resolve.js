@@ -110,9 +110,10 @@ function resolveSource(ref, kind, ctx$) {
         name,
         origname,
         folder,
-        base: (folder.startsWith(rootslash)
-            ? folder.slice(rootslash.length)
-            : folder).split(node_path_1.default.sep).join('/'),
+        base: recordedBase((0, kindCollection_1.kindCollection)(ctx$.model, kind)?.[name], root, folder) ??
+            (folder.startsWith(rootslash)
+                ? folder.slice(rootslash.length)
+                : folder).split(node_path_1.default.sep).join('/'),
         // Path.join, not concatenation: an absolute Windows ref makes `folder`
         // backslash-separated, and appending '/model/...' produced a mixed-
         // separator path that some readers handle and others do not.
@@ -248,6 +249,17 @@ function providesStill(kind, declared, source, ctx$) {
     // folder is a legal source, and its definition file is the only claim it
     // makes.
     return fs.existsSync((0, definition_1.definitionPathAny)(fs, folder, kind, seek));
+}
+// The `base` the project recorded, while it still names this folder: the add
+// stamped it into the copies, so every later render (doctor, generate's copy
+// check, an update) must stamp the same string, whatever folder it runs from.
+function recordedBase(declared, root, folder) {
+    const base = declared?.base;
+    if ('string' !== typeof base || '' === base || '.' === base) {
+        return undefined;
+    }
+    const at = node_path_1.default.isAbsolute(base) ? base : node_path_1.default.join(root, base);
+    return node_path_1.default.resolve(at) === node_path_1.default.resolve(folder) ? normaliseBase(base) : undefined;
 }
 function recordedRef(declared, name) {
     if (null == declared?.base || '' === declared.base) {
