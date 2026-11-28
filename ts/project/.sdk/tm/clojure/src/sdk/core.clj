@@ -1976,14 +1976,85 @@
 ;; as the vendored sekreto client: over cleartext, HTTP/2 opens with an h2c
 ;; upgrade that holds the body back, and some servers refuse that request. A
 ;; fetch definition whose redirect is "manual" gets every 3xx as its answer.
-(defn- http-client-for [redirect]
-  (-> (HttpClient/newBuilder)
-      (.version HttpClient$Version/HTTP_1_1)
-      (.followRedirects redirect)
-      (.build)))
+(defn- sha256-hex [^bytes data]
+  (apply str (map #(format "%02x" (bit-and % 0xff))
+                  (.digest (java.security.MessageDigest/getInstance "SHA-256") data))))
 
-(def ^:private http-client (delay (http-client-for HttpClient$Redirect/NORMAL)))
-(def ^:private manual-http-client (delay (http-client-for HttpClient$Redirect/NEVER)))
+;; The tls option: a SHA-256 pin, bare or colon-paired, and a PEM trusted as
+;; the authority. Empty is unset: nil for neither, and a message for a pin
+;; that is not one.
+(defn tls-trust [options]
+  (let [text (fn [k] (let [v (vs/getpath options (str "tls." k))] (if (string? v) (str/trim v) "")))
+        fingerprint (text "fingerprint")
+        ca (text "ca")
+        pin (-> (str/lower-case fingerprint) (str/replace #"^sha256:" "") (str/replace ":" ""))]
+    (cond
+      (and (= "" fingerprint) (= "" ca)) nil
+      (and (not= "" fingerprint) (not (re-matches #"[0-9a-f]{64}" pin)))
+      "tls.fingerprint is not a SHA-256 fingerprint of 64 hex digits"
+      :else {:pin (if (= "" fingerprint) "" pin) :ca ca})))
+
+(defn- refuse-cert [msg]
+  (throw (java.security.cert.CertificateException. ^String msg)))
+
+;; Verification is replaced, never dropped: under a pin the certificate
+;; presented must be the pinned one, which stands in for the trust store and
+;; is still checked for its dates, and the JDK client checks its name as for
+;; any certificate. A ca is the only authority.
+(defn- tls-context [{:keys [pin ca]}]
+  (let [authority
+        (when (not= "" ca)
+          (let [store (doto (java.security.KeyStore/getInstance (java.security.KeyStore/getDefaultType))
+                        (.load nil nil))
+                certs (.generateCertificates (java.security.cert.CertificateFactory/getInstance "X.509")
+                                             (java.io.ByteArrayInputStream. (.getBytes ^String ca "US-ASCII")))
+                tmf (javax.net.ssl.TrustManagerFactory/getInstance
+                     (javax.net.ssl.TrustManagerFactory/getDefaultAlgorithm))]
+            (doseq [[i cert] (map-indexed vector certs)]
+              (.setCertificateEntry store (str "ca" i) cert))
+            (.init tmf store)
+            (first (.getTrustManagers tmf))))
+        trust
+        (if (= "" pin)
+          authority
+          (reify javax.net.ssl.X509TrustManager
+            (checkClientTrusted [_ _ _] (refuse-cert "no client certificate is trusted"))
+            (checkServerTrusted [_ chain auth]
+              (when (or (nil? chain) (zero? (alength chain)))
+                (refuse-cert "the server presented no certificate"))
+              (when authority (.checkServerTrusted ^javax.net.ssl.X509TrustManager authority chain auth))
+              (let [^java.security.cert.X509Certificate leaf (aget chain 0)]
+                (when (not= pin (sha256-hex (.getEncoded leaf)))
+                  (refuse-cert "the server's certificate is not the one tls.fingerprint names"))
+                (.checkValidity leaf)))
+            (getAcceptedIssuers [_] (make-array java.security.cert.X509Certificate 0))))]
+    (doto (javax.net.ssl.SSLContext/getInstance "TLS")
+      (.init nil (into-array javax.net.ssl.TrustManager [trust]) nil))))
+
+(defn- http-client-for [redirect trust]
+  (cond-> (HttpClient/newBuilder)
+    true (.version HttpClient$Version/HTTP_1_1)
+    true (.followRedirects redirect)
+    trust (.sslContext (tls-context trust))
+    true (.build)))
+
+(def ^:private http-client (delay (http-client-for HttpClient$Redirect/NORMAL nil)))
+(def ^:private manual-http-client (delay (http-client-for HttpClient$Redirect/NEVER nil)))
+
+;; One client per trust and redirect policy, as each pools its connections.
+(def ^:private tls-clients (atom {}))
+
+(defn- client-for [manual trust]
+  (if (nil? trust)
+    (if manual @manual-http-client @http-client)
+    (let [key [manual trust]]
+      (or (get @tls-clients key)
+          (get (swap! tls-clients
+                      (fn [cs] (if (contains? cs key) cs
+                                   (assoc cs key (http-client-for (if manual HttpClient$Redirect/NEVER
+                                                                      HttpClient$Redirect/NORMAL)
+                                                                  trust)))))
+               key)))))
 
 ;; java.net.http decodes no Content-Encoding, and a server may compress its
 ;; answer whatever the request asked for. Deflate is zlib-wrapped, or raw as
@@ -2030,7 +2101,7 @@
         (ctx-error ctx "fetch_getonly_block"
                    (str "[GET-ONLY GUARD] blocked " method " " (if (str/blank? path) "/" path)))))))
 
-(defn default-http-fetch [fullurl fetchdef]
+(defn default-http-fetch [fullurl fetchdef & [trust]]
   (let [method-str (or (vs/getprop fetchdef "method") "GET")
         headers (or (vs/getprop fetchdef "headers") (vs/jm))]
     (try
@@ -2051,7 +2122,7 @@
           (let [ua "PROJECTUSERAGENT"]
             (.setHeader builder "User-Agent" ua)
             (vs/setprop headers "user-agent" ua)))
-        (let [client (if (= "manual" (vs/getprop fetchdef "redirect")) @manual-http-client @http-client)
+        (let [client (client-for (= "manual" (vs/getprop fetchdef "redirect")) trust)
               resp (.send ^HttpClient client (.build builder) (HttpResponse$BodyHandlers/ofByteArray))
               body (String. ^bytes (decode-body (.body resp)
                                                 (.orElse (.firstValue (.headers resp) "content-encoding") ""))
@@ -2130,13 +2201,13 @@
 ;; java.net.http has no hook on a redirect, so the hops its NORMAL policy took
 ;; are taken here. Each passes the GET-only guard; past the last hop allowed,
 ;; the 3xx is the answer.
-(defn- follow-redirects [ctx fullurl fetchdef]
+(defn- follow-redirects [ctx fullurl fetchdef trust]
   (let [manual (= "manual" (vs/getprop fetchdef "redirect"))
         ^java.util.Map given (if (vs/ismap fetchdef) fetchdef {})]
     (loop [url fullurl
            fdef (doto (java.util.LinkedHashMap. given) (.put "redirect" "manual"))
            hops 0]
-      (let [[res err :as answer] (default-http-fetch url fdef)
+      (let [[res err :as answer] (default-http-fetch url fdef trust)
             [next-url next-def :as hop] (when (and (nil? err) (not manual) (< hops REDIRECT-MAX))
                                           (next-hop ctx url fdef res))
             refused (when hop (getonly-refusal ctx next-url (vs/getprop next-def "method")))]
@@ -2156,9 +2227,12 @@
                           (str "Request blocked as test feature is active (URL was: \"" fullurl "\")"))]
           (let [sys-fetch (vs/getpath options "system.fetch")]
             (cond
-              (nil? sys-fetch) (if-let [refused (getonly-refusal ctx fullurl (vs/getprop fetchdef "method"))]
-                                 [nil refused]
-                                 (follow-redirects ctx fullurl fetchdef))
+              (nil? sys-fetch) (let [refused (getonly-refusal ctx fullurl (vs/getprop fetchdef "method"))
+                                     trust (tls-trust options)]
+                                 (cond
+                                   refused [nil refused]
+                                   (string? trust) [nil (ctx-error ctx "fetch_tls" trust)]
+                                   :else (follow-redirects ctx fullurl fetchdef trust)))
               (vs/isfunc sys-fetch) (sys-fetch fullurl fetchdef)
               :else [nil (ctx-error ctx "fetch_invalid" "system.fetch is not a valid function")])))))))
 

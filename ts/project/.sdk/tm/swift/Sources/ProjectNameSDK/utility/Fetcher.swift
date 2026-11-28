@@ -5,6 +5,10 @@ import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
+#if canImport(Security) && canImport(CryptoKit)
+import CryptoKit
+import Security
+#endif
 
 // Cookies OFF on both sessions: the process-wide session carries the
 // process-wide cookie storage, so one call's Set-Cookie would come back on
@@ -33,6 +37,136 @@ private final class ManualRedirectDelegate: NSObject, URLSessionTaskDelegate {
 private let manualRedirectSession = URLSession(
   configuration: cookielessConfiguration(),
   delegate: ManualRedirectDelegate(), delegateQueue: nil)
+
+// The tls option: a SHA-256 pin, bare or colon-paired, and a PEM trusted as
+// the authority. Empty is unset; nil for neither.
+struct TlsTrust: Hashable {
+  let pin: [UInt8]?
+  let ca: String
+}
+
+func tlsTrust(_ ctx: Context?) throws -> TlsTrust? {
+  guard let options = ctx?.client?.optionsMap() else { return nil }
+  let text = { (key: String) -> String in
+    (gpath(options, "tls", key).asString ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+  let fingerprint = text("fingerprint")
+  let ca = text("ca")
+  if fingerprint.isEmpty && ca.isEmpty {
+    return nil
+  }
+  var hex = fingerprint.lowercased()
+  if hex.hasPrefix("sha256:") {
+    hex.removeFirst(7)
+  }
+  hex = hex.replacingOccurrences(of: ":", with: "")
+  let digits = Array(hex.utf8)
+  if !fingerprint.isEmpty && (digits.count != 64 || !hex.allSatisfy({ $0.isHexDigit })) {
+    throw ctx!.makeError("fetch_tls", "tls.fingerprint is not a SHA-256 fingerprint of 64 hex digits")
+  }
+  let pin = fingerprint.isEmpty ? nil : stride(from: 0, to: 64, by: 2).map {
+    UInt8(String(decoding: digits[$0..<$0 + 2], as: UTF8.self), radix: 16)!
+  }
+  return TlsTrust(pin: pin, ca: ca)
+}
+
+#if canImport(Security) && canImport(CryptoKit)
+// Verification is replaced, never dropped: under a pin the certificate
+// presented must be the pinned one, which becomes the trust's only anchor,
+// and SecTrust still checks its name and dates; a ca is the only authority.
+private final class TrustDelegate: NSObject, URLSessionTaskDelegate {
+  let trust: TlsTrust
+
+  init(_ trust: TlsTrust) {
+    self.trust = trust
+  }
+
+  func urlSession(
+    _ session: URLSession, task: URLSessionTask,
+    willPerformHTTPRedirection response: HTTPURLResponse,
+    newRequest request: URLRequest,
+    completionHandler: @escaping (URLRequest?) -> Void
+  ) {
+    completionHandler(nil)
+  }
+
+  func urlSession(
+    _ session: URLSession, task: URLSessionTask,
+    didReceive challenge: URLAuthenticationChallenge,
+    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+  ) {
+    guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+      let server = challenge.protectionSpace.serverTrust
+    else {
+      completionHandler(.performDefaultHandling, nil)
+      return
+    }
+    completionHandler(verified(server, challenge.protectionSpace.host)
+      ? .useCredential : .cancelAuthenticationChallenge,
+      URLCredential(trust: server))
+  }
+
+  private func verified(_ server: SecTrust, _ host: String) -> Bool {
+    SecTrustSetPolicies(server, SecPolicyCreateSSL(true, host as CFString))
+    var anchors = pemCertificates(trust.ca)
+    if let pin = trust.pin {
+      guard let leaf = leafOf(server),
+        Array(SHA256.hash(data: SecCertificateCopyData(leaf) as Data)) == pin
+      else { return false }
+      if trust.ca.isEmpty {
+        anchors = [leaf]
+      }
+    }
+    SecTrustSetAnchorCertificates(server, anchors as CFArray)
+    SecTrustSetAnchorCertificatesOnly(server, true)
+    return SecTrustEvaluateWithError(server, nil)
+  }
+}
+
+private func leafOf(_ server: SecTrust) -> SecCertificate? {
+  if #available(macOS 12.0, iOS 15.0, tvOS 15.0, watchOS 8.0, *) {
+    return (SecTrustCopyCertificateChain(server) as? [SecCertificate])?.first
+  }
+  return SecTrustGetCertificateAtIndex(server, 0)
+}
+
+private func pemCertificates(_ pem: String) -> [SecCertificate] {
+  pem.components(separatedBy: "-----BEGIN CERTIFICATE-----").dropFirst().compactMap { block in
+    let body = block.components(separatedBy: "-----END CERTIFICATE-----")[0]
+      .filter { !$0.isWhitespace }
+    return Data(base64Encoded: body).flatMap { SecCertificateCreateWithData(nil, $0 as CFData) }
+  }
+}
+
+private let trustSessionsLock = NSLock()
+private var trustSessions: [TlsTrust: URLSession] = [:]
+
+private func sessionFor(_ trust: TlsTrust?) throws -> URLSession {
+  guard let trust = trust else { return manualRedirectSession }
+  trustSessionsLock.lock()
+  defer { trustSessionsLock.unlock() }
+  if let session = trustSessions[trust] {
+    return session
+  }
+  let session = URLSession(
+    configuration: cookielessConfiguration(), delegate: TrustDelegate(trust), delegateQueue: nil)
+  trustSessions[trust] = session
+  return session
+}
+#else
+// URLSession outside Apple platforms asks no delegate about a server's
+// certificate, so nothing here can pin one or name an authority: an https
+// request under the tls option is refused rather than sent on the default
+// trust, and a supplied system.fetch is the way to make that decision.
+private func sessionFor(_ trust: TlsTrust?) throws -> URLSession {
+  guard trust == nil else {
+    throw ProjectNameError("fetch_tls",
+      "tls cannot be honoured: URLSession here asks no delegate about a server's certificate;"
+        + " supply options.system.fetch", nil)
+  }
+  return manualRedirectSession
+}
+#endif
 
 let getOnlyEnv = "VOXGIG_GETONLY_GUARD"
 
@@ -102,6 +236,7 @@ func defaultHttpFetch(_ fullurl: String, _ fetchdef: VMap, _ ctx: Context? = nil
   let raw = gp(fetchdef, "method").asString ?? "GET"
   let method = raw.isEmpty ? "GET" : raw.uppercased()
   let follow = (method == "GET" || method == "HEAD") && gp(fetchdef, "redirect").asString != "manual"
+  let trust = try tlsTrust(ctx)
   var url = fullurl
   var def = fetchdef
   var hops = 0
@@ -109,7 +244,7 @@ func defaultHttpFetch(_ fullurl: String, _ fetchdef: VMap, _ ctx: Context? = nil
     if let refused = getOnlyRefusal(url, method) {
       throw refused
     }
-    let res = try sendOnce(url, def)
+    let res = try sendOnce(url, def, url.lowercased().hasPrefix("https:") ? trust : nil)
     guard follow, hops < redirectMax, let status = gp(res, "status").asInt,
       redirectStatus.contains(status), let location = gp(gp(res, "headers"), "location").asString,
       let next = resolveLocation(url, location)
@@ -127,7 +262,7 @@ func defaultHttpFetch(_ fullurl: String, _ fetchdef: VMap, _ ctx: Context? = nil
   }
 }
 
-private func sendOnce(_ fullurl: String, _ fetchdef: VMap) throws -> Value {
+private func sendOnce(_ fullurl: String, _ fetchdef: VMap, _ trust: TlsTrust?) throws -> Value {
   // A request that cannot be sent fails the operation.
   guard let url = URL(string: fullurl) else {
     throw ProjectNameError("fetch_transport", "the URL could not be parsed", nil)
@@ -181,7 +316,7 @@ private func sendOnce(_ fullurl: String, _ fetchdef: VMap) throws -> Value {
   }
   let box = FetchBox()
   let sem = DispatchSemaphore(value: 0)
-  let task = manualRedirectSession.dataTask(with: req) { d, r, e in
+  let task = try sessionFor(trust).dataTask(with: req) { d, r, e in
     box.data = d; box.resp = r; box.err = e; sem.signal()
   }
   task.resume()

@@ -684,7 +684,8 @@ inline Value fetcher(CtxPtr ctx, const std::string& fullurl, const Value& fetchd
   if (is_nullish(sysFetch)) {
     if (SdkErrorPtr refused = getOnlyRefusal(ctx, fullurl, fetchdef)) throw refused;
     // No live HTTP transport is built into the generated C++ SDK; supply a
-    // system.fetch callable for live requests.
+    // system.fetch callable for live requests. So nothing here can honour the
+    // tls option: the options carry it, and a supplied fetch reads it there.
     throw ctx->makeError("fetch_no_transport",
         "live HTTP transport not available; provide options.system.fetch");
   }

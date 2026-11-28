@@ -51,45 +51,119 @@ def _origin_of(url):
         return url
 
 
+def _new_session():
+    import requests
+
+    # requests rebuilds each hop from the one before it, without its
+    # Cookie and, on a change of host or port, without its Authorization.
+    class Session(requests.Session):
+        # Another origin is sent no credential, under any name; the same
+        # origin keeps the Cookie it was sent.
+        def rebuild_auth(self, prepared_request, response):
+            sent = response.request
+            headers = prepared_request.headers
+            if _origin_of(prepared_request.url) != _origin_of(sent.url):
+                ctx = _SENDING.get()
+                for name in list(headers):
+                    if _is_credential(ctx, name, headers[name]):
+                        del headers[name]
+            elif "Cookie" in sent.headers:
+                headers.setdefault("Cookie", sent.headers["Cookie"])
+            super().rebuild_auth(prepared_request, response)
+
+        # A body is not sent on to another origin: the 3xx is the answer.
+        def get_redirect_target(self, resp):
+            target = super().get_redirect_target(resp)
+            crosses = target is not None and \
+                _origin_of(urljoin(resp.url, target)) != _origin_of(resp.url)
+            if crosses and resp.request.body is not None and resp.status_code in (307, 308):
+                return None
+            return target
+
+    session = Session()
+    session.max_redirects = 5
+    session.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
+    return session
+
+
 def _session():
     # Pool connections without retaining response cookies between calls.
     global _SESSION
     if _SESSION is None:
-        import requests
-
-        # requests rebuilds each hop from the one before it, without its
-        # Cookie and, on a change of host or port, without its Authorization.
-        class Session(requests.Session):
-            # Another origin is sent no credential, under any name; the same
-            # origin keeps the Cookie it was sent.
-            def rebuild_auth(self, prepared_request, response):
-                sent = response.request
-                headers = prepared_request.headers
-                if _origin_of(prepared_request.url) != _origin_of(sent.url):
-                    ctx = _SENDING.get()
-                    for name in list(headers):
-                        if _is_credential(ctx, name, headers[name]):
-                            del headers[name]
-                elif "Cookie" in sent.headers:
-                    headers.setdefault("Cookie", sent.headers["Cookie"])
-                super().rebuild_auth(prepared_request, response)
-
-            # A body is not sent on to another origin: the 3xx is the answer.
-            def get_redirect_target(self, resp):
-                target = super().get_redirect_target(resp)
-                crosses = target is not None and \
-                    _origin_of(urljoin(resp.url, target)) != _origin_of(resp.url)
-                if crosses and resp.request.body is not None and resp.status_code in (307, 308):
-                    return None
-                return target
-
         with _SESSION_LOCK:
             if _SESSION is None:
-                session = Session()
-                session.max_redirects = 5
-                session.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
-                _SESSION = session
+                _SESSION = _new_session()
     return _SESSION
+
+
+# The tls option: a SHA-256 pin, bare or colon-paired, and a PEM trusted as
+# the authority. Empty is unset.
+def _tls_trust(ctx):
+    options = ctx.client.options_map() if ctx is not None and ctx.client is not None else {}
+    fingerprint = vs.getpath(options, "tls.fingerprint")
+    ca = vs.getpath(options, "tls.ca")
+    fingerprint = fingerprint.strip() if isinstance(fingerprint, str) else ""
+    ca = ca.strip() if isinstance(ca, str) else ""
+    if fingerprint == "":
+        return None, ca, None
+    hexpin = fingerprint.lower()
+    if hexpin.startswith("sha256:"):
+        hexpin = hexpin[len("sha256:"):]
+    hexpin = hexpin.replace(":", "")
+    if re.fullmatch(r"[0-9a-f]{64}", hexpin) is None:
+        return None, "", "tls.fingerprint is not a SHA-256 fingerprint of 64 hex digits"
+    return bytes.fromhex(hexpin), ca, None
+
+
+_TLS_SESSIONS = {}
+
+
+# requests takes no pin, so the certificate is fetched first by a handshake
+# that sends nothing (verified against the ca where one is given) and
+# compared with the pin; the session then trusts exactly that certificate,
+# so its own handshake verifies the chain, the name and the dates.
+def _tls_session(fullurl, pin, ca, timeout):
+    import hashlib
+    import socket
+    import ssl
+    from requests.adapters import HTTPAdapter
+
+    parts = urlsplit(fullurl)
+    host = parts.hostname
+    port = parts.port or 443
+    key = (host, port, pin, ca)
+    with _SESSION_LOCK:
+        session = _TLS_SESSIONS.get(key)
+    if session is not None:
+        return session
+
+    anchor = ca
+    if pin is not None:
+        if ca:
+            probe = ssl.create_default_context(cadata=ca)
+        else:
+            probe = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            probe.check_hostname = False
+            probe.verify_mode = ssl.CERT_NONE
+        with socket.create_connection((host, port), timeout=timeout or 30) as raw:
+            with probe.wrap_socket(raw, server_hostname=host) as tls:
+                der = tls.getpeercert(binary_form=True)
+        if der is None or hashlib.sha256(der).digest() != pin:
+            raise ssl.SSLError("the server's certificate is not the one tls.fingerprint names")
+        anchor = ssl.DER_cert_to_PEM_cert(der)
+
+    context = ssl.create_default_context(cadata=anchor)
+    context.verify_flags |= getattr(ssl, "VERIFY_X509_PARTIAL_CHAIN", 0)
+
+    class TrustAdapter(HTTPAdapter):
+        def init_poolmanager(self, *args, **kwargs):
+            kwargs["ssl_context"] = context
+            return super().init_poolmanager(*args, **kwargs)
+
+    session = _new_session()
+    session.mount("https://", TrustAdapter())
+    with _SESSION_LOCK:
+        return _TLS_SESSIONS.setdefault(key, session)
 
 
 # Text as UTF-8, and bytes or a file object as they are.
@@ -154,9 +228,17 @@ def _default_http_fetch(fullurl, fetchdef, ctx=None):
     if isinstance(timeout, (int, float)) and timeout > 0:
         kwargs["timeout"] = timeout
 
+    pin, ca, untrusted = _tls_trust(ctx)
+    if untrusted is not None:
+        return None, untrusted
+    trusted = (pin is not None or ca != "") and fullurl.lower().startswith("https:")
+    if trusted and "proxies" in kwargs:
+        return None, "tls cannot be honoured through a proxy"
+
     sending = _SENDING.set(ctx)
     try:
-        resp = _session().request(method, fullurl, data=data, headers=req_headers, **kwargs)
+        session = _tls_session(fullurl, pin, ca, kwargs.get("timeout")) if trusted else _session()
+        resp = session.request(method, fullurl, data=data, headers=req_headers, **kwargs)
         # Bytes that are not text still reach the unreadable-body error.
         body = resp.content.decode("utf-8", errors="replace")
     except Exception as e:

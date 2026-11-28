@@ -1675,7 +1675,9 @@ let fetcher_util (ctx : ctx) (fullurl : string) (fetchdef : value) : (value * sd
          | None -> (out, None))
       | Noval | Null ->
         (* No live HTTP transport is bundled (dependency-free build); tests
-         * run against the test-feature mock or a system.fetch injection. *)
+         * run against the test-feature mock or a system.fetch injection. So
+         * nothing here can honour the tls option: the options carry it, and
+         * a supplied fetch reads it there. *)
         (match getonly_refusal ctx fullurl fetchdef with
          | Some refused -> (Noval, Some refused)
          | None ->

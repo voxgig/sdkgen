@@ -15,6 +15,7 @@ const DOCUMENTED = [
     ['feature', 'map', 'Feature activation flags.'],
     ['extend', 'list', 'Additional feature instances to load.'],
     ['system', 'map', 'System overrides, such as a custom fetch function.'],
+    ['tls', 'map', 'Trust for the transport\'s TLS: `fingerprint`, the server certificate\'s SHA-256, bare or colon-paired, or `ca`, a PEM trusted as the authority. Verification stays on.'],
 ];
 // The rows of a client options table: the server variables first where the
 // URL is a template, the credential where the auth fact names it, then the rest.

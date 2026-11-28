@@ -6141,7 +6141,8 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
     ok(null == findFile(plain, 'rust/feature/secrets/plugins.rs'),
       'rust: an inactive model still generated the plugin module index')
     const plaincargo = findFile(plain, 'rust/Cargo.toml')
-    ok(!/rustls|webpki-roots/.test(plaincargo!),
+    // rustls is the transport's own, for the tls option; webpki-roots is the exchange's.
+    ok(!/webpki-roots/.test(plaincargo!) && /^rustls = /m.test(plaincargo!),
       'rust: an inactive model still names the secrets TLS crates')
     ok(!/\[\[test\]\]/.test(plaincargo!),
       'rust: an inactive model still declares a feature test target')
@@ -7975,7 +7976,7 @@ main: kit: flow: BasicNoteFlow: {
     const listed = clientOptions(model).map((o: any) => o.name)
     deepStrictEqual(listed.filter((name: string) => !declared.includes(name)), [])
     deepStrictEqual(listed, ['server', 'apikey', 'secret', 'base', 'prefix', 'suffix', 'headers', 'feature',
-      'extend', 'system'])
+      'extend', 'system', 'tls'])
     for (const target of targets) {
       for (const [file, head] of [[target + '/README.md', /\| Option \| [^|]+\| Description \|/],
         [target + '/REFERENCE.md', /\| (Name|Key) \| [^|]+\| Description \|/]] as [string, RegExp][]) {

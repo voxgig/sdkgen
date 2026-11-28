@@ -1,6 +1,7 @@
 # ProjectName SDK utility: fetcher
 require_relative 'struct/voxgig_struct'
 require 'net/http'
+require 'openssl'
 require 'uri'
 require 'json'
 require 'zlib'
@@ -13,7 +14,7 @@ module ProjectNameUtilities
   HTTP_POOL_LOCK = Mutex.new
   HTTP_POOL_IDLE_MAX = 4
 
-  def self.http_checkout(key, uri, proxy)
+  def self.http_checkout(key, uri, proxy, trust = nil)
     http = HTTP_POOL_LOCK.synchronize { HTTP_POOL[key].pop }
     return http if http && http.started?
 
@@ -24,7 +25,49 @@ module ProjectNameUtilities
       http = Net::HTTP.new(uri.host, uri.port)
     end
     http.use_ssl = (uri.scheme == "https")
+    apply_trust(http, uri.host, trust) if http.use_ssl? && trust
     http.start
+  end
+
+  # The tls option: a SHA-256 pin, bare or colon-paired, and a PEM trusted as
+  # the authority. Empty is unset; nil for neither.
+  def self.tls_trust(ctx)
+    options = ctx.client.options_map
+    fingerprint = VoxgigStruct.getpath(options, "tls.fingerprint")
+    ca = VoxgigStruct.getpath(options, "tls.ca")
+    fingerprint = fingerprint.is_a?(String) ? fingerprint.strip : ""
+    ca = ca.is_a?(String) ? ca.strip : ""
+    return nil, nil if fingerprint.empty? && ca.empty?
+    pin = fingerprint.downcase.delete_prefix("sha256:").delete(":")
+    if !fingerprint.empty? && pin !~ /\A[0-9a-f]{64}\z/
+      return nil, "tls.fingerprint is not a SHA-256 fingerprint of 64 hex digits"
+    end
+    [[fingerprint.empty? ? nil : pin, ca], nil]
+  end
+
+  # Verification is replaced, never dropped: under a pin the certificate
+  # presented must be the pinned one, which stands in for the trust store,
+  # and its dates and name are still checked; a ca is the only authority.
+  CHAIN_UNTRUSTED = [2, 18, 19, 20, 21, 27].freeze
+
+  def self.apply_trust(http, host, trust)
+    pin, ca = trust
+    http.verify_mode = OpenSSL::SSL::VERIFY_PEER
+    store = OpenSSL::X509::Store.new
+    unless ca.empty?
+      ca.scan(/-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----/m) do |pem|
+        store.add_cert(OpenSSL::X509::Certificate.new(pem))
+      end
+    end
+    http.cert_store = store
+    return if pin.nil?
+    http.verify_callback = lambda do |ok, sctx|
+      return ok || (ca.empty? && CHAIN_UNTRUSTED.include?(sctx.error)) if sctx.error_depth > 0
+      cert = sctx.current_cert
+      chained = ok || (ca.empty? && CHAIN_UNTRUSTED.include?(sctx.error))
+      chained && OpenSSL::Digest::SHA256.hexdigest(cert.to_der) == pin &&
+        OpenSSL::SSL.verify_certificate_identity(cert, host)
+    end
   end
 
   def self.http_checkin(key, http)
@@ -116,6 +159,8 @@ module ProjectNameUtilities
   # past REDIRECT_MAX hops, or where a body would go to another origin, the
   # 3xx is the answer. Another origin is not sent the request's credentials.
   def self.follow_redirects(ctx, fullurl, fetchdef)
+    trust, untrusted = tls_trust(ctx)
+    return nil, untrusted if untrusted
     method = fetchdef["method"].to_s.upcase
     follow = ["", "GET", "HEAD"].include?(method) && fetchdef["redirect"] != "manual"
     url = fullurl
@@ -123,7 +168,7 @@ module ProjectNameUtilities
     loop do
       refused = getonly_refusal(ctx, url, fetchdef["method"])
       return nil, refused if refused
-      res, err = DefaultHttpFetch.call(url, fetchdef)
+      res, err = DefaultHttpFetch.call(url, fetchdef, trust)
       location = res.is_a?(Hash) && res["headers"].is_a?(Hash) ? res["headers"]["location"] : nil
       return res, err unless follow && location.is_a?(String) && hops < REDIRECT_MAX &&
         REDIRECT_STATUS.include?(res["status"])
@@ -143,7 +188,7 @@ module ProjectNameUtilities
     end
   end
 
-  DefaultHttpFetch = ->(fullurl, fetchdef) {
+  DefaultHttpFetch = ->(fullurl, fetchdef, trust = nil) {
     method_str = fetchdef["method"] || "GET"
     body_str = fetchdef["body"]
     headers = fetchdef["headers"] || {}
@@ -152,7 +197,7 @@ module ProjectNameUtilities
       uri = URI.parse(fullurl)
       proxy = fetchdef["proxy"]
       proxy = nil unless proxy.is_a?(String) && !proxy.empty?
-      key = [uri.scheme, uri.host, uri.port, proxy]
+      key = [uri.scheme, uri.host, uri.port, proxy, trust]
 
       klass = case method_str.upcase
               when "POST" then Net::HTTP::Post
@@ -188,7 +233,7 @@ module ProjectNameUtilities
         end
       end
 
-      http = ProjectNameUtilities.http_checkout(key, uri, proxy)
+      http = ProjectNameUtilities.http_checkout(key, uri, proxy, trust)
       # A bound in milliseconds, for a caller beneath the timeout feature;
       # a pooled connection goes back with Net::HTTP's own.
       bound = fetchdef["timeout"]

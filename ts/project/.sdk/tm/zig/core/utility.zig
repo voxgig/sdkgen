@@ -2555,6 +2555,7 @@ fn default_http_fetch(ctx: *Context, fullurl: []const u8, fetchdef: Value) E!Val
     // Live HTTP transport. The generated test suite runs entirely against the
     // offline mock (the `test` feature), so this path is not exercised by
     // tests; a real deployment injects `system.fetch`. A std.http.Client
-    // implementation can be wired here.
+    // implementation can be wired here. Until then nothing here can honour
+    // the tls option: the options carry it, and a supplied fetch reads it there.
     return ctx.fail("fetch_transport", fmt("live transport unavailable (URL was: \"{s}\")", .{fullurl}));
 }

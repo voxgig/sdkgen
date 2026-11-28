@@ -2647,7 +2647,12 @@ defmodule ProjectName.Utility do
         sys_fetch = S.getpath(options, "system.fetch")
 
         cond do
-          sys_fetch == nil -> getonly_refusal(ctx, fullurl, fetchdef) || follow_redirects(ctx, fullurl, fetchdef, 0)
+          sys_fetch == nil ->
+            case tls_trust(options) do
+              {:error, msg} -> {nil, Context.make_error(ctx, "fetch_tls", msg)}
+              trust -> getonly_refusal(ctx, fullurl, fetchdef) || follow_redirects(ctx, fullurl, fetchdef, 0, trust)
+            end
+
           S.isfunc(sys_fetch) -> sys_fetch.(fullurl, fetchdef)
           true -> {nil, Context.make_error(ctx, "fetch_invalid", "system.fetch is not a valid function")}
         end
@@ -2682,12 +2687,96 @@ defmodule ProjectName.Utility do
   # instead, where :httpc followed: each hop passes the GET-only guard; past
   # @redirect_max hops, or where a body would go to another origin, the 3xx
   # is the answer.
-  defp follow_redirects(ctx, url, fetchdef, hops) do
-    {res, err} = default_http_fetch(url, fetchdef)
+  defp follow_redirects(ctx, url, fetchdef, hops, trust) do
+    {res, err} = default_http_fetch(url, fetchdef, trust)
 
     case next_hop(ctx, url, fetchdef, res, err, hops) do
       nil -> {res, err}
-      {next, nextdef} -> getonly_refusal(ctx, next, nextdef) || follow_redirects(ctx, next, nextdef, hops + 1)
+      {next, nextdef} -> getonly_refusal(ctx, next, nextdef) || follow_redirects(ctx, next, nextdef, hops + 1, trust)
+    end
+  end
+
+  # The tls option: a SHA-256 pin, bare or colon-paired, and a PEM trusted as
+  # the authority. Empty is unset: nil for neither.
+  defp tls_trust(options) do
+    text = fn key ->
+      case S.getpath(options, "tls." <> key) do
+        v when is_binary(v) -> String.trim(v)
+        _ -> ""
+      end
+    end
+
+    fingerprint = text.("fingerprint")
+    ca = text.("ca")
+    pin = fingerprint |> String.downcase() |> String.replace_prefix("sha256:", "") |> String.replace(":", "")
+
+    cond do
+      fingerprint == "" and ca == "" -> nil
+      fingerprint != "" and not Regex.match?(~r/^[0-9a-f]{64}$/, pin) ->
+        {:error, "tls.fingerprint is not a SHA-256 fingerprint of 64 hex digits"}
+      true -> %{pin: if(fingerprint == "", do: nil, else: Base.decode16!(pin, case: :lower)), ca: ca}
+    end
+  end
+
+  # :httpc takes no pin, so the certificate is read first by a handshake
+  # that sends nothing (verified against the ca where one is given) and
+  # compared with the pin; the request's own handshake then trusts exactly
+  # that certificate, and verifies the chain, the name and the dates.
+  defp tls_options(fullurl, trust, bound) do
+    uri = URI.parse(fullurl)
+    host = String.to_charlist(uri.host)
+    address? = match?({:ok, _}, :inet.parse_address(host))
+
+    common = [
+      server_name_indication: if(address?, do: :disable, else: host),
+      customize_hostname_check: [match_fun: :public_key.pkix_verify_hostname_match_fun(:https)]
+    ]
+
+    authority =
+      for {:Certificate, der, _} <- :public_key.pem_decode(trust.ca), do: der
+
+    anchored = fn anchors ->
+      fn chain ->
+        case Enum.find(chain, &(&1 in anchors)) do
+          nil -> :unknown_ca
+          der -> {:trusted_ca, der}
+        end
+      end
+    end
+
+    verified = fn anchors ->
+      [verify: :verify_peer, cacerts: anchors, partial_chain: anchored.(anchors)] ++ common
+    end
+
+    cond do
+      trust.ca != "" and authority == [] ->
+        {:error, "tls.ca holds no PEM certificate"}
+
+      trust.pin == nil ->
+        {:ok, verified.(authority)}
+
+      true ->
+        seen =
+          if authority == [], do: [verify: :verify_none] ++ common, else: verified.(authority)
+
+        case :ssl.connect(host, uri.port || 443, seen, if(is_number(bound) and bound > 0, do: trunc(bound), else: 30_000)) do
+          {:ok, socket} ->
+            peer = :ssl.peercert(socket)
+            :ssl.close(socket)
+
+            case peer do
+              {:ok, der} ->
+                if :crypto.hash(:sha256, der) == trust.pin,
+                  do: {:ok, verified.([der])},
+                  else: {:error, "the server's certificate is not the one tls.fingerprint names"}
+
+              _ ->
+                {:error, "the server presented no certificate"}
+            end
+
+          {:error, reason} ->
+            {:error, "TLS with #{uri.host} failed: #{inspect(reason)}"}
+        end
     end
   end
 
@@ -2755,9 +2844,22 @@ defmodule ProjectName.Utility do
     String.downcase(to_string(name)) in @credential_headers or clean_secret(ctx, name, value) == true
   end
 
-  defp default_http_fetch(fullurl, fetchdef) do
+  defp default_http_fetch(fullurl, fetchdef, trust) do
     Application.ensure_all_started(:inets)
     Application.ensure_all_started(:ssl)
+
+    tls =
+      if trust != nil and String.starts_with?(String.downcase(fullurl), "https:"),
+        do: tls_options(fullurl, trust, S.getprop(fetchdef, "timeout")),
+        else: {:ok, nil}
+
+    case tls do
+      {:error, msg} -> {nil, msg}
+      {:ok, ssl} -> send_once(fullurl, fetchdef, ssl)
+    end
+  end
+
+  defp send_once(fullurl, fetchdef, ssl) do
 
     method =
       H.or_(S.getprop(fetchdef, "method"), "GET") |> to_string() |> String.downcase() |> String.to_atom()
@@ -2808,7 +2910,10 @@ defmodule ProjectName.Utility do
     # feature when a hosts egress policy is active) makes the 3xx the answer.
     # A bound in milliseconds, for a caller beneath the timeout feature.
     bound = S.getprop(fetchdef, "timeout")
-    httpopts = [autoredirect: false] ++ if is_number(bound) and bound > 0, do: [timeout: trunc(bound)], else: []
+    httpopts =
+      [autoredirect: false] ++
+        if(is_number(bound) and bound > 0, do: [timeout: trunc(bound)], else: []) ++
+        if ssl == nil, do: [], else: [ssl: ssl]
 
     case :httpc.request(method, request, httpopts, body_format: :binary) do
       {:ok, {{_v, status, _reason}, resp_headers, resp_body}} ->

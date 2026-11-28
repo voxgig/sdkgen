@@ -735,9 +735,28 @@ needs editing.
 | `test` | Offline test-mode settings. |
 | `clean` | Redaction of everything the SDK emits: `active`, `keys`, `values`, `mask`, `hint`, `min`. See [secret redaction](../explanation/secret-redaction.md). |
 | `server` | Values for a templated base URL. |
+| `tls.fingerprint`, `tls.ca` | What the default transport trusts over TLS, for a service with a self-signed certificate. `fingerprint` pins the SHA-256 of the server's certificate, as hex, bare or colon-paired, with an optional `sha256:`: that certificate stands in for the trust store, and its name and dates are still checked. `ca` is PEM text, the only authority trusted. With both set, both must hold. Verification is never switched off, and no byte of a request is sent before the certificate passes. A supplied `system.fetch` makes its own decision. See [TLS trust by target](#tls-trust-by-target). |
 
 `feature` is not declared here: it is assembled per target from each active
 feature's own `config.options` and `config.optspec`.
+
+### TLS trust by target
+
+Each SDK target's own transport honours `tls`, with these exceptions:
+
+- The cpp, zig and ocaml SDKs bundle no live transport. Their options carry
+  `tls`, and the `system.fetch` a caller supplies applies it.
+- The swift SDK honours `tls` on Apple platforms only. Elsewhere `URLSession`
+  asks no delegate about a server's certificate, so an `https://` request
+  under `tls` is refused rather than sent on the default trust.
+- In the rust SDK a pinned certificate's dates are not checked, as webpki
+  anchors no chain at a leaf certificate.
+
+Where a client offers no pin of its own (py, php, elixir), the transport
+reads the certificate with a handshake that sends nothing, compares it with
+the pin, and then trusts exactly that certificate for the request. The c SDK
+also reads `<PROJ>_TLS_PIN` and `<PROJ>_CA_BUNDLE` from the
+environment where the option sets neither.
 
 A target's `provides: { schema: true }` tag is a narrower claim, and not the
 one this section describes: it says the target can also run the `validate`

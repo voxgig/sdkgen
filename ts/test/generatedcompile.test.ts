@@ -39,6 +39,7 @@ import {
 } from './mediaprobes'
 import { ALLOW_OUTCOMES, ALLOW_PROBES, allowOutcomes } from './allowprobes'
 import { TLS_EOF_LUA_PROBE, TLS_EOF_SERVER, TLS_PROBE, TLS_SERVER } from './tlsprobes'
+import { TLS_CASES, TLS_PIN_PROBES, tlsOutcomes } from './tlspinprobes'
 import { ENVELOPE_CASES, ENVELOPE_EXPECT, ENVELOPE_PROBES, envelopeCounts } from './envelopeprobes'
 import { ITEMS_EXPECT, ITEMS_PROBES, itemsListed } from './itemprobes'
 import { SCALAR_EXPECT, SCALAR_PROBES, scalarsListed } from './scalarprobes'
@@ -2376,7 +2377,7 @@ int main(void) {
 
       const before = seen()
       const wrong = probe(at, '00'.repeat(32))
-      ok(/fetch_transport: .*not the one DEMO_TLS_PIN names/.test(wrong),
+      ok(/fetch_transport: .*not the one tls\.fingerprint or DEMO_TLS_PIN names/.test(wrong),
         'c: a certificate that is not the pinned one was not refused:\n' + wrong)
       strictEqual(seen(), before, 'c: a request reached the server past a pin it does not match')
 
@@ -11608,6 +11609,42 @@ function tlsServer(dir: string, name: string): Promise<{ port: number, log: stri
 }
 
 
+// The targets whose transport cannot honour `tls`, and why: each refuses an
+// https request under it rather than sending one unpinned.
+const TLS_UNPINNED: Record<string, string> = {
+  cpp: 'cpp bundles no live transport: a supplied system.fetch makes the trust decision',
+  zig: 'zig bundles no live transport: a supplied system.fetch makes the trust decision',
+  ocaml: 'ocaml bundles no live transport: a supplied system.fetch makes the trust decision',
+  ...('darwin' === process.platform ? {} : {
+    swift: 'URLSession outside Apple platforms asks no delegate about a server\'s certificate',
+  }),
+}
+
+// What a target's https needs beyond its toolchain.
+const TLS_READY: Record<string, () => string | null> = {
+  perl: () => probeOk(toolchain('perl')!, ['-MIO::Socket::SSL', '-e', '1'])
+    ? null : 'HTTP::Tiny needs IO::Socket::SSL for https, and it is not installed here',
+}
+
+function tlsCertsMissing(): string | null {
+  return null == toolchain('openssl') ? 'no openssl to make a test certificate' : null
+}
+
+// Throwaway certificates for 127.0.0.1 and for another name, made once per directory.
+function tlsCerts(dir: string): string {
+  const certs = Path.join(dir, 'tls-certs')
+  if (Fs.existsSync(Path.join(certs, 'other.pem'))) return certs
+  Fs.mkdirSync(certs, { recursive: true })
+  for (const [name, san] of [['local', 'IP:127.0.0.1,DNS:localhost'], ['other', 'DNS:elsewhere.example']]) {
+    const made = run(toolchain('openssl')!, ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2',
+      '-subj', '/CN=' + name, '-addext', 'subjectAltName=' + san,
+      '-keyout', name + '.key', '-out', name + '.pem'], certs)
+    ok(made.ok, 'openssl cannot make a test certificate:\n' + tail(made.out, 5))
+  }
+  return certs
+}
+
+
 // A server that accepts every connection and never answers.
 function silentServer(dir: string): Promise<{ port: number, stop: () => void }> {
   const file = Path.join(dir, 'silent-server.cjs')
@@ -11840,6 +11877,55 @@ describe('probes driven through a generated SDK', () => {
       ok(ran.ok, name + ': the allow probe failed:\n' + tail(ran.out, 60))
       deepStrictEqual(allowOutcomes(ran.out), ALLOW_OUTCOMES,
         name + ' probe output:\n' + tail(ran.out))
+    })
+
+    test(name + ': the tls option pins a certificate or trusts an authority, and sends nothing past a refusal', async (t) => {
+      const missing = lane.ready() ?? tlsCertsMissing() ?? TLS_READY[lane.target]?.() ?? null
+      if (null != missing) return t.skip(missing)
+      const unpinned = TLS_UNPINNED[lane.target]
+      if (null == unpinned && null != lane.seam && lane.seam()) {
+        return t.skip(name + ': the probe has no live transport here')
+      }
+
+      const sdkroot = await sdkFor(lane.target)
+      const certs = tlsCerts(tmp)
+      const local = await tlsServer(certs, 'local')
+      const other = await tlsServer(certs, 'other')
+      const pem = (cert: string) => Fs.readFileSync(Path.join(certs, cert + '.pem'), 'utf8')
+      const fingerprint = (cert: string) => new X509Certificate(pem(cert)).fingerprint256
+      const env: NodeJS.ProcessEnv = { ...nestedTestEnv(), TLS_CASES: String(TLS_CASES.length) }
+      TLS_CASES.forEach((c, i) => {
+        const cert = 'local' === c.base ? 'local' : 'other'
+        env['TLS_BASE_' + (i + 1)] = 'https://127.0.0.1:' + ('local' === c.base ? local.port : other.port)
+        env['TLS_PIN_' + (i + 1)] = 'colon' === c.pin ? fingerprint(cert) :
+          'bare' === c.pin ? 'sha256:' + fingerprint(cert).replace(/:/g, '').toLowerCase() :
+            'wrong' === c.pin ? '00'.repeat(32) : 'malformed' === c.pin ? 'not-a-fingerprint' : ''
+        env['TLS_CA_' + (i + 1)] = c.ca ? pem(cert) : ''
+      })
+      let ran: ReturnType<typeof run>
+      try {
+        ran = lane.exec(sdkroot, env, writer(sdkroot), { name: 'tlspin', source: TLS_PIN_PROBES })
+      }
+      finally {
+        local.stop()
+        other.stop()
+      }
+
+      if (ran.unlaunchable) {
+        return t.skip(name + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+      }
+      ok(ran.ok, name + ': the tls probe failed:\n' + tail(ran.out, 60))
+      ok(new RegExp('tls-probe: ran ' + TLS_CASES.length).test(ran.out),
+        name + ': the tls probe did not run every case:\n' + tail(ran.out))
+
+      const outcomes = tlsOutcomes(ran.out)
+      const expected = TLS_CASES.map((c) => null == unpinned && c.ok)
+      deepStrictEqual(TLS_CASES.map((_c, i) => outcomes[i + 1]?.ok), expected,
+        name + ': ' + (unpinned ?? 'a case did not end as it should') + '\n' + tail(ran.out, 30))
+      const seen = [local, other].flatMap((s) => Fs.readFileSync(s.log, 'utf8').split('\n'))
+        .map((line) => /\/cat\/t(\d+)/.exec(line)?.[1]).filter((i) => null != i).map(Number)
+      deepStrictEqual(seen.sort(), expected.map((e, i) => e ? i + 1 : 0).filter((i) => 0 < i),
+        name + ': a request reached a server it should not have:\n' + tail(ran.out, 30))
     })
 
     test(lane.target + ': a list reads the record each of its items wraps', async (t) => {
