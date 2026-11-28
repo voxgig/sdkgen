@@ -156,7 +156,7 @@ require 'json'
 require ${JSON.stringify(Path.join(TM, 'rb', 'utility', 'struct', 'voxgig_struct'))}
 SRC = File.read(${JSON.stringify(spec)}, encoding: 'UTF-8')
 def keys_of(d)
-  out = VoxgigStruct.validate(d, JSON.parse(SRC))
+  out = ProjectNameStruct.validate(d, JSON.parse(SRC))
   f = (out.is_a?(Hash) && out['feature'].is_a?(Hash)) ? out['feature'] : {}
   f.keys.sort.join(',')
 end

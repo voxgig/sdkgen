@@ -17,12 +17,12 @@ module ProjectNameUtilities
     options = ctx.options
     utility = ctx.utility
 
-    base = VoxgigStruct.getprop(options, "base") || ""
-    prefix = VoxgigStruct.getprop(options, "prefix") || ""
-    suffix = VoxgigStruct.getprop(options, "suffix") || ""
+    base = ProjectNameStruct.getprop(options, "base") || ""
+    prefix = ProjectNameStruct.getprop(options, "prefix") || ""
+    suffix = ProjectNameStruct.getprop(options, "suffix") || ""
 
     parts = []
-    parts = VoxgigStruct.getprop(point, "parts") if point
+    parts = ProjectNameStruct.getprop(point, "parts") if point
     parts = [] unless parts.is_a?(Array)
 
     ctx.spec = ProjectNameSpec.new({
@@ -32,7 +32,7 @@ module ProjectNameUtilities
 
     ctx.spec.method = utility.prepare_method.call(ctx)
 
-    allow_method = VoxgigStruct.getpath(options, "allow.method")
+    allow_method = ProjectNameStruct.getpath(options, "allow.method")
     unless ProjectNameUtilities.allowed(allow_method, ctx.spec.method)
       return nil, ctx.make_error("spec_method_allow",
         "Method \"#{ctx.spec.method}\" not allowed by SDK option allow.method value: \"#{allow_method}\"")
@@ -42,7 +42,7 @@ module ProjectNameUtilities
     ctx.spec.query = utility.prepare_query.call(ctx)
     ctx.spec.headers = utility.prepare_headers.call(ctx)
 
-    if 'graphql' == VoxgigStruct.getprop(point, 'kind')
+    if 'graphql' == ProjectNameStruct.getprop(point, 'kind')
       # GraphQL addresses one endpoint: no path parts, no query string, and
       # the body carries the operation. prepare_body is skipped
       # deliberately — it builds only a REST body, whereas

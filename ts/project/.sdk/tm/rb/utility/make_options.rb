@@ -14,7 +14,7 @@ module ProjectNameUtilities
       next unless dflt.is_a?(Hash)
       next if given.nil? && dflt["active"] != true
       next unless given.nil? || given.is_a?(Hash)
-      out[name] = VoxgigStruct.clone(dflt).merge(given || {})
+      out[name] = ProjectNameStruct.clone(dflt).merge(given || {})
     end
     out
   end
@@ -38,7 +38,7 @@ module ProjectNameUtilities
     # Option keys are camelCase, as ts spells them; members here are
     # snake_case. Converting rather than listing keeps the mapping to one
     # rule, so a utility added later is overridable without touching this.
-    custom_utils = VoxgigStruct.getprop(options, "utility")
+    custom_utils = ProjectNameStruct.getprop(options, "utility")
     if custom_utils.is_a?(Hash) && ctx.utility
       utility = ctx.utility
       custom_utils.each do |k, v|
@@ -71,7 +71,7 @@ module ProjectNameUtilities
     # suppression.
     authsuppressed = options.is_a?(Hash) && options.key?('auth') && options['auth'].nil?
 
-    opts = VoxgigStruct.clone(options)
+    opts = ProjectNameStruct.clone(options)
     opts = {} unless opts.is_a?(Hash)
 
     opts.delete('auth') if authsuppressed
@@ -81,13 +81,13 @@ module ProjectNameUtilities
 
     # The secret registry exists BEFORE validation, fed from the raw input, so
     # the constructor's own rejection of a mistyped credential is clean too.
-    cfgclean = cfgopts["clean"].is_a?(Hash) ? VoxgigStruct.clone(cfgopts["clean"]) : nil
-    cleancfg = CleanSupport.make_config(VoxgigStruct.merge(
+    cfgclean = cfgopts["clean"].is_a?(Hash) ? ProjectNameStruct.clone(cfgopts["clean"]) : nil
+    cleancfg = CleanSupport.make_config(ProjectNameStruct.merge(
       [{}, ProjectNameSchema::OPTSPEC["clean"], cfgclean, opts["clean"]].select { |c| c.is_a?(Hash) }))
     cleanctx = { "cleancfg" => cleancfg }
     CleanSupport.add_options(cleanctx, opts.reject { |k, _| k == "clean" })
     [cfgopts, opts].each do |block|
-      CleanSupport.splitvalues(VoxgigStruct.getpath(block, "clean.values")).each do |raw|
+      CleanSupport.splitvalues(ProjectNameStruct.getpath(block, "clean.values")).each do |raw|
         CleanSupport.add(cleanctx, raw)
       end
     end
@@ -130,15 +130,15 @@ module ProjectNameUtilities
     # RESULT, never to the spec.
     optspec = ProjectNameSchema::OPTSPEC
 
-    sys_fetch = VoxgigStruct.getpath(opts, "system.fetch")
+    sys_fetch = ProjectNameStruct.getpath(opts, "system.fetch")
 
     # Clone the config side before merging: `config` is a process-wide
     # singleton (see Config.shared_config), and merge would otherwise use its
     # nested hashes as merge TARGETS — one instance's options (server,
     # headers, ...) would contaminate every instance constructed after it.
-    merged = VoxgigStruct.merge([{}, VoxgigStruct.clone(cfgopts), opts])
+    merged = ProjectNameStruct.merge([{}, ProjectNameStruct.clone(cfgopts), opts])
     begin
-      validated = VoxgigStruct.validate(merged, optspec)
+      validated = ProjectNameStruct.validate(merged, optspec)
     rescue StandardError => e
       # Not a cause: the raw error would print beneath the cleaned one.
       raise CleanSupport.clean(cleanctx, e), cause: nil
@@ -156,10 +156,10 @@ module ProjectNameUtilities
     # "test-<name>" so offline tests need no configuration.
     base = opts["base"]
     if base.is_a?(String) && base.include?("{")
-      testmode = VoxgigStruct.getpath(opts, "test.active") == true ||
-        VoxgigStruct.getpath(opts, "feature.test.active") == true
+      testmode = ProjectNameStruct.getpath(opts, "test.active") == true ||
+        ProjectNameStruct.getpath(opts, "feature.test.active") == true
       server = opts["server"].is_a?(Hash) ? opts["server"] : {}
-      sdkname = VoxgigStruct.getpath(config, "main.name")
+      sdkname = ProjectNameStruct.getpath(config, "main.name")
       sdkname = "SDK" unless sdkname.is_a?(String) && !sdkname.empty?
       opts["base"] = base.gsub(/\{([A-Za-z0-9_]+)\}/) do
         name = Regexp.last_match(1)

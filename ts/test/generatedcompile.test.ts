@@ -869,6 +869,61 @@ describe('generated SDK compiles', () => {
   })
 
 
+  // A second SDK and a top-level VoxgigStruct (the gem, as station loads it)
+  // in one process: each client's entity is its own SDK's class, and each
+  // SDK runs its own struct copy.
+  test('rb: two generated SDKs load in one process without redefinition', async (t) => {
+    const roots = ['alpha', 'beta'].map((name) => Path.join(tmp, 'rb-two', name))
+    const outs = []
+    for (const [i, name] of ['alpha', 'beta'].entries()) {
+      outs.push(await generateTo('rb', roots[i], undefined, ['test', 'log'], { name }))
+    }
+    const entity = pick(outs[0], 'rb', 'entity/planet_entity.rb')
+    ok(/^module Alpha\n  class PlanetEntity\b/m.test(entity),
+      'rb: the entity class is not declared under the SDK module')
+    const struct = pick(outs[0], 'rb', 'utility/struct/voxgig_struct.rb')
+    ok(/^module AlphaStruct$/m.test(struct) && !/VoxgigStruct/.test(struct),
+      'rb: the vendored struct is not named for the SDK')
+
+    const rb = toolchain('ruby')
+    if (null == rb) return t.skip('generated source checked; needs Ruby to run it')
+    const probe = Path.join(tmp, 'rb-two', 'two.rb')
+    Fs.writeFileSync(probe, `
+module VoxgigStruct
+  def self.walk(*) = :station
+end
+fail = []
+require "Alpha_sdk"
+a = AlphaSDK.test({"entity"=>{"planet"=>{"p1"=>{"id"=>"p1","name"=>"A"}}}}, nil)
+require "Beta_sdk"
+b = BetaSDK.test({"entity"=>{"planet"=>{"p1"=>{"id"=>"p1","name"=>"B"}}}}, nil)
+pa = a.Planet(nil)
+pb = b.Planet(nil)
+fail << "alpha entity is #{pa.class}" unless pa.class.name == "Alpha::PlanetEntity"
+fail << "beta entity is #{pb.class}" unless pb.class.name == "Beta::PlanetEntity"
+{ pa => "alpha", pb => "beta" }.each do |e, dir|
+  at = e.class.instance_method(:initialize).source_location[0]
+  fail << "#{dir} entity defined in #{at}" unless at.include?("/#{dir}/")
+end
+fail << "alpha load read #{pa.load({"id"=>"p1"}).data_get["name"]}" unless pa.load({"id"=>"p1"}).data_get["name"] == "A"
+fail << "beta load read #{pb.load({"id"=>"p1"}).data_get["name"]}" unless pb.load({"id"=>"p1"}).data_get["name"] == "B"
+{ AlphaStruct => "alpha", BetaStruct => "beta" }.each do |m, dir|
+  at = m.method(:walk).source_location[0]
+  fail << "#{m} defined in #{at}" unless at.include?("/#{dir}/")
+end
+fail << "the gem's VoxgigStruct was reopened" unless VoxgigStruct.walk == :station
+fail << "an entity class is top-level" if Object.const_defined?(:PlanetEntity)
+fail.each { |f| puts "FAIL: #{f}" }
+puts fail.empty? ? "two SDKs: isolated" : "two SDKs: FAILED"
+exit(fail.empty? ? 0 : 1)
+`)
+    const result = run(rb, ['-W1', '-I', roots[0], '-I', roots[1], probe], tmp)
+    ok(result.ok, result.out)
+    ok(result.out.includes('two SDKs: isolated'), result.out)
+    ok(!/already initialized constant|previous definition of/.test(result.out), result.out)
+  })
+
+
   // A body cut short was rethrown raw, so a live report could only call it a
   // generic failure; a 17 MB one read whole pins that no cap applies.
   for (const target of ['ts', 'js']) {

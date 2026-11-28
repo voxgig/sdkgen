@@ -20,7 +20,7 @@ const MainEntity = cmp(async function MainEntity(props: any) {
   # Canonical facade: client.${entity.Name}.list / client.${entity.Name}.load({ "id" => ... })
   def ${entity.Name}(data = nil)
     require_relative 'entity/${entity.name}_entity'
-    ${cls}.new(self, data)
+    ${model.const.Name}::${cls}.new(self, data)
   end
 
 `)

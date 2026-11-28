@@ -98,13 +98,13 @@ class ProjectNameContext
     return cached if cached
     return ProjectNameOperation.new({}) if opname.empty?
 
-    opcfg = VoxgigStruct.getpath(@config, "entity.#{entname}.op.#{opname}")
+    opcfg = ProjectNameStruct.getpath(@config, "entity.#{entname}.op.#{opname}")
 
     input = (opname == "update" || opname == "create" || opname == "patch") ? "data" : "match"
 
     points = []
     if opcfg.is_a?(Hash)
-      t = VoxgigStruct.getprop(opcfg, "points")
+      t = ProjectNameStruct.getprop(opcfg, "points")
       points = t if t.is_a?(Array)
     end
 
@@ -143,7 +143,7 @@ class ProjectNameContext
   end
 
   def to_s
-    "Context " + VoxgigStruct.jsonify(to_h)
+    "Context " + ProjectNameStruct.jsonify(to_h)
   end
 
   def inspect

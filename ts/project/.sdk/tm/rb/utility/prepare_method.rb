@@ -7,7 +7,7 @@ module ProjectNameUtilities
   # exposes `update` as POST or PATCH, not the PUT the op name implies.
   # Only fall back to the op-name convention when the point has no method.
   PrepareMethod = ->(ctx) {
-    method = VoxgigStruct.getprop(ctx.point, "method")
+    method = ProjectNameStruct.getprop(ctx.point, "method")
     next method.upcase if method.is_a?(String) && "" != method
     # No default: an op name outside the convention resolves to no method,
     # exactly as the ts reference (`methodMap[key]` is undefined there).

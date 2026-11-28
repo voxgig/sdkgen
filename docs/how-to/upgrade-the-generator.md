@@ -127,6 +127,18 @@ extra and passes the shipped transport as `system.fetch`, as
 [the features reference](../reference/features.md#connections-are-reused)
 shows.
 
+## Ruby SDK classes live under the SDK's module
+
+From the release after 4.52.0, a generated Ruby SDK declares its entity
+classes and typed models under a module named for the SDK, and names its
+copy of the struct library for the SDK too: an SDK named `Acme` declares
+`Acme::PlanetEntity`, `Acme::Planet` and `AcmeStruct`, where earlier
+releases declared `PlanetEntity`, `Planet` and `VoxgigStruct` at the top
+level. Two SDKs, or an SDK and the `voxgig_struct` gem, now load into one
+process without one redefining the other. A client's accessors are
+unchanged; code that names one of these constants directly takes the new
+name.
+
 ## An empty operation list in a README introduction
 
 From 4.48.0, `introOps` returns no operation for an API none of whose active

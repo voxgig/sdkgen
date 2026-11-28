@@ -123,7 +123,7 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
 
     # What prepare_auth was generated from: the config declares auth only
     # where it places a credential, and Basic only where it composes one.
-    declared = VoxgigStruct.getpath(ctx.config, "options.auth")
+    declared = ProjectNameStruct.getpath(ctx.config, "options.auth")
     @declared = declared.is_a?(Hash)
     @basic = @declared && declared["basic"] == true
 
@@ -551,7 +551,7 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     return unless headers.is_a?(Hash)
 
     # The header prepare_auth writes: auth.name, lower-cased.
-    name = VoxgigStruct.getpath(@liveopts, "auth.name")
+    name = ProjectNameStruct.getpath(@liveopts, "auth.name")
     name = name.is_a?(String) && !name.empty? ? name.downcase : "authorization"
 
     # Suppressed auth means NO header, the same answer prepare_auth gives.
@@ -560,9 +560,9 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
       return
     end
 
-    value = @basic && VoxgigStruct.getpath(@liveopts, "auth.basic") == true ? _pair(token) : token
+    value = @basic && ProjectNameStruct.getpath(@liveopts, "auth.basic") == true ? _pair(token) : token
 
-    prefix = VoxgigStruct.getpath(@liveopts, "auth.prefix")
+    prefix = ProjectNameStruct.getpath(@liveopts, "auth.prefix")
     prefix = "" unless prefix.is_a?(String)
 
     # Empty prefix (raw apiKey credential) must not add a leading space.

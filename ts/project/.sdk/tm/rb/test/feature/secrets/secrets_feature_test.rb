@@ -125,7 +125,7 @@ class SecretsFeatureTest < Minitest::Test
   end
 
   # A sekreto provider built in code: the contract is structural (lookup +
-  # describe), and rb's VoxgigStruct.clone preserves a bare object by
+  # describe), and rb's ProjectNameStruct.clone preserves a bare object by
   # reference, so it reaches the feature as itself.
   class CustomProvider
     def initialize(&lookup)

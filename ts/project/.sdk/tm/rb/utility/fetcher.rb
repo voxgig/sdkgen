@@ -292,12 +292,12 @@ module ProjectNameUtilities
     end
 
     options = ctx.client.options_map
-    if VoxgigStruct.getpath(options, "feature.test.active") == true
+    if ProjectNameStruct.getpath(options, "feature.test.active") == true
       return nil, ctx.make_error("fetch_test_block",
         "Request blocked as test feature is active (URL was: \"#{fullurl}\")")
     end
 
-    sys_fetch = VoxgigStruct.getpath(options, "system.fetch")
+    sys_fetch = ProjectNameStruct.getpath(options, "system.fetch")
 
     return ProjectNameUtilities.follow_redirects(ctx, fullurl, fetchdef) if sys_fetch.nil?
     return sys_fetch.call(fullurl, fetchdef) if sys_fetch.is_a?(Proc)

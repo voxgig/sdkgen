@@ -306,7 +306,7 @@ class ProjectNameCostFeature < ProjectNameBaseFeature
     return nil unless path.is_a?(String) && !path.empty?
     return nil if ctx.result.nil? || ctx.result.body.nil?
 
-    val = VoxgigStruct.getpath(ctx.result.body, path)
+    val = ProjectNameStruct.getpath(ctx.result.body, path)
     num = _num(val)
     return nil if num.nil?
     num * _per_unit
