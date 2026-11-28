@@ -10,15 +10,6 @@ const OPTION_FEATURES = ['test', 'log', 'retry', 'debug']
 
 const OPTION_EXPECT = { strict: 'refused named', callback: 'refused named', default: 'on' }
 
-// These struct ports print a rejected map without its function values, so
-// the refusal of a misspelled callback key cannot name it until upstream does.
-const CALLBACK_UNNAMED = ['ts', 'js', 'go', 'py', 'csharp', 'rust']
-
-function optionExpect(target: string): Record<string, string> {
-  return CALLBACK_UNNAMED.includes(target) ?
-    { ...OPTION_EXPECT, callback: 'refused unnamed' } : OPTION_EXPECT
-}
-
 function optionOutcomes(out: string): Record<string, string> {
   const found: Record<string, string> = {}
   for (const m of out.matchAll(/option-probe: (strict|callback|default) ([a-z]+(?: [a-z]+)?)/g)) {
@@ -746,7 +737,6 @@ const OPTION_PROBES: Record<string, string> = {
 
 export {
   OPTION_EXPECT,
-  optionExpect,
   OPTION_FEATURES,
   OPTION_MODEL,
   OPTION_PROBES,

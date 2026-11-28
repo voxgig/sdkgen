@@ -161,6 +161,7 @@ def make_options_util(ctx):
     # ...) would contaminate every instance constructed after it.
     merged = vs.merge([{}, vs.clone(cfgopts), opts])
     try:
+        _refuse_stray_keys(merged, optspec)
         validated = vs.validate(merged, optspec)
     except Exception as err:
         # The message quotes the offending value.
@@ -294,3 +295,26 @@ def _plain(block, name):
         omit = ("entity", "rules") if "rbac" == name else ("entity",)
         return {k: v for k, v in block.items() if k not in omit}
     return block
+
+
+# Before validate: the struct's own refusal prints the value without its
+# functions, so a misspelled callback key would go unnamed.
+def _refuse_stray_keys(opts, optspec):
+    fspecs = optspec.get("feature") if isinstance(optspec, dict) else None
+    feature = opts.get("feature") if isinstance(opts, dict) else None
+    if not isinstance(fspecs, dict) or not isinstance(feature, dict):
+        return
+    for name, fopts in feature.items():
+        spec = _spec_map(fspecs.get(name))
+        if spec is None or spec.get("`$OPEN`") or not isinstance(fopts, dict):
+            continue
+        stray = [k for k in fopts if k not in spec]
+        if stray:
+            raise ValueError("Unexpected keys at field feature." + name + ": " + ", ".join(stray))
+
+
+def _spec_map(spec):
+    if isinstance(spec, list):
+        start = 2 if spec and "`$NOF`" == spec[0] else 0
+        return next((a for a in spec[start:] if isinstance(a, dict)), None)
+    return spec if isinstance(spec, dict) else None

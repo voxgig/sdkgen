@@ -408,7 +408,7 @@ tm/csharp/utility/Graphql.cs 6b8bdb457f11
 tm/csharp/utility/MakeContext.cs d3279f4ed96d
 tm/csharp/utility/MakeError.cs 5e3005aceff9
 tm/csharp/utility/MakeFetchDef.cs 5b3c25f3ffd6
-tm/csharp/utility/MakeOptions.cs 9ea65317824d
+tm/csharp/utility/MakeOptions.cs 762d6a9de320
 tm/csharp/utility/MakePoint.cs faeed78dc1b4
 tm/csharp/utility/MakeRequest.cs 32657a32522e
 tm/csharp/utility/MakeResponse.cs 86cf8db8ebd2
@@ -589,7 +589,7 @@ tm/go/utility/graphql.go f0e6b8fef4a8
 tm/go/utility/make_context.go c30482d43cbb
 tm/go/utility/make_error.go bb6d6bf93b30
 tm/go/utility/make_fetch_def.go 9ab2b29a9b00
-tm/go/utility/make_options.go 59fa4c564502
+tm/go/utility/make_options.go 211fcf1aa714
 tm/go/utility/make_point.go 1ccf3c3a434d
 tm/go/utility/make_request.go cf4d4f55e911
 tm/go/utility/make_response.go 57ad84a7b3be
@@ -831,7 +831,7 @@ tm/js/src/utility/GraphqlUtility.js e8aed31713c4
 tm/js/src/utility/MakeContextUtility.js bbc1c9839da2
 tm/js/src/utility/MakeErrorUtility.js 3698cc5448f0
 tm/js/src/utility/MakeFetchDefUtility.js 1a8ea2f2fd01
-tm/js/src/utility/MakeOptionsUtility.js ac6863f17eb6
+tm/js/src/utility/MakeOptionsUtility.js 3f1a6801b785
 tm/js/src/utility/MakePointUtility.js 10656f636b08
 tm/js/src/utility/MakeRequestUtility.js 5c68108de666
 tm/js/src/utility/MakeResponseUtility.js e6fe699ed109
@@ -1415,7 +1415,7 @@ tm/py/pkg/utility/graphql.py d4f98635b652
 tm/py/pkg/utility/make_context.py 88acadd3dcc6
 tm/py/pkg/utility/make_error.py a4b8d3d9fbef
 tm/py/pkg/utility/make_fetch_def.py 76c9da656a32
-tm/py/pkg/utility/make_options.py fb3c00233865
+tm/py/pkg/utility/make_options.py d9eac3238029
 tm/py/pkg/utility/make_point.py cec8ff350c8b
 tm/py/pkg/utility/make_request.py 9835b18e665b
 tm/py/pkg/utility/make_response.py a0912bcd9cff
@@ -1673,7 +1673,7 @@ tm/rust/utility/jsonparse.rs 17f7ee7b908a
 tm/rust/utility/make_context.rs 04f34b592c9c
 tm/rust/utility/make_error.rs bab30335c69a
 tm/rust/utility/make_fetch_def.rs 8d1180855fe9
-tm/rust/utility/make_options.rs 46853606250c
+tm/rust/utility/make_options.rs e47603b0d5e3
 tm/rust/utility/make_point.rs edfe7a4de76b
 tm/rust/utility/make_request.rs fa9eeee6d176
 tm/rust/utility/make_response.rs 87ae886eda3b
@@ -2048,7 +2048,7 @@ tm/ts/src/utility/GraphqlUtility.ts bd8ce7cadbad
 tm/ts/src/utility/MakeContextUtility.ts 50caf1a75850
 tm/ts/src/utility/MakeErrorUtility.ts d97cd55e7381
 tm/ts/src/utility/MakeFetchDefUtility.ts 3db0a1c9a799
-tm/ts/src/utility/MakeOptionsUtility.ts a535860417bd
+tm/ts/src/utility/MakeOptionsUtility.ts 605d360924ab
 tm/ts/src/utility/MakePointUtility.ts 8a58549e7827
 tm/ts/src/utility/MakeRequestUtility.ts 1c327f62dffe
 tm/ts/src/utility/MakeResponseUtility.ts 0048e08c5db1

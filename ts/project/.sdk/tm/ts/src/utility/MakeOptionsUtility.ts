@@ -63,6 +63,7 @@ function makeOptions(ctx: Context) {
   opts = merge([{}, struct.clone(cfgopts), opts])
 
   try {
+    refuseStrayKeys(opts, optspec)
     opts = validate(opts, optspec)
   }
   catch (err: any) {
@@ -126,6 +127,29 @@ function makeOptions(ctx: Context) {
   cleanAddSensitive(cleanctx, settings(opts))
 
   return opts
+}
+
+// Before validate: the struct's own refusal prints the value without its
+// functions, so a misspelled callback key would go unnamed.
+function refuseStrayKeys(opts: any, optspec: any) {
+  const fspecs = optspec.feature || {}
+  for (const [name, fopts] of Object.entries<any>(opts.feature || {})) {
+    const spec = specMap(fspecs[name])
+    if (null == spec || spec['`$OPEN`'] || null == fopts || 'object' !== typeof fopts) {
+      continue
+    }
+    const stray = Object.keys(fopts)
+      .filter((k) => undefined !== fopts[k] && !Object.prototype.hasOwnProperty.call(spec, k))
+    if (0 < stray.length) {
+      throw new Error('Unexpected keys at field feature.' + name + ': ' + stray.join(', '))
+    }
+  }
+}
+
+
+function specMap(spec: any): any {
+  const alts = Array.isArray(spec) ? spec.slice('`$NOF`' === spec[0] ? 2 : 0) : [spec]
+  return alts.find((a: any) => null != a && 'object' === typeof a && !Array.isArray(a))
 }
 
 
