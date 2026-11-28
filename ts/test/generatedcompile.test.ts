@@ -8856,6 +8856,31 @@ type SecretsLane = {
   unrun?: (out: string) => string | null,
 }
 
+const HANKO_AUTH = `main: kit: info: security: { scheme: 'CookieAuth', type: 'apiKey', in: 'cookie',
+  name: 'hanko', prefix: '', alternatives: [[{ scheme: 'BearerTokenAuth', type: 'http', in: 'header',
+  name: 'Authorization', prefix: 'Bearer' }]] }
+main: kit: config: auth: { in: 'header', name: 'Authorization', prefix: 'Bearer' }`
+
+// The secrets suites whose redirect case runs in a lane of their own.
+const HANKO_LANES: SecretsLane[] = [
+  {
+    target: 'rb',
+    runner: 'test/feature/secrets/secrets_feature_test.rb',
+    command: () => {
+      const rb = toolchain('ruby')
+      return null == rb ? null : {
+        bin: rb, args: ['-Ilib', '-Itest', Path.join('test', 'feature', 'secrets', 'secrets_feature_test.rb')],
+        env: rubyEnv(),
+      }
+    },
+  },
+  {
+    target: 'lua',
+    runner: 'test/feature/secrets/secrets_feature_test.lua',
+    command: () => busted(['test/feature/secrets/secrets_feature_test.lua']),
+  },
+]
+
 const SECRETS_LANES: SecretsLane[] = [
   {
     target: 'ts',
@@ -8990,6 +9015,39 @@ describe('the secrets suite runs from a generated SDK', () => {
       exchangeRefused(lane.target, ran.out)
       authOff(lane.target, ran.out, 'option')
     })
+  }
+
+  // Hanko's definition lists a cookie first and a bearer token beside it, and
+  // the project sends the bearer token.
+  const hanko = [...SECRETS_LANES.filter((l) => ['ts', 'go', 'py', 'php'].includes(l.target)), ...HANKO_LANES]
+  for (const lane of hanko) {
+    test(lane.target + ': the secrets suite reads the placement config.auth gives over the definition',
+      async (t) => {
+        const clean = CLEAN_LANES.find((l) => l.target === lane.target)!
+        const cmd = null == clean.command() ? null : lane.command()
+        if (null == cmd) {
+          return t.skip('no usable ' + lane.target + ' toolchain here (' + clean.needs + ')')
+        }
+
+        const sdkroot = Path.join(tmp, lane.target + '-hanko')
+        await generateTo(lane.target, sdkroot, SECRETS_MODEL + '\n' + HANKO_AUTH,
+          ['test', 'log', 'secrets'])
+        const notready = null == clean.prepare ? null : clean.prepare(sdkroot)
+        ok(null == notready, lane.target + ': ' + notready)
+
+        const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+        if (ran.unlaunchable) {
+          return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+        }
+        const gap = UNUSABLE.find((re) => re.test(ran.out))
+        if (null != gap && !ran.ok) {
+          return t.skip(lane.target + ': toolchain present but not usable (' +
+            gap.source + '):\n' + tail(ran.out))
+        }
+        ok(ran.ok, 'the generated ' + lane.target + ' secrets suite FAILED under a config.auth ' +
+          'placement:\n' + tail(ran.out, 60))
+        Fs.rmSync(sdkroot, { recursive: true, force: true })
+      })
   }
 })
 
