@@ -7692,7 +7692,7 @@ main: kit: flow: BasicBadgeFlow: {
     const cmpdir = Path.join(SCAFFOLD, 'src', 'cmp')
     const pointed = sdkTargets().filter((t: string) =>
       existsSync(Path.join(cmpdir, t, 'TestDirect_' + t + '.ts')) &&
-      /\bpoints\b/.test(readFileSync(Path.join(cmpdir, t, 'TestDirect_' + t + '.ts'), 'utf8')))
+      /\bpoints\b|\bdirectPoint\(/.test(readFileSync(Path.join(cmpdir, t, 'TestDirect_' + t + '.ts'), 'utf8')))
     ok(10 < pointed.length, 'the targets whose direct test reads a point were not found')
 
     const missing: string[] = []
@@ -7829,7 +7829,7 @@ main: kit: flow: BasicBadgeFlow: {
     const cmpdir = Path.join(SCAFFOLD, 'src', 'cmp')
     const pointed = sdkTargets().filter((t: string) =>
       existsSync(Path.join(cmpdir, t, 'TestDirect_' + t + '.ts')) &&
-      /\bpoints\b/.test(readFileSync(Path.join(cmpdir, t, 'TestDirect_' + t + '.ts'), 'utf8')))
+      /\bpoints\b|\bdirectPoint\(/.test(readFileSync(Path.join(cmpdir, t, 'TestDirect_' + t + '.ts'), 'utf8')))
     const skipping = pointed.filter((t: string) => !['ts', 'js', 'go'].includes(t))
     ok(10 < skipping.length, 'the targets whose direct test reads a point were not found')
 
