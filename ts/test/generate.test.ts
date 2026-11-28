@@ -1211,6 +1211,11 @@ describe('generate', () => {
       strictEqual(out[t + '/LICENSE'], out['LICENSE'], t + ': the LICENSE is not the project\'s')
     }
     ok(out['LICENSE'].includes('Copyright (c) 2026 Voxgig'), out['LICENSE'].slice(0, 80))
+
+    // Every port follows a project-wide bump, as its manifest does.
+    const bumped = await generate(['go', 'php'], undefined, "main: kit: target: &: publish: version: '1.5.0'")
+    strictEqual(bumped['go/VERSION'], '1.5.0\n')
+    strictEqual(bumped['php/VERSION'], '1.5.0\n')
   })
 
 
