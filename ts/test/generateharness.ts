@@ -1236,8 +1236,6 @@ main: kit: flow: BasicTrackFlow: {
 `
 
 
-// emojihub's group lists first by a name it gives no example for, then by
-// no name; its load takes the name the list gives.
 const GROUP_ENTITY = `
 main: kit: entity: group: {
   alias: field: {}
@@ -1273,11 +1271,10 @@ main: kit: flow: BasicGroupFlow: {
 `
 
 
-// Live identities unlike the fixture's: by slug (venue), position (saying),
-// absent from listed records (pokemon), with no example (badge), an integer
-// (year), `_id` (box), only a model-added field (motto), route parts
-// (announcement); lists whose first route takes no binding (episode, track);
-// and a list whose first route has no example for its binding (group).
+// Live identities unlike the fixture's: by slug (venue), position (saying), absent
+// from listed records (pokemon), with no example (badge), an integer (year), `_id`
+// (box), only a model-added field (motto), route parts (announcement); lists whose
+// first route takes no binding (episode, track) or has no example for it (group).
 const LIVE_IDENTITY_ENTITIES = [
   identityEntity('venue', 'slug', [['id', 'INTEGER'], ['name', 'STRING'], ['slug', 'STRING']],
     identityPoint('/v1/venues', 'slug', 'hq')),

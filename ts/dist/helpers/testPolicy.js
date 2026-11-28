@@ -188,8 +188,7 @@ function liveRouteExamples(entity, opname, bound, pathBound = false) {
     }
     return [];
 }
-// A direct test's route: the primary when examples fill its required
-// parameters, else the first plain route they fill, else the primary.
+// A direct test's route: the primary if examples fill it, else the first they fill.
 function directPoint(entity, opname) {
     const points = entity?.op?.[opname]?.points;
     if (!Array.isArray(points) || 0 === points.length)
