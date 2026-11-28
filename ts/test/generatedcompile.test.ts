@@ -6632,6 +6632,13 @@ const CREDNAME_LANES: CredNameLane[] = [
 
 
 // std.debug.print reaches the lane on stderr, which `run` merges.
+// zig's summary counts a skipped test in its total: "N/M tests passed (K skipped)".
+function zigAllPassed(out: string): boolean {
+  const m = /\b(\d+)\/(\d+) tests passed(?: \((\d+) skipped\))?/.exec(out)
+  return null != m && 0 < Number(m[1]) && Number(m[1]) + Number(m[3] ?? 0) === Number(m[2])
+}
+
+
 function zigTest(filter: string) {
   const zig = toolchain('zig')
   if (null == zig) return null
@@ -12507,7 +12514,7 @@ const PAGING_STREAMING_LANES: {
     command: () => zigTest('feature '),
     // The runner names only failing tests; a run with every test passed
     // passed these.
-    passed: (out, name) => /\b([1-9]\d*)\/\1 tests passed/.test(out) && !out.includes(name + "' failed"),
+    passed: (out, name) => zigAllPassed(out) && !out.includes(name + "' failed"),
   },
 ]
 

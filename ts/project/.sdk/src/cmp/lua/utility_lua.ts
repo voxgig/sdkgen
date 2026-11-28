@@ -21,8 +21,9 @@ function formatLuaTable(obj: any, indent: number = 0): string {
   const padInner = '  '.repeat(indent + 1)
 
   if (Array.isArray(obj)) {
+    // A bare {} reads as a map; the struct port's marker keeps an empty list a list.
     if (obj.length === 0) {
-      return '{}'
+      return 'setmetatable({}, { __jsontype = "array" })'
     }
     const items = obj.map(v => padInner + formatLuaValue(v, indent + 1)).join(',\n')
     return `{\n${items},\n${pad}}`
