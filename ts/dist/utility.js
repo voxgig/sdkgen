@@ -11,6 +11,7 @@ exports.isAuthActive = isAuthActive;
 exports.resolveAuthPrefix = resolveAuthPrefix;
 exports.resolveAuthIn = resolveAuthIn;
 exports.resolveAuthName = resolveAuthName;
+exports.resolveAuthScheme = resolveAuthScheme;
 exports.credentialPlacement = credentialPlacement;
 exports.isAuthSuppressed = isAuthSuppressed;
 exports.resolveAuthExchange = resolveAuthExchange;
@@ -76,6 +77,25 @@ function resolveAuthName(model) {
         return String(security.name);
     }
     return 'Authorization';
+}
+// The definition's scheme the client's credential placement meets: the primary,
+// else the first lone alternative, preferring one whose prefix also matches.
+function resolveAuthScheme(model) {
+    const security = (0, apidef_1.getModelPath)(model, `main.${apidef_1.KIT}.info.security`, { only_active: false, required: false });
+    if (null == security)
+        return undefined;
+    const where = resolveAuthIn(model);
+    const name = resolveAuthName(model);
+    const prefix = resolveAuthPrefix(model).toLowerCase();
+    const same = (a, b) => 'header' === where ?
+        a.toLowerCase() === b.toLowerCase() : a === b;
+    const candidates = [security, ...(Array.isArray(security.alternatives) ?
+            security.alternatives.filter((set) => Array.isArray(set) && 1 === set.length)
+                .map((set) => set[0]) : [])]
+        .filter((c) => null != c && 'string' === typeof c.scheme);
+    const met = candidates.filter((c) => String(c.in || 'header').toLowerCase() === where && same(String(c.name || 'Authorization'), name));
+    const chosen = met.find((c) => String(c.prefix || '').toLowerCase() === prefix) ?? met[0];
+    return (chosen ?? security).scheme;
 }
 // Where the client sends the API key, when that is not the Authorization header.
 function credentialPlacement(model) {
