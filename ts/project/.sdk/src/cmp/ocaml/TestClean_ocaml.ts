@@ -592,7 +592,8 @@ let () =
           ("apikey", Str (canary_of "apikey"));
           ("feature", jo [
               ("secrets", jo [("active", Bool false); ("name", Str "ZZNAME-feat123");
-                              ("token", Str "ZZTOKEN-feat456")]);
+                              ("providers", ja [jo [("name", Str "static");
+                                                    ("token", Str "ZZTOKEN-feat456")]])]);
               ("rbac", jo [("active", Bool false);
                            ("rules", jo [("zztoken.load", Str "PLAINRULE-k7j5h3g1")])]);
               ("test", jo [("active", Bool false); ("entity", seeded)])]);

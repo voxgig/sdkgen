@@ -1045,13 +1045,16 @@ int main(void) {
   // name and id, is not read at all, and nor are rbac's rules, keyed by entity
   // and operation names.
   {
+    voxgig_value* providers = v_list();
+    voxgig_list_push(voxgig_as_list(providers),
+                     cmap(2, "name", v_str("static"), "token", v_str("ZZTOKEN-feat456")));
     ${Name}SDK* featured = ${ident}_sdk_new(offline(cmap(3,
       "apikey", v_str(CANARY_APIKEY),
       "feature", cmap(3,
         "secrets", cmap(3,
           "active", v_bool(false),
           "name", v_str("ZZNAME-feat123"),
-          "token", v_str("ZZTOKEN-feat456")),
+          "providers", providers),
         "rbac", cmap(2,
           "active", v_bool(false),
           "rules", cmap(1, "zztoken.load", v_str("PLAINRULE-k7j5h3g1"))),

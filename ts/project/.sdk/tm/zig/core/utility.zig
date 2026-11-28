@@ -959,11 +959,11 @@ pub fn make_options_util(ctx: *Context) E!Value {
             var names: std.ArrayList([]const u8) = .empty;
             var nit = fmapv.object.iterator();
             while (nit.next()) |kv| {
-                var listed = false;
+                var ordered = false;
                 for (feature_order.array.data.items) |g| {
-                    if (g == .string and std.mem.eql(u8, g.string, kv.key_ptr.*)) listed = true;
+                    if (g == .string and std.mem.eql(u8, g.string, kv.key_ptr.*)) ordered = true;
                 }
-                if (!listed) names.append(h.A(), kv.key_ptr.*) catch {};
+                if (!ordered) names.append(h.A(), kv.key_ptr.*) catch {};
             }
             std.mem.sort([]const u8, names.items, {}, mo_str_less);
             var has_test = false;

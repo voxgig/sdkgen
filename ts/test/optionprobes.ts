@@ -684,28 +684,31 @@ open Voxgig_struct
 open Sdk_types
 open Sdk_helpers
 
+let contains (s : string) (sub : string) : bool =
+  let n = String.length s and m = String.length sub in
+  let rec go i = i + m <= n && (String.sub s i m = sub || go (i + 1)) in
+  go 0
+
 let () =
   let opts = jo [("feature", jo [("retry", jo [("active", Bool true); ("retires", Num 5.0)])])] in
-  let has s = try ignore (Str.search_forward (Str.regexp_string "retires") s 0); true
-    with Not_found -> false in
+  let has s = contains s "retires" in
   (match Sdk_client.test_with Noval opts with
    | _ -> print_endline "option-probe: strict accepted unnamed"
    | exception Struct_error msg ->
      Printf.printf "option-probe: strict refused %s\n%!" (if has msg then "named" else "unnamed")
    | exception Sdk_error_exc e ->
      Printf.printf "option-probe: strict refused %s\n%!"
-       (if has (Sdk_error.msg e) then "named" else "unnamed"));
+       (if has (Sdk_error.message e) then "named" else "unnamed"));
   let copts = jo [("feature", jo [("debug", jo [("active", Bool true);
     ("onEnrty", vfunc1 (fun _ -> Noval))])])] in
-  let chas s = try ignore (Str.search_forward (Str.regexp_string "onEnrty") s 0); true
-    with Not_found -> false in
+  let chas s = contains s "onEnrty" in
   (match Sdk_client.test_with Noval copts with
    | _ -> print_endline "option-probe: callback accepted unnamed"
    | exception Struct_error msg ->
      Printf.printf "option-probe: callback refused %s\n%!" (if chas msg then "named" else "unnamed")
    | exception Sdk_error_exc e ->
      Printf.printf "option-probe: callback refused %s\n%!"
-       (if chas (Sdk_error.msg e) then "named" else "unnamed"));
+       (if chas (Sdk_error.message e) then "named" else "unnamed"));
   let client = Sdk_client.test_with Noval Noval in
   let on = List.exists (fun f -> f.f_name = "log") client.cl_features in
   Printf.printf "option-probe: default %s\n%!" (if on then "on" else "off")

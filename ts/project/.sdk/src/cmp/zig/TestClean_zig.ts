@@ -904,7 +904,10 @@ test "clean: a feature's name is read as a name" {
             .{ "secrets", h.jo(&.{
                 .{ "active", h.vbool(false) },
                 .{ "name", h.vstr("ZZNAME-feat123") },
-                .{ "token", h.vstr("ZZTOKEN-feat456") },
+                .{ "providers", h.ja(&.{h.jo(&.{
+                    .{ "name", h.vstr("static") },
+                    .{ "token", h.vstr("ZZTOKEN-feat456") },
+                })}) },
             }) },
             .{ "rbac", h.jo(&.{
                 .{ "active", h.vbool(false) },

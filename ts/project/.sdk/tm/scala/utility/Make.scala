@@ -467,13 +467,22 @@ object MakeOptions {
       val names = new ArrayList[String]()
       if (fmap != null) fmap.keySet().forEach(n => if (!featureorder.contains(n)) names.add(n))
       java.util.Collections.sort(names)
+      val rest = new ArrayList[Object]()
       if (names.contains("test")) {
-        featureorder.add("test")
+        rest.add("test")
         val nit = names.iterator()
-        while (nit.hasNext) { val n = nit.next(); if ("test" != n) featureorder.add(n) }
+        while (nit.hasNext) { val n = nit.next(); if ("test" != n) rest.add(n) }
       } else {
-        featureorder.addAll(names)
+        rest.addAll(names)
       }
+      // Station's transport wrap sits just outside the base transport, so a
+      // map-form activation hoists it to just after test, or first.
+      val si = rest.indexOf("station")
+      if (0 <= si) {
+        rest.remove(si)
+        rest.add(rest.indexOf("test") + 1, "station")
+      }
+      featureorder.addAll(rest)
     }
 
     val derived = new LinkedHashMap[String, Object]()

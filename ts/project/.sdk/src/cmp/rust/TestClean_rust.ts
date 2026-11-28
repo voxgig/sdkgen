@@ -1020,7 +1020,10 @@ fn clean_reads_a_feature_name_as_a_name() {
                     jo(vec![
                         ("active", Value::Bool(false)),
                         ("name", Value::str("ZZNAME-feat123")),
-                        ("token", Value::str("ZZTOKEN-feat456")),
+                        ("providers", Value::list(vec![jo(vec![
+                            ("name", Value::str("static")),
+                            ("token", Value::str("ZZTOKEN-feat456")),
+                        ])])),
                     ]),
                 ),
                 (
