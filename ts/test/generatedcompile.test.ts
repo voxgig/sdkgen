@@ -7973,6 +7973,17 @@ function cppTsanUnusable(ran: Run): string | null {
 }
 
 
+// A ThreadSanitizer binary killed by a memory fault before it said anything:
+// where ASLR still reaches its shadow memory, that is the platform, not a race.
+const CPP_TSAN_SIGNAL = /was killed by (SIGSEGV|SIGBUS)\b/
+const CPP_TSAN_ANY = /WARNING: ThreadSanitizer|FATAL: ThreadSanitizer|ThreadSanitizer: CHECK failed/
+
+function cppTsanSignalled(ran: Run): string | null {
+  if (ran.ok || ran.timedOut || CPP_TSAN_ANY.test(ran.out)) return null
+  return CPP_TSAN_SIGNAL.exec(ran.out)?.[1] ?? null
+}
+
+
 // ThreadSanitizer keeps its shadow memory at fixed addresses, which the high
 // address randomisation of recent Linux kernels can hand the binary first: the
 // runtime then stops with "unexpected memory mapping" or, now and then, dies
@@ -7998,12 +8009,16 @@ function cppConcurrency(sdkroot: string, make: Command): SuiteRun {
   let why = 'the compiler has no ThreadSanitizer'
   if (tsan.ok) {
     const [tsanBin, tsanArgs] = cppTsanLaunch(bin)
-    const ran = run(tsanBin, tsanArgs, sdkroot, {
+    const tsanRun = () => run(tsanBin, tsanArgs, sdkroot, {
       ...env,
       TSAN_OPTIONS: 'halt_on_error=1 suppressions=tsan.supp',
       [CPP_ROUNDS_ENV]: CPP_TSAN_ROUNDS,
     }, CPP_CONCURRENCY_TIMEOUT_MS)
-    const unusable = cppTsanUnusable(ran)
+    let ran = tsanRun()
+    if (null != cppTsanSignalled(ran)) ran = tsanRun()
+    const signal = cppTsanSignalled(ran)
+    const unusable = null == signal ? cppTsanUnusable(ran)
+      : 'the ThreadSanitizer binary was killed by ' + signal + ' twice with no report'
     if (null == unusable) return { build: 'tsan', ran }
     why = unusable
   }
@@ -8352,6 +8367,22 @@ describe('the cpp concurrency lane', () => {
   })
 
 
+  test('takes a memory fault with no ThreadSanitizer output as the platform', () => {
+    const killed = (signal: string) => 'test/concurrency_test.out was killed by ' + signal
+    const verdicts: [string, Run, string | null][] = [
+      ['a bare SIGSEGV', failed(killed('SIGSEGV')), 'SIGSEGV'],
+      ['a bare SIGBUS', failed('  round 3\n' + killed('SIGBUS')), 'SIGBUS'],
+      ['a SIGSEGV after a race report', failed(RACE + '\n' + killed('SIGSEGV')), null],
+      ['a SIGSEGV after a runtime fatal', failed(MAPPING + '\n' + killed('SIGSEGV')), null],
+      ['a heap-corruption abort', failed('free(): invalid pointer\n' + killed('SIGABRT')), null],
+      ['a failed check', failed('  FAIL [x]: round 0 threw: boom'), null],
+      ['a timeout', { ...failed(killed('SIGSEGV')), timedOut: true }, null],
+      ['a pass', { ...failed(PASSED), ok: true }, null],
+    ]
+    for (const [name, ran, want] of verdicts) strictEqual(cppTsanSignalled(ran), want, name)
+  })
+
+
   // Stand-ins for make write a shell script in place of the binary:
   // `sanitized` for a ThreadSanitizer build once `onTsan` has run, and a
   // passing one otherwise. The lane's own command and exec run them.
@@ -8404,6 +8435,17 @@ describe('the cpp concurrency lane', () => {
 
     const raced = standIn('raced', 'echo "' + RACE + '" >&2; exit 66')
     deepStrictEqual([raced.build, raced.ran.ok], ['tsan', false], raced.ran.out)
+
+    const faultOnce = standIn('faultonce',
+      'if [ -e faulted ]; then echo "' + PASSED + '"; else touch faulted; kill -SEGV $$; fi')
+    deepStrictEqual([faultOnce.build, faultOnce.ran.ok], ['tsan', true], faultOnce.ran.out)
+
+    const faulting = standIn('faulting', 'kill -SEGV $$')
+    deepStrictEqual([faulting.build, faulting.ran.ok], ['plain', true], faulting.ran.out)
+    ok(/killed by SIGSEGV twice with no report/.test(faulting.why ?? ''), String(faulting.why))
+
+    const reported = standIn('reported', 'echo "' + RACE + '" >&2; kill -SEGV $$')
+    deepStrictEqual([reported.build, reported.ran.ok], ['tsan', false], reported.ran.out)
 
     const broken = [
       'error: expected primary-expression',
