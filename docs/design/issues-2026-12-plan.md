@@ -303,6 +303,23 @@ Issues: #511, #269, #398, #532. Size: M.
 Depends on apidef for #269 and on file-handling-0 for #398. #220 is out
 (DQ12).
 
+Status after WP03. #511 and #532 are done (the shared `opRequestShape`
+rule and the go emitter, pinned in `ts/test/entitytypes.test.ts` across
+all sixteen emitters). #269 stays open: apidef 8.25.5 publishes `rs` as a
+media descriptor (`kind`, `media`, `binary`, `alternatives`) with no
+required list and no nullability, and merges request and response schemas
+into one record-wide `r` and one `t` per field, so the response facts do
+not reach the model. The apidef request is to add, on each point whose
+success response is JSON, the record schema's facts after the envelope
+unwrap the field pass already applies: `rs: { kind: "json", media:
+"application/json", required: ["id", "url"], nullable: ["title"] }`. The
+sdkgen half then makes a record field required where every load and list
+point's `rs.required` names it, and nullable where any `rs.nullable` does.
+#398 stays open: the model has what the typing needs (`fo: binary` on the
+field, `rb.kind` and `rb.fields[].binary` on the point), but no target
+encodes a multipart or form body yet (the file plan's Phase 1 codecs), so a
+bytes type would compile a call that sends the value as JSON.
+
 ### WP04. The generator and the packages (T3)
 
 Issues: #509, #506, #507, #432, #505, #512, #392, #530. Size: L.
