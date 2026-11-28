@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::core::context::Context;
-use crate::core::helpers::{call_vfn, getp, jo, setp, to_int};
+use crate::core::helpers::{getp, jo, setp, to_int};
 use crate::core::types::{Feature, OutVal};
 use crate::feature::support::*;
 use crate::utility::voxgigstruct::Value;
@@ -86,7 +86,8 @@ impl MetricsFeature {
                 setp(&ops, k, b.record());
             }
             let counters = jo(vec![("total", self.total.record()), ("ops", ops)]);
-            call_vfn(&sink, &ctx.util().clean(ctx, &counters));
+            // A sink's panic never changes the operation's outcome.
+            call_sink(&sink, &ctx.util().clean(ctx, &counters));
         }
     }
 }

@@ -99,7 +99,12 @@ private:
       for (const auto& entry : ops) map_put(opsv, entry.first, entry.second.value());
       Value counters = ctx->utility->clean(ctx, vmap({{"total", total.value()}, {"ops", opsv}}));
       vs::Injection inj(Value::undef(), Value::undef());
-      sink.as_injector()(inj, vlist({counters}), std::string(""), Value::undef());
+      // A failing sink never changes the operation's outcome.
+      try {
+        sink.as_injector()(inj, vlist({counters}), std::string(""), Value::undef());
+      }
+      catch (...) {
+      }
     }
   }
 

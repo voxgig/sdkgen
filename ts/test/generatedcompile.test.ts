@@ -12006,7 +12006,8 @@ describe('probes driven through a generated SDK', () => {
     }
 
     // An update finds its record by the route's parameters as a load does,
-    // a default span id is W3C trace context, and the metrics sink is called.
+    // a default span id is W3C trace context, the metrics sink is called, and
+    // a failing metrics or audit sink leaves the operation's outcome alone.
     if (null == lane.label) {
       test(lane.target + ': the test, telemetry and metrics features do what their reference says',
         async (t) => {
@@ -12014,7 +12015,7 @@ describe('probes driven through a generated SDK', () => {
           if (null != missing) return t.skip(missing)
           ok(null != OBSERVE_PROBES[probeKey], lane.target + ': no observe probe')
 
-          const sdkroot = await sdkFor(lane.target, ['test', 'log', 'telemetry', 'metrics'], OBSERVE_MODEL)
+          const sdkroot = await sdkFor(lane.target, ['test', 'log', 'telemetry', 'metrics', 'audit'], OBSERVE_MODEL)
           const ran = lane.exec(sdkroot, nestedTestEnv(), writer(sdkroot),
             { name: 'observe', source: OBSERVE_PROBES })
 
@@ -12024,7 +12025,7 @@ describe('probes driven through a generated SDK', () => {
 
           ok(ran.ok, lane.target + ': the observe probe failed:\n' + tail(ran.out, 60))
           const found = observeOutcomes(ran.out)
-          deepStrictEqual({ match: found.match, sink: found.sink }, OBSERVE_EXPECT,
+          deepStrictEqual({ match: found.match, sink: found.sink, throwing: found.throwing }, OBSERVE_EXPECT,
             lane.target + ' probe output:\n' + tail(ran.out))
           strictEqual(found.spans.length, 2, lane.target + ': not one span per operation:\n' +
             tail(ran.out))

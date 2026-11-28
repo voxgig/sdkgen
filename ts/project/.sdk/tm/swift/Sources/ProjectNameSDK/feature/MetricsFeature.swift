@@ -97,13 +97,14 @@ public final class MetricsFeature: BaseFeature {
     bump(total, ok, dur)
     bump(op, ok, dur)
 
-    if let sink = gp(options, "sink").asNative as? (VMap) -> Void {
+    // A sink may throw; its failure never changes the operation's outcome.
+    if let sink = gp(options, "sink").asNative as? (VMap) throws -> Void {
       let opsOut = VMap()
       for (k, b) in ops { opsOut.entries[k] = .map(b.record()) }
       let raw = VMap()
       raw.entries["total"] = .map(total.record())
       raw.entries["ops"] = .map(opsOut)
-      sink(fclean(ctx, raw))
+      try? sink(fclean(ctx, raw))
     }
   }
 

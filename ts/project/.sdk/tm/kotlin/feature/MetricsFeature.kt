@@ -90,8 +90,12 @@ class MetricsFeature : BaseFeature("metrics", "0.0.1", true) {
       }
       val raw: MutableMap<String, Any?> = linkedMapOf("total" to this.total.record(), "ops" to ops)
       @Suppress("UNCHECKED_CAST")
-      (sink as Consumer<MutableMap<String, Any?>>).accept(
-        Helpers.toMapAny(ctx.utility?.clean?.invoke(ctx, raw)) ?: raw)
+      val counters = Helpers.toMapAny(ctx.utility?.clean?.invoke(ctx, raw)) ?: raw
+      // A failing sink never changes the operation's outcome.
+      try {
+        (sink as Consumer<MutableMap<String, Any?>>).accept(counters)
+      } catch (e: Exception) {
+      }
     }
   }
 

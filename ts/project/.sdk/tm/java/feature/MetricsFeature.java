@@ -122,7 +122,11 @@ public class MetricsFeature extends BaseFeature {
         Map<String, Object> cleaned = Helpers.toMapAny(ctx.utility.clean.apply(ctx, counters));
         counters = cleaned == null ? counters : cleaned;
       }
-      ((Consumer<Map<String, Object>>) this.options.get("sink")).accept(counters);
+      // A failing sink never changes the operation's outcome.
+      try {
+        ((Consumer<Map<String, Object>>) this.options.get("sink")).accept(counters);
+      } catch (RuntimeException e) {
+      }
     }
   }
 

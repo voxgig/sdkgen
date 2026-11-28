@@ -109,8 +109,13 @@ class MetricsFeature extends BaseFeature("metrics", "0.0.1", true) {
         val cleaned =
           if (ctx.utility == null || ctx.utility.clean == null) null
           else Helpers.toMapAny(ctx.utility.clean(ctx, raw))
-        c.asInstanceOf[java.util.function.Consumer[JMap[String, Object]]]
-          .accept(if (cleaned == null) raw else cleaned)
+        // A failing sink never changes the operation's outcome.
+        try {
+          c.asInstanceOf[java.util.function.Consumer[JMap[String, Object]]]
+            .accept(if (cleaned == null) raw else cleaned)
+        } catch {
+          case _: Exception =>
+        }
       case _ =>
     }
   }

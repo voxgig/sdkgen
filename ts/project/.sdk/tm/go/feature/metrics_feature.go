@@ -91,12 +91,12 @@ func (f *MetricsFeature) record(ctx *core.Context, ok bool) {
 	f.bump(f.Total, ok, dur)
 	f.bump(op, ok, dur)
 
-	if sink, ok := f.options["sink"].(func(map[string]any)); ok {
+	if f.options["sink"] != nil {
 		ops := map[string]any{}
 		for k, b := range f.Ops {
 			ops[k] = b.record()
 		}
-		sink(fclean(ctx, map[string]any{"total": f.Total.record(), "ops": ops}))
+		fsink(f.options["sink"], fclean(ctx, map[string]any{"total": f.Total.record(), "ops": ops}))
 	}
 }
 

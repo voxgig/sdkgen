@@ -108,7 +108,15 @@ public class MetricsFeature : BaseFeature
             {
                 ops[entry.Key] = entry.Value.Record();
             }
-            sink(Fclean(ctx, new Dictionary<string, object?> { ["total"] = Total.Record(), ["ops"] = ops }));
+            var counters = Fclean(ctx, new Dictionary<string, object?> { ["total"] = Total.Record(), ["ops"] = ops });
+            // A failing sink never changes the operation's outcome.
+            try
+            {
+                sink(counters);
+            }
+            catch (System.Exception)
+            {
+            }
         }
     }
 

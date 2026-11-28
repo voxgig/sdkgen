@@ -2,7 +2,7 @@
 use std::rc::Rc;
 
 use crate::core::context::Context;
-use crate::core::helpers::{call_vfn, getp, setp};
+use crate::core::helpers::{getp, setp};
 use crate::core::types::{Feature, OutVal};
 use crate::feature::support::*;
 use crate::utility::voxgigstruct::Value;
@@ -90,7 +90,7 @@ impl AuditFeature {
 
         let sink = getp(&self.options, "sink");
         if let Value::Func(_) = sink {
-            call_vfn(&sink, &record);
+            call_sink(&sink, &record);
         }
     }
 }

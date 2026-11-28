@@ -1,6 +1,7 @@
 // The test feature's update and patch, telemetry's default ids and the metrics
 // sink, through a generated SDK in test mode: `observe-probe: match <case>
-// <ok:id|status>`, then a `span` line per span and one `sink` line.
+// <ok:id|status>`, then a `span` line per span and one `sink` line, and a
+// `throwing` line for operations whose metrics and audit sinks both fail.
 
 // The extra model: an update and a patch under a parent, and a composite id.
 const OBSERVE_MODEL = `
@@ -81,10 +82,11 @@ type ObserveOut = {
   match: Record<string, string>
   spans: [string, string][]
   sink: { calls: number, count: number, err: number } | null
+  throwing: { calls: number, outcomes: string[] } | null
 }
 
 function observeOutcomes(out: string): ObserveOut {
-  const found: ObserveOut = { match: {}, spans: [], sink: null }
+  const found: ObserveOut = { match: {}, spans: [], sink: null, throwing: null }
   for (const m of out.matchAll(/observe-probe: match ([a-z]+) (\S+)/g)) {
     found.match[m[1]] = m[2]
   }
@@ -94,6 +96,10 @@ function observeOutcomes(out: string): ObserveOut {
   const sink = /observe-probe: sink (\d+) (\d+) (\d+)/.exec(out)
   if (null != sink) {
     found.sink = { calls: Number(sink[1]), count: Number(sink[2]), err: Number(sink[3]) }
+  }
+  const throwing = /observe-probe: throwing (\d+) (\S+) (\S+)/.exec(out)
+  if (null != throwing) {
+    found.throwing = { calls: Number(throwing[1]), outcomes: [throwing[2], throwing[3]] }
   }
   return found
 }
@@ -115,6 +121,7 @@ const OBSERVE_EXPECT = {
     stored: 'ok:c2',
   },
   sink: { calls: 2, count: 2, err: 1 },
+  throwing: { calls: 4, outcomes: ['ok:k1', 'ok:k1'] },
 }
 
 
@@ -150,6 +157,23 @@ const accessor = { kitten: 'Kitten', rate: 'Rate' }
   for (const span of spans) console.log('observe-probe: span ' + span.traceId + ' ' + span.spanId)
   const last = sinks[sinks.length - 1]
   console.log('observe-probe: sink ' + sinks.length + ' ' + last.total.count + ' ' + last.total.err)
+
+  let thrown = 0
+  const boom = () => { thrown++; throw new Error('sink failure') }
+  const failing = SDK.test({ entity: seed() }, { feature: {
+    metrics: { active: true, sink: boom },
+    audit: { active: true, sink: boom },
+  } })
+  const outcomes = []
+  for (let i = 0; i < 2; i++) {
+    try {
+      outcomes.push('ok:' + (await failing.Kitten().update({ id: 'k1', cat_id: 'c1', title: 'b' })).data().id)
+    }
+    catch (e) {
+      outcomes.push('threw')
+    }
+  }
+  console.log('observe-probe: throwing ' + thrown + ' ' + outcomes.join(' '))
 })()
 `
 
@@ -229,6 +253,16 @@ func TestObserveProbe(t *testing.T) {
 		total := sinks[len(sinks)-1]["total"].(map[string]any)
 		fmt.Printf("observe-probe: sink %d %v %v\n", len(sinks), total["count"], total["err"])
 	}
+
+	thrown := 0
+	boom := func(map[string]any) { thrown++; panic("sink failure") }
+	failing := sdk.TestSDK(map[string]any{"entity": observeSeed()}, map[string]any{"feature": map[string]any{
+		"metrics": map[string]any{"active": true, "sink": boom},
+		"audit":   map[string]any{"active": true, "sink": boom},
+	}})
+	o1 := observeOutcome(failing.Kitten(nil).Update(map[string]any{"id": "k1", "cat_id": "c1", "title": "b"}, nil))
+	o2 := observeOutcome(failing.Kitten(nil).Update(map[string]any{"id": "k1", "cat_id": "c1", "title": "b"}, nil))
+	fmt.Printf("observe-probe: throwing %d %s %s\n", thrown, o1, o2)
 }
 `
 
@@ -272,6 +306,22 @@ for span in spans:
 if sinks:
     total = sinks[-1]["total"]
     print("observe-probe: sink %d %d %d" % (len(sinks), total["count"], total["err"]))
+
+thrown = []
+
+
+def boom(_m):
+    thrown.append(1)
+    raise RuntimeError("sink failure")
+
+
+failing = DemoSDK.test({"entity": json.loads(SEED)}, {"feature": {
+    "metrics": {"active": True, "sink": boom},
+    "audit": {"active": True, "sink": boom},
+}})
+outcomes = [outcome(lambda: failing.Kitten(None).update({"id": "k1", "cat_id": "c1", "title": "b"}, None))
+            for _ in range(2)]
+print("observe-probe: throwing %d %s %s" % (len(thrown), outcomes[0], outcomes[1]))
 `
 
 
@@ -312,6 +362,17 @@ unless sinks.empty?
   total = sinks.last['total']
   puts "observe-probe: sink #{sinks.length} #{total['count']} #{total['err']}"
 end
+
+thrown = 0
+boom = ->(_m) { thrown += 1; raise 'sink failure' }
+failing = DemoSDK.test({ 'entity' => JSON.parse(SEED) }, { 'feature' => {
+  'metrics' => { 'active' => true, 'sink' => boom },
+  'audit' => { 'active' => true, 'sink' => boom },
+} })
+outcomes = 2.times.map do
+  outcome { failing.Kitten(nil).update({ 'id' => 'k1', 'cat_id' => 'c1', 'title' => 'b' }, nil) }
+end
+puts "observe-probe: throwing #{thrown} #{outcomes.join(' ')}"
 `
 
 
@@ -356,6 +417,21 @@ if (!empty($sinks)) {
     $total = end($sinks)['total'];
     echo 'observe-probe: sink ' . count($sinks) . ' ' . $total['count'] . ' ' . $total['err'] . "\n";
 }
+
+$thrown = 0;
+$boom = function ($m) use (&$thrown) {
+    $thrown++;
+    throw new \RuntimeException('sink failure');
+};
+$failing = DemoSDK::test(['entity' => $seed()], ['feature' => [
+    'metrics' => ['active' => true, 'sink' => $boom],
+    'audit' => ['active' => true, 'sink' => $boom],
+]]);
+$outcomes = [];
+for ($i = 0; $i < 2; $i++) {
+    $outcomes[] = $outcome(fn () => $failing->Kitten([])->update(['id' => 'k1', 'cat_id' => 'c1', 'title' => 'b'], null));
+}
+echo 'observe-probe: throwing ' . $thrown . ' ' . implode(' ', $outcomes) . "\n";
 `
 
 
@@ -399,6 +475,17 @@ if (@sinks) {
   my $total = $sinks[-1]{total};
   print 'observe-probe: sink ' . scalar(@sinks) . " $total->{count} $total->{err}\n";
 }
+
+my $thrown = 0;
+my $boom = sub { $thrown++; die "sink failure\n" };
+my $failing = DemoSDK->test({ entity => $seed->() }, { feature => {
+  metrics => { active => 1, sink => $boom },
+  audit => { active => 1, sink => $boom },
+} });
+my @outcomes = map {
+  outcome(sub { $failing->Kitten(undef)->update({ id => 'k1', cat_id => 'c1', title => 'b' }, undef) })
+} 1 .. 2;
+print "observe-probe: throwing $thrown @outcomes\n";
 `
 
 
@@ -475,6 +562,18 @@ ${OBSERVE_CASES.map(([name, ent, op, data]) => `    System.out.println("observe-
       Map<String, Object> total = (Map<String, Object>) sinks.get(sinks.size() - 1).get("total");
       System.out.println("observe-probe: sink " + sinks.size() + " " + total.get("count") + " " + total.get("err"));
     }
+
+    int[] thrown = {0};
+    Consumer<Map<String, Object>> boom = mm -> {
+      thrown[0]++;
+      throw new RuntimeException("sink failure");
+    };
+    DemoSDK failing = client(m("feature", m(
+      "metrics", m("active", true, "sink", boom),
+      "audit", m("active", true, "sink", boom))));
+    String o1 = outcome(() -> failing.kitten(null).update(m("id", "k1", "cat_id", "c1", "title", "b"), null));
+    String o2 = outcome(() -> failing.kitten(null).update(m("id", "k1", "cat_id", "c1", "title", "b"), null));
+    System.out.println("observe-probe: throwing " + thrown[0] + " " + o1 + " " + o2);
   }
 }
 `
@@ -535,6 +634,18 @@ ${OBSERVE_CASES.map(([name, ent, op, data]) => `    println("observe-probe: matc
       val total = sinks.last()["total"] as Map<*, *>
       println("observe-probe: sink " + sinks.size + " " + total["count"] + " " + total["err"])
     }
+
+    var thrown = 0
+    val boom = Consumer<MutableMap<String, Any?>> {
+      thrown++
+      throw RuntimeException("sink failure")
+    }
+    val failing = client(m("feature", m(
+      "metrics", m("active", true, "sink", boom),
+      "audit", m("active", true, "sink", boom))))
+    val o1 = outcome { failing.kitten(null).update(m("id", "k1", "cat_id", "c1", "title", "b"), null) }
+    val o2 = outcome { failing.kitten(null).update(m("id", "k1", "cat_id", "c1", "title", "b"), null) }
+    println("observe-probe: throwing " + thrown + " " + o1 + " " + o2)
   }
 }
 `
@@ -582,6 +693,18 @@ ${OBSERVE_CASES.map(([name, ent, op, data]) => `    println("observe-probe: matc
       val total = sinks.get(sinks.size - 1).get("total").asInstanceOf[JMap[String, Object]]
       println("observe-probe: sink " + sinks.size + " " + total.get("count") + " " + total.get("err"))
     }
+
+    var thrown = 0
+    val boom: Consumer[JMap[String, Object]] = _ => {
+      thrown += 1
+      throw new RuntimeException("sink failure")
+    }
+    val failing = client(m("feature", m(
+      "metrics", m("active", java.lang.Boolean.TRUE, "sink", boom),
+      "audit", m("active", java.lang.Boolean.TRUE, "sink", boom))))
+    val o1 = outcome(failing.kitten(null).update(m("id", "k1", "cat_id", "c1", "title", "b"), null))
+    val o2 = outcome(failing.kitten(null).update(m("id", "k1", "cat_id", "c1", "title", "b"), null))
+    println("observe-probe: throwing " + thrown + " " + o1 + " " + o2)
   }
 }
 `
@@ -650,6 +773,19 @@ ${OBSERVE_CASES.map(([name, ent, op, data]) => `        Console.WriteLine("obser
             var total = (Dictionary<string, object?>)sinks[^1]["total"]!;
             Console.WriteLine("observe-probe: sink " + sinks.Count + " " + total["count"] + " " + total["err"]);
         }
+
+        var thrown = 0;
+        Action<Dictionary<string, object?>> boom = _ =>
+        {
+            thrown++;
+            throw new InvalidOperationException("sink failure");
+        };
+        var failing = Client(M("feature", M(
+            "metrics", M("active", true, "sink", boom),
+            "audit", M("active", true, "sink", boom))));
+        var o1 = Outcome(() => failing.Kitten().Update(M("id", "k1", "cat_id", "c1", "title", "b"), null));
+        var o2 = Outcome(() => failing.Kitten().Update(M("id", "k1", "cat_id", "c1", "title", "b"), null));
+        Console.WriteLine("observe-probe: throwing " + thrown + " " + o1 + " " + o2);
     }
 }
 `
@@ -663,6 +799,8 @@ const SWIFT_LIT: Lit = {
 const SWIFT_PROBE = String.raw`import Foundation
 import XCTest
 @testable import DemoSdk
+
+struct ObserveSinkFailure: Error {}
 
 final class ObserveProbeTest: XCTestCase {
   func client(_ sdkopts: VMap?) -> DemoSDK {
@@ -704,6 +842,18 @@ ${OBSERVE_CASES.map(([name, ent, op, data]) => `    print("observe-probe: match 
       let total = gp(last, "total")
       print("observe-probe: sink \(sinks.count) " + stringify(gp(total, "count")) + " " + stringify(gp(total, "err")))
     }
+
+    var thrown = 0
+    let boom: (VMap) throws -> Void = { _ in
+      thrown += 1
+      throw ObserveSinkFailure()
+    }
+    let failing = client(vm(("feature", .map(vm(
+      ("metrics", .map(vm(("active", .bool(true)), ("sink", .nat(boom))))),
+      ("audit", .map(vm(("active", .bool(true)), ("sink", .nat(boom))))))))))
+    let o1 = outcome(failing.Kitten()) { try $0.update(vm(("id", .string("k1")), ("cat_id", .string("c1")), ("title", .string("b"))), nil) }
+    let o2 = outcome(failing.Kitten()) { try $0.update(vm(("id", .string("k1")), ("cat_id", .string("c1")), ("title", .string("b"))), nil) }
+    print("observe-probe: throwing \(thrown) \(o1) \(o2)")
   }
 }
 `
@@ -788,6 +938,21 @@ fn observe_probe() {
         println!("observe-probe: sink {} {} {}", calls,
             text(&getp(&total, "count")), text(&getp(&total, "err")));
     }
+
+    let thrown: Rc<std::cell::Cell<i64>> = Rc::new(std::cell::Cell::new(0));
+    let th = thrown.clone();
+    let boom = vfn(move |_m| {
+        th.set(th.get() + 1);
+        panic!("sink failure")
+    });
+    let failing = client(jo(vec![("feature", jo(vec![
+        ("metrics", jo(vec![("active", Value::Bool(true)), ("sink", boom.clone())])),
+        ("audit", jo(vec![("active", Value::Bool(true)), ("sink", boom)])),
+    ]))]));
+    let kitten = || jo(vec![("id", Value::str("k1")), ("cat_id", Value::str("c1")), ("title", Value::str("b"))]);
+    let o1 = outcome(failing.kitten(Value::Noval).update(kitten(), Value::Noval));
+    let o2 = outcome(failing.kitten(Value::Noval).update(kitten(), Value::Noval));
+    println!("observe-probe: throwing {} {} {}", thrown.get(), o1, o2);
 }
 `
 
@@ -820,6 +985,13 @@ static voxgig_value* sinks;
 static voxgig_value* keep(void* ud, voxgig_value* arg) {
   voxgig_list_push(voxgig_as_list((voxgig_value*)ud), voxgig_retain(arg));
   return v_undef();
+}
+
+// C has no exceptions: a failing sink counts the call and returns no value.
+static voxgig_value* boom(void* ud, voxgig_value* arg) {
+  (void)arg;
+  (*(int*)ud)++;
+  return NULL;
 }
 
 static const char* text(voxgig_value* v) {
@@ -876,6 +1048,22 @@ int main(void) {
     printf("observe-probe: sink %zu %s", kl->len, text(getp(total, "count")));
     printf(" %s\n", text(getp(total, "err")));
   }
+
+  static int thrown = 0;
+  DemoSDK* failing = client(cmap(1, "feature", cmap(2,
+    "metrics", cmap(2, "active", v_bool(true), "sink", vfn(boom, &thrown)),
+    "audit", cmap(2, "active", v_bool(true), "sink", vfn(boom, &thrown)))));
+  char o1[64];
+  char o2[64];
+  Entity* f1 = demo_kitten(failing, NULL);
+  err = NULL;
+  res = f1->vt->update(f1, cmap(3, "id", v_str("k1"), "cat_id", v_str("c1"), "title", v_str("b")), v_map(), &err);
+  outcome(o1, sizeof(o1), res, err);
+  Entity* f2 = demo_kitten(failing, NULL);
+  err = NULL;
+  res = f2->vt->update(f2, cmap(3, "id", v_str("k1"), "cat_id", v_str("c1"), "title", v_str("b")), v_map(), &err);
+  outcome(o2, sizeof(o2), res, err);
+  printf("observe-probe: throwing %d %s %s\n", thrown, o1, o2);
   return 0;
 }
 `
@@ -884,6 +1072,7 @@ int main(void) {
 const CPP_PROBE = String.raw`
 #include <functional>
 #include <iostream>
+#include <stdexcept>
 #include <string>
 
 #include "harness.hpp"
@@ -963,6 +1152,21 @@ int main() {
     std::cout << "observe-probe: sink " << sinks.as_list()->size() << " " << text(getp(total, "count"))
               << " " << text(getp(total, "err")) << std::endl;
   }
+
+  int thrown = 0;
+  vs::Injector boomfn = [&thrown](vs::Injection&, const Value&, const std::string&, const Value&) -> Value {
+    thrown++;
+    throw std::runtime_error("sink failure");
+  };
+  Value boom(boomfn);
+  auto failing = client(vmap({{"feature", vmap({
+    {"metrics", vmap({{"active", Value(true)}, {"sink", boom}})},
+    {"audit", vmap({{"active", Value(true)}, {"sink", boom}})},
+  })}}));
+  auto kitten = []() { return vmap({{"id", Value("k1")}, {"cat_id", Value("c1")}, {"title", Value("b")}}); };
+  std::string o1 = outcome([&]() { return failing->kitten()->update(kitten(), vmap()); });
+  std::string o2 = outcome([&]() { return failing->kitten()->update(kitten(), vmap()); });
+  std::cout << "observe-probe: throwing " << thrown << " " << o1 << " " << o2 << std::endl;
   return 0;
 }
 `
@@ -1011,6 +1215,16 @@ const CLOJURE_PROBE = String.raw`
   (when (seq @sinks)
     (let [total (vs/getprop (last @sinks) "total")]
       (println (str "observe-probe: sink " (count @sinks) " " (vs/getprop total "count") " " (vs/getprop total "err"))))))
+
+(let [thrown (atom 0)
+      boom (fn [_] (swap! thrown inc) (throw (RuntimeException. "sink failure")))
+      sdk (client (vs/jm "feature" (vs/jm
+                    "metrics" (vs/jm "active" true "sink" boom)
+                    "audit" (vs/jm "active" true "sink" boom))))
+      run #(outcome (fn [] (e-kitten/update (api/kitten sdk nil) (vs/jm "id" "k1" "cat_id" "c1" "title" "b") nil)))
+      o1 (run)
+      o2 (run)]
+  (println (str "observe-probe: throwing " @thrown " " o1 " " o2)))
 `
 
 
@@ -1053,6 +1267,16 @@ if #sinks > 0 then
   local total = sinks[#sinks].total
   print("observe-probe: sink " .. #sinks .. " " .. string.format("%d %d", total.count, total.err))
 end
+
+local thrown = 0
+local function boom() thrown = thrown + 1; error("sink failure") end
+local failing = client({ feature = {
+  metrics = { active = true, sink = boom },
+  audit = { active = true, sink = boom },
+} })
+local o1 = outcome(failing:Kitten({}):update({ id = "k1", cat_id = "c1", title = "b" }, nil))
+local o2 = outcome(failing:Kitten({}):update({ id = "k1", cat_id = "c1", title = "b" }, nil))
+print("observe-probe: throwing " .. thrown .. " " .. o1 .. " " .. o2)
 `
 
 
@@ -1113,6 +1337,20 @@ defmodule Demo.ObserveProbeTest do
       total = S.getprop(S.getelem(sinks, S.size(sinks) - 1), "total")
       IO.puts("observe-probe: sink #{S.size(sinks)} #{S.getprop(total, "count")} #{S.getprop(total, "err")}")
     end
+
+    thrown = :counters.new(1, [])
+    boom = fn _ ->
+      :counters.add(thrown, 1, 1)
+      raise "sink failure"
+    end
+    failing = client(S.jm(["feature", S.jm([
+      "metrics", S.jm(["active", true, "sink", boom]),
+      "audit", S.jm(["active", true, "sink", boom])
+    ])]))
+    run = fn -> outcome(fn -> Demo.Entity.Kitten.update(Demo.kitten(failing), S.jm(["id", "k1", "cat_id", "c1", "title", "b"])) end) end
+    o1 = run.()
+    o2 = run.()
+    IO.puts("observe-probe: throwing #{:counters.get(thrown, 1)} #{o1} #{o2}")
   end
 end
 `
@@ -1162,11 +1400,22 @@ let () =
    with Sdk_error_exc _ -> ());
   List.iter (fun span ->
       Printf.printf "observe-probe: span %s %s\n%!" (text (getp span "traceId")) (text (getp span "spanId"))) !spans;
-  match List.rev !sinks with
+  (match List.rev !sinks with
   | last :: _ ->
     let total = getp last "total" in
     Printf.printf "observe-probe: sink %d %s %s\n%!" (List.length !sinks) (text (getp total "count")) (text (getp total "err"))
-  | [] -> ()
+  | [] -> ());
+
+  let thrown = ref 0 in
+  let boom = vfunc1 (fun _ -> incr thrown; failwith "sink failure") in
+  let failing = client (jo [("feature", jo [
+      ("metrics", jo [("active", Bool true); ("sink", boom)]);
+      ("audit", jo [("active", Bool true); ("sink", boom)])])]) in
+  let run () = outcome (fun () -> (Sdk_client.kitten failing Noval).e_update
+                           (jo [("id", Str "k1"); ("cat_id", Str "c1"); ("title", Str "b")]) (empty_map ())) in
+  let o1 = run () in
+  let o2 = run () in
+  Printf.printf "observe-probe: throwing %d %s %s\n%!" !thrown o1 o2
 `
 
 
@@ -1205,6 +1454,14 @@ fn outcome(res: anytype) []const u8 {
     };
 }
 
+var thrown: usize = 0;
+
+// Zig has no exceptions: a failing sink counts the call and returns an error.
+fn boom(_: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
+    thrown += 1;
+    return error.SinkFailure;
+}
+
 test "observe probe" {
 ${OBSERVE_CASES.map(([name, ent, op, data]) => `    std.debug.print("observe-probe: match ${name} {s}\\n", .{outcome(client(vnull()).${ent}(vnull()).${op}(${lit(data, ZIG_LIT)}, h.omap()))});`).join('\n')}
 
@@ -1228,6 +1485,15 @@ ${OBSERVE_CASES.map(([name, ent, op, data]) => `    std.debug.print("observe-pro
         const total = h.getp(sinks.at(sinks.len() - 1), "total");
         std.debug.print("observe-probe: sink {d} {s} {s}\n", .{ sinks.len(), text(h.getp(total, "count")), text(h.getp(total, "err")) });
     }
+
+    const boomv = h.callable(@ptrCast(&thrown), boom);
+    const failing = client(h.jo(&.{.{ "feature", h.jo(&.{
+        .{ "metrics", h.jo(&.{ .{ "active", h.vbool(true) }, .{ "sink", boomv } }) },
+        .{ "audit", h.jo(&.{ .{ "active", h.vbool(true) }, .{ "sink", boomv } }) },
+    }) }}));
+    const o1 = outcome(failing.kitten(vnull()).update(h.jo(&.{ .{ "id", h.vstr("k1") }, .{ "cat_id", h.vstr("c1") }, .{ "title", h.vstr("b") } }), h.omap()));
+    const o2 = outcome(failing.kitten(vnull()).update(h.jo(&.{ .{ "id", h.vstr("k1") }, .{ "cat_id", h.vstr("c1") }, .{ "title", h.vstr("b") } }), h.omap()));
+    std.debug.print("observe-probe: throwing {d} {s} {s}\n", .{ thrown, o1, o2 });
 }
 `
 
