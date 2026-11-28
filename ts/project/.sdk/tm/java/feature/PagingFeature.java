@@ -263,6 +263,9 @@ public class PagingFeature extends BaseFeature {
     String base = ctx.spec != null ? ctx.spec.base
         : ctx.options != null && ctx.options.get("base") instanceof String
             ? (String) ctx.options.get("base") : "";
+    if (paging.get("next") instanceof String && ctx.spec != null) {
+      paging.put("next", resolve((String) paging.get("next"), ctx.spec.url));
+    }
     if (paging.get("next") instanceof String && foreign((String) paging.get("next"), base)) {
       paging.put("foreign", paging.remove("next"));
     }
@@ -326,6 +329,66 @@ public class PagingFeature extends BaseFeature {
   static boolean foreign(String link, String base) {
     String origin = origin(link);
     return !origin.isEmpty() && !origin.equals(origin(base));
+  }
+
+  private static final Pattern SCHEME =
+      Pattern.compile("^[a-z][a-z0-9+.-]*:", Pattern.CASE_INSENSITIVE);
+
+  // RFC 3986 reference resolution against the URL of the request that
+  // returned the link, by hand: java.net.URI resolves a query-only reference
+  // by RFC 2396 and drops the last path segment. A link on that URL's origin
+  // comes back as its path and query; an absolute link is left as it is.
+  static String resolve(String link, String url) {
+    if (url == null || url.isEmpty() || SCHEME.matcher(link).find()) {
+      return link;
+    }
+    link = link.split("#", 2)[0];
+    Matcher om = ORIGIN.matcher(url);
+    String origin = om.find() ? om.group() : "";
+    if (link.startsWith("//")) {
+      return origin.isEmpty() ? link : origin.split(":", 2)[0] + ":" + link;
+    }
+    String[] from = url.substring(origin.length()).split("#", 2)[0].split("\\?", 2);
+    String[] ref = link.split("\\?", 2);
+    String path;
+    String query;
+    if (ref[0].isEmpty()) {
+      path = from[0];
+      query = link.contains("?") ? (ref.length > 1 ? ref[1] : "") : (from.length > 1 ? from[1] : null);
+    } else {
+      query = link.contains("?") ? (ref.length > 1 ? ref[1] : "") : null;
+      String merged = ref[0];
+      if (!merged.startsWith("/")) {
+        int k = from[0].lastIndexOf('/');
+        merged = (k < 0 ? "" : from[0].substring(0, k + 1)) + merged;
+      }
+      path = removeDots(merged);
+    }
+    if (!path.startsWith("/")) {
+      path = "/" + path;
+    }
+    return query == null ? path : path + "?" + query;
+  }
+
+  // RFC 3986 section 5.2.4.
+  static String removeDots(String path) {
+    boolean abs = path.startsWith("/");
+    String[] segs = path.split("/", -1);
+    java.util.ArrayList<String> out = new java.util.ArrayList<>();
+    for (int i = abs ? 1 : 0; i < segs.length; i++) {
+      String seg = segs[i];
+      if (".".equals(seg) || "..".equals(seg)) {
+        if ("..".equals(seg) && !out.isEmpty()) {
+          out.remove(out.size() - 1);
+        }
+        if (i == segs.length - 1) {
+          out.add("");
+        }
+      } else {
+        out.add(seg);
+      }
+    }
+    return (abs ? "/" : "") + String.join("/", out);
   }
 
   // The request goes to the link's path and query, on the SDK's own origin.

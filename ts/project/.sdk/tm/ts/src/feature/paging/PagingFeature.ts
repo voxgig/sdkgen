@@ -147,6 +147,9 @@ class PagingFeature extends BaseFeature {
 
     // A link to another origin is recorded, never followed, and ends the walk.
     const base = null == ctx.spec ? ctx.options?.base : ctx.spec.base
+    if (null != paging.next) {
+      paging.next = this._resolve(paging.next, ctx.spec?.url)
+    }
     if (null != paging.next && this._foreign(paging.next, base)) {
       paging.foreign = paging.next
       paging.next = undefined
@@ -228,6 +231,26 @@ class PagingFeature extends BaseFeature {
   _foreign(this: any, link: any, base: any): boolean {
     const origin = this._origin(link)
     return '' !== origin && origin !== this._origin(base)
+  }
+
+
+  // RFC 3986 reference resolution against the URL of the request that
+  // returned the link. A link on that URL's origin comes back as its path and
+  // query; an absolute link is left as the server wrote it.
+  _resolve(this: any, link: string, url: any): string {
+    if ('string' !== typeof url || '' === url || /^[a-z][a-z0-9+.-]*:/i.test(link)) {
+      return link
+    }
+    const bare = '' === this._origin(url)
+    const holder = 'http://placeholder.invalid'
+    try {
+      const from = new URL(bare ? holder + (url.startsWith('/') ? '' : '/') + url : url)
+      const out = new URL(link, from)
+      return out.origin === from.origin ? out.pathname + out.search : out.href
+    }
+    catch (_e) {
+      return link
+    }
   }
 
 

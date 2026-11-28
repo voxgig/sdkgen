@@ -1325,6 +1325,67 @@ let paging_unescape (s : string) : string =
   done;
   Buffer.contents b
 
+let paging_has_scheme (s : string) : bool =
+  let n = String.length s in
+  let is_alpha c = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') in
+  let is_scheme c = is_alpha c || (c >= '0' && c <= '9') || c = '+' || c = '.' || c = '-' in
+  if n = 0 || not (is_alpha s.[0]) then false
+  else begin
+    let i = ref 1 in
+    while !i < n && is_scheme s.[!i] do incr i done;
+    !i < n && s.[!i] = ':'
+  end
+
+let paging_cut (s : string) (c : char) : string * string option =
+  match String.index_opt s c with
+  | Some k -> (String.sub s 0 k, Some (String.sub s (k + 1) (String.length s - k - 1)))
+  | None -> (s, None)
+
+(* RFC 3986 section 5.2.4. *)
+let paging_remove_dots (path : string) : string =
+  let abs = String.length path > 0 && path.[0] = '/' in
+  let segs = String.split_on_char '/' path in
+  let segs = if abs then List.tl segs else segs in
+  let n = List.length segs in
+  let step (i, acc) seg =
+    let acc =
+      if seg = "." || seg = ".." then begin
+        let acc = if seg = ".." then (match acc with _ :: tl -> tl | [] -> []) else acc in
+        if i = n - 1 then "" :: acc else acc
+      end else seg :: acc in
+    (i + 1, acc) in
+  let out = List.rev (snd (List.fold_left step (0, []) segs)) in
+  (if abs then "/" else "") ^ String.concat "/" out
+
+(* RFC 3986 reference resolution against the URL of the request that returned
+ * the link, by hand: the standard library has no resolver. A link on that
+ * URL's origin comes back as its path and query; an absolute link is left as
+ * it is. *)
+let paging_resolve (link : string) (url : string) : string =
+  if url = "" || paging_has_scheme link then link
+  else begin
+    let link = fst (paging_cut link '#') in
+    let on = paging_origin_len url in
+    if String.length link >= 2 && String.sub link 0 2 = "//" then
+      (if on = 0 then link else fst (paging_cut url ':') ^ ":" ^ link)
+    else begin
+      let from = fst (paging_cut (String.sub url on (String.length url - on)) '#') in
+      let (bpath, bquery) = paging_cut from '?' in
+      let (rpath, rquery) = paging_cut link '?' in
+      let (path, query) =
+        if rpath = "" then (bpath, (match rquery with Some _ -> rquery | None -> bquery))
+        else if rpath.[0] = '/' then (paging_remove_dots rpath, rquery)
+        else begin
+          let dir = match String.rindex_opt bpath '/' with
+            | Some k -> String.sub bpath 0 (k + 1)
+            | None -> "" in
+          (paging_remove_dots (dir ^ rpath), rquery)
+        end in
+      let path = if String.length path > 0 && path.[0] = '/' then path else "/" ^ path in
+      match query with Some q -> path ^ "?" ^ q | None -> path
+    end
+  end
+
 (* The request goes to the link's path and query, on the SDK's own origin. *)
 let paging_follow (spec : spec) (next : string) : unit =
   let skip = paging_origin_len next in
@@ -1486,6 +1547,9 @@ let paging_feature () : feature =
              let base = match ctx.c_spec with
                | Some sp -> sp.sp_base
                | None -> get_str_d ctx.c_options "base" "" in
+             (match ctx.c_spec, getp paging "next" with
+              | Some sp, Str l -> setp paging "next" (Str (paging_resolve l sp.sp_url))
+              | _ -> ());
              (match getp paging "next" with
               | Str l when paging_foreign l base ->
                 setp paging "foreign" (Str l); setp paging "next" Noval

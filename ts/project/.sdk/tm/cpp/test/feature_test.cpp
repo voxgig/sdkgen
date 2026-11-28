@@ -959,6 +959,30 @@ static void paging_linkNextUrlIsTheNextRequest() {
     "http://api.test/w?after=b6"}, __func__);
 }
 
+static void paging_queryOnlyLinkKeepsThePath() {
+  if (!have({"paging"})) return;
+  Value paging;
+  auto urls = pagingWalk([](int n) {
+    Value headers = n == 1 ? fhMap({{"link", Value("</v1/items?page=2>; rel=\"next\"")}})
+      : n == 2 ? fhMap({{"link", Value("<?page=3>; rel=\"next\"")}}) : Value::undef();
+    return fhResponse(200, vlist(), headers);
+  }, paging);
+  checkWalk(urls, paging, {"http://api.test/w?page=1", "http://api.test/v1/items?page=2",
+    "http://api.test/v1/items?page=3"}, __func__);
+}
+
+static void paging_pathRelativeLinkResolvesAgainstTheRequest() {
+  if (!have({"paging"})) return;
+  Value paging;
+  auto urls = pagingWalk([](int n) {
+    Value headers = n == 1 ? fhMap({{"link", Value("</v1/items?page=2>; rel=\"next\"")}})
+      : n == 2 ? fhMap({{"link", Value("<more?page=3>; rel=\"next\"")}}) : Value::undef();
+    return fhResponse(200, vlist(), headers);
+  }, paging);
+  checkWalk(urls, paging, {"http://api.test/w?page=1", "http://api.test/v1/items?page=2",
+    "http://api.test/v1/more?page=3"}, __func__);
+}
+
 static void paging_foreignLinkEndsTheWalk() {
   if (!have({"paging"})) return;
   Value paging;
@@ -1212,6 +1236,8 @@ int main() {
   T_RUN(paging_bodyNextIsSentAsTheCursor);
   T_RUN(paging_bodyNextUrlIsTheNextRequest);
   T_RUN(paging_linkNextUrlIsTheNextRequest);
+  T_RUN(paging_queryOnlyLinkKeepsThePath);
+  T_RUN(paging_pathRelativeLinkResolvesAgainstTheRequest);
   T_RUN(paging_foreignLinkEndsTheWalk);
   T_RUN(paging_cursorModeSendsASlashCursor);
 

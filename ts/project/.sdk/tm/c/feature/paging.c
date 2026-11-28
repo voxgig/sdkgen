@@ -251,6 +251,112 @@ static void paging_set_str(char** slot, const char* text, size_t len) {
   *slot = d;
 }
 
+static char* paging_copy(const char* text, size_t len) {
+  char* d = (char*)malloc(len + 1);
+  memcpy(d, text, len);
+  d[len] = 0;
+  return d;
+}
+
+static bool paging_has_scheme(const char* text) {
+  if (!isalpha((unsigned char)text[0])) return false;
+  size_t i = 1;
+  while (isalnum((unsigned char)text[i]) || text[i] == '+' || text[i] == '.' || text[i] == '-') i++;
+  return text[i] == ':';
+}
+
+typedef struct { const char* p; size_t n; } PagingSeg;
+
+// RFC 3986 section 5.2.4.
+static char* paging_remove_dots(const char* path) {
+  size_t len = strlen(path);
+  bool abs = path[0] == '/';
+  PagingSeg* segs = (PagingSeg*)malloc(sizeof(PagingSeg) * (len + 1));
+  size_t ns = 0;
+  const char* p = path + (abs ? 1 : 0);
+  for (;;) {
+    const char* e = strchr(p, '/');
+    size_t n = e ? (size_t)(e - p) : strlen(p);
+    bool dot = n == 1 && p[0] == '.';
+    bool dotdot = n == 2 && p[0] == '.' && p[1] == '.';
+    if (dot || dotdot) {
+      if (dotdot && ns > 0) ns--;
+      if (!e) segs[ns++] = (PagingSeg){ p, 0 };
+    } else {
+      segs[ns++] = (PagingSeg){ p, n };
+    }
+    if (!e) break;
+    p = e + 1;
+  }
+  char* out = (char*)malloc(len + 2);
+  size_t o = 0;
+  if (abs) out[o++] = '/';
+  for (size_t i = 0; i < ns; i++) {
+    if (i > 0) out[o++] = '/';
+    memcpy(out + o, segs[i].p, segs[i].n);
+    o += segs[i].n;
+  }
+  out[o] = 0;
+  free(segs);
+  return out;
+}
+
+// RFC 3986 reference resolution against the URL of the request that returned
+// the link, by hand: C has no resolver. A link on that URL's origin comes back
+// as its path and query; an absolute link is left as it is. The caller frees.
+static char* paging_resolve(const char* link, const char* url) {
+  if (!url || !url[0] || paging_has_scheme(link)) return paging_copy(link, strlen(link));
+  size_t ln = strcspn(link, "#");
+  size_t on = paging_origin_len(url);
+  if (ln >= 2 && link[0] == '/' && link[1] == '/') {
+    size_t sn = on ? strcspn(url, ":") + 1 : 0;
+    char* out = (char*)malloc(sn + ln + 1);
+    memcpy(out, url, sn);
+    memcpy(out + sn, link, ln);
+    out[sn + ln] = 0;
+    return out;
+  }
+  const char* from = url + on;
+  size_t fn = strcspn(from, "#");
+  size_t bp = strcspn(from, "?#");
+  size_t rp = strcspn(link, "?#");
+  const char* q = NULL;
+  size_t qn = 0;
+  if (rp < ln) {
+    q = link + rp + 1;
+    qn = ln - rp - 1;
+  }
+  char* path;
+  if (rp == 0) {
+    path = paging_copy(from, bp);
+    if (!q && bp < fn) {
+      q = from + bp + 1;
+      qn = fn - bp - 1;
+    }
+  } else {
+    size_t dn = 0;
+    if (link[0] != '/') {
+      for (size_t k = bp; k > 0; k--) {
+        if (from[k - 1] == '/') {
+          dn = k;
+          break;
+        }
+      }
+    }
+    char* merged = (char*)malloc(dn + rp + 1);
+    memcpy(merged, from, dn);
+    memcpy(merged + dn, link, rp);
+    merged[dn + rp] = 0;
+    path = paging_remove_dots(merged);
+    free(merged);
+  }
+  size_t size = strlen(path) + qn + 3;
+  char* out = (char*)malloc(size);
+  snprintf(out, size, "%s%s%s%.*s", '/' == path[0] ? "" : "/", path, q ? "?" : "", (int)qn, q ? q : "");
+  free(path);
+  return out;
+}
+
 // The request goes to the link's path and query, on the SDK's own origin.
 static void paging_follow(Spec* spec, const char* next) {
   const char* rest = next + paging_origin_len(next);
@@ -444,6 +550,11 @@ static void paging_pre_result(PagingFeature* pf, Context* ctx) {
 
   // A link to another origin is recorded, never followed, and ends the walk.
   const char* base = ctx->spec ? ctx->spec->base : get_str(ctx->options, "base");
+  if (ctx->spec && voxgig_is_string(getp(paging, "next"))) {
+    char* resolved = paging_resolve(voxgig_as_string(getp(paging, "next")), ctx->spec->url);
+    setp(paging, "next", v_str(resolved));
+    free(resolved);
+  }
   voxgig_value* link = getp(paging, "next");
   if (voxgig_is_string(link) && paging_foreign(voxgig_as_string(link), base)) {
     setp(paging, "foreign", link);

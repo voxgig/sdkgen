@@ -925,6 +925,38 @@ defmodule ProjectName.FeatureTest do
     end
   end
 
+  test "paging a query-only Link keeps the path" do
+    if has?("paging") do
+      links = ["</v1/items?page=2>; rel=\"next\"", "<?page=3>; rel=\"next\""]
+
+      {urls, _paging} =
+        paging_walk(fn n ->
+          case Enum.at(links, n - 1) do
+            nil -> FH.make_response(200, H.deep([]))
+            link -> FH.make_response(200, H.deep([]), H.deep(%{"link" => link}))
+          end
+        end)
+
+      assert urls == ["http://api.test/w?page=1", "http://api.test/v1/items?page=2", "http://api.test/v1/items?page=3"]
+    end
+  end
+
+  test "paging a path-relative Link resolves against the request" do
+    if has?("paging") do
+      links = ["</v1/items?page=2>; rel=\"next\"", "<more?page=3>; rel=\"next\""]
+
+      {urls, _paging} =
+        paging_walk(fn n ->
+          case Enum.at(links, n - 1) do
+            nil -> FH.make_response(200, H.deep([]))
+            link -> FH.make_response(200, H.deep([]), H.deep(%{"link" => link}))
+          end
+        end)
+
+      assert urls == ["http://api.test/w?page=1", "http://api.test/v1/items?page=2", "http://api.test/v1/more?page=3"]
+    end
+  end
+
   test "paging Link next URL is the next request" do
     if has?("paging") do
       links = ["<http://api.test/w?after=b3>; rel=\"next\"", "</w?after=b6>; rel=\"next\""]

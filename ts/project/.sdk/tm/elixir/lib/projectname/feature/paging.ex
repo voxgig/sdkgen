@@ -266,6 +266,11 @@ defmodule ProjectName.Feature.Paging do
         spec = S.getprop(ctx, "spec")
         base = if spec != nil, do: S.getprop(spec, "base"), else: S.getprop(S.getprop(ctx, "options"), "base")
 
+        next_val =
+          if is_binary(next_val) and spec != nil,
+            do: resolve(next_val, S.getprop(spec, "url")),
+            else: next_val
+
         {next_val, foreign_val} =
           if is_binary(next_val) and foreign?(next_val, base),
             do: {nil, next_val},
@@ -359,6 +364,29 @@ defmodule ProjectName.Feature.Paging do
   end
 
   defp origin_of(_), do: ""
+
+  @holder "http://placeholder.invalid"
+
+  # RFC 3986 reference resolution against the URL of the request that
+  # returned the link. A link on that URL's origin comes back as its path and
+  # query; an absolute link is left as the server wrote it.
+  defp resolve(link, url) when is_binary(url) and url != "" do
+    if Regex.match?(~r/^[a-z][a-z0-9+.-]*:/i, link) do
+      link
+    else
+      from = if origin_of(url) == "", do: @holder <> if(String.starts_with?(url, "/"), do: "", else: "/") <> url, else: url
+      base = URI.parse(from)
+      out = %{URI.merge(base, link) | fragment: nil}
+
+      if {out.scheme, out.host, out.port} == {base.scheme, base.host, base.port},
+        do: (out.path || "/") <> if(out.query == nil, do: "", else: "?" <> out.query),
+        else: URI.to_string(out)
+    end
+  rescue
+    _ -> link
+  end
+
+  defp resolve(link, _), do: link
 
   # The request goes to the link's path and query, on the SDK's own origin.
   defp follow(spec, next) do

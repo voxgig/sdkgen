@@ -1319,6 +1319,38 @@ public class FeaturePagingTest
     }
 
     [Fact]
+    public void QueryOnlyLinkKeepsThePath()
+    {
+        if (Fh.SkipWithout("paging")) return;
+        var links = new[] { "</v1/items?page=2>; rel=\"next\"", "<?page=3>; rel=\"next\"" };
+        var urls = Walk(n => Fh.Response(200, new List<object?>(),
+            n <= links.Length ? new Dictionary<string, object?> { ["link"] = links[n - 1] } : null),
+            out _);
+        Assert.Equal(new List<string>
+        {
+            "http://api.test/w?page=1",
+            "http://api.test/v1/items?page=2",
+            "http://api.test/v1/items?page=3",
+        }, urls);
+    }
+
+    [Fact]
+    public void PathRelativeLinkResolvesAgainstTheRequest()
+    {
+        if (Fh.SkipWithout("paging")) return;
+        var links = new[] { "</v1/items?page=2>; rel=\"next\"", "<more?page=3>; rel=\"next\"" };
+        var urls = Walk(n => Fh.Response(200, new List<object?>(),
+            n <= links.Length ? new Dictionary<string, object?> { ["link"] = links[n - 1] } : null),
+            out _);
+        Assert.Equal(new List<string>
+        {
+            "http://api.test/w?page=1",
+            "http://api.test/v1/items?page=2",
+            "http://api.test/v1/more?page=3",
+        }, urls);
+    }
+
+    [Fact]
     public void ForeignLinkEndsTheWalk()
     {
         if (Fh.SkipWithout("paging")) return;

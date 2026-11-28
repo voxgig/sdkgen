@@ -221,6 +221,9 @@ public:
 
     // A link to another origin is recorded, never followed, and ends the walk.
     std::string base = ctx->spec ? ctx->spec->base : as_str(getp(ctx->options, "base"));
+    if (ctx->spec && getp(paging, "next").is_string()) {
+      map_put(paging, "next", Value(resolve(getp(paging, "next").as_string(), ctx->spec->url)));
+    }
     Value nextLink = getp(paging, "next");
     if (nextLink.is_string() && foreign(nextLink.as_string(), base)) {
       map_put(paging, "foreign", nextLink);
@@ -323,6 +326,64 @@ private:
       }
     }
     return out;
+  }
+
+  // RFC 3986 reference resolution against the URL of the request that
+  // returned the link, by hand: C++ has no resolver. A link on that URL's
+  // origin comes back as its path and query; an absolute link is left as it is.
+  static std::string resolve(const std::string& link0, const std::string& url) {
+    static const std::regex scheme("^[a-zA-Z][a-zA-Z0-9+.-]*:");
+    if (url.empty() || std::regex_search(link0, scheme)) return link0;
+    const std::string link = link0.substr(0, link0.find('#'));
+    const std::string origin = originOf(url);
+    if (0 == link.rfind("//", 0)) {
+      return origin.empty() ? link : origin.substr(0, origin.find(':') + 1) + link;
+    }
+    const std::string from = url.substr(origin.size(), url.find('#', origin.size()) - origin.size());
+    const size_t bq = from.find('?');
+    const std::string bpath = from.substr(0, bq);
+    const size_t rq = link.find('?');
+    const std::string rpath = link.substr(0, rq);
+    bool hasq = std::string::npos != rq;
+    std::string query = hasq ? link.substr(rq + 1) : "";
+    std::string path;
+    if (rpath.empty()) {
+      path = bpath;
+      if (!hasq && std::string::npos != bq) {
+        hasq = true;
+        query = from.substr(bq + 1);
+      }
+    } else if ('/' == rpath[0]) {
+      path = removeDots(rpath);
+    } else {
+      const size_t slash = bpath.rfind('/');
+      path = removeDots((std::string::npos == slash ? "" : bpath.substr(0, slash + 1)) + rpath);
+    }
+    if (path.empty() || '/' != path[0]) path = "/" + path;
+    return hasq ? path + "?" + query : path;
+  }
+
+  // RFC 3986 section 5.2.4.
+  static std::string removeDots(const std::string& path) {
+    const bool abs = !path.empty() && '/' == path[0];
+    std::vector<std::string> out;
+    size_t start = abs ? 1 : 0;
+    while (true) {
+      const size_t slash = path.find('/', start);
+      const bool last = std::string::npos == slash;
+      const std::string seg = path.substr(start, last ? std::string::npos : slash - start);
+      if ("." == seg || ".." == seg) {
+        if (".." == seg && !out.empty()) out.pop_back();
+        if (last) out.push_back("");
+      } else {
+        out.push_back(seg);
+      }
+      if (last) break;
+      start = slash + 1;
+    }
+    std::string joined = abs ? "/" : "";
+    for (size_t i = 0; i < out.size(); i++) joined += (0 == i ? "" : "/") + out[i];
+    return joined;
   }
 
   // The request goes to the link's path and query, on the SDK's own origin.

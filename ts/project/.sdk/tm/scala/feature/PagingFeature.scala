@@ -248,6 +248,10 @@ class PagingFeature extends BaseFeature("paging", "0.0.1", true) {
       else if (ctx.options != null && ctx.options.get("base").isInstanceOf[String]) ctx.options.get("base").asInstanceOf[String]
       else ""
     paging.get("next") match {
+      case link: String if ctx.spec != null => paging.put("next", PagingFeature.resolve(link, ctx.spec.url))
+      case _ =>
+    }
+    paging.get("next") match {
       case link: String if PagingFeature.foreign(link, base) =>
         paging.put("foreign", link)
         paging.remove("next")
@@ -349,6 +353,48 @@ object PagingFeature {
   def foreign(link: String, base: String): Boolean = {
     val origin = originOf(link).toLowerCase
     origin.nonEmpty && origin != originOf(if (base == null) "" else base).toLowerCase
+  }
+
+  private val Scheme = Pattern.compile("^[a-z][a-z0-9+.-]*:", Pattern.CASE_INSENSITIVE)
+
+  // RFC 3986 reference resolution against the URL of the request that
+  // returned the link, by hand: java.net.URI resolves a query-only reference
+  // by RFC 2396 and drops the last path segment. A link on that URL's origin
+  // comes back as its path and query; an absolute link is left as it is.
+  def resolve(link0: String, url: String): String = {
+    if (url == null || url.isEmpty || Scheme.matcher(link0).find()) return link0
+    val link = link0.split("#", 2)(0)
+    val origin = originOf(url)
+    if (link.startsWith("//")) {
+      return if (origin.isEmpty) link else origin.split(":", 2)(0) + ":" + link
+    }
+    val from = url.substring(origin.length).split("#", 2)(0)
+    val bpath = from.split("\\?", 2)(0)
+    val rpath = link.split("\\?", 2)(0)
+    def after(s: String): Option[String] = { val k = s.indexOf('?'); if (k < 0) None else Some(s.substring(k + 1)) }
+    val (path, query) =
+      if (rpath.isEmpty) (bpath, after(link).orElse(after(from)))
+      else (removeDots(if (rpath.startsWith("/")) rpath else bpath.substring(0, bpath.lastIndexOf('/') + 1) + rpath),
+        after(link))
+    val rooted = if (path.startsWith("/")) path else "/" + path
+    query.fold(rooted)(q => rooted + "?" + q)
+  }
+
+  // RFC 3986 section 5.2.4.
+  def removeDots(path: String): String = {
+    val abs = path.startsWith("/")
+    val segs = path.split("/", -1)
+    val out = scala.collection.mutable.ArrayBuffer[String]()
+    for (i <- (if (abs) 1 else 0) until segs.length) {
+      val seg = segs(i)
+      if (seg == "." || seg == "..") {
+        if (seg == ".." && out.nonEmpty) out.remove(out.length - 1)
+        if (i == segs.length - 1) out += ""
+      } else {
+        out += seg
+      }
+    }
+    (if (abs) "/" else "") + out.mkString("/")
   }
 
   // The request goes to the link's path and query, on the SDK's own origin.

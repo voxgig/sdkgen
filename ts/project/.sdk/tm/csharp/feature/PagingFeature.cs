@@ -297,6 +297,10 @@ public class PagingFeature : BaseFeature
 
         // A link to another origin is recorded, never followed, and ends the walk.
         var baseUrl = ctx.Spec?.Base ?? (ctx.Options != null && ctx.Options.TryGetValue("base", out var ob) ? ob as string : null);
+        if (paging.TryGetValue("next", out var rl) && rl is string rawNext && ctx.Spec != null)
+        {
+            paging["next"] = Resolve(rawNext, ctx.Spec.Url);
+        }
         if (paging.TryGetValue("next", out var nl) && nl is string nextUrl && Foreign(nextUrl, baseUrl))
         {
             paging["foreign"] = nextUrl;
@@ -364,6 +368,31 @@ public class PagingFeature : BaseFeature
     {
         var origin = OriginOf(link);
         return origin != "" && origin != OriginOf(baseUrl);
+    }
+
+    private static readonly Regex Scheme = new Regex("^[a-z][a-z0-9+.-]*:", RegexOptions.IgnoreCase);
+
+    // RFC 3986 reference resolution against the URL of the request that
+    // returned the link. A link on that URL's origin comes back as its path and
+    // query; an absolute link is left as the server wrote it.
+    internal static string Resolve(string link, string? url)
+    {
+        if (string.IsNullOrEmpty(url) || Scheme.IsMatch(link))
+        {
+            return link;
+        }
+        var bare = !Origin.IsMatch(url);
+        var holder = "http://placeholder.invalid" + (url.StartsWith("/") ? "" : "/");
+        if (!System.Uri.TryCreate(bare ? holder + url : url, System.UriKind.Absolute, out var from) ||
+            !System.Uri.TryCreate(from, link, out var to))
+        {
+            return link;
+        }
+        if (to.GetLeftPart(System.UriPartial.Authority) != from.GetLeftPart(System.UriPartial.Authority))
+        {
+            return to.GetComponents(System.UriComponents.HttpRequestUrl, System.UriFormat.UriEscaped);
+        }
+        return to.GetComponents(System.UriComponents.PathAndQuery, System.UriFormat.UriEscaped);
     }
 
     // The request goes to the link's path and query, on the SDK's own origin.

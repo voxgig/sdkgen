@@ -976,6 +976,28 @@ class FeatureTest {
   }
 
   @Test
+  fun paging_queryOnlyLinkKeepsThePath() {
+    assumeFeatures("paging")
+    val links = listOf("</v1/items?page=2>; rel=\"next\"", "<?page=3>; rel=\"next\"")
+    val (urls, _) = pagingWalk { n ->
+      fhResponse(200, mutableListOf<Any?>(), if (n <= links.size) fhMap("link", links[n - 1]) else null)
+    }
+    assertEquals(listOf("http://api.test/w?page=1", "http://api.test/v1/items?page=2",
+      "http://api.test/v1/items?page=3"), urls)
+  }
+
+  @Test
+  fun paging_pathRelativeLinkResolvesAgainstTheRequest() {
+    assumeFeatures("paging")
+    val links = listOf("</v1/items?page=2>; rel=\"next\"", "<more?page=3>; rel=\"next\"")
+    val (urls, _) = pagingWalk { n ->
+      fhResponse(200, mutableListOf<Any?>(), if (n <= links.size) fhMap("link", links[n - 1]) else null)
+    }
+    assertEquals(listOf("http://api.test/w?page=1", "http://api.test/v1/items?page=2",
+      "http://api.test/v1/more?page=3"), urls)
+  }
+
+  @Test
   fun paging_foreignLinkEndsTheWalk() {
     assumeFeatures("paging")
     val (urls, paging) = pagingWalk { _ ->

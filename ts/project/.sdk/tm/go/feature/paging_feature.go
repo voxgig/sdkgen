@@ -43,6 +43,31 @@ func pagingForeign(link string, base string) bool {
 	return origin != "" && origin != pagingOrigin(base)
 }
 
+var pagingSchemeRe = regexp.MustCompile(`(?i)^[a-z][a-z0-9+.-]*:`)
+
+// RFC 3986 reference resolution against the URL of the request that
+// returned the link. A link on that URL's origin comes back as its path and
+// query; an absolute link is left as the server wrote it.
+func pagingResolve(link string, requrl string) string {
+	if requrl == "" || pagingSchemeRe.MatchString(link) {
+		return link
+	}
+	from, err := url.Parse(requrl)
+	if err != nil {
+		return link
+	}
+	ref, err := url.Parse(link)
+	if err != nil {
+		return link
+	}
+	out := from.ResolveReference(ref)
+	if out.Scheme == from.Scheme && out.Host == from.Host {
+		out.Scheme, out.Host, out.User = "", "", nil
+	}
+	out.Fragment = ""
+	return out.String()
+}
+
 // The request goes to the link's path and query, on the SDK's own origin.
 func pagingFollow(spec *core.Spec, next string) {
 	rest := strings.TrimPrefix(next, pagingOriginRe.FindString(next))
@@ -286,6 +311,9 @@ func (f *PagingFeature) PreResult(ctx *core.Context) {
 		base = ctx.Spec.Base
 	} else if b, ok := ctx.Options["base"].(string); ok {
 		base = b
+	}
+	if link, ok := paging["next"].(string); ok && ctx.Spec != nil {
+		paging["next"] = pagingResolve(link, ctx.Spec.Url)
 	}
 	if link, ok := paging["next"].(string); ok && pagingForeign(link, base) {
 		paging["foreign"] = link

@@ -1274,6 +1274,24 @@ describe("feature", function()
       assert.is_false(paging.hasMore)
     end)
 
+    it("a query-only Link keeps the path", function()
+      local links = { '</v1/items?page=2>; rel="next"', '<?page=3>; rel="next"' }
+      local urls = walk(function(n)
+        return make_response(200, {}, links[n] and { link = links[n] } or nil)
+      end)
+      assert.are.same({ "http://api.test/w?page=1", "http://api.test/v1/items?page=2",
+        "http://api.test/v1/items?page=3" }, urls)
+    end)
+
+    it("a path-relative Link resolves against the request", function()
+      local links = { '</v1/items?page=2>; rel="next"', '<more?page=3>; rel="next"' }
+      local urls = walk(function(n)
+        return make_response(200, {}, links[n] and { link = links[n] } or nil)
+      end)
+      assert.are.same({ "http://api.test/w?page=1", "http://api.test/v1/items?page=2",
+        "http://api.test/v1/more?page=3" }, urls)
+    end)
+
     it("a link to another origin ends the walk", function()
       local urls, paging = walk(function()
         return make_response(200, {}, { link = '<https://elsewhere.test/w?after=b3>; rel="next"' })

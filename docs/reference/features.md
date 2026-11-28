@@ -992,6 +992,11 @@ a cursor, and the record holds it as `cursor`. A page number in `next` is a
 cursor too. `'cursor'` reads every body `next` as a cursor, for an API whose
 cursors can start with `/`, and `'url'` reads every one as a link.
 
+A relative link is resolved against the URL of the request that returned
+it, by the rules of RFC 3986: `?page=2` keeps that request's path,
+`items?page=2` replaces its last segment, and the record holds the result
+as a path and query.
+
 A link to another origin than the SDK's `base` is never followed: the
 record holds it as `foreign`, with `hasMore` false, so the walk ends there
 and the caller can see where the server pointed.
@@ -1219,7 +1224,9 @@ so `PreUnexpected` then fires for the same operation. The feature records
 once per operation and classifies by the actual result, so a failed call
 counts as one `err`, not one `ok` and one `err`, and the sink is called once
 for it. The sink receives a copy passed through the SDK's redaction, so
-changing it changes nothing the feature holds.
+changing it changes nothing the feature holds. A `sink` that throws, or
+returns an error, is ignored, as audit's is, so a failing exporter never
+changes the outcome of an operation.
 
 ## `audit`
 

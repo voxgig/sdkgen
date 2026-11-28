@@ -1804,6 +1804,36 @@ fn feature_paging_link_next_url_is_the_next_request() {
 }
 
 #[test]
+fn feature_paging_query_only_link_keeps_the_path() {
+    if !fh_present(&["paging"]) {
+        return;
+    }
+    let (urls, _) = paging_walk(Rc::new(|n, _fd| {
+        let headers = ["</v1/items?page=2>; rel=\"next\"", "<?page=3>; rel=\"next\""]
+            .get(n as usize - 1).map_or(Value::Noval, |l| jo(vec![("link", Value::str(*l))]));
+        Ok(fh_response(200, ja(vec![]), headers))
+    }));
+    assert_eq!(urls, vec![
+        "http://api.test/w?page=1", "http://api.test/v1/items?page=2", "http://api.test/v1/items?page=3",
+    ]);
+}
+
+#[test]
+fn feature_paging_path_relative_link_resolves_against_the_request() {
+    if !fh_present(&["paging"]) {
+        return;
+    }
+    let (urls, _) = paging_walk(Rc::new(|n, _fd| {
+        let headers = ["</v1/items?page=2>; rel=\"next\"", "<more?page=3>; rel=\"next\""]
+            .get(n as usize - 1).map_or(Value::Noval, |l| jo(vec![("link", Value::str(*l))]));
+        Ok(fh_response(200, ja(vec![]), headers))
+    }));
+    assert_eq!(urls, vec![
+        "http://api.test/w?page=1", "http://api.test/v1/items?page=2", "http://api.test/v1/more?page=3",
+    ]);
+}
+
+#[test]
 fn feature_paging_foreign_link_ends_the_walk() {
     if !fh_present(&["paging"]) {
         return;

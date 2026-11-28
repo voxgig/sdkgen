@@ -1097,6 +1097,28 @@ final class FeaturePagingTest: XCTestCase {
     XCTAssertEqual(paging.entries["hasMore"], .bool(false))
   }
 
+  func testQueryOnlyLinkKeepsThePath() {
+    if Fh.skipWithout("paging") { return }
+    let links = ["</v1/items?page=2>; rel=\"next\"", "<?page=3>; rel=\"next\""]
+    let (urls, _) = walk { n in
+      Fh.response(200, .list([]), n <= links.count ? vm(("link", .string(links[n - 1]))) : nil)
+    }
+    XCTAssertEqual(urls, [
+      "http://api.test/w?page=1", "http://api.test/v1/items?page=2", "http://api.test/v1/items?page=3",
+    ])
+  }
+
+  func testPathRelativeLinkResolvesAgainstTheRequest() {
+    if Fh.skipWithout("paging") { return }
+    let links = ["</v1/items?page=2>; rel=\"next\"", "<more?page=3>; rel=\"next\""]
+    let (urls, _) = walk { n in
+      Fh.response(200, .list([]), n <= links.count ? vm(("link", .string(links[n - 1]))) : nil)
+    }
+    XCTAssertEqual(urls, [
+      "http://api.test/w?page=1", "http://api.test/v1/items?page=2", "http://api.test/v1/more?page=3",
+    ])
+  }
+
   func testForeignLinkEndsTheWalk() {
     if Fh.skipWithout("paging") { return }
     let (urls, paging) = walk { _ in

@@ -226,10 +226,10 @@ tm/clojure/src/feature/timeout/.gitkeep e3b0c44298fc
 tm/clojure/src/feature/validate/.gitkeep e3b0c44298fc
 tm/clojure/src/sdk/client.clj 7cc4c29b77f7
 tm/clojure/src/sdk/core.clj 4d6ce0ce590b
-tm/clojure/src/sdk/features.clj 169bf20125b2
+tm/clojure/src/sdk/features.clj f9ec42bcb916
 tm/clojure/src/voxgig/struct.clj 007fea2d9426
 tm/clojure/test/sdk/test/concurrency.clj a9bfd623695b
-tm/clojure/test/sdk/test/feature.clj 1082f839d21f
+tm/clojure/test/sdk/test/feature.clj ed86ea6b8eeb
 tm/clojure/test/sdk/test/feature/secrets.clj bda002c19167
 tm/clojure/test/sdk/test/netsim.clj 2e797c353a8b
 tm/clojure/test/sdk/test/omni.clj cabff67d9640
@@ -490,7 +490,7 @@ tm/elixir/src/feature/README.md 7a6d4b091ddd
 tm/elixir/src/feature/base/.gitkeep e3b0c44298fc
 tm/elixir/src/feature/test/.gitkeep e3b0c44298fc
 tm/elixir/test/concurrency_test.exs bbac080182cb
-tm/elixir/test/feature_test.exs 205eaf481a73
+tm/elixir/test/feature_test.exs e13d6d910f45
 tm/elixir/test/netsim_test.exs d9459f10a6c7
 tm/elixir/test/omni_smoke_test.exs d79d4e7faab8
 tm/elixir/test/pipeline_test.exs 910701219185
@@ -558,7 +558,7 @@ tm/go/core/spec.go fcd32dc862ab
 tm/go/core/target.go bad745ed3ff7
 tm/go/core/types.go c6a061ffe42f
 tm/go/core/utility_type.go d9bb4ac3c00f
-tm/go/feature/base_feature.go 1eae8d70e433
+tm/go/feature/base_feature.go 6f0a797e7e33
 tm/go/feature/feature_options.go 5fa5adf56434
 tm/go/feature/test_feature.go d3f492ae8fa9
 tm/go/src/feature/README.md efebfaa50be0
@@ -1118,7 +1118,7 @@ src/cmp/ocaml/fragment/RunOp.fragment.ml 33a6bf390644
 src/cmp/ocaml/tsconfig.json 720a3f229019
 src/cmp/ocaml/utility_ocaml.ts 41c5dce373e6
 tm/ocaml/Makefile 9cd7fa6d512e
-tm/ocaml/sdk_features.ml 6c1e71a3bbec
+tm/ocaml/sdk_features.ml 2247d2bf22cc
 tm/ocaml/sdk_helpers.ml 24933d1c5031
 tm/ocaml/sdk_json.ml 7514a4177ebb
 tm/ocaml/sdk_runtime.ml 43afb87dbf86
@@ -1133,7 +1133,7 @@ tm/ocaml/test/omni_resolver.ml d4b483a5a08d
 tm/ocaml/test/omni_smoke_test.ml 3045df404dfa
 tm/ocaml/test/primary_utility_test.ml ee5eb57408a8
 tm/ocaml/test/struct_corpus.ml 594f9fc91102
-tm/ocaml/test/t_feature.ml 0daca53bca6f
+tm/ocaml/test/t_feature.ml fa4e393a26df
 tm/ocaml/test/t_main.ml a468eae08da5
 tm/ocaml/test/t_pipeline.ml 135b82d775d0
 tm/ocaml/test/testutil.ml d06c690245b6
@@ -1642,7 +1642,7 @@ tm/rust/core/spec.rs e8ecb6a484a6
 tm/rust/core/types.rs 09174c6cc827
 tm/rust/core/utility_type.rs 641f1f06e04f
 tm/rust/feature/base.rs 8f5e41de2dc6
-tm/rust/feature/support.rs 7a1c1d32aa08
+tm/rust/feature/support.rs 72e8266b6af4
 tm/rust/feature/test.rs 6b7f162565bc
 tm/rust/src/feature/README.md f623e5e15340
 tm/rust/src/feature/base/.gitkeep e3b0c44298fc
@@ -1760,7 +1760,7 @@ tm/scala/core/SdkError.scala 428cfdf49186
 tm/scala/core/Spec.scala 82b6987995f5
 tm/scala/core/Types.scala 0210b2e93427
 tm/scala/core/Utility.scala c81acfe25798
-tm/scala/feature/AuditFeature.scala 25d0799b1b72
+tm/scala/feature/AuditFeature.scala 205df79a499a
 tm/scala/feature/BaseFeature.scala 0c6439fca620
 tm/scala/feature/CacheFeature.scala cdc8effe0062
 tm/scala/feature/ClienttrackFeature.scala a25ea3610993
@@ -1769,9 +1769,9 @@ tm/scala/feature/DebugFeature.scala 0c097306cdce
 tm/scala/feature/FeatureOptions.scala 5151555aa53a
 tm/scala/feature/IdempotencyFeature.scala 02a3f77337cd
 tm/scala/feature/LogFeature.scala 1e62678fa436
-tm/scala/feature/MetricsFeature.scala f17edd4043c0
+tm/scala/feature/MetricsFeature.scala 21339cc518f0
 tm/scala/feature/NetsimFeature.scala a0efa611eeee
-tm/scala/feature/PagingFeature.scala 48ea4e9e7315
+tm/scala/feature/PagingFeature.scala efa940498e77
 tm/scala/feature/ProxyFeature.scala c93944c9ada6
 tm/scala/feature/RatelimitFeature.scala 88c385282706
 tm/scala/feature/RbacFeature.scala 978c969eccca
@@ -2163,7 +2163,7 @@ tm/zig/feature/idempotency.zig 73f7630ca257
 tm/zig/feature/log.zig 9978fa6377bc
 tm/zig/feature/metrics.zig 0163948d2600
 tm/zig/feature/netsim.zig 08077f50b294
-tm/zig/feature/paging.zig 84d12c5c13cb
+tm/zig/feature/paging.zig b7298bec57b7
 tm/zig/feature/proxy.zig cbe0d0918153
 tm/zig/feature/ratelimit.zig b90df6362c88
 tm/zig/feature/rbac.zig c46b76ef1e31
@@ -2231,7 +2231,7 @@ tm/zig/src/feature/test/.gitkeep e3b0c44298fc
 tm/zig/src/feature/timeout/.gitkeep e3b0c44298fc
 tm/zig/src/feature/validate/.gitkeep e3b0c44298fc
 tm/zig/test/feature/secrets/secrets_test.zig 055dca65cd4b
-tm/zig/test/feature_test.zig dcb3ca30920d
+tm/zig/test/feature_test.zig 2d397ef5c975
 tm/zig/test/fh.zig 4a248b2bc6b7
 tm/zig/test/gotcha_test.zig d235341e8986
 tm/zig/test/omniresolver.zig d7def53f0590

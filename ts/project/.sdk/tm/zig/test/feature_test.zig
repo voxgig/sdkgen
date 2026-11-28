@@ -52,6 +52,14 @@ fn replyLinkNext(n: i64, _: *sdk.Context, _: Value) fh.E!Value {
     const headers = if (n == 1) h.jo(&.{.{ "link", h.vstr("<http://api.test/w?after=b3>; rel=\"next\"") }}) else if (n == 2) h.jo(&.{.{ "link", h.vstr("</w?after=b6>; rel=\"next\"") }}) else vnull();
     return fh.fh_response(200, h.ja(&.{}), headers);
 }
+fn replyQueryOnlyLink(n: i64, _: *sdk.Context, _: Value) fh.E!Value {
+    const headers = if (n == 1) h.jo(&.{.{ "link", h.vstr("</v1/items?page=2>; rel=\"next\"") }}) else if (n == 2) h.jo(&.{.{ "link", h.vstr("<?page=3>; rel=\"next\"") }}) else vnull();
+    return fh.fh_response(200, h.ja(&.{}), headers);
+}
+fn replyPathRelativeLink(n: i64, _: *sdk.Context, _: Value) fh.E!Value {
+    const headers = if (n == 1) h.jo(&.{.{ "link", h.vstr("</v1/items?page=2>; rel=\"next\"") }}) else if (n == 2) h.jo(&.{.{ "link", h.vstr("<more?page=3>; rel=\"next\"") }}) else vnull();
+    return fh.fh_response(200, h.ja(&.{}), headers);
+}
 fn replyForeignLink(_: i64, _: *sdk.Context, _: Value) fh.E!Value {
     return fh.fh_response(200, h.ja(&.{}), h.jo(&.{.{ "link", h.vstr("<https://elsewhere.test/w?after=b3>; rel=\"next\"") }}));
 }
@@ -1084,6 +1092,16 @@ test "feature paging: a body next URL is the next request" {
 test "feature paging: a Link next URL is the next request" {
     if (!fh.fh_present(&.{"paging"})) return;
     try pagingWalk(replyLinkNext, &.{ "http://api.test/w?page=1", "http://api.test/w?after=b3", "http://api.test/w?after=b6" });
+}
+
+test "feature paging: a query-only Link keeps the path" {
+    if (!fh.fh_present(&.{"paging"})) return;
+    try pagingWalk(replyQueryOnlyLink, &.{ "http://api.test/w?page=1", "http://api.test/v1/items?page=2", "http://api.test/v1/items?page=3" });
+}
+
+test "feature paging: a path-relative Link resolves against the request" {
+    if (!fh.fh_present(&.{"paging"})) return;
+    try pagingWalk(replyPathRelativeLink, &.{ "http://api.test/w?page=1", "http://api.test/v1/items?page=2", "http://api.test/v1/more?page=3" });
 }
 
 test "feature paging: non-list not paged" {

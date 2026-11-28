@@ -163,6 +163,73 @@ fn unescape(text: &str) -> String {
     String::from_utf8(out).unwrap_or_else(|_| text.to_string())
 }
 
+fn has_scheme(text: &str) -> bool {
+    let b = text.as_bytes();
+    !b.is_empty()
+        && b[0].is_ascii_alphabetic()
+        && b.iter().position(|c| !(c.is_ascii_alphanumeric() || b"+.-".contains(c))).map_or(false, |i| b[i] == b':')
+}
+
+// RFC 3986 reference resolution against the URL of the request that returned
+// the link, by hand: the standard library has no resolver. A link on that URL's
+// origin comes back as its path and query; an absolute link is left as it is.
+fn resolve(link: &str, url: &str) -> String {
+    if url.is_empty() || has_scheme(link) {
+        return link.to_string();
+    }
+    let link = link.split('#').next().unwrap_or("");
+    let origin = &url[..origin_len(url).unwrap_or(0)];
+    if link.starts_with("//") {
+        return match origin.split_once(':') {
+            Some((scheme, _)) => format!("{}:{}", scheme, link),
+            None => link.to_string(),
+        };
+    }
+    let from = url[origin.len()..].split('#').next().unwrap_or("");
+    let (bpath, bquery) = match from.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (from, None),
+    };
+    let (rpath, rquery) = match link.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (link, None),
+    };
+    let (path, query) = if rpath.is_empty() {
+        (bpath.to_string(), rquery.or(bquery))
+    } else if rpath.starts_with('/') {
+        (remove_dots(rpath), rquery)
+    } else {
+        let dir = &bpath[..bpath.rfind('/').map_or(0, |k| k + 1)];
+        (remove_dots(&format!("{}{}", dir, rpath)), rquery)
+    };
+    let rooted = if path.starts_with('/') { path } else { format!("/{}", path) };
+    match query {
+        Some(q) => format!("{}?{}", rooted, q),
+        None => rooted,
+    }
+}
+
+// RFC 3986 section 5.2.4.
+fn remove_dots(path: &str) -> String {
+    let abs = path.starts_with('/');
+    let segs: Vec<&str> = path.split('/').collect();
+    let mut out: Vec<&str> = Vec::new();
+    let last = segs.len() - 1;
+    for (i, seg) in segs.iter().enumerate().skip(if abs { 1 } else { 0 }) {
+        if *seg == "." || *seg == ".." {
+            if *seg == ".." {
+                out.pop();
+            }
+            if i == last {
+                out.push("");
+            }
+        } else {
+            out.push(seg);
+        }
+    }
+    format!("{}{}", if abs { "/" } else { "" }, out.join("/"))
+}
+
 // The request goes to the link's path and query, on the SDK's own origin.
 fn follow(spec: &Rc<RefCell<Spec>>, next: &str) {
     let rest = &next[origin_len(next).unwrap_or(0)..];
@@ -426,6 +493,10 @@ impl Feature for PagingFeature {
             Some(sp) => sp.borrow().base.clone(),
             None => getp(&ctx.options.borrow(), "base").as_str().unwrap_or("").to_string(),
         };
+        let url = ctx.spec.borrow().as_ref().map(|sp| sp.borrow().url.clone());
+        if let (Some(l), Some(u)) = (getp(&paging, "next").as_str(), url) {
+            setp(&paging, "next", Value::str(resolve(l, &u)));
+        }
         let link = getp(&paging, "next");
         if link.as_str().map_or(false, |l| foreign(l, &base)) {
             setp(&paging, "foreign", link);

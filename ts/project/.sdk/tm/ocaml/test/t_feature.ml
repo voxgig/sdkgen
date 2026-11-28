@@ -546,6 +546,20 @@ let () =
         check "requests" (urls = ["http://api.test/w?page=1"; "http://api.test/w?after=b3";
                                   "http://api.test/w?after=b6"]);
         check "hasMore" (getp pg "hasMore" = Bool false));
+    test "paging.query_only_link_keeps_the_path" (fun () ->
+        let links = ["</v1/items?page=2>; rel=\"next\""; "<?page=3>; rel=\"next\""] in
+        let (urls, _) = walk (fun n ->
+            let headers = if n <= List.length links then [("link", Str (List.nth links (n - 1)))] else [] in
+            make_response ~headers 200 (ja [])) in
+        check "requests" (urls = ["http://api.test/w?page=1"; "http://api.test/v1/items?page=2";
+                                  "http://api.test/v1/items?page=3"]));
+    test "paging.path_relative_link_resolves_against_the_request" (fun () ->
+        let links = ["</v1/items?page=2>; rel=\"next\""; "<more?page=3>; rel=\"next\""] in
+        let (urls, _) = walk (fun n ->
+            let headers = if n <= List.length links then [("link", Str (List.nth links (n - 1)))] else [] in
+            make_response ~headers 200 (ja [])) in
+        check "requests" (urls = ["http://api.test/w?page=1"; "http://api.test/v1/items?page=2";
+                                  "http://api.test/v1/more?page=3"]));
     test "paging.foreign_link_ends_the_walk" (fun () ->
         let (urls, pg) = walk (fun _ ->
             make_response ~headers:[("link", Str "<https://elsewhere.test/w?after=b3>; rel=\"next\"")] 200 (ja [])) in

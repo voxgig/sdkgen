@@ -1136,6 +1136,18 @@ static voxgig_value* rep_paging_link(void* ud, int64_t n, voxgig_value* fd, Cont
   return fh_response(200, clist(0), n <= 2 ? cmap(1, "link", v_str(links[n - 1])) : v_undef());
 }
 
+static voxgig_value* rep_paging_query_only(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
+  (void)ud; (void)fd; (void)ctx; *e = NULL;
+  const char* links[] = { "</v1/items?page=2>; rel=\"next\"", "<?page=3>; rel=\"next\"" };
+  return fh_response(200, clist(0), n <= 2 ? cmap(1, "link", v_str(links[n - 1])) : v_undef());
+}
+
+static voxgig_value* rep_paging_path_relative(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
+  (void)ud; (void)fd; (void)ctx; *e = NULL;
+  const char* links[] = { "</v1/items?page=2>; rel=\"next\"", "<more?page=3>; rel=\"next\"" };
+  return fh_response(200, clist(0), n <= 2 ? cmap(1, "link", v_str(links[n - 1])) : v_undef());
+}
+
 static voxgig_value* rep_paging_foreign(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
   (void)ud; (void)n; (void)fd; (void)ctx; *e = NULL;
   return fh_response(200, clist(0), cmap(1, "link", v_str("<https://elsewhere.test/w?after=b3>; rel=\"next\"")));
@@ -1229,6 +1241,26 @@ static void test_paging_link_next_url_is_the_next_request(void) {
     "http://api.test/w?page=1", "http://api.test/w?after=b3", "http://api.test/w?after=b6",
   };
   check_walk(calls, paging, want, "paging: a Link next URL is the next request");
+}
+
+static void test_paging_query_only_link_keeps_the_path(void) {
+  if (!fh_present("paging")) return;
+  voxgig_value* paging;
+  voxgig_value* calls = paging_walk(rep_paging_query_only, &paging);
+  const char* want[] = {
+    "http://api.test/w?page=1", "http://api.test/v1/items?page=2", "http://api.test/v1/items?page=3",
+  };
+  check_walk(calls, paging, want, "paging: a query-only Link keeps the path");
+}
+
+static void test_paging_path_relative_link_resolves_against_the_request(void) {
+  if (!fh_present("paging")) return;
+  voxgig_value* paging;
+  voxgig_value* calls = paging_walk(rep_paging_path_relative, &paging);
+  const char* want[] = {
+    "http://api.test/w?page=1", "http://api.test/v1/items?page=2", "http://api.test/v1/more?page=3",
+  };
+  check_walk(calls, paging, want, "paging: a path-relative Link resolves against the request");
 }
 
 static void test_paging_non_list_not_paged(void) {
@@ -1508,6 +1540,8 @@ int main(void) {
   RUN(test_paging_body_next_is_sent_as_the_cursor);
   RUN(test_paging_body_next_url_is_the_next_request);
   RUN(test_paging_link_next_url_is_the_next_request);
+  RUN(test_paging_query_only_link_keeps_the_path);
+  RUN(test_paging_path_relative_link_resolves_against_the_request);
   RUN(test_paging_foreign_link_ends_the_walk);
   RUN(test_paging_cursor_mode_sends_a_slash_cursor);
   RUN(test_paging_non_list_not_paged);

@@ -230,6 +230,9 @@ sub PreResult {
 
   # A link to another origin is recorded, never followed, and ends the walk.
   my $base = $ctx->{spec} ? $ctx->{spec}{base} : ($ctx->{options} || {})->{base};
+  if (defined $paging->{next} && !ref $paging->{next} && $ctx->{spec}) {
+    $paging->{next} = _resolve($paging->{next}, $ctx->{spec}{url});
+  }
   if (defined $paging->{next} && _foreign($paging->{next}, $base)) {
     $paging->{foreign} = $paging->{next};
     $paging->{next} = undef;
@@ -290,6 +293,60 @@ sub _foreign {
   my ($link, $base) = @_;
   my $origin = _origin($link);
   return '' ne $origin && $origin ne _origin($base);
+}
+
+# RFC 3986 reference resolution against the URL of the request that returned
+# the link, by hand: URI is not a core module. A link on that URL's origin
+# comes back as its path and query; an absolute link is left as the server
+# wrote it.
+sub _resolve {
+  my ($link, $url) = @_;
+  return $link if !defined $url || ref $url || $url eq '' || $link =~ /\A[a-z][a-z0-9+.-]*:/i;
+  $link =~ s/#.*\z//s;
+  my ($origin) = $url =~ /($ORIGIN)/;
+  $origin //= '';
+  if ($link =~ m{\A//}) {
+    return $origin eq '' ? $link : (split /:/, $origin, 2)[0] . ':' . $link;
+  }
+  (my $rest = substr($url, length $origin)) =~ s/#.*\z//s;
+  my ($bpath, $bquery) = split /\?/, $rest, 2;
+  my ($rpath, $rquery) = split /\?/, $link, 2;
+  $bpath //= '';
+  $rpath //= '';
+  my ($path, $query);
+  if ($rpath eq '') {
+    $path = $bpath;
+    $query = $link =~ /\?/ ? ($rquery // '') : $bquery;
+  }
+  else {
+    $query = $link =~ /\?/ ? ($rquery // '') : undef;
+    if ($rpath !~ m{\A/}) {
+      my $k = rindex($bpath, '/');
+      $rpath = ($k < 0 ? '' : substr($bpath, 0, $k + 1)) . $rpath;
+    }
+    $path = _remove_dots($rpath);
+  }
+  $path = '/' . $path if $path !~ m{\A/};
+  return $path . (defined $query ? '?' . $query : '');
+}
+
+# RFC 3986 section 5.2.4.
+sub _remove_dots {
+  my ($path) = @_;
+  my $abs = $path =~ m{\A/} ? 1 : 0;
+  my @segs = split m{/}, $path, -1;
+  my @out;
+  for my $i (($abs ? 1 : 0) .. $#segs) {
+    my $seg = $segs[$i];
+    if ($seg eq '.' || $seg eq '..') {
+      pop @out if $seg eq '..';
+      push @out, '' if $i == $#segs;
+    }
+    else {
+      push @out, $seg;
+    }
+  }
+  return ($abs ? '/' : '') . join('/', @out);
 }
 
 # The request goes to the link's path and query, on the SDK's own origin.

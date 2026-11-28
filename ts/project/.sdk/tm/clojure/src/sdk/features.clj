@@ -714,6 +714,44 @@
 (defn- paging-unescape [text]
   (try (java.net.URLDecoder/decode ^String text "UTF-8") (catch Exception _ text)))
 
+;; RFC 3986 section 5.2.4.
+(defn- paging-remove-dots [path]
+  (let [abs (str/starts-with? path "/")
+        segs (vec (.split ^String path "/" -1))
+        segs (if abs (subvec segs 1) segs)
+        n (count segs)
+        out (reduce (fn [out [i seg]]
+                      (if (contains? #{"." ".."} seg)
+                        (cond-> (if (and (= ".." seg) (seq out)) (pop out) out)
+                          (= i (dec n)) (conj ""))
+                        (conj out seg)))
+                    [] (map-indexed vector segs))]
+    (str (when abs "/") (str/join "/" out))))
+
+;; RFC 3986 reference resolution against the URL of the request that returned
+;; the link, by hand: java.net.URI resolves a query-only reference by RFC 2396
+;; and drops the last path segment. A link on that URL's origin comes back as
+;; its path and query; an absolute link is left as it is.
+(defn- paging-resolve [link url]
+  (if (or (not (string? url)) (= "" url) (re-find #"(?i)^[a-z][a-z0-9+.-]*:" link))
+    link
+    (let [link (first (.split ^String link "#" 2))
+          origin (or (re-find paging-origin url) "")]
+      (if (str/starts-with? link "//")
+        (if (= "" origin) link (str (first (.split ^String origin ":" 2)) ":" link))
+        (let [from (first (.split ^String (subs url (count origin)) "#" 2))
+              after (fn [^String s] (when-let [k (str/index-of s "?")] (subs s (inc k))))
+              bpath (first (.split ^String from "\\?" 2))
+              rpath (first (.split ^String link "\\?" 2))
+              query (if (= "" rpath) (or (after link) (after from)) (after link))
+              path (cond
+                     (= "" rpath) bpath
+                     (str/starts-with? rpath "/") (paging-remove-dots rpath)
+                     :else (paging-remove-dots
+                             (str (subs bpath 0 (inc (or (str/last-index-of bpath "/") -1))) rpath)))
+              rooted (if (str/starts-with? path "/") path (str "/" path))]
+          (if (nil? query) rooted (str rooted "?" query)))))))
+
 ;; The request goes to the link's path and query, on the SDK's own origin.
 (defn- paging-follow! [spec nxt]
   (let [link (first (str/split (str/replace-first nxt paging-origin "") #"#" 2))
@@ -864,6 +902,8 @@
                        ;; and ends the walk.
                        (let [spec (core/oget ctx :spec)
                              base (if spec (core/oget spec :base) (mget (core/oget ctx :options) "base"))]
+                         (when (and spec (string? (mget paging "next")))
+                           (.put ^java.util.Map paging "next" (paging-resolve (mget paging "next") (core/oget spec :url))))
                          (when (and (string? (mget paging "next")) (paging-foreign? (mget paging "next") base))
                            (.put ^java.util.Map paging "foreign" (mget paging "next"))
                            (.put ^java.util.Map paging "next" nil)))

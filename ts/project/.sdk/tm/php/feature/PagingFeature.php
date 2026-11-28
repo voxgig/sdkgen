@@ -235,6 +235,9 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
 
         // A link to another origin is recorded, never followed, and ends the walk.
         $base = $ctx->spec !== null ? $ctx->spec->base : ($ctx->options['base'] ?? '');
+        if (is_string($paging['next']) && $ctx->spec !== null) {
+            $paging['next'] = self::_resolve($paging['next'], $ctx->spec->url ?? '');
+        }
         if ($paging['next'] !== null && self::_foreign($paging['next'], $base)) {
             $paging['foreign'] = $paging['next'];
             $paging['next'] = null;
@@ -289,6 +292,63 @@ class ProjectNamePagingFeature extends ProjectNameBaseFeature
     {
         $origin = self::_origin($link);
         return $origin !== '' && $origin !== self::_origin($base);
+    }
+
+    // RFC 3986 reference resolution against the URL of the request that
+    // returned the link, by hand: PHP has no resolver. A link on that URL's
+    // origin comes back as its path and query; an absolute link is left as
+    // the server wrote it.
+    private static function _resolve(string $link, mixed $url): string
+    {
+        if (!is_string($url) || $url === '' || preg_match('~^[a-z][a-z0-9+.-]*:~i', $link) === 1) {
+            return $link;
+        }
+        $link = explode('#', $link, 2)[0];
+        $origin = preg_match(self::ORIGIN, $url, $m) === 1 ? $m[0] : '';
+        if (str_starts_with($link, '//')) {
+            return $origin === '' ? $link : explode(':', $origin, 2)[0] . ':' . $link;
+        }
+        $from = explode('?', explode('#', substr($url, strlen($origin)), 2)[0], 2);
+        $ref = explode('?', $link, 2);
+        if ($ref[0] === '') {
+            $path = $from[0];
+            $query = count($ref) > 1 ? $ref[1] : ($from[1] ?? null);
+        } else {
+            $query = $ref[1] ?? null;
+            if (str_starts_with($ref[0], '/')) {
+                $path = $ref[0];
+            } else {
+                $k = strrpos($from[0], '/');
+                $path = ($k === false ? '' : substr($from[0], 0, $k + 1)) . $ref[0];
+            }
+            $path = self::_remove_dots($path);
+        }
+        if (!str_starts_with($path, '/')) {
+            $path = '/' . $path;
+        }
+        return $path . ($query === null ? '' : '?' . $query);
+    }
+
+    // RFC 3986 section 5.2.4.
+    private static function _remove_dots(string $path): string
+    {
+        $abs = str_starts_with($path, '/');
+        $segs = explode('/', $path);
+        $out = [];
+        for ($i = $abs ? 1 : 0, $n = count($segs); $i < $n; $i++) {
+            $seg = $segs[$i];
+            if ($seg === '.' || $seg === '..') {
+                if ($seg === '..') {
+                    array_pop($out);
+                }
+                if ($i === $n - 1) {
+                    $out[] = '';
+                }
+            } else {
+                $out[] = $seg;
+            }
+        }
+        return ($abs ? '/' : '') . implode('/', $out);
     }
 
     // The request goes to the link's path and query, on the SDK's own origin.

@@ -90,6 +90,66 @@ fn unescape(text: []const u8) []const u8 {
     return buf[0..o];
 }
 
+fn has_scheme(text: []const u8) bool {
+    if (text.len == 0 or !std.ascii.isAlphabetic(text[0])) return false;
+    var i: usize = 1;
+    while (i < text.len and (std.ascii.isAlphanumeric(text[i]) or text[i] == '+' or text[i] == '.' or text[i] == '-')) i += 1;
+    return i < text.len and text[i] == ':';
+}
+
+// RFC 3986 section 5.2.4.
+fn remove_dots(path: []const u8) []const u8 {
+    const abs = path.len > 0 and path[0] == '/';
+    const segs = h.A().alloc([]const u8, path.len + 1) catch return path;
+    var ns: usize = 0;
+    var it = std.mem.splitScalar(u8, path[(if (abs) @as(usize, 1) else 0)..], '/');
+    while (it.next()) |seg| {
+        const last = it.peek() == null;
+        if (std.mem.eql(u8, seg, ".") or std.mem.eql(u8, seg, "..")) {
+            if (std.mem.eql(u8, seg, "..") and ns > 0) ns -= 1;
+            if (last) {
+                segs[ns] = "";
+                ns += 1;
+            }
+        } else {
+            segs[ns] = seg;
+            ns += 1;
+        }
+    }
+    const joined = std.mem.join(h.A(), "/", segs[0..ns]) catch return path;
+    if (!abs) return joined;
+    return std.mem.concat(h.A(), u8, &.{ "/", joined }) catch path;
+}
+
+// RFC 3986 reference resolution against the URL of the request that returned
+// the link, by hand: the standard library has no resolver. A link on that
+// URL's origin comes back as its path and query; an absolute link is left as
+// it is.
+fn resolve(link0: []const u8, url: []const u8) []const u8 {
+    if (url.len == 0 or has_scheme(link0)) return link0;
+    const link = link0[0..(std.mem.indexOfScalar(u8, link0, '#') orelse link0.len)];
+    const on = origin_len(url);
+    if (std.mem.startsWith(u8, link, "//")) {
+        if (on == 0) return link;
+        const colon = std.mem.indexOfScalar(u8, url, ':') orelse return link;
+        return std.mem.concat(h.A(), u8, &.{ url[0 .. colon + 1], link }) catch link;
+    }
+    const rest = url[on..];
+    const from = rest[0..(std.mem.indexOfScalar(u8, rest, '#') orelse rest.len)];
+    const bq = std.mem.indexOfScalar(u8, from, '?');
+    const bpath = if (bq) |k| from[0..k] else from;
+    const rq = std.mem.indexOfScalar(u8, link, '?');
+    const rpath = if (rq) |k| link[0..k] else link;
+    const query: ?[]const u8 = if (rq) |k| link[k + 1 ..] else if (rpath.len == 0 and bq != null) from[bq.? + 1 ..] else null;
+    const path: []const u8 = if (rpath.len == 0) bpath else if (rpath[0] == '/') remove_dots(rpath) else blk: {
+        const dir = if (std.mem.lastIndexOfScalar(u8, bpath, '/')) |k| bpath[0 .. k + 1] else "";
+        break :blk remove_dots(std.mem.concat(h.A(), u8, &.{ dir, rpath }) catch rpath);
+    };
+    const lead: []const u8 = if (path.len > 0 and path[0] == '/') "" else "/";
+    if (query) |q| return std.mem.concat(h.A(), u8, &.{ lead, path, "?", q }) catch link;
+    return std.mem.concat(h.A(), u8, &.{ lead, path }) catch link;
+}
+
 // The request goes to the link's path and query, on the SDK's own origin.
 fn follow(sp: *Spec, next: []const u8) void {
     var rest = next[origin_len(next)..];
@@ -388,6 +448,10 @@ pub const PagingFeature = struct {
             .string => |b| b,
             else => "",
         };
+        if (ctx.spec) |sp| {
+            const raw = h.getp(paging, "next");
+            if (raw == .string) h.setp(paging, "next", h.vstr(resolve(raw.string, sp.url)));
+        }
         const link = h.getp(paging, "next");
         if (link == .string and foreign(link.string, base)) {
             h.setp(paging, "foreign", link);

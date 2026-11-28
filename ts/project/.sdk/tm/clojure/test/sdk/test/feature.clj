@@ -647,6 +647,20 @@
                     (t/is-deep urls ["http://api.test/w?page=1" "http://api.test/w?after=b3"
                                      "http://api.test/w?after=b6"] "requests")
                     (t/is-eq (mget paging "hasMore") false "hasMore"))))
+    (check "paging-query-only-link-keeps-the-path" "paging"
+           (fn [] (let [links ["</v1/items?page=2>; rel=\"next\"" "<?page=3>; rel=\"next\""]
+                        [urls _] (paging-walk
+                                  (fn [n] (make-response 200 (vs/jt)
+                                                         (when-let [l (get links (dec n))] (vs/jm "link" l)))))]
+                    (t/is-deep urls ["http://api.test/w?page=1" "http://api.test/v1/items?page=2"
+                                     "http://api.test/v1/items?page=3"] "requests"))))
+    (check "paging-path-relative-link-resolves-against-the-request" "paging"
+           (fn [] (let [links ["</v1/items?page=2>; rel=\"next\"" "<more?page=3>; rel=\"next\""]
+                        [urls _] (paging-walk
+                                  (fn [n] (make-response 200 (vs/jt)
+                                                         (when-let [l (get links (dec n))] (vs/jm "link" l)))))]
+                    (t/is-deep urls ["http://api.test/w?page=1" "http://api.test/v1/items?page=2"
+                                     "http://api.test/v1/more?page=3"] "requests"))))
     (check "paging-foreign-link-ends-the-walk" "paging"
            (fn [] (let [[urls paging] (paging-walk
                                        (fn [_n] (make-response 200 (vs/jt)

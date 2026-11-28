@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 import re
-from urllib.parse import unquote_plus
+from urllib.parse import unquote_plus, urljoin, urlsplit, urlunsplit
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 
@@ -38,6 +38,25 @@ def _origin(text):
 def _foreign(link, base):
     origin = _origin(link)
     return "" != origin and origin != _origin(base)
+
+
+_SCHEME = re.compile(r"^[a-z][a-z0-9+.-]*:", re.IGNORECASE)
+
+
+# RFC 3986 reference resolution against the URL of the request that
+# returned the link. A link on that URL's origin comes back as its path and
+# query; an absolute link is left as the server wrote it.
+def _resolve(link, url):
+    if not isinstance(url, str) or "" == url or _SCHEME.match(link):
+        return link
+    try:
+        out = urlsplit(urljoin(url, link))
+        frm = urlsplit(url)
+    except ValueError:
+        return link
+    if (out.scheme, out.netloc) == (frm.scheme, frm.netloc):
+        return urlunsplit(("", "", out.path, out.query, ""))
+    return urlunsplit((out.scheme, out.netloc, out.path, out.query, ""))
 
 
 # The request goes to the link's path and query, on the SDK's own origin.
@@ -249,6 +268,8 @@ class ProjectNamePagingFeature(ProjectNameBaseFeature):
         # A link to another origin is recorded, never followed, and ends the walk.
         spec = ctx.spec
         base = spec.base if spec is not None else (ctx.options or {}).get("base")
+        if paging["next"] is not None and spec is not None:
+            paging["next"] = _resolve(paging["next"], getattr(spec, "url", None))
         if paging["next"] is not None and _foreign(paging["next"], base):
             paging["foreign"] = paging["next"]
             paging["next"] = None

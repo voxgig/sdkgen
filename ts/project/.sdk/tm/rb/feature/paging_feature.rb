@@ -192,6 +192,7 @@ class ProjectNamePagingFeature < ProjectNameBaseFeature
 
     # A link to another origin is recorded, never followed, and ends the walk.
     base = ctx.spec ? ctx.spec.base : (ctx.options || {})["base"]
+    paging["next"] = _resolve(paging["next"], ctx.spec.url) if paging["next"].is_a?(String) && ctx.spec
     if !paging["next"].nil? && _foreign?(paging["next"], base)
       paging["foreign"] = paging["next"]
       paging["next"] = nil
@@ -246,6 +247,22 @@ class ProjectNamePagingFeature < ProjectNameBaseFeature
   def _foreign?(link, base)
     origin = _origin(link)
     origin != "" && origin != _origin(base)
+  end
+
+  PAGING_SCHEME = /\A[a-z][a-z0-9+.-]*:/i
+  PAGING_HOLDER = "http://placeholder.invalid"
+
+  # RFC 3986 reference resolution against the URL of the request that
+  # returned the link. A link on that URL's origin comes back as its path and
+  # query; an absolute link is left as the server wrote it.
+  def _resolve(link, url)
+    return link if !url.is_a?(String) || url.empty? || PAGING_SCHEME.match?(link)
+    from = URI(PAGING_ORIGIN.match?(url) ? url : PAGING_HOLDER + (url.start_with?("/") ? "" : "/") + url)
+    out = from.merge(link)
+    return out.to_s.sub(/#.*\z/, "") if out.scheme != from.scheme || out.authority != from.authority
+    out.path + (out.query.nil? ? "" : "?" + out.query)
+  rescue URI::Error
+    link
   end
 
   # The request goes to the link's path and query, on the SDK's own origin.

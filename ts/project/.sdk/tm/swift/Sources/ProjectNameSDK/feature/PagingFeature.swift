@@ -225,6 +225,9 @@ public final class PagingFeature: BaseFeature {
 
     // A link to another origin is recorded, never followed, and ends the walk.
     let base = ctx.spec?.base ?? gp(ctx.options, "base").asString ?? ""
+    if let link = gp(paging, "next").asString, let spec = ctx.spec {
+      paging.entries["next"] = .string(PagingFeature.resolve(link, spec.url))
+    }
     if let link = gp(paging, "next").asString, PagingFeature.foreign(link, base) {
       paging.entries["foreign"] = .string(link)
       _ = paging.entries.removeValue(forKey: "next")
@@ -279,6 +282,29 @@ public final class PagingFeature: BaseFeature {
   static func foreign(_ link: String, _ base: String) -> Bool {
     let origin = originOf(link).lowercased()
     return origin != "" && origin != originOf(base).lowercased()
+  }
+
+  private static let scheme = try! NSRegularExpression(
+    pattern: "^[a-z][a-z0-9+.-]*:", options: [.caseInsensitive])
+
+  // RFC 3986 reference resolution against the URL of the request that
+  // returned the link. A link on that URL's origin comes back as its path and
+  // query; an absolute link is left as the server wrote it.
+  static func resolve(_ link: String, _ url: String) -> String {
+    if url.isEmpty || nil != scheme.firstMatch(in: link, options: [], range: NSRange(link.startIndex..., in: link)) {
+      return link
+    }
+    let holder = "http://placeholder.invalid" + (url.hasPrefix("/") ? "" : "/")
+    guard let from = URL(string: originOf(url).isEmpty ? holder + url : url),
+          let to = URL(string: link, relativeTo: from)?.absoluteURL,
+          var parts = URLComponents(url: to, resolvingAgainstBaseURL: false) else {
+      return link
+    }
+    parts.fragment = nil
+    if to.scheme != from.scheme || to.host != from.host || to.port != from.port {
+      return parts.string ?? link
+    }
+    return parts.percentEncodedPath + (nil == parts.percentEncodedQuery ? "" : "?" + parts.percentEncodedQuery!)
   }
 
   // The request goes to the link's path and query, on the SDK's own origin.

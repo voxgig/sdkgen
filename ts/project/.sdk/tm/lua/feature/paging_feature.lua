@@ -72,6 +72,67 @@ local function unescape(text)
 end
 
 
+-- RFC 3986 section 5.2.4.
+local function remove_dots(path)
+  local abs = string.sub(path, 1, 1) == "/"
+  local segs = {}
+  for seg in string.gmatch(path .. "/", "([^/]*)/") do
+    table.insert(segs, seg)
+  end
+  local out = {}
+  for i = abs and 2 or 1, #segs do
+    local seg = segs[i]
+    if seg == "." or seg == ".." then
+      if seg == ".." then
+        table.remove(out)
+      end
+      if i == #segs then
+        table.insert(out, "")
+      end
+    else
+      table.insert(out, seg)
+    end
+  end
+  return (abs and "/" or "") .. table.concat(out, "/")
+end
+
+
+-- RFC 3986 reference resolution against the URL of the request that returned
+-- the link, by hand: Lua has no resolver. A link on that URL's origin comes
+-- back as its path and query; an absolute link is left as it is.
+local function resolve(link, url)
+  if type(url) ~= "string" or url == "" or string.match(link, "^%a[%w+.-]*:") then
+    return link
+  end
+  link = string.match(link, "^[^#]*")
+  local origin = origin_of(url)
+  if string.sub(link, 1, 2) == "//" then
+    return origin == "" and link or (string.match(origin, "^[^:]*:") .. link)
+  end
+  local from = string.match(string.sub(url, #origin + 1), "^[^#]*")
+  local bpath, bquery = string.match(from, "^([^?]*)%??(.*)$")
+  if not string.find(from, "?", 1, true) then
+    bquery = nil
+  end
+  local rpath, rquery = string.match(link, "^([^?]*)%??(.*)$")
+  if not string.find(link, "?", 1, true) then
+    rquery = nil
+  end
+  local path, query
+  if rpath == "" then
+    path, query = bpath, rquery or bquery
+  elseif string.sub(rpath, 1, 1) == "/" then
+    path, query = remove_dots(rpath), rquery
+  else
+    path, query = remove_dots((string.match(bpath, "^(.*/)") or "") .. rpath), rquery
+  end
+  if string.sub(path, 1, 1) ~= "/" then
+    path = "/" .. path
+  end
+  return query == nil and path or (path .. "?" .. query)
+end
+
+
 -- The request goes to the link's path and query, on the SDK's own origin.
 local function follow(spec, nxt)
   local link = string.sub(nxt, #origin_of(nxt) + 1)
@@ -326,6 +387,9 @@ function PagingFeature:PreResult(ctx)
 
   -- A link to another origin is recorded, never followed, and ends the walk.
   local base = ctx.spec ~= nil and ctx.spec.base or (ctx.options or {})["base"]
+  if type(paging.next) == "string" and ctx.spec ~= nil then
+    paging.next = resolve(paging.next, ctx.spec.url)
+  end
   if paging.next ~= nil and foreign(paging.next, base) then
     paging.foreign = paging.next
     paging.next = nil
