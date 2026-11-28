@@ -289,7 +289,7 @@ src/cmp/cpp/utility_cpp.ts b34388805840
 tm/cpp/Makefile 71965187fae4
 tm/cpp/core/sdk.hpp 29180a8846ed
 tm/cpp/core/struct.hpp 0be0006d1389
-tm/cpp/core/types.hpp b107cf708b81
+tm/cpp/core/types.hpp 37c065892347
 tm/cpp/feature/base.hpp 09bbe326cadb
 tm/cpp/feature/options.hpp 74561793d626
 tm/cpp/feature/test.hpp 6d76323e9138

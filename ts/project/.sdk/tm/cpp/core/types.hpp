@@ -757,6 +757,9 @@ public:
 protected:
   // runOp drives one operation through the pipeline with feature hooks.
   Value runOp(CtxPtr ctx, const std::function<void()>& postDone);
+
+  // PreDone on an exit that left before it.
+  void lateDone(CtxPtr ctx);
 };
 
 // =======================================================================
@@ -1376,7 +1379,7 @@ inline Value EntityBase::runOp(CtxPtr ctx, const std::function<void()>& postDone
   auto late = [&]() {
     if (!predone) {
       predone = true;
-      u->featureHook(ctx, "PreDone");
+      lateDone(ctx);
     }
   };
   auto steps = [&]() -> Value {
@@ -1431,6 +1434,35 @@ inline Value EntityBase::runOp(CtxPtr ctx, const std::function<void()>& postDone
   }
 }
 
+// What the late hook throws leaves cleaned, in place of the error already
+// on its way out; under throw false it is recorded and dropped.
+inline void EntityBase::lateDone(CtxPtr ctx) {
+  UtilityPtr u = utility;
+  SdkErrorPtr raised;
+  try {
+    u->featureHook(ctx, "PreDone");
+  } catch (const SdkErrorPtr& err) {
+    raised = err;
+  } catch (const std::exception& e) {
+    raised = ctx->makeError("unexpected", e.what());
+  }
+  if (!raised) return;
+  Value msg = u->clean(ctx, Value(raised->msg));
+  if (msg.is_string()) raised->msg = msg.as_string();
+  Value code = u->clean(ctx, Value(raised->code));
+  if (code.is_string()) raised->code = code.as_string();
+  raised->result = u->clean(ctx, raised->result);
+  raised->spec = u->clean(ctx, raised->spec);
+  ctx->ctrl->err = raised;
+  if (ctx->ctrl->explain.is_map()) {
+    map_put(ctx->ctrl->explain, "unexpected",
+      vmap({{"code", Value(raised->code)}, {"message", Value(raised->msg)}}));
+    u->cleanExplain(ctx);
+  }
+  if (is_false(ctx->ctrl->throwing)) return;
+  throw raised;
+}
+
 inline std::vector<Value> EntityBase::stream(const std::string& action,
                                              const Value& args,
                                              const Value& callopts) {
@@ -1460,7 +1492,7 @@ inline std::vector<Value> EntityBase::stream(const std::string& action,
   auto late = [&]() {
     if (!predone) {
       predone = true;
-      u->featureHook(ctx, "PreDone");
+      lateDone(ctx);
     }
   };
   auto steps = [&]() -> std::vector<Value> {
