@@ -263,6 +263,7 @@ struct FhHarness {
     map_put(fetchdef, "method", Value(ctx->spec->method));
     map_put(fetchdef, "headers", ctx->spec->headers);
     if (!is_nullish(ctx->spec->body)) map_put(fetchdef, "body", ctx->spec->body);
+    if (ctx->ctrl->signal.is_injector()) map_put(fetchdef, "signal", ctx->ctrl->signal);
 
     Value response = Value::undef();
     SdkErrorPtr fetchErr;

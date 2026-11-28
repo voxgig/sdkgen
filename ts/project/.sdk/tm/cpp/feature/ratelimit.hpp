@@ -45,20 +45,15 @@ public:
     auto inner = ctx->utility->fetcher;
     ctx->utility->fetcher = [this, inner](CtxPtr ctx2, const std::string& url,
                                           const Value& fetchdef) -> Value {
-      acquire();
+      if (fopt::fwait(options, fetchdef, reserve())) {
+        throw ctx2->makeError("request_aborted", "request aborted");
+      }
       return inner(ctx2, url, fetchdef);
     };
   }
 
 private:
   std::mutex lock;
-
-  void acquire() {
-    int wait = reserve();
-    if (wait > 0) {
-      fopt::foptSleep(options)(wait);
-    }
-  }
 
   // Refill, then reserve this call's token before any wait, under the lock:
   // a negative count is the calls already queued, so overlapping calls pace

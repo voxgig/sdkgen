@@ -417,15 +417,15 @@ fn netCall(p: *anyopaque, ctx: *Context, url: []const u8, fetchdef: Value) err.E
     const latency = pick_latency_net(net);
 
     if (sup.fopt_bool(net, "offline", false)) {
-        sup.fopt_sleep(net, latency);
+        if (sup.fwait(net, fetchdef, latency)) return ctx.fail("request_aborted", "request aborted");
         return ctx.fail("netsim_offline", std.fmt.allocPrint(h.A(), "Simulated network offline (URL was: \"{s}\")", .{url}) catch "offline");
     }
     if (call <= sup.fopt_int(net, "errorTimes", 0)) {
-        sup.fopt_sleep(net, latency);
+        if (sup.fwait(net, fetchdef, latency)) return ctx.fail("request_aborted", "request aborted");
         return ctx.fail("netsim_conn", std.fmt.allocPrint(h.A(), "Simulated connection error (call {d})", .{call}) catch "conn");
     }
     if (call <= sup.fopt_int(net, "failTimes", 0)) {
-        sup.fopt_sleep(net, latency);
+        if (sup.fwait(net, fetchdef, latency)) return ctx.fail("request_aborted", "request aborted");
         const status = sup.fopt_int(net, "failStatus", 503);
         return h.jo(&.{
             .{ "status", h.vnum(status) },
@@ -435,7 +435,7 @@ fn netCall(p: *anyopaque, ctx: *Context, url: []const u8, fetchdef: Value) err.E
             .{ "headers", h.omap() },
         });
     }
-    sup.fopt_sleep(net, latency);
+    if (sup.fwait(net, fetchdef, latency)) return ctx.fail("request_aborted", "request aborted");
     return w.inner.invoke(ctx, url, fetchdef);
 }
 

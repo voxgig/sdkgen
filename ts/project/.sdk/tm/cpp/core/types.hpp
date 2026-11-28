@@ -156,7 +156,30 @@ public:
   Value explain = Value::undef(); // map when explain-capture is active
   std::string actor = "";
   Value paging = Value::undef();
+  // Cancels the request: a func Value answering true once cancelled, such as
+  // cancelSignal() over a flag another thread sets.
+  Value signal = Value::undef();
+
+  bool cancelled() const;
 };
+
+// True once `signal` (a func Value, as above) answers true.
+inline bool signalCancelled(const Value& signal) {
+  if (!signal.is_injector()) return false;
+  vs::Injection inj(Value::undef(), Value::undef());
+  Value answer = signal.as_injector()(inj, Value::undef(), std::string(""), Value::undef());
+  return answer.is_bool() && answer.as_bool();
+}
+
+inline bool Control::cancelled() const { return signalCancelled(signal); }
+
+// A signal reading the flag: set it, from any thread, to cancel.
+inline Value cancelSignal(std::shared_ptr<std::atomic<bool>> flag) {
+  vs::Injector fn = [flag](vs::Injection&, const Value&, const std::string&, const Value&) -> Value {
+    return Value(flag->load());
+  };
+  return Value(fn);
+}
 
 // ---- Spec -------------------------------------------------------------
 
@@ -800,6 +823,8 @@ inline Context::Context(const CtxSpec& cs, const CtxPtr& basectx) {
     if (a.is_string()) ctrl->actor = a.as_string();
     Value p = getp(cs.ctrlMap, "paging");
     if (p.is_map()) ctrl->paging = p;
+    Value s = getp(cs.ctrlMap, "signal");
+    if (s.is_injector()) ctrl->signal = s;
   } else if (basectx && basectx->ctrl && cs.opname.empty()) {
     ctrl = basectx->ctrl;
   }

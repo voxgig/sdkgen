@@ -92,11 +92,11 @@ const WrapCtx = struct {
 
 fn wrapCall(p: *anyopaque, ctx: *Context, url: []const u8, fetchdef: Value) err.E!Value {
     const w: *WrapCtx = @ptrCast(@alignCast(p));
-    acquire(w.track, w.options);
+    if (acquire(w.track, w.options, fetchdef)) return ctx.fail("request_aborted", "request aborted");
     return w.inner.invoke(ctx, url, fetchdef);
 }
 
-fn acquire(track: *RatelimitTrack, options: Value) void {
+fn acquire(track: *RatelimitTrack, options: Value, fetchdef: Value) bool {
     const rate = sup.fopt_num(options, "rate", 5.0);
     const burst = sup.fopt_num(options, "burst", rate);
 
@@ -107,11 +107,11 @@ fn acquire(track: *RatelimitTrack, options: Value) void {
     track.last = now;
     track.tokens = @min(burst, track.tokens + (@as(f64, @floatFromInt(elapsed)) / 1000.0) * rate) - 1.0;
 
-    if (track.tokens >= 0.0) return;
+    if (track.tokens >= 0.0) return false;
 
     const wait_ms = @as(i64, @intFromFloat(std.math.ceil((-track.tokens / rate) * 1000.0)));
     track.throttled += 1;
     track.wait_ms += wait_ms;
 
-    if (wait_ms > 0) sup.fopt_sleep(options, wait_ms);
+    return sup.fwait(options, fetchdef, wait_ms);
 }

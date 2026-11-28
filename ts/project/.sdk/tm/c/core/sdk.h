@@ -156,10 +156,18 @@ typedef struct Control {
   voxgig_value* explain; // Map when supplied, else Noval
   char* actor;
   voxgig_value* paging;  // Map when supplied, else Noval
+  // Cancels the request: a function value answering true once cancelled,
+  // such as cancel_signal() over a flag another thread sets. Else Noval.
+  voxgig_value* signal;
 } Control;
 
 Control* control_new(void);
 bool control_has_explain(Control* c);
+bool control_cancelled(Control* c);
+// True once `signal` (a function value, as above) answers true.
+bool signal_cancelled(voxgig_value* signal);
+// A signal reading *flag: set it non-zero, from any thread, to cancel.
+voxgig_value* cancel_signal(volatile int* flag);
 
 // ===========================================================================
 // Operation (mirrors core/operation.rs)
@@ -599,6 +607,9 @@ voxgig_value* fopt_list(voxgig_value* options, const char* key); // List or Nova
 // Injectable clock/sleep read from options; call these directly.
 int64_t fopt_now_call(voxgig_value* options);       // now()
 void fopt_sleep_call(voxgig_value* options, int64_t ms);
+// Sleeps as fopt_sleep_call does, polling fetchdef's signal; true once it is
+// cancelled.
+bool fwait(voxgig_value* options, voxgig_value* fetchdef, int64_t ms);
 voxgig_value* fheader_get(voxgig_value* headers, const char* name); // Noval if none
 void fheader_set_default(voxgig_value* headers, const char* name, const char* value);
 bool fres_status(voxgig_value* res, int64_t* out);

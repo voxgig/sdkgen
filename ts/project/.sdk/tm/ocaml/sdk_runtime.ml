@@ -77,7 +77,7 @@ let header_ci (headers : value) (name : string) : value =
 
 let new_control () : control =
   { ctrl_throw = None; ctrl_err = None; ctrl_explain = Noval;
-    ctrl_actor = Noval; ctrl_paging = Noval }
+    ctrl_actor = Noval; ctrl_paging = Noval; ctrl_signal = Noval }
 
 let new_operation (opmap : value) : operation =
   let gstr k d = match getp opmap k with Str s when s <> "" -> s | _ -> d in
@@ -207,6 +207,7 @@ let make_context_impl (cs : ctxspec) (basectx : ctx option) : ctx =
       (match getp cr "explain" with Map _ as m -> c.ctrl_explain <- m | _ -> ());
       (match getp cr "actor" with Noval -> () | a -> c.ctrl_actor <- a);
       (match getp cr "paging" with Map _ as m -> c.ctrl_paging <- m | _ -> ());
+      (match getp cr "signal" with Func _ as s -> c.ctrl_signal <- s | _ -> ());
       c
     | _ -> (match basectx with
         | Some b when cs.cs_opname = None -> b.c_ctrl
@@ -1522,6 +1523,7 @@ let make_fetch_def_util (ctx : ctx) : (value * sdk_error option) =
      | (url, None) ->
        spec.sp_url <- url;
        let fetchdef = jo [("url", Str url); ("method", Str spec.sp_method); ("headers", spec.sp_headers)] in
+       (match ctx.c_ctrl.ctrl_signal with Func _ as s -> setp fetchdef "signal" s | _ -> ());
        (* A map or a list is JSON, and so is a scalar on a point that declares
           a JSON body. Anything else goes as given. *)
        (match spec.sp_body with
@@ -1554,8 +1556,14 @@ let make_request_util (ctx : ctx) : (response option * sdk_error option) =
           (match ctx.c_ctrl.ctrl_explain with Map _ -> setp ctx.c_ctrl.ctrl_explain "fetchdef" fetchdef | _ -> ());
           spec.sp_step <- "prerequest";
           let url = match getp fetchdef "url" with Str s -> s | _ -> "" in
-          let (fetched, fetch_err) = u.u_fetcher ctx url fetchdef in
+          let cancelled () = signal_cancelled ctx.c_ctrl.ctrl_signal in
+          let aborted () = ctx_make_error ctx "request_aborted" "request aborted" in
+          let (fetched, fetch_err) =
+            if cancelled () then (Noval, Some (aborted ())) else u.u_fetcher ctx url fetchdef in
+          (* A request that failed once its signal cancelled failed because of
+             it, whatever the transport returned for it. *)
           (match fetch_err with
+           | Some _ when cancelled () -> (!response).rs_err <- Some (aborted ())
            | Some fe -> (!response).rs_err <- Some fe
            | None ->
              if is_noval fetched || fetched = Null then begin

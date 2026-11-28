@@ -149,14 +149,17 @@ static voxgig_value* retry_fetch(Fetcher* self, Context* ctx, const char* url,
     PNError* e = NULL;
     voxgig_value* out = st->inner->fn(st->inner, ctx, url, fetchdef, &e);
 
-    if (!retryable(options, out, e) || attempt >= max) {
+    if (signal_cancelled(getp(fetchdef, "signal")) || !retryable(options, out, e) || attempt >= max) {
       *err = e;
       return out;
     }
 
     int64_t wait = backoff(options, out, e, attempt, min_delay, max_delay, factor);
     track_attempt(st->track, attempt + 1, out, e, wait);
-    if (wait > 0) fopt_sleep_call(options, wait);
+    if (fwait(options, fetchdef, wait)) {
+      *err = context_make_error(ctx, "request_aborted", "request aborted");
+      return NULL;
+    }
     attempt++;
   }
 }

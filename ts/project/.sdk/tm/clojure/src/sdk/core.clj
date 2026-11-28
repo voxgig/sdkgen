@@ -322,7 +322,10 @@
 ;; Control (atom-map). Shared with the base context when not overridden.
 ;; ---------------------------------------------------------------------------
 
-(defn make-control [] (atom {:throw nil :err nil :explain nil :actor nil :paging nil}))
+(defn make-control [] (atom {:throw nil :err nil :explain nil :actor nil :paging nil :signal nil}))
+
+;; A call's signal cancels it: a function of no arguments, true once cancelled.
+(defn cancelled? [signal] (and (fn? signal) (true? (signal))))
 
 ;; ---------------------------------------------------------------------------
 ;; Context (atom-map).
@@ -347,6 +350,7 @@
                  (when (vs/ismap (mget ctrl-raw "explain")) (oset! c :explain (mget ctrl-raw "explain")))
                  (when (contains? (into #{} (vs/keysof ctrl-raw)) "actor") (oset! c :actor (mget ctrl-raw "actor")))
                  (when (vs/ismap (mget ctrl-raw "paging")) (oset! c :paging (mget ctrl-raw "paging")))
+                 (when (fn? (mget ctrl-raw "signal")) (oset! c :signal (mget ctrl-raw "signal")))
                  c)
                (and (nil? (cprop "opname")) (bget :ctrl)) (bget :ctrl)
                :else (make-control))
@@ -1563,7 +1567,9 @@
                 (do
                   (oset! spec :url url)
                   (let [fetchdef (vs/jm "url" url "method" (oget spec :method) "headers" (oget spec :headers))
-                        body (oget spec :body)]
+                        body (oget spec :body)
+                        signal (oget (oget ctx :ctrl) :signal)]
+                    (when (fn? signal) (.put ^java.util.Map fetchdef "signal" signal))
                     (when (some? body)
                       (.put ^java.util.Map fetchdef "body" (request-body (oget ctx :point) body)))
                     [fetchdef nil]))))))))
@@ -1582,7 +1588,13 @@
                   (when-let [ex (oget (oget ctx :ctrl) :explain)] (.put ^java.util.Map ex "fetchdef" fetchdef))
                   (oset! spec :step "prerequest")
                   (let [url (or (vs/getprop fetchdef "url") "")
-                        [fetched fetch-err] ((uget ctx :fetcher) ctx url fetchdef)
+                        signal (oget (oget ctx :ctrl) :signal)
+                        aborted #(ctx-error ctx "request_aborted" "request aborted")
+                        [fetched fetch-err] (if (cancelled? signal) [nil (aborted)]
+                                                ((uget ctx :fetcher) ctx url fetchdef))
+                        ;; A request that failed once its signal cancelled
+                        ;; failed because of it, whatever the transport said.
+                        fetch-err (if (and fetch-err (cancelled? signal)) (aborted) fetch-err)
                         resp (cond
                                fetch-err (do (oset! response :err fetch-err) response)
                                (nil? fetched) (make-response (vs/jm "err" (ctx-error ctx "request_no_response" "response: undefined")))

@@ -62,6 +62,23 @@ void fopt_sleep_call(voxgig_value* options, int64_t ms) {
   }
 }
 
+bool fwait(voxgig_value* options, voxgig_value* fetchdef, int64_t ms) {
+  voxgig_value* signal = getp(fetchdef, "signal");
+  if (signal_cancelled(signal)) return true;
+  if (ms <= 0) return false;
+  if (voxgig_is_func(getp(options, "sleep")) || !voxgig_is_func(signal)) {
+    fopt_sleep_call(options, ms);
+  } else {
+    int64_t end = now_ms() + ms;
+    while (!signal_cancelled(signal)) {
+      int64_t left = end - now_ms();
+      if (left <= 0) break;
+      sleep_ms(left < 10 ? left : 10);
+    }
+  }
+  return signal_cancelled(signal);
+}
+
 voxgig_value* fheader_get(voxgig_value* headers, const char* name) {
   if (voxgig_is_map(headers)) {
     voxgig_map* m = voxgig_as_map(headers);

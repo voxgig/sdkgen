@@ -714,6 +714,7 @@ inline Value makeFetchDef(CtxPtr ctx) {
   map_put(fetchdef, "url", Value(url));
   map_put(fetchdef, "method", Value(spec->method));
   map_put(fetchdef, "headers", spec->headers);
+  if (ctx->ctrl && ctx->ctrl->signal.is_injector()) map_put(fetchdef, "signal", ctx->ctrl->signal);
 
   // A map or a list is JSON, and so is a scalar on a point that declares a
   // JSON body. Anything else goes as given.
@@ -1278,12 +1279,17 @@ inline ResponsePtr makeRequest(CtxPtr ctx) {
   Value fetched;
   SdkErrorPtr fetchErr;
   try {
+    if (ctx->ctrl->cancelled()) throw ctx->makeError("request_aborted", "request aborted");
     fetched = utility->fetcher(ctx, url.is_string() ? url.as_string() : "", fetchdef);
   } catch (const SdkErrorPtr& err) {
     fetchErr = err;
   }
 
-  if (fetchErr) {
+  // A request that failed once its signal cancelled failed because of it,
+  // whatever the transport threw for it.
+  if (fetchErr && ctx->ctrl->cancelled()) {
+    response->err = ctx->makeError("request_aborted", "request aborted");
+  } else if (fetchErr) {
     response->err = fetchErr;
   } else if (is_nullish(fetched)) {
     Value resmap = vmap();

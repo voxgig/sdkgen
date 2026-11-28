@@ -5423,6 +5423,14 @@ const CORPUS_FIXTURE: { feature: Record<string, any> } = {
             out: { attempts: 99 },
           },
           {
+            name: 'a cancel during the backoff ends the call as request_aborted',
+            feature: [{ name: 'retry', active: true, retries: 3, minDelay: 20000, maxDelay: 20000, jitter: false }],
+            res: [{ status: 503 }],
+            op: [{ op: '#OP1', cancel: 50, within: 5000, err: 'request_aborted' }],
+            sent: [{}],
+            out: {},
+          },
+          {
             // Only the thrown failure is retried: an empty list names no status.
             name: 'an empty statuses list retries no status',
             feature: [{ name: 'retry', active: true, retries: 2, minDelay: 1, jitter: false, statuses: [] }],
@@ -5597,6 +5605,13 @@ const CORPUS_FIXTURE: { feature: Record<string, any> } = {
             feature: [{ name: 'netsim', active: true, failTimes: 1, failStatus: 503 }],
             op: [{ op: '#OP1', err: true }],
             out: { calls: 1 },
+          },
+          {
+            name: 'a cancel during simulated latency ends the call as request_aborted',
+            feature: [{ name: 'netsim', active: true, latency: 20000 }],
+            op: [{ op: '#OP1', cancel: 50, within: 5000, err: 'request_aborted' }],
+            sent: [],
+            out: {},
           },
         ],
       },
@@ -12773,6 +12788,107 @@ describe('paging walks and streaming errors in each target\'s feature suite', ()
       for (const name of PAGING_STREAMING_TESTS[lane.target]) {
         ok(lane.passed(ran.out, name), lane.target + ': ' + name + ' did not pass:\n' +
           tail(ran.out))
+      }
+    })
+  }
+})
+
+
+// A cancel during each wait ends the call as request_aborted, in each target
+// whose feature suite the corpus does not reach. The lanes are the paging
+// lanes, with a filter naming the cancel tests where the runner takes one.
+const CANCEL_TESTS: Partial<Record<keyof typeof PAGING_STREAMING_TESTS, string[]>> = {
+  csharp: ['CancelEndsTheRetryBackoff', 'CancelEndsTheNetsimLatency', 'CancelEndsTheRatelimitWait',
+    'CancelEndsTheTimeoutWait'],
+  swift: ['testCancelEndsTheRetryBackoff', 'testCancelEndsTheNetsimLatency',
+    'testCancelEndsTheRatelimitWait', 'testCancelEndsTheTimeoutWait'],
+  kotlin: ['cancel_endsTheRetryBackoff', 'cancel_endsTheNetsimLatency', 'cancel_endsTheRatelimitWait',
+    'cancel_endsTheTimeoutWait'],
+  rust: ['feature_cancel_ends_the_retry_backoff', 'feature_cancel_ends_the_netsim_latency',
+    'feature_cancel_ends_the_ratelimit_wait'],
+  c: ['test_cancel_ends_the_retry_backoff', 'test_cancel_ends_the_netsim_latency',
+    'test_cancel_ends_the_ratelimit_wait', 'test_cancel_signal_reads_its_flag'],
+  cpp: ['cancel_endsTheRetryBackoff', 'cancel_endsTheNetsimLatency', 'cancel_endsTheRatelimitWait',
+    'cancel_endsTheTimeoutWait'],
+  zig: ['feature cancel: ends the retry backoff', 'feature cancel: ends the netsim latency',
+    'feature cancel: ends the ratelimit wait', 'feature cancel: a cancel signal reads its flag'],
+  ocaml: ['cancel.retry_backoff', 'cancel.netsim_latency', 'cancel.ratelimit_wait'],
+  clojure: ['cancel-ends-the-retry-backoff', 'cancel-ends-the-netsim-latency', 'cancel-ends-the-ratelimit-wait'],
+  lua: ['a cancel ends the retry backoff', 'a cancel ends the netsim latency', 'a cancel ends the ratelimit wait'],
+  elixir: ['cancel ends the retry backoff', 'cancel ends the netsim latency', 'cancel ends the ratelimit wait'],
+}
+
+const CANCEL_COMMAND: Partial<Record<keyof typeof PAGING_STREAMING_TESTS,
+  (sdkroot: string) => { bin: string, args: string[], env?: NodeJS.ProcessEnv, timeout?: number } | null>> = {
+  csharp: (sdkroot) => {
+    const dotnet = toolchain('dotnet')
+    if (null == dotnet) return null
+    const proj = Fs.readdirSync(Path.join(sdkroot, 'test')).find((n) => n.endsWith('.csproj'))
+    return { bin: dotnet, args: ['test', '--nologo', '-v', 'quiet',
+      '--logger', 'console;verbosity=detailed', '--filter', 'FullyQualifiedName~FeatureCancelTest',
+      Path.join('test', proj || 'missing.csproj')] }
+  },
+  swift: () => {
+    const swift = toolchain('swift')
+    return null == swift ? null : { bin: swift,
+      args: ['test', '-j', '2', '--filter', 'FeatureCancelTest'], timeout: 30 * 60 * 1000 }
+  },
+  kotlin: () => gradleTest('*FeatureTest.cancel_*'),
+  zig: () => zigTest('feature cancel'),
+  rust: () => {
+    const cargo = toolchain('cargo')
+    return null == cargo ? null : { bin: cargo,
+      args: ['test', '--test', 'feature_test', '--', 'feature_cancel'], timeout: 30 * 60 * 1000 }
+  },
+}
+
+
+// The filtered zig run skips every other test, so its summary is not N/N:
+// the one test binary the cancel tests live in reports each of them passing.
+const CANCEL_PASSED: Partial<Record<keyof typeof PAGING_STREAMING_TESTS,
+  (out: string, name: string) => boolean>> = {
+  zig: (out, name) => /\b4 pass \(4 total\)/.test(out) && !out.includes(name + "' failed"),
+}
+
+
+describe('a cancel ends every wait in each target\'s feature suite', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-cancel-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  for (const target of Object.keys(CANCEL_TESTS) as (keyof typeof PAGING_STREAMING_TESTS)[]) {
+    const lane = PAGING_STREAMING_LANES.find((l) => l.target === target)!
+    test(target + ': the cancel tests pass', async (t) => {
+      const sdkroot = Path.join(tmp, target)
+      const every = Fs.readdirSync(Path.join(SCAFFOLD, 'model', 'feature'))
+        .filter((f: string) => f.endsWith('.aontu') && 'feature-index.aontu' !== f)
+        .map((f: string) => f.replace(/\.aontu$/, ''))
+      await generateTo(target, sdkroot, undefined, every)
+
+      const cmd = (CANCEL_COMMAND[target] ?? lane.command)(sdkroot)
+      if (null == cmd) {
+        return t.skip('no usable ' + target + ' toolchain here (' + lane.needs + ')')
+      }
+      const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
+      ok(null == notready, target + ': ' + notready)
+
+      const done = run(cmd.bin, cmd.args, sdkroot, cmd.env, cmd.timeout)
+      const ran = null == lane.report ? done : { ...done, out: done.out + '\n' + lane.report(sdkroot) }
+      if (ran.unlaunchable || ran.timedOut) {
+        return t.skip(target + ': the toolchain could not run here: ' + tail(ran.out, 3))
+      }
+      ok(ran.ok || true === lane.whole,
+        'the generated ' + target + ' feature suite FAILED:\n' + tail(ran.out, 60))
+      for (const name of CANCEL_TESTS[target]!) {
+        ok((CANCEL_PASSED[target] ?? lane.passed)(ran.out, name),
+          target + ': ' + name + ' did not pass:\n' + tail(ran.out))
       }
     })
   }

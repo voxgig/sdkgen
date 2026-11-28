@@ -345,18 +345,12 @@ defmodule ProjectName.Feature.Test do
     S.setprop(f, "_netcalls", 0)
 
     # Injectable sleep lives in the `net` block (net.sleep), not feature opts.
-    netsleep = fn ms ->
-      if ms != nil and ms > 0 do
-        ns = S.getprop(net, "sleep")
-        if S.isfunc(ns), do: ns.(ms), else: :timer.sleep(trunc(ms))
-      end
-    end
-
     fn fctx, url, fetchdef ->
       call = S.getprop(f, "_netcalls") + 1
       S.setprop(f, "_netcalls", call)
+      netsleep = fn ms -> ProjectName.Feature.wait(f, ms, fetchdef, S.getprop(net, "sleep")) end
 
-      cond do
+      out = cond do
         S.getprop(net, "offline") == true ->
           netsleep.(pick_latency(net))
           {nil, Context.make_error(fctx, "netsim_offline", "Simulated network offline (URL was: \"" <> url <> "\")")}
@@ -373,9 +367,12 @@ defmodule ProjectName.Feature.Test do
             S.jm(["statusText", "Simulated Failure", "headers", S.jm([])]))
 
         true ->
-          netsleep.(pick_latency(net))
-          inner.(fctx, url, fetchdef)
+          if netsleep.(pick_latency(net)),
+            do: ProjectName.Feature.aborted(fctx),
+            else: inner.(fctx, url, fetchdef)
       end
+
+      if ProjectName.Feature.aborted?(fetchdef), do: ProjectName.Feature.aborted(fctx), else: out
     end
   end
 

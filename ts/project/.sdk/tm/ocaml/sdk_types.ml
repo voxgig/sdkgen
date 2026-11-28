@@ -46,6 +46,8 @@ and control = {
   mutable ctrl_explain : value;   (* Map when explain is on, else Noval *)
   mutable ctrl_actor : value;     (* Str or Noval *)
   mutable ctrl_paging : value;    (* Map or Noval *)
+  (* Cancels the request: a Func answering true once cancelled, else Noval. *)
+  mutable ctrl_signal : value;
 }
 
 and operation = {

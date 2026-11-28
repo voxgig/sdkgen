@@ -273,6 +273,52 @@ defmodule ProjectName.FeatureTest do
     end
   end
 
+  # === cancel ===
+
+  # A signal that answers true soon after the call starts ends each wait at
+  # once, and the call fails as request_aborted.
+  defp cancelling do
+    finish = System.monotonic_time(:millisecond) + 50
+    S.jm(["signal", fn -> System.monotonic_time(:millisecond) >= finish end])
+  end
+
+  defp assert_aborted(res, started) do
+    assert res.ok == false
+    assert res.error.code == "request_aborted"
+    assert System.monotonic_time(:millisecond) - started < 5000
+  end
+
+  test "cancel ends the retry backoff" do
+    if has?("retry") do
+      {server, calls} = FH.recording_server(fn _n, _fd -> {FH.make_response(503), nil} end)
+
+      h =
+        harness([fspec("retry", %{"retries" => 3, "minDelay" => 20000, "maxDelay" => 20000, "jitter" => false})],
+          %{server: server})
+
+      started = System.monotonic_time(:millisecond)
+      assert_aborted(FH.op(h, %{ctrl: cancelling()}), started)
+      assert S.size(calls) == 1
+    end
+  end
+
+  test "cancel ends the netsim latency" do
+    if has?("netsim") do
+      h = harness([fspec("netsim", %{"latency" => 20000})])
+      started = System.monotonic_time(:millisecond)
+      assert_aborted(FH.op(h, %{ctrl: cancelling()}), started)
+    end
+  end
+
+  test "cancel ends the ratelimit wait" do
+    if has?("ratelimit") do
+      h = harness([fspec("ratelimit", %{"rate" => 0.05, "burst" => 1})])
+      assert FH.op(h, %{}).ok == true
+      started = System.monotonic_time(:millisecond)
+      assert_aborted(FH.op(h, %{ctrl: cancelling()}), started)
+    end
+  end
+
   # === timeout ===
 
   test "timeout expires a slow request" do

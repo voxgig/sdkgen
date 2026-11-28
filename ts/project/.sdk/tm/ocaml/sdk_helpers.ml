@@ -54,6 +54,9 @@ let getpath_s (store : value) (dotpath : string) : value =
 let call_vfn (fn : value) (arg : value) : value =
   match fn with Func f -> f (Obj.magic 0 : inj) arg "" Noval | _ -> Noval
 
+let signal_cancelled (signal : value) : bool =
+  match signal with Func _ -> (match call_vfn signal Noval with Bool b -> b | _ -> false) | _ -> false
+
 let vfunc0 (f : unit -> value) : value = Func (fun _ _ _ _ -> f ())
 let vfunc1 (f : value -> value) : value = Func (fun _ v _ _ -> f v)
 let json_thunk (data : value) : value = Func (fun _ _ _ _ -> data)

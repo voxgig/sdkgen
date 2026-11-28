@@ -49,13 +49,16 @@ defmodule ProjectName.Feature.Retry do
         e -> {nil, nil, e}
       end
 
-    if not retryable(opts, res, err, raised) or attempt >= retries do
+    if F.aborted?(fetchdef) or not retryable(opts, res, err, raised) or attempt >= retries do
       if raised != nil, do: raise(raised), else: {res, err}
     else
       wait = backoff(opts, res, attempt, min_delay, max_delay, factor)
       track(f, ctx, attempt + 1, res, err, raised, wait)
-      F.sleep(f, wait)
-      loop(f, ctx, url, fetchdef, inner, opts, retries, min_delay, max_delay, factor, attempt + 1)
+      if F.wait(f, wait, fetchdef) do
+        F.aborted(ctx)
+      else
+        loop(f, ctx, url, fetchdef, inner, opts, retries, min_delay, max_delay, factor, attempt + 1)
+      end
     end
   end
 

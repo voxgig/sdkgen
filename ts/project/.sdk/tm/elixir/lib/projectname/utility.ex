@@ -1335,7 +1335,19 @@ defmodule ProjectName.Utility do
 
           S.setprop(spec, "step", "prerequest")
           url = H.or_(S.getprop(fetchdef, "url"), "")
-          {fetched, fetch_err} = fetcher(ctx, url, fetchdef)
+          signal = S.getprop(ctrl, "signal")
+
+          {fetched, fetch_err} =
+            if ProjectName.Feature.cancelled?(signal),
+              do: ProjectName.Feature.aborted(ctx),
+              else: fetcher(ctx, url, fetchdef)
+
+          # A request that failed once its signal cancelled failed because of
+          # it, whatever the transport returned for it.
+          fetch_err =
+            if fetch_err != nil and ProjectName.Feature.cancelled?(signal),
+              do: Context.make_error(ctx, "request_aborted", "request aborted"),
+              else: fetch_err
 
           response2 =
             cond do
@@ -1594,6 +1606,9 @@ defmodule ProjectName.Utility do
             "method", S.getprop(spec, "method"),
             "headers", S.getprop(spec, "headers")
           ])
+
+        signal = S.getprop(S.getprop(ctx, "ctrl"), "signal")
+        if is_function(signal, 0), do: S.setprop(fetchdef, "signal", signal)
 
         body = S.getprop(spec, "body")
         scalar = is_binary(body) or is_number(body) or is_boolean(body)

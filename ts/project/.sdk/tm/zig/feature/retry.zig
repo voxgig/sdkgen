@@ -95,16 +95,16 @@ fn with_retry(track: *RetryTrack, options: Value, ctx: *Context, url: []const u8
     var attempt: i64 = 0;
     while (true) {
         if (inner.invoke(ctx, url, fetchdef)) |res| {
-            if (!retryable_ok(options, res) or attempt >= max) return res;
+            if (sup.fcancelled(fetchdef) or !retryable_ok(options, res) or attempt >= max) return res;
             const wait = backoff(options, res, attempt, min_delay, max_delay, factor);
             track_attempt_ok(track, attempt + 1, res, wait);
-            if (wait > 0) sup.fopt_sleep(options, wait);
+            if (sup.fwait(options, fetchdef, wait)) return ctx.fail("request_aborted", "request aborted");
             attempt += 1;
         } else |e| {
-            if (attempt >= max) return e;
+            if (sup.fcancelled(fetchdef) or attempt >= max) return e;
             const wait = backoff(options, null, attempt, min_delay, max_delay, factor);
             track_attempt_err(track, attempt + 1, ctx.pending_err, wait);
-            if (wait > 0) sup.fopt_sleep(options, wait);
+            if (sup.fwait(options, fetchdef, wait)) return ctx.fail("request_aborted", "request aborted");
             attempt += 1;
         }
     }

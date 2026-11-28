@@ -17,7 +17,8 @@ defmodule ProjectName.Control do
       "err", nil,
       "explain", S.getprop(m, "explain"),
       "actor", S.getprop(m, "actor"),
-      "paging", S.getprop(m, "paging")
+      "paging", S.getprop(m, "paging"),
+      "signal", S.getprop(m, "signal")
     ])
   end
 end

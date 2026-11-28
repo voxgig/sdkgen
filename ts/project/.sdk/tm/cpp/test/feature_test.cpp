@@ -185,6 +185,71 @@ static void retry_doesNotRetryNonRetryableStatus() {
   ASSERT_EQ((int)rec->calls.size(), 1, "expected 1 call");
 }
 
+// A signal another thread cancels soon after the call starts ends each wait at
+// once, and the call fails as request_aborted.
+static FhOpSpec cancelledOp() {
+  auto flag = std::make_shared<std::atomic<bool>>(false);
+  std::thread([flag]() {
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    flag->store(true);
+  }).detach();
+  return fhOp("load").setCtrl(fhMap({{"signal", cancelSignal(flag)}}));
+}
+
+static void assertAborted(const FhOpResult& res, std::chrono::steady_clock::time_point started,
+                          long long within) {
+  ASSERT_TRUE(!res.ok, "a cancelled call succeeded");
+  ASSERT_EQ(fhErrCode(res.err), std::string("request_aborted"), "cancel: error code");
+  auto took = std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::steady_clock::now() - started).count();
+  ASSERT_TRUE(took < within, "cancel: the wait did not end at once");
+}
+
+static void cancel_endsTheRetryBackoff() {
+  if (!have({"retry"})) return;
+  auto rec = std::make_shared<FhRecorder>();
+  rec->reply = [](int, const Value&) { return fhResponse(503, Value(nullptr), Value::undef()); };
+  FetcherFn server = [rec](CtxPtr c, const std::string& u, const Value& fd) { return rec->fetch(c, u, fd); };
+  auto h = fhMake(server, {FF(std::make_shared<RetryFeature>(), fhMap({{"retries", Value(3)},
+      {"minDelay", Value(20000)}, {"maxDelay", Value(20000)}, {"jitter", Value(false)}}))});
+  auto started = std::chrono::steady_clock::now();
+  assertAborted(h->op(cancelledOp()), started, 5000);
+  ASSERT_EQ((int)rec->calls.size(), 1, "expected 1 call");
+  std::printf("ran %s\n", __func__);
+}
+
+static void cancel_endsTheNetsimLatency() {
+  if (!have({"netsim"})) return;
+  auto h = fhMake(nullptr, {FF(std::make_shared<NetsimFeature>(), fhMap({{"latency", Value(20000)}}))});
+  auto started = std::chrono::steady_clock::now();
+  assertAborted(h->op(cancelledOp()), started, 5000);
+  std::printf("ran %s\n", __func__);
+}
+
+static void cancel_endsTheRatelimitWait() {
+  if (!have({"ratelimit"})) return;
+  auto h = fhMake(nullptr, {FF(std::make_shared<RatelimitFeature>(),
+      fhMap({{"rate", Value(0.05)}, {"burst", Value(1)}}))});
+  ASSERT_TRUE(h->op(fhOp("load")).ok, "the first call has a token");
+  auto started = std::chrono::steady_clock::now();
+  assertAborted(h->op(cancelledOp()), started, 5000);
+  std::printf("ran %s\n", __func__);
+}
+
+static void cancel_endsTheTimeoutWait() {
+  if (!have({"timeout"})) return;
+  auto rec = std::make_shared<FhRecorder>();
+  rec->reply = [](int, const Value&) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(3000));
+    return fhResponse(200, Value(nullptr), Value::undef());
+  };
+  FetcherFn server = [rec](CtxPtr c, const std::string& u, const Value& fd) { return rec->fetch(c, u, fd); };
+  auto h = fhMake(server, {FF(std::make_shared<TimeoutFeature>(), fhMap({{"ms", Value(20000)}}))});
+  auto started = std::chrono::steady_clock::now();
+  assertAborted(h->op(cancelledOp()), started, 2000);
+  std::printf("ran %s\n", __func__);
+}
+
 static void retry_retriesTransportErrorThenReturnsIt() {
   if (!have({"retry"})) return;
   FhClock clock;
@@ -1164,6 +1229,11 @@ int main() {
   T_RUN(retry_retriesNilTransportResult);
   T_RUN(retry_honoursServerRetryAfter);
   T_RUN(retry_inactiveDoesNotWrap);
+
+  T_RUN(cancel_endsTheRetryBackoff);
+  T_RUN(cancel_endsTheNetsimLatency);
+  T_RUN(cancel_endsTheRatelimitWait);
+  T_RUN(cancel_endsTheTimeoutWait);
 
   T_RUN(timeout_slowRequestTimesOut);
   T_RUN(timeout_lateResponseTimesOutHoweverLateTheCallerLooks);

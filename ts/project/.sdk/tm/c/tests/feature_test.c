@@ -393,6 +393,70 @@ static FhOpSpec op_load_path(const char* path) {
   FhOpSpec o; memset(&o, 0, sizeof(o)); o.op = "load"; o.path = path; return o;
 }
 
+// ---- cancel ---------------------------------------------------------------
+
+// A signal that answers true soon after the call starts ends each wait at
+// once, and the call fails as request_aborted. The harness runs on one thread,
+// so the signal reads the clock where a caller's would read a flag another
+// thread sets.
+static voxgig_value* after_deadline(void* ud, voxgig_value* arg) {
+  (void)arg;
+  return v_bool(now_ms() >= *(int64_t*)ud);
+}
+
+static FhOpSpec op_cancelled(int64_t* deadline) {
+  *deadline = now_ms() + 50;
+  FhOpSpec o = op_load();
+  o.ctrl = cmap(1, "signal", vfn(after_deadline, deadline));
+  return o;
+}
+
+static void check_aborted(FhOpResult res, int64_t started, const char* what) {
+  CHECK(!res.ok, what);
+  CHECK_STR_EQ(fh_err_code(res.err), "request_aborted", what);
+  CHECK(now_ms() - started < 5000, what);
+}
+
+static void test_cancel_ends_the_retry_backoff(void) {
+  if (!fh_present("retry")) return;
+  voxgig_value* calls;
+  Fetcher* srv = fh_recorder(rep_503, NULL, &calls);
+  FhFeat feats[] = {{feature_retry_new(), cmap(4, "retries", v_num(3), "minDelay", v_num(20000),
+                                              "maxDelay", v_num(20000), "jitter", v_bool(false))}};
+  FhHarness h = fh_make(srv, feats, 1);
+  int64_t deadline;
+  int64_t started = now_ms();
+  check_aborted(fh_op(&h, op_cancelled(&deadline)), started, "cancel retry: request_aborted at once");
+  CHECK_INT_EQ(rec_count(calls), 1, "cancel retry: expected 1 call");
+}
+
+static void test_cancel_ends_the_netsim_latency(void) {
+  if (!fh_present("netsim")) return;
+  FhFeat feats[] = {{feature_netsim_new(), cmap(1, "latency", v_num(20000))}};
+  FhHarness h = fh_make(NULL, feats, 1);
+  int64_t deadline;
+  int64_t started = now_ms();
+  check_aborted(fh_op(&h, op_cancelled(&deadline)), started, "cancel netsim: request_aborted at once");
+}
+
+static void test_cancel_ends_the_ratelimit_wait(void) {
+  if (!fh_present("ratelimit")) return;
+  FhFeat feats[] = {{feature_ratelimit_new(), cmap(2, "rate", v_num(0.05), "burst", v_num(1))}};
+  FhHarness h = fh_make(NULL, feats, 1);
+  CHECK(fh_op(&h, op_load()).ok, "cancel ratelimit: the first call has a token");
+  int64_t deadline;
+  int64_t started = now_ms();
+  check_aborted(fh_op(&h, op_cancelled(&deadline)), started, "cancel ratelimit: request_aborted at once");
+}
+
+static void test_cancel_signal_reads_its_flag(void) {
+  volatile int flag = 0;
+  voxgig_value* signal = cancel_signal(&flag);
+  CHECK(!signal_cancelled(signal), "cancel_signal: not cancelled while the flag is clear");
+  flag = 1;
+  CHECK(signal_cancelled(signal), "cancel_signal: cancelled once the flag is set");
+}
+
 static void test_cache_serves_repeated_read_from_cache(void) {
   if (!fh_present("cache")) return;
   voxgig_value* calls;
@@ -1483,6 +1547,11 @@ int main(void) {
   RUN(test_ratelimit_burst_defaults_to_rate_and_refills);
   RUN(test_ratelimit_inactive_does_not_wrap);
   // cache
+  RUN(test_cancel_ends_the_retry_backoff);
+  RUN(test_cancel_ends_the_netsim_latency);
+  RUN(test_cancel_ends_the_ratelimit_wait);
+  RUN(test_cancel_signal_reads_its_flag);
+
   RUN(test_cache_serves_repeated_read_from_cache);
   RUN(test_cache_does_not_cache_non_get);
   RUN(test_cache_does_not_cache_non_2xx);

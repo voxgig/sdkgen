@@ -1427,6 +1427,7 @@ pub fn make_fetch_def_util(ctx: *Context) E!Value {
     h.setp(fetchdef, "url", h.vstr(url));
     h.setp(fetchdef, "method", h.vstr(spec.method));
     h.setp(fetchdef, "headers", spec.headers);
+    if (ctx.ctrl.signal == .function) h.setp(fetchdef, "signal", ctx.ctrl.signal);
 
     // A map or a list is JSON, and so is a scalar on a point that declares a
     // JSON body. Anything else goes as given.
@@ -1477,7 +1478,7 @@ pub fn make_request_util(ctx: *Context) E!*Response {
     spec.step = "prerequest";
 
     const url = h.get_str(fetchdef, "url") orelse "";
-    const fetched = ctx.util().fetch(ctx, url, fetchdef);
+    const fetched = if (c.cancelled()) ctx.fail("request_aborted", "request aborted") else ctx.util().fetch(ctx, url, fetchdef);
 
     var out_resp: *Response = response;
     if (fetched) |fv| {
@@ -1495,6 +1496,9 @@ pub fn make_request_util(ctx: *Context) E!*Response {
         }
     } else |_| {
         response.err = ctx.take_err();
+        // A request that failed once its signal cancelled failed because of
+        // it, whatever the transport returned for it.
+        if (c.cancelled()) response.err = ctx.make_error("request_aborted", "request aborted");
         out_resp = response;
     }
 

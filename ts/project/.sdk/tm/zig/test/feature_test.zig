@@ -258,6 +258,68 @@ test "feature retry: does not retry non-retryable status" {
     try testing.expect(rec.count() == 1);
 }
 
+// A signal that answers true soon after the call starts ends each wait at
+// once, and the call fails as request_aborted. The harness runs on one thread,
+// so the signal reads the clock where a caller's would read a flag another
+// thread sets.
+fn after_deadline(p: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
+    const deadline: *i64 = @ptrCast(@alignCast(p));
+    return h.vbool(h.now_ms() >= deadline.*);
+}
+
+fn cancelled_ctrl() Value {
+    const deadline = h.A().create(i64) catch unreachable;
+    deadline.* = h.now_ms() + 50;
+    return h.jo(&.{.{ "signal", h.callable(@ptrCast(deadline), after_deadline) }});
+}
+
+fn expect_aborted(res: anytype, started: i64) !void {
+    try testing.expect(!res.ok);
+    try testing.expectEqualStrings("request_aborted", fh.fh_err_code(res.err));
+    try testing.expect(h.now_ms() - started < 5000);
+}
+
+test "feature cancel: ends the retry backoff" {
+    if (!fh.fh_present(&.{"retry"})) return;
+    const rec = fh.Recorder.new(reply503);
+    const rf = sdk.RetryFeature.make();
+    const hh = fh.fh_make(rec.fetcher(), &.{.{ .feat = rf, .options = h.jo(&.{
+        .{ "retries", h.vnum(3) },
+        .{ "minDelay", h.vnum(20000) },
+        .{ "maxDelay", h.vnum(20000) },
+        .{ "jitter", h.vbool(false) },
+    }) }});
+    const started = h.now_ms();
+    try expect_aborted(hh.op(.{ .op = "load", .ctrl = cancelled_ctrl() }), started);
+    try testing.expect(rec.count() == 1);
+}
+
+test "feature cancel: ends the netsim latency" {
+    if (!fh.fh_present(&.{"netsim"})) return;
+    const hh = fh.fh_make(null, &.{.{ .feat = sdk.NetsimFeature.make(), .options = h.jo(&.{.{ "latency", h.vnum(20000) }}) }});
+    const started = h.now_ms();
+    try expect_aborted(hh.op(.{ .op = "load", .ctrl = cancelled_ctrl() }), started);
+}
+
+test "feature cancel: ends the ratelimit wait" {
+    if (!fh.fh_present(&.{"ratelimit"})) return;
+    const hh = fh.fh_make(null, &.{.{ .feat = sdk.RatelimitFeature.make(), .options = h.jo(&.{
+        .{ "rate", h.vfloat(0.05) },
+        .{ "burst", h.vnum(1) },
+    }) }});
+    try testing.expect(hh.op(.{ .op = "load" }).ok);
+    const started = h.now_ms();
+    try expect_aborted(hh.op(.{ .op = "load", .ctrl = cancelled_ctrl() }), started);
+}
+
+test "feature cancel: a cancel signal reads its flag" {
+    var flag = std.atomic.Value(bool).init(false);
+    const signal = sdk.cancel_signal(&flag);
+    try testing.expect(!sdk.signal_cancelled(signal));
+    flag.store(true, .seq_cst);
+    try testing.expect(sdk.signal_cancelled(signal));
+}
+
 test "feature retry: retries transport error then returns it" {
     if (!fh.fh_present(&.{"retry"})) return;
     const clock = fh.FhClock.new();
