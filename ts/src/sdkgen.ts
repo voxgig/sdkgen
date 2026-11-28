@@ -74,7 +74,8 @@ import { guardModel } from './helpers/guardModel'
 import { sourceString, templateSafe } from './helpers/sourcestring'
 import { cdTarget, envLocalAt, readerDir } from './helpers/readerdir'
 import { applyFacts, fact, refuseRootPlan } from './helpers/facts'
-import { docFindings } from './helpers/doccheck'
+import { docFindings, inputFindings } from './helpers/doccheck'
+import { generateByTarget } from './helpers/targetrun'
 import { claimedFiles, pruneGenerated } from './helpers/generated'
 import { cmp as labelledCmp } from './helpers/component'
 import type { DepEntry } from './helpers/collectDeps'
@@ -397,14 +398,22 @@ function SdkGen(opts: SdkGenOptions) {
     const relocated = external.filter((ext) => !declaredOut.includes(ext)).map((ext) => ext.name)
     warnStale(fs, log, root, external.filter((ext) => relocated.includes(ext.name)))
 
-    const tree: { root?: any } = {}
-    const jres = await jostraca.generate({ ...jopts, meta: { ...jopts.meta, relocated } }, keepingTree(
-      () => Root({ model: 0 === declaredOut.length ? model : withoutExternal(model, declaredOut) }), tree))
+    const rootModel = 0 === declaredOut.length ? model : withoutExternal(model, declaredOut)
+    const merged = await generateByTarget({
+      jostraca, jopts: { ...jopts, meta: { ...jopts.meta, relocated } },
+      define: () => Root({ model: rootModel }),
+      targets: Object.keys(rootModel.main?.[KIT]?.target ?? {}).sort()
+        .filter((name: string) => false !== rootModel.main[KIT].target[name]?.active),
+      folder, fs, dryrun: !!opts.dryrun,
+      callsites: [true, 'debug', 'trace'].includes(opts.debug as any),
+      each: (jres: any) => showChanges(jopts.log, 'generate-result', jres, Path.dirname(process.cwd())),
+    })
 
-    showChanges(jopts.log, 'generate-result', jres, Path.dirname(process.cwd()))
-    checkDocs(tree.root, folder)
+    for (const f of inputFindings(merged.docs, folder, (path: string) => fs.existsSync(path), !!opts.dryrun)) {
+      log.warn({ point: f.point, file: f.file, line: f.line, note: f.note })
+    }
     pruneGenerated({
-      fs, log, project: root, out: root, jres, claims: claimedFiles(tree.root, folder),
+      fs, log, project: root, out: root, jres: merged.jres, claims: merged.claims,
       dryrun: !!opts.dryrun, keep: relocated.map((name: string) => name + '/'),
     })
 

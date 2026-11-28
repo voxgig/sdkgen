@@ -182,6 +182,7 @@ const facts_1 = require("./helpers/facts");
 Object.defineProperty(exports, "applyFacts", { enumerable: true, get: function () { return facts_1.applyFacts; } });
 Object.defineProperty(exports, "fact", { enumerable: true, get: function () { return facts_1.fact; } });
 const doccheck_1 = require("./helpers/doccheck");
+const targetrun_1 = require("./helpers/targetrun");
 const generated_1 = require("./helpers/generated");
 const component_1 = require("./helpers/component");
 const canonType_1 = require("./helpers/canonType");
@@ -523,12 +524,21 @@ function SdkGen(opts) {
         const declaredOut = external.filter((ext) => '' !== String(model.main[apidef_1.KIT][ext.kind]?.[ext.name]?.output?.path ?? ''));
         const relocated = external.filter((ext) => !declaredOut.includes(ext)).map((ext) => ext.name);
         warnStale(fs, log, root, external.filter((ext) => relocated.includes(ext.name)));
-        const tree = {};
-        const jres = await jostraca.generate({ ...jopts, meta: { ...jopts.meta, relocated } }, keepingTree(() => Root({ model: 0 === declaredOut.length ? model : withoutExternal(model, declaredOut) }), tree));
-        (0, util_2.showChanges)(jopts.log, 'generate-result', jres, node_path_1.default.dirname(process.cwd()));
-        checkDocs(tree.root, folder);
+        const rootModel = 0 === declaredOut.length ? model : withoutExternal(model, declaredOut);
+        const merged = await (0, targetrun_1.generateByTarget)({
+            jostraca, jopts: { ...jopts, meta: { ...jopts.meta, relocated } },
+            define: () => Root({ model: rootModel }),
+            targets: Object.keys(rootModel.main?.[apidef_1.KIT]?.target ?? {}).sort()
+                .filter((name) => false !== rootModel.main[apidef_1.KIT].target[name]?.active),
+            folder, fs, dryrun: !!opts.dryrun,
+            callsites: [true, 'debug', 'trace'].includes(opts.debug),
+            each: (jres) => (0, util_2.showChanges)(jopts.log, 'generate-result', jres, node_path_1.default.dirname(process.cwd())),
+        });
+        for (const f of (0, doccheck_1.inputFindings)(merged.docs, folder, (path) => fs.existsSync(path), !!opts.dryrun)) {
+            log.warn({ point: f.point, file: f.file, line: f.line, note: f.note });
+        }
         (0, generated_1.pruneGenerated)({
-            fs, log, project: root, out: root, jres, claims: (0, generated_1.claimedFiles)(tree.root, folder),
+            fs, log, project: root, out: root, jres: merged.jres, claims: merged.claims,
             dryrun: !!opts.dryrun, keep: relocated.map((name) => name + '/'),
         });
         // Docgen owns editions, destinations, templates, text QA and deployment.
