@@ -399,24 +399,29 @@ fn make_netsim(net: Value, inner: FetcherFn) -> FetcherFn {
             fopt_int(&net, "latency", 0).max(0)
         };
 
-        let sleep = fopt_sleep(&net);
+        let sleep = |ms: i64| -> Result<(), ProjectNameError> {
+            if fwait(&net, fetchdef, ms) {
+                return Err(ctx.make_error("request_aborted", "request aborted"));
+            }
+            Ok(())
+        };
 
         if fopt_bool(&net, "offline", false) {
-            sleep(pick_latency());
+            sleep(pick_latency())?;
             return Err(ctx.make_error(
                 "netsim_offline",
                 &format!("Simulated network offline (URL was: \"{}\")", url),
             ));
         }
         if call <= fopt_int(&net, "errorTimes", 0) {
-            sleep(pick_latency());
+            sleep(pick_latency())?;
             return Err(ctx.make_error(
                 "netsim_conn",
                 &format!("Simulated connection error (call {})", call),
             ));
         }
         if call <= fopt_int(&net, "failTimes", 0) {
-            sleep(pick_latency());
+            sleep(pick_latency())?;
             let status = fopt_int(&net, "failStatus", 503);
             return Ok(jo(vec![
                 ("status", Value::Num(status as f64)),
@@ -426,7 +431,7 @@ fn make_netsim(net: Value, inner: FetcherFn) -> FetcherFn {
                 ("headers", Value::empty_map()),
             ]));
         }
-        sleep(pick_latency());
+        sleep(pick_latency())?;
         inner(ctx, url, fetchdef)
     })
 }

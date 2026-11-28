@@ -101,6 +101,9 @@ impl Context {
             if let Value::Map(_) = getp(cm, "paging") {
                 c.paging = getp(cm, "paging");
             }
+            if let Value::Func(_) = getp(cm, "signal") {
+                c.signal = getp(cm, "signal");
+            }
             Rc::new(RefCell::new(c))
         } else if let Some(co) = ctxspec.ctrl_obj {
             co

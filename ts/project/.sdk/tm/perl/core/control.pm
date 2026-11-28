@@ -16,6 +16,8 @@ sub new {
     actor     => $opts->{actor},
     # Per-call paging override (read by the paging feature when it is active).
     paging    => $opts->{paging},
+    # Cancels the request: a code ref of no arguments, true once cancelled.
+    signal    => $opts->{signal},
   }, $class;
 }
 

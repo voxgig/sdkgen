@@ -84,7 +84,7 @@ fn with_retry(
     loop {
         let out = inner(ctx, url, fetchdef);
 
-        if !retryable(options, &out) || attempt >= max {
+        if fcancelled(fetchdef) || !retryable(options, &out) || attempt >= max {
             // Out of attempts (or not retryable): return the last
             // response/error as-is to preserve pipeline semantics.
             return out;
@@ -92,8 +92,8 @@ fn with_retry(
 
         let wait = backoff(options, &out, attempt, min_delay, max_delay, factor);
         track_attempt(track, attempt + 1, &out, wait);
-        if wait > 0 {
-            fopt_sleep(options)(wait);
+        if fwait(options, fetchdef, wait) {
+            return Err(ctx.make_error("request_aborted", "request aborted"));
         }
         attempt += 1;
     }

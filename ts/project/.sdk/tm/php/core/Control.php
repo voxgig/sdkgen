@@ -26,6 +26,9 @@ class ProjectNameControl
     // same reason as `$actor`.
     public mixed $paging;
 
+    // Cancels the request: a callable of no arguments, true once cancelled.
+    public mixed $signal;
+
     public function __construct(array $opts = [])
     {
         $this->throw_err = $opts['throw_err'] ?? null;
@@ -33,5 +36,11 @@ class ProjectNameControl
         $this->explain = $opts['explain'] ?? null;
         $this->actor = $opts['actor'] ?? null;
         $this->paging = $opts['paging'] ?? null;
+        $this->signal = $opts['signal'] ?? null;
+    }
+
+    public static function cancelled(mixed $signal): bool
+    {
+        return is_callable($signal) && true === $signal();
     }
 }

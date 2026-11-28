@@ -1,6 +1,7 @@
 # ProjectName SDK utility: make_request
 
 from __future__ import annotations
+from projectname_sdk.core.control import signal_set
 from projectname_sdk.core.response import ProjectNameResponse
 from projectname_sdk.core.result import ProjectNameResult
 
@@ -37,9 +38,17 @@ def make_request_util(ctx):
     spec.step = "prerequest"
 
     url = fetchdef.get("url", "")
-    fetched, fetch_err = utility.fetcher(ctx, url, fetchdef)
+    signal = getattr(ctx.ctrl, "signal", None)
+    if signal_set(signal):
+        fetched, fetch_err = None, True
+    else:
+        fetched, fetch_err = utility.fetcher(ctx, url, fetchdef)
 
-    if fetch_err is not None:
+    # A request that failed once its signal was set failed because of it,
+    # whatever the transport returned for it.
+    if fetch_err is not None and signal_set(signal):
+        response.err = ctx.make_error("request_aborted", "request aborted")
+    elif fetch_err is not None:
         response.err = fetch_err
     elif fetched is None:
         response = ProjectNameResponse({

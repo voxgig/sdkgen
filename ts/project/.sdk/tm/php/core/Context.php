@@ -63,6 +63,9 @@ class ProjectNameContext implements \JsonSerializable
             if (isset($ctrl_raw['paging']) && is_array($ctrl_raw['paging'])) {
                 $this->ctrl->paging = $ctrl_raw['paging'];
             }
+            if (isset($ctrl_raw['signal'])) {
+                $this->ctrl->signal = $ctrl_raw['signal'];
+            }
         } elseif ($basectx !== null && $basectx->ctrl !== null
             && ProjectNameHelpers::get_ctx_prop($ctxmap, "opname") === null) {
             $this->ctrl = $basectx->ctrl;

@@ -35,9 +35,20 @@ local function make_request_util(ctx)
   spec.step = "prerequest"
 
   local url = fetchdef["url"] or ""
-  local fetched, fetch_err = utility.fetcher(ctx, url, fetchdef)
+  local Control = require("core.control")
+  local signal = ctx.ctrl and ctx.ctrl.signal
+  local fetched, fetch_err
+  if Control.cancelled(signal) then
+    fetch_err = true
+  else
+    fetched, fetch_err = utility.fetcher(ctx, url, fetchdef)
+  end
 
-  if fetch_err ~= nil then
+  -- A request that failed once its signal cancelled failed because of it,
+  -- whatever the transport returned for it.
+  if fetch_err ~= nil and Control.cancelled(signal) then
+    response.err = ctx:make_error("request_aborted", "request aborted")
+  elseif fetch_err ~= nil then
     response.err = fetch_err
   elseif fetched == nil then
     response = Response.new({

@@ -270,11 +270,30 @@ def _check_sent(sent, expect, label):
 
 def _step(client, op, step, ctrl):
     """One step: it may wait before its call, may add request headers for
-    its call, and may pass `args` as the operation's first argument. A
-    `stream` step reads the operation through stream(), and `items` is how
-    many it yields."""
+    its call, may cancel its call `cancel` ms after it starts, and may pass
+    `args` as the operation's first argument. A `stream` step reads the
+    operation through stream(), and `items` is how many it yields. The call
+    must settle `within` ms of its start."""
     if step.get("wait") is not None:
         time.sleep(step["wait"] / 1000.0)
+    started = time.monotonic()
+    timer = None
+    if step.get("cancel") is not None:
+        signal = threading.Event()
+        ctrl = dict(ctrl, signal=signal)
+        timer = threading.Timer(step["cancel"] / 1000.0, signal.set)
+        timer.start()
+    try:
+        return _step_call(client, op, step, ctrl)
+    finally:
+        if timer is not None:
+            timer.cancel()
+        took = (time.monotonic() - started) * 1000
+        assert step.get("within") is None or took <= step["within"], \
+            "{}: settled after {:.0f} ms, want within {} ms".format(op["key"], took, step["within"])
+
+
+def _step_call(client, op, step, ctrl):
     options = client._rootctx.options
     prior = options.get("headers")
     if step.get("headers") is not None:

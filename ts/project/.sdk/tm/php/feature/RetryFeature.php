@@ -66,7 +66,7 @@ class ProjectNameRetryFeature extends ProjectNameBaseFeature
             }
 
             $retryable = $this->_retryable($res, $err);
-            if (!$retryable || $attempt >= $max) {
+            if (ProjectNameControl::cancelled($fetchdef['signal'] ?? null) || !$retryable || $attempt >= $max) {
                 // Out of attempts: return the last response/error tuple to
                 // preserve pipeline semantics.
                 return [$res, $err];
@@ -74,7 +74,9 @@ class ProjectNameRetryFeature extends ProjectNameBaseFeature
 
             $wait = $this->_backoff($res, $attempt, $min_delay, $max_delay, $factor);
             $this->_track($ctx, $attempt + 1, $res, $err, $wait);
-            $this->_sleep($wait);
+            if ($this->_sleep($wait, $fetchdef)) {
+                return [null, $this->_aborted($ctx)];
+            }
             $attempt++;
         }
     }
@@ -152,17 +154,9 @@ class ProjectNameRetryFeature extends ProjectNameBaseFeature
         return max(0.0, $at - $now);
     }
 
-    private function _sleep(mixed $ms): void
+    private function _sleep(mixed $ms, array $fetchdef): bool
     {
-        if (!is_numeric($ms) || $ms <= 0) {
-            return;
-        }
-        $sleep = $this->options['sleep'] ?? null;
-        if (is_callable($sleep)) {
-            $sleep($ms);
-            return;
-        }
-        usleep((int)($ms * 1000));
+        return $this->_wait($ms, $this->options['sleep'] ?? null, $fetchdef);
     }
 
     private function _track(ProjectNameContext $_ctx, int $attempt, mixed $res, mixed $err, float $wait): void

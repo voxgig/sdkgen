@@ -311,15 +311,34 @@ class FeatureCorpusTest extends TestCase
     }
 
     /**
-     * One step: it may wait, may add request headers, and may pass `args` as
-     * the first argument. A `stream` step reads the operation through
-     * stream(), and `items` is how many it yields.
+     * One step: it may wait, may add request headers, may cancel its call
+     * `cancel` ms after it starts, and may pass `args` as the first argument.
+     * A `stream` step reads the operation through stream(), and `items` is
+     * how many it yields. The call must settle `within` ms of its start.
      */
     private static function step($client, array $op, array $step, array $ctrl)
     {
         if (isset($step['wait'])) {
             usleep((int)($step['wait'] * 1000));
         }
+        $started = microtime(true);
+        if (isset($step['cancel'])) {
+            $deadline = $started + $step['cancel'] / 1000.0;
+            $ctrl['signal'] = fn () => microtime(true) >= $deadline;
+        }
+        try {
+            return self::stepCall($client, $op, $step, $ctrl);
+        } finally {
+            $took = (int)round((microtime(true) - $started) * 1000);
+            if (isset($step['within']) && $took > $step['within']) {
+                throw new \RuntimeException(
+                    "{$op['key']}: settled after $took ms, want within {$step['within']} ms");
+            }
+        }
+    }
+
+    private static function stepCall($client, array $op, array $step, array $ctrl)
+    {
         $args = is_array($step['args'] ?? null) ? $step['args'] : [];
         if (($step['stream'] ?? null) === true) {
             $items = self::streamItems($client, $op, $ctrl, $args);

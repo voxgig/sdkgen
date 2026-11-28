@@ -45,9 +45,21 @@ pub fn make_request_util(
     spec.borrow_mut().step = "prerequest".to_string();
 
     let url = get_str(&fetchdef, "url").unwrap_or_default();
-    let fetched = ctx.util().fetch(ctx, &url, &fetchdef);
+    let cancelled = || ctx.ctrl.borrow().clone().borrow().cancelled();
+    let fetched = if cancelled() {
+        Err(ctx.make_error("request_aborted", "request aborted"))
+    } else {
+        ctx.util().fetch(ctx, &url, &fetchdef)
+    };
 
+    // A request that failed once its signal cancelled failed because of it,
+    // whatever the transport returned for it.
     let response = match fetched {
+        Err(_) if cancelled() => {
+            response.borrow_mut().err =
+                Some(ctx.make_error("request_aborted", "request aborted"));
+            response
+        }
         Err(fetch_err) => {
             response.borrow_mut().err = Some(fetch_err);
             response

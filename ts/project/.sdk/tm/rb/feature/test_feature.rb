@@ -194,33 +194,26 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
       max <= min ? min : min + ((max - min) >> 1)
     }
 
-    do_sleep = ->(ms) {
-      next if ms.nil? || ms <= 0
-      if net["sleep"].is_a?(Proc)
-        net["sleep"].call(ms)
-      else
-        sleep(ms / 1000.0)
-      end
-    }
+    do_sleep = ->(ms, fetchdef) { _wait(ms, net["sleep"], fetchdef) }
 
     ->(fctx, fullurl, fetchdef) {
       @netcalls += 1
       call = @netcalls
 
       if net["offline"] == true
-        do_sleep.call(pick_latency.call)
+        return nil, _aborted(fctx) if do_sleep.call(pick_latency.call, fetchdef)
         return nil, fctx.make_error("netsim_offline",
           "Simulated network offline (URL was: \"#{fullurl}\")")
       end
 
       if call <= (net["errorTimes"] || 0).to_i
-        do_sleep.call(pick_latency.call)
+        return nil, _aborted(fctx) if do_sleep.call(pick_latency.call, fetchdef)
         return nil, fctx.make_error("netsim_conn",
           "Simulated connection error (call #{call})")
       end
 
       if call <= (net["failTimes"] || 0).to_i
-        do_sleep.call(pick_latency.call)
+        return nil, _aborted(fctx) if do_sleep.call(pick_latency.call, fetchdef)
         status = net["failStatus"].nil? ? 503 : net["failStatus"]
         return {
           "status" => status,
@@ -231,7 +224,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
         }, nil
       end
 
-      do_sleep.call(pick_latency.call)
+      return nil, _aborted(fctx) if do_sleep.call(pick_latency.call, fetchdef)
       inner.call(fctx, fullurl, fetchdef)
     }
   end

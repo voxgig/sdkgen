@@ -301,11 +301,29 @@ sub check_sent {
 
 
 # One step: it may wait before its call, may add request headers for its
-# call, and may pass `args` as the operation's first argument. A `stream` step
-# reads the operation through stream, and `items` is how many it yields.
+# call, may cancel its call `cancel` ms after it starts, and may pass `args`
+# as the operation's first argument. A `stream` step reads the operation
+# through stream, and `items` is how many it yields. The call must settle
+# `within` ms of its start.
 sub step_call {
   my ($client, $op, $step, $ctrl) = @_;
   Time::HiRes::sleep($step->{wait} / 1000) if defined $step->{wait};
+  my $started = Time::HiRes::time();
+  if (defined $step->{cancel}) {
+    my $deadline = $started + $step->{cancel} / 1000;
+    $ctrl = { %{ $ctrl || {} }, signal => sub { Time::HiRes::time() >= $deadline } };
+  }
+  my $ok = eval { step_once($client, $op, $step, $ctrl); 1 };
+  my $err = $@;
+  my $took = int((Time::HiRes::time() - $started) * 1000);
+  die "$op->{key}: settled after $took ms, want within $step->{within} ms\n"
+    if defined $step->{within} && $took > $step->{within};
+  die $err unless $ok;
+  return;
+}
+
+sub step_once {
+  my ($client, $op, $step, $ctrl) = @_;
   my $args = Voxgig::Struct::ismap($step->{args}) ? $step->{args} : {};
   if ($step->{stream}) {
     my $items = stream_items($client, $op, $ctrl, $args);

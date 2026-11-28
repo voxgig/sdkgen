@@ -69,7 +69,7 @@ sub with_retry {
     my ($res, $err) = $inner->($ctx, $url, $fetchdef);
 
     my $retryable = $self->_retryable($res, $err);
-    if (!$retryable || $attempt >= $max) {
+    if (ProjectNameHelpers::cancelled($fetchdef->{signal}) || !$retryable || $attempt >= $max) {
       # Out of attempts: return the last response/error tuple to preserve
       # pipeline semantics.
       return ($res, $err);
@@ -77,7 +77,8 @@ sub with_retry {
 
     my $wait = $self->_backoff($res, $attempt, $min_delay, $max_delay, $factor);
     $self->_track($ctx, $attempt + 1, $res, $err, $wait);
-    $self->_sleep($wait);
+    return (undef, $ctx->make_error('request_aborted', 'request aborted'))
+      if $self->_sleep($wait, $fetchdef);
     $attempt++;
   }
 }
@@ -139,16 +140,8 @@ sub retry_after_ms {
 }
 
 sub _sleep {
-  my ($self, $ms) = @_;
-  return if !defined $ms || $ms <= 0;
-  my $s = $self->{options}{sleep};
-  if (ref $s eq 'CODE') {
-    $s->($ms);
-  }
-  else {
-    ProjectNameHelpers::sleep_ms($ms);
-  }
-  return;
+  my ($self, $ms, $fetchdef) = @_;
+  return ProjectNameHelpers::wait_ms($ms, $self->{options}{sleep}, $fetchdef);
 }
 
 sub _track {

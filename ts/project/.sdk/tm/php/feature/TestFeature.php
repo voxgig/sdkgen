@@ -336,16 +336,8 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
             return $max <= $min ? (float)$min : (float)($min + (($max - $min) >> 1));
         };
 
-        $sleep = function (mixed $ms) use ($net): void {
-            if (!is_numeric($ms) || $ms <= 0) {
-                return;
-            }
-            $s = $net['sleep'] ?? null;
-            if (is_callable($s)) {
-                $s($ms);
-                return;
-            }
-            usleep((int)($ms * 1000));
+        $sleep = function (mixed $ms, array $fetchdef) use ($net): bool {
+            return $this->_wait($ms, $net['sleep'] ?? null, $fetchdef);
         };
 
         return function (ProjectNameContext $fctx, string $url, array $fetchdef) use ($net, $inner, $pick_latency, $sleep): array {
@@ -353,17 +345,23 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
             $call = $this->_netcalls;
 
             if (($net['offline'] ?? null) === true) {
-                $sleep($pick_latency());
+                if ($sleep($pick_latency(), $fetchdef)) {
+                    return [null, $this->_aborted($fctx)];
+                }
                 return [null, $fctx->make_error('netsim_offline',
                     "Simulated network offline (URL was: \"{$url}\")")];
             }
             if ($call <= (int)($net['errorTimes'] ?? 0)) {
-                $sleep($pick_latency());
+                if ($sleep($pick_latency(), $fetchdef)) {
+                    return [null, $this->_aborted($fctx)];
+                }
                 return [null, $fctx->make_error('netsim_conn',
                     "Simulated connection error (call {$call})")];
             }
             if ($call <= (int)($net['failTimes'] ?? 0)) {
-                $sleep($pick_latency());
+                if ($sleep($pick_latency(), $fetchdef)) {
+                    return [null, $this->_aborted($fctx)];
+                }
                 $status = is_numeric($net['failStatus'] ?? null) ? (int)$net['failStatus'] : 503;
                 return [[
                     'status' => $status,
@@ -373,7 +371,9 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
                     'headers' => [],
                 ], null];
             }
-            $sleep($pick_latency());
+            if ($sleep($pick_latency(), $fetchdef)) {
+                return [null, $this->_aborted($fctx)];
+            }
             return $inner($fctx, $url, $fetchdef);
         };
     }

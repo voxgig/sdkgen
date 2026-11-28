@@ -38,9 +38,18 @@ class ProjectNameMakeRequest
 
         $spec->step = 'prerequest';
         $url = $fetchdef['url'] ?? '';
-        [$fetched, $fetch_err] = ($utility->fetcher)($ctx, $url, $fetchdef);
+        $signal = $ctx->ctrl->signal;
+        if (ProjectNameControl::cancelled($signal)) {
+            [$fetched, $fetch_err] = [null, true];
+        } else {
+            [$fetched, $fetch_err] = ($utility->fetcher)($ctx, $url, $fetchdef);
+        }
 
-        if ($fetch_err) {
+        // A request that failed once its signal cancelled failed because of
+        // it, whatever the transport returned for it.
+        if ($fetch_err && ProjectNameControl::cancelled($signal)) {
+            $response->err = $ctx->make_error('request_aborted', 'request aborted');
+        } elseif ($fetch_err) {
             $response->err = $fetch_err;
         } elseif ($fetched === null) {
             $response = new ProjectNameResponse(['err' => $ctx->make_error('request_no_response', 'response: undefined')]);

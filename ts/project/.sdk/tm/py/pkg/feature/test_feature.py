@@ -3,7 +3,6 @@
 from __future__ import annotations
 import re
 import random
-import time
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
@@ -222,31 +221,29 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
             mx = mn if mx is None else int(mx)
             return mn if mx <= mn else mn + ((mx - mn) >> 1)
 
-        def sleep(ms):
-            if ms is None or ms <= 0:
-                return
-            net_sleep = vs.getprop(net, "sleep")
-            if callable(net_sleep):
-                net_sleep(ms)
-                return
-            time.sleep(ms / 1000.0)
+        def sleep(ms, fetchdef):
+            signal = fetchdef.get("signal") if isinstance(fetchdef, dict) else None
+            return self._wait(ms, vs.getprop(net, "sleep"), signal)
 
         def netsim_fetcher(fctx, url, fetchdef):
             self._netcalls += 1
             call = self._netcalls
 
             if vs.getprop(net, "offline") is True:
-                sleep(pick_latency())
+                if sleep(pick_latency(), fetchdef):
+                    return None, self._aborted(fctx)
                 return None, fctx.make_error("netsim_offline",
                     'Simulated network offline (URL was: "' + url + '")')
 
             if call <= int(vs.getprop(net, "errorTimes") or 0):
-                sleep(pick_latency())
+                if sleep(pick_latency(), fetchdef):
+                    return None, self._aborted(fctx)
                 return None, fctx.make_error("netsim_conn",
                     "Simulated connection error (call " + str(call) + ")")
 
             if call <= int(vs.getprop(net, "failTimes") or 0):
-                sleep(pick_latency())
+                if sleep(pick_latency(), fetchdef):
+                    return None, self._aborted(fctx)
                 status = vs.getprop(net, "failStatus")
                 status = 503 if status is None else status
                 return {
@@ -257,7 +254,8 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
                     "headers": {},
                 }, None
 
-            sleep(pick_latency())
+            if sleep(pick_latency(), fetchdef):
+                return None, self._aborted(fctx)
             return inner(fctx, url, fetchdef)
 
         return netsim_fetcher

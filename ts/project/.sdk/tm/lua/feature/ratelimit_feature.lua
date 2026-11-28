@@ -52,13 +52,15 @@ function RatelimitFeature:init(ctx, options)
   local inner = utility.fetcher
 
   utility.fetcher = function(fctx, fullurl, fetchdef)
-    limit_self:_acquire(fctx)
+    if limit_self:_acquire(fctx, fetchdef) then
+      return nil, limit_self:_aborted(fctx)
+    end
     return inner(fctx, fullurl, fetchdef)
   end
 end
 
 
-function RatelimitFeature:_acquire(ctx)
+function RatelimitFeature:_acquire(ctx, fetchdef)
   local rate = self.options["rate"] or 5
   local burst = self.options["burst"] == nil and rate or self.options["burst"]
 
@@ -70,12 +72,12 @@ function RatelimitFeature:_acquire(ctx)
   self.tokens = math.min(burst, self.tokens + (elapsed / 1000) * rate) - 1
 
   if self.tokens >= 0 then
-    return
+    return false
   end
 
   local wait_ms = math.ceil((-self.tokens / rate) * 1000)
   self:_track(ctx, wait_ms)
-  self:_sleep(wait_ms)
+  return self:_sleep(wait_ms, fetchdef)
 end
 
 
@@ -88,18 +90,8 @@ function RatelimitFeature:_now()
 end
 
 
-function RatelimitFeature:_sleep(ms)
-  if ms == nil or ms <= 0 then
-    return
-  end
-  local sleep = self.options["sleep"]
-  if type(sleep) == "function" then
-    sleep(ms)
-    return
-  end
-  -- Portable stdlib-only wait: spin on the CPU clock.
-  local target = os.clock() + (ms / 1000)
-  while os.clock() < target do end
+function RatelimitFeature:_sleep(ms, fetchdef)
+  return self:_wait(ms, self.options["sleep"], fetchdef)
 end
 
 

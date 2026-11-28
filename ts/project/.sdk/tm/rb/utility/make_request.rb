@@ -25,9 +25,18 @@ module ProjectNameUtilities
 
     spec.step = "prerequest"
     url = fetchdef["url"] || ""
-    fetched, fetch_err = utility.fetcher.call(ctx, url, fetchdef)
+    signal = ctx.ctrl&.signal
+    if ProjectNameControl.cancelled?(signal)
+      fetched, fetch_err = nil, true
+    else
+      fetched, fetch_err = utility.fetcher.call(ctx, url, fetchdef)
+    end
 
-    if fetch_err
+    # A request that failed once its signal cancelled failed because of it,
+    # whatever the transport returned for it.
+    if fetch_err && ProjectNameControl.cancelled?(signal)
+      response.err = ctx.make_error("request_aborted", "request aborted")
+    elsif fetch_err
       response.err = fetch_err
     elsif fetched.nil?
       response = ProjectNameResponse.new({ "err" => ctx.make_error("request_no_response", "response: undefined") })

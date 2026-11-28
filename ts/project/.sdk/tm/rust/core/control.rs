@@ -11,6 +11,9 @@ pub struct Control {
     pub explain: Value,
     pub actor: String,
     pub paging: Value,
+    // Cancels the request: a Value::Func answering true once cancelled, such
+    // as one reading an Arc<AtomicBool> another thread sets.
+    pub signal: Value,
 }
 
 impl Control {
@@ -21,7 +24,12 @@ impl Control {
             explain: Value::Noval,
             actor: String::new(),
             paging: Value::Noval,
+            signal: Value::Noval,
         }
+    }
+
+    pub fn cancelled(&self) -> bool {
+        crate::core::helpers::cancelled(&self.signal)
     }
 
     pub fn has_explain(&self) -> bool {
