@@ -36,6 +36,25 @@ module ProjectNameUtilities
 
   # The declared JSON type alone, else every declared type in the model's
   # order; nil when no success response declares a body.
+  # Every response type a point declares, in model order.
+  def self.declared_media(point)
+    res = ProjectNameStruct.getprop(point, "response")
+    media = ProjectNameStruct.getprop(res, "media")
+    types = media.is_a?(String) && !media.empty? ? [media] : []
+    alts = ProjectNameStruct.getprop(res, "alternatives")
+    (alts.is_a?(Array) ? alts : []).each do |alt|
+      m = ProjectNameStruct.getprop(alt, "media")
+      types << m if m.is_a?(String) && !m.empty?
+    end
+    types
+  end
+
+  # The declared type a call names with ctrl.accept, in its declared spelling.
+  def self.chosen_media(point, accept)
+    want = accept.to_s.strip.downcase
+    declared_media(point).find { |media| want == media.downcase }
+  end
+
   def self.accept_of(point)
     res = ProjectNameStruct.getprop(point, "response")
     media = ProjectNameStruct.getprop(res, "media")

@@ -113,6 +113,29 @@ class ProjectNameMakePoint
                 // fallback lands on the action point itself.
                 $unmatched_action = $reqselector
                     ? \Voxgig\Struct\Struct::getprop($reqselector, '$action') : null;
+                $acting = null === $unmatched_action ? [] : array_values(array_filter($op->points,
+                    fn($cand) => $unmatched_action === \Voxgig\Struct\Struct::getprop(
+                        \Voxgig\Struct\Struct::getprop($cand, 'select'), '$action')));
+                if (0 < count($acting)) {
+                    $missing = [];
+                    foreach ($acting as $cand) {
+                        $exist = \Voxgig\Struct\Struct::getprop(
+                            \Voxgig\Struct\Struct::getprop($cand, 'select'), 'exist');
+                        foreach (is_array($exist) ? $exist : [] as $ek) {
+                            $key = (string)$ek;
+                            if (null === \Voxgig\Struct\Struct::getprop($reqselector, $key) &&
+                                null === \Voxgig\Struct\Struct::getprop($selector, $key) &&
+                                !in_array($key, $missing, true)) {
+                                $missing[] = $key;
+                            }
+                        }
+                    }
+                    return [null, $ctx->make_error('point_no_match',
+                        "Operation \"{$op->name}\" action \"" .
+                        \Voxgig\Struct\Struct::stringify($unmatched_action) .
+                        '" has no endpoint whose required fields are all given (missing: ' .
+                        implode(', ', $missing) . ').')];
+                }
                 if (null !== $unmatched_action) {
                     return [null, $ctx->make_error('point_action_invalid',
                         "Operation \"{$op->name}\" action \"" .

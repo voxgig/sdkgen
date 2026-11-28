@@ -3,7 +3,7 @@
 require_relative '../utility/struct/voxgig_struct'
 
 class ProjectNameResult
-  attr_accessor :ok, :status, :status_text, :headers, :body, :err, :resdata, :resmatch,
+  attr_accessor :ok, :status, :status_text, :headers, :body, :text, :err, :resdata, :resmatch,
                 :paging, :streaming, :stream
 
   def initialize(resmap = {})
@@ -16,6 +16,8 @@ class ProjectNameResult
     h = ProjectNameStruct.getprop(resmap, "headers")
     @headers = h.is_a?(Hash) ? h : {}
     @body = ProjectNameStruct.getprop(resmap, "body")
+    # The body verbatim, where the transport read it as text.
+    @text = ProjectNameStruct.getprop(resmap, "text")
     @err = ProjectNameStruct.getprop(resmap, "err")
     @resdata = ProjectNameStruct.getprop(resmap, "resdata")
     rm = ProjectNameStruct.getprop(resmap, "resmatch")

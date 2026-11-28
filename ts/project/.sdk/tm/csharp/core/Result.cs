@@ -11,6 +11,8 @@ public class Result
     public string StatusText = "";
     public Dictionary<string, object?> Headers = new();
     public object? Body;
+    // The body verbatim, where the transport read it as text.
+    public string? Text;
     public Exception? Err;
     public object? Resdata;
     public Dictionary<string, object?>? Resmatch;
@@ -47,6 +49,7 @@ public class Result
         }
 
         Body = StructUtils.GetProp(resmap, "body");
+        Text = StructUtils.GetProp(resmap, "text") as string;
 
         if (StructUtils.GetProp(resmap, "err") is Exception er)
         {

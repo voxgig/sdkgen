@@ -77,7 +77,7 @@ let header_ci (headers : value) (name : string) : value =
 
 let new_control () : control =
   { ctrl_throw = None; ctrl_err = None; ctrl_explain = Noval;
-    ctrl_actor = Noval; ctrl_paging = Noval; ctrl_signal = Noval }
+    ctrl_actor = Noval; ctrl_paging = Noval; ctrl_signal = Noval; ctrl_accept = None }
 
 let new_operation (opmap : value) : operation =
   let gstr k d = match getp opmap k with Str s when s <> "" -> s | _ -> d in
@@ -119,6 +119,7 @@ let new_result (m : value) : result =
     rt_status_text = (match getp m "statusText" with Str s -> s | _ -> "");
     rt_headers = (match getp m "headers" with Map _ as h -> h | _ -> empty_map ());
     rt_body = getp m "body";
+    rt_text = (match getp m "text" with Str _ as t -> t | _ -> Noval);
     rt_err = None;
     rt_resdata = getp m "resdata";
     rt_resmatch = (match getp m "resmatch" with Map _ as h -> h | _ -> Noval);
@@ -139,6 +140,7 @@ let result_to_value (rt : result) : value =
     ("ok", Bool rt.rt_ok); ("status", vint_of rt.rt_status);
     ("statusText", Str rt.rt_status_text); ("headers", rt.rt_headers) ] in
   if not (is_noval rt.rt_body) then setp out "body" rt.rt_body;
+  (match rt.rt_text with Str _ -> setp out "text" rt.rt_text | _ -> ());
   (match rt.rt_err with Some e -> setp out "err" (jo [("message", Str e.err_msg)]) | None -> ());
   if not (is_noval rt.rt_resdata) then setp out "resdata" rt.rt_resdata;
   if not (is_noval rt.rt_resmatch) then setp out "resmatch" rt.rt_resmatch;
@@ -208,6 +210,7 @@ let make_context_impl (cs : ctxspec) (basectx : ctx option) : ctx =
       (match getp cr "actor" with Noval -> () | a -> c.ctrl_actor <- a);
       (match getp cr "paging" with Map _ as m -> c.ctrl_paging <- m | _ -> ());
       (match getp cr "signal" with Func _ as s -> c.ctrl_signal <- s | _ -> ());
+      (match getp cr "accept" with Str a -> c.ctrl_accept <- Some a | _ -> ());
       c
     | _ -> (match basectx with
         | Some b when cs.cs_opname = None -> b.c_ctrl
@@ -447,7 +450,8 @@ let binary_bodies (ctx : ctx) (cfg : value) : binary_body list =
     | Some r ->
       let ctype = vstring (header_ci r.rs_headers "content-type") in
       if is_binary_response ctx.c_point ctype then
-        [{ bin_live = live [r.rs_body]; bin_type = (if ctype = "" then None else Some ctype);
+        let text = match ctx.c_result with Some rt -> rt.rt_text | None -> Noval in
+        [{ bin_live = live [r.rs_body; text]; bin_type = (if ctype = "" then None else Some ctype);
            bin_sized = false }]
       else []
     | None -> [] in
@@ -717,6 +721,19 @@ let is_json_media (media : string) : bool =
 
 (* The declared JSON type alone, else every declared type in the model's
  * order; nothing when no success response declares a body. *)
+(* Every response type a point declares, in model order. *)
+let declared_media (point : value) : string list =
+  let res = getp point "response" in
+  let alts = match getp res "alternatives" with
+    | List r -> List.map (fun alt -> getp alt "media") !r
+    | _ -> [] in
+  List.filter_map (function Str m when m <> "" -> Some m | _ -> None) (getp res "media" :: alts)
+
+(* The declared type a call names with ctrl.accept, in its declared spelling. *)
+let chosen_media (point : value) (accept : string) : string option =
+  let want = String.lowercase_ascii (String.trim accept) in
+  List.find_opt (fun m -> String.lowercase_ascii m = want) (declared_media point)
+
 let accept_of (point : value) : string option =
   let res = getp point "response" in
   match getp res "media" with
@@ -1234,6 +1251,7 @@ let result_body_util (ctx : ctx) : unit =
   | Some response, Some result ->
     if is_callable response.rs_json && not (is_noval response.rs_body) then
       result.rt_body <- call_json response.rs_json;
+    (match response.rs_body with Str _ -> result.rt_text <- response.rs_body | _ -> ());
     if response.rs_unreadable then begin
       let sent = match ctx.c_spec with Some sp -> sp.sp_headers | None -> Noval in
       result.rt_err <- Some (unreadable_body ctx result.rt_status result.rt_headers
@@ -1344,6 +1362,22 @@ let make_point_util (ctx : ctx) : (value * sdk_error option) =
              request through whenever the fallback lands on the action point
              itself. *)
           let unmatched_action = getp reqselector "$action" in
+          let acting = if is_noval unmatched_action then [] else
+              List.filter (fun p -> getp (to_map (getp p "select")) "$action" = unmatched_action) points in
+          (match acting with
+           | [] -> ()
+           | _ ->
+             let missing = List.fold_left (fun acc p ->
+                 let keys = match getp (to_map (getp p "select")) "exist" with
+                   | List r -> List.map vstring !r
+                   | _ -> [] in
+                 List.fold_left (fun acc k ->
+                     if is_noval (getp reqselector k) && is_noval (getp selector k) && not (List.mem k acc)
+                     then acc @ [k] else acc) acc keys) [] acting in
+             raise (Sdk_error_exc (ctx_make_error ctx "point_no_match"
+               ("Operation \"" ^ op.op_name ^ "\" action \"" ^ stringify unmatched_action ^
+                "\" has no endpoint whose required fields are all given (missing: " ^
+                String.concat ", " missing ^ ")."))));
           if not (is_noval unmatched_action) then
             raise (Sdk_error_exc (ctx_make_error ctx "point_action_invalid"
               ("Operation \"" ^ op.op_name ^ "\" action \"" ^ (stringify unmatched_action) ^ "\" is not valid.")));
@@ -1418,6 +1452,23 @@ let make_spec_util (ctx : ctx) : (spec option * sdk_error option) =
       sp.sp_params <- u.u_prepare_params ctx;
       sp.sp_query <- u.u_prepare_query ctx;
       sp.sp_headers <- u.u_prepare_headers ctx;
+      (* A call's accept names one declared response type, and wins over the client's. *)
+      let accerr = match ctx.c_ctrl.ctrl_accept with
+        | None -> None
+        | Some want ->
+          (match chosen_media ctx.c_point want with
+           | Some accept ->
+             List.iter (fun k ->
+                 if String.lowercase_ascii k = "accept" then ignore (delprop sp.sp_headers (Str k)))
+               (keysof sp.sp_headers);
+             setp sp.sp_headers "accept" (Str accept);
+             None
+           | None ->
+             let declared = String.concat ", " (declared_media ctx.c_point) in
+             Some (ctx_make_error ctx "spec_accept_undeclared"
+                     ("Accept \"" ^ want ^ "\" is not a response type operation \"" ^
+                      ctx.c_op.op_name ^ "\" declares (declared: " ^
+                      (if declared = "" then "none" else declared) ^ ")."))) in
       if get_str_d ctx.c_point "kind" "" = "graphql" then begin
         (* GraphQL addresses one endpoint: no path parts, no query string, and
          * the body carries the operation. prepare_body is skipped
@@ -1444,7 +1495,7 @@ let make_spec_util (ctx : ctx) : (spec option * sdk_error option) =
             match List.assoc_opt k query with
             | Some was -> not (deepequal was (getp s.sp_query k))
             | None -> true) (keysof s.sp_query) in
-      match u.u_prepare_auth ctx with
+      match (match accerr with Some e -> (None, Some e) | None -> u.u_prepare_auth ctx) with
       | (_, Some err) -> (None, Some err)
       | (Some spec2, None) -> note spec2; ctx.c_spec <- Some spec2; (Some spec2, None)
       | (None, None) -> note sp; (Some sp, None)

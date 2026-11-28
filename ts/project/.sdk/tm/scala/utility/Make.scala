@@ -46,6 +46,8 @@ object MakeError {
     sdkErr.result = Clean.clean(ctx, result)
     sdkErr.spec = Clean.clean(ctx, spec)
     sdkErr.status = result.status
+    val cause = MakeOptions.callerCause(ctx, err)
+    if (cause != null) sdkErr.initCause(cause)
 
     ctx.ctrl.err = sdkErr
 
@@ -203,6 +205,33 @@ object MakePoint {
         // through whenever the fallback lands on the action point itself.
         val unmatchedAction =
           if (reqselector != null) Struct.getprop(reqselector, "$action", null) else null
+        val acting = new ArrayList[JMap[String, Object]]()
+        op.points.forEach { cand =>
+          if (unmatchedAction != null && Objects.equals(unmatchedAction,
+            Struct.getprop(Helpers.toMapAny(Struct.getprop(cand, "select")), "$action", null))) {
+            acting.add(cand)
+          }
+        }
+        if (!acting.isEmpty) {
+          val missing = new ArrayList[String]()
+          acting.forEach { cand =>
+            Struct.getprop(Helpers.toMapAny(Struct.getprop(cand, "select")), "exist") match {
+              case exist: JList[_] =>
+                exist.forEach { ek =>
+                  val key = String.valueOf(ek)
+                  if (Struct.getprop(reqselector, key, null) == null &&
+                    Struct.getprop(selector, key, null) == null && !missing.contains(key)) {
+                    missing.add(key)
+                  }
+                }
+              case _ =>
+            }
+          }
+          throw ctx.makeError("point_no_match", "Operation \"" + op.name + "\" action \"" +
+            Struct.stringify(unmatchedAction) +
+            "\" has no endpoint whose required fields are all given (missing: " +
+            String.join(", ", missing) + ").")
+        }
         if (unmatchedAction != null) {
           throw ctx.makeError("point_action_invalid",
             "Operation \"" + op.name + "\" action \"" +
@@ -274,6 +303,34 @@ object MakeOptions {
    * camelCase and carry no underscore, so an underscore means the caller named
    * something of their own rather than a member.
    */
+  // An exception the caller's own fetcher threw, which the SDK error keeps as
+  // its cause: the caller wrote that code, so it is not cleaned.
+  final class CallerFetchError(err: RuntimeException)
+    extends RuntimeException(err.getMessage, err, false, false)
+
+  def callerFetcher(fn: FetcherFn): FetcherFn = (ctx, fullurl, fetchdef) =>
+    try fn(ctx, fullurl, fetchdef)
+    catch {
+      case err: SdkError => throw err
+      case err: RuntimeException => throw new CallerFetchError(err)
+    }
+
+  // The caller's exception, wherever the chain holds it, kept only when its
+  // printed trace holds nothing clean would mask: a cause reaches every log.
+  def callerCause(ctx: Context, err: Throwable): Throwable = {
+    var at = err
+    while (at != null && !at.isInstanceOf[CallerFetchError]) {
+      at = if (at.getCause eq at) null else at.getCause
+    }
+    if (at == null) null
+    else {
+      val trace = new java.io.StringWriter()
+      at.getCause.printStackTrace(new java.io.PrintWriter(trace))
+      val text = trace.toString
+      if (text == Clean.clean(ctx, text)) at.getCause else null
+    }
+  }
+
   def overrideUtil(utility: Utility, key: String, value: Object): Boolean = {
     if (null == key || key.isEmpty || key.contains("_") || "custom" == key) return false
     if (null == value) return false
@@ -282,7 +339,7 @@ object MakeOptions {
       val field = classOf[Utility].getDeclaredField(key)
       if (!field.getType.isInstance(value)) return false
       field.setAccessible(true)
-      field.set(utility, value)
+      field.set(utility, if ("fetcher" == key) callerFetcher(value.asInstanceOf[FetcherFn]) else value)
       true
     }
     catch {

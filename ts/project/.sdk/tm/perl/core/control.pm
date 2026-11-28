@@ -18,6 +18,8 @@ sub new {
     paging    => $opts->{paging},
     # Cancels the request: a code ref of no arguments, true once cancelled.
     signal    => $opts->{signal},
+    # One of the point's declared response types, sent as Accept.
+    accept    => $opts->{accept},
   }, $class;
 }
 

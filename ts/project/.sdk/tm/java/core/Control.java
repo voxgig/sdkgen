@@ -22,4 +22,6 @@ public class Control {
   public boolean cancelled() {
     return signal != null && signal.isDone();
   }
+  // One of the point's declared response types, sent as Accept.
+  public String accept;
 }

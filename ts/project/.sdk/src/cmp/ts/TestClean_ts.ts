@@ -164,13 +164,15 @@ function response(status: number, data: any, headers?: Record<string, string>): 
   }
 }
 
-// A response of bytes under the type it declares, read into text.
+// A response of bytes under the type it declares, read into text, which
+// result.text keeps.
 function bytesResponse(status: number, type: string): any {
   const h: Record<string, string> = { 'content-type': type }
   return {
     status,
     statusText: status < 400 ? 'OK' : 'ERR',
-    body: RESPONSE,
+    // As fetch's: the body is a stream, and only the text holds the bytes.
+    body: new Blob([RESPONSE]).stream(),
     text: async () => RESPONSE,
     headers: {
       get(key: string) { return h[String(key).toLowerCase()] },

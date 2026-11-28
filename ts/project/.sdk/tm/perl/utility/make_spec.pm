@@ -13,6 +13,7 @@ require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/../core/spec.pm"));
 require(Cwd::abs_path("$__dir/prepare_method.pm"));
+require(Cwd::abs_path("$__dir/media.pm"));
 
 package ProjectNameUtilities;
 
@@ -65,6 +66,22 @@ $REGISTRY{make_spec} = sub {
   $ctx->{spec}{params} = $utility->{prepare_params}->($ctx);
   $ctx->{spec}{query} = $utility->{prepare_query}->($ctx);
   $ctx->{spec}{headers} = $utility->{prepare_headers}->($ctx);
+
+  # A call's accept names one declared response type, and wins over the client's.
+  my $want = ref $ctx->{ctrl} ? $ctx->{ctrl}{accept} : undef;
+  if (defined $want) {
+    my $accept = ProjectNameUtilities::chosen_media($ctx->{point}, $want);
+    unless (defined $accept) {
+      my $declared = join(', ', ProjectNameUtilities::declared_media($ctx->{point}));
+      return (undef, $ctx->make_error('spec_accept_undeclared',
+        'Accept "' . $want . '" is not a response type operation "' . $ctx->{op}{name}
+        . '" declares (declared: ' . ('' eq $declared ? 'none' : $declared) . ').'));
+    }
+    my $headers = ref $ctx->{spec}{headers} eq 'HASH' ? $ctx->{spec}{headers} : {};
+    delete $headers->{$_} for grep { 'accept' eq lc $_ } keys %$headers;
+    $headers->{accept} = $accept;
+    $ctx->{spec}{headers} = $headers;
+  }
 
   my $pkind = ProjectNameHelpers::gp($ctx->{point}, 'kind');
   if (defined $pkind && 'graphql' eq $pkind) {

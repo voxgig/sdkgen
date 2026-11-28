@@ -13,4 +13,6 @@ public class Control
     public CancellationToken? Signal;
 
     public bool Cancelled => Signal?.IsCancellationRequested == true;
+    // One of the point's declared response types, sent as Accept.
+    public string? Accept;
 }

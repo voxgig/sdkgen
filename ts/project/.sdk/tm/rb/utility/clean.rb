@@ -152,7 +152,9 @@ module ProjectNameUtilities
       if response.respond_to?(:body) && response.respond_to?(:headers)
         type = ProjectNameUtilities.header_value(response.headers, "content-type")
         if ProjectNameUtilities.binary_response?(point, type)
-          bodies << { "live" => [response.body].select(&known),
+          result = ctx.respond_to?(:result) ? ctx.result : nil
+          text = result.respond_to?(:text) ? result.text : nil
+          bodies << { "live" => [response.body, text].select(&known),
             "type" => type.empty? ? nil : type, "sized" => false }
         end
       end

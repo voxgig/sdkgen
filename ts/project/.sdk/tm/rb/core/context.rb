@@ -38,6 +38,7 @@ class ProjectNameContext
       @ctrl.actor = ctrl_raw["actor"] if ctrl_raw.key?("actor")
       @ctrl.paging = ctrl_raw["paging"] if ctrl_raw["paging"].is_a?(Hash)
       @ctrl.signal = ctrl_raw["signal"] if ctrl_raw.key?("signal")
+      @ctrl.accept = ctrl_raw["accept"] if ctrl_raw["accept"].is_a?(String)
     elsif basectx&.ctrl && ProjectNameHelpers.get_ctx_prop(ctxmap, "opname").nil?
       @ctrl = basectx.ctrl
     end

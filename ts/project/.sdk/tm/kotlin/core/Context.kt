@@ -72,6 +72,7 @@ class Context(ctxmap: MutableMap<String, Any?>?, basectx: Context?) {
         if (a is String) {
           this.ctrl.actor = a
         }
+        (cm["accept"] as? String)?.let { this.ctrl.accept = it }
         val p = cm["paging"]
         if (p is MutableMap<*, *>) {
           this.ctrl.paging = p as MutableMap<String, Any?>

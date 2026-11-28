@@ -161,6 +161,8 @@ public:
   Value signal = Value::undef();
 
   bool cancelled() const;
+  // One of the point's declared response types, sent as Accept; empty for none.
+  std::string accept = "";
 };
 
 // True once `signal` (a func Value, as above) answers true.
@@ -308,6 +310,8 @@ public:
   std::string statusText = "";
   Value headers;
   Value body = Value::undef();
+  // The body verbatim, where the transport read it as text.
+  Value text = Value::undef();
   SdkErrorPtr err;
   Value resdata = Value::undef();
   Value resmatch = Value::undef();
@@ -330,6 +334,8 @@ public:
     Value h = getp(m, "headers");
     if (h.is_map()) headers = h;
     body = getp(m, "body");
+    Value t = getp(m, "text");
+    if (t.is_string()) text = t;
     resdata = getp(m, "resdata");
     Value rm = getp(m, "resmatch");
     if (rm.is_map()) resmatch = rm;
@@ -342,6 +348,7 @@ public:
     map_put(o, "statusText", Value(statusText));
     map_put(o, "headers", headers);
     if (!body.is_undef()) map_put(o, "body", body);
+    if (text.is_string()) map_put(o, "text", text);
     if (!resdata.is_undef()) map_put(o, "resdata", resdata);
     if (!resmatch.is_undef()) map_put(o, "resmatch", resmatch);
     if (err) map_put(o, "err", vmap({{"message", Value(err->msg)}}));
@@ -825,6 +832,8 @@ inline Context::Context(const CtxSpec& cs, const CtxPtr& basectx) {
     if (p.is_map()) ctrl->paging = p;
     Value s = getp(cs.ctrlMap, "signal");
     if (s.is_injector()) ctrl->signal = s;
+    Value acc = getp(cs.ctrlMap, "accept");
+    if (acc.is_string()) ctrl->accept = acc.as_string();
   } else if (basectx && basectx->ctrl && cs.opname.empty()) {
     ctrl = basectx->ctrl;
   }

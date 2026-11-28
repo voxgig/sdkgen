@@ -95,8 +95,26 @@ module ProjectNameUtilities
         # through whenever the fallback lands on the action point itself.
         req_action = reqselector ? ProjectNameStruct.getprop(reqselector, "$action") : nil
         if req_action
-          return nil, ctx.make_error("point_action_invalid",
-            "Operation \"#{op.name}\" action \"#{ProjectNameStruct.stringify(req_action)}\" is not valid.")
+          acting = op.points.select { |cand|
+            req_action == ProjectNameStruct.getprop(ProjectNameStruct.getprop(cand, "select"), "$action")
+          }
+          if acting.empty?
+            return nil, ctx.make_error("point_action_invalid",
+              "Operation \"#{op.name}\" action \"#{ProjectNameStruct.stringify(req_action)}\" is not valid.")
+          end
+          missing = []
+          acting.each do |cand|
+            exist = ProjectNameStruct.getprop(ProjectNameStruct.getprop(cand, "select"), "exist")
+            (exist.is_a?(Array) ? exist : []).each do |ek|
+              key = ek.to_s
+              next unless ProjectNameStruct.getprop(reqselector, key).nil? &&
+                ProjectNameStruct.getprop(selector, key).nil?
+              missing << key unless missing.include?(key)
+            end
+          end
+          return nil, ctx.make_error("point_no_match",
+            "Operation \"#{op.name}\" action \"#{ProjectNameStruct.stringify(req_action)}\" has no " \
+            "endpoint whose required fields are all given (missing: #{missing.join(', ')}).")
         end
 
         # A terminal parameter marks a record route (/boards/{id}); a

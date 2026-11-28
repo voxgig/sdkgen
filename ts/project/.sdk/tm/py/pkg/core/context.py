@@ -54,6 +54,8 @@ class ProjectNameContext:
                 self.ctrl.explain = ctrl_raw["explain"]
             if ctrl_raw.get("actor") is not None:
                 self.ctrl.actor = ctrl_raw["actor"]
+            if isinstance(ctrl_raw.get("accept"), str):
+                self.ctrl.accept = ctrl_raw["accept"]
             if isinstance(ctrl_raw.get("paging"), dict):
                 self.ctrl.paging = ctrl_raw["paging"]
             if ctrl_raw.get("signal") is not None:

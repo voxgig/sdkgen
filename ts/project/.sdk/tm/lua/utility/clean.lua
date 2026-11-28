@@ -322,7 +322,8 @@ local function binary_bodies(ctx, cfg)
   if type(response) == "table" then
     local ctype = media.header_value(response.headers, "content-type")
     if media.is_binary_response(ctx.point, ctype) then
-      add(ctype ~= "" and ctype or nil, false, response.body)
+      local text = type(ctx.result) == "table" and ctx.result.text or nil
+      add(ctype ~= "" and ctype or nil, false, response.body, text)
     end
   end
 

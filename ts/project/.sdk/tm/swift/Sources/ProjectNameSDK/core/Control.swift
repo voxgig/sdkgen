@@ -15,6 +15,8 @@ public final class Control {
   public var signal: (() -> Bool)? = nil
 
   public var cancelled: Bool { signal?() == true }
+  // One of the point's declared response types, sent as Accept.
+  public var accept: String? = nil
 
   public init() {}
 }

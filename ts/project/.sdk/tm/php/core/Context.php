@@ -60,6 +60,9 @@ class ProjectNameContext implements \JsonSerializable
             if (array_key_exists('actor', $ctrl_raw)) {
                 $this->ctrl->actor = $ctrl_raw['actor'];
             }
+            if (isset($ctrl_raw['accept']) && is_string($ctrl_raw['accept'])) {
+                $this->ctrl->accept = $ctrl_raw['accept'];
+            }
             if (isset($ctrl_raw['paging']) && is_array($ctrl_raw['paging'])) {
                 $this->ctrl->paging = $ctrl_raw['paging'];
             }

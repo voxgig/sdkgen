@@ -12,6 +12,8 @@ class Result(resmap: JMap[String, Object]) {
   var statusText: String = ""
   var headers: JMap[String, Object] = new LinkedHashMap[String, Object]()
   var body: Object = null
+  // The body verbatim, where the transport read it as text.
+  var text: String = null
   var err: RuntimeException = null
   var resdata: Object = null
   var resmatch: JMap[String, Object] = null
@@ -32,6 +34,7 @@ class Result(resmap: JMap[String, Object]) {
     Struct.getprop(resmap, "headers") match { case h: JMap[_, _] => headers = h.asInstanceOf[JMap[String, Object]]; case _ => }
 
     body = Struct.getprop(resmap, "body", null)
+    text = Struct.getprop(resmap, "text", null) match { case s: String => s; case _ => null }
 
     Struct.getprop(resmap, "err") match { case e: RuntimeException => err = e; case _ => }
 

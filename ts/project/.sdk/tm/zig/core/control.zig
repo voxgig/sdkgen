@@ -17,6 +17,8 @@ pub const Control = struct {
     // Cancels the request: a function value answering true once cancelled,
     // such as cancel_signal over a flag another thread sets.
     signal: Value = .{ .null = {} },
+    // One of the point's declared response types, sent as Accept.
+    accept: ?[]const u8 = null,
 
     pub fn make() *Control {
         const c = h.A().create(Control) catch unreachable;

@@ -20,4 +20,6 @@ class Control {
   var signal: java.util.concurrent.Future[_] = null
 
   def cancelled: Boolean = signal != null && signal.isDone
+  // One of the point's declared response types, sent as Accept.
+  var accept: String = null
 }

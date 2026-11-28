@@ -35,7 +35,7 @@ import {
 import { AUTH_MODELS, AUTH_PROBES } from './authprobes'
 import {
   MEDIA_CASES, MEDIA_MODEL, MEDIA_PROBES, MEDIA_RAN, MEDIA_SERVER, UNSENT_CASES,
-  mediaFailures, mediaPrinted, mediaRaised, mediaRecord,
+  mediaFailures, mediaPrinted, mediaRaised, mediaRaises, mediaRecord,
 } from './mediaprobes'
 import { ALLOW_OUTCOMES, ALLOW_PROBES, allowOutcomes } from './allowprobes'
 import { TLS_EOF_LUA_PROBE, TLS_EOF_SERVER, TLS_PROBE, TLS_SERVER } from './tlsprobes'
@@ -46,6 +46,7 @@ import { ITEMS_EXPECT, ITEMS_PROBES, itemsListed } from './itemprobes'
 import { SCALAR_EXPECT, SCALAR_PROBES, scalarsListed } from './scalarprobes'
 import { REQD_EXPECT, REQD_PROBES, reqdListed } from './reqdprobes'
 import { ABORT_OUTCOMES, ABORT_PROBES, abortOutcomes } from './abortprobes'
+import { CAUSE_PROBES, causeOutcome } from './causeprobes'
 import {
   NONJSON_PROBES, NONJSON_SERVER, nonjsonCases, nonjsonFailures, nonjsonTsv,
 } from './nonjsonprobes'
@@ -12079,7 +12080,28 @@ describe('probes driven through a generated SDK', () => {
 
       deepStrictEqual(mediaFailures(MEDIA_CASES, records), [],
         name + ' probe output:\n' + tail(ran.out))
+      deepStrictEqual(mediaRaises(MEDIA_CASES, ran.out), [],
+        name + ' probe output:\n' + tail(ran.out))
     })
+
+    test(name + ': a caller fetcher error is the cause, the SDK transport error has none',
+      async (t) => {
+        if (null == CAUSE_PROBES[lane.target]) {
+          return t.skip(name + ': no typed cause chain to probe')
+        }
+        const missing = lane.ready()
+        if (null != missing) return t.skip(missing)
+
+        const sdkroot = await sdkFor(lane.target)
+        const ran = lane.exec(sdkroot, { ...nestedTestEnv(), CAUSE_REFUSED: await refusedBase() },
+          writer(sdkroot), { name: 'cause', source: CAUSE_PROBES })
+        if (ran.unlaunchable) {
+          return t.skip(name + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+        }
+        ok(ran.ok, name + ': the cause probe failed:\n' + tail(ran.out, 60))
+        deepStrictEqual(causeOutcome(ran.out), { caller: true, own: false },
+          name + ' probe output:\n' + tail(ran.out))
+      })
 
     test(name + ': an operation whose request cannot be sent raises', async (t) => {
       const missing = lane.ready()

@@ -369,7 +369,8 @@ defmodule ProjectName.Utility do
 
     answered =
       if response != nil and binary_response?(point, type) do
-        [%{live: live.([S.getprop(response, "body")]), type: if(type == "", do: nil, else: type), sized: false}]
+        text = S.getprop(S.getprop(ctx, "result"), "text")
+        [%{live: live.([S.getprop(response, "body"), text]), type: if(type == "", do: nil, else: type), sized: false}]
       else
         []
       end
@@ -1166,8 +1167,34 @@ defmodule ProjectName.Utility do
               do: S.getprop(reqselector, "$action"),
               else: nil
 
+          acting =
+            if unmatched_action != nil,
+              do:
+                Enum.filter(
+                  Enum.map(0..(npoints - 1), &S.getelem(points, &1)),
+                  &(S.getprop(H.to_map(S.getprop(&1, "select")), "$action") == unmatched_action)
+                ),
+              else: []
+
+          missing =
+            acting
+            |> Enum.flat_map(fn cand ->
+              exist = S.getprop(H.to_map(S.getprop(cand, "select")), "exist")
+              n = if S.islist(exist), do: S.size(exist), else: 0
+              if n == 0, do: [], else: Enum.map(0..(n - 1), &S.getelem(exist, &1))
+            end)
+            |> Enum.map(fn ek -> if is_binary(ek), do: ek, else: S.stringify(ek) end)
+            |> Enum.filter(&(S.getprop(reqselector, &1) == nil and S.getprop(selector, &1) == nil))
+            |> Enum.uniq()
+
           err =
             cond do
+              acting != [] ->
+                Context.make_error(ctx, "point_no_match",
+                  "Operation \"" <> opname <> "\" action \"" <> S.stringify(unmatched_action) <>
+                    "\" has no endpoint whose required fields are all given (missing: " <>
+                    Enum.join(missing, ", ") <> ").")
+
               # A request naming an action reaches the fallback only because
               # that action's own point failed its exist test, so it is
               # unbuildable whatever we pick. Refuse it BEFORE the guard
@@ -1260,6 +1287,7 @@ defmodule ProjectName.Utility do
         S.setprop(spec, "params", prepare_params(ctx))
         S.setprop(spec, "query", prepare_query(ctx))
         S.setprop(spec, "headers", prepare_headers(ctx))
+        accerr = choose_accept(ctx, point, spec)
 
         if S.getprop(point, "kind") == "graphql" do
           # GraphQL addresses one endpoint: no path parts, no query string,
@@ -1286,7 +1314,7 @@ defmodule ProjectName.Utility do
         # the credential; a key it leaves as it was is the caller's.
         query = Map.new(H.entries(S.getprop(spec, "query")))
 
-        {spec2, err} = prepare_auth(ctx)
+        {spec2, err} = if accerr != nil, do: {nil, accerr}, else: prepare_auth(ctx)
 
         if err != nil do
           {nil, err}
@@ -1857,6 +1885,50 @@ defmodule ProjectName.Utility do
   # A response whose body is bytes: by the model, or by the type it declares.
   def binary_response?(point, type) do
     S.getprop(S.getprop(point, "response"), "binary") == true or not text_media?(type)
+  end
+
+  # Every response type a point declares, in model order.
+  def declared_media(point) do
+    res = S.getprop(point, "response")
+    alts = S.getprop(res, "alternatives")
+    n = if S.islist(alts), do: S.size(alts), else: 0
+    others = if n == 0, do: [], else: Enum.map(0..(n - 1), &S.getprop(S.getelem(alts, &1), "media"))
+    Enum.filter([S.getprop(res, "media") | others], &(is_binary(&1) and &1 != ""))
+  end
+
+  # The declared type a call names with ctrl.accept, in its declared spelling.
+  def chosen_media(point, accept) do
+    want = String.downcase(String.trim(to_string(accept)))
+    Enum.find(declared_media(point), &(String.downcase(&1) == want))
+  end
+
+  # A call's accept names one declared response type, and wins over the
+  # client's; an undeclared one is the call's error.
+  defp choose_accept(ctx, point, spec) do
+    want = S.getprop(S.getprop(ctx, "ctrl"), "accept")
+    accept = if want == nil, do: nil, else: chosen_media(point, want)
+
+    cond do
+      want == nil ->
+        nil
+
+      accept != nil ->
+        headers = S.getprop(spec, "headers")
+
+        for {key, _} <- H.entries(headers), String.downcase(to_string(key)) == "accept",
+            do: S.delprop(headers, key)
+
+        S.setprop(headers, "accept", accept)
+        nil
+
+      true ->
+        declared = Enum.join(declared_media(point), ", ")
+
+        Context.make_error(ctx, "spec_accept_undeclared",
+          "Accept \"" <> to_string(want) <> "\" is not a response type operation \"" <>
+            H.str_or(S.getprop(S.getprop(ctx, "op"), "name"), "") <> "\" declares (declared: " <>
+            if(declared == "", do: "none", else: declared) <> ").")
+    end
   end
 
   # The declared JSON type alone, else every declared type in the model's
@@ -2447,6 +2519,7 @@ defmodule ProjectName.Utility do
       jf = S.getprop(response, "json_func")
       body = S.getprop(response, "body")
       if jf != nil and body != nil and S.isfunc(jf), do: S.setprop(result, "body", jf.())
+      if is_binary(body), do: S.setprop(result, "text", body)
 
       if S.getprop(response, "unreadable") == true do
         spec = S.getprop(ctx, "spec")

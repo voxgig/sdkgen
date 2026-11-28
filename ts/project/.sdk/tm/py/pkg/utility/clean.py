@@ -214,7 +214,8 @@ def _binary_bodies(ctx, cfg):
     response = _prop(ctx, "response")
     ctype = header_value(_prop(response, "headers"), "content-type")
     if response is not None and is_binary_response(point, ctype):
-        bodies.append({"live": known(_prop(response, "body")),
+        bodies.append({"live": known(_prop(response, "body"),
+                                     _prop(_prop(ctx, "result"), "text")),
                        "type": ctype if "" != ctype else None, "sized": False})
     return [b for b in bodies if 0 < len(b["live"])]
 

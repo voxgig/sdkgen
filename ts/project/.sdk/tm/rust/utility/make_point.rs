@@ -169,6 +169,43 @@ pub fn make_point_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
         // than whichever point came last.
         if !matched {
             let unmatched_action = getp(&reqselector, "$action");
+            let mut acting = Vec::new();
+            for i in 0..plen {
+                let cand = vs::get_elem(&points, &Value::Num(i as f64), Value::Noval);
+                if !unmatched_action.is_noval()
+                    && unmatched_action == getp(&to_map(&getp(&cand, "select")), "$action")
+                {
+                    acting.push(cand);
+                }
+            }
+            if !acting.is_empty() {
+                let mut missing: Vec<String> = Vec::new();
+                for cand in &acting {
+                    if let Value::List(el) = getp(&to_map(&getp(cand, "select")), "exist") {
+                        for ek in el.borrow().iter() {
+                            let key = match ek {
+                                Value::Str(s) => s.to_string(),
+                                other => vs::stringify(other, None, false),
+                            };
+                            if getp(&reqselector, &key).is_noval()
+                                && getp(&selector, &key).is_noval()
+                                && !missing.contains(&key)
+                            {
+                                missing.push(key);
+                            }
+                        }
+                    }
+                }
+                return Err(ctx.make_error(
+                    "point_no_match",
+                    &format!(
+                        "Operation \"{}\" action \"{}\" has no endpoint whose required fields are all given (missing: {}).",
+                        op.name,
+                        vs::stringify(&unmatched_action, None, false),
+                        missing.join(", ")
+                    ),
+                ));
+            }
             if !unmatched_action.is_noval() {
                 return Err(ctx.make_error(
                     "point_action_invalid",

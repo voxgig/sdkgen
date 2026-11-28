@@ -104,6 +104,9 @@ impl Context {
             if let Value::Func(_) = getp(cm, "signal") {
                 c.signal = getp(cm, "signal");
             }
+            if let Some(a) = get_str(cm, "accept") {
+                c.accept = Some(a);
+            }
             Rc::new(RefCell::new(c))
         } else if let Some(co) = ctxspec.ctrl_obj {
             co

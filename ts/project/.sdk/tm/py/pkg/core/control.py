@@ -13,6 +13,8 @@ class ProjectNameControl:
         # Per-call feature inputs (audit actor, paging cursor/page).
         self.actor = opts.get("actor")
         self.paging = opts.get("paging")
+        # One of the point's declared response types, sent as Accept.
+        self.accept = opts.get("accept")
         # Cancels the request: a threading.Event, or any object with is_set().
         self.signal = opts.get("signal")
 

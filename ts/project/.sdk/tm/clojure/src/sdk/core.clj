@@ -294,6 +294,8 @@
            :status-text (if (string? st) st "")
            :headers (if (vs/ismap h) h (vs/jm))
            :body (g "body")
+           ;; The body verbatim, where the transport read it as text.
+           :text (let [t (g "text")] (when (string? t) t))
            :err (g "err")
            :resdata (g "resdata")
            :resmatch (when (vs/ismap rm) rm)
@@ -322,7 +324,7 @@
 ;; Control (atom-map). Shared with the base context when not overridden.
 ;; ---------------------------------------------------------------------------
 
-(defn make-control [] (atom {:throw nil :err nil :explain nil :actor nil :paging nil :signal nil}))
+(defn make-control [] (atom {:throw nil :err nil :explain nil :actor nil :paging nil :signal nil :accept nil}))
 
 ;; A call's signal cancels it: a function of no arguments, true once cancelled.
 (defn cancelled? [signal] (and (fn? signal) (true? (signal))))
@@ -351,6 +353,7 @@
                  (when (contains? (into #{} (vs/keysof ctrl-raw)) "actor") (oset! c :actor (mget ctrl-raw "actor")))
                  (when (vs/ismap (mget ctrl-raw "paging")) (oset! c :paging (mget ctrl-raw "paging")))
                  (when (fn? (mget ctrl-raw "signal")) (oset! c :signal (mget ctrl-raw "signal")))
+                 (when (string? (mget ctrl-raw "accept")) (oset! c :accept (mget ctrl-raw "accept")))
                  c)
                (and (nil? (cprop "opname")) (bget :ctrl)) (bget :ctrl)
                :else (make-control))
@@ -635,7 +638,9 @@
                    :type (when (string? media) media)
                    :sized true})
                 (when (and (some? rtype) (binary-response? point rtype))
-                  {:live (live [(oget response :body)])
+                  {:live (live [(oget response :body)
+                                (let [result (oget ctx :result)]
+                                  (when (instance? clojure.lang.IDeref result) (:text (deref result))))])
                    :type (when-not (= "" rtype) rtype)
                    :sized false})]))))
 
@@ -896,6 +901,22 @@
                                  (when (and (string? m) (seq m)) m)))
                              (vec alts)))]
           (str/join ", " (cons media others)))))))
+
+(defn declared-media
+  "Every response type a point declares, in model order."
+  [point]
+  (let [res (when point (vs/getprop point "response"))
+        media (when (vs/ismap res) (vs/getprop res "media"))
+        alts (when (vs/ismap res) (vs/getprop res "alternatives"))]
+    (vec (filter #(and (string? %) (seq %))
+                 (cons media (when (vs/islist alts)
+                               (map #(when (vs/ismap %) (vs/getprop % "media")) (vec alts))))))))
+
+(defn chosen-media
+  "The declared type a call names with ctrl.accept, in its declared spelling."
+  [point accept]
+  (let [want (str/lower-case (str/trim (str accept)))]
+    (first (filter #(= want (str/lower-case %)) (declared-media point)))))
 
 (defn raw-request? [point]
   (let [body (when point (vs/getprop point "body"))]
@@ -1403,6 +1424,24 @@
               ;; BEFORE falling back, since the guard below compares the
               ;; chosen point's $action and would wave the request through
               ;; whenever the fallback lands on the action point itself.
+              (and (nil? matched) reqselector req-action
+                   (some #(= req-action (vs/getprop (to-map (vs/getprop % "select")) "$action"))
+                         (vec (op-points op))))
+              (let [acting (filter #(= req-action (vs/getprop (to-map (vs/getprop % "select")) "$action"))
+                                   (vec (op-points op)))
+                    missing (distinct
+                             (for [cand acting
+                                   :let [exist (vs/getprop (to-map (vs/getprop cand "select")) "exist")]
+                                   ek (if (vs/islist exist) (vec exist) [])
+                                   :let [k (str ek)]
+                                   :when (and (nil? (vs/getprop reqselector k))
+                                              (nil? (vs/getprop selector k)))]
+                               k))]
+                [nil (ctx-error ctx "point_no_match"
+                                (str "Operation \"" (op-name op) "\" action \"" (vs/stringify req-action)
+                                     "\" has no endpoint whose required fields are all given (missing: "
+                                     (str/join ", " missing) ")."))])
+
               (and (nil? matched) reqselector req-action)
               [nil (ctx-error ctx "point_action_invalid"
                               (str "Operation \"" (op-name op) "\" action \"" (vs/stringify req-action) "\" is not valid."))]
@@ -1464,6 +1503,22 @@
             (oset! spec :params (ucall ctx :prepare-params))
             (oset! spec :query (ucall ctx :prepare-query))
             (oset! spec :headers (ucall ctx :prepare-headers))
+            ;; A call's accept names one declared response type, and wins over the client's.
+            (if-let [accerr (let [want (oget (oget ctx :ctrl) :accept)]
+                              (when (some? want)
+                                (if-let [accept (chosen-media point want)]
+                                  (let [^java.util.Map headers (oget spec :headers)]
+                                    (doseq [k (vec (.keySet headers))]
+                                      (when (= "accept" (str/lower-case (str k))) (.remove headers k)))
+                                    (.put headers "accept" accept)
+                                    nil)
+                                  (let [declared (str/join ", " (declared-media point))]
+                                    (ctx-error ctx "spec_accept_undeclared"
+                                               (str "Accept \"" want "\" is not a response type operation \""
+                                                    (op-name (oget ctx :op)) "\" declares (declared: "
+                                                    (if (= "" declared) "none" declared) ")."))))))]
+              [nil accerr]
+              (do
             (if (= "graphql" (vs/getprop point "kind"))
               ;; GraphQL addresses one endpoint: no path parts, no query
               ;; string, and the body carries the operation. prepare-body is
@@ -1492,7 +1547,7 @@
                            (vec (for [[k v] (or (oget s :query) (vs/jm))
                                       :when (or (not (.containsKey query k)) (not= (.get query k) v))]
                                   k)))
-                    (oset! ctx :spec s) [s nil])))))))))
+                    (oset! ctx :spec s) [s nil])))))))))))
 
 ;; A whole . or .. is a dot segment, which moves the request to another
 ;; route: the first such [key value], or nil.
@@ -1663,6 +1718,8 @@
   (let [response (oget ctx :response) result (oget ctx :result)]
     (when (and result response (oget response :json) (oget response :body))
       (oset! result :body ((oget response :json))))
+    (when (and result response (string? (oget response :body)))
+      (oset! result :text (oget response :body)))
     (when (and result response (oget response :unreadable))
       (let [spec (oget ctx :spec)]
         (oset! result :err (unreadable-body ctx (oget result :status) (oget result :headers)

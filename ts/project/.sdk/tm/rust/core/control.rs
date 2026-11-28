@@ -14,6 +14,8 @@ pub struct Control {
     // Cancels the request: a Value::Func answering true once cancelled, such
     // as one reading an Arc<AtomicBool> another thread sets.
     pub signal: Value,
+    // One of the point's declared response types, sent as Accept.
+    pub accept: Option<String>,
 }
 
 impl Control {
@@ -25,6 +27,7 @@ impl Control {
             actor: String::new(),
             paging: Value::Noval,
             signal: Value::Noval,
+            accept: None,
         }
     }
 

@@ -34,6 +34,7 @@ func resultBodyUtil(_ ctx: Context) -> Result {
     if let jf = response?.jsonFunc, let resp = response, !isNil(resp.body) {
       result.body = jf()
     }
+    if let text = response?.body.asString { result.text = text }
     if let resp = response, resp.unreadable {
       let sent: Value = ctx.spec == nil ? .noval : .map(ctx.spec!.headers)
       result.err = Response.unreadableBody(
@@ -362,7 +363,7 @@ private func cleanBinaryBodiesOf(
     let type = Response.headerValue(response.headers, "content-type")
     if Response.isBinary(ctx.point, type) {
       bodies.append(Utility.CleanBinaryBody(
-        live: known([response.body]), media: type.isEmpty ? nil : type, sized: false))
+        live: known([response.body, ctx.result?.text.map { Value.string($0) } ?? .noval]), media: type.isEmpty ? nil : type, sized: false))
     }
   }
 

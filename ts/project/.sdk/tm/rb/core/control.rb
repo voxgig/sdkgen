@@ -1,7 +1,7 @@
 # ProjectName SDK control
 
 class ProjectNameControl
-  attr_accessor :throw_err, :err, :explain, :actor, :paging, :signal
+  attr_accessor :throw_err, :err, :explain, :actor, :paging, :signal, :accept
 
   def initialize(opts = {})
     @throw_err = opts[:throw_err]
@@ -11,6 +11,8 @@ class ProjectNameControl
     @actor = opts[:actor]
     # Per-call paging override (read by the paging feature when it is active).
     @paging = opts[:paging]
+    # One of the point's declared response types, sent as Accept.
+    @accept = opts[:accept]
     # Cancels the request: a callable of no arguments, true once cancelled.
     @signal = opts[:signal]
   end

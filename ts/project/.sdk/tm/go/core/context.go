@@ -82,6 +82,9 @@ func NewContext(ctxmap map[string]any, basectx *Context) *Context {
 					ctx.Ctrl.Actor = as
 				}
 			}
+			if a, ok := cm["accept"].(string); ok {
+				ctx.Ctrl.Accept = a
+			}
 			if p, ok := cm["paging"]; ok {
 				if pm, ok := p.(map[string]any); ok {
 					ctx.Ctrl.Paging = pm

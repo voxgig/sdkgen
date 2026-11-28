@@ -413,7 +413,8 @@ final class Clean {
     if (ctx.response != null) {
       String type = Response.headerValue(ctx.response.headers, "content-type");
       if (Response.isBinaryResponse(ctx.point, type)) {
-        addBody(bodies, cfg, type.isEmpty() ? null : type, false, ctx.response.body);
+        addBody(bodies, cfg, type.isEmpty() ? null : type, false, ctx.response.body,
+            ctx.result == null ? null : ctx.result.text);
       }
     }
 

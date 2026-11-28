@@ -36,6 +36,8 @@ function Result.new(resmap)
   end
 
   self.body = vs.getprop(resmap, "body")
+  -- The body verbatim, where the transport read it as text.
+  self.text = vs.getprop(resmap, "text")
 
   self.err = nil
   local e = vs.getprop(resmap, "err")

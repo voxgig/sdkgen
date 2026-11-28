@@ -2,6 +2,7 @@
 require_relative 'struct/voxgig_struct'
 require_relative 'graphql'
 require_relative 'prepare_method'
+require_relative 'media'
 require_relative '../core/spec'
 module ProjectNameUtilities
   MakeSpec = ->(ctx) {
@@ -41,6 +42,22 @@ module ProjectNameUtilities
     ctx.spec.params = utility.prepare_params.call(ctx)
     ctx.spec.query = utility.prepare_query.call(ctx)
     ctx.spec.headers = utility.prepare_headers.call(ctx)
+
+    # A call's accept names one declared response type, and wins over the client's.
+    want = ctx.ctrl.respond_to?(:accept) ? ctx.ctrl.accept : nil
+    unless want.nil?
+      accept = ProjectNameUtilities.chosen_media(point, want)
+      if accept.nil?
+        declared = ProjectNameUtilities.declared_media(point).join(", ")
+        return nil, ctx.make_error("spec_accept_undeclared",
+          "Accept \"#{want}\" is not a response type operation \"#{ctx.op.name}\" declares " \
+          "(declared: #{declared.empty? ? 'none' : declared}).")
+      end
+      headers = ctx.spec.headers.is_a?(Hash) ? ctx.spec.headers : {}
+      headers.delete_if { |key, _| "accept" == key.to_s.downcase }
+      headers["accept"] = accept
+      ctx.spec.headers = headers
+    end
 
     if 'graphql' == ProjectNameStruct.getprop(point, 'kind')
       # GraphQL addresses one endpoint: no path parts, no query string, and

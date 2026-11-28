@@ -15,6 +15,8 @@ pub struct SdkResult {
     pub status_text: String,
     pub headers: Value,
     pub body: Value,
+    // The body verbatim, where the transport read it as text.
+    pub text: Value,
     pub err: Option<ProjectNameError>,
     pub resdata: Value,
     pub resmatch: Value,
@@ -51,6 +53,10 @@ impl SdkResult {
             status_text,
             headers,
             body,
+            text: match getp(resmap, "text") {
+                Value::Str(s) => Value::Str(s),
+                _ => Value::Noval,
+            },
             err: None,
             resdata,
             resmatch,
@@ -69,6 +75,9 @@ impl SdkResult {
         setp(&out, "headers", self.headers.clone());
         if !self.body.is_noval() {
             setp(&out, "body", self.body.clone());
+        }
+        if !self.text.is_noval() {
+            setp(&out, "text", self.text.clone());
         }
         if let Some(e) = &self.err {
             let em = Value::empty_map();

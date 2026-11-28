@@ -46,6 +46,20 @@ object MakeSpec {
     ctx.spec.query = utility.prepareQuery(ctx)
     ctx.spec.headers = utility.prepareHeaders(ctx)
 
+    // A call's accept names one declared response type, and wins over the client's.
+    if (ctx.ctrl != null && ctx.ctrl.accept != null) {
+      val want = ctx.ctrl.accept
+      val accept = Media.chosenMedia(ctx.point, want)
+      if (accept == null) {
+        val declared = String.join(", ", Media.declaredMedia(ctx.point))
+        throw ctx.makeError("spec_accept_undeclared", "Accept \"" + want +
+          "\" is not a response type operation \"" + ctx.op.name + "\" declares (declared: " +
+          (if (declared.isEmpty) "none" else declared) + ").")
+      }
+      ctx.spec.headers.keySet().removeIf((key: String) => "accept".equalsIgnoreCase(key))
+      ctx.spec.headers.put("accept", accept)
+    }
+
     val pkind = Struct.getprop(ctx.point, "kind") match {
       case s: String => s
       case _ => ""

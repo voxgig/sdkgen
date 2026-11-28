@@ -14,6 +14,7 @@ async function resultBody(ctx) {
       try {
         const json = await response.json()
         result.body = json
+        result.text = await bodyText(response)
       }
       catch (err) {
         if ('SyntaxError' !== err?.name) {
@@ -23,6 +24,7 @@ async function resultBody(ctx) {
           result.err = result.err ?? bodyReadError(ctx, result, err)
           return result
         }
+        result.text = await bodyText(response)
         result.err = unreadableBody(ctx, {
           status: result.status, headers: result.headers, text: err.text,
           sent: ctx.spec?.headers, failed: result.err,
@@ -32,6 +34,21 @@ async function resultBody(ctx) {
   }
 
   return result
+}
+
+
+// The text the body was parsed from, which the response read once.
+async function bodyText(response) {
+  if ('function' !== typeof response.text) {
+    return undefined
+  }
+  try {
+    const text = await response.text()
+    return 'string' === typeof text ? text : undefined
+  }
+  catch (_e) {
+    return undefined
+  }
 }
 
 

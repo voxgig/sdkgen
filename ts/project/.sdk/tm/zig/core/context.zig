@@ -101,6 +101,7 @@ pub const Context = struct {
             if (h.get_str(cm, "actor")) |a| c.actor = a;
             if (h.getp(cm, "paging") == .object) c.paging = h.getp(cm, "paging");
             if (h.getp(cm, "signal") == .function) c.signal = h.getp(cm, "signal");
+            if (h.get_str(cm, "accept")) |a| c.accept = a;
             ctrl = c;
         } else if (ctxspec.ctrl_obj) |co| {
             ctrl = co;

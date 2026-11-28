@@ -1108,6 +1108,31 @@ fn unfilled_params(ctx: *Context, point: Value) [][]const u8 {
     return missing.toOwnedSlice(h.A()) catch &.{};
 }
 
+// The fields the action's points' select.exist lists that neither the call
+// nor the entity holds, each named once; null when no point declares it.
+fn absent_fields(points: Value, plen: i64, action: Value, reqselector: Value, selector: Value) ?[][]const u8 {
+    var missing: std.ArrayList([]const u8) = .empty;
+    var acting = false;
+    var i: i64 = 0;
+    while (i < plen) : (i += 1) {
+        const select = h.to_map(h.getp(h.get_elem(points, h.vnum(i), h.vnull()), "select"));
+        if (!h.veq(action, h.getp(select, "$action"))) continue;
+        acting = true;
+        const exist = h.getp(select, "exist");
+        if (exist != .array) continue;
+        for (exist.array.data.items) |ek| {
+            if (ek != .string) continue;
+            const key = ek.string;
+            if (!h.is_noval(h.getp(reqselector, key)) or !h.is_noval(h.getp(selector, key))) continue;
+            var seen = false;
+            for (missing.items) |m| seen = seen or std.mem.eql(u8, m, key);
+            if (!seen) missing.append(h.A(), key) catch {};
+        }
+    }
+    if (!acting) return null;
+    return missing.toOwnedSlice(h.A()) catch &.{};
+}
+
 pub fn make_point_util(ctx: *Context) E!Value {
     if (ctx.out_get("point")) |ov| {
         switch (ov) {
@@ -1200,6 +1225,10 @@ pub fn make_point_util(ctx: *Context) E!Value {
             // point itself.
             const unmatched_action = h.getp(reqselector, "$action");
             if (!h.is_noval(unmatched_action)) {
+                if (absent_fields(points, plen, unmatched_action, reqselector, selector)) |absent| {
+                    const missing = std.mem.join(h.A(), ", ", absent) catch "";
+                    return ctx.fail("point_no_match", fmt("Operation \"{s}\" action \"{s}\" has no endpoint whose required fields are all given (missing: {s}).", .{ op.name, h.stringify(unmatched_action), missing }));
+                }
                 return ctx.fail("point_action_invalid", fmt("Operation \"{s}\" action \"{s}\" is not valid.", .{ op.name, h.stringify(unmatched_action) }));
             }
 
@@ -1289,6 +1318,24 @@ pub fn make_spec_util(ctx: *Context) E!*Spec {
     spec.params = prepare_params_util(ctx);
     spec.query = prepare_query_util(ctx);
     spec.headers = prepare_headers_util(ctx);
+
+    // A call's accept names one declared response type, and wins over the client's.
+    if (ctx.ctrl.accept) |want| {
+        const accept = chosen_media(point, want) orelse {
+            const declared = std.mem.join(h.A(), ", ", declared_media(point)) catch "";
+            return ctx.fail("spec_accept_undeclared", fmt("Accept \"{s}\" is not a response type operation \"{s}\" declares (declared: {s}).", .{ want, ctx.op.name, if (declared.len == 0) "none" else declared }));
+        };
+        if (spec.headers == .object) {
+            while (true) {
+                var kit = spec.headers.object.iterator();
+                const found: ?[]const u8 = while (kit.next()) |kv| {
+                    if (std.ascii.eqlIgnoreCase(kv.key_ptr.*, "accept")) break kv.key_ptr.*;
+                } else null;
+                _ = spec.headers.object.fetchOrderedRemove(found orelse break);
+            }
+        }
+        h.setp(spec.headers, "accept", h.vstr(accept));
+    }
 
     const kind: []const u8 = switch (h.getp(point, "kind")) {
         .string => |s| s,
@@ -1712,6 +1759,29 @@ pub fn is_json_media(media: []const u8) bool {
 
 fn media_text(v: Value) ?[]const u8 {
     return if (v == .string and v.string.len != 0) v.string else null;
+}
+
+// Every response type a point declares, in model order.
+pub fn declared_media(point: Value) [][]const u8 {
+    const res = h.getp(point, "response");
+    var types: std.ArrayList([]const u8) = .empty;
+    if (media_text(h.getp(res, "media"))) |m| types.append(h.A(), m) catch {};
+    const alts = h.getp(res, "alternatives");
+    if (alts == .array) {
+        for (alts.array.data.items) |alt| {
+            if (media_text(h.getp(alt, "media"))) |m| types.append(h.A(), m) catch {};
+        }
+    }
+    return types.toOwnedSlice(h.A()) catch &.{};
+}
+
+// The declared type a call names with ctrl.accept, in its declared spelling.
+pub fn chosen_media(point: Value, accept: []const u8) ?[]const u8 {
+    const want = std.mem.trim(u8, accept, " \t");
+    for (declared_media(point)) |m| {
+        if (std.ascii.eqlIgnoreCase(m, want)) return m;
+    }
+    return null;
 }
 
 // The declared JSON type alone, else every declared type in the model's
@@ -2281,6 +2351,7 @@ pub fn result_body_util(ctx: *Context) ?*SdkResult {
             if (json == .function and !h.is_noval(body)) {
                 res.body = h.call_json(json);
             }
+            if (body == .string) res.text = body;
             if (resp.unreadable) {
                 const sent: Value = if (ctx.spec) |sp| sp.headers else h.vnull();
                 res.err = unreadable_body(ctx, res.status, res.headers, body, sent, res.err);

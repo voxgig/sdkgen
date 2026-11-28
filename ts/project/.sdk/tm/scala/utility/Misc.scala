@@ -227,7 +227,8 @@ object Clean {
       val ctype = Response.headerValue(response.headers, "content-type")
       if (Response.isBinaryResponse(ctx.point, ctype)) {
         bodies = bodies :+ new BinaryBody(
-          List(response.body).filter(isBody), if (ctype.isEmpty) null else ctype, false)
+          List(response.body, if (ctx.result == null) null else ctx.result.text).filter(isBody),
+          if (ctype.isEmpty) null else ctype, false)
       }
     }
 

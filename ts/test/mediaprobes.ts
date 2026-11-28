@@ -9,10 +9,14 @@ type MediaCase = {
   input: Record<string, any>
   // Client `headers` option for this case alone.
   headers?: Record<string, string>
+  // The operation's control.
+  ctrl?: Record<string, any>
   // The raw body, passed as `$body`: bytes from hex, or text.
   bodyHex?: string
   bodyText?: string
   expect: {
+    // Text the error line holds, where the operation raises before sending.
+    raises?: string[]
     method: string
     path: string
     // null: no Accept header at all.
@@ -182,6 +186,32 @@ const MEDIA_CASES: MediaCase[] = [
     expect: { method: 'GET', path: '/cat/c01', accept: 'image/png' },
   },
   {
+    name: 'a call accept names a declared alternative',
+    entity: 'cat', op: 'load', input: { id: 'c01' }, ctrl: { accept: 'image/png' },
+    expect: { method: 'GET', path: '/cat/c01', accept: 'image/png' },
+  },
+  {
+    name: 'a call accept wins over the client accept option',
+    entity: 'cat', op: 'load', input: { id: 'c01' }, headers: { accept: 'text/html' },
+    ctrl: { accept: 'image/jpeg' },
+    expect: { method: 'GET', path: '/cat/c01', accept: 'image/jpeg' },
+  },
+  {
+    name: 'a call accept the point does not declare raises before sending',
+    entity: 'cat', op: 'load', input: { id: 'c01' }, ctrl: { accept: 'application/xml' },
+    expect: { raises: ['application/xml', 'image/png'], method: 'GET', path: '/cat/c01', accept: null },
+  },
+  {
+    name: 'an action whose point lacks a required field names the field',
+    entity: 'planet', op: 'create', input: { title: 'Mars', $action: 'terraform' },
+    expect: { raises: ['terraform', 'missing: id'], method: 'POST', path: '/planet', accept: null },
+  },
+  {
+    name: 'an action no point declares is not valid',
+    entity: 'planet', op: 'create', input: { title: 'Mars', $action: 'nosuch' },
+    expect: { raises: ['nosuch', 'not valid'], method: 'POST', path: '/planet', accept: null },
+  },
+  {
     name: 'binary bytes go out unencoded, under the declared type',
     entity: 'cat', op: 'create', input: { title: 'a.pdf' }, bodyHex: BYTES,
     expect: {
@@ -334,6 +364,16 @@ function mediaRaised(cases: MediaCase[], out: string): (string | null)[] {
 }
 
 
+// A case that must raise, against the error line its operation printed.
+function mediaRaises(cases: MediaCase[], out: string): string[] {
+  const raised = mediaRaised(cases, out)
+  return cases.flatMap((c, i) => (c.expect.raises || [])
+    .filter((text) => !String(raised[i] ?? '').includes(text))
+    .map((text) => i + ' ' + c.name + ': the error ' + JSON.stringify(raised[i]) +
+      ' does not name ' + JSON.stringify(text)))
+}
+
+
 function baseMedia(type: string | undefined): string {
   return String(type ?? '').split(';')[0].trim().toLowerCase()
 }
@@ -345,6 +385,10 @@ function mediaFailures(cases: MediaCase[], records: MediaRecord[]): string[] {
 
   cases.forEach((c, i) => {
     const sent = records.filter((r) => i === r.case)
+    if (null != c.expect.raises) {
+      if (0 !== sent.length) out.push(i + ' ' + c.name + ': expected no request, got ' + sent.length)
+      return
+    }
     if (1 !== sent.length) {
       out.push(i + ' ' + c.name + ': expected one request, got ' + sent.length)
       return
@@ -487,7 +531,7 @@ const base = process.env.MEDIA_BASE
     if (null != c.bodyText) input.$body = c.bodyText
     const accessor = c.entity.charAt(0).toUpperCase() + c.entity.slice(1)
     try {
-      await client[accessor]()[c.op](input)
+      await client[accessor]()[c.op](input, c.ctrl)
     }
     catch (err) {
       console.log('media-probe: case ' + i + ': ' + err.message)
@@ -550,20 +594,21 @@ func TestMediaProbe(t *testing.T) {
 		case "finding":
 			ent = client.Finding(nil)
 		}
+		ctrl, _ := c["ctrl"].(map[string]any)
 		var cerr error
 		switch c["op"] {
 		case "load":
-			_, cerr = ent.Load(input, nil)
+			_, cerr = ent.Load(input, ctrl)
 		case "list":
-			_, cerr = ent.List(input, nil)
+			_, cerr = ent.List(input, ctrl)
 		case "create":
-			_, cerr = ent.Create(input, nil)
+			_, cerr = ent.Create(input, ctrl)
 		case "update":
-			_, cerr = ent.Update(input, nil)
+			_, cerr = ent.Update(input, ctrl)
 		case "patch":
-			_, cerr = ent.Patch(input, nil)
+			_, cerr = ent.Patch(input, ctrl)
 		case "remove":
-			_, cerr = ent.Remove(input, nil)
+			_, cerr = ent.Remove(input, ctrl)
 		}
 		if cerr != nil {
 			fmt.Printf("media-probe: case %d: %v\n", i, cerr)
@@ -613,7 +658,7 @@ for i, c in enumerate(cases):
         data['$body'] = c['bodyText']
     ent = getattr(client, c['entity'].capitalize())()
     try:
-        getattr(ent, c['op'])(data)
+        getattr(ent, c['op'])(data, c.get('ctrl'))
     except Exception as e:
         print('media-probe: case %d: %s' % (i, e))
 print('media-probe: ran %d cases' % len(cases))
@@ -635,7 +680,7 @@ cases.each_with_index do |c, i|
   data['$body'] = c['bodyText'] if c['bodyText']
   ent = client.send(c['entity'].capitalize)
   begin
-    ent.send(c['op'], data)
+    ent.send(c['op'], data, c['ctrl'])
   rescue StandardError => e
     puts "media-probe: case #{i}: #{e.message}"
   end
@@ -663,7 +708,7 @@ foreach ($cases as $i => $c) {
     }
     $accessor = ucfirst($c['entity']);
     try {
-        $client->$accessor()->{$c['op']}($data);
+        $client->$accessor()->{$c['op']}($data, $c['ctrl'] ?? null);
     } catch (Throwable $e) {
         echo 'media-probe: case ' . $i . ': ' . $e->getMessage() . "\n";
     }
@@ -692,7 +737,7 @@ for my $i (0 .. $#$cases) {
   $data{'$body'} = $c->{bodyText} if defined $c->{bodyText};
   my $accessor = ucfirst $c->{entity};
   my $op = $c->{op};
-  eval { $client->$accessor->$op(\%data); 1 } or print "media-probe: case $i: $@\n";
+  eval { $client->$accessor->$op(\%data, $c->{ctrl}); 1 } or print "media-probe: case $i: $@\n";
 }
 print 'media-probe: ran ' . scalar(@$cases) . " cases\n";
 `
@@ -740,7 +785,7 @@ for i, c in ipairs(cases) do
   local accessor = c.entity:sub(1, 1):upper() .. c.entity:sub(2)
   local ok, res, err = pcall(function()
     local ent = client[accessor](client)
-    return ent[c.op](ent, data)
+    return ent[c.op](ent, data, c.ctrl)
   end)
   if not ok then
     print("media-probe: case " .. n .. ": " .. tostring(res))
@@ -779,13 +824,14 @@ public class MediaProbe {
           case "finding" -> client.finding(null);
           default -> client.planet(null);
         };
+        var ctrl = (Map<String, Object>) c.get("ctrl");
         switch ((String) c.get("op")) {
-          case "load" -> ent.load(data, null);
-          case "list" -> ent.list(data, null);
-          case "create" -> ent.create(data, null);
-          case "update" -> ent.update(data, null);
-          case "patch" -> ent.patch(data, null);
-          default -> ent.remove(data, null);
+          case "load" -> ent.load(data, ctrl);
+          case "list" -> ent.list(data, ctrl);
+          case "create" -> ent.create(data, ctrl);
+          case "update" -> ent.update(data, ctrl);
+          case "patch" -> ent.patch(data, ctrl);
+          default -> ent.remove(data, ctrl);
         }
       }
       catch (Exception e) {
@@ -831,13 +877,14 @@ class MediaProbe {
           "finding" -> client.finding(null)
           else -> client.planet(null)
         }
+        val ctrl = c["ctrl"] as MutableMap<String, Any?>?
         when (c["op"]) {
-          "load" -> ent.load(data, null)
-          "list" -> ent.list(data, null)
-          "create" -> ent.create(data, null)
-          "update" -> ent.update(data, null)
-          "patch" -> ent.patch(data, null)
-          else -> ent.remove(data, null)
+          "load" -> ent.load(data, ctrl)
+          "list" -> ent.list(data, ctrl)
+          "create" -> ent.create(data, ctrl)
+          "update" -> ent.update(data, ctrl)
+          "patch" -> ent.patch(data, ctrl)
+          else -> ent.remove(data, ctrl)
         }
       } catch (e: Exception) {
         println("media-probe: case " + i + ": " + e.message)
@@ -882,13 +929,14 @@ object MediaProbeMain {
           case "finding" => client.finding(null)
           case _ => client.planet(null)
         }
+        val ctrl = c.get("ctrl").asInstanceOf[JMap[String, Object]]
         c.get("op") match {
-          case "load" => ent.load(data, null)
-          case "list" => ent.list(data, null)
-          case "create" => ent.create(data, null)
-          case "update" => ent.update(data, null)
-          case "patch" => ent.patch(data, null)
-          case _ => ent.remove(data, null)
+          case "load" => ent.load(data, ctrl)
+          case "list" => ent.list(data, ctrl)
+          case "create" => ent.create(data, ctrl)
+          case "update" => ent.update(data, ctrl)
+          case "patch" => ent.patch(data, ctrl)
+          case _ => ent.remove(data, ctrl)
         }
       }
       catch {
@@ -941,14 +989,15 @@ public static class MediaProbe
                     "finding" => client.Finding(),
                     _ => client.Planet(),
                 };
+                var ctrl = c.TryGetValue("ctrl", out var cv) ? cv as Dictionary<string, object?> : null;
                 switch ((string)c["op"]!)
                 {
-                    case "load": ent.Load(data); break;
-                    case "list": ent.List(data); break;
-                    case "create": ent.Create(data); break;
-                    case "update": ent.Update(data); break;
-                    case "patch": ent.Patch(data); break;
-                    default: ent.Remove(data); break;
+                    case "load": ent.Load(data, ctrl); break;
+                    case "list": ent.List(data, ctrl); break;
+                    case "create": ent.Create(data, ctrl); break;
+                    case "update": ent.Update(data, ctrl); break;
+                    case "patch": ent.Patch(data, ctrl); break;
+                    default: ent.Remove(data, ctrl); break;
                 }
             }
             catch (Exception e)
@@ -999,13 +1048,14 @@ final class MediaProbeTest: XCTestCase {
         case "finding": ent = client.Finding(nil)
         default: ent = client.Planet(nil)
         }
+        let ctrl = gp(c, "ctrl").asMap
         switch gp(c, "op").asString {
-        case "load": _ = try ent.load(data, nil)
-        case "list": _ = try ent.list(data, nil)
-        case "create": _ = try ent.create(data, nil)
-        case "update": _ = try ent.update(data, nil)
-        case "patch": _ = try ent.patch(data, nil)
-        default: _ = try ent.remove(data, nil)
+        case "load": _ = try ent.load(data, ctrl)
+        case "list": _ = try ent.list(data, ctrl)
+        case "create": _ = try ent.create(data, ctrl)
+        case "update": _ = try ent.update(data, ctrl)
+        case "patch": _ = try ent.patch(data, ctrl)
+        default: _ = try ent.remove(data, ctrl)
         }
       } catch {
         print("media-probe: case \(i): \(error)")
@@ -1049,7 +1099,7 @@ defmodule Demo.MediaProbeTest do
             _ -> {Demo.planet(client), Demo.Entity.Planet}
           end
 
-        apply(mod, String.to_atom(S.getprop(c, "op")), [ent, data])
+        apply(mod, String.to_atom(S.getprop(c, "op")), [ent, data, S.getprop(c, "ctrl")])
       rescue
         e -> IO.puts("media-probe: case #{i}: #{Exception.message(e)}")
       end
@@ -1107,7 +1157,7 @@ const CLOJURE_PROBE = String.raw`
                 ["finding" "load"] e-finding/load
                 ["finding" "remove"] e-finding/remove
                 e-planet/create)]
-        (f ent data (vs/jm)))
+        (f ent data (or (vs/getprop c "ctrl") (vs/jm))))
       (catch Throwable e (println (str "media-probe: case " i ": " (.getMessage e)))))))
 
 (println (str "media-probe: ran " (vs/size cases) " cases"))
@@ -1120,8 +1170,8 @@ use demo_sdk::utility::voxgigstruct as vs;
 use demo_sdk::{bytes_value, json_parse, DemoEntity, DemoSDK, Value};
 
 macro_rules! call {
-    ($ent:expr, $op:ident, $data:expr) => {
-        $ent.$op($data, Value::Noval).map(|_| ()).map_err(|e| e.to_string())
+    ($ent:expr, $op:ident, $data:expr, $ctrl:expr) => {
+        $ent.$op($data, $ctrl).map(|_| ()).map_err(|e| e.to_string())
     };
 }
 
@@ -1156,19 +1206,19 @@ fn media_probe() {
             _ => String::new(),
         };
         let res = match (text("entity").as_str(), text("op").as_str()) {
-            ("cat", "load") => call!(client.cat(Value::Noval), load, data),
-            ("cat", "list") => call!(client.cat(Value::Noval), list, data),
-            ("cat", "create") => call!(client.cat(Value::Noval), create, data),
-            ("cat", "update") => call!(client.cat(Value::Noval), update, data),
-            ("cat", "remove") => call!(client.cat(Value::Noval), remove, data),
-            ("picture", "load") => call!(client.picture(Value::Noval), load, data),
-            ("picture", "update") => call!(client.picture(Value::Noval), update, data),
-            ("picture", "patch") => call!(client.picture(Value::Noval), patch, data),
-            ("picture", "create") => call!(client.picture(Value::Noval), create, data),
-            ("finding", "list") => call!(client.finding(Value::Noval), list, data),
-            ("finding", "load") => call!(client.finding(Value::Noval), load, data),
-            ("finding", "remove") => call!(client.finding(Value::Noval), remove, data),
-            _ => call!(client.planet(Value::Noval), create, data),
+            ("cat", "load") => call!(client.cat(Value::Noval), load, data, getp(&c, "ctrl")),
+            ("cat", "list") => call!(client.cat(Value::Noval), list, data, getp(&c, "ctrl")),
+            ("cat", "create") => call!(client.cat(Value::Noval), create, data, getp(&c, "ctrl")),
+            ("cat", "update") => call!(client.cat(Value::Noval), update, data, getp(&c, "ctrl")),
+            ("cat", "remove") => call!(client.cat(Value::Noval), remove, data, getp(&c, "ctrl")),
+            ("picture", "load") => call!(client.picture(Value::Noval), load, data, getp(&c, "ctrl")),
+            ("picture", "update") => call!(client.picture(Value::Noval), update, data, getp(&c, "ctrl")),
+            ("picture", "patch") => call!(client.picture(Value::Noval), patch, data, getp(&c, "ctrl")),
+            ("picture", "create") => call!(client.picture(Value::Noval), create, data, getp(&c, "ctrl")),
+            ("finding", "list") => call!(client.finding(Value::Noval), list, data, getp(&c, "ctrl")),
+            ("finding", "load") => call!(client.finding(Value::Noval), load, data, getp(&c, "ctrl")),
+            ("finding", "remove") => call!(client.finding(Value::Noval), remove, data, getp(&c, "ctrl")),
+            _ => call!(client.planet(Value::Noval), create, data, getp(&c, "ctrl")),
         };
         if let Err(e) = res {
             println!("media-probe: case {}: {}", i, e);
@@ -1242,13 +1292,14 @@ int main(void) {
       0 == strcmp(entity, "picture") ? demo_picture(sdk, NULL) :
       0 == strcmp(entity, "finding") ? demo_finding(sdk, NULL) : demo_planet(sdk, NULL);
     PNError* err = NULL;
-    if (0 == strcmp(op, "load")) e->vt->load(e, input, v_map(), &err);
-    else if (0 == strcmp(op, "list")) e->vt->list(e, input, v_map(), &err);
-    else if (0 == strcmp(op, "create")) e->vt->create(e, input, v_map(), &err);
-    else if (0 == strcmp(op, "update")) e->vt->update(e, input, v_map(), &err);
-    else if (0 == strcmp(op, "patch")) e->vt->patch(e, input, v_map(), &err);
-    else e->vt->remove(e, input, v_map(), &err);
-    if (err) printf("media-probe: case %zu: %s\n", i, pn_error_str(err));
+    voxgig_value* ctrl = voxgig_is_map(getp(c, "ctrl")) ? getp(c, "ctrl") : v_map();
+    if (0 == strcmp(op, "load")) e->vt->load(e, input, ctrl, &err);
+    else if (0 == strcmp(op, "list")) e->vt->list(e, input, ctrl, &err);
+    else if (0 == strcmp(op, "create")) e->vt->create(e, input, ctrl, &err);
+    else if (0 == strcmp(op, "update")) e->vt->update(e, input, ctrl, &err);
+    else if (0 == strcmp(op, "patch")) e->vt->patch(e, input, ctrl, &err);
+    else e->vt->remove(e, input, ctrl, &err);
+    if (err) printf("media-probe: case %zu: %s\n", i, err->msg);
   }
   printf("media-probe: ran %zu cases\n", n);
   return 0;
@@ -1326,12 +1377,13 @@ int main() {
       SdkEntityPtr ent = "cat" == entity ? SdkEntityPtr(client->cat()) :
         "picture" == entity ? SdkEntityPtr(client->picture()) :
         "finding" == entity ? SdkEntityPtr(client->finding()) : SdkEntityPtr(client->planet());
-      if ("load" == op) ent->load(data, vmap());
-      else if ("list" == op) ent->list(data, vmap());
-      else if ("create" == op) ent->create(data, vmap());
-      else if ("update" == op) ent->update(data, vmap());
-      else if ("patch" == op) ent->patch(data, vmap());
-      else ent->remove(data, vmap());
+      Value ctrl = getp(c, "ctrl").is_map() ? getp(c, "ctrl") : vmap();
+      if ("load" == op) ent->load(data, ctrl);
+      else if ("list" == op) ent->list(data, ctrl);
+      else if ("create" == op) ent->create(data, ctrl);
+      else if ("update" == op) ent->update(data, ctrl);
+      else if ("patch" == op) ent->patch(data, ctrl);
+      else ent->remove(data, ctrl);
     }
     catch (const std::exception& e) {
       std::cout << "media-probe: case " << i << ": " << e.what() << std::endl;
@@ -1424,19 +1476,20 @@ test "media probe" {
         const entity = h.scalar_str(h.getp(c, "entity"));
         const op = h.scalar_str(h.getp(c, "op"));
         const is = std.mem.eql;
-        if (is(u8, entity, "cat") and is(u8, op, "load")) report(i, client.cat(vnull()).load(data, h.omap()));
-        if (is(u8, entity, "cat") and is(u8, op, "list")) report(i, client.cat(vnull()).list(data, h.omap()));
-        if (is(u8, entity, "cat") and is(u8, op, "create")) report(i, client.cat(vnull()).create(data, h.omap()));
-        if (is(u8, entity, "cat") and is(u8, op, "update")) report(i, client.cat(vnull()).update(data, h.omap()));
-        if (is(u8, entity, "cat") and is(u8, op, "remove")) report(i, client.cat(vnull()).remove(data, h.omap()));
-        if (is(u8, entity, "picture") and is(u8, op, "load")) report(i, client.picture(vnull()).load(data, h.omap()));
-        if (is(u8, entity, "picture") and is(u8, op, "update")) report(i, client.picture(vnull()).update(data, h.omap()));
-        if (is(u8, entity, "picture") and is(u8, op, "patch")) report(i, client.picture(vnull()).patch(data, h.omap()));
-        if (is(u8, entity, "picture") and is(u8, op, "create")) report(i, client.picture(vnull()).create(data, h.omap()));
-        if (is(u8, entity, "finding") and is(u8, op, "list")) report(i, client.finding(vnull()).list(data, h.omap()));
-        if (is(u8, entity, "finding") and is(u8, op, "load")) report(i, client.finding(vnull()).load(data, h.omap()));
-        if (is(u8, entity, "finding") and is(u8, op, "remove")) report(i, client.finding(vnull()).remove(data, h.omap()));
-        if (is(u8, entity, "planet")) report(i, client.planet(vnull()).create(data, h.omap()));
+        const ctrl = if (h.getp(c, "ctrl") == .object) h.getp(c, "ctrl") else h.omap();
+        if (is(u8, entity, "cat") and is(u8, op, "load")) report(i, client.cat(vnull()).load(data, ctrl));
+        if (is(u8, entity, "cat") and is(u8, op, "list")) report(i, client.cat(vnull()).list(data, ctrl));
+        if (is(u8, entity, "cat") and is(u8, op, "create")) report(i, client.cat(vnull()).create(data, ctrl));
+        if (is(u8, entity, "cat") and is(u8, op, "update")) report(i, client.cat(vnull()).update(data, ctrl));
+        if (is(u8, entity, "cat") and is(u8, op, "remove")) report(i, client.cat(vnull()).remove(data, ctrl));
+        if (is(u8, entity, "picture") and is(u8, op, "load")) report(i, client.picture(vnull()).load(data, ctrl));
+        if (is(u8, entity, "picture") and is(u8, op, "update")) report(i, client.picture(vnull()).update(data, ctrl));
+        if (is(u8, entity, "picture") and is(u8, op, "patch")) report(i, client.picture(vnull()).patch(data, ctrl));
+        if (is(u8, entity, "picture") and is(u8, op, "create")) report(i, client.picture(vnull()).create(data, ctrl));
+        if (is(u8, entity, "finding") and is(u8, op, "list")) report(i, client.finding(vnull()).list(data, ctrl));
+        if (is(u8, entity, "finding") and is(u8, op, "load")) report(i, client.finding(vnull()).load(data, ctrl));
+        if (is(u8, entity, "finding") and is(u8, op, "remove")) report(i, client.finding(vnull()).remove(data, ctrl));
+        if (is(u8, entity, "planet")) report(i, client.planet(vnull()).create(data, ctrl));
     }
     std.debug.print("media-probe: ran {d} cases\n", .{cases.array.data.items.len});
 }
@@ -1467,14 +1520,14 @@ let fetch = Func (fun _ args _ _ ->
     jo [("status", Num 200.); ("statusText", Str "OK"); ("headers", empty_map ());
         ("body", Str "{}"); ("json", json_thunk (jo [("id", Str "x01")]))])
 
-let run (ent : entity_obj) (op : value) (input : value) : unit =
+let run (ent : entity_obj) (op : value) (input : value) (ctrl : value) : unit =
   match op with
-  | Str "load" -> ignore (ent.e_load input (empty_map ()))
-  | Str "list" -> ignore (ent.e_list input (empty_map ()))
-  | Str "create" -> ignore (ent.e_create input (empty_map ()))
-  | Str "update" -> ignore (ent.e_update input (empty_map ()))
-  | Str "patch" -> ignore (ent.e_patch input (empty_map ()))
-  | _ -> ignore (ent.e_remove input (empty_map ()))
+  | Str "load" -> ignore (ent.e_load input ctrl)
+  | Str "list" -> ignore (ent.e_list input ctrl)
+  | Str "create" -> ignore (ent.e_create input ctrl)
+  | Str "update" -> ignore (ent.e_update input ctrl)
+  | Str "patch" -> ignore (ent.e_patch input ctrl)
+  | _ -> ignore (ent.e_remove input ctrl)
 
 let () =
   let ic = open_in_bin "media-cases.json" in
@@ -1495,7 +1548,8 @@ let () =
         | Str "picture" -> Sdk_client.picture client Noval
         | Str "finding" -> Sdk_client.finding client Noval
         | _ -> Sdk_client.planet client Noval in
-      try run ent (getp c "op") input
+      let ctrl = match getp c "ctrl" with Map _ as m -> m | _ -> empty_map () in
+      try run ent (getp c "op") input ctrl
       with e -> Printf.printf "media-probe: case %d: %s\n" i (Printexc.to_string e))
     cases;
   Printf.printf "media-probe: ran %d cases\n" (List.length cases)
@@ -1533,6 +1587,7 @@ export {
   MEDIA_SERVER,
   UNSENT_CASES,
   mediaFailures,
+  mediaRaises,
   mediaPrinted,
   mediaRaised,
   mediaRecord,

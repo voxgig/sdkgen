@@ -5,6 +5,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/Graphql.php';
 require_once __DIR__ . '/PrepareMethod.php';
+require_once __DIR__ . '/Media.php';
 
 require_once __DIR__ . '/../core/Spec.php';
 
@@ -61,6 +62,26 @@ class ProjectNameMakeSpec
         $ctx->spec->params = ($utility->prepare_params)($ctx);
         $ctx->spec->query = ($utility->prepare_query)($ctx);
         $ctx->spec->headers = ($utility->prepare_headers)($ctx);
+
+        // A call's accept names one declared response type, and wins over the client's.
+        $want = $ctx->ctrl->accept ?? null;
+        if (null !== $want) {
+            $accept = ProjectNameMedia::chosenMedia($point, $want);
+            if (null === $accept) {
+                $declared = implode(', ', ProjectNameMedia::declaredMedia($point));
+                return [null, $ctx->make_error('spec_accept_undeclared',
+                    "Accept \"{$want}\" is not a response type operation \"{$ctx->op->name}\" " .
+                    'declares (declared: ' . ('' === $declared ? 'none' : $declared) . ').')];
+            }
+            $headers = is_array($ctx->spec->headers) ? $ctx->spec->headers : [];
+            foreach (array_keys($headers) as $key) {
+                if ('accept' === strtolower((string)$key)) {
+                    unset($headers[$key]);
+                }
+            }
+            $headers['accept'] = $accept;
+            $ctx->spec->headers = $headers;
+        }
 
         if ('graphql' === \Voxgig\Struct\Struct::getprop($point, 'kind')) {
             // GraphQL addresses one endpoint: no path parts, no query

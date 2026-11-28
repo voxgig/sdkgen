@@ -8,6 +8,7 @@ module ProjectNameUtilities
     if result && response && response.json_func && response.body
       result.body = response.json_func.call
     end
+    result.text = response.body if result && response && response.body.is_a?(String)
     if result && response && response.unreadable
       sent = ctx.spec ? ctx.spec.headers : nil
       result.err = UnreadableBody.call(ctx, result.status, result.headers, response.body,

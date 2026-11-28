@@ -34,7 +34,7 @@ public static partial class SdkUtility
         // The context stays reachable on the error for a debugger; the error
         // type keeps it out of every serialiser.
         var sdkErr = new ProjectNameError(
-            err is ProjectNameError se ? se.Code : "", msg, ctx);
+            err is ProjectNameError se ? se.Code : "", msg, ctx, CallerCause(ctx, err));
 
         CleanUtil(ctx, sdkErr);
 

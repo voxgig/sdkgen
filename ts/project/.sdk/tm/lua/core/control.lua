@@ -15,6 +15,8 @@ function Control.new(opts)
   self.paging = opts.paging
   -- Cancels the request: a function of no arguments, true once cancelled.
   self.signal = opts.signal
+  -- One of the point's declared response types, sent as Accept.
+  self.accept = opts.accept
   return self
 end
 

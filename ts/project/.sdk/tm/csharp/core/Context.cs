@@ -73,6 +73,10 @@ public class Context
             {
                 Ctrl.Actor = actor;
             }
+            if (cm.TryGetValue("accept", out var acc) && acc is string accs)
+            {
+                Ctrl.Accept = accs;
+            }
             if (cm.TryGetValue("paging", out var p) && p is Dictionary<string, object?> pm)
             {
                 Ctrl.Paging = pm;

@@ -76,6 +76,10 @@ public class Context {
         if (a instanceof String) {
           this.ctrl.actor = (String) a;
         }
+        Object acc = cm.get("accept");
+        if (acc instanceof String) {
+          this.ctrl.accept = (String) acc;
+        }
         Object p = cm.get("paging");
         if (p instanceof Map) {
           this.ctrl.paging = (Map<String, Object>) p;

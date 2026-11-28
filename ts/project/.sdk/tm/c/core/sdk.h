@@ -159,6 +159,7 @@ typedef struct Control {
   // Cancels the request: a function value answering true once cancelled,
   // such as cancel_signal() over a flag another thread sets. Else Noval.
   voxgig_value* signal;
+  char* accept;          // One of the point's declared response types; NULL when none.
 } Control;
 
 Control* control_new(void);
@@ -277,6 +278,7 @@ struct SdkResult {
   char* status_text;
   voxgig_value* headers;
   voxgig_value* body;
+  voxgig_value* text;     // The body verbatim, where the transport read it as text.
   PNError* err;
   voxgig_value* resdata;
   voxgig_value* resmatch;
@@ -572,6 +574,10 @@ char* cookie_keep(const char* header, bool (*named)(const char* name, size_t nle
 // The media types a point declares (utility/media.c).
 bool media_is_json(const char* media);
 char* media_accept_of(voxgig_value* point);
+// Every response type a point declares, in model order, as a list.
+voxgig_value* media_declared(voxgig_value* point);
+// The declared type a call names, in its declared spelling; NULL when undeclared.
+const char* media_chosen(voxgig_value* point, const char* accept);
 bool media_is_raw_request(voxgig_value* point);
 bool media_is_json_request(voxgig_value* point);
 void media_headers(voxgig_value* point, voxgig_value* headers);
