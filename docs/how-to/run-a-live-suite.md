@@ -210,6 +210,10 @@ low rate limit needs a larger value:
 { "version": 1, "test": { "live": { "delayMs": 2000 } } }
 ```
 
+The TS and JS live transport waits 30 seconds for a response to begin, and
+then up to 300 seconds for its body, so a large list whose headers arrive at
+once but whose body streams for longer than 30 seconds is still read whole.
+
 ## A GET-only live run
 
 A live run against an API you must not change can be limited to GET
