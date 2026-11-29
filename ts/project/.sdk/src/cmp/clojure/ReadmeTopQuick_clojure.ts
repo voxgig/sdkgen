@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, envName, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, envName, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact, entityItemsPhrase } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -61,7 +61,7 @@ const ReadmeTopQuick = cmp(function ReadmeTopQuick(props: any) {
     const idF = entityIdField(exampleEntity)
 
     if (opnames.includes('list')) {
-      Content(`;; List all ${eLow}s (a vector of entities, one per record; raises on error)
+      Content(`;; List all ${entityItemsPhrase(eName)} (a vector of entities, one per record; raises on error)
 (doseq [${eLow} (e-${eLow}/list (api/${eLow} client nil) ${cljListMatch(exampleEntity)} nil)]
   (println ((:data-get ${eLow}))))
 `)

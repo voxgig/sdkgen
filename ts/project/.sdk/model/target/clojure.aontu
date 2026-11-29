@@ -45,3 +45,6 @@ main: kit: target: clojure: publish: {
 main: kit: target: clojure: feature: {
   trim: false
 }
+
+
+main: kit: target: clojure: make: unix: ['clean']

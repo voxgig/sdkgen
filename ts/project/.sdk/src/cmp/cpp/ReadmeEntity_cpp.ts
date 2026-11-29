@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, canonToType, canonKey, canonScalarKey, entityIdField, entityOps, matchExampleItems, requestExampleItems, fact } from '@voxgig/sdkgen'
+import { cmp, each, Content, canonToType, canonKey, canonScalarKey, entityIdField, entityOps, matchExampleItems, requestExampleItems, fact, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -138,8 +138,8 @@ std::cout << Struct::jsonify(${eVar}->data()) << std::endl;
       Content(`#### Example: List
 
 \`\`\`cpp
-std::vector<SdkEntityPtr> ${eVar}s = client->${acc}()->list(${cppListMatch(entity)}, Value::undef());
-for (const auto& ${eVar} : ${eVar}s) {
+std::vector<SdkEntityPtr> ${entityListVar(eVar, 'cpp')} = client->${acc}()->list(${cppListMatch(entity)}, Value::undef());
+for (const auto& ${eVar} : ${entityListVar(eVar, 'cpp')}) {
   std::cout << Struct::jsonify(${eVar}->data()) << std::endl;
 }
 \`\`\`

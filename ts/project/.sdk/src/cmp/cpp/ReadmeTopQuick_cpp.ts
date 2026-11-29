@@ -1,9 +1,10 @@
 
-import { cmp, Content, isAuthActive, envName, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, envName, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
+  nom,
 } from '@voxgig/apidef'
 
 import { cppVarName, cppListMatch, cppEscape } from './utility_cpp'
@@ -64,9 +65,9 @@ ${ctor}
     const idF = entityIdField(exampleEntity)
 
     if (opnames.includes('list')) {
-      Content(`// List all ${acc}s (one entity per record, throws on error)
-std::vector<SdkEntityPtr> ${eVar}s = client->${acc}()->list(${cppListMatch(exampleEntity)}, Value::undef());
-for (const auto& ${eVar} : ${eVar}s) {
+      Content(`// List all ${entityItemsPhrase(nom(exampleEntity, 'Name'))} (one entity per record, throws on error)
+std::vector<SdkEntityPtr> ${entityListVar(eVar, 'cpp')} = client->${acc}()->list(${cppListMatch(exampleEntity)}, Value::undef());
+for (const auto& ${eVar} : ${entityListVar(eVar, 'cpp')}) {
   std::cout << Struct::jsonify(${eVar}->data()) << std::endl;
 }
 `)

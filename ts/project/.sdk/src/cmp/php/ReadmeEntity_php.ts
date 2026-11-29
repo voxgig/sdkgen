@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, canonToType, canonKey, canonScalarKey, entityIdField, phpEntityAccessor, entityOps, listMatchArg, matchExampleItems, litString, requestExampleItems, fact } from '@voxgig/sdkgen'
+import { cmp, each, Content, canonToType, canonKey, canonScalarKey, entityIdField, phpEntityAccessor, entityOps, listMatchArg, matchExampleItems, litString, requestExampleItems, fact, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -132,7 +132,7 @@ $${entity.name} = $client->${phpEntityAccessor(entity.Name)}()->load(${loadArg})
 
 \`\`\`php
 // list() returns an array of ${entity.Name} entities, one per record (throws on error).
-$${entity.name}s = $client->${phpEntityAccessor(entity.Name)}()->list(${listMatchArg('php', entity)});
+$${entityListVar(entity.name, 'php')} = $client->${phpEntityAccessor(entity.Name)}()->list(${listMatchArg('php', entity)});
 \`\`\`
 
 `)

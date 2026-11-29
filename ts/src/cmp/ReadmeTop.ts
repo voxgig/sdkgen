@@ -1,4 +1,5 @@
 
+import { ReadmeAgentSetup } from './ReadmeAgentSetup'
 import { each, names, Content, File } from 'jostraca'
 import { cmp } from '../helpers/component'
 
@@ -909,6 +910,7 @@ const ReadmeTop = cmp(function ReadmeTop(props: any) {
     ReadmeTopTesting({ s })
     ReadmeTopPackages({ s })
     ReadmeTopQuickstart({ s })
+    ReadmeAgentSetup({ targets: s.sdkTargets })
     ReadmeTopSurfaces({ s })
     ReadmeTopMcp({ s })
     ReadmeTopEntities({ s })

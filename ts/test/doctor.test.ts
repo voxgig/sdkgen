@@ -167,10 +167,14 @@ describe('doctor', () => {
   })
 
 
+  // The copy record shows an add wrote it.
   test('it finds a file the scaffold no longer ships', async () => {
     const project = await addedProject()
 
     write(project, 'tm/go/utility/make_target.go', 'package utility\n')
+    project.fs.appendFileSync(ROOT + '/' + COPY_LOG, JSON.stringify({
+      op: 'add', files: { 'tm/go/utility/make_target.go': fingerprint('package utility\n') },
+    }) + '\n')
 
     const report = await check(project)
 
@@ -205,6 +209,21 @@ describe('doctor', () => {
     deepStrictEqual(report.forked, [])
     deepStrictEqual(report.stale, [])
     strictEqual(report.ok, true, 'an additive component failed the check')
+  })
+
+
+  // A template no add wrote is the project's own, as a component is.
+  test('a project-owned template is additive, not drift', async () => {
+    const project = await addedProject()
+
+    write(project, 'tm/go/SKILL.extra.md', '# notes the project adds\n')
+
+    const report = await check(project)
+
+    deepStrictEqual(report.additive, ['tm/go/SKILL.extra.md'])
+    deepStrictEqual(report.stale, [])
+    deepStrictEqual(report.edited, [])
+    strictEqual(report.ok, true, 'an additive template failed the check')
   })
 
 

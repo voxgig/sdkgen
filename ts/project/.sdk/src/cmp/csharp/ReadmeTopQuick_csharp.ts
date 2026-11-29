@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, envName, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, envName, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact, entityItemsPhrase } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -63,7 +63,7 @@ var client = ${ctor};
     const idF = entityIdField(exampleEntity)
 
     if (opnames.includes('list')) {
-      Content(`// List all ${eName.toLowerCase()}s (a list of entities, one per record, as object?; raises on error)
+      Content(`// List all ${entityItemsPhrase(eName)} (a list of entities, one per record, as object?; raises on error)
 var ${eVar}List = (List<object?>)client.${eName}().List(${csListMatch(exampleEntity)})!;
 foreach (var ${eVar}Item in ${eVar}List)
 {

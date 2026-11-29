@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, envName, entityIdField, opRequestShape, elixirAccessor, entityCollection, exampleVarName, matchExampleItems, entityOps, fact } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, envName, entityIdField, opRequestShape, elixirAccessor, entityCollection, exampleVarName, matchExampleItems, entityOps, fact, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -49,10 +49,10 @@ sdk = ${ctor}
 
     if (opnames.includes('list')) {
       Content(`
-# List all ${eName.toLowerCase()}s (a list of entities, one per record; raises on error)
-${eVar}s = ${Name}.Entity.${eName}.list(${eVar}${elixirListArgs(exampleEntity, Name)})
-for i <- 0..(Voxgig.Struct.size(${eVar}s) - 1)//1 do
-  IO.puts(Voxgig.Struct.jsonify(${Name}.Entity.${eName}.data_get(Voxgig.Struct.getelem(${eVar}s, i))))
+# List all ${entityItemsPhrase(eName)} (a list of entities, one per record; raises on error)
+${entityListVar(eVar, 'elixir')} = ${Name}.Entity.${eName}.list(${eVar}${elixirListArgs(exampleEntity, Name)})
+for i <- 0..(Voxgig.Struct.size(${entityListVar(eVar, 'elixir')}) - 1)//1 do
+  IO.puts(Voxgig.Struct.jsonify(${Name}.Entity.${eName}.data_get(Voxgig.Struct.getelem(${entityListVar(eVar, 'elixir')}, i))))
 end
 `)
     }

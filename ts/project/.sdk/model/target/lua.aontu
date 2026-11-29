@@ -47,3 +47,6 @@ main: kit: target: lua: publish: {
     vault: { alias: 'luarocks', env: 'LUAROCKS_API_KEY' }
   }
 }
+
+
+main: kit: target: lua: make: unix: ['clean', 'publish']

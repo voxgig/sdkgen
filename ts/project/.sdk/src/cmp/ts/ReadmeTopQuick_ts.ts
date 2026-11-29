@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, packageName, envName, entityIdField, entityOps, opRequestShape, safeVarName, exampleVarName, jsKey, listMatchArg, matchExampleItems, entityClassName, entityCollection, fact } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, packageName, envName, entityIdField, entityOps, opRequestShape, safeVarName, exampleVarName, jsKey, listMatchArg, matchExampleItems, entityClassName, entityCollection, fact, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -51,9 +51,9 @@ const client = ${ctor}
     let hasCall = false
 
     if (opnames.includes('list')) {
-      Content(`// List all ${eName.toLowerCase()}s (returns ${entityClassName(exampleEntity, entityCollection(model))}[], one entity per record)
-const ${eVar}s = await client.${eName}().list(${listMatchArg('ts', exampleEntity)})
-for (const ${eVar} of ${eVar}s) {
+      Content(`// List all ${entityItemsPhrase(eName)} (returns ${entityClassName(exampleEntity, entityCollection(model))}[], one entity per record)
+const ${entityListVar(eVar, 'ts')} = await client.${eName}().list(${listMatchArg('ts', exampleEntity)})
+for (const ${eVar} of ${entityListVar(eVar, 'ts')}) {
   console.log(${eVar}.data())
 }
 `)

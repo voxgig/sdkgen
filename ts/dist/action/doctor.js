@@ -529,12 +529,12 @@ function compareTrees(actx, report, found, trees, opts) {
             if (expectedSet.has(rel) || excluded(rel, keep)) {
                 continue;
             }
-            // A component the scaffold has NEVER shipped is the project's own —
-            // the supported way to add a per-target component. Anything else under
-            // a tree `target add` owns, an add's own copy included, is stale output.
+            // A component or template the scaffold has NEVER shipped and no add
+            // wrote is the project's own. Anything else under a tree `target add`
+            // owns, an add's own copy included, is stale output.
             const known = fs.existsSync(node_path_1.default.join(tree.scaffold, rel)) ||
                 landed.has(rel);
-            if ('forked' === tree.kind && !known && null == copied[label + rel] &&
+            if (!known && null == copied[label + rel] &&
                 !RETIRED_RE.test(rel)) {
                 report.additive.push(label + rel);
             }

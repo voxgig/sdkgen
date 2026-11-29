@@ -1,5 +1,5 @@
 
-import { cmp, Content, canonKey, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems } from '@voxgig/sdkgen'
+import { cmp, Content, canonKey, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -62,7 +62,7 @@ my $client = ${model.const.Name}SDK->test(undef, undef);
       arg = `{ ${chosen.map((it: any) => `${perlStringLiteral(it.name)} => ${perlLit(it.type)}`).join(', ')} }`
     }
     // A list() result is an arrayref — name the variable accordingly.
-    const eVar = eName.toLowerCase() + ('list' === primaryOp ? 's' : '')
+    const eVar = 'list' === primaryOp ? entityListVar(eName.toLowerCase(), 'perl') : eName.toLowerCase()
     Content(`my $${eVar} = $client->${eName}->${primaryOp}(${arg});
 `)
     if ('list' === primaryOp) {

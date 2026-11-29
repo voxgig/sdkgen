@@ -190,9 +190,15 @@ def _wrap(sock, context, host):
 
 # TLS to the server inside TLS to an https proxy. The ssl module cannot wrap
 # an SSLSocket, so the inner session runs on memory BIOs over the outer one.
+# close() keeps a socket's meaning: http.client closes the connection once a
+# response that will not keep it alive has its headers, then reads the body
+# through the file makefile() gave it, so the outer socket closes with the
+# last of those files.
 class _Nested:
     def __init__(self, outer, context, host):
         self._outer = outer
+        self._io_refs = 0
+        self._closed = False
         self._incoming = ssl.MemoryBIO()
         self._outgoing = ssl.MemoryBIO()
         self._tls = context.wrap_bio(self._incoming, self._outgoing, server_hostname=host)
@@ -203,19 +209,26 @@ class _Nested:
             raise
 
     def _run(self, step, *args):
-        while True:
-            try:
-                out = step(*args)
-            except ssl.SSLWantReadError:
+        try:
+            while True:
+                try:
+                    out = step(*args)
+                except ssl.SSLWantReadError:
+                    self._flush()
+                    data = self._outer.recv(65536)
+                    if data:
+                        self._incoming.write(data)
+                    else:
+                        self._incoming.write_eof()
+                    continue
                 self._flush()
-                data = self._outer.recv(65536)
-                if data:
-                    self._incoming.write(data)
-                else:
-                    self._incoming.write_eof()
-                continue
-            self._flush()
-            return out
+                return out
+        except ssl.SSLError:
+            raise
+        except OSError as e:
+            # The outer socket's failure, named for the step it failed under.
+            raise OSError(e.errno, "%s (on the proxy tunnel during %s)" %
+                          (e.strerror or e, getattr(step, "__name__", "the inner TLS"))) from e
 
     def _flush(self):
         data = self._outgoing.read()
@@ -244,11 +257,15 @@ class _Nested:
             view = view[self.send(view):]
 
     def makefile(self, mode="rb", buffering=-1, **_kw):
+        self._io_refs += 1
         raw = socket.SocketIO(self, "rb")
         return raw if 0 == buffering else io.BufferedReader(raw)
 
     def _decref_socketios(self):
-        pass
+        if 0 < self._io_refs:
+            self._io_refs -= 1
+        if self._closed:
+            self.close()
 
     def getpeercert(self, binary_form=False):
         return self._tls.getpeercert(binary_form)
@@ -260,7 +277,9 @@ class _Nested:
         return self._outer.fileno()
 
     def close(self):
-        self._outer.close()
+        self._closed = True
+        if self._io_refs <= 0:
+            self._outer.close()
 
     def __enter__(self):
         return self

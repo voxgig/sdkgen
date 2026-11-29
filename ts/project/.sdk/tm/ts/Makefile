@@ -13,7 +13,7 @@ build:
 	npm run build
 
 clean:
-	rm -rf dist dist-test node_modules
+	node -e "for (const p of ['dist', 'dist-test', 'node_modules']) require('fs').rmSync(p, { recursive: true, force: true })"
 
 # --- Release: publish to npm ----------------------------------------------
 # Compile, then publish this package to npm and push its release tag. Run headless
@@ -22,8 +22,8 @@ clean:
 #   boru vault exec --for=npm=<alias> --for=github=<alias> -- make publish
 # boru `--dry-run` injects a filler token we detect to rehearse (build only, no
 # publish/tag). set -e + tag-last: a failed publish never leaves a tag behind.
-SHELL := /bin/bash
-VERSION := $(shell node -p "require('./package.json').version")
+publish: SHELL := /bin/bash
+VERSION = $(shell node -p "require('./package.json').version")
 TAG := RELEASETAG
 BORU_DRY_RUN_FILLER := BORU-DRY-RUN-FILLER-NOT-A-REAL-SECRET
 publish: test

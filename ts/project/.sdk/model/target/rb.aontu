@@ -43,3 +43,6 @@ main: kit: target: rb: publish: {
     vault: { recipe: 'gem', alias: 'gem' }
   }
 }
+
+
+main: kit: target: rb: make: unix: ['publish', 'test']

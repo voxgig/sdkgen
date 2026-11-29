@@ -21,7 +21,7 @@ clean:
 # NOTE: publishing the git tag is deliberately NOT gated on `mvn test` (every
 # other target's deploy just pushes its tag; a generated-test quirk must not
 # block the tag). Run `make test` separately in CI to gate quality.
-VERSION := $(shell cat VERSION)
+VERSION = $(shell cat VERSION)
 TAG := RELEASETAG
 BORU_DRY_RUN_FILLER := BORU-DRY-RUN-FILLER-NOT-A-REAL-SECRET
 publish:

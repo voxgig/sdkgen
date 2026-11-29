@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, isAuthActive, envName, canonKey, canonScalarKey, opRequestShape, entityIdField, entityDataIdField, entityOps, safeVarName, exampleVarName, listMatchArg, matchExampleItems, requiredItems, litString, requestExampleItems, sendsId, fact, seriesList } from '@voxgig/sdkgen'
+import { cmp, each, Content, isAuthActive, envName, canonKey, canonScalarKey, opRequestShape, entityIdField, entityDataIdField, entityOps, safeVarName, exampleVarName, listMatchArg, matchExampleItems, requiredItems, litString, requestExampleItems, sendsId, fact, seriesList, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -86,8 +86,8 @@ error; an entity's \`data_get()\` reads its record (a \`dict\`).
 
 \`\`\`python
 try:
-    ${eVar}s = client.${eName}().list(${listMatchArg('py', exampleEntity)})
-    for ${eVar} in ${eVar}s:
+    ${entityListVar(eVar, 'py')} = client.${eName}().list(${listMatchArg('py', exampleEntity)})
+    for ${eVar} in ${entityListVar(eVar, 'py')}:
         print(${eVar}.data_get())
 except Exception as err:
     print(f"list failed: {err}")

@@ -1,6 +1,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.ReadmeTop = void 0;
+const ReadmeAgentSetup_1 = require("./ReadmeAgentSetup");
 const jostraca_1 = require("jostraca");
 const component_1 = require("../helpers/component");
 const types_1 = require("../types");
@@ -785,6 +786,7 @@ const ReadmeTop = (0, component_1.cmp)(function ReadmeTop(props) {
         ReadmeTopTesting({ s });
         ReadmeTopPackages({ s });
         ReadmeTopQuickstart({ s });
+        (0, ReadmeAgentSetup_1.ReadmeAgentSetup)({ targets: s.sdkTargets });
         ReadmeTopSurfaces({ s });
         ReadmeTopMcp({ s });
         ReadmeTopEntities({ s });

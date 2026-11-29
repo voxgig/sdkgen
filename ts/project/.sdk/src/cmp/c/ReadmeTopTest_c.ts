@@ -1,5 +1,5 @@
 
-import { cmp, Content, canonKey, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems } from '@voxgig/sdkgen'
+import { cmp, Content, canonKey, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -71,9 +71,9 @@ PNError* err = NULL;
     Content(`Entity* ${evar} = ${acc}(client, NULL);
 `)
     if ('list' === primaryOp) {
-      Content(`Entity** ${evar}s = ${evar}->vt->list(${evar}, ${arg}, NULL, &err);
-for (size_t i = 0; ${evar}s && ${evar}s[i]; i++) {
-    printf("%s\\n", voxgig_to_json(${evar}s[i]->vt->data(${evar}s[i], NULL)));
+      Content(`Entity** ${entityListVar(evar, 'c')} = ${evar}->vt->list(${evar}, ${arg}, NULL, &err);
+for (size_t i = 0; ${entityListVar(evar, 'c')} && ${entityListVar(evar, 'c')}[i]; i++) {
+    printf("%s\\n", voxgig_to_json(${entityListVar(evar, 'c')}[i]->vt->data(${entityListVar(evar, 'c')}[i], NULL)));
 }
 `)
     }

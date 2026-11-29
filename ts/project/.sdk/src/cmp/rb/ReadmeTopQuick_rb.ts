@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, envName, canonKey, canonScalarKey, entityIdField, opRequestShape, safeVarName, exampleVarName, matchExampleItems, litString, entityOps, fact } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, envName, canonKey, canonScalarKey, entityIdField, opRequestShape, safeVarName, exampleVarName, matchExampleItems, litString, entityOps, fact, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -62,9 +62,9 @@ client = ${ctor}
     let hasCall = false
 
     if (opnames.includes('list')) {
-      Content(`# List all ${eName.toLowerCase()}s (an Array of entities, one per record; raises on error)
-${eVar}s = client.${eName}.list${rbListArgs(exampleEntity)}
-${eVar}s.each { |item| puts item.data_get }
+      Content(`# List all ${entityItemsPhrase(eName)} (an Array of entities, one per record; raises on error)
+${entityListVar(eVar, 'rb')} = client.${eName}.list${rbListArgs(exampleEntity)}
+${entityListVar(eVar, 'rb')}.each { |item| puts item.data_get }
 `)
       hasCall = true
     }

@@ -34,7 +34,7 @@ clean:
 # NOTE: `perl Makefile.PL` (ExtUtils::MakeMaker) GENERATES a file named
 # `Makefile`, which would OVERWRITE this hand-written Makefile - so the
 # dist build always happens inside .release/, never in place.
-VERSION := $(shell sed -nE "s/.*VERSION *= *'([^']+)'.*/\1/p" lib/*SDK.pm | head -1)
+VERSION = $(shell sed -nE "s/.*VERSION *= *'([^']+)'.*/\1/p" lib/*SDK.pm | head -1)
 TAG := RELEASETAG
 BORU_DRY_RUN_FILLER := BORU-DRY-RUN-FILLER-NOT-A-REAL-SECRET
 publish: test

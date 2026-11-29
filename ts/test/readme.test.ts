@@ -1,5 +1,8 @@
 
 import { test, describe } from 'node:test'
+import Fs from 'node:fs'
+import Path from 'node:path'
+import Os from 'node:os'
 import { strictEqual, deepStrictEqual, ok, match } from 'node:assert'
 
 import { Jostraca, Project, Folder, File } from 'jostraca'
@@ -165,6 +168,31 @@ describe('ReadmeExplanation', () => {
     deepStrictEqual(fences(lean), [])
   })
 
+  // A package's target supplies ReadmeErrors_<t>; it replaces the bundled row.
+  test('a target with its own ReadmeErrors component writes the section itself', async () => {
+    const folder = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-errors-'))
+    try {
+      const dir = Path.join(folder, '.sdk', 'dist', 'cmp', 'zz')
+      Fs.mkdirSync(dir, { recursive: true })
+      Fs.writeFileSync(Path.join(dir, 'ReadmeErrors_zz.js'),
+        'const { Content } = require(' + JSON.stringify(require.resolve('jostraca')) + ')\n' +
+        'module.exports = { ReadmeErrors: (p) => Content("```zz\\n" + ' +
+        'p.entity.name + " " + p.op + " " + p.route.path + "\\n```\\n") }\n')
+      const { fs, vol } = memfs({})
+      await Jostraca().generate({ fs: () => fs, folder, model: makeModel(), log }, () => {
+        Project({ folder: 'p' }, () => File({ name: 'out.md' }, () => ReadmeErrors({ target: { name: 'zz' } })))
+      })
+      const json: any = vol.toJSON()
+      const out = json[Object.keys(json).find((k) => k.endsWith('out.md'))!]
+      ok(out.includes('## Error handling'), out)
+      deepStrictEqual(fences(out), ['zz'], out)
+      ok(/^moon load \S+$/m.test(out), out)
+    }
+    finally {
+      Fs.rmSync(folder, { recursive: true, force: true })
+    }
+  })
+
   test('every bundled language writes its own row, in its own fence', async () => {
     for (const [lang, own] of Object.entries(FENCE)) {
       const out = await renderExplanation(lang)
@@ -287,6 +315,20 @@ describe('ReadmeStation', () => {
     const out = await renderStation(stationModel({ active: true }, false, ts), ts.ts)
     match(out, /## Use with Station/)
     ok(!/secret name|APIKEY/.test(out), out)
+  })
+
+  // A target says loading registers it only where its Main emits the registration.
+  test('the self-registering targets are those with a MainStation fragment', async () => {
+    const cmpdir = Path.resolve(__dirname, '..', 'project', '.sdk', 'src', 'cmp')
+    for (const name of SDK_TARGETS) {
+      const target = { [name]: { name } }
+      const out = await renderStation(stationModel({ active: true }, true, target), target[name])
+      const fragment = Fs.existsSync(Path.join(cmpdir, name, 'fragment'))
+        && Fs.readdirSync(Path.join(cmpdir, name, 'fragment')).some((f) => f.startsWith('MainStation.'))
+      strictEqual(/whole bootstrap/.test(out), fragment, name + ': the README claims a registration ' +
+        (fragment ? 'it lacks' : 'its Main does not emit'))
+      strictEqual(/"package":/.test(out), fragment, name + ': the station.json example')
+    }
   })
 
   test('an alias binds the way its origin does', async () => {

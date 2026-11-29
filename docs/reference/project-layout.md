@@ -159,6 +159,7 @@ my-sdk/
 │   │   ├── conflict/          # incoming copies of a merge that stopped (ignored by git)
 │   │   └── generated.jsonl    # append-only record of what every generate wrote (commit it)
 │   └── dist/                  # compiled components (the `generate` step requires these)
+├── README.md  SKILL.md        # generated root docs and the API's agent skill
 ├── ts/                        # ← generated TypeScript SDK
 ├── go/                        # ← generated Go SDK
 └── …                          # one directory per active target
@@ -246,8 +247,43 @@ ts/
 │   └── utility/              # transport, request/response pipeline (templates)
 ├── test/                     # generated + template tests
 ├── README.md  REFERENCE.md   # generated docs
+├── SKILL.md                  # generated agent skill for this language
 └── package.json              # generated (Package component)
 ```
+
+Each `SKILL.md` follows the [Agent Skills](https://agentskills.io/specification)
+format: `name` and `description` front matter, then how to install the SDK
+and build its test client, and every entity with its operations and routes.
+The root one covers every SDK target, and each target's own covers its
+language, and ships in its package where the manifest lists the files that
+ship. A coding agent that uses the API reads it; the agent guides beside
+it are for maintainers of the SDK. Its rules follow the targets it covers:
+where a target's operations return a plain value rather than an entity
+instance, as the language pack's `lean` does, the skill and the README's
+agent prompt say so, and an SDK whose entities carry no operation is told
+to reach its routes through the client's direct method. The agent guide
+phase writes both, so `main.kit.target.<t>.phase.agentguide.active: false`
+turns the target's skill off with its guide.
+
+### Building a target on Windows
+
+Windows is supported. A generated target builds and tests on Windows with the
+same commands as on Linux and macOS:
+
+- The ts and js `package.json` scripts remove build output through `node`,
+  so `npm run build`, `npm test` and `npm run clean` run under cmd.exe and
+  PowerShell as well as a Unix shell.
+- The `build`, `test` and `clean` recipes of the go, csharp, rust, java,
+  kotlin and swift `Makefile` each call that toolchain's own command, such as
+  `cargo test` or `dotnet test`, so each one runs from any shell, and the
+  command a recipe names can be typed directly where `make` is absent.
+- A recipe that still needs a Unix shell is named in the target's README,
+  under "On Windows", from the target's `make.unix` list. In most targets
+  that includes `publish`. On Windows, run those from Git Bash or WSL.
+
+The `recipes` job in the build workflow generates ts, js, go, csharp, rust
+and java projects on Windows and Linux, and runs each one's `build`, `test`
+and `clean` recipes as plain commands, with no shell.
 
 ## Build outputs
 

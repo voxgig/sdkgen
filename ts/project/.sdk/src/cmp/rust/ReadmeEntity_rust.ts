@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, canonToType, canonKey, canonScalarKey, entityIdField, entityOps, matchExampleItems, requestExampleItems, fact } from '@voxgig/sdkgen'
+import { cmp, each, Content, canonToType, canonKey, canonScalarKey, entityIdField, entityOps, matchExampleItems, requestExampleItems, fact, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -133,8 +133,8 @@ println!("{:?}", ${eVar}.data(None));
       Content(`#### Example: List
 
 \`\`\`rust
-let ${eVar}s = client.${method}(Value::Noval).list(${rustListMatch(entity)}, Value::Noval).unwrap();
-for ${eVar} in &${eVar}s {
+let ${entityListVar(eVar, 'rust')} = client.${method}(Value::Noval).list(${rustListMatch(entity)}, Value::Noval).unwrap();
+for ${eVar} in &${entityListVar(eVar, 'rust')} {
     println!("{:?}", ${eVar}.data(None));
 }
 \`\`\`
