@@ -106,9 +106,14 @@ ${authName(true)}
     // A call passing the credential header as an argument its operation
     // declares sends that value, under the declared or the run-time name.
     val declared = authName(options)
-    if (Param.callArgs(ctx, "header").exists { case (_, wire, v) =>
+    val own = Param.callArgs(ctx, "header").filter { case (_, wire, v) =>
         v != null && { val w = wire.toLowerCase(java.util.Locale.ROOT)
-          w == CRED_NAME.toLowerCase(java.util.Locale.ROOT) || w == declared } }) {
+          w == CRED_NAME.toLowerCase(java.util.Locale.ROOT) || w == declared } }
+    if (own.nonEmpty) {
+      // A redirect to another origin drops what the registry knows.
+      if (ctx.utility != null && ctx.utility.cleanAdd != null) {
+        own.foreach { case (_, _, v) => ctx.utility.cleanAdd(ctx, Struct.stringify(v)) }
+      }
       return spec
     }
 

@@ -76,7 +76,7 @@ namespace sdk {
 namespace util {
 ${'header' === spec.where && spec.active ? `
 // Defined in utility/pipeline.hpp, after callArgs.
-inline bool callSetsHeader(CtxPtr ctx, const std::string& a, const std::string& b);
+inline bool callCredential(CtxPtr ctx, const std::string& a, const std::string& b);
 ` : ''}
 `
 
@@ -147,7 +147,7 @@ ${'header' !== spec.where ? '' : `
   std::string declared = as_str(Struct::getpath(options, {"auth", "name"}));
   std::transform(declared.begin(), declared.end(), declared.begin(),
     [](char c) { return ('A' <= c && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; });
-  if (callSetsHeader(ctx, CRED_NAME, declared.empty() ? CRED_NAME : declared)) return spec;
+  if (callCredential(ctx, CRED_NAME, declared.empty() ? CRED_NAME : declared)) return spec;
 `}
   // Public APIs that need no auth omit the options.auth block entirely, and
   // \`auth: null\` is the documented way to suppress a credential outright.

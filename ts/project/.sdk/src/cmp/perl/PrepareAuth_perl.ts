@@ -141,8 +141,13 @@ ${bag(spec)}  my $options = $ctx->{client}->options_map;
 ${'header' !== spec.where ? '' : `
   # A call passing the credential header as an argument its operation
   # declares sends that value, under the declared or the run-time name.
-  my %own = map { (lc($_->[1]) => 1) } grep { defined $_->[2] } call_args($ctx, 'header');
-  return ($spec, undef) if $own{$CRED_NAME} || $own{$auth_name->($options)};
+  my %named = ($CRED_NAME => 1, $auth_name->($options) => 1);
+  my @own = grep { defined $_->[2] && $named{lc($_->[1])} } call_args($ctx, 'header');
+  if (@own) {
+    # A redirect to another origin drops what the registry knows.
+    $ctx->{utility}{clean_add}->($ctx, Voxgig::Struct::stringify($_->[2])) for @own;
+    return ($spec, undef);
+  }
 `}
   # Public APIs that need no auth omit the options.auth block entirely.
   if (!defined ${spec.Name}Helpers::gp($options, 'auth')) {

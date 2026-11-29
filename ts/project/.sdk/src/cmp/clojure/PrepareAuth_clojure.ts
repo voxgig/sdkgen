@@ -78,11 +78,14 @@ function renderHeader(spec: AuthSpec, head: string): string {
 ${authName('HEADER-AUTH', true)}
 ;; A call passing the credential header as an argument its operation
 ;; declares sends that value, under the declared or the run-time name.
+;; A redirect to another origin drops what the registry knows.
 (defn- own-header? [ctx options]
-  (let [named (hash-set HEADER-AUTH (prepare-auth-name options))]
-    (boolean (some (fn [[_ wire v]]
-                     (and (some? v) (contains? named (.toLowerCase ^String wire java.util.Locale/ROOT))))
-                   (call-args ctx "header")))))
+  (let [named (hash-set HEADER-AUTH (prepare-auth-name options))
+        own (filter (fn [[_ wire v]]
+                      (and (some? v) (contains? named (.toLowerCase ^String wire java.util.Locale/ROOT))))
+                    (call-args ctx "header"))]
+    (doseq [[_ _ v] own] (ucall ctx :clean-add (vs/stringify v)))
+    (boolean (seq own))))
 
 (defn u-prepare-auth [ctx]
   (let [spec (oget ctx :spec)]

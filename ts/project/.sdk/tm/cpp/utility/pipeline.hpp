@@ -1683,15 +1683,19 @@ inline std::vector<CallArg> callArgs(CtxPtr ctx, const std::string& kind) {
 }
 
 // Whether the call passes a value for a header argument its point declares
-// under either lower-cased name. prepare_auth.hpp declares it.
-inline bool callSetsHeader(CtxPtr ctx, const std::string& a, const std::string& b) {
+// under either lower-cased name, registering each such value: a redirect to
+// another origin drops what the registry knows. prepare_auth.hpp declares it.
+inline bool callCredential(CtxPtr ctx, const std::string& a, const std::string& b) {
+  bool own = false;
   for (const auto& arg : callArgs(ctx, "header")) {
     if (is_nullish(arg.val)) continue;
     std::string wire = arg.wire;
     for (auto& c : wire) c = ('A' <= c && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
-    if (wire == a || wire == b) return true;
+    if (wire != a && wire != b) continue;
+    cleanAdd(ctx, Value(Struct::stringify(arg.val)));
+    own = true;
   }
-  return false;
+  return own;
 }
 
 // ---- prepareHeaders ---------------------------------------------------

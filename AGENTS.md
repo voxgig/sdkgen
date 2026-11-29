@@ -921,7 +921,8 @@ emitted broken source reached the fleet unchallenged.
   masked copies, never the live `Result`/`Spec`, so masking cannot touch the
   pipeline's own request. The registry is filled by `make_options` (raw
   input, BEFORE validate, so the constructor's own rejection is clean),
-  `prepareAuth` (the Basic composite), the `secrets` feature (resolved values,
+  `prepareAuth` (the Basic composite, and the value a call passes for a
+  declared credential header), the `secrets` feature (resolved values,
   bought tokens) and `proxy` (URL userinfo). It holds every credential in
   plain form, so it lives on the client's root context beside the options
   (`cleancfg`, inherited by every child context), never inside them:

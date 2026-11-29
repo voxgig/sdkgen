@@ -114,10 +114,16 @@ end
 ` + setCookie + (query || cookie ? '' : `
     # A call passing the credential header as an argument its operation
     # declares sends that value, under the declared or the run-time name.
-    own = ${spec.Name}Utilities.call_args(ctx, "header").reject { |a| a[2].nil? }.map { |a| a[1].downcase }
     own_name = ${spec.Name}Struct.getpath(options, "auth.name")
-    return spec, nil if own.include?(HEADER_AUTH) ||
-      (own_name.is_a?(String) && own.include?(own_name.downcase))
+    named = [HEADER_AUTH]
+    named << own_name.downcase if own_name.is_a?(String)
+    own = ${spec.Name}Utilities.call_args(ctx, "header")
+      .select { |a| !a[2].nil? && named.include?(a[1].downcase) }
+    unless own.empty?
+      # A redirect to another origin drops what the registry knows.
+      own.each { |a| ctx.utility.clean_add.call(ctx, ${spec.Name}Struct.stringify(a[2])) }
+      return spec, nil
+    end
 `) + `
     # Public APIs that need no auth omit the options.auth block entirely.
     if options["auth"].nil?

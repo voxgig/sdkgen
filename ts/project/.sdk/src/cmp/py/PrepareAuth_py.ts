@@ -99,8 +99,13 @@ def prepare_auth_util(ctx):
 
     # A call passing the credential header as an argument its operation
     # declares sends that value, under the declared or the run-time name.
-    own = [orig.lower() for _name, orig, val in call_args(ctx, "header") if val is not None]
-    if HEADER_AUTH in own or _auth_name(options) in own:
+    named = (HEADER_AUTH, _auth_name(options))
+    own = [val for _name, orig, val in call_args(ctx, "header")
+           if val is not None and orig.lower() in named]
+    if own:
+        # A redirect to another origin drops what the registry knows.
+        for val in own:
+            ctx.utility.clean_add(ctx, vs.stringify(val))
         return spec, None
 
     # Public APIs that need no auth omit the options.auth block entirely.

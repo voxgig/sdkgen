@@ -266,12 +266,17 @@ static bool own_header(Context* ctx, voxgig_value* options) {
   voxgig_value* hargs = call_args(ctx, "header");
   voxgig_list* hl = voxgig_as_list(hargs);
   bool own = false;
-  for (size_t i = 0; i < hl->len && !own; i++) {
+  for (size_t i = 0; i < hl->len; i++) {
     voxgig_list* arg = voxgig_as_list(hl->items[i]);
     voxgig_value* val = arg->items[2];
     if (v_is_noval(val) || v_is_null(val)) continue;
     const char* wire = voxgig_as_string(arg->items[1]);
-    own = ascii_same(wire, CRED_NAME) || (NULL != runtime && ascii_same(wire, runtime));
+    if (!ascii_same(wire, CRED_NAME) && (NULL == runtime || !ascii_same(wire, runtime))) continue;
+    // A redirect to another origin drops what the registry knows.
+    char* text = voxgig_stringify(val, -1);
+    clean_add_util(ctx, text);
+    free(text);
+    own = true;
   }
   voxgig_release(hargs);
   return own;

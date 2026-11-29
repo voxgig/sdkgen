@@ -96,9 +96,11 @@ const OPTION_APIKEY = "apikey";
 ` + authName(true) + (withBasic ? basicHelpers() : '') + `
 // A call passing the credential header as an argument its operation
 // declares sends that value, under the declared or the run-time name.
+// A redirect to another origin drops what the registry knows.
 fn own_header(ctx: *Context, declared: []const u8) bool {
     const defs: Value = h.getpath(&.{ "args", "header" }, ctx.point);
     if (defs != .array) return false;
+    var own = false;
     for (defs.array.data.items) |ad| {
         const name = h.getp(ad, "name");
         if (name != .string or name.string.len == 0) continue;
@@ -107,9 +109,11 @@ fn own_header(ctx: *Context, declared: []const u8) bool {
         var val = h.getp(ctx.reqmatch, name.string);
         if (h.is_noval(val)) val = h.getp(ctx.reqdata, name.string);
         if (h.is_noval(val)) continue;
-        if (std.ascii.eqlIgnoreCase(wire, CRED_NAME) or std.ascii.eqlIgnoreCase(wire, declared)) return true;
+        if (!std.ascii.eqlIgnoreCase(wire, CRED_NAME) and !std.ascii.eqlIgnoreCase(wire, declared)) continue;
+        ctx.util().clean_add(ctx, h.stringify(val));
+        own = true;
     }
-    return false;
+    return own;
 }
 
 pub fn prepare_auth_util(ctx: *Context) E!*Spec {

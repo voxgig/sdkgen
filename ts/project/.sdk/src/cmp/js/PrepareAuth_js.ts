@@ -163,23 +163,26 @@ module.exports = {
 }
 
 
-// The bag the credential lands in, per placement. Cookies ride the header
-// bag because a cookie IS a header.
 function ownHeader(where: string): string {
   if ('header' !== where) {
     return ''
   }
 
   return `
+  const named = [CRED_name, credName(options.auth?.name)]
   const own = callArgs(ctx, 'header')
-    .filter((arg) => null != arg.val).map((arg) => arg.wire.toLowerCase())
-  if (own.includes(CRED_name) || own.includes(credName(options.auth?.name))) {
+    .filter((arg) => null != arg.val && named.includes(arg.wire.toLowerCase()))
+  if (0 < own.length) {
+    // A redirect to another origin drops what the registry knows.
+    for (const arg of own) utility.cleanAdd(ctx, struct.stringify(arg.val))
     return spec
   }
 `
 }
 
 
+// The bag the credential lands in, per placement. Cookies ride the header
+// bag because a cookie IS a header.
 function bag(where: string): string {
   return 'query' === where ? 'query' : 'headers'
 }

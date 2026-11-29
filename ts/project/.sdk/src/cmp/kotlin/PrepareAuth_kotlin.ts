@@ -124,8 +124,11 @@ fun prepareAuth(ctx: Context): Spec {
   // A call passing the credential header as an argument its operation
   // declares sends that value, under the declared or the run-time name.
   val declared = prepareAuthName(options)
-  if (callArgs(ctx, "header").any { it.v != null &&
-      it.wire.lowercase().let { w -> w == HEADER_AUTH.lowercase() || w == declared } }) {
+  val own = callArgs(ctx, "header").filter { it.v != null &&
+      it.wire.lowercase().let { w -> w == HEADER_AUTH.lowercase() || w == declared } }
+  if (own.isNotEmpty()) {
+    // A redirect to another origin drops what the registry knows.
+    own.forEach { ctx.utility!!.cleanAdd(ctx, Struct.stringify(it.v)) }
     return spec
   }
 

@@ -256,12 +256,17 @@ function helpers(spec: AuthSpec): string {
   if ('cookie' !== spec.where) {
     return optsMap + `  # A call passing the credential header as an argument its operation
   # declares sends that value, under the declared or the run-time name.
+  # A redirect to another origin drops what the registry knows.
   defp own_header?(ctx, options) do
     named = [@cred_name, auth_name(options)]
 
-    Enum.any?(${spec.Name}.Utility.call_args(ctx, "header"), fn {_name, wire, val} ->
-      val != nil and String.downcase(wire) in named
-    end)
+    own =
+      Enum.filter(${spec.Name}.Utility.call_args(ctx, "header"), fn {_name, wire, val} ->
+        val != nil and String.downcase(wire) in named
+      end)
+
+    Enum.each(own, fn {_name, _wire, val} -> ${spec.Name}.Utility.clean_add(ctx, S.stringify(val)) end)
+    own != []
   end
 
 `

@@ -115,13 +115,18 @@ function ownHeader(spec: AuthSpec): string {
   }
 
   return `
+        $named = [self::HEADER_AUTH, self::authName($options)];
         $own = [];
         foreach (${spec.Name}Param::callArgs($ctx, 'header') as [$_n, $wire, $val]) {
-            if (null !== $val) {
-                $own[] = strtolower($wire);
+            if (null !== $val && in_array(strtolower($wire), $named, true)) {
+                $own[] = $val;
             }
         }
-        if (in_array(self::HEADER_AUTH, $own, true) || in_array(self::authName($options), $own, true)) {
+        if ([] !== $own) {
+            // A redirect to another origin drops what the registry knows.
+            foreach ($own as $val) {
+                ($ctx->utility->clean_add)($ctx, \\Voxgig\\Struct\\Struct::stringify($val));
+            }
             return [$spec, null];
         }
 `

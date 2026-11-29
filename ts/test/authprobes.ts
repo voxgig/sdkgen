@@ -3,13 +3,16 @@
 // would, and compare both bags after every call.
 
 // `reqmatch` and `reqdata` are the call's own values for the arguments the
-// case's `point` declares.
+// case's `point` declares. `secret` is a header name and value the clean
+// registry must not hold before the call and must hold after it: the test a
+// redirect to another origin applies to each header it would carry.
 type AuthStep = {
   options: any
   headers: Record<string, string>
   query: Record<string, string>
   reqmatch?: Record<string, string>
   reqdata?: Record<string, string>
+  secret?: [string, string]
 }
 
 type AuthCase = {
@@ -164,6 +167,25 @@ const HEADER_CASES: AuthCase[] = [
 ]
 
 
+// SESSION: a credential header whose name is not sensitive, so only the
+// registry tells a redirect to another origin that its value is a secret.
+const SESSION_CASES: AuthCase[] = [
+  {
+    name: 'a credential the call passes is registered as a secret',
+    headers: { ...headerKeep, 'x-session-id': 'CALL-CREDENTIAL' },
+    query: { ...headerQuery },
+    point: { args: { header: [{ name: 'x_session_id', orig: 'X-Session-ID' }] } },
+    steps: [
+      { ...headerStep({ auth: { prefix: '', basic: false }, apikey: 'CLIENT-CREDENTIAL' },
+        { 'x-session-id': 'CALL-CREDENTIAL' }),
+      reqmatch: { x_session_id: 'CALL-CREDENTIAL' }, secret: ['x-session-id', 'CALL-CREDENTIAL'] },
+      { ...headerStep({ auth: null }, { 'x-session-id': 'CALL-CREDENTIAL' }),
+        reqdata: { x_session_id: 'CALL-CREDENTIAL' }, secret: ['x-session-id', 'CALL-CREDENTIAL'] },
+    ],
+  },
+]
+
+
 // QUERY: the credential is the declared `api_key` query parameter.
 const queryHeaders = { accept: 'application/json', api_key: 'unrelated-header' }
 const queryStep = (options: any, cred: Record<string, string>): AuthStep =>
@@ -204,62 +226,165 @@ const AUTH_MODELS: AuthModel[] = [
     extra: "main: kit: config: auth: { active: true, in: query, name: api_key, prefix: '' }",
     cases: QUERY_CASES,
   },
+  {
+    name: 'session',
+    extra: "main: kit: config: auth: { active: true, in: header, name: 'X-Session-ID', prefix: '' }",
+    cases: SESSION_CASES,
+  },
 ]
 
 
 const AUTH_PROBES: Record<string, string> = {
   node: String.raw`
-const { deepStrictEqual, strictEqual } = require('node:assert')
+const { deepStrictEqual, ok, strictEqual } = require('node:assert')
+const Http = require('node:http')
 const cases = require('./auth-cases.json')
-const { prepareAuth } = require('./PREPARE_AUTH')
+const prepare = './PREPARE_AUTH'
+const { prepareAuth } = require(prepare)
+const clean = require(prepare + '/../CleanUtility')
+const { fetcher } = require(prepare + '/../FetcherUtility')
 const struct = require('@voxgig/struct')
-for (const c of cases) {
-  const spec = { headers: c.headers, query: c.query }
-  for (const s of c.steps) {
-    const ctx = { spec, point: c.point, reqmatch: s.reqmatch, reqdata: s.reqdata,
-      utility: { struct }, client: { options: () => s.options } }
-    strictEqual(prepareAuth(ctx), spec, c.name)
-    deepStrictEqual(spec.headers, s.headers, c.name)
-    deepStrictEqual(spec.query, s.query, c.name)
+
+const listen = (handler) => new Promise((resolve) => {
+  const server = Http.createServer(handler)
+  server.listen(0, '127.0.0.1', () => resolve(server))
+})
+
+;(async () => {
+  // A 302 from one origin to another, which records what reaches it.
+  const seen = []
+  const away = await listen((req, res) => { seen.push(req.headers); res.end('{}') })
+  const home = await listen((req, res) => {
+    res.writeHead(302, { location: 'http://127.0.0.1:' + away.address().port + '/away' })
+    res.end()
+  })
+  let kept = 0
+  for (const c of cases) {
+    const spec = { headers: c.headers, query: c.query }
+    for (const s of c.steps) {
+      const ctx = { spec, point: c.point, reqmatch: s.reqmatch, reqdata: s.reqdata,
+        cleancfg: clean.makeCleanConfig({}),
+        utility: { struct, cleanAdd: clean.cleanAdd, cleanSecret: clean.cleanSecret },
+        client: { options: () => s.options } }
+      if (s.secret) strictEqual(clean.cleanSecret(ctx, ...s.secret), false, c.name)
+      strictEqual(prepareAuth(ctx), spec, c.name)
+      deepStrictEqual(spec.headers, s.headers, c.name)
+      deepStrictEqual(spec.query, s.query, c.name)
+      if (!s.secret) continue
+      ctx.client = { _mode: 'live', options: () => ({ system: { fetch: globalThis.fetch } }) }
+      seen.length = 0
+      const res = await fetcher(ctx, 'http://127.0.0.1:' + home.address().port + '/home',
+        { method: 'GET', headers: { ...spec.headers } })
+      strictEqual(res.status, 200, c.name)
+      strictEqual(seen.length, 1, c.name)
+      strictEqual(seen[0].session, 'unrelated-header', c.name)
+      ok(!JSON.stringify(seen[0]).includes(s.secret[1]), c.name + ': forwarded ' + JSON.stringify(seen[0]))
+      strictEqual(clean.cleanSecret(ctx, ...s.secret), true, c.name)
+      kept++
+    }
   }
-}
-console.log('auth-probe: ran ' + cases.length + ' cases')
+  away.close()
+  home.close()
+  console.log('auth-probe: ' + kept + ' call credential(s) kept from another origin')
+  console.log('auth-probe: ran ' + cases.length + ' cases')
+})().catch((e) => { console.error(e); process.exit(1) })
 `,
   py: String.raw`
 import json
+import os
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
+from demo_sdk.utility.clean import clean_add_util, clean_secret_util, make_clean_config
+from demo_sdk.utility.fetcher import fetcher_util
 from demo_sdk.utility.prepare_auth import prepare_auth_util
+
+os.environ['no_proxy'] = os.environ['NO_PROXY'] = '127.0.0.1'
+seen = []
+
+
+class Away(BaseHTTPRequestHandler):
+    def do_GET(self):
+        seen.append({k.lower(): v for k, v in self.headers.items()})
+        self.send_response(200)
+        self.send_header('content-length', '2')
+        self.end_headers()
+        self.wfile.write(b'{}')
+
+    def log_message(self, *args):
+        pass
+
+
+class Home(Away):
+    def do_GET(self):
+        self.send_response(302)
+        self.send_header('location', 'http://127.0.0.1:%d/away' % away.server_port)
+        self.send_header('content-length', '0')
+        self.end_headers()
+
+
+# A 302 from one origin to another, which records what reaches it.
+away = ThreadingHTTPServer(('127.0.0.1', 0), Away)
+home = ThreadingHTTPServer(('127.0.0.1', 0), Home)
+for server in (away, home):
+    threading.Thread(target=server.serve_forever, daemon=True).start()
 
 with open('auth-cases.json', encoding='utf-8') as f:
     cases = json.load(f)
+kept = 0
 for c in cases:
     spec = SimpleNamespace(headers=c['headers'], query=c['query'])
     for s in c['steps']:
         opts = s['options']
         ctx = SimpleNamespace(spec=spec, point=c.get('point'), reqmatch=s.get('reqmatch'),
-                              reqdata=s.get('reqdata'),
+                              reqdata=s.get('reqdata'), cleancfg=make_clean_config({}),
+                              utility=SimpleNamespace(clean_add=clean_add_util,
+                                                      clean_secret=clean_secret_util),
                               client=SimpleNamespace(options_map=lambda opts=opts: opts))
+        secret = s.get('secret')
+        assert not secret or not clean_secret_util(ctx, *secret), c['name']
         result, err = prepare_auth_util(ctx)
         assert err is None and result is spec, c['name']
         assert spec.headers == s['headers'], (c['name'], spec.headers, s['headers'])
         assert spec.query == s['query'], (c['name'], spec.query, s['query'])
+        if not secret:
+            continue
+        ctx.client = SimpleNamespace(mode='live', options_map=lambda: {})
+        del seen[:]
+        res, err = fetcher_util(ctx, 'http://127.0.0.1:%d/home' % home.server_port,
+                                {'method': 'GET', 'headers': dict(spec.headers)})
+        assert err is None and res['status'] == 200, (c['name'], err)
+        assert len(seen) == 1 and seen[0].get('session') == 'unrelated-header', (c['name'], seen)
+        assert secret[1] not in json.dumps(seen[0]), (c['name'], 'forwarded', seen[0])
+        assert clean_secret_util(ctx, *secret), c['name']
+        kept += 1
+away.shutdown()
+home.shutdown()
+print('auth-probe: %d call credential(s) kept from another origin' % kept)
 print('auth-probe: ran %d cases' % len(cases))
 `,
   rb: String.raw`
 require 'json'
 require_relative 'utility/prepare_auth'
+require_relative 'utility/clean'
 ProbeSpec = Struct.new(:headers, :query)
 ProbeClient = Struct.new(:options_map)
-ProbeCtx = Struct.new(:spec, :client, :point, :reqmatch, :reqdata)
+ProbeUtility = Struct.new(:clean_add, :clean_secret)
+ProbeCtx = Struct.new(:spec, :client, :point, :reqmatch, :reqdata, :utility, :cleancfg)
 cases = JSON.parse(File.read('auth-cases.json', encoding: 'UTF-8'))
 cases.each do |c|
   spec = ProbeSpec.new(c['headers'], c['query'])
   c['steps'].each do |s|
-    ctx = ProbeCtx.new(spec, ProbeClient.new(s['options']), c['point'], s['reqmatch'], s['reqdata'])
+    ctx = ProbeCtx.new(spec, ProbeClient.new(s['options']), c['point'], s['reqmatch'], s['reqdata'],
+      ProbeUtility.new(DemoUtilities::CleanAdd, DemoUtilities::CleanSecret),
+      DemoUtilities::CleanSupport.make_config({}))
+    secret = s['secret']
+    raise "#{c['name']}: a secret before the call" if secret && DemoUtilities::CleanSecret.call(ctx, *secret)
     result, err = DemoUtilities::PrepareAuth.call(ctx)
     raise c['name'] unless err.nil? && result.equal?(spec)
     raise "#{c['name']}: #{spec.headers.inspect}" unless spec.headers == s['headers']
     raise "#{c['name']}: #{spec.query.inspect}" unless spec.query == s['query']
+    raise "#{c['name']}: not a secret" if secret && !DemoUtilities::CleanSecret.call(ctx, *secret)
   end
 end
 puts "auth-probe: ran #{cases.length} cases"
@@ -275,11 +400,19 @@ foreach ($cases as $c) {
             public function options_map(): array { return $this->opts; }
         };
         $ctx = new DemoContext(['spec' => $spec, 'client' => $client, 'point' => $c['point'] ?? null,
-            'reqmatch' => $s['reqmatch'] ?? null, 'reqdata' => $s['reqdata'] ?? null]);
+            'reqmatch' => $s['reqmatch'] ?? null, 'reqdata' => $s['reqdata'] ?? null,
+            'utility' => new DemoUtility(), 'cleancfg' => DemoClean::config([])]);
+        $secret = $s['secret'] ?? null;
+        if (null !== $secret && DemoClean::secret($ctx, ...$secret)) {
+            throw new Exception($c['name'] . ': a secret before the call');
+        }
         [$result, $err] = DemoPrepareAuth::call($ctx);
         if ($err !== null || $result !== $spec || $spec->headers != $s['headers']
             || $spec->query != $s['query']) {
             throw new Exception($c['name'] . ': ' . json_encode([$spec->headers, $spec->query]));
+        }
+        if (null !== $secret && !DemoClean::secret($ctx, ...$secret)) {
+            throw new Exception($c['name'] . ': not a secret');
         }
     }
 }
@@ -290,6 +423,7 @@ use strict;
 use warnings;
 use JSON::PP;
 require './utility/prepare_auth.pm';
+require './utility/clean.pm';
 { package AuthProbeClient; sub options_map { $_[0]->{opts} } }
 open my $fh, '<', 'auth-cases.json' or die $!;
 my $cases = decode_json(do { local $/; <$fh> });
@@ -298,9 +432,16 @@ for my $c (@$cases) {
   my $spec = { headers => $c->{headers}, query => $c->{query} };
   for my $s (@{$c->{steps}}) {
     my $client = bless { opts => $s->{options} }, 'AuthProbeClient';
-    my ($result, $err) = $DemoUtilities::REGISTRY{prepare_auth}->({ spec => $spec, client => $client,
-      point => $c->{point}, reqmatch => $s->{reqmatch}, reqdata => $s->{reqdata} });
+    my $ctx = { spec => $spec, client => $client, point => $c->{point},
+      reqmatch => $s->{reqmatch}, reqdata => $s->{reqdata},
+      utility => \%DemoUtilities::REGISTRY, cleancfg => DemoCleanSupport::make_config({}) };
+    my $secret = $s->{secret};
+    die "$c->{name}: a secret before the call"
+      if $secret && $DemoUtilities::REGISTRY{clean_secret}->($ctx, @$secret);
+    my ($result, $err) = $DemoUtilities::REGISTRY{prepare_auth}->($ctx);
     die $c->{name} if defined $err || $result != $spec;
+    die "$c->{name}: not a secret"
+      if $secret && !$DemoUtilities::REGISTRY{clean_secret}->($ctx, @$secret);
     for my $bag (qw(headers query)) {
       die "$c->{name}: $bag " . $json->encode($spec->{$bag})
         unless $json->encode($spec->{$bag}) eq $json->encode($s->{$bag});
@@ -329,7 +470,7 @@ func TestAuthProbe(t *testing.T) {
     Point map[string]any
     Steps []struct {
       Options map[string]any; Headers map[string]any; Query map[string]any
-      Reqmatch map[string]any; Reqdata map[string]any
+      Reqmatch map[string]any; Reqdata map[string]any; Secret []string
     }
   }
   if err := json.Unmarshal(data, &cases); err != nil { t.Fatal(err) }
@@ -339,11 +480,17 @@ func TestAuthProbe(t *testing.T) {
       client := newClient(s.Options)
       utility := client.GetUtility()
       ctx := sdk.NewContext(map[string]any{"client": client, "spec": spec,
-        "point": c.Point, "reqmatch": s.Reqmatch, "reqdata": s.Reqdata}, nil)
+        "point": c.Point, "reqmatch": s.Reqmatch, "reqdata": s.Reqdata}, client.GetRootCtx())
+      if 2 == len(s.Secret) && utility.CleanSecret(ctx, s.Secret[0], s.Secret[1]) {
+        t.Fatalf("%s: a secret before the call", c.Name)
+      }
       result, err := utility.PrepareAuth(ctx)
       if err != nil || result != spec || !reflect.DeepEqual(spec.Headers, s.Headers) ||
         !reflect.DeepEqual(spec.Query, s.Query) {
         t.Fatalf("%s: %v, %v, %v", c.Name, spec.Headers, spec.Query, err)
+      }
+      if 2 == len(s.Secret) && !utility.CleanSecret(ctx, s.Secret[0], s.Secret[1]) {
+        t.Fatalf("%s: not a secret", c.Name)
       }
     }
   }
@@ -368,11 +515,19 @@ public class AuthProbe {
         ctxmap.put("point", c.get("point"));
         ctxmap.put("reqmatch", s.get("reqmatch"));
         ctxmap.put("reqdata", s.get("reqdata"));
-        var ctx = new Context(ctxmap, null);
-        var result = client.getUtility().prepareAuth.apply(ctx);
+        var ctx = new Context(ctxmap, client.getRootCtx());
+        var secret = (List<Object>) s.get("secret");
+        var utility = client.getUtility();
+        if (secret != null && utility.cleanSecret.apply(ctx, secret.get(0), secret.get(1))) {
+          throw new AssertionError(c.get("name") + ": a secret before the call");
+        }
+        var result = utility.prepareAuth.apply(ctx);
         if (result != spec || !spec.headers.equals(s.get("headers")) ||
             !spec.query.equals(s.get("query"))) {
           throw new AssertionError(c.get("name") + ": " + spec.headers + " " + spec.query);
+        }
+        if (secret != null && !utility.cleanSecret.apply(ctx, secret.get(0), secret.get(1))) {
+          throw new AssertionError(c.get("name") + ": not a secret");
         }
       }
     }
@@ -384,6 +539,7 @@ public class AuthProbe {
 use std::{cell::RefCell, rc::Rc};
 use demo_sdk::{Context, CtxSpec, Spec, json_parse};
 use demo_sdk::core::helpers::{getp, jo};
+use demo_sdk::utility::clean::{clean_secret, make_clean_config};
 use demo_sdk::utility::{prepare_auth::prepare_auth_util, voxgigstruct::Value};
 
 #[test]
@@ -401,12 +557,24 @@ fn auth_probe() {
                 spec: Some(spec.clone()), options: Some(getp(s, "options")),
                 point: given(getp(c, "point")), reqmatch: given(getp(s, "reqmatch")),
                 reqdata: given(getp(s, "reqdata")),
+                cleancfg: Some(make_clean_config(&Value::Noval)),
                 ..Default::default()
             }, None);
+            let secret = match getp(s, "secret") {
+                Value::List(l) => l.borrow().iter().map(|v| match v {
+                    Value::Str(t) => t.clone(),
+                    _ => String::new(),
+                }).collect::<Vec<String>>(),
+                _ => vec![],
+            };
+            assert!(secret.is_empty() || !clean_secret(&ctx, &secret[0], &secret[1]),
+                "{:?}: a secret before the call", getp(c, "name"));
             let result = prepare_auth_util(&ctx).unwrap();
             assert!(Rc::ptr_eq(&result, &spec));
             assert_eq!(spec.borrow().headers, getp(s, "headers"), "{:?}", getp(c, "name"));
             assert_eq!(spec.borrow().query, getp(s, "query"), "{:?}", getp(c, "name"));
+            assert!(secret.is_empty() || clean_secret(&ctx, &secret[0], &secret[1]),
+                "{:?}: not a secret", getp(c, "name"));
         }
     }
     println!("auth-probe: ran {} cases", cases.borrow().len());
@@ -432,13 +600,25 @@ int main(void) {
       if (!v_is_noval(getp(c, "point"))) cs.point = getp(c, "point");
       if (!v_is_noval(getp(s, "reqmatch"))) cs.reqmatch = getp(s, "reqmatch");
       if (!v_is_noval(getp(s, "reqdata"))) cs.reqdata = getp(s, "reqdata");
+      cs.cleancfg = clean_make_config(voxgig_new_undef());
       Context* ctx = context_new(cs, NULL);
       ctx->spec = spec;
+      voxgig_value* secret = getp(s, "secret");
+      const char* sname = voxgig_is_list(secret) ? voxgig_as_string(voxgig_list_get(voxgig_as_list(secret), 0)) : NULL;
+      const char* svalue = voxgig_is_list(secret) ? voxgig_as_string(voxgig_list_get(voxgig_as_list(secret), 1)) : NULL;
+      if (sname && clean_secret_util(ctx, sname, svalue)) {
+        fprintf(stderr, "auth-probe failed: %s: a secret before the call\n", get_str(c, "name"));
+        return 1;
+      }
       PNError* err = NULL;
       Spec* result = prepare_auth_util(ctx, &err);
       if (err || result != spec || !voxgig_equals(spec->headers, getp(s, "headers")) ||
           !voxgig_equals(spec->query, getp(s, "query"))) {
         fprintf(stderr, "auth-probe failed: %s (step %zu)\n", get_str(c, "name"), j);
+        return 1;
+      }
+      if (sname && !clean_secret_util(ctx, sname, svalue)) {
+        fprintf(stderr, "auth-probe failed: %s: not a secret\n", get_str(c, "name"));
         return 1;
       }
     }
@@ -490,10 +670,20 @@ int main() {
       cs.reqdata = getp(s, "reqdata");
       CtxPtr ctx = utility->makeContext(cs, client->getRootCtx());
       ctx->spec = spec;
+      Value secret = getp(s, "secret");
+      std::string svalue = secret.is_list() ? as_str(getp(secret, 1)) : "";
+      if (secret.is_list() && util::cleanKnown(util::cleanValues(util::cleanConfig(ctx)), svalue)) {
+        std::cerr << "auth-probe failed: " << as_str(getp(c, "name")) << ": a secret before the call\n";
+        return 1;
+      }
       SpecPtr result = utility->prepareAuth(ctx);
       if (result != spec || !same(spec->headers, getp(s, "headers")) ||
           !same(spec->query, getp(s, "query"))) {
         std::cerr << "auth-probe failed: " << as_str(getp(c, "name")) << " (step " << at << ")\n";
+        return 1;
+      }
+      if (secret.is_list() && !util::cleanKnown(util::cleanValues(util::cleanConfig(ctx)), svalue)) {
+        std::cerr << "auth-probe failed: " << as_str(getp(c, "name")) << ": not a secret\n";
         return 1;
       }
       at++;
@@ -530,9 +720,14 @@ class AuthProbe {
           "point" to c["point"], "reqmatch" to s["reqmatch"], "reqdata" to s["reqdata"])
         val ctx = utility.makeContext(ctxmap, client.getRootCtx())
         ctx.spec = spec
+        val secret = s["secret"] as List<Any?>?
+        assertTrue(secret == null || !utility.cleanSecret(ctx, secret[0], secret[1]),
+          c["name"].toString() + ": a secret before the call")
         val result = utility.prepareAuth(ctx)
         assertTrue(result === spec && spec.headers == s["headers"] && spec.query == s["query"],
           c["name"].toString() + ": " + spec.headers + " " + spec.query)
+        assertTrue(secret == null || utility.cleanSecret(ctx, secret[0], secret[1]),
+          c["name"].toString() + ": not a secret")
       }
     }
     println("auth-probe: ran " + cases.size + " cases")
@@ -584,12 +779,18 @@ public static class AuthProbe
                 {
                     ["client"] = client, ["spec"] = spec, ["point"] = c.GetValueOrDefault("point"),
                     ["reqmatch"] = s.GetValueOrDefault("reqmatch"), ["reqdata"] = s.GetValueOrDefault("reqdata"),
-                }, null);
-                var result = client.GetUtility().PrepareAuth(ctx);
+                }, client.GetRootCtx());
+                var utility = client.GetUtility();
+                var secret = s.GetValueOrDefault("secret") as List<object?>;
+                if (secret != null && utility.CleanSecret(ctx, secret[0], secret[1]))
+                    throw new Exception((string)c["name"]! + ": a secret before the call");
+                var result = utility.PrepareAuth(ctx);
                 if (!ReferenceEquals(result, spec) ||
                     !Same(spec.Headers, (Dictionary<string, object?>)s["headers"]!) ||
                     !Same(spec.Query, (Dictionary<string, object?>)s["query"]!))
                     throw new Exception((string)c["name"]!);
+                if (secret != null && !utility.CleanSecret(ctx, secret[0], secret[1]))
+                    throw new Exception((string)c["name"]! + ": not a secret");
             }
         }
         Console.WriteLine($"auth-probe: ran {cases.Count} cases");
