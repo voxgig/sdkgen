@@ -33,8 +33,8 @@ module ProjectNameUtilities
   # the authority. Empty is unset; nil for neither.
   def self.tls_trust(ctx)
     options = ctx.client.options_map
-    fingerprint = VoxgigStruct.getpath(options, "tls.fingerprint")
-    ca = VoxgigStruct.getpath(options, "tls.ca")
+    fingerprint = ProjectNameStruct.getpath(options, "tls.fingerprint")
+    ca = ProjectNameStruct.getpath(options, "tls.ca")
     fingerprint = fingerprint.is_a?(String) ? fingerprint.strip : ""
     ca = ca.is_a?(String) ? ca.strip : ""
     return nil, nil if fingerprint.empty? && ca.empty?
