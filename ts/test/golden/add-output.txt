@@ -1411,7 +1411,7 @@ tm/py/pkg/utility/done.py c8768dd1d36f
 tm/py/pkg/utility/feature_add.py f85e86961cec
 tm/py/pkg/utility/feature_hook.py a77281b3d944
 tm/py/pkg/utility/feature_init.py 56df64ac9bd6
-tm/py/pkg/utility/fetcher.py 9066aee6d146
+tm/py/pkg/utility/fetcher.py ffd2f593dd94
 tm/py/pkg/utility/graphql.py d4f98635b652
 tm/py/pkg/utility/make_context.py 88acadd3dcc6
 tm/py/pkg/utility/make_error.py a4b8d3d9fbef
@@ -1455,7 +1455,7 @@ tm/py/test/test_feature_corpus.py e188cf1f3002
 tm/py/test/test_netsim.py 1583f97d2c84
 tm/py/test/test_omni_smoke.py abeaa5fc717b
 tm/py/test/test_pipeline.py e6b2539fab2c
-tm/py/test/test_primary_utility.py dbd26258dee2
+tm/py/test/test_primary_utility.py 8ce72437b721
 tm/py/test/test_struct_utility.py aa1a3e28adf1
 tm/py/test/voxgig_omni/__init__.py 8c4cfee5ffed
 tm/py/test/voxgig_omni/runner.py de7ec104f286

@@ -23,6 +23,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 
 import pytest
 
@@ -508,6 +509,9 @@ class TestPrimaryUtility:
                 self.send_header("content-type", "application/json")
                 self.send_header("content-length", "16")
                 self.end_headers()
+                # The body a beat after the headers, as macOS delivers it: the
+                # client has closed its connection by then and must still read it.
+                time.sleep(0.05)
                 self.wfile.write(b'{"over":"proxy"}')
 
             def log_message(self, *args):
