@@ -22,10 +22,12 @@ function skillName(repo, target) {
     const tail = null == target ? '' : '-' + skillWord(target).slice(0, NAME_MAX / 2 - 1);
     return skillWord(repo).slice(0, NAME_MAX - tail.length).replace(/-$/, '') + tail;
 }
-// What an entity operation returns, in the SDKs the skill covers.
-function resultRule(model, sdks) {
-    const entity = 'Every entity operation returns the entity, not plain data: `list` returns ' +
-        "one entity per record, and the record is read through the entity's data accessor.";
+// What an entity operation returns, in the SDKs the skill covers; `list` is
+// named only where an entity has it.
+function resultRule(model, sdks, listed) {
+    const entity = 'Every entity operation returns the entity, not plain data: ' +
+        (listed ? '`list` returns one entity per record, and the record' : 'the record') +
+        " is read through the entity's data accessor.";
     const values = sdks.filter((t) => !(0, ReadmeAgentSetup_1.returnsEntity)(model, t.name));
     return 0 === values.length ? entity
         : values.length === sdks.length
@@ -89,8 +91,9 @@ ${(0, ReadmeAgentSetup_1.setupItems)(model, sdks, ' at ' + tagsUrl).map((s, i) =
 `);
         }
         const ops = (0, ReadmeAgentSetup_1.hasEntityOp)(model);
+        const listed = entities.some((e) => (0, opShape_1.entityOps)(e).includes('list'));
         const rules = [
-            ...(ops ? [resultRule(model, sdks)] : []),
+            ...(ops ? [resultRule(model, sdks, listed)] : []),
             'The test client answers from an in-memory mock, with no network and no credentials, ' +
                 'so a first test needs neither.',
             ops

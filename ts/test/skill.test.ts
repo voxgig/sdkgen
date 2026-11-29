@@ -19,7 +19,7 @@ const log: any = {
 const OUT = { path: '', root: false }
 
 // lean, from the language pack, has no entity instance to return.
-function makeModel(ops = true) {
+function makeModel(ops = true, list = ops) {
   return applyFacts({
     name: 'demo', Name: 'Demo', const: { Name: 'Demo' },
     main: { kit: {
@@ -32,7 +32,7 @@ function makeModel(ops = true) {
       entity: {
         planet: {
           active: true, name: 'planet', Name: 'Planet',
-          op: { load: { active: ops }, list: { active: ops } },
+          op: { load: { active: ops }, list: { active: list } },
         },
       },
     } },
@@ -79,6 +79,12 @@ describe('Skill rules', () => {
     const text = await skill(makeModel(), { target: 'ts' })
     ok(text.includes("read through the entity's data accessor"), text)
     ok(!text.includes('plain value'), text)
+  })
+
+  test('list is named only where an entity has it', async () => {
+    const text = await skill(makeModel(true, false), { target: 'ts' })
+    ok(text.includes("the record is read through the entity's data accessor"), text)
+    ok(!/per record/.test(text), text)
   })
 
   test('lean: operations return a plain value, with no data accessor', async () => {

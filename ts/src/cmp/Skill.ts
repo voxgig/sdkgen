@@ -28,10 +28,12 @@ function skillName(repo: string, target?: string): string {
 }
 
 
-// What an entity operation returns, in the SDKs the skill covers.
-function resultRule(model: any, sdks: any[]): string {
-  const entity = 'Every entity operation returns the entity, not plain data: `list` returns ' +
-    "one entity per record, and the record is read through the entity's data accessor."
+// What an entity operation returns, in the SDKs the skill covers; `list` is
+// named only where an entity has it.
+function resultRule(model: any, sdks: any[], listed: boolean): string {
+  const entity = 'Every entity operation returns the entity, not plain data: ' +
+    (listed ? '`list` returns one entity per record, and the record' : 'the record') +
+    " is read through the entity's data accessor."
   const values = sdks.filter((t: any) => !returnsEntity(model, t.name))
   return 0 === values.length ? entity
     : values.length === sdks.length
@@ -106,8 +108,9 @@ ${setupItems(model, sdks, ' at ' + tagsUrl).map((s, i) =>
     }
 
     const ops = hasEntityOp(model)
+    const listed = entities.some((e: any) => entityOps(e).includes('list'))
     const rules = [
-      ...(ops ? [resultRule(model, sdks)] : []),
+      ...(ops ? [resultRule(model, sdks, listed)] : []),
       'The test client answers from an in-memory mock, with no network and no credentials, ' +
         'so a first test needs neither.',
       ops
