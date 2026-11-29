@@ -71,7 +71,7 @@ to `makeBuild` itself takes precedence over the model build's.
 `generate` runs the Root once for the files that belong to no target, then
 once per target, writing each target's files before it defines the next, so
 the memory a run needs is that of its largest target rather than the sum. Each
-pass sees the whole model. A pass admits the children of the Root's
+pass reads the whole model. A pass admits the children of the Root's
 `Project` that are a folder named after its target, or a component given that
 target as `target`; a Root that places its targets anywhere else is generated
 in one pass.

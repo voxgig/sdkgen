@@ -149,7 +149,7 @@ required parameter it has, else the first route that examples fill, as an
 entity flow does. With none, it calls the primary route, and that route's path
 parameters come from `<PROJ>_TEST_<ENTITY>_ENTID` or the list, so a list whose
 primary route takes a name with no example and whose other route takes no
-parameter calls the other route, offline and live.
+parameter calls the other route offline and live alike.
 
 A required parameter that the model gives an example for needs no variable
 either. A live direct test takes each path parameter's example as the id that

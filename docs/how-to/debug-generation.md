@@ -91,7 +91,7 @@ of lanes in `ts/test/generatedcompile.test.ts`:
 | Lanes | What they run | Where |
 | --- | --- | --- |
 | feature suites | the generated feature suite of ts, js, py, rb, php and perl | every `npm test` |
-| fullset suites | the cross-feature suites a target declares in `feature.fullset`, in an SDK with every feature on | `SDKGEN_WHOLE_SUITES=1` |
+| `fullset` suites | the cross-feature suites a target declares in `feature.fullset`, in an SDK with every feature on | `SDKGEN_WHOLE_SUITES=1` |
 | whole suites | each target's own `make test`, in a full project: the root files, the per-entity test data under `.sdk/test/entity/` and the compiled corpus | `SDKGEN_WHOLE_SUITES=1` and a corpus |
 
 The whole-suite lanes read the compiled corpus from the file

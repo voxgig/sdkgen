@@ -749,7 +749,7 @@ Each SDK target's own transport honours `tls`, with these exceptions:
 - The swift SDK honours `tls` on Apple platforms only. Elsewhere `URLSession`
   asks no delegate about a server's certificate, so an `https://` request
   under `tls` is refused rather than sent on the default trust.
-- In the rust SDK a pinned certificate's dates are not checked, as webpki
+- In the rust SDK a pinned certificate's dates are not checked, as `webpki`
   anchors no chain at a leaf certificate.
 
 Where a client offers no pin of its own (py, php, elixir), the transport
