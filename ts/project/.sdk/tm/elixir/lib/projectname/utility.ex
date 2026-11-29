@@ -1795,7 +1795,7 @@ defmodule ProjectName.Utility do
   # {name, wire, val}: the name it travels under and the value this call
   # passes in its match or else its data. Unlike a path parameter, the
   # entity's stored match and data never supply one.
-  defp call_args(ctx, kind) do
+  def call_args(ctx, kind) do
     point = S.getprop(ctx, "point")
     defs = if point != nil, do: S.getpath(point, "args." <> kind), else: nil
 

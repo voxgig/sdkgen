@@ -167,7 +167,17 @@ ${cookie ? COOKIE_HELPER : ''}
 
     Map<String, Object> ${bag} = spec.${bag};
     Map<String, Object> options = ctx.client.optionsMap();
-
+${!header ? '' : `
+    // A call passing the credential header as an argument its operation
+    // declares sends that value, under the declared or the run-time name.
+    String declared = authName(options);
+    for (Param.CallArg arg : Param.callArgs(ctx, "header")) {
+      String wire = arg.wire().toLowerCase(java.util.Locale.ROOT);
+      if (arg.val() != null && (wire.equals(CRED_NAME) || wire.equals(declared))) {
+        return spec;
+      }
+    }
+`}
     // Public APIs that need no auth omit the options.auth block entirely.
     if (options.get("auth") == null) {
       ${clear(spec.where, 'CRED_NAME')}

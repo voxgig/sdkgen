@@ -36,7 +36,7 @@ function render(spec: {
 }): string {
   const head = `# ${spec.Name} SDK utility: prepare_auth
 require_relative 'struct/voxgig_struct'
-${'cookie' === spec.where ? "require_relative 'prepare_headers'\n" : ''}module ${spec.Name}Utilities
+${'cookie' === spec.where ? "require_relative 'prepare_headers'\n" : ''}${'header' === spec.where && spec.active ? "require_relative 'param'\n" : ''}module ${spec.Name}Utilities
 `
 
   const guard = `  PrepareAuth = ->(ctx) {
@@ -111,7 +111,14 @@ end
 
   const preamble = guard + `
 ` + bag + `    options = ctx.client.options_map
-` + setCookie + `
+` + setCookie + (query || cookie ? '' : `
+    # A call passing the credential header as an argument its operation
+    # declares sends that value, under the declared or the run-time name.
+    own = ${spec.Name}Utilities.call_args(ctx, "header").reject { |a| a[2].nil? }.map { |a| a[1].downcase }
+    own_name = ${spec.Name}Struct.getpath(options, "auth.name")
+    return spec, nil if own.include?(HEADER_AUTH) ||
+      (own_name.is_a?(String) && own.include?(own_name.downcase))
+`) + `
     # Public APIs that need no auth omit the options.auth block entirely.
     if options["auth"].nil?
       ${clear(CRED)}

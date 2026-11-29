@@ -114,7 +114,7 @@ my $__dir;
 BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
 require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
-${'cookie' === spec.where ? 'require(Cwd::abs_path("$__dir/prepare_headers.pm"));\n' : ''}
+${'cookie' === spec.where ? 'require(Cwd::abs_path("$__dir/prepare_headers.pm"));\n' : ''}${'header' === spec.where ? 'require(Cwd::abs_path("$__dir/param.pm"));\n' : ''}
 package ${spec.Name}Utilities;
 
 our %REGISTRY;
@@ -138,7 +138,12 @@ $REGISTRY{prepare_auth} = sub {
     'Expected context spec property to be defined.')) unless $spec;
 
 ${bag(spec)}  my $options = $ctx->{client}->options_map;
-
+${'header' !== spec.where ? '' : `
+  # A call passing the credential header as an argument its operation
+  # declares sends that value, under the declared or the run-time name.
+  my %own = map { (lc($_->[1]) => 1) } grep { defined $_->[2] } call_args($ctx, 'header');
+  return ($spec, undef) if $own{$CRED_NAME} || $own{$auth_name->($options)};
+`}
   # Public APIs that need no auth omit the options.auth block entirely.
   if (!defined ${spec.Name}Helpers::gp($options, 'auth')) {
 ${clear(spec, '$CRED_NAME', '    ')}    return ($spec, undef);

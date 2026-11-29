@@ -90,6 +90,7 @@ end
 
   const query = 'query' === spec.where
   const cookie = 'cookie' === spec.where
+  const header = !query && !cookie
 
   const basicHere = spec.basic && 'header' === spec.where
 
@@ -127,10 +128,14 @@ end
     else
 ${bag}
       options = opts_map(S.getprop(ctx, "client"))
-
+${header ? `
+      # A call passing the credential header as an argument its operation
+      # declares sends that value, under the declared or the run-time name.
+      own = own_header?(ctx, options)
+` : ''}
       # Public APIs that need no auth omit the options.auth block entirely.
-      if S.getprop(options, "auth") == nil do
-        ${clear('@cred_name')}
+      if ${header ? 'own or ' : ''}S.getprop(options, "auth") == nil do
+        ${header ? 'unless own, do: ' : ''}${clear('@cred_name')}
         {spec, nil}
       else
         name = auth_name(options)
@@ -244,8 +249,22 @@ function helpers(spec: AuthSpec): string {
 
 `
 
-  if ('cookie' !== spec.where) {
+  if ('query' === spec.where) {
     return optsMap
+  }
+
+  if ('cookie' !== spec.where) {
+    return optsMap + `  # A call passing the credential header as an argument its operation
+  # declares sends that value, under the declared or the run-time name.
+  defp own_header?(ctx, options) do
+    named = [@cred_name, auth_name(options)]
+
+    Enum.any?(${spec.Name}.Utility.call_args(ctx, "header"), fn {_name, wire, val} ->
+      val != nil and String.downcase(wire) in named
+    end)
+  end
+
+`
   }
 
   // A cookie IS a header, and the `cookie` header is SHARED with whatever

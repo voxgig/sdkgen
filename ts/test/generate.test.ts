@@ -2545,7 +2545,8 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
         ? sucrase.transform(src, { transforms: ['typescript', 'imports'] }).code
         : src
       const mod: any = { exports: {} }
-      new Function('exports', 'require', 'module', js)(mod.exports, () => ({}), mod)
+      new Function('exports', 'require', 'module', js)(mod.exports,
+        (path: string) => path.endsWith('ParamUtility') ? { callArgs: () => [] } : {}, mod)
 
       const header = (options: any) => {
         const spec: any = { headers: {} }
@@ -3664,7 +3665,7 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
     },
     rb: {
       file: /^rb\/entity\/\w+_entity\.rb$/,
-      cls: /^class (\w+)/m,
+      cls: /^\s*class (\w+)/m,
       decl: new RegExp('# @return \\[(?<type>[^\\]]+)\\][^\\n]*(?:\\n\\s*#[^\\n]*)*\\n\\s*def ' + OP + '\\b', 'g'),
       returns: (op, cls) => 'list' === op ? 'Array<' + cls + '>' : cls,
     },

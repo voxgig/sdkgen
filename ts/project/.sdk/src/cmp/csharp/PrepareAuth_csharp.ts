@@ -143,6 +143,18 @@ ${authName('HeaderAuth', true)}
         var headers = spec.Headers;
         var options = ctx.Client!.OptionsMap();
 
+        // A call passing the credential header as an argument its operation
+        // declares sends that value, under the declared or the run-time name.
+        var declared = PrepareAuthName(options);
+        foreach (var arg in CallArgs(ctx, "header"))
+        {
+            var wire = arg.Wire.ToLowerInvariant();
+            if (arg.Val != null && (wire == HeaderAuth.ToLowerInvariant() || wire == declared))
+            {
+                return spec;
+            }
+        }
+
         // Public APIs that need no auth omit the options.auth block entirely.
         if (!options.TryGetValue("auth", out var auth) || auth == null)
         {

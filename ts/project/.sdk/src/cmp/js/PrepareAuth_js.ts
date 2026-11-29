@@ -60,7 +60,9 @@ module.exports = {
 
   const preamble = `
 const CRED_name = '${jsstr(spec.name)}'
-${'cookie' === spec.where ? `
+${'header' === spec.where ? `
+const { callArgs } = require('./ParamUtility')
+` : ''}${'cookie' === spec.where ? `
 const { cookieKeep } = require('./PrepareHeadersUtility')
 
 const COOKIE_header = 'cookie'
@@ -95,7 +97,7 @@ function prepareAuth(ctx) {
   const ${bag(spec.where)} = spec.${bag(spec.where)}
 ${cookieHelper(spec.where)}
   const options = client.options()
-
+${ownHeader(spec.where)}
   // Public APIs that need no auth omit the options.auth block entirely.
   if (null == options.auth) {
     ${clear(spec.where, 'CRED_name')}
@@ -163,6 +165,21 @@ module.exports = {
 
 // The bag the credential lands in, per placement. Cookies ride the header
 // bag because a cookie IS a header.
+function ownHeader(where: string): string {
+  if ('header' !== where) {
+    return ''
+  }
+
+  return `
+  const own = callArgs(ctx, 'header')
+    .filter((arg) => null != arg.val).map((arg) => arg.wire.toLowerCase())
+  if (own.includes(CRED_name) || own.includes(credName(options.auth?.name))) {
+    return spec
+  }
+`
+}
+
+
 function bag(where: string): string {
   return 'query' === where ? 'query' : 'headers'
 }

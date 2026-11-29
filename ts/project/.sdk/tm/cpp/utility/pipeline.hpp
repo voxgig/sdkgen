@@ -1682,6 +1682,18 @@ inline std::vector<CallArg> callArgs(CtxPtr ctx, const std::string& kind) {
   return out;
 }
 
+// Whether the call passes a value for a header argument its point declares
+// under either lower-cased name. prepare_auth.hpp declares it.
+inline bool callSetsHeader(CtxPtr ctx, const std::string& a, const std::string& b) {
+  for (const auto& arg : callArgs(ctx, "header")) {
+    if (is_nullish(arg.val)) continue;
+    std::string wire = arg.wire;
+    for (auto& c : wire) c = ('A' <= c && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+    if (wire == a || wire == b) return true;
+  }
+  return false;
+}
+
 // ---- prepareHeaders ---------------------------------------------------
 
 // Strips the blanks around a cookie piece.

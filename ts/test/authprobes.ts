@@ -2,16 +2,21 @@
 // through repeated calls on ONE spec, as a retried or re-prepared request
 // would, and compare both bags after every call.
 
+// `reqmatch` and `reqdata` are the call's own values for the arguments the
+// case's `point` declares.
 type AuthStep = {
   options: any
   headers: Record<string, string>
   query: Record<string, string>
+  reqmatch?: Record<string, string>
+  reqdata?: Record<string, string>
 }
 
 type AuthCase = {
   name: string
   headers: Record<string, string>
   query: Record<string, string>
+  point?: any
   steps: AuthStep[]
 }
 
@@ -121,6 +126,34 @@ const HEADER_CASES: AuthCase[] = [
     ],
   },
   {
+    name: 'a declared credential argument is sent as the call passes it',
+    headers: { ...headerKeep, 'x-api-key': 'Basic OWN' },
+    query: { ...headerQuery },
+    point: { args: { header: [{ name: 'x_api_key', orig: 'X-Api-Key' }] } },
+    steps: [
+      { ...headerStep({ auth, apikey: 'K' }, { 'x-api-key': 'Basic OWN' }),
+        reqmatch: { x_api_key: 'Basic OWN' } },
+      { ...headerStep({ auth, apikey: '' }, { 'x-api-key': 'Basic OWN' }),
+        reqdata: { x_api_key: 'Basic OWN' } },
+      { ...headerStep({ auth: null, apikey: 'K' }, { 'x-api-key': 'Basic OWN' }),
+        reqmatch: { x_api_key: 'Basic OWN' } },
+      { ...headerStep({ auth: renamed('Authorization'), apikey: 'K' }, { 'x-api-key': 'Basic OWN' }),
+        reqmatch: { x_api_key: 'Basic OWN' } },
+      headerStep({ auth, apikey: 'K' }, { 'x-api-key': 'Bearer K' }),
+    ],
+  },
+  {
+    name: 'a declared argument under the run-time name is sent as the call passes it',
+    headers: { ...headerKeep, authorization: 'Basic OWN' },
+    query: { ...headerQuery },
+    point: { args: { header: [{ name: 'authorization' }] } },
+    steps: [
+      { ...headerStep({ auth: renamed('Authorization'), apikey: 'K' }, { authorization: 'Basic OWN' }),
+        reqmatch: { authorization: 'Basic OWN' } },
+      headerStep({ auth: renamed('Authorization'), apikey: 'K' }, { authorization: 'Bearer K' }),
+    ],
+  },
+  {
     name: 'a run-time name drops the declared header when no key is set',
     headers: { ...headerKeep, 'x-api-key': 'Bearer OLD' },
     query: { ...headerQuery },
@@ -183,7 +216,8 @@ const struct = require('@voxgig/struct')
 for (const c of cases) {
   const spec = { headers: c.headers, query: c.query }
   for (const s of c.steps) {
-    const ctx = { spec, utility: { struct }, client: { options: () => s.options } }
+    const ctx = { spec, point: c.point, reqmatch: s.reqmatch, reqdata: s.reqdata,
+      utility: { struct }, client: { options: () => s.options } }
     strictEqual(prepareAuth(ctx), spec, c.name)
     deepStrictEqual(spec.headers, s.headers, c.name)
     deepStrictEqual(spec.query, s.query, c.name)
@@ -202,7 +236,9 @@ for c in cases:
     spec = SimpleNamespace(headers=c['headers'], query=c['query'])
     for s in c['steps']:
         opts = s['options']
-        ctx = SimpleNamespace(spec=spec, client=SimpleNamespace(options_map=lambda opts=opts: opts))
+        ctx = SimpleNamespace(spec=spec, point=c.get('point'), reqmatch=s.get('reqmatch'),
+                              reqdata=s.get('reqdata'),
+                              client=SimpleNamespace(options_map=lambda opts=opts: opts))
         result, err = prepare_auth_util(ctx)
         assert err is None and result is spec, c['name']
         assert spec.headers == s['headers'], (c['name'], spec.headers, s['headers'])
@@ -214,12 +250,12 @@ require 'json'
 require_relative 'utility/prepare_auth'
 ProbeSpec = Struct.new(:headers, :query)
 ProbeClient = Struct.new(:options_map)
-ProbeCtx = Struct.new(:spec, :client)
+ProbeCtx = Struct.new(:spec, :client, :point, :reqmatch, :reqdata)
 cases = JSON.parse(File.read('auth-cases.json', encoding: 'UTF-8'))
 cases.each do |c|
   spec = ProbeSpec.new(c['headers'], c['query'])
   c['steps'].each do |s|
-    ctx = ProbeCtx.new(spec, ProbeClient.new(s['options']))
+    ctx = ProbeCtx.new(spec, ProbeClient.new(s['options']), c['point'], s['reqmatch'], s['reqdata'])
     result, err = DemoUtilities::PrepareAuth.call(ctx)
     raise c['name'] unless err.nil? && result.equal?(spec)
     raise "#{c['name']}: #{spec.headers.inspect}" unless spec.headers == s['headers']
@@ -238,7 +274,8 @@ foreach ($cases as $c) {
             public function __construct(private array $opts) {}
             public function options_map(): array { return $this->opts; }
         };
-        $ctx = new DemoContext(['spec' => $spec, 'client' => $client]);
+        $ctx = new DemoContext(['spec' => $spec, 'client' => $client, 'point' => $c['point'] ?? null,
+            'reqmatch' => $s['reqmatch'] ?? null, 'reqdata' => $s['reqdata'] ?? null]);
         [$result, $err] = DemoPrepareAuth::call($ctx);
         if ($err !== null || $result !== $spec || $spec->headers != $s['headers']
             || $spec->query != $s['query']) {
@@ -261,7 +298,8 @@ for my $c (@$cases) {
   my $spec = { headers => $c->{headers}, query => $c->{query} };
   for my $s (@{$c->{steps}}) {
     my $client = bless { opts => $s->{options} }, 'AuthProbeClient';
-    my ($result, $err) = $DemoUtilities::REGISTRY{prepare_auth}->({ spec => $spec, client => $client });
+    my ($result, $err) = $DemoUtilities::REGISTRY{prepare_auth}->({ spec => $spec, client => $client,
+      point => $c->{point}, reqmatch => $s->{reqmatch}, reqdata => $s->{reqdata} });
     die $c->{name} if defined $err || $result != $spec;
     for my $bag (qw(headers query)) {
       die "$c->{name}: $bag " . $json->encode($spec->{$bag})
@@ -288,7 +326,11 @@ func TestAuthProbe(t *testing.T) {
     Name string
     Headers map[string]any
     Query map[string]any
-    Steps []struct { Options map[string]any; Headers map[string]any; Query map[string]any }
+    Point map[string]any
+    Steps []struct {
+      Options map[string]any; Headers map[string]any; Query map[string]any
+      Reqmatch map[string]any; Reqdata map[string]any
+    }
   }
   if err := json.Unmarshal(data, &cases); err != nil { t.Fatal(err) }
   for _, c := range cases {
@@ -296,7 +338,8 @@ func TestAuthProbe(t *testing.T) {
     for _, s := range c.Steps {
       client := newClient(s.Options)
       utility := client.GetUtility()
-      ctx := sdk.NewContext(map[string]any{"client": client, "spec": spec}, nil)
+      ctx := sdk.NewContext(map[string]any{"client": client, "spec": spec,
+        "point": c.Point, "reqmatch": s.Reqmatch, "reqdata": s.Reqdata}, nil)
       result, err := utility.PrepareAuth(ctx)
       if err != nil || result != spec || !reflect.DeepEqual(spec.Headers, s.Headers) ||
         !reflect.DeepEqual(spec.Query, s.Query) {
@@ -321,7 +364,11 @@ public class AuthProbe {
       var spec = new Spec(Map.of("headers", c.get("headers"), "query", c.get("query")));
       for (var s : (List<Map<String, Object>>) c.get("steps")) {
         var client = new DemoSDK((Map<String, Object>) s.get("options"));
-        var ctx = new Context(Map.of("client", client, "spec", spec), null);
+        var ctxmap = new HashMap<String, Object>(Map.of("client", client, "spec", spec));
+        ctxmap.put("point", c.get("point"));
+        ctxmap.put("reqmatch", s.get("reqmatch"));
+        ctxmap.put("reqdata", s.get("reqdata"));
+        var ctx = new Context(ctxmap, null);
         var result = client.getUtility().prepareAuth.apply(ctx);
         if (result != spec || !spec.headers.equals(s.get("headers")) ||
             !spec.query.equals(s.get("query"))) {
@@ -349,8 +396,11 @@ fn auth_probe() {
         ]))));
         let Value::List(steps) = getp(c, "steps") else { panic!("expected steps") };
         for s in steps.borrow().iter() {
+            let given = |v: Value| if v.is_noval() { None } else { Some(v) };
             let ctx = Context::new(CtxSpec {
                 spec: Some(spec.clone()), options: Some(getp(s, "options")),
+                point: given(getp(c, "point")), reqmatch: given(getp(s, "reqmatch")),
+                reqdata: given(getp(s, "reqdata")),
                 ..Default::default()
             }, None);
             let result = prepare_auth_util(&ctx).unwrap();
@@ -379,6 +429,9 @@ int main(void) {
       voxgig_value* s = voxgig_list_get(steps, j);
       CtxSpec cs = {0};
       cs.options = getp(s, "options");
+      if (!v_is_noval(getp(c, "point"))) cs.point = getp(c, "point");
+      if (!v_is_noval(getp(s, "reqmatch"))) cs.reqmatch = getp(s, "reqmatch");
+      if (!v_is_noval(getp(s, "reqdata"))) cs.reqdata = getp(s, "reqdata");
       Context* ctx = context_new(cs, NULL);
       ctx->spec = spec;
       PNError* err = NULL;
@@ -432,6 +485,9 @@ int main() {
       cs.setOpname("load");
       cs.client = client.get();
       cs.utility = utility;
+      cs.point = getp(c, "point");
+      cs.reqmatch = getp(s, "reqmatch");
+      cs.reqdata = getp(s, "reqdata");
       CtxPtr ctx = utility->makeContext(cs, client->getRootCtx());
       ctx->spec = spec;
       SpecPtr result = utility->prepareAuth(ctx);
@@ -470,7 +526,8 @@ class AuthProbe {
       for (s in c["steps"] as List<Map<String, Any?>>) {
         val client = DemoSDK.testSDK(null, s["options"] as MutableMap<String, Any?>)
         val utility = client.getUtility()
-        val ctxmap = linkedMapOf<String, Any?>("opname" to "load", "client" to client, "utility" to utility)
+        val ctxmap = linkedMapOf<String, Any?>("opname" to "load", "client" to client, "utility" to utility,
+          "point" to c["point"], "reqmatch" to s["reqmatch"], "reqdata" to s["reqdata"])
         val ctx = utility.makeContext(ctxmap, client.getRootCtx())
         ctx.spec = spec
         val result = utility.prepareAuth(ctx)
@@ -523,7 +580,11 @@ public static class AuthProbe
                 var actual = client.OptionsMap();
                 if (actual.TryGetValue("apikey", out var actualKey) != hasKey || !Equals(actualKey, apikey))
                     throw new Exception("API key fixture was not applied: " + c["name"]);
-                var ctx = new Context(new() { ["client"] = client, ["spec"] = spec }, null);
+                var ctx = new Context(new()
+                {
+                    ["client"] = client, ["spec"] = spec, ["point"] = c.GetValueOrDefault("point"),
+                    ["reqmatch"] = s.GetValueOrDefault("reqmatch"), ["reqdata"] = s.GetValueOrDefault("reqdata"),
+                }, null);
                 var result = client.GetUtility().PrepareAuth(ctx);
                 if (!ReferenceEquals(result, spec) ||
                     !Same(spec.Headers, (Dictionary<string, object?>)s["headers"]!) ||

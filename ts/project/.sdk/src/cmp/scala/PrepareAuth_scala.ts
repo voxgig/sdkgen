@@ -103,6 +103,15 @@ ${authName(true)}
     val headers = spec.headers
     val options = ctx.client.optionsMap()
 
+    // A call passing the credential header as an argument its operation
+    // declares sends that value, under the declared or the run-time name.
+    val declared = authName(options)
+    if (Param.callArgs(ctx, "header").exists { case (_, wire, v) =>
+        v != null && { val w = wire.toLowerCase(java.util.Locale.ROOT)
+          w == CRED_NAME.toLowerCase(java.util.Locale.ROOT) || w == declared } }) {
+      return spec
+    }
+
     // Public APIs that need no auth omit the options.auth block entirely.
     if (options.get("auth") == null) {
       headers.remove(CRED_NAME)
