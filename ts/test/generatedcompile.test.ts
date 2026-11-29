@@ -12256,6 +12256,12 @@ describe('probes driven through a generated SDK', () => {
     test(name + ': the tls option checks the host a request through a CONNECT proxy names', async (t) => {
       const source = TLS_PROXY_PROBES[lane.target]
       if (null == source) return t.skip(name + ': no proxied tls probe for this target')
+      // The proxy's own certificate is trusted through SSL_CERT_FILE, which
+      // Go reads for its roots on Linux alone: elsewhere the platform verifier
+      // decides, and a throwaway certificate cannot be put before it.
+      if ('linux' !== process.platform) {
+        return t.skip(name + ': the proxy certificate reaches Go through SSL_CERT_FILE on Linux alone')
+      }
       const missing = lane.ready() ?? tlsCertsMissing() ?? null
       if (null != missing) return t.skip(missing)
 

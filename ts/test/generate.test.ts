@@ -230,10 +230,15 @@ async function generateWarning(
   // Normalise once: keys become STAGE-relative with forward slashes, so every
   // assertion below matches the same way on Windows as on Linux/macOS (jostraca
   // builds absolute paths with Path.join, i.e. backslashes on Windows).
+  // memfs keys carry no drive on Windows, so a cwd on another drive would
+  // make Path.relative hand the key back whole; the key is cut by prefix.
+  const stage = STAGE.split(Path.sep).join('/').replace(/^[A-Za-z]:/, '') + '/'
   const raw = vol.toJSON() as Record<string, string>
   const out: Record<string, string> = {}
   for (const [path, content] of Object.entries(raw)) {
-    const rel = Path.relative(STAGE, path).split(Path.sep).join('/')
+    const key = path.split('\\').join('/').replace(/^[A-Za-z]:/, '')
+    const rel = key.startsWith(stage) ? key.slice(stage.length) :
+      Path.relative(STAGE, path).split(Path.sep).join('/')
     if (rel.startsWith('.jostraca/') || rel.includes('/.jostraca/')) continue
     if (rel.startsWith('.sdk/log/')) continue
     out[rel] = content
