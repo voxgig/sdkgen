@@ -1764,15 +1764,15 @@ fn media_text(v: Value) ?[]const u8 {
 // Every response type a point declares, in model order.
 pub fn declared_media(point: Value) [][]const u8 {
     const res = h.getp(point, "response");
-    var types: std.ArrayList([]const u8) = .empty;
-    if (media_text(h.getp(res, "media"))) |m| types.append(h.A(), m) catch {};
+    var medias: std.ArrayList([]const u8) = .empty;
+    if (media_text(h.getp(res, "media"))) |m| medias.append(h.A(), m) catch {};
     const alts = h.getp(res, "alternatives");
     if (alts == .array) {
         for (alts.array.data.items) |alt| {
-            if (media_text(h.getp(alt, "media"))) |m| types.append(h.A(), m) catch {};
+            if (media_text(h.getp(alt, "media"))) |m| medias.append(h.A(), m) catch {};
         }
     }
-    return types.toOwnedSlice(h.A()) catch &.{};
+    return medias.toOwnedSlice(h.A()) catch &.{};
 }
 
 // The declared type a call names with ctrl.accept, in its declared spelling.

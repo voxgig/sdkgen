@@ -106,6 +106,7 @@ async function generateByTarget(spec: {
   const claims: Claims = { files: {}, once: [], injected: [], copies: [], scopes: [] }
   const docs: DocInputs = { written: new Set(), copied: [], docs: new Map() }
   let meta: any = undefined
+  let when: number | undefined = undefined
 
   const queue: Pass[] = ['']
   let passes = 0
@@ -119,6 +120,7 @@ async function generateByTarget(spec: {
     const gate: Gate = { pass, callsites: spec.callsites, targets, seen: false, deferred: new Set() }
     await runPass(spec, gate, (jres: any, root: any) => {
       spec.each(jres)
+      when = when ?? jres?.when
       for (const [list, paths] of Object.entries(jres?.files ?? {})) {
         if (Array.isArray(paths)) {
           (files[list] = files[list] ?? []).push(...paths)
@@ -140,7 +142,7 @@ async function generateByTarget(spec: {
     fs.writeFileSync(metapath, JSON.stringify(meta, null, 2))
   }
 
-  return { jres: { files, audit: () => audit }, claims, docs, passes }
+  return { jres: { files, when, audit: () => audit }, claims, docs, passes }
 }
 
 

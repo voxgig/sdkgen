@@ -9189,6 +9189,19 @@ describe('the secrets suite runs from a generated SDK', () => {
         const notready = null == clean.prepare ? null : clean.prepare(sdkroot)
         ok(null == notready, lane.target + ': ' + notready)
 
+        // The lua suite reaches the sekreto transport helper the Makefile
+        // compiles, as the lua secrets lane builds it; without a C compiler
+        // or the OpenSSL headers the lane skips rather than fails.
+        if ('lua' === lane.target) {
+          const built = run(toolchain('make')!, ['build'], sdkroot)
+          if (!built.ok &&
+            /a C compiler .* is needed|openssl\/\w+\.h(: No such file|' file not found)/.test(built.out)) {
+            return t.skip('lua: no C compiler or OpenSSL headers here to build the sekreto helper:\n' +
+              tail(built.out, 10))
+          }
+          ok(built.ok, 'lua: make build failed:\n' + tail(built.out))
+        }
+
         const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
         if (ran.unlaunchable) {
           return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
@@ -10552,7 +10565,7 @@ const README_LANES: {
     },
     entry: /^[^/]+_sdk\.lua$/,
     unloaded: /error loading module/,
-    refused: () => '```lua\nlocal client = MultifonClientSDK.test()\nlocal _, err = client:Planet():load({})\n' +
+    refused: () => '```lua\nlocal client = sdk.test()\nlocal _, err = client:Planet():load({})\n' +
       'if err then error(err) end\n```',
   },
   {
@@ -11906,6 +11919,14 @@ const TLS_UNPINNED: Record<string, string> = {
 const TLS_READY: Record<string, () => string | null> = {
   perl: () => probeOk(toolchain('perl')!, ['-MIO::Socket::SSL', '-e', '1'])
     ? null : 'HTTP::Tiny needs IO::Socket::SSL for https, and it is not installed here',
+  // The Makefile binds OpenSSL where the compiler finds its headers (macos
+  // keeps Homebrew's off the default paths); without them https is refused.
+  c: () => cHasHeaders(authProbeCc()!, ['openssl/ssl.h'])
+    ? null : 'the C transport needs the OpenSSL development headers for https',
+  // php -n loads no php.ini, so on a php whose openssl is an extension
+  // rather than built in (windows), the stream transport has no tls.
+  'php without curl': () => probeOk(toolchain('php')!, ['-n', '-r', 'exit(extension_loaded("openssl") ? 0 : 1);'])
+    ? null : 'PHP streams need the openssl extension for https, and php -n loads none here',
 }
 
 function tlsCertsMissing(): string | null {
@@ -11920,6 +11941,9 @@ function tlsCerts(dir: string): string {
   for (const [name, san] of [['local', 'IP:127.0.0.1,DNS:localhost'], ['other', 'DNS:elsewhere.example']]) {
     const made = run(toolchain('openssl')!, ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2',
       '-subj', '/CN=' + name, '-addext', 'subjectAltName=' + san,
+      // Apple's trust evaluation refuses a server certificate without the
+      // serverAuth purpose, as a real one always carries it.
+      '-addext', 'extendedKeyUsage=serverAuth',
       '-keyout', name + '.key', '-out', name + '.pem'], certs)
     ok(made.ok, 'openssl cannot make a test certificate:\n' + tail(made.out, 5))
   }
@@ -12178,7 +12202,8 @@ describe('probes driven through a generated SDK', () => {
     })
 
     test(name + ': the tls option pins a certificate or trusts an authority, and sends nothing past a refusal', async (t) => {
-      const missing = lane.ready() ?? tlsCertsMissing() ?? TLS_READY[lane.target]?.() ?? null
+      const missing = lane.ready() ?? tlsCertsMissing() ?? TLS_READY[name]?.() ??
+        TLS_READY[lane.target]?.() ?? null
       if (null != missing) return t.skip(missing)
       const unpinned = TLS_UNPINNED[lane.target]
       if (null == unpinned && null != lane.seam && lane.seam()) {
@@ -12219,7 +12244,9 @@ describe('probes driven through a generated SDK', () => {
       const outcomes = tlsOutcomes(ran.out)
       const expected = TLS_CASES.map((c) => null == unpinned && c.ok)
       deepStrictEqual(TLS_CASES.map((_c, i) => outcomes[i + 1]?.ok), expected,
-        name + ': ' + (unpinned ?? 'a case did not end as it should') + '\n' + tail(ran.out, 30))
+        name + ': ' + (unpinned ?? 'a case did not end as it should') + '\n' +
+        ran.out.split('\n').filter((line) => line.includes('tls-probe:')).join('\n') + '\n' +
+        tail(ran.out, 30))
       const seen = [local, other].flatMap((s) => Fs.readFileSync(s.log, 'utf8').split('\n'))
         .map((line) => /\/cat\/t(\d+)/.exec(line)?.[1]).filter((i) => null != i).map(Number)
       deepStrictEqual(seen.sort(), expected.map((e, i) => e ? i + 1 : 0).filter((i) => 0 < i),
@@ -13088,7 +13115,8 @@ const CANCEL_COMMAND: Partial<Record<keyof typeof PAGING_STREAMING_TESTS,
 // the one test binary the cancel tests live in reports each of them passing.
 const CANCEL_PASSED: Partial<Record<keyof typeof PAGING_STREAMING_TESTS,
   (out: string, name: string) => boolean>> = {
-  zig: (out, name) => /\b4 pass \(4 total\)/.test(out) && !out.includes(name + "' failed"),
+  zig: (out, name) => /\b4 pass \(4 total\)/.test(out.replace(/\x1b\[[0-9;]*m/g, '')) &&
+    !out.includes(name + "' failed"),
 }
 
 

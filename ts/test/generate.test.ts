@@ -1231,8 +1231,9 @@ describe('generate', () => {
       }
       process.chdir(tmp)
       const out = await generate(['go', 'php'], undefined, "main: kit: target: &: publish: version: '1.5.0'")
+      const named = Object.keys(out).filter((k) => /VERSION|LICENSE/.test(k)).join(', ')
       for (const t of ['go', 'php']) {
-        strictEqual(out[t + '/VERSION'], '1.5.0\n', t)
+        strictEqual(out[t + '/VERSION'], '1.5.0\n', t + ' (generated: ' + named + ')')
         strictEqual(out[t + '/LICENSE'], out['LICENSE'], t)
       }
     }

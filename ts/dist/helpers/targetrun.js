@@ -99,6 +99,7 @@ async function generateByTarget(spec) {
     const claims = { files: {}, once: [], injected: [], copies: [], scopes: [] };
     const docs = { written: new Set(), copied: [], docs: new Map() };
     let meta = undefined;
+    let when = undefined;
     const queue = [''];
     let passes = 0;
     while (0 < queue.length) {
@@ -109,6 +110,7 @@ async function generateByTarget(spec) {
         const gate = { pass, callsites: spec.callsites, targets, seen: false, deferred: new Set() };
         await runPass(spec, gate, (jres, root) => {
             spec.each(jres);
+            when = when ?? jres?.when;
             for (const [list, paths] of Object.entries(jres?.files ?? {})) {
                 if (Array.isArray(paths)) {
                     (files[list] = files[list] ?? []).push(...paths);
@@ -127,7 +129,7 @@ async function generateByTarget(spec) {
     if (1 < passes && null != meta) {
         fs.writeFileSync(metapath, JSON.stringify(meta, null, 2));
     }
-    return { jres: { files, audit: () => audit }, claims, docs, passes };
+    return { jres: { files, when, audit: () => audit }, claims, docs, passes };
 }
 // Its own frame, so nothing of the pass's tree outlives it on the caller's.
 async function runPass(spec, gate, take) {

@@ -25,6 +25,13 @@ public static partial class SdkUtility
         err ??= ctx.MakeError("unknown", "unknown error");
 
         var errmsg = err.Message;
+        // .NET's transport exceptions end in "see inner exception", so the
+        // chain's messages follow: a refused certificate names its reason.
+        for (var inner = err is ProjectNameError ? null : err.InnerException;
+            inner != null; inner = inner.InnerException)
+        {
+            errmsg += " (" + inner.Message + ")";
+        }
         var msg = "ProjectNameSDK: " + opname + ": " + errmsg;
 
         result.Err = null;

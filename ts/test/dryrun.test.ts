@@ -191,8 +191,10 @@ describe('a dry generate through makeBuild', () => {
     await built(fs, false, namedEntity('comet'))
 
     const out = (rel: string) => Path.join(STAGE, ...rel.split('/'))
+    // memfs keys its tree with forward slashes whatever the platform joins with.
+    const posix = (p: string) => p.split('\\').join('/')
     const generated = Object.keys(vol.toJSON())
-    const gone = generated.find((p) => p.endsWith('.ts') && p.includes(Path.join(STAGE, 'ts', 'src')))
+    const gone = generated.find((p) => p.endsWith('.ts') && posix(p).includes(posix(Path.join(STAGE, 'ts', 'src'))))
     ok(null != gone, 'the fixture generated no ts source')
     fs.unlinkSync(gone)
     fs.appendFileSync(out('ts/package.json'), '\n// local edit\n')

@@ -42,6 +42,15 @@ jobs:
       with:
         node-version: ${{ matrix.node-version }}
 
+    # Homebrew keeps OpenSSL off the compiler's default paths, and the c,
+    # cpp, lua and ocaml secrets helpers include its headers.
+    - name: OpenSSL on the compiler path (macOS)
+      if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        echo "CPATH=$(brew --prefix openssl@3)/include" >> "$GITHUB_ENV"
+        echo "LIBRARY_PATH=$(brew --prefix openssl@3)/lib" >> "$GITHUB_ENV"
+
     # The pins and setups are voxgig/struct's, whose CI builds the same
     # languages.
     - name: Python

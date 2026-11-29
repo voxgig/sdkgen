@@ -2806,6 +2806,40 @@ defmodule ProjectName.Utility do
     end
   end
 
+  # A certificate's validity against the clock, read off its own fields:
+  # public_key's path validation is not asked about a self-signed peer.
+  defp cert_in_date?({:OTPCertificate, tbs, _, _}) do
+    {:Validity, not_before, not_after} = elem(tbs, 5)
+    now = :calendar.datetime_to_gregorian_seconds(:calendar.universal_time())
+    asn1_seconds(not_before) <= now and now <= asn1_seconds(not_after)
+  end
+
+  defp asn1_seconds({kind, chars}) do
+    text = List.to_string(chars)
+
+    {year, rest} =
+      case kind do
+        :utcTime ->
+          {yy, rest} = String.split_at(text, 2)
+          yy = String.to_integer(yy)
+          {if(yy < 50, do: 2000 + yy, else: 1900 + yy), rest}
+
+        :generalTime ->
+          {yyyy, rest} = String.split_at(text, 4)
+          {String.to_integer(yyyy), rest}
+      end
+
+    <<mo::binary-2, d::binary-2, h::binary-2, mi::binary-2, tail::binary>> = rest
+    sec = case tail do
+      <<ss::binary-2, _::binary>> -> String.to_integer(ss)
+      _ -> 0
+    end
+
+    :calendar.datetime_to_gregorian_seconds(
+      {{year, String.to_integer(mo), String.to_integer(d)}, {String.to_integer(h), String.to_integer(mi), sec}}
+    )
+  end
+
   # :httpc takes no pin, so the certificate is read first by a handshake
   # that sends nothing (verified against the ca where one is given) and
   # compared with the pin; the request's own handshake then trusts exactly
@@ -2813,12 +2847,19 @@ defmodule ProjectName.Utility do
   defp tls_options(fullurl, trust, bound) do
     uri = URI.parse(fullurl)
     host = String.to_charlist(uri.host)
-    address? = match?({:ok, _}, :inet.parse_address(host))
+    address = :inet.parse_address(host)
+    address? = match?({:ok, _}, address)
+
+    match = [match_fun: :public_key.pkix_verify_hostname_match_fun(:https)]
 
     common = [
       server_name_indication: if(address?, do: :disable, else: host),
-      customize_hostname_check: [match_fun: :public_key.pkix_verify_hostname_match_fun(:https)]
+      customize_hostname_check: match
     ]
+
+    # The name the certificate must carry: the address, where the host is one,
+    # which Erlang's own check leaves out once SNI is off.
+    reference = if address?, do: [ip: elem(address, 1)], else: [dns_id: host]
 
     authority =
       for {:Certificate, der, _} <- :public_key.pem_decode(trust.ca), do: der
@@ -2832,8 +2873,33 @@ defmodule ProjectName.Utility do
       end
     end
 
+    # Erlang refuses a self-signed peer outright, anchor or not, and asks
+    # nothing more about it: one that is an anchor itself is accepted once its
+    # dates and its name pass, since the usual checks never reach it.
+    trusted = fn anchors ->
+      named = fn cert -> :public_key.pkix_verify_hostname(cert, reference, match) end
+
+      {fn cert, event, state ->
+         case event do
+           {:bad_cert, :selfsigned_peer} ->
+             cond do
+               :public_key.pkix_encode(:OTPCertificate, cert, :otp) not in anchors -> {:fail, event}
+               not cert_in_date?(cert) -> {:fail, {:bad_cert, :cert_expired}}
+               not named.(cert) -> {:fail, {:bad_cert, :hostname_check_failed}}
+               true -> {:valid, state}
+             end
+
+           {:bad_cert, _} -> {:fail, event}
+           {:extension, _} -> {:unknown, state}
+           :valid -> {:valid, state}
+           :valid_peer -> if named.(cert), do: {:valid, state}, else: {:fail, {:bad_cert, :hostname_check_failed}}
+         end
+       end, []}
+    end
+
     verified = fn anchors ->
-      [verify: :verify_peer, cacerts: anchors, partial_chain: anchored.(anchors)] ++ common
+      [verify: :verify_peer, cacerts: anchors, partial_chain: anchored.(anchors), verify_fun: trusted.(anchors)] ++
+        common
     end
 
     cond do
@@ -2932,22 +2998,59 @@ defmodule ProjectName.Utility do
     String.downcase(to_string(name)) in @credential_headers or clean_secret(ctx, name, value) == true
   end
 
+  # Verification is on whatever the runtime's default: OTP before 26 sent an
+  # https request unverified unless told otherwise, so the system store is
+  # named where the runtime can read it (OTP 25 and later).
+  defp default_tls(fullurl) do
+    host = String.to_charlist(URI.parse(fullurl).host)
+    address? = match?({:ok, _}, :inet.parse_address(host))
+
+    try do
+      [
+        verify: :verify_peer,
+        cacerts: :public_key.cacerts_get(),
+        depth: 3,
+        server_name_indication: if(address?, do: :disable, else: host),
+        customize_hostname_check: [match_fun: :public_key.pkix_verify_hostname_match_fun(:https)]
+      ]
+    rescue
+      UndefinedFunctionError -> nil
+    end
+  end
+
   defp default_http_fetch(fullurl, fetchdef, trust) do
     Application.ensure_all_started(:inets)
     Application.ensure_all_started(:ssl)
 
     tls =
-      if trust != nil and String.starts_with?(String.downcase(fullurl), "https:"),
-        do: tls_options(fullurl, trust, S.getprop(fetchdef, "timeout")),
-        else: {:ok, nil}
+      cond do
+        not String.starts_with?(String.downcase(fullurl), "https:") -> {:ok, nil}
+        trust != nil -> tls_options(fullurl, trust, S.getprop(fetchdef, "timeout"))
+        true -> {:ok, default_tls(fullurl)}
+      end
 
     case tls do
       {:error, msg} -> {nil, msg}
-      {:ok, ssl} -> send_once(fullurl, fetchdef, ssl)
+      {:ok, ssl} -> send_once(fullurl, fetchdef, ssl, httpc_profile(trust))
     end
   end
 
-  defp send_once(fullurl, fetchdef, ssl) do
+  # httpc pools connections by host and port alone, so a trust of the
+  # client's own gets a profile of its own: a connection another trust (or
+  # none) opened is never reused under it, nor its under theirs.
+  defp httpc_profile(nil), do: :default
+
+  defp httpc_profile(trust) do
+    name = String.to_atom("projectname_tls_" <> Integer.to_string(:erlang.phash2({trust.pin, trust.ca})))
+
+    case :inets.start(:httpc, profile: name) do
+      {:ok, _} -> name
+      {:error, {:already_started, _}} -> name
+      _ -> name
+    end
+  end
+
+  defp send_once(fullurl, fetchdef, ssl, profile) do
 
     method =
       H.or_(S.getprop(fetchdef, "method"), "GET") |> to_string() |> String.downcase() |> String.to_atom()
@@ -3003,7 +3106,7 @@ defmodule ProjectName.Utility do
         if(is_number(bound) and bound > 0, do: [timeout: trunc(bound)], else: []) ++
         if ssl == nil, do: [], else: [ssl: ssl]
 
-    case :httpc.request(method, request, httpopts, body_format: :binary) do
+    case :httpc.request(method, request, httpopts, [body_format: :binary], profile) do
       {:ok, {{_v, status, _reason}, resp_headers, resp_body}} ->
         rh =
           Enum.reduce(resp_headers, S.jm([]), fn {k, v}, acc ->

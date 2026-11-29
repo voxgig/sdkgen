@@ -362,8 +362,14 @@ defmodule ProjectName.Feature.Secrets do
   # Upstream sekreto's contract since the registry was retired: a kind not
   # passed in `plugins` is unknown to this Sekreto, so the model's choice of
   # plugin groups IS the SDK's provider vocabulary.
+  # Config defines feature_plugins/1 only when a plugin group is declared, so
+  # the call is by name: a direct one would not compile without it.
   defp plugins do
-    defs = ProjectName.Config.feature_plugins("secrets")
+    config = ProjectName.Config
+    defs =
+      if Code.ensure_loaded?(config) and function_exported?(config, :feature_plugins, 1),
+        do: apply(config, :feature_plugins, ["secrets"]),
+        else: []
     if is_list(defs), do: defs, else: []
   end
 

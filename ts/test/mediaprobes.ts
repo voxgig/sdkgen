@@ -1450,7 +1450,7 @@ var printer_dummy: u8 = 0;
 fn report(i: usize, r: anytype) void {
     switch (r) {
         .ok => {},
-        .err => std.debug.print("media-probe: case {d}: error\n", .{i}),
+        .err => |e| std.debug.print("media-probe: case {d}: {s}\n", .{ i, e.msg }),
     }
 }
 
