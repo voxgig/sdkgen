@@ -39,3 +39,6 @@ main: kit: target: py: publish: {
     vault: { recipe: 'pypi', alias: 'pypi' }
   }
 }
+
+
+main: kit: target: py: make: unix: ['clean', 'publish']

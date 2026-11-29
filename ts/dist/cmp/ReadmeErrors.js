@@ -9,6 +9,7 @@ const opExample_1 = require("../helpers/opExample");
 const naming_1 = require("../helpers/naming");
 const exampleCall_1 = require("../helpers/exampleCall");
 const packageMeta_1 = require("../helpers/packageMeta");
+const optional_1 = require("../helpers/optional");
 const TS_ENTITY = (fence) => ({ call, op }) => `Entity operations reject on failure, so wrap them in \`try\` / \`catch\`:
 
 \`\`\`${fence}
@@ -208,16 +209,17 @@ _ = result
     c: {
         entity: (x) => {
             const { v, factory, arg } = (0, exampleCall_1.exampleParts)('c', x);
+            const vs = (0, naming_1.entityListVar)(v, 'c');
             const call = `${v}->vt->${x.op}(${v}, ${arg}, NULL, &err)`;
-            const ok = 'list' === x.op ? `    for (size_t i = 0; ${v}s[i]; i++) {
-        printf("%s\\n", voxgig_to_json(${v}s[i]->vt->data(${v}s[i], NULL)));
+            const ok = 'list' === x.op ? `    for (size_t i = 0; ${vs}[i]; i++) {
+        printf("%s\\n", voxgig_to_json(${vs}[i]->vt->data(${vs}[i], NULL)));
     }` : `    printf("%s\\n", voxgig_to_json(${v}->vt->data(${v}, NULL)));`;
             return `Entity operations set \`*err\` on failure, so check \`err\` after each call:
 
 \`\`\`c
 Entity* ${v} = ${factory};
 PNError* err = NULL;
-${'list' === x.op ? `Entity** ${v}s = ${call};` : `${call};`}
+${'list' === x.op ? `Entity** ${vs} = ${call};` : `${call};`}
 if (err) {
     fprintf(stderr, "${x.op} failed: %s\\n", err->msg);
 } else {
@@ -246,9 +248,10 @@ if (!voxgig_as_bool(getp(result, "ok"))) {
     cpp: {
         entity: (x) => {
             const { v, factory, arg } = (0, exampleCall_1.exampleParts)('cpp', x);
+            const vs = (0, naming_1.entityListVar)(v, 'cpp');
             const call = `${factory}->${x.op}(${arg}, Value::undef())`;
-            const body = 'list' === x.op ? `  std::vector<SdkEntityPtr> ${v}s = ${call};
-  for (const auto& ${v} : ${v}s) {
+            const body = 'list' === x.op ? `  std::vector<SdkEntityPtr> ${vs} = ${call};
+  for (const auto& ${v} : ${vs}) {
     std::cout << Struct::jsonify(${v}->data()) << std::endl;
   }` : `  SdkEntityPtr ${v} = ${call};
   std::cout << Struct::jsonify(${v}->data()) << std::endl;`;
@@ -283,8 +286,9 @@ if (!(getp(result, "ok") == Value(true))) {
     rust: {
         entity: (x) => {
             const { v, factory, arg } = (0, exampleCall_1.exampleParts)('rust', x);
-            const ok = 'list' === x.op ? `    Ok(${v}s) => {
-        for ${v} in &${v}s {
+            const vs = (0, naming_1.entityListVar)(v, 'rust');
+            const ok = 'list' === x.op ? `    Ok(${vs}) => {
+        for ${v} in &${vs} {
             println!("{:?}", ${v}.data(None));
         }
     }` : `    Ok(${v}) => println!("{:?}", ${v}.data(None)),`;
@@ -320,8 +324,9 @@ match client.direct(jo(vec![
     zig: {
         entity: (x) => {
             const { v, factory, arg } = (0, exampleCall_1.exampleParts)('zig', x);
-            const ok = 'list' === x.op ? `    .ok => |${v}s| {
-        for (${v}s) |${v}| {
+            const vs = (0, naming_1.entityListVar)(v, 'zig');
+            const ok = 'list' === x.op ? `    .ok => |${vs}| {
+        for (${vs}) |${v}| {
             std.debug.print("{s}\\n", .{h.stringify(${v}.asEntity().data(null))});
         }
     },` : ('remove' === x.op ? `    .ok => std.debug.print("removed\\n", .{}),` :
@@ -357,8 +362,9 @@ if (!(h.get_bool(result, "ok") orelse false)) {
     ocaml: {
         entity: (x) => {
             const { v, factory, arg } = (0, exampleCall_1.exampleParts)('ocaml', x);
-            const body = 'list' === x.op ? `   let ${v}s = ${factory}.e_list ${arg} Noval in
-   List.iter (fun e -> print_endline (stringify (e.e_data_get ()))) ${v}s` :
+            const vs = (0, naming_1.entityListVar)(v, 'ocaml');
+            const body = 'list' === x.op ? `   let ${vs} = ${factory}.e_list ${arg} Noval in
+   List.iter (fun e -> print_endline (stringify (e.e_data_get ()))) ${vs}` :
                 `   let ${v} = ${factory}.e_${x.op} ${arg} Noval in
    print_endline (stringify (${v}.e_data_get ()))`;
             return `Entity operations raise \`Sdk_error.E\` on failure, so wrap them in \`try\` ... \`with\`:
@@ -390,10 +396,11 @@ let result = Sdk_client.direct client (jo [
     perl: {
         entity: (x) => {
             const { v, factory, arg } = (0, exampleCall_1.exampleParts)('perl', x);
+            const vs = (0, naming_1.entityListVar)(v, 'perl');
             return `Entity operations die on failure, so wrap them in \`eval\` and check \`$@\`:
 
 \`\`\`perl
-my $${'list' === x.op ? v + 's' : v} = eval { ${factory}->${x.op}(${arg}) };
+my $${'list' === x.op ? vs : v} = eval { ${factory}->${x.op}(${arg}) };
 if (my $err = $@) {
     warn "${x.op} failed: $err";
 }
@@ -419,8 +426,9 @@ unless ($result->{ok}) {
     java: {
         entity: (x) => {
             const { v, factory, arg } = (0, exampleCall_1.exampleParts)('java', x);
-            const body = 'list' === x.op ? `    List<?> ${v}s = (List<?>) ${factory}.list(${arg}, null);
-    for (Object item : ${v}s) {
+            const vs = (0, naming_1.entityListVar)(v, 'java');
+            const body = 'list' === x.op ? `    List<?> ${vs} = (List<?>) ${factory}.list(${arg}, null);
+    for (Object item : ${vs}) {
         System.out.println(((SdkEntity) item).data());
     }` : `    SdkEntity ${v} = (SdkEntity) ${factory}.${x.op}(${arg}, null);
     System.out.println(${v}.data());`;
@@ -455,8 +463,9 @@ if (!Boolean.TRUE.equals(result.get("ok"))) {
     kotlin: {
         entity: (x) => {
             const { v, factory, arg } = (0, exampleCall_1.exampleParts)('kotlin', x);
-            const body = 'list' === x.op ? `    val ${v}s = ${factory}.list(${arg}, null) as List<*>
-    for (item in ${v}s) {
+            const vs = (0, naming_1.entityListVar)(v, 'kotlin');
+            const body = 'list' === x.op ? `    val ${vs} = ${factory}.list(${arg}, null) as List<*>
+    for (item in ${vs}) {
         println((item as SdkEntity).data())
     }` : `    val ${v} = ${factory}.${x.op}(${arg}, null) as SdkEntity
     println(${v}.data())`;
@@ -491,8 +500,9 @@ if (result["ok"] != true) {
     scala: {
         entity: (x) => {
             const { v, factory, arg } = (0, exampleCall_1.exampleParts)('scala', x);
-            const body = 'list' === x.op ? `    val ${v}s = ${factory}.list(${arg}, null).asInstanceOf[java.util.List[SdkEntity]]
-    ${v}s.forEach(item => println(item.data()))` :
+            const vs = (0, naming_1.entityListVar)(v, 'scala');
+            const body = 'list' === x.op ? `    val ${vs} = ${factory}.list(${arg}, null).asInstanceOf[java.util.List[SdkEntity]]
+    ${vs}.forEach(item => println(item.data()))` :
                 `    val ${v} = ${factory}.${x.op}(${arg}, null).asInstanceOf[SdkEntity]
     println(${v}.data())`;
             return `Entity operations throw a \`RuntimeException\` on failure, so wrap them in
@@ -610,11 +620,12 @@ if result.entries["ok"] != .bool(true) {
     elixir: {
         entity: (x) => {
             const { v, factory, arg } = (0, exampleCall_1.exampleParts)('elixir', x);
+            const vs = (0, naming_1.entityListVar)(v, 'elixir');
             const mod = `${x.model.const.Name}.Entity.${(0, exampleCall_1.entityName)(x.ent)}`;
             const args = '' === arg ? v : `${v}, ${arg}`;
-            const body = 'list' === x.op ? `  ${v}s = ${mod}.list(${args})
-  for i <- 0..(Voxgig.Struct.size(${v}s) - 1)//1 do
-    IO.puts(Voxgig.Struct.jsonify(${mod}.data_get(Voxgig.Struct.getelem(${v}s, i))))
+            const body = 'list' === x.op ? `  ${vs} = ${mod}.list(${args})
+  for i <- 0..(Voxgig.Struct.size(${vs}) - 1)//1 do
+    IO.puts(Voxgig.Struct.jsonify(${mod}.data_get(Voxgig.Struct.getelem(${vs}, i))))
   end` : `  ${v} = ${mod}.${x.op}(${args})
   IO.puts(Voxgig.Struct.jsonify(${mod}.data_get(${v})))`;
             return `Entity operations raise on failure, so wrap them in \`try\` / \`rescue\`:
@@ -700,6 +711,15 @@ const ReadmeErrors = (0, component_1.cmp)(function ReadmeErrors(props) {
 ## Error handling
 
 `);
+    // A target's own section, which a target from a package supplies.
+    const own = (0, optional_1.optionalComponent)(ctx$, target, 'ReadmeErrors');
+    if (own) {
+        own['ReadmeErrors']({
+            target, entity: ex && primaryOp ? ex : null, op: primaryOp,
+            idF: ex && primaryOp ? (0, opShape_1.entityIdField)(ex) : null, route: (0, opShape_1.directRoute)(model),
+        });
+        return;
+    }
     if (ex && primaryOp && lang.entity) {
         const eName = (0, exampleCall_1.entityName)(ex);
         const eLower = (0, naming_1.exampleVarName)(eName.toLowerCase(), origin);

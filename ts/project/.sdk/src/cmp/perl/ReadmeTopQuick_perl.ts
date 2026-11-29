@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, envName, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, envName, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -59,9 +59,9 @@ my $client = ${ctor};
     const idF = entityIdField(exampleEntity)
 
     if (opnames.includes('list')) {
-      Content(`# List all ${eName.toLowerCase()}s (an arrayref of entities, one per record; dies on error)
-my $${eVar}s = $client->${eName}->list${perlListArgs(exampleEntity)};
-for my $${eVar} (@$${eVar}s) {
+      Content(`# List all ${entityItemsPhrase(eName)} (an arrayref of entities, one per record; dies on error)
+my $${entityListVar(eVar, 'perl')} = $client->${eName}->list${perlListArgs(exampleEntity)};
+for my $${eVar} (@$${entityListVar(eVar, 'perl')}) {
     print $${eVar}->data_get->{id}, "\\n";
 }
 `)

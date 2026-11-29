@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, envName, opRequestShape, entityIdField, entityDataIdField, entityOps, elixirAccessor, entityCollection, exampleVarName, matchExampleItems, requiredItems, requestExampleItems, sendsId, fact, seriesList } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, envName, opRequestShape, entityIdField, entityDataIdField, entityOps, elixirAccessor, entityCollection, exampleVarName, matchExampleItems, requiredItems, requestExampleItems, sendsId, fact, seriesList, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -72,9 +72,9 @@ an entity's record.
 \`\`\`elixir
 try do
   ${eVar} = ${Name}.${eCall}(sdk)
-  ${eVar}s = ${Name}.Entity.${eName}.list(${eVar}${elixirListArgs(exampleEntity, Name)})
-  for i <- 0..(Voxgig.Struct.size(${eVar}s) - 1)//1 do
-    IO.puts(Voxgig.Struct.jsonify(${Name}.Entity.${eName}.data_get(Voxgig.Struct.getelem(${eVar}s, i))))
+  ${entityListVar(eVar, 'elixir')} = ${Name}.Entity.${eName}.list(${eVar}${elixirListArgs(exampleEntity, Name)})
+  for i <- 0..(Voxgig.Struct.size(${entityListVar(eVar, 'elixir')}) - 1)//1 do
+    IO.puts(Voxgig.Struct.jsonify(${Name}.Entity.${eName}.data_get(Voxgig.Struct.getelem(${entityListVar(eVar, 'elixir')}, i))))
   end
 rescue
   err -> IO.puts("list failed: " <> inspect(err))

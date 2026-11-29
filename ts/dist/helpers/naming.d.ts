@@ -29,6 +29,8 @@ declare function phpEntityAccessor(Name: string): string;
  */
 declare function entityCacheField(name: string): string;
 declare function exampleVarName(name: string, lang: string): string;
+declare function entityItemsPhrase(name: string): string;
+declare function entityListVar(name: string, lang: string): string;
 declare function prefixLeadingDigit(s: string): string;
 declare function jsProp(obj: string, name: string): string;
 declare function jsKey(name: string): string;
@@ -36,4 +38,4 @@ declare function jsQuote(s: string): string;
 declare function luaKey(name: string): string;
 declare function luaString(s: string): string;
 declare function jsOptProp(obj: string, name: string): string;
-export { isReservedName, safeVarName, exampleVarName, phpEntityAccessor, entityCacheField, isRbCoreConstant, isRbSdkConstant, rbSafeTypeName, isSwiftSdkType, swiftSafeTypeName, isPhpReservedType, isPhpSdkClass, phpSafeTypeName, isTsReservedType, isTsSdkType, tsSafeTypeName, isElixirReservedType, elixirSafeTypeName, elixirTypeNames, elixirTypeName, elixirAccessorNames, elixirAccessor, tsTypeName, rbTypeName, phpTypeName, swiftTypeName, jsProp, jsOptProp, jsKey, jsQuote, luaKey, luaString, prefixLeadingDigit, };
+export { isReservedName, safeVarName, exampleVarName, entityItemsPhrase, entityListVar, phpEntityAccessor, entityCacheField, isRbCoreConstant, isRbSdkConstant, rbSafeTypeName, isSwiftSdkType, swiftSafeTypeName, isPhpReservedType, isPhpSdkClass, phpSafeTypeName, isTsReservedType, isTsSdkType, tsSafeTypeName, isElixirReservedType, elixirSafeTypeName, elixirTypeNames, elixirTypeName, elixirAccessorNames, elixirAccessor, tsTypeName, rbTypeName, phpTypeName, swiftTypeName, jsProp, jsOptProp, jsKey, jsQuote, luaKey, luaString, prefixLeadingDigit, };

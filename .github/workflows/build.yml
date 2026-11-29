@@ -60,3 +60,33 @@ jobs:
     - run: npm ci
     - run: npm run build
     - run: npm run textguard
+
+  # Generated ts, js, go, csharp, rust and java projects built, tested and
+  # cleaned by their own Makefile recipes, run as plain commands with no
+  # shell. Their whole suites read the corpus a project carries, which
+  # create-sdkgen publishes.
+  recipes:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: ts
+        shell: bash
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+    - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+      with:
+        node-version: 24.x
+    - run: npm ci
+    - run: npm run build
+    - name: Fetch the project corpus
+      run: |
+        mkdir -p "$RUNNER_TEMP/csg"
+        cd "$RUNNER_TEMP/csg"
+        npm pack @voxgig/create-sdkgen
+        tar -xzf voxgig-create-sdkgen-*.tgz
+        echo "SDKGEN_PROJECT_CORPUS=$RUNNER_TEMP/csg/package/project/standard/.sdk/test/test.json" >> "$GITHUB_ENV"
+    - run: node --test --test-name-pattern="make build, test and clean run as plain commands" dist-test/generatedcompile.test.js

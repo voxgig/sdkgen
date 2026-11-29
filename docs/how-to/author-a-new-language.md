@@ -103,8 +103,11 @@ README: `ReadmeTopQuick_<lang>`, `ReadmeTopTest_<lang>`,
 These replace or extend a shared default, so a target without them gets
 the default and no warning: `ReadmeModel_<lang>` and
 `ReadmeFeatures_<lang>` replace the README's model summary and features
-section, and `AgentGuide_<lang>` adds a section to the target's agent
-guide.
+section, `AgentGuide_<lang>` adds a section to the target's agent
+guide, and `ReadmeErrors_<lang>` writes the error handling section, which
+otherwise shows code only for a bundled target. It receives the target,
+the example `entity` with its `op` and `idF` (null when no entity has an
+operation) and the `route` a `direct()` example calls.
 
 Each is a file `<Name>_<lang>.ts` in the target's components folder,
 exporting a component named `<Name>`, with one exception.

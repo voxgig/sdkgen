@@ -6,6 +6,7 @@ const component_1 = require("../helpers/component");
 const facts_1 = require("../helpers/facts");
 const surface_1 = require("../helpers/surface");
 const types_1 = require("../types");
+const Skill_1 = require("./Skill");
 const AgentGuideContent_1 = require("./AgentGuideContent");
 const AgentGuideTopIntro = (0, component_1.cmp)(function AgentGuideTopIntro(props) {
     const { Name, model, targets } = props.s;
@@ -157,6 +158,7 @@ const AgentGuideTop = (0, component_1.cmp)(function AgentGuideTop(props) {
     (0, jostraca_1.File)({ name: 'CLAUDE.md' }, () => {
         (0, jostraca_1.Content)((0, AgentGuideContent_1.claudePointer)(`${Name} SDK`));
     });
+    (0, Skill_1.Skill)({ targets: targets.filter((t) => 'sdk' === (0, surface_1.surfaceOf)(t)) });
     ctx$.log?.info?.({ point: 'generate-agentguide-top', note: 'name:' + Name });
 });
 exports.AgentGuideTop = AgentGuideTop;

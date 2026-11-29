@@ -322,6 +322,16 @@ The items as a series: `a`, `a and b`, `a, b, and c`. Each language's quick
 start heads its step over the entity's writes with it, naming only the
 operations the entity has.
 
+### `entityItemsPhrase(name) → string` and `entityListVar(name, lang) → string`
+
+The two forms a document uses for more than one entity, so that no
+generated text appends `s` to an entity name. `entityItemsPhrase('Status')`
+is `the Status items`, for prose such as a comment over a `list` call.
+`entityListVar(itemVar, lang)` names the variable that holds a `list`
+result, from the variable for one of its items: `statusList` in the
+camel-case languages, `status_list` in the snake-case ones and
+`status-list` in Clojure.
+
 ### `directRoute(model) → DirectRoute`
 
 The route a `direct()` or `prepare()` example calls, as `{ path, method,

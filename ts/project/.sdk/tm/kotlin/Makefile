@@ -20,7 +20,7 @@ clean:
 # argv:
 #   boru vault exec --for=github=<alias> -- make publish
 # boru `--dry-run` injects a filler token we detect to rehearse (no tag/push).
-VERSION := $(shell cat VERSION)
+VERSION = $(shell cat VERSION)
 TAG := RELEASETAG
 BORU_DRY_RUN_FILLER := BORU-DRY-RUN-FILLER-NOT-A-REAL-SECRET
 publish:

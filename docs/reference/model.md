@@ -328,6 +328,7 @@ files in `ts/project/.sdk/model/target/`:
 | `phase.<name>.active` | boolean | `true` | Switch a standard generation phase off (see below). |
 | `feature.trim` | boolean | `true` | Whether `target add` trims feature source to the model's selection. `false` keeps the complete set (see below). |
 | `feature.fullset` | string[] | `[]` | Templates that only compile with the COMPLETE feature set (the cross-feature test suite), as paths under the target template root. Dropped whenever the set is trimmed. |
+| `make.unix` | string[] | `[]` | The target Makefile's phony recipes that need a Unix shell. The README names them under "On Windows". A guard test derives the same list from each bundled Makefile and fails when the two differ. |
 | `output.path` | string | `''` | Generate this target into ANOTHER repo (see below). `''` is the ordinary `<sdk-repo>/<target>/`. |
 | `output.root` | boolean | `false` | Generate this target at the project root instead of `<project>/<target>/` (see [below](#generating-at-the-project-root-outputroot)). |
 | `output.repo` | string | `''` | `'<org>/<repo>'` for that other repo, so the target's manifest homepage, repository and bugs links and its install text point there and not at the SDK's own repo. The SDK repo's root README and agent guide link the target there, and name it without a link when this is `''`. |

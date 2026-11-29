@@ -43,3 +43,6 @@ main: kit: target: swift: feature: {
   trim: true
   fullset: ['Tests/ProjectNameSDKTests/FeatureTest.swift']
 }
+
+
+main: kit: target: swift: make: unix: ['publish']

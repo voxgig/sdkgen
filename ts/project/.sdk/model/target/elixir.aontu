@@ -39,3 +39,6 @@ main: kit: target: elixir: publish: {
     vault: { recipe: 'hex', alias: 'hex' }
   }
 }
+
+
+main: kit: target: elixir: make: unix: ['clean']

@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, canonKey, canonScalarKey, entityIdField, entityOps, matchExampleItems, requestExampleItems, fact } from '@voxgig/sdkgen'
+import { cmp, each, Content, canonKey, canonScalarKey, entityIdField, entityOps, matchExampleItems, requestExampleItems, fact, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -146,8 +146,8 @@ my $${eVar} = $client->${entity.Name}->load(${loadArg});
 
 \`\`\`perl
 # an arrayref of entities, one per record; data_get reads each record
-my $${eVar}s = $client->${entity.Name}->list${perlListArgs(entity)};
-print $_->data_get->{id}, "\\n" for @$${eVar}s;
+my $${entityListVar(eVar, 'perl')} = $client->${entity.Name}->list${perlListArgs(entity)};
+print $_->data_get->{id}, "\\n" for @$${entityListVar(eVar, 'perl')};
 \`\`\`
 
 `)

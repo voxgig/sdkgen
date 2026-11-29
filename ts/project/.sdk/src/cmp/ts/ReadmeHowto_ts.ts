@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, entityIdField, entityDataIdField, pickExampleEntity, exampleVarName, jsKey, requiredItems, matchExampleItems, jsProp, requestExampleItems, envLocalAt, cdTarget, fact, directRoute } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, entityIdField, entityDataIdField, pickExampleEntity, exampleVarName, jsKey, requiredItems, matchExampleItems, jsProp, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -61,9 +61,9 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   // The op-driven example lines, shown only when the SDK has an entity op.
   // A direct()-only SDK (no ops anywhere) shows a direct() test call instead.
   const testModeExample = 'list' === primaryOp
-    ? `const ${eVar}s = await client.${eName}().list(${testCallArg})
-// ${eVar}s is an array of ${eName} entities, one per mock record
-console.log(${eVar}s.map((${eVar}) => ${eVar}.data()))`
+    ? `const ${entityListVar(eVar, 'ts')} = await client.${eName}().list(${testCallArg})
+// ${entityListVar(eVar, 'ts')} is an array of ${eName} entities, one per mock record
+console.log(${entityListVar(eVar, 'ts')}.map((${eVar}) => ${eVar}.data()))`
     : primaryOp
     ? `const ${eVar} = await client.${eName}().${primaryOp}(${testCallArg})
 // ${eVar} is the ${eName} entity; .data() reads its mock record

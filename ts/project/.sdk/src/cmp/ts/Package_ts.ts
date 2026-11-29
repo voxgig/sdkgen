@@ -77,7 +77,7 @@ const Package = cmp(async function Package(props: any) {
     type: 'commonjs',
     types: `dist/${SdkName}SDK.d.ts`,
 
-    files: ['dist', '!dist/**/*.tsbuildinfo', 'src', 'README.md', 'REFERENCE.md'],
+    files: ['dist', '!dist/**/*.tsbuildinfo', 'src', '!src/**/AGENTS.md', '!src/**/CLAUDE.md', 'README.md', 'REFERENCE.md', 'SKILL.md'],
     scripts: {
       ...(hasLiveScenarios(model) ? {
         'test:live': 'npm run build && node ' +

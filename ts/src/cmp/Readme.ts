@@ -5,7 +5,9 @@ import { cmp } from '../helpers/component'
 
 import { ReadmeIntro } from './ReadmeIntro'
 import { ReadmeInstall } from './ReadmeInstall'
+import { ReadmeShell } from './ReadmeShell'
 import { ReadmeQuick } from './ReadmeQuick'
+import { ReadmeAgentSetup } from './ReadmeAgentSetup'
 import { ReadmeErrors } from './ReadmeErrors'
 import { ReadmeStation } from './ReadmeStation'
 import { ReadmeModel } from './ReadmeModel'
@@ -25,6 +27,8 @@ const Readme = cmp(function Readme(props: any) {
 
     ReadmeIntro({ target })
     ReadmeInstall({ target })
+    ReadmeShell({ target })
+    ReadmeAgentSetup({ targets: [target] })
     ReadmeQuick({ target })
     ReadmeStation({ target })
     ReadmeErrors({ target })

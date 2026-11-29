@@ -45,3 +45,6 @@ main: kit: target: java: feature: {
   trim: true
   fullset: ['test/FeatureTest.java']
 }
+
+
+main: kit: target: java: make: unix: ['publish']

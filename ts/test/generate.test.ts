@@ -1353,7 +1353,8 @@ describe('generate', () => {
     // The language docs print the spec's entity text as written until the copy
     // wave; the project's own link stays, and dangles.
     deepStrictEqual(docBreaks(warnings).filter((w: any) => !w.file.startsWith('ts/'))
-      .map((w: any) => w.point + ' ' + w.file + ' ' + w.note), ['doc-link-dangling README.md notes.md'])
+      .map((w: any) => w.point + ' ' + w.file + ' ' + w.note),
+      ['doc-link-dangling README.md notes.md', 'doc-link-dangling SKILL.md notes.md'])
     const readme = out['README.md']
     deepStrictEqual(wellFormed(readme), [])
     const row = readme.split('\n').find((line: string) => line.startsWith('| **Planet** |')) || ''
@@ -4759,8 +4760,9 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
     const out = await generate(['ts', 'js'])
 
     for (const [target, wanted] of [
-      ['ts', ['dist', '!dist/**/*.tsbuildinfo', 'src', 'README.md', 'REFERENCE.md']],
-      ['js', ['src', 'README.md', 'REFERENCE.md']],
+      ['ts', ['dist', '!dist/**/*.tsbuildinfo', 'src', '!src/**/AGENTS.md', '!src/**/CLAUDE.md',
+        'README.md', 'REFERENCE.md', 'SKILL.md']],
+      ['js', ['src', '!src/**/AGENTS.md', '!src/**/CLAUDE.md', 'README.md', 'REFERENCE.md', 'SKILL.md']],
     ] as [string, string[]][]) {
       const manifest = findFile(out, target + '/package.json')
       ok(null != manifest, target + ': no package.json generated')
@@ -4770,7 +4772,7 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
         target + ': package.json has no `files` entry — npm would publish ' +
         'the test suite and build scaffolding')
       deepStrictEqual(pkg.files, wanted, target + ': unexpected `files` entry')
-      for (const doc of ['README.md', 'REFERENCE.md']) {
+      for (const doc of ['README.md', 'REFERENCE.md', 'SKILL.md']) {
         ok(null != out[target + '/' + doc],
           target + ': `files` lists a ' + doc + ' that is not generated')
       }
@@ -6948,6 +6950,63 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
         'rust: feature/mod.rs declares ' + unselected + ', which the model ' +
         'never selected — the crate will not compile without its source')
     }
+  })
+
+
+  // A skill per SDK follows agentskills.io: name and description frontmatter.
+  test('every target: a SKILL.md beside it and one at the root, naming each operation', async () => {
+    const out = await generate(sdkTargets())
+    const skills = ['SKILL.md', ...sdkTargets().map((t: string) => t + '/SKILL.md')]
+    for (const path of skills) {
+      const text = out[path]
+      ok(null != text, path + ': not generated')
+      const front = /^---\nname: (.+)\ndescription: (.+)\n---\n/.exec(text)
+      ok(null != front, path + ': no name and description frontmatter:\n' + text.slice(0, 200))
+      const name = front![1]
+      ok(/^[a-z0-9]+(-[a-z0-9]+)*$/.test(name) && name.length <= 64, path + ': name ' + name)
+      const description = JSON.parse(front![2])
+      ok(0 < description.length && description.length <= 1024, path + ': description length')
+      ok(text.includes('### Planet') && /\| `remove` \| DELETE \| `\/planet\/\{id\}` \|/.test(text),
+        path + ': the Planet operations are not listed')
+    }
+    strictEqual(new Set(skills.map((p) => /^name: (.+)$/m.exec(out[p])![1])).size, skills.length,
+      'two skills share a name')
+  })
+
+
+  // The prompt names how to install the SDK and how to build its test client.
+  test('every target: its README and the root README carry a setup prompt for an agent', async () => {
+    const out = await generate(sdkTargets())
+    const prompt = (doc: string) => {
+      const at = out[doc].indexOf('## Set up with a coding agent')
+      ok(-1 < at, doc + ': no agent setup section')
+      return out[doc].slice(at, out[doc].indexOf('\n```\n', at))
+    }
+    for (const target of sdkTargets()) {
+      const own = prompt(target + '/README.md')
+      ok(/\n```text\n/.test(own), target + ': the prompt is not a text block')
+      ok(/(install it with `[^`]+`|install it from the release tag)/i.test(own), target + ': no install step')
+      ok(/test client is `[^`]+`/.test(own), target + ': no test constructor:\n' + own)
+      ok(/Entity operations return the entity/.test(own), target + ': the entity contract')
+    }
+    const root = prompt('README.md')
+    strictEqual((root.match(/^- /gm) ?? []).length, sdkTargets().length, 'the root prompt lists each SDK')
+  })
+
+
+  // Grammatical plurals cannot be derived from a name, so no document forms one.
+  test('every target: no document pluralises an entity name', async () => {
+    const plural = ['entity', 'status', 'company', 'settings']
+    const out = await generate(sdkTargets(), undefined, plural.map(namedEntity).join(''))
+    const docs = Object.keys(out).filter((path: string) => path.endsWith('.md'))
+    for (const target of sdkTargets()) {
+      ok(docs.some((path: string) => path.startsWith(target + '/') && out[path].includes('Entity')),
+        target + ': no document names the Entity entity, so nothing is checked')
+    }
+    const formed = new RegExp('\\b(' + plural.join('|') + ')(s|_s)\\b', 'i')
+    const found = docs.flatMap((path: string) => out[path].split('\n')
+      .filter((line: string) => formed.test(line)).map((line: string) => path + ': ' + line.trim()))
+    deepStrictEqual(found, [], 'a document pluralises an entity name')
   })
 
 

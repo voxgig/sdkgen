@@ -255,7 +255,7 @@ function primaryOpCall(lang, eName, eLower, op, idF, ent) {
         arg = arg + ', nil';
     }
     const expr = `${factory}${sep}${method}(${arg})`;
-    const resultVar = isList ? eLower + 's' : eLower;
+    const resultVar = isList ? (0, naming_1.entityListVar)(eLower, lang) : eLower;
     return { expr, resultVar, isVoid: 'remove' === op };
 }
 //# sourceMappingURL=opExample.js.map

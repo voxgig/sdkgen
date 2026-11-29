@@ -24,7 +24,7 @@ clean:
 #   boru vault exec --for=gem=<alias> --for=github=<alias> -- make publish
 # boru `--dry-run` injects a filler token we detect to rehearse (build only, no
 # push/tag). set -e + tag-last: a failed push never leaves a tag behind.
-VERSION := $(shell sed -nE 's/.*\.version *= *"([^"]+)".*/\1/p' *.gemspec | head -1)
+VERSION = $(shell sed -nE 's/.*\.version *= *"([^"]+)".*/\1/p' *.gemspec | head -1)
 TAG := RELEASETAG
 BORU_DRY_RUN_FILLER := BORU-DRY-RUN-FILLER-NOT-A-REAL-SECRET
 publish: test

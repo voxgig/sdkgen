@@ -10,7 +10,8 @@ const types_1 = require("../types");
 // Targets where station.connect(SDK) is the idiomatic binding; everything
 // else uses inverted binding through the SDK's own constructor.
 const CONNECT_TARGETS = ['ts', 'js', 'py', 'rb', 'php', 'lua', 'perl'];
-const SELF_REGISTER_TARGETS = ['ts', 'js', 'go', 'py', 'rb', 'php', 'lua', 'perl', 'elixir', 'clojure'];
+// The targets whose Main emits the load-time registration (a MainStation fragment).
+const SELF_REGISTER_TARGETS = ['ts', 'js'];
 const ERROR_CATALOG_URL = 'https://github.com/voxgig/sdkgen/blob/main/docs/reference/station-errors.md';
 const ReadmeStation = (0, component_1.cmp)(function ReadmeStation(props) {
     const { target } = props;
@@ -66,9 +67,10 @@ code. That is what the \`package\` key above is for — it names the module
 for station to load, since nothing else in this example would execute
 it. An application that imports this SDK for its types anyway can drop
 the key: that import is itself the bootstrap.`
-        : `In this language an import runs no code, so register the factory
-once at startup — \`Station.provide('${slug}', ...)\`, one line — and
-every other line of configuration stays in \`station.json\`.`}
+        : `Loading this package does not register it with the station
+library, so register the factory once at startup —
+\`Station.provide('${slug}', ...)\`, one line — and every other line of
+configuration stays in \`station.json\`.`}
 
 A second instance of the same API is one more key — \`"${slug}$test"\`
 beside \`"${slug}"\` — and \`station.sdk('${slug}$test')\` returns it.

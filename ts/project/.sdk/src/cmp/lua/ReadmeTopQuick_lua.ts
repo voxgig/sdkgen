@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, envName, canonKey, canonScalarKey, entityIdField, opRequestShape, safeVarName, exampleVarName, luaKey, listMatchArg, matchExampleItems, litString, entityOps, fact } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, envName, canonKey, canonScalarKey, entityIdField, opRequestShape, safeVarName, exampleVarName, luaKey, listMatchArg, matchExampleItems, litString, entityOps, fact, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -62,10 +62,10 @@ local client = ${ctor}
     let hasCall = false
 
     if (opnames.includes('list')) {
-      Content(`-- List all ${eName.toLowerCase()}s (an array of entities, one per record; err on failure)
-local ${eVar}s, err = client:${eName}():list(${listMatchArg('lua', exampleEntity)})
+      Content(`-- List all ${entityItemsPhrase(eName)} (an array of entities, one per record; err on failure)
+local ${entityListVar(eVar, 'lua')}, err = client:${eName}():list(${listMatchArg('lua', exampleEntity)})
 if err then error(err) end
-for _, ${eVar} in ipairs(${eVar}s) do
+for _, ${eVar} in ipairs(${entityListVar(eVar, 'lua')}) do
   print(json.encode(${eVar}:data_get()))
 end
 `)
