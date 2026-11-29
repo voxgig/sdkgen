@@ -1,13 +1,20 @@
 
-import { Content } from 'jostraca'
+import { Content, each } from 'jostraca'
 import { cmp } from '../helpers/component'
 
-import { KIT } from '../types'
+import { KIT, getModelPath } from '../types'
 import { fact } from '../helpers/facts'
 import { isAuthActive } from '../utility'
 import {
   installCommand, isPublished, originName, repoInfo,
 } from '../helpers/packageMeta'
+import { entityOps } from '../helpers/opShape'
+import { seriesList, wrapText } from '../helpers/text'
+
+
+// Targets whose operations return their result as a plain value: lean has no
+// entity layer, so there is no instance to return.
+const VALUE_RESULT_ORIGINS = ['lean']
 
 
 // Each target's test-mode constructor, as its README's test mode section writes it.
@@ -60,6 +67,30 @@ function cap(s: string): string {
 }
 
 
+function returnsEntity(model: any, name: string): boolean {
+  return !VALUE_RESULT_ORIGINS.includes(originName(model, name))
+}
+
+
+// Whether an active entity carries an operation a test can call.
+function hasEntityOp(model: any): boolean {
+  const entity = getModelPath(model, `main.${KIT}.entity`) || {}
+  return each(entity).some((e: any) => e && e.active !== false && 0 < entityOps(e).length)
+}
+
+
+// What an entity operation returns, in the targets named.
+function resultSentence(model: any, targets: any[]): string {
+  const values = targets.filter((t: any) => !returnsEntity(model, t.name))
+  return 0 === values.length ? 'Entity operations return the entity, not plain data.'
+    : values.length === targets.length
+      ? 'Entity operations return their result as a plain value, not an entity instance.'
+      : 'Entity operations return the entity, not plain data, except in ' +
+        seriesList(values.map((t: any) => String(fact(t, 'title')))) +
+        ', where they return the result as a plain value.'
+}
+
+
 // Per target: its title, install step and test client, as the prompt and the skill state them.
 function setupItems(model: any, targets: any[], tags: string): { title: string, install: string, client: string }[] {
   return targets.map((t: any) => ({
@@ -87,12 +118,16 @@ function agentPrompt(model: any, targets: any[]): string {
   const live = isAuthActive(model)
     ? 'Then show me how to build the live client with my API key.'
     : 'Then show me how to build the live client.'
+  const first = 'Write one test that builds the test client, which answers from an ' +
+    'in-memory mock with no network or credentials, '
+  const test = hasEntityOp(model)
+    ? first + 'calls one entity operation and checks the result. ' +
+      resultSentence(model, targets) + ' Run the test until it passes.'
+    : first + "calls one route through the client's direct method and checks the result. " +
+      'Run the test until it passes.'
   return `\`\`\`text
 ${lines.join('\n')}
-Write one test that builds the test client, which answers from an
-in-memory mock with no network or credentials, calls one entity
-operation and checks the result. Entity operations return the entity,
-not plain data. Run the test until it passes.
+${wrapText(test)}
 ${live}
 \`\`\`
 `
@@ -118,5 +153,7 @@ ${agentPrompt(model, targets)}
 export {
   ReadmeAgentSetup,
   agentPrompt,
+  hasEntityOp,
+  returnsEntity,
   setupItems,
 }

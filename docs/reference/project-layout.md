@@ -257,8 +257,13 @@ and build its test client, and every entity with its operations and routes.
 The root one covers every SDK target, and each target's own covers its
 language, and ships in its package where the manifest lists the files that
 ship. A coding agent that uses the API reads it; the agent guides beside
-it are for maintainers of the SDK. The agent guide phase writes both, so `main.kit.target.<t>.phase.agentguide.active: false` turns the
-target's skill off with its guide.
+it are for maintainers of the SDK. Its rules follow the targets it covers:
+where a target's operations return a plain value rather than an entity
+instance, as the language pack's `lean` does, the skill and the README's
+agent prompt say so, and an SDK whose entities carry no operation is told
+to reach its routes through the client's direct method. The agent guide
+phase writes both, so `main.kit.target.<t>.phase.agentguide.active: false`
+turns the target's skill off with its guide.
 
 ### Building a target on Windows
 

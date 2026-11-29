@@ -48,8 +48,33 @@ function seriesList(items: string[]): string {
 }
 
 
+// Greedy word wrap at `width`: `first` leads the first line and `rest` the
+// others, both counted in the width.
+function wrapText(text: string, width = 72, first = '', rest = ''): string {
+  const lines: string[] = []
+  let lead = first
+  let line = first
+  for (const word of text.split(/\s+/).filter((w) => '' !== w)) {
+    if (line === lead) {
+      line += word
+    }
+    else if (width < line.length + 1 + word.length) {
+      lines.push(line)
+      lead = rest
+      line = rest + word
+    }
+    else {
+      line += ' ' + word
+    }
+  }
+  lines.push(line)
+  return lines.join('\n')
+}
+
+
 export {
   definitionName,
   modelText,
   seriesList,
+  wrapText,
 }

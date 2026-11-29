@@ -8,13 +8,31 @@ const types_1 = require("../types");
 const facts_1 = require("../helpers/facts");
 const opShape_1 = require("../helpers/opShape");
 const packageMeta_1 = require("../helpers/packageMeta");
+const text_1 = require("../helpers/text");
 const ReadmeAgentSetup_1 = require("./ReadmeAgentSetup");
 // The Agent Skills limits on the frontmatter (agentskills.io/specification).
 const NAME_MAX = 64;
 const DESCRIPTION_MAX = 1024;
-function skillName(...parts) {
-    return parts.join('-').toLowerCase().replace(/[^a-z0-9-]+/g, '-')
-        .replace(/-+/g, '-').replace(/^-|-$/g, '').slice(0, NAME_MAX).replace(/-$/, '');
+function skillWord(part) {
+    return part.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');
+}
+// The repository's name, then the target's: the target keeps its place in the
+// limit however long the repository's name is, which keeps the names distinct.
+function skillName(repo, target) {
+    const tail = null == target ? '' : '-' + skillWord(target).slice(0, NAME_MAX / 2 - 1);
+    return skillWord(repo).slice(0, NAME_MAX - tail.length).replace(/-$/, '') + tail;
+}
+// What an entity operation returns, in the SDKs the skill covers.
+function resultRule(model, sdks) {
+    const entity = 'Every entity operation returns the entity, not plain data: `list` returns ' +
+        "one entity per record, and the record is read through the entity's data accessor.";
+    const values = sdks.filter((t) => !(0, ReadmeAgentSetup_1.returnsEntity)(model, t.name));
+    return 0 === values.length ? entity
+        : values.length === sdks.length
+            ? 'Every entity operation returns its result as a plain value: this SDK has no ' +
+                'entity instance, so there is no data accessor to read.'
+            : entity + ' In ' + (0, text_1.seriesList)(values.map((t) => String((0, facts_1.fact)(t, 'title')))) +
+                ', an operation returns its result as a plain value: that SDK has no entity instance.';
 }
 // The route an operation sends to: its first point that is not an action.
 function opRoute(op) {
@@ -70,15 +88,20 @@ ${(0, ReadmeAgentSetup_1.setupItems)(model, sdks, ' at ' + tagsUrl).map((s, i) =
 
 `);
         }
+        const ops = (0, ReadmeAgentSetup_1.hasEntityOp)(model);
+        const rules = [
+            ...(ops ? [resultRule(model, sdks)] : []),
+            'The test client answers from an in-memory mock, with no network and no credentials, ' +
+                'so a first test needs neither.',
+            ops
+                ? "The client's direct method sends a request to a route no entity covers, and its " +
+                    'prepare method builds the request without sending it.'
+                : "No entity carries an operation: every route is reached through the client's " +
+                    'direct method, and its prepare method builds the request without sending it.',
+        ];
         (0, jostraca_1.Content)(`## Rules
 
-- Every entity operation returns the entity, not plain data: \`list\`
-  returns one entity per record, and the record is read through the
-  entity's data accessor.
-- The test client answers from an in-memory mock, with no network and
-  no credentials, so a first test needs neither.
-- The client's direct method sends a request to a route no entity
-  covers, and its prepare method builds that request without sending it.
+${rules.map((rule) => (0, text_1.wrapText)(rule, 72, '- ', '  ')).join('\n')}
 
 `);
         if (0 < entities.length) {
