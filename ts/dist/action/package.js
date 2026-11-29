@@ -635,10 +635,12 @@ async function cmd_package_list(_args, actx) {
         }
     }
     const packages = Object.keys(groups).sort();
+    const versions = Object.create(null);
     for (const pkg of packages) {
         // The version ON DISK, not one recorded at add time: what `package
         // update` would compare against is the source as it is now.
         const version = installedVersion(fs, actx.folder ?? '.', groups[pkg]);
+        versions[pkg] = version ?? null;
         log.info({
             point: 'package-list-entry', package: pkg, version,
             items: groups[pkg],
@@ -652,7 +654,7 @@ async function cmd_package_list(_args, actx) {
         note: 0 === packages.length ?
             'nothing installed' : packages.length + ' package(s)'
     });
-    return { jres: undefined, report: { packages, groups } };
+    return { jres: undefined, report: { packages, groups, versions } };
 }
 const UNRECORDED = '(unrecorded)';
 // Read the version from the manifest the items say they came from. All items

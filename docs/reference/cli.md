@@ -44,6 +44,9 @@ file never includes.
 | `--keep` | — | flag | off | An add or `package update`: keep each locally-changed file whose merge stops, and record the incoming copy as its base. A file the copy record does not hold gets no base and stays a finding. See [The copies in `.sdk` merge](../explanation/copies-merge.md). |
 | `--no-fetch` | — | flag | off | `package update` only: skip the fetch and use the source already installed, which is how to refresh the copies after updating a package with `npm`. |
 | `--delete-output` | — | flag | off | `target remove` only: also delete the generated output directory beside `.sdk/`. |
+| `--json` | — | flag | off | `doctor`, `package list` and `package check` only: write the report as one JSON document on standard output and the log on standard error. See [JSON output](#json-output). |
+| `--orphans` | — | flag | off | `doctor prune` only: work on orphan model files instead of superseded output. Without `--select` it lists them and deletes nothing. |
+| `--select <files>` | — | string | — | `doctor prune --orphans` only: delete these orphan model files, as `<path>,...` relative to `.sdk/model`. |
 
 `--only` and `--alias` are arguments to one *command*, not generator
 configuration — unlike `--debug` and `--dryrun`, which describe the
@@ -53,6 +56,33 @@ generator itself. In the code API they are the second argument to
 Exit code is `0` on success and `1` on error. Errors raised as
 `SdkGenError` are printed as a clean message; other errors print with
 detail.
+
+### JSON output
+
+With `--json`, `doctor`, `package list` and `package check` write one JSON
+document to standard output, and nothing else; the log and the closing
+summary go to standard error. The exit code is the one the command has without the flag, so
+a failing `doctor` or `package check` exits `1` after writing its report.
+Any other verb refuses the flag.
+
+The document is the report the command builds:
+
+| Command | Document |
+| --- | --- |
+| `doctor` | One array per category in [`doctor`](#doctor), keyed by its name (`forked`, `edited`, `orphanModel`, and so on), plus `byItem` with the counts per item and `ok`, which is `false` when the check fails. |
+| `doctor prune` | `superseded` (what it found), `pruned` (what it deleted), `dryrun` and `ok`. |
+| `doctor prune --orphans` | `orphanModel` (the candidates), `selected`, `removed` (what it deleted), `remaining` (the orphans left afterwards), `dryrun` and `ok`. |
+| `package list` | `packages`, the package names in order; `groups`, the items each one supplied as `{ kind, name, origname, base }`; and `versions`, each package's version on disk, or `null` where its source is not installed. |
+| `package check` | `ok`, `summary`, and `packages`: one report per path checked, with its `errors` and `warnings` counts and its `findings`. |
+
+An error before any report exists is written the same way, whether it is
+an unknown option or a model that does not compile:
+`{ "ok": false, "error": { "name", "code", "message" } }`, where `code`
+appears only when the error carries one. The command then exits `1`.
+
+```bash
+voxgig-sdkgen doctor --json | jq '.edited, .missing'
+```
 
 ## Actions
 
@@ -142,7 +172,7 @@ voxgig-sdkgen doctor
 It compares the three things `target add` copies:
 `.sdk/src/cmp/<t>/`, `.sdk/tm/<t>/` and `.sdk/model/target/<t>.aontu`.
 
-Fourteen categories:
+Sixteen categories:
 
 | Category | Meaning |
 | --- | --- |
@@ -157,6 +187,8 @@ Fourteen categories:
 | **below the floor** | The copy record dates an item's copies from before 4.23.0, the oldest release whose copies the generator builds. Commit, then run `target add <t> --force`. |
 | **unreadable** | A copied model file that does not compile, so the model leaves its item out without an error. Model files copied before 1.3.18 use `//` comments, which the compiler does not read. Commit, then run `target add <t> --force`. |
 | **unresolved** | A declared target, feature or edition whose source is not installed, so its copies cannot be compared. Install the package it names. Until then its files are not reported as stale, and `target add` keeps an active feature's files rather than pruning them. |
+| **superseded** | Generated output that a target's model names as retired (`superseded`) and that is still on disk beside `.sdk/`. `doctor prune` deletes it. |
+| **orphan model** | A file under `.sdk/model/` that no entry point includes, so nothing reads it. Either restore the include that went missing, or review it with `doctor prune --orphans`. |
 | **untested** | An active SDK target in a model with no active `test` feature, which its generated tests and test mode need. `generate` refuses the model; `target add <t>` installs the feature. |
 | **additive** | A project-owned component that the scaffold never shipped and no add copied. Reported, never a failure — this is the supported way to extend a target (see `registerComponent`). |
 | **unwired** | A root-level component this sdkgen provides that the project's `src/*.ts` wiring never calls. Informational: opting out is legitimate. |
@@ -183,6 +215,32 @@ alone is never reported as drift.
 Line endings are not compared either. git may rewrite them on checkout
 (`core.autocrlf`), so a copy checked out with CRLF is still the copy `add`
 wrote.
+
+#### `doctor prune`
+
+```bash
+voxgig-sdkgen doctor prune                                    # superseded output
+voxgig-sdkgen doctor prune --orphans                          # list orphan model files
+voxgig-sdkgen doctor prune --orphans --select orphan.aontu    # delete one of them
+```
+
+Without `--orphans`, `doctor prune` deletes the **superseded** output and
+nothing else. With it, the command reads the orphan model files from the
+same walk `doctor` uses to find what is included, in either quote, and lists
+them; a path that resolves through a symbolic link to an included file is that
+file and is never listed. It deletes only those named with `--select`, as
+paths relative to `.sdk/model`. Being unreachable
+does not make a file disposable: a lost include leaves real configuration
+unread, and the repair then is to restore the include. A file that is an
+item's own definition, such as `model/feature/<name>.aontu` missing from
+its index, is listed with the `<kind> remove <name>` command that removes
+the item itself.
+
+The selection is refused, and nothing deleted, when any entry is not one
+of the listed orphans or resolves outside `.sdk/model`, including through a
+symbolic link to a directory elsewhere. Under `--dryrun` both forms report
+what they would delete and delete nothing. The report names exactly what
+was removed and the orphans that remain.
 
 #### The copy record
 

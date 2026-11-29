@@ -3,9 +3,11 @@
 # Per-request timeout. Wraps the active transport with a deadline of "ms"
 # milliseconds (default 30000; <= 0 disables). The transport is synchronous
 # (Net::HTTP), so a hanging request is interrupted with Ruby's Timeout
-# module; when an injectable "now" clock is supplied the elapsed wall-clock
-# time is checked instead, so tests can assert the deadline
-# deterministically. Expiry yields an error with code "timeout".
+# module, and a response that arrives past the deadline is a timeout all
+# the same: the interrupt runs on another thread, which a loaded host can
+# schedule after the response. When an injectable "now" clock is supplied
+# the elapsed clock time is checked instead, so tests can assert the
+# deadline deterministically. Expiry yields an error with code "timeout".
 
 require 'timeout'
 
@@ -54,13 +56,20 @@ class ProjectNameTimeoutFeature < ProjectNameBaseFeature
       return res, err
     end
 
-    # Live path: interrupt a hanging synchronous transport.
+    # Live path: interrupt a hanging synchronous transport, and read a
+    # response past the deadline as a timeout whatever the interrupt did.
+    start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     begin
-      Timeout.timeout(ms / 1000.0) { inner.call(ctx, url, fetchdef) }
+      res, err = Timeout.timeout(ms / 1000.0) { inner.call(ctx, url, fetchdef) }
     rescue Timeout::Error
       _track(ctx, ms)
       return nil, ctx.make_error("timeout", "Request exceeded timeout of #{ms}ms")
     end
+    if (Process.clock_gettime(Process::CLOCK_MONOTONIC) - start) * 1000 > ms
+      _track(ctx, ms)
+      return nil, ctx.make_error("timeout", "Request exceeded timeout of #{ms}ms")
+    end
+    [res, err]
   end
 
   def _track(ctx, ms)

@@ -99,6 +99,9 @@ function render(model: any, entity: any[], auth: {
 defmodule ${Name}.CleanTest do
   use ExUnit.Case
 
+  # A sweep over every surface outruns the sixty-second default on a slow host.
+  @moduletag timeout: 300_000
+
   alias Voxgig.Struct, as: S
   alias ${Name}.Helpers, as: H
   alias ${Name}.FeatureHarness, as: FH
