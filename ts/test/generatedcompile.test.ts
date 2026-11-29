@@ -47,6 +47,7 @@ import { SCALAR_EXPECT, SCALAR_PROBES, scalarsListed } from './scalarprobes'
 import { REQD_EXPECT, REQD_PROBES, reqdListed } from './reqdprobes'
 import { ABORT_OUTCOMES, ABORT_PROBES, abortOutcomes } from './abortprobes'
 import { CAUSE_PROBES, causeOutcome } from './causeprobes'
+import { portableLine, recipeArgv, recipeLines } from './makerecipes'
 import {
   NONJSON_PROBES, NONJSON_SERVER, nonjsonCases, nonjsonFailures, nonjsonTsv,
 } from './nonjsonprobes'
@@ -13744,3 +13745,114 @@ describe('each generated SDK\'s whole suite passes in a full project', () => {
     })
   }
 })
+
+
+// A generated project built, tested and cleaned by its own Makefile's
+// recipes. Each line windows reads must be one command, run with no shell.
+const RECIPE_LANES: { target: string, needs: string[], node?: boolean, without?: string[] }[] = [
+  { target: 'ts', needs: ['npm'], node: true },
+  { target: 'js', needs: ['npm'], node: true },
+  { target: 'go', needs: ['go'] },
+  { target: 'csharp', needs: ['dotnet'] },
+  { target: 'rust', needs: ['cargo'] },
+  // Its clean suite configures the secrets feature with settings that
+  // feature's own option spec refuses, so it cannot pass with secrets active.
+  { target: 'java', needs: ['mvn', 'java'], without: ['secrets'] },
+]
+
+const RECIPE_TIMEOUT_MS = 20 * 60 * 1000
+
+// A whole suite reads the corpus a project carries, which create-sdkgen owns.
+const PROJECT_CORPUS = process.env.SDKGEN_PROJECT_CORPUS || null
+
+
+describe('a generated project runs its own recipes without a shell', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-recipes-'))
+    if (null != PROJECT_CORPUS) {
+      Fs.mkdirSync(Path.join(tmp, '.sdk', 'test'), { recursive: true })
+      Fs.copyFileSync(PROJECT_CORPUS, Path.join(tmp, '.sdk', 'test', 'test.json'))
+    }
+  })
+
+  after(() => {
+    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  for (const lane of RECIPE_LANES) {
+    test(lane.target + ': make build, test and clean run as plain commands', async (t) => {
+      if (null == PROJECT_CORPUS) {
+        return t.skip('needs a project corpus: SDKGEN_PROJECT_CORPUS=<create-sdkgen .sdk/test/test.json>')
+      }
+      const missing = lane.needs.filter((n) => null == toolchain(n))
+      if (0 < missing.length) return t.skip('no ' + missing.join(' or ') + ' here')
+
+      const sdkroot = Path.join(tmp, lane.target)
+      const every = Fs.readdirSync(Path.join(SCAFFOLD, 'model', 'feature'))
+        .filter((f: string) => f.endsWith('.aontu') && 'feature-index.aontu' !== f)
+        .map((f: string) => f.replace(/\.aontu$/, ''))
+        .filter((f: string) => !(lane.without ?? []).includes(f))
+      await generateTo(lane.target, sdkroot, undefined, every, { top: true })
+      if (lane.node) linkDeps(sdkroot)
+      writeEntityData(tmp, makeModel([lane.target], undefined, undefined, every))
+
+      const readme = Fs.readFileSync(Path.join(sdkroot, 'README.md'), 'utf8')
+      ok(/### On Windows\n\nThe Makefile's `publish` recipe runs Unix shell commands/.test(readme),
+        lane.target + ': the README does not name the recipe that needs a Unix shell')
+
+      const makefile = Fs.readFileSync(Path.join(sdkroot, 'Makefile'), 'utf8')
+      const windows = 'win32' === process.platform
+      for (const recipe of ['build', 'test', 'build', 'clean']) {
+        if ('clean' === recipe && lane.node) unlinkDeps(sdkroot)
+        for (const line of recipeLines(makefile, recipe, true)) {
+          ok(portableLine(line), lane.target + ': make ' + recipe + ' needs a shell on windows: ' + line)
+        }
+        const lines = recipeLines(makefile, recipe, windows)
+        ok(0 < lines.length || 'build' === recipe, lane.target + ': no ' + recipe + ' recipe')
+        for (const line of lines) {
+          const [cmd, ...args] = portableLine(line) ? recipeArgv(line)
+            : ['sh', '-c', line.replace(/^[@+-]+/, '').replace(/\$\$/g, '$')]
+          const bin = toolchain(cmd)
+          ok(null != bin, lane.target + ': make ' + recipe + ' runs ' + cmd + ', not found here')
+          const ran = run(bin!, args, sdkroot, nestedTestEnv(), RECIPE_TIMEOUT_MS)
+          ok(ran.ok, lane.target + ': make ' + recipe + ' failed at `' + line + '`:\n' +
+            ran.out.split(/\r?\n/).filter((l) => /not ok|FAIL|error/i.test(l)).slice(0, 40).join('\n') +
+            '\n...\n' + tail(ran.out, 30))
+        }
+      }
+      if (lane.node) {
+        for (const dir of ['dist', 'dist-test']) {
+          ok(!Fs.existsSync(Path.join(sdkroot, dir)), lane.target + ': make clean left ' + dir)
+        }
+      }
+    })
+  }
+})
+
+
+// The per-entity test data a project's build phase writes.
+function writeEntityData(project: string, model: any) {
+  for (const entity of Object.values(model.main.kit.entity) as any[]) {
+    const Name = entity.name.split('_').map((w: string) => w[0].toUpperCase() + w.slice(1)).join('')
+    const dir = Path.join(project, '.sdk', 'test', 'entity', entity.name)
+    Fs.mkdirSync(dir, { recursive: true })
+    Fs.writeFileSync(Path.join(dir, Name + 'TestData.json'), JSON.stringify(entityTestData(entity)))
+  }
+}
+
+
+// The link linkDeps made, removed as a link: a recursive removal through it
+// would empty the node_modules it points at.
+function unlinkDeps(sdkroot: string) {
+  const nm = Path.join(sdkroot, 'node_modules')
+  if (!Fs.lstatSync(nm, { throwIfNoEntry: false })?.isSymbolicLink()) return
+  try {
+    Fs.unlinkSync(nm)
+  }
+  catch {
+    Fs.rmdirSync(nm)
+  }
+}

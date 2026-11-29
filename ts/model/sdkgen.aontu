@@ -131,6 +131,8 @@ main: kit: target: &: {
 
   superseded: *[] | [&: string]
 
+  make: unix: *[] | [&: string]
+
   feature: {
     trim: *true | boolean
 

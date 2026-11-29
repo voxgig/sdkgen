@@ -56,3 +56,6 @@ main: kit: target: rust: feature: {
   trim: true
   fullset: ['tests/feature_test.rs']
 }
+
+
+main: kit: target: rust: make: unix: ['publish']

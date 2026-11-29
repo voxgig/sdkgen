@@ -45,3 +45,6 @@ main: kit: target: csharp: feature: {
   trim: true
   fullset: ['test/FeatureTest.cs']
 }
+
+
+main: kit: target: csharp: make: unix: ['publish']

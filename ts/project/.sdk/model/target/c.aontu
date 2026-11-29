@@ -45,3 +45,6 @@ main: kit: target: c: feature: {
   trim: true
   fullset: ['tests/feature_test.c', 'tests/sdk_pipeline_test.c']
 }
+
+
+main: kit: target: c: make: unix: ['all', 'build', 'check-tls', 'clean', 'test']

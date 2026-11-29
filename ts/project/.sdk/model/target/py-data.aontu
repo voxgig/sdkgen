@@ -45,3 +45,6 @@ main: kit: target: 'py-data': publish: {
     vault: { recipe: 'pypi', alias: 'pypi' }
   }
 }
+
+
+main: kit: target: 'py-data': make: unix: ['clean', 'notebook', 'publish']
