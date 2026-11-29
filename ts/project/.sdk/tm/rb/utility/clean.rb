@@ -135,11 +135,11 @@ module ProjectNameUtilities
       point = ctx.respond_to?(:point) ? ctx.point : nil
       bodies = []
 
-      body = VoxgigStruct.getprop(point, "body")
-      if VoxgigStruct.getprop(body, "kind") == "raw" && VoxgigStruct.getprop(body, "binary") == true
+      body = ProjectNameStruct.getprop(point, "body")
+      if ProjectNameStruct.getprop(body, "kind") == "raw" && ProjectNameStruct.getprop(body, "binary") == true
         spec = ctx.respond_to?(:spec) ? ctx.spec : nil
         reqdata = ctx.respond_to?(:reqdata) ? ctx.reqdata : nil
-        media = VoxgigStruct.getprop(body, "media")
+        media = ProjectNameStruct.getprop(body, "media")
         bodies << {
           "live" => [spec.respond_to?(:body) ? spec.body : nil,
             reqdata.is_a?(Hash) ? reqdata[RAW_BODY] : nil].select(&known),
@@ -152,7 +152,9 @@ module ProjectNameUtilities
       if response.respond_to?(:body) && response.respond_to?(:headers)
         type = ProjectNameUtilities.header_value(response.headers, "content-type")
         if ProjectNameUtilities.binary_response?(point, type)
-          bodies << { "live" => [response.body].select(&known),
+          result = ctx.respond_to?(:result) ? ctx.result : nil
+          text = result.respond_to?(:text) ? result.text : nil
+          bodies << { "live" => [response.body, text].select(&known),
             "type" => type.empty? ? nil : type, "sized" => false }
         end
       end

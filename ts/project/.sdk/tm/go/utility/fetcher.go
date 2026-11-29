@@ -5,9 +5,16 @@ import (
 	"compress/flate"
 	"compress/gzip"
 	"compress/zlib"
+	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -20,17 +27,93 @@ import (
 	"GOMODULE/core"
 )
 
-// Proxied clients keyed by proxy URL. A client per request would open a
-// fresh connection every call; a cached one pools like http.DefaultClient.
-var proxyClients sync.Map
+// Clients keyed by proxy URL and TLS trust. A client per request would open
+// a fresh connection every call; a cached one pools like http.DefaultClient.
+var transportClients sync.Map
 
-func clientFor(ctx *core.Context, fetchdef map[string]any) *http.Client {
+// The tls option: a SHA-256 pin, bare or colon-paired, and a PEM trusted as
+// the authority. Empty is unset.
+func tlsTrust(ctx *core.Context) ([]byte, string, error) {
+	var fingerprint, ca string
+	if nil != ctx && nil != ctx.Client {
+		options := ctx.Client.OptionsMap()
+		fingerprint, _ = vs.GetPath(options, []any{"tls", "fingerprint"}).(string)
+		ca, _ = vs.GetPath(options, []any{"tls", "ca"}).(string)
+	}
+	fingerprint = strings.TrimSpace(fingerprint)
+	ca = strings.TrimSpace(ca)
+	if "" == fingerprint {
+		return nil, ca, nil
+	}
+	hexpin := strings.ToLower(fingerprint)
+	hexpin = strings.ReplaceAll(strings.TrimPrefix(hexpin, "sha256:"), ":", "")
+	pin, err := hex.DecodeString(hexpin)
+	if nil != err || 32 != len(pin) {
+		return nil, "", errors.New("tls.fingerprint is not a SHA-256 fingerprint of 64 hex digits")
+	}
+	return pin, ca, nil
+}
+
+// Under a pin, crypto/tls's own chain check is replaced, not dropped:
+// VerifyConnection checks the chain against the pinned certificate (or the
+// ca), with its name and dates, before any byte of the request is written.
+// The name is the host the request names: crypto/tls keeps none for an IP
+// address, and through a proxy nothing else knows the destination.
+func tlsConfig(pin []byte, ca string, host string) (*tls.Config, error) {
+	cfg := &tls.Config{MinVersion: tls.VersionTLS12}
+	var roots *x509.CertPool
+	if "" != ca {
+		roots = x509.NewCertPool()
+		if !roots.AppendCertsFromPEM([]byte(ca)) {
+			return nil, errors.New("tls.ca holds no PEM certificate")
+		}
+		cfg.RootCAs = roots
+	}
+	if nil == pin {
+		return cfg, nil
+	}
+	cfg.InsecureSkipVerify = true
+	cfg.VerifyConnection = func(cs tls.ConnectionState) error {
+		if 0 == len(cs.PeerCertificates) {
+			return errors.New("the server presented no certificate")
+		}
+		leaf := cs.PeerCertificates[0]
+		sum := sha256.Sum256(leaf.Raw)
+		if !bytes.Equal(sum[:], pin) {
+			return errors.New("the server's certificate is not the one tls.fingerprint names")
+		}
+		anchors := roots
+		if nil == anchors {
+			anchors = x509.NewCertPool()
+			anchors.AddCert(leaf)
+		}
+		chain := x509.NewCertPool()
+		for _, cert := range cs.PeerCertificates[1:] {
+			chain.AddCert(cert)
+		}
+		if "" == host {
+			return errors.New("tls.fingerprint has no host to verify the certificate against")
+		}
+		_, err := leaf.Verify(x509.VerifyOptions{DNSName: host, Roots: anchors, Intermediates: chain})
+		return err
+	}
+	return cfg, nil
+}
+
+func clientFor(ctx *core.Context, fetchdef map[string]any) (*http.Client, error) {
 	client := http.DefaultClient
 
-	if proxy, ok := fetchdef["proxy"].(string); ok && proxy != "" {
-		if cached, ok := proxyClients.Load(proxy); ok {
+	proxy, _ := fetchdef["proxy"].(string)
+	pin, ca, err := tlsTrust(ctx)
+	if nil != err {
+		return nil, err
+	}
+	key := proxy + "\n" + hex.EncodeToString(pin) + "\n" + ca
+
+	if "\n\n" != key {
+		if cached, ok := transportClients.Load(key); ok {
 			client = cached.(*http.Client)
-		} else if proxyURL, perr := url.Parse(proxy); perr == nil {
+		} else {
 			// http.DefaultTransport is a package variable the host program can
 			// replace, and an unchecked assertion on it panics the SDK inside
 			// whatever called it. Clone the real one where it is there, and
@@ -41,8 +124,30 @@ func clientFor(ctx *core.Context, fetchdef map[string]any) *http.Client {
 			} else {
 				transport = &http.Transport{}
 			}
-			transport.Proxy = http.ProxyURL(proxyURL)
-			cached, _ := proxyClients.LoadOrStore(proxy, &http.Client{Transport: transport})
+			var proxyURL *url.URL
+			if "" != proxy {
+				if parsed, perr := url.Parse(proxy); perr == nil {
+					proxyURL = parsed
+					transport.Proxy = http.ProxyURL(proxyURL)
+				}
+			}
+			var roundtrip http.RoundTripper = transport
+			if nil != pin || "" != ca {
+				if _, cerr := tlsConfig(pin, ca, ""); nil != cerr {
+					return nil, cerr
+				}
+				// net/http would meet an https proxy with TLSClientConfig, the
+				// destination's trust; the proxy is met with the normal trust.
+				if nil != proxyURL && "https" == strings.ToLower(proxyURL.Scheme) {
+					proxyHost := proxyURL.Hostname()
+					transport.DialTLSContext = func(dctx context.Context, network, addr string) (net.Conn, error) {
+						dialer := &tls.Dialer{Config: &tls.Config{MinVersion: tls.VersionTLS12, ServerName: proxyHost}}
+						return dialer.DialContext(dctx, network, addr)
+					}
+				}
+				roundtrip = &trustedTransport{base: transport, pin: pin, ca: ca}
+			}
+			cached, _ := transportClients.LoadOrStore(key, &http.Client{Transport: roundtrip})
 			client = cached.(*http.Client)
 		}
 	}
@@ -60,7 +165,33 @@ func clientFor(ctx *core.Context, fetchdef map[string]any) *http.Client {
 		}
 	}
 
-	return &policy
+	return &policy, nil
+}
+
+// One pooled transport per destination host, each verifying against that
+// host, so a redirect or a CONNECT tunnel is checked against the name or IP
+// its own request names.
+type trustedTransport struct {
+	base  *http.Transport
+	pin   []byte
+	ca    string
+	hosts sync.Map
+}
+
+func (t *trustedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	host := req.URL.Hostname()
+	if found, ok := t.hosts.Load(host); ok {
+		return found.(*http.Transport).RoundTrip(req)
+	}
+	cfg, err := tlsConfig(t.pin, t.ca, host)
+	if nil != err {
+		return nil, err
+	}
+	cfg.ServerName = host
+	transport := t.base.Clone()
+	transport.TLSClientConfig = cfg
+	found, _ := t.hosts.LoadOrStore(host, transport)
+	return found.(*http.Transport).RoundTrip(req)
 }
 
 const maxRedirects = 5
@@ -166,7 +297,11 @@ func defaultHTTPFetch(ctx *core.Context, fullurl string, fetchdef map[string]any
 		bodyReader = body
 	}
 
-	req, err := http.NewRequest(method, fullurl, bodyReader)
+	signal, _ := fetchdef["signal"].(context.Context)
+	if signal == nil {
+		signal = context.Background()
+	}
+	req, err := http.NewRequestWithContext(signal, method, fullurl, bodyReader)
 	if err != nil {
 		return nil, err
 	}
@@ -194,7 +329,11 @@ func defaultHTTPFetch(ctx *core.Context, fullurl string, fetchdef map[string]any
 		}
 	}
 
-	resp, err := clientFor(ctx, fetchdef).Do(req)
+	client, err := clientFor(ctx, fetchdef)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}

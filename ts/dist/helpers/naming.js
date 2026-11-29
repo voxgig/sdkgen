@@ -127,7 +127,7 @@ const SWIFT_SDK_TYPES = new Set([
     'OrderedDictionary', 'Sentinel', 'StructError', 'Value', 'VList', 'VMap',
     'WalkApply',
     'FetcherFunc', 'Formatter', 'NativeCall0', 'NativeRef', 'SystemFetch',
-    'ManualRedirectDelegate',
+    'ManualRedirectDelegate', 'TlsTrust', 'TrustDelegate',
     'AuditFeature', 'BaseFeature', 'CacheFeature', 'ClienttrackFeature',
     'CostBucket', 'CostBudget', 'CostFeature', 'CostPending', 'CostRecord',
     'CostTotal', 'DebugFeature', 'IdempotencyFeature', 'LogFeature',

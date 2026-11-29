@@ -20,7 +20,7 @@ main: kit: target: 'go-mcp': {
     test:       { active: false }
   }
 
-  # Main writes go.mod, which reaches the Go SDK by a relative replace.
+  # Main writes go.mod, which requires the Go SDK at its release tag.
   deps: {}
 
   tool: write: *false | boolean

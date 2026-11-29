@@ -691,7 +691,7 @@ public class PrimaryUtilityTest {
           ProcessHandle.current().info().command().orElse("java"),
           "-cp", System.getProperty("java.class.path"), PrimaryUtilityTest.class.getName());
       pb.environment().put("VOXGIG_GETONLY_GUARD", "TRUE");
-      pb.redirectErrorStream(true);
+      pb.redirectError(ProcessBuilder.Redirect.INHERIT);
       Process proc = pb.start();
       out = new String(proc.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
       assertEquals(0, proc.waitFor(), out);

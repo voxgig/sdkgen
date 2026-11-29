@@ -4,7 +4,7 @@
 require 'json'
 require 'uri'
 
-module VoxgigStruct
+module ProjectNameStruct
   # --- Debug Logging Configuration ---
   DEBUG = false
 
@@ -3035,31 +3035,31 @@ module VoxgigStruct
     # The value at path, materialised. Scalars come back directly; a
     # container comes back as an independent copy.
     def get(path = nil)
-      VoxgigStruct.condenseMaterialise(@cond, VoxgigStruct.condenseResolve(@cond, @start, path))
+      ProjectNameStruct.condenseMaterialise(@cond, ProjectNameStruct.condenseResolve(@cond, @start, path))
     end
 
     # Key names at path, with no value decoding at all.
     def keys(path = nil)
-      at = VoxgigStruct.condenseResolve(@cond, @start, path)
-      at.negative? ? [] : VoxgigStruct.condenseKeys(@cond, at)
+      at = ProjectNameStruct.condenseResolve(@cond, @start, path)
+      at.negative? ? [] : ProjectNameStruct.condenseKeys(@cond, at)
     end
 
     def has(path = nil)
-      !VoxgigStruct.condenseResolve(@cond, @start, path).negative?
+      !ProjectNameStruct.condenseResolve(@cond, @start, path).negative?
     end
 
     # Chainable cursor. Cheap: no decoding happens here.
     def at(path = nil)
-      VoxgigStruct.condenseview(@cond, VoxgigStruct.condenseResolve(@cond, @start, path), @refmemo)
+      ProjectNameStruct.condenseview(@cond, ProjectNameStruct.condenseResolve(@cond, @start, path), @refmemo)
     end
 
     def value
-      VoxgigStruct.condenseMaterialise(@cond, @start)
+      ProjectNameStruct.condenseMaterialise(@cond, @start)
     end
 
     def size
-      enc = VoxgigStruct._condenseat(VoxgigStruct._getprop(@cond, S_condnode, nil), @start)
-      case VoxgigStruct._condenseat(enc, 0)
+      enc = ProjectNameStruct._condenseat(ProjectNameStruct._getprop(@cond, S_condnode, nil), @start)
+      case ProjectNameStruct._condenseat(enc, 0)
       when CONDENSE_MAP then (enc.length - 1) / 2
       when CONDENSE_LIST then enc.length - 1
       else 0
@@ -3076,7 +3076,7 @@ module VoxgigStruct
     # because the structure is a DAG. Use value() unless a profile says this
     # matters.
     def ref
-      @refmemo[@start] = VoxgigStruct.condenseMaterialise(@cond, @start) unless @refmemo.key?(@start)
+      @refmemo[@start] = ProjectNameStruct.condenseMaterialise(@cond, @start) unless @refmemo.key?(@start)
       @refmemo[@start]
     end
   end
@@ -3096,15 +3096,15 @@ module VoxgigStruct
                   :modify, :extra, :prior, :dparent, :dpath, :root, :named
 
     def initialize(val, parent)
-      @mode = VoxgigStruct::S_MVAL
+      @mode = ProjectNameStruct::S_MVAL
       @full = false
       @named = false
       @keyI = 0
-      @keys = [VoxgigStruct::S_DTOP]
-      @key = VoxgigStruct::S_DTOP
+      @keys = [ProjectNameStruct::S_DTOP]
+      @key = ProjectNameStruct::S_DTOP
       @val = val
       @parent = parent
-      @path = [VoxgigStruct::S_DTOP]
+      @path = [ProjectNameStruct::S_DTOP]
       @nodes = [parent]
       @handler = nil
       @errs = []
@@ -3114,22 +3114,22 @@ module VoxgigStruct
       @extra = nil
       @prior = nil
       @dparent = nil
-      @dpath = [VoxgigStruct::S_DTOP]
+      @dpath = [ProjectNameStruct::S_DTOP]
       @root = nil
     end
 
     def descend
       @meta['__d'] = (@meta['__d'] || 0) + 1
 
-      parentkey = VoxgigStruct.getelem(@path, -2)
+      parentkey = ProjectNameStruct.getelem(@path, -2)
 
       if @dparent.nil?
-        @dpath += [parentkey] if VoxgigStruct.size(@dpath) > 1
+        @dpath += [parentkey] if ProjectNameStruct.size(@dpath) > 1
       elsif parentkey
-        @dparent = VoxgigStruct.getprop(@dparent, parentkey)
-        lastpart = VoxgigStruct.getelem(@dpath, -1)
+        @dparent = ProjectNameStruct.getprop(@dparent, parentkey)
+        lastpart = ProjectNameStruct.getelem(@dpath, -1)
         @dpath = if lastpart == "$:#{parentkey}"
-                   VoxgigStruct.slice(@dpath, -1)
+                   ProjectNameStruct.slice(@dpath, -1)
                  else
                    @dpath + [parentkey]
                  end
@@ -3139,10 +3139,10 @@ module VoxgigStruct
     end
 
     def child(keyI, keys)
-      key = VoxgigStruct.strkey(keys[keyI])
+      key = ProjectNameStruct.strkey(keys[keyI])
       val = @val
 
-      cinj = Injection.new(VoxgigStruct.getprop(val, key), val)
+      cinj = Injection.new(ProjectNameStruct.getprop(val, key), val)
       cinj.mode = @mode
       cinj.full = @full
       cinj.keyI = keyI
@@ -3171,23 +3171,23 @@ module VoxgigStruct
         target = @parent
         key = @key
       else
-        target = VoxgigStruct.getelem(@nodes, 0 - ancestor)
-        key = VoxgigStruct.getelem(@path, 0 - ancestor)
+        target = ProjectNameStruct.getelem(@nodes, 0 - ancestor)
+        key = ProjectNameStruct.getelem(@path, 0 - ancestor)
       end
 
-      if !val.nil? && !val.equal?(VoxgigStruct::UNDEF)
-        VoxgigStruct.setprop(target, key, val)
-      elsif near && VoxgigStruct.islist(target)
+      if !val.nil? && !val.equal?(ProjectNameStruct::UNDEF)
+        ProjectNameStruct.setprop(target, key, val)
+      elsif near && ProjectNameStruct.islist(target)
         # A list keeps the removed slot as a hole until inject's loop ends.
-        VoxgigStruct.setprop(target, key, VoxgigStruct::SKIP)
+        ProjectNameStruct.setprop(target, key, ProjectNameStruct::SKIP)
       else
-        VoxgigStruct.delprop(target, key)
+        ProjectNameStruct.delprop(target, key)
       end
     end
 
     def to_s(prefix = nil)
-      "INJ#{"/#{prefix}" if prefix}:#{VoxgigStruct.pad(VoxgigStruct.pathify(@path, 1))}" \
-        "#{VoxgigStruct::MODENAME[VoxgigStruct::M_VAL] || ''}#{'/full' if @full}:key=#{@keyI}/#{@key}"
+      "INJ#{"/#{prefix}" if prefix}:#{ProjectNameStruct.pad(ProjectNameStruct.pathify(@path, 1))}" \
+        "#{ProjectNameStruct::MODENAME[ProjectNameStruct::M_VAL] || ''}#{'/full' if @full}:key=#{@keyI}/#{@key}"
     end
   end
 end

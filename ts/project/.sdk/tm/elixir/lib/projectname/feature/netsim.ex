@@ -48,7 +48,13 @@ defmodule ProjectName.Feature.Netsim do
     nil
   end
 
+  # A cancel during a simulated wait ends the call as request_aborted.
   defp simulate(f, ctx, url, fetchdef, inner) do
+    out = simulate_(f, ctx, url, fetchdef, inner)
+    if Feature.aborted?(fetchdef), do: Feature.aborted(ctx), else: out
+  end
+
+  defp simulate_(f, ctx, url, fetchdef, inner) do
     opts = Feature.opts(f)
     call = S.getprop(f, "calls") + 1
     S.setprop(f, "calls", call)
@@ -59,7 +65,7 @@ defmodule ProjectName.Feature.Netsim do
     cond do
       # Total outage: every call fails at the transport level.
       S.getprop(opts, "offline") == true ->
-        Feature.sleep(f, pick_latency(f))
+        Feature.wait(f, pick_latency(f), fetchdef)
         S.setprop(applied, "offline", true)
         track(f, ctx, applied)
 
@@ -72,7 +78,7 @@ defmodule ProjectName.Feature.Netsim do
 
       # Connection-level errors for the first N calls (e.g. ECONNRESET).
       call <= int_or0(S.getprop(opts, "errorTimes")) ->
-        Feature.sleep(f, pick_latency(f))
+        Feature.wait(f, pick_latency(f), fetchdef)
         S.setprop(applied, "error", true)
         track(f, ctx, applied)
 
@@ -85,7 +91,7 @@ defmodule ProjectName.Feature.Netsim do
 
       # Rate-limit responses (HTTP 429 + Retry-After) for the first N calls.
       call <= int_or0(S.getprop(opts, "rateLimitTimes")) ->
-        Feature.sleep(f, pick_latency(f))
+        Feature.wait(f, pick_latency(f), fetchdef)
         S.setprop(applied, "rateLimited", true)
         track(f, ctx, applied)
 
@@ -114,7 +120,7 @@ defmodule ProjectName.Feature.Netsim do
         fail_by_rate = fail_rate > 0 and rand(f) < fail_rate
 
         if fail_by_count or fail_by_every or fail_by_rate do
-          Feature.sleep(f, pick_latency(f))
+          Feature.wait(f, pick_latency(f), fetchdef)
           S.setprop(applied, "failStatus", fail_status)
           track(f, ctx, applied)
           respond(ctx, fail_status, nil, S.jm(["statusText", "Simulated Failure"]))
@@ -123,8 +129,9 @@ defmodule ProjectName.Feature.Netsim do
           latency = pick_latency(f)
           S.setprop(applied, "latency", latency)
           track(f, ctx, applied)
-          Feature.sleep(f, latency)
-          inner.(ctx, url, fetchdef)
+          if Feature.wait(f, latency, fetchdef),
+            do: Feature.aborted(ctx),
+            else: inner.(ctx, url, fetchdef)
         end
     end
   end

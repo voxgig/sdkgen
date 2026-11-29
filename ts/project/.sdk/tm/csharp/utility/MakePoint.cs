@@ -189,6 +189,30 @@ public static partial class SdkUtility
                 // fallback lands on the action point itself.
                 var unmatchedAction = reqselector != null
                     ? StructUtils.GetProp(reqselector, "$action") : null;
+                var acting = op.Points.Where(cand => unmatchedAction != null && Equals(unmatchedAction,
+                    StructUtils.GetProp(Helpers.ToMapAny(StructUtils.GetProp(cand, "select")), "$action")))
+                    .ToList();
+                if (0 < acting.Count)
+                {
+                    var missing = new List<string>();
+                    foreach (var cand in acting)
+                    {
+                        var exist = StructUtils.GetProp(Helpers.ToMapAny(StructUtils.GetProp(cand, "select")), "exist");
+                        foreach (var ek in exist as List<object?> ?? new List<object?>())
+                        {
+                            var key = ek?.ToString() ?? "";
+                            if (null == StructUtils.GetProp(reqselector, key) &&
+                                null == StructUtils.GetProp(selector, key) && !missing.Contains(key))
+                            {
+                                missing.Add(key);
+                            }
+                        }
+                    }
+                    throw ctx.MakeError("point_no_match", "Operation \"" + op.Name + "\" action \"" +
+                        StructUtils.Stringify(unmatchedAction) +
+                        "\" has no endpoint whose required fields are all given (missing: " +
+                        string.Join(", ", missing) + ").");
+                }
                 if (unmatchedAction != null)
                 {
                     throw ctx.MakeError("point_action_invalid",

@@ -10,6 +10,7 @@ import {
   targetFeatures,
   TEST_CONTROL_EXCLUDE,
   TargetLicense,
+  LICENSE_EXCLUDE,
 } from '@voxgig/sdkgen'
 
 
@@ -55,7 +56,7 @@ const Main = cmp(async function Main(props: any) {
 
   Copy({
     from: 'tm/' + target.name,
-    exclude: [/src\//, /pkg\//, TEST_CONTROL_EXCLUDE, ...inactiveFeatureExcludes(props.ctx$, target)],
+    exclude: [LICENSE_EXCLUDE, /src\//, /pkg\//, TEST_CONTROL_EXCLUDE, ...inactiveFeatureExcludes(props.ctx$, target)],
     replace: {
       ...props.ctx$.stdrep,
     }

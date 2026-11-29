@@ -230,10 +230,15 @@ async function generateWarning(
   // Normalise once: keys become STAGE-relative with forward slashes, so every
   // assertion below matches the same way on Windows as on Linux/macOS (jostraca
   // builds absolute paths with Path.join, i.e. backslashes on Windows).
+  // memfs keys carry no drive on Windows, so a cwd on another drive would
+  // make Path.relative hand the key back whole; the key is cut by prefix.
+  const stage = STAGE.split(Path.sep).join('/').replace(/^[A-Za-z]:/, '') + '/'
   const raw = vol.toJSON() as Record<string, string>
   const out: Record<string, string> = {}
   for (const [path, content] of Object.entries(raw)) {
-    const rel = Path.relative(STAGE, path).split(Path.sep).join('/')
+    const key = path.split('\\').join('/').replace(/^[A-Za-z]:/, '')
+    const rel = key.startsWith(stage) ? key.slice(stage.length) :
+      Path.relative(STAGE, path).split(Path.sep).join('/')
     if (rel.startsWith('.jostraca/') || rel.includes('/.jostraca/')) continue
     if (rel.startsWith('.sdk/log/')) continue
     out[rel] = content
@@ -1211,6 +1216,36 @@ describe('generate', () => {
       strictEqual(out[t + '/LICENSE'], out['LICENSE'], t + ': the LICENSE is not the project\'s')
     }
     ok(out['LICENSE'].includes('Copyright (c) 2026 Voxgig'), out['LICENSE'].slice(0, 80))
+
+    // Every port follows a project-wide bump, as its manifest does.
+    const bumped = await generate(['go', 'php'], undefined, "main: kit: target: &: publish: version: '1.5.0'")
+    strictEqual(bumped['go/VERSION'], '1.5.0\n')
+    strictEqual(bumped['php/VERSION'], '1.5.0\n')
+  })
+
+
+  // An add before the copy record left its rendered templates in `.sdk/tm`,
+  // and the prune keeps them; the model's files still win.
+  test('a VERSION or LICENSE left in .sdk/tm does not replace the generated one', async () => {
+    const tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-oldtm-'))
+    try {
+      for (const t of ['go', 'php']) {
+        Fs.cpSync(Path.join(SCAFFOLD, 'tm', t), Path.join(tmp, 'tm', t), { recursive: true })
+        writeFileSync(Path.join(tmp, 'tm', t, 'VERSION'), '0.0.1\n')
+        writeFileSync(Path.join(tmp, 'tm', t, 'LICENSE'), 'an older licence\n')
+      }
+      process.chdir(tmp)
+      const out = await generate(['go', 'php'], undefined, "main: kit: target: &: publish: version: '1.5.0'")
+      const named = Object.keys(out).filter((k) => /VERSION|LICENSE/.test(k)).join(', ')
+      for (const t of ['go', 'php']) {
+        strictEqual(out[t + '/VERSION'], '1.5.0\n', t + ' (generated: ' + named + ')')
+        strictEqual(out[t + '/LICENSE'], out['LICENSE'], t)
+      }
+    }
+    finally {
+      process.chdir(SCAFFOLD)
+      Fs.rmSync(tmp, { recursive: true, force: true })
+    }
   })
 
 
@@ -2318,8 +2353,10 @@ main: kit: target: js: phase: feature: active: false
         undefined, undefined, undefined, ConsumersOnly)
       for (const target of ['go-cli', 'go-mcp']) {
         const mod = out[target + '/go.mod']
-        ok(/^require \S+\/golang v0\.0\.0$/m.test(mod) && /^replace \S+\/golang => \.\.\/golang$/m.test(mod),
-          target + ': go.mod does not reach golang:\n' + mod)
+        ok(/^require \S+\/golang v0\.0\.1$/m.test(mod) && !/^replace /m.test(mod),
+          target + ': go.mod does not require golang at its release:\n' + mod)
+        ok(/^\tgo work edit -replace \S+\/golang=\.\.\/golang$/m.test(out[target + '/Makefile']),
+          target + ': the workspace does not use golang:\n' + out[target + '/Makefile'])
         ok(out[target + '/README.md'].includes('the sibling Go SDK at `../golang`'), target + ': README')
         ok(!/`\.\.\/go`/.test(out[target + '/README.md']), target + ': README names ../go')
       }
@@ -2514,7 +2551,8 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
         ? sucrase.transform(src, { transforms: ['typescript', 'imports'] }).code
         : src
       const mod: any = { exports: {} }
-      new Function('exports', 'require', 'module', js)(mod.exports, () => ({}), mod)
+      new Function('exports', 'require', 'module', js)(mod.exports,
+        (path: string) => path.endsWith('ParamUtility') ? { callArgs: () => [] } : {}, mod)
 
       const header = (options: any) => {
         const spec: any = { headers: {} }
@@ -3633,7 +3671,7 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
     },
     rb: {
       file: /^rb\/entity\/\w+_entity\.rb$/,
-      cls: /^class (\w+)/m,
+      cls: /^\s*class (\w+)/m,
       decl: new RegExp('# @return \\[(?<type>[^\\]]+)\\][^\\n]*(?:\\n\\s*#[^\\n]*)*\\n\\s*def ' + OP + '\\b', 'g'),
       returns: (op, cls) => 'list' === op ? 'Array<' + cls + '>' : cls,
     },
@@ -4592,6 +4630,21 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
         !/input\.id != null && repeatsId/.test(harness) || !/true !== field\?\.syn/.test(harness)) {
         gaps.push(`${target}: the live harness compares an identity strictly, or one the schema lacks`)
       }
+    }
+    deepStrictEqual(gaps, [])
+  })
+
+
+  // emojihub's group: its primary list route needs a name with no example,
+  // and its other list route needs none, so the direct test calls that one.
+  test('every live direct test calls the first route examples fill', async () => {
+    const out = await generate(LIVE_SUITE_TARGETS, undefined, liveIdentities())
+    const gaps: string[] = []
+    for (const target of LIVE_SUITE_TARGETS) {
+      const text = testFiles(out, target).find(([n]) => /group_?direct/i.test(n))?.[1]
+      if (null == text) gaps.push(`${target}: no group direct test`)
+      else if (!text.includes('api/groups')) gaps.push(`${target}: the direct list does not call /api/groups`)
+      else if (/api\/all\/group/.test(text)) gaps.push(`${target}: the direct test calls the unexemplified route`)
     }
     deepStrictEqual(gaps, [])
   })
@@ -6110,7 +6163,8 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
     ok(null == findFile(plain, 'rust/feature/secrets/plugins.rs'),
       'rust: an inactive model still generated the plugin module index')
     const plaincargo = findFile(plain, 'rust/Cargo.toml')
-    ok(!/rustls|webpki-roots/.test(plaincargo!),
+    // rustls is the transport's own, for the tls option; webpki-roots is the exchange's.
+    ok(!/webpki-roots/.test(plaincargo!) && /^rustls = /m.test(plaincargo!),
       'rust: an inactive model still names the secrets TLS crates')
     ok(!/\[\[test\]\]/.test(plaincargo!),
       'rust: an inactive model still declares a feature test target')
@@ -6932,13 +6986,55 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
     ok(basic['go-cli/main.go'].includes(
       '"Env:      DEMO_APIKEY (api key), DEMO_SECRET (api secret), DEMO_SERVER_TENANT (tenant in the url), ' +
       'DEMO_BASE (base url override)"'), 'go-cli: the env help line')
-    ok(basic['go-mcp/tools.go'].includes('Returns the first page of records as JSON.'),
+    ok(basic['go-mcp/tools.go'].includes('Returns the first page of records under `items` as JSON.'),
       'go-mcp: the list tool of an SDK with paging')
     ok(basic['go-mcp/tools.go'].includes('match map naming the record, such as {\\"id\\":\\"example_id\\"}') ||
       basic['go-mcp/tools.go'].includes('match map naming the record by its identifying fields'), 'go-mcp: load help')
 
     const nested = await generate(['go', 'go-mcp'], undefined, ROUTING_MODEL)
     ok(nested['go-mcp/tools.go'].includes('moon needs one naming the parent'), 'go-mcp: the nested list')
+  })
+
+
+  // `go install` refuses a module with a replace and reads no workspace, so
+  // each binary requires the SDK at its release and builds locally through go.work.
+  test('go-cli, go-mcp: require the SDK at its release, and build locally through go.work', async () => {
+    const out = await generate(['go', 'go-cli', 'go-mcp'], undefined,
+      "main: kit: target: go: publish: version: '1.4.0'")
+    for (const target of ['go-cli', 'go-mcp']) {
+      const mod = out[target + '/go.mod']
+      ok(/^require github\.com\/\S+\/go v1\.4\.0$/m.test(mod), target + ': go.mod:\n' + mod)
+      ok(!/^replace /m.test(mod), target + ': go.mod keeps a replace:\n' + mod)
+      const make = out[target + '/Makefile']
+      ok(/^go\.work:\n\tgo work init \.\n\tgo work edit -replace github\.com\/\S+\/go=\.\.\/go$/m.test(make),
+        target + ': no go.work rule:\n' + make)
+      ok(/^build: go\.work$/m.test(make) && /^build-all: clean go\.work$/m.test(make), target + ': build skips go.work')
+      ok(/^\/go\.work$/m.test(out[target + '/.gitignore']), target + ': git does not ignore go.work')
+      const readme = out[target + '/README.md']
+      ok(new RegExp('^go install github\\.com/\\S+/' + target + '@latest ', 'm').test(readme),
+        target + ': the README gives no go install')
+      ok(readme.includes('at `v1.4.0`, the SDK\'s own release'), target + ': the README does not say what it requires')
+    }
+    const row = (out['README.md'].split('\n').find((line: string) => line.startsWith('| Go MCP server |')) || '')
+    ok(/`go install github\.com\/\S+\/go-mcp@latest`/.test(row), 'root README: ' + row)
+    ok(out['go-mcp/README.md'].includes('A list tool returns an object, `{ "items": [...] }`'),
+      'go-mcp: the README does not say a list returns an object')
+  })
+
+
+  // The vendored struct annotates with `str | None`, which 3.9 cannot evaluate,
+  // requests needs 3.10 too, and an older setuptools refuses `license = "MIT"`.
+  test('py, py-data: the Python floor and build backend admit only what installs and imports', async () => {
+    const out = await generate(['py', 'py-data'])
+    for (const target of ['py', 'py-data']) {
+      const toml = out[target + '/pyproject.toml']
+      ok(/^requires-python = ">=3\.10"$/m.test(toml), target + ': the Python floor:\n' + toml)
+      ok(/^license = "MIT"$/m.test(toml), target + ': the license is no SPDX string')
+      const floor = (toml.match(/^requires = \["setuptools>=(\d+)\.(\d+)\.(\d+)"\]$/m) || []).slice(1).map(Number)
+      ok(3 === floor.length && (77 < floor[0] || (77 === floor[0] && (0 < floor[1] || 3 <= floor[2]))),
+        target + ': setuptools may be one that refuses an SPDX license:\n' + toml)
+    }
+    ok(out['py/README.md'].includes('The package needs Python 3.10 or later.'), 'py: the README floor')
   })
 
 
@@ -7603,7 +7699,7 @@ main: kit: flow: BasicBadgeFlow: {
     const cmpdir = Path.join(SCAFFOLD, 'src', 'cmp')
     const pointed = sdkTargets().filter((t: string) =>
       existsSync(Path.join(cmpdir, t, 'TestDirect_' + t + '.ts')) &&
-      /\bpoints\b/.test(readFileSync(Path.join(cmpdir, t, 'TestDirect_' + t + '.ts'), 'utf8')))
+      /\bpoints\b|\bdirectPoint\(/.test(readFileSync(Path.join(cmpdir, t, 'TestDirect_' + t + '.ts'), 'utf8')))
     ok(10 < pointed.length, 'the targets whose direct test reads a point were not found')
 
     const missing: string[] = []
@@ -7740,7 +7836,7 @@ main: kit: flow: BasicBadgeFlow: {
     const cmpdir = Path.join(SCAFFOLD, 'src', 'cmp')
     const pointed = sdkTargets().filter((t: string) =>
       existsSync(Path.join(cmpdir, t, 'TestDirect_' + t + '.ts')) &&
-      /\bpoints\b/.test(readFileSync(Path.join(cmpdir, t, 'TestDirect_' + t + '.ts'), 'utf8')))
+      /\bpoints\b|\bdirectPoint\(/.test(readFileSync(Path.join(cmpdir, t, 'TestDirect_' + t + '.ts'), 'utf8')))
     const skipping = pointed.filter((t: string) => !['ts', 'js', 'go'].includes(t))
     ok(10 < skipping.length, 'the targets whose direct test reads a point were not found')
 
@@ -7902,7 +7998,7 @@ main: kit: flow: BasicNoteFlow: {
     const listed = clientOptions(model).map((o: any) => o.name)
     deepStrictEqual(listed.filter((name: string) => !declared.includes(name)), [])
     deepStrictEqual(listed, ['server', 'apikey', 'secret', 'base', 'prefix', 'suffix', 'headers', 'feature',
-      'extend', 'system'])
+      'extend', 'system', 'tls'])
     for (const target of targets) {
       for (const [file, head] of [[target + '/README.md', /\| Option \| [^|]+\| Description \|/],
         [target + '/REFERENCE.md', /\| (Name|Key) \| [^|]+\| Description \|/]] as [string, RegExp][]) {

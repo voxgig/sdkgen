@@ -58,8 +58,9 @@ func (f *RetryFeature) withRetry(ctx *core.Context, url string, fetchdef map[str
 
 	for {
 		res, err := inner(ctx, url, fetchdef)
+		signal := fsignal(fetchdef)
 
-		if !f.retryable(res, err) || attempt >= max {
+		if (signal != nil && signal.Err() != nil) || !f.retryable(res, err) || attempt >= max {
 			// Out of attempts (or not retryable): return the last
 			// response/error as-is to preserve pipeline semantics.
 			return res, err
@@ -67,7 +68,9 @@ func (f *RetryFeature) withRetry(ctx *core.Context, url string, fetchdef map[str
 
 		wait := f.backoff(res, attempt, minDelay, maxDelay, factor)
 		f.track(attempt+1, res, err, wait)
-		f.sleep(wait)
+		if werr := fwait(f.options, signal, wait); werr != nil {
+			return nil, werr
+		}
 		attempt++
 	}
 }
@@ -205,13 +208,6 @@ func fimfFixdate(s string) (int64, bool) {
 	}
 	at := time.Date(year, time.Month(month/3+1), day, hour, min, sec, 0, time.UTC)
 	return at.UnixMilli(), true
-}
-
-func (f *RetryFeature) sleep(ms int) {
-	if ms <= 0 {
-		return
-	}
-	foptSleep(f.options)(ms)
 }
 
 func (f *RetryFeature) track(attempt int, res any, err error, wait int) {

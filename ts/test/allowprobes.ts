@@ -60,7 +60,7 @@ const call = async (name, fn) => {
 `
 
 
-// py's live transport needs requests; without it ALLOW_SEAM answers here.
+// ALLOW_SEAM answers here where a target has no live transport.
 const PY_PROBE = String.raw`
 import os
 from demo_sdk import DemoSDK

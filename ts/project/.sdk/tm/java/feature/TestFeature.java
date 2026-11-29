@@ -302,17 +302,17 @@ public class TestFeature extends BaseFeature {
       int call = this.netcalls;
 
       if (FeatureOptions.foptBool(net, "offline", false)) {
-        netSleep(net, pickLatency(net));
+        netSleep(ctx, fetchdef, net, pickLatency(net));
         throw ctx.makeError("netsim_offline",
             "Simulated network offline (URL was: \"" + url + "\")");
       }
       if (call <= FeatureOptions.foptInt(net, "errorTimes", 0)) {
-        netSleep(net, pickLatency(net));
+        netSleep(ctx, fetchdef, net, pickLatency(net));
         throw ctx.makeError("netsim_conn",
             "Simulated connection error (call " + call + ")");
       }
       if (call <= FeatureOptions.foptInt(net, "failTimes", 0)) {
-        netSleep(net, pickLatency(net));
+        netSleep(ctx, fetchdef, net, pickLatency(net));
         int status = FeatureOptions.foptInt(net, "failStatus", 503);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("status", status);
@@ -322,7 +322,7 @@ public class TestFeature extends BaseFeature {
         out.put("headers", new LinkedHashMap<String, Object>());
         return out;
       }
-      netSleep(net, pickLatency(net));
+      netSleep(ctx, fetchdef, net, pickLatency(net));
       return inner.fetch(ctx, url, fetchdef);
     };
   }
@@ -345,11 +345,10 @@ public class TestFeature extends BaseFeature {
     return fixed < 0 ? 0 : fixed;
   }
 
-  private void netSleep(Map<String, Object> net, int ms) {
-    if (ms <= 0) {
-      return;
+  private void netSleep(Context ctx, Map<String, Object> fetchdef, Map<String, Object> net, int ms) {
+    if (FeatureOptions.fwait(net, fetchdef, ms)) {
+      throw ctx.makeError("request_aborted", "request aborted");
     }
-    FeatureOptions.foptSleep(net).accept(ms);
   }
 
   private static boolean held(Map<String, Object> src, String key) {

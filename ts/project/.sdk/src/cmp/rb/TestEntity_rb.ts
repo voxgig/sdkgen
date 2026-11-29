@@ -176,7 +176,7 @@ require "json"
 require_relative "../${model.const.Name}_sdk"
 require_relative "runner"
 
-class ${entity.Name}EntityTest < Minitest::Test
+class ${model.const.Name}::${entity.Name}EntityTest < Minitest::Test
 ${liveStrictNote(strict, '#', '  ')}
   LIVE_STRICT = ${strict}
 

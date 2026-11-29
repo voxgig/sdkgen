@@ -121,9 +121,33 @@ let option_apikey = "apikey"
 ${spec.basic ? `let option_secret = "secret"
 ` : ''}let not_found = "__NOTFOUND__"
 ${authName(true)}
+(* A call passing the credential header as an argument its operation
+ * declares sends that value, under the declared or the run-time name.
+ * A redirect to another origin drops what the registry knows. *)
+let own_header (ctx : ctx) (options : value) : bool =
+  let named = [cred_name; auth_name options] in
+  match getp (getp ctx.c_point "args") "header" with
+  | List r ->
+    let own = List.filter_map (fun ad ->
+        match getp ad "name" with
+        | Str name when name <> "" ->
+          let wire = match getp ad "orig" with Str o when o <> "" -> o | _ -> name in
+          let v = match getp ctx.c_reqmatch name with
+            | Noval | Null -> getp ctx.c_reqdata name
+            | v -> v
+          in
+          (match v with
+           | Noval | Null -> None
+           | v -> if List.mem (String.lowercase_ascii wire) named then Some v else None)
+        | _ -> None) !r in
+    List.iter (fun v -> (cu ctx).u_clean_add ctx (stringify v)) own;
+    own <> []
+  | _ -> false
+
 let prepare_auth_util (ctx : ctx) : (spec option * sdk_error option) =
   match ctx.c_spec with
   | None -> (None, Some (ctx_make_error ctx "auth_no_spec" "Expected context spec property to be defined."))
+  | Some spec when own_header ctx (client_options_map (cc ctx)) -> (Some spec, None)
   | Some spec ->
     let headers = spec.sp_headers in
     let options = client_options_map (cc ctx) in

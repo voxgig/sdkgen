@@ -294,6 +294,8 @@
            :status-text (if (string? st) st "")
            :headers (if (vs/ismap h) h (vs/jm))
            :body (g "body")
+           ;; The body verbatim, where the transport read it as text.
+           :text (let [t (g "text")] (when (string? t) t))
            :err (g "err")
            :resdata (g "resdata")
            :resmatch (when (vs/ismap rm) rm)
@@ -322,7 +324,10 @@
 ;; Control (atom-map). Shared with the base context when not overridden.
 ;; ---------------------------------------------------------------------------
 
-(defn make-control [] (atom {:throw nil :err nil :explain nil :actor nil :paging nil}))
+(defn make-control [] (atom {:throw nil :err nil :explain nil :actor nil :paging nil :signal nil :accept nil}))
+
+;; A call's signal cancels it: a function of no arguments, true once cancelled.
+(defn cancelled? [signal] (and (fn? signal) (true? (signal))))
 
 ;; ---------------------------------------------------------------------------
 ;; Context (atom-map).
@@ -347,6 +352,8 @@
                  (when (vs/ismap (mget ctrl-raw "explain")) (oset! c :explain (mget ctrl-raw "explain")))
                  (when (contains? (into #{} (vs/keysof ctrl-raw)) "actor") (oset! c :actor (mget ctrl-raw "actor")))
                  (when (vs/ismap (mget ctrl-raw "paging")) (oset! c :paging (mget ctrl-raw "paging")))
+                 (when (fn? (mget ctrl-raw "signal")) (oset! c :signal (mget ctrl-raw "signal")))
+                 (when (string? (mget ctrl-raw "accept")) (oset! c :accept (mget ctrl-raw "accept")))
                  c)
                (and (nil? (cprop "opname")) (bget :ctrl)) (bget :ctrl)
                :else (make-control))
@@ -631,7 +638,9 @@
                    :type (when (string? media) media)
                    :sized true})
                 (when (and (some? rtype) (binary-response? point rtype))
-                  {:live (live [(oget response :body)])
+                  {:live (live [(oget response :body)
+                                (let [result (oget ctx :result)]
+                                  (when (instance? clojure.lang.IDeref result) (:text (deref result))))])
                    :type (when-not (= "" rtype) rtype)
                    :sized false})]))))
 
@@ -892,6 +901,22 @@
                                  (when (and (string? m) (seq m)) m)))
                              (vec alts)))]
           (str/join ", " (cons media others)))))))
+
+(defn declared-media
+  "Every response type a point declares, in model order."
+  [point]
+  (let [res (when point (vs/getprop point "response"))
+        media (when (vs/ismap res) (vs/getprop res "media"))
+        alts (when (vs/ismap res) (vs/getprop res "alternatives"))]
+    (vec (filter #(and (string? %) (seq %))
+                 (cons media (when (vs/islist alts)
+                               (map #(when (vs/ismap %) (vs/getprop % "media")) (vec alts))))))))
+
+(defn chosen-media
+  "The declared type a call names with ctrl.accept, in its declared spelling."
+  [point accept]
+  (let [want (str/lower-case (str/trim (str accept)))]
+    (first (filter #(= want (str/lower-case %)) (declared-media point)))))
 
 (defn raw-request? [point]
   (let [body (when point (vs/getprop point "body"))]
@@ -1399,6 +1424,24 @@
               ;; BEFORE falling back, since the guard below compares the
               ;; chosen point's $action and would wave the request through
               ;; whenever the fallback lands on the action point itself.
+              (and (nil? matched) reqselector req-action
+                   (some #(= req-action (vs/getprop (to-map (vs/getprop % "select")) "$action"))
+                         (vec (op-points op))))
+              (let [acting (filter #(= req-action (vs/getprop (to-map (vs/getprop % "select")) "$action"))
+                                   (vec (op-points op)))
+                    missing (distinct
+                             (for [cand acting
+                                   :let [exist (vs/getprop (to-map (vs/getprop cand "select")) "exist")]
+                                   ek (if (vs/islist exist) (vec exist) [])
+                                   :let [k (str ek)]
+                                   :when (and (nil? (vs/getprop reqselector k))
+                                              (nil? (vs/getprop selector k)))]
+                               k))]
+                [nil (ctx-error ctx "point_no_match"
+                                (str "Operation \"" (op-name op) "\" action \"" (vs/stringify req-action)
+                                     "\" has no endpoint whose required fields are all given (missing: "
+                                     (str/join ", " missing) ")."))])
+
               (and (nil? matched) reqselector req-action)
               [nil (ctx-error ctx "point_action_invalid"
                               (str "Operation \"" (op-name op) "\" action \"" (vs/stringify req-action) "\" is not valid."))]
@@ -1460,6 +1503,22 @@
             (oset! spec :params (ucall ctx :prepare-params))
             (oset! spec :query (ucall ctx :prepare-query))
             (oset! spec :headers (ucall ctx :prepare-headers))
+            ;; A call's accept names one declared response type, and wins over the client's.
+            (if-let [accerr (let [want (oget (oget ctx :ctrl) :accept)]
+                              (when (some? want)
+                                (if-let [accept (chosen-media point want)]
+                                  (let [^java.util.Map headers (oget spec :headers)]
+                                    (doseq [k (vec (.keySet headers))]
+                                      (when (= "accept" (str/lower-case (str k))) (.remove headers k)))
+                                    (.put headers "accept" accept)
+                                    nil)
+                                  (let [declared (str/join ", " (declared-media point))]
+                                    (ctx-error ctx "spec_accept_undeclared"
+                                               (str "Accept \"" want "\" is not a response type operation \""
+                                                    (op-name (oget ctx :op)) "\" declares (declared: "
+                                                    (if (= "" declared) "none" declared) ")."))))))]
+              [nil accerr]
+              (do
             (if (= "graphql" (vs/getprop point "kind"))
               ;; GraphQL addresses one endpoint: no path parts, no query
               ;; string, and the body carries the operation. prepare-body is
@@ -1488,7 +1547,7 @@
                            (vec (for [[k v] (or (oget s :query) (vs/jm))
                                       :when (or (not (.containsKey query k)) (not= (.get query k) v))]
                                   k)))
-                    (oset! ctx :spec s) [s nil])))))))))
+                    (oset! ctx :spec s) [s nil])))))))))))
 
 ;; A whole . or .. is a dot segment, which moves the request to another
 ;; route: the first such [key value], or nil.
@@ -1563,7 +1622,9 @@
                 (do
                   (oset! spec :url url)
                   (let [fetchdef (vs/jm "url" url "method" (oget spec :method) "headers" (oget spec :headers))
-                        body (oget spec :body)]
+                        body (oget spec :body)
+                        signal (oget (oget ctx :ctrl) :signal)]
+                    (when (fn? signal) (.put ^java.util.Map fetchdef "signal" signal))
                     (when (some? body)
                       (.put ^java.util.Map fetchdef "body" (request-body (oget ctx :point) body)))
                     [fetchdef nil]))))))))
@@ -1582,7 +1643,13 @@
                   (when-let [ex (oget (oget ctx :ctrl) :explain)] (.put ^java.util.Map ex "fetchdef" fetchdef))
                   (oset! spec :step "prerequest")
                   (let [url (or (vs/getprop fetchdef "url") "")
-                        [fetched fetch-err] ((uget ctx :fetcher) ctx url fetchdef)
+                        signal (oget (oget ctx :ctrl) :signal)
+                        aborted #(ctx-error ctx "request_aborted" "request aborted")
+                        [fetched fetch-err] (if (cancelled? signal) [nil (aborted)]
+                                                ((uget ctx :fetcher) ctx url fetchdef))
+                        ;; The transport runs to its end: a request whose signal
+                        ;; cancelled meanwhile is cancelled, whatever it returned.
+                        fetch-err (if (cancelled? signal) (aborted) fetch-err)
                         resp (cond
                                fetch-err (do (oset! response :err fetch-err) response)
                                (nil? fetched) (make-response (vs/jm "err" (ctx-error ctx "request_no_response" "response: undefined")))
@@ -1651,6 +1718,8 @@
   (let [response (oget ctx :response) result (oget ctx :result)]
     (when (and result response (oget response :json) (oget response :body))
       (oset! result :body ((oget response :json))))
+    (when (and result response (string? (oget response :body)))
+      (oset! result :text (oget response :body)))
     (when (and result response (oget response :unreadable))
       (let [spec (oget ctx :spec)]
         (oset! result :err (unreadable-body ctx (oget result :status) (oget result :headers)
@@ -1976,14 +2045,85 @@
 ;; as the vendored sekreto client: over cleartext, HTTP/2 opens with an h2c
 ;; upgrade that holds the body back, and some servers refuse that request. A
 ;; fetch definition whose redirect is "manual" gets every 3xx as its answer.
-(defn- http-client-for [redirect]
-  (-> (HttpClient/newBuilder)
-      (.version HttpClient$Version/HTTP_1_1)
-      (.followRedirects redirect)
-      (.build)))
+(defn- sha256-hex [^bytes data]
+  (apply str (map #(format "%02x" (bit-and % 0xff))
+                  (.digest (java.security.MessageDigest/getInstance "SHA-256") data))))
 
-(def ^:private http-client (delay (http-client-for HttpClient$Redirect/NORMAL)))
-(def ^:private manual-http-client (delay (http-client-for HttpClient$Redirect/NEVER)))
+;; The tls option: a SHA-256 pin, bare or colon-paired, and a PEM trusted as
+;; the authority. Empty is unset: nil for neither, and a message for a pin
+;; that is not one.
+(defn tls-trust [options]
+  (let [text (fn [k] (let [v (vs/getpath options (str "tls." k))] (if (string? v) (str/trim v) "")))
+        fingerprint (text "fingerprint")
+        ca (text "ca")
+        pin (-> (str/lower-case fingerprint) (str/replace #"^sha256:" "") (str/replace ":" ""))]
+    (cond
+      (and (= "" fingerprint) (= "" ca)) nil
+      (and (not= "" fingerprint) (not (re-matches #"[0-9a-f]{64}" pin)))
+      "tls.fingerprint is not a SHA-256 fingerprint of 64 hex digits"
+      :else {:pin (if (= "" fingerprint) "" pin) :ca ca})))
+
+(defn- refuse-cert [msg]
+  (throw (java.security.cert.CertificateException. ^String msg)))
+
+;; Verification is replaced, never dropped: under a pin the certificate
+;; presented must be the pinned one, which stands in for the trust store and
+;; is still checked for its dates, and the JDK client checks its name as for
+;; any certificate. A ca is the only authority.
+(defn- tls-context [{:keys [pin ca]}]
+  (let [authority
+        (when (not= "" ca)
+          (let [store (doto (java.security.KeyStore/getInstance (java.security.KeyStore/getDefaultType))
+                        (.load nil nil))
+                certs (.generateCertificates (java.security.cert.CertificateFactory/getInstance "X.509")
+                                             (java.io.ByteArrayInputStream. (.getBytes ^String ca "US-ASCII")))
+                tmf (javax.net.ssl.TrustManagerFactory/getInstance
+                     (javax.net.ssl.TrustManagerFactory/getDefaultAlgorithm))]
+            (doseq [[i cert] (map-indexed vector certs)]
+              (.setCertificateEntry store (str "ca" i) cert))
+            (.init tmf store)
+            (first (.getTrustManagers tmf))))
+        trust
+        (if (= "" pin)
+          authority
+          (reify javax.net.ssl.X509TrustManager
+            (checkClientTrusted [_ _ _] (refuse-cert "no client certificate is trusted"))
+            (checkServerTrusted [_ chain auth]
+              (when (or (nil? chain) (zero? (alength chain)))
+                (refuse-cert "the server presented no certificate"))
+              (when authority (.checkServerTrusted ^javax.net.ssl.X509TrustManager authority chain auth))
+              (let [^java.security.cert.X509Certificate leaf (aget chain 0)]
+                (when (not= pin (sha256-hex (.getEncoded leaf)))
+                  (refuse-cert "the server's certificate is not the one tls.fingerprint names"))
+                (.checkValidity leaf)))
+            (getAcceptedIssuers [_] (make-array java.security.cert.X509Certificate 0))))]
+    (doto (javax.net.ssl.SSLContext/getInstance "TLS")
+      (.init nil (into-array javax.net.ssl.TrustManager [trust]) nil))))
+
+(defn- http-client-for [redirect trust]
+  (cond-> (HttpClient/newBuilder)
+    true (.version HttpClient$Version/HTTP_1_1)
+    true (.followRedirects redirect)
+    trust (.sslContext (tls-context trust))
+    true (.build)))
+
+(def ^:private http-client (delay (http-client-for HttpClient$Redirect/NORMAL nil)))
+(def ^:private manual-http-client (delay (http-client-for HttpClient$Redirect/NEVER nil)))
+
+;; One client per trust and redirect policy, as each pools its connections.
+(def ^:private tls-clients (atom {}))
+
+(defn- client-for [manual trust]
+  (if (nil? trust)
+    (if manual @manual-http-client @http-client)
+    (let [key [manual trust]]
+      (or (get @tls-clients key)
+          (get (swap! tls-clients
+                      (fn [cs] (if (contains? cs key) cs
+                                   (assoc cs key (http-client-for (if manual HttpClient$Redirect/NEVER
+                                                                      HttpClient$Redirect/NORMAL)
+                                                                  trust)))))
+               key)))))
 
 ;; java.net.http decodes no Content-Encoding, and a server may compress its
 ;; answer whatever the request asked for. Deflate is zlib-wrapped, or raw as
@@ -2030,7 +2170,7 @@
         (ctx-error ctx "fetch_getonly_block"
                    (str "[GET-ONLY GUARD] blocked " method " " (if (str/blank? path) "/" path)))))))
 
-(defn default-http-fetch [fullurl fetchdef]
+(defn default-http-fetch [fullurl fetchdef & [trust]]
   (let [method-str (or (vs/getprop fetchdef "method") "GET")
         headers (or (vs/getprop fetchdef "headers") (vs/jm))]
     (try
@@ -2051,7 +2191,7 @@
           (let [ua "PROJECTUSERAGENT"]
             (.setHeader builder "User-Agent" ua)
             (vs/setprop headers "user-agent" ua)))
-        (let [client (if (= "manual" (vs/getprop fetchdef "redirect")) @manual-http-client @http-client)
+        (let [client (client-for (= "manual" (vs/getprop fetchdef "redirect")) trust)
               resp (.send ^HttpClient client (.build builder) (HttpResponse$BodyHandlers/ofByteArray))
               body (String. ^bytes (decode-body (.body resp)
                                                 (.orElse (.firstValue (.headers resp) "content-encoding") ""))
@@ -2130,13 +2270,13 @@
 ;; java.net.http has no hook on a redirect, so the hops its NORMAL policy took
 ;; are taken here. Each passes the GET-only guard; past the last hop allowed,
 ;; the 3xx is the answer.
-(defn- follow-redirects [ctx fullurl fetchdef]
+(defn- follow-redirects [ctx fullurl fetchdef trust]
   (let [manual (= "manual" (vs/getprop fetchdef "redirect"))
         ^java.util.Map given (if (vs/ismap fetchdef) fetchdef {})]
     (loop [url fullurl
            fdef (doto (java.util.LinkedHashMap. given) (.put "redirect" "manual"))
            hops 0]
-      (let [[res err :as answer] (default-http-fetch url fdef)
+      (let [[res err :as answer] (default-http-fetch url fdef trust)
             [next-url next-def :as hop] (when (and (nil? err) (not manual) (< hops REDIRECT-MAX))
                                           (next-hop ctx url fdef res))
             refused (when hop (getonly-refusal ctx next-url (vs/getprop next-def "method")))]
@@ -2156,9 +2296,12 @@
                           (str "Request blocked as test feature is active (URL was: \"" fullurl "\")"))]
           (let [sys-fetch (vs/getpath options "system.fetch")]
             (cond
-              (nil? sys-fetch) (if-let [refused (getonly-refusal ctx fullurl (vs/getprop fetchdef "method"))]
-                                 [nil refused]
-                                 (follow-redirects ctx fullurl fetchdef))
+              (nil? sys-fetch) (let [refused (getonly-refusal ctx fullurl (vs/getprop fetchdef "method"))
+                                     trust (tls-trust options)]
+                                 (cond
+                                   refused [nil refused]
+                                   (string? trust) [nil (ctx-error ctx "fetch_tls" trust)]
+                                   :else (follow-redirects ctx fullurl fetchdef trust)))
               (vs/isfunc sys-fetch) (sys-fetch fullurl fetchdef)
               :else [nil (ctx-error ctx "fetch_invalid" "system.fetch is not a valid function")])))))))
 

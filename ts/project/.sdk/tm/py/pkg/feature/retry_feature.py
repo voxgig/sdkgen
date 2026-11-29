@@ -6,6 +6,7 @@ import random
 import re
 import time
 
+from projectname_sdk.core.control import signal_set
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 
 
@@ -86,7 +87,8 @@ class ProjectNameRetryFeature(ProjectNameBaseFeature):
             except Exception as e:
                 raised = e
 
-            if not self._retryable(res, err, raised) or attempt >= retries:
+            signal = fetchdef.get("signal") if isinstance(fetchdef, dict) else None
+            if signal_set(signal) or not self._retryable(res, err, raised) or attempt >= retries:
                 # Out of attempts: re-raise a raised error to preserve
                 # pipeline semantics, otherwise return the last response.
                 if raised is not None:
@@ -95,7 +97,8 @@ class ProjectNameRetryFeature(ProjectNameBaseFeature):
 
             wait = self._backoff(res, attempt, min_delay, max_delay, factor)
             self._track(ctx, attempt + 1, res, err, raised, wait)
-            self._sleep(wait)
+            if self._sleep(wait, fetchdef):
+                return None, self._aborted(ctx)
             attempt += 1
 
     def _retryable(self, res, err, raised):
@@ -135,14 +138,9 @@ class ProjectNameRetryFeature(ProjectNameBaseFeature):
             return None
         return retry_after_ms(str(val), time.time() * 1000)
 
-    def _sleep(self, ms):
-        if ms is None or ms <= 0:
-            return
-        sleep = self.options.get("sleep")
-        if callable(sleep):
-            sleep(ms)
-            return
-        time.sleep(ms / 1000.0)
+    def _sleep(self, ms, fetchdef=None):
+        signal = fetchdef.get("signal") if isinstance(fetchdef, dict) else None
+        return self._wait(ms, self.options.get("sleep"), signal)
 
     def _track(self, ctx, attempt, res, err, raised, wait):
         client = self.client

@@ -464,6 +464,74 @@ public class FeatureRatelimitTest
     }
 }
 
+// --- cancel -------------------------------------------------------------------
+
+// A cancelled token ends each wait at once, and the call fails as
+// request_aborted.
+public class FeatureCancelTest
+{
+    private static Dictionary<string, object?> Cancelling(int ms) =>
+        new() { ["signal"] = new CancellationTokenSource(ms).Token };
+
+    private static void Aborted(FhOpResult res, System.Diagnostics.Stopwatch took)
+    {
+        Assert.False(res.Ok, "a cancelled call succeeded");
+        Assert.Equal("request_aborted", Fh.ErrCode(res.Err));
+        Assert.True(took.ElapsedMilliseconds < 5000, $"settled after {took.ElapsedMilliseconds} ms");
+    }
+
+    [Fact]
+    public void CancelEndsTheRetryBackoff()
+    {
+        if (Fh.SkipWithout("retry")) return;
+        var rec = new FhRecorder { Reply = (_, _) => Fh.Response(503, null, null) };
+        var h = Fh.Make(rec.Fetch, (new RetryFeature(), new Dictionary<string, object?>
+        {
+            ["retries"] = 3, ["minDelay"] = 20000, ["maxDelay"] = 20000, ["jitter"] = false,
+        }));
+        var took = System.Diagnostics.Stopwatch.StartNew();
+        Aborted(h.Op(new FhOpSpec { Op = "load", Ctrl = Cancelling(50) }), took);
+        Assert.Single(rec.Calls);
+    }
+
+    [Fact]
+    public void CancelEndsTheNetsimLatency()
+    {
+        if (Fh.SkipWithout("netsim")) return;
+        var h = Fh.Make(null, (new NetsimFeature(), new Dictionary<string, object?> { ["latency"] = 20000 }));
+        var took = System.Diagnostics.Stopwatch.StartNew();
+        Aborted(h.Op(new FhOpSpec { Op = "load", Ctrl = Cancelling(50) }), took);
+    }
+
+    [Fact]
+    public void CancelEndsTheRatelimitWait()
+    {
+        if (Fh.SkipWithout("ratelimit")) return;
+        var h = Fh.Make(null, (new RatelimitFeature(), new Dictionary<string, object?>
+        {
+            ["rate"] = 0.05, ["burst"] = 1,
+        }));
+        Assert.True(h.Op(new FhOpSpec { Op = "load" }).Ok);
+        var took = System.Diagnostics.Stopwatch.StartNew();
+        Aborted(h.Op(new FhOpSpec { Op = "load", Ctrl = Cancelling(50) }), took);
+    }
+
+    [Fact]
+    public void CancelEndsTheTimeoutWait()
+    {
+        if (Fh.SkipWithout("timeout")) return;
+        var rec = new FhRecorder
+        {
+            Reply = (_, _) => { Thread.Sleep(3000); return Fh.Response(200, null, null); },
+        };
+        var h = Fh.Make(rec.Fetch, (new TimeoutFeature(), new Dictionary<string, object?> { ["ms"] = 20000 }));
+        var took = System.Diagnostics.Stopwatch.StartNew();
+        var res = h.Op(new FhOpSpec { Op = "load", Ctrl = Cancelling(50) });
+        Aborted(res, took);
+        Assert.True(took.ElapsedMilliseconds < 2000, $"settled after {took.ElapsedMilliseconds} ms");
+    }
+}
+
 // --- cache --------------------------------------------------------------------
 
 public class FeatureCacheTest

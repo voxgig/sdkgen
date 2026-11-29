@@ -303,6 +303,23 @@ Issues: #511, #269, #398, #532. Size: M.
 Depends on apidef for #269 and on file-handling-0 for #398. #220 is out
 (DQ12).
 
+Status after WP03. #511 and #532 are done (the shared `opRequestShape`
+rule and the go emitter, pinned in `ts/test/entitytypes.test.ts` across
+all sixteen emitters). #269 stays open: apidef 8.25.5 publishes `rs` as a
+media descriptor (`kind`, `media`, `binary`, `alternatives`) with no
+required list and no nullability, and merges request and response schemas
+into one record-wide `r` and one `t` per field, so the response facts do
+not reach the model. The apidef request is to add, on each point whose
+success response is JSON, the record schema's facts after the envelope
+unwrap the field pass already applies: `rs: { kind: "json", media:
+"application/json", required: ["id", "url"], nullable: ["title"] }`. The
+sdkgen half then makes a record field required where every load and list
+point's `rs.required` names it, and nullable where any `rs.nullable` does.
+#398 stays open: the model has what the typing needs (`fo: binary` on the
+field, `rb.kind` and `rb.fields[].binary` on the point), but no target
+encodes a multipart or form body yet (the file plan's Phase 1 codecs), so a
+bytes type would compile a call that sends the value as JSON.
+
 ### WP04. The generator and the packages (T3)
 
 Issues: #509, #506, #507, #432, #505, #512, #392, #530. Size: L.
@@ -389,6 +406,17 @@ Issues: #408, #351, #407, #416, #420, #465, #402, #404, #529. Size: XL.
   (Basic client authentication, form body); the form body codec itself
   comes from file-handling-0, which this package follows. Pinned by corpus
   cases for the header precedence and the grant.
+  *Status (wp05-transport):* the header precedence is in all twenty
+  targets' `prepareAuth`, under the declared or the run-time `auth.name`,
+  for a header placement, and pinned by the prepareAuth probe lanes
+  (`test/authprobes.ts`). The grant waits: no target has a form codec
+  (`application/x-www-form-urlencoded` appears only in vendored sekreto
+  plugins), the model's `form` body kind reaches no `mediaHeaders` or
+  `makeFetchDef`, and the exchange posts JSON from each target's secrets
+  feature. It needs file-handling-0's `p1-codecs-ts-js` form encoder and its
+  ports, then `exchange.grant: 'client_credentials'` with `CLIENT_ID` and
+  `CLIENT_SECRET` from the provider chain, Basic client authentication and
+  an optional `scope`.
 - **#402 Python transport.** DQ7: the default transport is `http.client`
   with a pooled connection and no runtime dependency; `requests` is an
   opt-in transport. Pinned by the py suite run in an environment without

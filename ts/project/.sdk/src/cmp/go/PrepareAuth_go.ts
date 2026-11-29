@@ -101,7 +101,23 @@ ${cookieHelper(spec.where)}func prepareAuthUtil(ctx *core.Context) (*core.Spec, 
 
 	${bagName(spec.where)} := spec.${bagField(spec.where)}
 	options := ctx.Client.OptionsMap()
-
+${'header' !== spec.where ? '' : `
+	// A call passing the credential header as an argument its operation
+	// declares sends that value, under the declared or the run-time name.
+	declared := authName(options)
+	own := false
+	for _, arg := range callArgs(ctx, "header") {
+		wire := strings.ToLower(arg.wire)
+		if arg.val != nil && (wire == credName || wire == declared) {
+			// A redirect to another origin drops what the registry knows.
+			ctx.Utility.CleanAdd(ctx, vs.Stringify(arg.val))
+			own = true
+		}
+	}
+	if own {
+		return spec, nil
+	}
+`}
 	// Public APIs that need no auth omit the options.auth block entirely.
 	if options["auth"] == nil {
 		${clear(spec.where, 'credName')}

@@ -213,7 +213,8 @@ sub binary_bodies {
   if (Voxgig::Struct::ismap($response)) {
     my $type = ProjectNameUtilities::header_value($response->{headers}, 'content-type');
     if (ProjectNameUtilities::is_binary_response($ctx->{point}, $type)) {
-      push @bodies, { 'live' => $known->($response->{body}),
+      my $text = ref $ctx->{result} ? $ctx->{result}{text} : undef;
+      push @bodies, { 'live' => $known->($response->{body}, $text),
         'type' => (length $type ? $type : undef), 'sized' => 0 };
     }
   }

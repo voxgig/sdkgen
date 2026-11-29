@@ -70,13 +70,15 @@ impl Feature for RatelimitFeature {
         let options = options.clone();
 
         *util.fetcher.borrow_mut() = Rc::new(move |ctx2, url, fetchdef| {
-            acquire(&track, &options);
+            if acquire(&track, &options, fetchdef) {
+                return Err(ctx2.make_error("request_aborted", "request aborted"));
+            }
             inner(ctx2, url, fetchdef)
         });
     }
 }
 
-fn acquire(track: &Rc<RefCell<RatelimitTrack>>, options: &Value) {
+fn acquire(track: &Rc<RefCell<RatelimitTrack>>, options: &Value, fetchdef: &Value) -> bool {
     let rate = fopt_num(options, "rate", 5.0);
     let burst = fopt_num(options, "burst", rate);
     let now_fn = fopt_now(options);
@@ -92,14 +94,12 @@ fn acquire(track: &Rc<RefCell<RatelimitTrack>>, options: &Value) {
         t.tokens = burst.min(t.tokens + (elapsed as f64 / 1000.0) * rate) - 1.0;
 
         if t.tokens >= 0.0 {
-            return;
+            return false;
         }
 
         wait_ms = ((-t.tokens / rate) * 1000.0).ceil() as i64;
         t.throttled += 1;
         t.wait_ms += wait_ms;
     }
-    if wait_ms > 0 {
-        fopt_sleep(options)(wait_ms);
-    }
+    fwait(options, fetchdef, wait_ms)
 }

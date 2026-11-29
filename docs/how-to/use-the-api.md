@@ -52,7 +52,9 @@ await build(model, buildCtx, ctx)   // → sdkgen.generate({ model, build, confi
 
 `generate` resolves the Root component (from `spec.root` or
 `config.root`), runs jostraca, merges the output against existing files,
-and resolves `{ ok: true, name: 'sdkgen' }`.
+and resolves `{ ok: true, name: 'sdkgen' }`. It writes through
+`buildCtx.fs` and honours `buildCtx.dryrun`, so a dry model build writes
+and deletes nothing.
 
 ## Test a component in isolation
 

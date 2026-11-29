@@ -70,6 +70,11 @@ final class MakeError {
     // `err.status` / `err.notFound()` instead of reaching into `err.result`.
     sdkErr.status = result.status;
 
+    Throwable cause = CallerFetchError.of(ctx, err);
+    if (null != cause) {
+      sdkErr.initCause(cause);
+    }
+
     ctx.ctrl.err = sdkErr;
 
     // Fire PreUnexpected so features hooked on it close/record error paths that

@@ -254,11 +254,8 @@ func (f *TestFeature) makeNetsim(net map[string]any, inner core.FetcherFunc) cor
 		return fixed
 	}
 
-	sleep := func(ms int) {
-		if ms <= 0 {
-			return
-		}
-		foptSleep(net)(ms)
+	sleep := func(ms int, fetchdef map[string]any) error {
+		return fwait(net, fsignal(fetchdef), ms)
 	}
 
 	return func(ctx *core.Context, url string, fetchdef map[string]any) (any, error) {
@@ -266,17 +263,23 @@ func (f *TestFeature) makeNetsim(net map[string]any, inner core.FetcherFunc) cor
 		call := f.netcalls
 
 		if netOffline, ok := net["offline"].(bool); ok && netOffline {
-			sleep(pickLatency())
+			if err := sleep(pickLatency(), fetchdef); err != nil {
+				return nil, err
+			}
 			return nil, ctx.MakeError("netsim_offline",
 				"Simulated network offline (URL was: \""+url+"\")")
 		}
 		if call <= foptInt(net, "errorTimes", 0) {
-			sleep(pickLatency())
+			if err := sleep(pickLatency(), fetchdef); err != nil {
+				return nil, err
+			}
 			return nil, ctx.MakeError("netsim_conn",
 				fmt.Sprintf("Simulated connection error (call %d)", call))
 		}
 		if call <= foptInt(net, "failTimes", 0) {
-			sleep(pickLatency())
+			if err := sleep(pickLatency(), fetchdef); err != nil {
+				return nil, err
+			}
 			status := foptInt(net, "failStatus", 503)
 			return map[string]any{
 				"status":     status,
@@ -286,7 +289,9 @@ func (f *TestFeature) makeNetsim(net map[string]any, inner core.FetcherFunc) cor
 				"headers":    map[string]any{},
 			}, nil
 		}
-		sleep(pickLatency())
+		if err := sleep(pickLatency(), fetchdef); err != nil {
+			return nil, err
+		}
 		return inner(ctx, url, fetchdef)
 	}
 }

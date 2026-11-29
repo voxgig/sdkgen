@@ -42,7 +42,9 @@ the result.
      members and their optionality: op-declared params win (required =
      intersection across alternative points; `$action` points excluded);
      otherwise entity fields with per-op policy (create respects `req`,
-     update/patch/list all-optional, load/remove require the `id` field).
+     update/patch/list all-optional, load/remove require the `id` field
+     where a route of the op takes an `id` parameter, and leave it optional
+     like the other record fields where none does, as for `GET /workspace`).
    - **A body op takes its request, not the record** — create, update and
      patch take their route and query params plus the entity fields the
      point's JSON request body declares (`bf`), every active field where
@@ -93,7 +95,9 @@ the result.
    (`point: entity-types-skip-field`); ts/js quote such keys instead.
    `ts/test/entitytypes.test.ts` renders each emitter against a fixture
    model (inactive entity, fieldless entity, non-identifier field, `$NULL`
-   field, `$ONE` union) and asserts on the output.
+   field, `$ONE` union) and asserts on the output. It also runs one fixture
+   through all of them and fails when an entity's data type lacks a field
+   of its model, or when a load with no `id` route requires `id`.
 
 ## Per-target enforcement tiers
 
@@ -113,6 +117,14 @@ per-language decision:
 - No array element types, nested object schemas, enums, or formats in the
   model — `$ARRAY`/`$OBJECT` cap at untyped list / open map everywhere.
   Extending this starts in apidef's model, not in the emitters.
+- The entity data type takes each field's requiredness from the model's
+  record-wide `r`, which apidef merges from the request and the response
+  schemas, and its nullability from the field's type. The model carries no
+  requiredness or nullability of the response alone, so a field the request
+  requires reads as required in the record type.
+- A `` `$STRING` `` field with `fo: binary` renders as each language's
+  string type. The SDKs send a multipart or form body as JSON, so a bytes
+  type would accept a value no SDK can send yet.
 - `list` ops return `T[]` via op-kind inference in the op fragments, not
   via a sentinel.
 - Optionality fidelity varies by tier: type-level (`?`/`Option<T>`) in

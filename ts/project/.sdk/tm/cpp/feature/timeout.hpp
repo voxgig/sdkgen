@@ -82,13 +82,31 @@ private:
     }).detach();
 
     long long remaining = std::max(0LL, static_cast<long long>(deadline) - (now() - start));
-    if (fut.wait_for(std::chrono::milliseconds(remaining)) == std::future_status::timeout) {
+    if (awaitOrCancel(fut, remaining, fetchdef)) {
+      throw ctx->makeError("request_aborted", "request aborted");
+    }
+    if (fut.wait_for(std::chrono::milliseconds(0)) == std::future_status::timeout) {
       throw timeout(ctx, deadline);
     }
     if (deadline < arrived->load() - start) {
       throw timeout(ctx, deadline);
     }
     return fut.get();
+  }
+
+  // Waits for the worker up to ms, or until the caller cancels; true when
+  // the caller did.
+  static bool awaitOrCancel(std::future<Value>& fut, long long ms, const Value& fetchdef) {
+    if (!getp(fetchdef, "signal").is_injector()) {
+      fut.wait_for(std::chrono::milliseconds(ms));
+      return false;
+    }
+    auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    while (std::chrono::steady_clock::now() < end) {
+      if (fopt::fcancelled(fetchdef)) return true;
+      if (fut.wait_for(std::chrono::milliseconds(10)) == std::future_status::ready) return false;
+    }
+    return fopt::fcancelled(fetchdef);
   }
 
   SdkErrorPtr timeout(CtxPtr ctx, int deadline) {

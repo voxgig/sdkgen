@@ -34,11 +34,22 @@ type OpRef = {
 // before its end.
 function scriptedFetcher(res: any[], sent: string[] = [], at: number[] = []) {
   let n = -1
-  return async function (_ctx: any, url: string, _fetchdef: any) {
+  return async function (_ctx: any, url: string, fetchdef: any) {
     n++
     sent.push(url)
     at.push(Date.now())
     const spec = res[n < res.length ? n : res.length - 1] || {}
+
+    // A delay ends early when the signal aborts, as the platform's fetch does.
+    if (null != spec.delay) {
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(resolve, spec.delay)
+        fetchdef?.signal?.addEventListener?.('abort', () => {
+          clearTimeout(timer)
+          reject(fetchdef.signal.reason)
+        }, { once: true })
+      })
+    }
 
     if (true === spec.throw) {
       throw new Error('scripted transport failure')
@@ -167,12 +178,19 @@ async function usableItem(entity: string): Promise<OpRef | undefined> {
 }
 
 
-// A step may wait before its call, may add request headers for its call, and
-// may pass `args` as the operation's first argument. A `stream` step reads the
+// A step may wait before its call, may add request headers for its call, may
+// cancel its call `cancel` ms after it starts, and may pass `args` as the
+// operation's first argument. A `stream` step reads the
 // operation through the entity's stream(), and `items` is how many it yields.
 async function runStep(client: any, ref: OpRef, step: any, ctrl: any) {
   if (null != step.wait) {
     await new Promise((resolve) => setTimeout(resolve, step.wait))
+  }
+  let timer: any
+  if (null != step.cancel) {
+    const controller = new AbortController()
+    ctrl = { ...ctrl, signal: controller.signal }
+    timer = setTimeout(() => controller.abort(), step.cancel)
   }
   const options = client._rootctx.options
   const prior = options.headers
@@ -195,14 +213,22 @@ async function runStep(client: any, ref: OpRef, step: any, ctrl: any) {
   }
   finally {
     options.headers = prior
+    clearTimeout(timer)
   }
 }
 
 // A step with `together: N` makes N overlapping calls; each call's error, or
-// undefined, is returned.
+// undefined, is returned. A call must settle `within` ms of its start.
 async function runCalls(client: any, ref: OpRef, step: any, ctrl: any): Promise<any[]> {
   const calls = Array.from({ length: null == step.together ? 1 : step.together },
-    () => runStep(client, ref, step, ctrl).then(() => undefined, (e: any) => e))
+    async () => {
+      const started = Date.now()
+      const err = await runStep(client, ref, step, ctrl).then(() => undefined, (e: any) => e)
+      const took = Date.now() - started - (step.wait || 0)
+      ok(null == step.within || took <= step.within,
+        `${ref.key}: settled after ${took} ms, want within ${step.within} ms`)
+      return err
+    })
   return Promise.all(calls)
 }
 

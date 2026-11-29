@@ -680,7 +680,7 @@ describe('callArgs', () => {
     clojure: ['clojure/src/sdk/core.clj', '(defn- call-args '],
     cpp: ['cpp/utility/pipeline.hpp', 'inline std::vector<CallArg> callArgs('],
     csharp: ['csharp/utility/Param.cs', 'CallArgs(Context ctx, string kind)'],
-    elixir: ['elixir/lib/projectname/utility.ex', 'defp call_args('],
+    elixir: ['elixir/lib/projectname/utility.ex', 'def call_args('],
     go: ['go/utility/param.go', 'func callArgs('],
     java: ['java/utility/Param.java', 'static List<CallArg> callArgs('],
     js: ['js/src/utility/ParamUtility.js', 'function callArgs('],

@@ -24,6 +24,11 @@ main: kit: target: rust: {
   deps: {
     'ureq': { active: true, version: '2', kind: prod }
     'flate2': { active: true, version: '1', kind: prod }
+    # The tls option's verifier; ureq's own rustls, with its features.
+    'rustls': {
+      active: true, version: '0.23', kind: prod
+      default: false, features: ['std', 'ring', 'tls12']
+    }
   }
 }
 

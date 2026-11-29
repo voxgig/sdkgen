@@ -258,9 +258,11 @@ static const char* parse_url(const char* url, HttpUrl* u, int userinfo) {
   return NULL;
 }
 
-// A SHA-256 fingerprint, as hex with or without colons.
+// A SHA-256 fingerprint, as hex with or without colons, after an optional
+// "sha256:".
 static int parse_pin(const char* text, unsigned char pin[32]) {
   size_t n = 0;
+  if (0 == strncmp(text, "sha256:", 7) || 0 == strncmp(text, "SHA256:", 7)) text += 7;
   for (const char* p = text; *p; p++) {
     if (':' == *p) continue;
     if (!isxdigit((unsigned char)*p) || 64 <= n) return 0;
@@ -1192,20 +1194,29 @@ voxgig_value* http_fetch(Context* ctx, const char* url, voxgig_value* fetchdef, 
     }
   }
 
-  const char* pintext = getenv("PROJECTENV_TLS_PIN");
-  const char* bundle = getenv("PROJECTENV_CA_BUNDLE");
+  // The tls option comes first; the environment's pin and bundle stand in
+  // where the option sets neither.
+  voxgig_value* options = NULL != ctx && NULL != ctx->client ? sdk_options_map(ctx->client) : NULL;
+  const char* optpin = NULL == options ? NULL : get_str(getp(options, "tls"), "fingerprint");
+  const char* ca = NULL == options ? NULL : get_str(getp(options, "tls"), "ca");
+  if (NULL != ca && '\0' == ca[strspn(ca, " \t\r\n")]) ca = NULL;
+  int fromopt = NULL != optpin && '\0' != optpin[strspn(optpin, " \t\r\n")];
+  const char* pintext = fromopt ? optpin + strspn(optpin, " \t\r\n") : NULL;
+  if (!fromopt && NULL == ca) pintext = getenv("PROJECTENV_TLS_PIN");
+  const char* bundle = NULL == ca && !fromopt ? getenv("PROJECTENV_CA_BUNDLE") : NULL;
   int pinned = NULL != pintext && '\0' != pintext[0];
   unsigned char pin[32];
+  if (pinned && !parse_pin(pintext, pin)) {
+    *err = transport_error(ctx, url, "the server cannot be verified", fromopt
+      ? "tls.fingerprint is not a SHA-256 fingerprint of 64 hex digits"
+      : "PROJECTENV_TLS_PIN is not a SHA-256 fingerprint (64 hex digits, colons allowed)");
+    return NULL;
+  }
   if (u.tls) {
     if (!http_tls_available()) {
       *err = transport_error(ctx, url, "an https:// request needs TLS, and this SDK was built "
         "without it (TLS=none): rebuild it with TLS=openssl, or supply options.system.fetch",
         NULL);
-      return NULL;
-    }
-    if (pinned && !parse_pin(pintext, pin)) {
-      *err = transport_error(ctx, url, "the server cannot be verified", "PROJECTENV_TLS_PIN "
-        "is not a SHA-256 fingerprint (64 hex digits, colons allowed)");
       return NULL;
     }
   }
@@ -1240,7 +1251,7 @@ voxgig_value* http_fetch(Context* ctx, const char* url, voxgig_value* fetchdef, 
     // Verified before it returns: a refused certificate is refused before
     // any byte of the request is written.
     char* refused = http_tls_open(io, u.host, pinned ? pin : NULL,
-      NULL != bundle && '\0' != bundle[0] ? bundle : NULL, &c.tls);
+      NULL != bundle && '\0' != bundle[0] ? bundle : NULL, ca, &c.tls);
     if (NULL != refused) {
       snprintf(why, sizeof(why), "TLS with %s failed: %s", u.host, refused);
       free(refused);

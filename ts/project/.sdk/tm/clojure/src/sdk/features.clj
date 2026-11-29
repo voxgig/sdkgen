@@ -44,6 +44,26 @@
     (let [s (opt fa "sleep")]
       (if (fn? s) (s ms) (Thread/sleep (long ms))))))
 
+(defn- aborted? [fetchdef] (core/cancelled? (when (vs/ismap fetchdef) (vs/getprop fetchdef "signal"))))
+
+(defn- aborted [ctx] [nil (core/ctx-error ctx "request_aborted" "request aborted")])
+
+;; Sleeps as sleep-ms does, polling the fetch definition's signal; true once
+;; it is cancelled.
+(defn- cancel-wait
+  ([fa ms fetchdef] (cancel-wait fa ms fetchdef (opt fa "sleep")))
+  ([_fa ms fetchdef s]
+   (cond
+     (aborted? fetchdef) true
+     (not (and (number? ms) (> ms 0))) false
+     (fn? s) (do (s ms) (aborted? fetchdef))
+     :else (let [finish (+ (System/currentTimeMillis) (long ms))]
+             (loop []
+               (let [left (- finish (System/currentTimeMillis))]
+                 (cond (aborted? fetchdef) true
+                       (<= left 0) false
+                       :else (do (Thread/sleep (long (min left 10))) (recur)))))))))
+
 (defn- track-get [fa k] (core/client-track (:client @fa) k))
 (defn- track-set! [fa k v] (core/client-track-set! (:client @fa) k v))
 (defn- track-ensure! [fa k default]
@@ -310,23 +330,23 @@
                                :else (let [mn (long (or (mget l "min") 0))
                                            mx (if (nil? (mget l "max")) mn (long (mget l "max")))]
                                        (if (<= mx mn) mn (+ mn (bit-shift-right (- mx mn) 1)))))))
-        do-sleep (fn [ms] (when (and (some? ms) (number? ms) (> ms 0))
-                            (let [s (mget net "sleep")] (if (fn? s) (s ms) (Thread/sleep (long ms))))))]
+        do-sleep (fn [ms fetchdef] (cancel-wait fa ms fetchdef (mget net "sleep")))]
     (fn [fctx fullurl fetchdef]
       (swap! fa update :netcalls inc)
-      (let [call (:netcalls @fa)]
+      (let [call (:netcalls @fa)
+            do-sleep #(do-sleep % fetchdef)]
         (cond
           (= true (mget net "offline"))
-          (do (do-sleep (pick-latency))
+          (if (do-sleep (pick-latency)) (aborted fctx)
               [nil (core/ctx-error fctx "netsim_offline" (str "Simulated network offline (URL was: \"" fullurl "\")"))])
           (<= call (long (mget net "errorTimes" 0)))
-          (do (do-sleep (pick-latency))
+          (if (do-sleep (pick-latency)) (aborted fctx)
               [nil (core/ctx-error fctx "netsim_conn" (str "Simulated connection error (call " call ")"))])
           (<= call (long (mget net "failTimes" 0)))
-          (do (do-sleep (pick-latency))
+          (if (do-sleep (pick-latency)) (aborted fctx)
               [(vs/jm "status" (mget net "failStatus" 503) "statusText" "Simulated Failure"
                       "body" "not-used" "json" (fn [] nil) "headers" (vs/jm)) nil])
-          :else (do (do-sleep (pick-latency)) (inner fctx fullurl fetchdef)))))))
+          :else (if (do-sleep (pick-latency)) (aborted fctx) (inner fctx fullurl fetchdef)))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Transport-wrapping helper.
@@ -400,7 +420,7 @@
                 factor (opt fa "factor" 2)]
             (loop [attempt 0]
               (let [[res err] (inner ctx url fetchdef)]
-                (if (or (not (retry-retryable? fa res err)) (>= attempt max))
+                (if (or (aborted? fetchdef) (not (retry-retryable? fa res err)) (>= attempt max))
                   [res err]
                   (let [wait (retry-backoff fa res attempt min-delay max-delay factor)]
                     (let [track (track-ensure! fa "_retry" (vs/jm "attempts" 0 "retries" (vs/jt)))]
@@ -409,8 +429,9 @@
                             (vs/jm "attempt" (inc attempt)
                                    "status" (when (vs/ismap res) (vs/getprop res "status"))
                                    "error" (when (some? err) (core/err-msg err)) "wait" wait)))
-                    (sleep-ms fa wait)
-                    (recur (inc attempt))))))))]
+                    (if (cancel-wait fa wait fetchdef)
+                      (aborted ctx)
+                      (recur (inc attempt)))))))))]
     (swap! fa assoc
            "init" (fn [ctx options]
                     (swap! fa assoc :client (core/oget ctx :client)
@@ -471,7 +492,7 @@
         ;; Refill, then reserve this call's token before any wait, under the
         ;; lock: a negative count is the calls already queued, so overlapping
         ;; calls pace in turn.
-        acquire (fn [_ctx]
+        acquire (fn [_ctx fetchdef]
                   (let [rate (opt fa "rate" 5)
                         burst (opt fa "burst" rate)
                         wait-ms (locking fa
@@ -483,7 +504,7 @@
                                       (let [w (long (Math/ceil (* (/ (- tokens) (double rate)) 1000)))]
                                         (track! w)
                                         w))))]
-                    (when wait-ms (sleep-ms fa wait-ms))))]
+                    (and wait-ms (cancel-wait fa wait-ms fetchdef))))]
     (swap! fa assoc
            "init" (fn [ctx options]
                     (swap! fa assoc :client (core/oget ctx :client)
@@ -491,7 +512,7 @@
                     (when (active? fa)
                       (let [burst (opt fa "burst" (opt fa "rate" 5))]
                         (swap! fa assoc :tokens burst :last (now-ms fa)))
-                      (wrap-fetcher! ctx (fn [fctx url fd inner] (acquire fctx) (inner fctx url fd))))))
+                      (wrap-fetcher! ctx (fn [fctx url fd inner] (if (acquire fctx fd) (aborted fctx) (inner fctx url fd)))))))
     fa))
 
 ;; ---------------------------------------------------------------------------
@@ -1551,7 +1572,6 @@
                                :else (let [mn (long (or (mget l "min") 0))
                                            mx (if (nil? (mget l "max")) mn (long (mget l "max")))]
                                        (if (<= mx mn) mn (+ mn (long (Math/floor (* (lcg-rand) (- mx mn))))))))))
-        do-sleep (fn [ms] (sleep-ms fa ms))
         respond (fn [status data extra]
                   (let [out (vs/jm "status" status "statusText" "OK" "json" (fn [] data) "body" "not-used" "headers" (vs/jm))]
                     (when (vs/ismap extra)
@@ -1572,7 +1592,8 @@
         simulate
         (fn [ctx url fetchdef inner]
           (swap! fa update :calls inc)
-          (let [call (:calls @fa) applied (vs/jm)]
+          (let [call (:calls @fa) applied (vs/jm)
+                do-sleep #(cancel-wait fa % fetchdef)]
             (cond
               (= true (opt fa "offline"))
               (do (do-sleep (pick-latency)) (.put ^java.util.Map applied "offline" true) (track! ctx applied)
@@ -1596,8 +1617,10 @@
                       [(respond fail-status nil (vs/jm "statusText" "Simulated Failure")) nil])
                   (let [latency (pick-latency)]
                     (.put ^java.util.Map applied "latency" latency) (track! ctx applied)
-                    (do-sleep latency)
-                    (inner ctx url fetchdef)))))))]
+                    (if (do-sleep latency) (aborted ctx) (inner ctx url fetchdef))))))))
+        simulate (fn [ctx url fetchdef inner]
+                   (let [out (simulate ctx url fetchdef inner)]
+                     (if (aborted? fetchdef) (aborted ctx) out)))]
     (swap! fa assoc :calls 0 :seed 1)
     (swap! fa assoc
            "init" (fn [ctx options]

@@ -436,27 +436,39 @@ static voxgig_value* test_netsim_fn(Fetcher* self, Context* ctx, const char* url
   int64_t call = ++st->calls;
 
   if (fopt_bool(net, "offline", false)) {
-    fopt_sleep_call(net, test_pick_latency(net));
+    if (fwait(net, fetchdef, test_pick_latency(net))) {
+      *err = context_make_error(ctx, "request_aborted", "request aborted");
+      return NULL;
+    }
     char msg[640];
     snprintf(msg, sizeof(msg), "Simulated network offline (URL was: \"%s\")", url);
     *err = context_make_error(ctx, "netsim_offline", msg);
     return NULL;
   }
   if (call <= fopt_int(net, "errorTimes", 0)) {
-    fopt_sleep_call(net, test_pick_latency(net));
+    if (fwait(net, fetchdef, test_pick_latency(net))) {
+      *err = context_make_error(ctx, "request_aborted", "request aborted");
+      return NULL;
+    }
     char msg[128];
     snprintf(msg, sizeof(msg), "Simulated connection error (call %lld)", (long long)call);
     *err = context_make_error(ctx, "netsim_conn", msg);
     return NULL;
   }
   if (call <= fopt_int(net, "failTimes", 0)) {
-    fopt_sleep_call(net, test_pick_latency(net));
+    if (fwait(net, fetchdef, test_pick_latency(net))) {
+      *err = context_make_error(ctx, "request_aborted", "request aborted");
+      return NULL;
+    }
     int64_t status = fopt_int(net, "failStatus", 503);
     return cmap(5, "status", v_num((double)status), "statusText",
                 v_str("Simulated Failure"), "body", v_str("not-used"), "json",
                 json_thunk(v_undef()), "headers", v_map());
   }
-  fopt_sleep_call(net, test_pick_latency(net));
+  if (fwait(net, fetchdef, test_pick_latency(net))) {
+    *err = context_make_error(ctx, "request_aborted", "request aborted");
+    return NULL;
+  }
   return st->inner->fn(st->inner, ctx, url, fetchdef, err);
 }
 

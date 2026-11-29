@@ -33,12 +33,6 @@ import unittest
 
 import pytest
 
-try:
-    import requests  # noqa: F401
-    HAVE_REQUESTS = True
-except ImportError:
-    HAVE_REQUESTS = False
-
 from projectname_sdk import ProjectNameSDK
 from projectname_sdk.config import shared_config
 from projectname_sdk.features import _has_feature
@@ -53,11 +47,6 @@ ENVPREFIX = "PROJECTENV_TEST_SECRETS_"
 NOAUTH = "auth" not in shared_config().get("options", {})
 placing = pytest.mark.skipif(
     NOAUTH, reason="this SDK's config declares no auth, so it places no credential")
-
-# The exchange goes through the SDK's default transport, which needs requests.
-over_default_transport = pytest.mark.skipif(
-    not HAVE_REQUESTS, reason="the default transport needs the requests module")
-
 
 def cred_header():
     """The header the credential travels in: the DEFAULT client's
@@ -487,7 +476,6 @@ class _TokenEndpoint(http.server.BaseHTTPRequestHandler):
 @placing
 class TestSecretsReviewPins(unittest.TestCase):
 
-    @over_default_transport
     def test_exchange_uses_the_default_transport_and_marshals_the_body(self):
         # A refresh token full of JSON-hostile characters must arrive at
         # the endpoint as its literal value, through the SDK's default
@@ -561,7 +549,6 @@ class TestSecretsReviewPins(unittest.TestCase):
             srv.server_close()
 
     # Real listeners and the default transport: a stub follows nothing.
-    @over_default_transport
     def test_a_redirect_answering_the_exchange_is_a_failure(self):
         with _origins() as o:
             answers = [[307, o["away"]], [308, o["away"]], [302, o["away"]],
@@ -590,7 +577,6 @@ class TestSecretsReviewPins(unittest.TestCase):
             self.assertEqual([], allowed, "a redirect was not a failed exchange")
             self.assertEqual(len(answers), refused)
 
-    @over_default_transport
     def test_with_the_option_a_redirect_on_the_exchange_s_own_origin_is_followed(self):
         with _origins() as o:
             # Each case: the status, the Location, and the path the exchange is
@@ -604,15 +590,6 @@ class TestSecretsReviewPins(unittest.TestCase):
                 (302, "/api/moved/token", None),
                 (307, "/api/auth/token", None),
             ]
-
-            # The call after the exchange goes through the SDK's own transport,
-            # which imports requests. Where that is missing, the token the
-            # client holds shows the exchange was answered.
-            try:
-                import requests  # noqa: F401
-                transport = True
-            except ImportError:
-                transport = False
 
             wrong = []
             followed = refused = looped = 0
@@ -636,7 +613,7 @@ class TestSecretsReviewPins(unittest.TestCase):
                             and ("POST", path) == first[:2]
                             and {"refresh_token": "REFRESH01"} == json.loads(first[2])
                             and "MOVED01" == sdk.options.get("apikey")
-                            and (called or (not transport and 1 == len(o["followed"])))):
+                            and called):
                         followed += 1
                     else:
                         wrong.append(seen)

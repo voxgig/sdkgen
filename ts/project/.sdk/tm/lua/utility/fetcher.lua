@@ -226,7 +226,7 @@ local function decode_body(body, encoding)
   return inflate_raw(body, 1)
 end
 
-local function send_once(fullurl, fetchdef)
+local function send_once(fullurl, fetchdef, trust)
   -- Use LuaSocket or similar for real HTTP requests.
   -- This is the default live implementation.
   local http_ok, http = pcall(require, "socket.http")
@@ -262,7 +262,7 @@ local function send_once(fullurl, fetchdef)
   end
 
   -- An https connection is verified before any byte of the request is sent.
-  local create, refused = tls.create(fullurl)
+  local create, refused = tls.create(fullurl, trust)
   if refused ~= nil then
     return nil, refused
   end
@@ -363,6 +363,11 @@ end
 -- or where a body would go to another origin, the 3xx is the answer. Another
 -- origin is not sent the credentials.
 local function default_http_fetch(ctx, fullurl, fetchdef)
+  local trust, untrusted = tls.trust(type(ctx) == "table" and ctx.client ~= nil
+    and ctx.client:options_map() or {})
+  if untrusted ~= nil then
+    return nil, untrusted
+  end
   local method = string.upper(tostring(fetchdef["method"] or "GET"))
   local follow = (method == "GET" or method == "HEAD") and fetchdef["redirect"] ~= "manual"
   local url = fullurl
@@ -372,7 +377,7 @@ local function default_http_fetch(ctx, fullurl, fetchdef)
     if refused then
       return nil, refused
     end
-    local res, err = send_once(url, fetchdef)
+    local res, err = send_once(url, fetchdef, trust)
     local location = res ~= nil and res.headers ~= nil and res.headers["location"] or nil
     if not follow or type(location) ~= "string" or hops >= REDIRECT_MAX
         or not REDIRECT_STATUS[res.status] then

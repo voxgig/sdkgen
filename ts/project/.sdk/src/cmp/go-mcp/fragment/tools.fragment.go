@@ -63,6 +63,15 @@ func runOp(_ context.Context, client *sdk.ProjectNameSDK, op string, entity stri
 	// plain map[string]any (or []any of maps for list) suitable for
 	// JSON marshalling.
 	data := extractData(result)
+	// MCP requires structuredContent to be an object, so a list is wrapped.
+	switch items := data.(type) {
+	case []any:
+		data = map[string]any{"items": items}
+	case nil:
+		if "list" == op {
+			data = map[string]any{"items": []any{}}
+		}
+	}
 	body, err := json.MarshalIndent(data, "", "  ")
 	if err != nil {
 		return toolError(fmt.Sprintf("marshal: %v", err))

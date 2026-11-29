@@ -135,6 +135,8 @@
           (core/oset! spec :url url)
           (let [fetchdef (vs/jm "url" url "method" (core/oget spec :method)
                                 "headers" (core/oget spec :headers) "body" (core/oget spec :body))
+                _ (when-let [signal (core/oget (core/oget ctx :ctrl) :signal)]
+                    (.put ^java.util.Map fetchdef "signal" signal))
                 [fetched fetch-err] ((core/uget ctx :fetcher) ctx url fetchdef)]
             (core/oset! ctx :response (when (vs/ismap fetched) (core/make-response fetched)))
             (core/feature-hook ctx "PreResponse")
@@ -165,6 +167,15 @@
 
 (defn- rstatus [res] (core/oget (get res "result") :status))
 (defn- rcode [res] (:code (get res "error")))
+
+(defn- cancelling []
+  (let [finish (+ (System/currentTimeMillis) 50)]
+    (vs/jm "signal" (fn [] (>= (System/currentTimeMillis) finish)))))
+
+(defn- aborted-soon [res started]
+  (t/is-eq (get res "ok") false "not ok")
+  (t/is-eq (rcode res) "request_aborted" "request_aborted")
+  (t/is-true (< (- (System/currentTimeMillis) started) 5000) "ended at the cancel"))
 
 ;; ---------------------------------------------------------------------------
 ;; The suite.
@@ -267,6 +278,27 @@
            (fn [] (let [[server calls] (recording-server (fn [_n _fd] [(make-response 503 nil nil) nil]))
                         h (make-harness [(fspec "retry" "active" false)] :server server)]
                     (h-op h) (t/is-eq (count @calls) 1 "one call"))))
+
+    ;; ---- cancel ----
+    ;; A signal answering true soon after the call starts ends each wait at
+    ;; once, and the call fails as request_aborted.
+    (check "cancel-ends-the-retry-backoff" "retry"
+           (fn [] (let [[server calls] (recording-server (fn [_n _fd] [(make-response 503 nil nil) nil]))
+                        h (make-harness [(fspec "retry" "retries" 3 "minDelay" 20000 "maxDelay" 20000 "jitter" false)]
+                                        :server server)
+                        started (System/currentTimeMillis)
+                        res (h-op h :ctrl (cancelling))]
+                    (aborted-soon res started)
+                    (t/is-eq (count @calls) 1 "one call"))))
+    (check "cancel-ends-the-netsim-latency" "netsim"
+           (fn [] (let [h (make-harness [(fspec "netsim" "latency" 20000)])
+                        started (System/currentTimeMillis)]
+                    (aborted-soon (h-op h :ctrl (cancelling)) started))))
+    (check "cancel-ends-the-ratelimit-wait" "ratelimit"
+           (fn [] (let [h (make-harness [(fspec "ratelimit" "rate" 0.05 "burst" 1)])]
+                    (t/is-eq (get (h-op h) "ok") true "first")
+                    (let [started (System/currentTimeMillis)]
+                      (aborted-soon (h-op h :ctrl (cancelling)) started)))))
 
     ;; ---- timeout ----
     (check "timeout-expires-slow-request" "timeout"

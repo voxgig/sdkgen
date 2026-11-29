@@ -2,6 +2,7 @@ package utility
 
 import (
 	"reflect"
+	"strings"
 
 	vs "github.com/voxgig/struct"
 
@@ -57,6 +58,29 @@ func makeSpecUtil(ctx *core.Context) (*core.Spec, error) {
 	ctx.Spec.Params = utility.PrepareParams(ctx)
 	ctx.Spec.Query = utility.PrepareQuery(ctx)
 	ctx.Spec.Headers = utility.PrepareHeaders(ctx)
+
+	// A call's accept names one declared response type, and wins over the client's.
+	if ctx.Ctrl != nil && "" != ctx.Ctrl.Accept {
+		accept := chosenMedia(point, ctx.Ctrl.Accept)
+		if "" == accept {
+			declared := strings.Join(declaredMedia(point), ", ")
+			if "" == declared {
+				declared = "none"
+			}
+			return nil, ctx.MakeError("spec_accept_undeclared",
+				"Accept \""+ctx.Ctrl.Accept+"\" is not a response type operation \""+
+					ctx.Op.Name+"\" declares (declared: "+declared+").")
+		}
+		for key := range ctx.Spec.Headers {
+			if "accept" == strings.ToLower(key) {
+				delete(ctx.Spec.Headers, key)
+			}
+		}
+		if nil == ctx.Spec.Headers {
+			ctx.Spec.Headers = map[string]any{}
+		}
+		ctx.Spec.Headers["accept"] = accept
+	}
 
 	kind, _ := vs.GetProp(point, "kind").(string)
 

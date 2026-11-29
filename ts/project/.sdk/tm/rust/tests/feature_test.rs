@@ -572,6 +572,89 @@ fn feature_ratelimit_inactive_does_not_wrap() {
     assert_eq!(f.borrow().track.borrow().throttled, 0);
 }
 
+// --- cancel -------------------------------------------------------------------
+
+// A signal that another thread cancels soon after the call starts ends each
+// wait at once, and the call fails as request_aborted.
+fn cancelling() -> Value {
+    let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let setter = flag.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        setter.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+    jo(vec![(
+        "signal",
+        vfn(move |_| Value::Bool(flag.load(std::sync::atomic::Ordering::SeqCst))),
+    )])
+}
+
+fn assert_aborted(res: &FhOpResult, started: std::time::Instant) {
+    assert!(!res.ok, "a cancelled call succeeded");
+    assert_eq!(fh_err_code(&res.err), "request_aborted");
+    assert!(started.elapsed().as_millis() < 5000, "settled after {:?}", started.elapsed());
+}
+
+fn cancelled_op() -> FhOpSpec {
+    FhOpSpec {
+        op: "load".to_string(),
+        ctrl: cancelling(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn feature_cancel_ends_the_retry_backoff() {
+    if !fh_present(&["retry"]) {
+        return;
+    }
+    let (server, calls) = fh_recorder(Some(Rc::new(|_n, _fd| {
+        Ok(fh_response(503, Value::Noval, Value::Noval))
+    })));
+    let rf = Rc::new(RefCell::new(RetryFeature::new()));
+    let h = fh_make(
+        Some(server),
+        vec![(
+            fr(&rf),
+            jo(vec![
+                ("retries", Value::Num(3.0)),
+                ("minDelay", Value::Num(20000.0)),
+                ("maxDelay", Value::Num(20000.0)),
+                ("jitter", Value::Bool(false)),
+            ]),
+        )],
+    );
+    let started = std::time::Instant::now();
+    assert_aborted(&h.op(cancelled_op()), started);
+    assert_eq!(calls.borrow().len(), 1, "expected 1 call");
+}
+
+#[test]
+fn feature_cancel_ends_the_netsim_latency() {
+    if !fh_present(&["netsim"]) {
+        return;
+    }
+    let nf = Rc::new(RefCell::new(NetsimFeature::new()));
+    let h = fh_make(None, vec![(fr(&nf), jo(vec![("latency", Value::Num(20000.0))]))]);
+    let started = std::time::Instant::now();
+    assert_aborted(&h.op(cancelled_op()), started);
+}
+
+#[test]
+fn feature_cancel_ends_the_ratelimit_wait() {
+    if !fh_present(&["ratelimit"]) {
+        return;
+    }
+    let rf = Rc::new(RefCell::new(RatelimitFeature::new()));
+    let h = fh_make(
+        None,
+        vec![(fr(&rf), jo(vec![("rate", Value::Num(0.05)), ("burst", Value::Num(1.0))]))],
+    );
+    assert!(h.op(opspec("load")).ok, "the first call has a token");
+    let started = std::time::Instant::now();
+    assert_aborted(&h.op(cancelled_op()), started);
+}
+
 // --- cache --------------------------------------------------------------------
 
 #[test]

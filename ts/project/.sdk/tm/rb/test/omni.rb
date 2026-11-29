@@ -27,7 +27,7 @@
 # 3. UNDEF-ARGUMENT ENTRIES. Entries with no `in`, `args` or `ctx` mean
 #    "call the subject the way this port always has". omni's generic rule
 #    is `args = [clone(entry.in)]`, one nil - but ruby's retired struct
-#    runner passed `[VoxgigStruct::UNDEF]`, the port's own absence
+#    runner passed `[ProjectNameStruct::UNDEF]`, the port's own absence
 #    sentinel, and subjects like pathify branch on it. `undefargs` below
 #    ports the correction from upstream omni's ruby compat shim
 #    (voxgig/omni ruby compat/struct.rb), rewriting those entries to an
@@ -334,8 +334,8 @@ module ProjectNameOmni
       # in ruby's snake_case spelling), or from the struct utilities.
       snake = underscore(name.to_s)
       found = utility.respond_to?(snake) ? utility.send(snake) : nil
-      if found.nil? && VoxgigStruct.respond_to?(name)
-        found = VoxgigStruct.method(name)
+      if found.nil? && ProjectNameStruct.respond_to?(name)
+        found = ProjectNameStruct.method(name)
       end
       wrapsubject(found)
     end
@@ -360,8 +360,8 @@ module ProjectNameOmni
     end
 
     inject = lambda do |options, store|
-      VoxgigStruct.respond_to?(:inject) ?
-        VoxgigStruct.inject(options, store) : options
+      ProjectNameStruct.respond_to?(:inject) ?
+        ProjectNameStruct.inject(options, store) : options
     end
 
     errify = ->(err) { ProjectNameOmni.errify(err) }
@@ -407,7 +407,7 @@ module ProjectNameOmni
   # Replace struct's absence sentinel with omni's, at any depth (from
   # upstream omni's ruby compat shim).
   def absentify(val)
-    return ABSENT if val.equal?(VoxgigStruct::UNDEF)
+    return ABSENT if val.equal?(ProjectNameStruct::UNDEF)
     return val.map { |entry| absentify(entry) } if val.is_a?(::Array)
 
     if val.instance_of?(::Hash)
@@ -442,7 +442,7 @@ module ProjectNameOmni
     patched = testspec['set'].map do |entry|
       if noargs?(entry)
         entry = entry.dup
-        entry['args'] = [VoxgigStruct::UNDEF]
+        entry['args'] = [ProjectNameStruct::UNDEF]
       end
       entry
     end

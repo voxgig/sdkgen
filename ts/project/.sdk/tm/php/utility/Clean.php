@@ -293,7 +293,8 @@ class ProjectNameClean
         $response = $ctx->response ?? null;
         $type = ProjectNameMedia::headerValue($response?->headers, 'content-type');
         if (null !== $response && ProjectNameMedia::isBinaryResponse($ctx->point ?? null, $type)) {
-            $bodies[] = ['live' => $known([$response->body]), 'type' => '' === $type ? null : $type,
+            $text = $ctx->result?->text ?? null;
+            $bodies[] = ['live' => $known([$response->body, $text]), 'type' => '' === $type ? null : $type,
                 'sized' => false];
         }
 

@@ -11,6 +11,8 @@ pub struct ProjectNameError {
     pub result: Value,
     pub spec: Value,
     pub status: i64,
+    // An error the caller's own fetcher made, kept raw as the source.
+    pub cause: Option<std::rc::Rc<dyn std::error::Error>>,
 }
 
 impl ProjectNameError {
@@ -22,7 +24,16 @@ impl ProjectNameError {
             result: Value::Noval,
             spec: Value::Noval,
             status: -1,
+            cause: None,
         }
+    }
+
+    /// A fetcher's error carrying the caller's own: the SDK error it becomes
+    /// keeps it as its source, so a caller can downcast it.
+    pub fn with_cause(code: &str, msg: &str, cause: impl std::error::Error + 'static) -> ProjectNameError {
+        let mut err = ProjectNameError::new(code, msg);
+        err.cause = Some(std::rc::Rc::new(cause));
+        err
     }
 
     pub fn not_found(&self) -> bool {
@@ -67,4 +78,8 @@ impl std::fmt::Display for ProjectNameError {
     }
 }
 
-impl std::error::Error for ProjectNameError {}
+impl std::error::Error for ProjectNameError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.cause.as_deref()
+    }
+}

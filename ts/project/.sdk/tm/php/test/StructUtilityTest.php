@@ -831,6 +831,11 @@ class StructUtilityTest extends TestCase
         return $groups;
     }
 
+    /**
+     * PHPUnit 8 reads no attribute, so the provider is named both ways.
+     *
+     * @dataProvider validateGroups
+     */
     #[\PHPUnit\Framework\Attributes\DataProvider('validateGroups')]
     public function testValidate(string $name): void
     {

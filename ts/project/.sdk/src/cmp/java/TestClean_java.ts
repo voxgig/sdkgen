@@ -1267,7 +1267,7 @@ public class CleanTest {
     ${sdk} sdk = construct(jm(
         "apikey", CANARY_APIKEY,
         "feature", jm(
-            "secrets", jm("active", false, "kind", "SETTING-KIND-4829", "token", CANARY_SECRET),
+            "zzsecrets", jm("active", false, "kind", "SETTING-KIND-4829", "token", CANARY_SECRET),
             "rbac", jm("active", false, "rules", jm("zztoken.load", "PLAINRULE-k7j5h3g1")),
             "test", jm("active", false, "entity",
                 jm("zztoken", jm("ZZTOKEN01", jm("note", "PLAINRECORD-t5r3e1w9"))))),

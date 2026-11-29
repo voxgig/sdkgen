@@ -47,7 +47,8 @@ class ProjectNameRetryFeature < ProjectNameBaseFeature
       res, err = inner.call(ctx, url, fetchdef)
 
       retryable = _retryable(res, err)
-      if !retryable || attempt >= max
+      if ProjectNameControl.cancelled?(fetchdef.is_a?(Hash) ? fetchdef["signal"] : nil) ||
+         !retryable || attempt >= max
         # Out of attempts: return the last response/error tuple to preserve
         # pipeline semantics.
         return res, err
@@ -55,7 +56,7 @@ class ProjectNameRetryFeature < ProjectNameBaseFeature
 
       wait = _backoff(res, attempt, min_delay, max_delay, factor)
       _track(ctx, attempt + 1, res, err, wait)
-      _sleep(wait)
+      return nil, _aborted(ctx) if _sleep(wait, fetchdef)
       attempt += 1
     end
   end
@@ -105,14 +106,8 @@ class ProjectNameRetryFeature < ProjectNameBaseFeature
     [0, at - now].max
   end
 
-  def _sleep(ms)
-    return if ms.nil? || ms <= 0
-    s = @options["sleep"]
-    if s.is_a?(Proc)
-      s.call(ms)
-    else
-      sleep(ms / 1000.0)
-    end
+  def _sleep(ms, fetchdef = nil)
+    _wait(ms, @options["sleep"], fetchdef)
   end
 
   def _track(ctx, attempt, res, err, wait)

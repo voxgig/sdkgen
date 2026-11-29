@@ -39,12 +39,12 @@ class ProjectNameRatelimitFeature < ProjectNameBaseFeature
     inner = utility.fetcher
 
     utility.fetcher = ->(fctx, fullurl, fetchdef) {
-      feature.acquire(fctx)
+      next nil, feature._aborted(fctx) if feature.acquire(fctx, fetchdef)
       inner.call(fctx, fullurl, fetchdef)
     }
   end
 
-  def acquire(ctx)
+  def acquire(ctx, fetchdef = nil)
     rate = @options["rate"] || 5
     burst = @options["burst"].nil? ? rate : @options["burst"]
 
@@ -60,7 +60,7 @@ class ProjectNameRatelimitFeature < ProjectNameBaseFeature
       _track(ctx, ms)
       ms
     end
-    _sleep(wait_ms)
+    _sleep(wait_ms, fetchdef)
   end
 
   def _now
@@ -69,14 +69,8 @@ class ProjectNameRatelimitFeature < ProjectNameBaseFeature
     (Time.now.to_f * 1000).to_i
   end
 
-  def _sleep(ms)
-    return if ms.nil? || ms <= 0
-    s = @options["sleep"]
-    if s.is_a?(Proc)
-      s.call(ms)
-    else
-      sleep(ms / 1000.0)
-    end
+  def _sleep(ms, fetchdef = nil)
+    _wait(ms, @options["sleep"], fetchdef)
   end
 
   def _track(ctx, wait_ms)

@@ -132,25 +132,46 @@ function walk(node: any, visit: (node: any) => void): void {
 }
 
 
+type DocInputs = {
+  written: Set<string>
+  copied: string[]
+  docs: Map<string, string>
+}
+
+
+// What a pass's tree says for the check: the paths it wrote and copied, and
+// the text of every Markdown file. Passes over one folder merge by union.
+function docInputs(root: any, folder: string, into?: DocInputs): DocInputs {
+  const rel = (full: string) =>
+    Path.relative(Path.resolve(folder), Path.resolve(full)).split(Path.sep).join('/')
+  const claims = claimedFiles(root, folder)
+  const inputs = into ?? { written: new Set<string>(), copied: [], docs: new Map<string, string>() }
+  Object.keys(claims.files).forEach((file: string) => inputs.written.add(rel(file)))
+  inputs.copied.push(...claims.copies.map((c: any) => rel(c.to)))
+
+  walk(root, (node: any) => {
+    if ('file' === node.kind && 'string' === typeof node.fullpath && node.fullpath.endsWith('.md') &&
+      Array.isArray(node.content)) {
+      inputs.docs.set(rel(node.fullpath), node.content.join(''))
+    }
+  })
+  return inputs
+}
+
+
 // Every Markdown file a pass kept, checked against what the pass wrote and
 // what is already in `folder`: a relative link that resolves nowhere, and a
 // table row that a line break or a pipe has broken. A dry run copies nothing,
 // so there a path under a copy's destination counts as written.
 function docFindings(root: any, folder: string, onDisk: (path: string) => boolean,
   dryrun = false): DocFinding[] {
-  const rel = (full: string) =>
-    Path.relative(Path.resolve(folder), Path.resolve(full)).split(Path.sep).join('/')
-  const claims = claimedFiles(root, folder)
-  const written = new Set<string>(Object.keys(claims.files).map(rel))
-  const copied = claims.copies.map((c: any) => rel(c.to))
+  return inputFindings(docInputs(root, folder), folder, onDisk, dryrun)
+}
 
-  const docs = new Map<string, string>()
-  walk(root, (node: any) => {
-    if ('file' === node.kind && 'string' === typeof node.fullpath && node.fullpath.endsWith('.md') &&
-      Array.isArray(node.content)) {
-      docs.set(rel(node.fullpath), node.content.join(''))
-    }
-  })
+
+function inputFindings(inputs: DocInputs, folder: string, onDisk: (path: string) => boolean,
+  dryrun = false): DocFinding[] {
+  const { written, copied, docs } = inputs
 
   const exists = (path: string): boolean => written.has(path) ||
     [...written].some((p) => p.startsWith(path + '/')) ||
@@ -168,7 +189,9 @@ function docFindings(root: any, folder: string, onDisk: (path: string) => boolea
 export {
   anchors,
   docFindings,
+  docInputs,
+  inputFindings,
   slug,
 }
 
-export type { DocFinding }
+export type { DocFinding, DocInputs }

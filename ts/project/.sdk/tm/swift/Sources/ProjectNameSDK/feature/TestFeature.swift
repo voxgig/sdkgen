@@ -329,9 +329,10 @@ public final class TestFeature: BaseFeature {
       return fixedMs < 0 ? 0 : fixedMs
     }
 
-    func sleepMs(_ ms: Int) {
-      if ms <= 0 { return }
-      foptSleep(net)(ms)
+    func sleepMs(_ ctx: Context, _ fetchdef: VMap, _ ms: Int) throws {
+      if fwait(net, fetchdef, ms) {
+        throw ctx.makeError("request_aborted", "request aborted")
+      }
     }
 
     return { [weak self] ctx, url, fetchdef in
@@ -340,15 +341,15 @@ public final class TestFeature: BaseFeature {
       let call = self.netcalls
 
       if foptBool(net, "offline", false) {
-        sleepMs(pickLatency())
+        try sleepMs(ctx, fetchdef, pickLatency())
         throw ctx.makeError("netsim_offline", "Simulated network offline (URL was: \"\(url)\")")
       }
       if call <= foptInt(net, "errorTimes", 0) {
-        sleepMs(pickLatency())
+        try sleepMs(ctx, fetchdef, pickLatency())
         throw ctx.makeError("netsim_conn", "Simulated connection error (call \(call))")
       }
       if call <= foptInt(net, "failTimes", 0) {
-        sleepMs(pickLatency())
+        try sleepMs(ctx, fetchdef, pickLatency())
         let status = foptInt(net, "failStatus", 503)
         let r = VMap()
         r.entries["status"] = .int(Int64(status))
@@ -358,7 +359,7 @@ public final class TestFeature: BaseFeature {
         r.entries["headers"] = .map(VMap())
         return .map(r)
       }
-      sleepMs(pickLatency())
+      try sleepMs(ctx, fetchdef, pickLatency())
       return try inner(ctx, url, fetchdef)
     }
   }

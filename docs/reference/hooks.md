@@ -43,7 +43,7 @@ steps built and nothing of its own step yet.
 | `PreSpec` | Building the HTTP spec | The resolved point. No spec yet: a hook cannot read the URL, method or headers here. |
 | `PreRequest` | Sending the request | The spec, with URL, method, headers, query and body. Not the wire response: `ctx.out.request` is set by the step that follows. |
 | `PreResponse` | Parsing the response | The transport's answer in `ctx.out.request`. |
-| `PreResult` | Extracting result data | The parsed response. |
+| `PreResult` | Extracting result data | The parsed response: the body as `result.body`, and as the text it was parsed from as `result.text`. |
 | `PreDone` | Returning to the caller | The result, or the error the call failed with. Runs once on every exit. |
 | `PreUnexpected` | (on a failed operation) | The error, in `ctx.ctrl.err`. Fired once per failed operation: for the SDK's own error, and when an exception or panic escapes the pipeline. |
 

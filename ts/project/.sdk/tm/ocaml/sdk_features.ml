@@ -35,6 +35,12 @@ let sleep_of opts (ms : float) =
   if ms > 0.0 then
     (match getp opts "sleep" with Func _ as f -> ignore (call_vfn f (Num ms)) | _ -> ())
 
+(* Sleeps as sleep_of does; true once fetchdef's signal is cancelled. The
+   SDK has no clock of its own to wait on, so the signal is read either side. *)
+let wait_of opts fetchdef (ms : float) =
+  let signal = getp fetchdef "signal" in
+  signal_cancelled signal || (sleep_of opts ms; signal_cancelled signal)
+
 let track_bucket (client : sdk_client) (name : string) (mk : unit -> value) : value =
   match track_get client name with
   | Map _ as m -> m
@@ -203,14 +209,17 @@ let retry_feature () : feature =
       let res = ref Noval and err = ref None and raised = ref None in
       (try let (r, e) = inner ctx url fetchdef in res := r; err := e
        with e -> raised := Some e);
-      if not (retryable !res !err !raised) || !attempt >= retries then begin
+      if signal_cancelled (getp fetchdef "signal") || not (retryable !res !err !raised)
+         || !attempt >= retries then begin
         (match !raised with Some e -> raise e | None -> ());
         result := (!res, !err); running := false
       end else begin
         let wait = backoff !res !attempt in
         track ctx;
-        sleep_of !options wait;
-        incr attempt
+        if wait_of !options fetchdef wait then begin
+          result := (Noval, Some (ctx_make_error ctx "request_aborted" "request aborted"));
+          running := false
+        end else incr attempt
       end
     done;
     !result in
@@ -275,7 +284,7 @@ let ratelimit_feature () : feature =
     let cl = cc ctx in
     let bucket = track_bucket cl "ratelimit" (fun () -> jo [("throttled", Num 0.); ("waitMs", Num 0.)]) in
     bump_num bucket "throttled" 1.; bump_num bucket "waitMs" wait_ms in
-  let acquire ctx =
+  let acquire ctx fetchdef =
     let r = rate () and b = burst () in
     let now = now_of !options in
     let elapsed = now -. !last in
@@ -286,8 +295,8 @@ let ratelimit_feature () : feature =
     if !tokens < 0. then begin
       let wait_ms = Float.of_int (int_of_float (ceil ((-. !tokens /. r) *. 1000.))) in
       track ctx wait_ms;
-      sleep_of !options wait_ms
-    end in
+      wait_of !options fetchdef wait_ms
+    end else false in
   f.f_init <- (fun ctx opts ->
       options := (match to_map opts with Map _ -> opts | _ -> empty_map ());
       f.f_active <- opt_active opts;
@@ -296,7 +305,9 @@ let ratelimit_feature () : feature =
         last := now_of !options;
         let u = cu ctx in
         let inner = u.u_fetcher in
-        u.u_fetcher <- (fun fctx url fd -> acquire fctx; inner fctx url fd)
+        u.u_fetcher <- (fun fctx url fd ->
+            if acquire fctx fd then (Noval, Some (ctx_make_error fctx "request_aborted" "request aborted"))
+            else inner fctx url fd)
       end);
   f
 
@@ -1755,16 +1766,20 @@ let netsim_feature () : feature =
     let opts = !options in
     incr calls; let call = !calls in
     let applied = empty_map () in
+    let aborted () = (Noval, Some (ctx_make_error ctx "request_aborted" "request aborted")) in
     if getp opts "offline" = Bool true then begin
-      sleep_of opts (pick_latency ()); setp applied "offline" (Bool true); track ctx applied;
+      let cancelled = wait_of opts fetchdef (pick_latency ()) in setp applied "offline" (Bool true); track ctx applied;
+      if cancelled then aborted () else
       (Noval, Some (ctx_make_error ctx "netsim_offline" ("Simulated network offline (URL was: \"" ^ url ^ "\")")))
     end
     else if call <= opt_int opts "errorTimes" ~default:0 then begin
-      sleep_of opts (pick_latency ()); setp applied "error" (Bool true); track ctx applied;
+      let cancelled = wait_of opts fetchdef (pick_latency ()) in setp applied "error" (Bool true); track ctx applied;
+      if cancelled then aborted () else
       (Noval, Some (ctx_make_error ctx "netsim_conn" ("Simulated connection error (call " ^ string_of_int call ^ ")")))
     end
     else if call <= opt_int opts "rateLimitTimes" ~default:0 then begin
-      sleep_of opts (pick_latency ()); setp applied "rateLimited" (Bool true); track ctx applied;
+      let cancelled = wait_of opts fetchdef (pick_latency ()) in setp applied "rateLimited" (Bool true); track ctx applied;
+      if cancelled then aborted () else
       let retry_after = match getp opts "retryAfter" with Noval | Null -> 0 | Num n -> int_of_float n | _ -> 0 in
       respond ctx 429 Noval (jo [("statusText", Str "Too Many Requests"); ("headers", jo [("retry-after", Str (string_of_int retry_after))])])
     end
@@ -1776,13 +1791,14 @@ let netsim_feature () : feature =
       let fail_by_every = fail_every > 0 && call mod fail_every = 0 in
       let fail_by_rate = fail_rate > 0. && rand () < fail_rate in
       if fail_by_count || fail_by_every || fail_by_rate then begin
-        sleep_of opts (pick_latency ()); setp applied "failStatus" (vint_of fail_status); track ctx applied;
+        let cancelled = wait_of opts fetchdef (pick_latency ()) in setp applied "failStatus" (vint_of fail_status); track ctx applied;
+        if cancelled then aborted () else
         respond ctx fail_status Noval (jo [("statusText", Str "Simulated Failure")])
       end else begin
         let latency = pick_latency () in
         setp applied "latency" (Num latency); track ctx applied;
-        sleep_of opts latency;
-        inner ctx url fetchdef
+        if wait_of opts fetchdef latency then aborted ()
+        else inner ctx url fetchdef
       end
     end in
   f.f_init <- (fun ctx opts ->
@@ -1987,19 +2003,20 @@ let test_feature () : feature =
         let mx = match getp lat "max" with Num n -> int_of_float n | _ -> mn in
         if mx <= mn then float_of_int mn else float_of_int (mn + ((mx - mn) asr 1))
       | _ -> 0. in
-    let sleep ms = if ms > 0. then (match getp net "sleep" with Func _ as fn -> ignore (call_vfn fn (Num ms)) | _ -> ()) in
     fun fctx url fetchdef ->
       incr netcalls; let call = !netcalls in
+      let aborted () = (Noval, Some (ctx_make_error fctx "request_aborted" "request aborted")) in
+      let sleep ms = wait_of net fetchdef ms in
       if getp net "offline" = Bool true then
-        (sleep (pick_latency ()); (Noval, Some (ctx_make_error fctx "netsim_offline" ("Simulated network offline (URL was: \"" ^ url ^ "\")"))))
+        (if sleep (pick_latency ()) then aborted () else (Noval, Some (ctx_make_error fctx "netsim_offline" ("Simulated network offline (URL was: \"" ^ url ^ "\")"))))
       else if call <= (match getp net "errorTimes" with Num n -> int_of_float n | _ -> 0) then
-        (sleep (pick_latency ()); (Noval, Some (ctx_make_error fctx "netsim_conn" ("Simulated connection error (call " ^ string_of_int call ^ ")"))))
+        (if sleep (pick_latency ()) then aborted () else (Noval, Some (ctx_make_error fctx "netsim_conn" ("Simulated connection error (call " ^ string_of_int call ^ ")"))))
       else if call <= (match getp net "failTimes" with Num n -> int_of_float n | _ -> 0) then begin
-        sleep (pick_latency ());
+        if sleep (pick_latency ()) then aborted () else
         let status = match getp net "failStatus" with Num n -> int_of_float n | _ -> 503 in
         (jo [("status", vint_of status); ("statusText", Str "Simulated Failure"); ("body", Str "not-used"); ("json", json_thunk Noval); ("headers", empty_map ())], None)
       end
-      else (sleep (pick_latency ()); inner fctx url fetchdef) in
+      else (if sleep (pick_latency ()) then aborted () else inner fctx url fetchdef) in
   f.f_init <- (fun ctx opts ->
       let entity = match getp opts "entity" with Map _ as m -> m | _ -> empty_map () in
       (cc ctx).cl_mode <- "test";

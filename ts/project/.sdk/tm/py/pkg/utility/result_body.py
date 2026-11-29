@@ -16,6 +16,8 @@ def result_body_util(ctx):
         if response is not None and response.json_func is not None and response.body is not None:
             json_data = response.json_func()
             result.body = json_data
+        if response is not None and isinstance(response.body, str):
+            result.text = response.body
         if response is not None and getattr(response, "unreadable", False):
             sent = ctx.spec.headers if ctx.spec is not None else None
             result.err = unreadable_body(ctx, result.status, result.headers, response.body,

@@ -5,6 +5,8 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.anchors = anchors;
 exports.docFindings = docFindings;
+exports.docInputs = docInputs;
+exports.inputFindings = inputFindings;
 exports.slug = slug;
 const node_path_1 = __importDefault(require("node:path"));
 const generated_1 = require("./generated");
@@ -117,22 +119,31 @@ function walk(node, visit) {
     for (const child of node.children ?? [])
         walk(child, visit);
 }
+// What a pass's tree says for the check: the paths it wrote and copied, and
+// the text of every Markdown file. Passes over one folder merge by union.
+function docInputs(root, folder, into) {
+    const rel = (full) => node_path_1.default.relative(node_path_1.default.resolve(folder), node_path_1.default.resolve(full)).split(node_path_1.default.sep).join('/');
+    const claims = (0, generated_1.claimedFiles)(root, folder);
+    const inputs = into ?? { written: new Set(), copied: [], docs: new Map() };
+    Object.keys(claims.files).forEach((file) => inputs.written.add(rel(file)));
+    inputs.copied.push(...claims.copies.map((c) => rel(c.to)));
+    walk(root, (node) => {
+        if ('file' === node.kind && 'string' === typeof node.fullpath && node.fullpath.endsWith('.md') &&
+            Array.isArray(node.content)) {
+            inputs.docs.set(rel(node.fullpath), node.content.join(''));
+        }
+    });
+    return inputs;
+}
 // Every Markdown file a pass kept, checked against what the pass wrote and
 // what is already in `folder`: a relative link that resolves nowhere, and a
 // table row that a line break or a pipe has broken. A dry run copies nothing,
 // so there a path under a copy's destination counts as written.
 function docFindings(root, folder, onDisk, dryrun = false) {
-    const rel = (full) => node_path_1.default.relative(node_path_1.default.resolve(folder), node_path_1.default.resolve(full)).split(node_path_1.default.sep).join('/');
-    const claims = (0, generated_1.claimedFiles)(root, folder);
-    const written = new Set(Object.keys(claims.files).map(rel));
-    const copied = claims.copies.map((c) => rel(c.to));
-    const docs = new Map();
-    walk(root, (node) => {
-        if ('file' === node.kind && 'string' === typeof node.fullpath && node.fullpath.endsWith('.md') &&
-            Array.isArray(node.content)) {
-            docs.set(rel(node.fullpath), node.content.join(''));
-        }
-    });
+    return inputFindings(docInputs(root, folder), folder, onDisk, dryrun);
+}
+function inputFindings(inputs, folder, onDisk, dryrun = false) {
+    const { written, copied, docs } = inputs;
     const exists = (path) => written.has(path) ||
         [...written].some((p) => p.startsWith(path + '/')) ||
         (dryrun && copied.some((c) => path === c || path.startsWith(c + '/'))) ||

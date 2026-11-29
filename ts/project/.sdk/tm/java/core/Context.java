@@ -76,9 +76,17 @@ public class Context {
         if (a instanceof String) {
           this.ctrl.actor = (String) a;
         }
+        Object acc = cm.get("accept");
+        if (acc instanceof String) {
+          this.ctrl.accept = (String) acc;
+        }
         Object p = cm.get("paging");
         if (p instanceof Map) {
           this.ctrl.paging = (Map<String, Object>) p;
+        }
+        Object s = cm.get("signal");
+        if (s instanceof java.util.concurrent.Future) {
+          this.ctrl.signal = (java.util.concurrent.Future<?>) s;
         }
       }
       else if (cv instanceof Control) {

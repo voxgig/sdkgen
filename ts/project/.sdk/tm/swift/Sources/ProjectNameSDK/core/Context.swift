@@ -57,7 +57,9 @@ public final class Context {
       if let t = cm.entries["throw"]?.asBool { ctrl.throwErr = t }
       if let e = cm.entries["explain"]?.asMap { ctrl.explain = e }
       if let a = cm.entries["actor"]?.asString { ctrl.actor = a }
+      if let s = cm.entries["signal"]?.asNative as? () -> Bool { ctrl.signal = s }
       if let p = cm.entries["paging"]?.asMap { ctrl.paging = p }
+      if let a = cm.entries["accept"]?.asString { ctrl.accept = a }
     } else if let b = basectx, ctxProp(ctxmap, "opname") == nil {
       ctrl = b.ctrl
     }

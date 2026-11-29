@@ -53,6 +53,9 @@ final class MakeRequest {
     Object fetched = null;
     RuntimeException fetchErr = null;
     try {
+      if (ctx.ctrl.cancelled()) {
+        throw ctx.makeError("request_aborted", "request aborted");
+      }
       fetched = utility.fetcher.fetch(ctx,
           url instanceof String ? (String) url : "", fetchdef);
     }
@@ -60,7 +63,12 @@ final class MakeRequest {
       fetchErr = err;
     }
 
-    if (fetchErr != null) {
+    // A request that failed once its signal was done failed because of it,
+    // whatever the transport threw for it.
+    if (fetchErr != null && ctx.ctrl.cancelled()) {
+      response.err = ctx.makeError("request_aborted", "request aborted");
+    }
+    else if (fetchErr != null) {
       response.err = fetchErr;
     }
     else if (fetched == null) {

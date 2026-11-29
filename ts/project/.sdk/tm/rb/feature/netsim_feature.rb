@@ -53,7 +53,7 @@ class ProjectNameNetsimFeature < ProjectNameBaseFeature
 
     # Total outage: every call fails at the transport level.
     if opts["offline"] == true
-      _sleep(_pick_latency)
+      return nil, _aborted(ctx) if _sleep(_pick_latency, fetchdef)
       applied["offline"] = true
       _track(ctx, applied)
       return nil, ctx.make_error("netsim_offline",
@@ -62,7 +62,7 @@ class ProjectNameNetsimFeature < ProjectNameBaseFeature
 
     # Connection-level errors for the first N calls (e.g. ECONNRESET).
     if call <= (opts["errorTimes"] || 0).to_i
-      _sleep(_pick_latency)
+      return nil, _aborted(ctx) if _sleep(_pick_latency, fetchdef)
       applied["error"] = true
       _track(ctx, applied)
       return nil, ctx.make_error("netsim_conn", "Simulated connection error (call #{call})")
@@ -70,7 +70,7 @@ class ProjectNameNetsimFeature < ProjectNameBaseFeature
 
     # Rate-limit responses (HTTP 429 + Retry-After) for the first N calls.
     if call <= (opts["rateLimitTimes"] || 0).to_i
-      _sleep(_pick_latency)
+      return nil, _aborted(ctx) if _sleep(_pick_latency, fetchdef)
       applied["rateLimited"] = true
       _track(ctx, applied)
       return _respond(429, nil, {
@@ -87,7 +87,7 @@ class ProjectNameNetsimFeature < ProjectNameBaseFeature
     fail_rate = opts["failRate"].is_a?(Numeric) ? opts["failRate"] : 0
     fail_by_rate = fail_rate > 0 && _rand < fail_rate
     if fail_by_count || fail_by_every || fail_by_rate
-      _sleep(_pick_latency)
+      return nil, _aborted(ctx) if _sleep(_pick_latency, fetchdef)
       applied["failStatus"] = fail_status
       _track(ctx, applied)
       return _respond(fail_status, nil, { "statusText" => "Simulated Failure" }), nil
@@ -97,7 +97,7 @@ class ProjectNameNetsimFeature < ProjectNameBaseFeature
     latency = _pick_latency
     applied["latency"] = latency
     _track(ctx, applied)
-    _sleep(latency)
+    return nil, _aborted(ctx) if _sleep(latency, fetchdef)
     inner.call(ctx, url, fetchdef)
   end
 
@@ -112,14 +112,8 @@ class ProjectNameNetsimFeature < ProjectNameBaseFeature
     min + (_rand * (max - min)).floor
   end
 
-  def _sleep(ms)
-    return if ms.nil? || ms <= 0
-    s = @options["sleep"]
-    if s.is_a?(Proc)
-      s.call(ms)
-    else
-      sleep(ms / 1000.0)
-    end
+  def _sleep(ms, fetchdef = nil)
+    _wait(ms, @options["sleep"], fetchdef)
   end
 
   # Deterministic 0..1 pseudo-random via a linear congruential generator.

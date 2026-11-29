@@ -144,6 +144,13 @@ each parameter the step binds takes the value the fixture record holds, which
 is the value the mock matches; live, where no fixture record exists,
 `<PROJ>_TEST_<ENTITY>_ENTID` supplies it, else the parameter's example.
 
+A direct test calls an operation's primary route when examples fill every
+required parameter it has, else the first route that examples fill, as an
+entity flow does. With none, it calls the primary route, and that route's path
+parameters come from `<PROJ>_TEST_<ENTITY>_ENTID` or the list, so a list whose
+primary route takes a name with no example and whose other route takes no
+parameter calls the other route offline and live alike.
+
 A required parameter that the model gives an example for needs no variable
 either. A live direct test takes each path parameter's example as the id that
 `<PROJ>_TEST_<ENTITY>_ENTID` would otherwise supply, under the same key, so the
@@ -209,6 +216,10 @@ low rate limit needs a larger value:
 ```json
 { "version": 1, "test": { "live": { "delayMs": 2000 } } }
 ```
+
+The TS and JS live transport waits 30 seconds for a response to begin, and
+then up to 300 seconds for its body, so a large list whose headers arrive at
+once but whose body streams for longer than 30 seconds is still read whole.
 
 ## A GET-only live run
 

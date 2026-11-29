@@ -25,9 +25,11 @@ int http_tls_available(void);
 // TLS with `host` (no IPv6 brackets), verified before this returns. A
 // non-NULL `pin` is the SHA-256 of the one certificate trusted, in place of
 // any store; a non-NULL `bundle` is a PEM file of roots added to the
-// system's. Answers NULL, or a malloc'd reason it refused.
+// system's; a non-NULL `ca` is PEM text, the only authority trusted, and
+// with a pin the chain must reach it as well. Answers NULL, or a malloc'd
+// reason it refused.
 char* http_tls_open(HttpTlsIo io, const char* host, const unsigned char* pin,
-                    const char* bundle, HttpTls** out);
+                    const char* bundle, const char* ca, HttpTls** out);
 
 long http_tls_write(HttpTls* tls, const char* data, size_t len, const char** why);
 long http_tls_read(HttpTls* tls, char* data, size_t len, const char** why);

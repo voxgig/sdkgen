@@ -2,6 +2,8 @@
 
 #include "sdk.h"
 
+#include <string.h>
+
 Response* make_request_util(Context* ctx, PNError** err) {
   *err = NULL;
 
@@ -38,7 +40,18 @@ Response* make_request_util(Context* ctx, PNError** err) {
   const char* url = get_str(fetchdef, "url");
   url = url ? url : "";
   PNError* ferr = NULL;
-  voxgig_value* fetched = utility_fetch(ctx->utility, ctx, url, fetchdef, &ferr);
+  voxgig_value* fetched = NULL;
+  if (control_cancelled(c)) {
+    ferr = context_make_error(ctx, "request_aborted", "request aborted");
+  } else {
+    fetched = utility_fetch(ctx->utility, ctx, url, fetchdef, &ferr);
+  }
+
+  // A request that failed once its signal cancelled failed because of it,
+  // whatever the transport returned for it.
+  if (ferr && control_cancelled(c) && 0 != strcmp(ferr->code, "request_aborted")) {
+    ferr = context_make_error(ctx, "request_aborted", "request aborted");
+  }
 
   Response* out_response;
   if (ferr) {

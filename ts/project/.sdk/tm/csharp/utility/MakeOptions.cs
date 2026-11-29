@@ -37,6 +37,48 @@ public static partial class SdkUtility
     /// underscore, so an underscore means the caller named something of their
     /// own rather than a member.
     /// </remarks>
+    // An exception the caller's own fetcher threw, which the SDK error keeps
+    // as its inner exception: the caller wrote that code, so it is not cleaned.
+    internal sealed class CallerFetchException : Exception
+    {
+        internal CallerFetchException(Exception inner) : base(inner.Message, inner) { }
+    }
+
+    private static void OwnFetcher(Utility utility, string name)
+    {
+        if ("Fetcher" != name)
+        {
+            return;
+        }
+        var fn = utility.Fetcher;
+        utility.Fetcher = (ctx, fullurl, fetchdef) =>
+        {
+            try
+            {
+                return fn(ctx, fullurl, fetchdef);
+            }
+            catch (Exception ex) when (ex is not ProjectNameError)
+            {
+                throw new CallerFetchException(ex);
+            }
+        };
+    }
+
+    // The caller's exception, wherever the chain holds it, kept only when its
+    // printed form holds nothing clean would mask: an inner exception reaches every log.
+    internal static Exception? CallerCause(Context ctx, Exception? err)
+    {
+        for (var at = err; null != at; at = at.InnerException)
+        {
+            if (at is CallerFetchException && at.InnerException is Exception inner)
+            {
+                var text = inner.ToString();
+                return text == CleanUtil(ctx, text) as string ? inner : null;
+            }
+        }
+        return null;
+    }
+
     internal static bool OverrideUtil(Utility utility, string key, object? val)
     {
         if (string.IsNullOrEmpty(key) || key.Contains('_'))
@@ -59,6 +101,7 @@ public static partial class SdkUtility
         if (field.FieldType.IsInstanceOfType(val))
         {
             field.SetValue(utility, val);
+            OwnFetcher(utility, name);
             return true;
         }
 
@@ -81,6 +124,7 @@ public static partial class SdkUtility
             if (null != converted)
             {
                 field.SetValue(utility, converted);
+                OwnFetcher(utility, name);
                 return true;
             }
         }

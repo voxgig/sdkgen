@@ -13,6 +13,7 @@ exports.liveExampleIds = liveExampleIds;
 exports.liveQueryExamples = liveQueryExamples;
 exports.liveRouteExamples = liveRouteExamples;
 exports.liveStepExamples = liveStepExamples;
+exports.directPoint = directPoint;
 exports.flowLoadRoute = flowLoadRoute;
 exports.flowLoadReadsRecord = flowLoadReadsRecord;
 exports.liveFlowRoutes = liveFlowRoutes;
@@ -123,8 +124,7 @@ function scalarExample(arg) {
 function liveExampleIds(entity) {
     const ids = {};
     for (const opname of ['list', 'load']) {
-        const points = entity?.op?.[opname]?.points;
-        const point = null == points ? undefined : (0, graphqlPoint_1.primaryPoint)(points, entity.name, opname);
+        const point = directPoint(entity, opname);
         for (const arg of point?.g?.params || []) {
             const key = liveIdKey(entity.name, arg.n);
             const ex = scalarExample(arg);
@@ -187,6 +187,17 @@ function liveRouteExamples(entity, opname, bound, pathBound = false) {
             return fill;
     }
     return [];
+}
+// A direct test's route: the primary if examples fill it, else the first they fill.
+function directPoint(entity, opname) {
+    const points = entity?.op?.[opname]?.points;
+    if (!Array.isArray(points) || 0 === points.length)
+        return undefined;
+    const primary = (0, graphqlPoint_1.primaryPoint)(points, entity.name, opname);
+    const filled = (point) => !(0, graphqlPoint_1.pointIsGraphql)(point) && null != routeExamples(point, [], false);
+    if ((0, graphqlPoint_1.pointIsGraphql)(primary) || filled(primary))
+        return primary;
+    return plainPoints(entity, opname).find(filled) ?? primary;
 }
 // A record the flow creates or its list finds; an entity with no id has none.
 function liveRecordFound(entity, flow) {

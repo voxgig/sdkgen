@@ -32,6 +32,15 @@ jobs:
       uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
       with:
         node-version: ${{ matrix.node-version }}
+
+    # Homebrew keeps OpenSSL off the compiler's default paths, and the c,
+    # cpp, lua and ocaml secrets helpers include its headers.
+    - name: OpenSSL on the compiler path (macOS)
+      if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        echo "CPATH=$(brew --prefix openssl@3)/include" >> "$GITHUB_ENV"
+        echo "LIBRARY_PATH=$(brew --prefix openssl@3)/lib" >> "$GITHUB_ENV"
     - run: npm ci
     - run: npm run build --if-present
     - run: npm test

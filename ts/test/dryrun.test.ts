@@ -2,6 +2,17 @@
 import { test, describe } from 'node:test'
 import { ok, deepStrictEqual } from 'node:assert'
 
+import Fs from 'node:fs'
+import Os from 'node:os'
+import Path from 'node:path'
+
+import { memfs } from 'memfs'
+
+import { SdkGen } from '../dist/sdkgen.js'
+import {
+  STAGE, SCAFFOLD, makeModel, makeRoot, layeredFs, makeLog as quietLog, namedEntity,
+} from './generateharness'
+
 import { fingerprint } from '../dist/action/copies.js'
 
 import {
@@ -148,5 +159,81 @@ describe('dry run', () => {
     const files = project.files()
     ok(10 < files.length, 'target add wrote almost nothing: ' + files.length)
     ok(files.includes('model/target/go.aontu'), 'target add wrote no target model')
+  })
+})
+
+
+// The model build hands its own fs and dry-run flag to the sdkgen step, as
+// @voxgig/model does; nothing in the project may change under it.
+describe('a dry generate through makeBuild', () => {
+
+  async function built(fs: any, dryrun: boolean, extra?: string, own: { dryrun?: boolean } = {}) {
+    const rootfile = Path.join(Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-dryroot-')), 'Root.js')
+    ;(globalThis as any).__sdkgenDryRoot = makeRoot()
+    Fs.writeFileSync(rootfile, 'module.exports = { Root: globalThis.__sdkgenDryRoot }\n')
+
+    const cwd = process.cwd()
+    process.chdir(SCAFFOLD)
+    try {
+      const build = await SdkGen.makeBuild({ folder: STAGE, root: rootfile, ...own } as any)
+      const res = await build(makeModel(['ts', 'go'], undefined, extra),
+        { fs: layeredFs(fs), dryrun, log: quietLog(), spec: {} }, {})
+      ok(res.ok)
+    }
+    finally {
+      process.chdir(cwd)
+      Fs.rmSync(Path.dirname(rootfile), { recursive: true, force: true })
+    }
+  }
+
+  test('leaves the tree byte-identical: no write, no restore, no prune', async () => {
+    const { fs, vol } = memfs({})
+    await built(fs, false, namedEntity('comet'))
+
+    const out = (rel: string) => Path.join(STAGE, ...rel.split('/'))
+    // memfs keys its tree with forward slashes and no drive, whatever the
+    // platform joins with.
+    const posix = (p: string) => p.split('\\').join('/').replace(/^[A-Za-z]:/, '')
+    const generated = Object.keys(vol.toJSON())
+    const gone = generated.find((p) => p.endsWith('.ts') && posix(p).includes(posix(Path.join(STAGE, 'ts', 'src'))))
+    ok(null != gone, 'the fixture generated no ts source')
+    fs.unlinkSync(gone)
+    fs.appendFileSync(out('ts/package.json'), '\n// local edit\n')
+    ok(Object.keys(vol.toJSON()).some((p) => /comet/i.test(p)), 'nothing to prune')
+
+    const before = vol.toJSON()
+    await built(fs, true)
+
+    deepStrictEqual(vol.toJSON(), before, 'a dry generate changed the project')
+  })
+
+  // The control: the same call without the flag restores, rewrites and prunes.
+  test('without the flag, the same run changes the tree', async () => {
+    const { fs, vol } = memfs({})
+    await built(fs, false, namedEntity('comet'))
+    const before = vol.toJSON()
+    await built(fs, false)
+    ok(Object.keys(before).some((p) => /comet/i.test(p)))
+    ok(!Object.keys(vol.toJSON()).some((p) => /comet/i.test(p) && p.includes(Path.join(STAGE, 'ts'))),
+      'the control run pruned nothing')
+  })
+
+  // A dryrun given to makeBuild wins over the model build's, false included.
+  test('an explicit dryrun: false on makeBuild generates under a dry model build', async () => {
+    const { fs, vol } = memfs({})
+    await built(fs, false, namedEntity('comet'))
+    const before = vol.toJSON()
+    await built(fs, true, undefined, { dryrun: false })
+    ok(Object.keys(before).some((p) => /comet/i.test(p)))
+    ok(!Object.keys(vol.toJSON()).some((p) => /comet/i.test(p) && p.includes(Path.join(STAGE, 'ts'))),
+      'makeBuild({ dryrun: false }) wrote nothing under a dry model build')
+  })
+
+  test('an explicit dryrun: true on makeBuild writes nothing under a live model build', async () => {
+    const { fs, vol } = memfs({})
+    await built(fs, false, namedEntity('comet'))
+    const before = vol.toJSON()
+    await built(fs, false, undefined, { dryrun: true })
+    deepStrictEqual(vol.toJSON(), before, 'makeBuild({ dryrun: true }) changed the project')
   })
 })

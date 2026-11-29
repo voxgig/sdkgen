@@ -13,7 +13,16 @@ function Control.new(opts)
   -- Per-call feature inputs (audit actor, paging cursor/page).
   self.actor = opts.actor
   self.paging = opts.paging
+  -- Cancels the request: a function of no arguments, true once cancelled.
+  self.signal = opts.signal
+  -- One of the point's declared response types, sent as Accept.
+  self.accept = opts.accept
   return self
+end
+
+
+function Control.cancelled(signal)
+  return type(signal) == "function" and signal() == true
 end
 
 

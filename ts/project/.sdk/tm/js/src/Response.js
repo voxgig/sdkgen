@@ -7,19 +7,30 @@ class Response {
     this.status = getprop(resmap, 'status', -1)
     this.statusText = getprop(resmap, 'statusText', '')
     this.headers = getprop(resmap, 'headers')
-    this.json = readJson(resmap)
+    this.text = readText(resmap)
+    this.json = readJson(resmap, this.text)
     this.body = getprop(resmap, 'body')
     this.err = getprop(resmap, 'err')
   }
 }
 
 
-// An empty body, such as the one an accepted delete answers with, is no
-// body: parsing it as JSON would throw after the call has succeeded.
-function readJson(resmap) {
+// The body as the transport read it, once; undefined where it offers no text.
+function readText(resmap) {
+  let read
+  return 'function' === typeof resmap.text ?
+    () => read = read || Promise.resolve(resmap.text()) :
+    async () => undefined
+}
+
+
+// Parsed from the text, so the body is read once. An empty body, such as the
+// one an accepted delete answers with, is no body: parsing it as JSON would
+// throw after the call has succeeded.
+function readJson(resmap, readtext) {
   if ('function' === typeof resmap.text) {
     return async () => {
-      const text = await resmap.text()
+      const text = String(await readtext())
       if ('' === text.trim()) {
         return undefined
       }

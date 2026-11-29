@@ -369,6 +369,64 @@ class FeatureTest {
     assertEquals(0, f.throttled, "expected no throttling")
   }
 
+  // --- cancel ----------------------------------------------------------------
+
+  // A signal done soon after the call starts ends each wait at once, and the
+  // call fails as request_aborted.
+  private fun cancelling(ms: Long): MutableMap<String, Any?> {
+    val signal = java.util.concurrent.CompletableFuture<Any?>()
+    java.util.concurrent.CompletableFuture.delayedExecutor(ms, java.util.concurrent.TimeUnit.MILLISECONDS)
+      .execute { signal.cancel(true) }
+    return fhMap("signal", signal)
+  }
+
+  private fun assertAborted(res: FeatureHarness.FhOpResult, started: Long) {
+    assertFalse(res.ok, "a cancelled call succeeded")
+    assertEquals("request_aborted", fhErrCode(res.err))
+    val took = (System.nanoTime() - started) / 1_000_000L
+    assertTrue(took < 5000, "settled after $took ms")
+  }
+
+  @Test
+  fun cancel_endsTheRetryBackoff() {
+    assumeFeatures("retry")
+    val rec = FhRecorder()
+    rec.reply = { _, _ -> fhResponse(503, null, null) }
+    val h = fhMake(rec::fetch, fhF(RetryFeature(),
+      fhMap("retries", 3, "minDelay", 20000, "maxDelay", 20000, "jitter", false)))
+    val started = System.nanoTime()
+    assertAborted(h.op(fhOp("load").ctrl(cancelling(50))), started)
+    assertEquals(1, rec.calls.size, "expected 1 call")
+  }
+
+  @Test
+  fun cancel_endsTheNetsimLatency() {
+    assumeFeatures("netsim")
+    val h = fhMake(null, fhF(NetsimFeature(), fhMap("latency", 20000)))
+    val started = System.nanoTime()
+    assertAborted(h.op(fhOp("load").ctrl(cancelling(50))), started)
+  }
+
+  @Test
+  fun cancel_endsTheRatelimitWait() {
+    assumeFeatures("ratelimit")
+    val h = fhMake(null, fhF(RatelimitFeature(), fhMap("rate", 0.05, "burst", 1)))
+    assertTrue(h.op(fhOp("load")).ok, "the first call has a token")
+    val started = System.nanoTime()
+    assertAborted(h.op(fhOp("load").ctrl(cancelling(50))), started)
+  }
+
+  @Test
+  fun cancel_endsTheTimeoutWait() {
+    assumeFeatures("timeout")
+    val rec = FhRecorder()
+    rec.reply = { _, _ -> Thread.sleep(3000); fhResponse(200, null, null) }
+    val h = fhMake(rec::fetch, fhF(TimeoutFeature(), fhMap("ms", 20000)))
+    val started = System.nanoTime()
+    assertAborted(h.op(fhOp("load").ctrl(cancelling(50))), started)
+    assertTrue((System.nanoTime() - started) / 1_000_000L < 2000, "the timeout wait did not end")
+  }
+
   // --- cache --------------------------------------------------------------------
 
   @Test

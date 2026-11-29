@@ -228,18 +228,18 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
       val call = this.netcalls
 
       if (FeatureOptions.foptBool(net, "offline", false)) {
-        netSleep(net, pickLatency(net))
+        netSleep(ctx, fetchdef, net, pickLatency(net))
         throw ctx.makeError(
           "netsim_offline",
           "Simulated network offline (URL was: \"$url\")",
         )
       }
       if (call <= FeatureOptions.foptInt(net, "errorTimes", 0)) {
-        netSleep(net, pickLatency(net))
+        netSleep(ctx, fetchdef, net, pickLatency(net))
         throw ctx.makeError("netsim_conn", "Simulated connection error (call $call)")
       }
       if (call <= FeatureOptions.foptInt(net, "failTimes", 0)) {
-        netSleep(net, pickLatency(net))
+        netSleep(ctx, fetchdef, net, pickLatency(net))
         val status = FeatureOptions.foptInt(net, "failStatus", 503)
         val out = linkedMapOf<String, Any?>()
         out["status"] = status
@@ -249,7 +249,7 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
         out["headers"] = linkedMapOf<String, Any?>()
         out
       } else {
-        netSleep(net, pickLatency(net))
+        netSleep(ctx, fetchdef, net, pickLatency(net))
         inner(ctx, url, fetchdef)
       }
     }
@@ -273,11 +273,10 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
     return if (fixed < 0) 0 else fixed
   }
 
-  private fun netSleep(net: MutableMap<String, Any?>, ms: Int) {
-    if (ms <= 0) {
-      return
+  private fun netSleep(ctx: Context, fetchdef: MutableMap<String, Any?>, net: MutableMap<String, Any?>, ms: Int) {
+    if (FeatureOptions.fwait(net, fetchdef, ms)) {
+      throw ctx.makeError("request_aborted", "request aborted")
     }
-    FeatureOptions.foptSleep(net).accept(ms)
   }
 
   private fun buildArgs(ctx: Context, op: Operation, args: MutableMap<String, Any?>?): Any? {

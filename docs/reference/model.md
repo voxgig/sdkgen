@@ -334,7 +334,7 @@ files in `ts/project/.sdk/model/target/`:
 | `output.create` | boolean | `true` | Whether sdkgen may create a missing out-of-tree destination. `false` keeps the target active but skips it until the destination folder exists. |
 | `output.adopt` | boolean | `false` | Allow a destination that already holds content this generator did not write. Generation refuses one otherwise — it overwrites, and the path is taken verbatim from the model. |
 | `output.sdkrel` | string | `''` | The path from the destination BACK to the SDK project, which the target's docs, scripts and live tests name. `''` derives it by inverting `path`; declare it when the destination is more than one level away. |
-| `publish.version` | string | `'0.0.1'` | The port's own release version — what the generated manifest declares and what its Makefile tags. Per TARGET: ports publish to different registries on different clocks. |
+| `publish.version` | string | `'0.0.1'` | The port's own release version — what the generated manifest declares, what every generate writes into the port's `VERSION` file, and what its Makefile tags. Per TARGET: ports publish to different registries on different clocks. |
 | `publish.recipe` | boolean | `true` | The port's own Makefile has a `publish` rule that releases it on its registry. A deploy with the registry active runs that rule; with `false` it pushes the git tag only and says why. A target model whose Makefile has no such rule declares `false`; a project does not. |
 | `publish.tag.active` | boolean | `true` | Cut a git release tag `<prefix>/vX.Y.Z`. With `false`, the publish workflow has no tag job, neither the root Makefile's tag recipe nor the port's own Makefile has a tag to push, and the port's install section offers no tag. |
 | `publish.tag.prefix` | string | `''` | `''` uses the target name, except for the npm package the repository publishes alone or the npm package of the ts SDK, which is tagged `vX.Y.Z`. The publish workflow, the root Makefile's tag recipe, the port's own Makefile and its install section all name the tag it gives. |
@@ -370,6 +370,48 @@ the files it generated. The CONSUMER targets
 switch every one of them off and emit their whole package from `Main`: they wrap another
 target's SDK rather than being one, so the standard components — which
 assume an SDK-shaped package — would emit the wrong content.
+
+### Releasing the Go CLI and MCP server
+
+`go-cli` and `go-mcp` require the Go SDK they wrap at that target's
+`publish.version`, the version its `go/vX.Y.Z` tag carries, and their
+`go.mod` has no `replace`. So `go install <module>@latest` installs either
+binary from the Go module proxy, and the root README's Packages table gives
+that command. A local `make build` writes a `go.work`, which git ignores,
+that replaces the SDK with the checkout beside it. The root Makefile's
+`tag-push-go-cli` and `tag-push-go-mcp` refuse to cut a tag until origin
+has the SDK tag the `go.mod` requires, so the order is `make deploy-go`
+first, then the CLI and the server.
+
+**Migration.** Before this release each `go.mod` required the SDK at
+`v0.0.0` and reached it through `replace => ../go`, so neither binary could
+be installed with `go install`, and the Install cells said to build from
+source. After regenerating, a build outside `make build` runs `make go.work`
+first, or it fetches the SDK release from the proxy. A repository that
+tagged `go-cli` or `go-mcp` ahead of `go` deploys `go` at the same version
+first.
+
+### What the MCP server's list tool returns
+
+The `go-mcp` list tool returns an object, `{ "items": [...] }`, in the
+result's `structuredContent` and as its text, because MCP requires
+`structuredContent` to be a JSON object. Every other tool returns the record.
+
+**Migration.** Before this release the list tool returned the array itself,
+which the official MCP clients refuse. A client that read the array from the
+text content reads `items` instead.
+
+### The Python floor
+
+The `py` and `py-data` packages declare `requires-python = ">=3.10"`, as
+the vendored struct library and `requests` 2.33 both need Python 3.10. They
+build with `setuptools>=77.0.3`, which accepts the SPDX string
+`license = "MIT"` that older releases refuse.
+
+**Migration.** Before this release the floor read `>=3.8`, and `>=3.9` for
+`py-data`, though neither package installed or imported below 3.10. Nothing
+changes on 3.10 and later; pip on an older Python now refuses the package
+by its metadata rather than failing midway.
 
 ### Generating outside the SDK repo (`output`)
 
@@ -684,7 +726,7 @@ needs editing.
 | `apikey`, `secret` | Credentials. `auth: null` suppresses auth outright. |
 | `base`, `prefix`, `suffix` | The API base URL and path affixes. |
 | `auth.prefix`, `auth.basic` | Credential scheme. |
-| `auth.name` | The header, query parameter or cookie that carries the credential, in the placement the API declares. Read on every request; empty means the declared name, and a different name also removes a credential under the declared one. |
+| `auth.name` | The header, query parameter or cookie that carries the credential, in the placement the API declares. Read on every request; empty means the declared name, and a different name also removes a credential under the declared one. An operation that declares that header as an argument of its own sends the value a call passes for it instead, under either name. |
 | `headers` | Extra headers sent with every request. |
 | `allow.method`, `allow.op` | Comma-separated allow-lists. A name matches whole and in any case, so `PU` never allows `PUT`. `allow.method` also governs `direct()` and `prepare()`, which send the method in upper case. |
 | `entity` | Per-entity overrides. |
@@ -693,9 +735,33 @@ needs editing.
 | `test` | Offline test-mode settings. |
 | `clean` | Redaction of everything the SDK emits: `active`, `keys`, `values`, `mask`, `hint`, `min`. See [secret redaction](../explanation/secret-redaction.md). |
 | `server` | Values for a templated base URL. |
+| `tls.fingerprint`, `tls.ca` | What the default transport trusts over TLS, for a service with a self-signed certificate. `fingerprint` pins the SHA-256 of the server's certificate, as hex, bare or colon-paired, with an optional `sha256:`: that certificate stands in for the trust store, and its name and dates are still checked. `ca` is PEM text, the only authority trusted. With both set, both must hold. Verification is never switched off, and no byte of a request is sent before the certificate passes. A supplied `system.fetch` makes its own decision. See [TLS trust by target](#tls-trust-by-target). |
 
 `feature` is not declared here: it is assembled per target from each active
 feature's own `config.options` and `config.optspec`.
+
+### TLS trust by target
+
+Each SDK target's own transport honours `tls`, with these exceptions:
+
+- The cpp, zig and ocaml SDKs bundle no live transport. Their options carry
+  `tls`, and the `system.fetch` a caller supplies applies it.
+- The swift SDK honours `tls` on Apple platforms only. Elsewhere `URLSession`
+  asks no delegate about a server's certificate, so an `https://` request
+  under `tls` is refused rather than sent on the default trust.
+- In the rust SDK a pinned certificate's dates are not checked, as `webpki`
+  anchors no chain at a leaf certificate.
+
+Where a client offers no pin of its own (py, php, elixir), the transport
+reads the certificate with a handshake that sends nothing, compares it with
+the pin, and then trusts exactly that certificate for the request. The c SDK
+also reads `<PROJ>_TLS_PIN` and `<PROJ>_CA_BUNDLE` from the
+environment where the option sets neither.
+
+Through a proxy the go and py SDKs check the server's certificate against
+the host or IP address the request names, inside the proxy's tunnel. An
+`https://` proxy is met with the system's trust, never with `tls`, which
+belongs to the server.
 
 A target's `provides: { schema: true }` tag is a narrower claim, and not the
 one this section describes: it says the target can also run the `validate`

@@ -174,6 +174,21 @@ function checkDefinition(fs, kind, name, file, pkg) {
         checked = (0, definition_1.dropLegacyIncludes)(raw);
         strict = (0, modelcheck_1.compileModel)(checked, file);
     }
+    const unset = 'feature' === kind && 0 < strict.errors.length ?
+        (0, modelcheck_1.unsetOptions)(checked, file, name) : undefined;
+    for (const option of unset?.options ?? []) {
+        found.push(at('warn', 'feature-option-required', 'option `' + option + '` is declared with no default, so it is required: ' +
+            'a project that installs this feature must set `main: kit: feature: ' +
+            name + ': config: options: ' + option + ':` or its model does not ' +
+            'compile. Give it a default if it is optional.'));
+    }
+    if (null != unset) {
+        if (null == unset.overlay) {
+            return found;
+        }
+        checked = checked + '\n' + unset.overlay;
+        strict = (0, modelcheck_1.compileModel)(checked, file);
+    }
     if (0 < strict.errors.length) {
         // Which parser rejected it changes what the author must do, so say. A
         // file that a bare Aontu() accepts and the strict one rejects is almost

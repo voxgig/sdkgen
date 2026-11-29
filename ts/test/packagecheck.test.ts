@@ -460,6 +460,53 @@ describe('package check — the model rules', () => {
 })
 
 
+describe('package check — a feature option with no default', () => {
+
+  const withOption = (decl: string) => (dir: string) =>
+    editModel(dir, 'feature', 'retry', (src: string) =>
+      src.replace('      retries: 2\n', '      retries: 2\n      ' + decl + '\n'))
+
+  test('is reported as required, not as a parse failure', () => {
+    const report = check(withOption('product: string'))
+
+    deepStrictEqual(points(report, 'error'), [], noted(report, 'model-parse'))
+    deepStrictEqual(points(report).filter((p: string) => 'feature-option-required' === p),
+      ['feature-option-required'])
+    ok(/option `product` is declared with no default, so it is required/
+      .test(noted(report, 'feature-option-required')), noted(report, 'feature-option-required'))
+    strictEqual(report.ok, true)
+  })
+
+  test('names each one, whatever its type', () => {
+    const report = check(withOption('product: string, count: number, mode: string | number, ' +
+      'limits: { max: integer }'))
+
+    deepStrictEqual(points(report, 'error'), [], noted(report, 'model-parse'))
+    const named = noted(report, 'feature-option-required')
+    for (const option of ['count', 'limits', 'mode', 'product']) {
+      ok(named.includes('option `' + option + '`'), option + ': ' + named)
+    }
+  })
+
+  test('the rest of the battery still reads the file', () => {
+    const report = check((dir: string) => {
+      withOption('product: string')(dir)
+      editModel(dir, 'feature', 'retry', (src: string) =>
+        src.replace("  title: \"Retry\"\n", ''))
+    })
+
+    ok(points(report, 'error').includes('model-schema'), points(report).join(', '))
+    ok(!points(report).includes('model-parse'), points(report).join(', '))
+  })
+
+  test('a value that conflicts is still a parse failure', () => {
+    const report = check(withOption('retries: "two"'))
+    ok(points(report, 'error').includes('model-parse'), points(report).join(', '))
+    ok(!points(report).includes('feature-option-required'))
+  })
+})
+
+
 describe('package check — the manifest', () => {
 
   test('a claim with nothing behind it', () => {

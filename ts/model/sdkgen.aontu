@@ -340,4 +340,10 @@ main: kit: optspec: {
     '`$CHILD`': ''
   }
 
+  # The default transport's TLS trust: a certificate pin, and a PEM authority.
+  tls: {
+    fingerprint: ''
+    ca: ''
+  }
+
 }

@@ -177,7 +177,7 @@
              "-cp" (System/getProperty "java.class.path") "clojure.main" "-e"
              "(require 'sdk.test.pipeline) (print (sdk.test.pipeline/getonly-probe)) (flush) (System/exit 0)"])
         _ (.put (.environment pb) "VOXGIG_GETONLY_GUARD" "TRUE")
-        _ (.redirectErrorStream pb true)
+        _ (.redirectError pb java.lang.ProcessBuilder$Redirect/INHERIT)
         proc (.start pb)
         text (slurp (.getInputStream proc))]
     (t/is-eq (.waitFor proc) 0 text)

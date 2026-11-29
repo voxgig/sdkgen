@@ -26,8 +26,8 @@ import {
   hasLiveScenarios,
   liveStrict,
   liveStrictNote,
-  primaryPoint,
   liveExampleIds,
+  directPoint,
   liveQueryExamples,
   litString,
   liveEntity,
@@ -178,8 +178,7 @@ ${exampleIdLine}
 
 function generateDirectLoad(model: Model, entity: ModelEntity) {
   const loadOp = entity.op?.load
-  const loadPoint: ModelPoint | undefined = null == loadOp?.points ? undefined :
-    primaryPoint(loadOp.points, entity.name, 'load')
+  const loadPoint: ModelPoint | undefined = directPoint(entity, 'load')
 
   if (null == loadPoint) {
     return
@@ -196,8 +195,7 @@ function generateDirectLoad(model: Model, entity: ModelEntity) {
 
   // Get list info for live mode bootstrapping
   const listOp = entity.op?.list
-  const listPoint = null == listOp?.points ? undefined :
-    primaryPoint(listOp.points, entity.name, 'list')
+  const listPoint = directPoint(entity, 'list')
   const listParams = listPoint?.g?.params || []
   const listPath = listPoint ? normalizePathParams(pointParts(listPoint), listParams, listPoint.r?.param) + pointSlash(listPoint) : ''
   const discovery = liveDirectDiscovery(entity, loadParams, listPoint)
@@ -297,8 +295,7 @@ ${paramAsserts}`)}
 
 function generateDirectList(model: Model, entity: ModelEntity) {
   const listOp = entity.op?.list
-  const listPoint: ModelPoint | undefined = null == listOp?.points ? undefined :
-    primaryPoint(listOp.points, entity.name, 'list')
+  const listPoint: ModelPoint | undefined = directPoint(entity, 'list')
 
   if (null == listPoint) {
     return

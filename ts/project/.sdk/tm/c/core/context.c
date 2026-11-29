@@ -118,6 +118,10 @@ Context* context_new(CtxSpec cs, Context* basectx) {
     if (actor) { free(c->actor); c->actor = dup_str(actor); }
     voxgig_value* paging = getp(cs.ctrl, "paging");
     if (voxgig_is_map(paging)) c->paging = paging;
+    voxgig_value* signal = getp(cs.ctrl, "signal");
+    if (voxgig_is_func(signal)) c->signal = signal;
+    const char* accept = get_str(cs.ctrl, "accept");
+    if (accept) c->accept = dup_str(accept);
     ctx->ctrl = c;
   } else if (cs.ctrl_obj) {
     ctx->ctrl = cs.ctrl_obj;

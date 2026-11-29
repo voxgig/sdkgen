@@ -70,6 +70,22 @@ function unfilled(ctx, point) {
 }
 
 
+// The fields the points' select.exist lists that neither the call nor the
+// entity holds, each named once.
+function absent(getprop, reqselector, selector, points) {
+  const missing = []
+  for (const cand of points) {
+    for (const key of ((cand.select && cand.select.exist) || [])) {
+      if (undefined === getprop(reqselector, key) && undefined === getprop(selector, key) &&
+        !missing.includes(key)) {
+        missing.push(key)
+      }
+    }
+  }
+  return missing
+}
+
+
 function makePoint(ctx) {
   if (ctx.out.point) {
     return ctx.point = ctx.out.point
@@ -147,8 +163,15 @@ function makePoint(ctx) {
       // canonical route is longer). An unbuildable action request is an
       // error, never a silent request to some other endpoint.
       if (null != reqselector.$action) {
-        return ctx.error('point_action_invalid', 'Operation "' + op.name +
-          '" action "' + reqselector.$action + '" is not valid.')
+        const acting = op.points.filter((cand) =>
+          reqselector.$action === (cand.select && cand.select.$action))
+        if (0 === acting.length) {
+          return ctx.error('point_action_invalid', 'Operation "' + op.name +
+            '" action "' + reqselector.$action + '" is not valid.')
+        }
+        return ctx.error('point_no_match', 'Operation "' + op.name + '" action "' +
+          reqselector.$action + '" has no endpoint whose required fields are all given (missing: ' +
+          absent(getprop, reqselector, selector, acting).join(', ') + ').')
       }
 
       // A call without an action falls back to a point without one, as

@@ -9,8 +9,8 @@
 int http_tls_available(void) { return 0; }
 
 char* http_tls_open(HttpTlsIo io, const char* host, const unsigned char* pin,
-                    const char* bundle, HttpTls** out) {
-  (void)io; (void)host; (void)pin; (void)bundle;
+                    const char* bundle, const char* ca, HttpTls** out) {
+  (void)io; (void)host; (void)pin; (void)bundle; (void)ca;
   *out = NULL;
   char* why = (char*)malloc(32);
   strcpy(why, "this build has no TLS");

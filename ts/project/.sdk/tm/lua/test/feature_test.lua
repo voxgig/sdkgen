@@ -315,6 +315,7 @@ local function make_client(spec)
         method = ctx.spec.method,
         headers = ctx.spec.headers,
         body = ctx.spec.body,
+        signal = ctx.ctrl.signal,
       }
       response, rerr = utility.fetcher(ctx, fetchdef.url, fetchdef)
     end
@@ -556,6 +557,52 @@ describe("feature", function()
   -- Lua transports are synchronous: the timeout feature applies a
   -- wall-clock deadline after the attempt rather than racing it, so the
   -- shared virtual clock stands in for elapsed transport time.
+  -- A signal answering true soon after the call starts ends each wait at once,
+  -- and the call fails as request_aborted. The waits spin on os.clock, so the
+  -- signal does.
+  describe("cancel", function()
+
+    local function cancelling()
+      local finish = os.clock() + 0.05
+      return { signal = function() return os.clock() >= finish end }
+    end
+
+    local function assert_aborted(res, started)
+      assert.is_false(res.ok)
+      assert.are.equal("request_aborted", res.error.code)
+      assert.is_true(os.clock() - started < 5)
+    end
+
+    if has_feature("retry") then it("a cancel ends the retry backoff", function()
+      local rec = recording_server(function() return make_response(503) end)
+      local h = make_client({ features = {
+        { name = "retry", options = {
+          retries = 3, minDelay = 20000, maxDelay = 20000, jitter = false } },
+      }, server = rec.server })
+      local started = os.clock()
+      assert_aborted(h.op({ op = "load", ctrl = cancelling() }), started)
+      assert.are.equal(1, #rec.calls)
+    end) end
+
+    if has_feature("netsim") then it("a cancel ends the netsim latency", function()
+      local h = make_client({ features = {
+        { name = "netsim", options = { latency = 20000 } },
+      } })
+      local started = os.clock()
+      assert_aborted(h.op({ op = "load", ctrl = cancelling() }), started)
+    end) end
+
+    if has_feature("ratelimit") then it("a cancel ends the ratelimit wait", function()
+      local h = make_client({ features = {
+        { name = "ratelimit", options = { rate = 0.05, burst = 1 } },
+      } })
+      assert.is_true(h.op({ op = "load" }).ok)
+      local started = os.clock()
+      assert_aborted(h.op({ op = "load", ctrl = cancelling() }), started)
+    end) end
+
+  end)
+
   if has_feature("timeout") then describe("timeout", function()
 
     if has_feature("netsim") then it("a slow request times out", function()

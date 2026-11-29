@@ -39,15 +39,10 @@ class RatelimitFeature : BaseFeature("ratelimit", "0.0.1", true) {
     val inner: FetcherFn = ctx.utility!!.fetcher
 
     ctx.utility!!.fetcher = { ctx2, url, fetchdef ->
-      acquire()
+      if (FeatureOptions.fwait(this.options, fetchdef, reserve())) {
+        throw ctx2.makeError("request_aborted", "request aborted")
+      }
       inner(ctx2, url, fetchdef)
-    }
-  }
-
-  private fun acquire() {
-    val wait = reserve()
-    if (wait > 0) {
-      FeatureOptions.foptSleep(this.options).accept(wait)
     }
   }
 

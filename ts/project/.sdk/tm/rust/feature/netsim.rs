@@ -150,11 +150,16 @@ fn simulate(
         t.calls
     };
 
-    let sleep = fopt_sleep(opts);
+    let sleep = |ms: i64| -> Result<(), ProjectNameError> {
+        if fwait(opts, fetchdef, ms) {
+            return Err(ctx.make_error("request_aborted", "request aborted"));
+        }
+        Ok(())
+    };
 
     // Total outage: every call fails at the transport level.
     if fopt_bool(opts, "offline", false) {
-        sleep(pick_latency(track, opts));
+        sleep(pick_latency(track, opts))?;
         track_applied(track, ctx, jo(vec![("offline", Value::Bool(true))]));
         return Err(ctx.make_error(
             "netsim_offline",
@@ -164,7 +169,7 @@ fn simulate(
 
     // Connection-level errors for the first N calls (e.g. ECONNRESET).
     if call <= fopt_int(opts, "errorTimes", 0) {
-        sleep(pick_latency(track, opts));
+        sleep(pick_latency(track, opts))?;
         track_applied(track, ctx, jo(vec![("error", Value::Bool(true))]));
         return Err(ctx.make_error(
             "netsim_conn",
@@ -174,7 +179,7 @@ fn simulate(
 
     // Rate-limit responses (HTTP 429 + Retry-After) for the first N calls.
     if call <= fopt_int(opts, "rateLimitTimes", 0) {
-        sleep(pick_latency(track, opts));
+        sleep(pick_latency(track, opts))?;
         track_applied(track, ctx, jo(vec![("rateLimited", Value::Bool(true))]));
         let headers = jo(vec![(
             "retry-after",
@@ -199,7 +204,7 @@ fn simulate(
     let fail_rate = fopt_num(opts, "failRate", 0.0);
     let fail_by_rate = fail_rate > 0.0 && lcg_rand(track) < fail_rate;
     if fail_by_count || fail_by_every || fail_by_rate {
-        sleep(pick_latency(track, opts));
+        sleep(pick_latency(track, opts))?;
         track_applied(
             track,
             ctx,
@@ -219,6 +224,6 @@ fn simulate(
         ctx,
         jo(vec![("latency", Value::Num(latency as f64))]),
     );
-    sleep(latency);
+    sleep(latency)?;
     inner(ctx, url, fetchdef)
 }

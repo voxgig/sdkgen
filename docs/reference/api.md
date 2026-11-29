@@ -63,6 +63,19 @@ const build = await SdkGen.makeBuild({ root, def, model, meta })
 await build(model, buildCtx, ctx)   // internally calls sdkgen.generate(...)
 ```
 
+The step writes through the model build's `fs` and honours its `dryrun`, so
+`voxgig-model --dryrun` and `npm run dry-generate` change no file: the
+generated sources are neither written nor pruned. An `fs` or `dryrun` passed
+to `makeBuild` itself takes precedence over the model build's.
+
+`generate` runs the Root once for the files that belong to no target, then
+once per target, writing each target's files before it defines the next, so
+the memory a run needs is that of its largest target rather than the sum. Each
+pass reads the whole model. A pass admits the children of the Root's
+`Project` that are a folder named after its target, or a component given that
+target as `target`; a Root that places its targets anywhere else is generated
+in one pass.
+
 ---
 
 ## Component toolkit
@@ -132,6 +145,11 @@ into the target's directory on every `generate`. The licence is the project's
 MIT text, with the year and the publisher the root `LICENSE` names; the
 version file holds the target's `publish.version`. A template copied at
 `target add` would keep the year and the version of the day it was copied.
+
+`LICENSE_EXCLUDE` and `VERSION_EXCLUDE` go in the `exclude` list of the
+`Main`'s copy of its template tree, so a `LICENSE` or `VERSION` left in a
+project's `.sdk/tm/<target>/` by an older add cannot replace the file these
+components write.
 
 #### `FeatureHook`
 
@@ -311,6 +329,14 @@ param }`: a route with one path parameter that no generated method reaches,
 else an active entity's own, else the placeholder `/api/resource/{id}` when
 the model has neither. Each language's how-to, quick reference, and error
 section call it, so every example names a route the API has.
+
+### `directPoint(entity, opname) → point`
+
+The route an entity's generated direct test calls for `load` or `list`: the
+operation's primary route when examples fill its required parameters, else
+the first route that examples fill, else the primary route. Every target with
+a live direct test calls it, offline and live, so a test never blocks on a
+parameter that another route of the operation does not need.
 
 ### `featureDocs(model, target?) → FeatureDoc[]`
 

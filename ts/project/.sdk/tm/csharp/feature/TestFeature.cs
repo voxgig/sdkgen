@@ -256,13 +256,12 @@ public class TestFeature : BaseFeature
             return fixedMs < 0 ? 0 : fixedMs;
         }
 
-        void SleepMs(int ms)
+        void SleepMs(Context ctx, Dictionary<string, object?> fetchdef, int ms)
         {
-            if (ms <= 0)
+            if (FWait(net, fetchdef, ms))
             {
-                return;
+                throw ctx.MakeError("request_aborted", "request aborted");
             }
-            FoptSleep(net)(ms);
         }
 
         return (ctx, url, fetchdef) =>
@@ -272,19 +271,19 @@ public class TestFeature : BaseFeature
 
             if (net.TryGetValue("offline", out var off) && off is bool netOffline && netOffline)
             {
-                SleepMs(PickLatency());
+                SleepMs(ctx, fetchdef, PickLatency());
                 throw ctx.MakeError("netsim_offline",
                     "Simulated network offline (URL was: \"" + url + "\")");
             }
             if (call <= FoptInt(net, "errorTimes", 0))
             {
-                SleepMs(PickLatency());
+                SleepMs(ctx, fetchdef, PickLatency());
                 throw ctx.MakeError("netsim_conn",
                     $"Simulated connection error (call {call})");
             }
             if (call <= FoptInt(net, "failTimes", 0))
             {
-                SleepMs(PickLatency());
+                SleepMs(ctx, fetchdef, PickLatency());
                 var status = FoptInt(net, "failStatus", 503);
                 return new Dictionary<string, object?>
                 {
@@ -295,7 +294,7 @@ public class TestFeature : BaseFeature
                     ["headers"] = new Dictionary<string, object?>(),
                 };
             }
-            SleepMs(PickLatency());
+            SleepMs(ctx, fetchdef, PickLatency());
             return inner(ctx, url, fetchdef);
         };
     }

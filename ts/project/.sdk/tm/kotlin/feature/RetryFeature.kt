@@ -51,7 +51,7 @@ class RetryFeature : BaseFeature("retry", "0.0.1", true) {
         err = e
       }
 
-      if (!retryable(res, err) || attempt >= max) {
+      if (FeatureOptions.fcancelled(fetchdef) || !retryable(res, err) || attempt >= max) {
         if (err != null) {
           throw err
         }
@@ -60,7 +60,7 @@ class RetryFeature : BaseFeature("retry", "0.0.1", true) {
 
       val wait = backoff(res, attempt, minDelay, maxDelay, factor)
       track(attempt + 1, res, err, wait)
-      sleep(wait)
+      sleep(ctx, fetchdef, wait)
       attempt++
     }
   }
@@ -137,11 +137,10 @@ class RetryFeature : BaseFeature("retry", "0.0.1", true) {
     }
   }
 
-  private fun sleep(ms: Int) {
-    if (ms <= 0) {
-      return
+  private fun sleep(ctx: Context, fetchdef: MutableMap<String, Any?>, ms: Int) {
+    if (FeatureOptions.fwait(this.options, fetchdef, ms)) {
+      throw ctx.makeError("request_aborted", "request aborted")
     }
-    FeatureOptions.foptSleep(this.options).accept(ms)
   }
 
   private fun track(attempt: Int, res: Any?, err: RuntimeException?, wait: Int) {

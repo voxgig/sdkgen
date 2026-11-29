@@ -40,6 +40,7 @@ import {
   publishOverrideProbe,
   schemaHooks,
   slashComments,
+  unsetOptions,
 } from '../helpers/modelcheck'
 
 import {
@@ -282,6 +283,25 @@ function checkDefinition(
       'project that installs this cannot compile it)'))
 
     checked = dropLegacyIncludes(raw)
+    strict = compileModel(checked, file)
+  }
+
+  const unset = 'feature' === kind && 0 < strict.errors.length ?
+    unsetOptions(checked, file, name) : undefined
+
+  for (const option of unset?.options ?? []) {
+    found.push(at('warn', 'feature-option-required',
+      'option `' + option + '` is declared with no default, so it is required: ' +
+      'a project that installs this feature must set `main: kit: feature: ' +
+      name + ': config: options: ' + option + ':` or its model does not ' +
+      'compile. Give it a default if it is optional.'))
+  }
+
+  if (null != unset) {
+    if (null == unset.overlay) {
+      return found
+    }
+    checked = checked + '\n' + unset.overlay
     strict = compileModel(checked, file)
   }
 

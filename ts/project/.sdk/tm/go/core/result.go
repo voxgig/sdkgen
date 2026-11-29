@@ -10,6 +10,8 @@ type Result struct {
 	StatusText string
 	Headers    map[string]any
 	Body       any
+	// The body verbatim, where the transport read it as text.
+	Text       string
 	Err        error
 	Resdata    any
 	Resmatch   map[string]any

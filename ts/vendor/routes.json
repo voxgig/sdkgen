@@ -38,7 +38,11 @@
   "that give each provider kind its own directory (go, rust): there, a",
   "NEW kind is a new directory, so scanning only the directories already",
   "routed cannot see it. Declared, not derived - deriving it swept each",
-  "port's CLI and tests in too."
+  "port's CLI and tests in too.",
+  "",
+  "The ruby struct port is renamed per SDK (`ProjectNameStruct`, which",
+  "generation substitutes): a top-level `VoxgigStruct` is one constant per",
+  "process, so a second SDK, or the gem itself, reopened the first's copy."
  ],
  "tag": "sdk-20261127-1940-0",
  "ignorenote": [
@@ -2217,7 +2221,14 @@
    ],
    "file": {
     "ruby/voxgig_struct.rb": "tm/rb/utility/struct/voxgig_struct.rb"
-   }
+   },
+   "adapt": [
+    {
+     "match": "utility/struct/voxgig_struct\\.rb$",
+     "from": "VoxgigStruct",
+     "to": "ProjectNameStruct"
+    }
+   ]
   },
   {
    "lib": "struct",

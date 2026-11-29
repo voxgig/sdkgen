@@ -306,6 +306,8 @@ defmodule ProjectName.FeatureHarness do
               "body", S.getprop(spec, "body")
             ])
 
+          signal = S.getprop(S.getprop(ctx, "ctrl"), "signal")
+          if is_function(signal, 0), do: S.setprop(fetchdef, "signal", signal)
           S.getprop(h.utility, "fetcher").(ctx, S.getprop(fetchdef, "url"), fetchdef)
         else
           {response, nil}

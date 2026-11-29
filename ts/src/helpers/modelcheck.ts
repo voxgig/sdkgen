@@ -126,6 +126,71 @@ function whyOf(errs: any[]): string[] {
 }
 
 
+// aontu's codes for a value that unified but is not concrete.
+const NO_VALUE_WHY = ['mapval_no_gen', 'mapval_spread_required', 'disjunct_no_gen', 'listval_no_gen']
+
+const SAMPLE_VALUES = ["''", '0', 'false', '{}', '[]']
+
+
+type UnsetOptions = {
+  options: string[]
+  overlay?: string
+}
+
+
+// Options declared with no default, and an overlay giving each a sample value
+// so the rest of the battery reads the file as a project that sets them would.
+function unsetOptions(src: string, path: string, feature: string): UnsetOptions | undefined {
+  const prefix = ['main', 'kit', 'feature', feature, 'config', 'options']
+  const options = new Set<string>()
+  const lines: string[] = []
+
+  for (let pass = 0; pass < 8; pass++) {
+    const unset = noValuePaths(src + '\n' + lines.join('\n'), path)
+    if (null == unset) {
+      return 0 === pass ? undefined : { options: [...options].sort() }
+    }
+    if (0 === unset.length) {
+      return 0 === options.size ? undefined : { options: [...options].sort(), overlay: lines.join('\n') }
+    }
+    for (const at of unset) {
+      if (!prefix.every((k, i) => k === at[i]) || at.length <= prefix.length) {
+        return 0 === options.size ? undefined : { options: [...options].sort() }
+      }
+      options.add(at[prefix.length])
+      const key = at.map(aontuKey).join(': ')
+      const fill = SAMPLE_VALUES.map((v) => key + ': ' + v).find((line) => {
+        const left = noValuePaths(src + '\n' + [...lines, line].join('\n'), path)
+        return null != left && !left.some((p) => p.join('.') === at.join('.'))
+      })
+      if (null == fill) {
+        return { options: [...options].sort() }
+      }
+      lines.push(fill)
+    }
+  }
+
+  return { options: [...options].sort() }
+}
+
+
+// Undefined when the compile fails for any other reason.
+function noValuePaths(src: string, path: string): string[][] | undefined {
+  const errs: any[] = []
+  try {
+    const localRequire = Object.assign(createRequire(Path.resolve(path)), { main: require.main })
+    strictAontu({ require: localRequire }).generate(src, { path, errs })
+  }
+  catch (err: any) {
+    errs.push(...('function' === typeof err?.errs ? err.errs() : [err]))
+  }
+  if (errs.some((e: any) => !NO_VALUE_WHY.includes(e?.why) || !Array.isArray(e?.path))) {
+    return undefined
+  }
+  return errs.map((e: any) => e.path.map(String))
+}
+
+
 const PUBLISH_OVERRIDES: [string, string, string][] = [
   ['publish: version', "'9.9.9'", "'8.8.8'"],
   ['publish: tag: active', 'false', 'true'],
@@ -176,6 +241,7 @@ function schemaHooks(): string[] {
 
 export type {
   CompileResult,
+  UnsetOptions,
 }
 
 export {
@@ -190,4 +256,5 @@ export {
   slashComments,
   strictAontu,
   unquoted,
+  unsetOptions,
 }

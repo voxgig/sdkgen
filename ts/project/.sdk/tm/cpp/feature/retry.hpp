@@ -57,14 +57,14 @@ private:
         err = e;
       }
 
-      if (!retryable(res, err) || attempt >= max) {
+      if (fopt::fcancelled(fetchdef) || !retryable(res, err) || attempt >= max) {
         if (err) throw err;
         return res;
       }
 
       int wait = backoff(res, attempt, minDelay, maxDelay, factor);
       track(attempt + 1, res, err, wait);
-      sleep(wait);
+      sleep(ctx, fetchdef, wait);
       attempt++;
     }
   }
@@ -144,9 +144,10 @@ public:
   }
 
 private:
-  void sleep(int ms) {
-    if (ms <= 0) return;
-    fopt::foptSleep(options)(ms);
+  void sleep(CtxPtr ctx, const Value& fetchdef, int ms) {
+    if (fopt::fwait(options, fetchdef, ms)) {
+      throw ctx->makeError("request_aborted", "request aborted");
+    }
   }
 
   unsigned long long nextRand() {

@@ -11,6 +11,9 @@ local function result_body_util(ctx)
       local json_data = response.json_func()
       result.body = json_data
     end
+    if response ~= nil and type(response.body) == "string" then
+      result.text = response.body
+    end
     if response ~= nil and response.unreadable then
       local sent = ctx.spec ~= nil and ctx.spec.headers or nil
       result.err = unreadable_body(ctx, result.status, result.headers, response.body,

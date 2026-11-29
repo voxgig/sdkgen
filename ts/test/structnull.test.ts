@@ -101,7 +101,7 @@ print 'validate=', ($@ ? 'throws' : 'default'), "\\n";
       if (null == rb) return null
       return run(rb, ['-e', `
 require ${JSON.stringify(Path.join(TM, 'rb', 'utility', 'struct', 'voxgig_struct'))}
-S = VoxgigStruct
+S = ProjectNameStruct
 puts 'getprop=' + ('ALT' == S.getprop({'x' => nil}, 'x', 'ALT') ? 'alt' : 'null')
 puts 'haskey=' + (S.haskey({'x' => nil}, 'x') ? 'true' : 'false')
 begin
