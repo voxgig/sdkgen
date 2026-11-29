@@ -75,6 +75,10 @@ sub PreRequest {
   if (defined $paging->{cursor}) {
     $spec->{query}{$cursor_param} = $paging->{cursor};
   }
+  elsif (defined $paging->{next} && !ref $paging->{next}
+    && !_foreign($paging->{next}, $spec->{base})) {
+    _follow($spec, $paging->{next});
+  }
   elsif (!defined $spec->{query}{$page_param}) {
     # A record written back by PreResult holds the page just fetched as
     # "page" and the one to fetch as "nextPage", so nextPage wins.
@@ -145,6 +149,7 @@ sub PreResult {
     'nextPage' => $self->_num($self->_header($headers, 'x-next-page')),
     'next' => undef,
     'cursor' => undef,
+    'foreign' => undef,
     'hasMore' => 0,
   };
 
@@ -192,8 +197,14 @@ sub PreResult {
   # Body-level signals; snake_case forms are read first so camelCase wins.
   if (Voxgig::Struct::ismap($body)) {
     my $bnext = ProjectNameHelpers::gp($body, 'next');
-    $paging->{next} = defined $paging->{next} ? $paging->{next} : $bnext
-      if defined $bnext;
+    if (defined $bnext) {
+      if (_is_link($bnext, $self->{options}{next} // 'auto')) {
+        $paging->{next} = defined $paging->{next} ? $paging->{next} : $bnext;
+      }
+      else {
+        $paging->{cursor} = $bnext;
+      }
+    }
     my $bsnakecursor = ProjectNameHelpers::gp($body, 'next_cursor');
     $paging->{cursor} = $bsnakecursor if defined $bsnakecursor;
     my $bcursor = ProjectNameHelpers::gp($body, 'cursor');
@@ -217,6 +228,16 @@ sub PreResult {
     }
   }
 
+  # A link to another origin is recorded, never followed, and ends the walk.
+  my $base = $ctx->{spec} ? $ctx->{spec}{base} : ($ctx->{options} || {})->{base};
+  if (defined $paging->{next} && !ref $paging->{next} && $ctx->{spec}) {
+    $paging->{next} = _resolve($paging->{next}, $ctx->{spec}{url});
+  }
+  if (defined $paging->{next} && _foreign($paging->{next}, $base)) {
+    $paging->{foreign} = $paging->{next};
+    $paging->{next} = undef;
+  }
+
   # Cursor presence only INFERS another page. When the server stated the
   # answer outright - relay's `hasNextPage: false`, or a body `hasMore` -
   # that wins: a final page normally carries both an end cursor and
@@ -226,6 +247,10 @@ sub PreResult {
     $paging->{hasMore} = ($paging->{hasMore}
       || defined $paging->{next} || defined $paging->{cursor}
       || defined $paging->{nextPage}) ? 1 : 0;
+  }
+
+  if (defined $paging->{foreign} && !defined $paging->{cursor} && !defined $paging->{nextPage}) {
+    $paging->{hasMore} = 0;
   }
 
   $result->{paging} = $paging;
@@ -243,6 +268,118 @@ sub PreResult {
 
   $self->{client}{_paging} = { 'last' => $paging };
   return;
+}
+
+my $ORIGIN = qr{\A[a-z][a-z0-9+.-]*://[^/?#]*}i;
+
+# Under the `next` option's default, a URL or an absolute path is a link and
+# anything else a cursor; `cursor` and `url` pin the reading.
+sub _is_link {
+  my ($next, $mode) = @_;
+  return 0 unless defined $next && !ref $next;
+  return 1 if 'url' eq $mode;
+  return 0 if 'cursor' eq $mode;
+  return ($next =~ $ORIGIN || $next =~ m{\A/}) ? 1 : 0;
+}
+
+sub _origin {
+  my ($text) = @_;
+  return '' unless defined $text && !ref $text;
+  my ($origin) = $text =~ /($ORIGIN)/;
+  return defined $origin ? lc $origin : '';
+}
+
+sub _foreign {
+  my ($link, $base) = @_;
+  my $origin = _origin($link);
+  return '' ne $origin && $origin ne _origin($base);
+}
+
+# RFC 3986 reference resolution against the URL of the request that returned
+# the link, by hand: URI is not a core module. A link on that URL's origin
+# comes back as its path and query; an absolute link is left as the server
+# wrote it.
+sub _resolve {
+  my ($link, $url) = @_;
+  return $link if !defined $url || ref $url || $url eq '' || $link =~ /\A[a-z][a-z0-9+.-]*:/i;
+  $link =~ s/#.*\z//s;
+  my ($origin) = $url =~ /($ORIGIN)/;
+  $origin //= '';
+  if ($link =~ m{\A//}) {
+    return $origin eq '' ? $link : (split /:/, $origin, 2)[0] . ':' . $link;
+  }
+  (my $rest = substr($url, length $origin)) =~ s/#.*\z//s;
+  my ($bpath, $bquery) = split /\?/, $rest, 2;
+  my ($rpath, $rquery) = split /\?/, $link, 2;
+  $bpath //= '';
+  $rpath //= '';
+  my ($path, $query);
+  if ($rpath eq '') {
+    $path = $bpath;
+    $query = $link =~ /\?/ ? ($rquery // '') : $bquery;
+  }
+  else {
+    $query = $link =~ /\?/ ? ($rquery // '') : undef;
+    if ($rpath !~ m{\A/}) {
+      my $k = rindex($bpath, '/');
+      $rpath = ($k < 0 ? '' : substr($bpath, 0, $k + 1)) . $rpath;
+    }
+    $path = _remove_dots($rpath);
+  }
+  $path = '/' . $path if $path !~ m{\A/};
+  return $path . (defined $query ? '?' . $query : '');
+}
+
+# RFC 3986 section 5.2.4.
+sub _remove_dots {
+  my ($path) = @_;
+  my $abs = $path =~ m{\A/} ? 1 : 0;
+  my @segs = split m{/}, $path, -1;
+  my @out;
+  for my $i (($abs ? 1 : 0) .. $#segs) {
+    my $seg = $segs[$i];
+    if ($seg eq '.' || $seg eq '..') {
+      pop @out if $seg eq '..';
+      push @out, '' if $i == $#segs;
+    }
+    else {
+      push @out, $seg;
+    }
+  }
+  return ($abs ? '/' : '') . join('/', @out);
+}
+
+# The request goes to the link's path and query, on the SDK's own origin.
+sub _follow {
+  my ($spec, $next) = @_;
+  (my $rest = $next) =~ s/$ORIGIN//;
+  $rest =~ s/#.*\z//s;
+  my ($path, $rawquery) = split /\?/, $rest, 2;
+
+  my %query;
+  for my $pair (split /&/, $rawquery // '') {
+    next if '' eq $pair;
+    my ($key, $val) = split /=/, $pair, 2;
+    $query{_unescape($key)} = _unescape($val // '');
+  }
+  for my $key (@{ $spec->{authquery} || [] }) {
+    $query{$key} = $spec->{query}{$key};
+  }
+
+  my ($origin) = ($spec->{base} // '') =~ /($ORIGIN)/;
+  $spec->{base} = $origin // '';
+  $spec->{prefix} = '';
+  $spec->{path} = $path // '';
+  $spec->{suffix} = '';
+  $spec->{query} = \%query;
+  return;
+}
+
+sub _unescape {
+  my ($text) = @_;
+  $text =~ tr/+/ /;
+  $text =~ s/%([0-9A-Fa-f]{2})/chr(hex($1))/ge;
+  return $text;
 }
 
 sub _list {

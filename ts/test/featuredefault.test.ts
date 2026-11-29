@@ -55,8 +55,9 @@ main: kit: target: ts: phase: feature: active: false
 
 
 describe('feature defaults', () => {
-  test('the documents name `log` as on by default, and only the others as off', async () => {
-    const out = await generate(['ts', 'go'], ['test', 'log', 'retry'])
+  test('a feature the model switches on is named on by default, and only the others as off', async () => {
+    const out = await generate(['ts', 'go'], ['test', 'log', 'retry'],
+      'main: kit: feature: log: config: options: active: true\n')
 
     for (const t of ['ts', 'go']) {
       const readme = flat(section(out[t + '/README.md'], '## Features'))
@@ -78,6 +79,13 @@ describe('feature defaults', () => {
     ok(root.includes('— configured per client. `log` runs by default; the rest are opt-in, ' +
       'inactive until switched on.'), 'root line')
     ok(!root.includes('— opt-in,'), 'no blanket opt-in')
+  })
+
+  test('the bundled features are all off by default', async () => {
+    const out = await generate(['ts'], ['test', 'log', 'retry'])
+    const readme = flat(section(out['ts/README.md'], '## Features'))
+    ok(!readme.includes('on by default'), 'no feature named on')
+    ok(flat(section(out['ts/REFERENCE.md'], '#### `log`')).includes('Inactive by default'), 'log off')
   })
 
   test('with every feature off, the lead-in names none on, and no retries or cache', async () => {

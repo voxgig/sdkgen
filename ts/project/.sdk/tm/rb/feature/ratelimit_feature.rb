@@ -20,6 +20,7 @@ class ProjectNameRatelimitFeature < ProjectNameBaseFeature
     @options = {}
     @tokens = 0
     @last = 0
+    @lock = Mutex.new
   end
 
   def init(ctx, options)
@@ -47,24 +48,19 @@ class ProjectNameRatelimitFeature < ProjectNameBaseFeature
     rate = @options["rate"] || 5
     burst = @options["burst"].nil? ? rate : @options["burst"]
 
-    # Refill according to elapsed time.
-    now = _now
-    elapsed = now - @last
-    @last = now
-    @tokens = [burst, @tokens + (elapsed / 1000.0) * rate].min
-
-    if @tokens >= 1
-      @tokens -= 1
-      return
+    # Refill, then reserve this call's token before any wait: a negative
+    # count is the calls already queued, so overlapping calls pace in turn.
+    wait_ms = @lock.synchronize do
+      now = _now
+      elapsed = now - @last
+      @last = now
+      @tokens = [burst, @tokens + (elapsed / 1000.0) * rate].min - 1
+      next 0 if @tokens >= 0
+      ms = ((-@tokens / rate.to_f) * 1000).ceil
+      _track(ctx, ms)
+      ms
     end
-
-    # Not enough tokens: wait for one to accrue, then consume it.
-    needed = 1 - @tokens
-    wait_ms = ((needed / rate.to_f) * 1000).ceil
-    _track(ctx, wait_ms)
     _sleep(wait_ms)
-    @last = _now
-    @tokens = 0
   end
 
   def _now

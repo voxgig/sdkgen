@@ -53,6 +53,10 @@ pub fn make_options_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
     }
 
     let config = ctx.config.borrow().clone();
+
+    if let Some(fdefaults) = feature_defaults(&getp(&config, "feature"), &getp(&opts, "feature")) {
+        setp(&opts, "feature", fdefaults);
+    }
     let cfgopts = match to_map(&getp(&config, "options")) {
         Value::Map(m) => Value::Map(m),
         _ => Value::empty_map(),
@@ -88,9 +92,21 @@ pub fn make_options_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
     // written into the shared config and inherited by every client after it.
     let merged = vs::merge(
         &ja(vec![Value::empty_map(), vs::clone(&cfgopts), opts.clone()]), None);
-    if let Ok(validated) = vs::validate(&merged, &optspec, None) {
-        if let Value::Map(_) = validated {
-            opts = validated;
+    if let Some(msg) = stray_keys(&merged, &optspec) {
+        return Err(ProjectNameError::new("options_invalid", &msg));
+    }
+    match vs::validate(&merged, &optspec, None) {
+        Ok(validated) => {
+            if let Value::Map(_) = validated {
+                opts = validated;
+            }
+        }
+        Err(e) => {
+            let msg = match clean::clean_cfg(&cleancfg, &Value::str(&e.message)) {
+                Value::Str(s) => s,
+                _ => e.message.clone(),
+            };
+            return Err(ProjectNameError::new("options_invalid", &msg));
         }
     }
 
@@ -169,32 +185,36 @@ pub fn make_options_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
         }
     }
 
-    // Resolve the feature add-order: an explicit List order (above) wins;
-    // otherwise order the map test-first, then the remaining names sorted, so
-    // the outcome is deterministic and `test` is always the base transport.
-    if feature_order.is_empty() {
-        if let Value::Map(fm) = getp(&opts, "feature") {
-            let mut names: Vec<String> =
-                fm.borrow().iter().map(|(k, _)| k.clone()).collect();
-            names.sort();
-            if names.iter().any(|n| n == "test") {
-                feature_order.push("test".to_string());
-                for n in names.into_iter().filter(|n| n != "test") {
-                    feature_order.push(n);
-                }
-            } else {
-                feature_order = names;
+    // Resolve the feature add-order: an explicit List order (above) wins, and
+    // the names it leaves out follow it test-first, then sorted, so the outcome
+    // is deterministic and `test` is the base transport of a map.
+    if let Value::Map(fm) = getp(&opts, "feature") {
+        let mut names: Vec<String> = fm
+            .borrow()
+            .iter()
+            .map(|(k, _)| k.clone())
+            .filter(|k| !feature_order.contains(k))
+            .collect();
+        names.sort();
+        let mut rest: Vec<String> = Vec::new();
+        if names.iter().any(|n| n == "test") {
+            rest.push("test".to_string());
+            for n in names.into_iter().filter(|n| n != "test") {
+                rest.push(n);
             }
-            if let Some(si) = feature_order.iter().position(|n| n == "station") {
-                feature_order.remove(si);
-                let at = feature_order
-                    .iter()
-                    .position(|n| n == "test")
-                    .map(|ti| ti + 1)
-                    .unwrap_or(0);
-                feature_order.insert(at, "station".to_string());
-            }
+        } else {
+            rest = names;
         }
+        if let Some(si) = rest.iter().position(|n| n == "station") {
+            rest.remove(si);
+            let at = rest
+                .iter()
+                .position(|n| n == "test")
+                .map(|ti| ti + 1)
+                .unwrap_or(0);
+            rest.insert(at, "station".to_string());
+        }
+        feature_order.extend(rest);
     }
     let order_list =
         Value::list(feature_order.into_iter().map(|n| Value::str(n)).collect());
@@ -207,6 +227,81 @@ pub fn make_options_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
     clean::clean_add_sensitive_cfg(&cleancfg, &without(&opts, &["clean", "__derived__"]));
 
     Ok(opts)
+}
+
+// Before validate: the struct's own refusal prints the value without its
+// functions, so a misspelled callback key would go unnamed.
+fn stray_keys(opts: &Value, optspec: &Value) -> Option<String> {
+    let fspecs = getp(optspec, "feature");
+    let Value::Map(fm) = getp(opts, "feature") else {
+        return None;
+    };
+    for (name, fopts) in fm.borrow().iter() {
+        let (Some(Value::Map(spec)), Value::Map(om)) = (spec_map(&getp(&fspecs, name)), fopts) else {
+            continue;
+        };
+        if spec.borrow().contains_key("`$OPEN`") {
+            continue;
+        }
+        let stray: Vec<String> = om.borrow().keys()
+            .filter(|k| !spec.borrow().contains_key(k))
+            .cloned()
+            .collect();
+        if !stray.is_empty() {
+            return Some(format!("Unexpected keys at field feature.{}: {}", name, stray.join(", ")));
+        }
+    }
+    None
+}
+
+fn spec_map(spec: &Value) -> Option<Value> {
+    match spec {
+        Value::Map(_) => Some(spec.clone()),
+        Value::List(alts) => {
+            let alts = alts.borrow();
+            let from = match alts.first() {
+                Some(Value::Str(s)) if "`$NOF`" == s.as_str() => 2,
+                _ => 0,
+            };
+            alts.iter().skip(from).find(|a| matches!(a, Value::Map(_))).cloned()
+        }
+        _ => None,
+    }
+}
+
+// The model's options for a feature sit beneath the caller's, key by key: a
+// key the caller sets replaces the default whole, so a list is never merged.
+fn feature_defaults(cfgfeature: &Value, feature: &Value) -> Option<Value> {
+    if !feature.is_noval() && !matches!(feature, Value::Null | Value::Map(_)) {
+        return None;
+    }
+    let out = Value::empty_map();
+    if let Value::Map(fm) = feature {
+        for (k, v) in fm.borrow().iter() {
+            setp(&out, k, v.clone());
+        }
+    }
+    if let Value::Map(cm) = cfgfeature {
+        for (name, fdef) in cm.borrow().iter() {
+            let dflt = getp(fdef, "options");
+            let given = getp(&out, name);
+            let named = matches!(given, Value::Map(_));
+            if !matches!(dflt, Value::Map(_))
+                || (!named && !given.is_noval() && !matches!(given, Value::Null))
+                || (!named && !matches!(getp(&dflt, "active"), Value::Bool(true)))
+            {
+                continue;
+            }
+            let merged = vs::clone(&dflt);
+            if let Value::Map(gm) = &given {
+                for (k, v) in gm.borrow().iter() {
+                    setp(&merged, k, v.clone());
+                }
+            }
+            setp(&out, name, merged);
+        }
+    }
+    Some(out)
 }
 
 // A copy of the clean block, or an empty one: merge lets a missing value

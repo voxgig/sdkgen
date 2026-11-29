@@ -13,6 +13,7 @@ use warnings;
 use File::Basename ();
 use Cwd ();
 use Scalar::Util ();
+use Time::Local ();
 
 my $__dir;
 BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
@@ -88,13 +89,13 @@ sub _retryable {
   my $status = Voxgig::Struct::ismap($res) ? $res->{status} : undef;
   return 0 unless defined $status && !ref($status)
     && Scalar::Util::looks_like_number($status);
-  my $statuses = $self->{options}{statuses} || [408, 425, 429, 500, 502, 503, 504];
+  my $statuses = $self->{options}{statuses} // [408, 425, 429, 500, 502, 503, 504];
   return (grep { $_ == int($status) } @$statuses) ? 1 : 0;
 }
 
 sub _backoff {
   my ($self, $res, $attempt, $min_delay, $max_delay, $factor) = @_;
-  # Honour a server-provided Retry-After (seconds) when present.
+  # A server-provided Retry-After wins over the computed backoff.
   my $ra = $self->_retry_after($res);
   if (defined $ra) {
     return $max_delay < $ra ? $max_delay : $ra;
@@ -116,8 +117,25 @@ sub _retry_after {
     $v = $headers->{$k} if lc("$k") eq 'retry-after';
   }
   return undef unless defined $v;
-  return undef unless Scalar::Util::looks_like_number("$v");
-  return int("$v" * 1000);
+  return retry_after_ms("$v", ProjectNameHelpers::now_ms());
+}
+
+my @MONTHS = qw(Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec);
+
+# RFC 9110 Retry-After: delay-seconds or an IMF-fixdate, else undef.
+sub retry_after_ms {
+  my ($value, $now) = @_;
+  (my $s = $value) =~ s/\A[ \t]+|[ \t]+\z//g;
+  return $s * 1000 if $s =~ /\A[0-9]+\z/;
+  my @m = $s =~ /\A(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), ([0-9]{2}) ([A-Z][a-z]{2}) ([0-9]{4}) ([0-9]{2}):([0-9]{2}):([0-9]{2}) GMT\z/;
+  return undef unless @m;
+  my ($month) = grep { $MONTHS[$_] eq $m[1] } 0 .. 11;
+  my ($day, $year, $hour, $min, $sec) = map { 0 + $_ } @m[0, 2, 3, 4, 5];
+  return undef if !defined $month || $day < 1 || $day > 31 || $hour > 23 || $min > 59 || $sec > 60;
+  my $at = eval { Time::Local::timegm($sec > 59 ? 59 : $sec, $min, $hour, $day, $month, $year) };
+  return undef unless defined $at;
+  $at = ($at + ($sec > 59 ? 1 : 0)) * 1000;
+  return $at > $now ? $at - $now : 0;
 }
 
 sub _sleep {

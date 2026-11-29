@@ -118,6 +118,11 @@ final class MakeOptions {
       opts.put("feature", fmap);
     }
 
+    Map<String, Object> fdefaults = featureDefaults(config.get("feature"), opts.get("feature"));
+    if (fdefaults != null) {
+      opts.put("feature", fdefaults);
+    }
+
     // THE OPTION SPEC IS GENERATED, NOT WRITTEN HERE.
     //
     // Built from the model: `main.kit.optspec` for the standard options,
@@ -146,12 +151,11 @@ final class MakeOptions {
     mergeList.add(Struct.clone(cfgopts));
     mergeList.add(opts);
     Object merged = Struct.merge(mergeList);
+    List<Object[]> callbacks = holdCallbacks(merged, optspec);
 
-    Map<String, Object> vopts = new LinkedHashMap<>();
-    vopts.put("errs", new ArrayList<>());
     Object validated;
     try {
-      validated = Struct.validate(merged, optspec, vopts);
+      validated = Struct.validate(merged, optspec);
     }
     catch (IllegalArgumentException err) {
       // The message quotes the offending value; a rewrite is the only way to
@@ -160,6 +164,7 @@ final class MakeOptions {
           (String) Clean.cleanWith(cleancfg, String.valueOf(err.getMessage())), err.getCause());
     }
     opts = (Map<String, Object>) validated;
+    restoreCallbacks(opts, callbacks);
 
     // Restore the suppression the optspec default would otherwise erase.
     if (authSuppressed) {
@@ -231,26 +236,31 @@ final class MakeOptions {
       opts.put("base", resolved.toString());
     }
 
-    // Resolve the feature add-order: an explicit list order (above) wins;
-    // otherwise order the map test-first, then the remaining names sorted, so
-    // the outcome is deterministic and `test` is always the base transport.
-    if (featureorder.isEmpty()) {
+    // Resolve the feature add-order: an explicit list order (above) wins, and
+    // the names it leaves out follow it test-first, then sorted, so the outcome
+    // is deterministic and `test` is the base transport of a map.
+    {
       Map<String, Object> fmap = Helpers.toMapAny(opts.get("feature"));
       List<String> names = new ArrayList<>();
       if (fmap != null) {
-        names.addAll(fmap.keySet());
+        for (String n : fmap.keySet()) {
+          if (!featureorder.contains(n)) {
+            names.add(n);
+          }
+        }
       }
       names.sort(null);
+      List<Object> rest = new ArrayList<>();
       if (names.contains("test")) {
-        featureorder.add("test");
+        rest.add("test");
         for (String n : names) {
           if (!"test".equals(n)) {
-            featureorder.add(n);
+            rest.add(n);
           }
         }
       }
       else {
-        featureorder.addAll(names);
+        rest.addAll(names);
       }
       // Station special case, mirroring test's: its transport wrap must
       // sit immediately outside the base transport (inside every other
@@ -258,11 +268,12 @@ final class MakeOptions {
       // test - or first, when no test entry exists. Without this the
       // sorted default would init station last and wrap OUTSIDE the
       // recording features, turning its wire-truth events into fiction.
-      int si = featureorder.indexOf("station");
+      int si = rest.indexOf("station");
       if (0 <= si) {
-        featureorder.remove(si);
-        featureorder.add(featureorder.indexOf("test") + 1, "station");
+        rest.remove(si);
+        rest.add(rest.indexOf("test") + 1, "station");
       }
+      featureorder.addAll(rest);
     }
 
     Map<String, Object> derived = new LinkedHashMap<>();
@@ -276,6 +287,109 @@ final class MakeOptions {
     Clean.addSensitiveOptions(cleancfg, without(opts, "clean", "__derived__"));
 
     return opts;
+  }
+
+  // The model's options for a feature sit beneath the caller's, key by key: a
+  // key the caller sets replaces the default whole, so a list is never merged.
+  @SuppressWarnings("unchecked")
+  private static Map<String, Object> featureDefaults(Object cfgfeature, Object feature) {
+    if (feature != null && !(feature instanceof Map)) {
+      return null;
+    }
+    Map<String, Object> out = feature == null
+        ? new LinkedHashMap<>() : new LinkedHashMap<>((Map<String, Object>) feature);
+    Map<String, Object> cfg = Helpers.toMapAny(cfgfeature);
+    if (cfg == null) {
+      return out;
+    }
+    for (Map.Entry<String, Object> e : cfg.entrySet()) {
+      Map<String, Object> fdef = Helpers.toMapAny(e.getValue());
+      Map<String, Object> dflt = fdef == null ? null : Helpers.toMapAny(fdef.get("options"));
+      Object given = out.get(e.getKey());
+      if (dflt == null || (given == null && !Boolean.TRUE.equals(dflt.get("active")))
+          || (given != null && !(given instanceof Map))) {
+        continue;
+      }
+      Map<String, Object> merged =
+          new LinkedHashMap<>(Helpers.toMapAny(Struct.clone(dflt)));
+      if (given != null) {
+        merged.putAll((Map<String, Object>) given);
+      }
+      out.put(e.getKey(), merged);
+    }
+    return out;
+  }
+
+  // This struct port's `$FUNCTION` admits only a java.util.function Function or
+  // Supplier, so a callback in a slot the spec types as a function is held out
+  // of validation and put back; any other key is still validated.
+  private static List<Object[]> holdCallbacks(Object opts, Map<String, Object> optspec) {
+    List<Object[]> held = new ArrayList<>();
+    Map<String, Object> om = Helpers.toMapAny(opts);
+    Map<String, Object> feature = om == null ? null : Helpers.toMapAny(om.get("feature"));
+    Map<String, Object> fspecs = Helpers.toMapAny(optspec.get("feature"));
+    if (feature == null || fspecs == null) {
+      return held;
+    }
+    for (Map.Entry<String, Object> fe : feature.entrySet()) {
+      Map<String, Object> fm = Helpers.toMapAny(fe.getValue());
+      Map<String, Object> fspec = specMap(fspecs.get(fe.getKey()));
+      if (fm == null || fspec == null) {
+        continue;
+      }
+      for (String key : new ArrayList<>(fm.keySet())) {
+        if (isFunctionSpec(fspec.get(key)) && isCallback(fm.get(key))) {
+          held.add(new Object[] {fe.getKey(), key, fm.remove(key)});
+        }
+      }
+    }
+    return held;
+  }
+
+  private static Map<String, Object> specMap(Object spec) {
+    if (spec instanceof List) {
+      List<Object> alts = (List<Object>) spec;
+      for (int i = "`$NOF`".equals(alts.isEmpty() ? null : alts.get(0)) ? 2 : 0; i < alts.size(); i++) {
+        if (alts.get(i) instanceof Map) {
+          return (Map<String, Object>) alts.get(i);
+        }
+      }
+      return null;
+    }
+    return Helpers.toMapAny(spec);
+  }
+
+  private static boolean isFunctionSpec(Object spec) {
+    return "`$FUNCTION`".equals(spec)
+        || (spec instanceof List && ((List<Object>) spec).contains("`$FUNCTION`"));
+  }
+
+  private static boolean isCallback(Object v) {
+    if (v == null) {
+      return false;
+    }
+    for (Class<?> c = v.getClass(); c != null; c = c.getSuperclass()) {
+      for (Class<?> i : c.getInterfaces()) {
+        if (i.isAnnotationPresent(FunctionalInterface.class)
+            || i.getName().startsWith("java.util.function.")) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private static void restoreCallbacks(Map<String, Object> opts, List<Object[]> held) {
+    Map<String, Object> feature = Helpers.toMapAny(opts.get("feature"));
+    if (feature == null) {
+      return;
+    }
+    for (Object[] h : held) {
+      Map<String, Object> fm = Helpers.toMapAny(feature.get((String) h[0]));
+      if (fm != null) {
+        fm.put((String) h[1], h[2]);
+      }
+    }
   }
 
   private static Map<String, Object> without(Map<String, Object> map, String... keys) {

@@ -16,6 +16,11 @@ public class MetricsBucket
     public int Err;
     public long TotalMs;
     public long MaxMs;
+
+    public Dictionary<string, object?> Record() => new Dictionary<string, object?>
+    {
+        ["count"] = Count, ["ok"] = Ok, ["err"] = Err, ["totalMs"] = TotalMs, ["maxMs"] = MaxMs,
+    };
 }
 
 public class MetricsFeature : BaseFeature
@@ -95,6 +100,24 @@ public class MetricsFeature : BaseFeature
 
         Bump(Total, ok, dur);
         Bump(op, ok, dur);
+
+        if (Opt(_options, "sink") is Action<Dictionary<string, object?>> sink)
+        {
+            var ops = new Dictionary<string, object?>();
+            foreach (var entry in Ops)
+            {
+                ops[entry.Key] = entry.Value.Record();
+            }
+            var counters = Fclean(ctx, new Dictionary<string, object?> { ["total"] = Total.Record(), ["ops"] = ops });
+            // A failing sink never changes the operation's outcome.
+            try
+            {
+                sink(counters);
+            }
+            catch (System.Exception)
+            {
+            }
+        }
     }
 
     private static void Bump(MetricsBucket bucket, bool ok, long dur)

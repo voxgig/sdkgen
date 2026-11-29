@@ -1,7 +1,9 @@
 package feature
 
 import (
+	"net/url"
 	"regexp"
+	"strings"
 
 	vs "github.com/voxgig/struct"
 
@@ -18,6 +20,85 @@ type PagingFeature struct {
 }
 
 var pagingLinkNextRe = regexp.MustCompile(`(?i)<([^>]+)>\s*;\s*rel="?next"?`)
+
+var pagingOriginRe = regexp.MustCompile(`(?i)^[a-z][a-z0-9+.-]*://[^/?#]*`)
+
+// Under the `next` option's default, a URL or an absolute path is a link and
+// anything else a cursor; `cursor` and `url` pin the reading.
+func pagingIsLink(next any, mode string) bool {
+	s, ok := next.(string)
+	if !ok {
+		return false
+	}
+	return mode == "url" ||
+		(mode != "cursor" && (pagingOriginRe.MatchString(s) || strings.HasPrefix(s, "/")))
+}
+
+func pagingOrigin(text string) string {
+	return strings.ToLower(pagingOriginRe.FindString(text))
+}
+
+func pagingForeign(link string, base string) bool {
+	origin := pagingOrigin(link)
+	return origin != "" && origin != pagingOrigin(base)
+}
+
+var pagingSchemeRe = regexp.MustCompile(`(?i)^[a-z][a-z0-9+.-]*:`)
+
+// RFC 3986 reference resolution against the URL of the request that
+// returned the link. A link on that URL's origin comes back as its path and
+// query; an absolute link is left as the server wrote it.
+func pagingResolve(link string, requrl string) string {
+	if requrl == "" || pagingSchemeRe.MatchString(link) {
+		return link
+	}
+	from, err := url.Parse(requrl)
+	if err != nil {
+		return link
+	}
+	ref, err := url.Parse(link)
+	if err != nil {
+		return link
+	}
+	out := from.ResolveReference(ref)
+	if out.Scheme == from.Scheme && out.Host == from.Host {
+		out.Scheme, out.Host, out.User = "", "", nil
+	}
+	out.Fragment = ""
+	return out.String()
+}
+
+// The request goes to the link's path and query, on the SDK's own origin.
+func pagingFollow(spec *core.Spec, next string) {
+	rest := strings.TrimPrefix(next, pagingOriginRe.FindString(next))
+	rest, _, _ = strings.Cut(rest, "#")
+	path, rawquery, _ := strings.Cut(rest, "?")
+
+	query := map[string]any{}
+	for _, pair := range strings.Split(rawquery, "&") {
+		if pair == "" {
+			continue
+		}
+		key, val, _ := strings.Cut(pair, "=")
+		query[pagingUnescape(key)] = pagingUnescape(val)
+	}
+	for _, key := range spec.AuthQuery {
+		query[key] = spec.Query[key]
+	}
+
+	spec.Base = pagingOriginRe.FindString(spec.Base)
+	spec.Prefix = ""
+	spec.Path = path
+	spec.Suffix = ""
+	spec.Query = query
+}
+
+func pagingUnescape(text string) string {
+	if out, err := url.QueryUnescape(text); err == nil {
+		return out
+	}
+	return text
+}
 
 func NewPagingFeature() *PagingFeature {
 	return &PagingFeature{
@@ -67,6 +148,8 @@ func (f *PagingFeature) PreRequest(ctx *core.Context) {
 
 	if cursor, has := paging["cursor"]; has && cursor != nil {
 		spec.Query[cursorParam] = cursor
+	} else if next, ok := paging["next"].(string); ok && !pagingForeign(next, spec.Base) {
+		pagingFollow(spec, next)
 	} else if spec.Query[pageParam] == nil {
 		// A record written back by PreResult holds the page just fetched as
 		// "page" and the one to fetch as "nextPage", so nextPage wins.
@@ -184,8 +267,12 @@ func (f *PagingFeature) PreResult(ctx *core.Context) {
 
 	// Body-level signals; snake_case forms are read first so camelCase wins.
 	if bm, ok := body.(map[string]any); ok {
-		if bm["next"] != nil && paging["next"] == nil {
-			paging["next"] = bm["next"]
+		if bm["next"] != nil {
+			if !pagingIsLink(bm["next"], foptStr(f.options, "next", "auto")) {
+				paging["cursor"] = bm["next"]
+			} else if paging["next"] == nil {
+				paging["next"] = bm["next"]
+			}
 		}
 		if bm["next_cursor"] != nil {
 			paging["cursor"] = bm["next_cursor"]
@@ -218,6 +305,21 @@ func (f *PagingFeature) PreResult(ctx *core.Context) {
 		}
 	}
 
+	// A link to another origin is recorded, never followed, and ends the walk.
+	base := ""
+	if ctx.Spec != nil {
+		base = ctx.Spec.Base
+	} else if b, ok := ctx.Options["base"].(string); ok {
+		base = b
+	}
+	if link, ok := paging["next"].(string); ok && ctx.Spec != nil {
+		paging["next"] = pagingResolve(link, ctx.Spec.Url)
+	}
+	if link, ok := paging["next"].(string); ok && pagingForeign(link, base) {
+		paging["foreign"] = link
+		delete(paging, "next")
+	}
+
 	// Cursor presence only INFERS another page. When the server stated the
 	// answer outright — relay's `hasNextPage: false`, or a body `hasMore` —
 	// that wins: a final page normally carries both an end cursor and
@@ -226,6 +328,10 @@ func (f *PagingFeature) PreResult(ctx *core.Context) {
 	if !explicitMore && paging["hasMore"] != true &&
 		(paging["next"] != nil || paging["cursor"] != nil || paging["nextPage"] != nil) {
 		paging["hasMore"] = true
+	}
+
+	if paging["foreign"] != nil && paging["cursor"] == nil && paging["nextPage"] == nil {
+		paging["hasMore"] = false
 	}
 
 	result.Paging = paging

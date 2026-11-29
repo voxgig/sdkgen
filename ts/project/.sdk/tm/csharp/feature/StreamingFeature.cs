@@ -38,8 +38,9 @@ public class StreamingFeature : BaseFeature
         {
             return;
         }
+        // A failed result keeps no stream, so the entity's Stream raises its error.
         var result = ctx.Result;
-        if (result == null)
+        if (result == null || result.Err != null)
         {
             return;
         }

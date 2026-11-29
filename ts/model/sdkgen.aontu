@@ -211,7 +211,7 @@ main: kit: feature: &: {
 
   config: {
     optspec: &: top
-    strict: *false | boolean
+    strict: *true | boolean
   }
 
   plugin: &: {

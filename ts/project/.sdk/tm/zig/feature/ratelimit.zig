@@ -100,24 +100,18 @@ fn acquire(track: *RatelimitTrack, options: Value) void {
     const rate = sup.fopt_num(options, "rate", 5.0);
     const burst = sup.fopt_num(options, "burst", rate);
 
-    // Refill according to elapsed time.
+    // Refill, then reserve this call's token before any wait: a negative
+    // count is the calls already queued, so overlapping calls pace in turn.
     const now = sup.fopt_now(options);
     const elapsed = now - track.last;
     track.last = now;
-    track.tokens = @min(burst, track.tokens + (@as(f64, @floatFromInt(elapsed)) / 1000.0) * rate);
+    track.tokens = @min(burst, track.tokens + (@as(f64, @floatFromInt(elapsed)) / 1000.0) * rate) - 1.0;
 
-    if (track.tokens >= 1.0) {
-        track.tokens -= 1.0;
-        return;
-    }
+    if (track.tokens >= 0.0) return;
 
-    // Not enough tokens: wait for one to accrue, then consume it.
-    const needed = 1.0 - track.tokens;
-    const wait_ms = @as(i64, @intFromFloat(std.math.ceil((needed / rate) * 1000.0)));
+    const wait_ms = @as(i64, @intFromFloat(std.math.ceil((-track.tokens / rate) * 1000.0)));
     track.throttled += 1;
     track.wait_ms += wait_ms;
 
     if (wait_ms > 0) sup.fopt_sleep(options, wait_ms);
-    track.last = sup.fopt_now(options);
-    track.tokens = 0.0;
 }

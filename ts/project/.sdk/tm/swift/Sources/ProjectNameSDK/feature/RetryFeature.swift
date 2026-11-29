@@ -99,7 +99,7 @@ public final class RetryFeature: BaseFeature {
 
   private func backoff(_ res: Value, _ attempt: Int, _ minDelay: Int, _ maxDelay: Int,
                        _ factor: Double) -> Int {
-    // Honour a server-provided Retry-After (seconds) when present.
+    // A server-provided Retry-After wins over the computed backoff.
     let (ra, has) = retryAfter(res)
     if has {
       return ra > maxDelay ? maxDelay : ra
@@ -118,11 +118,46 @@ public final class RetryFeature: BaseFeature {
     if !has {
       return (0, false)
     }
-    let seconds = fparseInt(v, -1)
-    if seconds < 0 {
-      return (0, false)
+    let ms = RetryFeature.retryAfterMs(v, Int64(Date().timeIntervalSince1970 * 1000))
+    return ms < 0 ? (0, false) : (ms, true)
+  }
+
+  private static let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                               "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+  private static let days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+
+  // RFC 9110 Retry-After: delay-seconds or an IMF-fixdate, else -1.
+  static func retryAfterMs(_ value: String, _ now: Int64) -> Int {
+    let s = Array(value.trimmingCharacters(in: CharacterSet(charactersIn: " \t")).utf8)
+    let isDigit = { (c: UInt8) in c >= 48 && c <= 57 }
+    if !s.isEmpty && s.allSatisfy(isDigit) {
+      return s.count > 6 ? Int(Int32.max) : Int(String(decoding: s, as: UTF8.self))! * 1000
     }
-    return (seconds * 1000, true)
+    let text = { (from: Int, to: Int) in String(decoding: s[from..<to], as: UTF8.self) }
+    let num = { (from: Int, to: Int) -> Int in
+      s[from..<to].allSatisfy(isDigit) ? Int(text(from, to))! : -1
+    }
+    guard s.count == 29, text(3, 5) == ", ", s[7] == 32, s[11] == 32, s[16] == 32,
+          s[19] == 58, s[22] == 58, text(25, 29) == " GMT", days.contains(text(0, 3)),
+          let mi = months.firstIndex(of: text(8, 11)) else {
+      return -1
+    }
+    let (day, year, hour, min, sec) = (num(5, 7), num(12, 16), num(17, 19), num(20, 22), num(23, 25))
+    if day < 1 || day > 31 || year < 0 || hour < 0 || hour > 23 || min < 0 || min > 59 ||
+      sec < 0 || sec > 60 {
+      return -1
+    }
+    var y = year
+    let m = mi + 1
+    if m <= 2 { y -= 1 }
+    let era = (y >= 0 ? y : y - 399) / 400
+    let yoe = y - era * 400
+    let doy = (153 * ((m + 9) % 12) + 2) / 5 + day - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    let epochDays = Int64(era * 146097 + doe - 719468)
+    let at = (((epochDays * 24 + Int64(hour)) * 60 + Int64(min)) * 60 + Int64(sec)) * 1000
+    return Int(Swift.min(Int64(Int32.max), Swift.max(0, at - now)))
   }
 
   private func sleepMs(_ ms: Int) {

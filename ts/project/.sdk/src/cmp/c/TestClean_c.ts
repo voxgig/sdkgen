@@ -839,18 +839,16 @@ int main(void) {
   // out whichever name prepare_auth placed.
   drive(make_sdk_with(SC_OK, NULL, NULL, cmap(1, "name", v_str("zzcred"))), op, NULL);
 
-  // A credential mistyped as a map. The C validator defaults rather than
-  // rejects, so what the constructor produced is swept instead: a string
-  // quoting the value, cleaned the way a validation message is.
-  ${Name}SDK* mistyped = ${ident}_sdk_new(offline(cmap(2,
+  // A credential mistyped as a map is rejected by validation, whose message
+  // quotes the value it rejected.
+  PNError* rejected = NULL;
+  ${Name}SDK* refused = ${ident}_sdk_new(offline(cmap(2,
     "apikey", cmap(1, "value", v_str(CANARY_APIKEY)),
+    "clean", cmap(1, "values", v_str(CANARY_VALUE)))), &rejected);
+  CHECK(NULL == refused && NULL != rejected, "a credential mistyped as a map should be rejected");
+  if (rejected) push_error("rejected", rejected);
+  ${Name}SDK* mistyped = ${ident}_sdk_new(offline(cmap(1,
     "clean", cmap(1, "values", v_str(CANARY_VALUE)))), NULL);
-  {
-    char quoted[256];
-    snprintf(quoted, sizeof(quoted), "apikey: expected string, got {\\"value\\":\\"%s\\"}",
-             CANARY_APIKEY);
-    push("mistyped:quoted", clean_str(sdk_get_root_ctx(mistyped), quoted));
-  }
 
   // An error a feature hook raises, quoting the request, with explain on.
   Feature* thrower = (Feature*)calloc(1, sizeof(CaptureFeature));
@@ -1047,13 +1045,16 @@ int main(void) {
   // name and id, is not read at all, and nor are rbac's rules, keyed by entity
   // and operation names.
   {
+    voxgig_value* providers = v_list();
+    voxgig_list_push(voxgig_as_list(providers),
+                     cmap(2, "name", v_str("static"), "token", v_str("ZZTOKEN-feat456")));
     ${Name}SDK* featured = ${ident}_sdk_new(offline(cmap(3,
       "apikey", v_str(CANARY_APIKEY),
       "feature", cmap(3,
         "secrets", cmap(3,
           "active", v_bool(false),
           "name", v_str("ZZNAME-feat123"),
-          "token", v_str("ZZTOKEN-feat456")),
+          "providers", providers),
         "rbac", cmap(2,
           "active", v_bool(false),
           "rules", cmap(1, "zztoken.load", v_str("PLAINRULE-k7j5h3g1"))),

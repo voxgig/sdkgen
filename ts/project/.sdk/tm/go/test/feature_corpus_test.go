@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"reflect"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -30,14 +32,21 @@ type fcOp struct {
 
 // fcFetcher builds a scripted transport from a case's `res` list. Responses
 // are consumed in order and the last one repeats, so a case that does not
-// care how many attempts happen need only declare one.
-func fcFetcher(res []any) sdk.FetcherFunc {
+// care how many attempts happen need only declare one. Each URL it is sent is
+// kept in sent, with the time it was sent; a `cut` response is one whose body
+// stops before its end.
+func fcFetcher(res []any, sent *fcSent) sdk.FetcherFunc {
 	n := -1
 	return func(ctx *sdk.Context, fullurl string, fetchdef map[string]any) (any, error) {
+		sent.mu.Lock()
 		n++
+		at := n
+		sent.at = append(sent.at, time.Now().UnixMilli())
+		sent.url = append(sent.url, fullurl)
+		sent.mu.Unlock()
 		var spec map[string]any
 		if len(res) > 0 {
-			i := n
+			i := at
 			if i >= len(res) {
 				i = len(res) - 1
 			}
@@ -79,6 +88,17 @@ func fcFetcher(res []any) sdk.FetcherFunc {
 		// than a mis-shaped script.
 		raw, _ := json.Marshal(body)
 
+		if cut, _ := spec["cut"].(bool); cut {
+			return map[string]any{
+				"status":     status,
+				"statusText": statusText,
+				"headers":    headers,
+				"json":       (func() any)(func() any { return nil }),
+				"body":       string(raw[:len(raw)/2]),
+				"unreadable": true,
+			}, nil
+		}
+
 		return map[string]any{
 			"status":     status,
 			"statusText": statusText,
@@ -89,11 +109,39 @@ func fcFetcher(res []any) sdk.FetcherFunc {
 	}
 }
 
+// fcSent records each request the transport saw, and when.
+type fcSent struct {
+	mu  sync.Mutex
+	at  []int64
+	url []string
+}
+
+// fcBusiest is the most requests seen in any window of ms.
+func (sent *fcSent) fcBusiest(ms int64) int {
+	most := 0
+	for _, from := range sent.at {
+		n := 0
+		for _, t := range sent.at {
+			if from <= t && t < from+ms {
+				n++
+			}
+		}
+		if n > most {
+			most = n
+		}
+	}
+	return most
+}
+
 func fcClient(kase map[string]any) *sdk.ProjectNameSDK {
+	return fcClientSent(kase, &fcSent{})
+}
+
+func fcClientSent(kase map[string]any, sent *fcSent) *sdk.ProjectNameSDK {
 	res, _ := kase["res"].([]any)
 	opts := map[string]any{
 		"test":    map[string]any{"active": true},
-		"utility": map[string]any{"fetcher": fcFetcher(res)},
+		"utility": map[string]any{"fetcher": fcFetcher(res, sent)},
 	}
 	if f, ok := kase["feature"]; ok {
 		opts["feature"] = f
@@ -300,8 +348,83 @@ func fcItemArgs() map[string]any {
 	return map[string]any{"id": "corpus-item"}
 }
 
+// fcStreamArgs reads one operation through the entity's Stream, and reports
+// how many items it yielded before it ended or failed.
+func fcStreamArgs(client *sdk.ProjectNameSDK, op fcOp, args map[string]any, ctrl map[string]any) (int, error) {
+	cv := reflect.ValueOf(client)
+	ct := cv.Type()
+	mapType := reflect.TypeOf(map[string]any{})
+
+	for i := 0; i < ct.NumMethod(); i++ {
+		mt := ct.Method(i).Type
+		if mt.NumIn() != 2 || mt.NumOut() != 1 || mt.In(1) != mapType {
+			continue
+		}
+		ent := cv.Method(i).Call([]reflect.Value{reflect.ValueOf(map[string]any(nil))})[0]
+		gn := ent.MethodByName("GetName")
+		if !gn.IsValid() || gn.Type().NumIn() != 0 || gn.Type().NumOut() != 1 ||
+			gn.Type().Out(0).Kind() != reflect.String {
+			continue
+		}
+		if gn.Call(nil)[0].String() != op.accessor {
+			continue
+		}
+		streamer, ok := ent.Interface().(interface {
+			Stream(string, map[string]any, map[string]any) <-chan sdk.StreamItem
+		})
+		if !ok {
+			return 0, fmt.Errorf("no Stream on entity %s", op.accessor)
+		}
+		items := 0
+		for item := range streamer.Stream(strings.ToLower(op.method), args,
+			map[string]any{"ctrl": ctrl}) {
+			if item.Err != nil {
+				return items, item.Err
+			}
+			items++
+		}
+		return items, nil
+	}
+	return 0, fmt.Errorf("no entity accessor for %s", op.accessor)
+}
+
+// fcCheckSent checks each request a case expects, in order: its path, and its
+// whole query. A path is compared without its leading slash, which an SDK
+// with no base omits.
+func fcCheckSent(t *testing.T, sent []string, expect []any, label string) {
+	t.Helper()
+	if len(sent) != len(expect) {
+		t.Errorf("%s: %d request(s) sent, want %d: %s", label, len(sent), len(expect),
+			strings.Join(sent, " | "))
+		return
+	}
+	for i, raw := range expect {
+		want, _ := raw.(map[string]any)
+		u, err := url.Parse(sent[i])
+		if err != nil {
+			t.Errorf("%s: request %d: %v", label, i, err)
+			continue
+		}
+		if path, ok := want["path"].(string); ok &&
+			strings.TrimLeft(u.Path, "/") != strings.TrimLeft(path, "/") {
+			t.Errorf("%s: request %d path: got %q, want %q", label, i, u.Path, path)
+		}
+		if wq, ok := want["query"].(map[string]any); ok {
+			got := map[string]any{}
+			for k, v := range u.Query() {
+				got[k] = v[len(v)-1]
+			}
+			if fmt.Sprintf("%v", got) != fmt.Sprintf("%v", wq) {
+				t.Errorf("%s: request %d query: got %v, want %v", label, i, got, wq)
+			}
+		}
+	}
+}
+
 // fcStep runs one step: it may wait before its call, may add request headers
-// for its call, and may pass `args` as the operation's first argument.
+// for its call, and may pass `args` as the operation's first argument. A
+// `stream` step reads the operation through Stream, and `items` is how many it
+// yields.
 func fcStep(client *sdk.ProjectNameSDK, op fcOp, step map[string]any, ctrl map[string]any) error {
 	if wait, ok := fcNum(step["wait"]); ok {
 		time.Sleep(time.Duration(wait) * time.Millisecond)
@@ -331,7 +454,34 @@ func fcStep(client *sdk.ProjectNameSDK, op fcOp, step map[string]any, ctrl map[s
 	if args == nil {
 		args = map[string]any{}
 	}
+	if stream, _ := step["stream"].(bool); stream {
+		items, err := fcStreamArgs(client, op, args, ctrl)
+		if want, ok := fcNum(step["items"]); ok && err == nil && float64(items) != want {
+			return fmt.Errorf("%s: streamed %d item(s), want %v", op.key, items, want)
+		}
+		return err
+	}
 	return fcInvokeArgs(client, op, args, ctrl)
+}
+
+// fcCalls runs a step once, or with `together: N` as N overlapping calls,
+// and returns each call's error.
+func fcCalls(client *sdk.ProjectNameSDK, op fcOp, step map[string]any, ctrl map[string]any) []error {
+	n := 1
+	if together, ok := fcNum(step["together"]); ok {
+		n = int(together)
+	}
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			errs[i] = fcStep(client, op, step, ctrl)
+		}(i)
+	}
+	wg.Wait()
+	return errs
 }
 
 // fcResolve replaces #OPn throughout a case, keys included.
@@ -414,6 +564,18 @@ func fcSubset(t *testing.T, actual any, expect any, path string) {
 				continue
 			}
 			fcSubset(t, got, want, path+"."+k)
+		}
+		return
+	}
+
+	if el, ok := expect.([]any); ok {
+		av := reflect.ValueOf(actual)
+		if actual == nil || (av.Kind() != reflect.Slice && av.Kind() != reflect.Array) || av.Len() != len(el) {
+			t.Errorf("%s: want %d item(s), got %v", path, len(el), actual)
+			return
+		}
+		for i, want := range el {
+			fcSubset(t, av.Index(i).Interface(), want, fmt.Sprintf("%s[%d]", path, i))
 		}
 		return
 	}
@@ -648,8 +810,12 @@ func TestFeatureCorpus(t *testing.T) {
 					}
 				}
 
-				client := fcClient(resolved)
+				sent := &fcSent{}
+				client := fcClientSent(resolved, sent)
 				label, _ := resolved["name"].(string)
+
+				// A case-level ctrl is one control object every step shares.
+				shared, _ := resolved["ctrl"].(map[string]any)
 
 				steps, _ := resolved["op"].([]any)
 				for _, rawstep := range steps {
@@ -664,40 +830,55 @@ func TestFeatureCorpus(t *testing.T) {
 						continue
 					}
 					ctrl := map[string]any{}
+					if shared != nil {
+						ctrl = shared
+					}
 					if c, ok := step["ctrl"].(map[string]any); ok {
 						ctrl = c
 					}
 
-					err := fcStep(client, op, step, ctrl)
 					wanterr, haserr := step["err"]
 
-					if !haserr {
-						if err != nil {
-							t.Errorf("%s: %s failed unexpectedly: %v", label, opkey, err)
+					for _, err := range fcCalls(client, op, step, ctrl) {
+						if !haserr {
+							if err != nil {
+								t.Errorf("%s: %s failed unexpectedly: %v", label, opkey, err)
+							}
+							continue
 						}
-						continue
-					}
-					if err == nil {
-						t.Errorf("%s: %s was expected to fail, and did not", label, opkey)
-						continue
-					}
-					if code, ok := wanterr.(string); ok {
-						// The CODE, not the message. The message is prefixed
-						// and humanised by makeError, so matching its text
-						// would pass on any error that happened to mention
-						// the word.
-						got := ""
-						var sdkerr *sdk.ProjectNameError
-						if errors.As(err, &sdkerr) {
-							got = sdkerr.Code
+						if err == nil {
+							t.Errorf("%s: %s was expected to fail, and did not", label, opkey)
+							continue
 						}
-						if got != code {
-							t.Errorf("%s: wrong error code: got %q (%v), want %q",
-								label, got, err, code)
+						if code, ok := wanterr.(string); ok {
+							// The CODE, not the message. The message is prefixed
+							// and humanised by makeError, so matching its text
+							// would pass on any error that happened to mention
+							// the word.
+							got := ""
+							var sdkerr *sdk.ProjectNameError
+							if errors.As(err, &sdkerr) {
+								got = sdkerr.Code
+							}
+							if got != code {
+								t.Errorf("%s: wrong error code: got %q (%v), want %q",
+									label, got, err, code)
+							}
 						}
 					}
 				}
 
+				if pace, ok := resolved["pace"].(map[string]any); ok {
+					ms, _ := fcNum(pace["ms"])
+					max, _ := fcNum(pace["max"])
+					if most := sent.fcBusiest(int64(ms)); most > int(max) {
+						t.Errorf("%s: %d requests within %v ms, want at most %v", label, most, ms, max)
+					}
+				}
+
+				if expect, ok := resolved["sent"].([]any); ok {
+					fcCheckSent(t, sent.url, expect, label)
+				}
 				fcSubset(t, fcRecord(client, name), resolved["out"], label+": _"+name)
 				ran++
 			}

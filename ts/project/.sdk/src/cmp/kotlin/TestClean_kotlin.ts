@@ -652,9 +652,13 @@ class CleanTest {
       sinks.addAll(surfaces("mistyped:rejected", e))
     }
 
-    // A number is registered as the text a message quotes it in.
-    val numeric = construct(linkedMapOf<String, Any?>("apikey" to 918273645))
-    val numbered = numeric.getUtility().clean(numeric.getRootCtx(), "found 918273645")
+    // A number is registered as the text the refusal quotes it in.
+    val numbered = try {
+      ${SDK}(offline(linkedMapOf<String, Any?>("apikey" to 918273645)))
+      null
+    } catch (e: RuntimeException) {
+      e.message
+    }
 
     for (unexpected in listOf(false, true)) {
       val hooked = makeSdk(scenarios[0], sinks, null, ThrowFeature(unexpected))
@@ -715,7 +719,8 @@ class CleanTest {
     assertEquals(0, leaked.size, "credential leaked through: " +
       leaked.joinToString("; ") { it.first + " [" + it.second.joinToString(", ") + "]" })
 
-    assertEquals("found " + mask, numbered)
+    assertTrue(null != numbered && numbered.contains(mask) && !numbered.contains("918273645"),
+      "a numeric credential: " + numbered)
     assertEquals(linkedMapOf<String, Any?>(mask to 1, mask + "#1" to 2, "plain" to 3), named)
 
     // The positive half: the slot the credential travelled in is masked,

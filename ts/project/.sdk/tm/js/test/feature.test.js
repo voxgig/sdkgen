@@ -379,6 +379,17 @@ describe('feature', () => {
       strictEqual(m.total.err, 1)
       strictEqual(m.ops['widget.load'].count, 2)
     })
+
+    test('the sink gets the counters once per operation', async () => {
+      const seen = []
+      const h = makeClient({ features: [
+        { name: 'metrics', options: { sink: (m) => seen.push(m) } },
+      ] })
+      await h.op({ op: 'load' })
+      await h.op({ op: 'list' })
+      deepStrictEqual(seen.map((m) => m.total.count), [1, 2])
+      strictEqual(seen[1].ops['widget.list'].count, 1)
+    })
   })
 
 
@@ -732,7 +743,9 @@ describe('feature', () => {
     test('default id generation and no exporter', async () => {
       const h = makeClient({ features: [{ name: 'telemetry' }] })
       await h.op({ op: 'load' })
-      ok(/^t/.test(h.client._telemetry.spans[0].traceId))
+      const span = h.client._telemetry.spans[0]
+      ok(/^[0-9a-f]{32}$/.test(span.traceId) && !/^0+$/.test(span.traceId), span.traceId)
+      ok(/^[0-9a-f]{16}$/.test(span.spanId) && !/^0+$/.test(span.spanId), span.spanId)
     })
   })
 

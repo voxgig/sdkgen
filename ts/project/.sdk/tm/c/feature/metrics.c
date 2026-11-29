@@ -76,6 +76,8 @@ static char* dot_join(const char* a, const char* b) {
   return s;
 }
 
+static voxgig_value* metrics_track(Feature* f);
+
 static void metrics_record(MetricsFeature* mf, Context* ctx, bool ok) {
   // Record once per operation: the missing start marker makes a second call
   // (PreDone followed by PreUnexpected on failure) a no-op.
@@ -97,6 +99,11 @@ static void metrics_record(MetricsFeature* mf, Context* ctx, bool ok) {
 
   bump(&mf->total, ok, dur);
   bump(ops_entry(mf, key), ok, dur);
+
+  voxgig_value* sink = getp(mf->options, "sink");
+  if (voxgig_is_func(sink)) {
+    call_vfn(sink, clean_util(ctx, metrics_track((Feature*)mf)));
+  }
 }
 
 static void metrics_pre_point(MetricsFeature* mf, Context* ctx) {

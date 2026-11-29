@@ -3,6 +3,7 @@ package sdktest
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"reflect"
 	"regexp"
@@ -879,6 +880,23 @@ func TestFeatureMetrics(t *testing.T) {
 		}
 	})
 
+	t.Run("sink-gets-counters-once-per-op", func(t *testing.T) {
+		var seen []map[string]any
+		f := feat.NewMetricsFeature()
+		h := fhMake(nil, fhF(f, map[string]any{
+			"sink": (func(map[string]any))(func(m map[string]any) { seen = append(seen, m) }),
+		}))
+		h.op(fhOpSpec{op: "load"})
+		h.op(fhOpSpec{op: "list"})
+		if len(seen) != 2 {
+			t.Fatalf("expected 2 sink calls, got %d", len(seen))
+		}
+		total, _ := seen[1]["total"].(map[string]any)
+		if fmt.Sprint(total["count"]) != "2" {
+			t.Errorf("expected count 2 at the second call, got %v", total["count"])
+		}
+	})
+
 	t.Run("injected-clock", func(t *testing.T) {
 		clock := &fhClock{}
 		f := feat.NewMetricsFeature()
@@ -959,6 +977,20 @@ func TestFeatureTelemetry(t *testing.T) {
 		}
 		if f.Spans[0]["durationMs"] != int64(0) {
 			t.Errorf("expected 0ms span with frozen clock, got %v", f.Spans[0]["durationMs"])
+		}
+	})
+
+	t.Run("default-ids-are-w3c", func(t *testing.T) {
+		f := feat.NewTelemetryFeature()
+		h := fhMake(nil, fhF(f, nil))
+		h.op(fhOpSpec{op: "load"})
+		trace, _ := f.Spans[0]["traceId"].(string)
+		span, _ := f.Spans[0]["spanId"].(string)
+		if !regexp.MustCompile(`^[0-9a-f]{32}$`).MatchString(trace) || strings.Trim(trace, "0") == "" {
+			t.Errorf("trace id is not W3C: %q", trace)
+		}
+		if !regexp.MustCompile(`^[0-9a-f]{16}$`).MatchString(span) || strings.Trim(span, "0") == "" {
+			t.Errorf("span id is not W3C: %q", span)
 		}
 	})
 

@@ -30,11 +30,12 @@ Each one's options, defaults, recorded state and gotchas are in
 **[the feature catalogue](../reference/features.md)** — read that to pick
 the ones you want.
 
-Every bundled feature except `log` is **inactive by default**, as
+Every bundled feature is **inactive by default**, as
 `config.options.active` in its model says. Enable one per SDK with
 `feature: { <name>: { active: true } }` in the constructor options (plus
-its tuning options), and switch `log` off with `active: false`. Several
-at once:
+its tuning options), or in the project's own model with `main: kit:
+feature: <name>: config: options: active: true`, which the constructor
+starts from. Several at once:
 
 ```bash
 voxgig-sdkgen feature add retry,timeout,cache
@@ -213,7 +214,9 @@ generated with, and skips the rest.
 `feature add` copies the feature model and, for every active target, that
 feature's source into the project. The generator then wires it into the
 per-stage dispatch via the `FeatureHook` component. At construction time,
-callers can also pass extra features through the `extend` option.
+callers can also pass extra features through the `extend` option; each is
+installed only while it is active, by `feature.<name>.active` or, where the
+options do not set it, by its own `active` flag.
 
 Only features the model declares **and activates** get source. `target
 add` copies the rest of the template tree without them, so a project

@@ -2,6 +2,10 @@
 use crate::core::helpers::{call_vfn, getp, now_ms, sleep_ms, to_int};
 use crate::utility::voxgigstruct::Value;
 
+pub fn call_sink(sink: &Value, record: &Value) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| call_vfn(sink, record)));
+}
+
 pub fn fopt_bool(options: &Value, key: &str, def: bool) -> bool {
     match getp(options, key) {
         Value::Bool(b) => b,

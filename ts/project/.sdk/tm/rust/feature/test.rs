@@ -86,21 +86,9 @@ fn respond(ctx: &Rc<Context>, status: i64, data: Value, extra: Vec<(&str, Value)
     out
 }
 
-// For single-entity ops (load, remove) with an empty explicit match, fall
-// back to the id the entity client already knows from a prior create/load
-// (in ctx.mtch / ctx.data). Mirrors the TS mock where param() resolves the
-// id from that accumulated state.
-fn resolve_match(ctx: &Rc<Context>, explicit: &Value) -> Value {
-    if vs::size(explicit) > 0 {
-        return explicit.clone();
-    }
-    for src in [ctx.mtch.borrow().clone(), ctx.data.borrow().clone()] {
-        let v = getp(&src, "id");
-        if !v.is_noval() && !v.is_null() && v != Value::str("__UNDEFINED__") {
-            return jo(vec![("id", v)]);
-        }
-    }
-    Value::empty_map()
+fn held(src: &Value, key: &str) -> bool {
+    let v = getp(src, key);
+    !v.is_noval() && !v.is_null() && v != Value::str("__UNDEFINED__")
 }
 
 fn point_terminal(p: &Value) -> bool {
@@ -180,27 +168,65 @@ fn build_args(ctx: &Rc<Context>, args: &Value) -> Value {
     let qand = Value::empty_list();
     let q = jo(vec![("`$AND`", qand.clone())]);
 
-    if let Value::Map(_) = args {
-        let keys = vs::keysof_vec(args);
-        for key in keys {
-            let is_id = key == "id";
-            let is_reqd = !vs::is_empty(&vs::select(&reqd_params, &Value::str(key.clone())))
-                || !vs::is_empty(&vs::select(&reqd_query, &Value::str(key.clone())));
+    let config = ctx.config.borrow().clone();
+    let idfrom = crate::core::helpers::getpath(&["entity", &entname, "id", "from"], &config);
 
-            if is_id || is_reqd {
-                let v = ctx.util().param(ctx, &Value::str(key.clone()));
-                let ka = getp(&op.alias, &key);
+    let mut names: Vec<String> = match args {
+        Value::Map(_) => vs::keysof_vec(args),
+        _ => vec![],
+    };
 
-                let qor = Value::list(vec![jo(vec![(key.as_str(), v.clone())])]);
-                if let Value::Str(kas) = &ka {
+    // With no id in the call, the entity's held id (or composite parts) stands in.
+    if !held(args, "id") {
+        let parts: Vec<String> = match crate::core::helpers::getpath(&["entity", &entname, "id", "parts"], &config) {
+            Value::List(l) => l.borrow().iter().map(|p| match p {
+                Value::Str(s) => s.to_string(),
+                other => vs::stringify(other, None, false),
+            }).collect(),
+            _ if opname == "list" => vec![],
+            _ => vec!["id".to_string()],
+        };
+        let mtch = ctx.mtch.borrow().clone();
+        let data = ctx.data.borrow().clone();
+        for pname in parts {
+            if !names.contains(&pname) && (held(&mtch, &pname) || held(&data, &pname)) {
+                names.push(pname);
+            }
+        }
+    }
+
+    for key in names {
+        let is_id = key == "id";
+        let is_reqd = !vs::is_empty(&vs::select(&reqd_params, &Value::str(key.clone())))
+            || !vs::is_empty(&vs::select(&reqd_query, &Value::str(key.clone())));
+
+        if is_id || is_reqd {
+            let v = ctx.util().param(ctx, &Value::str(key.clone()));
+            let ka = getp(&op.alias, &key);
+
+            let qor = Value::list(vec![jo(vec![(key.as_str(), v.clone())])]);
+            if let Value::Str(kas) = &ka {
+                if let Value::List(l) = &qor {
+                    l.borrow_mut().push(jo(vec![(kas.as_str(), v.clone())]));
+                }
+            }
+
+            // An alternative, never a replacement: a seed keeping the
+            // parameter flat is still found.
+            if let Value::Str(kf) = getp(&idfrom, &key) {
+                if kf.as_str() != key.as_str() {
+                    let mut nest = v.clone();
+                    for seg in kf.split('.').rev() {
+                        nest = jo(vec![(seg, nest)]);
+                    }
                     if let Value::List(l) = &qor {
-                        l.borrow_mut().push(jo(vec![(kas.as_str(), v.clone())]));
+                        l.borrow_mut().push(nest);
                     }
                 }
+            }
 
-                if let Value::List(l) = &qand {
-                    l.borrow_mut().push(jo(vec![("`$OR`", qor)]));
-                }
+            if let Value::List(l) = &qand {
+                l.borrow_mut().push(jo(vec![("`$OR`", qor)]));
             }
         }
     }
@@ -239,8 +265,7 @@ fn test_fetch(
 
     match op.name.as_str() {
         "load" => {
-            let m = resolve_match(ctx, &ctx.reqmatch.borrow().clone());
-            let args = build_args(ctx, &m);
+            let args = build_args(ctx, &ctx.reqmatch.borrow().clone());
             let found = vs::select(&entmap, &args);
             let ent = vs::get_elem(&found, &Value::Num(0.0), Value::Noval);
             if ent.is_noval() || ent.is_null() {
@@ -272,25 +297,10 @@ fn test_fetch(
 
         "update" | "patch" => {
             let reqdata = ctx.reqdata.borrow().clone();
-            let update_match = Value::empty_map();
-            if let Value::Map(_) = reqdata {
-                let idv = getp(&reqdata, "id");
-                if !idv.is_noval() {
-                    setp(&update_match, "id", idv);
-                }
-                if let Value::Str(alias_id) = getp(&op.alias, "id") {
-                    let av = getp(&reqdata, &alias_id);
-                    if !av.is_noval() {
-                        setp(&update_match, &alias_id, av);
-                    }
-                }
-            }
-            let update_match = if vs::size(&update_match) == 0 {
-                resolve_match(ctx, &Value::empty_map())
-            } else {
-                update_match
-            };
-            let args = build_args(ctx, &update_match);
+            // `$body` travels on the wire alone; the record is the rest.
+            let rec = vs::clone(&reqdata);
+            vs::del_prop(rec.clone(), &Value::str("$body"));
+            let args = build_args(ctx, &rec);
             let found = vs::select(&entmap, &args);
             let ent = vs::get_elem(&found, &Value::Num(0.0), Value::Noval);
             if ent.is_noval() || ent.is_null() {
@@ -300,10 +310,7 @@ fn test_fetch(
                     vec![("statusText", Value::str("Not found"))],
                 ));
             }
-            if let (Value::Map(_), Value::Map(_)) = (&ent, &reqdata) {
-                // `$body` travels on the wire alone; the record is the rest.
-                let rec = vs::clone(&reqdata);
-                vs::del_prop(rec.clone(), &Value::str("$body"));
+            if let (Value::Map(_), Value::Map(_)) = (&ent, &rec) {
                 vs::merge(&Value::list(vec![ent.clone(), rec]), None);
             }
             vs::del_prop(ent.clone(), &Value::str("$KEY"));
@@ -311,8 +318,7 @@ fn test_fetch(
         }
 
         "remove" => {
-            let m = resolve_match(ctx, &ctx.reqmatch.borrow().clone());
-            let args = build_args(ctx, &m);
+            let args = build_args(ctx, &ctx.reqmatch.borrow().clone());
             let found = vs::select(&entmap, &args);
             let ent = vs::get_elem(&found, &Value::Num(0.0), Value::Noval);
             // Remove only the first matched entity. If nothing matches,

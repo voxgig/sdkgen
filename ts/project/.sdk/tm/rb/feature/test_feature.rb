@@ -103,22 +103,8 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
       entmap = VoxgigStruct.getprop(entity, op.entity)
       entmap = {} unless entmap.is_a?(Hash)
 
-      # For single-entity ops (load, remove) with an empty explicit match, fall
-      # back to the id the entity client already knows from a prior create/load
-      # (in fctx.match / fctx.data). Mirrors the TS mock where param() resolves
-      # the id from that accumulated state.
-      resolve_match = lambda do |explicit|
-        return explicit if explicit.is_a?(Hash) && !explicit.empty?
-        [fctx.match, fctx.data].each do |src|
-          next if src.nil?
-          v = VoxgigStruct.getprop(src, "id")
-          return { "id" => v } if !v.nil? && v != "__UNDEFINED__"
-        end
-        {}
-      end
-
       if op.name == "load"
-        args = test_self.build_args(fctx, op, resolve_match.call(fctx.reqmatch))
+        args = test_self.build_args(fctx, op, fctx.reqmatch)
         found = VoxgigStruct.select(entmap, args)
         ent = VoxgigStruct.getelem(found, 0)
         return respond.call(404, nil, { "statusText" => "Not found" }) unless ent
@@ -137,24 +123,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
         respond.call(200, out, nil)
 
       elsif op.name == "update" || op.name == "patch"
-        # Match the existing entity by id only (or its alias). reqdata also
-        # contains the new field values, which would otherwise cause select
-        # to filter out the entity we want to update. When reqdata has no id,
-        # fall back to the id the entity client carries from a prior
-        # create/load (in fctx.match / fctx.data), mirroring the TS mock
-        # where param(ctx,'id') resolves from accumulated state.
-        update_match = {}
-        if fctx.reqdata.is_a?(Hash)
-          update_match["id"] = fctx.reqdata["id"] if fctx.reqdata.key?("id")
-          if op.alias_map
-            alias_id = VoxgigStruct.getprop(op.alias_map, "id")
-            if alias_id && fctx.reqdata.key?(alias_id)
-              update_match[alias_id] = fctx.reqdata[alias_id]
-            end
-          end
-        end
-        update_match = resolve_match.call({}) if update_match.empty?
-        args = test_self.build_args(fctx, op, update_match)
+        args = test_self.build_args(fctx, op, ProjectNameTestFeature.record(fctx.reqdata))
         found = VoxgigStruct.select(entmap, args)
         ent = VoxgigStruct.getelem(found, 0)
         # update miss: 404, never another record
@@ -167,7 +136,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
         respond.call(200, out, nil)
 
       elsif op.name == "remove"
-        args = test_self.build_args(fctx, op, resolve_match.call(fctx.reqmatch))
+        args = test_self.build_args(fctx, op, fctx.reqmatch)
         found = VoxgigStruct.select(entmap, args)
         ent = VoxgigStruct.getelem(found, 0)
         # Remove only the first matched entity. If nothing matches,
@@ -307,24 +276,42 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
     qand = []
     q = { "`$AND`" => qand }
 
-    if args
-      keys = VoxgigStruct.keysof(args)
-      if keys
-        keys.each do |key|
-          is_id = (key == "id")
-          selected = VoxgigStruct.select(reqd, key)
-          is_reqd = !VoxgigStruct.isempty(selected)
+    ename = ctx.entity.get_name
+    idfrom = VoxgigStruct.getpath(ctx.config, "entity.#{ename}.id.from")
+    idfrom = {} unless idfrom.is_a?(Hash)
 
-          if is_id || is_reqd
-            v = ctx.utility.param.call(ctx, key)
-            ka = op.alias_map ? VoxgigStruct.getprop(op.alias_map, key) : nil
+    names = args ? (VoxgigStruct.keysof(args) || []).dup : []
 
-            qor = [{ key => v }]
-            qor << { ka => v } if ka.is_a?(String)
-
-            qand << { "`$OR`" => qor }
-          end
+    # With no id in the call, the entity's held id (or composite parts) stands in.
+    if VoxgigStruct.getprop(args, "id").nil?
+      parts = VoxgigStruct.getpath(ctx.config, "entity.#{ename}.id.parts")
+      parts = (opname == "list" ? [] : ["id"]) unless parts.is_a?(Array)
+      parts.each do |part|
+        pname = part.to_s
+        if !names.include?(pname) && (held?(ctx.match, pname) || held?(ctx.data, pname))
+          names << pname
         end
+      end
+    end
+
+    names.each do |key|
+      is_id = (key == "id")
+      selected = VoxgigStruct.select(reqd, key)
+      is_reqd = !VoxgigStruct.isempty(selected)
+
+      if is_id || is_reqd
+        v = ctx.utility.param.call(ctx, key)
+        ka = op.alias_map ? VoxgigStruct.getprop(op.alias_map, key) : nil
+
+        qor = [{ key => v }]
+        qor << { ka => v } if ka.is_a?(String)
+
+        # An alternative, never a replacement: a seed keeping the parameter
+        # flat is still found.
+        kf = idfrom[key]
+        qor << kf.split(".").reverse.reduce(v) { |acc, k| { k => acc } } if kf.is_a?(String) && kf != key
+
+        qand << { "`$OR`" => qor }
       end
     end
 
@@ -332,5 +319,11 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
     ctx.ctrl.explain["test"] = { "query" => q } if ctx.ctrl.explain
 
     q
+  end
+
+  def held?(src, key)
+    return false if src.nil?
+    v = VoxgigStruct.getprop(src, key)
+    !v.nil? && v != "__UNDEFINED__"
   end
 end

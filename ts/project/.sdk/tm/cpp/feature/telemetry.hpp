@@ -12,6 +12,7 @@
 
 #include <cstdio>
 #include <map>
+#include <random>
 #include <string>
 
 #include "../core/types.hpp"
@@ -24,7 +25,6 @@ class TelemetryFeature : public BaseFeature {
 public:
   SdkClient* client = nullptr;
   Value options = Value::undef();
-  int seq = 0;
 
   // Activity tracking (mirrors the ts client._telemetry record).
   Value spans = vlist();
@@ -36,7 +36,6 @@ public:
     client = ctx->client;
     options = options_;
     active = fopt::foptBool(options, "active", false);
-    seq = 0;
   }
 
   void prePoint(CtxPtr ctx) override {
@@ -126,14 +125,22 @@ private:
       Value r = idgen.as_injector()(inj, vlist({Value(kind)}), std::string(""), Value::undef());
       return r.is_string() ? r.as_string() : Struct::stringify(r);
     }
-    // Deterministic-ish sequential id; unique within a client instance.
-    seq++;
-    char buf[16];
-    std::snprintf(buf, sizeof(buf), "%04x", seq);
-    std::string n(buf);
-    std::string prefix = (kind == "trace") ? "t" : "s";
-    while (n.size() < 16) n.push_back('0');
-    return prefix + n;
+    return randomHex(kind == "trace" ? 16 : 8);
+  }
+
+  // W3C trace context: lowercase hex from the platform's random source, never all zeros.
+  static std::string randomHex(size_t bytes) {
+    static std::random_device rd;
+    std::string out;
+    while (out.empty() || out.find_first_not_of('0') == std::string::npos) {
+      out.clear();
+      for (size_t i = 0; i < bytes; i++) {
+        char buf[3];
+        std::snprintf(buf, sizeof(buf), "%02x", (unsigned) (rd() & 0xff));
+        out += buf;
+      }
+    }
+    return out;
   }
 };
 

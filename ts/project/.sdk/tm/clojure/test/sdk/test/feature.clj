@@ -152,6 +152,17 @@
           (core/feature-hook ctx "PreUnexpected")
           {"ok" false "error" err "result" (core/oget ctx :result) "ctx" ctx})))))
 
+;; The documented hasMore loop, one request per page.
+(defn- paging-walk [reply & opts]
+  (let [[server calls] (recording-server (fn [n _fd] [(reply n) nil]))
+        h (make-harness [(apply fspec "paging" opts)] :server server)
+        paging (vs/jm)
+        ctrl (vs/jm "paging" paging)]
+    (h-op h :opname "list" :path "/w" :ctrl ctrl)
+    (while (and (= true (mget paging "hasMore")) (< (count @calls) 4))
+      (h-op h :opname "list" :path "/w" :ctrl ctrl))
+    [(mapv #(str (vs/getprop % "url")) @calls) paging]))
+
 (defn- rstatus [res] (core/oget (get res "result") :status))
 (defn- rcode [res] (:code (get res "error")))
 
@@ -498,7 +509,7 @@
     ;; ---- debug ----
     (check "debug-redacted-trace-on-entry-max" "debug"
            (fn [] (let [seen (atom [])
-                        h (make-harness [(fspec "debug" "max" 1 "on_entry" (fn [e] (swap! seen conj e)))])]
+                        h (make-harness [(fspec "debug" "max" 1 "onEntry" (fn [e] (swap! seen conj e)))])]
                     (h-op h :headers (vs/jm "authorization" "Bearer secret"))
                     (h-op h :opname "list")
                     (let [entries (mget (h-track h "_debug") "entries")]
@@ -616,6 +627,53 @@
                     (t/is-true (boolean (re-find #"[?&]cursor=xyz(&|$)" (str (vs/getprop (nth @calls 0) "url")))) "cursor=xyz")
                     (t/is-eq (mget (core/oget (get res "result") :paging) "cursor") "abc" "cursor abc")
                     (t/is-eq (mget (core/oget (get res "result") :paging) "hasMore") true "hasMore"))))
+    (check "paging-body-next-is-sent-as-the-cursor" "paging"
+           (fn [] (let [[urls paging] (paging-walk (fn [n] (make-response 200 (vs/jm "next" (get ["c3" "c6"] (dec n))) nil)))]
+                    (t/is-deep urls ["http://api.test/w?page=1" "http://api.test/w?cursor=c3"
+                                     "http://api.test/w?cursor=c6"] "requests")
+                    (t/is-eq (mget paging "hasMore") false "hasMore"))))
+    (check "paging-body-next-url-is-the-next-request" "paging"
+           (fn [] (let [[urls paging] (paging-walk
+                                       (fn [n] (make-response 200 (vs/jm "next" (get ["http://api.test/v2/w?cursor=c%2F3&limit=3"
+                                                                                       "/v2/w?cursor=c6"] (dec n))) nil)))]
+                    (t/is-deep urls ["http://api.test/w?page=1" "http://api.test/v2/w?cursor=c%2F3&limit=3"
+                                     "http://api.test/v2/w?cursor=c6"] "requests")
+                    (t/is-eq (mget paging "hasMore") false "hasMore"))))
+    (check "paging-link-next-url-is-the-next-request" "paging"
+           (fn [] (let [links ["<http://api.test/w?after=b3>; rel=\"next\"" "</w?after=b6>; rel=\"next\""]
+                        [urls paging] (paging-walk
+                                       (fn [n] (make-response 200 (vs/jt)
+                                                              (when-let [l (get links (dec n))] (vs/jm "link" l)))))]
+                    (t/is-deep urls ["http://api.test/w?page=1" "http://api.test/w?after=b3"
+                                     "http://api.test/w?after=b6"] "requests")
+                    (t/is-eq (mget paging "hasMore") false "hasMore"))))
+    (check "paging-query-only-link-keeps-the-path" "paging"
+           (fn [] (let [links ["</v1/items?page=2>; rel=\"next\"" "<?page=3>; rel=\"next\""]
+                        [urls _] (paging-walk
+                                  (fn [n] (make-response 200 (vs/jt)
+                                                         (when-let [l (get links (dec n))] (vs/jm "link" l)))))]
+                    (t/is-deep urls ["http://api.test/w?page=1" "http://api.test/v1/items?page=2"
+                                     "http://api.test/v1/items?page=3"] "requests"))))
+    (check "paging-path-relative-link-resolves-against-the-request" "paging"
+           (fn [] (let [links ["</v1/items?page=2>; rel=\"next\"" "<more?page=3>; rel=\"next\""]
+                        [urls _] (paging-walk
+                                  (fn [n] (make-response 200 (vs/jt)
+                                                         (when-let [l (get links (dec n))] (vs/jm "link" l)))))]
+                    (t/is-deep urls ["http://api.test/w?page=1" "http://api.test/v1/items?page=2"
+                                     "http://api.test/v1/more?page=3"] "requests"))))
+    (check "paging-foreign-link-ends-the-walk" "paging"
+           (fn [] (let [[urls paging] (paging-walk
+                                       (fn [_n] (make-response 200 (vs/jt)
+                                                              (vs/jm "link" "<https://elsewhere.test/w?after=b3>; rel=\"next\""))))]
+                    (t/is-deep urls ["http://api.test/w?page=1"] "one request")
+                    (t/is-eq (mget paging "hasMore") false "hasMore")
+                    (t/is-eq (mget paging "foreign") "https://elsewhere.test/w?after=b3" "foreign"))))
+    (check "paging-cursor-mode-sends-a-slash-cursor" "paging"
+           (fn [] (let [[urls paging] (paging-walk
+                                       (fn [n] (make-response 200 (vs/jm "next" (get ["/c3"] (dec n))) nil))
+                                       "next" "cursor")]
+                    (t/is-deep urls ["http://api.test/w?page=1" "http://api.test/w?cursor=%2Fc3"] "requests")
+                    (t/is-eq (mget paging "hasMore") false "hasMore"))))
     (check "paging-non-list-not-paged" "paging"
            (fn [] (let [[server calls] (recording-server nil)
                         h (make-harness [(fspec "paging")] :server server)
@@ -639,6 +697,17 @@
                         h (make-harness [(fspec "streaming" "chunkSize" 2)] :server server)
                         res (h-op h :opname "list" :path "/w")]
                     (t/is-deep (mapv vec ((core/oget (get res "result") :stream))) [[1 2] [3 4] [5]] "batches"))))
+    (check "streaming-failed-result-is-not-streamed" "streaming"
+           (fn [] (let [[server _calls] (recording-server (fn [_n _fd] [(make-response 503 (vs/jt) nil) nil]))
+                        h (make-harness [(fspec "streaming")] :server server)
+                        res (h-op h :opname "list" :path "/w")]
+                    (t/is-eq (get res "ok") false "failed")
+                    (t/is-nil (core/oget (get res "result") :stream) "no stream on a failed result"))))
+    (check "streaming-empty-list-streams-nothing" "streaming"
+           (fn [] (let [[server _calls] (recording-server (fn [_n _fd] [(make-response 200 (vs/jt) nil) nil]))
+                        h (make-harness [(fspec "streaming")] :server server)
+                        res (h-op h :opname "list" :path "/w")]
+                    (t/is-deep (vec ((core/oget (get res "result") :stream))) [] "nothing streamed"))))
     (check "streaming-non-list-not-streamed" "streaming"
            (fn [] (let [h (make-harness [(fspec "streaming")])
                         res (h-op h)]

@@ -31,7 +31,8 @@ public final class StreamingFeature: BaseFeature {
     if !active || !streamable(ctx) {
       return
     }
-    guard let result = ctx.result else {
+    // A failed result keeps no stream, so the entity's stream raises its error.
+    guard let result = ctx.result, result.err == nil else {
       return
     }
 

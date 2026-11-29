@@ -917,9 +917,13 @@ public class CleanTest {
         forms(sinks, "mistyped:rejected", e);
       }
 
-      // A number is registered as the text a message quotes it in.
-      ${sdk} numeric = construct(jm("apikey", 918273645));
-      numbered = numeric.getUtility().clean.apply(numeric.getRootCtx(), "found 918273645");
+      // A number is registered as the text the refusal quotes it in.
+      try {
+        new ${sdk}(offline(jm("apikey", 918273645)));
+      }
+      catch (RuntimeException e) {
+        numbered = String.valueOf(e.getMessage());
+      }
 
       for (boolean unexpected : new boolean[] {false, true}) {
         ${sdk} hooked = makeSdk(SCENARIOS.get(0), sinks, null, new ThrowFeature(unexpected));
@@ -991,7 +995,8 @@ public class CleanTest {
 
     assertEquals(0, leaked.size(), "credential leaked through: " + String.join("; ", leaked));
 
-    assertEquals("found " + MASK, numbered);
+    assertTrue(null != numbered && ((String) numbered).contains(MASK) &&
+        !((String) numbered).contains("918273645"), "a numeric credential: " + numbered);
     assertEquals(jm(MASK, 1, MASK + "#1", 2, "plain", 3), named);
 
     // The positive half: the slot the credential travelled in is masked,

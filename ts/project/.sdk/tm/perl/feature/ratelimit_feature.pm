@@ -69,25 +69,19 @@ sub acquire {
   my $rate = defined $self->{options}{rate} ? $self->{options}{rate} : 5;
   my $burst = defined $self->{options}{burst} ? $self->{options}{burst} : $rate;
 
-  # Refill according to elapsed time.
+  # Refill, then reserve this call's token before any wait: a negative
+  # count is the calls already queued, so overlapping calls pace in turn.
   my $now = $self->_now;
   my $elapsed = $now - $self->{last};
   $self->{last} = $now;
   my $refilled = $self->{tokens} + ($elapsed / 1000.0) * $rate;
-  $self->{tokens} = $burst < $refilled ? $burst : $refilled;
+  $self->{tokens} = ($burst < $refilled ? $burst : $refilled) - 1;
 
-  if ($self->{tokens} >= 1) {
-    $self->{tokens} -= 1;
-    return;
-  }
+  return if $self->{tokens} >= 0;
 
-  # Not enough tokens: wait for one to accrue, then consume it.
-  my $needed = 1 - $self->{tokens};
-  my $wait_ms = POSIX::ceil(($needed / (0 + $rate)) * 1000);
+  my $wait_ms = POSIX::ceil((-$self->{tokens} / (0 + $rate)) * 1000);
   $self->_track($ctx, $wait_ms);
   $self->_sleep($wait_ms);
-  $self->{last} = $self->_now;
-  $self->{tokens} = 0;
   return;
 }
 

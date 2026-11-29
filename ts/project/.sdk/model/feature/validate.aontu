@@ -13,7 +13,7 @@ main: kit: feature: validate: {
 
   config: {
     options: {
-      active: false
+      active: *false | boolean
 
       request: true
 

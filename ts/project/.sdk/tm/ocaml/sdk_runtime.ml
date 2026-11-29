@@ -1715,6 +1715,30 @@ let secret_scan (opts : value) (names : string list) : value =
         | _, v -> setp out k v) (keysof opts);
   out
 
+(* The model's options for a feature sit beneath the caller's, key by key: a
+   key the caller sets replaces the default whole, so a list is never merged. *)
+let feature_defaults (opts : value) (cfgfeature : value) : unit =
+  let given = getp opts "feature" in
+  let absent v = match v with Noval | Null -> true | _ -> false in
+  match cfgfeature with
+  | Map _ when absent given || (match given with Map _ -> true | _ -> false) ->
+    let out = empty_map () in
+    (match given with Map _ -> List.iter (fun k -> setp out k (getp given k)) (keysof given) | _ -> ());
+    List.iter (fun name ->
+        let dflt = getp (getp cfgfeature name) "options" in
+        let fopts = getp out name in
+        let wanted = match dflt, fopts with
+          | Map _, Map _ -> true
+          | Map _, v when absent v -> (match getp dflt "active" with Bool b -> b | _ -> false)
+          | _ -> false in
+        if wanted then begin
+          let merged = clone dflt in
+          (match fopts with Map _ -> List.iter (fun k -> setp merged k (getp fopts k)) (keysof fopts) | _ -> ());
+          setp out name merged
+        end) (keysof cfgfeature);
+    setp opts "feature" out
+  | _ -> ()
+
 let make_options_util (ctx : ctx) : value =
   let options = match ctx.c_options with Noval -> empty_map () | v -> v in
   (match getp options "utility" with
@@ -1758,6 +1782,7 @@ let make_options_util (ctx : ctx) : value =
     | _ -> None in
   let config = match ctx.c_config with Map _ as m -> m | _ -> empty_map () in
   let cfgopts = match to_map (getp config "options") with Map _ as m -> m | _ -> empty_map () in
+  feature_defaults opts (getp config "feature");
   (* THE OPTION SPEC IS GENERATED, NOT WRITTEN HERE.
 
      Built from the model: main.kit.optspec for the standard options, plus one
@@ -1847,18 +1872,16 @@ let make_options_util (ctx : ctx) : value =
      match getp opts "system" with
      | Map _ as sys -> setp sys "fetch" sys_fetch
      | _ -> setp opts "system" (jo [("fetch", sys_fetch)]));
-  (* Resolve the feature add-order: an explicit list order (above) wins;
-     otherwise order the map test-first, then the remaining names sorted, so
-     the outcome is deterministic and `test` is always the base transport. *)
+  (* Resolve the feature add-order: an explicit list order (above) wins, and
+     the names it leaves out follow it test-first, then sorted, so the outcome
+     is deterministic and `test` is the base transport of a map. *)
   let feature_order =
-    match explicit_order with
-    | Some ord -> ord
-    | None ->
-      let fmap = match getp opts "feature" with Map _ as m -> m | _ -> empty_map () in
-      let names = keysof fmap in
-      if List.mem "test" names
-      then "test" :: List.filter (fun n -> n <> "test") names
-      else names in
+    let given = match explicit_order with Some ord -> ord | None -> [] in
+    let fmap = match getp opts "feature" with Map _ as m -> m | _ -> empty_map () in
+    let names = List.filter (fun n -> not (List.mem n given)) (keysof fmap) in
+    given @ (if List.mem "test" names
+             then "test" :: List.filter (fun n -> n <> "test") names
+             else names) in
   let derived = jo [("featureorder", ja (List.map (fun s -> Str s) feature_order))] in
   setp opts "__derived__" derived;
   (* Beside the options, not in them: options_map hands them to callers. *)

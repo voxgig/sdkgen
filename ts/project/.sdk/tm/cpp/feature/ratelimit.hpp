@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <mutex>
 #include <string>
 
 #include "../core/types.hpp"
@@ -50,30 +51,33 @@ public:
   }
 
 private:
+  std::mutex lock;
+
   void acquire() {
-    double rate = fopt::foptNum(options, "rate", 5);
-    double burst = fopt::foptNum(options, "burst", rate);
-
-    // Refill according to elapsed time.
-    long long now = fopt::foptNow(options)();
-    long long elapsed = now - last;
-    last = now;
-    tokens = std::min(burst, tokens + (elapsed / 1000.0) * rate);
-
-    if (tokens >= 1) {
-      tokens -= 1;
-      return;
-    }
-
-    // Not enough tokens: wait for one to accrue, then consume it.
-    double needed = 1 - tokens;
-    int wait = (int) std::ceil((needed / rate) * 1000);
-    track(wait);
+    int wait = reserve();
     if (wait > 0) {
       fopt::foptSleep(options)(wait);
     }
-    last = fopt::foptNow(options)();
-    tokens = 0;
+  }
+
+  // Refill, then reserve this call's token before any wait, under the lock:
+  // a negative count is the calls already queued, so overlapping calls pace
+  // in turn.
+  int reserve() {
+    double rate = fopt::foptNum(options, "rate", 5);
+    double burst = fopt::foptNum(options, "burst", rate);
+
+    std::lock_guard<std::mutex> hold(lock);
+    long long now = fopt::foptNow(options)();
+    long long elapsed = now - last;
+    last = now;
+    tokens = std::min(burst, tokens + (elapsed / 1000.0) * rate) - 1;
+
+    if (tokens >= 0) return 0;
+
+    int wait = (int) std::ceil((-tokens / rate) * 1000);
+    track(wait);
+    return wait;
   }
 
   void track(int wait) {

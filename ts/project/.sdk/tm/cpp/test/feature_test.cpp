@@ -899,6 +899,109 @@ static void paging_bodyCursorAndExplicitCursor() {
   ASSERT_EQ_VAL(getp(res.result->paging, "hasMore"), Value(true), "expected hasMore");
 }
 
+// The documented hasMore loop, one request per page.
+static std::vector<std::string> pagingWalk(std::function<Value(int)> reply, Value& paging,
+                                           Value options = Value::undef()) {
+  auto rec = std::make_shared<FhRecorder>();
+  rec->reply = [reply](int n, const Value&) { return reply(n); };
+  FetcherFn server = [rec](CtxPtr c, const std::string& u, const Value& fd) { return rec->fetch(c, u, fd); };
+  auto h = fhMake(server, {FF(std::make_shared<PagingFeature>(), options)});
+  paging = vmap();
+  Value ctrl = fhMap({{"paging", paging}});
+  h->op(fhOp("list").setPath("/w").setCtrl(ctrl));
+  while (getp(paging, "hasMore").is_bool() && getp(paging, "hasMore").as_bool() && rec->calls.size() < 4) {
+    h->op(fhOp("list").setPath("/w").setCtrl(ctrl));
+  }
+  std::vector<std::string> urls;
+  for (size_t i = 0; i < rec->calls.size(); i++) urls.push_back(rec->url((int)i));
+  return urls;
+}
+
+static void checkWalk(const std::vector<std::string>& urls, const Value& paging,
+                      const std::vector<std::string>& want, const char* where) {
+  sdktest::expect_true(urls == want, where, "requests sent: " + (urls.empty() ? std::string() : urls.back()));
+  sdktest::expect_eq_val(getp(paging, "hasMore"), Value(false), where, "expected hasMore false");
+  std::printf("ran %s\n", where);
+}
+
+static void paging_bodyNextIsSentAsTheCursor() {
+  if (!have({"paging"})) return;
+  Value paging;
+  auto urls = pagingWalk([](int n) {
+    Value next = n == 1 ? Value("c3") : n == 2 ? Value("c6") : Value(nullptr);
+    return fhResponse(200, fhMap({{"next", next}}), Value::undef());
+  }, paging);
+  checkWalk(urls, paging, {"http://api.test/w?page=1", "http://api.test/w?cursor=c3",
+    "http://api.test/w?cursor=c6"}, __func__);
+}
+
+static void paging_bodyNextUrlIsTheNextRequest() {
+  if (!have({"paging"})) return;
+  Value paging;
+  auto urls = pagingWalk([](int n) {
+    Value next = n == 1 ? Value("http://api.test/v2/w?cursor=c%2F3&limit=3")
+      : n == 2 ? Value("/v2/w?cursor=c6") : Value(nullptr);
+    return fhResponse(200, fhMap({{"next", next}}), Value::undef());
+  }, paging);
+  checkWalk(urls, paging, {"http://api.test/w?page=1", "http://api.test/v2/w?cursor=c%2F3&limit=3",
+    "http://api.test/v2/w?cursor=c6"}, __func__);
+}
+
+static void paging_linkNextUrlIsTheNextRequest() {
+  if (!have({"paging"})) return;
+  Value paging;
+  auto urls = pagingWalk([](int n) {
+    Value headers = n == 1 ? fhMap({{"link", Value("<http://api.test/w?after=b3>; rel=\"next\"")}})
+      : n == 2 ? fhMap({{"link", Value("</w?after=b6>; rel=\"next\"")}}) : Value::undef();
+    return fhResponse(200, vlist(), headers);
+  }, paging);
+  checkWalk(urls, paging, {"http://api.test/w?page=1", "http://api.test/w?after=b3",
+    "http://api.test/w?after=b6"}, __func__);
+}
+
+static void paging_queryOnlyLinkKeepsThePath() {
+  if (!have({"paging"})) return;
+  Value paging;
+  auto urls = pagingWalk([](int n) {
+    Value headers = n == 1 ? fhMap({{"link", Value("</v1/items?page=2>; rel=\"next\"")}})
+      : n == 2 ? fhMap({{"link", Value("<?page=3>; rel=\"next\"")}}) : Value::undef();
+    return fhResponse(200, vlist(), headers);
+  }, paging);
+  checkWalk(urls, paging, {"http://api.test/w?page=1", "http://api.test/v1/items?page=2",
+    "http://api.test/v1/items?page=3"}, __func__);
+}
+
+static void paging_pathRelativeLinkResolvesAgainstTheRequest() {
+  if (!have({"paging"})) return;
+  Value paging;
+  auto urls = pagingWalk([](int n) {
+    Value headers = n == 1 ? fhMap({{"link", Value("</v1/items?page=2>; rel=\"next\"")}})
+      : n == 2 ? fhMap({{"link", Value("<more?page=3>; rel=\"next\"")}}) : Value::undef();
+    return fhResponse(200, vlist(), headers);
+  }, paging);
+  checkWalk(urls, paging, {"http://api.test/w?page=1", "http://api.test/v1/items?page=2",
+    "http://api.test/v1/more?page=3"}, __func__);
+}
+
+static void paging_foreignLinkEndsTheWalk() {
+  if (!have({"paging"})) return;
+  Value paging;
+  auto urls = pagingWalk([](int) {
+    return fhResponse(200, vlist(), fhMap({{"link", Value("<https://elsewhere.test/w?after=b3>; rel=\"next\"")}}));
+  }, paging);
+  checkWalk(urls, paging, {"http://api.test/w?page=1"}, __func__);
+  ASSERT_EQ_VAL(getp(paging, "foreign"), Value("https://elsewhere.test/w?after=b3"), "expected the foreign link");
+}
+
+static void paging_cursorModeSendsASlashCursor() {
+  if (!have({"paging"})) return;
+  Value paging;
+  auto urls = pagingWalk([](int n) {
+    return fhResponse(200, fhMap({{"next", n == 1 ? Value("/c3") : Value(nullptr)}}), Value::undef());
+  }, paging, fhMap({{"next", Value("cursor")}}));
+  checkWalk(urls, paging, {"http://api.test/w?page=1", "http://api.test/w?cursor=%2Fc3"}, __func__);
+}
+
 static void paging_nonListNotPaged() {
   if (!have({"paging"})) return;
   auto rec = std::make_shared<FhRecorder>();
@@ -945,6 +1048,31 @@ static void streaming_batchesWithChunkSize() {
   for (const auto& v : res.result->stream()) batches.as_list()->push_back(v);
   Value expected = vlist({vlist({Value(1), Value(2)}), vlist({Value(3), Value(4)}), vlist({Value(5)})});
   ASSERT_EQ_VAL(batches, expected, "expected chunked batches");
+}
+
+static void streaming_failedResultIsNotStreamed() {
+  if (!have({"streaming"})) return;
+  auto rec = std::make_shared<FhRecorder>();
+  rec->reply = [](int, const Value&) { return fhResponse(503, vlist(), Value::undef()); };
+  FetcherFn server = [rec](CtxPtr c, const std::string& u, const Value& fd) { return rec->fetch(c, u, fd); };
+  auto f = std::make_shared<StreamingFeature>();
+  auto h = fhMake(server, {FF(f, Value::undef())});
+  FhOpResult res = h->op(fhOp("list").setPath("/w"));
+  ASSERT_FALSE(res.result->streaming || (bool)res.result->stream, "a failed result must keep no stream");
+  ASSERT_EQ(f->opened, 0, "expected no opened streams");
+  std::printf("ran %s\n", __func__);
+}
+
+static void streaming_emptyListStreamsNothing() {
+  if (!have({"streaming"})) return;
+  auto rec = std::make_shared<FhRecorder>();
+  rec->reply = [](int, const Value&) { return fhResponse(200, vlist(), Value::undef()); };
+  FetcherFn server = [rec](CtxPtr c, const std::string& u, const Value& fd) { return rec->fetch(c, u, fd); };
+  auto h = fhMake(server, {FF(std::make_shared<StreamingFeature>(), Value::undef())});
+  FhOpResult res = h->op(fhOp("list").setPath("/w"));
+  ASSERT_TRUE((bool)res.result->stream, "an empty list still streams");
+  if (res.result->stream) ASSERT_TRUE(res.result->stream().empty(), "an empty list streams nothing");
+  std::printf("ran %s\n", __func__);
 }
 
 static void streaming_nonListNotStreamed() {
@@ -1105,10 +1233,19 @@ int main() {
   T_RUN(paging_bodyCursorAndExplicitCursor);
   T_RUN(paging_nonListNotPaged);
   T_RUN(paging_inactiveStampsNothing);
+  T_RUN(paging_bodyNextIsSentAsTheCursor);
+  T_RUN(paging_bodyNextUrlIsTheNextRequest);
+  T_RUN(paging_linkNextUrlIsTheNextRequest);
+  T_RUN(paging_queryOnlyLinkKeepsThePath);
+  T_RUN(paging_pathRelativeLinkResolvesAgainstTheRequest);
+  T_RUN(paging_foreignLinkEndsTheWalk);
+  T_RUN(paging_cursorModeSendsASlashCursor);
 
   T_RUN(streaming_streamsListItems);
   T_RUN(streaming_batchesWithChunkSize);
   T_RUN(streaming_nonListNotStreamed);
+  T_RUN(streaming_failedResultIsNotStreamed);
+  T_RUN(streaming_emptyListStreamsNothing);
   T_RUN(streaming_inactiveIsNoop);
 
   T_RUN(proxy_routesThroughProxy);

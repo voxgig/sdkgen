@@ -51,25 +51,38 @@ abstract class SdkClient(sdkopts: MutableMap<String, Any?>?) {
     // must be added before them to sit at the base of the chain.
     val featureOpts = Helpers.toMapAny(Struct.getprop(this.options, "feature"))
       ?: linkedMapOf()
+    fun active(fname: String?): Boolean =
+      Helpers.toMapAny(Struct.getprop(featureOpts, fname))?.get("active") == true
+    val extend = (Struct.getprop(this.options, "extend") as? List<*>)
+      ?.filterIsInstance<Feature>() ?: listOf()
+    val placed = mutableListOf<Feature>()
     val featureOrder = Struct.getpath(this.options, listOf("__derived__", "featureorder"))
     if (featureOrder is List<*>) {
       for (fnameObj in featureOrder) {
         val fname = fnameObj as? String
-        val fopts = Helpers.toMapAny(Struct.getprop(featureOpts, fname))
-        if (fname != null && fopts != null && fopts["active"] == true) {
-          val f = Config.makeFeature(fname)
+        if (fname == null || !active(fname)) {
+          continue
+        }
+        val f = Config.makeFeature(fname)
+        // An active name with no generated class is legal when an
+        // extend-supplied instance carries that name (station's adopt
+        // path): the instance takes the slot the order gives its name.
+        val carried = if (f.name == fname) null else extend.firstOrNull { it.name == fname }
+        if (carried != null) {
+          placed.add(carried)
+          this.util.featureAdd(this.rootctx, carried)
+        } else {
           this.util.featureAdd(this.rootctx, f)
         }
       }
     }
 
-    // Add extension features.
-    val extend = Struct.getprop(this.options, "extend")
-    if (extend is List<*>) {
-      for (f in extend) {
-        if (f is Feature) {
-          this.util.featureAdd(this.rootctx, f)
-        }
+    // An extend feature is active by its option, else by its own flag.
+    for (f in extend) {
+      val fa = Helpers.toMapAny(Struct.getprop(featureOpts, f.name))?.get("active")
+      val on = if (fa is Boolean) fa else f.active
+      if (placed.none { it === f } && on) {
+        this.util.featureAdd(this.rootctx, f)
       }
     }
 

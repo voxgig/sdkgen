@@ -375,6 +375,9 @@ object MakeOptions {
       case _ =>
     }
 
+    val fdefaults = featureDefaults(config.get("feature"), opts.get("feature"))
+    if (fdefaults != null) opts.put("feature", fdefaults)
+
     // THE OPTION SPEC IS GENERATED, NOT WRITTEN HERE.
     //
     // Built from the model: `main.kit.optspec` for the standard options, plus
@@ -401,19 +404,18 @@ object MakeOptions {
     mergeList.add(Struct.clone(cfgopts))
     mergeList.add(opts)
     val merged = Struct.merge(mergeList)
+    val callbacks = holdCallbacks(merged, optspec)
 
-    // Errors are collected, not thrown, so a mistyped option is not rejected.
-    val vopts = new LinkedHashMap[String, Object]()
-    vopts.put("errs", new ArrayList[Object]())
+    // A rejection quotes the value it rejected.
     val validated =
-      try Struct.validate(merged, optspec, vopts)
+      try Struct.validate(merged, optspec)
       catch {
-        // A rejection quotes the value it rejected.
         case err: RuntimeException =>
           val text = if (err.getMessage == null) String.valueOf(err) else err.getMessage
           throw new SdkError("options_invalid", Clean.cleanWith(cleancfg, text).asInstanceOf[String], ctx)
       }
     opts = validated.asInstanceOf[JMap[String, Object]]
+    restoreCallbacks(opts, callbacks)
 
     // Restore the suppression the optspec default would otherwise erase.
     if (authSuppressed) opts.put("auth", null)
@@ -457,21 +459,30 @@ object MakeOptions {
       case _ =>
     }
 
-    // Resolve the feature add-order: an explicit list order (above) wins;
-    // otherwise order the map test-first, then the remaining names sorted, so
-    // the outcome is deterministic and `test` is always the base transport.
-    if (featureorder.isEmpty) {
+    // Resolve the feature add-order: an explicit list order (above) wins, and
+    // the names it leaves out follow it test-first, then sorted, so the outcome
+    // is deterministic and `test` is the base transport of a map.
+    {
       val fmap = Helpers.toMapAny(opts.get("feature"))
       val names = new ArrayList[String]()
-      if (fmap != null) names.addAll(fmap.keySet())
+      if (fmap != null) fmap.keySet().forEach(n => if (!featureorder.contains(n)) names.add(n))
       java.util.Collections.sort(names)
+      val rest = new ArrayList[Object]()
       if (names.contains("test")) {
-        featureorder.add("test")
+        rest.add("test")
         val nit = names.iterator()
-        while (nit.hasNext) { val n = nit.next(); if ("test" != n) featureorder.add(n) }
+        while (nit.hasNext) { val n = nit.next(); if ("test" != n) rest.add(n) }
       } else {
-        featureorder.addAll(names)
+        rest.addAll(names)
       }
+      // Station's transport wrap sits just outside the base transport, so a
+      // map-form activation hoists it to just after test, or first.
+      val si = rest.indexOf("station")
+      if (0 <= si) {
+        rest.remove(si)
+        rest.add(rest.indexOf("test") + 1, "station")
+      }
+      featureorder.addAll(rest)
     }
 
     val derived = new LinkedHashMap[String, Object]()
@@ -485,6 +496,78 @@ object MakeOptions {
     addSensitiveOptions(cleancfg, opts, "clean", "__derived__")
 
     opts
+  }
+
+  // This struct port's `$FUNCTION` admits only a java.util.function Function or
+  // Supplier, so a callback in a slot the spec types as a function is held out
+  // of validation and put back; any other key is still validated.
+  private def holdCallbacks(opts: Object, optspec: JMap[String, Object]): java.util.List[Array[Object]] = {
+    val held = new ArrayList[Array[Object]]()
+    val feature = Helpers.toMapAny(Helpers.toMapAny(opts) match { case null => null; case m => m.get("feature") })
+    val fspecs = Helpers.toMapAny(optspec.get("feature"))
+    if (feature != null && fspecs != null) feature.forEach((name, fopts) => {
+      val fm = Helpers.toMapAny(fopts)
+      val fspec = specMap(fspecs.get(name))
+      if (fm != null && fspec != null) new ArrayList[String](fm.keySet()).forEach(key => {
+        if (isFunctionSpec(fspec.get(key)) && isCallback(fm.get(key)))
+          held.add(Array[Object](name, key, fm.remove(key)))
+      })
+    })
+    held
+  }
+
+  private def specMap(spec: Object): JMap[String, Object] = spec match {
+    case alts: java.util.List[_] =>
+      val from = if (!alts.isEmpty && "`$NOF`" == alts.get(0)) 2 else 0
+      var found: JMap[String, Object] = null
+      var i = from
+      while (found == null && i < alts.size) {
+        found = Helpers.toMapAny(alts.get(i))
+        i += 1
+      }
+      found
+    case _ => Helpers.toMapAny(spec)
+  }
+
+  private def isFunctionSpec(spec: Object): Boolean =
+    "`$FUNCTION`" == spec || (spec match { case l: java.util.List[_] => l.contains("`$FUNCTION`"); case _ => false })
+
+  private def isCallback(v: Object): Boolean = v match {
+    case null => false
+    case _: Function0[_] | _: Function1[_, _] | _: Function2[_, _, _] | _: Function3[_, _, _, _] => true
+    case _ => v.getClass.getInterfaces.exists(i =>
+      i.isAnnotationPresent(classOf[FunctionalInterface]) || i.getName.startsWith("java.util.function."))
+  }
+
+  private def restoreCallbacks(opts: JMap[String, Object], held: java.util.List[Array[Object]]): Unit = {
+    val feature = Helpers.toMapAny(opts.get("feature"))
+    if (feature != null) held.forEach(h => {
+      val fm = Helpers.toMapAny(feature.get(h(0)))
+      if (fm != null) fm.put(h(1).asInstanceOf[String], h(2))
+    })
+  }
+
+  // The model's options for a feature sit beneath the caller's, key by key: a
+  // key the caller sets replaces the default whole, so a list is never merged.
+  private def featureDefaults(cfgfeature: Object, feature: Object): JMap[String, Object] = {
+    if (feature != null && !feature.isInstanceOf[JMap[_, _]]) return null
+    val out = new LinkedHashMap[String, Object]()
+    if (feature != null) out.putAll(feature.asInstanceOf[JMap[String, Object]])
+    val cfg = Helpers.toMapAny(cfgfeature)
+    if (cfg != null) cfg.forEach((name, fdef) => {
+      val fm = Helpers.toMapAny(fdef)
+      val dflt = if (fm == null) null else Helpers.toMapAny(fm.get("options"))
+      val supplied = out.get(name)
+      val skip = dflt == null ||
+        (supplied == null && java.lang.Boolean.TRUE != dflt.get("active")) ||
+        (supplied != null && !supplied.isInstanceOf[JMap[_, _]])
+      if (!skip) {
+        val merged = new LinkedHashMap[String, Object](Helpers.toMapAny(Struct.clone(dflt)))
+        if (supplied != null) merged.putAll(supplied.asInstanceOf[JMap[String, Object]])
+        out.put(name, merged)
+      }
+    })
+    out
   }
 
   // A feature's name is not a field name: a feature called `secrets` does not

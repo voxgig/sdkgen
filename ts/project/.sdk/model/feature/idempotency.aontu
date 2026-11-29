@@ -11,7 +11,7 @@ main: kit: feature: idempotency: {
 
   config: {
     options: {
-      active: false
+      active: *false | boolean
       header: 'Idempotency-Key'
       methods: ['POST', 'PUT', 'PATCH', 'DELETE']
       ops: ['create', 'update', 'remove']

@@ -52,26 +52,42 @@ class ProjectNameSDK
     # declares `transport: 'wrap'` wrap whatever is current, so `test`
     # must be added before them to sit at the base of the chain.
     feature_opts = ProjectNameHelpers.to_map(VoxgigStruct.getprop(@options, "feature"))
+    active = lambda do |fname|
+      fopts = feature_opts && ProjectNameHelpers.to_map(feature_opts[fname])
+      !fopts.nil? && fopts["active"] == true
+    end
+    extend_val = VoxgigStruct.getprop(@options, "extend")
+    extend_list = (extend_val.is_a?(Array) ? extend_val : []).select { |f| f.respond_to?(:get_name) }
+    placed = []
     if feature_opts
       featureorder = VoxgigStruct.getpath(@options, "__derived__.featureorder")
       if featureorder.is_a?(Array)
         featureorder.each do |fname|
-          fopts = ProjectNameHelpers.to_map(feature_opts[fname])
-          if fopts && fopts["active"] == true
-            utility.feature_add.call(@_rootctx, ProjectNameFeatures.make_feature(fname))
+          next unless active.call(fname)
+          gen = ProjectNameFeatures.make_feature(fname)
+          # An active name with no generated class is legal when an
+          # extend-supplied instance carries that name (station's adopt
+          # path): the instance takes the slot the order gives its name.
+          carried = gen.get_name == fname ? nil : extend_list.find { |f| f.get_name == fname }
+          if carried
+            placed << carried
+            utility.feature_add.call(@_rootctx, carried)
+          else
+            utility.feature_add.call(@_rootctx, gen)
           end
         end
       end
     end
 
-    # Add extension features.
-    extend_val = VoxgigStruct.getprop(@options, "extend")
-    if extend_val.is_a?(Array)
-      extend_val.each do |f|
-        if f.respond_to?(:get_name)
-          utility.feature_add.call(@_rootctx, f)
-        end
-      end
+    # An extend feature is active by its option, else by its own flag.
+    ext_active = lambda do |f|
+      fopts = feature_opts && ProjectNameHelpers.to_map(feature_opts[f.get_name])
+      next fopts["active"] == true if fopts && !fopts["active"].nil?
+      f.respond_to?(:get_active) && f.get_active == true
+    end
+    extend_list.each do |f|
+      next if placed.any? { |p| p.equal?(f) } || !ext_active.call(f)
+      utility.feature_add.call(@_rootctx, f)
     end
 
     # Initialize features.

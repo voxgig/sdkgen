@@ -1802,6 +1802,25 @@
                                 :else [[nil feature]])]
       (u-clean-add-sensitive ctx (plain fopts fname)))))
 
+;; The model's options for a feature sit beneath the caller's, key by key: a
+;; key the caller sets replaces the default whole, so a list is never merged.
+(defn- feature-defaults! [opts cfgfeature]
+  (let [given (vs/getprop opts "feature")]
+    (when (and (vs/ismap cfgfeature) (or (nil? given) (vs/ismap given)))
+      (let [out (vs/jm)]
+        (when (vs/ismap given)
+          (doseq [k (vs/keysof given)] (.put ^java.util.Map out k (vs/getprop given k))))
+        (doseq [fname (vs/keysof cfgfeature)]
+          (let [dflt (vs/getprop (vs/getprop cfgfeature fname) "options")
+                fopts (vs/getprop out fname)]
+            (when (and (vs/ismap dflt)
+                       (if (nil? fopts) (true? (vs/getprop dflt "active")) (vs/ismap fopts)))
+              (let [merged (vs/clone dflt)]
+                (when (vs/ismap fopts)
+                  (doseq [k (vs/keysof fopts)] (.put ^java.util.Map merged k (vs/getprop fopts k))))
+                (.put ^java.util.Map out fname merged)))))
+        (.put ^java.util.Map opts "feature" out)))))
+
 (defn u-make-options [ctx]
   (let [options (or (oget ctx :options) (vs/jm))
         custom-utils (vs/getprop options "utility")]
@@ -1857,6 +1876,7 @@
                 order)))
           config (or (oget ctx :config) (vs/jm))
           cfgopts (let [c (vs/getprop config "options")] (if (vs/ismap c) c (vs/jm)))
+          _ (feature-defaults! opts0 (vs/getprop config "feature"))
           ;; THE OPTION SPEC IS GENERATED, NOT WRITTEN HERE.
           ;;
           ;; Built from the model: main.kit.optspec for the standard
@@ -1928,18 +1948,18 @@
         (when (not (vs/ismap (vs/getprop opts "system"))) (.put ^java.util.Map opts "system" (vs/jm)))
         (.put ^java.util.Map (vs/getprop opts "system") "fetch" sys-fetch))
       (let [;; Resolve the feature add-order: an explicit array order (above)
-            ;; wins; otherwise order the map test-first, then the remaining
-            ;; names sorted, so the outcome is deterministic and `test` is
-            ;; always the base transport.
+            ;; wins, and the names it leaves out follow it test-first, then
+            ;; sorted, so the outcome is deterministic and `test` is the base
+            ;; transport of a map.
             feature-order
-            (if explicit-order
-              explicit-order
-              (let [fmap (let [f (vs/getprop opts "feature")] (if (vs/ismap f) f (vs/jm)))
-                    names (vec (sort (map str (or (vs/keysof fmap) []))))
-                    order (vs/jt)]
-                (when (some #(= % "test") names) (.add ^java.util.List order "test"))
-                (doseq [n names] (when (not= n "test") (.add ^java.util.List order n)))
-                order))
+            (let [fmap (let [f (vs/getprop opts "feature")] (if (vs/ismap f) f (vs/jm)))
+                  given (set (or explicit-order []))
+                  names (vec (sort (remove given (map str (or (vs/keysof fmap) [])))))
+                  order (vs/jt)]
+              (doseq [n (or explicit-order [])] (.add ^java.util.List order n))
+              (when (some #(= % "test") names) (.add ^java.util.List order "test"))
+              (doseq [n names] (when (not= n "test") (.add ^java.util.List order n)))
+              order)
             derived (vs/jm "featureorder" feature-order)]
         (.put ^java.util.Map opts "__derived__" derived)
         ;; Beside the options, not in them: options-map hands them to callers.

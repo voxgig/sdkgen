@@ -12,7 +12,6 @@ import Foundation
 public final class TelemetryFeature: BaseFeature {
   private var client: ProjectNameSDK?
   private var options: VMap?
-  private var seq = 0
 
   // Activity tracking (mirrors the ts client._telemetry record).
   public var spans: [VMap] = []
@@ -31,7 +30,6 @@ public final class TelemetryFeature: BaseFeature {
     client = ctx.client
     self.options = options
     active = foptBool(options, "active", false)
-    seq = 0
   }
 
   public override func prePoint(_ ctx: Context) {
@@ -111,12 +109,16 @@ public final class TelemetryFeature: BaseFeature {
     if let idgen = gp(options, "idgen").asNative as? (String) -> String {
       return idgen(kind)
     }
-    // Deterministic-ish sequential id; unique within a client instance.
-    seq += 1
-    var n = String(seq, radix: 16)
-    while n.count < 4 { n = "0" + n }
-    let prefix = kind == "trace" ? "t" : "s"
-    while n.count < 16 { n += "0" }
-    return prefix + n
+    return telemetryRandomHex(kind == "trace" ? 16 : 8)
   }
+}
+
+// W3C trace context: lowercase hex from the platform's random source, never all zeros.
+func telemetryRandomHex(_ bytes: Int) -> String {
+  var rng = SystemRandomNumberGenerator()
+  var buf = [UInt8](repeating: 0, count: bytes)
+  repeat {
+    for i in buf.indices { buf[i] = UInt8.random(in: 0...255, using: &rng) }
+  } while buf.allSatisfy { $0 == 0 }
+  return buf.map { String(format: "%02x", $0) }.joined()
 }

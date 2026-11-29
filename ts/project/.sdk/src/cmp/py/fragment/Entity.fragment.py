@@ -108,10 +108,15 @@ class EntyClass:
                 return bool(signal())
             return bool(getattr(signal, "aborted", False))
 
+        predone = False
+
         # The pipeline runs as the caller iterates, so its errors leave
         # through the same catch path as an operation's.
         try:
             failed = self._stream_steps(ctx)
+            if failed is None:
+                predone = True
+                utility.feature_hook(ctx, "PreDone")
             result = ctx.result
 
             # Inbound: prefer the streaming feature's incremental generator;
@@ -148,8 +153,11 @@ class EntyClass:
                 err = hookerr
             if self._unexpected(ctx, err) is not None:
                 raise err from None
+        finally:
+            if not predone:
+                self._late_done(ctx)
 
-    # The steps an operation runs, with their hooks; the first that fails
+    # The steps before PreDone, with their hooks; the first that fails
     # hands back its error.
     def _stream_steps(self, ctx):
         utility = self._utility
@@ -184,7 +192,6 @@ class EntyClass:
         if err is not None:
             return err
 
-        utility.feature_hook(ctx, "PreDone")
         return None
 
     # #LoadOp
@@ -201,6 +208,7 @@ class EntyClass:
 
     def _run_op(self, ctx, post_done):
         utility = self._utility
+        predone = False
 
         try:
             # #PrePoint-Hook
@@ -238,6 +246,7 @@ class EntyClass:
             if err is not None:
                 return utility.make_error(ctx, err)
 
+            predone = True
             # #PreDone-Hook
 
             post_done()
@@ -272,6 +281,20 @@ class EntyClass:
             if self._unexpected(ctx, err) is None:
                 return None
             raise err from None
+
+        finally:
+            # A refusal, a failed step or a raise left before PreDone.
+            if not predone:
+                self._late_done(ctx)
+
+    # PreDone on an exit that left before it. What the hook raises leaves
+    # cleaned, in place of the error already on its way out.
+    def _late_done(self, ctx):
+        try:
+            self._utility.feature_hook(ctx, "PreDone")
+        except Exception as err:
+            if self._unexpected(ctx, err) is not None:
+                raise err from None
 
     # An error a hook raised never passed through make_error: it is cleaned,
     # and so is the explain record it interrupted. None when the caller

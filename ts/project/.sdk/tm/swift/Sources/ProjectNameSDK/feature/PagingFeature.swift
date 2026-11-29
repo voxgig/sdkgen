@@ -65,6 +65,9 @@ public final class PagingFeature: BaseFeature {
 
     if hasCursor {
       spec.query.entries[cursorParam] = cursor
+    } else if let paging = paging, let link = gp(paging, "next").asString,
+      !PagingFeature.foreign(link, spec.base) {
+      PagingFeature.follow(spec, link)
     } else if isNil(gp(spec.query, pageParam)) {
       var page: Value? = nil
       if let paging = paging {
@@ -183,8 +186,12 @@ public final class PagingFeature: BaseFeature {
     // Body-level signals; snake_case forms are read first so camelCase wins.
     if let bm = body.asMap {
       let next = gp(bm, "next")
-      if !isNil(next) && isNil(gp(paging, "next")) {
-        paging.entries["next"] = next
+      if !isNil(next) {
+        if !PagingFeature.isLink(next.asString, foptStr(options, "next", "auto")) {
+          paging.entries["cursor"] = next
+        } else if isNil(gp(paging, "next")) {
+          paging.entries["next"] = next
+        }
       }
       let snakeCursor = gp(bm, "next_cursor")
       if !isNil(snakeCursor) {
@@ -216,6 +223,16 @@ public final class PagingFeature: BaseFeature {
       }
     }
 
+    // A link to another origin is recorded, never followed, and ends the walk.
+    let base = ctx.spec?.base ?? gp(ctx.options, "base").asString ?? ""
+    if let link = gp(paging, "next").asString, let spec = ctx.spec {
+      paging.entries["next"] = .string(PagingFeature.resolve(link, spec.url))
+    }
+    if let link = gp(paging, "next").asString, PagingFeature.foreign(link, base) {
+      paging.entries["foreign"] = .string(link)
+      _ = paging.entries.removeValue(forKey: "next")
+    }
+
     // Cursor presence only INFERS another page. When the server stated the
     // answer outright - relay's `hasNextPage: false`, or a body `hasMore` -
     // that wins: a final page normally carries both an end cursor and
@@ -225,6 +242,10 @@ public final class PagingFeature: BaseFeature {
     if !explicitMore && !hasMoreNow &&
       (!isNil(gp(paging, "next")) || !isNil(gp(paging, "cursor")) || !isNil(gp(paging, "nextPage"))) {
       paging.entries["hasMore"] = .bool(true)
+    }
+
+    if !isNil(gp(paging, "foreign")) && isNil(gp(paging, "cursor")) && isNil(gp(paging, "nextPage")) {
+      paging.entries["hasMore"] = .bool(false)
     }
 
     result.paging = paging
@@ -237,6 +258,85 @@ public final class PagingFeature: BaseFeature {
     } else {
       ctx.ctrl.paging = paging
     }
+  }
+
+  private static let origin = try! NSRegularExpression(
+    pattern: "^[a-z][a-z0-9+.-]*://[^/?#]*", options: [.caseInsensitive])
+
+  private static func originOf(_ text: String) -> String {
+    let range = NSRange(text.startIndex..., in: text)
+    guard let m = origin.firstMatch(in: text, options: [], range: range),
+          let r = Range(m.range, in: text) else {
+      return ""
+    }
+    return String(text[r])
+  }
+
+  // Under the `next` option's default, a URL or an absolute path is a link and
+  // anything else a cursor; `cursor` and `url` pin the reading.
+  static func isLink(_ next: String?, _ mode: String) -> Bool {
+    guard let next = next else { return false }
+    return mode == "url" || (mode != "cursor" && (originOf(next) != "" || next.hasPrefix("/")))
+  }
+
+  static func foreign(_ link: String, _ base: String) -> Bool {
+    let origin = originOf(link).lowercased()
+    return origin != "" && origin != originOf(base).lowercased()
+  }
+
+  private static let scheme = try! NSRegularExpression(
+    pattern: "^[a-z][a-z0-9+.-]*:", options: [.caseInsensitive])
+
+  // RFC 3986 reference resolution against the URL of the request that
+  // returned the link. A link on that URL's origin comes back as its path and
+  // query; an absolute link is left as the server wrote it.
+  static func resolve(_ link: String, _ url: String) -> String {
+    if url.isEmpty || nil != scheme.firstMatch(in: link, options: [], range: NSRange(link.startIndex..., in: link)) {
+      return link
+    }
+    let holder = "http://placeholder.invalid" + (url.hasPrefix("/") ? "" : "/")
+    guard let from = URL(string: originOf(url).isEmpty ? holder + url : url),
+          let to = URL(string: link, relativeTo: from)?.absoluteURL,
+          var parts = URLComponents(url: to, resolvingAgainstBaseURL: false) else {
+      return link
+    }
+    parts.fragment = nil
+    if to.scheme != from.scheme || to.host != from.host || to.port != from.port {
+      return parts.string ?? link
+    }
+    return parts.percentEncodedPath + (nil == parts.percentEncodedQuery ? "" : "?" + parts.percentEncodedQuery!)
+  }
+
+  // The request goes to the link's path and query, on the SDK's own origin.
+  static func follow(_ spec: Spec, _ next: String) {
+    var rest = String(next.dropFirst(originOf(next).count))
+    if let hash = rest.firstIndex(of: "#") {
+      rest = String(rest[..<hash])
+    }
+    let parts = rest.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
+    let path = parts.isEmpty ? "" : String(parts[0])
+    let rawquery = parts.count > 1 ? String(parts[1]) : ""
+
+    let query = VMap()
+    for pair in rawquery.split(separator: "&") {
+      let kv = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+      let key = unescape(String(kv[0]))
+      query.entries[key] = .string(unescape(kv.count > 1 ? String(kv[1]) : ""))
+    }
+    for key in spec.authquery {
+      query.entries[key] = gp(spec.query, key)
+    }
+
+    spec.base = originOf(spec.base)
+    spec.prefix = ""
+    spec.path = path
+    spec.suffix = ""
+    spec.query = query
+  }
+
+  private static func unescape(_ text: String) -> String {
+    let spaced = text.replacingOccurrences(of: "+", with: " ")
+    return spaced.removingPercentEncoding ?? spaced
   }
 
   private func isList(_ ctx: Context) -> Bool {

@@ -3,6 +3,22 @@ require_relative 'struct/voxgig_struct'
 require_relative '../schema'
 require_relative 'clean'
 module ProjectNameUtilities
+  # The model's options for a feature sit beneath the caller's, key by key: a
+  # key the caller sets replaces the default whole, so a list is never merged.
+  def self.feature_defaults(cfgfeature, feature)
+    return nil unless feature.nil? || feature.is_a?(Hash)
+    out = (feature || {}).dup
+    (cfgfeature.is_a?(Hash) ? cfgfeature : {}).each do |name, fdef|
+      dflt = fdef.is_a?(Hash) ? fdef["options"] : nil
+      given = out[name]
+      next unless dflt.is_a?(Hash)
+      next if given.nil? && dflt["active"] != true
+      next unless given.nil? || given.is_a?(Hash)
+      out[name] = VoxgigStruct.clone(dflt).merge(given || {})
+    end
+    out
+  end
+
   MakeOptions = ->(ctx) {
     options = ctx.options || {}
     options = {} unless options.is_a?(Hash)
@@ -96,6 +112,9 @@ module ProjectNameUtilities
       opts["feature"] = fmap
     end
 
+    fdefaults = ProjectNameUtilities.feature_defaults(config["feature"], opts["feature"])
+    opts["feature"] = fdefaults unless fdefaults.nil?
+
     # THE OPTION SPEC IS GENERATED, NOT WRITTEN HERE.
     #
     # `ProjectNameSchema::OPTSPEC` is built from the model:
@@ -166,16 +185,17 @@ module ProjectNameUtilities
       opts["system"]["fetch"] = sys_fetch
     end
 
-    # Resolve the feature add-order: an explicit array order (above) wins;
-    # otherwise order the map test-first, then the remaining names sorted, so
-    # the outcome is deterministic and `test` is always the base transport.
-    if featureorder.empty?
+    # Resolve the feature add-order: an explicit array order (above) wins, and
+    # the names it leaves out follow it test-first, then sorted, so the outcome
+    # is deterministic and `test` is the base transport of a map.
+    begin
       fmap = opts["feature"]
-      names = fmap.is_a?(Hash) ? fmap.keys.select { |k| k.is_a?(String) }.sort : []
+      names = fmap.is_a?(Hash) ?
+        fmap.keys.select { |k| k.is_a?(String) && !featureorder.include?(k) }.sort : []
       if names.include?("test")
-        featureorder = ["test"] + names.reject { |n| n == "test" }
+        rest = ["test"] + names.reject { |n| n == "test" }
       else
-        featureorder = names
+        rest = names
       end
       # Station special case, mirroring test's: its transport wrap must
       # sit immediately outside the base transport (inside every other
@@ -183,12 +203,13 @@ module ProjectNameUtilities
       # test - or first, when no test entry exists. Without this the
       # sorted default would init station last and wrap OUTSIDE the
       # recording features, turning its wire-truth events into fiction.
-      si = featureorder.index("station")
+      si = rest.index("station")
       unless si.nil?
-        featureorder.delete_at(si)
-        ti = featureorder.index("test")
-        featureorder.insert(ti.nil? ? 0 : ti + 1, "station")
+        rest.delete_at(si)
+        ti = rest.index("test")
+        rest.insert(ti.nil? ? 0 : ti + 1, "station")
       end
+      featureorder += rest
     end
 
     # Again over the merged result: the config's own defaults can carry one.

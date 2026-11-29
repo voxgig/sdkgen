@@ -788,24 +788,18 @@ fn clean_no_credential_leaves_the_sdk_in_any_form() {
         Some(jo(vec![("name", Value::str("zzcred"))])));
     drive(&renamed, &target, Value::Noval, &sinks);
 
-    // A credential mistyped as a map. The rust validator does not reject it
-    // (make_options keeps its input when validation fails), so what the
-    // constructor produced is swept instead: the client's prints, and a
-    // string quoting the value, cleaned the way a validation message is.
-    let mistyped = construct(jo(vec![
+    // A credential mistyped as a map is rejected by validation, whose message
+    // quotes the value it rejected.
+    match ${Name}SDK::new(offline(jo(vec![
         ("apikey", jo(vec![("value", Value::str(CANARY_APIKEY))])),
         ("clean", jo(vec![("values", Value::str(CANARY_VALUE))])),
-    ]));
-    push(&sinks, "mistyped:debug", format!("{:?}", mistyped));
-    push(&sinks, "mistyped:display", format!("{}", mistyped));
-    push(
-        &sinks,
-        "mistyped:quoted",
-        clean::clean_str(
-            &mistyped.get_root_ctx(),
-            &format!("apikey: expected string, got {{\\"value\\":\\"{}\\"}}", CANARY_APIKEY),
-        ),
-    );
+    ]))) {
+        Ok(_) => panic!("a credential mistyped as a map should be rejected"),
+        Err(err) => {
+            push(&sinks, "rejected:msg", err.msg.clone());
+            push(&sinks, "rejected:display", format!("{}", err));
+        }
+    }
 
     // An error a feature hook raises, quoting the request, with explain on.
     let hooked = make_sdk(
@@ -1026,7 +1020,10 @@ fn clean_reads_a_feature_name_as_a_name() {
                     jo(vec![
                         ("active", Value::Bool(false)),
                         ("name", Value::str("ZZNAME-feat123")),
-                        ("token", Value::str("ZZTOKEN-feat456")),
+                        ("providers", Value::list(vec![jo(vec![
+                            ("name", Value::str("static")),
+                            ("token", Value::str("ZZTOKEN-feat456")),
+                        ])])),
                     ]),
                 ),
                 (

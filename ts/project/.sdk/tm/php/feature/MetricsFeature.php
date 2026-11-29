@@ -99,6 +99,14 @@ class ProjectNameMetricsFeature extends ProjectNameBaseFeature
 
         $this->_bump($client->_metrics['total'], $ok, $dur);
         $this->_bump($client->_metrics['ops'][$key], $ok, $dur);
+
+        $sink = $this->options['sink'] ?? null;
+        if (is_callable($sink)) {
+            try {
+                $sink(($ctx->utility->clean)($ctx, $client->_metrics));
+            } catch (\Throwable $e) {
+            }
+        }
     }
 
     private function _bump(array &$bucket, bool $ok, float $dur): void
