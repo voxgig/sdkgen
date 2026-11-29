@@ -1151,7 +1151,7 @@ object SdkTestMain {
         val pb = new ProcessBuilder(ProcessHandle.current().info().command().orElse("java"),
           "-cp", System.getProperty("java.class.path"), "SdkGetOnlyProbe")
         pb.environment().put("VOXGIG_GETONLY_GUARD", "TRUE")
-        pb.redirectErrorStream(true)
+        pb.redirectError(ProcessBuilder.Redirect.INHERIT)
         val proc = pb.start()
         val text = new String(proc.getInputStream.readAllBytes(), "UTF-8")
         eqI("getonly.exit", 0, proc.waitFor())

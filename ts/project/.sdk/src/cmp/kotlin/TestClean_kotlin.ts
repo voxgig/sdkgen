@@ -947,7 +947,7 @@ class CleanTest {
     val sdk = construct(linkedMapOf<String, Any?>(
       "apikey" to canaryApikey,
       "feature" to linkedMapOf<String, Any?>(
-        "secrets" to linkedMapOf<String, Any?>(
+        "zzsecrets" to linkedMapOf<String, Any?>(
           "active" to false, "kind" to "SETTING-KIND-4829", "token" to canarySecret),
         "rbac" to linkedMapOf<String, Any?>(
           "active" to false, "rules" to linkedMapOf<String, Any?>("zztoken.load" to "PLAINRULE-k7j5h3g1")),
