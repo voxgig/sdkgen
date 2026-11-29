@@ -74,19 +74,124 @@ async function cmd_doctor_check(_args, actx) {
 async function cmd_doctor_prune(_args, actx) {
     const log = actx.log;
     const fs = actx.fs();
+    const dryrun = true === actx.opts?.dryrun;
+    const select = selection(actx.flags?.select);
+    if (true === actx.flags?.orphans) {
+        return pruneOrphans(actx, select, dryrun);
+    }
+    if (null != select) {
+        throw new utility_1.SdkGenError('--select names orphan model files to delete, ' +
+            'and needs --orphans: `voxgig-sdkgen doctor prune --orphans --select <file>,...`');
+    }
     const found = supersededFiles(actx);
     const pruned = [];
     for (const abs of found) {
-        fs.unlinkSync(abs);
-        pruned.push(abs);
-        log.info({ point: 'doctor-prune', file: abs, note: 'pruned superseded: ' + abs });
+        if (!dryrun) {
+            fs.unlinkSync(abs);
+            pruned.push(abs);
+        }
+        log.info({
+            point: 'doctor-prune', file: abs, dryrun,
+            note: (dryrun ? 'would prune superseded: ' : 'pruned superseded: ') + abs
+        });
     }
     log.info({
-        point: 'doctor-prune-end', pruned: pruned.length,
-        note: 0 === pruned.length ? 'nothing superseded to prune' :
-            ('pruned ' + pruned.length + ' superseded file(s)')
+        point: 'doctor-prune-end', pruned: pruned.length, dryrun,
+        note: 0 === found.length ? 'nothing superseded to prune' :
+            ((dryrun ? '** DRY RUN ** would prune ' : 'pruned ') + found.length + ' superseded file(s)')
     });
-    return { report: { pruned, ok: true } };
+    return { report: { superseded: found, pruned, dryrun, ok: true } };
+}
+function selection(select) {
+    if (null == select) {
+        return undefined;
+    }
+    return String(select).split(',').map((s) => s.trim()).filter((s) => '' !== s);
+}
+// Deletes only what the caller names, and only files doctor's own reachability
+// walk reports: unreachable is not disposable (a lost include strands real
+// configuration), so the preview is the default.
+function pruneOrphans(actx, select, dryrun) {
+    const log = actx.log;
+    const fs = actx.fs();
+    const modeldir = node_path_1.default.join(actx.folder, 'model');
+    const candidates = orphanModelFiles(actx);
+    const selected = (select ?? []).map((ref) => orphanSelected(fs, modeldir, candidates, ref));
+    for (const rel of candidates) {
+        const item = orphanItem(actx, rel);
+        const chosen = selected.includes(rel);
+        log.info({
+            point: 'doctor-prune-orphan', file: rel, selected: chosen, dryrun,
+            note: (chosen ? (dryrun ? 'would delete' : 'deleting') : 'ORPHAN MODEL FILE') +
+                ': model/' + rel +
+                (null == item ? '' : ' (the definition of ' + item.kind + ' `' + item.name +
+                    '`; to remove the item use `voxgig-sdkgen ' + item.kind + ' remove ' +
+                    item.name + '`, to keep it restore its line in ' +
+                    (0, definition_1.indexName)(item.kind) + ')')
+        });
+    }
+    const removed = [];
+    for (const rel of selected) {
+        if (!dryrun) {
+            fs.unlinkSync(node_path_1.default.join(modeldir, rel));
+            removed.push(rel);
+        }
+    }
+    const remaining = dryrun ? candidates : orphanModelFiles(actx);
+    log.info({
+        point: 'doctor-prune-orphans-end', removed: removed.length, dryrun,
+        note: 0 === candidates.length ? 'no orphan model files' :
+            0 === selected.length ?
+                candidates.length + ' orphan model file(s), none deleted. Restore the ' +
+                    'include of any that is configuration; delete the rest with ' +
+                    '`voxgig-sdkgen doctor prune --orphans --select <file>,...`' :
+                (dryrun ? '** DRY RUN ** would delete ' + selected.length :
+                    'deleted ' + removed.length) + ' orphan model file(s)'
+    });
+    return {
+        report: { orphanModel: candidates, selected, removed, remaining, dryrun, ok: true },
+    };
+}
+// A selection is a path relative to `.sdk/model`, matched to one of doctor's
+// orphans, whose directory resolves inside the model tree through any symlink.
+function orphanSelected(fs, modeldir, candidates, ref) {
+    const abs = node_path_1.default.resolve(modeldir, ref);
+    const rel = node_path_1.default.relative(node_path_1.default.resolve(modeldir), abs).split(node_path_1.default.sep).join('/');
+    const inside = (dir, root) => dir === root || dir.startsWith(root + node_path_1.default.sep);
+    if ('' === rel || rel.startsWith('../') || '..' === rel || node_path_1.default.isAbsolute(rel)) {
+        throw new utility_1.SdkGenError('Refusing to delete ' + ref + ': it is outside .sdk/model.');
+    }
+    if (!candidates.includes(rel)) {
+        throw new utility_1.SdkGenError('Refusing to delete ' + ref + ': it is not an orphan model file. ' +
+            (0 === candidates.length ? 'Doctor finds none.' :
+                'Doctor finds: ' + candidates.join(', ') + ' (paths relative to .sdk/model).'));
+    }
+    let real = '';
+    let root = '';
+    try {
+        real = fs.realpathSync(node_path_1.default.dirname(abs));
+        root = fs.realpathSync(modeldir);
+    }
+    catch (err) {
+        throw new utility_1.SdkGenError('Refusing to delete ' + ref + ': ' + err.message);
+    }
+    if (!inside(real, root)) {
+        throw new utility_1.SdkGenError('Refusing to delete ' + ref + ': its directory resolves to ' +
+            real + ', outside .sdk/model.');
+    }
+    return rel;
+}
+function orphanItem(actx, rel) {
+    const fs = actx.fs();
+    const abs = node_path_1.default.join(actx.folder, 'model', rel).replace(/\.aon$/, '.aontu');
+    for (const kind of Object.keys(kind_1.KINDS).sort()) {
+        for (const name of (0, definition_1.definitionNames)(fs, actx.folder, kind)) {
+            if (abs === (0, definition_1.definitionPath)(actx.folder, kind, name)) {
+                return { kind, name };
+            }
+        }
+    }
+    return undefined;
 }
 function supersededFiles(actx) {
     const fs = actx.fs();
@@ -249,7 +354,7 @@ async function doctor(actx, scope, selected) {
         ['additive', 'additive (project-owned, not drift)'],
         ['superseded', 'SUPERSEDED generated output (run `doctor prune` to delete)'],
         ['unwired', 'NOT WIRED IN (root capability this project is missing)'],
-        ['orphanModel', 'ORPHAN MODEL FILE (on disk, included by nothing, read by nobody)'],
+        ['orphanModel', 'ORPHAN MODEL FILE (on disk, included by nothing, read by nobody; restore its include, or review it with `doctor prune --orphans`)'],
         ['resyncPending', 'RESYNC PENDING (predates provenance; `target add` updates it)'],
         ['aliasedDiff', 'aliased model differs from its origin (project-owned, not drift)'],
         ['outdated', 'OUTDATED (unchanged since it was copied, but its source has moved on)'],

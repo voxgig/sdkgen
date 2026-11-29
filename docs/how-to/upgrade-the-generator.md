@@ -27,6 +27,35 @@ it cannot merge stops the update with nothing changed, as
 
 Run each target's own tests after `generate`, as after any regeneration.
 
+## Leftover output and model files
+
+A release can retire a generated file, and an earlier project can leave a
+model file that nothing includes, such as a `.aon` file from before the
+rename. `doctor` reports the first as **superseded** and the second as an
+**orphan model**. Delete superseded output with:
+
+```bash
+npx voxgig-sdkgen doctor prune
+```
+
+For orphan model files, list them first:
+
+```bash
+npx voxgig-sdkgen doctor prune --orphans
+```
+
+Check each one. A file that holds configuration the project still means
+has lost its include: add the include back rather than deleting the file.
+Delete the rest by name, with paths relative to `.sdk/model`:
+
+```bash
+npx voxgig-sdkgen doctor prune --orphans --select sdk.aon,target/old-index.aon
+```
+
+Where the orphan is the definition of a target, a feature, or an edition,
+and the item itself should go, run `<kind> remove <name>` instead. Add
+`--dryrun` to see what either command would delete.
+
 ## When `package update` stops
 
 The error lists each file and the reason. For a file the copy record holds,
