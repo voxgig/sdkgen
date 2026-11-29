@@ -7,6 +7,7 @@ const ReadmeIntro_1 = require("./ReadmeIntro");
 const ReadmeInstall_1 = require("./ReadmeInstall");
 const ReadmeShell_1 = require("./ReadmeShell");
 const ReadmeQuick_1 = require("./ReadmeQuick");
+const ReadmeAgentSetup_1 = require("./ReadmeAgentSetup");
 const ReadmeErrors_1 = require("./ReadmeErrors");
 const ReadmeStation_1 = require("./ReadmeStation");
 const ReadmeModel_1 = require("./ReadmeModel");
@@ -23,6 +24,7 @@ const Readme = (0, component_1.cmp)(function Readme(props) {
         (0, ReadmeIntro_1.ReadmeIntro)({ target });
         (0, ReadmeInstall_1.ReadmeInstall)({ target });
         (0, ReadmeShell_1.ReadmeShell)({ target });
+        (0, ReadmeAgentSetup_1.ReadmeAgentSetup)({ targets: [target] });
         (0, ReadmeQuick_1.ReadmeQuick)({ target });
         (0, ReadmeStation_1.ReadmeStation)({ target });
         (0, ReadmeErrors_1.ReadmeErrors)({ target });
