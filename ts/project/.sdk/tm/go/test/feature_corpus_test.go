@@ -57,6 +57,20 @@ func fcFetcher(res []any, sent *fcSent) sdk.FetcherFunc {
 			spec = map[string]any{}
 		}
 
+		// A delay answers that many ms later, or fails once the request's
+		// context is done, as the SDK's own transport does.
+		if d, ok := fcNum(spec["delay"]); ok {
+			signal, _ := fetchdef["signal"].(context.Context)
+			if signal == nil {
+				signal = context.Background()
+			}
+			select {
+			case <-time.After(time.Duration(d) * time.Millisecond):
+			case <-signal.Done():
+				return nil, signal.Err()
+			}
+		}
+
 		if thrown, _ := spec["throw"].(bool); thrown {
 			return nil, fmt.Errorf("scripted transport failure")
 		}

@@ -54,11 +54,22 @@ const FEATURES = Object.keys((() => {
 // before its end.
 function scriptedFetcher(res, sent = [], at = []) {
   let n = -1
-  return async function (_ctx, url, _fetchdef) {
+  return async function (_ctx, url, fetchdef) {
     n++
     sent.push(url)
     at.push(Date.now())
     const spec = res[n < res.length ? n : res.length - 1] || {}
+
+    // A delay ends early when the signal aborts, as the platform's fetch does.
+    if (null != spec.delay) {
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(resolve, spec.delay)
+        fetchdef?.signal?.addEventListener?.('abort', () => {
+          clearTimeout(timer)
+          reject(fetchdef.signal.reason)
+        }, { once: true })
+      })
+    }
 
     if (true === spec.throw) {
       throw new Error('scripted transport failure')

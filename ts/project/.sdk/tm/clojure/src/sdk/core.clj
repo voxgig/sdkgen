@@ -1592,9 +1592,9 @@
                         aborted #(ctx-error ctx "request_aborted" "request aborted")
                         [fetched fetch-err] (if (cancelled? signal) [nil (aborted)]
                                                 ((uget ctx :fetcher) ctx url fetchdef))
-                        ;; A request that failed once its signal cancelled
-                        ;; failed because of it, whatever the transport said.
-                        fetch-err (if (and fetch-err (cancelled? signal)) (aborted) fetch-err)
+                        ;; The transport runs to its end: a request whose signal
+                        ;; cancelled meanwhile is cancelled, whatever it returned.
+                        fetch-err (if (cancelled? signal) (aborted) fetch-err)
                         resp (cond
                                fetch-err (do (oset! response :err fetch-err) response)
                                (nil? fetched) (make-response (vs/jm "err" (ctx-error ctx "request_no_response" "response: undefined")))

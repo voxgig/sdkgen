@@ -368,10 +368,11 @@ In `ts` and `js` the signal is `ctrl.signal` on an entity operation,
 `fetchargs.ctrl.signal` on `direct()`, and `callopts.signal` on
 `stream()`.
 
-The default transports of `py`, `rb`, `php`, `perl`, `lua` and `rust` are
-synchronous, so a request already sent runs to its end; the call then
-fails as cancelled, and the next wait does not start. That is the most a
-synchronous transport can be given. In `c`, `cpp`, `zig` and `ocaml` the
+The default transports of `py`, `rb`, `php`, `perl`, `lua`, `rust`,
+`elixir` and `clojure` are synchronous, so a request already sent runs to
+its end; the call then fails as cancelled, even when the response was a
+success, and the next wait does not start. That is the most a synchronous
+transport can be given. In `c`, `cpp`, `zig` and `ocaml` the
 transport is the caller's own `system.fetch`, which receives the signal in
 `fetchdef.signal` and is the caller's to stop.
 

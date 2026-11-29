@@ -1342,10 +1342,10 @@ defmodule ProjectName.Utility do
               do: ProjectName.Feature.aborted(ctx),
               else: fetcher(ctx, url, fetchdef)
 
-          # A request that failed once its signal cancelled failed because of
-          # it, whatever the transport returned for it.
+          # The transport runs to its end: a request whose signal cancelled
+          # meanwhile is cancelled, whatever the transport returned for it.
           fetch_err =
-            if fetch_err != nil and ProjectName.Feature.cancelled?(signal),
+            if ProjectName.Feature.cancelled?(signal),
               do: Context.make_error(ctx, "request_aborted", "request aborted"),
               else: fetch_err
 

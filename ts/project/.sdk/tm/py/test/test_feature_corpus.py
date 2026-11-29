@@ -86,6 +86,10 @@ def _scripted_fetcher(res, sent=None, at=None):
         # bare dict here unpacks as "too many values", and a script that only
         # set `body` would look like an empty result - either reads as a
         # feature defect rather than a mis-shaped script.
+        # A delay answers that many ms later: this transport cannot be stopped.
+        if spec.get("delay") is not None:
+            time.sleep(spec["delay"] / 1000.0)
+
         if spec.get("throw") is True:
             return None, RuntimeError("scripted transport failure")
 

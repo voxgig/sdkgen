@@ -100,6 +100,25 @@ public class FeatureCorpusTest {
         }
       }
 
+      // A delay answers that many ms later, or fails once the request's
+      // signal is done, as the SDK's own asynchronous send does.
+      if (spec.get("delay") instanceof Number) {
+        long until = System.nanoTime() / 1_000_000 + ((Number) spec.get("delay")).longValue();
+        Object signal = fetchdef.get("signal");
+        while (System.nanoTime() / 1_000_000 < until) {
+          if (signal instanceof java.util.concurrent.Future && ((java.util.concurrent.Future<?>) signal).isDone()) {
+            throw new java.util.concurrent.CancellationException("scripted transport cancelled");
+          }
+          try {
+            Thread.sleep(5);
+          }
+          catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new RuntimeException(e);
+          }
+        }
+      }
+
       if (Boolean.TRUE.equals(spec.get("throw"))) {
         throw new RuntimeException("scripted transport failure");
       }

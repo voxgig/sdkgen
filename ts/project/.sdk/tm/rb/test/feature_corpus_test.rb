@@ -58,6 +58,9 @@ class FeatureCorpusTest < Minitest::Test
         spec = res[i] || {}
       end
 
+      # A delay answers that many ms later: this transport cannot be stopped.
+      sleep(spec["delay"] / 1000.0) unless spec["delay"].nil?
+
       return [nil, RuntimeError.new("scripted transport failure")] if spec["throw"] == true
 
       status = spec["status"].nil? ? 200 : spec["status"].to_i

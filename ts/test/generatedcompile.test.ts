@@ -5516,6 +5516,15 @@ const CORPUS_FIXTURE: { feature: Record<string, any> } = {
             out: {},
           },
           {
+            // A synchronous transport answers in full; the call still fails.
+            name: 'a cancel while the transport answers ends the call as request_aborted',
+            feature: [{ name: 'retry', active: true, retries: 3, minDelay: 1, jitter: false }],
+            res: [{ status: 200, body: {}, delay: 300 }],
+            op: [{ op: '#OP1', cancel: 50, within: 5000, err: 'request_aborted' }],
+            sent: [{}],
+            out: {},
+          },
+          {
             // Only the thrown failure is retried: an empty list names no status.
             name: 'an empty statuses list retries no status',
             feature: [{ name: 'retry', active: true, retries: 2, minDelay: 1, jitter: false, statuses: [] }],

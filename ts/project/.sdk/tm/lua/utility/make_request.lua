@@ -44,9 +44,9 @@ local function make_request_util(ctx)
     fetched, fetch_err = utility.fetcher(ctx, url, fetchdef)
   end
 
-  -- A request that failed once its signal cancelled failed because of it,
-  -- whatever the transport returned for it.
-  if fetch_err ~= nil and Control.cancelled(signal) then
+  -- The transport runs to its end: a request whose signal cancelled
+  -- meanwhile is cancelled, whatever the transport returned for it.
+  if Control.cancelled(signal) then
     response.err = ctx:make_error("request_aborted", "request aborted")
   elseif fetch_err ~= nil then
     response.err = fetch_err

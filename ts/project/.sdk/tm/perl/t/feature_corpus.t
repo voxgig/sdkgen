@@ -86,6 +86,9 @@ sub scripted_fetcher {
       $spec = $res->[$i] || {};
     }
 
+    # A delay answers that many ms later: this transport cannot be stopped.
+    Time::HiRes::sleep($spec->{delay} / 1000) if defined $spec->{delay};
+
     if (($spec->{throw} || 0) eq '1' || (defined $spec->{throw} && $spec->{throw})) {
       return (undef, 'scripted transport failure');
     }

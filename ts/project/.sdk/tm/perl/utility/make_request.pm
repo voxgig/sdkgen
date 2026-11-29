@@ -46,9 +46,9 @@ $REGISTRY{make_request} = sub {
   my ($fetched, $fetch_err) = ProjectNameHelpers::cancelled($signal)
     ? (undef, 1) : $utility->{fetcher}->($ctx, $url, $fetchdef);
 
-  # A request that failed once its signal cancelled failed because of it,
-  # whatever the transport returned for it.
-  if ($fetch_err && ProjectNameHelpers::cancelled($signal)) {
+  # The transport runs to its end: a request whose signal cancelled
+  # meanwhile is cancelled, whatever the transport returned for it.
+  if (ProjectNameHelpers::cancelled($signal)) {
     $response->{err} = $ctx->make_error('request_aborted', 'request aborted');
   }
   elsif ($fetch_err) {

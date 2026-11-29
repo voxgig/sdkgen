@@ -44,9 +44,9 @@ def make_request_util(ctx):
     else:
         fetched, fetch_err = utility.fetcher(ctx, url, fetchdef)
 
-    # A request that failed once its signal was set failed because of it,
-    # whatever the transport returned for it.
-    if fetch_err is not None and signal_set(signal):
+    # The transport runs to its end: a request whose signal was set meanwhile
+    # is cancelled, whatever the transport returned for it.
+    if signal_set(signal):
         response.err = ctx.make_error("request_aborted", "request aborted")
     elif fetch_err is not None:
         response.err = fetch_err

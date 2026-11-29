@@ -414,7 +414,9 @@ Rules:
   write of one entity, found the same way; a case using them skips, by name,
   on an SDK with no such pair. A step may carry `headers` (added to the
   client's default request headers for that call alone) and `wait`
-  (milliseconds slept before it). A section that runs but defers part
+  (milliseconds slept before it); a scripted response may carry `delay`
+  (milliseconds before it answers, cut short by the signal where the target
+  cancels a request in flight). A section that runs but defers part
   of its subject says so with `partial:`, not `basic: pending:`. `ts`, `js`,
   `go`, `py`, `rb`, `php`, `perl` and `java` have runners; the other targets
   do not yet.

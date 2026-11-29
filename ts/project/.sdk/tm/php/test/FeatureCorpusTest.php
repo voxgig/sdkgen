@@ -68,6 +68,11 @@ class FeatureCorpusTest extends TestCase
                 $spec = $res[$i] ?? [];
             }
 
+            // A delay answers that many ms later: this transport cannot be stopped.
+            if (isset($spec['delay'])) {
+                usleep((int)($spec['delay'] * 1000));
+            }
+
             if (($spec['throw'] ?? null) === true) {
                 return [null, new RuntimeException('scripted transport failure')];
             }

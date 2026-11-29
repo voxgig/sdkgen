@@ -52,10 +52,10 @@ pub fn make_request_util(
         ctx.util().fetch(ctx, &url, &fetchdef)
     };
 
-    // A request that failed once its signal cancelled failed because of it,
-    // whatever the transport returned for it.
+    // The transport runs to its end: a request whose signal cancelled
+    // meanwhile is cancelled, whatever the transport returned for it.
     let response = match fetched {
-        Err(_) if cancelled() => {
+        _ if cancelled() => {
             response.borrow_mut().err =
                 Some(ctx.make_error("request_aborted", "request aborted"));
             response

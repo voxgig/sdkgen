@@ -32,9 +32,9 @@ module ProjectNameUtilities
       fetched, fetch_err = utility.fetcher.call(ctx, url, fetchdef)
     end
 
-    # A request that failed once its signal cancelled failed because of it,
-    # whatever the transport returned for it.
-    if fetch_err && ProjectNameControl.cancelled?(signal)
+    # The transport runs to its end: a request whose signal cancelled
+    # meanwhile is cancelled, whatever the transport returned for it.
+    if ProjectNameControl.cancelled?(signal)
       response.err = ctx.make_error("request_aborted", "request aborted")
     elsif fetch_err
       response.err = fetch_err
