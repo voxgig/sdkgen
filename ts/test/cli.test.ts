@@ -199,19 +199,30 @@ describe('the binary', () => {
       }
     })
 
-    test('package list: the listing, empty and grouped', () => {
+    test('package list: the listing, empty and grouped, with versions', () => {
       const empty = project({})
-      const packed = project({ 'model/target/target-index.aontu': PACKED })
+      const packed = project({
+        'model/target/target-index.aontu': PACKED,
+        'model/feature/feature-index.aontu': 'main: kit: feature: log: ' +
+          '{ name: "log", package: "@acme/logs", origname: "log", base: "pack/.sdk" }\n',
+        'pack/sdkgen-package.json': JSON.stringify({
+          sdkgen: { package: 1 }, name: '@acme/logs', version: '1.2.3',
+        }),
+      })
       try {
         const none = run(['package', 'list', '--json'], empty)
         strictEqual(none.status, 0, none.stderr)
-        deepStrictEqual(json(none), { packages: [], groups: {} })
+        deepStrictEqual(json(none), { packages: [], groups: {}, versions: {} })
 
         const some = run(['package', 'list', '--json'], packed)
         strictEqual(some.status, 0, some.stderr)
         deepStrictEqual(json(some), {
-          packages: ['@acme/pack'],
-          groups: { '@acme/pack': [{ kind: 'target', name: 'go', origname: 'go', base: '' }] },
+          packages: ['@acme/logs', '@acme/pack'],
+          groups: {
+            '@acme/logs': [{ kind: 'feature', name: 'log', origname: 'log', base: 'pack/.sdk' }],
+            '@acme/pack': [{ kind: 'target', name: 'go', origname: 'go', base: '' }],
+          },
+          versions: { '@acme/logs': '1.2.3', '@acme/pack': null },
         })
       }
       finally {

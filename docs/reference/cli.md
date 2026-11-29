@@ -72,7 +72,7 @@ The document is the report the command builds:
 | `doctor` | One array per category in [`doctor`](#doctor), keyed by its name (`forked`, `edited`, `orphanModel`, and so on), plus `byItem` with the counts per item and `ok`, which is `false` when the check fails. |
 | `doctor prune` | `superseded` (what it found), `pruned` (what it deleted), `dryrun` and `ok`. |
 | `doctor prune --orphans` | `orphanModel` (the candidates), `selected`, `removed` (what it deleted), `remaining` (the orphans left afterwards), `dryrun` and `ok`. |
-| `package list` | `packages`, the package names in order, and `groups`, the items each one supplied as `{ kind, name, origname, base }`. |
+| `package list` | `packages`, the package names in order; `groups`, the items each one supplied as `{ kind, name, origname, base }`; and `versions`, each package's version on disk, or `null` where its source is not installed. |
 | `package check` | `ok`, `summary`, and `packages`: one report per path checked, with its `errors` and `warnings` counts and its `findings`. |
 
 An error before any report exists is written the same way, whether it is
