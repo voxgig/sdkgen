@@ -13219,8 +13219,9 @@ const NATIVE_FEATURE_SUITE_LANES: {
 
 // A whole suite's log can bury its failures under passing output, so a failed
 // run shows each line that reads as a failure, then the run's end.
+// ExUnit heads each failure with its number and name, and nothing else.
 const SUITE_FAILURE =
-  /\b(FAIL(ED|URE|URES)?|ERROR|[Ee]rrors?:|[Ff]ailed|panicked|not ok|Exception|expected)\b/
+  /\b(FAIL(ED|URE|URES)?|ERROR|[Ee]rrors?:|[Ff]ailed|panicked|not ok|Exception|expected)\b|^\s+\d+\) (test|doctest) /
 
 function suiteFailure(out: string): string {
   const lines = out.split(/\r?\n/)
