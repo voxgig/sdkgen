@@ -40,6 +40,7 @@ import {
 import { ALLOW_OUTCOMES, ALLOW_PROBES, allowOutcomes } from './allowprobes'
 import { TLS_EOF_LUA_PROBE, TLS_EOF_SERVER, TLS_PROBE, TLS_SERVER } from './tlsprobes'
 import { TLS_CASES, TLS_PIN_PROBES, tlsOutcomes } from './tlspinprobes'
+import { TLS_PROXY_CASES, TLS_PROXY_PROBES, TLS_PROXY_SERVER } from './tlsproxyprobes'
 import { ENVELOPE_CASES, ENVELOPE_EXPECT, ENVELOPE_PROBES, envelopeCounts } from './envelopeprobes'
 import { ITEMS_EXPECT, ITEMS_PROBES, itemsListed } from './itemprobes'
 import { SCALAR_EXPECT, SCALAR_PROBES, scalarsListed } from './scalarprobes'
@@ -11814,6 +11815,45 @@ function tlsServer(dir: string, name: string): Promise<{ port: number, log: stri
 }
 
 
+// The two servers and the proxies TLS_PROXY_SERVER starts, or null where
+// 127.0.0.2 cannot be bound. The TLS proxy has a certificate of its own.
+function tlsProxyServers(dir: string):
+  Promise<{ one: number, two: number, proxy: number, secure: number, log: string, stop: () => void } | null> {
+  const file = Path.join(dir, 'tls-proxy-server.cjs')
+  const log = Path.join(dir, 'tls-proxy.log')
+  Fs.writeFileSync(file, TLS_PROXY_SERVER)
+  if (!Fs.existsSync(Path.join(dir, 'proxy.pem'))) {
+    const made = run(toolchain('openssl')!, ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2',
+      '-subj', '/CN=proxy', '-addext', 'subjectAltName=IP:127.0.0.1',
+      '-keyout', 'proxy.key', '-out', 'proxy.pem'], dir)
+    ok(made.ok, 'openssl cannot make a test certificate:\n' + tail(made.out, 5))
+  }
+  const proc = spawn(process.execPath, [file, ...['local.pem', 'local.key', 'proxy.pem', 'proxy.key']
+    .map((f) => Path.join(dir, f)), log],
+    { stdio: ['ignore', 'pipe', 'inherit'] })
+  return new Promise((resolve, reject) => {
+    let seen = ''
+    proc.on('error', reject)
+    proc.on('exit', (code) => reject(new Error('tls proxy server exited: ' + code)))
+    proc.stdout!.on('data', (chunk) => {
+      seen += String(chunk)
+      const m = /listening (\d+) (\d+) (\d+) (\d+)/.exec(seen)
+      if (null != m || /no 127\.0\.0\.2/.test(seen)) {
+        proc.removeAllListeners('exit')
+        if (null == m) {
+          proc.kill('SIGKILL')
+          return resolve(null)
+        }
+        resolve({
+          one: Number(m[1]), two: Number(m[2]), proxy: Number(m[3]), secure: Number(m[4]), log,
+          stop: () => proc.kill('SIGKILL'),
+        })
+      }
+    })
+  })
+}
+
+
 // The targets whose transport cannot honour `tls`, and why: each refuses an
 // https request under it rather than sending one unpinned.
 const TLS_UNPINNED: Record<string, string> = {
@@ -12126,6 +12166,55 @@ describe('probes driven through a generated SDK', () => {
         .map((line) => /\/cat\/t(\d+)/.exec(line)?.[1]).filter((i) => null != i).map(Number)
       deepStrictEqual(seen.sort(), expected.map((e, i) => e ? i + 1 : 0).filter((i) => 0 < i),
         name + ': a request reached a server it should not have:\n' + tail(ran.out, 30))
+    })
+
+    test(name + ': the tls option checks the host a request through a CONNECT proxy names', async (t) => {
+      const source = TLS_PROXY_PROBES[lane.target]
+      if (null == source) return t.skip(name + ': no proxied tls probe for this target')
+      const missing = lane.ready() ?? tlsCertsMissing() ?? null
+      if (null != missing) return t.skip(missing)
+
+      const sdkroot = await sdkFor(lane.target, ['test', 'proxy'])
+      const certs = tlsCerts(tmp)
+      const servers = await tlsProxyServers(certs)
+      if (null == servers) return t.skip(name + ': 127.0.0.2 cannot be bound here')
+      const pem = Fs.readFileSync(Path.join(certs, 'local.pem'), 'utf8')
+      const env: NodeJS.ProcessEnv = { ...nestedTestEnv(), TLSPROXY_CASES: String(TLS_PROXY_CASES.length) }
+      TLS_PROXY_CASES.forEach((c, i) => {
+        const port = '127.0.0.1' === c.host ? servers.one : servers.two
+        env['TLSPROXY_BASE_' + (i + 1)] = 'https://' + c.host + ':' + port
+        env['TLSPROXY_PIN_' + (i + 1)] = 'pin' === c.trust ? new X509Certificate(pem).fingerprint256 : ''
+        env['TLSPROXY_CA_' + (i + 1)] = 'ca' === c.trust ? pem : ''
+        env['TLSPROXY_VIA_' + (i + 1)] = null == c.via ? '' :
+          c.via + '://127.0.0.1:' + ('http' === c.via ? servers.proxy : servers.secure)
+      })
+      env.SSL_CERT_FILE = Path.join(certs, 'proxy.pem')
+      let ran: ReturnType<typeof run>
+      try {
+        ran = lane.exec(sdkroot, env, writer(sdkroot), { name: 'tlsproxy', source: TLS_PROXY_PROBES })
+      }
+      finally {
+        servers.stop()
+      }
+
+      if (ran.unlaunchable) {
+        return t.skip(name + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+      }
+      ok(ran.ok, name + ': the proxied tls probe failed:\n' + tail(ran.out, 60))
+      ok(new RegExp('tls-probe: ran ' + TLS_PROXY_CASES.length).test(ran.out),
+        name + ': the proxied tls probe did not run every case:\n' + tail(ran.out))
+      const outcomes = tlsOutcomes(ran.out)
+      deepStrictEqual(TLS_PROXY_CASES.map((_c, i) => outcomes[i + 1]?.ok), TLS_PROXY_CASES.map((c) => c.ok),
+        name + ': a case did not end as it should\n' + tail(ran.out, 30))
+
+      const log = Fs.readFileSync(servers.log, 'utf8').split('\n')
+      const tunnelled = TLS_PROXY_CASES.filter((c) => null != c.via)
+        .map((c) => c.via + ' CONNECT ' + c.host + ':' + ('127.0.0.1' === c.host ? servers.one : servers.two))
+      deepStrictEqual(log.filter((l) => /^https? (CONNECT|refused)/.test(l)).map((l) => l.replace(/ HTTP\/1\.1$/, '')).sort(),
+        tunnelled.sort(), name + ': the proxy was not asked for each tunnelled case:\n' + log.join('\n'))
+      const reached = log.map((l) => /\/cat\/t(\d+)/.exec(l)?.[1]).filter((i) => null != i).map(Number)
+      deepStrictEqual(reached.sort(), TLS_PROXY_CASES.map((c, i) => c.ok ? i + 1 : 0).filter((i) => 0 < i),
+        name + ': a request reached a server past a refusal:\n' + log.join('\n'))
     })
 
     test(lane.target + ': a list reads the record each of its items wraps', async (t) => {

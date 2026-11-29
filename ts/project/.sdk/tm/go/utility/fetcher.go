@@ -57,7 +57,8 @@ func tlsTrust(ctx *core.Context) ([]byte, string, error) {
 // Under a pin, crypto/tls's own chain check is replaced, not dropped:
 // VerifyConnection checks the chain against the pinned certificate (or the
 // ca), with its name and dates, before any byte of the request is written.
-// The name is the host dialled: crypto/tls keeps none for an IP address.
+// The name is the host the request names: crypto/tls keeps none for an IP
+// address, and through a proxy nothing else knows the destination.
 func tlsConfig(pin []byte, ca string, host string) (*tls.Config, error) {
 	cfg := &tls.Config{MinVersion: tls.VersionTLS12}
 	var roots *x509.CertPool
@@ -90,11 +91,10 @@ func tlsConfig(pin []byte, ca string, host string) (*tls.Config, error) {
 		for _, cert := range cs.PeerCertificates[1:] {
 			chain.AddCert(cert)
 		}
-		name := host
-		if "" == name {
-			name = cs.ServerName
+		if "" == host {
+			return errors.New("tls.fingerprint has no host to verify the certificate against")
 		}
-		_, err := leaf.Verify(x509.VerifyOptions{DNSName: name, Roots: anchors, Intermediates: chain})
+		_, err := leaf.Verify(x509.VerifyOptions{DNSName: host, Roots: anchors, Intermediates: chain})
 		return err
 	}
 	return cfg, nil
@@ -124,25 +124,30 @@ func clientFor(ctx *core.Context, fetchdef map[string]any) (*http.Client, error)
 			} else {
 				transport = &http.Transport{}
 			}
+			var proxyURL *url.URL
 			if "" != proxy {
-				if proxyURL, perr := url.Parse(proxy); perr == nil {
+				if parsed, perr := url.Parse(proxy); perr == nil {
+					proxyURL = parsed
 					transport.Proxy = http.ProxyURL(proxyURL)
 				}
 			}
+			var roundtrip http.RoundTripper = transport
 			if nil != pin || "" != ca {
-				cfg, cerr := tlsConfig(pin, ca, "")
-				if nil != cerr {
+				if _, cerr := tlsConfig(pin, ca, ""); nil != cerr {
 					return nil, cerr
 				}
-				transport.TLSClientConfig = cfg
-				transport.DialTLSContext = func(dctx context.Context, network, addr string) (net.Conn, error) {
-					host, _, _ := net.SplitHostPort(addr)
-					hostcfg, _ := tlsConfig(pin, ca, host)
-					hostcfg.ServerName = host
-					return (&tls.Dialer{Config: hostcfg}).DialContext(dctx, network, addr)
+				// net/http would meet an https proxy with TLSClientConfig, the
+				// destination's trust; the proxy is met with the normal trust.
+				if nil != proxyURL && "https" == strings.ToLower(proxyURL.Scheme) {
+					proxyHost := proxyURL.Hostname()
+					transport.DialTLSContext = func(dctx context.Context, network, addr string) (net.Conn, error) {
+						dialer := &tls.Dialer{Config: &tls.Config{MinVersion: tls.VersionTLS12, ServerName: proxyHost}}
+						return dialer.DialContext(dctx, network, addr)
+					}
 				}
+				roundtrip = &trustedTransport{base: transport, pin: pin, ca: ca}
 			}
-			cached, _ := transportClients.LoadOrStore(key, &http.Client{Transport: transport})
+			cached, _ := transportClients.LoadOrStore(key, &http.Client{Transport: roundtrip})
 			client = cached.(*http.Client)
 		}
 	}
@@ -161,6 +166,32 @@ func clientFor(ctx *core.Context, fetchdef map[string]any) (*http.Client, error)
 	}
 
 	return &policy, nil
+}
+
+// One pooled transport per destination host, each verifying against that
+// host, so a redirect or a CONNECT tunnel is checked against the name or IP
+// its own request names.
+type trustedTransport struct {
+	base  *http.Transport
+	pin   []byte
+	ca    string
+	hosts sync.Map
+}
+
+func (t *trustedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	host := req.URL.Hostname()
+	if found, ok := t.hosts.Load(host); ok {
+		return found.(*http.Transport).RoundTrip(req)
+	}
+	cfg, err := tlsConfig(t.pin, t.ca, host)
+	if nil != err {
+		return nil, err
+	}
+	cfg.ServerName = host
+	transport := t.base.Clone()
+	transport.TLSClientConfig = cfg
+	found, _ := t.hosts.LoadOrStore(host, transport)
+	return found.(*http.Transport).RoundTrip(req)
 }
 
 const maxRedirects = 5
