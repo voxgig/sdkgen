@@ -754,9 +754,10 @@ SdkGen.makeBuild = async function (opts) {
     };
     let made = undefined;
     return async function build(model, build, ctx) {
-        // The model build's fs and dry-run flag, so a dry run writes nothing.
+        // The model build's fs and dry-run flag, so a dry run writes nothing,
+        // unless makeBuild was given its own: an explicit false stays false.
         const fs = opts.fs ?? build.fs;
-        const dryrun = !!(opts.dryrun || build.dryrun || build.spec?.dryrun);
+        const dryrun = !!(opts.dryrun ?? (build.dryrun || build.spec?.dryrun));
         if (null == sdkgen || made?.fs !== fs || made?.dryrun !== dryrun) {
             made = { fs, dryrun };
             sdkgen = SdkGen({

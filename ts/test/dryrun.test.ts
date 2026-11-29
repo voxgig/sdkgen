@@ -167,7 +167,7 @@ describe('dry run', () => {
 // @voxgig/model does; nothing in the project may change under it.
 describe('a dry generate through makeBuild', () => {
 
-  async function built(fs: any, dryrun: boolean, extra?: string) {
+  async function built(fs: any, dryrun: boolean, extra?: string, own: { dryrun?: boolean } = {}) {
     const rootfile = Path.join(Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-dryroot-')), 'Root.js')
     ;(globalThis as any).__sdkgenDryRoot = makeRoot()
     Fs.writeFileSync(rootfile, 'module.exports = { Root: globalThis.__sdkgenDryRoot }\n')
@@ -175,7 +175,7 @@ describe('a dry generate through makeBuild', () => {
     const cwd = process.cwd()
     process.chdir(SCAFFOLD)
     try {
-      const build = await SdkGen.makeBuild({ folder: STAGE, root: rootfile } as any)
+      const build = await SdkGen.makeBuild({ folder: STAGE, root: rootfile, ...own } as any)
       const res = await build(makeModel(['ts', 'go'], undefined, extra),
         { fs: layeredFs(fs), dryrun, log: quietLog(), spec: {} }, {})
       ok(res.ok)
@@ -213,5 +213,24 @@ describe('a dry generate through makeBuild', () => {
     ok(Object.keys(before).some((p) => /comet/i.test(p)))
     ok(!Object.keys(vol.toJSON()).some((p) => /comet/i.test(p) && p.includes(Path.join(STAGE, 'ts'))),
       'the control run pruned nothing')
+  })
+
+  // A dryrun given to makeBuild wins over the model build's, false included.
+  test('an explicit dryrun: false on makeBuild generates under a dry model build', async () => {
+    const { fs, vol } = memfs({})
+    await built(fs, false, namedEntity('comet'))
+    const before = vol.toJSON()
+    await built(fs, true, undefined, { dryrun: false })
+    ok(Object.keys(before).some((p) => /comet/i.test(p)))
+    ok(!Object.keys(vol.toJSON()).some((p) => /comet/i.test(p) && p.includes(Path.join(STAGE, 'ts'))),
+      'makeBuild({ dryrun: false }) wrote nothing under a dry model build')
+  })
+
+  test('an explicit dryrun: true on makeBuild writes nothing under a live model build', async () => {
+    const { fs, vol } = memfs({})
+    await built(fs, false, namedEntity('comet'))
+    const before = vol.toJSON()
+    await built(fs, false, undefined, { dryrun: true })
+    deepStrictEqual(vol.toJSON(), before, 'makeBuild({ dryrun: true }) changed the project')
   })
 })
