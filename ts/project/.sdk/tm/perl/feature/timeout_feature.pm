@@ -3,8 +3,10 @@
 # Per-request timeout. Wraps the active transport with a deadline of "ms"
 # milliseconds (default 30000; <= 0 disables). The transport is synchronous
 # (HTTP::Tiny), so a hanging request is interrupted with a SIGALRM timer
-# (Time::HiRes::ualarm) where the platform has one; where it has none
-# (Windows) the deadline is checked once the call returns. When an
+# (Time::HiRes::ualarm) where the platform has one, and a response that
+# arrives past the deadline is a timeout all the same: the alarm cuts a
+# wait short only where the platform lets it (macos restarts the wait a
+# transport sleeps in), and Windows has no alarm at all. When an
 # injectable "now" clock is supplied the elapsed clock time is checked
 # instead, so tests can assert the deadline deterministically. Expiry
 # yields an error with code "timeout".
@@ -93,7 +95,7 @@ sub with_timeout {
     }
     die $e;
   }
-  if (!$armed && (Time::HiRes::time() - $start) * 1000 > $ms) {
+  if ((Time::HiRes::time() - $start) * 1000 > $ms) {
     $self->_track($ctx, $ms);
     return (undef, $ctx->make_error('timeout', "Request exceeded timeout of ${ms}ms"));
   }
