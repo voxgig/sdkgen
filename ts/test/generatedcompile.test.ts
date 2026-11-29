@@ -13019,7 +13019,8 @@ const NATIVE_FEATURE_SUITE_LANES: {
     runner: 'test/FeatureTest.php',
     needs: 'php with phpunit (on PATH, PHPUNIT=<path to phpunit.phar>, or composer to install it)',
     command: () => phpunitViaComposer(['test/FeatureTest.php']),
-    ran: /^OK(, but [^\n]*)?\n?.*\(?[1-9]\d* tests?/m,
+    // PHPUnit prints `OK (N tests, ...)`, or `OK, but ...` and a `Tests: N` line when some skipped.
+    ran: /^OK \([1-9]\d* tests?,|^OK, but [^\n]*\n\s*Tests: [1-9]\d*,/m,
   },
   {
     target: 'perl',
