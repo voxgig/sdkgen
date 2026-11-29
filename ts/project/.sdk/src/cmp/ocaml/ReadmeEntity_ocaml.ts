@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, canonKey, canonScalarKey, entityIdField, entityOps, matchExampleItems, requestExampleItems, fact } from '@voxgig/sdkgen'
+import { cmp, each, Content, canonKey, canonScalarKey, entityIdField, entityOps, matchExampleItems, requestExampleItems, fact, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -152,8 +152,8 @@ let ${fn}_data = ${fn}.e_data_get ()
 
 \`\`\`ocaml
 (* One ENTITY per record. *)
-let ${fn}s = (Sdk_client.${fn} client Noval).e_list ${ocamlListMatch(entity)} Noval
-let ${fn}_datas = List.map (fun e -> e.e_data_get ()) ${fn}s
+let ${entityListVar(fn, 'ocaml')} = (Sdk_client.${fn} client Noval).e_list ${ocamlListMatch(entity)} Noval
+let ${fn}_records = List.map (fun e -> e.e_data_get ()) ${entityListVar(fn, 'ocaml')}
 \`\`\`
 
 `)

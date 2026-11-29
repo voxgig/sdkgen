@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, envName, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, envName, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -59,8 +59,8 @@ let () =
 
     if (opnames.includes('list')) {
       Content(`  (* List all ${fn} records (one ENTITY per record; raises on error) *)
-  let ${fn}s = (Sdk_client.${fn} client Noval).e_list ${ocamlListMatch(exampleEntity)} Noval in
-  List.iter (fun e -> print_endline (stringify (e.e_data_get ()))) ${fn}s;
+  let ${entityListVar(fn, 'ocaml')} = (Sdk_client.${fn} client Noval).e_list ${ocamlListMatch(exampleEntity)} Noval in
+  List.iter (fun e -> print_endline (stringify (e.e_data_get ()))) ${entityListVar(fn, 'ocaml')};
 `)
     }
 

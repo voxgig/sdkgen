@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, canonKey, canonScalarKey, entityIdField, entityOps, matchExampleItems, requestExampleItems, fact } from '@voxgig/sdkgen'
+import { cmp, each, Content, canonKey, canonScalarKey, entityIdField, entityOps, matchExampleItems, requestExampleItems, fact, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -157,7 +157,7 @@ ${requireLine()}(def ${eLow} (e-${eLow}/load (api/${eLow} client nil) ${loadArg}
       Content(`#### Example: List
 
 \`\`\`clojure
-${requireLine()}(def ${eLow}s (e-${eLow}/list (api/${eLow} client nil) ${cljListMatch(entity)} nil))
+${requireLine()}(def ${entityListVar(eLow, 'clojure')} (e-${eLow}/list (api/${eLow} client nil) ${cljListMatch(entity)} nil))
 \`\`\`
 
 `)

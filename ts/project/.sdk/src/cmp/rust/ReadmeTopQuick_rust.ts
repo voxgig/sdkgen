@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, envName, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, envName, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -62,9 +62,9 @@ let client = ${ctor};
     const idF = entityIdField(exampleEntity)
 
     if (opnames.includes('list')) {
-      Content(`// List all ${eName.toLowerCase()}s (one entity per record, Err on failure)
-let ${eVar}s = client.${method}(Value::Noval).list(${rustListMatch(exampleEntity)}, Value::Noval).unwrap();
-for ${eVar} in &${eVar}s {
+      Content(`// List all ${entityItemsPhrase(eName)} (one entity per record, Err on failure)
+let ${entityListVar(eVar, 'rust')} = client.${method}(Value::Noval).list(${rustListMatch(exampleEntity)}, Value::Noval).unwrap();
+for ${eVar} in &${entityListVar(eVar, 'rust')} {
     println!("{:?}", ${eVar}.data(None));
 }
 `)

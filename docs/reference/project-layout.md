@@ -159,6 +159,7 @@ my-sdk/
 │   │   ├── conflict/          # incoming copies of a merge that stopped (ignored by git)
 │   │   └── generated.jsonl    # append-only record of what every generate wrote (commit it)
 │   └── dist/                  # compiled components (the `generate` step requires these)
+├── README.md  SKILL.md        # generated root docs and the API's agent skill
 ├── ts/                        # ← generated TypeScript SDK
 ├── go/                        # ← generated Go SDK
 └── …                          # one directory per active target
@@ -246,8 +247,18 @@ ts/
 │   └── utility/              # transport, request/response pipeline (templates)
 ├── test/                     # generated + template tests
 ├── README.md  REFERENCE.md   # generated docs
+├── SKILL.md                  # generated agent skill for this language
 └── package.json              # generated (Package component)
 ```
+
+Each `SKILL.md` follows the [Agent Skills](https://agentskills.io/specification)
+format: `name` and `description` frontmatter, then how to install the SDK
+and build its test client, and every entity with its operations and routes.
+The root one covers every SDK target, and each target's own covers its
+language, and ships in its package where the manifest lists the files that
+ship. A coding agent that uses the API reads it; the agent guides beside
+it are for maintainers of the SDK. The agent guide phase writes both, so `main.kit.target.<t>.phase.agentguide.active: false` turns the
+target's skill off with its guide.
 
 ## Build outputs
 

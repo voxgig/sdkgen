@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, canonKey, canonScalarKey, entityIdField, entityOps, matchExampleItems, requestExampleItems, fact } from '@voxgig/sdkgen'
+import { cmp, each, Content, canonKey, canonScalarKey, entityIdField, entityOps, matchExampleItems, requestExampleItems, fact, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -155,9 +155,9 @@ if (loaded) {
 
 \`\`\`c
 Entity* ${evar} = ${acc}(client, NULL);
-Entity** ${evar}s = ${evar}->vt->list(${evar}, ${cListMatch(entity)}, NULL, &err);
-for (size_t i = 0; ${evar}s && ${evar}s[i]; i++) {
-    printf("%s\\n", voxgig_to_json(${evar}s[i]->vt->data(${evar}s[i], NULL)));
+Entity** ${entityListVar(evar, 'c')} = ${evar}->vt->list(${evar}, ${cListMatch(entity)}, NULL, &err);
+for (size_t i = 0; ${entityListVar(evar, 'c')} && ${entityListVar(evar, 'c')}[i]; i++) {
+    printf("%s\\n", voxgig_to_json(${entityListVar(evar, 'c')}[i]->vt->data(${entityListVar(evar, 'c')}[i], NULL)));
 }
 \`\`\`
 

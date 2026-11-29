@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, isAuthActive, envName, canonKey, canonScalarKey, opRequestShape, entityIdField, entityDataIdField, entityOps, safeVarName, exampleVarName, luaKey, listMatchArg, matchExampleItems, requiredItems, litString, requestExampleItems, sendsId, fact, seriesList } from '@voxgig/sdkgen'
+import { cmp, each, Content, isAuthActive, envName, canonKey, canonScalarKey, opRequestShape, entityIdField, entityDataIdField, entityOps, safeVarName, exampleVarName, luaKey, listMatchArg, matchExampleItems, requiredItems, litString, requestExampleItems, sendsId, fact, seriesList, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -105,10 +105,10 @@ array of entities, one per record — iterate it directly (there is no
 wrapper), and read each record with \`data_get()\`.
 
 \`\`\`lua
-local ${eVar}s, err = client:${eName}():list(${listMatchArg('lua', exampleEntity)})
+local ${entityListVar(eVar, 'lua')}, err = client:${eName}():list(${listMatchArg('lua', exampleEntity)})
 if err then error(err) end
 
-for _, item in ipairs(${eVar}s) do
+for _, item in ipairs(${entityListVar(eVar, 'lua')}) do
 ${printLine}
 end
 \`\`\`

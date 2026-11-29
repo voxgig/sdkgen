@@ -1,0 +1,138 @@
+
+import { each, Content, File } from 'jostraca'
+import { cmp } from '../helpers/component'
+
+import { KIT, getModelPath } from '../types'
+import { fact } from '../helpers/facts'
+import { CANON_OP_ORDER, entityOps } from '../helpers/opShape'
+import { apiName, repoInfo } from '../helpers/packageMeta'
+import { setupItems } from './ReadmeAgentSetup'
+
+
+// The Agent Skills limits on the frontmatter (agentskills.io/specification).
+const NAME_MAX = 64
+const DESCRIPTION_MAX = 1024
+
+
+function skillName(...parts: string[]): string {
+  return parts.join('-').toLowerCase().replace(/[^a-z0-9-]+/g, '-')
+    .replace(/-+/g, '-').replace(/^-|-$/g, '').slice(0, NAME_MAX).replace(/-$/, '')
+}
+
+
+// The route an operation sends to: its first point that is not an action.
+function opRoute(op: any): { method: string, path: string } {
+  const points: any[] = op?.points ? each(op.points) : []
+  const pick = points.find((pt: any) => null == pt?.q?.['$action']) ?? points[0]
+  return { method: String(pick?.m ?? '').toUpperCase(), path: String(pick?.o ?? '') }
+}
+
+
+function skillDescription(api: string, langs: string, entities: any[]): string {
+  const lead = `Call the ${api} API through its generated SDK${langs}: build a client, ` +
+    'test offline with the mock client, and use its entities'
+  const tail = '. Use when writing or changing code that calls this API.'
+  const names = entities.map((e: any) => e.Name)
+  for (let n = names.length; 0 <= n; n--) {
+    const list = 0 === n ? '' : ' (' + names.slice(0, n).join(', ') +
+      (n < names.length ? ', and more' : '') + ')'
+    const text = lead + list + tail
+    if (text.length <= DESCRIPTION_MAX) return text
+  }
+  return (lead + tail).slice(0, DESCRIPTION_MAX)
+}
+
+
+// An Agent Skill for the SDK: at the root for every target, or beside one target.
+const Skill = cmp(function Skill(props: any) {
+  const { targets, target } = props
+  const { model } = props.ctx$
+
+  const kit = model.main[KIT]
+  const api = apiName(model)
+  const sdks: any[] = null == target ? targets : [target]
+  const repo = repoInfo(model).repo
+  const name = null == target ? skillName(repo) : skillName(repo, target.name)
+  const langs = 1 === sdks.length ? ' for ' + fact(sdks[0], 'title') :
+    0 === sdks.length ? '' : ' in ' + sdks.map((t: any) => fact(t, 'title')).join(', ')
+
+  const entity = getModelPath(model, `main.${KIT}.entity`) || {}
+  const entities = each(entity).filter((e: any) => e && e.active !== false)
+
+  File({ name: 'SKILL.md' }, () => {
+    Content(`---
+name: ${name}
+description: ${JSON.stringify(skillDescription(api, langs, entities))}
+---
+
+# ${model.const.Name} SDK${null == target ? '' : langs}
+
+`)
+
+    const summary = fact(kit, 'text').summary.inline
+    if ('' !== summary) Content(summary + '\n\n')
+
+    if (0 < sdks.length) {
+      const tagsUrl = repoInfo(model).tagsUrl
+      Content(`## Set up
+
+${setupItems(model, sdks, ' at ' + tagsUrl).map((s, i) =>
+  `- ${s.title}${null == target && 'folder' === fact(sdks[i], 'place') ? ' (`' + sdks[i].name + '/`)' : ''}: ${s.install}. ` +
+  `The test client is ${s.client}.`).join('\n')}
+
+`)
+    }
+
+    Content(`## Rules
+
+- Every entity operation returns the entity, not plain data: \`list\`
+  returns one entity per record, and the record is read through the
+  entity's data accessor.
+- The test client answers from an in-memory mock, with no network and
+  no credentials, so a first test needs neither.
+- The client's direct method sends a request to a route no entity
+  covers, and its prepare method builds that request without sending it.
+
+`)
+
+    if (0 < entities.length) {
+      Content(`## Entities
+
+`)
+      for (const ent of entities) {
+        const desc = fact(ent, 'desc').inline
+        const ops = entityOps(ent)
+        Content(`### ${ent.Name}
+
+${'' === desc ? '' : desc + '\n\n'}`)
+        if (0 === ops.length) {
+          Content(`No operation; reach its routes with \`direct()\`.
+
+`)
+          continue
+        }
+        Content(`| Operation | Method | Route |
+| --- | --- | --- |
+${CANON_OP_ORDER.filter((o: string) => ops.includes(o)).map((o: string) => {
+  const route = opRoute(ent.op[o])
+  return `| \`${o}\` | ${route.method} | \`${route.path}\` |`
+}).join('\n')}
+
+`)
+      }
+    }
+
+    Content(`## Reference
+
+${null == target
+  ? 'Each language directory holds its own README.md, REFERENCE.md and SKILL.md.'
+  : 'README.md and REFERENCE.md beside this file give every signature and example.'}
+`)
+  })
+})
+
+
+export {
+  Skill,
+  skillName,
+}

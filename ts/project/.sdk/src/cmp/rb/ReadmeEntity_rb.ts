@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, canonToType, canonKey, canonScalarKey, entityIdField, safeVarName, exampleVarName, entityOps, matchExampleItems, litString, requestExampleItems, fact } from '@voxgig/sdkgen'
+import { cmp, each, Content, canonToType, canonKey, canonScalarKey, entityIdField, safeVarName, exampleVarName, entityOps, matchExampleItems, litString, requestExampleItems, fact, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -134,8 +134,8 @@ ${eVar} = client.${entity.Name}.load(${loadArg})
 
 \`\`\`ruby
 # list returns an Array of ${entity.Name} entities, one per record (raises on error).
-${eVar}s = client.${entity.Name}.list${rbListArgs(entity)}
-${eVar}s.each { |item| puts item.data_get }
+${entityListVar(eVar, 'rb')} = client.${entity.Name}.list${rbListArgs(entity)}
+${entityListVar(eVar, 'rb')}.each { |item| puts item.data_get }
 \`\`\`
 
 `)

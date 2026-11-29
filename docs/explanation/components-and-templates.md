@@ -95,6 +95,14 @@ when the language has no such component — but **propagates real load
 errors** so a broken template is never silently skipped. (See the
 [API reference](../reference/api.md#requirepath).)
 
+A language-neutral section with a row per bundled target takes a hook as
+well, so a target from a package writes that section in its own language
+rather than going without code. `ReadmeErrors_<lang>`, when the target
+has one, writes the error handling section in place of the bundled row;
+a target with neither writes the section's prose and no code. The full
+list is in
+[optional README components](../how-to/author-a-new-language.md#optional-readme-components).
+
 ## How they reach a generated SDK
 
 Editing a template or component in this repo does not change a generated

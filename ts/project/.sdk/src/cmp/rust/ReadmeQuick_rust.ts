@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, envName, canonKey, canonScalarKey, opRequestShape, entityIdField, entityDataIdField, entityOps, matchExampleItems, requiredItems, requestExampleItems, sendsId, fact, seriesList } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, envName, canonKey, canonScalarKey, opRequestShape, entityIdField, entityDataIdField, entityOps, matchExampleItems, requiredItems, requestExampleItems, sendsId, fact, seriesList, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -85,8 +85,8 @@ the \`Result\`. \`data(None)\` reads an entity's record.
 
 \`\`\`rust
 match client.${method}(Value::Noval).list(${rustListMatch(exampleEntity)}, Value::Noval) {
-    Ok(${eVar}s) => {
-        for ${eVar} in &${eVar}s {
+    Ok(${entityListVar(eVar, 'rust')}) => {
+        for ${eVar} in &${entityListVar(eVar, 'rust')} {
             println!("{:?}", ${eVar}.data(None));
         }
     }

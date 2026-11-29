@@ -1,5 +1,5 @@
 
-import { cmp, Content, canonKey, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems } from '@voxgig/sdkgen'
+import { cmp, Content, canonKey, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -64,8 +64,8 @@ const ReadmeTopTest = cmp(function ReadmeTopTest(props: any) {
       arg = `(vs/jm ${chosen.map((it: any) => `${cljString(it.name)} ${cljLit(it.type)}`).join(' ')})`
     }
     Content('list' === primaryOp
-      ? `(def ${eLow}s (e-${eLow}/list (api/${eLow} client nil) ${arg} nil))
-(doseq [item ${eLow}s]
+      ? `(def ${entityListVar(eLow, 'clojure')} (e-${eLow}/list (api/${eLow} client nil) ${arg} nil))
+(doseq [item ${entityListVar(eLow, 'clojure')}]
   (println ((:data-get item))))
 `
       : `(def ${eLow} (e-${eLow}/${primaryOp} (api/${eLow} client nil) ${arg} nil))

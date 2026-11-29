@@ -1,5 +1,5 @@
 
-import { cmp, Content, entityIdField, pickExampleEntity, requiredItems, safeVarName, exampleVarName, jsKey, matchExampleItems, requestExampleItems } from '@voxgig/sdkgen'
+import { cmp, Content, entityIdField, pickExampleEntity, requiredItems, safeVarName, exampleVarName, jsKey, matchExampleItems, requestExampleItems, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -59,9 +59,9 @@ const client = ${model.const.Name}SDK.test({
 
   if (exampleEntity && primaryOp) {
     const eName = nom(exampleEntity, 'Name')
-    // A list() result is an array — name the variable accordingly.
-    const eVar = exampleVarName(eName.toLowerCase(), 'ts') +
-      ('list' === primaryOp ? 's' : '')
+    const eVar = 'list' === primaryOp
+      ? entityListVar(exampleVarName(eName.toLowerCase(), 'ts'), 'ts')
+      : exampleVarName(eName.toLowerCase(), 'ts')
     const primaryOpDef = exampleEntity.op && exampleEntity.op[primaryOp]
     let arg = ''
     const isMatchOp = 'load' === primaryOp || 'remove' === primaryOp

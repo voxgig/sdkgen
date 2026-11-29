@@ -107,6 +107,8 @@
     "entityDataIdField",
     "entityDataSpec",
     "entityIdField",
+    "entityItemsPhrase",
+    "entityListVar",
     "entityOpSpec",
     "entityOps",
     "entityPath",

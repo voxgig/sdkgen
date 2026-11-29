@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, envName, entityIdField, entityOps, opRequestShape, goModule, listMatchArg, matchExampleItems, requiredItems, litString, fact } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, envName, entityIdField, entityOps, opRequestShape, goModule, listMatchArg, matchExampleItems, requiredItems, litString, fact, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -54,12 +54,12 @@ if err != nil {
     let hasCall = false
 
     if (opnames.includes('list')) {
-      Content(`// List all ${eName.toLowerCase()}s (one entity per record; err is non-nil on failure)
-${eVar}s, err := client.${eName}(nil).List(${listMatchArg('go', exampleEntity)}, nil)
+      Content(`// List all ${entityItemsPhrase(eName)} (one entity per record; err is non-nil on failure)
+${entityListVar(eVar, 'go')}, err := client.${eName}(nil).List(${listMatchArg('go', exampleEntity)}, nil)
 if err != nil {
     panic(err)
 }
-for _, ${eVar} := range ${eVar}s.([]any) {
+for _, ${eVar} := range ${entityListVar(eVar, 'go')}.([]any) {
     fmt.Println(${eVar}.(sdk.Entity).Data())
 }
 `)

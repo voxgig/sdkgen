@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, canonToType, entityIdField, entityOps, listMatchArg, matchExampleItems, litString, requestExampleItems, fact } from '@voxgig/sdkgen'
+import { cmp, each, Content, canonToType, entityIdField, entityOps, listMatchArg, matchExampleItems, litString, requestExampleItems, fact, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -126,12 +126,12 @@ fmt.Println(${eVar}.(sdk.Entity).Data()) // the loaded entity's record
       Content(`#### Example: List
 
 \`\`\`go
-${eVar}s, err := client.${entity.Name}(nil).List(${listMatchArg('go', entity)}, nil)
+${entityListVar(eVar, 'go')}, err := client.${entity.Name}(nil).List(${listMatchArg('go', entity)}, nil)
 if err != nil {
     panic(err)
 }
 // A []any of entities, one per record.
-for _, item := range ${eVar}s.([]any) {
+for _, item := range ${entityListVar(eVar, 'go')}.([]any) {
     fmt.Println(item.(sdk.Entity).Data())
 }
 \`\`\`

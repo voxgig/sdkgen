@@ -1108,6 +1108,30 @@ exit(fail.empty? ? 0 : 1)
   }
 
 
+  // The skill ships beside the README; the maintainer guides under src do not.
+  for (const target of ['ts', 'js']) {
+    test(target + ': npm packs SKILL.md and no maintainer guide', async (t) => {
+      if (null == toolchain('npm')) return t.skip('needs npm')
+
+      const sdkroot = Path.join(tmp, target + '-pack-skill')
+      await generateTo(target, sdkroot)
+      ok(Fs.existsSync(Path.join(sdkroot, 'src', 'feature', 'test', 'AGENTS.md')),
+        target + ': no feature guide under src, so nothing is excluded')
+
+      const res = spawnSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], {
+        cwd: sdkroot, encoding: 'utf8', shell: true, maxBuffer: 64 * 1024 * 1024,
+      })
+      strictEqual(res.status, 0, 'npm pack failed: ' + res.stderr)
+
+      const report = JSON.parse(res.stdout)
+      const entry: any = Array.isArray(report) ? report[0] : Object.values(report)[0]
+      const packed: string[] = entry.files.map((f: any) => f.path.split(Path.sep).join('/'))
+      ok(packed.includes('SKILL.md'), target + ': SKILL.md is not packed')
+      deepStrictEqual(packed.filter((f) => /(^|\/)(AGENTS|CLAUDE)\.md$/.test(f)), [])
+    })
+  }
+
+
   // What `mix hex.publish` would upload: Hex packs only the files mix.exs lists.
   test('elixir: hex packs the README and the reference', async (t) => {
     const mix = toolchain('mix')
