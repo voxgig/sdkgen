@@ -203,19 +203,26 @@ class _Nested:
             raise
 
     def _run(self, step, *args):
-        while True:
-            try:
-                out = step(*args)
-            except ssl.SSLWantReadError:
+        try:
+            while True:
+                try:
+                    out = step(*args)
+                except ssl.SSLWantReadError:
+                    self._flush()
+                    data = self._outer.recv(65536)
+                    if data:
+                        self._incoming.write(data)
+                    else:
+                        self._incoming.write_eof()
+                    continue
                 self._flush()
-                data = self._outer.recv(65536)
-                if data:
-                    self._incoming.write(data)
-                else:
-                    self._incoming.write_eof()
-                continue
-            self._flush()
-            return out
+                return out
+        except ssl.SSLError:
+            raise
+        except OSError as e:
+            # The outer socket's failure, named for the step it failed under.
+            raise OSError(e.errno, "%s (on the proxy tunnel during %s)" %
+                          (e.strerror or e, getattr(step, "__name__", "the inner TLS"))) from e
 
     def _flush(self):
         data = self._outgoing.read()
