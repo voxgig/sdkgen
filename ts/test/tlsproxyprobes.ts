@@ -1,14 +1,7 @@
-// The `tls` client option through an HTTP CONNECT proxy, live: each probe
-// loads one cat per numbered case (TLSPROXY_BASE_<i>, TLSPROXY_PIN_<i>,
-// TLSPROXY_CA_<i>, TLSPROXY_VIA_<i>), routed through the proxy feature where
-// TLSPROXY_VIA_<i> names a proxy, and prints what tlsOutcomes reads.
-
 type TlsProxyCase = { host: '127.0.0.1' | '127.0.0.2', via: 'http' | 'https' | null, trust: 'pin' | 'ca', ok: boolean }
 
-// The certificate is for 127.0.0.1 alone: a request naming 127.0.0.2 is
-// refused through the proxy as it is directly, under a pin and under a ca.
-// An https proxy, with a certificate of its own, is met with the normal
-// trust, which the lane points at that certificate, and not with the pin.
+// The certificate is for 127.0.0.1 alone; an https proxy has its own,
+// trusted as the system's, never through the pin.
 const TLS_PROXY_CASES: TlsProxyCase[] = [
   { host: '127.0.0.2', via: 'http', trust: 'pin', ok: false },
   { host: '127.0.0.1', via: 'http', trust: 'pin', ok: true },
@@ -19,9 +12,7 @@ const TLS_PROXY_CASES: TlsProxyCase[] = [
   { host: '127.0.0.2', via: 'https', trust: 'pin', ok: false },
 ]
 
-// One certificate served on 127.0.0.1 and on 127.0.0.2, and a CONNECT proxy,
-// plain and over TLS, that tunnels to the host and port it is asked for. Each
-// log line is a request a server read, or a CONNECT a proxy was sent.
+// The certificate on 127.0.0.1 and 127.0.0.2, and a plain and a TLS CONNECT proxy.
 const TLS_PROXY_SERVER = `
 const https = require('node:https')
 const net = require('node:net')

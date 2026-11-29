@@ -3,6 +3,7 @@
 from __future__ import annotations
 import base64
 import http.client
+import io
 import json
 import os
 import re
@@ -154,7 +155,8 @@ def _tls_trust(ctx):
 # A pin is checked by a handshake that sends nothing (verified against the
 # ca where one is given); the connection then trusts exactly that
 # certificate, so its own handshake still verifies the name and the dates.
-def _tls_context(host, port, trust, timeout):
+# dial opens the route to the server: direct, or a proxy's tunnel.
+def _tls_context(host, trust, dial):
     if trust is None:
         return ssl.create_default_context()
     pin, ca = trust
@@ -166,9 +168,8 @@ def _tls_context(host, port, trust, timeout):
             probe = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
             probe.check_hostname = False
             probe.verify_mode = ssl.CERT_NONE
-        with socket.create_connection((host, port), timeout=timeout or 30) as raw:
-            with probe.wrap_socket(raw, server_hostname=host) as tls:
-                der = tls.getpeercert(binary_form=True)
+        with _wrap(dial(), probe, host) as tls:
+            der = tls.getpeercert(binary_form=True)
         if der is None or hashlib.sha256(der).digest() != pin:
             raise ssl.SSLError("the server's certificate is not the one tls.fingerprint names")
         anchor = ssl.DER_cert_to_PEM_cert(der)
@@ -177,25 +178,159 @@ def _tls_context(host, port, trust, timeout):
     return context
 
 
+def _wrap(sock, context, host):
+    if isinstance(sock, ssl.SSLSocket):
+        return _Nested(sock, context, host)
+    try:
+        return context.wrap_socket(sock, server_hostname=host)
+    except BaseException:
+        sock.close()
+        raise
+
+
+# TLS to the server inside TLS to an https proxy. The ssl module cannot wrap
+# an SSLSocket, so the inner session runs on memory BIOs over the outer one.
+class _Nested:
+    def __init__(self, outer, context, host):
+        self._outer = outer
+        self._incoming = ssl.MemoryBIO()
+        self._outgoing = ssl.MemoryBIO()
+        self._tls = context.wrap_bio(self._incoming, self._outgoing, server_hostname=host)
+        try:
+            self._run(self._tls.do_handshake)
+        except BaseException:
+            outer.close()
+            raise
+
+    def _run(self, step, *args):
+        while True:
+            try:
+                out = step(*args)
+            except ssl.SSLWantReadError:
+                self._flush()
+                data = self._outer.recv(65536)
+                if data:
+                    self._incoming.write(data)
+                else:
+                    self._incoming.write_eof()
+                continue
+            self._flush()
+            return out
+
+    def _flush(self):
+        data = self._outgoing.read()
+        if data:
+            self._outer.sendall(data)
+
+    def recv_into(self, buffer, nbytes=0):
+        nbytes = nbytes or len(buffer)
+        try:
+            data = self._run(self._tls.read, nbytes)
+        except (ssl.SSLZeroReturnError, ssl.SSLEOFError):
+            return 0
+        buffer[:len(data)] = data
+        return len(data)
+
+    def recv(self, nbytes):
+        buffer = bytearray(nbytes)
+        return bytes(buffer[:self.recv_into(buffer)])
+
+    def send(self, data):
+        return self._run(self._tls.write, data)
+
+    def sendall(self, data):
+        view = memoryview(data).cast("B")
+        while view:
+            view = view[self.send(view):]
+
+    def makefile(self, mode="rb", buffering=-1, **_kw):
+        raw = socket.SocketIO(self, "rb")
+        return raw if 0 == buffering else io.BufferedReader(raw)
+
+    def _decref_socketios(self):
+        pass
+
+    def getpeercert(self, binary_form=False):
+        return self._tls.getpeercert(binary_form)
+
+    def settimeout(self, timeout):
+        self._outer.settimeout(timeout)
+
+    def fileno(self):
+        return self._outer.fileno()
+
+    def close(self):
+        self._outer.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        self.close()
+
+
+def _proxy_port(via):
+    return via.port or (443 if "https" == via.scheme else 80)
+
+
+# A tunnel to host:port through the proxy, over TLS to an https one, which
+# is verified under the normal trust: the tls option is the server's.
+def _tunnel(via, host, port, timeout):
+    sock = socket.create_connection((via.hostname, _proxy_port(via)), timeout=timeout)
+    try:
+        if "https" == via.scheme:
+            sock = ssl.create_default_context().wrap_socket(sock, server_hostname=via.hostname)
+        authority = ("[%s]" % host if ":" in host else host) + ":" + str(port)
+        head = "CONNECT %s HTTP/1.1\r\nHost: %s\r\n" % (authority, authority)
+        if via.username:
+            head += "Proxy-Authorization: " + _basic(via.username, via.password) + "\r\n"
+        sock.sendall((head + "\r\n").encode("latin-1"))
+        answer = b""
+        while b"\r\n\r\n" not in answer:
+            byte = sock.recv(1)
+            if not byte or 65536 < len(answer):
+                raise OSError("the proxy gave no answer to CONNECT")
+            answer += byte
+        status = answer.split(b"\r\n", 1)[0].decode("latin-1")
+        if 2 > len(status.split()) or "200" != status.split()[1]:
+            raise OSError("the proxy refused CONNECT: " + status)
+        return sock
+    except BaseException:
+        sock.close()
+        raise
+
+
+class _TunnelledHTTPS(http.client.HTTPSConnection):
+    def __init__(self, host, port, via, trust, timeout):
+        super().__init__(host, port, timeout=timeout)
+        self._via = via
+        self._trust = trust
+
+    def connect(self):
+        def dial():
+            return _tunnel(self._via, self.host, self.port, self.timeout)
+        context = _tls_context(self.host, self._trust, dial)
+        self.sock = _wrap(dial(), context, self.host)
+
+
 def _connect(parts, proxy, timeout, trust=None):
     host = parts.hostname
     port = parts.port or (443 if "https" == parts.scheme else 80)
     if proxy is None:
         if "https" == parts.scheme:
+            def dial():
+                return socket.create_connection((host, port), timeout=timeout or 30)
             return http.client.HTTPSConnection(
-                host, port, timeout=timeout, context=_tls_context(host, port, trust, timeout))
+                host, port, timeout=timeout, context=_tls_context(host, trust, dial))
         return http.client.HTTPConnection(host, port, timeout=timeout)
 
     via = urlsplit(proxy if "://" in proxy else "http://" + proxy)
-    vport = via.port or 80
     if "https" == parts.scheme:
-        conn = http.client.HTTPSConnection(
-            via.hostname, vport, timeout=timeout, context=ssl.create_default_context())
-        tunnel = {"Proxy-Authorization": _basic(via.username, via.password)} \
-            if via.username else None
-        conn.set_tunnel(host, port, headers=tunnel)
-        return conn
-    return http.client.HTTPConnection(via.hostname, vport, timeout=timeout)
+        return _TunnelledHTTPS(host, port, via, trust, timeout)
+    if "https" == via.scheme:
+        return http.client.HTTPSConnection(
+            via.hostname, _proxy_port(via), timeout=timeout, context=ssl.create_default_context())
+    return http.client.HTTPConnection(via.hostname, _proxy_port(via), timeout=timeout)
 
 
 # The body of a response, decoded from the content coding it names. A
@@ -371,8 +506,6 @@ def _default_http_fetch(fullurl, fetchdef, ctx=None):
         while True:
             trust = (pin, ca) if (pin is not None or ca != "") and url.lower().startswith("https:") else None
             proxy = _proxy_for(url, fetchdef, trust is None)
-            if trust is not None and proxy is not None:
-                return None, "tls cannot be honoured through a proxy"
             resp, raw = _exchange(method, url, data, headers, proxy, timeout, trust)
             resp_headers = _headers_of(resp)
             location = resp_headers.get("location")

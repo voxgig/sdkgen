@@ -758,6 +758,11 @@ the pin, and then trusts exactly that certificate for the request. The c SDK
 also reads `<PROJ>_TLS_PIN` and `<PROJ>_CA_BUNDLE` from the
 environment where the option sets neither.
 
+Through a proxy the go and py SDKs check the server's certificate against
+the host or IP address the request names, inside the proxy's tunnel. An
+`https://` proxy is met with the system's trust, never with `tls`, which
+belongs to the server.
+
 A target's `provides: { schema: true }` tag is a narrower claim, and not the
 one this section describes: it says the target can also run the `validate`
 feature, which needs a per-target implementation on top of the module.

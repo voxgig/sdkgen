@@ -5427,6 +5427,34 @@ describe('the feature corpus runs from a generated SDK', () => {
 })
 
 
+// The py transport through a CONNECT proxy, plain and over TLS: the
+// generated test answers both with local listeners, under both transports.
+describe('py: the default transport through a CONNECT proxy', () => {
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-pyproxy-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  test('py: an https proxy is spoken to in TLS, and the server verified through the tunnel', async (t) => {
+    const cmd = pytest(['test/test_primary_utility.py', '-k', 'connect_proxy', '-q', '-rs'])
+    if (null == cmd) return t.skip('no python3 with pytest here')
+    if (null == toolchain('openssl')) return t.skip('no openssl to make a test certificate')
+    const sdkroot = Path.join(tmp, 'py')
+    await generateTo('py', sdkroot)
+    writeCorpus(tmp)
+    const res = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+    ok(res.ok, 'py: the CONNECT proxy test failed:\n' + tail(res.out, 60))
+    ok(/\b1 passed\b/.test(res.out) && !/skipped/.test(res.out),
+      'py: the CONNECT proxy test did not run:\n' + tail(res.out))
+  })
+})
+
+
 // A corpus in the shape create-sdkgen compiles: one section per shipped
 // feature whose behaviour is observable from its activity record. `#OP1` is
 // substituted by the runner with an operation found on the generated client.
@@ -11815,8 +11843,7 @@ function tlsServer(dir: string, name: string): Promise<{ port: number, log: stri
 }
 
 
-// The two servers and the proxies TLS_PROXY_SERVER starts, or null where
-// 127.0.0.2 cannot be bound. The TLS proxy has a certificate of its own.
+// What TLS_PROXY_SERVER starts, or null where 127.0.0.2 cannot be bound.
 function tlsProxyServers(dir: string):
   Promise<{ one: number, two: number, proxy: number, secure: number, log: string, stop: () => void } | null> {
   const file = Path.join(dir, 'tls-proxy-server.cjs')
