@@ -252,7 +252,7 @@ ts/
 ```
 
 Each `SKILL.md` follows the [Agent Skills](https://agentskills.io/specification)
-format: `name` and `description` frontmatter, then how to install the SDK
+format: `name` and `description` front matter, then how to install the SDK
 and build its test client, and every entity with its operations and routes.
 The root one covers every SDK target, and each target's own covers its
 language, and ships in its package where the manifest lists the files that
