@@ -12985,3 +12985,553 @@ describe('a cancel ends every wait in each target\'s feature suite', () => {
     })
   }
 })
+
+
+
+// Each generated SDK's own suites, run as its consumer runs them. The targeted
+// lanes above read one line each; these read the exit of a whole suite.
+
+// The feature suites of the dynamic targets, beside the ts and js lane above.
+const NATIVE_FEATURE_SUITE_LANES: {
+  target: string,
+  runner: string,
+  needs: string,
+  command: () => Command | null,
+  // A count only a run that executed tests prints.
+  ran: RegExp,
+}[] = [
+  {
+    target: 'py',
+    runner: 'test/test_feature.py',
+    needs: 'python3 with pytest',
+    command: () => pytest(['test/test_feature.py', '-q', '-rs']),
+    ran: /\b[1-9]\d* passed\b/,
+  },
+  {
+    target: 'rb',
+    runner: 'test/feature_test.rb',
+    needs: 'ruby with minitest',
+    command: () => minitest(['-Ilib', '-Itest', 'test/feature_test.rb']),
+    ran: /\b[1-9]\d* runs, \d+ assertions, 0 failures, 0 errors/,
+  },
+  {
+    target: 'php',
+    runner: 'test/FeatureTest.php',
+    needs: 'php with phpunit (on PATH, PHPUNIT=<path to phpunit.phar>, or composer to install it)',
+    command: () => phpunitViaComposer(['test/FeatureTest.php']),
+    ran: /^OK(, but [^\n]*)?\n?.*\(?[1-9]\d* tests?/m,
+  },
+  {
+    target: 'perl',
+    runner: 't/feature.t',
+    needs: 'perl with prove',
+    command: () => {
+      const prove = toolchain('prove')
+      return null == prove ? null : { bin: prove, args: ['-v', '-Ilib', 't/feature.t'] }
+    },
+    ran: /^Files=1, Tests=[1-9]\d*,/m,
+  },
+]
+
+// A whole suite's log can bury its failures under passing output, so a failed
+// run shows each line that reads as a failure, then the run's end.
+const SUITE_FAILURE =
+  /\b(FAIL(ED|URE|URES)?|ERROR|[Ee]rrors?:|[Ff]ailed|panicked|not ok|Exception|expected)\b/
+
+function suiteFailure(out: string): string {
+  const lines = out.split(/\r?\n/)
+  const seen = new Set<number>()
+  lines.forEach((line, i) => {
+    if (SUITE_FAILURE.test(line)) for (let j = i; j < Math.min(i + 3, lines.length); j++) seen.add(j)
+  })
+  const marked = [...seen].sort((a, b) => a - b).slice(0, 120).map((i) => lines[i])
+  return (0 === marked.length ? '' : marked.join('\n') + '\n...\n') + tail(out, 30)
+}
+
+// What a run that says nothing about the SDK names, or null where its verdict
+// stands; a failed run throws.
+function suiteVerdict(target: string, what: string, ran: Run): string | null {
+  if (ran.unlaunchable) {
+    return target + ': the toolchain could not be started here: ' + tail(ran.out, 3)
+  }
+  const gap = UNUSABLE.find((re) => re.test(ran.out))
+  if (null != gap && !ran.ok) {
+    return target + ': toolchain present but not usable (' + gap.source + '):\n' + tail(ran.out)
+  }
+  ok(!ran.timedOut, 'the generated ' + target + ' ' + what + ' did not finish:\n' + tail(ran.out))
+  ok(ran.ok, 'the generated ' + target + ' ' + what + ' FAILED:\n' + suiteFailure(ran.out))
+  return null
+}
+
+
+describe('the native feature suites run from a generated SDK', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-nativefeature-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  for (const lane of NATIVE_FEATURE_SUITE_LANES) {
+    test(lane.target + ': the generated feature suite passes', async (t) => {
+      const cmd = lane.command()
+      if (null == cmd) {
+        return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+      }
+      const sdkroot = Path.join(tmp, lane.target)
+      const files = await generateTo(lane.target, sdkroot, undefined,
+        [...CLEAN_FEATURES, 'cache', 'netsim', 'proxy', 'ratelimit', 'retry', 'timeout'])
+      ok(null != files[lane.runner], lane.target + ': the feature suite was not generated: ' +
+        'expected ' + lane.runner)
+
+      const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+      const skip = suiteVerdict(lane.target, 'feature suite', ran)
+      if (null != skip) return t.skip(skip)
+      ok(lane.ran.test(ran.out), lane.target + ': the feature suite ran no test:\n' + tail(ran.out))
+    })
+  }
+})
+
+
+// The fullset and whole-suite lanes build every target with every feature,
+// which takes hours, so they run where this is set: the nightly.
+const WHOLE_SUITES = '1' === process.env.SDKGEN_WHOLE_SUITES
+const WHOLE_SUITES_OFF = 'set SDKGEN_WHOLE_SUITES=1 to run it (the nightly does)'
+
+const EVERY_FEATURE = Fs.readdirSync(Path.join(SCAFFOLD, 'model', 'feature'))
+  .filter((f: string) => f.endsWith('.aontu') && 'feature-index.aontu' !== f)
+  .map((f: string) => f.replace(/\.aontu$/, ''))
+
+const WHOLE_TIMEOUT_MS = 45 * 60 * 1000
+
+// The cross-feature suites a target declares in its model's `feature.fullset`,
+// which generation ships only when every feature is on.
+function fullsetOf(target: string): string[] {
+  const model = makeModel([target], undefined, SECRETS_MODEL, EVERY_FEATURE)
+  return [...(model.main.kit.target[target].feature?.fullset || [])].map(String)
+}
+
+
+type SuiteLane = {
+  target: string,
+  needs: string,
+  prepare?: (sdkroot: string) => string | null,
+  command: () => Command | null,
+  // What only a run that executed tests prints, where a filter that matched
+  // nothing would exit zero.
+  ran?: RegExp,
+}
+
+const FULLSET_LANES: SuiteLane[] = [
+  {
+    target: 'go',
+    ran: /^ok\s+\S+\/test\s+[\d.]+s$/m,
+    needs: 'go',
+    command: () => {
+      const go = toolchain('go')
+      return null == go ? null : { bin: go,
+        args: ['test', '-count=1', '-run', '^TestFeature', '-skip', '^TestFeatureCorpus$', './test/'] }
+    },
+  },
+  {
+    target: 'java',
+    ran: /Tests run: [1-9]\d*, Failures: 0, Errors: 0/,
+    needs: 'java and maven',
+    command: () => maven(['-Dtest=FeatureTest']),
+  },
+  {
+    target: 'kotlin',
+    needs: 'gradle (which resolves the Kotlin plugin from the network)',
+    command: () => gradleTest('*.FeatureTest'),
+  },
+  {
+    target: 'csharp',
+    ran: /Passed!\s+-\s+Failed:\s+0, Passed:\s+[1-9]/,
+    needs: 'dotnet',
+    command: () => {
+      const dotnet = toolchain('dotnet')
+      return null == dotnet ? null : { bin: dotnet, args: ['test', '--nologo', '-v', 'quiet',
+        '--filter', 'FullyQualifiedName~.Feature&FullyQualifiedName!~PrimaryUtilityTest', 'test'] }
+    },
+  },
+  {
+    target: 'rust',
+    ran: /test result: ok\. [1-9]\d* passed/,
+    needs: 'cargo',
+    command: () => cargoTest(['--test', 'feature_test']),
+  },
+  {
+    target: 'cpp',
+    ran: /feature_test: [1-9]\d* tests/,
+    needs: 'make and a C++ compiler',
+    command: () => {
+      const make = toolchain('make')
+      const sh = toolchain('sh')
+      const cxx = cleanCxx()
+      return null == make || null == sh || null == cxx ? null
+        : { bin: sh, args: ['-c', '"$0" CXX="$1" test/feature_test.out && ./test/feature_test.out',
+          make, cxx] }
+    },
+  },
+  {
+    target: 'c',
+    ran: /: [1-9]\d* checks, 0 failed/,
+    needs: 'make and a C compiler',
+    command: () => {
+      const make = toolchain('make')
+      const sh = toolchain('sh')
+      const cc = cCompiler()
+      return null == make || null == sh || null == cc ? null
+        : { bin: sh, args: ['-c', '"$0" CC="$1" tests/feature_test.out tests/sdk_pipeline_test.out' +
+          ' && ./tests/feature_test.out && ./tests/sdk_pipeline_test.out', make, cc] }
+    },
+  },
+  {
+    target: 'swift',
+    ran: /Executed [1-9]\d* tests?, with 0 failures/,
+    needs: 'swift',
+    command: () => {
+      const swift = toolchain('swift')
+      return null == swift ? null
+        : { bin: swift, args: ['test', '-j', '2', '--filter', '\\.Feature[A-Za-z]*Test/'] }
+    },
+  },
+  {
+    target: 'lua',
+    ran: /[1-9]\d* success(es)? \/ 0 failures/,
+    needs: 'lua 5.4 with busted',
+    command: () => busted(['test/feature_test.lua']),
+  },
+]
+
+
+describe('the fullset suites run from an SDK with every feature', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-fullset-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  test('every target that declares a fullset suite has a lane', () => {
+    const targets = Fs.readdirSync(Path.join(SCAFFOLD, 'model', 'target'))
+      .filter((f: string) => f.endsWith('.aontu') && 'target-index.aontu' !== f)
+      .map((f: string) => f.replace(/\.aontu$/, ''))
+    const declaring = targets.filter((target) => 0 < fullsetOf(target).length).sort()
+    deepStrictEqual(FULLSET_LANES.map((lane) => lane.target).sort(), declaring)
+  })
+
+  for (const lane of FULLSET_LANES) {
+    test(lane.target + ': the fullset suites pass', async (t) => {
+      if (!WHOLE_SUITES) return t.skip('a nightly lane: ' + WHOLE_SUITES_OFF)
+      const cmd = lane.command()
+      if (null == cmd) {
+        return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+      }
+      const sdkroot = Path.join(tmp, lane.target)
+      try {
+        const files = await generateTo(lane.target, sdkroot, SECRETS_MODEL, EVERY_FEATURE)
+        const generated = Object.keys(files)
+        for (const suite of fullsetOf(lane.target)) {
+          const named = new RegExp('^' + escre(suite).replace(/ProjectName(SDK)?/, '[^/]+') + '$')
+          ok(generated.some((path) => named.test(path)), lane.target + ': the fullset suite ' +
+            suite + ' was not generated with every feature on; generated: ' +
+            generated.filter((path) => path.includes(Path.posix.basename(suite))).join(', '))
+        }
+        const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
+        ok(null == notready, lane.target + ': ' + notready)
+
+        const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env, WHOLE_TIMEOUT_MS)
+        const skip = suiteVerdict(lane.target, 'fullset suite', ran)
+        if (null != skip) return t.skip(skip)
+        ok(null == lane.ran || lane.ran.test(ran.out),
+          lane.target + ': the fullset run executed no test:\n' + tail(ran.out))
+      }
+      finally {
+        Fs.rmSync(sdkroot, { recursive: true, force: true })
+      }
+    })
+  }
+})
+
+
+// The compiled corpus a project carries, which create-sdkgen owns: named by
+// SDKGEN_CORPUS, else found in a create-sdkgen checkout beside this one.
+function projectCorpus(): string | null {
+  const named = process.env.SDKGEN_CORPUS
+  if (null != named && '' !== named) {
+    ok(Fs.existsSync(named), 'SDKGEN_CORPUS names no file: ' + named)
+    return named
+  }
+  const sibling = Path.resolve(PKG, '..', '..', 'create-sdkgen',
+    'project', 'standard', '.sdk', 'test', 'test.json')
+  return Fs.existsSync(sibling) ? sibling : null
+}
+
+
+// What a project's `.sdk/test/` holds beside the SDK: the per-entity test
+// data create-sdkgen writes, and the compiled corpus where there is one.
+function projectTestFiles(model: any, corpus: string | null): Record<string, string> {
+  const files: Record<string, string> = {}
+  for (const entity of Object.values(model.main.kit.entity || {}) as any[]) {
+    const Name = entity.name.split('_')
+      .map((w: string) => '' === w ? w : w[0].toUpperCase() + w.slice(1)).join('')
+    files['.sdk/test/entity/' + entity.name + '/' + Name + 'TestData.json'] =
+      JSON.stringify(entityTestData(entity), null, 2)
+  }
+  if (null != corpus) files['.sdk/test/test.json'] = Fs.readFileSync(corpus, 'utf8')
+  return files
+}
+
+
+// Every project file a generated test reads by a path into `.sdk/test/`.
+function projectReads(files: Record<string, string>): string[] {
+  const reads = new Set<string>()
+  const quoted = /\.sdk\/test\/((?:entity\/[^/"'\s]+\/[^/"'\s]+TestData\.json)|test\.json)/g
+  const joined = /"entity",\s*"([^"]+)",\s*"([^"]+TestData\.json)"/g
+  for (const content of Object.values(files)) {
+    for (const m of content.matchAll(quoted)) reads.add('.sdk/test/' + m[1])
+    for (const m of content.matchAll(joined)) reads.add('.sdk/test/entity/' + m[1] + '/' + m[2])
+  }
+  return [...reads].sort()
+}
+
+
+// A target's own `make test`, from its Makefile, with each toolchain the
+// recipe names pinned where the Makefile takes it as a variable.
+function makeTest(vars: string[] = [], env?: NodeJS.ProcessEnv): Command | null {
+  const make = toolchain('make')
+  return null == make ? null : { bin: make, args: [...vars, 'test'], env }
+}
+
+type WholeLane = SuiteLane & {
+  // Runs the suite again on the same build, where compiled state can differ.
+  twice?: boolean,
+}
+
+const WHOLE_SUITE_LANES: WholeLane[] = [
+  {
+    target: 'ts',
+    needs: 'make and npm',
+    prepare: (sdkroot) => { linkDeps(sdkroot); return null },
+    command: () => null == toolchain('npm') ? null : makeTest([], nestedTestEnv()),
+  },
+  {
+    target: 'js',
+    needs: 'make and npm',
+    prepare: (sdkroot) => { linkDeps(sdkroot); return null },
+    command: () => null == toolchain('npm') ? null : makeTest([], nestedTestEnv()),
+  },
+  {
+    target: 'go',
+    needs: 'make and go',
+    command: () => null == toolchain('go') ? null : makeTest(),
+  },
+  {
+    target: 'py',
+    needs: 'python3 with pytest',
+    command: () => {
+      const cmd = pytest(['test/'])
+      return null == cmd ? null : { ...cmd, env: process.env }
+    },
+  },
+  {
+    target: 'php',
+    needs: 'php with phpunit (on PATH, PHPUNIT=<path to phpunit.phar>, or composer to install it)',
+    command: () => phpunitViaComposer(['test']),
+  },
+  {
+    target: 'rb',
+    needs: 'ruby with minitest',
+    command: () => {
+      const cmd = minitest(['-Ilib', '-Itest', '-e',
+        'Dir.glob("./test/**/*_test.rb").each { |f| require f }'])
+      return null == cmd ? null : { ...cmd, env: process.env }
+    },
+  },
+  {
+    target: 'perl',
+    needs: 'perl with prove',
+    command: () => {
+      const prove = toolchain('prove')
+      return null == prove ? null : { bin: prove, args: ['-r', '-Ilib', 't/'] }
+    },
+  },
+  {
+    target: 'lua',
+    needs: 'make, lua 5.4 with busted and the dkjson rock',
+    command: () => {
+      const lua = toolchain('lua5.4')
+      return null == lua || null == toolchain('busted') || !probeOk(lua, ['-e', 'require "dkjson"'])
+        ? null : makeTest()
+    },
+  },
+  {
+    target: 'csharp',
+    needs: 'make and dotnet',
+    command: () => null == toolchain('dotnet') ? null : makeTest(),
+  },
+  {
+    target: 'java',
+    needs: 'make, java and maven',
+    command: () => null == toolchain('mvn') || null == toolchain('java') ? null : makeTest(),
+  },
+  {
+    target: 'kotlin',
+    needs: 'make and gradle (which resolves the Kotlin plugin from the network)',
+    command: () => {
+      const gradle = 'win32' === process.platform ? null : toolchain('gradle')
+      return null == gradle ? null : makeTest(['GRADLE=' + gradle])
+    },
+  },
+  {
+    target: 'scala',
+    needs: 'make and a scala-cli that runs programs',
+    command: () => {
+      const scalacli = toolchain('scala-cli')
+      return null == scalacli || !probeOk(scalacli, ['--version']) ? null : makeTest()
+    },
+  },
+  {
+    target: 'swift',
+    needs: 'make and swift',
+    command: () => null == toolchain('swift') ? null : makeTest(),
+  },
+  {
+    target: 'rust',
+    needs: 'make and cargo',
+    command: () => null == toolchain('cargo') ? null : makeTest(),
+  },
+  {
+    target: 'c',
+    needs: 'make and a C compiler',
+    command: () => {
+      const cc = cCompiler()
+      return null == cc ? null : makeTest(['CC=' + cc])
+    },
+  },
+  {
+    target: 'cpp',
+    needs: 'make and a C++ compiler',
+    command: () => {
+      const cxx = cxxCompiler()
+      return null == cxx ? null : makeTest(['CXX=' + cxx])
+    },
+  },
+  {
+    target: 'zig',
+    needs: 'make and zig 0.16',
+    command: () => null == zigTest('') ? null : makeTest(),
+  },
+  {
+    target: 'clojure',
+    needs: 'make and the Clojure CLI',
+    command: () => null == toolchain('clojure') ? null : makeTest(),
+  },
+  {
+    target: 'elixir',
+    needs: 'elixir + mix',
+    command: () => mixTest([]),
+    twice: true,
+  },
+  {
+    target: 'ocaml',
+    needs: 'ocamlc, make and a C compiler',
+    command: () => ocamlMake('test'),
+  },
+]
+
+
+describe('a project\'s test files are where its generated tests read them', () => {
+
+  test('each entity\'s test data and the corpus, at the paths the go and ts tests name', async () => {
+    const tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-projectfiles-'))
+    try {
+      const corpus = Path.join(tmp, 'corpus.json')
+      Fs.writeFileSync(corpus, JSON.stringify(CORPUS_FIXTURE))
+      for (const target of ['go', 'ts']) {
+        const model = makeModel([target], undefined, ROUTING_MODEL)
+        const project = projectTestFiles(model, corpus)
+        const files = await generateTo(target, Path.join(tmp, target), ROUTING_MODEL)
+        const reads = projectReads(files)
+        ok(reads.some((p) => p.startsWith('.sdk/test/entity/')),
+          target + ': no generated test reads entity test data: ' + reads.join(', '))
+        for (const path of reads) {
+          ok(null != project[path], target + ': a generated test reads ' + path +
+            ', which the lane does not write; it writes ' + Object.keys(project).join(', '))
+        }
+        strictEqual(project['.sdk/test/test.json'], JSON.stringify(CORPUS_FIXTURE))
+        ok(null == projectTestFiles(model, null)['.sdk/test/test.json'])
+      }
+    }
+    finally {
+      Fs.rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
+  test('every SDK target has a whole-suite lane', () => {
+    const consumers = ['go-cli', 'go-mcp', 'py-data']
+    const targets = Fs.readdirSync(Path.join(SCAFFOLD, 'model', 'target'))
+      .filter((f: string) => f.endsWith('.aontu') && 'target-index.aontu' !== f)
+      .map((f: string) => f.replace(/\.aontu$/, ''))
+      .filter((target) => !consumers.includes(target))
+    deepStrictEqual(WHOLE_SUITE_LANES.map((lane) => lane.target).sort(), targets.sort())
+  })
+})
+
+
+describe('each generated SDK\'s whole suite passes in a full project', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-wholesuite-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  for (const lane of WHOLE_SUITE_LANES) {
+    test(lane.target + ': make test passes', async (t) => {
+      if (!WHOLE_SUITES) return t.skip('a nightly lane: ' + WHOLE_SUITES_OFF)
+      const corpus = projectCorpus()
+      if (null == corpus) {
+        return t.skip('no compiled corpus: set SDKGEN_CORPUS to a create-sdkgen ' +
+          '.sdk/test/test.json, or check create-sdkgen out beside this repository')
+      }
+      const cmd = lane.command()
+      if (null == cmd) {
+        return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+      }
+
+      const project = Path.join(tmp, lane.target)
+      const sdkroot = Path.join(project, lane.target)
+      try {
+        await generateTo(lane.target, sdkroot, SECRETS_MODEL, EVERY_FEATURE, { top: true })
+        materialise(projectTestFiles(
+          makeModel([lane.target], undefined, SECRETS_MODEL, EVERY_FEATURE), corpus), project)
+        const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
+        ok(null == notready, lane.target + ': ' + notready)
+
+        for (let pass = 1; pass <= (true === lane.twice ? 2 : 1); pass++) {
+          const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env, WHOLE_TIMEOUT_MS)
+          t.diagnostic(lane.target + ': run ' + pass + ':\n' + tail(ran.out, 8))
+          const skip = suiteVerdict(lane.target, 'suite' + (1 < pass ? ' (run ' + pass + ')' : ''), ran)
+          if (null != skip) return t.skip(skip)
+        }
+      }
+      finally {
+        Fs.rmSync(project, { recursive: true, force: true })
+      }
+    })
+  }
+})

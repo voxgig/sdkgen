@@ -1,7 +1,8 @@
 # build.yml's runners lack the toolchains for py, lua, zig, elixir, ocaml,
 # scala and clojure, so ts/test/generatedcompile.test.ts skips their lanes on
 # every push. This installs them and runs the same suite once a night, which
-# is where those lanes run.
+# is where those lanes run, with the lanes that run each generated SDK's whole
+# suite in a full project (SDKGEN_WHOLE_SUITES), too slow for every push.
 
 name: nightly
 
@@ -111,6 +112,16 @@ jobs:
       with:
         cli: latest
 
+    # The whole-suite lanes run each SDK in a full project, whose compiled
+    # corpus create-sdkgen owns.
+    - name: create-sdkgen corpus
+      shell: bash
+      run: |
+        git clone --depth 1 https://github.com/voxgig/create-sdkgen "$RUNNER_TEMP/create-sdkgen"
+        echo "SDKGEN_CORPUS=$RUNNER_TEMP/create-sdkgen/project/standard/.sdk/test/test.json" >> "$GITHUB_ENV"
+
     - run: npm ci
     - run: npm run build --if-present
     - run: npm test
+      env:
+        SDKGEN_WHOLE_SUITES: '1'

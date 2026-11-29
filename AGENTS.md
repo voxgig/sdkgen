@@ -622,6 +622,21 @@ cd ../<lang> && <lang-test-command>             # target builds + tests
 # re-run ts/js target tests too (reference parity)
 ```
 
+### Whole-suite lanes — each generated SDK's own `make test`
+
+The targeted lanes in `generatedcompile.test.ts` read one line each; the
+rest of a generated suite was seen first by consumers. Three groups close
+that: the feature suites of ts, js, py, rb, php and perl (every run); the
+`feature.fullset` suites in an SDK with every feature on; and each SDK
+target's whole `make test` in a FULL project — root files, the per-entity
+test data under `.sdk/test/entity/` and the compiled corpus, without which
+the flow and corpus tests fail for the scratch project rather than the SDK.
+The last two need `SDKGEN_WHOLE_SUITES=1` (the nightly sets it), and the
+whole suites a corpus (`SDKGEN_CORPUS`, else a `create-sdkgen` sibling);
+without one they skip, by name. A new SDK target needs a row in
+`WHOLE_SUITE_LANES`, and a new `fullset` declaration one in `FULLSET_LANES`:
+guard tests fail until it has.
+
 ### `test/textguard.test.ts` — the documents under every single switch
 
 The text guard regenerates the documentation, with a docs-only Root that
