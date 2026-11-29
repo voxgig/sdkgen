@@ -175,6 +175,30 @@ final class MakePoint {
         // through whenever the fallback lands on the action point itself.
         Object unmatchedAction =
             reqselector != null ? Struct.getprop(reqselector, "$action", null) : null;
+        List<Map<String, Object>> acting = new ArrayList<>();
+        for (Map<String, Object> cand : op.points) {
+          if (unmatchedAction != null && java.util.Objects.equals(unmatchedAction, Struct.getprop(
+              Helpers.toMapAny(Struct.getprop(cand, "select")), "$action", null))) {
+            acting.add(cand);
+          }
+        }
+        if (!acting.isEmpty()) {
+          List<String> missing = new ArrayList<>();
+          for (Map<String, Object> cand : acting) {
+            Object exist = Struct.getprop(Helpers.toMapAny(Struct.getprop(cand, "select")), "exist");
+            for (Object ek : exist instanceof List ? (List<Object>) exist : List.of()) {
+              String key = String.valueOf(ek);
+              if (Struct.getprop(reqselector, key, null) == null
+                  && Struct.getprop(selector, key, null) == null && !missing.contains(key)) {
+                missing.add(key);
+              }
+            }
+          }
+          throw ctx.makeError("point_no_match", "Operation \"" + op.name + "\" action \""
+              + Struct.stringify(unmatchedAction)
+              + "\" has no endpoint whose required fields are all given (missing: "
+              + String.join(", ", missing) + ").");
+        }
         if (unmatchedAction != null) {
           throw ctx.makeError("point_action_invalid",
               "Operation \"" + op.name

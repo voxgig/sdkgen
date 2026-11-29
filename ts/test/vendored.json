@@ -5523,8 +5523,14 @@
    "tag": "sdk-20261125-1959-0",
    "file": {
     "tm/rb/utility/struct/voxgig_struct.rb": {
-     "sha256": "fecef33a0ae0ec28be45030b2e8afba392b65f336197649080da2872fafcceaf",
-     "upstream": "ruby/voxgig_struct.rb"
+     "sha256": "613f12364b1712baff08189c740306fe145bd1970950de0ec8827d4872afc3e4",
+     "upstream": "ruby/voxgig_struct.rb",
+     "adapt": [
+      {
+       "from": "VoxgigStruct",
+       "to": "ProjectNameStruct"
+      }
+     ]
     }
    }
   },

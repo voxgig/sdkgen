@@ -243,16 +243,16 @@ private:
       int call = netcalls;
 
       if (fopt::foptBool(net, "offline", false)) {
-        netSleep(net, pickLatency(net));
+        netSleep(ctx, fetchdef, net, pickLatency(net));
         throw ctx->makeError("netsim_offline",
             "Simulated network offline (URL was: \"" + url + "\")");
       }
       if (call <= fopt::foptInt(net, "errorTimes", 0)) {
-        netSleep(net, pickLatency(net));
+        netSleep(ctx, fetchdef, net, pickLatency(net));
         throw ctx->makeError("netsim_conn", "Simulated connection error (call " + std::to_string(call) + ")");
       }
       if (call <= fopt::foptInt(net, "failTimes", 0)) {
-        netSleep(net, pickLatency(net));
+        netSleep(ctx, fetchdef, net, pickLatency(net));
         int status = fopt::foptInt(net, "failStatus", 503);
         Value out = vmap();
         map_put(out, "status", Value(status));
@@ -262,7 +262,7 @@ private:
         map_put(out, "headers", vmap());
         return out;
       }
-      netSleep(net, pickLatency(net));
+      netSleep(ctx, fetchdef, net, pickLatency(net));
       return inner(ctx, url, fetchdef);
     };
   }
@@ -280,9 +280,10 @@ private:
     return fixed < 0 ? 0 : fixed;
   }
 
-  void netSleep(const Value& net, int ms) {
-    if (ms <= 0) return;
-    fopt::foptSleep(net)(ms);
+  void netSleep(CtxPtr ctx, const Value& fetchdef, const Value& net, int ms) {
+    if (fopt::fwait(net, fetchdef, ms)) {
+      throw ctx->makeError("request_aborted", "request aborted");
+    }
   }
 
   static bool pointTerminal(const Value& p) {

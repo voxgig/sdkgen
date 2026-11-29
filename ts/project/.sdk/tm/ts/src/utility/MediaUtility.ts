@@ -43,6 +43,22 @@ function headerValue(headers: any, name: string): string {
 }
 
 
+// Every response type a point declares, in model order.
+function declaredMedia(point: any): string[] {
+  const res = point?.response
+  const alts = Array.isArray(res?.alternatives) ? res.alternatives : []
+  return [res?.media, ...alts.map((alt: any) => alt?.media)]
+    .filter((media: any) => 'string' === typeof media && '' !== media)
+}
+
+
+// The declared type a call names with ctrl.accept, in its declared spelling.
+function chosenMedia(point: any, accept: any): string | undefined {
+  const want = String(accept).trim().toLowerCase()
+  return declaredMedia(point).find((media: string) => want === media.toLowerCase())
+}
+
+
 function acceptOf(point: any): string | undefined {
   const res = point?.response
   if (null == res || 'string' !== typeof res.media || '' === res.media) {
@@ -161,6 +177,8 @@ function isRawValue(value: any): boolean {
 export {
   RAW_BODY,
   acceptOf,
+  chosenMedia,
+  declaredMedia,
   headerValue,
   isBinaryResponse,
   isJsonMedia,

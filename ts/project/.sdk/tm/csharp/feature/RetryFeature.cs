@@ -64,7 +64,7 @@ public class RetryFeature : BaseFeature
                 err = ex;
             }
 
-            if (!Retryable(res, err) || attempt >= max)
+            if (FSignal(fetchdef).IsCancellationRequested || !Retryable(res, err) || attempt >= max)
             {
                 // Out of attempts (or not retryable): return the last
                 // response as-is (or rethrow) to preserve pipeline semantics.
@@ -77,7 +77,7 @@ public class RetryFeature : BaseFeature
 
             var wait = Backoff(res, attempt, minDelay, maxDelay, factor);
             Track(attempt + 1, res, err, wait);
-            SleepMs(wait);
+            SleepMs(ctx, fetchdef, wait);
             attempt++;
         }
     }
@@ -176,13 +176,12 @@ public class RetryFeature : BaseFeature
         }
     }
 
-    private void SleepMs(int ms)
+    private void SleepMs(Context ctx, Dictionary<string, object?> fetchdef, int ms)
     {
-        if (ms <= 0)
+        if (FWait(_options, fetchdef, ms))
         {
-            return;
+            throw ctx.MakeError("request_aborted", "request aborted");
         }
-        FoptSleep(_options)(ms);
     }
 
     private void Track(int attempt, object? res, Exception? err, int wait)

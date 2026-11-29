@@ -28,6 +28,9 @@ class ProjectNameMakeFetchDef
         $spec->url = $url;
 
         $fetchdef = ['url' => $url, 'method' => $spec->method, 'headers' => $spec->headers];
+        if (null !== $ctx->ctrl->signal) {
+            $fetchdef['signal'] = $ctx->ctrl->signal;
+        }
         if ($spec->body !== null) {
             $fetchdef['body'] = ProjectNameMedia::requestBody($ctx->point, $spec->body);
         }

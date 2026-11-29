@@ -12,6 +12,7 @@ exports.schemaHooks = schemaHooks;
 exports.slashComments = slashComments;
 exports.strictAontu = strictAontu;
 exports.unquoted = unquoted;
+exports.unsetOptions = unsetOptions;
 const aontu_1 = require("aontu");
 const node_module_1 = require("node:module");
 const node_fs_1 = __importDefault(require("node:fs"));
@@ -91,6 +92,56 @@ function compileModel(src, path, opts) {
 }
 function whyOf(errs) {
     return errs.map((e) => e?.why).filter((w) => 'string' === typeof w);
+}
+// aontu's codes for a value that unified but is not concrete.
+const NO_VALUE_WHY = ['mapval_no_gen', 'mapval_spread_required', 'disjunct_no_gen', 'listval_no_gen'];
+const SAMPLE_VALUES = ["''", '0', 'false', '{}', '[]'];
+// Options declared with no default, and an overlay giving each a sample value
+// so the rest of the battery reads the file as a project that sets them would.
+function unsetOptions(src, path, feature) {
+    const prefix = ['main', 'kit', 'feature', feature, 'config', 'options'];
+    const options = new Set();
+    const lines = [];
+    for (let pass = 0; pass < 8; pass++) {
+        const unset = noValuePaths(src + '\n' + lines.join('\n'), path);
+        if (null == unset) {
+            return 0 === pass ? undefined : { options: [...options].sort() };
+        }
+        if (0 === unset.length) {
+            return 0 === options.size ? undefined : { options: [...options].sort(), overlay: lines.join('\n') };
+        }
+        for (const at of unset) {
+            if (!prefix.every((k, i) => k === at[i]) || at.length <= prefix.length) {
+                return 0 === options.size ? undefined : { options: [...options].sort() };
+            }
+            options.add(at[prefix.length]);
+            const key = at.map(aontuKey).join(': ');
+            const fill = SAMPLE_VALUES.map((v) => key + ': ' + v).find((line) => {
+                const left = noValuePaths(src + '\n' + [...lines, line].join('\n'), path);
+                return null != left && !left.some((p) => p.join('.') === at.join('.'));
+            });
+            if (null == fill) {
+                return { options: [...options].sort() };
+            }
+            lines.push(fill);
+        }
+    }
+    return { options: [...options].sort() };
+}
+// Undefined when the compile fails for any other reason.
+function noValuePaths(src, path) {
+    const errs = [];
+    try {
+        const localRequire = Object.assign((0, node_module_1.createRequire)(node_path_1.default.resolve(path)), { main: require.main });
+        strictAontu({ require: localRequire }).generate(src, { path, errs });
+    }
+    catch (err) {
+        errs.push(...('function' === typeof err?.errs ? err.errs() : [err]));
+    }
+    if (errs.some((e) => !NO_VALUE_WHY.includes(e?.why) || !Array.isArray(e?.path))) {
+        return undefined;
+    }
+    return errs.map((e) => e.path.map(String));
 }
 const PUBLISH_OVERRIDES = [
     ['publish: version', "'9.9.9'", "'8.8.8'"],

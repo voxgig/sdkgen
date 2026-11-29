@@ -11,6 +11,11 @@ func resultBodyUtil(ctx *core.Context) *core.Result {
 			json := response.JsonFunc()
 			result.Body = json
 		}
+		if response != nil {
+			if text, ok := response.Body.(string); ok {
+				result.Text = text
+			}
+		}
 		if response != nil && response.Unreadable {
 			var sent any
 			if ctx.Spec != nil {

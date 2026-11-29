@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.TargetVersion = exports.TargetLicense = exports.License = void 0;
+exports.VERSION_EXCLUDE = exports.LICENSE_EXCLUDE = exports.TargetVersion = exports.TargetLicense = exports.License = void 0;
 const jostraca_1 = require("jostraca");
 const component_1 = require("../helpers/component");
 const packageMeta_1 = require("../helpers/packageMeta");
@@ -73,4 +73,9 @@ const TargetVersion = (0, component_1.cmp)(function TargetVersion(props) {
     });
 });
 exports.TargetVersion = TargetVersion;
+// For the port's template Copy: a copy left in `.sdk/tm` would win over these.
+const LICENSE_EXCLUDE = /^LICENSE$/;
+exports.LICENSE_EXCLUDE = LICENSE_EXCLUDE;
+const VERSION_EXCLUDE = /^VERSION$/;
+exports.VERSION_EXCLUDE = VERSION_EXCLUDE;
 //# sourceMappingURL=License.js.map

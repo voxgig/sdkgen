@@ -9,6 +9,7 @@
 -- The wait (`sleep`) is injectable so tests stay deterministic.
 
 local BaseFeature = require("feature.base_feature")
+local Control = require("core.control")
 
 local RetryFeature = {}
 RetryFeature.__index = RetryFeature
@@ -80,7 +81,8 @@ function RetryFeature:_with_retry(ctx, fullurl, fetchdef, inner)
   while true do
     local res, err = inner(ctx, fullurl, fetchdef)
 
-    if not self:_retryable(res, err) or attempt >= max then
+    local signal = type(fetchdef) == "table" and fetchdef["signal"] or nil
+    if Control.cancelled(signal) or not self:_retryable(res, err) or attempt >= max then
       -- Out of attempts (or nothing to retry): surface the last
       -- response/error pair unchanged to preserve pipeline semantics.
       return res, err
@@ -88,7 +90,9 @@ function RetryFeature:_with_retry(ctx, fullurl, fetchdef, inner)
 
     local wait = self:_backoff(res, attempt, min_delay, max_delay, factor)
     self:_track(ctx, attempt + 1, res, err, wait)
-    self:_sleep(wait)
+    if self:_sleep(wait, fetchdef) then
+      return nil, self:_aborted(ctx)
+    end
     attempt = attempt + 1
   end
 end
@@ -185,18 +189,8 @@ function RetryFeature.retry_after_ms(value, now)
 end
 
 
-function RetryFeature:_sleep(ms)
-  if ms == nil or ms <= 0 then
-    return
-  end
-  local sleep = self.options["sleep"]
-  if type(sleep) == "function" then
-    sleep(ms)
-    return
-  end
-  -- Portable stdlib-only wait: spin on the CPU clock.
-  local target = os.clock() + (ms / 1000)
-  while os.clock() < target do end
+function RetryFeature:_sleep(ms, fetchdef)
+  return self:_wait(ms, self.options["sleep"], fetchdef)
 end
 
 

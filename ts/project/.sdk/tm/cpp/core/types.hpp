@@ -156,7 +156,32 @@ public:
   Value explain = Value::undef(); // map when explain-capture is active
   std::string actor = "";
   Value paging = Value::undef();
+  // Cancels the request: a func Value answering true once cancelled, such as
+  // cancelSignal() over a flag another thread sets.
+  Value signal = Value::undef();
+
+  bool cancelled() const;
+  // One of the point's declared response types, sent as Accept; empty for none.
+  std::string accept = "";
 };
+
+// True once `signal` (a func Value, as above) answers true.
+inline bool signalCancelled(const Value& signal) {
+  if (!signal.is_injector()) return false;
+  vs::Injection inj(Value::undef(), Value::undef());
+  Value answer = signal.as_injector()(inj, Value::undef(), std::string(""), Value::undef());
+  return answer.is_bool() && answer.as_bool();
+}
+
+inline bool Control::cancelled() const { return signalCancelled(signal); }
+
+// A signal reading the flag: set it, from any thread, to cancel.
+inline Value cancelSignal(std::shared_ptr<std::atomic<bool>> flag) {
+  vs::Injector fn = [flag](vs::Injection&, const Value&, const std::string&, const Value&) -> Value {
+    return Value(flag->load());
+  };
+  return Value(fn);
+}
 
 // ---- Spec -------------------------------------------------------------
 
@@ -285,6 +310,8 @@ public:
   std::string statusText = "";
   Value headers;
   Value body = Value::undef();
+  // The body verbatim, where the transport read it as text.
+  Value text = Value::undef();
   SdkErrorPtr err;
   Value resdata = Value::undef();
   Value resmatch = Value::undef();
@@ -307,6 +334,8 @@ public:
     Value h = getp(m, "headers");
     if (h.is_map()) headers = h;
     body = getp(m, "body");
+    Value t = getp(m, "text");
+    if (t.is_string()) text = t;
     resdata = getp(m, "resdata");
     Value rm = getp(m, "resmatch");
     if (rm.is_map()) resmatch = rm;
@@ -319,6 +348,7 @@ public:
     map_put(o, "statusText", Value(statusText));
     map_put(o, "headers", headers);
     if (!body.is_undef()) map_put(o, "body", body);
+    if (text.is_string()) map_put(o, "text", text);
     if (!resdata.is_undef()) map_put(o, "resdata", resdata);
     if (!resmatch.is_undef()) map_put(o, "resmatch", resmatch);
     if (err) map_put(o, "err", vmap({{"message", Value(err->msg)}}));
@@ -800,6 +830,10 @@ inline Context::Context(const CtxSpec& cs, const CtxPtr& basectx) {
     if (a.is_string()) ctrl->actor = a.as_string();
     Value p = getp(cs.ctrlMap, "paging");
     if (p.is_map()) ctrl->paging = p;
+    Value s = getp(cs.ctrlMap, "signal");
+    if (s.is_injector()) ctrl->signal = s;
+    Value acc = getp(cs.ctrlMap, "accept");
+    if (acc.is_string()) ctrl->accept = acc.as_string();
   } else if (basectx && basectx->ctrl && cs.opname.empty()) {
     ctrl = basectx->ctrl;
   }

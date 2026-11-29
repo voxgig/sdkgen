@@ -168,7 +168,7 @@ function binaryBodies(ctx, cfg) {
   const response = ctx?.response
   const type = headerValue(response?.headers, 'content-type')
   if (null != response && isBinaryResponse(ctx.point, type)) {
-    bodies.push({ live: [response.body].filter(known), type: '' === type ? undefined : type, sized: false })
+    bodies.push({ live: [response.body, ctx.result && ctx.result.text].filter(known), type: '' === type ? undefined : type, sized: false })
   }
 
   return bodies.filter((bin) => 0 < bin.live.length)

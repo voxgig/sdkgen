@@ -60,7 +60,9 @@ module.exports = {
 
   const preamble = `
 const CRED_name = '${jsstr(spec.name)}'
-${'cookie' === spec.where ? `
+${'header' === spec.where ? `
+const { callArgs } = require('./ParamUtility')
+` : ''}${'cookie' === spec.where ? `
 const { cookieKeep } = require('./PrepareHeadersUtility')
 
 const COOKIE_header = 'cookie'
@@ -95,7 +97,7 @@ function prepareAuth(ctx) {
   const ${bag(spec.where)} = spec.${bag(spec.where)}
 ${cookieHelper(spec.where)}
   const options = client.options()
-
+${ownHeader(spec.where)}
   // Public APIs that need no auth omit the options.auth block entirely.
   if (null == options.auth) {
     ${clear(spec.where, 'CRED_name')}
@@ -157,6 +159,24 @@ ${place(spec.where, 'name')}
 module.exports = {
   prepareAuth
 }
+`
+}
+
+
+function ownHeader(where: string): string {
+  if ('header' !== where) {
+    return ''
+  }
+
+  return `
+  const named = [CRED_name, credName(options.auth?.name)]
+  const own = callArgs(ctx, 'header')
+    .filter((arg) => null != arg.val && named.includes(arg.wire.toLowerCase()))
+  if (0 < own.length) {
+    // A redirect to another origin drops what the registry knows.
+    for (const arg of own) utility.cleanAdd(ctx, struct.stringify(arg.val))
+    return spec
+  }
 `
 }
 

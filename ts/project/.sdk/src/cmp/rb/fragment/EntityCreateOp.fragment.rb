@@ -22,7 +22,7 @@ require_relative '../core/helpers'
     _run_op(ctx) do
       if ctx.result
         if ctx.result.resdata
-          @_data = ProjectNameHelpers.to_map(VoxgigStruct.clone(ctx.result.resdata)) || {}
+          @_data = ProjectNameHelpers.to_map(ProjectNameStruct.clone(ctx.result.resdata)) || {}
         end
       end
     end

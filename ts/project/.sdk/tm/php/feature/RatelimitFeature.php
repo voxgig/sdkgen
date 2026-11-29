@@ -51,12 +51,14 @@ class ProjectNameRatelimitFeature extends ProjectNameBaseFeature
         $inner = $utility->fetcher;
 
         $utility->fetcher = function (ProjectNameContext $ctx2, string $url, array $fetchdef) use ($inner): array {
-            $this->_acquire($ctx2);
+            if ($this->_acquire($ctx2, $fetchdef)) {
+                return [null, $this->_aborted($ctx2)];
+            }
             return $inner($ctx2, $url, $fetchdef);
         };
     }
 
-    private function _acquire(ProjectNameContext $ctx): void
+    private function _acquire(ProjectNameContext $ctx, array $fetchdef): bool
     {
         $rate = is_numeric($this->options['rate'] ?? null) && (float)$this->options['rate'] > 0
             ? (float)$this->options['rate'] : 5.0;
@@ -70,12 +72,12 @@ class ProjectNameRatelimitFeature extends ProjectNameBaseFeature
         $this->tokens = min($burst, $this->tokens + ($elapsed / 1000.0) * $rate) - 1;
 
         if ($this->tokens >= 0) {
-            return;
+            return false;
         }
 
         $wait_ms = (float)ceil((-$this->tokens / $rate) * 1000.0);
         $this->_track($ctx, $wait_ms);
-        $this->_sleep($wait_ms);
+        return $this->_sleep($wait_ms, $fetchdef);
     }
 
     private function _now(): float
@@ -87,17 +89,9 @@ class ProjectNameRatelimitFeature extends ProjectNameBaseFeature
         return microtime(true) * 1000.0;
     }
 
-    private function _sleep(mixed $ms): void
+    private function _sleep(mixed $ms, array $fetchdef): bool
     {
-        if (!is_numeric($ms) || $ms <= 0) {
-            return;
-        }
-        $sleep = $this->options['sleep'] ?? null;
-        if (is_callable($sleep)) {
-            $sleep($ms);
-            return;
-        }
-        usleep((int)($ms * 1000));
+        return $this->_wait($ms, $this->options['sleep'] ?? null, $fetchdef);
     }
 
     private function _track(ProjectNameContext $_ctx, float $wait_ms): void

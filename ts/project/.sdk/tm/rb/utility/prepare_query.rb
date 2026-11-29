@@ -7,14 +7,14 @@ module ProjectNameUtilities
     reqmatch = ctx.reqmatch || {}
     params = []
     if point
-      p = VoxgigStruct.getprop(point, "params")
+      p = ProjectNameStruct.getprop(point, "params")
       params = p.dup if p.is_a?(Array)
       # A path parameter travels in the path. The generated config lists them
       # as args.params, which prepare_params reads; params is the older list.
-      pl = VoxgigStruct.getpath(point, "args.params")
+      pl = ProjectNameStruct.getpath(point, "args.params")
       if pl.is_a?(Array)
         pl.each do |pd|
-          name = VoxgigStruct.getprop(pd, "name")
+          name = ProjectNameStruct.getprop(pd, "name")
           params << name if name.is_a?(String)
         end
       end
@@ -22,16 +22,16 @@ module ProjectNameUtilities
       # fills, and a field the point's body declares travels in the body, which
       # prepare_body fills, unless a query parameter shares its name: then both
       # are sent.
-      ql = VoxgigStruct.getpath(point, "args.query")
-      declared = ql.is_a?(Array) ? ql.map { |qd| VoxgigStruct.getprop(qd, "name") } : []
-      [VoxgigStruct.getpath(point, "args.header"), VoxgigStruct.getpath(point, "args.cookie")].each do |hl|
+      ql = ProjectNameStruct.getpath(point, "args.query")
+      declared = ql.is_a?(Array) ? ql.map { |qd| ProjectNameStruct.getprop(qd, "name") } : []
+      [ProjectNameStruct.getpath(point, "args.header"), ProjectNameStruct.getpath(point, "args.cookie")].each do |hl|
         next unless hl.is_a?(Array)
         hl.each do |hd|
-          name = VoxgigStruct.getprop(hd, "name")
+          name = ProjectNameStruct.getprop(hd, "name")
           params << name if name.is_a?(String) && !declared.include?(name)
         end
       end
-      fields = VoxgigStruct.getprop(point, "fields")
+      fields = ProjectNameStruct.getprop(point, "fields")
       if fields.is_a?(Array)
         fields.each { |name| params << name if name.is_a?(String) && !declared.include?(name) }
       end
@@ -40,17 +40,17 @@ module ProjectNameUtilities
     # orig, which the model may have renamed for the caller.
     wire = {}
     if point
-      ql = VoxgigStruct.getpath(point, "args.query")
+      ql = ProjectNameStruct.getpath(point, "args.query")
       if ql.is_a?(Array)
         ql.each do |qd|
-          name = VoxgigStruct.getprop(qd, "name")
-          orig = VoxgigStruct.getprop(qd, "orig")
+          name = ProjectNameStruct.getprop(qd, "name")
+          orig = ProjectNameStruct.getprop(qd, "orig")
           wire[name] = orig if name.is_a?(String) && orig.is_a?(String) && !orig.empty?
         end
       end
     end
     out = {}
-    items = VoxgigStruct.items(reqmatch)
+    items = ProjectNameStruct.items(reqmatch)
     if items
       items.each do |item|
         key, val = item[0], item[1]

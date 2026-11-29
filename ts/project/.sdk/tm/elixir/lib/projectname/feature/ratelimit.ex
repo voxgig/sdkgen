@@ -31,15 +31,14 @@ defmodule ProjectName.Feature.Ratelimit do
       inner = S.getprop(utility, "fetcher")
 
       S.setprop(utility, "fetcher", fn fctx, url, fd ->
-        acquire(f)
-        inner.(fctx, url, fd)
+        if acquire(f, fd), do: F.aborted(fctx), else: inner.(fctx, url, fd)
       end)
     end
 
     nil
   end
 
-  defp acquire(f) do
+  defp acquire(f, fetchdef) do
     opts = F.opts(f)
     rate = por(S.getprop(opts, "rate"), 5)
     burst = case S.getprop(opts, "burst") do nil -> rate; v -> v end
@@ -55,10 +54,10 @@ defmodule ProjectName.Feature.Ratelimit do
     if tokens < 0 do
       wait_ms = ceil(-tokens / rate * 1000)
       track(f, wait_ms)
-      F.sleep(f, wait_ms)
+      F.wait(f, wait_ms, fetchdef)
+    else
+      false
     end
-
-    nil
   end
 
   defp track(f, wait_ms) do

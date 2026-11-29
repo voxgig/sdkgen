@@ -94,11 +94,34 @@ const OPTION_APIKEY = "apikey";
 ` + (withBasic ? `const OPTION_SECRET = "secret";
 ` : '') + `const NOT_FOUND = "__NOTFOUND__";
 ` + authName(true) + (withBasic ? basicHelpers() : '') + `
+// A call passing the credential header as an argument its operation
+// declares sends that value, under the declared or the run-time name.
+// A redirect to another origin drops what the registry knows.
+fn own_header(ctx: *Context, declared: []const u8) bool {
+    const defs: Value = h.getpath(&.{ "args", "header" }, ctx.point);
+    if (defs != .array) return false;
+    var own = false;
+    for (defs.array.data.items) |ad| {
+        const name = h.getp(ad, "name");
+        if (name != .string or name.string.len == 0) continue;
+        const orig = h.getp(ad, "orig");
+        const wire: []const u8 = if (orig == .string and orig.string.len != 0) orig.string else name.string;
+        var val = h.getp(ctx.reqmatch, name.string);
+        if (h.is_noval(val)) val = h.getp(ctx.reqdata, name.string);
+        if (h.is_noval(val)) continue;
+        if (!std.ascii.eqlIgnoreCase(wire, CRED_NAME) and !std.ascii.eqlIgnoreCase(wire, declared)) continue;
+        ctx.util().clean_add(ctx, h.stringify(val));
+        own = true;
+    }
+    return own;
+}
+
 pub fn prepare_auth_util(ctx: *Context) E!*Spec {
     const spec = ctx.spec orelse return ctx.fail("auth_no_spec", "Expected context spec property to be defined.");
 
     const headers = spec.headers;
     const options: Value = if (ctx.client) |client| client.options_map() else ctx.options;
+    if (own_header(ctx, auth_name(options))) return spec;
 
     // Public APIs that need no auth omit the options.auth block entirely.
     const auth = h.getp(options, "auth");

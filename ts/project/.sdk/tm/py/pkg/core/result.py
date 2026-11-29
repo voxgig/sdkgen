@@ -30,6 +30,8 @@ class ProjectNameResult:
             self.headers = h
 
         self.body = vs.getprop(resmap, "body")
+        # The body verbatim, where the transport read it as text.
+        self.text = vs.getprop(resmap, "text")
 
         self.err = None
         e = vs.getprop(resmap, "err")

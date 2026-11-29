@@ -188,6 +188,7 @@ let op (h : harness) ?(op = "load") ?(entity = "widget") ?(method_ : string opti
      | _ ->
        let fetchdef = jo [("url", Str spec.sp_url); ("method", Str spec.sp_method);
                           ("headers", spec.sp_headers); ("body", spec.sp_body)] in
+       (match ctx.c_ctrl.ctrl_signal with Func _ as s -> setp fetchdef "signal" s | _ -> ());
        let (f, e) = (cu ctx).u_fetcher ctx spec.sp_url fetchdef in
        response := f; fetch_err := e);
     let resp_val = !response in

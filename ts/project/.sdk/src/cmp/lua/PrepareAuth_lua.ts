@@ -84,7 +84,7 @@ return prepare_auth_util
 
   return head + `
 local vs = require("utility.struct.struct")
-` + ('cookie' === where ? `local helpers = require("core.helpers")
+` + ('cookie' === where || 'header' === where ? `local helpers = require("core.helpers")
 ` : '') + `
 ` + consts + `
 
@@ -106,7 +106,23 @@ local function prepare_auth_util(ctx)
   end
 
 ${bag(where)}  local options = ctx.client:options_map()
-
+${'header' !== where ? '' : `
+  -- A call passing the credential header as an argument its operation
+  -- declares sends that value, under the declared or the run-time name.
+  local declared = auth_name(options)
+  local own = false
+  for _, arg in ipairs(helpers.call_args(ctx, "header")) do
+    local wire = (arg.wire:gsub("[A-Z]", function(c) return string.char(c:byte() + 32) end))
+    if arg.val ~= nil and (wire == ${CRED} or wire == declared) then
+      -- A redirect to another origin drops what the registry knows.
+      ctx.utility.clean_add(ctx, vs.stringify(arg.val))
+      own = true
+    end
+  end
+  if own then
+    return spec, nil
+  end
+`}
   -- Public APIs that need no auth omit the options.auth block entirely.
   if options.auth == nil then
 ${clear(where, CRED, 4)}

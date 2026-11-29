@@ -46,6 +46,9 @@ and control = {
   mutable ctrl_explain : value;   (* Map when explain is on, else Noval *)
   mutable ctrl_actor : value;     (* Str or Noval *)
   mutable ctrl_paging : value;    (* Map or Noval *)
+  (* Cancels the request: a Func answering true once cancelled, else Noval. *)
+  mutable ctrl_signal : value;
+  mutable ctrl_accept : string option; (* one of the point's declared response types *)
 }
 
 and operation = {
@@ -92,6 +95,7 @@ and result = {
   mutable rt_status_text : string;
   mutable rt_headers : value;     (* Map *)
   mutable rt_body : value;
+  mutable rt_text : value;        (* the body verbatim, where read as text *)
   mutable rt_err : sdk_error option;
   mutable rt_resdata : value;
   mutable rt_resmatch : value;    (* Map or Noval *)

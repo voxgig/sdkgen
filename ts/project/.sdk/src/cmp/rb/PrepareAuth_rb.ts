@@ -36,7 +36,7 @@ function render(spec: {
 }): string {
   const head = `# ${spec.Name} SDK utility: prepare_auth
 require_relative 'struct/voxgig_struct'
-${'cookie' === spec.where ? "require_relative 'prepare_headers'\n" : ''}module ${spec.Name}Utilities
+${'cookie' === spec.where ? "require_relative 'prepare_headers'\n" : ''}${'header' === spec.where && spec.active ? "require_relative 'param'\n" : ''}module ${spec.Name}Utilities
 `
 
   const guard = `  PrepareAuth = ->(ctx) {
@@ -111,7 +111,20 @@ end
 
   const preamble = guard + `
 ` + bag + `    options = ctx.client.options_map
-` + setCookie + `
+` + setCookie + (query || cookie ? '' : `
+    # A call passing the credential header as an argument its operation
+    # declares sends that value, under the declared or the run-time name.
+    own_name = ${spec.Name}Struct.getpath(options, "auth.name")
+    named = [HEADER_AUTH]
+    named << own_name.downcase if own_name.is_a?(String)
+    own = ${spec.Name}Utilities.call_args(ctx, "header")
+      .select { |a| !a[2].nil? && named.include?(a[1].downcase) }
+    unless own.empty?
+      # A redirect to another origin drops what the registry knows.
+      own.each { |a| ctx.utility.clean_add.call(ctx, ${spec.Name}Struct.stringify(a[2])) }
+      return spec, nil
+    end
+`) + `
     # Public APIs that need no auth omit the options.auth block entirely.
     if options["auth"].nil?
       ${clear(CRED)}
@@ -119,13 +132,13 @@ end
     end
 
     # The client's auth.name option, when set, replaces the name the API declares.
-    auth_name = VoxgigStruct.getpath(options, "auth.name")
+    auth_name = ${spec.Name}Struct.getpath(options, "auth.name")
     name = auth_name.is_a?(String) && !auth_name.empty? ? auth_name${query || cookie ? '' : '.downcase'} : ${CRED}
 
     # A credential left under the declared name would travel beside the renamed one.
     ${clear(CRED)} unless name == ${CRED}
 
-    apikey = VoxgigStruct.getprop(options, OPTION_APIKEY, NOT_FOUND)
+    apikey = ${spec.Name}Struct.getprop(options, OPTION_APIKEY, NOT_FOUND)
 `
 
   const basicBlock = !basicHere ? '' : `
@@ -134,15 +147,15 @@ end
     # an API that actually checks \`Authorization: Basic base64(user:pass)\`.
     # The password may be empty (RFC 7617): Lob, for one, documents the key as
     # the user with a blank password (\`curl -u key:\`).
-    if VoxgigStruct.getpath(options, "auth.basic") == true
-      secret = VoxgigStruct.getprop(options, OPTION_SECRET, NOT_FOUND)
+    if ${spec.Name}Struct.getpath(options, "auth.basic") == true
+      secret = ${spec.Name}Struct.getprop(options, OPTION_SECRET, NOT_FOUND)
       no_apikey = apikey.nil? || !apikey.is_a?(String) || apikey == NOT_FOUND || apikey == ""
       no_secret = secret.nil? || !secret.is_a?(String) || secret == NOT_FOUND || secret == ""
 
       if no_apikey
         headers.delete(name)
       else
-        auth_prefix = VoxgigStruct.getpath(options, "auth.prefix") || ""
+        auth_prefix = ${spec.Name}Struct.getpath(options, "auth.prefix") || ""
         # \`pack("m0")\` rather than \`Base64.strict_encode64\`: base64 left
         # Ruby's default gems in 3.4, and pack is core.
         b64 = ["#{apikey}:#{no_secret ? "" : secret}"].pack("m0")
@@ -157,7 +170,7 @@ end
     end
 `
 
-  return head + consts + preamble + basicBlock + place(spec.where, clear('name')) + `
+  return head + consts + preamble + basicBlock + place(spec.where, clear('name'), spec.Name) + `
     return spec, nil
   }
 end
@@ -167,7 +180,7 @@ end
 
 // The one thing that actually differs between placements: where the
 // credential is written, and whether the prefix travels with it.
-function place(where: string, clear: string): string {
+function place(where: string, clear: string, Name: string): string {
   if ('query' === where) {
     return `
     if apikey.nil? || (apikey.is_a?(String) && (apikey == NOT_FOUND || apikey == ""))
@@ -199,7 +212,7 @@ function place(where: string, clear: string): string {
     if apikey.nil? || (apikey.is_a?(String) && (apikey == NOT_FOUND || apikey == ""))
       ${clear}
     else
-      auth_prefix = VoxgigStruct.getpath(options, "auth.prefix") || ""
+      auth_prefix = ${Name}Struct.getpath(options, "auth.prefix") || ""
       apikey_val = apikey.is_a?(String) ? apikey : ""
       # Empty prefix (raw apiKey credential) must not add a leading space.
       headers[name] =

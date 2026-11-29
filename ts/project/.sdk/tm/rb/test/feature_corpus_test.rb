@@ -58,6 +58,9 @@ class FeatureCorpusTest < Minitest::Test
         spec = res[i] || {}
       end
 
+      # A delay answers that many ms later: this transport cannot be stopped.
+      sleep(spec["delay"] / 1000.0) unless spec["delay"].nil?
+
       return [nil, RuntimeError.new("scripted transport failure")] if spec["throw"] == true
 
       status = spec["status"].nil? ? 200 : spec["status"].to_i
@@ -229,11 +232,28 @@ class FeatureCorpusTest < Minitest::Test
   end
 
   # One step: it may wait before its call, may add request headers for its
-  # call, and may pass `args` as the operation's first argument. A `stream`
-  # step reads the operation through stream, and `items` is how many it
-  # yields.
+  # call, may cancel its call `cancel` ms after it starts, and may pass `args`
+  # as the operation's first argument. A `stream` step reads the operation
+  # through stream, and `items` is how many it yields. The call must settle
+  # `within` ms of its start.
   def step_call(client, op, step, ctrl)
     sleep(step["wait"] / 1000.0) unless step["wait"].nil?
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    unless step["cancel"].nil?
+      deadline = started + step["cancel"] / 1000.0
+      ctrl = ctrl.merge("signal" => -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline })
+    end
+    begin
+      step_once(client, op, step, ctrl)
+    ensure
+      took = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - started) * 1000).round
+      if !step["within"].nil? && took > step["within"]
+        raise "#{op['key']}: settled after #{took} ms, want within #{step['within']} ms"
+      end
+    end
+  end
+
+  def step_once(client, op, step, ctrl)
     if step["stream"] == true
       items = stream_call(client, op, ctrl, step["args"])
       assert_equal step["items"], items, "#{op['key']}: items streamed" unless step["items"].nil?

@@ -1,6 +1,7 @@
 
 import { Context, Spec } from '../types'
 
+import { chosenMedia, declaredMedia } from './MediaUtility'
 import { allowed } from './PrepareMethodUtility'
 
 
@@ -44,6 +45,20 @@ function makeSpec(ctx: Context): Spec | Error {
   ctx.spec.params = prepareParams(ctx)
   ctx.spec.query = prepareQuery(ctx)
   ctx.spec.headers = prepareHeaders(ctx)
+
+  // A call's accept names one declared response type, and wins over the client's.
+  if (null != ctx.ctrl.accept) {
+    const accept = chosenMedia(point, ctx.ctrl.accept)
+    if (null == accept) {
+      return ctx.error('spec_accept_undeclared', 'Accept "' + ctx.ctrl.accept +
+        '" is not a response type operation "' + ctx.op.name + '" declares (declared: ' +
+        (declaredMedia(point).join(', ') || 'none') + ').')
+    }
+    for (const key of Object.keys(ctx.spec.headers)) {
+      if ('accept' === key.toLowerCase()) delete ctx.spec.headers[key]
+    }
+    ctx.spec.headers.accept = accept
+  }
 
   if ('graphql' === (point as any).kind) {
     ctx.spec.body = utility.graphqlBody(ctx)

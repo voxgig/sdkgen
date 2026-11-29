@@ -414,7 +414,9 @@ Rules:
   write of one entity, found the same way; a case using them skips, by name,
   on an SDK with no such pair. A step may carry `headers` (added to the
   client's default request headers for that call alone) and `wait`
-  (milliseconds slept before it). A section that runs but defers part
+  (milliseconds slept before it); a scripted response may carry `delay`
+  (milliseconds before it answers, cut short by the signal where the target
+  cancels a request in flight). A section that runs but defers part
   of its subject says so with `partial:`, not `basic: pending:`. `ts`, `js`,
   `go`, `py`, `rb`, `php`, `perl` and `java` have runners; the other targets
   do not yet.
@@ -621,6 +623,21 @@ cd <project>/.sdk && npm run add-target <lang> && npm run generate
 cd ../<lang> && <lang-test-command>             # target builds + tests
 # re-run ts/js target tests too (reference parity)
 ```
+
+### Whole-suite lanes — each generated SDK's own `make test`
+
+The targeted lanes in `generatedcompile.test.ts` read one line each; the
+rest of a generated suite was seen first by consumers. Three groups close
+that: the feature suites of ts, js, py, rb, php and perl (every run); the
+`feature.fullset` suites in an SDK with every feature on; and each SDK
+target's whole `make test` in a FULL project — root files, the per-entity
+test data under `.sdk/test/entity/` and the compiled corpus, without which
+the flow and corpus tests fail for the scratch project rather than the SDK.
+The last two need `SDKGEN_WHOLE_SUITES=1` (the nightly sets it), and the
+whole suites a corpus (`SDKGEN_CORPUS`, else a `create-sdkgen` sibling);
+without one they skip, by name. A new SDK target needs a row in
+`WHOLE_SUITE_LANES`, and a new `fullset` declaration one in `FULLSET_LANES`:
+guard tests fail until it has.
 
 ### `test/textguard.test.ts` — the documents under every single switch
 
@@ -906,7 +923,8 @@ emitted broken source reached the fleet unchallenged.
   masked copies, never the live `Result`/`Spec`, so masking cannot touch the
   pipeline's own request. The registry is filled by `make_options` (raw
   input, BEFORE validate, so the constructor's own rejection is clean),
-  `prepareAuth` (the Basic composite), the `secrets` feature (resolved values,
+  `prepareAuth` (the Basic composite, and the value a call passes for a
+  declared credential header), the `secrets` feature (resolved values,
   bought tokens) and `proxy` (URL userinfo). It holds every credential in
   plain form, so it lives on the client's root context beside the options
   (`cleancfg`, inherited by every child context), never inside them:

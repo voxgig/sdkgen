@@ -332,6 +332,31 @@ internal fun overrideUtil(utility: Utility, key: String, value: Any?): Boolean {
   }
 
   field.isAccessible = true
-  field.set(utility, value)
+  @Suppress("UNCHECKED_CAST")
+  field.set(utility, if ("fetcher" == key) callerFetcher(value as KOTLINPACKAGE.core.FetcherFn) else value)
   return true
 }
+
+
+// An exception the caller's own fetcher threw, which the SDK error keeps as
+// its cause: the caller wrote that code, so it is not cleaned.
+internal class CallerFetchError(err: RuntimeException) :
+  RuntimeException(err.message, err, false, false)
+
+internal fun callerFetcher(fn: KOTLINPACKAGE.core.FetcherFn): KOTLINPACKAGE.core.FetcherFn =
+  { ctx, fullurl, fetchdef ->
+    try {
+      fn(ctx, fullurl, fetchdef)
+    } catch (err: KOTLINPACKAGE.core.SdkError) {
+      throw err
+    } catch (err: RuntimeException) {
+      throw CallerFetchError(err)
+    }
+  }
+
+// The caller's exception, wherever the chain holds it, kept only when its
+// printed trace holds nothing clean would mask: a cause reaches every log.
+internal fun callerCause(ctx: KOTLINPACKAGE.core.Context, err: Throwable?): Throwable? =
+  generateSequence(err) { at -> at.cause?.takeIf { it !== at } }
+    .firstOrNull { it is CallerFetchError }?.cause
+    ?.takeIf { val text = it.stackTraceToString(); text == clean(ctx, text) }

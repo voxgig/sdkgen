@@ -73,9 +73,17 @@ public class Context
             {
                 Ctrl.Actor = actor;
             }
+            if (cm.TryGetValue("accept", out var acc) && acc is string accs)
+            {
+                Ctrl.Accept = accs;
+            }
             if (cm.TryGetValue("paging", out var p) && p is Dictionary<string, object?> pm)
             {
                 Ctrl.Paging = pm;
+            }
+            if (cm.TryGetValue("signal", out var s) && s is CancellationToken token)
+            {
+                Ctrl.Signal = token;
             }
         }
         else if (rawctrl is Control ctrl)

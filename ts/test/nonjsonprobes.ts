@@ -305,7 +305,7 @@ func nonjsonReport(path, name string, err error) {
 `.replaceAll('SECRET_TOKEN', NONJSON_SECRET)
 
 
-// Without requests, NONJSON_SEAM answers here as the transport would.
+// Without a live transport, NONJSON_SEAM answers here as the transport would.
 const PY_PROBE = String.raw`
 import json
 import os

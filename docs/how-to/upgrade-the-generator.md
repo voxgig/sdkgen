@@ -112,6 +112,33 @@ Under HTTP Basic, the feature now writes the header `prepareAuth` writes:
 `secret` option. Earlier releases wrote `Basic` and the bare value, which
 dropped the secret.
 
+## The Python SDK sends with the standard library
+
+From the release after 4.52.0, a generated Python SDK sends its requests
+with the standard library's `http.client`, and its `pyproject.toml` declares
+no runtime dependency, where earlier releases required `requests`. Proxies
+named in `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` still apply, cookies are
+still not kept between calls, and redirects follow the same rules. The
+certificate authorities are the platform's own rather than the `certifi`
+bundle `requests` reads.
+
+An application that wants `requests` back installs the package's `requests`
+extra and passes the shipped transport as `system.fetch`, as
+[the features reference](../reference/features.md#connections-are-reused)
+shows.
+
+## Ruby SDK classes live under the SDK's module
+
+From the release after 4.52.0, a generated Ruby SDK declares its entity
+classes and typed models under a module named for the SDK, and names its
+copy of the struct library for the SDK too: an SDK named `Acme` declares
+`Acme::PlanetEntity`, `Acme::Planet` and `AcmeStruct`, where earlier
+releases declared `PlanetEntity`, `Planet` and `VoxgigStruct` at the top
+level. Two SDKs, or an SDK and the `voxgig_struct` gem, now load into one
+process without one redefining the other. A client's accessors are
+unchanged; code that names one of these constants directly takes the new
+name.
+
 ## An empty operation list in a README introduction
 
 From 4.48.0, `introOps` returns no operation for an API none of whose active

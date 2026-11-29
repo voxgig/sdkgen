@@ -36,33 +36,52 @@ module ProjectNameUtilities
 
   # The declared JSON type alone, else every declared type in the model's
   # order; nil when no success response declares a body.
+  # Every response type a point declares, in model order.
+  def self.declared_media(point)
+    res = ProjectNameStruct.getprop(point, "response")
+    media = ProjectNameStruct.getprop(res, "media")
+    types = media.is_a?(String) && !media.empty? ? [media] : []
+    alts = ProjectNameStruct.getprop(res, "alternatives")
+    (alts.is_a?(Array) ? alts : []).each do |alt|
+      m = ProjectNameStruct.getprop(alt, "media")
+      types << m if m.is_a?(String) && !m.empty?
+    end
+    types
+  end
+
+  # The declared type a call names with ctrl.accept, in its declared spelling.
+  def self.chosen_media(point, accept)
+    want = accept.to_s.strip.downcase
+    declared_media(point).find { |media| want == media.downcase }
+  end
+
   def self.accept_of(point)
-    res = VoxgigStruct.getprop(point, "response")
-    media = VoxgigStruct.getprop(res, "media")
+    res = ProjectNameStruct.getprop(point, "response")
+    media = ProjectNameStruct.getprop(res, "media")
     return nil unless media.is_a?(String) && !media.empty?
-    return media if VoxgigStruct.getprop(res, "kind") == "json"
-    alts = VoxgigStruct.getprop(res, "alternatives")
+    return media if ProjectNameStruct.getprop(res, "kind") == "json"
+    alts = ProjectNameStruct.getprop(res, "alternatives")
     types = [media]
     (alts.is_a?(Array) ? alts : []).each do |alt|
-      m = VoxgigStruct.getprop(alt, "media")
+      m = ProjectNameStruct.getprop(alt, "media")
       types << m if m.is_a?(String) && !m.empty?
     end
     types.join(", ")
   end
 
   def self.raw_request?(point)
-    VoxgigStruct.getpath(point, "body.kind") == "raw"
+    ProjectNameStruct.getpath(point, "body.kind") == "raw"
   end
 
   def self.json_request?(point)
-    VoxgigStruct.getpath(point, "body.kind") == "json"
+    ProjectNameStruct.getpath(point, "body.kind") == "json"
   end
 
   # Bytes or a stream go as given. A hash or an array is JSON, and so is a
   # scalar on a point that declares a JSON body.
   def self.request_body(point, body)
     return body if body.respond_to?(:read) || (body.is_a?(String) && body.encoding == Encoding::BINARY)
-    return VoxgigStruct.jsonify(body) if VoxgigStruct.isnode(body) || json_request?(point)
+    return ProjectNameStruct.jsonify(body) if ProjectNameStruct.isnode(body) || json_request?(point)
     body
   end
 
@@ -76,9 +95,9 @@ module ProjectNameUtilities
     accept = accept_of(point)
     headers["accept"] = accept if accept && !header?(headers, "accept")
 
-    body = VoxgigStruct.getprop(point, "body")
-    kind = VoxgigStruct.getprop(body, "kind")
-    media = VoxgigStruct.getprop(body, "media")
+    body = ProjectNameStruct.getprop(point, "body")
+    kind = ProjectNameStruct.getprop(body, "kind")
+    media = ProjectNameStruct.getprop(body, "media")
     if (kind == "raw" || kind == "json") && media.is_a?(String) && !media.empty?
       headers.delete_if { |k, v| k.is_a?(String) && k.downcase == "content-type" && json_media?(v) }
       headers["content-type"] = media unless header?(headers, "content-type")

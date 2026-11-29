@@ -99,7 +99,7 @@ module ProjectNameFeatureHarness
     end
 
     def options_map
-      out = VoxgigStruct.clone(@options)
+      out = ProjectNameStruct.clone(@options)
       out.is_a?(Hash) ? out : {}
     end
   end
@@ -234,7 +234,7 @@ module ProjectNameFeatureHarness
       q = spec.query || {}
       keys = q.keys.select { |k| !q[k].nil? }.sort
       qs = keys.map { |k|
-        "#{VoxgigStruct.escurl(k.to_s)}=#{VoxgigStruct.escurl(q[k].to_s)}"
+        "#{ProjectNameStruct.escurl(k.to_s)}=#{ProjectNameStruct.escurl(q[k].to_s)}"
       }.join("&")
       "#{spec.base}#{spec.path}#{qs.empty? ? '' : '?' + qs}"
     end

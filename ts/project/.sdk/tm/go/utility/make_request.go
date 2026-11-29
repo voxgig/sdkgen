@@ -1,6 +1,10 @@
 package utility
 
-import "GOMODULE/core"
+import (
+	"context"
+
+	"GOMODULE/core"
+)
 
 func makeRequestUtil(ctx *core.Context) (*core.Response, error) {
 	if ctx.Out["request"] != nil {
@@ -36,9 +40,17 @@ func makeRequestUtil(ctx *core.Context) (*core.Response, error) {
 	spec.Step = "prerequest"
 
 	url, _ := fetchdef["url"].(string)
-	fetched, fetchErr := utility.Fetcher(ctx, url, fetchdef)
+	var fetched any
+	var fetchErr error
+	if aborted(ctx) {
+		fetchErr = context.Canceled
+	} else {
+		fetched, fetchErr = utility.Fetcher(ctx, url, fetchdef)
+	}
 
-	if fetchErr != nil {
+	if fetchErr != nil && aborted(ctx) {
+		response.Err = ctx.MakeError("request_aborted", "request aborted")
+	} else if fetchErr != nil {
 		response.Err = fetchErr
 	} else if fetched == nil {
 		response = core.NewResponse(map[string]any{
@@ -56,4 +68,10 @@ func makeRequestUtil(ctx *core.Context) (*core.Response, error) {
 	ctx.Response = response
 
 	return response, nil
+}
+
+// A request that failed once its signal was cancelled failed because of it,
+// whatever the transport returned for it.
+func aborted(ctx *core.Context) bool {
+	return ctx.Ctrl != nil && ctx.Ctrl.Signal != nil && ctx.Ctrl.Signal.Err() != nil
 }

@@ -47,6 +47,38 @@ func foptSleep(_ options: VMap?) -> (Int) -> Void {
   return { ms in if ms > 0 { Thread.sleep(forTimeInterval: Double(ms) / 1000.0) } }
 }
 
+// fsignal is the caller's cancellation, carried to the transport as
+// fetchdef "signal".
+func fsignal(_ fetchdef: VMap?) -> (() -> Bool)? {
+  return gp(fetchdef, "signal").asNative as? () -> Bool
+}
+
+func fcancelled(_ fetchdef: VMap?) -> Bool {
+  return fsignal(fetchdef)?() == true
+}
+
+// fwait sleeps as foptSleep does, polling the signal; true once it is
+// cancelled. An injected sleep is checked before and after.
+func fwait(_ options: VMap?, _ fetchdef: VMap?, _ ms: Int) -> Bool {
+  guard let signal = fsignal(fetchdef) else {
+    foptSleep(options)(ms)
+    return false
+  }
+  if signal() { return true }
+  if ms <= 0 { return false }
+  if let fn = gp(options, "sleep").asNative as? (Int) -> Void {
+    fn(ms)
+  } else {
+    let end = Date().addingTimeInterval(Double(ms) / 1000.0)
+    while !signal() {
+      let left = end.timeIntervalSinceNow
+      if left <= 0 { break }
+      Thread.sleep(forTimeInterval: Swift.min(left, 0.01))
+    }
+  }
+  return signal()
+}
+
 // FoptNow returns the injectable clock (option "now": () -> Int64, ms),
 // defaulting to the wall clock.
 func foptNow(_ options: VMap?) -> () -> Int64 {

@@ -674,7 +674,7 @@ class PrimaryUtilityTest {
         "-cp", System.getProperty("java.class.path"), PrimaryUtilityTest::class.java.name,
       )
       pb.environment()["VOXGIG_GETONLY_GUARD"] = "TRUE"
-      pb.redirectErrorStream(true)
+      pb.redirectError(ProcessBuilder.Redirect.INHERIT)
       val proc = pb.start()
       val text = proc.inputStream.readAllBytes().toString(Charsets.UTF_8)
       assertEquals(0, proc.waitFor(), text)

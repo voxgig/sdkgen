@@ -219,9 +219,10 @@ function registryNote(model, target) {
             'This package is ' + ('inactive' === state ? 'not' : 'not yet') + ' published to ' + label + '.';
 }
 // The install route for a target not on a registry: `go get <module>@latest`
-// for go, resolved by the proxy from the `go/vX.Y.Z` tag. go-cli, go-mcp and a
-// port with no registry get '', and their README's build steps are the route.
-// A declared registry gets a "not yet on <registry>" pointer to the git tag.
+// for go, resolved by the proxy from the `go/vX.Y.Z` tag, and `go install` for
+// go-cli and go-mcp, whose main package is the module root. A port with no
+// registry gets '', and its README's build steps are the route. A declared
+// registry gets a "not yet on <registry>" pointer to the git tag.
 function vendorCommand(model, target) {
     const { tagsUrl } = repoInfo(model);
     switch (originName(model, target)) {
@@ -231,12 +232,9 @@ function vendorCommand(model, target) {
         // the first cut of this change did.
         case 'go':
             return `go get ${packageName(model, target)}@latest`;
-        // go-cli and go-mcp reach the SDK through `replace => ../go`, and the Go
-        // proxy cannot install a module that needs one. There is no command to
-        // give, so the caller links to the target README's build steps.
         case 'go-cli':
         case 'go-mcp':
-            return '';
+            return `go install ${packageName(model, target)}@latest`;
         default: {
             const reg = registryName(model, target);
             return '' === reg ? '' : `not yet on ${reg} — install from the git tag: ${tagsUrl}`;

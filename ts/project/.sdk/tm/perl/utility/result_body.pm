@@ -24,6 +24,9 @@ $REGISTRY{result_body} = sub {
     && ProjectNameHelpers::rb_truthy($response->{body})) {
     $result->{body} = $response->{json_func}->();
   }
+  if ($result && $response && defined $response->{body} && !ref $response->{body}) {
+    $result->{text} = $response->{body};
+  }
   if ($result && $response && $response->{unreadable}) {
     my $sent = $ctx->{spec} ? $ctx->{spec}{headers} : undef;
     $result->{err} = unreadable_body($ctx, $result->{status}, $result->{headers},

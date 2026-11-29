@@ -34,7 +34,7 @@ typedef struct {
   RatelimitTrack* track;
 } RatelimitState;
 
-static void acquire(RatelimitTrack* t, voxgig_value* options) {
+static bool acquire(RatelimitTrack* t, voxgig_value* options, voxgig_value* fetchdef) {
   double rate = fopt_num(options, "rate", 5.0);
   double burst = fopt_num(options, "burst", rate);
 
@@ -47,22 +47,23 @@ static void acquire(RatelimitTrack* t, voxgig_value* options) {
   t->tokens = (burst < refilled ? burst : refilled) - 1.0;
 
   if (t->tokens >= 0.0) {
-    return;
+    return false;
   }
 
   int64_t wait_ms = (int64_t)ceil((-t->tokens / rate) * 1000.0);
   t->throttled += 1;
   t->wait_ms += wait_ms;
 
-  if (wait_ms > 0) {
-    fopt_sleep_call(options, wait_ms);
-  }
+  return fwait(options, fetchdef, wait_ms);
 }
 
 static voxgig_value* ratelimit_fetch(Fetcher* self, Context* ctx, const char* url,
                                      voxgig_value* fetchdef, PNError** err) {
   RatelimitState* st = (RatelimitState*)self->state;
-  acquire(st->track, st->options);
+  if (acquire(st->track, st->options, fetchdef)) {
+    *err = context_make_error(ctx, "request_aborted", "request aborted");
+    return NULL;
+  }
   return st->inner->fn(st->inner, ctx, url, fetchdef, err);
 }
 

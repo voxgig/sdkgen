@@ -8,7 +8,7 @@ module ProjectNameUtilities
     return "", ctx.make_error("url_no_spec", "Expected context spec property to be defined.") unless spec
     return "", ctx.make_error("url_no_result", "Expected context result property to be defined.") unless result
 
-    url = VoxgigStruct.join([spec.base, spec.prefix, spec.path, spec.suffix], "/", true)
+    url = ProjectNameStruct.join([spec.base, spec.prefix, spec.path, spec.suffix], "/", true)
     resmatch = {}
 
     # Sent with the request, never recorded as the entity's match.
@@ -16,7 +16,7 @@ module ProjectNameUtilities
 
     # A route ending in a slash keeps it, as defined or as passed to direct(), for
     # Django, and a host with no path takes /, or luasocket reads a query as the host.
-    orig = ctx.point ? VoxgigStruct.getprop(ctx.point, "orig") : nil
+    orig = ctx.point ? ProjectNameStruct.getprop(ctx.point, "orig") : nil
     slashed = (orig.is_a?(String) && orig.end_with?("/")) ||
       (spec.path.is_a?(String) && spec.path.end_with?("/"))
     if slashed && spec.suffix.to_s.empty? && !url.end_with?("/")
@@ -25,7 +25,7 @@ module ProjectNameUtilities
     authority = url.index("://")
     url += "/" if authority && 0 < authority && url[(authority + 3)..] !~ %r{[/?#]}
 
-    param_items = VoxgigStruct.items(spec.params)
+    param_items = ProjectNameStruct.items(spec.params)
     if param_items
       param_items.each do |item|
         key = item[0]
@@ -37,7 +37,7 @@ module ProjectNameUtilities
           if [".", ".."].include?(val_str)
             return "", ctx.make_error("url_param_invalid", "URL path parameter #{key} cannot be \"#{val_str}\".")
           end
-          encoded = VoxgigStruct.escurl(val_str)
+          encoded = ProjectNameStruct.escurl(val_str)
           url = url.gsub(placeholder, encoded)
           resmatch[key] = val
         end
@@ -55,14 +55,14 @@ module ProjectNameUtilities
 
     # Append query string from spec.query.
     qsep = "?"
-    query_items = VoxgigStruct.items(spec.respond_to?(:query) ? spec.query : nil)
+    query_items = ProjectNameStruct.items(spec.respond_to?(:query) ? spec.query : nil)
     if query_items
       query_items.each do |item|
         key = item[0]
         val = item[1]
         if val && key.is_a?(String)
           val_str = val.is_a?(String) ? val : val.to_s
-          url += qsep + VoxgigStruct.escurl(key) + "=" + VoxgigStruct.escurl(val_str)
+          url += qsep + ProjectNameStruct.escurl(key) + "=" + ProjectNameStruct.escurl(val_str)
           qsep = "&"
           resmatch[key] = val unless authquery.include?(key)
         end

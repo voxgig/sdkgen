@@ -47,14 +47,19 @@ are installed (\`make TLS=openssl\` insists on it), and a program linking
 \`libsdk.a\` links what \`make -s ldlibs\` prints. The server's certificate is
 verified against the system's trust store and its name against the host, and
 nothing turns that off. A build made with \`TLS=none\` links no TLS library and
-refuses every \`https://\` request. Two environment variables change what is
-trusted:
+refuses every \`https://\` request. The \`tls\` client option changes what is
+trusted, for a local service with a self-signed certificate:
 
-- \`${env}_CA_BUNDLE\` names a PEM file of roots added to the system's.
-- \`${env}_TLS_PIN\` is the SHA-256 fingerprint of the one certificate to trust
-  in place of any store, for a local service with a self-signed certificate.
+- \`tls.fingerprint\` is the SHA-256 fingerprint of the one certificate to
+  trust in place of any store, bare or colon-paired.
   \`openssl x509 -noout -fingerprint -sha256 -in cert.pem\` prints it, and the
   host name is still checked against that certificate.
+- \`tls.ca\` is PEM text, the only authority trusted; with a fingerprint
+  beside it, both must hold.
+
+Where the option sets neither, two environment variables do:
+\`${env}_CA_BUNDLE\` names a PEM file of roots added to the system's, and
+\`${env}_TLS_PIN\` is a fingerprint, as \`tls.fingerprint\` is.
 ${proxy ? `
 With the \`proxy\` feature, a request goes through its \`http://\` proxy, and an
 \`https://\` request through a \`CONNECT\` tunnel to it.

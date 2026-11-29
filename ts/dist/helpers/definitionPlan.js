@@ -19,8 +19,8 @@ function definitionPlan(ctx$) {
     const plan = [];
     const unchecked = false === model?.main?.[apidef_1.KIT]?.config?.auth?.active ||
         false === model?.main?.[apidef_1.KIT]?.info?.auth;
-    // A generated SDK sends one credential, under the scheme apidef chose for it.
-    const own = model?.main?.[apidef_1.KIT]?.info?.security?.scheme;
+    // A generated SDK sends one credential, under the scheme its placement meets.
+    const own = (0, utility_1.resolveAuthScheme)(model);
     // Where prepareAuth puts any key, though LearnWorlds declares no scheme (and
     // its header as a parameter) and open-meteo applies its query key nowhere.
     const ownHeader = !(0, utility_1.isAuthSuppressed)(model) && 'header' === (0, utility_1.resolveAuthIn)(model) ?

@@ -1,6 +1,7 @@
 package feature
 
 import (
+	"context"
 	"math"
 	"sync"
 
@@ -47,15 +48,15 @@ func (f *RatelimitFeature) Init(ctx *core.Context, options map[string]any) {
 	inner := ctx.Utility.Fetcher
 
 	ctx.Utility.Fetcher = func(ctx2 *core.Context, url string, fetchdef map[string]any) (any, error) {
-		f.acquire()
+		if err := f.acquire(fsignal(fetchdef)); err != nil {
+			return nil, err
+		}
 		return inner(ctx2, url, fetchdef)
 	}
 }
 
-func (f *RatelimitFeature) acquire() {
-	if waitMs := f.reserve(); waitMs > 0 {
-		foptSleep(f.options)(waitMs)
-	}
+func (f *RatelimitFeature) acquire(signal context.Context) error {
+	return fwait(f.options, signal, f.reserve())
 }
 
 // reserve refills the bucket and takes this call's token under the lock,

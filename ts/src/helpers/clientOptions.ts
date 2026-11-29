@@ -24,6 +24,7 @@ const DOCUMENTED: [string, OptionKind, string][] = [
   ['feature', 'map', 'Feature activation flags.'],
   ['extend', 'list', 'Additional feature instances to load.'],
   ['system', 'map', 'System overrides, such as a custom fetch function.'],
+  ['tls', 'map', 'Trust for the transport\'s TLS: `fingerprint`, the server certificate\'s SHA-256, bare or colon-paired, or `ca`, a PEM trusted as the authority. Verification stays on.'],
 ]
 
 

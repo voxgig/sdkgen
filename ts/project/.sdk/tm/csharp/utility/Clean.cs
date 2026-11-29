@@ -271,7 +271,7 @@ public static partial class SdkUtility
         {
             bodies.Add(new CleanBinaryBody
             {
-                Live = Known(response.Body), Type = "" == type ? null : type,
+                Live = Known(response.Body, ctx!.Result?.Text), Type = "" == type ? null : type,
             });
         }
 

@@ -74,6 +74,10 @@ defmodule ProjectName.Context do
         if ac != nil, do: S.setprop(ctrl, "actor", ac)
         pg = S.getprop(ctrl_raw, "paging")
         if S.ismap(pg), do: S.setprop(ctrl, "paging", pg)
+        sg = S.getprop(ctrl_raw, "signal")
+        if is_function(sg, 0), do: S.setprop(ctrl, "signal", sg)
+        acc = S.getprop(ctrl_raw, "accept")
+        if is_binary(acc), do: S.setprop(ctrl, "accept", acc)
         S.setprop(ctx, "ctrl", ctrl)
 
       basectx != nil and bp.("ctrl") != nil and gp.("opname") == nil ->

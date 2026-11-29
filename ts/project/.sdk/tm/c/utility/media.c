@@ -7,6 +7,7 @@
 #include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 static bool ieq_n(const char* s, size_t n, const char* lit) {
   if (strlen(lit) != n) return false;
@@ -53,6 +54,36 @@ char* media_accept_of(voxgig_value* point) {
     }
   }
   return out;
+}
+
+voxgig_value* media_declared(voxgig_value* point) {
+  voxgig_value* res = getp(point, "response");
+  voxgig_value* out = voxgig_new_list();
+  const char* media = get_str(res, "media");
+  if (NULL != media && '\0' != *media) voxgig_list_push(voxgig_as_list(out), voxgig_new_string(media));
+  voxgig_value* alts = getp(res, "alternatives");
+  voxgig_list* al = v_is_list(alts) ? voxgig_as_list(alts) : NULL;
+  for (size_t i = 0; NULL != al && i < al->len; i++) {
+    const char* m = get_str(al->items[i], "media");
+    if (NULL != m && '\0' != *m) voxgig_list_push(voxgig_as_list(out), voxgig_new_string(m));
+  }
+  return out;
+}
+
+const char* media_chosen(voxgig_value* point, const char* accept) {
+  while (' ' == *accept || '\t' == *accept) accept++;
+  size_t n = strlen(accept);
+  while (0 < n && (' ' == accept[n - 1] || '\t' == accept[n - 1])) n--;
+  voxgig_value* res = getp(point, "response");
+  const char* media = get_str(res, "media");
+  if (NULL != media && strlen(media) == n && 0 == strncasecmp(media, accept, n)) return media;
+  voxgig_value* alts = getp(res, "alternatives");
+  voxgig_list* al = v_is_list(alts) ? voxgig_as_list(alts) : NULL;
+  for (size_t i = 0; NULL != al && i < al->len; i++) {
+    const char* m = get_str(al->items[i], "media");
+    if (NULL != m && strlen(m) == n && 0 == strncasecmp(m, accept, n)) return m;
+  }
+  return NULL;
 }
 
 bool media_is_raw_request(voxgig_value* point) {

@@ -49,7 +49,7 @@ class ProjectNamePagingFeature < ProjectNameBaseFeature
     # GraphQL paginates through operation VARIABLES, not the query string.
     # This hook runs after make_spec, so spec.body already holds the
     # { query, variables } envelope, and before make_fetch_def serialises it.
-    if "graphql" == VoxgigStruct.getprop(ctx.point, "kind")
+    if "graphql" == ProjectNameStruct.getprop(ctx.point, "kind")
       _graphql_pre_request(ctx, paging)
       return
     end
@@ -88,10 +88,10 @@ class ProjectNamePagingFeature < ProjectNameBaseFeature
     # Only bind variables the operation actually declares, or the server
     # rejects the document.
     declared = {}
-    varlist = VoxgigStruct.getpath(ctx.point, "graphql.vars")
+    varlist = ProjectNameStruct.getpath(ctx.point, "graphql.vars")
     if varlist.is_a?(Array)
       varlist.each do |v|
-        name = VoxgigStruct.getprop(v, "name")
+        name = ProjectNameStruct.getprop(v, "name")
         declared[name] = true unless name.nil?
       end
     end
@@ -130,26 +130,26 @@ class ProjectNamePagingFeature < ProjectNameBaseFeature
 
     # Relay connections carry the cursor in pageInfo, at the path the model
     # recorded for this op.
-    page = VoxgigStruct.getpath(ctx.point, "graphql.page")
+    page = ProjectNameStruct.getpath(ctx.point, "graphql.page")
     if page.is_a?(Hash) && body.is_a?(Hash)
       # `connpath` locates the connection object inside the response envelope
       # (data.<field>); the cursor/more paths are relative to it.
       connpath = page["connpath"]
       conn = body
       if connpath.is_a?(String) && "" != connpath
-        sub = VoxgigStruct.getpath(body, connpath)
+        sub = ProjectNameStruct.getpath(body, connpath)
         conn = sub unless sub.nil?
       end
 
       cursorpath = page["cursor"]
       if cursorpath.is_a?(String) && "" != cursorpath
-        cursor = VoxgigStruct.getpath(conn, cursorpath)
+        cursor = ProjectNameStruct.getpath(conn, cursorpath)
         paging["cursor"] = cursor unless cursor.nil?
       end
 
       morepath = page["more"]
       if morepath.is_a?(String) && "" != morepath
-        more = VoxgigStruct.getpath(conn, morepath)
+        more = ProjectNameStruct.getpath(conn, morepath)
         if more == true || more == false
           paging["hasMore"] = more
           explicit_more = true

@@ -63,7 +63,7 @@ public class NetsimFeature : BaseFeature
         // Total outage: every call fails at the transport level.
         if (FoptBool(opts, "offline", false))
         {
-            SleepMs(PickLatency());
+            SleepMs(ctx, fetchdef, PickLatency());
             applied["offline"] = true;
             Track(ctx, applied);
             throw ctx.MakeError("netsim_offline",
@@ -73,7 +73,7 @@ public class NetsimFeature : BaseFeature
         // Connection-level errors for the first N calls (e.g. ECONNRESET).
         if (call <= FoptInt(opts, "errorTimes", 0))
         {
-            SleepMs(PickLatency());
+            SleepMs(ctx, fetchdef, PickLatency());
             applied["error"] = true;
             Track(ctx, applied);
             throw ctx.MakeError("netsim_conn",
@@ -83,7 +83,7 @@ public class NetsimFeature : BaseFeature
         // Rate-limit responses (HTTP 429 + Retry-After) for the first N calls.
         if (call <= FoptInt(opts, "rateLimitTimes", 0))
         {
-            SleepMs(PickLatency());
+            SleepMs(ctx, fetchdef, PickLatency());
             applied["rateLimited"] = true;
             Track(ctx, applied);
             return Respond(429, null, new Dictionary<string, object?>
@@ -106,7 +106,7 @@ public class NetsimFeature : BaseFeature
         var failByRate = failRate > 0 && Rand() < failRate;
         if (failByCount || failByEvery || failByRate)
         {
-            SleepMs(PickLatency());
+            SleepMs(ctx, fetchdef, PickLatency());
             applied["failStatus"] = failStatus;
             Track(ctx, applied);
             return Respond(failStatus, null, new Dictionary<string, object?>
@@ -119,7 +119,7 @@ public class NetsimFeature : BaseFeature
         var latency = PickLatency();
         applied["latency"] = latency;
         Track(ctx, applied);
-        SleepMs(latency);
+        SleepMs(ctx, fetchdef, latency);
         return inner(ctx, url, fetchdef);
     }
 
@@ -145,13 +145,12 @@ public class NetsimFeature : BaseFeature
         return fixedMs < 0 ? 0 : fixedMs;
     }
 
-    private void SleepMs(int ms)
+    private void SleepMs(Context ctx, Dictionary<string, object?> fetchdef, int ms)
     {
-        if (ms <= 0)
+        if (FWait(_options, fetchdef, ms))
         {
-            return;
+            throw ctx.MakeError("request_aborted", "request aborted");
         }
-        FoptSleep(_options)(ms);
     }
 
     // Rand yields a deterministic 0..1 pseudo-random via a linear

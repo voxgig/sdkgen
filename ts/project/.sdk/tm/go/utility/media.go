@@ -19,6 +19,34 @@ func IsJSONMedia(media string) bool {
 }
 
 // The declared JSON type alone, else every declared type in model order; "" without a body.
+// Every response type a point declares, in model order.
+func declaredMedia(point map[string]any) []string {
+	res := vs.GetProp(point, "response")
+	types := []string{}
+	if media, ok := vs.GetProp(res, "media").(string); ok && "" != media {
+		types = append(types, media)
+	}
+	if alts, ok := vs.GetProp(res, "alternatives").([]any); ok {
+		for _, alt := range alts {
+			if m, ok := vs.GetProp(alt, "media").(string); ok && "" != m {
+				types = append(types, m)
+			}
+		}
+	}
+	return types
+}
+
+// The declared type a call names with ctrl.accept, in its declared spelling.
+func chosenMedia(point map[string]any, accept string) string {
+	want := strings.ToLower(strings.TrimSpace(accept))
+	for _, media := range declaredMedia(point) {
+		if want == strings.ToLower(media) {
+			return media
+		}
+	}
+	return ""
+}
+
 func acceptOf(point map[string]any) string {
 	res := vs.GetProp(point, "response")
 	media, _ := vs.GetProp(res, "media").(string)

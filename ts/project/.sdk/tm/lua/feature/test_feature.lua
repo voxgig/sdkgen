@@ -269,17 +269,8 @@ function TestFeature:make_netsim(net, inner)
     return min + math.floor((max - min) / 2)
   end
 
-  local function sleep(ms)
-    if ms == nil or ms <= 0 then
-      return
-    end
-    if type(net["sleep"]) == "function" then
-      net["sleep"](ms)
-      return
-    end
-    -- Portable stdlib-only wait: spin on the CPU clock.
-    local target = os.clock() + (ms / 1000)
-    while os.clock() < target do end
+  local function sleep(ms, fetchdef)
+    return test_self:_wait(ms, net["sleep"], fetchdef)
   end
 
   return function(fctx, fullurl, fetchdef)
@@ -287,19 +278,25 @@ function TestFeature:make_netsim(net, inner)
     local call = test_self._netcalls
 
     if net["offline"] == true then
-      sleep(pick_latency())
+      if sleep(pick_latency(), fetchdef) then
+        return nil, test_self:_aborted(fctx)
+      end
       return nil, fctx:make_error("netsim_offline",
         'Simulated network offline (URL was: "' .. fullurl .. '")')
     end
 
     if call <= math.floor(tonumber(net["errorTimes"]) or 0) then
-      sleep(pick_latency())
+      if sleep(pick_latency(), fetchdef) then
+        return nil, test_self:_aborted(fctx)
+      end
       return nil, fctx:make_error("netsim_conn",
         "Simulated connection error (call " .. call .. ")")
     end
 
     if call <= math.floor(tonumber(net["failTimes"]) or 0) then
-      sleep(pick_latency())
+      if sleep(pick_latency(), fetchdef) then
+        return nil, test_self:_aborted(fctx)
+      end
       local status = net["failStatus"] == nil and 503 or net["failStatus"]
       return {
         status = status,
@@ -310,7 +307,9 @@ function TestFeature:make_netsim(net, inner)
       }, nil
     end
 
-    sleep(pick_latency())
+    if sleep(pick_latency(), fetchdef) then
+      return nil, test_self:_aborted(fctx)
+    end
     return inner(fctx, fullurl, fetchdef)
   end
 end

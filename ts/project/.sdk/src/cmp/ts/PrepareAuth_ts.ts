@@ -38,6 +38,7 @@ function render(spec: {
   const head = `
 import { Context, Spec } from '../types'
 ` + ('cookie' === spec.where && !spec.suppressed ? `import { cookieKeep } from './PrepareHeadersUtility'
+` : '') + ('header' === spec.where && !spec.suppressed ? `import { callArgs } from './ParamUtility'
 ` : '') + `
 `
 
@@ -99,7 +100,7 @@ function prepareAuth(ctx: Context): Spec | Error {
   const ${target(spec.where)} = spec.${target(spec.where)}
 ${cookieHelper(spec.where)}
   const options = client.options()
-
+${ownHeader(spec.where)}
   // Public APIs that need no auth omit the options.auth block entirely.
   if (null == options.auth) {
     ${clear(spec.where, 'CRED_name')}
@@ -162,6 +163,24 @@ ${place(spec.where, 'name')}
 export {
   prepareAuth
 }
+`
+}
+
+
+function ownHeader(where: string): string {
+  if ('header' !== where) {
+    return ''
+  }
+
+  return `
+  const named = [CRED_name, credName(options.auth?.name)]
+  const own = callArgs(ctx, 'header')
+    .filter((arg) => null != arg.val && named.includes(arg.wire.toLowerCase()))
+  if (0 < own.length) {
+    // A redirect to another origin drops what the registry knows.
+    for (const arg of own) utility.cleanAdd(ctx, struct.stringify(arg.val))
+    return spec
+  }
 `
 }
 

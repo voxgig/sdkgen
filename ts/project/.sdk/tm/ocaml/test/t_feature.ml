@@ -112,6 +112,34 @@ let () =
         ignore (op h ~op:"load" ()); check_int "calls" (List.length !calls) 1)
   end;
 
+  (* ---------------- cancel ---------------- *)
+  (* A signal set during a wait ends the call as request_aborted, and no
+     further attempt is made. The SDK has no clock of its own to wait on, so
+     an injected sleep is where the caller cancels. *)
+  let cancelling () =
+    let flag = ref false in
+    (flag, jo [("signal", vfunc0 (fun () -> Bool !flag))]) in
+  let sets flag = vfunc1 (fun _ -> flag := true; Noval) in
+  if has_feature "retry" then
+    test "cancel.retry_backoff" (fun () ->
+        let (flag, ctrl) = cancelling () in
+        let (srv, calls) = recording_server ~reply:(fun _ _ -> (make_response 503 Noval, None)) () in
+        let h = make_client ~server:srv [("retry", jo [("retries", Num 3.); ("minDelay", Num 20000.);
+                                                       ("jitter", Bool false); ("sleep", sets flag)])] in
+        check_str "code" (err_code (op h ~op:"load" ~ctrl ())) "request_aborted";
+        check_int "calls" (List.length !calls) 1);
+  if has_feature "netsim" then
+    test "cancel.netsim_latency" (fun () ->
+        let (flag, ctrl) = cancelling () in
+        let h = make_client [("netsim", jo [("latency", Num 20000.); ("sleep", sets flag)])] in
+        check_str "code" (err_code (op h ~op:"load" ~ctrl ())) "request_aborted");
+  if has_feature "ratelimit" then
+    test "cancel.ratelimit_wait" (fun () ->
+        let (flag, ctrl) = cancelling () in
+        let h = make_client [("ratelimit", jo [("rate", Num 0.05); ("burst", Num 1.); ("sleep", sets flag)])] in
+        check "first" (op h ~op:"load" ()).or_ok;
+        check_str "code" (err_code (op h ~op:"load" ~ctrl ())) "request_aborted");
+
   (* ---------------- timeout ---------------- *)
   if has_feature "timeout" then begin
     test "timeout.slow_times_out" (fun () ->

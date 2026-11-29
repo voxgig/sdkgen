@@ -50,7 +50,7 @@ class NetsimFeature : BaseFeature("netsim", "0.0.1", true) {
 
     // Total outage: every call fails at the transport level.
     if (FeatureOptions.foptBool(opts, "offline", false)) {
-      sleep(pickLatency())
+      sleep(ctx, fetchdef, pickLatency())
       appliedRec["offline"] = true
       track(ctx, appliedRec)
       throw ctx.makeError("netsim_offline", "Simulated network offline (URL was: \"$url\")")
@@ -58,7 +58,7 @@ class NetsimFeature : BaseFeature("netsim", "0.0.1", true) {
 
     // Connection-level errors for the first N calls (e.g. ECONNRESET).
     if (call <= FeatureOptions.foptInt(opts, "errorTimes", 0)) {
-      sleep(pickLatency())
+      sleep(ctx, fetchdef, pickLatency())
       appliedRec["error"] = true
       track(ctx, appliedRec)
       throw ctx.makeError("netsim_conn", "Simulated connection error (call $call)")
@@ -66,7 +66,7 @@ class NetsimFeature : BaseFeature("netsim", "0.0.1", true) {
 
     // Rate-limit responses (HTTP 429 + Retry-After) for the first N calls.
     if (call <= FeatureOptions.foptInt(opts, "rateLimitTimes", 0)) {
-      sleep(pickLatency())
+      sleep(ctx, fetchdef, pickLatency())
       appliedRec["rateLimited"] = true
       track(ctx, appliedRec)
       val extra = linkedMapOf<String, Any?>()
@@ -86,7 +86,7 @@ class NetsimFeature : BaseFeature("netsim", "0.0.1", true) {
     val failRate = FeatureOptions.foptNum(opts, "failRate", 0.0)
     val failByRate = failRate > 0 && rand() < failRate
     if (failByCount || failByEvery || failByRate) {
-      sleep(pickLatency())
+      sleep(ctx, fetchdef, pickLatency())
       appliedRec["failStatus"] = failStatus
       track(ctx, appliedRec)
       val extra = linkedMapOf<String, Any?>()
@@ -98,7 +98,7 @@ class NetsimFeature : BaseFeature("netsim", "0.0.1", true) {
     val latency = pickLatency()
     appliedRec["latency"] = latency
     track(ctx, appliedRec)
-    sleep(latency)
+    sleep(ctx, fetchdef, latency)
     return inner(ctx, url, fetchdef)
   }
 
@@ -121,11 +121,10 @@ class NetsimFeature : BaseFeature("netsim", "0.0.1", true) {
     return if (fixed < 0) 0 else fixed
   }
 
-  private fun sleep(ms: Int) {
-    if (ms <= 0) {
-      return
+  private fun sleep(ctx: Context, fetchdef: MutableMap<String, Any?>, ms: Int) {
+    if (FeatureOptions.fwait(this.options, fetchdef, ms)) {
+      throw ctx.makeError("request_aborted", "request aborted")
     }
-    FeatureOptions.foptSleep(this.options).accept(ms)
   }
 
   // rand yields a deterministic 0..1 pseudo-random via a linear congruential

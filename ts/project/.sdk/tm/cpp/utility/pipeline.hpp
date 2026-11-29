@@ -324,6 +324,7 @@ inline bool cleanIsRequestBody(const CleanBinary& bin, const std::string& text) 
   return nullptr != given && given->is_string() && given->as_string() == text;
 }
 
+// The response's body, and the result's text read from it.
 inline bool cleanIsResponseBody(const CleanBinary& bin, const std::string& text) {
   return bin.response && bin.response->body.is_string() && bin.response->body.as_string() == text;
 }
@@ -684,7 +685,8 @@ inline Value fetcher(CtxPtr ctx, const std::string& fullurl, const Value& fetchd
   if (is_nullish(sysFetch)) {
     if (SdkErrorPtr refused = getOnlyRefusal(ctx, fullurl, fetchdef)) throw refused;
     // No live HTTP transport is built into the generated C++ SDK; supply a
-    // system.fetch callable for live requests.
+    // system.fetch callable for live requests. So nothing here can honour the
+    // tls option: the options carry it, and a supplied fetch reads it there.
     throw ctx->makeError("fetch_no_transport",
         "live HTTP transport not available; provide options.system.fetch");
   }
@@ -713,6 +715,7 @@ inline Value makeFetchDef(CtxPtr ctx) {
   map_put(fetchdef, "url", Value(url));
   map_put(fetchdef, "method", Value(spec->method));
   map_put(fetchdef, "headers", spec->headers);
+  if (ctx->ctrl && ctx->ctrl->signal.is_injector()) map_put(fetchdef, "signal", ctx->ctrl->signal);
 
   // A map or a list is JSON, and so is a scalar on a point that declares a
   // JSON body. Anything else goes as given.
@@ -940,6 +943,30 @@ inline Value makePoint(CtxPtr ctx) {
       // the chosen point's $action and would wave the request through
       // whenever the fallback lands on the action point itself.
       Value unmatchedAction = getp(reqselector, "$action", Value(nullptr));
+      bool acting = false;
+      std::vector<std::string> missing;
+      for (size_t i = 0; !unmatchedAction.is_null() && i < op->points.size(); i++) {
+        Value candSelect = Helpers::toMapAny(getp(op->points[i], "select"));
+        if (unmatchedAction != getp(candSelect, "$action", Value(nullptr))) continue;
+        acting = true;
+        Value exist = getp(candSelect, "exist");
+        if (!exist.is_list()) continue;
+        for (const auto& ek : *exist.as_list()) {
+          std::string key = ek.is_string() ? ek.as_string() : Struct::stringify(ek);
+          if (getp(reqselector, key, Value(nullptr)).is_null() &&
+              getp(selector, key, Value(nullptr)).is_null() &&
+              std::find(missing.begin(), missing.end(), key) == missing.end()) {
+            missing.push_back(key);
+          }
+        }
+      }
+      if (acting) {
+        std::string names;
+        for (size_t i = 0; i < missing.size(); i++) names += (0 < i ? ", " : "") + missing[i];
+        throw ctx->makeError("point_no_match",
+            "Operation \"" + op->name + "\" action \"" + Struct::stringify(unmatchedAction) +
+            "\" has no endpoint whose required fields are all given (missing: " + names + ").");
+      }
       if (!unmatchedAction.is_null()) {
         throw ctx->makeError("point_action_invalid",
             "Operation \"" + op->name + "\" action \"" +
@@ -1155,6 +1182,10 @@ inline bool graphqlErrors(CtxPtr ctx) {
 
 // ---- makeSpec ---------------------------------------------------------
 
+inline std::vector<std::string> declaredMedia(const Value& point);
+inline std::string chosenMedia(const Value& point, const std::string& accept);
+inline std::string mediaLower(std::string s);
+
 inline SpecPtr makeSpec(CtxPtr ctx) {
   // A PreSpec feature hook (e.g. validate) may short-circuit by storing an
   // error; surface it before the request is built, the same way makePoint
@@ -1196,6 +1227,25 @@ inline SpecPtr makeSpec(CtxPtr ctx) {
   ctx->spec->params = utility->prepareParams(ctx);
   ctx->spec->query = utility->prepareQuery(ctx);
   ctx->spec->headers = utility->prepareHeaders(ctx);
+
+  // A call's accept names one declared response type, and wins over the client's.
+  if (ctx->ctrl && !ctx->ctrl->accept.empty()) {
+    std::string accept = chosenMedia(ctx->point, ctx->ctrl->accept);
+    if (accept.empty()) {
+      std::string declared;
+      for (const auto& media : declaredMedia(ctx->point)) declared += (declared.empty() ? "" : ", ") + media;
+      throw ctx->makeError("spec_accept_undeclared",
+          "Accept \"" + ctx->ctrl->accept + "\" is not a response type operation \"" +
+          (ctx->op ? ctx->op->name : std::string()) + "\" declares (declared: " +
+          (declared.empty() ? "none" : declared) + ").");
+    }
+    Value& headers = ctx->spec->headers;
+    for (const auto& item : Struct::items(headers)) {
+      std::string key = as_str(pair_key(item));
+      if (mediaLower(key) == "accept") headers.as_map()->erase(key);
+    }
+    map_put(headers, "accept", Value(accept));
+  }
 
   if ("graphql" == as_str(getp(ctx->point, "kind"))) {
     // GraphQL addresses one endpoint: no path parts, no query string, and
@@ -1277,12 +1327,17 @@ inline ResponsePtr makeRequest(CtxPtr ctx) {
   Value fetched;
   SdkErrorPtr fetchErr;
   try {
+    if (ctx->ctrl->cancelled()) throw ctx->makeError("request_aborted", "request aborted");
     fetched = utility->fetcher(ctx, url.is_string() ? url.as_string() : "", fetchdef);
   } catch (const SdkErrorPtr& err) {
     fetchErr = err;
   }
 
-  if (fetchErr) {
+  // A request that failed once its signal cancelled failed because of it,
+  // whatever the transport threw for it.
+  if (fetchErr && ctx->ctrl->cancelled()) {
+    response->err = ctx->makeError("request_aborted", "request aborted");
+  } else if (fetchErr) {
     response->err = fetchErr;
   } else if (is_nullish(fetched)) {
     Value resmap = vmap();
@@ -1353,6 +1408,7 @@ inline ResultPtr resultBody(CtxPtr ctx) {
     if (response && response->jsonFunc && !is_nullish(response->body)) {
       result->body = response->jsonFunc();
     }
+    if (response && response->body.is_string()) result->text = response->body;
     if (response && response->unreadable) {
       Value sent = ctx->spec ? ctx->spec->headers : Value::undef();
       result->err = unreadableBody(ctx, result->status, result->headers, response->body, sent,
@@ -1538,6 +1594,33 @@ inline bool isJsonMedia(const Value& v) {
 
 // The declared JSON type alone, else every declared type in the model's
 // order; empty when no success response declares a body.
+// Every response type a point declares, in model order.
+inline std::vector<std::string> declaredMedia(const Value& point) {
+  Value res = getp(point, "response");
+  std::vector<std::string> types;
+  Value media = getp(res, "media");
+  if (media.is_string() && !media.as_string().empty()) types.push_back(media.as_string());
+  Value alts = getp(res, "alternatives");
+  if (alts.is_list()) {
+    for (const auto& alt : *alts.as_list()) {
+      Value m = getp(alt, "media");
+      if (m.is_string() && !m.as_string().empty()) types.push_back(m.as_string());
+    }
+  }
+  return types;
+}
+
+// The declared type a call names with ctrl.accept, in its declared spelling.
+inline std::string chosenMedia(const Value& point, const std::string& accept) {
+  size_t from = accept.find_first_not_of(" \t");
+  size_t to = accept.find_last_not_of(" \t");
+  std::string want = std::string::npos == from ? "" : mediaLower(accept.substr(from, to - from + 1));
+  for (const auto& media : declaredMedia(point)) {
+    if (want == mediaLower(media)) return media;
+  }
+  return "";
+}
+
 inline std::string acceptOf(const Value& point) {
   Value res = getp(point, "response");
   Value media = getp(res, "media");
@@ -1673,6 +1756,22 @@ inline std::vector<CallArg> callArgs(CtxPtr ctx, const std::string& kind) {
     out.push_back({name.as_string(), wire, val});
   }
   return out;
+}
+
+// Whether the call passes a value for a header argument its point declares
+// under either lower-cased name, registering each such value: a redirect to
+// another origin drops what the registry knows. prepare_auth.hpp declares it.
+inline bool callCredential(CtxPtr ctx, const std::string& a, const std::string& b) {
+  bool own = false;
+  for (const auto& arg : callArgs(ctx, "header")) {
+    if (is_nullish(arg.val)) continue;
+    std::string wire = arg.wire;
+    for (auto& c : wire) c = ('A' <= c && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+    if (wire != a && wire != b) continue;
+    cleanAdd(ctx, Value(Struct::stringify(arg.val)));
+    own = true;
+  }
+  return own;
 }
 
 // ---- prepareHeaders ---------------------------------------------------

@@ -49,7 +49,9 @@ class Context(ctxmap: JMap[String, Object], basectx: Context) {
           m.get("throw") match { case t: java.lang.Boolean => ctrl.throwing = t; case _ => }
           m.get("explain") match { case e: JMap[_, _] => ctrl.explain = e.asInstanceOf[JMap[String, Object]]; case _ => }
           m.get("actor") match { case a: String => ctrl.actor = a; case _ => }
+          m.get("accept") match { case a: String => ctrl.accept = a; case _ => }
           m.get("paging") match { case p: JMap[_, _] => ctrl.paging = p.asInstanceOf[JMap[String, Object]]; case _ => }
+          m.get("signal") match { case s: java.util.concurrent.Future[_] => ctrl.signal = s; case _ => }
         case c: Control => ctrl = c
         case _ =>
       }

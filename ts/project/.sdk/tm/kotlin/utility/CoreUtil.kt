@@ -313,7 +313,7 @@ private fun binaryBodies(ctx: Context?, cfg: CleanConfig): List<BinaryBody> {
   val response = ctx?.response
   val type = Response.headerValue(response?.headers, "content-type")
   if (response != null && Response.isBinaryResponse(ctx?.point, type)) {
-    bodies.add(BinaryBody(listOf(response.body).filter(known).filterNotNull(),
+    bodies.add(BinaryBody(listOf(response.body, ctx?.result?.text).filter(known).filterNotNull(),
       type.ifEmpty { null }, false))
   }
 
@@ -643,6 +643,7 @@ fun makeError(ctx: Context, errIn: RuntimeException?): Any? {
   sdkErr.result = clean(ctx, result)
   sdkErr.spec = clean(ctx, spec)
   sdkErr.status = result.status
+  callerCause(ctx, err)?.let { sdkErr.initCause(it) }
 
   ctx.ctrl.err = sdkErr
 

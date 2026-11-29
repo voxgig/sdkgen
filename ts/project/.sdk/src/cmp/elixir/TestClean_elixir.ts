@@ -714,7 +714,7 @@ ${candidates(Name, entity, model)}
           "feature",
           S.jm([
             "secrets", S.jm(["active", false, "name", "ZZNAME-feat123",
-                             "providers", [S.jm(["name", "static", "token", "ZZTOKEN-feat456"])]]),
+                             "providers", S.jt([S.jm(["name", "static", "token", "ZZTOKEN-feat456"])])]),
             "rbac", S.jm(["active", false, "rules", S.jm(["zztoken.load", "PLAINRULE-k7j5h3g1"])]),
             "test", S.jm(["active", false, "entity", record])
           ]),

@@ -577,6 +577,33 @@ describe('definitionPlan', () => {
       { pet: null, store: api, either: api })
   })
 
+  // Hanko lists its cookie first and a bearer token beside it; the project
+  // sends the bearer token, so the operations are checked for that.
+  test('the alternative the configured placement meets is the one checked', () => {
+    const def = { ...DEF, security: undefined,
+      components: { securitySchemes: {
+        CookieAuth: { type: 'apiKey', in: 'cookie', name: 'hanko' },
+        BearerTokenAuth: { type: 'http', scheme: 'bearer' },
+      } },
+      paths: {
+        '/me': { get: { security: [{ CookieAuth: [] }, { BearerTokenAuth: [] }],
+          responses: { '200': { content: { 'application/json': { example: [] } } } } } },
+      } }
+    const info = { security: { scheme: 'CookieAuth', type: 'apiKey', in: 'cookie', name: 'hanko',
+      prefix: '', alternatives: [[{ scheme: 'BearerTokenAuth', type: 'http', in: 'header',
+        name: 'Authorization', prefix: 'Bearer' }]] } }
+    const plan = (config?: any) => definitionPlan({ model: { main: { kit: {
+      info, ...(null == config ? {} : { config }),
+      entity: { me: { name: 'me', id: { field: 'id' }, op: { list: { points: [{ m: 'GET', o: '/me' }] } } } },
+    } } }, meta: { apidef: {
+      operation: (m: string, o: string) => operationFacts(def, { m, o }),
+    } } })[0].auth
+    deepStrictEqual(plan(), [[{ in: 'cookie', name: 'hanko' }]])
+    deepStrictEqual(plan({ auth: { in: 'header', name: 'Authorization', prefix: 'Bearer' } }),
+      [[{ in: 'header', name: 'authorization', scheme: 'bearer' }]])
+    deepStrictEqual(plan({ auth: { in: 'query', name: 'token' } }), [[{ in: 'cookie', name: 'hanko' }]])
+  })
+
   // GitHub writes the example of its page of deployment rule apps as a list
   // of the page's parts, where the schema is an object.
   test('an example that contradicts its schema is no sample', () => {

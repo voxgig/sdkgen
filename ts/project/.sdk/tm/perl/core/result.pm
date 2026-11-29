@@ -33,6 +33,8 @@ sub new {
     status_text => $status_text,
     headers     => (Voxgig::Struct::ismap($h) ? $h : {}),
     body        => ProjectNameHelpers::gp($resmap, 'body'),
+    # The body verbatim, where the transport read it as text.
+    text        => ProjectNameHelpers::gp($resmap, 'text'),
     err         => ProjectNameHelpers::gp($resmap, 'err'),
     resdata     => ProjectNameHelpers::gp($resmap, 'resdata'),
     resmatch    => (Voxgig::Struct::ismap($rm) ? $rm : undef),

@@ -10,6 +10,8 @@ class ProjectNameResult
     public string $status_text;
     public array $headers;
     public mixed $body;
+    // The body verbatim, where the transport read it as text.
+    public ?string $text;
     public mixed $err;
     public mixed $resdata;
     public ?array $resmatch;
@@ -32,6 +34,8 @@ class ProjectNameResult
         $this->headers = is_array($h) ? $h : [];
         $b = \Voxgig\Struct\Struct::getprop($resmap, 'body');
         $this->body = ($b === '__UNDEFINED__') ? null : $b;
+        $t = \Voxgig\Struct\Struct::getprop($resmap, 'text');
+        $this->text = is_string($t) ? $t : null;
         $e = \Voxgig\Struct\Struct::getprop($resmap, 'err');
         $this->err = ($e === '__UNDEFINED__') ? null : $e;
         $rd = \Voxgig\Struct\Struct::getprop($resmap, 'resdata');

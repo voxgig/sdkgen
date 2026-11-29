@@ -43,6 +43,26 @@ func registerAll(u *core.Utility) {
 	u.TransformResponse = transformResponseUtil
 }
 
+// An error the caller's own fetcher returned, which the SDK error keeps as its
+// cause: the caller wrote that code, so it is not cleaned.
+type callerFetchError struct {
+	err error
+}
+
+func (e *callerFetchError) Error() string { return e.err.Error() }
+
+func (e *callerFetchError) Unwrap() error { return e.err }
+
+func callerFetcher(fn core.FetcherFunc) core.FetcherFunc {
+	return func(ctx *core.Context, fullurl string, fetchdef map[string]any) (any, error) {
+		res, err := fn(ctx, fullurl, fetchdef)
+		if _, sdkown := err.(*core.ProjectNameError); nil != err && !sdkown {
+			err = &callerFetchError{err: err}
+		}
+		return res, err
+	}
+}
+
 func overrideUtil(u *core.Utility, key string, val any) bool {
 	switch key {
 	case "clean":
@@ -92,12 +112,12 @@ func overrideUtil(u *core.Utility, key string, val any) bool {
 		}
 	case "fetcher":
 		if fn, ok := val.(core.FetcherFunc); ok {
-			u.Fetcher = fn
+			u.Fetcher = callerFetcher(fn)
 			return true
 		}
 		if fn, ok := val.(func(ctx *core.Context, fullurl string,
 			fetchdef map[string]any) (any, error)); ok {
-			u.Fetcher = fn
+			u.Fetcher = callerFetcher(fn)
 			return true
 		}
 	case "makeFetchDef":

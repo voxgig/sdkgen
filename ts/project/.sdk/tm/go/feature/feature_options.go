@@ -1,6 +1,7 @@
 package feature
 
 import (
+	"context"
 	"encoding/json"
 	"reflect"
 	"strconv"
@@ -203,6 +204,44 @@ func foptSleep(options map[string]any) func(ms int) {
 			time.Sleep(time.Duration(ms) * time.Millisecond)
 		}
 	}
+}
+
+// fsignal is the caller's cancellation, carried to the transport as
+// fetchdef["signal"].
+func fsignal(fetchdef map[string]any) context.Context {
+	if signal, ok := fetchdef["signal"].(context.Context); ok {
+		return signal
+	}
+	return nil
+}
+
+// fwait sleeps as foptSleep does, ending at once with the signal's error when
+// it is cancelled; an injected sleep is checked before and after.
+func fwait(options map[string]any, signal context.Context, ms int) error {
+	if signal != nil && signal.Err() != nil {
+		return signal.Err()
+	}
+	if ms <= 0 {
+		return nil
+	}
+	if fn, ok := options["sleep"].(func(int)); ok || signal == nil {
+		if ok {
+			fn(ms)
+		} else {
+			time.Sleep(time.Duration(ms) * time.Millisecond)
+		}
+	} else {
+		timer := time.NewTimer(time.Duration(ms) * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-signal.Done():
+		}
+	}
+	if signal != nil {
+		return signal.Err()
+	}
+	return nil
 }
 
 // foptNow returns the injectable clock (option "now": func() int64, ms),

@@ -42,15 +42,10 @@ public final class RatelimitFeature: BaseFeature {
     let inner = ctx.utility!.fetcher!
 
     ctx.utility!.fetcher = { ctx2, url, fetchdef in
-      self.acquire()
+      if fwait(self.options, fetchdef, self.reserve()) {
+        throw ctx2.makeError("request_aborted", "request aborted")
+      }
       return try inner(ctx2, url, fetchdef)
-    }
-  }
-
-  private func acquire() {
-    let wait = reserve()
-    if wait > 0 {
-      foptSleep(options)(wait)
     }
   }
 

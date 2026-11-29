@@ -385,7 +385,7 @@ function resolveDeclared(kind, name, actx) {
     const declared = (0, kindCollection_1.kindCollection)(actx.model, kind)?.[name];
     const ref = (0, kind_1.recordedRef)(declared, name) || name;
     try {
-        return (0, resolve_1.resolveSource)(ref, kind, { folder: actx.folder, fs: actx.fs, log: actx.log });
+        return (0, resolve_1.resolveSource)(ref, kind, { folder: actx.folder, fs: actx.fs, log: actx.log, model: actx.model });
     }
     catch (err) {
         actx.log.warn({

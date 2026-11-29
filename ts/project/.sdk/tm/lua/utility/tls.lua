@@ -8,6 +8,8 @@
 -- name is verified, an IP literal as an address; (3) SNI is sent for a name;
 -- (4) PROJECTENV_CA_BUNDLE adds roots beside the system's. Nothing turns this
 -- off: a caller that needs another policy supplies options.system.fetch.
+-- The tls option's ca replaces the store of (1) and (4); its fingerprint
+-- stands in for (1) and (4), and leaves (2) in force with the dates checked.
 
 local M = {}
 
@@ -161,8 +163,58 @@ local function certifies(cert, host)
 end
 
 
--- A verified context, or the reason none can be made.
-local function context(ssl)
+-- The tls option: a SHA-256 pin, bare or colon-paired, and a PEM trusted as
+-- the authority. Empty is unset; nil for neither, and the reason for a pin
+-- that is not one.
+function M.trust(options)
+  local tls = type(options) == "table" and options.tls or nil
+  local function text(key)
+    local v = type(tls) == "table" and tls[key] or nil
+    return type(v) == "string" and (string.gsub(v, "^%s*(.-)%s*$", "%1")) or ""
+  end
+  local fingerprint, ca = text("fingerprint"), text("ca")
+  if fingerprint == "" and ca == "" then
+    return nil
+  end
+  local pin = string.gsub(string.gsub(string.lower(fingerprint), "^sha256:", ""), ":", "")
+  if fingerprint ~= "" and string.find(pin, "^" .. string.rep("%x", 64) .. "$") == nil then
+    return nil, "tls.fingerprint is not a SHA-256 fingerprint of 64 hex digits"
+  end
+  return { pin = fingerprint ~= "" and pin or nil, ca = ca }
+end
+
+
+-- The ca option's PEM, as the context's only authority: luasec reads it
+-- from a file, which is gone once the context holds it.
+local function ca_context(ssl, ca)
+  local file = os.tmpname()
+  local f = io.open(file, "w")
+  if f == nil then
+    return nil, "tls.ca cannot be written for the TLS library to read"
+  end
+  f:write(ca)
+  f:close()
+  local ctx, err = ssl.newcontext({
+    mode = "client", protocol = "any", options = options(ssl), verify = "peer", cafile = file,
+  })
+  os.remove(file)
+  if ctx == nil then
+    return nil, "tls.ca holds no PEM certificate: " .. tostring(err)
+  end
+  return ctx
+end
+
+
+-- A verified context, or the reason none can be made. Under a pin alone the
+-- handshake verifies nothing itself: the pin, the name and the dates are
+-- checked before the connection is handed back.
+local function context(ssl, trust)
+  if trust ~= nil and trust.ca ~= "" then
+    return ca_context(ssl, trust.ca)
+  end
+  if trust ~= nil then
+    return ssl.newcontext({ mode = "client", protocol = "any", options = options(ssl), verify = "none" })
+  end
   local cafile, capath, missing = trust_store()
   if missing ~= nil then
     return nil, missing
@@ -191,7 +243,7 @@ end
 
 -- socket.http's `create` for an https URL: a connection verified before any
 -- byte of the request is written. Nil and the reason when it cannot verify.
-function M.create(fullurl)
+function M.create(fullurl, trust)
   if string.find(string.lower(fullurl), "^https:") == nil then
     return nil
   end
@@ -200,7 +252,7 @@ function M.create(fullurl)
   if not ok or not sock_ok or type(ssl) ~= "table" then
     return nil, "TLS: an https request needs luasec (ssl) installed"
   end
-  local ctx, err = context(ssl)
+  local ctx, err = context(ssl, trust)
   if ctx == nil then
     return nil, "TLS: " .. err
   end
@@ -225,6 +277,16 @@ function M.create(fullurl)
       if cert == nil or not certifies(cert, host) then
         self.sock:close()
         socket.try(nil, "certificate verify failed: the certificate does not name " .. host)
+      end
+      if trust ~= nil and trust.pin ~= nil then
+        if string.lower(string.gsub(cert:digest("sha256") or "", ":", "")) ~= trust.pin then
+          self.sock:close()
+          socket.try(nil, "the server's certificate is not the one tls.fingerprint names")
+        end
+        if trust.ca == "" and not cert:validat(os.time()) then
+          self.sock:close()
+          socket.try(nil, "certificate verify failed: the pinned certificate is not valid now")
+        end
       end
       for name, method in pairs(getmetatable(self.sock).__index) do
         if type(method) == "function" then

@@ -150,7 +150,7 @@ $${entity.name}s = $client->${phpEntityAccessor(entity.Name)}()->list(${listMatc
 $${entity.name} = $client->${phpEntityAccessor(entity.Name)}()->create([
 `)
       createItems.map((it: any) => {
-        Content(`    ${litString('php', it.name)} => null, // ${canonToType(it.type, 'php')}
+        Content(`    ${litString('php', it.name)} => ${phpLit(it.type, 'example_' + it.name)}, // ${canonToType(it.type, 'php')}
 `)
       })
       Content(`]);

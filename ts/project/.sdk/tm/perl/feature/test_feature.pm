@@ -233,14 +233,8 @@ sub make_netsim {
   };
 
   my $do_sleep = sub {
-    my ($ms) = @_;
-    return if !defined $ms || $ms <= 0;
-    if (ref $net->{sleep} eq 'CODE') {
-      $net->{sleep}->($ms);
-    }
-    else {
-      ProjectNameHelpers::sleep_ms($ms);
-    }
+    my ($ms, $fetchdef) = @_;
+    return ProjectNameHelpers::wait_ms($ms, $net->{sleep}, $fetchdef);
   };
 
   my $n = sub {
@@ -257,19 +251,22 @@ sub make_netsim {
     my $call = $test_self->{netcalls};
 
     if (ProjectNameHelpers::is_true($net->{offline})) {
-      $do_sleep->($pick_latency->());
+      return (undef, $fctx->make_error('request_aborted', 'request aborted'))
+        if $do_sleep->($pick_latency->(), $fetchdef);
       return (undef, $fctx->make_error('netsim_offline',
         "Simulated network offline (URL was: \"$fullurl\")"));
     }
 
     if ($call <= $n->($net->{errorTimes})) {
-      $do_sleep->($pick_latency->());
+      return (undef, $fctx->make_error('request_aborted', 'request aborted'))
+        if $do_sleep->($pick_latency->(), $fetchdef);
       return (undef, $fctx->make_error('netsim_conn',
         "Simulated connection error (call $call)"));
     }
 
     if ($call <= $n->($net->{failTimes})) {
-      $do_sleep->($pick_latency->());
+      return (undef, $fctx->make_error('request_aborted', 'request aborted'))
+        if $do_sleep->($pick_latency->(), $fetchdef);
       my $status = defined $net->{failStatus} ? $net->{failStatus} : 503;
       return ({
         'status' => $status,
@@ -280,7 +277,8 @@ sub make_netsim {
       }, undef);
     }
 
-    $do_sleep->($pick_latency->());
+    return (undef, $fctx->make_error('request_aborted', 'request aborted'))
+      if $do_sleep->($pick_latency->(), $fetchdef);
     return $inner->($fctx, $fullurl, $fetchdef);
   };
 }

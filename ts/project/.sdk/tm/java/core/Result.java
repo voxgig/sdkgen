@@ -16,6 +16,8 @@ public class Result {
   public String statusText = "";
   public Map<String, Object> headers = new LinkedHashMap<>();
   public Object body;
+  // The body verbatim, where the transport read it as text.
+  public String text;
   public RuntimeException err;
   public Object resdata;
   public Map<String, Object> resmatch;
@@ -48,6 +50,8 @@ public class Result {
     }
 
     this.body = Struct.getprop(resmap, "body", null);
+    Object text = Struct.getprop(resmap, "text", null);
+    this.text = text instanceof String ? (String) text : null;
 
     Object e = Struct.getprop(resmap, "err");
     if (e instanceof RuntimeException) {

@@ -995,7 +995,9 @@ class FeatureTest extends TestCase
         $this->assertCount(1, $spans);
         $sent = $rec->calls[0]['fetchdef']['headers'];
         $this->assertSame($h->client->_telemetry['spans'][0]['traceId'], $sent['X-Trace-Id']);
-        $this->assertMatchesRegularExpression('/^00-.+-.+-01$/', $sent['traceparent']);
+        // preg_match rather than assertMatchesRegularExpression, which
+        // PHPUnit 8 does not have.
+        $this->assertSame(1, preg_match('/^00-.+-.+-01$/', $sent['traceparent']), $sent['traceparent']);
     }
 
     public function test_telemetry_records_a_failed_span_on_error(): void

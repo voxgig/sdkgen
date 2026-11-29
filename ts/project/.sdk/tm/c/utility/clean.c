@@ -37,9 +37,9 @@ typedef struct {
 // The live bodies of this call that are bytes, each with its type. A
 // response read as text does not say how many bytes it was, so is unsized.
 typedef struct {
-  voxgig_value* live[3];
-  const char* type[3]; // NULL where none is declared
-  bool sized[3];
+  voxgig_value* live[4];
+  const char* type[4]; // NULL where none is declared
+  bool sized[4];
   size_t n;
 } BinaryBody;
 
@@ -398,6 +398,9 @@ static bool binary_body(Context* ctx, BinaryBody* bin) {
     const char* type = response_header(ctx->response->headers, "content-type");
     if (response_is_binary(ctx->point, type)) {
       binary_add(bin, ctx->response->body, min, '\0' == type[0] ? NULL : type, false);
+      if (ctx->result) {
+        binary_add(bin, ctx->result->text, min, '\0' == type[0] ? NULL : type, false);
+      }
     }
   }
   return 0 < bin->n;
