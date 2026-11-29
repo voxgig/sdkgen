@@ -157,7 +157,13 @@ function pruneOrphans(actx, select, dryrun) {
 function orphanSelected(fs, modeldir, candidates, ref) {
     const abs = node_path_1.default.resolve(modeldir, ref);
     const rel = node_path_1.default.relative(node_path_1.default.resolve(modeldir), abs).split(node_path_1.default.sep).join('/');
-    const inside = (dir, root) => dir === root || dir.startsWith(root + node_path_1.default.sep);
+    // By relation rather than prefix: a real path may carry either separator.
+    const inside = (dir, root) => {
+        const under = node_path_1.default.relative(root, dir);
+        return '' === under ||
+            ('..' !== under && !under.startsWith('../') && !under.startsWith('..' + node_path_1.default.sep) &&
+                !node_path_1.default.isAbsolute(under));
+    };
     if ('' === rel || rel.startsWith('../') || '..' === rel || node_path_1.default.isAbsolute(rel)) {
         throw new utility_1.SdkGenError('Refusing to delete ' + ref + ': it is outside .sdk/model.');
     }

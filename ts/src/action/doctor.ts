@@ -358,8 +358,13 @@ function orphanSelected(
   const abs = Path.resolve(modeldir, ref)
   const rel = Path.relative(Path.resolve(modeldir), abs).split(Path.sep).join('/')
 
-  const inside = (dir: string, root: string) =>
-    dir === root || dir.startsWith(root + Path.sep)
+  // By relation rather than prefix: a real path may carry either separator.
+  const inside = (dir: string, root: string) => {
+    const under = Path.relative(root, dir)
+    return '' === under ||
+      ('..' !== under && !under.startsWith('../') && !under.startsWith('..' + Path.sep) &&
+        !Path.isAbsolute(under))
+  }
 
   if ('' === rel || rel.startsWith('../') || '..' === rel || Path.isAbsolute(rel)) {
     throw new SdkGenError('Refusing to delete ' + ref + ': it is outside .sdk/model.')
