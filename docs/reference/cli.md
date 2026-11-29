@@ -226,8 +226,10 @@ voxgig-sdkgen doctor prune --orphans --select orphan.aontu    # delete one of th
 
 Without `--orphans`, `doctor prune` deletes the **superseded** output and
 nothing else. With it, the command reads the orphan model files from the
-same walk `doctor` uses to find what is included and lists them. It deletes only those
-named with `--select`, as paths relative to `.sdk/model`. Being unreachable
+same walk `doctor` uses to find what is included, in either quote, and lists
+them; a path that resolves through a symbolic link to an included file is that
+file and is never listed. It deletes only those named with `--select`, as
+paths relative to `.sdk/model`. Being unreachable
 does not make a file disposable: a lost include leaves real configuration
 unread, and the repair then is to restore the include. A file that is an
 item's own definition, such as `model/feature/<name>.aontu` missing from

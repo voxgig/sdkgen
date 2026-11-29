@@ -55,6 +55,31 @@ function definitionPathAny(
 const LEGACY_INCLUDE_RE =
   /@([ \t]*)(?:"((?:[^"\\\r\n]|\\.)*)\.aon"|'((?:[^'\\\r\n]|\\.)*)\.aon')/y
 
+const INCLUDE_RE =
+  /@([ \t]*)(?:"((?:[^"\\\r\n]|\\.)*)"|'((?:[^'\\\r\n]|\\.)*)')/y
+
+
+// The paths a model file includes, with strings and comments skipped whole.
+function includePaths(src: string): string[] {
+  const out: string[] = []
+  let at = 0
+
+  while (at < src.length) {
+    INCLUDE_RE.lastIndex = at
+    const include = '@' === src[at] ? INCLUDE_RE.exec(src) : null
+
+    if (null != include) {
+      out.push(null != include[2] ? include[2] : include[3])
+      at = INCLUDE_RE.lastIndex
+      continue
+    }
+
+    at = textEnd(src, at)
+  }
+
+  return out
+}
+
 
 // Renames each `.aon` include to `.aontu`, the only extension aontu reads.
 // Strings and comments are skipped whole, so a `.aon` that is only text stays.
@@ -199,6 +224,7 @@ export {
   definitionFolder,
   dropLegacyIncludes,
   definitionNames,
+  includePaths,
   indexName,
   indexPath,
   isLegacyPath,

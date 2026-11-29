@@ -254,6 +254,55 @@ describe('doctor', () => {
       ok(project.fs.existsSync('/elsewhere/outside.aontu'), 'deleted outside the model tree')
     })
 
+    test('an include in either quote, with a gap, keeps its file out of the orphans', async () => {
+      const project = await orphaned()
+      write(project, 'model/single.aontu', 'main: kit: name: "single"\n')
+      write(project, 'model/gapped.aontu', 'main: kit: name: "gapped"\n')
+      write(project, 'model/noted.aontu', 'main: kit: name: "noted"\n')
+      const sdk = read(project, 'model/sdk.aontu')
+      write(project, 'model/sdk.aontu',
+        "@'./single.aontu'\n@ \"./gapped.aontu\"\n# @\"./noted.aontu\"\n" + sdk)
+
+      deepStrictEqual((await check(project)).orphanModel,
+        ['noted.aontu', 'orphan.aontu', 'sub/stray.aontu'],
+        'an include in single quotes or after a gap read as an orphan, or a commented one as an include')
+
+      for (const select of ['single.aontu', 'gapped.aontu']) {
+        let msg = ''
+        try {
+          await prune(project, { select })
+        }
+        catch (err: any) {
+          msg = err.message
+        }
+        ok(/not an orphan/.test(msg), select + ': ' + msg)
+        ok(project.fs.existsSync(Path.join(ROOT, 'model/' + select)), select + ' was deleted')
+      }
+    })
+
+    test('an included file reached through a directory symlink is not an orphan', async () => {
+      const project = await orphaned()
+      write(project, 'model/live/config.aontu', 'main: kit: name: "live"\n')
+      const sdk = read(project, 'model/sdk.aontu')
+      write(project, 'model/sdk.aontu', '@"./live/config.aontu"\n' + sdk)
+      project.fs.symlinkSync(Path.join(ROOT, 'model/live'), Path.join(ROOT, 'model/alias'))
+
+      const orphans = (await check(project)).orphanModel
+      ok(!orphans.includes('alias/config.aontu'),
+        'the included file under its alias is an orphan: ' + orphans.join(', '))
+
+      let msg = ''
+      try {
+        await prune(project, { select: 'alias/config.aontu' })
+      }
+      catch (err: any) {
+        msg = err.message
+      }
+      ok(/not an orphan/.test(msg), msg)
+      ok(project.fs.existsSync(Path.join(ROOT, 'model/live/config.aontu')),
+        'the included file was deleted through its alias')
+    })
+
     test('an orphaned item definition names the remove command', async () => {
       const log = recordLog()
       const project = await orphaned()

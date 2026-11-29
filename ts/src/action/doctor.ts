@@ -34,6 +34,7 @@ import type { Source } from './resolve'
 
 import {
   definitionPath, definitionNames, indexName, migrateIncludes,
+  includePaths,
 } from '../helpers/definition'
 
 import { compileModel, slashComments } from '../helpers/modelcheck'
@@ -470,8 +471,7 @@ function orphanModelFiles(actx: ActionContext): string[] {
       continue
     }
 
-    for (const m of src.matchAll(/@"([^"]+)"/g)) {
-      const ref = m[1]
+    for (const ref of includePaths(src)) {
       if (ref.startsWith('@')) {
         continue
       }
@@ -484,7 +484,19 @@ function orphanModelFiles(actx: ActionContext): string[] {
     }
   }
 
-  return all.filter((rel) => !seen.has(rel)).sort()
+  // A path that resolves, through a symlink, to a file an entry reaches is
+  // that file under another name, not an orphan.
+  const real = (rel: string) => {
+    try {
+      return fs.realpathSync(Path.join(modeldir, rel))
+    }
+    catch (e) {
+      return Path.join(modeldir, rel)
+    }
+  }
+  const reached = new Set([...seen].map(real))
+
+  return all.filter((rel) => !seen.has(rel) && !reached.has(real(rel))).sort()
 }
 
 

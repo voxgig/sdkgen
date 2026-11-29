@@ -239,8 +239,7 @@ function orphanModelFiles(actx) {
         catch (e) {
             continue;
         }
-        for (const m of src.matchAll(/@"([^"]+)"/g)) {
-            const ref = m[1];
+        for (const ref of (0, definition_1.includePaths)(src)) {
             if (ref.startsWith('@')) {
                 continue;
             }
@@ -251,7 +250,18 @@ function orphanModelFiles(actx) {
             }
         }
     }
-    return all.filter((rel) => !seen.has(rel)).sort();
+    // A path that resolves, through a symlink, to a file an entry reaches is
+    // that file under another name, not an orphan.
+    const real = (rel) => {
+        try {
+            return fs.realpathSync(node_path_1.default.join(modeldir, rel));
+        }
+        catch (e) {
+            return node_path_1.default.join(modeldir, rel);
+        }
+    };
+    const reached = new Set([...seen].map(real));
+    return all.filter((rel) => !seen.has(rel) && !reached.has(real(rel))).sort();
 }
 async function doctor(actx, scope, selected) {
     const log = actx.log;

@@ -10,6 +10,7 @@ import {
   definitionNames,
   definitionPathAny,
   migrateIncludes,
+  includePaths,
 } from '../dist/helpers/definition.js'
 import { appendIndexEntries } from '../dist/action/action.js'
 import { edition_add } from '../dist/action/edition.js'
@@ -84,6 +85,11 @@ function points(report: any, level: string): string[] {
 
 
 describe('migrateIncludes', () => {
+
+  test('includePaths reads an include in either quote, with a gap, and skips strings and comments', () => {
+    const src = "@'./a.aontu'\n@ \"./b.aon\"\n# @\"./c.aontu\"\n// @'./d.aontu'\nx: \"@\\\"./e.aontu\\\"\"\n/* @\"./f.aontu\" */\n@\"@voxgig/pkg/g.aontu\"\n"
+    deepStrictEqual(includePaths(src), ['./a.aontu', './b.aon', '@voxgig/pkg/g.aontu'])
+  })
 
   test('renames a .aon include, in either quote, with or without a gap', () => {
     strictEqual(migrateIncludes('@"./a.aon"'), '@"./a.aontu"')

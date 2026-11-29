@@ -10,6 +10,7 @@ exports.definitionPathAny = definitionPathAny;
 exports.definitionFolder = definitionFolder;
 exports.dropLegacyIncludes = dropLegacyIncludes;
 exports.definitionNames = definitionNames;
+exports.includePaths = includePaths;
 exports.indexName = indexName;
 exports.indexPath = indexPath;
 exports.isLegacyPath = isLegacyPath;
@@ -46,6 +47,23 @@ function definitionPathAny(fs, sdkfolder, kind, name) {
     return fs.existsSync(legacy) ? legacy : current;
 }
 const LEGACY_INCLUDE_RE = /@([ \t]*)(?:"((?:[^"\\\r\n]|\\.)*)\.aon"|'((?:[^'\\\r\n]|\\.)*)\.aon')/y;
+const INCLUDE_RE = /@([ \t]*)(?:"((?:[^"\\\r\n]|\\.)*)"|'((?:[^'\\\r\n]|\\.)*)')/y;
+// The paths a model file includes, with strings and comments skipped whole.
+function includePaths(src) {
+    const out = [];
+    let at = 0;
+    while (at < src.length) {
+        INCLUDE_RE.lastIndex = at;
+        const include = '@' === src[at] ? INCLUDE_RE.exec(src) : null;
+        if (null != include) {
+            out.push(null != include[2] ? include[2] : include[3]);
+            at = INCLUDE_RE.lastIndex;
+            continue;
+        }
+        at = textEnd(src, at);
+    }
+    return out;
+}
 // Renames each `.aon` include to `.aontu`, the only extension aontu reads.
 // Strings and comments are skipped whole, so a `.aon` that is only text stays.
 function migrateIncludes(src) {
