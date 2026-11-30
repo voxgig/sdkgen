@@ -319,9 +319,9 @@ describe('ReadmeStation', () => {
 
   // What each station port offers, read from the ports: the lua and elixir
   // ones only bind (no sdk(), provide() or check(), no tagged instances,
-  // secrets from the environment), and clojure has none.
+  // secrets from the environment), and clojure, ocaml, scala and zig have none.
   const BINDING_ONLY = ['elixir', 'lua']
-  const PORTLESS = ['clojure']
+  const PORTLESS = ['clojure', 'ocaml', 'scala', 'zig']
 
   // A target says loading registers it only where its Main emits the registration.
   // Go links what it imports, so its station has no loader to read `package`,
@@ -356,6 +356,22 @@ describe('ReadmeStation', () => {
       strictEqual(/reads the\s+environment alone/.test(out), bindonly, name + ': env-only secrets')
     }
     deepStrictEqual(registering.sort(), ['go', 'js', 'perl', 'php', 'py', 'rb', 'ts'])
+  })
+
+  // The packaged targets' READMEs come from this component too: dart's
+  // station port only binds, and haskell and lean have none.
+  test('a packaged target gets the section its station port supports', async () => {
+    const render = async (name: string) => {
+      const target = { [name]: { name } }
+      return renderStation(stationModel({ active: true }, true, target), target[name])
+    }
+    const dart = await render('dart')
+    match(dart, /has no declarative front door/)
+    match(dart, /reads the\s+environment alone/)
+    ok(!/client = station\.sdk\(|\$test/.test(dart), dart)
+    for (const name of ['haskell', 'lean']) {
+      strictEqual(await render(name), '', name + ': a station section with no station port')
+    }
   })
 
   // The `package` value is what each station loader imports.

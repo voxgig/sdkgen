@@ -16,10 +16,10 @@ const CONNECT_TARGETS = ['ts', 'js', 'py', 'rb', 'php', 'lua', 'perl']
 const SELF_REGISTER_TARGETS = ['ts', 'js', 'go', 'py', 'rb', 'php', 'perl']
 
 // Station ports that only bind: no sdk() front door, no tagged instances, env secrets.
-const BINDING_ONLY_TARGETS = ['lua', 'elixir']
+const BINDING_ONLY_TARGETS = ['lua', 'elixir', 'dart']
 
 // Targets with no station port, where the feature has nothing to bind to.
-const NO_PORT_TARGETS = ['clojure']
+const NO_PORT_TARGETS = ['clojure', 'scala', 'zig', 'ocaml', 'haskell', 'lean']
 
 const ERROR_CATALOG_URL =
   'https://github.com/voxgig/sdkgen/blob/main/docs/reference/station-errors.md'

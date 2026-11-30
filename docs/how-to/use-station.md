@@ -79,12 +79,13 @@ and that one line is the bootstrap. A PHP SDK needs no `package` key
 either: Composer loads its entry file, which registers the factory,
 after the station library the SDK depends on.
 
-The Lua and Elixir station libraries have no declarative front door: no
-`sdk()`, `provide()` or `check()`, and no tagged instances. An SDK in
-either language binds through `connect()` or its own constructor, one
-client per API, and its station reads secrets from the environment
-alone. There is no Clojure station library, so a Clojure SDK has
-nothing to bind to, and its README has no station section.
+The Lua, Elixir and Dart station libraries have no declarative front
+door: no `sdk()`, `provide()` or `check()`, and no tagged instances. An
+SDK in one of those languages binds through `connect()` or its own
+constructor, one client per API, and its station reads secrets from the
+environment alone. There is no station library for Clojure, Scala, Zig,
+OCaml, Haskell or Lean, so an SDK in one of those has nothing to bind
+to, and its README has no station section.
 
 The `sdk` map is keyed by **ref** — `api$tag`, where an untagged ref
 *is* the api slug (the SDK model's hyphenated `name`). A second
