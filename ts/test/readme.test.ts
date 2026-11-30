@@ -317,10 +317,16 @@ describe('ReadmeStation', () => {
     ok(!/secret name|APIKEY/.test(out), out)
   })
 
+  // What each station port offers, read from the ports: the lua and elixir
+  // ones only bind (no sdk(), provide() or check(), no tagged instances,
+  // secrets from the environment), and clojure has none.
+  const BINDING_ONLY = ['elixir', 'lua']
+  const PORTLESS = ['clojure']
+
   // A target says loading registers it only where its Main emits the registration.
   // Go links what it imports, so its station has no loader to read `package`,
   // and Composer loads a php SDK's entry file before any station opens.
-  test('the self-registering targets are those with a MainStation fragment', async () => {
+  test('the README claims what the Main and the station port do', async () => {
     const cmpdir = Path.resolve(__dirname, '..', 'project', '.sdk', 'src', 'cmp')
     const registering: string[] = []
     for (const name of SDK_TARGETS) {
@@ -329,12 +335,25 @@ describe('ReadmeStation', () => {
       const fragment = Fs.existsSync(Path.join(cmpdir, name, 'fragment'))
         && Fs.readdirSync(Path.join(cmpdir, name, 'fragment')).some((f) => f.startsWith('MainStation.'))
       if (fragment) registering.push(name)
+      if (PORTLESS.includes(name)) {
+        ok(!fragment, name + ': a registration with no station port to take it')
+        strictEqual(out, '', name + ': a station section with no station port')
+        continue
+      }
       strictEqual(/whole bootstrap/.test(out), fragment, name + ': the README claims a registration ' +
         (fragment ? 'it lacks' : 'its Main does not emit'))
       strictEqual(/"package":/.test(out), fragment && !['go', 'php'].includes(name),
         name + ': the station.json example')
       strictEqual(/import _ "/.test(out), fragment && 'go' === name, name + ': the blank import')
       strictEqual(/Composer's autoloader/.test(out), fragment && 'php' === name, name + ': the autoloader')
+
+      const bindonly = BINDING_ONLY.includes(name)
+      strictEqual(/has no declarative front door/.test(out), bindonly, name + ': the front door')
+      strictEqual(/client = station\.sdk\(/.test(out), !bindonly, name + ': station.sdk()')
+      strictEqual(/register the factory once/.test(out), !fragment && !bindonly, name + ': Station.provide()')
+      strictEqual(/\$test|as: 'test'/.test(out), !bindonly, name + ': a tagged instance')
+      strictEqual(/documentation covers the stores/.test(out), !bindonly, name + ': the secret stores')
+      strictEqual(/reads the\s+environment alone/.test(out), bindonly, name + ': env-only secrets')
     }
     deepStrictEqual(registering.sort(), ['go', 'js', 'perl', 'php', 'py', 'rb', 'ts'])
   })

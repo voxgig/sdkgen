@@ -66,9 +66,10 @@ built lazily on the first `sdk()` call, through a process-global
 factory table filled three ways: a generated SDK **self-registers** its
 `{construct, config}` pair at module init (in ts, js, go, py, rb, php
 and perl), `Station.provide(api, factory)` is the one-line explicit form
-for everything else, and in dynamic languages the loader imports a
-declared `package` on demand. Note what the application code no longer
-contains: no SDK import, no constructor, no credential.
+for the other station libraries that have this front door, and in
+dynamic languages the loader imports a declared `package` on demand.
+Note what the application code no longer contains: no SDK import, no
+constructor, no credential.
 
 Go is the exception to the zero-import form. A Go program links only
 what it imports, so the Go station library has no loader, and it
@@ -77,6 +78,13 @@ ignores a `package` key with a warning event. A blank import of the SDK,
 and that one line is the bootstrap. A PHP SDK needs no `package` key
 either: Composer loads its entry file, which registers the factory,
 after the station library the SDK depends on.
+
+The Lua and Elixir station libraries have no declarative front door: no
+`sdk()`, `provide()` or `check()`, and no tagged instances. An SDK in
+either language binds through `connect()` or its own constructor, one
+client per API, and its station reads secrets from the environment
+alone. There is no Clojure station library, so a Clojure SDK has
+nothing to bind to, and its README has no station section.
 
 The `sdk` map is keyed by **ref** — `api$tag`, where an untagged ref
 *is* the api slug (the SDK model's hyphenated `name`). A second
