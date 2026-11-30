@@ -43,6 +43,18 @@ function headerValue(headers: any, name: string): string {
 }
 
 
+// A numeric header, digits only: its value, undefined when absent or not all
+// digits, null when it does not fit a safe integer.
+function headerInteger(headers: any, name: string): number | null | undefined {
+  const text = headerValue(headers, name).trim()
+  if (!/^\d+$/.test(text)) {
+    return undefined
+  }
+  const n = Number(text)
+  return Number.isSafeInteger(n) ? n : null
+}
+
+
 function acceptOf(point: any): string | undefined {
   const res = point?.response
   if (null == res || 'string' !== typeof res.media || '' === res.media) {
@@ -169,6 +181,7 @@ function isRawValue(value: any): boolean {
 export {
   RAW_BODY,
   acceptOf,
+  headerInteger,
   headerValue,
   isBinaryResponse,
   isJsonMedia,

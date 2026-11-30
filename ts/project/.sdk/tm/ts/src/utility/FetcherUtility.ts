@@ -1,7 +1,7 @@
 
 import { Context, Response } from '../types'
 
-import { isStream } from './MediaUtility'
+import { headerValue, isStream } from './MediaUtility'
 import {
   hopRefusal, redirectRefused, registerCapability, resendBody, timedTransfer, transferOf,
 } from './TransferUtility'
@@ -49,6 +49,25 @@ const REDIRECT_MAX = 5
 const CREDENTIAL_HEADERS = ['authorization', 'cookie', 'proxy-authorization']
 
 
+// A transfer, or a request whose body was built from a binary source.
+function governed(ctx: Context, fetchdef: any): boolean {
+  return null != transferOf(ctx, fetchdef) || carriesFile(ctx)
+}
+
+
+function carriesFile(ctx: Context): boolean {
+  return 0 < Object.keys((ctx as any).sources || {}).length
+}
+
+
+async function cancelBody(res: any): Promise<void> {
+  try {
+    await (res?.stream ?? res?.body)?.cancel?.()
+  }
+  catch (_e) { }
+}
+
+
 function originOf(url: string): string {
   try {
     return new URL(url).origin
@@ -77,7 +96,15 @@ async function followRedirects(
 
   for (let hops = 0; ; hops++) {
     const res = await fetch(url, def)
-    const location = res?.headers?.get?.('location')
+
+    // A fetch that followed a redirect itself took the hop out of the rule.
+    if (governed(ctx, def) && (true === res?.redirected ||
+      ('string' === typeof res?.url && '' !== res.url && originOf(res.url) !== originOf(url)))) {
+      await cancelBody(res)
+      return redirectRefused(ctx, res.status, 'the transport followed a redirect itself')
+    }
+
+    const location = headerValue(res?.headers, 'location') || undefined
     if (null == location || !REDIRECT_STATUS.includes(res.status) || REDIRECT_MAX <= hops) {
       return res
     }
@@ -97,6 +124,11 @@ async function followRedirects(
     const cross = originOf(next) !== originOf(url)
     let body = toget ? undefined : def.body
 
+    if (toget && 303 !== res.status && carriesFile(ctx)) {
+      await cancelBody(res)
+      return redirectRefused(ctx, res.status, 'it would send the request again without its file')
+    }
+
     // A file transfer decides each hop for itself.
     const transfer = transferOf(ctx, def)
     if (null != transfer) {
@@ -108,10 +140,7 @@ async function followRedirects(
       const why = hopRefusal(ctx, transfer, def, new URL(url), to) ??
         (resent.spent ? 'its body, a stream, cannot be sent again' : undefined)
       if (null != why) {
-        try {
-          await res.body?.cancel?.()
-        }
-        catch (_e) { }
+        await cancelBody(res)
         return redirectRefused(ctx, res.status, why)
       }
       body = resent.body
@@ -187,8 +216,11 @@ async function fetcher(
   defaultUserAgent(fetchdef)
 
   // Only where a manual redirect can be read: a browser hides its Location.
-  const readable = null != (globalThis as any).process?.versions?.node
-  const follows = fetch === globalThis.fetch &&
+  // A transfer, or a request carrying a file, is held to the hop rule
+  // whatever fetch sends it; a supplied fetch is asked not to follow.
+  const supplied = fetch !== globalThis.fetch
+  const readable = supplied || null != (globalThis as any).process?.versions?.node
+  const follows = (!supplied || governed(ctx, fetchdef)) &&
     (null == fetchdef.redirect || 'follow' === fetchdef.redirect)
 
   // Elsewhere a request with a body refuses a redirect: nothing could be dropped.

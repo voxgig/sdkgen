@@ -2,17 +2,12 @@ import { Context } from '../../types'
 import { OPTSPEC } from '../../Schema'
 
 import { isBytes, toBytes } from '../BinaryUtility'
-import { RAW_BODY, headerValue, isStream } from '../MediaUtility'
+import { RAW_BODY, headerInteger, headerValue, isStream } from '../MediaUtility'
+import { numericOption } from '../TransferUtility'
 
 
 function maxBuffer(ctx: Context): number {
-  for (const val of [ctx.options?.maxBuffer, (OPTSPEC as any)?.maxBuffer]) {
-    const n = Number(val)
-    if (null != val && Number.isFinite(n) && 0 <= n) {
-      return n
-    }
-  }
-  return 16777216
+  return numericOption(ctx.options?.maxBuffer, numericOption((OPTSPEC as any)?.maxBuffer, 16777216))
 }
 
 
@@ -35,12 +30,12 @@ function tooLarge(ctx: Context, code: string, max: number, declared?: number): E
 async function readBounded(ctx: Context, response: any, max: number, code: string):
   Promise<Uint8Array> {
   const body = response?.body
-  const length = headerValue(response?.headers, 'content-length').trim()
-  const declared = /^\d+$/.test(length) ? Number(length) : undefined
+  const stated = headerInteger(response?.headers, 'content-length')
+  const declared = null === stated ? Infinity : stated
 
   if (null != declared && max < declared) {
     await cancel(body)
-    throw tooLarge(ctx, code, max, declared)
+    throw tooLarge(ctx, code, max, null === stated ? undefined : declared)
   }
 
   const chunks: Uint8Array[] = []
@@ -113,6 +108,12 @@ async function readRaw(ctx: Context): Promise<void> {
       await transfer.receive(ctx, response)
     }
     else if ('read' === transfer?.direction) {
+      // A file is a 200's body; any other answer is its status's error.
+      if (200 !== response?.status) {
+        await cancel(response?.body)
+        throw ctx.error('request_status', 'request: ' + response?.status + ': ' +
+          (response?.statusText ?? ''))
+      }
       transfer.bytes = await readBounded(ctx, response, max, 'binary_too_large')
     }
     else {

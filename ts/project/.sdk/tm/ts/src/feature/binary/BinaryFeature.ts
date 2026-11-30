@@ -2,14 +2,25 @@ import type { Context, FeatureOptions } from '../../types'
 
 import { BaseFeature } from '../base/BaseFeature'
 import { FEATURE_PLUGINS } from '../../Config'
-import { BinarySourceBase, isBlob, isBytes, isSource, toBytes } from '../../utility/BinaryUtility'
-import { RAW_BODY, headerValue, isStream } from '../../utility/MediaUtility'
+import {
+  BinarySourceBase, cutUtf8, isBlob, isBytes, isSource, toBytes,
+} from '../../utility/BinaryUtility'
+import { RAW_BODY, headerInteger, headerValue, isStream } from '../../utility/MediaUtility'
+import {
+  bodyFailure, contentRange, numericOption, rangeAnswered,
+} from '../../utility/TransferUtility'
 import { BinarySessions, sessionAnswer } from './BinarySession'
 
 
 const PROGRESS_INTERVAL = 100
 
 const DIGESTS = ['sha-512', 'sha-256']
+
+const DIGEST_VALUE = /^:(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{4}):$/
+
+const MAX_BUFFER = 16777216
+
+const MAX_BYTES = 1073741824
 
 
 type Sink = {
@@ -30,31 +41,34 @@ type Expect = {
 }
 
 
+// Controls (C0, C1), line and paragraph separators, bidirectional controls,
+// and the characters a file system reserves.
+const UNSAFE_NAME =
+  /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069:*?"<>|]/g
+
 // The name a server gives a file, made safe to join to a directory: its base
-// name, without control or reserved characters, never `.` or `..`.
+// name, without control or reserved characters, never a dotfile, `.` or `..`.
 function safeName(name: any): string | undefined {
   if ('string' !== typeof name) {
     return undefined
   }
   let base = (name.split(/[\\/]/).pop() || '')
-    .replace(/[\u0000-\u001f\u007f:*?"<>|]/g, '')
+    .replace(UNSAFE_NAME, '')
+    .replace(/^\.+/, '')
     .replace(/[. ]+$/, '')
-  if ('' === base.replace(/\./g, '').trim()) {
+  if ('' === base.replace(/[\s.]/gu, '')) {
     return undefined
   }
   if (/^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)/i.test(base)) {
     base = '_' + base
   }
-  while (255 < new TextEncoder().encode(base).length) {
-    base = base.slice(0, -1)
-  }
-  return base
+  return cutUtf8(base, 255)
 }
 
 
 // RFC 6266: an extended `filename*` wins over a plain `filename`.
 function dispositionName(header: string): string | undefined {
-  const ext = /filename\*\s*=\s*[^']*'[^']*'([^;]*)/i.exec(header)
+  const ext = /filename\*\s*=\s*utf-8'[^']*'([^;]*)/i.exec(header)
   if (null != ext) {
     try {
       return safeName(decodeURIComponent(ext[1].trim()))
@@ -68,16 +82,24 @@ function dispositionName(header: string): string | undefined {
 
 
 // Digest fields: the strongest SHA-2 digest offered, if any.
-function offeredDigest(header: string): { algorithm: string, value: string } | undefined {
+// An offered SHA-2 value that is not `:<base64>:` fails closed: it is
+// answered as invalid, never as no digest. The last of a repeated key counts.
+function offeredDigest(header: string):
+  { algorithm: string, value: string, invalid?: boolean } | undefined {
   const found: Record<string, string> = {}
   for (const item of header.split(',')) {
-    const m = /^\s*([a-z0-9-]+)\s*=\s*:([A-Za-z0-9+/=]*):\s*$/i.exec(item)
+    const m = /^\s*([a-z0-9-]+)\s*=\s*(.*?)\s*$/i.exec(item)
     if (null != m) {
       found[m[1].toLowerCase()] = m[2]
     }
   }
-  const algorithm = DIGESTS.find((alg) => null != found[alg])
-  return null == algorithm ? undefined : { algorithm, value: found[algorithm] }
+  const offered = DIGESTS.filter((alg) => null != found[alg])
+  const bad = offered.find((alg) => !DIGEST_VALUE.test(found[alg]))
+  if (null != bad) {
+    return { algorithm: bad, value: '', invalid: true }
+  }
+  const algorithm = offered[0]
+  return null == algorithm ? undefined : { algorithm, value: found[algorithm].slice(1, -1) }
 }
 
 
@@ -106,7 +128,8 @@ function validRange(range: any): boolean {
   const whole = (n: any, min: number) => Number.isSafeInteger(n) && min <= n
   return null != range && 'object' === typeof range && (
     (whole(range.last, 1) && null == range.start && null == range.length) ||
-    (whole(range.start, 0) && whole(range.length, 1) && null == range.last))
+    (whole(range.start, 0) && whole(range.length, 1) && null == range.last &&
+      range.start <= Number.MAX_SAFE_INTEGER - range.length + 1))
 }
 
 
@@ -584,6 +607,12 @@ class BinaryFeature extends BaseFeature {
     transfer.status = status
     transfer.info = info
 
+    // Only a 200, or a 206 to a range, carries the file; any other answer is
+    // its status's error, before a sink exists.
+    if (200 !== status && 206 !== status) {
+      throw ctx.error('request_status', 'request: ' + status + ': ' + (response?.statusText ?? ''))
+    }
+
     const encoding = essence(headerValue(headers, 'content-encoding'))
     const encoded = '' !== encoding && 'identity' !== encoding
     if (encoded && false !== this._options.identity) {
@@ -608,27 +637,24 @@ class BinaryFeature extends BaseFeature {
       info.name = name
     }
 
-    const declared = /^\d+$/.test(headerValue(headers, 'content-length').trim()) && !encoded ?
-      Number(headerValue(headers, 'content-length').trim()) : undefined
+    const stated = encoded ? undefined : headerInteger(headers, 'content-length')
+    if (null === stated) {
+      throw ctx.error('binary_too_large', 'response: body declares a length that does not fit ' +
+        'a safe integer')
+    }
+    const declared = stated
     let length = declared
 
     if (206 === status) {
-      const m = /^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i.exec(headerValue(headers, 'content-range').trim())
+      const answered = contentRange(headerValue(headers, 'content-range'))
       const range = transfer.range
-      const first = null == m ? NaN : Number(m[1])
-      const lastbyte = null == m ? NaN : Number(m[2])
-      const total = null == m || '*' === m[3] ? undefined : Number(m[3])
-      const asked = null == range ? false : null != range.last ?
-        (null == total ? lastbyte - first + 1 <= range.last : lastbyte === total - 1 &&
-          lastbyte - first + 1 === Math.min(range.last, total)) :
-        first === range.start && first <= lastbyte && (lastbyte === range.start + range.length - 1 ||
-          (null != total && lastbyte === total - 1 && lastbyte < range.start + range.length - 1))
-      if (!asked) {
+      if (!rangeAnswered(range, answered)) {
         throw ctx.error('binary_truncated', null == range ?
           'The server answered part of a file where the whole was asked for.' :
           'The server answered a range other than the one asked for (' +
           rangeHeader(range).replace('bytes=', '') + ').')
       }
+      const { first, last: lastbyte, total } = answered!
       length = lastbyte - first + 1
       info.range = { start: first, end: lastbyte, ...(null == total ? {} : { total }) }
       if (null != total) {
@@ -646,7 +672,7 @@ class BinaryFeature extends BaseFeature {
     transfer.total = length
 
     const memory = 'memory' === mode
-    const max = Number(ctx.options?.maxBuffer)
+    const max = numericOption(ctx.options?.maxBuffer, MAX_BUFFER)
     if (memory && null != length && length > max) {
       throw ctx.error('binary_too_large', 'response: body of ' + length +
         ' bytes exceeds maxBuffer (' + max + ' bytes)')
@@ -655,6 +681,10 @@ class BinaryFeature extends BaseFeature {
     const offered = 206 === status ? undefined : headerValue(headers, 'repr-digest')
     const digest = offeredDigest(headerValue(headers, 'content-digest')) ??
       (null == offered ? undefined : offeredDigest(offered))
+    if (true === digest?.invalid) {
+      throw ctx.error('binary_digest_mismatch', 'The server\'s ' + digest.algorithm +
+        ' digest is not a base64 value.')
+    }
     if (null == digest && true === this._options.requireDigest) {
       throw ctx.error('binary_digest_required', 'The server offered no SHA-256 or SHA-512 ' +
         'digest, and this SDK requires one (option requireDigest).')
@@ -669,7 +699,7 @@ class BinaryFeature extends BaseFeature {
 
     return {
       length,
-      cap: memory ? max : null == length ? Number(this._options.maxBytes) : undefined,
+      cap: memory ? max : null == length ? numericOption(this._options.maxBytes, MAX_BYTES) : undefined,
       capName: memory ? 'maxBuffer' : 'maxBytes',
       digest: null == this._plugins.digest ? undefined : digest,
     }
@@ -685,19 +715,41 @@ class BinaryFeature extends BaseFeature {
     transfer.attempt += 1
     transfer.count = 0
 
-    for await (const chunk of bodyChunks(response)) {
-      transfer.count += chunk.byteLength
-      if (null != expect.length && expect.length < transfer.count) {
-        throw ctx.error('binary_truncated', 'The server sent more than the ' +
-          expect.length + ' bytes it declared.')
+    const body = bodyChunks(response)
+    let ended = false
+    try {
+      for (; ;) {
+        let next: IteratorResult<Uint8Array>
+        try {
+          next = await body.next()
+        }
+        catch (err) {
+          ended = true
+          throw bodyFailure(ctx, err, transfer.count, expect.length)
+        }
+        if (next.done) {
+          ended = true
+          break
+        }
+        const chunk = next.value
+        transfer.count += chunk.byteLength
+        if (null != expect.length && expect.length < transfer.count) {
+          throw ctx.error('binary_truncated', 'The server sent more than the ' +
+            expect.length + ' bytes it declared.')
+        }
+        if (null != expect.cap && expect.cap < transfer.count) {
+          throw ctx.error('binary_too_large', 'response: body is longer than ' +
+            expect.capName + ' (' + expect.cap + ' bytes)')
+        }
+        hasher?.update(chunk)
+        transfer.tick()
+        yield chunk
       }
-      if (null != expect.cap && expect.cap < transfer.count) {
-        throw ctx.error('binary_too_large', 'response: body is longer than ' +
-          expect.capName + ' (' + expect.cap + ' bytes)')
+    }
+    finally {
+      if (!ended) {
+        await body.return(undefined).catch(() => undefined)
       }
-      hasher?.update(chunk)
-      transfer.tick()
-      yield chunk
     }
 
     if (null != expect.length && transfer.count !== expect.length) {

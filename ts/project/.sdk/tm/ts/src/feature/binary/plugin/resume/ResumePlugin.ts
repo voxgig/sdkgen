@@ -1,5 +1,7 @@
 import type { Context } from '../../../../types'
 
+import { bodyFailure, contentRange, numericOption } from '../../../../utility/TransferUtility'
+
 
 const ATTEMPTS = 5
 
@@ -74,7 +76,7 @@ async function receive(feature: any, env: any, ctx: any, response: any,
   const from: Token | undefined = transfer.resumeFrom
   // A range the caller asked for is one answer, never resumed.
   const attempts = null != transfer.range && null == from ? 1 :
-    Number.isSafeInteger(opts.attempts) && 1 <= opts.attempts ? opts.attempts : ATTEMPTS
+    numericOption(opts.attempts, ATTEMPTS, 1)
   const restart = false !== opts.restart
   const hasher = (digest: any) => null == digest ? undefined :
     feature._plugins.digest?.hasher(digest.algorithm)
@@ -86,7 +88,8 @@ async function receive(feature: any, env: any, ctx: any, response: any,
   let digest: any = expect.digest
   let offset = 0
 
-  const fail = async (err: any): Promise<never> => {
+  const fail = async (failure: any): Promise<never> => {
+    const err = bodyFailure(ctx, failure, offset, total)
     await env.cancelBody(res)
     const keep = true === transfer.keepPartial && 0 < offset && strong(etag) &&
       null != total && offset < total && 'binary_digest_mismatch' !== err?.code
@@ -118,8 +121,14 @@ async function receive(feature: any, env: any, ctx: any, response: any,
       if (206 === res.status && etag === from.etag) {
         offset = from.offset
         total = from.size
-        digest = null == feature._plugins.digest ? undefined :
-          env.offeredDigest(env.headerValue(res.headers, 'repr-digest'))
+        digest = env.offeredDigest(env.headerValue(res.headers, 'repr-digest'))
+        if (true === digest?.invalid) {
+          await fail(ctx.error('binary_digest_mismatch', 'The server\'s ' + digest.algorithm +
+            ' digest is not a base64 value.'))
+        }
+        if (null == feature._plugins.digest) {
+          digest = undefined
+        }
         transfer.restarted = false
       }
       else if (!restart && etag !== from.etag) {
@@ -220,10 +229,11 @@ async function receive(feature: any, env: any, ctx: any, response: any,
       }
 
       if (206 === next.status) {
-        const m = /^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i.exec(env.headerValue(next.headers, 'content-range').trim())
+        const range = contentRange(env.headerValue(next.headers, 'content-range'))
         const answered = env.headerValue(next.headers, 'etag').trim()
-        if (null == m || Number(m[1]) !== offset ||
-          (null != total && ('*' === m[3] || Number(m[3]) !== total)) || ('' !== answered && answered !== etag)) {
+        if (null == range || range.first !== offset ||
+          (null != total && (range.total !== total || range.last !== total - 1)) ||
+          ('' !== answered && answered !== etag)) {
           res = next
           await fail(ctx.error('binary_truncated', 'The server answered a resume with a range ' +
             'other than the rest of the file.'))

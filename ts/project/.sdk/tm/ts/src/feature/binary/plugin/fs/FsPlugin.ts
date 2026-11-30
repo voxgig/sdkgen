@@ -3,7 +3,7 @@ import Path from 'node:path'
 
 import type { Context } from '../../../../types'
 
-import { BinarySourceBase } from '../../../../utility/BinaryUtility'
+import { BinarySourceBase, cutUtf8 } from '../../../../utility/BinaryUtility'
 
 
 const CHUNK = 65536
@@ -60,7 +60,13 @@ class BinaryPathSource extends BinarySourceBase {
   async *openAt(ctx: Context, offset: number): AsyncIterable<Uint8Array> {
     const changed = () => ctx.error('binary_source_refused', 'The file given to binary.path() ' +
       'changed size since it was named.')
-    const file = await Fsp.open(this.#path, 'r')
+    let file: any
+    try {
+      file = await Fsp.open(this.#path, 'r')
+    }
+    catch (err) {
+      throw failed(ctx, 'binary_source_refused', 'The file given to binary.path() cannot be opened', err)
+    }
     try {
       if ((await file.stat()).size !== this.#size) {
         throw changed()
@@ -69,7 +75,9 @@ class BinaryPathSource extends BinarySourceBase {
       let left = this.#size - offset
       while (0 < left) {
         const buf = new Uint8Array(Math.min(CHUNK, left))
-        const { bytesRead } = await file.read(buf, 0, buf.length, at)
+        const { bytesRead } = await file.read(buf, 0, buf.length, at).catch((err: any) => {
+          throw failed(ctx, 'binary_source_refused', 'The file given to binary.path() cannot be read', err)
+        })
         at += bytesRead
         if (0 === bytesRead) {
           throw changed()
@@ -79,7 +87,7 @@ class BinaryPathSource extends BinarySourceBase {
       }
     }
     finally {
-      await file.close()
+      await file.close().catch(() => undefined)
     }
   }
 }
@@ -90,6 +98,15 @@ function code(err: any): string {
 }
 
 
+// A file system failure as the SDK's own error, named by its errno alone:
+// a platform message holds the path. The cause is kept, unserialised.
+function failed(ctx: Context, sdkcode: string, what: string, err: any): Error {
+  const e = ctx.error(sdkcode, what + ' (' + (code(err) || err?.name || 'Error') + ').')
+  Object.defineProperty(e, 'cause', { value: err, writable: true, configurable: true })
+  return e
+}
+
+
 // The caller's destination, checked before any request: a link or a
 // directory there is refused, and an existing file is kept unless overwrite.
 async function target(ctx: Context, path: any, opts?: any): Promise<string> {
@@ -97,6 +114,12 @@ async function target(ctx: Context, path: any, opts?: any): Promise<string> {
     throw ctx.error('binary_path_refused', 'save() takes the path of the file to write.')
   }
   const file = Path.resolve(path)
+  const parent = await Fsp.stat(Path.dirname(file)).catch((err: any) => {
+    throw failed(ctx, 'binary_path_refused', 'The destination\'s directory cannot be used', err)
+  })
+  if (!parent.isDirectory()) {
+    throw ctx.error('binary_path_refused', 'The destination\'s directory is not a directory.')
+  }
   let stat: any
   try {
     stat = await Fsp.lstat(file)
@@ -145,7 +168,7 @@ function inside(ctx: Context, dir: string, name: string): string {
 function partName(file: string): string {
   const bytes = new Uint8Array(8)
   globalThis.crypto.getRandomValues(bytes)
-  return Path.join(Path.dirname(file), '.' + Path.basename(file) + '.' +
+  return Path.join(Path.dirname(file), '.' + cutUtf8(Path.basename(file), 232) + '.' +
     Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('') + '.part')
 }
 
@@ -175,7 +198,9 @@ async function resumePart(ctx: Context, file: string, name: any): Promise<{ part
 async function sink(ctx: Context, file: string, opts?: any, resume?: { part?: string }) {
   const found = null == resume?.part ? undefined : await resumePart(ctx, file, resume.part)
   const part = found?.part ?? partName(file)
-  const handle = await Fsp.open(part, null == found ? 'wx' : 'r+', 0o600)
+  const handle = await Fsp.open(part, null == found ? 'wx' : 'r+', 0o600).catch((err: any) => {
+    throw failed(ctx, 'binary_path_refused', 'The partial file cannot be created', err)
+  })
   let open = true
   let position = found?.size ?? 0
 
@@ -192,7 +217,7 @@ async function sink(ctx: Context, file: string, opts?: any, resume?: { part?: st
       if (null != stat && (stat.isSymbolicLink() || !stat.isFile())) {
         throw ctx.error('binary_path_refused', 'The destination became a link or a directory.')
       }
-      return Fsp.rename(part, file)
+      return Fsp.rename(part, file).catch((err: any) => { throw placing(err) })
     }
     try {
       await Fsp.link(part, file)
@@ -202,15 +227,20 @@ async function sink(ctx: Context, file: string, opts?: any, resume?: { part?: st
         throw ctx.error('binary_exists', 'The destination exists; pass overwrite: true to replace it.')
       }
       if (!NO_LINK.includes(code(err))) {
-        throw err
+        throw placing(err)
       }
       if (null != await Fsp.lstat(file).catch(() => undefined)) {
         throw ctx.error('binary_exists', 'The destination exists; pass overwrite: true to replace it.')
       }
-      return Fsp.rename(part, file)
+      return Fsp.rename(part, file).catch((e: any) => { throw placing(e) })
     }
-    await Fsp.unlink(part)
+    await Fsp.unlink(part).catch(() => undefined)
   }
+
+  const placing = (err: any) => failed(ctx, 'binary_path_refused',
+    'The download cannot be moved into place', err)
+  const writing = (err: any) => failed(ctx, 'binary_path_refused',
+    'The download cannot be written', err)
 
   return {
     part: Path.basename(part),
@@ -219,6 +249,7 @@ async function sink(ctx: Context, file: string, opts?: any, resume?: { part?: st
       let at = 0
       while (at < chunk.byteLength) {
         const { bytesWritten } = await handle.write(chunk, at, chunk.byteLength - at, position)
+          .catch((err: any) => { throw writing(err) })
         at += bytesWritten
         position += bytesWritten
       }
@@ -245,8 +276,8 @@ async function sink(ctx: Context, file: string, opts?: any, resume?: { part?: st
       await close().catch(() => undefined)
     },
     commit: async () => {
-      await handle.sync()
-      await close()
+      await handle.sync().catch((err: any) => { throw writing(err) })
+      await close().catch((err: any) => { throw writing(err) })
       await place()
     },
     abort: async () => {

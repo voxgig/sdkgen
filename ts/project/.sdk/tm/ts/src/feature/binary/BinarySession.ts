@@ -2,7 +2,7 @@ import type { Context } from '../../types'
 
 import { BinarySourceBase, isBlob, isBytes, toBytes } from '../../utility/BinaryUtility'
 import { RAW_BODY, headerValue } from '../../utility/MediaUtility'
-import { transferHosts } from '../../utility/TransferUtility'
+import { numericOption, transferHosts } from '../../utility/TransferUtility'
 
 
 const PLUGIN: Record<string, string> = { tus: 'session-tus', ietf: 'session-rufh' }
@@ -124,6 +124,12 @@ class SliceSource extends BinarySourceBase {
 function gone(ctx: any, status: number): Error {
   return Object.assign(ctx.error('binary_session_expired', 'The upload session is gone (HTTP ' +
     status + '): it expired or was abandoned; open a new one.'), { status })
+}
+
+
+function unfit(ctx: any): Error {
+  return Object.assign(ctx.error('binary_session_conflict', 'The session answered an offset ' +
+    'or a length that does not fit a safe integer.'), { status: 409 })
 }
 
 
@@ -284,8 +290,8 @@ class BinarySessions {
     const cursor = new SourceCursor(src)
 
     const options = feature._options.session || {}
-    const attempts = whole(options.attempts, 1) ? options.attempts : ATTEMPTS
-    let chunk = whole(opts?.chunk, 1) ? opts.chunk : whole(options.chunk, 1) ? options.chunk : CHUNK
+    const attempts = numericOption(options.attempts, ATTEMPTS, 1)
+    let chunk = numericOption(opts?.chunk, numericOption(options.chunk, CHUNK, 1), 1)
 
     const progress = ctrl?.progress
     let last = 0
@@ -316,6 +322,9 @@ class BinarySessions {
       try {
         const answer = await this.#append(entity, def, dialect, cursor, offset, length, size, ctrl)
         const moved = dialect.offsetOf(answer)
+        if (null === moved) {
+          throw unfit(ctx)
+        }
         if (null != moved && (moved <= offset || moved > end)) {
           throw Object.assign(ctx.error('binary_session_conflict', 'The session answered ' +
             'an offset outside the bytes just sent.'), { status: 409, sessionOffset: moved })
@@ -390,8 +399,13 @@ class BinarySessions {
     }
     const answer = transfer.session.answer || {}
     const record = entity.data() || {}
-    const offset = dialect.offsetOf(answer) ?? (whole(record.offset) ? record.offset : 0)
-    const size = dialect.sizeOf?.(answer) ?? (whole(record.size) ? record.size : undefined)
+    const told = dialect.offsetOf(answer)
+    const stated = dialect.sizeOf?.(answer)
+    if (null === told || null === stated) {
+      throw unfit(entity._entctx)
+    }
+    const offset = told ?? (whole(record.offset) ? record.offset : 0)
+    const size = stated ?? (whole(record.size) ? record.size : undefined)
     return { offset, size, limit: dialect.limitOf?.(answer) }
   }
 

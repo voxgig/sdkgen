@@ -121,6 +121,12 @@ constant memory, and verifies what it downloads. A target below `streamed`
 sends a binary body from memory, and its reference says it does not stream
 a body yet.
 
+The `ts` and `js` targets are at the `resumable` tier as well: with the
+feature's `resume` plugin, `save()` continues a download that broke, and
+with a session dialect plugin, an upload session's `send()` continues an
+upload from the offset the server holds. Another target reaches the tier
+when it carries both.
+
 | `err.code` | Meaning |
 | --- | --- |
 | `binary_source_refused` | A source outside a binary field, or a part media type with a line break. |
@@ -424,7 +430,7 @@ files in `ts/project/.sdk/model/target/`:
 | `origname` | string | `''` | **Provenance.** The name in the SOURCE, when it differs — i.e. this was installed as `<origname>~<name>`. What makes an alias checkable. |
 | `package` | string | `''` | **Provenance.** The sdkgen package that supplied it, when the source declares a manifest. What `package update` and `package list` act on. |
 | `surface` | string | `''` | What the target is: `sdk`, `cli`, `mcp`, `data` or `seneca-provider`. The bundled `go-cli`, `go-mcp` and `py-data` declare theirs, so a project overlay that declares another word fails to compile. `''` leaves the answer to the origin for a copy or an alias of one of those three made before they declared it, makes a target that generates entities an SDK, and otherwise leaves it unknown, so the documents name the target by its title. A word this release does not know reads as unknown and fails nothing; `package check` warns about it, and notes the release that first reads a known word when `engines.sdkgen` admits older ones, which ignore the slot. |
-| `codec.tier` | string | `'none'` | How far the target has come in moving bodies that are not JSON: `none`, `encoded`, `streamed` or `resumable`. Below `encoded`, a form or multipart body is sent as JSON and the target's reference says so. `ts/test/tier.test.ts` checks that a target at `encoded` ships a codec per body kind and a suite that runs them, and that a target at `streamed` carries the `binary` feature, every one of its plugins, its suite and its lane, and declares `provides.binary`. |
+| `codec.tier` | string | `'none'` | How far the target has come in moving bodies that are not JSON: `none`, `encoded`, `streamed` or `resumable`. Below `encoded`, a form or multipart body is sent as JSON and the target's reference says so. `ts/test/tier.test.ts` checks that a target at `encoded` ships a codec per body kind and a suite that runs them, and that a target at `streamed` carries the `binary` feature, every one of its plugins, its suite and its lane, and declares `provides.binary`; a target at `resumable` also carries the `resume` and session dialect plugins, and its suite prints the resume line its lane requires. |
 | `consumes` | string | `''` | The origin of the target this one builds on, such as `go` for `go-cli`. Generation stops when the model has no active target from that origin. When two installed targets come from it, name one by its installed name in this target's own model file. |
 | `srcfeature` | boolean | `true` | Whether per-feature source is copied into `src/feature/`. |
 | `phase.<name>.active` | boolean | `true` | Switch a standard generation phase off (see below). |

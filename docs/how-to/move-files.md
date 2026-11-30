@@ -166,6 +166,12 @@ await audio.put(client.binary.bytes(next, { type: 'audio/wav' }), { ifNoneMatch:
 server that refuses the condition answers `412`, and the call fails with
 the ordinary status error, `err.status` set to `412`.
 
+Only a `200`, or a `206` to a range, carries a file. Any other answer below
+`400`, such as a `304` to a read that sent `ifNoneMatch`, a `204`, or a
+redirect still unanswered after the hop limit, fails with the ordinary
+status error for that status before anything is written: a `304` to
+`save(path, { overwrite: true })` leaves the existing file as it was.
+
 ## Save a download to disk
 
 With the `fs` plugin, `save()` writes the file to the path you give it and
@@ -193,6 +199,18 @@ What `save()` promises:
 reduced to a base name without control or reserved characters; a name that
 is empty, `.` or `..` is refused unless the call gives `name`. The SDK never
 unpacks, renames by extension, or marks executable what it saves.
+
+The reduction also removes the line and paragraph separators and the
+bidirectional controls, which could make a name display as something it is
+not, and the dots a name starts with, so a server never writes a hidden file. A
+name that is only white space is no name. An extended `filename*` is read
+only in UTF-8; one that does not decode falls back to the plain `filename`.
+A long name is cut, at a character, to fit the file system with the
+temporary file's suffix.
+
+A failure on the file system is reported with the SDK's own code and the
+failure's kind, such as `ENOENT`, and never with the path: neither the
+error, its serialised form nor a log line names a local directory or file.
 
 ## Stream a file
 
@@ -284,7 +302,9 @@ const client = new MyapiSDK({
 
 With `hosts` set, a download follows a redirect to another origin only on a
 listed host, and an upload may follow one to a listed host. A refused hop
-fails with `binary_redirect_refused`. The whole rule, and how a signed URL
+fails with `binary_redirect_refused`. The rule holds with a supplied
+`system.fetch` as with the platform's: the SDK asks it not to follow
+redirects and decides each hop itself. The whole rule, and how a signed URL
 is kept out of every error and log, is in
 [A file transfer and other origins](../reference/features.md#a-file-transfer-and-other-origins).
 

@@ -51,7 +51,7 @@ class BinaryStreamSource extends BinarySourceBase {
     }
     this.#spent = true
     let count = 0
-    for await (const chunk of chunksOf(this.#stream)) {
+    for await (const chunk of chunksOf(ctx, this.#stream)) {
       count += chunk.byteLength
       if (null != this.#size && this.#size < count) {
         throw ctx.error('binary_source_refused', 'A stream source gave more than the ' +
@@ -67,27 +67,60 @@ class BinaryStreamSource extends BinarySourceBase {
         this.#size + ' bytes it declared.')
     }
   }
+
+  // A request that never read this source still lets the caller's go.
+  async release() {
+    if (this.#spent) {
+      return
+    }
+    this.#spent = true
+    try {
+      if ('function' === typeof this.#stream.getReader) {
+        if (!this.#stream.locked) {
+          await this.#stream.cancel()
+        }
+      }
+      else {
+        await this.#stream[Symbol.asyncIterator]?.().return?.()
+      }
+    }
+    catch (_e) { }
+  }
 }
 
 
-async function* chunksOf(stream) {
-  if ('undefined' !== typeof ReadableStream && stream instanceof ReadableStream) {
-    const reader = stream.getReader()
-    try {
-      for (; ;) {
-        const { done, value } = await reader.read()
-        if (done) {
-          return
-        }
-        yield toBytes(value)
+// The caller's chunks; a stream left before its end is cancelled, and its
+// own failure is the SDK's error, never its text, which may name a path.
+async function* chunksOf(ctx, stream) {
+  const reader = 'undefined' !== typeof ReadableStream && stream instanceof ReadableStream ?
+    stream.getReader() : undefined
+  const iterator = null == reader ? stream[Symbol.asyncIterator]() : undefined
+  let ended = false
+  try {
+    for (; ;) {
+      let next
+      try {
+        next = null != reader ? await reader.read() : await iterator.next()
       }
-    }
-    finally {
-      reader.releaseLock()
+      catch (err) {
+        ended = true
+        const e = ctx.error('binary_source_refused', 'The stream source failed while it was ' +
+          'sent (' + (err?.code || err?.name || 'Error') + ').')
+        Object.defineProperty(e, 'cause', { value: err, writable: true, configurable: true })
+        throw e
+      }
+      if (next.done) {
+        ended = true
+        return
+      }
+      yield toBytes(next.value)
     }
   }
-  for await (const chunk of stream) {
-    yield toBytes(chunk)
+  finally {
+    if (!ended) {
+      await (null != reader ? reader.cancel() : iterator.return?.())?.catch?.(() => undefined)
+    }
+    reader?.releaseLock()
   }
 }
 

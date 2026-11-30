@@ -558,7 +558,8 @@ function writeCases(slot: Slot): BinaryCase[] {
         throw new Error('the source broke mid-send')
       })())
       const err = await refused(h.put(src))
-      ok(/the source broke mid-send/.test(err.message), err.message)
+      strictEqual(err.code, 'binary_source_refused')
+      ok(!/the source broke mid-send/.test(err.message + JSON.stringify(err)), err.message)
     })
   }
   else {
@@ -1471,3 +1472,423 @@ describe('binary: session', () => {
   }
 })
 
+
+
+// What a server, a file system or a caller's own code may not do to a
+// transfer: each case scripts the transport, or a listener of its own.
+describe('binary: hardening', () => {
+  const found = slots()
+  const read = found.read[0]
+  const write = found.write.find((w) => null != found.read.find((r) => r.entity === w.entity &&
+    r.slot === w.slot)) ?? found.write[0]
+  const multi = found.multipart[0]
+  const media = String(read?.point?.response?.media || 'application/octet-stream')
+  const FILE = Buffer.from('FILE-' + 'x'.repeat(995))
+  let ran = 0
+  let failed = 0
+  let stall: any
+  let stallBase = ''
+
+  // A system.fetch that answers each request from a script, and counts them.
+  const scripted = (reply: (url: string, def: any, n: number) => any) => {
+    const calls: { url: string, def: any }[] = []
+    return {
+      calls,
+      fetch: async (url: string, def: any) => {
+        calls.push({ url, def })
+        return reply(url, def, calls.length)
+      },
+    }
+  }
+  const answer = (status: number, headers: Record<string, string> = {}, body?: any) =>
+    new Response([204, 304].includes(status) || null == body ? null : body, { status, headers })
+  const typed = (extra: Record<string, string> = {}) => ({ 'content-type': media, ...extra })
+  const via = (fetch: any, opts: Record<string, any> = {}, sdkopts: Record<string, any> = {}) =>
+    client('http://api.test', opts, { ...sdkopts, system: { fetch } })
+  // A body that counts what its consumer has pulled from it.
+  const counted = (chunks: number, size: number, onCancel?: () => void) => {
+    const seen = { pulls: 0, cancelled: false }
+    const stream = new ReadableStream({
+      pull(c) {
+        seen.pulls++
+        if (chunks < seen.pulls) c.close()
+        else c.enqueue(new Uint8Array(size).fill(seen.pulls & 255))
+      },
+      cancel() { seen.cancelled = true; onCancel?.() },
+    }, { highWaterMark: 0 })
+    return { seen, stream }
+  }
+  const settle = async (until: () => boolean) => {
+    for (let i = 0; i < 200 && !until(); i++) await new Promise((r) => setImmediate(r))
+  }
+
+  const cases: { name: string, run: () => Promise<void> }[] = []
+  const add = (name: string, run: () => Promise<void>) => cases.push({ name, run })
+
+  if (null != read) {
+    add('H1: a 204, a 300 and a redirect past the hop limit are their status errors', async () => {
+      for (const [status, body] of [[204, undefined], [300, 'CHOICES']] as [number, any][]) {
+        const s = scripted(() => answer(status, typed(), body))
+        const err = await refused(handle(via(s.fetch), read).h.bytes())
+        strictEqual(err.code, 'request_status', String(status))
+        strictEqual(err.status, status)
+      }
+      const loop = scripted((url) => answer(302, typed({ location: url }), 'NOT-THE-FILE'))
+      const err = await refused(handle(via(loop.fetch), read).h.bytes())
+      strictEqual(err.code, 'request_status')
+      strictEqual(err.status, 302)
+      strictEqual(loop.calls.length, 6)
+    })
+
+    add('H2: a Content-Range other than the range asked, or unparsable, is refused', async () => {
+      const table: [any, string][] = [
+        [{ last: 10 }, 'bytes 0-9/*'],
+        [{ start: 0, length: 10 }, 'bytes 0-9/5'],
+        [{ start: 5, length: 3 }, 'bytes 7-5/*'],
+        [{ start: 0, length: 10 }, 'bytes 0-9/99999999999999999999'],
+        [{ start: 0, length: 10 }, 'bytes +0-9/10'],
+        [{ start: 0, length: 10 }, 'bytes 0x0-9/10'],
+      ]
+      for (const [range, header] of table) {
+        const s = scripted(() => answer(206, typed({ 'content-range': header, 'content-length': '10' }),
+          FILE.subarray(0, 10)))
+        strictEqual((await refused(handle(via(s.fetch), read).h.bytes({ range }))).code,
+          'binary_truncated', header)
+      }
+      const s = scripted(() => answer(206, typed({ 'content-range': 'bytes 0-9/1000',
+        'content-length': '10' }), FILE.subarray(0, 10)))
+      deepStrictEqual(Buffer.from(await handle(via(s.fetch), read).h.bytes({ range: { start: 0, length: 10 } })),
+        FILE.subarray(0, 10))
+    })
+
+    add('H3: a Content-Length not all digits is undeclared; one that does not fit is too large', async () => {
+      const hex = scripted(() => answer(200, typed({ 'content-length': '0x10' }), FILE))
+      strictEqual((await handle(via(hex.fetch), read).h.bytes()).byteLength, FILE.length)
+      const big = scripted(() => answer(200, typed({ 'content-length': '99999999999999999999' }), FILE))
+      strictEqual((await refused(handle(via(big.fetch), read).h.bytes())).code, 'binary_too_large')
+    })
+
+    add('H4: a body that ends before its declared length is binary_truncated, its cause unseen', async () => {
+      const s = scripted(() => answer(200, typed({ 'content-length': '10' }), new ReadableStream({
+        start(c) { c.enqueue(new Uint8Array(5)); c.error(new TypeError('terminated at /local/x')) },
+      })))
+      const err = await refused(handle(via(s.fetch), read).h.bytes())
+      strictEqual(err.code, 'binary_truncated')
+      ok(!Object.keys(err).includes('cause'), 'the cause is enumerable')
+      ok(!(JSON.stringify(err) + err.message).includes('/local/x'), err.message)
+    })
+
+    add('H5: a numeric option out of range takes its default; a range past 2^53 is invalid', async () => {
+      if (has('stream')) {
+        for (const bad of [-1, NaN, Infinity, 1.5]) {
+          const s = scripted(() => answer(200, typed(), FILE))
+          const reader = await handle(via(s.fetch, { maxBytes: bad }), read).h.stream()
+          let n = 0
+          for await (const chunk of reader) n += chunk.byteLength
+          strictEqual(n, FILE.length, 'maxBytes ' + bad)
+        }
+      }
+      const s = scripted(() => answer(200, typed(), FILE))
+      strictEqual((await refused(handle(via(s.fetch), read).h.bytes({
+        range: { start: Number.MAX_SAFE_INTEGER, length: 2 } }))).code, 'binary_range_invalid')
+      strictEqual(s.calls.length, 0)
+    })
+
+    add('H6: a digest that does not parse fails closed; of two, the last counts', async () => {
+      const bad = scripted(() => answer(200, typed({ 'repr-digest': 'sha-256=:not base64!:' }), FILE))
+      strictEqual((await refused(handle(via(bad.fetch), read).h.bytes())).code, 'binary_digest_mismatch')
+      const twice = scripted(() => answer(200, typed({ 'repr-digest': sha('sha-256', Buffer.from('x')) +
+        ', ' + sha('sha-256', FILE) }), FILE))
+      const { h } = handle(via(twice.fetch), read)
+      deepStrictEqual(Buffer.from(await h.bytes()), FILE)
+      strictEqual(h.info().digest?.verified, has('digest'))
+    })
+
+    add('H7: an error answer to a file point is read to 64 KiB, the rest cancelled', async () => {
+      const body = counted(1024, 1024)
+      const s = scripted(() => answer(500, { 'content-type': 'application/json' }, body.stream))
+      const err = await refused(handle(via(s.fetch), read).h.bytes())
+      strictEqual(err.status, 500)
+      ok(body.seen.pulls <= 64 + 3, 'pulled ' + body.seen.pulls + ' chunks of the error body')
+    })
+
+    add('H13: the explain record never holds the transfer record', async () => {
+      const canary = Buffer.from('H13-CANARY-' + 'z'.repeat(40))
+      const s = scripted(() => answer(200, typed(), canary))
+      const explain: any = {}
+      await handle(via(s.fetch), read).h.bytes(undefined, { explain })
+      ok(null != explain.fetchdef, 'no explain record')
+      ok(!('transfer' in explain.fetchdef) && !('reopen' in explain.fetchdef), 'the transfer is shown')
+      ok(!JSON.stringify(explain).includes(canary.toString()), 'the content reached the record')
+    })
+
+    add('H16: a refused or abandoned download releases its body', async () => {
+      const wrong = counted(10, 100)
+      const s = scripted(() => answer(200, { 'content-type': 'text/html' }, wrong.stream))
+      strictEqual((await refused(handle(via(s.fetch), read).h.bytes())).code, 'binary_type_unexpected')
+      await settle(() => wrong.seen.cancelled)
+      ok(wrong.seen.cancelled, 'the refused body was not cancelled')
+      if (has('stream')) {
+        const left = counted(10, 100)
+        const t = scripted(() => answer(200, typed(), left.stream))
+        const reader = await handle(via(t.fetch), read).h.stream()
+        for await (const _c of reader) break
+        await settle(() => left.seen.cancelled)
+        ok(left.seen.cancelled, 'an abandoned stream() did not cancel its body')
+      }
+    })
+
+    add('H17: the feature knows its records weakly', async () => {
+      const feature = client('http://api.test')._binary
+      ok(feature._mine instanceof WeakSet, 'transfer records')
+      ok(feature._info instanceof WeakMap && feature._tokens instanceof WeakMap, 'slot records')
+    })
+
+    if (has('stream')) {
+      add('H19: a slow reader holds the download back', async () => {
+        const body = counted(64, 1024)
+        const s = scripted(() => answer(200, typed(), body.stream))
+        const reader = await handle(via(s.fetch), read).h.stream()
+        let taken = 0
+        for await (const _c of reader) {
+          if (3 <= ++taken) break
+          await new Promise((r) => setImmediate(r))
+        }
+        ok(body.seen.pulls <= taken + 3, 'pulled ' + body.seen.pulls + ' for ' + taken + ' read')
+      })
+    }
+
+    add('H20: a supplied fetch is asked not to follow, and its own redirect is refused', async () => {
+      const hop = scripted(() => answer(302, typed({ location: 'http://elsewhere.test/f' }), ''))
+      strictEqual((await refused(handle(via(hop.fetch), read).h.bytes())).code, 'binary_redirect_refused')
+      strictEqual(hop.calls[0].def.redirect, 'manual')
+      const followed = scripted(() => ({ status: 200, statusText: 'OK', redirected: true,
+        url: 'http://elsewhere.test/f', headers: new Headers(typed()), body: Buffer.from(FILE) }))
+      strictEqual((await refused(handle(via(followed.fetch), read).h.bytes())).code,
+        'binary_redirect_refused')
+    })
+  }
+
+  if (null != read && has('fs')) {
+    add('H1: a 304 to a conditional save leaves the file and creates nothing', async () => {
+      const dir = tmpdir()
+      const file = Path.join(dir, 'keep.wav')
+      Fs.writeFileSync(file, 'PRECIOUS-LOCAL-COPY')
+      const s = scripted(() => answer(304, typed({ etag: '"v1"' })))
+      const err = await refused(handle(via(s.fetch), read).h.save(file,
+        { overwrite: true, ifNoneMatch: '"v1"' }))
+      strictEqual(err.code, 'request_status')
+      strictEqual(err.status, 304)
+      strictEqual(Fs.readFileSync(file, 'utf8'), 'PRECIOUS-LOCAL-COPY')
+      deepStrictEqual(partials(dir), [])
+    })
+
+    add('H8 H9: a missing directory and a long name are refused before any request, naming no path', async () => {
+      const dir = tmpdir()
+      for (const [file, secret] of [[Path.join(dir, 'no-such-sub', 'x.wav'), 'no-such-sub'],
+        [Path.join(dir, 'n'.repeat(300) + '.wav'), 'nnnnnnnnnn']]) {
+        const s = scripted(() => answer(200, typed(), FILE))
+        const explain: any = {}
+        const err = await refused(handle(via(s.fetch), read).h.save(file, undefined, { explain }))
+        strictEqual(err.code, 'binary_path_refused', err.message)
+        strictEqual(s.calls.length, 0)
+        const text = err.message + JSON.stringify(err) + String(err.stack) + JSON.stringify(explain)
+        ok(!text.includes(dir) && !text.includes(secret), text)
+      }
+    })
+
+    add('H9: a special file is never a destination, nor a source', async () => {
+      const dir = tmpdir()
+      const fifo = Path.join(dir, 'pipe')
+      const made = require('node:child_process').spawnSync('mkfifo', [fifo]).status
+      if (0 === made) {
+        const s = scripted(() => answer(200, typed(), FILE))
+        strictEqual((await refused(handle(via(s.fetch), read).h.save(fifo, { overwrite: true }))).code,
+          'binary_path_refused')
+        strictEqual(s.calls.length, 0)
+      }
+      if (Fs.existsSync('/dev/zero')) {
+        let err: any
+        try { client('http://api.test').binary.path('/dev/zero') } catch (e) { err = e }
+        strictEqual(err?.code, 'binary_source_refused')
+      }
+    })
+
+    add('H10: a server name of 250 bytes saves whole; of 300, cut at a character', async () => {
+      const long = 'a'.repeat(246) + '.wav'
+      const wide = 'é'.repeat(150) + '.wav'
+      for (const name of [long, wide]) {
+        const dir = tmpdir()
+        const s = scripted(() => answer(200, typed({ 'content-disposition':
+          'attachment; filename*=UTF-8\'\'' + encodeURIComponent(name) }), FILE))
+        await handle(via(s.fetch), read).h.saveInto(dir)
+        const [saved] = Fs.readdirSync(dir)
+        ok(Buffer.byteLength(saved) <= 255, saved)
+        ok(name.startsWith(saved.replace(/\.wav$/, '')) || saved === name, saved)
+        strictEqual(Buffer.from(saved).toString(), saved)
+        deepStrictEqual(partials(dir), [])
+      }
+    })
+
+    add('H11: dotfiles, controls and bidi controls never reach a saved name', async () => {
+      const table: [string, string | undefined][] = [
+        ['attachment; filename=".bashrc"', 'bashrc'],
+        ['attachment; filename*=UTF-8\'\'' + encodeURIComponent('invoice‮txt.exe'), 'invoicetxt.exe'],
+        ['attachment; filename*=UTF-8\'\'' + encodeURIComponent('a\u0085b c.wav'), 'abc.wav'],
+        ['attachment; filename="plain.wav"; filename*=UTF-8\'\'bad%ZZ.wav', 'plain.wav'],
+        ['attachment; filename*=UTF-8\'\'%E3%80%80', undefined],
+      ]
+      for (const [header, want] of table) {
+        const dir = tmpdir()
+        const s = scripted(() => answer(200, typed({ 'content-disposition': header }), FILE))
+        const done = handle(via(s.fetch), read).h.saveInto(dir)
+        if (null == want) {
+          strictEqual((await refused(done)).code, 'binary_path_refused', header)
+        }
+        else {
+          await done
+          deepStrictEqual(Fs.readdirSync(dir), [want], header)
+        }
+      }
+    })
+
+    add('H12: a progress callback that throws leaves no partial', async () => {
+      const dir = tmpdir()
+      const s = scripted(() => answer(200, typed(), FILE))
+      await refused(handle(via(s.fetch), read).h.save(Path.join(dir, 'p.wav'), undefined,
+        { progress: () => { throw new Error('caller') } }))
+      deepStrictEqual(Fs.readdirSync(dir), [])
+    })
+
+    add('H14: a cancel from another task interrupts a stalled save, and leaves nothing', async () => {
+      const dir = tmpdir()
+      const control = new AbortController()
+      const { h } = handle(client(stallBase), read)
+      const began = Date.now()
+      const saving = h.save(Path.join(dir, 's.wav'), undefined, { signal: control.signal,
+        progress: () => { setTimeout(() => control.abort(), 50) } })
+      const err = await refused(saving)
+      strictEqual(err.code, 'request_aborted')
+      ok(Date.now() - began < 10000, 'the stalled read was not interrupted')
+      deepStrictEqual(Fs.readdirSync(dir), [])
+    })
+  }
+
+  if (null != write) {
+    add('H8: a path source removed after it was made fails naming no path', async () => {
+      if (!has('fs')) return
+      const dir = tmpdir()
+      const src = Path.join(dir, 'secret-source-name.wav')
+      Fs.writeFileSync(src, FILE)
+      const sdk = via(scripted(async (_u, def) => {
+        await new Response(def.body).arrayBuffer()
+        return answer(200, { 'content-type': 'application/json' }, '{}')
+      }).fetch)
+      const source = sdk.binary.path(src)
+      Fs.unlinkSync(src)
+      const err = await refused(handle(sdk, write).h.put(source))
+      strictEqual(err.code, 'binary_source_refused', err.message)
+      const text = err.message + JSON.stringify(err) + String(err.stack)
+      ok(!text.includes(dir) && !text.includes('secret-source-name'), text)
+    })
+
+    if (has('stream')) {
+      add('a stream source declaring more bytes than it yields, or fewer, is refused', async () => {
+        for (const size of [10, 3]) {
+          const sdk = via(scripted(async (_u, def) => {
+            await new Response(def.body).arrayBuffer()
+            return answer(200, { 'content-type': 'application/json' }, '{}')
+          }).fetch)
+          const source = sdk.binary.stream((async function* () { yield new Uint8Array(5) })(), { size })
+          strictEqual((await refused(handle(sdk, write).h.put(source))).code, 'binary_source_refused',
+            'size ' + size)
+        }
+      })
+
+      add('H15: an upload answered early releases its stream source', async () => {
+        let cancelled = false
+        const sdk = via(scripted(() => answer(413, { 'content-type': 'application/json' }, '{}')).fetch)
+        const source = sdk.binary.stream(new ReadableStream({
+          pull(c) { c.enqueue(new Uint8Array(1024)) },
+          cancel() { cancelled = true },
+        }))
+        strictEqual((await refused(handle(sdk, write).h.put(source))).status, 413)
+        await settle(() => cancelled)
+        ok(cancelled, 'the caller\'s stream was not cancelled')
+      })
+
+      add('H19: a slow transport holds the upload back', async () => {
+        let produced = 0
+        let seen = -1
+        const sdk = via(scripted(async (_u, def) => {
+          const reader = def.body.getReader()
+          await reader.read()
+          await reader.read()
+          await new Promise((r) => setImmediate(r))
+          seen = produced
+          await reader.cancel()
+          return answer(413, { 'content-type': 'application/json' }, '{}')
+        }).fetch)
+        const source = sdk.binary.stream((async function* () {
+          for (; ;) { produced++; yield new Uint8Array(1024) }
+        })())
+        await refused(handle(sdk, write).h.put(source))
+        ok(0 <= seen && seen <= 2 + 3, 'produced ' + seen + ' chunks for 2 read')
+      })
+    }
+  }
+
+  if (null != multi) {
+    add('H21: a multipart create answered 302 is refused; a 303 is followed', async () => {
+      const field = multi.point.body.fields.find((f: any) => true === f.binary)
+      const select = null == multi.point.select?.$action ? {} : { $action: multi.point.select.$action }
+      for (const status of [302, 301]) {
+        const sdk = via(scripted((_u, def) => 'POST' === def.method ?
+          answer(status, { location: '/elsewhere' }, '') :
+          answer(200, { 'content-type': 'application/json' }, '{"id":"p1"}')).fetch)
+        const err = await refused(sdk[multi.accessor]()[multi.op]({ ...params(multi.point), ...select,
+          [field.name]: sdk.binary.bytes(FILE) }))
+        strictEqual(err.code, 'binary_redirect_refused', String(status))
+      }
+      const see = scripted((_u, def) => 'POST' === def.method ?
+        answer(303, { location: '/done' }, '') :
+        answer(200, { 'content-type': 'application/json' }, '{"id":"p1"}'))
+      const sdk = via(see.fetch)
+      await sdk[multi.accessor]()[multi.op]({ ...params(multi.point), ...select,
+        [field.name]: sdk.binary.bytes(FILE) })
+      deepStrictEqual(see.calls.map((c) => c.def.method), ['POST', 'GET'])
+    })
+  }
+
+  before(async () => {
+    stall = createServer((req, res) => {
+      res.writeHead(200, { 'content-type': media, 'content-length': String(SIZE) })
+      res.write(Buffer.alloc(1000))
+    })
+    await new Promise<void>((resolve) => stall.listen(0, '127.0.0.1', resolve))
+    stallBase = 'http://127.0.0.1:' + (stall.address() as AddressInfo).port
+  })
+
+  after(async () => {
+    console.log('binary: hardening ran ' + ran + ' case(s), ' + failed + ' failed')
+    stall.closeAllConnections?.()
+    await new Promise((resolve) => stall.close(resolve))
+  })
+
+  test('this SDK has a slot to harden', () => {
+    ok(0 < cases.length, 'no binary slot was found')
+  })
+
+  for (const kase of cases) {
+    test(kase.name, async () => {
+      ran++
+      try {
+        await kase.run()
+      }
+      catch (err) {
+        failed++
+        throw err
+      }
+    })
+  }
+})

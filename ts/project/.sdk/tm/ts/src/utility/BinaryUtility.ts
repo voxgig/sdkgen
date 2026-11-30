@@ -85,6 +85,22 @@ class BinarySource extends BinarySourceBase {
 }
 
 
+// A string cut to at most `max` bytes of UTF-8, never inside a character.
+function cutUtf8(text: string, max: number): string {
+  const encoder = new TextEncoder()
+  let out = ''
+  let size = 0
+  for (const char of text) {
+    size += encoder.encode(char).byteLength
+    if (max < size) {
+      break
+    }
+    out += char
+  }
+  return out
+}
+
+
 function isBlob(value: any): boolean {
   return 'undefined' !== typeof Blob && value instanceof Blob
 }
@@ -170,6 +186,7 @@ class BodyPlan {
   // What a source threw while the transport read it, which the transport
   // reports as its own failure.
   failure?: Error
+  #open: Set<AsyncIterator<Uint8Array>> = new Set()
 
   constructor(parts: (Uint8Array | BinarySourceBase)[], type?: string) {
     this.parts = parts
@@ -216,6 +233,7 @@ class BodyPlan {
           if (!got.done) {
             return count(toBytes(got.value))
           }
+          plan.#open.delete(reader)
           reader = undefined
         }
         if (parts.length <= at) {
@@ -224,6 +242,7 @@ class BodyPlan {
         const part = parts[at++]
         if (part instanceof BinarySourceBase) {
           reader = part.open(ctx)[Symbol.asyncIterator]()
+          plan.#open.add(reader)
         }
         else if (0 < part.byteLength) {
           return count(part)
@@ -250,6 +269,22 @@ class BodyPlan {
         await reader?.return?.()
       },
     })
+  }
+
+  // A request that ended before its body was read whole lets its sources go:
+  // a caller's stream is cancelled, a file closed.
+  async release(): Promise<void> {
+    const open = [...this.#open]
+    this.#open.clear()
+    for (const reader of open) {
+      try {
+        await reader.return?.(undefined)
+      }
+      catch (_e) { }
+    }
+    for (const part of this.parts) {
+      await (part as any).release?.()
+    }
   }
 
   toJSON() {
@@ -416,6 +451,7 @@ function bodyItems(body: any, data: any, lifted: Record<string, any>): BodyItem[
 
 
 export {
+  cutUtf8,
   BinarySource,
   BinarySourceBase,
   BodyPlan,

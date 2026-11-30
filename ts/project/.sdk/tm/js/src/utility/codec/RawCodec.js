@@ -1,17 +1,12 @@
 const { OPTSPEC } = require('../../Schema')
 
 const { isBytes, toBytes } = require('../BinaryUtility')
-const { RAW_BODY, headerValue, isStream } = require('../MediaUtility')
+const { RAW_BODY, headerInteger, isStream } = require('../MediaUtility')
+const { numericOption } = require('../TransferUtility')
 
 
 function maxBuffer(ctx) {
-  for (const val of [ctx.options?.maxBuffer, OPTSPEC?.maxBuffer]) {
-    const n = Number(val)
-    if (null != val && Number.isFinite(n) && 0 <= n) {
-      return n
-    }
-  }
-  return 16777216
+  return numericOption(ctx.options?.maxBuffer, numericOption(OPTSPEC?.maxBuffer, 16777216))
 }
 
 
@@ -33,12 +28,12 @@ function tooLarge(ctx, code, max, declared) {
 // byte is read, else by the count as it arrives.
 async function readBounded(ctx, response, max, code) {
   const body = response?.body
-  const length = headerValue(response?.headers, 'content-length').trim()
-  const declared = /^\d+$/.test(length) ? Number(length) : undefined
+  const stated = headerInteger(response?.headers, 'content-length')
+  const declared = null === stated ? Infinity : stated
 
   if (null != declared && max < declared) {
     await cancel(body)
-    throw tooLarge(ctx, code, max, declared)
+    throw tooLarge(ctx, code, max, null === stated ? undefined : declared)
   }
 
   const chunks = []
@@ -111,6 +106,12 @@ async function readRaw(ctx) {
       await transfer.receive(ctx, response)
     }
     else if ('read' === transfer?.direction) {
+      // A file is a 200's body; any other answer is its status's error.
+      if (200 !== response?.status) {
+        await cancel(response?.body)
+        throw ctx.error('request_status', 'request: ' + response?.status + ': ' +
+          (response?.statusText ?? ''))
+      }
       transfer.bytes = await readBounded(ctx, response, max, 'binary_too_large')
     }
     else {

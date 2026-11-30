@@ -28,9 +28,59 @@ function binaryOptions(ctx: any): Record<string, any> {
 }
 
 
-function limit(value: any, fallback: number): number {
-  const n = Number(value)
-  return null != value && '' !== value && Number.isFinite(n) && 0 <= n ? n : fallback
+// A numeric option: a whole number within a safe integer, at least `min`;
+// anything else, a string included, takes the default and never "no limit".
+function numericOption(value: any, fallback: number, min = 0): number {
+  return 'number' === typeof value && Number.isSafeInteger(value) && min <= value ? value : fallback
+}
+
+
+// `bytes <first>-<last>/<total or *>`, digits only and within a safe integer,
+// first <= last < total; undefined for anything else.
+function contentRange(header: any): { first: number, last: number, total?: number } | undefined {
+  const m = /^bytes (\d+)-(\d+)\/(\d+|\*)$/.exec(String(header ?? '').trim())
+  if (null == m) {
+    return undefined
+  }
+  const [first, last] = [Number(m[1]), Number(m[2])]
+  const total = '*' === m[3] ? undefined : Number(m[3])
+  if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last) || last < first ||
+    (null != total && (!Number.isSafeInteger(total) || total <= last))) {
+    return undefined
+  }
+  return null == total ? { first, last } : { first, last, total }
+}
+
+
+// A 206's range is the one asked for: `{ start, length }` from its start to
+// its end, or the file's end; `{ last }` from a known total, ending there.
+function rangeAnswered(asked: any, answered: { first: number, last: number, total?: number } |
+  undefined): boolean {
+  if (null == asked || null == answered) {
+    return false
+  }
+  if (null != asked.last) {
+    return null != answered.total && answered.last === answered.total - 1 &&
+      answered.last - answered.first + 1 <= asked.last
+  }
+  const end = asked.start + asked.length - 1
+  return answered.first === asked.start &&
+    answered.last === (null == answered.total ? end : Math.min(end, answered.total - 1))
+}
+
+
+// A failure while a body was read, as the SDK's own: one it already coded
+// stands; anything else is a truncated transfer, the cause kept unseen.
+function bodyFailure(ctx: any, err: any, count: number, total?: number): any {
+  const code = String(err?.code ?? '')
+  if (null != err?.sdk && (code.startsWith('binary_') || 'timeout' === code ||
+    'request_aborted' === code)) {
+    return err
+  }
+  const failed = ctx.error('binary_truncated', 'The transfer stopped after ' + count +
+    (null == total ? '' : ' of ' + total) + ' bytes.')
+  Object.defineProperty(failed, 'cause', { value: err, writable: true, configurable: true })
+  return failed
 }
 
 
@@ -38,8 +88,8 @@ function limit(value: any, fallback: number): number {
 function transferLimits(ctx: any): { connect: number, idle: number } {
   const opts = binaryOptions(ctx)
   return {
-    connect: limit(opts.connect, TRANSFER_CONNECT),
-    idle: limit(opts.idle, TRANSFER_IDLE),
+    connect: numericOption(opts.connect, TRANSFER_CONNECT),
+    idle: numericOption(opts.idle, TRANSFER_IDLE),
   }
 }
 
@@ -443,6 +493,10 @@ function faultyBody(ctx: any, raw: any, apply: Record<string, any>, sleep: (ms: 
 
 export {
   TRANSFER_CONNECT,
+  bodyFailure,
+  contentRange,
+  numericOption,
+  rangeAnswered,
   bodyFaults,
   TRANSFER_IDLE,
   hopRefusal,

@@ -6,6 +6,9 @@ import { headerValue, isBinaryResponse } from './MediaUtility'
 
 const PREVIEW_LENGTH = 160
 
+// What an error answer to a file point is read to; the rest is cancelled.
+const ERROR_BODY_MAX = 65536
+
 
 type Unreadable = {
   status: number
@@ -25,6 +28,13 @@ async function resultBody(ctx: Context) {
     if (null != response && 'raw' === ctx.point?.response?.kind && 'function' === typeof raw &&
       null == result.err && null == response.err && result.status < 400) {
       await raw(ctx)
+    }
+    else if (null != response && true === ctx.point?.response?.binary && 400 <= result.status) {
+      const text = await boundedText(response, ERROR_BODY_MAX)
+      try {
+        result.body = '' === text.trim() ? undefined : JSON.parse(text)
+      }
+      catch (_e) { }
     }
     else if (response && response.json && null != response.body) {
       try {
@@ -48,6 +58,50 @@ async function resultBody(ctx: Context) {
   }
 
   return result
+}
+
+
+// A body's first `max` bytes as text; the rest is never read.
+async function boundedText(response: any, max: number): Promise<string> {
+  const source = (response as any).stream ?? response.body
+  const chunks: Uint8Array[] = []
+  let count = 0
+  const iterator = null != source && 'function' === typeof source.getReader ?
+    source.getReader() : null != source?.[Symbol.asyncIterator] ? source[Symbol.asyncIterator]() :
+      undefined
+  try {
+    if (null == iterator) {
+      const whole = null != source && 'string' !== typeof source && !ArrayBuffer.isView(source) &&
+        'function' === typeof response.text ? await response.text() : source
+      const bytes = 'string' === typeof whole ? new TextEncoder().encode(whole) :
+        ArrayBuffer.isView(whole) ? new Uint8Array(whole.buffer, whole.byteOffset, whole.byteLength) :
+          new Uint8Array(0)
+      chunks.push(bytes.subarray(0, max))
+    }
+    else {
+      while (count < max) {
+        const next = 'function' === typeof iterator.read ? await iterator.read() : await iterator.next()
+        if (next.done) {
+          break
+        }
+        const chunk = 'string' === typeof next.value ? new TextEncoder().encode(next.value) :
+          next.value as Uint8Array
+        chunks.push(chunk.subarray(0, max - count))
+        count += chunk.byteLength
+      }
+    }
+  }
+  catch (_e) { }
+  finally {
+    await (iterator?.cancel?.() ?? iterator?.return?.())?.catch?.(() => undefined)
+  }
+  const out = new Uint8Array(chunks.reduce((n, c) => n + c.byteLength, 0))
+  let at = 0
+  for (const chunk of chunks) {
+    out.set(chunk, at)
+    at += chunk.byteLength
+  }
+  return new TextDecoder().decode(out)
 }
 
 

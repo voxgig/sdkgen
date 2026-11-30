@@ -43,6 +43,18 @@ function headerValue(headers, name) {
 }
 
 
+// A numeric header, digits only: its value, undefined when absent or not all
+// digits, null when it does not fit a safe integer.
+function headerInteger(headers, name) {
+  const text = headerValue(headers, name).trim()
+  if (!/^\d+$/.test(text)) {
+    return undefined
+  }
+  const n = Number(text)
+  return Number.isSafeInteger(n) ? n : null
+}
+
+
 // The declared JSON type alone, else every declared type in the model's
 // order; nothing when no success response declares a body.
 function acceptOf(point) {
@@ -171,6 +183,7 @@ function isRawValue(value) {
 module.exports = {
   RAW_BODY,
   acceptOf,
+  headerInteger,
   headerValue,
   isBinaryResponse,
   isJsonMedia,

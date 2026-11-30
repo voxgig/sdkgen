@@ -1719,6 +1719,89 @@ describe('feature:body-faults', () => {
 })
 
 
+// The helpers every hardening rule reads through, and the code paths a
+// shipped suite cannot reach: the session dialects' numbers, the proxy.
+describe('feature:hardening', () => {
+
+  const TM = Path.join(__dirname, '..', 'project', '.sdk', 'tm')
+  const LANGS = ['ts', 'js']
+
+  const util = (lang: string, name: string): any => 'ts' === lang ?
+    sandboxLoad(Path.join(UTILITY_DIR, name + '.ts'), { '../types': {} }) :
+    require(Path.join(TM, 'js', 'src', 'utility', name + '.js'))
+
+  const plugin = (lang: string, dir: string, file: string): any => 'ts' === lang ?
+    sandboxLoad(Path.join(TM, 'ts', 'src', 'feature', 'binary', 'plugin', dir, file + '.ts'), {}) :
+    require(Path.join(TM, 'js', 'src', 'feature', 'binary', 'plugin', dir, file + '.js'))
+
+  for (const lang of LANGS) {
+    test(lang + ': H3 one function reads a numeric header', () => {
+      const { headerInteger } = util(lang, 'MediaUtility')
+      const h = (v: string) => headerInteger({ 'content-length': v }, 'content-length')
+      strictEqual(h('42'), 42)
+      strictEqual(h(' 7 '), 7)
+      for (const v of ['0x10', '-1', '1e3', '+5', '1_000', '', '4.2']) strictEqual(h(v), undefined, v)
+      strictEqual(h('99999999999999999999'), null)
+      strictEqual(h('9007199254740992'), null)
+    })
+
+    test(lang + ': H5 one function reads a numeric option', () => {
+      const { numericOption } = util(lang, 'TransferUtility')
+      strictEqual(numericOption(10, 5), 10)
+      strictEqual(numericOption(0, 5), 0)
+      for (const v of [-1, NaN, Infinity, 1.5, '10', null, undefined, 2 ** 53]) {
+        strictEqual(numericOption(v, 5), 5, String(v))
+      }
+      strictEqual(numericOption(0, 5, 1), 5)
+    })
+
+    test(lang + ': H2 a Content-Range parses whole, and answers the range asked', () => {
+      const { contentRange, rangeAnswered } = util(lang, 'TransferUtility')
+      deepStrictEqual(contentRange('bytes 0-9/10'), { first: 0, last: 9, total: 10 })
+      deepStrictEqual(contentRange('bytes 3-4/*'), { first: 3, last: 4 })
+      for (const v of ['bytes 5-2/*', 'bytes 0-9/5', 'bytes 0-9/9', 'bytes +0-9/10', 'bytes 0x0-9/10',
+        'bytes 0-9/99999999999999999999', 'bytes 0-9', 'Bytes 0-9/10', 'bytes  0-9/10']) {
+        strictEqual(contentRange(v), undefined, v)
+      }
+      ok(rangeAnswered({ start: 0, length: 10 }, contentRange('bytes 0-9/*')))
+      ok(rangeAnswered({ start: 5, length: 10 }, contentRange('bytes 5-7/8')))
+      ok(!rangeAnswered({ start: 5, length: 10 }, contentRange('bytes 5-7/*')))
+      ok(rangeAnswered({ last: 4 }, contentRange('bytes 6-9/10')))
+      ok(!rangeAnswered({ last: 10 }, contentRange('bytes 0-9/*')))
+      ok(!rangeAnswered({ last: 3 }, contentRange('bytes 6-9/10')))
+    })
+
+    test(lang + ': H3 the session dialects read their numbers by the same rule', () => {
+      const { binarySessionTus: tus } = plugin(lang, 'session-tus', 'TusPlugin')
+      const { binarySessionRufh: rufh } = plugin(lang, 'session-rufh', 'RufhPlugin')
+      for (const dialect of [tus, rufh]) {
+        strictEqual(dialect.offsetOf({ 'upload-offset': '42' }), 42)
+        strictEqual(dialect.offsetOf({ 'upload-offset': '0x10' }), undefined)
+        strictEqual(dialect.offsetOf({ 'upload-offset': '9'.repeat(20) }), null)
+        strictEqual(dialect.sizeOf({ 'upload-length': '9'.repeat(20) }), null)
+      }
+      strictEqual(rufh.limitOf({ 'upload-limit': 'max-append-size=' + '9'.repeat(20) }), undefined)
+      strictEqual(rufh.limitOf({ 'upload-limit': 'max-age=5, max-append-size=1024' }), 1024)
+    })
+
+    test(lang + ': H18 the proxy sends a transfer through the same transport', async () => {
+      const Proxy = 'ts' === lang ? loadFeature('proxy') :
+        require(Path.join(TM, 'js', 'src', 'feature', 'proxy', 'ProxyFeature.js')).ProxyFeature
+      const seen: any[] = []
+      const ctx: any = { client: {}, utility: { fetcher: async (_c: any, _u: string, def: any) => {
+        seen.push(def)
+        return makeResponse(200, {})
+      }, clean: (_c: any, v: any) => v }, options: {} }
+      new Proxy().init(ctx, { active: true, url: 'http://proxy.test:3128' })
+      const transfer = { slot: 'audio', direction: 'read' }
+      await ctx.utility.fetcher(ctx, 'http://api.test/f', { method: 'GET', headers: {}, transfer })
+      strictEqual(seen[0].transfer, transfer)
+      strictEqual(seen[0].proxy, 'http://proxy.test:3128')
+    })
+  }
+})
+
+
 describe('feature:composition', () => {
 
   test('cache + netsim: a hit skips the simulated failure', async () => {

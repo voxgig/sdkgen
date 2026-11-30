@@ -3,7 +3,7 @@ const { Response } = require('../Response')
 const { Result } = require('../Result')
 const { BodyPlan } = require('./BinaryUtility')
 const { isStream, readStreamWithin } = require('./MediaUtility')
-const { registerLocation } = require('./TransferUtility')
+const { numericOption, registerLocation } = require('./TransferUtility')
 
 async function makeRequest(ctx) {
   // PreRequest feature hook has already provided a result.
@@ -50,8 +50,10 @@ async function makeRequest(ctx) {
       delete fetchdef.duplex
     }
 
+    // Not the transfer record, which later holds an in-memory read's bytes.
     if (ctx.ctrl.explain) {
-      ctx.ctrl.explain.fetchdef = fetchdef
+      const { transfer: _transfer, reopen: _reopen, ...shown } = fetchdef
+      ctx.ctrl.explain.fetchdef = shown
     }
 
     spec.step = 'prerequest'
@@ -80,6 +82,11 @@ async function makeRequest(ctx) {
     response.err = failure
   }
 
+  // A request answered before its body was read whole lets its sources go.
+  if (spec.body instanceof BodyPlan) {
+    spec.body.release().catch(() => undefined)
+  }
+
   spec.step = 'postrequest'
 
   ctx.response = response
@@ -88,8 +95,7 @@ async function makeRequest(ctx) {
 }
 
 function maxBuffer(ctx) {
-  const max = null == ctx.options?.maxBuffer ? NaN : Number(ctx.options.maxBuffer)
-  return Number.isFinite(max) && 0 <= max ? max : 16777216
+  return numericOption(ctx.options?.maxBuffer, 16777216)
 }
 
 

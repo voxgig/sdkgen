@@ -12864,6 +12864,12 @@ const RESUME_TARGETS = ['js', 'ts']
 
 const RESUME_LINE = /binary: resume ran (\d+) case\(s\), (\d+) failed/
 
+// The targets whose binary suite holds the hardening rules H1 to H21: their
+// lane requires the hardening line. Another joins as its hardening lands.
+const HARDENED_TARGETS = ['js', 'ts']
+
+const HARDENED_LINE = /binary: hardening ran (\d+) case\(s\), (\d+) failed/
+
 const binaryModel = (plugins: string[], sessions = false) => CODEC_MODEL + '\n' +
   (sessions ? SESSION_MODEL + '\n' : '') +
   plugins.map((p) => `main: kit: feature: binary: plugin: '${p}': active: true`).join('\n')
@@ -13826,6 +13832,7 @@ const tryit = async (fn) => { try { await fn(); codes.push('none') } catch (e) {
   await tryit(() => ent.binary('audio').stream())
   await tryit(() => client.binary.path('x'))
   await tryit(() => client.binary.stream((async function* () {})()))
+  if ('function' === typeof client.Upload) await tryit(() => client.Upload().send(new Uint8Array(1)))
   console.log('BINARY-OFF ' + codes.join(','))
 })()
 `
@@ -14057,6 +14064,14 @@ describe('the binary feature runs from a generated SDK', () => {
       ok(0 < Number(line![1]), 'the ' + lane.target + ' binary suite ran nothing')
       strictEqual(Number(line![2]), 0, 'the ' + lane.target + ' binary suite reported failures')
 
+      if (HARDENED_TARGETS.includes(lane.target)) {
+        const hardened = ran.out.match(HARDENED_LINE)
+        ok(null != hardened, 'the ' + lane.target + ' binary suite did not run its hardening ' +
+          'block:\n' + tail(ran.out))
+        ok(0 < Number(hardened![1]), 'the ' + lane.target + ' hardening block ran nothing')
+        strictEqual(Number(hardened![2]), 0, 'the ' + lane.target + ' hardening block reported failures')
+      }
+
       // A broken save() resumed, against a listener and the store's faults.
       if (RESUME_TARGETS.includes(lane.target)) {
         const resumed = ran.out.match(RESUME_LINE)
@@ -14090,7 +14105,9 @@ describe('the binary feature runs from a generated SDK', () => {
       }
 
       const offroot = Path.join(tmp, lane.target + '-off')
-      const off = await generateTo(lane.target, offroot, CODEC_MODEL, ['test', 'log', 'binary'],
+      const offsessions = SESSION_TARGETS.includes(lane.target)
+      const off = await generateTo(lane.target, offroot,
+        CODEC_MODEL + (offsessions ? '\n' + SESSION_MODEL : ''), ['test', 'log', 'binary'],
         undefined, (model: any) => { model.main.kit.feature.binary.active = false })
       deepStrictEqual(Object.keys(off).filter((f) => /(^|\/)binary(\/|\.)/i.test(f) &&
         !(lane.core?.test(f) ?? false)), [],
@@ -14098,7 +14115,8 @@ describe('the binary feature runs from a generated SDK', () => {
       ok(null == lane.prepare(offroot), lane.target + ': the SDK without the feature does not build')
       const probed = lane.probe(offroot, BINARY_OFF_PROBE)
       ok(probed.out.includes('BINARY-OFF binary_feature_inactive,binary_feature_inactive,' +
-        'binary_feature_inactive,binary_feature_inactive'), tail(probed.out))
+        'binary_feature_inactive,binary_feature_inactive' +
+        (offsessions ? ',binary_feature_inactive' : '')), tail(probed.out))
 
       const sessions = SESSION_TARGETS.includes(lane.target)
       for (const without of lanePlugins(lane.target)) {

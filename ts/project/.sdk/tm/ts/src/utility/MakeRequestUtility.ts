@@ -3,7 +3,7 @@ import { Context, Response, Result } from '../types'
 
 import { BodyPlan } from './BinaryUtility'
 import { isStream, readStreamWithin } from './MediaUtility'
-import { registerLocation } from './TransferUtility'
+import { numericOption, registerLocation } from './TransferUtility'
 
 
 async function makeRequest(ctx: Context): Promise<Response | Error> {
@@ -52,8 +52,10 @@ async function makeRequest(ctx: Context): Promise<Response | Error> {
       delete fetchdef.duplex
     }
 
+    // Not the transfer record, which later holds an in-memory read's bytes.
     if (ctx.ctrl.explain) {
-      ctx.ctrl.explain.fetchdef = fetchdef
+      const { transfer: _transfer, reopen: _reopen, ...shown } = fetchdef
+      ctx.ctrl.explain.fetchdef = shown
     }
 
     spec.step = 'prerequest'
@@ -82,6 +84,11 @@ async function makeRequest(ctx: Context): Promise<Response | Error> {
     response.err = failure
   }
 
+  // A request answered before its body was read whole lets its sources go.
+  if (spec.body instanceof BodyPlan) {
+    spec.body.release().catch(() => undefined)
+  }
+
   spec.step = 'postrequest'
 
   ctx.response = response
@@ -91,8 +98,7 @@ async function makeRequest(ctx: Context): Promise<Response | Error> {
 
 
 function maxBuffer(ctx: Context): number {
-  const max = null == ctx.options?.maxBuffer ? NaN : Number(ctx.options.maxBuffer)
-  return Number.isFinite(max) && 0 <= max ? max : 16777216
+  return numericOption(ctx.options?.maxBuffer, 16777216)
 }
 
 

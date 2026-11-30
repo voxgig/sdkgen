@@ -307,6 +307,16 @@ carries are masked in every error, explain record and log, as any
 credential is. A request that is not a file transfer keeps the earlier
 rule unchanged.
 
+The rule holds whatever fetch sends the transfer. With a supplied
+`system.fetch` the SDK asks it not to follow redirects, `redirect:
+'manual'`, and decides each hop by the same rule; an answer that shows the
+fetch followed a redirect itself, by its `redirected` flag or a final URL on
+another origin, fails with `binary_redirect_refused`. A request whose body
+was built from a binary source, a raw body or a multipart body with a file
+part, never loses that body to a redirect: a `301` or `302` that would turn
+it into a `GET` fails with `binary_redirect_refused`, and a `303` is
+followed as before.
+
 The token exchange of the [`secrets`](#secrets) feature makes its own
 request and follows no redirect: a redirect that answers it is a failed
 exchange, unless `exchange.redirect` allows one on its own origin.
@@ -1745,6 +1755,28 @@ undeclared (`binary_too_large`), and when an offered SHA-256 or SHA-512
 digest does not match (`binary_digest_mismatch`). MD5 and an `ETag` are
 never treated as digests.
 
+Only a `200`, or a `206` to a range, carries a file. Any other answer below
+`400`, a `304` to a read that sent `ifNoneMatch`, a `204`, a `300` or a
+redirect left after the hop limit, fails as the ordinary status error,
+`request_status` with `err.status`, before a sink exists, so a `304` to
+`save(path, { overwrite: true })` leaves the existing file whole. A
+`Content-Range` is read digits only, within a safe integer, and must be the
+range asked for: a suffix range needs the total, and no range may end at or
+past it. A `Content-Length` that is not all digits is undeclared, and one
+too large for a safe integer fails with `binary_too_large`. A `Repr-Digest`
+or `Content-Digest` that offers SHA-256 or SHA-512 with a value that is not
+base64 fails with `binary_digest_mismatch`; of a key given twice, the last
+counts. A body that stops before its declared length fails with
+`binary_truncated`, the transport's own failure kept as an unseen cause. An
+error answer to a file point is read to 64 KiB for its preview, and the
+rest is never read.
+
+Two bounds are as follows today, and are open questions. `maxBytes` bounds a
+download of undeclared length only: a declared length, however large, is
+taken at its word and checked byte for byte. A transfer that keeps moving,
+even one byte inside each `idle` window, runs as long as the server sends:
+there is neither a floor on its rate nor a ceiling on its whole duration.
+
 `save` writes a temporary file beside the destination, created afresh with
 owner-only permissions, and moves it into place only when the download is
 whole. It does not replace an existing file without `overwrite: true`
@@ -1754,6 +1786,18 @@ whole. It does not replace an existing file without `overwrite: true`
 control or reserved characters, and refuses one that is empty, `.` or `..`
 unless the call gives `name`. The SDK never unpacks, renames by extension or
 marks executable what it saves.
+
+The destination's directory must exist and the destination must be absent,
+or a regular file with `overwrite`: a link, a directory or a special file,
+such as a pipe or a device, is refused before any request. `saveInto` also
+removes the line and paragraph separators, the bidirectional controls and
+the dots a name starts with, refuses a name that is only white space, reads
+an extended `filename*` only in UTF-8, and cuts a long name at a character
+so that it fits beside the temporary file's suffix. A failure on the file
+system fails with the SDK's code, `binary_path_refused` for the destination
+and `binary_source_refused` for a path source, naming the failure's kind
+and never a path; so does a caller's stream source that fails while it is
+sent, whose own message is not repeated.
 
 ### Resuming a download
 

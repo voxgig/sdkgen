@@ -172,6 +172,10 @@ describe('codec tier', () => {
     deepStrictEqual(SDK_TARGETS.filter((t) => atTier(TARGETS[t], 'streamed')), ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift', 'ts', 'zig'])
   })
 
+  test('the tier table: ts and js resume; the others do not yet', () => {
+    deepStrictEqual(SDK_TARGETS.filter((t) => atTier(TARGETS[t], 'resumable')), ['js', 'ts'])
+  })
+
   for (const t of SDK_TARGETS) {
     test(t + ': streams exactly when its tier says so', () => {
       const shipped = streamedShipped(t)
