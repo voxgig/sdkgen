@@ -1726,10 +1726,12 @@ what ships.
 A case is entirely data — the ordered feature list, the options, the
 scripted transport responses, the operations to run, and the expected
 subset of `client._<name>`. The one thing each language writes for itself
-is the few lines that turn scripted responses into a fetcher. Two things
-are therefore out of reach and are covered per-language instead: anything
-whose subject is a function (a `sink` callback), and anything about a
-language's own idiom.
+is the few lines that turn scripted responses into a fetcher, and the
+function it passes where a case writes `#SINK` for a callback option, which
+keeps every value the feature hands it so the case can list them. Two
+things are therefore out of reach and are covered per-language instead: a
+function whose own behaviour is the subject (an injected clock or a custom
+logger), and anything about a language's own idiom.
 
 Eight targets run the corpus today: `ts`, `js`, `go`, `py`, `rb`, `php`,
 `perl` and `java`. The cases script the transport through

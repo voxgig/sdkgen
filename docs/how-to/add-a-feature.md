@@ -191,9 +191,12 @@ Two conventions matter:
 - **The feature list is ordered.** Array position is add-order, and
   add-order is nesting order for anything that wraps the transport. A
   case that depends on ordering (cost inside cache) must state it.
-- **A subject that needs a function cannot go here.** A `sink` callback,
-  or `featureInit` itself, does not survive compilation to JSON. Say so
-  in the fixture with a `partial:` note and cover it per-language.
+- **A callback is written `#SINK`.** A function does not survive
+  compilation to JSON, so a case writes `#SINK` where an option takes one,
+  or `#FAILSINK` for one that fails on every call, and lists what it
+  received under `sink`. A subject that needs a function of its own, such
+  as `featureInit` itself, cannot go here: say so in the fixture with a
+  `partial:` note and cover it per-language.
 
 Recompile the corpus so `test.json` matches, or the guards in
 create-sdkgen's `test/corpus.test.ts` will say so.
