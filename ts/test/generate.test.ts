@@ -1528,6 +1528,9 @@ describe('generate', () => {
   })
 
 
+  const STATION_TARGETS = ['ts', 'js', 'go', 'py', 'rb', 'php', 'perl']
+
+  // No perl dep: the station feature's perl source carries the library.
   const STATION_FEATURE = `
 main: kit: feature: station: {
   name: key()
@@ -1538,45 +1541,81 @@ main: kit: feature: station: {
   hook: PostConstruct: active: true
   deps: ts: { '@voxgig/station': { active: true, version: '>=0.0.1', kind: peer } }
   deps: js: { '@voxgig/station-js': { active: true, version: '>=0.0.1', kind: peer } }
+  deps: go: { 'github.com/voxgig/station/go': { active: true, version: 'v0.5.0', kind: prod } }
+  deps: py: { 'voxgig-station': { active: true, version: '0.5.0', kind: prod } }
+  deps: rb: { 'voxgig_station': { active: true, version: '0.5.0', kind: prod } }
+  deps: php: { 'voxgig/station': { active: true, version: '0.5.0', kind: prod } }
 }
-main: kit: target: ts: phase: feature: active: false
-main: kit: target: js: phase: feature: active: false
 `
+  const stationFeature = (targets: string[]) => STATION_FEATURE +
+    targets.map((t) => `main: kit: target: ${t}: phase: feature: active: false\n`).join('')
 
-  test('ts/js main self-registers with station when the feature is active', async () => {
-    const out = await generate(['ts', 'js'], undefined, STATION_FEATURE)
+  // One generation serves both the main and the README assertions.
+  let stationGenerated: Promise<Record<string, string>> | undefined
+  const stationOut = () => stationGenerated ??= generate(STATION_TARGETS, undefined,
+    "main: kit: config: auth: { active: true, prefix: 'Bearer' }\n" + stationFeature(STATION_TARGETS))
 
-    for (const [target, pkg] of [
-      ['ts', '@voxgig/station'], ['js', '@voxgig/station-js'],
-    ] as [string, string][]) {
-      const main = filesFor(out, target)
-        .find(([n]) => n.endsWith('src/DemoSDK.' + target))
-      ok(main, target + ': no src/DemoSDK.' + target + ' generated')
-      const src = String(main![1])
+  // Per target: the file its Main registers from, and the lines that probe for
+  // the library, register under the config's slug, and construct the SDK.
+  const STATION_MAIN: Record<string, { file: string, lines: string[] }> = {
+    ts: { file: 'ts/src/DemoSDK.ts', lines: [
+      'require.resolve("@voxgig/station")', 'require("@voxgig/station")',
+      'provide(config.main.slug', 'construct:', 'new DemoSDK(options)', 'config,'] },
+    js: { file: 'js/src/DemoSDK.js', lines: [
+      'require.resolve("@voxgig/station-js")', 'require("@voxgig/station-js")',
+      'provide(config.main.slug', 'construct:', 'new DemoSDK(options)', 'config,'] },
+    go: { file: 'go/demo_station.go', lines: [
+      'package voxgigdemosdk', 'station "github.com/voxgig/station/go/station"',
+      '"github.com/voxgig-sdk/demo-sdk/go/core"', 'func init() {',
+      'config := core.SharedConfig()', 'station.Provide(slug, station.Factory{',
+      'core.NewDemoSDK(options)', 'Config: config,'] },
+    py: { file: 'py/demo_sdk/__init__.py', lines: [
+      'find_spec("voxgig_station") is None', 'import_module("voxgig_station")',
+      'from demo_sdk.config import shared_config',
+      'station.provide(config["main"]["slug"]', '"construct": lambda options: DemoSDK(options)',
+      '\n_station_register()\n'] },
+    rb: { file: 'rb/Demo_sdk.rb', lines: [
+      'require "voxgig_station"', 'raise unless "voxgig_station" == e.path',
+      'VoxgigStation.respond_to?(:provide)', 'VoxgigStation.provide(config["main"]["slug"]',
+      '->(options) { DemoSDK.new(options) }'] },
+    php: { file: 'php/demo_sdk.php', lines: [
+      "function_exists('Voxgig\\Station\\provide')",
+      "\\Voxgig\\Station\\provide(DemoConfig::shared_config()['main']['slug']",
+      'new DemoSDK($options)'] },
+    perl: { file: 'perl/lib/DemoSDK.pm', lines: [
+      'require Voxgig::Station;', "Voxgig::Station->can('provide')",
+      'Voxgig::Station->provide($config->{main}{slug}', 'DemoSDK->new($_[0])'] },
+  }
 
-      ok(src.includes(`require.resolve(${JSON.stringify(pkg)})`),
-        target + ': main does not probe for the station library')
-      ok(src.includes(`require(${JSON.stringify(pkg)})`),
-        target + ': main does not require the station library')
+  test('main self-registers with station when the feature is active', async () => {
+    const out = await stationOut()
 
-      ok(src.includes('provide(config.main.slug'),
-        target + ': main does not provide under config.main.slug')
-      ok(src.includes('new DemoSDK(options)'),
-        target + ': factory construct does not build the SDK class')
-      ok(/construct:/.test(src) && /config,/.test(src),
-        target + ': factory is not the {construct, config} pair')
-
-      ok(!src.includes('STATIONPKG'),
-        target + ': STATIONPKG placeholder leaked')
-      ok(!src.includes('ProjectName'),
-        target + ': ProjectName placeholder leaked')
+    for (const target of STATION_TARGETS) {
+      const { file, lines } = STATION_MAIN[target]
+      ok(null != out[file], target + ': no ' + file + ' generated')
+      const src = String(out[file])
+      for (const line of lines) {
+        ok(src.includes(line), target + ': ' + file + ' lacks ' + line)
+      }
+      for (const leak of ['STATIONPKG', 'STATIONMOD', 'STATIONNS', 'GOPACKAGE', 'GOMODULE', 'ProjectName']) {
+        ok(!src.includes(leak), target + ': ' + leak + ' placeholder leaked')
+      }
     }
+
+    // A perl module must end true, and the registration comes after the class.
+    ok(/\n1;\n$/.test(String(out['perl/lib/DemoSDK.pm'])), 'perl: the main module does not end true')
   })
 
 
-  test('ts/js readme and agent guide lead with the declarative station flow', async () => {
-    const out = await generate(['ts', 'js'], undefined,
-      "main: kit: config: auth: { active: true, prefix: 'Bearer' }\n" + STATION_FEATURE)
+  // The module each station loader imports. go's station has no loader, and
+  // Composer loads the php SDK before any station opens.
+  const STATION_PACKAGE: Record<string, string | undefined> = {
+    ts: '@voxgig-sdk/demo-sdk', js: '@voxgig-sdk/demo-sdk-js', go: undefined,
+    py: 'demo_sdk', rb: 'Demo_sdk', php: undefined, perl: 'DemoSDK',
+  }
+
+  test('readme and agent guide lead with the declarative station flow', async () => {
+    const out = await stationOut()
 
     const agents = out['AGENTS.md']
     ok(null != agents, 'no root AGENTS.md generated')
@@ -1585,20 +1624,31 @@ main: kit: target: js: phase: feature: active: false
     ok(String(agents).includes('read that file'),
       'AGENTS.md does not tell an agent to read station.json')
 
-    for (const target of ['ts', 'js']) {
+    for (const target of STATION_TARGETS) {
       const readme = out[target + '/README.md']
       ok(null != readme, target + ': no README.md generated')
       const src = String(readme)
 
       ok(src.includes('"sdk": { "demo": {'),
         target + ': README has no station.json block keyed by the slug')
-      ok(src.includes('"package": "' + ('ts' === target ?
-        '@voxgig-sdk/demo-sdk' : '@voxgig-sdk/demo-sdk-js') + '"'),
-        target + ': README quickstart declares no package for station to load')
+      ok(src.includes('Loading this package is the whole bootstrap') ||
+        src.includes('Importing this package is the whole bootstrap'),
+        target + ': README does not say loading the package registers it')
+      const pkg = STATION_PACKAGE[target]
+      ok(null == pkg ? !src.includes('"package":') : src.includes('"package": "' + pkg + '"'),
+        target + ': the README station.json declares ' + (pkg ?? 'no package'))
+      if ('go' === target) {
+        ok(src.includes('import _ "github.com/voxgig-sdk/demo-sdk/go"'),
+          target + ': README does not show the blank import')
+      }
+      if ('php' === target) {
+        ok(src.includes("Composer's autoloader loads that file"),
+          target + ': README does not say Composer loads the registration')
+      }
       ok(src.includes("station.sdk('demo')"),
         target + ': README has no station.sdk() quickstart')
-      ok(src.includes('station.connect('),
-        target + ': README dropped the imperative connect() form')
+      ok(src.includes('go' === target ? 'inverted binding' : 'station.connect('),
+        target + ': README dropped the imperative form')
 
       ok(src.includes('`demo.apikey`') && src.includes('`DEMO_APIKEY`'),
         target + ': README does not derive the untagged instance name')
@@ -1610,7 +1660,8 @@ main: kit: target: js: phase: feature: active: false
     }
 
     // The fixture's API has no auth, so there is no key to name.
-    const keyless = String((await generate(['ts', 'js'], undefined, STATION_FEATURE))['ts/README.md'])
+    const keyless = String((await generate(['ts', 'js'], undefined,
+      stationFeature(['ts', 'js'])))['ts/README.md'])
     ok(keyless.includes("station.sdk('demo')") && !keyless.includes('`DEMO_APIKEY`'),
       'README names an API key secret for an API with no auth')
 
@@ -1622,21 +1673,21 @@ main: kit: target: js: phase: feature: active: false
   })
 
 
-  test('ts/js main emits no station registration when the feature is absent', async () => {
-    const out = await generate(['ts', 'js'])
+  test('main emits no station registration when the feature is absent', async () => {
+    const out = await generate(STATION_TARGETS)
 
-    for (const target of ['ts', 'js']) {
-      const main = filesFor(out, target)
-        .find(([n]) => n.endsWith('src/DemoSDK.' + target))
-      ok(main, target + ': no src/DemoSDK.' + target + ' generated')
-      const src = String(main![1])
+    // Every spelling of the library: @voxgig/station, voxgig_station,
+    // VoxgigStation, Voxgig\Station, Voxgig::Station.
+    const library = /voxgig[-_/\\:]*station/i
+    ok(null == out['go/demo_station.go'], 'go: the registration file without the feature')
+    const mains = STATION_TARGETS.map((t) => 'go' === t ? 'go/demo.go' : STATION_MAIN[t].file)
+    for (const file of mains) {
+      ok(null != out[file], 'no ' + file + ' generated')
+      const src = String(out[file])
 
-      ok(!src.includes('@voxgig/station'),
-        target + ': main references the station library without the feature')
-      ok(!src.includes('require.resolve'),
-        target + ': main carries the station probe without the feature')
-      ok(!src.includes('provide('),
-        target + ': main registers a factory without the feature')
+      ok(!library.test(src), file + ': references the station library without the feature')
+      ok(!src.includes('require.resolve'), file + ': carries the station probe without the feature')
+      ok(!/\b[Pp]rovide\(/.test(src), file + ': registers a factory without the feature')
     }
   })
 

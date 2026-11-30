@@ -318,16 +318,37 @@ describe('ReadmeStation', () => {
   })
 
   // A target says loading registers it only where its Main emits the registration.
+  // Go links what it imports, so its station has no loader to read `package`,
+  // and Composer loads a php SDK's entry file before any station opens.
   test('the self-registering targets are those with a MainStation fragment', async () => {
     const cmpdir = Path.resolve(__dirname, '..', 'project', '.sdk', 'src', 'cmp')
+    const registering: string[] = []
     for (const name of SDK_TARGETS) {
       const target = { [name]: { name } }
       const out = await renderStation(stationModel({ active: true }, true, target), target[name])
       const fragment = Fs.existsSync(Path.join(cmpdir, name, 'fragment'))
         && Fs.readdirSync(Path.join(cmpdir, name, 'fragment')).some((f) => f.startsWith('MainStation.'))
+      if (fragment) registering.push(name)
       strictEqual(/whole bootstrap/.test(out), fragment, name + ': the README claims a registration ' +
         (fragment ? 'it lacks' : 'its Main does not emit'))
-      strictEqual(/"package":/.test(out), fragment, name + ': the station.json example')
+      strictEqual(/"package":/.test(out), fragment && !['go', 'php'].includes(name),
+        name + ': the station.json example')
+      strictEqual(/import _ "/.test(out), fragment && 'go' === name, name + ': the blank import')
+      strictEqual(/Composer's autoloader/.test(out), fragment && 'php' === name, name + ': the autoloader')
+    }
+    deepStrictEqual(registering.sort(), ['go', 'js', 'perl', 'php', 'py', 'rb', 'ts'])
+  })
+
+  // The `package` value is what each station loader imports.
+  test('the station.json package names the module the loader imports', async () => {
+    const loads: Record<string, string> = {
+      ts: '@voxgig-sdk/demo-sdk', js: '@voxgig-sdk/demo-sdk-js', py: 'demo_sdk',
+      rb: 'Demo_sdk', perl: 'DemoSDK',
+    }
+    for (const [name, pkg] of Object.entries(loads)) {
+      const target = { [name]: { name } }
+      const out = await renderStation(stationModel({ active: true }, true, target), target[name])
+      ok(out.includes('"package": "' + pkg + '"'), name + ': ' + out)
     }
   })
 

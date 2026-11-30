@@ -11,8 +11,50 @@ const types_1 = require("../types");
 // else uses inverted binding through the SDK's own constructor.
 const CONNECT_TARGETS = ['ts', 'js', 'py', 'rb', 'php', 'lua', 'perl'];
 // The targets whose Main emits the load-time registration (a MainStation fragment).
-const SELF_REGISTER_TARGETS = ['ts', 'js'];
+const SELF_REGISTER_TARGETS = ['ts', 'js', 'go', 'py', 'rb', 'php', 'perl'];
 const ERROR_CATALOG_URL = 'https://github.com/voxgig/sdkgen/blob/main/docs/reference/station-errors.md';
+// The module station's loader imports for `package`: none in go, which links
+// what it imports, or in php, whose Composer autoloader loads the SDK first.
+function loaderModule(model, origin, target) {
+    switch (origin) {
+        case 'go':
+        case 'php': return undefined;
+        case 'py': return model.const.Name.toLowerCase() + '_sdk';
+        case 'rb': return model.const.Name + '_sdk';
+        default: return (0, packageMeta_1.packageName)(model, target.name);
+    }
+}
+function bootstrap(model, origin, target, slug) {
+    if (!SELF_REGISTER_TARGETS.includes(origin)) {
+        return `Loading this package does not register it with the station
+library, so register the factory once at startup —
+\`Station.provide('${slug}', ...)\`, one line — and every other line of
+configuration stays in \`station.json\`.`;
+    }
+    if ('go' === origin) {
+        return `Importing this package is the whole bootstrap: its \`init()\` registers
+its own factory (constructor plus embedded config) with the station
+library. Go cannot import a package by name at run time, so the station
+library ignores a \`package\` key, with a warning. The import that names
+this SDK's types is the bootstrap, and an application that reaches the
+SDK only through station imports it blank:
+\`import _ "${(0, packageMeta_1.packageName)(model, target.name)}"\`.`;
+    }
+    if ('php' === origin) {
+        return `Loading this package is the whole bootstrap: its entry file registers
+its own factory (constructor plus embedded config) with the station
+library, and Composer's autoloader loads that file after the station
+library this package depends on. So \`station.sdk()\` needs no SDK import
+in application code, and \`station.json\` needs no \`package\` key.`;
+    }
+    return `Loading this package is the whole bootstrap: it registers its own
+factory (constructor plus embedded config) with the station library at
+module init, so \`station.sdk()\` needs no SDK import in application
+code. That is what the \`package\` key above is for — it names the module
+for station to load, since nothing else in this example would execute
+it. An application that imports this SDK anyway can drop the key: that
+import is itself the bootstrap.`;
+}
 const ReadmeStation = (0, component_1.cmp)(function ReadmeStation(props) {
     const { target } = props;
     const { model } = props.ctx$;
@@ -30,7 +72,8 @@ const ReadmeStation = (0, component_1.cmp)(function ReadmeStation(props) {
     const secretname = secretbase + '.apikey';
     const origin = (0, packageMeta_1.originName)(model, target.name);
     const connect = CONNECT_TARGETS.includes(origin);
-    const selfreg = SELF_REGISTER_TARGETS.includes(origin);
+    const loader = SELF_REGISTER_TARGETS.includes(origin) ?
+        loaderModule(model, origin, target) : undefined;
     (0, jostraca_1.Content)(`
 ## Use with Station
 
@@ -48,8 +91,8 @@ names and stores, never values):
 \`\`\`json
 { "station": 1,
   "profiles": { "default": {
-    "sdk": { "${slug}": {${selfreg ?
-        `\n      "package": "${(0, packageMeta_1.packageName)(model, target.name)}"` : ''} } } } } }
+    "sdk": { "${slug}": {${null != loader ?
+        `\n      "package": "${loader}"` : ''} } } } } }
 \`\`\`
 
 Then get the client where you need it:
@@ -59,18 +102,7 @@ Then get the client where you need it:
 2. \`client = station.sdk('${slug}')\` — built on first ask and cached,
    so the same name returns the same client.
 
-${selfreg
-        ? `Loading this package is the whole bootstrap: it registers its own
-factory (constructor plus embedded config) with the station library at
-module init, so \`station.sdk()\` needs no SDK import in application
-code. That is what the \`package\` key above is for — it names the module
-for station to load, since nothing else in this example would execute
-it. An application that imports this SDK for its types anyway can drop
-the key: that import is itself the bootstrap.`
-        : `Loading this package does not register it with the station
-library, so register the factory once at startup —
-\`Station.provide('${slug}', ...)\`, one line — and every other line of
-configuration stays in \`station.json\`.`}
+${bootstrap(model, origin, target, slug)}
 
 A second instance of the same API is one more key — \`"${slug}$test"\`
 beside \`"${slug}"\` — and \`station.sdk('${slug}$test')\` returns it.

@@ -516,7 +516,7 @@ src/cmp/go/EntityTypes_go.ts c4f225c460ad
 src/cmp/go/Entity_go.ts 7ee87e28bab9
 src/cmp/go/Gitignore_go.ts 93490d4fab7a
 src/cmp/go/MainEntity_go.ts b9f011d284f8
-src/cmp/go/Main_go.ts 43996c455807
+src/cmp/go/Main_go.ts d9aa6b709e45
 src/cmp/go/Package_go.ts 111b2b904994
 src/cmp/go/PrepareAuth_go.ts c88740dd6ba2
 src/cmp/go/ReadmeEntity_go.ts 8d2862bda614
@@ -544,6 +544,7 @@ src/cmp/go/fragment/EntityPatchOp.fragment.go 0016526b29f6
 src/cmp/go/fragment/EntityRemoveOp.fragment.go bb0ed7bae141
 src/cmp/go/fragment/EntityUpdateOp.fragment.go 5a4d3ece6e71
 src/cmp/go/fragment/Main.fragment.go 86c49ac2b839
+src/cmp/go/fragment/MainStation.fragment.go e616381f6804
 src/cmp/go/tsconfig.json 720a3f229019
 src/cmp/go/utility_go.ts 7373c070ad75
 tm/go/Makefile 94bfc52440e9
@@ -1153,7 +1154,7 @@ src/cmp/perl/EntityOperation_perl.ts 8d50a8beeb42
 src/cmp/perl/Entity_perl.ts 7f52bce83f14
 src/cmp/perl/Gitignore_perl.ts cef200d91d8f
 src/cmp/perl/MainEntity_perl.ts 49d50e77add8
-src/cmp/perl/Main_perl.ts 1680b8ede703
+src/cmp/perl/Main_perl.ts 79922bb64b67
 src/cmp/perl/Package_perl.ts d2ec55eddbfc
 src/cmp/perl/PrepareAuth_perl.ts 7865665825e8
 src/cmp/perl/ReadmeEntity_perl.ts c2d4cf17e63c
@@ -1181,6 +1182,7 @@ src/cmp/perl/fragment/EntityPatchOp.fragment.pm 76d6fe8712a4
 src/cmp/perl/fragment/EntityRemoveOp.fragment.pm 3d19192114fb
 src/cmp/perl/fragment/EntityUpdateOp.fragment.pm 93327e7772aa
 src/cmp/perl/fragment/Main.fragment.pm 79bf98098778
+src/cmp/perl/fragment/MainStation.fragment.pm 9b00f735b754
 src/cmp/perl/tsconfig.json 720a3f229019
 src/cmp/perl/utility_perl.ts 30622889a579
 tm/perl/Makefile e402133ae23f
@@ -1258,7 +1260,7 @@ src/cmp/php/EntityTypes_php.ts 673b3e963db6
 src/cmp/php/Entity_php.ts 11d4cc8b9dae
 src/cmp/php/Gitignore_php.ts e6379c0edbe7
 src/cmp/php/MainEntity_php.ts 63d270027217
-src/cmp/php/Main_php.ts bf067e76b22d
+src/cmp/php/Main_php.ts 3d4dd1d8b617
 src/cmp/php/Package_php.ts d6e54478a53a
 src/cmp/php/PrepareAuth_php.ts b01772f981c4
 src/cmp/php/ReadmeEntity_php.ts b2b6997b433a
@@ -1286,6 +1288,7 @@ src/cmp/php/fragment/EntityPatchOp.fragment.php 166a154da72d
 src/cmp/php/fragment/EntityRemoveOp.fragment.php 26421642d8fc
 src/cmp/php/fragment/EntityUpdateOp.fragment.php 41bb224ad3a1
 src/cmp/php/fragment/Main.fragment.php a3af47ee45a4
+src/cmp/php/fragment/MainStation.fragment.php 0e1da1056eda
 src/cmp/php/tsconfig.json 720a3f229019
 src/cmp/php/utility_php.ts c65bddbe5deb
 tm/php/Makefile 8f40f7c1e571
@@ -1360,7 +1363,7 @@ src/cmp/py/EntityTypes_py.ts 9aff6486ff4f
 src/cmp/py/Entity_py.ts 4cd98dd60bc0
 src/cmp/py/Gitignore_py.ts 07f7135b0381
 src/cmp/py/MainEntity_py.ts 853d7533f8fb
-src/cmp/py/Main_py.ts c8fe180ddcbf
+src/cmp/py/Main_py.ts b89ac02f9217
 src/cmp/py/Package_py.ts 9e33965159f7
 src/cmp/py/PrepareAuth_py.ts 00b3ea04272b
 src/cmp/py/ReadmeEntity_py.ts 22d3c62dbec1
@@ -1388,6 +1391,7 @@ src/cmp/py/fragment/EntityPatchOp.fragment.py 626869d06e72
 src/cmp/py/fragment/EntityRemoveOp.fragment.py a023efcf614f
 src/cmp/py/fragment/EntityUpdateOp.fragment.py 9fee208f42c0
 src/cmp/py/fragment/Main.fragment.py 2f8661de8799
+src/cmp/py/fragment/MainStation.fragment.py dd3c5107cccd
 src/cmp/py/tsconfig.json 720a3f229019
 src/cmp/py/utility_py.ts dcadf423b5da
 tm/py/Makefile a8b48c549aa3
@@ -1493,7 +1497,7 @@ src/cmp/rb/EntityTypes_rb.ts ef9fc68c240a
 src/cmp/rb/Entity_rb.ts a7ca2f61dccf
 src/cmp/rb/Gitignore_rb.ts d6ab9def4134
 src/cmp/rb/MainEntity_rb.ts 42355612ed0e
-src/cmp/rb/Main_rb.ts 412829e0209b
+src/cmp/rb/Main_rb.ts 9edec0b758db
 src/cmp/rb/Package_rb.ts 2391c7fb8c9b
 src/cmp/rb/PrepareAuth_rb.ts 6c18b74f3249
 src/cmp/rb/ReadmeEntity_rb.ts 2e9bee36181e
@@ -1521,6 +1525,7 @@ src/cmp/rb/fragment/EntityPatchOp.fragment.rb 4ae72b042a50
 src/cmp/rb/fragment/EntityRemoveOp.fragment.rb 12c185a1f8a3
 src/cmp/rb/fragment/EntityUpdateOp.fragment.rb 4666ec138ada
 src/cmp/rb/fragment/Main.fragment.rb 1fc7ef30aaf3
+src/cmp/rb/fragment/MainStation.fragment.rb ceb8d329209d
 src/cmp/rb/tsconfig.json 720a3f229019
 src/cmp/rb/utility_rb.ts 4cbd0b86307b
 tm/rb/Gemfile 2cf46ddd24ec
