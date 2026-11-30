@@ -239,7 +239,7 @@ tm/clojure/src/sdk/codec/form.clj 174beede2b52
 tm/clojure/src/sdk/codec/handle.clj 7255831c6257
 tm/clojure/src/sdk/codec/multipart.clj ab08d5bdac04
 tm/clojure/src/sdk/codec/raw.clj e1d8703355f9
-tm/clojure/src/sdk/core.clj b0b6688ec543
+tm/clojure/src/sdk/core.clj b1c717b295d9
 tm/clojure/src/sdk/features.clj 76b28cea8cd9
 tm/clojure/src/voxgig/struct.clj e027209b035e
 tm/clojure/test/sdk/test/codec_test.clj b80495099dc2
@@ -2397,7 +2397,7 @@ tm/zig/src/feature/timeout/.gitkeep e3b0c44298fc
 tm/zig/src/feature/validate/.gitkeep e3b0c44298fc
 tm/zig/test/codec_test.zig 0473cf508d76
 tm/zig/test/feature/secrets/secrets_test.zig 055dca65cd4b
-tm/zig/test/feature_test.zig 60995c4afd95
+tm/zig/test/feature_test.zig 8228285da8c5
 tm/zig/test/fh.zig c139cc4ac509
 tm/zig/test/gotcha_test.zig d235341e8986
 tm/zig/test/omniresolver.zig d7def53f0590

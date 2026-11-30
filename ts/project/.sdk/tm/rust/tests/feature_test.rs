@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use common::*;
 
-use RUSTCRATE::core::helpers::{get_bool, get_str, getp, getpath, ja, jo, vfn};
+use RUSTCRATE::core::helpers::{get_bool, get_str, getp, ja, jo, vfn};
 use RUSTCRATE::feature::audit::AuditFeature;
 use RUSTCRATE::feature::cache::CacheFeature;
 use RUSTCRATE::feature::clienttrack::ClienttrackFeature;
@@ -1888,8 +1888,8 @@ fn feature_action_keys_sensitive_action_key_is_masked() {
             (fr(&cf), jo(vec![("rates", jo(vec![("episode.load:audio", Value::Num(5.0))]))])),
         ],
     );
-    let options = h.rootctx.options.borrow().clone();
-    if let Value::List(keys) = getpath(&["__derived__", "clean", "keys"], &options) {
+    let cleancfg = h.rootctx.cleancfg.borrow().clone();
+    if let Value::List(keys) = getp(&cleancfg, "keys") {
         keys.borrow_mut().push(Value::str("action"));
     }
     let masked = get_str(

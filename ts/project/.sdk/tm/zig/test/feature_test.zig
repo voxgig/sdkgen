@@ -1206,7 +1206,7 @@ test "feature action-keys: a sensitive action key masks a plain action" {
         .{ .feat = mfeat, .options = vnull() },
         .{ .feat = cfeat, .options = h.jo(&.{.{ "rates", h.jo(&.{.{ "episode.load:audio", h.vnum(5) }}) }}) },
     });
-    const keys = h.getpath(&.{ "__derived__", "clean", "keys" }, hh.rootctx.options);
+    const keys = h.getp(hh.rootctx.cleancfg, "keys");
     try testing.expect(keys == .array);
     keys.array.append(h.vstr("action")) catch unreachable;
     const masked = h.get_str(hh.utility.clean(hh.rootctx, h.jo(&.{.{ "action", h.vstr("audio") }})), "action") orelse "";

@@ -1635,7 +1635,7 @@
                 (oset! spec :path (ucall ctx :prepare-path))))
             (if (sdk-error? (oget spec :body))
               [nil (oget spec :body)]
-              (finish-spec ctx spec)))))))))))
+              (finish-spec ctx spec))))))))))
 
 (defn- finish-spec [ctx spec]
   (when-let [ex (oget (oget ctx :ctrl) :explain)] (.put ^java.util.Map ex "spec" spec))
