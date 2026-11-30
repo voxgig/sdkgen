@@ -43,7 +43,7 @@ import KOTLINPACKAGE.utility.struct.Struct
 // WHERE THE CREDENTIAL LIVES. Not in the options map. utility/Prepare.kt's
 // prepareAuth calls `ctx.client.optionsMap()`, which is `Struct.clone(this
 // .options)`, on EVERY request - so a feature that wrote the resolved value
-// into the live options map (the ts design) would have one thread walking a
+// into the live options map would have one thread walking a
 // LinkedHashMap while another mutated it: a ConcurrentModificationException,
 // not merely a torn read. The credential is therefore held in FEATURE STATE
 // behind a lock, the options map stays frozen after construction, and the

@@ -16,8 +16,7 @@
 # a configuration change.
 #
 # WHERE THE CREDENTIAL LIVES: in FEATURE STATE, never in the shared options
-# map. This is go's structural deviation from the ts reference (which writes
-# options.apikey), and elixir needs it for two reasons of its own. The
+# map, as in every port, and elixir needs it for two reasons of its own. The
 # options node is the client's single live struct node, read raw by every
 # concurrent operation, so a feature that mutated it would race them; and
 # `prepare_auth` reads a CLONE of it (`opts_map/1`), so the write would in

@@ -27,8 +27,8 @@
 // failed, which is fail-closed for the entity pipeline and the raw paths
 // alike, with one implementation.
 //
-// WHERE THE CREDENTIAL LIVES, and why it is not the options map. The ts
-// reference writes `options.apikey`; this port does NOT. prepare_auth
+// WHERE THE CREDENTIAL LIVES, and why it is not the options map. As in
+// every port, this feature never writes `options.apikey`. prepare_auth
 // builds the header from the client's options on every request, and this
 // feature rewrites that header at the seam from a value it holds itself -
 // same construction, same suppression rules - so `sdk_options_map` stays

@@ -28,9 +28,8 @@ import voxgig.plugin.{Definition, VBool, VList, VMap, VNull, VNum, VStr, Value}
 // provider - a `memory` store named `options` - so an explicit value always
 // wins, by sekreto's own first-hit rule rather than by special-case logic.
 //
-// WHY THE CREDENTIAL LIVES IN FEATURE STATE. The ts reference writes the
-// resolved value into the client's live options map, where the synchronous
-// prepareAuth already looks. Scala cannot: prepareAuth calls
+// WHY THE CREDENTIAL LIVES IN FEATURE STATE, as in every port. Scala could
+// not keep it in the live options map in any case: prepareAuth calls
 // `ctx.client.optionsMap()` (utility/Prepare.scala), which deep-clones the
 // options map on every request from whatever thread the caller is on, so a
 // feature mutating that map would race every concurrent operation. With the

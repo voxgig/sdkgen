@@ -17,7 +17,7 @@
 // prepareAuth calls `ctx.client!.optionsMap()`, which is `clone(options)`,
 // on EVERY request, and VMap is a reference type over an ordered dictionary
 // - so a feature that wrote the resolved value into the live options map
-// (the ts design) would have one thread walking the map while another
+// would have one thread walking the map while another
 // mutated it. The credential is therefore held in FEATURE STATE behind a
 // lock, the options map stays frozen after construction, and the
 // credential header is rewritten per request at the transport - built

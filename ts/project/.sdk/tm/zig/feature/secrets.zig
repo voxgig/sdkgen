@@ -32,8 +32,8 @@
 // chain is built, so a construction failure of any kind still leaves the
 // gate in place.
 //
-// WHERE THE CREDENTIAL LIVES, and why it is not the options map. The ts
-// reference writes `options.apikey`; this port does NOT. `options_map()`
+// WHERE THE CREDENTIAL LIVES, and why it is not the options map. As in
+// every port, this feature never writes `options.apikey`. `options_map()`
 // deep-clones on every prepare_auth call and the root options Value is
 // shared by every context, so a feature that mutated it would be visible
 // everywhere at once and would defeat the `auth: null` suppression pin. The

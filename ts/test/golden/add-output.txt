@@ -445,7 +445,7 @@ src/cmp/elixir/Gitignore_elixir.ts d98ec8dd42b0
 src/cmp/elixir/MainEntity_elixir.ts 9a4a93d98814
 src/cmp/elixir/Main_elixir.ts 07d57a1a6e2f
 src/cmp/elixir/Package_elixir.ts 4000e161bbd7
-src/cmp/elixir/PrepareAuth_elixir.ts c52032898208
+src/cmp/elixir/PrepareAuth_elixir.ts 5f22021ecfa4
 src/cmp/elixir/ReadmeEntity_elixir.ts 9f57305b3045
 src/cmp/elixir/ReadmeExamplesTest_elixir.ts 73e9cba96b95
 src/cmp/elixir/ReadmeExplanation_elixir.ts a3eeaa51248b
@@ -1783,7 +1783,7 @@ tm/scala/feature/ProxyFeature.scala c93944c9ada6
 tm/scala/feature/RatelimitFeature.scala 98970f8a5feb
 tm/scala/feature/RbacFeature.scala 978c969eccca
 tm/scala/feature/RetryFeature.scala ce6034d1f9ad
-tm/scala/feature/SecretsFeature.scala 99dc41fa0676
+tm/scala/feature/SecretsFeature.scala 2a6fc3e4f71d
 tm/scala/feature/StreamingFeature.scala 31d36c2e0990
 tm/scala/feature/TelemetryFeature.scala 2d9f9ba9bc3e
 tm/scala/feature/TestFeature.scala 14fa5ea5415c
@@ -2175,7 +2175,7 @@ tm/zig/feature/proxy.zig cbe0d0918153
 tm/zig/feature/ratelimit.zig 9ac30fe150ab
 tm/zig/feature/rbac.zig c46b76ef1e31
 tm/zig/feature/retry.zig e716c3a5c32a
-tm/zig/feature/secrets.zig eb516962cf8f
+tm/zig/feature/secrets.zig b1d7f7cffae6
 tm/zig/feature/secrets/plugin/capability.zig d28ea4358e29
 tm/zig/feature/secrets/plugin/catalog.zig fcc133ff39a6
 tm/zig/feature/secrets/plugin/config.zig 98ff75117f5b
