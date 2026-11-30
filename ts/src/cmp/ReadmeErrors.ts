@@ -16,6 +16,7 @@ import { exampleParts, entityName } from '../helpers/exampleCall'
 import type { ExampleInput } from '../helpers/exampleCall'
 import { originName } from '../helpers/packageMeta'
 import { optionalComponent } from '../helpers/optional'
+import { hasDirect } from './ReadmeAgentSetup'
 
 
 type EntityExample = ExampleInput & {
@@ -757,7 +758,7 @@ const ReadmeErrors = cmp(function ReadmeErrors(props: any) {
   // error-handling snippet never references a phantom entity or fabricates a
   // `.load()` on an op-less one (e.g. Cloudsmith's `Abort`). primaryOp is null
   // only when NO entity exposes any op — then the entity example is skipped
-  // and only the direct() error handling (which every SDK has) is shown.
+  // and only the direct() error handling is shown.
   const entity = getModelPath(model, `main.${KIT}.entity`, { only_active: false, required: false })
   const { entity: ex, primaryOp } = pickExampleEntity(entity || {})
 
@@ -782,6 +783,14 @@ const ReadmeErrors = cmp(function ReadmeErrors(props: any) {
     const idF = entityIdField(ex)
     const call = primaryOpCall(helperLang(origin), eName, eLower, primaryOp, idF, ex)
     Content(lang.entity({ model, ent: ex, op: primaryOp, idF, call }))
+  }
+
+  if (!hasDirect(model, target.name)) {
+    Content(`This SDK has no low-level \`direct\` method, so every failure comes from
+an entity operation.
+
+`)
+    return
   }
 
   Content('function' === typeof lang.direct ? lang.direct(directRoute(model), model) : lang.direct)

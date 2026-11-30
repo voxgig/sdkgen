@@ -10,6 +10,7 @@ const naming_1 = require("../helpers/naming");
 const exampleCall_1 = require("../helpers/exampleCall");
 const packageMeta_1 = require("../helpers/packageMeta");
 const optional_1 = require("../helpers/optional");
+const ReadmeAgentSetup_1 = require("./ReadmeAgentSetup");
 const TS_ENTITY = (fence) => ({ call, op }) => `Entity operations reject on failure, so wrap them in \`try\` / \`catch\`:
 
 \`\`\`${fence}
@@ -704,7 +705,7 @@ const ReadmeErrors = (0, component_1.cmp)(function ReadmeErrors(props) {
     // error-handling snippet never references a phantom entity or fabricates a
     // `.load()` on an op-less one (e.g. Cloudsmith's `Abort`). primaryOp is null
     // only when NO entity exposes any op — then the entity example is skipped
-    // and only the direct() error handling (which every SDK has) is shown.
+    // and only the direct() error handling is shown.
     const entity = (0, types_1.getModelPath)(model, `main.${types_1.KIT}.entity`, { only_active: false, required: false });
     const { entity: ex, primaryOp } = (0, opShape_1.pickExampleEntity)(entity || {});
     (0, jostraca_1.Content)(`
@@ -726,6 +727,13 @@ const ReadmeErrors = (0, component_1.cmp)(function ReadmeErrors(props) {
         const idF = (0, opShape_1.entityIdField)(ex);
         const call = (0, opExample_1.primaryOpCall)((0, opExample_1.helperLang)(origin), eName, eLower, primaryOp, idF, ex);
         (0, jostraca_1.Content)(lang.entity({ model, ent: ex, op: primaryOp, idF, call }));
+    }
+    if (!(0, ReadmeAgentSetup_1.hasDirect)(model, target.name)) {
+        (0, jostraca_1.Content)(`This SDK has no low-level \`direct\` method, so every failure comes from
+an entity operation.
+
+`);
+        return;
     }
     (0, jostraca_1.Content)('function' === typeof lang.direct ? lang.direct((0, opShape_1.directRoute)(model), model) : lang.direct);
 });

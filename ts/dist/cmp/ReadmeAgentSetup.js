@@ -2,9 +2,11 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.ReadmeAgentSetup = void 0;
 exports.agentPrompt = agentPrompt;
+exports.hasDirect = hasDirect;
 exports.hasEntityOp = hasEntityOp;
 exports.returnsEntity = returnsEntity;
 exports.setupItems = setupItems;
+exports.titles = titles;
 const jostraca_1 = require("jostraca");
 const component_1 = require("../helpers/component");
 const types_1 = require("../types");
@@ -16,6 +18,9 @@ const text_1 = require("../helpers/text");
 // Targets whose operations return their result as a plain value: lean has no
 // entity layer, so there is no instance to return.
 const VALUE_RESULT_ORIGINS = ['lean'];
+// Targets whose client has no direct or prepare method: every lean call is an
+// entity operation.
+const DIRECTLESS_ORIGINS = ['lean'];
 // Each target's test-mode constructor, as its README's test mode section writes it.
 const TEST_CLIENT = {
     ts: (N) => N + 'SDK.test()',
@@ -59,10 +64,16 @@ function cap(s) {
 function returnsEntity(model, name) {
     return !VALUE_RESULT_ORIGINS.includes((0, packageMeta_1.originName)(model, name));
 }
+function hasDirect(model, name) {
+    return !DIRECTLESS_ORIGINS.includes((0, packageMeta_1.originName)(model, name));
+}
 // Whether an active entity carries an operation a test can call.
 function hasEntityOp(model) {
     const entity = (0, types_1.getModelPath)(model, `main.${types_1.KIT}.entity`) || {};
     return (0, jostraca_1.each)(entity).some((e) => e && e.active !== false && 0 < (0, opShape_1.entityOps)(e).length);
+}
+function titles(targets) {
+    return (0, text_1.seriesList)(targets.map((t) => String((0, facts_1.fact)(t, 'title'))));
 }
 // What an entity operation returns, in the targets named.
 function resultSentence(model, targets) {
@@ -101,11 +112,18 @@ function agentPrompt(model, targets) {
         : 'Then show me how to build the live client.';
     const first = 'Write one test that builds the test client, which answers from an ' +
         'in-memory mock with no network or credentials, ';
+    const directless = targets.filter((t) => !hasDirect(model, t.name));
     const test = hasEntityOp(model)
         ? first + 'calls one entity operation and checks the result. ' +
             resultSentence(model, targets) + ' Run the test until it passes.'
-        : first + "calls one route through the client's direct method and checks the result. " +
-            'Run the test until it passes.';
+        : directless.length === targets.length
+            ? first + 'and checks that it is constructed: with no entity operation and no direct ' +
+                'method, the SDK has no route to call. Run the test until it passes.'
+            : first + "calls one route through the client's direct method and checks the result. " +
+                (0 < directless.length ? 'In ' + titles(directless) + ', which ' +
+                    (1 === directless.length ? 'has' : 'have') + ' no direct method, ' +
+                    'the test checks only that the client is constructed. ' : '') +
+                'Run the test until it passes.';
     return `\`\`\`text
 ${lines.join('\n')}
 ${(0, text_1.wrapText)(test)}

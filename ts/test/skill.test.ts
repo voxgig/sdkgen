@@ -1,12 +1,13 @@
 import { test, describe } from 'node:test'
 import { ok, strictEqual } from 'node:assert'
 
-import { Jostraca, Project } from 'jostraca'
+import { Jostraca, Project, File } from 'jostraca'
 import { memfs } from 'memfs'
 
 import { applyFacts } from '../dist/sdkgen.js'
 import { Skill, skillName } from '../dist/cmp/Skill.js'
 import { agentPrompt } from '../dist/cmp/ReadmeAgentSetup.js'
+import { ReadmeTopDirect } from '../dist/cmp/ReadmeTop.js'
 import { wrapText } from '../dist/helpers/text.js'
 
 
@@ -103,6 +104,59 @@ describe('Skill rules', () => {
     const text = await skill(makeModel(false), { targets: ['ts', 'go'] })
     ok(text.includes('No entity carries an operation'), text)
     ok(!text.includes('Every entity operation'), text)
+  })
+})
+
+
+// lean's client has no direct or prepare method; no text may send a reader there.
+describe('direct method', () => {
+  test('lean: every call is an entity operation', async () => {
+    const text = await skill(makeModel(), { target: 'lean' })
+    ok(text.includes('The client has no direct or prepare method: every call is an entity operation.'), text)
+    ok(!text.includes("The client's direct method"), text)
+  })
+
+  test('lean with no operation reaches no route, through direct() or otherwise', async () => {
+    const text = await skill(makeModel(false), { target: 'lean' })
+    ok(text.includes('the client has no direct method, so this SDK reaches no route'), text)
+    ok(text.includes('No operation, and this SDK has no `direct()` to reach its routes.'), text)
+    ok(!/reach its routes with `direct\(\)`|through the client's direct method/.test(text), text)
+  })
+
+  test('the root skill names the targets without one', async () => {
+    const text = await skill(makeModel(), { targets: ['ts', 'go', 'lean'] })
+    ok(text.includes("The client's direct method sends a request"), text)
+    ok(text.includes('In Lean, the client has neither method: every call is an entity operation.'), text)
+    const bare = await skill(makeModel(false), { targets: ['ts', 'go', 'lean'] })
+    ok(bare.includes('No operation; reach its routes with `direct()`, which Lean does not have.'), bare)
+  })
+
+  test('the agent prompt asks lean for no direct call', () => {
+    const model = makeModel(false)
+    const t = model.main.kit.target
+    const lean = flat(agentPrompt(model, [t.lean]))
+    ok(lean.includes('with no entity operation and no direct method'), lean)
+    ok(!lean.includes("through the client's direct method"), lean)
+    const mixed = flat(agentPrompt(model, [t.ts, t.lean]))
+    ok(mixed.includes("calls one route through the client's direct method"), mixed)
+    ok(mixed.includes('In Lean, which has no direct method'), mixed)
+  })
+
+  test('the root README names the targets without one', async () => {
+    const model = makeModel()
+    const t = model.main.kit.target
+    const render = async (sdkTargets: any[]) => {
+      const { fs, vol } = memfs({})
+      await Jostraca().generate({ fs: () => fs, folder: '/x', model, log }, () => {
+        Project({ folder: 'p' }, () => File({ name: 'README.md' }, () =>
+          ReadmeTopDirect({ s: { ctx$: { model }, sdkTargets } })))
+      })
+      const files = vol.toJSON() as Record<string, string>
+      return flat(Object.entries(files).filter(([k]) => !k.includes('/.jostraca/'))
+        .map(([, v]) => v).join(''))
+    }
+    ok((await render([t.ts, t.lean])).includes('The Lean SDK has neither: every call there is an entity operation.'))
+    ok(!(await render([t.ts, t.go])).includes('neither'))
   })
 })
 

@@ -428,6 +428,32 @@ describe('the pipeline in both READMEs', () => {
 })
 
 
+// lean, from the language pack, has no direct() or prepare(): every call is an
+// entity operation.
+describe('a target with no direct method', () => {
+
+  test('lean: the README offers entity access alone', async () => {
+    const explain = await renderExplanation('lean')
+    match(explain, /### Entity access\n/)
+    match(explain, /has no `direct` or `prepare` method: every call is an\s+entity operation/)
+    ok(!/Direct vs entity access|gives full control|shows exactly what/.test(explain), explain)
+
+    const errors = await renderErrors('lean')
+    match(errors, /has no low-level `direct` method, so every failure comes from\s+an entity operation/)
+    ok(!/does not fail on an error response|result envelope/.test(errors), errors)
+  })
+
+  test('every other target keeps its direct and prepare text', async () => {
+    for (const lang of ['ts', 'go', 'clojure', 'dart', 'haskell', 'cobol']) {
+      const explain = await renderExplanation(lang)
+      ok(explain.includes('### Direct vs entity access'), lang)
+      ok(!explain.includes('has no `direct`'), lang)
+      ok(!(await renderErrors(lang)).includes('has no low-level `direct`'), lang)
+    }
+  })
+})
+
+
 describe('feature lead-ins', () => {
 
   const noFeatures = () => {

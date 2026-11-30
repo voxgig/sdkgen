@@ -18,6 +18,7 @@ import { exampleVarName, phpEntityAccessor } from '../helpers/naming'
 import { exampleParts, entityName } from '../helpers/exampleCall'
 import type { ExampleInput } from '../helpers/exampleCall'
 import { originName } from '../helpers/packageMeta'
+import { hasDirect } from './ReadmeAgentSetup'
 
 
 function cap(s: string): string {
@@ -594,7 +595,8 @@ were added in.
   }
 
 
-  Content(`### Direct vs entity access
+  const direct = hasDirect(model, target.name)
+  Content(`### ${direct ? 'Direct vs entity access' : 'Entity access'}
 
 The entity interface handles URL construction, parameter placement,
 and response parsing automatically. Use it for the operations each
@@ -602,7 +604,11 @@ entity declares.
 
 `)
 
-  Content(lang.direct)
+  Content(direct ? lang.direct : `This SDK has no \`direct\` or \`prepare\` method: every call is an
+entity operation, so a route that no entity declares is out of its
+reach.
+
+`)
 
 })
 
