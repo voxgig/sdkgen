@@ -534,6 +534,22 @@ func fcStreamArgs(client *sdk.ProjectNameSDK, op fcOp, args map[string]any, ctrl
 // fcCheckSent checks each request a case expects, in order: its path, and its
 // whole query. A path is compared without its leading slash, which an SDK
 // with no base omits.
+// fcShaped fails a field present in the wrong shape rather than skipping it,
+// as the other runners do by comparing it.
+func fcShaped[T any](t *testing.T, kase map[string]any, field string, label string) (T, bool) {
+	t.Helper()
+	var zero T
+	raw, has := kase[field]
+	if !has || nil == raw {
+		return zero, false
+	}
+	val, ok := raw.(T)
+	if !ok {
+		t.Errorf("%s: %s has the wrong shape: %v", label, field, raw)
+	}
+	return val, ok
+}
+
 func fcCheckSent(t *testing.T, sent []string, expect []any, label string) {
 	t.Helper()
 	if len(sent) != len(expect) {
@@ -1430,7 +1446,7 @@ func TestFeatureCorpus(t *testing.T) {
 					}
 				}
 
-				if pace, ok := resolved["pace"].(map[string]any); ok {
+				if pace, ok := fcShaped[map[string]any](t, resolved, "pace", label); ok {
 					ms, _ := fcNum(pace["ms"])
 					max, _ := fcNum(pace["max"])
 					if most := sent.fcBusiest(int64(ms)); most > int(max) {
@@ -1438,10 +1454,10 @@ func TestFeatureCorpus(t *testing.T) {
 					}
 				}
 
-				if expect, ok := resolved["sent"].([]any); ok {
+				if expect, ok := fcShaped[[]any](t, resolved, "sent", label); ok {
 					fcCheckSent(t, sent.url, expect, label)
 				}
-				if expect, ok := resolved["sink"].([]any); ok {
+				if expect, ok := fcShaped[[]any](t, resolved, "sink", label); ok {
 					fcSubset(t, sunk.got, expect, label+": sink")
 				}
 				fcSubset(t, fcRecord(client, name), resolved["out"], label+": _"+name)

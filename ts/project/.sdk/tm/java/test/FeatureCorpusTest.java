@@ -1292,7 +1292,7 @@ public class FeatureCorpusTest {
             }
           }
 
-          if (kase.get("pace") instanceof Map) {
+          if (kase.get("pace") != null) {
             Map<String, Object> pace = (Map<String, Object>) kase.get("pace");
             long ms = ((Number) pace.get("ms")).longValue();
             int max = ((Number) pace.get("max")).intValue();

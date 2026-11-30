@@ -177,3 +177,10 @@ main: kit: feature: binary: {
     PreDone: { active: true }
   }
 }
+
+
+main: kit: feature: binary: config: optspec: {
+  # injected clock in milliseconds, read where a target times a transfer
+  # around a supplied fetch
+  now: '`$FUNCTION`'
+}
