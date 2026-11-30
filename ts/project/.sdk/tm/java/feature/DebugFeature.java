@@ -132,7 +132,11 @@ public class DebugFeature extends BaseFeature {
     }
 
     if (this.options.get("onEntry") instanceof Consumer) {
-      ((Consumer<Map<String, Object>>) this.options.get("onEntry")).accept(entry);
+      // A failing callback never changes the operation's outcome.
+      try {
+        ((Consumer<Map<String, Object>>) this.options.get("onEntry")).accept(entry);
+      } catch (RuntimeException e) {
+      }
     }
   }
 

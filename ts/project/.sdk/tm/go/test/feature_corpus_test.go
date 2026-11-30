@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"reflect"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -363,6 +364,130 @@ func fcItemArgs() map[string]any {
 	return map[string]any{"id": "corpus-item"}
 }
 
+// fcPoints reads an operation's endpoints from the client's config.
+func fcPoints(client *sdk.ProjectNameSDK, op fcOp) []any {
+	entity, opname, _ := strings.Cut(op.key, ".")
+	node := any(client.GetRootCtx().Config)
+	for _, key := range []string{"entity", entity, "op", opname, "points"} {
+		m, _ := node.(map[string]any)
+		node = m[key]
+	}
+	points, _ := node.([]any)
+	return points
+}
+
+func fcAction(point any) (string, []any) {
+	pm, _ := point.(map[string]any)
+	sel, _ := pm["select"].(map[string]any)
+	name, _ := sel["$action"].(string)
+	exist, _ := sel["exist"].([]any)
+	return name, exist
+}
+
+// fcUsableAction finds #ACTION and #ACTNAME: an operation with an action
+// every endpoint carrying it needs a field for, read from the config rather
+// than driven.
+func fcUsableAction() (fcOp, string, bool) {
+	probe := fcClient(map[string]any{})
+	for _, cand := range fcCandidates(probe) {
+		points := fcPoints(probe, cand)
+		for _, pt := range points {
+			name, _ := fcAction(pt)
+			every := name != ""
+			for _, other := range points {
+				if act, exist := fcAction(other); act == name && len(exist) == 0 {
+					every = false
+				}
+			}
+			if every {
+				return cand, name, true
+			}
+		}
+	}
+	return fcOp{}, "", false
+}
+
+// fcUsableAlt finds #ALT and #ACCEPT: an operation whose one endpoint
+// declares a response type beside its first, driven as fcUsableOps drives one.
+func fcUsableAlt() (fcOp, string, bool) {
+	probe := fcClient(map[string]any{})
+	for _, cand := range fcCandidates(probe) {
+		points := fcPoints(probe, cand)
+		if len(points) != 1 {
+			continue
+		}
+		pm, _ := points[0].(map[string]any)
+		res, _ := pm["response"].(map[string]any)
+		alts, _ := res["alternatives"].([]any)
+		if len(alts) == 0 {
+			continue
+		}
+		first, _ := alts[0].(map[string]any)
+		accept, _ := first["media"].(string)
+		if accept == "" {
+			continue
+		}
+		if err := fcInvoke(fcClient(map[string]any{}), cand, map[string]any{}); err == nil {
+			return cand, accept, true
+		}
+	}
+	return fcOp{}, "", false
+}
+
+// fcSunk keeps what a case's #SINK and #FAILSINK functions are called with.
+type fcSunk struct {
+	mu  sync.Mutex
+	got []any
+}
+
+// fcSinks turns each option written #SINK or #FAILSINK into a function that
+// keeps what it is called with; #FAILSINK then panics.
+func fcSinks(node any, sunk *fcSunk) any {
+	switch v := node.(type) {
+	case string:
+		if v == "#SINK" || v == "#FAILSINK" {
+			return func(value map[string]any) {
+				sunk.mu.Lock()
+				sunk.got = append(sunk.got, value)
+				sunk.mu.Unlock()
+				if v == "#FAILSINK" {
+					panic("corpus sink failure")
+				}
+			}
+		}
+	case []any:
+		out := make([]any, len(v))
+		for i, item := range v {
+			out[i] = fcSinks(item, sunk)
+		}
+		return out
+	case map[string]any:
+		out := map[string]any{}
+		for k, item := range v {
+			out[k] = fcSinks(item, sunk)
+		}
+		return out
+	}
+	return node
+}
+
+// fcRefusal checks a `refused` case: construction fails, naming the text.
+func fcRefusal(t *testing.T, kase map[string]any, label string) {
+	t.Helper()
+	want, _ := kase["refused"].(string)
+	opts := map[string]any{
+		"test":    map[string]any{"active": true},
+		"utility": map[string]any{"fetcher": fcFetcher(nil, &fcSent{})},
+		"feature": fcSinks(kase["feature"], &fcSunk{}),
+	}
+	_, err := sdk.NewProjectNameSDK(opts)
+	if err == nil {
+		t.Errorf("%s: the client was built, want it refused naming %s", label, want)
+	} else if !strings.Contains(err.Error(), want) {
+		t.Errorf("%s: refused with %q, which does not name %s", label, err.Error(), want)
+	}
+}
+
 // fcStreamArgs reads one operation through the entity's Stream, and reports
 // how many items it yielded before it ended or failed.
 func fcStreamArgs(client *sdk.ProjectNameSDK, op fcOp, args map[string]any, ctrl map[string]any) (int, error) {
@@ -716,8 +841,8 @@ func fcMissingFeature(kase map[string]any, have map[string]bool) string {
 
 // fcLacking names the first token a case uses that this SDK cannot drive.
 func fcLacking(encoded string, have map[string]bool) string {
-	for _, tok := range []string{"#ITEM", "#OTHER"} {
-		if !have[tok] && strings.Contains(encoded, tok) {
+	for _, tok := range []string{"#ITEM", "#OTHER", "#ACTION", "#ACTNAME", "#ALT", "#ACCEPT"} {
+		if !have[tok] && regexp.MustCompile(tok+`\b`).MatchString(encoded) {
 			return tok
 		}
 	}
@@ -746,6 +871,9 @@ func TestFeatureCorpus(t *testing.T) {
 			}
 		}
 	}
+
+	actionOp, actionName, hasAction := fcUsableAction()
+	altOp, altAccept, hasAlt := fcUsableAlt()
 
 	// With every operation needing an argument there is nothing to drive:
 	// skip and say so, as the clean test does, rather than fail.
@@ -809,7 +937,11 @@ func TestFeatureCorpus(t *testing.T) {
 					continue
 				}
 
-				if lacking := fcLacking(string(encoded), map[string]bool{"#ITEM": hasItem, "#OTHER": hasOther}); paired && lacking != "" {
+				lacking := fcLacking(string(encoded), map[string]bool{
+					"#ITEM": hasItem, "#OTHER": hasOther,
+					"#ACTION": hasAction, "#ACTNAME": hasAction, "#ALT": hasAlt, "#ACCEPT": hasAlt,
+				})
+				if lacking != "" {
 					t.Logf("skip %q: needs %s, which this SDK cannot drive", kase["name"], lacking)
 					continue
 				}
@@ -834,6 +966,14 @@ func TestFeatureCorpus(t *testing.T) {
 						tokens["#OTHER"] = pairOther.key
 					}
 				}
+				if hasAction {
+					tokens["#ACTION"] = actionOp.key
+					tokens["#ACTNAME"] = actionName
+				}
+				if hasAlt {
+					tokens["#ALT"] = altOp.key
+					tokens["#ACCEPT"] = altAccept
+				}
 				resolved, _ := fcResolve(kase, tokens).(map[string]any)
 
 				byKey := map[string]fcOp{}
@@ -847,10 +987,24 @@ func TestFeatureCorpus(t *testing.T) {
 						byKey[pairItem.key] = pairItem
 					}
 				}
+				if hasAction {
+					byKey[actionOp.key] = actionOp
+				}
+				if hasAlt {
+					byKey[altOp.key] = altOp
+				}
+
+				label, _ := resolved["name"].(string)
+				if _, refused := resolved["refused"]; refused {
+					fcRefusal(t, resolved, label)
+					ran++
+					continue
+				}
 
 				sent := &fcSent{}
+				sunk := &fcSunk{}
+				resolved["feature"] = fcSinks(resolved["feature"], sunk)
 				client := fcClientSent(resolved, sent)
-				label, _ := resolved["name"].(string)
 
 				// A case-level ctrl is one control object every step shares.
 				shared, _ := resolved["ctrl"].(map[string]any)
@@ -916,6 +1070,9 @@ func TestFeatureCorpus(t *testing.T) {
 
 				if expect, ok := resolved["sent"].([]any); ok {
 					fcCheckSent(t, sent.url, expect, label)
+				}
+				if expect, ok := resolved["sink"].([]any); ok {
+					fcSubset(t, sunk.got, expect, label+": sink")
 				}
 				fcSubset(t, fcRecord(client, name), resolved["out"], label+": _"+name)
 				ran++

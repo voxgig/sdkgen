@@ -122,9 +122,7 @@ func (f *DebugFeature) finish(ctx *core.Context, ok bool) {
 		f.Entries = f.Entries[1:]
 	}
 
-	if onEntry, ok := f.options["onEntry"].(func(map[string]any)); ok {
-		onEntry(entry)
-	}
+	fsink(f.options["onEntry"], entry)
 }
 
 // The core clean rules apply (clean.keys, every registered value); the

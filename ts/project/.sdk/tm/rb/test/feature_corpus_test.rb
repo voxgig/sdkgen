@@ -208,6 +208,84 @@ class FeatureCorpusTest < Minitest::Test
     nil
   end
 
+  # An operation's endpoints, read from the client's config.
+  def points_of(client, op)
+    entity, opname = op["key"].split(".", 2)
+    node = client.get_root_ctx.config
+    ["entity", entity, "op", opname, "points"].each { |key| node = node.is_a?(Hash) ? node[key] : nil }
+    node.is_a?(Array) ? node : []
+  end
+
+  def action_of(point)
+    select = (point.is_a?(Hash) ? point["select"] : nil) || {}
+    [select["$action"], select["exist"] || []]
+  end
+
+  # #ACTION and #ACTNAME: an operation with an action every endpoint carrying
+  # it needs a field for, read from the config rather than driven.
+  def usable_action
+    probe = build_client({})
+    candidates(probe).each do |cand|
+      points = points_of(probe, cand)
+      points.each do |point|
+        name = action_of(point)[0]
+        next unless name.is_a?(String) && !name.empty?
+        return [cand, name] if points.all? { |other| action_of(other)[0] != name || !action_of(other)[1].empty? }
+      end
+    end
+    nil
+  end
+
+  # #ALT and #ACCEPT: an operation whose one endpoint declares a response type
+  # beside its first, driven as usable_ops drives an op.
+  def usable_alt
+    probe = build_client({})
+    candidates(probe).each do |cand|
+      points = points_of(probe, cand)
+      next unless points.length == 1
+      alts = ((points[0]["response"] || {})["alternatives"]) || []
+      accept = alts.empty? ? nil : (alts[0] || {})["media"]
+      next unless accept.is_a?(String) && !accept.empty?
+      begin
+        invoke(build_client({}), cand, {})
+      rescue StandardError
+        next
+      end
+      return [cand, accept]
+    end
+    nil
+  end
+
+  # Each option written #SINK or #FAILSINK becomes a lambda keeping what it is
+  # called with in `sunk`; #FAILSINK then raises.
+  def sinks(node, sunk)
+    case node
+    when "#SINK", "#FAILSINK"
+      lambda do |value|
+        sunk << value
+        raise "corpus sink failure" if node == "#FAILSINK"
+      end
+    when Array
+      node.map { |n| sinks(n, sunk) }
+    when Hash
+      node.each_with_object({}) { |(k, v), h| h[k] = sinks(v, sunk) }
+    else
+      node
+    end
+  end
+
+  # A `refused` case builds no client: construction fails, naming the text.
+  def refusal(kase, label)
+    begin
+      build_client({ "feature" => sinks(kase["feature"], []) })
+    rescue StandardError => e
+      assert e.message.include?(kase["refused"]),
+             "#{label}: refused with #{e.message.inspect}, which does not name #{kase['refused']}"
+      return
+    end
+    flunk "#{label}: the client was built, want it refused naming #{kase['refused']}"
+  end
+
   # Read one operation through the entity's stream; how many it yields.
   def stream_call(client, op, ctrl, args = nil)
     client.public_send(op["accessor"]).stream(op["op"], (args || {}).dup, { "ctrl" => ctrl }).count
@@ -444,6 +522,9 @@ class FeatureCorpusTest < Minitest::Test
       item = pair && usable_item(pair["read"]["accessor"])
       by_key[item["key"]] = item unless item.nil?
       other = pair && ops.find { |o| o["accessor"] != pair["read"]["accessor"] }
+      action = usable_action
+      alt = usable_alt
+      [action, alt].compact.each { |found| by_key[found[0]["key"]] = found[0] }
 
       ran = 0
       cases.each do |raw|
@@ -458,8 +539,9 @@ class FeatureCorpusTest < Minitest::Test
           puts "skip \"#{raw['name']}\": needs a read and a write of one entity, this SDK offers none"
           next
         end
-        lacking = [["#ITEM", item], ["#OTHER", other]].find do |tok, op|
-          paired && op.nil? && JSON.generate(raw).match?(/#{tok}\b/)
+        lacking = [["#ITEM", item], ["#OTHER", other], ["#ACTION", action], ["#ACTNAME", action],
+                   ["#ALT", alt], ["#ACCEPT", alt]].find do |tok, op|
+          op.nil? && JSON.generate(raw).match?(/#{tok}\b/)
         end
         unless lacking.nil?
           puts "skip \"#{raw['name']}\": needs #{lacking[0]}, which this SDK cannot drive"
@@ -481,15 +563,23 @@ class FeatureCorpusTest < Minitest::Test
           tokens["#ITEM"] = item["key"] unless item.nil?
           tokens["#OTHER"] = other["key"] unless other.nil?
         end
+        tokens["#ACTION"], tokens["#ACTNAME"] = action[0]["key"], action[1] unless action.nil?
+        tokens["#ALT"], tokens["#ACCEPT"] = alt[0]["key"], alt[1] unless alt.nil?
         kase = resolve(raw, tokens)
         label = kase["name"].to_s
         ran += 1
 
         # Every failing case is reported, not only the first.
         begin
+          unless kase["refused"].nil?
+            refusal(kase, label)
+            next
+          end
+
           sent = []
           times = []
-          client = build_client(kase, sent, times)
+          sunk = []
+          client = build_client(kase.merge("feature" => sinks(kase["feature"], sunk)), sent, times)
 
           # A case-level ctrl is one control object every step shares.
           shared = kase["ctrl"]
@@ -522,6 +612,7 @@ class FeatureCorpusTest < Minitest::Test
           end
 
           check_sent(sent, kase["sent"], label) unless kase["sent"].nil?
+          subset(sunk, kase["sink"], "#{label}: sink") unless kase["sink"].nil?
           subset(record(client, name), kase["out"], "#{label}: _#{name}")
         rescue Minitest::Assertion, StandardError => e
           failed << (e.message.start_with?(label) ? e.message : "#{label}: #{e.message}")

@@ -28,6 +28,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -335,6 +336,127 @@ public class FeatureCorpusTest {
       return cand;
     }
     return null;
+  }
+
+  /** An operation's endpoints, read from the client's config. */
+  private static List<Object> pointsOf(ProjectNameSDK client, Op op) {
+    int dot = op.key.indexOf('.');
+    Object node = client.getRootCtx().config;
+    for (String key : List.of("entity", op.key.substring(0, dot), "op", op.key.substring(dot + 1),
+        "points")) {
+      node = node instanceof Map ? ((Map<String, Object>) node).get(key) : null;
+    }
+    return node instanceof List ? (List<Object>) node : List.of();
+  }
+
+  private static Object[] actionOf(Object point) {
+    Object select = point instanceof Map ? ((Map<String, Object>) point).get("select") : null;
+    Map<String, Object> sel = select instanceof Map ? (Map<String, Object>) select : Map.of();
+    Object exist = sel.get("exist");
+    return new Object[] {sel.get("$action"), exist instanceof List ? exist : List.of()};
+  }
+
+  /**
+   * #ACTION and #ACTNAME: an operation with an action every endpoint carrying
+   * it needs a field for, read from the config rather than driven.
+   */
+  private static Object[] usableAction() {
+    ProjectNameSDK probe = buildClient(Map.of());
+    for (Op cand : candidates(probe)) {
+      List<Object> points = pointsOf(probe, cand);
+      for (Object point : points) {
+        Object name = actionOf(point)[0];
+        if (!(name instanceof String) || ((String) name).isEmpty()) {
+          continue;
+        }
+        boolean every = true;
+        for (Object other : points) {
+          Object[] act = actionOf(other);
+          if (name.equals(act[0]) && ((List<Object>) act[1]).isEmpty()) {
+            every = false;
+          }
+        }
+        if (every) {
+          return new Object[] {cand, name};
+        }
+      }
+    }
+    return null;
+  }
+
+  /**
+   * #ALT and #ACCEPT: an operation whose one endpoint declares a response type
+   * beside its first, driven as usableOps drives an op.
+   */
+  private static Object[] usableAlt() {
+    ProjectNameSDK probe = buildClient(Map.of());
+    for (Op cand : candidates(probe)) {
+      List<Object> points = pointsOf(probe, cand);
+      Object res = 1 == points.size() && points.get(0) instanceof Map
+          ? ((Map<String, Object>) points.get(0)).get("response") : null;
+      Object alts = res instanceof Map ? ((Map<String, Object>) res).get("alternatives") : null;
+      Object first = alts instanceof List && !((List<Object>) alts).isEmpty()
+          ? ((List<Object>) alts).get(0) : null;
+      Object accept = first instanceof Map ? ((Map<String, Object>) first).get("media") : null;
+      if (!(accept instanceof String) || ((String) accept).isEmpty()) {
+        continue;
+      }
+      try {
+        invoke(buildClient(Map.of()), cand, new LinkedHashMap<>());
+      }
+      catch (Exception e) {
+        continue;
+      }
+      return new Object[] {cand, accept};
+    }
+    return null;
+  }
+
+  /**
+   * Each option written #SINK or #FAILSINK becomes a Consumer keeping what it
+   * is called with in `sunk`; #FAILSINK then throws.
+   */
+  private static Object sinks(Object node, List<Object> sunk) {
+    if ("#SINK".equals(node) || "#FAILSINK".equals(node)) {
+      boolean failing = "#FAILSINK".equals(node);
+      return (Consumer<Map<String, Object>>) (value) -> {
+        sunk.add(value);
+        if (failing) {
+          throw new RuntimeException("corpus sink failure");
+        }
+      };
+    }
+    if (node instanceof List) {
+      List<Object> out = new ArrayList<>();
+      for (Object n : (List<Object>) node) {
+        out.add(sinks(n, sunk));
+      }
+      return out;
+    }
+    if (node instanceof Map) {
+      Map<String, Object> out = new LinkedHashMap<>();
+      for (Map.Entry<String, Object> e : ((Map<String, Object>) node).entrySet()) {
+        out.put(e.getKey(), sinks(e.getValue(), sunk));
+      }
+      return out;
+    }
+    return node;
+  }
+
+  /** A `refused` case builds no client: construction fails, naming the text. */
+  private static void refusal(Map<String, Object> kase, String label) {
+    String want = String.valueOf(kase.get("refused"));
+    Map<String, Object> opts = new LinkedHashMap<>();
+    opts.put("feature", sinks(kase.get("feature"), new ArrayList<>()));
+    try {
+      buildClient(opts);
+    }
+    catch (RuntimeException e) {
+      assertTrue(String.valueOf(e.getMessage()).contains(want),
+          label + ": refused with \"" + e.getMessage() + "\", which does not name " + want);
+      return;
+    }
+    fail(label + ": the client was built, want it refused naming " + want);
   }
 
   /** Read one operation through the entity's stream(); how many it yields. */
@@ -740,6 +862,13 @@ public class FeatureCorpusTest {
           break;
         }
       }
+      Object[] action = usableAction();
+      Object[] alt = usableAlt();
+      for (Object[] found : java.util.Arrays.asList(action, alt)) {
+        if (null != found) {
+          byKey.put(((Op) found[0]).key, (Op) found[0]);
+        }
+      }
 
       int ran = 0;
       for (Object rawCase : cases) {
@@ -760,12 +889,20 @@ public class FeatureCorpusTest {
           continue;
         }
 
+        Map<String, Object> optional = new LinkedHashMap<>();
+        optional.put("#ITEM", item);
+        optional.put("#OTHER", other);
+        optional.put("#ACTION", action);
+        optional.put("#ACTNAME", action);
+        optional.put("#ALT", alt);
+        optional.put("#ACCEPT", alt);
         String lacking = null;
-        if (paired && null == item && String.valueOf(rawCase).matches("(?s).*#ITEM\\b.*")) {
-          lacking = "#ITEM";
-        }
-        else if (paired && null == other && String.valueOf(rawCase).matches("(?s).*#OTHER\\b.*")) {
-          lacking = "#OTHER";
+        for (Map.Entry<String, Object> tok : optional.entrySet()) {
+          if (null == tok.getValue()
+              && String.valueOf(rawCase).matches("(?s).*" + tok.getKey() + "\\b.*")) {
+            lacking = tok.getKey();
+            break;
+          }
         }
         if (null != lacking) {
           System.err.println(String.format(
@@ -795,14 +932,29 @@ public class FeatureCorpusTest {
             tokens.put("#OTHER", other.key);
           }
         }
+        if (null != action) {
+          tokens.put("#ACTION", ((Op) action[0]).key);
+          tokens.put("#ACTNAME", (String) action[1]);
+        }
+        if (null != alt) {
+          tokens.put("#ALT", ((Op) alt[0]).key);
+          tokens.put("#ACCEPT", (String) alt[1]);
+        }
         Map<String, Object> kase = (Map<String, Object>) resolve(rawCase, tokens);
         String label = String.valueOf(kase.get("name"));
         ran++;
 
         // Every failing case is reported, not only the first.
         try {
+          if (kase.containsKey("refused")) {
+            refusal(kase, label);
+            continue;
+          }
+
           List<String> sent = java.util.Collections.synchronizedList(new ArrayList<>());
           List<Long> sentAt = java.util.Collections.synchronizedList(new ArrayList<>());
+          List<Object> sunk = java.util.Collections.synchronizedList(new ArrayList<>());
+          kase.put("feature", sinks(kase.get("feature"), sunk));
           ProjectNameSDK client = buildClient(kase, sent, sentAt);
 
           // A case-level ctrl is one control object every step shares.
@@ -849,6 +1001,9 @@ public class FeatureCorpusTest {
 
           if (kase.get("sent") != null) {
             checkSent(new ArrayList<>(sent), kase.get("sent"), label);
+          }
+          if (kase.get("sink") != null) {
+            subset(new ArrayList<>(sunk), kase.get("sink"), label + ": sink");
           }
           subset(record(client, name), kase.get("out"), label + ": _" + name);
         }

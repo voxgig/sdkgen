@@ -273,6 +273,114 @@ class FeatureCorpusTest extends TestCase
         return null;
     }
 
+    /** An operation's endpoints, read from the client's config. */
+    private static function pointsOf($client, array $op): array
+    {
+        [$entity, $opname] = explode('.', $op['key'], 2);
+        $node = $client->get_root_ctx()->config;
+        foreach (['entity', $entity, 'op', $opname, 'points'] as $key) {
+            $node = is_array($node) ? ($node[$key] ?? null) : null;
+        }
+        return is_array($node) ? $node : [];
+    }
+
+    private static function actionOf($point): array
+    {
+        $select = is_array($point) && is_array($point['select'] ?? null) ? $point['select'] : [];
+        return [$select['$action'] ?? null, is_array($select['exist'] ?? null) ? $select['exist'] : []];
+    }
+
+    /**
+     * #ACTION and #ACTNAME: an operation with an action every endpoint
+     * carrying it needs a field for, read from the config rather than driven.
+     */
+    private static function usableAction(): ?array
+    {
+        $probe = self::buildClient([]);
+        foreach (self::candidates($probe) as $cand) {
+            $points = self::pointsOf($probe, $cand);
+            foreach ($points as $point) {
+                $name = self::actionOf($point)[0];
+                if (!is_string($name) || '' === $name) {
+                    continue;
+                }
+                $every = true;
+                foreach ($points as $other) {
+                    [$act, $exist] = self::actionOf($other);
+                    if ($act === $name && 0 === count($exist)) {
+                        $every = false;
+                    }
+                }
+                if ($every) {
+                    return [$cand, $name];
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * #ALT and #ACCEPT: an operation whose one endpoint declares a response
+     * type beside its first, driven as usableOps drives an op.
+     */
+    private static function usableAlt(): ?array
+    {
+        $probe = self::buildClient([]);
+        foreach (self::candidates($probe) as $cand) {
+            $points = self::pointsOf($probe, $cand);
+            $alts = 1 === count($points) ? ($points[0]['response']['alternatives'] ?? []) : [];
+            $accept = is_array($alts) && count($alts) > 0 ? ($alts[0]['media'] ?? null) : null;
+            if (!is_string($accept) || '' === $accept) {
+                continue;
+            }
+            try {
+                self::invoke(self::buildClient([]), $cand, []);
+            } catch (\Throwable $e) {
+                continue;
+            }
+            return [$cand, $accept];
+        }
+        return null;
+    }
+
+    /**
+     * Each option written #SINK or #FAILSINK becomes a closure keeping what it
+     * is called with in `$sunk`; #FAILSINK then throws.
+     */
+    private static function sinks($node, array &$sunk)
+    {
+        if ('#SINK' === $node || '#FAILSINK' === $node) {
+            return function ($value) use ($node, &$sunk) {
+                $sunk[] = $value;
+                if ('#FAILSINK' === $node) {
+                    throw new \RuntimeException('corpus sink failure');
+                }
+            };
+        }
+        if (is_array($node)) {
+            $out = [];
+            foreach ($node as $k => $v) {
+                $out[$k] = self::sinks($v, $sunk);
+            }
+            return $out;
+        }
+        return $node;
+    }
+
+    /** A `refused` case builds no client: construction fails, naming the text. */
+    private function refusal(array $kase, string $label): void
+    {
+        $none = [];
+        try {
+            self::buildClient(['feature' => self::sinks($kase['feature'] ?? null, $none)]);
+        } catch (\Throwable $e) {
+            $this->assertStringContainsString($kase['refused'], $e->getMessage(),
+                "$label: refused with \"" . $e->getMessage() . "\", which does not name {$kase['refused']}");
+            return;
+        }
+        $this->fail("$label: the client was built, want it refused naming {$kase['refused']}");
+    }
+
     /** Read one operation through the entity's stream(); how many it yields. */
     private static function streamItems($client, array $op, array $ctrl, array $args): int
     {
@@ -604,6 +712,13 @@ class FeatureCorpusTest extends TestCase
                     break;
                 }
             }
+            $action = self::usableAction();
+            $alt = self::usableAlt();
+            foreach ([$action, $alt] as $found) {
+                if (null !== $found) {
+                    $byKey[$found[0]['key']] = $found[0];
+                }
+            }
 
             $ran = 0;
             foreach ($cases as $raw) {
@@ -623,8 +738,10 @@ class FeatureCorpusTest extends TestCase
                 }
 
                 $lacking = null;
-                foreach (['#ITEM' => $item, '#OTHER' => $other] as $tok => $found) {
-                    if ($paired && null === $found && 1 === preg_match('/' . $tok . '\b/', json_encode($raw))) {
+                $optional = ['#ITEM' => $item, '#OTHER' => $other, '#ACTION' => $action,
+                    '#ACTNAME' => $action, '#ALT' => $alt, '#ACCEPT' => $alt];
+                foreach ($optional as $tok => $found) {
+                    if (null === $found && 1 === preg_match('/' . $tok . '\b/', json_encode($raw))) {
                         $lacking = $tok;
                         break;
                     }
@@ -657,14 +774,29 @@ class FeatureCorpusTest extends TestCase
                         $tokens['#OTHER'] = $other['key'];
                     }
                 }
+                if (null !== $action) {
+                    $tokens['#ACTION'] = $action[0]['key'];
+                    $tokens['#ACTNAME'] = $action[1];
+                }
+                if (null !== $alt) {
+                    $tokens['#ALT'] = $alt[0]['key'];
+                    $tokens['#ACCEPT'] = $alt[1];
+                }
                 $kase = self::resolve($raw, $tokens);
                 $label = (string)($kase['name'] ?? '');
                 $ran++;
 
                 // Every failing case is reported, not only the first.
                 try {
+                    if (isset($kase['refused'])) {
+                        $this->refusal($kase, $label);
+                        continue;
+                    }
+
                     $sent = [];
                     $at = [];
+                    $sunk = [];
+                    $kase['feature'] = self::sinks($kase['feature'] ?? null, $sunk);
                     $client = self::buildClient($kase, $sent, $at);
 
                     // A case-level ctrl is one control every step shares. PHP
@@ -715,6 +847,9 @@ class FeatureCorpusTest extends TestCase
 
                     if (isset($kase['sent'])) {
                         $this->checkSent($sent, $kase['sent'], $label);
+                    }
+                    if (isset($kase['sink'])) {
+                        $this->subset($sunk, $kase['sink'], "$label: sink");
                     }
                     $this->subset(self::record($client, $name), $kase['out'] ?? [],
                         "$label: _$name");

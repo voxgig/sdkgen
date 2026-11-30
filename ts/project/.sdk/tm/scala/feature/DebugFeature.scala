@@ -115,7 +115,12 @@ class DebugFeature extends BaseFeature("debug", "0.0.1", true) {
 
     this.options.get("onEntry") match {
       case c: java.util.function.Consumer[_] =>
-        c.asInstanceOf[java.util.function.Consumer[JMap[String, Object]]].accept(entry)
+        // A failing callback never changes the operation's outcome.
+        try {
+          c.asInstanceOf[java.util.function.Consumer[JMap[String, Object]]].accept(entry)
+        } catch {
+          case _: Exception =>
+        }
       case _ =>
     }
   }

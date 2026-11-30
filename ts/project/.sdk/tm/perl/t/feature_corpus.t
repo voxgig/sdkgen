@@ -266,6 +266,91 @@ sub usable_pair {
 }
 
 
+# An operation's endpoints, read from the client's config.
+sub points_of {
+  my ($client, $op) = @_;
+  my ($entity, $opname) = split /\./, $op->{key}, 2;
+  my $node = $client->{_rootctx}{config};
+  for my $key ('entity', $entity, 'op', $opname, 'points') {
+    $node = ref $node eq 'HASH' ? $node->{$key} : undef;
+  }
+  return ref $node eq 'ARRAY' ? @$node : ();
+}
+
+sub action_of {
+  my ($point) = @_;
+  my $select = ref $point eq 'HASH' && ref $point->{select} eq 'HASH' ? $point->{select} : {};
+  return ($select->{'$action'}, ref $select->{exist} eq 'ARRAY' ? $select->{exist} : []);
+}
+
+
+# #ACTION and #ACTNAME: an operation with an action every endpoint carrying it
+# needs a field for, read from the config rather than driven.
+sub usable_action {
+  my $probe = build_client({});
+  for my $cand (candidates($probe)) {
+    my @points = points_of($probe, $cand);
+    for my $point (@points) {
+      my ($name) = action_of($point);
+      next unless defined $name && !ref $name && length $name;
+      my $every = !grep {
+        my ($act, $exist) = action_of($_);
+        defined $act && $act eq $name && !@$exist
+      } @points;
+      return [$cand, $name] if $every;
+    }
+  }
+  return undef;
+}
+
+
+# #ALT and #ACCEPT: an operation whose one endpoint declares a response type
+# beside its first, driven as usable_ops drives an op.
+sub usable_alt {
+  my $probe = build_client({});
+  for my $cand (candidates($probe)) {
+    my @points = points_of($probe, $cand);
+    next unless 1 == scalar(@points);
+    my $alts = ((ref $points[0]{response} eq 'HASH') ? $points[0]{response}{alternatives} : undef) || [];
+    my $accept = ref $alts eq 'ARRAY' && @$alts && ref $alts->[0] eq 'HASH' ? $alts->[0]{media} : undef;
+    next unless defined $accept && length $accept;
+    next unless eval { invoke(build_client({}), $cand, {}); 1 };
+    return [$cand, $accept];
+  }
+  return undef;
+}
+
+
+# Each option written #SINK or #FAILSINK becomes a coderef keeping what it is
+# called with in `$sunk`; #FAILSINK then dies.
+sub sinks {
+  my ($node, $sunk) = @_;
+  if (!ref $node && defined $node && ($node eq '#SINK' || $node eq '#FAILSINK')) {
+    my $fail = $node eq '#FAILSINK';
+    return sub {
+      push @$sunk, $_[0];
+      die "corpus sink failure\n" if $fail;
+      return;
+    };
+  }
+  return [ map { sinks($_, $sunk) } @$node ] if ref $node eq 'ARRAY';
+  return { map { $_ => sinks($node->{$_}, $sunk) } keys %$node } if ref $node eq 'HASH';
+  return $node;
+}
+
+
+# A `refused` case builds no client: construction fails, naming the text.
+sub refusal {
+  my ($kase, $label) = @_;
+  my $built = eval { build_client({ feature => sinks($kase->{feature}, []) }); 1 };
+  my $err = "$@";
+  ok(!$built, "$label: the client is refused") or return;
+  ok(index($err, $kase->{refused}) >= 0, "$label: the refusal names $kase->{refused}")
+    or diag("refused with: $err");
+  return;
+}
+
+
 # Read one operation through the entity's stream; how many it yields.
 sub stream_items {
   my ($client, $op, $ctrl, $args) = @_;
@@ -473,6 +558,8 @@ my @ops = usable_ops(2);
 my $pair = usable_pair();
 my $item = $pair ? usable_item($pair->{read}{accessor}) : undef;
 my ($other) = $pair ? grep { $_->{accessor} ne $pair->{read}{accessor} } @ops : ();
+my $action = usable_action();
+my $alt = usable_alt();
 
 # At least one operation, or every case would skip and this file would report
 # green having run nothing.
@@ -502,7 +589,8 @@ for my $name (sort keys %{ $CORPUS->{feature} || {} }) {
     next;
   }
 
-  my %by_key = map { $_->{key} => $_ } @ops, ($pair ? values %$pair : ()), ($item ? $item : ());
+  my %by_key = map { $_->{key} => $_ } @ops, ($pair ? values %$pair : ()), ($item ? $item : ()),
+    map { $_ ? $_->[0] : () } $action, $alt;
 
   my $ran = 0;
   for my $raw (@$cases) {
@@ -521,8 +609,9 @@ for my $name (sort keys %{ $CORPUS->{feature} || {} }) {
     }
     my ($lacking) = grep {
       my ($tok, $found) = @$_;
-      $paired && !$found && Voxgig::Struct::stringify($raw) =~ /\Q$tok\E\b/
-    } (['#ITEM', $item], ['#OTHER', $other]);
+      !$found && Voxgig::Struct::stringify($raw) =~ /\Q$tok\E\b/
+    } (['#ITEM', $item], ['#OTHER', $other], ['#ACTION', $action], ['#ACTNAME', $action],
+      ['#ALT', $alt], ['#ACCEPT', $alt]);
     if ($lacking) {
       diag(sprintf('skip "%s": needs %s, which this SDK cannot drive', $raw->{name} // '', $lacking->[0]));
       next;
@@ -545,15 +634,23 @@ for my $name (sort keys %{ $CORPUS->{feature} || {} }) {
       $tokens{'#ITEM'} = $item->{key} if $item;
       $tokens{'#OTHER'} = $other->{key} if $other;
     }
+    @tokens{ '#ACTION', '#ACTNAME' } = ($action->[0]{key}, $action->[1]) if $action;
+    @tokens{ '#ALT', '#ACCEPT' } = ($alt->[0]{key}, $alt->[1]) if $alt;
     my $kase = resolve($raw, \%tokens);
     my $label = $kase->{name} || '';
     $ran++;
+
+    if (defined $kase->{refused}) {
+      refusal($kase, $label);
+      next;
+    }
 
     # Every failing case is reported, not only the first.
     my $done = eval {
       my $sent = [];
       my @at;
-      my $client = build_client($kase, $sent, \@at);
+      my $sunk = [];
+      my $client = build_client({ %$kase, feature => sinks($kase->{feature}, $sunk) }, $sent, \@at);
 
       # A case-level ctrl is one control object every step shares.
       my $shared = $kase->{ctrl};
@@ -589,6 +686,7 @@ for my $name (sort keys %{ $CORPUS->{feature} || {} }) {
       }
 
       check_sent($sent, $kase->{sent}, $label) if defined $kase->{sent};
+      subset($sunk, $kase->{sink}, "$label: sink") if defined $kase->{sink};
       subset(record($client, $name), $kase->{out}, "$label: _$name");
       1;
     };

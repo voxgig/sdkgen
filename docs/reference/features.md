@@ -978,6 +978,9 @@ loop that would otherwise run until the invoice arrives.
   cannot be gated before the fact, because there is no `PrePoint` to refuse
   at.
 - No currency conversion. `currency` is a label.
+- **A failing `sink` is ignored.** A `sink` that throws, or returns an
+  error, never changes the outcome of the operation it reports on, as
+  with `metrics` and `audit`.
 
 ## `idempotency`
 
@@ -1240,6 +1243,9 @@ By default the trace id is 32 and the span id 16 lowercase hex digits from
 the platform's random source, never all zeros, as W3C Trace Context requires
 of a `traceparent`. An `idgen` of your own replaces both, and its ids are sent
 as given, so they must keep that form for a W3C propagator to accept them.
+
+An `exporter` that throws, or returns an error, is ignored, so a failing
+exporter never changes the outcome of the operation whose span it was given.
 
 ## `metrics`
 
@@ -1670,6 +1676,9 @@ feature: [
 The entity itself is safe either way: a rejected response is cleared before
 it can be absorbed into the entity's state.
 
+An `onInvalid` that throws is ignored: the operation goes on as `mode`
+says, as if the callback had returned.
+
 **Availability.** Every bundled language target. The generated schema module
 this feature reads is emitted everywhere — it is what each SDK validates its
 own options against — and each target now carries an implementation of the
@@ -1726,10 +1735,12 @@ what ships.
 A case is entirely data — the ordered feature list, the options, the
 scripted transport responses, the operations to run, and the expected
 subset of `client._<name>`. The one thing each language writes for itself
-is the few lines that turn scripted responses into a fetcher. Two things
-are therefore out of reach and are covered per-language instead: anything
-whose subject is a function (a `sink` callback), and anything about a
-language's own idiom.
+is the few lines that turn scripted responses into a fetcher, and the
+function it passes where a case writes `#SINK` for a callback option, which
+keeps every value the feature hands it so the case can list them. Two
+things are therefore out of reach and are covered per-language instead: a
+function whose own behaviour is the subject (an injected clock or a custom
+logger), and anything about a language's own idiom.
 
 Eight targets run the corpus today: `ts`, `js`, `go`, `py`, `rb`, `php`,
 `perl` and `java`. The cases script the transport through
