@@ -100,9 +100,9 @@
 ;; over untouched - sekreto's chain checks `satisfies?` first. Everything
 ;; else is a declarative SPEC, and sekreto reads a spec with KEYWORD keys
 ;; (`(:kind spec)`), while the SDK's option pipeline delivers string-keyed
-;; struct maps. So the top level is keywordized here, and `:values` alone
-;; keeps its string keys, because a memory store is addressed by the
-;; env-key name.
+;; struct maps. So the top level and a vault's `:auth` are keywordized
+;; here, and `:values` keeps its string keys, because a memory store is
+;; addressed by the env-key name.
 ;;
 ;; WHAT SURVIVES SDK OPTION VALIDATION, AND WHAT DOES NOT. `u-make-options`
 ;; runs the options through `vs/merge` and `vs/validate`, which deep-copy
@@ -123,7 +123,12 @@
 (defn- spec-of [p]
   (cond
     (satisfies? provider/Provider p) p
-    (vs/ismap p) (into {} (map (fn [[k v]] [(keyword k) v]) (plain p)))
+    (vs/ismap p) (into {} (map (fn [[k v]]
+                                 (let [kw (keyword k)]
+                                   [kw (if (and (= :auth kw) (map? v))
+                                         (into {} (map (fn [[ak av]] [(keyword ak) av]) v))
+                                         v)]))
+                               (plain p)))
     :else p))
 
 

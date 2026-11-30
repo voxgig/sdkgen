@@ -165,7 +165,7 @@ src/cmp/clojure/fragment/EntityUpdateOp.fragment.clj 0245cb72c0ee
 src/cmp/clojure/tsconfig.json 720a3f229019
 src/cmp/clojure/utility_clojure.ts fa25f9feb766
 tm/clojure/Makefile d3ac03fe6a52
-tm/clojure/feature/secrets/sdk/feature/secrets.clj b5e1bb3a697b
+tm/clojure/feature/secrets/sdk/feature/secrets.clj 996aeb5d4cc4
 tm/clojure/feature/secrets/voxgig/plugin.clj 68d9e4f2f549
 tm/clojure/feature/secrets/voxgig/plugin/capability.clj bc83ec728a68
 tm/clojure/feature/secrets/voxgig/plugin/catalog.clj 410d2718e7ad

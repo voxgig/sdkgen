@@ -477,7 +477,7 @@ int main(void) {
     "feature", cmap(1, "secrets", cmap(2, "active", v_bool(true), "exchange", exchange)));
   if (getenv("GETONLY_VAULT")) setp(getp(opts, "feature"), "secrets", cmap(2, "active", v_bool(true),
     "providers", clist(1, cmap(3, "kind", v_str("hashicorp"), "addr", v_str(getenv("GETONLY_BASE")),
-      "auth", cmap(3, "method", v_str("approle"), "roleid", v_str("ROLE01"), "secretid", v_str("SECRET01")))))));
+      "auth", cmap(3, "method", v_str("approle"), "roleid", v_str("ROLE01"), "secretid", v_str("SECRET01"))))));
   if (getenv("GETONLY_TEST")) setp(getp(opts, "feature"), "test", cmap(1, "active", v_bool(true)));
   Entity* e = demo_cat(demo_sdk_new(opts, NULL), NULL);
   PNError* err = NULL;
