@@ -1428,9 +1428,9 @@ the chain resolves is a REFRESH token, which buys a short-lived ACCESS token
 from a token endpoint, and the access token expires. With
 `exchange.active`, the resolved secret is POSTed to `exchange.path` (relative
 to `base` — so a templated server URL's account or tenant segment is already
-in it), the access token is written into the live options where the
-synchronous `prepareAuth` reads it, and a response in `exchange.statuses`
-buys another and retries the request once.
+in it), the feature holds the access token that comes back and every request
+carries it, and a response in `exchange.statuses` buys another and retries
+the request once.
 
 By default the exchange follows no redirect. A `3xx` from the token
 endpoint is a failed exchange, reported as `secrets: token exchange failed:

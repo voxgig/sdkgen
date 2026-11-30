@@ -426,9 +426,9 @@ class TestSecrets(unittest.TestCase):
 
     def test_auth_none_still_suppresses_the_credential(self):
         # `auth: None` is the documented way to send NO credential, and it
-        # must beat BOTH the explicit option and the chain: the resolved
-        # value may land in options.apikey, but prepare_auth honours the
-        # suppression before it ever reads the apikey. The struct resync
+        # must beat BOTH the explicit option and the chain: the feature may
+        # hold a resolved value, but prepare_auth honours the suppression
+        # before it ever reads a credential. The struct resync
         # (validate now answers the optspec default for a stored None)
         # makes make_options' capture-and-restore the only thing holding
         # this - so it is pinned at the transport, where a leak would
@@ -506,7 +506,7 @@ class TestSecretsReviewPins(unittest.TestCase):
             utility.feature_hook(ctx, "PreSpec")
 
             self.assertEqual(tricky, _TokenEndpoint.refresh_seen)
-            self.assertEqual("RAWTOK01", sdk.options.get("apikey"))
+            self.assertEqual("RAWTOK01", sdk._secrets.credential())
         finally:
             srv.shutdown()
             srv.server_close()
@@ -612,7 +612,7 @@ class TestSecretsReviewPins(unittest.TestCase):
                     if (first is not None
                             and ("POST", path) == first[:2]
                             and {"refresh_token": "REFRESH01"} == json.loads(first[2])
-                            and "MOVED01" == sdk.options.get("apikey")
+                            and "MOVED01" == sdk._secrets.credential()
                             and called):
                         followed += 1
                     else:
@@ -660,6 +660,40 @@ class TestSecretsReviewPins(unittest.TestCase):
             self.assertEqual(2, len(api), "expected the request to be retried")
             self.assertEqual(credential("ACCESS01", "PASS01"), api[0]["headers"].get(CREDHEADER))
             self.assertEqual(credential("ACCESS02", "PASS01"), api[1]["headers"].get(CREDHEADER))
+        finally:
+            os.environ.pop(ENVPREFIX + "REFRESH_TOKEN", None)
+
+    def test_a_bought_token_is_held_by_the_feature_not_the_options(self):
+        # options_map() returns what the caller set, and the clean
+        # registry, not the options, masks every token bought.
+        os.environ[ENVPREFIX + "REFRESH_TOKEN"] = "REFRESH01"
+        try:
+            # Refused once, so the client buys twice.
+            stub = StubFetch([401, 200])
+            sdk = secrets_sdk({
+                "base": "http://exchange.test/api",
+                "system": {"fetch": stub},
+                "feature": {"secrets": {
+                    "active": True,
+                    "name": "refresh_token",
+                    "providers": [{"kind": "env", "prefix": ENVPREFIX}],
+                    "exchange": {"active": True},
+                }},
+            })
+
+            sdk.direct({"path": "/thing"})
+
+            api = stub.api()
+            self.assertEqual(2, len(api), "expected the request to be retried")
+            self.assertEqual(credential("ACCESS02"), api[1]["headers"].get(CREDHEADER))
+            self.assertEqual("ACCESS02", sdk._secrets.credential())
+
+            held = json.dumps(sdk.options_map(), default=str)
+            for secret in ("REFRESH01", "ACCESS01", "ACCESS02"):
+                self.assertNotIn(secret, held, "options_map() carries " + secret)
+
+            said = sdk._utility.clean(sdk.get_root_ctx(), "bought ACCESS01, then ACCESS02")
+            self.assertNotRegex(said, "ACCESS0[12]", "the clean registry lost a bought token")
         finally:
             os.environ.pop(ENVPREFIX + "REFRESH_TOKEN", None)
 
@@ -793,8 +827,8 @@ class TestSecretsAuthOff(unittest.TestCase):
 
         self.assertEqual(1, len(stub.api()))
         self.assertFalse(self.carries(stub.api()[0]), "a credential was sent with auth off")
-        self.assertEqual("", sdk.options.get("apikey"),
-                         "the resolved key was placed where prepare_auth reads it")
+        self.assertIsNone(sdk._secrets.credential(),
+                          "the resolved key was placed where prepare_auth reads it")
 
     def test_an_explicit_apikey_is_not_placed(self):
         stub = StubFetch()
