@@ -22,8 +22,8 @@ const { Sekreto, envkey } = require('./sekreto')
 // from a token endpoint; the access token is what every request carries,
 // and it expires. `exchange.active` turns that round trip on: the resolved
 // secret is POSTed to `exchange.path` (relative to options.base), the
-// access token from the response is written to options.apikey, and a
-// response in `exchange.statuses` (401) buys another and retries once.
+// access token from the response is held by this feature, and a response
+// in `exchange.statuses` (401) buys another and retries once.
 //
 // That last part is why this feature wraps the transport. Expiry is only
 // ever discovered from a RESPONSE, and the transport is the one place a
@@ -34,11 +34,14 @@ const { Sekreto, envkey } = require('./sekreto')
 // by the synchronous prepareAuth inside makeSpec. The bridge is the
 // feature hook pipeline: every entity op awaits featureHook('PreSpec')
 // before calling makeSpec, so the PreSpec hook below resolves the secret
-// once and writes it into the live options where prepareAuth already
-// looks. prepareAuth itself is untouched. ProjectNameSDK.prepare()
-// bypasses feature hooks entirely, so it awaits client._secrets.resolve()
-// itself — which is what defends the raw direct()/graphql() paths, since
-// both reach the wire through prepare().
+// once and holds it, and prepareAuth reads it through credential().
+// ProjectNameSDK.prepare() bypasses feature hooks entirely, so it awaits
+// client._secrets.resolve() itself — which is what defends the raw
+// direct()/graphql() paths, since both reach the wire through prepare().
+//
+// The credential is never written into the options, so client.options()
+// returns what the caller set. Every value this feature resolves or buys is
+// still registered with clean, which masks it in whatever the SDK emits.
 const REDIRECT_MAX = 5
 
 
@@ -86,6 +89,10 @@ class SecretsFeature extends BaseFeature {
   _exchange = null
   _refresh
   _buying
+
+  // The credential prepareAuth places: what the chain resolved or, when
+  // exchanging, the access token bought.
+  _cred
 
 
   // Sync by contract (the constructor cannot await): build the chain only,
@@ -204,6 +211,14 @@ class SecretsFeature extends BaseFeature {
   }
 
 
+  // The credential this feature holds (undefined when none): the state
+  // prepareAuth places. Tests and callers read it here, as the options
+  // never carry it.
+  credential() {
+    return this._cred
+  }
+
+
   // PrepareAuth's decision: auth the config declares, not suppressed by `auth: null`.
   _authon() {
     return this._declared && null != this._client._options.auth
@@ -277,12 +292,12 @@ class SecretsFeature extends BaseFeature {
     this._register(found)
 
     if (null == this._exchange) {
-      if (undefined !== found) {
-        // The same live-mutation seam TestFeature uses for the transport:
-        // prepareAuth reads client.options() (a clone of _options), so the
-        // resolved value lands where the sync auth path already looks.
-        this._client._options.apikey = found
-      }
+      // An UNCACHED miss after an earlier hit is a revocation: the chain now
+      // says no provider has the secret, so the value it gave before must
+      // not keep going out on the wire. (An explicit apikey OPTION is never
+      // lost here: it seats FIRST in the chain, so the chain hits while one
+      // is set.)
+      this._cred = found
       return undefined !== found
     }
 
@@ -292,15 +307,16 @@ class SecretsFeature extends BaseFeature {
     // what gets to say whether it does.
     this._refresh = undefined === found ? undefined : String(found)
 
-    const apikey = this._client._options.apikey
-    if ('string' === typeof apikey && '' !== apikey) {
-      // A starting access token was supplied. Spend it: if it is stale the
-      // API answers 401 and the transport wrapper buys another, which is
-      // the same path expiry takes anyway.
+    if (null != this._cred && '' !== this._cred) {
       return true
     }
 
-    this._client._options.apikey = await this._buy()
+    // A starting access token was supplied. Spend it: if it is stale the
+    // API answers 401 and the transport wrapper buys another, which is the
+    // same path expiry takes anyway. It is read from the options, and held
+    // here, so a token bought later never lands in them.
+    const apikey = this._client._options.apikey
+    this._cred = 'string' === typeof apikey && '' !== apikey ? apikey : await this._buy()
 
     return true
   }
@@ -446,7 +462,7 @@ class SecretsFeature extends BaseFeature {
     for (; ;) {
       // The credential THIS attempt goes out with, captured before it
       // leaves: it is what tells a stale refusal apart from a fresh one.
-      const used = this._client._options.apikey
+      const used = this._cred
 
       const res = await inner(ctx, url, fetchdef)
 
@@ -461,7 +477,7 @@ class SecretsFeature extends BaseFeature {
       // is already current, and on a provider that invalidates the
       // previous credential on issuance, one that breaks the first
       // request's own retry. So spend what is current before buying.
-      const current = this._client._options.apikey
+      const current = this._cred
       let token
 
       if ('string' === typeof current && '' !== current && current !== used) {
@@ -478,7 +494,7 @@ class SecretsFeature extends BaseFeature {
           return res
         }
 
-        this._client._options.apikey = token
+        this._cred = token
       }
 
       this._reauth(fetchdef, token)

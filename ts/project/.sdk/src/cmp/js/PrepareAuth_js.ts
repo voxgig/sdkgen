@@ -5,6 +5,7 @@ import {
   Folder,
   cmp,
   fact,
+  targetFeatures,
 } from '@voxgig/sdkgen'
 
 
@@ -24,17 +25,19 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
   const name = 'header' === where ? resolvedName.toLowerCase() : resolvedName
   const prefix = authFact.prefix
   const basic = authFact.basic
+  const secrets = null != targetFeatures(model, target).secrets
 
   Folder({ name: 'utility' }, () => {
     File({ name: 'PrepareAuthUtility.' + target.ext }, () => {
-      Content(render({ active, where, name, prefix, basic }))
+      Content(render({ active, where, name, prefix, basic, secrets }))
     })
   })
 })
 
 
 function render(spec: {
-  active: boolean, where: string, name: string, prefix: string, basic: boolean
+  active: boolean, where: string, name: string, prefix: string, basic: boolean,
+  secrets: boolean,
 }): string {
 
   if (!spec.active) {
@@ -110,9 +113,7 @@ ${ownHeader(spec.where)}
   if (CRED_name !== name) {
     ${clear(spec.where, 'CRED_name')}
   }
-
-  const apikey = getprop(options, OPTION_apikey, NOTFOUND)
-`
+${credential(spec.secrets)}`
 
   // HTTP Basic is header-only by definition: the scheme is
   // `Authorization: Basic base64(user:pass)`. It cannot be expressed as a
@@ -159,6 +160,17 @@ ${place(spec.where, 'name')}
 module.exports = {
   prepareAuth
 }
+`
+}
+
+
+function credential(secrets: boolean): string {
+  return secrets ? `
+  // The secrets feature holds what it resolved or bought; the options hold what the caller set.
+  const held = client._secrets?.credential()
+  const apikey = null == held || '' === held ? getprop(options, OPTION_apikey, NOTFOUND) : held
+` : `
+  const apikey = getprop(options, OPTION_apikey, NOTFOUND)
 `
 }
 
