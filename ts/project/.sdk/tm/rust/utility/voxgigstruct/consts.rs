@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/struct 0.2.0 (rust/src/consts.rs)
-// Source: https://github.com/voxgig/struct @ f92879818ed0ae05c9da5e5af734e9f4892ffb6a  [tag: sdk-20261127-1940-0]
+// VENDORED: @voxgig/struct 0.2.1 (rust/src/consts.rs)
+// Source: https://github.com/voxgig/struct @ 35235a3fca3a6d54b9db0df98366ac0ac33cf1ed  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // Copyright (c) 2025-2026 Voxgig Ltd. MIT LICENSE.
 // VERSION: @voxgig/struct 0.1.0
@@ -47,6 +47,7 @@ pub const S_MT: &str = "";
 pub const S_SP: &str = " ";
 pub const S_CM: &str = ",";
 pub const S_VIZ: &str = ": ";
+pub const S_FUNCVIZ: &str = "<function>";
 
 pub const S_condense: &str = "$condense";
 pub const S_condsym: &str = "sym";

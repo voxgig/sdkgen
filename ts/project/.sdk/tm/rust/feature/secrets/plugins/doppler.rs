@@ -1,5 +1,5 @@
 // VENDORED: @voxgig/sekreto 0.1.0 (rust/plugins/doppler/src/lib.rs)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 //! The Doppler provider, as a voxgig/plugin definition.
 
@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use crate::feature::secrets::plugin::catalog::Definition;
-use crate::feature::secrets::sekreto::{checkaddr, envkey, providerplugin, Answer, Provider, SekretoError};
+use crate::feature::secrets::sekreto::{checkaddr, envkey, providerplugin, Answer, Provider, Refuse, SekretoError};
 use super::httpjson::json::Json;
 use super::httpjson::{fetchjson, http, trimslash};
 
@@ -19,6 +19,7 @@ pub struct DopplerProvider {
     pub config: String,
     pub addr: String,
     values: RefCell<Option<BTreeMap<String, String>>>,
+    pub refuse: Option<Refuse>,
 }
 
 impl DopplerProvider {
@@ -44,7 +45,13 @@ impl DopplerProvider {
         }
 
         let bearer = format!("Bearer {}", self.token);
-        let response = fetchjson("GET", &url, &[("authorization", bearer.as_str())], None)?;
+        let response = fetchjson(
+            "GET",
+            &url,
+            &[("authorization", bearer.as_str())],
+            None,
+            self.refuse.as_ref(),
+        )?;
 
         let entries = match (response.status, &response.body) {
             (200, Some(Json::Map(entries))) => entries.clone(),
@@ -86,6 +93,7 @@ impl Provider for DopplerProvider {
 pub fn plugin() -> Definition {
     providerplugin("doppler", |spec| {
         Ok(Rc::new(DopplerProvider {
+            refuse: spec.refuse.clone(),
             token: spec.token.clone(),
             project: spec.project.clone(),
             config: spec.config.clone(),

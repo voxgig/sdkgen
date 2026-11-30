@@ -2,10 +2,11 @@
 import * as Path from 'node:path'
 
 import {
-  cmp, each, names, cmap,
+  cmp, each, names, cmap, camelify,
   List, File, Content, Copy, Folder, Fragment, Line, FeatureHook,
   inactiveFeatureExcludes,
   pluginExcludes,
+  stationLibrary,
   targetFeatures,
   TEST_CONTROL_EXCLUDE,
   TargetLicense,
@@ -83,6 +84,19 @@ utility.feature_hook.call(@_rootctx, "${name}")
           MainEntity(entprops)
         })
       })
+
+    const stationPkg = stationLibrary(model, target.name)
+    if (null != stationPkg) {
+      Fragment({
+        from: Path.normalize(__dirname + '/../../../src/cmp/rb/fragment/MainStation.fragment.rb'),
+        replace: {
+          ...props.ctx$.stdrep,
+          "'STATIONPKG'": JSON.stringify(stationPkg),
+          // The gem's module, by Ruby's naming convention for a gem name.
+          STATIONMOD: camelify(stationPkg),
+        }
+      })
+    }
   })
 
   Folder({ name: '.' }, () => {

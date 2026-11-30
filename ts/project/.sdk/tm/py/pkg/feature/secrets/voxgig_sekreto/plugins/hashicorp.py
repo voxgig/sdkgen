@@ -1,5 +1,5 @@
 # VENDORED: @voxgig/sekreto 0.2.0 (python/voxgig_sekreto/plugins/hashicorp.py)
-# Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+# Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 # License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 # The hashicorp plugin: HashiCorp Vault, and OpenBao. Needs HTTPS, and
 # the filesystem for a kubernetes service-account JWT. A port of
@@ -29,8 +29,10 @@ class HashicorpProvider(Provider):
     store could not answer at all.
     """
 
-    def __init__(self, addr, token, mount=None, kv=None, vaultnamespace=None, auth=None):
+    def __init__(self, addr, token, mount=None, kv=None, vaultnamespace=None, auth=None,
+                 refuse=None):
         self.addr = addr
+        self.refuse = refuse
         self.mount = mount or 'secret'
         self.kv = kv or 2
         self.vaultnamespace = vaultnamespace
@@ -88,7 +90,7 @@ class HashicorpProvider(Provider):
             )
 
         status, resbody = fetchjson(
-            'POST', url, self.baseheaders(), writejson(body)
+            'POST', url, self.baseheaders(), writejson(body), self.refuse
         )
 
         got = ((resbody or {}).get('auth') or {}).get('client_token')
@@ -115,7 +117,7 @@ class HashicorpProvider(Provider):
         headers = self.baseheaders()
         headers['X-Vault-Token'] = self.livetoken
 
-        status, body = fetchjson('GET', url, headers)
+        status, body = fetchjson('GET', url, headers, None, self.refuse)
 
         if 404 == status:
             return None
@@ -144,6 +146,7 @@ def _make(spec):
         spec.get('kv'),
         spec.get('vaultnamespace'),
         spec.get('auth'),
+        spec.get('refuse'),
     )
 
 

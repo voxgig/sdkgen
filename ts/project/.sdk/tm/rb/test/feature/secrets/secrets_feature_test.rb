@@ -594,7 +594,7 @@ class SecretsFeatureTest < Minitest::Test
 
   # With `cache: false`, a provider that answered once and then reports a
   # MISS (a revoked secret) must RETRACT the credential: nothing the feature
-  # published may keep going out on the wire.
+  # held may keep going out on the wire.
   def test_an_uncached_miss_retracts_the_credential
     have = true
     wire = Wire.new
@@ -826,6 +826,38 @@ class SecretsFeatureTest < Minitest::Test
     assert_equal 2, api.length, "expected the request to be retried exactly once"
     assert_credential(api[0]["auth"], "ACCESS01", "PASS01")
     assert_credential(api[1]["auth"], "ACCESS02", "PASS01")
+  ensure
+    clearenv("REFRESH_TOKEN")
+  end
+
+  # options_map returns what the caller set, and clean still masks every
+  # token the exchange bought.
+  def test_a_bought_token_is_held_by_the_feature_not_the_options
+    setenv("REFRESH_TOKEN", "REFRESH01")
+    wire = Wire.new
+    # Refused once, so the client buys twice.
+    wire.apistatus = [401, 200]
+
+    client = secrets_client(wire, {
+      "feature" => secrets_opts({
+        "name" => "refresh_token",
+        "exchange" => { "active" => true },
+      }),
+    })
+
+    drive_op(client, wire)
+
+    assert_credential(wire.api[1]["auth"], "ACCESS02")
+    assert_equal "ACCESS02", secrets_feature_of(client).credential
+
+    held = client.options_map
+    heldjson = JSON.generate(held) rescue held.inspect
+    ["REFRESH01", "ACCESS01", "ACCESS02"].each do |secret|
+      refute_includes heldjson, secret, "options_map carries #{secret}"
+    end
+
+    said = client.get_utility.clean.call(client.get_root_ctx, "bought ACCESS01, then ACCESS02")
+    refute_match(/ACCESS0[12]/, said, "the clean registry lost a bought token")
   ensure
     clearenv("REFRESH_TOKEN")
   end

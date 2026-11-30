@@ -61,7 +61,8 @@ import {
   OBSERVE_EXPECT, OBSERVE_MODEL, OBSERVE_PROBES, observeOutcomes, w3cFailures,
 } from './observeprobes'
 import {
-  GETONLY_FEATURES, GETONLY_PATH, GETONLY_PROBES, GETONLY_STALL_MS, getOnlyModel, getOnlyOutcome,
+  GETONLY_FEATURES, GETONLY_PATH, GETONLY_PROBES, GETONLY_STALL_MS, GETONLY_VAULT_PATH,
+  getOnlyModel, getOnlyOutcome,
 } from './getonlyprobes'
 
 
@@ -386,7 +387,7 @@ async function generateTo(
 // A target generated out of tree, with `sdkrel` its declared path back to the
 // project, written to root.
 async function generateAway(
-  target: string, root: string, sdkrel: string, features?: string[],
+  target: string, root: string, sdkrel: string, features?: string[], extra = '',
 ): Promise<Record<string, string>> {
   const { fs, vol } = memfs({})
   const sdkgen = SdkGen({ fs: layeredFs(fs), folder: STAGE, root: '', pino: makeLog() })
@@ -395,7 +396,8 @@ async function generateAway(
   process.chdir(SCAFFOLD)
   try {
     const res = await sdkgen.generate({ root: makeRoot(), model: makeModel([target], undefined,
-      `main: kit: target: '${target}': output: { path: '${dest}', sdkrel: '${sdkrel}' }`, features) })
+      `main: kit: target: '${target}': output: { path: '${dest}', sdkrel: '${sdkrel}' }\n` + extra,
+      features) })
     strictEqual(res.ok, true, target + ': generation did not report ok')
   }
   finally {
@@ -3466,8 +3468,29 @@ echo get_class($client->ContactsField(null)), ' ',
 
 const CORPUS_FEATURES = [
   'test', 'log', 'cost', 'netsim', 'retry', 'cache', 'timeout', 'ratelimit', 'paging',
-  'streaming',
+  'streaming', 'metrics', 'rbac', 'debug', 'telemetry',
 ]
+
+
+// An operation whose one endpoint declares a response type beside JSON, for
+// #ALT. Named to sort after the operations #OP1 and #OP2 find.
+const CORPUS_MODEL = `
+main: kit: entity: poster: {
+  alias: field: {}
+  name: "poster"
+  id: { field: "id", name: "id" }
+  field: { id: { name: "id", kind: "field", type: "\`$STRING\`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" } }
+  op: list: { name: "list", points: [ {
+    g: {}, m: "GET", o: "/poster", s: [{ lit: "poster" }]
+    t: { req: "\`reqdata\`", res: "\`body\`" }
+    rs: { kind: "json", media: "application/json",
+      alternatives: [ { kind: "json", media: "application/vnd.corpus+json" } ] }
+  } ] }
+}
+
+main: kit: flow: BasicPosterFlow: { entity: "poster", kind: "basic", name: "BasicPosterFlow", step: [] }
+`
 
 
 // The one line every runner prints, in every language, when a section runs:
@@ -3647,7 +3670,7 @@ const CORPUS_LANES: CorpusLane[] = [
       const go = toolchain('go')
       return null == go
         ? null
-        : { bin: go, args: ['test', './test/', '-run', 'TestFeatureCorpus', '-v'] }
+        : { bin: go, args: ['test', '-count=1', './test/', '-run', 'TestFeatureCorpus', '-v'] }
     },
   },
   {
@@ -5373,20 +5396,21 @@ function runCorpus(t: any, lane: CorpusLane, sdkroot: string, files: Record<stri
       ' cases:\n' + tail(ran.out))
   }
 
-  for (const name of ['cache', 'paging', 'streaming']) {
-    const all = ran.out.match(ranLine(name))!
-    strictEqual(all[1], all[2],
-      'the ' + lane.target + ' corpus runner skipped a ' + name + ' case: ' + all[0] +
-      '\n' + tail(ran.out))
+  // Every case runs but the one composing a feature no lane generates.
+  for (const [name, section] of Object.entries(CORPUS_FIXTURE.feature)) {
+    if (CORPUS_INERT.includes(name)) continue
+    const cases = section.basic.set
+    const counted = ran.out.match(ranLine(name))!
+    t.diagnostic(lane.target + ': ' + counted[0])
+    strictEqual(counted[1] + ' of ' + counted[2],
+      cases.filter((c: any) => SKIPPED_CASE !== c.name).length + ' of ' + cases.length,
+      'the ' + lane.target + ' corpus runner did not run every feature.' + name +
+      ' case it can drive: ' + counted[0] + '\n' + tail(ran.out))
   }
 
   ok(SKIPPED_LINE.test(ran.out),
     'the ' + lane.target + ' corpus runner did not skip, by name, a case ' +
     'composing a feature the SDK does not generate:\n' + tail(ran.out))
-  const retry = ran.out.match(ranLine('retry'))!
-  ok(Number(retry[1]) < Number(retry[2]),
-    'the ' + lane.target + ' corpus runner counted the skipped case as run: ' +
-    retry[0])
 }
 
 
@@ -5412,7 +5436,7 @@ describe('the feature corpus runs from a generated SDK', () => {
       async (t) => {
         const sdkroot = Path.join(tmp, lane.target)
         const files = await generateTo(
-          lane.target, sdkroot, undefined, CORPUS_FEATURES)
+          lane.target, sdkroot, CORPUS_MODEL, CORPUS_FEATURES)
 
         writeCorpus(tmp)
         return runCorpus(t, lane, sdkroot, files)
@@ -5426,7 +5450,7 @@ describe('the feature corpus runs from a generated SDK', () => {
       const lane = CORPUS_LANES.find((l) => 'ts' === l.target)!
       const away = Path.join(tmp, 'away')
       const sdkroot = Path.join(away, 'ts')
-      const files = await generateAway('ts', sdkroot, '../project', CORPUS_FEATURES)
+      const files = await generateAway('ts', sdkroot, '../project', CORPUS_FEATURES, CORPUS_MODEL)
 
       writeCorpus(Path.join(away, 'project'))
       return runCorpus(t, lane, sdkroot, files)
@@ -5613,6 +5637,102 @@ const CORPUS_FIXTURE: { feature: Record<string, any> } = {
             res: [{ status: 503, headers: { 'Retry-After': '1' } }, { status: 200, body: {} }],
             op: [{ op: '#OP1' }],
             out: { attempts: 1, retries: [{ wait: 30 }] },
+          },
+          {
+            name: 'a misspelt option is refused at construction, by name',
+            feature: [{ name: 'retry', active: true, retires: 5 }],
+            refused: 'retires',
+          },
+        ],
+      },
+    },
+    metrics: {
+      basic: {
+        set: [
+          {
+            name: 'the sink is called once per operation, with the counters so far',
+            feature: [{ name: 'metrics', active: true, sink: '#SINK' }],
+            op: [{ op: '#OP1' }, { op: '#OP1' }],
+            sink: [
+              { total: { count: 1, ok: 1, err: 0 }, ops: { '#OP1': { count: 1 } } },
+              { total: { count: 2, ok: 2, err: 0 }, ops: { '#OP1': { count: 2 } } },
+            ],
+            out: { total: { count: 2, ok: 2, err: 0 } },
+          },
+          {
+            name: 'a sink that fails on every call changes no outcome',
+            feature: [
+              { name: 'metrics', active: true, sink: '#FAILSINK' },
+              { name: 'rbac', active: true, rules: { '#OP2': 'corpus:write' } },
+            ],
+            op: [{ op: '#OP1' }, { op: '#OP2', err: 'rbac_denied' }],
+            sink: [{ total: { count: 1, ok: 1, err: 0 } }, { total: { count: 2, ok: 1, err: 1 } }],
+            out: { total: { count: 2, ok: 1, err: 1 } },
+          },
+          {
+            // Which finishing hook records the refusal is not observable here.
+            name: 'a refusal at PrePoint is recorded once, as a failure, and sends nothing',
+            feature: [
+              { name: 'metrics', active: true, sink: '#SINK' },
+              { name: 'rbac', active: true, deny: true },
+            ],
+            op: [{ op: '#OP1', err: 'rbac_denied' }],
+            sent: [],
+            sink: [{ total: { count: 1, ok: 0, err: 1 } }],
+            out: { total: { count: 1, ok: 0, err: 1 } },
+          },
+        ],
+      },
+    },
+    debug: {
+      basic: {
+        set: [
+          {
+            name: 'an entry records the operation each request was for',
+            feature: [{ name: 'debug', active: true }],
+            op: [{ op: '#OP1' }],
+            out: { entries: [{ op: '#OP1' }] },
+          },
+          {
+            name: 'an onEntry that fails on every call changes no outcome',
+            feature: [{ name: 'debug', active: true, onEntry: '#FAILSINK' }],
+            op: [{ op: '#OP1' }, { op: '#OP1' }],
+            sink: [{ op: '#OP1' }, { op: '#OP1' }],
+            out: { entries: [{ op: '#OP1' }, { op: '#OP1' }] },
+          },
+          {
+            name: 'the client accept option is sent when the call names none',
+            feature: [{ name: 'debug', active: true }],
+            op: [{ op: '#ALT', headers: { accept: 'application/x-corpus-client' } }],
+            sent: [{}],
+            out: { entries: [{ op: '#ALT', headers: { accept: 'application/x-corpus-client' } }] },
+          },
+          {
+            name: 'a call accept naming a declared response type is the accept sent',
+            feature: [{ name: 'debug', active: true }],
+            op: [{ op: '#ALT', ctrl: { accept: '#ACCEPT' } }],
+            sent: [{}],
+            out: { entries: [{ op: '#ALT', headers: { accept: '#ACCEPT' } }] },
+          },
+          {
+            name: 'a call accept wins over the client accept option',
+            feature: [{ name: 'debug', active: true }],
+            op: [{ op: '#ALT', headers: { accept: 'application/x-corpus-client' }, ctrl: { accept: '#ACCEPT' } }],
+            sent: [{}],
+            out: { entries: [{ headers: { accept: '#ACCEPT' } }] },
+          },
+        ],
+      },
+    },
+    telemetry: {
+      basic: {
+        set: [
+          {
+            name: 'an exporter that fails on every call changes no outcome',
+            feature: [{ name: 'telemetry', active: true, exporter: '#FAILSINK' }],
+            op: [{ op: '#OP1' }, { op: '#OP1' }],
+            sink: [{ name: '#OP1', ok: true }, { name: '#OP1', ok: true }],
+            out: { spans: [{ name: '#OP1' }, { name: '#OP1' }] },
           },
         ],
       },
@@ -5944,6 +6064,34 @@ const CORPUS_FIXTURE: { feature: Record<string, any> } = {
                 constructor: { calls: 1, amount: 1 },
               },
             },
+          },
+          {
+            name: 'a sink that fails on every call changes no outcome',
+            feature: [{ name: 'cost', active: true, unit: 1, sink: '#FAILSINK' }],
+            op: [{ op: '#OP1' }, { op: '#OP1' }],
+            sink: [{ amount: 1 }, { amount: 1 }],
+            out: { total: { calls: 2, amount: 2 } },
+          },
+          {
+            name: 'an action without the field its endpoint needs is refused, and costs nothing',
+            feature: [{ name: 'cost', active: true, unit: 1 }],
+            op: [{ op: '#ACTION', args: { $action: '#ACTNAME' }, err: 'point_no_match' }],
+            sent: [],
+            out: { total: { calls: 0, attempts: 0, amount: 0 } },
+          },
+          {
+            name: 'an action no endpoint declares is refused, and costs nothing',
+            feature: [{ name: 'cost', active: true, unit: 1 }],
+            op: [{ op: '#ACTION', args: { $action: 'corpus-undeclared' }, err: 'point_action_invalid' }],
+            sent: [],
+            out: { total: { calls: 0, attempts: 0, amount: 0 } },
+          },
+          {
+            name: 'a call accept the endpoint does not declare is refused, and costs nothing',
+            feature: [{ name: 'cost', active: true, unit: 1 }],
+            op: [{ op: '#ALT', ctrl: { accept: 'application/x-corpus-undeclared' }, err: 'spec_accept_undeclared' }],
+            sent: [],
+            out: { total: { calls: 0, attempts: 0, amount: 0 } },
           },
         ],
       },
@@ -12579,7 +12727,7 @@ describe('probes driven through a generated SDK', () => {
 
     // An update finds its record by the route's parameters as a load does,
     // a default span id is W3C trace context, the metrics sink is called, and
-    // a failing metrics or audit sink leaves the operation's outcome alone.
+    // a failing sink or callback of any feature leaves the outcome alone.
     if (null == lane.label) {
       test(lane.target + ': the test, telemetry and metrics features do what their reference says',
         async (t) => {
@@ -12587,7 +12735,8 @@ describe('probes driven through a generated SDK', () => {
           if (null != missing) return t.skip(missing)
           ok(null != OBSERVE_PROBES[probeKey], lane.target + ': no observe probe')
 
-          const sdkroot = await sdkFor(lane.target, ['test', 'log', 'telemetry', 'metrics', 'audit'], OBSERVE_MODEL)
+          const sdkroot = await sdkFor(lane.target,
+            ['test', 'log', 'telemetry', 'metrics', 'audit', 'cost', 'debug'], OBSERVE_MODEL)
           const ran = lane.exec(sdkroot, nestedTestEnv(), writer(sdkroot),
             { name: 'observe', source: OBSERVE_PROBES })
 
@@ -12650,14 +12799,14 @@ describe('probes driven through a generated SDK', () => {
     // Without the guard the same probe posts to the token endpoint, so the
     // guarded run's silence is the guard's doing.
     if (null == lane.label) {
-      test(lane.target + ': a GET-only run refuses the secrets token exchange before it is sent',
+      test(lane.target + ': a GET-only run refuses the token exchange and a vault login before they are sent',
         async (t) => {
           const missing = lane.ready() || liveExchangeUnready(lane.target)
           if (null != missing) return t.skip(missing)
           ok(null != GETONLY_PROBES[probeKey], lane.target + ': no GET-only probe')
 
-          const sdkroot = await sdkFor(lane.target, GETONLY_FEATURES, getOnlyModel(lane.target))
-          const probe = (guard: boolean, offline = false) => async () => {
+          const sdkroot = await sdkFor(lane.target, GETONLY_FEATURES, getOnlyModel())
+          const probe = (guard: boolean, offline = false, vault = false) => async () => {
             const server = await mediaServer(sdkroot)
             try {
               const env: NodeJS.ProcessEnv = {
@@ -12666,6 +12815,7 @@ describe('probes driven through a generated SDK', () => {
               if (guard) env.VOXGIG_GETONLY_GUARD = 'TRUE'
               else delete env.VOXGIG_GETONLY_GUARD
               if (offline) env.GETONLY_TEST = '1'
+              if (vault) env.GETONLY_VAULT = '1'
               const ran = lane.exec(sdkroot, env, writer(sdkroot),
                 { name: 'getonly', source: GETONLY_PROBES })
               const sent = Fs.readFileSync(server.log, 'utf8').split('\n')
@@ -12728,6 +12878,25 @@ describe('probes driven through a generated SDK', () => {
             'no outcome:\n' + tail(offline.ran.out))
           deepStrictEqual(offline.sent, [], lane.target + ': an offline run sent requests:\n' +
             tail(offline.ran.out))
+
+          // A vault provider's login is sekreto's own request, which the
+          // feature hands the same guard.
+          const vault = await probe(false, false, true)()
+          ok(vault.ran.ok, lane.target + ': the vault probe failed:\n' + tail(vault.ran.out, 60))
+          ok(vault.sent.includes('POST ' + GETONLY_VAULT_PATH),
+            lane.target + ': without the guard the vault provider never logged in: ' +
+            JSON.stringify(vault.sent) + '\n' + tail(vault.ran.out))
+
+          const vaulted = await probe(true, false, true)()
+          ok(vaulted.ran.ok, lane.target + ': the guarded vault probe failed:\n' +
+            tail(vaulted.ran.out, 60))
+          deepStrictEqual(vaulted.sent, [], lane.target + ': a GET-only run let the vault ' +
+            'provider send:\n' + tail(vaulted.ran.out))
+          const refused = getOnlyOutcome(vaulted.ran.out)
+          strictEqual(refused?.code, 'fetch_getonly_block', lane.target + ' vault probe output:\n' +
+            tail(vaulted.ran.out))
+          ok(refused!.message.includes('[GET-ONLY GUARD] blocked POST ' + GETONLY_VAULT_PATH),
+            lane.target + ' vault probe output:\n' + tail(vaulted.ran.out))
         })
     }
 

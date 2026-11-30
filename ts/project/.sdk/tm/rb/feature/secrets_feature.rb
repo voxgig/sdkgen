@@ -96,13 +96,11 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     @refresh = nil
 
     # The RESOLVED credential, held in FEATURE STATE and injected into each
-    # request at the transport seam. It is also PUBLISHED to the live
-    # options map (`@lastset` remembers what this feature wrote, so a
-    # retraction only ever withdraws its own write) because prepare_auth is
-    # synchronous and reads the options - so `sdk.prepare(...)` and any
-    # options-reading consumer agree with what goes on the wire.
+    # request at the transport seam. prepare_auth reads it through
+    # `credential`, so `sdk.prepare(...)` agrees with what goes on the wire,
+    # and it is never written into the options: `options_map` returns what
+    # the caller set.
     @cred = ""
-    @lastset = nil
     @resolved = false
 
     # The root context, for registering what this feature resolves.
@@ -131,11 +129,6 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
 
     @secretname = _str(@options["name"], "apikey")
     @cache = @options["cache"] != false
-
-    # The publication slot. Seeded here, single-threaded, so that later
-    # writes only ever REPLACE a key that already exists - a hash whose
-    # keys never change is safe to write while another thread clones it.
-    @liveopts["apikey"] = "" unless @liveopts.key?("apikey")
 
     xopts = @options["exchange"]
     xopts = {} unless xopts.is_a?(Hash)
@@ -185,6 +178,8 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
         "providers" => specs,
         "plugins" => _plugins,
         "cache" => @cache,
+        # A vault provider's own requests meet the GET-only guard too.
+        "refuse" => ->(method, url) { ProjectNameUtilities.getonly_refusal(@ctx, url, method) },
       )
     rescue StandardError => e
       # A misconfigured chain must not degrade into unauthenticated
@@ -246,7 +241,7 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     # cannot drift. An EMPTY credential removes the header: with the
     # feature active the chain is the authority, and an uncached miss after
     # an earlier hit (a revoked secret) must stop transmitting the value
-    # prepare_auth put there from this feature's own earlier publication.
+    # prepare_auth placed from this feature's own earlier credential.
     _inject(fetchdef, credential)
 
     return inner.call(ctx, url, fetchdef) if @exchange.nil?
@@ -521,26 +516,11 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     token
   end
 
-  # Write the resolved credential to feature state AND publish it to the
-  # live options map, where the synchronous prepare_auth already looks.
-  # An empty value RETRACTS - but only this feature's own write, so a
-  # caller's explicit apikey is never withdrawn.
+  # An empty value RETRACTS: the transport then removes the header, and
+  # prepare_auth places only what the caller set.
   def _setcred(value)
     value = "" unless value.is_a?(String)
-
-    @statelock.synchronize do
-      @cred = value
-
-      next unless @liveopts.is_a?(Hash)
-
-      if value.empty?
-        @liveopts["apikey"] = "" if @liveopts["apikey"] == @lastset
-        @lastset = nil
-      else
-        @liveopts["apikey"] = value
-        @lastset = value
-      end
-    end
+    @statelock.synchronize { @cred = value }
   end
 
   # Rebuild the credential header from the credential, exactly as

@@ -1,7 +1,7 @@
 // The test feature's update and patch, telemetry's default ids and the metrics
 // sink, through a generated SDK in test mode: `observe-probe: match <case>
 // <ok:id|status>`, then a `span` line per span and one `sink` line, and a
-// `throwing` line for operations whose metrics and audit sinks both fail.
+// `throwing` line for operations whose every sink and callback fails.
 
 // The extra model: an update and a patch under a parent, and a composite id.
 const OBSERVE_MODEL = `
@@ -121,7 +121,7 @@ const OBSERVE_EXPECT = {
     stored: 'ok:c2',
   },
   sink: { calls: 2, count: 2, err: 1 },
-  throwing: { calls: 4, outcomes: ['ok:k1', 'ok:k1'] },
+  throwing: { calls: 10, outcomes: ['ok:k1', 'ok:k1'] },
 }
 
 
@@ -163,6 +163,9 @@ const accessor = { kitten: 'Kitten', rate: 'Rate' }
   const failing = SDK.test({ entity: seed() }, { feature: {
     metrics: { active: true, sink: boom },
     audit: { active: true, sink: boom },
+    cost: { active: true, sink: boom },
+    debug: { active: true, onEntry: boom },
+    telemetry: { active: true, exporter: boom },
   } })
   const outcomes = []
   for (let i = 0; i < 2; i++) {
@@ -257,8 +260,11 @@ func TestObserveProbe(t *testing.T) {
 	thrown := 0
 	boom := func(map[string]any) { thrown++; panic("sink failure") }
 	failing := sdk.TestSDK(map[string]any{"entity": observeSeed()}, map[string]any{"feature": map[string]any{
-		"metrics": map[string]any{"active": true, "sink": boom},
-		"audit":   map[string]any{"active": true, "sink": boom},
+		"metrics":   map[string]any{"active": true, "sink": boom},
+		"audit":     map[string]any{"active": true, "sink": boom},
+		"cost":      map[string]any{"active": true, "sink": boom},
+		"debug":     map[string]any{"active": true, "onEntry": boom},
+		"telemetry": map[string]any{"active": true, "exporter": boom},
 	}})
 	o1 := observeOutcome(failing.Kitten(nil).Update(map[string]any{"id": "k1", "cat_id": "c1", "title": "b"}, nil))
 	o2 := observeOutcome(failing.Kitten(nil).Update(map[string]any{"id": "k1", "cat_id": "c1", "title": "b"}, nil))
@@ -318,6 +324,9 @@ def boom(_m):
 failing = DemoSDK.test({"entity": json.loads(SEED)}, {"feature": {
     "metrics": {"active": True, "sink": boom},
     "audit": {"active": True, "sink": boom},
+    "cost": {"active": True, "sink": boom},
+    "debug": {"active": True, "onEntry": boom},
+    "telemetry": {"active": True, "exporter": boom},
 }})
 outcomes = [outcome(lambda: failing.Kitten(None).update({"id": "k1", "cat_id": "c1", "title": "b"}, None))
             for _ in range(2)]
@@ -368,6 +377,9 @@ boom = ->(_m) { thrown += 1; raise 'sink failure' }
 failing = DemoSDK.test({ 'entity' => JSON.parse(SEED) }, { 'feature' => {
   'metrics' => { 'active' => true, 'sink' => boom },
   'audit' => { 'active' => true, 'sink' => boom },
+  'cost' => { 'active' => true, 'sink' => boom },
+  'debug' => { 'active' => true, 'onEntry' => boom },
+  'telemetry' => { 'active' => true, 'exporter' => boom },
 } })
 outcomes = 2.times.map do
   outcome { failing.Kitten(nil).update({ 'id' => 'k1', 'cat_id' => 'c1', 'title' => 'b' }, nil) }
@@ -426,6 +438,9 @@ $boom = function ($m) use (&$thrown) {
 $failing = DemoSDK::test(['entity' => $seed()], ['feature' => [
     'metrics' => ['active' => true, 'sink' => $boom],
     'audit' => ['active' => true, 'sink' => $boom],
+    'cost' => ['active' => true, 'sink' => $boom],
+    'debug' => ['active' => true, 'onEntry' => $boom],
+    'telemetry' => ['active' => true, 'exporter' => $boom],
 ]]);
 $outcomes = [];
 for ($i = 0; $i < 2; $i++) {
@@ -481,6 +496,9 @@ my $boom = sub { $thrown++; die "sink failure\n" };
 my $failing = DemoSDK->test({ entity => $seed->() }, { feature => {
   metrics => { active => 1, sink => $boom },
   audit => { active => 1, sink => $boom },
+  cost => { active => 1, sink => $boom },
+  debug => { active => 1, onEntry => $boom },
+  telemetry => { active => 1, exporter => $boom },
 } });
 my @outcomes = map {
   outcome(sub { $failing->Kitten(undef)->update({ id => 'k1', cat_id => 'c1', title => 'b' }, undef) })
@@ -570,7 +588,10 @@ ${OBSERVE_CASES.map(([name, ent, op, data]) => `    System.out.println("observe-
     };
     DemoSDK failing = client(m("feature", m(
       "metrics", m("active", true, "sink", boom),
-      "audit", m("active", true, "sink", boom))));
+      "audit", m("active", true, "sink", boom),
+      "cost", m("active", true, "sink", boom),
+      "debug", m("active", true, "onEntry", boom),
+      "telemetry", m("active", true, "exporter", boom))));
     String o1 = outcome(() -> failing.kitten(null).update(m("id", "k1", "cat_id", "c1", "title", "b"), null));
     String o2 = outcome(() -> failing.kitten(null).update(m("id", "k1", "cat_id", "c1", "title", "b"), null));
     System.out.println("observe-probe: throwing " + thrown[0] + " " + o1 + " " + o2);
@@ -640,9 +661,16 @@ ${OBSERVE_CASES.map(([name, ent, op, data]) => `    println("observe-probe: matc
       thrown++
       throw RuntimeException("sink failure")
     }
+    val boomAny = Consumer<Any?> {
+      thrown++
+      throw RuntimeException("sink failure")
+    }
     val failing = client(m("feature", m(
       "metrics", m("active", true, "sink", boom),
-      "audit", m("active", true, "sink", boom))))
+      "audit", m("active", true, "sink", boom),
+      "cost", m("active", true, "sink", boomAny),
+      "debug", m("active", true, "onEntry", boom),
+      "telemetry", m("active", true, "exporter", boom))))
     val o1 = outcome { failing.kitten(null).update(m("id", "k1", "cat_id", "c1", "title", "b"), null) }
     val o2 = outcome { failing.kitten(null).update(m("id", "k1", "cat_id", "c1", "title", "b"), null) }
     println("observe-probe: throwing " + thrown + " " + o1 + " " + o2)
@@ -699,9 +727,16 @@ ${OBSERVE_CASES.map(([name, ent, op, data]) => `    println("observe-probe: matc
       thrown += 1
       throw new RuntimeException("sink failure")
     }
+    val boomAny: Consumer[Object] = _ => {
+      thrown += 1
+      throw new RuntimeException("sink failure")
+    }
     val failing = client(m("feature", m(
       "metrics", m("active", java.lang.Boolean.TRUE, "sink", boom),
-      "audit", m("active", java.lang.Boolean.TRUE, "sink", boom))))
+      "audit", m("active", java.lang.Boolean.TRUE, "sink", boom),
+      "cost", m("active", java.lang.Boolean.TRUE, "sink", boomAny),
+      "debug", m("active", java.lang.Boolean.TRUE, "onEntry", boom),
+      "telemetry", m("active", java.lang.Boolean.TRUE, "exporter", boom))))
     val o1 = outcome(failing.kitten(null).update(m("id", "k1", "cat_id", "c1", "title", "b"), null))
     val o2 = outcome(failing.kitten(null).update(m("id", "k1", "cat_id", "c1", "title", "b"), null))
     println("observe-probe: throwing " + thrown + " " + o1 + " " + o2)
@@ -780,9 +815,17 @@ ${OBSERVE_CASES.map(([name, ent, op, data]) => `        Console.WriteLine("obser
             thrown++;
             throw new InvalidOperationException("sink failure");
         };
+        Action<DemoSdk.Feature.CostRecord> boomCost = _ =>
+        {
+            thrown++;
+            throw new InvalidOperationException("sink failure");
+        };
         var failing = Client(M("feature", M(
             "metrics", M("active", true, "sink", boom),
-            "audit", M("active", true, "sink", boom))));
+            "audit", M("active", true, "sink", boom),
+            "cost", M("active", true, "sink", boomCost),
+            "debug", M("active", true, "onEntry", boom),
+            "telemetry", M("active", true, "exporter", boom))));
         var o1 = Outcome(() => failing.Kitten().Update(M("id", "k1", "cat_id", "c1", "title", "b"), null));
         var o2 = Outcome(() => failing.Kitten().Update(M("id", "k1", "cat_id", "c1", "title", "b"), null));
         Console.WriteLine("observe-probe: throwing " + thrown + " " + o1 + " " + o2);
@@ -848,9 +891,14 @@ ${OBSERVE_CASES.map(([name, ent, op, data]) => `    print("observe-probe: match 
       thrown += 1
       throw ObserveSinkFailure()
     }
+    let count: (VMap) -> Void = { _ in thrown += 1 }
+    let countCost: (CostRecord) -> Void = { _ in thrown += 1 }
     let failing = client(vm(("feature", .map(vm(
       ("metrics", .map(vm(("active", .bool(true)), ("sink", .nat(boom))))),
-      ("audit", .map(vm(("active", .bool(true)), ("sink", .nat(boom))))))))))
+      ("audit", .map(vm(("active", .bool(true)), ("sink", .nat(boom))))),
+      ("cost", .map(vm(("active", .bool(true)), ("sink", .nat(countCost))))),
+      ("debug", .map(vm(("active", .bool(true)), ("onEntry", .nat(count))))),
+      ("telemetry", .map(vm(("active", .bool(true)), ("exporter", .nat(count))))))))))
     let o1 = outcome(failing.Kitten()) { try $0.update(vm(("id", .string("k1")), ("cat_id", .string("c1")), ("title", .string("b"))), nil) }
     let o2 = outcome(failing.Kitten()) { try $0.update(vm(("id", .string("k1")), ("cat_id", .string("c1")), ("title", .string("b"))), nil) }
     print("observe-probe: throwing \(thrown) \(o1) \(o2)")
@@ -947,7 +995,10 @@ fn observe_probe() {
     });
     let failing = client(jo(vec![("feature", jo(vec![
         ("metrics", jo(vec![("active", Value::Bool(true)), ("sink", boom.clone())])),
-        ("audit", jo(vec![("active", Value::Bool(true)), ("sink", boom)])),
+        ("audit", jo(vec![("active", Value::Bool(true)), ("sink", boom.clone())])),
+        ("cost", jo(vec![("active", Value::Bool(true)), ("sink", boom.clone())])),
+        ("debug", jo(vec![("active", Value::Bool(true)), ("onEntry", boom.clone())])),
+        ("telemetry", jo(vec![("active", Value::Bool(true)), ("exporter", boom)])),
     ]))]));
     let kitten = || jo(vec![("id", Value::str("k1")), ("cat_id", Value::str("c1")), ("title", Value::str("b"))]);
     let o1 = outcome(failing.kitten(Value::Noval).update(kitten(), Value::Noval));
@@ -1050,9 +1101,12 @@ int main(void) {
   }
 
   static int thrown = 0;
-  DemoSDK* failing = client(cmap(1, "feature", cmap(2,
+  DemoSDK* failing = client(cmap(1, "feature", cmap(5,
     "metrics", cmap(2, "active", v_bool(true), "sink", vfn(boom, &thrown)),
-    "audit", cmap(2, "active", v_bool(true), "sink", vfn(boom, &thrown)))));
+    "audit", cmap(2, "active", v_bool(true), "sink", vfn(boom, &thrown)),
+    "cost", cmap(2, "active", v_bool(true), "sink", vfn(boom, &thrown)),
+    "debug", cmap(2, "active", v_bool(true), "onEntry", vfn(boom, &thrown)),
+    "telemetry", cmap(2, "active", v_bool(true), "exporter", vfn(boom, &thrown)))));
   char o1[64];
   char o2[64];
   Entity* f1 = demo_kitten(failing, NULL);
@@ -1162,6 +1216,9 @@ int main() {
   auto failing = client(vmap({{"feature", vmap({
     {"metrics", vmap({{"active", Value(true)}, {"sink", boom}})},
     {"audit", vmap({{"active", Value(true)}, {"sink", boom}})},
+    {"cost", vmap({{"active", Value(true)}, {"sink", boom}})},
+    {"debug", vmap({{"active", Value(true)}, {"onEntry", boom}})},
+    {"telemetry", vmap({{"active", Value(true)}, {"exporter", boom}})},
   })}}));
   auto kitten = []() { return vmap({{"id", Value("k1")}, {"cat_id", Value("c1")}, {"title", Value("b")}}); };
   std::string o1 = outcome([&]() { return failing->kitten()->update(kitten(), vmap()); });
@@ -1220,7 +1277,10 @@ const CLOJURE_PROBE = String.raw`
       boom (fn [_] (swap! thrown inc) (throw (RuntimeException. "sink failure")))
       sdk (client (vs/jm "feature" (vs/jm
                     "metrics" (vs/jm "active" true "sink" boom)
-                    "audit" (vs/jm "active" true "sink" boom))))
+                    "audit" (vs/jm "active" true "sink" boom)
+                    "cost" (vs/jm "active" true "sink" boom)
+                    "debug" (vs/jm "active" true "onEntry" boom)
+                    "telemetry" (vs/jm "active" true "exporter" boom))))
       run #(outcome (fn [] (e-kitten/update (api/kitten sdk nil) (vs/jm "id" "k1" "cat_id" "c1" "title" "b") nil)))
       o1 (run)
       o2 (run)]
@@ -1273,6 +1333,9 @@ local function boom() thrown = thrown + 1; error("sink failure") end
 local failing = client({ feature = {
   metrics = { active = true, sink = boom },
   audit = { active = true, sink = boom },
+  cost = { active = true, sink = boom },
+  debug = { active = true, onEntry = boom },
+  telemetry = { active = true, exporter = boom },
 } })
 local o1 = outcome(failing:Kitten({}):update({ id = "k1", cat_id = "c1", title = "b" }, nil))
 local o2 = outcome(failing:Kitten({}):update({ id = "k1", cat_id = "c1", title = "b" }, nil))
@@ -1345,7 +1408,10 @@ defmodule Demo.ObserveProbeTest do
     end
     failing = client(S.jm(["feature", S.jm([
       "metrics", S.jm(["active", true, "sink", boom]),
-      "audit", S.jm(["active", true, "sink", boom])
+      "audit", S.jm(["active", true, "sink", boom]),
+      "cost", S.jm(["active", true, "sink", boom]),
+      "debug", S.jm(["active", true, "onEntry", boom]),
+      "telemetry", S.jm(["active", true, "exporter", boom])
     ])]))
     run = fn -> outcome(fn -> Demo.Entity.Kitten.update(Demo.kitten(failing), S.jm(["id", "k1", "cat_id", "c1", "title", "b"])) end) end
     o1 = run.()
@@ -1410,7 +1476,10 @@ let () =
   let boom = vfunc1 (fun _ -> incr thrown; failwith "sink failure") in
   let failing = client (jo [("feature", jo [
       ("metrics", jo [("active", Bool true); ("sink", boom)]);
-      ("audit", jo [("active", Bool true); ("sink", boom)])])]) in
+      ("audit", jo [("active", Bool true); ("sink", boom)]);
+      ("cost", jo [("active", Bool true); ("sink", boom)]);
+      ("debug", jo [("active", Bool true); ("onEntry", boom)]);
+      ("telemetry", jo [("active", Bool true); ("exporter", boom)])])]) in
   let run () = outcome (fun () -> (Sdk_client.kitten failing Noval).e_update
                            (jo [("id", Str "k1"); ("cat_id", Str "c1"); ("title", Str "b")]) (empty_map ())) in
   let o1 = run () in
@@ -1490,6 +1559,9 @@ ${OBSERVE_CASES.map(([name, ent, op, data]) => `    std.debug.print("observe-pro
     const failing = client(h.jo(&.{.{ "feature", h.jo(&.{
         .{ "metrics", h.jo(&.{ .{ "active", h.vbool(true) }, .{ "sink", boomv } }) },
         .{ "audit", h.jo(&.{ .{ "active", h.vbool(true) }, .{ "sink", boomv } }) },
+        .{ "cost", h.jo(&.{ .{ "active", h.vbool(true) }, .{ "sink", boomv } }) },
+        .{ "debug", h.jo(&.{ .{ "active", h.vbool(true) }, .{ "onEntry", boomv } }) },
+        .{ "telemetry", h.jo(&.{ .{ "active", h.vbool(true) }, .{ "exporter", boomv } }) },
     }) }}));
     const o1 = outcome(failing.kitten(vnull()).update(h.jo(&.{ .{ "id", h.vstr("k1") }, .{ "cat_id", h.vstr("c1") }, .{ "title", h.vstr("b") } }), h.omap()));
     const o2 = outcome(failing.kitten(vnull()).update(h.jo(&.{ .{ "id", h.vstr("k1") }, .{ "cat_id", h.vstr("c1") }, .{ "title", h.vstr("b") } }), h.omap()));

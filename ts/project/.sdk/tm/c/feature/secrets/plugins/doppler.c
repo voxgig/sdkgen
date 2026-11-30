@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (c/plugins/doppler.c)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (c/plugins/doppler.c)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 /* Doppler.
  *
@@ -23,6 +23,7 @@ typedef struct {
   const char *addr;
   sek_map *values;
   char *described;
+  sek_refuse refuse;
 } dopplerdata;
 
 /* The whole config is downloaded ONCE - Doppler's own bulk endpoint - and
@@ -61,7 +62,7 @@ static sek_err doppler_load(dopplerdata *data) {
   headers = sek_map_new(pool);
   sek_map_set(headers, "authorization", sek_fmt(pool, "Bearer %s", sek_orempty(data->token)));
 
-  err = sek_fetchjson(pool, "GET", url.data, headers, NULL, &res);
+  err = sek_fetchjson(pool, "GET", url.data, headers, NULL, &data->refuse, &res);
   if (NULL != err) {
     return err;
   }
@@ -122,6 +123,7 @@ static const char *doppler_describe(sek_provider *self) {
 static sek_err doppler_make(sek_pool *pool, const sek_spec *spec, sek_provider **out) {
   dopplerdata *data = (dopplerdata *)sek_alloc(pool, sizeof(dopplerdata));
   data->pool = pool;
+  data->refuse = spec->refuse;
   data->token = sek_own(pool, spec->token);
   data->project = sek_own(pool, spec->project);
   data->config = sek_own(pool, spec->config);

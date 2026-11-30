@@ -113,9 +113,7 @@ func (f *TelemetryFeature) close(ctx *core.Context, ok bool) {
 	f.ActiveSpans--
 	f.Spans = append(f.Spans, out)
 
-	if exporter, ok := f.options["exporter"].(func(map[string]any)); ok {
-		exporter(out)
-	}
+	fsink(f.options["exporter"], out)
 }
 
 func (f *TelemetryFeature) id(kind string) string {

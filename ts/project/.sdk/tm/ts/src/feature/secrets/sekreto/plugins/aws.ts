@@ -1,10 +1,10 @@
-// VENDORED: @voxgig/sekreto 0.3.0 (typescript/plugins/aws.ts)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// VENDORED: @voxgig/sekreto 0.3.1 (typescript/plugins/aws.ts)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 /* Copyright (c) 2025 Voxgig Ltd, MIT License */
 
 import {
-  ProviderSpec, Provider, SekretoError, awsparam, providerplugin, vaultref, unbase64,
+  ProviderSpec, Provider, Refuse, SekretoError, awsparam, providerplugin, vaultref, unbase64,
 } from '../provider/support'
 import { checkaddr } from '../provider/addr'
 import { sigv4 } from './sigv4'
@@ -24,6 +24,7 @@ type Awsopts = {
   session?: string
   addr?: string
   prefix?: string
+  refuse?: Refuse
 }
 
 /** Region and credentials, from config first and the standard AWS_*
@@ -88,7 +89,7 @@ async function awscall(
     datetime: awsnow(),
   })
 
-  return fetchjson('POST', url, { ...headers, ...signed }, body)
+  return fetchjson('POST', url, { ...headers, ...signed }, body, opts.refuse)
 }
 
 /** Does this AWS error body name one of the not-found types? Those are

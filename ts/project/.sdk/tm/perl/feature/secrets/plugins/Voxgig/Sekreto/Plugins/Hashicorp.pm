@@ -1,5 +1,5 @@
 # VENDORED: @voxgig/sekreto 0.1.0 (perl/plugins/Voxgig/Sekreto/Plugins/Hashicorp.pm)
-# Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+# Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 # License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 package Voxgig::Sekreto::Plugins::Hashicorp;
 
@@ -62,6 +62,7 @@ our @EXPORT_OK = qw(hashicorp);
             kv             => $kv,
             vaultnamespace => $opts->{vaultnamespace},
             auth           => $opts->{auth},
+            refuse         => $opts->{refuse},
 
             # The working token: a configured token is kept forever, a
             # logged-in token is renewed shortly before its lease runs
@@ -124,7 +125,8 @@ our @EXPORT_OK = qw(hashicorp);
         my ( $status, $resbody ) = Voxgig::Sekreto::Plugins::Httpjson::fetchjson(
             'POST', $url,
             $self->baseheaders(),
-            JSON::PP->new->canonical(1)->encode($body)
+            JSON::PP->new->canonical(1)->encode($body),
+            $self->{refuse}
         );
 
         my $got =
@@ -161,7 +163,8 @@ our @EXPORT_OK = qw(hashicorp);
         my $headers = $self->baseheaders();
         $headers->{'X-Vault-Token'} = $self->{livetoken};
 
-        my ( $status, $body ) = Voxgig::Sekreto::Plugins::Httpjson::fetchjson( 'GET', $url, $headers );
+        my ( $status, $body ) =
+          Voxgig::Sekreto::Plugins::Httpjson::fetchjson( 'GET', $url, $headers, undef, $self->{refuse} );
 
         return undef if 404 == $status;
 
@@ -204,6 +207,7 @@ sub hashicorp {
                     kv             => $spec->{kv},
                     vaultnamespace => $spec->{vaultnamespace},
                     auth           => $spec->{auth},
+                    refuse         => $spec->{refuse},
                 }
             );
         }

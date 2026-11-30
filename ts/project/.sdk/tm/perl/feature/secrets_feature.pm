@@ -277,6 +277,8 @@ sub _build {
       'providers' => \@providers,
       'plugins' => $plugins,
       'cache' => $self->{cache},
+      # A vault provider's own requests meet the GET-only guard too.
+      'refuse' => sub { ProjectNameUtilities::getonly_refusal($_[1], $_[0]) },
     });
   };
 
@@ -364,7 +366,7 @@ sub transport {
 # picked up for the life of the client. `cache` is about caching a HIT; it
 # was never a promise to keep saying no.
 #
-# Returns an error MESSAGE (a string) or undef.
+# Returns an error MESSAGE (a string), the guard's refusal, or undef.
 sub resolve {
   my ($self) = @_;
 
@@ -390,8 +392,12 @@ sub _resolve_once {
   # and dies on a provider ERROR.
   my $found;
   my $ok = eval { $found = $self->{sek}->try($self->{secretname}); 1 };
-  return (_trim(defined $@ && '' ne "$@" ? "$@" : 'secrets: provider failed'), 0)
-    if !$ok;
+  if (!$ok) {
+    my $e = $@;
+    # The guard's refusal, which sekreto dies with as the guard returned it.
+    return ($e, 0) if Scalar::Util::blessed($e) && $e->isa('ProjectNameError');
+    return (_trim(defined $e && '' ne "$e" ? "$e" : 'secrets: provider failed'), 0);
+  }
   $self->_register($found);
 
   if (!defined $self->{exchange}) {

@@ -16,12 +16,14 @@ import KOTLINPACKAGE.core.SdkClient
 import KOTLINPACKAGE.feature.secrets.sekreto.Definition
 import KOTLINPACKAGE.feature.secrets.sekreto.Provider
 import KOTLINPACKAGE.feature.secrets.sekreto.ProviderSpec
+import KOTLINPACKAGE.feature.secrets.sekreto.Refuse
 import KOTLINPACKAGE.feature.secrets.sekreto.Sekreto
 import KOTLINPACKAGE.feature.secrets.sekreto.SekretoError
 import KOTLINPACKAGE.feature.secrets.sekreto.envkey
 import KOTLINPACKAGE.feature.secrets.sekreto.specof
 import KOTLINPACKAGE.feature.secrets.sekreto.Json as SekJson
 import KOTLINPACKAGE.utility.fetcher
+import KOTLINPACKAGE.utility.getOnlyRefusal
 import KOTLINPACKAGE.utility.resolveLocation
 import KOTLINPACKAGE.utility.struct.Struct
 
@@ -43,7 +45,7 @@ import KOTLINPACKAGE.utility.struct.Struct
 // WHERE THE CREDENTIAL LIVES. Not in the options map. utility/Prepare.kt's
 // prepareAuth calls `ctx.client.optionsMap()`, which is `Struct.clone(this
 // .options)`, on EVERY request - so a feature that wrote the resolved value
-// into the live options map (the ts design) would have one thread walking a
+// into the live options map would have one thread walking a
 // LinkedHashMap while another mutated it: a ConcurrentModificationException,
 // not merely a torn read. The credential is therefore held in FEATURE STATE
 // behind a lock, the options map stays frozen after construction, and the
@@ -283,7 +285,13 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     }
 
     try {
-      this.sek = Sekreto(providers = providers, plugins = plugs, docache = this.cache)
+      // A vault provider's own requests meet the GET-only guard too.
+      this.sek = Sekreto(
+        providers = providers,
+        plugins = plugs,
+        docache = this.cache,
+        refuse = Refuse { method, url -> getOnlyRefusal(url, method) },
+      )
     } catch (err: RuntimeException) {
       this.initerr = err
     }

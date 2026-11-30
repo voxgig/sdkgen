@@ -1,5 +1,5 @@
 # VENDORED: @voxgig/sekreto 0.2.0 (python/voxgig_sekreto/plugins/boru.py)
-# Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+# Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 # License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 # The boru plugin: a boru vault through its CLI, or over `boru vault
 # serve`. Needs a child process, or HTTPS in wire mode. A port of
@@ -41,13 +41,14 @@ class BoruProvider(Provider):
     """
 
     def __init__(self, command=None, namespace=None, home=None,
-                 addr=None, token=None, mount=None):
+                 addr=None, token=None, mount=None, refuse=None):
         self.command = command or 'boru'
         self.namespace = namespace
         self.home = home
         self.addr = addr.rstrip('/') if addr else None
         self.token = token
         self.mount = mount or 'secret'
+        self.refuse = refuse
 
     def lookup(self, name):
         checkname(name)
@@ -100,7 +101,9 @@ class BoruProvider(Provider):
         alias = self.namespace + '/' + name if self.namespace else name
         url = self.addr + '/v1/' + self.mount + '/data/' + alias
 
-        status, body = fetchjson('GET', url, {'X-Vault-Token': self.token or ''})
+        status, body = fetchjson(
+            'GET', url, {'X-Vault-Token': self.token or ''}, None, self.refuse
+        )
 
         if 404 == status:
             return None
@@ -133,6 +136,7 @@ def _make(spec):
         spec.get('addr'),
         spec.get('token'),
         spec.get('mount'),
+        spec.get('refuse'),
     )
 
 

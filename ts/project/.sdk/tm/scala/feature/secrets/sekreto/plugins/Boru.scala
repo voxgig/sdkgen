@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (scala/plugins/Boru.scala)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (scala/plugins/Boru.scala)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // A boru vault, as a voxgig/plugin definition.
 
@@ -39,6 +39,7 @@ class Boru(
     addrgiven: Option[String] = None,
     tokengiven: Option[String] = None,
     mountgiven: Option[String] = None,
+    refuse: Option[Refuse] = None,
 ) extends Provider:
 
   private val command: String = commandgiven.filter(_.nonEmpty).getOrElse("boru")
@@ -80,7 +81,7 @@ class Boru(
     val alias = namespace.filter(_.nonEmpty).map(space => s"$space/$name").getOrElse(name)
     val url = s"$addr/v1/$mount/data/$alias"
 
-    val res = fetchjson("GET", url, Map("X-Vault-Token" -> token))
+    val res = fetchjson("GET", url, Map("X-Vault-Token" -> token), None, refuse)
 
     if 404 == res.status then None
     else if 200 != res.status then
@@ -101,4 +102,4 @@ private[plugins] def borumiss(why: String): Boolean = why.contains("no alias nam
   * `Sekreto` that cannot build a chain entry of that kind.
   */
 val boru: Definition = providerplugin("boru", spec =>
-  Boru(spec.command, spec.namespace, spec.home, spec.addr, spec.token, spec.mount))
+  Boru(spec.command, spec.namespace, spec.home, spec.addr, spec.token, spec.mount, spec.refuse))

@@ -1,5 +1,5 @@
-# VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (ruby/lib/voxgig_sekreto/plugins/gcpsecrets.rb)
-# Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+# VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (ruby/lib/voxgig_sekreto/plugins/gcpsecrets.rb)
+# Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 # License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 # frozen_string_literal: true
 
@@ -46,7 +46,8 @@ module VoxgigSekreto
       url = metadataaddr.sub(%r{/\z}, '') +
             '/computeMetadata/v1/instance/service-accounts/default/token'
 
-      status, body = VoxgigSekreto.fetchjson('GET', url, { 'Metadata-Flavor' => 'Google' })
+      status, body = VoxgigSekreto.fetchjson('GET', url, { 'Metadata-Flavor' => 'Google' }, nil,
+                                             @opts['refuse'])
 
       got = body.is_a?(Hash) ? body['access_token'] : nil
       unless 200 == status && VoxgigSekreto.given(got)
@@ -72,7 +73,8 @@ module VoxgigSekreto
             VoxgigSekreto.flatname(name, '_') + '/versions/latest:access'
 
       status, body = VoxgigSekreto.fetchjson('GET', url,
-                                             { 'authorization' => 'Bearer ' + @livetoken })
+                                             { 'authorization' => 'Bearer ' + @livetoken }, nil,
+                                             @opts['refuse'])
 
       return nil if 404 == status
 
@@ -101,7 +103,7 @@ module VoxgigSekreto
     # The plugin: the `gcpsecrets` provider kind, as a voxgig/plugin
     # definition.
     GCPSECRETS = VoxgigSekreto.providerplugin('gcpsecrets', lambda { |spec|
-      GcpsecretsProvider.new(spec.slice('project', 'token', 'addr', 'metadataaddr'))
+      GcpsecretsProvider.new(spec.slice('project', 'token', 'addr', 'metadataaddr', 'refuse'))
     })
   end
 end

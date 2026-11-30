@@ -7,7 +7,7 @@ import { fact } from '../helpers/facts'
 import { CANON_OP_ORDER, entityOps } from '../helpers/opShape'
 import { apiName, repoInfo } from '../helpers/packageMeta'
 import { seriesList, wrapText } from '../helpers/text'
-import { hasEntityOp, returnsEntity, setupItems } from './ReadmeAgentSetup'
+import { hasDirect, hasEntityOp, returnsEntity, setupItems, titles } from './ReadmeAgentSetup'
 
 
 // The Agent Skills limits on the frontmatter (agentskills.io/specification).
@@ -41,6 +41,24 @@ function resultRule(model: any, sdks: any[], listed: boolean): string {
         'entity instance, so there is no data accessor to read.'
       : entity + ' In ' + seriesList(values.map((t: any) => String(fact(t, 'title')))) +
         ', an operation returns its result as a plain value: that SDK has no entity instance.'
+}
+
+
+// How the SDKs the skill covers reach a route no entity operation does.
+function directRule(ops: boolean, sdks: any[], directless: any[]): string {
+  if (0 < sdks.length && directless.length === sdks.length) {
+    return ops
+      ? 'The client has no direct or prepare method: every call is an entity operation.'
+      : 'No entity carries an operation, and the client has no direct method, so this SDK ' +
+        'reaches no route.'
+  }
+  const rule = ops
+    ? "The client's direct method sends a request to a route no entity covers, and its " +
+      'prepare method builds the request without sending it.'
+    : "No entity carries an operation: every route is reached through the client's " +
+      'direct method, and its prepare method builds the request without sending it.'
+  return 0 === directless.length ? rule : rule + ' In ' + titles(directless) +
+    ', the client has neither method' + (ops ? ': every call is an entity operation.' : '.')
 }
 
 
@@ -109,15 +127,12 @@ ${setupItems(model, sdks, ' at ' + tagsUrl).map((s, i) =>
 
     const ops = hasEntityOp(model)
     const listed = entities.some((e: any) => entityOps(e).includes('list'))
+    const directless = sdks.filter((t: any) => !hasDirect(model, t.name))
     const rules = [
       ...(ops ? [resultRule(model, sdks, listed)] : []),
       'The test client answers from an in-memory mock, with no network and no credentials, ' +
         'so a first test needs neither.',
-      ops
-        ? "The client's direct method sends a request to a route no entity covers, and its " +
-          'prepare method builds the request without sending it.'
-        : "No entity carries an operation: every route is reached through the client's " +
-          'direct method, and its prepare method builds the request without sending it.',
+      directRule(ops, sdks, directless),
     ]
     Content(`## Rules
 
@@ -136,7 +151,13 @@ ${rules.map((rule) => wrapText(rule, 72, '- ', '  ')).join('\n')}
 
 ${'' === desc ? '' : desc + '\n\n'}`)
         if (0 === ops.length) {
-          Content(`No operation; reach its routes with \`direct()\`.
+          Content(directless.length === sdks.length && 0 < sdks.length
+            ? `No operation, and this SDK has no \`direct()\` to reach its routes.
+
+`
+            : `No operation; reach its routes with \`direct()\`${0 < directless.length
+              ? ', which ' + titles(directless) + (1 === directless.length ? ' does' : ' do') +
+                ' not have' : ''}.
 
 `)
           continue

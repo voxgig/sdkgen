@@ -1,5 +1,5 @@
-;; VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (clojure/plugins/voxgig/sekreto/plugins/onepassword.clj)
-;; Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+;; VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (clojure/plugins/voxgig/sekreto/plugins/onepassword.clj)
+;; Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 ;; License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 ;; 1Password through a Connect server, as a voxgig/plugin definition.
 ;;
@@ -16,7 +16,7 @@
             [voxgig.sekreto.providers :as providers]
             [voxgig.sekreto.plugins.httpjson :as http]))
 
-(defrecord Onepassword [addr token vault vaultid]
+(defrecord Onepassword [addr token vault vaultid refuse]
   provider/Provider
 
   ;; 1Password, through a Connect server.
@@ -41,7 +41,7 @@
                            (when (= "" want)
                              (throw (core/sekretoerror "sekreto: onepassword: no vault")))
 
-                           (let [res (http/fetchjson "GET" (str useaddr "/v1/vaults") auth)
+                           (let [res (http/fetchjson "GET" (str useaddr "/v1/vaults") auth nil refuse)
                                  list (json/asarr (:body res))]
                              (when (or (not= 200 (:status res)) (nil? list))
                                (throw (core/sekretoerror
@@ -60,7 +60,8 @@
                                (or (json/astext (json/dig found "id")) ""))))))
 
           filter (http/uriescape (str "title eq \"" name "\""))
-          found (http/fetchjson "GET" (str useaddr "/v1/vaults/" id "/items?filter=" filter) auth)
+          found (http/fetchjson "GET" (str useaddr "/v1/vaults/" id "/items?filter=" filter) auth nil
+                                refuse)
           items (json/asarr (:body found))]
 
       (when (or (not= 200 (:status found)) (nil? items))
@@ -69,7 +70,7 @@
 
       (when (seq items)
         (let [itemid (or (json/astext (json/dig (first items) "id")) "")
-              item (http/fetchjson "GET" (str useaddr "/v1/vaults/" id "/items/" itemid) auth)]
+              item (http/fetchjson "GET" (str useaddr "/v1/vaults/" id "/items/" itemid) auth nil refuse)]
 
           (when (not= 200 (:status item))
             (throw (core/sekretoerror
@@ -89,5 +90,5 @@
   "The `onepassword` provider kind."
   (providers/providerplugin
    "onepassword"
-   (fn [{:keys [addr token vault]}]
-     (->Onepassword addr token vault (atom nil)))))
+   (fn [{:keys [addr token vault refuse]}]
+     (->Onepassword addr token vault (atom nil) refuse))))

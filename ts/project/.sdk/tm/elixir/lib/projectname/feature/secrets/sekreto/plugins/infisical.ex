@@ -1,5 +1,5 @@
-# VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (elixir/plugins/infisical.ex)
-# Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+# VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (elixir/plugins/infisical.ex)
+# Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 # License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 # Infisical, as a sekreto plugin.
 #
@@ -61,7 +61,8 @@ defmodule Sekreto.Plugins.Infisical do
             "POST",
             useaddr <> "/api/v1/auth/universal-auth/login",
             [{"content-type", "application/json"}],
-            Json.stringify(body)
+            Json.stringify(body),
+            Map.get(opts, :refuse)
           )
 
         got = Json.text(Json.dig(res.body, ["accessToken"]))
@@ -98,7 +99,13 @@ defmodule Sekreto.Plugins.Infisical do
             "&secretPath=" <> Http.uriescape(Providers.first([opts.path, "/"]))
 
         res =
-          Httpjson.fetchjson("GET", url, [{"authorization", "Bearer " <> Cell.get(cell).token}])
+          Httpjson.fetchjson(
+            "GET",
+            url,
+            [{"authorization", "Bearer " <> Cell.get(cell).token}],
+            nil,
+            Map.get(opts, :refuse)
+          )
 
         cond do
           404 == res.status -> nil
@@ -119,7 +126,8 @@ defmodule Sekreto.Plugins.Infisical do
       clientsecret: spec.clientsecret,
       project: spec.project,
       environment: spec.environment,
-      path: spec.path
+      path: spec.path,
+      refuse: spec.refuse
     })
   end
 end

@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto 0.2.0 (javascript/plugins/doppler.js)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// VENDORED: @voxgig/sekreto 0.2.1 (javascript/plugins/doppler.js)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 /* Copyright (c) 2025 Voxgig Ltd, MIT License */
 
@@ -36,9 +36,8 @@ function dopplerprovider(options) {
       url += '&config=' + encodeURIComponent(opts.config)
     }
 
-    const res = await fetchjson('GET', url, {
-      authorization: 'Bearer ' + (opts.token || ''),
-    })
+    const res = await fetchjson(
+      'GET', url, { authorization: 'Bearer ' + (opts.token || '') }, undefined, opts.refuse)
 
     if (200 !== res.status || !res.body || 'object' !== typeof res.body) {
       throw new SekretoError('sekreto: doppler error: ' + res.status)

@@ -317,17 +317,88 @@ describe('ReadmeStation', () => {
     ok(!/secret name|APIKEY/.test(out), out)
   })
 
+  // What each station port offers, read from the ports. clojure, ocaml, scala
+  // and zig have none; the rest differ in the declarative front door (sdk(),
+  // provide(), check()), tagged instances, where secrets come from, and
+  // whether open() looks up station.json itself.
+  const PORTLESS = ['clojure', 'ocaml', 'scala', 'zig']
+  const NO_FRONT_DOOR = ['csharp', 'elixir', 'lua', 'swift']
+  const UNTAGGED = ['elixir', 'lua']
+  const ENV_SECRETS = ['c', 'cpp', 'elixir', 'lua', 'swift']
+  const NO_FILE = ['c']
+
   // A target says loading registers it only where its Main emits the registration.
-  test('the self-registering targets are those with a MainStation fragment', async () => {
+  // Go links what it imports, so its station has no loader to read `package`,
+  // and Composer loads a php SDK's entry file before any station opens.
+  test('the README claims what the Main and the station port do', async () => {
     const cmpdir = Path.resolve(__dirname, '..', 'project', '.sdk', 'src', 'cmp')
+    const registering: string[] = []
     for (const name of SDK_TARGETS) {
       const target = { [name]: { name } }
       const out = await renderStation(stationModel({ active: true }, true, target), target[name])
       const fragment = Fs.existsSync(Path.join(cmpdir, name, 'fragment'))
         && Fs.readdirSync(Path.join(cmpdir, name, 'fragment')).some((f) => f.startsWith('MainStation.'))
+      if (fragment) registering.push(name)
+      if (PORTLESS.includes(name)) {
+        ok(!fragment, name + ': a registration with no station port to take it')
+        strictEqual(out, '', name + ': a station section with no station port')
+        continue
+      }
       strictEqual(/whole bootstrap/.test(out), fragment, name + ': the README claims a registration ' +
         (fragment ? 'it lacks' : 'its Main does not emit'))
-      strictEqual(/"package":/.test(out), fragment, name + ': the station.json example')
+      strictEqual(/"package":/.test(out), fragment && !['go', 'php'].includes(name),
+        name + ': the station.json example')
+      strictEqual(/import _ "/.test(out), fragment && 'go' === name, name + ': the blank import')
+      strictEqual(/Composer's autoloader/.test(out), fragment && 'php' === name, name + ': the autoloader')
+
+      const frontdoor = !NO_FRONT_DOOR.includes(name)
+      const tagged = !UNTAGGED.includes(name)
+      const env = ENV_SECRETS.includes(name)
+      const nofile = NO_FILE.includes(name)
+      strictEqual(/has no declarative front door/.test(out), !frontdoor, name + ': the front door')
+      strictEqual(/client = station\.sdk\(/.test(out), frontdoor, name + ': station.sdk()')
+      strictEqual(/register the factory once/.test(out), !fragment && frontdoor, name + ': Station.provide()')
+      strictEqual(/the retrofit path/.test(out), frontdoor, name + ': the retrofit label')
+      strictEqual(/\$test|as: 'test'/.test(out), tagged, name + ': a tagged instance')
+      strictEqual(/one\s+client binds per API/.test(out), !tagged, name + ': one client per API')
+      strictEqual(/documentation covers the stores/.test(out), !env, name + ': the secret stores')
+      strictEqual(/reads the\s+environment\s+alone/.test(out), env, name + ': env-only secrets')
+      strictEqual(/does not use\s+\[sekreto\]/.test(out), env, name + ': no sekreto behind the secrets')
+      ok(!/has no\s+\[sekreto\]/.test(out), name + ': reads as if sekreto had no port for it')
+      strictEqual(/reads and validates `station\.json`/.test(out), frontdoor && !nofile,
+        name + ': open() reads the file')
+      strictEqual(/looks up\s+no file/.test(out), nofile, name + ': the config passed in code')
+    }
+    deepStrictEqual(registering.sort(), ['go', 'js', 'perl', 'php', 'py', 'rb', 'ts'])
+  })
+
+  // The packaged targets' READMEs come from this component too: dart's
+  // station port only binds, and haskell and lean have none.
+  test('a packaged target gets the section its station port supports', async () => {
+    const render = async (name: string) => {
+      const target = { [name]: { name } }
+      return renderStation(stationModel({ active: true }, true, target), target[name])
+    }
+    const dart = await render('dart')
+    match(dart, /has no declarative front door/)
+    match(dart, /reads the\s+environment\s+alone/)
+    match(dart, /does not use\s+\[sekreto\]/)
+    ok(!/client = station\.sdk\(|\$test/.test(dart), dart)
+    for (const name of ['haskell', 'lean']) {
+      strictEqual(await render(name), '', name + ': a station section with no station port')
+    }
+  })
+
+  // The `package` value is what each station loader imports.
+  test('the station.json package names the module the loader imports', async () => {
+    const loads: Record<string, string> = {
+      ts: '@voxgig-sdk/demo-sdk', js: '@voxgig-sdk/demo-sdk-js', py: 'demo_sdk',
+      rb: 'Demo_sdk', perl: 'DemoSDK',
+    }
+    for (const [name, pkg] of Object.entries(loads)) {
+      const target = { [name]: { name } }
+      const out = await renderStation(stationModel({ active: true }, true, target), target[name])
+      ok(out.includes('"package": "' + pkg + '"'), name + ': ' + out)
     }
   })
 
@@ -352,6 +423,32 @@ describe('the pipeline in both READMEs', () => {
     for (const s of PIPELINE_STAGES) {
       ok(run.files['README.md'].includes('**' + s.name + '** — ' + s.purpose), 'root: ' + s.name)
       ok(run.files['ts/README.md'].includes('- **' + s.hook + '**: ' + s.purpose), 'ts: ' + s.hook)
+    }
+  })
+})
+
+
+// lean, from the language pack, has no direct() or prepare(): every call is an
+// entity operation.
+describe('a target with no direct method', () => {
+
+  test('lean: the README offers entity access alone', async () => {
+    const explain = await renderExplanation('lean')
+    match(explain, /### Entity access\n/)
+    match(explain, /has no `direct` or `prepare` method: every call is an\s+entity operation/)
+    ok(!/Direct vs entity access|gives full control|shows exactly what/.test(explain), explain)
+
+    const errors = await renderErrors('lean')
+    match(errors, /has no low-level `direct` method, so every failure comes from\s+an entity operation/)
+    ok(!/does not fail on an error response|result envelope/.test(errors), errors)
+  })
+
+  test('every other target keeps its direct and prepare text', async () => {
+    for (const lang of ['ts', 'go', 'clojure', 'dart', 'haskell', 'cobol']) {
+      const explain = await renderExplanation(lang)
+      ok(explain.includes('### Direct vs entity access'), lang)
+      ok(!explain.includes('has no `direct`'), lang)
+      ok(!(await renderErrors(lang)).includes('has no low-level `direct`'), lang)
     }
   })
 })

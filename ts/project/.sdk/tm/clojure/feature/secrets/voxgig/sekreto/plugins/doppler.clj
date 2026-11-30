@@ -1,5 +1,5 @@
-;; VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (clojure/plugins/voxgig/sekreto/plugins/doppler.clj)
-;; Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+;; VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (clojure/plugins/voxgig/sekreto/plugins/doppler.clj)
+;; Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 ;; License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 ;; Doppler, as a voxgig/plugin definition.
 ;;
@@ -16,7 +16,7 @@
             [voxgig.sekreto.providers :as providers]
             [voxgig.sekreto.plugins.httpjson :as http]))
 
-(defrecord Doppler [token project config addr values]
+(defrecord Doppler [token project config addr values refuse]
   provider/Provider
 
   ;; Doppler.
@@ -38,7 +38,8 @@
                                          (core/notempty config)
                                          (str "&config=" (http/uriescape config)))
                                    res (http/fetchjson "GET" url
-                                                  {"authorization" (str "Bearer " (or token ""))})
+                                                  {"authorization" (str "Bearer " (or token ""))}
+                                                  nil refuse)
                                    body (json/asobj (:body res))]
 
                                (when (or (not= 200 (:status res)) (nil? body))
@@ -57,5 +58,5 @@
   "The `doppler` provider kind."
   (providers/providerplugin
    "doppler"
-   (fn [{:keys [token project config addr]}]
-     (->Doppler token project config addr (atom nil)))))
+   (fn [{:keys [token project config addr refuse]}]
+     (->Doppler token project config addr (atom nil) refuse))))

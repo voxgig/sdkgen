@@ -1,5 +1,5 @@
-;; VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (clojure/plugins/voxgig/sekreto/plugins/gcpsecrets.clj)
-;; Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+;; VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (clojure/plugins/voxgig/sekreto/plugins/gcpsecrets.clj)
+;; Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 ;; License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 ;; GCP Secret Manager, as a voxgig/plugin definition.
 ;;
@@ -18,7 +18,7 @@
   (:import [java.nio.charset StandardCharsets]
            [java.util Base64]))
 
-(defrecord Gcpsecrets [project token addr metadataaddr state]
+(defrecord Gcpsecrets [project token addr metadataaddr state refuse]
   provider/Provider
 
   ;; GCP Secret Manager.
@@ -49,7 +49,7 @@
                                      "http://metadata.google.internal")
                             url (str (http/trimslash host)
                                      "/computeMetadata/v1/instance/service-accounts/default/token")
-                            res (http/fetchjson "GET" url {"Metadata-Flavor" "Google"})
+                            res (http/fetchjson "GET" url {"Metadata-Flavor" "Google"} nil refuse)
                             got (json/astext (json/dig (:body res) "access_token"))]
 
                         (when (or (not= 200 (:status res)) (nil? (core/notempty got)))
@@ -61,7 +61,7 @@
           live (http/withtoken state login)
           url (str (http/trimslash useaddr) "/v1/projects/" project "/secrets/"
                    (core/flatname name "_") "/versions/latest:access")
-          res (http/fetchjson "GET" url {"authorization" (str "Bearer " (or live ""))})]
+          res (http/fetchjson "GET" url {"authorization" (str "Bearer " (or live ""))} nil refuse)]
 
       (cond
         (= 404 (:status res)) nil
@@ -83,6 +83,7 @@
   "The `gcpsecrets` provider kind."
   (providers/providerplugin
    "gcpsecrets"
-   (fn [{:keys [project token addr metadataaddr]}]
+   (fn [{:keys [project token addr metadataaddr refuse]}]
      (->Gcpsecrets project token addr metadataaddr
-                   (atom {:token nil :renewat Long/MAX_VALUE})))))
+                   (atom {:token nil :renewat Long/MAX_VALUE})
+                   refuse))))

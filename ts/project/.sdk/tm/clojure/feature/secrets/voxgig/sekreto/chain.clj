@@ -1,5 +1,5 @@
-;; VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (clojure/src/voxgig/sekreto/chain.clj)
-;; Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+;; VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (clojure/src/voxgig/sekreto/chain.clj)
+;; Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 ;; License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 ;; The chain: a Sekreto is an ordered list of providers on a voxgig/plugin
 ;; host. `get` asks each in turn and returns the first hit, so an app can be
@@ -92,7 +92,7 @@
       (core/sekretoerror cause)
       err)))
 
-(defrecord Sekreto [host catalog entries docache cache seen])
+(defrecord Sekreto [host catalog entries docache cache seen refuse])
 
 (defn- declareone
   "One chain entry, as a plugin instance.
@@ -102,8 +102,10 @@
   store name that is already taken gets a numbered tag from the host
   instead, because two providers MAY share a store name (a directed read
   walks both) and an instance ref may not."
-  [secrets spec]
-  (let [cat (:catalog secrets)
+  [secrets given]
+  (let [refuse (:refuse secrets)
+        spec (if (and refuse (map? given)) (assoc given :refuse refuse) given)
+        cat (:catalog secrets)
         h (:host secrets)
         kind (when (map? spec) (:kind spec))]
 
@@ -154,9 +156,11 @@
   may name, as voxgig/plugin definitions. Static and explicit: the calling
   project requires the plugins it needs and passes them here, and a kind it
   did not pass is unknown to this Sekreto. `:cache` turns the read cache
-  off, which the spec's chain groups do so that each entry starts clean."
+  off, which the spec's chain groups do so that each entry starts clean.
+  `:refuse` is asked before every HTTP request a plugin sends, and is handed
+  to every provider built from a spec."
   ([entries] (make entries nil))
-  ([entries {:keys [plugins cache] :or {cache true}}]
+  ([entries {:keys [plugins cache refuse] :or {cache true}}]
    ;; Built-ins first, then the plugins, into one catalog: a plugin that
    ;; names a built-in kind replaces it, which is how a host substitutes an
    ;; implementation and never an accident, because the four names are
@@ -177,7 +181,8 @@
                   ;; works when the cache is off - otherwise an uncached
                   ;; Sekreto would silently disable redaction and leak
                   ;; secrets to logs.
-                  (atom []))]
+                  (atom [])
+                  refuse)]
 
      (reset! (:entries secrets)
              (mapv (fn [entry]

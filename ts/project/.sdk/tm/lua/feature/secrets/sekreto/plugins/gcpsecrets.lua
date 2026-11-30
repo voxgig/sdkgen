@@ -1,5 +1,5 @@
--- VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (lua/src/sekreto/plugins/gcpsecrets.lua)
--- Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+-- VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (lua/src/sekreto/plugins/gcpsecrets.lua)
+-- Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 -- License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 -- The gcpsecrets plugin: GCP Secret Manager, over HTTPS, with the GCE
 -- metadata server as a credential source.
@@ -38,7 +38,7 @@ local M = {}
 --- The metadata call itself is plain http to a link-local host by
 --- platform design and carries no credential, so `checkaddr` guards the
 --- Secret Manager address instead.
-local function gcpsecrets(project, token, useaddr, metadataaddr)
+local function gcpsecrets(project, token, useaddr, metadataaddr, refuse)
   local livetoken = nil
   local renewat = NEVER
 
@@ -64,7 +64,7 @@ local function gcpsecrets(project, token, useaddr, metadataaddr)
     local url = trimslash(usemetadataaddr()) ..
       '/computeMetadata/v1/instance/service-accounts/default/token'
 
-    local res = fetchjson('GET', url, { { 'Metadata-Flavor', 'Google' } })
+    local res = fetchjson('GET', url, { { 'Metadata-Flavor', 'Google' } }, nil, refuse)
     local got = json.text(json.dig(res.body, 'access_token'))
 
     if 200 ~= res.status or nil == got or '' == got then
@@ -93,7 +93,8 @@ local function gcpsecrets(project, token, useaddr, metadataaddr)
       local url = trimslash(address) .. '/v1/projects/' .. useproject ..
         '/secrets/' .. name.flatname(secret, '_') .. '/versions/latest:access'
 
-      local res = fetchjson('GET', url, { { 'authorization', 'Bearer ' .. livetoken } })
+      local res = fetchjson('GET', url, { { 'authorization', 'Bearer ' .. livetoken } }, nil,
+        refuse)
 
       if 404 == res.status then
         return nil
@@ -123,7 +124,7 @@ end
 
 --- The kind, as a voxgig/plugin definition.
 M.gcpsecrets = providerplugin('gcpsecrets', function(spec)
-  return gcpsecrets(spec.project, spec.token, spec.addr, spec.metadataaddr)
+  return gcpsecrets(spec.project, spec.token, spec.addr, spec.metadataaddr, spec.refuse)
 end)
 
 return M

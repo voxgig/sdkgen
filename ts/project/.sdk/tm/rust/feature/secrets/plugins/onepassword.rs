@@ -1,5 +1,5 @@
 // VENDORED: @voxgig/sekreto 0.1.0 (rust/plugins/onepassword/src/lib.rs)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 //! The 1Password Connect provider, as a voxgig/plugin definition.
 
@@ -7,7 +7,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use crate::feature::secrets::plugin::catalog::Definition;
-use crate::feature::secrets::sekreto::{checkaddr, checkname, providerplugin, Answer, Provider, SekretoError};
+use crate::feature::secrets::sekreto::{
+    checkaddr, checkname, providerplugin, Answer, Provider, Refuse, SekretoError,
+};
 use super::httpjson::json::Json;
 use super::httpjson::{fetchjson, http, trimslash};
 
@@ -17,6 +19,7 @@ pub struct OnePasswordProvider {
     pub token: String,
     pub vault: String,
     vaultid: RefCell<Option<String>>,
+    pub refuse: Option<Refuse>,
 }
 
 impl OnePasswordProvider {
@@ -30,6 +33,7 @@ impl OnePasswordProvider {
             &format!("{}/v1/vaults", addr),
             &[("authorization", bearer)],
             None,
+            self.refuse.as_ref(),
         )?;
 
         let entries = match (&response.body, response.status) {
@@ -80,6 +84,7 @@ impl Provider for OnePasswordProvider {
             &format!("{}/v1/vaults/{}/items?filter={}", addr, vaultid, filter),
             &[("authorization", bearer.as_str())],
             None,
+            self.refuse.as_ref(),
         )?;
 
         let entries = match (&found.body, found.status) {
@@ -103,6 +108,7 @@ impl Provider for OnePasswordProvider {
             &format!("{}/v1/vaults/{}/items/{}", addr, vaultid, itemid),
             &[("authorization", bearer.as_str())],
             None,
+            self.refuse.as_ref(),
         )?;
 
         if 200 != item.status {
@@ -150,6 +156,7 @@ impl Provider for OnePasswordProvider {
 pub fn plugin() -> Definition {
     providerplugin("onepassword", |spec| {
         Ok(Rc::new(OnePasswordProvider {
+            refuse: spec.refuse.clone(),
             addr: spec.addr.clone(),
             token: spec.token.clone(),
             vault: spec.vault.clone(),

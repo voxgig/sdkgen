@@ -249,6 +249,80 @@ def _usable_pair():
     return None
 
 
+def _points(client, op):
+    """An operation's endpoints, read from the client's config."""
+    entity, opname = op["key"].split(".", 1)
+    node = client._rootctx.config
+    for key in ("entity", entity, "op", opname, "points"):
+        node = node.get(key) if isinstance(node, dict) else None
+    return node if isinstance(node, list) else []
+
+
+def _action(point):
+    select = (point or {}).get("select") or {}
+    return select.get("$action"), select.get("exist") or []
+
+
+def _usable_action():
+    """#ACTION and #ACTNAME: an operation with an action every endpoint
+    carrying it needs a field for, read from the config rather than driven."""
+    probe = _client({})
+    for cand in _candidates(probe):
+        points = _points(probe, cand)
+        for point in points:
+            name = _action(point)[0]
+            if isinstance(name, str) and name != "" and all(
+                    _action(other)[0] != name or len(_action(other)[1]) > 0 for other in points):
+                return cand, name
+    return None
+
+
+def _usable_alt():
+    """#ALT and #ACCEPT: an operation whose one endpoint declares a response
+    type beside its first, driven as _usable_ops drives an op."""
+    probe = _client({})
+    for cand in _candidates(probe):
+        points = _points(probe, cand)
+        alts = ((points[0].get("response") or {}).get("alternatives") or []) if len(points) == 1 else []
+        accept = (alts[0] or {}).get("media") if alts else None
+        if not isinstance(accept, str) or accept == "":
+            continue
+        try:
+            _invoke(_client({}), cand, {})
+        except Exception:
+            continue
+        return cand, accept
+    return None
+
+
+def _sinks(node, sunk):
+    """Each option written #SINK or #FAILSINK becomes a function keeping what
+    it is called with in `sunk`; #FAILSINK then raises."""
+    if node in ("#SINK", "#FAILSINK"):
+        def sink(value):
+            sunk.append(value)
+            if node == "#FAILSINK":
+                raise RuntimeError("corpus sink failure")
+        return sink
+    if isinstance(node, list):
+        return [_sinks(n, sunk) for n in node]
+    if isinstance(node, dict):
+        return {k: _sinks(v, sunk) for k, v in node.items()}
+    return node
+
+
+def _refusal(kase, label):
+    """A `refused` case builds no client: construction fails, naming the text."""
+    try:
+        _client({"feature": _sinks(kase.get("feature"), [])})
+    except Exception as err:
+        assert kase["refused"] in str(err), \
+            "{}: refused with {!r}, which does not name {}".format(label, str(err), kase["refused"])
+        return
+    raise AssertionError("{}: the client was built, want it refused naming {}".format(
+        label, kase["refused"]))
+
+
 def _stream(client, op, ctrl, args=None):
     """Read one operation through the entity's stream(); how many it yields."""
     ent = getattr(client, op["accessor"])()
@@ -489,6 +563,11 @@ class TestFeatureCorpus:
             if pair["item"] is not None:
                 by_key[pair["item"]["key"]] = pair["item"]
             pair["other"] = next((o for o in ops if o["accessor"] != pair["read"]["accessor"]), None)
+        action = _usable_action()
+        alt = _usable_alt()
+        for found in (action, alt):
+            if found is not None:
+                by_key[found[0]["key"]] = found[0]
 
         ran = 0
         failed = []
@@ -505,9 +584,10 @@ class TestFeatureCorpus:
                 print('skip "{}": needs a read and a write of one entity, this SDK offers none'.format(
                     raw.get("name")))
                 continue
-            lacking = next((tok for tok, role in (("#ITEM", "item"), ("#OTHER", "other"))
-                            if paired and pair[role] is None
-                            and re.search(tok + r"\b", json.dumps(raw))), None)
+            lacking = next((tok for tok, found in (
+                ("#ITEM", pair and pair["item"]), ("#OTHER", pair and pair["other"]),
+                ("#ACTION", action), ("#ACTNAME", action), ("#ALT", alt), ("#ACCEPT", alt))
+                if found is None and re.search(tok + r"\b", json.dumps(raw))), None)
             if lacking is not None:
                 print('skip "{}": needs {}, which this SDK cannot drive'.format(raw.get("name"), lacking))
                 continue
@@ -527,15 +607,24 @@ class TestFeatureCorpus:
                 for tok, role in (("#ITEM", "item"), ("#OTHER", "other")):
                     if pair[role] is not None:
                         tokens[tok] = pair[role]["key"]
+            if action is not None:
+                tokens["#ACTION"], tokens["#ACTNAME"] = action[0]["key"], action[1]
+            if alt is not None:
+                tokens["#ALT"], tokens["#ACCEPT"] = alt[0]["key"], alt[1]
             kase = _resolve(raw, tokens)
             label = kase.get("name")
             ran += 1
 
             # Every failing case is reported, not only the first.
             try:
+                if kase.get("refused") is not None:
+                    _refusal(kase, label)
+                    continue
+
                 sent = []
                 at = []
-                client = _client(kase, sent, at)
+                sunk = []
+                client = _client(dict(kase, feature=_sinks(kase.get("feature"), sunk)), sent, at)
 
                 # A case-level ctrl is one control object every step shares.
                 shared = kase.get("ctrl")
@@ -570,6 +659,8 @@ class TestFeatureCorpus:
 
                 if kase.get("sent") is not None:
                     _check_sent(sent, kase["sent"], label)
+                if kase.get("sink") is not None:
+                    _subset(sunk, kase["sink"], "{}: sink".format(label))
                 _subset(_record(client, name), kase.get("out"), "{}: _{}".format(label, name))
             except Exception as err:
                 msg = str(err)

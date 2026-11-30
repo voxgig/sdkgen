@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (zig/plugins/boru.zig)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (zig/plugins/boru.zig)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 //! A boru vault (https://github.com/boru-lang/boru) - a sekreto plugin.
 //!
@@ -79,7 +79,7 @@ pub const BoruProvider = struct {
 
         const headers = [_]httpjson.Header{.{ .name = "X-Vault-Token", .value = self.token }};
 
-        const res = switch (try httpjson.fetchjson(alloc, self.config.io, .GET, url, &headers, null)) {
+        const res = switch (try httpjson.fetchjson(alloc, self.config.io, .GET, url, &headers, null, self.config.refuse)) {
             .err => |message| return .{ .err = message },
             .ok => |got| got,
         };

@@ -1,5 +1,5 @@
--- VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (lua/src/sekreto/plugins/aws.lua)
--- Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+-- VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (lua/src/sekreto/plugins/aws.lua)
+-- Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 -- License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 -- The aws plugin: Secrets Manager and SSM Parameter Store, two kinds in
 -- one module because they share SigV4 request signing and one signed
@@ -59,7 +59,8 @@ end
 M.awsauth = awsauth
 
 --- One signed call to an AWS JSON-1.1 API.
-local function awscall(region, keyid, secret, session, useaddr, service, target, payload)
+local function awscall(region, keyid, secret, session, useaddr, service, target, payload,
+  refuse)
   local auth = awsauth(region, keyid, secret, session)
 
   -- The China partition lives under its own suffix; every other
@@ -97,7 +98,7 @@ local function awscall(region, keyid, secret, session, useaddr, service, target,
     headers[#headers + 1] = pair
   end
 
-  return fetchjson('POST', url, headers, payload)
+  return fetchjson('POST', url, headers, payload, refuse)
 end
 
 --- Does this AWS error body name one of the not-found types? Those are a
@@ -125,7 +126,7 @@ M.awsmiss = awsmiss
 --- the `token` field of its JSON SecretString - the AWS idiom of one JSON
 --- map per secret. A SecretString that is not JSON is the value itself,
 --- under the conventional field `value`.
-local function awssecrets(region, keyid, secret, session, useaddr)
+local function awssecrets(region, keyid, secret, session, useaddr, refuse)
   return {
     lookup = function(name_)
       local ref = name.vaultref(name_)
@@ -133,7 +134,7 @@ local function awssecrets(region, keyid, secret, session, useaddr)
       local res = awscall(
         region, keyid, secret, session, useaddr,
         'secretsmanager', 'secretsmanager.GetSecretValue',
-        json.stringify(json.obj({ { 'SecretId', ref.path } }))
+        json.stringify(json.obj({ { 'SecretId', ref.path } })), refuse
       )
 
       if 400 == res.status and awsmiss(res.body, 'ResourceNotFoundException') then
@@ -186,7 +187,7 @@ end
 --- `db.pass.main` reads the parameter `/db/pass/main` (under an optional
 --- prefix path), decrypted. Parameter Store carries flat strings, so
 --- there is no field indirection.
-local function awsparams(region, keyid, secret, session, useaddr, prefix)
+local function awsparams(region, keyid, secret, session, useaddr, prefix, refuse)
   return {
     lookup = function(name_)
       local payload = json.obj({
@@ -196,7 +197,7 @@ local function awsparams(region, keyid, secret, session, useaddr, prefix)
 
       local res = awscall(
         region, keyid, secret, session, useaddr,
-        'ssm', 'AmazonSSM.GetParameter', json.stringify(payload)
+        'ssm', 'AmazonSSM.GetParameter', json.stringify(payload), refuse
       )
 
       if 400 == res.status and awsmiss(res.body, 'ParameterNotFound') then
@@ -217,12 +218,13 @@ end
 
 --- The two kinds, as voxgig/plugin definitions.
 M.awssecrets = providerplugin('awssecrets', function(spec)
-  return awssecrets(spec.region, spec.keyid, spec.secret, spec.session, spec.addr)
+  return awssecrets(spec.region, spec.keyid, spec.secret, spec.session, spec.addr,
+    spec.refuse)
 end)
 
 M.awsparams = providerplugin('awsparams', function(spec)
   return awsparams(spec.region, spec.keyid, spec.secret, spec.session,
-    spec.addr, spec.prefix)
+    spec.addr, spec.prefix, spec.refuse)
 end)
 
 return M

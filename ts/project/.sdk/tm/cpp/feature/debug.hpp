@@ -126,7 +126,12 @@ private:
     Value onEntry = getp(options, "onEntry");
     if (onEntry.is_injector()) {
       vs::Injection inj(Value::undef(), Value::undef());
-      onEntry.as_injector()(inj, vlist({entry}), std::string(""), Value::undef());
+      // A failing callback never changes the operation's outcome.
+      try {
+        onEntry.as_injector()(inj, vlist({entry}), std::string(""), Value::undef());
+      }
+      catch (...) {
+      }
     }
   }
 

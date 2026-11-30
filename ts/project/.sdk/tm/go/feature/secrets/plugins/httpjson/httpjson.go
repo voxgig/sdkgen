@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (go/plugins/httpjson/httpjson.go)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (go/plugins/httpjson/httpjson.go)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 package httpjson
 
@@ -34,8 +34,16 @@ func SafeURL(target string) string {
 
 // Call makes one JSON round-trip, returning the status and decoded
 // body. Network failure is always an error - an unreachable store is a
-// store that could not answer.
-func Call(method string, target string, headers map[string]string, payload string) (int, any, error) {
+// store that could not answer. A refusal is returned as refuse made it,
+// before anything is opened.
+func Call(method string, target string, headers map[string]string, payload string,
+	refuse sekreto.Refuse) (int, any, error) {
+	if nil != refuse {
+		if refused := refuse(method, target); nil != refused {
+			return 0, nil, refused
+		}
+	}
+
 	var reader io.Reader
 	if "" != payload {
 		reader = strings.NewReader(payload)
@@ -81,8 +89,8 @@ func Call(method string, target string, headers map[string]string, payload strin
 	return response.StatusCode, body, nil
 }
 
-func Get(target string, headers map[string]string) (int, any, error) {
-	return Call(http.MethodGet, target, headers, "")
+func Get(target string, headers map[string]string, refuse sekreto.Refuse) (int, any, error) {
+	return Call(http.MethodGet, target, headers, "", refuse)
 }
 
 func Dig(body any, keys ...string) any {

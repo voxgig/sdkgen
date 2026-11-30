@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto 0.3.0 (typescript/src/index.ts)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// VENDORED: @voxgig/sekreto 0.3.1 (typescript/src/index.ts)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // @voxgig/sekreto - one interface for secrets, wherever they live.
 
@@ -32,5 +32,5 @@ export { providerplugin, PROVIDER_EXPORT, ERROR_CODE } from './provider/support'
 // because callers validate an address before configuring a provider.
 export { checkaddr, safeaddr } from './provider/addr'
 
-export type { Provider, ProviderSpec } from './provider/support'
+export type { Provider, ProviderSpec, Refuse } from './provider/support'
 export type { Definition } from '../plugin'

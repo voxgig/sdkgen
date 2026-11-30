@@ -245,6 +245,9 @@ class ProjectNameSecretsFeature extends ProjectNameBaseFeature
                 'providers' => $specs,
                 'plugins' => $this->plugins(),
                 'cache' => $this->cache,
+                // A vault provider's own requests meet the GET-only guard too.
+                'refuse' => static fn (string $method, string $url): ?ProjectNameError =>
+                    ProjectNameFetcher::getOnlyRefusal($url, $method),
             ]);
         } catch (\Throwable $e) {
             // A misconfigured chain must not degrade into unauthenticated

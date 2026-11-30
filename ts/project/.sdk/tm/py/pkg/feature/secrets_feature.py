@@ -8,7 +8,7 @@ import urllib.parse
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.feature.secrets.voxgig_sekreto import Sekreto, envkey
-from projectname_sdk.utility.fetcher import fetcher_util
+from projectname_sdk.utility.fetcher import _getonly_refusal, fetcher_util
 from projectname_sdk.core.error import ProjectNameError
 # The plugin DEFINITIONS the model selected for this feature, emitted by
 # config generically from the catalogue's active `plugin.def` entries.
@@ -66,8 +66,8 @@ def _provider_entry(p):
 # from a token endpoint; the access token is what every request carries,
 # and it expires. `exchange.active` turns that round trip on: the resolved
 # secret is POSTed to `exchange.path` (relative to options.base), the
-# access token from the response is written to options.apikey, and a
-# response in `exchange.statuses` (401) buys another and retries once.
+# access token from the response is held by this feature, and a response
+# in `exchange.statuses` (401) buys another and retries once.
 #
 # That last part is why this feature wraps the transport. Expiry is only
 # ever discovered from a RESPONSE, and the transport is the one place a
@@ -81,9 +81,13 @@ def _provider_entry(p):
 # op while caching is on, `cache: False` asks the chain again each time,
 # and a provider ERROR raises and fails the op - sekreto's miss-vs-error
 # rule: never fall through to an unauthenticated request because a store
-# was broken. prepare_auth itself is untouched: PreSpec runs before
-# make_spec on every entity op, so the resolved value lands in the live
-# options where prepare_auth already looks.
+# was broken. PreSpec runs before make_spec on every entity op, so the
+# credential is held in time for prepare_auth, which reads it through
+# credential().
+#
+# The credential is never written into the options, so options_map()
+# returns what the caller set. Every value this feature resolves or buys is
+# still registered with clean, which masks it in whatever the SDK emits.
 class ProjectNameSecretsFeature(ProjectNameBaseFeature):
     def __init__(self):
         super().__init__()
@@ -97,8 +101,11 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
         self._sekreto = None
         self._secretname = "apikey"
         self._resolved = False
-        self._lastset = None
         self._cache = True
+
+        # The credential prepare_auth places: what the chain resolved or,
+        # when exchanging, the access token bought.
+        self._cred = None
 
         # Exchange state. `_exchange` is the resolved config (None when
         # off) and `_refresh` the credential the chain gave us.
@@ -182,6 +189,8 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
             "providers": providers,
             "plugins": FEATURE_PLUGINS.get(self.name) or [],
             "cache": self._cache,
+            # A vault provider's own requests meet the GET-only guard too.
+            "refuse": lambda method, url: _getonly_refusal(url, method),
         })
 
         # Seam for ProjectNameSDK.prepare() (no feature hooks on that
@@ -211,6 +220,12 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
     # that has to stay live to be worth anything.
     def sekreto(self):
         return self._sekreto
+
+    # The credential this feature holds (None when none): the state
+    # prepare_auth places. Tests and callers read it here, as the options
+    # never carry it.
+    def credential(self):
+        return self._cred
 
     # prepare_auth's decision: auth the config declares, not suppressed by
     # `auth: None`.
@@ -261,25 +276,12 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
         self._register(found)
 
         if self._exchange is None:
-            if found is not None:
-                # The same live-mutation seam the test feature uses for
-                # the transport: prepare_auth reads
-                # ctx.client.options_map() (a clone of options), so the
-                # resolved value lands where the sync auth path already
-                # looks.
-                self._client.options["apikey"] = found
-                self._lastset = found
-            elif self._lastset:
-                # An UNCACHED miss after an earlier hit is a revocation:
-                # the chain now says no provider has the secret, so the
-                # value this feature wrote must not keep going out on the
-                # wire. Only the feature's own write is retracted - an
-                # explicit apikey seats FIRST in the chain as a memory
-                # provider, so the chain HITS while one is set and this
-                # branch is never reached.
-                if self._client.options.get("apikey") == self._lastset:
-                    self._client.options["apikey"] = ""
-                self._lastset = None
+            # An UNCACHED miss after an earlier hit is a revocation: the
+            # chain now says no provider has the secret, so the value it
+            # gave before must not keep going out on the wire. (An explicit
+            # apikey OPTION is never lost here: it seats FIRST in the chain
+            # as a memory provider, so the chain HITS while one is set.)
+            self._cred = found
             return found is not None
 
         # Exchanging: what the chain resolved is the REFRESH token, kept
@@ -288,14 +290,16 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
         # what gets to say whether it does.
         self._refresh = None if found is None else str(found)
 
-        apikey = self._client.options.get("apikey")
-        if isinstance(apikey, str) and "" != apikey:
-            # A starting access token was supplied. Spend it: if it is
-            # stale the API answers 401 and the transport wrapper buys
-            # another, which is the same path expiry takes anyway.
+        if isinstance(self._cred, str) and "" != self._cred:
             return True
 
-        self._client.options["apikey"] = self._buy()
+        # A starting access token was supplied. Spend it: if it is stale
+        # the API answers 401 and the transport wrapper buys another, which
+        # is the same path expiry takes anyway. It is read from the options,
+        # and held here, so a token bought later never lands in them.
+        apikey = self._client.options.get("apikey")
+        self._cred = apikey if isinstance(apikey, str) and "" != apikey \
+            else self._buy()
 
         return True
 
@@ -427,7 +431,7 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
             # The credential THIS attempt goes out with, captured before
             # it leaves: it is what tells a stale refusal apart from a
             # fresh one.
-            used = self._client.options.get("apikey")
+            used = self._cred
 
             res, err = inner(ctx, url, fetchdef)
 
@@ -439,7 +443,7 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
             # exchange for a token that is already current is wasted, and
             # on a provider that invalidates the previous credential on
             # issuance, one that breaks the first request's own retry.
-            current = self._client.options.get("apikey")
+            current = self._cred
 
             if isinstance(current, str) and "" != current and current != used:
                 token = current
@@ -453,7 +457,7 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
                     # the exchange error is a symptom.
                     return res, err
 
-                self._client.options["apikey"] = token
+                self._cred = token
 
             self._reauth(fetchdef, token)
 

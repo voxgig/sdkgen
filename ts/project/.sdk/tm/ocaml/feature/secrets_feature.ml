@@ -231,6 +231,15 @@ let make ?(plugins : Defs.definition list = [])
    * place of a resolution error. *)
   let refused : sdk_error option ref = ref None in
 
+  (* A vault provider's own requests meet the GET-only guard too. sekreto
+   * raises the message; the error itself waits for the gate in `refused`. *)
+  let guard (meth : string) (url : string) : exn option =
+    match !client with
+    | Some { cl_rootctx = Some rctx; _ } ->
+      (match Sdk_runtime.getonly_refusal rctx url (jo [ ("method", Str meth) ]) with
+       | Some e -> refused := Some e; Some (Failure e.err_msg)
+       | None -> None)
+    | _ -> None in
   let refuse (msg : string) =
     (match !initerr with None -> initerr := Some msg | Some _ -> ()) in
 
@@ -391,6 +400,7 @@ let make ?(plugins : Defs.definition list = [])
     | Some _ when not (authon ()) -> Ok ()
     | Some s ->
       bump_num (bucket ()) "resolves" 1.;
+      refused := None;
       (match Sekreto.tryget s !secretname with
        | exception e -> Error (exn_message e)
        | found ->
@@ -564,7 +574,7 @@ let make ?(plugins : Defs.definition list = [])
 
         (* A refusal here (unknown kind, a plugin kind not passed in, a spec
          * the kind rejects) is kept for the gate. *)
-        (match Sekreto.sekreto ~cache:!cache ~plugins:(plugins @ !synthesized) !specs with
+        (match Sekreto.sekreto ~cache:!cache ~plugins:(plugins @ !synthesized) ~refuse:guard !specs with
          | s -> sek := Some s
          | exception e -> refuse (exn_message e))
       end);

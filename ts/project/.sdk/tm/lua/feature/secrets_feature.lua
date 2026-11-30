@@ -65,6 +65,7 @@ local BaseFeature = require("feature.base_feature")
 local sekreto = require("feature.secrets.sekreto")
 local base64 = require("utility.clean").base64
 local fetcher_util = require("utility.fetcher")
+local getonly_refusal = require("utility.getonly")
 
 
 local SecretsFeature = {}
@@ -342,6 +343,8 @@ function SecretsFeature:init(ctx, options)
     providers = specs,
     plugins = plugs or {},
     cache = self._cache,
+    -- A vault provider's own requests meet the GET-only guard too.
+    refuse = function(method, url) return getonly_refusal(url, method) end,
   })
   if not ok then
     self._initerr = self._initerr or sek

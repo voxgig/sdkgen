@@ -978,6 +978,9 @@ loop that would otherwise run until the invoice arrives.
   cannot be gated before the fact, because there is no `PrePoint` to refuse
   at.
 - No currency conversion. `currency` is a label.
+- **A failing `sink` is ignored.** A `sink` that throws, or returns an
+  error, never changes the outcome of the operation it reports on, as
+  with `metrics` and `audit`.
 
 ## `idempotency`
 
@@ -1241,6 +1244,9 @@ the platform's random source, never all zeros, as W3C Trace Context requires
 of a `traceparent`. An `idgen` of your own replaces both, and its ids are sent
 as given, so they must keep that form for a W3C propagator to accept them.
 
+An `exporter` that throws, or returns an error, is ignored, so a failing
+exporter never changes the outcome of the operation whose span it was given.
+
 ## `metrics`
 
 > Statistics capture: per-operation counters and latency
@@ -1428,9 +1434,9 @@ the chain resolves is a REFRESH token, which buys a short-lived ACCESS token
 from a token endpoint, and the access token expires. With
 `exchange.active`, the resolved secret is POSTed to `exchange.path` (relative
 to `base` — so a templated server URL's account or tenant segment is already
-in it), the access token is written into the live options where the
-synchronous `prepareAuth` reads it, and a response in `exchange.statuses`
-buys another and retries the request once.
+in it), the feature holds the access token that comes back and every request
+carries it, and a response in `exchange.statuses` buys another and retries
+the request once.
 
 By default the exchange follows no redirect. A `3xx` from the token
 endpoint is a failed exchange, reported as `secrets: token exchange failed:
@@ -1463,9 +1469,11 @@ you supply carries the purchase unguarded, as it carries every other request.
 HTTP client, so the purchase goes out through the vendored sekreto client,
 which only the GET-only guard is applied before. The purchase has its own
 30-second limit; the timeout feature's wrappers do not see it. In `cpp`, `zig`
-and `ocaml` the vendored client's own 10-second limit applies instead. A vault provider's own
-requests go to the vault rather than to the API under test, and stay outside
-the guard until sekreto can be handed it.
+and `ocaml` the vendored client's own 10-second limit applies instead. A vault
+provider's own requests meet the same guard: the feature hands it to sekreto,
+which asks it before each request a provider sends, so a GET-only run refuses
+a provider's login or other POST with `fetch_getonly_block` before anything is
+sent, and that refusal is the operation's error as well.
 
 Set `name` to the refresh secret when exchanging — `name` is what the chain
 is asked for.
@@ -1670,6 +1678,9 @@ feature: [
 The entity itself is safe either way: a rejected response is cleared before
 it can be absorbed into the entity's state.
 
+An `onInvalid` that throws is ignored: the operation goes on as `mode`
+says, as if the callback had returned.
+
 **Availability.** Every bundled language target. The generated schema module
 this feature reads is emitted everywhere — it is what each SDK validates its
 own options against — and each target now carries an implementation of the
@@ -1726,10 +1737,12 @@ what ships.
 A case is entirely data — the ordered feature list, the options, the
 scripted transport responses, the operations to run, and the expected
 subset of `client._<name>`. The one thing each language writes for itself
-is the few lines that turn scripted responses into a fetcher. Two things
-are therefore out of reach and are covered per-language instead: anything
-whose subject is a function (a `sink` callback), and anything about a
-language's own idiom.
+is the few lines that turn scripted responses into a fetcher, and the
+function it passes where a case writes `#SINK` for a callback option, which
+keeps every value the feature hands it so the case can list them. Two
+things are therefore out of reach and are covered per-language instead: a
+function whose own behaviour is the subject (an injected clock or a custom
+logger), and anything about a language's own idiom.
 
 Eight targets run the corpus today: `ts`, `js`, `go`, `py`, `rb`, `php`,
 `perl` and `java`. The cases script the transport through

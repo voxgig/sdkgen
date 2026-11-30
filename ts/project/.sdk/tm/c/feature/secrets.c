@@ -27,8 +27,8 @@
 // failed, which is fail-closed for the entity pipeline and the raw paths
 // alike, with one implementation.
 //
-// WHERE THE CREDENTIAL LIVES, and why it is not the options map. The ts
-// reference writes `options.apikey`; this port does NOT. prepare_auth
+// WHERE THE CREDENTIAL LIVES, and why it is not the options map. As in
+// every port, this feature never writes `options.apikey`. prepare_auth
 // builds the header from the client's options on every request, and this
 // feature rewrites that header at the seam from a value it holds itself -
 // same construction, same suppression rules - so `sdk_options_map` stays
@@ -562,6 +562,16 @@ static bool secrets_spent(SecretsFeature* f, voxgig_value* res) {
 
 // ---- resolution -------------------------------------------------------------
 
+// A vault provider's own requests meet the GET-only guard too. sekreto
+// carries the message; the error itself waits for the gate in f->refused.
+static sek_err secrets_refuse(void* ctx, sek_pool* pool, const char* method, const char* url) {
+  SecretsFeature* f = (SecretsFeature*)ctx;
+  PNError* refused = fetcher_getonly_refusal(f->client->rootctx, url, method);
+  if (NULL == refused) return NULL;
+  f->refused = refused;
+  return sek_strdup(pool, NULL != refused->msg ? refused->msg : "secrets: refused");
+}
+
 // One resolution. A settled SUCCESS is kept only when caching is on
 // (`cache: false` means every request asks the chain again, and sekreto's
 // own cache is off with it); a FAILURE is never kept, so a transient vault
@@ -573,6 +583,7 @@ static const char* secrets_resolve(SecretsFeature* f, Context* ctx) {
   if (NULL == f->sek || !secrets_authon(f)) return NULL;
 
   char* found = NULL;
+  f->refused = NULL;
   sek_err err = sek_try(f->sek, f->secretname, &found);
   if (NULL != err) {
     // A provider ERROR fails the op (via the transport gate); only a MISS
@@ -871,6 +882,8 @@ static void secrets_init(Feature* fb, Context* ctx, voxgig_value* options) {
     sopts.plugins = (Definition**)defs;
     sopts.plugincount = ndefs;
     sopts.nocache = f->cache ? 0 : 1;
+    sopts.refuse.fn = secrets_refuse;
+    sopts.refuse.ctx = f;
 
     sek_sekreto* sek = NULL;
     sek_err serr = sek_new(f->pool, &sopts, &sek);

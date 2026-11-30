@@ -1,5 +1,5 @@
-# VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (elixir/plugins/boru.ex)
-# Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+# VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (elixir/plugins/boru.ex)
+# Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 # License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 # A boru vault, as a sekreto plugin.
 #
@@ -51,7 +51,7 @@ defmodule Sekreto.Plugins.Boru do
   `api.token` is the single path segment `api.token` - not the `api`/`token`
   split a HashiCorp KV gets. The value is the `value` field.
   """
-  def boru(commandgiven, namespace, home, addrgiven, token, mountgiven) do
+  def boru(commandgiven, namespace, home, addrgiven, token, mountgiven, refuse \\ nil) do
     command = Providers.first([commandgiven, "boru"])
     addr = Httpjson.trimslash(addrgiven)
     mount = Providers.first([mountgiven, "secret"])
@@ -67,7 +67,7 @@ defmodule Sekreto.Plugins.Boru do
           alias_ = if "" == namespace, do: name, else: namespace <> "/" <> name
           url = addr <> "/v1/" <> mount <> "/data/" <> alias_
 
-          res = Httpjson.fetchjson("GET", url, [{"X-Vault-Token", token}])
+          res = Httpjson.fetchjson("GET", url, [{"X-Vault-Token", token}], nil, refuse)
 
           cond do
             404 == res.status ->
@@ -123,5 +123,6 @@ defmodule Sekreto.Plugins.Boru do
   def borumiss(why), do: String.contains?(why, "no alias named")
 
   defp fromspec(%ProviderSpec{} = spec),
-    do: boru(spec.command, spec.namespace, spec.home, spec.addr, spec.token, spec.mount)
+    do:
+      boru(spec.command, spec.namespace, spec.home, spec.addr, spec.token, spec.mount, spec.refuse)
 end

@@ -1,6 +1,6 @@
 <?php
-// VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (php/plugins/gcpsecrets.php)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (php/plugins/gcpsecrets.php)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 
 /**
@@ -71,7 +71,13 @@ class GcpSecretsProvider implements Provider
         $url = rtrim($this->metadataaddr(), '/')
             . '/computeMetadata/v1/instance/service-accounts/default/token';
 
-        [$status, $body] = fetchjson('GET', $url, ['Metadata-Flavor: Google']);
+        [$status, $body] = fetchjson(
+            'GET',
+            $url,
+            ['Metadata-Flavor: Google'],
+            null,
+            $this->opts['refuse'] ?? null
+        );
 
         $got = $body['access_token'] ?? null;
         if (200 !== $status || !$got) {
@@ -101,7 +107,13 @@ class GcpSecretsProvider implements Provider
         $url = rtrim($addr, '/') . '/v1/projects/' . $project . '/secrets/'
             . Name::flatname($name, '_') . '/versions/latest:access';
 
-        [$status, $body] = fetchjson('GET', $url, ['Authorization: Bearer ' . $this->livetoken]);
+        [$status, $body] = fetchjson(
+            'GET',
+            $url,
+            ['Authorization: Bearer ' . $this->livetoken],
+            null,
+            $this->opts['refuse'] ?? null
+        );
 
         if (404 === $status) {
             return null;

@@ -1,6 +1,6 @@
 <?php
-// VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (php/plugins/azuresecrets.php)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (php/plugins/azuresecrets.php)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 
 /**
@@ -83,7 +83,8 @@ class AzureSecretsProvider implements Provider
                 'POST',
                 $url,
                 ['Content-Type: application/x-www-form-urlencoded'],
-                $form
+                $form,
+                $opts['refuse'] ?? null
             );
 
             $got = $body['access_token'] ?? null;
@@ -100,7 +101,7 @@ class AzureSecretsProvider implements Provider
             . '/metadata/identity/oauth2/token?api-version=2018-02-01&resource='
             . rawurlencode(self::RESOURCE);
 
-        [$status, $body] = fetchjson('GET', $imds, ['Metadata: true']);
+        [$status, $body] = fetchjson('GET', $imds, ['Metadata: true'], null, $opts['refuse'] ?? null);
 
         $got = $body['access_token'] ?? null;
         if (200 !== $status || !$got) {
@@ -135,7 +136,13 @@ class AzureSecretsProvider implements Provider
         $url = rtrim($vaulturl, '/') . '/secrets/' . Name::flatname($name, '-')
             . '?api-version=' . (($this->opts['apiversion'] ?? null) ?: '7.4');
 
-        [$status, $body] = fetchjson('GET', $url, ['Authorization: Bearer ' . $this->livetoken]);
+        [$status, $body] = fetchjson(
+            'GET',
+            $url,
+            ['Authorization: Bearer ' . $this->livetoken],
+            null,
+            $this->opts['refuse'] ?? null
+        );
 
         if (404 === $status) {
             return null;

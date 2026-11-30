@@ -12,7 +12,7 @@ import SCALAPACKAGE.core.{Config, Context, FetcherFn, SdkClient}
 import SCALAPACKAGE.utility.Fetcher
 import SCALAPACKAGE.utility.struct.Struct
 
-import com.voxgig.sekreto.{Provider, ProviderSpec, Sekreto, SekretoError}
+import com.voxgig.sekreto.{Provider, ProviderSpec, Refuse, Sekreto, SekretoError}
 import voxgig.plugin.{Definition, VBool, VList, VMap, VNull, VNum, VStr, Value}
 
 // Secret access via a vendored @voxgig/sekreto provider chain, and the
@@ -28,9 +28,8 @@ import voxgig.plugin.{Definition, VBool, VList, VMap, VNull, VNum, VStr, Value}
 // provider - a `memory` store named `options` - so an explicit value always
 // wins, by sekreto's own first-hit rule rather than by special-case logic.
 //
-// WHY THE CREDENTIAL LIVES IN FEATURE STATE. The ts reference writes the
-// resolved value into the client's live options map, where the synchronous
-// prepareAuth already looks. Scala cannot: prepareAuth calls
+// WHY THE CREDENTIAL LIVES IN FEATURE STATE, as in every port. Scala could
+// not keep it in the live options map in any case: prepareAuth calls
 // `ctx.client.optionsMap()` (utility/Prepare.scala), which deep-clones the
 // options map on every request from whatever thread the caller is on, so a
 // feature mutating that map would race every concurrent operation. With the
@@ -256,6 +255,11 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
         providers = entries.toList.asInstanceOf[List[Provider | ProviderSpec]],
         plugins = plugs.toList,
         docache = this.docache,
+        // A vault provider's own requests meet the GET-only guard too.
+        refuse = Some(new Refuse {
+          def apply(method: String, url: String): Option[Throwable] =
+            Option(Fetcher.getOnlyRefusal(url, method))
+        }),
       )
     catch { case err: RuntimeException => if (null == this.initerr) this.initerr = err }
 

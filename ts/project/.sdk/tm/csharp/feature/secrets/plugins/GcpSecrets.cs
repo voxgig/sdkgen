@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (csharp/plugins/GcpSecrets.cs)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (csharp/plugins/GcpSecrets.cs)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // GCP Secret Manager, as a voxgig/plugin definition.
 //
@@ -40,6 +40,9 @@ namespace Voxgig.Sekreto.Plugins
         private readonly string token;
         private readonly string addr;
         private readonly string metadataaddr;
+
+        /// <summary>Asked before every request this provider sends; see <see cref="Refuse"/>.</summary>
+        public Refuse Refuse { get; set; }
 
         // A configured token is kept forever; a metadata-server token
         // carries expires_in and is renewed shortly before it runs out.
@@ -82,7 +85,7 @@ namespace Voxgig.Sekreto.Plugins
                 + "/computeMetadata/v1/instance/service-accounts/default/token";
 
             var (status, body) = Http.FetchJson("GET", url,
-                new Dictionary<string, string> { ["Metadata-Flavor"] = "Google" });
+                new Dictionary<string, string> { ["Metadata-Flavor"] = "Google" }, null, Refuse);
 
             object got = (body as Dictionary<string, object>)?.GetValueOrDefault("access_token");
             string text = null == got ? null : Convert.ToString(got);
@@ -117,7 +120,7 @@ namespace Voxgig.Sekreto.Plugins
                 + Names.FlatName(name, "_") + "/versions/latest:access";
 
             var (status, body) = Http.FetchJson("GET", url,
-                new Dictionary<string, string> { ["authorization"] = "Bearer " + livetoken });
+                new Dictionary<string, string> { ["authorization"] = "Bearer " + livetoken }, null, Refuse);
 
             if (404 == status)
             {
@@ -162,6 +165,9 @@ namespace Voxgig.Sekreto.Plugins
                 Providers.Text(spec.GetValueOrDefault("project")),
                 Providers.Text(spec.GetValueOrDefault("token")),
                 Providers.Text(spec.GetValueOrDefault("addr")),
-                Providers.Text(spec.GetValueOrDefault("metadataaddr"))));
+                Providers.Text(spec.GetValueOrDefault("metadataaddr")))
+            {
+                Refuse = Providers.RefuseOf(spec.GetValueOrDefault("refuse")),
+            });
     }
 }

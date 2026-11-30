@@ -1,5 +1,5 @@
 // VENDORED: @voxgig/sekreto 0.1.0 (rust/plugins/infisical/src/lib.rs)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 //! The Infisical provider, as a voxgig/plugin definition.
 
@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use crate::feature::secrets::plugin::catalog::Definition;
-use crate::feature::secrets::sekreto::{checkaddr, envkey, providerplugin, Answer, Provider, SekretoError};
+use crate::feature::secrets::sekreto::{checkaddr, envkey, providerplugin, Answer, Provider, Refuse, SekretoError};
 use super::httpjson::json::{self, Json};
 use super::httpjson::{
     expiryseconds, fetchjson, http, renewdue, renewtime, textat, trimslash,
@@ -28,6 +28,7 @@ pub struct InfisicalProvider {
     // expiresIn and is renewed shortly before it runs out.
     livetoken: RefCell<Option<String>>,
     renewat: RefCell<Option<Instant>>,
+    pub refuse: Option<Refuse>,
 }
 
 impl InfisicalProvider {
@@ -55,6 +56,7 @@ impl InfisicalProvider {
             &format!("{}/api/v1/auth/universal-auth/login", addr),
             &[("content-type", "application/json")],
             Some(&body),
+            self.refuse.as_ref(),
         )?;
 
         let got = textat(&response.body, &["accessToken"]).unwrap_or_default();
@@ -104,7 +106,13 @@ impl Provider for InfisicalProvider {
         );
 
         let bearer = format!("Bearer {}", livetoken);
-        let response = fetchjson("GET", &url, &[("authorization", bearer.as_str())], None)?;
+        let response = fetchjson(
+            "GET",
+            &url,
+            &[("authorization", bearer.as_str())],
+            None,
+            self.refuse.as_ref(),
+        )?;
 
         if 404 == response.status {
             return Ok(None);
@@ -129,6 +137,7 @@ impl Provider for InfisicalProvider {
 pub fn plugin() -> Definition {
     providerplugin("infisical", |spec| {
         Ok(Rc::new(InfisicalProvider {
+            refuse: spec.refuse.clone(),
             addr: spec.addr.clone(),
             token: spec.token.clone(),
             clientid: spec.clientid.clone(),

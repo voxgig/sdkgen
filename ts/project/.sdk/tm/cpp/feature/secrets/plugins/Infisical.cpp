@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (cpp/plugins/Infisical.cpp)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (cpp/plugins/Infisical.cpp)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 #include "Infisical.hpp"
 
@@ -24,14 +24,15 @@ class InfisicalProvider : public Provider {
   InfisicalProvider(const std::string& addr, const std::string& token,
                     const std::string& clientid, const std::string& clientsecret,
                     const std::string& project, const std::string& environment,
-                    const std::string& path)
+                    const std::string& path, const Refuse& refuse)
       : addr_(addr),
         token_(token),
         clientid_(clientid),
         clientsecret_(clientsecret),
         project_(project),
         environment_(environment),
-        path_(path) {}
+        path_(path),
+        refuse_(refuse) {}
 
   std::optional<std::string> lookup(const std::string& name) override {
     std::string useaddr = trimslash(first(addr_, "https://app.infisical.com"));
@@ -54,7 +55,7 @@ class InfisicalProvider : public Provider {
     Ordered headers;
     headers.set("authorization", "Bearer " + livetoken_.value_or(""));
 
-    Answer res = fetchjson("GET", url, headers);
+    Answer res = fetchjson("GET", url, headers, std::nullopt, refuse_);
 
     if (404 == res.status) return std::nullopt;
 
@@ -84,7 +85,7 @@ class InfisicalProvider : public Provider {
     headers.set("content-type", "application/json");
 
     Answer res = fetchjson("POST", useaddr + "/api/v1/auth/universal-auth/login", headers,
-                           Json::stringify(payload));
+                           Json::stringify(payload), refuse_);
 
     std::optional<std::string> got = textof(res.body.get("accessToken"));
 
@@ -105,6 +106,7 @@ class InfisicalProvider : public Provider {
   std::string project_;
   std::string environment_;
   std::string path_;
+  Refuse refuse_;
 
   std::optional<std::string> livetoken_;
   double renewat_ = NEVER;
@@ -116,7 +118,7 @@ Definition infisical() {
   return providerplugin("infisical", [](const ProviderSpec& spec) -> std::shared_ptr<Provider> {
     return std::make_shared<InfisicalProvider>(spec.addr, spec.token, spec.clientid,
                                                spec.clientsecret, spec.project,
-                                               spec.environment, spec.path);
+                                               spec.environment, spec.path, spec.refuse);
   });
 }
 

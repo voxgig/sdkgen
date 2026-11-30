@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (go/plugins/onepassword/onepassword.go)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (go/plugins/onepassword/onepassword.go)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // The onepassword plugin: 1Password, through a Connect server. Needs
 // HTTPS. A port of typescript/plugins/onepassword.ts.
@@ -16,9 +16,10 @@ import (
 )
 
 type Provider struct {
-	Addr  string
-	Token string
-	Vault string
+	Addr   string
+	Token  string
+	Vault  string
+	Refuse sekreto.Refuse
 	// Guards the memoised state below: a Sekreto may resolve from several
 	// goroutines, and a racy map read is either a crash or a zero value - a
 	// MISS where the store does hold the secret, which falls through to a
@@ -38,7 +39,7 @@ func (provider *Provider) resolvevault(addr string) (string, error) {
 		return "", sekreto.Fail("sekreto: onepassword: no vault")
 	}
 
-	status, body, err := httpjson.Get(addr+"/v1/vaults", provider.auth())
+	status, body, err := httpjson.Get(addr+"/v1/vaults", provider.auth(), provider.Refuse)
 	if nil != err {
 		return "", err
 	}
@@ -85,7 +86,7 @@ func (provider *Provider) Lookup(name string) (string, bool, error) {
 
 	filter := httpjson.Escape(`title eq "` + name + `"`)
 	status, body, err := httpjson.Get(
-		addr+"/v1/vaults/"+vaultid+"/items?filter="+filter, provider.auth())
+		addr+"/v1/vaults/"+vaultid+"/items?filter="+filter, provider.auth(), provider.Refuse)
 	if nil != err {
 		return "", false, err
 	}
@@ -102,7 +103,7 @@ func (provider *Provider) Lookup(name string) (string, bool, error) {
 
 	itemid := httpjson.DigText(found[0], "id")
 	status, body, err = httpjson.Get(
-		addr+"/v1/vaults/"+vaultid+"/items/"+itemid, provider.auth())
+		addr+"/v1/vaults/"+vaultid+"/items/"+itemid, provider.auth(), provider.Refuse)
 	if nil != err {
 		return "", false, err
 	}
@@ -142,5 +143,5 @@ func (provider *Provider) Describe() string {
 
 // Plugin is the `onepassword` provider kind, as a voxgig/plugin definition.
 var Plugin = sekreto.ProviderPlugin("onepassword", func(spec *sekreto.ProviderSpec) (sekreto.Provider, error) {
-	return &Provider{Addr: spec.Addr, Token: spec.Token, Vault: spec.Vault}, nil
+	return &Provider{Addr: spec.Addr, Token: spec.Token, Vault: spec.Vault, Refuse: spec.Refuse}, nil
 })

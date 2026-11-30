@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (java/plugins/com/voxgig/sekreto/plugins/Boru.java)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (java/plugins/com/voxgig/sekreto/plugins/Boru.java)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // A boru vault, as a voxgig/plugin definition.
 //
@@ -19,6 +19,7 @@ import static JAVAPACKAGE.feature.secrets.sekreto.plugins.Httpjson.trimslash;
 import static JAVAPACKAGE.feature.secrets.sekreto.plugins.Proc.runcmd;
 
 import JAVAPACKAGE.feature.secrets.sekreto.Provider;
+import JAVAPACKAGE.feature.secrets.sekreto.Refuse;
 import JAVAPACKAGE.feature.secrets.sekreto.Sekreto;
 import JAVAPACKAGE.feature.secrets.sekreto.Sekreto.SekretoError;
 import JAVAPACKAGE.feature.secrets.sekreto.Support;
@@ -59,13 +60,22 @@ public final class Boru implements Provider {
       new Boru(
           Support.text(spec.get("command")), Support.text(spec.get("namespace")),
           Support.text(spec.get("home")), Support.text(spec.get("addr")),
-          Support.text(spec.get("token")), Support.text(spec.get("mount"))));
+          Support.text(spec.get("token")), Support.text(spec.get("mount")))
+          .refuse(Support.refuse(spec.get("refuse"))));
   private final String command;
   private final String namespace;
   private final String home;
   private final String addr;
   private final String token;
   private final String mount;
+
+  private Refuse refuse;
+
+  /** Asked before every request this provider sends; see {@link Refuse}. */
+  public Boru refuse(Refuse refuse) {
+    this.refuse = refuse;
+    return this;
+  }
 
   public Boru(String command, String namespace, String home) {
     this(command, namespace, home, null, null, null);
@@ -128,7 +138,7 @@ public final class Boru implements Provider {
     String alias = null == namespace || namespace.isEmpty() ? name : namespace + "/" + name;
     String url = addr + "/v1/" + mount + "/data/" + alias;
 
-    Answer res = fetchjson("GET", url, headers("X-Vault-Token", token), null);
+    Answer res = fetchjson("GET", url, headers("X-Vault-Token", token), null, refuse);
 
     if (404 == res.status) {
       return null;

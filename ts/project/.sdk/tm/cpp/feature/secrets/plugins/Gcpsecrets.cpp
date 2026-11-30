@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (cpp/plugins/Gcpsecrets.cpp)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (cpp/plugins/Gcpsecrets.cpp)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 #include "Gcpsecrets.hpp"
 
@@ -27,8 +27,13 @@ namespace {
 class GcpsecretsProvider : public Provider {
  public:
   GcpsecretsProvider(const std::string& project, const std::string& token,
-                     const std::string& addr, const std::string& metadataaddr)
-      : project_(project), token_(token), addr_(addr), metadataaddr_(metadataaddr) {}
+                     const std::string& addr, const std::string& metadataaddr,
+                     const Refuse& refuse)
+      : project_(project),
+        token_(token),
+        addr_(addr),
+        metadataaddr_(metadataaddr),
+        refuse_(refuse) {}
 
   std::optional<std::string> lookup(const std::string& name) override {
     if (project_.empty()) throw SekretoError("sekreto: gcp: no project");
@@ -46,7 +51,7 @@ class GcpsecretsProvider : public Provider {
     Ordered headers;
     headers.set("authorization", "Bearer " + livetoken_.value_or(""));
 
-    Answer res = fetchjson("GET", url, headers);
+    Answer res = fetchjson("GET", url, headers, std::nullopt, refuse_);
 
     if (404 == res.status) return std::nullopt;
 
@@ -87,7 +92,7 @@ class GcpsecretsProvider : public Provider {
     Ordered headers;
     headers.set("Metadata-Flavor", "Google");
 
-    Answer res = fetchjson("GET", url, headers);
+    Answer res = fetchjson("GET", url, headers, std::nullopt, refuse_);
 
     std::optional<std::string> got = textof(res.body.get("access_token"));
 
@@ -104,6 +109,7 @@ class GcpsecretsProvider : public Provider {
   std::string token_;
   std::string addr_;
   std::string metadataaddr_;
+  Refuse refuse_;
 
   std::optional<std::string> livetoken_;
   double renewat_ = NEVER;
@@ -114,7 +120,7 @@ class GcpsecretsProvider : public Provider {
 Definition gcpsecrets() {
   return providerplugin("gcpsecrets", [](const ProviderSpec& spec) -> std::shared_ptr<Provider> {
     return std::make_shared<GcpsecretsProvider>(spec.project, spec.token, spec.addr,
-                                                 spec.metadataaddr);
+                                                 spec.metadataaddr, spec.refuse);
   });
 }
 

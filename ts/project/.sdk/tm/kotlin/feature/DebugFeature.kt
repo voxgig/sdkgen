@@ -106,7 +106,11 @@ class DebugFeature : BaseFeature("debug", "0.0.1", true) {
 
     val onEntry = this.options?.get("onEntry")
     if (onEntry is Consumer<*>) {
-      (onEntry as Consumer<MutableMap<String, Any?>>).accept(entry)
+      // A failing callback never changes the operation's outcome.
+      try {
+        (onEntry as Consumer<MutableMap<String, Any?>>).accept(entry)
+      } catch (e: Exception) {
+      }
     }
   }
 

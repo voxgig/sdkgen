@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (zig/plugins/azuresecrets.zig)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (zig/plugins/azuresecrets.zig)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 //! Azure Key Vault - a sekreto plugin. Needs HTTPS.
 
@@ -77,7 +77,7 @@ pub const AzureSecretsProvider = struct {
                 .{ .name = "content-type", .value = "application/x-www-form-urlencoded" },
             };
 
-            const res = switch (try httpjson.fetchjson(alloc, self.config.io, .POST, url, &headers, form)) {
+            const res = switch (try httpjson.fetchjson(alloc, self.config.io, .POST, url, &headers, form, self.config.refuse)) {
                 .err => |message| return .{ .err = message },
                 .ok => |got| got,
             };
@@ -106,7 +106,7 @@ pub const AzureSecretsProvider = struct {
 
         const headers = [_]httpjson.Header{.{ .name = "Metadata", .value = "true" }};
 
-        const res = switch (try httpjson.fetchjson(alloc, self.config.io, .GET, url, &headers, null)) {
+        const res = switch (try httpjson.fetchjson(alloc, self.config.io, .GET, url, &headers, null, self.config.refuse)) {
             .err => |message| return .{ .err = message },
             .ok => |got| got,
         };
@@ -170,7 +170,7 @@ pub const AzureSecretsProvider = struct {
         const bearer = try std.fmt.allocPrint(alloc, "Bearer {s}", .{self.livetoken.?});
         const headers = [_]httpjson.Header{.{ .name = "authorization", .value = bearer }};
 
-        const res = switch (try httpjson.fetchjson(alloc, self.config.io, .GET, url, &headers, null)) {
+        const res = switch (try httpjson.fetchjson(alloc, self.config.io, .GET, url, &headers, null, self.config.refuse)) {
             .err => |message| return .{ .err = message },
             .ok => |got| got,
         };

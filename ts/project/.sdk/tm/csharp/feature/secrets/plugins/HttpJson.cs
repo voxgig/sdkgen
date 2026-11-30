@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (csharp/plugins/HttpJson.cs)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (csharp/plugins/HttpJson.cs)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // The shared HTTP-JSON client the plugin provider kinds talk through -
 // bounded, redirect-refusing - and the two small helpers that go with it.
@@ -95,8 +95,15 @@ namespace Voxgig.Sekreto.Plugins
         /// they are decided on status alone.
         /// </summary>
         internal static (int Status, object Body) FetchJson(
-            string method, string url, Dictionary<string, string> headers, string body = null)
+            string method, string url, Dictionary<string, string> headers, string body = null,
+            Refuse refuse = null)
         {
+            Exception refused = refuse?.Invoke(method, url);
+            if (null != refused)
+            {
+                throw refused;
+            }
+
             var request = new HttpRequestMessage(new HttpMethod(method), url);
 
             if (null != body)

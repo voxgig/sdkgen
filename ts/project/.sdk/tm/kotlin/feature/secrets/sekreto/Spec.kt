@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (kotlin/src/Spec.kt)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (kotlin/src/Spec.kt)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // The declarative form of a provider, and the credentials it may carry.
 //
@@ -41,6 +41,15 @@ data class AuthSpec(
     override fun toString(): String =
         "AuthSpec(method=$method, mount=$mount, role=$role, jwtfile=$jwtfile, " +
             "roleid=$roleid, jwt=${setornot(jwt)}, secretid=${setornot(secretid)})"
+}
+
+/**
+ * Asked before each HTTP request a plugin sends, with the method and the
+ * full URL. Null lets the request go; a Throwable refuses it, and is thrown
+ * as it is before anything is opened.
+ */
+fun interface Refuse {
+    fun refuse(method: String, url: String): Throwable?
 }
 
 /** What a credential field reports about itself. */
@@ -126,6 +135,8 @@ data class ProviderSpec(
     val iterations: Int? = null,
     /** minivault: make the vault file if it is not there. */
     val create: Boolean? = null,
+    /** Set by `Sekreto` from its own `refuse`, for every request a plugin sends. */
+    val refuse: Refuse? = null,
 ) {
     /**
      * Printed without its credentials. See AuthSpec.toString: the generated

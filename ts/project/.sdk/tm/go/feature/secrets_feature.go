@@ -184,6 +184,9 @@ func (f *SecretsFeature) Init(ctx *core.Context, options map[string]any) {
 		Providers: specs,
 		Plugins:   plugs,
 		NoCache:   !f.cache,
+		Refuse: func(method string, url string) error {
+			return utility.GetOnlyRefusal(url, method)
+		},
 	})
 	if nil != err {
 		// Init cannot fail the construction the way ts's throwing init
@@ -359,10 +362,10 @@ func (f *SecretsFeature) withrefresh(ctx *core.Context, url string,
 				// exchange error is a symptom.
 				return res, nil
 			}
-			// buy() published the token to the live options under the
-			// feature mutex - the PURCHASING goroutine is the only
-			// writer, so a burst of expired requests cannot race the
-			// map. Waiters use the returned value directly.
+			// buy() held the token in the feature under its mutex -
+			// the PURCHASING goroutine is the only writer, so a burst
+			// of expired requests cannot race it. Waiters use the
+			// returned value directly.
 			token = bought
 		}
 

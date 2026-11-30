@@ -271,6 +271,8 @@ public class SecretsFeature : BaseFeature
                 Providers = specs,
                 Plugins = plugs,
                 Cache = _cache,
+                // A vault provider's own requests meet the GET-only guard too.
+                Refuse = (method, url) => SdkUtility.GetOnlyRefusal(url, method),
             });
         }
         catch (Exception ex)
@@ -328,9 +330,9 @@ public class SecretsFeature : BaseFeature
 
     // NO PreSpec OVERRIDE, deliberately, though the model declares the hook.
     //
-    // The hook is where ts and js resolve, because there they can write the
-    // resolved value into the live options and let the synchronous
-    // prepareAuth read it. csharp writes nothing (see the header), so a
+    // The hook is where ts and js resolve, because there the awaited value
+    // reaches the feature before their synchronous prepareAuth reads it.
+    // csharp's PrepareAuth reads only the options (see the header), so a
     // PreSpec resolution would buy nothing the transport does not already
     // do - and it would COST. A C# hook is `void` and cannot fail an
     // operation, so its failure would have to be swallowed; the transport

@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (c/src/providers.c)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (c/src/providers.c)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 /* What a provider is, what its declarative form looks like, how a provider
  * kind becomes a voxgig/plugin definition - and the four BUILT-IN kinds.
@@ -632,6 +632,7 @@ typedef struct {
   sek_provider **built;
   size_t len;
   size_t cap;
+  sek_refuse refuse;
 } building;
 
 static building SLOT;
@@ -646,6 +647,8 @@ void sek_build_begin(sek_pool *pool) {
 void sek_build_end(void) { BUILDING = NULL; }
 
 sek_pool *sek_build_pool(void) { return NULL == BUILDING ? NULL : BUILDING->pool; }
+
+void sek_build_refuse(const sek_refuse *refuse) { BUILDING->refuse = *refuse; }
 
 /* The provider a definition exported, by the index it exported. Answers
  * NULL for an index no `define` of this construction handed out, which is
@@ -705,6 +708,7 @@ static void provider_define(Inst *inst) {
   sek_err err;
 
   spec = sek_specof(BUILDING->pool, inst_options(inst));
+  spec.refuse = BUILDING->refuse;
 
   err = kind->make(BUILDING->pool, &spec, &made);
 

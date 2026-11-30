@@ -1,9 +1,9 @@
-// VENDORED: @voxgig/sekreto 0.3.0 (typescript/plugins/httpjson.ts)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// VENDORED: @voxgig/sekreto 0.3.1 (typescript/plugins/httpjson.ts)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 /* Copyright (c) 2025 Voxgig Ltd, MIT License */
 
-import { SekretoError } from '../provider/support'
+import { Refuse, SekretoError } from '../provider/support'
 
 const HTTP_TIMEOUT_MS = 10000
 
@@ -14,7 +14,15 @@ export async function fetchjson(
   url: string,
   headers: Record<string, string>,
   body?: string,
+  refuse?: Refuse,
 ): Promise<{ status: number; body: any }> {
+  // Outside the try below: a refusal is the caller's error, never a
+  // "cannot reach".
+  const refused = null == refuse ? undefined : refuse(method, url)
+  if (null != refused) {
+    throw refused
+  }
+
   let res: Response
   try {
     res = await fetch(url, {

@@ -6,6 +6,7 @@ import {
   List, File, Content, Copy, Folder, Fragment, Line, FeatureHook,
   inactiveFeatureExcludes,
   entityConstructorName, entityCollection, goModule, goPackageIdent, pluginExcludes,
+  stationLibrary,
   targetFeatures,
   TEST_CONTROL_EXCLUDE,
   TargetLicense,
@@ -228,6 +229,24 @@ func Test() *${model.const.Name}SDK          { return TestSDK(nil, nil) }
       }
     })
   })
+
+  // A Go import belongs at the top of its file, so the registration is a file
+  // of the root package rather than a fragment appended to the root file.
+  const stationPkg = stationLibrary(model, target.name)
+  if (null != stationPkg) {
+    File({ name: model.name + '_station.' + target.ext }, () => {
+      Fragment({
+        from: Path.normalize(__dirname + '/../../../src/cmp/go/fragment/MainStation.fragment.go'),
+        replace: {
+          ...props.ctx$.stdrep,
+          GOPACKAGE: gopackage,
+          GOMODULE: gomodule,
+          // The station module keeps its Go package in its station directory.
+          '"STATIONPKG"': JSON.stringify(stationPkg + '/station'),
+        }
+      })
+    })
+  }
 
 })
 

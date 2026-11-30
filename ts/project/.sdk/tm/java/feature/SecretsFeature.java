@@ -256,7 +256,9 @@ public class SecretsFeature extends BaseFeature {
       this.sek = new Sekreto(new Sekreto.Options()
           .providers(specs)
           .plugins(plugs)
-          .cache(this.cache));
+          .cache(this.cache)
+          // A vault provider's own requests meet the GET-only guard too.
+          .refuse((method, url) -> Fetcher.getOnlyRefusal(url, method)));
     }
     catch (RuntimeException err) {
       // HELD, NOT RETURNED ON. The gate that reads initerr lives in the

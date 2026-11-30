@@ -215,6 +215,85 @@ async function usableItem(entity) {
 }
 
 
+function pointsOf(client, ref) {
+  return client._rootctx.config.entity?.[ref.entity]?.op?.[ref.op]?.points || []
+}
+
+
+// #ACTION and #ACTNAME: an operation with an action every endpoint carrying
+// it needs a field for, read from the config rather than driven.
+function usableAction() {
+  const probe = makeClient({})
+  for (const cand of candidates(probe)) {
+    const points = pointsOf(probe, cand)
+    const name = points.map((pt) => pt?.select?.$action).find((act) =>
+      'string' === typeof act && '' !== act && points.every((pt) =>
+        act !== pt?.select?.$action || 0 < (pt?.select?.exist?.length || 0)))
+    if (null != name) { return { op: cand, name } }
+  }
+  return undefined
+}
+
+
+// #ALT and #ACCEPT: an operation whose one endpoint declares a response type
+// beside its first, driven as usableOps drives an op.
+async function usableAlt() {
+  const probe = makeClient({})
+  for (const cand of candidates(probe)) {
+    const points = pointsOf(probe, cand)
+    const accept = points[0]?.response?.alternatives?.[0]?.media
+    if (1 !== points.length || 'string' !== typeof accept || '' === accept) { continue }
+    try {
+      await makeClient({})[cand.accessor]()[cand.op]({}, {})
+      return { op: cand, accept }
+    }
+    catch (e) { continue }
+  }
+  return undefined
+}
+
+
+// Each option written #SINK or #FAILSINK becomes a function keeping what it
+// is called with in `sunk`; #FAILSINK then throws.
+function sinks(node, sunk) {
+  if ('#SINK' === node || '#FAILSINK' === node) {
+    return (value) => {
+      sunk.push(value)
+      if ('#FAILSINK' === node) { throw new Error('corpus sink failure') }
+    }
+  }
+  if (Array.isArray(node)) {
+    return node.map((n) => sinks(n, sunk))
+  }
+  if (null != node && 'object' === typeof node) {
+    const out = {}
+    for (const k of Object.keys(node)) {
+      Object.defineProperty(out, k, {
+        value: sinks(node[k], sunk), enumerable: true, writable: true, configurable: true,
+      })
+    }
+    return out
+  }
+  return node
+}
+
+
+// A `refused` case builds no client: construction fails, naming the text.
+function refusal(kase) {
+  let client
+  try {
+    client = makeClient({ feature: sinks(kase.feature, []) })
+  }
+  catch (err) {
+    const msg = String(err?.message ?? err)
+    ok(msg.includes(kase.refused),
+      `${kase.name}: refused with "${msg}", which does not name ${kase.refused}`)
+    return
+  }
+  ok(null == client, `${kase.name}: the client was built, want it refused naming ${kase.refused}`)
+}
+
+
 // A step may wait before its call, may add request headers for its call, may
 // cancel its call `cancel` ms after it starts, and may pass `args` as the
 // operation's first argument. A `stream` step reads the
@@ -375,6 +454,8 @@ describe('FeatureCorpus', () => {
   let ops = []
   let byKey = {}
   let pair
+  let action
+  let alt
 
 
   before(async () => {
@@ -383,7 +464,9 @@ describe('FeatureCorpus', () => {
     byKey = {}
     for (const o of ops) { byKey[o.key] = o }
     pair = await usablePair()
-    for (const o of pair ? [pair.read, pair.write, pair.item] : []) {
+    action = usableAction()
+    alt = await usableAlt()
+    for (const o of [pair?.read, pair?.write, pair?.item, action?.op, alt?.op]) {
       if (null != o) { byKey[o.key] = o }
     }
   })
@@ -457,7 +540,8 @@ describe('FeatureCorpus', () => {
         }
         const other = null == pair ? undefined :
           ops.find((o) => o.entity !== pair.read.entity)
-        const lacking = [['#ITEM', pair?.item], ['#OTHER', other]]
+        const lacking = [['#ITEM', pair?.item], ['#OTHER', other],
+          ['#ACTION', action?.op], ['#ACTNAME', action?.op], ['#ALT', alt?.op], ['#ACCEPT', alt?.op]]
           .find(([tok, op]) => null == op && new RegExp(tok + '\\b').test(JSON.stringify(raw)))
         if (null != lacking) {
           t.diagnostic(`skip "${raw.name}": needs ${lacking[0]}, which this SDK cannot drive`)
@@ -479,15 +563,29 @@ describe('FeatureCorpus', () => {
           if (null != pair.item) { tokens['#ITEM'] = pair.item.key }
           if (null != other) { tokens['#OTHER'] = other.key }
         }
+        if (null != action) {
+          tokens['#ACTION'] = action.op.key
+          tokens['#ACTNAME'] = action.name
+        }
+        if (null != alt) {
+          tokens['#ALT'] = alt.op.key
+          tokens['#ACCEPT'] = alt.accept
+        }
 
         const kase = resolve(raw, tokens)
         ran++
 
         // Every failing case is reported, not only the first.
         try {
+          if (null != kase.refused) {
+            refusal(kase)
+            continue
+          }
+
           const sent = []
           const at = []
-          const client = makeClient(kase, sent, at)
+          const sunk = []
+          const client = makeClient({ res: kase.res, feature: sinks(kase.feature, sunk) }, sent, at)
 
           // A case-level ctrl is one control object every step shares.
           for (const step of (kase.op || [])) {
@@ -514,6 +612,9 @@ describe('FeatureCorpus', () => {
 
           if (null != kase.sent) {
             checkSent(sent, kase.sent, kase.name)
+          }
+          if (null != kase.sink) {
+            subset(sunk, kase.sink, `${kase.name}: sink`)
           }
           subset(client[`_${name}`], kase.out, `${kase.name}: _${name}`)
           deepStrictEqual(shared(), PRISTINE,

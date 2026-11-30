@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (go/plugins/gcpsecrets/gcpsecrets.go)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (go/plugins/gcpsecrets/gcpsecrets.go)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // The gcpsecrets plugin: GCP Secret Manager. Needs HTTPS. A port of
 // typescript/plugins/gcpsecrets.ts.
@@ -23,6 +23,7 @@ type Provider struct {
 	Token        string
 	Addr         string
 	MetadataAddr string
+	Refuse       sekreto.Refuse
 	// A configured token is kept forever; a metadata-server token carries
 	// expires_in and is renewed shortly before it runs out.
 	livetoken string
@@ -53,7 +54,8 @@ func (provider *Provider) login() (string, error) {
 	target := strings.TrimSuffix(provider.metadataaddr(), "/") +
 		"/computeMetadata/v1/instance/service-accounts/default/token"
 
-	status, body, err := httpjson.Get(target, map[string]string{"Metadata-Flavor": "Google"})
+	status, body, err := httpjson.Get(target, map[string]string{"Metadata-Flavor": "Google"},
+		provider.Refuse)
 	if nil != err {
 		return "", err
 	}
@@ -104,7 +106,7 @@ func (provider *Provider) Lookup(name string) (string, bool, error) {
 		"/secrets/" + flat + "/versions/latest:access"
 
 	status, body, err := httpjson.Get(target,
-		map[string]string{"authorization": "Bearer " + provider.livetoken})
+		map[string]string{"authorization": "Bearer " + provider.livetoken}, provider.Refuse)
 	if nil != err {
 		return "", false, err
 	}
@@ -141,5 +143,6 @@ var Plugin = sekreto.ProviderPlugin("gcpsecrets", func(spec *sekreto.ProviderSpe
 		Token:        spec.Token,
 		Addr:         spec.Addr,
 		MetadataAddr: spec.MetadataAddr,
+		Refuse:       spec.Refuse,
 	}, nil
 })

@@ -1,5 +1,5 @@
 ;; VENDORED: @voxgig/struct 0.2.0 (clojure/src/voxgig/struct.clj)
-;; Source: https://github.com/voxgig/struct @ f92879818ed0ae05c9da5e5af734e9f4892ffb6a  [tag: sdk-20261127-1940-0]
+;; Source: https://github.com/voxgig/struct @ 35235a3fca3a6d54b9db0df98366ac0ac33cf1ed  [tag: sdk-20261130-1801-0]
 ;; License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 ;; Copyright (c) 2025-2026 Voxgig Ltd. MIT LICENSE.
 ;;
@@ -58,6 +58,7 @@
 (def ^:const S-FS "/")
 (def ^:const S-KEY "KEY")
 (def ^:const S-VIZ ": ")
+(def ^:const S-FUNCVIZ "<function>")
 
 (def ^:const S-string "string")
 (def ^:const S-number "number")
@@ -516,16 +517,17 @@
     (.toString sb)))
 
 (defn- json-encode
-  "Encode val as JSON. opts: :sort? sort map keys; :indent (nil=compact)."
+  "Encode val as JSON. opts: :sort? sort map keys; :indent (nil=compact);
+  :func what a function value prints as (nil=null)."
   [val opts]
-  (let [{:keys [sort? indent]} opts]
+  (let [{:keys [sort? indent func]} opts]
     (letfn [(enc [v level]
               (cond
                 (nil? v) "null"
                 (jbool? v) (if v "true" "false")
                 (number? v) (num->json v)
                 (string? v) (esc-json-str v)
-                (isfunc v) "null"
+                (isfunc v) (if func (esc-json-str func) "null")
                 (islist v)
                 (let [items (vec v)]
                   (if (empty? items)
@@ -575,7 +577,7 @@
          valstr (if (string? val)
                   val
                   (try
-                    (json-encode val {:sort? true})
+                    (json-encode val {:sort? true :func S-FUNCVIZ})
                     (catch Throwable _ "__STRINGIFY_FAILED__")))
          ;; detect cyclic / failed encode already returns marker via exception only
          valstr (if (string? val) val (clojure.string/replace valstr "\"" ""))

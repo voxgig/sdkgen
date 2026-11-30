@@ -1,5 +1,5 @@
 # VENDORED: @voxgig/sekreto 0.2.0 (python/voxgig_sekreto/sekreto.py)
-# Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+# Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 # License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 # sekreto: one interface for secrets, wherever they live.
 #
@@ -304,6 +304,10 @@ class Sekreto:
         self.catalog = make_catalog(BUILTINS + [_definition(p) for p in opts.get('plugins') or []])
         self.host = make_host({'catalog': self.catalog})
 
+        # Asked before every HTTP request a plugin sends; handed to every
+        # provider built from a spec.
+        self.refuse = opts.get('refuse')
+
         # (store, provider) pairs, in chain order. A provider handed in
         # live is backed by no instance; a spec'd one is an instance of
         # its kind on the host.
@@ -356,7 +360,8 @@ class Sekreto:
             # provider from the spec; `activate` takes the instance live.
             # Nothing is contacted by either: a provider opens nothing
             # until its first lookup.
-            self.host.load(ref, {'options': spec})
+            options = spec if self.refuse is None else dict(spec, refuse=self.refuse)
+            self.host.load(ref, {'options': options})
             self.host.activate(ref)
         except Exception as err:
             raise _unwrap(err) from None

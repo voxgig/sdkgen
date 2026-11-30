@@ -5,6 +5,7 @@ import {
   Folder,
   cmp,
   fact,
+  targetFeatures,
 } from '@voxgig/sdkgen'
 
 
@@ -28,6 +29,7 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
         name: authFact.name,
         basic: authFact.basic,
         prefix: authFact.prefix,
+        secrets: null != targetFeatures(model, target).secrets,
       }))
     })
   })
@@ -42,6 +44,7 @@ type AuthSpec = {
   name: string
   basic: boolean
   prefix: string
+  secrets: boolean
 }
 
 
@@ -87,7 +90,7 @@ OPTION_APIKEY = "apikey"
 ` + (spec.basic ? `OPTION_SECRET = "secret"
 ` : '') + `NOT_FOUND = "__NOTFOUND__"
 
-` + authName('HEADER_AUTH', true) + `
+` + authName('HEADER_AUTH', true) + credentialFn(spec) + `
 def prepare_auth_util(ctx):
     spec = ctx.spec
     if spec is None:
@@ -119,7 +122,7 @@ def prepare_auth_util(ctx):
     if name != HEADER_AUTH:
         headers.pop(HEADER_AUTH, None)
 
-    apikey = vs.getprop(options, OPTION_APIKEY, NOT_FOUND)
+    apikey = ${credentialRead(spec)}
 ` + basicBlock(spec) + `
     if (
         (isinstance(apikey, str) and apikey == NOT_FOUND)
@@ -201,7 +204,7 @@ QUERY_AUTH = ${pystr(spec.name)}
 OPTION_APIKEY = "apikey"
 NOT_FOUND = "__NOTFOUND__"
 
-` + authName('QUERY_AUTH', false) + `
+` + authName('QUERY_AUTH', false) + credentialFn(spec) + `
 def prepare_auth_util(ctx):
     spec = ctx.spec
     if spec is None:
@@ -222,7 +225,7 @@ def prepare_auth_util(ctx):
     if name != QUERY_AUTH:
         query.pop(QUERY_AUTH, None)
 
-    apikey = vs.getprop(options, OPTION_APIKEY, NOT_FOUND)
+    apikey = ${credentialRead(spec)}
 
     if (
         (isinstance(apikey, str) and apikey == NOT_FOUND)
@@ -253,7 +256,7 @@ COOKIE_AUTH = ${pystr(spec.name)}
 OPTION_APIKEY = "apikey"
 NOT_FOUND = "__NOTFOUND__"
 
-` + authName('COOKIE_AUTH', false) + `
+` + authName('COOKIE_AUTH', false) + credentialFn(spec) + `
 def _cookies_without_cred(headers, name):
     """The cookie header minus the named pair, every other cookie untouched."""
     existing = headers.get(COOKIE_HEADER)
@@ -302,7 +305,7 @@ def prepare_auth_util(ctx):
     if name != COOKIE_AUTH:
         _apply_cookie(headers, COOKIE_AUTH, None)
 
-    apikey = vs.getprop(options, OPTION_APIKEY, NOT_FOUND)
+    apikey = ${credentialRead(spec)}
 
     if (
         (isinstance(apikey, str) and apikey == NOT_FOUND)
@@ -332,6 +335,26 @@ def _auth_name(options):
     if isinstance(name, str) and name != "":
         return ${header ? 'name.lower()' : 'name'}
     return ${declared}
+
+`
+}
+
+
+function credentialRead(spec: AuthSpec): string {
+  return spec.secrets ? '_credential(ctx.client, options)' :
+    'vs.getprop(options, OPTION_APIKEY, NOT_FOUND)'
+}
+
+
+function credentialFn(spec: AuthSpec): string {
+  return !spec.secrets ? '' : `
+def _credential(client, options):
+    """What the secrets feature resolved or bought, else what the caller set."""
+    secrets = getattr(client, "_secrets", None)
+    held = None if secrets is None else secrets.credential()
+    if isinstance(held, str) and "" != held:
+        return held
+    return vs.getprop(options, OPTION_APIKEY, NOT_FOUND)
 
 `
 }

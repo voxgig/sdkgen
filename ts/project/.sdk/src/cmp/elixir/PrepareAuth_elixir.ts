@@ -34,8 +34,7 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
         name: authFact.name,
         basic: authFact.basic,
         // Read so the resolution is visible at generation time even though
-        // the emitted code takes the prefix from options at runtime (the
-        // secrets feature rewrites it there).
+        // the emitted code takes the prefix from options at runtime.
         prefix: authFact.prefix,
       }))
     })
@@ -238,10 +237,11 @@ function helpers(spec: AuthSpec): string {
 
 `
 
-  const optsMap = authName + `  # The client's options as a MAP, cloned. The clone is load-bearing: the
-  # secrets feature rewrites options.apikey on the live client, and
-  # prepare_auth must read a snapshot rather than the node the feature is
-  # mutating. Same body as ${spec.Name}.Utility's own private opts_map/1.
+  const optsMap = authName + `  # The client's options as a MAP, cloned. Same body as
+  # ${spec.Name}.Utility's own private opts_map/1. The secrets feature
+  # never writes these options: it holds the credential it resolves or
+  # buys, and its transport wrapper writes that into the request's
+  # credential header after prepare_auth has run.
   defp opts_map(client) do
     o = S.clone(S.getprop(client, "options"))
     if S.ismap(o), do: o, else: S.jm([])
