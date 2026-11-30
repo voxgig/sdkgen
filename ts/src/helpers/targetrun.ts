@@ -42,29 +42,6 @@ function ownerTarget(spec: any, targets: Set<string>): string | undefined {
 }
 
 
-// jostraca consults the filter of a node's parent before it defines a child,
-// so every node gets a gate that only a project node applies.
-const Steer = JostracaModule.cmp(function Steer(props: any) {
-  const { ctx$, gate } = props
-  if (!gate.callsites) {
-    ctx$.debug = undefined
-  }
-  let current = ctx$.node
-  Object.defineProperty(ctx$, 'node', {
-    configurable: true,
-    enumerable: true,
-    get: () => current,
-    set: (node: any) => {
-      if (null != node && 'object' === typeof node &&
-        !Object.prototype.hasOwnProperty.call(node, 'filter')) {
-        node.filter = (spec: any) => 'project' !== node.kind || admit(gate, spec)
-      }
-      current = node
-    },
-  })
-})
-
-
 function admit(gate: Gate, spec: any): boolean {
   gate.seen = true
   const owner = ownerTarget(spec, gate.targets)
@@ -149,8 +126,12 @@ async function generateByTarget(spec: {
 // Its own frame, so nothing of the pass's tree outlives it on the caller's.
 async function runPass(spec: any, gate: Gate, take: (jres: any, root: any) => void) {
   const holder: { root?: any } = {}
-  const jres = await spec.jostraca.generate(spec.jopts, async () => {
-    Steer({ gate })
+  const jres = await spec.jostraca.generate({
+    ...spec.jopts,
+    debug: gate.callsites,
+    // Each Project asks this about each component it defines directly.
+    cmp: { ...spec.jopts.cmp, Project: { filter: (call: any) => admit(gate, call) } },
+  }, async () => {
     await spec.define()
     Keep({ holder })
   })
