@@ -91,6 +91,36 @@ def to_bytes(value):
     return item_text(value).encode("utf-8")
 
 
+_MAXDEPTH = 32
+
+
+# The path of the first source in a value, or None.
+def _source_at(value, path, depth, seen):
+    if value is None or _MAXDEPTH <= depth or id(value) in seen:
+        return None
+    if is_source(value):
+        return path
+    if is_bytes(value) or is_stream(value) or isinstance(value, str):
+        return None
+    if isinstance(value, dict):
+        entries = [(str(k), v) for k, v in value.items()]
+    elif isinstance(value, (list, tuple)):
+        entries = [(str(i), v) for i, v in enumerate(value)]
+    else:
+        return None
+    seen = seen | {id(value)}
+    for key, item in entries:
+        found = _source_at(item, key if "" == path else path + "." + key, depth + 1, seen)
+        if found is not None:
+            return found
+    return None
+
+
+# The dotted path of the first source anywhere in a value, or None.
+def source_at(value):
+    return _source_at(value, "", 0, frozenset())
+
+
 # The one source core builds: bytes, or a string's UTF-8.
 class BinaryMaker:
     def bytes(self, data, opts=None):

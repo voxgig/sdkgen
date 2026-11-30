@@ -4,6 +4,7 @@ from __future__ import annotations
 import time
 
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
+from projectname_sdk.utility.transfer import transfer_moved
 from projectname_sdk.utility.op_key import op_action
 
 
@@ -81,6 +82,10 @@ class ProjectNameAuditFeature(ProjectNameBaseFeature):
         action = op_action(ctx)
         if action is not None:
             entry["action"] = action
+        moved = transfer_moved(ctx)
+        if moved is not None:
+            entry["slot"] = moved["slot"]
+            entry["bytes"] = moved["bytes"]
         record = ctx.utility.clean(ctx, entry)
 
         records = self.client._audit["records"]

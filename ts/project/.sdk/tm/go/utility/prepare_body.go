@@ -22,7 +22,7 @@ func prepareBodyUtil(ctx *core.Context) any {
 					return &core.BodyPlan{Parts: []any{src}, Type: src.SourceType()}
 				}
 			}
-			return rawBody(ctx.Sources)
+			return rawBody(ctx, ctx.Sources)
 		}
 		body := ctx.Utility.TransformRequest(ctx)
 		if _, failed := body.(error); failed {

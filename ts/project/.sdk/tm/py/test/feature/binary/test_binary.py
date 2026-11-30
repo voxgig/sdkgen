@@ -6,6 +6,7 @@
 # client's own config, so no case names an entity.
 
 import base64
+import gc
 import gzip
 import hashlib
 import http.server
@@ -15,6 +16,7 @@ import os
 import re
 import tempfile
 import threading
+import weakref
 from urllib.parse import quote
 
 import pytest
@@ -146,6 +148,23 @@ def _short_fetch(fullurl, fetchdef):
         "headers": {k.lower(): v for k, v in res.headers.items()},
         "stream": io.BytesIO(body[:-1]),
     }, None
+
+
+# A transport that keeps each fetch definition it is handed, then sends it.
+class _Recording:
+    def __init__(self):
+        self.defs = []
+
+    def fetch(self, fullurl, fetchdef):
+        self.defs.append(fetchdef)
+        body = fetchdef.get("body")
+        if callable(getattr(body, "read", None)):
+            body = b"".join(iter(lambda: body.read(65536), b""))
+        res = requests.request(fetchdef.get("method", "GET"), fullurl, data=body,
+                               headers={k: str(v) for k, v in (fetchdef.get("headers") or {}).items()})
+        return {"status": res.status_code, "statusText": res.reason,
+                "headers": {k.lower(): v for k, v in res.headers.items()},
+                "json": lambda: res.json(), "body": res.text}, None
 
 
 def _label(slot):
@@ -415,6 +434,36 @@ def _write_cases(slot):
             return fn
         return wrap
 
+    @add("info() outlives a collection, belongs to its entity, and a finished record is not kept")
+    def _(net):
+        seen = []
+
+        def answer(_url, fetchdef):
+            seen.append(weakref.ref(fetchdef["transfer"]))
+            return {"status": 200, "statusText": "OK",
+                    "headers": {"etag": '"v9"', "content-type": "application/json"},
+                    "json": lambda: {"id": "p1"}, "body": '{"id":"p1"}'}, None
+
+        sdk = _client(net.base, None, {"system": {"fetch": answer}})
+        _ent, h = _handle(sdk, slot)
+        h.put(sdk.binary.bytes(content))
+        gc.collect()
+        assert '"v9"' == h.info()["etag"]
+        assert seen and seen[0]() is None, "the transfer record is still retained"
+        _other, fresh = _handle(sdk, slot)
+        assert fresh.info() is None
+        # An entity made where a collected one was, at the same id(), has no info of its own.
+        _ent2, h2 = _handle(sdk, slot)
+        h2.put(sdk.binary.bytes(content))
+        gone = id(_ent2)
+        del _ent2, h2
+        gc.collect()
+        for _ in range(50):
+            ent3, h3 = _handle(sdk, slot)
+            if id(ent3) == gone:
+                assert h3.info() is None
+                break
+
     @add("put() sends bytes and answers the entity")
     def _(net):
         sdk = _client(net.base)
@@ -483,6 +532,21 @@ def _write_cases(slot):
                 {"result": err.result, "spec": err.spec}, default=str)
             assert _label(slot) not in text, text
             assert "secret-name" not in text, text
+
+        @add("a file upload is marked a transfer, with a reopen for another attempt")
+        def _(net):
+            file = os.path.join(_tmpdir(), "up.bin")
+            with open(file, "wb") as f:
+                f.write(content)
+            rec = _Recording()
+            sdk = _client(net.base, None, {"system": {"fetch": rec.fetch}})
+            _ent, h = _handle(sdk, slot)
+            h.put(sdk.binary.path(file))
+            sent = rec.defs[0]
+            assert "write" == sent["transfer"]["direction"]
+            assert callable(sent.get("reopen"))
+            again = sent["reopen"]()
+            assert content == b"".join(iter(lambda: again.read(65536), b""))
     else:
         @add("binary.path() names the fs plugin")
         def _(net):
@@ -498,6 +562,35 @@ def _write_cases(slot):
             h.put(src)
             assert content == net.arrivals[0]["body"]
             _refused(lambda: h.put(src), "binary_source_spent")
+
+        @add("a streamed upload is marked a transfer, with no reopen")
+        def _(net):
+            rec = _Recording()
+            sdk = _client(net.base, None, {"system": {"fetch": rec.fetch}})
+            _ent, h = _handle(sdk, slot)
+            h.put(sdk.binary.stream(iter([content])))
+            sent = rec.defs[0]
+            assert "write" == sent["transfer"]["direction"] and slot["slot"] == sent["transfer"]["slot"]
+            assert "reopen" not in sent
+
+        @add("a stream source past maxBuffer still moves, unbuffered")
+        def _(net):
+            sdk = _client(net.base, None, {"maxBuffer": 1024})
+            _ent, h = _handle(sdk, slot)
+            h.put(sdk.binary.stream(bytes([i & 255]) * 512 for i in range(64)))
+            body = net.arrivals[0]["body"]
+            assert 64 * 512 == len(body) and 63 == body[-1]
+
+        @add("a source that fails mid-send under its transfer limits reports its own error")
+        def _(net):
+            sdk = _client(net.base, {"idle": 5000, "connect": 5000})
+            _ent, h = _handle(sdk, slot)
+
+            def broken():
+                yield bytes(65536)
+                raise RuntimeError("the source broke mid-send")
+            err = _refused(lambda: h.put(sdk.binary.stream(broken())))
+            assert "the source broke mid-send" in str(err), str(err)
     else:
         @add("binary.stream() names the stream plugin")
         def _(net):
@@ -569,11 +662,19 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         if "chunked" == (self.headers.get("transfer-encoding") or "").lower():
             body = b""
             while True:
-                size = int(self.rfile.readline().strip() or b"0", 16)
+                line = self.rfile.readline()
+                # A request its client abandoned mid-body is not an arrival,
+                # and may end after the next case has begun.
+                if not line:
+                    return
+                size = int(line.strip() or b"0", 16)
                 if 0 == size:
                     self.rfile.readline()
                     break
-                body += self.rfile.read(size)
+                chunk = self.rfile.read(size)
+                if len(chunk) < size:
+                    return
+                body += chunk
                 self.rfile.readline()
         else:
             body = self.rfile.read(length) if 0 < length else b""
@@ -682,4 +783,142 @@ def test_binary(net, name, run):
         run(net)
     except BaseException:
         RAN["failed"] += 1
+        raise
+
+
+STORE_SIZE = 1000
+STORE = {"ran": 0, "failed": 0}
+
+
+def _store_seed(slot):
+    return bytes((i * 13 + len(slot["slot"])) & 255 for i in range(STORE_SIZE))
+
+
+# A test client whose slot holds the seed, served as the point declares.
+def _store_client(slot, extra=None):
+    media = (slot["point"].get("response") or {}).get("media") or \
+        (slot["point"].get("body") or {}).get("media") or "application/octet-stream"
+    seed = dict({"data": list(_store_seed(slot)), "type": media}, **(extra or {}))
+    return ProjectNameSDK.test({
+        "entity": {slot["entity"]: {"p1": _params(slot["point"])}},
+        "binary": {slot["entity"]: {"p1": {slot["slot"] or "$body": seed}}},
+    }, {"feature": {"binary": {"active": True}}})
+
+
+def _store_cases():
+    out = []
+
+    def add(slot, name):
+        def wrap(fn):
+            out.append((slot["entity"] + ":" + (slot["slot"] or "(unnamed)") + ": " + name, fn))
+            return fn
+        return wrap
+
+    for slot in FOUND["read"]:
+        @add(slot, "bytes() reads the seeded slot, verified where it can be")
+        def _(slot=slot):
+            _ent, h = _handle(_store_client(slot), slot)
+            assert _store_seed(slot) == h.bytes()
+            info = h.info()
+            assert STORE_SIZE == info["size"] and 34 == len(info["etag"])
+            assert has("digest") == (info.get("digest") or {}).get("verified")
+
+        @add(slot, "bytes() reads a range of each form")
+        def _(slot=slot):
+            _ent, h = _handle(_store_client(slot), slot)
+            assert _store_seed(slot)[10:15] == h.bytes({"range": {"start": 10, "length": 5}})
+            assert {"start": 10, "end": 14, "total": STORE_SIZE} == h.info()["range"]
+            assert _store_seed(slot)[-4:] == h.bytes({"range": {"last": 4}})
+
+        @add(slot, "ifMatch reads the version named, and refuses another")
+        def _(slot=slot):
+            _ent, h = _handle(_store_client(slot), slot)
+            h.bytes()
+            assert _store_seed(slot) == h.bytes({"ifMatch": h.info()["etag"]})
+            assert 412 == _refused(lambda: h.bytes({"ifMatch": '"other"'})).status
+
+        @add(slot, "a seeded digest that does not match fails closed")
+        def _(slot=slot):
+            _ent, h = _handle(_store_client(slot, {"digest": _sha("sha-256", b"not the content")}), slot)
+            if has("digest"):
+                _refused(lambda: h.bytes(), "binary_digest_mismatch")
+            else:
+                h.bytes()
+                assert False is h.info()["digest"]["verified"]
+
+        if has("stream"):
+            @add(slot, "stream() and pipe() read the slot")
+            def _(slot=slot):
+                _ent, h = _handle(_store_client(slot), slot)
+                assert _store_seed(slot) == b"".join(h.stream())
+                into = io.BytesIO()
+                h.pipe(into)
+                assert _store_seed(slot) == into.getvalue()
+
+        if has("fs"):
+            @add(slot, "save() writes the slot to a file")
+            def _(slot=slot):
+                ent, h = _handle(_store_client(slot), slot)
+                file = os.path.join(_tmpdir(), "saved.bin")
+                assert h.save(file) is ent
+                with open(file, "rb") as f:
+                    assert _store_seed(slot) == f.read()
+
+    for slot in FOUND["write"]:
+        read = next((r for r in FOUND["read"] if r["entity"] == slot["entity"] and
+                     r["slot"] == slot["slot"]), None)
+        if read is None:
+            continue
+        content = ("stored\u0000\u00ff" + slot["slot"]).encode("latin-1")
+
+        @add(slot, "put() stores what bytes() then reads, under its conditions")
+        def _(slot=slot, read=read, content=content):
+            sdk = _store_client(read)
+            _ent, h = _handle(sdk, slot)
+            assert 412 == _refused(lambda: h.put(sdk.binary.bytes(content), {"ifMatch": '"other"'})).status
+            assert 412 == _refused(lambda: h.put(sdk.binary.bytes(content), {"ifNoneMatch": "*"})).status
+            h.bytes()
+            before = h.info()["etag"]
+            h.put(sdk.binary.bytes(content), {"ifMatch": before})
+            assert before != h.info()["etag"]
+            assert content == h.bytes()
+
+        if has("digest"):
+            @add(slot, "put() with a digest is checked by the store")
+            def _(slot=slot, read=read, content=content):
+                sdk = _store_client(read)
+                _ent, h = _handle(sdk, slot)
+                h.put(sdk.binary.bytes(content), {"digest": "sha-256"})
+                assert content == h.bytes()
+
+        if has("stream"):
+            @add(slot, "put() of a stream source stores it whole")
+            def _(slot=slot, read=read, content=content):
+                sdk = _store_client(read)
+                _ent, h = _handle(sdk, slot)
+                h.put(sdk.binary.stream(iter([content[:3], content[3:]])))
+                assert content == h.bytes()
+    return out
+
+
+STORE_CASES = _store_cases()
+
+
+@pytest.fixture(scope="module")
+def store():
+    yield STORE
+    print("binary: store ran " + str(STORE["ran"]) + " case(s), " + str(STORE["failed"]) + " failed")
+
+
+def test_this_sdk_has_a_slot_to_store():
+    assert 0 < len(STORE_CASES), "no binary slot was found"
+
+
+@pytest.mark.parametrize("name,run", STORE_CASES, ids=[c[0] for c in STORE_CASES])
+def test_binary_store(store, name, run):
+    store["ran"] += 1
+    try:
+        run()
+    except BaseException:
+        store["failed"] += 1
         raise

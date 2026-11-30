@@ -19,6 +19,8 @@ type EntyClass struct {
 	match   map[string]any
 	entctx  *core.Context
 	deleted bool
+	// What the last transfer of each binary slot recorded.
+	binaryInfo map[string]map[string]any
 }
 
 func NewEntyClass(client *core.ProjectNameSDK, entopts map[string]any) *EntyClass {
@@ -82,6 +84,17 @@ func (e *EntyClass) MarkDeleted() {
 }
 
 
+func (e *EntyClass) BinaryInfo(slot string) map[string]any {
+	return e.binaryInfo[slot]
+}
+
+func (e *EntyClass) SetBinaryInfo(slot string, info map[string]any) {
+	if nil == e.binaryInfo {
+		e.binaryInfo = map[string]map[string]any{}
+	}
+	e.binaryInfo[slot] = info
+}
+
 // Deleted reports whether a remove has marked this instance deleted.
 func (e *EntyClass) Deleted() bool {
 	return e.deleted
@@ -98,8 +111,15 @@ func (e *EntyClass) Make() core.Entity {
 
 // #BinarySlot
 
+// A record never holds a binary source: setting one panics with the SDK's
+// binary_source_refused, Go's form of the throw, and leaves the record as it was.
 func (e *EntyClass) Data(args ...any) any {
 	if len(args) > 0 && args[0] != nil {
+		if at, found := core.SourceAt(args[0]); found {
+			panic(e.entctx.MakeError("binary_source_refused", "A binary source was passed to "+
+				"Data() in \""+at+"\": a record never holds one. Send it with the operation that "+
+				"declares the field, or with entity.Binary(slot).Put()."))
+		}
 		e.data = vs.Clone(args[0])
 		e.utility.FeatureHook(e.entctx, "SetData")
 	}

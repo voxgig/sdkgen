@@ -1,6 +1,8 @@
 package feature
 
 import (
+	"fmt"
+	"io"
 	"sort"
 	"strings"
 
@@ -70,7 +72,9 @@ func (f *ValidateFeature) PreSpec(ctx *core.Context) {
 		return
 	}
 
-	errs := f.check(ctx, f.payload(ctx, opname), opspec, "request")
+	payload := f.payload(ctx, opname)
+	checked, contenterrs := liftedContent(ctx, opspec, payload)
+	errs := f.check(ctx, payload, checked, "request", contenterrs)
 	if 0 == len(errs) || "report" == f.mode {
 		return
 	}
@@ -116,7 +120,7 @@ func (f *ValidateFeature) PreDone(ctx *core.Context) {
 		// answered `42` where the entity's spec wants a record must not pass
 		// this feature silently - struct rejects it with the field it could
 		// not find.
-		errs = append(errs, f.check(ctx, validateUnwrap(record), dataspec, "response")...)
+		errs = append(errs, f.check(ctx, validateUnwrap(record), dataspec, "response", nil)...)
 	}
 
 	if 0 == len(errs) || "report" == f.mode {
@@ -177,7 +181,7 @@ func (f *ValidateFeature) entitySpec(ctx *core.Context) map[string]any {
 }
 
 func (f *ValidateFeature) check(
-	ctx *core.Context, data any, spec any, direction string,
+	ctx *core.Context, data any, spec any, direction string, prior []string,
 ) []string {
 	collect := vs.ListRefCreate[any]()
 
@@ -189,7 +193,7 @@ func (f *ValidateFeature) check(
 		collect.Append(err.Error())
 	}
 
-	errs := []string{}
+	errs := append([]string{}, prior...)
 	for _, e := range collect.List {
 		if s, ok := e.(string); ok {
 			errs = append(errs, s)
@@ -280,3 +284,63 @@ func validateClose(node any) any {
 
 // Built rather than written, so the backticks cannot be lost in an edit.
 var validateOpenKey = string(rune(96)) + "$OPEN" + string(rune(96))
+
+// A binary field's value was lifted out of the data before this hook: it is
+// checked as file content and described in the payload, never typed as text.
+func liftedContent(ctx *core.Context, opspec any, payload map[string]any) (any, []string) {
+	names := []string{}
+	for name := range ctx.Sources {
+		if "$body" != name {
+			names = append(names, name)
+		}
+	}
+	if 0 == len(names) {
+		return opspec, nil
+	}
+	sort.Strings(names)
+	spec := map[string]any{}
+	if given, ok := opspec.(map[string]any); ok {
+		for k, v := range given {
+			spec[k] = v
+		}
+	}
+	errs := []string{}
+	for _, name := range names {
+		desc, ok := describeContent(ctx.Sources[name])
+		if !ok {
+			errs = append(errs, "Expected field "+name+" to be file content (a binary source, "+
+				"bytes or a string), but found "+fmt.Sprintf("%T", ctx.Sources[name])+".")
+		}
+		spec[name] = "`$ANY`"
+		payload[name] = desc
+	}
+	return spec, errs
+}
+
+func describeContent(value any) (any, bool) {
+	switch v := value.(type) {
+	case []any:
+		items := []any{}
+		for _, item := range v {
+			if nil == item {
+				continue
+			}
+			desc, ok := describeContent(item)
+			if !ok {
+				return nil, false
+			}
+			items = append(items, desc)
+		}
+		return items, true
+	case []byte:
+		return map[string]any{"binary$": "bytes", "size": len(v)}, true
+	case string:
+		return map[string]any{"binary$": "bytes", "size": len(v)}, true
+	case io.Reader:
+		return map[string]any{"binary$": "stream"}, true
+	}
+	if src, ok := core.AsAnySource(value); ok {
+		return core.DescribeSource(src), true
+	}
+	return nil, false
+}

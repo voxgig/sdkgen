@@ -4,9 +4,14 @@
 # entity operation against a local listener that decodes what arrives. The
 # cases come from the client's own config, so no case names an entity.
 
+import base64
+import hashlib
 import http.server
+import io
+import json
 import re
 import threading
+import time
 from urllib.parse import unquote_to_bytes
 
 import pytest
@@ -183,6 +188,23 @@ def _cases():
                     kind = "binary" if rb.get("binary") is True else "text"
                     out.append((label + " sends a raw " + kind + " body", run))
 
+                    def run(client, net, accessor=accessor, opname=opname, point=point):
+                        bounded = ProjectNameSDK({"base": client.options_map().get("base"),
+                                                  "maxBuffer": 1024})
+                        net.answer("application/json", b'{"id":"p1"}')
+                        ent = getattr(bounded, accessor)()
+                        ent.data_set(_params(point))
+                        stream = _Counting(64)
+                        with pytest.raises(Exception) as refused:
+                            _op(ent, opname, {**_params(point), **_select(point), "$body": stream})
+                        assert "binary_too_large" == getattr(refused.value, "code", None)
+                        assert "client.binary.stream(" in str(refused.value)
+                        assert stream.reads <= 4 and stream.closed
+                        assert 0 == len(net.arrivals)
+                        _op(ent, opname, {**_params(point), **_select(point), "$body": _Counting(2)})
+                        assert 1024 == len(net.arrived()["body"])
+                    out.append((label + " refuses a bare stream past maxBuffer, read no further", run))
+
                 if "raw" == rs.get("kind") and "load" == opname:
                     def run(client, net, accessor=accessor, point=point, rs=rs, label=label):
                         ent = getattr(client, accessor)()
@@ -203,7 +225,234 @@ def _cases():
                             assert ent.data_get().get("$body") == "café " + label
                     kind = "binary" if rs.get("binary") is True else "text"
                     out.append((label + " reads a raw " + kind + " body", run))
+    return out + _store_cases(acc, entities)
+
+
+# A bare caller stream, handed out 512 bytes a read.
+class _Counting:
+    def __init__(self, chunks):
+        self.left = chunks
+        self.reads = 0
+        self.closed = False
+
+    def read(self, _size=-1):
+        self.reads += 1
+        if 0 == self.left:
+            return b""
+        self.left -= 1
+        return bytes(512)
+
+    def close(self):
+        self.closed = True
+
+
+def _offline(ename, accessor, point, seeds=None):
+    testopts = {"entity": {ename: {"p1": _params(point)}}}
+    if seeds is not None:
+        testopts["binary"] = {ename: {"p1": seeds}}
+    client = ProjectNameSDK.test(testopts)
+    ent = getattr(client, accessor)()
+    ent.data_set(_params(point))
+    ent.match_set(_params(point))
+    return client, ent
+
+
+def _binary(ent, slot):
+    return ent.binary(*([] if "" == slot else [slot]))
+
+
+def _store(client):
+    feature = next(f for f in client.features if "test" == getattr(f, "name", None))
+    return feature
+
+
+def _write_point(ops, slot):
+    for opname in ("update", "patch", "create"):
+        for point in (ops.get(opname) or {}).get("points") or []:
+            rb = point.get("body") or {}
+            if "raw" == rb.get("kind") and rb.get("binary") is True and slot == (_action(point) or ""):
+                return opname, point
+    return None, None
+
+
+# The test feature's byte store, offline: the record never holds a slot's
+# bytes, and a slot is read back as it was written.
+def _store_cases(acc, entities):
+    out = []
+    for ename in sorted(entities):
+        accessor = acc.get(ename)
+        if accessor is None:
+            continue
+        ops = entities[ename].get("op") or {}
+        reads = {}
+        for point in (ops.get("load") or {}).get("points") or []:
+            rs = point.get("response") or {}
+            if "raw" == rs.get("kind") and rs.get("binary") is True:
+                reads[_action(point) or ""] = point
+
+        if reads:
+            def run(client, net, accessor=accessor):
+                ent = getattr(client, accessor)()
+                ent.data_set({"title": "kept"})
+                with pytest.raises(Exception) as refused:
+                    ent.data_set({"title": "lost", "meta": {"file": client.binary.bytes(b"x")}})
+                assert "binary_source_refused" == getattr(refused.value, "code", None)
+                assert "meta.file" in str(refused.value)
+                assert {"title": "kept"} == ent.data_get()
+            out.append((ename + ": data_set() refuses a binary source, and keeps the record it had", run))
+
+        for slot in sorted(reads):
+            point = reads[slot]
+
+            def run(client, net, ename=ename, accessor=accessor, point=point, slot=slot):
+                _c, ent = _offline(ename, accessor, point)
+                with pytest.raises(Exception) as missing:
+                    _binary(ent, slot).bytes()
+                assert 404 == getattr(missing.value, "status", None)
+                _c, seeded = _offline(ename, accessor, point, {slot or "$body": {
+                    "data": "seed\u0000" + slot, "type": (point.get("response") or {}).get("media")}})
+                assert ("seed\u0000" + slot).encode("utf-8") == _binary(seeded, slot).bytes()
+            out.append((ename + ': slot "' + slot + '" never written answers 404, and a seeded one its bytes', run))
+
+            opname, wpoint = _write_point(ops, slot)
+            if wpoint is None:
+                continue
+
+            def run(client, net, ename=ename, accessor=accessor, point=wpoint, slot=slot):
+                tclient, ent = _offline(ename, accessor, point)
+                data = _content("offline " + slot)
+                got = _binary(ent, slot).put(tclient.binary.bytes(
+                    data, {"type": (point.get("body") or {}).get("media")}))
+                assert got is ent
+                assert data == _binary(ent, slot).bytes()
+                assert "offline" not in json.dumps(ent.data_get(), default=str)
+                desc = _store(tclient).slots()[ename]["p1"][slot]
+                assert ["etag", "size", "type"] == sorted(desc) and len(data) == desc["size"]
+            out.append((ename + "." + opname + ': slot "' + slot + '" round-trips offline, outside the record', run))
+
+            def run(client, net, ename=ename, accessor=accessor, rpoint=point, wpoint=wpoint, slot=slot):
+                _mock_table(ename, accessor, slot, rpoint, wpoint)
+            out.append((ename + ': slot "' + slot + '" answers each range and condition at the mock transport', run))
+
+        for point in (ops.get("create") or {}).get("points") or []:
+            rb = point.get("body") or {}
+            if "multipart" != rb.get("kind"):
+                continue
+
+            def run(client, net, ename=ename, accessor=accessor, point=point):
+                tclient = ProjectNameSDK.test({"entity": {ename: {}}})
+                with pytest.raises(Exception) as refused:
+                    getattr(tclient, accessor)().create(
+                        {**_params(point), **_select(point), "title": tclient.binary.bytes(b"x")})
+                assert "binary_source_refused" == getattr(refused.value, "code", None)
+                assert '"title"' in str(refused.value)
+            out.append((ename + ".create: a source in a field that is not binary is refused before validate", run))
+
+            def run(client, net, accessor=accessor, point=point):
+                ent = getattr(ProjectNameSDK.test(), accessor)()
+                ent.create({**_params(point), **_select(point), "title": "kept"})
+                ent.load({"id": ent.data_get()["id"]})
+                assert "kept" == ent.data_get().get("title")
+            out.append((ename + ".create: a record created where nothing was seeded is kept", run))
+
+            for field in rb.get("fields") or []:
+                name = field.get("name")
+                if field.get("binary") is not True or name not in reads:
+                    continue
+
+                def run(client, net, ename=ename, accessor=accessor, point=point, name=name,
+                        field=field, readpoint=reads[name]):
+                    tclient = ProjectNameSDK.test({"entity": {ename: {}}})
+                    data = _content("part " + name)
+                    ent = getattr(tclient, accessor)()
+                    ent.create({**_params(point), **_select(point),
+                                name: tclient.binary.bytes(data, {"type": field.get("media")})})
+                    made = ent.data_get()
+                    assert "part " not in json.dumps(made, default=str)
+                    ent.match_set({p: made.get(p, made.get("id")) for p in _params(readpoint)})
+                    assert data == _binary(ent, name).bytes()
+                out.append((ename + '.create: multipart field "' + name + '" fills its slot offline', run))
     return out
+
+
+def _sha256(data):
+    return "sha-256=:" + base64.b64encode(hashlib.sha256(data).digest()).decode("ascii") + ":"
+
+
+# The test feature's byte store, asked directly at the mock transport.
+def _mock_table(ename, accessor, slot, readpoint, writepoint):
+    key = slot or "$body"
+    client = ProjectNameSDK.test({
+        "entity": {ename: {"p1": _params(readpoint), "p2": {}}},
+        "binary": {ename: {"p1": {key: {"data": "0123456789", "type": "text/plain"}}}},
+    })
+    utility = client.get_utility()
+
+    def ask(method, headers=None, body=None, rid="p1"):
+        opname, point = ("load", readpoint) if "GET" == method else ("update", writepoint)
+        match = {param: rid for param in _params(point)}
+        ctx = utility.make_context({"opname": opname, "ctrl": {}, "reqmatch": match,
+                                    "reqdata": match, "entity": getattr(client, accessor)()},
+                                   client.get_root_ctx())
+        ctx.point = point
+        fetchdef = {"method": method, "headers": dict(headers or {})}
+        if body is not None:
+            fetchdef["body"] = body
+        res, err = utility.fetcher(ctx, "http://mock.test/", fetchdef)
+        assert err is None, err
+        return res
+
+    def check(method, status, headers=None, body=None, rid="p1", want=None, tags=None):
+        res = ask(method, headers, body, rid)
+        assert status == res["status"], (method, headers, res["status"])
+        for name, value in (tags or {}).items():
+            assert value == str((res.get("headers") or {}).get(name)), (method, headers, name, res)
+        if "GET" == method and 200 <= status < 300:
+            assert want == res["body"].read(), (headers, want)
+        return res
+
+    first = check("GET", 200, want=b"0123456789", tags={
+        "content-length": "10", "accept-ranges": "bytes", "content-type": "text/plain",
+        "repr-digest": _sha256(b"0123456789")})
+    etag = first["headers"]["etag"]
+    assert 34 == len(etag) and etag.startswith('"')
+    whole = b"0123456789"
+    for headers, status, want, tags in [
+        ({"range": "bytes=2-4"}, 206, b"234", {"content-range": "bytes 2-4/10", "content-length": "3"}),
+        ({"range": "bytes=7-"}, 206, b"789", {"content-range": "bytes 7-9/10"}),
+        ({"range": "bytes=-3"}, 206, b"789", {"content-range": "bytes 7-9/10"}),
+        ({"range": "bytes=8-20"}, 206, b"89", {"content-range": "bytes 8-9/10"}),
+        ({"range": "bytes=-20"}, 206, whole, {"content-range": "bytes 0-9/10"}),
+        ({"range": "bytes=10-"}, 416, None, {"content-range": "bytes */10"}),
+        ({"range": "bytes=-0"}, 416, None, {"content-range": "bytes */10"}),
+        ({"range": "bytes=4-2"}, 200, whole, {"content-length": "10"}),
+        ({"range": "bytes=0-1,4-5"}, 200, whole, {"content-length": "10"}),
+        ({"if-none-match": etag}, 304, None, {"etag": etag}),
+        ({"if-none-match": '"other", W/' + etag}, 304, None, None),
+        ({"if-none-match": '"other"'}, 200, whole, None),
+        ({"if-match": '"other"'}, 412, None, None),
+        ({"if-match": etag}, 200, whole, None),
+        ({"if-match": "W/" + etag}, 412, None, None),
+        ({"range": "bytes=0-0", "if-range": '"other"'}, 200, whole, None),
+        ({"range": "bytes=0-0", "if-range": etag}, 206, b"0", None),
+    ]:
+        check("GET", status, headers, want=want, tags=tags)
+    check("GET", 404, rid="p2")
+    check("GET", 404, {"if-match": "*"}, rid="p2")
+
+    check("PUT", 412, {"if-match": '"other"'}, b"\x00\xff\x01")
+    check("PUT", 412, {"if-none-match": "*"}, b"\x00\xff\x01")
+    check("PUT", 400, {"repr-digest": "sha-256=:AAAA:"}, b"\x00\xff\x01")
+    check("PUT", 404, None, b"\x00\xff\x01", rid="p9")
+    put = check("PUT", 200, {"content-type": "image/png", "if-match": etag}, b"\x00\xff\x01")
+    assert etag != put["headers"]["etag"]
+    check("GET", 200, want=b"\x00\xff\x01",
+          tags={"content-type": "image/png", "etag": put["headers"]["etag"]})
+    check("PUT", 200, {"repr-digest": _sha256(b"abc")}, io.BytesIO(b"abc"))
+    check("GET", 200, want=b"abc")
+
+    described = json.dumps(_store(client).slots())
+    assert "abc" not in described and "0123456789" not in described
 
 
 CASES = _cases()
@@ -269,3 +518,375 @@ def test_codec(base, name, run):
     except BaseException:
         RAN["failed"] += 1
         raise
+
+
+ORIGIN_SECRET = "ORIGIN-SECRET-w2e3r4t5"
+CAPABILITY = "CAPSIG-q1w2e3r4t5"
+
+
+class _Origins:
+    def __init__(self):
+        self.arrivals = []
+        self.far = ""
+        self.lock = threading.Lock()
+
+    def landed(self):
+        with self.lock:
+            return list(self.arrivals)
+
+    def places(self):
+        return ",".join(a["where"] + " " + a["path"] for a in self.landed())
+
+
+def _origin_handler(origins, where):
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def _any(self):
+            length = int(self.headers.get("content-length") or 0)
+            if "chunked" == (self.headers.get("transfer-encoding") or "").lower():
+                body = b""
+                while True:
+                    size = int(self.rfile.readline().strip() or b"0", 16)
+                    if 0 == size:
+                        self.rfile.readline()
+                        break
+                    body += self.rfile.read(size)
+                    self.rfile.readline()
+            else:
+                body = self.rfile.read(length) if 0 < length else b""
+            path = self.path.split("?")[0]
+            with origins.lock:
+                origins.arrivals.append({"where": where, "path": path, "body": body,
+                                         "headers": {k.lower(): v for k, v in self.headers.items()}})
+            # A slot's own path is sent to the other origin, as a store's
+            # signed URL would be.
+            hop = {"/dl-out": (302, origins.far + "/file?sig=" + CAPABILITY + "&x=1"),
+                   "/dl-in": (302, "/file"), "/up-out": (307, origins.far + "/up"),
+                   "/up-in": (307, "/up-landed"), "/up-landed": None, "/file": None}.get(
+                path, (302 if "GET" == self.command else 307,
+                       origins.far + "/far?sig=" + CAPABILITY))
+            if "api" == where and hop is not None:
+                self.send_response(hop[0])
+                self.send_header("location", hop[1])
+                self.send_header("content-length", "0")
+                self.end_headers()
+                return
+            reply = b"FAR-BYTES" if "/far" == path and "GET" == self.command else \
+                b"{}" if "GET" != self.command else b"BYTES"
+            self.send_response(200)
+            self.send_header("content-type", self.headers.get("x-want") or "application/octet-stream")
+            self.send_header("content-length", str(len(reply)))
+            self.end_headers()
+            self.wfile.write(reply)
+
+        do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = _any
+
+        def log_message(self, *args):
+            pass
+    return Handler
+
+
+def _serve(handler):
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, "http://127.0.0.1:" + str(server.server_address[1])
+
+
+# A live client, and a context to call its fetcher with directly.
+def _live(base, binary=None):
+    options = {"base": base, "clean": {"values": ORIGIN_SECRET}}
+    if binary is not None:
+        options["feature"] = {"binary": binary}
+    client = ProjectNameSDK(options)
+
+    def at(raw=True):
+        ctx = client.get_utility().make_context({"opname": "load", "ctrl": {}},
+                                                client.get_root_ctx())
+        ctx.point = {"response": {"kind": "raw", "binary": True}} if raw else None
+        return ctx
+    return client, at
+
+
+def _fetch(ctx, url, method="GET", body=None, transfer=None, extra=None):
+    fetchdef = {"method": method, "headers": {"authorization": "Bearer " + ORIGIN_SECRET,
+                                              "x-api-key": ORIGIN_SECRET}}
+    if body is not None:
+        fetchdef["body"] = body
+    if transfer is not None:
+        fetchdef["transfer"] = transfer
+    fetchdef.update(extra or {})
+    return ctx.utility.fetcher(ctx, url, fetchdef)
+
+
+def _body(res):
+    body = (res or {}).get("body")
+    if callable(getattr(body, "read", None)):
+        chunks = []
+        while True:
+            chunk = body.read(65536)
+            if not chunk:
+                return b"".join(chunks)
+            chunks.append(chunk)
+    return body.encode("utf-8") if isinstance(body, str) else body
+
+
+def _read():
+    return {"slot": "file", "direction": "read"}
+
+
+def _write():
+    return {"slot": "file", "direction": "write"}
+
+
+# The rule for other origins: at the fetcher itself (an API and another
+# origin on one machine, the API redirecting to the other by path), then
+# through each slot's handle.
+def test_binary_origins():
+    counts = {"refused": 0, "followed": 0, "leaked": 0}
+    origins = _Origins()
+    other, other_base = _serve(_origin_handler(origins, "other"))
+    api, api_base = _serve(_origin_handler(origins, "api"))
+    origins.far = other_base.replace("127.0.0.1", "localhost")
+    try:
+        _fetcher_origins(origins, api_base, counts)
+        _handle_origins(origins, api_base, counts)
+    finally:
+        api.shutdown()
+        other.shutdown()
+        api.server_close()
+        other.server_close()
+        print("binary: origins refused " + str(counts["refused"]) + " redirect(s), followed " +
+              str(counts["followed"]) + ", leaked " + str(counts["leaked"]) + " credential(s)")
+
+
+def _no_leak(origins, counts):
+    for a in origins.landed():
+        if "other" == a["where"] and ORIGIN_SECRET in json.dumps(a["headers"]):
+            counts["leaked"] += 1
+            raise AssertionError("the other origin received a credential: " + repr(a["headers"]))
+
+
+def _refused_by(err, says, counts):
+    assert "binary_redirect_refused" == getattr(err, "code", None), err
+    assert says in str(err), str(err)
+    assert CAPABILITY not in str(err)
+    counts["refused"] += 1
+
+
+def _fetcher_origins(origins, api, counts):
+    from projectname_sdk.utility.transfer import hop_refusal
+
+    # O1 a download follows to another origin, bare, and masks the capability.
+    origins.arrivals.clear()
+    _client, at = _live(api)
+    ctx = at()
+    res, err = _fetch(ctx, api + "/dl-out", transfer=_read())
+    assert err is None and 200 == res["status"] and b"BYTES" == _body(res), err
+    assert "api /dl-out,other /file" == origins.places()
+    _no_leak(origins, counts)
+    cleaned = str(ctx.utility.clean(ctx, "went to " + origins.far + "/file?sig=" + CAPABILITY + "&x=1"))
+    assert CAPABILITY not in cleaned, cleaned
+    counts["followed"] += 1
+
+    # O2 a request that is not a transfer keeps the rule it had.
+    origins.arrivals.clear()
+    _client, at = _live(api)
+    ctx = at(False)
+    res, err = _fetch(ctx, api + "/dl-out")
+    assert err is None and 200 == res["status"], err
+    assert CAPABILITY in str(ctx.utility.clean(ctx, "sig=" + CAPABILITY))
+    res, err = _fetch(ctx, api + "/up-out", "PUT", b"UP")
+    assert err is None and 307 == res["status"], (res, err)
+
+    # O3 an upload never follows to another origin.
+    _client, at = _live(api)
+    for body, transfer in ((b"UP", _write()), (io.BytesIO(b"UP"), _write()), (b"UP", _read())):
+        origins.arrivals.clear()
+        _res, err = _fetch(at(), api + "/up-out", "PUT", body, transfer)
+        _refused_by(err, "an upload never follows a redirect to another origin", counts)
+        assert "api /up-out" == origins.places()
+
+    # O4 an upload follows to a listed host, bare.
+    origins.arrivals.clear()
+    _client, at = _live(api, {"hosts": ["localhost"]})
+    res, err = _fetch(at(), api + "/up-out", "PUT", b"UP", _write())
+    assert err is None and 200 == res["status"], err
+    landed = origins.landed()
+    assert 2 == len(landed) and "other" == landed[1]["where"] and b"UP" == landed[1]["body"]
+    _no_leak(origins, counts)
+    counts["followed"] += 1
+
+    # O5 a stream with no fresh body is not sent again.
+    origins.arrivals.clear()
+    _client, at = _live(api)
+    _res, err = _fetch(at(), api + "/up-in", "PUT", io.BytesIO(b"UP"), _write())
+    _refused_by(err, "cannot be sent again", counts)
+    assert "api /up-in" == origins.places()
+
+    # O6 a stream is sent again from reopen on the same origin.
+    origins.arrivals.clear()
+    reopened = []
+
+    def reopen():
+        reopened.append(1)
+        return io.BytesIO(b"UP")
+    res, err = _fetch(at(), api + "/up-in", "PUT", io.BytesIO(b"UP"), _write(), {"reopen": reopen})
+    assert err is None and 200 == res["status"] and 1 == len(reopened), err
+    landed = origins.landed()
+    assert "api /up-in,api /up-landed" == origins.places()
+    assert b"UP" == landed[0]["body"] and b"UP" == landed[1]["body"]
+    assert ORIGIN_SECRET in landed[1]["headers"].get("authorization", "")
+    counts["followed"] += 1
+
+    # O7 a download follows only to a listed host when hosts names any.
+    origins.arrivals.clear()
+    _client, at = _live(api, {"hosts": ["cdn.example.com"]})
+    _res, err = _fetch(at(), api + "/dl-out", transfer=_read())
+    _refused_by(err, "not one the binary feature's hosts option names", counts)
+    assert "api /dl-out" == origins.places()
+
+    # O8 the hop rule itself.
+    _client, at = _live(api, {"hosts": ["files.example.com"]})
+    listed = at()
+    for ctx, transfer, src, dst, refused in [
+        (None, _read(), "https://api.example.com/a", "https://cdn.example.net/b", False),
+        (None, _read(), "https://api.example.com/a", "http://cdn.example.net/b", True),
+        (None, _read(), "https://api.example.com/a", "http://api.example.com/b", True),
+        (None, _read(), "https://127.0.0.1:1/a", "http://localhost:2/b", True),
+        (None, _read(), "http://api.example.com/a", "http://cdn.example.net/b", True),
+        (None, _read(), "https://api.example.com/a", "ftp://cdn.example.net/b", True),
+        (None, _read(), "http://127.0.0.1:1/a", "http://localhost:2/b", False),
+        (listed, _read(), "http://api.example.com/a", "http://files.example.com/b", False),
+        (listed, _read(), "https://api.example.com/a", "http://files.example.com/b", True),
+        (None, _write(), "https://api.example.com/a", "https://cdn.example.net/b", True),
+        (None, _write(), "https://api.example.com/a", "https://api.example.com/b", False),
+    ]:
+        why = hop_refusal(ctx, transfer, {}, src, dst)
+        assert refused == (why is not None), (transfer, src, dst, why)
+
+
+def _handle_origins(origins, api, counts):
+    probe = ProjectNameSDK({"base": "http://127.0.0.1:1"})
+    acc = _accessors(probe)
+    slots = []
+    for ename in sorted(CONFIG.get("entity") or {}):
+        if ename not in acc:
+            continue
+        ops = CONFIG["entity"][ename].get("op") or {}
+        for opname in ("load", "update", "patch", "create"):
+            for point in (ops.get(opname) or {}).get("points") or []:
+                rs, rb = point.get("response") or {}, point.get("body") or {}
+                if "load" == opname and "raw" == rs.get("kind") and rs.get("binary") is True:
+                    slots.append((acc[ename], _action(point) or "", point, "read"))
+                elif "load" != opname and "raw" == rb.get("kind") and rb.get("binary") is True:
+                    slots.append((acc[ename], _action(point) or "", point, "write"))
+    assert slots, "no binary slot was found"
+    for accessor, slot, point, way in slots:
+        origins.arrivals.clear()
+        want = (point.get("response") or {}).get("media") if "read" == way else "application/json"
+        client = ProjectNameSDK({"base": api, "clean": {"values": ORIGIN_SECRET},
+                                 "headers": {"authorization": "Bearer " + ORIGIN_SECRET,
+                                             "x-want": want}})
+        ent = getattr(client, accessor)()
+        ent.data_set(_params(point))
+        ent.match_set(_params(point))
+        handle = _binary(ent, slot)
+        explain = {}
+        if "read" == way:
+            got = handle.bytes(None, {"explain": explain})
+            assert b"FAR-BYTES" == got
+            assert ["api", "other"] == [a["where"] for a in origins.landed()]
+            assert ORIGIN_SECRET in origins.landed()[0]["headers"].get("authorization", "")
+            _no_leak(origins, counts)
+            counts["followed"] += 1
+            continue
+        with pytest.raises(Exception) as refused:
+            handle.put(client.binary.bytes(b"UP", {"type": (point.get("body") or {}).get("media")}),
+                       None, {"explain": explain})
+        assert "binary_redirect_refused" == getattr(refused.value, "code", None), refused.value
+        assert ["api"] == [a["where"] for a in origins.landed()]
+        assert explain, "the explain record is empty"
+        raw = json.dumps({"err": str(refused.value), "repr": repr(refused.value),
+                          "explain": explain}, default=str)
+        assert CAPABILITY not in raw, raw
+        counts["refused"] += 1
+
+
+# Section 3's limit listener: each path stalls a different part of the exchange.
+def test_binary_limits():
+    quit = threading.Event()
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def _any(self):
+            path = self.path.split("?")[0]
+            if path in ("/silent", "/stall-upload"):
+                quit.wait(5)
+                return
+            self.send_response(200)
+            self.send_header("content-type", "application/octet-stream")
+            self.end_headers()
+            self.wfile.flush()
+            if "/stall-body" == path:
+                self.wfile.write(b"abc")
+                self.wfile.flush()
+            if "/trickle" == path:
+                for _ in range(8):
+                    self.wfile.write(b"x")
+                    self.wfile.flush()
+                    time.sleep(0.025)
+                self.close_connection = True
+                return
+            quit.wait(5)
+            self.close_connection = True
+
+        do_GET = do_PUT = _any
+
+        def log_message(self, *args):
+            pass
+
+    server, base = _serve(Handler)
+
+    def timed_out(err, kind, ms):
+        assert "timeout" == getattr(err, "code", None), err
+        assert {"kind": kind, "ms": ms} == getattr(err, "timeout", None), getattr(err, "timeout", None)
+
+    def endless():
+        class Endless:
+            def read(self, size=-1):
+                return b"z" * 65536
+        return Endless()
+
+    try:
+        # L1 nothing answers within connect.
+        _c, at = _live(base, {"connect": 60})
+        _res, err = _fetch(at(), base + "/silent", transfer=_read())
+        timed_out(err, "connect", 60)
+
+        # L2 and L3: the body stops moving within idle.
+        for path in ("/stall-headers", "/stall-body"):
+            _c, at = _live(base, {"idle": 60})
+            res, err = _fetch(at(), base + path, transfer=_read())
+            assert err is None and 200 == res["status"], err
+            with pytest.raises(Exception) as stalled:
+                _body(res)
+            timed_out(stalled.value, "idle", 60)
+
+        # L4 an upload the server never reads stops within idle.
+        _c, at = _live(base, {"idle": 100})
+        _res, err = _fetch(at(), base + "/stall-upload", "PUT", endless(), _write())
+        timed_out(err, "idle", 100)
+
+        # L5 a trickle within idle is read whole; the idle limit is well
+        # above the trickle's pace, so a loaded machine cannot stall it.
+        _c, at = _live(base, {"idle": 400})
+        res, err = _fetch(at(), base + "/trickle", transfer=_read())
+        assert err is None and b"xxxxxxxx" == _body(res), err
+
+        # L6 a record request is never timed by the limits.
+        _c, at = _live(base, {"connect": 1, "idle": 1})
+        res, err = _fetch(at(False), base + "/trickle")
+        assert err is None and b"xxxxxxxx" == _body(res), err
+    finally:
+        quit.set()
+        server.shutdown()
+        server.server_close()

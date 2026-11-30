@@ -12287,7 +12287,7 @@ const ORIGINS_LINE = /binary: origins refused (\d+) redirect\(s\), followed (\d+
 
 // The targets whose codec suite also proves the rule for other origins. One
 // that ships no transport follows no redirect and never joins.
-const ORIGINS_TARGETS = ['csharp', 'js', 'php', 'rb', 'scala', 'swift', 'ts']
+const ORIGINS_TARGETS = ['csharp', 'go', 'js', 'php', 'py', 'rb', 'scala', 'swift', 'ts']
 
 const CODEC_LANES: CodecLane[] = [
   {
@@ -12742,6 +12742,40 @@ const FILEFLOW_LANES: FileFlowLane[] = [
       }
     },
   },
+  {
+    target: 'go',
+    needs: 'go',
+    prepare: (sdkroot) => {
+      const built = run(toolchain('go')!, ['vet', './...'], sdkroot)
+      return built.ok ? null : 'the generated SDK does not build:\n' + tail(built.out)
+    },
+    command: () => {
+      const go = toolchain('go')
+      return null == go ? null : {
+        bin: go,
+        args: ['test', './test/', '-run', '^Test(EpisodeEntity|ArtworkEntity|FileContent)$', '-v', '-count=1'],
+      }
+    },
+  },
+  {
+    target: 'py',
+    needs: 'python3 with pytest and requests',
+    prepare: (sdkroot) => {
+      const py = toolchain('python3') || toolchain('python')
+      const built = run(py!, ['-m', 'compileall', '-q', '.'], sdkroot, pythonEnv())
+      return built.ok ? null : 'the generated SDK does not compile:\n' + tail(built.out)
+    },
+    command: () => {
+      const py = toolchain('python3') || toolchain('python')
+      if (null == py || !probeOk(py, ['-c', 'import pytest, requests'])) return null
+      return {
+        bin: py,
+        args: ['-m', 'pytest', 'test/test_episode_entity.py', 'test/test_artwork_entity.py',
+          'test/test_filecontent.py', '-q', '-s', '-p', 'no:cacheprovider'],
+        env: pythonEnv(),
+      }
+    },
+  },
 ]
 
 describe('the codec model\'s file flows run as generated entity tests', () => {
@@ -12820,7 +12854,7 @@ const STORE_LINE = /binary: store ran (\d+) case\(s\), (\d+) failed/
 
 // The targets whose binary suite also runs against the test feature's byte
 // store.
-const STORE_TARGETS = ['csharp', 'js', 'ocaml', 'php', 'rb', 'scala', 'swift', 'ts']
+const STORE_TARGETS = ['csharp', 'go', 'js', 'ocaml', 'php', 'py', 'rb', 'scala', 'swift', 'ts']
 
 const BINARY_PLUGINS = ['digest', 'fs', 'resume', 'stream']
 
@@ -13405,7 +13439,7 @@ const BINARY_LANES: BinaryLane[] = [
       const go = toolchain('go')
       return null == go ? null : {
         bin: go,
-        args: ['test', './test/feature/binary/', '-run', '^TestBinary$', '-v', '-count=1'],
+        args: ['test', './test/feature/binary/', '-run', '^TestBinary(Store)?$', '-v', '-count=1'],
       }
     },
     probe: (sdkroot, _script) => {

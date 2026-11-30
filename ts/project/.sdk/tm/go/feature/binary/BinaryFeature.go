@@ -14,7 +14,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -265,9 +264,12 @@ type BinaryFeature struct {
 
 	options map[string]any
 	plugins map[string]any
-	mine    sync.Map
-	mu      sync.Mutex
-	info    map[any]map[string]map[string]any
+}
+
+// A slot's info lives on its entity, as long as the entity does.
+type infoHolder interface {
+	BinaryInfo(slot string) map[string]any
+	SetBinaryInfo(slot string, info map[string]any)
 }
 
 func New() *BinaryFeature {
@@ -297,7 +299,6 @@ func (f *BinaryFeature) Init(ctx *core.Context, options map[string]any) {
 	}
 	f.Active = optBool(f.options, "active", false)
 	f.plugins = map[string]any{}
-	f.info = map[any]map[string]map[string]any{}
 	for _, plugin := range core.FeaturePlugins(f.Name) {
 		if p, ok := plugin.(named); ok {
 			f.plugins[p.PluginName()] = plugin
@@ -342,10 +343,10 @@ func (f *BinaryFeature) Source(kind string) func(*core.Context, any, map[string]
 }
 
 func (f *BinaryFeature) Info(entity any, slot string) map[string]any {
-	f.mu.Lock()
-	info := f.info[entity][slot]
-	f.mu.Unlock()
-	return copyInfo(info)
+	if holder, ok := entity.(infoHolder); ok {
+		return copyInfo(holder.BinaryInfo(slot))
+	}
+	return nil
 }
 
 // TransferInfo is plain data, handed out as a copy.
@@ -368,7 +369,7 @@ func (f *BinaryFeature) PreRequest(ctx *core.Context) {
 	}
 
 	transfer := ctx.Transfer
-	if _, mine := f.mine.Load(transfer); nil == transfer || !mine || nil == ctx.Spec {
+	if nil == transfer || f != transfer.Owner || nil == ctx.Spec {
 		return
 	}
 
@@ -407,7 +408,7 @@ func (f *BinaryFeature) PreRequest(ctx *core.Context) {
 // What an upload's answer says of the stored version.
 func (f *BinaryFeature) PreDone(ctx *core.Context) {
 	transfer := ctx.Transfer
-	if _, mine := f.mine.Load(transfer); nil == transfer || !mine || "write" != transfer.Direction {
+	if nil == transfer || f != transfer.Owner || "write" != transfer.Direction {
 		return
 	}
 	info := map[string]any{"size": transfer.Count}
@@ -647,7 +648,7 @@ func (f *BinaryFeature) transfer(call *core.BinaryCall, opts map[string]any,
 			})
 		}
 	}
-	f.mine.Store(transfer, true)
+	transfer.Owner = f
 	return transfer
 }
 
@@ -703,14 +704,9 @@ func (f *BinaryFeature) record(call *core.BinaryCall, transfer *core.Transfer) {
 	if nil == transfer.Info {
 		return
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	slots := f.info[call.Entity]
-	if nil == slots {
-		slots = map[string]map[string]any{}
-		f.info[call.Entity] = slots
+	if holder, ok := call.Entity.(infoHolder); ok {
+		holder.SetBinaryInfo(call.Slot, transfer.Info)
 	}
-	slots[call.Slot] = transfer.Info
 }
 
 func (f *BinaryFeature) receive(gctx context.Context, ctx *core.Context, response *core.Response,

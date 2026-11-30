@@ -21,6 +21,13 @@ type MetricsBucket struct {
 	Err     int
 	TotalMs int64
 	MaxMs   int64
+	// Bytes moved by file transfers, present once a transfer is recorded.
+	Bytes *MetricsBytes `json:"Bytes,omitempty"`
+}
+
+type MetricsBytes struct {
+	Read    int64
+	Written int64
 }
 
 const metricsStartKey = "metrics_start"
@@ -85,6 +92,19 @@ func (f *MetricsFeature) record(ctx *core.Context, ok bool) {
 
 	f.bump(f.Total, ok, dur)
 	f.bump(op, ok, dur)
+
+	if moved := transferMoved(ctx); nil != moved {
+		for _, bucket := range []*MetricsBucket{f.Total, op} {
+			if nil == bucket.Bytes {
+				bucket.Bytes = &MetricsBytes{}
+			}
+			if "read" == moved.direction {
+				bucket.Bytes.Read += moved.bytes
+			} else {
+				bucket.Bytes.Written += moved.bytes
+			}
+		}
+	}
 }
 
 func (f *MetricsFeature) bump(bucket *MetricsBucket, ok bool, dur int64) {

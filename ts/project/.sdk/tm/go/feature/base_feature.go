@@ -56,3 +56,34 @@ func (f *BaseFeature) PreResponse(ctx *core.Context)                   {}
 func (f *BaseFeature) PreResult(ctx *core.Context)                     {}
 func (f *BaseFeature) PreDone(ctx *core.Context)                       {}
 func (f *BaseFeature) PreUnexpected(ctx *core.Context)                 {}
+
+// What a file transfer moved, for a record of it; never the bytes themselves.
+type transferBytes struct {
+	slot      string
+	direction string
+	bytes     int64
+}
+
+func transferMoved(ctx *core.Context) *transferBytes {
+	transfer := ctx.Transfer
+	if nil == transfer && nil != ctx.Ctrl {
+		transfer = ctx.Ctrl.Transfer
+	}
+	if nil == transfer {
+		return nil
+	}
+	moved := &transferBytes{slot: transfer.Slot, direction: transfer.Direction, bytes: transfer.Count}
+	if 0 == moved.bytes && 0 == transfer.Attempt {
+		if "read" == transfer.Direction {
+			moved.bytes = int64(len(transfer.Bytes))
+		} else if nil != ctx.Spec {
+			switch body := ctx.Spec.Body.(type) {
+			case []byte:
+				moved.bytes = int64(len(body))
+			case string:
+				moved.bytes = int64(len(body))
+			}
+		}
+	}
+	return moved
+}

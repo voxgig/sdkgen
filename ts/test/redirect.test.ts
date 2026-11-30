@@ -34,7 +34,7 @@ const TRANSPORTS: Record<string, Transport | { none: string, fetcher: string }> 
   js: { fetcher: 'js/src/utility/FetcherUtility.js', test: 'js/test/utility/PrimaryUtility.test.js',
     follows: 'sdk', marks: [/followRedirects\(ctx, fetch, fullurl, def\)/, /cleanSecret/] },
   go: { fetcher: 'go/utility/fetcher.go', test: 'go/test/primary_utility_test.go',
-    follows: 'client', marks: [/CheckRedirect = followRedirect\(ctx\)/, /maxRedirects = 5/,
+    follows: 'client', marks: [/CheckRedirect = followRedirect\(ctx, fetchdef\)/, /maxRedirects = 5/,
       /ErrUseLastResponse/, /req\.Header\.Del\("Referer"\)/] },
   py: { fetcher: 'py/pkg/utility/fetcher.py', test: 'py/test/test_primary_utility.py',
     follows: 'client', marks: [/allow_redirects/, /max_redirects = 5/, /def rebuild_auth\(/,

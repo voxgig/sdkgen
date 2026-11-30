@@ -14,6 +14,14 @@ type ProjectNameError struct {
 	Spec   any
 	// The HTTP status, -1 when there was no response.
 	Status int
+	// A file transfer's limit that expired: `{ kind, ms }`.
+	Timeout map[string]any `json:"-"`
+	// What failed before this error stood in for it.
+	Cause error `json:"-"`
+}
+
+func (e *ProjectNameError) Unwrap() error {
+	return e.Cause
 }
 
 func NewProjectNameError(code string, msg string, ctx *Context) *ProjectNameError {

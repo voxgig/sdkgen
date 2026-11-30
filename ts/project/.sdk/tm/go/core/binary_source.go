@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	vs "github.com/voxgig/struct"
 )
 
 // What every source answers: its size when known, whether it can be read
@@ -169,6 +171,9 @@ type Transfer struct {
 	// what releases its body unread.
 	Chunks func() ([]byte, error)
 	Cancel func()
+	// The binary feature that made the record, by identity: nothing else
+	// keeps a record alive.
+	Owner any
 }
 
 // One run of the entity's own operation, by name.
@@ -575,4 +580,81 @@ func BodyItems(body any, data any, lifted map[string]any) []BodyItem {
 		}
 	}
 	return items
+}
+
+const binaryMaxDepth = 32
+
+// The dotted path of the first source in a value, if one is there.
+func SourceAt(value any) (string, bool) {
+	return sourceAt(value, "", 0, nil)
+}
+
+func sourceAt(value any, path string, depth int, seen []uintptr) (string, bool) {
+	if nil == value || binaryMaxDepth <= depth {
+		return "", false
+	}
+	if _, ok := AsAnySource(value); ok {
+		return path, true
+	}
+	if IsBytes(value) || IsStream(value) {
+		return "", false
+	}
+	rv := reflect.ValueOf(value)
+	for reflect.Ptr == rv.Kind() || reflect.Interface == rv.Kind() {
+		if rv.IsNil() {
+			return "", false
+		}
+		rv = rv.Elem()
+	}
+	at := func(key string) string {
+		if "" == path {
+			return key
+		}
+		return path + "." + key
+	}
+	switch rv.Kind() {
+	case reflect.Map:
+		if rv.IsNil() {
+			return "", false
+		}
+		id := rv.Pointer()
+		for _, s := range seen {
+			if s == id {
+				return "", false
+			}
+		}
+		seen = append(seen, id)
+		keys := []string{}
+		byname := map[string]reflect.Value{}
+		for _, key := range rv.MapKeys() {
+			name := vs.Stringify(key.Interface())
+			keys = append(keys, name)
+			byname[name] = rv.MapIndex(key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			if found, ok := sourceAt(byname[key].Interface(), at(key), depth+1, seen); ok {
+				return found, true
+			}
+		}
+	case reflect.Slice, reflect.Array:
+		if reflect.Slice == rv.Kind() {
+			if rv.IsNil() {
+				return "", false
+			}
+			id := rv.Pointer()
+			for _, s := range seen {
+				if s == id {
+					return "", false
+				}
+			}
+			seen = append(seen, id)
+		}
+		for i := 0; i < rv.Len(); i++ {
+			if found, ok := sourceAt(rv.Index(i).Interface(), at(strconv.Itoa(i)), depth+1, seen); ok {
+				return found, true
+			}
+		}
+	}
+	return "", false
 }

@@ -2,6 +2,8 @@
 package sdktest
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -423,4 +425,31 @@ func liveIdString(v any) string {
 // livePace sleeps test.live.delayMs before a live request.
 func livePace() {
 	time.Sleep(time.Duration(liveDelayMs()) * time.Millisecond)
+}
+
+
+// The content a file flow step moves, by apidef's rule: each value twice, so
+// a step's content holds the pairs a codec must not touch.
+func fileContent(content string, size int, seed int) []byte {
+	n := 256
+	if "text" == content {
+		n = 96
+	}
+	out := make([]byte, size)
+	for i := range out {
+		k := (seed + 7*(i/2)) % n
+		if "text" != content {
+			out[i] = byte(k)
+		} else if 95 == k {
+			out[i] = '\n'
+		} else {
+			out[i] = byte(32 + k)
+		}
+	}
+	return out
+}
+
+func fileDigest(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
 }

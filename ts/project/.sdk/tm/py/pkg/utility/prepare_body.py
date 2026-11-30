@@ -18,7 +18,10 @@ def prepare_body_util(ctx):
             raw = (ctx.sources or {}).get(RAW_BODY)
             if in_memory(raw):
                 return raw.data
-            return BodyPlan([raw], raw.type) if is_source(raw) else raw_body(ctx.sources)
+            if is_source(raw):
+                return BodyPlan([raw], raw.type)
+            data, err = raw_body(ctx, ctx.sources)
+            return ctx.utility.make_error(ctx, err) if err is not None else data
 
         body = ctx.utility.transform_request(ctx)
 

@@ -10,6 +10,8 @@ from http.cookiejar import DefaultCookiePolicy
 from urllib.parse import urljoin, urlsplit
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.core.error import ProjectNameError
+from projectname_sdk.utility.transfer import (
+    transfer_of, hop_refusal, redirect_refused, register_capability, timed_transfer)
 
 
 # Default User-Agent — many CDNs (notably Cloudflare) reject requests with
@@ -139,6 +141,48 @@ class _StreamBody:
         self._resp.close()
 
 
+_HOPS = (301, 302, 303, 307, 308)
+
+
+# A file transfer follows its redirects itself rather than through requests'
+# own loop, so each hop is decided before it is sent: the rule for other
+# origins, a body sent again only as bytes or from reopen, and no credential
+# carried to another origin.
+def _follow_transfer(ctx, transfer, fetchdef, method, url, data, headers, kwargs):
+    session = _session()
+    reopen = fetchdef.get("reopen")
+    headers = dict(headers)
+    for _hop in range(session.max_redirects + 1):
+        resp = session.request(method, url, data=data, headers=headers, **kwargs)
+        location = resp.headers.get("location")
+        if resp.status_code not in _HOPS or not location or session.max_redirects <= _hop:
+            return resp, None
+        resp.close()
+        nxt = urljoin(url, location)
+        crosses = _origin_of(nxt) != _origin_of(url)
+        if crosses:
+            register_capability(ctx, nxt)
+        keeps = resp.status_code in (307, 308) or (resp.status_code in (301, 302) and method != "POST")
+        stream = data is not None and callable(getattr(data, "read", None))
+        why = hop_refusal(ctx, transfer, fetchdef, url, nxt)
+        if why is None and keeps and stream and not callable(reopen):
+            why = "its body, a stream, cannot be sent again"
+        if why is not None:
+            return None, redirect_refused(ctx, resp.status_code, why)
+        if not keeps:
+            method = "HEAD" if method == "HEAD" else "GET"
+            data = None
+            for name in [k for k in headers if k.lower() in ("content-type", "content-length")]:
+                del headers[name]
+        elif stream:
+            data = reopen()
+        if crosses:
+            for name in [k for k in headers if _is_credential(ctx, k, headers[k])]:
+                del headers[name]
+        url = nxt
+    return resp, None
+
+
 def _default_http_fetch(fullurl, fetchdef, ctx=None):
     method = fetchdef.get("method", "GET")
     refused = _getonly_refusal(fullurl, method)
@@ -172,15 +216,25 @@ def _default_http_fetch(fullurl, fetchdef, ctx=None):
     timeout = fetchdef.get("timeout")
     if isinstance(timeout, (int, float)) and timeout > 0:
         kwargs["timeout"] = timeout
+    elif isinstance(fetchdef.get("limits"), tuple):
+        kwargs["timeout"] = fetchdef["limits"]
 
     # A raw success body is left unread: the raw codec reads it to maxBuffer.
     raw = ctx is not None and "raw" == vs.getpath(getattr(ctx, "point", None), "response.kind")
     if raw:
         kwargs["stream"] = True
 
+    transfer = transfer_of(ctx, fetchdef)
     sending = _SENDING.set(ctx)
     try:
-        resp = _session().request(method, fullurl, data=data, headers=req_headers, **kwargs)
+        if transfer is not None and kwargs["allow_redirects"]:
+            kwargs["allow_redirects"] = False
+            resp, refused = _follow_transfer(ctx, transfer, fetchdef, method, fullurl, data,
+                                             req_headers, kwargs)
+            if refused is not None:
+                return None, refused
+        else:
+            resp = _session().request(method, fullurl, data=data, headers=req_headers, **kwargs)
         resp_headers = {}
         for k, v in resp.headers.items():
             resp_headers[k.lower()] = v
@@ -194,7 +248,8 @@ def _default_http_fetch(fullurl, fetchdef, ctx=None):
         # Bytes that are not text still reach the unreadable-body error.
         body = resp.content.decode("utf-8", errors="replace")
     except Exception as e:
-        return None, str(e)
+        # The limits of a timed transfer read the kind of a timeout from it.
+        return None, e if fetchdef.get("timed") is True and "Timeout" in type(e).__name__ else str(e)
     finally:
         _SENDING.reset(sending)
 
@@ -237,10 +292,13 @@ def fetcher_util(ctx, fullurl, fetchdef):
 
     sys_fetch = vs.getpath(options, "system.fetch")
 
-    if sys_fetch is None:
-        return _default_http_fetch(fullurl, fetchdef, ctx)
+    def send(fdef):
+        if sys_fetch is None:
+            return _default_http_fetch(fullurl, fdef, ctx)
+        if callable(sys_fetch):
+            return sys_fetch(fullurl, fdef)
+        return None, ctx.make_error("fetch_invalid", "system.fetch is not a valid function")
 
-    if callable(sys_fetch):
-        return sys_fetch(fullurl, fetchdef)
-
-    return None, ctx.make_error("fetch_invalid", "system.fetch is not a valid function")
+    if transfer_of(ctx, fetchdef) is None:
+        return send(fetchdef)
+    return timed_transfer(ctx, fetchdef, send)

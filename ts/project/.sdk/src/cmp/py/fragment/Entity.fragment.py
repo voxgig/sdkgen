@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.core import helpers
+from projectname_sdk.core.binary_source import source_at
 # #TypeImports
 # #BinaryImport
 
@@ -56,8 +57,16 @@ class EntyClass:
 
 # #BinarySlot
 
+    # A record never holds a binary source: one anywhere in args is refused,
+    # and the record is left as it was.
     def data_set(self, args=None):
         if args is not None:
+            stray = source_at(args)
+            if stray is not None:
+                raise self._entctx.make_error(
+                    "binary_source_refused", 'A binary source was passed to data_set() in "' +
+                    stray + '": a record never holds one. Send it with the operation that '
+                    "declares the field, or with entity.binary(slot).put().")
             self._data = vs.clone(args)
             self._utility.feature_hook(self._entctx, "SetData")
 

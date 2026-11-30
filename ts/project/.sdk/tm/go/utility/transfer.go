@@ -1,0 +1,362 @@
+package utility
+
+import (
+	"context"
+	"io"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	vs "github.com/voxgig/struct"
+
+	"GOMODULE/core"
+)
+
+// A file transfer is bounded by connect and idle time, never by a deadline on
+// the whole exchange.
+const transferConnect = 10000
+const transferIdle = 30000
+
+var loopbackHosts = []string{"127.0.0.1", "[::1]", "::1", "localhost"}
+
+// The transfer record a request carries: the fetch definition's mark, else
+// the call's own.
+func transferOf(ctx *core.Context, fetchdef map[string]any) *core.Transfer {
+	if transfer, ok := fetchdef["transfer"].(*core.Transfer); ok && nil != transfer {
+		return transfer
+	}
+	if nil != ctx && nil != ctx.Transfer {
+		return ctx.Transfer
+	}
+	if nil != ctx && nil != ctx.Ctrl {
+		return ctx.Ctrl.Transfer
+	}
+	return nil
+}
+
+// The binary feature's options as the client was given them: the rule holds
+// whether or not the feature is active.
+func binaryOptions(ctx *core.Context) map[string]any {
+	if nil == ctx {
+		return map[string]any{}
+	}
+	options := ctx.Options
+	if nil == options && nil != ctx.Client {
+		options = ctx.Client.OptionsMap()
+	}
+	if opts, ok := vs.GetPath(options, []any{"feature", "binary"}).(map[string]any); ok {
+		return opts
+	}
+	return map[string]any{}
+}
+
+func limitOf(value any, fallback int) int {
+	switch n := value.(type) {
+	case int:
+		if 0 <= n {
+			return n
+		}
+	case int64:
+		if 0 <= n {
+			return int(n)
+		}
+	case float64:
+		if 0 <= n {
+			return int(n)
+		}
+	}
+	return fallback
+}
+
+// Zero switches a limit off.
+func transferLimits(ctx *core.Context) (int, int) {
+	opts := binaryOptions(ctx)
+	return limitOf(opts["connect"], transferConnect), limitOf(opts["idle"], transferIdle)
+}
+
+func transferHosts(ctx *core.Context) []string {
+	out := []string{}
+	hosts, _ := binaryOptions(ctx)["hosts"].([]any)
+	for _, h := range hosts {
+		if s, ok := h.(string); ok && "" != strings.TrimSpace(s) {
+			out = append(out, strings.ToLower(strings.TrimSpace(s)))
+		}
+	}
+	return out
+}
+
+func isUpload(transfer *core.Transfer, fetchdef map[string]any) bool {
+	return (nil != transfer && "write" == transfer.Direction) || nil != fetchdef["body"]
+}
+
+// A capability URL on another origin is a secret from the moment it is
+// seen: the whole of it, and what its query carries.
+func registerCapability(ctx *core.Context, to *url.URL) {
+	if nil == ctx || nil == ctx.Utility || nil == ctx.Utility.CleanAdd {
+		return
+	}
+	add := func(value string) {
+		if "" != value {
+			ctx.Utility.CleanAdd(ctx, value)
+		}
+	}
+	add(to.String())
+	search := ""
+	if "" != to.RawQuery {
+		search = "?" + to.RawQuery
+	}
+	add(to.Host + to.EscapedPath() + search)
+	if "" != to.RawQuery {
+		add(to.RawQuery)
+		for _, values := range to.Query() {
+			for _, value := range values {
+				add(value)
+			}
+		}
+	}
+}
+
+func isLoopback(u *url.URL) bool {
+	host := strings.ToLower(u.Hostname())
+	for _, lb := range loopbackHosts {
+		if host == lb {
+			return true
+		}
+	}
+	return false
+}
+
+// Why a file transfer may not take a redirect hop, or "".
+func hopRefusal(ctx *core.Context, transfer *core.Transfer, fetchdef map[string]any,
+	from *url.URL, to *url.URL) string {
+	if "http" != to.Scheme && "https" != to.Scheme {
+		return "it leaves http and https"
+	}
+	if "https" == from.Scheme && "http" == to.Scheme {
+		return "it leaves https for http"
+	}
+	if originOf(from) == originOf(to) {
+		return ""
+	}
+	hosts := transferHosts(ctx)
+	listed := false
+	for _, h := range hosts {
+		listed = listed || h == strings.ToLower(to.Hostname()) || h == strings.ToLower(to.Host)
+	}
+	if isUpload(transfer, fetchdef) && !listed {
+		return "an upload never follows a redirect to another origin"
+	}
+	if 0 < len(hosts) && !listed {
+		return "its host is not one the binary feature's hosts option names"
+	}
+	if "http" == to.Scheme && !listed && !(isLoopback(from) && isLoopback(to)) {
+		return "another origin is reached only over https"
+	}
+	return ""
+}
+
+func redirectRefused(ctx *core.Context, status int, why string) error {
+	return ctx.MakeError("binary_redirect_refused", "The file transfer was answered by a redirect ("+
+		strconv.Itoa(status)+") that it does not follow: "+why+".")
+}
+
+func timeoutError(ctx *core.Context, kind string, ms int) error {
+	what := "moved no byte within its idle timeout"
+	if "connect" == kind {
+		what = "did not start within its connect timeout"
+	}
+	err := ctx.MakeError("timeout", "File transfer "+what+" of "+strconv.Itoa(ms)+"ms")
+	err.Timeout = map[string]any{"kind": kind, "ms": ms}
+	return err
+}
+
+// The connect and idle limits of one exchange. Go's dialer could time the
+// connection alone; this ends "connect" at the first byte moved either way,
+// as every target can, so the limits read the same everywhere.
+type transferTimer struct {
+	mu      sync.Mutex
+	ctx     *core.Context
+	connect int
+	idle    int
+	timer   *time.Timer
+	expired error
+	lapse   chan struct{}
+	cancel  context.CancelFunc
+}
+
+func (t *transferTimer) arm(kind string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if nil != t.timer {
+		t.timer.Stop()
+	}
+	ms := t.idle
+	if "connect" == kind {
+		ms = t.connect
+	}
+	if nil != t.expired || ms <= 0 {
+		return
+	}
+	t.timer = time.AfterFunc(time.Duration(ms)*time.Millisecond, func() {
+		t.mu.Lock()
+		if nil == t.expired {
+			t.expired = timeoutError(t.ctx, kind, ms)
+			close(t.lapse)
+		}
+		t.mu.Unlock()
+		t.cancel()
+	})
+}
+
+func (t *transferTimer) moved() {
+	t.arm("idle")
+}
+
+func (t *transferTimer) stopped() error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.expired
+}
+
+func (t *transferTimer) settle() {
+	t.mu.Lock()
+	if nil != t.timer {
+		t.timer.Stop()
+	}
+	t.mu.Unlock()
+}
+
+// Each chunk that passes is a byte moved; once a limit has expired, no read
+// is taken again.
+type tickingReader struct {
+	inner io.Reader
+	timer *transferTimer
+	done  func()
+}
+
+func (r *tickingReader) Read(buf []byte) (int, error) {
+	if err := r.timer.stopped(); nil != err {
+		return 0, err
+	}
+	n, err := r.inner.Read(buf)
+	if expired := r.timer.stopped(); nil != expired {
+		r.finish()
+		return 0, expired
+	}
+	if 0 < n {
+		r.timer.moved()
+	}
+	if nil != err {
+		r.finish()
+	}
+	return n, err
+}
+
+func (r *tickingReader) finish() {
+	if nil != r.done {
+		r.done()
+		r.done = nil
+	}
+}
+
+func (r *tickingReader) Close() error {
+	r.finish()
+	if closer, ok := r.inner.(io.Closer); ok {
+		return closer.Close()
+	}
+	return nil
+}
+
+// Runs one exchange of a file transfer under its connect and idle limits:
+// connect until the first byte moves either way (request body sent or
+// response headers read), then idle between bytes, the response body
+// included. Each expiry aborts the exchange and fails it with `timeout`.
+func timedTransfer(ctx *core.Context, fetchdef map[string]any,
+	send func(def map[string]any) (any, error)) (any, error) {
+	connect, idle := transferLimits(ctx)
+	if true == fetchdef["timed"] || (connect <= 0 && idle <= 0) {
+		return send(fetchdef)
+	}
+
+	parent := context.Background()
+	if given, ok := fetchdef["context"].(context.Context); ok && nil != given {
+		parent = given
+	} else if nil != ctx.Ctrl && nil != ctx.Ctrl.Context {
+		parent = ctx.Ctrl.Context
+	}
+	cctx, cancel := context.WithCancel(parent)
+	t := &transferTimer{ctx: ctx, connect: connect, idle: idle, lapse: make(chan struct{}), cancel: cancel}
+	release := func() {
+		t.settle()
+		cancel()
+	}
+
+	def := map[string]any{}
+	for k, v := range fetchdef {
+		def[k] = v
+	}
+	def["context"] = cctx
+	def["timed"] = true
+	if body, ok := def["body"].(io.Reader); ok {
+		def["body"] = &tickingReader{inner: body, timer: t}
+	}
+	if reopen, ok := fetchdef["reopen"].(func() io.Reader); ok {
+		def["reopen"] = func() io.Reader { return &tickingReader{inner: reopen(), timer: t} }
+	}
+
+	type landed struct {
+		res any
+		err error
+	}
+	out := make(chan landed, 1)
+	t.arm("connect")
+	go func() {
+		res, err := send(def)
+		out <- landed{res, err}
+	}()
+
+	var got landed
+	select {
+	case got = <-out:
+	case <-t.lapse:
+		release()
+		return nil, t.stopped()
+	}
+	if expired := t.stopped(); nil != expired {
+		release()
+		return nil, expired
+	}
+	if nil != got.err {
+		release()
+		return got.res, got.err
+	}
+	t.moved()
+
+	res, ok := got.res.(map[string]any)
+	if !ok {
+		release()
+		return got.res, nil
+	}
+	stream, _ := res["stream"].(io.Reader)
+	if nil == stream {
+		stream, _ = res["body"].(io.Reader)
+	}
+	if nil == stream {
+		release()
+		return res, nil
+	}
+	wrapped := &tickingReader{inner: stream, timer: t, done: release}
+	answer := map[string]any{}
+	for k, v := range res {
+		answer[k] = v
+	}
+	if _, has := res["stream"].(io.Reader); has {
+		answer["stream"] = wrapped
+	}
+	if _, has := res["body"].(io.Reader); has {
+		answer["body"] = wrapped
+	}
+	return answer, nil
+}

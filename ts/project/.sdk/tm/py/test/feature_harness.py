@@ -292,9 +292,11 @@ class Harness:
 
     # Run one operation through the mini pipeline (mirrors the generated
     # entity _run_op: hook, short-circuit, make*, hook, ...).
+    # `sources` are binary field values as the lift leaves them; `fetchdef`
+    # is what a fetch definition carries beyond the request (transfer, reopen).
     def op(self, op="load", entity="widget", method=None, path=None,
            query=None, headers=None, body=None, ctrl=None,
-           reqmatch=None, reqdata=None):
+           reqmatch=None, reqdata=None, sources=None, fetchdef=None):
         opname = op
         method = method or default_method(opname)
 
@@ -305,6 +307,7 @@ class Harness:
                    reqmatch=reqmatch, reqdata=reqdata)
         if self.options is not None:
             ctx.options = self.options
+        ctx.sources = sources
 
         self.feature_hook(ctx, "PostConstructEntity")
 
@@ -316,6 +319,8 @@ class Harness:
 
             self.feature_hook(ctx, "PreSpec")
             spec = ctx.out.get("spec")
+            if isinstance(spec, Exception):
+                raise spec
             if spec is None:
                 merged = dict(self.headers)
                 for key, val in (headers or {}).items():
@@ -338,12 +343,14 @@ class Harness:
             response = ctx.out.get("request")
             fetch_err = None
             if response is None:
+                extra = fetchdef
                 fetchdef = {
                     "url": ctx.spec.url,
                     "method": ctx.spec.method,
                     "headers": ctx.spec.headers,
                     "body": ctx.spec.body,
                 }
+                fetchdef.update(extra or {})
                 response, fetch_err = self.utility.fetcher(
                     ctx, fetchdef["url"], fetchdef)
             ctx.response = response

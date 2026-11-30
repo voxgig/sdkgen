@@ -2,6 +2,7 @@ package utility
 
 import (
 	"io"
+	"strconv"
 	"strings"
 
 	vs "github.com/voxgig/struct"
@@ -97,7 +98,7 @@ func mediaHeaders(point map[string]any, headers map[string]any) map[string]any {
 
 // Bytes, a source's bytes, a reader or a string, sent as they are. A reader
 // is read once, before the first attempt, so a retry sends the same bytes.
-func rawBody(sources map[string]any) any {
+func rawBody(ctx *core.Context, sources map[string]any) any {
 	if nil == sources {
 		return nil
 	}
@@ -106,11 +107,32 @@ func rawBody(sources map[string]any) any {
 		return src.Data
 	}
 	if r, ok := body.(io.Reader); ok {
-		data, err := io.ReadAll(r)
-		if err != nil {
-			return err
-		}
-		return data
+		return readWithin(ctx, r)
 	}
 	return body
+}
+
+// A caller's bare reader is read into memory before it is sent, within
+// maxBuffer: past it the read stops and the reader is closed, before any
+// request. A source the binary feature streams is never read here.
+func readWithin(ctx *core.Context, r io.Reader) any {
+	max := int64(16777216)
+	if n, ok := vs.GetProp(ctx.Options, "maxBuffer").(int); ok && 0 <= n {
+		max = int64(n)
+	} else if f, ok := vs.GetProp(ctx.Options, "maxBuffer").(float64); ok && 0 <= f {
+		max = int64(f)
+	}
+	data, err := io.ReadAll(io.LimitReader(r, max+1))
+	if int64(len(data)) > max {
+		if closer, ok := r.(io.Closer); ok {
+			closer.Close()
+		}
+		return ctx.MakeError("binary_too_large", "A stream given as the body is read into memory "+
+			"before it is sent, and this one is longer than maxBuffer ("+strconv.FormatInt(max, 10)+
+			" bytes): send it as client.Binary.Stream(...), which the binary feature streams.")
+	}
+	if err != nil {
+		return err
+	}
+	return data
 }

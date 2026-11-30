@@ -3,33 +3,8 @@
 from __future__ import annotations
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
-from projectname_sdk.core.binary_source import is_bytes, is_source, is_stream
+from projectname_sdk.core.binary_source import source_at
 from projectname_sdk.utility.media import RAW_BODY
-
-
-MAXDEPTH = 32
-
-
-# The path of the first source in a value, or None.
-def _source_at(value, path, depth, seen):
-    if value is None or MAXDEPTH <= depth or id(value) in seen:
-        return None
-    if is_source(value):
-        return path
-    if is_bytes(value) or is_stream(value) or isinstance(value, str):
-        return None
-    if isinstance(value, dict):
-        entries = [(str(k), v) for k, v in value.items()]
-    elif isinstance(value, (list, tuple)):
-        entries = [(str(i), v) for i, v in enumerate(value)]
-    else:
-        return None
-    seen = seen | {id(value)}
-    for key, item in entries:
-        found = _source_at(item, key if "" == path else path + "." + key, depth + 1, seen)
-        if found is not None:
-            return found
-    return None
 
 
 # The data keys whose values are file content: a multipart or form body's
@@ -62,9 +37,9 @@ def lift_sources(ctx):
             if name in reqdata:
                 lifted[name] = reqdata.pop(name)
 
-    stray = _source_at(reqdata, "", 0, frozenset())
+    stray = source_at(reqdata)
     if stray is None:
-        stray = _source_at(ctx.reqmatch, "", 0, frozenset())
+        stray = source_at(ctx.reqmatch)
     if stray is not None:
         return ctx.make_error("binary_source_refused", 'A binary source was passed in "' +
                               stray + '", which is not a field the operation declares binary.')

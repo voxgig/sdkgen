@@ -143,6 +143,11 @@ def _signalled(ctrl):
     return signal is not None and signal.is_set()
 
 
+# A transfer record: plain data, marked with the feature that made it.
+class _Transfer(dict):
+    owner = None
+
+
 # Collects a download in memory, within maxBuffer.
 class _MemorySink:
     def __init__(self, into):
@@ -171,8 +176,6 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
         self.active = True
         self._options = {}
         self._plugins = {}
-        self._mine = set()
-        self._info = {}
 
     def init(self, ctx, options):
         # The config imports the plugins, so it is read once the feature runs.
@@ -190,7 +193,7 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
         return None if plugin is None else plugin.source
 
     def info(self, entity, slot):
-        info = self._info.get(id(entity), {}).get(slot)
+        info = (getattr(entity, "_binary_info", None) or {}).get(slot)
         return None if info is None else copy.deepcopy(info)
 
     # A plain operation that moves bytes is held to the switches too; a
@@ -202,7 +205,7 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
             return
 
         transfer = getattr(ctx, "transfer", None)
-        if not isinstance(transfer, dict) or id(transfer) not in self._mine or ctx.spec is None:
+        if not self._owns(transfer) or ctx.spec is None:
             return
 
         if ctx.spec.headers is None:
@@ -230,8 +233,7 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
     # What an upload's answer says of the stored version.
     def PreDone(self, ctx):
         transfer = getattr(ctx, "transfer", None)
-        if not isinstance(transfer, dict) or id(transfer) not in self._mine or \
-                "write" != transfer["direction"]:
+        if not self._owns(transfer) or "write" != transfer["direction"]:
             return
         result = ctx.result
         info = {"status": None if result is None else result.status, "size": transfer["count"]}
@@ -332,7 +334,8 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
         return plugin
 
     def _transfer(self, call, opts, ctrl):
-        transfer = {"slot": call["slot"], "direction": call["direction"], "count": 0, "attempt": 0}
+        transfer = _Transfer({"slot": call["slot"], "direction": call["direction"],
+                              "count": 0, "attempt": 0})
         for key in ("ifMatch", "ifNoneMatch"):
             if isinstance((opts or {}).get(key), str):
                 transfer[key] = opts[key]
@@ -350,8 +353,12 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
                 })
 
         transfer["tick"] = tick
-        self._mine.add(id(transfer))
+        transfer.owner = self
         return transfer
+
+    # The feature knows its own records by identity, without keeping them.
+    def _owns(self, transfer):
+        return isinstance(transfer, _Transfer) and transfer.owner is self
 
     def _read(self, call, opts, ctrl, sink, mode):
         opts = opts or {}
@@ -379,7 +386,11 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
 
     def _record(self, call, transfer):
         if transfer.get("info") is not None:
-            self._info.setdefault(id(call["entity"]), {})[call["slot"]] = transfer["info"]
+            # A slot's info lives on its entity, as long as the entity does.
+            entity = call["entity"]
+            if getattr(entity, "_binary_info", None) is None:
+                entity._binary_info = {}
+            entity._binary_info[call["slot"]] = transfer["info"]
 
     def _receive(self, ctx, response, transfer, sink, mode, ctrl):
         try:
