@@ -135,7 +135,9 @@ The `debug` feature's `redact` option adds header names on top of
   to read it back, and it is neither a log nor an error. It returns only
   what the caller set: the registry is held beside the options, so a
   credential taken out of an option, by a broker that replaces the key with
-  a placeholder, is not readable there in any encoded form.
+  a placeholder, is not readable there in any encoded form. The `secrets`
+  feature holds the credential it resolves, and each access token it buys,
+  without writing either into the options.
 - For an API that takes its key in the query string, the request carries
   the key and `entity.match()` does not. An entity records the query it sent
   as its match, less the parameter `prepareAuth` placed, whether the key

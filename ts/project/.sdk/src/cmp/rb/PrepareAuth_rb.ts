@@ -5,6 +5,7 @@ import {
   Folder,
   cmp,
   fact,
+  targetFeatures,
 } from '@voxgig/sdkgen'
 
 
@@ -22,17 +23,19 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
   const where = authFact.in
   const name = authFact.name
   const basic = authFact.basic
+  const secrets = null != targetFeatures(model, target).secrets
 
   Folder({ name: 'utility' }, () => {
     File({ name: 'prepare_auth.' + target.ext }, () => {
-      Content(render({ Name: model.const.Name, active, where, name, basic }))
+      Content(render({ Name: model.const.Name, active, where, name, basic, secrets }))
     })
   })
 })
 
 
 function render(spec: {
-  Name: string, active: boolean, where: string, name: string, basic: boolean
+  Name: string, active: boolean, where: string, name: string, basic: boolean,
+  secrets: boolean,
 }): string {
   const head = `# ${spec.Name} SDK utility: prepare_auth
 require_relative 'struct/voxgig_struct'
@@ -138,8 +141,7 @@ end
     # A credential left under the declared name would travel beside the renamed one.
     ${clear(CRED)} unless name == ${CRED}
 
-    apikey = ${spec.Name}Struct.getprop(options, OPTION_APIKEY, NOT_FOUND)
-`
+${credential(spec.Name, spec.secrets)}`
 
   const basicBlock = !basicHere ? '' : `
     # True HTTP Basic Auth joins the two credentials, base64-encoded - a single
@@ -174,6 +176,18 @@ end
     return spec, nil
   }
 end
+`
+}
+
+
+function credential(Name: string, secrets: boolean): string {
+  return secrets ? `    # The secrets feature holds what it resolved or bought; the options hold what the caller set.
+    features = ctx.client.respond_to?(:features) ? Array(ctx.client.features) : []
+    secrets = features.find { |f| f.respond_to?(:credential) && f.get_name == "secrets" }
+    held = secrets&.credential
+    apikey = held.is_a?(String) && !held.empty? ? held :
+      ${Name}Struct.getprop(options, OPTION_APIKEY, NOT_FOUND)
+` : `    apikey = ${Name}Struct.getprop(options, OPTION_APIKEY, NOT_FOUND)
 `
 }
 
