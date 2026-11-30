@@ -287,14 +287,18 @@ type DepEntry = {
 
 ### `stationLibrary(model, targetName) → string | undefined`
 
-The station library package the generated main module soft-requires for
+The station library package the generated main module loads for
 self-registration with [voxgig/station](https://github.com/voxgig/station)
-(station design §6.2 path 1). Defined only when the model carries an
+(station design §6.2 path 1): only when it is installed, except in go,
+which imports it outright. Defined only when the model carries an
 **active** `station` feature (installed via
 `package add @voxgig/sdkgen-station`) that declares an **active** dep for
 `targetName` in its `deps.<target>` block — the same entry `collectDeps`
 flows into the generated manifest, so the manifest dependency and the
 emitted require cannot disagree. `undefined` means: emit no registration.
+Perl is the exception: its station feature carries the library in its own
+source rather than declaring a dep, so a perl main registers whenever that
+feature applies to the target.
 
 ### `buildIdNames(entity, flow) → string[]`
 

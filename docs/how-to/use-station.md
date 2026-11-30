@@ -64,12 +64,19 @@ itself the bootstrap. Without either, `sdk()` raises
 with every error reported — and constructs nothing. The instance is
 built lazily on the first `sdk()` call, through a process-global
 factory table filled three ways: a generated SDK **self-registers** its
-`{construct, config}` pair at module init (ts/js today; any language
-with a module-init hook that actually runs), `Station.provide(api,
-factory)` is the one-line explicit form for everything else, and in
-dynamic languages the loader imports a declared `package` on demand.
-Note what the application code no longer contains: no SDK import, no
-constructor, no credential.
+`{construct, config}` pair at module init (in ts, js, go, py, rb, php
+and perl), `Station.provide(api, factory)` is the one-line explicit form
+for everything else, and in dynamic languages the loader imports a
+declared `package` on demand. Note what the application code no longer
+contains: no SDK import, no constructor, no credential.
+
+Go is the exception to the zero-import form. A Go program links only
+what it imports, so the Go station library has no loader, and it
+ignores a `package` key with a warning event. A blank import of the SDK,
+`import _ "<module>"`, runs its `init()`, which registers the factory,
+and that one line is the bootstrap. A PHP SDK needs no `package` key
+either: Composer loads its entry file, which registers the factory,
+after the station library the SDK depends on.
 
 The `sdk` map is keyed by **ref** — `api$tag`, where an untagged ref
 *is* the api slug (the SDK model's hyphenated `name`). A second
