@@ -64,7 +64,7 @@ impl TelemetryFeature {
 
         let exporter = getp(&self.options, "exporter");
         if let Value::Func(_) = exporter {
-            call_vfn(&exporter, &span);
+            call_sink(&exporter, &span);
         }
     }
 }

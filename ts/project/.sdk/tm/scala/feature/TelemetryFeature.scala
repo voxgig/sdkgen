@@ -112,7 +112,12 @@ class TelemetryFeature extends BaseFeature("telemetry", "0.0.1", true) {
 
     this.options.get("exporter") match {
       case c: java.util.function.Consumer[_] =>
-        c.asInstanceOf[java.util.function.Consumer[JMap[String, Object]]].accept(out)
+        // A failing exporter never changes the operation's outcome.
+        try {
+          c.asInstanceOf[java.util.function.Consumer[JMap[String, Object]]].accept(out)
+        } catch {
+          case _: Exception =>
+        }
       case _ =>
     }
   }

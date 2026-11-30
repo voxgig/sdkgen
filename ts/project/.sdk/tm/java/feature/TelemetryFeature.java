@@ -132,7 +132,11 @@ public class TelemetryFeature extends BaseFeature {
     this.spans.add(out);
 
     if (this.options.get("exporter") instanceof Consumer) {
-      ((Consumer<Map<String, Object>>) this.options.get("exporter")).accept(out);
+      // A failing exporter never changes the operation's outcome.
+      try {
+        ((Consumer<Map<String, Object>>) this.options.get("exporter")).accept(out);
+      } catch (RuntimeException e) {
+      }
     }
   }
 

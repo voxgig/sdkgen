@@ -114,7 +114,12 @@ private:
     Value exporter = getp(options, "exporter");
     if (exporter.is_injector()) {
       vs::Injection inj(Value::undef(), Value::undef());
-      exporter.as_injector()(inj, vlist({out}), std::string(""), Value::undef());
+      // A failing exporter never changes the operation's outcome.
+      try {
+        exporter.as_injector()(inj, vlist({out}), std::string(""), Value::undef());
+      }
+      catch (...) {
+      }
     }
   }
 

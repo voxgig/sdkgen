@@ -893,8 +893,9 @@ const GENERATE_OP: Record<string, OpGen> = {
 
 // A failed operation fails a stream as it fails the operation: a transport
 // failure, and a hook that rejects the call. The caller's ctrl stays its own.
-// An invalid request fails with validate's own error, before it is sent. A
-// rust hook cannot throw, so there is no throwing-hook case.
+// An invalid request fails with validate's own error, before it is sent, and
+// an onInvalid that panics leaves that error as it is. A rust hook cannot
+// throw, so there is no throwing-hook case.
 function failureTests(rustcrate: string, entity: ModelEntity, evar: string, method: string): string {
   const feature = (name: string) =>
     `getp(&getp(&${rustcrate}::make_config(), "feature"), "${name}").is_noval()`
@@ -965,9 +966,15 @@ fn ${evar}_entity_validate() {
     if ${feature('validate')} {
         return;
     }
+    let called = Rc::new(std::cell::Cell::new(0));
+    let seen = called.clone();
+    let on_invalid = ${rustcrate}::core::helpers::vfn(move |_: &Value| -> Value {
+        seen.set(seen.get() + 1);
+        panic!("onInvalid failure")
+    });
     let client = test_sdk(Value::Noval, jo(vec![(
         "feature",
-        jo(vec![("validate", jo(vec![("active", Value::Bool(true))]))]),
+        jo(vec![("validate", jo(vec![("active", Value::Bool(true)), ("onInvalid", on_invalid)]))]),
     )]));
     let err = client
         .${method}(Value::Noval)
@@ -975,6 +982,7 @@ fn ${evar}_entity_validate() {
         .err()
         .expect("an invalid request should fail");
     assert_eq!(err.code, "validate_failed");
+    assert_eq!(called.get(), 1, "onInvalid was not called once");
 }
 `
   }

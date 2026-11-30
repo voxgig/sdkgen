@@ -123,7 +123,14 @@ public class TelemetryFeature : BaseFeature
 
         if (Opt(_options, "exporter") is Action<Dictionary<string, object?>> exporter)
         {
-            exporter(finished);
+            // A failing exporter never changes the operation's outcome.
+            try
+            {
+                exporter(finished);
+            }
+            catch (System.Exception)
+            {
+            }
         }
     }
 

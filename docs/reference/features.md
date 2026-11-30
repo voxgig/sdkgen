@@ -978,6 +978,9 @@ loop that would otherwise run until the invoice arrives.
   cannot be gated before the fact, because there is no `PrePoint` to refuse
   at.
 - No currency conversion. `currency` is a label.
+- **A failing `sink` is ignored.** A `sink` that throws, or returns an
+  error, never changes the outcome of the operation it reports on, as
+  with `metrics` and `audit`.
 
 ## `idempotency`
 
@@ -1240,6 +1243,9 @@ By default the trace id is 32 and the span id 16 lowercase hex digits from
 the platform's random source, never all zeros, as W3C Trace Context requires
 of a `traceparent`. An `idgen` of your own replaces both, and its ids are sent
 as given, so they must keep that form for a W3C propagator to accept them.
+
+An `exporter` that throws, or returns an error, is ignored, so a failing
+exporter never changes the outcome of the operation whose span it was given.
 
 ## `metrics`
 
@@ -1669,6 +1675,9 @@ feature: [
 
 The entity itself is safe either way: a rejected response is cleared before
 it can be absorbed into the entity's state.
+
+An `onInvalid` that throws is ignored: the operation goes on as `mode`
+says, as if the callback had returned.
 
 **Availability.** Every bundled language target. The generated schema module
 this feature reads is emitted everywhere — it is what each SDK validates its

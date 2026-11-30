@@ -3467,7 +3467,7 @@ echo get_class($client->ContactsField(null)), ' ',
 
 const CORPUS_FEATURES = [
   'test', 'log', 'cost', 'netsim', 'retry', 'cache', 'timeout', 'ratelimit', 'paging',
-  'streaming', 'metrics', 'rbac', 'debug',
+  'streaming', 'metrics', 'rbac', 'debug', 'telemetry',
 ]
 
 
@@ -5693,6 +5693,13 @@ const CORPUS_FIXTURE: { feature: Record<string, any> } = {
             out: { entries: [{ op: '#OP1' }] },
           },
           {
+            name: 'an onEntry that fails on every call changes no outcome',
+            feature: [{ name: 'debug', active: true, onEntry: '#FAILSINK' }],
+            op: [{ op: '#OP1' }, { op: '#OP1' }],
+            sink: [{ op: '#OP1' }, { op: '#OP1' }],
+            out: { entries: [{ op: '#OP1' }, { op: '#OP1' }] },
+          },
+          {
             name: 'the client accept option is sent when the call names none',
             feature: [{ name: 'debug', active: true }],
             op: [{ op: '#ALT', headers: { accept: 'application/x-corpus-client' } }],
@@ -5712,6 +5719,19 @@ const CORPUS_FIXTURE: { feature: Record<string, any> } = {
             op: [{ op: '#ALT', headers: { accept: 'application/x-corpus-client' }, ctrl: { accept: '#ACCEPT' } }],
             sent: [{}],
             out: { entries: [{ headers: { accept: '#ACCEPT' } }] },
+          },
+        ],
+      },
+    },
+    telemetry: {
+      basic: {
+        set: [
+          {
+            name: 'an exporter that fails on every call changes no outcome',
+            feature: [{ name: 'telemetry', active: true, exporter: '#FAILSINK' }],
+            op: [{ op: '#OP1' }, { op: '#OP1' }],
+            sink: [{ name: '#OP1', ok: true }, { name: '#OP1', ok: true }],
+            out: { spans: [{ name: '#OP1' }, { name: '#OP1' }] },
           },
         ],
       },
@@ -6043,6 +6063,13 @@ const CORPUS_FIXTURE: { feature: Record<string, any> } = {
                 constructor: { calls: 1, amount: 1 },
               },
             },
+          },
+          {
+            name: 'a sink that fails on every call changes no outcome',
+            feature: [{ name: 'cost', active: true, unit: 1, sink: '#FAILSINK' }],
+            op: [{ op: '#OP1' }, { op: '#OP1' }],
+            sink: [{ amount: 1 }, { amount: 1 }],
+            out: { total: { calls: 2, amount: 2 } },
           },
           {
             name: 'an action without the field its endpoint needs is refused, and costs nothing',
@@ -12699,7 +12726,7 @@ describe('probes driven through a generated SDK', () => {
 
     // An update finds its record by the route's parameters as a load does,
     // a default span id is W3C trace context, the metrics sink is called, and
-    // a failing metrics or audit sink leaves the operation's outcome alone.
+    // a failing sink or callback of any feature leaves the outcome alone.
     if (null == lane.label) {
       test(lane.target + ': the test, telemetry and metrics features do what their reference says',
         async (t) => {
@@ -12707,7 +12734,8 @@ describe('probes driven through a generated SDK', () => {
           if (null != missing) return t.skip(missing)
           ok(null != OBSERVE_PROBES[probeKey], lane.target + ': no observe probe')
 
-          const sdkroot = await sdkFor(lane.target, ['test', 'log', 'telemetry', 'metrics', 'audit'], OBSERVE_MODEL)
+          const sdkroot = await sdkFor(lane.target,
+            ['test', 'log', 'telemetry', 'metrics', 'audit', 'cost', 'debug'], OBSERVE_MODEL)
           const ran = lane.exec(sdkroot, nestedTestEnv(), writer(sdkroot),
             { name: 'observe', source: OBSERVE_PROBES })
 

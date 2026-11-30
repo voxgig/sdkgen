@@ -229,7 +229,12 @@ private:
     Value sink = getp(options, "sink");
     if (sink.is_injector()) {
       vs::Injection inj(Value::undef(), Value::undef());
-      sink.as_injector()(inj, vlist({record}), std::string(""), Value::undef());
+      // A failing sink never changes the operation's outcome.
+      try {
+        sink.as_injector()(inj, vlist({record}), std::string(""), Value::undef());
+      }
+      catch (...) {
+      }
     }
   }
 

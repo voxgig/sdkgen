@@ -95,7 +95,11 @@ class TelemetryFeature : BaseFeature("telemetry", "0.0.1", true) {
 
     val exporter = this.options?.get("exporter")
     if (exporter is Consumer<*>) {
-      (exporter as Consumer<MutableMap<String, Any?>>).accept(out)
+      // A failing exporter never changes the operation's outcome.
+      try {
+        (exporter as Consumer<MutableMap<String, Any?>>).accept(out)
+      } catch (e: Exception) {
+      }
     }
   }
 
