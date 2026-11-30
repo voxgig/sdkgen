@@ -317,11 +317,15 @@ describe('ReadmeStation', () => {
     ok(!/secret name|APIKEY/.test(out), out)
   })
 
-  // What each station port offers, read from the ports: the lua and elixir
-  // ones only bind (no sdk(), provide() or check(), no tagged instances,
-  // secrets from the environment), and clojure, ocaml, scala and zig have none.
-  const BINDING_ONLY = ['elixir', 'lua']
+  // What each station port offers, read from the ports. clojure, ocaml, scala
+  // and zig have none; the rest differ in the declarative front door (sdk(),
+  // provide(), check()), tagged instances, where secrets come from, and
+  // whether open() looks up station.json itself.
   const PORTLESS = ['clojure', 'ocaml', 'scala', 'zig']
+  const NO_FRONT_DOOR = ['csharp', 'elixir', 'lua', 'swift']
+  const UNTAGGED = ['elixir', 'lua']
+  const ENV_SECRETS = ['c', 'cpp', 'elixir', 'lua', 'swift']
+  const NO_FILE = ['c']
 
   // A target says loading registers it only where its Main emits the registration.
   // Go links what it imports, so its station has no loader to read `package`,
@@ -347,13 +351,21 @@ describe('ReadmeStation', () => {
       strictEqual(/import _ "/.test(out), fragment && 'go' === name, name + ': the blank import')
       strictEqual(/Composer's autoloader/.test(out), fragment && 'php' === name, name + ': the autoloader')
 
-      const bindonly = BINDING_ONLY.includes(name)
-      strictEqual(/has no declarative front door/.test(out), bindonly, name + ': the front door')
-      strictEqual(/client = station\.sdk\(/.test(out), !bindonly, name + ': station.sdk()')
-      strictEqual(/register the factory once/.test(out), !fragment && !bindonly, name + ': Station.provide()')
-      strictEqual(/\$test|as: 'test'/.test(out), !bindonly, name + ': a tagged instance')
-      strictEqual(/documentation covers the stores/.test(out), !bindonly, name + ': the secret stores')
-      strictEqual(/reads the\s+environment alone/.test(out), bindonly, name + ': env-only secrets')
+      const frontdoor = !NO_FRONT_DOOR.includes(name)
+      const tagged = !UNTAGGED.includes(name)
+      const env = ENV_SECRETS.includes(name)
+      const nofile = NO_FILE.includes(name)
+      strictEqual(/has no declarative front door/.test(out), !frontdoor, name + ': the front door')
+      strictEqual(/client = station\.sdk\(/.test(out), frontdoor, name + ': station.sdk()')
+      strictEqual(/register the factory once/.test(out), !fragment && frontdoor, name + ': Station.provide()')
+      strictEqual(/the retrofit path/.test(out), frontdoor, name + ': the retrofit label')
+      strictEqual(/\$test|as: 'test'/.test(out), tagged, name + ': a tagged instance')
+      strictEqual(/one\s+client binds per API/.test(out), !tagged, name + ': one client per API')
+      strictEqual(/documentation covers the stores/.test(out), !env, name + ': the secret stores')
+      strictEqual(/reads the\s+environment alone/.test(out), env, name + ': env-only secrets')
+      strictEqual(/reads and validates `station\.json`/.test(out), frontdoor && !nofile,
+        name + ': open() reads the file')
+      strictEqual(/looks up\s+no file/.test(out), nofile, name + ': the config passed in code')
     }
     deepStrictEqual(registering.sort(), ['go', 'js', 'perl', 'php', 'py', 'rb', 'ts'])
   })

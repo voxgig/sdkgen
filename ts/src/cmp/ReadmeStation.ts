@@ -15,11 +15,14 @@ const CONNECT_TARGETS = ['ts', 'js', 'py', 'rb', 'php', 'lua', 'perl']
 // The targets whose Main emits the load-time registration (a MainStation fragment).
 const SELF_REGISTER_TARGETS = ['ts', 'js', 'go', 'py', 'rb', 'php', 'perl']
 
-// Station ports that only bind: no sdk() front door, no tagged instances, env secrets.
-const BINDING_ONLY_TARGETS = ['lua', 'elixir', 'dart']
-
-// Targets with no station port, where the feature has nothing to bind to.
+// What each target's station port offers, read from the port. The front door
+// is sdk(), provide() and check(); a tagged instance is an api$tag ref.
 const NO_PORT_TARGETS = ['clojure', 'scala', 'zig', 'ocaml', 'haskell', 'lean']
+const NO_FRONT_DOOR_TARGETS = ['csharp', 'swift', 'dart', 'elixir', 'lua']
+const UNTAGGED_TARGETS = ['dart', 'elixir', 'lua']
+const ENV_SECRET_TARGETS = ['c', 'cpp', 'swift', 'dart', 'elixir', 'lua']
+// The c payload looks up no station.json: the application passes its text.
+const NO_FILE_TARGETS = ['c']
 
 const ERROR_CATALOG_URL =
   'https://github.com/voxgig/sdkgen/blob/main/docs/reference/station-errors.md'
@@ -75,7 +78,9 @@ import is itself the bootstrap.`
 
 
 function declarative(model: any, origin: string, target: any, slug: string): string {
-  if (BINDING_ONLY_TARGETS.includes(origin)) {
+  // The untagged ports name an instance through connect(); csharp and swift
+  // have no connect(), and name it through options().
+  if (NO_FRONT_DOOR_TARGETS.includes(origin) && UNTAGGED_TARGETS.includes(origin)) {
     return `### \`station.json\`
 
 This SDK's station library has no declarative front door: it has no
@@ -87,8 +92,25 @@ declared options when its own options name the instance,
 \`{ instance: '${slug}' }\`.`
   }
 
+  if (NO_FRONT_DOOR_TARGETS.includes(origin)) {
+    return `### \`station.json\`
+
+This SDK's station library has no declarative front door: it has no
+\`station.sdk()\`, \`Station.provide()\` or \`station.check()\`, so
+\`station.json\` builds no instance here. Bind the SDK as below.
+\`Station.open()\` still reads the file for the profile, and
+\`station.options('${slug}')\` applies the instance's declared options;
+\`station.options('${slug}$test')\` binds a second, tagged instance.`
+  }
+
   const loader = SELF_REGISTER_TARGETS.includes(origin) ?
     loaderModule(model, origin, target) : undefined
+  const open = NO_FILE_TARGETS.includes(origin) ?
+    `1. \`station = Station.open(...)\` — validates the \`station.json\` text
+   the application passes in, since this SDK's station library looks up
+   no file; constructs nothing.` :
+    `1. \`station = Station.open()\` — reads and validates \`station.json\`;
+   constructs nothing.`
 
   return `### Declarative: \`station.json\` + \`station.sdk()\`
 
@@ -104,8 +126,7 @@ names and stores, never values):
 
 Then get the client where you need it:
 
-1. \`station = Station.open()\` — reads and validates \`station.json\`;
-   constructs nothing.
+${open}
 2. \`client = station.sdk('${slug}')\` — built on first ask and cached,
    so the same name returns the same client.
 
@@ -123,7 +144,7 @@ function secretName(origin: string, slug: string, env: string): string {
   const secretbase = env.toLowerCase()
   const secretname = secretbase + '.apikey'
 
-  if (BINDING_ONLY_TARGETS.includes(origin)) {
+  if (ENV_SECRET_TARGETS.includes(origin) && UNTAGGED_TARGETS.includes(origin)) {
     return `### The secret comes from the environment
 
 The credential comes from the environment, under a name derived from the
@@ -134,6 +155,27 @@ has no [sekreto](https://github.com/voxgig/sekreto) port, so it reads the
 environment alone, and a profile that names any other store gets a
 warning event at \`open()\`. The key stays out of \`options()\` and
 \`prepare()\` output; \`station.tap(...)\` shows live traffic.
+
+`
+  }
+
+  if (ENV_SECRET_TARGETS.includes(origin)) {
+    return `### The secret name derives from the instance
+
+The credential comes from the environment under a name derived from the
+**instance** name — the instance token lowercased, plus \`.apikey\`. The
+untagged instance \`${slug}\` derives \`${secretname}\`, read as the
+\`${env}_APIKEY\` environment variable this README already documents,
+unchanged. A tagged instance derives its own: \`${slug}$test\` →
+\`${secretbase}_test.apikey\` → \`${env}_TEST_APIKEY\` — each instance is
+a separate credentialed use of the API, and its env var is derivable from
+the name you chose. To pin a name instead, set \`secret\` on the instance
+block, or at the api level for several instances sharing one key. This
+SDK's station library has no [sekreto](https://github.com/voxgig/sekreto)
+port, so it reads the environment alone, and a profile that names any
+other store gets a warning event at \`open()\`. The key stays out of
+\`options()\` and \`prepare()\` output; \`station.tap(...)\` shows live
+traffic.
 
 `
   }
@@ -172,7 +214,8 @@ const ReadmeStation = cmp(function ReadmeStation(props: any) {
   const slug = model.name
   const env = fact(model.main[KIT], 'env').prefix
   const connect = CONNECT_TARGETS.includes(origin)
-  const bindonly = BINDING_ONLY_TARGETS.includes(origin)
+  const frontdoor = !NO_FRONT_DOOR_TARGETS.includes(origin)
+  const tagged = !UNTAGGED_TARGETS.includes(origin)
   const secret = fact(model.main[KIT], 'auth').apikey ? secretName(origin, slug, env) : ''
 
   Content(`
@@ -186,15 +229,15 @@ present ${fact(station, 'on') ? 'and **on by default**.' :
 
 ${declarative(model, origin, target, slug)}
 
-${secret}### Imperative: ${connect ? '`connect()`' : 'inverted binding'}${bindonly ? '' : ' — the retrofit path'}
+${secret}### Imperative: ${connect ? '`connect()`' : 'inverted binding'}${frontdoor ? ' — the retrofit path' : ''}
 
 ${connect
   ? `Bind by passing the SDK class to the station:
 
 1. \`station = Station.open()\` — profile, env, and proxy all defaulted.
 2. \`client = station.connect(${model.const.Name}SDK)\` — replaces direct
-   construction${bindonly ? '.' : `; \`connect(${model.const.Name}SDK, { as: 'test' })\` binds
-   a second, tagged instance.`}`
+   construction${tagged ? `; \`connect(${model.const.Name}SDK, { as: 'test' })\` binds
+   a second, tagged instance.` : '.'}`
   : `Bind through the constructor this SDK already has (inverted
 binding): open a station, then construct with station-built options —
 \`station.options()\` merges the handle, the activation entry, and the
