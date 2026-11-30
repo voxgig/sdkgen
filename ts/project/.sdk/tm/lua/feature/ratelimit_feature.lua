@@ -52,34 +52,32 @@ function RatelimitFeature:init(ctx, options)
   local inner = utility.fetcher
 
   utility.fetcher = function(fctx, fullurl, fetchdef)
-    limit_self:_acquire(fctx)
+    if limit_self:_acquire(fctx, fetchdef) then
+      return nil, limit_self:_aborted(fctx)
+    end
     return inner(fctx, fullurl, fetchdef)
   end
 end
 
 
-function RatelimitFeature:_acquire(ctx)
+function RatelimitFeature:_acquire(ctx, fetchdef)
   local rate = self.options["rate"] or 5
   local burst = self.options["burst"] == nil and rate or self.options["burst"]
 
-  -- Refill according to elapsed time.
+  -- Refill, then reserve this call's token before any wait: a negative
+  -- count is the calls already queued, so overlapping calls pace in turn.
   local now = self:_now()
   local elapsed = now - self.last
   self.last = now
-  self.tokens = math.min(burst, self.tokens + (elapsed / 1000) * rate)
+  self.tokens = math.min(burst, self.tokens + (elapsed / 1000) * rate) - 1
 
-  if self.tokens >= 1 then
-    self.tokens = self.tokens - 1
-    return
+  if self.tokens >= 0 then
+    return false
   end
 
-  -- Not enough tokens: wait for one to accrue, then consume it.
-  local needed = 1 - self.tokens
-  local wait_ms = math.ceil((needed / rate) * 1000)
+  local wait_ms = math.ceil((-self.tokens / rate) * 1000)
   self:_track(ctx, wait_ms)
-  self:_sleep(wait_ms)
-  self.last = self:_now()
-  self.tokens = 0
+  return self:_sleep(wait_ms, fetchdef)
 end
 
 
@@ -92,18 +90,8 @@ function RatelimitFeature:_now()
 end
 
 
-function RatelimitFeature:_sleep(ms)
-  if ms == nil or ms <= 0 then
-    return
-  end
-  local sleep = self.options["sleep"]
-  if type(sleep) == "function" then
-    sleep(ms)
-    return
-  end
-  -- Portable stdlib-only wait: spin on the CPU clock.
-  local target = os.clock() + (ms / 1000)
-  while os.clock() < target do end
+function RatelimitFeature:_sleep(ms, fetchdef)
+  return self:_wait(ms, self.options["sleep"], fetchdef)
 end
 
 

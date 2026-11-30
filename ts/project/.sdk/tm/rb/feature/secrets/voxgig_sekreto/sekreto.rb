@@ -1,5 +1,5 @@
-# VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (ruby/lib/voxgig_sekreto/sekreto.rb)
-# Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+# VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (ruby/lib/voxgig_sekreto/sekreto.rb)
+# Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 # License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 # frozen_string_literal: true
 
@@ -217,6 +217,10 @@ module VoxgigSekreto
       @catalog = VoxgigPlugin.make_catalog(BUILTINS + plugins)
       @host = VoxgigPlugin.make_host('catalog' => @catalog)
 
+      # Asked before every HTTP request a plugin sends; handed to every
+      # provider built from a spec.
+      @refuse = opts['refuse'] || opts[:refuse]
+
       # (store, provider) pairs, in chain order. A provider handed in live
       # is backed by no instance; a spec'd one is an instance of its kind
       # on the host.
@@ -369,7 +373,7 @@ module VoxgigSekreto
         # from the spec; `activate` takes the instance live. Nothing is
         # contacted by either: a provider opens nothing until its first
         # lookup.
-        @host.load(ref, 'options' => spec)
+        @host.load(ref, 'options' => @refuse.nil? ? spec : spec.merge('refuse' => @refuse))
         @host.activate(ref)
       rescue StandardError => e
         raise unwrap(e)

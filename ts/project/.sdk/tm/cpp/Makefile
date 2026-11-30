@@ -10,6 +10,11 @@
 
 CXX ?= g++
 CXXFLAGS ?= -std=c++17 -O0 -g -Wall -Wextra -Wno-unused-parameter -pthread
+ifeq ($(OS),Windows_NT)
+ifneq (,$(findstring g++,$(CXX)))
+CXXFLAGS += -Wa,-mbig-obj
+endif
+endif
 
 # A test is one translation unit over the whole header-only runtime, and on
 # Windows an object file holds too few sections for the largest of them
@@ -95,7 +100,7 @@ clean:
 	rm -f test/*.out test/*/*/*.out $(FEATURE_OBJS) libsdkfeature.a
 
 # --- Release: the git tag (header-only; no registry) -----------------------
-VERSION := $(shell cat VERSION 2>/dev/null || echo 0.0.1)
+VERSION = $(shell cat VERSION 2>/dev/null || echo 0.0.1)
 TAG := RELEASETAG
 publish:
 	@echo "Header-only C++ SDK; $(if $(TAG),publishing is the git tag $(TAG),the model cuts no release tag)."

@@ -26,29 +26,32 @@ class RatelimitFeature extends BaseFeature("ratelimit", "0.0.1", true) {
     this.last = FeatureOptions.foptNow(this.options).getAsLong()
 
     val inner: FetcherFn = ctx.utility.fetcher
-    ctx.utility.fetcher = (ctx2, url, fetchdef) => { acquire(); inner(ctx2, url, fetchdef) }
+    ctx.utility.fetcher = (ctx2, url, fetchdef) => {
+      if (FeatureOptions.fwait(this.options, fetchdef, reserve())) {
+        throw ctx2.makeError("request_aborted", "request aborted")
+      }
+      inner(ctx2, url, fetchdef)
+    }
   }
 
-  private def acquire(): Unit = {
+  // Refill, then reserve this call's token before any wait, under the lock:
+  // a negative count is the calls already queued, so overlapping calls pace
+  // in turn.
+  private def reserve(): Int = this.synchronized {
     val rate = FeatureOptions.foptNum(this.options, "rate", 5)
     val burst = FeatureOptions.foptNum(this.options, "burst", rate)
 
     val now = FeatureOptions.foptNow(this.options).getAsLong()
     val elapsed = now - this.last
     this.last = now
-    this.tokens = Math.min(burst, this.tokens + (elapsed / 1000.0) * rate)
+    this.tokens = Math.min(burst, this.tokens + (elapsed / 1000.0) * rate) - 1
 
-    if (this.tokens >= 1) {
-      this.tokens -= 1
-      return
+    if (this.tokens >= 0) 0
+    else {
+      val wait = Math.ceil((-this.tokens / rate) * 1000).toInt
+      track(wait)
+      wait
     }
-
-    val needed = 1 - this.tokens
-    val wait = Math.ceil((needed / rate) * 1000).toInt
-    track(wait)
-    if (wait > 0) FeatureOptions.foptSleep(this.options).accept(wait)
-    this.last = FeatureOptions.foptNow(this.options).getAsLong()
-    this.tokens = 0
   }
 
   private def track(wait: Int): Unit = {

@@ -18,7 +18,10 @@ defmodule ProjectName.Control do
       "explain", S.getprop(m, "explain"),
       "actor", S.getprop(m, "actor"),
       "paging", S.getprop(m, "paging"),
-      "transfer", S.getprop(m, "transfer")
+      "transfer", S.getprop(m, "transfer"),
+      "signal", S.getprop(m, "signal"),
+      # One of the point's declared response types, sent as Accept.
+      "accept", S.getprop(m, "accept")
     ])
   end
 end
@@ -74,6 +77,8 @@ defmodule ProjectName.Result do
       "status_text", if(is_binary(st), do: st, else: ""),
       "headers", if(S.ismap(headers), do: headers, else: S.jm([])),
       "body", S.getprop(m, "body"),
+      # The body verbatim, where the transport read it as text.
+      "text", (fn t -> if(is_binary(t), do: t, else: nil) end).(S.getprop(m, "text")),
       "err", S.getprop(m, "err"),
       "resdata", S.getprop(m, "resdata"),
       "resmatch", if(S.ismap(rm), do: rm, else: nil)

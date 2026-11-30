@@ -3,6 +3,16 @@
 const { BaseFeature } = require('../base/BaseFeature')
 
 
+// W3C trace context: lowercase hex from the platform's random source, never all zeros.
+function randomHex(bytes) {
+  const buf = new Uint8Array(bytes)
+  do {
+    globalThis.crypto.getRandomValues(buf)
+  } while (buf.every((b) => 0 === b))
+  return Array.from(buf, (b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+
 // Distributed-tracing telemetry. Opens a span per operation (PrePoint),
 // propagates trace context to the server as W3C `traceparent` plus
 // `X-Trace-Id` / `X-Span-Id` headers (PreRequest), and closes the span on
@@ -18,7 +28,6 @@ class TelemetryFeature extends BaseFeature {
   _client
   _options = {}
   _spans = new WeakMap()
-  _seq = 0
 
 
   init(ctx, options) {
@@ -26,7 +35,6 @@ class TelemetryFeature extends BaseFeature {
     this._options = options || {}
     this.active = options.active
     this._spans = new WeakMap()
-    this._seq = 0
 
     const client = this._client
     if (null == client._telemetry) {
@@ -109,10 +117,7 @@ class TelemetryFeature extends BaseFeature {
     if ('function' === typeof idgen) {
       return idgen(kind)
     }
-    // Deterministic-ish sequential id; unique within a client instance.
-    this._seq++
-    const n = this._seq.toString(16).padStart(4, '0')
-    return (kind === 'trace' ? 't' : 's') + n.padEnd(16, '0')
+    return randomHex('trace' === kind ? 16 : 8)
   }
 
 

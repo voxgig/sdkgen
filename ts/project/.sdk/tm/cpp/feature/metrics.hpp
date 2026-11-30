@@ -27,6 +27,11 @@ public:
     int err = 0;
     long long totalMs = 0;
     long long maxMs = 0;
+
+    Value value() const {
+      return vmap({{"count", Value(count)}, {"ok", Value(ok)}, {"err", Value(err)},
+                   {"totalMs", Value(totalMs)}, {"maxMs", Value(maxMs)}});
+    }
   };
 
   SdkClient* client = nullptr;
@@ -80,6 +85,20 @@ private:
 
     bump(total, ok, dur);
     bump(op, ok, dur);
+
+    Value sink = getp(options, "sink");
+    if (sink.is_injector()) {
+      Value opsv = vmap();
+      for (const auto& entry : ops) map_put(opsv, entry.first, entry.second.value());
+      Value counters = ctx->utility->clean(ctx, vmap({{"total", total.value()}, {"ops", opsv}}));
+      vs::Injection inj(Value::undef(), Value::undef());
+      // A failing sink never changes the operation's outcome.
+      try {
+        sink.as_injector()(inj, vlist({counters}), std::string(""), Value::undef());
+      }
+      catch (...) {
+      }
+    }
   }
 
   void bump(MetricsBucket& bucket, bool ok, long long dur) {

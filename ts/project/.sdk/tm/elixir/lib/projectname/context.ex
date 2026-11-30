@@ -77,6 +77,10 @@ defmodule ProjectName.Context do
         # Set by an entity's binary handle: the slot and the direction its bytes move.
         tr = S.getprop(ctrl_raw, "transfer")
         if S.ismap(tr), do: S.setprop(ctrl, "transfer", tr)
+        sg = S.getprop(ctrl_raw, "signal")
+        if is_function(sg, 0), do: S.setprop(ctrl, "signal", sg)
+        acc = S.getprop(ctrl_raw, "accept")
+        if is_binary(acc), do: S.setprop(ctrl, "accept", acc)
         S.setprop(ctx, "ctrl", ctrl)
 
       basectx != nil and bp.("ctrl") != nil and gp.("opname") == nil ->
@@ -97,6 +101,8 @@ defmodule ProjectName.Context do
     S.setprop(ctx, "config", inh_map.("config"))
     S.setprop(ctx, "entopts", inh_map.("entopts"))
     S.setprop(ctx, "options", inh_map.("options"))
+    # The clean registry, beside the options rather than in them.
+    S.setprop(ctx, "cleancfg", inh_map.("cleancfg"))
     S.setprop(ctx, "entity", inh.("entity"))
     S.setprop(ctx, "shared", inh_map.("shared"))
 

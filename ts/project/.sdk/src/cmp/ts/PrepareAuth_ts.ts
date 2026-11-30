@@ -5,6 +5,7 @@ import {
   Folder,
   cmp,
   fact,
+  targetFeatures,
 } from '@voxgig/sdkgen'
 
 import {
@@ -23,21 +24,24 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
   const name = 'header' === where ? resolvedName.toLowerCase() : resolvedName
   const prefix = authFact.prefix
   const basic = authFact.basic
+  const secrets = null != targetFeatures(model, target).secrets
 
   Folder({ name: 'utility' }, () => {
     File({ name: 'PrepareAuthUtility.' + target.ext }, () => {
-      Content(render({ suppressed, where, name, prefix, basic }))
+      Content(render({ suppressed, where, name, prefix, basic, secrets }))
     })
   })
 })
 
 
 function render(spec: {
-  suppressed: boolean, where: string, name: string, prefix: string, basic: boolean
+  suppressed: boolean, where: string, name: string, prefix: string, basic: boolean,
+  secrets: boolean,
 }): string {
   const head = `
 import { Context, Spec } from '../types'
 ` + ('cookie' === spec.where && !spec.suppressed ? `import { cookieKeep } from './PrepareHeadersUtility'
+` : '') + ('header' === spec.where && !spec.suppressed ? `import { callArgs } from './ParamUtility'
 ` : '') + `
 `
 
@@ -99,7 +103,7 @@ function prepareAuth(ctx: Context): Spec | Error {
   const ${target(spec.where)} = spec.${target(spec.where)}
 ${cookieHelper(spec.where)}
   const options = client.options()
-
+${ownHeader(spec.where)}
   // Public APIs that need no auth omit the options.auth block entirely.
   if (null == options.auth) {
     ${clear(spec.where, 'CRED_name')}
@@ -113,9 +117,7 @@ ${cookieHelper(spec.where)}
   if (CRED_name !== name) {
     ${clear(spec.where, 'CRED_name')}
   }
-
-  const apikey = getprop(options, OPTION_apikey, NOTFOUND)
-`
+${credential(spec.secrets)}`
 
   // HTTP Basic is header-only by definition: the scheme is
   // `Authorization: Basic base64(user:pass)`. It cannot be expressed as a
@@ -162,6 +164,35 @@ ${place(spec.where, 'name')}
 export {
   prepareAuth
 }
+`
+}
+
+
+function credential(secrets: boolean): string {
+  return secrets ? `
+  // The secrets feature holds what it resolved or bought; the options hold what the caller set.
+  const held = client._secrets?.credential()
+  const apikey = null == held || '' === held ? getprop(options, OPTION_apikey, NOTFOUND) : held
+` : `
+  const apikey = getprop(options, OPTION_apikey, NOTFOUND)
+`
+}
+
+
+function ownHeader(where: string): string {
+  if ('header' !== where) {
+    return ''
+  }
+
+  return `
+  const named = [CRED_name, credName(options.auth?.name)]
+  const own = callArgs(ctx, 'header')
+    .filter((arg) => null != arg.val && named.includes(arg.wire.toLowerCase()))
+  if (0 < own.length) {
+    // A redirect to another origin drops what the registry knows.
+    for (const arg of own) utility.cleanAdd(ctx, struct.stringify(arg.val))
+    return spec
+  }
 `
 }
 

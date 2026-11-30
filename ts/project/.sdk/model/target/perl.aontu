@@ -44,3 +44,6 @@ main: kit: target: perl: publish: {
     vault: { recipe: 'cpan', alias: 'cpan' }
   }
 }
+
+
+main: kit: target: perl: make: unix: ['clean', 'publish']

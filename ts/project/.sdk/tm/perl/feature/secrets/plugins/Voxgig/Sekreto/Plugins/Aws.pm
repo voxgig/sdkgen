@@ -1,5 +1,5 @@
 # VENDORED: @voxgig/sekreto 0.1.0 (perl/plugins/Voxgig/Sekreto/Plugins/Aws.pm)
-# Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+# Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 # License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 package Voxgig::Sekreto::Plugins::Aws;
 
@@ -101,7 +101,7 @@ sub awscall {
     );
 
     return Voxgig::Sekreto::Plugins::Httpjson::fetchjson( 'POST', $url,
-        { %headers, %$signed }, $body );
+        { %headers, %$signed }, $body, $opts->{refuse} );
 }
 
 # Does this AWS error body name one of the not-found types? Those are a

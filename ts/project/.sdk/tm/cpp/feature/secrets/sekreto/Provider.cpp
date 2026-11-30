@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (cpp/src/Provider.cpp)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (cpp/src/Provider.cpp)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 #include "Provider.hpp"
 
@@ -253,6 +253,18 @@ Slots& slots() {
 
 }  // namespace
 
+namespace {
+
+thread_local const Refuse* loadingrefuse = nullptr;
+
+}  // namespace
+
+RefuseScope::RefuseScope(const Refuse& refuse) : previous_(loadingrefuse) {
+  loadingrefuse = &refuse;
+}
+
+RefuseScope::~RefuseScope() { loadingrefuse = previous_; }
+
 double providerslot(const std::shared_ptr<Provider>& provider) {
   Slots& one = slots();
   double ticket = one.next;
@@ -295,7 +307,9 @@ Definition providerplugin(const std::string& kind, Make make) {
     std::shared_ptr<Provider> provider;
 
     try {
-      provider = make(specof(inst.options()));
+      ProviderSpec spec = specof(inst.options());
+      if (nullptr != loadingrefuse) spec.refuse = *loadingrefuse;
+      provider = make(spec);
     } catch (const SekretoError& err) {
       // The spec pins this message byte for byte, so it travels under a
       // code the host will not rewrite and `Sekreto` takes the code back

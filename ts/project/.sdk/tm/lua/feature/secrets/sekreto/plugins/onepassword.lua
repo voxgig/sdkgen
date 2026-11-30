@@ -1,5 +1,5 @@
--- VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (lua/src/sekreto/plugins/onepassword.lua)
--- Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+-- VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (lua/src/sekreto/plugins/onepassword.lua)
+-- Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 -- License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 -- The onepassword plugin: 1Password through a Connect server, over
 -- HTTPS.
@@ -28,7 +28,7 @@ local M = {}
 --- vault. The value is the field with purpose PASSWORD, or the field
 --- labelled `value`. A vault that cannot be found is an error - config
 --- names it, so its absence is a broken store, not a missing secret.
-local function onepassword(useaddr, token, vault)
+local function onepassword(useaddr, token, vault, refuse)
   local vaultid = nil
 
   local function auth()
@@ -41,7 +41,7 @@ local function onepassword(useaddr, token, vault)
       fail('sekreto: onepassword: no vault')
     end
 
-    local res = fetchjson('GET', address .. '/v1/vaults', auth())
+    local res = fetchjson('GET', address .. '/v1/vaults', auth(), nil, refuse)
     local list = json.asarr(res.body)
 
     if 200 ~= res.status or nil == list then
@@ -74,7 +74,8 @@ local function onepassword(useaddr, token, vault)
 
       local filter = uriescape('title eq "' .. secret .. '"')
       local found = fetchjson(
-        'GET', address .. '/v1/vaults/' .. vaultid .. '/items?filter=' .. filter, auth()
+        'GET', address .. '/v1/vaults/' .. vaultid .. '/items?filter=' .. filter, auth(),
+        nil, refuse
       )
 
       local items = json.asarr(found.body)
@@ -90,7 +91,7 @@ local function onepassword(useaddr, token, vault)
         'GET',
         address .. '/v1/vaults/' .. vaultid .. '/items/' ..
           (json.text(json.dig(items[1], 'id')) or ''),
-        auth()
+        auth(), nil, refuse
       )
 
       if 200 ~= item.status then
@@ -120,7 +121,7 @@ end
 
 --- The kind, as a voxgig/plugin definition.
 M.onepassword = providerplugin('onepassword', function(spec)
-  return onepassword(spec.addr, spec.token, spec.vault)
+  return onepassword(spec.addr, spec.token, spec.vault, spec.refuse)
 end)
 
 return M

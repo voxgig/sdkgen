@@ -56,11 +56,17 @@ function Context.new(ctxmap, basectx)
     if ctrl_raw.actor ~= nil then
       self.ctrl.actor = ctrl_raw.actor
     end
+    if type(ctrl_raw.accept) == "string" then
+      self.ctrl.accept = ctrl_raw.accept
+    end
     if type(ctrl_raw.paging) == "table" then
       self.ctrl.paging = ctrl_raw.paging
     end
     if type(ctrl_raw.transfer) == "table" then
       self.ctrl.transfer = ctrl_raw.transfer
+    end
+    if type(ctrl_raw.signal) == "function" then
+      self.ctrl.signal = ctrl_raw.signal
     end
   elseif basectx ~= nil and basectx.ctrl ~= nil
       and helpers.get_ctx_prop(ctxmap, "opname") == nil then
@@ -98,6 +104,12 @@ function Context.new(ctxmap, basectx)
     self.options = o
   elseif basectx ~= nil then
     self.options = basectx.options
+  end
+
+  -- The clean registry, beside the options rather than in them.
+  self.cleancfg = helpers.get_ctx_prop(ctxmap, "cleancfg")
+  if self.cleancfg == nil and basectx ~= nil then
+    self.cleancfg = basectx.cleancfg
   end
 
   -- Entity

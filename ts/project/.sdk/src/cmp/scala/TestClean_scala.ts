@@ -106,6 +106,32 @@ object SdkCleanTestMain {
   private def I(n: Int): java.lang.Integer = java.lang.Integer.valueOf(n)
   private def B(b: Boolean): java.lang.Boolean = java.lang.Boolean.valueOf(b)
 
+  // Every string a value holds, private fields included, as a debugger shows them.
+  private def dump(v: Any, depth: Int = 0): String =
+    if (v == null || 12 < depth) ""
+    else v match {
+      case s: String => s
+      case m: JMap[_, _] =>
+        val out = new StringBuilder("{")
+        val it = m.entrySet().iterator()
+        while (it.hasNext) {
+          val e = it.next()
+          out.append(dump(e.getKey, depth + 1)).append('=').append(dump(e.getValue, depth + 1)).append(' ')
+        }
+        out.append('}').toString
+      case l: java.lang.Iterable[_] =>
+        val out = new StringBuilder("[")
+        val it = l.iterator()
+        while (it.hasNext) out.append(dump(it.next(), depth + 1)).append(' ')
+        out.append(']').toString
+      case _ if v.getClass.getName.startsWith("java.") || v.getClass.getName.startsWith("scala.") =>
+        String.valueOf(v)
+      case _ =>
+        v.getClass.getDeclaredFields.filter(f => !Modifier.isStatic(f.getModifiers)).map { f =>
+          try { f.trySetAccessible(); dump(f.get(v), depth + 1) } catch { case _: Exception => "" }
+        }.mkString("{", " ", "}")
+    }
+
   private def hasFeature(name: String): Boolean = {
     val fm = Helpers.toMapAny(Config.sharedConfig().get("feature"))
     fm != null && fm.get(name) != null
@@ -544,17 +570,17 @@ object SdkCleanTestMain {
     // out whichever name prepareAuth placed.
     drive(makeSdk(SCENARIOS.head, sinks, null, auth = om("name" -> "zzcred")), target, null, sinks)
 
-    // A credential mistyped as a map. Validation here collects its errors
-    // rather than throwing, so there is no rejection to sweep: sweep the
-    // client it built, an operation it runs, and a message quoting the value.
-    val fetch404: (Context, String, JMap[String, Object]) => Object =
-      (_, url, fetchdef) => SCENARIOS(1).respond(url, fetchdef)
-    val mistyped = new ${SDK}(offline(om("apikey" -> om("value" -> CANARY_APIKEY),
-      "clean" -> om("values" -> CANARY_VALUE), "utility" -> om("fetcher" -> fetch404))))
-    collect(sinks, "mistyped", mistyped)
-    drive(mistyped, target, null, sinks)
-    collect(sinks, "mistyped:quoted",
-      mistyped.getUtility().clean(mistyped.getRootCtx(), "found map: " + CANARY_APIKEY))
+    // A credential mistyped as a map is rejected by validation, whose message
+    // quotes the value it rejected.
+    val rejected =
+      try {
+        new ${SDK}(offline(om("apikey" -> om("value" -> CANARY_APIKEY),
+          "clean" -> om("values" -> CANARY_VALUE))))
+        null
+      }
+      catch { case e: RuntimeException => e }
+    rep.check("clean.mistyped", rejected != null, "a credential mistyped as a map should be rejected")
+    if (rejected != null) collect(sinks, "rejected", rejected)
 
     // An exception a feature hook throws, quoting the request, skips makeError.
     for (unexpected <- List(false, true)) {
@@ -596,6 +622,14 @@ object SdkCleanTestMain {
     // An error's code is cleaned like its message.
     val coded = probe.getUtility().clean(probe.getRootCtx(), new SdkError("code_" + CANARY_VALUE, "coded", null))
     collect(sinks, "coded", coded)
+
+    // The clean registry holds every credential in plain form, and is no option.
+    val held = construct(om("apikey" -> CANARY_APIKEY)).optionsMap()
+    val helddump = dump(held)
+    rep.check("clean.options-apikey", CANARY_APIKEY == held.get("apikey"), "optionsMap lost the caller's apikey")
+    rep.check("clean.options-registry",
+      leaks(helddump.replaceFirst(java.util.regex.Pattern.quote(CANARY_APIKEY), "")).isEmpty,
+      "optionsMap carries a credential beyond the option the caller set: " + helddump)
 
     val all = sinks.toArray(new Array[Sink](0)).toList
     val leaked = all.map(s => (s.name, leaks(s.text))).filter(l => l._2.nonEmpty)

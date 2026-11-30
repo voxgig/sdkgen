@@ -29,6 +29,10 @@ local function make_fetch_def_util(ctx)
     headers = spec.headers,
   }
 
+  if ctx.ctrl ~= nil and type(ctx.ctrl.signal) == "function" then
+    fetchdef["signal"] = ctx.ctrl.signal
+  end
+
   if spec.body ~= nil then
     fetchdef["body"] = media.request_body(ctx.point, spec.body)
   end

@@ -1,5 +1,5 @@
-# VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (ruby/lib/voxgig_sekreto/plugins/doppler.rb)
-# Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+# VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (ruby/lib/voxgig_sekreto/plugins/doppler.rb)
+# Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 # License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 # frozen_string_literal: true
 
@@ -34,7 +34,7 @@ module VoxgigSekreto
       url += '&config=' + VoxgigSekreto.uriescape(@opts['config']) if VoxgigSekreto.given(@opts['config'])
 
       status, body = VoxgigSekreto.fetchjson(
-        'GET', url, { 'authorization' => 'Bearer ' + (@opts['token'] || '') }
+        'GET', url, { 'authorization' => 'Bearer ' + (@opts['token'] || '') }, nil, @opts['refuse']
       )
 
       raise SekretoError, 'sekreto: doppler error: ' + status.to_s if 200 != status || !body.is_a?(Hash)
@@ -60,7 +60,7 @@ module VoxgigSekreto
     # The plugin: the `doppler` provider kind, as a voxgig/plugin
     # definition.
     DOPPLER = VoxgigSekreto.providerplugin('doppler', lambda { |spec|
-      DopplerProvider.new(spec.slice('token', 'project', 'config', 'addr'))
+      DopplerProvider.new(spec.slice('token', 'project', 'config', 'addr', 'refuse'))
     })
   end
 end

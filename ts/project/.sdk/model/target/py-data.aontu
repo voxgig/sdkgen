@@ -26,7 +26,7 @@ main: kit: target: 'py-data': {
   # package's entire reason to exist, and an import guard reading "please
   # install pandas" is worse than declaring it. The sibling py SDK dep is
   # emitted by Main from the model name, so it is not declared here.
-  # The base `py` package keeps its single-dependency (requests) footprint.
+  # The base `py` package has no runtime dependency of its own.
   deps: {
     'pandas': { active: true, version: '2.0' }
   }
@@ -45,3 +45,6 @@ main: kit: target: 'py-data': publish: {
     vault: { recipe: 'pypi', alias: 'pypi' }
   }
 }
+
+
+main: kit: target: 'py-data': make: unix: ['clean', 'notebook', 'publish']

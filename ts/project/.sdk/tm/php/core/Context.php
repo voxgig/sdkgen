@@ -22,6 +22,8 @@ class ProjectNameContext implements \JsonSerializable
     public ?array $config;
     public ?array $entopts;
     public ?array $options;
+    // The clean registry, beside the options rather than in them.
+    public ?\stdClass $cleancfg = null;
     public mixed $entity;
     public ?array $shared;
     public array $opmap;
@@ -60,12 +62,18 @@ class ProjectNameContext implements \JsonSerializable
             if (array_key_exists('actor', $ctrl_raw)) {
                 $this->ctrl->actor = $ctrl_raw['actor'];
             }
+            if (isset($ctrl_raw['accept']) && is_string($ctrl_raw['accept'])) {
+                $this->ctrl->accept = $ctrl_raw['accept'];
+            }
             if (isset($ctrl_raw['paging']) && is_array($ctrl_raw['paging'])) {
                 $this->ctrl->paging = $ctrl_raw['paging'];
             }
             if (isset($ctrl_raw['transfer']) &&
                 (is_array($ctrl_raw['transfer']) || $ctrl_raw['transfer'] instanceof \ArrayAccess)) {
                 $this->ctrl->transfer = $ctrl_raw['transfer'];
+            }
+            if (isset($ctrl_raw['signal'])) {
+                $this->ctrl->signal = $ctrl_raw['signal'];
             }
         } elseif ($basectx !== null && $basectx->ctrl !== null
             && ProjectNameHelpers::get_ctx_prop($ctxmap, "opname") === null) {
@@ -83,6 +91,8 @@ class ProjectNameContext implements \JsonSerializable
 
         $o = ProjectNameHelpers::get_ctx_prop($ctxmap, 'options');
         $this->options = is_array($o) ? $o : ($basectx ? $basectx->options : null);
+        $cc = ProjectNameHelpers::get_ctx_prop($ctxmap, 'cleancfg');
+        $this->cleancfg = $cc instanceof \stdClass ? $cc : ($basectx ? $basectx->cleancfg : null);
 
         $e = ProjectNameHelpers::get_ctx_prop($ctxmap, 'entity');
         $this->entity = $e ?? ($basectx ? $basectx->entity : null);

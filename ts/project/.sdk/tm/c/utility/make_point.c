@@ -94,6 +94,34 @@ static char* join_names(voxgig_value* names) {
   return out;
 }
 
+// The fields the action's points' select.exist lists that neither the call
+// nor the entity holds, each named once; NULL when no point declares the action.
+static voxgig_value* absent_fields(voxgig_value* points, voxgig_value* action,
+                                   voxgig_value* reqselector, voxgig_value* selector) {
+  voxgig_value* missing = NULL;
+  voxgig_list* pl = voxgig_as_list(points);
+  for (size_t i = 0; i < pl->len; i++) {
+    voxgig_value* select = to_map(getp(pl->items[i], "select"));
+    if (!v_eq(action, getp(select, "$action"))) continue;
+    if (NULL == missing) missing = voxgig_new_list();
+    voxgig_value* exist = getp(select, "exist");
+    if (!voxgig_is_list(exist)) continue;
+    voxgig_list* el = voxgig_as_list(exist);
+    for (size_t j = 0; j < el->len; j++) {
+      if (!voxgig_is_string(el->items[j])) continue;
+      const char* key = voxgig_as_string(el->items[j]);
+      if (!v_is_noval(getp(reqselector, key)) || !v_is_noval(getp(selector, key))) continue;
+      bool seen = false;
+      voxgig_list* ml = voxgig_as_list(missing);
+      for (size_t k = 0; k < ml->len && !seen; k++) {
+        seen = 0 == strcmp(key, voxgig_as_string(ml->items[k]));
+      }
+      if (!seen) voxgig_list_push(ml, voxgig_new_string(key));
+    }
+  }
+  return missing;
+}
+
 static voxgig_value* select_point(Context* ctx, PNError** err) {
   *err = NULL;
 
@@ -195,6 +223,21 @@ static voxgig_value* select_point(Context* ctx, PNError** err) {
       // the chosen point's $action and would wave the request through
       // whenever the fallback lands on the action point itself.
       voxgig_value* unmatched_action = getp(reqselector, "$action");
+      voxgig_value* absent = v_is_noval(unmatched_action) ? NULL :
+        absent_fields(points, unmatched_action, reqselector, selector);
+      if (NULL != absent) {
+        char* actstr = voxgig_stringify(unmatched_action, -1);
+        char* names = join_names(absent);
+        char buf[768];
+        snprintf(buf, sizeof(buf),
+                 "Operation \"%s\" action \"%s\" has no endpoint whose required fields are all "
+                 "given (missing: %s).", op->name, actstr ? actstr : "", names);
+        free(names);
+        free(actstr);
+        voxgig_release(absent);
+        *err = context_make_error(ctx, "point_no_match", buf);
+        return NULL;
+      }
       if (!v_is_noval(unmatched_action)) {
         char* actstr = voxgig_stringify(unmatched_action, -1);
         char buf[512];

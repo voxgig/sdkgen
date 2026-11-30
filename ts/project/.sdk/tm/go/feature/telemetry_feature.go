@@ -1,7 +1,8 @@
 package feature
 
 import (
-	"fmt"
+	"crypto/rand"
+	"encoding/hex"
 
 	"GOMODULE/core"
 )
@@ -10,7 +11,6 @@ type TelemetryFeature struct {
 	BaseFeature
 	client  *core.ProjectNameSDK
 	options map[string]any
-	seq     int
 
 	// Activity tracking (mirrors the ts client._telemetry record).
 	Spans       []map[string]any
@@ -33,7 +33,6 @@ func (f *TelemetryFeature) Init(ctx *core.Context, options map[string]any) {
 	f.client = ctx.Client
 	f.options = options
 	f.Active = foptBool(options, "active", false)
-	f.seq = 0
 }
 
 func (f *TelemetryFeature) PrePoint(ctx *core.Context) {
@@ -114,24 +113,30 @@ func (f *TelemetryFeature) close(ctx *core.Context, ok bool) {
 	f.ActiveSpans--
 	f.Spans = append(f.Spans, out)
 
-	if exporter, ok := f.options["exporter"].(func(map[string]any)); ok {
-		exporter(out)
-	}
+	fsink(f.options["exporter"], out)
 }
 
 func (f *TelemetryFeature) id(kind string) string {
 	if idgen, ok := f.options["idgen"].(func(string) string); ok {
 		return idgen(kind)
 	}
-	// Deterministic-ish sequential id; unique within a client instance.
-	f.seq++
-	n := fmt.Sprintf("%04x", f.seq)
-	prefix := "s"
 	if kind == "trace" {
-		prefix = "t"
+		return randomHex(16)
 	}
-	for len(n) < 16 {
-		n += "0"
+	return randomHex(8)
+}
+
+// W3C trace context: lowercase hex from the platform's random source, never all zeros.
+func randomHex(n int) string {
+	buf := make([]byte, n)
+	for {
+		if _, err := rand.Read(buf); err != nil {
+			panic(err)
+		}
+		for _, b := range buf {
+			if b != 0 {
+				return hex.EncodeToString(buf)
+			}
+		}
 	}
-	return prefix + n
 }

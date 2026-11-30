@@ -28,6 +28,37 @@ public final class Media {
 
   // The declared JSON type alone, else every declared type in the model's
   // order; null when no success response declares a body.
+  // Every response type a point declares, in model order.
+  static List<String> declaredMedia(Object point) {
+    Object res = Struct.getprop(point, "response");
+    List<String> types = new ArrayList<>();
+    Object media = Struct.getprop(res, "media");
+    if (media instanceof String && !((String) media).isEmpty()) {
+      types.add((String) media);
+    }
+    Object alts = Struct.getprop(res, "alternatives");
+    if (alts instanceof List) {
+      for (Object alt : (List<?>) alts) {
+        Object m = Struct.getprop(alt, "media");
+        if (m instanceof String && !((String) m).isEmpty()) {
+          types.add((String) m);
+        }
+      }
+    }
+    return types;
+  }
+
+  // The declared type a call names with ctrl.accept, in its declared spelling.
+  static String chosenMedia(Object point, String accept) {
+    String want = accept.trim().toLowerCase(java.util.Locale.ROOT);
+    for (String media : declaredMedia(point)) {
+      if (want.equals(media.toLowerCase(java.util.Locale.ROOT))) {
+        return media;
+      }
+    }
+    return null;
+  }
+
   static String acceptOf(Object point) {
     Object res = Struct.getprop(point, "response");
     Object media = Struct.getprop(res, "media");

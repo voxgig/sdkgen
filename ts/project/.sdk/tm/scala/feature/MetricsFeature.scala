@@ -11,6 +11,16 @@ class MetricsBucket {
   var err: Int = 0
   var totalMs: Long = 0
   var maxMs: Long = 0
+
+  def record(): JMap[String, Object] = {
+    val out = new LinkedHashMap[String, Object]()
+    out.put("count", java.lang.Integer.valueOf(count))
+    out.put("ok", java.lang.Integer.valueOf(ok))
+    out.put("err", java.lang.Integer.valueOf(err))
+    out.put("totalMs", java.lang.Long.valueOf(totalMs))
+    out.put("maxMs", java.lang.Long.valueOf(maxMs))
+    out
+  }
 }
 
 // Statistics capture. Records per-operation counters and latency for every
@@ -83,6 +93,26 @@ class MetricsFeature extends BaseFeature("metrics", "0.0.1", true) {
 
     bump(this.total, ok, dur)
     bump(op, ok, dur)
+
+    this.options.get("sink") match {
+      case c: java.util.function.Consumer[_] =>
+        val ops = new LinkedHashMap[String, Object]()
+        this.ops.forEach((k, b) => ops.put(k, b.record()))
+        val raw = new LinkedHashMap[String, Object]()
+        raw.put("total", this.total.record())
+        raw.put("ops", ops)
+        val cleaned =
+          if (ctx.utility == null || ctx.utility.clean == null) null
+          else Helpers.toMapAny(ctx.utility.clean(ctx, raw))
+        // A failing sink never changes the operation's outcome.
+        try {
+          c.asInstanceOf[java.util.function.Consumer[JMap[String, Object]]]
+            .accept(if (cleaned == null) raw else cleaned)
+        } catch {
+          case _: Exception =>
+        }
+      case _ =>
+    }
   }
 
   private def bump(bucket: MetricsBucket, ok: Boolean, dur: Long): Unit = {

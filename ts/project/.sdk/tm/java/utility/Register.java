@@ -99,7 +99,10 @@ public final class Register {
         if (val instanceof Utility.FeatureFn) { u.featureInit = (Utility.FeatureFn) val; return true; }
         return false;
       case "fetcher":
-        if (val instanceof Utility.FetcherFn) { u.fetcher = (Utility.FetcherFn) val; return true; }
+        if (val instanceof Utility.FetcherFn) {
+          u.fetcher = CallerFetchError.owned((Utility.FetcherFn) val);
+          return true;
+        }
         return false;
       case "makeContext":
         if (val instanceof Utility.MakeContextFn) { u.makeContext = (Utility.MakeContextFn) val; return true; }

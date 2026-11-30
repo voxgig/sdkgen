@@ -45,35 +45,32 @@ public class RatelimitFeature extends BaseFeature {
     final Utility.FetcherFn inner = ctx.utility.fetcher;
 
     ctx.utility.fetcher = (ctx2, url, fetchdef) -> {
-      acquire();
+      if (FeatureOptions.fwait(this.options, fetchdef, reserve())) {
+        throw ctx2.makeError("request_aborted", "request aborted");
+      }
       return inner.fetch(ctx2, url, fetchdef);
     };
   }
 
-  private void acquire() {
+  // Refill, then reserve this call's token before any wait, under the lock:
+  // a negative count is the calls already queued, so overlapping calls pace
+  // in turn.
+  private synchronized int reserve() {
     double rate = FeatureOptions.foptNum(this.options, "rate", 5);
     double burst = FeatureOptions.foptNum(this.options, "burst", rate);
 
-    // Refill according to elapsed time.
     long now = FeatureOptions.foptNow(this.options).getAsLong();
     long elapsed = now - this.last;
     this.last = now;
-    this.tokens = Math.min(burst, this.tokens + (elapsed / 1000.0) * rate);
+    this.tokens = Math.min(burst, this.tokens + (elapsed / 1000.0) * rate) - 1;
 
-    if (this.tokens >= 1) {
-      this.tokens -= 1;
-      return;
+    if (this.tokens >= 0) {
+      return 0;
     }
 
-    // Not enough tokens: wait for one to accrue, then consume it.
-    double needed = 1 - this.tokens;
-    int wait = (int) Math.ceil((needed / rate) * 1000);
+    int wait = (int) Math.ceil((-this.tokens / rate) * 1000);
     track(wait);
-    if (wait > 0) {
-      FeatureOptions.foptSleep(this.options).accept(wait);
-    }
-    this.last = FeatureOptions.foptNow(this.options).getAsLong();
-    this.tokens = 0;
+    return wait;
   }
 
   private void track(int wait) {

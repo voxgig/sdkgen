@@ -11,7 +11,7 @@ import time
 import pytest
 
 from test.feature_harness import (
-    clean_options,
+    clean_config,
     has_feature,
     make_client,
     make_clock,
@@ -368,6 +368,56 @@ class TestCacheFeature:
         assert b["ctx"].response is sent[1]
         assert h.client._cache["bypass"] == 2
 
+    def test_keys_on_the_request_headers(self):
+        server, calls = recording_server()
+        h = make_client([{"name": "cache", "options": {"ttl": 10000}}],
+                        server=server)
+        h.op(op="load", path="/w/1", headers={"x-tenant": "tenant-a"})
+        h.op(op="load", path="/w/1", headers={"X-Tenant": "tenant-b"})
+        assert len(calls) == 2
+        h.op(op="load", path="/w/1", headers={"x-tenant": "tenant-b"})
+        assert len(calls) == 2
+        cache = [f for f in h.client.features if f.name == "cache"][0]
+        assert "tenant-" not in "\n".join(cache.store.keys())
+
+    def test_a_write_drops_its_collection(self):
+        server, calls = recording_server()
+        h = make_client([{"name": "cache", "options": {"ttl": 10000}}],
+                        server=server)
+        paths = ["/w/1", "/w", "/w/1/part", "/other/1", "/w/2"]
+        for path in paths:
+            h.op(op="load", path=path)
+        h.op(op="update", method="PUT", path="/w/1")
+        for path in paths:
+            h.op(op="load", path=path)
+        assert len(calls) == 9
+        assert h.client._cache["hit"] == 2
+
+    def test_cache_control_prevents_storing(self):
+        for control in ["no-store", "private", "No-Cache", "max-age=60, private"]:
+            server, calls = recording_server(
+                lambda _n, _fd: make_response(200, {"ok": True}, {"Cache-Control": control}))
+            h = make_client([{"name": "cache", "options": {"ttl": 10000}}],
+                            server=server)
+            h.op(op="load", path="/w")
+            h.op(op="load", path="/w")
+            assert len(calls) == 2, control
+
+    def test_max_age_caps_the_ttl(self):
+        clock = make_clock()
+        server, calls = recording_server(
+            lambda _n, _fd: make_response(200, {"ok": True}, {"cache-control": "max-age=1"}))
+        h = make_client([{"name": "cache",
+                          "options": {"ttl": 10000, "now": clock.now}}],
+                        server=server)
+        h.op(op="load", path="/w")
+        clock.advance(500)
+        h.op(op="load", path="/w")
+        assert len(calls) == 1
+        clock.advance(600)
+        h.op(op="load", path="/w")
+        assert len(calls) == 2
+
     def test_inactive_cache_does_not_wrap(self):
         server, calls = recording_server()
         h = make_client([{"name": "cache", "options": {"active": False}}],
@@ -495,6 +545,14 @@ class TestMetricsFeature:
         assert metrics["total"]["err"] == 1
         assert metrics["ops"]["widget.load"]["count"] == 2
 
+    def test_sink_gets_the_counters_once_per_operation(self):
+        seen = []
+        h = make_client([{"name": "metrics", "options": {"sink": seen.append}}])
+        h.op(op="load")
+        h.op(op="list")
+        assert [m["total"]["count"] for m in seen] == [1, 2]
+        assert seen[1]["ops"]["widget.list"]["count"] == 1
+
     def test_injected_clock_records_duration(self):
         clock = make_clock()
 
@@ -570,7 +628,9 @@ class TestTelemetryFeature:
     def test_default_id_generation_and_no_exporter(self):
         h = make_client([{"name": "telemetry"}])
         h.op(op="load")
-        assert h.client._telemetry["spans"][0]["traceId"].startswith("t")
+        span = h.client._telemetry["spans"][0]
+        assert re.fullmatch(r"[0-9a-f]{32}", span["traceId"]) and span["traceId"].strip("0")
+        assert re.fullmatch(r"[0-9a-f]{16}", span["spanId"]) and span["spanId"].strip("0")
 
     def test_inactive_telemetry_records_nothing(self):
         h = make_client([{"name": "telemetry", "options": {"active": False}}])
@@ -765,7 +825,7 @@ class TestActionKeys:
     def test_rbac_an_action_under_a_sensitive_key_is_masked_in_the_record(self):
         h = make_client([{"name": "rbac", "options": {
             "rules": {"episode.load:audio": "held"}, "permissions": []}}],
-            options=clean_options(keys="action"))
+            cleancfg=clean_config(keys="action"))
         res = h.op(entity="episode", op="load", reqmatch=self.AUDIO)
         assert res["error"].code == "rbac_denied"
         assert h.client._rbac["last"]["action"] == "[redacted]"
@@ -773,7 +833,7 @@ class TestActionKeys:
     @pytest.mark.skipif(not has_feature("metrics"), reason="metrics not in this SDK")
     def test_metrics_an_action_under_a_sensitive_key_is_masked_in_the_bucket_name(self):
         h = make_client([{"name": "metrics", "options": {}}],
-                        options=clean_options(keys="action"))
+                        cleancfg=clean_config(keys="action"))
         h.op(entity="episode", op="load", reqmatch=self.AUDIO)
         assert list(h.client._metrics["ops"].keys()) == ["episode.load:[redacted]"]
 
@@ -781,7 +841,7 @@ class TestActionKeys:
     def test_cost_an_action_under_a_sensitive_key_is_masked_in_the_bucket_name(self):
         h = make_client([{"name": "cost", "options": {
             "rates": {"episode.load:audio": 5, "*": 1}}}],
-            options=clean_options(keys="action"))
+            cleancfg=clean_config(keys="action"))
         h.op(entity="episode", op="load", reqmatch=self.AUDIO)
         assert h.client._cost["ops"] == {
             "episode.load:[redacted]": {"calls": 1, "amount": 5}}
@@ -797,7 +857,7 @@ class TestActionKeys:
     def test_rbac_a_secret_action_is_cleaned_in_the_record(self):
         h = make_client([{"name": "rbac", "options": {
             "rules": {"episode.load:" + self.SECRET: "held"}, "permissions": []}}],
-            options=clean_options(self.SECRET))
+            cleancfg=clean_config(self.SECRET))
         assert self._secret_call(h)["error"].code == "rbac_denied"
         action = h.client._rbac["last"]["action"]
         assert isinstance(action, str) and action != ""
@@ -806,7 +866,7 @@ class TestActionKeys:
     @pytest.mark.skipif(not has_feature("metrics"), reason="metrics not in this SDK")
     def test_metrics_a_secret_action_is_cleaned_in_the_bucket_name(self):
         h = make_client([{"name": "metrics", "options": {}}],
-                        options=clean_options(self.SECRET))
+                        cleancfg=clean_config(self.SECRET))
         self._secret_call(h)
         keys = list(h.client._metrics["ops"].keys())
         assert len(keys) == 1
@@ -817,7 +877,7 @@ class TestActionKeys:
     def test_cost_a_secret_action_is_cleaned_in_the_bucket_name(self):
         h = make_client([{"name": "cost", "options": {
             "rates": {"episode.load:" + self.SECRET: 7, "*": 1}}}],
-            options=clean_options(self.SECRET))
+            cleancfg=clean_config(self.SECRET))
         self._secret_call(h)
         assert h.client._cost["total"]["amount"] == 7
         keys = list(h.client._cost["ops"].keys())

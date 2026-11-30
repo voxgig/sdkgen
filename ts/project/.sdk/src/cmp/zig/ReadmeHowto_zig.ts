@@ -1,5 +1,5 @@
 
-import { cmp, Content, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, cdTarget, directRoute } from '@voxgig/sdkgen'
+import { cmp, Content, canonScalarKey, entityIdField, pickExampleEntity, requiredItems, matchExampleItems, requestExampleItems, cdTarget, directRoute, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -59,8 +59,8 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const testModeExample = 'list' === primaryOp
     ? `// list's .ok is one entity per mock record, .err the error.
 switch (client.${method}(h.vnull()).list(${testArg}, h.vnull())) {
-    .ok => |${eVar}s| {
-        for (${eVar}s) |${eVar}| {
+    .ok => |${entityListVar(eVar, 'zig')}| {
+        for (${entityListVar(eVar, 'zig')}) |${eVar}| {
             std.debug.print("{s}\\n", .{h.stringify(${eVar}.asEntity().data(null))});
         }
     },

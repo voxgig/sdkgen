@@ -116,6 +116,43 @@ internal static class FeatureOptions
         };
     }
 
+    // FSignal is the caller's cancellation, carried to the transport as
+    // fetchdef["signal"].
+    internal static CancellationToken FSignal(Dictionary<string, object?>? fetchdef)
+    {
+        return fetchdef != null && fetchdef.TryGetValue("signal", out var s) && s is CancellationToken token
+            ? token : CancellationToken.None;
+    }
+
+    // FWait sleeps as FoptSleep does, ending at once when the signal is
+    // cancelled; true when it is. An injected sleep is checked before and after.
+    internal static bool FWait(Dictionary<string, object?>? options,
+        Dictionary<string, object?>? fetchdef, int ms)
+    {
+        var signal = FSignal(fetchdef);
+        if (signal.IsCancellationRequested)
+        {
+            return true;
+        }
+        if (ms <= 0)
+        {
+            return false;
+        }
+        if (Opt(options, "sleep") is Action<int> fn)
+        {
+            fn(ms);
+        }
+        else if (signal.CanBeCanceled)
+        {
+            signal.WaitHandle.WaitOne(ms);
+        }
+        else
+        {
+            Thread.Sleep(ms);
+        }
+        return signal.IsCancellationRequested;
+    }
+
     // FoptNow returns the injectable clock (option "now": Func<long>, ms),
     // defaulting to the wall clock.
     internal static Func<long> FoptNow(Dictionary<string, object?>? options)

@@ -135,6 +135,7 @@ final class FhHarness {
     fetchdef.entries["method"] = .string(ctx.spec!.method)
     fetchdef.entries["headers"] = .map(ctx.spec!.headers)
     if !isNil(ctx.spec!.body) { fetchdef.entries["body"] = ctx.spec!.body }
+    if let signal = ctx.ctrl.signal { fetchdef.entries["signal"] = .nat(signal) }
 
     var response: Value = .noval
     var fetchErr: Error?
@@ -538,6 +539,59 @@ final class FeatureRatelimitTest: XCTestCase {
   }
 }
 
+// --- cancel ------------------------------------------------------------------
+
+// A cancelled signal ends each wait at once, and the call fails as
+// request_aborted.
+final class FeatureCancelTest: XCTestCase {
+  private func cancelling(_ ms: Double) -> VMap {
+    let at = Date().addingTimeInterval(ms / 1000.0)
+    return vm(("signal", .nat({ Date() >= at } as () -> Bool)))
+  }
+
+  private func aborted(_ res: FhOpResult, _ started: Date) {
+    XCTAssertFalse(res.ok, "a cancelled call succeeded")
+    XCTAssertEqual(Fh.errCode(res.err), "request_aborted")
+    XCTAssertLessThan(Date().timeIntervalSince(started), 5.0)
+  }
+
+  func testCancelEndsTheRetryBackoff() {
+    if Fh.skipWithout("retry") { return }
+    let rec = FhRecorder()
+    rec.reply = { _, _ in Fh.response(503, .noval, nil) }
+    let h = Fh.make(rec.fetch, (RetryFeature(), vm(("retries", .int(3)), ("minDelay", .int(20000)),
+      ("maxDelay", .int(20000)), ("jitter", .bool(false)))))
+    let started = Date()
+    aborted(h.op(FhOpSpec(op: "load", ctrl: cancelling(50))), started)
+    XCTAssertEqual(rec.calls.count, 1)
+  }
+
+  func testCancelEndsTheNetsimLatency() {
+    if Fh.skipWithout("netsim") { return }
+    let h = Fh.make(nil, (NetsimFeature(), vm(("latency", .int(20000)))))
+    let started = Date()
+    aborted(h.op(FhOpSpec(op: "load", ctrl: cancelling(50))), started)
+  }
+
+  func testCancelEndsTheRatelimitWait() {
+    if Fh.skipWithout("ratelimit") { return }
+    let h = Fh.make(nil, (RatelimitFeature(), vm(("rate", .double(0.05)), ("burst", .int(1)))))
+    XCTAssertTrue(h.op(FhOpSpec(op: "load")).ok)
+    let started = Date()
+    aborted(h.op(FhOpSpec(op: "load", ctrl: cancelling(50))), started)
+  }
+
+  func testCancelEndsTheTimeoutWait() {
+    if Fh.skipWithout("timeout") { return }
+    let rec = FhRecorder()
+    rec.reply = { _, _ in Thread.sleep(forTimeInterval: 3); return Fh.response(200, .noval, nil) }
+    let h = Fh.make(rec.fetch, (TimeoutFeature(), vm(("ms", .int(20000)))))
+    let started = Date()
+    aborted(h.op(FhOpSpec(op: "load", ctrl: cancelling(50))), started)
+    XCTAssertLessThan(Date().timeIntervalSince(started), 2.0)
+  }
+}
+
 // --- cache -------------------------------------------------------------------
 
 final class FeatureCacheTest: XCTestCase {
@@ -623,6 +677,61 @@ final class FeatureCacheTest: XCTestCase {
     _ = h.op(FhOpSpec(op: "load", path: "/x"))
     _ = h.op(FhOpSpec(op: "load", path: "/x"))
     XCTAssertEqual(rec.calls.count, 2)
+  }
+
+  func testKeysOnRequestHeaders() {
+    if Fh.skipWithout("cache") { return }
+    let rec = FhRecorder()
+    let h = Fh.make(rec.fetch, (CacheFeature(), vm(("ttl", .int(10000)))))
+    _ = h.op(FhOpSpec(op: "load", path: "/w/1", headers: vm(("x-tenant", .string("tenant-a")))))
+    _ = h.op(FhOpSpec(op: "load", path: "/w/1", headers: vm(("X-Tenant", .string("tenant-b")))))
+    XCTAssertEqual(rec.calls.count, 2, "a second tenant was served the first tenant's entry")
+    _ = h.op(FhOpSpec(op: "load", path: "/w/1", headers: vm(("x-tenant", .string("tenant-b")))))
+    XCTAssertEqual(rec.calls.count, 2, "the same headers did not share an entry")
+  }
+
+  func testAWriteDropsItsCollection() {
+    if Fh.skipWithout("cache") { return }
+    let rec = FhRecorder()
+    let f = CacheFeature()
+    let h = Fh.make(rec.fetch, (f, vm(("ttl", .int(10000)))))
+    let paths = ["/w/1", "/w", "/w/1/part", "/other/1", "/w/2"]
+    for p in paths { _ = h.op(FhOpSpec(op: "load", path: p)) }
+    _ = h.op(FhOpSpec(op: "update", method: "PUT", path: "/w/1"))
+    for p in paths { _ = h.op(FhOpSpec(op: "load", path: p)) }
+    XCTAssertEqual(rec.calls.count, 9)
+    XCTAssertEqual(f.hit, 2)
+  }
+
+  func testCacheControlPreventsStoring() {
+    if Fh.skipWithout("cache") { return }
+    for control in ["no-store", "private", "No-Cache", "max-age=60, private"] {
+      let rec = FhRecorder()
+      rec.reply = { _, _ in
+        Fh.response(200, mapv(("ok", .bool(true))), vm(("Cache-Control", .string(control))))
+      }
+      let h = Fh.make(rec.fetch, (CacheFeature(), vm(("ttl", .int(10000)))))
+      _ = h.op(FhOpSpec(op: "load", path: "/w"))
+      _ = h.op(FhOpSpec(op: "load", path: "/w"))
+      XCTAssertEqual(rec.calls.count, 2, control + " was stored")
+    }
+  }
+
+  func testMaxAgeCapsTheTtl() {
+    if Fh.skipWithout("cache") { return }
+    let clock = FhClock()
+    let rec = FhRecorder()
+    rec.reply = { _, _ in
+      Fh.response(200, mapv(("ok", .bool(true))), vm(("cache-control", .string("max-age=1"))))
+    }
+    let h = Fh.make(rec.fetch, (CacheFeature(), vm(("ttl", .int(10000)), ("now", .nat(clock.now)))))
+    _ = h.op(FhOpSpec(op: "load", path: "/w"))
+    clock.advance(500)
+    _ = h.op(FhOpSpec(op: "load", path: "/w"))
+    XCTAssertEqual(rec.calls.count, 1, "expected a hit inside max-age")
+    clock.advance(600)
+    _ = h.op(FhOpSpec(op: "load", path: "/w"))
+    XCTAssertEqual(rec.calls.count, 2, "expected max-age=1 to expire the entry before the ttl")
   }
 }
 
@@ -1209,6 +1318,96 @@ final class FeaturePagingTest: XCTestCase {
     XCTAssertEqual(res.result!.paging!.entries["hasMore"], .bool(true))
   }
 
+  // The documented hasMore loop, one request per page.
+  private func walk(_ reply: @escaping (Int) -> Value, _ options: VMap? = nil) -> ([String], VMap) {
+    let rec = FhRecorder()
+    rec.reply = { n, _ in reply(n) }
+    let h = Fh.make(rec.fetch, (PagingFeature(), options))
+    let paging = VMap()
+    let ctrl = vm(("paging", .map(paging)))
+    _ = h.op(FhOpSpec(op: "list", path: "/w", ctrl: ctrl))
+    while paging.entries["hasMore"] == .bool(true) && rec.calls.count < 4 {
+      _ = h.op(FhOpSpec(op: "list", path: "/w", ctrl: ctrl))
+    }
+    return ((0..<rec.calls.count).map { rec.url($0) }, paging)
+  }
+
+  func testBodyNextIsSentAsTheCursor() {
+    if Fh.skipWithout("paging") { return }
+    let pages: [Value] = [.string("c3"), .string("c6"), .null]
+    let (urls, paging) = walk { n in Fh.response(200, mapv(("next", pages[n - 1])), nil) }
+    XCTAssertEqual(urls, [
+      "http://api.test/w?page=1", "http://api.test/w?cursor=c3", "http://api.test/w?cursor=c6",
+    ])
+    XCTAssertEqual(paging.entries["hasMore"], .bool(false))
+  }
+
+  func testBodyNextUrlIsTheNextRequest() {
+    if Fh.skipWithout("paging") { return }
+    let pages: [Value] = [
+      .string("http://api.test/v2/w?cursor=c%2F3&limit=3"), .string("/v2/w?cursor=c6"), .null,
+    ]
+    let (urls, paging) = walk { n in Fh.response(200, mapv(("next", pages[n - 1])), nil) }
+    XCTAssertEqual(urls, [
+      "http://api.test/w?page=1", "http://api.test/v2/w?cursor=c%2F3&limit=3",
+      "http://api.test/v2/w?cursor=c6",
+    ])
+    XCTAssertEqual(paging.entries["hasMore"], .bool(false))
+  }
+
+  func testLinkNextUrlIsTheNextRequest() {
+    if Fh.skipWithout("paging") { return }
+    let links = ["<http://api.test/w?after=b3>; rel=\"next\"", "</w?after=b6>; rel=\"next\""]
+    let (urls, paging) = walk { n in
+      Fh.response(200, .list([]), n <= links.count ? vm(("link", .string(links[n - 1]))) : nil)
+    }
+    XCTAssertEqual(urls, [
+      "http://api.test/w?page=1", "http://api.test/w?after=b3", "http://api.test/w?after=b6",
+    ])
+    XCTAssertEqual(paging.entries["hasMore"], .bool(false))
+  }
+
+  func testQueryOnlyLinkKeepsThePath() {
+    if Fh.skipWithout("paging") { return }
+    let links = ["</v1/items?page=2>; rel=\"next\"", "<?page=3>; rel=\"next\""]
+    let (urls, _) = walk { n in
+      Fh.response(200, .list([]), n <= links.count ? vm(("link", .string(links[n - 1]))) : nil)
+    }
+    XCTAssertEqual(urls, [
+      "http://api.test/w?page=1", "http://api.test/v1/items?page=2", "http://api.test/v1/items?page=3",
+    ])
+  }
+
+  func testPathRelativeLinkResolvesAgainstTheRequest() {
+    if Fh.skipWithout("paging") { return }
+    let links = ["</v1/items?page=2>; rel=\"next\"", "<more?page=3>; rel=\"next\""]
+    let (urls, _) = walk { n in
+      Fh.response(200, .list([]), n <= links.count ? vm(("link", .string(links[n - 1]))) : nil)
+    }
+    XCTAssertEqual(urls, [
+      "http://api.test/w?page=1", "http://api.test/v1/items?page=2", "http://api.test/v1/more?page=3",
+    ])
+  }
+
+  func testForeignLinkEndsTheWalk() {
+    if Fh.skipWithout("paging") { return }
+    let (urls, paging) = walk { _ in
+      Fh.response(200, .list([]), vm(("link", .string("<https://elsewhere.test/w?after=b3>; rel=\"next\""))))
+    }
+    XCTAssertEqual(urls, ["http://api.test/w?page=1"])
+    XCTAssertEqual(paging.entries["hasMore"], .bool(false))
+    XCTAssertEqual(paging.entries["foreign"], .string("https://elsewhere.test/w?after=b3"))
+  }
+
+  func testCursorModeSendsASlashCursor() {
+    if Fh.skipWithout("paging") { return }
+    let pages: [Value] = [.string("/c3"), .null]
+    let (urls, paging) = walk({ n in Fh.response(200, mapv(("next", pages[n - 1])), nil) },
+      vm(("next", .string("cursor"))))
+    XCTAssertEqual(urls, ["http://api.test/w?page=1", "http://api.test/w?cursor=%2Fc3"])
+    XCTAssertEqual(paging.entries["hasMore"], .bool(false))
+  }
+
   func testNonListNotPaged() {
     if Fh.skipWithout("paging") { return }
     let rec = FhRecorder()
@@ -1253,6 +1452,27 @@ final class FeatureStreamingTest: XCTestCase {
       .list([.int(1), .int(2)]), .list([.int(3), .int(4)]), .list([.int(5)]),
     ])
     XCTAssertTrue(SdkRunner.deepEqual(.list(batches), want))
+  }
+
+  func testFailedResultIsNotStreamed() {
+    if Fh.skipWithout("streaming") { return }
+    let rec = FhRecorder()
+    rec.reply = { _, _ in Fh.response(503, .list([]), nil) }
+    let f = StreamingFeature()
+    let h = Fh.make(rec.fetch, (f, nil))
+    let res = h.op(FhOpSpec(op: "list", path: "/w"))
+    XCTAssertFalse(res.ok)
+    XCTAssertFalse(res.result!.streaming || res.result!.stream != nil, "a failed result must keep no stream")
+    XCTAssertEqual(f.opened, 0)
+  }
+
+  func testEmptyListStreamsNothing() {
+    if Fh.skipWithout("streaming") { return }
+    let rec = FhRecorder()
+    rec.reply = { _, _ in Fh.response(200, .list([]), nil) }
+    let h = Fh.make(rec.fetch, (StreamingFeature(), nil))
+    let res = h.op(FhOpSpec(op: "list", path: "/w"))
+    XCTAssertEqual(res.result!.stream!().count, 0)
   }
 
   func testNonListNotStreamed() {

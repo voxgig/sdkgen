@@ -231,10 +231,15 @@ async function generateWarning(
   // Normalise once: keys become STAGE-relative with forward slashes, so every
   // assertion below matches the same way on Windows as on Linux/macOS (jostraca
   // builds absolute paths with Path.join, i.e. backslashes on Windows).
+  // memfs keys carry no drive on Windows, so a cwd on another drive would
+  // make Path.relative hand the key back whole; the key is cut by prefix.
+  const stage = STAGE.split(Path.sep).join('/').replace(/^[A-Za-z]:/, '') + '/'
   const raw = vol.toJSON() as Record<string, string>
   const out: Record<string, string> = {}
   for (const [path, content] of Object.entries(raw)) {
-    const rel = Path.relative(STAGE, path).split(Path.sep).join('/')
+    const key = path.split('\\').join('/').replace(/^[A-Za-z]:/, '')
+    const rel = key.startsWith(stage) ? key.slice(stage.length) :
+      Path.relative(STAGE, path).split(Path.sep).join('/')
     if (rel.startsWith('.jostraca/') || rel.includes('/.jostraca/')) continue
     if (rel.startsWith('.sdk/log/')) continue
     out[rel] = content
@@ -1250,6 +1255,36 @@ describe('generate', () => {
       strictEqual(out[t + '/LICENSE'], out['LICENSE'], t + ': the LICENSE is not the project\'s')
     }
     ok(out['LICENSE'].includes('Copyright (c) 2026 Voxgig'), out['LICENSE'].slice(0, 80))
+
+    // Every port follows a project-wide bump, as its manifest does.
+    const bumped = await generate(['go', 'php'], undefined, "main: kit: target: &: publish: version: '1.5.0'")
+    strictEqual(bumped['go/VERSION'], '1.5.0\n')
+    strictEqual(bumped['php/VERSION'], '1.5.0\n')
+  })
+
+
+  // An add before the copy record left its rendered templates in `.sdk/tm`,
+  // and the prune keeps them; the model's files still win.
+  test('a VERSION or LICENSE left in .sdk/tm does not replace the generated one', async () => {
+    const tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-oldtm-'))
+    try {
+      for (const t of ['go', 'php']) {
+        Fs.cpSync(Path.join(SCAFFOLD, 'tm', t), Path.join(tmp, 'tm', t), { recursive: true })
+        writeFileSync(Path.join(tmp, 'tm', t, 'VERSION'), '0.0.1\n')
+        writeFileSync(Path.join(tmp, 'tm', t, 'LICENSE'), 'an older licence\n')
+      }
+      process.chdir(tmp)
+      const out = await generate(['go', 'php'], undefined, "main: kit: target: &: publish: version: '1.5.0'")
+      const named = Object.keys(out).filter((k) => /VERSION|LICENSE/.test(k)).join(', ')
+      for (const t of ['go', 'php']) {
+        strictEqual(out[t + '/VERSION'], '1.5.0\n', t + ' (generated: ' + named + ')')
+        strictEqual(out[t + '/LICENSE'], out['LICENSE'], t)
+      }
+    }
+    finally {
+      process.chdir(SCAFFOLD)
+      Fs.rmSync(tmp, { recursive: true, force: true })
+    }
   })
 
 
@@ -1357,7 +1392,8 @@ describe('generate', () => {
     // The language docs print the spec's entity text as written until the copy
     // wave; the project's own link stays, and dangles.
     deepStrictEqual(docBreaks(warnings).filter((w: any) => !w.file.startsWith('ts/'))
-      .map((w: any) => w.point + ' ' + w.file + ' ' + w.note), ['doc-link-dangling README.md notes.md'])
+      .map((w: any) => w.point + ' ' + w.file + ' ' + w.note),
+      ['doc-link-dangling README.md notes.md', 'doc-link-dangling SKILL.md notes.md'])
     const readme = out['README.md']
     deepStrictEqual(wellFormed(readme), [])
     const row = readme.split('\n').find((line: string) => line.startsWith('| **Planet** |')) || ''
@@ -1531,6 +1567,9 @@ describe('generate', () => {
   })
 
 
+  const STATION_TARGETS = ['ts', 'js', 'go', 'py', 'rb', 'php', 'perl']
+
+  // No perl dep: the station feature's perl source carries the library.
   const STATION_FEATURE = `
 main: kit: feature: station: {
   name: key()
@@ -1541,45 +1580,81 @@ main: kit: feature: station: {
   hook: PostConstruct: active: true
   deps: ts: { '@voxgig/station': { active: true, version: '>=0.0.1', kind: peer } }
   deps: js: { '@voxgig/station-js': { active: true, version: '>=0.0.1', kind: peer } }
+  deps: go: { 'github.com/voxgig/station/go': { active: true, version: 'v0.5.0', kind: prod } }
+  deps: py: { 'voxgig-station': { active: true, version: '0.5.0', kind: prod } }
+  deps: rb: { 'voxgig_station': { active: true, version: '0.5.0', kind: prod } }
+  deps: php: { 'voxgig/station': { active: true, version: '0.5.0', kind: prod } }
 }
-main: kit: target: ts: phase: feature: active: false
-main: kit: target: js: phase: feature: active: false
 `
+  const stationFeature = (targets: string[]) => STATION_FEATURE +
+    targets.map((t) => `main: kit: target: ${t}: phase: feature: active: false\n`).join('')
 
-  test('ts/js main self-registers with station when the feature is active', async () => {
-    const out = await generate(['ts', 'js'], undefined, STATION_FEATURE)
+  // One generation serves both the main and the README assertions.
+  let stationGenerated: Promise<Record<string, string>> | undefined
+  const stationOut = () => stationGenerated ??= generate(STATION_TARGETS, undefined,
+    "main: kit: config: auth: { active: true, prefix: 'Bearer' }\n" + stationFeature(STATION_TARGETS))
 
-    for (const [target, pkg] of [
-      ['ts', '@voxgig/station'], ['js', '@voxgig/station-js'],
-    ] as [string, string][]) {
-      const main = filesFor(out, target)
-        .find(([n]) => n.endsWith('src/DemoSDK.' + target))
-      ok(main, target + ': no src/DemoSDK.' + target + ' generated')
-      const src = String(main![1])
+  // Per target: the file its Main registers from, and the lines that probe for
+  // the library, register under the config's slug, and construct the SDK.
+  const STATION_MAIN: Record<string, { file: string, lines: string[] }> = {
+    ts: { file: 'ts/src/DemoSDK.ts', lines: [
+      'require.resolve("@voxgig/station")', 'require("@voxgig/station")',
+      'provide(config.main.slug', 'construct:', 'new DemoSDK(options)', 'config,'] },
+    js: { file: 'js/src/DemoSDK.js', lines: [
+      'require.resolve("@voxgig/station-js")', 'require("@voxgig/station-js")',
+      'provide(config.main.slug', 'construct:', 'new DemoSDK(options)', 'config,'] },
+    go: { file: 'go/demo_station.go', lines: [
+      'package voxgigdemosdk', 'station "github.com/voxgig/station/go/station"',
+      '"github.com/voxgig-sdk/demo-sdk/go/core"', 'func init() {',
+      'config := core.SharedConfig()', 'station.Provide(slug, station.Factory{',
+      'core.NewDemoSDK(options)', 'Config: config,'] },
+    py: { file: 'py/demo_sdk/__init__.py', lines: [
+      'find_spec("voxgig_station") is None', 'import_module("voxgig_station")',
+      'from demo_sdk.config import shared_config',
+      'station.provide(config["main"]["slug"]', '"construct": lambda options: DemoSDK(options)',
+      '\n_station_register()\n'] },
+    rb: { file: 'rb/Demo_sdk.rb', lines: [
+      'require "voxgig_station"', 'raise unless "voxgig_station" == e.path',
+      'VoxgigStation.respond_to?(:provide)', 'VoxgigStation.provide(config["main"]["slug"]',
+      '->(options) { DemoSDK.new(options) }'] },
+    php: { file: 'php/demo_sdk.php', lines: [
+      "function_exists('Voxgig\\Station\\provide')",
+      "\\Voxgig\\Station\\provide(DemoConfig::shared_config()['main']['slug']",
+      'new DemoSDK($options)'] },
+    perl: { file: 'perl/lib/DemoSDK.pm', lines: [
+      'require Voxgig::Station;', "Voxgig::Station->can('provide')",
+      'Voxgig::Station->provide($config->{main}{slug}', 'DemoSDK->new($_[0])'] },
+  }
 
-      ok(src.includes(`require.resolve(${JSON.stringify(pkg)})`),
-        target + ': main does not probe for the station library')
-      ok(src.includes(`require(${JSON.stringify(pkg)})`),
-        target + ': main does not require the station library')
+  test('main self-registers with station when the feature is active', async () => {
+    const out = await stationOut()
 
-      ok(src.includes('provide(config.main.slug'),
-        target + ': main does not provide under config.main.slug')
-      ok(src.includes('new DemoSDK(options)'),
-        target + ': factory construct does not build the SDK class')
-      ok(/construct:/.test(src) && /config,/.test(src),
-        target + ': factory is not the {construct, config} pair')
-
-      ok(!src.includes('STATIONPKG'),
-        target + ': STATIONPKG placeholder leaked')
-      ok(!src.includes('ProjectName'),
-        target + ': ProjectName placeholder leaked')
+    for (const target of STATION_TARGETS) {
+      const { file, lines } = STATION_MAIN[target]
+      ok(null != out[file], target + ': no ' + file + ' generated')
+      const src = String(out[file])
+      for (const line of lines) {
+        ok(src.includes(line), target + ': ' + file + ' lacks ' + line)
+      }
+      for (const leak of ['STATIONPKG', 'STATIONMOD', 'STATIONNS', 'GOPACKAGE', 'GOMODULE', 'ProjectName']) {
+        ok(!src.includes(leak), target + ': ' + leak + ' placeholder leaked')
+      }
     }
+
+    // A perl module must end true, and the registration comes after the class.
+    ok(/\n1;\n$/.test(String(out['perl/lib/DemoSDK.pm'])), 'perl: the main module does not end true')
   })
 
 
-  test('ts/js readme and agent guide lead with the declarative station flow', async () => {
-    const out = await generate(['ts', 'js'], undefined,
-      "main: kit: config: auth: { active: true, prefix: 'Bearer' }\n" + STATION_FEATURE)
+  // The module each station loader imports. go's station has no loader, and
+  // Composer loads the php SDK before any station opens.
+  const STATION_PACKAGE: Record<string, string | undefined> = {
+    ts: '@voxgig-sdk/demo-sdk', js: '@voxgig-sdk/demo-sdk-js', go: undefined,
+    py: 'demo_sdk', rb: 'Demo_sdk', php: undefined, perl: 'DemoSDK',
+  }
+
+  test('readme and agent guide lead with the declarative station flow', async () => {
+    const out = await stationOut()
 
     const agents = out['AGENTS.md']
     ok(null != agents, 'no root AGENTS.md generated')
@@ -1588,20 +1663,31 @@ main: kit: target: js: phase: feature: active: false
     ok(String(agents).includes('read that file'),
       'AGENTS.md does not tell an agent to read station.json')
 
-    for (const target of ['ts', 'js']) {
+    for (const target of STATION_TARGETS) {
       const readme = out[target + '/README.md']
       ok(null != readme, target + ': no README.md generated')
       const src = String(readme)
 
       ok(src.includes('"sdk": { "demo": {'),
         target + ': README has no station.json block keyed by the slug')
-      ok(src.includes('"package": "' + ('ts' === target ?
-        '@voxgig-sdk/demo-sdk' : '@voxgig-sdk/demo-sdk-js') + '"'),
-        target + ': README quickstart declares no package for station to load')
+      ok(src.includes('Loading this package is the whole bootstrap') ||
+        src.includes('Importing this package is the whole bootstrap'),
+        target + ': README does not say loading the package registers it')
+      const pkg = STATION_PACKAGE[target]
+      ok(null == pkg ? !src.includes('"package":') : src.includes('"package": "' + pkg + '"'),
+        target + ': the README station.json declares ' + (pkg ?? 'no package'))
+      if ('go' === target) {
+        ok(src.includes('import _ "github.com/voxgig-sdk/demo-sdk/go"'),
+          target + ': README does not show the blank import')
+      }
+      if ('php' === target) {
+        ok(src.includes("Composer's autoloader loads that file"),
+          target + ': README does not say Composer loads the registration')
+      }
       ok(src.includes("station.sdk('demo')"),
         target + ': README has no station.sdk() quickstart')
-      ok(src.includes('station.connect('),
-        target + ': README dropped the imperative connect() form')
+      ok(src.includes('go' === target ? 'inverted binding' : 'station.connect('),
+        target + ': README dropped the imperative form')
 
       ok(src.includes('`demo.apikey`') && src.includes('`DEMO_APIKEY`'),
         target + ': README does not derive the untagged instance name')
@@ -1613,7 +1699,8 @@ main: kit: target: js: phase: feature: active: false
     }
 
     // The fixture's API has no auth, so there is no key to name.
-    const keyless = String((await generate(['ts', 'js'], undefined, STATION_FEATURE))['ts/README.md'])
+    const keyless = String((await generate(['ts', 'js'], undefined,
+      stationFeature(['ts', 'js'])))['ts/README.md'])
     ok(keyless.includes("station.sdk('demo')") && !keyless.includes('`DEMO_APIKEY`'),
       'README names an API key secret for an API with no auth')
 
@@ -1625,21 +1712,21 @@ main: kit: target: js: phase: feature: active: false
   })
 
 
-  test('ts/js main emits no station registration when the feature is absent', async () => {
-    const out = await generate(['ts', 'js'])
+  test('main emits no station registration when the feature is absent', async () => {
+    const out = await generate(STATION_TARGETS)
 
-    for (const target of ['ts', 'js']) {
-      const main = filesFor(out, target)
-        .find(([n]) => n.endsWith('src/DemoSDK.' + target))
-      ok(main, target + ': no src/DemoSDK.' + target + ' generated')
-      const src = String(main![1])
+    // Every spelling of the library: @voxgig/station, voxgig_station,
+    // VoxgigStation, Voxgig\Station, Voxgig::Station.
+    const library = /voxgig[-_/\\:]*station/i
+    ok(null == out['go/demo_station.go'], 'go: the registration file without the feature')
+    const mains = STATION_TARGETS.map((t) => 'go' === t ? 'go/demo.go' : STATION_MAIN[t].file)
+    for (const file of mains) {
+      ok(null != out[file], 'no ' + file + ' generated')
+      const src = String(out[file])
 
-      ok(!src.includes('@voxgig/station'),
-        target + ': main references the station library without the feature')
-      ok(!src.includes('require.resolve'),
-        target + ': main carries the station probe without the feature')
-      ok(!src.includes('provide('),
-        target + ': main registers a factory without the feature')
+      ok(!library.test(src), file + ': references the station library without the feature')
+      ok(!src.includes('require.resolve'), file + ': carries the station probe without the feature')
+      ok(!/\b[Pp]rovide\(/.test(src), file + ': registers a factory without the feature')
     }
   })
 
@@ -2357,8 +2444,10 @@ main: kit: target: js: phase: feature: active: false
         undefined, undefined, undefined, ConsumersOnly)
       for (const target of ['go-cli', 'go-mcp']) {
         const mod = out[target + '/go.mod']
-        ok(/^require \S+\/golang v0\.0\.0$/m.test(mod) && /^replace \S+\/golang => \.\.\/golang$/m.test(mod),
-          target + ': go.mod does not reach golang:\n' + mod)
+        ok(/^require \S+\/golang v0\.0\.1$/m.test(mod) && !/^replace /m.test(mod),
+          target + ': go.mod does not require golang at its release:\n' + mod)
+        ok(/^\tgo work edit -replace \S+\/golang=\.\.\/golang$/m.test(out[target + '/Makefile']),
+          target + ': the workspace does not use golang:\n' + out[target + '/Makefile'])
         ok(out[target + '/README.md'].includes('the sibling Go SDK at `../golang`'), target + ': README')
         ok(!/`\.\.\/go`/.test(out[target + '/README.md']), target + ': README names ../go')
       }
@@ -2553,7 +2642,8 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
         ? sucrase.transform(src, { transforms: ['typescript', 'imports'] }).code
         : src
       const mod: any = { exports: {} }
-      new Function('exports', 'require', 'module', js)(mod.exports, () => ({}), mod)
+      new Function('exports', 'require', 'module', js)(mod.exports,
+        (path: string) => path.endsWith('ParamUtility') ? { callArgs: () => [] } : {}, mod)
 
       const header = (options: any) => {
         const spec: any = { headers: {} }
@@ -3675,7 +3765,7 @@ main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'head
     },
     rb: {
       file: /^rb\/entity\/\w+_entity\.rb$/,
-      cls: /^class (\w+)/m,
+      cls: /^\s*class (\w+)/m,
       decl: new RegExp('# @return \\[(?<type>[^\\]]+)\\][^\\n]*(?:\\n\\s*#[^\\n]*)*\\n\\s*def ' + OP + '\\b', 'g'),
       returns: (op, cls) => 'list' === op ? 'Array<' + cls + '>' : cls,
     },
@@ -4640,6 +4730,21 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
   })
 
 
+  // emojihub's group: its primary list route needs a name with no example,
+  // and its other list route needs none, so the direct test calls that one.
+  test('every live direct test calls the first route examples fill', async () => {
+    const out = await generate(LIVE_SUITE_TARGETS, undefined, liveIdentities())
+    const gaps: string[] = []
+    for (const target of LIVE_SUITE_TARGETS) {
+      const text = testFiles(out, target).find(([n]) => /group_?direct/i.test(n))?.[1]
+      if (null == text) gaps.push(`${target}: no group direct test`)
+      else if (!text.includes('api/groups')) gaps.push(`${target}: the direct list does not call /api/groups`)
+      else if (/api\/all\/group/.test(text)) gaps.push(`${target}: the direct test calls the unexemplified route`)
+    }
+    deepStrictEqual(gaps, [])
+  })
+
+
   // A GET-only live run sends nothing but GET: each target leaves out a step
   // no GET route reaches, and a step reading the record only such a step
   // gives, says so, and skips a flow it leaves nothing of. Any live run
@@ -4749,8 +4854,9 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
     const out = await generate(['ts', 'js'])
 
     for (const [target, wanted] of [
-      ['ts', ['dist', '!dist/**/*.tsbuildinfo', 'src', 'README.md', 'REFERENCE.md']],
-      ['js', ['src', 'README.md', 'REFERENCE.md']],
+      ['ts', ['dist', '!dist/**/*.tsbuildinfo', 'src', '!src/**/AGENTS.md', '!src/**/CLAUDE.md',
+        'README.md', 'REFERENCE.md', 'SKILL.md']],
+      ['js', ['src', '!src/**/AGENTS.md', '!src/**/CLAUDE.md', 'README.md', 'REFERENCE.md', 'SKILL.md']],
     ] as [string, string[]][]) {
       const manifest = findFile(out, target + '/package.json')
       ok(null != manifest, target + ': no package.json generated')
@@ -4760,7 +4866,7 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
         target + ': package.json has no `files` entry — npm would publish ' +
         'the test suite and build scaffolding')
       deepStrictEqual(pkg.files, wanted, target + ': unexpected `files` entry')
-      for (const doc of ['README.md', 'REFERENCE.md']) {
+      for (const doc of ['README.md', 'REFERENCE.md', 'SKILL.md']) {
         ok(null != out[target + '/' + doc],
           target + ': `files` lists a ' + doc + ' that is not generated')
       }
@@ -5148,11 +5254,10 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
       .test(kinds!),
       'c: an INACTIVE group reached kinds.c:\n' + kinds)
 
-    // The exchange transport of last resort: libcurl, because a plugin
-    // group is active (the Makefile adds -lcurl on the same condition).
-    ok(/#include <curl\/curl\.h>/.test(kinds!) &&
-      /voxgig_value\* secrets_rawfetch\(/.test(kinds!),
-      'c: a plugin-bearing model must carry the libcurl exchange transport')
+    // The exchange goes through the SDK's own transport, so kinds.c carries
+    // no transport of its own and nothing links libcurl.
+    ok(!/curl|secrets_rawfetch/.test(kinds!),
+      'c: kinds.c must not carry an exchange transport of its own:\n' + kinds)
 
     const mk = findFile(out, 'c/feature/secrets/kinds.mk')
     ok(null != mk, 'c: no feature/secrets/kinds.mk generated')
@@ -5160,7 +5265,7 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
       /^FEATURE_TEST_SRCS \+= \$\(wildcard tests\/feature\/secrets\/\*\.c\)$/m.test(mk!),
       'c: kinds.mk does not wire the vendored cores and the suite:\n' + mk)
     ok(/^FEATURE_SRCS \+= \$\(wildcard feature\/secrets\/plugins\/\*\.c\)$/m.test(mk!) &&
-      /^LDLIBS \+= -lssl -lcrypto -lcurl$/m.test(mk!),
+      /^LDLIBS \+= -lssl -lcrypto$/m.test(mk!),
       'c: a plugin-bearing model must compile the plugin layer and link its libraries:\n' + mk)
 
     // The accessor in core/config.c dispatches to it, and the feature's
@@ -6154,7 +6259,8 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
     ok(null == findFile(plain, 'rust/feature/secrets/plugins.rs'),
       'rust: an inactive model still generated the plugin module index')
     const plaincargo = findFile(plain, 'rust/Cargo.toml')
-    ok(!/rustls|webpki-roots/.test(plaincargo!),
+    // rustls is the transport's own, for the tls option; webpki-roots is the exchange's.
+    ok(!/webpki-roots/.test(plaincargo!) && /^rustls = /m.test(plaincargo!),
       'rust: an inactive model still names the secrets TLS crates')
     ok(!/\[\[test\]\]/.test(plaincargo!),
       'rust: an inactive model still declares a feature test target')
@@ -6784,8 +6890,8 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
 
     const vs = findFile(out, 'lib/Voxgig/Struct.pm')
     ok(null != vs, 'perl: vendored struct missing')
-    ok(/VENDORED: @voxgig\/struct 0\.1\.1/.test(vs!),
-      'perl: vendored struct is not the 0.1.1 resync')
+    ok(/VENDORED: @voxgig\/struct 0\.2\.0/.test(vs!),
+      'perl: vendored struct is not the 0.2.0 resync')
 
     // The support module is RETAINED untouched (emitted TestEntity /
     // TestDirect call sites use it), and the suites run on the resolver.
@@ -6818,8 +6924,8 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
 
     const vs = findFile(out, 'utility/struct/Struct.kt')
     ok(null != vs, 'kotlin: vendored struct missing')
-    ok(/VENDORED: @voxgig\/struct 0\.1\.1/.test(vs!),
-      'kotlin: vendored struct is not the 0.1.1 resync')
+    ok(/VENDORED: @voxgig\/struct 0\.2\.0/.test(vs!),
+      'kotlin: vendored struct is not the 0.2.0 resync')
 
     // The support object is RETAINED under its own name (emitted
     // TestEntity/TestDirect call sites reference RunnerSupport.*), with
@@ -6855,8 +6961,8 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
 
     const vs = findFile(out, 'utility/struct/Struct.cs')
     ok(null != vs, 'csharp: vendored struct missing')
-    ok(/VENDORED: @voxgig\/struct 0\.1\.1/.test(vs!),
-      'csharp: vendored struct is not the 0.1.1 resync')
+    ok(/VENDORED: @voxgig\/struct 0\.2\.0/.test(vs!),
+      'csharp: vendored struct is not the 0.2.0 resync')
 
     // The support class is RETAINED under its own name (emitted
     // TestEntity/TestDirect call sites reference TestRunner.* and
@@ -6941,6 +7047,63 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
   })
 
 
+  // A skill per SDK follows agentskills.io: name and description frontmatter.
+  test('every target: a SKILL.md beside it and one at the root, naming each operation', async () => {
+    const out = await generate(sdkTargets())
+    const skills = ['SKILL.md', ...sdkTargets().map((t: string) => t + '/SKILL.md')]
+    for (const path of skills) {
+      const text = out[path]
+      ok(null != text, path + ': not generated')
+      const front = /^---\nname: (.+)\ndescription: (.+)\n---\n/.exec(text)
+      ok(null != front, path + ': no name and description frontmatter:\n' + text.slice(0, 200))
+      const name = front![1]
+      ok(/^[a-z0-9]+(-[a-z0-9]+)*$/.test(name) && name.length <= 64, path + ': name ' + name)
+      const description = JSON.parse(front![2])
+      ok(0 < description.length && description.length <= 1024, path + ': description length')
+      ok(text.includes('### Planet') && /\| `remove` \| DELETE \| `\/planet\/\{id\}` \|/.test(text),
+        path + ': the Planet operations are not listed')
+    }
+    strictEqual(new Set(skills.map((p) => /^name: (.+)$/m.exec(out[p])![1])).size, skills.length,
+      'two skills share a name')
+  })
+
+
+  // The prompt names how to install the SDK and how to build its test client.
+  test('every target: its README and the root README carry a setup prompt for an agent', async () => {
+    const out = await generate(sdkTargets())
+    const prompt = (doc: string) => {
+      const at = out[doc].indexOf('## Set up with a coding agent')
+      ok(-1 < at, doc + ': no agent setup section')
+      return out[doc].slice(at, out[doc].indexOf('\n```\n', at))
+    }
+    for (const target of sdkTargets()) {
+      const own = prompt(target + '/README.md')
+      ok(/\n```text\n/.test(own), target + ': the prompt is not a text block')
+      ok(/(install it with `[^`]+`|install it from the release tag)/i.test(own), target + ': no install step')
+      ok(/test client is `[^`]+`/.test(own), target + ': no test constructor:\n' + own)
+      ok(/Entity operations return the entity/.test(own), target + ': the entity contract')
+    }
+    const root = prompt('README.md')
+    strictEqual((root.match(/^- /gm) ?? []).length, sdkTargets().length, 'the root prompt lists each SDK')
+  })
+
+
+  // Grammatical plurals cannot be derived from a name, so no document forms one.
+  test('every target: no document pluralises an entity name', async () => {
+    const plural = ['entity', 'status', 'company', 'settings']
+    const out = await generate(sdkTargets(), undefined, plural.map(namedEntity).join(''))
+    const docs = Object.keys(out).filter((path: string) => path.endsWith('.md'))
+    for (const target of sdkTargets()) {
+      ok(docs.some((path: string) => path.startsWith(target + '/') && out[path].includes('Entity')),
+        target + ': no document names the Entity entity, so nothing is checked')
+    }
+    const formed = new RegExp('\\b(' + plural.join('|') + ')(s|_s)\\b', 'i')
+    const found = docs.flatMap((path: string) => out[path].split('\n')
+      .filter((line: string) => formed.test(line)).map((line: string) => path + ': ' + line.trim()))
+    deepStrictEqual(found, [], 'a document pluralises an entity name')
+  })
+
+
   // `aardvark` sorts first and has list; `ambient`, the next entity, has not.
   test('go-cli: a quick-start list names an entity that has list', async () => {
     const out = await generate(['go', 'go-cli'], undefined, namedEntity('aardvark'))
@@ -6976,13 +7139,55 @@ main: kit: flow: BasicAreaFlow: { entity: "area", kind: "basic", name: "BasicAre
     ok(basic['go-cli/main.go'].includes(
       '"Env:      DEMO_APIKEY (api key), DEMO_SECRET (api secret), DEMO_SERVER_TENANT (tenant in the url), ' +
       'DEMO_BASE (base url override)"'), 'go-cli: the env help line')
-    ok(basic['go-mcp/tools.go'].includes('Returns the first page of records as JSON.'),
+    ok(basic['go-mcp/tools.go'].includes('Returns the first page of records under `items` as JSON.'),
       'go-mcp: the list tool of an SDK with paging')
     ok(basic['go-mcp/tools.go'].includes('match map naming the record, such as {\\"id\\":\\"example_id\\"}') ||
       basic['go-mcp/tools.go'].includes('match map naming the record by its identifying fields'), 'go-mcp: load help')
 
     const nested = await generate(['go', 'go-mcp'], undefined, ROUTING_MODEL)
     ok(nested['go-mcp/tools.go'].includes('moon needs one naming the parent'), 'go-mcp: the nested list')
+  })
+
+
+  // `go install` refuses a module with a replace and reads no workspace, so
+  // each binary requires the SDK at its release and builds locally through go.work.
+  test('go-cli, go-mcp: require the SDK at its release, and build locally through go.work', async () => {
+    const out = await generate(['go', 'go-cli', 'go-mcp'], undefined,
+      "main: kit: target: go: publish: version: '1.4.0'")
+    for (const target of ['go-cli', 'go-mcp']) {
+      const mod = out[target + '/go.mod']
+      ok(/^require github\.com\/\S+\/go v1\.4\.0$/m.test(mod), target + ': go.mod:\n' + mod)
+      ok(!/^replace /m.test(mod), target + ': go.mod keeps a replace:\n' + mod)
+      const make = out[target + '/Makefile']
+      ok(/^go\.work:\n\tgo work init \.\n\tgo work edit -replace github\.com\/\S+\/go=\.\.\/go$/m.test(make),
+        target + ': no go.work rule:\n' + make)
+      ok(/^build: go\.work$/m.test(make) && /^build-all: clean go\.work$/m.test(make), target + ': build skips go.work')
+      ok(/^\/go\.work$/m.test(out[target + '/.gitignore']), target + ': git does not ignore go.work')
+      const readme = out[target + '/README.md']
+      ok(new RegExp('^go install github\\.com/\\S+/' + target + '@latest ', 'm').test(readme),
+        target + ': the README gives no go install')
+      ok(readme.includes('at `v1.4.0`, the SDK\'s own release'), target + ': the README does not say what it requires')
+    }
+    const row = (out['README.md'].split('\n').find((line: string) => line.startsWith('| Go MCP server |')) || '')
+    ok(/`go install github\.com\/\S+\/go-mcp@latest`/.test(row), 'root README: ' + row)
+    ok(out['go-mcp/README.md'].includes('A list tool returns an object, `{ "items": [...] }`'),
+      'go-mcp: the README does not say a list returns an object')
+  })
+
+
+  // The vendored struct annotates with `str | None`, which 3.9 cannot evaluate,
+  // requests needs 3.10 too, and an older setuptools refuses `license = "MIT"`.
+  test('py, py-data: the Python floor and build backend admit only what installs and imports', async () => {
+    const out = await generate(['py', 'py-data'])
+    for (const target of ['py', 'py-data']) {
+      const toml = out[target + '/pyproject.toml']
+      ok(/^requires-python = ">=3\.10"$/m.test(toml), target + ': the Python floor:\n' + toml)
+      ok(/^license = "MIT"$/m.test(toml), target + ': the license is no SPDX string')
+      const floor = (toml.match(/^requires = \["setuptools>=(\d+)\.(\d+)\.(\d+)"\]$/m) || []).slice(1).map(Number)
+      ok(3 === floor.length && (77 < floor[0] || (77 === floor[0] && (0 < floor[1] || 3 <= floor[2]))),
+        target + ': setuptools may be one that refuses an SPDX license:\n' + toml)
+    }
+    ok(out['py/README.md'].includes('The package needs Python 3.10 or later.'), 'py: the README floor')
   })
 
 
@@ -7647,7 +7852,7 @@ main: kit: flow: BasicBadgeFlow: {
     const cmpdir = Path.join(SCAFFOLD, 'src', 'cmp')
     const pointed = sdkTargets().filter((t: string) =>
       existsSync(Path.join(cmpdir, t, 'TestDirect_' + t + '.ts')) &&
-      /\bpoints\b/.test(readFileSync(Path.join(cmpdir, t, 'TestDirect_' + t + '.ts'), 'utf8')))
+      /\bpoints\b|\bdirectPoint\(/.test(readFileSync(Path.join(cmpdir, t, 'TestDirect_' + t + '.ts'), 'utf8')))
     ok(10 < pointed.length, 'the targets whose direct test reads a point were not found')
 
     const missing: string[] = []
@@ -7784,7 +7989,7 @@ main: kit: flow: BasicBadgeFlow: {
     const cmpdir = Path.join(SCAFFOLD, 'src', 'cmp')
     const pointed = sdkTargets().filter((t: string) =>
       existsSync(Path.join(cmpdir, t, 'TestDirect_' + t + '.ts')) &&
-      /\bpoints\b/.test(readFileSync(Path.join(cmpdir, t, 'TestDirect_' + t + '.ts'), 'utf8')))
+      /\bpoints\b|\bdirectPoint\(/.test(readFileSync(Path.join(cmpdir, t, 'TestDirect_' + t + '.ts'), 'utf8')))
     const skipping = pointed.filter((t: string) => !['ts', 'js', 'go'].includes(t))
     ok(10 < skipping.length, 'the targets whose direct test reads a point were not found')
 
@@ -7946,7 +8151,7 @@ main: kit: flow: BasicNoteFlow: {
     const listed = clientOptions(model).map((o: any) => o.name)
     deepStrictEqual(listed.filter((name: string) => !declared.includes(name)), [])
     deepStrictEqual(listed, ['server', 'apikey', 'secret', 'base', 'prefix', 'suffix', 'headers', 'feature',
-      'extend', 'system'])
+      'extend', 'system', 'tls'])
     for (const target of targets) {
       for (const [file, head] of [[target + '/README.md', /\| Option \| [^|]+\| Description \|/],
         [target + '/REFERENCE.md', /\| (Name|Key) \| [^|]+\| Description \|/]] as [string, RegExp][]) {

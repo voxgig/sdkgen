@@ -60,7 +60,9 @@ func (f *NetsimFeature) simulate(ctx *core.Context, url string, fetchdef map[str
 
 	// Total outage: every call fails at the transport level.
 	if foptBool(opts, "offline", false) {
-		f.sleep(f.pickLatency())
+		if err := f.sleep(f.pickLatency(), fetchdef); err != nil {
+			return nil, err
+		}
 		applied["offline"] = true
 		f.track(ctx, applied)
 		return nil, ctx.MakeError("netsim_offline",
@@ -69,7 +71,9 @@ func (f *NetsimFeature) simulate(ctx *core.Context, url string, fetchdef map[str
 
 	// Connection-level errors for the first N calls (e.g. ECONNRESET).
 	if call <= foptInt(opts, "errorTimes", 0) {
-		f.sleep(f.pickLatency())
+		if err := f.sleep(f.pickLatency(), fetchdef); err != nil {
+			return nil, err
+		}
 		applied["error"] = true
 		f.track(ctx, applied)
 		return nil, ctx.MakeError("netsim_conn",
@@ -78,7 +82,9 @@ func (f *NetsimFeature) simulate(ctx *core.Context, url string, fetchdef map[str
 
 	// Rate-limit responses (HTTP 429 + Retry-After) for the first N calls.
 	if call <= foptInt(opts, "rateLimitTimes", 0) {
-		f.sleep(f.pickLatency())
+		if err := f.sleep(f.pickLatency(), fetchdef); err != nil {
+			return nil, err
+		}
 		applied["rateLimited"] = true
 		f.track(ctx, applied)
 		return f.respond(429, nil, map[string]any{
@@ -98,7 +104,9 @@ func (f *NetsimFeature) simulate(ctx *core.Context, url string, fetchdef map[str
 	failRate := foptNum(opts, "failRate", 0)
 	failByRate := failRate > 0 && f.rand() < failRate
 	if failByCount || failByEvery || failByRate {
-		f.sleep(f.pickLatency())
+		if err := f.sleep(f.pickLatency(), fetchdef); err != nil {
+			return nil, err
+		}
 		applied["failStatus"] = failStatus
 		f.track(ctx, applied)
 		return f.respond(failStatus, nil, map[string]any{
@@ -110,7 +118,9 @@ func (f *NetsimFeature) simulate(ctx *core.Context, url string, fetchdef map[str
 	latency := f.pickLatency()
 	applied["latency"] = latency
 	f.track(ctx, applied)
-	f.sleep(latency)
+	if err := f.sleep(latency, fetchdef); err != nil {
+		return nil, err
+	}
 	return inner(ctx, url, fetchdef)
 }
 
@@ -135,11 +145,8 @@ func (f *NetsimFeature) pickLatency() int {
 	return fixed
 }
 
-func (f *NetsimFeature) sleep(ms int) {
-	if ms <= 0 {
-		return
-	}
-	foptSleep(f.options)(ms)
+func (f *NetsimFeature) sleep(ms int, fetchdef map[string]any) error {
+	return fwait(f.options, fsignal(fetchdef), ms)
 }
 
 // rand yields a deterministic 0..1 pseudo-random via a linear congruential

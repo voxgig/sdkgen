@@ -1,5 +1,5 @@
 # VENDORED: @voxgig/sekreto 0.1.0 (perl/plugins/Voxgig/Sekreto/Plugins/Httpjson.pm)
-# Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+# Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 # License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 package Voxgig::Sekreto::Plugins::Httpjson;
 
@@ -81,9 +81,15 @@ sub unbase64 {
 # One JSON round-trip, returning (status, decoded-json-or-undef). A 404 is
 # a normal answer here, not a failure: it means the store has no such
 # secret. Network failure is always an error - an unreachable store is a
-# store that could not answer.
+# store that could not answer. `$refuse` is asked first: what it returns is
+# died with, as it is, before anything is opened.
 sub fetchjson {
-    my ( $method, $url, $headers, $body ) = @_;
+    my ( $method, $url, $headers, $body, $refuse ) = @_;
+
+    if ( defined $refuse ) {
+        my $refused = $refuse->( $method, $url );
+        die $refused if defined $refused;
+    }
 
     my $options = { headers => $headers || {} };
     $options->{content} = $body if defined $body;

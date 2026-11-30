@@ -96,6 +96,32 @@ sub sleep_ms {
   Time::HiRes::sleep($ms / 1000.0) if defined $ms && $ms > 0;
 }
 
+sub cancelled {
+  my ($signal) = @_;
+  return ref $signal eq 'CODE' && $signal->() ? 1 : 0;
+}
+
+# Waits $ms as $sleep would, polling the call's signal; true when it
+# cancelled.
+sub wait_ms {
+  my ($ms, $sleep, $fetchdef) = @_;
+  my $signal = ref $fetchdef eq 'HASH' ? $fetchdef->{signal} : undef;
+  return 1 if cancelled($signal);
+  return 0 if !defined $ms || $ms <= 0;
+  if (ref $sleep eq 'CODE') {
+    $sleep->($ms);
+  }
+  else {
+    my $end = Time::HiRes::time() + $ms / 1000.0;
+    while (!cancelled($signal)) {
+      my $left = $end - Time::HiRes::time();
+      last if $left <= 0;
+      Time::HiRes::sleep(!defined $signal || $left < 0.01 ? $left : 0.01);
+    }
+  }
+  return cancelled($signal);
+}
+
 # The specs a `$NOF` counts, or the spec itself when it is not one. Every
 # FEATURE option in the generated spec is wrapped
 # `['`$NOF`', {min: 1}, <type>, '`$NIL`']` (an option a caller may omit), so a

@@ -1,5 +1,5 @@
 
-import { cmp, Content, canonKey, canonScalarKey, entityIdField, pickExampleEntity, phpEntityAccessor, seededList, litPair, matchExampleItems, requestExampleItems } from '@voxgig/sdkgen'
+import { cmp, Content, canonKey, canonScalarKey, entityIdField, pickExampleEntity, phpEntityAccessor, seededList, litPair, matchExampleItems, requestExampleItems, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -59,7 +59,7 @@ const ReadmeTopTest = cmp(function ReadmeTopTest(props: any) {
     }
     // A list result is an array — name the variable accordingly. The fixture
     // key is the model name, which the mock looks the entity up by.
-    const eVar = ename + ('list' === primaryOp ? 's' : '')
+    const eVar = 'list' === primaryOp ? entityListVar(ename, 'php') : ename
     Content(`\`\`\`php
 // Seed fixture data so offline calls resolve without a live server.
 $client = ${model.const.Name}SDK::test([

@@ -7,8 +7,13 @@ build:
 	dotnet build ProjectNameSDK.csproj
 
 clean:
+ifeq ($(OS),Windows_NT)
+	-dotnet clean ProjectNameSDK.csproj
+	-dotnet clean test/ProjectNameSDKTest.csproj
+else
 	dotnet clean ProjectNameSDK.csproj 2>/dev/null || true
 	rm -rf bin obj test/bin test/obj
+endif
 
 # --- Release: the git tag (no NuGet upload) --------------------------------
 # Publishing a version means pushing its release tag: this template has no
@@ -19,7 +24,7 @@ clean:
 #   boru vault exec --for=github=<alias> -- make publish
 # boru `--dry-run` injects a filler token we detect to rehearse (no tag/push).
 # set -e + tag-last: a failed push never leaves a tag behind.
-VERSION := $(shell cat VERSION)
+VERSION = $(shell cat VERSION)
 TAG := RELEASETAG
 BORU_DRY_RUN_FILLER := BORU-DRY-RUN-FILLER-NOT-A-REAL-SECRET
 publish: test

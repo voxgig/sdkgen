@@ -54,10 +54,14 @@ class ProjectNameContext:
                 self.ctrl.explain = ctrl_raw["explain"]
             if ctrl_raw.get("actor") is not None:
                 self.ctrl.actor = ctrl_raw["actor"]
+            if isinstance(ctrl_raw.get("accept"), str):
+                self.ctrl.accept = ctrl_raw["accept"]
             if isinstance(ctrl_raw.get("paging"), dict):
                 self.ctrl.paging = ctrl_raw["paging"]
             if isinstance(ctrl_raw.get("transfer"), dict):
                 self.ctrl.transfer = ctrl_raw["transfer"]
+            if ctrl_raw.get("signal") is not None:
+                self.ctrl.signal = ctrl_raw["signal"]
         elif (basectx is not None and basectx.ctrl is not None
               and get_ctx_prop(ctxmap, "opname") is None):
             self.ctrl = basectx.ctrl
@@ -96,6 +100,10 @@ class ProjectNameContext:
             self.options = basectx.options
         else:
             self.options = None
+
+        # The clean registry, beside the options rather than in them.
+        cc = get_ctx_prop(ctxmap, "cleancfg")
+        self.cleancfg = cc if cc is not None else getattr(basectx, "cleancfg", None)
 
         # Entity
         e = get_ctx_prop(ctxmap, "entity")

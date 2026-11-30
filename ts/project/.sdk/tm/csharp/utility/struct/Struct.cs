@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/struct 0.1.1 (csharp/Struct.cs)
-// Source: https://github.com/voxgig/struct @ 358af9d51c90b589a295a70b2165dbe4629eaf8e  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/struct 0.2.0 (csharp/Struct.cs)
+// Source: https://github.com/voxgig/struct @ 35235a3fca3a6d54b9db0df98366ac0ac33cf1ed  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 /* Copyright (c) 2025-2026 Voxgig Ltd. MIT LICENSE. */
 
@@ -265,6 +265,7 @@ namespace Voxgig.Struct
         public const string S_SP = " ";
         public const string S_CM = ",";
         public const string S_VIZ = ": ";
+        public const string S_FUNCVIZ = "<function>";
 
         // Cached JSON serializer options (avoid allocating per call - CA1869).
         private static readonly JsonSerializerOptions JSON_OPTS_COMPACT = new()
@@ -1003,7 +1004,7 @@ namespace Voxgig.Struct
             {
                 try
                 {
-                    valstr = JsonSerializer.Serialize(SortKeys(val), JSON_OPTS_COMPACT);
+                    valstr = JsonSerializer.Serialize(SortKeys(val, true), JSON_OPTS_COMPACT);
                     valstr = valstr.Replace("\"", S_MT);
                 }
                 catch
@@ -1023,20 +1024,26 @@ namespace Voxgig.Struct
             return valstr;
         }
 
-        // Recursively sort dictionary keys for deterministic output (matches TS behavior).
-        private static object? SortKeys(object? val)
+        // Recursively sort dictionary keys for deterministic output (matches TS
+        // behavior). For Stringify alone, name a function, which the serializer
+        // would refuse: Jsonify must not print one as data.
+        private static object? SortKeys(object? val, bool funcviz = false)
         {
+            if (funcviz && val is Delegate)
+            {
+                return S_FUNCVIZ;
+            }
             if (val is Dictionary<string, object?> map)
             {
                 var sorted = new Dictionary<string, object?>();
                 foreach (var k in map.Keys.OrderBy(k => k, StringComparer.Ordinal))
                 {
-                    sorted[k] = SortKeys(map[k]);
+                    sorted[k] = SortKeys(map[k], funcviz);
                 }
 
                 return sorted;
             }
-            return val is List<object?> list ? list.Select(SortKeys).ToList() : val;
+            return val is List<object?> list ? list.Select(v => SortKeys(v, funcviz)).ToList() : val;
         }
 
         // Build a human-friendly path string.

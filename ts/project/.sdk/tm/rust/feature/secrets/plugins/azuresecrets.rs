@@ -1,5 +1,5 @@
 // VENDORED: @voxgig/sekreto 0.1.0 (rust/plugins/azuresecrets/src/lib.rs)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 //! The Azure Key Vault provider, as a voxgig/plugin definition.
 
@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use crate::feature::secrets::plugin::catalog::Definition;
-use crate::feature::secrets::sekreto::{checkaddr, flatname, providerplugin, Answer, Provider, SekretoError};
+use crate::feature::secrets::sekreto::{checkaddr, flatname, providerplugin, Answer, Provider, Refuse, SekretoError};
 use super::httpjson::{
     expiryseconds, fetchjson, http, renewdue, renewtime, textat, trimslash,
 };
@@ -27,6 +27,7 @@ pub struct AzureSecretsProvider {
     // expires_in and are renewed shortly before they run out.
     livetoken: RefCell<Option<String>>,
     renewat: RefCell<Option<Instant>>,
+    pub refuse: Option<Refuse>,
 }
 
 /// The OAuth resource a Key Vault token is scoped to.
@@ -59,6 +60,7 @@ impl AzureSecretsProvider {
                 &url,
                 &[("content-type", "application/x-www-form-urlencoded")],
                 Some(&form),
+                self.refuse.as_ref(),
             )?;
 
             let got = textat(&response.body, &["access_token"]).unwrap_or_default();
@@ -86,7 +88,13 @@ impl AzureSecretsProvider {
             http::urlencode(AZURERESOURCE)
         );
 
-        let response = fetchjson("GET", &imds, &[("Metadata", "true")], None)?;
+        let response = fetchjson(
+            "GET",
+            &imds,
+            &[("Metadata", "true")],
+            None,
+            self.refuse.as_ref(),
+        )?;
 
         let got = textat(&response.body, &["access_token"]).unwrap_or_default();
 
@@ -133,7 +141,13 @@ impl Provider for AzureSecretsProvider {
         );
 
         let bearer = format!("Bearer {}", livetoken);
-        let response = fetchjson("GET", &url, &[("authorization", bearer.as_str())], None)?;
+        let response = fetchjson(
+            "GET",
+            &url,
+            &[("authorization", bearer.as_str())],
+            None,
+            self.refuse.as_ref(),
+        )?;
 
         if 404 == response.status {
             return Ok(None);
@@ -159,6 +173,7 @@ impl Provider for AzureSecretsProvider {
 pub fn plugin() -> Definition {
     providerplugin("azuresecrets", |spec| {
         Ok(Rc::new(AzureSecretsProvider {
+            refuse: spec.refuse.clone(),
             vault: spec.vault.clone(),
             token: spec.token.clone(),
             tenant: spec.tenant.clone(),

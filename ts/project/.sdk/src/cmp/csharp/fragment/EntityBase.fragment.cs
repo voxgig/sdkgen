@@ -124,13 +124,40 @@ public abstract class ProjectNameEntityBase : IEntity
 
     protected object? RunOp(Context ctx, Action postDone)
     {
+        var predone = false;
         try
         {
-            return RunPipeline(ctx, postDone);
+            return RunPipeline(ctx, postDone, ref predone);
         }
         catch (Exception err) when (!ReferenceEquals(err, ctx.Ctrl.Err))
         {
             return Unexpected(ctx, err);
+        }
+        finally
+        {
+            // A refusal, a failed step or a throw left before PreDone.
+            if (!predone)
+            {
+                LateDone(ctx);
+            }
+        }
+    }
+
+    // PreDone on an exit that left before it. What the hook throws leaves
+    // cleaned, in place of the error already on its way out.
+    private void LateDone(Context ctx)
+    {
+        try
+        {
+            utility.FeatureHook(ctx, "PreDone");
+        }
+        catch (Exception err) when (ctx.Ctrl.Throw != false)
+        {
+            var cause = Unwrapped(err);
+            throw utility.Clean(ctx, cause) as Exception ?? cause;
+        }
+        catch (Exception)
+        {
         }
     }
 
@@ -154,7 +181,7 @@ public abstract class ProjectNameEntityBase : IEntity
     private static Exception Unwrapped(Exception err) =>
         err is TargetInvocationException { InnerException: { } inner } ? inner : err;
 
-    private object? RunPipeline(Context ctx, Action postDone)
+    private object? RunPipeline(Context ctx, Action postDone, ref bool predone)
     {
         // #PrePoint-Hook
 
@@ -216,6 +243,7 @@ public abstract class ProjectNameEntityBase : IEntity
             return utility.MakeError(ctx, err);
         }
 
+        predone = true;
         // #PreDone-Hook
 
         postDone();

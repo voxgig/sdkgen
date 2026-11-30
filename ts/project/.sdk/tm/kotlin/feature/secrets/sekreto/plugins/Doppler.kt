@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (kotlin/plugins/Doppler.kt)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (kotlin/plugins/Doppler.kt)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // Doppler, as a voxgig/plugin definition.
 
@@ -8,6 +8,7 @@ package KOTLINPACKAGE.feature.secrets.sekreto.plugins
 import KOTLINPACKAGE.feature.secrets.sekreto.Definition
 import KOTLINPACKAGE.feature.secrets.sekreto.Provider
 import KOTLINPACKAGE.feature.secrets.sekreto.Providers.checkaddr
+import KOTLINPACKAGE.feature.secrets.sekreto.Refuse
 import KOTLINPACKAGE.feature.secrets.sekreto.SekretoError
 import KOTLINPACKAGE.feature.secrets.sekreto.envkey
 import KOTLINPACKAGE.feature.secrets.sekreto.providerplugin
@@ -25,6 +26,7 @@ class Doppler(
     private val project: String? = null,
     private val config: String? = null,
     private val addr: String? = null,
+    private val refuse: Refuse? = null,
 ) : Provider {
 
     private var values: Map<String, String>? = null
@@ -47,6 +49,8 @@ class Doppler(
             "GET",
             url,
             mapOf("authorization" to "Bearer ${token ?: ""}"),
+            null,
+            refuse,
         )
 
         val body = res.body?.asobj
@@ -73,5 +77,5 @@ class Doppler(
  * consumer imports this and hands it to `Sekreto`; a consumer that does
  * not is a `Sekreto` that cannot build a `doppler` chain entry. */
 val doppler: Definition = providerplugin("doppler") { spec ->
-    Doppler(spec.token, spec.project, spec.config, spec.addr)
+    Doppler(spec.token, spec.project, spec.config, spec.addr, spec.refuse)
 }

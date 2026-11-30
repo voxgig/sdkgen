@@ -25,6 +25,9 @@ Turn up logging and use a dry run to see the plan without writing:
 voxgig-sdkgen -g debug -y target add <lang>
 ```
 
+For generation itself, `npm run dry-generate` in the consumer `.sdk/`
+plans a whole run and changes no file, prune included.
+
 During generation (in the consumer `.sdk/`), a higher debug level surfaces
 per-file merge results and warnings. An `optional-component-missing`
 warning means a target has no component for one documentation section:
@@ -81,6 +84,28 @@ cd ../<lang> && <lang-test-command>
 
 Re-run the TS and JS target tests to confirm you didn't regress the
 reference implementation.
+
+sdkgen's own suite runs the same check for every target, in three groups
+of lanes in `ts/test/generatedcompile.test.ts`:
+
+| Lanes | What they run | Where |
+| --- | --- | --- |
+| feature suites | the generated feature suite of ts, js, py, rb, php and perl | every `npm test` |
+| `fullset` suites | the cross-feature suites a target declares in `feature.fullset`, in an SDK with every feature on | `SDKGEN_WHOLE_SUITES=1` |
+| whole suites | each target's own `make test`, in a full project: the root files, the per-entity test data under `.sdk/test/entity/` and the compiled corpus | `SDKGEN_WHOLE_SUITES=1` and a corpus |
+
+The whole-suite lanes read the compiled corpus from the file
+`SDKGEN_CORPUS` names, or from a `create-sdkgen` checkout beside this
+repository, and skip without one. The nightly workflow sets both
+variables. To run one target's whole suite locally:
+
+```bash
+cd ts && npm run build
+SDKGEN_WHOLE_SUITES=1 SDKGEN_CORPUS=<create-sdkgen>/project/standard/.sdk/test/test.json \
+  node --test --test-name-pattern='^go: make test passes' dist-test/generatedcompile.test.js
+```
+
+A lane whose toolchain is missing skips and names what it needs.
 
 ## Common failure signatures
 

@@ -101,6 +101,8 @@ fun makeOptions(ctx: Context): MutableMap<String, Any?> {
     opts["feature"] = fmap
   }
 
+  featureDefaults(config["feature"], opts["feature"])?.let { opts["feature"] = it }
+
   // THE OPTION SPEC IS GENERATED, NOT WRITTEN HERE.
   //
   // Built from the model: `main.kit.optspec` for the standard options, plus
@@ -130,10 +132,8 @@ fun makeOptions(ctx: Context): MutableMap<String, Any?> {
   mergeList.add(opts)
   val merged = Struct.merge(mergeList)
 
-  val vopts = linkedMapOf<String, Any?>()
-  vopts["errs"] = mutableListOf<Any?>()
   val validated = try {
-    Struct.validate(merged, optspec, vopts)
+    Struct.validate(merged, optspec)
   } catch (err: RuntimeException) {
     // A rejection quotes the value it rejected.
     throw SdkError("options_invalid",
@@ -181,21 +181,23 @@ fun makeOptions(ctx: Context): MutableMap<String, Any?> {
     }
   }
 
-  // Resolve the feature add-order: an explicit list order (above) wins;
-  // otherwise order the map test-first, then the remaining names sorted, so
-  // the outcome is deterministic and `test` is always the base transport.
-  if (featureorder.isEmpty()) {
+  // Resolve the feature add-order: an explicit list order (above) wins, and
+  // the names it leaves out follow it test-first, then sorted, so the outcome
+  // is deterministic and `test` is the base transport of a map.
+  run {
     val fmap = Helpers.toMapAny(opts["feature"])
-    val names = (fmap?.keys?.toMutableList() ?: mutableListOf()).also { it.sort() }
+    val names = (fmap?.keys?.filter { !featureorder.contains(it) }?.toMutableList()
+      ?: mutableListOf()).also { it.sort() }
+    val rest = mutableListOf<Any?>()
     if (names.contains("test")) {
-      featureorder.add("test")
+      rest.add("test")
       for (n in names) {
         if ("test" != n) {
-          featureorder.add(n)
+          rest.add(n)
         }
       }
     } else {
-      featureorder.addAll(names)
+      rest.addAll(names)
     }
     // Station special case, mirroring test's: its transport wrap must
     // sit immediately outside the base transport (inside every other
@@ -203,22 +205,49 @@ fun makeOptions(ctx: Context): MutableMap<String, Any?> {
     // test - or first, when no test entry exists. Without this the
     // sorted default would init station last and wrap OUTSIDE the
     // recording features, turning its wire-truth events into fiction.
-    val si = featureorder.indexOf("station")
+    val si = rest.indexOf("station")
     if (0 <= si) {
-      featureorder.removeAt(si)
-      featureorder.add(featureorder.indexOf("test") + 1, "station")
+      rest.removeAt(si)
+      rest.add(rest.indexOf("test") + 1, "station")
     }
+    featureorder.addAll(rest)
   }
 
   val derived = linkedMapOf<String, Any?>()
-  derived["clean"] = cleancfg
   derived["featureorder"] = featureorder
   opts["__derived__"] = derived
+
+  // Beside the options, not in them: optionsMap hands them to callers.
+  ctx.cleancfg = cleancfg
 
   // Again over the merged result: the config's own defaults can carry one.
   registerSensitive(cleancfg, opts - "clean" - "__derived__")
 
   return opts
+}
+
+
+// The model's options for a feature sit beneath the caller's, key by key: a
+// key the caller sets replaces the default whole, so a list is never merged.
+@Suppress("UNCHECKED_CAST")
+internal fun featureDefaults(cfgfeature: Any?, feature: Any?): MutableMap<String, Any?>? {
+  if (feature != null && feature !is Map<*, *>) {
+    return null
+  }
+  val out = linkedMapOf<String, Any?>()
+  (feature as? Map<String, Any?>)?.let { out.putAll(it) }
+  for ((name, fdef) in Helpers.toMapAny(cfgfeature) ?: emptyMap<String, Any?>()) {
+    val dflt = Helpers.toMapAny(Helpers.toMapAny(fdef)?.get("options")) ?: continue
+    val given = out[name]
+    if ((given == null && true != dflt["active"]) || (given != null && given !is Map<*, *>)) {
+      continue
+    }
+    val merged = linkedMapOf<String, Any?>()
+    merged.putAll(Struct.clone(dflt) as Map<String, Any?>)
+    (given as? Map<String, Any?>)?.let { merged.putAll(it) }
+    out[name] = merged
+  }
+  return out
 }
 
 
@@ -261,6 +290,31 @@ internal fun overrideUtil(utility: Utility, key: String, value: Any?): Boolean {
   }
 
   field.isAccessible = true
-  field.set(utility, value)
+  @Suppress("UNCHECKED_CAST")
+  field.set(utility, if ("fetcher" == key) callerFetcher(value as KOTLINPACKAGE.core.FetcherFn) else value)
   return true
 }
+
+
+// An exception the caller's own fetcher threw, which the SDK error keeps as
+// its cause: the caller wrote that code, so it is not cleaned.
+internal class CallerFetchError(err: RuntimeException) :
+  RuntimeException(err.message, err, false, false)
+
+internal fun callerFetcher(fn: KOTLINPACKAGE.core.FetcherFn): KOTLINPACKAGE.core.FetcherFn =
+  { ctx, fullurl, fetchdef ->
+    try {
+      fn(ctx, fullurl, fetchdef)
+    } catch (err: KOTLINPACKAGE.core.SdkError) {
+      throw err
+    } catch (err: RuntimeException) {
+      throw CallerFetchError(err)
+    }
+  }
+
+// The caller's exception, wherever the chain holds it, kept only when its
+// printed trace holds nothing clean would mask: a cause reaches every log.
+internal fun callerCause(ctx: KOTLINPACKAGE.core.Context, err: Throwable?): Throwable? =
+  generateSequence(err) { at -> at.cause?.takeIf { it !== at } }
+    .firstOrNull { it is CallerFetchError }?.cause
+    ?.takeIf { val text = it.stackTraceToString(); text == clean(ctx, text) }

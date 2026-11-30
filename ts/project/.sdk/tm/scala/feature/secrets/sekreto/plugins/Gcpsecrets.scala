@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (scala/plugins/Gcpsecrets.scala)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (scala/plugins/Gcpsecrets.scala)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // GCP Secret Manager, as a voxgig/plugin definition.
 
@@ -28,6 +28,7 @@ class Gcpsecrets(
     token: Option[String] = None,
     addr: Option[String] = None,
     metadataaddr: Option[String] = None,
+    refuse: Option[Refuse] = None,
 ) extends Provider:
 
   // A configured token is kept forever; a metadata-server token carries
@@ -50,7 +51,7 @@ class Gcpsecrets(
       val url = trimslash(usemetadataaddr()) +
         "/computeMetadata/v1/instance/service-accounts/default/token"
 
-      val res = fetchjson("GET", url, Map("Metadata-Flavor" -> "Google"))
+      val res = fetchjson("GET", url, Map("Metadata-Flavor" -> "Google"), None, refuse)
 
       val got = res.body.dig("access_token").text
       if 200 != res.status || !got.exists(_.nonEmpty) then
@@ -72,7 +73,8 @@ class Gcpsecrets(
     val url = trimslash(useaddr) + "/v1/projects/" + useproject + "/secrets/" +
       flatname(name, "_") + "/versions/latest:access"
 
-    val res = fetchjson("GET", url, Map("authorization" -> s"Bearer ${livetoken.getOrElse("")}"))
+    val res =
+      fetchjson("GET", url, Map("authorization" -> s"Bearer ${livetoken.getOrElse("")}"), None, refuse)
 
     if 404 == res.status then None
     else if 200 != res.status then
@@ -94,4 +96,4 @@ class Gcpsecrets(
   * `Sekreto` that cannot build a chain entry of that kind.
   */
 val gcpsecrets: Definition = providerplugin("gcpsecrets", spec =>
-  Gcpsecrets(spec.project, spec.token, spec.addr, spec.metadataaddr))
+  Gcpsecrets(spec.project, spec.token, spec.addr, spec.metadataaddr, spec.refuse))

@@ -174,7 +174,7 @@ defmodule ProjectName.FeatureHarness do
     rootctx = mk_ctx(client, utility, mk_op("root", "_"), nil, nil)
 
     h = %{client: client, utility: utility, rootctx: rootctx, base: base, headers: headers,
-          options: Map.get(opts, :options)}
+          options: Map.get(opts, :options), cleancfg: Map.get(opts, :cleancfg)}
 
     Enum.each(feature_specs, fn fspec ->
       name = S.getprop(fspec, "name")
@@ -255,8 +255,8 @@ defmodule ProjectName.FeatureHarness do
   # Run one op through the mini pipeline. opts is a keyword/map:
   #   op:, entity:, method:, path:, query:(node), headers:(node), body:, ctrl:(node),
   #   reqmatch:(node), reqdata:(node)
-  # FH.new's opts may carry :options, the client options every op context reads
-  # (the clean registry that make_options fills lives under them).
+  # FH.new's opts may carry :options, the client options every op context reads,
+  # and :cleancfg, the clean registry make_options fills beside them.
   def op(h, opts \\ %{}) do
     opname = Map.get(opts, :op, "load")
     entity = Map.get(opts, :entity, "widget")
@@ -265,6 +265,7 @@ defmodule ProjectName.FeatureHarness do
 
     ctx = mk_ctx(h.client, h.utility, mk_op(opname, entity), mk_entity(entity), ctrl)
     if S.ismap(h.options), do: S.setprop(ctx, "options", h.options)
+    if S.ismap(h.cleancfg), do: S.setprop(ctx, "cleancfg", h.cleancfg)
     S.setprop(ctx, "reqmatch", Map.get(opts, :reqmatch) || S.jm([]))
     S.setprop(ctx, "reqdata", Map.get(opts, :reqdata) || S.jm([]))
 
@@ -317,6 +318,8 @@ defmodule ProjectName.FeatureHarness do
               "body", S.getprop(spec, "body")
             ])
 
+          signal = S.getprop(S.getprop(ctx, "ctrl"), "signal")
+          if is_function(signal, 0), do: S.setprop(fetchdef, "signal", signal)
           S.getprop(h.utility, "fetcher").(ctx, S.getprop(fetchdef, "url"), fetchdef)
         else
           {response, nil}

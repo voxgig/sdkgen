@@ -140,6 +140,198 @@ describe('doctor', () => {
   })
 
 
+  test('prune leaves orphan models alone, and honours dry run', async () => {
+    const project = await addedProject()
+    write(project, 'model/orphan.aontu', 'main: kit: name: "ignored"\n')
+    project.actx.model.main[KIT].target.go.superseded = ['test/old_runner.go']
+    write(project, '../go/test/old_runner.go', '// stale generated runner\n')
+
+    project.actx.opts.dryrun = true
+    const dry: any = await action_doctor(['doctor', 'prune'], project.actx)
+    deepStrictEqual(dry.report.pruned, [])
+    strictEqual(dry.report.superseded.length, 1)
+    ok(project.fs.existsSync(Path.join(ROOT, '../go/test/old_runner.go')),
+      'a dry run pruned superseded output')
+
+    project.actx.opts.dryrun = false
+    await action_doctor(['doctor', 'prune'], project.actx)
+    deepStrictEqual((await check(project)).orphanModel, ['orphan.aontu'],
+      'ordinary prune deleted an orphan model')
+  })
+
+
+  describe('prune --orphans', () => {
+
+    async function orphaned() {
+      const project = await addedProject()
+      write(project, 'model/orphan.aontu', 'main: kit: name: "ignored"\n')
+      write(project, 'model/sub/stray.aontu', 'main: kit: name: "also"\n')
+      write(project, 'model/kept.aontu', 'main: kit: name: "wired"\n')
+      const sdk = read(project, 'model/sdk.aontu')
+      write(project, 'model/sdk.aontu', '@"./kept.aontu"\n' + sdk)
+      return project
+    }
+
+    async function prune(project: any, flags: Record<string, any>) {
+      project.actx.flags = { orphans: true, ...flags }
+      return ((await action_doctor(['doctor', 'prune'], project.actx)) as any).report
+    }
+
+    test('without --select it previews and deletes nothing', async () => {
+      const project = await orphaned()
+      const report = await prune(project, {})
+      deepStrictEqual(report.orphanModel, ['orphan.aontu', 'sub/stray.aontu'])
+      deepStrictEqual(report.removed, [])
+      deepStrictEqual((await check(project)).orphanModel, ['orphan.aontu', 'sub/stray.aontu'])
+    })
+
+    test('it deletes exactly the selection', async () => {
+      const project = await orphaned()
+      const report = await prune(project, { select: 'sub/stray.aontu' })
+      deepStrictEqual(report.removed, ['sub/stray.aontu'])
+      deepStrictEqual(report.remaining, ['orphan.aontu'])
+
+      strictEqual(project.fs.existsSync(Path.join(ROOT, 'model/sub/stray.aontu')), false)
+      ok(project.fs.existsSync(Path.join(ROOT, 'model/orphan.aontu')), 'an unselected orphan went')
+      ok(project.fs.existsSync(Path.join(ROOT, 'model/kept.aontu')), 'a referenced model went')
+      deepStrictEqual((await check(project)).orphanModel, ['orphan.aontu'])
+
+      await prune(project, { select: 'orphan.aontu' })
+      deepStrictEqual((await check(project)).orphanModel, [])
+    })
+
+    test('a dry run deletes nothing', async () => {
+      const project = await orphaned()
+      project.actx.opts.dryrun = true
+      const report = await prune(project, { select: 'orphan.aontu,sub/stray.aontu' })
+      deepStrictEqual(report.selected, ['orphan.aontu', 'sub/stray.aontu'])
+      deepStrictEqual(report.removed, [])
+      strictEqual(report.dryrun, true)
+      deepStrictEqual((await check(project)).orphanModel, ['orphan.aontu', 'sub/stray.aontu'])
+    })
+
+    test('it refuses anything that is not one of doctor\'s orphans', async () => {
+      const project = await orphaned()
+
+      for (const [select, why] of [
+        ['kept.aontu', /not an orphan/],
+        ['sdk.aontu', /not an orphan/],
+        ['../src/x.ts', /outside \.sdk\/model/],
+        ['/etc/passwd', /outside \.sdk\/model/],
+        ['orphan.aontu,../sdk.aontu', /outside \.sdk\/model/],
+      ] as [string, RegExp][]) {
+        let msg = ''
+        try {
+          await prune(project, { select })
+        }
+        catch (err: any) {
+          msg = err.message
+        }
+        ok(why.test(msg), select + ': ' + msg)
+      }
+
+      ok(project.fs.existsSync(Path.join(ROOT, 'model/orphan.aontu')),
+        'a refused selection deleted its valid half')
+      ok(project.fs.existsSync(Path.join(ROOT, 'model/kept.aontu')))
+    })
+
+    test('it refuses an orphan reached through a symlink out of the tree', async () => {
+      const project = await orphaned()
+      project.fs.mkdirSync('/elsewhere', { recursive: true })
+      project.fs.writeFileSync('/elsewhere/outside.aontu', 'main: kit: name: "out"\n')
+      project.fs.symlinkSync('/elsewhere', Path.join(ROOT, 'model/link'))
+
+      ok((await check(project)).orphanModel.includes('link/outside.aontu'))
+
+      let msg = ''
+      try {
+        await prune(project, { select: 'link/outside.aontu' })
+      }
+      catch (err: any) {
+        msg = err.message
+      }
+      ok(/outside \.sdk\/model/.test(msg), msg)
+      ok(project.fs.existsSync('/elsewhere/outside.aontu'), 'deleted outside the model tree')
+    })
+
+    test('an include in either quote, with a gap, keeps its file out of the orphans', async () => {
+      const project = await orphaned()
+      write(project, 'model/single.aontu', 'main: kit: name: "single"\n')
+      write(project, 'model/gapped.aontu', 'main: kit: name: "gapped"\n')
+      write(project, 'model/noted.aontu', 'main: kit: name: "noted"\n')
+      const sdk = read(project, 'model/sdk.aontu')
+      write(project, 'model/sdk.aontu',
+        "@'./single.aontu'\n@ \"./gapped.aontu\"\n# @\"./noted.aontu\"\n" + sdk)
+
+      deepStrictEqual((await check(project)).orphanModel,
+        ['noted.aontu', 'orphan.aontu', 'sub/stray.aontu'],
+        'an include in single quotes or after a gap read as an orphan, or a commented one as an include')
+
+      for (const select of ['single.aontu', 'gapped.aontu']) {
+        let msg = ''
+        try {
+          await prune(project, { select })
+        }
+        catch (err: any) {
+          msg = err.message
+        }
+        ok(/not an orphan/.test(msg), select + ': ' + msg)
+        ok(project.fs.existsSync(Path.join(ROOT, 'model/' + select)), select + ' was deleted')
+      }
+    })
+
+    test('an included file reached through a directory symlink is not an orphan', async () => {
+      const project = await orphaned()
+      write(project, 'model/live/config.aontu', 'main: kit: name: "live"\n')
+      const sdk = read(project, 'model/sdk.aontu')
+      write(project, 'model/sdk.aontu', '@"./live/config.aontu"\n' + sdk)
+      project.fs.symlinkSync(Path.join(ROOT, 'model/live'), Path.join(ROOT, 'model/alias'))
+
+      const orphans = (await check(project)).orphanModel
+      ok(!orphans.includes('alias/config.aontu'),
+        'the included file under its alias is an orphan: ' + orphans.join(', '))
+
+      let msg = ''
+      try {
+        await prune(project, { select: 'alias/config.aontu' })
+      }
+      catch (err: any) {
+        msg = err.message
+      }
+      ok(/not an orphan/.test(msg), msg)
+      ok(project.fs.existsSync(Path.join(ROOT, 'model/live/config.aontu')),
+        'the included file was deleted through its alias')
+    })
+
+    test('an orphaned item definition names the remove command', async () => {
+      const log = recordLog()
+      const project = await orphaned()
+      project.actx.log = log
+      write(project, 'model/feature/gone.aontu', 'main: kit: feature: gone: {}\n')
+
+      await prune(project, {})
+      ok(log.lines.some((l: any) => 'feature/gone.aontu' === l.file &&
+        /`voxgig-sdkgen feature remove gone`/.test(l.note) &&
+        /feature-index\.aontu/.test(l.note)),
+      JSON.stringify(log.lines.map((l: any) => l.note)))
+    })
+
+    test('--select without --orphans is refused', async () => {
+      const project = await orphaned()
+      project.actx.flags = { select: 'orphan.aontu' }
+      let msg = ''
+      try {
+        await action_doctor(['doctor', 'prune'], project.actx)
+      }
+      catch (err: any) {
+        msg = err.message
+      }
+      ok(/needs --orphans/.test(msg), msg)
+      ok(project.fs.existsSync(Path.join(ROOT, 'model/orphan.aontu')))
+    })
+  })
+
+
   test('a pre-rename entry left beside the .aontu one is an orphan', async () => {
     const project = await addedProject()
 
@@ -167,10 +359,14 @@ describe('doctor', () => {
   })
 
 
+  // The copy record shows an add wrote it.
   test('it finds a file the scaffold no longer ships', async () => {
     const project = await addedProject()
 
     write(project, 'tm/go/utility/make_target.go', 'package utility\n')
+    project.fs.appendFileSync(ROOT + '/' + COPY_LOG, JSON.stringify({
+      op: 'add', files: { 'tm/go/utility/make_target.go': fingerprint('package utility\n') },
+    }) + '\n')
 
     const report = await check(project)
 
@@ -205,6 +401,21 @@ describe('doctor', () => {
     deepStrictEqual(report.forked, [])
     deepStrictEqual(report.stale, [])
     strictEqual(report.ok, true, 'an additive component failed the check')
+  })
+
+
+  // A template no add wrote is the project's own, as a component is.
+  test('a project-owned template is additive, not drift', async () => {
+    const project = await addedProject()
+
+    write(project, 'tm/go/SKILL.extra.md', '# notes the project adds\n')
+
+    const report = await check(project)
+
+    deepStrictEqual(report.additive, ['tm/go/SKILL.extra.md'])
+    deepStrictEqual(report.stale, [])
+    deepStrictEqual(report.edited, [])
+    strictEqual(report.ok, true, 'an additive template failed the check')
   })
 
 

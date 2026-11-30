@@ -100,7 +100,10 @@ static voxgig_value* netsim_fetch(Fetcher* self, Context* ctx, const char* url,
 
   // Total outage: every call fails at the transport level.
   if (fopt_bool(opts, "offline", false)) {
-    fopt_sleep_call(opts, pick_latency(track, opts));
+    if (fwait(opts, fetchdef, pick_latency(track, opts))) {
+      *err = context_make_error(ctx, "request_aborted", "request aborted");
+      return NULL;
+    }
     track_applied(st, ctx, cmap(1, "offline", v_bool(true)));
     char msg[640];
     snprintf(msg, sizeof(msg), "Simulated network offline (URL was: \"%s\")", url);
@@ -110,7 +113,10 @@ static voxgig_value* netsim_fetch(Fetcher* self, Context* ctx, const char* url,
 
   // Connection-level errors for the first N calls (e.g. ECONNRESET).
   if (call <= fopt_int(opts, "errorTimes", 0)) {
-    fopt_sleep_call(opts, pick_latency(track, opts));
+    if (fwait(opts, fetchdef, pick_latency(track, opts))) {
+      *err = context_make_error(ctx, "request_aborted", "request aborted");
+      return NULL;
+    }
     track_applied(st, ctx, cmap(1, "error", v_bool(true)));
     char msg[128];
     snprintf(msg, sizeof(msg), "Simulated connection error (call %lld)", (long long)call);
@@ -120,7 +126,10 @@ static voxgig_value* netsim_fetch(Fetcher* self, Context* ctx, const char* url,
 
   // Rate-limit responses (HTTP 429 + Retry-After) for the first N calls.
   if (call <= fopt_int(opts, "rateLimitTimes", 0)) {
-    fopt_sleep_call(opts, pick_latency(track, opts));
+    if (fwait(opts, fetchdef, pick_latency(track, opts))) {
+      *err = context_make_error(ctx, "request_aborted", "request aborted");
+      return NULL;
+    }
     track_applied(st, ctx, cmap(1, "rateLimited", v_bool(true)));
     char rabuf[32];
     snprintf(rabuf, sizeof(rabuf), "%lld", (long long)fopt_int(opts, "retryAfter", 0));
@@ -140,7 +149,10 @@ static voxgig_value* netsim_fetch(Fetcher* self, Context* ctx, const char* url,
   double fail_rate = fopt_num(opts, "failRate", 0.0);
   bool fail_by_rate = fail_rate > 0.0 && lcg_rand(track) < fail_rate;
   if (fail_by_count || fail_by_every || fail_by_rate) {
-    fopt_sleep_call(opts, pick_latency(track, opts));
+    if (fwait(opts, fetchdef, pick_latency(track, opts))) {
+      *err = context_make_error(ctx, "request_aborted", "request aborted");
+      return NULL;
+    }
     track_applied(st, ctx, cmap(1, "failStatus", v_num((double)fail_status)));
     voxgig_value* r = respond(fail_status, v_undef());
     setp(r, "statusText", v_str("Simulated Failure"));
@@ -150,7 +162,10 @@ static voxgig_value* netsim_fetch(Fetcher* self, Context* ctx, const char* url,
   // Otherwise: apply latency then delegate to the real transport.
   int64_t latency = pick_latency(track, opts);
   track_applied(st, ctx, cmap(1, "latency", v_num((double)latency)));
-  fopt_sleep_call(opts, latency);
+  if (fwait(opts, fetchdef, latency)) {
+    *err = context_make_error(ctx, "request_aborted", "request aborted");
+    return NULL;
+  }
   return st->inner->fn(st->inner, ctx, url, fetchdef, err);
 }
 

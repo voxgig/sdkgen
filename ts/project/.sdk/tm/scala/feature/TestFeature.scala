@@ -127,23 +127,9 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
     out
   }
 
-  private def resolveMatch(ctx: Context, explicit: JMap[String, Object]): JMap[String, Object] = {
-    if (explicit != null && !explicit.isEmpty) return explicit
-    val srcs = Array(ctx.matchData, ctx.data)
-    var i = 0
-    while (i < srcs.length) {
-      val src = srcs(i)
-      if (src != null) {
-        val v = Struct.getprop(src, "id", null)
-        if (v != null && !("__UNDEFINED__" == v)) {
-          val out = new LinkedHashMap[String, Object]()
-          out.put("id", v)
-          return out
-        }
-      }
-      i += 1
-    }
-    new LinkedHashMap[String, Object]()
+  private def held(src: JMap[String, Object], key: String): Boolean = {
+    val v = if (src == null) null else Struct.getprop(src, key, null)
+    v != null && !("__UNDEFINED__" == v)
   }
 
   private def serve(ctx: Context, entity: JMap[String, Object]): Object = {
@@ -152,7 +138,7 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
     if (entmap == null) entmap = new LinkedHashMap[String, Object]()
 
     if ("load" == op.name) {
-      val args = buildArgs(ctx, op, resolveMatch(ctx, ctx.reqmatch))
+      val args = buildArgs(ctx, op, ctx.reqmatch)
       val found = Struct.select(entmap, args)
       val ent = Struct.getelem(found, java.lang.Integer.valueOf(0), null)
       if (ent == null) return respond(ctx, 404, null, extra("statusText", "Not found"))
@@ -168,18 +154,7 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
       val out = Struct.clone(found)
       respond(ctx, 200, out, null)
     } else if ("update" == op.name || "patch" == op.name) {
-      var updateMatch = new LinkedHashMap[String, Object]()
-      if (ctx.reqdata != null) {
-        if (ctx.reqdata.containsKey("id")) updateMatch.put("id", ctx.reqdata.get("id"))
-        if (op.alias != null) {
-          Struct.getprop(op.alias, "id") match {
-            case aliasId: String if ctx.reqdata.containsKey(aliasId) => updateMatch.put(aliasId, ctx.reqdata.get(aliasId))
-            case _ =>
-          }
-        }
-      }
-      if (updateMatch.isEmpty) updateMatch = resolveMatch(ctx, new LinkedHashMap[String, Object]()).asInstanceOf[LinkedHashMap[String, Object]]
-      val args = buildArgs(ctx, op, updateMatch)
+      val args = buildArgs(ctx, op, record(ctx.reqdata))
       val found = Struct.select(entmap, args)
       val ent = Struct.getelem(found, java.lang.Integer.valueOf(0), null)
       // update miss: 404, never another record
@@ -189,7 +164,7 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
       val out = Struct.clone(ent)
       respond(ctx, 200, out, null)
     } else if ("remove" == op.name) {
-      val args = buildArgs(ctx, op, resolveMatch(ctx, ctx.reqmatch))
+      val args = buildArgs(ctx, op, ctx.reqmatch)
       val found = Struct.select(entmap, args)
       val ent = Struct.getelem(found, java.lang.Integer.valueOf(0), null)
       ent match {
@@ -234,15 +209,15 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
       val call = this.netcalls
 
       if (FeatureOptions.foptBool(net, "offline", false)) {
-        netSleep(net, pickLatency(net))
+        netSleep(ctx, fetchdef, net, pickLatency(net))
         throw ctx.makeError("netsim_offline", "Simulated network offline (URL was: \"" + url + "\")")
       }
       if (call <= FeatureOptions.foptInt(net, "errorTimes", 0)) {
-        netSleep(net, pickLatency(net))
+        netSleep(ctx, fetchdef, net, pickLatency(net))
         throw ctx.makeError("netsim_conn", "Simulated connection error (call " + call + ")")
       }
       if (call <= FeatureOptions.foptInt(net, "failTimes", 0)) {
-        netSleep(net, pickLatency(net))
+        netSleep(ctx, fetchdef, net, pickLatency(net))
         val status = FeatureOptions.foptInt(net, "failStatus", 503)
         val js: Supplier[Object] = () => null
         val out = new LinkedHashMap[String, Object]()
@@ -253,7 +228,7 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
         out.put("headers", new LinkedHashMap[String, Object]())
         out
       } else {
-        netSleep(net, pickLatency(net))
+        netSleep(ctx, fetchdef, net, pickLatency(net))
         inner(ctx, url, fetchdef)
       }
     }
@@ -273,9 +248,10 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
     }
   }
 
-  private def netSleep(net: JMap[String, Object], ms: Int): Unit = {
-    if (ms <= 0) return
-    FeatureOptions.foptSleep(net).accept(ms)
+  private def netSleep(ctx: Context, fetchdef: JMap[String, Object], net: JMap[String, Object], ms: Int): Unit = {
+    if (FeatureOptions.fwait(net, fetchdef, ms)) {
+      throw ctx.makeError("request_aborted", "request aborted")
+    }
   }
 
   private def buildArgs(ctx: Context, op: Operation, args: JMap[String, Object]): Object = {
@@ -332,23 +308,48 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
     val qand = Struct.jt()
     val q = Struct.jm("`$AND`", qand)
 
-    if (args != null) {
-      val kit = Struct.keysof(args).iterator()
-      while (kit.hasNext) {
-        val key = kit.next()
-        val isId = "id" == key
-        val selected = Struct.select(reqd, key)
-        val isReqd = !Struct.isempty(selected)
+    val entityName = if (ctx.entity == null) "" else ctx.entity.getName()
+    val idfrom = Struct.getpath(ctx.config, java.util.List.of("entity", entityName, "id", "from"))
 
-        if (isId || isReqd) {
-          val v = ctx.utility.param(ctx, key)
-          val ka = Struct.getprop(op.alias, key)
+    val names = new java.util.ArrayList[String]()
+    if (args != null) names.addAll(Struct.keysof(args))
 
-          val qor = Struct.jt(Struct.jm(key, v))
-          ka match { case s: String => qor.add(Struct.jm(s, v)); case _ => }
+    // With no id in the call, the entity's held id (or composite parts) stands in.
+    if (args == null || args.get("id") == null) {
+      val parts: JList[Object] = Struct.getpath(ctx.config, java.util.List.of("entity", entityName, "id", "parts")) match {
+        case l: JList[?] => l.asInstanceOf[JList[Object]]
+        case _ => if ("list" == opname) java.util.List.of() else java.util.List.of("id")
+      }
+      val pit = parts.iterator()
+      while (pit.hasNext) {
+        val pname = String.valueOf(pit.next())
+        if (!names.contains(pname) && (held(ctx.matchData, pname) || held(ctx.data, pname))) names.add(pname)
+      }
+    }
 
-          qand.add(Struct.jm("`$OR`", qor))
+    val kit = names.iterator()
+    while (kit.hasNext) {
+      val key = kit.next()
+      val isId = "id" == key
+      val selected = Struct.select(reqd, key)
+      val isReqd = !Struct.isempty(selected)
+
+      if (isId || isReqd) {
+        val v = ctx.utility.param(ctx, key)
+        val ka = Struct.getprop(op.alias, key)
+
+        val qor = Struct.jt(Struct.jm(key, v))
+        ka match { case s: String => qor.add(Struct.jm(s, v)); case _ => }
+
+        // An alternative, never a replacement: a seed keeping the parameter
+        // flat is still found.
+        Struct.getprop(idfrom, key) match {
+          case kf: String if kf != key =>
+            qor.add(kf.split("\\.").foldRight(v)((seg, acc) => Struct.jm(seg, acc)))
+          case _ =>
         }
+
+        qand.add(Struct.jm("`$OR`", qor))
       }
     }
 

@@ -22,7 +22,7 @@ import {
 const MCP_GO_SDK_VERSION = 'v1.6.0'
 
 // go.sum entries for MCP_GO_SDK_VERSION and its transitive deps. The Go SDK
-// dep needs no entry (path replace). Deterministic because the version
+// has none: a local build reads it through go.work. Deterministic because the version
 // is pinned above — regenerate with `go mod tidy` and update BOTH constants
 // together when bumping MCP_GO_SDK_VERSION.
 const MCP_GO_SDK_GOSUM = `github.com/golang-jwt/jwt/v5 v5.3.1 h1:kYf81DTWFe7t+1VvL7eS+jKFVWaUnK9cB1qbwn63YCY=
@@ -60,7 +60,7 @@ const TOOL_SPEC: Record<string, ToolSpec> = {
     type: 'ListArgs', field: 'Query', key: 'query', optional: true,
     help: 'optional filter map',
     summary: 'records', verb: 'List records from',
-    returns: 'the records', annotations: 'ReadOnlyHint: true',
+    returns: 'the records under `items`', annotations: 'ReadOnlyHint: true',
   },
   load: {
     type: 'LoadArgs', field: 'Query', key: 'query', optional: false,
@@ -111,7 +111,7 @@ function specOf(tool: McpTool, paging: boolean): ToolSpec {
         'filter map; ' + phrase(parented) + (1 < parented.length ? ' need' : ' needs') +
         ' one naming the parent, and for the others ' + rest
     spec.summary = paging ? 'first page of records' : 'records'
-    spec.returns = paging ? 'the first page of records' : 'the records'
+    spec.returns = paging ? 'the first page of records under `items`' : 'the records under `items`'
   }
   else if ('load' === tool.op || 'remove' === tool.op) {
     const matches = [...new Set(tool.entities.map((ent: any) => {
@@ -230,6 +230,8 @@ const Main = cmp(function Main(props: any) {
   File({ name: '.gitignore' }, () => Content(`/dist/
 /${model.name}-mcp
 /${built}
+/go.work
+/go.work.sum
 `))
 
   const bin = `${model.name}-mcp`
@@ -278,6 +280,31 @@ main: kit: target: '${target.name}': tool: write: ${write ? 'false' : 'true'}
   const here = 'folder' === fact(target, 'place') ? `this \`${target.name}/\` directory` :
     'the repository root'
   const source = 'external' === fact(target, 'place') ? 'the SDK project' : 'this repo'
+
+  // go install reads go.mod alone, so only a released SDK tag satisfies it.
+  const sdkVersion = 'v' + packageVersion(model, sdk.name)
+  const installHowto = '' === fact(target, 'tag') ? '' : `### Install with go install
+
+Once this module's release tag is on its repository, Go builds and installs the
+binary without a clone:
+
+\`\`\`sh
+go install ${mcpModule}@latest   # -> $(go env GOPATH)/bin/${built}
+\`\`\`
+
+The binary takes the module's last path element as its name, \`${built}\`.
+
+`
+  const resolveText = `### How the SDK is resolved
+
+\`go.mod\` requires \`${sdkModule}\` at \`${sdkVersion}\`, the SDK's own release
+tag, with no \`replace\`, so \`go install\` and the Go module proxy can resolve it.
+\`make build\` first writes a \`go.work\`, which git ignores, that replaces the SDK
+with ${goSdk}, so a local build reads the SDK
+checkout instead of the release. The release tag of this module is cut
+only once the SDK's own \`${sdkVersion}\` tag is on the repository.
+
+`
 
   const exports = [...needs.map((need) => [`export ${need.name}=${need.value}`, need.note]),
     [`export ${baseEnv}=https://api.example.com`,
@@ -348,6 +375,10 @@ ${needs.map((need) => `   export ${need.name}=${need.value}`).join('\n')}
 | Tool | Args | Returns | MCP hints |
 |------|------|---------|-----------|
 ${toolRows}
+
+A list tool returns an object, \`{ "items": [...] }\`, as MCP requires a tool's
+\`structuredContent\` to be a JSON object; every other tool returns the record
+itself. The same JSON is the result's text content.
 
 On error, a tool returns an MCP error result (\`isError: true\`) whose text is the
 failure message (e.g. unknown entity, or an API error).
@@ -470,7 +501,7 @@ make build       # native binary for this machine
 make build-all   # linux/darwin/windows x amd64/arm64, under dist/<os>-<arch>/
 \`\`\`
 
-## Reference
+${installHowto}## Reference
 
 ${toolRef}### Transports & flags
 
@@ -495,9 +526,9 @@ ${smoke}
 one tool per operation the SDK's entities have. Each dispatches on the
 \`entity\` argument to the matching entity in ${goSdk},
 calls its operation, unwraps the \`Entity\` wrappers to plain data, and returns
-it as pretty-printed JSON.
+it as pretty-printed JSON, a list under \`items\`.
 
-### Why two transports
+${resolveText}### Why two transports
 
 **stdio** is the standard for agent hosts that spawn a server per client
 (Claude Code's \`claude mcp add\`). **streamable HTTP** keeps one process running
@@ -521,7 +552,7 @@ ${source}, or upstream at
 
 go ${goVersion(model, target.name, '1.25.0')}
 
-require ${sdkModule} v0.0.0
+require ${sdkModule} v${packageVersion(model, sdk.name)}
 require github.com/modelcontextprotocol/go-sdk ${MCP_GO_SDK_VERSION}
 
 require github.com/google/jsonschema-go v0.4.3
@@ -533,8 +564,6 @@ require (
 	golang.org/x/oauth2 v0.35.0 // indirect
 	golang.org/x/sys v0.41.0 // indirect
 )
-
-replace ${sdkModule} => ${sdk.path}
 `))
 
   File({ name: 'go.sum' }, () => Content(MCP_GO_SDK_GOSUM))
@@ -548,13 +577,19 @@ EXT := $(if $(filter windows,$(GOOS)),.exe,)
 
 .PHONY: build build-all clean
 
+# go.mod requires the Go SDK at its release tag. A local build reads the SDK
+# checkout instead, through a workspace file that git ignores.
+go.work:
+\tgo work init .
+\tgo work edit -replace ${sdkModule}=${sdk.path}
+
 # Native build for the current machine -> dist/<os>-<arch>/${model.name}-mcp.
-build:
+build: go.work
 \tgo build -o $(DIST)/$(GOOS)-$(GOARCH)/$(BINARY)$(EXT) .
 
 # Cross-compiled release binaries: three desktop OSes x amd64/arm64, each named
 # ${model.name}-mcp (+ .exe on windows) inside its own dist/<os>-<arch>/ folder.
-build-all: clean
+build-all: clean go.work
 \tGOOS=linux   GOARCH=amd64 go build -o $(DIST)/linux-amd64/$(BINARY) .
 \tGOOS=linux   GOARCH=arm64 go build -o $(DIST)/linux-arm64/$(BINARY) .
 \tGOOS=darwin  GOARCH=amd64 go build -o $(DIST)/darwin-amd64/$(BINARY) .

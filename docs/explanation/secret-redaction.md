@@ -11,9 +11,11 @@ where its edges are.
 **The value registry.** The SDK registers every secret it handles at the
 moment it receives it: the `apikey` and `secret` options, any option whose key
 name is sensitive (a custom auth header, a feature credential), every value
-in `clean.values`, the Basic credential it composes, every value the
+in `clean.values`, the Basic credential it composes, the value a call passes
+for an argument that carries the credential header, every value the
 `secrets` feature resolves or exchanges, and the credentials embedded in a
-proxy URL.
+proxy URL. A redirect to another origin reads the same registry, so none of
+these values follows it.
 Only field names count. The keys under `feature` name features, so the
 `secrets` feature does not make its own settings secret. An `entity` block
 holds per-entity settings and the records `SDK.test()` seeds, keyed by
@@ -130,7 +132,12 @@ The `debug` feature's `redact` option adds header names on top of
   under a sensitive key or was registered through `clean.values`. The
   registry covers what the SDK handles, not what the caller sends.
 - `client.options()` returns the raw credential. It is the documented way
-  to read it back, and it is neither a log nor an error.
+  to read it back, and it is neither a log nor an error. It returns only
+  what the caller set: the registry is held beside the options, so a
+  credential taken out of an option, by a broker that replaces the key with
+  a placeholder, is not readable there in any encoded form. The `secrets`
+  feature holds the credential it resolves, and each access token it buys,
+  without writing either into the options.
 - For an API that takes its key in the query string, the request carries
   the key and `entity.match()` does not. An entity records the query it sent
   as its match, less the parameter `prepareAuth` placed, whether the key
@@ -139,10 +146,22 @@ The `debug` feature's `redact` option adds header names on top of
 - A Rust hook that panics is not caught. The process's panic hook prints
   the message where the panic happens, before any code could clean it, so
   a hook must not panic with a credential in its message.
-- Raw values are visible in a debugger, and to a tool that annotates an
-  exception where it is thrown. PHP's Xdebug, in develop mode, writes the
-  arguments of every stack frame onto the exception after the SDK has
-  cleaned it. The PHP sweep removes that annotation before it searches.
+- `clean` governs what the SDK emits, and a reader of the process's memory
+  is outside its scope. A debugger, a heap snapshot or a core dump finds
+  the credential wherever the SDK holds it: in the options, in the
+  registry that masks it, in the `secrets` feature and in each request
+  built from it, beside the copies the language runtime makes of its own.
+  Against that reader, keep the credential short-lived or keep it out of
+  the process. The `secrets` feature can exchange a refresh token for
+  short-lived access tokens, so an access token read from memory is worth
+  its remaining lifetime, though the refresh token stays held for the life
+  of the client. A broker that replaces the key with a placeholder keeps
+  the credential out of the process altogether, and the SDK then holds
+  none to read.
+- Raw values are also visible to a tool that annotates an exception where
+  it is thrown. PHP's Xdebug, in develop mode, writes the arguments of
+  every stack frame onto the exception after the SDK has cleaned it. The
+  PHP sweep removes that annotation before it searches.
 
 ## The proof
 

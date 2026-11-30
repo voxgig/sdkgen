@@ -52,21 +52,21 @@ private:
     Value appliedRec = vmap();
 
     if (fopt::foptBool(opts, "offline", false)) {
-      sleep(pickLatency());
+      sleep(ctx, fetchdef, pickLatency());
       map_put(appliedRec, "offline", Value(true));
       track(ctx, appliedRec);
       throw ctx->makeError("netsim_offline", "Simulated network offline (URL was: \"" + url + "\")");
     }
 
     if (call <= fopt::foptInt(opts, "errorTimes", 0)) {
-      sleep(pickLatency());
+      sleep(ctx, fetchdef, pickLatency());
       map_put(appliedRec, "error", Value(true));
       track(ctx, appliedRec);
       throw ctx->makeError("netsim_conn", "Simulated connection error (call " + std::to_string(call) + ")");
     }
 
     if (call <= fopt::foptInt(opts, "rateLimitTimes", 0)) {
-      sleep(pickLatency());
+      sleep(ctx, fetchdef, pickLatency());
       map_put(appliedRec, "rateLimited", Value(true));
       track(ctx, appliedRec);
       Value extra = vmap();
@@ -84,7 +84,7 @@ private:
     double failRate = fopt::foptNum(opts, "failRate", 0);
     bool failByRate = failRate > 0 && rand01() < failRate;
     if (failByCount || failByEvery || failByRate) {
-      sleep(pickLatency());
+      sleep(ctx, fetchdef, pickLatency());
       map_put(appliedRec, "failStatus", Value(failStatus));
       track(ctx, appliedRec);
       Value extra = vmap();
@@ -95,7 +95,7 @@ private:
     int latency = pickLatency();
     map_put(appliedRec, "latency", Value(latency));
     track(ctx, appliedRec);
-    sleep(latency);
+    sleep(ctx, fetchdef, latency);
     return inner(ctx, url, fetchdef);
   }
 
@@ -112,9 +112,10 @@ private:
     return fixed < 0 ? 0 : fixed;
   }
 
-  void sleep(int ms) {
-    if (ms <= 0) return;
-    fopt::foptSleep(options)(ms);
+  void sleep(CtxPtr ctx, const Value& fetchdef, int ms) {
+    if (fopt::fwait(options, fetchdef, ms)) {
+      throw ctx->makeError("request_aborted", "request aborted");
+    }
   }
 
   // Deterministic 0..1 pseudo-random via a linear congruential generator.

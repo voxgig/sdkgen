@@ -47,7 +47,9 @@ pub const StreamingFeature = struct {
 
     fn pre_result(self: *StreamingFeature, ctx: *Context) void {
         if (!self.active or !self.streamable(ctx)) return;
+        // A failed result keeps no stream, so the entity's stream raises its error.
         const result = ctx.result orelse return;
+        if (result.err != null) return;
 
         // The stream producer captures the options plus the result it reads
         // resdata from. (Rust holds a weak Rc to avoid a reference cycle; with

@@ -52,6 +52,39 @@ function M.header_value(headers, name)
   return ""
 end
 
+-- Every response type a point declares, in model order.
+function M.declared_media(point)
+  local res = vs.getprop(point, "response")
+  local types = {}
+  local media = vs.getprop(res, "media")
+  if type(media) == "string" and media ~= "" then
+    types[#types + 1] = media
+  end
+  local alts = vs.getprop(res, "alternatives")
+  if type(alts) == "table" then
+    for _, alt in ipairs(alts) do
+      local m = vs.getprop(alt, "media")
+      if type(m) == "string" and m ~= "" then
+        types[#types + 1] = m
+      end
+    end
+  end
+  return types
+end
+
+
+-- The declared type a call names with ctrl.accept, in its declared spelling.
+function M.chosen_media(point, accept)
+  local want = string.lower((tostring(accept):gsub("^%s+", ""):gsub("%s+$", "")))
+  for _, media in ipairs(M.declared_media(point)) do
+    if want == string.lower(media) then
+      return media
+    end
+  end
+  return nil
+end
+
+
 -- The declared JSON type alone, else every declared type in the model's
 -- order; nil when no success response declares a body.
 function M.accept_of(point)

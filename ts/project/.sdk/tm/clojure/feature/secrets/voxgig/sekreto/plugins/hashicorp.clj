@@ -1,5 +1,5 @@
-;; VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (clojure/plugins/voxgig/sekreto/plugins/hashicorp.clj)
-;; Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+;; VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (clojure/plugins/voxgig/sekreto/plugins/hashicorp.clj)
+;; Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 ;; License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 ;; HashiCorp Vault, as a voxgig/plugin definition.
 ;;
@@ -18,7 +18,7 @@
             [voxgig.sekreto.providers :as providers]
             [voxgig.sekreto.plugins.httpjson :as http]))
 
-(defrecord Hashicorp [addr token mount kv vaultnamespace auth state]
+(defrecord Hashicorp [addr token mount kv vaultnamespace auth state refuse]
   provider/Provider
 
   ;; HashiCorp Vault.
@@ -68,7 +68,7 @@
                                (throw (core/sekretoerror
                                        (str "sekreto: hashicorp: unknown auth method: " method))))
 
-                        res (http/fetchjson "POST" url baseheaders (json/stringify body))
+                        res (http/fetchjson "POST" url baseheaders (json/stringify body) refuse)
                         got (json/astext (json/dig (:body res) "auth" "client_token"))]
 
                     (when (or (not= 200 (:status res)) (nil? (core/notempty got)))
@@ -84,7 +84,7 @@
                 (str base "/" (:path ref))
                 (str base "/data/" (:path ref)))
 
-          res (http/fetchjson "GET" url (assoc baseheaders "X-Vault-Token" (or live "")))]
+          res (http/fetchjson "GET" url (assoc baseheaders "X-Vault-Token" (or live "")) nil refuse)]
 
       (cond
         (= 404 (:status res)) nil
@@ -104,7 +104,7 @@
   "The `hashicorp` provider kind."
   (providers/providerplugin
    "hashicorp"
-   (fn [{:keys [addr token mount kv vaultnamespace auth]}]
+   (fn [{:keys [addr token mount kv vaultnamespace auth refuse]}]
      (let [usekv (or kv 2)]
        ;; A version typo like kv: 3 must not quietly behave as v2 and turn
        ;; its 404s into misses; there is nothing safe to assume it meant.
@@ -112,4 +112,5 @@
          (throw (core/sekretoerror (str "sekreto: hashicorp: unsupported kv version: " usekv))))
        (->Hashicorp (or addr "") (core/notempty token) (or (core/notempty mount) "secret")
                     usekv vaultnamespace auth
-                    (atom {:token (core/notempty token) :renewat Long/MAX_VALUE}))))))
+                    (atom {:token (core/notempty token) :renewat Long/MAX_VALUE})
+                    refuse)))))

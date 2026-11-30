@@ -410,7 +410,21 @@ Rules:
   each target's `test/feature/Corpus.test.*`. Feature cases use the ARRAY form
   of `options.feature` (position is add-order, and add-order is nesting order),
   and the tokens `#OP1`/`#OP2` for two operations the runner discovers from
-  the client — no case may name an entity. A section that runs but defers part
+  the client — no case may name an entity. `#READ`/`#WRITE` are a read and a
+  write of one entity, found the same way; a case using them skips, by name,
+  on an SDK with no such pair. A step may carry `headers` (added to the
+  client's default request headers for that call alone) and `wait`
+  (milliseconds slept before it); a scripted response may carry `delay`
+  (milliseconds before it answers, cut short by the signal where the target
+  cancels a request in flight). `#ACTION` is an operation with an action whose
+  endpoints each need a field, and `#ACTNAME` that action's name; `#ALT` is an
+  operation whose one endpoint declares a response type beside its first, and
+  `#ACCEPT` that type. Both are read from the client's config, and the two
+  names are values, not operations. A callback option is written `#SINK`, or
+  `#FAILSINK` for one that fails on every call: the runner passes a function
+  that keeps what it is called with, and the case's `sink` lists those values.
+  A case with `refused` builds no client: construction must fail with an error
+  naming that text, and no step runs. A section that runs but defers part
   of its subject says so with `partial:`, not `basic: pending:`. `ts`, `js`,
   `go`, `py`, `rb`, `php`, `perl` and `java` have runners; the other targets
   do not yet.
@@ -617,6 +631,21 @@ cd <project>/.sdk && npm run add-target <lang> && npm run generate
 cd ../<lang> && <lang-test-command>             # target builds + tests
 # re-run ts/js target tests too (reference parity)
 ```
+
+### Whole-suite lanes — each generated SDK's own `make test`
+
+The targeted lanes in `generatedcompile.test.ts` read one line each; the
+rest of a generated suite was seen first by consumers. Three groups close
+that: the feature suites of ts, js, py, rb, php and perl (every run); the
+`feature.fullset` suites in an SDK with every feature on; and each SDK
+target's whole `make test` in a FULL project — root files, the per-entity
+test data under `.sdk/test/entity/` and the compiled corpus, without which
+the flow and corpus tests fail for the scratch project rather than the SDK.
+The last two need `SDKGEN_WHOLE_SUITES=1` (the nightly sets it), and the
+whole suites a corpus (`SDKGEN_CORPUS`, else a `create-sdkgen` sibling);
+without one they skip, by name. A new SDK target needs a row in
+`WHOLE_SUITE_LANES`, and a new `fullset` declaration one in `FULLSET_LANES`:
+guard tests fail until it has.
 
 ### `test/textguard.test.ts` — the documents under every single switch
 
@@ -902,8 +931,13 @@ emitted broken source reached the fleet unchallenged.
   masked copies, never the live `Result`/`Spec`, so masking cannot touch the
   pipeline's own request. The registry is filled by `make_options` (raw
   input, BEFORE validate, so the constructor's own rejection is clean),
-  `prepareAuth` (the Basic composite), the `secrets` feature (resolved values,
-  bought tokens) and `proxy` (URL userinfo). `err.ctx` stays for a debugger
+  `prepareAuth` (the Basic composite, and the value a call passes for a
+  declared credential header), the `secrets` feature (resolved values,
+  bought tokens) and `proxy` (URL userinfo). It holds every credential in
+  plain form, so it lives on the client's root context beside the options
+  (`cleancfg`, inherited by every child context), never inside them:
+  `options()` returns what the caller set, and the sweep pins that by
+  serialising it. `err.ctx` stays for a debugger
   and is out of every serialiser. A hook sees the raw spec on purpose: it must
   read the real header to add its own. Configuration is the `clean` block of
   `main.kit.optspec`, once; `active: false` is the only opt-out. The sweep
@@ -1077,6 +1111,28 @@ emitted broken source reached the fleet unchallenged.
   `rust/feature/mod.rs` comes from `Main_rust`. And the shared test harness
   must not live in the file that gets dropped — go and csharp keep it in
   `feature_harness_test.go` / `FeatureHarness.cs` for exactly that reason.
+- **A table keyed by a string the CALLER supplies is not a plain object in
+  ts or js.** The cost feature's `actors` and `ops` are keyed by whatever the
+  caller names, and a key of `__proto__` reads the object's prototype, so
+  the increment that followed landed on `Object.prototype` (#510). A table
+  callers read back by key, as the features reference shows, is
+  `Object.create(null)`; one nothing reads from outside the feature is a
+  `Set` or a `Map`. The ts and js corpus runners check after every case that
+  neither shared prototype gained a property, and they DEFINE each case's
+  keys rather than assigning them, or a `__proto__` key in the fixture
+  vanishes before the assertion. The dynamic targets have no such hazard (a
+  py dict, an rb hash, a lua table and the rest keep the key as a key), so
+  this is a ts/js rule, not a parity gap.
+- **Per-call feature state lives on the CALL'S CONTEXT, never in a table on
+  the feature.** A feature lives as long as the client, so a table keyed by
+  context holds every finished call forever (#431: rb's audit Hash, perl's
+  `refaddr` map, cpp's id map). The once-per-call mark goes in `ctx.out`
+  (cpp's `out.extra`, c's `ctx_out_extra`), as go, java and py always did.
+  Removing the entry at `PreDone` is not enough: a non-2xx reaches `PreDone`
+  and then `PreUnexpected`, and the second would record the call again. An
+  address is not a key for it either, because a finished call's address is
+  reused. The "per-call feature state ends with the call" lane in
+  `generatedcompile.test.ts` runs each target's own pin.
 
 ---
 
@@ -1174,9 +1230,9 @@ updating both, plus the lists in this file, `README.md`,
 `docs/reference/cli.md`, `docs/reference/project-layout.md`,
 `docs/how-to/add-a-target.md` and `docs/explanation/architecture.md`.
 
-Features (all inactive by default except `log`, as each model's
-`config.options.active` says — switch one per SDK with
-`options.feature.<name>.active`):
+Features (all inactive by default, as each model's `config.options.active`
+says — switch one on per SDK with `options.feature.<name>.active`, or in a
+project's own model, whose `config.options` the constructor starts from):
 
 - **Core:** `log` (structured logging), `test` (in-memory mock transport;
   accepts an optional `net` block to simulate latency / failures / offline

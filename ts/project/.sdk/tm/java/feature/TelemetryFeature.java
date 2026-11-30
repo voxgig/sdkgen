@@ -1,5 +1,6 @@
 package JAVAPACKAGE.feature;
 
+import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -25,7 +26,6 @@ public class TelemetryFeature extends BaseFeature {
 
   private SdkClient client;
   private Map<String, Object> options;
-  private int seq = 0;
 
   // Activity tracking (mirrors the ts client._telemetry record).
   public List<Map<String, Object>> spans = new ArrayList<>();
@@ -42,7 +42,6 @@ public class TelemetryFeature extends BaseFeature {
     this.client = ctx.client;
     this.options = options;
     this.active = FeatureOptions.foptBool(options, "active", false);
-    this.seq = 0;
   }
 
   @Override
@@ -133,7 +132,11 @@ public class TelemetryFeature extends BaseFeature {
     this.spans.add(out);
 
     if (this.options.get("exporter") instanceof Consumer) {
-      ((Consumer<Map<String, Object>>) this.options.get("exporter")).accept(out);
+      // A failing exporter never changes the operation's outcome.
+      try {
+        ((Consumer<Map<String, Object>>) this.options.get("exporter")).accept(out);
+      } catch (RuntimeException e) {
+      }
     }
   }
 
@@ -141,13 +144,22 @@ public class TelemetryFeature extends BaseFeature {
     if (this.options.get("idgen") instanceof Function) {
       return ((Function<String, String>) this.options.get("idgen")).apply(kind);
     }
-    // Deterministic-ish sequential id; unique within a client instance.
-    this.seq++;
-    StringBuilder n = new StringBuilder(String.format("%04x", this.seq));
-    String prefix = "trace".equals(kind) ? "t" : "s";
-    while (n.length() < 16) {
-      n.append("0");
+    return randomHex("trace".equals(kind) ? 16 : 8);
+  }
+
+  private static final SecureRandom RANDOM = new SecureRandom();
+
+  // W3C trace context: lowercase hex from the platform's random source, never all zeros.
+  private static String randomHex(int bytes) {
+    byte[] buf = new byte[bytes];
+    StringBuilder out = new StringBuilder();
+    while (out.length() == 0 || out.chars().allMatch((c) -> c == '0')) {
+      RANDOM.nextBytes(buf);
+      out.setLength(0);
+      for (byte b : buf) {
+        out.append(String.format("%02x", b & 0xff));
+      }
     }
-    return prefix + n;
+    return out.toString();
   }
 }

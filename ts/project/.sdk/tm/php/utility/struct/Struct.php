@@ -1,6 +1,6 @@
 <?php
-// VENDORED: @voxgig/struct 0.1.3 (php/src/Struct.php)
-// Source: https://github.com/voxgig/struct @ 358af9d51c90b589a295a70b2165dbe4629eaf8e  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/struct 0.2.1 (php/src/Struct.php)
+// Source: https://github.com/voxgig/struct @ 35235a3fca3a6d54b9db0df98366ac0ac33cf1ed  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 
 declare(strict_types=1);
@@ -132,6 +132,7 @@ class Struct
     public const DELETE = ['`$DELETE`' => true];
 
     private const S_CM = ',';
+    private const S_FUNCVIZ = '<function>';
 
     private const TYPENAME = [
         // Index 1 is canonical's S_nil = 'nil' (StructUtility.ts:83,129).
@@ -921,6 +922,9 @@ class Struct
      */
     private static function sort_obj(mixed $val): mixed
     {
+        if ($val instanceof \Closure) {
+            return self::S_FUNCVIZ;
+        }
         if (is_array($val)) {
             if (self::islist($val)) {
                 return array_map([self::class, 'sort_obj'], $val);

@@ -1,6 +1,6 @@
 <?php
-// VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (php/plugins/infisical.php)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (php/plugins/infisical.php)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 
 /**
@@ -61,7 +61,8 @@ class InfisicalProvider implements Provider
             'POST',
             $addr . '/api/v1/auth/universal-auth/login',
             ['Content-Type: application/json'],
-            writejson(['clientId' => $clientid, 'clientSecret' => $clientsecret])
+            writejson(['clientId' => $clientid, 'clientSecret' => $clientsecret]),
+            $this->opts['refuse'] ?? null
         );
 
         $got = $body['accessToken'] ?? null;
@@ -97,7 +98,13 @@ class InfisicalProvider implements Provider
             . '&environment=' . rawurlencode($environment)
             . '&secretPath=' . rawurlencode(($this->opts['path'] ?? null) ?: '/');
 
-        [$status, $body] = fetchjson('GET', $url, ['Authorization: Bearer ' . $this->livetoken]);
+        [$status, $body] = fetchjson(
+            'GET',
+            $url,
+            ['Authorization: Bearer ' . $this->livetoken],
+            null,
+            $this->opts['refuse'] ?? null
+        );
 
         if (404 === $status) {
             return null;

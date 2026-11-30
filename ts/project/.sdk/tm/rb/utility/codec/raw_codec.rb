@@ -79,7 +79,7 @@ module ProjectNameUtilities
     transfer = ctx.ctrl.transfer
     max = ProjectNameUtilities.max_buffer(ctx)
 
-    if true == VoxgigStruct.getpath(ctx.point, "response.binary")
+    if true == ProjectNameStruct.getpath(ctx.point, "response.binary")
       result.body = nil
       if transfer.is_a?(Hash) && transfer["direction"] == "read"
         bytes = ProjectNameUtilities.read_bounded(ctx, response, max, "binary_too_large")

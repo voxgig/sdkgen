@@ -1,5 +1,5 @@
-(* VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (ocaml/plugins/hashicorp.ml) *)
-(* Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0] *)
+(* VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (ocaml/plugins/hashicorp.ml) *)
+(* Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0] *)
 (* License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream. *)
 (* The `hashicorp` provider kind, as a voxgig/plugin definition.
 
@@ -27,7 +27,7 @@ open Httpjson
    (the pod's service-account JWT, from its conventional path) or AppRole. A
    failed login is an error, never a miss - it means this store could not
    answer at all. *)
-let hashicorp_provider (addr : string) (token : string) (mountgiven : string) (kv : int)
+let hashicorp_provider ?refuse (addr : string) (token : string) (mountgiven : string) (kv : int)
     (vaultnamespace : string) (auth : authspec option) : provider =
   let mount = if "" = mountgiven then "secret" else mountgiven in
 
@@ -77,7 +77,7 @@ let hashicorp_provider (addr : string) (token : string) (mountgiven : string) (k
       | other -> fail ("sekreto: hashicorp: unknown auth method: " ^ other)
     in
 
-    let res = fetchjson ~headers:(baseheaders ()) ~body:(Json.stringify body) "POST" url in
+    let res = fetchjson ?refuse ~headers:(baseheaders ()) ~body:(Json.stringify body) "POST" url in
     let got = digtext res.jbody [ "auth"; "client_token" ] in
 
     if 200 <> res.status || not (isset got) then
@@ -102,7 +102,7 @@ let hashicorp_provider (addr : string) (token : string) (mountgiven : string) (k
           baseheaders () @ [ ("X-Vault-Token", Option.value ~default:"" !livetoken) ]
         in
 
-        let res = fetchjson ~headers "GET" url in
+        let res = fetchjson ?refuse ~headers "GET" url in
 
         if 404 = res.status then None
         else if 200 <> res.status then
@@ -117,4 +117,4 @@ let hashicorp_provider (addr : string) (token : string) (mountgiven : string) (k
    one and nothing is built at load time. *)
 let plugin () : Defs.definition =
   providerplugin "hashicorp" (fun spec ->
-      hashicorp_provider spec.addr spec.token spec.mount spec.kv spec.vaultnamespace spec.auth)
+      hashicorp_provider ?refuse:spec.refuse spec.addr spec.token spec.mount spec.kv spec.vaultnamespace spec.auth)

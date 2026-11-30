@@ -10,7 +10,7 @@ module ProjectNameUtilities
   # The path parameters of a point that neither the call nor the entity gives
   # a value for, looked up as prepare_params looks them up.
   def self.unfilled_params(ctx, point)
-    parts = VoxgigStruct.getprop(point, "parts")
+    parts = ProjectNameStruct.getprop(point, "parts")
     return [] unless parts.is_a?(Array)
     parts.each_with_object([]) do |part, missing|
       found = part.to_s.match(/\A\{([^{}\/]+)\}\z/)
@@ -42,7 +42,7 @@ module ProjectNameUtilities
     op = ctx.op
     options = ctx.options
 
-    allow_op = VoxgigStruct.getpath(options, "allow.op")
+    allow_op = ProjectNameStruct.getpath(options, "allow.op")
     unless ProjectNameUtilities.op_keys(ctx).any? { |key| ProjectNameUtilities.allowed(allow_op, key) }
       action = ProjectNameUtilities.op_action(ctx)
       return nil, ctx.make_error("point_op_allow",
@@ -60,22 +60,22 @@ module ProjectNameUtilities
     # A lone point still needs the call's action to agree with its own; the
     # selection below refuses a mismatch either way.
     if op.points.length == 1 &&
-        VoxgigStruct.getprop(reqselector, "$action") ==
-          VoxgigStruct.getprop(VoxgigStruct.getprop(op.points[0], "select"), "$action")
+        ProjectNameStruct.getprop(reqselector, "$action") ==
+          ProjectNameStruct.getprop(ProjectNameStruct.getprop(op.points[0], "select"), "$action")
       ctx.point = op.points[0]
     else
       point = nil
       matched = false
       op.points.each do |p|
-        select_def = ProjectNameHelpers.to_map(VoxgigStruct.getprop(p, "select"))
+        select_def = ProjectNameHelpers.to_map(ProjectNameStruct.getprop(p, "select"))
         found = true
 
         if selector && select_def
-          exist = VoxgigStruct.getprop(select_def, "exist")
+          exist = ProjectNameStruct.getprop(select_def, "exist")
           if exist.is_a?(Array)
             exist.each do |ek|
-              rv = VoxgigStruct.getprop(reqselector, ek.to_s)
-              sv = VoxgigStruct.getprop(selector, ek.to_s)
+              rv = ProjectNameStruct.getprop(reqselector, ek.to_s)
+              sv = ProjectNameStruct.getprop(selector, ek.to_s)
               if rv.nil? && sv.nil?
                 found = false
                 break
@@ -85,8 +85,8 @@ module ProjectNameUtilities
         end
 
         if found
-          req_action = VoxgigStruct.getprop(reqselector, "$action")
-          select_action = VoxgigStruct.getprop(select_def, "$action")
+          req_action = ProjectNameStruct.getprop(reqselector, "$action")
+          select_action = ProjectNameStruct.getprop(select_def, "$action")
           found = false if req_action != select_action
         end
 
@@ -106,21 +106,39 @@ module ProjectNameUtilities
         # pick. Refuse it BEFORE choosing a fallback: the guard below
         # compares the chosen point's $action and would wave the request
         # through whenever the fallback lands on the action point itself.
-        req_action = reqselector ? VoxgigStruct.getprop(reqselector, "$action") : nil
+        req_action = reqselector ? ProjectNameStruct.getprop(reqselector, "$action") : nil
         if req_action
-          return nil, ctx.make_error("point_action_invalid",
-            "Operation \"#{op.name}\" action \"#{VoxgigStruct.stringify(req_action)}\" is not valid.")
+          acting = op.points.select { |cand|
+            req_action == ProjectNameStruct.getprop(ProjectNameStruct.getprop(cand, "select"), "$action")
+          }
+          if acting.empty?
+            return nil, ctx.make_error("point_action_invalid",
+              "Operation \"#{op.name}\" action \"#{ProjectNameStruct.stringify(req_action)}\" is not valid.")
+          end
+          missing = []
+          acting.each do |cand|
+            exist = ProjectNameStruct.getprop(ProjectNameStruct.getprop(cand, "select"), "exist")
+            (exist.is_a?(Array) ? exist : []).each do |ek|
+              key = ek.to_s
+              next unless ProjectNameStruct.getprop(reqselector, key).nil? &&
+                ProjectNameStruct.getprop(selector, key).nil?
+              missing << key unless missing.include?(key)
+            end
+          end
+          return nil, ctx.make_error("point_no_match",
+            "Operation \"#{op.name}\" action \"#{ProjectNameStruct.stringify(req_action)}\" has no " \
+            "endpoint whose required fields are all given (missing: #{missing.join(', ')}).")
         end
 
         # A terminal parameter marks a record route (/boards/{id}); a
         # cross-reference ends in the relationship's name
         # (/posts/{id}/author). Failing that, the shallower path wins.
         parts_len = ->(p) {
-          parts = VoxgigStruct.getprop(p, "parts")
+          parts = ProjectNameStruct.getprop(p, "parts")
           parts.is_a?(Array) ? parts.length : 0
         }
         terminal_param = ->(p) {
-          parts = VoxgigStruct.getprop(p, "parts")
+          parts = ProjectNameStruct.getprop(p, "parts")
           parts.is_a?(Array) && parts.length > 0 && parts[-1].to_s.start_with?("{")
         }
         own_point = ->(points) {
@@ -138,7 +156,7 @@ module ProjectNameUtilities
         # A call without an action falls back to a point without one, as
         # generation does, and only to a route the call can fill.
         plain = op.points.select { |p|
-          VoxgigStruct.getprop(ProjectNameHelpers.to_map(VoxgigStruct.getprop(p, "select")), "$action").nil?
+          ProjectNameStruct.getprop(ProjectNameHelpers.to_map(ProjectNameStruct.getprop(p, "select")), "$action").nil?
         }
         if plain.empty?
           return nil, ctx.make_error("point_action_required",
@@ -157,13 +175,13 @@ module ProjectNameUtilities
       end
 
       if reqselector
-        req_action = VoxgigStruct.getprop(reqselector, "$action")
+        req_action = ProjectNameStruct.getprop(reqselector, "$action")
         if req_action && point
-          point_select = ProjectNameHelpers.to_map(VoxgigStruct.getprop(point, "select"))
-          point_action = VoxgigStruct.getprop(point_select, "$action")
+          point_select = ProjectNameHelpers.to_map(ProjectNameStruct.getprop(point, "select"))
+          point_action = ProjectNameStruct.getprop(point_select, "$action")
           if req_action != point_action
             return nil, ctx.make_error("point_action_invalid",
-              "Operation \"#{op.name}\" action \"#{VoxgigStruct.stringify(req_action)}\" is not valid.")
+              "Operation \"#{op.name}\" action \"#{ProjectNameStruct.stringify(req_action)}\" is not valid.")
           end
         end
       end

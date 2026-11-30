@@ -1,5 +1,5 @@
 // VENDORED: @voxgig/sekreto 0.1.0 (rust/src/providers.rs)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 
 use std::collections::BTreeMap;
@@ -15,7 +15,7 @@ use super::super::plugin::host::Inst;
 use super::super::plugin::types::{details, PluginError};
 use super::super::plugin::value::Value;
 
-use super::sekreto::{envkey, Answer, SekretoError};
+use super::sekreto::{envkey, Answer, Refuse, SekretoError};
 
 pub trait Provider {
     fn lookup(&self, name: &str) -> Answer<Option<String>>;
@@ -104,6 +104,10 @@ pub struct ProviderSpec {
     /// empty. This is how a custom provider that is not a plugin gets in.
     /// Never serialized: a live provider is not data.
     pub provider: Option<Rc<dyn Provider>>,
+
+    /// Set from `Options::refuse` for every provider built from a spec;
+    /// crosses the plugin boundary as an opaque value.
+    pub refuse: Option<Refuse>,
 }
 
 impl ProviderSpec {
@@ -394,6 +398,10 @@ pub fn specof(options: &Value) -> ProviderSpec {
         iterations: options.get("iterations").as_num().unwrap_or(0.0) as u32,
         create: matches!(options.get("create"), Value::Bool(true)),
         provider: None,
+        refuse: match options.get("refuse") {
+            Value::Opaque(held) => held.downcast_ref::<Refuse>().cloned(),
+            _ => None,
+        },
     }
 }
 
@@ -474,6 +482,10 @@ pub fn optionsof(spec: &ProviderSpec) -> Value {
 
     if spec.create {
         out.set("create", Value::Bool(true));
+    }
+
+    if let Some(refuse) = &spec.refuse {
+        out.set("refuse", Value::Opaque(Rc::new(refuse.clone())));
     }
 
     out

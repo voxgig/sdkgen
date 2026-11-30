@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (scala/plugins/Infisical.scala)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (scala/plugins/Infisical.scala)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // Infisical, as a voxgig/plugin definition.
 
@@ -23,6 +23,7 @@ class Infisical(
     project: Option[String] = None,
     environment: Option[String] = None,
     path: Option[String] = None,
+    refuse: Option[Refuse] = None,
 ) extends Provider:
 
   // A configured token is kept forever; a universal-auth token carries
@@ -46,6 +47,7 @@ class Infisical(
         s"$useaddr/api/v1/auth/universal-auth/login",
         Map("content-type" -> "application/json"),
         Some(Json.stringify(body)),
+        refuse,
       )
 
       val got = res.body.dig("accessToken").text
@@ -73,7 +75,8 @@ class Infisical(
       "&environment=" + uriescape(useenvironment) +
       "&secretPath=" + uriescape(first(path, Some("/")))
 
-    val res = fetchjson("GET", url, Map("authorization" -> s"Bearer ${livetoken.getOrElse("")}"))
+    val res =
+      fetchjson("GET", url, Map("authorization" -> s"Bearer ${livetoken.getOrElse("")}"), None, refuse)
 
     if 404 == res.status then None
     else if 200 != res.status then throw SekretoError(s"sekreto: infisical error: ${res.status}")
@@ -95,4 +98,5 @@ val infisical: Definition = providerplugin("infisical", spec =>
     spec.project,
     spec.environment,
     spec.path,
+    spec.refuse,
   ))

@@ -213,4 +213,4 @@ end
 # Module-level aliases for test convenience.
 Runner = ProjectNameTestRunner
 Helpers = ProjectNameHelpers
-Vs = VoxgigStruct
+Vs = ProjectNameStruct

@@ -92,7 +92,11 @@ class AuditFeature : BaseFeature("audit", "0.0.1", true) {
 
     val sink = this.options?.get("sink")
     if (sink is Consumer<*>) {
-      (sink as Consumer<MutableMap<String, Any?>>).accept(record)
+      // A failing sink never changes the operation's outcome.
+      try {
+        (sink as Consumer<MutableMap<String, Any?>>).accept(record)
+      } catch (e: Exception) {
+      }
     }
   }
 

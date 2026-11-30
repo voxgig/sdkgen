@@ -20,6 +20,7 @@ use FindBin;
 use lib "$FindBin::Bin/../lib";
 use Cwd ();
 use Scalar::Util ();
+use Time::HiRes ();
 
 use ProjectNameSDK;
 
@@ -66,18 +67,27 @@ ok(defined $CORPUS->{feature}, 'the corpus carries a feature section');
 # Returns the shape the real fetcher returns: a (response, err) PAIR, with the
 # parsed body behind a `json` coderef and `body` as the raw string. A script
 # that only set `body` would look like an empty result, which reads as a
-# feature defect rather than a mis-shaped script.
+# feature defect rather than a mis-shaped script. Each URL it is sent is kept
+# in `$sent`, and the time it was sent in `$at`; a `cut` response is one whose
+# body stops before its end.
 sub scripted_fetcher {
-  my ($res) = @_;
+  my ($res, $sent, $at) = @_;
+  $sent ||= [];
+  $at ||= [];
   my $n = -1;
   return sub {
     my ($ctx, $fullurl, $fetchdef) = @_;
     $n++;
+    push @$sent, $fullurl;
+    push @$at, Time::HiRes::time() * 1000;
     my $spec = {};
     if (ref $res eq 'ARRAY' && @$res) {
       my $i = $n >= scalar(@$res) ? scalar(@$res) - 1 : $n;
       $spec = $res->[$i] || {};
     }
+
+    # A delay answers that many ms later: this transport cannot be stopped.
+    Time::HiRes::sleep($spec->{delay} / 1000) if defined $spec->{delay};
 
     if (($spec->{throw} || 0) eq '1' || (defined $spec->{throw} && $spec->{throw})) {
       return (undef, 'scripted transport failure');
@@ -85,6 +95,18 @@ sub scripted_fetcher {
 
     my $status = defined $spec->{status} ? int($spec->{status}) : 200;
     my $body = defined $spec->{body} ? $spec->{body} : {};
+
+    if ($spec->{cut}) {
+      my $raw = Voxgig::Struct::stringify($body);
+      return ({
+        'status'     => $status,
+        'statusText' => ($status < 400 ? 'OK' : 'ERR'),
+        'headers'    => { %{ $spec->{headers} || {} } },
+        'json'       => sub { undef },
+        'body'       => substr($raw, 0, int(length($raw) / 2)),
+        'unreadable' => 1,
+      }, undef);
+    }
 
     return ({
       'status'     => $status,
@@ -104,10 +126,10 @@ sub scripted_fetcher {
 # would shadow the script. The `test` OPTION installs no transport: it says
 # the client is not live, so a required server variable becomes test-<name>.
 sub build_client {
-  my ($kase) = @_;
+  my ($kase, $sent, $at) = @_;
   my $opts = {
     'test' => { 'active' => 1 },
-    'utility' => { 'fetcher' => scripted_fetcher($kase->{res}) },
+    'utility' => { 'fetcher' => scripted_fetcher($kase->{res}, $sent, $at) },
   };
   $opts->{feature} = $kase->{feature} if defined $kase->{feature};
   return ProjectNameSDK->new($opts);
@@ -162,11 +184,25 @@ sub candidates {
 
 
 sub invoke {
-  my ($client, $op, $ctrl, $action) = @_;
+  my ($client, $op, $ctrl, $args) = @_;
   my $acc = $op->{accessor};
   my $fn  = $op->{op};
   my $ent = $client->$acc();
-  return $ent->$fn(defined $action ? { '$action' => $action } : {}, $ctrl);
+  return $ent->$fn({ %{ $args || {} } }, $ctrl);
+}
+
+
+my %ITEM_ARGS = (id => 'corpus-item');
+
+# A write of one entity (#ITEM) that completes when driven with %ITEM_ARGS.
+sub usable_item {
+  my ($accessor) = @_;
+  for my $cand (candidates(build_client({}))) {
+    next unless $cand->{accessor} eq $accessor && grep { $_ eq $cand->{op} } qw(update patch remove);
+    next unless eval { invoke(build_client({}), $cand, {}, \%ITEM_ARGS); 1 };
+    return $cand;
+  }
+  return undef;
 }
 
 
@@ -212,6 +248,189 @@ sub resolve {
 }
 
 
+# A read and a write of one entity (#READ, #WRITE), each driven as usable_ops
+# drives an op.
+sub usable_pair {
+  my %found;
+  for my $cand (candidates(build_client({}))) {
+    my $role = (grep { $_ eq $cand->{op} } qw(list load)) ? 'read'
+      : (grep { $_ eq $cand->{op} } qw(create update patch remove)) ? 'write' : undef;
+    next unless defined $role;
+    my $seen = $found{ $cand->{accessor} } ||= {};
+    next if $seen->{$role};
+    next unless eval { invoke(build_client({}), $cand, {}); 1 };
+    $seen->{$role} = $cand;
+    return $seen if $seen->{read} && $seen->{write};
+  }
+  return undef;
+}
+
+
+# An operation's endpoints, read from the client's config.
+sub points_of {
+  my ($client, $op) = @_;
+  my ($entity, $opname) = split /\./, $op->{key}, 2;
+  my $node = $client->{_rootctx}{config};
+  for my $key ('entity', $entity, 'op', $opname, 'points') {
+    $node = ref $node eq 'HASH' ? $node->{$key} : undef;
+  }
+  return ref $node eq 'ARRAY' ? @$node : ();
+}
+
+sub action_of {
+  my ($point) = @_;
+  my $select = ref $point eq 'HASH' && ref $point->{select} eq 'HASH' ? $point->{select} : {};
+  return ($select->{'$action'}, ref $select->{exist} eq 'ARRAY' ? $select->{exist} : []);
+}
+
+
+# #ACTION and #ACTNAME: an operation with an action every endpoint carrying it
+# needs a field for, read from the config rather than driven.
+sub usable_action {
+  my $probe = build_client({});
+  for my $cand (candidates($probe)) {
+    my @points = points_of($probe, $cand);
+    for my $point (@points) {
+      my ($name) = action_of($point);
+      next unless defined $name && !ref $name && length $name;
+      my $every = !grep {
+        my ($act, $exist) = action_of($_);
+        defined $act && $act eq $name && !@$exist
+      } @points;
+      return [$cand, $name] if $every;
+    }
+  }
+  return undef;
+}
+
+
+# #ALT and #ACCEPT: an operation whose one endpoint declares a response type
+# beside its first, driven as usable_ops drives an op.
+sub usable_alt {
+  my $probe = build_client({});
+  for my $cand (candidates($probe)) {
+    my @points = points_of($probe, $cand);
+    next unless 1 == scalar(@points);
+    my $alts = ((ref $points[0]{response} eq 'HASH') ? $points[0]{response}{alternatives} : undef) || [];
+    my $accept = ref $alts eq 'ARRAY' && @$alts && ref $alts->[0] eq 'HASH' ? $alts->[0]{media} : undef;
+    next unless defined $accept && length $accept;
+    next unless eval { invoke(build_client({}), $cand, {}); 1 };
+    return [$cand, $accept];
+  }
+  return undef;
+}
+
+
+# Each option written #SINK or #FAILSINK becomes a coderef keeping what it is
+# called with in `$sunk`; #FAILSINK then dies.
+sub sinks {
+  my ($node, $sunk) = @_;
+  if (!ref $node && defined $node && ($node eq '#SINK' || $node eq '#FAILSINK')) {
+    my $fail = $node eq '#FAILSINK';
+    return sub {
+      push @$sunk, $_[0];
+      die "corpus sink failure\n" if $fail;
+      return;
+    };
+  }
+  return [ map { sinks($_, $sunk) } @$node ] if ref $node eq 'ARRAY';
+  return { map { $_ => sinks($node->{$_}, $sunk) } keys %$node } if ref $node eq 'HASH';
+  return $node;
+}
+
+
+# A `refused` case builds no client: construction fails, naming the text.
+sub refusal {
+  my ($kase, $label) = @_;
+  my $built = eval { build_client({ feature => sinks($kase->{feature}, []) }); 1 };
+  my $err = "$@";
+  ok(!$built, "$label: the client is refused") or return;
+  ok(index($err, $kase->{refused}) >= 0, "$label: the refusal names $kase->{refused}")
+    or diag("refused with: $err");
+  return;
+}
+
+
+# Read one operation through the entity's stream; how many it yields.
+sub stream_items {
+  my ($client, $op, $ctrl, $args) = @_;
+  my $acc = $op->{accessor};
+  my $next = $client->$acc()->stream($op->{op}, { %{ $args || {} } }, { ctrl => $ctrl });
+  my $items = 0;
+  $items++ while defined $next->();
+  return $items;
+}
+
+
+# Each request a case expects, in order: its path, and its whole query. A path
+# is compared without its leading slash, which an SDK with no base omits.
+sub check_sent {
+  my ($sent, $expect, $label) = @_;
+  is(scalar(@$sent), scalar(@$expect), "$label: requests sent")
+    or diag(join(' | ', @$sent));
+  for my $i (0 .. $#$expect) {
+    my $want = $expect->[$i];
+    my ($path, $rawquery) = split /\?/, ($sent->[$i] // '') =~ s{\A[a-z][a-z0-9+.-]*://[^/?#]*}{}ir, 2;
+    if (defined $want->{path}) {
+      is($path =~ s{\A/+}{}r, $want->{path} =~ s{\A/+}{}r, "$label: request $i path");
+    }
+    if (defined $want->{query}) {
+      my %query;
+      for my $pair (split /&/, $rawquery // '') {
+        my ($k, $v) = map { my $t = $_ // ''; $t =~ tr/+/ /; $t =~ s/%([0-9A-Fa-f]{2})/chr(hex($1))/ge; $t }
+          split /=/, $pair, 2;
+        $query{$k} = $v;
+      }
+      is_deeply(\%query, $want->{query}, "$label: request $i query");
+    }
+  }
+  return;
+}
+
+
+# One step: it may wait before its call, may add request headers for its
+# call, may cancel its call `cancel` ms after it starts, and may pass `args`
+# as the operation's first argument. A `stream` step reads the operation
+# through stream, and `items` is how many it yields. The call must settle
+# `within` ms of its start.
+sub step_call {
+  my ($client, $op, $step, $ctrl) = @_;
+  Time::HiRes::sleep($step->{wait} / 1000) if defined $step->{wait};
+  my $started = Time::HiRes::time();
+  if (defined $step->{cancel}) {
+    my $deadline = $started + $step->{cancel} / 1000;
+    $ctrl = { %{ $ctrl || {} }, signal => sub { Time::HiRes::time() >= $deadline } };
+  }
+  my $ok = eval { step_once($client, $op, $step, $ctrl); 1 };
+  my $err = $@;
+  my $took = int((Time::HiRes::time() - $started) * 1000);
+  die "$op->{key}: settled after $took ms, want within $step->{within} ms\n"
+    if defined $step->{within} && $took > $step->{within};
+  die $err unless $ok;
+  return;
+}
+
+sub step_once {
+  my ($client, $op, $step, $ctrl) = @_;
+  my $args = Voxgig::Struct::ismap($step->{args}) ? $step->{args} : {};
+  if ($step->{stream}) {
+    my $items = stream_items($client, $op, $ctrl, $args);
+    is($items, $step->{items}, "$op->{key}: items streamed") if defined $step->{items};
+    return $items;
+  }
+  return invoke($client, $op, $ctrl, $args) unless Voxgig::Struct::ismap($step->{headers});
+  my $options = $client->{options};
+  my $had = exists $options->{headers};
+  my $prior = $options->{headers};
+  $options->{headers} = { %{ $prior || {} }, %{ $step->{headers} } };
+  my $ok = eval { invoke($client, $op, $ctrl, $args); 1 };
+  my $err = $@;
+  if ($had) { $options->{headers} = $prior } else { delete $options->{headers} }
+  die $err unless $ok;
+  return;
+}
+
+
 # The highest #OPn a case mentions.
 sub tokens_used {
   my ($kase) = @_;
@@ -234,6 +453,31 @@ sub member {
 }
 
 
+# A step with `together: N` is N calls. Perl runs one call at a time, so
+# they go in turn; each call's error, or undef, is returned.
+sub calls {
+  my ($client, $op, $step, $ctrl) = @_;
+  my @errs;
+  for (1 .. ($step->{together} || 1)) {
+    my $ok = eval { step_call($client, $op, $step, $ctrl); 1 };
+    push @errs, $ok ? undef : ($@ || 'failed');
+  }
+  return @errs;
+}
+
+
+# The most requests seen in any window of `ms`.
+sub busiest {
+  my ($sent, $ms) = @_;
+  my $most = 0;
+  for my $from (@$sent) {
+    my $n = grep { $from <= $_ && $_ < $from + $ms } @$sent;
+    $most = $n if $n > $most;
+  }
+  return $most;
+}
+
+
 # Assert that `actual` contains `expect`, recursively. Cases assert only the
 # fields they are about, so a full deep comparison would force every case to
 # restate the whole record.
@@ -246,6 +490,13 @@ sub subset {
       ok($found, "$path.$k exists") or next;
       subset($got, $expect->{$k}, "$path.$k");
     }
+    return;
+  }
+
+  if (ref $expect eq 'ARRAY') {
+    ok(ref $actual eq 'ARRAY' && scalar(@$actual) == scalar(@$expect),
+      "$path has " . scalar(@$expect) . ' item(s)') or return;
+    subset($actual->[$_], $expect->[$_], "$path\[$_\]") for 0 .. $#$expect;
     return;
   }
 
@@ -304,6 +555,11 @@ sub missing_feature {
 
 
 my @ops = usable_ops(2);
+my $pair = usable_pair();
+my $item = $pair ? usable_item($pair->{read}{accessor}) : undef;
+my ($other) = $pair ? grep { $_->{accessor} ne $pair->{read}{accessor} } @ops : ();
+my $action = usable_action();
+my $alt = usable_alt();
 
 # At least one operation, or every case would skip and this file would report
 # green having run nothing.
@@ -333,7 +589,8 @@ for my $name (sort keys %{ $CORPUS->{feature} || {} }) {
     next;
   }
 
-  my %by_key = map { $_->{key} => $_ } @ops;
+  my %by_key = map { $_->{key} => $_ } @ops, ($pair ? values %$pair : ()), ($item ? $item : ()),
+    map { $_ ? $_->[0] : () } $action, $alt;
 
   my $ran = 0;
   for my $raw (@$cases) {
@@ -341,6 +598,22 @@ for my $name (sort keys %{ $CORPUS->{feature} || {} }) {
     if ($need > scalar(@ops)) {
       diag(sprintf('skip "%s": needs %d operations, this SDK offers %d',
         $raw->{name} // '', $need, scalar(@ops)));
+      next;
+    }
+
+    my $paired = Voxgig::Struct::stringify($raw) =~ /#(READ|WRITE|ITEM|OTHER)\b/;
+    if ($paired && !$pair) {
+      diag(sprintf('skip "%s": needs a read and a write of one entity, this SDK offers none',
+        $raw->{name} // ''));
+      next;
+    }
+    my ($lacking) = grep {
+      my ($tok, $found) = @$_;
+      !$found && Voxgig::Struct::stringify($raw) =~ /\Q$tok\E\b/
+    } (['#ITEM', $item], ['#OTHER', $other], ['#ACTION', $action], ['#ACTNAME', $action],
+      ['#ALT', $alt], ['#ACCEPT', $alt]);
+    if ($lacking) {
+      diag(sprintf('skip "%s": needs %s, which this SDK cannot drive', $raw->{name} // '', $lacking->[0]));
       next;
     }
 
@@ -355,40 +628,65 @@ for my $name (sort keys %{ $CORPUS->{feature} || {} }) {
     for my $i (0 .. $need - 1) {
       $tokens{ '#OP' . ($i + 1) } = $ops[$i]{key};
     }
+    if ($paired) {
+      $tokens{'#READ'} = $pair->{read}{key};
+      $tokens{'#WRITE'} = $pair->{write}{key};
+      $tokens{'#ITEM'} = $item->{key} if $item;
+      $tokens{'#OTHER'} = $other->{key} if $other;
+    }
+    @tokens{ '#ACTION', '#ACTNAME' } = ($action->[0]{key}, $action->[1]) if $action;
+    @tokens{ '#ALT', '#ACCEPT' } = ($alt->[0]{key}, $alt->[1]) if $alt;
     my $kase = resolve($raw, \%tokens);
     my $label = $kase->{name} || '';
     $ran++;
 
+    if (defined $kase->{refused}) {
+      refusal($kase, $label);
+      next;
+    }
+
     # Every failing case is reported, not only the first.
     my $done = eval {
-      my $client = build_client($kase);
+      my $sent = [];
+      my @at;
+      my $sunk = [];
+      my $client = build_client({ %$kase, feature => sinks($kase->{feature}, $sunk) }, $sent, \@at);
 
+      # A case-level ctrl is one control object every step shares.
+      my $shared = $kase->{ctrl};
       for my $step (@{ $kase->{op} || [] }) {
         my $op = $by_key{ $step->{op} };
         ok(defined $op, "$label: operation $step->{op} is known") or next;
-        my $ctrl = $step->{ctrl} || {};
+        my $ctrl = $step->{ctrl} || $shared || {};
         my $wanterr = $step->{err};
 
-        my $ok = eval { invoke($client, $op, $ctrl, $step->{action}); 1 };
-        my $err = $@;
+        for my $err (calls($client, $op, $step, $ctrl)) {
+          if (!defined $wanterr) {
+            ok(!defined $err, "$label: $step->{op} succeeded")
+              or diag("failed unexpectedly: $err");
+            next;
+          }
 
-        if (!defined $wanterr) {
-          ok($ok, "$label: $step->{op} succeeded")
-            or diag("failed unexpectedly: $err");
-          next;
-        }
+          ok(defined $err, "$label: $step->{op} failed as expected") or next;
 
-        ok(!$ok, "$label: $step->{op} failed as expected") or next;
-
-        if (!ref $wanterr) {
-          # The CODE, not the message: make_error prefixes and humanises the
-          # text, so matching it would pass on any error mentioning the word.
-          my $code = (Scalar::Util::blessed($err) && $err->can('code'))
-            ? $err->code : undef;
-          is($code, $wanterr, "$label: error code");
+          if (!ref $wanterr) {
+            # The CODE, not the message: make_error prefixes and humanises the
+            # text, so matching it would pass on any error mentioning the word.
+            my $code = (Scalar::Util::blessed($err) && $err->can('code'))
+              ? $err->code : undef;
+            is($code, $wanterr, "$label: error code");
+          }
         }
       }
 
+      if (my $pace = $kase->{pace}) {
+        my $most = busiest(\@at, $pace->{ms});
+        ok($most <= $pace->{max},
+          "$label: $most requests within $pace->{ms} ms, want at most $pace->{max}");
+      }
+
+      check_sent($sent, $kase->{sent}, $label) if defined $kase->{sent};
+      subset($sunk, $kase->{sink}, "$label: sink") if defined $kase->{sink};
       subset(record($client, $name), $kase->{out}, "$label: _$name");
       1;
     };

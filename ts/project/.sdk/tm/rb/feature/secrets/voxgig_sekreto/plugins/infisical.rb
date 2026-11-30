@@ -1,5 +1,5 @@
-# VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (ruby/lib/voxgig_sekreto/plugins/infisical.rb)
-# Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+# VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (ruby/lib/voxgig_sekreto/plugins/infisical.rb)
+# Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 # License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 # frozen_string_literal: true
 
@@ -39,7 +39,8 @@ module VoxgigSekreto
       status, body = VoxgigSekreto.fetchjson(
         'POST', addr + '/api/v1/auth/universal-auth/login',
         { 'content-type' => 'application/json' },
-        JSON.generate('clientId' => @opts['clientid'], 'clientSecret' => @opts['clientsecret'])
+        JSON.generate('clientId' => @opts['clientid'], 'clientSecret' => @opts['clientsecret']),
+        @opts['refuse']
       )
 
       got = body.is_a?(Hash) ? body['accessToken'] : nil
@@ -71,7 +72,8 @@ module VoxgigSekreto
             '&secretPath=' + VoxgigSekreto.uriescape(@opts['path'] || '/')
 
       status, body = VoxgigSekreto.fetchjson('GET', url,
-                                             { 'authorization' => 'Bearer ' + @livetoken })
+                                             { 'authorization' => 'Bearer ' + @livetoken }, nil,
+                                             @opts['refuse'])
 
       return nil if 404 == status
 
@@ -91,7 +93,7 @@ module VoxgigSekreto
     # definition.
     INFISICAL = VoxgigSekreto.providerplugin('infisical', lambda { |spec|
       InfisicalProvider.new(spec.slice('addr', 'token', 'clientid', 'clientsecret',
-                                       'project', 'environment', 'path'))
+                                       'project', 'environment', 'path', 'refuse'))
     })
   end
 end

@@ -31,7 +31,7 @@ clean:
 # boru `--dry-run` injects a filler token we detect to rehearse: builds the dist
 # but performs no upload, tag, or push. set -e + tag-last: a failed upload never
 # leaves a tag behind. Needs python `build` + `twine` (pip install build twine).
-VERSION := $(shell sed -nE 's/^version *= *"([^"]+)".*/\1/p' pyproject.toml | head -1)
+VERSION = $(shell sed -nE 's/^version *= *"([^"]+)".*/\1/p' pyproject.toml | head -1)
 TAG := RELEASETAG
 BORU_DRY_RUN_FILLER := BORU-DRY-RUN-FILLER-NOT-A-REAL-SECRET
 publish: test

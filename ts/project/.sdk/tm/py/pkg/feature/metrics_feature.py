@@ -79,6 +79,13 @@ class ProjectNameMetricsFeature(ProjectNameBaseFeature):
         self._bump(metrics["total"], ok, dur)
         self._bump(op_bucket, ok, dur)
 
+        sink = self.options.get("sink")
+        if callable(sink):
+            try:
+                sink(ctx.utility.clean(ctx, metrics))
+            except Exception:
+                pass
+
     def _bump(self, bucket, ok, dur):
         bucket["count"] += 1
         bucket["ok" if ok else "err"] += 1

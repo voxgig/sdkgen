@@ -3,6 +3,9 @@ package feature
 import (
 	"math"
 	"math/rand"
+	"reflect"
+	"strings"
+	"time"
 
 	"GOMODULE/core"
 )
@@ -55,8 +58,9 @@ func (f *RetryFeature) withRetry(ctx *core.Context, url string, fetchdef map[str
 
 	for {
 		res, err := inner(ctx, url, fetchdef)
+		signal := fsignal(fetchdef)
 
-		if !f.retryable(res, err) || attempt >= max {
+		if (signal != nil && signal.Err() != nil) || !f.retryable(res, err) || attempt >= max {
 			// Out of attempts (or not retryable): return the last
 			// response/error as-is to preserve pipeline semantics.
 			return res, err
@@ -64,7 +68,9 @@ func (f *RetryFeature) withRetry(ctx *core.Context, url string, fetchdef map[str
 
 		wait := f.backoff(res, attempt, minDelay, maxDelay, factor)
 		f.track(attempt+1, res, err, wait)
-		f.sleep(wait)
+		if werr := fwait(f.options, signal, wait); werr != nil {
+			return nil, werr
+		}
 		attempt++
 	}
 }
@@ -80,11 +86,7 @@ func (f *RetryFeature) retryable(res any, err error) bool {
 	if !ok {
 		return false
 	}
-	statuses := foptList(f.options, "statuses")
-	if statuses == nil {
-		statuses = []any{408, 425, 429, 500, 502, 503, 504}
-	}
-	for _, s := range statuses {
+	for _, s := range f.statuses() {
 		switch n := s.(type) {
 		case int:
 			if n == status {
@@ -103,8 +105,26 @@ func (f *RetryFeature) retryable(res any, err error) bool {
 	return false
 }
 
+// statuses is the option as given, of any slice type; only an absent or
+// nil option takes the default, so an empty list retries no status.
+func (f *RetryFeature) statuses() []any {
+	raw, has := f.options["statuses"]
+	if !has || raw == nil {
+		return []any{408, 425, 429, 500, 502, 503, 504}
+	}
+	v := reflect.ValueOf(raw)
+	if v.Kind() != reflect.Slice && v.Kind() != reflect.Array {
+		return []any{408, 425, 429, 500, 502, 503, 504}
+	}
+	out := make([]any, v.Len())
+	for i := range out {
+		out[i] = v.Index(i).Interface()
+	}
+	return out
+}
+
 func (f *RetryFeature) backoff(res any, attempt int, minDelay int, maxDelay int, factor float64) int {
-	// Honour a server-provided Retry-After (seconds) when present.
+	// A server-provided Retry-After wins over the computed backoff.
 	if ra, ok := f.retryAfter(res); ok {
 		if ra > maxDelay {
 			return maxDelay
@@ -128,18 +148,66 @@ func (f *RetryFeature) retryAfter(res any) (int, bool) {
 	if !ok {
 		return 0, false
 	}
-	seconds := fparseInt(v, -1)
-	if seconds < 0 {
-		return 0, false
-	}
-	return seconds * 1000, true
+	return fretryAfterMs(v, time.Now().UnixMilli())
 }
 
-func (f *RetryFeature) sleep(ms int) {
-	if ms <= 0 {
-		return
+// fretryAfterMs reads Retry-After by RFC 9110: delay-seconds or an
+// IMF-fixdate; anything else is not a delay.
+func fretryAfterMs(value string, now int64) (int, bool) {
+	s := strings.Trim(value, " \t")
+	if s != "" && strings.Trim(s, "0123456789") == "" {
+		seconds := int64(0)
+		for _, c := range s {
+			if seconds < math.MaxInt32 {
+				seconds = seconds*10 + int64(c-'0')
+			}
+		}
+		if seconds > math.MaxInt32/1000 {
+			return math.MaxInt32, true
+		}
+		return int(seconds * 1000), true
 	}
-	foptSleep(f.options)(ms)
+	at, ok := fimfFixdate(s)
+	if !ok {
+		return 0, false
+	}
+	if at <= now {
+		return 0, true
+	}
+	if at-now > math.MaxInt32 {
+		return math.MaxInt32, true
+	}
+	return int(at - now), true
+}
+
+// fimfFixdate parses "Sun, 06 Nov 1994 08:49:37 GMT" to epoch ms.
+func fimfFixdate(s string) (int64, bool) {
+	if len(s) != 29 || s[3:5] != ", " || s[7] != ' ' || s[11] != ' ' || s[16] != ' ' ||
+		s[19] != ':' || s[22] != ':' || s[25:] != " GMT" ||
+		!strings.Contains(" Mon Tue Wed Thu Fri Sat Sun ", " "+s[0:3]+" ") {
+		return 0, false
+	}
+	month := strings.Index("JanFebMarAprMayJunJulAugSepOctNovDec", s[8:11])
+	if month < 0 || month%3 != 0 {
+		return 0, false
+	}
+	num := func(from, to int) int {
+		n := 0
+		for _, c := range s[from:to] {
+			if c < '0' || c > '9' {
+				return -1
+			}
+			n = n*10 + int(c-'0')
+		}
+		return n
+	}
+	day, year, hour, min, sec := num(5, 7), num(12, 16), num(17, 19), num(20, 22), num(23, 25)
+	if day < 1 || day > 31 || year < 0 || hour < 0 || hour > 23 || min < 0 || min > 59 ||
+		sec < 0 || sec > 60 {
+		return 0, false
+	}
+	at := time.Date(year, time.Month(month/3+1), day, hour, min, sec, 0, time.UTC)
+	return at.UnixMilli(), true
 }
 
 func (f *RetryFeature) track(attempt int, res any, err error, wait int) {

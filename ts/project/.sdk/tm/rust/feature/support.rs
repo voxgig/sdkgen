@@ -1,6 +1,10 @@
 
-use crate::core::helpers::{call_vfn, getp, now_ms, sleep_ms, to_int};
+use crate::core::helpers::{call_vfn, cancelled, getp, now_ms, sleep_ms, to_int};
 use crate::utility::voxgigstruct::Value;
+
+pub fn call_sink(sink: &Value, record: &Value) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| call_vfn(sink, record)));
+}
 
 pub fn fopt_bool(options: &Value, key: &str, def: bool) -> bool {
     match getp(options, key) {
@@ -71,6 +75,37 @@ pub fn fopt_sleep(options: &Value) -> impl Fn(i64) {
             sleep_ms(ms);
         }
     }
+}
+
+/// Sleeps as fopt_sleep does, polling the call's signal (fetchdef
+/// "signal"); true once it is cancelled.
+pub fn fwait(options: &Value, fetchdef: &Value, ms: i64) -> bool {
+    let signal = getp(fetchdef, "signal");
+    if cancelled(&signal) {
+        return true;
+    }
+    if ms <= 0 {
+        return false;
+    }
+    if let Value::Func(_) = getp(options, "sleep") {
+        fopt_sleep(options)(ms);
+    } else if let Value::Func(_) = &signal {
+        let end = std::time::Instant::now() + std::time::Duration::from_millis(ms as u64);
+        while !cancelled(&signal) {
+            let left = end.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            std::thread::sleep(left.min(std::time::Duration::from_millis(10)));
+        }
+    } else {
+        sleep_ms(ms);
+    }
+    cancelled(&signal)
+}
+
+pub fn fcancelled(fetchdef: &Value) -> bool {
+    cancelled(&getp(fetchdef, "signal"))
 }
 
 /// The injectable clock (option "now": Value::Func -> ms), defaulting to

@@ -112,6 +112,34 @@ let () =
         ignore (op h ~op:"load" ()); check_int "calls" (List.length !calls) 1)
   end;
 
+  (* ---------------- cancel ---------------- *)
+  (* A signal set during a wait ends the call as request_aborted, and no
+     further attempt is made. The SDK has no clock of its own to wait on, so
+     an injected sleep is where the caller cancels. *)
+  let cancelling () =
+    let flag = ref false in
+    (flag, jo [("signal", vfunc0 (fun () -> Bool !flag))]) in
+  let sets flag = vfunc1 (fun _ -> flag := true; Noval) in
+  if has_feature "retry" then
+    test "cancel.retry_backoff" (fun () ->
+        let (flag, ctrl) = cancelling () in
+        let (srv, calls) = recording_server ~reply:(fun _ _ -> (make_response 503 Noval, None)) () in
+        let h = make_client ~server:srv [("retry", jo [("retries", Num 3.); ("minDelay", Num 20000.);
+                                                       ("jitter", Bool false); ("sleep", sets flag)])] in
+        check_str "code" (err_code (op h ~op:"load" ~ctrl ())) "request_aborted";
+        check_int "calls" (List.length !calls) 1);
+  if has_feature "netsim" then
+    test "cancel.netsim_latency" (fun () ->
+        let (flag, ctrl) = cancelling () in
+        let h = make_client [("netsim", jo [("latency", Num 20000.); ("sleep", sets flag)])] in
+        check_str "code" (err_code (op h ~op:"load" ~ctrl ())) "request_aborted");
+  if has_feature "ratelimit" then
+    test "cancel.ratelimit_wait" (fun () ->
+        let (flag, ctrl) = cancelling () in
+        let h = make_client [("ratelimit", jo [("rate", Num 0.05); ("burst", Num 1.); ("sleep", sets flag)])] in
+        check "first" (op h ~op:"load" ()).or_ok;
+        check_str "code" (err_code (op h ~op:"load" ~ctrl ())) "request_aborted");
+
   (* ---------------- timeout ---------------- *)
   if fh_present "timeout" then begin
     test "timeout.slow_times_out" (fun () ->
@@ -215,7 +243,41 @@ let () =
         let (srv, calls) = recording_server () in
         let h = make_client ~server:srv [("cache", jo [("active", Bool false)])] in
         ignore (op h ~op:"load" ~path:"/x" ()); ignore (op h ~op:"load" ~path:"/x" ());
-        check_int "calls" (List.length !calls) 2)
+        check_int "calls" (List.length !calls) 2);
+    test "cache.keys_on_request_headers" (fun () ->
+        let (srv, calls) = recording_server () in
+        let h = make_client ~server:srv [("cache", jo [("ttl", Num 10000.)])] in
+        ignore (op h ~op:"load" ~path:"/w/1" ~headers:[("x-tenant", Str "tenant-a")] ());
+        ignore (op h ~op:"load" ~path:"/w/1" ~headers:[("X-Tenant", Str "tenant-b")] ());
+        check_int "tenant calls" (List.length !calls) 2;
+        ignore (op h ~op:"load" ~path:"/w/1" ~headers:[("x-tenant", Str "tenant-b")] ());
+        check_int "same headers calls" (List.length !calls) 2);
+    test "cache.write_drops_collection" (fun () ->
+        let (srv, calls) = recording_server () in
+        let h = make_client ~server:srv [("cache", jo [("ttl", Num 10000.)])] in
+        let paths = ["/w/1"; "/w"; "/w/1/part"; "/other/1"; "/w/2"] in
+        List.iter (fun p -> ignore (op h ~op:"load" ~path:p ())) paths;
+        ignore (op h ~op:"update" ~method_:"PUT" ~path:"/w/1" ());
+        List.iter (fun p -> ignore (op h ~op:"load" ~path:p ())) paths;
+        check_int "calls" (List.length !calls) 9;
+        check_vnum "hit" (getp (track h "cache") "hit") 2.);
+    test "cache.control_prevents_storing" (fun () ->
+        List.iter (fun control ->
+            let (srv, calls) = recording_server
+                ~reply:(fun _ _ -> (make_response ~headers:[("Cache-Control", Str control)] 200 (jo [("ok", Bool true)]), None)) () in
+            let h = make_client ~server:srv [("cache", jo [("ttl", Num 10000.)])] in
+            ignore (op h ~op:"load" ~path:"/w" ()); ignore (op h ~op:"load" ~path:"/w" ());
+            check_int control (List.length !calls) 2)
+          ["no-store"; "private"; "No-Cache"; "max-age=60, private"]);
+    test "cache.max_age_caps_ttl" (fun () ->
+        let c = make_clock () in
+        let (srv, calls) = recording_server
+            ~reply:(fun _ _ -> (make_response ~headers:[("cache-control", Str "max-age=1")] 200 (jo [("ok", Bool true)]), None)) () in
+        let h = make_client ~server:srv [("cache", jo [("ttl", Num 10000.); ("now", clock_now_fn c)])] in
+        ignore (op h ~op:"load" ~path:"/w" ()); clock_advance c 500.; ignore (op h ~op:"load" ~path:"/w" ());
+        check_int "inside max-age" (List.length !calls) 1;
+        clock_advance c 600.; ignore (op h ~op:"load" ~path:"/w" ());
+        check_int "after max-age" (List.length !calls) 2)
   end;
 
   (* ---------------- idempotency ---------------- *)
@@ -366,36 +428,40 @@ let () =
     (match keys with Str _ -> setp cleanopts "keys" keys | _ -> ());
     ctx.c_options <- jo [("apikey", Str secret); ("clean", cleanopts)];
     ctx.c_config <- jo [("options", empty_map ())];
-    cl.cl_utility.u_make_options ctx in
+    let opts = cl.cl_utility.u_make_options ctx in
+    (opts, ctx.c_cleancfg) in
+  let secret_client active features =
+    let (options, cleancfg) = secret_options active in
+    make_client ~options ~cleancfg features in
   let key_names v = match v with Map m -> List.map fst m.entries | _ -> [] in
   let holds_secret ops = List.exists (fun k -> contains k secret) (key_names ops) in
   if has_feature "rbac" then
     test "action-keys.rbac_secret_action_cleaned" (fun () ->
-        let opts = secret_options true in
-        let h = make_client ~options:opts [("rbac", jo [
+        let (options, cleancfg) = secret_options true in
+        let h = make_client ~options ~cleancfg [("rbac", jo [
             ("rules", jo [("episode.load:" ^ secret, Str "audio")]);
             ("permissions", ja [Str "audio"])])] in
         check "raw rule decides" (episode h (secret_action ())).or_ok;
         let last = getp (track h "rbac") "last" in
-        check_vstr "masked" (getp last "action") (vs_str (getpath_s opts "__derived__.clean.mask"));
+        check_vstr "masked" (getp last "action") (vs_str (getp cleancfg "mask"));
         check_vstr "required" (getp last "required") "audio";
-        let plain = make_client ~options:(secret_options false) [("rbac", jo [
+        let plain = secret_client false [("rbac", jo [
             ("rules", jo [("episode.load:audio", Str "audio")]); ("permissions", ja [Str "audio"])])] in
         check "plain ok" (episode plain (audio ())).or_ok;
         check_vstr "plain action" (getp (getp (track plain "rbac") "last") "action") "audio");
   if has_feature "metrics" then
     test "action-keys.metrics_secret_action_cleaned" (fun () ->
-        let h = make_client ~options:(secret_options true) [("metrics", empty_map ())] in
+        let h = secret_client true [("metrics", empty_map ())] in
         ignore (episode h (secret_action ())); ignore (episode h (audio ()));
         let ops = getp (track h "metrics") "ops" in
         check "no secret key" (not (holds_secret ops));
         check_vnum "plain name" (getp (getp ops "episode.load:audio") "count") 1.;
-        let off = make_client ~options:(secret_options false) [("metrics", empty_map ())] in
+        let off = secret_client false [("metrics", empty_map ())] in
         ignore (episode off (secret_action ()));
         check "clean off" (holds_secret (getp (track off "metrics") "ops")));
   if has_feature "cost" then
     test "action-keys.cost_secret_action_cleaned" (fun () ->
-        let h = make_client ~options:(secret_options true) [("cost", jo [
+        let h = secret_client true [("cost", jo [
             ("rates", jo [("episode.load:" ^ secret, Num 7.); ("episode.load:audio", Num 5.)])])] in
         ignore (episode h (secret_action ())); ignore (episode h (audio ()));
         let c = track h "cost" in
@@ -404,9 +470,9 @@ let () =
         check_vnum "plain name" (getp (getp (getp c "ops") "episode.load:audio") "amount") 5.);
   if has_feature "rbac" && has_feature "metrics" && has_feature "cost" then
     test "action-keys.sensitive_action_key_masked" (fun () ->
-        let opts = secret_options ~keys:(Str "apikey,action") true in
-        let mask = vs_str (getpath_s opts "__derived__.clean.mask") in
-        let h = make_client ~options:opts [
+        let (options, cleancfg) = secret_options ~keys:(Str "apikey,action") true in
+        let mask = vs_str (getp cleancfg "mask") in
+        let h = make_client ~options ~cleancfg [
             ("rbac", jo [("rules", jo [("episode.load:audio", Str "audio")]); ("permissions", ja [Str "audio"])]);
             ("metrics", empty_map ());
             ("cost", jo [("rates", jo [("episode.load:audio", Num 5.)])])] in
@@ -473,7 +539,8 @@ let () =
         let h = make_client [("telemetry", empty_map ())] in
         ignore (op h ~op:"load" ());
         let tid = vs_str (getp (getelem (getp (track h "telemetry") "spans") (Num 0.)) "traceId") in
-        check "starts t" (String.length tid > 0 && tid.[0] = 't'));
+        let hex = String.for_all (fun c -> (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) in
+        check "w3c trace id" (String.length tid = 32 && hex tid && String.exists (fun c -> c <> '0') tid));
     test "telemetry.inactive" (fun () ->
         let h = make_client [("telemetry", jo [("active", Bool false)])] in
         ignore (op h ~op:"load" ());
@@ -615,6 +682,62 @@ let () =
         let pg = match r.or_result with Some x -> x.rt_paging | None -> Noval in
         check_vstr "cursor" (getp pg "cursor") "abc";
         check "hasMore" (getp pg "hasMore" = Bool true));
+    (* The documented hasMore loop, one request per page. *)
+    let walk ?(options = empty_map ()) reply =
+      let (srv, calls) = recording_server ~reply:(fun n _ -> (reply n, None)) () in
+      let h = make_client ~server:srv [("paging", options)] in
+      let paging = empty_map () in
+      let ctrl = jo [("paging", paging)] in
+      ignore (op h ~op:"list" ~path:"/w" ~ctrl ());
+      while getp paging "hasMore" = Bool true && List.length !calls < 4 do
+        ignore (op h ~op:"list" ~path:"/w" ~ctrl ())
+      done;
+      (List.map (fun c -> vs_str (getp c "url")) !calls, paging) in
+    let nth_or l n d = if n >= 1 && n <= List.length l then List.nth l (n - 1) else d in
+    test "paging.body_next_is_the_cursor" (fun () ->
+        let (urls, pg) = walk (fun n -> make_response 200 (jo [("next", nth_or [Str "c3"; Str "c6"] n Null)])) in
+        check "requests" (urls = ["http://api.test/w?page=1"; "http://api.test/w?cursor=c3";
+                                  "http://api.test/w?cursor=c6"]);
+        check "hasMore" (getp pg "hasMore" = Bool false));
+    test "paging.body_next_url_is_the_next_request" (fun () ->
+        let (urls, pg) = walk (fun n -> make_response 200 (jo [("next", nth_or
+            [Str "http://api.test/v2/w?cursor=c%2F3&limit=3"; Str "/v2/w?cursor=c6"] n Null)])) in
+        check "requests" (urls = ["http://api.test/w?page=1"; "http://api.test/v2/w?cursor=c%2F3&limit=3";
+                                  "http://api.test/v2/w?cursor=c6"]);
+        check "hasMore" (getp pg "hasMore" = Bool false));
+    test "paging.link_next_url_is_the_next_request" (fun () ->
+        let links = ["<http://api.test/w?after=b3>; rel=\"next\""; "</w?after=b6>; rel=\"next\""] in
+        let (urls, pg) = walk (fun n ->
+            let headers = if n <= List.length links then [("link", Str (List.nth links (n - 1)))] else [] in
+            make_response ~headers 200 (ja [])) in
+        check "requests" (urls = ["http://api.test/w?page=1"; "http://api.test/w?after=b3";
+                                  "http://api.test/w?after=b6"]);
+        check "hasMore" (getp pg "hasMore" = Bool false));
+    test "paging.query_only_link_keeps_the_path" (fun () ->
+        let links = ["</v1/items?page=2>; rel=\"next\""; "<?page=3>; rel=\"next\""] in
+        let (urls, _) = walk (fun n ->
+            let headers = if n <= List.length links then [("link", Str (List.nth links (n - 1)))] else [] in
+            make_response ~headers 200 (ja [])) in
+        check "requests" (urls = ["http://api.test/w?page=1"; "http://api.test/v1/items?page=2";
+                                  "http://api.test/v1/items?page=3"]));
+    test "paging.path_relative_link_resolves_against_the_request" (fun () ->
+        let links = ["</v1/items?page=2>; rel=\"next\""; "<more?page=3>; rel=\"next\""] in
+        let (urls, _) = walk (fun n ->
+            let headers = if n <= List.length links then [("link", Str (List.nth links (n - 1)))] else [] in
+            make_response ~headers 200 (ja [])) in
+        check "requests" (urls = ["http://api.test/w?page=1"; "http://api.test/v1/items?page=2";
+                                  "http://api.test/v1/more?page=3"]));
+    test "paging.foreign_link_ends_the_walk" (fun () ->
+        let (urls, pg) = walk (fun _ ->
+            make_response ~headers:[("link", Str "<https://elsewhere.test/w?after=b3>; rel=\"next\"")] 200 (ja [])) in
+        check "requests" (urls = ["http://api.test/w?page=1"]);
+        check "hasMore" (getp pg "hasMore" = Bool false);
+        check_vstr "foreign" (getp pg "foreign") "https://elsewhere.test/w?after=b3");
+    test "paging.cursor_mode_sends_a_slash_cursor" (fun () ->
+        let (urls, pg) = walk ~options:(jo [("next", Str "cursor")])
+            (fun n -> make_response 200 (jo [("next", nth_or [Str "/c3"] n Null)])) in
+        check "requests" (urls = ["http://api.test/w?page=1"; "http://api.test/w?cursor=%2Fc3"]);
+        check "hasMore" (getp pg "hasMore" = Bool false));
     test "paging.non_list_not_paged" (fun () ->
         let (srv, calls) = recording_server () in
         let h = make_client ~server:srv [("paging", empty_map ())] in
@@ -648,6 +771,20 @@ let () =
         check "3 batches" (List.length batches = 3);
         check "b0" (veq (List.nth batches 0) (ja [Num 1.; Num 2.]));
         check "b2" (veq (List.nth batches 2) (ja [Num 5.])));
+    test "streaming.failed_result_not_streamed" (fun () ->
+        let (srv, _) = recording_server ~reply:(fun _ _ -> (make_response 503 (ja []), None)) () in
+        let h = make_client ~server:srv [("streaming", empty_map ())] in
+        let r = op h ~op:"list" ~path:"/w" () in
+        check "no stream" (match r.or_result with
+            | Some x -> not x.rt_streaming && x.rt_stream = None
+            | None -> true));
+    test "streaming.empty_list_streams_nothing" (fun () ->
+        let (srv, _) = recording_server ~reply:(fun _ _ -> (make_response 200 (ja []), None)) () in
+        let h = make_client ~server:srv [("streaming", empty_map ())] in
+        let r = op h ~op:"list" ~path:"/w" () in
+        check "empty" (match r.or_result with
+            | Some { rt_stream = Some f; _ } -> f () = []
+            | _ -> false));
     test "streaming.non_list_not_streamed" (fun () ->
         let h = make_client [("streaming", empty_map ())] in
         let r = op h ~op:"load" () in

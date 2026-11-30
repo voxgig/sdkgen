@@ -103,7 +103,8 @@ let header_ci (headers : value) (name : string) : value =
 
 let new_control () : control =
   { ctrl_throw = None; ctrl_err = None; ctrl_explain = Noval;
-    ctrl_actor = Noval; ctrl_paging = Noval; ctrl_transfer = Noval }
+    ctrl_actor = Noval; ctrl_paging = Noval; ctrl_transfer = Noval;
+    ctrl_signal = Noval; ctrl_accept = None }
 
 let new_operation (opmap : value) : operation =
   let gstr k d = match getp opmap k with Str s when s <> "" -> s | _ -> d in
@@ -145,6 +146,7 @@ let new_result (m : value) : result =
     rt_status_text = (match getp m "statusText" with Str s -> s | _ -> "");
     rt_headers = (match getp m "headers" with Map _ as h -> h | _ -> empty_map ());
     rt_body = getp m "body";
+    rt_text = (match getp m "text" with Str _ as t -> t | _ -> Noval);
     rt_err = None;
     rt_resdata = getp m "resdata";
     rt_resmatch = (match getp m "resmatch" with Map _ as h -> h | _ -> Noval);
@@ -165,6 +167,7 @@ let result_to_value (rt : result) : value =
     ("ok", Bool rt.rt_ok); ("status", vint_of rt.rt_status);
     ("statusText", Str rt.rt_status_text); ("headers", rt.rt_headers) ] in
   if not (is_noval rt.rt_body) then setp out "body" rt.rt_body;
+  (match rt.rt_text with Str _ -> setp out "text" rt.rt_text | _ -> ());
   (match rt.rt_err with Some e -> setp out "err" (jo [("message", Str e.err_msg)]) | None -> ());
   if not (is_noval rt.rt_resdata) then setp out "resdata" rt.rt_resdata;
   if not (is_noval rt.rt_resmatch) then setp out "resmatch" rt.rt_resmatch;
@@ -234,6 +237,8 @@ let make_context_impl (cs : ctxspec) (basectx : ctx option) : ctx =
       (match getp cr "actor" with Noval -> () | a -> c.ctrl_actor <- a);
       (match getp cr "paging" with Map _ as m -> c.ctrl_paging <- m | _ -> ());
       (match getp cr "transfer" with Map _ as m -> c.ctrl_transfer <- m | _ -> ());
+      (match getp cr "signal" with Func _ as s -> c.ctrl_signal <- s | _ -> ());
+      (match getp cr "accept" with Str a -> c.ctrl_accept <- Some a | _ -> ());
       c
     | _ -> (match basectx with
         | Some b when cs.cs_opname = None -> b.c_ctrl
@@ -253,6 +258,7 @@ let make_context_impl (cs : ctxspec) (basectx : ctx option) : ctx =
   let options =
     match cs.cs_options with Some (Map _ as m) -> m
     | _ -> (match basectx with Some b -> b.c_options | None -> Noval) in
+  let cleancfg = match basectx with Some b -> b.c_cleancfg | None -> Noval in
   let entity =
     match cs.cs_entity with Some _ as e -> e
     | None -> (match basectx with Some b -> b.c_entity | None -> None) in
@@ -275,6 +281,7 @@ let make_context_impl (cs : ctxspec) (basectx : ctx option) : ctx =
     c_id = id; c_out = Hashtbl.create 8; c_ctrl = ctrl; c_meta = meta;
     c_client = client; c_utility = utility; c_op = new_operation (empty_map ());
     c_point = point; c_config = config; c_entopts = entopts; c_options = options;
+    c_cleancfg = cleancfg;
     c_opmap = opmap; c_response = response; c_result = result; c_spec = spec;
     c_data = data; c_reqdata = reqdata; c_match = mtch; c_reqmatch = reqmatch;
     c_entity = entity; c_shared = shared; c_scratch = Hashtbl.create 8;
@@ -330,9 +337,9 @@ let count_opt (v : value) (dflt : int) : int =
     | _ -> None in
   match n with Some n when n >= 0. -> int_of_float (Float.floor n) | _ -> dflt
 
-(* The derived clean block: a struct map so it lives in options.__derived__
- * and its `values` list stays MUTABLE after make_options - features
- * register what they resolve later. *)
+(* The clean registry: a struct map held on the context as c_cleancfg, whose
+ * `values` list stays MUTABLE after make_options - features register what
+ * they resolve later. *)
 let make_clean_config (cleanopts : value) : value =
   jo [("active", Bool (getp cleanopts "active" <> Bool false));
       ("keys", ja (List.map (fun s -> Str s) (splitkeys (getp cleanopts "keys"))));
@@ -341,10 +348,10 @@ let make_clean_config (cleanopts : value) : value =
       ("hint", vint_of (count_opt (getp cleanopts "hint") 0));
       ("min", vint_of (max 1 (count_opt (getp cleanopts "min") 4)))]
 
-(* A context without options (make_error accepts a bare one) still masks by
- * the schema defaults. *)
+(* A context without a registry (make_error accepts a bare one) still masks
+ * by the schema defaults. *)
 let clean_config (ctx : ctx) : value =
-  match getpath_s ctx.c_options "__derived__.clean" with
+  match ctx.c_cleancfg with
   | Map _ as m -> m
   | _ -> make_clean_config (getp (Sdk_schema.opt_spec_value ()) "clean")
 
@@ -493,7 +500,8 @@ let binary_bodies (ctx : ctx) (cfg : value) : binary_body list =
     | Some r ->
       let ctype = vstring (header_ci r.rs_headers "content-type") in
       if is_binary_response ctx.c_point ctype then
-        [{ bin_live = live [r.rs_body]; bin_type = (if ctype = "" then None else Some ctype);
+        let text = match ctx.c_result with Some rt -> rt.rt_text | None -> Noval in
+        [{ bin_live = live [r.rs_body; text]; bin_type = (if ctype = "" then None else Some ctype);
            bin_sized = false }]
       else []
     | None -> [] in
@@ -775,6 +783,19 @@ let is_json_media (media : string) : bool =
 
 (* The declared JSON type alone, else every declared type in the model's
  * order; nothing when no success response declares a body. *)
+(* Every response type a point declares, in model order. *)
+let declared_media (point : value) : string list =
+  let res = getp point "response" in
+  let alts = match getp res "alternatives" with
+    | List r -> List.map (fun alt -> getp alt "media") !r
+    | _ -> [] in
+  List.filter_map (function Str m when m <> "" -> Some m | _ -> None) (getp res "media" :: alts)
+
+(* The declared type a call names with ctrl.accept, in its declared spelling. *)
+let chosen_media (point : value) (accept : string) : string option =
+  let want = String.lowercase_ascii (String.trim accept) in
+  List.find_opt (fun m -> String.lowercase_ascii m = want) (declared_media point)
+
 let accept_of (point : value) : string option =
   let res = getp point "response" in
   match getp res "media" with
@@ -1335,6 +1356,7 @@ let result_body_util (ctx : ctx) : unit =
   | Some response, Some result ->
     if is_callable response.rs_json && not (is_noval response.rs_body) then
       result.rt_body <- call_json response.rs_json;
+    (match response.rs_body with Str _ -> result.rt_text <- response.rs_body | _ -> ());
     if response.rs_unreadable then begin
       let sent = match ctx.c_spec with Some sp -> sp.sp_headers | None -> Noval in
       result.rt_err <- Some (unreadable_body ctx result.rt_status result.rt_headers
@@ -1460,6 +1482,22 @@ and select_point (ctx : ctx) : (value * sdk_error option) =
              request through whenever the fallback lands on the action point
              itself. *)
           let unmatched_action = getp reqselector "$action" in
+          let acting = if is_noval unmatched_action then [] else
+              List.filter (fun p -> getp (to_map (getp p "select")) "$action" = unmatched_action) points in
+          (match acting with
+           | [] -> ()
+           | _ ->
+             let missing = List.fold_left (fun acc p ->
+                 let keys = match getp (to_map (getp p "select")) "exist" with
+                   | List r -> List.map vstring !r
+                   | _ -> [] in
+                 List.fold_left (fun acc k ->
+                     if is_noval (getp reqselector k) && is_noval (getp selector k) && not (List.mem k acc)
+                     then acc @ [k] else acc) acc keys) [] acting in
+             raise (Sdk_error_exc (ctx_make_error ctx "point_no_match"
+               ("Operation \"" ^ op.op_name ^ "\" action \"" ^ stringify unmatched_action ^
+                "\" has no endpoint whose required fields are all given (missing: " ^
+                String.concat ", " missing ^ ")."))));
           if not (is_noval unmatched_action) then
             raise (Sdk_error_exc (ctx_make_error ctx "point_action_invalid"
               ("Operation \"" ^ op.op_name ^ "\" action \"" ^ (stringify unmatched_action) ^ "\" is not valid.")));
@@ -1535,6 +1573,23 @@ let make_spec_util (ctx : ctx) : (spec option * sdk_error option) =
       sp.sp_params <- u.u_prepare_params ctx;
       sp.sp_query <- u.u_prepare_query ctx;
       sp.sp_headers <- u.u_prepare_headers ctx;
+      (* A call's accept names one declared response type, and wins over the client's. *)
+      let accerr = match ctx.c_ctrl.ctrl_accept with
+        | None -> None
+        | Some want ->
+          (match chosen_media ctx.c_point want with
+           | Some accept ->
+             List.iter (fun k ->
+                 if String.lowercase_ascii k = "accept" then ignore (delprop sp.sp_headers (Str k)))
+               (keysof sp.sp_headers);
+             setp sp.sp_headers "accept" (Str accept);
+             None
+           | None ->
+             let declared = String.concat ", " (declared_media ctx.c_point) in
+             Some (ctx_make_error ctx "spec_accept_undeclared"
+                     ("Accept \"" ^ want ^ "\" is not a response type operation \"" ^
+                      ctx.c_op.op_name ^ "\" declares (declared: " ^
+                      (if declared = "" then "none" else declared) ^ ")."))) in
       if get_str_d ctx.c_point "kind" "" = "graphql" then begin
         (* GraphQL addresses one endpoint: no path parts, no query string, and
          * the body carries the operation. prepare_body is skipped
@@ -1564,7 +1619,7 @@ let make_spec_util (ctx : ctx) : (spec option * sdk_error option) =
             match List.assoc_opt k query with
             | Some was -> not (deepequal was (getp s.sp_query k))
             | None -> true) (keysof s.sp_query) in
-      match u.u_prepare_auth ctx with
+      match (match accerr with Some e -> (None, Some e) | None -> u.u_prepare_auth ctx) with
       | (_, Some err) -> (None, Some err)
       | (Some spec2, None) -> note spec2; ctx.c_spec <- Some spec2; (Some spec2, None)
       | (None, None) -> note sp; (Some sp, None)
@@ -1643,6 +1698,7 @@ let make_fetch_def_util (ctx : ctx) : (value * sdk_error option) =
      | (url, None) ->
        spec.sp_url <- url;
        let fetchdef = jo [("url", Str url); ("method", Str spec.sp_method); ("headers", spec.sp_headers)] in
+       (match ctx.c_ctrl.ctrl_signal with Func _ as s -> setp fetchdef "signal" s | _ -> ());
        (* A map or a list is JSON, and so is a scalar on a point that declares
           a JSON body. Anything else goes as given. *)
        (match spec.sp_body with
@@ -1675,8 +1731,14 @@ let make_request_util (ctx : ctx) : (response option * sdk_error option) =
           (match ctx.c_ctrl.ctrl_explain with Map _ -> setp ctx.c_ctrl.ctrl_explain "fetchdef" fetchdef | _ -> ());
           spec.sp_step <- "prerequest";
           let url = match getp fetchdef "url" with Str s -> s | _ -> "" in
-          let (fetched, fetch_err) = u.u_fetcher ctx url fetchdef in
+          let cancelled () = signal_cancelled ctx.c_ctrl.ctrl_signal in
+          let aborted () = ctx_make_error ctx "request_aborted" "request aborted" in
+          let (fetched, fetch_err) =
+            if cancelled () then (Noval, Some (aborted ())) else u.u_fetcher ctx url fetchdef in
+          (* A request that failed once its signal cancelled failed because of
+             it, whatever the transport returned for it. *)
           (match fetch_err with
+           | Some _ when cancelled () -> (!response).rs_err <- Some (aborted ())
            | Some fe -> (!response).rs_err <- Some fe
            | None ->
              if is_noval fetched || fetched = Null then begin
@@ -1798,7 +1860,9 @@ let fetcher_util (ctx : ctx) (fullurl : string) (fetchdef : value) : (value * sd
          | None -> (out, None))
       | Noval | Null ->
         (* No live HTTP transport is bundled (dependency-free build); tests
-         * run against the test-feature mock or a system.fetch injection. *)
+         * run against the test-feature mock or a system.fetch injection. So
+         * nothing here can honour the tls option: the options carry it, and
+         * a supplied fetch reads it there. *)
         (match getonly_refusal ctx fullurl fetchdef with
          | Some refused -> (Noval, Some refused)
          | None ->
@@ -1837,6 +1901,30 @@ let secret_scan (opts : value) (names : string list) : value =
         | "test", v -> setp out k (plain_settings v "")
         | _, v -> setp out k v) (keysof opts);
   out
+
+(* The model's options for a feature sit beneath the caller's, key by key: a
+   key the caller sets replaces the default whole, so a list is never merged. *)
+let feature_defaults (opts : value) (cfgfeature : value) : unit =
+  let given = getp opts "feature" in
+  let absent v = match v with Noval | Null -> true | _ -> false in
+  match cfgfeature with
+  | Map _ when absent given || (match given with Map _ -> true | _ -> false) ->
+    let out = empty_map () in
+    (match given with Map _ -> List.iter (fun k -> setp out k (getp given k)) (keysof given) | _ -> ());
+    List.iter (fun name ->
+        let dflt = getp (getp cfgfeature name) "options" in
+        let fopts = getp out name in
+        let wanted = match dflt, fopts with
+          | Map _, Map _ -> true
+          | Map _, v when absent v -> (match getp dflt "active" with Bool b -> b | _ -> false)
+          | _ -> false in
+        if wanted then begin
+          let merged = clone dflt in
+          (match fopts with Map _ -> List.iter (fun k -> setp merged k (getp fopts k)) (keysof fopts) | _ -> ());
+          setp out name merged
+        end) (keysof cfgfeature);
+    setp opts "feature" out
+  | _ -> ()
 
 let make_options_util (ctx : ctx) : value =
   let options = match ctx.c_options with Noval -> empty_map () | v -> v in
@@ -1881,6 +1969,7 @@ let make_options_util (ctx : ctx) : value =
     | _ -> None in
   let config = match ctx.c_config with Map _ as m -> m | _ -> empty_map () in
   let cfgopts = match to_map (getp config "options") with Map _ as m -> m | _ -> empty_map () in
+  feature_defaults opts (getp config "feature");
   (* THE OPTION SPEC IS GENERATED, NOT WRITTEN HERE.
 
      Built from the model: main.kit.optspec for the standard options, plus one
@@ -1901,7 +1990,7 @@ let make_options_util (ctx : ctx) : value =
       | Map _ -> List.iter (fun k -> setp cleanraw k (getp src k)) (keysof src)
       | _ -> ()) [getp optspec "clean"; getp cfgopts "clean"; getp opts "clean"];
   let cleancfg = make_clean_config cleanraw in
-  let cleanctx = { ctx with c_options = jo [("__derived__", jo [("clean", cleancfg)])] } in
+  let cleanctx = { ctx with c_cleancfg = cleancfg } in
   clean_add_sensitive cleanctx (secret_scan opts ["clean"]);
   List.iter (fun src -> List.iter (clean_add_util cleanctx) (splitvalues (getpath_s src "clean.values")))
     [cfgopts; opts];
@@ -1970,23 +2059,22 @@ let make_options_util (ctx : ctx) : value =
      match getp opts "system" with
      | Map _ as sys -> setp sys "fetch" sys_fetch
      | _ -> setp opts "system" (jo [("fetch", sys_fetch)]));
-  (* Resolve the feature add-order: an explicit list order (above) wins;
-     otherwise order the map test-first, then the remaining names sorted, so
-     the outcome is deterministic and `test` is always the base transport. *)
+  (* Resolve the feature add-order: an explicit list order (above) wins, and
+     the names it leaves out follow it test-first, then sorted, so the outcome
+     is deterministic and `test` is the base transport of a map. *)
   let feature_order =
-    match explicit_order with
-    | Some ord -> ord
-    | None ->
-      let fmap = match getp opts "feature" with Map _ as m -> m | _ -> empty_map () in
-      let names = keysof fmap in
-      if List.mem "test" names
-      then "test" :: List.filter (fun n -> n <> "test") names
-      else names in
-  let derived = jo [("clean", cleancfg);
-                    ("featureorder", ja (List.map (fun s -> Str s) feature_order))] in
+    let given = match explicit_order with Some ord -> ord | None -> [] in
+    let fmap = match getp opts "feature" with Map _ as m -> m | _ -> empty_map () in
+    let names = List.filter (fun n -> not (List.mem n given)) (keysof fmap) in
+    given @ (if List.mem "test" names
+             then "test" :: List.filter (fun n -> n <> "test") names
+             else names) in
+  let derived = jo [("featureorder", ja (List.map (fun s -> Str s) feature_order))] in
   setp opts "__derived__" derived;
+  (* Beside the options, not in them: options_map hands them to callers. *)
+  ctx.c_cleancfg <- cleancfg;
   (* Again over the merged result: the config's own defaults can carry one. *)
-  clean_add_sensitive { ctx with c_options = opts } (secret_scan opts ["clean"; "__derived__"]);
+  clean_add_sensitive cleanctx (secret_scan opts ["clean"; "__derived__"]);
   opts
 
 (* ------------------------------------------------------------------ *)

@@ -87,9 +87,7 @@ func makeOptionsUtil(ctx *core.Context) (map[string]any, error) {
 		}
 	}
 	cleancfg := makeCleanConfig(cleanraw)
-	cleanctx := &core.Context{Options: map[string]any{
-		"__derived__": map[string]any{"clean": cleancfg},
-	}}
+	cleanctx := &core.Context{CleanCfg: cleancfg}
 	cleanAddOptions(cleanctx, cleanOmit(opts, "clean"))
 	for _, block := range []map[string]any{cfgopts, opts} {
 		for _, s := range cleanSplit(vs.GetPath(block, []any{"clean", "values"})) {
@@ -121,6 +119,10 @@ func makeOptionsUtil(ctx *core.Context) (map[string]any, error) {
 		opts["feature"] = fmap
 	}
 
+	if fm, ok := featureDefaults(core.ToMapAny(config["feature"]), opts["feature"]); ok {
+		opts["feature"] = fm
+	}
+
 	optspec := core.OPTSPEC
 
 	// Preserve system.fetch before merge/validate.
@@ -140,7 +142,11 @@ func makeOptionsUtil(ctx *core.Context) (map[string]any, error) {
 	// UseNumber() are otherwise judged by a rule nothing else applies.
 	canonNumbers(merged)
 
-	validated, _ := vs.Validate(merged, optspec)
+	validated, verr := vs.Validate(merged, optspec)
+	if verr != nil {
+		return nil, cleanUtil(cleanctx,
+			core.NewProjectNameError("options_invalid", verr.Error(), nil)).(*core.ProjectNameError)
+	}
 	opts = validated.(map[string]any)
 
 	// Restore the suppression the optspec default would otherwise erase.
@@ -195,14 +201,20 @@ func makeOptionsUtil(ctx *core.Context) (map[string]any, error) {
 		}
 	}
 
-	// Resolve the feature add-order: an explicit array order (above) wins;
-	// otherwise order the map test-first, then the remaining names sorted, so
-	// the outcome is deterministic and `test` is always the base transport.
-	if len(featureorder) == 0 {
+	// Resolve the feature add-order: an explicit array order (above) wins, and
+	// the names it leaves out follow it test-first, then sorted, so the outcome
+	// is deterministic and `test` is the base transport of a map.
+	{
+		given := map[string]bool{}
+		for _, n := range featureorder {
+			given[n.(string)] = true
+		}
 		fmap := core.ToMapAny(opts["feature"])
 		names := make([]string, 0, len(fmap))
 		for k := range fmap {
-			names = append(names, k)
+			if !given[k] {
+				names = append(names, k)
+			}
 		}
 		sort.Strings(names)
 		hasTest := false
@@ -246,15 +258,49 @@ func makeOptionsUtil(ctx *core.Context) (map[string]any, error) {
 		}
 	}
 
-	opts["__derived__"] = map[string]any{
-		"clean":        cleancfg,
-		"featureorder": featureorder,
-	}
+	opts["__derived__"] = map[string]any{"featureorder": featureorder}
+
+	// Beside the options, not in them: OptionsMap hands them to callers.
+	ctx.CleanCfg = cleancfg
 
 	// Again over the merged result: the config's own defaults can carry one.
 	cleanAddOptions(cleanctx, cleanOmit(opts, "clean", "__derived__"))
 
 	return opts, nil
+}
+
+// The model's options for a feature sit beneath the caller's, key by key: a
+// key the caller sets replaces the default whole, so a list is never merged.
+func featureDefaults(cfgfeature map[string]any, feature any) (map[string]any, bool) {
+	out := map[string]any{}
+	if feature != nil {
+		fm, ok := feature.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		for k, v := range fm {
+			out[k] = v
+		}
+	}
+	for name, fdef := range cfgfeature {
+		dflt := core.ToMapAny(core.ToMapAny(fdef)["options"])
+		given, named := out[name]
+		if dflt == nil || (!named && dflt["active"] != true) {
+			continue
+		}
+		gm := map[string]any{}
+		if named && given != nil {
+			if gm, _ = given.(map[string]any); gm == nil {
+				continue
+			}
+		}
+		merged := vs.Clone(dflt).(map[string]any)
+		for k, v := range gm {
+			merged[k] = v
+		}
+		out[name] = merged
+	}
+	return out, true
 }
 
 // A feature's name is not a field name: only the sensitive names inside its

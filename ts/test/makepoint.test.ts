@@ -123,8 +123,11 @@ describe('makePoint', () => {
 
       const out = makePoint(makeCtx([plain, action], { id: 'x', $action: 'terraform' }))
 
-      strictEqual(out.code, 'point_action_invalid',
+      // The action names a declared endpoint, so the refusal is the field it
+      // lacks; point_action_invalid is for an action no endpoint declares.
+      strictEqual(out.code, 'point_no_match',
         'a $action that cannot be built must error, not fall through to a point')
+      ok(/not_a_real_key/.test(String(out.message)), 'the refusal names the missing field')
     })
 
 
@@ -144,8 +147,9 @@ describe('makePoint', () => {
 
       const out = makePoint(makeCtx([nested, action], { id: 'x', $action: 'terraform' }))
 
-      strictEqual(out.code, 'point_action_invalid',
+      strictEqual(out.code, 'point_no_match',
         'the fallback selected the unbuildable action point and waved it through')
+      ok(/not_a_real_key/.test(String(out.message)), 'the refusal names the missing field')
     })
 
 
@@ -340,7 +344,7 @@ describe('makePoint in every target', () => {
     const missing: string[] = []
     for (const [lang, [rel, def]] of Object.entries(TEMPLATES)) {
       const src = readFileSync(Path.join(TM, rel), 'utf8')
-      const body = src.slice(src.indexOf(def), src.indexOf(def) + 8000)
+      const body = src.slice(src.indexOf(def), src.indexOf(def) + 12000)
       if (!body.includes('point_action_required') ||
         !/has only action endpoints; pass \\?\$action to choose one\./.test(body)) {
         missing.push(lang)

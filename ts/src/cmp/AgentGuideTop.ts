@@ -4,6 +4,7 @@ import { cmp } from '../helpers/component'
 import { fact } from '../helpers/facts'
 import { externalName, surfaceOf } from '../helpers/surface'
 import { KIT } from '../types'
+import { Skill } from './Skill'
 
 import {
   activeTargets,
@@ -204,6 +205,8 @@ const AgentGuideTop = cmp(function AgentGuideTop(props: any) {
   File({ name: 'CLAUDE.md' }, () => {
     Content(claudePointer(`${Name} SDK`))
   })
+
+  Skill({ targets: targets.filter((t: any) => 'sdk' === surfaceOf(t)) })
 
   ctx$.log?.info?.({ point: 'generate-agentguide-top', note: 'name:' + Name })
 })

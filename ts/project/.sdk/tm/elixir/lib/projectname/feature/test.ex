@@ -123,15 +123,9 @@ defmodule ProjectName.Feature.Test do
     {out, nil}
   end
 
-  defp resolve_match(fctx, explicit) do
-    if S.ismap(explicit) and S.size(explicit) > 0 do
-      explicit
-    else
-      Enum.find_value([S.getprop(fctx, "match"), S.getprop(fctx, "data")], S.jm([]), fn src ->
-        v = if src != nil, do: S.getprop(src, "id"), else: nil
-        if v != nil and v != "__UNDEFINED__", do: S.jm(["id", v])
-      end)
-    end
+  defp held?(src, key) do
+    v = if src != nil, do: S.getprop(src, key), else: nil
+    v != nil and v != "__UNDEFINED__"
   end
 
   defp respond_op(f, entity, fctx) do
@@ -142,7 +136,7 @@ defmodule ProjectName.Feature.Test do
 
     case opname do
       "load" ->
-        args = build_args(f, fctx, op, resolve_match(fctx, S.getprop(fctx, "reqmatch")))
+        args = build_args(f, fctx, op, S.getprop(fctx, "reqmatch"))
         found = S.select(entmap, args)
         ent = S.getelem(found, 0)
 
@@ -169,28 +163,10 @@ defmodule ProjectName.Feature.Test do
 
       opn when opn in ["update", "patch"] ->
         reqdata = S.getprop(fctx, "reqdata")
-
-        update_match =
-          if S.ismap(reqdata) do
-            um = S.jm([])
-            if S.getprop(reqdata, "id") != nil, do: S.setprop(um, "id", S.getprop(reqdata, "id"))
-            alias_map = S.getprop(op, "alias")
-
-            if alias_map != nil do
-              alias_id = S.getprop(alias_map, "id")
-
-              if alias_id != nil and S.getprop(reqdata, alias_id) != nil do
-                S.setprop(um, alias_id, S.getprop(reqdata, alias_id))
-              end
-            end
-
-            um
-          else
-            S.jm([])
-          end
-
-        update_match = if S.size(update_match) == 0, do: resolve_match(fctx, S.jm([])), else: update_match
-        args = build_args(f, fctx, op, update_match)
+        # `$body` travels on the wire alone; the record is the rest.
+        rec = if S.ismap(reqdata), do: S.clone(reqdata), else: S.jm([])
+        S.delprop(rec, "$body")
+        args = build_args(f, fctx, op, rec)
         found = S.select(entmap, args)
         ent = S.getelem(found, 0)
 
@@ -198,10 +174,7 @@ defmodule ProjectName.Feature.Test do
           # update miss: 404, never another record
           respond(fctx, 404, nil, S.jm(["statusText", "Not found"]))
         else
-          # `$body` travels on the wire alone; the record is the rest.
           if S.ismap(ent) and S.ismap(reqdata) do
-            rec = S.clone(reqdata)
-            S.delprop(rec, "$body")
             S.merge(S.jt([ent, rec]))
           end
 
@@ -210,7 +183,7 @@ defmodule ProjectName.Feature.Test do
         end
 
       "remove" ->
-        args = build_args(f, fctx, op, resolve_match(fctx, S.getprop(fctx, "reqmatch")))
+        args = build_args(f, fctx, op, S.getprop(fctx, "reqmatch"))
         found = S.select(entmap, args)
         ent = S.getelem(found, 0)
 
@@ -312,22 +285,53 @@ defmodule ProjectName.Feature.Test do
     qand = S.jt([])
     q = S.jm(["`$AND`", qand])
 
-    if args != nil do
-      Enum.each(S.keysof(args), fn key ->
-        is_id = key == "id"
-        is_reqd = not S.isempty(S.select(reqd_params, key)) or not S.isempty(S.select(reqd_query, key))
+    idfrom = S.getpath(config, "entity." <> entname <> ".id.from")
+    given = if args != nil, do: S.keysof(args), else: []
 
-        if is_id or is_reqd do
-          v = Utility.param(ctx, key)
-          ka = if S.getprop(op, "alias") != nil, do: S.getprop(S.getprop(op, "alias"), key), else: nil
+    # With no id in the call, the entity's held id (or composite parts) stands in.
+    names =
+      if held?(args, "id") do
+        given
+      else
+        declared = S.getpath(config, "entity." <> entname <> ".id.parts")
 
-          qor = S.jt([S.jm([key, v])])
-          if is_binary(ka), do: Feature.list_push(qor, S.jm([ka, v]))
+        parts =
+          cond do
+            S.islist(declared) -> Enum.map(0..(S.size(declared) - 1)//1, &to_string(S.getelem(declared, &1)))
+            opname == "list" -> []
+            true -> ["id"]
+          end
 
-          Feature.list_push(qand, S.jm(["`$OR`", qor]))
+        Enum.reduce(parts, given, fn pname, acc ->
+          if pname not in acc and (held?(S.getprop(ctx, "match"), pname) or held?(S.getprop(ctx, "data"), pname)),
+            do: acc ++ [pname],
+            else: acc
+        end)
+      end
+
+    Enum.each(names, fn key ->
+      is_id = key == "id"
+      is_reqd = not S.isempty(S.select(reqd_params, key)) or not S.isempty(S.select(reqd_query, key))
+
+      if is_id or is_reqd do
+        v = Utility.param(ctx, key)
+        ka = if S.getprop(op, "alias") != nil, do: S.getprop(S.getprop(op, "alias"), key), else: nil
+
+        qor = S.jt([S.jm([key, v])])
+        if is_binary(ka), do: Feature.list_push(qor, S.jm([ka, v]))
+
+        # An alternative, never a replacement: a seed keeping the parameter
+        # flat is still found.
+        kf = if idfrom != nil, do: S.getprop(idfrom, key), else: nil
+
+        if is_binary(kf) and kf != key do
+          nest = kf |> String.split(".") |> Enum.reverse() |> Enum.reduce(v, fn seg, acc -> S.jm([seg, acc]) end)
+          Feature.list_push(qor, nest)
         end
-      end)
-    end
+
+        Feature.list_push(qand, S.jm(["`$OR`", qor]))
+      end
+    end)
 
     ctrl = S.getprop(ctx, "ctrl")
     explain = if ctrl != nil, do: S.getprop(ctrl, "explain"), else: nil
@@ -341,18 +345,12 @@ defmodule ProjectName.Feature.Test do
     S.setprop(f, "_netcalls", 0)
 
     # Injectable sleep lives in the `net` block (net.sleep), not feature opts.
-    netsleep = fn ms ->
-      if ms != nil and ms > 0 do
-        ns = S.getprop(net, "sleep")
-        if S.isfunc(ns), do: ns.(ms), else: :timer.sleep(trunc(ms))
-      end
-    end
-
     fn fctx, url, fetchdef ->
       call = S.getprop(f, "_netcalls") + 1
       S.setprop(f, "_netcalls", call)
+      netsleep = fn ms -> ProjectName.Feature.wait(f, ms, fetchdef, S.getprop(net, "sleep")) end
 
-      cond do
+      out = cond do
         S.getprop(net, "offline") == true ->
           netsleep.(pick_latency(net))
           {nil, Context.make_error(fctx, "netsim_offline", "Simulated network offline (URL was: \"" <> url <> "\")")}
@@ -369,9 +367,12 @@ defmodule ProjectName.Feature.Test do
             S.jm(["statusText", "Simulated Failure", "headers", S.jm([])]))
 
         true ->
-          netsleep.(pick_latency(net))
-          inner.(fctx, url, fetchdef)
+          if netsleep.(pick_latency(net)),
+            do: ProjectName.Feature.aborted(fctx),
+            else: inner.(fctx, url, fetchdef)
       end
+
+      if ProjectName.Feature.aborted?(fetchdef), do: ProjectName.Feature.aborted(fctx), else: out
     end
   end
 

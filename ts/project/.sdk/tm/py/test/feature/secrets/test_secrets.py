@@ -48,7 +48,6 @@ NOAUTH = "auth" not in shared_config().get("options", {})
 placing = pytest.mark.skipif(
     NOAUTH, reason="this SDK's config declares no auth, so it places no credential")
 
-
 def cred_header():
     """The header the credential travels in: the DEFAULT client's
     auth.name, lower-cased as prepare_auth sends it. Read from a default
@@ -427,9 +426,9 @@ class TestSecrets(unittest.TestCase):
 
     def test_auth_none_still_suppresses_the_credential(self):
         # `auth: None` is the documented way to send NO credential, and it
-        # must beat BOTH the explicit option and the chain: the resolved
-        # value may land in options.apikey, but prepare_auth honours the
-        # suppression before it ever reads the apikey. The struct resync
+        # must beat BOTH the explicit option and the chain: the feature may
+        # hold a resolved value, but prepare_auth honours the suppression
+        # before it ever reads a credential. The struct resync
         # (validate now answers the optspec default for a stored None)
         # makes make_options' capture-and-restore the only thing holding
         # this - so it is pinned at the transport, where a leak would
@@ -449,8 +448,9 @@ if __name__ == "__main__":
 
 # ---------------------------------------------------------------------
 # Review-hardening pins (vendor-tag rollout, PR review): the exchange
-# works with ORDINARY options (no custom transport, the stdlib fallback
-# carries the purchase), and an uncached miss retracts the credential.
+# works with ORDINARY options (no custom transport: the SDK's own default
+# transport carries the purchase), and an uncached miss retracts the
+# credential.
 
 class _TokenEndpoint(http.server.BaseHTTPRequestHandler):
     refresh_seen = None
@@ -476,10 +476,10 @@ class _TokenEndpoint(http.server.BaseHTTPRequestHandler):
 @placing
 class TestSecretsReviewPins(unittest.TestCase):
 
-    def test_exchange_uses_the_raw_fallback_and_marshals_the_body(self):
+    def test_exchange_uses_the_default_transport_and_marshals_the_body(self):
         # A refresh token full of JSON-hostile characters must arrive at
-        # the endpoint as its literal value, through the feature's OWN
-        # raw transport - ordinary options carry no system.fetch for it.
+        # the endpoint as its literal value, through the SDK's default
+        # transport - ordinary options carry no system.fetch for it.
         tricky = 're"fresh\\to\nken'
         _TokenEndpoint.refresh_seen = None
 
@@ -489,9 +489,9 @@ class TestSecretsReviewPins(unittest.TestCase):
         try:
             # NO system.fetch anywhere: with the seam set, the purchase
             # rightly prefers it - the point of this pin is the OTHER
-            # case, ordinary options, where the feature's own stdlib
-            # fallback must carry the exchange. Only PreSpec runs, so no
-            # API call ever leaves; the one HTTP request is the purchase.
+            # case, ordinary options, where the default transport must
+            # carry the exchange. Only PreSpec runs, so no API call ever
+            # leaves; the one HTTP request is the purchase.
             sdk = secrets_sdk({
                 "base": "http://127.0.0.1:%d/api" % srv.server_port,
                 "feature": {"secrets": {
@@ -506,7 +506,7 @@ class TestSecretsReviewPins(unittest.TestCase):
             utility.feature_hook(ctx, "PreSpec")
 
             self.assertEqual(tricky, _TokenEndpoint.refresh_seen)
-            self.assertEqual("RAWTOK01", sdk.options.get("apikey"))
+            self.assertEqual("RAWTOK01", sdk._secrets.credential())
         finally:
             srv.shutdown()
             srv.server_close()
@@ -548,7 +548,7 @@ class TestSecretsReviewPins(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
-    # Real listeners and the raw fallback transport: a stub follows nothing.
+    # Real listeners and the default transport: a stub follows nothing.
     def test_a_redirect_answering_the_exchange_is_a_failure(self):
         with _origins() as o:
             answers = [[307, o["away"]], [308, o["away"]], [302, o["away"]],
@@ -591,15 +591,6 @@ class TestSecretsReviewPins(unittest.TestCase):
                 (307, "/api/auth/token", None),
             ]
 
-            # The call after the exchange goes through the SDK's own transport,
-            # which imports requests. Where that is missing, the token the
-            # client holds shows the exchange was answered.
-            try:
-                import requests  # noqa: F401
-                transport = True
-            except ImportError:
-                transport = False
-
             wrong = []
             followed = refused = looped = 0
 
@@ -621,8 +612,8 @@ class TestSecretsReviewPins(unittest.TestCase):
                     if (first is not None
                             and ("POST", path) == first[:2]
                             and {"refresh_token": "REFRESH01"} == json.loads(first[2])
-                            and "MOVED01" == sdk.options.get("apikey")
-                            and (called or (not transport and 1 == len(o["followed"])))):
+                            and "MOVED01" == sdk._secrets.credential()
+                            and called):
                         followed += 1
                     else:
                         wrong.append(seen)
@@ -669,6 +660,40 @@ class TestSecretsReviewPins(unittest.TestCase):
             self.assertEqual(2, len(api), "expected the request to be retried")
             self.assertEqual(credential("ACCESS01", "PASS01"), api[0]["headers"].get(CREDHEADER))
             self.assertEqual(credential("ACCESS02", "PASS01"), api[1]["headers"].get(CREDHEADER))
+        finally:
+            os.environ.pop(ENVPREFIX + "REFRESH_TOKEN", None)
+
+    def test_a_bought_token_is_held_by_the_feature_not_the_options(self):
+        # options_map() returns what the caller set, and the clean
+        # registry, not the options, masks every token bought.
+        os.environ[ENVPREFIX + "REFRESH_TOKEN"] = "REFRESH01"
+        try:
+            # Refused once, so the client buys twice.
+            stub = StubFetch([401, 200])
+            sdk = secrets_sdk({
+                "base": "http://exchange.test/api",
+                "system": {"fetch": stub},
+                "feature": {"secrets": {
+                    "active": True,
+                    "name": "refresh_token",
+                    "providers": [{"kind": "env", "prefix": ENVPREFIX}],
+                    "exchange": {"active": True},
+                }},
+            })
+
+            sdk.direct({"path": "/thing"})
+
+            api = stub.api()
+            self.assertEqual(2, len(api), "expected the request to be retried")
+            self.assertEqual(credential("ACCESS02"), api[1]["headers"].get(CREDHEADER))
+            self.assertEqual("ACCESS02", sdk._secrets.credential())
+
+            held = json.dumps(sdk.options_map(), default=str)
+            for secret in ("REFRESH01", "ACCESS01", "ACCESS02"):
+                self.assertNotIn(secret, held, "options_map() carries " + secret)
+
+            said = sdk._utility.clean(sdk.get_root_ctx(), "bought ACCESS01, then ACCESS02")
+            self.assertNotRegex(said, "ACCESS0[12]", "the clean registry lost a bought token")
         finally:
             os.environ.pop(ENVPREFIX + "REFRESH_TOKEN", None)
 
@@ -802,8 +827,8 @@ class TestSecretsAuthOff(unittest.TestCase):
 
         self.assertEqual(1, len(stub.api()))
         self.assertFalse(self.carries(stub.api()[0]), "a credential was sent with auth off")
-        self.assertEqual("", sdk.options.get("apikey"),
-                         "the resolved key was placed where prepare_auth reads it")
+        self.assertIsNone(sdk._secrets.credential(),
+                          "the resolved key was placed where prepare_auth reads it")
 
     def test_an_explicit_apikey_is_not_placed(self):
         stub = StubFetch()

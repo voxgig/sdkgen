@@ -65,6 +65,19 @@ final class MakeSpec {
     ctx.spec.query = utility.prepareQuery.apply(ctx);
     ctx.spec.headers = utility.prepareHeaders.apply(ctx);
 
+    // A call's accept names one declared response type, and wins over the client's.
+    if (ctx.ctrl != null && ctx.ctrl.accept != null) {
+      String accept = Media.chosenMedia(point, ctx.ctrl.accept);
+      if (accept == null) {
+        String declared = String.join(", ", Media.declaredMedia(point));
+        throw ctx.makeError("spec_accept_undeclared", "Accept \"" + ctx.ctrl.accept
+            + "\" is not a response type operation \"" + ctx.op.name + "\" declares (declared: "
+            + (declared.isEmpty() ? "none" : declared) + ").");
+      }
+      ctx.spec.headers.keySet().removeIf((key) -> "accept".equalsIgnoreCase(key));
+      ctx.spec.headers.put("accept", accept);
+    }
+
     if ("graphql".equals(Struct.getprop(point, "kind", null))) {
       // GraphQL addresses one endpoint: no path parts, no query string, and
       // the body carries the operation. prepareBody is skipped deliberately

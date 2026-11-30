@@ -6,6 +6,7 @@
 #define SDK_FEATURE_RETRY_HPP
 
 #include <cmath>
+#include <cstdint>
 #include <string>
 
 #include "../core/types.hpp"
@@ -56,14 +57,14 @@ private:
         err = e;
       }
 
-      if (!retryable(res, err) || attempt >= max) {
+      if (fopt::fcancelled(fetchdef) || !retryable(res, err) || attempt >= max) {
         if (err) throw err;
         return res;
       }
 
       int wait = backoff(res, attempt, minDelay, maxDelay, factor);
       track(attempt + 1, res, err, wait);
-      sleep(wait);
+      sleep(ctx, fetchdef, wait);
       attempt++;
     }
   }
@@ -96,16 +97,57 @@ private:
   }
 
   int retryAfter(const Value& res) {
-    std::string v = fopt::fresHeader(res, "retry-after");
-    if (v.empty()) return -1;
-    int seconds = fopt::fparseInt(v, -1);
-    if (seconds < 0) return -1;
-    return seconds * 1000;
+    return retryAfterMs(fopt::fresHeader(res, "retry-after"), fopt::foptNow(Value::undef())());
   }
 
-  void sleep(int ms) {
-    if (ms <= 0) return;
-    fopt::foptSleep(options)(ms);
+public:
+  // RFC 9110 Retry-After: delay-seconds or an IMF-fixdate, else -1.
+  static int retryAfterMs(const std::string& value, long long now) {
+    size_t b = value.find_first_not_of(" \t");
+    size_t e = value.find_last_not_of(" \t");
+    std::string s = b == std::string::npos ? "" : value.substr(b, e - b + 1);
+    auto num = [&s](size_t from, size_t to) -> long long {
+      long long n = 0;
+      for (size_t i = from; i < to; i++) {
+        if (s[i] < '0' || s[i] > '9') return -1;
+        if (n < 1000000000000LL) n = n * 10 + (s[i] - '0');
+      }
+      return n;
+    };
+    if (!s.empty() && num(0, s.size()) >= 0) {
+      long long ms = num(0, s.size()) * 1000;
+      return ms > INT32_MAX ? INT32_MAX : (int) ms;
+    }
+    static const std::string months = "JanFebMarAprMayJunJulAugSepOctNovDec";
+    static const std::string days = " Mon Tue Wed Thu Fri Sat Sun ";
+    if (s.size() != 29 || s.compare(3, 2, ", ") != 0 || s[7] != ' ' || s[11] != ' ' ||
+        s[16] != ' ' || s[19] != ':' || s[22] != ':' || s.compare(25, 4, " GMT") != 0 ||
+        days.find(" " + s.substr(0, 3) + " ") == std::string::npos) {
+      return -1;
+    }
+    size_t mi = months.find(s.substr(8, 3));
+    long long day = num(5, 7), year = num(12, 16), hour = num(17, 19), min = num(20, 22),
+              sec = num(23, 25);
+    if (mi == std::string::npos || mi % 3 != 0 || day < 1 || day > 31 || year < 0 || hour < 0 ||
+        hour > 23 || min < 0 || min > 59 || sec < 0 || sec > 60) {
+      return -1;
+    }
+    long long m = (long long) mi / 3 + 1;
+    long long y = m <= 2 ? year - 1 : year;
+    long long era = (y >= 0 ? y : y - 399) / 400;
+    long long yoe = y - era * 400;
+    long long doy = (153 * ((m + 9) % 12) + 2) / 5 + day - 1;
+    long long doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    long long at = ((((era * 146097 + doe - 719468) * 24 + hour) * 60 + min) * 60 + sec) * 1000;
+    long long wait = at > now ? at - now : 0;
+    return wait > INT32_MAX ? INT32_MAX : (int) wait;
+  }
+
+private:
+  void sleep(CtxPtr ctx, const Value& fetchdef, int ms) {
+    if (fopt::fwait(options, fetchdef, ms)) {
+      throw ctx->makeError("request_aborted", "request aborted");
+    }
   }
 
   unsigned long long nextRand() {

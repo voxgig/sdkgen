@@ -1,5 +1,10 @@
 package KOTLINPACKAGE.feature
 
+import java.util.concurrent.CancellationException
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.function.IntConsumer
 import java.util.function.LongSupplier
 
@@ -91,6 +96,40 @@ object FeatureOptions {
 
   // foptSleep returns the injectable sleep (option "sleep": IntConsumer of
   // ms), defaulting to a real Thread.sleep.
+  // fsignal is the caller's cancellation, carried to the transport as
+  // fetchdef "signal".
+  fun fsignal(fetchdef: Map<String, Any?>?): Future<*>? = fetchdef?.get("signal") as? Future<*>
+
+  fun fcancelled(fetchdef: Map<String, Any?>?): Boolean = fsignal(fetchdef)?.isDone == true
+
+  // fwait sleeps as foptSleep does, ending at once when the signal is done;
+  // true when it is. An injected sleep is checked before and after.
+  fun fwait(options: Map<String, Any?>?, fetchdef: Map<String, Any?>?, ms: Int): Boolean {
+    val signal = fsignal(fetchdef)
+    if (signal?.isDone == true) {
+      return true
+    }
+    if (ms <= 0) {
+      return false
+    }
+    if (signal == null || options?.get("sleep") is IntConsumer) {
+      foptSleep(options).accept(ms)
+    } else {
+      try {
+        signal.get(ms.toLong(), TimeUnit.MILLISECONDS)
+      } catch (e: TimeoutException) {
+        // Slept the whole wait.
+      } catch (e: ExecutionException) {
+        // Done: the check below answers.
+      } catch (e: CancellationException) {
+        // Done: the check below answers.
+      } catch (e: InterruptedException) {
+        Thread.currentThread().interrupt()
+      }
+    }
+    return signal?.isDone == true
+  }
+
   fun foptSleep(options: Map<String, Any?>?): IntConsumer {
     val s = options?.get("sleep")
     if (s is IntConsumer) {

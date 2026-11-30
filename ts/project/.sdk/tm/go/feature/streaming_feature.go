@@ -33,8 +33,9 @@ func (f *StreamingFeature) PreResult(ctx *core.Context) {
 	if !f.Active || !f.streamable(ctx) {
 		return
 	}
+	// A failed result keeps no stream, so the entity's Stream raises its error.
 	result := ctx.Result
-	if result == nil {
+	if result == nil || result.Err != nil {
 		return
 	}
 

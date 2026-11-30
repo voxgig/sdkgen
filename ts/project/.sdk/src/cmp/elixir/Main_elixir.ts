@@ -10,6 +10,8 @@ import {
   targetFeatures,
   TargetLicense,
   TargetVersion,
+  LICENSE_EXCLUDE,
+  VERSION_EXCLUDE,
 } from '@voxgig/sdkgen'
 
 import { elixirApp } from './app_elixir'
@@ -63,7 +65,7 @@ const Main = cmp(async function Main(props: any) {
 
   Copy({
     from: 'tm/' + target.name,
-    exclude: [/src\//, /lib\/projectname\//, ...inactiveFeatureExcludes(props.ctx$, target),
+    exclude: [LICENSE_EXCLUDE, VERSION_EXCLUDE, /src\//, /lib\/projectname\//, ...inactiveFeatureExcludes(props.ctx$, target),
       ...codecExcludes(model)],
     replace: {
       ...stdrep,

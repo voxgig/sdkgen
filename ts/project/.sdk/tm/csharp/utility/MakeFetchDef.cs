@@ -24,6 +24,11 @@ public static partial class SdkUtility
             ["headers"] = spec.Headers,
         };
 
+        if (ctx.Ctrl.Signal is CancellationToken signal)
+        {
+            fetchdef["signal"] = signal;
+        }
+
         if (spec.Body != null)
         {
             fetchdef["body"] = RequestBody(ctx.Point, spec.Body);

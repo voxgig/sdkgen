@@ -48,6 +48,34 @@ class ProjectNameMedia
 
     // The declared JSON type alone, else every declared type in the model's
     // order; null when no success response declares a body.
+    // Every response type a point declares, in model order.
+    public static function declaredMedia(mixed $point): array
+    {
+        $res = \Voxgig\Struct\Struct::getprop($point, 'response');
+        $media = \Voxgig\Struct\Struct::getprop($res, 'media');
+        $types = is_string($media) && '' !== $media ? [$media] : [];
+        $alts = \Voxgig\Struct\Struct::getprop($res, 'alternatives');
+        foreach (is_array($alts) ? $alts : [] as $alt) {
+            $m = \Voxgig\Struct\Struct::getprop($alt, 'media');
+            if (is_string($m) && '' !== $m) {
+                $types[] = $m;
+            }
+        }
+        return $types;
+    }
+
+    // The declared type a call names with ctrl.accept, in its declared spelling.
+    public static function chosenMedia(mixed $point, string $accept): ?string
+    {
+        $want = strtolower(trim($accept));
+        foreach (self::declaredMedia($point) as $media) {
+            if ($want === strtolower($media)) {
+                return $media;
+            }
+        }
+        return null;
+    }
+
     public static function acceptOf(mixed $point): ?string
     {
         $res = \Voxgig\Struct\Struct::getprop($point, 'response');

@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (c/plugins/infisical.c)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (c/plugins/infisical.c)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 /* Infisical, with universal-auth login.
  *
@@ -27,6 +27,7 @@ typedef struct {
   char *livetoken;
   long long renewat;
   char *described;
+  sek_refuse refuse;
 } infisicaldata;
 
 static sek_err infisical_login(infisicaldata *data, const char *addr, char **out) {
@@ -54,7 +55,7 @@ static sek_err infisical_login(infisicaldata *data, const char *addr, char **out
   sek_map_set(headers, "content-type", "application/json");
 
   err = sek_fetchjson(pool, "POST", sek_fmt(pool, "%s/api/v1/auth/universal-auth/login", addr),
-                      headers, sek_json_stringify(pool, payload), &res);
+                      headers, sek_json_stringify(pool, payload), &data->refuse, &res);
   if (NULL != err) {
     return err;
   }
@@ -113,7 +114,7 @@ static sek_err infisical_lookup(sek_provider *self, const char *name, char **out
   headers = sek_map_new(pool);
   sek_map_set(headers, "authorization", sek_fmt(pool, "Bearer %s", sek_orempty(data->livetoken)));
 
-  err = sek_fetchjson(pool, "GET", url, headers, NULL, &res);
+  err = sek_fetchjson(pool, "GET", url, headers, NULL, &data->refuse, &res);
   if (NULL != err) {
     return err;
   }
@@ -143,6 +144,7 @@ static const char *infisical_describe(sek_provider *self) {
 static sek_err infisical_make(sek_pool *pool, const sek_spec *spec, sek_provider **out) {
   infisicaldata *data = (infisicaldata *)sek_alloc(pool, sizeof(infisicaldata));
   data->pool = pool;
+  data->refuse = spec->refuse;
   data->addr = sek_own(pool, spec->addr);
   data->token = sek_own(pool, spec->token);
   data->clientid = sek_own(pool, spec->clientid);

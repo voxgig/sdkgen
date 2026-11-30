@@ -59,6 +59,31 @@ sub header_value {
 
 # The declared JSON type alone, else every declared type in the model's
 # order; undef when no success response declares a body.
+# Every response type a point declares, in model order.
+sub declared_media {
+  my ($point) = @_;
+  my $res = ProjectNameHelpers::gp($point, 'response');
+  my $media = ProjectNameHelpers::gp($res, 'media');
+  my @types = (defined $media && !ref $media && '' ne $media) ? ($media) : ();
+  my $alts = ProjectNameHelpers::gp($res, 'alternatives');
+  for my $alt (ref $alts eq 'ARRAY' ? @$alts : ()) {
+    my $m = ProjectNameHelpers::gp($alt, 'media');
+    push @types, $m if defined $m && !ref $m && '' ne $m;
+  }
+  return @types;
+}
+
+# The declared type a call names with ctrl.accept, in its declared spelling.
+sub chosen_media {
+  my ($point, $accept) = @_;
+  my $want = lc($accept // '');
+  $want =~ s/^\s+|\s+$//g;
+  for my $media (declared_media($point)) {
+    return $media if $want eq lc $media;
+  }
+  return undef;
+}
+
 sub accept_of {
   my ($point) = @_;
   my $res = ProjectNameHelpers::gp($point, 'response');

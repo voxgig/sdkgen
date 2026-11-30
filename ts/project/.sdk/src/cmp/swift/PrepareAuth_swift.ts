@@ -109,6 +109,19 @@ func prepareAuthUtil(_ ctx: Context) throws -> Spec {
   let headers = spec.headers
   let options = ctx.client!.optionsMap()
 
+  // A call passing the credential header as an argument its operation
+  // declares sends that value, under the declared or the run-time name.
+  let declared = prepareAuthName(options)
+  let own = callArgs(ctx, "header").filter { arg in
+    let wire = arg.wire.lowercased()
+    return !isNil(arg.val) && (wire == headerAuth.lowercased() || wire == declared)
+  }
+  if !own.isEmpty {
+    // A redirect to another origin drops what the registry knows.
+    for arg in own { ctx.utility!.cleanAdd(ctx, .string(stringify(arg.val))) }
+    return spec
+  }
+
   // Public APIs that need no auth omit the options.auth block entirely.
   let auth = getprop(.map(options), .string("auth"))
   if isNil(auth) {

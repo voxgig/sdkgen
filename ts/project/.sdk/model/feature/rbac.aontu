@@ -11,7 +11,7 @@ main: kit: feature: rbac: {
 
   config: {
     options: {
-      active: false
+      active: *false | boolean
       # permissions the client holds ('*' grants everything)
       permissions: []
       # required permission keyed by '<entity>.<op>:<action>', '<entity>.<op>',

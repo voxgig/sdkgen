@@ -99,6 +99,9 @@ function render(model: any, entity: any[], auth: {
 defmodule ${Name}.CleanTest do
   use ExUnit.Case
 
+  # A sweep over every surface outruns the sixty-second default on a slow host.
+  @moduletag timeout: 300_000
+
   alias Voxgig.Struct, as: S
   alias ${Name}.Helpers, as: H
   alias ${Name}.FeatureHarness, as: FH
@@ -613,6 +616,13 @@ ${candidates(Name, entity, model)}
     assert S.getprop(direct, "ok") == false, "a transport failure should fail direct()"
     add(sinks, forms("direct", S.getprop(direct, "err")))
 
+    # The clean registry holds every credential in plain form, and is no option.
+    held = ${Name}.options_map(construct(S.jm(["apikey", @canary.apikey])))
+    heldjson = S.jsonify(held)
+    assert S.getprop(held, "apikey") == @canary.apikey
+    assert leaks(String.replace(heldjson, @canary.apikey, "", global: false)) == [],
+           "options_map carries a credential beyond the option the caller set: " <> heldjson
+
     all = sink_list(sinks)
     leaked = Enum.filter(all, fn s -> leaks(s.text) != [] end)
 
@@ -683,7 +693,7 @@ ${candidates(Name, entity, model)}
 
   test "a registered value used as a property name is masked, collisions kept" do
     cfg = ${Name}.Utility.make_clean_config(S.jm(["keys", "key,secret,token"]))
-    ctx = S.jm(["options", S.jm(["__derived__", S.jm(["clean", cfg])])])
+    ctx = S.jm(["cleancfg", cfg])
     ${Name}.Utility.clean_add_impl(ctx, "ZZVAL-abc123")
     ${Name}.Utility.clean_add_impl(ctx, "ZZVAL-xyz789")
     out = ${Name}.Utility.clean_impl(ctx, S.jm(["ZZVAL-abc123", 1, "ZZVAL-xyz789", 2, "plain", 3]))
@@ -706,7 +716,8 @@ ${candidates(Name, entity, model)}
           "apikey", @canary.apikey,
           "feature",
           S.jm([
-            "secrets", S.jm(["active", false, "name", "ZZNAME-feat123", "token", "ZZTOKEN-feat456"]),
+            "secrets", S.jm(["active", false, "name", "ZZNAME-feat123",
+                             "providers", S.jt([S.jm(["name", "static", "token", "ZZTOKEN-feat456"])])]),
             "rbac", S.jm(["active", false, "rules", S.jm(["zztoken.load", "PLAINRULE-k7j5h3g1"])]),
             "test", S.jm(["active", false, "entity", record])
           ]),
@@ -724,7 +735,8 @@ ${candidates(Name, entity, model)}
   test "the generated config's own clean block is honoured" do
     config = S.jm(["options", S.jm(["clean", S.jm(["keys", "zzsens", "values", "CONFIG-SEEDED-1"])])])
     ctx = S.jm(["config", config, "options", S.jm(["clean", S.jm(["values", "CALLER-SEEDED-2"])])])
-    cctx = S.jm(["options", ${Name}.Utility.make_options_impl(ctx)])
+    S.setprop(ctx, "options", ${Name}.Utility.make_options_impl(ctx))
+    cctx = ctx
 
     assert ${Name}.Utility.clean_impl(cctx, "a CONFIG-SEEDED-1 b CALLER-SEEDED-2") ==
              "a " <> @mask <> " b " <> @mask
@@ -738,7 +750,7 @@ ${candidates(Name, entity, model)}
 
   test "clean_add_sensitive registers every scalar under a sensitive name, at any depth" do
     cfg = ${Name}.Utility.make_clean_config(S.jm(["keys", "key,secret,token"]))
-    ctx = S.jm(["options", S.jm(["__derived__", S.jm(["clean", cfg])])])
+    ctx = S.jm(["cleancfg", cfg])
 
     ${Name}.Utility.clean_add_sensitive(ctx, S.jm([
       "apikey", S.jm(["value", "NESTED-SECRET-1"]),

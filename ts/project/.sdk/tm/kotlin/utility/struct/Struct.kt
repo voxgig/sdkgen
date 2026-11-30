@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/struct 0.1.1 (kotlin/src/main/kotlin/voxgig/struct/Struct.kt)
-// Source: https://github.com/voxgig/struct @ 358af9d51c90b589a295a70b2165dbe4629eaf8e  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/struct 0.2.0 (kotlin/src/main/kotlin/voxgig/struct/Struct.kt)
+// Source: https://github.com/voxgig/struct @ 35235a3fca3a6d54b9db0df98366ac0ac33cf1ed  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 package KOTLINPACKAGE.utility.struct
 
@@ -36,6 +36,7 @@ object Struct {
     const val S_DTOP: String = "\$TOP"
     const val S_DSPEC: String = "\$SPEC"
     const val S_DKEY: String = "\$KEY"
+    private const val S_FUNCVIZ: String = "<function>"
 
     const val M_KEYPRE: Int = 1
     const val M_KEYPOST: Int = 2
@@ -55,6 +56,42 @@ object Struct {
     private val R_CMD_KEY = Pattern.compile("^`(\\$[A-Z]+)(\\d*)`$")
     private val R_TRANSFORM_NAME = Pattern.compile("`\\$([A-Z]+)`")
     private val R_LIST_INDEX = Pattern.compile("^(0|-?[1-9][0-9]*)$")
+    private val R_SCALA_FUNCTION = Pattern.compile("^scala\\.Function\\d+$")
+
+    // Any other JVM callback: a lambda or method reference, or an instance of a
+    // java.util.function interface, a Kotlin function type or a Scala function
+    // other than a Scala collection, which is a function there too.
+    private val CALLBACK =
+        object : ClassValue<Boolean>() {
+            override fun computeValue(type: Class<*>): Boolean {
+                if (type.isSynthetic && type.interfaces.isNotEmpty()) return true
+                val names = mutableSetOf<String>()
+                var c: Class<*>? = type
+                while (c != null) {
+                    c.interfaces.forEach { interfaceNames(it, names) }
+                    c = c.superclass
+                }
+                return "scala.collection.Iterable" !in names &&
+                    names.any {
+                        it.startsWith("java.util.function.") || "kotlin.Function" == it ||
+                            R_SCALA_FUNCTION.matcher(it).matches()
+                    }
+            }
+        }
+
+    private fun interfaceNames(
+        type: Class<*>,
+        into: MutableSet<String>,
+    ) {
+        if (into.add(type.name)) type.interfaces.forEach { interfaceNames(it, into) }
+    }
+
+    private fun iscallback(value: Any?): Boolean =
+        when (value) {
+            null, is String, is Number, is Boolean, is List<*>, is Map<*, *> -> false
+            else -> CALLBACK.get(value.javaClass)
+        }
+
     val SKIP: Any = Any()
 
     fun interface WalkApply {
@@ -284,7 +321,8 @@ object Struct {
     }
 
     fun isfunc(value: Any?): Boolean =
-        value is Function<*> || value is Supplier<*> || value is Injector || value is Modify || value is WalkApply
+        value is Function<*> || value is Supplier<*> || value is Injector || value is Modify || value is WalkApply ||
+            iscallback(value)
 
     fun size(value: Any?): Int {
         return when (value) {
@@ -318,7 +356,7 @@ object Struct {
             -> T_SCALAR or T_FUNCTION
             is List<*> -> T_NODE or T_LIST
             is Map<*, *> -> T_NODE or T_MAP
-            else -> T_NODE or T_INSTANCE
+            else -> if (iscallback(value)) T_SCALAR or T_FUNCTION else T_NODE or T_INSTANCE
         }
     }
 
@@ -760,7 +798,8 @@ object Struct {
         if (value == null) return "null"
         if (value is String) return value
         if (value is Number) return numstr(value)
-        if (value is Boolean || value is Function<*>) return value.toString()
+        if (value is Boolean) return value.toString()
+        if (isfunc(value)) return S_FUNCVIZ
         if (seen.containsKey(value)) throw IllegalStateException("cycle")
         seen[value] = true
         return when (value) {

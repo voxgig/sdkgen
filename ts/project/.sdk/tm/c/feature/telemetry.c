@@ -21,15 +21,30 @@ typedef struct {
   bool active;
   voxgig_value* add_opts;
   voxgig_value* options;
-  int64_t seq;
 
   // Activity tracking (mirrors the ts client._telemetry record).
   voxgig_value* spans; // List
   int64_t active_spans;
 } TelemetryFeature;
 
-// Generate a trace/span id. Uses the injectable `idgen` when supplied; else a
-// deterministic-ish sequential id unique within a client instance. Returns a
+// W3C trace context: lowercase hex from the platform's random source, never all
+// zeros. Where /dev/urandom cannot be read, rand_int stands in. Caller frees.
+static char* random_hex(size_t nbytes) {
+  unsigned char buf[16];
+  bool zero = true;
+  while (zero) {
+    FILE* f = fopen("/dev/urandom", "rb");
+    size_t got = NULL == f ? 0 : fread(buf, 1, nbytes, f);
+    if (NULL != f) fclose(f);
+    for (size_t i = got; i < nbytes; i++) buf[i] = (unsigned char)rand_int(256);
+    for (size_t i = 0; i < nbytes; i++) zero = zero && 0 == buf[i];
+  }
+  char* out = (char*)malloc(2 * nbytes + 1);
+  for (size_t i = 0; i < nbytes; i++) snprintf(out + 2 * i, 3, "%02x", buf[i]);
+  return out;
+}
+
+// A trace/span id: the injectable `idgen` when supplied, else random. Returns a
 // malloc'd string (caller frees).
 static char* telemetry_id(TelemetryFeature* tf, const char* kind) {
   voxgig_value* idgen = getp(tf->options, "idgen");
@@ -40,19 +55,7 @@ static char* telemetry_id(TelemetryFeature* tf, const char* kind) {
     }
   }
 
-  tf->seq += 1;
-  char n[64];
-  snprintf(n, sizeof(n), "%04llx", (unsigned long long)tf->seq);
-  size_t len = strlen(n);
-  while (len < 16) {
-    n[len] = '0';
-    len++;
-  }
-  n[len] = '\0';
-  const char* prefix = (strcmp(kind, "trace") == 0) ? "t" : "s";
-  char out[80];
-  snprintf(out, sizeof(out), "%s%s", prefix, n);
-  return strdup(out);
+  return random_hex(0 == strcmp(kind, "trace") ? 16 : 8);
 }
 
 // Read + consume the ctx.out span marker (mirrors rust ctx.out_take). setp
@@ -100,7 +103,6 @@ static void telemetry_init(Feature* f, Context* ctx, voxgig_value* options) {
   TelemetryFeature* tf = (TelemetryFeature*)f;
   tf->options = options;
   tf->active = fopt_bool(options, "active", false);
-  tf->seq = 0;
 }
 
 static void telemetry_pre_point(TelemetryFeature* tf, Context* ctx) {
@@ -201,7 +203,6 @@ Feature* feature_telemetry_new(void) {
   tf->active = true; // matches rust new() (overridden by init from options)
   tf->add_opts = NULL;
   tf->options = voxgig_new_undef();
-  tf->seq = 0;
   tf->spans = voxgig_new_list();
   tf->active_spans = 0;
   return (Feature*)tf;

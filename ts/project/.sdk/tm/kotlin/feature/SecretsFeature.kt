@@ -16,12 +16,14 @@ import KOTLINPACKAGE.core.SdkClient
 import KOTLINPACKAGE.feature.secrets.sekreto.Definition
 import KOTLINPACKAGE.feature.secrets.sekreto.Provider
 import KOTLINPACKAGE.feature.secrets.sekreto.ProviderSpec
+import KOTLINPACKAGE.feature.secrets.sekreto.Refuse
 import KOTLINPACKAGE.feature.secrets.sekreto.Sekreto
 import KOTLINPACKAGE.feature.secrets.sekreto.SekretoError
 import KOTLINPACKAGE.feature.secrets.sekreto.envkey
 import KOTLINPACKAGE.feature.secrets.sekreto.specof
 import KOTLINPACKAGE.feature.secrets.sekreto.Json as SekJson
-import KOTLINPACKAGE.utility.defaultHttpFetch
+import KOTLINPACKAGE.utility.fetcher
+import KOTLINPACKAGE.utility.getOnlyRefusal
 import KOTLINPACKAGE.utility.resolveLocation
 import KOTLINPACKAGE.utility.struct.Struct
 
@@ -43,7 +45,7 @@ import KOTLINPACKAGE.utility.struct.Struct
 // WHERE THE CREDENTIAL LIVES. Not in the options map. utility/Prepare.kt's
 // prepareAuth calls `ctx.client.optionsMap()`, which is `Struct.clone(this
 // .options)`, on EVERY request - so a feature that wrote the resolved value
-// into the live options map (the ts design) would have one thread walking a
+// into the live options map would have one thread walking a
 // LinkedHashMap while another mutated it: a ConcurrentModificationException,
 // not merely a torn read. The credential is therefore held in FEATURE STATE
 // behind a lock, the options map stays frozen after construction, and the
@@ -83,6 +85,7 @@ private const val REDIRECT_MAX = 5
 class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
 
   private var client: SdkClient? = null
+  private var rootctx: Context? = null
 
   // Every value this feature resolves or buys is a secret the SDK handles,
   // and none arrives under an option key the intake registration saw.
@@ -170,6 +173,7 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
   // Sync by feature contract: build the chain, never look anything up here.
   override fun init(ctx: Context, options: MutableMap<String, Any?>) {
     this.client = ctx.client
+    this.rootctx = ctx
     this.fopts = options
     this.liveopts = ctx.options ?: linkedMapOf()
     this.active = FeatureOptions.foptBool(options, "active", false)
@@ -281,7 +285,13 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     }
 
     try {
-      this.sek = Sekreto(providers = providers, plugins = plugs, docache = this.cache)
+      // A vault provider's own requests meet the GET-only guard too.
+      this.sek = Sekreto(
+        providers = providers,
+        plugins = plugs,
+        docache = this.cache,
+        refuse = Refuse { method, url -> getOnlyRefusal(url, method) },
+      )
     } catch (err: RuntimeException) {
       this.initerr = err
     }
@@ -704,27 +714,15 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
       "body" to body,
       // Never followed by the client: a redirect would carry the refresh token on.
       "redirect" to "manual",
+      // Its own bound, in milliseconds: the timeout feature's wrapper is above it.
+      "timeout" to 30000,
     )
 
-    // Deliberately NOT the SDK transport. The transport is what this feature
-    // wraps, and sending the token request back through it would recurse on
-    // the first expiry - and would route the exchange through the test mock,
-    // which knows nothing about it. utility/Fetcher.kt's defaultHttpFetch is
-    // the SAME raw HTTP path the SDK uses, taken BELOW the mode/test gate,
-    // so the ordinary case needs no custom transport; a supplied
-    // system.fetch is honoured so a test can intercept the purchase.
-    var sysFetch = Struct.getpath(options, listOf("system", "fetch"))
-    if (sysFetch === Struct.UNDEF) {
-      sysFetch = null
-    }
-
-    val ask = { at: String ->
-      if (sysFetch is BiFunction<*, *, *>) {
-        (sysFetch as BiFunction<String, MutableMap<String, Any?>, Any?>).apply(at, fetchdef)
-      } else {
-        defaultHttpFetch(at, fetchdef)
-      }
-    }
+    // The SDK's own transport, beneath every feature's wrapper: it holds the
+    // test feature's block and the GET-only guard, and the wrapped one would
+    // recurse on the first expiry.
+    val rctx = this.rootctx!!
+    val ask = { at: String -> fetcher(rctx, at, fetchdef) }
 
     var res: Any? = ask(url)
 

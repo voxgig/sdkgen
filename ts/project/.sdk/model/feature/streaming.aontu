@@ -11,7 +11,7 @@ main: kit: feature: streaming: {
 
   config: {
     options: {
-      active: false
+      active: *false | boolean
       # simulate paced delivery (ms between chunks) — mainly for tests
       chunkDelay: 0
       # group items into batches of this size (0 = one item per step)

@@ -80,8 +80,15 @@ const TargetVersion = cmp(function TargetVersion(props: any) {
 })
 
 
+// For the port's template Copy: a copy left in `.sdk/tm` would win over these.
+const LICENSE_EXCLUDE = /^LICENSE$/
+const VERSION_EXCLUDE = /^VERSION$/
+
+
 export {
   License,
   TargetLicense,
   TargetVersion,
+  LICENSE_EXCLUDE,
+  VERSION_EXCLUDE,
 }

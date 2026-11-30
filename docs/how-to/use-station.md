@@ -64,12 +64,33 @@ itself the bootstrap. Without either, `sdk()` raises
 with every error reported — and constructs nothing. The instance is
 built lazily on the first `sdk()` call, through a process-global
 factory table filled three ways: a generated SDK **self-registers** its
-`{construct, config}` pair at module init (ts/js today; any language
-with a module-init hook that actually runs), `Station.provide(api,
-factory)` is the one-line explicit form for everything else, and in
+`{construct, config}` pair at module init (in ts, js, go, py, rb, php,
+and perl), `Station.provide(api, factory)` is the one-line explicit form
+for the other station libraries that have this front door, and in
 dynamic languages the loader imports a declared `package` on demand.
 Note what the application code no longer contains: no SDK import, no
 constructor, no credential.
+
+Go is the exception to the zero-import form. A Go program links only
+what it imports, so the Go station library has no loader, and it
+ignores a `package` key with a warning event. A blank import of the SDK,
+`import _ "<module>"`, runs its `init()`, which registers the factory,
+and that one line is the bootstrap. A PHP SDK needs no `package` key
+either: Composer loads its entry file, which registers the factory,
+after the station library the SDK depends on.
+
+The C#, Swift, Lua, Elixir, and Dart station libraries have no
+declarative front door: no `sdk()`, `provide()`, or `check()`. A C# or
+Swift SDK binds through its constructor, and `station.options()` names
+the instance, a tagged one included. The Lua, Elixir, and Dart libraries
+have no tagged instances either: an SDK there binds through `connect()`
+or its own constructor, one client per API. The station libraries for C,
+C++, Swift, Lua, Elixir, and Dart do not use sekreto: they read secrets
+from the environment alone. The copy a C SDK carries also looks up no
+`station.json`: the application passes the file's text to `open()`.
+There is no station library for Clojure, Scala, Zig, OCaml, Haskell, or
+Lean, so an SDK in one of those has nothing to bind to, and its README
+has no station section.
 
 The `sdk` map is keyed by **ref** — `api$tag`, where an untagged ref
 *is* the api slug (the SDK model's hyphenated `name`). A second

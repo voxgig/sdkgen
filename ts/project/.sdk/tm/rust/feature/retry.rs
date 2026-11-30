@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use crate::core::context::Context;
 use crate::core::error::ProjectNameError;
-use crate::core::helpers::rand_int;
+use crate::core::helpers::{now_ms, rand_int};
 use crate::core::types::{Feature, FetcherFn};
 use crate::feature::support::*;
 use crate::utility::voxgigstruct::Value;
@@ -84,7 +84,7 @@ fn with_retry(
     loop {
         let out = inner(ctx, url, fetchdef);
 
-        if !retryable(options, &out) || attempt >= max {
+        if fcancelled(fetchdef) || !retryable(options, &out) || attempt >= max {
             // Out of attempts (or not retryable): return the last
             // response/error as-is to preserve pipeline semantics.
             return out;
@@ -92,8 +92,8 @@ fn with_retry(
 
         let wait = backoff(options, &out, attempt, min_delay, max_delay, factor);
         track_attempt(track, attempt + 1, &out, wait);
-        if wait > 0 {
-            fopt_sleep(options)(wait);
+        if fwait(options, fetchdef, wait) {
+            return Err(ctx.make_error("request_aborted", "request aborted"));
         }
         attempt += 1;
     }
@@ -133,7 +133,7 @@ fn backoff(
     max_delay: i64,
     factor: f64,
 ) -> i64 {
-    // Honour a server-provided Retry-After (seconds) when present.
+    // A server-provided Retry-After wins over the computed backoff.
     if let Ok(res) = out {
         if let Some(ra) = retry_after(res) {
             return ra.min(max_delay);
@@ -150,12 +150,65 @@ fn backoff(
 }
 
 fn retry_after(res: &Value) -> Option<i64> {
-    let v = fres_header(res, "retry-after")?;
-    let seconds = fparse_int(&v, -1);
-    if seconds < 0 {
+    retry_after_ms(&fres_header(res, "retry-after")?, now_ms())
+}
+
+/// RFC 9110 Retry-After: delay-seconds or an IMF-fixdate, else None.
+pub fn retry_after_ms(value: &str, now: i64) -> Option<i64> {
+    let s = value.trim_matches(|c| c == ' ' || c == '\t').as_bytes();
+    if !s.is_empty() && s.iter().all(u8::is_ascii_digit) {
+        let seconds = s.iter().fold(0i64, |n, c| {
+            (n * 10 + (c - b'0') as i64).min(i64::MAX / 10_000)
+        });
+        return Some(seconds * 1000);
+    }
+    let text = |from: usize, to: usize| std::str::from_utf8(&s[from..to]).unwrap_or("");
+    let num = |from: usize, to: usize| -> i64 {
+        if s[from..to].iter().all(u8::is_ascii_digit) {
+            text(from, to).parse().unwrap_or(-1)
+        } else {
+            -1
+        }
+    };
+    if s.len() != 29
+        || text(3, 5) != ", "
+        || s[7] != b' '
+        || s[11] != b' '
+        || s[16] != b' '
+        || s[19] != b':'
+        || s[22] != b':'
+        || text(25, 29) != " GMT"
+        || !["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].contains(&text(0, 3))
+    {
         return None;
     }
-    Some(seconds * 1000)
+    let months = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let m = months.iter().position(|&m| m == text(8, 11))? as i64 + 1;
+    let (day, year, hour, min, sec) = (
+        num(5, 7),
+        num(12, 16),
+        num(17, 19),
+        num(20, 22),
+        num(23, 25),
+    );
+    if !(1..=31).contains(&day)
+        || year < 0
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&min)
+        || !(0..=60).contains(&sec)
+    {
+        return None;
+    }
+    let y = if m <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * ((m + 9) % 12) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    let at = (((days * 24 + hour) * 60 + min) * 60 + sec) * 1000;
+    Some((at - now).max(0))
 }
 
 fn track_attempt(

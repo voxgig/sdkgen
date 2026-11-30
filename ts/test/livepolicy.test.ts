@@ -5,7 +5,7 @@ import {
   liveRepeatsId, liveLoadComparesId, liveUnrouted,
   liveIdKey, liveExampleIds, liveQueryExamples, liveRouteExamples, liveStepExamples,
   flowLoadRoute, flowLoadReadsRecord, liveFlowRoutes, liveEntity, liveGetOnly, liveExcludedLines, liveExcludedSummary, LIVE_GETONLY_ENV,
-  liveDirectGetOnly, liveFlowPlan, liveGates,
+  liveDirectGetOnly, liveFlowPlan, liveGates, directPoint,
 } from '../dist/sdkgen'
 
 const model = (global?: boolean, go?: boolean) => ({ main: { kit: {
@@ -93,6 +93,23 @@ test('a direct test defaults each path parameter id to its example', () => {
   assert.deepEqual(liveExampleIds(entity), [['product01', 7], ['slug01', 'php']])
   assert.deepEqual(liveExampleIds({ name: 'thread', op: { list: { points: [
     route('/{board}/threads.json', [arg('param', 'board', true)])] } } }), [])
+})
+
+// emojihub's group lists by a name it gives no example for, and by no name.
+test('a direct test calls the first route examples fill, keeping the primary when they fill it', () => {
+  const named = route('/api/all/group/{group-name}', [arg('param', 'group_name', true)])
+  const all = route('/api/groups')
+  const load = route('/api/random/group/{group-name}', [arg('param', 'group_name', true)])
+  const entity = { name: 'group', op: { list: { points: [named, all] }, load: { points: [load] } } }
+  assert.equal(directPoint(entity, 'list'), all)
+  assert.equal(directPoint(entity, 'load'), load)
+  const exemplified = route('/api/all/group/{group-name}', [arg('param', 'group_name', true, 'smileys')])
+  assert.equal(directPoint({ name: 'group', op: { list: { points: [exemplified, all] } } }, 'list'),
+    exemplified)
+  assert.equal(directPoint({ name: 'group', op: { list: { points: [named] } } }, 'list'), named)
+  assert.equal(directPoint({ name: 'group', op: {} }, 'list'), undefined)
+  assert.deepEqual(liveExampleIds({ name: 'group', op: { list: { points: [named,
+    route('/api/groups/{kind}', [arg('param', 'kind', true, 'all')])] } } }), [['kind01', 'all']])
 })
 
 test('a live request sends the examples of its required query parameters only', () => {

@@ -55,7 +55,7 @@ module ProjectNameUtilities
   end
 
   EncodeMultipart = ->(ctx, data, lifted) {
-    body = VoxgigStruct.getprop(ctx.point, "body")
+    body = ProjectNameStruct.getprop(ctx.point, "body")
     boundary = ctx.utility.multipart_boundary.call(ctx).to_s
     out = "".b
 
@@ -82,7 +82,7 @@ module ProjectNameUtilities
 
     out << "--#{boundary}--#{CRLF}".b
 
-    media = VoxgigStruct.getprop(body, "media")
+    media = ProjectNameStruct.getprop(body, "media")
     declared = media.is_a?(String) ? media.split(";").first.to_s.strip : ""
     { "type" => (declared.empty? ? MULTIPART_MEDIA : declared) + "; boundary=" + boundary, "body" => out }
   }

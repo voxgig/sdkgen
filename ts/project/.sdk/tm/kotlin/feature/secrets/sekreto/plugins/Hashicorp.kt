@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (kotlin/plugins/Hashicorp.kt)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (kotlin/plugins/Hashicorp.kt)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // HashiCorp Vault, as a voxgig/plugin definition.
 
@@ -10,6 +10,7 @@ import KOTLINPACKAGE.feature.secrets.sekreto.Definition
 import KOTLINPACKAGE.feature.secrets.sekreto.Json
 import KOTLINPACKAGE.feature.secrets.sekreto.Provider
 import KOTLINPACKAGE.feature.secrets.sekreto.Providers.checkaddr
+import KOTLINPACKAGE.feature.secrets.sekreto.Refuse
 import KOTLINPACKAGE.feature.secrets.sekreto.SekretoError
 import KOTLINPACKAGE.feature.secrets.sekreto.providerplugin
 import KOTLINPACKAGE.feature.secrets.sekreto.vaultref
@@ -42,6 +43,7 @@ class Hashicorp(
     kv: Int? = null,
     private val vaultnamespace: String? = null,
     private val auth: AuthSpec? = null,
+    private val refuse: Refuse? = null,
 ) : Provider {
 
     private val addr: String = addr ?: ""
@@ -102,7 +104,7 @@ class Hashicorp(
             )
         }
 
-        val res = fetchjson("POST", url, baseheaders(), Json.stringify(body))
+        val res = fetchjson("POST", url, baseheaders(), Json.stringify(body), refuse)
 
         val got = res.body?.dig("auth", "client_token")?.text
         if (200 != res.status || got.isNullOrEmpty()) {
@@ -128,7 +130,7 @@ class Hashicorp(
         val headers = baseheaders()
         headers["X-Vault-Token"] = livetoken ?: ""
 
-        val res = fetchjson("GET", url, headers)
+        val res = fetchjson("GET", url, headers, null, refuse)
 
         if (404 == res.status) {
             return null
@@ -151,6 +153,6 @@ class Hashicorp(
  * not is a `Sekreto` that cannot build a `hashicorp` chain entry. */
 val hashicorp: Definition = providerplugin("hashicorp") { spec ->
     Hashicorp(
-        spec.addr, spec.token, spec.mount, spec.kv, spec.vaultnamespace, spec.auth,
+        spec.addr, spec.token, spec.mount, spec.kv, spec.vaultnamespace, spec.auth, spec.refuse,
     )
 }

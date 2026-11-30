@@ -223,10 +223,19 @@ typedef struct Control {
   // A binary handle's {slot, direction}: Map when supplied, else Noval. A
   // read leaves the body under `bytes`, a string holding them.
   voxgig_value* transfer;
+  // Cancels the request: a function value answering true once cancelled,
+  // such as cancel_signal() over a flag another thread sets. Else Noval.
+  voxgig_value* signal;
+  char* accept;          // One of the point's declared response types; NULL when none.
 } Control;
 
 Control* control_new(void);
 bool control_has_explain(Control* c);
+bool control_cancelled(Control* c);
+// True once `signal` (a function value, as above) answers true.
+bool signal_cancelled(voxgig_value* signal);
+// A signal reading *flag: set it non-zero, from any thread, to cancel.
+voxgig_value* cancel_signal(volatile int* flag);
 
 // ===========================================================================
 // Operation (mirrors core/operation.rs)
@@ -338,6 +347,7 @@ struct SdkResult {
   char* status_text;
   voxgig_value* headers;
   voxgig_value* body;
+  voxgig_value* text;     // The body verbatim, where the transport read it as text.
   PNError* err;
   voxgig_value* resdata;
   voxgig_value* resmatch;
@@ -387,6 +397,9 @@ struct Fetcher {
 // The default live transport.
 voxgig_value* fetcher_util(Fetcher* self, Context* ctx, const char* url,
                            voxgig_value* fetchdef, PNError** err);
+
+// The GET-only guard: its refusal of a request with this method, or NULL.
+PNError* fetcher_getonly_refusal(Context* ctx, const char* fullurl, const char* method);
 
 // The SDK's own HTTP/1.1 client (utility/http.c), which fetcher_util calls
 // when no system.fetch is supplied: a transport-shaped response map, or
@@ -486,6 +499,7 @@ typedef struct CtxSpec {
   voxgig_value* config;
   voxgig_value* entopts;
   voxgig_value* options;
+  voxgig_value* cleancfg;
   Entity* entity;
   voxgig_value* shared;
   voxgig_value* data;
@@ -529,6 +543,8 @@ struct Context {
   voxgig_value* config;
   voxgig_value* entopts;
   voxgig_value* options;
+  // The clean registry, beside the options rather than in them.
+  voxgig_value* cleancfg;
   Response* response;
   SdkResult* result;
   Spec* spec;
@@ -628,15 +644,15 @@ void** feature_plugins(const char* name, size_t* n);
 voxgig_value* clean_util(Context* ctx, voxgig_value* val);
 char* clean_str(Context* ctx, const char* val); // returns malloc'd
 // Register a secret value the SDK will mask from now on, through a context
-// or straight against the options map a feature holds.
+// or straight against the clean registry a feature holds.
 void clean_add_util(Context* ctx, const char* value);
-void clean_add_opts(voxgig_value* options, const char* value);
+void clean_add_cfg(voxgig_value* cleancfg, const char* value);
 bool clean_key_util(Context* ctx, const char* key);
 bool clean_secret_util(Context* ctx, const char* key, const char* value);
-voxgig_value* clean_opts(voxgig_value* options, voxgig_value* val);
+voxgig_value* clean_cfg(voxgig_value* cleancfg, voxgig_value* val);
 voxgig_value* clean_make_config(voxgig_value* cleanopts);
 voxgig_value* clean_split_values(voxgig_value* values);
-void clean_add_sensitive_opts(voxgig_value* options, voxgig_value* val);
+void clean_add_sensitive_cfg(voxgig_value* cleancfg, voxgig_value* val);
 void clean_add_sensitive_util(Context* ctx, voxgig_value* val);
 void clean_error_util(Context* ctx, PNError* err);
 char* clean_base64(const char* in); // returns malloc'd
@@ -684,6 +700,10 @@ char* cookie_keep(const char* header, bool (*named)(const char* name, size_t nle
 // The media types a point declares (utility/media.c).
 bool media_is_json(const char* media);
 char* media_accept_of(voxgig_value* point);
+// Every response type a point declares, in model order, as a list.
+voxgig_value* media_declared(voxgig_value* point);
+// The declared type a call names, in its declared spelling; NULL when undeclared.
+const char* media_chosen(voxgig_value* point, const char* accept);
 bool media_is_raw_request(voxgig_value* point);
 bool media_is_json_request(voxgig_value* point);
 void media_headers(voxgig_value* point, voxgig_value* headers);
@@ -769,6 +789,9 @@ voxgig_value* fopt_list(voxgig_value* options, const char* key); // List or Nova
 // Injectable clock/sleep read from options; call these directly.
 int64_t fopt_now_call(voxgig_value* options);       // now()
 void fopt_sleep_call(voxgig_value* options, int64_t ms);
+// Sleeps as fopt_sleep_call does, polling fetchdef's signal; true once it is
+// cancelled.
+bool fwait(voxgig_value* options, voxgig_value* fetchdef, int64_t ms);
 voxgig_value* fheader_get(voxgig_value* headers, const char* name); // Noval if none
 void fheader_set_default(voxgig_value* headers, const char* name, const char* value);
 bool fres_status(voxgig_value* res, int64_t* out);

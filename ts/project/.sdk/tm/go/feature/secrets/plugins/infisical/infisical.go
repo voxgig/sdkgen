@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (go/plugins/infisical/infisical.go)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (go/plugins/infisical/infisical.go)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // The infisical plugin: Infisical. Needs HTTPS. A port of
 // typescript/plugins/infisical.ts.
@@ -24,6 +24,7 @@ type Provider struct {
 	Project      string
 	Environment  string
 	Path         string
+	Refuse       sekreto.Refuse
 	// A configured token is kept forever; a universal-auth token carries
 	// expiresIn and is renewed shortly before it runs out.
 	livetoken string
@@ -47,7 +48,7 @@ func (provider *Provider) login(addr string) (string, error) {
 	}{ClientID: provider.ClientID, ClientSecret: provider.ClientSecret})
 
 	status, body, err := httpjson.Call(http.MethodPost, addr+"/api/v1/auth/universal-auth/login",
-		map[string]string{"content-type": "application/json"}, string(payload))
+		map[string]string{"content-type": "application/json"}, string(payload), provider.Refuse)
 	if nil != err {
 		return "", err
 	}
@@ -105,7 +106,7 @@ func (provider *Provider) Lookup(name string) (string, bool, error) {
 		"&secretPath=" + httpjson.Escape(path)
 
 	status, body, err := httpjson.Get(target,
-		map[string]string{"authorization": "Bearer " + provider.livetoken})
+		map[string]string{"authorization": "Bearer " + provider.livetoken}, provider.Refuse)
 	if nil != err {
 		return "", false, err
 	}
@@ -140,5 +141,6 @@ var Plugin = sekreto.ProviderPlugin("infisical", func(spec *sekreto.ProviderSpec
 		Project:      spec.Project,
 		Environment:  spec.Environment,
 		Path:         spec.Path,
+		Refuse:       spec.Refuse,
 	}, nil
 })

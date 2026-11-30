@@ -175,8 +175,8 @@ defmodule ProjectName.Utility do
     end
   end
 
-  # The derived clean block: a struct node so it lives in options.__derived__
-  # and its `values` stays MUTABLE after make_options - features register
+  # The clean registry: a struct node held on the context as `cleancfg`, whose
+  # `values` stays MUTABLE after make_options - features register
   # what they resolve later.
   def make_clean_config(cleanopts) do
     o = fn k -> if S.ismap(cleanopts), do: S.getprop(cleanopts, k), else: nil end
@@ -192,14 +192,13 @@ defmodule ProjectName.Utility do
     ])
   end
 
-  # A context without options (make_error accepts a bare one) still masks by
-  # the schema defaults.
+  # A context without a registry (make_error accepts a bare one) still masks
+  # by the schema defaults.
   defp clean_config(ctx) do
-    options = if S.ismap(ctx), do: S.getprop(ctx, "options"), else: nil
-    derived = if S.ismap(options), do: S.getpath(options, "__derived__.clean"), else: nil
+    cfg = if S.ismap(ctx), do: S.getprop(ctx, "cleancfg"), else: nil
 
-    if S.ismap(derived) do
-      derived
+    if S.ismap(cfg) do
+      cfg
     else
       make_clean_config(S.getprop(ProjectName.Schema.optspec(), "clean"))
     end
@@ -393,7 +392,8 @@ defmodule ProjectName.Utility do
 
     answered =
       if response != nil and binary_response?(point, type) do
-        [%{live: live.([S.getprop(response, "body")]), type: if(type == "", do: nil, else: type), sized: false}]
+        text = S.getprop(S.getprop(ctx, "result"), "text")
+        [%{live: live.([S.getprop(response, "body"), text]), type: if(type == "", do: nil, else: type), sized: false}]
       else
         []
       end
@@ -785,6 +785,8 @@ defmodule ProjectName.Utility do
     co = S.getprop(config, "options")
     cfgopts = if S.ismap(co), do: co, else: S.jm([])
 
+    feature_defaults(opts0, S.getprop(config, "feature"))
+
     # THE OPTION SPEC IS GENERATED, NOT WRITTEN HERE.
     #
     # `ProjectName.Schema.optspec/0` is built from the model:
@@ -807,7 +809,7 @@ defmodule ProjectName.Utility do
     end)
 
     cleancfg = make_clean_config(cleanraw)
-    cleanctx = S.jm(["options", S.jm(["__derived__", S.jm(["clean", cleancfg])])])
+    cleanctx = S.jm(["cleancfg", cleancfg])
 
     clean_add_sensitive(cleanctx, secret_scan(opts0, ["clean"]))
 
@@ -892,52 +894,49 @@ defmodule ProjectName.Utility do
       end
     end
 
-    # Resolve the feature add-order: an explicit list order (above) wins;
-    # otherwise order the map test-first, then the remaining names sorted, so
-    # the outcome is deterministic and `test` is always the base transport.
-    feature_order =
-      case explicit_order do
-        nil ->
-          fmap = S.getprop(opts, "feature")
-          fmap = if S.ismap(fmap), do: fmap, else: S.jm([])
-          names = S.keysof(fmap)
+    # Resolve the feature add-order: an explicit list order (above) wins, and
+    # the names it leaves out follow it test-first, then sorted, so the outcome
+    # is deterministic and `test` is the base transport of a map.
+    given = explicit_order || []
+    fmap = S.getprop(opts, "feature")
+    fmap = if S.ismap(fmap), do: fmap, else: S.jm([])
+    names = Enum.reject(S.keysof(fmap), &(&1 in given))
 
-          names =
-            if Enum.member?(names, "test") do
-              ["test" | Enum.reject(names, &(&1 == "test"))]
-            else
-              names
-            end
-
-          # Station special case, mirroring test's: its transport wrap must
-          # sit immediately outside the base transport (inside every other
-          # transport wrap), so map-form activation hoists it to just after
-          # test - or first, when no test entry exists. Without this the
-          # sorted default would init station last and wrap OUTSIDE the
-          # recording features, turning its wire-truth events into fiction.
-          if Enum.member?(names, "station") do
-            rest = Enum.reject(names, &(&1 == "station"))
-
-            at =
-              case Enum.find_index(rest, &(&1 == "test")) do
-                nil -> 0
-                ti -> ti + 1
-              end
-
-            List.insert_at(rest, at, "station")
-          else
-            names
-          end
-
-        list ->
-          list
+    names =
+      if Enum.member?(names, "test") do
+        ["test" | Enum.reject(names, &(&1 == "test"))]
+      else
+        names
       end
 
-    derived = S.jm(["clean", cleancfg, "featureorder", S.jt(feature_order)])
+    # Station special case, mirroring test's: its transport wrap must sit
+    # immediately outside the base transport, inside every other transport
+    # wrap, so map-form activation hoists it to just after test.
+    rest =
+      if Enum.member?(names, "station") do
+        others = Enum.reject(names, &(&1 == "station"))
+
+        at =
+          case Enum.find_index(others, &(&1 == "test")) do
+            nil -> 0
+            ti -> ti + 1
+          end
+
+        List.insert_at(others, at, "station")
+      else
+        names
+      end
+
+    feature_order = given ++ rest
+
+    derived = S.jm(["featureorder", S.jt(feature_order)])
     S.setprop(opts, "__derived__", derived)
 
+    # Beside the options, not in them: options_map hands them to callers.
+    S.setprop(ctx, "cleancfg", cleancfg)
+
     # Again over the merged result: the config's own defaults can carry one.
-    clean_add_sensitive(S.jm(["options", opts]), secret_scan(opts, ["clean", "__derived__"]))
+    clean_add_sensitive(cleanctx, secret_scan(opts, ["clean", "__derived__"]))
 
     opts
   end
@@ -947,6 +946,34 @@ defmodule ProjectName.Utility do
   # make every setting of that feature a secret. Entity blocks hold entity
   # settings and seeded records, never a credential, so they are skipped, and
   # so are rbac's rules, keyed by entity and operation names.
+  # The model's options for a feature sit beneath the caller's, key by key: a
+  # key the caller sets replaces the default whole, so a list is never merged.
+  defp feature_defaults(opts, cfgfeature) do
+    given = S.getprop(opts, "feature")
+
+    if S.ismap(cfgfeature) and (given == nil or S.ismap(given)) do
+      out = S.jm([])
+      if S.ismap(given), do: Enum.each(H.entries(given), fn {k, v} -> S.setprop(out, k, v) end)
+
+      Enum.each(S.keysof(cfgfeature), fn name ->
+        dflt = S.getprop(S.getprop(cfgfeature, name), "options")
+        fopts = S.getprop(out, name)
+        wanted = if fopts == nil, do: S.getprop(dflt, "active") == true, else: S.ismap(fopts)
+
+        if S.ismap(dflt) and wanted do
+          merged = S.clone(dflt)
+
+          if S.ismap(fopts),
+            do: Enum.each(H.entries(fopts), fn {k, v} -> S.setprop(merged, k, v) end)
+
+          S.setprop(out, name, merged)
+        end
+      end)
+
+      S.setprop(opts, "feature", out)
+    end
+  end
+
   defp secret_scan(opts, names) do
     out = S.jm([])
 
@@ -1184,8 +1211,34 @@ defmodule ProjectName.Utility do
               do: S.getprop(reqselector, "$action"),
               else: nil
 
+          acting =
+            if unmatched_action != nil,
+              do:
+                Enum.filter(
+                  Enum.map(0..(npoints - 1), &S.getelem(points, &1)),
+                  &(S.getprop(H.to_map(S.getprop(&1, "select")), "$action") == unmatched_action)
+                ),
+              else: []
+
+          missing =
+            acting
+            |> Enum.flat_map(fn cand ->
+              exist = S.getprop(H.to_map(S.getprop(cand, "select")), "exist")
+              n = if S.islist(exist), do: S.size(exist), else: 0
+              if n == 0, do: [], else: Enum.map(0..(n - 1), &S.getelem(exist, &1))
+            end)
+            |> Enum.map(fn ek -> if is_binary(ek), do: ek, else: S.stringify(ek) end)
+            |> Enum.filter(&(S.getprop(reqselector, &1) == nil and S.getprop(selector, &1) == nil))
+            |> Enum.uniq()
+
           err =
             cond do
+              acting != [] ->
+                Context.make_error(ctx, "point_no_match",
+                  "Operation \"" <> opname <> "\" action \"" <> S.stringify(unmatched_action) <>
+                    "\" has no endpoint whose required fields are all given (missing: " <>
+                    Enum.join(missing, ", ") <> ").")
+
               # A request naming an action reaches the fallback only because
               # that action's own point failed its exist test, so it is
               # unbuildable whatever we pick. Refuse it BEFORE the guard
@@ -1278,6 +1331,7 @@ defmodule ProjectName.Utility do
         S.setprop(spec, "params", prepare_params(ctx))
         S.setprop(spec, "query", prepare_query(ctx))
         S.setprop(spec, "headers", prepare_headers(ctx))
+        accerr = choose_accept(ctx, point, spec)
 
         if S.getprop(point, "kind") == "graphql" do
           # GraphQL addresses one endpoint: no path parts, no query string,
@@ -1298,10 +1352,10 @@ defmodule ProjectName.Utility do
 
         body = S.getprop(spec, "body")
 
-        if H.is_error(body) do
-          {nil, body}
-        else
-          finish_spec(ctx, spec)
+        cond do
+          accerr != nil -> {nil, accerr}
+          H.is_error(body) -> {nil, body}
+          true -> finish_spec(ctx, spec)
         end
       end
     end
@@ -1363,7 +1417,19 @@ defmodule ProjectName.Utility do
 
           S.setprop(spec, "step", "prerequest")
           url = H.or_(S.getprop(fetchdef, "url"), "")
-          {fetched, fetch_err} = fetcher(ctx, url, fetchdef)
+          signal = S.getprop(ctrl, "signal")
+
+          {fetched, fetch_err} =
+            if ProjectName.Feature.cancelled?(signal),
+              do: ProjectName.Feature.aborted(ctx),
+              else: fetcher(ctx, url, fetchdef)
+
+          # The transport runs to its end: a request whose signal cancelled
+          # meanwhile is cancelled, whatever the transport returned for it.
+          fetch_err =
+            if ProjectName.Feature.cancelled?(signal),
+              do: Context.make_error(ctx, "request_aborted", "request aborted"),
+              else: fetch_err
 
           response2 =
             cond do
@@ -1623,6 +1689,9 @@ defmodule ProjectName.Utility do
             "headers", S.getprop(spec, "headers")
           ])
 
+        signal = S.getprop(S.getprop(ctx, "ctrl"), "signal")
+        if is_function(signal, 0), do: S.setprop(fetchdef, "signal", signal)
+
         body = S.getprop(spec, "body")
         scalar = is_binary(body) or is_number(body) or is_boolean(body)
 
@@ -1808,7 +1877,7 @@ defmodule ProjectName.Utility do
   # {name, wire, val}: the name it travels under and the value this call
   # passes in its match or else its data. Unlike a path parameter, the
   # entity's stored match and data never supply one.
-  defp call_args(ctx, kind) do
+  def call_args(ctx, kind) do
     point = S.getprop(ctx, "point")
     defs = if point != nil, do: S.getpath(point, "args." <> kind), else: nil
 
@@ -1870,6 +1939,50 @@ defmodule ProjectName.Utility do
   # A response whose body is bytes: by the model, or by the type it declares.
   def binary_response?(point, type) do
     S.getprop(S.getprop(point, "response"), "binary") == true or not text_media?(type)
+  end
+
+  # Every response type a point declares, in model order.
+  def declared_media(point) do
+    res = S.getprop(point, "response")
+    alts = S.getprop(res, "alternatives")
+    n = if S.islist(alts), do: S.size(alts), else: 0
+    others = if n == 0, do: [], else: Enum.map(0..(n - 1), &S.getprop(S.getelem(alts, &1), "media"))
+    Enum.filter([S.getprop(res, "media") | others], &(is_binary(&1) and &1 != ""))
+  end
+
+  # The declared type a call names with ctrl.accept, in its declared spelling.
+  def chosen_media(point, accept) do
+    want = String.downcase(String.trim(to_string(accept)))
+    Enum.find(declared_media(point), &(String.downcase(&1) == want))
+  end
+
+  # A call's accept names one declared response type, and wins over the
+  # client's; an undeclared one is the call's error.
+  defp choose_accept(ctx, point, spec) do
+    want = S.getprop(S.getprop(ctx, "ctrl"), "accept")
+    accept = if want == nil, do: nil, else: chosen_media(point, want)
+
+    cond do
+      want == nil ->
+        nil
+
+      accept != nil ->
+        headers = S.getprop(spec, "headers")
+
+        for {key, _} <- H.entries(headers), String.downcase(to_string(key)) == "accept",
+            do: S.delprop(headers, key)
+
+        S.setprop(headers, "accept", accept)
+        nil
+
+      true ->
+        declared = Enum.join(declared_media(point), ", ")
+
+        Context.make_error(ctx, "spec_accept_undeclared",
+          "Accept \"" <> to_string(want) <> "\" is not a response type operation \"" <>
+            H.str_or(S.getprop(S.getprop(ctx, "op"), "name"), "") <> "\" declares (declared: " <>
+            if(declared == "", do: "none", else: declared) <> ").")
+    end
   end
 
   # The declared JSON type alone, else every declared type in the model's
@@ -2522,6 +2635,7 @@ defmodule ProjectName.Utility do
       jf = S.getprop(response, "json_func")
       body = S.getprop(response, "body")
       if jf != nil and body != nil and S.isfunc(jf), do: S.setprop(result, "body", jf.())
+      if is_binary(body), do: S.setprop(result, "text", body)
 
       if S.getprop(response, "unreadable") == true do
         spec = S.getprop(ctx, "spec")
@@ -2737,11 +2851,24 @@ defmodule ProjectName.Utility do
         sys_fetch = S.getpath(options, "system.fetch")
 
         cond do
-          sys_fetch == nil -> getonly_refusal(ctx, fullurl, fetchdef) || follow_redirects(ctx, fullurl, fetchdef, 0)
+          sys_fetch == nil ->
+            case tls_trust(options) do
+              {:error, msg} -> {nil, Context.make_error(ctx, "fetch_tls", msg)}
+              trust -> getonly_refusal(ctx, fullurl, fetchdef) || follow_redirects(ctx, fullurl, fetchdef, 0, trust)
+            end
+
           S.isfunc(sys_fetch) -> sys_fetch.(fullurl, fetchdef)
           true -> {nil, Context.make_error(ctx, "fetch_invalid", "system.fetch is not a valid function")}
         end
       end
+    end
+  end
+
+  # The guard's refusal of a request the secrets feature's providers send, or nil.
+  def getonly_error(ctx, method, url) do
+    case getonly_refusal(ctx, url, S.jm(["method", method])) do
+      {nil, err} -> err
+      nil -> nil
     end
   end
 
@@ -2772,12 +2899,162 @@ defmodule ProjectName.Utility do
   # instead, where :httpc followed: each hop passes the GET-only guard; past
   # @redirect_max hops, or where a body would go to another origin, the 3xx
   # is the answer.
-  defp follow_redirects(ctx, url, fetchdef, hops) do
-    {res, err} = default_http_fetch(url, fetchdef)
+  defp follow_redirects(ctx, url, fetchdef, hops, trust) do
+    {res, err} = default_http_fetch(url, fetchdef, trust)
 
     case next_hop(ctx, url, fetchdef, res, err, hops) do
       nil -> {res, err}
-      {next, nextdef} -> getonly_refusal(ctx, next, nextdef) || follow_redirects(ctx, next, nextdef, hops + 1)
+      {next, nextdef} -> getonly_refusal(ctx, next, nextdef) || follow_redirects(ctx, next, nextdef, hops + 1, trust)
+    end
+  end
+
+  # The tls option: a SHA-256 pin, bare or colon-paired, and a PEM trusted as
+  # the authority. Empty is unset: nil for neither.
+  defp tls_trust(options) do
+    text = fn key ->
+      case S.getpath(options, "tls." <> key) do
+        v when is_binary(v) -> String.trim(v)
+        _ -> ""
+      end
+    end
+
+    fingerprint = text.("fingerprint")
+    ca = text.("ca")
+    pin = fingerprint |> String.downcase() |> String.replace_prefix("sha256:", "") |> String.replace(":", "")
+
+    cond do
+      fingerprint == "" and ca == "" -> nil
+      fingerprint != "" and not Regex.match?(~r/^[0-9a-f]{64}$/, pin) ->
+        {:error, "tls.fingerprint is not a SHA-256 fingerprint of 64 hex digits"}
+      true -> %{pin: if(fingerprint == "", do: nil, else: Base.decode16!(pin, case: :lower)), ca: ca}
+    end
+  end
+
+  # A certificate's validity against the clock, read off its own fields:
+  # public_key's path validation is not asked about a self-signed peer.
+  defp cert_in_date?({:OTPCertificate, tbs, _, _}) do
+    {:Validity, not_before, not_after} = elem(tbs, 5)
+    now = :calendar.datetime_to_gregorian_seconds(:calendar.universal_time())
+    asn1_seconds(not_before) <= now and now <= asn1_seconds(not_after)
+  end
+
+  defp asn1_seconds({kind, chars}) do
+    text = List.to_string(chars)
+
+    {year, rest} =
+      case kind do
+        :utcTime ->
+          {yy, rest} = String.split_at(text, 2)
+          yy = String.to_integer(yy)
+          {if(yy < 50, do: 2000 + yy, else: 1900 + yy), rest}
+
+        :generalTime ->
+          {yyyy, rest} = String.split_at(text, 4)
+          {String.to_integer(yyyy), rest}
+      end
+
+    <<mo::binary-2, d::binary-2, h::binary-2, mi::binary-2, tail::binary>> = rest
+    sec = case tail do
+      <<ss::binary-2, _::binary>> -> String.to_integer(ss)
+      _ -> 0
+    end
+
+    :calendar.datetime_to_gregorian_seconds(
+      {{year, String.to_integer(mo), String.to_integer(d)}, {String.to_integer(h), String.to_integer(mi), sec}}
+    )
+  end
+
+  # :httpc takes no pin, so the certificate is read first by a handshake
+  # that sends nothing (verified against the ca where one is given) and
+  # compared with the pin; the request's own handshake then trusts exactly
+  # that certificate, and verifies the chain, the name and the dates.
+  defp tls_options(fullurl, trust, bound) do
+    uri = URI.parse(fullurl)
+    host = String.to_charlist(uri.host)
+    address = :inet.parse_address(host)
+    address? = match?({:ok, _}, address)
+
+    match = [match_fun: :public_key.pkix_verify_hostname_match_fun(:https)]
+
+    common = [
+      server_name_indication: if(address?, do: :disable, else: host),
+      customize_hostname_check: match
+    ]
+
+    # The name the certificate must carry: the address, where the host is one,
+    # which Erlang's own check leaves out once SNI is off.
+    reference = if address?, do: [ip: elem(address, 1)], else: [dns_id: host]
+
+    authority =
+      for {:Certificate, der, _} <- :public_key.pem_decode(trust.ca), do: der
+
+    anchored = fn anchors ->
+      fn chain ->
+        case Enum.find(chain, &(&1 in anchors)) do
+          nil -> :unknown_ca
+          der -> {:trusted_ca, der}
+        end
+      end
+    end
+
+    # Erlang refuses a self-signed peer outright, anchor or not, and asks
+    # nothing more about it: one that is an anchor itself is accepted once its
+    # dates and its name pass, since the usual checks never reach it.
+    trusted = fn anchors ->
+      named = fn cert -> :public_key.pkix_verify_hostname(cert, reference, match) end
+
+      {fn cert, event, state ->
+         case event do
+           {:bad_cert, :selfsigned_peer} ->
+             cond do
+               :public_key.pkix_encode(:OTPCertificate, cert, :otp) not in anchors -> {:fail, event}
+               not cert_in_date?(cert) -> {:fail, {:bad_cert, :cert_expired}}
+               not named.(cert) -> {:fail, {:bad_cert, :hostname_check_failed}}
+               true -> {:valid, state}
+             end
+
+           {:bad_cert, _} -> {:fail, event}
+           {:extension, _} -> {:unknown, state}
+           :valid -> {:valid, state}
+           :valid_peer -> if named.(cert), do: {:valid, state}, else: {:fail, {:bad_cert, :hostname_check_failed}}
+         end
+       end, []}
+    end
+
+    verified = fn anchors ->
+      [verify: :verify_peer, cacerts: anchors, partial_chain: anchored.(anchors), verify_fun: trusted.(anchors)] ++
+        common
+    end
+
+    cond do
+      trust.ca != "" and authority == [] ->
+        {:error, "tls.ca holds no PEM certificate"}
+
+      trust.pin == nil ->
+        {:ok, verified.(authority)}
+
+      true ->
+        seen =
+          if authority == [], do: [verify: :verify_none] ++ common, else: verified.(authority)
+
+        case :ssl.connect(host, uri.port || 443, seen, if(is_number(bound) and bound > 0, do: trunc(bound), else: 30_000)) do
+          {:ok, socket} ->
+            peer = :ssl.peercert(socket)
+            :ssl.close(socket)
+
+            case peer do
+              {:ok, der} ->
+                if :crypto.hash(:sha256, der) == trust.pin,
+                  do: {:ok, verified.([der])},
+                  else: {:error, "the server's certificate is not the one tls.fingerprint names"}
+
+              _ ->
+                {:error, "the server presented no certificate"}
+            end
+
+          {:error, reason} ->
+            {:error, "TLS with #{uri.host} failed: #{inspect(reason)}"}
+        end
     end
   end
 
@@ -2845,9 +3122,59 @@ defmodule ProjectName.Utility do
     String.downcase(to_string(name)) in @credential_headers or clean_secret(ctx, name, value) == true
   end
 
-  defp default_http_fetch(fullurl, fetchdef) do
+  # Verification is on whatever the runtime's default: OTP before 26 sent an
+  # https request unverified unless told otherwise, so the system store is
+  # named where the runtime can read it (OTP 25 and later).
+  defp default_tls(fullurl) do
+    host = String.to_charlist(URI.parse(fullurl).host)
+    address? = match?({:ok, _}, :inet.parse_address(host))
+
+    try do
+      [
+        verify: :verify_peer,
+        cacerts: :public_key.cacerts_get(),
+        depth: 3,
+        server_name_indication: if(address?, do: :disable, else: host),
+        customize_hostname_check: [match_fun: :public_key.pkix_verify_hostname_match_fun(:https)]
+      ]
+    rescue
+      UndefinedFunctionError -> nil
+    end
+  end
+
+  defp default_http_fetch(fullurl, fetchdef, trust) do
     Application.ensure_all_started(:inets)
     Application.ensure_all_started(:ssl)
+
+    tls =
+      cond do
+        not String.starts_with?(String.downcase(fullurl), "https:") -> {:ok, nil}
+        trust != nil -> tls_options(fullurl, trust, S.getprop(fetchdef, "timeout"))
+        true -> {:ok, default_tls(fullurl)}
+      end
+
+    case tls do
+      {:error, msg} -> {nil, msg}
+      {:ok, ssl} -> send_once(fullurl, fetchdef, ssl, httpc_profile(trust))
+    end
+  end
+
+  # httpc pools connections by host and port alone, so a trust of the
+  # client's own gets a profile of its own: a connection another trust (or
+  # none) opened is never reused under it, nor its under theirs.
+  defp httpc_profile(nil), do: :default
+
+  defp httpc_profile(trust) do
+    name = String.to_atom("projectname_tls_" <> Integer.to_string(:erlang.phash2({trust.pin, trust.ca})))
+
+    case :inets.start(:httpc, profile: name) do
+      {:ok, _} -> name
+      {:error, {:already_started, _}} -> name
+      _ -> name
+    end
+  end
+
+  defp send_once(fullurl, fetchdef, ssl, profile) do
 
     method =
       H.or_(S.getprop(fetchdef, "method"), "GET") |> to_string() |> String.downcase() |> String.to_atom()
@@ -2896,7 +3223,14 @@ defmodule ProjectName.Utility do
     # A 3xx rides back as a normal response: follow_redirects decides the
     # next request, and a `redirect: "manual"` annotation (set by the station
     # feature when a hosts egress policy is active) makes the 3xx the answer.
-    case :httpc.request(method, request, [autoredirect: false], body_format: :binary) do
+    # A bound in milliseconds, for a caller beneath the timeout feature.
+    bound = S.getprop(fetchdef, "timeout")
+    httpopts =
+      [autoredirect: false] ++
+        if(is_number(bound) and bound > 0, do: [timeout: trunc(bound)], else: []) ++
+        if ssl == nil, do: [], else: [ssl: ssl]
+
+    case :httpc.request(method, request, httpopts, [body_format: :binary], profile) do
       {:ok, {{_v, status, _reason}, resp_headers, resp_body}} ->
         rh =
           Enum.reduce(resp_headers, S.jm([]), fn {k, v}, acc ->

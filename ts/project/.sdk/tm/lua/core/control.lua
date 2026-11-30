@@ -15,7 +15,16 @@ function Control.new(opts)
   self.paging = opts.paging
   -- Set by an entity's binary handle: the slot and the direction its bytes move.
   self.transfer = opts.transfer
+  -- Cancels the request: a function of no arguments, true once cancelled.
+  self.signal = opts.signal
+  -- One of the point's declared response types, sent as Accept.
+  self.accept = opts.accept
   return self
+end
+
+
+function Control.cancelled(signal)
+  return type(signal) == "function" and signal() == true
 end
 
 

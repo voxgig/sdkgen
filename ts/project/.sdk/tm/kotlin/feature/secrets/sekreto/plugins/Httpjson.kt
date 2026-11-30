@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (kotlin/plugins/Httpjson.kt)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (kotlin/plugins/Httpjson.kt)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // The shared HTTP-JSON transport, and the child-process runner.
 //
@@ -14,6 +14,7 @@
 package KOTLINPACKAGE.feature.secrets.sekreto.plugins
 
 import KOTLINPACKAGE.feature.secrets.sekreto.Json
+import KOTLINPACKAGE.feature.secrets.sekreto.Refuse
 import KOTLINPACKAGE.feature.secrets.sekreto.SekretoError
 
 import java.io.ByteArrayOutputStream
@@ -127,7 +128,10 @@ internal fun fetchjson(
     url: String,
     headers: Map<String, String> = emptyMap(),
     body: String? = null,
+    refuse: Refuse? = null,
 ): Answer {
+    refuse?.refuse(method, url)?.let { throw it }
+
     val builder = HttpRequest.newBuilder()
         .uri(URI.create(url))
         .timeout(TIMEOUT)

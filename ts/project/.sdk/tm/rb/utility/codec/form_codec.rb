@@ -31,7 +31,7 @@ module ProjectNameUtilities
   end
 
   EncodeForm = ->(ctx, data, lifted) {
-    body = VoxgigStruct.getprop(ctx.point, "body")
+    body = ProjectNameStruct.getprop(ctx.point, "body")
     pairs = []
 
     ProjectNameUtilities.body_items(body, data, lifted).each do |item|
@@ -41,7 +41,7 @@ module ProjectNameUtilities
         ProjectNameUtilities.form_escape(value)
     end
 
-    media = VoxgigStruct.getprop(body, "media")
+    media = ProjectNameStruct.getprop(body, "media")
     { "type" => media.is_a?(String) && !media.empty? ? media : FORM_MEDIA, "body" => pairs.join("&") }
   }
 end

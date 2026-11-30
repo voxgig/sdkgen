@@ -184,8 +184,13 @@ class EntyClass
 
         // The pipeline runs as the caller iterates, so its errors leave
         // through the same catch path as an operation's.
+        $predone = false;
         try {
             $failed = $this->_stream_steps($ctx);
+            if ($failed === null) {
+                $predone = true;
+                ($utility->feature_hook)($ctx, "PreDone");
+            }
             $result = $ctx->result;
 
             // Inbound: prefer the streaming feature's incremental generator;
@@ -234,10 +239,14 @@ class EntyClass
             if ($err !== null) {
                 throw $err;
             }
+        } finally {
+            if (!$predone) {
+                $this->_late_done($ctx);
+            }
         }
     }
 
-    // The steps an operation runs, with their hooks; the first that fails
+    // The steps before PreDone, with their hooks; the first that fails
     // hands back its error.
     private function _stream_steps($ctx): mixed
     {
@@ -278,7 +287,6 @@ class EntyClass
             return $err;
         }
 
-        ($utility->feature_hook)($ctx, "PreDone");
         return null;
     }
 
@@ -297,9 +305,10 @@ class EntyClass
     private function _run_op($ctx, callable $post_done): mixed
     {
         $utility = $this->_utility;
+        $predone = false;
 
         try {
-            return $this->_run_steps($ctx, $post_done);
+            return $this->_run_steps($ctx, $post_done, $predone);
         } catch (\Throwable $err) {
             // What a hook throws here must not escape the cleaning below.
             try {
@@ -315,6 +324,25 @@ class EntyClass
                 throw $err;
             }
             return null;
+        } finally {
+            // A refusal, a failed step or a throw left before PreDone.
+            if (!$predone) {
+                $this->_late_done($ctx);
+            }
+        }
+    }
+
+    // PreDone on an exit that left before it. What the hook throws leaves
+    // cleaned, in place of the error already on its way out.
+    private function _late_done($ctx): void
+    {
+        try {
+            ($this->_utility->feature_hook)($ctx, "PreDone");
+        } catch (\Throwable $hookerr) {
+            $err = $this->_unexpected($ctx, $hookerr);
+            if ($err !== null) {
+                throw $err;
+            }
         }
     }
 
@@ -328,7 +356,7 @@ class EntyClass
         return $ctx->ctrl->throw_err === false ? null : $cleaned;
     }
 
-    private function _run_steps($ctx, callable $post_done): mixed
+    private function _run_steps($ctx, callable $post_done, bool &$predone): mixed
     {
         $utility = $this->_utility;
 
@@ -372,6 +400,7 @@ class EntyClass
             return ($utility->make_error)($ctx, $err);
         }
 
+        $predone = true;
         // #PreDone-Hook
 
         $post_done();

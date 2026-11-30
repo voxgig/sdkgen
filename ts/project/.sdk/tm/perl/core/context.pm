@@ -48,6 +48,9 @@ sub new {
     $self->{ctrl}{actor} = $ctrl_raw->{actor} if exists $ctrl_raw->{actor};
     $self->{ctrl}{paging} = $ctrl_raw->{paging} if Voxgig::Struct::ismap($ctrl_raw->{paging});
     $self->{ctrl}{transfer} = $ctrl_raw->{transfer} if Voxgig::Struct::ismap($ctrl_raw->{transfer});
+    $self->{ctrl}{signal} = $ctrl_raw->{signal} if ref $ctrl_raw->{signal} eq 'CODE';
+    $self->{ctrl}{accept} = $ctrl_raw->{accept}
+      if defined $ctrl_raw->{accept} && !ref $ctrl_raw->{accept};
   }
   elsif ($basectx && $basectx->{ctrl}
       && !defined ProjectNameHelpers::get_ctx_prop($ctxmap, 'opname')) {
@@ -65,6 +68,9 @@ sub new {
 
   my $o = $gcp->($ctxmap, 'options');
   $self->{options} = Voxgig::Struct::ismap($o) ? $o : ($basectx ? $basectx->{options} : undef);
+
+  # The clean registry, beside the options rather than in them.
+  $self->{cleancfg} = $gcp->($ctxmap, 'cleancfg') // ($basectx ? $basectx->{cleancfg} : undef);
 
   my $e = $gcp->($ctxmap, 'entity');
   $self->{entity} = defined $e ? $e : ($basectx ? $basectx->{entity} : undef);

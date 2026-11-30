@@ -85,6 +85,7 @@ abstract class EntityBase(nm: String, clientIn: SdkClient, entoptsIn: MutableMap
 
   protected fun runOp(ctx: Context, postDone: () -> Unit): Any? {
     val utility = this.utility
+    var predone = false
 
     try {
 // #PrePoint-Hook
@@ -112,6 +113,7 @@ abstract class EntityBase(nm: String, clientIn: SdkClient, entoptsIn: MutableMap
       val result = utility.makeResult(ctx)
       ctx.out["result"] = result
 
+      predone = true
 // #PreDone-Hook
 
       postDone()
@@ -138,6 +140,23 @@ abstract class EntityBase(nm: String, clientIn: SdkClient, entoptsIn: MutableMap
       return out
     } catch (err: RuntimeException) {
       return unexpected(ctx, err)
+    } finally {
+      // A refusal, a failed step or a throw left before PreDone.
+      if (!predone) {
+        lateDone(ctx)
+      }
+    }
+  }
+
+  // PreDone on an exit that left before it. What the hook throws leaves
+  // cleaned, in place of the error already on its way out.
+  private fun lateDone(ctx: Context) {
+    try {
+      this.utility.featureHook(ctx, "PreDone")
+    } catch (err: RuntimeException) {
+      if (ctx.ctrl.throwing != false) {
+        throw cleanError(ctx, err)
+      }
     }
   }
 

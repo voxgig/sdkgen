@@ -133,6 +133,61 @@ describe('feature:retry', () => {
     strictEqual(res.ok, true)
     strictEqual(clock.time, 2000, 'waited the Retry-After of 2 seconds')
   })
+
+  test('an empty statuses list retries no status', async () => {
+    const { server, calls } = recordingServer(() => makeResponse(503, {}))
+    const clock = makeClock()
+    const h = makeClient({
+      features: [{ name: 'retry', options: { retries: 2, minDelay: 1, statuses: [], sleep: clock.sleep } }],
+      server,
+    })
+    const res = await h.op({ op: 'load' })
+    strictEqual(res.ok, false)
+    strictEqual(calls.length, 1, 'one request, no retry')
+    strictEqual(h.client._retry, undefined)
+  })
+
+  // RFC 9110: delay-seconds or an HTTP-date; anything else is the backoff (7).
+  const RETRY_AFTER: [string, number][] = [
+    ['', 7], ['-5', 7], ['0x10', 7], ['1e3', 7], ['nan', 7], ['1.5', 7], ['+1', 7],
+    ['0', 0], ['1', 30], [' 1 ', 30], ['007', 30],
+    ['Wed, 21 Oct 2015 07:28:00 GMT', 0],
+    ['Fri, 01 Jan 2100 00:00:00 GMT', 30],
+    ['Friday, 01-Jan-2100 00:00:00 GMT', 7],
+    ['Fri, 01 Jan 2100 00:00:00 UTC', 7],
+    ['Fri, 41 Jan 2100 00:00:00 GMT', 7],
+  ]
+
+  for (const [value, wait] of RETRY_AFTER) {
+    test('Retry-After ' + JSON.stringify(value) + ' waits ' + wait + ' ms', async () => {
+      const clock = makeClock()
+      const { server } = recordingServer((n) =>
+        1 === n ? makeResponse(503, {}, { 'Retry-After': value }) : makeResponse(200, {}))
+      const h = makeClient({
+        features: [{ name: 'retry', options:
+          { retries: 1, minDelay: 7, maxDelay: 30, jitter: false, sleep: clock.sleep } }],
+        server,
+      })
+      const res = await h.op({ op: 'load' })
+      strictEqual(res.ok, true)
+      strictEqual(h.client._retry.retries[0].wait, wait)
+    })
+  }
+
+  test('a Retry-After date in the future waits until that date', async () => {
+    const clock = makeClock()
+    const date = new Date(Date.now() + 5000).toUTCString()
+    const { server } = recordingServer((n) =>
+      1 === n ? makeResponse(503, {}, { 'Retry-After': date }) : makeResponse(200, {}))
+    const h = makeClient({
+      features: [{ name: 'retry', options:
+        { retries: 1, minDelay: 7, maxDelay: 60000, jitter: false, sleep: clock.sleep } }],
+      server,
+    })
+    await h.op({ op: 'load' })
+    const wait = h.client._retry.retries[0].wait
+    ok(3000 < wait && wait <= 5000, 'waited until the date: ' + wait)
+  })
 })
 
 
@@ -177,6 +232,32 @@ describe('feature:ratelimit', () => {
     await h.op({ op: 'load' }) // must wait for refill
     strictEqual(h.client._ratelimit.throttled, 1)
     ok(clock.time > 0, 'the third call waited for a token')
+  })
+
+  test('overlapping calls each reserve their own token', async () => {
+    const waits: number[] = []
+    const h = makeClient({
+      features: [{
+        name: 'ratelimit',
+        options: { rate: 4, burst: 1, now: () => 0, sleep: (ms: number) => { waits.push(ms) } },
+      }],
+    })
+    await Promise.all([1, 2, 3, 4].map(() => h.op({ op: 'load' })))
+    deepStrictEqual(waits, [250, 500, 750])
+    strictEqual(h.client._ratelimit.throttled, 3)
+    strictEqual(h.client._ratelimit.waitMs, 1500)
+  })
+
+  test('overlapping calls go out at the rate, on the real clock', async () => {
+    const sent: number[] = []
+    const { server } = recordingServer(() => {
+      sent.push(Date.now())
+      return makeResponse(200, {})
+    })
+    const h = makeClient({ features: [{ name: 'ratelimit', options: { rate: 20, burst: 1 } }], server })
+    await Promise.all([1, 2, 3, 4, 5, 6].map(() => h.op({ op: 'load' })))
+    strictEqual(sent.length, 6)
+    ok(240 <= sent[5] - sent[0], 'six calls at 20 a second span 250 ms: ' + (sent[5] - sent[0]))
   })
 })
 
@@ -366,6 +447,143 @@ describe('feature:cache', () => {
     strictEqual(b.ctx.response, sent[1])
     strictEqual(h.client._cache.bypass, 2)
   })
+
+  test('a request header selects its own entry, and no header value is in the key', async () => {
+    const rec = recordingServer()
+    const h = makeClient({
+      features: [{ name: 'cache', options: { ttl: 10000 } }],
+      server: rec.server,
+    })
+    await h.op({ op: 'load', path: '/w/1', headers: { 'x-tenant': 'tenant-a' } })
+    await h.op({ op: 'load', path: '/w/1', headers: { 'X-Tenant': 'tenant-b' } })
+    strictEqual(rec.calls.length, 2, 'a second tenant was served the first tenant\'s entry')
+    await h.op({ op: 'load', path: '/w/1', headers: { 'x-tenant': 'tenant-b' } })
+    strictEqual(rec.calls.length, 2, 'the same headers, whatever their case, share an entry')
+    await h.op({ op: 'load', path: '/w/1', headers: { authorization: 'Bearer one' } })
+    await h.op({ op: 'load', path: '/w/1', headers: { authorization: 'Bearer two' } })
+    strictEqual(rec.calls.length, 4, 'a second credential was served the first one\'s entry')
+
+    const keys = [...h.feature('cache')._store.keys()].join('\n')
+    for (const secret of ['tenant-a', 'tenant-b', 'Bearer', 'x-tenant', 'authorization']) {
+      ok(!keys.includes(secret), 'the key holds ' + secret + ':\n' + keys)
+    }
+  })
+
+  test('the header digest is keyed per client', async () => {
+    const one = makeClient({ features: [{ name: 'cache', options: { ttl: 10000 } }] })
+    const two = makeClient({ features: [{ name: 'cache', options: { ttl: 10000 } }] })
+    await one.op({ op: 'load', path: '/w', headers: { 'x-tenant': 'a' } })
+    await two.op({ op: 'load', path: '/w', headers: { 'x-tenant': 'a' } })
+    const [a] = [...one.feature('cache')._store.keys()]
+    const [b] = [...two.feature('cache')._store.keys()]
+    ok(a !== b, 'two clients digested the same headers to the same key: ' + a)
+  })
+
+  test('a write drops its own subtree and its parent listing, and nothing else', async () => {
+    const rec = recordingServer()
+    const h = makeClient({
+      features: [{ name: 'cache', options: { ttl: 10000 } }],
+      server: rec.server,
+    })
+    const paths = ['/w/1', '/w/1/part', '/w', '/w?page=2', '/w/2', '/other/1', '/']
+    for (const path of paths) {
+      await h.op({ op: 'load', path })
+    }
+    strictEqual(rec.calls.length, 7)
+    await h.op({ op: 'update', method: 'PUT', path: '/w/1' })
+    strictEqual(rec.calls.length, 8)
+    for (const path of paths) {
+      await h.op({ op: 'load', path })
+    }
+    strictEqual(rec.calls.length, 12, 'the item, its subtree and its list refetched; the sibling, ' +
+      'the other collection and the root stayed cached')
+    strictEqual(h.client._cache.hit, 3)
+  })
+
+  test('a write to a collection keeps a sibling collection and drops the root listing', async () => {
+    const rec = recordingServer()
+    const h = makeClient({
+      features: [{ name: 'cache', options: { ttl: 10000 } }],
+      server: rec.server,
+    })
+    const paths = ['/w', '/w?page=2', '/w/1', '/other', '/']
+    for (const path of paths) {
+      await h.op({ op: 'load', path })
+    }
+    await h.op({ op: 'create', path: '/w' })
+    for (const path of paths) {
+      await h.op({ op: 'load', path })
+    }
+    strictEqual(rec.calls.length, 5 + 1 + 4, 'only /other stayed cached')
+    strictEqual(h.client._cache.hit, 1)
+  })
+
+  test('a failed write still drops the collection', async () => {
+    const rec = recordingServer((n) => 2 === n ? makeResponse(500, {}) : makeResponse(200, { n }))
+    const h = makeClient({
+      features: [{ name: 'cache', options: { ttl: 10000 } }],
+      server: rec.server,
+    })
+    await h.op({ op: 'load', path: '/w/1' })
+    await h.op({ op: 'remove', path: '/w/1' })
+    await h.op({ op: 'load', path: '/w/1' })
+    strictEqual(rec.calls.length, 3)
+  })
+
+  test('Cache-Control no-store, private and no-cache are not stored', async () => {
+    for (const control of ['no-store', 'private', 'No-Cache', 'max-age=60, private']) {
+      const rec = recordingServer(() => makeResponse(200, { ok: true }, { 'Cache-Control': control }))
+      const h = makeClient({
+        features: [{ name: 'cache', options: { ttl: 10000 } }],
+        server: rec.server,
+      })
+      const a = await h.op({ op: 'load', path: '/w' })
+      await h.op({ op: 'load', path: '/w' })
+      strictEqual(a.ok, true)
+      strictEqual(rec.calls.length, 2, control + ' was stored')
+      strictEqual(h.client._cache.bypass, 2, control)
+    }
+  })
+
+  test('Cache-Control max-age caps the ttl, and never extends it', async () => {
+    const clock = makeClock()
+    const rec = recordingServer(() => makeResponse(200, { ok: true }, { 'cache-control': 'max-age=1' }))
+    const h = makeClient({
+      features: [{ name: 'cache', options: { ttl: 10000, now: clock.now } }],
+      server: rec.server,
+    })
+    await h.op({ op: 'load', path: '/w' })
+    clock.advance(500)
+    await h.op({ op: 'load', path: '/w' })
+    strictEqual(rec.calls.length, 1, 'served inside max-age')
+    clock.advance(600)
+    await h.op({ op: 'load', path: '/w' })
+    strictEqual(rec.calls.length, 2, 'max-age=1 expired before the ttl')
+
+    const long = recordingServer(() => makeResponse(200, { ok: true }, { 'cache-control': 'max-age=3600' }))
+    const l = makeClient({
+      features: [{ name: 'cache', options: { ttl: 1000, now: clock.now } }],
+      server: long.server,
+    })
+    await l.op({ op: 'load', path: '/w' })
+    clock.advance(1500)
+    await l.op({ op: 'load', path: '/w' })
+    strictEqual(long.calls.length, 2, 'max-age extended the configured ttl')
+  })
+
+  test('a URL path naming an Object.prototype member is an ordinary entry', async () => {
+    const rec = recordingServer()
+    const h = makeClient({
+      features: [{ name: 'cache', options: { ttl: 10000 } }],
+      server: rec.server,
+    })
+    for (const path of ['/__proto__', '/constructor', '/__proto__', '/constructor']) {
+      await h.op({ op: 'load', path })
+    }
+    strictEqual(rec.calls.length, 2)
+    strictEqual(({} as any).expiry, undefined)
+    strictEqual(({} as any).snapshot, undefined)
+  })
 })
 
 
@@ -467,6 +685,24 @@ describe('feature:cost', () => {
     strictEqual(actors['user:42'].amount, 2)
     strictEqual(actors['user:42'].calls, 2)
     strictEqual(actors['svc:sync'].amount, 1)
+  })
+
+  test('an actor named like a prototype member gets its own entry and touches nothing else', async () => {
+    const h = makeClient({ features: [{ name: 'cost', options: { unit: 1 } }] })
+    await h.op({ op: 'load', ctrl: { actor: '__proto__' } })
+    await h.op({ op: 'load', ctrl: { actor: 'constructor' } })
+    await h.op({ op: 'load', ctrl: { actor: 'toString' } })
+
+    const actors = h.client._cost.actors
+    deepStrictEqual(Object.keys(actors).sort(), ['__proto__', 'constructor', 'toString'])
+    strictEqual(actors['__proto__'].calls, 1)
+    strictEqual(actors['constructor'].amount, 1)
+    strictEqual(actors['toString'].calls, 1)
+    const fresh: any = {}
+    strictEqual(fresh.calls, undefined)
+    strictEqual(fresh.amount, undefined)
+    strictEqual((Object as any).calls, undefined)
+    strictEqual(JSON.parse(JSON.stringify(h.client._cost)).actors['__proto__'].calls, 1)
   })
 
   test('warns but continues once the budget is spent', async () => {
@@ -678,6 +914,17 @@ describe('feature:rbac', () => {
     strictEqual(res.ok, false)
     strictEqual(res.error.code, 'rbac_denied')
   })
+
+  test('a required permission named like a prototype member is not held by default', async () => {
+    for (const perm of ['constructor', 'toString', '__proto__']) {
+      const h = makeClient({
+        features: [{ name: 'rbac', options: { rules: { load: perm }, permissions: ['reader'] } }],
+      })
+      const res = await h.op({ op: 'load' })
+      strictEqual(res.ok, false, perm + ' was granted without being held')
+      strictEqual(res.error.code, 'rbac_denied')
+    }
+  })
 })
 
 
@@ -700,6 +947,24 @@ describe('feature:metrics', () => {
     strictEqual(m.ops['widget.load'].count, 2)
     strictEqual(m.ops['widget.list'].count, 1)
   })
+
+  test('the sink gets a copy of the counters once per operation', async () => {
+    const seen: any[] = []
+    const h = makeClient({
+      features: [
+        { name: 'netsim', options: { failTimes: 1, failStatus: 500 } },
+        { name: 'metrics', options: { sink: (m: any) => seen.push(m) } },
+      ],
+    })
+    await h.op({ op: 'load' })   // fails (500): PreDone, then PreUnexpected
+    await h.op({ op: 'list' })
+    strictEqual(seen.length, 2)
+    deepStrictEqual(seen.map((m) => m.total.count), [1, 2])
+    strictEqual(seen[0].total.err, 1)
+    strictEqual(seen[1].ops['widget.list'].ok, 1)
+    seen[1].total.count = 99
+    strictEqual(h.client._metrics.total.count, 2)
+  })
 })
 
 
@@ -720,6 +985,27 @@ describe('feature:telemetry', () => {
     const sent = rec.calls[0].fetchdef.headers
     strictEqual(sent['X-Trace-Id'], span.traceId)
     ok(/^00-.+-.+-01$/.test(sent['traceparent']))
+  })
+
+  // The patterns OpenTelemetry's W3C propagator accepts in a traceparent.
+  test('default ids are W3C trace context: random hex, never all zeros', async () => {
+    const h = makeClient({ features: [{ name: 'telemetry' }] })
+    for (let i = 0; i < 20; i++) await h.op({ op: 'load' })
+    const spans = h.client._telemetry.spans
+    for (const span of spans) {
+      ok(/^[0-9a-f]{32}$/.test(span.traceId) && !/^0+$/.test(span.traceId), span.traceId)
+      ok(/^[0-9a-f]{16}$/.test(span.spanId) && !/^0+$/.test(span.spanId), span.spanId)
+    }
+    strictEqual(new Set(spans.map((s: any) => s.traceId)).size, spans.length)
+  })
+
+  test('idgen still supplies the ids', async () => {
+    const h = makeClient({
+      features: [{ name: 'telemetry', options: { idgen: (kind: string) => kind + '-X' } }],
+    })
+    await h.op({ op: 'load' })
+    const span = h.client._telemetry.spans[0]
+    deepStrictEqual([span.traceId, span.spanId], ['trace-X', 'span-X'])
   })
 })
 
@@ -858,6 +1144,74 @@ describe('feature:paging', () => {
     strictEqual(ctrl.paging.hasMore, false)
   })
 
+  // The documented `while (ctrl.paging.hasMore)` loop, one request per page.
+  async function walk(reply: (n: number) => any, options?: any) {
+    let calls = 0
+    const rec = recordingServer(() => reply(++calls))
+    const h = makeClient({ features: [{ name: 'paging', options }], server: rec.server })
+    const ctrl: any = {}
+    await h.op({ op: 'list', path: '/widget', ctrl })
+    while (ctrl.paging.hasMore && rec.calls.length < 4) {
+      await h.op({ op: 'list', path: '/widget', ctrl })
+    }
+    return { urls: rec.calls.map((c: any) => c.url), ctrl }
+  }
+
+  test('a body next that is not a URL is sent back as the cursor', async () => {
+    const pages = ['c3', 'c6', null]
+    const { urls, ctrl } = await walk((n) => makeResponse(200, { items: [n], next: pages[n - 1] }))
+    deepStrictEqual(urls, [
+      'http://api.test/widget?page=1',
+      'http://api.test/widget?cursor=c3',
+      'http://api.test/widget?cursor=c6',
+    ])
+    strictEqual(ctrl.paging.hasMore, false)
+  })
+
+  test('a body next URL on the SDK origin builds the next request', async () => {
+    const pages = [
+      'HTTP://api.test/v2/widget?cursor=c%2F3&limit=3',
+      '/v2/widget?cursor=c6&limit=3',
+      null,
+    ]
+    const { urls, ctrl } = await walk((n) => makeResponse(200, { items: [n], next: pages[n - 1] }))
+    deepStrictEqual(urls, [
+      'http://api.test/widget?page=1',
+      'http://api.test/v2/widget?cursor=c%2F3&limit=3',
+      'http://api.test/v2/widget?cursor=c6&limit=3',
+    ])
+    strictEqual(ctrl.paging.hasMore, false)
+  })
+
+  test('a Link rel="next" URL builds the next request', async () => {
+    const links = ['<http://api.test/widget?after=b3>; rel="next"', '</widget?after=b6>; rel="next"']
+    const { urls, ctrl } = await walk((n) => makeResponse(200, [n],
+      null == links[n - 1] ? {} : { link: links[n - 1] }))
+    deepStrictEqual(urls, [
+      'http://api.test/widget?page=1',
+      'http://api.test/widget?after=b3',
+      'http://api.test/widget?after=b6',
+    ])
+    strictEqual(ctrl.paging.hasMore, false)
+  })
+
+  test('a link to another origin ends the walk and is recorded', async () => {
+    const { urls, ctrl } = await walk(() => makeResponse(200, [1],
+      { link: '<https://elsewhere.test/widget?after=b3>; rel="next"' }))
+    deepStrictEqual(urls, ['http://api.test/widget?page=1'])
+    strictEqual(ctrl.paging.hasMore, false)
+    strictEqual(ctrl.paging.next, undefined)
+    strictEqual(ctrl.paging.foreign, 'https://elsewhere.test/widget?after=b3')
+  })
+
+  test('next: cursor sends a value starting with / as the cursor', async () => {
+    const pages = ['/c3+x', null]
+    const { urls, ctrl } = await walk((n) => makeResponse(200, { items: [n], next: pages[n - 1] }),
+      { next: 'cursor' })
+    deepStrictEqual(urls, ['http://api.test/widget?page=1', 'http://api.test/widget?cursor=%2Fc3%2Bx'])
+    strictEqual(ctrl.paging.hasMore, false)
+  })
+
   test('camelCase wins when both spellings are present', async () => {
     const rec = recordingServer(() =>
       makeResponse(200, { has_more: true, hasMore: false, next_cursor: 's', nextCursor: 'c' }))
@@ -900,6 +1254,27 @@ describe('feature:streaming', () => {
     }
     deepStrictEqual(seen, ['a', 'b', 'c'])
     strictEqual(clock.time, 15, 'three chunk delays of 5ms')
+  })
+
+  test('a result carrying an error gets no stream, so the failure is raised', async () => {
+    const cut: any = new TypeError('terminated')
+    const rec = recordingServer(() => ({ ...makeResponse(200, []), err: cut }))
+    const h = makeClient({ features: [{ name: 'streaming' }], server: rec.server })
+    const res = await h.op({ op: 'list', path: '/widget' })
+    strictEqual(res.ok, false)
+    strictEqual(res.result.stream, undefined)
+    strictEqual(res.result.streaming, undefined)
+    strictEqual(h.client._streaming, undefined)
+  })
+
+  test('an empty list still streams, yielding nothing', async () => {
+    const rec = recordingServer(() => makeResponse(200, []))
+    const h = makeClient({ features: [{ name: 'streaming' }], server: rec.server })
+    const res = await h.op({ op: 'list', path: '/widget' })
+    const seen: any[] = []
+    for await (const item of res.result.stream()) { seen.push(item) }
+    deepStrictEqual(seen, [])
+    strictEqual(h.client._streaming.opened, 1)
   })
 })
 

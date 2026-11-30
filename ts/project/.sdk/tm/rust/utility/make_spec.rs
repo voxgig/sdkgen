@@ -57,6 +57,33 @@ pub fn make_spec_util(ctx: &Rc<Context>) -> Result<Rc<RefCell<Spec>>, ProjectNam
     let query = crate::utility::prepare_query::prepare_query_util(ctx);
     spec.borrow_mut().query = query;
     let headers = crate::utility::prepare_headers::prepare_headers_util(ctx);
+
+    // A call's accept names one declared response type, and wins over the client's.
+    let want = ctx.ctrl.borrow().borrow().accept.clone();
+    if let Some(want) = want {
+        match crate::utility::media::chosen_media(&point, &want) {
+            Some(accept) => {
+                for key in crate::utility::voxgigstruct::keysof_vec(&headers) {
+                    if "accept" == key.to_lowercase() {
+                        crate::utility::voxgigstruct::del_prop(headers.clone(), &Value::str(key));
+                    }
+                }
+                setp(&headers, "accept", Value::str(accept));
+            }
+            None => {
+                let declared = crate::utility::media::declared_media(&point).join(", ");
+                return Err(ctx.make_error(
+                    "spec_accept_undeclared",
+                    &format!(
+                        "Accept \"{}\" is not a response type operation \"{}\" declares (declared: {}).",
+                        want,
+                        ctx.op.borrow().name,
+                        if declared.is_empty() { "none" } else { &declared }
+                    ),
+                ));
+            }
+        }
+    }
     spec.borrow_mut().headers = headers;
 
     let point = ctx.point.borrow().clone();

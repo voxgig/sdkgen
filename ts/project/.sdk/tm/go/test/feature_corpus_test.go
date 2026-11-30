@@ -2,13 +2,18 @@ package sdktest
 
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"reflect"
+	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	sdk "GOMODULE"
 )
@@ -29,14 +34,21 @@ type fcOp struct {
 
 // fcFetcher builds a scripted transport from a case's `res` list. Responses
 // are consumed in order and the last one repeats, so a case that does not
-// care how many attempts happen need only declare one.
-func fcFetcher(res []any) sdk.FetcherFunc {
+// care how many attempts happen need only declare one. Each URL it is sent is
+// kept in sent, with the time it was sent; a `cut` response is one whose body
+// stops before its end.
+func fcFetcher(res []any, sent *fcSent) sdk.FetcherFunc {
 	n := -1
 	return func(ctx *sdk.Context, fullurl string, fetchdef map[string]any) (any, error) {
+		sent.mu.Lock()
 		n++
+		at := n
+		sent.at = append(sent.at, time.Now().UnixMilli())
+		sent.url = append(sent.url, fullurl)
+		sent.mu.Unlock()
 		var spec map[string]any
 		if len(res) > 0 {
-			i := n
+			i := at
 			if i >= len(res) {
 				i = len(res) - 1
 			}
@@ -44,6 +56,20 @@ func fcFetcher(res []any) sdk.FetcherFunc {
 		}
 		if spec == nil {
 			spec = map[string]any{}
+		}
+
+		// A delay answers that many ms later, or fails once the request's
+		// context is done, as the SDK's own transport does.
+		if d, ok := fcNum(spec["delay"]); ok {
+			signal, _ := fetchdef["signal"].(context.Context)
+			if signal == nil {
+				signal = context.Background()
+			}
+			select {
+			case <-time.After(time.Duration(d) * time.Millisecond):
+			case <-signal.Done():
+				return nil, signal.Err()
+			}
 		}
 
 		if thrown, _ := spec["throw"].(bool); thrown {
@@ -78,6 +104,17 @@ func fcFetcher(res []any) sdk.FetcherFunc {
 		// than a mis-shaped script.
 		raw, _ := json.Marshal(body)
 
+		if cut, _ := spec["cut"].(bool); cut {
+			return map[string]any{
+				"status":     status,
+				"statusText": statusText,
+				"headers":    headers,
+				"json":       (func() any)(func() any { return nil }),
+				"body":       string(raw[:len(raw)/2]),
+				"unreadable": true,
+			}, nil
+		}
+
 		return map[string]any{
 			"status":     status,
 			"statusText": statusText,
@@ -88,11 +125,39 @@ func fcFetcher(res []any) sdk.FetcherFunc {
 	}
 }
 
+// fcSent records each request the transport saw, and when.
+type fcSent struct {
+	mu  sync.Mutex
+	at  []int64
+	url []string
+}
+
+// fcBusiest is the most requests seen in any window of ms.
+func (sent *fcSent) fcBusiest(ms int64) int {
+	most := 0
+	for _, from := range sent.at {
+		n := 0
+		for _, t := range sent.at {
+			if from <= t && t < from+ms {
+				n++
+			}
+		}
+		if n > most {
+			most = n
+		}
+	}
+	return most
+}
+
 func fcClient(kase map[string]any) *sdk.ProjectNameSDK {
+	return fcClientSent(kase, &fcSent{})
+}
+
+func fcClientSent(kase map[string]any, sent *fcSent) *sdk.ProjectNameSDK {
 	res, _ := kase["res"].([]any)
 	opts := map[string]any{
 		"test":    map[string]any{"active": true},
-		"utility": map[string]any{"fetcher": fcFetcher(res)},
+		"utility": map[string]any{"fetcher": fcFetcher(res, sent)},
 	}
 	if f, ok := kase["feature"]; ok {
 		opts["feature"] = f
@@ -184,7 +249,11 @@ func fcCandidates(client *sdk.ProjectNameSDK) []fcOp {
 }
 
 // fcInvoke performs one operation on a client, by entity name and method.
-func fcInvoke(client *sdk.ProjectNameSDK, op fcOp, arg map[string]any, ctrl map[string]any) error {
+func fcInvoke(client *sdk.ProjectNameSDK, op fcOp, ctrl map[string]any) error {
+	return fcInvokeArgs(client, op, map[string]any{}, ctrl)
+}
+
+func fcInvokeArgs(client *sdk.ProjectNameSDK, op fcOp, args map[string]any, ctrl map[string]any) error {
 	cv := reflect.ValueOf(client)
 	ct := cv.Type()
 	mapType := reflect.TypeOf(map[string]any{})
@@ -208,7 +277,7 @@ func fcInvoke(client *sdk.ProjectNameSDK, op fcOp, arg map[string]any, ctrl map[
 			return fmt.Errorf("no method %s on entity %s", op.method, op.accessor)
 		}
 		rets := om.Call([]reflect.Value{
-			reflect.ValueOf(arg),
+			reflect.ValueOf(args),
 			reflect.ValueOf(ctrl),
 		})
 		if err, ok := rets[1].Interface().(error); ok && err != nil {
@@ -228,7 +297,7 @@ func fcUsableOps(want int) []fcOp {
 	probe := fcClient(map[string]any{})
 	for _, cand := range fcCandidates(probe) {
 		client := fcClient(map[string]any{})
-		if err := fcInvoke(client, cand, map[string]any{}, map[string]any{}); err != nil {
+		if err := fcInvoke(client, cand, map[string]any{}); err != nil {
 			continue
 		}
 		picked = append(picked, cand)
@@ -237,6 +306,345 @@ func fcUsableOps(want int) []fcOp {
 		}
 	}
 	return picked
+}
+
+// fcUsablePair finds a read and a write of one entity (#READ, #WRITE), each
+// driven as fcUsableOps drives an op.
+func fcUsablePair() (fcOp, fcOp, bool) {
+	reads := map[string]fcOp{}
+	writes := map[string]fcOp{}
+	for _, cand := range fcCandidates(fcClient(map[string]any{})) {
+		role := ""
+		switch strings.ToLower(cand.method) {
+		case "list", "load":
+			role = "read"
+		case "create", "update", "patch", "remove":
+			role = "write"
+		}
+		seen := reads
+		if role == "write" {
+			seen = writes
+		}
+		if _, done := seen[cand.accessor]; role == "" || done {
+			continue
+		}
+		if err := fcInvoke(fcClient(map[string]any{}), cand, map[string]any{}); err != nil {
+			continue
+		}
+		seen[cand.accessor] = cand
+		read, okr := reads[cand.accessor]
+		write, okw := writes[cand.accessor]
+		if okr && okw {
+			return read, write, true
+		}
+	}
+	return fcOp{}, fcOp{}, false
+}
+
+// fcUsableItem finds a write of one entity (#ITEM) that completes when driven
+// with fcItemArgs.
+func fcUsableItem(entity string) (fcOp, bool) {
+	for _, cand := range fcCandidates(fcClient(map[string]any{})) {
+		switch strings.ToLower(cand.method) {
+		case "update", "patch", "remove":
+		default:
+			continue
+		}
+		if cand.accessor != entity {
+			continue
+		}
+		if err := fcInvokeArgs(fcClient(map[string]any{}), cand, fcItemArgs(), map[string]any{}); err == nil {
+			return cand, true
+		}
+	}
+	return fcOp{}, false
+}
+
+func fcItemArgs() map[string]any {
+	return map[string]any{"id": "corpus-item"}
+}
+
+// fcPoints reads an operation's endpoints from the client's config.
+func fcPoints(client *sdk.ProjectNameSDK, op fcOp) []any {
+	entity, opname, _ := strings.Cut(op.key, ".")
+	node := any(client.GetRootCtx().Config)
+	for _, key := range []string{"entity", entity, "op", opname, "points"} {
+		m, _ := node.(map[string]any)
+		node = m[key]
+	}
+	points, _ := node.([]any)
+	return points
+}
+
+func fcAction(point any) (string, []any) {
+	pm, _ := point.(map[string]any)
+	sel, _ := pm["select"].(map[string]any)
+	name, _ := sel["$action"].(string)
+	exist, _ := sel["exist"].([]any)
+	return name, exist
+}
+
+// fcUsableAction finds #ACTION and #ACTNAME: an operation with an action
+// every endpoint carrying it needs a field for, read from the config rather
+// than driven.
+func fcUsableAction() (fcOp, string, bool) {
+	probe := fcClient(map[string]any{})
+	for _, cand := range fcCandidates(probe) {
+		points := fcPoints(probe, cand)
+		for _, pt := range points {
+			name, _ := fcAction(pt)
+			every := name != ""
+			for _, other := range points {
+				if act, exist := fcAction(other); act == name && len(exist) == 0 {
+					every = false
+				}
+			}
+			if every {
+				return cand, name, true
+			}
+		}
+	}
+	return fcOp{}, "", false
+}
+
+// fcUsableAlt finds #ALT and #ACCEPT: an operation whose one endpoint
+// declares a response type beside its first, driven as fcUsableOps drives one.
+func fcUsableAlt() (fcOp, string, bool) {
+	probe := fcClient(map[string]any{})
+	for _, cand := range fcCandidates(probe) {
+		points := fcPoints(probe, cand)
+		if len(points) != 1 {
+			continue
+		}
+		pm, _ := points[0].(map[string]any)
+		res, _ := pm["response"].(map[string]any)
+		alts, _ := res["alternatives"].([]any)
+		if len(alts) == 0 {
+			continue
+		}
+		first, _ := alts[0].(map[string]any)
+		accept, _ := first["media"].(string)
+		if accept == "" {
+			continue
+		}
+		if err := fcInvoke(fcClient(map[string]any{}), cand, map[string]any{}); err == nil {
+			return cand, accept, true
+		}
+	}
+	return fcOp{}, "", false
+}
+
+// fcSunk keeps what a case's #SINK and #FAILSINK functions are called with.
+type fcSunk struct {
+	mu  sync.Mutex
+	got []any
+}
+
+// fcSinks turns each option written #SINK or #FAILSINK into a function that
+// keeps what it is called with; #FAILSINK then panics.
+func fcSinks(node any, sunk *fcSunk) any {
+	switch v := node.(type) {
+	case string:
+		if v == "#SINK" || v == "#FAILSINK" {
+			return func(value map[string]any) {
+				sunk.mu.Lock()
+				sunk.got = append(sunk.got, value)
+				sunk.mu.Unlock()
+				if v == "#FAILSINK" {
+					panic("corpus sink failure")
+				}
+			}
+		}
+	case []any:
+		out := make([]any, len(v))
+		for i, item := range v {
+			out[i] = fcSinks(item, sunk)
+		}
+		return out
+	case map[string]any:
+		out := map[string]any{}
+		for k, item := range v {
+			out[k] = fcSinks(item, sunk)
+		}
+		return out
+	}
+	return node
+}
+
+// fcRefusal checks a `refused` case: construction fails, naming the text.
+func fcRefusal(t *testing.T, kase map[string]any, label string) {
+	t.Helper()
+	want, _ := kase["refused"].(string)
+	opts := map[string]any{
+		"test":    map[string]any{"active": true},
+		"utility": map[string]any{"fetcher": fcFetcher(nil, &fcSent{})},
+		"feature": fcSinks(kase["feature"], &fcSunk{}),
+	}
+	_, err := sdk.NewProjectNameSDK(opts)
+	if err == nil {
+		t.Errorf("%s: the client was built, want it refused naming %s", label, want)
+	} else if !strings.Contains(err.Error(), want) {
+		t.Errorf("%s: refused with %q, which does not name %s", label, err.Error(), want)
+	}
+}
+
+// fcStreamArgs reads one operation through the entity's Stream, and reports
+// how many items it yielded before it ended or failed.
+func fcStreamArgs(client *sdk.ProjectNameSDK, op fcOp, args map[string]any, ctrl map[string]any) (int, error) {
+	cv := reflect.ValueOf(client)
+	ct := cv.Type()
+	mapType := reflect.TypeOf(map[string]any{})
+
+	for i := 0; i < ct.NumMethod(); i++ {
+		mt := ct.Method(i).Type
+		if mt.NumIn() != 2 || mt.NumOut() != 1 || mt.In(1) != mapType {
+			continue
+		}
+		ent := cv.Method(i).Call([]reflect.Value{reflect.ValueOf(map[string]any(nil))})[0]
+		gn := ent.MethodByName("GetName")
+		if !gn.IsValid() || gn.Type().NumIn() != 0 || gn.Type().NumOut() != 1 ||
+			gn.Type().Out(0).Kind() != reflect.String {
+			continue
+		}
+		if gn.Call(nil)[0].String() != op.accessor {
+			continue
+		}
+		streamer, ok := ent.Interface().(interface {
+			Stream(string, map[string]any, map[string]any) <-chan sdk.StreamItem
+		})
+		if !ok {
+			return 0, fmt.Errorf("no Stream on entity %s", op.accessor)
+		}
+		items := 0
+		for item := range streamer.Stream(strings.ToLower(op.method), args,
+			map[string]any{"ctrl": ctrl}) {
+			if item.Err != nil {
+				return items, item.Err
+			}
+			items++
+		}
+		return items, nil
+	}
+	return 0, fmt.Errorf("no entity accessor for %s", op.accessor)
+}
+
+// fcCheckSent checks each request a case expects, in order: its path, and its
+// whole query. A path is compared without its leading slash, which an SDK
+// with no base omits.
+func fcCheckSent(t *testing.T, sent []string, expect []any, label string) {
+	t.Helper()
+	if len(sent) != len(expect) {
+		t.Errorf("%s: %d request(s) sent, want %d: %s", label, len(sent), len(expect),
+			strings.Join(sent, " | "))
+		return
+	}
+	for i, raw := range expect {
+		want, _ := raw.(map[string]any)
+		u, err := url.Parse(sent[i])
+		if err != nil {
+			t.Errorf("%s: request %d: %v", label, i, err)
+			continue
+		}
+		if path, ok := want["path"].(string); ok &&
+			strings.TrimLeft(u.Path, "/") != strings.TrimLeft(path, "/") {
+			t.Errorf("%s: request %d path: got %q, want %q", label, i, u.Path, path)
+		}
+		if wq, ok := want["query"].(map[string]any); ok {
+			got := map[string]any{}
+			for k, v := range u.Query() {
+				got[k] = v[len(v)-1]
+			}
+			if fmt.Sprintf("%v", got) != fmt.Sprintf("%v", wq) {
+				t.Errorf("%s: request %d query: got %v, want %v", label, i, got, wq)
+			}
+		}
+	}
+}
+
+// fcStep runs one step: it may wait before its call, may add request headers
+// for its call, may cancel its call `cancel` ms after it starts, and may pass
+// `args` as the operation's first argument. A `stream` step reads the
+// operation through Stream, and `items` is how many it yields. The call must
+// settle `within` ms of its start.
+func fcStep(client *sdk.ProjectNameSDK, op fcOp, step map[string]any, ctrl map[string]any) error {
+	if wait, ok := fcNum(step["wait"]); ok {
+		time.Sleep(time.Duration(wait) * time.Millisecond)
+	}
+	started := time.Now()
+	if after, ok := fcNum(step["cancel"]); ok {
+		signal, cancel := context.WithCancel(context.Background())
+		timer := time.AfterFunc(time.Duration(after)*time.Millisecond, cancel)
+		defer timer.Stop()
+		defer cancel()
+		withsignal := map[string]any{"signal": signal}
+		for k, v := range ctrl {
+			withsignal[k] = v
+		}
+		ctrl = withsignal
+	}
+	err := fcStepCall(client, op, step, ctrl)
+	if within, ok := fcNum(step["within"]); ok {
+		if took := time.Since(started).Milliseconds(); float64(took) > within {
+			return fmt.Errorf("%s: settled after %d ms, want within %v ms (%v)", op.key, took, within, err)
+		}
+	}
+	return err
+}
+
+func fcStepCall(client *sdk.ProjectNameSDK, op fcOp, step map[string]any, ctrl map[string]any) error {
+	options := client.GetRootCtx().Options
+	prior, had := options["headers"]
+	if extra, ok := step["headers"].(map[string]any); ok {
+		merged := map[string]any{}
+		if pm, ok := prior.(map[string]any); ok {
+			for k, v := range pm {
+				merged[k] = v
+			}
+		}
+		for k, v := range extra {
+			merged[k] = v
+		}
+		options["headers"] = merged
+		defer func() {
+			if had {
+				options["headers"] = prior
+			} else {
+				delete(options, "headers")
+			}
+		}()
+	}
+	args, _ := step["args"].(map[string]any)
+	if args == nil {
+		args = map[string]any{}
+	}
+	if stream, _ := step["stream"].(bool); stream {
+		items, err := fcStreamArgs(client, op, args, ctrl)
+		if want, ok := fcNum(step["items"]); ok && err == nil && float64(items) != want {
+			return fmt.Errorf("%s: streamed %d item(s), want %v", op.key, items, want)
+		}
+		return err
+	}
+	return fcInvokeArgs(client, op, args, ctrl)
+}
+
+// fcCalls runs a step once, or with `together: N` as N overlapping calls,
+// and returns each call's error.
+func fcCalls(client *sdk.ProjectNameSDK, op fcOp, step map[string]any, ctrl map[string]any) []error {
+	n := 1
+	if together, ok := fcNum(step["together"]); ok {
+		n = int(together)
+	}
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			errs[i] = fcStep(client, op, step, ctrl)
+		}(i)
+	}
+	wg.Wait()
+	return errs
 }
 
 // fcResolve replaces #OPn throughout a case, keys included.
@@ -319,6 +727,18 @@ func fcSubset(t *testing.T, actual any, expect any, path string) {
 				continue
 			}
 			fcSubset(t, got, want, path+"."+k)
+		}
+		return
+	}
+
+	if el, ok := expect.([]any); ok {
+		av := reflect.ValueOf(actual)
+		if actual == nil || (av.Kind() != reflect.Slice && av.Kind() != reflect.Array) || av.Len() != len(el) {
+			t.Errorf("%s: want %d item(s), got %v", path, len(el), actual)
+			return
+		}
+		for i, want := range el {
+			fcSubset(t, av.Index(i).Interface(), want, fmt.Sprintf("%s[%d]", path, i))
 		}
 		return
 	}
@@ -419,6 +839,16 @@ func fcMissingFeature(kase map[string]any, have map[string]bool) string {
 	return ""
 }
 
+// fcLacking names the first token a case uses that this SDK cannot drive.
+func fcLacking(encoded string, have map[string]bool) string {
+	for _, tok := range []string{"#ITEM", "#OTHER", "#ACTION", "#ACTNAME", "#ALT", "#ACCEPT"} {
+		if !have[tok] && regexp.MustCompile(tok+`\b`).MatchString(encoded) {
+			return tok
+		}
+	}
+	return ""
+}
+
 func TestFeatureCorpus(t *testing.T) {
 	spec := loadTestSpec(t)
 
@@ -429,6 +859,21 @@ func TestFeatureCorpus(t *testing.T) {
 
 	ops := fcUsableOps(2)
 	have := map[string]bool{}
+	pairRead, pairWrite, paired := fcUsablePair()
+	var pairItem, pairOther fcOp
+	hasItem, hasOther := false, false
+	if paired {
+		pairItem, hasItem = fcUsableItem(pairRead.accessor)
+		for _, o := range ops {
+			if o.accessor != pairRead.accessor {
+				pairOther, hasOther = o, true
+				break
+			}
+		}
+	}
+
+	actionOp, actionName, hasAction := fcUsableAction()
+	altOp, altAccept, hasAlt := fcUsableAlt()
 
 	// With every operation needing an argument there is nothing to drive:
 	// skip and say so, as the clean test does, rather than fail.
@@ -483,6 +928,24 @@ func TestFeatureCorpus(t *testing.T) {
 					continue
 				}
 
+				encoded, _ := json.Marshal(kase)
+				wantsPair := strings.Contains(string(encoded), "#READ") || strings.Contains(string(encoded), "#WRITE") ||
+					strings.Contains(string(encoded), "#ITEM") || strings.Contains(string(encoded), "#OTHER")
+				if wantsPair && !paired {
+					t.Logf("skip %q: needs a read and a write of one entity, this SDK offers none",
+						kase["name"])
+					continue
+				}
+
+				lacking := fcLacking(string(encoded), map[string]bool{
+					"#ITEM": hasItem, "#OTHER": hasOther,
+					"#ACTION": hasAction, "#ACTNAME": hasAction, "#ALT": hasAlt, "#ACCEPT": hasAlt,
+				})
+				if lacking != "" {
+					t.Logf("skip %q: needs %s, which this SDK cannot drive", kase["name"], lacking)
+					continue
+				}
+
 				if missing := fcMissingFeature(kase, have); missing != "" {
 					t.Logf("skip %q: needs the %s feature, which this SDK does not generate",
 						kase["name"], missing)
@@ -493,15 +956,58 @@ func TestFeatureCorpus(t *testing.T) {
 				for i := 0; i < need; i++ {
 					tokens[fmt.Sprintf("#OP%d", i+1)] = ops[i].key
 				}
+				if wantsPair {
+					tokens["#READ"] = pairRead.key
+					tokens["#WRITE"] = pairWrite.key
+					if hasItem {
+						tokens["#ITEM"] = pairItem.key
+					}
+					if hasOther {
+						tokens["#OTHER"] = pairOther.key
+					}
+				}
+				if hasAction {
+					tokens["#ACTION"] = actionOp.key
+					tokens["#ACTNAME"] = actionName
+				}
+				if hasAlt {
+					tokens["#ALT"] = altOp.key
+					tokens["#ACCEPT"] = altAccept
+				}
 				resolved, _ := fcResolve(kase, tokens).(map[string]any)
 
 				byKey := map[string]fcOp{}
 				for _, o := range ops {
 					byKey[o.key] = o
 				}
+				if paired {
+					byKey[pairRead.key] = pairRead
+					byKey[pairWrite.key] = pairWrite
+					if hasItem {
+						byKey[pairItem.key] = pairItem
+					}
+				}
+				if hasAction {
+					byKey[actionOp.key] = actionOp
+				}
+				if hasAlt {
+					byKey[altOp.key] = altOp
+				}
 
-				client := fcClient(resolved)
 				label, _ := resolved["name"].(string)
+				if _, refused := resolved["refused"]; refused {
+					fcRefusal(t, resolved, label)
+					ran++
+					continue
+				}
+
+				sent := &fcSent{}
+				sunk := &fcSunk{}
+				resolved["feature"] = fcSinks(resolved["feature"], sunk)
+				client := fcClientSent(resolved, sent)
+
+				// A case-level ctrl is one control object every step shares.
+				shared, _ := resolved["ctrl"].(map[string]any)
 
 				steps, _ := resolved["op"].([]any)
 				for _, rawstep := range steps {
@@ -516,45 +1022,58 @@ func TestFeatureCorpus(t *testing.T) {
 						continue
 					}
 					ctrl := map[string]any{}
+					if shared != nil {
+						ctrl = shared
+					}
 					if c, ok := step["ctrl"].(map[string]any); ok {
 						ctrl = c
 					}
 
-					arg := map[string]any{}
-					if action, ok := step["action"].(string); ok {
-						arg["$action"] = action
-					}
-
-					err := fcInvoke(client, op, arg, ctrl)
 					wanterr, haserr := step["err"]
 
-					if !haserr {
-						if err != nil {
-							t.Errorf("%s: %s failed unexpectedly: %v", label, opkey, err)
+					for _, err := range fcCalls(client, op, step, ctrl) {
+						if !haserr {
+							if err != nil {
+								t.Errorf("%s: %s failed unexpectedly: %v", label, opkey, err)
+							}
+							continue
 						}
-						continue
-					}
-					if err == nil {
-						t.Errorf("%s: %s was expected to fail, and did not", label, opkey)
-						continue
-					}
-					if code, ok := wanterr.(string); ok {
-						// The CODE, not the message. The message is prefixed
-						// and humanised by makeError, so matching its text
-						// would pass on any error that happened to mention
-						// the word.
-						got := ""
-						var sdkerr *sdk.ProjectNameError
-						if errors.As(err, &sdkerr) {
-							got = sdkerr.Code
+						if err == nil {
+							t.Errorf("%s: %s was expected to fail, and did not", label, opkey)
+							continue
 						}
-						if got != code {
-							t.Errorf("%s: wrong error code: got %q (%v), want %q",
-								label, got, err, code)
+						if code, ok := wanterr.(string); ok {
+							// The CODE, not the message. The message is prefixed
+							// and humanised by makeError, so matching its text
+							// would pass on any error that happened to mention
+							// the word.
+							got := ""
+							var sdkerr *sdk.ProjectNameError
+							if errors.As(err, &sdkerr) {
+								got = sdkerr.Code
+							}
+							if got != code {
+								t.Errorf("%s: wrong error code: got %q (%v), want %q",
+									label, got, err, code)
+							}
 						}
 					}
 				}
 
+				if pace, ok := resolved["pace"].(map[string]any); ok {
+					ms, _ := fcNum(pace["ms"])
+					max, _ := fcNum(pace["max"])
+					if most := sent.fcBusiest(int64(ms)); most > int(max) {
+						t.Errorf("%s: %d requests within %v ms, want at most %v", label, most, ms, max)
+					}
+				}
+
+				if expect, ok := resolved["sent"].([]any); ok {
+					fcCheckSent(t, sent.url, expect, label)
+				}
+				if expect, ok := resolved["sink"].([]any); ok {
+					fcSubset(t, sunk.got, expect, label+": sink")
+				}
 				fcSubset(t, fcRecord(client, name), resolved["out"], label+": _"+name)
 				ran++
 			}

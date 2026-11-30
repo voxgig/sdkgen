@@ -28,6 +28,8 @@ SdkResult* result_new(voxgig_value* resmap) {
   voxgig_value* headers = getp(resmap, "headers");
   r->headers = voxgig_is_map(headers) ? headers : voxgig_new_map();
   r->body = getp(resmap, "body");
+  voxgig_value* text = getp(resmap, "text");
+  r->text = voxgig_is_string(text) ? text : voxgig_new_undef();
   r->err = NULL;
   r->resdata = getp(resmap, "resdata");
 
@@ -48,6 +50,7 @@ voxgig_value* result_to_value(SdkResult* r) {
   setp(out, "statusText", v_str(r->status_text));
   setp(out, "headers", v_share(r->headers));
   if (!v_is_noval(r->body)) setp(out, "body", v_share(r->body));
+  if (voxgig_is_string(r->text)) setp(out, "text", v_share(r->text));
   if (r->err) {
     voxgig_value* em = voxgig_new_map();
     setp(em, "message", v_str(r->err->msg));

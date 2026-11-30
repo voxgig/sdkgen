@@ -1,5 +1,5 @@
-# VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (elixir/plugins/azuresecrets.ex)
-# Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+# VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (elixir/plugins/azuresecrets.ex)
+# Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 # License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 # Azure Key Vault, as a sekreto plugin.
 #
@@ -69,7 +69,8 @@ defmodule Sekreto.Plugins.Azuresecrets do
               "POST",
               url,
               [{"content-type", "application/x-www-form-urlencoded"}],
-              form
+              form,
+              Map.get(opts, :refuse)
             )
 
           got = Json.text(Json.dig(res.body, ["access_token"]))
@@ -87,7 +88,7 @@ defmodule Sekreto.Plugins.Azuresecrets do
               "/metadata/identity/oauth2/token?api-version=2018-02-01&resource=" <>
               Http.uriescape(@resource)
 
-          res = Httpjson.fetchjson("GET", imds, [{"Metadata", "true"}])
+          res = Httpjson.fetchjson("GET", imds, [{"Metadata", "true"}], nil, Map.get(opts, :refuse))
           got = Json.text(Json.dig(res.body, ["access_token"]))
 
           if 200 != res.status or :none == got or "" == got do
@@ -126,7 +127,13 @@ defmodule Sekreto.Plugins.Azuresecrets do
             "?api-version=" <> Providers.first([opts.apiversion, "7.4"])
 
         res =
-          Httpjson.fetchjson("GET", url, [{"authorization", "Bearer " <> Cell.get(cell).token}])
+          Httpjson.fetchjson(
+            "GET",
+            url,
+            [{"authorization", "Bearer " <> Cell.get(cell).token}],
+            nil,
+            Map.get(opts, :refuse)
+          )
 
         cond do
           404 == res.status ->
@@ -154,7 +161,8 @@ defmodule Sekreto.Plugins.Azuresecrets do
       clientsecret: spec.clientsecret,
       loginaddr: spec.loginaddr,
       imdsaddr: spec.imdsaddr,
-      apiversion: spec.apiversion
+      apiversion: spec.apiversion,
+      refuse: spec.refuse
     })
   end
 end

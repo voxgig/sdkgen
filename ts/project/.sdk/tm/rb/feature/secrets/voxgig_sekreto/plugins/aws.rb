@@ -1,5 +1,5 @@
-# VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (ruby/lib/voxgig_sekreto/plugins/aws.rb)
-# Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+# VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (ruby/lib/voxgig_sekreto/plugins/aws.rb)
+# Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 # License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 # frozen_string_literal: true
 
@@ -74,7 +74,7 @@ module VoxgigSekreto
       'datetime' => awsnow
     )
 
-    fetchjson('POST', url, headers.merge(signed), body)
+    fetchjson('POST', url, headers.merge(signed), body, opts['refuse'])
   end
 
   # Does this AWS error body name one of the not-found types? Those are
@@ -187,7 +187,7 @@ module VoxgigSekreto
     # the signing and the credential resolution.
     # A local, not a constant: everything Plugins holds is a definition,
     # and a stray constant beside them reads like an eleventh plugin.
-    awskeys = %w[region keyid secret session addr].freeze
+    awskeys = %w[region keyid secret session addr refuse].freeze
 
     AWSSECRETS = VoxgigSekreto.providerplugin('awssecrets', lambda { |spec|
       AwssecretsProvider.new(spec.slice(*awskeys))

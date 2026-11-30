@@ -3,6 +3,8 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.isReservedName = isReservedName;
 exports.safeVarName = safeVarName;
 exports.exampleVarName = exampleVarName;
+exports.entityItemsPhrase = entityItemsPhrase;
+exports.entityListVar = entityListVar;
 exports.phpEntityAccessor = phpEntityAccessor;
 exports.entityCacheField = entityCacheField;
 exports.isRbCoreConstant = isRbCoreConstant;
@@ -127,7 +129,7 @@ const SWIFT_SDK_TYPES = new Set([
     'OrderedDictionary', 'Sentinel', 'StructError', 'Value', 'VList', 'VMap',
     'WalkApply',
     'FetcherFunc', 'Formatter', 'NativeCall0', 'NativeRef', 'SystemFetch',
-    'ManualRedirectDelegate',
+    'ManualRedirectDelegate', 'TlsTrust', 'TrustDelegate',
     'BinaryHandle', 'BinarySource',
     'AuditFeature', 'BaseFeature', 'CacheFeature', 'ClienttrackFeature',
     'CostBucket', 'CostBudget', 'CostFeature', 'CostPending', 'CostRecord',
@@ -373,6 +375,21 @@ function exampleVarName(name, lang) {
     if ((EXAMPLE_GLOBALS[lang] || []).includes(v))
         return v + '_';
     return v;
+}
+// Plurals go on a fixed noun, never on an entity name.
+function entityItemsPhrase(name) {
+    return 'the ' + name + ' items';
+}
+const KEBAB_VARS = new Set(['clojure']);
+const SNAKE_VARS = new Set(['py', 'rb', 'php', 'perl', 'lua', 'elixir', 'rust', 'c', 'cpp', 'zig', 'ocaml']);
+// The variable holding a list result, from the variable for one of its items.
+function entityListVar(name, lang) {
+    const base = String(name).replace(/_+$/, '');
+    if (KEBAB_VARS.has(lang))
+        return base + '-list';
+    if (SNAKE_VARS.has(lang))
+        return base + '_list';
+    return base + 'List';
 }
 function prefixLeadingDigit(s) {
     if (null == s || '' === s)

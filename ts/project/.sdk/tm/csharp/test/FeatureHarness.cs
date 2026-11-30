@@ -204,6 +204,10 @@ internal class FhHarness
         {
             fetchdef["body"] = ctx.Spec.Body;
         }
+        if (ctx.Ctrl.Signal is CancellationToken signal)
+        {
+            fetchdef["signal"] = signal;
+        }
 
         object? response = null;
         Exception? fetchErr = null;

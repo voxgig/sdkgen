@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (c/plugins/aws.c)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (c/plugins/aws.c)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 /* AWS Secrets Manager and SSM Parameter Store: two kinds, one file.
  *
@@ -31,6 +31,7 @@ typedef struct {
   const char *addr;
   const char *prefix;
   char *described;
+  sek_refuse refuse;
 } awsdata;
 
 /* Region and credentials, from config first and the standard AWS_*
@@ -96,7 +97,7 @@ static sek_err awscall(awsdata *data, const char *service, const char *targetnam
     sek_map_set(extras, signed_->keys[index], signed_->vals[index]);
   }
 
-  return sek_fetchjson(pool, "POST", url, extras, payload, out);
+  return sek_fetchjson(pool, "POST", url, extras, payload, &data->refuse, out);
 }
 
 /* Does this AWS error body name the not-found type? AWS sends it fully
@@ -239,6 +240,7 @@ static sek_err aws_make(sek_pool *pool, const sek_spec *spec, int params, sek_pr
   awsdata *data = (awsdata *)sek_alloc(pool, sizeof(awsdata));
 
   data->pool = pool;
+  data->refuse = spec->refuse;
   data->region = sek_own(pool, spec->region);
   data->keyid = sek_own(pool, spec->keyid);
   data->secret = sek_own(pool, spec->secret);

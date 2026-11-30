@@ -64,19 +64,9 @@ private func testRespond(_ ctx: Context, _ status: Int, _ data: Value, _ extra: 
   return .map(res)
 }
 
-// For single-entity ops with an empty explicit match, fall back to the id the
-// entity client already knows from a prior create/load.
-private func testResolveMatch(_ ctx2: Context, _ explicitMatch: VMap) -> VMap {
-  if explicitMatch.entries.count > 0 { return explicitMatch }
-  for src in [ctx2.match, ctx2.data] {
-    let v = gp(src, "id")
-    if !isNil(v) && v != .string("__UNDEFINED__") {
-      let m = VMap()
-      m.entries["id"] = v
-      return m
-    }
-  }
-  return VMap()
+private func testHeld(_ src: VMap, _ key: String) -> Bool {
+  let v = gp(src, key)
+  return !isNil(v) && v != .string("__UNDEFINED__")
 }
 
 // The entity's declared identity field (`entity.id.field`), where it names
@@ -146,30 +136,57 @@ private func testBuildArgs(_ ctx: Context, _ op: Operation, _ args: VMap?) -> Va
   let q = VMap()
   q.entries["`$AND`"] = .list(qand)
 
-  if let args = args {
-    for key in keysof(.map(args)) {
-      let isId = key == "id"
-      let selected = select(reqd, .string(key))
-      let isReqd = !isempty(selected)
+  let entityName = ctx.entity!.getName()
+  let idfrom = getpath(cfg, jtp("entity", entityName, "id", "from"))
 
-      if isId || isReqd {
-        let v = ctx.utility!.param(ctx, .string(key))
-        let ka = gp(op.alias, key)
+  var names: [String] = args == nil ? [] : keysof(.map(args!))
 
-        let qor = VList()
-        let qm1 = VMap()
-        qm1.entries[key] = v
-        qor.items.append(.map(qm1))
-        if let kas = ka.asString {
-          let qm2 = VMap()
-          qm2.entries[kas] = v
-          qor.items.append(.map(qm2))
-        }
-
-        let qorm = VMap()
-        qorm.entries["`$OR`"] = .list(qor)
-        qand.items.append(.map(qorm))
+  // With no id in the call, the entity's held id (or composite parts) stands in.
+  if args == nil || isNil(gp(args!, "id")) {
+    let declared = getpath(cfg, jtp("entity", entityName, "id", "parts")).asList?.items
+    let parts: [Value] = declared ?? (opname == "list" ? [] : [.string("id")])
+    for part in parts {
+      let pname = part.asString ?? stringify(part)
+      if !names.contains(pname) && (testHeld(ctx.match, pname) || testHeld(ctx.data, pname)) {
+        names.append(pname)
       }
+    }
+  }
+
+  for key in names {
+    let isId = key == "id"
+    let selected = select(reqd, .string(key))
+    let isReqd = !isempty(selected)
+
+    if isId || isReqd {
+      let v = ctx.utility!.param(ctx, .string(key))
+      let ka = gp(op.alias, key)
+
+      let qor = VList()
+      let qm1 = VMap()
+      qm1.entries[key] = v
+      qor.items.append(.map(qm1))
+      if let kas = ka.asString {
+        let qm2 = VMap()
+        qm2.entries[kas] = v
+        qor.items.append(.map(qm2))
+      }
+
+      // An alternative, never a replacement: a seed keeping the parameter
+      // flat is still found.
+      if let kf = getprop(idfrom, .string(key)).asString, kf != key {
+        var nest: Value = v
+        for seg in kf.split(separator: ".").reversed() {
+          let m = VMap()
+          m.entries[String(seg)] = nest
+          nest = .map(m)
+        }
+        qor.items.append(nest)
+      }
+
+      let qorm = VMap()
+      qorm.entries["`$OR`"] = .list(qor)
+      qand.items.append(.map(qorm))
     }
   }
 
@@ -218,7 +235,7 @@ public final class TestFeature: BaseFeature {
       let entmap = gp(entity, op.entity).asMap ?? VMap()
 
       if op.name == "load" {
-        let args = testBuildArgs(ctx2, op, testResolveMatch(ctx2, ctx2.reqmatch))
+        let args = testBuildArgs(ctx2, op, ctx2.reqmatch)
         let found = select(.map(entmap), args)
         let ent = getelem(found, .int(0))
         if isNil(ent) {
@@ -241,18 +258,7 @@ public final class TestFeature: BaseFeature {
         }
         return testRespond(ctx2, 200, clone(found), nil)
       } else if op.name == "update" || op.name == "patch" {
-        var updateMatch = VMap()
-        if let idv = ctx2.reqdata.entries["id"] {
-          updateMatch.entries["id"] = idv
-        }
-        if let alias = op.alias, let aliasId = gp(alias, "id").asString,
-          let av = ctx2.reqdata.entries[aliasId] {
-          updateMatch.entries[aliasId] = av
-        }
-        if updateMatch.entries.count == 0 {
-          updateMatch = testResolveMatch(ctx2, VMap())
-        }
-        let args = testBuildArgs(ctx2, op, updateMatch)
+        let args = testBuildArgs(ctx2, op, testRecord(ctx2.reqdata))
         let found = select(.map(entmap), args)
         let ent = getelem(found, .int(0))
         if isNil(ent) {
@@ -267,7 +273,7 @@ public final class TestFeature: BaseFeature {
         _ = try? delprop(ent, .string("$KEY"))
         return testRespond(ctx2, 200, clone(ent), nil)
       } else if op.name == "remove" {
-        let args = testBuildArgs(ctx2, op, testResolveMatch(ctx2, ctx2.reqmatch))
+        let args = testBuildArgs(ctx2, op, ctx2.reqmatch)
         let found = select(.map(entmap), args)
         let ent = getelem(found, .int(0))
         if let entm2 = ent.asMap {
@@ -323,9 +329,10 @@ public final class TestFeature: BaseFeature {
       return fixedMs < 0 ? 0 : fixedMs
     }
 
-    func sleepMs(_ ms: Int) {
-      if ms <= 0 { return }
-      foptSleep(net)(ms)
+    func sleepMs(_ ctx: Context, _ fetchdef: VMap, _ ms: Int) throws {
+      if fwait(net, fetchdef, ms) {
+        throw ctx.makeError("request_aborted", "request aborted")
+      }
     }
 
     return { [weak self] ctx, url, fetchdef in
@@ -334,15 +341,15 @@ public final class TestFeature: BaseFeature {
       let call = self.netcalls
 
       if foptBool(net, "offline", false) {
-        sleepMs(pickLatency())
+        try sleepMs(ctx, fetchdef, pickLatency())
         throw ctx.makeError("netsim_offline", "Simulated network offline (URL was: \"\(url)\")")
       }
       if call <= foptInt(net, "errorTimes", 0) {
-        sleepMs(pickLatency())
+        try sleepMs(ctx, fetchdef, pickLatency())
         throw ctx.makeError("netsim_conn", "Simulated connection error (call \(call))")
       }
       if call <= foptInt(net, "failTimes", 0) {
-        sleepMs(pickLatency())
+        try sleepMs(ctx, fetchdef, pickLatency())
         let status = foptInt(net, "failStatus", 503)
         let r = VMap()
         r.entries["status"] = .int(Int64(status))
@@ -352,7 +359,7 @@ public final class TestFeature: BaseFeature {
         r.entries["headers"] = .map(VMap())
         return .map(r)
       }
-      sleepMs(pickLatency())
+      try sleepMs(ctx, fetchdef, pickLatency())
       return try inner(ctx, url, fetchdef)
     }
   }

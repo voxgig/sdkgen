@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto 0.2.0 (javascript/plugins/hashicorp.js)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto 0.2.1 (javascript/plugins/hashicorp.js)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 /* Copyright (c) 2025 Voxgig Ltd, MIT License */
 
@@ -78,7 +78,7 @@ function hashicorpprovider(addr, token, options) {
       throw new SekretoError('sekreto: hashicorp: unknown auth method: ' + String(auth.method))
     }
 
-    const res = await fetchjson('POST', url, baseheaders(), JSON.stringify(body))
+    const res = await fetchjson('POST', url, baseheaders(), JSON.stringify(body), opts.refuse)
 
     const got = res.body && res.body.auth && res.body.auth.client_token
     if (200 !== res.status || !got) {
@@ -106,7 +106,7 @@ function hashicorpprovider(addr, token, options) {
       const headers = baseheaders()
       headers['X-Vault-Token'] = livetoken
 
-      const res = await fetchjson('GET', url, headers)
+      const res = await fetchjson('GET', url, headers, undefined, opts.refuse)
 
       if (404 === res.status) {
         return undefined
@@ -133,6 +133,7 @@ const hashicorp = providerplugin('hashicorp', (spec) =>
     kv: spec.kv,
     vaultnamespace: spec.vaultnamespace,
     auth: spec.auth,
+    refuse: spec.refuse,
   }),
 )
 

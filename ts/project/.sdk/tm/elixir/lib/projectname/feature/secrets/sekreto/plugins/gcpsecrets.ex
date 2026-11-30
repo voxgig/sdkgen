@@ -1,5 +1,5 @@
-# VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (elixir/plugins/gcpsecrets.ex)
-# Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+# VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (elixir/plugins/gcpsecrets.ex)
+# Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 # License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 # GCP Secret Manager, as a sekreto plugin.
 #
@@ -43,7 +43,7 @@ defmodule Sekreto.Plugins.Gcpsecrets do
   design; no credential rides on it, so `checkaddr` guards the Secret
   Manager address instead.
   """
-  def gcpsecrets(project, token, addr, metadataaddr) do
+  def gcpsecrets(project, token, addr, metadataaddr, refuse \\ nil) do
     cell = Cell.new(%{token: "", renewat: Httpjson.never()})
 
     usemetadataaddr = fn ->
@@ -65,7 +65,7 @@ defmodule Sekreto.Plugins.Gcpsecrets do
           Httpjson.trimslash(usemetadataaddr.()) <>
             "/computeMetadata/v1/instance/service-accounts/default/token"
 
-        res = Httpjson.fetchjson("GET", url, [{"Metadata-Flavor", "Google"}])
+        res = Httpjson.fetchjson("GET", url, [{"Metadata-Flavor", "Google"}], nil, refuse)
         got = Json.text(Json.dig(res.body, ["access_token"]))
 
         if 200 != res.status or :none == got or "" == got do
@@ -92,7 +92,13 @@ defmodule Sekreto.Plugins.Gcpsecrets do
             project <> "/secrets/" <> Sekreto.flatname(name, "_") <> "/versions/latest:access"
 
         res =
-          Httpjson.fetchjson("GET", url, [{"authorization", "Bearer " <> Cell.get(cell).token}])
+          Httpjson.fetchjson(
+            "GET",
+            url,
+            [{"authorization", "Bearer " <> Cell.get(cell).token}],
+            nil,
+            refuse
+          )
 
         cond do
           404 == res.status ->
@@ -120,5 +126,5 @@ defmodule Sekreto.Plugins.Gcpsecrets do
   end
 
   defp fromspec(%ProviderSpec{} = spec),
-    do: gcpsecrets(spec.project, spec.token, spec.addr, spec.metadataaddr)
+    do: gcpsecrets(spec.project, spec.token, spec.addr, spec.metadataaddr, spec.refuse)
 end

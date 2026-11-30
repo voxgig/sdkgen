@@ -121,7 +121,7 @@ static const char* auth_name(voxgig_value* options) {
   const char* name = voxgig_is_string(v) ? voxgig_as_string(v) : NULL;
   return (NULL == name || '\\0' == name[0]) ? CRED_NAME : name;
 }`}
-${joins ? JOIN_HELPER : ''}${cookie ? COOKIE_HELPER : ''}`
+${joins ? JOIN_HELPER : ''}${cookie ? COOKIE_HELPER : ''}${header ? OWN_HELPER : ''}`
 
   const head = `
 // Places or clears the credential under name, the one in effect.
@@ -219,7 +219,8 @@ Spec* prepare_auth_util(Context* ctx, PNError** err) {
 
   voxgig_value* ${bag} = spec->${bag};
   voxgig_value* options = ctx->client ? sdk_options_map(ctx->client) : ctx->options;
-
+${header ? `  if (own_header(ctx, options)) return spec;
+` : ''}
   voxgig_value* auth = getp(options, "auth");
   if (v_is_noval(auth) || v_is_null(auth)) {
 ${clear(spec.where, 'CRED_NAME', 4)}
@@ -244,6 +245,43 @@ ${header ? `
   // a prefix, so the helper goes with its callers rather than with `header`.
   return preamble(/\bauth_join\(/.test(body)) + body
 }
+
+
+const OWN_HELPER = `
+static bool ascii_same(const char* a, const char* b) {
+  for (; *a && *b; a++, b++) {
+    char x = ('A' <= *a && *a <= 'Z') ? (char)(*a - 'A' + 'a') : *a;
+    char y = ('A' <= *b && *b <= 'Z') ? (char)(*b - 'A' + 'a') : *b;
+    if (x != y) return false;
+  }
+  return *a == *b;
+}
+
+// A call passing the credential header as an argument its operation
+// declares sends that value, under the declared or the run-time name.
+static bool own_header(Context* ctx, voxgig_value* options) {
+  voxgig_value* rt = getpath2(options, "auth", "name");
+  const char* runtime = voxgig_is_string(rt) && '\\0' != voxgig_as_string(rt)[0]
+    ? voxgig_as_string(rt) : NULL;
+  voxgig_value* hargs = call_args(ctx, "header");
+  voxgig_list* hl = voxgig_as_list(hargs);
+  bool own = false;
+  for (size_t i = 0; i < hl->len; i++) {
+    voxgig_list* arg = voxgig_as_list(hl->items[i]);
+    voxgig_value* val = arg->items[2];
+    if (v_is_noval(val) || v_is_null(val)) continue;
+    const char* wire = voxgig_as_string(arg->items[1]);
+    if (!ascii_same(wire, CRED_NAME) && (NULL == runtime || !ascii_same(wire, runtime))) continue;
+    // A redirect to another origin drops what the registry knows.
+    char* text = voxgig_stringify(val, -1);
+    clean_add_util(ctx, text);
+    free(text);
+    own = true;
+  }
+  voxgig_release(hargs);
+  return own;
+}
+`
 
 
 const JOIN_HELPER = `

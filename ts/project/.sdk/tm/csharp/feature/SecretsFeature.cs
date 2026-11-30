@@ -87,6 +87,7 @@ namespace ProjectNameSdk.Feature;
 public class SecretsFeature : BaseFeature
 {
     private ProjectNameSDK? _client;
+    private Context? _rootctx;
 
     // The LIVE options map (root ctx options). READ ONLY: this feature
     // never writes it (see the header).
@@ -135,6 +136,7 @@ public class SecretsFeature : BaseFeature
     public override void Init(Context ctx, Dictionary<string, object?> options)
     {
         _client = ctx.Client;
+        _rootctx = ctx;
         _liveopts = ctx.Options;
         Active = FoptBool(options, "active", false);
 
@@ -269,6 +271,8 @@ public class SecretsFeature : BaseFeature
                 Providers = specs,
                 Plugins = plugs,
                 Cache = _cache,
+                // A vault provider's own requests meet the GET-only guard too.
+                Refuse = (method, url) => SdkUtility.GetOnlyRefusal(url, method),
             });
         }
         catch (Exception ex)
@@ -326,9 +330,9 @@ public class SecretsFeature : BaseFeature
 
     // NO PreSpec OVERRIDE, deliberately, though the model declares the hook.
     //
-    // The hook is where ts and js resolve, because there they can write the
-    // resolved value into the live options and let the synchronous
-    // prepareAuth read it. csharp writes nothing (see the header), so a
+    // The hook is where ts and js resolve, because there the awaited value
+    // reaches the feature before their synchronous prepareAuth reads it.
+    // csharp's PrepareAuth reads only the options (see the header), so a
     // PreSpec resolution would buy nothing the transport does not already
     // do - and it would COST. A C# hook is `void` and cannot fail an
     // operation, so its failure would have to be swallowed; the transport
@@ -785,35 +789,15 @@ public class SecretsFeature : BaseFeature
             ["body"] = body,
             // Never followed by the client: a redirect would carry the refresh token on.
             ["redirect"] = "manual",
+            // Its own bound, in milliseconds: the timeout feature's wrapper is above it.
+            ["timeout"] = 30000,
         };
 
-        // Deliberately NOT the SDK transport. The transport is what this
-        // feature wraps, and sending the token request back through it
-        // would recurse on the first expiry - and would route the exchange
-        // through the test mock, which knows nothing about it.
-        //
-        // system.fetch when the caller supplied one, else SdkUtility's own
-        // raw HttpClient fetch. The fallback matters: MakeOptions leaves
-        // system.fetch unset in the ORDINARY case, and requiring a custom
-        // transport there would reject every live token purchase before a
-        // request was made. DefaultHttpFetch is `internal` in this
-        // assembly, is not the SDK transport (no feature wrapping, no
-        // mode/test block) and returns the same { status, json } shape the
-        // system.fetch seam promises.
-        var sysfetch = StructUtils.GetPath(options, StructUtils.Jt("system", "fetch"));
-
-        object? Fetch(string at)
-        {
-            if (sysfetch is Func<string, Dictionary<string, object?>, Dictionary<string, object?>> ff)
-            {
-                return ff(at, fetchdef);
-            }
-            if (sysfetch is Func<string, Dictionary<string, object?>, object?> ffa)
-            {
-                return ffa(at, fetchdef);
-            }
-            return SdkUtility.DefaultHttpFetch(at, fetchdef);
-        }
+        // The SDK's own transport, beneath every feature's wrapper: it holds
+        // the test feature's block and the GET-only guard, and the wrapped
+        // one would recurse on the first expiry.
+        var rootctx = _rootctx!;
+        object? Fetch(string at) => SdkUtility.FetcherUtil(rootctx, at, fetchdef);
 
         var res = Fetch(url);
 

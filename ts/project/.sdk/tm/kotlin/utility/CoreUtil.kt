@@ -41,7 +41,7 @@ private class BinaryBody(val live: List<Any>, val type: String?, val sized: Bool
   fun holds(v: Any): Boolean = live.any { it === v || (v is String && v == it) }
 }
 
-// The derived clean block: built by makeOptions from the raw input, grown by
+// The clean registry: built by makeOptions from the raw input, grown by
 // cleanAdd for as long as the client lives (features register later).
 class CleanConfig(
   val active: Boolean,
@@ -96,12 +96,12 @@ fun makeCleanConfig(cleanopts: Any?): CleanConfig {
   )
 }
 
-// A context without options (makeError accepts a bare one) still masks by
+// A context without a registry (makeError accepts a bare one) still masks by
 // the schema defaults.
 private fun cleanConfig(ctx: Context?): CleanConfig {
-  val derived = Helpers.toMapAny(ctx?.options?.get("__derived__"))?.get("clean")
-  if (derived is CleanConfig) {
-    return derived
+  val cfg = ctx?.cleancfg
+  if (cfg is CleanConfig) {
+    return cfg
   }
   return makeCleanConfig(Schema.optspec["clean"])
 }
@@ -324,7 +324,7 @@ private fun binaryBodies(ctx: Context?, cfg: CleanConfig): List<BinaryBody> {
   val response = ctx?.response
   val type = Response.headerValue(response?.headers, "content-type")
   if (response != null && Response.isBinaryResponse(ctx?.point, type)) {
-    bodies.add(BinaryBody(listOf(response.body).filter(known).filterNotNull(),
+    bodies.add(BinaryBody(listOf(response.body, ctx?.result?.text).filter(known).filterNotNull(),
       type.ifEmpty { null }, false))
   }
 
@@ -658,6 +658,7 @@ fun makeError(ctx: Context, errIn: RuntimeException?): Any? {
   sdkErr.result = clean(ctx, result)
   sdkErr.spec = clean(ctx, spec)
   sdkErr.status = result.status
+  callerCause(ctx, err)?.let { sdkErr.initCause(it) }
 
   ctx.ctrl.err = sdkErr
 

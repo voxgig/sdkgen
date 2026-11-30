@@ -246,6 +246,7 @@ object FeatureHarness {
       if (ctx.spec!!.body != null) {
         fetchdef["body"] = ctx.spec!!.body
       }
+      ctx.ctrl.signal?.let { fetchdef["signal"] = it }
 
       var response: Any? = null
       var fetchErr: RuntimeException? = null

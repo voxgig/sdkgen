@@ -12,6 +12,7 @@ import {
 import { ACTION_MAP, actionNames } from '../dist/action/dispatch.js'
 import { COPY_LOG, fingerprint } from '../dist/action/copies.js'
 import { doctor, copyCheck } from '../dist/action/doctor.js'
+import { Jostraca } from 'jostraca'
 import {
   SCAFFOLD, SCAFFOLD_BASE, ROOT, makeProject, recordLog, targetRef,
   target_add, feature_add,
@@ -1421,6 +1422,88 @@ describe('a declared package that is not installed', () => {
     deepStrictEqual(log.lines
       .filter((l: any) => 'target-template-prune-file' === l.point)
       .map((l: any) => l.file), ['tm/go/gone.go'])
+  })
+})
+
+
+describe('a package added by a RELATIVE path', () => {
+
+  const TINY_MODEL = [
+    'main: kit: feature: tiny: {',
+    '  name: key()',
+    "  title: 'Tiny'",
+    "  description: 'Does nothing'",
+    "  version: '1.0.0'",
+    '  active: true',
+    "  base: 'BASE'",
+    "  transport: 'none'",
+    '  config: options: active: *true | boolean',
+    '}',
+    '',
+  ].join('\n')
+
+  // On disk, as the CLI runs: from the project's `.sdk`, with the package
+  // named relative to it, while generate checks from the absolute folder.
+  function layout() {
+    const dir = Fs.realpathSync(Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-relpkg-')))
+    const tiny = Path.join(dir, 'tiny')
+    Fs.mkdirSync(Path.join(tiny, '.sdk', 'model', 'feature'), { recursive: true })
+    Fs.writeFileSync(Path.join(tiny, 'sdkgen-package.json'), JSON.stringify({
+      sdkgen: { package: 1 }, name: '@acme/sdkgen-tiny', version: '1.0.0',
+      provides: { feature: ['tiny'] },
+    }))
+    Fs.writeFileSync(Path.join(tiny, '.sdk', 'model', 'feature', 'tiny.aontu'), TINY_MODEL)
+
+    const sdk = Path.join(dir, 'bookshelf-sdk', '.sdk')
+    Fs.mkdirSync(Path.join(sdk, 'model', 'feature'), { recursive: true })
+    Fs.mkdirSync(Path.join(sdk, 'model', 'target'), { recursive: true })
+    Fs.writeFileSync(Path.join(sdk, 'model', 'feature', 'feature-index.aontu'), '# Features\n')
+    Fs.writeFileSync(Path.join(sdk, 'model', 'target', 'target-index.aontu'), '# Targets\n')
+    Fs.writeFileSync(Path.join(sdk, 'model', 'sdk.aontu'), "name: 'demo'\n")
+    return { dir, sdk }
+  }
+
+  function actx(folder: string, model: any): any {
+    return {
+      fs: () => Fs, log: recordLog(), folder, model, flags: {},
+      url: Path.join(folder, 'model', 'sdk.aontu'),
+      jostraca: Jostraca({ existing: { txt: { write: true, merge: false } } }),
+      opts: { dryrun: false },
+    }
+  }
+
+  test('reads as up to date to generate, before and after an update', async () => {
+    const { dir, sdk } = layout()
+    const cwd = process.cwd()
+    try {
+      process.chdir(sdk)
+      const model: any = {
+        name: 'demo', const: { Name: 'Demo', name: 'demo' },
+        main: { kit: { feature: {}, target: {}, entity: {} } },
+      }
+
+      await package_add(['../../tiny'], actx('.', model))
+
+      const copied = Fs.readFileSync(Path.join(sdk, 'model', 'feature', 'tiny.aontu'), 'utf8')
+      ok(copied.includes("base: '../../tiny/.sdk'"), copied)
+      strictEqual(model.main.kit.feature.tiny.base, '../../tiny/.sdk')
+
+      deepStrictEqual(await copyCheck(actx(sdk, model)), [],
+        'generate read an unchanged package as outdated')
+
+      const update = actx('.', model)
+      update.flags = { nofetch: true }
+      await package_update(['@acme/sdkgen-tiny'], update)
+
+      strictEqual(Fs.readFileSync(Path.join(sdk, 'model', 'feature', 'tiny.aontu'), 'utf8'),
+        copied, 'the update rewrote the recorded base')
+      deepStrictEqual(await copyCheck(actx(sdk, model)), [])
+      deepStrictEqual(await copyCheck(actx('.', model)), [])
+    }
+    finally {
+      process.chdir(cwd)
+      Fs.rmSync(dir, { recursive: true, force: true })
+    }
   })
 })
 

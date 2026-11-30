@@ -1,5 +1,5 @@
 # VENDORED: @voxgig/sekreto 0.2.0 (python/voxgig_sekreto/plugins/onepassword.py)
-# Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+# Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 # License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 # The onepassword plugin: 1Password, through a Connect server. Needs
 # HTTPS. A port of typescript/plugins/onepassword.ts.
@@ -30,7 +30,9 @@ class OnepasswordProvider(Provider):
         if '' == want:
             raise SekretoError('sekreto: onepassword: no vault')
 
-        status, body = fetchjson('GET', addr + '/v1/vaults', self.authheaders())
+        status, body = fetchjson(
+            'GET', addr + '/v1/vaults', self.authheaders(), None, self.opts.get('refuse')
+        )
 
         if 200 != status or not isinstance(body, list):
             raise SekretoError(
@@ -59,6 +61,8 @@ class OnepasswordProvider(Provider):
             'GET',
             addr + '/v1/vaults/' + self.vaultid + '/items?filter=' + filterpart,
             self.authheaders(),
+            None,
+            self.opts.get('refuse'),
         )
 
         if 200 != status or not isinstance(found, list):
@@ -73,6 +77,8 @@ class OnepasswordProvider(Provider):
             'GET',
             addr + '/v1/vaults/' + self.vaultid + '/items/' + str(found[0].get('id')),
             self.authheaders(),
+            None,
+            self.opts.get('refuse'),
         )
 
         if 200 != status:

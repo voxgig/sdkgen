@@ -1,5 +1,5 @@
--- VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (lua/src/sekreto/plugins/httpjson.lua)
--- Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+-- VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (lua/src/sekreto/plugins/httpjson.lua)
+-- Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 -- License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 -- HTTP/1.1, framed by hand, plus the one JSON round-trip every store
 -- client makes - the HTTP half of the plugins, in one place and OUTSIDE
@@ -218,7 +218,17 @@ end
 --- Network failure is always an error - an unreachable store is a store
 --- that could not answer, and answering a miss there would fall silently
 --- through to a weaker store.
-function M.fetchjson(method, url, headers, body)
+---
+--- `refuse` is asked first: anything but nil it answers is raised as it
+--- is, before anything is opened.
+function M.fetchjson(method, url, headers, body, refuse)
+  if nil ~= refuse then
+    local refused = refuse(method, url)
+    if nil ~= refused then
+      error(refused, 0)
+    end
+  end
+
   local res, why = M.request(method, url, headers, body)
 
   if nil == res then

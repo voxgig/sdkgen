@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (scala/plugins/Doppler.scala)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (scala/plugins/Doppler.scala)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // Doppler, as a voxgig/plugin definition.
 
@@ -22,6 +22,7 @@ class Doppler(
     project: Option[String] = None,
     config: Option[String] = None,
     addr: Option[String] = None,
+    refuse: Option[Refuse] = None,
 ) extends Provider:
 
   private var values: Option[Map[String, String]] = None
@@ -41,6 +42,8 @@ class Doppler(
           "GET",
           url,
           Map("authorization" -> s"Bearer ${token.getOrElse("")}"),
+          None,
+          refuse,
         )
 
         val body = res.body.asobj
@@ -65,4 +68,4 @@ class Doppler(
   * `Sekreto` that cannot build a chain entry of that kind.
   */
 val doppler: Definition = providerplugin("doppler", spec =>
-  Doppler(spec.token, spec.project, spec.config, spec.addr))
+  Doppler(spec.token, spec.project, spec.config, spec.addr, spec.refuse))

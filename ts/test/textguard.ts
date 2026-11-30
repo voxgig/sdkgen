@@ -255,10 +255,11 @@ function variations(): Variation[] {
 // A Root that writes only documents, reading the root-plan facts: root
 // documents when the top phase is on, inactive targets skipped, consumers
 // through their Main, which is where their documents come from.
-function docsRoot(holder: { node?: any }, control?: () => void): any {
+// generate runs the Root once per pass, so the holder keeps every pass's tree.
+function docsRoot(holder: { nodes: any[] }, control?: () => void): any {
   return cmp(function Root(props: any) {
     const { model, ctx$ } = props
-    holder.node = ctx$.node
+    holder.nodes.push(ctx$.node)
 
     model.const = { name: model.name }
     names(model.const, model.name)
@@ -303,7 +304,7 @@ function docsRoot(holder: { node?: any }, control?: () => void): any {
 
 // Each document's lines, with the chain of labelled components that wrote
 // them; a document no content node wrote is attributed to its file.
-function attribute(root: any, files: Record<string, string>): Record<string, Line[]> {
+function attribute(roots: any[], files: Record<string, string>): Record<string, Line[]> {
   const segs: Record<string, { text: string, chain: string }[]> = {}
   const walk = (node: any, chain: string[], file: string | null) => {
     const label = node?.meta?.cmp
@@ -319,7 +320,7 @@ function attribute(root: any, files: Record<string, string>): Record<string, Lin
     }
     for (const child of node.children || []) walk(child, c, f)
   }
-  walk(root, [], null)
+  for (const root of roots) walk(root, [], null)
 
   const out: Record<string, Line[]> = {}
   for (const [path, text] of Object.entries(files)) {
@@ -428,7 +429,7 @@ async function writtenPaths(v: Variation): Promise<Set<string>> {
 async function generateDocs(
   v: Variation, opts: { control?: () => void, reads?: boolean, root?: any } = {},
 ): Promise<Run> {
-  const holder: { node?: any } = {}
+  const holder: { nodes: any[] } = { nodes: [] }
   const reads: Record<string, Set<string>> = {}
   const compiled = compile(v)
   const model = opts.reads ? recording(compiled, reads) : compiled
@@ -438,7 +439,7 @@ async function generateDocs(
   if (null == opts.root) for (const p of await writtenPaths(v)) present.add(p)
   return {
     id: v.id, files, present, ...featureState(compiled),
-    lines: null == holder.node ? {} : attribute(holder.node, Object.fromEntries(
+    lines: 0 === holder.nodes.length ? {} : attribute(holder.nodes, Object.fromEntries(
       Object.entries(files).filter(([p]: [string, string]) => p.endsWith('.md')))),
     reads: opts.reads ? reads : undefined,
   }

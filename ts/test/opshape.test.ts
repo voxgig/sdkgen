@@ -105,6 +105,16 @@ describe('opRequestShape — partiality policy', () => {
     }
   })
 
+  test('load / remove: a route that takes no id leaves id optional', () => {
+    for (const opname of ['load', 'remove']) {
+      const ent: any = makeEntity()
+      ent.op[opname] = { points: [{ m: 'GET', o: '/workspace' }] }
+      const opt = optionalByName(opRequestShape(ent, opname).items)
+      strictEqual(opt.id, true, `${opname}: id optional`)
+      strictEqual(opt.note, true, `${opname}: note optional`)
+    }
+  })
+
   test('list: every field optional (filter)', () => {
     const { items } = opRequestShape(makeEntity(), 'list')
     const opt = optionalByName(items)

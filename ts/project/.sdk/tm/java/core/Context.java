@@ -24,6 +24,8 @@ public class Context {
   public Map<String, Object> config;
   public Map<String, Object> entopts;
   public Map<String, Object> options;
+  // The clean registry, beside the options rather than in them.
+  public Map<String, Object> cleancfg;
   public Map<String, Operation> opmap;
   public Response response;
   public Result result;
@@ -76,6 +78,10 @@ public class Context {
         if (a instanceof String) {
           this.ctrl.actor = (String) a;
         }
+        Object acc = cm.get("accept");
+        if (acc instanceof String) {
+          this.ctrl.accept = (String) acc;
+        }
         Object p = cm.get("paging");
         if (p instanceof Map) {
           this.ctrl.paging = (Map<String, Object>) p;
@@ -83,6 +89,10 @@ public class Context {
         Object tr = cm.get("transfer");
         if (tr instanceof Map) {
           this.ctrl.transfer = (Map<String, Object>) tr;
+        }
+        Object s = cm.get("signal");
+        if (s instanceof java.util.concurrent.Future) {
+          this.ctrl.signal = (java.util.concurrent.Future<?>) s;
         }
       }
       else if (cv instanceof Control) {
@@ -129,6 +139,13 @@ public class Context {
     }
     if (this.options == null && basectx != null) {
       this.options = basectx.options;
+    }
+    Object cc = Helpers.getCtxProp(ctxmap, "cleancfg");
+    if (cc instanceof Map) {
+      this.cleancfg = (Map<String, Object>) cc;
+    }
+    if (this.cleancfg == null && basectx != null) {
+      this.cleancfg = basectx.cleancfg;
     }
 
     // Entity

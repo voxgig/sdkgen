@@ -733,13 +733,13 @@ describe('helpers', () => {
     })
 
 
-    test('vendorCommand gives go-cli and go-mcp no proxy command', () => {
-      // Both modules reach the SDK through `replace => ../go`, which the Go
-      // proxy cannot install, and go-cli has no `cmd/<name>` package.
+    test('vendorCommand installs go-cli and go-mcp from the proxy', () => {
+      // Both require the SDK at its release tag with no replace, and each
+      // main package is its module root.
       const model: any = makeModel()
 
-      strictEqual(vendorCommand(model, 'go-cli'), '')
-      strictEqual(vendorCommand(model, 'go-mcp'), '')
+      strictEqual(vendorCommand(model, 'go-cli'), 'go install github.com/acme/demo-sdk/go-cli@latest')
+      strictEqual(vendorCommand(model, 'go-mcp'), 'go install github.com/acme/demo-sdk/go-mcp@latest')
       strictEqual(vendorCommand(model, 'go'),
         'go get github.com/acme/demo-sdk/go@latest')
     })

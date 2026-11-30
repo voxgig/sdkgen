@@ -464,6 +464,74 @@ public class FeatureRatelimitTest
     }
 }
 
+// --- cancel -------------------------------------------------------------------
+
+// A cancelled token ends each wait at once, and the call fails as
+// request_aborted.
+public class FeatureCancelTest
+{
+    private static Dictionary<string, object?> Cancelling(int ms) =>
+        new() { ["signal"] = new CancellationTokenSource(ms).Token };
+
+    private static void Aborted(FhOpResult res, System.Diagnostics.Stopwatch took)
+    {
+        Assert.False(res.Ok, "a cancelled call succeeded");
+        Assert.Equal("request_aborted", Fh.ErrCode(res.Err));
+        Assert.True(took.ElapsedMilliseconds < 5000, $"settled after {took.ElapsedMilliseconds} ms");
+    }
+
+    [Fact]
+    public void CancelEndsTheRetryBackoff()
+    {
+        if (Fh.SkipWithout("retry")) return;
+        var rec = new FhRecorder { Reply = (_, _) => Fh.Response(503, null, null) };
+        var h = Fh.Make(rec.Fetch, (new RetryFeature(), new Dictionary<string, object?>
+        {
+            ["retries"] = 3, ["minDelay"] = 20000, ["maxDelay"] = 20000, ["jitter"] = false,
+        }));
+        var took = System.Diagnostics.Stopwatch.StartNew();
+        Aborted(h.Op(new FhOpSpec { Op = "load", Ctrl = Cancelling(50) }), took);
+        Assert.Single(rec.Calls);
+    }
+
+    [Fact]
+    public void CancelEndsTheNetsimLatency()
+    {
+        if (Fh.SkipWithout("netsim")) return;
+        var h = Fh.Make(null, (new NetsimFeature(), new Dictionary<string, object?> { ["latency"] = 20000 }));
+        var took = System.Diagnostics.Stopwatch.StartNew();
+        Aborted(h.Op(new FhOpSpec { Op = "load", Ctrl = Cancelling(50) }), took);
+    }
+
+    [Fact]
+    public void CancelEndsTheRatelimitWait()
+    {
+        if (Fh.SkipWithout("ratelimit")) return;
+        var h = Fh.Make(null, (new RatelimitFeature(), new Dictionary<string, object?>
+        {
+            ["rate"] = 0.05, ["burst"] = 1,
+        }));
+        Assert.True(h.Op(new FhOpSpec { Op = "load" }).Ok);
+        var took = System.Diagnostics.Stopwatch.StartNew();
+        Aborted(h.Op(new FhOpSpec { Op = "load", Ctrl = Cancelling(50) }), took);
+    }
+
+    [Fact]
+    public void CancelEndsTheTimeoutWait()
+    {
+        if (Fh.SkipWithout("timeout")) return;
+        var rec = new FhRecorder
+        {
+            Reply = (_, _) => { Thread.Sleep(3000); return Fh.Response(200, null, null); },
+        };
+        var h = Fh.Make(rec.Fetch, (new TimeoutFeature(), new Dictionary<string, object?> { ["ms"] = 20000 }));
+        var took = System.Diagnostics.Stopwatch.StartNew();
+        var res = h.Op(new FhOpSpec { Op = "load", Ctrl = Cancelling(50) });
+        Aborted(res, took);
+        Assert.True(took.ElapsedMilliseconds < 2000, $"settled after {took.ElapsedMilliseconds} ms");
+    }
+}
+
 // --- cache --------------------------------------------------------------------
 
 public class FeatureCacheTest
@@ -570,6 +638,82 @@ public class FeatureCacheTest
             "the cache handed on a copy it had read");
         Assert.True(ReferenceEquals(sent[1]["body"], b.Ctx?.Response?.Body));
         Assert.Equal(2, f.Bypass);
+    }
+
+    [Fact]
+    public void KeysOnRequestHeaders()
+    {
+        if (Fh.SkipWithout("cache")) return;
+        var rec = new FhRecorder();
+        var h = Fh.Make(rec.Fetch, (new CacheFeature(), new Dictionary<string, object?> { ["ttl"] = 10000 }));
+        h.Op(new FhOpSpec { Op = "load", Path = "/w/1", Headers = new() { ["x-tenant"] = "tenant-a" } });
+        h.Op(new FhOpSpec { Op = "load", Path = "/w/1", Headers = new() { ["X-Tenant"] = "tenant-b" } });
+        Assert.Equal(2, rec.Calls.Count);
+        h.Op(new FhOpSpec { Op = "load", Path = "/w/1", Headers = new() { ["x-tenant"] = "tenant-b" } });
+        Assert.Equal(2, rec.Calls.Count);
+    }
+
+    [Fact]
+    public void AWriteDropsItsCollection()
+    {
+        if (Fh.SkipWithout("cache")) return;
+        var rec = new FhRecorder();
+        var f = new CacheFeature();
+        var h = Fh.Make(rec.Fetch, (f, new Dictionary<string, object?> { ["ttl"] = 10000 }));
+        var paths = new[] { "/w/1", "/w", "/w/1/part", "/other/1", "/w/2" };
+        foreach (var p in paths)
+        {
+            h.Op(new FhOpSpec { Op = "load", Path = p });
+        }
+        h.Op(new FhOpSpec { Op = "update", Method = "PUT", Path = "/w/1" });
+        foreach (var p in paths)
+        {
+            h.Op(new FhOpSpec { Op = "load", Path = p });
+        }
+        Assert.Equal(9, rec.Calls.Count);
+        Assert.Equal(2, f.Hit);
+    }
+
+    [Fact]
+    public void CacheControlPreventsStoring()
+    {
+        if (Fh.SkipWithout("cache")) return;
+        foreach (var control in new[] { "no-store", "private", "No-Cache", "max-age=60, private" })
+        {
+            var rec = new FhRecorder
+            {
+                Reply = (_, _) => Fh.Response(200, new Dictionary<string, object?> { ["ok"] = true },
+                    new Dictionary<string, object?> { ["Cache-Control"] = control }),
+            };
+            var h = Fh.Make(rec.Fetch, (new CacheFeature(), new Dictionary<string, object?> { ["ttl"] = 10000 }));
+            h.Op(new FhOpSpec { Op = "load", Path = "/w" });
+            h.Op(new FhOpSpec { Op = "load", Path = "/w" });
+            Assert.True(2 == rec.Calls.Count, control + " was stored");
+        }
+    }
+
+    [Fact]
+    public void MaxAgeCapsTheTtl()
+    {
+        if (Fh.SkipWithout("cache")) return;
+        var clock = new FhClock();
+        var rec = new FhRecorder
+        {
+            Reply = (_, _) => Fh.Response(200, new Dictionary<string, object?> { ["ok"] = true },
+                new Dictionary<string, object?> { ["cache-control"] = "max-age=1" }),
+        };
+        var h = Fh.Make(rec.Fetch, (new CacheFeature(), new Dictionary<string, object?>
+        {
+            ["ttl"] = 10000,
+            ["now"] = (Func<long>)clock.Now,
+        }));
+        h.Op(new FhOpSpec { Op = "load", Path = "/w" });
+        clock.Advance(500);
+        h.Op(new FhOpSpec { Op = "load", Path = "/w" });
+        Assert.Single(rec.Calls);
+        clock.Advance(600);
+        h.Op(new FhOpSpec { Op = "load", Path = "/w" });
+        Assert.Equal(2, rec.Calls.Count);
     }
 
     [Fact]
@@ -1432,6 +1576,136 @@ public class FeaturePagingTest
         Assert.Equal(true, res.Result.Paging["hasMore"]);
     }
 
+    // The documented hasMore loop, one request per page.
+    private static List<string> Walk(Func<int, Dictionary<string, object?>> reply,
+        out Dictionary<string, object?> paging, Dictionary<string, object?>? options = null)
+    {
+        var rec = new FhRecorder { Reply = (n, _) => reply(n) };
+        var h = Fh.Make(rec.Fetch, (new PagingFeature(), options));
+        paging = new Dictionary<string, object?>();
+        var ctrl = new Dictionary<string, object?> { ["paging"] = paging };
+        h.Op(new FhOpSpec { Op = "list", Path = "/w", Ctrl = ctrl });
+        while (true.Equals(paging["hasMore"]) && rec.Calls.Count < 4)
+        {
+            h.Op(new FhOpSpec { Op = "list", Path = "/w", Ctrl = ctrl });
+        }
+        return Enumerable.Range(0, rec.Calls.Count).Select(rec.Url).ToList();
+    }
+
+    [Fact]
+    public void BodyNextIsSentAsTheCursor()
+    {
+        if (Fh.SkipWithout("paging")) return;
+        var pages = new object?[] { "c3", "c6", null };
+        var urls = Walk(n => Fh.Response(200, new Dictionary<string, object?>
+        {
+            ["next"] = pages[n - 1],
+        }, null), out var paging);
+        Assert.Equal(new List<string>
+        {
+            "http://api.test/w?page=1",
+            "http://api.test/w?cursor=c3",
+            "http://api.test/w?cursor=c6",
+        }, urls);
+        Assert.Equal(false, paging["hasMore"]);
+    }
+
+    [Fact]
+    public void BodyNextUrlIsTheNextRequest()
+    {
+        if (Fh.SkipWithout("paging")) return;
+        var pages = new object?[]
+        {
+            "http://api.test/v2/w?cursor=c%2F3&limit=3", "/v2/w?cursor=c6", null,
+        };
+        var urls = Walk(n => Fh.Response(200, new Dictionary<string, object?>
+        {
+            ["next"] = pages[n - 1],
+        }, null), out var paging);
+        Assert.Equal(new List<string>
+        {
+            "http://api.test/w?page=1",
+            "http://api.test/v2/w?cursor=c%2F3&limit=3",
+            "http://api.test/v2/w?cursor=c6",
+        }, urls);
+        Assert.Equal(false, paging["hasMore"]);
+    }
+
+    [Fact]
+    public void LinkNextUrlIsTheNextRequest()
+    {
+        if (Fh.SkipWithout("paging")) return;
+        var links = new[] { "<http://api.test/w?after=b3>; rel=\"next\"", "</w?after=b6>; rel=\"next\"" };
+        var urls = Walk(n => Fh.Response(200, new List<object?>(),
+            n <= links.Length ? new Dictionary<string, object?> { ["link"] = links[n - 1] } : null),
+            out var paging);
+        Assert.Equal(new List<string>
+        {
+            "http://api.test/w?page=1",
+            "http://api.test/w?after=b3",
+            "http://api.test/w?after=b6",
+        }, urls);
+        Assert.Equal(false, paging["hasMore"]);
+    }
+
+    [Fact]
+    public void QueryOnlyLinkKeepsThePath()
+    {
+        if (Fh.SkipWithout("paging")) return;
+        var links = new[] { "</v1/items?page=2>; rel=\"next\"", "<?page=3>; rel=\"next\"" };
+        var urls = Walk(n => Fh.Response(200, new List<object?>(),
+            n <= links.Length ? new Dictionary<string, object?> { ["link"] = links[n - 1] } : null),
+            out _);
+        Assert.Equal(new List<string>
+        {
+            "http://api.test/w?page=1",
+            "http://api.test/v1/items?page=2",
+            "http://api.test/v1/items?page=3",
+        }, urls);
+    }
+
+    [Fact]
+    public void PathRelativeLinkResolvesAgainstTheRequest()
+    {
+        if (Fh.SkipWithout("paging")) return;
+        var links = new[] { "</v1/items?page=2>; rel=\"next\"", "<more?page=3>; rel=\"next\"" };
+        var urls = Walk(n => Fh.Response(200, new List<object?>(),
+            n <= links.Length ? new Dictionary<string, object?> { ["link"] = links[n - 1] } : null),
+            out _);
+        Assert.Equal(new List<string>
+        {
+            "http://api.test/w?page=1",
+            "http://api.test/v1/items?page=2",
+            "http://api.test/v1/more?page=3",
+        }, urls);
+    }
+
+    [Fact]
+    public void ForeignLinkEndsTheWalk()
+    {
+        if (Fh.SkipWithout("paging")) return;
+        var urls = Walk(n => Fh.Response(200, new List<object?>(), new Dictionary<string, object?>
+        {
+            ["link"] = "<https://elsewhere.test/w?after=b3>; rel=\"next\"",
+        }), out var paging);
+        Assert.Equal(new List<string> { "http://api.test/w?page=1" }, urls);
+        Assert.Equal(false, paging["hasMore"]);
+        Assert.Equal("https://elsewhere.test/w?after=b3", paging["foreign"]);
+    }
+
+    [Fact]
+    public void CursorModeSendsASlashCursor()
+    {
+        if (Fh.SkipWithout("paging")) return;
+        var pages = new object?[] { "/c3", null };
+        var urls = Walk(n => Fh.Response(200, new Dictionary<string, object?>
+        {
+            ["next"] = pages[n - 1],
+        }, null), out var paging, new Dictionary<string, object?> { ["next"] = "cursor" });
+        Assert.Equal(new List<string> { "http://api.test/w?page=1", "http://api.test/w?cursor=%2Fc3" }, urls);
+        Assert.Equal(false, paging["hasMore"]);
+    }
+
     [Fact]
     public void NonListNotPaged()
     {
@@ -1502,6 +1776,38 @@ public class FeatureStreamingTest
         };
         Assert.True(StructRunner.DeepEqual(batches, want),
             "expected chunked batches");
+    }
+
+    [Fact]
+    public void FailedResultIsNotStreamed()
+    {
+        if (Fh.SkipWithout("streaming")) return;
+        var rec = new FhRecorder
+        {
+            Reply = (_, _) =>
+            {
+                var res = Fh.Response(200, new List<object?>(), null);
+                res["err"] = new Exception("terminated");
+                return res;
+            },
+        };
+        var f = new StreamingFeature();
+        var h = Fh.Make(rec.Fetch, (f, null));
+        var res = h.Op(new FhOpSpec { Op = "list", Path = "/w" });
+        Assert.False(res.Ok);
+        Assert.False(res.Result!.Streaming || res.Result.Stream != null,
+            "a failed result must keep no stream");
+        Assert.Equal(0, f.Opened);
+    }
+
+    [Fact]
+    public void EmptyListStreamsNothing()
+    {
+        if (Fh.SkipWithout("streaming")) return;
+        var rec = new FhRecorder { Reply = (_, _) => Fh.Response(200, new List<object?>(), null) };
+        var h = Fh.Make(rec.Fetch, (new StreamingFeature(), null));
+        var res = h.Op(new FhOpSpec { Op = "list", Path = "/w" });
+        Assert.Empty(res.Result!.Stream!().ToList());
     }
 
     [Fact]

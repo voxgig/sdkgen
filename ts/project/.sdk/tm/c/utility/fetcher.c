@@ -13,9 +13,8 @@
 
 // A GET-only live run refuses any other method before it is sent. The error
 // names the path alone: the query can carry a credential.
-static PNError* getonly_refusal(Context* ctx, const char* fullurl, voxgig_value* fetchdef) {
+PNError* fetcher_getonly_refusal(Context* ctx, const char* fullurl, const char* raw) {
   const char* flag = getenv(GETONLY_ENV);
-  const char* raw = get_str(fetchdef, "method");
   char method[16] = "GET";
   if (NULL != raw && '\0' != raw[0]) {
     size_t n = 0;
@@ -177,7 +176,7 @@ static voxgig_value* follow_redirects(Context* ctx, const char* fullurl,
   char* url = (char*)malloc(strlen(fullurl) + 1);
   strcpy(url, fullurl);
   for (int hops = 0;; hops++) {
-    *err = getonly_refusal(ctx, url, fetchdef);
+    *err = fetcher_getonly_refusal(ctx, url, get_str(fetchdef, "method"));
     voxgig_value* res = NULL != *err ? NULL : http_fetch(ctx, url, fetchdef, err);
     const char* location = NULL == res ? NULL : get_str(getp(res, "headers"), "location");
     int64_t status = NULL == res ? -1 : to_int(getp(res, "status"));

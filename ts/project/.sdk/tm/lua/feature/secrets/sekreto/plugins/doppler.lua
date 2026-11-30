@@ -1,5 +1,5 @@
--- VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (lua/src/sekreto/plugins/doppler.lua)
--- Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+-- VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (lua/src/sekreto/plugins/doppler.lua)
+-- Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 -- License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 -- The doppler plugin: a whole Doppler config downloaded once, over
 -- HTTPS, and answered from memory like a remote .env.
@@ -29,7 +29,7 @@ local M = {}
 --- The whole config is downloaded once - Doppler's own bulk endpoint -
 --- and answered from memory, like a remote .env: `api.token` is the
 --- `API_TOKEN` entry. A failed load caches nothing, so it retries.
-local function doppler(token, project, config, useaddr)
+local function doppler(token, project, config, useaddr, refuse)
   local values = nil
 
   local function load()
@@ -49,7 +49,7 @@ local function doppler(token, project, config, useaddr)
     end
 
     local res = fetchjson(
-      'GET', url, { { 'authorization', 'Bearer ' .. (token or '') } }
+      'GET', url, { { 'authorization', 'Bearer ' .. (token or '') } }, nil, refuse
     )
 
     local body = json.asobj(res.body)
@@ -83,7 +83,7 @@ end
 
 --- The kind, as a voxgig/plugin definition.
 M.doppler = providerplugin('doppler', function(spec)
-  return doppler(spec.token, spec.project, spec.config, spec.addr)
+  return doppler(spec.token, spec.project, spec.config, spec.addr, spec.refuse)
 end)
 
 return M

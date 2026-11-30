@@ -1,5 +1,5 @@
 // VENDORED: @voxgig/sekreto 0.1.0 (rust/plugins/aws/src/lib.rs)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 
 pub mod crypto;
@@ -10,7 +10,9 @@ use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::feature::secrets::plugin::catalog::Definition;
-use crate::feature::secrets::sekreto::{awsparam, checkaddr, providerplugin, vaultref, Answer, Provider, SekretoError};
+use crate::feature::secrets::sekreto::{
+    awsparam, checkaddr, providerplugin, vaultref, Answer, Provider, Refuse, SekretoError,
+};
 use super::httpjson::json::{self, Json};
 use super::httpjson::{fetchjson, firstof, headerrefs, http, textat, trimslash, JsonResponse};
 
@@ -98,6 +100,7 @@ fn awscall(
     service: &str,
     target: &str,
     payload: &Json,
+    refuse: Option<&Refuse>,
 ) -> Answer<JsonResponse> {
     let addr = if addr.is_empty() {
         // The China partition lives under its own suffix; every other
@@ -141,7 +144,7 @@ fn awscall(
         headers.push((name, value));
     }
 
-    fetchjson("POST", &url, &headerrefs(&headers), Some(&body))
+    fetchjson("POST", &url, &headerrefs(&headers), Some(&body), refuse)
 }
 
 /// Does this AWS error body name one of the not-found types? Those are
@@ -161,6 +164,7 @@ pub struct AwsSecretsProvider {
     pub secret: String,
     pub session: String,
     pub addr: String,
+    pub refuse: Option<Refuse>,
 }
 
 impl Provider for AwsSecretsProvider {
@@ -179,6 +183,7 @@ impl Provider for AwsSecretsProvider {
             "secretsmanager",
             "secretsmanager.GetSecretValue",
             &payload,
+            self.refuse.as_ref(),
         )?;
 
         if 400 == response.status && awsmiss(&response.body, &["ResourceNotFoundException"]) {
@@ -248,6 +253,7 @@ pub struct AwsParamsProvider {
     pub session: String,
     pub addr: String,
     pub prefix: String,
+    pub refuse: Option<Refuse>,
 }
 
 impl Provider for AwsParamsProvider {
@@ -260,7 +266,14 @@ impl Provider for AwsParamsProvider {
             ("WithDecryption".to_string(), Json::Bool(true)),
         ]));
 
-        let response = awscall(&self.addr, &auth, "ssm", "AmazonSSM.GetParameter", &payload)?;
+        let response = awscall(
+            &self.addr,
+            &auth,
+            "ssm",
+            "AmazonSSM.GetParameter",
+            &payload,
+            self.refuse.as_ref(),
+        )?;
 
         if 400 == response.status && awsmiss(&response.body, &["ParameterNotFound"]) {
             return Ok(None);
@@ -285,6 +298,7 @@ impl Provider for AwsParamsProvider {
 pub fn secrets() -> Definition {
     providerplugin("awssecrets", |spec| {
         Ok(Rc::new(AwsSecretsProvider {
+            refuse: spec.refuse.clone(),
             region: spec.region.clone(),
             keyid: spec.keyid.clone(),
             secret: spec.secret.clone(),
@@ -298,6 +312,7 @@ pub fn secrets() -> Definition {
 pub fn params() -> Definition {
     providerplugin("awsparams", |spec| {
         Ok(Rc::new(AwsParamsProvider {
+            refuse: spec.refuse.clone(),
             region: spec.region.clone(),
             keyid: spec.keyid.clone(),
             secret: spec.secret.clone(),

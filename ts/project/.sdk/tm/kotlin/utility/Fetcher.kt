@@ -11,27 +11,58 @@ import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.charset.Charset
+import java.security.GeneralSecurityException
+import java.security.KeyStore
+import java.security.MessageDigest
+import java.security.cert.CertificateException
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
 import java.util.concurrent.ConcurrentHashMap
 import java.util.function.BiFunction
 import java.util.function.Supplier
 import java.util.zip.GZIPInputStream
 import java.util.zip.Inflater
 import java.util.zip.InflaterInputStream
+import javax.net.ssl.SSLContext
+import javax.net.ssl.TrustManager
+import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.X509TrustManager
 
 import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.SdkError
 import KOTLINPACKAGE.utility.struct.Struct
 
-// Clients keyed by proxy. Each HttpClient owns a connection pool and a
-// selector thread, so one per request reused nothing; one per key pools
-// across calls. None follows a redirect: followRedirects does.
+// Clients keyed by proxy and TLS trust. Each HttpClient owns a connection
+// pool and a selector thread, so one per request reused nothing; one per key
+// pools across calls. None follows a redirect: followRedirects does.
 private val clients = ConcurrentHashMap<String, HttpClient>()
 
-private fun clientFor(fetchdef: MutableMap<String, Any?>): HttpClient {
+// The asynchronous send, cancelled once the caller's signal is done.
+private fun <T> sendUntil(client: HttpClient, req: HttpRequest,
+  handler: HttpResponse.BodyHandler<T>, signal: java.util.concurrent.Future<*>): HttpResponse<T> {
+  val pending = client.sendAsync(req, handler)
+  while (true) {
+    if (signal.isDone) {
+      pending.cancel(true)
+      throw java.util.concurrent.CancellationException("request aborted")
+    }
+    try {
+      return pending.get(10, java.util.concurrent.TimeUnit.MILLISECONDS)
+    } catch (e: java.util.concurrent.TimeoutException) {
+      // Still in flight: look at the signal again.
+    } catch (e: java.util.concurrent.ExecutionException) {
+      throw e.cause ?: e
+    }
+  }
+}
+
+private fun clientFor(fetchdef: MutableMap<String, Any?>, trust: Pair<String, String>?): HttpClient {
   val praw = fetchdef["proxy"]
   val proxy = if (praw is String) praw else ""
+  val pin = trust?.first ?: ""
+  val ca = trust?.second ?: ""
 
-  return clients.computeIfAbsent(proxy) {
+  return clients.computeIfAbsent(proxy + "\n" + pin + "\n" + ca) {
     val clientb = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER)
     if ("" != proxy) {
       try {
@@ -42,7 +73,77 @@ private fun clientFor(fetchdef: MutableMap<String, Any?>): HttpClient {
         // Unparseable proxy target: direct connection, as the go transport.
       }
     }
+    if (null != trust) {
+      clientb.sslContext(tlsContext(pin, ca))
+    }
     clientb.build()
+  }
+}
+
+// The tls option: a SHA-256 pin, bare or colon-paired, and a PEM trusted as
+// the authority. Empty is unset; null for neither.
+internal fun tlsTrust(ctx: Context?): Pair<String, String>? {
+  if (null == ctx) {
+    return null
+  }
+  val options = ctx.client?.optionsMap() ?: return null
+  val fingerprint = (Struct.getpath(options, listOf("tls", "fingerprint")) as? String)?.trim() ?: ""
+  val ca = (Struct.getpath(options, listOf("tls", "ca")) as? String)?.trim() ?: ""
+  if (fingerprint.isEmpty() && ca.isEmpty()) {
+    return null
+  }
+  val pin = fingerprint.lowercase().removePrefix("sha256:").replace(":", "")
+  if (fingerprint.isNotEmpty() && !Regex("[0-9a-f]{64}").matches(pin)) {
+    throw ctx.makeError("fetch_tls", "tls.fingerprint is not a SHA-256 fingerprint of 64 hex digits")
+  }
+  return Pair(if (fingerprint.isEmpty()) "" else pin, ca)
+}
+
+// Verification is replaced, never dropped: under a pin the certificate
+// presented must be the pinned one, which stands in for the trust store and
+// is still checked for its dates, and the JDK client checks its name as for
+// any certificate. A ca is the only authority.
+internal fun tlsContext(pin: String, ca: String): SSLContext {
+  try {
+    var authority: X509TrustManager? = null
+    if (ca.isNotEmpty()) {
+      val store = KeyStore.getInstance(KeyStore.getDefaultType())
+      store.load(null, null)
+      CertificateFactory.getInstance("X.509")
+        .generateCertificates(ByteArrayInputStream(ca.toByteArray(Charsets.US_ASCII)))
+        .forEachIndexed { i, cert -> store.setCertificateEntry("ca" + i, cert) }
+      val tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
+      tmf.init(store)
+      authority = tmf.trustManagers[0] as X509TrustManager
+    }
+    val chained = authority
+    val trust: X509TrustManager = if (pin.isEmpty()) chained!! else object : X509TrustManager {
+      override fun checkClientTrusted(chain: Array<X509Certificate>?, auth: String?) {
+        throw CertificateException("no client certificate is trusted")
+      }
+
+      override fun checkServerTrusted(chain: Array<X509Certificate>?, auth: String?) {
+        if (null == chain || chain.isEmpty()) {
+          throw CertificateException("the server presented no certificate")
+        }
+        chained?.checkServerTrusted(chain, auth)
+        val seen = MessageDigest.getInstance("SHA-256").digest(chain[0].encoded)
+          .joinToString("") { "%02x".format(it) }
+        if (pin != seen) {
+          throw CertificateException("the server's certificate is not the one tls.fingerprint names")
+        }
+        chain[0].checkValidity()
+      }
+
+      override fun getAcceptedIssuers(): Array<X509Certificate> = arrayOf()
+    }
+    val context = SSLContext.getInstance("TLS")
+    context.init(null, arrayOf<TrustManager>(trust), null)
+    return context
+  } catch (e: GeneralSecurityException) {
+    throw RuntimeException("fetch: tls: " + e.message, e)
+  } catch (e: IOException) {
+    throw RuntimeException("fetch: tls: " + e.message, e)
   }
 }
 
@@ -98,12 +199,13 @@ internal fun followRedirects(
   // policy) is answered by the 3xx, like any other response.
   val manual = "manual" == fetchdef["redirect"]
   val raw = "raw" == Struct.getprop(Struct.getprop(ctx?.point, "response", null), "kind", null)
+  val trust = tlsTrust(ctx)
   var url = fullurl
   var def = fetchdef
 
   var hops = 0
   while (true) {
-    val res = fetchOnce(url, def, raw)
+    val res = fetchOnce(url, def, trust, raw)
     val location = (res["headers"] as? Map<*, *>)?.get("location")
     val status = res["status"] as? Int
     if (manual || location !is String || status == null ||
@@ -187,7 +289,7 @@ fun defaultHttpFetch(fullurl: String, fetchdef: MutableMap<String, Any?>): Mutab
 // A raw success body is left unread, as a stream, for the bounded reader;
 // every other body is read whole as text, as before.
 private fun fetchOnce(
-  fullurl: String, fetchdef: MutableMap<String, Any?>, raw: Boolean,
+  fullurl: String, fetchdef: MutableMap<String, Any?>, trust: Pair<String, String>?, raw: Boolean,
 ): MutableMap<String, Any?> {
   var method = if (fetchdef["method"] is String) fetchdef["method"] as String else ""
   if ("" == method) {
@@ -210,6 +312,10 @@ private fun fetchOnce(
     reqb = HttpRequest.newBuilder(URI.create(fullurl)).method(method, bodyPublisher)
   } catch (e: RuntimeException) {
     throw RuntimeException("fetch: invalid url: $fullurl", e)
+  }
+  // A bound in milliseconds, for a caller beneath the timeout feature.
+  (fetchdef["timeout"] as? Number)?.toLong()?.takeIf { it > 0 }?.let {
+    reqb.timeout(java.time.Duration.ofMillis(it))
   }
 
   var hasUA = false
@@ -238,8 +344,12 @@ private fun fetchOnce(
   val resp: HttpResponse<*>
   try {
     val req = reqb.build()
-    resp = if (raw) clientFor(fetchdef).send(req, HttpResponse.BodyHandlers.ofInputStream())
-    else clientFor(fetchdef).send(req, decodedText())
+    val client = clientFor(fetchdef, trust)
+    val signal = fetchdef["signal"]
+    fun <T> sendWith(handler: HttpResponse.BodyHandler<T>): HttpResponse<T> =
+      if (signal is java.util.concurrent.Future<*>) sendUntil(client, req, handler, signal)
+      else client.send(req, handler)
+    resp = if (raw) sendWith(HttpResponse.BodyHandlers.ofInputStream()) else sendWith(decodedText())
   } catch (e: Exception) {
     throw RuntimeException("fetch: " + e.message, e)
   }

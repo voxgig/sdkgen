@@ -1,10 +1,37 @@
 # ProjectName SDK retry feature
 
 from __future__ import annotations
+import calendar
 import random
+import re
 import time
 
+from projectname_sdk.core.control import signal_set
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
+
+
+_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
+           "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+_IMF_FIXDATE = re.compile(
+    r"(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), ([0-9]{2}) ([A-Z][a-z]{2}) ([0-9]{4}) "
+    r"([0-9]{2}):([0-9]{2}):([0-9]{2}) GMT")
+
+
+# RFC 9110 Retry-After: delay-seconds or an IMF-fixdate, else None.
+def retry_after_ms(value, now):
+    s = value.strip(" \t")
+    if re.fullmatch(r"[0-9]+", s):
+        return int(s) * 1000
+    m = _IMF_FIXDATE.fullmatch(s)
+    if m is None or m.group(2) not in _MONTHS:
+        return None
+    day, year, hour, minute, sec = (int(m.group(i)) for i in (1, 3, 4, 5, 6))
+    if day < 1 or day > 31 or hour > 23 or minute > 59 or sec > 60:
+        return None
+    month = _MONTHS.index(m.group(2)) + 1
+    at = calendar.timegm((year, month, day, hour, minute, sec, 0, 0, 0)) * 1000
+    return max(0, at - now)
 
 
 # Automatic retry of transient failures with exponential backoff and
@@ -60,7 +87,8 @@ class ProjectNameRetryFeature(ProjectNameBaseFeature):
             except Exception as e:
                 raised = e
 
-            if not self._retryable(res, err, raised) or attempt >= retries:
+            signal = fetchdef.get("signal") if isinstance(fetchdef, dict) else None
+            if signal_set(signal) or not self._retryable(res, err, raised) or attempt >= retries:
                 # Out of attempts: re-raise a raised error to preserve
                 # pipeline semantics, otherwise return the last response.
                 if raised is not None:
@@ -69,7 +97,8 @@ class ProjectNameRetryFeature(ProjectNameBaseFeature):
 
             wait = self._backoff(res, attempt, min_delay, max_delay, factor)
             self._track(ctx, attempt + 1, res, err, raised, wait)
-            self._sleep(wait)
+            if self._sleep(wait, fetchdef):
+                return None, self._aborted(ctx)
             attempt += 1
 
     def _retryable(self, res, err, raised):
@@ -80,11 +109,13 @@ class ProjectNameRetryFeature(ProjectNameBaseFeature):
         status = res.get("status") if isinstance(res, dict) else None
         if not isinstance(status, (int, float)) or isinstance(status, bool):
             return False
-        statuses = self.options.get("statuses") or [408, 425, 429, 500, 502, 503, 504]
+        statuses = self.options.get("statuses")
+        if statuses is None:
+            statuses = [408, 425, 429, 500, 502, 503, 504]
         return int(status) in statuses
 
     def _backoff(self, res, attempt, min_delay, max_delay, factor):
-        # Honour a server-provided Retry-After (seconds) when present.
+        # A server-provided Retry-After wins over the computed backoff.
         ra = self._retry_after(res)
         if ra is not None:
             return min(max_delay, ra)
@@ -105,19 +136,11 @@ class ProjectNameRetryFeature(ProjectNameBaseFeature):
                 break
         if val is None:
             return None
-        try:
-            return float(val) * 1000
-        except (TypeError, ValueError):
-            return None
+        return retry_after_ms(str(val), time.time() * 1000)
 
-    def _sleep(self, ms):
-        if ms is None or ms <= 0:
-            return
-        sleep = self.options.get("sleep")
-        if callable(sleep):
-            sleep(ms)
-            return
-        time.sleep(ms / 1000.0)
+    def _sleep(self, ms, fetchdef=None):
+        signal = fetchdef.get("signal") if isinstance(fetchdef, dict) else None
+        return self._wait(ms, self.options.get("sleep"), signal)
 
     def _track(self, ctx, attempt, res, err, raised, wait):
         client = self.client

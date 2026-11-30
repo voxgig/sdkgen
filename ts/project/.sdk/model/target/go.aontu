@@ -43,3 +43,6 @@ main: kit: target: go: feature: {
   trim: true
   fullset: ['test/feature_test.go']
 }
+
+
+main: kit: target: go: make: unix: ['publish']

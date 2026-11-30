@@ -1,5 +1,5 @@
 
-import { cmp, Content, entityIdField, pickExampleEntity, elixirAccessor, entityCollection, exampleVarName, requiredItems, matchExampleItems, requestExampleItems, cdTarget, directRoute } from '@voxgig/sdkgen'
+import { cmp, Content, entityIdField, pickExampleEntity, elixirAccessor, entityCollection, exampleVarName, requiredItems, matchExampleItems, requestExampleItems, cdTarget, directRoute, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -46,9 +46,9 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
     ? `# Entity ops return the entity${'list' === primaryOp ? ', and list one per record' : ''} (raise on error).
 ${eVar} = ${Name}.${eCall}(sdk)
 ${'list' === primaryOp
-  ? `${eVar}s = ${Name}.Entity.${eName}.list(${eVar}, ${testArg})
-for i <- 0..(Voxgig.Struct.size(${eVar}s) - 1)//1 do
-  IO.puts(Voxgig.Struct.jsonify(${Name}.Entity.${eName}.data_get(Voxgig.Struct.getelem(${eVar}s, i))))
+  ? `${entityListVar(eVar, 'elixir')} = ${Name}.Entity.${eName}.list(${eVar}, ${testArg})
+for i <- 0..(Voxgig.Struct.size(${entityListVar(eVar, 'elixir')}) - 1)//1 do
+  IO.puts(Voxgig.Struct.jsonify(${Name}.Entity.${eName}.data_get(Voxgig.Struct.getelem(${entityListVar(eVar, 'elixir')}, i))))
 end`
   : `${eVar} = ${Name}.Entity.${eName}.${primaryOp}(${eVar}, ${testArg})
 IO.puts(Voxgig.Struct.jsonify(${Name}.Entity.${eName}.data_get(${eVar})))`}`

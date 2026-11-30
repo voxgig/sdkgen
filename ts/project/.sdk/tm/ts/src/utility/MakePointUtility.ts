@@ -52,6 +52,22 @@ function unfilled(ctx: Context, point: any): string[] {
 }
 
 
+// The fields the points' select.exist lists that neither the call nor the
+// entity holds, each named once.
+function absent(getprop: any, reqselector: any, selector: any, points: any[]): string[] {
+  const missing: string[] = []
+  for (const cand of points) {
+    for (const key of (cand.select?.exist || [])) {
+      if (undefined === getprop(reqselector, key) && undefined === getprop(selector, key) &&
+        !missing.includes(key)) {
+        missing.push(key)
+      }
+    }
+  }
+  return missing
+}
+
+
 // Once the point is known, a body of bytes it answers is refused and the
 // sources its binary fields carry are lifted out of the data.
 function makePoint(ctx: Context): Point | Error {
@@ -130,8 +146,14 @@ function selectPoint(ctx: Context): Point | Error {
 
     if (!matched) {
       if (null != reqselector.$action) {
-        return ctx.error('point_action_invalid', 'Operation "' + op.name +
-          '" action "' + reqselector.$action + '" is not valid.')
+        const acting = op.points.filter((cand: any) => reqselector.$action === cand.select?.$action)
+        if (0 === acting.length) {
+          return ctx.error('point_action_invalid', 'Operation "' + op.name +
+            '" action "' + reqselector.$action + '" is not valid.')
+        }
+        return ctx.error('point_no_match', 'Operation "' + op.name + '" action "' +
+          reqselector.$action + '" has no endpoint whose required fields are all given (missing: ' +
+          absent(getprop, reqselector, selector, acting).join(', ') + ').')
       }
 
       // A call without an action falls back to a point without one, as

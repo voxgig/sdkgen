@@ -15,6 +15,11 @@ pub struct Control {
     pub paging: Value,
     // Set by an entity's binary handle: the slot and the direction its bytes move.
     pub transfer: Option<Rc<RefCell<Transfer>>>,
+    // Cancels the request: a Value::Func answering true once cancelled, such
+    // as one reading an Arc<AtomicBool> another thread sets.
+    pub signal: Value,
+    // One of the point's declared response types, sent as Accept.
+    pub accept: Option<String>,
 }
 
 pub struct Transfer {
@@ -32,7 +37,13 @@ impl Control {
             actor: String::new(),
             paging: Value::Noval,
             transfer: None,
+            signal: Value::Noval,
+            accept: None,
         }
+    }
+
+    pub fn cancelled(&self) -> bool {
+        crate::core::helpers::cancelled(&self.signal)
     }
 
     pub fn has_explain(&self) -> bool {

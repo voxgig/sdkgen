@@ -80,6 +80,42 @@ defmodule ProjectName.Feature do
     nil
   end
 
+  # True once a signal (a function of no arguments) answers true.
+  def cancelled?(signal), do: is_function(signal, 0) and signal.() == true
+
+  # True once the fetch definition's signal, the caller's, is cancelled.
+  def aborted?(fetchdef), do: S.ismap(fetchdef) and cancelled?(S.getprop(fetchdef, "signal"))
+
+  def aborted(ctx), do: {nil, ProjectName.Context.make_error(ctx, "request_aborted", "request aborted")}
+
+  # Sleeps as sleep/2 does, polling the fetch definition's signal; true once
+  # it is cancelled.
+  def wait(f, ms, fetchdef, s \\ nil) do
+    s = if s == nil, do: S.getprop(opts(f), "sleep"), else: s
+
+    cond do
+      aborted?(fetchdef) -> true
+      ms == nil or ms <= 0 -> false
+      S.isfunc(s) ->
+        s.(ms)
+        aborted?(fetchdef)
+
+      true -> poll(System.monotonic_time(:millisecond) + trunc(ms), fetchdef)
+    end
+  end
+
+  defp poll(finish, fetchdef) do
+    left = finish - System.monotonic_time(:millisecond)
+
+    cond do
+      aborted?(fetchdef) -> true
+      left <= 0 -> false
+      true ->
+        :timer.sleep(min(left, 10))
+        poll(finish, fetchdef)
+    end
+  end
+
   # Push onto a struct list node (append).
   def list_push(vlist, val), do: S.setprop(vlist, S.size(vlist), val)
 

@@ -28,6 +28,9 @@ def make_fetch_def_util(ctx):
         "headers": spec.headers,
     }
 
+    if getattr(ctx.ctrl, "signal", None) is not None:
+        fetchdef["signal"] = ctx.ctrl.signal
+
     if spec.body is not None:
         fetchdef["body"] = request_body(ctx.point, spec.body)
 

@@ -170,6 +170,26 @@ sub _select_point {
       # whenever the fallback lands on the action point itself.
       my $unmatched_action = $reqselector
         ? ProjectNameHelpers::gp($reqselector, '$action') : undef;
+      my @acting = defined $unmatched_action ? grep {
+        ProjectNameHelpers::eqv($unmatched_action,
+          ProjectNameHelpers::gp(ProjectNameHelpers::gp($_, 'select'), '$action'))
+      } @{ $op->{points} } : ();
+      if (@acting) {
+        my @missing;
+        for my $cand (@acting) {
+          my $exist = ProjectNameHelpers::gp(ProjectNameHelpers::gp($cand, 'select'), 'exist');
+          for my $key (map { "$_" } (ref $exist eq 'ARRAY' ? @$exist : ())) {
+            next if defined ProjectNameHelpers::gp($reqselector, $key)
+              || defined ProjectNameHelpers::gp($selector, $key);
+            push @missing, $key unless grep { $_ eq $key } @missing;
+          }
+        }
+        return (undef, $ctx->make_error('point_no_match',
+          'Operation "' . $op->{name} . '" action "' .
+          Voxgig::Struct::stringify($unmatched_action) .
+          '" has no endpoint whose required fields are all given (missing: ' .
+          join(', ', @missing) . ').'));
+      }
       if (defined $unmatched_action) {
         return (undef, $ctx->make_error('point_action_invalid',
           'Operation "' . $op->{name} . '" action "' .

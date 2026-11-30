@@ -1,5 +1,5 @@
 # VENDORED: @voxgig/sekreto 0.2.0 (python/voxgig_sekreto/plugins/azuresecrets.py)
-# Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+# Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 # License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 # The azuresecrets plugin: Azure Key Vault. Needs HTTPS. A port of
 # typescript/plugins/azuresecrets.ts.
@@ -55,7 +55,8 @@ class AzuresecretsProvider(Provider):
                     + '&scope=' + urlpart(self.RESOURCE + '/.default'))
 
             status, body = fetchjson(
-                'POST', url, {'content-type': 'application/x-www-form-urlencoded'}, form
+                'POST', url, {'content-type': 'application/x-www-form-urlencoded'}, form,
+                self.opts.get('refuse'),
             )
 
             got = (body or {}).get('access_token')
@@ -69,7 +70,7 @@ class AzuresecretsProvider(Provider):
                 + '/metadata/identity/oauth2/token?api-version=2018-02-01&resource='
                 + urlpart(self.RESOURCE))
 
-        status, body = fetchjson('GET', imds, {'Metadata': 'true'})
+        status, body = fetchjson('GET', imds, {'Metadata': 'true'}, None, self.opts.get('refuse'))
 
         got = (body or {}).get('access_token')
         if 200 != status or not got:
@@ -99,7 +100,10 @@ class AzuresecretsProvider(Provider):
         url = (vaulturl.rstrip('/') + '/secrets/' + flatname(name, '-')
                + '?api-version=' + (self.opts.get('apiversion') or '7.4'))
 
-        status, body = fetchjson('GET', url, {'authorization': 'Bearer ' + self.livetoken})
+        status, body = fetchjson(
+            'GET', url, {'authorization': 'Bearer ' + self.livetoken}, None,
+            self.opts.get('refuse'),
+        )
 
         if 404 == status:
             return None

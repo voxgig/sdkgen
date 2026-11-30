@@ -44,6 +44,26 @@
     (let [s (opt fa "sleep")]
       (if (fn? s) (s ms) (Thread/sleep (long ms))))))
 
+(defn- aborted? [fetchdef] (core/cancelled? (when (vs/ismap fetchdef) (vs/getprop fetchdef "signal"))))
+
+(defn- aborted [ctx] [nil (core/ctx-error ctx "request_aborted" "request aborted")])
+
+;; Sleeps as sleep-ms does, polling the fetch definition's signal; true once
+;; it is cancelled.
+(defn- cancel-wait
+  ([fa ms fetchdef] (cancel-wait fa ms fetchdef (opt fa "sleep")))
+  ([_fa ms fetchdef s]
+   (cond
+     (aborted? fetchdef) true
+     (not (and (number? ms) (> ms 0))) false
+     (fn? s) (do (s ms) (aborted? fetchdef))
+     :else (let [finish (+ (System/currentTimeMillis) (long ms))]
+             (loop []
+               (let [left (- finish (System/currentTimeMillis))]
+                 (cond (aborted? fetchdef) true
+                       (<= left 0) false
+                       :else (do (Thread/sleep (long (min left 10))) (recur)))))))))
+
 (defn- track-get [fa k] (core/client-track (:client @fa) k))
 (defn- track-set! [fa k v] (core/client-track-set! (:client @fa) k v))
 (defn- track-ensure! [fa k default]
@@ -178,18 +198,10 @@
                                          [out nil]))
                              op (core/oget fctx :op)
                              entmap (let [em (vs/getprop entity (core/op-entity op))] (if (vs/ismap em) em (vs/jm)))
-                             resolve-match (fn [explicit]
-                                             (if (and (vs/ismap explicit) (pos? (vs/size explicit))) explicit
-                                                 (loop [srcs [(core/oget fctx :match) (core/oget fctx :data)]]
-                                                   (if (empty? srcs) (vs/jm)
-                                                       (let [src (first srcs)
-                                                             v (when src (vs/getprop src "id"))]
-                                                         (if (and (some? v) (not= v "__UNDEFINED__")) (vs/jm "id" v)
-                                                             (recur (rest srcs))))))))
                              opn (core/op-name op)]
                          (cond
                            (= opn "load")
-                           (let [args (test-build-args fctx op (resolve-match (core/oget fctx :reqmatch)))
+                           (let [args (test-build-args fctx op (core/oget fctx :reqmatch))
                                  found (vs/select entmap args)
                                  ent (vs/getelem found 0)]
                              (if (nil? ent) (respond 404 nil (vs/jm "statusText" "Not found"))
@@ -201,28 +213,20 @@
                                  (do (when (vs/islist found) (doseq [item (vec found)] (vs/delprop item "$KEY")))
                                      (respond 200 (vs/clone found) nil))))
                            (or (= opn "update") (= opn "patch"))
-                           (let [update-match (vs/jm)
-                                 reqdata (core/oget fctx :reqdata)]
-                             (when (vs/ismap reqdata)
-                               (when (contains? (into #{} (vs/keysof reqdata)) "id")
-                                 (.put ^java.util.Map update-match "id" (vs/getprop reqdata "id")))
-                               (when-let [am (core/op-alias op)]
-                                 (let [alias-id (vs/getprop am "id")]
-                                   (when (and alias-id (contains? (into #{} (vs/keysof reqdata)) alias-id))
-                                     (.put ^java.util.Map update-match alias-id (vs/getprop reqdata alias-id))))))
-                             (let [update-match (if (zero? (vs/size update-match)) (resolve-match (vs/jm)) update-match)
-                                   args (test-build-args fctx op update-match)
-                                   found (vs/select entmap args)
-                                   ent (vs/getelem found 0)]
-                               ;; update miss: 404, never another record
-                               (if (nil? ent) (respond 404 nil (vs/jm "statusText" "Not found"))
-                                   (do (when (and (vs/ismap ent) (vs/ismap reqdata))
-                                         ;; `$body` travels on the wire alone; the record is the rest.
-                                         (vs/merge (vs/jt ent (doto (vs/clone reqdata) (vs/delprop "$body")))))
-                                       (vs/delprop ent "$KEY")
-                                       (respond 200 (vs/clone ent) nil)))))
+                           (let [reqdata (core/oget fctx :reqdata)
+                                 ;; `$body` travels on the wire alone; the record is the rest.
+                                 rec (if (vs/ismap reqdata) (doto (vs/clone reqdata) (vs/delprop "$body")) (vs/jm))
+                                 args (test-build-args fctx op rec)
+                                 found (vs/select entmap args)
+                                 ent (vs/getelem found 0)]
+                             ;; update miss: 404, never another record
+                             (if (nil? ent) (respond 404 nil (vs/jm "statusText" "Not found"))
+                                 (do (when (and (vs/ismap ent) (vs/ismap reqdata))
+                                       (vs/merge (vs/jt ent rec)))
+                                     (vs/delprop ent "$KEY")
+                                     (respond 200 (vs/clone ent) nil))))
                            (= opn "remove")
-                           (let [args (test-build-args fctx op (resolve-match (core/oget fctx :reqmatch)))
+                           (let [args (test-build-args fctx op (core/oget fctx :reqmatch))
                                  found (vs/select entmap args)
                                  ent (vs/getelem found 0)]
                              (when (vs/ismap ent) (vs/delprop entmap (vs/getprop ent "id")))
@@ -283,18 +287,36 @@
         ;; (e.g. GET /result?trace_id=), which has no path param at all.
         reqd-params (reqd-names point "params")
         reqd-query (reqd-names point "query")
-        qand (vs/jt)]
-    (when args
-      (doseq [key (or (vs/keysof args) [])]
-        (let [is-id (= key "id")
-              is-reqd (or (not (vs/isempty (vs/select reqd-params key)))
-                          (not (vs/isempty (vs/select reqd-query key))))]
-          (when (or is-id is-reqd)
-            (let [v ((core/uget ctx :param) ctx key)
-                  ka (when (core/op-alias op) (vs/getprop (core/op-alias op) key))
-                  qor (vs/jt (vs/jm key v))]
-              (when (string? ka) (.add ^java.util.List qor (vs/jm ka v)))
-              (.add ^java.util.List qand (vs/jm "`$OR`" qor)))))))
+        qand (vs/jt)
+        ename (core/entity-get-name (core/oget ctx :entity))
+        idfrom (vs/getpath (core/oget ctx :config) (str "entity." ename ".id.from"))
+        held (fn [src k] (let [v (when src (vs/getprop src k))] (and (some? v) (not= v "__UNDEFINED__"))))
+        given (vec (or (when args (vs/keysof args)) []))
+        ;; With no id in the call, the entity's held id (or composite parts) stands in.
+        names (if (held args "id") given
+                  (let [declared (vs/getpath (core/oget ctx :config) (str "entity." ename ".id.parts"))
+                        parts (if (vs/islist declared) (map str (vec declared)) (if (= opname "list") [] ["id"]))]
+                    (reduce (fn [acc p]
+                              (if (and (not (some #{p} acc))
+                                       (or (held (core/oget ctx :match) p) (held (core/oget ctx :data) p)))
+                                (conj acc p) acc))
+                            given parts)))]
+    (doseq [key names]
+      (let [is-id (= key "id")
+            is-reqd (or (not (vs/isempty (vs/select reqd-params key)))
+                        (not (vs/isempty (vs/select reqd-query key))))]
+        (when (or is-id is-reqd)
+          (let [v ((core/uget ctx :param) ctx key)
+                ka (when (core/op-alias op) (vs/getprop (core/op-alias op) key))
+                kf (when (vs/ismap idfrom) (vs/getprop idfrom key))
+                qor (vs/jt (vs/jm key v))]
+            (when (string? ka) (.add ^java.util.List qor (vs/jm ka v)))
+            ;; An alternative, never a replacement: a seed keeping the parameter
+            ;; flat is still found.
+            (when (and (string? kf) (not= kf key))
+              (.add ^java.util.List qor (reduce (fn [acc seg] (vs/jm seg acc)) v
+                                                (reverse (clojure.string/split kf #"\.")))))
+            (.add ^java.util.List qand (vs/jm "`$OR`" qor))))))
     (let [q (vs/jm "`$AND`" qand)]
       (when-let [ex (core/oget (core/oget ctx :ctrl) :explain)] (.put ^java.util.Map ex "test" (vs/jm "query" q)))
       q)))
@@ -308,23 +330,23 @@
                                :else (let [mn (long (or (mget l "min") 0))
                                            mx (if (nil? (mget l "max")) mn (long (mget l "max")))]
                                        (if (<= mx mn) mn (+ mn (bit-shift-right (- mx mn) 1)))))))
-        do-sleep (fn [ms] (when (and (some? ms) (number? ms) (> ms 0))
-                            (let [s (mget net "sleep")] (if (fn? s) (s ms) (Thread/sleep (long ms))))))]
+        do-sleep (fn [ms fetchdef] (cancel-wait fa ms fetchdef (mget net "sleep")))]
     (fn [fctx fullurl fetchdef]
       (swap! fa update :netcalls inc)
-      (let [call (:netcalls @fa)]
+      (let [call (:netcalls @fa)
+            do-sleep #(do-sleep % fetchdef)]
         (cond
           (= true (mget net "offline"))
-          (do (do-sleep (pick-latency))
+          (if (do-sleep (pick-latency)) (aborted fctx)
               [nil (core/ctx-error fctx "netsim_offline" (str "Simulated network offline (URL was: \"" fullurl "\")"))])
           (<= call (long (mget net "errorTimes" 0)))
-          (do (do-sleep (pick-latency))
+          (if (do-sleep (pick-latency)) (aborted fctx)
               [nil (core/ctx-error fctx "netsim_conn" (str "Simulated connection error (call " call ")"))])
           (<= call (long (mget net "failTimes" 0)))
-          (do (do-sleep (pick-latency))
+          (if (do-sleep (pick-latency)) (aborted fctx)
               [(vs/jm "status" (mget net "failStatus" 503) "statusText" "Simulated Failure"
                       "body" "not-used" "json" (fn [] nil) "headers" (vs/jm)) nil])
-          :else (do (do-sleep (pick-latency)) (inner fctx fullurl fetchdef)))))))
+          :else (if (do-sleep (pick-latency)) (aborted fctx) (inner fctx fullurl fetchdef)))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Transport-wrapping helper.
@@ -348,6 +370,28 @@
                     (boolean (some #(= (long %) (long status)) (vec statuses))))
                   false))))
 
+(def ^:private imf-fixdate
+  #"(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), ([0-9]{2}) ([A-Z][a-z]{2}) ([0-9]{4}) ([0-9]{2}):([0-9]{2}):([0-9]{2}) GMT")
+
+(def ^:private months ["Jan" "Feb" "Mar" "Apr" "May" "Jun" "Jul" "Aug" "Sep" "Oct" "Nov" "Dec"])
+
+;; RFC 9110 Retry-After: delay-seconds or an IMF-fixdate, else nil.
+(defn retry-after-value [value now]
+  (let [s (str/replace value #"^[ \t]+|[ \t]+$" "")]
+    (if (re-matches #"[0-9]+" s)
+      (* 1000 (if (> (count s) 12) 999999999999 (Long/parseLong s)))
+      (when-let [[_ day mon year hour minute sec] (re-matches imf-fixdate s)]
+        (let [mi (.indexOf ^java.util.List months mon)
+              [d y hh mm ss] (map #(Long/parseLong %) [day year hour minute sec])]
+          (when (and (>= mi 0) (<= 1 d 31) (<= hh 23) (<= mm 59) (<= ss 60))
+            (try
+              (let [at (+ (* 1000 (.toEpochSecond (java.time.LocalDateTime/of (int y) (int (inc mi)) (int d)
+                                                                                (int hh) (int mm) (int (min ss 59)))
+                                                  java.time.ZoneOffset/UTC))
+                          (if (> ss 59) 1000 0))]
+                (max 0 (- at now)))
+              (catch java.time.DateTimeException _ nil))))))))
+
 (defn- retry-after-ms [res]
   (when (vs/ismap res)
     (let [headers (vs/getprop res "headers")]
@@ -357,7 +401,7 @@
             (when (= (str/lower-case (str (vs/getprop item 0))) "retry-after")
               (reset! v (vs/getprop item 1))))
           (when (some? @v)
-            (try (long (* (Double/parseDouble (str @v)) 1000)) (catch Exception _ nil))))))))
+            (retry-after-value (str @v) (System/currentTimeMillis))))))))
 
 (defn- retry-backoff [fa res attempt min-delay max-delay factor]
   (let [ra (retry-after-ms res)]
@@ -376,7 +420,7 @@
                 factor (opt fa "factor" 2)]
             (loop [attempt 0]
               (let [[res err] (inner ctx url fetchdef)]
-                (if (or (not (retry-retryable? fa res err)) (>= attempt max))
+                (if (or (aborted? fetchdef) (not (retry-retryable? fa res err)) (>= attempt max))
                   [res err]
                   (let [wait (retry-backoff fa res attempt min-delay max-delay factor)]
                     (let [track (track-ensure! fa "_retry" (vs/jm "attempts" 0 "retries" (vs/jt)))]
@@ -385,8 +429,9 @@
                             (vs/jm "attempt" (inc attempt)
                                    "status" (when (vs/ismap res) (vs/getprop res "status"))
                                    "error" (when (some? err) (core/err-msg err)) "wait" wait)))
-                    (sleep-ms fa wait)
-                    (recur (inc attempt))))))))]
+                    (if (cancel-wait fa wait fetchdef)
+                      (aborted ctx)
+                      (recur (inc attempt)))))))))]
     (swap! fa assoc
            "init" (fn [ctx options]
                     (swap! fa assoc :client (core/oget ctx :client)
@@ -444,20 +489,22 @@
                  (let [t (track-ensure! fa "_ratelimit" (vs/jm "throttled" 0 "waitMs" 0))]
                    (.put ^java.util.Map t "throttled" (inc (long (mget t "throttled"))))
                    (.put ^java.util.Map t "waitMs" (+ (long (mget t "waitMs")) (long wait-ms)))))
-        acquire (fn [_ctx]
+        ;; Refill, then reserve this call's token before any wait, under the
+        ;; lock: a negative count is the calls already queued, so overlapping
+        ;; calls pace in turn.
+        acquire (fn [_ctx fetchdef]
                   (let [rate (opt fa "rate" 5)
                         burst (opt fa "burst" rate)
-                        now (now-ms fa)
-                        elapsed (- now (:last @fa))]
-                    (swap! fa assoc :last now)
-                    (swap! fa assoc :tokens (min burst (+ (:tokens @fa) (* (/ elapsed 1000.0) rate))))
-                    (if (>= (:tokens @fa) 1)
-                      (swap! fa update :tokens dec)
-                      (let [needed (- 1 (:tokens @fa))
-                            wait-ms (long (Math/ceil (* (/ needed (double rate)) 1000)))]
-                        (track! wait-ms)
-                        (sleep-ms fa wait-ms)
-                        (swap! fa assoc :last (now-ms fa) :tokens 0)))))]
+                        wait-ms (locking fa
+                                  (let [now (now-ms fa)
+                                        refilled (+ (:tokens @fa) (* (/ (- now (:last @fa)) 1000.0) rate))
+                                        tokens (- (min burst refilled) 1)]
+                                    (swap! fa assoc :last now :tokens tokens)
+                                    (when (neg? tokens)
+                                      (let [w (long (Math/ceil (* (/ (- tokens) (double rate)) 1000)))]
+                                        (track! w)
+                                        w))))]
+                    (and wait-ms (cancel-wait fa wait-ms fetchdef))))]
     (swap! fa assoc
            "init" (fn [ctx options]
                     (swap! fa assoc :client (core/oget ctx :client)
@@ -465,12 +512,58 @@
                     (when (active? fa)
                       (let [burst (opt fa "burst" (opt fa "rate" 5))]
                         (swap! fa assoc :tokens burst :last (now-ms fa)))
-                      (wrap-fetcher! ctx (fn [fctx url fd inner] (acquire fctx) (inner fctx url fd))))))
+                      (wrap-fetcher! ctx (fn [fctx url fd inner] (if (acquire fctx fd) (aborted fctx) (inner fctx url fd)))))))
     fa))
 
 ;; ---------------------------------------------------------------------------
 ;; cache
 ;; ---------------------------------------------------------------------------
+
+(def ^:private cache-unstored #{"no-store" "private" "no-cache"})
+
+(defn- cache-header-text [v]
+  (cond (nil? v) nil
+        (string? v) v
+        (and (number? v) (== v (Math/floor (double v)))) (str (long v))
+        :else (str v)))
+
+(defn- cache-digest [^javax.crypto.spec.SecretKeySpec secret headers]
+  (let [pairs (if (instance? java.util.Map headers)
+                (sort (keep (fn [[k v]] (when-let [t (cache-header-text v)] [(str/lower-case (str k)) t]))
+                            (seq ^java.util.Map headers)))
+                [])
+        mac (doto (javax.crypto.Mac/getInstance "HmacSHA256") (.init secret))]
+    (doseq [[k v] pairs]
+      (.update mac (.getBytes (str k ":" v "\n") "UTF-8")))
+    (apply str (map #(format "%02x" (bit-and (long %) 0xff)) (.doFinal mac)))))
+
+;; The configured ttl capped by the response's Cache-Control; zero when the
+;; response may not be stored.
+(defn- cache-lifetime [headers ttl]
+  (let [control (str/lower-case (or (some (fn [[k v]] (when (= "cache-control" (str/lower-case (str k))) (cache-header-text v)))
+                                          (when (instance? java.util.Map headers) (seq ^java.util.Map headers)))
+                                    ""))
+        directives (map str/trim (str/split control #","))]
+    (if (some cache-unstored directives)
+      0
+      (reduce (fn [life d]
+                (if-let [[_ secs] (re-matches #"max-age\s*=\s*\"?(\d+)\"?" d)]
+                  (long (min life (*' 1000 (bigint secs))))
+                  life))
+              (long ttl) directives))))
+
+(defn- cache-scope [url]
+  (str/replace (first (str/split (str url) #"[?#]" 2)) #"/+$" ""))
+
+(defn- cache-parent [scope]
+  (let [scheme (str/index-of scope "://")
+        root (if (nil? scheme) 0 (str/index-of scope "/" (+ scheme 3)))]
+    (if (nil? root)
+      scope
+      (subs scope 0 (max root (or (str/last-index-of scope "/") 0))))))
+
+(defn- cache-under? [scope prefix]
+  (or (= scope prefix) (str/starts-with? scope (str prefix "/"))))
 
 (defn cache-feature []
   (let [fa (new-feature "cache" false "0.0.1")
@@ -506,12 +599,22 @@
                      (let [oldest (first (keys (:store @fa)))]
                        (if (nil? oldest) (swap! fa assoc :store {})
                            (swap! fa update :store dissoc oldest))))))
+        invalidate! (fn [url]
+                      (let [path (cache-scope url)
+                            collection (cache-parent path)]
+                        (swap! fa update :store
+                               (fn [store]
+                                 (into {} (remove (fn [[_ e]] (let [scope (mget e "scope")]
+                                                                (or (cache-under? scope path)
+                                                                    (= scope collection))))
+                                                  store))))))
         through (fn [ctx url fetchdef inner]
                   (let [method (str/upper-case (str (or (and (vs/ismap fetchdef) (vs/getprop fetchdef "method")) "GET")))
                         methods (or (opt fa "methods") (vs/jt "GET"))]
-                    (if (not (some #(= % method) (vec methods)))
-                      (inner ctx url fetchdef)
-                      (let [key (str method " " url)
+                    (cond
+                      (some #(= % method) (vec methods))
+                      (let [key (str method " " url " "
+                                     (cache-digest (:secret @fa) (when (vs/ismap fetchdef) (vs/getprop fetchdef "headers"))))
                             now (now-ms fa)
                             hit (get (:store @fa) key)]
                         (if (and (some? hit) (> (mget hit "expiry") now))
@@ -524,17 +627,32 @@
 
                               (and (nil? err) (cacheable? res))
                               (let [snap (snapshot res)
-                                    ttl (opt fa "ttl" 5000)]
-                                (evict!)
-                                (swap! fa update :store assoc key (vs/jm "expiry" (+ now ttl) "snapshot" snap))
-                                (track! "miss")
-                                [(replay snap) nil])
+                                    ttl (cache-lifetime (mget snap "headers") (opt fa "ttl" 5000))]
+                                (if (<= ttl 0)
+                                  (do (track! "bypass") [(replay snap) nil])
+                                  (do
+                                    (swap! fa update :store dissoc key)
+                                    (evict!)
+                                    (swap! fa update :store assoc key
+                                           (vs/jm "expiry" (+ now ttl) "scope" (cache-scope url) "snapshot" snap))
+                                    (track! "miss")
+                                    [(replay snap) nil])))
 
-                              :else (do (track! "bypass") [res err]))))))))]
+                              :else (do (track! "bypass") [res err])))))
+
+                      (contains? #{"GET" "HEAD"} method)
+                      (inner ctx url fetchdef)
+
+                      :else
+                      (try (inner ctx url fetchdef)
+                           (finally (invalidate! url))))))]
     (swap! fa assoc
            "init" (fn [ctx options]
                     (swap! fa assoc :client (core/oget ctx :client)
-                           :options (if (vs/ismap options) options (vs/jm)) :active (opts-active? options) :store {})
+                           :options (if (vs/ismap options) options (vs/jm)) :active (opts-active? options) :store {}
+                           :secret (let [bytes (byte-array 32)]
+                                     (.nextBytes (java.security.SecureRandom.) bytes)
+                                     (javax.crypto.spec.SecretKeySpec. bytes "HmacSHA256")))
                     (when (active? fa)
                       (wrap-fetcher! ctx (fn [fctx url fd inner] (through fctx url fd inner))))))
     fa))
@@ -597,6 +715,82 @@
       (or (try (Long/parseLong s) (catch Exception _ nil))
           (try (Double/parseDouble s) (catch Exception _ nil))))))
 
+;; Under the `next` option's default, a URL or an absolute path is a link and
+;; anything else a cursor; `cursor` and `url` pin the reading.
+(def ^:private paging-origin #"(?i)^[a-z][a-z0-9+.-]*://[^/?#]*")
+
+(defn- paging-link? [nxt mode]
+  (and (string? nxt)
+       (or (= "url" mode)
+           (and (not= "cursor" mode)
+                (or (some? (re-find paging-origin nxt)) (str/starts-with? nxt "/"))))))
+
+(defn- paging-origin-of [text]
+  (str/lower-case (or (when (string? text) (re-find paging-origin text)) "")))
+
+(defn- paging-foreign? [link base]
+  (let [origin (paging-origin-of link)]
+    (and (seq origin) (not= origin (paging-origin-of base)))))
+
+(defn- paging-unescape [text]
+  (try (java.net.URLDecoder/decode ^String text "UTF-8") (catch Exception _ text)))
+
+;; RFC 3986 section 5.2.4.
+(defn- paging-remove-dots [path]
+  (let [abs (str/starts-with? path "/")
+        segs (vec (.split ^String path "/" -1))
+        segs (if abs (subvec segs 1) segs)
+        n (count segs)
+        out (reduce (fn [out [i seg]]
+                      (if (contains? #{"." ".."} seg)
+                        (cond-> (if (and (= ".." seg) (seq out)) (pop out) out)
+                          (= i (dec n)) (conj ""))
+                        (conj out seg)))
+                    [] (map-indexed vector segs))]
+    (str (when abs "/") (str/join "/" out))))
+
+;; RFC 3986 reference resolution against the URL of the request that returned
+;; the link, by hand: java.net.URI resolves a query-only reference by RFC 2396
+;; and drops the last path segment. A link on that URL's origin comes back as
+;; its path and query; an absolute link is left as it is.
+(defn- paging-resolve [link url]
+  (if (or (not (string? url)) (= "" url) (re-find #"(?i)^[a-z][a-z0-9+.-]*:" link))
+    link
+    (let [link (first (.split ^String link "#" 2))
+          origin (or (re-find paging-origin url) "")]
+      (if (str/starts-with? link "//")
+        (if (= "" origin) link (str (first (.split ^String origin ":" 2)) ":" link))
+        (let [from (first (.split ^String (subs url (count origin)) "#" 2))
+              after (fn [^String s] (when-let [k (str/index-of s "?")] (subs s (inc k))))
+              bpath (first (.split ^String from "\\?" 2))
+              rpath (first (.split ^String link "\\?" 2))
+              query (if (= "" rpath) (or (after link) (after from)) (after link))
+              path (cond
+                     (= "" rpath) bpath
+                     (str/starts-with? rpath "/") (paging-remove-dots rpath)
+                     :else (paging-remove-dots
+                             (str (subs bpath 0 (inc (or (str/last-index-of bpath "/") -1))) rpath)))
+              rooted (if (str/starts-with? path "/") path (str "/" path))]
+          (if (nil? query) rooted (str rooted "?" query)))))))
+
+;; The request goes to the link's path and query, on the SDK's own origin.
+(defn- paging-follow! [spec nxt]
+  (let [link (first (str/split (str/replace-first nxt paging-origin "") #"#" 2))
+        [path rawquery] (str/split link #"\?" 2)
+        q (vs/jm)
+        old (core/oget spec :query)]
+    (doseq [pair (str/split (or rawquery "") #"&")
+            :when (seq pair)]
+      (let [[k v] (str/split pair #"=" 2)]
+        (.put ^java.util.Map q (paging-unescape k) (paging-unescape (or v "")))))
+    (doseq [k (core/oget spec :authquery [])]
+      (.put ^java.util.Map q k (mget old k)))
+    (core/oset! spec :base (or (re-find paging-origin (str (or (core/oget spec :base) ""))) ""))
+    (core/oset! spec :prefix "")
+    (core/oset! spec :path (or path ""))
+    (core/oset! spec :suffix "")
+    (core/oset! spec :query q)))
+
 ;; Relay pagination: the cursor is the `after` variable (or whatever the model
 ;; named it), and the page size is `first`.
 (defn- graphql-pre-request [fa spec point paging]
@@ -650,6 +844,9 @@
                        (do
                          (cond
                            (some? (mget paging "cursor")) (.put ^java.util.Map q cursor-param (mget paging "cursor"))
+                           (and (string? (mget paging "next"))
+                                (not (paging-foreign? (mget paging "next") (core/oget spec :base))))
+                           (paging-follow! spec (mget paging "next"))
                            (nil? (mget q page-param))
                            ;; A record written back by PreResult holds the page
                            ;; just fetched as `page` and the one to fetch as
@@ -659,8 +856,9 @@
                                    (some? (mget paging "nextPage")) (mget paging "nextPage")
                                    (some? (mget paging "page")) (mget paging "page")
                                    :else (opt fa "startPage" 1))))
-                         (when (and (some? (opt fa "limit")) (nil? (mget q limit-param)))
-                           (.put ^java.util.Map q limit-param (opt fa "limit"))))))))))
+                         (let [q (core/oget spec :query)]
+                           (when (and (some? (opt fa "limit")) (nil? (mget q limit-param)))
+                             (.put ^java.util.Map q limit-param (opt fa "limit")))))))))))
            "PreResult"
            (fn [ctx]
              (when (and (active? fa) (list? ctx))
@@ -702,7 +900,10 @@
                                  (.put ^java.util.Map paging "hasMore" more)
                                  (reset! explicit-more true))))))
                        (when (vs/ismap body)
-                         (when (some? (mget body "next")) (when (nil? (mget paging "next")) (.put ^java.util.Map paging "next" (mget body "next"))))
+                         (when (some? (mget body "next"))
+                           (if (paging-link? (mget body "next") (opt fa "next" "auto"))
+                             (when (nil? (mget paging "next")) (.put ^java.util.Map paging "next" (mget body "next")))
+                             (.put ^java.util.Map paging "cursor" (mget body "next"))))
                          ;; Both spellings, camelCase last so it wins when a
                          ;; body carries the two.
                          (when (some? (mget body "next_cursor")) (.put ^java.util.Map paging "cursor" (mget body "next_cursor")))
@@ -718,6 +919,15 @@
                              (when (or (= hm true) (= hm false))
                                (.put ^java.util.Map paging "hasMore" hm)
                                (reset! explicit-more true)))))
+                       ;; A link to another origin is recorded, never followed,
+                       ;; and ends the walk.
+                       (let [spec (core/oget ctx :spec)
+                             base (if spec (core/oget spec :base) (mget (core/oget ctx :options) "base"))]
+                         (when (and spec (string? (mget paging "next")))
+                           (.put ^java.util.Map paging "next" (paging-resolve (mget paging "next") (core/oget spec :url))))
+                         (when (and (string? (mget paging "next")) (paging-foreign? (mget paging "next") base))
+                           (.put ^java.util.Map paging "foreign" (mget paging "next"))
+                           (.put ^java.util.Map paging "next" nil)))
                        ;; Cursor presence only INFERS another page. When the
                        ;; server stated the answer outright — relay's
                        ;; `hasNextPage: false`, or a body `hasMore` — that
@@ -728,7 +938,10 @@
                        (when-not @explicit-more
                          (.put ^java.util.Map paging "hasMore"
                                (boolean (or (mget paging "hasMore") (some? (mget paging "next"))
-                                            (some? (mget paging "cursor")) (some? (mget paging "nextPage")))))))
+                                            (some? (mget paging "cursor")) (some? (mget paging "nextPage"))))))
+                       (when (and (some? (mget paging "foreign")) (nil? (mget paging "cursor"))
+                                  (nil? (mget paging "nextPage")))
+                         (.put ^java.util.Map paging "hasMore" false)))
                      (core/oset! result :paging paging)
                      (when-let [ctrl (core/oget ctx :ctrl)]
                        (let [held (core/oget ctrl :paging)]
@@ -945,8 +1158,9 @@
            "PreResult"
            (fn [ctx]
              (when (and (active? fa) (streamable? ctx))
+               ;; A failed result keeps no stream, so the entity's stream raises its error.
                (let [result (core/oget ctx :result)]
-                 (when result
+                 (when (and result (nil? (core/oget result :err)))
                    (core/oset! result :streaming true)
                    (core/oset! result :stream (make-stream result))
                    (let [t (track-ensure! fa "_streaming" (vs/jm "opened" 0))]
@@ -1015,17 +1229,23 @@
 ;; telemetry
 ;; ---------------------------------------------------------------------------
 
+;; W3C trace context: lowercase hex from the platform's random source, never all zeros.
+(def ^:private secure-random (java.security.SecureRandom.))
+
+(defn- random-hex [nbytes]
+  (let [buf (byte-array nbytes)]
+    (loop []
+      (.nextBytes ^java.security.SecureRandom secure-random buf)
+      (if (every? zero? buf) (recur)
+          (apply str (map #(format "%02x" (bit-and (long %) 0xff)) buf))))))
+
 (defn telemetry-feature []
   (let [fa (new-feature "telemetry" false "0.0.1")
         telem (fn [] (track-get fa "_telemetry"))
         gen-id2 (fn [kind]
                   (let [idgen (opt fa "idgen")]
                     (if (fn? idgen) (idgen kind)
-                        (do (swap! fa update :seq inc)
-                            (let [n (let [h (Long/toHexString (long (:seq @fa)))]
-                                      (str (apply str (repeat (max 0 (- 4 (count h))) "0")) h))
-                                  padded (apply str n (repeat (max 0 (- 16 (count n))) "0"))]
-                              (str (if (= kind "trace") "t" "s") (subs padded 0 16)))))))
+                        (random-hex (if (= kind "trace") 16 8)))))
         close (fn [ctx ok]
                 (let [span (get (:spans @fa) ctx)]
                   (when span
@@ -1039,11 +1259,11 @@
                         (.add ^java.util.List (mget t "spans") out))
                       (let [exporter (opt fa "exporter")]
                         (when (fn? exporter) (try (exporter out) (catch Throwable _ nil))))))))]
-    (swap! fa assoc :spans {} :seq 0)
+    (swap! fa assoc :spans {})
     (swap! fa assoc
            "init" (fn [ctx options]
                     (swap! fa assoc :client (core/oget ctx :client)
-                           :options (if (vs/ismap options) options (vs/jm)) :active (opts-active? options) :spans {} :seq 0)
+                           :options (if (vs/ismap options) options (vs/jm)) :active (opts-active? options) :spans {})
                     (when (active? fa)
                       (when (nil? (track-get fa "_telemetry"))
                         (track-set! fa "_telemetry" (vs/jm "spans" (vs/jt) "active" 0)))))
@@ -1100,7 +1320,9 @@
                                       (let [b (vs/jm "count" 0 "ok" 0 "err" 0 "totalMs" 0 "maxMs" 0)]
                                         (.put ^java.util.Map (mget m "ops") key b) b))]
                           (bump! (mget m "total") ok dur)
-                          (bump! opm ok dur))))))]
+                          (bump! opm ok dur)
+                          (let [sink (opt fa "sink")]
+                            (when (fn? sink) (try (sink (core/ucall ctx :clean m)) (catch Throwable _ nil)))))))))]
     (swap! fa assoc :starts {})
     (swap! fa assoc
            "init" (fn [ctx options]
@@ -1153,9 +1375,7 @@
                              max (opt fa "max" 100)]
                          (.add ^java.util.List buf entry)
                          (while (> (.size ^java.util.List buf) max) (.remove ^java.util.List buf 0))
-                         ;; `onEntry` is the option spec's spelling; the
-                         ;; older `on_entry` is kept for callers that used it.
-                         (let [on-entry (or (opt fa "onEntry") (opt fa "on_entry"))]
+                         (let [on-entry (opt fa "onEntry")]
                            (when (fn? on-entry) (try (on-entry entry) (catch Throwable _ nil)))))))))]
     (swap! fa assoc :entries {})
     (swap! fa assoc
@@ -1344,7 +1564,6 @@
                                :else (let [mn (long (or (mget l "min") 0))
                                            mx (if (nil? (mget l "max")) mn (long (mget l "max")))]
                                        (if (<= mx mn) mn (+ mn (long (Math/floor (* (lcg-rand) (- mx mn))))))))))
-        do-sleep (fn [ms] (sleep-ms fa ms))
         respond (fn [status data extra]
                   (let [out (vs/jm "status" status "statusText" "OK" "json" (fn [] data) "body" "not-used" "headers" (vs/jm))]
                     (when (vs/ismap extra)
@@ -1365,7 +1584,8 @@
         simulate
         (fn [ctx url fetchdef inner]
           (swap! fa update :calls inc)
-          (let [call (:calls @fa) applied (vs/jm)]
+          (let [call (:calls @fa) applied (vs/jm)
+                do-sleep #(cancel-wait fa % fetchdef)]
             (cond
               (= true (opt fa "offline"))
               (do (do-sleep (pick-latency)) (.put ^java.util.Map applied "offline" true) (track! ctx applied)
@@ -1389,8 +1609,10 @@
                       [(respond fail-status nil (vs/jm "statusText" "Simulated Failure")) nil])
                   (let [latency (pick-latency)]
                     (.put ^java.util.Map applied "latency" latency) (track! ctx applied)
-                    (do-sleep latency)
-                    (inner ctx url fetchdef)))))))]
+                    (if (do-sleep latency) (aborted ctx) (inner ctx url fetchdef))))))))
+        simulate (fn [ctx url fetchdef inner]
+                   (let [out (simulate ctx url fetchdef inner)]
+                     (if (aborted? fetchdef) (aborted ctx) out)))]
     (swap! fa assoc :calls 0 :seed 1)
     (swap! fa assoc
            "init" (fn [ctx options]

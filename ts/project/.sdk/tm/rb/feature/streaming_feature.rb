@@ -30,8 +30,9 @@ class ProjectNameStreamingFeature < ProjectNameBaseFeature
   def PreResult(ctx)
     return unless @active
     return unless _streamable?(ctx)
+    # A failed result keeps no stream, so the entity's stream raises its error.
     result = ctx.result
-    return if result.nil?
+    return if result.nil? || !result.err.nil?
 
     feature = self
     result.streaming = true

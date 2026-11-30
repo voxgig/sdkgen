@@ -91,7 +91,19 @@
       (when-not (= false (core/oget (core/oget ctx :ctrl) :throw))
         (throw cleaned)))))
 
+(defn- late-done
+  "PreDone on an exit that left before it. What the hook throws leaves
+  cleaned, in place of the error already on its way out."
+  [ctx]
+  (try
+    (core/feature-hook ctx "PreDone")
+    (catch Throwable hookerr
+      (let [cleaned (core/clean-throwable ctx hookerr)]
+        (when-not (= false (core/oget (core/oget ctx :ctrl) :throw))
+          (throw cleaned))))))
+
 (defn- run-op [ctx post-done]
+  (let [predone (volatile! false)]
   (try
     ; #PrePoint-Hook
     (let [[point err] ((core/uget ctx :make-point) ctx)]
@@ -123,11 +135,16 @@
                               (if err
                                 ((core/uget ctx :make-error) ctx err)
                                 (do
+                                  (vreset! predone true)
                                   ; #PreDone-Hook
                                   (post-done)
                                   ((core/uget ctx :done) ctx))))))))))))))))
     (catch Throwable operr
-      (unexpected ctx operr))))
+      (unexpected ctx operr))
+    ;; A refusal, a failed step or a throw left before PreDone.
+    (finally
+      (when-not @predone
+        (late-done ctx))))))
 
 ;; Streaming operation. Runs `action` (an op name, e.g. "list") through the
 ;; full pipeline and returns a LAZY SEQUENCE of result items, so incremental

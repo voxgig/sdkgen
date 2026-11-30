@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, envName, canonKey, canonScalarKey, entityIdField, opRequestShape, phpEntityAccessor, listMatchArg, matchExampleItems, litString, entityOps, fact } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, envName, canonKey, canonScalarKey, entityIdField, opRequestShape, phpEntityAccessor, listMatchArg, matchExampleItems, litString, entityOps, fact, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -58,9 +58,9 @@ $client = ${ctor};
     let hasCall = false
 
     if (opnames.includes('list')) {
-      Content(`// List all ${eName.toLowerCase()}s (an array of entities, one per record; throws on error)
-$${eName.toLowerCase()}s = $client->${phpEntityAccessor(eName)}()->list(${listMatchArg('php', exampleEntity)});
-print_r(array_map(fn($item) => $item->data_get(), $${eName.toLowerCase()}s));
+      Content(`// List all ${entityItemsPhrase(eName)} (an array of entities, one per record; throws on error)
+$${entityListVar(eName.toLowerCase(), 'php')} = $client->${phpEntityAccessor(eName)}()->list(${listMatchArg('php', exampleEntity)});
+print_r(array_map(fn($item) => $item->data_get(), $${entityListVar(eName.toLowerCase(), 'php')}));
 `)
       hasCall = true
     }

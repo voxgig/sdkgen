@@ -102,7 +102,6 @@ main: kit: target: &: {
   surface:  *'' | string
   consumes: *'' | string
 
-  # How far the target moves bodies that are not JSON, in tier order.
   codec: tier: *'none' | 'encoded' | 'streamed' | 'resumable'
 
   module: {
@@ -133,6 +132,8 @@ main: kit: target: &: {
   }
 
   superseded: *[] | [&: string]
+
+  make: unix: *[] | [&: string]
 
   feature: {
     trim: *true | boolean
@@ -214,7 +215,7 @@ main: kit: feature: &: {
 
   config: {
     optspec: &: top
-    strict: *false | boolean
+    strict: *true | boolean
   }
 
   plugin: &: {
@@ -343,6 +344,12 @@ main: kit: optspec: {
 
   server: {
     '`$CHILD`': ''
+  }
+
+  # The default transport's TLS trust: a certificate pin, and a PEM authority.
+  tls: {
+    fingerprint: ''
+    ca: ''
   }
 
 }

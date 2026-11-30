@@ -12,6 +12,7 @@ import {
   targetFeatures,
   TEST_CONTROL_EXCLUDE,
   TargetLicense,
+  LICENSE_EXCLUDE,
 } from '@voxgig/sdkgen'
 
 
@@ -64,6 +65,7 @@ const Main = cmp(async function Main(props: any) {
     // copy from restoring one that is off, its tests, or an inactive plugin
     // group. See helpers/featureSource.
     exclude: [
+      LICENSE_EXCLUDE,
       ...srcFeatureExcludes(model),
       ...inactiveFeatureExcludes(props.ctx$, target),
       ...pluginExcludes(model),

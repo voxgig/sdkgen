@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (kotlin/src/Sekreto.kt)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (kotlin/src/Sekreto.kt)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // sekreto: one interface for secrets, wherever they live.
 //
@@ -275,6 +275,8 @@ class Sekreto @JvmOverloads constructor(
     plugins: List<Definition> = emptyList(),
     names: List<String?> = emptyList(),
     private val docache: Boolean = true,
+    /** Asked before every HTTP request a plugin sends; handed to every provider built from a spec. */
+    private val refuse: Refuse? = null,
 ) {
 
     /**
@@ -356,7 +358,7 @@ class Sekreto @JvmOverloads constructor(
         if (taken) {
             declaration["tag"] = "?"
         }
-        declaration["options"] = optionsof(spec)
+        declaration["options"] = optionsof(if (null == refuse) spec else spec.copy(refuse = refuse))
 
         // `load` runs the definition's `define`, which builds the provider
         // from the spec; `activate` takes the instance live. Nothing is
@@ -522,4 +524,5 @@ fun sekreto(
     specs: List<ProviderSpec>,
     plugins: List<Definition> = emptyList(),
     cache: Boolean = true,
-): Sekreto = Sekreto(providers = specs, plugins = plugins, docache = cache)
+    refuse: Refuse? = null,
+): Sekreto = Sekreto(providers = specs, plugins = plugins, docache = cache, refuse = refuse)

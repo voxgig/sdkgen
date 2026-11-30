@@ -70,6 +70,10 @@ class ProjectNameFetcher
     public static function defaultHttpFetch(
         string $fullurl, array $fetchdef, ?ProjectNameContext $ctx = null
     ): array {
+        [$trust, $untrusted] = self::tlsTrust($ctx);
+        if (null !== $untrusted) {
+            return [null, $untrusted];
+        }
         $method_str = strtoupper($fetchdef['method'] ?? 'GET');
         $follow = in_array($method_str, ['GET', 'HEAD'], true) && ($fetchdef['redirect'] ?? null) !== 'manual';
         $url = $fullurl;
@@ -78,7 +82,7 @@ class ProjectNameFetcher
             if (null !== $refused) {
                 return [null, $refused];
             }
-            [$res, $err] = self::sendOnce($url, $method_str, $fetchdef);
+            [$res, $err] = self::sendOnce($url, $method_str, $fetchdef, $trust);
             $location = is_array($res) ? ($res['headers']['location'] ?? null) : null;
             $next = $follow && is_string($location) && $hops < self::REDIRECT_MAX
                 && in_array($res['status'], self::REDIRECT_STATUS, true)
@@ -144,8 +148,84 @@ class ProjectNameFetcher
         return $scheme . '://' . ($p['host'] ?? '') . ':' . ($p['port'] ?? ('https' === $scheme ? 443 : 80));
     }
 
-    private static function sendOnce(string $fullurl, string $method_str, array $fetchdef): array
+    // The tls option: a SHA-256 pin, bare or colon-paired, and a PEM trusted
+    // as the authority. Empty is unset; null for neither.
+    public static function tlsTrust(?ProjectNameContext $ctx): array
     {
+        $options = null === $ctx ? [] : $ctx->client->options_map();
+        $fingerprint = \Voxgig\Struct\Struct::getpath($options, 'tls.fingerprint');
+        $ca = \Voxgig\Struct\Struct::getpath($options, 'tls.ca');
+        $fingerprint = is_string($fingerprint) ? trim($fingerprint) : '';
+        $ca = is_string($ca) ? trim($ca) : '';
+        if ('' === $fingerprint && '' === $ca) {
+            return [null, null];
+        }
+        $pin = str_replace(':', '', preg_replace('/^sha256:/', '', strtolower($fingerprint)));
+        if ('' !== $fingerprint && !preg_match('/^[0-9a-f]{64}$/', $pin)) {
+            return [null, 'tls.fingerprint is not a SHA-256 fingerprint of 64 hex digits'];
+        }
+        return [['pin' => '' === $fingerprint ? null : $pin, 'ca' => $ca], null];
+    }
+
+    // Neither transport takes a certificate pin, so the certificate is read
+    // first by a handshake that sends nothing (verified against the ca where
+    // one is given) and compared with the pin; the request's own handshake
+    // then trusts exactly that certificate, and verifies the chain, the name
+    // and the dates against it. Answers the PEM to trust, or a refusal.
+    private static function trustAnchor(string $fullurl, array $trust, int $bound): array
+    {
+        if (null === $trust['pin']) {
+            return [$trust['ca'], null];
+        }
+        $host = parse_url($fullurl, PHP_URL_HOST);
+        $port = parse_url($fullurl, PHP_URL_PORT) ?? 443;
+        $ssl = ['capture_peer_cert' => true, 'peer_name' => $host,
+            'verify_peer' => false, 'verify_peer_name' => false];
+        [$cafile, $drop] = '' === $trust['ca'] ? [null, null] : self::pemFile($trust['ca']);
+        if (null !== $cafile) {
+            $ssl = array_merge($ssl, ['verify_peer' => true, 'verify_peer_name' => true, 'cafile' => $cafile]);
+        }
+        error_clear_last();
+        $socket = @stream_socket_client('tls://' . $host . ':' . $port, $errno, $errstr,
+            $bound / 1000, STREAM_CLIENT_CONNECT, stream_context_create(['ssl' => $ssl]));
+        if (null !== $drop) {
+            $drop();
+        }
+        if (false === $socket) {
+            return [null, $errstr ?: (error_get_last()['message'] ?? 'the TLS handshake failed')];
+        }
+        $cert = stream_context_get_params($socket)['options']['ssl']['peer_certificate'] ?? null;
+        fclose($socket);
+        if (null === $cert || openssl_x509_fingerprint($cert, 'sha256') !== $trust['pin']) {
+            return [null, "the server's certificate is not the one tls.fingerprint names"];
+        }
+        openssl_x509_export($cert, $pem);
+        return [$pem, null];
+    }
+
+    // A PEM in a file of its own, for the options that take only a path, and
+    // what removes it.
+    private static function pemFile(string $pem): array
+    {
+        $file = tempnam(sys_get_temp_dir(), 'sdktls');
+        file_put_contents($file, $pem);
+        return [$file, function () use ($file) { @unlink($file); }];
+    }
+
+    private static function sendOnce(string $fullurl, string $method_str, array $fetchdef, ?array $trust = null): array
+    {
+        if (null !== $trust && 'https' === strtolower((string)parse_url($fullurl, PHP_URL_SCHEME))) {
+            $bound = $fetchdef['timeout'] ?? null;
+            [$anchor, $refused] = self::trustAnchor($fullurl, $trust,
+                is_numeric($bound) && 0 < $bound ? (int)$bound : 30000);
+            if (null !== $refused) {
+                return [null, $refused];
+            }
+            $trust['anchor'] = $anchor;
+        } else {
+            $trust = null;
+        }
+
         $body_str = $fetchdef['body'] ?? null;
         if (is_resource($body_str)) {
             $body_str = stream_get_contents($body_str);
@@ -166,12 +246,16 @@ class ProjectNameFetcher
             $header_lines[] = 'User-Agent: ' . self::DEFAULT_USER_AGENT;
         }
 
+        // A bound in milliseconds, for a caller beneath the timeout feature.
+        $bound = $fetchdef['timeout'] ?? null;
+        $bound = is_numeric($bound) && 0 < $bound ? (int)$bound : 30000;
+
         // Prefer cURL when available — its header capture is reliable across
         // PHP versions, while file_get_contents + custom stream wrappers
         // don't propagate $http_response_header for user-defined wrappers
         // in PHP 8.3+.
         if (function_exists('curl_init')) {
-            return self::curlFetch($fullurl, $method_str, $body_str, $header_lines);
+            return self::curlFetch($fullurl, $method_str, $body_str, $header_lines, $bound, $trust);
         }
 
         $opts = [
@@ -179,8 +263,15 @@ class ProjectNameFetcher
                 'method' => $method_str,
                 'ignore_errors' => true,
                 'follow_location' => 0,
+                'timeout' => $bound / 1000,
             ],
         ];
+
+        $drop = null;
+        if (null !== $trust) {
+            [$cafile, $drop] = self::pemFile($trust['anchor']);
+            $opts['ssl'] = ['verify_peer' => true, 'verify_peer_name' => true, 'cafile' => $cafile];
+        }
 
         if (is_string($body_str)) {
             $opts['http']['content'] = $body_str;
@@ -193,6 +284,9 @@ class ProjectNameFetcher
         $context = stream_context_create($opts);
         error_clear_last();
         $response_body = @file_get_contents($fullurl, false, $context);
+        if (null !== $drop) {
+            $drop();
+        }
 
         // A request that got no answer fails the operation. The stream
         // wrapper's warning names the URL, which is left out.
@@ -280,13 +374,27 @@ class ProjectNameFetcher
         return [$decoded, null];
     }
 
-    private static function curlFetch(string $fullurl, string $method, $body_str, array $header_lines): array
-    {
+    private static function curlFetch(
+        string $fullurl, string $method, $body_str, array $header_lines, int $bound, ?array $trust = null
+    ): array {
         $ch = self::curlHandle($fullurl);
+        if (null !== $trust) {
+            // The anchor alone: no system bundle or directory beside it.
+            curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
+            curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2);
+            curl_setopt($ch, CURLOPT_CAPATH, null);
+            if (defined('CURLOPT_CAINFO_BLOB')) {
+                curl_setopt($ch, CURLOPT_CAINFO, null);
+                curl_setopt($ch, CURLOPT_CAINFO_BLOB, $trust['anchor']);
+            } else {
+                [$cafile, $drop] = self::pemFile($trust['anchor']);
+                curl_setopt($ch, CURLOPT_CAINFO, $cafile);
+            }
+        }
         curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
         curl_setopt($ch, CURLOPT_HEADER, false);
         curl_setopt($ch, CURLOPT_FOLLOWLOCATION, false);
-        curl_setopt($ch, CURLOPT_TIMEOUT, 30);
+        curl_setopt($ch, CURLOPT_TIMEOUT_MS, $bound);
         curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 10);
         curl_setopt($ch, CURLOPT_CUSTOMREQUEST, $method);
         // '' offers every encoding this cURL decodes, and decodes it: a
@@ -310,6 +418,9 @@ class ProjectNameFetcher
             });
 
         $response_body = curl_exec($ch);
+        if (isset($drop)) {
+            $drop();
+        }
         if ($response_body === false) {
             $err = curl_error($ch) ?: 'curl_exec failed';
             return [

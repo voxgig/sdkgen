@@ -37,7 +37,7 @@ import { ReadmeTop } from './cmp/ReadmeTop'
 import { AgentGuideTop } from './cmp/AgentGuideTop'
 import { AgentGuide } from './cmp/AgentGuide'
 import { AgentGuideFeature } from './cmp/AgentGuideFeature'
-import { License, TargetLicense, TargetVersion } from './cmp/License'
+import { License, TargetLicense, TargetVersion, LICENSE_EXCLUDE, VERSION_EXCLUDE } from './cmp/License'
 import { Security } from './cmp/Security'
 import { PublishWorkflow } from './cmp/PublishWorkflow'
 import { npmTrustScript } from './admin/npm-trust'
@@ -75,15 +75,16 @@ import { guardModel } from './helpers/guardModel'
 import { sourceString, templateSafe } from './helpers/sourcestring'
 import { cdTarget, envLocalAt, readerDir } from './helpers/readerdir'
 import { applyFacts, fact, refuseRootPlan } from './helpers/facts'
-import { docFindings } from './helpers/doccheck'
+import { docFindings, inputFindings } from './helpers/doccheck'
+import { generateByTarget } from './helpers/targetrun'
 import { claimedFiles, pruneGenerated } from './helpers/generated'
 import { cmp as labelledCmp } from './helpers/component'
 import type { DepEntry } from './helpers/collectDeps'
 import { canonToType, canonToDtype, canonKey, canonScalarKey } from './helpers/canonType'
 import { canonToSpec, entityDataSpec, entityOpSpec, entitySpecs, validateSeeds } from './helpers/canonSpec'
 import { optionSpec, featureOptionSpec, entitySpecMap } from './helpers/optspec'
-import { OP_SUFFIX, opTypeName, opParams, opReachable, opNeedsAction, opNeedsHandle, ownPoint, opActions, entityActions, entitySlots, modelCodecs, entityPath, directRoute, opRequestShape, entityIdField, entityDataIdField, entityRecordIdField, entityOps, introOps, invalidRequest, entityPrimaryOp, pickExampleEntity, entityClassName, entityConstructorName, entityTypeCollisions, warnEntityTypeCollisions, ungeneratedOps, warnUngeneratedOps, deriveEntityNames, entityCollection } from './helpers/opShape'
-import { isReservedName, safeVarName, exampleVarName, phpEntityAccessor, entityCacheField, isRbCoreConstant, isRbSdkConstant, rbSafeTypeName, isSwiftSdkType, swiftSafeTypeName, isPhpReservedType, isPhpSdkClass, phpSafeTypeName, isTsReservedType, isTsSdkType, tsSafeTypeName, isElixirReservedType, elixirSafeTypeName, elixirTypeNames, elixirTypeName, elixirAccessorNames, elixirAccessor, tsTypeName, rbTypeName, phpTypeName, swiftTypeName, jsProp, jsOptProp, jsKey, jsQuote, luaKey, luaString, prefixLeadingDigit } from './helpers/naming'
+import { OP_SUFFIX, opTypeName, opParams, opReachable, opNeedsAction, ownPoint, opActions, entityActions, entityPath, directRoute, opRequestShape, entityIdField, entityDataIdField, entityRecordIdField, entityOps, introOps, invalidRequest, entityPrimaryOp, pickExampleEntity, entityClassName, entityConstructorName, entityTypeCollisions, warnEntityTypeCollisions, ungeneratedOps, warnUngeneratedOps, deriveEntityNames, entityCollection, opNeedsHandle, entitySlots, modelCodecs } from './helpers/opShape'
+import { isReservedName, safeVarName, exampleVarName, entityItemsPhrase, entityListVar, phpEntityAccessor, entityCacheField, isRbCoreConstant, isRbSdkConstant, rbSafeTypeName, isSwiftSdkType, swiftSafeTypeName, isPhpReservedType, isPhpSdkClass, phpSafeTypeName, isTsReservedType, isTsSdkType, tsSafeTypeName, isElixirReservedType, elixirSafeTypeName, elixirTypeNames, elixirTypeName, elixirAccessorNames, elixirAccessor, tsTypeName, rbTypeName, phpTypeName, swiftTypeName, jsProp, jsOptProp, jsKey, jsQuote, luaKey, luaString, prefixLeadingDigit } from './helpers/naming'
 import { serverVariables, hasServerVariables, serverVarEnv } from './helpers/serverVars'
 import { clientOptions } from './helpers/clientOptions'
 import { mcpTools, MCP_READ_OPS, MCP_WRITE_OPS } from './helpers/mcpTools'
@@ -98,7 +99,7 @@ import type { ExampleLang, LiteralLang } from './helpers/opExample'
 import {
   liveStrict, liveStrictNote, liveFlowNeeds, liveIdentity,
   liveRepeatsId, liveLoadComparesId, liveUnrouted,
-  liveIdKey, liveExampleIds, liveQueryExamples, liveRouteExamples, liveStepExamples,
+  liveIdKey, liveExampleIds, liveQueryExamples, liveRouteExamples, liveStepExamples, directPoint,
   flowLoadRoute, flowLoadReadsRecord, liveFlowRoutes,
   liveEntity, LIVE_GETONLY_ENV, liveFlowSteps, liveStepId, liveGetOnly, liveGetOnlyReason,
   liveFlowPlan, liveGates,
@@ -398,14 +399,22 @@ function SdkGen(opts: SdkGenOptions) {
     const relocated = external.filter((ext) => !declaredOut.includes(ext)).map((ext) => ext.name)
     warnStale(fs, log, root, external.filter((ext) => relocated.includes(ext.name)))
 
-    const tree: { root?: any } = {}
-    const jres = await jostraca.generate({ ...jopts, meta: { ...jopts.meta, relocated } }, keepingTree(
-      () => Root({ model: 0 === declaredOut.length ? model : withoutExternal(model, declaredOut) }), tree))
+    const rootModel = 0 === declaredOut.length ? model : withoutExternal(model, declaredOut)
+    const merged = await generateByTarget({
+      jostraca, jopts: { ...jopts, meta: { ...jopts.meta, relocated } },
+      define: () => Root({ model: rootModel }),
+      targets: Object.keys(rootModel.main?.[KIT]?.target ?? {}).sort()
+        .filter((name: string) => false !== rootModel.main[KIT].target[name]?.active),
+      folder, fs, dryrun: !!opts.dryrun,
+      callsites: [true, 'debug', 'trace'].includes(opts.debug as any),
+      each: (jres: any) => showChanges(jopts.log, 'generate-result', jres, Path.dirname(process.cwd())),
+    })
 
-    showChanges(jopts.log, 'generate-result', jres, Path.dirname(process.cwd()))
-    checkDocs(tree.root, folder)
+    for (const f of inputFindings(merged.docs, folder, (path: string) => fs.existsSync(path), !!opts.dryrun)) {
+      log.warn({ point: f.point, file: f.file, line: f.line, note: f.note })
+    }
     pruneGenerated({
-      fs, log, project: root, out: root, jres, claims: claimedFiles(tree.root, folder),
+      fs, log, project: root, out: root, jres: merged.jres, claims: merged.claims,
       dryrun: !!opts.dryrun, keep: relocated.map((name: string) => name + '/'),
     })
 
@@ -687,12 +696,22 @@ SdkGen.makeBuild = async function(opts: SdkGenOptions) {
     meta: opts.meta || {},
   }
 
+  let made: { fs: any, dryrun: boolean } | undefined = undefined
+
   return async function build(model: any, build: any, ctx: any) {
-    if (null == sdkgen) {
+    // The model build's fs and dry-run flag, so a dry run writes nothing,
+    // unless makeBuild was given its own: an explicit false stays false.
+    const fs = opts.fs ?? build.fs
+    const dryrun = !!(opts.dryrun ?? (build.dryrun || build.spec?.dryrun))
+
+    if (null == sdkgen || made?.fs !== fs || made?.dryrun !== dryrun) {
+      made = { fs, dryrun }
       sdkgen = SdkGen({
         ...opts,
+        fs,
+        dryrun,
         pino: build.log,
-        debug: build.spec.debug,
+        debug: build.spec?.debug,
       })
     }
 
@@ -1087,6 +1106,8 @@ export {
   License,
   TargetLicense,
   TargetVersion,
+  LICENSE_EXCLUDE,
+  VERSION_EXCLUDE,
   Security,
   PublishWorkflow,
   npmTrustScript,
@@ -1230,6 +1251,8 @@ export {
   isReservedName,
   safeVarName,
   exampleVarName,
+  entityItemsPhrase,
+  entityListVar,
   phpEntityAccessor,
   entityCacheField,
   isRbCoreConstant,
@@ -1270,6 +1293,7 @@ export {
   liveIdKey,
   liveExampleIds,
   liveQueryExamples,
+  directPoint,
   liveRouteExamples,
   liveStepExamples,
   flowLoadRoute,

@@ -76,7 +76,9 @@ function NetsimFeature:_simulate(ctx, fullurl, fetchdef, inner)
 
   -- Total outage: every call fails at the transport level.
   if opts["offline"] == true then
-    self:_sleep(self:_pick_latency())
+    if self:_sleep(self:_pick_latency(), fetchdef) then
+      return nil, self:_aborted(ctx)
+    end
     applied.offline = true
     self:_track(ctx, applied)
     return nil, ctx:make_error("netsim_offline",
@@ -85,7 +87,9 @@ function NetsimFeature:_simulate(ctx, fullurl, fetchdef, inner)
 
   -- Connection-level errors for the first N calls (e.g. ECONNRESET).
   if call <= to_int(opts["errorTimes"]) then
-    self:_sleep(self:_pick_latency())
+    if self:_sleep(self:_pick_latency(), fetchdef) then
+      return nil, self:_aborted(ctx)
+    end
     applied.error = true
     self:_track(ctx, applied)
     return nil, ctx:make_error("netsim_conn",
@@ -94,7 +98,9 @@ function NetsimFeature:_simulate(ctx, fullurl, fetchdef, inner)
 
   -- Rate-limit responses (HTTP 429 + Retry-After) for the first N calls.
   if call <= to_int(opts["rateLimitTimes"]) then
-    self:_sleep(self:_pick_latency())
+    if self:_sleep(self:_pick_latency(), fetchdef) then
+      return nil, self:_aborted(ctx)
+    end
     applied.rateLimited = true
     self:_track(ctx, applied)
     local retry_after = opts["retryAfter"] == nil and 0 or opts["retryAfter"]
@@ -112,7 +118,9 @@ function NetsimFeature:_simulate(ctx, fullurl, fetchdef, inner)
   local fail_by_every = fail_every > 0 and call % fail_every == 0
   local fail_by_rate = fail_rate > 0 and self:_rand() < fail_rate
   if fail_by_count or fail_by_every or fail_by_rate then
-    self:_sleep(self:_pick_latency())
+    if self:_sleep(self:_pick_latency(), fetchdef) then
+      return nil, self:_aborted(ctx)
+    end
     applied.failStatus = fail_status
     self:_track(ctx, applied)
     return self:_respond(fail_status, nil, { statusText = "Simulated Failure" }), nil
@@ -122,7 +130,9 @@ function NetsimFeature:_simulate(ctx, fullurl, fetchdef, inner)
   local latency = self:_pick_latency()
   applied.latency = latency
   self:_track(ctx, applied)
-  self:_sleep(latency)
+  if self:_sleep(latency, fetchdef) then
+    return nil, self:_aborted(ctx)
+  end
   return inner(ctx, fullurl, fetchdef)
 end
 
@@ -148,18 +158,8 @@ function NetsimFeature:_pick_latency()
 end
 
 
-function NetsimFeature:_sleep(ms)
-  if ms == nil or ms <= 0 then
-    return
-  end
-  local sleep = self.options["sleep"]
-  if type(sleep) == "function" then
-    sleep(ms)
-    return
-  end
-  -- Portable stdlib-only wait: spin on the CPU clock.
-  local target = os.clock() + (ms / 1000)
-  while os.clock() < target do end
+function NetsimFeature:_sleep(ms, fetchdef)
+  return self:_wait(ms, self.options["sleep"], fetchdef)
 end
 
 

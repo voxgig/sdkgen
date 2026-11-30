@@ -44,3 +44,6 @@ main: kit: target: php: publish: {
     vault: { alias: 'packagist', env: 'PACKAGIST_API_TOKEN' }
   }
 }
+
+
+main: kit: target: php: make: unix: ['publish', 'test']

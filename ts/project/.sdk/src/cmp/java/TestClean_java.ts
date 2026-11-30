@@ -917,9 +917,13 @@ public class CleanTest {
         forms(sinks, "mistyped:rejected", e);
       }
 
-      // A number is registered as the text a message quotes it in.
-      ${sdk} numeric = construct(jm("apikey", 918273645));
-      numbered = numeric.getUtility().clean.apply(numeric.getRootCtx(), "found 918273645");
+      // A number is registered as the text the refusal quotes it in.
+      try {
+        new ${sdk}(offline(jm("apikey", 918273645)));
+      }
+      catch (RuntimeException e) {
+        numbered = String.valueOf(e.getMessage());
+      }
 
       for (boolean unexpected : new boolean[] {false, true}) {
         ${sdk} hooked = makeSdk(SCENARIOS.get(0), sinks, null, new ThrowFeature(unexpected));
@@ -971,6 +975,14 @@ public class CleanTest {
       release(handler);
     }
 
+    // The clean registry holds every credential in plain form, and is no option.
+    Map<String, Object> held = construct(jm("apikey", CANARY_APIKEY)).optionsMap();
+    String heldjson = Struct.jsonify(plain(held, 0, new IdentityHashMap<>()));
+    assertEquals(CANARY_APIKEY, held.get("apikey"));
+    assertEquals(List.of(), leaks(heldjson.replaceFirst(
+        java.util.regex.Pattern.quote("\\"" + CANARY_APIKEY + "\\""), "")),
+        "optionsMap carries a credential beyond the option the caller set: " + heldjson);
+
     List<String> leaked = new ArrayList<>();
     for (Sink s : sinks) {
       List<String> found = leaks(s.text);
@@ -983,7 +995,8 @@ public class CleanTest {
 
     assertEquals(0, leaked.size(), "credential leaked through: " + String.join("; ", leaked));
 
-    assertEquals("found " + MASK, numbered);
+    assertTrue(null != numbered && ((String) numbered).contains(MASK) &&
+        !((String) numbered).contains("918273645"), "a numeric credential: " + numbered);
     assertEquals(jm(MASK, 1, MASK + "#1", 2, "plain", 3), named);
 
     // The positive half: the slot the credential travelled in is masked,
@@ -1254,7 +1267,7 @@ public class CleanTest {
     ${sdk} sdk = construct(jm(
         "apikey", CANARY_APIKEY,
         "feature", jm(
-            "secrets", jm("active", false, "kind", "SETTING-KIND-4829", "token", CANARY_SECRET),
+            "zzsecrets", jm("active", false, "kind", "SETTING-KIND-4829", "token", CANARY_SECRET),
             "rbac", jm("active", false, "rules", jm("zztoken.load", "PLAINRULE-k7j5h3g1")),
             "test", jm("active", false, "entity",
                 jm("zztoken", jm("ZZTOKEN01", jm("note", "PLAINRECORD-t5r3e1w9"))))),

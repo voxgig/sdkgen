@@ -28,6 +28,10 @@ class ProjectNameControl
 
     // Set by an entity's binary handle: the slot and the direction its bytes move.
     public mixed $transfer;
+    // One of the point's declared response types, sent as Accept.
+    public ?string $accept;
+    // Cancels the request: a callable of no arguments, true once cancelled.
+    public mixed $signal;
 
     public function __construct(array $opts = [])
     {
@@ -37,5 +41,12 @@ class ProjectNameControl
         $this->actor = $opts['actor'] ?? null;
         $this->paging = $opts['paging'] ?? null;
         $this->transfer = $opts['transfer'] ?? null;
+        $this->accept = isset($opts['accept']) && is_string($opts['accept']) ? $opts['accept'] : null;
+        $this->signal = $opts['signal'] ?? null;
+    }
+
+    public static function cancelled(mixed $signal): bool
+    {
+        return is_callable($signal) && true === $signal();
     }
 }

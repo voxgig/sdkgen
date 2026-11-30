@@ -1,41 +1,186 @@
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::{DigitallySignedStruct, SignatureScheme};
 
 use crate::core::context::Context;
 use crate::core::error::ProjectNameError;
 use crate::core::helpers::{call_vfn, get_str, getp, getpath, ja, jo, json_thunk, setp};
 use crate::utility::voxgigstruct::Value;
 
-// One agent per `proxy` annotation (set by the proxy feature): ureq pools
-// keep-alive connections per agent, and cloning shares the pool. None
-// follows a redirect: ureq offers no hook on a hop, so the hops are made in
-// default_http_fetch.
-fn agent_for(fetchdef: &Value) -> ureq::Agent {
+// One agent per `proxy` annotation (set by the proxy feature) and TLS
+// trust: ureq pools keep-alive connections per agent, and cloning shares the
+// pool. None follows a redirect: ureq offers no hook on a hop, so the hops
+// are made in default_http_fetch.
+fn agent_for(fetchdef: &Value, trust: &Option<TlsTrust>) -> Result<ureq::Agent, ProjectNameError> {
     let proxy = get_str(fetchdef, "proxy").filter(|p| !p.is_empty());
 
-    static AGENTS: OnceLock<Mutex<HashMap<Option<String>, ureq::Agent>>> = OnceLock::new();
+    type Key = (Option<String>, Option<(Option<Vec<u8>>, String)>);
+    static AGENTS: OnceLock<Mutex<HashMap<Key, ureq::Agent>>> = OnceLock::new();
     let mut agents = AGENTS
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    agents
-        .entry(proxy.clone())
-        .or_insert_with(|| {
-            let mut builder = ureq::AgentBuilder::new().redirects(0);
-            if let Some(p) = proxy.as_deref().and_then(|p| ureq::Proxy::new(p).ok()) {
-                builder = builder.proxy(p);
+    let key = (proxy.clone(), trust.as_ref().map(|t| (t.pin.clone(), t.ca.clone())));
+    if let Some(agent) = agents.get(&key) {
+        return Ok(agent.clone());
+    }
+    let mut builder = ureq::AgentBuilder::new().redirects(0);
+    if let Some(p) = proxy.as_deref().and_then(|p| ureq::Proxy::new(p).ok()) {
+        builder = builder.proxy(p);
+    }
+    if let Some(trust) = trust {
+        builder = builder.tls_config(tls_config(trust)?);
+    }
+    let agent = builder.build();
+    agents.insert(key, agent.clone());
+    Ok(agent)
+}
+
+// The tls option: a SHA-256 pin, bare or colon-paired, and a PEM trusted as
+// the authority. Empty is unset; None for neither.
+struct TlsTrust {
+    pin: Option<Vec<u8>>,
+    ca: String,
+}
+
+fn tls_trust(options: &Value) -> Result<Option<TlsTrust>, ProjectNameError> {
+    let text = |key: &str| match getpath(&["tls", key], options) {
+        Value::Str(s) => s.trim().to_string(),
+        _ => String::new(),
+    };
+    let fingerprint = text("fingerprint");
+    let ca = text("ca");
+    if fingerprint.is_empty() && ca.is_empty() {
+        return Ok(None);
+    }
+    let lower = fingerprint.to_lowercase();
+    let hex: String = lower.strip_prefix("sha256:").unwrap_or(&lower).replace(':', "");
+    let pin = if fingerprint.is_empty() {
+        None
+    } else if hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        Some((0..32).map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap_or(0)).collect())
+    } else {
+        return Err(ProjectNameError::new(
+            "fetch_tls",
+            "tls.fingerprint is not a SHA-256 fingerprint of 64 hex digits",
+        ));
+    };
+    Ok(Some(TlsTrust { pin, ca }))
+}
+
+// Verification is replaced, never dropped: a pinned certificate stands
+// in place of the trust store, and its name is still checked; webpki
+// anchors no chain at a leaf, so its dates are not. A ca is the only
+// authority; webpki refuses one that is the server's own self-signed
+// certificate, which is then trusted as itself, as under a pin.
+#[derive(Debug)]
+struct PinnedVerifier {
+    pin: Option<Vec<u8>>,
+    authority: Option<Arc<rustls::client::WebPkiServerVerifier>>,
+    anchors: Vec<Vec<u8>>,
+    provider: Arc<rustls::crypto::CryptoProvider>,
+}
+
+fn sha256(data: &[u8]) -> Vec<u8> {
+    rustls::crypto::ring::cipher_suite::TLS13_AES_128_GCM_SHA256
+        .tls13()
+        .map(|suite| suite.common.hash_provider.hash(data).as_ref().to_vec())
+        .unwrap_or_default()
+}
+
+impl ServerCertVerifier for PinnedVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        let mut named = false;
+        if let Some(authority) = &self.authority {
+            let verified = authority.verify_server_cert(end_entity, intermediates, server_name, ocsp, now);
+            named = verified.is_ok();
+            if !named && !self.anchors.iter().any(|a| a.as_slice() == end_entity.as_ref()) {
+                verified?;
             }
-            builder.build()
-        })
-        .clone()
+        }
+        if let Some(pin) = &self.pin {
+            if sha256(end_entity.as_ref()) != *pin {
+                return Err(rustls::Error::General(
+                    "the server's certificate is not the one tls.fingerprint names".to_string(),
+                ));
+            }
+        }
+        if !named {
+            let parsed = rustls::server::ParsedCertificate::try_from(end_entity)?;
+            rustls::client::verify_server_name(&parsed, server_name)?;
+        }
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.provider.signature_verification_algorithms)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.provider.signature_verification_algorithms)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.provider.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+fn tls_config(trust: &TlsTrust) -> Result<Arc<rustls::ClientConfig>, ProjectNameError> {
+    let fail = |e: String| ProjectNameError::new("fetch_tls", &format!("tls: {}", e));
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut anchors = Vec::new();
+    let authority = if trust.ca.is_empty() {
+        None
+    } else {
+        let mut roots = rustls::RootCertStore::empty();
+        for cert in CertificateDer::pem_slice_iter(trust.ca.as_bytes()) {
+            let cert = cert.map_err(|e| fail(format!("{:?}", e)))?;
+            anchors.push(cert.as_ref().to_vec());
+            roots.add(cert).map_err(|e| fail(e.to_string()))?;
+        }
+        Some(
+            rustls::client::WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider.clone())
+                .build()
+                .map_err(|e| fail(e.to_string()))?,
+        )
+    };
+    let verifier = PinnedVerifier { pin: trust.pin.clone(), authority, anchors, provider: provider.clone() };
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| fail(e.to_string()))?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(verifier))
+        .with_no_client_auth();
+    Ok(Arc::new(config))
 }
 
 const GETONLY_ENV: &str = "VOXGIG_GETONLY_GUARD";
 
 // A GET-only live run refuses any other method before it is sent. The error
 // names the path alone: the query can carry a credential.
-fn getonly_refusal(fullurl: &str, method: &str) -> Option<ProjectNameError> {
+pub(crate) fn getonly_refusal(fullurl: &str, method: &str) -> Option<ProjectNameError> {
     let method = method.to_uppercase();
     if std::env::var(GETONLY_ENV).ok().as_deref() != Some("TRUE") || method == "GET" {
         return None;
@@ -103,7 +248,9 @@ fn default_http_fetch(
         return Err(refused);
     }
 
-    let agent = agent_for(fetchdef);
+    let options = ctx.client.borrow().as_ref().map(|c| c.options_map()).unwrap_or(Value::Noval);
+    let trust = tls_trust(&options)?;
+    let agent = agent_for(fetchdef, &trust)?;
     let manual = get_str(fetchdef, "redirect").as_deref() == Some("manual");
 
     let mut headers: Vec<(String, String)> = Vec::new();
@@ -133,6 +280,12 @@ fn default_http_fetch(
 
     let resp = loop {
         let mut req = agent.request(&method, &url);
+        // A bound in milliseconds, for a caller beneath the timeout feature.
+        if let Value::Num(ms) = getp(fetchdef, "timeout") {
+            if 0.0 < ms {
+                req = req.timeout(std::time::Duration::from_millis(ms as u64));
+            }
+        }
         for (name, value) in &headers {
             req = req.set(name, value);
         }

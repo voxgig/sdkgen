@@ -15,7 +15,6 @@ class TelemetryFeature extends BaseFeature("telemetry", "0.0.1", true) {
 
   private var client: SdkClient = null
   private var options: JMap[String, Object] = null
-  private var seq: Int = 0
 
   // Activity tracking (mirrors the ts client._telemetry record).
   var spans: JList[JMap[String, Object]] = new ArrayList[JMap[String, Object]]()
@@ -27,7 +26,6 @@ class TelemetryFeature extends BaseFeature("telemetry", "0.0.1", true) {
     this.client = ctx.client
     this.options = options
     this.active = FeatureOptions.foptBool(options, "active", false)
-    this.seq = 0
   }
 
   override def prePoint(ctx: Context): Unit = {
@@ -114,7 +112,12 @@ class TelemetryFeature extends BaseFeature("telemetry", "0.0.1", true) {
 
     this.options.get("exporter") match {
       case c: java.util.function.Consumer[_] =>
-        c.asInstanceOf[java.util.function.Consumer[JMap[String, Object]]].accept(out)
+        // A failing exporter never changes the operation's outcome.
+        try {
+          c.asInstanceOf[java.util.function.Consumer[JMap[String, Object]]].accept(out)
+        } catch {
+          case _: Exception =>
+        }
       case _ =>
     }
   }
@@ -125,13 +128,17 @@ class TelemetryFeature extends BaseFeature("telemetry", "0.0.1", true) {
         return f.asInstanceOf[java.util.function.Function[String, String]].apply(kind)
       case _ =>
     }
-    // Deterministic-ish sequential id; unique within a client instance.
-    this.seq += 1
-    val n = new StringBuilder(String.format("%04x", java.lang.Integer.valueOf(this.seq)))
-    val prefix = if ("trace".equals(kind)) "t" else "s"
-    while (n.length < 16) {
-      n.append("0")
-    }
-    prefix + n.toString
+    TelemetryFeature.randomHex(if ("trace".equals(kind)) 16 else 8)
+  }
+}
+
+object TelemetryFeature {
+  private val RANDOM = new java.security.SecureRandom()
+
+  // W3C trace context: lowercase hex from the platform's random source, never all zeros.
+  def randomHex(bytes: Int): String = {
+    val buf = new Array[Byte](bytes)
+    while ({ RANDOM.nextBytes(buf); buf.forall(_ == 0) }) ()
+    buf.map(b => "%02x".format(b & 0xff)).mkString
   }
 }

@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (go/plugins/azuresecrets/azuresecrets.go)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (go/plugins/azuresecrets/azuresecrets.go)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // The azuresecrets plugin: Azure Key Vault. Needs HTTPS. A port of
 // typescript/plugins/azuresecrets.ts.
@@ -28,6 +28,7 @@ type Provider struct {
 	LoginAddr    string
 	ImdsAddr     string
 	ApiVersion   string
+	Refuse       sekreto.Refuse
 	// A configured token is kept forever; logged-in and IMDS tokens carry
 	// expires_in and are renewed shortly before they run out.
 	livetoken string
@@ -57,7 +58,8 @@ func (provider *Provider) login() (string, error) {
 			"&scope=" + httpjson.Escape(azureresource+"/.default")
 
 		status, body, err := httpjson.Call(http.MethodPost, target,
-			map[string]string{"content-type": "application/x-www-form-urlencoded"}, form)
+			map[string]string{"content-type": "application/x-www-form-urlencoded"}, form,
+			provider.Refuse)
 		if nil != err {
 			return "", err
 		}
@@ -79,7 +81,7 @@ func (provider *Provider) login() (string, error) {
 		"/metadata/identity/oauth2/token?api-version=2018-02-01&resource=" +
 		httpjson.Escape(azureresource)
 
-	status, body, err := httpjson.Get(imds, map[string]string{"Metadata": "true"})
+	status, body, err := httpjson.Get(imds, map[string]string{"Metadata": "true"}, provider.Refuse)
 	if nil != err {
 		return "", err
 	}
@@ -135,7 +137,7 @@ func (provider *Provider) Lookup(name string) (string, bool, error) {
 		"?api-version=" + apiversion
 
 	status, body, err := httpjson.Get(target,
-		map[string]string{"authorization": "Bearer " + provider.livetoken})
+		map[string]string{"authorization": "Bearer " + provider.livetoken}, provider.Refuse)
 	if nil != err {
 		return "", false, err
 	}
@@ -172,5 +174,6 @@ var Plugin = sekreto.ProviderPlugin("azuresecrets", func(spec *sekreto.ProviderS
 		LoginAddr:    spec.LoginAddr,
 		ImdsAddr:     spec.ImdsAddr,
 		ApiVersion:   spec.ApiVersion,
+		Refuse:       spec.Refuse,
 	}, nil
 })

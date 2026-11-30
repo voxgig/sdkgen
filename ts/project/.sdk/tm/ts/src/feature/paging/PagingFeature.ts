@@ -50,6 +50,9 @@ class PagingFeature extends BaseFeature {
     if (null != paging.cursor) {
       spec.query[cursorParam] = paging.cursor
     }
+    else if ('string' === typeof paging.next && !this._foreign(paging.next, spec.base)) {
+      this._follow(spec, paging.next)
+    }
     else if (null == spec.query[pageParam]) {
       // A record written back by PreResult holds the page just fetched as
       // `page` and the one to fetch as `nextPage`, so nextPage wins.
@@ -85,6 +88,7 @@ class PagingFeature extends BaseFeature {
       nextPage: this._num(this._header(headers, 'x-next-page')),
       next: undefined,
       cursor: undefined,
+      foreign: undefined,
       hasMore: false,
     }
 
@@ -120,7 +124,10 @@ class PagingFeature extends BaseFeature {
     }
 
     if (body && 'object' === typeof body) {
-      if (null != body.next) { paging.next = paging.next || body.next }
+      if (null != body.next) {
+        if (this._isLink(body.next)) { paging.next = paging.next || body.next }
+        else { paging.cursor = body.next }
+      }
       if (null != body.next_cursor) { paging.cursor = body.next_cursor }
       if (null != body.cursor) { paging.cursor = body.cursor }
       if (null != body.nextCursor) { paging.cursor = body.nextCursor }
@@ -138,6 +145,16 @@ class PagingFeature extends BaseFeature {
       }
     }
 
+    // A link to another origin is recorded, never followed, and ends the walk.
+    const base = null == ctx.spec ? ctx.options?.base : ctx.spec.base
+    if (null != paging.next) {
+      paging.next = this._resolve(paging.next, ctx.spec?.url)
+    }
+    if (null != paging.next && this._foreign(paging.next, base)) {
+      paging.foreign = paging.next
+      paging.next = undefined
+    }
+
     // Cursor presence only INFERS another page. When the server stated the
     // answer outright — relay's `hasNextPage: false`, or a body `hasMore` —
     // that wins: a final page normally carries both an end cursor and
@@ -146,6 +163,10 @@ class PagingFeature extends BaseFeature {
     if (!explicitMore) {
       paging.hasMore = paging.hasMore ||
         null != paging.next || null != paging.cursor || null != paging.nextPage
+    }
+
+    if (null != paging.foreign && null == paging.cursor && null == paging.nextPage) {
+      paging.hasMore = false
     }
 
     result.paging = paging
@@ -176,20 +197,97 @@ class PagingFeature extends BaseFeature {
     const afterVar = this._options.afterVar || 'after'
     const firstVar = this._options.firstVar || 'first'
 
-    const declared: Record<string, boolean> = {}
+    const declared = new Set<string>()
     for (const v of ((point.graphql && point.graphql.vars) || [])) {
-      declared[v.name] = true
+      declared.add(v.name)
     }
 
-    if (null != paging.cursor && declared[afterVar]) {
+    if (null != paging.cursor && declared.has(afterVar)) {
       vars[afterVar] = paging.cursor
     }
 
     if (null != this._options.limit && null == vars[firstVar] &&
-      declared[firstVar]) {
+      declared.has(firstVar)) {
       vars[firstVar] = this._options.limit
     }
   }
+
+  // Under the `next` option's default, a URL or an absolute path is a link and
+  // anything else a cursor; `cursor` and `url` pin the reading.
+  _isLink(this: any, next: any): boolean {
+    if ('string' !== typeof next) { return false }
+    const mode = this._options.next || 'auto'
+    return 'url' === mode ||
+      ('cursor' !== mode && ('' !== this._origin(next) || next.startsWith('/')))
+  }
+
+
+  _origin(this: any, text: any): string {
+    const m = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i.exec('string' === typeof text ? text : '')
+    return null == m ? '' : m[0].toLowerCase()
+  }
+
+
+  _foreign(this: any, link: any, base: any): boolean {
+    const origin = this._origin(link)
+    return '' !== origin && origin !== this._origin(base)
+  }
+
+
+  // RFC 3986 reference resolution against the URL of the request that
+  // returned the link. A link on that URL's origin comes back as its path and
+  // query; an absolute link is left as the server wrote it.
+  _resolve(this: any, link: string, url: any): string {
+    if ('string' !== typeof url || '' === url || /^[a-z][a-z0-9+.-]*:/i.test(link)) {
+      return link
+    }
+    const bare = '' === this._origin(url)
+    const holder = 'http://placeholder.invalid'
+    try {
+      const from = new URL(bare ? holder + (url.startsWith('/') ? '' : '/') + url : url)
+      const out = new URL(link, from)
+      return out.origin === from.origin ? out.pathname + out.search : out.href
+    }
+    catch (_e) {
+      return link
+    }
+  }
+
+
+  // The request goes to the link's path and query, on the SDK's own origin.
+  _follow(this: any, spec: any, next: string) {
+    const link = /^(?:[a-z][a-z0-9+.-]*:\/\/[^/?#]*)?([^?#]*)(?:\?([^#]*))?/i.exec(next) as any
+    const origin = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i.exec(String(spec.base || ''))
+
+    const query: Record<string, any> = {}
+    for (const pair of (link[2] || '').split('&')) {
+      if ('' === pair) { continue }
+      const at = pair.indexOf('=')
+      const key = at < 0 ? pair : pair.slice(0, at)
+      const val = at < 0 ? '' : pair.slice(at + 1)
+      query[this._unescape(key)] = this._unescape(val)
+    }
+    for (const key of (spec.authquery || [])) {
+      query[key] = spec.query[key]
+    }
+
+    spec.base = null == origin ? '' : origin[0]
+    spec.prefix = ''
+    spec.path = link[1]
+    spec.suffix = ''
+    spec.query = query
+  }
+
+
+  _unescape(this: any, text: string): string {
+    try {
+      return decodeURIComponent(text.replace(/\+/g, ' '))
+    }
+    catch (err) {
+      return text
+    }
+  }
+
 
   _isList(this: any, ctx: any): boolean {
     const ops = this._options.ops || ['list']

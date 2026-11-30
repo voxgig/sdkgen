@@ -74,7 +74,7 @@ class ${Name}PrepareAuth
 
   const bag = bagVar(spec.where)
 
-  return head + `${'cookie' === spec.where ? "require_once __DIR__ . '/PrepareHeaders.php';\n\n" : ''}class ${Name}PrepareAuth
+  return head + `${'cookie' === spec.where ? "require_once __DIR__ . '/PrepareHeaders.php';\n\n" : ''}${'header' === spec.where ? "require_once __DIR__ . '/Param.php';\n\n" : ''}class ${Name}PrepareAuth
 {
 ${constants(spec)}${authName(spec)}${cookieHelper(spec)}
     public static function call(${Name}Context $ctx): array
@@ -86,7 +86,7 @@ ${constants(spec)}${authName(spec)}${cookieHelper(spec)}
 
         $${bag} = &$spec->${bag};
         $options = $ctx->client->options_map();
-
+${ownHeader(spec)}
         // Public APIs that need no auth omit the options.auth block entirely.
         if (!isset($options['auth']) || $options['auth'] === null) {
 ${clear(spec.where, 'self::' + credConst(spec.where))}            return [$spec, null];
@@ -103,6 +103,32 @@ ${basicBlock(spec)}${placeBlock(spec)}
         return [$spec, null];
     }
 }
+`
+}
+
+
+// A call passing the credential header as an argument its operation
+// declares sends that value, under the declared or the run-time name.
+function ownHeader(spec: AuthSpec): string {
+  if ('header' !== spec.where) {
+    return ''
+  }
+
+  return `
+        $named = [self::HEADER_AUTH, self::authName($options)];
+        $own = [];
+        foreach (${spec.Name}Param::callArgs($ctx, 'header') as [$_n, $wire, $val]) {
+            if (null !== $val && in_array(strtolower($wire), $named, true)) {
+                $own[] = $val;
+            }
+        }
+        if ([] !== $own) {
+            // A redirect to another origin drops what the registry knows.
+            foreach ($own as $val) {
+                ($ctx->utility->clean_add)($ctx, \\Voxgig\\Struct\\Struct::stringify($val));
+            }
+            return [$spec, null];
+        }
 `
 }
 

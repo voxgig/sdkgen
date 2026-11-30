@@ -29,8 +29,8 @@
 // resolution stands failed, which is fail-closed for the entity pipeline
 // and the raw paths alike, with one implementation.
 //
-// WHERE THE CREDENTIAL LIVES, and why it is not the options map. The ts
-// reference writes `options.apikey`; this port does NOT. prepareAuth builds
+// WHERE THE CREDENTIAL LIVES, and why it is not the options map. As in
+// every port, this feature never writes `options.apikey`. prepareAuth builds
 // the header from the client's options on every request, and this feature
 // rewrites that header at the seam from a value it holds itself - same
 // construction, same suppression rules - so `optionsMap()` stays exactly
@@ -346,6 +346,14 @@ public:
     sopts.providers = specs;
     sopts.plugins = defs;
     sopts.cache = cache_;
+    // A vault provider's own requests meet the GET-only guard too. sekreto
+    // carries the message; the error itself waits for the gate in refused_.
+    sopts.refuse = [this](const std::string& method, const std::string& url) -> std::exception_ptr {
+      SdkErrorPtr refused = util::getOnlyRefusal(client->rootctx, url, vmap({{"method", Value(method)}}));
+      if (!refused) return nullptr;
+      refused_ = refused;
+      return std::make_exception_ptr(sekreto::SekretoError(refused->msg));
+    };
 
     try {
       sek_ = std::make_shared<sekreto::Sekreto>(sopts);
@@ -425,6 +433,9 @@ private:
 
   std::shared_ptr<Exchange> exchange_;
   std::string refresh_;
+  // The transport's refusal of the last purchase, which the gate throws in
+  // place of a resolution error.
+  SdkErrorPtr refused_;
 
   // The custom-provider slot table: the Injector each `custom` spec's slot
   // ticket names.
@@ -567,6 +578,7 @@ private:
   // message, or "" for success with the token in cred_. Called under mu_.
   std::string buy() {
     const Exchange& x = *exchange_;
+    refused_ = nullptr;
 
     // TEST MODE BUYS NOTHING. The test feature replaces the transport so no
     // request leaves the process; an exchange here would be the one HTTP
@@ -629,6 +641,10 @@ private:
         }
         return "";
       }
+      // Not util::fetcher, as every other target does: the cpp core has no
+      // client of its own, so only the guard is applied before sekreto's.
+      refused_ = util::getOnlyRefusal(client->rootctx, at, fetchdef);
+      if (refused_) return refused_->msg;
       std::vector<std::pair<std::string, std::string>> hdrs{{"content-type", "application/json"}};
       SecretsRawResponse raw = secrets_rawfetch(x.method, at, hdrs, bodytext);
       if (!raw.ok) return raw.err;
@@ -757,6 +773,7 @@ private:
     if (!sek_ || authSuppressed()) return "";
 
     std::optional<std::string> found;
+    refused_ = nullptr;
     try {
       found = sek_->tryget(secretname_);
     } catch (const std::exception& e) {
@@ -824,6 +841,9 @@ private:
       std::string rerr = resolve();
       if (!rerr.empty()) {
         track_.refused++;
+        SdkErrorPtr refused = refused_;
+        refused_ = nullptr;
+        if (refused) throw refused;
         throw ctx->makeError("secrets_resolve", rerr);
       }
 
@@ -865,6 +885,7 @@ private:
             // The purchase failed: answer with the API's own refusal rather
             // than this one. The caller asked for data, and the refusal is
             // the more useful of the two - the exchange error is a symptom.
+            refused_ = nullptr;
             return out;
           }
         }

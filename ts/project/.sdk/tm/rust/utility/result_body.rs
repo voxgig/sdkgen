@@ -38,6 +38,9 @@ pub fn result_body_util(ctx: &Rc<Context>) -> Option<Rc<RefCell<SdkResult>>> {
             if matches!(json, Value::Func(_)) && !body.is_noval() && !body.is_null() {
                 result.borrow_mut().body = call_json(&json);
             }
+            if let Value::Str(_) = body {
+                result.borrow_mut().text = body.clone();
+            }
             if unreadable {
                 let sent = match ctx.spec.borrow().clone() {
                     Some(spec) => spec.borrow().headers.clone(),

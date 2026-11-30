@@ -10,11 +10,11 @@ module ProjectNameUtilities
       return refused unless refused.nil?
       return ProjectNameUtilities.raw_source(ctx) if ProjectNameUtilities.raw_request?(ctx.point)
       body = ctx.utility.transform_request.call(ctx)
-      kind = VoxgigStruct.getpath(ctx.point, "body.kind")
+      kind = ProjectNameStruct.getpath(ctx.point, "body.kind")
       return ProjectNameUtilities.encode_body(ctx, kind, body) if kind == "form" || kind == "multipart"
       return body
     end
-    fields = ctx.point ? VoxgigStruct.getprop(ctx.point, "fields") : nil
+    fields = ctx.point ? ProjectNameStruct.getprop(ctx.point, "fields") : nil
     return nil unless fields.is_a?(Array) && !fields.empty?
     ProjectNameUtilities.match_body(ctx, fields)
   }
@@ -51,19 +51,19 @@ module ProjectNameUtilities
   # cookie or query argument the body does not also declare as a field.
   def self.match_body(ctx, fields)
     point = ctx.point
-    params = VoxgigStruct.getprop(point, "params")
+    params = ProjectNameStruct.getprop(point, "params")
     routed = params.is_a?(Array) ? params.dup : []
     ["params", "header", "cookie", "query"].each do |kind|
-      defs = VoxgigStruct.getpath(point, "args.#{kind}")
+      defs = ProjectNameStruct.getpath(point, "args.#{kind}")
       next unless defs.is_a?(Array)
       defs.each do |ad|
-        next unless kind == "params" || true != VoxgigStruct.getprop(ad, "field")
-        routed << VoxgigStruct.getprop(ad, "name")
+        next unless kind == "params" || true != ProjectNameStruct.getprop(ad, "field")
+        routed << ProjectNameStruct.getprop(ad, "name")
       end
     end
     body = {}
     fields.each do |name|
-      val = VoxgigStruct.getprop(ctx.reqmatch || {}, name)
+      val = ProjectNameStruct.getprop(ctx.reqmatch || {}, name)
       body[name] = val if !val.nil? && name != "$action" && !routed.include?(name)
     end
     body

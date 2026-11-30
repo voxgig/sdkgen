@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (swift/plugins/Httpjson.swift)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (swift/plugins/Httpjson.swift)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // The shared HTTP-JSON round-trip, and the small helpers every remote
 // store needs.
@@ -134,8 +134,13 @@ func fetchjson(
   _ method: String,
   _ url: String,
   _ headers: Ordered<String> = Ordered<String>(),
-  _ body: String? = nil
+  _ body: String? = nil,
+  _ refuse: Refuse? = nil
 ) throws -> Answer {
+  if let refused = refuse?(method, url) {
+    throw refused
+  }
+
   guard let target = URL(string: url) else {
     throw SekretoError("sekreto: cannot reach \(bare(url)): not a usable address")
   }

@@ -18,6 +18,10 @@ sub new {
     paging    => $opts->{paging},
     # Set by an entity's binary handle: the slot and the direction its bytes move.
     transfer  => $opts->{transfer},
+    # Cancels the request: a code ref of no arguments, true once cancelled.
+    signal    => $opts->{signal},
+    # One of the point's declared response types, sent as Accept.
+    accept    => $opts->{accept},
   }, $class;
 }
 

@@ -1,5 +1,5 @@
 // VENDORED: @voxgig/sekreto 0.1.0 (rust/src/lib.rs)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 
 pub mod addr;
@@ -14,7 +14,7 @@ pub use self::providers::{
 };
 pub use self::sekreto::{
     awsparam, checkname, envkey, flatname, parsedotenv, redact, storename, validname, vaultref,
-    Answer, ChainError, Options, Sekreto, SekretoError, VaultRef,
+    Answer, ChainError, Options, Refuse, Sekreto, SekretoError, VaultRef,
 };
 
 /// voxgig/plugin, re-exported: a consumer builds a custom kind with

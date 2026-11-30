@@ -371,6 +371,64 @@ class FeatureTest {
     assertEquals(0, f.throttled, "expected no throttling")
   }
 
+  // --- cancel ----------------------------------------------------------------
+
+  // A signal done soon after the call starts ends each wait at once, and the
+  // call fails as request_aborted.
+  private fun cancelling(ms: Long): MutableMap<String, Any?> {
+    val signal = java.util.concurrent.CompletableFuture<Any?>()
+    java.util.concurrent.CompletableFuture.delayedExecutor(ms, java.util.concurrent.TimeUnit.MILLISECONDS)
+      .execute { signal.cancel(true) }
+    return fhMap("signal", signal)
+  }
+
+  private fun assertAborted(res: FeatureHarness.FhOpResult, started: Long) {
+    assertFalse(res.ok, "a cancelled call succeeded")
+    assertEquals("request_aborted", fhErrCode(res.err))
+    val took = (System.nanoTime() - started) / 1_000_000L
+    assertTrue(took < 5000, "settled after $took ms")
+  }
+
+  @Test
+  fun cancel_endsTheRetryBackoff() {
+    assumeFeatures("retry")
+    val rec = FhRecorder()
+    rec.reply = { _, _ -> fhResponse(503, null, null) }
+    val h = fhMake(rec::fetch, fhF(RetryFeature(),
+      fhMap("retries", 3, "minDelay", 20000, "maxDelay", 20000, "jitter", false)))
+    val started = System.nanoTime()
+    assertAborted(h.op(fhOp("load").ctrl(cancelling(50))), started)
+    assertEquals(1, rec.calls.size, "expected 1 call")
+  }
+
+  @Test
+  fun cancel_endsTheNetsimLatency() {
+    assumeFeatures("netsim")
+    val h = fhMake(null, fhF(NetsimFeature(), fhMap("latency", 20000)))
+    val started = System.nanoTime()
+    assertAborted(h.op(fhOp("load").ctrl(cancelling(50))), started)
+  }
+
+  @Test
+  fun cancel_endsTheRatelimitWait() {
+    assumeFeatures("ratelimit")
+    val h = fhMake(null, fhF(RatelimitFeature(), fhMap("rate", 0.05, "burst", 1)))
+    assertTrue(h.op(fhOp("load")).ok, "the first call has a token")
+    val started = System.nanoTime()
+    assertAborted(h.op(fhOp("load").ctrl(cancelling(50))), started)
+  }
+
+  @Test
+  fun cancel_endsTheTimeoutWait() {
+    assumeFeatures("timeout")
+    val rec = FhRecorder()
+    rec.reply = { _, _ -> Thread.sleep(3000); fhResponse(200, null, null) }
+    val h = fhMake(rec::fetch, fhF(TimeoutFeature(), fhMap("ms", 20000)))
+    val started = System.nanoTime()
+    assertAborted(h.op(fhOp("load").ctrl(cancelling(50))), started)
+    assertTrue((System.nanoTime() - started) / 1_000_000L < 2000, "the timeout wait did not end")
+  }
+
   // --- cache --------------------------------------------------------------------
 
   @Test
@@ -453,6 +511,65 @@ class FeatureTest {
     h.op(fhOp("load").path("/b"))
     h.op(fhOp("load").path("/a"))
     assertEquals(3, rec.calls.size, "expected 3 calls")
+  }
+
+  @Test
+  fun cache_keysOnRequestHeaders() {
+    assumeFeatures("cache")
+    val rec = FhRecorder()
+    val h = fhMake(rec::fetch, fhF(CacheFeature(), fhMap("ttl", 10000)))
+    h.op(fhOp("load").path("/w/1").headers(fhMap("x-tenant", "tenant-a")))
+    h.op(fhOp("load").path("/w/1").headers(fhMap("X-Tenant", "tenant-b")))
+    assertEquals(2, rec.calls.size, "a second tenant was served the first tenant's entry")
+    h.op(fhOp("load").path("/w/1").headers(fhMap("x-tenant", "tenant-b")))
+    assertEquals(2, rec.calls.size, "the same headers did not share an entry")
+  }
+
+  @Test
+  fun cache_aWriteDropsItsCollection() {
+    assumeFeatures("cache")
+    val rec = FhRecorder()
+    val f = CacheFeature()
+    val h = fhMake(rec::fetch, fhF(f, fhMap("ttl", 10000)))
+    val paths = listOf("/w/1", "/w", "/w/1/part", "/other/1", "/w/2")
+    for (p in paths) {
+      h.op(fhOp("load").path(p))
+    }
+    h.op(fhOp("update").method("PUT").path("/w/1"))
+    for (p in paths) {
+      h.op(fhOp("load").path(p))
+    }
+    assertEquals(9, rec.calls.size, "expected the collection refetched and /other cached")
+    assertEquals(2, f.hit, "expected /other served from cache")
+  }
+
+  @Test
+  fun cache_cacheControlPreventsStoring() {
+    assumeFeatures("cache")
+    for (control in listOf("no-store", "private", "No-Cache", "max-age=60, private")) {
+      val rec = FhRecorder()
+      rec.reply = { _, _ -> fhResponse(200, fhMap("ok", true), fhMap("Cache-Control", control)) }
+      val h = fhMake(rec::fetch, fhF(CacheFeature(), fhMap("ttl", 10000)))
+      h.op(fhOp("load").path("/w"))
+      h.op(fhOp("load").path("/w"))
+      assertEquals(2, rec.calls.size, "$control was stored")
+    }
+  }
+
+  @Test
+  fun cache_maxAgeCapsTheTtl() {
+    assumeFeatures("cache")
+    val clock = FhClock()
+    val rec = FhRecorder()
+    rec.reply = { _, _ -> fhResponse(200, fhMap("ok", true), fhMap("cache-control", "max-age=1")) }
+    val h = fhMake(rec::fetch, fhF(CacheFeature(), fhMap("ttl", 10000, "now", nowFn(clock))))
+    h.op(fhOp("load").path("/w"))
+    clock.advance(500)
+    h.op(fhOp("load").path("/w"))
+    assertEquals(1, rec.calls.size, "expected a hit inside max-age")
+    clock.advance(600)
+    h.op(fhOp("load").path("/w"))
+    assertEquals(2, rec.calls.size, "expected max-age=1 to expire the entry before the ttl")
   }
 
   @Test
@@ -1054,6 +1171,97 @@ class FeatureTest {
     assertEquals(true, res.result!!.paging!!["hasMore"], "expected hasMore")
   }
 
+  // The documented hasMore loop, one request per page.
+  private fun pagingWalk(
+    options: MutableMap<String, Any?>? = null,
+    reply: (Int) -> Any?,
+  ): Pair<List<String>, MutableMap<String, Any?>> {
+    val rec = FhRecorder()
+    rec.reply = { n, _ -> reply(n) }
+    val h = fhMake(rec::fetch, fhF(PagingFeature(), options))
+    val paging = linkedMapOf<String, Any?>()
+    val ctrl = fhMap("paging", paging)
+    h.op(fhOp("list").path("/w").ctrl(ctrl))
+    while (paging["hasMore"] == true && rec.calls.size < 4) {
+      h.op(fhOp("list").path("/w").ctrl(ctrl))
+    }
+    return Pair(rec.calls.indices.map { rec.url(it) }, paging)
+  }
+
+  @Test
+  fun paging_bodyNextIsSentAsTheCursor() {
+    assumeFeatures("paging")
+    val pages = listOf("c3", "c6", null)
+    val (urls, paging) = pagingWalk { n -> fhResponse(200, fhMap("next", pages[n - 1]), null) }
+    assertEquals(listOf("http://api.test/w?page=1", "http://api.test/w?cursor=c3",
+      "http://api.test/w?cursor=c6"), urls)
+    assertEquals(false, paging["hasMore"])
+  }
+
+  @Test
+  fun paging_bodyNextUrlIsTheNextRequest() {
+    assumeFeatures("paging")
+    val pages = listOf("http://api.test/v2/w?cursor=c%2F3&limit=3", "/v2/w?cursor=c6", null)
+    val (urls, paging) = pagingWalk { n -> fhResponse(200, fhMap("next", pages[n - 1]), null) }
+    assertEquals(listOf("http://api.test/w?page=1", "http://api.test/v2/w?cursor=c%2F3&limit=3",
+      "http://api.test/v2/w?cursor=c6"), urls)
+    assertEquals(false, paging["hasMore"])
+  }
+
+  @Test
+  fun paging_linkNextUrlIsTheNextRequest() {
+    assumeFeatures("paging")
+    val links = listOf("<http://api.test/w?after=b3>; rel=\"next\"", "</w?after=b6>; rel=\"next\"")
+    val (urls, paging) = pagingWalk { n ->
+      fhResponse(200, mutableListOf<Any?>(), if (n <= links.size) fhMap("link", links[n - 1]) else null)
+    }
+    assertEquals(listOf("http://api.test/w?page=1", "http://api.test/w?after=b3",
+      "http://api.test/w?after=b6"), urls)
+    assertEquals(false, paging["hasMore"])
+  }
+
+  @Test
+  fun paging_queryOnlyLinkKeepsThePath() {
+    assumeFeatures("paging")
+    val links = listOf("</v1/items?page=2>; rel=\"next\"", "<?page=3>; rel=\"next\"")
+    val (urls, _) = pagingWalk { n ->
+      fhResponse(200, mutableListOf<Any?>(), if (n <= links.size) fhMap("link", links[n - 1]) else null)
+    }
+    assertEquals(listOf("http://api.test/w?page=1", "http://api.test/v1/items?page=2",
+      "http://api.test/v1/items?page=3"), urls)
+  }
+
+  @Test
+  fun paging_pathRelativeLinkResolvesAgainstTheRequest() {
+    assumeFeatures("paging")
+    val links = listOf("</v1/items?page=2>; rel=\"next\"", "<more?page=3>; rel=\"next\"")
+    val (urls, _) = pagingWalk { n ->
+      fhResponse(200, mutableListOf<Any?>(), if (n <= links.size) fhMap("link", links[n - 1]) else null)
+    }
+    assertEquals(listOf("http://api.test/w?page=1", "http://api.test/v1/items?page=2",
+      "http://api.test/v1/more?page=3"), urls)
+  }
+
+  @Test
+  fun paging_foreignLinkEndsTheWalk() {
+    assumeFeatures("paging")
+    val (urls, paging) = pagingWalk { _ ->
+      fhResponse(200, mutableListOf<Any?>(), fhMap("link", "<https://elsewhere.test/w?after=b3>; rel=\"next\""))
+    }
+    assertEquals(listOf("http://api.test/w?page=1"), urls)
+    assertEquals(false, paging["hasMore"])
+    assertEquals("https://elsewhere.test/w?after=b3", paging["foreign"])
+  }
+
+  @Test
+  fun paging_cursorModeSendsASlashCursor() {
+    assumeFeatures("paging")
+    val pages = listOf("/c3", null)
+    val (urls, paging) = pagingWalk(fhMap("next", "cursor")) { n -> fhResponse(200, fhMap("next", pages[n - 1]), null) }
+    assertEquals(listOf("http://api.test/w?page=1", "http://api.test/w?cursor=%2Fc3"), urls)
+    assertEquals(false, paging["hasMore"])
+  }
+
   @Test
   fun paging_nonListNotPaged() {
     assumeFeatures("paging")
@@ -1105,6 +1313,29 @@ class FeatureTest {
       batches.add(it.next())
     }
     assertEquals(listOf(listOf(1, 2), listOf(3, 4), listOf(5)), batches, "expected chunked batches")
+  }
+
+  @Test
+  fun streaming_failedResultIsNotStreamed() {
+    assumeFeatures("streaming")
+    val rec = FhRecorder()
+    rec.reply = { _, _ -> fhResponse(503, mutableListOf<Any?>(), null) }
+    val f = StreamingFeature()
+    val h = fhMake(rec::fetch, fhF(f, null))
+    val res = h.op(fhOp("list").path("/w"))
+    assertFalse(res.result!!.streaming, "a failed result must keep no stream")
+    assertNull(res.result!!.stream, "a failed result must keep no stream fn")
+    assertEquals(0, f.opened, "expected no opened streams")
+  }
+
+  @Test
+  fun streaming_emptyListStreamsNothing() {
+    assumeFeatures("streaming")
+    val rec = FhRecorder()
+    rec.reply = { _, _ -> fhResponse(200, mutableListOf<Any?>(), null) }
+    val h = fhMake(rec::fetch, fhF(StreamingFeature(), null))
+    val res = h.op(fhOp("list").path("/w"))
+    assertFalse(res.result!!.stream!!.get().hasNext(), "an empty list streams nothing")
   }
 
   @Test

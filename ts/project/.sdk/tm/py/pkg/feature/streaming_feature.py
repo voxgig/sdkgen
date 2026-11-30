@@ -36,8 +36,9 @@ class ProjectNameStreamingFeature(ProjectNameBaseFeature):
             return
         if not self._streamable(ctx):
             return
+        # A failed result keeps no stream, so the entity's stream() raises its error.
         result = ctx.result
-        if result is None:
+        if result is None or result.err is not None:
             return
 
         result.streaming = True

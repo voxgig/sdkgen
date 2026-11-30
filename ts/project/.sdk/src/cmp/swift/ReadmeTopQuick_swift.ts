@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, envName, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, envName, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact, entityItemsPhrase } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -69,7 +69,7 @@ ${authActive ? 'import Foundation\n' : ''}
     const idF = entityIdField(exampleEntity)
 
     if (opnames.includes('list')) {
-      Content(`// List all ${eNameLower}s (a Value list of entities, one per record; throws on error)
+      Content(`// List all ${entityItemsPhrase(eName)} (a Value list of entities, one per record; throws on error)
 let ${eVar}List = try client.${eName}().list(${swiftListMatch(exampleEntity)}, nil)
 for ${eVar}Item in ${eVar}List.asList?.items ?? [] {
     if let ${eVar}Entity = ${eVar}Item.asNative as? Entity {

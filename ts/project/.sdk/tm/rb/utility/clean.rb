@@ -44,14 +44,13 @@ module ProjectNameUtilities
       n.nil? || n.nan? || n.infinite? || n < 0 ? dflt : n.floor
     end
 
-    # The derived block make_options builds; a context without options
-    # (make_error is reached with a bare one) falls back to the schema
-    # defaults, so nothing leaves raw for want of a constructor. A Hash
-    # stands in for a context before one exists (make_options).
+    # The registry make_options builds; a context without one (make_error is
+    # reached with a bare one) falls back to the schema defaults, so nothing
+    # leaves raw for want of a constructor. A Hash stands in for a context
+    # before one exists (make_options).
     def self.config(ctx)
-      opts = ctx.respond_to?(:options) ? ctx.options : (ctx.is_a?(Hash) ? ctx["options"] : nil)
-      derived = opts.is_a?(Hash) ? VoxgigStruct.getpath(opts, "__derived__.clean") : nil
-      return derived if derived.is_a?(Hash)
+      cfg = ctx.respond_to?(:cleancfg) ? ctx.cleancfg : (ctx.is_a?(Hash) ? ctx["cleancfg"] : nil)
+      return cfg if cfg.is_a?(Hash)
       make_config(ProjectNameSchema::OPTSPEC["clean"])
     end
 
@@ -137,14 +136,14 @@ module ProjectNameUtilities
       point = ctx.respond_to?(:point) ? ctx.point : nil
       bodies = []
 
-      body = VoxgigStruct.getprop(point, "body")
-      if VoxgigStruct.getprop(body, "kind") == "raw" && VoxgigStruct.getprop(body, "binary") == true
+      body = ProjectNameStruct.getprop(point, "body")
+      if ProjectNameStruct.getprop(body, "kind") == "raw" && ProjectNameStruct.getprop(body, "binary") == true
         spec = ctx.respond_to?(:spec) ? ctx.spec : nil
         reqdata = ctx.respond_to?(:reqdata) ? ctx.reqdata : nil
         sources = ctx.respond_to?(:sources) ? ctx.sources : nil
         raw = sources.is_a?(Hash) ? sources[RAW_BODY] : nil
         raw = reqdata[RAW_BODY] if raw.nil? && reqdata.is_a?(Hash)
-        media = VoxgigStruct.getprop(body, "media")
+        media = ProjectNameStruct.getprop(body, "media")
         bodies << {
           "live" => [spec.respond_to?(:body) ? spec.body : nil, raw,
             raw.respond_to?(:data) ? raw.data : nil].select(&known),
@@ -154,8 +153,8 @@ module ProjectNameUtilities
       end
 
       # An encoded multipart body, and a form body that carries a file.
-      kind = VoxgigStruct.getprop(body, "kind")
-      fields = VoxgigStruct.getprop(body, "fields")
+      kind = ProjectNameStruct.getprop(body, "kind")
+      fields = ProjectNameStruct.getprop(body, "fields")
       files = fields.is_a?(Array) && fields.any? { |f| f.is_a?(Hash) && true == f["binary"] }
       if kind == "multipart" || (kind == "form" && files)
         spec = ctx.respond_to?(:spec) ? ctx.spec : nil
@@ -172,7 +171,9 @@ module ProjectNameUtilities
       if response.respond_to?(:body) && response.respond_to?(:headers)
         type = ProjectNameUtilities.header_value(response.headers, "content-type")
         if ProjectNameUtilities.binary_response?(point, type)
-          bodies << { "live" => [response.body].select(&known),
+          result = ctx.respond_to?(:result) ? ctx.result : nil
+          text = result.respond_to?(:text) ? result.text : nil
+          bodies << { "live" => [response.body, text].select(&known),
             "type" => type.empty? ? nil : type, "sized" => false }
         end
       end

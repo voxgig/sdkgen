@@ -86,7 +86,10 @@ async function readBounded(ctx: Context, response: any, max: number, code: strin
     await take(body)
   }
   else if ('function' === typeof response?.text) {
-    await take(await response.text())
+    const text = await response.text()
+    if (null != text) {
+      await take(text)
+    }
   }
 
   const out = new Uint8Array(count)

@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (cpp/plugins/Hashicorp.cpp)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (cpp/plugins/Hashicorp.cpp)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 #include "Hashicorp.hpp"
 
@@ -27,12 +27,14 @@ class HashicorpProvider : public Provider {
  public:
   HashicorpProvider(const std::string& addr, const std::string& token,
                     const std::string& mount, const std::optional<int>& kv,
-                    const std::string& vaultnamespace, const std::optional<AuthSpec>& auth)
+                    const std::string& vaultnamespace, const std::optional<AuthSpec>& auth,
+                    const Refuse& refuse)
       : addr_(addr),
         mount_(first(mount, "secret")),
         kv_(kv.value_or(2)),
         vaultnamespace_(vaultnamespace),
-        auth_(auth) {
+        auth_(auth),
+        refuse_(refuse) {
     if (!token.empty()) livetoken_ = token;
 
     // A version typo like kv: 3 must not quietly behave as v2 and turn its
@@ -57,7 +59,7 @@ class HashicorpProvider : public Provider {
     Ordered headers = baseheaders();
     headers.set("X-Vault-Token", livetoken_.value_or(""));
 
-    Answer res = fetchjson("GET", url, headers);
+    Answer res = fetchjson("GET", url, headers, std::nullopt, refuse_);
 
     // A 404 is this vault saying it does not hold the secret, so the chain
     // carries on. Anything else it refuses is a store that could not
@@ -115,7 +117,7 @@ class HashicorpProvider : public Provider {
       throw SekretoError("sekreto: hashicorp: unknown auth method: " + use.method);
     }
 
-    Answer res = fetchjson("POST", url, baseheaders(), Json::stringify(payload));
+    Answer res = fetchjson("POST", url, baseheaders(), Json::stringify(payload), refuse_);
 
     std::optional<std::string> got = textof(res.body.get("auth").get("client_token"));
 
@@ -134,6 +136,7 @@ class HashicorpProvider : public Provider {
   int kv_;
   std::string vaultnamespace_;
   std::optional<AuthSpec> auth_;
+  Refuse refuse_;
 
   // The working token: a configured token is kept forever, a logged-in one
   // is renewed shortly before its lease runs out.
@@ -146,7 +149,7 @@ class HashicorpProvider : public Provider {
 Definition hashicorp() {
   return providerplugin("hashicorp", [](const ProviderSpec& spec) -> std::shared_ptr<Provider> {
     return std::make_shared<HashicorpProvider>(spec.addr, spec.token, spec.mount, spec.kv,
-                                                 spec.vaultnamespace, spec.auth);
+                                                 spec.vaultnamespace, spec.auth, spec.refuse);
   });
 }
 

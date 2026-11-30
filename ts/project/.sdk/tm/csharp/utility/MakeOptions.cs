@@ -37,6 +37,48 @@ public static partial class SdkUtility
     /// underscore, so an underscore means the caller named something of their
     /// own rather than a member.
     /// </remarks>
+    // An exception the caller's own fetcher threw, which the SDK error keeps
+    // as its inner exception: the caller wrote that code, so it is not cleaned.
+    internal sealed class CallerFetchException : Exception
+    {
+        internal CallerFetchException(Exception inner) : base(inner.Message, inner) { }
+    }
+
+    private static void OwnFetcher(Utility utility, string name)
+    {
+        if ("Fetcher" != name)
+        {
+            return;
+        }
+        var fn = utility.Fetcher;
+        utility.Fetcher = (ctx, fullurl, fetchdef) =>
+        {
+            try
+            {
+                return fn(ctx, fullurl, fetchdef);
+            }
+            catch (Exception ex) when (ex is not ProjectNameError)
+            {
+                throw new CallerFetchException(ex);
+            }
+        };
+    }
+
+    // The caller's exception, wherever the chain holds it, kept only when its
+    // printed form holds nothing clean would mask: an inner exception reaches every log.
+    internal static Exception? CallerCause(Context ctx, Exception? err)
+    {
+        for (var at = err; null != at; at = at.InnerException)
+        {
+            if (at is CallerFetchException && at.InnerException is Exception inner)
+            {
+                var text = inner.ToString();
+                return text == CleanUtil(ctx, text) as string ? inner : null;
+            }
+        }
+        return null;
+    }
+
     internal static bool OverrideUtil(Utility utility, string key, object? val)
     {
         if (string.IsNullOrEmpty(key) || key.Contains('_'))
@@ -59,6 +101,7 @@ public static partial class SdkUtility
         if (field.FieldType.IsInstanceOfType(val))
         {
             field.SetValue(utility, val);
+            OwnFetcher(utility, name);
             return true;
         }
 
@@ -81,6 +124,7 @@ public static partial class SdkUtility
             if (null != converted)
             {
                 field.SetValue(utility, converted);
+                OwnFetcher(utility, name);
                 return true;
             }
         }
@@ -154,13 +198,7 @@ public static partial class SdkUtility
             cleanlayers.Add(cleanraw);
         }
         var cleancfg = MakeCleanConfig(StructUtils.Merge(cleanlayers));
-        var cleanctx = new Context(new Dictionary<string, object?>
-        {
-            ["options"] = new Dictionary<string, object?>
-            {
-                ["__derived__"] = new Dictionary<string, object?> { ["clean"] = cleancfg },
-            },
-        }, null);
+        var cleanctx = new Context(new Dictionary<string, object?> { ["cleancfg"] = cleancfg }, null);
         CleanAddOptions(cleanctx, opts, "clean");
         foreach (var raw in CleanSplitValues(
                 StructUtils.GetPath(cfgopts, StructUtils.Jt("clean", "values")))
@@ -192,6 +230,13 @@ public static partial class SdkUtility
                 }
             }
             opts["feature"] = fmap;
+        }
+
+        var fdefaults = FeatureDefaults(StructUtils.GetProp(config, "feature"),
+            StructUtils.GetProp(opts, "feature"));
+        if (fdefaults != null)
+        {
+            opts["feature"] = fdefaults;
         }
 
         // THE OPTION SPEC IS GENERATED, NOT WRITTEN HERE.
@@ -310,23 +355,23 @@ public static partial class SdkUtility
             }
         }
 
-        // Resolve the feature add-order: an explicit list order (above) wins;
-        // otherwise order the map test-first, then the remaining names sorted,
-        // so the outcome is deterministic and `test` is always the base
-        // transport.
-        if (featureorder.Count == 0)
+        // Resolve the feature add-order: an explicit list order (above) wins, and
+        // the names it leaves out follow it test-first, then sorted, so the
+        // outcome is deterministic and `test` is the base transport of a map.
         {
             var fmap = Helpers.ToMapAny(StructUtils.GetProp(opts, "feature"))
                 ?? new Dictionary<string, object?>();
-            var names = fmap.Keys.OrderBy(k => k, StringComparer.Ordinal).ToList();
+            var names = fmap.Keys.Where(k => !featureorder.Contains(k))
+                .OrderBy(k => k, StringComparer.Ordinal).ToList();
+            var rest = new List<object?>();
             if (names.Contains("test"))
             {
-                featureorder.Add("test");
+                rest.Add("test");
                 foreach (var n in names)
                 {
                     if (n != "test")
                     {
-                        featureorder.Add(n);
+                        rest.Add(n);
                     }
                 }
             }
@@ -334,7 +379,7 @@ public static partial class SdkUtility
             {
                 foreach (var n in names)
                 {
-                    featureorder.Add(n);
+                    rest.Add(n);
                 }
             }
 
@@ -344,19 +389,19 @@ public static partial class SdkUtility
             // test - or first, when no test entry exists. Without this the
             // sorted default would init station last and wrap OUTSIDE the
             // recording features, turning its wire-truth events into fiction.
-            var si = featureorder.IndexOf("station");
+            var si = rest.IndexOf("station");
             if (si >= 0)
             {
-                featureorder.RemoveAt(si);
-                featureorder.Insert(featureorder.IndexOf("test") + 1, "station");
+                rest.RemoveAt(si);
+                rest.Insert(rest.IndexOf("test") + 1, "station");
             }
+            featureorder.AddRange(rest);
         }
 
-        opts["__derived__"] = new Dictionary<string, object?>
-        {
-            ["clean"] = cleancfg,
-            ["featureorder"] = featureorder,
-        };
+        opts["__derived__"] = new Dictionary<string, object?> { ["featureorder"] = featureorder };
+
+        // Beside the options, not in them: OptionsMap hands them to callers.
+        ctx.CleanCfg = cleancfg;
 
         // Again over the merged result: the config's own defaults can carry one.
         CleanAddOptions(cleanctx, opts, "clean", "__derived__");
@@ -368,6 +413,39 @@ public static partial class SdkUtility
     // not make every one of its options a secret. Entity blocks (entity
     // settings, seeded records) hold no credential, and nor do rbac's rules,
     // keyed by entity and operation names.
+    // The model's options for a feature sit beneath the caller's, key by key: a
+    // key the caller sets replaces the default whole, so a list is never merged.
+    private static Dictionary<string, object?>? FeatureDefaults(object? cfgfeature, object? feature)
+    {
+        if (feature != null && feature is not Dictionary<string, object?>)
+        {
+            return null;
+        }
+        var output = feature is Dictionary<string, object?> fm
+            ? new Dictionary<string, object?>(fm) : new Dictionary<string, object?>();
+        foreach (var kv in Helpers.ToMapAny(cfgfeature) ?? new Dictionary<string, object?>())
+        {
+            var dflt = Helpers.ToMapAny(StructUtils.GetProp(Helpers.ToMapAny(kv.Value), "options"));
+            output.TryGetValue(kv.Key, out var given);
+            if (dflt == null || (given == null && !true.Equals(StructUtils.GetProp(dflt, "active"))) ||
+                (given != null && given is not Dictionary<string, object?>))
+            {
+                continue;
+            }
+            var merged = new Dictionary<string, object?>(
+                Helpers.ToMapAny(StructUtils.Clone(dflt)) ?? new Dictionary<string, object?>());
+            if (given is Dictionary<string, object?> gm)
+            {
+                foreach (var g in gm)
+                {
+                    merged[g.Key] = g.Value;
+                }
+            }
+            output[kv.Key] = merged;
+        }
+        return output;
+    }
+
     private static void CleanAddOptions(Context cleanctx, Dictionary<string, object?> opts,
         params string[] omit)
     {

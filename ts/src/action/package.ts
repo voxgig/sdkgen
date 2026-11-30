@@ -935,11 +935,13 @@ async function cmd_package_list(
   }
 
   const packages = Object.keys(groups).sort()
+  const versions: Record<string, string | null> = Object.create(null)
 
   for (const pkg of packages) {
     // The version ON DISK, not one recorded at add time: what `package
     // update` would compare against is the source as it is now.
     const version = installedVersion(fs, actx.folder ?? '.', groups[pkg])
+    versions[pkg] = version ?? null
 
     log.info({
       point: 'package-list-entry', package: pkg, version,
@@ -957,7 +959,7 @@ async function cmd_package_list(
       'nothing installed' : packages.length + ' package(s)'
   })
 
-  return { jres: undefined as any, report: { packages, groups } } as any
+  return { jres: undefined as any, report: { packages, groups, versions } } as any
 }
 
 

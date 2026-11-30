@@ -7,11 +7,11 @@ from projectname_sdk.utility.clean import (
     clean_util, clean_add_util, clean_add_sensitive, make_clean_config, split_values)
 
 
-# A context carrying only the derived clean block, for the registry that
-# exists before the real options do.
+# A context carrying only the clean registry, which exists before the real
+# options do.
 class _CleanCtx:
     def __init__(self, cleancfg):
-        self.options = {"__derived__": {"clean": cleancfg}}
+        self.cleancfg = cleancfg
 
 
 
@@ -133,6 +133,11 @@ def make_options_util(ctx):
             featureorder.append(name)
         opts["feature"] = fmap
 
+    fdefaults = _feature_defaults(
+        config.get("feature") if isinstance(config, dict) else None, opts.get("feature"))
+    if fdefaults is not None:
+        opts["feature"] = fdefaults
+
     # THE OPTION SPEC IS GENERATED, NOT WRITTEN HERE.
     #
     # `schema.OPTSPEC` is built from the model: `main.kit.optspec` for the
@@ -211,39 +216,57 @@ def make_options_util(ctx):
         else:
             opts["system"] = {"fetch": sys_fetch}
 
-    # Resolve the feature add-order: an explicit list order (above) wins;
-    # otherwise order the map test-first, then the remaining names sorted, so
-    # the outcome is deterministic and `test` is always the base transport.
-    if len(featureorder) == 0:
-        fmap = opts.get("feature")
-        names = sorted(fmap.keys()) if isinstance(fmap, dict) else []
-        if "test" in names:
-            featureorder = ["test"] + [n for n in names if n != "test"]
-        else:
-            featureorder = names
-        # Station special case, mirroring test's: its transport wrap must
-        # sit immediately outside the base transport (inside every other
-        # transport wrap), so map-form activation hoists it to just after
-        # test - or first, when no test entry exists. Without this the
-        # sorted default would init station last and wrap OUTSIDE the
-        # recording features, turning its wire-truth events into fiction.
-        if "station" in featureorder:
-            featureorder = [n for n in featureorder if n != "station"]
-            at = featureorder.index("test") + 1 if "test" in featureorder else 0
-            featureorder.insert(at, "station")
+    # Resolve the feature add-order: an explicit list order (above) wins, and
+    # the names it leaves out follow it test-first, then sorted, so the outcome
+    # is deterministic and `test` is the base transport of a map.
+    fmap = opts.get("feature")
+    names = sorted(n for n in fmap.keys() if n not in featureorder) \
+        if isinstance(fmap, dict) else []
+    if "test" in names:
+        rest = ["test"] + [n for n in names if n != "test"]
+    else:
+        rest = names
+    # Station special case, mirroring test's: its transport wrap must
+    # sit immediately outside the base transport (inside every other
+    # transport wrap), so map-form activation hoists it to just after
+    # test - or first, when no test entry exists. Without this the
+    # sorted default would init station last and wrap OUTSIDE the
+    # recording features, turning its wire-truth events into fiction.
+    if "station" in rest:
+        rest = [n for n in rest if n != "station"]
+        at = rest.index("test") + 1 if "test" in rest else 0
+        rest.insert(at, "station")
+    featureorder = featureorder + rest
 
-    # The clean block stays MUTABLE: features register what they resolve
-    # after construction.
-    opts["__derived__"] = {
-        "clean": cleancfg,
-        "featureorder": featureorder,
-    }
+    opts["__derived__"] = {"featureorder": featureorder}
+
+    # The registry stays MUTABLE, as features register what they resolve after
+    # construction, and sits beside the options: callers read those back.
+    ctx.cleancfg = cleancfg
 
     # Again over the merged result: the config's own defaults can carry one.
     _clean_add_options(cleanctx, {
         k: v for k, v in opts.items() if k not in ("clean", "__derived__")})
 
     return opts
+
+
+# The model's options for a feature sit beneath the caller's, key by key: a
+# key the caller sets replaces the default whole, so a list is never merged.
+def _feature_defaults(cfgfeature, feature):
+    if feature is not None and not isinstance(feature, dict):
+        return None
+    out = dict(feature or {})
+    for name, fdef in (cfgfeature if isinstance(cfgfeature, dict) else {}).items():
+        dflt = fdef.get("options") if isinstance(fdef, dict) else None
+        given = out.get(name)
+        if not isinstance(dflt, dict) or (given is None and dflt.get("active") is not True) \
+                or (given is not None and not isinstance(given, dict)):
+            continue
+        merged = vs.clone(dflt)
+        merged.update(given or {})
+        out[name] = merged
+    return out
 
 
 # A feature's name is not a field name: only the sensitive names inside its

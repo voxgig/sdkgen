@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (csharp/plugins/Boru.cs)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (csharp/plugins/Boru.cs)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // The boru vault, as a voxgig/plugin definition.
 //
@@ -54,6 +54,9 @@ namespace Voxgig.Sekreto.Plugins
         private readonly string addr;
         private readonly string token;
         private readonly string mount;
+
+        /// <summary>Asked before every request this provider sends; see <see cref="Refuse"/>.</summary>
+        public Refuse Refuse { get; set; }
 
         public BoruProvider(string command, string namespace_ = null, string home = null,
             string addr = null, string token = null, string mount = null)
@@ -137,7 +140,7 @@ namespace Voxgig.Sekreto.Plugins
             string url = addr + "/v1/" + mount + "/data/" + alias;
 
             var (status, body) = Http.FetchJson("GET", url,
-                new Dictionary<string, string> { ["X-Vault-Token"] = token ?? "" });
+                new Dictionary<string, string> { ["X-Vault-Token"] = token ?? "" }, null, Refuse);
 
             if (404 == status)
             {
@@ -187,6 +190,9 @@ namespace Voxgig.Sekreto.Plugins
                 Providers.Text(spec.GetValueOrDefault("home")),
                 Providers.Text(spec.GetValueOrDefault("addr")),
                 Providers.Text(spec.GetValueOrDefault("token")),
-                Providers.Text(spec.GetValueOrDefault("mount"))));
+                Providers.Text(spec.GetValueOrDefault("mount")))
+            {
+                Refuse = Providers.RefuseOf(spec.GetValueOrDefault("refuse")),
+            });
     }
 }

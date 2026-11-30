@@ -47,3 +47,6 @@ main: kit: target: kotlin: feature: {
   trim: true
   fullset: ['test/FeatureTest.kt']
 }
+
+
+main: kit: target: kotlin: make: unix: ['publish']

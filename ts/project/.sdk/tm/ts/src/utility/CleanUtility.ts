@@ -67,7 +67,7 @@ function count(val: any, dflt: number): number {
 // A context without options (makeError accepts a bare one) still masks by
 // the schema defaults.
 function cleanConfig(ctx: any): CleanConfig {
-  const derived = ctx?.options?.__derived__?.clean
+  const derived = ctx?.cleancfg
   if (null != derived) {
     return derived
   }
@@ -187,7 +187,7 @@ function binaryBodies(ctx: any, cfg: CleanConfig): BinaryBody[] {
   const response = ctx?.response
   const type = headerValue(response?.headers, 'content-type')
   if (null != response && isBinaryResponse(ctx.point, type)) {
-    bodies.push({ live: [response.body].filter(known), type: '' === type ? undefined : type, sized: false })
+    bodies.push({ live: [response.body, ctx.result?.text].filter(known), type: '' === type ? undefined : type, sized: false })
   }
 
   return bodies.filter((bin: BinaryBody) => 0 < bin.live.length)

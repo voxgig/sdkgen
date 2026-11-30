@@ -6,7 +6,7 @@ module ProjectNameUtilities
   def self.op_action(ctx)
     op = ctx&.op
     req = op && op.input == "data" ? ctx.reqdata : ctx&.reqmatch
-    action = req.is_a?(Hash) ? VoxgigStruct.getprop(req, "$action") : nil
+    action = req.is_a?(Hash) ? ProjectNameStruct.getprop(req, "$action") : nil
     action.is_a?(String) && !action.empty? ? action : nil
   end
 

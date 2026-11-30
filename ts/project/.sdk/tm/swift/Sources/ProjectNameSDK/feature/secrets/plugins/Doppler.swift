@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (swift/plugins/Doppler.swift)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (swift/plugins/Doppler.swift)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // The `doppler` provider kind: Doppler.
 //
@@ -27,16 +27,19 @@ public final class DopplerProvider: Provider {
   private let project: String?
   private let config: String?
   private let addr: String?
+  private let refuse: Refuse?
 
   private var values: Ordered<String>?
 
   public init(
-    token: String? = nil, project: String? = nil, config: String? = nil, addr: String? = nil
+    token: String? = nil, project: String? = nil, config: String? = nil, addr: String? = nil,
+    refuse: Refuse? = nil
   ) {
     self.token = token
     self.project = project
     self.config = config
     self.addr = addr
+    self.refuse = refuse
   }
 
   private func load() throws -> Ordered<String> {
@@ -52,7 +55,7 @@ public final class DopplerProvider: Provider {
     var headers = Ordered<String>()
     headers["authorization"] = "Bearer \(token ?? "")"
 
-    let res = try fetchjson("GET", url, headers)
+    let res = try fetchjson("GET", url, headers, nil, refuse)
 
     guard 200 == res.status, let body = res.body.asmap else {
       throw SekretoError("sekreto: doppler error: \(res.status)")
@@ -82,5 +85,6 @@ public final class DopplerProvider: Provider {
 /// The kind, as a voxgig/plugin definition.
 public let doppler: Definition = providerplugin("doppler") { spec in
   DopplerProvider(
-    token: spec.token, project: spec.project, config: spec.config, addr: spec.addr)
+    token: spec.token, project: spec.project, config: spec.config, addr: spec.addr,
+    refuse: spec.refuse)
 }
