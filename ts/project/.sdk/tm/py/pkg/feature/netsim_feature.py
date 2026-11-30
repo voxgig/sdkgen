@@ -1,7 +1,6 @@
 # ProjectName SDK netsim feature
 
 from __future__ import annotations
-import time
 
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 
@@ -58,7 +57,8 @@ class ProjectNameNetsimFeature(ProjectNameBaseFeature):
 
         # Total outage: every call fails at the transport level.
         if opts.get("offline") is True:
-            self._sleep(self._pick_latency())
+            if self._sleep(self._pick_latency(), fetchdef):
+                return None, self._aborted(ctx)
             applied["offline"] = True
             self._track(ctx, applied)
             return None, ctx.make_error("netsim_offline",
@@ -66,7 +66,8 @@ class ProjectNameNetsimFeature(ProjectNameBaseFeature):
 
         # Connection-level errors for the first N calls (e.g. ECONNRESET).
         if call <= int(opts.get("errorTimes") or 0):
-            self._sleep(self._pick_latency())
+            if self._sleep(self._pick_latency(), fetchdef):
+                return None, self._aborted(ctx)
             applied["error"] = True
             self._track(ctx, applied)
             return None, ctx.make_error("netsim_conn",
@@ -74,7 +75,8 @@ class ProjectNameNetsimFeature(ProjectNameBaseFeature):
 
         # Rate-limit responses (HTTP 429 + Retry-After) for the first N calls.
         if call <= int(opts.get("rateLimitTimes") or 0):
-            self._sleep(self._pick_latency())
+            if self._sleep(self._pick_latency(), fetchdef):
+                return None, self._aborted(ctx)
             applied["rateLimited"] = True
             self._track(ctx, applied)
             retry_after = opts.get("retryAfter")
@@ -92,7 +94,8 @@ class ProjectNameNetsimFeature(ProjectNameBaseFeature):
         fail_by_every = fail_every > 0 and call % fail_every == 0
         fail_by_rate = fail_rate > 0 and self._rand() < fail_rate
         if fail_by_count or fail_by_every or fail_by_rate:
-            self._sleep(self._pick_latency())
+            if self._sleep(self._pick_latency(), fetchdef):
+                return None, self._aborted(ctx)
             applied["failStatus"] = fail_status
             self._track(ctx, applied)
             return self._respond(ctx, fail_status, None,
@@ -102,7 +105,8 @@ class ProjectNameNetsimFeature(ProjectNameBaseFeature):
         latency = self._pick_latency()
         applied["latency"] = latency
         self._track(ctx, applied)
-        self._sleep(latency)
+        if self._sleep(latency, fetchdef):
+            return None, self._aborted(ctx)
         return inner(ctx, url, fetchdef)
 
     # Latency in ms: a fixed number, or a uniform sample from {min,max}.
@@ -120,14 +124,9 @@ class ProjectNameNetsimFeature(ProjectNameBaseFeature):
             return mn
         return mn + int(self._rand() * (mx - mn))
 
-    def _sleep(self, ms):
-        if ms is None or ms <= 0:
-            return
-        sleep = self.options.get("sleep")
-        if callable(sleep):
-            sleep(ms)
-            return
-        time.sleep(ms / 1000.0)
+    def _sleep(self, ms, fetchdef=None):
+        signal = fetchdef.get("signal") if isinstance(fetchdef, dict) else None
+        return self._wait(ms, self.options.get("sleep"), signal)
 
     # Deterministic 0..1 pseudo-random via a linear congruential generator.
     def _rand(self):

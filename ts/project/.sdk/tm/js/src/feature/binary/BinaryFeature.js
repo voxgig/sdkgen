@@ -143,7 +143,10 @@ async function* bodyChunks(response) {
     yield isBytes(response.body) ? toBytes(response.body) : toBytes(String(response.body))
   }
   else if ('function' === typeof response?.text) {
-    yield toBytes(await response.text())
+    const text = await response.text()
+    if (null != text) {
+      yield toBytes(text)
+    }
   }
 }
 

@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (csharp/plugins/Aws.cs)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (csharp/plugins/Aws.cs)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // AWS Secrets Manager and SSM Parameter Store, as voxgig/plugin
 // definitions - and the SigV4 signing they need.
@@ -30,6 +30,7 @@ namespace Voxgig.Sekreto.Plugins
         public string Session;
         public string Addr;
         public string Prefix;
+        public Refuse Refuse;
     }
 
     internal static class Aws
@@ -141,7 +142,7 @@ namespace Voxgig.Sekreto.Plugins
                 all[entry.Key] = Convert.ToString(entry.Value);
             }
 
-            return Http.FetchJson("POST", url, all, body);
+            return Http.FetchJson("POST", url, all, body, opts.Refuse);
         }
 
         /// <summary>
@@ -168,6 +169,13 @@ namespace Voxgig.Sekreto.Plugins
     public class AwsSecretsProvider : IProvider
     {
         private readonly AwsOptions opts;
+
+        /// <summary>Asked before every request this provider sends; see <see cref="Refuse"/>.</summary>
+        public Refuse Refuse
+        {
+            get => opts.Refuse;
+            set => opts.Refuse = value;
+        }
 
         public AwsSecretsProvider(string region = null, string keyid = null, string secret = null,
             string session = null, string addr = null)
@@ -257,6 +265,13 @@ namespace Voxgig.Sekreto.Plugins
     {
         private readonly AwsOptions opts;
 
+        /// <summary>Asked before every request this provider sends; see <see cref="Refuse"/>.</summary>
+        public Refuse Refuse
+        {
+            get => opts.Refuse;
+            set => opts.Refuse = value;
+        }
+
         public AwsParamsProvider(string region = null, string keyid = null, string secret = null,
             string session = null, string addr = null, string prefix = null)
         {
@@ -311,7 +326,10 @@ namespace Voxgig.Sekreto.Plugins
                 Providers.Text(spec.GetValueOrDefault("keyid")),
                 Providers.Text(spec.GetValueOrDefault("secret")),
                 Providers.Text(spec.GetValueOrDefault("session")),
-                Providers.Text(spec.GetValueOrDefault("addr"))));
+                Providers.Text(spec.GetValueOrDefault("addr")))
+            {
+                Refuse = Providers.RefuseOf(spec.GetValueOrDefault("refuse")),
+            });
 
         public static readonly Definition Params = Providers.ProviderPlugin(
             "awsparams", spec => new AwsParamsProvider(
@@ -320,6 +338,9 @@ namespace Voxgig.Sekreto.Plugins
                 Providers.Text(spec.GetValueOrDefault("secret")),
                 Providers.Text(spec.GetValueOrDefault("session")),
                 Providers.Text(spec.GetValueOrDefault("addr")),
-                Providers.Text(spec.GetValueOrDefault("prefix"))));
+                Providers.Text(spec.GetValueOrDefault("prefix")))
+            {
+                Refuse = Providers.RefuseOf(spec.GetValueOrDefault("refuse")),
+            });
     }
 }

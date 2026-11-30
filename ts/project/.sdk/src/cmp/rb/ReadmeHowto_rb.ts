@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, exampleVarName, seededList, litPair, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, exampleVarName, seededList, litPair, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -64,8 +64,8 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   const testModeExample = 'list' === primaryOp
     ? `# list returns an Array of ${eName} entities, one per mock record (raises on
 # error); data_get reads each record.
-${eVar}s = client.${eName}.list(${testCallArg})
-${eVar}s.each { |item| puts item.data_get }`
+${entityListVar(eVar, 'rb')} = client.${eName}.list(${testCallArg})
+${entityListVar(eVar, 'rb')}.each { |item| puts item.data_get }`
     : primaryOp
     ? `# Entity ops return the ENTITY (raises on error);
 # data_get reads its mock record.

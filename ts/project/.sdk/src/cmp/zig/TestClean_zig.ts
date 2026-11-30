@@ -709,18 +709,15 @@ test "clean: no credential leaves the SDK in any form" {
     _ = drive(makeSdkWith(.ok, &sinks, true, null, h.jo(&.{.{ "name", h.vstr("zzcred") }})),
         target, h.omap(), &sinks);
 
-    // A credential mistyped as a map. The zig validator's failure is not
-    // raised (make_options keeps its input), so what the constructor produced
-    // is swept instead: a string quoting the value, cleaned the way a
-    // validation message is.
-    const mistyped = sdk.SDK.new(offline(h.jo(&.{
+    // A credential mistyped as a map is rejected by validation, whose message
+    // quotes the value it rejected.
+    switch (sdk.SDK.new(offline(h.jo(&.{
         .{ "apikey", h.jo(&.{.{ "value", h.vstr(CANARY_APIKEY) }}) },
         .{ "clean", h.jo(&.{.{ "values", h.vstr(CANARY_VALUE) }}) },
-    }))).ok;
-    sinks.push("mistyped:quoted", sdk.utilmod.clean_str_util(
-        mistyped.get_root_ctx(),
-        fmt("apikey: expected string, got {{\\"value\\":\\"{s}\\"}}", .{CANARY_APIKEY}),
-    ));
+    })))) {
+        .ok => try testing.expect(false),
+        .err => |e| sinks.push("rejected", e.msg),
+    }
 
     // An error a feature hook raises, quoting the request, with explain on.
     const hooked = makeSdk(.ok, &sinks, true, ThrowFeature.make());
@@ -767,6 +764,18 @@ test "clean: no credential leaves the SDK in any form" {
     const direct = makeSdk(.transport, &sinks, true, null).direct(h.jo(&.{.{ "path", h.vstr("raw") }}));
     try testing.expect(h.getp(direct, "ok") == .bool and !h.getp(direct, "ok").bool);
     sinks.value("direct", direct);
+
+    // The clean registry holds every credential in plain form, and is no option.
+    const held = sdk.SDK.new(offline(h.jo(&.{
+        .{ "apikey", h.vstr(CANARY_APIKEY) },
+        .{ "system", h.jo(&.{.{ "fetch", Transport.make(.ok) }}) },
+    }))).ok.options_map();
+    const heldjson = h.jsonify_compact(held);
+    try testing.expectEqualStrings(CANARY_APIKEY, h.get_str(held, "apikey") orelse "");
+    const heldat = std.mem.indexOf(u8, heldjson, CANARY_APIKEY) orelse heldjson.len;
+    const heldrest = fmt("{s}{s}", .{ heldjson[0..heldat], heldjson[@min(heldjson.len, heldat + CANARY_APIKEY.len)..] });
+    if (0 < leaks(heldrest).len) std.debug.print("clean: options_map carries {s}\\n", .{heldjson});
+    try testing.expect(0 == leaks(heldrest).len);
 
     var leaked: usize = 0;
     for (sinks.items.items) |s| {
@@ -895,7 +904,10 @@ test "clean: a feature's name is read as a name" {
             .{ "secrets", h.jo(&.{
                 .{ "active", h.vbool(false) },
                 .{ "name", h.vstr("ZZNAME-feat123") },
-                .{ "token", h.vstr("ZZTOKEN-feat456") },
+                .{ "providers", h.ja(&.{h.jo(&.{
+                    .{ "name", h.vstr("static") },
+                    .{ "token", h.vstr("ZZTOKEN-feat456") },
+                })}) },
             }) },
             .{ "rbac", h.jo(&.{
                 .{ "active", h.vbool(false) },

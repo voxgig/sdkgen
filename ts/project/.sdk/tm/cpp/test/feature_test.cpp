@@ -191,6 +191,71 @@ static void retry_doesNotRetryNonRetryableStatus() {
   ASSERT_EQ((int)rec->calls.size(), 1, "expected 1 call");
 }
 
+// A signal another thread cancels soon after the call starts ends each wait at
+// once, and the call fails as request_aborted.
+static FhOpSpec cancelledOp() {
+  auto flag = std::make_shared<std::atomic<bool>>(false);
+  std::thread([flag]() {
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    flag->store(true);
+  }).detach();
+  return fhOp("load").setCtrl(fhMap({{"signal", cancelSignal(flag)}}));
+}
+
+static void assertAborted(const FhOpResult& res, std::chrono::steady_clock::time_point started,
+                          long long within) {
+  ASSERT_TRUE(!res.ok, "a cancelled call succeeded");
+  ASSERT_EQ(fhErrCode(res.err), std::string("request_aborted"), "cancel: error code");
+  auto took = std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::steady_clock::now() - started).count();
+  ASSERT_TRUE(took < within, "cancel: the wait did not end at once");
+}
+
+static void cancel_endsTheRetryBackoff() {
+  if (!have({"retry"})) return;
+  auto rec = std::make_shared<FhRecorder>();
+  rec->reply = [](int, const Value&) { return fhResponse(503, Value(nullptr), Value::undef()); };
+  FetcherFn server = [rec](CtxPtr c, const std::string& u, const Value& fd) { return rec->fetch(c, u, fd); };
+  auto h = fhMake(server, {FF(std::make_shared<RetryFeature>(), fhMap({{"retries", Value(3)},
+      {"minDelay", Value(20000)}, {"maxDelay", Value(20000)}, {"jitter", Value(false)}}))});
+  auto started = std::chrono::steady_clock::now();
+  assertAborted(h->op(cancelledOp()), started, 5000);
+  ASSERT_EQ((int)rec->calls.size(), 1, "expected 1 call");
+  std::printf("ran %s\n", __func__);
+}
+
+static void cancel_endsTheNetsimLatency() {
+  if (!have({"netsim"})) return;
+  auto h = fhMake(nullptr, {FF(std::make_shared<NetsimFeature>(), fhMap({{"latency", Value(20000)}}))});
+  auto started = std::chrono::steady_clock::now();
+  assertAborted(h->op(cancelledOp()), started, 5000);
+  std::printf("ran %s\n", __func__);
+}
+
+static void cancel_endsTheRatelimitWait() {
+  if (!have({"ratelimit"})) return;
+  auto h = fhMake(nullptr, {FF(std::make_shared<RatelimitFeature>(),
+      fhMap({{"rate", Value(0.05)}, {"burst", Value(1)}}))});
+  ASSERT_TRUE(h->op(fhOp("load")).ok, "the first call has a token");
+  auto started = std::chrono::steady_clock::now();
+  assertAborted(h->op(cancelledOp()), started, 5000);
+  std::printf("ran %s\n", __func__);
+}
+
+static void cancel_endsTheTimeoutWait() {
+  if (!have({"timeout"})) return;
+  auto rec = std::make_shared<FhRecorder>();
+  rec->reply = [](int, const Value&) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(3000));
+    return fhResponse(200, Value(nullptr), Value::undef());
+  };
+  FetcherFn server = [rec](CtxPtr c, const std::string& u, const Value& fd) { return rec->fetch(c, u, fd); };
+  auto h = fhMake(server, {FF(std::make_shared<TimeoutFeature>(), fhMap({{"ms", Value(20000)}}))});
+  auto started = std::chrono::steady_clock::now();
+  assertAborted(h->op(cancelledOp()), started, 2000);
+  std::printf("ran %s\n", __func__);
+}
+
 static void retry_retriesTransportErrorThenReturnsIt() {
   if (!have({"retry"})) return;
   FhClock clock;
@@ -434,6 +499,79 @@ static void cache_inactiveDoesNotWrap() {
   h->op(fhOp("load").setPath("/x"));
   h->op(fhOp("load").setPath("/x"));
   ASSERT_EQ((int)rec->calls.size(), 2, "expected 2 calls");
+}
+
+// The reference vectors of the SipHash paper: key 00..0f, message 00..len-1.
+static void cache_siphashMatchesTheReferenceVectors() {
+  if (!have({"cache"})) return;
+  const std::vector<std::pair<size_t, uint64_t>> vectors = {{0, 0x726fdb47dd0e0e31ULL}, {1, 0x74f839c593dc67fdULL}, {2, 0x0d6c8009d9a94f5aULL}, {3, 0x85676696d7fb7e2dULL}, {4, 0xcf2794e0277187b7ULL}, {5, 0x18765564cd99a68dULL}, {6, 0xcbc9466e58fee3ceULL}, {7, 0xab0200f58b01d137ULL}, {8, 0x93f5f5799a932462ULL}, {15, 0xa129ca6149be45e5ULL}, {16, 0x3f2acc7f57c29bdbULL}, {63, 0x958a324ceb064572ULL}};
+  uint8_t key[16];
+  for (int i = 0; i < 16; i++) key[i] = static_cast<uint8_t>(i);
+  std::string msg;
+  for (int i = 0; i < 64; i++) msg.push_back(static_cast<char>(i));
+  for (const auto& v : vectors) {
+    ASSERT_TRUE(CacheFeature::siphash24(key, msg.substr(0, v.first)) == v.second,
+                "siphash reference vector " + std::to_string(v.first));
+  }
+}
+
+static void cache_keysOnRequestHeaders() {
+  if (!have({"cache"})) return;
+  auto rec = std::make_shared<FhRecorder>();
+  FetcherFn server = [rec](CtxPtr c, const std::string& u, const Value& fd) { return rec->fetch(c, u, fd); };
+  auto h = fhMake(server, {FF(std::make_shared<CacheFeature>(), fhMap({{"ttl", Value(10000)}}))});
+  h->op(fhOp("load").setPath("/w/1").setHeaders(fhMap({{"x-tenant", Value("tenant-a")}})));
+  h->op(fhOp("load").setPath("/w/1").setHeaders(fhMap({{"X-Tenant", Value("tenant-b")}})));
+  ASSERT_EQ((int)rec->calls.size(), 2, "a second tenant was served the first tenant's entry");
+  h->op(fhOp("load").setPath("/w/1").setHeaders(fhMap({{"x-tenant", Value("tenant-b")}})));
+  ASSERT_EQ((int)rec->calls.size(), 2, "the same headers did not share an entry");
+}
+
+static void cache_aWriteDropsItsCollection() {
+  if (!have({"cache"})) return;
+  auto rec = std::make_shared<FhRecorder>();
+  FetcherFn server = [rec](CtxPtr c, const std::string& u, const Value& fd) { return rec->fetch(c, u, fd); };
+  auto f = std::make_shared<CacheFeature>();
+  auto h = fhMake(server, {FF(f, fhMap({{"ttl", Value(10000)}}))});
+  const char* paths[] = {"/w/1", "/w", "/w/1/part", "/other/1", "/w/2"};
+  for (const char* p : paths) h->op(fhOp("load").setPath(p));
+  h->op(fhOp("update").setMethod("PUT").setPath("/w/1"));
+  for (const char* p : paths) h->op(fhOp("load").setPath(p));
+  ASSERT_EQ((int)rec->calls.size(), 9, "expected the collection refetched and /other cached");
+  ASSERT_EQ(f->hit, 2, "expected /other served from cache");
+}
+
+static void cache_cacheControlPreventsStoring() {
+  if (!have({"cache"})) return;
+  for (std::string control : {"no-store", "private", "No-Cache", "max-age=60, private"}) {
+    auto rec = std::make_shared<FhRecorder>();
+    rec->reply = [control](int, const Value&) {
+      return fhResponse(200, fhMap({{"ok", Value(true)}}), fhMap({{"Cache-Control", Value(control)}}));
+    };
+    FetcherFn server = [rec](CtxPtr c, const std::string& u, const Value& fd) { return rec->fetch(c, u, fd); };
+    auto h = fhMake(server, {FF(std::make_shared<CacheFeature>(), fhMap({{"ttl", Value(10000)}}))});
+    h->op(fhOp("load").setPath("/w"));
+    h->op(fhOp("load").setPath("/w"));
+    ASSERT_EQ((int)rec->calls.size(), 2, control + " was stored");
+  }
+}
+
+static void cache_maxAgeCapsTheTtl() {
+  if (!have({"cache"})) return;
+  FhClock clock;
+  auto rec = std::make_shared<FhRecorder>();
+  rec->reply = [](int, const Value&) {
+    return fhResponse(200, fhMap({{"ok", Value(true)}}), fhMap({{"cache-control", Value("max-age=1")}}));
+  };
+  FetcherFn server = [rec](CtxPtr c, const std::string& u, const Value& fd) { return rec->fetch(c, u, fd); };
+  auto h = fhMake(server, {FF(std::make_shared<CacheFeature>(), fhMap({{"ttl", Value(10000)}, {"now", clock.nowFn()}}))});
+  h->op(fhOp("load").setPath("/w"));
+  clock.advance(500);
+  h->op(fhOp("load").setPath("/w"));
+  ASSERT_EQ((int)rec->calls.size(), 1, "expected a hit inside max-age");
+  clock.advance(600);
+  h->op(fhOp("load").setPath("/w"));
+  ASSERT_EQ((int)rec->calls.size(), 2, "expected max-age=1 to expire the entry before the ttl");
 }
 
 // ============================ idempotency ==============================
@@ -893,6 +1031,26 @@ static void audit_inactiveRecordsNothing() {
   ASSERT_EQ((int)f->records.as_list()->size(), 0, "expected no records");
 }
 
+static void audit_perCallMarkerEndsWithTheCall() {
+  if (!have({"audit", "netsim"})) return;
+  auto f = std::make_shared<AuditFeature>();
+  auto h = fhMake(nullptr, {
+      FF(std::make_shared<NetsimFeature>(), fhMap({{"failEvery", Value(2)}, {"failStatus", Value(500)}})),
+      FF(f, Value::undef())});
+  std::vector<std::weak_ptr<Context>> held;
+  for (int i = 0; i < 20; i++) {
+    auto res = h->op(fhOp("load").setPath("/w/" + std::to_string(i)));
+    ASSERT_TRUE(nullptr != res.ctx, "expected the call's context");
+    if (nullptr == res.ctx) return;
+    ASSERT_TRUE(res.ctx->out.extra.count("audit_seen") == 1, "expected the marker on the call's context");
+    held.push_back(res.ctx);
+  }
+  ASSERT_EQ((int)f->records.as_list()->size(), 20, "expected one record per call");
+  int alive = 0;
+  for (auto& w : held) if (!w.expired()) alive++;
+  ASSERT_EQ(alive, 0, "expected no context kept alive past its call");
+}
+
 // ============================ one call, one id =========================
 
 static void telemetryDebugAudit_carryOneCallsContextId() {
@@ -999,6 +1157,109 @@ static void paging_bodyCursorAndExplicitCursor() {
   ASSERT_EQ_VAL(getp(res.result->paging, "hasMore"), Value(true), "expected hasMore");
 }
 
+// The documented hasMore loop, one request per page.
+static std::vector<std::string> pagingWalk(std::function<Value(int)> reply, Value& paging,
+                                           Value options = Value::undef()) {
+  auto rec = std::make_shared<FhRecorder>();
+  rec->reply = [reply](int n, const Value&) { return reply(n); };
+  FetcherFn server = [rec](CtxPtr c, const std::string& u, const Value& fd) { return rec->fetch(c, u, fd); };
+  auto h = fhMake(server, {FF(std::make_shared<PagingFeature>(), options)});
+  paging = vmap();
+  Value ctrl = fhMap({{"paging", paging}});
+  h->op(fhOp("list").setPath("/w").setCtrl(ctrl));
+  while (getp(paging, "hasMore").is_bool() && getp(paging, "hasMore").as_bool() && rec->calls.size() < 4) {
+    h->op(fhOp("list").setPath("/w").setCtrl(ctrl));
+  }
+  std::vector<std::string> urls;
+  for (size_t i = 0; i < rec->calls.size(); i++) urls.push_back(rec->url((int)i));
+  return urls;
+}
+
+static void checkWalk(const std::vector<std::string>& urls, const Value& paging,
+                      const std::vector<std::string>& want, const char* where) {
+  sdktest::expect_true(urls == want, where, "requests sent: " + (urls.empty() ? std::string() : urls.back()));
+  sdktest::expect_eq_val(getp(paging, "hasMore"), Value(false), where, "expected hasMore false");
+  std::printf("ran %s\n", where);
+}
+
+static void paging_bodyNextIsSentAsTheCursor() {
+  if (!have({"paging"})) return;
+  Value paging;
+  auto urls = pagingWalk([](int n) {
+    Value next = n == 1 ? Value("c3") : n == 2 ? Value("c6") : Value(nullptr);
+    return fhResponse(200, fhMap({{"next", next}}), Value::undef());
+  }, paging);
+  checkWalk(urls, paging, {"http://api.test/w?page=1", "http://api.test/w?cursor=c3",
+    "http://api.test/w?cursor=c6"}, __func__);
+}
+
+static void paging_bodyNextUrlIsTheNextRequest() {
+  if (!have({"paging"})) return;
+  Value paging;
+  auto urls = pagingWalk([](int n) {
+    Value next = n == 1 ? Value("http://api.test/v2/w?cursor=c%2F3&limit=3")
+      : n == 2 ? Value("/v2/w?cursor=c6") : Value(nullptr);
+    return fhResponse(200, fhMap({{"next", next}}), Value::undef());
+  }, paging);
+  checkWalk(urls, paging, {"http://api.test/w?page=1", "http://api.test/v2/w?cursor=c%2F3&limit=3",
+    "http://api.test/v2/w?cursor=c6"}, __func__);
+}
+
+static void paging_linkNextUrlIsTheNextRequest() {
+  if (!have({"paging"})) return;
+  Value paging;
+  auto urls = pagingWalk([](int n) {
+    Value headers = n == 1 ? fhMap({{"link", Value("<http://api.test/w?after=b3>; rel=\"next\"")}})
+      : n == 2 ? fhMap({{"link", Value("</w?after=b6>; rel=\"next\"")}}) : Value::undef();
+    return fhResponse(200, vlist(), headers);
+  }, paging);
+  checkWalk(urls, paging, {"http://api.test/w?page=1", "http://api.test/w?after=b3",
+    "http://api.test/w?after=b6"}, __func__);
+}
+
+static void paging_queryOnlyLinkKeepsThePath() {
+  if (!have({"paging"})) return;
+  Value paging;
+  auto urls = pagingWalk([](int n) {
+    Value headers = n == 1 ? fhMap({{"link", Value("</v1/items?page=2>; rel=\"next\"")}})
+      : n == 2 ? fhMap({{"link", Value("<?page=3>; rel=\"next\"")}}) : Value::undef();
+    return fhResponse(200, vlist(), headers);
+  }, paging);
+  checkWalk(urls, paging, {"http://api.test/w?page=1", "http://api.test/v1/items?page=2",
+    "http://api.test/v1/items?page=3"}, __func__);
+}
+
+static void paging_pathRelativeLinkResolvesAgainstTheRequest() {
+  if (!have({"paging"})) return;
+  Value paging;
+  auto urls = pagingWalk([](int n) {
+    Value headers = n == 1 ? fhMap({{"link", Value("</v1/items?page=2>; rel=\"next\"")}})
+      : n == 2 ? fhMap({{"link", Value("<more?page=3>; rel=\"next\"")}}) : Value::undef();
+    return fhResponse(200, vlist(), headers);
+  }, paging);
+  checkWalk(urls, paging, {"http://api.test/w?page=1", "http://api.test/v1/items?page=2",
+    "http://api.test/v1/more?page=3"}, __func__);
+}
+
+static void paging_foreignLinkEndsTheWalk() {
+  if (!have({"paging"})) return;
+  Value paging;
+  auto urls = pagingWalk([](int) {
+    return fhResponse(200, vlist(), fhMap({{"link", Value("<https://elsewhere.test/w?after=b3>; rel=\"next\"")}}));
+  }, paging);
+  checkWalk(urls, paging, {"http://api.test/w?page=1"}, __func__);
+  ASSERT_EQ_VAL(getp(paging, "foreign"), Value("https://elsewhere.test/w?after=b3"), "expected the foreign link");
+}
+
+static void paging_cursorModeSendsASlashCursor() {
+  if (!have({"paging"})) return;
+  Value paging;
+  auto urls = pagingWalk([](int n) {
+    return fhResponse(200, fhMap({{"next", n == 1 ? Value("/c3") : Value(nullptr)}}), Value::undef());
+  }, paging, fhMap({{"next", Value("cursor")}}));
+  checkWalk(urls, paging, {"http://api.test/w?page=1", "http://api.test/w?cursor=%2Fc3"}, __func__);
+}
+
 static void paging_nonListNotPaged() {
   if (!have({"paging"})) return;
   auto rec = std::make_shared<FhRecorder>();
@@ -1045,6 +1306,31 @@ static void streaming_batchesWithChunkSize() {
   for (const auto& v : res.result->stream()) batches.as_list()->push_back(v);
   Value expected = vlist({vlist({Value(1), Value(2)}), vlist({Value(3), Value(4)}), vlist({Value(5)})});
   ASSERT_EQ_VAL(batches, expected, "expected chunked batches");
+}
+
+static void streaming_failedResultIsNotStreamed() {
+  if (!have({"streaming"})) return;
+  auto rec = std::make_shared<FhRecorder>();
+  rec->reply = [](int, const Value&) { return fhResponse(503, vlist(), Value::undef()); };
+  FetcherFn server = [rec](CtxPtr c, const std::string& u, const Value& fd) { return rec->fetch(c, u, fd); };
+  auto f = std::make_shared<StreamingFeature>();
+  auto h = fhMake(server, {FF(f, Value::undef())});
+  FhOpResult res = h->op(fhOp("list").setPath("/w"));
+  ASSERT_FALSE(res.result->streaming || (bool)res.result->stream, "a failed result must keep no stream");
+  ASSERT_EQ(f->opened, 0, "expected no opened streams");
+  std::printf("ran %s\n", __func__);
+}
+
+static void streaming_emptyListStreamsNothing() {
+  if (!have({"streaming"})) return;
+  auto rec = std::make_shared<FhRecorder>();
+  rec->reply = [](int, const Value&) { return fhResponse(200, vlist(), Value::undef()); };
+  FetcherFn server = [rec](CtxPtr c, const std::string& u, const Value& fd) { return rec->fetch(c, u, fd); };
+  auto h = fhMake(server, {FF(std::make_shared<StreamingFeature>(), Value::undef())});
+  FhOpResult res = h->op(fhOp("list").setPath("/w"));
+  ASSERT_TRUE((bool)res.result->stream, "an empty list still streams");
+  if (res.result->stream) ASSERT_TRUE(res.result->stream().empty(), "an empty list streams nothing");
+  std::printf("ran %s\n", __func__);
 }
 
 static void streaming_nonListNotStreamed() {
@@ -1137,6 +1423,11 @@ int main() {
   T_RUN(retry_honoursServerRetryAfter);
   T_RUN(retry_inactiveDoesNotWrap);
 
+  T_RUN(cancel_endsTheRetryBackoff);
+  T_RUN(cancel_endsTheNetsimLatency);
+  T_RUN(cancel_endsTheRatelimitWait);
+  T_RUN(cancel_endsTheTimeoutWait);
+
   T_RUN(timeout_slowRequestTimesOut);
   T_RUN(timeout_lateResponseTimesOutHoweverLateTheCallerLooks);
   T_RUN(timeout_lateFailureTimesOut);
@@ -1155,6 +1446,11 @@ int main() {
   T_RUN(cache_refetchesAfterTtl);
   T_RUN(cache_evictsOldestPastMax);
   T_RUN(cache_inactiveDoesNotWrap);
+  T_RUN(cache_keysOnRequestHeaders);
+  T_RUN(cache_aWriteDropsItsCollection);
+  T_RUN(cache_cacheControlPreventsStoring);
+  T_RUN(cache_maxAgeCapsTheTtl);
+  T_RUN(cache_siphashMatchesTheReferenceVectors);
 
   T_RUN(idempotency_addsKeyToMutatingOps);
   T_RUN(idempotency_addsKeyByHttpMethod);
@@ -1199,6 +1495,7 @@ int main() {
   T_RUN(audit_defaultActorAnonymous);
   T_RUN(audit_injectedClock);
   T_RUN(audit_inactiveRecordsNothing);
+  T_RUN(audit_perCallMarkerEndsWithTheCall);
 
   T_RUN(telemetryDebugAudit_carryOneCallsContextId);
 
@@ -1211,10 +1508,19 @@ int main() {
   T_RUN(paging_bodyCursorAndExplicitCursor);
   T_RUN(paging_nonListNotPaged);
   T_RUN(paging_inactiveStampsNothing);
+  T_RUN(paging_bodyNextIsSentAsTheCursor);
+  T_RUN(paging_bodyNextUrlIsTheNextRequest);
+  T_RUN(paging_linkNextUrlIsTheNextRequest);
+  T_RUN(paging_queryOnlyLinkKeepsThePath);
+  T_RUN(paging_pathRelativeLinkResolvesAgainstTheRequest);
+  T_RUN(paging_foreignLinkEndsTheWalk);
+  T_RUN(paging_cursorModeSendsASlashCursor);
 
   T_RUN(streaming_streamsListItems);
   T_RUN(streaming_batchesWithChunkSize);
   T_RUN(streaming_nonListNotStreamed);
+  T_RUN(streaming_failedResultIsNotStreamed);
+  T_RUN(streaming_emptyListStreamsNothing);
   T_RUN(streaming_inactiveIsNoop);
 
   T_RUN(proxy_routesThroughProxy);

@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (kotlin/plugins/Azuresecrets.kt)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (kotlin/plugins/Azuresecrets.kt)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // Azure Key Vault, as a voxgig/plugin definition.
 
@@ -8,6 +8,7 @@ package KOTLINPACKAGE.feature.secrets.sekreto.plugins
 import KOTLINPACKAGE.feature.secrets.sekreto.Definition
 import KOTLINPACKAGE.feature.secrets.sekreto.Provider
 import KOTLINPACKAGE.feature.secrets.sekreto.Providers.checkaddr
+import KOTLINPACKAGE.feature.secrets.sekreto.Refuse
 import KOTLINPACKAGE.feature.secrets.sekreto.SekretoError
 import KOTLINPACKAGE.feature.secrets.sekreto.flatname
 import KOTLINPACKAGE.feature.secrets.sekreto.providerplugin
@@ -34,6 +35,7 @@ class Azuresecrets(
     private val loginaddr: String? = null,
     private val imdsaddr: String? = null,
     private val apiversion: String? = null,
+    private val refuse: Refuse? = null,
 ) : Provider {
 
     // A configured token is kept forever; logged-in and IMDS tokens carry
@@ -63,6 +65,7 @@ class Azuresecrets(
                 url,
                 mapOf("content-type" to "application/x-www-form-urlencoded"),
                 form,
+                refuse,
             )
 
             val got = res.body?.dig("access_token")?.text
@@ -78,7 +81,7 @@ class Azuresecrets(
             "/metadata/identity/oauth2/token?api-version=2018-02-01&resource=" +
             uriescape(RESOURCE)
 
-        val res = fetchjson("GET", imds, mapOf("Metadata" to "true"))
+        val res = fetchjson("GET", imds, mapOf("Metadata" to "true"), null, refuse)
 
         val got = res.body?.dig("access_token")?.text
         if (200 != res.status || got.isNullOrEmpty()) {
@@ -114,7 +117,7 @@ class Azuresecrets(
         val url = trimslash(vaulturl) + "/secrets/" + flatname(name, "-") +
             "?api-version=" + first(apiversion, "7.4")
 
-        val res = fetchjson("GET", url, mapOf("authorization" to "Bearer $livetoken"))
+        val res = fetchjson("GET", url, mapOf("authorization" to "Bearer $livetoken"), null, refuse)
 
         if (404 == res.status) {
             return null
@@ -140,6 +143,6 @@ class Azuresecrets(
 val azuresecrets: Definition = providerplugin("azuresecrets") { spec ->
     Azuresecrets(
         spec.vault, spec.token, spec.tenant, spec.clientid, spec.clientsecret,
-        spec.loginaddr, spec.imdsaddr, spec.apiversion,
+        spec.loginaddr, spec.imdsaddr, spec.apiversion, spec.refuse,
     )
 }

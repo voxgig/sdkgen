@@ -7,6 +7,7 @@
 
 const std = @import("std");
 const h = @import("../core/helpers.zig");
+const ctl = @import("../core/control.zig");
 const Value = h.Value;
 
 pub fn fopt_bool(options: Value, key: []const u8, def: bool) bool {
@@ -72,6 +73,29 @@ pub fn fopt_sleep(options: Value, ms: i64) void {
     } else if (ms > 0) {
         h.sleep_ms(ms);
     }
+}
+
+// Sleeps as fopt_sleep does, polling fetchdef's signal; true once it is
+// cancelled.
+pub fn fwait(options: Value, fetchdef: Value, ms: i64) bool {
+    const signal = h.getp(fetchdef, "signal");
+    if (ctl.signal_cancelled(signal)) return true;
+    if (ms <= 0) return false;
+    if (h.getp(options, "sleep") == .function or signal != .function) {
+        fopt_sleep(options, ms);
+    } else {
+        const end = h.now_ms() + ms;
+        while (!ctl.signal_cancelled(signal)) {
+            const left = end - h.now_ms();
+            if (left <= 0) break;
+            h.sleep_ms(@min(left, 10));
+        }
+    }
+    return ctl.signal_cancelled(signal);
+}
+
+pub fn fcancelled(fetchdef: Value) bool {
+    return ctl.signal_cancelled(h.getp(fetchdef, "signal"));
 }
 
 // The injectable clock (option "now": a function -> ms), defaulting to the

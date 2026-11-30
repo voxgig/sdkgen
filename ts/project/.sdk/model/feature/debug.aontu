@@ -11,7 +11,7 @@ main: kit: feature: debug: {
 
   config: {
     options: {
-      active: false
+      active: *false | boolean
       # maximum retained entries
       max: 100
       # header names masked in captured traces IN ADDITION to the SDK's own

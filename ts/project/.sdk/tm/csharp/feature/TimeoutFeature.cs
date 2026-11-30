@@ -77,8 +77,14 @@ public class TimeoutFeature : BaseFeature
         });
 
         var remaining = Math.Max(0L, ms - (now() - start));
-        if (task == Task.WhenAny(task, Task.Delay(TimeSpan.FromMilliseconds(remaining)))
-            .GetAwaiter().GetResult())
+        var signal = FSignal(fetchdef);
+        var landed = Task.WhenAny(task, Task.Delay(TimeSpan.FromMilliseconds(remaining), signal))
+            .GetAwaiter().GetResult();
+        if (task != landed && signal.IsCancellationRequested)
+        {
+            throw ctx.MakeError("request_aborted", "request aborted");
+        }
+        if (task == landed)
         {
             if (ms < Interlocked.Read(ref arrived) - start)
             {

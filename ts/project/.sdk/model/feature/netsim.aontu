@@ -11,7 +11,7 @@ main: kit: feature: netsim: {
 
   config: {
     options: {
-      active: false
+      active: *false | boolean
       latency: 0
       failTimes: 0
       failStatus: 503

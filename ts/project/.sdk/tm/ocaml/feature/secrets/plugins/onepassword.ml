@@ -1,5 +1,5 @@
-(* VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (ocaml/plugins/onepassword.ml) *)
-(* Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0] *)
+(* VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (ocaml/plugins/onepassword.ml) *)
+(* Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0] *)
 (* License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream. *)
 (* The `onepassword` provider kind, as a voxgig/plugin definition.
 
@@ -18,7 +18,7 @@ open Httpjson
    `value`. A vault that cannot be found is an ERROR, not a miss - config
    names it, so its absence is a broken store rather than a missing
    secret. *)
-let onepassword_provider (addr : string) (token : string) (vault : string) : provider =
+let onepassword_provider ?refuse (addr : string) (token : string) (vault : string) : provider =
   let vaultid = ref None in
 
   let auth () = [ ("authorization", "Bearer " ^ token) ] in
@@ -26,7 +26,7 @@ let onepassword_provider (addr : string) (token : string) (vault : string) : pro
   let resolvevault useaddr =
     if "" = vault then fail "sekreto: onepassword: no vault";
 
-    let res = fetchjson ~headers:(auth ()) "GET" (useaddr ^ "/v1/vaults") in
+    let res = fetchjson ?refuse ~headers:(auth ()) "GET" (useaddr ^ "/v1/vaults") in
     let list = Json.oasarr res.jbody in
 
     if 200 <> res.status || None = list then
@@ -66,7 +66,7 @@ let onepassword_provider (addr : string) (token : string) (vault : string) : pro
 
         let filter = Sigv4.uriescape ("title eq \"" ^ name ^ "\"") in
         let found =
-          fetchjson ~headers:(auth ()) "GET" (useaddr ^ "/v1/vaults/" ^ id ^ "/items?filter=" ^ filter)
+          fetchjson ?refuse ~headers:(auth ()) "GET" (useaddr ^ "/v1/vaults/" ^ id ^ "/items?filter=" ^ filter)
         in
 
         let items = Json.oasarr found.jbody in
@@ -79,7 +79,7 @@ let onepassword_provider (addr : string) (token : string) (vault : string) : pro
         | head :: _ ->
           let itemid = Option.value ~default:"" (Json.otext (Json.dig head [ "id" ])) in
           let item =
-            fetchjson ~headers:(auth ()) "GET" (useaddr ^ "/v1/vaults/" ^ id ^ "/items/" ^ itemid)
+            fetchjson ?refuse ~headers:(auth ()) "GET" (useaddr ^ "/v1/vaults/" ^ id ^ "/items/" ^ itemid)
           in
 
           if 200 <> item.status then
@@ -109,4 +109,4 @@ let onepassword_provider (addr : string) (token : string) (vault : string) : pro
 
 let plugin () : Defs.definition =
   providerplugin "onepassword" (fun spec ->
-      onepassword_provider spec.addr spec.token spec.vault)
+      onepassword_provider ?refuse:spec.refuse spec.addr spec.token spec.vault)

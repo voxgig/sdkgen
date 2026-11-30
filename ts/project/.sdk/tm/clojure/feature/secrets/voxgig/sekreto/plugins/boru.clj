@@ -1,5 +1,5 @@
-;; VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (clojure/plugins/voxgig/sekreto/plugins/boru.clj)
-;; Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+;; VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (clojure/plugins/voxgig/sekreto/plugins/boru.clj)
+;; Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 ;; License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 ;; A boru vault, as a voxgig/plugin definition.
 ;;
@@ -25,7 +25,7 @@
   [why]
   (string/includes? why "no alias named"))
 
-(defrecord Boru [command namespace home addr token mount]
+(defrecord Boru [command namespace home addr token mount refuse]
   provider/Provider
 
   ;; A boru vault (https://github.com/boru-lang/boru).
@@ -60,7 +60,7 @@
         ;; The dotted name stays one path segment: boru aliases keep dots.
         (let [alias (if (core/notempty namespace) (str namespace "/" name) name)
               url (str (http/trimslash addr) "/v1/" mount "/data/" alias)
-              res (http/fetchjson "GET" url {"X-Vault-Token" (or token "")})]
+              res (http/fetchjson "GET" url {"X-Vault-Token" (or token "")} nil refuse)]
           (cond
             (= 404 (:status res)) nil
 
@@ -101,7 +101,7 @@
   "The `boru` provider kind."
   (providers/providerplugin
    "boru"
-   (fn [{:keys [command namespace home addr token mount]}]
+   (fn [{:keys [command namespace home addr token mount refuse]}]
      (->Boru (or (core/notempty command) "boru") namespace home
              (some-> (core/notempty addr) http/trimslash) token
-             (or (core/notempty mount) "secret")))))
+             (or (core/notempty mount) "secret") refuse))))

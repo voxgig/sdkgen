@@ -23,6 +23,7 @@ type Context struct {
 	Config   map[string]any
 	Entopts  map[string]any
 	Options  map[string]any
+	CleanCfg any // the clean registry, beside the options rather than in them
 	Opmap    map[string]*Operation
 	Opmu     *sync.Mutex
 	Response *Response
@@ -86,6 +87,9 @@ func NewContext(ctxmap map[string]any, basectx *Context) *Context {
 					ctx.Ctrl.Actor = as
 				}
 			}
+			if a, ok := cm["accept"].(string); ok {
+				ctx.Ctrl.Accept = a
+			}
 			if p, ok := cm["paging"]; ok {
 				if pm, ok := p.(map[string]any); ok {
 					ctx.Ctrl.Paging = pm
@@ -95,8 +99,8 @@ func NewContext(ctxmap map[string]any, basectx *Context) *Context {
 			if p, ok := cm["progress"].(func(map[string]any)); ok {
 				ctx.Ctrl.Progress = p
 			}
-			if c, ok := cm["context"].(context.Context); ok {
-				ctx.Ctrl.Context = c
+			if s, ok := cm["signal"].(context.Context); ok {
+				ctx.Ctrl.Signal = s
 			}
 		} else if ctrl, ok := c.(*Control); ok {
 			ctx.Ctrl = ctrl
@@ -143,6 +147,11 @@ func NewContext(ctxmap map[string]any, basectx *Context) *Context {
 	}
 	if ctx.Options == nil && basectx != nil {
 		ctx.Options = basectx.Options
+	}
+	if cc := getCtxProp(ctxmap, "cleancfg"); cc != nil {
+		ctx.CleanCfg = cc
+	} else if basectx != nil {
+		ctx.CleanCfg = basectx.CleanCfg
 	}
 
 	// Entity

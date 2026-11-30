@@ -5,7 +5,7 @@ import { KIT, nom } from '@voxgig/apidef'
 import { CANON_OP_ORDER, entityCollection } from './opShape'
 import { pointSegments } from './pointPath'
 import { pointFacts } from './resolved'
-import { isAuthSuppressed, resolveAuthIn, resolveAuthName } from '../utility'
+import { isAuthSuppressed, resolveAuthIn, resolveAuthName, resolveAuthScheme } from '../utility'
 
 
 // What a generated definition test checks an operation against: the API
@@ -55,8 +55,8 @@ function definitionPlan(ctx$: any): DefinitionPoint[] {
   const plan: DefinitionPoint[] = []
   const unchecked = false === model?.main?.[KIT]?.config?.auth?.active ||
     false === model?.main?.[KIT]?.info?.auth
-  // A generated SDK sends one credential, under the scheme apidef chose for it.
-  const own = model?.main?.[KIT]?.info?.security?.scheme
+  // A generated SDK sends one credential, under the scheme its placement meets.
+  const own = resolveAuthScheme(model)
   // Where prepareAuth puts any key, though LearnWorlds declares no scheme (and
   // its header as a parameter) and open-meteo applies its query key nowhere.
   const ownHeader = !isAuthSuppressed(model) && 'header' === resolveAuthIn(model) ?

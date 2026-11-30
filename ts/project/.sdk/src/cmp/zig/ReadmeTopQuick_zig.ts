@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, envName, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, envName, canonKey, canonScalarKey, entityIdField, opRequestShape, matchExampleItems, entityOps, fact, entityListVar, entityItemsPhrase } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -65,10 +65,10 @@ ${authActive ? '// init is the std.process.Init that main receives.\n' : ''}cons
     const idF = entityIdField(exampleEntity)
 
     if (opnames.includes('list')) {
-      Content(`// List all ${eName.toLowerCase()}s (one entity per record, .err on failure)
+      Content(`// List all ${entityItemsPhrase(eName)} (one entity per record, .err on failure)
 switch (client.${method}(h.vnull()).list(${zigListMatch(exampleEntity)}, h.vnull())) {
-    .ok => |${eVar}s| {
-        for (${eVar}s) |${eVar}| {
+    .ok => |${entityListVar(eVar, 'zig')}| {
+        for (${entityListVar(eVar, 'zig')}) |${eVar}| {
             std.debug.print("{s}\\n", .{h.stringify(${eVar}.asEntity().data(null))});
         }
     },

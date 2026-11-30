@@ -1,5 +1,5 @@
 // VENDORED: @voxgig/sekreto 0.1.0 (rust/plugins/httpjson/src/lib.rs)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 
 pub mod http;
@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::env;
 use std::time::{Duration, Instant};
 
-use super::super::sekreto::{Answer, SekretoError};
+use super::super::sekreto::{Answer, Refuse, SekretoError};
 
 pub use self::json::Json;
 
@@ -47,12 +47,19 @@ pub struct JsonResponse {
 
 /// One JSON round-trip. Network failure is always an error - an
 /// unreachable store is a store that could not answer.
+/// `refuse` is asked first; its error is answered as it is, before
+/// anything is opened.
 pub fn fetchjson(
     method: &str,
     url: &str,
     headers: &[(&str, &str)],
     body: Option<&str>,
+    refuse: Option<&Refuse>,
 ) -> Answer<JsonResponse> {
+    if let Some(refuse) = refuse {
+        refuse(method, url)?;
+    }
+
     let response = self::http::request(method, url, headers, body)?;
 
     let parsed = self::json::parse(&response.body);

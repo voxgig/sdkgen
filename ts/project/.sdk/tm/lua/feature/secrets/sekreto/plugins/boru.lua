@@ -1,5 +1,5 @@
--- VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (lua/src/sekreto/plugins/boru.lua)
--- Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+-- VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (lua/src/sekreto/plugins/boru.lua)
+-- Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 -- License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 -- The boru plugin: a boru vault, through its own CLI or its own wire
 -- protocol. Needs a child process, and HTTPS for the wire path.
@@ -43,7 +43,7 @@ end
 --- provision API. A sekreto name is already a valid boru alias, and boru
 --- aliases keep their dots, so `api.token` is the single path segment
 --- `api.token` - not the `api`/`token` split a HashiCorp KV gets.
-local function boru(command, namespace, home, useaddr, token, mount)
+local function boru(command, namespace, home, useaddr, token, mount, refuse)
   local usecommand = nonempty(command) and command or 'boru'
   local address = (nil == useaddr) and '' or trimslash(useaddr)
   local usetoken = token or ''
@@ -55,7 +55,7 @@ local function boru(command, namespace, home, useaddr, token, mount)
     local alias = nonempty(namespace) and (namespace .. '/' .. secret) or secret
     local url = address .. '/v1/' .. usemount .. '/data/' .. alias
 
-    local res = fetchjson('GET', url, { { 'X-Vault-Token', usetoken } })
+    local res = fetchjson('GET', url, { { 'X-Vault-Token', usetoken } }, nil, refuse)
 
     if 404 == res.status then
       return nil
@@ -118,7 +118,7 @@ end
 --- The kind, as a voxgig/plugin definition.
 M.boru = providerplugin('boru', function(spec)
   return boru(spec.command, spec.namespace, spec.home, spec.addr,
-    spec.token, spec.mount)
+    spec.token, spec.mount, spec.refuse)
 end)
 
 return M

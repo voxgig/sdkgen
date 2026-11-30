@@ -14,6 +14,11 @@ when the API schema changes. The typed models in
 \`${model.const.Name}_types.rb\` follow the schema only when the SDK is
 regenerated.
 
+The entity classes and the typed models are declared under the
+\`${model.const.Name}\` module, and the vendored struct library is
+\`${model.const.Name}Struct\`, so SDKs generated for different APIs load
+into one process side by side.
+
 Use \`Helpers.to_map()\` to safely validate that a value is a hash.
 
 ### Module structure

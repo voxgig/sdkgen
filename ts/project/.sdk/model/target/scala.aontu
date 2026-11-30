@@ -42,3 +42,6 @@ main: kit: target: scala: publish: {
 main: kit: target: scala: feature: {
   trim: false
 }
+
+
+main: kit: target: scala: make: unix: ['clean']

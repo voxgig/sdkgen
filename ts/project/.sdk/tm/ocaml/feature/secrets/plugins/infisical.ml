@@ -1,5 +1,5 @@
-(* VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (ocaml/plugins/infisical.ml) *)
-(* Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0] *)
+(* VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (ocaml/plugins/infisical.ml) *)
+(* Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0] *)
 (* License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream. *)
 (* The `infisical` provider kind, as a voxgig/plugin definition.
 
@@ -19,7 +19,7 @@ open Httpjson
    of a project. Auth is a token, or a universal-auth (machine identity)
    login. Its expiry field is `expiresIn`, camelCase, unlike everyone
    else's `expires_in`. *)
-let infisical_provider (addr : string) (token : string) (clientid : string)
+let infisical_provider ?refuse (addr : string) (token : string) (clientid : string)
     (clientsecret : string) (project : string) (environment : string) (secretpath : string) :
     provider =
   let livetoken = ref None in
@@ -36,7 +36,7 @@ let infisical_provider (addr : string) (token : string) (clientid : string)
       in
 
       let res =
-        fetchjson
+        fetchjson ?refuse
           ~headers:[ ("content-type", "application/json") ]
           ~body:(Json.stringify body) "POST"
           (useaddr ^ "/api/v1/auth/universal-auth/login")
@@ -68,7 +68,7 @@ let infisical_provider (addr : string) (token : string) (clientid : string)
         in
 
         let res =
-          fetchjson
+          fetchjson ?refuse
             ~headers:[ ("authorization", "Bearer " ^ Option.value ~default:"" !livetoken) ]
             "GET" url
         in
@@ -81,5 +81,5 @@ let infisical_provider (addr : string) (token : string) (clientid : string)
 
 let plugin () : Defs.definition =
   providerplugin "infisical" (fun spec ->
-      infisical_provider spec.addr spec.token spec.clientid spec.clientsecret spec.project
+      infisical_provider ?refuse:spec.refuse spec.addr spec.token spec.clientid spec.clientsecret spec.project
         spec.environment spec.secretpath)

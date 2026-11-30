@@ -1072,7 +1072,8 @@ function failureTests(model: Model, entity: ModelEntity): string {
 }
 
 
-// An invalid request fails with validate's own error, before it is sent.
+// An invalid request fails with validate's own error, before it is sent, and
+// an onInvalid that panics leaves that error as it is.
 function validateTest(model: Model, entity: ModelEntity): string {
   const bad = invalidRequest(entity)
   if (null == bad) {
@@ -1086,12 +1087,17 @@ function validateTest(model: Model, entity: ModelEntity): string {
 		if !fhHasFeature("validate") {
 			t.Skip("feature not present in this SDK: validate")
 		}
+		called := 0
+		onInvalid := func(map[string]any) { called++; panic("onInvalid failure") }
 		client := sdk.TestSDK(nil, map[string]any{
-			"feature": map[string]any{"validate": map[string]any{"active": true}},
+			"feature": map[string]any{"validate": map[string]any{"active": true, "onInvalid": onInvalid}},
 		})
 		_, err := client.${entity.Name}(nil).${bad.op[0].toUpperCase() + bad.op.slice(1)}(map[string]any{${args}}, nil)
 		if sdkerr, ok := err.(*${SdkError}); !ok || "validate_failed" != sdkerr.Code {
 			t.Fatalf("expected validate_failed, got %v", err)
+		}
+		if 1 != called {
+			t.Fatalf("expected onInvalid once, got %d call(s)", called)
 		}
 	})
 `

@@ -38,12 +38,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiFunction;
-import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -590,11 +589,11 @@ public class BinaryTest {
       out.add(add.apply("a cancelled save leaves no partial file", () -> {
         fault = "stall";
         Path dir = tmpdir();
-        AtomicBoolean cancelled = new AtomicBoolean(false);
+        CompletableFuture<Object> cancelled = new CompletableFuture<>();
         H h = new H(client(), slot);
         SdkError err = refused(() -> h.save(dir.resolve("x.bin"), null, ctrl(
-            "signal", (BooleanSupplier) cancelled::get,
-            "progress", (Consumer<Map<String, Object>>) (p) -> cancelled.set(true))));
+            "signal", cancelled,
+            "progress", (Consumer<Map<String, Object>>) (p) -> cancelled.cancel(true))));
         assertEquals("request_aborted", err.code);
         assertEquals(List.of(), listing(dir));
       }));

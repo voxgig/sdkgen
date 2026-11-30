@@ -3,6 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.definitionName = definitionName;
 exports.modelText = modelText;
 exports.seriesList = seriesList;
+exports.wrapText = wrapText;
 const apidef_1 = require("@voxgig/apidef");
 // The prose a project writes under `main.kit.text`, over `main.kit.info`,
 // where the spec and older projects put it. An empty slot falls through.
@@ -39,5 +40,27 @@ function definitionName(kind, full = false) {
 function seriesList(items) {
     return items.length < 3 ? items.join(' and ') :
         items.slice(0, -1).join(', ') + ', and ' + items[items.length - 1];
+}
+// Greedy word wrap at `width`: `first` leads the first line and `rest` the
+// others, both counted in the width.
+function wrapText(text, width = 72, first = '', rest = '') {
+    const lines = [];
+    let lead = first;
+    let line = first;
+    for (const word of text.split(/\s+/).filter((w) => '' !== w)) {
+        if (line === lead) {
+            line += word;
+        }
+        else if (width < line.length + 1 + word.length) {
+            lines.push(line);
+            lead = rest;
+            line = rest + word;
+        }
+        else {
+            line += ' ' + word;
+        }
+    }
+    lines.push(line);
+    return lines.join('\n');
 }
 //# sourceMappingURL=text.js.map

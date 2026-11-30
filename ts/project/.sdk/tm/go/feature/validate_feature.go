@@ -201,15 +201,13 @@ func (f *ValidateFeature) check(
 	}
 
 	if 0 < len(errs) {
-		if cb, ok := f.options["onInvalid"].(func(map[string]any)); ok {
-			cb(map[string]any{
-				"entity":    validateEntName(ctx),
-				"op":        validateOpName(ctx),
-				"direction": direction,
-				"errs":      errs,
-				"data":      data,
-			})
-		}
+		fsink(f.options["onInvalid"], map[string]any{
+			"entity":    validateEntName(ctx),
+			"op":        validateOpName(ctx),
+			"direction": direction,
+			"errs":      errs,
+			"data":      data,
+		})
 	}
 
 	return errs

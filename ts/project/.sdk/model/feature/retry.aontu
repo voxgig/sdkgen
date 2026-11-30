@@ -12,7 +12,7 @@ main: kit: feature: retry: {
   config: {
     # Opt-in: enable per SDK via options.feature.retry.active = true
     options: {
-      active: false
+      active: *false | boolean
       retries: 2
       minDelay: 50
       maxDelay: 2000

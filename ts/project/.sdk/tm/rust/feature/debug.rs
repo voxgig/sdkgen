@@ -2,7 +2,7 @@
 use std::rc::Rc;
 
 use crate::core::context::Context;
-use crate::core::helpers::{call_vfn, get_i64, get_str, getp, setp};
+use crate::core::helpers::{get_i64, get_str, getp, setp};
 use crate::core::types::{Feature, OutVal};
 use crate::feature::support::*;
 use crate::utility::voxgigstruct::Value;
@@ -86,7 +86,7 @@ impl DebugFeature {
 
         let on_entry = getp(&self.options, "onEntry");
         if let Value::Func(_) = on_entry {
-            call_vfn(&on_entry, &entry);
+            call_sink(&on_entry, &entry);
         }
     }
 }

@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, canonToType, canonKey, canonScalarKey, entityIdField, safeVarName, exampleVarName, entityOps, listMatchArg, matchExampleItems, litString, requestExampleItems, fact } from '@voxgig/sdkgen'
+import { cmp, each, Content, canonToType, canonKey, canonScalarKey, entityIdField, safeVarName, exampleVarName, entityOps, listMatchArg, matchExampleItems, litString, requestExampleItems, fact, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -131,7 +131,7 @@ ${eVar} = client.${entity.Name}().load(${loadArg})
       Content(`#### Example: List
 
 \`\`\`python
-${eVar}s = client.${entity.Name}().list(${listMatchArg('py', entity)})
+${entityListVar(eVar, 'py')} = client.${entity.Name}().list(${listMatchArg('py', entity)})
 \`\`\`
 
 `)

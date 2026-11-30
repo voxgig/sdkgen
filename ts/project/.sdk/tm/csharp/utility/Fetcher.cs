@@ -2,6 +2,9 @@
 // mode/test blocking, and the injectable system.fetch override.
 
 using System.Net.Http;
+using System.Net.Security;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 
@@ -34,38 +37,126 @@ public static partial class SdkUtility
     // so the binary feature sees an encoded answer and refuses it. Its
     // connect and idle limits replace HttpClient's deadline on the whole
     // exchange, which a large file would outlast; a record request keeps it.
-    private static readonly HttpClient TransferHttpClient = new(new HttpClientHandler
-    {
-        AllowAutoRedirect = false,
-        UseCookies = false,
-    })
+    private static HttpClientHandler TransferHandler() =>
+        new HttpClientHandler
+        {
+            AllowAutoRedirect = false,
+            UseCookies = false,
+        };
+
+    private static readonly HttpClient TransferHttpClient = new(TransferHandler())
     {
         Timeout = System.Threading.Timeout.InfiniteTimeSpan,
     };
 
-    // Proxy-routed clients, cached per proxy URL (see the proxy feature's
-    // fetchdef annotation).
+    // Clients cached per proxy URL (see the proxy feature's fetchdef
+    // annotation), TLS trust and whether they carry a file transfer.
     private static readonly Dictionary<string, HttpClient> ProxyClients = new();
     private static readonly object ProxyClientsLock = new();
 
-    private static HttpClient ClientFor(Dictionary<string, object?> fetchdef)
+    private static HttpClient ClientFor(Dictionary<string, object?> fetchdef, (string Pin, string Ca)? trust)
     {
-        if (fetchdef.TryGetValue("proxy", out var raw) && raw is string proxy && proxy != "")
+        var proxy = fetchdef.TryGetValue("proxy", out var raw) && raw is string given ? given : "";
+        var transfer = fetchdef.GetValueOrDefault("transfer") != null;
+        if (proxy == "" && trust == null)
         {
-            lock (ProxyClientsLock)
+            return transfer ? TransferHttpClient : DefaultHttpClient;
+        }
+        var key = proxy + "\n" + trust?.Pin + "\n" + trust?.Ca + "\n" + transfer;
+        lock (ProxyClientsLock)
+        {
+            if (!ProxyClients.TryGetValue(key, out var client))
             {
-                if (!ProxyClients.TryGetValue(proxy, out var client))
+                var handler = transfer ? TransferHandler() : CookielessHandler();
+                if (proxy != "")
                 {
-                    var handler = CookielessHandler();
                     handler.Proxy = new System.Net.WebProxy(proxy);
                     handler.UseProxy = true;
-                    client = new HttpClient(handler);
-                    ProxyClients[proxy] = client;
                 }
-                return client;
+                if (trust is (string pin, string ca))
+                {
+                    handler.ServerCertificateCustomValidationCallback = TrustCheck(pin, ca);
+                }
+                client = new HttpClient(handler);
+                if (transfer)
+                {
+                    client.Timeout = System.Threading.Timeout.InfiniteTimeSpan;
+                }
+                ProxyClients[key] = client;
             }
+            return client;
         }
-        return fetchdef.GetValueOrDefault("transfer") != null ? TransferHttpClient : DefaultHttpClient;
+    }
+
+    // The tls option: a SHA-256 pin, bare or colon-paired, and a PEM trusted
+    // as the authority. Empty is unset; null for neither.
+    internal static (string Pin, string Ca)? TlsTrust(Context? ctx)
+    {
+        var options = ctx?.Client?.OptionsMap();
+        if (options == null)
+        {
+            return null;
+        }
+        var fingerprint = (StructUtils.GetPath(options, StructUtils.Jt("tls", "fingerprint")) as string ?? "").Trim();
+        var ca = (StructUtils.GetPath(options, StructUtils.Jt("tls", "ca")) as string ?? "").Trim();
+        if (fingerprint == "" && ca == "")
+        {
+            return null;
+        }
+        var pin = fingerprint.ToLowerInvariant();
+        pin = (pin.StartsWith("sha256:", StringComparison.Ordinal) ? pin.Substring(7) : pin).Replace(":", "");
+        if (fingerprint != "" && !System.Text.RegularExpressions.Regex.IsMatch(pin, "^[0-9a-f]{64}$"))
+        {
+            throw ctx!.MakeError("fetch_tls", "tls.fingerprint is not a SHA-256 fingerprint of 64 hex digits");
+        }
+        return (fingerprint == "" ? "" : pin, ca);
+    }
+
+    // Verification is replaced, never dropped: under a pin the certificate
+    // presented must be the pinned one, which stands in for the trust store,
+    // and its name and dates are still checked; a ca is the only authority.
+    private static Func<HttpRequestMessage, X509Certificate2?, X509Chain?, SslPolicyErrors, bool> TrustCheck(
+        string pin, string ca)
+    {
+        X509Certificate2Collection? roots = null;
+        if (ca != "")
+        {
+            roots = new X509Certificate2Collection();
+            roots.ImportFromPem(ca);
+        }
+        return (_, cert, chain, errors) =>
+        {
+            if (cert == null || (errors & (SslPolicyErrors.RemoteCertificateNotAvailable |
+                SslPolicyErrors.RemoteCertificateNameMismatch)) != 0)
+            {
+                return false;
+            }
+            if (roots != null)
+            {
+                using var anchored = new X509Chain();
+                anchored.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
+                anchored.ChainPolicy.CustomTrustStore.AddRange(roots);
+                anchored.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+                if (chain != null)
+                {
+                    foreach (var element in chain.ChainElements)
+                    {
+                        anchored.ChainPolicy.ExtraStore.Add(element.Certificate);
+                    }
+                }
+                if (!anchored.Build(cert))
+                {
+                    return false;
+                }
+            }
+            if (pin == "")
+            {
+                return true;
+            }
+            var now = DateTime.Now;
+            return pin == Convert.ToHexString(SHA256.HashData(cert.RawData)).ToLowerInvariant() &&
+                cert.NotBefore <= now && now <= cert.NotAfter;
+        };
     }
 
     internal static ProjectNameError AbortError(Context? ctx)
@@ -129,6 +220,7 @@ public static partial class SdkUtility
         // "manual" (set by the station feature's middleware under a hosts
         // policy) is answered by the 3xx, like any other response.
         var manual = "manual".Equals(fetchdef.GetValueOrDefault("redirect"));
+        var trust = TlsTrust(ctx);
         var url = fullurl;
         var def = fetchdef;
 
@@ -141,7 +233,7 @@ public static partial class SdkUtility
                 throw refused;
             }
 
-            var res = SendOnce(url, method, def, ctx);
+            var res = SendOnce(url, method, def, trust, ctx);
             if (manual || RedirectMax <= hops || res["status"] is not int status ||
                 !RedirectStatus.Contains(status) ||
                 StructUtils.GetProp(res["headers"], "location") is not string location ||
@@ -234,7 +326,8 @@ public static partial class SdkUtility
     }
 
     private static Dictionary<string, object?> SendOnce(
-        string fullurl, string method, Dictionary<string, object?> fetchdef, Context? ctx)
+        string fullurl, string method, Dictionary<string, object?> fetchdef, (string Pin, string Ca)? trust,
+        Context? ctx)
     {
         using var req = new HttpRequestMessage(new HttpMethod(method), fullurl);
 
@@ -299,16 +392,23 @@ public static partial class SdkUtility
             }
         }
 
+        // A bound in milliseconds, for a caller beneath the timeout feature.
+        var signal = fetchdef.GetValueOrDefault("signal") is CancellationToken caller
+            ? caller : CancellationToken.None;
+        using var bound = CancellationTokenSource.CreateLinkedTokenSource(signal);
+        if (Helpers.ToInt(fetchdef.GetValueOrDefault("timeout")) is var ms && 0 < ms)
+        {
+            bound.CancelAfter(ms);
+        }
+
         // A raw response is left unread for the raw codec, which reads it to
         // maxBuffer and disposes it; a failure is read as text, as ever.
         var raw = "raw".Equals(StructUtils.GetProp(StructUtils.GetProp(ctx?.Point, "response"), "kind"));
-        var signal = fetchdef.GetValueOrDefault("signal") is CancellationToken given
-            ? given : CancellationToken.None;
         HttpResponseMessage resp;
         try
         {
-            resp = ClientFor(fetchdef).Send(req, raw
-                ? HttpCompletionOption.ResponseHeadersRead : HttpCompletionOption.ResponseContentRead, signal);
+            resp = ClientFor(fetchdef, trust).Send(req, raw
+                ? HttpCompletionOption.ResponseHeadersRead : HttpCompletionOption.ResponseContentRead, bound.Token);
         }
         catch (OperationCanceledException) when (signal.IsCancellationRequested)
         {

@@ -9,6 +9,7 @@ import base64
 import gc
 import gzip
 import hashlib
+import http.client
 import http.server
 import io
 import json
@@ -17,10 +18,9 @@ import re
 import tempfile
 import threading
 import weakref
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import pytest
-import requests
 
 from projectname_sdk import ProjectNameSDK
 
@@ -137,15 +137,26 @@ def _tmpdir():
     return tempfile.mkdtemp(prefix="binary-test-")
 
 
+# One plain exchange with the listener: status, reason, headers and body.
+def _plain(fullurl, fetchdef, body=None):
+    parts = urlsplit(fullurl)
+    conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=30)
+    try:
+        conn.request(fetchdef.get("method", "GET"),
+                     parts.path + ("?" + parts.query if parts.query else ""), body=body,
+                     headers={k: str(v) for k, v in (fetchdef.get("headers") or {}).items()})
+        res = conn.getresponse()
+        return res.status, res.reason, {k.lower(): v for k, v in res.getheaders()}, res.read()
+    finally:
+        conn.close()
+
+
 # A transport that answers with the listener's headers and fewer bytes than
 # they declare, as a reader: the response stream of the transport contract.
 def _short_fetch(fullurl, fetchdef):
-    res = requests.request(fetchdef.get("method", "GET"), fullurl,
-                           headers={k: str(v) for k, v in (fetchdef.get("headers") or {}).items()})
-    body = res.content
+    status, reason, headers, body = _plain(fullurl, fetchdef)
     return {
-        "status": res.status_code, "statusText": res.reason,
-        "headers": {k.lower(): v for k, v in res.headers.items()},
+        "status": status, "statusText": reason, "headers": headers,
         "stream": io.BytesIO(body[:-1]),
     }, None
 
@@ -160,11 +171,10 @@ class _Recording:
         body = fetchdef.get("body")
         if callable(getattr(body, "read", None)):
             body = b"".join(iter(lambda: body.read(65536), b""))
-        res = requests.request(fetchdef.get("method", "GET"), fullurl, data=body,
-                               headers={k: str(v) for k, v in (fetchdef.get("headers") or {}).items()})
-        return {"status": res.status_code, "statusText": res.reason,
-                "headers": {k.lower(): v for k, v in res.headers.items()},
-                "json": lambda: res.json(), "body": res.text}, None
+        status, reason, headers, raw = _plain(fullurl, fetchdef, body)
+        text = raw.decode("utf-8", errors="replace")
+        return {"status": status, "statusText": reason, "headers": headers,
+                "json": lambda: json.loads(text), "body": text}, None
 
 
 def _label(slot):

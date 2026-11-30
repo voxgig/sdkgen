@@ -6,7 +6,7 @@ use std::rc::Rc;
 use crate::core::context::Context;
 use crate::core::error::ProjectNameError;
 use crate::core::helpers::{
-    call_vfn, get_f64, getp, getpath, jo, op_action, op_file_key, op_keys, setp,
+    get_f64, getp, getpath, jo, op_action, op_file_key, op_keys, setp,
 };
 use crate::core::types::{Feature, FetcherFn, OutVal};
 use crate::feature::support::*;
@@ -321,7 +321,7 @@ fn commit(
 
     let sink = getp(options, "sink");
     if let Value::Func(_) = sink {
-        call_vfn(&sink, &record);
+        call_sink(&sink, &record);
     }
 }
 

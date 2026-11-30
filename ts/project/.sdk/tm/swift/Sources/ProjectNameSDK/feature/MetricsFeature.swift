@@ -25,6 +25,22 @@ public final class MetricsBucket {
   }
 
   public init() {}
+
+  func record() -> VMap {
+    let out = VMap()
+    out.entries["count"] = .int(Int64(count))
+    out.entries["ok"] = .int(Int64(ok))
+    out.entries["err"] = .int(Int64(err))
+    out.entries["totalMs"] = .int(totalMs)
+    out.entries["maxMs"] = .int(maxMs)
+    if let bytes = bytes {
+      let moved = VMap()
+      moved.entries["read"] = .int(bytes.read)
+      moved.entries["written"] = .int(bytes.written)
+      out.entries["bytes"] = .map(moved)
+    }
+    return out
+  }
 }
 
 public final class MetricsFeature: BaseFeature {
@@ -107,6 +123,16 @@ public final class MetricsFeature: BaseFeature {
         }
         bucket.bytes = bytes
       }
+    }
+
+    // A sink may throw; its failure never changes the operation's outcome.
+    if let sink = gp(options, "sink").asNative as? (VMap) throws -> Void {
+      let opsOut = VMap()
+      for (k, b) in ops { opsOut.entries[k] = .map(b.record()) }
+      let raw = VMap()
+      raw.entries["total"] = .map(total.record())
+      raw.entries["ops"] = .map(opsOut)
+      try? sink(fclean(ctx, raw))
     }
   }
 

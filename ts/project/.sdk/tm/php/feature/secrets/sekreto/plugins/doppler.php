@@ -1,6 +1,6 @@
 <?php
-// VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (php/plugins/doppler.php)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (php/plugins/doppler.php)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 
 /**
@@ -63,7 +63,9 @@ class DopplerProvider implements Provider
         [$status, $body] = fetchjson(
             'GET',
             $url,
-            ['Authorization: Bearer ' . ($this->opts['token'] ?? '')]
+            ['Authorization: Bearer ' . ($this->opts['token'] ?? '')],
+            null,
+            $this->opts['refuse'] ?? null
         );
 
         if (200 !== $status || !is_array($body)) {

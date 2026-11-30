@@ -61,6 +61,10 @@ public static partial class SdkUtility
         Exception? fetchErr = null;
         try
         {
+            if (ctx.Ctrl.Cancelled)
+            {
+                throw ctx.MakeError("request_aborted", "request aborted");
+            }
             fetched = utility.Fetcher(ctx, url, fetchdef);
         }
         catch (Exception ex)
@@ -68,7 +72,13 @@ public static partial class SdkUtility
             fetchErr = ex;
         }
 
-        if (fetchErr != null)
+        // A request that failed once its signal was cancelled failed because
+        // of it, whatever the transport threw for it.
+        if (fetchErr != null && ctx.Ctrl.Cancelled)
+        {
+            response.Err = ctx.MakeError("request_aborted", "request aborted");
+        }
+        else if (fetchErr != null)
         {
             response.Err = fetchErr;
         }
@@ -91,7 +101,7 @@ public static partial class SdkUtility
         // A source that failed while the transport read it says why; the
         // transport's own report names only itself.
         if (spec.Body is BodyPlan plan && plan.Failure != null && response.Err != null &&
-            !ctx.Ctrl.Signal.IsCancellationRequested)
+            !ctx.Ctrl.Cancelled)
         {
             response.Err = plan.Failure;
         }

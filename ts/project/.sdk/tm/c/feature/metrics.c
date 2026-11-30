@@ -65,6 +65,8 @@ static MetricsBucket* ops_entry(MetricsFeature* mf, const char* key) {
   return &mf->op_buckets[mf->ops_len++];
 }
 
+static voxgig_value* metrics_track(Feature* f);
+
 static void metrics_record(MetricsFeature* mf, Context* ctx, bool ok) {
   // Record once per operation: the missing start marker makes a second call
   // (PreDone followed by PreUnexpected on failure) a no-op.
@@ -85,6 +87,11 @@ static void metrics_record(MetricsFeature* mf, Context* ctx, bool ok) {
   bump(&mf->total, ok, dur);
   bump(ops_entry(mf, key), ok, dur);
   free(key);
+
+  voxgig_value* sink = getp(mf->options, "sink");
+  if (voxgig_is_func(sink)) {
+    call_vfn(sink, clean_util(ctx, metrics_track((Feature*)mf)));
+  }
 }
 
 static void metrics_pre_point(MetricsFeature* mf, Context* ctx) {

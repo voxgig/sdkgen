@@ -51,35 +51,33 @@ class ProjectNameRatelimitFeature extends ProjectNameBaseFeature
         $inner = $utility->fetcher;
 
         $utility->fetcher = function (ProjectNameContext $ctx2, string $url, array $fetchdef) use ($inner): array {
-            $this->_acquire($ctx2);
+            if ($this->_acquire($ctx2, $fetchdef)) {
+                return [null, $this->_aborted($ctx2)];
+            }
             return $inner($ctx2, $url, $fetchdef);
         };
     }
 
-    private function _acquire(ProjectNameContext $ctx): void
+    private function _acquire(ProjectNameContext $ctx, array $fetchdef): bool
     {
         $rate = is_numeric($this->options['rate'] ?? null) && (float)$this->options['rate'] > 0
             ? (float)$this->options['rate'] : 5.0;
         $burst = is_numeric($this->options['burst'] ?? null) ? (float)$this->options['burst'] : $rate;
 
-        // Refill according to elapsed time.
+        // Refill, then reserve this call's token before any wait: a negative
+        // count is the calls already queued, so overlapping calls pace in turn.
         $now = $this->_now();
         $elapsed = $now - $this->last;
         $this->last = $now;
-        $this->tokens = min($burst, $this->tokens + ($elapsed / 1000.0) * $rate);
+        $this->tokens = min($burst, $this->tokens + ($elapsed / 1000.0) * $rate) - 1;
 
-        if ($this->tokens >= 1) {
-            $this->tokens -= 1;
-            return;
+        if ($this->tokens >= 0) {
+            return false;
         }
 
-        // Not enough tokens: wait for one to accrue, then consume it.
-        $needed = 1 - $this->tokens;
-        $wait_ms = (float)ceil(($needed / $rate) * 1000.0);
+        $wait_ms = (float)ceil((-$this->tokens / $rate) * 1000.0);
         $this->_track($ctx, $wait_ms);
-        $this->_sleep($wait_ms);
-        $this->last = $this->_now();
-        $this->tokens = 0.0;
+        return $this->_sleep($wait_ms, $fetchdef);
     }
 
     private function _now(): float
@@ -91,17 +89,9 @@ class ProjectNameRatelimitFeature extends ProjectNameBaseFeature
         return microtime(true) * 1000.0;
     }
 
-    private function _sleep(mixed $ms): void
+    private function _sleep(mixed $ms, array $fetchdef): bool
     {
-        if (!is_numeric($ms) || $ms <= 0) {
-            return;
-        }
-        $sleep = $this->options['sleep'] ?? null;
-        if (is_callable($sleep)) {
-            $sleep($ms);
-            return;
-        }
-        usleep((int)($ms * 1000));
+        return $this->_wait($ms, $this->options['sleep'] ?? null, $fetchdef);
     }
 
     private function _track(ProjectNameContext $_ctx, float $wait_ms): void

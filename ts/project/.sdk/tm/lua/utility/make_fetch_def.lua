@@ -56,6 +56,9 @@ local function make_fetch_def_util(ctx)
   if type(ctx.transfer) == "table" then
     fetchdef["transfer"] = ctx.transfer
   end
+  if ctx.ctrl ~= nil and type(ctx.ctrl.signal) == "function" then
+    fetchdef["signal"] = ctx.ctrl.signal
+  end
 
   if binary.is_plan(spec.body) then
     if spec.body:spent() then

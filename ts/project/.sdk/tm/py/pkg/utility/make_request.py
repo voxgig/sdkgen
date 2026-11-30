@@ -1,6 +1,7 @@
 # ProjectName SDK utility: make_request
 
 from __future__ import annotations
+from projectname_sdk.core.control import signal_set
 from projectname_sdk.core.response import ProjectNameResponse
 from projectname_sdk.core.result import ProjectNameResult
 from projectname_sdk.core.binary_source import BodyPlan
@@ -38,9 +39,17 @@ def make_request_util(ctx):
     spec.step = "prerequest"
 
     url = fetchdef.get("url", "")
-    fetched, fetch_err = utility.fetcher(ctx, url, fetchdef)
+    signal = getattr(ctx.ctrl, "signal", None)
+    if signal_set(signal):
+        fetched, fetch_err = None, True
+    else:
+        fetched, fetch_err = utility.fetcher(ctx, url, fetchdef)
 
-    if fetch_err is not None:
+    # The transport runs to its end: a request whose signal was set meanwhile
+    # is cancelled, whatever the transport returned for it.
+    if signal_set(signal):
+        response.err = ctx.make_error("request_aborted", "request aborted")
+    elif fetch_err is not None:
         response.err = fetch_err
     elif fetched is None:
         response = ProjectNameResponse({
@@ -54,15 +63,10 @@ def make_request_util(ctx):
     # A source that failed while the transport read it says why; the
     # transport's own report names only itself.
     failure = getattr(spec.body, "failure", None) if isinstance(spec.body, BodyPlan) else None
-    if failure is not None and response.err is not None and not _aborted(ctx):
+    if failure is not None and response.err is not None and not signal_set(signal):
         response.err = failure
 
     spec.step = "postrequest"
     ctx.response = response
 
     return response, None
-
-
-def _aborted(ctx):
-    signal = getattr(ctx.ctrl, "signal", None)
-    return signal is not None and signal.is_set()

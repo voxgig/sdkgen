@@ -691,7 +691,7 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
             yield break;
         }
 
-        var signal = ctx.Ctrl.Signal;
+        var signal = ctx.Ctrl.Signal ?? CancellationToken.None;
         using var closer = signal.Register(() => CancelBody(response));
         try
         {

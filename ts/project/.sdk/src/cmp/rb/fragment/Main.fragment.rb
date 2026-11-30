@@ -41,7 +41,7 @@ class ProjectNameSDK
 
     @options = utility.make_options.call(@_rootctx)
 
-    if VoxgigStruct.getpath(@options, "feature.test.active") == true
+    if ProjectNameStruct.getpath(@options, "feature.test.active") == true
       @mode = "test"
     end
 
@@ -52,27 +52,43 @@ class ProjectNameSDK
     # feature installs the base mock transport and the features whose model
     # declares `transport: 'wrap'` wrap whatever is current, so `test`
     # must be added before them to sit at the base of the chain.
-    feature_opts = ProjectNameHelpers.to_map(VoxgigStruct.getprop(@options, "feature"))
+    feature_opts = ProjectNameHelpers.to_map(ProjectNameStruct.getprop(@options, "feature"))
+    active = lambda do |fname|
+      fopts = feature_opts && ProjectNameHelpers.to_map(feature_opts[fname])
+      !fopts.nil? && fopts["active"] == true
+    end
+    extend_val = ProjectNameStruct.getprop(@options, "extend")
+    extend_list = (extend_val.is_a?(Array) ? extend_val : []).select { |f| f.respond_to?(:get_name) }
+    placed = []
     if feature_opts
-      featureorder = VoxgigStruct.getpath(@options, "__derived__.featureorder")
+      featureorder = ProjectNameStruct.getpath(@options, "__derived__.featureorder")
       if featureorder.is_a?(Array)
         featureorder.each do |fname|
-          fopts = ProjectNameHelpers.to_map(feature_opts[fname])
-          if fopts && fopts["active"] == true
-            utility.feature_add.call(@_rootctx, ProjectNameFeatures.make_feature(fname))
+          next unless active.call(fname)
+          gen = ProjectNameFeatures.make_feature(fname)
+          # An active name with no generated class is legal when an
+          # extend-supplied instance carries that name (station's adopt
+          # path): the instance takes the slot the order gives its name.
+          carried = gen.get_name == fname ? nil : extend_list.find { |f| f.get_name == fname }
+          if carried
+            placed << carried
+            utility.feature_add.call(@_rootctx, carried)
+          else
+            utility.feature_add.call(@_rootctx, gen)
           end
         end
       end
     end
 
-    # Add extension features.
-    extend_val = VoxgigStruct.getprop(@options, "extend")
-    if extend_val.is_a?(Array)
-      extend_val.each do |f|
-        if f.respond_to?(:get_name)
-          utility.feature_add.call(@_rootctx, f)
-        end
-      end
+    # An extend feature is active by its option, else by its own flag.
+    ext_active = lambda do |f|
+      fopts = feature_opts && ProjectNameHelpers.to_map(feature_opts[f.get_name])
+      next fopts["active"] == true if fopts && !fopts["active"].nil?
+      f.respond_to?(:get_active) && f.get_active == true
+    end
+    extend_list.each do |f|
+      next if placed.any? { |p| p.equal?(f) } || !ext_active.call(f)
+      utility.feature_add.call(@_rootctx, f)
     end
 
     # Initialize features.
@@ -84,7 +100,7 @@ class ProjectNameSDK
   end
 
   def options_map
-    out = VoxgigStruct.clone(@options)
+    out = ProjectNameStruct.clone(@options)
     out.is_a?(Hash) ? out : {}
   end
 
@@ -108,7 +124,7 @@ class ProjectNameSDK
   # client's printed form is its name alone; `options_map` is the
   # documented way to read them back.
   def to_s
-    "ProjectName " + VoxgigStruct.jsonify({ "name" => "ProjectName" })
+    "ProjectName " + ProjectNameStruct.jsonify({ "name" => "ProjectName" })
   end
 
   def inspect
@@ -119,7 +135,7 @@ class ProjectNameSDK
     utility = @_utility
     fetchargs ||= {}
 
-    ctrl = ProjectNameHelpers.to_map(VoxgigStruct.getprop(fetchargs, "ctrl")) || {}
+    ctrl = ProjectNameHelpers.to_map(ProjectNameStruct.getprop(fetchargs, "ctrl")) || {}
 
     ctx = utility.make_context.call({
       "opname" => "prepare",
@@ -127,37 +143,37 @@ class ProjectNameSDK
     }, @_rootctx)
 
     opts = @options
-    path = VoxgigStruct.getprop(fetchargs, "path") || ""
+    path = ProjectNameStruct.getprop(fetchargs, "path") || ""
     path = "" unless path.is_a?(String)
-    method_val = VoxgigStruct.getprop(fetchargs, "method") || "GET"
+    method_val = ProjectNameStruct.getprop(fetchargs, "method") || "GET"
     method_val = "GET" unless method_val.is_a?(String) && "" != method_val
     method_val = method_val.upcase
-    allow_method = VoxgigStruct.getpath(opts, "allow.method")
+    allow_method = ProjectNameStruct.getpath(opts, "allow.method")
     unless ProjectNameUtilities.allowed(allow_method, method_val)
       raise ctx.make_error("spec_method_allow",
         "Method \"#{method_val}\" not allowed by SDK option allow.method value: \"#{allow_method}\"")
     end
-    params = ProjectNameHelpers.to_map(VoxgigStruct.getprop(fetchargs, "params")) || {}
-    query = ProjectNameHelpers.to_map(VoxgigStruct.getprop(fetchargs, "query")) || {}
+    params = ProjectNameHelpers.to_map(ProjectNameStruct.getprop(fetchargs, "params")) || {}
+    query = ProjectNameHelpers.to_map(ProjectNameStruct.getprop(fetchargs, "query")) || {}
     headers = utility.prepare_headers.call(ctx)
 
-    base = VoxgigStruct.getprop(opts, "base") || ""
+    base = ProjectNameStruct.getprop(opts, "base") || ""
     base = "" unless base.is_a?(String)
-    prefix = VoxgigStruct.getprop(opts, "prefix") || ""
+    prefix = ProjectNameStruct.getprop(opts, "prefix") || ""
     prefix = "" unless prefix.is_a?(String)
-    suffix = VoxgigStruct.getprop(opts, "suffix") || ""
+    suffix = ProjectNameStruct.getprop(opts, "suffix") || ""
     suffix = "" unless suffix.is_a?(String)
 
     ctx.spec = ProjectNameSpec.new({
       "base" => base, "prefix" => prefix, "suffix" => suffix,
       "path" => path, "method" => method_val,
       "params" => params, "query" => query, "headers" => headers,
-      "body" => VoxgigStruct.getprop(fetchargs, "body"),
+      "body" => ProjectNameStruct.getprop(fetchargs, "body"),
       "step" => "start",
     })
 
     # Merge user-provided headers.
-    uh = VoxgigStruct.getprop(fetchargs, "headers")
+    uh = ProjectNameStruct.getprop(fetchargs, "headers")
     if uh.is_a?(Hash)
       uh.each { |k, v| ctx.spec.headers[k] = v }
     end
@@ -193,11 +209,11 @@ class ProjectNameSDK
 
   # Is this raw-access op permitted by the SDK's allow.op option?
   def op_allowed?(op)
-    ProjectNameUtilities.allowed(VoxgigStruct.getpath(@options, "allow.op"), op)
+    ProjectNameUtilities.allowed(ProjectNameStruct.getpath(@options, "allow.op"), op)
   end
 
   def op_denied(op)
-    allow_op = VoxgigStruct.getpath(@options, "allow.op")
+    allow_op = ProjectNameStruct.getpath(@options, "allow.op")
     {
       "ok" => false,
       "err" => ProjectNameError.new(
@@ -224,7 +240,7 @@ class ProjectNameSDK
     end
 
     fetchargs ||= {}
-    ctrl = ProjectNameHelpers.to_map(VoxgigStruct.getprop(fetchargs, "ctrl")) || {}
+    ctrl = ProjectNameHelpers.to_map(ProjectNameStruct.getprop(fetchargs, "ctrl")) || {}
 
     ctx = utility.make_context.call({
       "opname" => "direct",
@@ -244,8 +260,8 @@ class ProjectNameSDK
     end
 
     if fetched.is_a?(Hash)
-      status = ProjectNameHelpers.to_int(VoxgigStruct.getprop(fetched, "status"))
-      headers = VoxgigStruct.getprop(fetched, "headers") || {}
+      status = ProjectNameHelpers.to_int(ProjectNameStruct.getprop(fetched, "status"))
+      headers = ProjectNameStruct.getprop(fetched, "headers") || {}
 
       # No-body responses (204, 304) and explicit zero content-length must
       # skip JSON parsing — calling json() on an empty body errors.
@@ -255,7 +271,7 @@ class ProjectNameSDK
       json_data = nil
       body_err = nil
       unless no_body
-        jf = VoxgigStruct.getprop(fetched, "json")
+        jf = ProjectNameStruct.getprop(fetched, "json")
         if jf.is_a?(Proc)
           begin
             json_data = jf.call
@@ -264,11 +280,11 @@ class ProjectNameSDK
             json_data = nil
           end
         end
-        if true == VoxgigStruct.getprop(fetched, "unreadable")
+        if true == ProjectNameStruct.getprop(fetched, "unreadable")
           failed = status >= 200 && status < 300 ? nil : ctx.make_error("request_status",
-            "request: #{status}: #{VoxgigStruct.getprop(fetched, 'statusText')}")
+            "request: #{status}: #{ProjectNameStruct.getprop(fetched, 'statusText')}")
           body_err = ProjectNameUtilities::UnreadableBody.call(ctx, status, headers,
-            VoxgigStruct.getprop(fetched, "body"), fetchdef["headers"], failed)
+            ProjectNameStruct.getprop(fetched, "body"), fetchdef["headers"], failed)
         end
       end
 
@@ -314,7 +330,7 @@ class ProjectNameSDK
     # body, and the raw path represents a non-2xx as ok:false with no err —
     # so returning early on status would discard the server's own
     # diagnostics, which are the only useful part of that response.
-    errors = VoxgigStruct.getpath(res, "data.errors")
+    errors = ProjectNameStruct.getpath(res, "data.errors")
 
     if errors.is_a?(Array) && !errors.empty?
       first = errors[0].is_a?(Hash) ? errors[0] : {}
@@ -333,15 +349,15 @@ class ProjectNameSDK
 
   def self.test(testopts = nil, sdkopts = nil)
     sdkopts = sdkopts || {}
-    sdkopts = VoxgigStruct.clone(sdkopts)
+    sdkopts = ProjectNameStruct.clone(sdkopts)
     sdkopts = {} unless sdkopts.is_a?(Hash)
 
     testopts = testopts || {}
-    testopts = VoxgigStruct.clone(testopts)
+    testopts = ProjectNameStruct.clone(testopts)
     testopts = {} unless testopts.is_a?(Hash)
     testopts["active"] = true
 
-    VoxgigStruct.setpath(sdkopts, "feature.test", testopts)
+    ProjectNameStruct.setpath(sdkopts, "feature.test", testopts)
 
     sdk = ProjectNameSDK.new(sdkopts)
     sdk.mode = "test"

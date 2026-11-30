@@ -312,7 +312,11 @@ public class CostFeature extends BaseFeature {
     this.last = record;
 
     if (this.options.get("sink") instanceof Consumer) {
-      ((Consumer<Map<String, Object>>) this.options.get("sink")).accept(record);
+      // A failing sink never changes the operation's outcome.
+      try {
+        ((Consumer<Map<String, Object>>) this.options.get("sink")).accept(record);
+      } catch (RuntimeException e) {
+      }
     }
   }
 

@@ -58,37 +58,31 @@ sub init {
 
   $utility->{fetcher} = sub {
     my ($fctx, $fullurl, $fetchdef) = @_;
-    $feature->acquire($fctx);
+    return (undef, $fctx->make_error('request_aborted', 'request aborted'))
+      if $feature->acquire($fctx, $fetchdef);
     return $inner->($fctx, $fullurl, $fetchdef);
   };
   return;
 }
 
 sub acquire {
-  my ($self, $ctx) = @_;
+  my ($self, $ctx, $fetchdef) = @_;
   my $rate = defined $self->{options}{rate} ? $self->{options}{rate} : 5;
   my $burst = defined $self->{options}{burst} ? $self->{options}{burst} : $rate;
 
-  # Refill according to elapsed time.
+  # Refill, then reserve this call's token before any wait: a negative
+  # count is the calls already queued, so overlapping calls pace in turn.
   my $now = $self->_now;
   my $elapsed = $now - $self->{last};
   $self->{last} = $now;
   my $refilled = $self->{tokens} + ($elapsed / 1000.0) * $rate;
-  $self->{tokens} = $burst < $refilled ? $burst : $refilled;
+  $self->{tokens} = ($burst < $refilled ? $burst : $refilled) - 1;
 
-  if ($self->{tokens} >= 1) {
-    $self->{tokens} -= 1;
-    return;
-  }
+  return 0 if $self->{tokens} >= 0;
 
-  # Not enough tokens: wait for one to accrue, then consume it.
-  my $needed = 1 - $self->{tokens};
-  my $wait_ms = POSIX::ceil(($needed / (0 + $rate)) * 1000);
+  my $wait_ms = POSIX::ceil((-$self->{tokens} / (0 + $rate)) * 1000);
   $self->_track($ctx, $wait_ms);
-  $self->_sleep($wait_ms);
-  $self->{last} = $self->_now;
-  $self->{tokens} = 0;
-  return;
+  return $self->_sleep($wait_ms, $fetchdef);
 }
 
 sub _now {
@@ -99,16 +93,8 @@ sub _now {
 }
 
 sub _sleep {
-  my ($self, $ms) = @_;
-  return if !defined $ms || $ms <= 0;
-  my $s = $self->{options}{sleep};
-  if (ref $s eq 'CODE') {
-    $s->($ms);
-  }
-  else {
-    ProjectNameHelpers::sleep_ms($ms);
-  }
-  return;
+  my ($self, $ms, $fetchdef) = @_;
+  return ProjectNameHelpers::wait_ms($ms, $self->{options}{sleep}, $fetchdef);
 }
 
 sub _track {

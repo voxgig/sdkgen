@@ -17,6 +17,33 @@ object Media {
     m == "application/json" || m == "text/json" || m.endsWith("+json")
   }
 
+  // Every response type a point declares, in model order.
+  def declaredMedia(point: Object): JList[String] = {
+    val res = Struct.getprop(point, "response")
+    val types = new ArrayList[String]()
+    Struct.getprop(res, "media") match { case m: String if m.nonEmpty => types.add(m); case _ => }
+    Struct.getprop(res, "alternatives") match {
+      case alts: JList[_] =>
+        alts.forEach { alt =>
+          Struct.getprop(alt, "media") match { case m: String if m.nonEmpty => types.add(m); case _ => }
+        }
+      case _ =>
+    }
+    types
+  }
+
+  // The declared type a call names with ctrl.accept, in its declared spelling.
+  def chosenMedia(point: Object, accept: String): String = {
+    val want = accept.trim.toLowerCase(java.util.Locale.ROOT)
+    val it = declaredMedia(point).iterator()
+    var found: String = null
+    while (found == null && it.hasNext) {
+      val media = it.next()
+      if (want == media.toLowerCase(java.util.Locale.ROOT)) found = media
+    }
+    found
+  }
+
   // The declared JSON type alone, else every declared type in the model's
   // order; null when no success response declares a body.
   def acceptOf(point: Object): String = {

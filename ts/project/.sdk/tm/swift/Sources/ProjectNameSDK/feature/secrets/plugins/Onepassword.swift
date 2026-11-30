@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (swift/plugins/Onepassword.swift)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (swift/plugins/Onepassword.swift)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // The `onepassword` provider kind: 1Password Connect.
 //
@@ -26,13 +26,17 @@ public final class OnepasswordProvider: Provider {
   private let addr: String?
   private let token: String?
   private let vault: String?
+  private let refuse: Refuse?
 
   private var vaultid: String?
 
-  public init(addr: String? = nil, token: String? = nil, vault: String? = nil) {
+  public init(
+    addr: String? = nil, token: String? = nil, vault: String? = nil, refuse: Refuse? = nil
+  ) {
     self.addr = addr
     self.token = token
     self.vault = vault
+    self.refuse = refuse
   }
 
   private func auth() -> Ordered<String> {
@@ -45,7 +49,7 @@ public final class OnepasswordProvider: Provider {
     let want = vault ?? ""
     if want.isEmpty { throw SekretoError("sekreto: onepassword: no vault") }
 
-    let res = try fetchjson("GET", "\(useaddr)/v1/vaults", auth())
+    let res = try fetchjson("GET", "\(useaddr)/v1/vaults", auth(), nil, refuse)
 
     guard 200 == res.status, let list = res.body.aslist else {
       throw SekretoError("sekreto: onepassword error: \(res.status): listing vaults")
@@ -77,7 +81,8 @@ public final class OnepasswordProvider: Provider {
     let id = vaultid ?? ""
 
     let filter = uriescape("title eq \"\(name)\"")
-    let found = try fetchjson("GET", "\(useaddr)/v1/vaults/\(id)/items?filter=\(filter)", auth())
+    let found = try fetchjson(
+      "GET", "\(useaddr)/v1/vaults/\(id)/items?filter=\(filter)", auth(), nil, refuse)
 
     guard 200 == found.status, let items = found.body.aslist else {
       throw SekretoError("sekreto: onepassword error: \(found.status): finding \(name)")
@@ -86,7 +91,7 @@ public final class OnepasswordProvider: Provider {
     if items.isEmpty { return nil }
 
     let itemid = items[0].dig("id").text ?? ""
-    let item = try fetchjson("GET", "\(useaddr)/v1/vaults/\(id)/items/\(itemid)", auth())
+    let item = try fetchjson("GET", "\(useaddr)/v1/vaults/\(id)/items/\(itemid)", auth(), nil, refuse)
 
     if 200 != item.status {
       throw SekretoError("sekreto: onepassword error: \(item.status): reading \(name)")
@@ -114,5 +119,5 @@ public final class OnepasswordProvider: Provider {
 
 /// The kind, as a voxgig/plugin definition.
 public let onepassword: Definition = providerplugin("onepassword") { spec in
-  OnepasswordProvider(addr: spec.addr, token: spec.token, vault: spec.vault)
+  OnepasswordProvider(addr: spec.addr, token: spec.token, vault: spec.vault, refuse: spec.refuse)
 }

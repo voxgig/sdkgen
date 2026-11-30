@@ -5,7 +5,8 @@
 // verified against the system trust store; (2) the host name is verified,
 // an IP literal as an address; (3) SNI is sent, but never for an IP
 // literal; (4) PROJECTENV_CA_BUNDLE adds roots and replaces none. A pin
-// stands in for (1) and (4) and leaves (2) in force.
+// stands in for (1) and (4) and leaves (2) in force; the tls option's ca
+// replaces the store of (1) and (4), and a pin beside it is checked as well.
 
 #include "tls.h"
 
@@ -16,6 +17,7 @@
 
 #include <openssl/err.h>
 #include <openssl/evp.h>
+#include <openssl/pem.h>
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
 #include <openssl/x509v3.h>
@@ -70,7 +72,7 @@ static const char* describe(HttpTls* t, const char* fallback) {
   unsigned long code = ERR_peek_last_error();
   if (t->mismatch) {
     snprintf(t->msg, sizeof(t->msg), "the server's certificate is not the one "
-      "PROJECTENV_TLS_PIN names");
+      "tls.fingerprint or PROJECTENV_TLS_PIN names");
   } else if (X509_V_OK != verify) {
     snprintf(t->msg, sizeof(t->msg), "certificate verify failed: %s",
       X509_verify_cert_error_string(verify));
@@ -135,8 +137,28 @@ static char* refuse(HttpTls* t, const char* fallback) {
   return out;
 }
 
+// The PEM text of the ca option as the context's only authority.
+static int load_ca(SSL_CTX* ctx, const char* ca) {
+  BIO* in = BIO_new_mem_buf(ca, -1);
+  X509_STORE* store = X509_STORE_new();
+  int added = 0;
+  X509* cert = NULL;
+  while (NULL != in && NULL != store && NULL != (cert = PEM_read_bio_X509(in, NULL, NULL, NULL))) {
+    added += 1 == X509_STORE_add_cert(store, cert);
+    X509_free(cert);
+  }
+  BIO_free(in);
+  ERR_clear_error();
+  if (0 == added) {
+    X509_STORE_free(store);
+    return 0;
+  }
+  SSL_CTX_set_cert_store(ctx, store);
+  return 1;
+}
+
 char* http_tls_open(HttpTlsIo io, const char* host, const unsigned char* pin,
-                    const char* bundle, HttpTls** out) {
+                    const char* bundle, const char* ca, HttpTls** out) {
   *out = NULL;
   ERR_clear_error();
   HttpTls* t = (HttpTls*)calloc(1, sizeof(HttpTls));
@@ -149,7 +171,10 @@ char* http_tls_open(HttpTlsIo io, const char* host, const unsigned char* pin,
   // it and leaves the verdict for the caller to ask about.
   SSL_CTX_set_verify(t->ctx, SSL_VERIFY_PEER, NULL);
 
-  if (NULL != pin) {
+  if (NULL != ca) {
+    if (!load_ca(t->ctx, ca)) return refuse(t, "tls.ca holds no PEM certificate");
+    if (NULL != pin) memcpy(t->pin, pin, sizeof(t->pin));
+  } else if (NULL != pin) {
     memcpy(t->pin, pin, sizeof(t->pin));
     SSL_CTX_set_cert_verify_callback(t->ctx, verify_pinned, t);
   } else {

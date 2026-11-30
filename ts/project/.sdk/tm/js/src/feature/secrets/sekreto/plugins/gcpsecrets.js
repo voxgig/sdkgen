@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto 0.2.0 (javascript/plugins/gcpsecrets.js)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto 0.2.1 (javascript/plugins/gcpsecrets.js)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 /* Copyright (c) 2025 Voxgig Ltd, MIT License */
 
@@ -48,7 +48,7 @@ function gcpsecretsprovider(options) {
       metadataaddr().replace(/\/$/, '') +
       '/computeMetadata/v1/instance/service-accounts/default/token'
 
-    const res = await fetchjson('GET', url, { 'Metadata-Flavor': 'Google' })
+    const res = await fetchjson('GET', url, { 'Metadata-Flavor': 'Google' }, undefined, opts.refuse)
 
     const got = res.body && res.body.access_token
     if (200 !== res.status || !got) {
@@ -83,7 +83,8 @@ function gcpsecretsprovider(options) {
         flatname(name, '_') +
         '/versions/latest:access'
 
-      const res = await fetchjson('GET', url, { authorization: 'Bearer ' + livetoken })
+      const res = await fetchjson(
+        'GET', url, { authorization: 'Bearer ' + livetoken }, undefined, opts.refuse)
 
       if (404 === res.status) {
         return undefined

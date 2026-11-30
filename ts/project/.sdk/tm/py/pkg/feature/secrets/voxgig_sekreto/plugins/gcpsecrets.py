@@ -1,5 +1,5 @@
 # VENDORED: @voxgig/sekreto 0.2.0 (python/voxgig_sekreto/plugins/gcpsecrets.py)
-# Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+# Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 # License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 # The gcpsecrets plugin: GCP Secret Manager. Needs HTTPS. A port of
 # typescript/plugins/gcpsecrets.ts.
@@ -49,7 +49,9 @@ class GcpsecretsProvider(Provider):
         url = (self.metadataaddr().rstrip('/')
                + '/computeMetadata/v1/instance/service-accounts/default/token')
 
-        status, body = fetchjson('GET', url, {'Metadata-Flavor': 'Google'})
+        status, body = fetchjson(
+            'GET', url, {'Metadata-Flavor': 'Google'}, None, self.opts.get('refuse')
+        )
 
         got = (body or {}).get('access_token')
         if 200 != status or not got:
@@ -74,7 +76,10 @@ class GcpsecretsProvider(Provider):
         url = (addr.rstrip('/') + '/v1/projects/' + project + '/secrets/'
                + flatname(name, '_') + '/versions/latest:access')
 
-        status, body = fetchjson('GET', url, {'authorization': 'Bearer ' + self.livetoken})
+        status, body = fetchjson(
+            'GET', url, {'authorization': 'Bearer ' + self.livetoken}, None,
+            self.opts.get('refuse'),
+        )
 
         if 404 == status:
             return None

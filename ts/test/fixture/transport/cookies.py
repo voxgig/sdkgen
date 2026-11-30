@@ -1,7 +1,7 @@
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from demo_sdk.utility.fetcher import _default_http_fetch, _session
+from demo_sdk.utility.fetcher import _default_http_fetch, _pool_close
 
 
 seen = []
@@ -42,7 +42,7 @@ try:
     assert len({row[2] for row in seen}) == 1, "connection was not reused: %r" % seen
     print("cookies: isolated; connection: reused")
 finally:
-    _session().close()
+    _pool_close()
     server.shutdown()
     server.server_close()
     thread.join(timeout=5)

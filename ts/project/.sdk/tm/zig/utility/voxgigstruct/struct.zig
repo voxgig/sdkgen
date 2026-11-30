@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/struct 0.0.3 (zig/src/struct.zig)
-// Source: https://github.com/voxgig/struct @ 358af9d51c90b589a295a70b2165dbe4629eaf8e  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/struct 0.1.1 (zig/src/struct.zig)
+// Source: https://github.com/voxgig/struct @ 35235a3fca3a6d54b9db0df98366ac0ac33cf1ed  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // Copyright (c) 2025-2026 Voxgig Ltd. MIT LICENSE.
 
@@ -206,6 +206,7 @@ pub const S_OS = "[";
 pub const S_SP = " ";
 pub const S_CM = ",";
 pub const S_VIZ = ": ";
+pub const S_FUNCVIZ = "<function>";
 
 // Type bits — using bit positions from 31 downward, matching the TS implementation.
 pub const T_any: i32 = (1 << 31) - 1;
@@ -1288,7 +1289,7 @@ fn stringifyColorInner(allocator: Allocator, val: JsonValue, depth: usize) ![]co
             break :blk result.items;
         },
         .number_string => |s| s,
-        .function => "",
+        .function => S_FUNCVIZ,
     };
 }
 
@@ -1343,7 +1344,7 @@ fn stringifyInner(allocator: Allocator, val: JsonValue) ![]const u8 {
             return result.items;
         },
         .number_string => |s| s,
-        .function => "",
+        .function => S_FUNCVIZ,
     };
 }
 
@@ -4907,7 +4908,7 @@ fn invalidTypeMsg(allocator: Allocator, path: []const []const u8, expected: []co
     } else {
         try buf.appendSlice(typename(typify(val)));
         try buf.appendSlice(S_VIZ);
-        try buf.appendSlice(try stringify(allocator, val, 33));
+        try buf.appendSlice(try stringify(allocator, val, null));
     }
     try buf.append('.');
     return buf.items;

@@ -660,7 +660,7 @@ func (f *BinaryFeature) control(gctx context.Context, ctrl map[string]any,
 		out[k] = v
 	}
 	out["transfer"] = transfer
-	out["context"] = gctx
+	out["signal"] = gctx
 	return out
 }
 

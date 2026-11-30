@@ -5,6 +5,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.time.DateTimeException;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.SdkClient;
@@ -65,7 +70,7 @@ public class RetryFeature extends BaseFeature {
         err = e;
       }
 
-      if (!retryable(res, err) || attempt >= max) {
+      if (FeatureOptions.fcancelled(fetchdef) || !retryable(res, err) || attempt >= max) {
         // Out of attempts (or not retryable): return the last
         // response/error as-is to preserve pipeline semantics.
         if (err != null) {
@@ -76,7 +81,7 @@ public class RetryFeature extends BaseFeature {
 
       int wait = backoff(res, attempt, minDelay, maxDelay, factor);
       track(attempt + 1, res, err, wait);
-      sleep(wait);
+      sleep(ctx, fetchdef, wait);
       attempt++;
     }
   }
@@ -105,7 +110,7 @@ public class RetryFeature extends BaseFeature {
   }
 
   private int backoff(Object res, int attempt, int minDelay, int maxDelay, double factor) {
-    // Honour a server-provided Retry-After (seconds) when present.
+    // A server-provided Retry-After wins over the computed backoff.
     int ra = retryAfter(res);
     if (ra >= 0) {
       return Math.min(ra, maxDelay);
@@ -120,22 +125,43 @@ public class RetryFeature extends BaseFeature {
   }
 
   private int retryAfter(Object res) {
-    String v = FeatureOptions.fresHeader(res, "retry-after");
-    if ("".equals(v)) {
-      return -1;
-    }
-    int seconds = FeatureOptions.fparseInt(v, -1);
-    if (seconds < 0) {
-      return -1;
-    }
-    return seconds * 1000;
+    return retryAfterMs(FeatureOptions.fresHeader(res, "retry-after"), System.currentTimeMillis());
   }
 
-  private void sleep(int ms) {
-    if (ms <= 0) {
-      return;
+  private static final String MONTHS = "JanFebMarAprMayJunJulAugSepOctNovDec";
+
+  private static final Pattern IMF_FIXDATE = Pattern.compile(
+    "(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), ([0-9]{2}) ([A-Z][a-z]{2}) ([0-9]{4}) "
+    + "([0-9]{2}):([0-9]{2}):([0-9]{2}) GMT");
+
+  // RFC 9110 Retry-After: delay-seconds or an IMF-fixdate, else -1.
+  static int retryAfterMs(String value, long now) {
+    String s = value.replaceAll("^[ \\t]+|[ \\t]+$", "");
+    if (s.matches("[0-9]+")) {
+      return s.length() > 6 ? Integer.MAX_VALUE : Integer.parseInt(s) * 1000;
     }
-    FeatureOptions.foptSleep(this.options).accept(ms);
+    Matcher m = IMF_FIXDATE.matcher(s);
+    int month = m.matches() ? MONTHS.indexOf(m.group(2)) : -1;
+    if (month < 0 || month % 3 != 0) {
+      return -1;
+    }
+    int sec = Integer.parseInt(m.group(6));
+    try {
+      long at = LocalDateTime.of(Integer.parseInt(m.group(3)), month / 3 + 1,
+        Integer.parseInt(m.group(1)), Integer.parseInt(m.group(4)),
+        Integer.parseInt(m.group(5)), Math.min(sec, 59))
+        .toEpochSecond(ZoneOffset.UTC) * 1000 + (sec > 59 ? 1000 : 0);
+      return (int) Math.min(Integer.MAX_VALUE, Math.max(0, at - now));
+    }
+    catch (DateTimeException e) {
+      return -1;
+    }
+  }
+
+  private void sleep(Context ctx, Map<String, Object> fetchdef, int ms) {
+    if (FeatureOptions.fwait(this.options, fetchdef, ms)) {
+      throw ctx.makeError("request_aborted", "request aborted");
+    }
   }
 
   private void track(int attempt, Object res, RuntimeException err, int wait) {

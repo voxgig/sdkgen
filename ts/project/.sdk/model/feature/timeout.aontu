@@ -11,7 +11,7 @@ main: kit: feature: timeout: {
 
   config: {
     options: {
-      active: false
+      active: *false | boolean
       ms: 30000
     }
   }

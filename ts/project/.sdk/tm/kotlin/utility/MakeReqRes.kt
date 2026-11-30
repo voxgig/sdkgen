@@ -41,12 +41,19 @@ fun makeRequest(ctx: Context): Response {
   var fetched: Any? = null
   var fetchErr: RuntimeException? = null
   try {
+    if (ctx.ctrl.cancelled) {
+      throw ctx.makeError("request_aborted", "request aborted")
+    }
     fetched = utility.fetcher(ctx, if (url is String) url else "", fetchdef)
   } catch (err: RuntimeException) {
     fetchErr = err
   }
 
-  if (fetchErr != null) {
+  // A request that failed once its signal was done failed because of it,
+  // whatever the transport threw for it.
+  if (fetchErr != null && ctx.ctrl.cancelled) {
+    response.err = ctx.makeError("request_aborted", "request aborted")
+  } else if (fetchErr != null) {
     response.err = fetchErr
   } else if (fetched == null) {
     val resmap = linkedMapOf<String, Any?>()

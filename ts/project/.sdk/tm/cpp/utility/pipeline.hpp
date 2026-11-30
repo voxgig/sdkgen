@@ -69,9 +69,10 @@ inline CtxPtr makeContext(const CtxSpec& cs, CtxPtr basectx) {
 // sensitive KEY name is masked whatever it holds. Inside the pipeline data
 // stays raw, so a hook can still read the header it must add to.
 //
-// The configuration is the derived clean block makeOptions builds
-// (`options.__derived__.clean`): a plain map, so the registry list inside
-// it can be replaced after construction - features register later.
+// The configuration is the clean registry makeOptions builds and holds on
+// the context beside the options (`ctx->cleancfg`): a plain map, so the
+// registry list inside it can be replaced after construction - features
+// register later.
 
 constexpr int CLEAN_MAXDEPTH = 32;
 
@@ -161,12 +162,11 @@ inline Value makeCleanConfig(const Value& cleanopts) {
   return cfg;
 }
 
-// A context without options (makeError is reached with a bare one) falls
+// A context without a registry (makeError is reached with a bare one) falls
 // back to the schema defaults, so nothing leaves raw for want of a
 // constructor.
 inline Value cleanConfig(CtxPtr ctx) {
-  Value derived = ctx ? Struct::getpath(ctx->options, {"__derived__", "clean"}) : Value::undef();
-  if (derived.is_map()) return derived;
+  if (ctx && ctx->cleancfg.is_map()) return ctx->cleancfg;
   return makeCleanConfig(getp(sharedOptspec(), "clean"));
 }
 
@@ -351,6 +351,7 @@ inline bool cleanIsRequestBody(const CleanBinary& bin, const std::string& text) 
   return false;
 }
 
+// The response's body, and the result's text read from it.
 inline bool cleanIsResponseBody(const CleanBinary& bin, const std::string& text) {
   return bin.response && bin.response->body.is_string() && bin.response->body.as_string() == text;
 }
@@ -711,7 +712,8 @@ inline Value fetcher(CtxPtr ctx, const std::string& fullurl, const Value& fetchd
   if (is_nullish(sysFetch)) {
     if (SdkErrorPtr refused = getOnlyRefusal(ctx, fullurl, fetchdef)) throw refused;
     // No live HTTP transport is built into the generated C++ SDK; supply a
-    // system.fetch callable for live requests.
+    // system.fetch callable for live requests. So nothing here can honour the
+    // tls option: the options carry it, and a supplied fetch reads it there.
     throw ctx->makeError("fetch_no_transport",
         "live HTTP transport not available; provide options.system.fetch");
   }
@@ -775,6 +777,7 @@ inline Value makeFetchDef(CtxPtr ctx) {
   map_put(fetchdef, "url", Value(url));
   map_put(fetchdef, "method", Value(spec->method));
   map_put(fetchdef, "headers", spec->headers);
+  if (ctx->ctrl && ctx->ctrl->signal.is_injector()) map_put(fetchdef, "signal", ctx->ctrl->signal);
 
   if (ctx->transfer) map_put(fetchdef, "transfer", binaryTransferValue(ctx->transfer));
 
@@ -1017,6 +1020,30 @@ inline Value selectPoint(CtxPtr ctx) {
       // the chosen point's $action and would wave the request through
       // whenever the fallback lands on the action point itself.
       Value unmatchedAction = getp(reqselector, "$action", Value(nullptr));
+      bool acting = false;
+      std::vector<std::string> missing;
+      for (size_t i = 0; !unmatchedAction.is_null() && i < op->points.size(); i++) {
+        Value candSelect = Helpers::toMapAny(getp(op->points[i], "select"));
+        if (unmatchedAction != getp(candSelect, "$action", Value(nullptr))) continue;
+        acting = true;
+        Value exist = getp(candSelect, "exist");
+        if (!exist.is_list()) continue;
+        for (const auto& ek : *exist.as_list()) {
+          std::string key = ek.is_string() ? ek.as_string() : Struct::stringify(ek);
+          if (getp(reqselector, key, Value(nullptr)).is_null() &&
+              getp(selector, key, Value(nullptr)).is_null() &&
+              std::find(missing.begin(), missing.end(), key) == missing.end()) {
+            missing.push_back(key);
+          }
+        }
+      }
+      if (acting) {
+        std::string names;
+        for (size_t i = 0; i < missing.size(); i++) names += (0 < i ? ", " : "") + missing[i];
+        throw ctx->makeError("point_no_match",
+            "Operation \"" + op->name + "\" action \"" + Struct::stringify(unmatchedAction) +
+            "\" has no endpoint whose required fields are all given (missing: " + names + ").");
+      }
       if (!unmatchedAction.is_null()) {
         throw ctx->makeError("point_action_invalid",
             "Operation \"" + op->name + "\" action \"" +
@@ -1241,6 +1268,10 @@ inline bool graphqlErrors(CtxPtr ctx) {
 
 // ---- makeSpec ---------------------------------------------------------
 
+inline std::vector<std::string> declaredMedia(const Value& point);
+inline std::string chosenMedia(const Value& point, const std::string& accept);
+inline std::string mediaLower(std::string s);
+
 inline SpecPtr makeSpec(CtxPtr ctx) {
   // A PreSpec feature hook (e.g. validate) may short-circuit by storing an
   // error; surface it before the request is built, the same way makePoint
@@ -1282,6 +1313,25 @@ inline SpecPtr makeSpec(CtxPtr ctx) {
   ctx->spec->params = utility->prepareParams(ctx);
   ctx->spec->query = utility->prepareQuery(ctx);
   ctx->spec->headers = utility->prepareHeaders(ctx);
+
+  // A call's accept names one declared response type, and wins over the client's.
+  if (ctx->ctrl && !ctx->ctrl->accept.empty()) {
+    std::string accept = chosenMedia(ctx->point, ctx->ctrl->accept);
+    if (accept.empty()) {
+      std::string declared;
+      for (const auto& media : declaredMedia(ctx->point)) declared += (declared.empty() ? "" : ", ") + media;
+      throw ctx->makeError("spec_accept_undeclared",
+          "Accept \"" + ctx->ctrl->accept + "\" is not a response type operation \"" +
+          (ctx->op ? ctx->op->name : std::string()) + "\" declares (declared: " +
+          (declared.empty() ? "none" : declared) + ").");
+    }
+    Value& headers = ctx->spec->headers;
+    for (const auto& item : Struct::items(headers)) {
+      std::string key = as_str(pair_key(item));
+      if (mediaLower(key) == "accept") headers.as_map()->erase(key);
+    }
+    map_put(headers, "accept", Value(accept));
+  }
 
   if ("graphql" == as_str(getp(ctx->point, "kind"))) {
     // GraphQL addresses one endpoint: no path parts, no query string, and
@@ -1363,12 +1413,17 @@ inline ResponsePtr makeRequest(CtxPtr ctx) {
   Value fetched;
   SdkErrorPtr fetchErr;
   try {
+    if (ctx->ctrl->cancelled()) throw ctx->makeError("request_aborted", "request aborted");
     fetched = utility->fetcher(ctx, url.is_string() ? url.as_string() : "", fetchdef);
   } catch (const SdkErrorPtr& err) {
     fetchErr = err;
   }
 
-  if (fetchErr) {
+  // A request that failed once its signal cancelled failed because of it,
+  // whatever the transport threw for it.
+  if (fetchErr && ctx->ctrl->cancelled()) {
+    response->err = ctx->makeError("request_aborted", "request aborted");
+  } else if (fetchErr) {
     response->err = fetchErr;
   } else if (is_nullish(fetched)) {
     Value resmap = vmap();
@@ -1448,6 +1503,7 @@ inline ResultPtr resultBody(CtxPtr ctx) {
     if (response && response->jsonFunc && !is_nullish(response->body)) {
       result->body = response->jsonFunc();
     }
+    if (response && response->body.is_string()) result->text = response->body;
     if (response && response->unreadable) {
       Value sent = ctx->spec ? ctx->spec->headers : Value::undef();
       result->err = unreadableBody(ctx, result->status, result->headers, response->body, sent,
@@ -1633,6 +1689,33 @@ inline bool isJsonMedia(const Value& v) {
 
 // The declared JSON type alone, else every declared type in the model's
 // order; empty when no success response declares a body.
+// Every response type a point declares, in model order.
+inline std::vector<std::string> declaredMedia(const Value& point) {
+  Value res = getp(point, "response");
+  std::vector<std::string> types;
+  Value media = getp(res, "media");
+  if (media.is_string() && !media.as_string().empty()) types.push_back(media.as_string());
+  Value alts = getp(res, "alternatives");
+  if (alts.is_list()) {
+    for (const auto& alt : *alts.as_list()) {
+      Value m = getp(alt, "media");
+      if (m.is_string() && !m.as_string().empty()) types.push_back(m.as_string());
+    }
+  }
+  return types;
+}
+
+// The declared type a call names with ctrl.accept, in its declared spelling.
+inline std::string chosenMedia(const Value& point, const std::string& accept) {
+  size_t from = accept.find_first_not_of(" \t");
+  size_t to = accept.find_last_not_of(" \t");
+  std::string want = std::string::npos == from ? "" : mediaLower(accept.substr(from, to - from + 1));
+  for (const auto& media : declaredMedia(point)) {
+    if (want == mediaLower(media)) return media;
+  }
+  return "";
+}
+
 inline std::string acceptOf(const Value& point) {
   Value res = getp(point, "response");
   Value media = getp(res, "media");
@@ -1804,6 +1887,22 @@ inline std::vector<CallArg> callArgs(CtxPtr ctx, const std::string& kind) {
     out.push_back({name.as_string(), wire, val});
   }
   return out;
+}
+
+// Whether the call passes a value for a header argument its point declares
+// under either lower-cased name, registering each such value: a redirect to
+// another origin drops what the registry knows. prepare_auth.hpp declares it.
+inline bool callCredential(CtxPtr ctx, const std::string& a, const std::string& b) {
+  bool own = false;
+  for (const auto& arg : callArgs(ctx, "header")) {
+    if (is_nullish(arg.val)) continue;
+    std::string wire = arg.wire;
+    for (auto& c : wire) c = ('A' <= c && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+    if (wire != a && wire != b) continue;
+    cleanAdd(ctx, Value(Struct::stringify(arg.val)));
+    own = true;
+  }
+  return own;
 }
 
 // ---- prepareHeaders ---------------------------------------------------
@@ -2282,6 +2381,33 @@ inline Value makeOptions(CtxPtr ctx) {
     }
   }
 
+  // The model's options for a feature sit beneath the caller's, key by key: a
+  // key the caller sets replaces the default whole, so a list is never merged.
+  {
+    Value cfgfeature = getp(config, "feature");
+    Value given = mapget(opts, "feature");
+    if (cfgfeature.is_map() && (given.is_map() || is_nullish(given))) {
+      Value out = vmap();
+      if (given.is_map()) {
+        for (const auto& g : *given.as_map()) map_put(out, g.first, g.second);
+      }
+      for (const auto& c : *cfgfeature.as_map()) {
+        Value dflt = getp(c.second, "options");
+        Value fopts = mapget(out, c.first);
+        if (!dflt.is_map() || (is_nullish(fopts) && !is_true(getp(dflt, "active"))) ||
+            (!is_nullish(fopts) && !fopts.is_map())) {
+          continue;
+        }
+        Value merged = Struct::clone(dflt);
+        if (fopts.is_map()) {
+          for (const auto& f : *fopts.as_map()) map_put(merged, f.first, f.second);
+        }
+        map_put(out, c.first, merged);
+      }
+      map_put(opts, "feature", out);
+    }
+  }
+
   // A feature option given as null or no value is absent, as the ts reference
   // validates it. This port's validate refuses such a key of an open map
   // under `$ONE` ("Unexpected keys"), so it is dropped first.
@@ -2361,15 +2487,18 @@ inline Value makeOptions(CtxPtr ctx) {
     map_put(opts, "base", Value(resolveServerBase(baseV.as_string(), opts, config, ctx)));
   }
 
-  // Resolve the feature add-order: an explicit list order (above) wins;
-  // otherwise order the map test-first, then the remaining names sorted, so
-  // the outcome is deterministic and `test` is always the base transport.
-  if (featureOrder.empty()) {
+  // Resolve the feature add-order: an explicit list order (above) wins, and
+  // the names it leaves out follow it test-first, then sorted, so the outcome
+  // is deterministic and `test` is the base transport of a map.
+  {
     Value featureMap = Helpers::toMapAny(getp(opts, "feature"));
     if (featureMap.is_map()) {
       std::vector<std::string> names;
       for (const auto& item : Struct::items(featureMap)) {
-        names.push_back(as_str(pair_key(item)));
+        std::string n = as_str(pair_key(item));
+        if (std::find(featureOrder.begin(), featureOrder.end(), n) == featureOrder.end()) {
+          names.push_back(n);
+        }
       }
       std::sort(names.begin(), names.end());
       bool hasTest = std::find(names.begin(), names.end(), "test") != names.end();
@@ -2391,9 +2520,11 @@ inline Value makeOptions(CtxPtr ctx) {
   for (const auto& n : featureOrder) orderList.as_list()->push_back(Value(n));
 
   Value derived = vmap();
-  map_put(derived, "clean", derivedClean);
   map_put(derived, "featureorder", orderList);
   map_put(opts, "__derived__", derived);
+
+  // Beside the options, not in them: optionsMap hands them to callers.
+  ctx->cleancfg = derivedClean;
 
   // Again over the merged result: the config's own defaults can carry one.
   cleanAddSensitiveCfg(derivedClean, optsWithout(opts, {"clean", "__derived__"}));

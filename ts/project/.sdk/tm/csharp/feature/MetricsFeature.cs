@@ -22,6 +22,19 @@ public class MetricsBucket
 
     // Bytes the file transfers recorded here moved; null until one is.
     public MetricsBytes? Bytes;
+
+    public Dictionary<string, object?> Record()
+    {
+        var record = new Dictionary<string, object?>
+        {
+            ["count"] = Count, ["ok"] = Ok, ["err"] = Err, ["totalMs"] = TotalMs, ["maxMs"] = MaxMs,
+        };
+        if (Bytes != null)
+        {
+            record["bytes"] = new Dictionary<string, object?> { ["read"] = Bytes.Read, ["written"] = Bytes.Written };
+        }
+        return record;
+    }
 }
 
 public class MetricsBytes
@@ -120,6 +133,24 @@ public class MetricsFeature : BaseFeature
                 {
                     bucket.Bytes.Written += moved.Bytes;
                 }
+            }
+        }
+
+        if (Opt(_options, "sink") is Action<Dictionary<string, object?>> sink)
+        {
+            var ops = new Dictionary<string, object?>();
+            foreach (var entry in Ops)
+            {
+                ops[entry.Key] = entry.Value.Record();
+            }
+            var counters = Fclean(ctx, new Dictionary<string, object?> { ["total"] = Total.Record(), ["ops"] = ops });
+            // A failing sink never changes the operation's outcome.
+            try
+            {
+                sink(counters);
+            }
+            catch (System.Exception)
+            {
             }
         }
     }

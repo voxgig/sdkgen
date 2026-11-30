@@ -147,7 +147,7 @@ defmodule ProjectName.EntityBase do
         rd = if result != nil, do: S.getprop(result, "resdata"), else: nil
 
         cond do
-          S.islist(rd) -> Enum.map(0..(S.size(rd) - 1), fn i -> S.getelem(rd, i) end)
+          S.islist(rd) -> Enum.map(0..(S.size(rd) - 1)//1, fn i -> S.getelem(rd, i) end)
           rd == nil -> []
           true -> [rd]
         end

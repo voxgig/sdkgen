@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (c/src/sekreto.h)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (c/src/sekreto.h)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 /* sekreto: one interface for secrets, wherever they live.
  *
@@ -265,6 +265,18 @@ typedef struct {
   const char *secretid;
 } sek_authspec;
 
+/* Asked before each HTTP request a plugin sends, with the method and the
+ * full URL. NULL lets the request go; a message refuses it, and the lookup
+ * returns that very message before anything is opened. `ctx` is the
+ * caller's own, handed back on every call. */
+typedef sek_err (*sek_refusefn)(void *ctx, sek_pool *pool, const char *method,
+                                const char *url);
+
+typedef struct {
+  sek_refusefn fn;
+  void *ctx;
+} sek_refuse;
+
 /* The declarative form of a provider, as used in config and in the shared
  * spec. `kind` picks the provider; everything else is that kind's own.
  * Every string field defaults to NULL, which means the same as empty
@@ -321,6 +333,9 @@ typedef struct {
    * This is how a custom provider that is not a plugin gets in. Never
    * serialized into an instance's options: a live provider is not data. */
   sek_provider *provider;
+
+  /* Set from sek_options' own for every spec'd provider; not data either. */
+  sek_refuse refuse;
 } sek_spec;
 
 /* A spec with every field at its default. */
@@ -427,6 +442,10 @@ typedef struct {
    * that a zeroed sek_options is a Sekreto that caches, which is the
    * documented default. */
   int nocache;
+
+  /* Asked before every HTTP request a plugin sends; handed to every
+   * provider built from a spec. Zeroed asks nothing. */
+  sek_refuse refuse;
 } sek_options;
 
 /* A chain from its options - the same declarative shape the shared spec

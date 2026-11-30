@@ -48,8 +48,9 @@ function StreamingFeature:PreResult(ctx)
   if not self:_streamable(ctx) then
     return
   end
+  -- A failed result keeps no stream, so the entity's stream raises its error.
   local result = ctx.result
-  if result == nil then
+  if result == nil or result.err ~= nil then
     return
   end
 

@@ -1,5 +1,5 @@
 # VENDORED: @voxgig/sekreto 0.1.0 (perl/plugins/Voxgig/Sekreto/Plugins/Boru.pm)
-# Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+# Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 # License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 package Voxgig::Sekreto::Plugins::Boru;
 
@@ -105,7 +105,7 @@ our @EXPORT_OK = qw(boru);
     package Voxgig::Sekreto::Plugins::Boru::Wire;
 
     sub new {
-        my ( $class, $addr, $token, $namespace, $mount ) = @_;
+        my ( $class, $addr, $token, $namespace, $mount, $refuse ) = @_;
 
         ( my $useaddr = defined $addr ? $addr : '' ) =~ s{/$}{};
 
@@ -114,6 +114,7 @@ our @EXPORT_OK = qw(boru);
             token     => defined $token ? $token : '',
             namespace => $namespace,
             mount     => $mount || 'secret',
+            refuse    => $refuse,
         }, $class;
     }
 
@@ -127,7 +128,7 @@ our @EXPORT_OK = qw(boru);
         my $url   = $self->{addr} . '/v1/' . $self->{mount} . '/data/' . $alias;
 
         my ( $status, $body ) = Voxgig::Sekreto::Plugins::Httpjson::fetchjson( 'GET', $url,
-            { 'X-Vault-Token' => $self->{token} } );
+            { 'X-Vault-Token' => $self->{token} }, undef, $self->{refuse} );
 
         return undef if 404 == $status;
 
@@ -168,7 +169,7 @@ sub boru {
             my ($spec) = @_;
 
             return Voxgig::Sekreto::Plugins::Boru::Wire->new( $spec->{addr},
-                $spec->{token}, $spec->{namespace}, $spec->{mount} )
+                $spec->{token}, $spec->{namespace}, $spec->{mount}, $spec->{refuse} )
               if $spec->{addr};
 
             return Voxgig::Sekreto::Plugins::Boru::Cli->new( $spec->{command},

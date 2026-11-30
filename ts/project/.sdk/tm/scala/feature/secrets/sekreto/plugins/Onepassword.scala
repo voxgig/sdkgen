@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (scala/plugins/Onepassword.scala)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (scala/plugins/Onepassword.scala)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // 1Password Connect, as a voxgig/plugin definition.
 
@@ -19,6 +19,7 @@ class Onepassword(
     addr: Option[String] = None,
     token: Option[String] = None,
     vault: Option[String] = None,
+    refuse: Option[Refuse] = None,
 ) extends Provider:
 
   private var vaultid: Option[String] = None
@@ -30,7 +31,7 @@ class Onepassword(
     val want = vault.getOrElse("")
     if want.isEmpty then throw SekretoError("sekreto: onepassword: no vault")
 
-    val res = fetchjson("GET", s"$useaddr/v1/vaults", auth())
+    val res = fetchjson("GET", s"$useaddr/v1/vaults", auth(), None, refuse)
 
     val list = res.body.asarr
     if 200 != res.status || list.isEmpty then
@@ -57,7 +58,7 @@ class Onepassword(
       resolved
 
     val filter = uriescape(s"""title eq "$name"""")
-    val found = fetchjson("GET", s"$useaddr/v1/vaults/$id/items?filter=$filter", auth())
+    val found = fetchjson("GET", s"$useaddr/v1/vaults/$id/items?filter=$filter", auth(), None, refuse)
 
     val items = found.body.asarr
     if 200 != found.status || items.isEmpty then
@@ -66,7 +67,7 @@ class Onepassword(
     if items.get.isEmpty then None
     else
       val itemid = items.get.head.dig("id").text.getOrElse("")
-      val item = fetchjson("GET", s"$useaddr/v1/vaults/$id/items/$itemid", auth())
+      val item = fetchjson("GET", s"$useaddr/v1/vaults/$id/items/$itemid", auth(), None, refuse)
 
       if 200 != item.status then
         throw SekretoError(s"sekreto: onepassword error: ${item.status}: reading $name")
@@ -87,4 +88,4 @@ class Onepassword(
   * `Sekreto` that cannot build a chain entry of that kind.
   */
 val onepassword: Definition = providerplugin("onepassword", spec =>
-  Onepassword(spec.addr, spec.token, spec.vault))
+  Onepassword(spec.addr, spec.token, spec.vault, spec.refuse))

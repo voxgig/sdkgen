@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (kotlin/src/Support.kt)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (kotlin/src/Support.kt)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // How a provider kind becomes a voxgig/plugin definition.
 //
@@ -146,6 +146,7 @@ fun optionsof(spec: ProviderSpec): Map<String, Any?> {
     put(out, "vaultkey", spec.vaultkey)
     put(out, "iterations", spec.iterations?.toDouble())
     put(out, "create", spec.create)
+    put(out, "refuse", spec.refuse)
 
     return out
 }
@@ -209,5 +210,6 @@ fun specof(options: Map<String, Any?>): ProviderSpec {
         vaultkey = str(options, "vaultkey"),
         iterations = (options["iterations"] as? Number)?.toInt(),
         create = options["create"] as? Boolean,
+        refuse = options["refuse"] as? Refuse,
     )
 }

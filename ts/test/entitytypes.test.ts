@@ -405,3 +405,137 @@ describe('entityTypeCollisions', () => {
     ok(warnings[0].note.includes('FooBar'))
   })
 })
+
+
+// Every bundled emitter, with its types file and how it spells a type name.
+const EMITTERS: [string, any, RegExp, (name: string) => string][] = [
+  ['ts', { name: 'ts', ext: 'ts' }, /DemoTypes\.ts$/, (n) => n],
+  ['js', { name: 'js', ext: 'js' }, /DemoTypes\.js$/, (n) => n],
+  ['py', { name: 'py', ext: 'py' }, /demo_types\.py$/, (n) => n],
+  ['php', { name: 'php', ext: 'php' }, /DemoTypes\.php$/, (n) => n],
+  ['rb', { name: 'rb', ext: 'rb' }, /Demo_types\.rb$/, (n) => n],
+  ['lua', { name: 'lua', ext: 'lua' }, /demo_types\.lua$/, (n) => n],
+  ['go', { name: 'go', ext: 'go' }, /types\.go$/, (n) => n],
+  ['java', { name: 'java', ext: 'java' }, /DemoTypes\.java$/, (n) => n],
+  ['kotlin', { name: 'kotlin', ext: 'kt' }, /DemoTypes\.kt$/, (n) => n],
+  ['scala', { name: 'scala', ext: 'scala' }, /DemoTypes\.scala$/, (n) => n],
+  ['csharp', { name: 'csharp', ext: 'cs' }, /DemoTypes\.cs$/, (n) => n],
+  ['swift', { name: 'swift', ext: 'swift' }, /DemoTypes\.swift$/, (n) => n],
+  ['rust', { name: 'rust', ext: 'rs' }, /types\.rs$/, (n) => n],
+  ['c', { name: 'c', ext: 'h' }, /types\.h$/, (n) => n],
+  ['cpp', { name: 'cpp', ext: 'hpp' }, /demo_types\.hpp$/, (n) => n],
+  ['elixir', { name: 'elixir', ext: 'ex' }, /demo_types\.ex$/,
+    (n) => n.replace(/(?<=[a-z0-9])([A-Z])/g, '_$1').toLowerCase()],
+]
+
+// A record whose load takes no id (`GET /workspace`) beside one whose load
+// route names it (`GET /tenant/{id}`), with the same fields.
+function guardModel(): any {
+  const model: any = makeModel()
+  const fields = () => ({
+    id: { n: 'id', t: '`$STRING`', r: false },
+    slug: { n: 'slug', t: '`$STRING`', r: false },
+    kiloq: { n: 'kiloq', t: '`$INTEGER`', r: true },
+  })
+  model.main[KIT].entity.workspace = {
+    active: true, name: 'workspace', fields: fields(),
+    op: { load: { active: true, points: [{ m: 'GET', o: '/workspace' }] } },
+  }
+  model.main[KIT].entity.tenant = {
+    active: true, name: 'tenant', fields: fields(),
+    op: {
+      load: {
+        active: true,
+        points: [{
+          m: 'GET', o: '/tenant/{id}',
+          g: {
+            params: [{ n: 'id', t: '`$STRING`' }],
+            query: [{ n: 'slug', t: '`$STRING`', r: false }],
+          },
+        }],
+      },
+    },
+  }
+  return model
+}
+
+
+// The text from the first mention of a type to the first of `to`, or the end.
+function section(out: string, from: RegExp, to?: RegExp): string {
+  const start = out.search(from)
+  ok(0 <= start, `${from} in output`)
+  const rest = out.slice(start + 1)
+  const end = null == to ? -1 : rest.search(to)
+  return out.slice(start, start + 1 + (0 <= end ? end : rest.length))
+}
+
+
+function dataSection(out: string, Name: string, spell: (n: string) => string): string {
+  const loadRe = new RegExp(`${Name}LoadMatch|${spell(Name + 'LoadMatch')}|${Name}[#. ]load\\b`)
+  return section(out, new RegExp(`\\b${Name}(Required|Optional)?\\b`), loadRe)
+}
+
+
+function matchSection(out: string, Name: string, next: string | null,
+  spell: (n: string) => string): string {
+  const loadRe = new RegExp(`${Name}LoadMatch|${spell(Name + 'LoadMatch')}|${Name}[#. ]load\\b`)
+  return section(out, loadRe, null == next ? undefined : new RegExp(`\\b${next}\\b`))
+}
+
+
+// How one member renders, with its own name blanked: the line that names it
+// (its own part of a one-line record), a YARD `@return` line under it, and
+// the class it sits in, which is how a py TypedDict says required.
+function memberShape(block: string, name: string, other: string): string {
+  const lines = block.split('\n')
+  const word = (n: string) => new RegExp(`\\b${n}\\b`, 'i')
+  const at = lines.findIndex((line) => word(name).test(line))
+  ok(0 <= at, `member ${name} in:\n${block}`)
+  const line = lines[at]
+  const own = word(other).test(line) ?
+    (line.split(/[(,)]/).find((part) => word(name).test(part)) as string).trim() : line
+  const owner = lines.slice(0, at).reverse().find((l) => /^\s*class\s/.test(l)) ?? ''
+  const shape = [owner, own]
+  if (/@return/.test(lines[at + 1] || '')) shape.push(lines[at + 1])
+  return shape.join('\n').replace(word(name), 'X').replace(new RegExp(`\\b${name}\\b`, 'gi'), 'X')
+}
+
+
+// The JVM emitters box every component, so a required member reads as an optional one.
+const OPTIONALITY_UNSEEN = new Set(['java', 'kotlin', 'scala'])
+
+const GUARD_FIELDS: Record<string, string[]> = {
+  Sun: ['id', 'size', 'hot', 'nil0', 'uni', 'meta', 'tags'],
+  Workspace: ['id', 'slug', 'kiloq'],
+  Tenant: ['id', 'slug', 'kiloq'],
+}
+
+
+describe('EntityTypes emitters — the same fixture through every emitter', () => {
+  for (const [lang, target, re, spell] of EMITTERS) {
+    test(`${lang}: an entity's data type carries every field of its model`, async () => {
+      const { files } = await render(lang, target, guardModel())
+      const out = findFile(files, re)
+      for (const Name of Object.keys(GUARD_FIELDS)) {
+        const block = dataSection(out, Name, spell)
+        for (const field of GUARD_FIELDS[Name]) {
+          ok(new RegExp(`\\b${field}\\b`, 'i').test(block),
+            `${lang}: ${Name} lacks field ${field}:\n${block}`)
+        }
+      }
+    })
+
+    test(`${lang}: a load with no id route takes id as optional as its siblings`, async () => {
+      const { files } = await render(lang, target, guardModel())
+      const out = findFile(files, re)
+      const noid = matchSection(out, 'Workspace', null, spell)
+      strictEqual(memberShape(noid, 'id', 'slug'), memberShape(noid, 'slug', 'id'),
+        `${lang}: WorkspaceLoadMatch id is not optional:\n${noid}`)
+      if (!OPTIONALITY_UNSEEN.has(lang)) {
+        const byid = matchSection(out, 'Tenant', 'Workspace', spell)
+        ok(memberShape(byid, 'id', 'slug') !== memberShape(byid, 'slug', 'id'),
+          `${lang}: TenantLoadMatch id is not required:\n${byid}`)
+      }
+    })
+  }
+})

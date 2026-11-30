@@ -1,5 +1,5 @@
-;; VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (clojure/src/voxgig/sekreto.clj)
-;; Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+;; VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (clojure/src/voxgig/sekreto.clj)
+;; Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 ;; License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 ;; sekreto: one interface for secrets, wherever they live.
 ;;
@@ -104,7 +104,10 @@
   Each spec is a map whose `:kind` picks the provider; `:name` gives the
   store name `getfrom` addresses, and defaults to the kind. `:plugins` in
   the options carries the provider kinds beyond the four built-ins that the
-  chain may name, and `:cache false` turns the read cache off.
+  chain may name, and `:cache false` turns the read cache off. `:refuse`
+  is asked before every HTTP request a plugin sends, with the method and
+  the full URL: nil lets the request go, and an exception it returns is
+  thrown as it is, before anything is opened.
 
     (sekreto [{:kind \"memory\" :name \"local\" :values {\"API_TOKEN\" \"T\"}}
               {:kind \"hashicorp\" :addr addr :token token}]

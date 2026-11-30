@@ -100,8 +100,9 @@ public final class AuditFeature: BaseFeature {
       records.removeFirst()
     }
 
-    if let sink = gp(options, "sink").asNative as? (VMap) -> Void {
-      sink(record)
+    // A sink may throw; its failure never changes the operation's outcome.
+    if let sink = gp(options, "sink").asNative as? (VMap) throws -> Void {
+      try? sink(record)
     }
   }
 }

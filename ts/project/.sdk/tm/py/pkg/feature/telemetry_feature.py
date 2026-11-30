@@ -1,6 +1,7 @@
 # ProjectName SDK telemetry feature
 
 from __future__ import annotations
+import os
 import time
 
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
@@ -21,7 +22,6 @@ class ProjectNameTelemetryFeature(ProjectNameBaseFeature):
         self.active = True
         self.client = None
         self.options = {}
-        self.seq = 0
 
     def init(self, ctx, options):
         self.client = ctx.client
@@ -32,7 +32,6 @@ class ProjectNameTelemetryFeature(ProjectNameBaseFeature):
         else:
             self.active = False
 
-        self.seq = 0
 
         client = self.client
         if getattr(client, "_telemetry", None) is None:
@@ -119,13 +118,18 @@ class ProjectNameTelemetryFeature(ProjectNameBaseFeature):
         idgen = self.options.get("idgen")
         if callable(idgen):
             return idgen(kind)
-        # Deterministic-ish sequential id; unique within a client instance.
-        self.seq += 1
-        n = format(self.seq, "04x")
-        return ("t" if kind == "trace" else "s") + n.ljust(16, "0")
+        return _random_hex(16 if kind == "trace" else 8)
 
     def _now(self):
         now = self.options.get("now")
         if callable(now):
             return now()
         return time.time() * 1000
+
+
+# W3C trace context: lowercase hex from the platform's random source, never all zeros.
+def _random_hex(nbytes):
+    while True:
+        buf = os.urandom(nbytes)
+        if any(buf):
+            return buf.hex()

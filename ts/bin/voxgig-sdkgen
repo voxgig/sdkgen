@@ -1,15 +1,20 @@
 #!/usr/bin/env node
 
 const Path = require('node:path')
-const { statSync } = require('node:fs')
+const { statSync, writeSync } = require('node:fs')
 const { parseArgs } = require('node:util')
 
 const { Shape, Nof, Skip } = require('shape')
 
-const { SdkGen } = require('../dist/sdkgen.js')
+const { Pino } = require('@voxgig/util')
 
-const VERSION = '4.49.1'
+const { SdkGen, SdkGenError } = require('../dist/sdkgen.js')
+
+const VERSION = '4.55.0'
 const KONSOLE = console
+
+// The verbs `--json` reports for: those whose action returns a report.
+const JSON_VERBS = [['doctor'], ['package', 'list'], ['package', 'check']]
 
 
 // NOTE: generatation is NOT called from this script, but
@@ -19,8 +24,9 @@ run()
 
 
 async function run() {
+  let options
   try {
-    let options = resolveOptions()
+    options = resolveOptions()
 
     if (options.version) {
       KONSOLE.log(version())
@@ -39,7 +45,7 @@ async function run() {
     await operate(options)
   }
   catch (err) {
-    handleError(err)
+    handleError(err, null == options ? process.argv.includes('--json') : options.json)
   }
 }
 
@@ -54,9 +60,16 @@ function exit(err) {
 
 
 async function operate(options) {
+  if (options.json && !JSON_VERBS.some((verb) =>
+    verb.every((word, i) => word === options.args[i]))) {
+    throw new SdkGenError('--json reports for ' +
+      JSON_VERBS.map((verb) => verb.join(' ')).join(', ') + ' only')
+  }
+
   const sdkgen = SdkGen({
     debug: options.debug,
     dryrun: options.dryrun,
+    ...(options.json ? { pino: stderrPino(options.debug) } : {}),
   })
 
   const res = await sdkgen.action(options.args, {
@@ -66,7 +79,13 @@ async function operate(options) {
     keep: options.keep,
     nofetch: options.nofetch,
     deleteOutput: options.deleteOutput,
+    orphans: options.orphans,
+    select: options.select,
   })
+
+  if (options.json) {
+    writeSync(1, JSON.stringify(res?.report ?? null, null, 2) + '\n')
+  }
 
   // A CHECKING verb (`doctor`, `package check`) must fail the process so CI
   // can gate on it. Everything else reports success by not throwing.
@@ -77,7 +96,7 @@ async function operate(options) {
   if (res && res.report && false === res.report.ok) {
     const r = res.report
 
-    KONSOLE.log('\n' + (null == r.summary ?
+    ;(options.json ? KONSOLE.error : KONSOLE.log)('\n' + (null == r.summary ?
       `.sdk has drifted from the scaffold: ` +
       `${r.forked.length} forked, ${r.edited.length} edited, ` +
       `${r.stale.length} stale, ${r.missing.length} missing. ` +
@@ -88,6 +107,27 @@ async function operate(options) {
   }
 }
 
+
+
+// Under --json, stdout carries the report alone, so the log goes to stderr.
+function stderrPino(debug) {
+  const level = 'string' === typeof debug ? debug : 'info'
+  return Pino({ name: 'sdkgen', level }, {
+    write(line) {
+      let entry = {}
+      try {
+        entry = JSON.parse(line)
+      }
+      catch (err) {
+        return process.stderr.write(line)
+      }
+      const note = 'string' === typeof entry.note ? entry.note :
+        null == entry.note ? '' : JSON.stringify(entry.note)
+      writeSync(2, ('sdkgen/' + (entry.cmp || 'sdkgen')).padEnd(22) + ' ' +
+        String(entry.point || '').padEnd(20) + ' ' + note + '\n')
+    }
+  })
+}
 
 
 function resolveOptions() {
@@ -145,6 +185,18 @@ function resolveOptions() {
         type: 'boolean',
       },
 
+      json: {
+        type: 'boolean',
+      },
+
+      orphans: {
+        type: 'boolean',
+      },
+
+      select: {
+        type: 'string',
+      },
+
     }
   })
 
@@ -159,6 +211,9 @@ function resolveOptions() {
     keep: !!args.values.keep,
     nofetch: !!args.values['no-fetch'],
     deleteOutput: !!args.values['delete-output'],
+    json: !!args.values.json,
+    orphans: !!args.values.orphans,
+    select: args.values.select,
     args: args.positionals,
   }
 
@@ -189,6 +244,9 @@ function validateOptions(rawOptions) {
     keep: Boolean,
     nofetch: Boolean,
     deleteOutput: Boolean,
+    json: Boolean,
+    orphans: Boolean,
+    select: Skip(String),
     args: [String]
   })
 
@@ -203,9 +261,23 @@ function validateOptions(rawOptions) {
 }
 
 
-async function handleError(err) {
+// Under --json an error before any report is still one JSON document.
+async function handleError(err, json) {
   const errdesc = 'SdkGenError' === err.name ? err.message : err
-  KONSOLE.log('Voxgig SDK Generation Error:', errdesc)
+  if (json) {
+    writeSync(1, JSON.stringify({
+      ok: false,
+      error: {
+        name: String(err?.name || 'Error'),
+        ...(null == err?.code ? {} : { code: String(err.code) }),
+        message: String(err?.message || err),
+      },
+    }, null, 2) + '\n')
+    KONSOLE.error('Voxgig SDK Generation Error:', errdesc)
+  }
+  else {
+    KONSOLE.log('Voxgig SDK Generation Error:', errdesc)
+  }
   exit(err)
 }
 
@@ -234,6 +306,10 @@ Actions:
   doctor                Report .sdk/ drift from the scaffold; exits non-zero
                         when a component is forked, a template master edited,
                         or a stale file left behind
+  doctor prune          Delete the superseded generated output doctor reports
+  doctor prune --orphans
+                        List the orphan model files doctor reports; delete
+                        only those named with --select
 
 A <ref> is a name (\`go\`), a package-relative path
 (\`@acme/sdkgen-iot/iot-go\`) or an absolute path, optionally suffixed
@@ -258,6 +334,13 @@ Options:
                         directory beside .sdk/
       --no-fetch        package update: skip the fetch and use the source
                         already installed
+      --json            doctor, package list, package check: write the
+                        report as one JSON document on stdout, and the log
+                        on stderr; exit codes are unchanged
+      --orphans         doctor prune: work on orphan model files instead of
+                        superseded output; without --select, only lists them
+      --select <files>  doctor prune --orphans: delete these orphan model
+                        files, as <path>,... relative to .sdk/model
 `
 }
 

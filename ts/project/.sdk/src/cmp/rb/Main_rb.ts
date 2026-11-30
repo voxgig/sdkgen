@@ -2,14 +2,16 @@
 import * as Path from 'node:path'
 
 import {
-  cmp, each, names, cmap,
+  cmp, each, names, cmap, camelify,
   List, File, Content, Copy, Folder, Fragment, Line, FeatureHook,
   inactiveFeatureExcludes,
   pluginExcludes,
   codecExcludes,
+  stationLibrary,
   targetFeatures,
   TEST_CONTROL_EXCLUDE,
   TargetLicense,
+  LICENSE_EXCLUDE,
 } from '@voxgig/sdkgen'
 
 
@@ -55,7 +57,7 @@ const Main = cmp(async function Main(props: any) {
     from: 'tm/' + target.name,
     // The generate-time trim: a declared feature that is off, and an inactive
     // plugin group, whose `path` entries are relative to this Copy's root.
-    exclude: [/src\//, TEST_CONTROL_EXCLUDE,
+    exclude: [LICENSE_EXCLUDE, /src\//, TEST_CONTROL_EXCLUDE,
       ...inactiveFeatureExcludes(props.ctx$, target), ...pluginExcludes(model),
       ...codecExcludes(model)],
     replace: {
@@ -85,6 +87,19 @@ utility.feature_hook.call(@_rootctx, "${name}")
           MainEntity(entprops)
         })
       })
+
+    const stationPkg = stationLibrary(model, target.name)
+    if (null != stationPkg) {
+      Fragment({
+        from: Path.normalize(__dirname + '/../../../src/cmp/rb/fragment/MainStation.fragment.rb'),
+        replace: {
+          ...props.ctx$.stdrep,
+          "'STATIONPKG'": JSON.stringify(stationPkg),
+          // The gem's module, by Ruby's naming convention for a gem name.
+          STATIONMOD: camelify(stationPkg),
+        }
+      })
+    }
   })
 
   Folder({ name: '.' }, () => {

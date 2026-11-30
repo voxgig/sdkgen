@@ -24,16 +24,13 @@ class Control {
   // end: a Scala function or a java Consumer of the progress map.
   var progress: Object = null
 
-  // Cancels a binary transfer. The JVM transport has no abort signal, so the
-  // caller's flag is read between chunks: a `() => Boolean` that answers true
-  // once cancelled, or an AtomicBoolean.
-  var signal: Object = null
+  // Cancels the request: done, by cancel or completion, cancels the call,
+  // and a binary transfer between its chunks.
+  var signal: java.util.concurrent.Future[_] = null
 
-  def aborted(): Boolean = signal match {
-    case f: Function0[_] => java.lang.Boolean.TRUE == f.asInstanceOf[Function0[Object]]()
-    case b: java.util.concurrent.atomic.AtomicBoolean => b.get()
-    case _ => false
-  }
+  def cancelled: Boolean = signal != null && signal.isDone
+  // One of the point's declared response types, sent as Accept.
+  var accept: String = null
 }
 
 object Control {

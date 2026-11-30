@@ -14,6 +14,12 @@ public class Control
     public Dictionary<string, object?>? Transfer;
     // Called as a binary transfer moves, at most every 100 ms and once at the end.
     public Action<Dictionary<string, object?>>? Progress;
-    // Cancels a request, and a binary transfer's body, in flight.
-    public CancellationToken Signal;
+
+    // Cancels the request: the transport, every wait and a binary transfer's
+    // body in flight end with it.
+    public CancellationToken? Signal;
+
+    public bool Cancelled => Signal?.IsCancellationRequested == true;
+    // One of the point's declared response types, sent as Accept.
+    public string? Accept;
 }

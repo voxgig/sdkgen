@@ -10,6 +10,8 @@ import {
   targetFeatures,
   TargetLicense,
   TargetVersion,
+  LICENSE_EXCLUDE,
+  VERSION_EXCLUDE,
 } from '@voxgig/sdkgen'
 
 
@@ -94,6 +96,7 @@ const Main = cmp(async function Main(props: any) {
     // that is off included (the model's `path` entries are relative to this
     // Copy's root).
     exclude: [
+      LICENSE_EXCLUDE, VERSION_EXCLUDE,
       /src\//,
       /build\.zig\.zon$/,
       ...inactiveFeatureExcludes(props.ctx$, target),

@@ -80,7 +80,7 @@ module ProjectNameUtilities
     transfer = ctx.ctrl.transfer
     max = ProjectNameUtilities.max_buffer(ctx)
 
-    if true == VoxgigStruct.getpath(ctx.point, "response.binary")
+    if true == ProjectNameStruct.getpath(ctx.point, "response.binary")
       result.body = nil
       receive = transfer.is_a?(Hash) ? transfer["receive"] : nil
       if receive.respond_to?(:call)

@@ -277,6 +277,8 @@ sub _build {
       'providers' => \@providers,
       'plugins' => $plugins,
       'cache' => $self->{cache},
+      # A vault provider's own requests meet the GET-only guard too.
+      'refuse' => sub { ProjectNameUtilities::getonly_refusal($_[1], $_[0]) },
     });
   };
 
@@ -334,6 +336,7 @@ sub transport {
   # provider ERROR refuses the request with the provider's own message;
   # never an unauthenticated send.
   my $err = $self->resolve();
+  return (undef, $err) if Scalar::Util::blessed($err) && $err->isa('ProjectNameError');
   if (defined $err) {
     return (undef, $ctx->make_error('secrets_resolve', $err));
   }
@@ -363,7 +366,7 @@ sub transport {
 # picked up for the life of the client. `cache` is about caching a HIT; it
 # was never a promise to keep saying no.
 #
-# Returns an error MESSAGE (a string) or undef.
+# Returns an error MESSAGE (a string), the guard's refusal, or undef.
 sub resolve {
   my ($self) = @_;
 
@@ -389,8 +392,12 @@ sub _resolve_once {
   # and dies on a provider ERROR.
   my $found;
   my $ok = eval { $found = $self->{sek}->try($self->{secretname}); 1 };
-  return (_trim(defined $@ && '' ne "$@" ? "$@" : 'secrets: provider failed'), 0)
-    if !$ok;
+  if (!$ok) {
+    my $e = $@;
+    # The guard's refusal, which sekreto dies with as the guard returned it.
+    return ($e, 0) if Scalar::Util::blessed($e) && $e->isa('ProjectNameError');
+    return (_trim(defined $e && '' ne "$e" ? "$e" : 'secrets: provider failed'), 0);
+  }
   $self->_register($found);
 
   if (!defined $self->{exchange}) {
@@ -594,24 +601,12 @@ sub _buy_once {
   $path =~ s{\A/+}{};
   my $url = "$base/$path";
 
-  # Deliberately NOT the SDK transport. The transport is what this feature
-  # wraps, and sending the token request back through it would recurse on
-  # the first expiry - and would route the exchange through the test mock,
-  # which knows nothing about it. `system.fetch` (the caller's own
-  # transport seam) when supplied, else the raw HTTP fetch the utility
-  # registry keeps beside its own fetcher.
-  my $fetch = ProjectNameHelpers::gpath($options, 'system.fetch');
-  if (!(defined $fetch && 'CODE' eq ref $fetch)) {
-    # utility/fetcher.pm keeps the raw HTTP transport as a package global
-    # BESIDE its registered fetcher, precisely so a caller that must not
-    # recurse through the wrapper (or trip the test-mode block) can reach
-    # it. `once` is disabled because this file names it exactly once.
-    no warnings 'once';
-    $fetch = $ProjectNameUtilities::DefaultHttpFetch;
-  }
-
-  return (undef, 'secrets: no fetch implementation for the token exchange')
-    if !(defined $fetch && 'CODE' eq ref $fetch);
+  # The SDK's own transport, beneath every feature's wrapper: it holds the
+  # test feature's block and the GET-only guard, and the wrapped one would
+  # recurse on the first expiry.
+  my $ctx = $self->{ctx};
+  no warnings 'once';
+  my $fetch = sub { $ProjectNameUtilities::REGISTRY{fetcher}->($ctx, @_) };
 
   # The body is MARSHALLED, never concatenated: a refresh token (or a
   # configured request-field name) carrying a quote, backslash or newline
@@ -624,6 +619,8 @@ sub _buy_once {
     'body' => $body,
     # Never followed by the client: a redirect would carry the refresh token on.
     'redirect' => 'manual',
+    # Its own bound, in milliseconds: the timeout feature's wrapper is above it.
+    'timeout' => 30000,
   };
 
   my ($res, $err);
@@ -643,6 +640,10 @@ sub _buy_once {
   };
 
   return (undef, _trim("$@")) if !$ok;
+
+  # The transport's own refusal, the GET-only guard's among them, is the
+  # operation's error.
+  return (undef, $err) if Scalar::Util::blessed($err) && $err->isa('ProjectNameError');
 
   return (undef, 'secrets: token exchange failed: ' . _trim("$err") . " from $url")
     if defined $err;

@@ -101,7 +101,7 @@ module ProjectNameFeatureHarness
     end
 
     def options_map
-      out = VoxgigStruct.clone(@options)
+      out = ProjectNameStruct.clone(@options)
       out.is_a?(Hash) ? out : {}
     end
   end
@@ -165,8 +165,7 @@ module ProjectNameFeatureHarness
 
     # The SDK's own clean configuration, installed as make_options does.
     def clean_config
-      @rootctx.options["__derived__"] ||= {}
-      @rootctx.options["__derived__"]["clean"] ||=
+      @rootctx.cleancfg ||=
         ProjectNameUtilities::CleanSupport.make_config(ProjectNameSchema::OPTSPEC["clean"])
     end
 
@@ -251,7 +250,7 @@ module ProjectNameFeatureHarness
       q = spec.query || {}
       keys = q.keys.select { |k| !q[k].nil? }.sort
       qs = keys.map { |k|
-        "#{VoxgigStruct.escurl(k.to_s)}=#{VoxgigStruct.escurl(q[k].to_s)}"
+        "#{ProjectNameStruct.escurl(k.to_s)}=#{ProjectNameStruct.escurl(q[k].to_s)}"
       }.join("&")
       "#{spec.base}#{spec.path}#{qs.empty? ? '' : '?' + qs}"
     end
@@ -627,6 +626,58 @@ class FeatureTest < Minitest::Test
     assert_equal 3, calls.length
   end
 
+  def test_cache_keys_on_the_request_headers
+    skip_unless_feature("cache")
+    server, calls = H.recording_server
+    h = harness([fspec("cache", "ttl" => 10000)], server: server)
+    h.op(path: "/w/1", headers: { "x-tenant" => "tenant-a" })
+    h.op(path: "/w/1", headers: { "X-Tenant" => "tenant-b" })
+    assert_equal 2, calls.length
+    h.op(path: "/w/1", headers: { "x-tenant" => "tenant-b" })
+    assert_equal 2, calls.length
+  end
+
+  def test_cache_a_write_drops_its_collection
+    skip_unless_feature("cache")
+    server, calls = H.recording_server
+    h = harness([fspec("cache", "ttl" => 10000)], server: server)
+    paths = ["/w/1", "/w", "/w/1/part", "/other/1", "/w/2"]
+    paths.each { |p| h.op(path: p) }
+    h.op(opname: "update", method: "PUT", path: "/w/1")
+    paths.each { |p| h.op(path: p) }
+    assert_equal 9, calls.length
+    assert_equal 2, h.track(:@_cache)["hit"]
+  end
+
+  def test_cache_control_prevents_storing
+    skip_unless_feature("cache")
+    ["no-store", "private", "No-Cache", "max-age=60, private"].each do |control|
+      server, calls = H.recording_server do |_n, _fd|
+        [H.make_response(200, { "ok" => true }, { "Cache-Control" => control }), nil]
+      end
+      h = harness([fspec("cache", "ttl" => 10000)], server: server)
+      h.op(path: "/w")
+      h.op(path: "/w")
+      assert_equal 2, calls.length, control
+    end
+  end
+
+  def test_cache_max_age_caps_the_ttl
+    skip_unless_feature("cache")
+    clock = H::Clock.new
+    server, calls = H.recording_server do |_n, _fd|
+      [H.make_response(200, { "ok" => true }, { "cache-control" => "max-age=1" }), nil]
+    end
+    h = harness([fspec("cache", "ttl" => 10000, "now" => clock.now)], server: server)
+    h.op(path: "/w")
+    clock.advance(500)
+    h.op(path: "/w")
+    assert_equal 1, calls.length
+    clock.advance(600)
+    h.op(path: "/w")
+    assert_equal 2, calls.length
+  end
+
   def test_cache_inactive_does_not_wrap
     skip_unless_feature("cache")
     server, calls = H.recording_server
@@ -794,7 +845,7 @@ class FeatureTest < Minitest::Test
   def test_debug_captures_a_redacted_trace_and_honours_on_entry_and_max
     skip_unless_feature("debug")
     seen = []
-    h = harness([fspec("debug", "max" => 1, "on_entry" => ->(e) { seen << e })])
+    h = harness([fspec("debug", "max" => 1, "onEntry" => ->(e) { seen << e })])
     h.op(headers: { "authorization" => "Bearer secret" })
     h.op(opname: "list")
     entries = h.track(:@_debug)["entries"]
@@ -1019,9 +1070,31 @@ class FeatureTest < Minitest::Test
     skip_unless_feature("metrics")
     h = harness([fspec("metrics")])
     h.register_secret(SECRET_ACTION)
-    h.rootctx.options["__derived__"]["clean"]["active"] = false
+    h.clean_config["active"] = false
     h.op(entity: "episode", reqmatch: SECRET_REQ)
     assert_equal 1, h.track(:@_metrics)["ops"]["episode.load:#{SECRET_ACTION}"]["count"]
+  end
+
+
+  # === per-call state ===
+
+  def test_no_feature_keeps_a_context_past_its_call
+    skip_unless_feature("netsim")
+    names = %w[audit debug telemetry metrics cost].select { |n| H.has_feature?(n) }
+    skip "no feature here keeps per-call state" if names.empty?
+    h = harness([fspec("netsim", "failEvery" => 2, "failStatus" => 500)] +
+      names.map { |n| fspec(n) })
+    20.times { |i| h.op(path: "/w/#{i}") }
+    names.each do |n|
+      f = h.feature(n)
+      f.instance_variables.each do |iv|
+        table = f.instance_variable_get(iv)
+        next unless table.is_a?(Hash)
+        held = table.keys.count { |k| k.is_a?(ProjectNameContext) }
+        assert_equal 0, held, "#{n} #{iv} still holds #{held} context(s) after 20 calls"
+      end
+    end
+    assert_equal 20, h.track(:@_audit)["records"].length if names.include?("audit")
   end
 
 
@@ -1437,13 +1510,13 @@ class FeatureTest < Minitest::Test
   def store(seeds)
     utility = ProjectNameUtility.new
     root = utility.make_context.call({ "client" => H::FakeClient.new({}), "utility" => utility,
-      "config" => VoxgigStruct.clone(STORE_CONFIG) }, nil)
+      "config" => ProjectNameStruct.clone(STORE_CONFIG) }, nil)
     inst = ProjectNameFeatures.make_feature("test")
     inst.init(root, seeds)
     call = ->(opname, point, headers = {}, body = nil, explain = nil, match = { "id" => "d1", "$action" => "file" },
               data = { "$action" => "file" }) {
       ctx = utility.make_context.call({ "opname" => opname, "entity" => H::FakeEntity.new("doc"),
-        "point" => VoxgigStruct.clone(point), "reqmatch" => match, "reqdata" => data,
+        "point" => ProjectNameStruct.clone(point), "reqmatch" => match, "reqdata" => data,
         "ctrl" => explain.nil? ? {} : { "explain" => explain } }, root)
       res, _err = utility.fetcher.call(ctx, "doc/d1/file", { "method" => "GET", "headers" => headers, "body" => body })
       res

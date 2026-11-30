@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, goModule, requiredItems, litPair, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, canonScalarKey, entityIdField, pickExampleEntity, goModule, requiredItems, litPair, matchExampleItems, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -62,14 +62,14 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   // A direct()-only SDK (no ops anywhere) shows a Direct() call instead — never
   // a fabricated method (`cap(primaryOp)` would also fail on a null op).
   const testModeExample = 'list' === primaryOp
-    ? `${eLower}s, err := client.${eName}(nil).List(
+    ? `${entityListVar(eLower, 'go')}, err := client.${eName}(nil).List(
     ${testArg}, nil,
 )
 if err != nil {
     panic(err)
 }
 // A []any of entities, one per mock record.
-for _, item := range ${eLower}s.([]any) {
+for _, item := range ${entityListVar(eLower, 'go')}.([]any) {
     fmt.Println(item.(sdk.Entity).Data())
 }`
     : primaryOp

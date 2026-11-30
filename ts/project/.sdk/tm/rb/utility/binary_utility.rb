@@ -288,15 +288,10 @@ module ProjectNameUtilities
     value.is_a?(ProjectNameBinarySourceBase)
   end
 
-  # A caller's cancellation: a callable answering true, or an object that
-  # answers aborted? or aborted. Checked between chunks.
+  # A caller's cancellation, checked between chunks.
   def self.binary_cancelled?(ctx)
     ctrl = ctx.respond_to?(:ctrl) ? ctx.ctrl : nil
-    signal = ctrl.respond_to?(:signal) ? ctrl.signal : nil
-    return false if signal.nil?
-    return !!signal.call if signal.respond_to?(:call)
-    return !!signal.aborted? if signal.respond_to?(:aborted?)
-    signal.respond_to?(:aborted) ? !!signal.aborted : false
+    ProjectNameControl.cancelled?(ctrl.respond_to?(:signal) ? ctrl.signal : nil)
   end
 
   def self.binary_cancelled!(ctx)
@@ -325,11 +320,11 @@ module ProjectNameUtilities
   # The data keys whose values are file content: a multipart or form body's
   # binary fields, and the whole of a raw body.
   def self.binary_names(point)
-    body = VoxgigStruct.getprop(point, "body")
-    kind = VoxgigStruct.getprop(body, "kind")
+    body = ProjectNameStruct.getprop(point, "body")
+    kind = ProjectNameStruct.getprop(body, "kind")
     return [RAW_BODY] if kind == "raw"
     return [] unless kind == "multipart" || kind == "form"
-    fields = VoxgigStruct.getprop(body, "fields")
+    fields = ProjectNameStruct.getprop(body, "fields")
     (fields.is_a?(Array) ? fields : []).select { |f|
       f.is_a?(Hash) && true == f["binary"] && f["name"].is_a?(String)
     }.map { |f| f["name"] }
@@ -366,10 +361,10 @@ module ProjectNameUtilities
   # A response the model declares to be bytes is read only through the
   # entity's binary handle, never into its data.
   def self.bytes_refused(ctx)
-    response = VoxgigStruct.getprop(ctx.point, "response")
-    return nil unless VoxgigStruct.getprop(response, "kind") == "raw" &&
-      true == VoxgigStruct.getprop(response, "binary") && ctx.ctrl.transfer.nil?
-    action = VoxgigStruct.getprop(VoxgigStruct.getprop(ctx.point, "select"), "$action")
+    response = ProjectNameStruct.getprop(ctx.point, "response")
+    return nil unless ProjectNameStruct.getprop(response, "kind") == "raw" &&
+      true == ProjectNameStruct.getprop(response, "binary") && ctx.ctrl.transfer.nil?
+    action = ProjectNameStruct.getprop(ProjectNameStruct.getprop(ctx.point, "select"), "$action")
     call = action.nil? ? "binary" : "binary(\"#{action}\")"
     ctx.make_error("binary_sink_required",
       "Operation \"#{ctx.op&.name}\" on entity \"#{ctx.op&.entity}\" answers bytes, which never " \
@@ -391,7 +386,7 @@ module ProjectNameUtilities
   # code point order. An array repeats its field per item, or is one value
   # joined by the field's `join`; an absent or nil value sends nothing.
   def self.body_items(body, data, lifted)
-    fields = VoxgigStruct.getprop(body, "fields")
+    fields = ProjectNameStruct.getprop(body, "fields")
     fields = (fields.is_a?(Array) ? fields : []).select { |f| f.is_a?(Hash) && f["name"].is_a?(String) }
     declared = fields.map { |f| f["name"] }
     plain = data.is_a?(Hash) ? data : {}

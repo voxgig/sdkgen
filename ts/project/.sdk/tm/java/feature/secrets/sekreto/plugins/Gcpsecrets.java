@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (java/plugins/com/voxgig/sekreto/plugins/Gcpsecrets.java)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (java/plugins/com/voxgig/sekreto/plugins/Gcpsecrets.java)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // GCP Secret Manager, as a voxgig/plugin definition.
 //
@@ -20,6 +20,7 @@ import static JAVAPACKAGE.feature.secrets.sekreto.plugins.Httpjson.renewtime;
 import static JAVAPACKAGE.feature.secrets.sekreto.plugins.Httpjson.trimslash;
 
 import JAVAPACKAGE.feature.secrets.sekreto.Provider;
+import JAVAPACKAGE.feature.secrets.sekreto.Refuse;
 import JAVAPACKAGE.feature.secrets.sekreto.Sekreto;
 import JAVAPACKAGE.feature.secrets.sekreto.Sekreto.SekretoError;
 import JAVAPACKAGE.feature.secrets.sekreto.Support;
@@ -47,11 +48,20 @@ public final class Gcpsecrets implements Provider {
   public static final Definition PLUGIN = Support.providerplugin("gcpsecrets", spec ->
       new Gcpsecrets(
           Support.text(spec.get("project")), Support.text(spec.get("token")),
-          Support.text(spec.get("addr")), Support.text(spec.get("metadataaddr"))));
+          Support.text(spec.get("addr")), Support.text(spec.get("metadataaddr")))
+          .refuse(Support.refuse(spec.get("refuse"))));
   private final String project;
   private final String token;
   private final String addr;
   private final String metadataaddr;
+
+  private Refuse refuse;
+
+  /** Asked before every request this provider sends; see {@link Refuse}. */
+  public Gcpsecrets refuse(Refuse refuse) {
+    this.refuse = refuse;
+    return this;
+  }
 
   // A configured token is kept forever; a metadata-server token carries
   // expires_in and is renewed shortly before it runs out.
@@ -83,7 +93,7 @@ public final class Gcpsecrets implements Provider {
     String url = trimslash(usemetadataaddr())
         + "/computeMetadata/v1/instance/service-accounts/default/token";
 
-    Answer res = fetchjson("GET", url, headers("Metadata-Flavor", "Google"), null);
+    Answer res = fetchjson("GET", url, headers("Metadata-Flavor", "Google"), null, refuse);
 
     Object got = dig(res.body, "access_token");
     if (200 != res.status || null == got || String.valueOf(got).isEmpty()) {
@@ -112,7 +122,8 @@ public final class Gcpsecrets implements Provider {
     String url = trimslash(useaddr) + "/v1/projects/" + useproject + "/secrets/"
         + Sekreto.flatname(name, "_") + "/versions/latest:access";
 
-    Answer res = fetchjson("GET", url, headers("authorization", "Bearer " + livetoken), null);
+    Answer res = fetchjson(
+        "GET", url, headers("authorization", "Bearer " + livetoken), null, refuse);
 
     if (404 == res.status) {
       return null;

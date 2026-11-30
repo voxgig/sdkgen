@@ -19,9 +19,9 @@ module ProjectNameUtilities
 
   def self.field_arg?(ctx, name)
     ["header", "cookie", "query"].any? do |kind|
-      defs = ctx.point ? VoxgigStruct.getpath(ctx.point, "args.#{kind}") : nil
+      defs = ctx.point ? ProjectNameStruct.getpath(ctx.point, "args.#{kind}") : nil
       defs.is_a?(Array) && defs.any? do |ad|
-        VoxgigStruct.getprop(ad, "name") == name && true == VoxgigStruct.getprop(ad, "field")
+        ProjectNameStruct.getprop(ad, "name") == name && true == ProjectNameStruct.getprop(ad, "field")
       end
     end
   end
@@ -36,10 +36,10 @@ module ProjectNameUtilities
     point = ctx.point
     spec.step = "reqform" if spec
     data = ProjectNameUtilities.omit_keys(ctx.reqdata, ProjectNameUtilities.routed_arg_names(ctx))
-    transform = ProjectNameHelpers.to_map(VoxgigStruct.getprop(point, "transform"))
+    transform = ProjectNameHelpers.to_map(ProjectNameStruct.getprop(point, "transform"))
     return ProjectNameUtilities.strip_action(data) unless transform
-    reqform = VoxgigStruct.getprop(transform, "req")
+    reqform = ProjectNameStruct.getprop(transform, "req")
     return ProjectNameUtilities.strip_action(data) unless reqform
-    ProjectNameUtilities.strip_action(VoxgigStruct.transform({ "reqdata" => data }, reqform))
+    ProjectNameUtilities.strip_action(ProjectNameStruct.transform({ "reqdata" => data }, reqform))
   }
 end

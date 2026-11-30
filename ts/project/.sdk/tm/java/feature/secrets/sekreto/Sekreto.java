@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (java/src/com/voxgig/sekreto/Sekreto.java)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (java/src/com/voxgig/sekreto/Sekreto.java)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // sekreto: one interface for secrets, wherever they live.
 //
@@ -100,6 +100,7 @@ public final class Sekreto {
     private final List<Object> providers = new ArrayList<>();
     private final List<Definition> plugins = new ArrayList<>();
     private boolean cache = true;
+    private Refuse refuse;
 
     /**
      * The provider chain, in resolution order. An entry is a live
@@ -133,10 +134,20 @@ public final class Sekreto {
       this.cache = on;
       return this;
     }
+
+    /**
+     * Asked before every HTTP request a plugin sends; handed to every
+     * provider built from a spec.
+     */
+    public Options refuse(Refuse refuse) {
+      this.refuse = refuse;
+      return this;
+    }
   }
 
   private final List<Entry> entries = new ArrayList<>();
   private final boolean docache;
+  private final Refuse refuse;
 
   /**
    * The voxgig/plugin host every spec'd provider is an instance of. Read
@@ -183,6 +194,7 @@ public final class Sekreto {
     this.catalog = Plugin.makeCatalog(defs);
     this.host = Plugin.makeHost(null);
     this.host.catalog(this.catalog);
+    this.refuse = opts.refuse;
 
     for (Object entry : opts.providers) {
       if (entry instanceof Provider) {
@@ -230,8 +242,14 @@ public final class Sekreto {
 
     String ref = store.equals(kind) ? kind : Plugin.formatRef(kind, store);
 
+    Map<String, Object> options = spec;
+    if (null != refuse) {
+      options = new LinkedHashMap<>(spec);
+      options.put("refuse", refuse);
+    }
+
     Map<String, Object> declared = new LinkedHashMap<>();
-    declared.put("options", spec);
+    declared.put("options", options);
     if (null != host.instance(ref)) {
       // The host assigns the lowest unused integer tag; the STORE name is
       // untouched, so a directed read still walks both.

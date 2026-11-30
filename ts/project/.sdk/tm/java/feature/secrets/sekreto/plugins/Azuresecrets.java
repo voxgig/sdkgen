@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (java/plugins/com/voxgig/sekreto/plugins/Azuresecrets.java)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (java/plugins/com/voxgig/sekreto/plugins/Azuresecrets.java)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // Azure Key Vault, as a voxgig/plugin definition.
 //
@@ -20,6 +20,7 @@ import static JAVAPACKAGE.feature.secrets.sekreto.plugins.Httpjson.renewtime;
 import static JAVAPACKAGE.feature.secrets.sekreto.plugins.Httpjson.trimslash;
 
 import JAVAPACKAGE.feature.secrets.sekreto.Provider;
+import JAVAPACKAGE.feature.secrets.sekreto.Refuse;
 import JAVAPACKAGE.feature.secrets.sekreto.Sekreto;
 import JAVAPACKAGE.feature.secrets.sekreto.Sekreto.SekretoError;
 import JAVAPACKAGE.feature.secrets.sekreto.Support;
@@ -47,7 +48,8 @@ public final class Azuresecrets implements Provider {
           Support.text(spec.get("vault")), Support.text(spec.get("token")),
           Support.text(spec.get("tenant")), Support.text(spec.get("clientid")),
           Support.text(spec.get("clientsecret")), Support.text(spec.get("loginaddr")),
-          Support.text(spec.get("imdsaddr")), Support.text(spec.get("apiversion"))));
+          Support.text(spec.get("imdsaddr")), Support.text(spec.get("apiversion")))
+          .refuse(Support.refuse(spec.get("refuse"))));
   private static final String RESOURCE = "https://vault.azure.net";
 
   private final String vault;
@@ -58,6 +60,14 @@ public final class Azuresecrets implements Provider {
   private final String loginaddr;
   private final String imdsaddr;
   private final String apiversion;
+
+  private Refuse refuse;
+
+  /** Asked before every request this provider sends; see {@link Refuse}. */
+  public Azuresecrets refuse(Refuse refuse) {
+    this.refuse = refuse;
+    return this;
+  }
 
   // A configured token is kept forever; logged-in and IMDS tokens carry
   // expires_in and are renewed shortly before they run out.
@@ -93,7 +103,7 @@ public final class Azuresecrets implements Provider {
           + "&scope=" + Sigv4.uriescape(RESOURCE + "/.default");
 
       Answer res = fetchjson(
-          "POST", url, headers("content-type", "application/x-www-form-urlencoded"), form);
+          "POST", url, headers("content-type", "application/x-www-form-urlencoded"), form, refuse);
 
       Object got = dig(res.body, "access_token");
       if (200 != res.status || null == got || String.valueOf(got).isEmpty()) {
@@ -108,7 +118,7 @@ public final class Azuresecrets implements Provider {
         + "/metadata/identity/oauth2/token?api-version=2018-02-01&resource="
         + Sigv4.uriescape(RESOURCE);
 
-    Answer res = fetchjson("GET", imds, headers("Metadata", "true"), null);
+    Answer res = fetchjson("GET", imds, headers("Metadata", "true"), null, refuse);
 
     Object got = dig(res.body, "access_token");
     if (200 != res.status || null == got || String.valueOf(got).isEmpty()) {
@@ -142,7 +152,8 @@ public final class Azuresecrets implements Provider {
     String url = trimslash(vaulturl) + "/secrets/" + Sekreto.flatname(name, "-")
         + "?api-version=" + first(apiversion, "7.4");
 
-    Answer res = fetchjson("GET", url, headers("authorization", "Bearer " + livetoken), null);
+    Answer res = fetchjson(
+        "GET", url, headers("authorization", "Bearer " + livetoken), null, refuse);
 
     if (404 == res.status) {
       return null;

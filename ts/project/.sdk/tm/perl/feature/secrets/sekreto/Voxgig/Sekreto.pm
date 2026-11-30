@@ -1,5 +1,5 @@
 # VENDORED: @voxgig/sekreto 0.1.0 (perl/lib/Voxgig/Sekreto.pm)
-# Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+# Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 # License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 package Voxgig::Sekreto;
 
@@ -307,6 +307,10 @@ sub new {
         entries => [],
         docache => ( exists $opts->{cache} && !$opts->{cache} ) ? 0 : 1,
 
+        # Asked before every HTTP request a plugin sends; handed to every
+        # provider built from a spec.
+        refuse => $opts->{refuse},
+
         # A list, not a hash: the store a value came from stays attached,
         # and redaction order does not vary between runs.
         cache => [],
@@ -366,7 +370,8 @@ sub declare {
     # the spec; `activate` takes the instance live. Nothing is contacted by
     # either: a provider opens nothing until its first lookup.
     my $ok = eval {
-        $self->{host}->load( $ref, { options => $spec } );
+        my $options = defined $self->{refuse} ? { %$spec, refuse => $self->{refuse} } : $spec;
+        $self->{host}->load( $ref, { options => $options } );
         $self->{host}->activate($ref);
         1;
     };

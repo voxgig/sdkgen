@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (swift/plugins/Gcpsecrets.swift)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (swift/plugins/Gcpsecrets.swift)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // The `gcpsecrets` provider kind: GCP Secret Manager.
 //
@@ -33,6 +33,7 @@ public final class GcpsecretsProvider: Provider {
   private let token: String?
   private let addr: String?
   private let metadataaddr: String?
+  private let refuse: Refuse?
 
   private var livetoken: String?
   private var renewat: Double = Double.greatestFiniteMagnitude
@@ -41,12 +42,14 @@ public final class GcpsecretsProvider: Provider {
     project: String? = nil,
     token: String? = nil,
     addr: String? = nil,
-    metadataaddr: String? = nil
+    metadataaddr: String? = nil,
+    refuse: Refuse? = nil
   ) {
     self.project = project
     self.token = token
     self.addr = addr
     self.metadataaddr = metadataaddr
+    self.refuse = refuse
   }
 
   private func usemetadataaddr() -> String {
@@ -68,7 +71,7 @@ public final class GcpsecretsProvider: Provider {
     var headers = Ordered<String>()
     headers["Metadata-Flavor"] = "Google"
 
-    let res = try fetchjson("GET", url, headers)
+    let res = try fetchjson("GET", url, headers, nil, refuse)
 
     let got = res.body.dig("access_token").text
 
@@ -99,7 +102,7 @@ public final class GcpsecretsProvider: Provider {
     var headers = Ordered<String>()
     headers["authorization"] = "Bearer \(livetoken ?? "")"
 
-    let res = try fetchjson("GET", url, headers)
+    let res = try fetchjson("GET", url, headers, nil, refuse)
 
     if 404 == res.status { return nil }
 
@@ -125,5 +128,5 @@ public final class GcpsecretsProvider: Provider {
 public let gcpsecrets: Definition = providerplugin("gcpsecrets") { spec in
   GcpsecretsProvider(
     project: spec.project, token: spec.token, addr: spec.addr,
-    metadataaddr: spec.metadataaddr)
+    metadataaddr: spec.metadataaddr, refuse: spec.refuse)
 }

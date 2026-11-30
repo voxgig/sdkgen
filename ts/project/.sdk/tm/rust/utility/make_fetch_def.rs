@@ -28,6 +28,13 @@ pub fn make_fetch_def_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError>
     setp(&fetchdef, "url", Value::str(url));
     setp(&fetchdef, "method", Value::str(spec.borrow().method.clone()));
     setp(&fetchdef, "headers", spec.borrow().headers.clone());
+    {
+        let ctrl = ctx.ctrl.borrow().clone();
+        let signal = ctrl.borrow().signal.clone();
+        if let Value::Func(_) = signal {
+            setp(&fetchdef, "signal", signal);
+        }
+    }
 
     // A transport wrapper reads the record itself from ctx.transfer(); the
     // fetch definition names it, as a description.

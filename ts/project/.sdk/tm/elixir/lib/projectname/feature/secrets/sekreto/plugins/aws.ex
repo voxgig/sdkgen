@@ -1,5 +1,5 @@
-# VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (elixir/plugins/aws.ex)
-# Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+# VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (elixir/plugins/aws.ex)
+# Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 # License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 # AWS Secrets Manager and SSM Parameter Store, as sekreto plugins.
 #
@@ -125,7 +125,7 @@ defmodule Sekreto.Plugins.Aws do
         session: auth.session
       })
 
-    Httpjson.fetchjson("POST", url, extras ++ signed, payload)
+    Httpjson.fetchjson("POST", url, extras ++ signed, payload, Map.get(opts, :refuse))
   end
 
   @doc """
@@ -251,7 +251,8 @@ defmodule Sekreto.Plugins.Aws do
       keyid: spec.keyid,
       secret: spec.secret,
       session: spec.session,
-      addr: spec.addr
+      addr: spec.addr,
+      refuse: spec.refuse
     }
   end
 end

@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (swift/src/Sekreto.swift)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (swift/src/Sekreto.swift)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // sekreto: one interface for secrets, wherever they live.
 //
@@ -416,6 +416,7 @@ public final class Sekreto: CustomStringConvertible {
   private var seen: [String] = []
 
   private let docache: Bool
+  private let refuse: Refuse?
 
   /// A chain of declarative specs, built through the plugin host.
   ///
@@ -458,9 +459,11 @@ public final class Sekreto: CustomStringConvertible {
   public init(
     chain: [ChainItem],
     plugins: [Definition] = [],
-    cache docache: Bool = true
+    cache docache: Bool = true,
+    refuse: Refuse? = nil
   ) throws {
     self.docache = docache
+    self.refuse = refuse
 
     do {
       self.catalog = try makeCatalog(BUILTINS + plugins)
@@ -485,9 +488,11 @@ public final class Sekreto: CustomStringConvertible {
   public init(
     specs: [ProviderSpec] = [],
     plugins: [Definition] = [],
-    cache docache: Bool = true
+    cache docache: Bool = true,
+    refuse: Refuse? = nil
   ) throws {
     self.docache = docache
+    self.refuse = refuse
 
     // Built-ins first, then the plugins, into one catalog: a plugin that
     // names a built-in kind replaces it, which is how a host substitutes
@@ -515,6 +520,7 @@ public final class Sekreto: CustomStringConvertible {
     cache docache: Bool = true
   ) {
     self.docache = docache
+    self.refuse = nil
 
     // The built-ins, as in every other Sekreto: this chain cannot use them
     // - it holds providers, not specs - but `catalog` reads the same either
@@ -555,7 +561,9 @@ public final class Sekreto: CustomStringConvertible {
       let wanted =
         store == spec.kind ? spec.kind : try Refs.formatRef(.str(spec.kind), .str(store))
 
-      var declaration: [String: Value] = ["options": optionsof(spec)]
+      var given = spec
+      if nil != refuse { given.refuse = refuse }
+      var declaration: [String: Value] = ["options": optionsof(given)]
 
       if nil != (try host.instance(.str(wanted))) {
         declaration["definition"] = .str(spec.kind)
@@ -749,7 +757,8 @@ func sekretoredact(_ text: String, _ values: [String]) -> String {
 public func makesekreto(
   _ specs: [ProviderSpec],
   plugins: [Definition] = [],
-  cache: Bool = true
+  cache: Bool = true,
+  refuse: Refuse? = nil
 ) throws -> Sekreto {
-  return try Sekreto(specs: specs, plugins: plugins, cache: cache)
+  return try Sekreto(specs: specs, plugins: plugins, cache: cache, refuse: refuse)
 }

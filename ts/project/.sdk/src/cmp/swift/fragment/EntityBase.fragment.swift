@@ -124,6 +124,14 @@ open class ProjectNameEntityBase: Entity {
       return try utility.makeError(ctx, refused)
     }
 
+    var predone = false
+    // A refusal or a failed step left before PreDone.
+    defer {
+      if !predone {
+        utility.featureHook(ctx, "PreDone")
+      }
+    }
+
     // #PrePoint-Hook
 
     do {
@@ -169,6 +177,7 @@ open class ProjectNameEntityBase: Entity {
       return try utility.makeError(ctx, error)
     }
 
+    predone = true
     // #PreDone-Hook
 
     postDone()

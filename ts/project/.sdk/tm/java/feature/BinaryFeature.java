@@ -13,7 +13,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
 import java.util.function.BiConsumer;
-import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -22,6 +21,7 @@ import JAVAPACKAGE.core.BinaryDelegate;
 import JAVAPACKAGE.core.BinarySourceBase;
 import JAVAPACKAGE.core.Config;
 import JAVAPACKAGE.core.Context;
+import JAVAPACKAGE.core.Control;
 import JAVAPACKAGE.core.Response;
 import JAVAPACKAGE.core.Schema;
 import JAVAPACKAGE.core.SdkError;
@@ -646,7 +646,7 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
         : ((Digests) this.plugins.get("digest")).hasher(expect.digest()[0]);
     InputStream body = bodyOf(response);
     Tick tick = (Tick) transfer.get("tick");
-    BooleanSupplier signal = ctx.ctrl == null ? null : ctx.ctrl.signal;
+    Control ctrl = ctx.ctrl;
     transfer.put("attempt", ((Number) transfer.get("attempt")).intValue() + 1);
     transfer.put("count", 0L);
 
@@ -686,7 +686,7 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
           hasher.update(buf, off, n);
         }
         tick.accept(false);
-        if (signal != null && signal.getAsBoolean()) {
+        if (ctrl != null && ctrl.cancelled()) {
           fail(ctx.makeError("request_aborted", "The request was cancelled."));
         }
         return n;

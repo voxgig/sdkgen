@@ -47,3 +47,6 @@ main: kit: target: zig: publish: {
 main: kit: target: zig: feature: {
   trim: false
 }
+
+
+main: kit: target: zig: make: unix: ['clean', 'test']

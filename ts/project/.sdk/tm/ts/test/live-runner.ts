@@ -200,7 +200,10 @@ function liveSummary(report: LiveReport): string {
       (result.reason ? ' (' + result.reason + ')' : '')).join('; ')
 }
 
-function createLiveTransport(timeoutMs = 30000) {
+const timedOut = () => new DOMException('The operation was aborted due to timeout', 'TimeoutError')
+
+// timeoutMs bounds the wait for headers; bodyMs, from then, the body's arrival.
+function createLiveTransport(timeoutMs = 30000, bodyMs = 300000) {
   let context: LiveContext | undefined
   const requests: LiveContext['requests'] = []
   const nativeFetch = globalThis.fetch
@@ -224,9 +227,17 @@ function createLiveTransport(timeoutMs = 30000) {
       context?.requests.push(request)
       context?.attempted()
       if (!context) console.log('LIVE REQUEST ' + JSON.stringify(request))
-      const timeout = AbortSignal.timeout(timeoutMs)
-      const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout
-      const response = await nativeFetch(input, { ...init, signal })
+      const control = new AbortController()
+      const signal = init?.signal ? AbortSignal.any([init.signal, control.signal]) : control.signal
+      const waiting = setTimeout(() => control.abort(timedOut()), timeoutMs)
+      let response: Response
+      try {
+        response = await nativeFetch(input, { ...init, signal })
+      }
+      finally {
+        clearTimeout(waiting)
+      }
+      setTimeout(() => control.abort(timedOut()), bodyMs).unref()
       request.status = response.status
       const type = response.headers.get('content-type')
       if (type) request.type = type.split(';')[0].trim()

@@ -85,6 +85,29 @@ function resolveAuthName(model: any): string {
 }
 
 
+// The definition's scheme the client's credential placement meets: the primary,
+// else the first lone alternative, preferring one whose prefix also matches.
+function resolveAuthScheme(model: any): string | undefined {
+  const security = getModelPath(model, `main.${KIT}.info.security`,
+    { only_active: false, required: false })
+  if (null == security) return undefined
+
+  const where = resolveAuthIn(model)
+  const name = resolveAuthName(model)
+  const prefix = resolveAuthPrefix(model).toLowerCase()
+  const same = (a: string, b: string) => 'header' === where ?
+    a.toLowerCase() === b.toLowerCase() : a === b
+  const candidates = [security, ...(Array.isArray(security.alternatives) ?
+    security.alternatives.filter((set: any) => Array.isArray(set) && 1 === set.length)
+      .map((set: any) => set[0]) : [])]
+    .filter((c: any) => null != c && 'string' === typeof c.scheme)
+  const met = candidates.filter((c: any) =>
+    String(c.in || 'header').toLowerCase() === where && same(String(c.name || 'Authorization'), name))
+  const chosen = met.find((c: any) => String(c.prefix || '').toLowerCase() === prefix) ?? met[0]
+  return (chosen ?? security).scheme
+}
+
+
 // Where the client sends the API key, when that is not the Authorization header.
 function credentialPlacement(model: any): string {
   if (!isAuthActive(model)) return ''
@@ -174,6 +197,7 @@ export {
   resolveAuthPrefix,
   resolveAuthIn,
   resolveAuthName,
+  resolveAuthScheme,
   credentialPlacement,
   isAuthSuppressed,
   resolveAuthExchange,

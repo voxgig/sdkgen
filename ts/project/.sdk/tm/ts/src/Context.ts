@@ -20,7 +20,6 @@ class Context {
   // Store the output of each operation step.
   out: Record<string, any> = {}
 
-  // Store for the current operation.
   current: WeakMap<String, any> = new WeakMap()
 
   // Set by makeError as it fires PreUnexpected, which fires once per operation.
@@ -39,6 +38,9 @@ class Context {
   config: Record<string, any>
   entopts: Record<string, any>
   options: Record<string, any>
+
+  // The clean registry, which holds every registered credential in plain form.
+  cleancfg?: any
 
   opmap: Record<string, Operation>
 
@@ -80,6 +82,7 @@ class Context {
     this.config = getprop(ctxmap, 'config', getprop(basectx, 'config'))
     this.entopts = getprop(ctxmap, 'entopts', getprop(basectx, 'entopts'))
     this.options = getprop(ctxmap, 'options', getprop(basectx, 'options'))
+    this.cleancfg = getprop(ctxmap, 'cleancfg', getprop(basectx, 'cleancfg'))
 
     this.entity = getprop(ctxmap, 'entity', getprop(basectx, 'entity'))
     this.shared = getprop(ctxmap, 'shared', getprop(basectx, 'shared'))

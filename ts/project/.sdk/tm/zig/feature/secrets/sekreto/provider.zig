@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (zig/src/provider.zig)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (zig/src/provider.zig)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 //! What a provider is, what its declarative form looks like, and how a
 //! provider kind becomes a voxgig/plugin definition.
@@ -50,6 +50,16 @@ pub const Inst = plugin.host.Inst;
 pub const Config = struct {
     io: std.Io,
     env: *const std.process.Environ.Map,
+    /// Set from `Options.refuse` for every provider a Sekreto builds.
+    refuse: ?Refuse = null,
+};
+
+/// Asked before each HTTP request a plugin sends, with the method and the
+/// full URL: null lets it go, and a message refuses it - the lookup
+/// answers that message before anything is opened. `ctx` is the caller's.
+pub const Refuse = struct {
+    ctx: ?*anyopaque = null,
+    ask: *const fn (ctx: ?*anyopaque, alloc: Allocator, method: []const u8, url: []const u8) Allocator.Error!?[]const u8,
 };
 
 /// One literal secret, for the `memory` provider. A list rather than a map

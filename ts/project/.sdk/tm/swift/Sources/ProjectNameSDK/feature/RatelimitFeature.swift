@@ -10,6 +10,7 @@ import Foundation
 public final class RatelimitFeature: BaseFeature {
   private var client: ProjectNameSDK?
   private var options: VMap?
+  private let lock = NSLock()
   private var tokens: Double = 0
   private var last: Int64 = 0
 
@@ -41,35 +42,35 @@ public final class RatelimitFeature: BaseFeature {
     let inner = ctx.utility!.fetcher!
 
     ctx.utility!.fetcher = { ctx2, url, fetchdef in
-      self.acquire()
+      if fwait(self.options, fetchdef, self.reserve()) {
+        throw ctx2.makeError("request_aborted", "request aborted")
+      }
       return try inner(ctx2, url, fetchdef)
     }
   }
 
-  private func acquire() {
+  // Refill, then reserve this call's token before any wait, under the lock:
+  // a negative count is the calls already queued, so overlapping calls pace
+  // in turn.
+  private func reserve() -> Int {
     let rate = foptNum(options, "rate", 5)
     let burst = foptNum(options, "burst", rate)
 
-    // Refill according to elapsed time.
+    lock.lock()
+    defer { lock.unlock() }
+
     let now = foptNow(options)()
     let elapsed = now - last
     last = now
-    tokens = min(burst, tokens + (Double(elapsed) / 1000.0) * rate)
+    tokens = min(burst, tokens + (Double(elapsed) / 1000.0) * rate) - 1
 
-    if tokens >= 1 {
-      tokens -= 1
-      return
+    if tokens >= 0 {
+      return 0
     }
 
-    // Not enough tokens: wait for one to accrue, then consume it.
-    let needed = 1 - tokens
-    let wait = Int(ceil((needed / rate) * 1000))
+    let wait = Int(ceil((-tokens / rate) * 1000))
     track(wait)
-    if wait > 0 {
-      foptSleep(options)(wait)
-    }
-    last = foptNow(options)()
-    tokens = 0
+    return wait
   }
 
   private func track(_ wait: Int) {

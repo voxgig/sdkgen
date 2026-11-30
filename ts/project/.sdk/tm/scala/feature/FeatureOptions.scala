@@ -55,6 +55,36 @@ object FeatureOptions {
     }
   }
 
+  // The caller's cancellation, carried to the transport as fetchdef "signal".
+  def fsignal(fetchdef: JMap[String, Object]): java.util.concurrent.Future[_] =
+    if (fetchdef == null) null
+    else fetchdef.get("signal") match { case f: java.util.concurrent.Future[_] => f; case _ => null }
+
+  def fcancelled(fetchdef: JMap[String, Object]): Boolean = {
+    val signal = fsignal(fetchdef)
+    signal != null && signal.isDone
+  }
+
+  // Sleeps as foptSleep does, ending at once when the signal is done; true
+  // when it is. An injected sleep is checked before and after.
+  def fwait(options: JMap[String, Object], fetchdef: JMap[String, Object], ms: Int): Boolean = {
+    val signal = fsignal(fetchdef)
+    if (signal != null && signal.isDone) return true
+    if (ms <= 0) return false
+    val injected = options != null && options.get("sleep").isInstanceOf[IntConsumer]
+    if (signal == null || injected) foptSleep(options).accept(ms)
+    else {
+      try signal.get(ms.toLong, java.util.concurrent.TimeUnit.MILLISECONDS)
+      catch {
+        case _: java.util.concurrent.TimeoutException =>
+        case _: java.util.concurrent.ExecutionException =>
+        case _: java.util.concurrent.CancellationException =>
+        case _: InterruptedException => Thread.currentThread().interrupt()
+      }
+    }
+    signal != null && signal.isDone
+  }
+
   // Injectable clock (option "now": LongSupplier of ms), defaulting to the
   // wall clock.
   def foptNow(options: JMap[String, Object]): LongSupplier = {

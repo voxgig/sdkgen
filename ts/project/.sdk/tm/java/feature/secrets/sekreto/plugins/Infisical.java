@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (java/plugins/com/voxgig/sekreto/plugins/Infisical.java)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (java/plugins/com/voxgig/sekreto/plugins/Infisical.java)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // Infisical, as a voxgig/plugin definition.
 //
@@ -21,6 +21,7 @@ import static JAVAPACKAGE.feature.secrets.sekreto.plugins.Httpjson.trimslash;
 
 import JAVAPACKAGE.feature.secrets.sekreto.Json;
 import JAVAPACKAGE.feature.secrets.sekreto.Provider;
+import JAVAPACKAGE.feature.secrets.sekreto.Refuse;
 import JAVAPACKAGE.feature.secrets.sekreto.Sekreto;
 import JAVAPACKAGE.feature.secrets.sekreto.Sekreto.SekretoError;
 import JAVAPACKAGE.feature.secrets.sekreto.Support;
@@ -45,7 +46,7 @@ public final class Infisical implements Provider {
           Support.text(spec.get("addr")), Support.text(spec.get("token")),
           Support.text(spec.get("clientid")), Support.text(spec.get("clientsecret")),
           Support.text(spec.get("project")), Support.text(spec.get("environment")),
-          Support.text(spec.get("path"))));
+          Support.text(spec.get("path"))).refuse(Support.refuse(spec.get("refuse"))));
   private final String addr;
   private final String token;
   private final String clientid;
@@ -53,6 +54,14 @@ public final class Infisical implements Provider {
   private final String project;
   private final String environment;
   private final String path;
+
+  private Refuse refuse;
+
+  /** Asked before every request this provider sends; see {@link Refuse}. */
+  public Infisical refuse(Refuse refuse) {
+    this.refuse = refuse;
+    return this;
+  }
 
   // A configured token is kept forever; a universal-auth token carries
   // expiresIn and is renewed shortly before it runs out.
@@ -85,7 +94,7 @@ public final class Infisical implements Provider {
     body.put("clientSecret", clientsecret);
 
     Answer res = fetchjson("POST", useaddr + "/api/v1/auth/universal-auth/login",
-        headers("content-type", "application/json"), Json.stringify(body));
+        headers("content-type", "application/json"), Json.stringify(body), refuse);
 
     Object got = dig(res.body, "accessToken");
     if (200 != res.status || null == got || String.valueOf(got).isEmpty()) {
@@ -117,7 +126,8 @@ public final class Infisical implements Provider {
         + "&environment=" + Sigv4.uriescape(useenvironment)
         + "&secretPath=" + Sigv4.uriescape(first(path, "/"));
 
-    Answer res = fetchjson("GET", url, headers("authorization", "Bearer " + livetoken), null);
+    Answer res = fetchjson(
+        "GET", url, headers("authorization", "Bearer " + livetoken), null, refuse);
 
     if (404 == res.status) {
       return null;

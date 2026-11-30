@@ -20,7 +20,10 @@ sub new {
     transfer  => $opts->{transfer},
     # Called as a binary transfer moves, at most every 100 ms and once at the end.
     progress  => $opts->{progress},
+    # Cancels the request: a code ref of no arguments, true once cancelled.
     signal    => $opts->{signal},
+    # One of the point's declared response types, sent as Accept.
+    accept    => $opts->{accept},
   }, $class;
 }
 

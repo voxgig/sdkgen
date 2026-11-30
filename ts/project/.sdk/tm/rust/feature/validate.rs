@@ -280,13 +280,15 @@ fn errmsg(v: &Value) -> String {
 
 // The `onInvalid` callback, if the options carry one. Held as a struct
 // `Value::Func`, which is the only function shape an option map can hold in
-// this port; it is called with the report as its value argument and its
-// return is discarded.
+// this port; it is called with the report as its value argument, and its
+// return and any panic are discarded.
 fn report_invalid(options: &Value, report: &Value) {
     let cb = getp(options, "onInvalid");
     if let Value::Func(f) = cb {
         let inj = crate::utility::voxgigstruct::Injection::from_def(None);
-        let _ = f(&inj, report, "", &Value::empty_map());
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            f(&inj, report, "", &Value::empty_map())
+        }));
     }
 }
 

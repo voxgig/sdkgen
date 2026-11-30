@@ -45,6 +45,7 @@ func resultBodyUtil(_ ctx: Context) -> Result {
     if let jf = response?.jsonFunc, let resp = response, !isNil(resp.body) {
       result.body = jf()
     }
+    if let text = response?.body.asString { result.text = text }
     if let resp = response, resp.unreadable {
       let sent: Value = ctx.spec == nil ? .noval : .map(ctx.spec!.headers)
       result.err = Response.unreadableBody(
@@ -145,9 +146,8 @@ func transformResponseUtil(_ ctx: Context) -> Value {
 // stays raw, so a hook can still read the header it must add to. See
 // docs/explanation/secret-redaction.md.
 
-// The derived clean block, MUTABLE after makeOptions since features register
-// values later. Carried as a native object under options.__derived__.clean,
-// which JSON.stringify prints as "<function>" rather than as the registry.
+// The clean registry, MUTABLE after makeOptions since features register
+// values later. Held on the context beside the options, never in them.
 // Nested in Utility, whose registry it is, so no entity type can collide
 // with it.
 extension Utility {
@@ -258,10 +258,10 @@ func makeCleanConfig(_ cleanopts: Value) -> Utility.CleanConfig {
   return cfg
 }
 
-// A context without options (makeError accepts a bare one) still masks by
+// A context without a registry (makeError accepts a bare one) still masks by
 // the schema defaults.
 func cleanConfigOf(_ ctx: Context) -> Utility.CleanConfig {
-  if let cfg = gpath(ctx.options, "__derived__", "clean").asNative as? Utility.CleanConfig {
+  if let cfg = ctx.cleancfg {
     return cfg
   }
   return makeCleanConfig(gp(SdkSchema.optspec, "clean"))
@@ -386,7 +386,7 @@ private func cleanBinaryBodiesOf(
     let type = Response.headerValue(response.headers, "content-type")
     if Response.isBinary(ctx.point, type) {
       bodies.append(Utility.CleanBinaryBody(
-        live: known([response.body]), media: type.isEmpty ? nil : type, sized: false))
+        live: known([response.body, ctx.result?.text.map { Value.string($0) } ?? .noval]), media: type.isEmpty ? nil : type, sized: false))
     }
   }
 

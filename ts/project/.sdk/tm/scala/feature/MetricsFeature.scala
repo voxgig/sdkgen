@@ -14,6 +14,17 @@ class MetricsBucket {
   var maxMs: Long = 0
   // `{ read, written }`, from the first file transfer recorded here; null before.
   var bytes: JMap[String, Object] = null
+
+  def record(): JMap[String, Object] = {
+    val out = new LinkedHashMap[String, Object]()
+    out.put("count", java.lang.Integer.valueOf(count))
+    out.put("ok", java.lang.Integer.valueOf(ok))
+    out.put("err", java.lang.Integer.valueOf(err))
+    out.put("totalMs", java.lang.Long.valueOf(totalMs))
+    out.put("maxMs", java.lang.Long.valueOf(maxMs))
+    if (bytes != null) out.put("bytes", new LinkedHashMap[String, Object](bytes))
+    out
+  }
 }
 
 // Statistics capture. Records per-operation counters and latency for every
@@ -100,6 +111,26 @@ class MetricsFeature extends BaseFeature("metrics", "0.0.1", true) {
         bucket.bytes.put(way, java.lang.Long.valueOf(
           bucket.bytes.get(way).asInstanceOf[java.lang.Long].longValue + moved._3))
       }
+    }
+
+    this.options.get("sink") match {
+      case c: java.util.function.Consumer[_] =>
+        val ops = new LinkedHashMap[String, Object]()
+        this.ops.forEach((k, b) => ops.put(k, b.record()))
+        val raw = new LinkedHashMap[String, Object]()
+        raw.put("total", this.total.record())
+        raw.put("ops", ops)
+        val cleaned =
+          if (ctx.utility == null || ctx.utility.clean == null) null
+          else Helpers.toMapAny(ctx.utility.clean(ctx, raw))
+        // A failing sink never changes the operation's outcome.
+        try {
+          c.asInstanceOf[java.util.function.Consumer[JMap[String, Object]]]
+            .accept(if (cleaned == null) raw else cleaned)
+        } catch {
+          case _: Exception =>
+        }
+      case _ =>
     }
   }
 

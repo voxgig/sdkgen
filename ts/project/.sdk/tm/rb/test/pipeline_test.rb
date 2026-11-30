@@ -26,7 +26,7 @@ class PipelineTest < Minitest::Test
     end
 
     def options_map
-      out = VoxgigStruct.clone(@options)
+      out = ProjectNameStruct.clone(@options)
       out.is_a?(Hash) ? out : {}
     end
   end

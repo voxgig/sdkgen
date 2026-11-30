@@ -15,7 +15,6 @@ public class TelemetryFeature : BaseFeature
 {
     private ProjectNameSDK? _client;
     private Dictionary<string, object?>? _options;
-    private int _seq;
 
     // Activity tracking (mirrors the ts client._telemetry record).
     public List<Dictionary<string, object?>> Spans = new();
@@ -35,7 +34,6 @@ public class TelemetryFeature : BaseFeature
         _client = ctx.Client;
         _options = options;
         Active = FoptBool(options, "active", false);
-        _seq = 0;
     }
 
     public override void PrePoint(Context ctx)
@@ -125,7 +123,14 @@ public class TelemetryFeature : BaseFeature
 
         if (Opt(_options, "exporter") is Action<Dictionary<string, object?>> exporter)
         {
-            exporter(finished);
+            // A failing exporter never changes the operation's outcome.
+            try
+            {
+                exporter(finished);
+            }
+            catch (System.Exception)
+            {
+            }
         }
     }
 
@@ -135,14 +140,18 @@ public class TelemetryFeature : BaseFeature
         {
             return idgen(kind);
         }
-        // Deterministic-ish sequential id; unique within a client instance.
-        _seq++;
-        var n = _seq.ToString("x4");
-        var prefix = kind == "trace" ? "t" : "s";
-        while (n.Length < 16)
+        return RandomHex(kind == "trace" ? 16 : 8);
+    }
+
+    // W3C trace context: lowercase hex from the platform's random source, never all zeros.
+    private static string RandomHex(int bytes)
+    {
+        var buf = new byte[bytes];
+        do
         {
-            n += "0";
+            System.Security.Cryptography.RandomNumberGenerator.Fill(buf);
         }
-        return prefix + n;
+        while (Array.TrueForAll(buf, (b) => b == 0));
+        return Convert.ToHexString(buf).ToLowerInvariant();
     }
 }

@@ -24,6 +24,10 @@ public static partial class SdkUtility
             {
                 result.Body = response.JsonFunc();
             }
+            if (response?.Body is string text)
+            {
+                result.Text = text;
+            }
             if (response is { Unreadable: true })
             {
                 result.Err = Response.UnreadableBody(ctx, result.Status, result.Headers,

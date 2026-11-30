@@ -281,10 +281,10 @@ func timedTransfer(ctx *core.Context, fetchdef map[string]any,
 	}
 
 	parent := context.Background()
-	if given, ok := fetchdef["context"].(context.Context); ok && nil != given {
+	if given, ok := fetchdef["signal"].(context.Context); ok && nil != given {
 		parent = given
-	} else if nil != ctx.Ctrl && nil != ctx.Ctrl.Context {
-		parent = ctx.Ctrl.Context
+	} else if nil != ctx.Ctrl && nil != ctx.Ctrl.Signal {
+		parent = ctx.Ctrl.Signal
 	}
 	cctx, cancel := context.WithCancel(parent)
 	t := &transferTimer{ctx: ctx, connect: connect, idle: idle, lapse: make(chan struct{}), cancel: cancel}
@@ -297,7 +297,7 @@ func timedTransfer(ctx *core.Context, fetchdef map[string]any,
 	for k, v := range fetchdef {
 		def[k] = v
 	}
-	def["context"] = cctx
+	def["signal"] = cctx
 	def["timed"] = true
 	if body, ok := def["body"].(io.Reader); ok {
 		def["body"] = &tickingReader{inner: body, timer: t}

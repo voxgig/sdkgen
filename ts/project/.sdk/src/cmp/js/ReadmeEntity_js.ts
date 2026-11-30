@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, canonToType, entityIdField, safeVarName, exampleVarName, jsKey, entityOps, listMatchArg, matchExampleItems, requestExampleItems, fact, entitySlots, ReadmeEntityFiles } from '@voxgig/sdkgen'
+import { cmp, each, Content, canonToType, entityIdField, safeVarName, exampleVarName, jsKey, entityOps, listMatchArg, matchExampleItems, requestExampleItems, fact, entitySlots, ReadmeEntityFiles, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -124,7 +124,7 @@ const ${eVar} = await client.${entity.Name}().load(${loadArg})
       Content(`#### Example: List
 
 \`\`\`js
-const ${eVar}s = await client.${entity.Name}().list(${listMatchArg('js', entity)})
+const ${entityListVar(eVar, 'js')} = await client.${entity.Name}().list(${listMatchArg('js', entity)})
 \`\`\`
 
 `)

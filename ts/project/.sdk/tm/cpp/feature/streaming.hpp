@@ -37,8 +37,9 @@ public:
 
   void preResult(CtxPtr ctx) override {
     if (!active || !streamable(ctx)) return;
+    // A failed result keeps no stream, so the entity's stream raises its error.
     ResultPtr result = ctx->result;
-    if (!result) return;
+    if (!result || result->err) return;
 
     result->streaming = true;
     result->stream = [this, result]() -> std::vector<Value> {

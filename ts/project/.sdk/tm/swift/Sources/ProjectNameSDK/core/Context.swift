@@ -24,6 +24,8 @@ public final class Context {
   public var config: VMap?
   public var entopts: VMap?
   public var options: VMap?
+  // The clean registry, beside the options rather than in them.
+  public var cleancfg: Utility.CleanConfig?
   public var opmap: [String: Operation] = [:]
   public var response: Response?
   public var result: Result?
@@ -59,10 +61,11 @@ public final class Context {
       if let t = cm.entries["throw"]?.asBool { ctrl.throwErr = t }
       if let e = cm.entries["explain"]?.asMap { ctrl.explain = e }
       if let a = cm.entries["actor"]?.asString { ctrl.actor = a }
+      if let s = cm.entries["signal"]?.asNative as? () -> Bool { ctrl.signal = s }
       if let p = cm.entries["paging"]?.asMap { ctrl.paging = p }
       if let tr = cm.entries["transfer"]?.asMap { ctrl.transfer = tr }
       if let pg = cm.entries["progress"]?.asNative as? ((VMap) -> Void) { ctrl.progress = pg }
-      if let sg = cm.entries["signal"]?.asNative as? (() -> Bool) { ctrl.signal = sg }
+      if let a = cm.entries["accept"]?.asString { ctrl.accept = a }
     } else if let b = basectx, ctxProp(ctxmap, "opname") == nil {
       ctrl = b.ctrl
     }
@@ -87,6 +90,7 @@ public final class Context {
     // Options
     if let om = ctxProp(ctxmap, "options") as? VMap { options = om }
     if options == nil, let b = basectx { options = b.options }
+    cleancfg = (ctxProp(ctxmap, "cleancfg") as? Utility.CleanConfig) ?? basectx?.cleancfg
 
     // Entity
     if let ent = ctxProp(ctxmap, "entity") as? Entity { entity = ent }

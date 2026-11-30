@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, envName, canonKey, canonScalarKey, opRequestShape, entityIdField, entityOps, matchExampleItems, requiredItems, requestExampleItems, sendsId, fact, seriesList } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, envName, canonKey, canonScalarKey, opRequestShape, entityIdField, entityOps, matchExampleItems, requiredItems, requestExampleItems, sendsId, fact, seriesList, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -85,8 +85,8 @@ it. \`asEntity().data(null)\` reads an entity's record.
 
 \`\`\`zig
 switch (client.${method}(h.vnull()).list(${zigListMatch(exampleEntity)}, h.vnull())) {
-    .ok => |${eVar}s| {
-        for (${eVar}s) |${eVar}| {
+    .ok => |${entityListVar(eVar, 'zig')}| {
+        for (${entityListVar(eVar, 'zig')}) |${eVar}| {
             std.debug.print("{s}\\n", .{h.stringify(${eVar}.asEntity().data(null))});
         }
     },

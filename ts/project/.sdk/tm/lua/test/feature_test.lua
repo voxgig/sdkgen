@@ -156,9 +156,8 @@ local function make_client(spec)
       entity = over.entity,
       reqdata = over.reqdata or {},
       reqmatch = over.reqmatch or {},
-      -- The client options a pipeline context reads: the clean registry
-      -- make_options fills lives under them.
-      options = spec.options,
+      -- The clean registry make_options builds, beside the options.
+      cleancfg = spec.cleancfg,
     }
     function ctx:make_error(code, msg)
       return make_err(code, msg)
@@ -331,6 +330,7 @@ local function make_client(spec)
         method = ctx.spec.method,
         headers = ctx.spec.headers,
         body = ctx.spec.body,
+        signal = ctx.ctrl.signal,
       }
       response, rerr = utility.fetcher(ctx, fetchdef.url, fetchdef)
     end
@@ -572,6 +572,52 @@ describe("feature", function()
   -- Lua transports are synchronous: the timeout feature applies a
   -- wall-clock deadline after the attempt rather than racing it, so the
   -- shared virtual clock stands in for elapsed transport time.
+  -- A signal answering true soon after the call starts ends each wait at once,
+  -- and the call fails as request_aborted. The waits spin on os.clock, so the
+  -- signal does.
+  describe("cancel", function()
+
+    local function cancelling()
+      local finish = os.clock() + 0.05
+      return { signal = function() return os.clock() >= finish end }
+    end
+
+    local function assert_aborted(res, started)
+      assert.is_false(res.ok)
+      assert.are.equal("request_aborted", res.error.code)
+      assert.is_true(os.clock() - started < 5)
+    end
+
+    if has_feature("retry") then it("a cancel ends the retry backoff", function()
+      local rec = recording_server(function() return make_response(503) end)
+      local h = make_client({ features = {
+        { name = "retry", options = {
+          retries = 3, minDelay = 20000, maxDelay = 20000, jitter = false } },
+      }, server = rec.server })
+      local started = os.clock()
+      assert_aborted(h.op({ op = "load", ctrl = cancelling() }), started)
+      assert.are.equal(1, #rec.calls)
+    end) end
+
+    if has_feature("netsim") then it("a cancel ends the netsim latency", function()
+      local h = make_client({ features = {
+        { name = "netsim", options = { latency = 20000 } },
+      } })
+      local started = os.clock()
+      assert_aborted(h.op({ op = "load", ctrl = cancelling() }), started)
+    end) end
+
+    if has_feature("ratelimit") then it("a cancel ends the ratelimit wait", function()
+      local h = make_client({ features = {
+        { name = "ratelimit", options = { rate = 0.05, burst = 1 } },
+      } })
+      assert.is_true(h.op({ op = "load" }).ok)
+      local started = os.clock()
+      assert_aborted(h.op({ op = "load", ctrl = cancelling() }), started)
+    end) end
+
+  end)
+
   if has_feature("timeout") then describe("timeout", function()
 
     if has_feature("netsim") then it("a slow request times out", function()
@@ -732,6 +778,87 @@ describe("feature", function()
       }, server = rec.server })
       h.op({ op = "load", path = "/x" })
       h.op({ op = "load", path = "/x" })
+      assert.are.equal(2, #rec.calls)
+    end)
+
+    -- The reference vectors of the SipHash paper: key 00..0f, message 00..len-1.
+    it("matches the SipHash reference vectors", function()
+      local CacheFeature = require("feature.cache_feature")
+      local bytes = {}
+      for i = 0, 63 do bytes[#bytes + 1] = string.char(i) end
+      local msg = table.concat(bytes)
+      local key = string.sub(msg, 1, 16)
+      for _, v in ipairs({
+        { 0, "726fdb47dd0e0e31" },
+        { 1, "74f839c593dc67fd" },
+        { 2, "0d6c8009d9a94f5a" },
+        { 3, "85676696d7fb7e2d" },
+        { 4, "cf2794e0277187b7" },
+        { 5, "18765564cd99a68d" },
+        { 6, "cbc9466e58fee3ce" },
+        { 7, "ab0200f58b01d137" },
+        { 8, "93f5f5799a932462" },
+        { 15, "a129ca6149be45e5" },
+        { 16, "3f2acc7f57c29bdb" },
+        { 63, "958a324ceb064572" },
+      }) do
+        assert.are.equal(v[2], string.format("%016x", CacheFeature._siphash24(key, string.sub(msg, 1, v[1]))))
+      end
+    end)
+
+    it("keys on the request headers", function()
+      local rec = recording_server()
+      local h = make_client({ features = {
+        { name = "cache", options = { ttl = 10000 } },
+      }, server = rec.server })
+      h.op({ op = "load", path = "/w/1", headers = { ["x-tenant"] = "tenant-a" } })
+      h.op({ op = "load", path = "/w/1", headers = { ["X-Tenant"] = "tenant-b" } })
+      assert.are.equal(2, #rec.calls)
+      h.op({ op = "load", path = "/w/1", headers = { ["x-tenant"] = "tenant-b" } })
+      assert.are.equal(2, #rec.calls)
+    end)
+
+    it("drops a write's collection", function()
+      local rec = recording_server()
+      local h = make_client({ features = {
+        { name = "cache", options = { ttl = 10000 } },
+      }, server = rec.server })
+      local paths = { "/w/1", "/w", "/w/1/part", "/other/1", "/w/2" }
+      for _, p in ipairs(paths) do h.op({ op = "load", path = p }) end
+      h.op({ op = "update", method = "PUT", path = "/w/1" })
+      for _, p in ipairs(paths) do h.op({ op = "load", path = p }) end
+      assert.are.equal(9, #rec.calls)
+      assert.are.equal(2, h.client._cache.hit)
+    end)
+
+    it("does not store what Cache-Control forbids", function()
+      for _, control in ipairs({ "no-store", "private", "No-Cache", "max-age=60, private" }) do
+        local rec = recording_server(function()
+          return make_response(200, { ok = true }, { ["Cache-Control"] = control })
+        end)
+        local h = make_client({ features = {
+          { name = "cache", options = { ttl = 10000 } },
+        }, server = rec.server })
+        h.op({ op = "load", path = "/w" })
+        h.op({ op = "load", path = "/w" })
+        assert.are.equal(2, #rec.calls, control)
+      end
+    end)
+
+    it("caps the ttl by max-age", function()
+      local clock = make_clock()
+      local rec = recording_server(function()
+        return make_response(200, { ok = true }, { ["cache-control"] = "max-age=1" })
+      end)
+      local h = make_client({ features = {
+        { name = "cache", options = { ttl = 10000, now = clock.now } },
+      }, server = rec.server })
+      h.op({ op = "load", path = "/w" })
+      clock.advance(500)
+      h.op({ op = "load", path = "/w" })
+      assert.are.equal(1, #rec.calls)
+      clock.advance(600)
+      h.op({ op = "load", path = "/w" })
       assert.are.equal(2, #rec.calls)
     end)
   end) end
@@ -925,7 +1052,11 @@ describe("feature", function()
     it("default id generation and no exporter", function()
       local h = make_client({ features = { { name = "telemetry" } } })
       h.op({ op = "load" })
-      assert.is_truthy(string.match(h.client._telemetry.spans[1].traceId, "^t"))
+      local span = h.client._telemetry.spans[1]
+      assert.is_truthy(string.match(span.traceId, "^" .. string.rep("[0-9a-f]", 32) .. "$"))
+      assert.is_truthy(string.match(span.traceId, "[^0]"))
+      assert.is_truthy(string.match(span.spanId, "^" .. string.rep("[0-9a-f]", 16) .. "$"))
+      assert.is_truthy(string.match(span.spanId, "[^0]"))
     end)
 
     it("injected idgen + clock", function()
@@ -952,11 +1083,11 @@ describe("feature", function()
   -- debug -----------------------------------------------------------------
   if has_feature("debug") then describe("debug", function()
 
-    it("captures a redacted trace and honours on_entry + max", function()
+    it("captures a redacted trace and honours onEntry + max", function()
       local seen = {}
       local h = make_client({ features = {
         { name = "debug", options = {
-          max = 1, on_entry = function(e) table.insert(seen, e) end } },
+          max = 1, onEntry = function(e) table.insert(seen, e) end } },
       } })
       h.op({ op = "load", headers = { authorization = "Bearer secret" } })
       h.op({ op = "list" })
@@ -1133,13 +1264,14 @@ describe("feature", function()
     local SECRET = "ACTSECRET77"
     local SECRET_ACTION = { ["$action"] = SECRET, id = "e1" }
 
-    local function secret_options(active, keys)
+    local function secret_cleancfg(active, keys)
       require("utility.register")
       local ctx = require("core.context").new({ opname = "" }, nil)
       ctx.utility = require("core.utility_type").new()
       ctx.options = { apikey = SECRET, clean = { active = active ~= false, keys = keys } }
       ctx.config = { options = {} }
-      return ctx.utility.make_options(ctx)
+      ctx.utility.make_options(ctx)
+      return ctx.cleancfg
     end
 
     local function keys_hold_secret(ops)
@@ -1153,17 +1285,17 @@ describe("feature", function()
 
     if has_feature("rbac") then
       it("rbac: an action holding a secret is cleaned in the record", function()
-        local opts = secret_options()
-        local h = make_client({ options = opts, features = {
+        local cfg = secret_cleancfg()
+        local h = make_client({ cleancfg = cfg, features = {
           { name = "rbac", options = {
             rules = { ["episode.load:" .. SECRET] = "audio" }, permissions = { "audio" } } },
         } })
         assert.is_true(h.op({ entity = "episode", op = "load", reqmatch = SECRET_ACTION }).ok)
-        assert.are.equal(opts["__derived__"].clean.mask, h.client._rbac.last.action)
+        assert.are.equal(cfg.mask, h.client._rbac.last.action)
         assert.are.equal("audio", h.client._rbac.last.required)
         assert.are.equal(1, h.client._rbac.allowed)
 
-        local plain = make_client({ options = secret_options(false), features = {
+        local plain = make_client({ cleancfg = secret_cleancfg(false), features = {
           { name = "rbac", options = {
             rules = { ["episode.load:audio"] = "audio" }, permissions = { "audio" } } },
         } })
@@ -1174,13 +1306,13 @@ describe("feature", function()
 
     if has_feature("metrics") then
       it("metrics: an action holding a secret is cleaned in the bucket name", function()
-        local h = make_client({ options = secret_options(), features = { { name = "metrics" } } })
+        local h = make_client({ cleancfg = secret_cleancfg(), features = { { name = "metrics" } } })
         h.op({ entity = "episode", op = "load", reqmatch = SECRET_ACTION })
         h.op({ entity = "episode", op = "load", reqmatch = AUDIO })
         assert.is_false(keys_hold_secret(h.client._metrics.ops))
         assert.are.equal(1, h.client._metrics.ops["episode.load:audio"].count)
 
-        local off = make_client({ options = secret_options(false), features = { { name = "metrics" } } })
+        local off = make_client({ cleancfg = secret_cleancfg(false), features = { { name = "metrics" } } })
         off.op({ entity = "episode", op = "load", reqmatch = SECRET_ACTION })
         assert.is_true(keys_hold_secret(off.client._metrics.ops))
       end)
@@ -1188,9 +1320,9 @@ describe("feature", function()
 
     if has_feature("rbac") and has_feature("metrics") and has_feature("cost") then
       it("an action under a sensitive key name is masked in the record and bucket names", function()
-        local opts = secret_options(true, "apikey,action")
-        local mask = opts["__derived__"].clean.mask
-        local h = make_client({ options = opts, features = {
+        local cfg = secret_cleancfg(true, "apikey,action")
+        local mask = cfg.mask
+        local h = make_client({ cleancfg = cfg, features = {
           { name = "rbac", options = {
             rules = { ["episode.load:audio"] = "audio" }, permissions = { "audio" } } },
           { name = "metrics" },
@@ -1207,7 +1339,7 @@ describe("feature", function()
 
     if has_feature("cost") then
       it("cost: an action holding a secret is cleaned in the bucket name", function()
-        local h = make_client({ options = secret_options(), features = {
+        local h = make_client({ cleancfg = secret_cleancfg(), features = {
           { name = "cost", options = {
             rates = { ["episode.load:" .. SECRET] = 7, ["episode.load:audio"] = 5 } } },
         } })
@@ -1347,6 +1479,82 @@ describe("feature", function()
       assert.is_true(res.result.paging.hasMore)
     end)
 
+    -- The documented hasMore loop, one request per page.
+    local function walk(reply, options)
+      local rec = recording_server(reply)
+      local h = make_client({ features = { { name = "paging", options = options } }, server = rec.server })
+      local paging = {}
+      local ctrl = { paging = paging }
+      h.op({ op = "list", path = "/w", ctrl = ctrl })
+      while paging.hasMore == true and #rec.calls < 4 do
+        h.op({ op = "list", path = "/w", ctrl = ctrl })
+      end
+      local urls = {}
+      for i, call in ipairs(rec.calls) do urls[i] = call.url end
+      return urls, paging
+    end
+
+    it("a body next that is not a URL is sent back as the cursor", function()
+      local pages = { "c3", "c6" }
+      local urls, paging = walk(function(n) return make_response(200, { next = pages[n] }) end)
+      assert.are.same({ "http://api.test/w?page=1", "http://api.test/w?cursor=c3",
+        "http://api.test/w?cursor=c6" }, urls)
+      assert.is_false(paging.hasMore)
+    end)
+
+    it("a body next URL is the next request", function()
+      local pages = { "http://api.test/v2/w?cursor=c%2F3&limit=3", "/v2/w?cursor=c6" }
+      local urls, paging = walk(function(n) return make_response(200, { next = pages[n] }) end)
+      assert.are.same({ "http://api.test/w?page=1", "http://api.test/v2/w?cursor=c%2F3&limit=3",
+        "http://api.test/v2/w?cursor=c6" }, urls)
+      assert.is_false(paging.hasMore)
+    end)
+
+    it("a Link next URL is the next request", function()
+      local links = { '<http://api.test/w?after=b3>; rel="next"', '</w?after=b6>; rel="next"' }
+      local urls, paging = walk(function(n)
+        return make_response(200, {}, links[n] and { link = links[n] } or nil)
+      end)
+      assert.are.same({ "http://api.test/w?page=1", "http://api.test/w?after=b3",
+        "http://api.test/w?after=b6" }, urls)
+      assert.is_false(paging.hasMore)
+    end)
+
+    it("a query-only Link keeps the path", function()
+      local links = { '</v1/items?page=2>; rel="next"', '<?page=3>; rel="next"' }
+      local urls = walk(function(n)
+        return make_response(200, {}, links[n] and { link = links[n] } or nil)
+      end)
+      assert.are.same({ "http://api.test/w?page=1", "http://api.test/v1/items?page=2",
+        "http://api.test/v1/items?page=3" }, urls)
+    end)
+
+    it("a path-relative Link resolves against the request", function()
+      local links = { '</v1/items?page=2>; rel="next"', '<more?page=3>; rel="next"' }
+      local urls = walk(function(n)
+        return make_response(200, {}, links[n] and { link = links[n] } or nil)
+      end)
+      assert.are.same({ "http://api.test/w?page=1", "http://api.test/v1/items?page=2",
+        "http://api.test/v1/more?page=3" }, urls)
+    end)
+
+    it("a link to another origin ends the walk", function()
+      local urls, paging = walk(function()
+        return make_response(200, {}, { link = '<https://elsewhere.test/w?after=b3>; rel="next"' })
+      end)
+      assert.are.same({ "http://api.test/w?page=1" }, urls)
+      assert.is_false(paging.hasMore)
+      assert.are.equal("https://elsewhere.test/w?after=b3", paging.foreign)
+    end)
+
+    it("next cursor sends a value starting with a slash as the cursor", function()
+      local pages = { "/c3" }
+      local urls, paging = walk(function(n) return make_response(200, { next = pages[n] }) end,
+        { next = "cursor" })
+      assert.are.same({ "http://api.test/w?page=1", "http://api.test/w?cursor=%2Fc3" }, urls)
+      assert.is_false(paging.hasMore)
+    end)
+
     it("non-list op is not paged", function()
       local rec = recording_server()
       local h = make_client({ features = {
@@ -1401,6 +1609,23 @@ describe("feature", function()
         table.insert(batches, b)
       end
       assert.are.same({ { 1, 2 }, { 3, 4 }, { 5 } }, batches)
+    end)
+
+    it("a failed result keeps no stream", function()
+      local rec = recording_server(function() return make_response(503, {}) end)
+      local h = make_client({ features = { { name = "streaming" } }, server = rec.server })
+      local res = h.op({ op = "list", path = "/w" })
+      assert.is_nil(res.result.stream)
+      assert.is_nil(res.result.streaming)
+    end)
+
+    it("an empty list streams nothing", function()
+      local rec = recording_server(function() return make_response(200, {}) end)
+      local h = make_client({ features = { { name = "streaming" } }, server = rec.server })
+      local res = h.op({ op = "list", path = "/w" })
+      local seen = {}
+      for item in res.result.stream() do table.insert(seen, item) end
+      assert.are.same({}, seen)
     end)
 
     it("non-list op is not streamed", function()

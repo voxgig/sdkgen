@@ -23,6 +23,13 @@ public class Control {
   // Called as a binary transfer moves, at most every 100 ms and once at the end.
   public java.util.function.Consumer<Map<String, Object>> progress;
 
-  // Cancels a binary transfer: a flag the transfer checks between chunks.
-  public java.util.function.BooleanSupplier signal;
+  // Cancels the request: done, by cancel or completion, cancels the call,
+  // and a binary transfer between its chunks.
+  public java.util.concurrent.Future<?> signal;
+
+  public boolean cancelled() {
+    return signal != null && signal.isDone();
+  }
+  // One of the point's declared response types, sent as Accept.
+  public String accept;
 }

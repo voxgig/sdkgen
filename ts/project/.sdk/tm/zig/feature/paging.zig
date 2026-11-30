@@ -17,6 +17,7 @@ const sup = @import("support.zig");
 const Value = h.Value;
 const Context = types.Context;
 const Feature = types.Feature;
+const Spec = @import("../core/spec.zig").Spec;
 
 fn lowerAlloc(s: []const u8) []const u8 {
     const buf = h.A().alloc(u8, s.len) catch return s;
@@ -37,6 +38,145 @@ fn link_next(link: []const u8) ?[]const u8 {
         }
     }
     return null;
+}
+
+// The length of a URL's scheme and authority, or zero when it has none.
+fn origin_len(text: []const u8) usize {
+    if (text.len == 0 or !std.ascii.isAlphabetic(text[0])) return 0;
+    var i: usize = 1;
+    while (i < text.len and (std.ascii.isAlphanumeric(text[i]) or text[i] == '+' or text[i] == '.' or text[i] == '-')) i += 1;
+    if (!std.mem.startsWith(u8, text[i..], "://")) return 0;
+    var j: usize = i + 3;
+    while (j < text.len and text[j] != '/' and text[j] != '?' and text[j] != '#') j += 1;
+    return j;
+}
+
+// Under the `next` option's default, a URL or an absolute path is a link and
+// anything else a cursor; `cursor` and `url` pin the reading.
+fn is_link(next: Value, mode: []const u8) bool {
+    return switch (next) {
+        .string => |s| std.mem.eql(u8, mode, "url") or
+            (!std.mem.eql(u8, mode, "cursor") and (origin_len(s) > 0 or (s.len > 0 and s[0] == '/'))),
+        else => false,
+    };
+}
+
+fn foreign(link: []const u8, base: []const u8) bool {
+    const n = origin_len(link);
+    if (n == 0) return false;
+    return n != origin_len(base) or !std.ascii.eqlIgnoreCase(link[0..n], base[0..n]);
+}
+
+fn unescape(text: []const u8) []const u8 {
+    const buf = h.A().alloc(u8, text.len) catch return text;
+    var o: usize = 0;
+    var i: usize = 0;
+    while (i < text.len) : (i += 1) {
+        const c = text[i];
+        if (c == '+') {
+            buf[o] = ' ';
+        } else if (c == '%' and i + 2 < text.len) {
+            if (std.fmt.parseInt(u8, text[i + 1 .. i + 3], 16)) |b| {
+                buf[o] = b;
+                i += 2;
+            } else |_| {
+                buf[o] = c;
+            }
+        } else {
+            buf[o] = c;
+        }
+        o += 1;
+    }
+    return buf[0..o];
+}
+
+fn has_scheme(text: []const u8) bool {
+    if (text.len == 0 or !std.ascii.isAlphabetic(text[0])) return false;
+    var i: usize = 1;
+    while (i < text.len and (std.ascii.isAlphanumeric(text[i]) or text[i] == '+' or text[i] == '.' or text[i] == '-')) i += 1;
+    return i < text.len and text[i] == ':';
+}
+
+// RFC 3986 section 5.2.4.
+fn remove_dots(path: []const u8) []const u8 {
+    const abs = path.len > 0 and path[0] == '/';
+    const segs = h.A().alloc([]const u8, path.len + 1) catch return path;
+    var ns: usize = 0;
+    var it = std.mem.splitScalar(u8, path[(if (abs) @as(usize, 1) else 0)..], '/');
+    while (it.next()) |seg| {
+        const last = it.peek() == null;
+        if (std.mem.eql(u8, seg, ".") or std.mem.eql(u8, seg, "..")) {
+            if (std.mem.eql(u8, seg, "..") and ns > 0) ns -= 1;
+            if (last) {
+                segs[ns] = "";
+                ns += 1;
+            }
+        } else {
+            segs[ns] = seg;
+            ns += 1;
+        }
+    }
+    const joined = std.mem.join(h.A(), "/", segs[0..ns]) catch return path;
+    if (!abs) return joined;
+    return std.mem.concat(h.A(), u8, &.{ "/", joined }) catch path;
+}
+
+// RFC 3986 reference resolution against the URL of the request that returned
+// the link, by hand: the standard library has no resolver. A link on that
+// URL's origin comes back as its path and query; an absolute link is left as
+// it is.
+fn resolve(link0: []const u8, url: []const u8) []const u8 {
+    if (url.len == 0 or has_scheme(link0)) return link0;
+    const link = link0[0..(std.mem.indexOfScalar(u8, link0, '#') orelse link0.len)];
+    const on = origin_len(url);
+    if (std.mem.startsWith(u8, link, "//")) {
+        if (on == 0) return link;
+        const colon = std.mem.indexOfScalar(u8, url, ':') orelse return link;
+        return std.mem.concat(h.A(), u8, &.{ url[0 .. colon + 1], link }) catch link;
+    }
+    const rest = url[on..];
+    const from = rest[0..(std.mem.indexOfScalar(u8, rest, '#') orelse rest.len)];
+    const bq = std.mem.indexOfScalar(u8, from, '?');
+    const bpath = if (bq) |k| from[0..k] else from;
+    const rq = std.mem.indexOfScalar(u8, link, '?');
+    const rpath = if (rq) |k| link[0..k] else link;
+    const query: ?[]const u8 = if (rq) |k| link[k + 1 ..] else if (rpath.len == 0 and bq != null) from[bq.? + 1 ..] else null;
+    const path: []const u8 = if (rpath.len == 0) bpath else if (rpath[0] == '/') remove_dots(rpath) else blk: {
+        const dir = if (std.mem.lastIndexOfScalar(u8, bpath, '/')) |k| bpath[0 .. k + 1] else "";
+        break :blk remove_dots(std.mem.concat(h.A(), u8, &.{ dir, rpath }) catch rpath);
+    };
+    const lead: []const u8 = if (path.len > 0 and path[0] == '/') "" else "/";
+    if (query) |q| return std.mem.concat(h.A(), u8, &.{ lead, path, "?", q }) catch link;
+    return std.mem.concat(h.A(), u8, &.{ lead, path }) catch link;
+}
+
+// The request goes to the link's path and query, on the SDK's own origin.
+fn follow(sp: *Spec, next: []const u8) void {
+    var rest = next[origin_len(next)..];
+    if (std.mem.indexOfScalar(u8, rest, '#')) |at| rest = rest[0..at];
+    const mark = std.mem.indexOfScalar(u8, rest, '?');
+    const path = if (mark) |m| rest[0..m] else rest;
+    const rawquery = if (mark) |m| rest[m + 1 ..] else "";
+
+    const query = h.omap();
+    var it = std.mem.splitScalar(u8, rawquery, '&');
+    while (it.next()) |pair| {
+        if (pair.len == 0) continue;
+        if (std.mem.indexOfScalar(u8, pair, '=')) |eq| {
+            h.setp(query, unescape(pair[0..eq]), h.vstr(unescape(pair[eq + 1 ..])));
+        } else {
+            h.setp(query, unescape(pair), h.vstr(""));
+        }
+    }
+    for (sp.authquery) |key| {
+        h.setp(query, key, h.getp(sp.query, key));
+    }
+
+    sp.base = sp.base[0..origin_len(sp.base)];
+    sp.prefix = "";
+    sp.path = path;
+    sp.suffix = "";
+    sp.query = query;
 }
 
 fn header_num(headers: Value, name: []const u8, paging: Value, key: []const u8) void {
@@ -111,8 +251,11 @@ pub const PagingFeature = struct {
         }
 
         const cursor = h.getp(paging, "cursor");
+        const next = h.getp(paging, "next");
         if (!h.is_noval(cursor)) {
             h.setp(query, cursor_param, cursor);
+        } else if (next == .string and !foreign(next.string, sp.base)) {
+            follow(sp, next.string);
         } else if (h.is_noval(h.getp(query, page_param))) {
             // A record written back by pre_result holds the page just fetched
             // as "page" and the one to fetch as "nextPage", so nextPage wins.
@@ -125,8 +268,8 @@ pub const PagingFeature = struct {
             }
         }
 
-        if (!h.is_noval(h.getp(self.options, "limit")) and h.is_noval(h.getp(query, limit_param))) {
-            h.setp(query, limit_param, h.vnum(sup.fopt_int(self.options, "limit", 0)));
+        if (!h.is_noval(h.getp(self.options, "limit")) and h.is_noval(h.getp(sp.query, limit_param))) {
+            h.setp(sp.query, limit_param, h.vnum(sup.fopt_int(self.options, "limit", 0)));
         }
     }
 
@@ -263,8 +406,12 @@ pub const PagingFeature = struct {
         // Body-level signals; snake_case forms are read first so camelCase wins.
         if (body == .object) {
             const next = h.getp(body, "next");
-            if (!h.is_noval(next) and h.is_noval(h.getp(paging, "next"))) {
-                h.setp(paging, "next", next);
+            if (!h.is_noval(next)) {
+                if (!is_link(next, sup.fopt_str(self.options, "next", "auto"))) {
+                    h.setp(paging, "cursor", next);
+                } else if (h.is_noval(h.getp(paging, "next"))) {
+                    h.setp(paging, "next", next);
+                }
             }
             const snake_cursor = h.getp(body, "next_cursor");
             if (!h.is_noval(snake_cursor)) {
@@ -296,6 +443,21 @@ pub const PagingFeature = struct {
             }
         }
 
+        // A link to another origin is recorded, never followed, and ends the walk.
+        const base: []const u8 = if (ctx.spec) |sp| sp.base else switch (h.getp(ctx.options, "base")) {
+            .string => |b| b,
+            else => "",
+        };
+        if (ctx.spec) |sp| {
+            const raw = h.getp(paging, "next");
+            if (raw == .string) h.setp(paging, "next", h.vstr(resolve(raw.string, sp.url)));
+        }
+        const link = h.getp(paging, "next");
+        if (link == .string and foreign(link.string, base)) {
+            h.setp(paging, "foreign", link);
+            h.setp(paging, "next", h.vnull());
+        }
+
         // Cursor presence only INFERS another page. When the server stated
         // the answer outright — relay's `hasNextPage: false`, or a body
         // `hasMore` — that wins: a final page normally carries both an end
@@ -307,6 +469,12 @@ pub const PagingFeature = struct {
                 !h.is_noval(h.getp(paging, "nextPage"))))
         {
             h.setp(paging, "hasMore", h.vbool(true));
+        }
+
+        if (!h.is_noval(h.getp(paging, "foreign")) and h.is_noval(h.getp(paging, "cursor")) and
+            h.is_noval(h.getp(paging, "nextPage")))
+        {
+            h.setp(paging, "hasMore", h.vbool(false));
         }
 
         result.paging = paging;

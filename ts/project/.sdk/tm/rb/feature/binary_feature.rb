@@ -95,10 +95,10 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
 
   # A declared type, or a `type/*` or `*/*` pattern, that the answered one is.
   def self.declared_type?(point, answered)
-    res = VoxgigStruct.getprop(point, "response")
-    alts = VoxgigStruct.getprop(res, "alternatives")
-    declared = ([VoxgigStruct.getprop(res, "media")] +
-      (alts.is_a?(Array) ? alts.map { |a| VoxgigStruct.getprop(a, "media") } : []))
+    res = ProjectNameStruct.getprop(point, "response")
+    alts = ProjectNameStruct.getprop(res, "alternatives")
+    declared = ([ProjectNameStruct.getprop(res, "media")] +
+      (alts.is_a?(Array) ? alts.map { |a| ProjectNameStruct.getprop(a, "media") } : []))
       .map { |m| essence(m) }.reject(&:empty?)
     !answered.empty? && declared.any? { |media|
       media == answered || media == "*/*" || (media.end_with?("/*") && answered.start_with?(media[0...-1]))
@@ -270,13 +270,13 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
 
   def moves(ctx)
     point = ctx.point
-    response = VoxgigStruct.getprop(point, "response")
-    if VoxgigStruct.getprop(response, "kind") == "raw" && VoxgigStruct.getprop(response, "binary") == true &&
+    response = ProjectNameStruct.getprop(point, "response")
+    if ProjectNameStruct.getprop(response, "kind") == "raw" && ProjectNameStruct.getprop(response, "binary") == true &&
         !ctx.transfer.nil?
       return "read"
     end
-    body = VoxgigStruct.getprop(point, "body")
-    if (VoxgigStruct.getprop(body, "kind") == "raw" && VoxgigStruct.getprop(body, "binary") == true) ||
+    body = ProjectNameStruct.getprop(point, "body")
+    if (ProjectNameStruct.getprop(body, "kind") == "raw" && ProjectNameStruct.getprop(body, "binary") == true) ||
         (ctx.sources.is_a?(Hash) && !ctx.sources.empty?)
       return "write"
     end
@@ -417,7 +417,7 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
     unless self.class.declared_type?(ctx.point, type)
       raise ctx.make_error("binary_type_unexpected", "The server answered " +
         (type.empty? ? "no media type" : type) + " where the operation declares " +
-        self.class.essence(VoxgigStruct.getpath(ctx.point, "response.media")) + ".")
+        self.class.essence(ProjectNameStruct.getpath(ctx.point, "response.media")) + ".")
     end
     info["type"] = type
 

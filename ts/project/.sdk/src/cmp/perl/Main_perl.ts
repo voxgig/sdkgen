@@ -10,6 +10,7 @@ import {
   targetFeatures,
   TEST_CONTROL_EXCLUDE,
   TargetLicense,
+  LICENSE_EXCLUDE,
 } from '@voxgig/sdkgen'
 
 
@@ -62,7 +63,7 @@ const Main = cmp(async function Main(props: any) {
   // Copy tm/perl files with replacements
   Copy({
     from: 'tm/' + target.name,
-    exclude: [/src\//, TEST_CONTROL_EXCLUDE,
+    exclude: [LICENSE_EXCLUDE, /src\//, TEST_CONTROL_EXCLUDE,
       ...inactiveFeatureExcludes(props.ctx$, target), ...pluginExcludes(model),
       ...codecExcludes(model)],
     replace: {
@@ -111,6 +112,17 @@ const Main = cmp(async function Main(props: any) {
             MainEntity(entprops)
           })
         })
+
+      // The station feature carries the perl station library in its own
+      // source rather than naming a dependency, so the feature is the gate.
+      if (null != (feature as any).station) {
+        Fragment({
+          from: Path.normalize(__dirname + '/../../../src/cmp/perl/fragment/MainStation.fragment.pm'),
+          replace: {
+            ...props.ctx$.stdrep,
+          }
+        })
+      }
     })
   })
 

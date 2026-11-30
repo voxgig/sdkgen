@@ -32,7 +32,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
   # The entity's declared identity field (`entity.id.field`), where it names
   # one other than the `id` every record already carries.
   def self.declared_id_field(config, entity_name)
-    field = VoxgigStruct.getpath(config, ["entity", entity_name, "id", "field"])
+    field = ProjectNameStruct.getpath(config, ["entity", entity_name, "id", "field"])
     field.is_a?(String) && !["", "id"].include?(field) ? field : nil
   end
 
@@ -49,15 +49,15 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
     @client = ctx.client
     @options = options
     @bytes = {}
-    seed_slots(VoxgigStruct.getprop(options, "binary"))
+    seed_slots(ProjectNameStruct.getprop(options, "binary"))
 
-    entity = VoxgigStruct.getprop(options, "entity")
+    entity = ProjectNameStruct.getprop(options, "entity")
     entity = {} unless entity.is_a?(Hash)
 
     @client.mode = "test"
 
     # Ensure entity ids are correct.
-    VoxgigStruct.walk(entity, ->(key, val, _parent, path) {
+    ProjectNameStruct.walk(entity, ->(key, val, _parent, path) {
       if path.length == 2 && val.is_a?(Hash) && key
         val["id"] = key
         id_field = ProjectNameTestFeature.declared_id_field(ctx.config, path[0])
@@ -104,7 +104,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
 
       op = fctx.op
       # A record created for an entity nothing seeded is kept for the next call.
-      entmap = VoxgigStruct.getprop(entity, op.entity)
+      entmap = ProjectNameStruct.getprop(entity, op.entity)
       unless entmap.is_a?(Hash)
         entmap = {}
         entity[op.entity] = entmap
@@ -115,79 +115,48 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
         return test_self.slot_answer(fctx, op, entmap, _fetchdef, slotkind, respond)
       end
 
-      # For single-entity ops (load, remove) with an empty explicit match, fall
-      # back to the id the entity client already knows from a prior create/load
-      # (in fctx.match / fctx.data). Mirrors the TS mock where param() resolves
-      # the id from that accumulated state.
-      resolve_match = lambda do |explicit|
-        return explicit if explicit.is_a?(Hash) && !explicit.empty?
-        [fctx.match, fctx.data].each do |src|
-          next if src.nil?
-          v = VoxgigStruct.getprop(src, "id")
-          return { "id" => v } if !v.nil? && v != "__UNDEFINED__"
-        end
-        {}
-      end
-
       if op.name == "load"
-        args = test_self.build_args(fctx, op, resolve_match.call(fctx.reqmatch))
-        found = VoxgigStruct.select(entmap, args)
-        ent = VoxgigStruct.getelem(found, 0)
+        args = test_self.build_args(fctx, op, fctx.reqmatch)
+        found = ProjectNameStruct.select(entmap, args)
+        ent = ProjectNameStruct.getelem(found, 0)
         return respond.call(404, nil, { "statusText" => "Not found" }) unless ent
-        VoxgigStruct.delprop(ent, "$KEY")
-        out = VoxgigStruct.clone(ent)
+        ProjectNameStruct.delprop(ent, "$KEY")
+        out = ProjectNameStruct.clone(ent)
         respond.call(200, out, nil)
 
       elsif op.name == "list"
         args = test_self.build_args(fctx, op, fctx.reqmatch)
-        found = VoxgigStruct.select(entmap, args)
+        found = ProjectNameStruct.select(entmap, args)
         return respond.call(404, nil, { "statusText" => "Not found" }) unless found
         if found.is_a?(Array)
-          found.each { |item| VoxgigStruct.delprop(item, "$KEY") }
+          found.each { |item| ProjectNameStruct.delprop(item, "$KEY") }
         end
-        out = VoxgigStruct.clone(found)
+        out = ProjectNameStruct.clone(found)
         respond.call(200, out, nil)
 
       elsif op.name == "update" || op.name == "patch"
-        # Match the existing entity by id only (or its alias). reqdata also
-        # contains the new field values, which would otherwise cause select
-        # to filter out the entity we want to update. When reqdata has no id,
-        # fall back to the id the entity client carries from a prior
-        # create/load (in fctx.match / fctx.data), mirroring the TS mock
-        # where param(ctx,'id') resolves from accumulated state.
-        update_match = {}
-        if fctx.reqdata.is_a?(Hash)
-          update_match["id"] = fctx.reqdata["id"] if fctx.reqdata.key?("id")
-          if op.alias_map
-            alias_id = VoxgigStruct.getprop(op.alias_map, "id")
-            if alias_id && fctx.reqdata.key?(alias_id)
-              update_match[alias_id] = fctx.reqdata[alias_id]
-            end
-          end
-        end
-        update_match = resolve_match.call({}) if update_match.empty?
-        args = test_self.build_args(fctx, op, update_match)
-        found = VoxgigStruct.select(entmap, args)
-        ent = VoxgigStruct.getelem(found, 0)
+        args = test_self.build_args(fctx, op, ProjectNameTestFeature.record(fctx.reqdata))
+        found = ProjectNameStruct.select(entmap, args)
+        ent = ProjectNameStruct.getelem(found, 0)
         # update miss: 404, never another record
         return respond.call(404, nil, { "statusText" => "Not found" }) unless ent
         if ent.is_a?(Hash) && fctx.reqdata.is_a?(Hash)
-          VoxgigStruct.merge([ent, ProjectNameTestFeature.record(fctx.reqdata)])
+          ProjectNameStruct.merge([ent, ProjectNameTestFeature.record(fctx.reqdata)])
         end
-        VoxgigStruct.delprop(ent, "$KEY")
-        out = VoxgigStruct.clone(ent)
-        test_self.parts_answer(fctx, op.entity, VoxgigStruct.getprop(ent, "id"), _fetchdef) if slotkind == "parts"
+        ProjectNameStruct.delprop(ent, "$KEY")
+        out = ProjectNameStruct.clone(ent)
+        test_self.parts_answer(fctx, op.entity, ProjectNameStruct.getprop(ent, "id"), _fetchdef) if slotkind == "parts"
         respond.call(200, out, nil)
 
       elsif op.name == "remove"
-        args = test_self.build_args(fctx, op, resolve_match.call(fctx.reqmatch))
-        found = VoxgigStruct.select(entmap, args)
-        ent = VoxgigStruct.getelem(found, 0)
+        args = test_self.build_args(fctx, op, fctx.reqmatch)
+        found = ProjectNameStruct.select(entmap, args)
+        ent = ProjectNameStruct.getelem(found, 0)
         # Remove only the first matched entity. If nothing matches,
         # succeed as a no-op rather than erroring.
         if ent.is_a?(Hash)
-          id = VoxgigStruct.getprop(ent, "id")
-          VoxgigStruct.delprop(entmap, id)
+          id = ProjectNameStruct.getprop(ent, "id")
+          ProjectNameStruct.delprop(entmap, id)
         end
         respond.call(200, nil, nil)
 
@@ -196,14 +165,14 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
         id = fctx.utility.param.call(fctx, "id")
         id ||= "%04x%04x%04x%04x" % [rand(0x10000), rand(0x10000), rand(0x10000), rand(0x10000)]
 
-        ent = VoxgigStruct.clone(ProjectNameTestFeature.record(fctx.reqdata))
+        ent = ProjectNameStruct.clone(ProjectNameTestFeature.record(fctx.reqdata))
         if ent.is_a?(Hash)
           ent["id"] = id
           id_field = ProjectNameTestFeature.declared_id_field(fctx.config, op.entity)
           ent[id_field] = id if !id_field.nil? && ent[id_field].nil?
           entmap[id.to_s] = ent if id.is_a?(String)
-          VoxgigStruct.delprop(ent, "$KEY")
-          out = VoxgigStruct.clone(ent)
+          ProjectNameStruct.delprop(ent, "$KEY")
+          out = ProjectNameStruct.clone(ent)
           test_self.parts_answer(fctx, op.entity, id, _fetchdef) if slotkind == "parts"
           return respond.call(200, out, nil)
         end
@@ -218,7 +187,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
     # per test via `SDK.test({ "net" => { "latency" => ..., ... } })`. When
     # "net" is absent the mock behaves exactly as before (no wrapping), so
     # existing generated tests are unaffected.
-    net = VoxgigStruct.getprop(options, "net")
+    net = ProjectNameStruct.getprop(options, "net")
     net = nil unless net.is_a?(Hash)
     ctx.utility.fetcher = net.nil? ? test_fetcher : make_netsim(net, test_fetcher)
   end
@@ -365,21 +334,21 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
 
   # The record a slot point names by its path parameters.
   def slot_record(ctx, op, entmap)
-    parts = VoxgigStruct.getprop(ctx.point, "parts")
+    parts = ProjectNameStruct.getprop(ctx.point, "parts")
     names = (parts.is_a?(Array) ? parts : []).map { |p| p.to_s[/\A\{([^{}\/]+)\}\z/, 1] }.compact
     return nil if names.empty?
     args = names.to_h { |name| [name, ctx.utility.param.call(ctx, name)] }
-    found = VoxgigStruct.select(entmap, build_args(ctx, op, args))
-    ent = VoxgigStruct.getelem(found, 0)
-    VoxgigStruct.delprop(ent, "$KEY") if ent.is_a?(Hash)
+    found = ProjectNameStruct.select(entmap, build_args(ctx, op, args))
+    ent = ProjectNameStruct.getelem(found, 0)
+    ProjectNameStruct.delprop(ent, "$KEY") if ent.is_a?(Hash)
     ent
   end
 
   def slot_answer(ctx, op, entmap, fetchdef, way, respond)
     ent = slot_record(ctx, op, entmap)
     return respond.call(404, nil, { "statusText" => "Not found" }) unless ent.is_a?(Hash)
-    slot = (VoxgigStruct.getpath(ctx.point, "select.$action") || "").to_s
-    key = [op.entity.to_s, VoxgigStruct.getprop(ent, "id").to_s, slot]
+    slot = (ProjectNameStruct.getpath(ctx.point, "select.$action") || "").to_s
+    key = [op.entity.to_s, ProjectNameStruct.getprop(ent, "id").to_s, slot]
     headers = fetchdef.is_a?(Hash) ? fetchdef["headers"] : {}
     stored = @bytes[key]
     tagged(stored) unless stored.nil?
@@ -396,7 +365,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
       stored = tagged({ "data" => data, "type" => type.empty? ? OCTET : type })
       @bytes[key] = stored
       explain_slot(ctx, stored)
-      return respond.call(200, VoxgigStruct.clone(ent), { "headers" => { "etag" => stored["etag"] } })
+      return respond.call(200, ProjectNameStruct.clone(ent), { "headers" => { "etag" => stored["etag"] } })
     end
 
     return respond.call(404, nil, { "statusText" => "Not found" }) if stored.nil?
@@ -427,7 +396,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
   # A multipart write fills a slot per binary field, named for the field; a
   # list field keeps its last part.
   def parts_answer(ctx, entity, id, fetchdef)
-    fields = VoxgigStruct.getpath(ctx.point, "body.fields")
+    fields = ProjectNameStruct.getpath(ctx.point, "body.fields")
     binary = (fields.is_a?(Array) ? fields : []).select { |f| f.is_a?(Hash) && f["binary"] == true }.map { |f| f["name"] }
     headers = fetchdef.is_a?(Hash) ? fetchdef["headers"] : {}
     type = ProjectNameTestFeature.header(headers, "content-type")
@@ -463,33 +432,26 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
       max <= min ? min : min + ((max - min) >> 1)
     }
 
-    do_sleep = ->(ms) {
-      next if ms.nil? || ms <= 0
-      if net["sleep"].is_a?(Proc)
-        net["sleep"].call(ms)
-      else
-        sleep(ms / 1000.0)
-      end
-    }
+    do_sleep = ->(ms, fetchdef) { _wait(ms, net["sleep"], fetchdef) }
 
     ->(fctx, fullurl, fetchdef) {
       @netcalls += 1
       call = @netcalls
 
       if net["offline"] == true
-        do_sleep.call(pick_latency.call)
+        return nil, _aborted(fctx) if do_sleep.call(pick_latency.call, fetchdef)
         return nil, fctx.make_error("netsim_offline",
           "Simulated network offline (URL was: \"#{fullurl}\")")
       end
 
       if call <= (net["errorTimes"] || 0).to_i
-        do_sleep.call(pick_latency.call)
+        return nil, _aborted(fctx) if do_sleep.call(pick_latency.call, fetchdef)
         return nil, fctx.make_error("netsim_conn",
           "Simulated connection error (call #{call})")
       end
 
       if call <= (net["failTimes"] || 0).to_i
-        do_sleep.call(pick_latency.call)
+        return nil, _aborted(fctx) if do_sleep.call(pick_latency.call, fetchdef)
         status = net["failStatus"].nil? ? 503 : net["failStatus"]
         return {
           "status" => status,
@@ -500,7 +462,7 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
         }, nil
       end
 
-      do_sleep.call(pick_latency.call)
+      return nil, _aborted(fctx) if do_sleep.call(pick_latency.call, fetchdef)
       inner.call(fctx, fullurl, fetchdef)
     }
   end
@@ -510,11 +472,11 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
   def pick_point(points)
     return nil unless points.is_a?(Array) && !points.empty?
     terminal = ->(p) {
-      parts = VoxgigStruct.getprop(p, "parts")
+      parts = ProjectNameStruct.getprop(p, "parts")
       parts.is_a?(Array) && !parts.empty? && parts[-1].is_a?(String) && parts[-1].start_with?("{")
     }
     depth = ->(p) {
-      parts = VoxgigStruct.getprop(p, "parts")
+      parts = ProjectNameStruct.getprop(p, "parts")
       parts.is_a?(Array) ? parts.length : 0
     }
     point = points[0]
@@ -530,39 +492,57 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
 
   def build_args(ctx, op, args)
     opname = op.name
-    points = VoxgigStruct.getpath(ctx.config, "entity.#{ctx.entity.get_name}.op.#{opname}.points")
+    points = ProjectNameStruct.getpath(ctx.config, "entity.#{ctx.entity.get_name}.op.#{opname}.points")
     point = pick_point(points)
 
     # Path AND query: a path-only read misses a query-addressed record
     # (e.g. GET /result?trace_id=), which has no path param at all.
-    params_path = VoxgigStruct.getpath(point, "args.params")
-    reqd_params = VoxgigStruct.select(params_path, { "reqd" => true })
-    query_path = VoxgigStruct.getpath(point, "args.query")
-    reqd_query = VoxgigStruct.select(query_path, { "reqd" => true })
-    reqd = (VoxgigStruct.transform(reqd_params, ["`$EACH`", "", "`$KEY.name`"]) || []) +
-      (VoxgigStruct.transform(reqd_query, ["`$EACH`", "", "`$KEY.name`"]) || [])
+    params_path = ProjectNameStruct.getpath(point, "args.params")
+    reqd_params = ProjectNameStruct.select(params_path, { "reqd" => true })
+    query_path = ProjectNameStruct.getpath(point, "args.query")
+    reqd_query = ProjectNameStruct.select(query_path, { "reqd" => true })
+    reqd = (ProjectNameStruct.transform(reqd_params, ["`$EACH`", "", "`$KEY.name`"]) || []) +
+      (ProjectNameStruct.transform(reqd_query, ["`$EACH`", "", "`$KEY.name`"]) || [])
 
     qand = []
     q = { "`$AND`" => qand }
 
-    if args
-      keys = VoxgigStruct.keysof(args)
-      if keys
-        keys.each do |key|
-          is_id = (key == "id")
-          selected = VoxgigStruct.select(reqd, key)
-          is_reqd = !VoxgigStruct.isempty(selected)
+    ename = ctx.entity.get_name
+    idfrom = ProjectNameStruct.getpath(ctx.config, "entity.#{ename}.id.from")
+    idfrom = {} unless idfrom.is_a?(Hash)
 
-          if is_id || is_reqd
-            v = ctx.utility.param.call(ctx, key)
-            ka = op.alias_map ? VoxgigStruct.getprop(op.alias_map, key) : nil
+    names = args ? (ProjectNameStruct.keysof(args) || []).dup : []
 
-            qor = [{ key => v }]
-            qor << { ka => v } if ka.is_a?(String)
-
-            qand << { "`$OR`" => qor }
-          end
+    # With no id in the call, the entity's held id (or composite parts) stands in.
+    if ProjectNameStruct.getprop(args, "id").nil?
+      parts = ProjectNameStruct.getpath(ctx.config, "entity.#{ename}.id.parts")
+      parts = (opname == "list" ? [] : ["id"]) unless parts.is_a?(Array)
+      parts.each do |part|
+        pname = part.to_s
+        if !names.include?(pname) && (held?(ctx.match, pname) || held?(ctx.data, pname))
+          names << pname
         end
+      end
+    end
+
+    names.each do |key|
+      is_id = (key == "id")
+      selected = ProjectNameStruct.select(reqd, key)
+      is_reqd = !ProjectNameStruct.isempty(selected)
+
+      if is_id || is_reqd
+        v = ctx.utility.param.call(ctx, key)
+        ka = op.alias_map ? ProjectNameStruct.getprop(op.alias_map, key) : nil
+
+        qor = [{ key => v }]
+        qor << { ka => v } if ka.is_a?(String)
+
+        # An alternative, never a replacement: a seed keeping the parameter
+        # flat is still found.
+        kf = idfrom[key]
+        qor << kf.split(".").reverse.reduce(v) { |acc, k| { k => acc } } if kf.is_a?(String) && kf != key
+
+        qand << { "`$OR`" => qor }
       end
     end
 
@@ -570,5 +550,11 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
     ctx.ctrl.explain["test"] = { "query" => q } if ctx.ctrl.explain
 
     q
+  end
+
+  def held?(src, key)
+    return false if src.nil?
+    v = ProjectNameStruct.getprop(src, key)
+    !v.nil? && v != "__UNDEFINED__"
   end
 end

@@ -66,7 +66,7 @@ public class NetsimFeature extends BaseFeature {
 
     // Total outage: every call fails at the transport level.
     if (FeatureOptions.foptBool(opts, "offline", false)) {
-      sleep(pickLatency());
+      sleep(ctx, fetchdef, pickLatency());
       appliedRec.put("offline", true);
       track(ctx, appliedRec);
       throw ctx.makeError("netsim_offline",
@@ -75,7 +75,7 @@ public class NetsimFeature extends BaseFeature {
 
     // Connection-level errors for the first N calls (e.g. ECONNRESET).
     if (call <= FeatureOptions.foptInt(opts, "errorTimes", 0)) {
-      sleep(pickLatency());
+      sleep(ctx, fetchdef, pickLatency());
       appliedRec.put("error", true);
       track(ctx, appliedRec);
       throw ctx.makeError("netsim_conn",
@@ -84,7 +84,7 @@ public class NetsimFeature extends BaseFeature {
 
     // Rate-limit responses (HTTP 429 + Retry-After) for the first N calls.
     if (call <= FeatureOptions.foptInt(opts, "rateLimitTimes", 0)) {
-      sleep(pickLatency());
+      sleep(ctx, fetchdef, pickLatency());
       appliedRec.put("rateLimited", true);
       track(ctx, appliedRec);
       Map<String, Object> extra = new LinkedHashMap<>();
@@ -105,7 +105,7 @@ public class NetsimFeature extends BaseFeature {
     double failRate = FeatureOptions.foptNum(opts, "failRate", 0);
     boolean failByRate = failRate > 0 && rand() < failRate;
     if (failByCount || failByEvery || failByRate) {
-      sleep(pickLatency());
+      sleep(ctx, fetchdef, pickLatency());
       appliedRec.put("failStatus", failStatus);
       track(ctx, appliedRec);
       Map<String, Object> extra = new LinkedHashMap<>();
@@ -117,7 +117,7 @@ public class NetsimFeature extends BaseFeature {
     int latency = pickLatency();
     appliedRec.put("latency", latency);
     track(ctx, appliedRec);
-    sleep(latency);
+    sleep(ctx, fetchdef, latency);
     return inner.fetch(ctx, url, fetchdef);
   }
 
@@ -140,11 +140,10 @@ public class NetsimFeature extends BaseFeature {
     return fixed < 0 ? 0 : fixed;
   }
 
-  private void sleep(int ms) {
-    if (ms <= 0) {
-      return;
+  private void sleep(Context ctx, Map<String, Object> fetchdef, int ms) {
+    if (FeatureOptions.fwait(this.options, fetchdef, ms)) {
+      throw ctx.makeError("request_aborted", "request aborted");
     }
-    FeatureOptions.foptSleep(this.options).accept(ms);
   }
 
   // rand yields a deterministic 0..1 pseudo-random via a linear congruential

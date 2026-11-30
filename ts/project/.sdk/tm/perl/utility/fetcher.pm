@@ -96,9 +96,68 @@ sub _is_credential {
 # each hop passing the GET-only guard first; past $REDIRECT_MAX hops, or where
 # a body would go to another origin, the 3xx is the answer. Another origin is
 # not sent the request's credentials.
+# The tls option: a SHA-256 pin, bare or colon-paired, and a PEM trusted as
+# the authority. Empty is unset; undef for neither.
+sub _tls_trust {
+  my ($ctx) = @_;
+  my $options = $ctx ? $ctx->{client}->options_map : {};
+  my ($fp, $ca) = map {
+    my $v = ProjectNameHelpers::gpath($options, $_);
+    $v = defined $v && !ref $v ? "$v" : '';
+    $v =~ s/\A\s+|\s+\z//g;
+    $v
+  } ('tls.fingerprint', 'tls.ca');
+  return (undef, undef) if '' eq $fp && '' eq $ca;
+  my $pin = lc $fp;
+  $pin =~ s/\Asha256://;
+  $pin =~ s/://g;
+  return (undef, 'tls.fingerprint is not a SHA-256 fingerprint of 64 hex digits')
+    if '' ne $fp && $pin !~ /\A[0-9a-f]{64}\z/;
+  return ({ pin => ('' eq $fp ? undef : $pin), ca => $ca }, undef);
+}
+
+# Verification is replaced, never dropped: under a pin the certificate
+# presented must be the pinned one, which stands in for the trust store,
+# and IO::Socket::SSL still checks its dates and its name; a ca is the only
+# authority. One option set per trust, so the client it keys is reused.
+my %TLS_OPTIONS;
+my %TLS_FILES;
+my %CHAIN_UNTRUSTED = map { $_ => 1 } (2, 18, 19, 20, 21, 27);
+
+sub _tls_options {
+  my ($trust) = @_;
+  my $key = join "\n", $trust->{pin} // '', $trust->{ca};
+  return $TLS_OPTIONS{$key} //= do {
+    require File::Temp;
+    require Net::SSLeay;
+    my %ssl;
+    if ('' ne $trust->{ca}) {
+      my $file = File::Temp->new(TEMPLATE => 'sdktlsXXXXXX', TMPDIR => 1, UNLINK => 1);
+      print {$file} $trust->{ca};
+      close $file;
+      $ssl{SSL_ca_file} = "$file";
+      $TLS_FILES{$key} = $file;
+    }
+    if (defined(my $pin = $trust->{pin})) {
+      my $open = '' eq $trust->{ca};
+      $ssl{SSL_verify_callback} = sub {
+        my ($ok, $store, undef, undef, $cert, $depth) = @_;
+        my $chained = $ok || ($open && $CHAIN_UNTRUSTED{Net::SSLeay::X509_STORE_CTX_get_error($store)});
+        return $chained ? 1 : 0 if $depth > 0;
+        my $seen = lc(Net::SSLeay::X509_get_fingerprint($cert, 'sha256') // '');
+        $seen =~ s/://g;
+        return $chained && $seen eq $pin ? 1 : 0;
+      };
+    }
+    \%ssl;
+  };
+}
+
 our $DefaultHttpFetch = sub {
   my ($fullurl, $fetchdef, $ctx) = @_;
   $fetchdef = {} unless defined $fetchdef;
+  my ($trust, $untrusted) = _tls_trust($ctx);
+  return (undef, $untrusted) if defined $untrusted;
 
   my $method = uc(defined $fetchdef->{method} ? "$fetchdef->{method}" : 'GET');
   my $follow = ($method eq 'GET' || $method eq 'HEAD')
@@ -107,7 +166,7 @@ our $DefaultHttpFetch = sub {
   for (my $hops = 0; ; $hops++) {
     my $refused = getonly_refusal($url, $method);
     return (undef, $refused) if $refused;
-    my ($res, $err) = _send_once($url, $fetchdef, $method);
+    my ($res, $err) = _send_once($url, $fetchdef, $method, $trust);
     my $location = $res ? $res->{headers}{location} : undef;
     my $next = $follow && defined $location && !ref $location && $hops < $REDIRECT_MAX
       && (grep { $_ == $res->{status} } @REDIRECT_STATUS) ? resolve_location($url, $location) : undef;
@@ -124,7 +183,7 @@ our $DefaultHttpFetch = sub {
 };
 
 sub _send_once {
-  my ($fullurl, $fetchdef, $method) = @_;
+  my ($fullurl, $fetchdef, $method, $trust) = @_;
   my $body = $fetchdef->{body};
   my $headers = Voxgig::Struct::ismap($fetchdef->{headers}) ? $fetchdef->{headers} : {};
 
@@ -167,6 +226,15 @@ sub _send_once {
   $new_args{http_proxy} = $new_args{https_proxy} = "$fetchdef->{proxy}"
     if defined $fetchdef->{proxy} && !ref $fetchdef->{proxy}
       && length $fetchdef->{proxy};
+  # A bound in milliseconds, for a caller beneath the timeout feature.
+  $new_args{timeout} = $fetchdef->{timeout} / 1000
+    if defined $fetchdef->{timeout} && !ref $fetchdef->{timeout}
+      && $fetchdef->{timeout} =~ /\A\d+(?:\.\d+)?\z/ && $fetchdef->{timeout} > 0;
+
+  if ($trust) {
+    $new_args{verify_SSL} = 1;
+    $new_args{SSL_options} = _tls_options($trust);
+  }
 
   my $tiny = _http_client(%new_args);
   my $transfer = $fetchdef->{transfer};

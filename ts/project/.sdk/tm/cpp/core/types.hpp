@@ -161,9 +161,32 @@ public:
   // A binary handle's {slot, direction}: a map when supplied. A read leaves
   // the body under `bytes`, a string holding them.
   Value transfer = Value::undef();
-  // A function value answering true once the caller cancels, else undef.
+  // Cancels the request: a func Value answering true once cancelled, such as
+  // cancelSignal() over a flag another thread sets.
   Value signal = Value::undef();
+
+  bool cancelled() const;
+  // One of the point's declared response types, sent as Accept; empty for none.
+  std::string accept = "";
 };
+
+// True once `signal` (a func Value, as above) answers true.
+inline bool signalCancelled(const Value& signal) {
+  if (!signal.is_injector()) return false;
+  vs::Injection inj(Value::undef(), Value::undef());
+  Value answer = signal.as_injector()(inj, Value::undef(), std::string(""), Value::undef());
+  return answer.is_bool() && answer.as_bool();
+}
+
+inline bool Control::cancelled() const { return signalCancelled(signal); }
+
+// A signal reading the flag: set it, from any thread, to cancel.
+inline Value cancelSignal(std::shared_ptr<std::atomic<bool>> flag) {
+  vs::Injector fn = [flag](vs::Injection&, const Value&, const std::string&, const Value&) -> Value {
+    return Value(flag->load());
+  };
+  return Value(fn);
+}
 
 // ---- Binary sources ---------------------------------------------------
 //
@@ -531,6 +554,8 @@ public:
   std::string statusText = "";
   Value headers;
   Value body = Value::undef();
+  // The body verbatim, where the transport read it as text.
+  Value text = Value::undef();
   SdkErrorPtr err;
   Value resdata = Value::undef();
   Value resmatch = Value::undef();
@@ -553,6 +578,8 @@ public:
     Value h = getp(m, "headers");
     if (h.is_map()) headers = h;
     body = getp(m, "body");
+    Value t = getp(m, "text");
+    if (t.is_string()) text = t;
     resdata = getp(m, "resdata");
     Value rm = getp(m, "resmatch");
     if (rm.is_map()) resmatch = rm;
@@ -565,6 +592,7 @@ public:
     map_put(o, "statusText", Value(statusText));
     map_put(o, "headers", headers);
     if (!body.is_undef()) map_put(o, "body", body);
+    if (text.is_string()) map_put(o, "text", text);
     if (!resdata.is_undef()) map_put(o, "resdata", resdata);
     if (!resmatch.is_undef()) map_put(o, "resmatch", resmatch);
     if (err) map_put(o, "err", vmap({{"message", Value(err->msg)}}));
@@ -706,6 +734,7 @@ struct CtxSpec {
 
   Value config = Value::undef();
   Value options = Value::undef();
+  Value cleancfg = Value::undef();
   Value shared = Value::undef();
   Value meta = Value::undef();
   Value entopts = Value::undef();
@@ -740,6 +769,9 @@ struct CtxOut {
   ResponsePtr request;
   ResponsePtr response;
   ResultPtr result;
+  // Per-call feature state that must end with the call (the c port's
+  // ctx_out_extra).
+  std::map<std::string, Value> extra;
 };
 
 // ---- Context ----------------------------------------------------------
@@ -757,6 +789,8 @@ public:
   Value config = Value::undef();
   Value entopts = Value::undef();
   Value options = Value::undef();
+  // The clean registry, beside the options rather than in them.
+  Value cleancfg = Value::undef();
   OpMapPtr opmap;
   ResponsePtr response;
   ResultPtr result;
@@ -906,9 +940,9 @@ public:
 
 // ---- SdkClient --------------------------------------------------------
 
-// A registration replaces the secret registry (options.__derived__.clean
-// .values) while requests copy the options: it holds this lock exclusively,
-// and every read of that slot holds it shared.
+// A registration replaces the secret registry's `values` slot while other
+// threads clean: it holds this lock exclusively, and every read of that slot
+// holds it shared.
 inline std::shared_mutex& cleanRegistryLock() {
   // winpthreads sets up a static rwlock on its first lock, failing threads
   // that race it with EINVAL; that first lock runs in this static's
@@ -1075,6 +1109,9 @@ public:
 protected:
   // runOp drives one operation through the pipeline with feature hooks.
   Value runOp(CtxPtr ctx, const std::function<void()>& postDone);
+
+  // PreDone on an exit that left before it.
+  void lateDone(CtxPtr ctx);
 };
 
 // =======================================================================
@@ -1118,8 +1155,10 @@ inline Context::Context(const CtxSpec& cs, const CtxPtr& basectx) {
     Value tr = mapget(cs.ctrlMap, "transfer");
     if (tr.is_map()) ctrl->transfer = tr;
     transfer = binaryTransferOf(tr);
-    Value sig = mapget(cs.ctrlMap, "signal");
-    if (sig.is_injector()) ctrl->signal = sig;
+    Value s = getp(cs.ctrlMap, "signal");
+    if (s.is_injector()) ctrl->signal = s;
+    Value acc = getp(cs.ctrlMap, "accept");
+    if (acc.is_string()) ctrl->accept = acc.as_string();
   } else if (basectx && basectx->ctrl && cs.opname.empty()) {
     ctrl = basectx->ctrl;
   }
@@ -1140,6 +1179,8 @@ inline Context::Context(const CtxSpec& cs, const CtxPtr& basectx) {
   // Options
   if (cs.options.is_map()) options = cs.options;
   if (options.is_undef() && basectx) options = basectx->options;
+  if (cs.cleancfg.is_map()) cleancfg = cs.cleancfg;
+  if (cleancfg.is_undef() && basectx) cleancfg = basectx->cleancfg;
 
   // Entity
   entity = cs.entity;
@@ -1355,7 +1396,6 @@ inline SdkClient::SdkClient(const Value& options_) {
 }
 
 inline Value SdkClient::optionsMap() {
-  std::shared_lock<std::shared_mutex> guard(cleanRegistryLock());
   Value out = Struct::clone(options);
   return out.is_map() ? out : vmap();
 }
@@ -1834,45 +1874,93 @@ inline std::string Response::readChunk(const CtxPtr& ctx) {
 
 inline Value EntityBase::runOp(CtxPtr ctx, const std::function<void()>& postDone) {
   UtilityPtr u = utility;
+  bool predone = false;
+  // A refusal, a failed step or a throw left before PreDone.
+  auto late = [&]() {
+    if (!predone) {
+      predone = true;
+      lateDone(ctx);
+    }
+  };
+  auto steps = [&]() -> Value {
+    try {
+      u->featureHook(ctx, "PrePoint");
+
+      Value point = u->makePoint(ctx);
+      ctx->out.has_point = true;
+      ctx->out.point = point;
+
+      u->featureHook(ctx, "PreSpec");
+
+      SpecPtr spec = u->makeSpec(ctx);
+      ctx->out.spec = spec;
+
+      u->featureHook(ctx, "PreRequest");
+
+      ResponsePtr request = u->makeRequest(ctx);
+      ctx->out.request = request;
+
+      u->featureHook(ctx, "PreResponse");
+
+      ResponsePtr response = u->makeResponse(ctx);
+      ctx->out.response = response;
+
+      u->featureHook(ctx, "PreResult");
+
+      ResultPtr result = u->makeResult(ctx);
+      ctx->out.result = result;
+
+      predone = true;
+      u->featureHook(ctx, "PreDone");
+
+      postDone();
+
+      return u->done(ctx);
+    } catch (const SdkErrorPtr& err) {
+      if (ctx->ctrl->err && err == ctx->ctrl->err) throw;
+      return u->makeError(ctx, err);
+    } catch (const std::exception& e) {
+      // An exception a hook threw never passed through makeError.
+      return u->makeError(ctx, ctx->makeError("unexpected", e.what()));
+    }
+  };
   try {
-    u->featureHook(ctx, "PrePoint");
-
-    Value point = u->makePoint(ctx);
-    ctx->out.has_point = true;
-    ctx->out.point = point;
-
-    u->featureHook(ctx, "PreSpec");
-
-    SpecPtr spec = u->makeSpec(ctx);
-    ctx->out.spec = spec;
-
-    u->featureHook(ctx, "PreRequest");
-
-    ResponsePtr request = u->makeRequest(ctx);
-    ctx->out.request = request;
-
-    u->featureHook(ctx, "PreResponse");
-
-    ResponsePtr response = u->makeResponse(ctx);
-    ctx->out.response = response;
-
-    u->featureHook(ctx, "PreResult");
-
-    ResultPtr result = u->makeResult(ctx);
-    ctx->out.result = result;
-
-    u->featureHook(ctx, "PreDone");
-
-    postDone();
-
-    return u->done(ctx);
-  } catch (const SdkErrorPtr& err) {
-    if (ctx->ctrl->err && err == ctx->ctrl->err) throw;
-    return u->makeError(ctx, err);
-  } catch (const std::exception& e) {
-    // An exception a hook threw never passed through makeError.
-    return u->makeError(ctx, ctx->makeError("unexpected", e.what()));
+    Value out = steps();
+    late();
+    return out;
+  } catch (...) {
+    late();
+    throw;
   }
+}
+
+// What the late hook throws leaves cleaned, in place of the error already
+// on its way out; under throw false it is recorded and dropped.
+inline void EntityBase::lateDone(CtxPtr ctx) {
+  UtilityPtr u = utility;
+  SdkErrorPtr raised;
+  try {
+    u->featureHook(ctx, "PreDone");
+  } catch (const SdkErrorPtr& err) {
+    raised = err;
+  } catch (const std::exception& e) {
+    raised = ctx->makeError("unexpected", e.what());
+  }
+  if (!raised) return;
+  Value msg = u->clean(ctx, Value(raised->msg));
+  if (msg.is_string()) raised->msg = msg.as_string();
+  Value code = u->clean(ctx, Value(raised->code));
+  if (code.is_string()) raised->code = code.as_string();
+  raised->result = u->clean(ctx, raised->result);
+  raised->spec = u->clean(ctx, raised->spec);
+  ctx->ctrl->err = raised;
+  if (ctx->ctrl->explain.is_map()) {
+    map_put(ctx->ctrl->explain, "unexpected",
+      vmap({{"code", Value(raised->code)}, {"message", Value(raised->msg)}}));
+    u->cleanExplain(ctx);
+  }
+  if (is_false(ctx->ctrl->throwing)) return;
+  throw raised;
 }
 
 inline std::vector<Value> EntityBase::stream(const std::string& action,
@@ -1900,54 +1988,72 @@ inline std::vector<Value> EntityBase::stream(const std::string& action,
   cs.reqmatch = args.is_map() ? args : vmap();
   CtxPtr ctx = u->makeContext(cs, entctx);
 
+  bool predone = false;
+  auto late = [&]() {
+    if (!predone) {
+      predone = true;
+      lateDone(ctx);
+    }
+  };
+  auto steps = [&]() -> std::vector<Value> {
+    try {
+      u->featureHook(ctx, "PrePoint");
+      Value point = u->makePoint(ctx);
+      ctx->out.has_point = true;
+      ctx->out.point = point;
+
+      u->featureHook(ctx, "PreSpec");
+      SpecPtr spec = u->makeSpec(ctx);
+      ctx->out.spec = spec;
+
+      u->featureHook(ctx, "PreRequest");
+      ResponsePtr request = u->makeRequest(ctx);
+      ctx->out.request = request;
+
+      u->featureHook(ctx, "PreResponse");
+      ResponsePtr response = u->makeResponse(ctx);
+      ctx->out.response = response;
+
+      u->featureHook(ctx, "PreResult");
+      ResultPtr result = u->makeResult(ctx);
+      ctx->out.result = result;
+
+      predone = true;
+      u->featureHook(ctx, "PreDone");
+
+      // Inbound: prefer the streaming feature's incremental producer; else fall
+      // back to the materialised items so stream always yields.
+      ResultPtr res = ctx->result;
+      if (res && res->stream) {
+        // done() does not run on this path, so its record is cleaned here.
+        u->cleanExplain(ctx);
+        return res->stream();
+      }
+
+      Value data = u->done(ctx);
+      std::vector<Value> out;
+      if (data.is_list()) {
+        for (const auto& item : *data.as_list()) out.push_back(item);
+      } else if (!is_nullish(data)) {
+        out.push_back(data);
+      }
+      return out;
+    } catch (const SdkErrorPtr& err) {
+      if (ctx->ctrl->err && err == ctx->ctrl->err) throw;
+      u->makeError(ctx, err);
+      return std::vector<Value>();
+    } catch (const std::exception& e) {
+      u->makeError(ctx, ctx->makeError("unexpected", e.what()));
+      return std::vector<Value>();
+    }
+  };
   try {
-    u->featureHook(ctx, "PrePoint");
-    Value point = u->makePoint(ctx);
-    ctx->out.has_point = true;
-    ctx->out.point = point;
-
-    u->featureHook(ctx, "PreSpec");
-    SpecPtr spec = u->makeSpec(ctx);
-    ctx->out.spec = spec;
-
-    u->featureHook(ctx, "PreRequest");
-    ResponsePtr request = u->makeRequest(ctx);
-    ctx->out.request = request;
-
-    u->featureHook(ctx, "PreResponse");
-    ResponsePtr response = u->makeResponse(ctx);
-    ctx->out.response = response;
-
-    u->featureHook(ctx, "PreResult");
-    ResultPtr result = u->makeResult(ctx);
-    ctx->out.result = result;
-
-    u->featureHook(ctx, "PreDone");
-
-    // Inbound: prefer the streaming feature's incremental producer; else fall
-    // back to the materialised items so stream always yields.
-    ResultPtr res = ctx->result;
-    if (res && res->stream) {
-      // done() does not run on this path, so its record is cleaned here.
-      u->cleanExplain(ctx);
-      return res->stream();
-    }
-
-    Value data = u->done(ctx);
-    std::vector<Value> out;
-    if (data.is_list()) {
-      for (const auto& item : *data.as_list()) out.push_back(item);
-    } else if (!is_nullish(data)) {
-      out.push_back(data);
-    }
+    std::vector<Value> out = steps();
+    late();
     return out;
-  } catch (const SdkErrorPtr& err) {
-    if (ctx->ctrl->err && err == ctx->ctrl->err) throw;
-    u->makeError(ctx, err);
-    return std::vector<Value>();
-  } catch (const std::exception& e) {
-    u->makeError(ctx, ctx->makeError("unexpected", e.what()));
-    return std::vector<Value>();
+  } catch (...) {
+    late();
+    throw;
   }
 }
 

@@ -136,7 +136,14 @@ public class DebugFeature : BaseFeature
 
         if (Opt(_options, "onEntry") is Action<Dictionary<string, object?>> onEntry)
         {
-            onEntry(entry);
+            // A failing callback never changes the operation's outcome.
+            try
+            {
+                onEntry(entry);
+            }
+            catch (System.Exception)
+            {
+            }
         }
     }
 

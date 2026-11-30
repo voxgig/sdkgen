@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (scala/plugins/Azuresecrets.scala)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (scala/plugins/Azuresecrets.scala)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // Azure Key Vault, as a voxgig/plugin definition.
 
@@ -32,6 +32,7 @@ class Azuresecrets(
     loginaddr: Option[String] = None,
     imdsaddr: Option[String] = None,
     apiversion: Option[String] = None,
+    refuse: Option[Refuse] = None,
 ) extends Provider:
 
   // A configured token is kept forever; logged-in and IMDS tokens carry
@@ -58,6 +59,7 @@ class Azuresecrets(
         url,
         Map("content-type" -> "application/x-www-form-urlencoded"),
         Some(form),
+        refuse,
       )
 
       val got = res.body.dig("access_token").text
@@ -71,7 +73,7 @@ class Azuresecrets(
         "/metadata/identity/oauth2/token?api-version=2018-02-01&resource=" +
         uriescape(RESOURCE)
 
-      val res = fetchjson("GET", imds, Map("Metadata" -> "true"))
+      val res = fetchjson("GET", imds, Map("Metadata" -> "true"), None, refuse)
 
       val got = res.body.dig("access_token").text
       if 200 != res.status || !got.exists(_.nonEmpty) then
@@ -98,7 +100,8 @@ class Azuresecrets(
     val url = trimslash(vaulturl) + "/secrets/" + flatname(name, "-") +
       "?api-version=" + first(apiversion, Some("7.4"))
 
-    val res = fetchjson("GET", url, Map("authorization" -> s"Bearer ${livetoken.getOrElse("")}"))
+    val res =
+      fetchjson("GET", url, Map("authorization" -> s"Bearer ${livetoken.getOrElse("")}"), None, refuse)
 
     if 404 == res.status then None
     else if 200 != res.status then
@@ -121,4 +124,5 @@ val azuresecrets: Definition = providerplugin("azuresecrets", spec =>
     spec.loginaddr,
     spec.imdsaddr,
     spec.apiversion,
+    spec.refuse,
   ))

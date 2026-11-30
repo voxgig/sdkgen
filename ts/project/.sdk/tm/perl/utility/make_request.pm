@@ -12,6 +12,7 @@ BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
 require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/response.pm"));
 require(Cwd::abs_path("$__dir/../core/result.pm"));
+require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 
 package ProjectNameUtilities;
 
@@ -46,9 +47,16 @@ $REGISTRY{make_request} = sub {
 
   $spec->{step} = 'prerequest';
   my $url = defined $fetchdef->{url} ? $fetchdef->{url} : '';
-  my ($fetched, $fetch_err) = $utility->{fetcher}->($ctx, $url, $fetchdef);
+  my $signal = $ctx->{ctrl}{signal};
+  my ($fetched, $fetch_err) = ProjectNameHelpers::cancelled($signal)
+    ? (undef, 1) : $utility->{fetcher}->($ctx, $url, $fetchdef);
 
-  if ($fetch_err) {
+  # The transport runs to its end: a request whose signal cancelled
+  # meanwhile is cancelled, whatever the transport returned for it.
+  if (ProjectNameHelpers::cancelled($signal)) {
+    $response->{err} = $ctx->make_error('request_aborted', 'request aborted');
+  }
+  elsif ($fetch_err) {
     $response->{err} = $fetch_err;
   }
   elsif (!defined $fetched) {

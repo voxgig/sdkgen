@@ -18,6 +18,8 @@ class Context(ctxmap: JMap[String, Object], basectx: Context) {
   var config: JMap[String, Object] = null
   var entopts: JMap[String, Object] = null
   var options: JMap[String, Object] = null
+  // The clean registry, beside the options rather than in them.
+  var cleancfg: Object = null
   var opmap: JMap[String, Operation] = null
   var response: Response = null
   var result: Result = null
@@ -51,10 +53,11 @@ class Context(ctxmap: JMap[String, Object], basectx: Context) {
           m.get("throw") match { case t: java.lang.Boolean => ctrl.throwing = t; case _ => }
           m.get("explain") match { case e: JMap[_, _] => ctrl.explain = e.asInstanceOf[JMap[String, Object]]; case _ => }
           m.get("actor") match { case a: String => ctrl.actor = a; case _ => }
+          m.get("accept") match { case a: String => ctrl.accept = a; case _ => }
           m.get("paging") match { case p: JMap[_, _] => ctrl.paging = p.asInstanceOf[JMap[String, Object]]; case _ => }
           m.get("transfer") match { case t: JMap[_, _] => ctrl.transfer = t.asInstanceOf[JMap[String, Object]]; case _ => }
           ctrl.progress = m.get("progress")
-          ctrl.signal = m.get("signal")
+          m.get("signal") match { case s: java.util.concurrent.Future[_] => ctrl.signal = s; case _ => }
         case c: Control => ctrl = c
         case _ =>
       }
@@ -80,6 +83,8 @@ class Context(ctxmap: JMap[String, Object], basectx: Context) {
     // Options
     Helpers.getCtxProp(ctxmap, "options") match { case o: JMap[_, _] => options = o.asInstanceOf[JMap[String, Object]]; case _ => }
     if (options == null && basectx != null) options = basectx.options
+    cleancfg = Helpers.getCtxProp(ctxmap, "cleancfg")
+    if (cleancfg == null && basectx != null) cleancfg = basectx.cleancfg
 
     // Entity
     Helpers.getCtxProp(ctxmap, "entity") match { case e: Entity => entity = e; case _ => }

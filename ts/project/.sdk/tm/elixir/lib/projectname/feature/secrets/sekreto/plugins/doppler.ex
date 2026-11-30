@@ -1,5 +1,5 @@
-# VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (elixir/plugins/doppler.ex)
-# Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+# VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (elixir/plugins/doppler.ex)
+# Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 # License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 # Doppler, as a sekreto plugin.
 #
@@ -41,7 +41,7 @@ defmodule Sekreto.Plugins.Doppler do
 
   The `prefix` option is not consulted by this kind.
   """
-  def doppler(token, project, config, addr) do
+  def doppler(token, project, config, addr, refuse \\ nil) do
     cell = Cell.new(:unloaded)
 
     load = fn ->
@@ -54,7 +54,7 @@ defmodule Sekreto.Plugins.Doppler do
           if("" == project, do: "", else: "&project=" <> Http.uriescape(project)) <>
           if("" == config, do: "", else: "&config=" <> Http.uriescape(config))
 
-      res = Httpjson.fetchjson("GET", url, [{"authorization", "Bearer " <> token}])
+      res = Httpjson.fetchjson("GET", url, [{"authorization", "Bearer " <> token}], nil, refuse)
       body = Json.asobj(res.body)
 
       if 200 != res.status or :none == body do
@@ -92,5 +92,5 @@ defmodule Sekreto.Plugins.Doppler do
   end
 
   defp fromspec(%ProviderSpec{} = spec),
-    do: doppler(spec.token, spec.project, spec.config, spec.addr)
+    do: doppler(spec.token, spec.project, spec.config, spec.addr, spec.refuse)
 end

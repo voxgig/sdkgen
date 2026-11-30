@@ -163,13 +163,16 @@ def _next_ctrl(paging: dict) -> dict | None:
     if cursor is not None:
         return {"paging": {"cursor": cursor}}
 
+    # A next link (a body `next` URL or `Link: rel="next"`): the paging
+    # feature builds the next request from it.
+    nxt = paging.get("next")
+    if nxt is not None:
+        return {"paging": {"next": nxt}}
+
     next_page = paging.get("nextPage")
     if next_page is not None:
         return {"paging": {"page": next_page}}
 
-    # A `Link: rel="next"` URL with no cursor/page extracted is not something
-    # we can turn into a ctrl — the SDK builds its own request URLs. Rather
-    # than guess at query parsing, stop and keep what we have.
     return None
 
 

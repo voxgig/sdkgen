@@ -839,18 +839,16 @@ int main(void) {
   // out whichever name prepare_auth placed.
   drive(make_sdk_with(SC_OK, NULL, NULL, cmap(1, "name", v_str("zzcred"))), op, NULL);
 
-  // A credential mistyped as a map. The C validator defaults rather than
-  // rejects, so what the constructor produced is swept instead: a string
-  // quoting the value, cleaned the way a validation message is.
-  ${Name}SDK* mistyped = ${ident}_sdk_new(offline(cmap(2,
+  // A credential mistyped as a map is rejected by validation, whose message
+  // quotes the value it rejected.
+  PNError* rejected = NULL;
+  ${Name}SDK* refused = ${ident}_sdk_new(offline(cmap(2,
     "apikey", cmap(1, "value", v_str(CANARY_APIKEY)),
+    "clean", cmap(1, "values", v_str(CANARY_VALUE)))), &rejected);
+  CHECK(NULL == refused && NULL != rejected, "a credential mistyped as a map should be rejected");
+  if (rejected) push_error("rejected", rejected);
+  ${Name}SDK* mistyped = ${ident}_sdk_new(offline(cmap(1,
     "clean", cmap(1, "values", v_str(CANARY_VALUE)))), NULL);
-  {
-    char quoted[256];
-    snprintf(quoted, sizeof(quoted), "apikey: expected string, got {\\"value\\":\\"%s\\"}",
-             CANARY_APIKEY);
-    push("mistyped:quoted", clean_str(sdk_get_root_ctx(mistyped), quoted));
-  }
 
   // An error a feature hook raises, quoting the request, with explain on.
   Feature* thrower = (Feature*)calloc(1, sizeof(CaptureFeature));
@@ -909,6 +907,20 @@ int main(void) {
   CHECK(NULL == directerr && get_bool(direct, "ok", &directok) && !directok,
         "a transport failure should fail direct()");
   push_value("direct", direct);
+
+  // The clean registry holds every credential in plain form, and is no option.
+  {
+    voxgig_value* held = sdk_options_map(${ident}_sdk_new(offline(cmap(1,
+      "apikey", v_str(CANARY_APIKEY))), NULL));
+    char* heldjson = voxgig_jsonify(held, NULL);
+    CHECK_STR_EQ(header(held, "apikey"), CANARY_APIKEY, "options_map keeps the caller's apikey");
+    char* at = strstr(heldjson, CANARY_APIKEY);
+    if (at) memmove(at, at + strlen(CANARY_APIKEY), strlen(at + strlen(CANARY_APIKEY)) + 1);
+    char heldfound[4096];
+    CHECK(0 == leaks(heldjson, heldfound, sizeof(heldfound)),
+          "options_map carries a credential beyond the option the caller set");
+    if (heldfound[0]) fprintf(stderr, "options_map: [%s]\\n", heldfound);
+  }
 
   size_t nleaks = 0;
   char found[4096];
@@ -1033,13 +1045,16 @@ int main(void) {
   // name and id, is not read at all, and nor are rbac's rules, keyed by entity
   // and operation names.
   {
+    voxgig_value* providers = v_list();
+    voxgig_list_push(voxgig_as_list(providers),
+                     cmap(2, "name", v_str("static"), "token", v_str("ZZTOKEN-feat456")));
     ${Name}SDK* featured = ${ident}_sdk_new(offline(cmap(3,
       "apikey", v_str(CANARY_APIKEY),
       "feature", cmap(3,
         "secrets", cmap(3,
           "active", v_bool(false),
           "name", v_str("ZZNAME-feat123"),
-          "token", v_str("ZZTOKEN-feat456")),
+          "providers", providers),
         "rbac", cmap(2,
           "active", v_bool(false),
           "rules", cmap(1, "zztoken.load", v_str("PLAINRULE-k7j5h3g1"))),

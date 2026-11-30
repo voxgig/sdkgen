@@ -30,8 +30,12 @@ test:
 	scala-cli run . --main-class SdkServerTestMain
 	scala-cli run . --main-class SdkConcurrencyTestMain
 	scala-cli run . --main-class SecretsTestMain
-	if [ -f sdktest/CodecTest.scala ]; then scala-cli run . --main-class SdkCodecTestMain; fi
-	if [ -f sdktest/feature/binary/BinaryTest.scala ]; then scala-cli run . --main-class SdkBinaryTestMain; fi
+ifneq ($(wildcard sdktest/CodecTest.scala),)
+	scala-cli run . --main-class SdkCodecTestMain
+endif
+ifneq ($(wildcard sdktest/feature/binary/BinaryTest.scala),)
+	scala-cli run . --main-class SdkBinaryTestMain
+endif
 	scala-cli run . --main-class Runner -- SDKREL/.sdk/test/test.json
 	scala-cli run . --main-class PrimaryCorpusMain -- SDKREL/.sdk/test/test.json
 

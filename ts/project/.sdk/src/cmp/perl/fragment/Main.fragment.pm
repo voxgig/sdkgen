@@ -72,22 +72,41 @@ sub new {
   my $featureorder = ProjectNameHelpers::gpath(
     $self->{options}, '__derived__.featureorder');
   $featureorder = [] unless Voxgig::Struct::islist($featureorder);
+  my $extend = ProjectNameHelpers::gp($self->{options}, 'extend');
+  my @extend = grep { Scalar::Util::blessed($_) && $_->can('get_name') }
+    (Voxgig::Struct::islist($extend) ? @$extend : ());
+  my $active = sub {
+    my $fopts = ProjectNameHelpers::to_map($feature_opts->{ $_[0] });
+    return $fopts && ProjectNameHelpers::is_true($fopts->{active});
+  };
+  my %placed;
   for my $fname (@$featureorder) {
-    my $fopts = ProjectNameHelpers::to_map($feature_opts->{$fname});
-    if ($fopts && ProjectNameHelpers::is_true($fopts->{active})) {
-      $utility->{feature_add}->($self->{_rootctx},
-        ProjectNameFeatures::make_feature($fname));
+    next unless $active->($fname);
+    my $gen = ProjectNameFeatures::make_feature($fname);
+    # An active name with no generated class is legal when an
+    # extend-supplied instance carries that name (station's adopt path):
+    # the instance takes the slot the order gives its name.
+    my ($carried) = $gen->get_name eq $fname ? () :
+      grep { $_->get_name eq $fname } @extend;
+    if ($carried) {
+      $placed{ Scalar::Util::refaddr($carried) } = 1;
+      $utility->{feature_add}->($self->{_rootctx}, $carried);
+      next;
     }
+    $utility->{feature_add}->($self->{_rootctx}, $gen);
   }
 
-  # Add extension features.
-  my $extend = ProjectNameHelpers::gp($self->{options}, 'extend');
-  if (Voxgig::Struct::islist($extend)) {
-    for my $f (@$extend) {
-      if (Scalar::Util::blessed($f) && $f->can('get_name')) {
-        $utility->{feature_add}->($self->{_rootctx}, $f);
-      }
-    }
+  # An extend feature is active by its option, else by its own flag.
+  my $ext_active = sub {
+    my ($f) = @_;
+    my $fopts = ProjectNameHelpers::to_map($feature_opts->{ $f->get_name });
+    return ProjectNameHelpers::is_true($fopts->{active})
+      if $fopts && defined $fopts->{active};
+    return $f->can('get_active') && ProjectNameHelpers::is_true($f->get_active);
+  };
+  for my $f (@extend) {
+    next if $placed{ Scalar::Util::refaddr($f) } || !$ext_active->($f);
+    $utility->{feature_add}->($self->{_rootctx}, $f);
   }
 
   # Initialize features.

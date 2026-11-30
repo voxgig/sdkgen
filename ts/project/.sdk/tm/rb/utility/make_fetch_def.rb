@@ -17,6 +17,7 @@ module ProjectNameUtilities
 
     fetchdef = { "url" => url, "method" => spec.method, "headers" => spec.headers }
     fetchdef["transfer"] = ctx.transfer unless ctx.transfer.nil?
+    fetchdef["signal"] = ctx.ctrl.signal unless ctx.ctrl&.signal.nil?
 
     if spec.body.is_a?(ProjectNameBodyPlan)
       if spec.body.spent

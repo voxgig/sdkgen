@@ -262,9 +262,7 @@ func (f *CostFeature) commit(ctx *core.Context, pending *costPending, call costC
 	record := fclean(ctx, entry)
 	f.Last = record
 
-	if sink, ok := f.options["sink"].(func(map[string]any)); ok {
-		sink(record)
-	}
+	fsink(f.options["sink"], record)
 }
 
 // price returns the cost of one attempt: a reported header figure, else the

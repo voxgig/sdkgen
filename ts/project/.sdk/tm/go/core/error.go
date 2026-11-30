@@ -16,12 +16,9 @@ type ProjectNameError struct {
 	Status int
 	// A file transfer's limit that expired: `{ kind, ms }`.
 	Timeout map[string]any `json:"-"`
-	// What failed before this error stood in for it.
+	// What failed before this error stood in for it, such as the error the
+	// caller's own fetcher returned, raw; never serialised.
 	Cause error `json:"-"`
-}
-
-func (e *ProjectNameError) Unwrap() error {
-	return e.Cause
 }
 
 func NewProjectNameError(code string, msg string, ctx *Context) *ProjectNameError {
@@ -41,6 +38,10 @@ func (e *ProjectNameError) NotFound() bool {
 
 func (e *ProjectNameError) Error() string {
 	return e.Msg
+}
+
+func (e *ProjectNameError) Unwrap() error {
+	return e.Cause
 }
 
 // What makeError attached is already cleaned; the context is not part of

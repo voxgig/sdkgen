@@ -8,9 +8,11 @@ import {
   inactiveFeatureExcludes,
   pluginExcludes,
   codecExcludes,
+  stationLibrary,
   targetFeatures,
   TEST_CONTROL_EXCLUDE,
   TargetLicense,
+  LICENSE_EXCLUDE,
 } from '@voxgig/sdkgen'
 
 
@@ -57,7 +59,7 @@ const Main = cmp(async function Main(props: any) {
 
   Copy({
     from: 'tm/' + target.name,
-    exclude: [/src\//, /pkg\//, TEST_CONTROL_EXCLUDE, ...inactiveFeatureExcludes(props.ctx$, target),
+    exclude: [LICENSE_EXCLUDE, /src\//, /pkg\//, TEST_CONTROL_EXCLUDE, ...inactiveFeatureExcludes(props.ctx$, target),
       ...codecExcludes(model)],
     replace: {
       ...props.ctx$.stdrep,
@@ -134,6 +136,19 @@ if TYPE_CHECKING:
       each(entity, (ent: any) => {
         Content(`    from ${model.const.Name.toLowerCase()}_sdk.entity.${ent.name}_entity import ${entityClassName(ent, entityCollection(model))}
 `)
+      })
+    }
+
+    const stationPkg = stationLibrary(model, target.name)
+    if (null != stationPkg) {
+      Fragment({
+        from: Path.normalize(__dirname + '/../../../src/cmp/py/fragment/MainStation.fragment.py'),
+        replace: {
+          ...props.ctx$.stdrep,
+          // The dependency names a distribution; its module spells the hyphens
+          // as underscores.
+          "'STATIONPKG'": JSON.stringify(stationPkg.replace(/-/g, '_')),
+        }
       })
     }
   })

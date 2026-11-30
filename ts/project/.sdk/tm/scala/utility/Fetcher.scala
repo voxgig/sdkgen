@@ -4,6 +4,9 @@ import java.io.{ByteArrayInputStream, IOException, UncheckedIOException}
 import java.net.{InetSocketAddress, ProxySelector, URI}
 import java.net.http.{HttpClient, HttpRequest, HttpResponse}
 import java.nio.charset.{Charset, StandardCharsets}
+import java.security.{GeneralSecurityException, KeyStore, MessageDigest}
+import java.security.cert.{CertificateException, CertificateFactory, X509Certificate}
+import javax.net.ssl.{SSLContext, TrustManager, TrustManagerFactory, X509TrustManager}
 import java.util.zip.{GZIPInputStream, Inflater, InflaterInputStream}
 import java.util.{LinkedHashMap, List => JList, Map => JMap}
 import java.util.concurrent.ConcurrentHashMap
@@ -13,15 +16,34 @@ import SCALAPACKAGE.utility.struct.Struct
 
 object Fetcher {
 
-  // Clients keyed by proxy. Each HttpClient owns a connection pool and a
-  // selector thread, so one per request reused nothing; one per key pools
-  // across calls. None follows a redirect: followRedirects does.
+  // Clients keyed by proxy and TLS trust. Each HttpClient owns a connection
+  // pool and a selector thread, so one per request reused nothing; one per
+  // key pools across calls. None follows a redirect: followRedirects does.
   private val clients = new ConcurrentHashMap[String, HttpClient]()
 
-  private def clientFor(fetchdef: JMap[String, Object]): HttpClient = {
-    val proxy = fetchdef.get("proxy") match { case p: String => p; case _ => "" }
+  // The asynchronous send, cancelled once the caller's signal is done.
+  private def sendUntil[T](client: HttpClient, req: HttpRequest, handler: HttpResponse.BodyHandler[T],
+      signal: java.util.concurrent.Future[_]): HttpResponse[T] = {
+    val pending = client.sendAsync(req, handler)
+    while (true) {
+      if (signal.isDone) {
+        pending.cancel(true)
+        throw new java.util.concurrent.CancellationException("request aborted")
+      }
+      try return pending.get(10, java.util.concurrent.TimeUnit.MILLISECONDS)
+      catch {
+        case _: java.util.concurrent.TimeoutException =>
+        case e: java.util.concurrent.ExecutionException => throw (if (e.getCause != null) e.getCause else e)
+      }
+    }
+    null
+  }
 
-    clients.computeIfAbsent(proxy,
+  private def clientFor(fetchdef: JMap[String, Object], trust: (String, String)): HttpClient = {
+    val proxy = fetchdef.get("proxy") match { case p: String => p; case _ => "" }
+    val (pin, ca) = if (trust == null) ("", "") else trust
+
+    clients.computeIfAbsent(proxy + "\n" + pin + "\n" + ca,
       new JFunction[String, HttpClient] {
         def apply(key: String): HttpClient = {
           val clientb = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER)
@@ -32,9 +54,74 @@ object Fetcher {
               clientb.proxy(ProxySelector.of(new InetSocketAddress(proxyUri.getHost, port)))
             } catch { case _: RuntimeException => }
           }
+          if (trust != null) clientb.sslContext(tlsContext(pin, ca))
           clientb.build()
         }
       })
+  }
+
+  // The tls option: a SHA-256 pin, bare or colon-paired, and a PEM trusted as
+  // the authority. Empty is unset; null for neither.
+  def tlsTrust(ctx: Context): (String, String) = {
+    if (ctx == null || ctx.client == null) return null
+    val options = ctx.client.optionsMap()
+    def text(key: String): String = Struct.getpath(options, java.util.List.of("tls", key)) match {
+      case v: String => v.trim
+      case _ => ""
+    }
+    val fingerprint = text("fingerprint")
+    val ca = text("ca")
+    if (fingerprint.isEmpty && ca.isEmpty) return null
+    val pin = fingerprint.toLowerCase(java.util.Locale.ROOT).stripPrefix("sha256:").replace(":", "")
+    if (fingerprint.nonEmpty && !pin.matches("[0-9a-f]{64}")) {
+      throw ctx.makeError("fetch_tls", "tls.fingerprint is not a SHA-256 fingerprint of 64 hex digits")
+    }
+    (if (fingerprint.isEmpty) "" else pin, ca)
+  }
+
+  // Verification is replaced, never dropped: under a pin the certificate
+  // presented must be the pinned one, which stands in for the trust store and
+  // is still checked for its dates, and the JDK client checks its name as for
+  // any certificate. A ca is the only authority.
+  def tlsContext(pin: String, ca: String): SSLContext = {
+    try {
+      var authority: X509TrustManager = null
+      if (ca.nonEmpty) {
+        val store = KeyStore.getInstance(KeyStore.getDefaultType)
+        store.load(null, null)
+        val certs = CertificateFactory.getInstance("X.509")
+          .generateCertificates(new ByteArrayInputStream(ca.getBytes(StandardCharsets.US_ASCII))).iterator()
+        var count = 0
+        while (certs.hasNext) {
+          store.setCertificateEntry("ca" + count, certs.next())
+          count += 1
+        }
+        val tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm)
+        tmf.init(store)
+        authority = tmf.getTrustManagers()(0).asInstanceOf[X509TrustManager]
+      }
+      val chained = authority
+      val trust: X509TrustManager = if (pin.isEmpty) chained else new X509TrustManager {
+        def checkClientTrusted(chain: Array[X509Certificate], auth: String): Unit =
+          throw new CertificateException("no client certificate is trusted")
+
+        def checkServerTrusted(chain: Array[X509Certificate], auth: String): Unit = {
+          if (chain == null || chain.isEmpty) throw new CertificateException("the server presented no certificate")
+          if (chained != null) chained.checkServerTrusted(chain, auth)
+          val seen = MessageDigest.getInstance("SHA-256").digest(chain(0).getEncoded).map(b => "%02x".format(b)).mkString
+          if (pin != seen) throw new CertificateException("the server's certificate is not the one tls.fingerprint names")
+          chain(0).checkValidity()
+        }
+
+        def getAcceptedIssuers(): Array[X509Certificate] = Array.empty[X509Certificate]
+      }
+      val context = SSLContext.getInstance("TLS")
+      context.init(null, Array[TrustManager](trust), null)
+      context
+    } catch {
+      case e: GeneralSecurityException => throw new RuntimeException("fetch: tls: " + e.getMessage, e)
+      case e: IOException => throw new RuntimeException("fetch: tls: " + e.getMessage, e)
+    }
   }
 
   val GETONLY_ENV = "VOXGIG_GETONLY_GUARD"
@@ -80,7 +167,7 @@ object Fetcher {
   @scala.annotation.tailrec
   private[utility] def followRedirects(ctx: Context, fullurl: String, fetchdef: JMap[String, Object],
       hops: Int = 0): JMap[String, Object] = {
-    val res = fetchOnce(ctx, fullurl, fetchdef)
+    val res = fetchOnce(ctx, fullurl, fetchdef, tlsTrust(ctx))
     val location = res.get("headers") match {
       case h: JMap[_, _] => h.asInstanceOf[JMap[String, Object]].get("location")
       case _ => null
@@ -178,7 +265,8 @@ object Fetcher {
   def defaultHttpFetch(fullurl: String, fetchdef: JMap[String, Object]): JMap[String, Object] =
     followRedirects(null, fullurl, fetchdef)
 
-  private def fetchOnce(ctx: Context, fullurl: String, fetchdef: JMap[String, Object]): JMap[String, Object] = {
+  private def fetchOnce(ctx: Context, fullurl: String, fetchdef: JMap[String, Object],
+      trust: (String, String)): JMap[String, Object] = {
     var method = fetchdef.get("method") match { case s: String => s; case _ => "" }
     if ("" == method) method = "GET"
     val refused = getOnlyRefusal(fullurl, method)
@@ -199,6 +287,11 @@ object Fetcher {
     val reqb =
       try HttpRequest.newBuilder(URI.create(fullurl)).method(method, bodyPublisher)
       catch { case e: RuntimeException => throw new RuntimeException("fetch: invalid url: " + fullurl, e) }
+    // A bound in milliseconds, for a caller beneath the timeout feature.
+    fetchdef.get("timeout") match {
+      case n: java.lang.Number if 0 < n.longValue() => reqb.timeout(java.time.Duration.ofMillis(n.longValue()))
+      case _ =>
+    }
 
     var hasUA = false
     fetchdef.get("headers") match {
@@ -231,10 +324,15 @@ object Fetcher {
     // maxBuffer and closes it; any other body is read as text, as ever.
     val raw = ctx != null && "raw" == Struct.getprop(Struct.getprop(ctx.point, "response"), "kind")
 
+    def send[T](handler: HttpResponse.BodyHandler[T]): HttpResponse[T] = fetchdef.get("signal") match {
+      case signal: java.util.concurrent.Future[_] => sendUntil(clientFor(fetchdef, trust), reqb.build(), handler, signal)
+      case _ => clientFor(fetchdef, trust).send(reqb.build(), handler)
+    }
+
     val resp: HttpResponse[_ <: Object] =
       try {
-        if (raw) clientFor(fetchdef).send(reqb.build(), HttpResponse.BodyHandlers.ofInputStream())
-        else clientFor(fetchdef).send(reqb.build(), decodedText())
+        if (raw) send(HttpResponse.BodyHandlers.ofInputStream())
+        else send(decodedText())
       }
       catch { case e: Exception => throw new RuntimeException("fetch: " + e.getMessage, e) }
 

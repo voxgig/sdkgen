@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (go/sekreto/providers.go)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (go/sekreto/providers.go)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 package sekreto
 
@@ -69,7 +69,14 @@ type ProviderSpec struct {
 	Create     bool   `json:"create,omitempty"`
 
 	Provider Provider `json:"-"`
+	Refuse   Refuse   `json:"-"`
 }
+
+// Refuse is asked before each HTTP request a plugin sends; an error refuses it.
+type Refuse func(method string, url string) error
+
+// RefuseOption carries a Refuse in instance options, where JSON cannot.
+const RefuseOption = "refuse"
 
 // AuthSpec is how the hashicorp provider logs in for a token instead of
 // being handed one.
@@ -259,6 +266,17 @@ func ProviderPlugin(kind string, make func(spec *ProviderSpec) (Provider, error)
 // the JSON shape OptionsOf produced, and the shape a config document
 // would.
 func SpecOf(options map[string]any) (*ProviderSpec, error) {
+	refuse, _ := options[RefuseOption].(Refuse)
+	if nil != refuse {
+		rest := make(map[string]any, len(options))
+		for key, value := range options {
+			if RefuseOption != key {
+				rest[key] = value
+			}
+		}
+		options = rest
+	}
+
 	// json.Marshal, not WriteJSON: these bytes are unmarshalled on the next
 	// line and never leave the process, so HTML escaping cannot be observed
 	// - Unmarshal reads \u003c back as <. WriteJSON is for what is emitted.
@@ -267,7 +285,7 @@ func SpecOf(options map[string]any) (*ProviderSpec, error) {
 		return nil, Fail("sekreto: unreadable provider options: " + err.Error())
 	}
 
-	spec := &ProviderSpec{}
+	spec := &ProviderSpec{Refuse: refuse}
 	if err := json.Unmarshal(text, spec); nil != err {
 		return nil, Fail("sekreto: unreadable provider options: " + err.Error())
 	}
@@ -284,6 +302,10 @@ func OptionsOf(spec *ProviderSpec) (map[string]any, error) {
 	options := map[string]any{}
 	if err := json.Unmarshal(text, &options); nil != err {
 		return nil, Fail("sekreto: unwritable provider spec: " + err.Error())
+	}
+
+	if nil != spec.Refuse {
+		options[RefuseOption] = spec.Refuse
 	}
 
 	return options, nil

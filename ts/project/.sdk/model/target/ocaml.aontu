@@ -47,3 +47,6 @@ main: kit: target: ocaml: feature: {
   trim: true
   fullset: []
 }
+
+
+main: kit: target: ocaml: make: unix: ['clean', 'test', 'test-binary', 'test-codec', 'test-concurrency', 'test-corpus', 'test-feature', 'test-omni', 'test-primary', 'test-sdk']

@@ -46,6 +46,8 @@ object MakeError {
     sdkErr.result = Clean.clean(ctx, result)
     sdkErr.spec = Clean.clean(ctx, spec)
     sdkErr.status = result.status
+    val cause = MakeOptions.callerCause(ctx, err)
+    if (cause != null) sdkErr.initCause(cause)
 
     ctx.ctrl.err = sdkErr
 
@@ -213,6 +215,33 @@ object MakePoint {
         // through whenever the fallback lands on the action point itself.
         val unmatchedAction =
           if (reqselector != null) Struct.getprop(reqselector, "$action", null) else null
+        val acting = new ArrayList[JMap[String, Object]]()
+        op.points.forEach { cand =>
+          if (unmatchedAction != null && Objects.equals(unmatchedAction,
+            Struct.getprop(Helpers.toMapAny(Struct.getprop(cand, "select")), "$action", null))) {
+            acting.add(cand)
+          }
+        }
+        if (!acting.isEmpty) {
+          val missing = new ArrayList[String]()
+          acting.forEach { cand =>
+            Struct.getprop(Helpers.toMapAny(Struct.getprop(cand, "select")), "exist") match {
+              case exist: JList[_] =>
+                exist.forEach { ek =>
+                  val key = String.valueOf(ek)
+                  if (Struct.getprop(reqselector, key, null) == null &&
+                    Struct.getprop(selector, key, null) == null && !missing.contains(key)) {
+                    missing.add(key)
+                  }
+                }
+              case _ =>
+            }
+          }
+          throw ctx.makeError("point_no_match", "Operation \"" + op.name + "\" action \"" +
+            Struct.stringify(unmatchedAction) +
+            "\" has no endpoint whose required fields are all given (missing: " +
+            String.join(", ", missing) + ").")
+        }
         if (unmatchedAction != null) {
           throw ctx.makeError("point_action_invalid",
             "Operation \"" + op.name + "\" action \"" +
@@ -284,6 +313,34 @@ object MakeOptions {
    * camelCase and carry no underscore, so an underscore means the caller named
    * something of their own rather than a member.
    */
+  // An exception the caller's own fetcher threw, which the SDK error keeps as
+  // its cause: the caller wrote that code, so it is not cleaned.
+  final class CallerFetchError(err: RuntimeException)
+    extends RuntimeException(err.getMessage, err, false, false)
+
+  def callerFetcher(fn: FetcherFn): FetcherFn = (ctx, fullurl, fetchdef) =>
+    try fn(ctx, fullurl, fetchdef)
+    catch {
+      case err: SdkError => throw err
+      case err: RuntimeException => throw new CallerFetchError(err)
+    }
+
+  // The caller's exception, wherever the chain holds it, kept only when its
+  // printed trace holds nothing clean would mask: a cause reaches every log.
+  def callerCause(ctx: Context, err: Throwable): Throwable = {
+    var at = err
+    while (at != null && !at.isInstanceOf[CallerFetchError]) {
+      at = if (at.getCause eq at) null else at.getCause
+    }
+    if (at == null) null
+    else {
+      val trace = new java.io.StringWriter()
+      at.getCause.printStackTrace(new java.io.PrintWriter(trace))
+      val text = trace.toString
+      if (text == Clean.clean(ctx, text)) at.getCause else null
+    }
+  }
+
   def overrideUtil(utility: Utility, key: String, value: Object): Boolean = {
     if (null == key || key.isEmpty || key.contains("_") || "custom" == key) return false
     if (null == value) return false
@@ -292,7 +349,7 @@ object MakeOptions {
       val field = classOf[Utility].getDeclaredField(key)
       if (!field.getType.isInstance(value)) return false
       field.setAccessible(true)
-      field.set(utility, value)
+      field.set(utility, if ("fetcher" == key) callerFetcher(value.asInstanceOf[FetcherFn]) else value)
       true
     }
     catch {
@@ -385,6 +442,9 @@ object MakeOptions {
       case _ =>
     }
 
+    val fdefaults = featureDefaults(config.get("feature"), opts.get("feature"))
+    if (fdefaults != null) opts.put("feature", fdefaults)
+
     // THE OPTION SPEC IS GENERATED, NOT WRITTEN HERE.
     //
     // Built from the model: `main.kit.optspec` for the standard options, plus
@@ -412,13 +472,10 @@ object MakeOptions {
     mergeList.add(opts)
     val merged = Struct.merge(mergeList)
 
-    // Errors are collected, not thrown, so a mistyped option is not rejected.
-    val vopts = new LinkedHashMap[String, Object]()
-    vopts.put("errs", new ArrayList[Object]())
+    // A rejection quotes the value it rejected.
     val validated =
-      try Struct.validate(merged, optspec, vopts)
+      try Struct.validate(merged, optspec)
       catch {
-        // A rejection quotes the value it rejected.
         case err: RuntimeException =>
           val text = if (err.getMessage == null) String.valueOf(err) else err.getMessage
           throw new SdkError("options_invalid", Clean.cleanWith(cleancfg, text).asInstanceOf[String], ctx)
@@ -467,32 +524,66 @@ object MakeOptions {
       case _ =>
     }
 
-    // Resolve the feature add-order: an explicit list order (above) wins;
-    // otherwise order the map test-first, then the remaining names sorted, so
-    // the outcome is deterministic and `test` is always the base transport.
-    if (featureorder.isEmpty) {
+    // Resolve the feature add-order: an explicit list order (above) wins, and
+    // the names it leaves out follow it test-first, then sorted, so the outcome
+    // is deterministic and `test` is the base transport of a map.
+    {
       val fmap = Helpers.toMapAny(opts.get("feature"))
       val names = new ArrayList[String]()
-      if (fmap != null) names.addAll(fmap.keySet())
+      if (fmap != null) fmap.keySet().forEach(n => if (!featureorder.contains(n)) names.add(n))
       java.util.Collections.sort(names)
+      val rest = new ArrayList[Object]()
       if (names.contains("test")) {
-        featureorder.add("test")
+        rest.add("test")
         val nit = names.iterator()
-        while (nit.hasNext) { val n = nit.next(); if ("test" != n) featureorder.add(n) }
+        while (nit.hasNext) { val n = nit.next(); if ("test" != n) rest.add(n) }
       } else {
-        featureorder.addAll(names)
+        rest.addAll(names)
       }
+      // Station's transport wrap sits just outside the base transport, so a
+      // map-form activation hoists it to just after test, or first.
+      val si = rest.indexOf("station")
+      if (0 <= si) {
+        rest.remove(si)
+        rest.add(rest.indexOf("test") + 1, "station")
+      }
+      featureorder.addAll(rest)
     }
 
     val derived = new LinkedHashMap[String, Object]()
-    derived.put("clean", cleancfg)
     derived.put("featureorder", featureorder)
     opts.put("__derived__", derived)
+
+    // Beside the options, not in them: optionsMap hands them to callers.
+    ctx.cleancfg = cleancfg
 
     // Again over the merged result: the config's own defaults can carry one.
     addSensitiveOptions(cleancfg, opts, "clean", "__derived__")
 
     opts
+  }
+
+  // The model's options for a feature sit beneath the caller's, key by key: a
+  // key the caller sets replaces the default whole, so a list is never merged.
+  private def featureDefaults(cfgfeature: Object, feature: Object): JMap[String, Object] = {
+    if (feature != null && !feature.isInstanceOf[JMap[_, _]]) return null
+    val out = new LinkedHashMap[String, Object]()
+    if (feature != null) out.putAll(feature.asInstanceOf[JMap[String, Object]])
+    val cfg = Helpers.toMapAny(cfgfeature)
+    if (cfg != null) cfg.forEach((name, fdef) => {
+      val fm = Helpers.toMapAny(fdef)
+      val dflt = if (fm == null) null else Helpers.toMapAny(fm.get("options"))
+      val supplied = out.get(name)
+      val skip = dflt == null ||
+        (supplied == null && java.lang.Boolean.TRUE != dflt.get("active")) ||
+        (supplied != null && !supplied.isInstanceOf[JMap[_, _]])
+      if (!skip) {
+        val merged = new LinkedHashMap[String, Object](Helpers.toMapAny(Struct.clone(dflt)))
+        if (supplied != null) merged.putAll(supplied.asInstanceOf[JMap[String, Object]])
+        out.put(name, merged)
+      }
+    })
+    out
   }
 
   // A feature's name is not a field name: a feature called `secrets` does not
@@ -546,6 +637,7 @@ object MakeFetchDef {
     fetchdef.put("url", url)
     fetchdef.put("method", spec.method)
     fetchdef.put("headers", spec.headers)
+    if (ctx.ctrl != null && ctx.ctrl.signal != null) fetchdef.put("signal", ctx.ctrl.signal)
 
     if (ctx.transfer != null) fetchdef.put("transfer", ctx.transfer)
 
@@ -608,21 +700,27 @@ object MakeRequest {
     val url = fetchdef.get("url")
     var fetched: Object = null
     var fetchErr: RuntimeException = null
-    try fetched = utility.fetcher(ctx, url match { case s: String => s; case _ => "" }, fetchdef)
+    try {
+      if (ctx.ctrl.cancelled) throw ctx.makeError("request_aborted", "request aborted")
+      fetched = utility.fetcher(ctx, url match { case s: String => s; case _ => "" }, fetchdef)
+    }
     catch { case err: RuntimeException => fetchErr = err }
 
-    // A source that failed while the transport read it says why; the
-    // transport's own report names only itself.
-    spec.body match {
-      case plan: BodyPlan if plan.failure != null && fetchErr != null =>
-        fetchErr = plan.failure match {
-          case e: RuntimeException => e
-          case e => ctx.makeError("binary_source_refused", String.valueOf(e.getMessage))
-        }
-      case _ =>
+    // A request that failed once its signal was done failed because of it,
+    // whatever the transport threw for it. Otherwise a source that failed
+    // while the transport read it says why; the transport's own report names
+    // only itself.
+    if (fetchErr != null && ctx.ctrl.cancelled) response.err = ctx.makeError("request_aborted", "request aborted")
+    else if (fetchErr != null) {
+      response.err = spec.body match {
+        case plan: BodyPlan if plan.failure != null =>
+          plan.failure match {
+            case e: RuntimeException => e
+            case e => ctx.makeError("binary_source_refused", String.valueOf(e.getMessage))
+          }
+        case _ => fetchErr
+      }
     }
-
-    if (fetchErr != null) response.err = fetchErr
     else if (fetched == null) {
       val resmap = new LinkedHashMap[String, Object]()
       resmap.put("err", ctx.makeError("request_no_response", "response: undefined"))

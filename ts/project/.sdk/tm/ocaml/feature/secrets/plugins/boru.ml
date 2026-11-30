@@ -1,5 +1,5 @@
-(* VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (ocaml/plugins/boru.ml) *)
-(* Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0] *)
+(* VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (ocaml/plugins/boru.ml) *)
+(* Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0] *)
 (* License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream. *)
 (* The `boru` provider kind, as a voxgig/plugin definition.
 
@@ -33,7 +33,7 @@ let borumiss (why : string) : bool = None <> findsub why "no alias named"
    already a valid boru alias, and boru aliases KEEP THEIR DOTS, so
    `api.token` is the single path segment `api.token` - not the `api`/`token`
    split a HashiCorp KV gets. The value is the `value` field. *)
-let boru_provider (commandgiven : string) (namespace : string) (home : string)
+let boru_provider ?refuse (commandgiven : string) (namespace : string) (home : string)
     (addrgiven : string) (token : string) (mountgiven : string) : provider =
   let command = if "" = commandgiven then "boru" else commandgiven in
   let addr = trimslash addrgiven in
@@ -45,7 +45,7 @@ let boru_provider (commandgiven : string) (namespace : string) (home : string)
     let alias = if "" = namespace then name else namespace ^ "/" ^ name in
     let url = addr ^ "/v1/" ^ mount ^ "/data/" ^ alias in
 
-    let res = fetchjson ~headers:[ ("X-Vault-Token", token) ] "GET" url in
+    let res = fetchjson ?refuse ~headers:[ ("X-Vault-Token", token) ] "GET" url in
 
     if 404 = res.status then None
     else if 200 <> res.status then
@@ -92,4 +92,4 @@ let boru_provider (commandgiven : string) (namespace : string) (home : string)
 
 let plugin () : Defs.definition =
   providerplugin "boru" (fun spec ->
-      boru_provider spec.command spec.namespace spec.home spec.addr spec.token spec.mount)
+      boru_provider ?refuse:spec.refuse spec.command spec.namespace spec.home spec.addr spec.token spec.mount)

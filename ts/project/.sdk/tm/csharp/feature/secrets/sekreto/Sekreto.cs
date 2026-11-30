@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (csharp/src/Sekreto.cs)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (csharp/src/Sekreto.cs)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // sekreto: one interface for secrets, wherever they live.
 //
@@ -50,7 +50,21 @@ namespace Voxgig.Sekreto
 
         /// <summary>Cache resolved values (default: true).</summary>
         public bool Cache = true;
+
+        /// <summary>
+        /// Asked before every HTTP request a plugin sends; handed to every
+        /// provider built from a spec.
+        /// </summary>
+        public Refuse Refuse;
     }
+
+    /// <summary>
+    /// Asked before each HTTP request a plugin sends, with the method and
+    /// the full URL. Null lets the request go; an exception refuses it,
+    /// and is thrown as it is before anything is opened.
+    /// </summary>
+    public delegate Exception Refuse(string method, string url);
+
     /// <summary>
     /// Anything sekreto refuses to do: a bad name, a missing secret, a
     /// provider that could not be reached.
@@ -298,6 +312,7 @@ namespace Voxgig.Sekreto
 
         private readonly List<Entry> entries = new List<Entry>();
         private readonly bool docache;
+        private readonly Refuse refuse;
 
         // A list, not a dictionary: the store a value came from stays
         // attached, and redaction order does not vary between runs.
@@ -364,6 +379,7 @@ namespace Voxgig.Sekreto
             Catalog = Voxgig.Plugin.Catalog.MakeCatalog(definitions);
             Host = Voxgig.Plugin.Host.MakeHost(null);
             Host.CatalogRef(Catalog);
+            refuse = opts.Refuse;
 
             if (null != opts.Providers)
             {
@@ -448,9 +464,15 @@ namespace Voxgig.Sekreto
 
             string eref = store == kind ? kind : Voxgig.Plugin.Plugin.FormatRef(kind, store);
 
+            Dictionary<string, object> options = use;
+            if (null != refuse)
+            {
+                options = new Dictionary<string, object>(use) { ["refuse"] = refuse };
+            }
+
             var declaration = new SortedDictionary<string, object>(StringComparer.Ordinal)
             {
-                ["options"] = use,
+                ["options"] = options,
             };
 
             if (null != Host.Instance(eref))

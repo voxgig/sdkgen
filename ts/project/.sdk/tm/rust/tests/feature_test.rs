@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use common::*;
 
-use RUSTCRATE::core::helpers::{get_bool, get_str, getp, getpath, ja, jo, vfn};
+use RUSTCRATE::core::helpers::{get_bool, get_str, getp, ja, jo, vfn};
 use RUSTCRATE::feature::audit::AuditFeature;
 use RUSTCRATE::feature::cache::CacheFeature;
 use RUSTCRATE::feature::clienttrack::ClienttrackFeature;
@@ -573,6 +573,89 @@ fn feature_ratelimit_inactive_does_not_wrap() {
     assert_eq!(f.borrow().track.borrow().throttled, 0);
 }
 
+// --- cancel -------------------------------------------------------------------
+
+// A signal that another thread cancels soon after the call starts ends each
+// wait at once, and the call fails as request_aborted.
+fn cancelling() -> Value {
+    let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let setter = flag.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        setter.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+    jo(vec![(
+        "signal",
+        vfn(move |_| Value::Bool(flag.load(std::sync::atomic::Ordering::SeqCst))),
+    )])
+}
+
+fn assert_aborted(res: &FhOpResult, started: std::time::Instant) {
+    assert!(!res.ok, "a cancelled call succeeded");
+    assert_eq!(fh_err_code(&res.err), "request_aborted");
+    assert!(started.elapsed().as_millis() < 5000, "settled after {:?}", started.elapsed());
+}
+
+fn cancelled_op() -> FhOpSpec {
+    FhOpSpec {
+        op: "load".to_string(),
+        ctrl: cancelling(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn feature_cancel_ends_the_retry_backoff() {
+    if !fh_present(&["retry"]) {
+        return;
+    }
+    let (server, calls) = fh_recorder(Some(Rc::new(|_n, _fd| {
+        Ok(fh_response(503, Value::Noval, Value::Noval))
+    })));
+    let rf = Rc::new(RefCell::new(RetryFeature::new()));
+    let h = fh_make(
+        Some(server),
+        vec![(
+            fr(&rf),
+            jo(vec![
+                ("retries", Value::Num(3.0)),
+                ("minDelay", Value::Num(20000.0)),
+                ("maxDelay", Value::Num(20000.0)),
+                ("jitter", Value::Bool(false)),
+            ]),
+        )],
+    );
+    let started = std::time::Instant::now();
+    assert_aborted(&h.op(cancelled_op()), started);
+    assert_eq!(calls.borrow().len(), 1, "expected 1 call");
+}
+
+#[test]
+fn feature_cancel_ends_the_netsim_latency() {
+    if !fh_present(&["netsim"]) {
+        return;
+    }
+    let nf = Rc::new(RefCell::new(NetsimFeature::new()));
+    let h = fh_make(None, vec![(fr(&nf), jo(vec![("latency", Value::Num(20000.0))]))]);
+    let started = std::time::Instant::now();
+    assert_aborted(&h.op(cancelled_op()), started);
+}
+
+#[test]
+fn feature_cancel_ends_the_ratelimit_wait() {
+    if !fh_present(&["ratelimit"]) {
+        return;
+    }
+    let rf = Rc::new(RefCell::new(RatelimitFeature::new()));
+    let h = fh_make(
+        None,
+        vec![(fr(&rf), jo(vec![("rate", Value::Num(0.05)), ("burst", Value::Num(1.0))]))],
+    );
+    assert!(h.op(opspec("load")).ok, "the first call has a token");
+    let started = std::time::Instant::now();
+    assert_aborted(&h.op(cancelled_op()), started);
+}
+
 // --- cache --------------------------------------------------------------------
 
 #[test]
@@ -771,6 +854,106 @@ fn feature_cache_inactive_does_not_wrap() {
         ..Default::default()
     });
     assert_eq!(calls.borrow().len(), 2, "expected 2 calls");
+}
+
+fn fh_cache_load(h: &FhHarness, path: &str, headers: Value) {
+    h.op(FhOpSpec {
+        op: "load".to_string(),
+        path: path.to_string(),
+        headers,
+        ..Default::default()
+    });
+}
+
+#[test]
+fn feature_cache_keys_on_request_headers() {
+    if !fh_present(&["cache"]) {
+        return;
+    }
+    let (server, calls) = fh_recorder(None);
+    let f = Rc::new(RefCell::new(CacheFeature::new()));
+    let h = fh_make(Some(server), vec![(fr(&f), jo(vec![("ttl", Value::Num(10000.0))]))]);
+    fh_cache_load(&h, "/w/1", jo(vec![("x-tenant", Value::str("tenant-a"))]));
+    fh_cache_load(&h, "/w/1", jo(vec![("X-Tenant", Value::str("tenant-b"))]));
+    assert_eq!(calls.borrow().len(), 2, "a second tenant was served the first tenant's entry");
+    fh_cache_load(&h, "/w/1", jo(vec![("x-tenant", Value::str("tenant-b"))]));
+    assert_eq!(calls.borrow().len(), 2, "the same headers did not share an entry");
+}
+
+#[test]
+fn feature_cache_a_write_drops_its_collection() {
+    if !fh_present(&["cache"]) {
+        return;
+    }
+    let (server, calls) = fh_recorder(None);
+    let f = Rc::new(RefCell::new(CacheFeature::new()));
+    let h = fh_make(Some(server), vec![(fr(&f), jo(vec![("ttl", Value::Num(10000.0))]))]);
+    let paths = ["/w/1", "/w", "/w/1/part", "/other/1", "/w/2"];
+    for p in paths {
+        fh_cache_load(&h, p, Value::Noval);
+    }
+    h.op(FhOpSpec {
+        op: "update".to_string(),
+        method: "PUT".to_string(),
+        path: "/w/1".to_string(),
+        ..Default::default()
+    });
+    for p in paths {
+        fh_cache_load(&h, p, Value::Noval);
+    }
+    assert_eq!(calls.borrow().len(), 9, "expected the collection refetched and /other cached");
+    assert_eq!(f.borrow().track.borrow().hit, 2, "expected /other served from cache");
+}
+
+#[test]
+fn feature_cache_control_prevents_storing() {
+    if !fh_present(&["cache"]) {
+        return;
+    }
+    for control in ["no-store", "private", "No-Cache", "max-age=60, private"] {
+        let (server, calls) = fh_recorder(Some(Rc::new(move |_n, _fd| {
+            Ok(fh_response(
+                200,
+                jo(vec![("ok", Value::Bool(true))]),
+                jo(vec![("Cache-Control", Value::str(control))]),
+            ))
+        })));
+        let f = Rc::new(RefCell::new(CacheFeature::new()));
+        let h = fh_make(Some(server), vec![(fr(&f), jo(vec![("ttl", Value::Num(10000.0))]))]);
+        fh_cache_load(&h, "/w", Value::Noval);
+        fh_cache_load(&h, "/w", Value::Noval);
+        assert_eq!(calls.borrow().len(), 2, "{} was stored", control);
+    }
+}
+
+#[test]
+fn feature_cache_max_age_caps_the_ttl() {
+    if !fh_present(&["cache"]) {
+        return;
+    }
+    let clock = FhClock::new();
+    let (server, calls) = fh_recorder(Some(Rc::new(|_n, _fd| {
+        Ok(fh_response(
+            200,
+            jo(vec![("ok", Value::Bool(true))]),
+            jo(vec![("cache-control", Value::str("max-age=1"))]),
+        ))
+    })));
+    let f = Rc::new(RefCell::new(CacheFeature::new()));
+    let h = fh_make(
+        Some(server),
+        vec![(
+            fr(&f),
+            jo(vec![("ttl", Value::Num(10000.0)), ("now", clock.now_fn())]),
+        )],
+    );
+    fh_cache_load(&h, "/w", Value::Noval);
+    clock.advance(500);
+    fh_cache_load(&h, "/w", Value::Noval);
+    assert_eq!(calls.borrow().len(), 1, "expected a hit inside max-age");
+    clock.advance(600);
+    fh_cache_load(&h, "/w", Value::Noval);
+    assert_eq!(calls.borrow().len(), 2, "expected max-age=1 to expire the entry before the ttl");
 }
 
 // --- idempotency ----------------------------------------------------------------
@@ -1705,8 +1888,8 @@ fn feature_action_keys_sensitive_action_key_is_masked() {
             (fr(&cf), jo(vec![("rates", jo(vec![("episode.load:audio", Value::Num(5.0))]))])),
         ],
     );
-    let options = h.rootctx.options.borrow().clone();
-    if let Value::List(keys) = getpath(&["__derived__", "clean", "keys"], &options) {
+    let cleancfg = h.rootctx.cleancfg.borrow().clone();
+    if let Value::List(keys) = getp(&cleancfg, "keys") {
         keys.borrow_mut().push(Value::str("action"));
     }
     let masked = get_str(
@@ -1956,6 +2139,137 @@ fn feature_paging_body_cursor_and_explicit_cursor() {
     assert_eq!(getp(&paging, "hasMore"), Value::Bool(true));
 }
 
+// The documented hasMore loop, one request per page.
+fn paging_walk(reply: FhReply) -> (Vec<String>, Value) {
+    paging_walk_with(reply, Value::Noval)
+}
+
+fn paging_walk_with(reply: FhReply, options: Value) -> (Vec<String>, Value) {
+    let (server, calls) = fh_recorder(Some(reply));
+    let f = Rc::new(RefCell::new(PagingFeature::new()));
+    let h = fh_make(Some(server), vec![(fr(&f), options)]);
+    let paging = jo(vec![]);
+    let ctrl = jo(vec![("paging", paging.clone())]);
+    let list = || FhOpSpec {
+        op: "list".to_string(),
+        path: "/w".to_string(),
+        ctrl: ctrl.clone(),
+        ..Default::default()
+    };
+    h.op(list());
+    while getp(&paging, "hasMore") == Value::Bool(true) && calls.borrow().len() < 4 {
+        h.op(list());
+    }
+    let n = calls.borrow().len();
+    ((0..n).map(|i| rec_url(&calls, i)).collect(), paging)
+}
+
+#[test]
+fn feature_paging_body_next_is_sent_as_the_cursor() {
+    if !fh_present(&["paging"]) {
+        return;
+    }
+    let (urls, paging) = paging_walk(Rc::new(|n, _fd| {
+        let next = ["c3", "c6"].get(n as usize - 1).map_or(Value::Null, |c| Value::str(*c));
+        Ok(fh_response(200, jo(vec![("next", next)]), Value::Noval))
+    }));
+    assert_eq!(urls, vec![
+        "http://api.test/w?page=1", "http://api.test/w?cursor=c3", "http://api.test/w?cursor=c6",
+    ]);
+    assert_eq!(getp(&paging, "hasMore"), Value::Bool(false));
+}
+
+#[test]
+fn feature_paging_body_next_url_is_the_next_request() {
+    if !fh_present(&["paging"]) {
+        return;
+    }
+    let (urls, paging) = paging_walk(Rc::new(|n, _fd| {
+        let next = ["http://api.test/v2/w?cursor=c%2F3&limit=3", "/v2/w?cursor=c6"]
+            .get(n as usize - 1).map_or(Value::Null, |c| Value::str(*c));
+        Ok(fh_response(200, jo(vec![("next", next)]), Value::Noval))
+    }));
+    assert_eq!(urls, vec![
+        "http://api.test/w?page=1",
+        "http://api.test/v2/w?cursor=c%2F3&limit=3",
+        "http://api.test/v2/w?cursor=c6",
+    ]);
+    assert_eq!(getp(&paging, "hasMore"), Value::Bool(false));
+}
+
+#[test]
+fn feature_paging_link_next_url_is_the_next_request() {
+    if !fh_present(&["paging"]) {
+        return;
+    }
+    let (urls, paging) = paging_walk(Rc::new(|n, _fd| {
+        let headers = ["<http://api.test/w?after=b3>; rel=\"next\"", "</w?after=b6>; rel=\"next\""]
+            .get(n as usize - 1).map_or(Value::Noval, |l| jo(vec![("link", Value::str(*l))]));
+        Ok(fh_response(200, ja(vec![]), headers))
+    }));
+    assert_eq!(urls, vec![
+        "http://api.test/w?page=1", "http://api.test/w?after=b3", "http://api.test/w?after=b6",
+    ]);
+    assert_eq!(getp(&paging, "hasMore"), Value::Bool(false));
+}
+
+#[test]
+fn feature_paging_query_only_link_keeps_the_path() {
+    if !fh_present(&["paging"]) {
+        return;
+    }
+    let (urls, _) = paging_walk(Rc::new(|n, _fd| {
+        let headers = ["</v1/items?page=2>; rel=\"next\"", "<?page=3>; rel=\"next\""]
+            .get(n as usize - 1).map_or(Value::Noval, |l| jo(vec![("link", Value::str(*l))]));
+        Ok(fh_response(200, ja(vec![]), headers))
+    }));
+    assert_eq!(urls, vec![
+        "http://api.test/w?page=1", "http://api.test/v1/items?page=2", "http://api.test/v1/items?page=3",
+    ]);
+}
+
+#[test]
+fn feature_paging_path_relative_link_resolves_against_the_request() {
+    if !fh_present(&["paging"]) {
+        return;
+    }
+    let (urls, _) = paging_walk(Rc::new(|n, _fd| {
+        let headers = ["</v1/items?page=2>; rel=\"next\"", "<more?page=3>; rel=\"next\""]
+            .get(n as usize - 1).map_or(Value::Noval, |l| jo(vec![("link", Value::str(*l))]));
+        Ok(fh_response(200, ja(vec![]), headers))
+    }));
+    assert_eq!(urls, vec![
+        "http://api.test/w?page=1", "http://api.test/v1/items?page=2", "http://api.test/v1/more?page=3",
+    ]);
+}
+
+#[test]
+fn feature_paging_foreign_link_ends_the_walk() {
+    if !fh_present(&["paging"]) {
+        return;
+    }
+    let (urls, paging) = paging_walk(Rc::new(|_n, _fd| {
+        Ok(fh_response(200, ja(vec![]),
+            jo(vec![("link", Value::str("<https://elsewhere.test/w?after=b3>; rel=\"next\""))])))
+    }));
+    assert_eq!(urls, vec!["http://api.test/w?page=1"]);
+    assert_eq!(getp(&paging, "hasMore"), Value::Bool(false));
+    assert_eq!(getp(&paging, "foreign"), Value::str("https://elsewhere.test/w?after=b3"));
+}
+
+#[test]
+fn feature_paging_cursor_mode_sends_a_slash_cursor() {
+    if !fh_present(&["paging"]) {
+        return;
+    }
+    let (urls, paging) = paging_walk_with(Rc::new(|n, _fd| {
+        let next = if n == 1 { Value::str("/c3") } else { Value::Null };
+        Ok(fh_response(200, jo(vec![("next", next)]), Value::Noval))
+    }), jo(vec![("next", Value::str("cursor"))]));
+    assert_eq!(urls, vec!["http://api.test/w?page=1", "http://api.test/w?cursor=%2Fc3"]);
+    assert_eq!(getp(&paging, "hasMore"), Value::Bool(false));
+}
+
 #[test]
 fn feature_paging_non_list_not_paged() {
     if !fh_present(&["paging"]) {
@@ -2079,6 +2393,49 @@ fn feature_streaming_batches_with_chunksize() {
         ja(vec![Value::Num(5.0)]),
     ]);
     assert_eq!(batches, want, "expected chunked batches");
+}
+
+#[test]
+fn feature_streaming_failed_result_is_not_streamed() {
+    if !fh_present(&["streaming"]) {
+        return;
+    }
+    let (server, _calls) = fh_recorder(Some(Rc::new(|_n, _fd| {
+        Ok(fh_response(503, ja(vec![]), Value::Noval))
+    })));
+    let f = Rc::new(RefCell::new(StreamingFeature::new()));
+    let h = fh_make(Some(server), vec![(fr(&f), Value::Noval)]);
+    let res = h.op(FhOpSpec {
+        op: "list".to_string(),
+        path: "/w".to_string(),
+        ..Default::default()
+    });
+    let result = res.result.unwrap();
+    assert!(
+        !result.borrow().streaming && result.borrow().stream.is_none(),
+        "a failed result must keep no stream"
+    );
+    assert_eq!(f.borrow().opened, 0, "expected no opened streams");
+}
+
+#[test]
+fn feature_streaming_empty_list_streams_nothing() {
+    if !fh_present(&["streaming"]) {
+        return;
+    }
+    let (server, _calls) = fh_recorder(Some(Rc::new(|_n, _fd| {
+        Ok(fh_response(200, ja(vec![]), Value::Noval))
+    })));
+    let f = Rc::new(RefCell::new(StreamingFeature::new()));
+    let h = fh_make(Some(server), vec![(fr(&f), Value::Noval)]);
+    let res = h.op(FhOpSpec {
+        op: "list".to_string(),
+        path: "/w".to_string(),
+        ..Default::default()
+    });
+    let result = res.result.unwrap();
+    let stream = result.borrow().stream.clone().expect("expected stream fn");
+    assert!(stream().is_empty(), "an empty list streams nothing");
 }
 
 #[test]

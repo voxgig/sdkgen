@@ -71,21 +71,9 @@ bool binary_has_plugin(ProjectNameSDK* client, const char* name) {
   return NULL != api && api->has(api->feature, name);
 }
 
-static voxgig_value* signal_fn(void* ud, voxgig_value* arg) {
-  (void)arg;
-  return v_bool(0 != *(volatile int*)ud);
-}
+voxgig_value* binary_signal(volatile int* flag) { return cancel_signal(flag); }
 
-voxgig_value* binary_signal(volatile int* flag) {
-  return vfn(signal_fn, (void*)flag);
-}
-
-bool binary_aborted(Context* ctx) {
-  voxgig_value* signal = NULL == ctx || NULL == ctx->ctrl ? NULL : ctx->ctrl->signal;
-  if (NULL == signal || !voxgig_is_func(signal)) return false;
-  voxgig_value* got = call_vfn(signal, voxgig_new_undef());
-  return voxgig_is_bool(got) && voxgig_as_bool(got);
-}
+bool binary_aborted(Context* ctx) { return NULL != ctx && control_cancelled(ctx->ctrl); }
 
 static voxgig_value* transfer_inj(voxgig_injection* inj, voxgig_value* val, const char* ref,
                                   voxgig_value* store, void* ud) {

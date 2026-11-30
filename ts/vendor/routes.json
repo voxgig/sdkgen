@@ -38,9 +38,13 @@
   "that give each provider kind its own directory (go, rust): there, a",
   "NEW kind is a new directory, so scanning only the directories already",
   "routed cannot see it. Declared, not derived - deriving it swept each",
-  "port's CLI and tests in too."
+  "port's CLI and tests in too.",
+  "",
+  "The ruby struct port is renamed per SDK (`ProjectNameStruct`, which",
+  "generation substitutes): a top-level `VoxgigStruct` is one constant per",
+  "process, so a second SDK, or the gem itself, reopened the first's copy."
  ],
- "tag": "sdk-20261125-1959-0",
+ "tag": "sdk-20261130-1801-0",
  "ignorenote": [
   "What a routed directory is EXPECTED to hold that is not vendored.",
   "--audit reports every OTHER unrouted file, so this list is what keeps a",
@@ -293,7 +297,7 @@
    "lib": "omni",
    "port": "javascript",
    "lang": "js",
-   "version": "0.1.5",
+   "version": "0.2.0",
    "dir": [
     "tm/js/test/vendor/omni"
    ],
@@ -412,7 +416,7 @@
    "lib": "omni",
    "port": "rust",
    "lang": "rust",
-   "version": "0.1.0",
+   "version": "0.2.0",
    "dir": [
     "tm/rust/tests/vendor/omni"
    ],
@@ -481,7 +485,7 @@
    "lib": "omni",
    "port": "typescript",
    "lang": "ts",
-   "version": "0.1.5",
+   "version": "0.2.0",
    "dir": [
     "tm/ts/test/vendor/omni"
    ],
@@ -1395,6 +1399,7 @@
     "java/src/com/voxgig/sekreto/Provider.java": "tm/java/feature/secrets/sekreto/Provider.java",
     "java/src/com/voxgig/sekreto/Addr.java": "tm/java/feature/secrets/sekreto/Addr.java",
     "java/src/com/voxgig/sekreto/Json.java": "tm/java/feature/secrets/sekreto/Json.java",
+    "java/src/com/voxgig/sekreto/Refuse.java": "tm/java/feature/secrets/sekreto/Refuse.java",
     "java/plugins/com/voxgig/sekreto/plugins/Httpjson.java": "tm/java/feature/secrets/sekreto/plugins/Httpjson.java",
     "java/plugins/com/voxgig/sekreto/plugins/Proc.java": "tm/java/feature/secrets/sekreto/plugins/Proc.java",
     "java/plugins/com/voxgig/sekreto/plugins/Sigv4.java": "tm/java/feature/secrets/sekreto/plugins/Sigv4.java",
@@ -1416,7 +1421,7 @@
      "to": "JAVAPACKAGE.feature.secrets.sekreto"
     },
     {
-     "match": "(?!.*/Sigv4\\.java$)(?!.*/Proc\\.java$)(?!.*/Httpjson\\.java$)(?!.*/Json\\.java$)(?!.*/Addr\\.java$)(?!.*/Provider\\.java$)feature/secrets/sekreto/",
+     "match": "(?!.*/Sigv4\\.java$)(?!.*/Proc\\.java$)(?!.*/Httpjson\\.java$)(?!.*/Json\\.java$)(?!.*/Addr\\.java$)(?!.*/Provider\\.java$)(?!.*/Refuse\\.java$)feature/secrets/sekreto/",
      "from": "voxgig.plugin",
      "to": "JAVAPACKAGE.feature.secrets.plugin"
     }
@@ -1426,7 +1431,7 @@
    "lib": "sekreto",
    "port": "javascript",
    "lang": "js",
-   "version": "0.2.0",
+   "version": "0.2.1",
    "dir": [
     "tm/js/src/feature/secrets/sekreto",
     "tm/js/src/feature/secrets/sekreto/provider",
@@ -1944,7 +1949,7 @@
    "lib": "sekreto",
    "port": "typescript",
    "lang": "ts",
-   "version": "0.3.0",
+   "version": "0.3.1",
    "dir": [
     "tm/ts/src/feature/secrets/sekreto",
     "tm/ts/src/feature/secrets/sekreto/provider",
@@ -2029,7 +2034,7 @@
    "lib": "struct",
    "port": "c",
    "lang": "c",
-   "version": "0.1.3",
+   "version": "0.2.1",
    "dir": [
     "tm/c/utility/struct"
    ],
@@ -2051,7 +2056,7 @@
    "lib": "struct",
    "port": "clojure",
    "lang": "clojure",
-   "version": "0.1.1",
+   "version": "0.2.0",
    "dir": [
     "tm/clojure/src/voxgig"
    ],
@@ -2063,7 +2068,7 @@
    "lib": "struct",
    "port": "cpp",
    "lang": "cpp",
-   "version": "0.1.4",
+   "version": "0.2.1",
    "dir": [
     "tm/cpp/utility/voxgigstruct"
    ],
@@ -2077,7 +2082,7 @@
    "lib": "struct",
    "port": "csharp",
    "lang": "csharp",
-   "version": "0.1.1",
+   "version": "0.2.0",
    "dir": [
     "tm/csharp/utility/struct"
    ],
@@ -2089,7 +2094,7 @@
    "lib": "struct",
    "port": "elixir",
    "lang": "elixir",
-   "version": "0.1.1",
+   "version": "0.2.0",
    "dir": [
     "tm/elixir/lib/utility/struct"
    ],
@@ -2101,7 +2106,7 @@
    "lib": "struct",
    "port": "go",
    "lang": "go",
-   "version": "0.2.0",
+   "version": "0.3.1",
    "file": {
     "go/voxgigstruct.go": "tm/go/utility/struct/voxgigstruct.go"
    }
@@ -2110,7 +2115,7 @@
    "lib": "struct",
    "port": "java",
    "lang": "java",
-   "version": "0.1.1",
+   "version": "0.2.0",
    "dir": [
     "tm/java/utility/struct"
    ],
@@ -2129,7 +2134,7 @@
    "lib": "struct",
    "port": "javascript",
    "lang": "js",
-   "version": "0.2.0",
+   "version": "0.3.1",
    "file": {
     "javascript/src/struct.js": "tm/js/src/utility/StructUtility.js"
    }
@@ -2138,7 +2143,7 @@
    "lib": "struct",
    "port": "kotlin",
    "lang": "kotlin",
-   "version": "0.1.1",
+   "version": "0.2.0",
    "dir": [
     "tm/kotlin/utility/struct"
    ],
@@ -2157,7 +2162,7 @@
    "lib": "struct",
    "port": "lua",
    "lang": "lua",
-   "version": "0.1.1",
+   "version": "0.2.0",
    "dir": [
     "tm/lua/utility/struct"
    ],
@@ -2177,7 +2182,7 @@
    "lib": "struct",
    "port": "ocaml",
    "lang": "ocaml",
-   "version": "0.1.1",
+   "version": "0.2.0",
    "dir": [
     "tm/ocaml/utility"
    ],
@@ -2190,7 +2195,7 @@
    "lib": "struct",
    "port": "perl",
    "lang": "perl",
-   "version": "0.1.1",
+   "version": "0.2.0",
    "file": {
     "perl/lib/Voxgig/Struct.pm": "tm/perl/lib/Voxgig/Struct.pm"
    }
@@ -2199,7 +2204,7 @@
    "lib": "struct",
    "port": "php",
    "lang": "php",
-   "version": "0.1.3",
+   "version": "0.2.1",
    "dir": [
     "tm/php/utility/struct"
    ],
@@ -2211,19 +2216,26 @@
    "lib": "struct",
    "port": "ruby",
    "lang": "rb",
-   "version": "0.1.1",
+   "version": "0.2.0",
    "dir": [
     "tm/rb/utility/struct"
    ],
    "file": {
     "ruby/voxgig_struct.rb": "tm/rb/utility/struct/voxgig_struct.rb"
-   }
+   },
+   "adapt": [
+    {
+     "match": "utility/struct/voxgig_struct\\.rb$",
+     "from": "VoxgigStruct",
+     "to": "ProjectNameStruct"
+    }
+   ]
   },
   {
    "lib": "struct",
    "port": "rust",
    "lang": "rust",
-   "version": "0.1.7",
+   "version": "0.2.1",
    "dir": [
     "tm/rust/utility/voxgigstruct"
    ],
@@ -2248,7 +2260,7 @@
    "lib": "struct",
    "port": "scala",
    "lang": "scala",
-   "version": "0.1.1",
+   "version": "0.2.0",
    "dir": [
     "tm/scala/utility/struct"
    ],
@@ -2268,7 +2280,7 @@
    "lib": "struct",
    "port": "swift",
    "lang": "swift",
-   "version": "0.1.3",
+   "version": "0.2.0",
    "dir": [
     "tm/swift/Sources/ProjectNameSDK/Struct"
    ],
@@ -2345,7 +2357,7 @@
    "lib": "struct",
    "port": "python",
    "lang": "py",
-   "version": "0.1.1",
+   "version": "0.2.0",
    "file": {
     "python/voxgig_struct/voxgig_struct.py": "tm/py/pkg/utility/voxgig_struct/voxgig_struct.py"
    }
@@ -2354,7 +2366,7 @@
    "lib": "struct",
    "port": "typescript",
    "lang": "ts",
-   "version": "0.4.0",
+   "version": "0.5.1",
    "file": {
     "typescript/src/StructUtility.ts": "tm/ts/src/utility/StructUtility.ts"
    }
@@ -2363,7 +2375,7 @@
    "lib": "struct",
    "port": "zig",
    "lang": "zig",
-   "version": "0.0.3",
+   "version": "0.1.1",
    "dir": [
     "tm/zig/utility/voxgigstruct"
    ],

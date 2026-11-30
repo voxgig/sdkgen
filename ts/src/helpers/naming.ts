@@ -88,7 +88,8 @@ const RB_SDK_CONSTANTS = new Set<string>([
   // shipped only when that feature is selected, but declared at the top
   // level when it is
   'VoxgigSekreto', 'VoxgigPlugin',
-  'ConcurrencyTest', 'ExistsTest', 'FeatureCorpusTest', 'FeatureTest', 'NetsimTest',
+  'ConcurrencyTest', 'ExistsTest', 'FeatureCorpusTest', 'FeatureTest', 'FileContentTest',
+  'NetsimTest',
   'PipelineTest', 'PrimaryUtilityTest', 'ReadmeExamplesTest',
   'SecretsFeatureTest',
   'TestHookFeature', 'TestInitFeature',
@@ -113,7 +114,7 @@ const SWIFT_SDK_TYPES = new Set<string>([
   'OrderedDictionary', 'Sentinel', 'StructError', 'Value', 'VList', 'VMap',
   'WalkApply',
   'FetcherFunc', 'Formatter', 'NativeCall0', 'NativeRef', 'SystemFetch',
-  'ManualRedirectDelegate',
+  'ManualRedirectDelegate', 'TlsTrust', 'TrustDelegate',
   'BinaryCall', 'BinaryHandle', 'BinaryPlugin', 'BinaryReadStream',
   'BinarySource', 'BinarySourceBase', 'BinaryTransfers', 'BodyPlan',
   'TimedReader', 'TransferWatch',
@@ -163,7 +164,8 @@ function isPhpReservedType(Name: string): boolean {
 
 
 const PHP_SDK_CLASSES = new Set<string>([
-  'cleantest', 'existstest', 'featurecorpustest', 'featuretest', 'netsimtest',
+  'cleantest', 'existstest', 'featurecorpustest', 'featuretest', 'filecontenttest',
+  'netsimtest',
   'omnismoketest', 'pipelinetest', 'primaryutilitytest',
   'readmeexamplestest', 'structutilitytest',
   'ftclient', 'ftclock', 'ftctrl', 'ftentity', 'ftharness', 'ftrecorder',
@@ -444,6 +446,24 @@ function exampleVarName(name: string, lang: string): string {
 }
 
 
+// Plurals go on a fixed noun, never on an entity name.
+function entityItemsPhrase(name: string): string {
+  return 'the ' + name + ' items'
+}
+
+
+const KEBAB_VARS = new Set(['clojure'])
+const SNAKE_VARS = new Set(['py', 'rb', 'php', 'perl', 'lua', 'elixir', 'rust', 'c', 'cpp', 'zig', 'ocaml'])
+
+// The variable holding a list result, from the variable for one of its items.
+function entityListVar(name: string, lang: string): string {
+  const base = String(name).replace(/_+$/, '')
+  if (KEBAB_VARS.has(lang)) return base + '-list'
+  if (SNAKE_VARS.has(lang)) return base + '_list'
+  return base + 'List'
+}
+
+
 function prefixLeadingDigit(s: string): string {
   if (null == s || '' === s) return s
   const first = s.charCodeAt(0)
@@ -500,6 +520,8 @@ export {
   isReservedName,
   safeVarName,
   exampleVarName,
+  entityItemsPhrase,
+  entityListVar,
   phpEntityAccessor,
   entityCacheField,
   isRbCoreConstant,

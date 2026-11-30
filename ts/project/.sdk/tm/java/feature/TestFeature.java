@@ -201,28 +201,6 @@ public class TestFeature extends BaseFeature {
     return out;
   }
 
-  // For single-entity ops (load, remove) with an empty explicit match,
-  // fall back to the id the entity client already knows from a prior
-  // create/load (in ctx.match / ctx.data). Mirrors the TS mock where
-  // param() resolves the id from that accumulated state.
-  private Map<String, Object> resolveMatch(Context ctx, Map<String, Object> explicit) {
-    if (explicit != null && !explicit.isEmpty()) {
-      return explicit;
-    }
-    for (Map<String, Object> src : new Map[] { ctx.match, ctx.data }) {
-      if (src == null) {
-        continue;
-      }
-      Object v = Struct.getprop(src, "id", null);
-      if (v != null && !"__UNDEFINED__".equals(v)) {
-        Map<String, Object> out = new LinkedHashMap<>();
-        out.put("id", v);
-        return out;
-      }
-    }
-    return new LinkedHashMap<>();
-  }
-
   private Object serve(Context ctx, Map<String, Object> entity) {
     Operation op = ctx.op;
     Map<String, Object> entmap = Helpers.toMapAny(Struct.getprop(entity, op.entity));
@@ -231,7 +209,7 @@ public class TestFeature extends BaseFeature {
     }
 
     if ("load".equals(op.name)) {
-      Object args = buildArgs(ctx, op, resolveMatch(ctx, ctx.reqmatch));
+      Object args = buildArgs(ctx, op, ctx.reqmatch);
       List<Object> found = Struct.select(entmap, args);
       Object ent = Struct.getelem(found, 0, null);
       if (ent == null) {
@@ -254,32 +232,7 @@ public class TestFeature extends BaseFeature {
       return respond(ctx, 200, out, null);
     }
     else if ("update".equals(op.name) || "patch".equals(op.name)) {
-      // Match the existing entity by id only (or its alias). Reqdata
-      // also contains the new field values, which would otherwise
-      // cause select to filter out the entity we want to update.
-      // When reqdata has no id, fall back to the id the entity
-      // client carries from a prior create/load (in ctx.match /
-      // ctx.data), mirroring the TS mock where param(ctx,'id')
-      // resolves from accumulated state.
-      Map<String, Object> updateMatch = new LinkedHashMap<>();
-      if (ctx.reqdata != null) {
-        if (ctx.reqdata.containsKey("id")) {
-          updateMatch.put("id", ctx.reqdata.get("id"));
-        }
-        if (op.alias != null) {
-          Object aliasIdRaw = Struct.getprop(op.alias, "id");
-          if (aliasIdRaw instanceof String) {
-            String aliasId = (String) aliasIdRaw;
-            if (ctx.reqdata.containsKey(aliasId)) {
-              updateMatch.put(aliasId, ctx.reqdata.get(aliasId));
-            }
-          }
-        }
-      }
-      if (updateMatch.isEmpty()) {
-        updateMatch = resolveMatch(ctx, new LinkedHashMap<>());
-      }
-      Object args = buildArgs(ctx, op, updateMatch);
+      Object args = buildArgs(ctx, op, record(ctx.reqdata));
       List<Object> found = Struct.select(entmap, args);
       Object ent = Struct.getelem(found, 0, null);
       if (ent == null) {
@@ -294,7 +247,7 @@ public class TestFeature extends BaseFeature {
       return respond(ctx, 200, out, null);
     }
     else if ("remove".equals(op.name)) {
-      Object args = buildArgs(ctx, op, resolveMatch(ctx, ctx.reqmatch));
+      Object args = buildArgs(ctx, op, ctx.reqmatch);
       List<Object> found = Struct.select(entmap, args);
       Object ent = Struct.getelem(found, 0, null);
       // Remove only the first matched entity. If nothing matches,
@@ -349,17 +302,17 @@ public class TestFeature extends BaseFeature {
       int call = this.netcalls;
 
       if (FeatureOptions.foptBool(net, "offline", false)) {
-        netSleep(net, pickLatency(net));
+        netSleep(ctx, fetchdef, net, pickLatency(net));
         throw ctx.makeError("netsim_offline",
             "Simulated network offline (URL was: \"" + url + "\")");
       }
       if (call <= FeatureOptions.foptInt(net, "errorTimes", 0)) {
-        netSleep(net, pickLatency(net));
+        netSleep(ctx, fetchdef, net, pickLatency(net));
         throw ctx.makeError("netsim_conn",
             "Simulated connection error (call " + call + ")");
       }
       if (call <= FeatureOptions.foptInt(net, "failTimes", 0)) {
-        netSleep(net, pickLatency(net));
+        netSleep(ctx, fetchdef, net, pickLatency(net));
         int status = FeatureOptions.foptInt(net, "failStatus", 503);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("status", status);
@@ -369,7 +322,7 @@ public class TestFeature extends BaseFeature {
         out.put("headers", new LinkedHashMap<String, Object>());
         return out;
       }
-      netSleep(net, pickLatency(net));
+      netSleep(ctx, fetchdef, net, pickLatency(net));
       return inner.fetch(ctx, url, fetchdef);
     };
   }
@@ -392,11 +345,15 @@ public class TestFeature extends BaseFeature {
     return fixed < 0 ? 0 : fixed;
   }
 
-  private void netSleep(Map<String, Object> net, int ms) {
-    if (ms <= 0) {
-      return;
+  private void netSleep(Context ctx, Map<String, Object> fetchdef, Map<String, Object> net, int ms) {
+    if (FeatureOptions.fwait(net, fetchdef, ms)) {
+      throw ctx.makeError("request_aborted", "request aborted");
     }
-    FeatureOptions.foptSleep(net).accept(ms);
+  }
+
+  private static boolean held(Map<String, Object> src, String key) {
+    Object v = src == null ? null : Struct.getprop(src, key, null);
+    return v != null && !"__UNDEFINED__".equals(v);
   }
 
   private Object buildArgs(Context ctx, Operation op, Map<String, Object> args) {
@@ -438,23 +395,52 @@ public class TestFeature extends BaseFeature {
     List<Object> qand = Struct.jt();
     Map<String, Object> q = Struct.jm("`$AND`", qand);
 
-    if (args != null) {
-      for (String key : Struct.keysof(args)) {
-        boolean isId = "id".equals(key);
-        List<Object> selected = Struct.select(reqd, key);
-        boolean isReqd = !Struct.isempty(selected);
+    String entityName = ctx.entity == null ? "" : ctx.entity.getName();
+    Object idfrom = Struct.getpath(ctx.config, List.of("entity", entityName, "id", "from"));
 
-        if (isId || isReqd) {
-          Object v = ctx.utility.param.apply(ctx, key);
-          Object ka = Struct.getprop(op.alias, key);
+    List<String> names = new ArrayList<>(args == null ? List.of() : Struct.keysof(args));
 
-          List<Object> qor = Struct.jt(Struct.jm(key, v));
-          if (ka instanceof String) {
-            qor.add(Struct.jm((String) ka, v));
-          }
-
-          qand.add(Struct.jm("`$OR`", qor));
+    // With no id in the call, the entity's held id (or composite parts) stands in.
+    if (args == null || args.get("id") == null) {
+      Object parts = Struct.getpath(ctx.config, List.of("entity", entityName, "id", "parts"));
+      if (!(parts instanceof List)) {
+        parts = "list".equals(opname) ? List.of() : List.of("id");
+      }
+      for (Object part : (List<Object>) parts) {
+        String pname = String.valueOf(part);
+        if (!names.contains(pname) && (held(ctx.match, pname) || held(ctx.data, pname))) {
+          names.add(pname);
         }
+      }
+    }
+
+    for (String key : names) {
+      boolean isId = "id".equals(key);
+      List<Object> selected = Struct.select(reqd, key);
+      boolean isReqd = !Struct.isempty(selected);
+
+      if (isId || isReqd) {
+        Object v = ctx.utility.param.apply(ctx, key);
+        Object ka = Struct.getprop(op.alias, key);
+
+        List<Object> qor = Struct.jt(Struct.jm(key, v));
+        if (ka instanceof String) {
+          qor.add(Struct.jm((String) ka, v));
+        }
+
+        // An alternative, never a replacement: a seed keeping the parameter
+        // flat is still found.
+        Object kf = Struct.getprop(idfrom, key);
+        if (kf instanceof String && !key.equals(kf)) {
+          Object nest = v;
+          String[] segs = ((String) kf).split("\\.");
+          for (int i = segs.length - 1; 0 <= i; i--) {
+            nest = Struct.jm(segs[i], nest);
+          }
+          qor.add(nest);
+        }
+
+        qand.add(Struct.jm("`$OR`", qor));
       }
     }
 

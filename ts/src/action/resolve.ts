@@ -151,9 +151,10 @@ function resolveSource(ref: string, kind: string, ctx$: any): Source {
     name,
     origname,
     folder,
-    base: (folder.startsWith(rootslash)
-      ? folder.slice(rootslash.length)
-      : folder).split(Path.sep).join('/'),
+    base: recordedBase(kindCollection(ctx$.model, kind)?.[name], root, folder) ??
+      (folder.startsWith(rootslash)
+        ? folder.slice(rootslash.length)
+        : folder).split(Path.sep).join('/'),
     // Path.join, not concatenation: an absolute Windows ref makes `folder`
     // backslash-separated, and appending '/model/...' produced a mixed-
     // separator path that some readers handle and others do not.
@@ -333,6 +334,17 @@ function providesStill(
   // folder is a legal source, and its definition file is the only claim it
   // makes.
   return fs.existsSync(definitionPathAny(fs, folder, kind, seek))
+}
+
+
+// The recorded base while it still names this folder, as the add stamped it.
+function recordedBase(declared: any, root: string, folder: string): string | undefined {
+  const base = declared?.base
+  if ('string' !== typeof base || '' === base || '.' === base) {
+    return undefined
+  }
+  const at = Path.isAbsolute(base) ? base : Path.join(root, base)
+  return Path.resolve(at) === Path.resolve(folder) ? normaliseBase(base) : undefined
 }
 
 

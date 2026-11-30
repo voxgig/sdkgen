@@ -1,11 +1,11 @@
-// VENDORED: @voxgig/sekreto 0.3.0 (typescript/src/Sekreto.ts)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto 0.3.1 (typescript/src/Sekreto.ts)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 
 import { checktag, formatref, makecatalog, makehost } from '../plugin'
 import type { Catalog, Definition, Host } from '../plugin'
 
-import { ERROR_CODE, PROVIDER_EXPORT, Provider, ProviderSpec } from './provider/support'
+import { ERROR_CODE, PROVIDER_EXPORT, Provider, ProviderSpec, Refuse } from './provider/support'
 import { BUILTINS, KINDS } from './provider/builtin'
 
 export type Name = string
@@ -18,6 +18,9 @@ export type SekretoOptions = {
    * kind it did not pass is unknown to this Sekreto. */
   plugins?: Definition[]
   cache?: boolean
+  /** Asked before every HTTP request a plugin sends; handed to every
+   * provider this Sekreto builds from a spec. */
+  refuse?: Refuse
 }
 
 export class SekretoError extends Error {
@@ -208,6 +211,7 @@ export class Sekreto {
 
   private entries: Entry[]
   private docache: boolean
+  private refuse?: Refuse
   private cache: Cached[]
   // Every value ever resolved, for redact(). Kept independently of the
   // read cache so that redaction still works when cache is off - otherwise
@@ -219,6 +223,7 @@ export class Sekreto {
 
     this.catalog = makecatalog(BUILTINS.concat(opts.plugins || []))
     this.host = makehost({ catalog: this.catalog })
+    this.refuse = opts.refuse
 
     this.entries = (opts.providers || []).map((entry) => {
       if ('function' === typeof (entry as Provider).lookup) {
@@ -256,7 +261,9 @@ export class Sekreto {
       // from the spec; `activate` takes the instance live. Nothing is
       // contacted by either: a provider opens nothing until its first
       // lookup.
-      this.host.load(ref, { options: spec })
+      this.host.load(ref, {
+        options: null == this.refuse ? spec : { ...spec, refuse: this.refuse },
+      })
       this.host.activate(ref)
     } catch (err: any) {
       throw unwrap(err)

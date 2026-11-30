@@ -4,7 +4,7 @@ import { canonScalarKey } from './canonType'
 import { opRequestShape, opParams, selectablePoints, pointRequires } from './opShape'
 import type { OpShapeItem } from './opShape'
 
-import { phpEntityAccessor, jsKey, jsQuote, luaKey, luaString } from './naming'
+import { phpEntityAccessor, entityListVar, jsKey, jsQuote, luaKey, luaString } from './naming'
 
 
 type ExampleLang = 'ts' | 'js' | 'py' | 'php' | 'rb' | 'lua' | 'go'
@@ -286,7 +286,7 @@ function primaryOpCall(
   }
 
   const expr = `${factory}${sep}${method}(${arg})`
-  const resultVar = isList ? eLower + 's' : eLower
+  const resultVar = isList ? entityListVar(eLower, lang) : eLower
   return { expr, resultVar, isVoid: 'remove' === op }
 }
 

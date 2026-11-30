@@ -9,6 +9,7 @@
 -- The wait (`sleep`) is injectable so tests stay deterministic.
 
 local BaseFeature = require("feature.base_feature")
+local Control = require("core.control")
 
 local RetryFeature = {}
 RetryFeature.__index = RetryFeature
@@ -80,7 +81,8 @@ function RetryFeature:_with_retry(ctx, fullurl, fetchdef, inner)
   while true do
     local res, err = inner(ctx, fullurl, fetchdef)
 
-    if not self:_retryable(res, err) or attempt >= max then
+    local signal = type(fetchdef) == "table" and fetchdef["signal"] or nil
+    if Control.cancelled(signal) or not self:_retryable(res, err) or attempt >= max then
       -- Out of attempts (or nothing to retry): surface the last
       -- response/error pair unchanged to preserve pipeline semantics.
       return res, err
@@ -88,7 +90,9 @@ function RetryFeature:_with_retry(ctx, fullurl, fetchdef, inner)
 
     local wait = self:_backoff(res, attempt, min_delay, max_delay, factor)
     self:_track(ctx, attempt + 1, res, err, wait)
-    self:_sleep(wait)
+    if self:_sleep(wait, fetchdef) then
+      return nil, self:_aborted(ctx)
+    end
     attempt = attempt + 1
   end
 end
@@ -106,7 +110,10 @@ function RetryFeature:_retryable(res, err)
   if type(status) ~= "number" then
     return false
   end
-  local statuses = self.options["statuses"] or RETRY_STATUSES
+  local statuses = self.options["statuses"]
+  if statuses == nil then
+    statuses = RETRY_STATUSES
+  end
   for _, s in ipairs(statuses) do
     if s == status then
       return true
@@ -117,7 +124,7 @@ end
 
 
 function RetryFeature:_backoff(res, attempt, min_delay, max_delay, factor)
-  -- Honour a server-provided Retry-After (seconds) when present.
+  -- A server-provided Retry-After wins over the computed backoff.
   local ra = self:_retry_after(res)
   if ra ~= nil then
     return math.min(max_delay, ra)
@@ -139,26 +146,51 @@ function RetryFeature:_retry_after(res)
   if v == nil then
     return nil
   end
-  local n = tonumber(v)
-  if n == nil then
-    return nil
-  end
-  return n * 1000
+  return RetryFeature.retry_after_ms(tostring(v), os.time() * 1000)
 end
 
 
-function RetryFeature:_sleep(ms)
-  if ms == nil or ms <= 0 then
-    return
+local MONTHS = "JanFebMarAprMayJunJulAugSepOctNovDec"
+local DAYS = " Mon Tue Wed Thu Fri Sat Sun "
+
+
+-- Days from 1970-01-01 to a proleptic Gregorian date.
+local function days_from_civil(y, m, d)
+  if m <= 2 then
+    y = y - 1
   end
-  local sleep = self.options["sleep"]
-  if type(sleep) == "function" then
-    sleep(ms)
-    return
+  local era = math.floor(y / 400)
+  local yoe = y - era * 400
+  local mp = (m + 9) % 12
+  local doy = math.floor((153 * mp + 2) / 5) + d - 1
+  local doe = yoe * 365 + math.floor(yoe / 4) - math.floor(yoe / 100) + doy
+  return era * 146097 + doe - 719468
+end
+
+
+-- RFC 9110 Retry-After: delay-seconds or an IMF-fixdate, else nil.
+function RetryFeature.retry_after_ms(value, now)
+  local s = value:gsub("^[ \t]+", ""):gsub("[ \t]+$", "")
+  if s:match("^%d+$") then
+    return tonumber(s) * 1000
   end
-  -- Portable stdlib-only wait: spin on the CPU clock.
-  local target = os.clock() + (ms / 1000)
-  while os.clock() < target do end
+  local wd, day, mon, year, hour, min, sec =
+    s:match("^(%a%a%a), (%d%d) (%a%a%a) (%d%d%d%d) (%d%d):(%d%d):(%d%d) GMT$")
+  if wd == nil or not DAYS:find(" " .. wd .. " ", 1, true) then
+    return nil
+  end
+  local mi = MONTHS:find(mon, 1, true)
+  day, year, hour, min, sec = tonumber(day), tonumber(year), tonumber(hour), tonumber(min), tonumber(sec)
+  if mi == nil or (mi - 1) % 3 ~= 0 or day < 1 or day > 31 or hour > 23 or min > 59 or sec > 60 then
+    return nil
+  end
+  local at = (((days_from_civil(year, (mi - 1) / 3 + 1, day) * 24 + hour) * 60 + min) * 60 + sec) * 1000
+  return math.max(0, at - now)
+end
+
+
+function RetryFeature:_sleep(ms, fetchdef)
+  return self:_wait(ms, self.options["sleep"], fetchdef)
 end
 
 

@@ -16,8 +16,7 @@
 # a configuration change.
 #
 # WHERE THE CREDENTIAL LIVES: in FEATURE STATE, never in the shared options
-# map. This is go's structural deviation from the ts reference (which writes
-# options.apikey), and elixir needs it for two reasons of its own. The
+# map, as in every port, and elixir needs it for two reasons of its own. The
 # options node is the client's single live struct node, read raw by every
 # concurrent operation, so a feature that mutated it would race them; and
 # `prepare_auth` reads a CLONE of it (`opts_map/1`), so the write would in
@@ -154,7 +153,7 @@ defmodule ProjectName.Feature.Secrets do
         # SAME chain again without re-reading the options node.
         S.setprop(f, "_specs", specs)
         S.setprop(f, "_plugins", plugs)
-        S.setprop(f, "_sekreto", build(specs, plugs, S.getprop(f, "_cache")))
+        S.setprop(f, "_sekreto", build(f, specs, plugs, S.getprop(f, "_cache")))
       rescue
         err -> S.setprop(f, "_initerr", fail(err))
       catch
@@ -362,13 +361,30 @@ defmodule ProjectName.Feature.Secrets do
   # Upstream sekreto's contract since the registry was retired: a kind not
   # passed in `plugins` is unknown to this Sekreto, so the model's choice of
   # plugin groups IS the SDK's provider vocabulary.
+  # Config defines feature_plugins/1 only when a plugin group is declared, so
+  # the call is by name: a direct one would not compile without it.
   defp plugins do
-    defs = ProjectName.Config.feature_plugins("secrets")
+    config = ProjectName.Config
+    defs =
+      if Code.ensure_loaded?(config) and function_exported?(config, :feature_plugins, 1),
+        do: apply(config, :feature_plugins, ["secrets"]),
+        else: []
     if is_list(defs), do: defs, else: []
   end
 
-  defp build(specs, plugs, cache) do
-    Sekreto.new(specs, plugins: plugs, cache: cache)
+  # A vault provider's own requests meet the GET-only guard too.
+  defp build(f, specs, plugs, cache) do
+    Sekreto.new(specs,
+      plugins: plugs,
+      cache: cache,
+      refuse: fn method, url -> refusal(f, method, url) end
+    )
+  end
+
+  defp refusal(f, method, url) do
+    client = S.getprop(f, "client")
+    ctx = if client != nil, do: S.getprop(client, "_rootctx"), else: nil
+    ProjectName.Utility.getonly_error(ctx, method, url)
   end
 
   # ---- resolution ----------------------------------------------------------
@@ -416,7 +432,7 @@ defmodule ProjectName.Feature.Secrets do
     try do
       {:ok, Sekreto.tryget(sek, name)}
     rescue
-      err -> {:error, fail(err)}
+      err -> {:error, chainerr(err)}
     catch
       :exit, {:noproc, _} = reason -> revive(f, name, reason)
       :exit, {:normal, _} = reason -> revive(f, name, reason)
@@ -426,13 +442,13 @@ defmodule ProjectName.Feature.Secrets do
 
   defp revive(f, name, reason) do
     try do
-      sek = build(S.getprop(f, "_specs"), S.getprop(f, "_plugins"), S.getprop(f, "_cache"))
+      sek = build(f, S.getprop(f, "_specs"), S.getprop(f, "_plugins"), S.getprop(f, "_cache"))
       S.setprop(f, "_sekreto", sek)
 
       try do
         {:ok, Sekreto.tryget(sek, name)}
       rescue
-        err -> {:error, fail(err)}
+        err -> {:error, chainerr(err)}
       catch
         :exit, _ -> {:error, exitfail(reason)}
       end
@@ -714,21 +730,20 @@ defmodule ProjectName.Feature.Secrets do
           "headers", S.jm(["content-type", "application/json"]),
           "body", S.jsonify(S.jm([x.request, refresh]), S.jm(["indent", 0])),
           # Never followed by the client: a redirect would carry the refresh token on.
-          "redirect", "manual"
+          "redirect", "manual",
+          # Its own bound, in milliseconds: the timeout feature's wrapper is above it.
+          "timeout", 30000
         ])
 
-      sysfetch = S.getpath(options, "system.fetch")
+      # The SDK's own transport, beneath every feature's wrapper: it holds
+      # the test feature's block and the GET-only guard, and the wrapped one
+      # would recurse on the first expiry.
+      client = S.getprop(f, "client")
+      rootctx = if client != nil, do: S.getprop(client, "_rootctx"), else: nil
 
-      # Deliberately NOT the SDK transport. The transport is what this
-      # feature wraps, and sending the token request back through it would
-      # recurse on the first expiry - and would route the exchange through
-      # the test mock, which knows nothing about it. `options.system.fetch`
-      # is preferred when set, so a test can intercept the purchase.
       ask = fn at ->
         try do
-          if S.isfunc(sysfetch),
-            do: sysfetch.(at, fetchdef),
-            else: raw_exchange_fetch(at, fetchdef)
+          ProjectName.Utility.fetcher_impl(rootctx, at, fetchdef)
         rescue
           e -> {nil, fail(e)}
         end
@@ -813,52 +828,6 @@ defmodule ProjectName.Feature.Secrets do
     if S.ismap(body), do: S.getprop(body, name), else: nil
   end
 
-  # The token-exchange transport of last resort: plain :httpc, same result
-  # shape the system.fetch seam promises. It exists so an exchange works
-  # with ordinary SDK options - requiring a custom transport for the COMMON
-  # case would reject every live token purchase before a request was made.
-  defp raw_exchange_fetch(url, fetchdef) do
-    Application.ensure_all_started(:inets)
-    Application.ensure_all_started(:ssl)
-
-    method =
-      H.or_(S.getprop(fetchdef, "method"), "POST") |> to_string() |> String.downcase() |> String.to_atom()
-
-    body = tostr(S.getprop(fetchdef, "body"))
-
-    hlist =
-      Enum.map(H.entries(H.or_(S.getprop(fetchdef, "headers"), S.jm([]))), fn {k, v} ->
-        {String.to_charlist(to_string(k)), String.to_charlist(to_string(v))}
-      end)
-
-    request =
-      if method in [:post, :put, :patch, :delete] do
-        {String.to_charlist(url), hlist, ~c"application/json", body}
-      else
-        {String.to_charlist(url), hlist}
-      end
-
-    case :httpc.request(method, request, [autoredirect: false], body_format: :binary) do
-      {:ok, {{_v, status, _reason}, rh, resbody}} ->
-        text = if is_binary(resbody), do: resbody, else: to_string(resbody)
-
-        parsed =
-          try do
-            ProjectName.Json.parse(text)
-          rescue
-            _ -> nil
-          end
-
-        headers =
-          S.jm(Enum.flat_map(rh, fn {k, v} -> [String.downcase(to_string(k)), to_string(v)] end))
-
-        {S.jm(["status", status, "headers", headers, "json", fn -> parsed end, "body", text]), nil}
-
-      {:error, reason} ->
-        {nil, err("secrets_exchange_failed", "secrets: token exchange transport: " <> inspect(reason))}
-    end
-  end
-
   # ---- small helpers -------------------------------------------------------
 
   defp statuses(v) do
@@ -887,6 +856,11 @@ defmodule ProjectName.Feature.Secrets do
   # PROVIDER'S OWN message is carried through verbatim: a fail-closed
   # refusal has to say which store broke, or it is indistinguishable from
   # any other failure.
+  # The guard's refusal is raised by sekreto as it was returned, and is the
+  # operation's error as it is; any other raise is a provider error.
+  defp chainerr(%ProjectName.Error{code: "fetch_getonly_block"} = err), do: err
+  defp chainerr(err), do: fail(err)
+
   defp fail(e) do
     msg =
       cond do
@@ -908,6 +882,7 @@ defmodule ProjectName.Feature.Secrets do
   # an exception, or a plain string from the default HTTP path.
   defp aserr(e, code) do
     cond do
+      match?(%ProjectName.Error{}, e) -> e
       is_exception(e) -> fail(e)
       is_binary(e) -> err(code, e)
       true -> err(code, inspect(e))

@@ -33,6 +33,7 @@ pub struct CtxSpec {
     pub config: Option<Value>,
     pub entopts: Option<Value>,
     pub options: Option<Value>,
+    pub cleancfg: Option<Value>,
     pub entity: Option<Rc<dyn Entity>>,
     pub shared: Option<Value>,
     pub opmap: Option<OpMap>,
@@ -62,6 +63,8 @@ pub struct Context {
     pub config: RefCell<Value>,
     pub entopts: RefCell<Value>,
     pub options: RefCell<Value>,
+    /// The clean registry, beside the options rather than in them.
+    pub cleancfg: RefCell<Value>,
     pub opmap: RefCell<OpMap>,
     pub response: RefCell<Option<Rc<RefCell<Response>>>>,
     pub result: RefCell<Option<Rc<RefCell<SdkResult>>>>,
@@ -119,6 +122,12 @@ impl Context {
                     &get_str(&transfer, "direction").unwrap_or_default(),
                 ))));
             }
+            if let Value::Func(_) = getp(cm, "signal") {
+                c.signal = getp(cm, "signal");
+            }
+            if let Some(a) = get_str(cm, "accept") {
+                c.accept = Some(a);
+            }
             Rc::new(RefCell::new(c))
         } else if let Some(co) = ctxspec.ctrl_obj {
             co
@@ -155,6 +164,10 @@ impl Context {
         let options = ctxspec
             .options
             .or_else(|| basectx.map(|b| b.options.borrow().clone()))
+            .unwrap_or(Value::Noval);
+        let cleancfg = ctxspec
+            .cleancfg
+            .or_else(|| basectx.map(|b| b.cleancfg.borrow().clone()))
             .unwrap_or(Value::Noval);
         let entity = ctxspec
             .entity
@@ -233,6 +246,7 @@ impl Context {
             config: RefCell::new(config),
             entopts: RefCell::new(entopts),
             options: RefCell::new(options),
+            cleancfg: RefCell::new(cleancfg),
             opmap: RefCell::new(opmap),
             response: RefCell::new(response),
             result: RefCell::new(result),

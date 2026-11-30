@@ -83,7 +83,8 @@ sub simulate {
 
   # Total outage: every call fails at the transport level.
   if (ProjectNameHelpers::is_true($opts->{offline})) {
-    $self->_sleep($self->_pick_latency);
+    return (undef, $ctx->make_error('request_aborted', 'request aborted'))
+      if $self->_sleep($self->_pick_latency, $fetchdef);
     $applied->{offline} = Voxgig::Struct::JTRUE();
     $self->_track($ctx, $applied);
     return (undef, $ctx->make_error('netsim_offline',
@@ -92,7 +93,8 @@ sub simulate {
 
   # Connection-level errors for the first N calls (e.g. ECONNRESET).
   if ($call <= $n->($opts->{errorTimes})) {
-    $self->_sleep($self->_pick_latency);
+    return (undef, $ctx->make_error('request_aborted', 'request aborted'))
+      if $self->_sleep($self->_pick_latency, $fetchdef);
     $applied->{error} = Voxgig::Struct::JTRUE();
     $self->_track($ctx, $applied);
     return (undef, $ctx->make_error('netsim_conn',
@@ -101,7 +103,8 @@ sub simulate {
 
   # Rate-limit responses (HTTP 429 + Retry-After) for the first N calls.
   if ($call <= $n->($opts->{rateLimitTimes})) {
-    $self->_sleep($self->_pick_latency);
+    return (undef, $ctx->make_error('request_aborted', 'request aborted'))
+      if $self->_sleep($self->_pick_latency, $fetchdef);
     $applied->{rateLimited} = Voxgig::Struct::JTRUE();
     $self->_track($ctx, $applied);
     my $retry_after = defined $opts->{retryAfter} ? $opts->{retryAfter} : 0;
@@ -120,7 +123,8 @@ sub simulate {
     && Scalar::Util::looks_like_number($opts->{failRate})) ? $opts->{failRate} : 0;
   my $fail_by_rate = $fail_rate > 0 && $self->_rand < $fail_rate;
   if ($fail_by_count || $fail_by_every || $fail_by_rate) {
-    $self->_sleep($self->_pick_latency);
+    return (undef, $ctx->make_error('request_aborted', 'request aborted'))
+      if $self->_sleep($self->_pick_latency, $fetchdef);
     $applied->{failStatus} = $fail_status;
     $self->_track($ctx, $applied);
     return ($self->_respond($fail_status, undef,
@@ -131,7 +135,8 @@ sub simulate {
   my $latency = $self->_pick_latency;
   $applied->{latency} = $latency;
   $self->_track($ctx, $applied);
-  $self->_sleep($latency);
+  return (undef, $ctx->make_error('request_aborted', 'request aborted'))
+    if $self->_sleep($latency, $fetchdef);
   return $inner->($ctx, $url, $fetchdef);
 }
 
@@ -151,16 +156,8 @@ sub _pick_latency {
 }
 
 sub _sleep {
-  my ($self, $ms) = @_;
-  return if !defined $ms || $ms <= 0;
-  my $s = $self->{options}{sleep};
-  if (ref $s eq 'CODE') {
-    $s->($ms);
-  }
-  else {
-    ProjectNameHelpers::sleep_ms($ms);
-  }
-  return;
+  my ($self, $ms, $fetchdef) = @_;
+  return ProjectNameHelpers::wait_ms($ms, $self->{options}{sleep}, $fetchdef);
 }
 
 # Deterministic 0..1 pseudo-random via a linear congruential generator.

@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (swift/plugins/Boru.swift)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (swift/plugins/Boru.swift)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // The `boru` provider kind: a boru vault, through its CLI or its wire
 // protocol.
@@ -41,6 +41,7 @@ public final class BoruProvider: Provider {
   private let addr: String
   private let token: String
   private let mount: String
+  private let refuse: Refuse?
 
   public init(
     command: String? = nil,
@@ -48,7 +49,8 @@ public final class BoruProvider: Provider {
     home: String? = nil,
     addr: String? = nil,
     token: String? = nil,
-    mount: String? = nil
+    mount: String? = nil,
+    refuse: Refuse? = nil
   ) {
     self.command = first(command, "boru")
     self.namespace = namespace
@@ -56,6 +58,7 @@ public final class BoruProvider: Provider {
     self.addr = trimslash(addr ?? "")
     self.token = token ?? ""
     self.mount = first(mount, "secret")
+    self.refuse = refuse
   }
 
   public func lookup(_ name: String) throws -> String? {
@@ -101,7 +104,7 @@ public final class BoruProvider: Provider {
     var headers = Ordered<String>()
     headers["X-Vault-Token"] = token
 
-    let res = try fetchjson("GET", url, headers)
+    let res = try fetchjson("GET", url, headers, nil, refuse)
 
     if 404 == res.status { return nil }
 
@@ -134,6 +137,7 @@ public let boru: Definition = providerplugin("boru") { spec in
     home: spec.home,
     addr: spec.addr,
     token: spec.token,
-    mount: spec.mount
+    mount: spec.mount,
+    refuse: spec.refuse
   )
 }

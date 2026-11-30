@@ -98,7 +98,9 @@ use crate::core::error::${spec.errtype};
 use crate::core::helpers::{getp, getpath, setp};
 use crate::core::spec::Spec;
 ${withBasic ? `use crate::utility::clean::{base64_encode, clean_add};
+` : 'header' === spec.where ? `use crate::utility::clean::clean_add;
 ` : ''}${'cookie' === spec.where ? `use crate::utility::prepare_headers::cookie_keep;
+` : ''}${'header' === spec.where ? `use crate::utility::param::call_args;
 ` : ''}use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::Value;
 
@@ -127,7 +129,23 @@ pub fn prepare_auth_util(ctx: &Rc<Context>) -> Result<Rc<RefCell<Spec>>, ${spec.
         Some(client) => client.options_map(),
         None => ctx.options.borrow().clone(),
     };
-
+${'header' !== spec.where ? '' : `
+    // A call passing the credential header as an argument its operation
+    // declares sends that value, under the declared or the run-time name.
+    let declared = auth_name(&options);
+    let mut own = false;
+    for (_, wire, val) in call_args(ctx, "header") {
+        let wire = wire.to_lowercase();
+        if !(val.is_noval() || val.is_null()) && (wire == CRED_NAME || wire == declared) {
+            // A redirect to another origin drops what the registry knows.
+            clean_add(ctx, &vs::stringify(&val, None, false));
+            own = true;
+        }
+    }
+    if own {
+        return Ok(spec);
+    }
+`}
     // Public APIs that need no auth omit the options.auth block entirely.
     let auth = getp(&options, "auth");
     if auth.is_noval() || auth.is_null() {

@@ -86,6 +86,9 @@ and control = {
   mutable ctrl_paging : value;    (* Map or Noval *)
   (* A binary handle's slot and direction; a read leaves `bytes` in it. *)
   mutable ctrl_transfer : value;  (* Map or Noval *)
+  (* Cancels the request: a Func answering true once cancelled, else Noval. *)
+  mutable ctrl_signal : value;
+  mutable ctrl_accept : string option; (* one of the point's declared response types *)
 }
 
 and operation = {
@@ -138,6 +141,7 @@ and result = {
   mutable rt_status_text : string;
   mutable rt_headers : value;     (* Map *)
   mutable rt_body : value;
+  mutable rt_text : value;        (* the body verbatim, where read as text *)
   mutable rt_err : sdk_error option;
   mutable rt_resdata : value;
   mutable rt_resmatch : value;    (* Map or Noval *)
@@ -423,6 +427,8 @@ and ctx = {
   mutable c_config : value;
   mutable c_entopts : value;
   mutable c_options : value;
+  (* The clean registry, beside the options rather than in them. *)
+  mutable c_cleancfg : value;
   (* Shared by every context of one client, so by requests on other domains:
    * a map replaced whole, never changed in place. *)
   mutable c_opmap : operation OpMap.t Atomic.t;

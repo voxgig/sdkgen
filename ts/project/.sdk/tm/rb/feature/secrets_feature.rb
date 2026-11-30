@@ -47,11 +47,11 @@
 # mutex is always the innermost lock so the three can never deadlock.
 
 require 'json'
-require 'net/http'
 require 'uri'
 
 require_relative 'base_feature'
 require_relative '../utility/struct/voxgig_struct'
+require_relative '../utility/fetcher'
 require_relative 'secrets/voxgig_sekreto'
 
 class ProjectNameSecretsFeature < ProjectNameBaseFeature
@@ -96,13 +96,11 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     @refresh = nil
 
     # The RESOLVED credential, held in FEATURE STATE and injected into each
-    # request at the transport seam. It is also PUBLISHED to the live
-    # options map (`@lastset` remembers what this feature wrote, so a
-    # retraction only ever withdraws its own write) because prepare_auth is
-    # synchronous and reads the options - so `sdk.prepare(...)` and any
-    # options-reading consumer agree with what goes on the wire.
+    # request at the transport seam. prepare_auth reads it through
+    # `credential`, so `sdk.prepare(...)` agrees with what goes on the wire,
+    # and it is never written into the options: `options_map` returns what
+    # the caller set.
     @cred = ""
-    @lastset = nil
     @resolved = false
 
     # The root context, for registering what this feature resolves.
@@ -123,7 +121,7 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
 
     # What prepare_auth was generated from: the config declares auth only
     # where it places a credential, and Basic only where it composes one.
-    declared = VoxgigStruct.getpath(ctx.config, "options.auth")
+    declared = ProjectNameStruct.getpath(ctx.config, "options.auth")
     @declared = declared.is_a?(Hash)
     @basic = @declared && declared["basic"] == true
 
@@ -131,11 +129,6 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
 
     @secretname = _str(@options["name"], "apikey")
     @cache = @options["cache"] != false
-
-    # The publication slot. Seeded here, single-threaded, so that later
-    # writes only ever REPLACE a key that already exists - a hash whose
-    # keys never change is safe to write while another thread clones it.
-    @liveopts["apikey"] = "" unless @liveopts.key?("apikey")
 
     xopts = @options["exchange"]
     xopts = {} unless xopts.is_a?(Hash)
@@ -185,6 +178,8 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
         "providers" => specs,
         "plugins" => _plugins,
         "cache" => @cache,
+        # A vault provider's own requests meet the GET-only guard too.
+        "refuse" => ->(method, url) { ProjectNameUtilities.getonly_refusal(@ctx, url, method) },
       )
     rescue StandardError => e
       # A misconfigured chain must not degrade into unauthenticated
@@ -236,6 +231,7 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     # provider ERROR refuses the request with the provider's own message;
     # never an unauthenticated send.
     err = resolve
+    return nil, err if err.is_a?(ProjectNameError)
     unless err.nil?
       return nil, ctx.make_error("secrets_provider", err.to_s)
     end
@@ -245,7 +241,7 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     # cannot drift. An EMPTY credential removes the header: with the
     # feature active the chain is the authority, and an uncached miss after
     # an earlier hit (a revoked secret) must stop transmitting the value
-    # prepare_auth put there from this feature's own earlier publication.
+    # prepare_auth placed from this feature's own earlier credential.
     _inject(fetchdef, credential)
 
     return inner.call(ctx, url, fetchdef) if @exchange.nil?
@@ -454,27 +450,22 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     base = options["base"].is_a?(String) ? options["base"] : ""
     url = base.sub(%r{/+\z}, "") + "/" + x["path"].sub(%r{\A/+}, "")
 
-    fetch = VoxgigStruct.getpath(options, "system.fetch")
-
-    # No custom transport supplied - the ordinary case. make_options leaves
-    # system.fetch unset, so the exchange gets its own raw HTTP path. Local
-    # and minimal on purpose: see the NOT-the-SDK-transport note below.
-    fetch = ProjectNameSecretsFeature.method(:raw_exchange_fetch) unless fetch.is_a?(Proc)
+    # The SDK's own transport, beneath every feature's wrapper: it holds the
+    # test feature's block and the GET-only guard, and the wrapped one would
+    # recurse on the first expiry.
+    fetch = ->(at, fd) { ProjectNameUtilities::Fetcher.call(@ctx, at, fd) }
 
     # The body is MARSHALLED, never concatenated: a refresh token (or a
     # configured request-field name) carrying a quote, backslash or newline
     # must arrive as that literal value, not as malformed JSON.
-    #
-    # Deliberately NOT the SDK transport. The transport is what this
-    # feature wraps, and sending the token request back through it would
-    # recurse on the first expiry - and would route the exchange through
-    # the test mock, which knows nothing about it.
     fetchdef = {
       "method" => x["method"],
       "headers" => { "content-type" => "application/json" },
       "body" => JSON.generate({ x["request"] => @refresh }),
       # Never followed by the client: a redirect would carry the refresh token on.
       "redirect" => "manual",
+      # Its own bound, in milliseconds: the timeout feature's wrapper is above.
+      "timeout" => 30_000,
     }
 
     res, err = fetch.call(url, fetchdef)
@@ -490,6 +481,7 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
       res, err = fetch.call(at, fetchdef)
     end
 
+    raise err if err.is_a?(ProjectNameError)
     unless err.nil?
       raise VoxgigSekreto::SekretoError,
         "secrets: token exchange failed: #{err} from #{url}"
@@ -524,26 +516,11 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     token
   end
 
-  # Write the resolved credential to feature state AND publish it to the
-  # live options map, where the synchronous prepare_auth already looks.
-  # An empty value RETRACTS - but only this feature's own write, so a
-  # caller's explicit apikey is never withdrawn.
+  # An empty value RETRACTS: the transport then removes the header, and
+  # prepare_auth places only what the caller set.
   def _setcred(value)
     value = "" unless value.is_a?(String)
-
-    @statelock.synchronize do
-      @cred = value
-
-      next unless @liveopts.is_a?(Hash)
-
-      if value.empty?
-        @liveopts["apikey"] = "" if @liveopts["apikey"] == @lastset
-        @lastset = nil
-      else
-        @liveopts["apikey"] = value
-        @lastset = value
-      end
-    end
+    @statelock.synchronize { @cred = value }
   end
 
   # Rebuild the credential header from the credential, exactly as
@@ -554,7 +531,7 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
     return unless headers.is_a?(Hash)
 
     # The header prepare_auth writes: auth.name, lower-cased.
-    name = VoxgigStruct.getpath(@liveopts, "auth.name")
+    name = ProjectNameStruct.getpath(@liveopts, "auth.name")
     name = name.is_a?(String) && !name.empty? ? name.downcase : "authorization"
 
     # Suppressed auth means NO header, the same answer prepare_auth gives.
@@ -563,9 +540,9 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
       return
     end
 
-    value = @basic && VoxgigStruct.getpath(@liveopts, "auth.basic") == true ? _pair(token) : token
+    value = @basic && ProjectNameStruct.getpath(@liveopts, "auth.basic") == true ? _pair(token) : token
 
-    prefix = VoxgigStruct.getpath(@liveopts, "auth.prefix")
+    prefix = ProjectNameStruct.getpath(@liveopts, "auth.prefix")
     prefix = "" unless prefix.is_a?(String)
 
     # Empty prefix (raw apiKey credential) must not add a leading space.
@@ -598,57 +575,5 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
 
   def _str(value, dflt)
     value.is_a?(String) && !value.empty? ? value : dflt
-  end
-
-  # Token-exchange transport of last resort: plain net/http, answering the
-  # same [res, err] shape the system.fetch seam promises ("status" +
-  # "json"). It exists so an exchange works with ordinary SDK options -
-  # requiring a custom transport for the COMMON case would reject every
-  # live token purchase before a request was made.
-  def self.raw_exchange_fetch(fullurl, fetchdef)
-    uri = URI.parse(fullurl)
-    http = Net::HTTP.new(uri.host, uri.port)
-    http.use_ssl = (uri.scheme == "https")
-    http.open_timeout = 30
-    http.read_timeout = 30
-
-    method_str = (fetchdef["method"] || "POST").to_s.upcase
-    klass = case method_str
-            when "PUT" then Net::HTTP::Put
-            when "PATCH" then Net::HTTP::Patch
-            when "GET" then Net::HTTP::Get
-            else Net::HTTP::Post
-            end
-
-    request = klass.new(uri)
-    (fetchdef["headers"] || {}).each do |k, v|
-      request[k] = v.to_s if v.is_a?(String)
-    end
-    body = fetchdef["body"]
-    request.body = body if body.is_a?(String)
-
-    # Net::HTTP#request follows no redirect: a 3xx is returned as its status.
-    resp = http.request(request)
-    raw = resp.body
-
-    # A non-2xx answer IS a response: hand back its status so the caller
-    # reports "token exchange failed: <status>" rather than a transport
-    # error.
-    resp_headers = {}
-    resp.each_header { |k, v| resp_headers[k.downcase] = v }
-
-    return {
-      "status" => resp.code.to_i,
-      "headers" => resp_headers,
-      "json" => -> {
-        begin
-          raw.nil? || raw.empty? ? nil : JSON.parse(raw)
-        rescue StandardError
-          nil
-        end
-      },
-    }, nil
-  rescue StandardError => e
-    return nil, e
   end
 end

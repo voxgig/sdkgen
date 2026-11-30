@@ -28,6 +28,11 @@ main: kit: target: rust: {
     'flate2': { active: true, version: '1', kind: prod }
     'getrandom': { active: true, version: '0.2', kind: prod }
     'ring': { active: true, version: '0.17', kind: prod }
+    # The tls option's verifier; ureq's own rustls, with its features.
+    'rustls': {
+      active: true, version: '0.23', kind: prod
+      default: false, features: ['std', 'ring', 'tls12']
+    }
   }
 }
 
@@ -55,3 +60,6 @@ main: kit: target: rust: feature: {
   trim: true
   fullset: ['tests/feature_test.rs']
 }
+
+
+main: kit: target: rust: make: unix: ['publish']

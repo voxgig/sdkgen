@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (scala/plugins/Hashicorp.scala)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (scala/plugins/Hashicorp.scala)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // HashiCorp Vault, as a voxgig/plugin definition.
 
@@ -36,6 +36,7 @@ class Hashicorp(
     kvgiven: Option[Int] = None,
     vaultnamespace: Option[String] = None,
     auth: Option[AuthSpec] = None,
+    refuse: Option[Refuse] = None,
 ) extends Provider:
 
   private val mount: String = mountgiven.filter(_.nonEmpty).getOrElse("secret")
@@ -84,7 +85,7 @@ class Hashicorp(
 
       case other => throw SekretoError(s"sekreto: hashicorp: unknown auth method: $other")
 
-    val res = fetchjson("POST", url, baseheaders(), Some(Json.stringify(body)))
+    val res = fetchjson("POST", url, baseheaders(), Some(Json.stringify(body)), refuse)
 
     val got = res.body.dig("auth", "client_token").text
     if 200 != res.status || !got.exists(_.nonEmpty) then
@@ -105,7 +106,7 @@ class Hashicorp(
 
     val headers = baseheaders().updated("X-Vault-Token", livetoken.getOrElse(""))
 
-    val res = fetchjson("GET", url, headers)
+    val res = fetchjson("GET", url, headers, None, refuse)
 
     if 404 == res.status then None
     else if 200 != res.status then
@@ -128,4 +129,5 @@ val hashicorp: Definition = providerplugin("hashicorp", spec =>
     spec.kv,
     spec.vaultnamespace,
     spec.auth,
+    spec.refuse,
   ))

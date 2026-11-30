@@ -163,28 +163,8 @@ func (f *TestFeature) Init(ctx *core.Context, options map[string]any) {
 			return self.slotAnswer(ctx, op, entmap, _fetchdef, slotkind, respond), nil
 		}
 
-		// For single-entity ops (load, remove) with an empty explicit match,
-		// fall back to the id the entity client already knows from a prior
-		// create/load (in ctx.Match / ctx.Data). Mirrors the TS mock where
-		// param() resolves the id from that accumulated state.
-		resolveMatch := func(explicit map[string]any) map[string]any {
-			if len(explicit) > 0 {
-				return explicit
-			}
-			for _, src := range []any{ctx.Match, ctx.Data} {
-				if src == nil {
-					continue
-				}
-				v := vs.GetProp(src, "id")
-				if v != nil && v != "__UNDEFINED__" {
-					return map[string]any{"id": v}
-				}
-			}
-			return map[string]any{}
-		}
-
 		if op.Name == "load" {
-			args := self.buildArgs(ctx, op, resolveMatch(ctx.Reqmatch))
+			args := self.buildArgs(ctx, op, ctx.Reqmatch)
 			found := vs.Select(entmap, args)
 			ent := vs.GetElem(found, 0)
 			if ent == nil {
@@ -205,25 +185,7 @@ func (f *TestFeature) Init(ctx *core.Context, options map[string]any) {
 			out := vs.Clone(found)
 			return respond(200, out, nil), nil
 		} else if op.Name == "update" || op.Name == "patch" {
-			updateMatch := map[string]any{}
-			if ctx.Reqdata != nil {
-				if v, has := ctx.Reqdata["id"]; has {
-					updateMatch["id"] = v
-				}
-				if op.Alias != nil {
-					if aliasIdRaw := vs.GetProp(op.Alias, "id"); aliasIdRaw != nil {
-						if aliasId, ok := aliasIdRaw.(string); ok {
-							if v, has := ctx.Reqdata[aliasId]; has {
-								updateMatch[aliasId] = v
-							}
-						}
-					}
-				}
-			}
-			if len(updateMatch) == 0 {
-				updateMatch = resolveMatch(map[string]any{})
-			}
-			args := self.buildArgs(ctx, op, updateMatch)
+			args := self.buildArgs(ctx, op, testRecord(ctx.Reqdata))
 			found := vs.Select(entmap, args)
 			ent := vs.GetElem(found, 0)
 			if ent == nil {
@@ -241,7 +203,7 @@ func (f *TestFeature) Init(ctx *core.Context, options map[string]any) {
 			}
 			return respond(200, out, nil), nil
 		} else if op.Name == "remove" {
-			args := self.buildArgs(ctx, op, resolveMatch(ctx.Reqmatch))
+			args := self.buildArgs(ctx, op, ctx.Reqmatch)
 			found := vs.Select(entmap, args)
 			ent := vs.GetElem(found, 0)
 			// Remove only the first matched entity. If nothing matches,
@@ -322,11 +284,8 @@ func (f *TestFeature) makeNetsim(net map[string]any, inner core.FetcherFunc) cor
 		return fixed
 	}
 
-	sleep := func(ms int) {
-		if ms <= 0 {
-			return
-		}
-		foptSleep(net)(ms)
+	sleep := func(ms int, fetchdef map[string]any) error {
+		return fwait(net, fsignal(fetchdef), ms)
 	}
 
 	return func(ctx *core.Context, url string, fetchdef map[string]any) (any, error) {
@@ -334,17 +293,23 @@ func (f *TestFeature) makeNetsim(net map[string]any, inner core.FetcherFunc) cor
 		call := f.netcalls
 
 		if netOffline, ok := net["offline"].(bool); ok && netOffline {
-			sleep(pickLatency())
+			if err := sleep(pickLatency(), fetchdef); err != nil {
+				return nil, err
+			}
 			return nil, ctx.MakeError("netsim_offline",
 				"Simulated network offline (URL was: \""+url+"\")")
 		}
 		if call <= foptInt(net, "errorTimes", 0) {
-			sleep(pickLatency())
+			if err := sleep(pickLatency(), fetchdef); err != nil {
+				return nil, err
+			}
 			return nil, ctx.MakeError("netsim_conn",
 				fmt.Sprintf("Simulated connection error (call %d)", call))
 		}
 		if call <= foptInt(net, "failTimes", 0) {
-			sleep(pickLatency())
+			if err := sleep(pickLatency(), fetchdef); err != nil {
+				return nil, err
+			}
 			status := foptInt(net, "failStatus", 503)
 			return map[string]any{
 				"status":     status,
@@ -354,7 +319,9 @@ func (f *TestFeature) makeNetsim(net map[string]any, inner core.FetcherFunc) cor
 				"headers":    map[string]any{},
 			}, nil
 		}
-		sleep(pickLatency())
+		if err := sleep(pickLatency(), fetchdef); err != nil {
+			return nil, err
+		}
 		return inner(ctx, url, fetchdef)
 	}
 }
@@ -424,25 +391,49 @@ func (f *TestFeature) buildArgs(ctx *core.Context, op *core.Operation, args map[
 	qand := []any{}
 	q := map[string]any{"`$AND`": &qand}
 
-	if args != nil {
-		for _, key := range vs.KeysOf(args) {
-			isId := key == "id"
-			isReqd := !vs.IsEmpty(vs.Select(reqdFromParams, key)) ||
-				!vs.IsEmpty(vs.Select(reqdFromQuery, key))
+	entityName := ctx.Entity.GetName()
+	idfrom, _ := vs.GetPath(ctx.Config, []any{"entity", entityName, "id", "from"}).(map[string]any)
 
-			if isId || isReqd {
-				v := ctx.Utility.Param(ctx, key)
-				ka := vs.GetProp(op.Alias, key)
+	names := vs.KeysOf(args)
 
-				qor := []any{map[string]any{key: v}}
-				if ka != nil {
-					if kas, ok := ka.(string); ok {
-						qor = append(qor, map[string]any{kas: v})
-					}
-				}
-
-				qand = append(qand, map[string]any{"`$OR`": qor})
+	// With no id in the call, the entity's held id (or composite parts) stands in.
+	if vs.GetProp(args, "id") == nil {
+		parts, _ := vs.GetPath(ctx.Config, []any{"entity", entityName, "id", "parts"}).([]any)
+		if parts == nil && opname != "list" {
+			parts = []any{"id"}
+		}
+		for _, part := range parts {
+			pname := fmt.Sprint(part)
+			if !containsString(names, pname) &&
+				(heldValue(ctx.Match, pname) || heldValue(ctx.Data, pname)) {
+				names = append(names, pname)
 			}
+		}
+	}
+
+	for _, key := range names {
+		isId := key == "id"
+		isReqd := !vs.IsEmpty(vs.Select(reqdFromParams, key)) ||
+			!vs.IsEmpty(vs.Select(reqdFromQuery, key))
+
+		if isId || isReqd {
+			v := ctx.Utility.Param(ctx, key)
+			ka := vs.GetProp(op.Alias, key)
+
+			qor := []any{map[string]any{key: v}}
+			if ka != nil {
+				if kas, ok := ka.(string); ok {
+					qor = append(qor, map[string]any{kas: v})
+				}
+			}
+
+			// An alternative, never a replacement: a seed keeping the
+			// parameter flat is still found.
+			if kf, ok := idfrom[key].(string); ok && kf != key {
+				qor = append(qor, nestPath(kf, v))
+			}
+
+			qand = append(qand, map[string]any{"`$OR`": qor})
 		}
 	}
 
@@ -858,4 +849,28 @@ func explainSlot(ctx *core.Context, stored *storedSlot) {
 		test["slot"] = describeSlot(stored)
 		ctx.Ctrl.Explain["test"] = test
 	}
+}
+
+func containsString(list []string, s string) bool {
+	for _, item := range list {
+		if item == s {
+			return true
+		}
+	}
+	return false
+}
+
+func heldValue(src map[string]any, key string) bool {
+	v := vs.GetProp(src, key)
+	return v != nil && v != "__UNDEFINED__"
+}
+
+// The value under a dotted record path, as a nested map.
+func nestPath(path string, value any) map[string]any {
+	keys := strings.Split(path, ".")
+	out := map[string]any{keys[len(keys)-1]: value}
+	for i := len(keys) - 2; 0 <= i; i-- {
+		out = map[string]any{keys[i]: out}
+	}
+	return out
 }

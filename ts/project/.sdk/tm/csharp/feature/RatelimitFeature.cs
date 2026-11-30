@@ -13,6 +13,7 @@ public class RatelimitFeature : BaseFeature
 {
     private ProjectNameSDK? _client;
     private Dictionary<string, object?>? _options;
+    private readonly object _lock = new();
     private double _tokens;
     private long _last;
 
@@ -47,38 +48,38 @@ public class RatelimitFeature : BaseFeature
 
         ctx.Utility.Fetcher = (ctx2, url, fetchdef) =>
         {
-            Acquire();
+            if (FWait(_options, fetchdef, Reserve()))
+            {
+                throw ctx2.MakeError("request_aborted", "request aborted");
+            }
             return inner(ctx2, url, fetchdef);
         };
     }
 
-    private void Acquire()
+    // Refill, then reserve this call's token before any wait, under the lock:
+    // a negative count is the calls already queued, so overlapping calls pace
+    // in turn.
+    private int Reserve()
     {
         var rate = FoptNum(_options, "rate", 5);
         var burst = FoptNum(_options, "burst", rate);
 
-        // Refill according to elapsed time.
-        var now = FoptNow(_options)();
-        var elapsed = now - _last;
-        _last = now;
-        _tokens = Math.Min(burst, _tokens + (elapsed / 1000.0) * rate);
-
-        if (_tokens >= 1)
+        lock (_lock)
         {
-            _tokens -= 1;
-            return;
-        }
+            var now = FoptNow(_options)();
+            var elapsed = now - _last;
+            _last = now;
+            _tokens = Math.Min(burst, _tokens + (elapsed / 1000.0) * rate) - 1;
 
-        // Not enough tokens: wait for one to accrue, then consume it.
-        var needed = 1 - _tokens;
-        var waitMs = (int)Math.Ceiling((needed / rate) * 1000);
-        Track(waitMs);
-        if (waitMs > 0)
-        {
-            FoptSleep(_options)(waitMs);
+            if (_tokens >= 0)
+            {
+                return 0;
+            }
+
+            var waitMs = (int)Math.Ceiling((-_tokens / rate) * 1000);
+            Track(waitMs);
+            return waitMs;
         }
-        _last = FoptNow(_options)();
-        _tokens = 0;
     }
 
     private void Track(int waitMs)

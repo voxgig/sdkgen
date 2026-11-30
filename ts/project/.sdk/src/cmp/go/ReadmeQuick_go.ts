@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, envName, entityIdField, entityOps, goModule, listMatchArg, matchExampleItems, litString, requestExampleItems, sendsId, fact } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, envName, entityIdField, entityOps, goModule, listMatchArg, matchExampleItems, litString, requestExampleItems, sendsId, fact, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -80,11 +80,11 @@ const ReadmeQuick = cmp(function ReadmeQuick(props: any) {
 
     if (opnames.includes('list')) {
       body.push(`    // List ${eLower} records — the value is a []any of entities, one per record.`)
-      body.push(`    ${eLower}s, err := client.${eName}(nil).List(${listMatchArg('go', exampleEntity)}, nil)`)
+      body.push(`    ${entityListVar(eLower, 'go')}, err := client.${eName}(nil).List(${listMatchArg('go', exampleEntity)}, nil)`)
       body.push(`    if err != nil {`)
       body.push(`        panic(err)`)
       body.push(`    }`)
-      body.push(`    for _, item := range ${eLower}s.([]any) {`)
+      body.push(`    for _, item := range ${entityListVar(eLower, 'go')}.([]any) {`)
       body.push(`        fmt.Println(item.(sdk.Entity).Data())`)
       body.push(`    }`)
       body.push(``)

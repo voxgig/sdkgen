@@ -104,12 +104,19 @@ class ProjectNameMetricsFeature extends ProjectNameBaseFeature
 
         // Bytes a file transfer moved, beside the counts; never the bytes.
         $moved = ProjectNameTransfer::moved($ctx);
-        if (null === $moved) {
-            return;
+        if (null !== $moved) {
+            $way = 'read' === $moved['direction'] ? 'read' : 'written';
+            $this->_bytes($client->_metrics['total'], $way, $moved['bytes']);
+            $this->_bytes($client->_metrics['ops'][$key], $way, $moved['bytes']);
         }
-        $way = 'read' === $moved['direction'] ? 'read' : 'written';
-        $this->_bytes($client->_metrics['total'], $way, $moved['bytes']);
-        $this->_bytes($client->_metrics['ops'][$key], $way, $moved['bytes']);
+
+        $sink = $this->options['sink'] ?? null;
+        if (is_callable($sink)) {
+            try {
+                $sink(($ctx->utility->clean)($ctx, $client->_metrics));
+            } catch (\Throwable $e) {
+            }
+        }
     }
 
     private function _bytes(array &$bucket, string $way, int|float $bytes): void

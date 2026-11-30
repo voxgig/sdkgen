@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (kotlin/plugins/Aws.kt)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (kotlin/plugins/Aws.kt)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // The two AWS stores, as voxgig/plugin definitions.
 //
@@ -12,6 +12,7 @@ import KOTLINPACKAGE.feature.secrets.sekreto.Definition
 import KOTLINPACKAGE.feature.secrets.sekreto.Json
 import KOTLINPACKAGE.feature.secrets.sekreto.Provider
 import KOTLINPACKAGE.feature.secrets.sekreto.Providers.checkaddr
+import KOTLINPACKAGE.feature.secrets.sekreto.Refuse
 import KOTLINPACKAGE.feature.secrets.sekreto.SekretoError
 import KOTLINPACKAGE.feature.secrets.sekreto.awsparam
 import KOTLINPACKAGE.feature.secrets.sekreto.providerplugin
@@ -78,6 +79,7 @@ internal fun awscall(
     service: String,
     target: String,
     payload: String,
+    refuse: Refuse? = null,
 ): Answer {
     val auth = awsauth(region, keyid, secret, session)
 
@@ -110,7 +112,7 @@ internal fun awscall(
         ),
     )
 
-    return fetchjson("POST", url, extras + signed, payload)
+    return fetchjson("POST", url, extras + signed, payload, refuse)
 }
 
 /**
@@ -137,6 +139,7 @@ class Awssecrets(
     private val secret: String? = null,
     private val session: String? = null,
     private val addr: String? = null,
+    private val refuse: Refuse? = null,
 ) : Provider {
 
     override fun lookup(name: String): String? {
@@ -145,7 +148,7 @@ class Awssecrets(
         val res = awscall(
             region, keyid, secret, session, addr,
             "secretsmanager", "secretsmanager.GetSecretValue",
-            Json.stringify(Json.obj("SecretId" to Json.str(ref.path))),
+            Json.stringify(Json.obj("SecretId" to Json.str(ref.path))), refuse,
         )
 
         if (400 == res.status && awsmiss(res.body, "ResourceNotFoundException")) {
@@ -205,6 +208,7 @@ class Awsparams(
     private val session: String? = null,
     private val addr: String? = null,
     private val prefix: String? = null,
+    private val refuse: Refuse? = null,
 ) : Provider {
 
     override fun lookup(name: String): String? {
@@ -215,7 +219,7 @@ class Awsparams(
 
         val res = awscall(
             region, keyid, secret, session, addr,
-            "ssm", "AmazonSSM.GetParameter", Json.stringify(payload),
+            "ssm", "AmazonSSM.GetParameter", Json.stringify(payload), refuse,
         )
 
         if (400 == res.status && awsmiss(res.body, "ParameterNotFound")) {
@@ -237,7 +241,7 @@ class Awsparams(
  * not is a `Sekreto` that cannot build a `awssecrets` chain entry. */
 val awssecrets: Definition = providerplugin("awssecrets") { spec ->
     Awssecrets(
-        spec.region, spec.keyid, spec.secret, spec.session, spec.addr,
+        spec.region, spec.keyid, spec.secret, spec.session, spec.addr, spec.refuse,
     )
 }
 
@@ -246,6 +250,6 @@ val awssecrets: Definition = providerplugin("awssecrets") { spec ->
  * not is a `Sekreto` that cannot build a `awsparams` chain entry. */
 val awsparams: Definition = providerplugin("awsparams") { spec ->
     Awsparams(
-        spec.region, spec.keyid, spec.secret, spec.session, spec.addr, spec.prefix,
+        spec.region, spec.keyid, spec.secret, spec.session, spec.addr, spec.prefix, spec.refuse,
     )
 }

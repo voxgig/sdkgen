@@ -12,7 +12,7 @@ import {
 } from '../dist/helpers/optspec'
 import { sentinel } from '../dist/helpers/canonSpec'
 
-import { struct } from './featureharness'
+import { CLEAN_DEFAULTS, sandboxLoad, struct } from './featureharness'
 
 
 const MODEL = Path.resolve(__dirname, '..', 'model', 'sdkgen.aontu')
@@ -96,6 +96,15 @@ describe('optionSpec: the standard options', () => {
     const spec = optionSpec(modelWith({}))
     const out: any = struct.validate({ extend: [new AFeature()] }, spec, { errs: [] })
     ok(Array.isArray(out.extend) && out.extend[0] instanceof AFeature)
+  })
+
+  test('an unknown feature block gains no `active` default', () => {
+    const spec = optionSpec(modelWith({}))
+    const out: any = struct.validate(
+      { feature: { mine: { endpoint: '/events' } } }, spec, { errs: [] })
+    deepStrictEqual(out.feature.mine, { endpoint: '/events' })
+    ok(accepts({ feature: { mine: { active: true } } }, spec))
+    ok(!accepts({ feature: { mine: { active: 'yes' } } }, spec))
   })
 
   test('a caller-supplied fetch survives validation', () => {
@@ -188,16 +197,25 @@ describe('featureOptionSpec', () => {
     ok(accepts({ active: true }, spec))
   })
 
-  test('open by default, closed by config.strict', () => {
-    const open = featureOptionSpec(FEATURES.cache)
-    ok(accepts({ active: true, undeclared: 1 }, open))
+  test('closed by default, open only by config.strict false', () => {
+    const closed = featureOptionSpec(FEATURES.cache)
+    ok(!accepts({ active: true, retires: 5 }, closed))
+    ok(accepts({ active: true, ttl: 1 }, closed))
+    ok(check({ active: true, retires: 5 }, closed).join(' ').includes('retires'),
+      'the refusal names the misspelled key')
 
-    const strict = featureOptionSpec({
+    const open = featureOptionSpec({
       name: 'cache',
-      config: { strict: true, options: { active: false, ttl: 5000 } },
+      config: { strict: false, options: { active: false, ttl: 5000 } },
     })
-    ok(!accepts({ active: true, undeclared: 1 }, strict))
-    ok(accepts({ active: true, ttl: 1 }, strict))
+    ok(accepts({ active: true, undeclared: 1 }, open))
+  })
+
+  test('the shipped schema defaults strict to true', () => {
+    const feature = new Aontu().generate(readFileSync(MODEL, 'utf8') +
+      '\nmain: kit: feature: x: { title: "x", config: options: { active: false } }\n',
+    { path: MODEL, errs: [] }).main.kit.feature.x
+    strictEqual(feature.config.strict, true)
   })
 
   test('a type-only declaration wins over a default of the same name', () => {
@@ -445,5 +463,64 @@ describe('optionSpec: the union every target reads', () => {
         t + ': its struct still implements `$ONE`, so it cannot read the `$NOF` it is handed')
       ok(treeHas(tm, '$NOF'), t + ': its struct does not implement `$NOF`')
     }
+  })
+})
+
+
+describe('optionSpec: closed for a known feature, open for an extend name', () => {
+
+  const TM = Path.resolve(__dirname, '..', 'project', '.sdk', 'tm', 'ts', 'src', 'utility')
+  const RETRY = {
+    retry: {
+      name: 'retry', active: true,
+      config: { options: { active: false, retries: 2, statuses: [503, 504] } },
+    },
+  }
+
+  function makeOptionsOver(spec: any): any {
+    const media = sandboxLoad(Path.join(TM, 'MediaUtility.ts'), {})
+    const clean = sandboxLoad(Path.join(TM, 'CleanUtility.ts'), {
+      '../types': {}, '../Schema': { OPTSPEC: { clean: CLEAN_DEFAULTS } }, './MediaUtility': media,
+    })
+    return sandboxLoad(Path.join(TM, 'MakeOptionsUtility.ts'), {
+      '../types': {}, '../Schema': { OPTSPEC: spec }, './CleanUtility': clean,
+    }).makeOptions
+  }
+
+  test('the spec refuses a misspelled known option, naming it, and takes an extend block', () => {
+    const spec = optionSpec(modelWith(RETRY))
+    ok(check({ feature: { retry: { active: true, retires: 5 } } }, spec).join(' ').includes('retires'))
+    ok(accepts({ feature: { station: { active: true, mode: 'adopt' } } }, spec))
+    ok(!accepts({ feature: { station: 5 } }, spec), 'a non-object under an unknown name')
+  })
+
+  test('construction takes an extend instance switched on by an unknown name', () => {
+    const makeOptions = makeOptionsOver(optionSpec(modelWith(RETRY)))
+    const config = { feature: { retry: { options: RETRY.retry.config.options } } }
+    const station = { name: 'station', active: true }
+    const ctx: any = { utility: { struct }, config, options: {
+      feature: { station: { active: true } }, extend: [station],
+    } }
+    const opts = makeOptions(ctx)
+    strictEqual(opts.feature.station.active, true)
+    ok(opts.__derived__.featureorder.includes('station'))
+
+    const bad: any = { utility: { struct }, config, options: {
+      feature: { retry: { active: true, retires: 5 } },
+    } }
+    throws(() => makeOptions(bad), /retires/)
+  })
+
+  test('a model default fills the keys a caller leaves out, and a caller list replaces it', () => {
+    const makeOptions = makeOptionsOver(optionSpec(modelWith(RETRY)))
+    const config = { feature: { retry: { options: { active: true, retries: 2, statuses: [503, 504] } } } }
+    const plain: any = makeOptions({ utility: { struct }, config, options: {} })
+    deepStrictEqual(plain.feature.retry, { active: true, retries: 2, statuses: [503, 504] })
+    const given: any = makeOptions({ utility: { struct }, config,
+      options: { feature: { retry: { statuses: [] } } } })
+    deepStrictEqual(given.feature.retry.statuses, [])
+    const off: any = makeOptions({ utility: { struct }, config,
+      options: { feature: [{ name: 'retry', active: false }] } })
+    strictEqual(off.feature.retry.active, false)
   })
 })

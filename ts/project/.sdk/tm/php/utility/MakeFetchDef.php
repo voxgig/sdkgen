@@ -32,6 +32,9 @@ class ProjectNameMakeFetchDef
         if (null !== $ctx->transfer) {
             $fetchdef['transfer'] = $ctx->transfer;
         }
+        if (null !== $ctx->ctrl->signal) {
+            $fetchdef['signal'] = $ctx->ctrl->signal;
+        }
 
         if ($spec->body instanceof ProjectNameBodyPlan) {
             if ($spec->body->spent()) {

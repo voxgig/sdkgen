@@ -6,7 +6,7 @@
 # The specs are NOT written here and not written in the model either: every
 # entity field already carries a canonical type sentinel ("$STRING",
 # "$INTEGER", a union for an OpenAPI multi-type). The generator maps them
-# once (helpers/canonSpec) into the vocabulary VoxgigStruct.validate speaks
+# once (helpers/canonSpec) into the vocabulary ProjectNameStruct.validate speaks
 # and emits ProjectNameSchema::ENTITYSPEC, so a field whose type changes in
 # the API spec changes what this feature enforces with no edit anywhere.
 #
@@ -238,7 +238,7 @@ class ProjectNameValidateFeature < ProjectNameBaseFeature
     errs = []
 
     begin
-      VoxgigStruct.validate(data, spec, { "errs" => errs })
+      ProjectNameStruct.validate(data, spec, { "errs" => errs })
     rescue StandardError => e
       # A spec this port cannot run at all (rather than a payload that fails
       # it) must not take the operation down with it: report it like any other

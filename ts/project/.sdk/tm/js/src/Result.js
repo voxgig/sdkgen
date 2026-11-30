@@ -9,6 +9,7 @@ class Result {
     this.statusText = getprop(resmap, 'statusText', '')
     this.headers = getprop(resmap, 'headers', {})
     this.body = getprop(resmap, 'body')
+    this.text = getprop(resmap, 'text')
     this.err = getprop(resmap, 'err')
     this.resdata = getprop(resmap, 'resdata')
     this.resmatch = getprop(resmap, 'resmatch')

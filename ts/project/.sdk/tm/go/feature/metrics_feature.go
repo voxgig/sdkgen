@@ -105,6 +105,24 @@ func (f *MetricsFeature) record(ctx *core.Context, ok bool) {
 			}
 		}
 	}
+
+	if f.options["sink"] != nil {
+		ops := map[string]any{}
+		for k, b := range f.Ops {
+			ops[k] = b.record()
+		}
+		fsink(f.options["sink"], fclean(ctx, map[string]any{"total": f.Total.record(), "ops": ops}))
+	}
+}
+
+func (b *MetricsBucket) record() map[string]any {
+	out := map[string]any{
+		"count": b.Count, "ok": b.Ok, "err": b.Err, "totalMs": b.TotalMs, "maxMs": b.MaxMs,
+	}
+	if nil != b.Bytes {
+		out["bytes"] = map[string]any{"read": b.Bytes.Read, "written": b.Bytes.Written}
+	}
+	return out
 }
 
 func (f *MetricsFeature) bump(bucket *MetricsBucket, ok bool, dur int64) {

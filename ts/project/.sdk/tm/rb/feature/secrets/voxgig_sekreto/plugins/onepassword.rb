@@ -1,5 +1,5 @@
-# VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (ruby/lib/voxgig_sekreto/plugins/onepassword.rb)
-# Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+# VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (ruby/lib/voxgig_sekreto/plugins/onepassword.rb)
+# Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 # License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 # frozen_string_literal: true
 
@@ -31,7 +31,7 @@ module VoxgigSekreto
       want = @opts['vault'] || ''
       raise SekretoError, 'sekreto: onepassword: no vault' if '' == want
 
-      status, body = VoxgigSekreto.fetchjson('GET', addr + '/v1/vaults', auth)
+      status, body = VoxgigSekreto.fetchjson('GET', addr + '/v1/vaults', auth, nil, @opts['refuse'])
 
       unless 200 == status && body.is_a?(Array)
         raise SekretoError, 'sekreto: onepassword error: ' + status.to_s + ': listing vaults'
@@ -56,7 +56,7 @@ module VoxgigSekreto
 
       filter = VoxgigSekreto.uriescape('title eq "' + name + '"')
       status, found = VoxgigSekreto.fetchjson(
-        'GET', addr + '/v1/vaults/' + @vaultid + '/items?filter=' + filter, auth
+        'GET', addr + '/v1/vaults/' + @vaultid + '/items?filter=' + filter, auth, nil, @opts['refuse']
       )
 
       unless 200 == status && found.is_a?(Array)
@@ -66,7 +66,8 @@ module VoxgigSekreto
       return nil if found.empty?
 
       status, item = VoxgigSekreto.fetchjson(
-        'GET', addr + '/v1/vaults/' + @vaultid + '/items/' + found[0]['id'].to_s, auth
+        'GET', addr + '/v1/vaults/' + @vaultid + '/items/' + found[0]['id'].to_s, auth, nil,
+        @opts['refuse']
       )
 
       if 200 != status
@@ -98,7 +99,7 @@ module VoxgigSekreto
     # The plugin: the `onepassword` provider kind, as a voxgig/plugin
     # definition.
     ONEPASSWORD = VoxgigSekreto.providerplugin('onepassword', lambda { |spec|
-      OnepasswordProvider.new(spec.slice('addr', 'token', 'vault'))
+      OnepasswordProvider.new(spec.slice('addr', 'token', 'vault', 'refuse'))
     })
   end
 end

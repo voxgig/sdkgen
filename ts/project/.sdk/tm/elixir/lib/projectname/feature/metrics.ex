@@ -99,6 +99,19 @@ defmodule ProjectName.Feature.Metrics do
 
       bump(S.getprop(metrics, "total"), ok, dur)
       bump(op_bucket, ok, dur)
+
+      sink = S.getprop(F.opts(f), "sink")
+
+      if S.isfunc(sink) do
+        try do
+          sink.(F.clean(ctx, metrics))
+        rescue
+          _ -> nil
+        catch
+          _, _ -> nil
+        end
+      end
+
       nil
     end
   end

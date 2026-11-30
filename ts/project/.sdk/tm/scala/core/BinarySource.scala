@@ -121,7 +121,7 @@ final class BodyPlan(val parts: Seq[Object], val mediaType: String) {
 
       override def read(buf: Array[Byte], off: Int, len: Int): Int =
         try {
-          if (ctx.ctrl != null && ctx.ctrl.aborted()) throw Control.abortedError(ctx)
+          if (ctx.ctrl != null && ctx.ctrl.cancelled) throw Control.abortedError(ctx)
           var got = -1
           while (got < 0) {
             if (current == null) {

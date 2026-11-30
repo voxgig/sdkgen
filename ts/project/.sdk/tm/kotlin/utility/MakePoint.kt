@@ -169,6 +169,28 @@ private fun selectPoint(ctx: Context): Map<String, Any?> {
       // the chosen point's $action and would wave the request through
       // whenever the fallback lands on the action point itself.
       val unmatchedAction = Struct.getprop(reqselector, "\$action", null)
+      val acting = if (unmatchedAction == null) emptyList() else op.points.filter {
+        unmatchedAction == Struct.getprop(Helpers.toMapAny(Struct.getprop(it, "select")), "\$action", null)
+      }
+      if (acting.isNotEmpty()) {
+        val missing = mutableListOf<String>()
+        for (cand in acting) {
+          val exist = Struct.getprop(Helpers.toMapAny(Struct.getprop(cand, "select")), "exist")
+          for (ek in (exist as? List<*>) ?: emptyList<Any?>()) {
+            val key = ek.toString()
+            if (Struct.getprop(reqselector, key, null) == null &&
+              Struct.getprop(selector, key, null) == null && key !in missing) {
+              missing.add(key)
+            }
+          }
+        }
+        throw ctx.makeError(
+          "point_no_match",
+          "Operation \"" + op.name + "\" action \"" + Struct.stringify(unmatchedAction) +
+            "\" has no endpoint whose required fields are all given (missing: " +
+            missing.joinToString(", ") + ").",
+        )
+      }
       if (unmatchedAction != null) {
         throw ctx.makeError(
           "point_action_invalid",

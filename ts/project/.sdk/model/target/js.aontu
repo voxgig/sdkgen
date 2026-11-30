@@ -43,3 +43,6 @@ main: kit: target: js: publish: {
     vault: { recipe: 'npm', alias: 'npm' }
   }
 }
+
+
+main: kit: target: js: make: unix: ['publish']

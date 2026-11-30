@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (kotlin/plugins/Infisical.kt)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (kotlin/plugins/Infisical.kt)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // Infisical, as a voxgig/plugin definition.
 
@@ -9,6 +9,7 @@ import KOTLINPACKAGE.feature.secrets.sekreto.Definition
 import KOTLINPACKAGE.feature.secrets.sekreto.Json
 import KOTLINPACKAGE.feature.secrets.sekreto.Provider
 import KOTLINPACKAGE.feature.secrets.sekreto.Providers.checkaddr
+import KOTLINPACKAGE.feature.secrets.sekreto.Refuse
 import KOTLINPACKAGE.feature.secrets.sekreto.SekretoError
 import KOTLINPACKAGE.feature.secrets.sekreto.envkey
 import KOTLINPACKAGE.feature.secrets.sekreto.providerplugin
@@ -29,6 +30,7 @@ class Infisical(
     private val project: String? = null,
     private val environment: String? = null,
     private val path: String? = null,
+    private val refuse: Refuse? = null,
 ) : Provider {
 
     // A configured token is kept forever; a universal-auth token carries
@@ -55,6 +57,7 @@ class Infisical(
             "$useaddr/api/v1/auth/universal-auth/login",
             mapOf("content-type" to "application/json"),
             Json.stringify(body),
+            refuse,
         )
 
         val got = res.body?.dig("accessToken")?.text
@@ -86,7 +89,7 @@ class Infisical(
             "&environment=" + uriescape(useenvironment) +
             "&secretPath=" + uriescape(first(path, "/"))
 
-        val res = fetchjson("GET", url, mapOf("authorization" to "Bearer $livetoken"))
+        val res = fetchjson("GET", url, mapOf("authorization" to "Bearer $livetoken"), null, refuse)
 
         if (404 == res.status) {
             return null
@@ -109,6 +112,6 @@ class Infisical(
 val infisical: Definition = providerplugin("infisical") { spec ->
     Infisical(
         spec.addr, spec.token, spec.clientid, spec.clientsecret,
-        spec.project, spec.environment, spec.path,
+        spec.project, spec.environment, spec.path, spec.refuse,
     )
 }

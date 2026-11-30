@@ -37,8 +37,8 @@ const TRANSPORTS: Record<string, Transport | { none: string, fetcher: string }> 
     follows: 'client', marks: [/CheckRedirect = followRedirect\(ctx, fetchdef\)/, /maxRedirects = 5/,
       /ErrUseLastResponse/, /req\.Header\.Del\("Referer"\)/] },
   py: { fetcher: 'py/pkg/utility/fetcher.py', test: 'py/test/test_primary_utility.py',
-    follows: 'client', marks: [/allow_redirects/, /max_redirects = 5/, /def rebuild_auth\(/,
-      /def get_redirect_target\(/] },
+    follows: 'sdk', marks: [/_REDIRECT_MAX = 5/, /_redirected\(method, resp\.status/,
+      /_is_credential\(ctx, k, v\)/] },
   php: { fetcher: 'php/utility/Fetcher.php', test: 'php/test/PipelineTest.php',
     follows: 'sdk', marks: [/CURLOPT_FOLLOWLOCATION, false/, /'follow_location' => 0/] },
   rb: { fetcher: 'rb/utility/fetcher.rb', test: 'rb/test/primary_utility_test.rb',
@@ -64,9 +64,9 @@ const TRANSPORTS: Record<string, Transport | { none: string, fetcher: string }> 
     test: 'swift/Tests/ProjectNameSDKTests/PrimaryUtilityTest.swift',
     follows: 'sdk', marks: [/completionHandler\(nil\)/] },
   clojure: { fetcher: 'clojure/src/sdk/core.clj', test: 'clojure/test/sdk/test/pipeline.clj',
-    follows: 'sdk', marks: [/Redirect\/NEVER/, /\(follow-redirects ctx fullurl fetchdef\)/] },
+    follows: 'sdk', marks: [/Redirect\/NEVER/, /\(follow-redirects ctx fullurl fetchdef trust\)/] },
   elixir: { fetcher: 'elixir/lib/projectname/utility.ex', test: 'elixir/test/pipeline_test.exs',
-    follows: 'sdk', marks: [/\[autoredirect: false\]/, /follow_redirects\(ctx, fullurl, fetchdef, 0\)/] },
+    follows: 'sdk', marks: [/\[autoredirect: false\]/, /follow_redirects\(ctx, fullurl, fetchdef, 0, trust\)/] },
   cpp: { none: 'fetch_no_transport', fetcher: 'cpp/utility/pipeline.hpp' },
   zig: { none: 'live transport unavailable', fetcher: 'zig/core/utility.zig' },
   ocaml: { none: 'fetch_no_transport', fetcher: 'ocaml/sdk_runtime.ml' },
@@ -267,7 +267,7 @@ describe('redirects', () => {
         './MediaUtility': sandboxLoad(Path.join(TM, lang, 'src', 'utility', 'MediaUtility.' + lang), {}),
       })
       const ctx: any = liveCtx()
-      ctx.options = { __derived__: { clean: cleanmod.makeCleanConfig({ ...CLEAN_DEFAULTS, ...(over || {}) }) } }
+      ctx.cleancfg = cleanmod.makeCleanConfig({ ...CLEAN_DEFAULTS, ...(over || {}) })
       Object.assign(ctx.utility, cleanmod)
       cleanmod.cleanAdd(ctx, SECRET)
       return ctx
@@ -474,8 +474,8 @@ describe('the ts and js transports: a file transfer and other origins', () => {
       './MediaUtility': sandboxLoad(Path.join(TM, lang, 'src', 'utility', 'MediaUtility.' + lang), {}),
     })
     const ctx: any = liveCtx()
-    ctx.options = { __derived__: { clean: cleanmod.makeCleanConfig(CLEAN_DEFAULTS) },
-      feature: { binary } }
+    ctx.options = { feature: { binary } }
+    ctx.cleancfg = cleanmod.makeCleanConfig(CLEAN_DEFAULTS)
     Object.assign(ctx.utility, cleanmod)
     cleanmod.cleanAdd(ctx, SECRET)
     return ctx

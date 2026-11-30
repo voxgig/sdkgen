@@ -1,6 +1,6 @@
 
 import { test, describe, before, after } from 'node:test'
-import { ok, match, doesNotMatch, strictEqual } from 'node:assert'
+import { ok, match, doesNotMatch, strictEqual, deepStrictEqual } from 'node:assert'
 
 import { spawnSync } from 'node:child_process'
 import Fs from 'node:fs'
@@ -133,6 +133,185 @@ describe('the binary', () => {
     finally {
       Fs.rmSync(pkg, { recursive: true, force: true })
     }
+  })
+
+
+  function project(files: Record<string, string>): string {
+    const proj = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-json-'))
+    const all: Record<string, string> = {
+      'model/sdk.aontu': "name: 'demo'\n" +
+        '@"./target/target-index.aontu"\n@"./feature/feature-index.aontu"\n' +
+        'main: kit: { feature: {}, entity: {} }\n',
+      'model/target/target-index.aontu': '# Targets\n',
+      'model/feature/feature-index.aontu': '# Features\n',
+      ...files,
+    }
+    for (const [rel, text] of Object.entries(all)) {
+      Fs.mkdirSync(Path.dirname(Path.join(proj, rel)), { recursive: true })
+      Fs.writeFileSync(Path.join(proj, rel), text)
+    }
+    return proj
+  }
+
+  function json(res: any): any {
+    try {
+      return JSON.parse(String(res.stdout))
+    }
+    catch (err: any) {
+      throw new Error('stdout is not one JSON document: ' + err.message +
+        '\n' + res.stdout + '\n' + res.stderr)
+    }
+  }
+
+
+  describe('--json', () => {
+
+    const PACKED = 'main: kit: target: go: ' +
+      '{ name: "go", package: "@acme/pack", origname: "go" }\n'
+
+    test('doctor: the report on stdout, the log on stderr', () => {
+      const proj = project({})
+      try {
+        const res = run(['doctor', '--json'], proj)
+        const report = json(res)
+        strictEqual(res.status, 0, res.stderr)
+        strictEqual(report.ok, true)
+        deepStrictEqual(report.orphanModel, [])
+        match(String(res.stderr), /doctor-end/, 'the log did not reach stderr')
+      }
+      finally {
+        Fs.rmSync(proj, { recursive: true, force: true })
+      }
+    })
+
+    test('doctor: a failing report is still emitted, and still exits 1', () => {
+      const proj = project({ 'model/orphan.aontu': 'main: kit: name: "x"\n' })
+      try {
+        const res = run(['doctor', '--json'], proj)
+        const report = json(res)
+        strictEqual(res.status, 1, res.stderr)
+        strictEqual(report.ok, false)
+        deepStrictEqual(report.orphanModel, ['orphan.aontu'])
+        match(String(res.stderr), /drifted/, 'the summary did not reach stderr')
+      }
+      finally {
+        Fs.rmSync(proj, { recursive: true, force: true })
+      }
+    })
+
+    test('package list: the listing, empty and grouped, with versions', () => {
+      const empty = project({})
+      const packed = project({
+        'model/target/target-index.aontu': PACKED,
+        'model/feature/feature-index.aontu': 'main: kit: feature: log: ' +
+          '{ name: "log", package: "@acme/logs", origname: "log", base: "pack/.sdk" }\n',
+        'pack/sdkgen-package.json': JSON.stringify({
+          sdkgen: { package: 1 }, name: '@acme/logs', version: '1.2.3',
+        }),
+      })
+      try {
+        const none = run(['package', 'list', '--json'], empty)
+        strictEqual(none.status, 0, none.stderr)
+        deepStrictEqual(json(none), { packages: [], groups: {}, versions: {} })
+
+        const some = run(['package', 'list', '--json'], packed)
+        strictEqual(some.status, 0, some.stderr)
+        deepStrictEqual(json(some), {
+          packages: ['@acme/logs', '@acme/pack'],
+          groups: {
+            '@acme/logs': [{ kind: 'feature', name: 'log', origname: 'log', base: 'pack/.sdk' }],
+            '@acme/pack': [{ kind: 'target', name: 'go', origname: 'go', base: '' }],
+          },
+          versions: { '@acme/logs': '1.2.3', '@acme/pack': null },
+        })
+      }
+      finally {
+        Fs.rmSync(empty, { recursive: true, force: true })
+        Fs.rmSync(packed, { recursive: true, force: true })
+      }
+    })
+
+    test('package check: findings in the document, exit codes unchanged', () => {
+      const clean = run(['package', 'check', 'project', '--json'], PACKAGE_ROOT)
+      strictEqual(clean.status, 0, clean.stderr)
+      strictEqual(json(clean).ok, true)
+      deepStrictEqual(json(clean).packages[0].findings, [])
+
+      const pkg = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-bin-'))
+      try {
+        Fs.mkdirSync(Path.join(pkg, '.sdk', 'model', 'feature'), { recursive: true })
+        Fs.writeFileSync(Path.join(pkg, '.sdk', 'model', 'feature', 'broken.aontu'),
+          '// a consumer cannot parse this\nmain: kit: feature: broken: {}\n')
+
+        const res = run(['package', 'check', pkg, '--json'], PACKAGE_ROOT)
+        const report = json(res)
+        strictEqual(res.status, 1, res.stderr)
+        strictEqual(report.ok, false)
+        ok(0 < report.packages[0].errors, JSON.stringify(report))
+        ok(0 < report.packages[0].findings.length, JSON.stringify(report))
+      }
+      finally {
+        Fs.rmSync(pkg, { recursive: true, force: true })
+      }
+    })
+
+    test('an error before any report is a JSON error document', () => {
+      const proj = project({ 'model/sdk.aontu': 'main: kit: {\n  broken\n' })
+      try {
+        const broken = run(['doctor', '--json'], proj)
+        strictEqual(broken.status, 1)
+        const doc = json(broken)
+        strictEqual(doc.ok, false)
+        strictEqual(doc.error.name, 'SdkGenError')
+        match(doc.error.message, /Model Error/)
+
+        const unknown = json(run(['doctor', '--json', '--bogus'], proj))
+        strictEqual(unknown.error.code, 'ERR_PARSE_ARGS_UNKNOWN_OPTION')
+
+        const other = run(['target', 'add', 'go', '--json'], proj)
+        strictEqual(other.status, 1)
+        match(json(other).error.message, /--json reports for doctor/)
+      }
+      finally {
+        Fs.rmSync(proj, { recursive: true, force: true })
+      }
+    })
+
+    test('without --json, stdout is the log, not a document', () => {
+      const proj = project({})
+      try {
+        const res = run(['doctor'], proj)
+        strictEqual(res.status, 0, res.stderr)
+        match(String(res.stdout), /doctor-end/)
+        doesNotMatch(String(res.stdout), /^\{/m)
+      }
+      finally {
+        Fs.rmSync(proj, { recursive: true, force: true })
+      }
+    })
+
+    test('doctor prune --orphans: preview, then delete the selection', () => {
+      const proj = project({
+        'model/orphan.aontu': 'main: kit: name: "x"\n',
+        'model/kept.aontu': 'main: kit: name: "y"\n',
+      })
+      try {
+        const preview = json(run(['doctor', 'prune', '--orphans', '--json'], proj))
+        deepStrictEqual(preview.orphanModel, ['kept.aontu', 'orphan.aontu'])
+        deepStrictEqual(preview.removed, [])
+        ok(Fs.existsSync(Path.join(proj, 'model', 'orphan.aontu')))
+
+        const res = run(['doctor', 'prune', '--orphans', '--select', 'orphan.aontu', '--json'], proj)
+        strictEqual(res.status, 0, res.stderr)
+        deepStrictEqual(json(res).removed, ['orphan.aontu'])
+        deepStrictEqual(json(res).remaining, ['kept.aontu'])
+        strictEqual(Fs.existsSync(Path.join(proj, 'model', 'orphan.aontu')), false)
+        ok(Fs.existsSync(Path.join(proj, 'model', 'kept.aontu')))
+      }
+      finally {
+        Fs.rmSync(proj, { recursive: true, force: true })
+      }
+    })
   })
 
 

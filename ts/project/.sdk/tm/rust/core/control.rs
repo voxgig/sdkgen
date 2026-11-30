@@ -20,6 +20,11 @@ pub struct Control {
     pub paging: Value,
     // Set by an entity's binary handle: the slot and the direction its bytes move.
     pub transfer: Option<Rc<RefCell<Transfer>>>,
+    // Cancels the request: a Value::Func answering true once cancelled, such
+    // as one reading an Arc<AtomicBool> another thread sets.
+    pub signal: Value,
+    // One of the point's declared response types, sent as Accept.
+    pub accept: Option<String>,
 }
 
 // The record of one move of an entity's bytes, made by its binary handle and
@@ -87,7 +92,6 @@ pub struct RangeInfo {
     pub total: Option<u64>,
 }
 
-// What the server said of a transfer, as plain data.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TransferInfo {
     pub status: i64,
@@ -110,8 +114,7 @@ pub struct Progress {
 }
 
 // A binary handle's control: the operation's own control map, a progress
-// callback, and the cancellation flag (rust's primitive here, polled
-// between chunks).
+// callback, and the cancellation flag, polled between chunks.
 #[derive(Clone)]
 pub struct BinaryCtrl {
     pub ctrl: Value,
@@ -140,7 +143,13 @@ impl Control {
             actor: String::new(),
             paging: Value::Noval,
             transfer: None,
+            signal: Value::Noval,
+            accept: None,
         }
+    }
+
+    pub fn cancelled(&self) -> bool {
+        crate::core::helpers::cancelled(&self.signal)
     }
 
     pub fn has_explain(&self) -> bool {

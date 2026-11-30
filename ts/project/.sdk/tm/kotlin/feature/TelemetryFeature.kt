@@ -1,5 +1,6 @@
 package KOTLINPACKAGE.feature
 
+import java.security.SecureRandom
 import java.util.function.Consumer
 import java.util.function.Function
 
@@ -16,7 +17,6 @@ class TelemetryFeature : BaseFeature("telemetry", "0.0.1", true) {
 
   private var client: SdkClient? = null
   private var options: MutableMap<String, Any?>? = null
-  private var seq = 0
 
   // Activity tracking (mirrors the ts client._telemetry record).
   var spans: MutableList<MutableMap<String, Any?>> = mutableListOf()
@@ -26,7 +26,6 @@ class TelemetryFeature : BaseFeature("telemetry", "0.0.1", true) {
     this.client = ctx.client
     this.options = options
     this.active = FeatureOptions.foptBool(options, "active", false)
-    this.seq = 0
   }
 
   override fun prePoint(ctx: Context) {
@@ -96,7 +95,11 @@ class TelemetryFeature : BaseFeature("telemetry", "0.0.1", true) {
 
     val exporter = this.options?.get("exporter")
     if (exporter is Consumer<*>) {
-      (exporter as Consumer<MutableMap<String, Any?>>).accept(out)
+      // A failing exporter never changes the operation's outcome.
+      try {
+        (exporter as Consumer<MutableMap<String, Any?>>).accept(out)
+      } catch (e: Exception) {
+      }
     }
   }
 
@@ -105,17 +108,20 @@ class TelemetryFeature : BaseFeature("telemetry", "0.0.1", true) {
     if (ig is Function<*, *>) {
       return (ig as Function<String, String>).apply(kind)
     }
-    // Deterministic-ish sequential id; unique within a client instance.
-    this.seq++
-    val n = StringBuilder(String.format("%04x", this.seq))
-    val prefix = if ("trace" == kind) "t" else "s"
-    while (n.length < 16) {
-      n.append("0")
-    }
-    return prefix + n
+    return randomHex(if ("trace" == kind) 16 else 8)
+  }
+
+  // W3C trace context: lowercase hex from the platform's random source, never all zeros.
+  private fun randomHex(bytes: Int): String {
+    val buf = ByteArray(bytes)
+    do {
+      RANDOM.nextBytes(buf)
+    } while (buf.all { it.toInt() == 0 })
+    return buf.joinToString("") { String.format("%02x", it.toInt() and 0xff) }
   }
 
   companion object {
     private const val TELEMETRY_SPAN_KEY = "telemetry_span"
+    private val RANDOM = SecureRandom()
   }
 }

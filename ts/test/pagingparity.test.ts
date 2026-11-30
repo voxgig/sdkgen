@@ -86,6 +86,27 @@ describe('paging parity', () => {
   })
 
 
+  // A next link is followed on the SDK's own origin, keeping the credential
+  // the query carries.
+  test('every port follows a next link with its credential query', () => {
+    const missing = Object.keys(PAGING_SOURCE).filter((t: string) => {
+      const src = source(t)
+      return !(/follow/i.test(src) && /auth_?query/i.test(src) && /:\/\/\[\^\/\?#\]|'\?'|"\?"|\?#/.test(src))
+    })
+    deepStrictEqual(missing, [], 'ports not following a next link')
+  })
+
+
+  test('every port records a foreign link and reads the next option', () => {
+    const missing = Object.keys(PAGING_SOURCE).filter((t: string) => {
+      const src = source(t)
+      return !(/["']foreign["']|\.foreign\b/.test(src) && src.split('\n')
+        .some((line: string) => /next/.test(line) && /["']auto["']/.test(line)))
+    })
+    deepStrictEqual(missing, [], 'ports without the foreign record or the next option')
+  })
+
+
   test('every port writes the record back into the control object', () => {
     const missing = Object.keys(PAGING_SOURCE).filter((t: string) => {
       const src = source(t)

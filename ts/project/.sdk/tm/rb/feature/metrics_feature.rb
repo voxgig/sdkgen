@@ -80,11 +80,20 @@ class ProjectNameMetricsFeature < ProjectNameBaseFeature
 
     # Bytes a file transfer moved, beside the counts; never the bytes.
     moved = ProjectNameUtilities.transfer_moved(ctx)
-    return if moved.nil?
-    way = moved["direction"] == "read" ? "read" : "written"
-    [m["total"], op].each do |bucket|
-      bucket["bytes"] ||= { "read" => 0, "written" => 0 }
-      bucket["bytes"][way] += moved["bytes"]
+    unless moved.nil?
+      way = moved["direction"] == "read" ? "read" : "written"
+      [m["total"], op].each do |bucket|
+        bucket["bytes"] ||= { "read" => 0, "written" => 0 }
+        bucket["bytes"][way] += moved["bytes"]
+      end
+    end
+
+    sink = @options["sink"]
+    if sink.is_a?(Proc)
+      begin
+        sink.call(ctx.utility.clean.call(ctx, m))
+      rescue StandardError
+      end
     end
   end
 

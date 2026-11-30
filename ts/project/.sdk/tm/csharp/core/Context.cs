@@ -19,6 +19,8 @@ public class Context
     public Dictionary<string, object?>? Config;
     public Dictionary<string, object?>? Entopts;
     public Dictionary<string, object?>? Options;
+    // The clean registry, beside the options rather than in them.
+    public ProjectNameSdk.Util.CleanConfig? CleanCfg;
     public ConcurrentDictionary<string, Operation> Opmap = new();
     public Response? Response;
     public Result? Result;
@@ -75,6 +77,10 @@ public class Context
             {
                 Ctrl.Actor = actor;
             }
+            if (cm.TryGetValue("accept", out var acc) && acc is string accs)
+            {
+                Ctrl.Accept = accs;
+            }
             if (cm.TryGetValue("paging", out var p) && p is Dictionary<string, object?> pm)
             {
                 Ctrl.Paging = pm;
@@ -87,9 +93,9 @@ public class Context
             {
                 Ctrl.Progress = pga;
             }
-            if (cm.TryGetValue("signal", out var sg) && sg is CancellationToken sgt)
+            if (cm.TryGetValue("signal", out var s) && s is CancellationToken token)
             {
-                Ctrl.Signal = sgt;
+                Ctrl.Signal = token;
             }
         }
         else if (rawctrl is Control ctrl)
@@ -143,6 +149,8 @@ public class Context
         {
             Options = basectx.Options;
         }
+        CleanCfg = Helpers.GetCtxProp(ctxmap, "cleancfg") as ProjectNameSdk.Util.CleanConfig
+            ?? basectx?.CleanCfg;
 
         // Entity
         if (Helpers.GetCtxProp(ctxmap, "entity") is IEntity ent)

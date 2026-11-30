@@ -1,5 +1,5 @@
 // VENDORED: @voxgig/sekreto 0.1.0 (rust/src/sekreto.rs)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 
 use std::collections::BTreeMap;
@@ -46,6 +46,9 @@ impl From<String> for SekretoError {
 }
 
 pub type Answer<T> = Result<T, SekretoError>;
+
+/// Asked before each HTTP request a plugin sends; an `Err` refuses it.
+pub type Refuse = Rc<dyn Fn(&str, &str) -> Answer<()>>;
 
 pub fn validname(name: &str) -> bool {
     if name.is_empty() {
@@ -289,6 +292,8 @@ pub struct Options {
     pub plugins: Vec<Definition>,
     pub providers: Vec<ProviderSpec>,
     pub nocache: bool,
+    /// Handed to every provider built from a spec.
+    pub refuse: Option<Refuse>,
 }
 
 struct Entry {
@@ -313,6 +318,7 @@ pub struct Sekreto {
     // an uncached Sekreto would silently disable redact() and leak secrets
     // to logs.
     seen: Vec<String>,
+    refuse: Option<Refuse>,
 }
 
 impl Sekreto {
@@ -328,6 +334,7 @@ impl Sekreto {
             docache: !options.nocache,
             cache: Vec::new(),
             seen: Vec::new(),
+            refuse: options.refuse.clone(),
         };
 
         for spec in &options.providers {
@@ -379,7 +386,16 @@ impl Sekreto {
         // A repeat keeps its STORE name and takes a numbered tag: `?` is
         // the host's own request for the lowest unused one.
         let mut declaration = Value::map();
-        declaration.set("options", optionsof(spec));
+        match &self.refuse {
+            Some(refuse) => declaration.set(
+                "options",
+                optionsof(&ProviderSpec {
+                    refuse: Some(refuse.clone()),
+                    ..spec.clone()
+                }),
+            ),
+            None => declaration.set("options", optionsof(spec)),
+        }
         if self.host.instance(&Value::str(&wanted))?.is_some() {
             declaration.set("definition", Value::str(kind));
             declaration.set("tag", Value::str("?"));

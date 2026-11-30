@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (c/plugins/azuresecrets.c)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (c/plugins/azuresecrets.c)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 /* Azure Key Vault, with client-credential or IMDS login.
  *
@@ -32,6 +32,7 @@ typedef struct {
   char *livetoken;
   long long renewat;
   char *described;
+  sek_refuse refuse;
 } azuredata;
 
 static sek_err azure_login(azuredata *data, char **out) {
@@ -64,7 +65,7 @@ static sek_err azure_login(azuredata *data, char **out) {
     headers = sek_map_new(pool);
     sek_map_set(headers, "content-type", "application/x-www-form-urlencoded");
 
-    err = sek_fetchjson(pool, "POST", url, headers, form, &res);
+    err = sek_fetchjson(pool, "POST", url, headers, form, &data->refuse, &res);
     if (NULL != err) {
       return err;
     }
@@ -88,7 +89,7 @@ static sek_err azure_login(azuredata *data, char **out) {
   headers = sek_map_new(pool);
   sek_map_set(headers, "Metadata", "true");
 
-  err = sek_fetchjson(pool, "GET", url, headers, NULL, &res);
+  err = sek_fetchjson(pool, "GET", url, headers, NULL, &data->refuse, &res);
   if (NULL != err) {
     return err;
   }
@@ -155,7 +156,7 @@ static sek_err azure_lookup(sek_provider *self, const char *name, char **out) {
   headers = sek_map_new(pool);
   sek_map_set(headers, "authorization", sek_fmt(pool, "Bearer %s", sek_orempty(data->livetoken)));
 
-  err = sek_fetchjson(pool, "GET", url, headers, NULL, &res);
+  err = sek_fetchjson(pool, "GET", url, headers, NULL, &data->refuse, &res);
   if (NULL != err) {
     return err;
   }
@@ -185,6 +186,7 @@ static const char *azure_describe(sek_provider *self) {
 static sek_err azuresecrets_make(sek_pool *pool, const sek_spec *spec, sek_provider **out) {
   azuredata *data = (azuredata *)sek_alloc(pool, sizeof(azuredata));
   data->pool = pool;
+  data->refuse = spec->refuse;
   data->vault = sek_own(pool, spec->vault);
   data->token = sek_own(pool, spec->token);
   data->tenant = sek_own(pool, spec->tenant);

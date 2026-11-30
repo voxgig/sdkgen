@@ -35,21 +35,36 @@ import {
 import { AUTH_MODELS, AUTH_PROBES } from './authprobes'
 import {
   MEDIA_CASES, MEDIA_MODEL, MEDIA_PROBES, MEDIA_RAN, MEDIA_SERVER, UNSENT_CASES,
-  mediaFailures, mediaPrinted, mediaRaised, mediaRecord,
+  mediaFailures, mediaPrinted, mediaRaised, mediaRaises, mediaRecord,
 } from './mediaprobes'
 import { ALLOW_OUTCOMES, ALLOW_PROBES, allowOutcomes } from './allowprobes'
 import { TLS_EOF_LUA_PROBE, TLS_EOF_SERVER, TLS_PROBE, TLS_SERVER } from './tlsprobes'
+import { TLS_CASES, TLS_PIN_PROBES, tlsOutcomes } from './tlspinprobes'
+import { TLS_PROXY_CASES, TLS_PROXY_PROBES, TLS_PROXY_SERVER } from './tlsproxyprobes'
 import { ENVELOPE_CASES, ENVELOPE_EXPECT, ENVELOPE_PROBES, envelopeCounts } from './envelopeprobes'
 import { ITEMS_EXPECT, ITEMS_PROBES, itemsListed } from './itemprobes'
 import { SCALAR_EXPECT, SCALAR_PROBES, scalarsListed } from './scalarprobes'
 import { REQD_EXPECT, REQD_PROBES, reqdListed } from './reqdprobes'
 import { ABORT_OUTCOMES, ABORT_PROBES, abortOutcomes } from './abortprobes'
+import { CAUSE_PROBES, causeOutcome } from './causeprobes'
+import { portableLine, recipeArgv, recipeLines } from './makerecipes'
 import {
   NONJSON_PROBES, NONJSON_SERVER, nonjsonCases, nonjsonFailures, nonjsonTsv,
 } from './nonjsonprobes'
-import { HOOK_KINDS, HOOK_PROBES, hookCounts } from './hookprobes'
+import { HOOK_PROBES, hookCounts, hookKinds, lateFailures, lateProbed } from './hookprobes'
+import { EXTEND_EXPECT, EXTEND_PROBES, extendOutcome } from './extendprobes'
+import {
+  OPTION_EXPECT, OPTION_FEATURES, OPTION_MODEL, OPTION_PROBES, optionOutcomes,
+} from './optionprobes'
 import { LOAD_LIVE, LOAD_PROBES, loadOutcomes } from './loadprobes'
 import { APP_SESSION_MODEL, CODEC_MODEL, SESSION_MODEL } from './codeccases'
+import {
+  OBSERVE_EXPECT, OBSERVE_MODEL, OBSERVE_PROBES, observeOutcomes, w3cFailures,
+} from './observeprobes'
+import {
+  GETONLY_FEATURES, GETONLY_PATH, GETONLY_PROBES, GETONLY_STALL_MS, GETONLY_VAULT_PATH,
+  getOnlyModel, getOnlyOutcome,
+} from './getonlyprobes'
 
 
 // A list requiring a Lua keyword and `__proto__`, which an object literal must compute.
@@ -375,7 +390,7 @@ async function generateTo(
 // A target generated out of tree, with `sdkrel` its declared path back to the
 // project, written to root.
 async function generateAway(
-  target: string, root: string, sdkrel: string, features?: string[],
+  target: string, root: string, sdkrel: string, features?: string[], extra = '',
 ): Promise<Record<string, string>> {
   const { fs, vol } = memfs({})
   const sdkgen = SdkGen({ fs: layeredFs(fs), folder: STAGE, root: '', pino: makeLog() })
@@ -384,7 +399,8 @@ async function generateAway(
   process.chdir(SCAFFOLD)
   try {
     const res = await sdkgen.generate({ root: makeRoot(), model: makeModel([target], undefined,
-      `main: kit: target: '${target}': output: { path: '${dest}', sdkrel: '${sdkrel}' }`, features) })
+      `main: kit: target: '${target}': output: { path: '${dest}', sdkrel: '${sdkrel}' }\n` + extra,
+      features) })
     strictEqual(res.ok, true, target + ': generation did not report ok')
   }
   finally {
@@ -405,7 +421,7 @@ async function generateAway(
 
 
 // Several targets of one model, each in its own directory under root, as a
-// consumer target's `replace ../go` expects of the SDK it wraps.
+// consumer target's go.work replace expects of the SDK it wraps.
 async function generateBeside(targets: string[], root: string, extra?: string): Promise<void> {
   const { fs, vol } = memfs({})
   const sdkgen = SdkGen({ fs: layeredFs(fs), folder: STAGE, root: '', pino: makeLog() })
@@ -429,10 +445,22 @@ async function generateBeside(targets: string[], root: string, extra?: string): 
 }
 
 
+// go-cli and go-mcp require the SDK at its release tag, so a build reads the
+// generated SDK through the workspace their Makefile writes, offline.
+function goWork(dir: string): void {
+  const make = toolchain('make')
+  ok(null != make, 'no make here, which writes the go.work a consumer builds through')
+  const made = run(make!, ['go.work'], dir)
+  ok(made.ok && Fs.existsSync(Path.join(dir, 'go.work')), dir + ': make go.work failed:\n' + made.out)
+}
+
+
 // The tools a built MCP server lists over stdio, as an agent host asks.
 // The server's tools/list, and its answer to each tools/call given.
-function mcpSession(bin: string, calls: any[] = []): Promise<{ tools: any[], answers: any[] }> {
-  const proc = spawn(bin, ['-transport', 'stdio'], { stdio: ['pipe', 'pipe', 'inherit'] })
+function mcpSession(bin: string, calls: any[] = [], env: Record<string, string> = {}):
+  Promise<{ tools: any[], answers: any[] }> {
+  const proc = spawn(bin, ['-transport', 'stdio'],
+    { stdio: ['pipe', 'pipe', 'inherit'], env: { ...process.env, ...env } })
   const send = (msg: any) => proc.stdin!.write(JSON.stringify(msg) + '\n')
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -773,17 +801,18 @@ describe('generated SDK compiles', () => {
     const sdkroot = Path.join(tmp, 'py-cookies')
     const out = await generateTo('py', sdkroot)
 
-    // Read the transport BEFORE consulting the toolchain: `requests` is not
-    // installed on a GitHub runner, so a lane that skipped first proved
-    // nothing anywhere.
+    // The default transport is the standard library's, and the generated
+    // package declares no runtime dependency.
     const fetcher = pick(out, 'py', 'utility/fetcher.py')
-    ok(fetcher.includes('DefaultCookiePolicy(allowed_domains=[])'),
-      'py: the shared session does not refuse cookies')
+    strictEqual(/^\s*(import|from) requests\b/m.test(fetcher), false,
+      'py: the default transport imports requests')
+    ok(fetcher.includes('http.client'), 'py: the default transport is not http.client')
+    const pyproject = Fs.readFileSync(Path.join(sdkroot, 'pyproject.toml'), 'utf8')
+    ok(/^dependencies = \[\n\]/m.test(pyproject),
+      'py: the package declares a runtime dependency:\n' + pyproject)
 
     const py = toolchain('python3') || toolchain('python')
-    if (null == py || !probeOk(py, ['-c', 'import requests'])) {
-      return t.skip('generated source checked; needs Python with requests to run it')
-    }
+    if (null == py) return t.skip('generated source checked; needs Python to run it')
     Fs.copyFileSync(Path.join(PKG, 'test/fixture/transport/cookies.py'),
       Path.join(sdkroot, 'cookies.py'))
     const result = run(py, ['-B', 'cookies.py'], sdkroot, {
@@ -845,6 +874,61 @@ describe('generated SDK compiles', () => {
     ok(result.out.includes('POST: 1 request(s)'), result.out)
     ok(result.out.includes('PATCH: 1 request(s)'), result.out)
     ok(result.out.includes('GET: 2 request(s)'), result.out)
+  })
+
+
+  // A second SDK and a top-level VoxgigStruct (the gem, as station loads it)
+  // in one process: each client's entity is its own SDK's class, and each
+  // SDK runs its own struct copy.
+  test('rb: two generated SDKs load in one process without redefinition', async (t) => {
+    const roots = ['alpha', 'beta'].map((name) => Path.join(tmp, 'rb-two', name))
+    const outs = []
+    for (const [i, name] of ['alpha', 'beta'].entries()) {
+      outs.push(await generateTo('rb', roots[i], undefined, ['test', 'log'], { name }))
+    }
+    const entity = pick(outs[0], 'rb', 'entity/planet_entity.rb')
+    ok(/^module Alpha\n  class PlanetEntity\b/m.test(entity),
+      'rb: the entity class is not declared under the SDK module')
+    const struct = pick(outs[0], 'rb', 'utility/struct/voxgig_struct.rb')
+    ok(/^module AlphaStruct$/m.test(struct) && !/VoxgigStruct/.test(struct),
+      'rb: the vendored struct is not named for the SDK')
+
+    const rb = toolchain('ruby')
+    if (null == rb) return t.skip('generated source checked; needs Ruby to run it')
+    const probe = Path.join(tmp, 'rb-two', 'two.rb')
+    Fs.writeFileSync(probe, `
+module VoxgigStruct
+  def self.walk(*) = :station
+end
+fail = []
+require "Alpha_sdk"
+a = AlphaSDK.test({"entity"=>{"planet"=>{"p1"=>{"id"=>"p1","name"=>"A"}}}}, nil)
+require "Beta_sdk"
+b = BetaSDK.test({"entity"=>{"planet"=>{"p1"=>{"id"=>"p1","name"=>"B"}}}}, nil)
+pa = a.Planet(nil)
+pb = b.Planet(nil)
+fail << "alpha entity is #{pa.class}" unless pa.class.name == "Alpha::PlanetEntity"
+fail << "beta entity is #{pb.class}" unless pb.class.name == "Beta::PlanetEntity"
+{ pa => "alpha", pb => "beta" }.each do |e, dir|
+  at = e.class.instance_method(:initialize).source_location[0]
+  fail << "#{dir} entity defined in #{at}" unless at.include?("/#{dir}/")
+end
+fail << "alpha load read #{pa.load({"id"=>"p1"}).data_get["name"]}" unless pa.load({"id"=>"p1"}).data_get["name"] == "A"
+fail << "beta load read #{pb.load({"id"=>"p1"}).data_get["name"]}" unless pb.load({"id"=>"p1"}).data_get["name"] == "B"
+{ AlphaStruct => "alpha", BetaStruct => "beta" }.each do |m, dir|
+  at = m.method(:walk).source_location[0]
+  fail << "#{m} defined in #{at}" unless at.include?("/#{dir}/")
+end
+fail << "the gem's VoxgigStruct was reopened" unless VoxgigStruct.walk == :station
+fail << "an entity class is top-level" if Object.const_defined?(:PlanetEntity)
+fail.each { |f| puts "FAIL: #{f}" }
+puts fail.empty? ? "two SDKs: isolated" : "two SDKs: FAILED"
+exit(fail.empty? ? 0 : 1)
+`)
+    const result = run(rb, ['-W1', '-I', roots[0], '-I', roots[1], probe], tmp)
+    ok(result.ok, result.out)
+    ok(result.out.includes('two SDKs: isolated'), result.out)
+    ok(!/already initialized constant|previous definition of/.test(result.out), result.out)
   })
 
 
@@ -1026,6 +1110,30 @@ describe('generated SDK compiles', () => {
       const main = JSON.parse(Fs.readFileSync(Path.join(sdkroot, 'package.json'), 'utf8')).main
       deepStrictEqual(['README.md', 'REFERENCE.md', main].filter((f) => !packed.includes(f)), [])
       deepStrictEqual(packed.filter((f) => f.endsWith('.tsbuildinfo')), [])
+    })
+  }
+
+
+  // The skill ships beside the README; the maintainer guides under src do not.
+  for (const target of ['ts', 'js']) {
+    test(target + ': npm packs SKILL.md and no maintainer guide', async (t) => {
+      if (null == toolchain('npm')) return t.skip('needs npm')
+
+      const sdkroot = Path.join(tmp, target + '-pack-skill')
+      await generateTo(target, sdkroot)
+      ok(Fs.existsSync(Path.join(sdkroot, 'src', 'feature', 'test', 'AGENTS.md')),
+        target + ': no feature guide under src, so nothing is excluded')
+
+      const res = spawnSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], {
+        cwd: sdkroot, encoding: 'utf8', shell: true, maxBuffer: 64 * 1024 * 1024,
+      })
+      strictEqual(res.status, 0, 'npm pack failed: ' + res.stderr)
+
+      const report = JSON.parse(res.stdout)
+      const entry: any = Array.isArray(report) ? report[0] : Object.values(report)[0]
+      const packed: string[] = entry.files.map((f: any) => f.path.split(Path.sep).join('/'))
+      ok(packed.includes('SKILL.md'), target + ': SKILL.md is not packed')
+      deepStrictEqual(packed.filter((f) => /(^|\/)(AGENTS|CLAUDE)\.md$/.test(f)), [])
     })
   }
 
@@ -1433,6 +1541,7 @@ pub fn main() void {
         'licence still claims the constructor name NewLicenceEntity')
 
       for (const target of ['go', 'go-cli', 'go-mcp']) {
+        if ('go' !== target) goWork(Path.join(root, target))
         const vet = run(go, ['vet', './...'], Path.join(root, target))
         ok(vet.ok, target + ' does not vet clean:\n' + tail(vet.out))
       }
@@ -1461,6 +1570,7 @@ pub fn main() void {
         const root = Path.join(tmp, 'consumers-' + name)
         await generateBeside(['go', 'go-cli', 'go-mcp'], root, extra)
         for (const target of ['go-cli', 'go-mcp']) {
+          goWork(Path.join(root, target))
           const vet = run(go, ['vet', './...'], Path.join(root, target))
           ok(vet.ok, name + ': ' + target + ' does not vet clean:\n' + tail(vet.out))
         }
@@ -1484,6 +1594,7 @@ pub fn main() void {
         ROUTING_MODEL + "main: kit: target: 'go-mcp': tool: write: true")
       const server = Path.join(root, 'go-mcp')
 
+      goWork(server)
       const vet = run(go, ['vet', './...'], server)
       ok(vet.ok, 'generated go-mcp does not vet clean:\n' + tail(vet.out))
       const bin = Path.join(server, 'demo-mcp' + ('win32' === process.platform ? '.exe' : ''))
@@ -1491,9 +1602,26 @@ pub fn main() void {
       ok(built.ok, 'generated go-mcp does not build:\n' + tail(built.out))
 
       // moon has no update, so the update tool must refuse it before it runs.
-      const session = await mcpSession(bin, [
-        { name: 'demo_update', arguments: { entity: 'moon', data: { id: 'm01', title: 'x' } } },
-      ])
+      // The API answers a list with an array and a load with a record.
+      const api = Http.createServer((req, res) => {
+        const parts = new URL(req.url || '/', 'http://localhost').pathname.split('/').filter(Boolean)
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(1 === parts.length ? [{ id: 'p01', title: 'one' }] :
+          { id: parts[parts.length - 1], title: 'one' }))
+      })
+      await new Promise<void>((resolve) => api.listen(0, '127.0.0.1', resolve))
+      let session: { tools: any[], answers: any[] }
+      try {
+        session = await mcpSession(bin, [
+          { name: 'demo_update', arguments: { entity: 'moon', data: { id: 'm01', title: 'x' } } },
+          { name: 'demo_list', arguments: { entity: 'planet' } },
+          { name: 'demo_load', arguments: { entity: 'planet', query: { id: 'p01' } } },
+        ], { DEMO_BASE: 'http://127.0.0.1:' + (api.address() as any).port })
+      }
+      finally {
+        api.closeAllConnections()
+        await new Promise<void>((resolve) => api.close(() => resolve()))
+      }
       const tools = Object.fromEntries(session.tools.map((tool: any) => [tool.name, {
         hints: tool.annotations,
         required: tool.inputSchema.required,
@@ -1526,6 +1654,14 @@ pub fn main() void {
       const refused = JSON.stringify(session.answers[0])
       ok(/enum/.test(refused) && /moon/.test(refused),
         'go-mcp: the update tool did not refuse an entity it does not serve: ' + refused)
+
+      // MCP requires structuredContent to be an object, a list's included.
+      const [listed, loaded] = session.answers.slice(1).map((answer: any) => answer.result)
+      ok(true !== listed.isError, 'go-mcp: the list tool failed: ' + JSON.stringify(listed))
+      deepStrictEqual(listed.structuredContent, { items: [{ id: 'p01', title: 'one' }] })
+      deepStrictEqual(JSON.parse(listed.content[0].text), listed.structuredContent)
+      ok(true !== loaded.isError, 'go-mcp: the load tool failed: ' + JSON.stringify(loaded))
+      deepStrictEqual(loaded.structuredContent, { id: 'p01', title: 'one' })
     })
 
 
@@ -2122,12 +2258,12 @@ abort("FAIL: a multi-segment envelope was not synthesised - #{n} of 3 records") 
 
     const hdrprobe = Path.join(tmp, 'c-secrets-headers.c')
     Fs.writeFileSync(hdrprobe,
-      '#include <openssl/ssl.h>\n#include <curl/curl.h>\nint main(void) { return 0; }\n')
+      '#include <openssl/ssl.h>\nint main(void) { return 0; }\n')
     const hdr = run(cc, ['-fsyntax-only', hdrprobe], tmp)
     if (hdr.timedOut) return t.skip('c: ' + hdr.out)
     if (!hdr.ok) {
-      return t.skip('c: a compiler is here but the OpenSSL and libcurl ' +
-        'development headers are not (libssl-dev, libcurl4-openssl-dev):\n' +
+      return t.skip('c: a compiler is here but the OpenSSL ' +
+        'development headers are not (libssl-dev):\n' +
         tail(hdr.out, 5))
     }
 
@@ -2329,7 +2465,7 @@ int main(void) {
 
       const before = seen()
       const wrong = probe(at, '00'.repeat(32))
-      ok(/fetch_transport: .*not the one DEMO_TLS_PIN names/.test(wrong),
+      ok(/fetch_transport: .*not the one tls\.fingerprint or DEMO_TLS_PIN names/.test(wrong),
         'c: a certificate that is not the pinned one was not refused:\n' + wrong)
       strictEqual(seen(), before, 'c: a request reached the server past a pin it does not match')
 
@@ -3335,8 +3471,29 @@ echo get_class($client->ContactsField(null)), ' ',
 
 const CORPUS_FEATURES = [
   'test', 'log', 'cost', 'netsim', 'retry', 'cache', 'timeout', 'ratelimit', 'paging',
-  'rbac', 'metrics',
+  'streaming', 'metrics', 'rbac', 'debug', 'telemetry',
 ]
+
+
+// An operation whose one endpoint declares a response type beside JSON, for
+// #ALT. Named to sort after the operations #OP1 and #OP2 find.
+const CORPUS_MODEL = `
+main: kit: entity: poster: {
+  alias: field: {}
+  name: "poster"
+  id: { field: "id", name: "id" }
+  field: { id: { name: "id", kind: "field", type: "\`$STRING\`", required: true } }
+  fields: { "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" } }
+  op: list: { name: "list", points: [ {
+    g: {}, m: "GET", o: "/poster", s: [{ lit: "poster" }]
+    t: { req: "\`reqdata\`", res: "\`body\`" }
+    rs: { kind: "json", media: "application/json",
+      alternatives: [ { kind: "json", media: "application/vnd.corpus+json" } ] }
+  } ] }
+}
+
+main: kit: flow: BasicPosterFlow: { entity: "poster", kind: "basic", name: "BasicPosterFlow", step: [] }
+`
 
 
 // The one line every runner prints, in every language, when a section runs:
@@ -3516,7 +3673,7 @@ const CORPUS_LANES: CorpusLane[] = [
       const go = toolchain('go')
       return null == go
         ? null
-        : { bin: go, args: ['test', './test/', '-run', 'TestFeatureCorpus', '-v'] }
+        : { bin: go, args: ['test', '-count=1', './test/', '-run', 'TestFeatureCorpus', '-v'] }
     },
   },
   {
@@ -5242,13 +5399,21 @@ function runCorpus(t: any, lane: CorpusLane, sdkroot: string, files: Record<stri
       ' cases:\n' + tail(ran.out))
   }
 
+  // Every case runs but the one composing a feature no lane generates.
+  for (const [name, section] of Object.entries(CORPUS_FIXTURE.feature)) {
+    if (CORPUS_INERT.includes(name)) continue
+    const cases = section.basic.set
+    const counted = ran.out.match(ranLine(name))!
+    t.diagnostic(lane.target + ': ' + counted[0])
+    strictEqual(counted[1] + ' of ' + counted[2],
+      cases.filter((c: any) => SKIPPED_CASE !== c.name).length + ' of ' + cases.length,
+      'the ' + lane.target + ' corpus runner did not run every feature.' + name +
+      ' case it can drive: ' + counted[0] + '\n' + tail(ran.out))
+  }
+
   ok(SKIPPED_LINE.test(ran.out),
     'the ' + lane.target + ' corpus runner did not skip, by name, a case ' +
     'composing a feature the SDK does not generate:\n' + tail(ran.out))
-  const retry = ran.out.match(ranLine('retry'))!
-  ok(Number(retry[1]) < Number(retry[2]),
-    'the ' + lane.target + ' corpus runner counted the skipped case as run: ' +
-    retry[0])
 }
 
 
@@ -5274,7 +5439,7 @@ describe('the feature corpus runs from a generated SDK', () => {
       async (t) => {
         const sdkroot = Path.join(tmp, lane.target)
         const files = await generateTo(
-          lane.target, sdkroot, undefined, CORPUS_FEATURES)
+          lane.target, sdkroot, CORPUS_MODEL, CORPUS_FEATURES)
 
         writeCorpus(tmp)
         return runCorpus(t, lane, sdkroot, files)
@@ -5288,7 +5453,7 @@ describe('the feature corpus runs from a generated SDK', () => {
       const lane = CORPUS_LANES.find((l) => 'ts' === l.target)!
       const away = Path.join(tmp, 'away')
       const sdkroot = Path.join(away, 'ts')
-      const files = await generateAway('ts', sdkroot, '../project', CORPUS_FEATURES)
+      const files = await generateAway('ts', sdkroot, '../project', CORPUS_FEATURES, CORPUS_MODEL)
 
       writeCorpus(Path.join(away, 'project'))
       return runCorpus(t, lane, sdkroot, files)
@@ -5467,6 +5632,34 @@ const BINARY_CASES: any[] = [
 ]
 
 
+// The py transport through a CONNECT proxy, plain and over TLS: the
+// generated test answers both with local listeners, under both transports.
+describe('py: the default transport through a CONNECT proxy', () => {
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-pyproxy-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  test('py: an https proxy is spoken to in TLS, and the server verified through the tunnel', async (t) => {
+    const cmd = pytest(['test/test_primary_utility.py', '-k', 'connect_proxy', '-q', '-rs'])
+    if (null == cmd) return t.skip('no python3 with pytest here')
+    if (null == toolchain('openssl')) return t.skip('no openssl to make a test certificate')
+    const sdkroot = Path.join(tmp, 'py')
+    await generateTo('py', sdkroot)
+    writeCorpus(tmp)
+    const res = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+    ok(res.ok, 'py: the CONNECT proxy test failed:\n' + tail(res.out, 60))
+    ok(/\b1 passed\b/.test(res.out) && !/skipped/.test(res.out),
+      'py: the CONNECT proxy test did not run:\n' + tail(res.out))
+  })
+})
+
+
 // A corpus in the shape create-sdkgen compiles: one section per shipped
 // feature whose behaviour is observable from its activity record. `#OP1` is
 // substituted by the runner with an operation found on the generated client.
@@ -5521,6 +5714,193 @@ const CORPUS_FIXTURE: { feature: Record<string, any> } = {
             op: [{ op: '#OP1' }],
             out: { attempts: 99 },
           },
+          {
+            name: 'a cancel during the backoff ends the call as request_aborted',
+            feature: [{ name: 'retry', active: true, retries: 3, minDelay: 20000, maxDelay: 20000, jitter: false }],
+            res: [{ status: 503 }],
+            op: [{ op: '#OP1', cancel: 50, within: 5000, err: 'request_aborted' }],
+            sent: [{}],
+            out: {},
+          },
+          {
+            // A synchronous transport answers in full; the call still fails.
+            name: 'a cancel while the transport answers ends the call as request_aborted',
+            feature: [{ name: 'retry', active: true, retries: 3, minDelay: 1, jitter: false }],
+            res: [{ status: 200, body: {}, delay: 300 }],
+            op: [{ op: '#OP1', cancel: 50, within: 5000, err: 'request_aborted' }],
+            sent: [{}],
+            out: {},
+          },
+          {
+            // Only the thrown failure is retried: an empty list names no status.
+            name: 'an empty statuses list retries no status',
+            feature: [{ name: 'retry', active: true, retries: 2, minDelay: 1, jitter: false, statuses: [] }],
+            res: [{ throw: true }, { status: 503 }],
+            op: [{ op: '#OP1', err: true }],
+            out: { attempts: 1 },
+          },
+          {
+            name: 'a Retry-After of "" is the backoff',
+            feature: [{ name: 'retry', active: true, retries: 1, minDelay: 7, maxDelay: 30, jitter: false }],
+            res: [{ status: 503, headers: { 'Retry-After': '' } }, { status: 200, body: {} }],
+            op: [{ op: '#OP1' }],
+            out: { attempts: 1, retries: [{ wait: 7 }] },
+          },
+          {
+            name: 'a Retry-After of "-5" is the backoff',
+            feature: [{ name: 'retry', active: true, retries: 1, minDelay: 7, maxDelay: 30, jitter: false }],
+            res: [{ status: 503, headers: { 'Retry-After': '-5' } }, { status: 200, body: {} }],
+            op: [{ op: '#OP1' }],
+            out: { attempts: 1, retries: [{ wait: 7 }] },
+          },
+          {
+            name: 'a Retry-After of "0x10" is the backoff',
+            feature: [{ name: 'retry', active: true, retries: 1, minDelay: 7, maxDelay: 30, jitter: false }],
+            res: [{ status: 503, headers: { 'Retry-After': '0x10' } }, { status: 200, body: {} }],
+            op: [{ op: '#OP1' }],
+            out: { attempts: 1, retries: [{ wait: 7 }] },
+          },
+          {
+            name: 'a Retry-After of "1e3" is the backoff',
+            feature: [{ name: 'retry', active: true, retries: 1, minDelay: 7, maxDelay: 30, jitter: false }],
+            res: [{ status: 503, headers: { 'Retry-After': '1e3' } }, { status: 200, body: {} }],
+            op: [{ op: '#OP1' }],
+            out: { attempts: 1, retries: [{ wait: 7 }] },
+          },
+          {
+            name: 'a Retry-After of "nan" is the backoff',
+            feature: [{ name: 'retry', active: true, retries: 1, minDelay: 7, maxDelay: 30, jitter: false }],
+            res: [{ status: 503, headers: { 'Retry-After': 'nan' } }, { status: 200, body: {} }],
+            op: [{ op: '#OP1' }],
+            out: { attempts: 1, retries: [{ wait: 7 }] },
+          },
+          {
+            name: 'a Retry-After of a past date waits no time',
+            feature: [{ name: 'retry', active: true, retries: 1, minDelay: 7, maxDelay: 30, jitter: false }],
+            res: [{ status: 503, headers: { 'Retry-After': 'Wed, 21 Oct 2015 07:28:00 GMT' } }, { status: 200, body: {} }],
+            op: [{ op: '#OP1' }],
+            out: { attempts: 1, retries: [{ wait: 0 }] },
+          },
+          {
+            name: 'a Retry-After of a date past maxDelay waits, capped at maxDelay',
+            feature: [{ name: 'retry', active: true, retries: 1, minDelay: 7, maxDelay: 30, jitter: false }],
+            res: [{ status: 503, headers: { 'Retry-After': 'Fri, 01 Jan 2100 00:00:00 GMT' } }, { status: 200, body: {} }],
+            op: [{ op: '#OP1' }],
+            out: { attempts: 1, retries: [{ wait: 30 }] },
+          },
+          {
+            name: 'a Retry-After of "1" waits, capped at maxDelay',
+            feature: [{ name: 'retry', active: true, retries: 1, minDelay: 7, maxDelay: 30, jitter: false }],
+            res: [{ status: 503, headers: { 'Retry-After': '1' } }, { status: 200, body: {} }],
+            op: [{ op: '#OP1' }],
+            out: { attempts: 1, retries: [{ wait: 30 }] },
+          },
+          {
+            name: 'a misspelt option is refused at construction, by name',
+            feature: [{ name: 'retry', active: true, retires: 5 }],
+            refused: 'retires',
+          },
+        ],
+      },
+    },
+    metrics: {
+      basic: {
+        set: [
+          {
+            name: 'the sink is called once per operation, with the counters so far',
+            feature: [{ name: 'metrics', active: true, sink: '#SINK' }],
+            op: [{ op: '#OP1' }, { op: '#OP1' }],
+            sink: [
+              { total: { count: 1, ok: 1, err: 0 }, ops: { '#OP1': { count: 1 } } },
+              { total: { count: 2, ok: 2, err: 0 }, ops: { '#OP1': { count: 2 } } },
+            ],
+            out: { total: { count: 2, ok: 2, err: 0 } },
+          },
+          {
+            name: 'a sink that fails on every call changes no outcome',
+            feature: [
+              { name: 'metrics', active: true, sink: '#FAILSINK' },
+              { name: 'rbac', active: true, rules: { '#OP2': 'corpus:write' } },
+            ],
+            op: [{ op: '#OP1' }, { op: '#OP2', err: 'rbac_denied' }],
+            sink: [{ total: { count: 1, ok: 1, err: 0 } }, { total: { count: 2, ok: 1, err: 1 } }],
+            out: { total: { count: 2, ok: 1, err: 1 } },
+          },
+          {
+            // Which finishing hook records the refusal is not observable here.
+            name: 'a refusal at PrePoint is recorded once, as a failure, and sends nothing',
+            feature: [
+              { name: 'metrics', active: true, sink: '#SINK' },
+              { name: 'rbac', active: true, deny: true },
+            ],
+            op: [{ op: '#OP1', err: 'rbac_denied' }],
+            sent: [],
+            sink: [{ total: { count: 1, ok: 0, err: 1 } }],
+            out: { total: { count: 1, ok: 0, err: 1 } },
+          },
+          {
+            name: 'an action is counted apart from its operation',
+            feature: [{ name: 'metrics', active: true }],
+            op: [{ op: '#OP1' }, { op: '#OP1', args: { $action: 'zz' }, err: true }],
+            out: {
+              total: { count: 2, ok: 1, err: 1 },
+              ops: { '#OP1': { count: 1, ok: 1, err: 0 }, '#OP1:zz': { count: 1, ok: 0, err: 1 } },
+            },
+          },
+        ],
+      },
+      partial: 'an action that completes is counted under its own key in the per-language suites; the corpus has no endpoint for an action to reach.',
+    },
+    debug: {
+      basic: {
+        set: [
+          {
+            name: 'an entry records the operation each request was for',
+            feature: [{ name: 'debug', active: true }],
+            op: [{ op: '#OP1' }],
+            out: { entries: [{ op: '#OP1' }] },
+          },
+          {
+            name: 'an onEntry that fails on every call changes no outcome',
+            feature: [{ name: 'debug', active: true, onEntry: '#FAILSINK' }],
+            op: [{ op: '#OP1' }, { op: '#OP1' }],
+            sink: [{ op: '#OP1' }, { op: '#OP1' }],
+            out: { entries: [{ op: '#OP1' }, { op: '#OP1' }] },
+          },
+          {
+            name: 'the client accept option is sent when the call names none',
+            feature: [{ name: 'debug', active: true }],
+            op: [{ op: '#ALT', headers: { accept: 'application/x-corpus-client' } }],
+            sent: [{}],
+            out: { entries: [{ op: '#ALT', headers: { accept: 'application/x-corpus-client' } }] },
+          },
+          {
+            name: 'a call accept naming a declared response type is the accept sent',
+            feature: [{ name: 'debug', active: true }],
+            op: [{ op: '#ALT', ctrl: { accept: '#ACCEPT' } }],
+            sent: [{}],
+            out: { entries: [{ op: '#ALT', headers: { accept: '#ACCEPT' } }] },
+          },
+          {
+            name: 'a call accept wins over the client accept option',
+            feature: [{ name: 'debug', active: true }],
+            op: [{ op: '#ALT', headers: { accept: 'application/x-corpus-client' }, ctrl: { accept: '#ACCEPT' } }],
+            sent: [{}],
+            out: { entries: [{ headers: { accept: '#ACCEPT' } }] },
+          },
+        ],
+      },
+    },
+    telemetry: {
+      basic: {
+        set: [
+          {
+            name: 'an exporter that fails on every call changes no outcome',
+            feature: [{ name: 'telemetry', active: true, exporter: '#FAILSINK' }],
+            op: [{ op: '#OP1' }, { op: '#OP1' }],
+            sink: [{ name: '#OP1', ok: true }, { name: '#OP1', ok: true }],
+            out: { spans: [{ name: '#OP1' }, { name: '#OP1' }] },
+          },
         ],
       },
     },
@@ -5548,6 +5928,13 @@ const CORPUS_FIXTURE: { feature: Record<string, any> } = {
             op: [{ op: '#OP1' }, { op: '#OP1' }],
             out: { throttled: 1 },
           },
+          {
+            name: 'overlapping calls each wait for their own token',
+            feature: [{ name: 'ratelimit', active: true, rate: 4, burst: 1 }],
+            op: [{ op: '#OP1', together: 6 }],
+            pace: { ms: 1000, max: 5 },
+            out: { throttled: 5 },
+          },
         ],
       },
     },
@@ -5560,6 +5947,60 @@ const CORPUS_FIXTURE: { feature: Record<string, any> } = {
             op: [{ op: '#OP1' }, { op: '#OP1' }],
             out: { hit: 1, miss: 1 },
           },
+          {
+            name: 'a request header selects its own entry',
+            feature: [{ name: 'cache', active: true, ttl: 10000 }],
+            op: [
+              { op: '#OP1', headers: { 'x-tenant': 'tenant-a' } },
+              { op: '#OP1', headers: { 'x-tenant': 'tenant-b' } },
+            ],
+            out: { hit: 0, miss: 2 },
+          },
+          {
+            name: 'a repeat with the same headers is served from cache',
+            feature: [{ name: 'cache', active: true, ttl: 10000 }],
+            op: [
+              { op: '#OP1', headers: { 'x-tenant': 'tenant-a' } },
+              { op: '#OP1', headers: { 'x-tenant': 'tenant-a' } },
+            ],
+            out: { hit: 1, miss: 1 },
+          },
+          {
+            name: 'a write drops the cached reads of its entity',
+            feature: [{ name: 'cache', active: true, ttl: 10000 }],
+            op: [{ op: '#READ' }, { op: '#WRITE' }, { op: '#READ' }],
+            out: { hit: 0, miss: 2 },
+          },
+          {
+            name: 'a write to one collection keeps another collection\'s entry',
+            feature: [{ name: 'cache', active: true, ttl: 10000 }],
+            op: [{ op: '#OTHER' }, { op: '#WRITE' }, { op: '#OTHER' }],
+            out: { hit: 1, miss: 1 },
+          },
+          {
+            name: 'an update to an item drops the item\'s list',
+            feature: [{ name: 'cache', active: true, ttl: 10000 }],
+            op: [
+              { op: '#READ' },
+              { op: '#ITEM', args: { id: 'corpus-item' } },
+              { op: '#READ' },
+            ],
+            out: { hit: 0, miss: 2 },
+          },
+          {
+            name: 'a response marked no-store is not stored',
+            feature: [{ name: 'cache', active: true, ttl: 10000 }],
+            res: [{ status: 200, headers: { 'Cache-Control': 'no-store' }, body: {} }],
+            op: [{ op: '#OP1' }, { op: '#OP1' }],
+            out: { hit: 0, miss: 0, bypass: 2 },
+          },
+          {
+            name: 'max-age expires an entry before the ttl',
+            feature: [{ name: 'cache', active: true, ttl: 10000 }],
+            res: [{ status: 200, headers: { 'Cache-Control': 'max-age=1' }, body: {} }],
+            op: [{ op: '#OP1' }, { op: '#OP1' }, { op: '#OP1', wait: 1100 }],
+            out: { hit: 1, miss: 2 },
+          },
         ],
       },
     },
@@ -5571,6 +6012,13 @@ const CORPUS_FIXTURE: { feature: Record<string, any> } = {
             feature: [{ name: 'netsim', active: true, failTimes: 1, failStatus: 503 }],
             op: [{ op: '#OP1', err: true }],
             out: { calls: 1 },
+          },
+          {
+            name: 'a cancel during simulated latency ends the call as request_aborted',
+            feature: [{ name: 'netsim', active: true, latency: 20000 }],
+            op: [{ op: '#OP1', cancel: 50, within: 5000, err: 'request_aborted' }],
+            sent: [],
+            out: {},
           },
         ],
       },
@@ -5591,6 +6039,142 @@ const CORPUS_FIXTURE: { feature: Record<string, any> } = {
             res: [{ status: 200, headers: { 'x-next-page': '2' }, body: [] }],
             op: [{ op: '#OP1' }],
             out: { last: { hasMore: true, nextPage: 2 } },
+          },
+          {
+            name: 'a body next that is not a URL is sent back as the cursor',
+            feature: [{ name: 'paging', active: true }],
+            ctrl: { paging: {} },
+            res: [
+              { status: 200, body: { next: 'c3' } },
+              { status: 200, body: { next: 'c6' } },
+              { status: 200, body: { next: null } },
+            ],
+            op: [{ op: '#OP1' }, { op: '#OP1' }, { op: '#OP1' }],
+            sent: [
+              { query: { page: '1' } },
+              { query: { cursor: 'c3' } },
+              { query: { cursor: 'c6' } },
+            ],
+            out: { last: { hasMore: false } },
+          },
+          {
+            name: 'a body next URL is the next request',
+            feature: [{ name: 'paging', active: true }],
+            ctrl: { paging: {} },
+            res: [
+              { status: 200, body: { next: '/corpus/page?cursor=c3&limit=3' } },
+              { status: 200, body: { next: '/corpus/page?cursor=c6&limit=3' } },
+              { status: 200, body: { next: null } },
+            ],
+            op: [{ op: '#OP1' }, { op: '#OP1' }, { op: '#OP1' }],
+            sent: [
+              { query: { page: '1' } },
+              { path: '/corpus/page', query: { cursor: 'c3', limit: '3' } },
+              { path: '/corpus/page', query: { cursor: 'c6', limit: '3' } },
+            ],
+            out: { last: { hasMore: false } },
+          },
+          {
+            name: 'a Link next URL is the next request',
+            feature: [{ name: 'paging', active: true }],
+            ctrl: { paging: {} },
+            res: [
+              { status: 200, headers: { Link: '</corpus/page?after=b3>; rel="next"' }, body: [] },
+              { status: 200, headers: { Link: '</corpus/page?after=b6>; rel="next"' }, body: [] },
+              { status: 200, body: [] },
+            ],
+            op: [{ op: '#OP1' }, { op: '#OP1' }, { op: '#OP1' }],
+            sent: [
+              { query: { page: '1' } },
+              { path: '/corpus/page', query: { after: 'b3' } },
+              { path: '/corpus/page', query: { after: 'b6' } },
+            ],
+            out: { last: { hasMore: false } },
+          },
+          {
+            name: 'a query-only Link keeps the path of the request that returned it',
+            feature: [{ name: 'paging', active: true }],
+            ctrl: { paging: {} },
+            res: [
+              { status: 200, headers: { Link: '</corpus/v1/items?page=2>; rel="next"' }, body: [] },
+              { status: 200, headers: { Link: '<?page=3>; rel="next"' }, body: [] },
+              { status: 200, body: [] },
+            ],
+            op: [{ op: '#OP1' }, { op: '#OP1' }, { op: '#OP1' }],
+            sent: [
+              { query: { page: '1' } },
+              { path: '/corpus/v1/items', query: { page: '2' } },
+              { path: '/corpus/v1/items', query: { page: '3' } },
+            ],
+            out: { last: { hasMore: false } },
+          },
+          {
+            name: 'a path-relative Link resolves against the request that returned it',
+            feature: [{ name: 'paging', active: true }],
+            ctrl: { paging: {} },
+            res: [
+              { status: 200, headers: { Link: '</corpus/v1/items?page=2>; rel="next"' }, body: [] },
+              { status: 200, headers: { Link: '<more?page=3>; rel="next"' }, body: [] },
+              { status: 200, body: [] },
+            ],
+            op: [{ op: '#OP1' }, { op: '#OP1' }, { op: '#OP1' }],
+            sent: [
+              { query: { page: '1' } },
+              { path: '/corpus/v1/items', query: { page: '2' } },
+              { path: '/corpus/v1/more', query: { page: '3' } },
+            ],
+            out: { last: { hasMore: false } },
+          },
+          {
+            name: 'a Link to another origin ends the walk',
+            feature: [{ name: 'paging', active: true }],
+            ctrl: { paging: {} },
+            res: [
+              { status: 200, headers: { Link: '<http://elsewhere.test/corpus/page?after=b3>; rel="next"' }, body: [] },
+              { status: 200, body: [] },
+            ],
+            op: [{ op: '#OP1' }],
+            sent: [{ query: { page: '1' } }],
+            out: { last: { hasMore: false, foreign: 'http://elsewhere.test/corpus/page?after=b3' } },
+          },
+          {
+            name: 'next: cursor sends a value starting with / as the cursor',
+            feature: [{ name: 'paging', active: true, next: 'cursor' }],
+            ctrl: { paging: {} },
+            res: [
+              { status: 200, body: { next: '/c3' } },
+              { status: 200, body: { next: null } },
+            ],
+            op: [{ op: '#OP1' }, { op: '#OP1' }],
+            sent: [{ query: { page: '1' } }, { query: { cursor: '/c3' } }],
+            out: { last: { hasMore: false } },
+          },
+        ],
+      },
+    },
+    streaming: {
+      basic: {
+        set: [
+          {
+            name: 'a whole list body streams every item',
+            feature: [{ name: 'streaming', active: true }],
+            res: [{ status: 200, body: [{ id: 's1' }, { id: 's2' }] }],
+            op: [{ op: '#OP1', stream: true, items: 2 }],
+            out: { opened: 1 },
+          },
+          {
+            name: 'an empty list streams nothing, without error',
+            feature: [{ name: 'streaming', active: true }],
+            res: [{ status: 200, body: [] }],
+            op: [{ op: '#OP1', stream: true, items: 0 }],
+            out: { opened: 1 },
+          },
+          {
+            name: 'a body cut off mid-stream raises from stream()',
+            feature: [{ name: 'streaming', active: true }],
+            res: [{ status: 200, cut: true, body: [{ id: 's1' }] }],
+            op: [{ op: '#OP1', stream: true, err: true }],
+            out: {},
           },
         ],
       },
@@ -5633,18 +6217,60 @@ const CORPUS_FIXTURE: { feature: Record<string, any> } = {
             ],
             out: { total: { calls: 2, attempts: 2, amount: 2 }, budget: { exceeded: true } },
           },
+          {
+            name: 'an actor named like a prototype member gets an entry of its own',
+            feature: [{ name: 'cost', active: true, unit: 1 }],
+            op: [
+              { op: '#OP1', ctrl: { actor: '__proto__' } },
+              { op: '#OP1', ctrl: { actor: 'constructor' } },
+            ],
+            out: {
+              total: { calls: 2, amount: 2 },
+              actors: {
+                ['__proto__']: { calls: 1, amount: 1 },
+                constructor: { calls: 1, amount: 1 },
+              },
+            },
+          },
+          {
+            name: 'a sink that fails on every call changes no outcome',
+            feature: [{ name: 'cost', active: true, unit: 1, sink: '#FAILSINK' }],
+            op: [{ op: '#OP1' }, { op: '#OP1' }],
+            sink: [{ amount: 1 }, { amount: 1 }],
+            out: { total: { calls: 2, amount: 2 } },
+          },
+          {
+            name: 'an action without the field its endpoint needs is refused, and costs nothing',
+            feature: [{ name: 'cost', active: true, unit: 1 }],
+            op: [{ op: '#ACTION', args: { $action: '#ACTNAME' }, err: 'point_no_match' }],
+            sent: [],
+            out: { total: { calls: 0, attempts: 0, amount: 0 } },
+          },
+          {
+            name: 'an action no endpoint declares is refused, and costs nothing',
+            feature: [{ name: 'cost', active: true, unit: 1 }],
+            op: [{ op: '#ACTION', args: { $action: 'corpus-undeclared' }, err: 'point_action_invalid' }],
+            sent: [],
+            out: { total: { calls: 0, attempts: 0, amount: 0 } },
+          },
+          {
+            name: 'a call accept the endpoint does not declare is refused, and costs nothing',
+            feature: [{ name: 'cost', active: true, unit: 1 }],
+            op: [{ op: '#ALT', ctrl: { accept: 'application/x-corpus-undeclared' }, err: 'spec_accept_undeclared' }],
+            sent: [],
+            out: { total: { calls: 0, attempts: 0, amount: 0 } },
+          },
         ],
       },
     },
-    // A step's `action` is `$action` in the call's request. `zz` names no
-    // endpoint, so a call rbac admits then fails to resolve one.
+    // `zz` names no endpoint, so a call rbac admits then fails to resolve one.
     rbac: {
       basic: {
         set: [
           {
             name: 'a rule naming an action refuses the action and leaves its operation alone',
             feature: [{ name: 'rbac', active: true, rules: { '#OP1:zz': 'never' }, permissions: [] }],
-            op: [{ op: '#OP1' }, { op: '#OP1', action: 'zz', err: 'rbac_denied' }],
+            op: [{ op: '#OP1' }, { op: '#OP1', args: { $action: 'zz' }, err: 'rbac_denied' }],
             out: { denied: 1, last: { required: 'never', allowed: false, action: 'zz' } },
           },
           {
@@ -5653,33 +6279,17 @@ const CORPUS_FIXTURE: { feature: Record<string, any> } = {
               name: 'rbac', active: true,
               rules: { '#OP1': 'never', '#OP1:zz': 'held' }, permissions: ['held'],
             }],
-            op: [{ op: '#OP1', err: 'rbac_denied' }, { op: '#OP1', action: 'zz', err: true }],
+            op: [{ op: '#OP1', err: 'rbac_denied' }, { op: '#OP1', args: { $action: 'zz' }, err: true }],
             out: { denied: 1, allowed: 1, last: { required: 'held', allowed: true, action: 'zz' } },
           },
           {
             name: 'an action with no rule of its own takes its operation\'s',
             feature: [{ name: 'rbac', active: true, rules: { '#OP1': 'never' }, permissions: [] }],
-            op: [{ op: '#OP1', action: 'zz', err: 'rbac_denied' }],
+            op: [{ op: '#OP1', args: { $action: 'zz' }, err: 'rbac_denied' }],
             out: { denied: 1 },
           },
         ],
       },
-    },
-    metrics: {
-      basic: {
-        set: [
-          {
-            name: 'an action is counted apart from its operation',
-            feature: [{ name: 'metrics', active: true }],
-            op: [{ op: '#OP1' }, { op: '#OP1', action: 'zz', err: true }],
-            out: {
-              total: { count: 2, ok: 1, err: 1 },
-              ops: { '#OP1': { count: 1, ok: 1, err: 0 }, '#OP1:zz': { count: 1, ok: 0, err: 1 } },
-            },
-          },
-        ],
-      },
-      partial: 'an action that completes is counted under its own key in the per-language suites; the corpus has no endpoint for an action to reach.',
     },
   },
 }
@@ -6541,6 +7151,15 @@ const CREDNAME_LANES: CredNameLane[] = [
 
 
 // std.debug.print reaches the lane on stderr, which `run` merges.
+// zig's summary counts a skipped test in its total: "N/M tests passed (K skipped)".
+function zigAllPassed(out: string): boolean {
+  // zig colours the tally on a runner, so the escapes go before the count is read.
+  const plain = out.replace(/\x1b\[[0-9;]*m/g, '')
+  const m = /\b(\d+)\/(\d+) tests passed(?: \((\d+) skipped\))?/.exec(plain)
+  return null != m && 0 < Number(m[1]) && Number(m[1]) + Number(m[3] ?? 0) === Number(m[2])
+}
+
+
 function zigTest(filter: string) {
   const zig = toolchain('zig')
   if (null == zig) return null
@@ -7791,6 +8410,17 @@ function cppTsanUnusable(ran: Run): string | null {
 }
 
 
+// A ThreadSanitizer binary killed by a memory fault before it said anything:
+// where ASLR still reaches its shadow memory, that is the platform, not a race.
+const CPP_TSAN_SIGNAL = /was killed by (SIGSEGV|SIGBUS)\b/
+const CPP_TSAN_ANY = /WARNING: ThreadSanitizer|FATAL: ThreadSanitizer|ThreadSanitizer: CHECK failed/
+
+function cppTsanSignalled(ran: Run): string | null {
+  if (ran.ok || ran.timedOut || CPP_TSAN_ANY.test(ran.out)) return null
+  return CPP_TSAN_SIGNAL.exec(ran.out)?.[1] ?? null
+}
+
+
 // ThreadSanitizer keeps its shadow memory at fixed addresses, which the high
 // address randomisation of recent Linux kernels can hand the binary first: the
 // runtime then stops with "unexpected memory mapping" or, now and then, dies
@@ -7816,12 +8446,16 @@ function cppConcurrency(sdkroot: string, make: Command): SuiteRun {
   let why = 'the compiler has no ThreadSanitizer'
   if (tsan.ok) {
     const [tsanBin, tsanArgs] = cppTsanLaunch(bin)
-    const ran = run(tsanBin, tsanArgs, sdkroot, {
+    const tsanRun = () => run(tsanBin, tsanArgs, sdkroot, {
       ...env,
       TSAN_OPTIONS: 'halt_on_error=1 suppressions=tsan.supp',
       [CPP_ROUNDS_ENV]: CPP_TSAN_ROUNDS,
     }, CPP_CONCURRENCY_TIMEOUT_MS)
-    const unusable = cppTsanUnusable(ran)
+    let ran = tsanRun()
+    if (null != cppTsanSignalled(ran)) ran = tsanRun()
+    const signal = cppTsanSignalled(ran)
+    const unusable = null == signal ? cppTsanUnusable(ran)
+      : 'the ThreadSanitizer binary was killed by ' + signal + ' twice with no report'
     if (null == unusable) return { build: 'tsan', ran }
     why = unusable
   }
@@ -8170,6 +8804,22 @@ describe('the cpp concurrency lane', () => {
   })
 
 
+  test('takes a memory fault with no ThreadSanitizer output as the platform', () => {
+    const killed = (signal: string) => 'test/concurrency_test.out was killed by ' + signal
+    const verdicts: [string, Run, string | null][] = [
+      ['a bare SIGSEGV', failed(killed('SIGSEGV')), 'SIGSEGV'],
+      ['a bare SIGBUS', failed('  round 3\n' + killed('SIGBUS')), 'SIGBUS'],
+      ['a SIGSEGV after a race report', failed(RACE + '\n' + killed('SIGSEGV')), null],
+      ['a SIGSEGV after a runtime fatal', failed(MAPPING + '\n' + killed('SIGSEGV')), null],
+      ['a heap-corruption abort', failed('free(): invalid pointer\n' + killed('SIGABRT')), null],
+      ['a failed check', failed('  FAIL [x]: round 0 threw: boom'), null],
+      ['a timeout', { ...failed(killed('SIGSEGV')), timedOut: true }, null],
+      ['a pass', { ...failed(PASSED), ok: true }, null],
+    ]
+    for (const [name, ran, want] of verdicts) strictEqual(cppTsanSignalled(ran), want, name)
+  })
+
+
   // Stand-ins for make write a shell script in place of the binary:
   // `sanitized` for a ThreadSanitizer build once `onTsan` has run, and a
   // passing one otherwise. The lane's own command and exec run them.
@@ -8222,6 +8872,17 @@ describe('the cpp concurrency lane', () => {
 
     const raced = standIn('raced', 'echo "' + RACE + '" >&2; exit 66')
     deepStrictEqual([raced.build, raced.ran.ok], ['tsan', false], raced.ran.out)
+
+    const faultOnce = standIn('faultonce',
+      'if [ -e faulted ]; then echo "' + PASSED + '"; else touch faulted; kill -SEGV $$; fi')
+    deepStrictEqual([faultOnce.build, faultOnce.ran.ok], ['tsan', true], faultOnce.ran.out)
+
+    const faulting = standIn('faulting', 'kill -SEGV $$')
+    deepStrictEqual([faulting.build, faulting.ran.ok], ['plain', true], faulting.ran.out)
+    ok(/killed by SIGSEGV twice with no report/.test(faulting.why ?? ''), String(faulting.why))
+
+    const reported = standIn('reported', 'echo "' + RACE + '" >&2; kill -SEGV $$')
+    deepStrictEqual([reported.build, reported.ran.ok], ['tsan', false], reported.ran.out)
 
     const broken = [
       'error: expected primary-expression',
@@ -8710,7 +9371,7 @@ function tapRan(out: string, name: string): number {
 // Each lane generates the full set, runs that suite alone, and reads the
 // framework's own count: exit zero is not enough, since every framework
 // passes a suite that skipped or was filtered to nothing.
-type FullsetLane = {
+type FeatureSuiteLane = {
   target: string,
   runner: string,
   needs: string,
@@ -8758,7 +9419,7 @@ function tapPassed(out: string): number | null {
   return (out.match(/^ok \d+ /gm) || []).length === plan ? plan : null
 }
 
-const FULLSET_LANES: FullsetLane[] = [
+const FULL_FEATURE_SUITE_LANES: FeatureSuiteLane[] = [
   {
     target: 'go',
     runner: 'test/feature_test.go',
@@ -9020,8 +9681,8 @@ describe('the feature suite runs from a generated SDK', () => {
     })
   }
 
-  for (const lane of FULLSET_LANES) {
-    test(lane.target + ': the generated feature suite passes', async (t) => {
+  for (const lane of FULL_FEATURE_SUITE_LANES) {
+    test(lane.target + ': the generated feature suite passes with every feature', async (t) => {
       const sdkroot = Path.join(tmp, lane.target)
       const files = await generateTo(lane.target, sdkroot, undefined, FULLSET_FEATURES)
       ok(null != files[lane.runner], lane.target + ': the feature suite was not generated: ' +
@@ -9079,6 +9740,31 @@ type SecretsLane = {
   unrun?: (out: string) => string | null,
 }
 
+const HANKO_AUTH = `main: kit: info: security: { scheme: 'CookieAuth', type: 'apiKey', in: 'cookie',
+  name: 'hanko', prefix: '', alternatives: [[{ scheme: 'BearerTokenAuth', type: 'http', in: 'header',
+  name: 'Authorization', prefix: 'Bearer' }]] }
+main: kit: config: auth: { in: 'header', name: 'Authorization', prefix: 'Bearer' }`
+
+// The secrets suites whose redirect case runs in a lane of their own.
+const HANKO_LANES: SecretsLane[] = [
+  {
+    target: 'rb',
+    runner: 'test/feature/secrets/secrets_feature_test.rb',
+    command: () => {
+      const rb = toolchain('ruby')
+      return null == rb ? null : {
+        bin: rb, args: ['-Ilib', '-Itest', Path.join('test', 'feature', 'secrets', 'secrets_feature_test.rb')],
+        env: rubyEnv(),
+      }
+    },
+  },
+  {
+    target: 'lua',
+    runner: 'test/feature/secrets/secrets_feature_test.lua',
+    command: () => busted(['test/feature/secrets/secrets_feature_test.lua']),
+  },
+]
+
 const SECRETS_LANES: SecretsLane[] = [
   {
     target: 'ts',
@@ -9102,7 +9788,10 @@ const SECRETS_LANES: SecretsLane[] = [
   {
     target: 'py',
     runner: 'test/feature/secrets/test_secrets.py',
-    command: () => pytest(['test/feature/secrets/test_secrets.py', '-q', '-s']),
+    command: () => pytest(['test/feature/secrets/test_secrets.py', '-q', '-s', '-rs']),
+    // The exchange tests go over the default transport, which needs requests.
+    unrun: (out) => /SKIPPED.*the default transport needs the requests module/.test(out)
+      ? 'the exchange tests skipped: no requests module here' : null,
   },
   {
     target: 'php',
@@ -9210,6 +9899,52 @@ describe('the secrets suite runs from a generated SDK', () => {
       exchangeRefused(lane.target, ran.out)
       authOff(lane.target, ran.out, 'option')
     })
+  }
+
+  // Hanko's definition lists a cookie first and a bearer token beside it, and
+  // the project sends the bearer token.
+  const hanko = [...SECRETS_LANES.filter((l) => ['ts', 'go', 'py', 'php'].includes(l.target)), ...HANKO_LANES]
+  for (const lane of hanko) {
+    test(lane.target + ': the secrets suite reads the placement config.auth gives over the definition',
+      async (t) => {
+        const clean = CLEAN_LANES.find((l) => l.target === lane.target)!
+        const cmd = null == clean.command() ? null : lane.command()
+        if (null == cmd) {
+          return t.skip('no usable ' + lane.target + ' toolchain here (' + clean.needs + ')')
+        }
+
+        const sdkroot = Path.join(tmp, lane.target + '-hanko')
+        await generateTo(lane.target, sdkroot, SECRETS_MODEL + '\n' + HANKO_AUTH,
+          ['test', 'log', 'secrets'])
+        const notready = null == clean.prepare ? null : clean.prepare(sdkroot)
+        ok(null == notready, lane.target + ': ' + notready)
+
+        // The lua suite reaches the sekreto transport helper the Makefile
+        // compiles, as the lua secrets lane builds it; without a C compiler
+        // or the OpenSSL headers the lane skips rather than fails.
+        if ('lua' === lane.target) {
+          const built = run(toolchain('make')!, ['build'], sdkroot)
+          if (!built.ok &&
+            /a C compiler .* is needed|openssl\/\w+\.h(: No such file|' file not found)/.test(built.out)) {
+            return t.skip('lua: no C compiler or OpenSSL headers here to build the sekreto helper:\n' +
+              tail(built.out, 10))
+          }
+          ok(built.ok, 'lua: make build failed:\n' + tail(built.out))
+        }
+
+        const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+        if (ran.unlaunchable) {
+          return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+        }
+        const gap = UNUSABLE.find((re) => re.test(ran.out))
+        if (null != gap && !ran.ok) {
+          return t.skip(lane.target + ': toolchain present but not usable (' +
+            gap.source + '):\n' + tail(ran.out))
+        }
+        ok(ran.ok, 'the generated ' + lane.target + ' secrets suite FAILED under a config.auth ' +
+          'placement:\n' + tail(ran.out, 60))
+        Fs.rmSync(sdkroot, { recursive: true, force: true })
+      })
   }
 })
 
@@ -10263,7 +10998,8 @@ function writeProbe(target: string, root: string): void {
 describe('a flow over an identity its live record may lack compiles and passes offline', () => {
 
   let tmp = ''
-  const names = ['venue', 'saying', 'pokemon', 'badge', 'year', 'box', 'motto', 'announcement', 'episode', 'track']
+  const names = ['venue', 'saying', 'pokemon', 'badge', 'year', 'box', 'motto', 'announcement', 'episode', 'track',
+    'group']
   const Names = names.map((name) => name[0].toUpperCase() + name.slice(1))
   const LONG = 30 * 60 * 1000
 
@@ -10513,6 +11249,9 @@ const README_LANES: {
   // The module every example loads, and what the suite reports when it does not parse.
   entry: RegExp,
   unloaded: RegExp,
+  // A runnable block whose load the runtime refuses, left uncaught; go's
+  // program imports the module its README does.
+  refused: (readme: string) => string,
 }[] = [
   {
     target: 'rb',
@@ -10525,6 +11264,7 @@ const README_LANES: {
       'puts client.class\n```',
     entry: /^[^/]+_sdk\.rb$/,
     unloaded: /SyntaxError/,
+    refused: () => '```ruby\nclient = MultifonClientSDK.test\nclient.Planet.load({})\n```',
   },
   {
     target: 'go',
@@ -10539,6 +11279,9 @@ const README_LANES: {
     },
     entry: /^[^/]+(?<!_test)\.go$/,
     unloaded: /syntax error/,
+    refused: (readme) => '```go\npackage main\n\nimport (\n\t' + /^\s*(sdk "[^"]+")$/m.exec(readme)![1] +
+      '\n)\n\nfunc main() {\n\tclient := sdk.TestSDK(nil, nil)\n' +
+      '\tif _, err := client.Planet(nil).Load(map[string]any{}, nil); err != nil {\n\t\tpanic(err)\n\t}\n}\n```',
   },
   {
     target: 'lua',
@@ -10552,6 +11295,8 @@ const README_LANES: {
     },
     entry: /^[^/]+_sdk\.lua$/,
     unloaded: /error loading module/,
+    refused: () => '```lua\nlocal client = sdk.test()\nlocal _, err = client:Planet():load({})\n' +
+      'if err then error(err) end\n```',
   },
   {
     target: 'py',
@@ -10565,6 +11310,7 @@ const README_LANES: {
       'print(client.__class__.__name__)\n```',
     entry: /^(?!test\/)[^/]+\/__init__\.py$/,
     unloaded: /SyntaxError/,
+    refused: () => '```python\nclient = MultifonClientSDK.test()\nclient.Planet().load({})\n```',
   },
   {
     target: 'perl',
@@ -10579,6 +11325,7 @@ const README_LANES: {
       'print ref($client), "\\n";\n```',
     entry: /^lib\/[^/]+SDK\.pm$/,
     unloaded: /syntax error/,
+    refused: () => '```perl\nmy $client = MultifonClientSDK->test();\n$client->Planet->load({});\n```',
   },
   {
     target: 'php',
@@ -10590,6 +11337,7 @@ const README_LANES: {
       'echo get_class($client), "\\n";\n```',
     entry: /^[^/]+_sdk\.php$/,
     unloaded: /Unmatched '\)'|syntax error|ParseError/,
+    refused: () => '```php\n<?php\n$client = MultifonClientSDK::test();\n$client->Planet()->load([]);\n```',
   },
 ]
 
@@ -10736,6 +11484,26 @@ describe('the README examples run for a slug carrying the word client', () => {
         await readmeLane(t, lane, lane.target + '-basic-query', BASIC_QUERY, /APIKEY/,
           'constructor with its key and no secret', /^(?=[\s\S]*APIKEY)(?![\s\S]*SECRET)/)
       })
+
+    test(lane.target + ': the README examples fail for a load the runtime refuses', async (t) => {
+      const sdkroot = Path.join(tmp, lane.target + '-refused', lane.target)
+      const files = await generateTo(lane.target, sdkroot, undefined, undefined,
+        { name: README_SLUG, top: true })
+      Fs.appendFileSync(Path.join(sdkroot, 'README.md'), '\n' + lane.refused(String(files['README.md'])) + '\n')
+
+      const cmd = lane.command()
+      if (null == cmd) {
+        return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+      }
+      const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+      if (ran.unlaunchable) {
+        return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+      }
+      ok(!ran.ok, lane.target + ': the README examples passed a load the runtime refuses:\n' +
+        tail(ran.out))
+      ok(/URL path has no value|no endpoint|url_param_missing/i.test(ran.out), lane.target +
+        ': the README examples failed, but not on the refused load:\n' + tail(ran.out, 60))
+    })
 
     // `)(` parses in no target.
     test(lane.target + ': the README examples fail for an SDK that does not load', async (t) => {
@@ -11563,7 +12331,6 @@ const PROBE_LANES: ProbeLane[] = [
   {
     target: 'py',
     ready: () => null == mediaPython() ? 'no python toolchain' : null,
-    seam: () => !probeOk(mediaPython()!, ['-c', 'import requests']),
     exec: (sdkroot, env, write, probe) => {
       write(probe.name + '_probe.py', probe.source.py)
       return run(mediaPython()!, [probe.name + '_probe.py'], sdkroot, pythonEnv(env))
@@ -11829,6 +12596,113 @@ function tlsServer(dir: string, name: string): Promise<{ port: number, log: stri
 }
 
 
+// What TLS_PROXY_SERVER starts, or null where 127.0.0.2 cannot be bound.
+function tlsProxyServers(dir: string):
+  Promise<{ one: number, two: number, proxy: number, secure: number, log: string, stop: () => void } | null> {
+  const file = Path.join(dir, 'tls-proxy-server.cjs')
+  const log = Path.join(dir, 'tls-proxy.log')
+  Fs.writeFileSync(file, TLS_PROXY_SERVER)
+  if (!Fs.existsSync(Path.join(dir, 'proxy.pem'))) {
+    const made = run(toolchain('openssl')!, ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2',
+      '-subj', '/CN=proxy', '-addext', 'subjectAltName=IP:127.0.0.1',
+      '-keyout', 'proxy.key', '-out', 'proxy.pem'], dir)
+    ok(made.ok, 'openssl cannot make a test certificate:\n' + tail(made.out, 5))
+  }
+  const proc = spawn(process.execPath, [file, ...['local.pem', 'local.key', 'proxy.pem', 'proxy.key']
+    .map((f) => Path.join(dir, f)), log],
+    { stdio: ['ignore', 'pipe', 'inherit'] })
+  return new Promise((resolve, reject) => {
+    let seen = ''
+    proc.on('error', reject)
+    proc.on('exit', (code) => reject(new Error('tls proxy server exited: ' + code)))
+    proc.stdout!.on('data', (chunk) => {
+      seen += String(chunk)
+      const m = /listening (\d+) (\d+) (\d+) (\d+)/.exec(seen)
+      if (null != m || /no 127\.0\.0\.2/.test(seen)) {
+        proc.removeAllListeners('exit')
+        if (null == m) {
+          proc.kill('SIGKILL')
+          return resolve(null)
+        }
+        resolve({
+          one: Number(m[1]), two: Number(m[2]), proxy: Number(m[3]), secure: Number(m[4]), log,
+          stop: () => proc.kill('SIGKILL'),
+        })
+      }
+    })
+  })
+}
+
+
+// The targets whose transport cannot honour `tls`, and why: each refuses an
+// https request under it rather than sending one unpinned.
+const TLS_UNPINNED: Record<string, string> = {
+  cpp: 'cpp bundles no live transport: a supplied system.fetch makes the trust decision',
+  zig: 'zig bundles no live transport: a supplied system.fetch makes the trust decision',
+  ocaml: 'ocaml bundles no live transport: a supplied system.fetch makes the trust decision',
+  ...('darwin' === process.platform ? {} : {
+    swift: 'URLSession outside Apple platforms asks no delegate about a server\'s certificate',
+  }),
+}
+
+// What a target's https needs beyond its toolchain.
+const TLS_READY: Record<string, () => string | null> = {
+  perl: () => probeOk(toolchain('perl')!, ['-MIO::Socket::SSL', '-e', '1'])
+    ? null : 'HTTP::Tiny needs IO::Socket::SSL for https, and it is not installed here',
+  // The Makefile binds OpenSSL where the compiler finds its headers (macos
+  // keeps Homebrew's off the default paths); without them https is refused.
+  c: () => cHasHeaders(authProbeCc()!, ['openssl/ssl.h'])
+    ? null : 'the C transport needs the OpenSSL development headers for https',
+  // php -n loads no php.ini, so on a php whose openssl is an extension
+  // rather than built in (windows), the stream transport has no tls.
+  'php without curl': () => probeOk(toolchain('php')!, ['-n', '-r', 'exit(extension_loaded("openssl") ? 0 : 1);'])
+    ? null : 'PHP streams need the openssl extension for https, and php -n loads none here',
+}
+
+function tlsCertsMissing(): string | null {
+  return null == toolchain('openssl') ? 'no openssl to make a test certificate' : null
+}
+
+// Throwaway certificates for 127.0.0.1 and for another name, made once per directory.
+function tlsCerts(dir: string): string {
+  const certs = Path.join(dir, 'tls-certs')
+  if (Fs.existsSync(Path.join(certs, 'other.pem'))) return certs
+  Fs.mkdirSync(certs, { recursive: true })
+  for (const [name, san] of [['local', 'IP:127.0.0.1,DNS:localhost'], ['other', 'DNS:elsewhere.example']]) {
+    const made = run(toolchain('openssl')!, ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2',
+      '-subj', '/CN=' + name, '-addext', 'subjectAltName=' + san,
+      // Apple's trust evaluation refuses a server certificate without the
+      // serverAuth purpose, as a real one always carries it.
+      '-addext', 'extendedKeyUsage=serverAuth',
+      '-keyout', name + '.key', '-out', name + '.pem'], certs)
+    ok(made.ok, 'openssl cannot make a test certificate:\n' + tail(made.out, 5))
+  }
+  return certs
+}
+
+
+// A server that accepts every connection and never answers.
+function silentServer(dir: string): Promise<{ port: number, stop: () => void }> {
+  const file = Path.join(dir, 'silent-server.cjs')
+  Fs.writeFileSync(file, "const s = require('node:net').createServer(() => {})\n" +
+    "s.listen(0, '127.0.0.1', () => console.log('listening ' + s.address().port))\n")
+  const proc = spawn(process.execPath, [file], { stdio: ['ignore', 'pipe', 'inherit'] })
+  return new Promise((resolve, reject) => {
+    let seen = ''
+    proc.on('error', reject)
+    proc.on('exit', (code) => reject(new Error('silent server exited: ' + code)))
+    proc.stdout!.on('data', (chunk) => {
+      seen += String(chunk)
+      const m = /listening (\d+)/.exec(seen)
+      if (null != m) {
+        proc.removeAllListeners('exit')
+        resolve({ port: Number(m[1]), stop: () => proc.kill('SIGKILL') })
+      }
+    })
+  })
+}
+
+
 // A base URL nothing listens on: a port the system handed out, then closed.
 async function refusedBase(): Promise<string> {
   const server = Net.createServer()
@@ -11860,6 +12734,37 @@ function nonjsonServer(dir: string, cases: string): Promise<{ port: number, stop
 
 
 // Each target's SDK is generated once, and every probe runs beside it.
+// The exchange runs over each SDK's default transport, which some machines
+// cannot supply: lua's needs luasocket, c's and
+// the vendored client cpp and ocaml fall back to POSIX sockets, and that
+// client the OpenSSL headers.
+function liveExchangeUnready(target: string): string | null {
+  if ('win32' === process.platform && ('c' === target || 'cpp' === target)) {
+    return 'the default transport needs POSIX sockets, which windows lacks'
+  }
+  if ('lua' === target) {
+    const lua = mediaLua()
+    return null == lua || !probeOk(lua, ['-e', 'require "socket.http"'])
+      ? 'needs lua with luasocket to send the exchange' : null
+  }
+  if ('cpp' === target || 'ocaml' === target) {
+    const cc = 'cpp' === target ? cleanCxx() : authProbeCc()
+    if (null == cc) return null
+    const dir = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-ssl-'))
+    try {
+      const probe = Path.join(dir, 'cpp' === target ? 'ssl.cpp' : 'ssl.c')
+      Fs.writeFileSync(probe, '#include <openssl/ssl.h>\nint main(void) { return 0; }\n')
+      const hdr = run(cc, ['-fsyntax-only', probe], dir)
+      return hdr.ok ? null : 'the vendored client needs the OpenSSL development headers'
+    }
+    finally {
+      Fs.rmSync(dir, { recursive: true, force: true })
+    }
+  }
+  return null
+}
+
+
 describe('probes driven through a generated SDK', () => {
   let tmp = ''
   const generated = new Map<string, Promise<string>>()
@@ -11929,7 +12834,28 @@ describe('probes driven through a generated SDK', () => {
 
       deepStrictEqual(mediaFailures(MEDIA_CASES, records), [],
         name + ' probe output:\n' + tail(ran.out))
+      deepStrictEqual(mediaRaises(MEDIA_CASES, ran.out), [],
+        name + ' probe output:\n' + tail(ran.out))
     })
+
+    test(name + ': a caller fetcher error is the cause, the SDK transport error has none',
+      async (t) => {
+        if (null == CAUSE_PROBES[lane.target]) {
+          return t.skip(name + ': no typed cause chain to probe')
+        }
+        const missing = lane.ready()
+        if (null != missing) return t.skip(missing)
+
+        const sdkroot = await sdkFor(lane.target)
+        const ran = lane.exec(sdkroot, { ...nestedTestEnv(), CAUSE_REFUSED: await refusedBase() },
+          writer(sdkroot), { name: 'cause', source: CAUSE_PROBES })
+        if (ran.unlaunchable) {
+          return t.skip(name + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+        }
+        ok(ran.ok, name + ': the cause probe failed:\n' + tail(ran.out, 60))
+        deepStrictEqual(causeOutcome(ran.out), { caller: true, own: false },
+          name + ' probe output:\n' + tail(ran.out))
+      })
 
     test(name + ': an operation whose request cannot be sent raises', async (t) => {
       const missing = lane.ready()
@@ -12003,6 +12929,113 @@ describe('probes driven through a generated SDK', () => {
       ok(ran.ok, name + ': the allow probe failed:\n' + tail(ran.out, 60))
       deepStrictEqual(allowOutcomes(ran.out), ALLOW_OUTCOMES,
         name + ' probe output:\n' + tail(ran.out))
+    })
+
+    test(name + ': the tls option pins a certificate or trusts an authority, and sends nothing past a refusal', async (t) => {
+      const missing = lane.ready() ?? tlsCertsMissing() ?? TLS_READY[name]?.() ??
+        TLS_READY[lane.target]?.() ?? null
+      if (null != missing) return t.skip(missing)
+      const unpinned = TLS_UNPINNED[lane.target]
+      if (null == unpinned && null != lane.seam && lane.seam()) {
+        return t.skip(name + ': the probe has no live transport here')
+      }
+
+      const sdkroot = await sdkFor(lane.target)
+      const certs = tlsCerts(tmp)
+      const local = await tlsServer(certs, 'local')
+      const other = await tlsServer(certs, 'other')
+      const pem = (cert: string) => Fs.readFileSync(Path.join(certs, cert + '.pem'), 'utf8')
+      const fingerprint = (cert: string) => new X509Certificate(pem(cert)).fingerprint256
+      const env: NodeJS.ProcessEnv = { ...nestedTestEnv(), TLS_CASES: String(TLS_CASES.length) }
+      TLS_CASES.forEach((c, i) => {
+        const cert = 'local' === c.base ? 'local' : 'other'
+        env['TLS_BASE_' + (i + 1)] = 'https://127.0.0.1:' + ('local' === c.base ? local.port : other.port)
+        env['TLS_PIN_' + (i + 1)] = 'colon' === c.pin ? fingerprint(cert) :
+          'bare' === c.pin ? 'sha256:' + fingerprint(cert).replace(/:/g, '').toLowerCase() :
+            'wrong' === c.pin ? '00'.repeat(32) : 'malformed' === c.pin ? 'not-a-fingerprint' : ''
+        env['TLS_CA_' + (i + 1)] = c.ca ? pem(cert) : ''
+      })
+      let ran: ReturnType<typeof run>
+      try {
+        ran = lane.exec(sdkroot, env, writer(sdkroot), { name: 'tlspin', source: TLS_PIN_PROBES })
+      }
+      finally {
+        local.stop()
+        other.stop()
+      }
+
+      if (ran.unlaunchable) {
+        return t.skip(name + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+      }
+      ok(ran.ok, name + ': the tls probe failed:\n' + tail(ran.out, 60))
+      ok(new RegExp('tls-probe: ran ' + TLS_CASES.length).test(ran.out),
+        name + ': the tls probe did not run every case:\n' + tail(ran.out))
+
+      const outcomes = tlsOutcomes(ran.out)
+      const expected = TLS_CASES.map((c) => null == unpinned && c.ok)
+      deepStrictEqual(TLS_CASES.map((_c, i) => outcomes[i + 1]?.ok), expected,
+        name + ': ' + (unpinned ?? 'a case did not end as it should') + '\n' +
+        ran.out.split('\n').filter((line) => line.includes('tls-probe:')).join('\n') + '\n' +
+        tail(ran.out, 30))
+      const seen = [local, other].flatMap((s) => Fs.readFileSync(s.log, 'utf8').split('\n'))
+        .map((line) => /\/cat\/t(\d+)/.exec(line)?.[1]).filter((i) => null != i).map(Number)
+      deepStrictEqual(seen.sort(), expected.map((e, i) => e ? i + 1 : 0).filter((i) => 0 < i),
+        name + ': a request reached a server it should not have:\n' + tail(ran.out, 30))
+    })
+
+    test(name + ': the tls option checks the host a request through a CONNECT proxy names', async (t) => {
+      const source = TLS_PROXY_PROBES[lane.target]
+      if (null == source) return t.skip(name + ': no proxied tls probe for this target')
+      // The proxy's own certificate is trusted through SSL_CERT_FILE, which
+      // Go reads for its roots on Linux alone: elsewhere the platform verifier
+      // decides, and a throwaway certificate cannot be put before it.
+      if ('linux' !== process.platform) {
+        return t.skip(name + ': the proxy certificate reaches Go through SSL_CERT_FILE on Linux alone')
+      }
+      const missing = lane.ready() ?? tlsCertsMissing() ?? null
+      if (null != missing) return t.skip(missing)
+
+      const sdkroot = await sdkFor(lane.target, ['test', 'proxy'])
+      const certs = tlsCerts(tmp)
+      const servers = await tlsProxyServers(certs)
+      if (null == servers) return t.skip(name + ': 127.0.0.2 cannot be bound here')
+      const pem = Fs.readFileSync(Path.join(certs, 'local.pem'), 'utf8')
+      const env: NodeJS.ProcessEnv = { ...nestedTestEnv(), TLSPROXY_CASES: String(TLS_PROXY_CASES.length) }
+      TLS_PROXY_CASES.forEach((c, i) => {
+        const port = '127.0.0.1' === c.host ? servers.one : servers.two
+        env['TLSPROXY_BASE_' + (i + 1)] = 'https://' + c.host + ':' + port
+        env['TLSPROXY_PIN_' + (i + 1)] = 'pin' === c.trust ? new X509Certificate(pem).fingerprint256 : ''
+        env['TLSPROXY_CA_' + (i + 1)] = 'ca' === c.trust ? pem : ''
+        env['TLSPROXY_VIA_' + (i + 1)] = null == c.via ? '' :
+          c.via + '://127.0.0.1:' + ('http' === c.via ? servers.proxy : servers.secure)
+      })
+      env.SSL_CERT_FILE = Path.join(certs, 'proxy.pem')
+      let ran: ReturnType<typeof run>
+      try {
+        ran = lane.exec(sdkroot, env, writer(sdkroot), { name: 'tlsproxy', source: TLS_PROXY_PROBES })
+      }
+      finally {
+        servers.stop()
+      }
+
+      if (ran.unlaunchable) {
+        return t.skip(name + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+      }
+      ok(ran.ok, name + ': the proxied tls probe failed:\n' + tail(ran.out, 60))
+      ok(new RegExp('tls-probe: ran ' + TLS_PROXY_CASES.length).test(ran.out),
+        name + ': the proxied tls probe did not run every case:\n' + tail(ran.out))
+      const outcomes = tlsOutcomes(ran.out)
+      deepStrictEqual(TLS_PROXY_CASES.map((_c, i) => outcomes[i + 1]?.ok), TLS_PROXY_CASES.map((c) => c.ok),
+        name + ': a case did not end as it should\n' + tail(ran.out, 30))
+
+      const log = Fs.readFileSync(servers.log, 'utf8').split('\n')
+      const tunnelled = TLS_PROXY_CASES.filter((c) => null != c.via)
+        .map((c) => c.via + ' CONNECT ' + c.host + ':' + ('127.0.0.1' === c.host ? servers.one : servers.two))
+      deepStrictEqual(log.filter((l) => /^https? (CONNECT|refused)/.test(l)).map((l) => l.replace(/ HTTP\/1\.1$/, '')).sort(),
+        tunnelled.sort(), name + ': the proxy was not asked for each tunnelled case:\n' + log.join('\n'))
+      const reached = log.map((l) => /\/cat\/t(\d+)/.exec(l)?.[1]).filter((i) => null != i).map(Number)
+      deepStrictEqual(reached.sort(), TLS_PROXY_CASES.map((c, i) => c.ok ? i + 1 : 0).filter((i) => 0 < i),
+        name + ': a request reached a server past a refusal:\n' + log.join('\n'))
     })
 
     test(lane.target + ': a list reads the record each of its items wraps', async (t) => {
@@ -12164,7 +13197,7 @@ describe('probes driven through a generated SDK', () => {
     const probeKey = 'ts' === lane.target || 'js' === lane.target ? 'node' : lane.target
 
     if (null == lane.label && null != HOOK_PROBES[probeKey]) {
-      test(lane.target + ': one failed operation fires PreUnexpected once', async (t) => {
+      test(lane.target + ': one failed operation fires PreUnexpected and PreDone once', async (t) => {
         const missing = lane.ready()
         if (null != missing) return t.skip(missing)
 
@@ -12177,9 +13210,53 @@ describe('probes driven through a generated SDK', () => {
         }
 
         ok(ran.ok, lane.target + ': the hook probe failed:\n' + tail(ran.out, 60))
-        deepStrictEqual(hookCounts(ran.out), Object.fromEntries(HOOK_KINDS.map((k) => [k, 1])),
+        deepStrictEqual(hookCounts(ran.out), Object.fromEntries(hookKinds(lane.target).map((k) => [k, '1 1'])),
           lane.target + ' probe output:\n' + tail(ran.out))
+        if (lateProbed(lane.target)) {
+          deepStrictEqual(lateFailures(ran.out), [], lane.target + ' probe output:\n' + tail(ran.out))
+        }
       })
+    }
+
+    if (null == lane.label && null != EXTEND_PROBES[probeKey]) {
+      test(lane.target + ': an active extend feature takes its slot, an inactive one is left out',
+        async (t) => {
+          const missing = lane.ready()
+          if (null != missing) return t.skip(missing)
+
+          const sdkroot = await sdkFor(lane.target, ['test', 'log', 'cache'])
+          const ran = lane.exec(sdkroot, nestedTestEnv(), writer(sdkroot),
+            { name: 'extend', source: EXTEND_PROBES })
+
+          if (ran.unlaunchable) {
+            return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+          }
+
+          ok(ran.ok, lane.target + ': the extend probe failed:\n' + tail(ran.out, 60))
+          strictEqual(extendOutcome(ran.out), EXTEND_EXPECT,
+            lane.target + ' probe output:\n' + tail(ran.out))
+        })
+    }
+
+    if (null == lane.label) {
+      test(lane.target + ': a misspelled feature option is refused, and a model default is on',
+        async (t) => {
+          const missing = lane.ready()
+          if (null != missing) return t.skip(missing)
+          ok(null != OPTION_PROBES[probeKey], lane.target + ': no option probe')
+
+          const sdkroot = await sdkFor(lane.target, OPTION_FEATURES, OPTION_MODEL)
+          const ran = lane.exec(sdkroot, nestedTestEnv(), writer(sdkroot),
+            { name: 'option', source: OPTION_PROBES })
+
+          if (ran.unlaunchable) {
+            return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+          }
+
+          ok(ran.ok, lane.target + ': the option probe failed:\n' + tail(ran.out, 60))
+          deepStrictEqual(optionOutcomes(ran.out), OPTION_EXPECT,
+            lane.target + ' probe output:\n' + tail(ran.out))
+        })
     }
 
     if (null == lane.label) {
@@ -12203,6 +13280,35 @@ describe('probes driven through a generated SDK', () => {
           unsent: { code: 'url_param_missing', status: -1, notfound: 'false' },
         }, lane.target + ' probe output:\n' + tail(ran.out))
       })
+    }
+
+    // An update finds its record by the route's parameters as a load does,
+    // a default span id is W3C trace context, the metrics sink is called, and
+    // a failing sink or callback of any feature leaves the outcome alone.
+    if (null == lane.label) {
+      test(lane.target + ': the test, telemetry and metrics features do what their reference says',
+        async (t) => {
+          const missing = lane.ready()
+          if (null != missing) return t.skip(missing)
+          ok(null != OBSERVE_PROBES[probeKey], lane.target + ': no observe probe')
+
+          const sdkroot = await sdkFor(lane.target,
+            ['test', 'log', 'telemetry', 'metrics', 'audit', 'cost', 'debug'], OBSERVE_MODEL)
+          const ran = lane.exec(sdkroot, nestedTestEnv(), writer(sdkroot),
+            { name: 'observe', source: OBSERVE_PROBES })
+
+          if (ran.unlaunchable) {
+            return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+          }
+
+          ok(ran.ok, lane.target + ': the observe probe failed:\n' + tail(ran.out, 60))
+          const found = observeOutcomes(ran.out)
+          deepStrictEqual({ match: found.match, sink: found.sink, throwing: found.throwing }, OBSERVE_EXPECT,
+            lane.target + ' probe output:\n' + tail(ran.out))
+          strictEqual(found.spans.length, 2, lane.target + ': not one span per operation:\n' +
+            tail(ran.out))
+          deepStrictEqual(w3cFailures(found.spans), [], lane.target + ' probe output:\n' + tail(ran.out))
+        })
     }
 
     if (null == lane.label) {
@@ -12245,6 +13351,110 @@ describe('probes driven through a generated SDK', () => {
         deepStrictEqual({ dotdot: livefound.dotdot, dot: livefound.dot }, { dotdot: refused, dot: refused },
           lane.target + ' probe output:\n' + tail(live.out))
       })
+    }
+
+    // Without the guard the same probe posts to the token endpoint, so the
+    // guarded run's silence is the guard's doing.
+    if (null == lane.label) {
+      test(lane.target + ': a GET-only run refuses the token exchange and a vault login before they are sent',
+        async (t) => {
+          const missing = lane.ready() || liveExchangeUnready(lane.target)
+          if (null != missing) return t.skip(missing)
+          ok(null != GETONLY_PROBES[probeKey], lane.target + ': no GET-only probe')
+
+          const sdkroot = await sdkFor(lane.target, GETONLY_FEATURES, getOnlyModel())
+          const probe = (guard: boolean, offline = false, vault = false) => async () => {
+            const server = await mediaServer(sdkroot)
+            try {
+              const env: NodeJS.ProcessEnv = {
+                ...nestedTestEnv(), GETONLY_BASE: 'http://127.0.0.1:' + server.port,
+              }
+              if (guard) env.VOXGIG_GETONLY_GUARD = 'TRUE'
+              else delete env.VOXGIG_GETONLY_GUARD
+              if (offline) env.GETONLY_TEST = '1'
+              if (vault) env.GETONLY_VAULT = '1'
+              const ran = lane.exec(sdkroot, env, writer(sdkroot),
+                { name: 'getonly', source: GETONLY_PROBES })
+              const sent = Fs.readFileSync(server.log, 'utf8').split('\n')
+                .filter((line) => '' !== line).map((line) => JSON.parse(line))
+                .map((r) => r.method + ' ' + r.url.split('?')[0])
+              return { ran, sent }
+            }
+            finally {
+              server.stop()
+            }
+          }
+
+          const opened = Date.now()
+          const open = await probe(false)()
+          const baseline = Date.now() - opened
+          if (open.ran.unlaunchable) {
+            return t.skip(lane.target + ': the toolchain could not be started here: ' +
+              tail(open.ran.out, 3))
+          }
+          ok(open.ran.ok, lane.target + ': the probe failed:\n' + tail(open.ran.out, 60))
+          ok(open.sent.includes('POST ' + GETONLY_PATH),
+            lane.target + ': without the guard the probe never reached the exchange: ' +
+            JSON.stringify(open.sent) + '\n' + tail(open.ran.out))
+
+          const guarded = await probe(true)()
+          ok(guarded.ran.ok, lane.target + ': the guarded probe failed:\n' + tail(guarded.ran.out, 60))
+          deepStrictEqual(guarded.sent, [], lane.target + ': a GET-only run sent requests:\n' +
+            tail(guarded.ran.out))
+          const outcome = getOnlyOutcome(guarded.ran.out)
+          strictEqual(outcome?.code, 'fetch_getonly_block', lane.target + ' probe output:\n' +
+            tail(guarded.ran.out))
+          ok(outcome!.message.includes('[GET-ONLY GUARD] blocked POST ' + GETONLY_PATH),
+            lane.target + ' probe output:\n' + tail(guarded.ran.out))
+
+          // A token endpoint that accepts and never answers fails the purchase
+          // at the exchange's own limit.
+          const silent = await silentServer(sdkroot)
+          let stalled: ReturnType<typeof run>
+          const began = Date.now()
+          try {
+            stalled = lane.exec(sdkroot, {
+              ...nestedTestEnv(), GETONLY_BASE: 'http://127.0.0.1:' + silent.port,
+            }, writer(sdkroot), { name: 'getonly', source: GETONLY_PROBES })
+          }
+          finally {
+            silent.stop()
+          }
+          const waited = Date.now() - began
+          ok(stalled.ok, lane.target + ': the stalled probe failed:\n' + tail(stalled.out, 60))
+          const stall = getOnlyOutcome(stalled.out)
+          ok(null != stall && 'ok' !== stall.code, lane.target + ': a silent token endpoint did ' +
+            'not fail the load:\n' + tail(stalled.out))
+          ok(waited < baseline + GETONLY_STALL_MS, lane.target + ': the stalled purchase took ' +
+            waited + 'ms against ' + baseline + 'ms answered, past the exchange limit')
+
+          // The test feature makes the client a test-mode one, which buys no token.
+          const offline = await probe(false, true)()
+          ok(offline.ran.ok, lane.target + ': the offline probe failed:\n' + tail(offline.ran.out, 60))
+          ok(null != getOnlyOutcome(offline.ran.out), lane.target + ': the offline probe printed ' +
+            'no outcome:\n' + tail(offline.ran.out))
+          deepStrictEqual(offline.sent, [], lane.target + ': an offline run sent requests:\n' +
+            tail(offline.ran.out))
+
+          // A vault provider's login is sekreto's own request, which the
+          // feature hands the same guard.
+          const vault = await probe(false, false, true)()
+          ok(vault.ran.ok, lane.target + ': the vault probe failed:\n' + tail(vault.ran.out, 60))
+          ok(vault.sent.includes('POST ' + GETONLY_VAULT_PATH),
+            lane.target + ': without the guard the vault provider never logged in: ' +
+            JSON.stringify(vault.sent) + '\n' + tail(vault.ran.out))
+
+          const vaulted = await probe(true, false, true)()
+          ok(vaulted.ran.ok, lane.target + ': the guarded vault probe failed:\n' +
+            tail(vaulted.ran.out, 60))
+          deepStrictEqual(vaulted.sent, [], lane.target + ': a GET-only run let the vault ' +
+            'provider send:\n' + tail(vaulted.ran.out))
+          const refused = getOnlyOutcome(vaulted.ran.out)
+          strictEqual(refused?.code, 'fetch_getonly_block', lane.target + ' vault probe output:\n' +
+            tail(vaulted.ran.out))
+          ok(refused!.message.includes('[GET-ONLY GUARD] blocked POST ' + GETONLY_VAULT_PATH),
+            lane.target + ' vault probe output:\n' + tail(vaulted.ran.out))
+        })
     }
 
     // A signal is the TypeScript and JavaScript targets' own seam.
@@ -14140,3 +15350,1109 @@ describe('the binary feature runs from a generated SDK', () => {
     })
   }
 })
+
+
+// The features that keep state per call must let it go with the call. Each
+// target's own feature suite pins it: many calls, half of them failing, no
+// table left holding a context, and one audit record per call.
+const PER_CALL_FEATURES = ['test', 'log', 'netsim', 'audit', 'debug', 'telemetry', 'metrics', 'cost']
+
+const PER_CALL_LANES: {
+  target: string,
+  needs: string,
+  // Every feature: a cpp suite naming them all is trimmed with any one.
+  every?: boolean,
+  prepare?: (sdkroot: string) => string | null,
+  command: () => { bin: string, args: string[], env?: NodeJS.ProcessEnv } | null,
+  ran: RegExp,
+}[] = [
+  {
+    target: 'rb',
+    needs: 'ruby with minitest',
+    command: () => {
+      const rb = toolchain('ruby')
+      if (null == rb || !probeOk(rb, ['-e', 'require "minitest/autorun"'])) return null
+      return { bin: rb, args: ['test/feature_test.rb', '-v', '-n', '/audit|context_past/'],
+        env: rubyEnv() }
+    },
+    ran: /test_no_feature_keeps_a_context_past_its_call = [\d.]+ s = \./,
+  },
+  {
+    target: 'perl',
+    needs: 'perl',
+    command: () => {
+      const perl = toolchain('perl')
+      return null == perl ? null : { bin: perl, args: ['-Ilib', 't/feature.t'] }
+    },
+    ran: /^ok \d+ - audit records every one of 20 calls$/m,
+  },
+  {
+    target: 'cpp',
+    needs: 'make and a C++ compiler',
+    every: true,
+    prepare: (sdkroot) => {
+      const make = toolchain('make')
+      const cxx = cleanCxx()
+      if (null == make || null == cxx) return 'no make or C++ compiler'
+      const built = run(make, ['CXX=' + cxx, 'test/feature_test.out'], sdkroot)
+      return built.ok ? null : 'the generated feature suite does not compile:\n' + tail(built.out)
+    },
+    command: () => null == toolchain('make') || null == cleanCxx() ? null
+      : { bin: Path.join('test', 'feature_test.out'), args: [] },
+    ran: /feature_test: \d+ tests, \d+ checks, 0 fail/,
+  },
+]
+
+
+describe('per-call feature state ends with the call', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-percall-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  for (const lane of PER_CALL_LANES) {
+    test(lane.target + ': no feature keeps a context past its call', async (t) => {
+      const cmd = lane.command()
+      if (null == cmd) {
+        return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+      }
+      const sdkroot = Path.join(tmp, lane.target)
+      const every = Fs.readdirSync(Path.join(SCAFFOLD, 'model', 'feature'))
+        .filter((f: string) => f.endsWith('.aontu') && 'feature-index.aontu' !== f)
+        .map((f: string) => f.replace(/\.aontu$/, ''))
+      const features = true === lane.every ? every : PER_CALL_FEATURES
+      await generateTo(lane.target, sdkroot,
+        features.map((f: string) => 'main: kit: feature: ' + f + ': active: true').join('\n'),
+        features)
+      const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
+      ok(null == notready, lane.target + ': ' + notready)
+
+      const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+      ok(ran.ok, 'the generated ' + lane.target + ' feature suite FAILED:\n' + tail(ran.out, 60))
+      ok(lane.ran.test(ran.out), lane.target + ': the per-call state test did not run:\n' +
+        tail(ran.out))
+    })
+  }
+})
+
+
+
+
+// The targets with no corpus runner pin paging and streaming in their own
+// feature suites: body cursors, body and Link URLs, relative Links, a foreign
+// link ending the walk, `next: cursor`, and a failed result left without a
+// stream. Each named test must be reported as passing, or a trimmed or
+// skipped suite would pass.
+const PAGING_STREAMING_TESTS = {
+  csharp: ['ForeignLinkEndsTheWalk', 'CursorModeSendsASlashCursor',
+    'BodyNextIsSentAsTheCursor', 'BodyNextUrlIsTheNextRequest',
+    'LinkNextUrlIsTheNextRequest',
+    'QueryOnlyLinkKeepsThePath', 'PathRelativeLinkResolvesAgainstTheRequest',
+    'FailedResultIsNotStreamed', 'EmptyListStreamsNothing'],
+  swift: ['testForeignLinkEndsTheWalk', 'testCursorModeSendsASlashCursor',
+    'testBodyNextIsSentAsTheCursor', 'testBodyNextUrlIsTheNextRequest',
+    'testLinkNextUrlIsTheNextRequest',
+    'testQueryOnlyLinkKeepsThePath', 'testPathRelativeLinkResolvesAgainstTheRequest',
+    'testFailedResultIsNotStreamed', 'testEmptyListStreamsNothing'],
+  rust: ['feature_paging_foreign_link_ends_the_walk', 'feature_paging_cursor_mode_sends_a_slash_cursor',
+    'feature_paging_body_next_is_sent_as_the_cursor', 'feature_paging_body_next_url_is_the_next_request',
+    'feature_paging_link_next_url_is_the_next_request',
+    'feature_paging_query_only_link_keeps_the_path',
+    'feature_paging_path_relative_link_resolves_against_the_request',
+    'feature_streaming_failed_result_is_not_streamed',
+    'feature_streaming_empty_list_streams_nothing'],
+  c: ['test_paging_foreign_link_ends_the_walk', 'test_paging_cursor_mode_sends_a_slash_cursor',
+    'test_paging_body_next_is_sent_as_the_cursor', 'test_paging_body_next_url_is_the_next_request',
+    'test_paging_link_next_url_is_the_next_request',
+    'test_paging_query_only_link_keeps_the_path',
+    'test_paging_path_relative_link_resolves_against_the_request',
+    'test_streaming_failed_result_is_not_streamed',
+    'test_streaming_empty_list_streams_nothing'],
+  cpp: ['paging_foreignLinkEndsTheWalk', 'paging_cursorModeSendsASlashCursor',
+    'paging_bodyNextIsSentAsTheCursor', 'paging_bodyNextUrlIsTheNextRequest',
+    'paging_linkNextUrlIsTheNextRequest',
+    'paging_queryOnlyLinkKeepsThePath', 'paging_pathRelativeLinkResolvesAgainstTheRequest', 'streaming_failedResultIsNotStreamed',
+    'streaming_emptyListStreamsNothing'],
+  clojure: ['paging-foreign-link-ends-the-walk', 'paging-cursor-mode-sends-a-slash-cursor',
+    'paging-body-next-is-sent-as-the-cursor', 'paging-body-next-url-is-the-next-request',
+    'paging-link-next-url-is-the-next-request',
+    'paging-query-only-link-keeps-the-path', 'paging-path-relative-link-resolves-against-the-request',
+    'streaming-failed-result-is-not-streamed',
+    'streaming-empty-list-streams-nothing'],
+  kotlin: ['paging_foreignLinkEndsTheWalk', 'paging_cursorModeSendsASlashCursor',
+    'paging_bodyNextIsSentAsTheCursor', 'paging_bodyNextUrlIsTheNextRequest',
+    'paging_linkNextUrlIsTheNextRequest',
+    'paging_queryOnlyLinkKeepsThePath', 'paging_pathRelativeLinkResolvesAgainstTheRequest', 'streaming_failedResultIsNotStreamed',
+    'streaming_emptyListStreamsNothing'],
+  lua: ['a link to another origin ends the walk', 'next cursor sends a value starting with a slash as the cursor',
+    'a body next that is not a URL is sent back as the cursor', 'a body next URL is the next request',
+    'a Link next URL is the next request',
+    'a query-only Link keeps the path', 'a path-relative Link resolves against the request',
+    'a failed result keeps no stream', 'an empty list streams nothing'],
+  elixir: ['paging a link to another origin ends the walk', 'paging next cursor sends a value starting with a slash as the cursor',
+    'paging body next that is not a URL is sent back as the cursor',
+    'paging body next URL is the next request', 'paging Link next URL is the next request',
+    'paging a query-only Link keeps the path', 'paging a path-relative Link resolves against the request',
+    'streaming keeps no stream on a failed result', 'streaming an empty list streams nothing'],
+  ocaml: ['paging.foreign_link_ends_the_walk', 'paging.cursor_mode_sends_a_slash_cursor',
+    'paging.body_next_is_the_cursor', 'paging.body_next_url_is_the_next_request',
+    'paging.link_next_url_is_the_next_request',
+    'paging.query_only_link_keeps_the_path', 'paging.path_relative_link_resolves_against_the_request',
+    'streaming.failed_result_not_streamed',
+    'streaming.empty_list_streams_nothing'],
+  zig: ['feature paging: a link to another origin ends the walk', 'feature paging: next cursor sends a value starting with a slash as the cursor',
+    'feature paging: a body next is sent back as the cursor',
+    'feature paging: a body next URL is the next request', 'feature paging: a Link next URL is the next request',
+    'feature paging: a query-only Link keeps the path',
+    'feature paging: a path-relative Link resolves against the request',
+    'feature streaming: a failed result keeps no stream', 'feature streaming: an empty list streams nothing'],
+}
+
+function escre(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+const PAGING_STREAMING_LANES: {
+  target: keyof typeof PAGING_STREAMING_TESTS,
+  needs: string,
+  prepare?: (sdkroot: string) => string | null,
+  command: (sdkroot: string) =>
+    { bin: string, args: string[], env?: NodeJS.ProcessEnv, timeout?: number } | null,
+  passed: (out: string, name: string) => boolean,
+  // The runner has no filter, so the rest of the suite decides its exit.
+  whole?: boolean,
+  // A report the run leaves on disk, read beside its output.
+  report?: (sdkroot: string) => string,
+}[] = [
+  {
+    target: 'csharp',
+    needs: 'dotnet',
+    command: (sdkroot) => {
+      const dotnet = toolchain('dotnet')
+      if (null == dotnet) return null
+      const proj = Fs.readdirSync(Path.join(sdkroot, 'test')).find((n) => n.endsWith('.csproj'))
+      return { bin: dotnet, args: ['test', '--nologo', '-v', 'quiet',
+        '--logger', 'console;verbosity=detailed',
+        '--filter', 'FullyQualifiedName~FeaturePagingTest|FullyQualifiedName~FeatureStreamingTest',
+        Path.join('test', proj || 'missing.csproj')] }
+    },
+    passed: (out, name) => new RegExp('^\\s*Passed \\S*\\.' + name + '\\b', 'm').test(out),
+  },
+  {
+    target: 'swift',
+    needs: 'swift',
+    command: () => {
+      const swift = toolchain('swift')
+      return null == swift ? null : { bin: swift,
+        args: ['test', '-j', '2', '--filter', 'FeaturePagingTest|FeatureStreamingTest'],
+        timeout: 30 * 60 * 1000 }
+    },
+    passed: (out, name) => new RegExp("Test Case '\\S*[. ]" + name + "\\]?' passed").test(out),
+  },
+  {
+    target: 'rust',
+    needs: 'cargo',
+    command: () => {
+      const cargo = toolchain('cargo')
+      return null == cargo ? null : { bin: cargo,
+        args: ['test', '--test', 'feature_test', '--', 'feature_paging', 'feature_streaming'],
+        timeout: 30 * 60 * 1000 }
+    },
+    passed: (out, name) => new RegExp('^test ' + name + ' \\.\\.\\. ok$', 'm').test(out),
+  },
+  {
+    target: 'c',
+    needs: 'make and a C compiler',
+    prepare: (sdkroot) => {
+      const built = run(toolchain('make')!, ['CC=' + (toolchain('gcc') || 'cc'), 'tests/feature_test.out'], sdkroot)
+      return built.ok ? null : 'the generated feature suite does not compile:\n' + tail(built.out)
+    },
+    command: () => null == toolchain('make') || null == toolchain('gcc') ? null
+      : { bin: Path.join('tests', 'feature_test.out'), args: [] },
+    // The suite counts its failures and exits non-zero on one, so a named
+    // test that ran in a passing run passed.
+    passed: (out, name) => new RegExp('^ran ' + name + '$', 'm').test(out) &&
+      /: \d+ checks, 0 failed/.test(out),
+  },
+  {
+    target: 'cpp',
+    needs: 'make and a C++ compiler',
+    prepare: (sdkroot) => {
+      const built = run(toolchain('make')!, ['CXX=' + cleanCxx(), 'test/feature_test.out'], sdkroot)
+      return built.ok ? null : 'the generated feature suite does not compile:\n' + tail(built.out)
+    },
+    command: () => null == toolchain('make') || null == cleanCxx() ? null
+      : { bin: Path.join('test', 'feature_test.out'), args: [] },
+    passed: (out, name) => new RegExp('^ran ' + name + '$', 'm').test(out) &&
+      /feature_test: \d+ tests, \d+ checks, 0 fail/.test(out),
+  },
+  {
+    target: 'clojure',
+    needs: 'the Clojure CLI',
+    command: () => {
+      const clj = toolchain('clojure')
+      return null == clj ? null : { bin: clj, args: ['-M:test', '--sdk-only'] }
+    },
+    // The runner runs every suite and names only failing checks, and every
+    // feature is generated, so none of these skips: a run that reached its
+    // summary with no FAIL line for one passed it, whatever else failed.
+    whole: true,
+    passed: (out, name) => /^SDK: PASS \d+ {2}FAIL \d+$/m.test(out) &&
+      !new RegExp('^FAIL ' + name + ' ', 'm').test(out),
+  },
+  {
+    target: 'kotlin',
+    needs: 'gradle (which resolves the Kotlin plugin from the network)',
+    command: () => {
+      const gradle = gradleTest('*FeatureTest.paging_*')
+      return null == gradle ? null
+        : { ...gradle, args: [...gradle.args, '--tests', '*FeatureTest.streaming_*'] }
+    },
+    report: (sdkroot) => junitReport(sdkroot, 'FeatureTest'),
+    passed: (out, name) => new RegExp('<testcase name="' + name + '\\(\\)"').test(out) &&
+      /<testsuite name="[^"]*\.FeatureTest" tests="[1-9]\d*" skipped="0" failures="0" errors="0"/.test(out),
+  },
+  {
+    target: 'lua',
+    needs: 'lua with busted',
+    command: () => busted(['-o', 'TAP', 'test/feature_test.lua']),
+    passed: (out, name) => new RegExp('^ok \\d+ - .*' + escre(name) + '$', 'm').test(out),
+  },
+  {
+    target: 'elixir',
+    needs: 'elixir + mix',
+    command: () => mixTest([Path.join('test', 'feature_test.exs'), '--trace']),
+    passed: (out, name) => new RegExp('^\\s*\\* test ' + escre(name) + ' \\(', 'm').test(out) &&
+      exunitPassed().test(out),
+  },
+  {
+    target: 'ocaml',
+    needs: 'ocamlc, make and a C compiler',
+    command: () => ocamlMake('test-sdk'),
+    // The runner names only failing tests; a run with none failed them all.
+    passed: (out, name) => /^SDK PASS [1-9]\d* {2}FAIL 0$/m.test(out) &&
+      !out.includes(name + ' :: '),
+  },
+  {
+    target: 'zig',
+    needs: 'zig 0.16',
+    command: () => zigTest('feature '),
+    // The runner names only failing tests; a run with every test passed
+    // passed these.
+    passed: (out, name) => zigAllPassed(out) && !out.includes(name + "' failed"),
+  },
+]
+
+
+describe('paging walks and streaming errors in each target\'s feature suite', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-pagingstream-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  for (const lane of PAGING_STREAMING_LANES) {
+    test(lane.target + ': the paging and streaming tests pass', async (t) => {
+      const sdkroot = Path.join(tmp, lane.target)
+      const every = Fs.readdirSync(Path.join(SCAFFOLD, 'model', 'feature'))
+        .filter((f: string) => f.endsWith('.aontu') && 'feature-index.aontu' !== f)
+        .map((f: string) => f.replace(/\.aontu$/, ''))
+      await generateTo(lane.target, sdkroot, undefined, every)
+
+      const cmd = lane.command(sdkroot)
+      if (null == cmd) {
+        return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+      }
+      const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
+      ok(null == notready, lane.target + ': ' + notready)
+
+      const done = run(cmd.bin, cmd.args, sdkroot, cmd.env, cmd.timeout)
+      const ran = null == lane.report ? done : { ...done, out: done.out + '\n' + lane.report(sdkroot) }
+      if (ran.unlaunchable || ran.timedOut) {
+        return t.skip(lane.target + ': the toolchain could not run here: ' + tail(ran.out, 3))
+      }
+      ok(ran.ok || true === lane.whole,
+        'the generated ' + lane.target + ' feature suite FAILED:\n' + tail(ran.out, 60))
+      for (const name of PAGING_STREAMING_TESTS[lane.target]) {
+        ok(lane.passed(ran.out, name), lane.target + ': ' + name + ' did not pass:\n' +
+          tail(ran.out))
+      }
+    })
+  }
+})
+
+
+// A cancel during each wait ends the call as request_aborted, in each target
+// whose feature suite the corpus does not reach. The lanes are the paging
+// lanes, with a filter naming the cancel tests where the runner takes one.
+const CANCEL_TESTS: Partial<Record<keyof typeof PAGING_STREAMING_TESTS, string[]>> = {
+  csharp: ['CancelEndsTheRetryBackoff', 'CancelEndsTheNetsimLatency', 'CancelEndsTheRatelimitWait',
+    'CancelEndsTheTimeoutWait'],
+  swift: ['testCancelEndsTheRetryBackoff', 'testCancelEndsTheNetsimLatency',
+    'testCancelEndsTheRatelimitWait', 'testCancelEndsTheTimeoutWait'],
+  kotlin: ['cancel_endsTheRetryBackoff', 'cancel_endsTheNetsimLatency', 'cancel_endsTheRatelimitWait',
+    'cancel_endsTheTimeoutWait'],
+  rust: ['feature_cancel_ends_the_retry_backoff', 'feature_cancel_ends_the_netsim_latency',
+    'feature_cancel_ends_the_ratelimit_wait'],
+  c: ['test_cancel_ends_the_retry_backoff', 'test_cancel_ends_the_netsim_latency',
+    'test_cancel_ends_the_ratelimit_wait', 'test_cancel_signal_reads_its_flag'],
+  cpp: ['cancel_endsTheRetryBackoff', 'cancel_endsTheNetsimLatency', 'cancel_endsTheRatelimitWait',
+    'cancel_endsTheTimeoutWait'],
+  zig: ['feature cancel: ends the retry backoff', 'feature cancel: ends the netsim latency',
+    'feature cancel: ends the ratelimit wait', 'feature cancel: a cancel signal reads its flag'],
+  ocaml: ['cancel.retry_backoff', 'cancel.netsim_latency', 'cancel.ratelimit_wait'],
+  clojure: ['cancel-ends-the-retry-backoff', 'cancel-ends-the-netsim-latency', 'cancel-ends-the-ratelimit-wait'],
+  lua: ['a cancel ends the retry backoff', 'a cancel ends the netsim latency', 'a cancel ends the ratelimit wait'],
+  elixir: ['cancel ends the retry backoff', 'cancel ends the netsim latency', 'cancel ends the ratelimit wait'],
+}
+
+const CANCEL_COMMAND: Partial<Record<keyof typeof PAGING_STREAMING_TESTS,
+  (sdkroot: string) => { bin: string, args: string[], env?: NodeJS.ProcessEnv, timeout?: number } | null>> = {
+  csharp: (sdkroot) => {
+    const dotnet = toolchain('dotnet')
+    if (null == dotnet) return null
+    const proj = Fs.readdirSync(Path.join(sdkroot, 'test')).find((n) => n.endsWith('.csproj'))
+    return { bin: dotnet, args: ['test', '--nologo', '-v', 'quiet',
+      '--logger', 'console;verbosity=detailed', '--filter', 'FullyQualifiedName~FeatureCancelTest',
+      Path.join('test', proj || 'missing.csproj')] }
+  },
+  swift: () => {
+    const swift = toolchain('swift')
+    return null == swift ? null : { bin: swift,
+      args: ['test', '-j', '2', '--filter', 'FeatureCancelTest'], timeout: 30 * 60 * 1000 }
+  },
+  kotlin: () => gradleTest('*FeatureTest.cancel_*'),
+  zig: () => zigTest('feature cancel'),
+  rust: () => {
+    const cargo = toolchain('cargo')
+    return null == cargo ? null : { bin: cargo,
+      args: ['test', '--test', 'feature_test', '--', 'feature_cancel'], timeout: 30 * 60 * 1000 }
+  },
+}
+
+
+// The filtered zig run skips every other test, so its summary is not N/N:
+// the one test binary the cancel tests live in reports each of them passing.
+const CANCEL_PASSED: Partial<Record<keyof typeof PAGING_STREAMING_TESTS,
+  (out: string, name: string) => boolean>> = {
+  zig: (out, name) => /\b4 pass \(4 total\)/.test(out.replace(/\x1b\[[0-9;]*m/g, '')) &&
+    !out.includes(name + "' failed"),
+}
+
+
+describe('a cancel ends every wait in each target\'s feature suite', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-cancel-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  for (const target of Object.keys(CANCEL_TESTS) as (keyof typeof PAGING_STREAMING_TESTS)[]) {
+    const lane = PAGING_STREAMING_LANES.find((l) => l.target === target)!
+    test(target + ': the cancel tests pass', async (t) => {
+      const sdkroot = Path.join(tmp, target)
+      const every = Fs.readdirSync(Path.join(SCAFFOLD, 'model', 'feature'))
+        .filter((f: string) => f.endsWith('.aontu') && 'feature-index.aontu' !== f)
+        .map((f: string) => f.replace(/\.aontu$/, ''))
+      await generateTo(target, sdkroot, undefined, every)
+
+      const cmd = (CANCEL_COMMAND[target] ?? lane.command)(sdkroot)
+      if (null == cmd) {
+        return t.skip('no usable ' + target + ' toolchain here (' + lane.needs + ')')
+      }
+      const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
+      ok(null == notready, target + ': ' + notready)
+
+      const done = run(cmd.bin, cmd.args, sdkroot, cmd.env, cmd.timeout)
+      const ran = null == lane.report ? done : { ...done, out: done.out + '\n' + lane.report(sdkroot) }
+      if (ran.unlaunchable || ran.timedOut) {
+        return t.skip(target + ': the toolchain could not run here: ' + tail(ran.out, 3))
+      }
+      ok(ran.ok || true === lane.whole,
+        'the generated ' + target + ' feature suite FAILED:\n' + tail(ran.out, 60))
+      for (const name of CANCEL_TESTS[target]!) {
+        ok((CANCEL_PASSED[target] ?? lane.passed)(ran.out, name),
+          target + ': ' + name + ' did not pass:\n' + tail(ran.out))
+      }
+    })
+  }
+})
+
+
+
+// Each generated SDK's own suites, run as its consumer runs them. The targeted
+// lanes above read one line each; these read the exit of a whole suite.
+
+// The feature suites of the dynamic targets, beside the ts and js lane above.
+const NATIVE_FEATURE_SUITE_LANES: {
+  target: string,
+  runner: string,
+  needs: string,
+  command: () => Command | null,
+  // A count only a run that executed tests prints.
+  ran: RegExp,
+}[] = [
+  {
+    target: 'py',
+    runner: 'test/test_feature.py',
+    needs: 'python3 with pytest',
+    command: () => pytest(['test/test_feature.py', '-q', '-rs']),
+    ran: /\b[1-9]\d* passed\b/,
+  },
+  {
+    target: 'rb',
+    runner: 'test/feature_test.rb',
+    needs: 'ruby with minitest',
+    command: () => minitest(['-Ilib', '-Itest', 'test/feature_test.rb']),
+    ran: /\b[1-9]\d* runs, \d+ assertions, 0 failures, 0 errors/,
+  },
+  {
+    target: 'php',
+    runner: 'test/FeatureTest.php',
+    needs: 'php with phpunit (on PATH, PHPUNIT=<path to phpunit.phar>, or composer to install it)',
+    command: () => phpunitViaComposer(['test/FeatureTest.php']),
+    // PHPUnit prints `OK (N tests, ...)`, or `OK, but ...` and a `Tests: N` line when some skipped.
+    ran: /^OK \([1-9]\d* tests?,|^OK, but [^\n]*\n\s*Tests: [1-9]\d*,/m,
+  },
+  {
+    target: 'perl',
+    runner: 't/feature.t',
+    needs: 'perl with prove',
+    command: () => {
+      const prove = toolchain('prove')
+      return null == prove ? null : { bin: prove, args: ['-v', '-Ilib', 't/feature.t'] }
+    },
+    ran: /^Files=1, Tests=[1-9]\d*,/m,
+  },
+]
+
+// A whole suite's log can bury its failures under passing output, so a failed
+// run shows each line that reads as a failure, then the run's end.
+// ExUnit heads each failure with its number and name, and nothing else.
+const SUITE_FAILURE =
+  /\b(FAIL(ED|URE|URES)?|ERROR|[Ee]rrors?:|[Ff]ailed|panicked|not ok|Exception|expected)\b|^\s+\d+\) (test|doctest) /
+
+function suiteFailure(out: string): string {
+  const lines = out.split(/\r?\n/)
+  const seen = new Set<number>()
+  lines.forEach((line, i) => {
+    if (SUITE_FAILURE.test(line)) for (let j = i; j < Math.min(i + 3, lines.length); j++) seen.add(j)
+  })
+  const marked = [...seen].sort((a, b) => a - b).slice(0, 120).map((i) => lines[i])
+  return (0 === marked.length ? '' : marked.join('\n') + '\n...\n') + tail(out, 30)
+}
+
+// What a run that says nothing about the SDK names, or null where its verdict
+// stands; a failed run throws.
+function suiteVerdict(target: string, what: string, ran: Run): string | null {
+  if (ran.unlaunchable) {
+    return target + ': the toolchain could not be started here: ' + tail(ran.out, 3)
+  }
+  const gap = UNUSABLE.find((re) => re.test(ran.out))
+  if (null != gap && !ran.ok) {
+    return target + ': toolchain present but not usable (' + gap.source + '):\n' + tail(ran.out)
+  }
+  ok(!ran.timedOut, 'the generated ' + target + ' ' + what + ' did not finish:\n' + tail(ran.out))
+  ok(ran.ok, 'the generated ' + target + ' ' + what + ' FAILED:\n' + suiteFailure(ran.out))
+  return null
+}
+
+
+describe('the native feature suites run from a generated SDK', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-nativefeature-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  for (const lane of NATIVE_FEATURE_SUITE_LANES) {
+    test(lane.target + ': the generated feature suite passes', async (t) => {
+      const cmd = lane.command()
+      if (null == cmd) {
+        return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+      }
+      const sdkroot = Path.join(tmp, lane.target)
+      const files = await generateTo(lane.target, sdkroot, undefined,
+        [...CLEAN_FEATURES, 'cache', 'netsim', 'proxy', 'ratelimit', 'retry', 'timeout'])
+      ok(null != files[lane.runner], lane.target + ': the feature suite was not generated: ' +
+        'expected ' + lane.runner)
+
+      const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+      const skip = suiteVerdict(lane.target, 'feature suite', ran)
+      if (null != skip) return t.skip(skip)
+      ok(lane.ran.test(ran.out), lane.target + ': the feature suite ran no test:\n' + tail(ran.out))
+    })
+  }
+})
+
+
+// The fullset and whole-suite lanes build every target with every feature,
+// which takes hours, so they run where this is set: the nightly.
+const WHOLE_SUITES = '1' === process.env.SDKGEN_WHOLE_SUITES
+const WHOLE_SUITES_OFF = 'set SDKGEN_WHOLE_SUITES=1 to run it (the nightly does)'
+
+const EVERY_FEATURE = Fs.readdirSync(Path.join(SCAFFOLD, 'model', 'feature'))
+  .filter((f: string) => f.endsWith('.aontu') && 'feature-index.aontu' !== f)
+  .map((f: string) => f.replace(/\.aontu$/, ''))
+
+const WHOLE_TIMEOUT_MS = 45 * 60 * 1000
+
+// The cross-feature suites a target declares in its model's `feature.fullset`,
+// which generation ships only when every feature is on.
+function fullsetOf(target: string): string[] {
+  const model = makeModel([target], undefined, SECRETS_MODEL, EVERY_FEATURE)
+  return [...(model.main.kit.target[target].feature?.fullset || [])].map(String)
+}
+
+
+type SuiteLane = {
+  target: string,
+  needs: string,
+  prepare?: (sdkroot: string) => string | null,
+  command: () => Command | null,
+  // What only a run that executed tests prints, where a filter that matched
+  // nothing would exit zero.
+  ran?: RegExp,
+}
+
+const FULLSET_LANES: SuiteLane[] = [
+  {
+    target: 'go',
+    ran: /^ok\s+\S+\/test\s+[\d.]+s$/m,
+    needs: 'go',
+    command: () => {
+      const go = toolchain('go')
+      return null == go ? null : { bin: go,
+        args: ['test', '-count=1', '-run', '^TestFeature', '-skip', '^TestFeatureCorpus$', './test/'] }
+    },
+  },
+  {
+    target: 'java',
+    ran: /Tests run: [1-9]\d*, Failures: 0, Errors: 0/,
+    needs: 'java and maven',
+    command: () => maven(['-Dtest=FeatureTest']),
+  },
+  {
+    target: 'kotlin',
+    needs: 'gradle (which resolves the Kotlin plugin from the network)',
+    command: () => gradleTest('*.FeatureTest'),
+  },
+  {
+    target: 'csharp',
+    ran: /Passed!\s+-\s+Failed:\s+0, Passed:\s+[1-9]/,
+    needs: 'dotnet',
+    command: () => {
+      const dotnet = toolchain('dotnet')
+      return null == dotnet ? null : { bin: dotnet, args: ['test', '--nologo', '-v', 'quiet',
+        '--filter', 'FullyQualifiedName~.Feature&FullyQualifiedName!~PrimaryUtilityTest', 'test'] }
+    },
+  },
+  {
+    target: 'rust',
+    ran: /test result: ok\. [1-9]\d* passed/,
+    needs: 'cargo',
+    command: () => cargoTest(['--test', 'feature_test']),
+  },
+  {
+    target: 'cpp',
+    ran: /feature_test: [1-9]\d* tests/,
+    needs: 'make and a C++ compiler',
+    command: () => {
+      const make = toolchain('make')
+      const sh = toolchain('sh')
+      const cxx = cleanCxx()
+      return null == make || null == sh || null == cxx ? null
+        : { bin: sh, args: ['-c', '"$0" CXX="$1" test/feature_test.out && ./test/feature_test.out',
+          make, cxx] }
+    },
+  },
+  {
+    target: 'c',
+    ran: /: [1-9]\d* checks, 0 failed/,
+    needs: 'make and a C compiler',
+    command: () => {
+      const make = toolchain('make')
+      const sh = toolchain('sh')
+      const cc = cCompiler()
+      return null == make || null == sh || null == cc ? null
+        : { bin: sh, args: ['-c', '"$0" CC="$1" tests/feature_test.out tests/sdk_pipeline_test.out' +
+          ' && ./tests/feature_test.out && ./tests/sdk_pipeline_test.out', make, cc] }
+    },
+  },
+  {
+    target: 'swift',
+    ran: /Executed [1-9]\d* tests?, with 0 failures/,
+    needs: 'swift',
+    command: () => {
+      const swift = toolchain('swift')
+      return null == swift ? null
+        : { bin: swift, args: ['test', '-j', '2', '--filter', '\\.Feature[A-Za-z]*Test/'] }
+    },
+  },
+  {
+    target: 'lua',
+    ran: /[1-9]\d* success(es)? \/ 0 failures/,
+    needs: 'lua 5.4 with busted',
+    command: () => busted(['test/feature_test.lua']),
+  },
+]
+
+
+describe('the fullset suites run from an SDK with every feature', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-fullset-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  test('every target that declares a fullset suite has a lane', () => {
+    const targets = Fs.readdirSync(Path.join(SCAFFOLD, 'model', 'target'))
+      .filter((f: string) => f.endsWith('.aontu') && 'target-index.aontu' !== f)
+      .map((f: string) => f.replace(/\.aontu$/, ''))
+    const declaring = targets.filter((target) => 0 < fullsetOf(target).length).sort()
+    deepStrictEqual(FULLSET_LANES.map((lane) => lane.target).sort(), declaring)
+  })
+
+  for (const lane of FULLSET_LANES) {
+    test(lane.target + ': the fullset suites pass', async (t) => {
+      if (!WHOLE_SUITES) return t.skip('a nightly lane: ' + WHOLE_SUITES_OFF)
+      const cmd = lane.command()
+      if (null == cmd) {
+        return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+      }
+      const sdkroot = Path.join(tmp, lane.target)
+      try {
+        const files = await generateTo(lane.target, sdkroot, SECRETS_MODEL, EVERY_FEATURE)
+        const generated = Object.keys(files)
+        for (const suite of fullsetOf(lane.target)) {
+          const named = new RegExp('^' + escre(suite).replace(/ProjectName(SDK)?/, '[^/]+') + '$')
+          ok(generated.some((path) => named.test(path)), lane.target + ': the fullset suite ' +
+            suite + ' was not generated with every feature on; generated: ' +
+            generated.filter((path) => path.includes(Path.posix.basename(suite))).join(', '))
+        }
+        const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
+        ok(null == notready, lane.target + ': ' + notready)
+
+        const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env, WHOLE_TIMEOUT_MS)
+        const skip = suiteVerdict(lane.target, 'fullset suite', ran)
+        if (null != skip) return t.skip(skip)
+        ok(null == lane.ran || lane.ran.test(ran.out),
+          lane.target + ': the fullset run executed no test:\n' + tail(ran.out))
+      }
+      finally {
+        Fs.rmSync(sdkroot, { recursive: true, force: true })
+      }
+    })
+  }
+})
+
+
+// The compiled corpus a project carries, which create-sdkgen owns: named by
+// SDKGEN_CORPUS, else found in a create-sdkgen checkout beside this one.
+function projectCorpus(): string | null {
+  const named = process.env.SDKGEN_CORPUS
+  if (null != named && '' !== named) {
+    ok(Fs.existsSync(named), 'SDKGEN_CORPUS names no file: ' + named)
+    return named
+  }
+  const sibling = Path.resolve(PKG, '..', '..', 'create-sdkgen',
+    'project', 'standard', '.sdk', 'test', 'test.json')
+  return Fs.existsSync(sibling) ? sibling : null
+}
+
+
+// What a project's `.sdk/test/` holds beside the SDK: the per-entity test
+// data create-sdkgen writes, and the compiled corpus where there is one.
+function projectTestFiles(model: any, corpus: string | null): Record<string, string> {
+  const files: Record<string, string> = {}
+  for (const entity of Object.values(model.main.kit.entity || {}) as any[]) {
+    const Name = entity.name.split('_')
+      .map((w: string) => '' === w ? w : w[0].toUpperCase() + w.slice(1)).join('')
+    files['.sdk/test/entity/' + entity.name + '/' + Name + 'TestData.json'] =
+      JSON.stringify(entityTestData(entity), null, 2)
+  }
+  if (null != corpus) files['.sdk/test/test.json'] = Fs.readFileSync(corpus, 'utf8')
+  return files
+}
+
+
+// Every project file a generated test reads by a path into `.sdk/test/`.
+function projectReads(files: Record<string, string>): string[] {
+  const reads = new Set<string>()
+  const quoted = /\.sdk\/test\/((?:entity\/[^/"'\s]+\/[^/"'\s]+TestData\.json)|test\.json)/g
+  const joined = /"entity",\s*"([^"]+)",\s*"([^"]+TestData\.json)"/g
+  for (const content of Object.values(files)) {
+    for (const m of content.matchAll(quoted)) reads.add('.sdk/test/' + m[1])
+    for (const m of content.matchAll(joined)) reads.add('.sdk/test/entity/' + m[1] + '/' + m[2])
+  }
+  return [...reads].sort()
+}
+
+
+// A target's own `make test`, from its Makefile, with each toolchain the
+// recipe names pinned where the Makefile takes it as a variable.
+function makeTest(vars: string[] = [], env?: NodeJS.ProcessEnv): Command | null {
+  const make = toolchain('make')
+  return null == make ? null : { bin: make, args: [...vars, 'test'], env }
+}
+
+type WholeLane = SuiteLane & {
+  // Runs the suite again on the same build, where compiled state can differ.
+  twice?: boolean,
+}
+
+const WHOLE_SUITE_LANES: WholeLane[] = [
+  {
+    target: 'ts',
+    needs: 'make and npm',
+    prepare: (sdkroot) => { linkDeps(sdkroot); return null },
+    command: () => null == toolchain('npm') ? null : makeTest([], nestedTestEnv()),
+  },
+  {
+    target: 'js',
+    needs: 'make and npm',
+    prepare: (sdkroot) => { linkDeps(sdkroot); return null },
+    command: () => null == toolchain('npm') ? null : makeTest([], nestedTestEnv()),
+  },
+  {
+    target: 'go',
+    needs: 'make and go',
+    command: () => null == toolchain('go') ? null : makeTest(),
+  },
+  {
+    target: 'py',
+    needs: 'python3 with pytest',
+    command: () => {
+      const cmd = pytest(['test/'])
+      return null == cmd ? null : { ...cmd, env: process.env }
+    },
+  },
+  {
+    target: 'php',
+    needs: 'php with phpunit (on PATH, PHPUNIT=<path to phpunit.phar>, or composer to install it)',
+    command: () => phpunitViaComposer(['test']),
+  },
+  {
+    target: 'rb',
+    needs: 'ruby with minitest',
+    command: () => {
+      const cmd = minitest(['-Ilib', '-Itest', '-e',
+        'Dir.glob("./test/**/*_test.rb").each { |f| require f }'])
+      return null == cmd ? null : { ...cmd, env: process.env }
+    },
+  },
+  {
+    target: 'perl',
+    needs: 'perl with prove',
+    command: () => {
+      const prove = toolchain('prove')
+      return null == prove ? null : { bin: prove, args: ['-r', '-Ilib', 't/'] }
+    },
+  },
+  {
+    target: 'lua',
+    needs: 'make, lua 5.4 with busted and the dkjson rock',
+    command: () => {
+      const lua = toolchain('lua5.4')
+      return null == lua || null == toolchain('busted') || !probeOk(lua, ['-e', 'require "dkjson"'])
+        ? null : makeTest()
+    },
+  },
+  {
+    target: 'csharp',
+    needs: 'make and dotnet',
+    command: () => null == toolchain('dotnet') ? null : makeTest(),
+  },
+  {
+    target: 'java',
+    needs: 'make, java and maven',
+    command: () => null == toolchain('mvn') || null == toolchain('java') ? null : makeTest(),
+  },
+  {
+    target: 'kotlin',
+    needs: 'make and gradle (which resolves the Kotlin plugin from the network)',
+    command: () => {
+      const gradle = 'win32' === process.platform ? null : toolchain('gradle')
+      return null == gradle ? null : makeTest(['GRADLE=' + gradle])
+    },
+  },
+  {
+    target: 'scala',
+    needs: 'make and a scala-cli that runs programs',
+    command: () => {
+      const scalacli = toolchain('scala-cli')
+      return null == scalacli || !probeOk(scalacli, ['--version']) ? null : makeTest()
+    },
+  },
+  {
+    target: 'swift',
+    needs: 'make and swift',
+    command: () => null == toolchain('swift') ? null : makeTest(),
+  },
+  {
+    target: 'rust',
+    needs: 'make and cargo',
+    command: () => null == toolchain('cargo') ? null : makeTest(),
+  },
+  {
+    target: 'c',
+    needs: 'make and a C compiler',
+    command: () => {
+      const cc = cCompiler()
+      return null == cc ? null : makeTest(['CC=' + cc])
+    },
+  },
+  {
+    target: 'cpp',
+    needs: 'make and a C++ compiler',
+    command: () => {
+      const cxx = cxxCompiler()
+      return null == cxx ? null : makeTest(['CXX=' + cxx])
+    },
+  },
+  {
+    target: 'zig',
+    needs: 'make and zig 0.16',
+    command: () => null == zigTest('') ? null : makeTest(),
+  },
+  {
+    target: 'clojure',
+    needs: 'make and the Clojure CLI',
+    command: () => null == toolchain('clojure') ? null : makeTest(),
+  },
+  {
+    target: 'elixir',
+    needs: 'elixir + mix',
+    command: () => mixTest([]),
+    twice: true,
+  },
+  {
+    target: 'ocaml',
+    needs: 'ocamlc, make and a C compiler',
+    command: () => ocamlMake('test'),
+  },
+]
+
+
+describe('a project\'s test files are where its generated tests read them', () => {
+
+  test('each entity\'s test data and the corpus, at the paths the go and ts tests name', async () => {
+    const tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-projectfiles-'))
+    try {
+      const corpus = Path.join(tmp, 'corpus.json')
+      Fs.writeFileSync(corpus, JSON.stringify(CORPUS_FIXTURE))
+      for (const target of ['go', 'ts']) {
+        const model = makeModel([target], undefined, ROUTING_MODEL)
+        const project = projectTestFiles(model, corpus)
+        const files = await generateTo(target, Path.join(tmp, target), ROUTING_MODEL)
+        const reads = projectReads(files)
+        ok(reads.some((p) => p.startsWith('.sdk/test/entity/')),
+          target + ': no generated test reads entity test data: ' + reads.join(', '))
+        for (const path of reads) {
+          ok(null != project[path], target + ': a generated test reads ' + path +
+            ', which the lane does not write; it writes ' + Object.keys(project).join(', '))
+        }
+        strictEqual(project['.sdk/test/test.json'], JSON.stringify(CORPUS_FIXTURE))
+        ok(null == projectTestFiles(model, null)['.sdk/test/test.json'])
+      }
+    }
+    finally {
+      Fs.rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
+  test('every SDK target has a whole-suite lane', () => {
+    const consumers = ['go-cli', 'go-mcp', 'py-data']
+    const targets = Fs.readdirSync(Path.join(SCAFFOLD, 'model', 'target'))
+      .filter((f: string) => f.endsWith('.aontu') && 'target-index.aontu' !== f)
+      .map((f: string) => f.replace(/\.aontu$/, ''))
+      .filter((target) => !consumers.includes(target))
+    deepStrictEqual(WHOLE_SUITE_LANES.map((lane) => lane.target).sort(), targets.sort())
+  })
+})
+
+
+describe('each generated SDK\'s whole suite passes in a full project', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-wholesuite-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  for (const lane of WHOLE_SUITE_LANES) {
+    test(lane.target + ': make test passes', async (t) => {
+      if (!WHOLE_SUITES) return t.skip('a nightly lane: ' + WHOLE_SUITES_OFF)
+      const corpus = projectCorpus()
+      if (null == corpus) {
+        return t.skip('no compiled corpus: set SDKGEN_CORPUS to a create-sdkgen ' +
+          '.sdk/test/test.json, or check create-sdkgen out beside this repository')
+      }
+      const cmd = lane.command()
+      if (null == cmd) {
+        return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+      }
+
+      const project = Path.join(tmp, lane.target)
+      const sdkroot = Path.join(project, lane.target)
+      try {
+        await generateTo(lane.target, sdkroot, SECRETS_MODEL, EVERY_FEATURE, { top: true })
+        materialise(projectTestFiles(
+          makeModel([lane.target], undefined, SECRETS_MODEL, EVERY_FEATURE), corpus), project)
+        const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
+        ok(null == notready, lane.target + ': ' + notready)
+
+        for (let pass = 1; pass <= (true === lane.twice ? 2 : 1); pass++) {
+          const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env, WHOLE_TIMEOUT_MS)
+          t.diagnostic(lane.target + ': run ' + pass + ':\n' + tail(ran.out, 8))
+          const skip = suiteVerdict(lane.target, 'suite' + (1 < pass ? ' (run ' + pass + ')' : ''), ran)
+          if (null != skip) return t.skip(skip)
+        }
+      }
+      finally {
+        Fs.rmSync(project, { recursive: true, force: true })
+      }
+    })
+  }
+})
+
+
+// A generated project built, tested and cleaned by its own Makefile's
+// recipes. Each line windows reads must be one command, run with no shell.
+const RECIPE_LANES: { target: string, needs: string[], node?: boolean, without?: string[] }[] = [
+  { target: 'ts', needs: ['npm'], node: true },
+  { target: 'js', needs: ['npm'], node: true },
+  { target: 'go', needs: ['go'] },
+  { target: 'csharp', needs: ['dotnet'] },
+  { target: 'rust', needs: ['cargo'] },
+  // Its clean suite configures the secrets feature with settings that
+  // feature's own option spec refuses, so it cannot pass with secrets active.
+  { target: 'java', needs: ['mvn', 'java'], without: ['secrets'] },
+]
+
+const RECIPE_TIMEOUT_MS = 20 * 60 * 1000
+
+// A whole suite reads the corpus a project carries, which create-sdkgen owns.
+const PROJECT_CORPUS = process.env.SDKGEN_PROJECT_CORPUS || null
+
+
+describe('a generated project runs its own recipes without a shell', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-recipes-'))
+    if (null != PROJECT_CORPUS) {
+      Fs.mkdirSync(Path.join(tmp, '.sdk', 'test'), { recursive: true })
+      Fs.copyFileSync(PROJECT_CORPUS, Path.join(tmp, '.sdk', 'test', 'test.json'))
+    }
+  })
+
+  after(() => {
+    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  for (const lane of RECIPE_LANES) {
+    test(lane.target + ': make build, test and clean run as plain commands', async (t) => {
+      if (null == PROJECT_CORPUS) {
+        return t.skip('needs a project corpus: SDKGEN_PROJECT_CORPUS=<create-sdkgen .sdk/test/test.json>')
+      }
+      const missing = lane.needs.filter((n) => null == toolchain(n))
+      if (0 < missing.length) return t.skip('no ' + missing.join(' or ') + ' here')
+
+      const sdkroot = Path.join(tmp, lane.target)
+      const every = Fs.readdirSync(Path.join(SCAFFOLD, 'model', 'feature'))
+        .filter((f: string) => f.endsWith('.aontu') && 'feature-index.aontu' !== f)
+        .map((f: string) => f.replace(/\.aontu$/, ''))
+        .filter((f: string) => !(lane.without ?? []).includes(f))
+      await generateTo(lane.target, sdkroot, undefined, every, { top: true })
+      if (lane.node) linkDeps(sdkroot)
+      writeEntityData(tmp, makeModel([lane.target], undefined, undefined, every))
+
+      const readme = Fs.readFileSync(Path.join(sdkroot, 'README.md'), 'utf8')
+      ok(/### On Windows\n\nThe Makefile's `publish` recipe runs Unix shell commands/.test(readme),
+        lane.target + ': the README does not name the recipe that needs a Unix shell')
+
+      const makefile = Fs.readFileSync(Path.join(sdkroot, 'Makefile'), 'utf8')
+      const windows = 'win32' === process.platform
+      for (const recipe of ['build', 'test', 'build', 'clean']) {
+        if ('clean' === recipe && lane.node) unlinkDeps(sdkroot)
+        for (const line of recipeLines(makefile, recipe, true)) {
+          ok(portableLine(line), lane.target + ': make ' + recipe + ' needs a shell on windows: ' + line)
+        }
+        const lines = recipeLines(makefile, recipe, windows)
+        ok(0 < lines.length || 'build' === recipe, lane.target + ': no ' + recipe + ' recipe')
+        for (const line of lines) {
+          const [cmd, ...args] = portableLine(line) ? recipeArgv(line)
+            : ['sh', '-c', line.replace(/^[@+-]+/, '').replace(/\$\$/g, '$')]
+          const bin = toolchain(cmd)
+          ok(null != bin, lane.target + ': make ' + recipe + ' runs ' + cmd + ', not found here')
+          const ran = run(bin!, args, sdkroot, nestedTestEnv(), RECIPE_TIMEOUT_MS)
+          ok(ran.ok, lane.target + ': make ' + recipe + ' failed at `' + line + '`:\n' +
+            ran.out.split(/\r?\n/).filter((l) => /not ok|FAIL|error/i.test(l)).slice(0, 40).join('\n') +
+            '\n...\n' + tail(ran.out, 30))
+        }
+      }
+      if (lane.node) {
+        for (const dir of ['dist', 'dist-test']) {
+          ok(!Fs.existsSync(Path.join(sdkroot, dir)), lane.target + ': make clean left ' + dir)
+        }
+      }
+    })
+  }
+})
+
+
+// The per-entity test data a project's build phase writes.
+function writeEntityData(project: string, model: any) {
+  for (const entity of Object.values(model.main.kit.entity) as any[]) {
+    const Name = entity.name.split('_').map((w: string) => w[0].toUpperCase() + w.slice(1)).join('')
+    const dir = Path.join(project, '.sdk', 'test', 'entity', entity.name)
+    Fs.mkdirSync(dir, { recursive: true })
+    Fs.writeFileSync(Path.join(dir, Name + 'TestData.json'), JSON.stringify(entityTestData(entity)))
+  }
+}
+
+
+// The link linkDeps made, removed as a link: a recursive removal through it
+// would empty the node_modules it points at.
+function unlinkDeps(sdkroot: string) {
+  const nm = Path.join(sdkroot, 'node_modules')
+  if (!Fs.lstatSync(nm, { throwIfNoEntry: false })?.isSymbolicLink()) return
+  try {
+    Fs.unlinkSync(nm)
+  }
+  catch {
+    Fs.rmdirSync(nm)
+  }
+}

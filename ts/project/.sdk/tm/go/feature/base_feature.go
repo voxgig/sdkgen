@@ -38,6 +38,17 @@ func fclean(ctx *core.Context, record map[string]any) map[string]any {
 	return record
 }
 
+// A sink's panic or returned error never changes the operation's outcome.
+func fsink(sink any, record map[string]any) {
+	defer func() { _ = recover() }()
+	switch fn := sink.(type) {
+	case func(map[string]any):
+		fn(record)
+	case func(map[string]any) error:
+		_ = fn(record)
+	}
+}
+
 func (f *BaseFeature) GetVersion() string { return f.Version }
 func (f *BaseFeature) GetName() string    { return f.Name }
 func (f *BaseFeature) GetActive() bool    { return f.Active }

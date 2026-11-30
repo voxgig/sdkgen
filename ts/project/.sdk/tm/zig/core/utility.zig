@@ -189,9 +189,9 @@ pub const Utility = struct {
 
 // Everything that leaves the pipeline passes through clean; inside it data
 // stays raw, so a hook can still read the header it must add to. The zig
-// port of tm/ts/src/utility/CleanUtility.ts. The derived clean block is a
-// Value map (`options.__derived__.clean`) whose `values` list is MUTABLE:
-// features register secrets after make_options.
+// port of tm/ts/src/utility/CleanUtility.ts. The clean registry is a Value
+// map held on the context beside the options (`ctx.cleancfg`), whose
+// `values` list is MUTABLE: features register secrets after make_options.
 
 const CLEAN_MAXDEPTH: usize = 32;
 const CLEAN_CIRCULAR = "[circular]";
@@ -289,11 +289,11 @@ pub fn clean_splitvalues(values: Value) [][]const u8 {
     return out.toOwnedSlice(h.A()) catch &.{};
 }
 
-// A context without options (make_error accepts a bare one) still masks by
-// the schema defaults.
+// A context without a registry (make_error accepts a bare one) still masks
+// by the schema defaults.
 fn clean_config(ctx: *Context) Value {
-    const derived = h.getpath(&.{ "__derived__", "clean" }, ctx.options);
-    if (derived == .object and h.getp(derived, "values") == .array) return derived;
+    const cfg = ctx.cleancfg;
+    if (cfg == .object and h.getp(cfg, "values") == .array) return cfg;
     return make_clean_config(h.getp(schema.shared_optspec(), "clean"));
 }
 
@@ -707,6 +707,35 @@ pub fn feature_init_util(ctx: *Context, f: Feature) void {
 // make_options
 // ============================================================================
 
+// The model's options for a feature sit beneath the caller's, key by key: a
+// key the caller sets replaces the default whole, so a list is never merged.
+fn mo_feature_defaults(opts: Value, cfgfeature: Value) void {
+    if (cfgfeature != .object) return;
+    const given = h.getp(opts, "feature");
+    if (given != .object and given != .null and !h.is_noval(given)) return;
+    const out = h.omap();
+    if (given == .object) {
+        var git = given.object.iterator();
+        while (git.next()) |kv| h.setp(out, kv.key_ptr.*, kv.value_ptr.*);
+    }
+    var cit = cfgfeature.object.iterator();
+    while (cit.next()) |kv| {
+        const dflt = h.getp(kv.value_ptr.*, "options");
+        const fopts = h.getp(out, kv.key_ptr.*);
+        const named = fopts == .object;
+        if (dflt != .object) continue;
+        if (!named and fopts != .null and !h.is_noval(fopts)) continue;
+        if (!named and !is_true(h.getp(dflt, "active"))) continue;
+        const merged = h.clone(dflt);
+        if (named) {
+            var fit = fopts.object.iterator();
+            while (fit.next()) |f| h.setp(merged, f.key_ptr.*, f.value_ptr.*);
+        }
+        h.setp(out, kv.key_ptr.*, merged);
+    }
+    h.setp(opts, "feature", out);
+}
+
 fn mo_str_less(_: void, a: []const u8, b: []const u8) bool {
     return std.mem.order(u8, a, b) == .lt;
 }
@@ -839,6 +868,8 @@ pub fn make_options_util(ctx: *Context) E!Value {
         h.setp(opts, "feature", fmap);
     }
 
+    mo_feature_defaults(opts, h.getp(config, "feature"));
+
     // THE OPTION SPEC IS GENERATED, NOT WRITTEN HERE.
     //
     // Built from the model: `main.kit.optspec` for the standard options, plus
@@ -862,7 +893,10 @@ pub fn make_options_util(ctx: *Context) E!Value {
     const merged = vs.merge(h.A(), h.ja(&.{ h.omap(), h.clone(cfgopts), opts }), vs.MAXDEPTH) catch opts;
     const vres = vs.validate(h.A(), merged, optspec) catch null;
     if (vres) |vr| {
-        if (vr.err == null and vr.out == .object) opts = vr.out;
+        if (vr.err) |msg| {
+            return ctx.fail("options_invalid", clean_string(clean_view(cleancfg), msg));
+        }
+        if (vr.out == .object) opts = vr.out;
     }
 
     // Restore the suppression the optspec default would otherwise erase. setp
@@ -946,31 +980,51 @@ pub fn make_options_util(ctx: *Context) E!Value {
         }
     }
 
-    // Resolve the feature add-order: an explicit list order (above) wins;
-    // otherwise order the map test-first, then the remaining names sorted, so
-    // the outcome is deterministic and `test` is always the base transport.
-    if (feature_order.array.data.items.len == 0) {
+    // Resolve the feature add-order: an explicit list order (above) wins, and
+    // the names it leaves out follow it test-first, then sorted, so the outcome
+    // is deterministic and `test` is the base transport of a map.
+    {
         const fmapv = h.getp(opts, "feature");
         if (fmapv == .object) {
             var names: std.ArrayList([]const u8) = .empty;
             var nit = fmapv.object.iterator();
-            while (nit.next()) |kv| names.append(h.A(), kv.key_ptr.*) catch {};
+            while (nit.next()) |kv| {
+                var ordered = false;
+                for (feature_order.array.data.items) |g| {
+                    if (g == .string and std.mem.eql(u8, g.string, kv.key_ptr.*)) ordered = true;
+                }
+                if (!ordered) names.append(h.A(), kv.key_ptr.*) catch {};
+            }
             std.mem.sort([]const u8, names.items, {}, mo_str_less);
+            var rest: std.ArrayList([]const u8) = .empty;
             var has_test = false;
             for (names.items) |nm| {
                 if (std.mem.eql(u8, nm, "test")) has_test = true;
             }
-            if (has_test) feature_order.array.append(h.vstr("test")) catch {};
+            if (has_test) rest.append(h.A(), "test") catch {};
             for (names.items) |nm| {
-                if (!std.mem.eql(u8, nm, "test")) feature_order.array.append(h.vstr(nm)) catch {};
+                if (!std.mem.eql(u8, nm, "test")) rest.append(h.A(), nm) catch {};
             }
+            // Station's transport wrap sits just outside the base transport, so a
+            // map-form activation hoists it to just after test, or first.
+            var si: ?usize = null;
+            for (rest.items, 0..) |nm, i| {
+                if (std.mem.eql(u8, nm, "station")) si = i;
+            }
+            if (si) |i| {
+                _ = rest.orderedRemove(i);
+                rest.insert(h.A(), if (has_test) 1 else 0, "station") catch {};
+            }
+            for (rest.items) |nm| feature_order.array.append(h.vstr(nm)) catch {};
         }
     }
 
     h.setp(opts, "__derived__", h.jo(&.{
-        .{ "clean", cleancfg },
         .{ "featureorder", feature_order },
     }));
+
+    // Beside the options, not in them: options_map hands them to callers.
+    ctx.cleancfg = cleancfg;
 
     // Again over the merged result: the config's own defaults can carry one.
     clean_add_sensitive_cfg(cleancfg, mo_without(opts, &.{ "clean", "__derived__" }));
@@ -1034,6 +1088,31 @@ fn unfilled_params(ctx: *Context, point: Value) [][]const u8 {
             if (h.is_noval(param_value(ctx, point, name))) missing.append(h.A(), name) catch {};
         }
     }
+    return missing.toOwnedSlice(h.A()) catch &.{};
+}
+
+// The fields the action's points' select.exist lists that neither the call
+// nor the entity holds, each named once; null when no point declares it.
+fn absent_fields(points: Value, plen: i64, action: Value, reqselector: Value, selector: Value) ?[][]const u8 {
+    var missing: std.ArrayList([]const u8) = .empty;
+    var acting = false;
+    var i: i64 = 0;
+    while (i < plen) : (i += 1) {
+        const select = h.to_map(h.getp(h.get_elem(points, h.vnum(i), h.vnull()), "select"));
+        if (!h.veq(action, h.getp(select, "$action"))) continue;
+        acting = true;
+        const exist = h.getp(select, "exist");
+        if (exist != .array) continue;
+        for (exist.array.data.items) |ek| {
+            if (ek != .string) continue;
+            const key = ek.string;
+            if (!h.is_noval(h.getp(reqselector, key)) or !h.is_noval(h.getp(selector, key))) continue;
+            var seen = false;
+            for (missing.items) |m| seen = seen or std.mem.eql(u8, m, key);
+            if (!seen) missing.append(h.A(), key) catch {};
+        }
+    }
+    if (!acting) return null;
     return missing.toOwnedSlice(h.A()) catch &.{};
 }
 
@@ -1143,6 +1222,10 @@ fn select_point(ctx: *Context) E!Value {
             // point itself.
             const unmatched_action = h.getp(reqselector, "$action");
             if (!h.is_noval(unmatched_action)) {
+                if (absent_fields(points, plen, unmatched_action, reqselector, selector)) |absent| {
+                    const missing = std.mem.join(h.A(), ", ", absent) catch "";
+                    return ctx.fail("point_no_match", fmt("Operation \"{s}\" action \"{s}\" has no endpoint whose required fields are all given (missing: {s}).", .{ op.name, h.stringify(unmatched_action), missing }));
+                }
                 return ctx.fail("point_action_invalid", fmt("Operation \"{s}\" action \"{s}\" is not valid.", .{ op.name, h.stringify(unmatched_action) }));
             }
 
@@ -1232,6 +1315,24 @@ pub fn make_spec_util(ctx: *Context) E!*Spec {
     spec.params = prepare_params_util(ctx);
     spec.query = prepare_query_util(ctx);
     spec.headers = prepare_headers_util(ctx);
+
+    // A call's accept names one declared response type, and wins over the client's.
+    if (ctx.ctrl.accept) |want| {
+        const accept = chosen_media(point, want) orelse {
+            const declared = std.mem.join(h.A(), ", ", declared_media(point)) catch "";
+            return ctx.fail("spec_accept_undeclared", fmt("Accept \"{s}\" is not a response type operation \"{s}\" declares (declared: {s}).", .{ want, ctx.op.name, if (declared.len == 0) "none" else declared }));
+        };
+        if (spec.headers == .object) {
+            while (true) {
+                var kit = spec.headers.object.iterator();
+                const found: ?[]const u8 = while (kit.next()) |kv| {
+                    if (std.ascii.eqlIgnoreCase(kv.key_ptr.*, "accept")) break kv.key_ptr.*;
+                } else null;
+                _ = spec.headers.object.fetchOrderedRemove(found orelse break);
+            }
+        }
+        h.setp(spec.headers, "accept", h.vstr(accept));
+    }
 
     const kind: []const u8 = switch (h.getp(point, "kind")) {
         .string => |s| s,
@@ -1370,6 +1471,7 @@ pub fn make_fetch_def_util(ctx: *Context) E!Value {
     h.setp(fetchdef, "url", h.vstr(url));
     h.setp(fetchdef, "method", h.vstr(spec.method));
     h.setp(fetchdef, "headers", spec.headers);
+    if (ctx.ctrl.signal == .function) h.setp(fetchdef, "signal", ctx.ctrl.signal);
 
     // The context's transfer record, named so a transport can tell a file
     // transfer from a record request.
@@ -1482,7 +1584,7 @@ pub fn make_request_util(ctx: *Context) E!*Response {
     spec.step = "prerequest";
 
     const url = h.get_str(fetchdef, "url") orelse "";
-    const fetched = ctx.util().fetch(ctx, url, fetchdef);
+    const fetched = if (c.cancelled()) ctx.fail("request_aborted", "request aborted") else ctx.util().fetch(ctx, url, fetchdef);
 
     var out_resp: *Response = response;
     if (fetched) |fv| {
@@ -1500,6 +1602,9 @@ pub fn make_request_util(ctx: *Context) E!*Response {
         }
     } else |_| {
         response.err = ctx.take_err();
+        // A request that failed once its signal cancelled failed because of
+        // it, whatever the transport returned for it.
+        if (c.cancelled()) response.err = ctx.make_error("request_aborted", "request aborted");
         out_resp = response;
     }
 
@@ -1721,6 +1826,29 @@ pub fn is_json_media(media: []const u8) bool {
 
 fn media_text(v: Value) ?[]const u8 {
     return if (v == .string and v.string.len != 0) v.string else null;
+}
+
+// Every response type a point declares, in model order.
+pub fn declared_media(point: Value) [][]const u8 {
+    const res = h.getp(point, "response");
+    var medias: std.ArrayList([]const u8) = .empty;
+    if (media_text(h.getp(res, "media"))) |m| medias.append(h.A(), m) catch {};
+    const alts = h.getp(res, "alternatives");
+    if (alts == .array) {
+        for (alts.array.data.items) |alt| {
+            if (media_text(h.getp(alt, "media"))) |m| medias.append(h.A(), m) catch {};
+        }
+    }
+    return medias.toOwnedSlice(h.A()) catch &.{};
+}
+
+// The declared type a call names with ctrl.accept, in its declared spelling.
+pub fn chosen_media(point: Value, accept: []const u8) ?[]const u8 {
+    const want = std.mem.trim(u8, accept, " \t");
+    for (declared_media(point)) |m| {
+        if (std.ascii.eqlIgnoreCase(m, want)) return m;
+    }
+    return null;
 }
 
 // The declared JSON type alone, else every declared type in the model's
@@ -2346,6 +2474,7 @@ pub fn result_body_util(ctx: *Context) ?*SdkResult {
             if (json == .function and !h.is_noval(body)) {
                 res.body = h.call_json(json);
             }
+            if (body == .string) res.text = body;
             if (resp.unreadable) {
                 const sent: Value = if (ctx.spec) |sp| sp.headers else h.vnull();
                 res.err = unreadable_body(ctx, res.status, res.headers, body, sent, res.err);
@@ -2600,7 +2729,7 @@ pub fn fetcher_util(ctx: *Context, fullurl: []const u8, fetchdef: Value) E!Value
 
 // A GET-only live run refuses any other method before it is sent. The error
 // names the path alone: the query can carry a credential.
-fn getonly_refusal(fullurl: []const u8, fetchdef: Value) ?[]const u8 {
+pub fn getonly_refusal(fullurl: []const u8, fetchdef: Value) ?[]const u8 {
     const environ = mem.threaded().environ.process_environ;
     const flag = environ.getAlloc(h.A(), "VOXGIG_GETONLY_GUARD") catch return null;
     if (!std.mem.eql(u8, flag, "TRUE")) return null;
@@ -2624,6 +2753,7 @@ fn default_http_fetch(ctx: *Context, fullurl: []const u8, fetchdef: Value) E!Val
     // Live HTTP transport. The generated test suite runs entirely against the
     // offline mock (the `test` feature), so this path is not exercised by
     // tests; a real deployment injects `system.fetch`. A std.http.Client
-    // implementation can be wired here.
+    // implementation can be wired here. Until then nothing here can honour
+    // the tls option: the options carry it, and a supplied fetch reads it there.
     return ctx.fail("fetch_transport", fmt("live transport unavailable (URL was: \"{s}\")", .{fullurl}));
 }

@@ -64,27 +64,46 @@ public class ProjectNameSDK
         var featureOrder = global::Voxgig.Struct.StructUtils.GetPath(_options,
             global::Voxgig.Struct.StructUtils.Jt("__derived__", "featureorder")) as List<object?>
             ?? new List<object?>();
+        bool Active(string fname)
+        {
+            var fopts = global::ProjectNameSdk.Helpers.ToMapAny(global::Voxgig.Struct.StructUtils.GetProp(featureOpts, fname));
+            return fopts != null && fopts.TryGetValue("active", out var active) && active is bool ab && ab;
+        }
+        var extend = (global::Voxgig.Struct.StructUtils.GetProp(_options, "extend") as List<object?>)
+            ?.OfType<BaseFeature>().ToList() ?? new List<BaseFeature>();
+        var placed = new List<BaseFeature>();
         foreach (var fnameObj in featureOrder)
         {
             var fname = fnameObj as string ?? "";
-            var fopts = global::ProjectNameSdk.Helpers.ToMapAny(global::Voxgig.Struct.StructUtils.GetProp(featureOpts, fname));
-            if (fopts != null &&
-                fopts.TryGetValue("active", out var active) &&
-                active is bool ab && ab)
+            if (!Active(fname))
             {
-                _utility.FeatureAdd(_rootctx, global::ProjectNameSdk.SdkConfig.MakeFeature(fname));
+                continue;
             }
+            var gen = global::ProjectNameSdk.SdkConfig.MakeFeature(fname);
+            // An active name with no generated class is legal when an
+            // extend-supplied instance carries that name (station's adopt
+            // path): the instance takes the slot the order gives its name.
+            var carried = gen.GetName() == fname ? null : extend.FirstOrDefault(f => f.GetName() == fname);
+            if (carried != null)
+            {
+                placed.Add(carried);
+                _utility.FeatureAdd(_rootctx, carried);
+                continue;
+            }
+            _utility.FeatureAdd(_rootctx, gen);
         }
 
-        // Add extension features.
-        if (global::Voxgig.Struct.StructUtils.GetProp(_options, "extend") is List<object?> extList)
+        // An extend feature is active by its option, else by its own flag.
+        bool ExtActive(BaseFeature feat)
         {
-            foreach (var f in extList)
+            var fopts = global::ProjectNameSdk.Helpers.ToMapAny(global::Voxgig.Struct.StructUtils.GetProp(featureOpts, feat.GetName()));
+            return fopts != null && fopts.TryGetValue("active", out var fa) && fa is bool fab ? fab : feat.GetActive();
+        }
+        foreach (var feat in extend)
+        {
+            if (!placed.Any(p => ReferenceEquals(p, feat)) && ExtActive(feat))
             {
-                if (f is BaseFeature feat)
-                {
-                    _utility.FeatureAdd(_rootctx, feat);
-                }
+                _utility.FeatureAdd(_rootctx, feat);
             }
         }
 

@@ -26,7 +26,6 @@ import java.util.Base64
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.stream.Stream
 import java.util.zip.GZIPOutputStream
@@ -478,10 +477,9 @@ class BinaryTest {
       add("a cancelled save leaves no partial file") {
         fault = "stall"
         val dir = tmpdir()
-        val cancelled = AtomicBoolean(false)
+        val signal = java.util.concurrent.CompletableFuture<Any?>()
         val h = H(client(), slot)
-        val signal: () -> Boolean = { cancelled.get() }
-        val progress: (Map<String, Any?>) -> Unit = { cancelled.set(true) }
+        val progress: (Map<String, Any?>) -> Unit = { signal.cancel(true) }
         val err = refused {
           h.save(dir.resolve("x.bin"), null, linkedMapOf("signal" to signal, "progress" to progress))
         }

@@ -64,7 +64,9 @@ class ProjectNameNetsimFeature extends ProjectNameBaseFeature
 
         // Total outage: every call fails at the transport level.
         if (($opts['offline'] ?? null) === true) {
-            $this->_sleep($this->_pick_latency());
+            if ($this->_sleep($this->_pick_latency(), $fetchdef)) {
+                return [null, $this->_aborted($ctx)];
+            }
             $applied['offline'] = true;
             $this->_track($ctx, $applied);
             return [null, $ctx->make_error('netsim_offline',
@@ -73,7 +75,9 @@ class ProjectNameNetsimFeature extends ProjectNameBaseFeature
 
         // Connection-level errors for the first N calls (e.g. ECONNRESET).
         if ($call <= (int)($opts['errorTimes'] ?? 0)) {
-            $this->_sleep($this->_pick_latency());
+            if ($this->_sleep($this->_pick_latency(), $fetchdef)) {
+                return [null, $this->_aborted($ctx)];
+            }
             $applied['error'] = true;
             $this->_track($ctx, $applied);
             return [null, $ctx->make_error('netsim_conn',
@@ -82,7 +86,9 @@ class ProjectNameNetsimFeature extends ProjectNameBaseFeature
 
         // Rate-limit responses (HTTP 429 + Retry-After) for the first N calls.
         if ($call <= (int)($opts['rateLimitTimes'] ?? 0)) {
-            $this->_sleep($this->_pick_latency());
+            if ($this->_sleep($this->_pick_latency(), $fetchdef)) {
+                return [null, $this->_aborted($ctx)];
+            }
             $applied['rateLimited'] = true;
             $this->_track($ctx, $applied);
             $retry_after = $opts['retryAfter'] ?? 0;
@@ -101,7 +107,9 @@ class ProjectNameNetsimFeature extends ProjectNameBaseFeature
         $fail_rate = is_numeric($opts['failRate'] ?? null) ? (float)$opts['failRate'] : 0.0;
         $fail_by_rate = $fail_rate > 0 && $this->_rand() < $fail_rate;
         if ($fail_by_count || $fail_by_every || $fail_by_rate) {
-            $this->_sleep($this->_pick_latency());
+            if ($this->_sleep($this->_pick_latency(), $fetchdef)) {
+                return [null, $this->_aborted($ctx)];
+            }
             $applied['failStatus'] = $fail_status;
             $this->_track($ctx, $applied);
             return $this->_respond($fail_status, null, ['statusText' => 'Simulated Failure']);
@@ -111,7 +119,9 @@ class ProjectNameNetsimFeature extends ProjectNameBaseFeature
         $latency = $this->_pick_latency();
         $applied['latency'] = $latency;
         $this->_track($ctx, $applied);
-        $this->_sleep($latency);
+        if ($this->_sleep($latency, $fetchdef)) {
+            return [null, $this->_aborted($ctx)];
+        }
         return $inner($ctx, $url, $fetchdef);
     }
 
@@ -136,17 +146,9 @@ class ProjectNameNetsimFeature extends ProjectNameBaseFeature
         return (float)($min + (int)floor($this->_rand() * ($max - $min)));
     }
 
-    private function _sleep(mixed $ms): void
+    private function _sleep(mixed $ms, array $fetchdef): bool
     {
-        if (!is_numeric($ms) || $ms <= 0) {
-            return;
-        }
-        $sleep = $this->options['sleep'] ?? null;
-        if (is_callable($sleep)) {
-            $sleep($ms);
-            return;
-        }
-        usleep((int)($ms * 1000));
+        return $this->_wait($ms, $this->options['sleep'] ?? null, $fetchdef);
     }
 
     // Deterministic 0..1 pseudo-random via a linear congruential generator.

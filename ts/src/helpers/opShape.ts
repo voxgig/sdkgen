@@ -416,7 +416,16 @@ function fieldInOp(field: any, opname: string): boolean {
 }
 
 
-function fieldOptional(field: any, opname: string): boolean {
+// Any route of the op takes the param, as an op with no route is taken to.
+function opHasParam(op: any, name: string): boolean {
+  const points: any[] = op && op.points ? each(op.points) : []
+  return 0 === points.length || points.some((pt: any) =>
+    [...(pt?.g?.params ? each(pt.g.params) : []), ...(pt?.g?.query ? each(pt.g.query) : [])]
+      .some((p: any) => p && name === p.n))
+}
+
+
+function fieldOptional(field: any, opname: string, op: any): boolean {
   switch (opname) {
     case 'create': {
       const req = field.op?.[opname]?.req
@@ -427,7 +436,7 @@ function fieldOptional(field: any, opname: string): boolean {
       return true
     case 'load':
     case 'remove':
-      return 'id' !== field.n
+      return 'id' !== field.n || !opHasParam(op, 'id')
     case 'list':
     default:
       return true
@@ -500,7 +509,7 @@ function opRequestShape(ent: any, opname: string):
       .map((f: any) => ({
         name: f.n,
         type: f.t,
-        optional: fieldOptional(f, opname),
+        optional: fieldOptional(f, opname, op),
       })),
     undeclared)
 

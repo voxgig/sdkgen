@@ -1,6 +1,7 @@
 import type { Context, FeatureOptions } from '../../types'
 
 import { BaseFeature } from '../base/BaseFeature'
+import { fetcher, getOnlyRefusal } from '../../utility/FetcherUtility'
 import { Sekreto, envkey } from './sekreto'
 // The plugin DEFINITIONS the model selected for this feature, emitted by
 // Config generically from the catalogue's active `plugin.def` entries.
@@ -54,6 +55,7 @@ class SecretsFeature extends BaseFeature {
   _exchange: any = null
   _refresh?: string
   _buying?: Promise<string>
+  _cred?: string
 
 
   init(ctx: Context, fopts: FeatureOptions): void {
@@ -107,6 +109,9 @@ class SecretsFeature extends BaseFeature {
       providers,
       plugins: FEATURE_PLUGINS[this.name] || [],
       cache: this._cache,
+      // A vault provider's own requests meet the GET-only guard too.
+      refuse: (method: string, url: string) =>
+        getOnlyRefusal(this._client._rootctx, url, { method }),
     })
 
     ;(client as any)._secrets = this
@@ -125,6 +130,12 @@ class SecretsFeature extends BaseFeature {
 
   sekreto(): any {
     return this._sekreto
+  }
+
+
+  // prepareAuth places this, so the options keep only what the caller set.
+  credential(): string | undefined {
+    return this._cred
   }
 
 
@@ -180,12 +191,8 @@ class SecretsFeature extends BaseFeature {
     this._register(found)
 
     if (null == this._exchange) {
-      if (undefined !== found) {
-        // The same live-mutation seam TestFeature uses for the transport:
-        // prepareAuth reads client.options() (a clone of _options), so the
-        // resolved value lands where the sync auth path already looks.
-        this._client._options.apikey = found
-      }
+      // A miss after a hit, with caching off, withdraws the credential.
+      this._cred = found
       return undefined !== found
     }
 
@@ -195,15 +202,15 @@ class SecretsFeature extends BaseFeature {
     // what gets to say whether it does.
     this._refresh = undefined === found ? undefined : String(found)
 
-    const apikey = this._client._options.apikey
-    if ('string' === typeof apikey && '' !== apikey) {
-      // A starting access token was supplied. Spend it: if it is stale the
-      // API answers 401 and the transport wrapper buys another, which is
-      // the same path expiry takes anyway.
+    if (null != this._cred && '' !== this._cred) {
       return true
     }
 
-    this._client._options.apikey = await this._buy()
+    const apikey = this._client._options.apikey
+
+    // A starting access token is spent before one is bought: if it is stale
+    // the API answers 401 and the transport wrapper buys another.
+    this._cred = 'string' === typeof apikey && '' !== apikey ? apikey : await this._buy()
 
     return true
   }
@@ -261,9 +268,20 @@ class SecretsFeature extends BaseFeature {
       body: JSON.stringify({ [x.request]: this._refresh }),
       // Never followed by the client: a redirect would carry the refresh token on.
       redirect: 'manual',
+      // Its own bound: the timeout feature's wrapper is above it.
+      signal: AbortSignal.timeout(30000),
     }
 
-    let res = await fetch(url, fetchdef)
+    // The SDK transport beneath every wrapper; its GET-only refusal fails the op.
+    const send = async (at: string) => {
+      const sent: any = await fetcher(this._client._rootctx, at, fetchdef)
+      if (sent instanceof Error) {
+        throw sent
+      }
+      return sent
+    }
+
+    let res = await send(url)
 
     // By option alone, and only while the exchange stays on its own origin.
     let at = url
@@ -273,7 +291,7 @@ class SecretsFeature extends BaseFeature {
         break
       }
       at = next
-      res = await fetch(at, fetchdef)
+      res = await send(at)
     }
 
     const status = null == res ? 0 : res.status
@@ -310,7 +328,7 @@ class SecretsFeature extends BaseFeature {
     let attempt = 0
 
     for (; ;) {
-      const used = this._client._options.apikey
+      const used = this._cred
 
       const res = await inner(ctx, url, fetchdef)
 
@@ -318,7 +336,7 @@ class SecretsFeature extends BaseFeature {
         return res
       }
 
-      const current = this._client._options.apikey
+      const current = this._cred
       let token: string
 
       if ('string' === typeof current && '' !== current && current !== used) {
@@ -335,7 +353,7 @@ class SecretsFeature extends BaseFeature {
           return res
         }
 
-        this._client._options.apikey = token
+        this._cred = token
       }
 
       this._reauth(fetchdef, token)

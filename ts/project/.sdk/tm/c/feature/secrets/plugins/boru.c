@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (c/plugins/boru.c)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (c/plugins/boru.c)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 /* A boru vault, through its CLI or over its wire protocol.
  *
@@ -25,6 +25,7 @@ typedef struct {
   const char *token;
   const char *mount;
   char *described;
+  sek_refuse refuse;
 } borudata;
 
 /* Does this boru failure mean "no such secret" rather than "I could not
@@ -55,7 +56,7 @@ static sek_err boru_wire(borudata *data, const char *name, char **out) {
   headers = sek_map_new(pool);
   sek_map_set(headers, "X-Vault-Token", sek_orempty(data->token));
 
-  err = sek_fetchjson(pool, "GET", url, headers, NULL, &res);
+  err = sek_fetchjson(pool, "GET", url, headers, NULL, &data->refuse, &res);
   if (NULL != err) {
     return err;
   }
@@ -138,6 +139,7 @@ static const char *boru_describe(sek_provider *self) {
 static sek_err boru_make(sek_pool *pool, const sek_spec *spec, sek_provider **out) {
   borudata *data = (borudata *)sek_alloc(pool, sizeof(borudata));
   data->pool = pool;
+  data->refuse = spec->refuse;
   data->command = sek_own(pool, sek_empty(spec->command) ? "boru" : spec->command);
   data->namespace_ = sek_own(pool, spec->namespace_);
   data->home = sek_own(pool, spec->home);

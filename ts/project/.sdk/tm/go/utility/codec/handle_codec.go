@@ -208,7 +208,7 @@ func (h *BinaryHandle) run(gctx context.Context, opname string, args map[string]
 	}
 	withTransfer["transfer"] = transfer
 	if nil != gctx {
-		withTransfer["context"] = gctx
+		withTransfer["signal"] = gctx
 	}
 	return core.RunBinaryOp(h.entity, opname, args, withTransfer)
 }

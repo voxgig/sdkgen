@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 import math
+import threading
 import time
 
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
@@ -24,6 +25,7 @@ class ProjectNameRatelimitFeature(ProjectNameBaseFeature):
         self.options = {}
         self.tokens = 0
         self.last = 0
+        self._lock = threading.Lock()
 
     def init(self, ctx, options):
         self.client = ctx.client
@@ -46,32 +48,28 @@ class ProjectNameRatelimitFeature(ProjectNameBaseFeature):
         inner = utility.fetcher
 
         def ratelimit_fetcher(fctx, fullurl, fetchdef):
-            self._acquire(fctx)
+            if self._acquire(fctx, fetchdef):
+                return None, self._aborted(fctx)
             return inner(fctx, fullurl, fetchdef)
 
         utility.fetcher = ratelimit_fetcher
 
-    def _acquire(self, ctx):
+    def _acquire(self, ctx, fetchdef=None):
         rate = self.options.get("rate") or 5
         burst = rate if self.options.get("burst") is None else self.options.get("burst")
 
-        # Refill according to elapsed time.
-        now = self._now()
-        elapsed = now - self.last
-        self.last = now
-        self.tokens = min(burst, self.tokens + (elapsed / 1000.0) * rate)
-
-        if self.tokens >= 1:
-            self.tokens -= 1
-            return
-
-        # Not enough tokens: wait for one to accrue, then consume it.
-        needed = 1 - self.tokens
-        wait_ms = int(math.ceil((needed / rate) * 1000))
-        self._track(ctx, wait_ms)
-        self._sleep(wait_ms)
-        self.last = self._now()
-        self.tokens = 0
+        # Refill, then reserve this call's token before any wait: a negative
+        # count is the calls already queued, so overlapping calls pace in turn.
+        with self._lock:
+            now = self._now()
+            elapsed = now - self.last
+            self.last = now
+            self.tokens = min(burst, self.tokens + (elapsed / 1000.0) * rate) - 1
+            if self.tokens >= 0:
+                return False
+            wait_ms = int(math.ceil((-self.tokens / rate) * 1000))
+            self._track(ctx, wait_ms)
+        return self._sleep(wait_ms, fetchdef)
 
     def _now(self):
         now = self.options.get("now")
@@ -79,14 +77,9 @@ class ProjectNameRatelimitFeature(ProjectNameBaseFeature):
             return now()
         return time.time() * 1000
 
-    def _sleep(self, ms):
-        if ms is None or ms <= 0:
-            return
-        sleep = self.options.get("sleep")
-        if callable(sleep):
-            sleep(ms)
-            return
-        time.sleep(ms / 1000.0)
+    def _sleep(self, ms, fetchdef=None):
+        signal = fetchdef.get("signal") if isinstance(fetchdef, dict) else None
+        return self._wait(ms, self.options.get("sleep"), signal)
 
     def _track(self, ctx, wait_ms):
         client = self.client

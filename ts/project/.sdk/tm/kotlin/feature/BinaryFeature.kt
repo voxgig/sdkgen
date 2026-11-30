@@ -504,7 +504,7 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
     val hasher = expect.digest?.let { (this.plugins["digest"] as Digests).hasher(it.first) }
     val body = bodyOf(response)
     val tick = transfer["tick"] as Tick
-    val signal = ctx.ctrl.signal
+    val ctrl = ctx.ctrl
     transfer["attempt"] = (transfer["attempt"] as Number).toInt() + 1
     transfer["count"] = 0L
 
@@ -538,7 +538,7 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
         }
         hasher?.update(buf, off, n)
         tick(false)
-        if (signal != null && signal()) {
+        if (ctrl.cancelled) {
           fail(ctx.makeError("request_aborted", "The request was cancelled."))
         }
         return n

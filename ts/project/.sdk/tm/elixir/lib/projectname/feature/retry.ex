@@ -49,13 +49,16 @@ defmodule ProjectName.Feature.Retry do
         e -> {nil, nil, e}
       end
 
-    if not retryable(opts, res, err, raised) or attempt >= retries do
+    if F.aborted?(fetchdef) or not retryable(opts, res, err, raised) or attempt >= retries do
       if raised != nil, do: raise(raised), else: {res, err}
     else
       wait = backoff(opts, res, attempt, min_delay, max_delay, factor)
       track(f, ctx, attempt + 1, res, err, raised, wait)
-      F.sleep(f, wait)
-      loop(f, ctx, url, fetchdef, inner, opts, retries, min_delay, max_delay, factor, attempt + 1)
+      if F.wait(f, wait, fetchdef) do
+        F.aborted(ctx)
+      else
+        loop(f, ctx, url, fetchdef, inner, opts, retries, min_delay, max_delay, factor, attempt + 1)
+      end
     end
   end
 
@@ -69,7 +72,12 @@ defmodule ProjectName.Feature.Retry do
         if not is_number(status) or is_boolean(status) do
           false
         else
-          statuses = H.or_(S.getprop(opts, "statuses"), S.jt(@statuses))
+          statuses =
+            case S.getprop(opts, "statuses") do
+              nil -> S.jt(@statuses)
+              given -> given
+            end
+
           Enum.member?(struct_list(statuses), trunc(status))
         end
     end
@@ -107,15 +115,34 @@ defmodule ProjectName.Feature.Retry do
       else
         val = F.header_get(headers, "retry-after")
 
-        cond do
-          val == nil -> nil
-          true ->
-            case Float.parse(to_string(val)) do
-              {n, _} -> n * 1000
-              :error -> nil
-            end
-        end
+        if val == nil, do: nil, else: retry_after_ms(to_string(val), System.system_time(:millisecond))
       end
+    end
+  end
+
+  @months ~w(Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec)
+
+  @imf_fixdate ~r/\A(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), (\d{2}) ([A-Z][a-z]{2}) (\d{4}) (\d{2}):(\d{2}):(\d{2}) GMT\z/
+
+  # RFC 9110 Retry-After: delay-seconds or an IMF-fixdate, else nil.
+  def retry_after_ms(value, now) do
+    s = String.replace(value, ~r/\A[ \t]+|[ \t]+\z/, "")
+
+    cond do
+      s =~ ~r/\A[0-9]+\z/ ->
+        String.to_integer(s) * 1000
+
+      true ->
+        with [_, day, mon, year, hour, minute, sec] <- Regex.run(@imf_fixdate, s),
+             mi when mi != nil <- Enum.find_index(@months, &(&1 == mon)),
+             [d, y, hh, mm, ss] = Enum.map([day, year, hour, minute, sec], &String.to_integer/1),
+             true <- d >= 1 and d <= 31 and hh <= 23 and mm <= 59 and ss <= 60,
+             {:ok, date} <- Date.new(y, mi + 1, d) do
+          at = (Date.diff(date, ~D[1970-01-01]) * 86_400 + hh * 3600 + mm * 60 + ss) * 1000
+          max(0, at - now)
+        else
+          _ -> nil
+        end
     end
   end
 

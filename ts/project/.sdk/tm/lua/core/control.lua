@@ -17,8 +17,16 @@ function Control.new(opts)
   self.transfer = opts.transfer
   -- Called as a binary transfer moves, at most every 100 ms and once at the end.
   self.progress = opts.progress
+  -- Cancels the request: a function of no arguments, true once cancelled.
   self.signal = opts.signal
+  -- One of the point's declared response types, sent as Accept.
+  self.accept = opts.accept
   return self
+end
+
+
+function Control.cancelled(signal)
+  return type(signal) == "function" and signal() == true
 end
 
 

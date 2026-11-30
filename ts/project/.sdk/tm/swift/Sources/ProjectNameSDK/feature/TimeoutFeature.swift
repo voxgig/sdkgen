@@ -79,7 +79,10 @@ public final class TimeoutFeature: BaseFeature {
     }
 
     let remaining = max(Int64(0), Int64(msLimit) - (now() - start))
-    if sem.wait(timeout: .now() + .milliseconds(Int(remaining))) == .timedOut {
+    if waitOrCancel(sem, remaining, fetchdef) {
+      throw ctx.makeError("request_aborted", "request aborted")
+    }
+    if Int64.max == box.arrived {
       throw timeout(ctx, msLimit)
     }
     if Int64(msLimit) < box.arrived - start {
@@ -91,6 +94,23 @@ public final class TimeoutFeature: BaseFeature {
       throw err
     }
     return box.result
+  }
+
+  // Waits for the worker up to ms, or until the caller cancels; true when
+  // the caller did.
+  private func waitOrCancel(_ sem: DispatchSemaphore, _ ms: Int64, _ fetchdef: VMap) -> Bool {
+    guard let signal = fsignal(fetchdef) else {
+      _ = sem.wait(timeout: .now() + .milliseconds(Int(ms)))
+      return false
+    }
+    let end = DispatchTime.now() + .milliseconds(Int(ms))
+    while DispatchTime.now() < end {
+      if signal() { return true }
+      if sem.wait(timeout: Swift.min(end, .now() + .milliseconds(10))) == .success {
+        return false
+      }
+    }
+    return signal()
   }
 
   private func timeout(_ ctx: Context, _ msLimit: Int) -> Error {

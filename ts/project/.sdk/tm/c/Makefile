@@ -269,7 +269,7 @@ clean:
 	rm -rf build/plain $(TLS_STAMP)
 
 # C has no central registry — publishing IS the git tag.
-VERSION := $(shell cat VERSION 2>/dev/null || echo 0.0.1)
+VERSION = $(shell cat VERSION 2>/dev/null || echo 0.0.1)
 TAG := RELEASETAG
 publish:
 	@echo "C target: $(if $(TAG),tag-only publish ($(TAG)),no release tag); no registry."

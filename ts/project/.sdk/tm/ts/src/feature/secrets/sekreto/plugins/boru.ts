@@ -1,10 +1,10 @@
-// VENDORED: @voxgig/sekreto 0.3.0 (typescript/plugins/boru.ts)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto 0.3.1 (typescript/plugins/boru.ts)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 /* Copyright (c) 2025 Voxgig Ltd, MIT License */
 
 import {
-  ProviderSpec, Provider, SekretoError, checkname, nodemod, providerplugin,
+  ProviderSpec, Provider, Refuse, SekretoError, checkname, nodemod, providerplugin,
 } from '../provider/support'
 import { checkaddr } from '../provider/addr'
 import { fetchjson } from './httpjson'
@@ -16,6 +16,7 @@ export function boruprovider(options?: {
   addr?: string
   token?: string
   mount?: string
+  refuse?: Refuse
 }): Provider {
   const opts = options || {}
   const command = opts.command || 'boru'
@@ -32,7 +33,8 @@ export function boruprovider(options?: {
         const alias = opts.namespace ? opts.namespace + '/' + name : name
         const url = addr + '/v1/' + mount + '/data/' + alias
 
-        const res = await fetchjson('GET', url, { 'X-Vault-Token': opts.token || '' })
+        const res = await fetchjson(
+          'GET', url, { 'X-Vault-Token': opts.token || '' }, undefined, opts.refuse)
 
         if (404 === res.status) {
           return undefined
@@ -102,5 +104,6 @@ export const boru = providerplugin('boru', (spec: ProviderSpec) =>
     addr: spec.addr,
     token: spec.token,
     mount: spec.mount,
+    refuse: spec.refuse,
   }),
 )

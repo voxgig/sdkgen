@@ -38,7 +38,7 @@ class RetryFeature extends BaseFeature("retry", "0.0.1", true) {
       try res = inner(ctx, url, def0)
       catch { case e: RuntimeException => err = e }
 
-      if (!retryable(res, err) || attempt >= max) {
+      if (FeatureOptions.fcancelled(fetchdef) || !retryable(res, err) || attempt >= max) {
         if (err != null) throw err
         return res
       }
@@ -60,7 +60,7 @@ class RetryFeature extends BaseFeature("retry", "0.0.1", true) {
 
       val wait = backoff(res, attempt, minDelay, maxDelay, factor)
       track(attempt + 1, res, err, wait)
-      sleep(wait)
+      sleep(ctx, fetchdef, wait)
       attempt += 1
     }
     null
@@ -104,17 +104,13 @@ class RetryFeature extends BaseFeature("retry", "0.0.1", true) {
     Math.min(wait, maxDelay)
   }
 
-  private def retryAfter(res: Object): Int = {
-    val v = FeatureOptions.fresHeader(res, "retry-after")
-    if ("" == v) return -1
-    val seconds = FeatureOptions.fparseInt(v, -1)
-    if (seconds < 0) return -1
-    seconds * 1000
-  }
+  private def retryAfter(res: Object): Int =
+    RetryFeature.retryAfterMs(FeatureOptions.fresHeader(res, "retry-after"), System.currentTimeMillis())
 
-  private def sleep(ms: Int): Unit = {
-    if (ms <= 0) return
-    FeatureOptions.foptSleep(this.options).accept(ms)
+  private def sleep(ctx: Context, fetchdef: JMap[String, Object], ms: Int): Unit = {
+    if (FeatureOptions.fwait(this.options, fetchdef, ms)) {
+      throw ctx.makeError("request_aborted", "request aborted")
+    }
   }
 
   private def track(attempt: Int, res: Object, err: RuntimeException, wait: Int): Unit = {
@@ -126,5 +122,32 @@ class RetryFeature extends BaseFeature("retry", "0.0.1", true) {
     if (status >= 0) entry.put("status", java.lang.Integer.valueOf(status))
     if (err != null) entry.put("error", err.getMessage)
     this.retries.add(entry)
+  }
+}
+
+
+object RetryFeature {
+  private val Months = "JanFebMarAprMayJunJulAugSepOctNovDec"
+
+  private val ImfFixdate =
+    "(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), ([0-9]{2}) ([A-Z][a-z]{2}) ([0-9]{4}) ([0-9]{2}):([0-9]{2}):([0-9]{2}) GMT".r
+
+  // RFC 9110 Retry-After: delay-seconds or an IMF-fixdate, else -1.
+  def retryAfterMs(value: String, now: Long): Int = {
+    val s = value.replaceAll("^[ \\t]+|[ \\t]+$", "")
+    if (s.nonEmpty && s.forall(c => c >= '0' && c <= '9')) {
+      if (s.length > 6) Int.MaxValue else s.toInt * 1000
+    }
+    else s match {
+      case ImfFixdate(day, mon, year, hour, min, sec) if Months.indexOf(mon) % 3 == 0 =>
+        try {
+          val at = java.time.LocalDateTime.of(year.toInt, Months.indexOf(mon) / 3 + 1, day.toInt,
+            hour.toInt, min.toInt, Math.min(sec.toInt, 59))
+            .toEpochSecond(java.time.ZoneOffset.UTC) * 1000 + (if (sec.toInt > 59) 1000 else 0)
+          Math.min(Int.MaxValue.toLong, Math.max(0L, at - now)).toInt
+        }
+        catch { case _: java.time.DateTimeException => -1 }
+      case _ => -1
+    }
   }
 }

@@ -63,6 +63,19 @@ const build = await SdkGen.makeBuild({ root, def, model, meta })
 await build(model, buildCtx, ctx)   // internally calls sdkgen.generate(...)
 ```
 
+The step writes through the model build's `fs` and honours its `dryrun`, so
+`voxgig-model --dryrun` and `npm run dry-generate` change no file: the
+generated sources are neither written nor pruned. An `fs` or `dryrun` passed
+to `makeBuild` itself takes precedence over the model build's.
+
+`generate` runs the Root once for the files that belong to no target, then
+once per target, writing each target's files before it defines the next, so
+the memory a run needs is that of its largest target rather than the sum. Each
+pass reads the whole model. A pass admits the children of the Root's
+`Project` that are a folder named after its target, or a component given that
+target as `target`; a Root that places its targets anywhere else is generated
+in one pass.
+
 ---
 
 ## Component toolkit
@@ -146,6 +159,11 @@ into the target's directory on every `generate`. The licence is the project's
 MIT text, with the year and the publisher the root `LICENSE` names; the
 version file holds the target's `publish.version`. A template copied at
 `target add` would keep the year and the version of the day it was copied.
+
+`LICENSE_EXCLUDE` and `VERSION_EXCLUDE` go in the `exclude` list of the
+`Main`'s copy of its template tree, so a `LICENSE` or `VERSION` left in a
+project's `.sdk/tm/<target>/` by an older add cannot replace the file these
+components write.
 
 #### `FeatureHook`
 
@@ -283,14 +301,18 @@ type DepEntry = {
 
 ### `stationLibrary(model, targetName) → string | undefined`
 
-The station library package the generated main module soft-requires for
+The station library package the generated main module loads for
 self-registration with [voxgig/station](https://github.com/voxgig/station)
-(station design §6.2 path 1). Defined only when the model carries an
+(station design §6.2 path 1): only when it is installed, except in go,
+which imports it outright. Defined only when the model carries an
 **active** `station` feature (installed via
 `package add @voxgig/sdkgen-station`) that declares an **active** dep for
 `targetName` in its `deps.<target>` block — the same entry `collectDeps`
 flows into the generated manifest, so the manifest dependency and the
 emitted require cannot disagree. `undefined` means: emit no registration.
+Perl is the exception: its station feature carries the library in its own
+source rather than declaring a dep, so a perl main registers whenever that
+feature applies to the target.
 
 ### `buildIdNames(entity, flow) → string[]`
 
@@ -318,6 +340,16 @@ The items as a series: `a`, `a and b`, `a, b, and c`. Each language's quick
 start heads its step over the entity's writes with it, naming only the
 operations the entity has.
 
+### `entityItemsPhrase(name) → string` and `entityListVar(name, lang) → string`
+
+The two forms a document uses for more than one entity, so that no
+generated text appends `s` to an entity name. `entityItemsPhrase('Status')`
+is `the Status items`, for prose such as a comment over a `list` call.
+`entityListVar(itemVar, lang)` names the variable that holds a `list`
+result, from the variable for one of its items: `statusList` in the
+camel-case languages, `status_list` in the snake-case ones and
+`status-list` in Clojure.
+
 ### `directRoute(model) → DirectRoute`
 
 The route a `direct()` or `prepare()` example calls, as `{ path, method,
@@ -325,6 +357,14 @@ param }`: a route with one path parameter that no generated method reaches,
 else an active entity's own, else the placeholder `/api/resource/{id}` when
 the model has neither. Each language's how-to, quick reference, and error
 section call it, so every example names a route the API has.
+
+### `directPoint(entity, opname) → point`
+
+The route an entity's generated direct test calls for `load` or `list`: the
+operation's primary route when examples fill its required parameters, else
+the first route that examples fill, else the primary route. Every target with
+a live direct test calls it, offline and live, so a test never blocks on a
+parameter that another route of the operation does not need.
 
 ### `featureDocs(model, target?) → FeatureDoc[]`
 

@@ -11,7 +11,7 @@ main: kit: feature: clienttrack: {
 
   config: {
     options: {
-      active: false
+      active: *false | boolean
       clientVersion: '0.0.1'
     }
   }

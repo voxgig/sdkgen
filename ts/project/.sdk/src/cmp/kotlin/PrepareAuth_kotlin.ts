@@ -121,6 +121,17 @@ fun prepareAuth(ctx: Context): Spec {
   val headers = spec.headers
   val options = ctx.client!!.optionsMap()
 
+  // A call passing the credential header as an argument its operation
+  // declares sends that value, under the declared or the run-time name.
+  val declared = prepareAuthName(options)
+  val own = callArgs(ctx, "header").filter { it.v != null &&
+      it.wire.lowercase().let { w -> w == HEADER_AUTH.lowercase() || w == declared } }
+  if (own.isNotEmpty()) {
+    // A redirect to another origin drops what the registry knows.
+    own.forEach { ctx.utility!!.cleanAdd(ctx, Struct.stringify(it.v)) }
+    return spec
+  }
+
   // Public APIs that need no auth omit the options.auth block entirely.
   if (options["auth"] == null) {
     headers.remove(HEADER_AUTH)

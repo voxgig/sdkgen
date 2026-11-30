@@ -1,5 +1,5 @@
 
-import { cmp, Content, canonKey, canonScalarKey, entityIdField, pickExampleEntity, safeVarName, exampleVarName, seededList, litPair, matchExampleItems, requestExampleItems } from '@voxgig/sdkgen'
+import { cmp, Content, canonKey, canonScalarKey, entityIdField, pickExampleEntity, safeVarName, exampleVarName, seededList, litPair, matchExampleItems, requestExampleItems, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -59,7 +59,8 @@ const ReadmeTopTest = cmp(function ReadmeTopTest(props: any) {
     // base name — an entity whose lowercased name is a Ruby keyword (e.g.
     // `self`) would otherwise emit uncompilable code. The fixture key is the
     // model name, which the mock looks the entity up by.
-    const eVar = exampleVarName(ename, 'rb') + ('list' === primaryOp ? 's' : '')
+    const one = exampleVarName(ename, 'rb')
+    const eVar = 'list' === primaryOp ? entityListVar(one, 'rb') : one
     Content(`\`\`\`ruby
 # Seed fixture data so offline calls resolve without a live server.
 client = ${model.const.Name}SDK.test({

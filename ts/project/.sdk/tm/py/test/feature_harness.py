@@ -30,17 +30,16 @@ def has_feature(name):
     return isinstance(feature, dict) and feature.get(name) is not None
 
 
-# Client options holding a clean configuration of their own, as make_options
-# builds it, with the given secret values registered and, where given, its
-# own sensitive key names.
-def clean_options(*secrets, keys=None):
+# A clean registry of the client's own, as make_options builds it, with the
+# given secret values registered and, where given, its own sensitive key names.
+def clean_config(*secrets, keys=None):
     cleanopts = dict(OPTSPEC.get("clean") or {})
     if keys is not None:
         cleanopts["keys"] = keys
-    options = {"__derived__": {"clean": make_clean_config(cleanopts)}}
+    cleancfg = make_clean_config(cleanopts)
     for secret in secrets:
-        clean_add_util({"options": options}, secret)
-    return options
+        clean_add_util({"cleancfg": cleancfg}, secret)
+    return cleancfg
 
 
 # A deterministic virtual clock: `now()` advances only when `sleep(ms)` is
@@ -211,8 +210,8 @@ class _Ctx:
 # a mini operation pipeline. `features` is a list of {"name", "options"}.
 class Harness:
     def __init__(self, features, server=None, mode="test",
-                 base="http://api.test", headers=None, options=None):
-        self.options = options
+                 base="http://api.test", headers=None, cleancfg=None):
+        self.cleancfg = cleancfg
         self.base = base
         self.headers = headers or {}
         self.server = server if server is not None else default_server()
@@ -225,6 +224,8 @@ class Harness:
 
         self.rootctx = _Ctx(self.client, self.utility,
                             op=_Op("root", "_"), entity=None)
+        if cleancfg is not None:
+            self.rootctx.cleancfg = cleancfg
 
         # Instantiate + init the requested features (skipping any not present
         # in this SDK), then fire PostConstruct.
@@ -305,8 +306,8 @@ class Harness:
                    entity=_Entity(entity),
                    ctrl=ProjectNameControl(ctrl or {}),
                    reqmatch=reqmatch, reqdata=reqdata)
-        if self.options is not None:
-            ctx.options = self.options
+        if self.cleancfg is not None:
+            ctx.cleancfg = self.cleancfg
         ctx.sources = sources
 
         self.feature_hook(ctx, "PostConstructEntity")
@@ -376,6 +377,6 @@ class Harness:
 
 
 def make_client(features, server=None, mode="test",
-                base="http://api.test", headers=None, options=None):
+                base="http://api.test", headers=None, cleancfg=None):
     return Harness(features, server=server, mode=mode,
-                   base=base, headers=headers, options=options)
+                   base=base, headers=headers, cleancfg=cleancfg)

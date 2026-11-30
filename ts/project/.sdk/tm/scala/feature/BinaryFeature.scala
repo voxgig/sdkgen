@@ -84,7 +84,7 @@ final class BinaryChunks(ctx: Context, response: Response, transfer: JMap[String
   // The next chunk, or null once the body has ended and verified.
   def next(): Array[Byte] = {
     if (finished) return null
-    if (ctx.ctrl != null && ctx.ctrl.aborted()) {
+    if (ctx.ctrl != null && ctx.ctrl.cancelled) {
       close()
       throw Control.abortedError(ctx)
     }

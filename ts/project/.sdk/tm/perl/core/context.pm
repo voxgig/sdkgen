@@ -52,6 +52,8 @@ sub new {
     # Perl's cancellation primitive: a coderef answering true once the call
     # is to stop, asked between chunks.
     $self->{ctrl}{signal} = $ctrl_raw->{signal} if ref $ctrl_raw->{signal} eq 'CODE';
+    $self->{ctrl}{accept} = $ctrl_raw->{accept}
+      if defined $ctrl_raw->{accept} && !ref $ctrl_raw->{accept};
   }
   elsif ($basectx && $basectx->{ctrl}
       && !defined ProjectNameHelpers::get_ctx_prop($ctxmap, 'opname')) {
@@ -69,6 +71,9 @@ sub new {
 
   my $o = $gcp->($ctxmap, 'options');
   $self->{options} = Voxgig::Struct::ismap($o) ? $o : ($basectx ? $basectx->{options} : undef);
+
+  # The clean registry, beside the options rather than in them.
+  $self->{cleancfg} = $gcp->($ctxmap, 'cleancfg') // ($basectx ? $basectx->{cleancfg} : undef);
 
   my $e = $gcp->($ctxmap, 'entity');
   $self->{entity} = defined $e ? $e : ($basectx ? $basectx->{entity} : undef);

@@ -123,6 +123,23 @@ private func selectPoint(_ ctx: Context) throws -> VMap? {
       // the chosen point's $action and would wave the request through
       // whenever the fallback lands on the action point itself.
       let unmatchedAction = gp(reqselector, "$action")
+      let acting = isNil(unmatchedAction) ? [] :
+        op.points.filter { unmatchedAction == gp(gp($0, "select"), "$action") }
+      if !acting.isEmpty {
+        var missing: [String] = []
+        for cand in acting {
+          for ek in gp(gp(cand, "select"), "exist").asList?.items ?? [] {
+            let key = ek.asString ?? stringify(ek)
+            if isNil(getprop(.map(reqselector), .string(key))) &&
+              isNil(getprop(.map(selector), .string(key))) && !missing.contains(key) {
+              missing.append(key)
+            }
+          }
+        }
+        throw ctx.makeError("point_no_match",
+          "Operation \"\(op.name)\" action \"\(stringify(unmatchedAction))\" has no endpoint " +
+            "whose required fields are all given (missing: \(missing.joined(separator: ", "))).")
+      }
       if !isNil(unmatchedAction) {
         throw ctx.makeError("point_action_invalid",
           "Operation \"\(op.name)\" action \"\(stringify(unmatchedAction))\" is not valid.")
@@ -232,6 +249,20 @@ func makeSpecUtil(_ ctx: Context) throws -> Spec {
   ctx.spec!.params = utility.prepareParams(ctx)
   ctx.spec!.query = utility.prepareQuery(ctx)
   ctx.spec!.headers = utility.prepareHeaders(ctx)
+
+  // A call's accept names one declared response type, and wins over the client's.
+  if let want = ctx.ctrl.accept {
+    guard let accept = chosenMedia(ctx.point, want) else {
+      let declared = declaredMedia(ctx.point).joined(separator: ", ")
+      throw ctx.makeError("spec_accept_undeclared",
+        "Accept \"\(want)\" is not a response type operation \"\(ctx.op?.name ?? "")\" declares " +
+          "(declared: \(declared.isEmpty ? "none" : declared)).")
+    }
+    for key in ctx.spec!.headers.entries.keys where "accept" == key.lowercased() {
+      ctx.spec!.headers.entries[key] = nil
+    }
+    ctx.spec!.headers.entries["accept"] = .string(accept)
+  }
 
   if "graphql" == gp(ctx.point, "kind").asString {
     // GraphQL addresses one endpoint: no path parts, no query string, and
@@ -349,6 +380,9 @@ func makeFetchDefUtil(_ ctx: Context) throws -> VMap {
   fetchdef.entries["url"] = .string(url)
   fetchdef.entries["method"] = .string(spec.method)
   fetchdef.entries["headers"] = .map(spec.headers)
+  if let signal = ctx.ctrl.signal {
+    fetchdef.entries["signal"] = .nat(signal)
+  }
 
   if let transfer = ctx.transfer {
     fetchdef.entries["transfer"] = .map(transfer)
@@ -425,12 +459,19 @@ func makeRequestUtil(_ ctx: Context) throws -> Response {
   var fetched: Value = .noval
   var fetchErr: Error? = nil
   do {
+    if ctx.ctrl.cancelled {
+      throw ctx.makeError("request_aborted", "request aborted")
+    }
     fetched = try utility.fetcher(ctx, url, fetchdef)
   } catch {
     fetchErr = error
   }
 
-  if let fe = fetchErr {
+  // A request that failed once its signal cancelled failed because of it,
+  // whatever the transport threw for it.
+  if fetchErr != nil && ctx.ctrl.cancelled {
+    response.err = ctx.makeError("request_aborted", "request aborted")
+  } else if let fe = fetchErr {
     response.err = fe
   } else if isNil(fetched) {
     let m = VMap()

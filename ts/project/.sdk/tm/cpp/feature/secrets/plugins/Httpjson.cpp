@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (cpp/plugins/Httpjson.cpp)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (cpp/plugins/Httpjson.cpp)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 #include "Httpjson.hpp"
 
@@ -608,7 +608,13 @@ bool unbase64(const std::string& text, std::string& out) {
 // ----------------------------------------------------------------- json
 
 Answer fetchjson(const std::string& method, const std::string& url,
-                 const Ordered& headers, const std::optional<std::string>& body) {
+                 const Ordered& headers, const std::optional<std::string>& body,
+                 const Refuse& refuse) {
+  if (refuse) {
+    std::exception_ptr refused = refuse(method, url);
+    if (refused) std::rethrow_exception(refused);
+  }
+
   Response res = httprequest(method, url, headers, body);
 
   Answer out;

@@ -1,5 +1,5 @@
 
-import { cmp, Content, isAuthActive, entityIdField, entityDataIdField, pickExampleEntity, exampleVarName, jsKey, requiredItems, matchExampleItems, jsProp, requestExampleItems, envLocalAt, cdTarget, fact, directRoute } from '@voxgig/sdkgen'
+import { cmp, Content, isAuthActive, entityIdField, entityDataIdField, pickExampleEntity, exampleVarName, jsKey, requiredItems, matchExampleItems, jsProp, requestExampleItems, envLocalAt, cdTarget, fact, directRoute, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -59,9 +59,9 @@ const ReadmeHowto = cmp(function ReadmeHowto(props: any) {
   // A direct()-only SDK (no ops anywhere) shows a direct() test call instead
   // and omits the stateful section (there is no op to retain state across).
   const testModeExample = 'list' === primaryOp
-    ? `const ${eVar}s = await client.${eName}().list(${testCallArg})
-// ${eVar}s is an array of ${eName} entities, one per mock record
-console.log(${eVar}s.map((${eVar}) => ${eVar}.data()))`
+    ? `const ${entityListVar(eVar, 'js')} = await client.${eName}().list(${testCallArg})
+// ${entityListVar(eVar, 'js')} is an array of ${eName} entities, one per mock record
+console.log(${entityListVar(eVar, 'js')}.map((${eVar}) => ${eVar}.data()))`
     : primaryOp
     ? `const ${eVar} = await client.${eName}().${primaryOp}(${testCallArg})
 // ${eVar} is the ${eName} entity; .data() reads its mock record
@@ -168,21 +168,26 @@ const testClient = client.tester()
 
 ${stateSection}### Add custom middleware
 
-Pass features via the \`extend\` option:
+Pass features via the \`extend\` option. A feature is an object with a
+\`name\`, an \`init\` method, and a method named after each pipeline stage it
+hooks. It is installed, and its hooks fire, only while it is active:
+\`feature.<name>.active\` decides, and where the options do not set it, the
+object's own \`active\` flag does:
 
 \`\`\`js
 const logger = {
-  hooks: {
-    PreRequest: (ctx) => {
-      console.log('Requesting:', ctx.spec.method, ctx.spec.path)
-    },
-    PreResponse: (ctx) => {
-      console.log('Status:', ctx.out.request?.status)
-    },
+  name: 'logger',
+  init() {},
+  PreRequest(ctx) {
+    console.log('Requesting:', ctx.spec.method, ctx.spec.path)
+  },
+  PreResponse(ctx) {
+    console.log('Status:', ctx.out.request?.status)
   },
 }
 
 const client = new ${model.const.Name}SDK({${apikeyExtendField}
+  feature: { logger: { active: true } },
   extend: [logger],
 })
 \`\`\`

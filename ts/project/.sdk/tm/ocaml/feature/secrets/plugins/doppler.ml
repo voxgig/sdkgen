@@ -1,5 +1,5 @@
-(* VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (ocaml/plugins/doppler.ml) *)
-(* Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0] *)
+(* VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (ocaml/plugins/doppler.ml) *)
+(* Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0] *)
 (* License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream. *)
 (* The `doppler` provider kind, as a voxgig/plugin definition.
 
@@ -19,7 +19,7 @@ open Httpjson
    needed with broader tokens. A failed load caches nothing, so it retries.
 
    The `prefix` option is deliberately not consulted by this kind. *)
-let doppler_provider (token : string) (project : string) (config : string) (addr : string) :
+let doppler_provider ?refuse (token : string) (project : string) (config : string) (addr : string) :
     provider =
   let values = ref None in
 
@@ -34,7 +34,7 @@ let doppler_provider (token : string) (project : string) (config : string) (addr
       if "" <> project then url := !url ^ "&project=" ^ Sigv4.uriescape project;
       if "" <> config then url := !url ^ "&config=" ^ Sigv4.uriescape config;
 
-      let res = fetchjson ~headers:[ ("authorization", "Bearer " ^ token) ] "GET" !url in
+      let res = fetchjson ?refuse ~headers:[ ("authorization", "Bearer " ^ token) ] "GET" !url in
       let body = Json.oasobj res.jbody in
 
       if 200 <> res.status || None = body then
@@ -58,4 +58,4 @@ let doppler_provider (token : string) (project : string) (config : string) (addr
 
 let plugin () : Defs.definition =
   providerplugin "doppler" (fun spec ->
-      doppler_provider spec.token spec.project spec.config spec.addr)
+      doppler_provider ?refuse:spec.refuse spec.token spec.project spec.config spec.addr)

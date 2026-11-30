@@ -32,6 +32,9 @@ def make_fetch_def_util(ctx):
     if getattr(ctx, "transfer", None) is not None:
         fetchdef["transfer"] = ctx.transfer
 
+    if getattr(ctx.ctrl, "signal", None) is not None:
+        fetchdef["signal"] = ctx.ctrl.signal
+
     if isinstance(spec.body, BodyPlan):
         if spec.body.spent:
             return None, ctx.make_error("binary_source_spent", "A stream source is read once, and "

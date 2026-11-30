@@ -16,8 +16,14 @@
 #   subject ran - the resolver's CtxView takes care of presenting the
 #   context object as the map omni walks, camelCase keys included.
 
+import base64
+import hashlib
 import http.server
+import os
+import subprocess
+import sys
 import threading
+import time
 
 import pytest
 
@@ -36,6 +42,18 @@ from projectname_sdk.core.utility_type import ProjectNameUtility
 # Resolved against test/omni.py's own directory, so the suite works from
 # any working directory.
 TEST_JSON_FILE = '../SDKREL/.sdk/test/test.json'
+
+
+# The client options of each transport: the default, and the opt-in
+# requests transport where requests is installed.
+def _transports():
+    out = [{}]
+    try:
+        from projectname_sdk.utility.requests_fetch import requests_fetch
+        out.append({"system": {"fetch": requests_fetch}})
+    except ImportError:
+        pass
+    return out
 
 
 _runner = makeRunner(TEST_JSON_FILE, ProjectNameSDK.test(None, None))
@@ -388,7 +406,6 @@ class TestPrimaryUtility:
     # A Django route answers its slashless form with a relative Location. The
     # transport follows each hop, and answers a "manual" fetch with the 3xx.
     def test_fetcher_redirect(self):
-        pytest.importorskip("requests")
         seen = []
         moved = {"/redirect/r1": (301, "/redirect/r1/"), "/redirect/r1/": (308, "done")}
 
@@ -414,31 +431,211 @@ class TestPrimaryUtility:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         base = "http://127.0.0.1:%d" % server.server_address[1]
         try:
-            live_client = ProjectNameSDK({"base": base})
-            live_utility = live_client._utility
-            ctx = live_utility.make_context({
-                "opname": "load",
-                "client": live_client,
-                "utility": live_utility,
-            }, None)
+            for transport in _transports():
+                live_client = ProjectNameSDK(dict(transport, base=base))
+                live_utility = live_client._utility
+                ctx = live_utility.make_context({
+                    "opname": "load",
+                    "client": live_client,
+                    "utility": live_utility,
+                }, None)
 
-            res, err = live_utility.fetcher(ctx, base + "/redirect/r1", {"method": "GET", "headers": {}})
-            assert err is None and res["status"] == 200
-            assert res["json"]() == {"id": "r1"}
+                del seen[:]
+                res, err = live_utility.fetcher(ctx, base + "/redirect/r1", {"method": "GET", "headers": {}})
+                assert err is None and res["status"] == 200
+                assert res["json"]() == {"id": "r1"}
+                assert seen == ["/redirect/r1", "/redirect/r1/", "/redirect/r1/done"]
+
+                res, err = live_utility.fetcher(ctx, base + "/redirect/r1",
+                                                {"method": "GET", "headers": {}, "redirect": "manual"})
+                assert err is None and res["status"] == 301
+
+            # The default transport with requests unimportable, as a machine
+            # without it has it.
+            del seen[:]
+            probe = (
+                "import sys\n"
+                "sys.modules['requests'] = None\n"
+                "from projectname_sdk.utility.fetcher import _default_http_fetch\n"
+                "res, err = _default_http_fetch(sys.argv[1], {'method': 'GET', 'headers': {}})\n"
+                "assert err is None and res['json']() == {'id': 'r1'}, (res, err)\n"
+                "print('fetched without requests')\n")
+            env = dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in sys.path if p))
+            ran = subprocess.run([sys.executable, "-c", probe, base + "/redirect/r1"],
+                                 capture_output=True, text=True, env=env, timeout=60)
+            assert "fetched without requests" in ran.stdout, ran.stdout + ran.stderr
             assert seen == ["/redirect/r1", "/redirect/r1/", "/redirect/r1/done"]
-
-            res, err = live_utility.fetcher(ctx, base + "/redirect/r1",
-                                            {"method": "GET", "headers": {}, "redirect": "manual"})
-            assert err is None and res["status"] == 301
         finally:
             server.shutdown()
             server.server_close()
+
+    # A CONNECT proxy, plain and over TLS, in front of an https server. An
+    # https proxy is spoken to in TLS before CONNECT, so its credential never
+    # crosses in the clear, and the server is then verified under the tls
+    # option through the tunnel. An untrusted proxy is sent nothing.
+    def test_fetcher_connect_proxy(self, tmp_path, monkeypatch):
+        import shutil
+        import socket
+        import ssl
+        from projectname_sdk.utility import fetcher as transport_module
+        openssl = shutil.which("openssl")
+        if openssl is None:
+            pytest.skip("no openssl to make a test certificate")
+
+        def cert(name):
+            subprocess.run([openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
+                            "-subj", "/CN=" + name, "-addext", "subjectAltName=IP:127.0.0.1",
+                            "-keyout", str(tmp_path / (name + ".key")),
+                            "-out", str(tmp_path / (name + ".pem"))],
+                           check=True, capture_output=True)
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.load_cert_chain(str(tmp_path / (name + ".pem")), str(tmp_path / (name + ".key")))
+            return ctx, (tmp_path / (name + ".pem")).read_text()
+
+        server_ctx, server_pem = cert("server")
+        proxy_ctx, proxy_pem = cert("proxy")
+        bundle = tmp_path / "bundle.pem"
+        bundle.write_text(server_pem + proxy_pem)
+        untrusted = tmp_path / "server-only.pem"
+        untrusted.write_text(server_pem)
+        der = ssl.PEM_cert_to_DER_cert(server_pem)
+        pin = hashlib.sha256(der).hexdigest()
+
+        seen = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append("server " + self.path)
+                self.send_response(200)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", "16")
+                self.end_headers()
+                # The body a beat after the headers, as macOS delivers it: the
+                # client has closed its connection by then and must still read it.
+                time.sleep(0.05)
+                self.wfile.write(b'{"over":"proxy"}')
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.socket = server_ctx.wrap_socket(server.socket, server_side=True)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        port = server.server_address[1]
+
+        def relay(src, dst):
+            try:
+                while True:
+                    data = src.recv(65536)
+                    if not data:
+                        break
+                    dst.sendall(data)
+            except OSError:
+                pass
+            finally:
+                for end in (src, dst):
+                    try:
+                        end.close()
+                    except OSError:
+                        pass
+
+        def proxy(scheme):
+            listener = socket.create_server(("127.0.0.1", 0))
+
+            def serve():
+                while True:
+                    try:
+                        client, _ = listener.accept()
+                    except OSError:
+                        return
+                    threading.Thread(target=tunnel, args=(client,), daemon=True).start()
+
+            def tunnel(client):
+                try:
+                    if "https" == scheme:
+                        client = proxy_ctx.wrap_socket(client, server_side=True)
+                    head = b""
+                    while b"\r\n\r\n" not in head:
+                        chunk = client.recv(1)
+                        if not chunk:
+                            raise OSError("closed")
+                        head += chunk
+                except (OSError, ssl.SSLError):
+                    seen.append(scheme + " refused")
+                    client.close()
+                    return
+                lines = head.decode("latin-1").split("\r\n")
+                auth = [l.split(":", 1)[1].strip() for l in lines if l.lower().startswith("proxy-authorization:")]
+                seen.append(scheme + " " + lines[0] + " " + (auth[0] if auth else "-"))
+                upstream = socket.create_connection(("127.0.0.1", port))
+                client.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                threading.Thread(target=relay, args=(upstream, client), daemon=True).start()
+                relay(client, upstream)
+
+            threading.Thread(target=serve, daemon=True).start()
+            return listener
+
+        plain = proxy("http")
+        secure = proxy("https")
+        target = "https://127.0.0.1:%d/cat/c1" % port
+        creds = "Basic " + base64.b64encode(b"pu:pw").decode()
+        connect = "CONNECT 127.0.0.1:%d HTTP/1.1 %s" % (port, creds)
+
+        def fetch(via, tls=None, extra=None):
+            transport_module._pool_close()
+            options = dict(extra or {}, base="https://127.0.0.1:%d" % port)
+            if tls is not None:
+                options["tls"] = tls
+            live_client = ProjectNameSDK(options)
+            live_utility = live_client._utility
+            ctx = live_utility.make_context({"opname": "load"}, live_client.get_root_ctx())
+            del seen[:]
+            return live_utility.fetcher(ctx, target, {
+                "method": "GET", "headers": {},
+                "proxy": "%s://pu:pw@127.0.0.1:%d" % (via, (plain if "http" == via else secure).getsockname()[1])})
+
+        try:
+            monkeypatch.setenv("SSL_CERT_FILE", str(bundle))
+            monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(bundle))
+            for transport in _transports():
+                for via in ("http", "https"):
+                    res, err = fetch(via, extra=transport)
+                    assert err is None and res["status"] == 200, (via, transport, err)
+                    assert res["json"]() == {"over": "proxy"}
+                    assert seen == [via + " " + connect, "server /cat/c1"], (via, transport, seen)
+
+            for via in ("http", "https"):
+                for tls in ({"ca": server_pem}, {"fingerprint": pin}):
+                    res, err = fetch(via, tls)
+                    assert err is None and res["status"] == 200, (via, tls, err)
+                    assert seen[-1] == "server /cat/c1" and via + " " + connect in seen, (via, tls, seen)
+
+            res, err = fetch("https", {"fingerprint": "00" * 32})
+            assert res is None and "tls.fingerprint" in str(err), err
+            assert "server /cat/c1" not in seen, seen
+
+            monkeypatch.setenv("SSL_CERT_FILE", str(untrusted))
+            for tls in (None, {"fingerprint": pin}):
+                res, err = fetch("https", tls)
+                assert res is None and err is not None, (tls, res)
+                # The proxy notes the refused handshake after the client gives up.
+                for _ in range(100):
+                    if seen:
+                        break
+                    threading.Event().wait(0.02)
+                assert seen == ["https refused"], (tls, seen)
+        finally:
+            transport_module._pool_close()
+            plain.close()
+            secure.close()
+            server.shutdown()
+            server.server_close()
+
 
     # The API's origin redirects; another port is another origin, and records
     # what reaches it. A credential, under any name, is sent to neither that
     # origin nor any hop after it, and a body is not sent on.
     def test_fetcher_redirect_origin(self):
-        pytest.importorskip("requests")
         secret = "REDIRECT-SECRET-q7w3e9r1"
         arrived = []
         bases = {}
@@ -503,8 +700,8 @@ class TestPrimaryUtility:
 
         # The secret is registered as a caller's is: it is the client's apikey.
         def fetch(path, fetchdef, cleanactive=True):
-            live_client = ProjectNameSDK(
-                {"base": bases["api"], "apikey": secret, "clean": {"active": cleanactive}})
+            live_client = ProjectNameSDK(dict(transport, **{
+                "base": bases["api"], "apikey": secret, "clean": {"active": cleanactive}}))
             live_utility = live_client._utility
             ctx = live_utility.make_context({"opname": "load"}, live_client.get_root_ctx())
             del arrived[:]
@@ -527,36 +724,37 @@ class TestPrimaryUtility:
                 assert secret not in str(a["headers"]), path + ": " + a["line"] + " was sent the secret"
 
         try:
-            for cleanactive in [True, False]:
-                path = "/out?api_key=" + secret
-                status, got = fetch(path, {"method": "GET", "headers": headers()}, cleanactive)
-                assert status == 200 and lines(got) == ["api GET /out", "other GET /landed"], lines(got)
-                stripped(path, got, 1)
+            for transport in _transports():
+                for cleanactive in [True, False]:
+                    path = "/out?api_key=" + secret
+                    status, got = fetch(path, {"method": "GET", "headers": headers()}, cleanactive)
+                    assert status == 200 and lines(got) == ["api GET /out", "other GET /landed"], lines(got)
+                    stripped(path, got, 1)
 
-            status, got = fetch("/chain", {"method": "GET", "headers": headers()})
-            assert status == 200 and lines(got) == [
-                "api GET /chain", "other GET /in", "other GET /landed"], lines(got)
-            stripped("/chain", got, 1)
+                status, got = fetch("/chain", {"method": "GET", "headers": headers()})
+                assert status == 200 and lines(got) == [
+                    "api GET /chain", "other GET /in", "other GET /landed"], lines(got)
+                stripped("/chain", got, 1)
 
-            status, got = fetch("/back", {"method": "GET", "headers": headers()})
-            assert status == 200 and lines(got) == [
-                "api GET /back", "other GET /home", "api GET /landed"], lines(got)
-            stripped("/back", got, 1)
+                status, got = fetch("/back", {"method": "GET", "headers": headers()})
+                assert status == 200 and lines(got) == [
+                    "api GET /back", "other GET /home", "api GET /landed"], lines(got)
+                stripped("/back", got, 1)
 
-            status, got = fetch("/in", {"method": "GET", "headers": headers()})
-            assert status == 200 and lines(got) == ["api GET /in", "api GET /landed"], lines(got)
-            for name in credentials + ["x-tenant"]:
-                assert name in got[1]["headers"], "/in: the same origin lost " + name
+                status, got = fetch("/in", {"method": "GET", "headers": headers()})
+                assert status == 200 and lines(got) == ["api GET /in", "api GET /landed"], lines(got)
+                for name in credentials + ["x-tenant"]:
+                    assert name in got[1]["headers"], "/in: the same origin lost " + name
 
-            def upload(body):
-                return {"method": "PUT", "body": body, "headers": headers({"content-type": "audio/wav"})}
+                def upload(body):
+                    return {"method": "PUT", "body": body, "headers": headers({"content-type": "audio/wav"})}
 
-            status, got = fetch("/out307", upload("BODY-" + secret))
-            assert status == 307 and lines(got) == ["api PUT /out307"], (status, lines(got))
+                status, got = fetch("/out307", upload("BODY-" + secret))
+                assert status == 307 and lines(got) == ["api PUT /out307"], (status, lines(got))
 
-            status, got = fetch("/in307", upload("BODY-1"))
-            assert status == 200 and lines(got) == ["api PUT /in307", "api PUT /landed"], lines(got)
-            assert got[1]["body"] == "BODY-1" and got[1]["headers"].get("content-type") == "audio/wav"
+                status, got = fetch("/in307", upload("BODY-1"))
+                assert status == 200 and lines(got) == ["api PUT /in307", "api PUT /landed"], lines(got)
+                assert got[1]["body"] == "BODY-1" and got[1]["headers"].get("content-type") == "audio/wav"
         finally:
             for server in servers.values():
                 server.shutdown()

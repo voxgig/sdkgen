@@ -102,6 +102,10 @@ my @METHODS = qw(options_map get_utility prepare direct data_get data_set match_
 # opposed to an expected not-found / domain error, which is tolerated).
 my $FATAL = qr/Can't locate object method|Can't locate \\S+ in \\@INC|Undefined subroutine|Not a HASH reference|Not an ARRAY reference|Not a CODE reference|Not a SCALAR reference|Can't use string \\(.*?\\) as a? \\w+ ref|Can't use an undefined value as a? \\w+ reference|Can't call method .* on (?:an undefined value|unblessed reference)|Global symbol .* requires explicit package|Bareword .* not allowed|syntax error|Modification of a read-only value/;
 
+# The one error a snippet may leave uncaught: the not-found a test-mode call
+# gets for a record the mock does not hold.
+my $NOT_FOUND = qr/\\b404\\b|not found/i;
+
 my $FENCE = chr(96) x 3;
 
 my @TMPFILES;
@@ -280,7 +284,8 @@ ok(scalar(@BLOCKS) > 0, 'docs contain perl examples');
 
 
 # 2. RUN gate: every runnable perl block executes offline without a FATAL
-# perl-level error (even one an example's eval swallows and prints).
+# perl-level error (even one an example's eval swallows and prints), and dies
+# of nothing but a not-found.
 {
   my $ran = 0;
   my @failures;
@@ -289,7 +294,8 @@ ok(scalar(@BLOCKS) > 0, 'docs contain perl examples');
     $ran++;
     my $path = write_temp(to_runner($blk->{code}));
     my $out = qx{"$^X" -I"$LIB" "$path" 2>&1};
-    if ($out =~ $FATAL) {
+    my $uncaught = 0 != $? && $out !~ $NOT_FOUND;
+    if ($out =~ $FATAL || $uncaught) {
       push @failures, "$blk->{doc} #$blk->{n} (exit @{[ $? >> 8 ]}):\\n$out\\n$blk->{code}";
     }
   }

@@ -5,9 +5,9 @@ module ProjectNameUtilities
     fname = f.get_name
     fopts = {}
     if ctx.options
-      feature_opts = VoxgigStruct.getprop(ctx.options, "feature")
+      feature_opts = ProjectNameStruct.getprop(ctx.options, "feature")
       if feature_opts.is_a?(Hash)
-        fo = VoxgigStruct.getprop(feature_opts, fname)
+        fo = ProjectNameStruct.getprop(feature_opts, fname)
         fopts = fo if fo.is_a?(Hash)
       end
     end

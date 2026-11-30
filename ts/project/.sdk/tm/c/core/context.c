@@ -123,6 +123,8 @@ Context* context_new(CtxSpec cs, Context* basectx) {
     c->record = binary_transfer_of(transfer);
     voxgig_value* signal = getp(cs.ctrl, "signal");
     if (voxgig_is_func(signal)) c->signal = signal;
+    const char* accept = get_str(cs.ctrl, "accept");
+    if (accept) c->accept = dup_str(accept);
     ctx->ctrl = c;
   } else if (cs.ctrl_obj) {
     ctx->ctrl = cs.ctrl_obj;
@@ -147,6 +149,7 @@ Context* context_new(CtxSpec cs, Context* basectx) {
   ctx->config = cs.config ? cs.config : (basectx ? basectx->config : voxgig_new_undef());
   ctx->entopts = cs.entopts ? cs.entopts : (basectx ? basectx->entopts : voxgig_new_undef());
   ctx->options = cs.options ? cs.options : (basectx ? basectx->options : voxgig_new_undef());
+  ctx->cleancfg = cs.cleancfg ? cs.cleancfg : (basectx ? basectx->cleancfg : voxgig_new_undef());
   ctx->entity = cs.entity ? cs.entity : (basectx ? basectx->entity : NULL);
   if (cs.shared) {
     ctx->shared = cs.shared;

@@ -30,11 +30,12 @@ Each one's options, defaults, recorded state and gotchas are in
 **[the feature catalogue](../reference/features.md)** — read that to pick
 the ones you want.
 
-Every bundled feature except `log` is **inactive by default**, as
+Every bundled feature is **inactive by default**, as
 `config.options.active` in its model says. Enable one per SDK with
 `feature: { <name>: { active: true } }` in the constructor options (plus
-its tuning options), and switch `log` off with `active: false`. Several
-at once:
+its tuning options), or in the project's own model with `main: kit:
+feature: <name>: config: options: active: true`, which the constructor
+starts from. Several at once:
 
 ```bash
 voxgig-sdkgen feature add retry,timeout,cache
@@ -190,9 +191,12 @@ Two conventions matter:
 - **The feature list is ordered.** Array position is add-order, and
   add-order is nesting order for anything that wraps the transport. A
   case that depends on ordering (cost inside cache) must state it.
-- **A subject that needs a function cannot go here.** A `sink` callback,
-  or `featureInit` itself, does not survive compilation to JSON. Say so
-  in the fixture with a `partial:` note and cover it per-language.
+- **A callback is written `#SINK`.** A function does not survive
+  compilation to JSON, so a case writes `#SINK` where an option takes one,
+  or `#FAILSINK` for one that fails on every call, and lists what it
+  received under `sink`. A subject that needs a function of its own, such
+  as `featureInit` itself, cannot go here: say so in the fixture with a
+  `partial:` note and cover it per-language.
 
 Recompile the corpus so `test.json` matches, or the guards in
 create-sdkgen's `test/corpus.test.ts` will say so.
@@ -213,7 +217,9 @@ generated with, and skips the rest.
 `feature add` copies the feature model and, for every active target, that
 feature's source into the project. The generator then wires it into the
 per-stage dispatch via the `FeatureHook` component. At construction time,
-callers can also pass extra features through the `extend` option.
+callers can also pass extra features through the `extend` option; each is
+installed only while it is active, by `feature.<name>.active` or, where the
+options do not set it, by its own `active` flag.
 
 Only features the model declares **and activates** get source. `target
 add` copies the rest of the template tree without them, so a project

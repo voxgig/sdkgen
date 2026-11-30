@@ -1,5 +1,7 @@
 package JAVAPACKAGE.feature;
 
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -80,6 +82,10 @@ public class PagingFeature extends BaseFeature {
     Object cursor = paging.get("cursor");
     if (cursor != null) {
       spec.query.put(cursorParam, cursor);
+    }
+    else if (paging.get("next") instanceof String
+        && !foreign((String) paging.get("next"), spec.base)) {
+      follow(spec, (String) paging.get("next"));
     }
     else if (spec.query.get(pageParam) == null) {
       // A record written back by preResult holds the page just fetched as
@@ -214,8 +220,13 @@ public class PagingFeature extends BaseFeature {
     // Body-level signals; snake_case forms are read first so camelCase wins.
     if (body instanceof Map) {
       Map<String, Object> bm = (Map<String, Object>) body;
-      if (bm.get("next") != null && paging.get("next") == null) {
-        paging.put("next", bm.get("next"));
+      if (bm.get("next") != null) {
+        if (!isLink(bm.get("next"), FeatureOptions.foptStr(this.options, "next", "auto"))) {
+          paging.put("cursor", bm.get("next"));
+        }
+        else if (paging.get("next") == null) {
+          paging.put("next", bm.get("next"));
+        }
       }
       if (bm.get("next_cursor") != null) {
         paging.put("cursor", bm.get("next_cursor"));
@@ -248,6 +259,17 @@ public class PagingFeature extends BaseFeature {
       }
     }
 
+    // A link to another origin is recorded, never followed, and ends the walk.
+    String base = ctx.spec != null ? ctx.spec.base
+        : ctx.options != null && ctx.options.get("base") instanceof String
+            ? (String) ctx.options.get("base") : "";
+    if (paging.get("next") instanceof String && ctx.spec != null) {
+      paging.put("next", resolve((String) paging.get("next"), ctx.spec.url));
+    }
+    if (paging.get("next") instanceof String && foreign((String) paging.get("next"), base)) {
+      paging.put("foreign", paging.remove("next"));
+    }
+
     // Cursor presence only INFERS another page. When the server stated the
     // answer outright — relay's `hasNextPage: false`, or a body `hasMore` —
     // that wins: a final page normally carries both an end cursor and
@@ -257,6 +279,11 @@ public class PagingFeature extends BaseFeature {
         && (paging.get("next") != null || paging.get("cursor") != null
             || paging.get("nextPage") != null)) {
       paging.put("hasMore", true);
+    }
+
+    if (paging.get("foreign") != null && paging.get("cursor") == null
+        && paging.get("nextPage") == null) {
+      paging.put("hasMore", false);
     }
 
     result.paging = paging;
@@ -278,6 +305,133 @@ public class PagingFeature extends BaseFeature {
           ctx.ctrl.paging = paging;
         }
       }
+    }
+  }
+
+  private static final Pattern ORIGIN =
+      Pattern.compile("^[a-z][a-z0-9+.-]*://[^/?#]*", Pattern.CASE_INSENSITIVE);
+
+  // Under the `next` option's default, a URL or an absolute path is a link
+  // and anything else a cursor; `cursor` and `url` pin the reading.
+  static boolean isLink(Object next, String mode) {
+    if (!(next instanceof String)) {
+      return false;
+    }
+    return "url".equals(mode) || (!"cursor".equals(mode)
+        && (ORIGIN.matcher((String) next).find() || ((String) next).startsWith("/")));
+  }
+
+  static String origin(String text) {
+    Matcher m = ORIGIN.matcher(text == null ? "" : text);
+    return m.find() ? m.group().toLowerCase(java.util.Locale.ROOT) : "";
+  }
+
+  static boolean foreign(String link, String base) {
+    String origin = origin(link);
+    return !origin.isEmpty() && !origin.equals(origin(base));
+  }
+
+  private static final Pattern SCHEME =
+      Pattern.compile("^[a-z][a-z0-9+.-]*:", Pattern.CASE_INSENSITIVE);
+
+  // RFC 3986 reference resolution against the URL of the request that
+  // returned the link, by hand: java.net.URI resolves a query-only reference
+  // by RFC 2396 and drops the last path segment. A link on that URL's origin
+  // comes back as its path and query; an absolute link is left as it is.
+  static String resolve(String link, String url) {
+    if (url == null || url.isEmpty() || SCHEME.matcher(link).find()) {
+      return link;
+    }
+    link = link.split("#", 2)[0];
+    Matcher om = ORIGIN.matcher(url);
+    String origin = om.find() ? om.group() : "";
+    if (link.startsWith("//")) {
+      return origin.isEmpty() ? link : origin.split(":", 2)[0] + ":" + link;
+    }
+    String[] from = url.substring(origin.length()).split("#", 2)[0].split("\\?", 2);
+    String[] ref = link.split("\\?", 2);
+    String path;
+    String query;
+    if (ref[0].isEmpty()) {
+      path = from[0];
+      query = link.contains("?") ? (ref.length > 1 ? ref[1] : "") : (from.length > 1 ? from[1] : null);
+    } else {
+      query = link.contains("?") ? (ref.length > 1 ? ref[1] : "") : null;
+      String merged = ref[0];
+      if (!merged.startsWith("/")) {
+        int k = from[0].lastIndexOf('/');
+        merged = (k < 0 ? "" : from[0].substring(0, k + 1)) + merged;
+      }
+      path = removeDots(merged);
+    }
+    if (!path.startsWith("/")) {
+      path = "/" + path;
+    }
+    return query == null ? path : path + "?" + query;
+  }
+
+  // RFC 3986 section 5.2.4.
+  static String removeDots(String path) {
+    boolean abs = path.startsWith("/");
+    String[] segs = path.split("/", -1);
+    java.util.ArrayList<String> out = new java.util.ArrayList<>();
+    for (int i = abs ? 1 : 0; i < segs.length; i++) {
+      String seg = segs[i];
+      if (".".equals(seg) || "..".equals(seg)) {
+        if ("..".equals(seg) && !out.isEmpty()) {
+          out.remove(out.size() - 1);
+        }
+        if (i == segs.length - 1) {
+          out.add("");
+        }
+      } else {
+        out.add(seg);
+      }
+    }
+    return (abs ? "/" : "") + String.join("/", out);
+  }
+
+  // The request goes to the link's path and query, on the SDK's own origin.
+  static void follow(Spec spec, String next) {
+    String rest = ORIGIN.matcher(next).replaceFirst("");
+    int hash = rest.indexOf('#');
+    if (hash >= 0) {
+      rest = rest.substring(0, hash);
+    }
+    int mark = rest.indexOf('?');
+    String path = mark < 0 ? rest : rest.substring(0, mark);
+    String rawquery = mark < 0 ? "" : rest.substring(mark + 1);
+
+    Map<String, Object> query = new LinkedHashMap<>();
+    for (String pair : rawquery.split("&")) {
+      if (pair.isEmpty()) {
+        continue;
+      }
+      int eq = pair.indexOf('=');
+      String key = eq < 0 ? pair : pair.substring(0, eq);
+      String val = eq < 0 ? "" : pair.substring(eq + 1);
+      query.put(unescape(key), unescape(val));
+    }
+    if (spec.authquery != null) {
+      for (String key : spec.authquery) {
+        query.put(key, spec.query.get(key));
+      }
+    }
+
+    Matcher origin = ORIGIN.matcher(spec.base == null ? "" : spec.base);
+    spec.base = origin.find() ? origin.group() : "";
+    spec.prefix = "";
+    spec.path = path;
+    spec.suffix = "";
+    spec.query = query;
+  }
+
+  private static String unescape(String text) {
+    try {
+      return URLDecoder.decode(text, StandardCharsets.UTF_8);
+    }
+    catch (IllegalArgumentException e) {
+      return text;
     }
   }
 

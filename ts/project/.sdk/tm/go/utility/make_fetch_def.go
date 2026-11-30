@@ -34,6 +34,10 @@ func makeFetchDefUtil(ctx *core.Context) (map[string]any, error) {
 		"headers": spec.Headers,
 	}
 
+	if ctx.Ctrl != nil && ctx.Ctrl.Signal != nil {
+		fetchdef["signal"] = ctx.Ctrl.Signal
+	}
+
 	if nil != ctx.Transfer {
 		fetchdef["transfer"] = ctx.Transfer
 	}

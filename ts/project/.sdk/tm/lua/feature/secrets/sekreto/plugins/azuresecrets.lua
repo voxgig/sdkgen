@@ -1,5 +1,5 @@
--- VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (lua/src/sekreto/plugins/azuresecrets.lua)
--- Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+-- VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (lua/src/sekreto/plugins/azuresecrets.lua)
+-- Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 -- License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 -- The azuresecrets plugin: Azure Key Vault, over HTTPS, with a
 -- client-credentials login and the IMDS managed-identity endpoint.
@@ -36,7 +36,7 @@ local AZURERESOURCE = 'https://vault.azure.net'
 --- config, then a client-credentials login when tenant/clientid/
 --- clientsecret are given, then the IMDS managed-identity endpoint.
 local function azuresecrets(vault, token, tenant, clientid, clientsecret,
-  loginaddr, imdsaddr, apiversion)
+  loginaddr, imdsaddr, apiversion, refuse)
   local livetoken = nil
   local renewat = NEVER
 
@@ -58,7 +58,7 @@ local function azuresecrets(vault, token, tenant, clientid, clientsecret,
       local res = fetchjson(
         'POST', url,
         { { 'content-type', 'application/x-www-form-urlencoded' } },
-        form
+        form, refuse
       )
 
       local got = json.text(json.dig(res.body, 'access_token'))
@@ -74,7 +74,7 @@ local function azuresecrets(vault, token, tenant, clientid, clientsecret,
       '/metadata/identity/oauth2/token?api-version=2018-02-01&resource=' ..
       uriescape(AZURERESOURCE)
 
-    local res = fetchjson('GET', imds, { { 'Metadata', 'true' } })
+    local res = fetchjson('GET', imds, { { 'Metadata', 'true' } }, nil, refuse)
 
     local got = json.text(json.dig(res.body, 'access_token'))
     if 200 ~= res.status or nil == got or '' == got then
@@ -110,7 +110,8 @@ local function azuresecrets(vault, token, tenant, clientid, clientsecret,
       local url = trimslash(vaulturl) .. '/secrets/' .. name.flatname(secret, '-') ..
         '?api-version=' .. first(apiversion, '7.4')
 
-      local res = fetchjson('GET', url, { { 'authorization', 'Bearer ' .. livetoken } })
+      local res = fetchjson('GET', url, { { 'authorization', 'Bearer ' .. livetoken } }, nil,
+        refuse)
 
       if 404 == res.status then
         return nil
@@ -131,7 +132,7 @@ end
 --- The kind, as a voxgig/plugin definition.
 M.azuresecrets = providerplugin('azuresecrets', function(spec)
   return azuresecrets(spec.vault, spec.token, spec.tenant, spec.clientid,
-    spec.clientsecret, spec.loginaddr, spec.imdsaddr, spec.apiversion)
+    spec.clientsecret, spec.loginaddr, spec.imdsaddr, spec.apiversion, spec.refuse)
 end)
 
 return M

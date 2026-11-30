@@ -28,7 +28,6 @@ function TelemetryFeature.new()
   self.options = nil
   -- Weak keys: an abandoned context must not leak its open span.
   self.spans = setmetatable({}, { __mode = "k" })
-  self.seq = 0
   return self
 end
 
@@ -44,7 +43,6 @@ function TelemetryFeature:init(ctx, options)
   end
 
   self.spans = setmetatable({}, { __mode = "k" })
-  self.seq = 0
 
   if not self.active then
     return
@@ -137,16 +135,29 @@ function TelemetryFeature:_close(ctx, ok)
 end
 
 
+-- W3C trace context: lowercase hex from the platform's random source, never all
+-- zeros. Where /dev/urandom cannot be read, math.random stands in.
+local function random_hex(nbytes)
+  while true do
+    local f = io.open("/dev/urandom", "rb")
+    local buf = f and f:read(nbytes) or ""
+    if f then f:close() end
+    local hex = {}
+    for i = 1, nbytes do
+      local b = buf:byte(i) or math.random(0, 255)
+      hex[i] = string.format("%02x", b)
+    end
+    local out = table.concat(hex)
+    if out:find("[^0]") then return out end
+  end
+end
+
 function TelemetryFeature:_id(kind)
   local idgen = self.options["idgen"]
   if type(idgen) == "function" then
     return idgen(kind)
   end
-  -- Deterministic-ish sequential id; unique within a client instance.
-  self.seq = self.seq + 1
-  local n = string.format("%04x", self.seq)
-  local prefix = kind == "trace" and "t" or "s"
-  return prefix .. n .. string.rep("0", 12)
+  return random_hex(kind == "trace" and 16 or 8)
 end
 
 

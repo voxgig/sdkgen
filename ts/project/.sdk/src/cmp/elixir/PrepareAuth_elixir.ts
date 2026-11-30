@@ -34,8 +34,7 @@ const PrepareAuth = cmp(async function PrepareAuth(props: any) {
         name: authFact.name,
         basic: authFact.basic,
         // Read so the resolution is visible at generation time even though
-        // the emitted code takes the prefix from options at runtime (the
-        // secrets feature rewrites it there).
+        // the emitted code takes the prefix from options at runtime.
         prefix: authFact.prefix,
       }))
     })
@@ -90,6 +89,7 @@ end
 
   const query = 'query' === spec.where
   const cookie = 'cookie' === spec.where
+  const header = !query && !cookie
 
   const basicHere = spec.basic && 'header' === spec.where
 
@@ -127,10 +127,14 @@ end
     else
 ${bag}
       options = opts_map(S.getprop(ctx, "client"))
-
+${header ? `
+      # A call passing the credential header as an argument its operation
+      # declares sends that value, under the declared or the run-time name.
+      own = own_header?(ctx, options)
+` : ''}
       # Public APIs that need no auth omit the options.auth block entirely.
-      if S.getprop(options, "auth") == nil do
-        ${clear('@cred_name')}
+      if ${header ? 'own or ' : ''}S.getprop(options, "auth") == nil do
+        ${header ? 'unless own, do: ' : ''}${clear('@cred_name')}
         {spec, nil}
       else
         name = auth_name(options)
@@ -233,10 +237,11 @@ function helpers(spec: AuthSpec): string {
 
 `
 
-  const optsMap = authName + `  # The client's options as a MAP, cloned. The clone is load-bearing: the
-  # secrets feature rewrites options.apikey on the live client, and
-  # prepare_auth must read a snapshot rather than the node the feature is
-  # mutating. Same body as ${spec.Name}.Utility's own private opts_map/1.
+  const optsMap = authName + `  # The client's options as a MAP, cloned. Same body as
+  # ${spec.Name}.Utility's own private opts_map/1. The secrets feature
+  # never writes these options: it holds the credential it resolves or
+  # buys, and its transport wrapper writes that into the request's
+  # credential header after prepare_auth has run.
   defp opts_map(client) do
     o = S.clone(S.getprop(client, "options"))
     if S.ismap(o), do: o, else: S.jm([])
@@ -244,8 +249,27 @@ function helpers(spec: AuthSpec): string {
 
 `
 
-  if ('cookie' !== spec.where) {
+  if ('query' === spec.where) {
     return optsMap
+  }
+
+  if ('cookie' !== spec.where) {
+    return optsMap + `  # A call passing the credential header as an argument its operation
+  # declares sends that value, under the declared or the run-time name.
+  # A redirect to another origin drops what the registry knows.
+  defp own_header?(ctx, options) do
+    named = [@cred_name, auth_name(options)]
+
+    own =
+      Enum.filter(${spec.Name}.Utility.call_args(ctx, "header"), fn {_name, wire, val} ->
+        val != nil and String.downcase(wire) in named
+      end)
+
+    Enum.each(own, fn {_name, _wire, val} -> ${spec.Name}.Utility.clean_add(ctx, S.stringify(val)) end)
+    own != []
+  end
+
+`
   }
 
   // A cookie IS a header, and the `cookie` header is SHARED with whatever

@@ -29,7 +29,7 @@ function checkedSpec(targetname, spec) {
 function featureOptionSpec(feat) {
     const config = (feat && feat.config) || {};
     const spec = {};
-    if (true !== config.strict) {
+    if (false === config.strict) {
         spec[S_OPEN] = true;
     }
     spec.active = (0, canonSpec_1.optionalSpec)((0, canonSpec_1.byExampleSpec)(false));
@@ -55,7 +55,7 @@ function optionSpec(model, targetname) {
     const feature = {
         [S_CHILD]: {
             [S_OPEN]: true,
-            active: false,
+            active: optional((0, canonSpec_1.sentinel)('BOOLEAN')),
         },
     };
     const feats = (0, applicability_1.targetFeatures)(model, null == targetname ? undefined : targetname);

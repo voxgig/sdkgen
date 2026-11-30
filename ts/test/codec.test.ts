@@ -397,7 +397,7 @@ describe('codec: bodies are described in every diagnostic', () => {
       rt.binary.liftSources(ctx)
       ctx.spec = { method: 'POST', headers: rt.headers.prepareHeaders(ctx) }
       ctx.spec.body = rt.body.prepareBody(ctx)
-      ctx.options.__derived__ = { clean: rt.clean.makeCleanConfig(CLEAN_DEFAULTS) }
+      ctx.cleancfg = rt.clean.makeCleanConfig(CLEAN_DEFAULTS)
 
       const out = JSON.stringify(rt.clean.clean(ctx, { spec: ctx.spec, sources: ctx.sources }))
       ok(!out.includes('RIFF'), out)
@@ -704,6 +704,8 @@ describe('binary: only the ocaml fs plugin opens a file', () => {
   // The fs plugin, and the secrets feature's container, whose vendored
   // sekreto providers read their own stores.
   const OCAML_OPENERS = [/^feature\/binary\/plugin\/fs\//, /^feature\/secrets(_feature\.ml$|\/)/]
+  // The system's random device, read for an id or a boundary, holds no content.
+  const OCAML_URANDOM = /open_in_bin "\/dev\/urandom"/g
 
   function mlFiles(dir: string, rel = ''): string[] {
     if (!existsSync(dir)) return []
@@ -719,7 +721,8 @@ describe('binary: only the ocaml fs plugin opens a file', () => {
     const model = readFileSync(Path.resolve(TM, '..', 'model', 'feature', 'binary.aontu'), 'utf8')
     ok(model.includes("'feature/binary/plugin/fs/'"), 'the ocaml fs plugin no longer declares its folder')
     const root = Path.join(TM, 'ocaml')
-    const opens = mlFiles(root).filter((rel) => OCAML_FS.test(readFileSync(Path.join(root, rel), 'utf8')))
+    const opens = mlFiles(root).filter((rel) =>
+      OCAML_FS.test(readFileSync(Path.join(root, rel), 'utf8').replace(OCAML_URANDOM, '')))
     deepStrictEqual(opens.filter((rel) => !OCAML_OPENERS.some((re) => re.test(rel))), [],
       'ocaml: a file is opened outside the fs plugin')
     ok(opens.some((rel) => OCAML_OPENERS[0].test(rel)),
@@ -882,10 +885,12 @@ describe('binary: only the rust fs plugin opens a file', () => {
   test('no rust source outside the declared openers names the filesystem', () => {
     const OPEN = /\bstd::fs\b|\bfs::|\bFile::(open|create)\b|\bOpenOptions\b/
     const ALLOWED = [/^feature\/binary\/plugin\/fs\//, /^feature\/secrets\/(sekreto|plugins)\//]
+    // The system's random device, read for an id, holds no content.
+    const URANDOM = /std::fs::File::open\("\/dev\/urandom"\)/g
     const root = Path.join(TM, 'rust')
     const opens = files(root)
       .filter((rel) => rel.endsWith('.rs') && !rel.startsWith('tests/'))
-      .filter((rel) => OPEN.test(readFileSync(Path.join(root, rel), 'utf8')))
+      .filter((rel) => OPEN.test(readFileSync(Path.join(root, rel), 'utf8').replace(URANDOM, '')))
     deepStrictEqual(opens.filter((rel) => !ALLOWED.some((re) => re.test(rel))), [],
       'rust: a file is opened outside the fs plugin')
     ok(opens.some((rel) => ALLOWED[0].test(rel)),
@@ -1002,6 +1007,9 @@ describe('binary: only the fs plugin opens a file, in c and cpp', () => {
     },
   }
 
+  // The system's random device, read for an id, holds no content.
+  const URANDOM = /fopen\("\/dev\/urandom", "rb"\)/g
+
   for (const [lang, scan] of Object.entries(SCANS)) {
     test(lang + ': no source outside the declared openers opens a file', () => {
       const model = readFileSync(Path.resolve(TM, '..', 'model', 'feature', 'binary.aontu'), 'utf8')
@@ -1010,7 +1018,7 @@ describe('binary: only the fs plugin opens a file, in c and cpp', () => {
       const opens = ['core', 'utility', 'feature'].flatMap((dir) =>
         files(Path.join(root, dir)).map((rel) => dir + '/' + rel))
         .filter((rel) => scan.ext.test(rel))
-        .filter((rel) => scan.open.test(readFileSync(Path.join(root, rel), 'utf8')))
+        .filter((rel) => scan.open.test(readFileSync(Path.join(root, rel), 'utf8').replace(URANDOM, '')))
       deepStrictEqual(opens.filter((rel) => !scan.openers.some((re) => re.test(rel))), [],
         lang + ': a file is opened outside the fs plugin')
       ok(opens.some((rel) => scan.openers[0].test(rel)), lang + ': the scan found no open in the fs plugin')

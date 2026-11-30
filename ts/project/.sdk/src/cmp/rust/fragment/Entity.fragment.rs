@@ -83,6 +83,21 @@ impl EntyClass {
         ctx: &Rc<Context>,
         post_done: &dyn Fn(&Rc<Context>),
     ) -> Result<Value, ProjectNameError> {
+        let predone = std::cell::Cell::new(false);
+        let out = self.run_steps(ctx, post_done, &predone);
+        // A refusal or a failed step left before PreDone.
+        if !predone.get() {
+            self.utility.feature_hook(ctx, "PreDone");
+        }
+        out
+    }
+
+    fn run_steps(
+        &self,
+        ctx: &Rc<Context>,
+        post_done: &dyn Fn(&Rc<Context>),
+        predone: &std::cell::Cell<bool>,
+    ) -> Result<Value, ProjectNameError> {
         let utility = &self.utility;
 
         // #PrePoint-Hook
@@ -125,6 +140,7 @@ impl EntyClass {
         };
         ctx.out_set("result", crate::core::types::OutVal::Result(result));
 
+        predone.set(true);
         // #PreDone-Hook
 
         post_done(ctx);
@@ -172,8 +188,12 @@ impl EntyClass {
         );
 
         // Run the same pipeline as run_op. A failed step leaves through
-        // make_error, as an operation's does.
-        let fail = |e: ProjectNameError| self.utility.make_error(&ctx, Some(e)).map(stream_items);
+        // make_error, then PreDone, as an operation's does.
+        let fail = |e: ProjectNameError| {
+            let out = self.utility.make_error(&ctx, Some(e)).map(stream_items);
+            self.utility.feature_hook(&ctx, "PreDone");
+            out
+        };
         self.utility.feature_hook(&ctx, "PrePoint");
         let point = match self.utility.make_point(&ctx) {
             Ok(p) => p,

@@ -123,7 +123,14 @@ public class AuditFeature : BaseFeature
 
         if (Opt(_options, "sink") is Action<Dictionary<string, object?>> sink)
         {
-            sink(record);
+            // A failing sink never changes the operation's outcome.
+            try
+            {
+                sink(record);
+            }
+            catch (System.Exception)
+            {
+            }
         }
     }
 }

@@ -55,6 +55,22 @@ function headerInteger(headers, name) {
 }
 
 
+// Every response type a point declares, in model order.
+function declaredMedia(point) {
+  const res = point && point.response
+  const alts = res && Array.isArray(res.alternatives) ? res.alternatives : []
+  return [res && res.media, ...alts.map((alt) => alt && alt.media)]
+    .filter((media) => 'string' === typeof media && '' !== media)
+}
+
+
+// The declared type a call names with ctrl.accept, in its declared spelling.
+function chosenMedia(point, accept) {
+  const want = String(accept).trim().toLowerCase()
+  return declaredMedia(point).find((media) => want === media.toLowerCase())
+}
+
+
 // The declared JSON type alone, else every declared type in the model's
 // order; nothing when no success response declares a body.
 function acceptOf(point) {
@@ -184,6 +200,8 @@ module.exports = {
   RAW_BODY,
   acceptOf,
   headerInteger,
+  chosenMedia,
+  declaredMedia,
   headerValue,
   isBinaryResponse,
   isJsonMedia,

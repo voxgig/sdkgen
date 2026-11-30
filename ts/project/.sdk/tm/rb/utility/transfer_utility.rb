@@ -24,7 +24,7 @@ module ProjectNameUtilities
     options = ctx.respond_to?(:options) ? ctx.options : nil
     options = ctx.client.options_map if !options.is_a?(Hash) && ctx.respond_to?(:client) &&
       ctx.client.respond_to?(:options_map)
-    found = VoxgigStruct.getpath(options, "feature.binary")
+    found = ProjectNameStruct.getpath(options, "feature.binary")
     found.is_a?(Hash) ? found : {}
   end
 
@@ -126,7 +126,7 @@ module ProjectNameUtilities
     method = (fetchdef["method"] || "GET").to_s.upcase
     return true if TRANSFER_IDEMPOTENT.include?(method)
     opts = ctx.respond_to?(:options) ? ctx.options : nil
-    name = (VoxgigStruct.getpath(opts, "feature.idempotency.header") || "idempotency-key").to_s.downcase
+    name = (ProjectNameStruct.getpath(opts, "feature.idempotency.header") || "idempotency-key").to_s.downcase
     (fetchdef["headers"] || {}).keys.any? { |k| k.to_s.downcase == name }
   end
 

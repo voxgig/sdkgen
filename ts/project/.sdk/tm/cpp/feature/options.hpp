@@ -81,6 +81,28 @@ inline SleepFn foptSleep(const Value& options) {
   };
 }
 
+// Sleeps as foptSleep does, polling fetchdef's signal; true once it is
+// cancelled.
+inline bool fwait(const Value& options, const Value& fetchdef, int ms) {
+  Value signal = getp(fetchdef, "signal");
+  if (signalCancelled(signal)) return true;
+  if (ms <= 0) return false;
+  if (getp(options, "sleep").is_injector() || !signal.is_injector()) {
+    foptSleep(options)(ms);
+  } else {
+    auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    while (!signalCancelled(signal)) {
+      auto now = std::chrono::steady_clock::now();
+      if (now >= end) break;
+      std::this_thread::sleep_for(std::min<std::chrono::steady_clock::duration>(
+          end - now, std::chrono::milliseconds(10)));
+    }
+  }
+  return signalCancelled(signal);
+}
+
+inline bool fcancelled(const Value& fetchdef) { return signalCancelled(getp(fetchdef, "signal")); }
+
 // The injectable clock: option "now" is a struct func returning ms.
 inline NowFn foptNow(const Value& options) {
   Value v = getp(options, "now");

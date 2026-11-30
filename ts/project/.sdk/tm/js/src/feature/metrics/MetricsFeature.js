@@ -9,9 +9,9 @@ const { transferMoved } = require('../../utility/TransferUtility')
 // call: totals plus a breakdown keyed by `<entity>.<op>`, or
 // `<entity>.<op>:<action>` for a custom action. Timing starts at
 // endpoint resolution (PrePoint) and stops when the call returns (PreDone)
-// or throws (PreUnexpected). Aggregates live on `client._metrics` and can be
-// read via `client.metrics()` in the generated SDK. The clock is injectable
-// (`now`) for deterministic tests.
+// or throws (PreUnexpected). Aggregates live on `client._metrics`; a `sink`
+// callback, when provided, is given a copy of them after each operation. The
+// clock is injectable (`now`) for deterministic tests.
 class MetricsFeature extends BaseFeature {
   version = '0.0.1'
   name = 'metrics'
@@ -32,7 +32,7 @@ class MetricsFeature extends BaseFeature {
     if (null == client._metrics) {
       client._metrics = {
         total: { count: 0, ok: 0, err: 0, totalMs: 0, maxMs: 0 },
-        ops: {},
+        ops: Object.create(null),
       }
     }
   }
@@ -86,6 +86,11 @@ class MetricsFeature extends BaseFeature {
         bucket.bytes = bucket.bytes || { read: 0, written: 0 }
         bucket.bytes[way] += moved.bytes
       }
+    }
+
+    const sink = this._options.sink
+    if ('function' === typeof sink) {
+      try { sink(ctx.utility.clean(ctx, m)) } catch (_e) { }
     }
   }
 

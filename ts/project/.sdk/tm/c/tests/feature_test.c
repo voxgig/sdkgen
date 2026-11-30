@@ -16,6 +16,7 @@ static int TESTS = 0;
   do {                                                                         \
     TESTS++;                                                                   \
     fn();                                                                      \
+    printf("ran %s\n", #fn);                                                  \
   } while (0)
 
 // ---- reply callbacks for the mock transport --------------------------------
@@ -392,6 +393,70 @@ static FhOpSpec op_load_path(const char* path) {
   FhOpSpec o; memset(&o, 0, sizeof(o)); o.op = "load"; o.path = path; return o;
 }
 
+// ---- cancel ---------------------------------------------------------------
+
+// A signal that answers true soon after the call starts ends each wait at
+// once, and the call fails as request_aborted. The harness runs on one thread,
+// so the signal reads the clock where a caller's would read a flag another
+// thread sets.
+static voxgig_value* after_deadline(void* ud, voxgig_value* arg) {
+  (void)arg;
+  return v_bool(now_ms() >= *(int64_t*)ud);
+}
+
+static FhOpSpec op_cancelled(int64_t* deadline) {
+  *deadline = now_ms() + 50;
+  FhOpSpec o = op_load();
+  o.ctrl = cmap(1, "signal", vfn(after_deadline, deadline));
+  return o;
+}
+
+static void check_aborted(FhOpResult res, int64_t started, const char* what) {
+  CHECK(!res.ok, what);
+  CHECK_STR_EQ(fh_err_code(res.err), "request_aborted", what);
+  CHECK(now_ms() - started < 5000, what);
+}
+
+static void test_cancel_ends_the_retry_backoff(void) {
+  if (!fh_present("retry")) return;
+  voxgig_value* calls;
+  Fetcher* srv = fh_recorder(rep_503, NULL, &calls);
+  FhFeat feats[] = {{feature_retry_new(), cmap(4, "retries", v_num(3), "minDelay", v_num(20000),
+                                              "maxDelay", v_num(20000), "jitter", v_bool(false))}};
+  FhHarness h = fh_make(srv, feats, 1);
+  int64_t deadline;
+  int64_t started = now_ms();
+  check_aborted(fh_op(&h, op_cancelled(&deadline)), started, "cancel retry: request_aborted at once");
+  CHECK_INT_EQ(rec_count(calls), 1, "cancel retry: expected 1 call");
+}
+
+static void test_cancel_ends_the_netsim_latency(void) {
+  if (!fh_present("netsim")) return;
+  FhFeat feats[] = {{feature_netsim_new(), cmap(1, "latency", v_num(20000))}};
+  FhHarness h = fh_make(NULL, feats, 1);
+  int64_t deadline;
+  int64_t started = now_ms();
+  check_aborted(fh_op(&h, op_cancelled(&deadline)), started, "cancel netsim: request_aborted at once");
+}
+
+static void test_cancel_ends_the_ratelimit_wait(void) {
+  if (!fh_present("ratelimit")) return;
+  FhFeat feats[] = {{feature_ratelimit_new(), cmap(2, "rate", v_num(0.05), "burst", v_num(1))}};
+  FhHarness h = fh_make(NULL, feats, 1);
+  CHECK(fh_op(&h, op_load()).ok, "cancel ratelimit: the first call has a token");
+  int64_t deadline;
+  int64_t started = now_ms();
+  check_aborted(fh_op(&h, op_cancelled(&deadline)), started, "cancel ratelimit: request_aborted at once");
+}
+
+static void test_cancel_signal_reads_its_flag(void) {
+  volatile int flag = 0;
+  voxgig_value* signal = cancel_signal(&flag);
+  CHECK(!signal_cancelled(signal), "cancel_signal: not cancelled while the flag is clear");
+  flag = 1;
+  CHECK(signal_cancelled(signal), "cancel_signal: cancelled once the flag is set");
+}
+
 static void test_cache_serves_repeated_read_from_cache(void) {
   if (!fh_present("cache")) return;
   voxgig_value* calls;
@@ -499,6 +564,105 @@ static void test_cache_inactive_does_not_wrap(void) {
   fh_op(&h, op_load_path("/x"));
   fh_op(&h, op_load_path("/x"));
   CHECK_INT_EQ(rec_count(calls), 2, "cache inactive: 2 calls");
+}
+
+uint64_t feature_cache_siphash24(const uint8_t key[16], const uint8_t* in, size_t len);
+
+// The reference vectors of the SipHash paper: key 00..0f, message 00..len-1.
+static void test_cache_siphash_matches_the_reference_vectors(void) {
+  if (!fh_present("cache")) return;
+  static const struct { size_t len; uint64_t want; } vectors[] = {
+    {0, 0x726fdb47dd0e0e31ULL},
+    {1, 0x74f839c593dc67fdULL},
+    {2, 0x0d6c8009d9a94f5aULL},
+    {3, 0x85676696d7fb7e2dULL},
+    {4, 0xcf2794e0277187b7ULL},
+    {5, 0x18765564cd99a68dULL},
+    {6, 0xcbc9466e58fee3ceULL},
+    {7, 0xab0200f58b01d137ULL},
+    {8, 0x93f5f5799a932462ULL},
+    {15, 0xa129ca6149be45e5ULL},
+    {16, 0x3f2acc7f57c29bdbULL},
+    {63, 0x958a324ceb064572ULL}
+  };
+  uint8_t key[16], msg[64];
+  for (int i = 0; i < 16; i++) key[i] = (uint8_t)i;
+  for (int i = 0; i < 64; i++) msg[i] = (uint8_t)i;
+  for (size_t i = 0; i < sizeof(vectors) / sizeof(vectors[0]); i++) {
+    CHECK(feature_cache_siphash24(key, msg, vectors[i].len) == vectors[i].want, "cache: siphash reference vector");
+  }
+}
+
+static voxgig_value* rep_control(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
+  (void)n; (void)fd; (void)ctx; *e = NULL;
+  return fh_response(200, cmap(1, "ok", v_bool(true)),
+                     cmap(1, "Cache-Control", v_str((const char*)ud)));
+}
+
+static FhOpSpec op_load_headers(const char* path, voxgig_value* headers) {
+  FhOpSpec o = op_load_path(path); o.headers = headers; return o;
+}
+
+static void test_cache_keys_on_request_headers(void) {
+  if (!fh_present("cache")) return;
+  voxgig_value* calls;
+  Fetcher* srv = fh_recorder(NULL, NULL, &calls);
+  Feature* f = feature_cache_new();
+  FhFeat feats[] = {{f, cmap(1, "ttl", v_num(10000))}};
+  FhHarness h = fh_make(srv, feats, 1);
+  fh_op(&h, op_load_headers("/w/1", cmap(1, "x-tenant", v_str("tenant-a"))));
+  fh_op(&h, op_load_headers("/w/1", cmap(1, "X-Tenant", v_str("tenant-b"))));
+  CHECK_INT_EQ(rec_count(calls), 2, "cache tenant header: 2 calls");
+  fh_op(&h, op_load_headers("/w/1", cmap(1, "x-tenant", v_str("tenant-b"))));
+  CHECK_INT_EQ(rec_count(calls), 2, "cache same headers: still 2 calls");
+}
+
+static void test_cache_a_write_drops_its_collection(void) {
+  if (!fh_present("cache")) return;
+  voxgig_value* calls;
+  Fetcher* srv = fh_recorder(NULL, NULL, &calls);
+  Feature* f = feature_cache_new();
+  FhFeat feats[] = {{f, cmap(1, "ttl", v_num(10000))}};
+  FhHarness h = fh_make(srv, feats, 1);
+  const char* paths[] = {"/w/1", "/w", "/w/1/part", "/other/1", "/w/2"};
+  for (int i = 0; i < 5; i++) fh_op(&h, op_load_path(paths[i]));
+  FhOpSpec w; memset(&w, 0, sizeof(w)); w.op = "update"; w.method = "PUT"; w.path = "/w/1";
+  fh_op(&h, w);
+  for (int i = 0; i < 5; i++) fh_op(&h, op_load_path(paths[i]));
+  CHECK_INT_EQ(rec_count(calls), 9, "cache write: collection refetched");
+  CHECK_INT_EQ(fh_track_int(f, "hit"), 2, "cache write: other entity cached");
+}
+
+static void test_cache_control_prevents_storing(void) {
+  if (!fh_present("cache")) return;
+  const char* controls[] = {"no-store", "private", "No-Cache", "max-age=60, private"};
+  for (int i = 0; i < 4; i++) {
+    voxgig_value* calls;
+    Fetcher* srv = fh_recorder(rep_control, (void*)controls[i], &calls);
+    Feature* f = feature_cache_new();
+    FhFeat feats[] = {{f, cmap(1, "ttl", v_num(10000))}};
+    FhHarness h = fh_make(srv, feats, 1);
+    fh_op(&h, op_load_path("/w"));
+    fh_op(&h, op_load_path("/w"));
+    CHECK_INT_EQ(rec_count(calls), 2, controls[i]);
+  }
+}
+
+static void test_cache_max_age_caps_the_ttl(void) {
+  if (!fh_present("cache")) return;
+  FhClock clock = fh_clock_new();
+  voxgig_value* calls;
+  Fetcher* srv = fh_recorder(rep_control, (void*)"max-age=1", &calls);
+  Feature* f = feature_cache_new();
+  FhFeat feats[] = {{f, cmap(2, "ttl", v_num(10000), "now", fh_now_fn(&clock))}};
+  FhHarness h = fh_make(srv, feats, 1);
+  fh_op(&h, op_load_path("/w"));
+  fh_advance(&clock, 500);
+  fh_op(&h, op_load_path("/w"));
+  CHECK_INT_EQ(rec_count(calls), 1, "cache max-age: a hit inside max-age");
+  fh_advance(&clock, 600);
+  fh_op(&h, op_load_path("/w"));
+  CHECK_INT_EQ(rec_count(calls), 2, "cache max-age: expired before the ttl");
 }
 
 // =============================================================================
@@ -1255,6 +1419,149 @@ static void test_paging_body_cursor_and_explicit_cursor(void) {
   CHECK(get_bool(paging, "hasMore", &hm) && hm, "paging: hasMore true");
 }
 
+static voxgig_value* rep_paging_next_cursor(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
+  (void)ud; (void)fd; (void)ctx; *e = NULL;
+  const char* pages[] = { "c3", "c6" };
+  return fh_response(200, cmap(1, "next", n <= 2 ? v_str(pages[n - 1]) : v_null()), v_undef());
+}
+static voxgig_value* rep_paging_next_url(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
+  (void)ud; (void)fd; (void)ctx; *e = NULL;
+  const char* pages[] = { "http://api.test/v2/w?cursor=c%2F3&limit=3", "/v2/w?cursor=c6" };
+  return fh_response(200, cmap(1, "next", n <= 2 ? v_str(pages[n - 1]) : v_null()), v_undef());
+}
+static voxgig_value* rep_paging_link(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
+  (void)ud; (void)fd; (void)ctx; *e = NULL;
+  const char* links[] = { "<http://api.test/w?after=b3>; rel=\"next\"", "</w?after=b6>; rel=\"next\"" };
+  return fh_response(200, clist(0), n <= 2 ? cmap(1, "link", v_str(links[n - 1])) : v_undef());
+}
+
+static voxgig_value* rep_paging_query_only(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
+  (void)ud; (void)fd; (void)ctx; *e = NULL;
+  const char* links[] = { "</v1/items?page=2>; rel=\"next\"", "<?page=3>; rel=\"next\"" };
+  return fh_response(200, clist(0), n <= 2 ? cmap(1, "link", v_str(links[n - 1])) : v_undef());
+}
+
+static voxgig_value* rep_paging_path_relative(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
+  (void)ud; (void)fd; (void)ctx; *e = NULL;
+  const char* links[] = { "</v1/items?page=2>; rel=\"next\"", "<more?page=3>; rel=\"next\"" };
+  return fh_response(200, clist(0), n <= 2 ? cmap(1, "link", v_str(links[n - 1])) : v_undef());
+}
+
+static voxgig_value* rep_paging_foreign(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
+  (void)ud; (void)n; (void)fd; (void)ctx; *e = NULL;
+  return fh_response(200, clist(0), cmap(1, "link", v_str("<https://elsewhere.test/w?after=b3>; rel=\"next\"")));
+}
+static voxgig_value* rep_paging_slash_cursor(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
+  (void)ud; (void)fd; (void)ctx; *e = NULL;
+  return fh_response(200, cmap(1, "next", n == 1 ? v_str("/c3") : v_null()), v_undef());
+}
+
+// The documented hasMore loop, one request per page.
+static voxgig_value* paging_walk_with(FhReplyFn reply, voxgig_value* options, voxgig_value** paging) {
+  voxgig_value* calls;
+  Fetcher* srv = fh_recorder(reply, NULL, &calls);
+  Feature* f = feature_paging_new();
+  FhFeat feats[] = {{f, options}};
+  FhHarness h = fh_make(srv, feats, 1);
+  *paging = v_map();
+  FhOpSpec o = op_list_path("/w");
+  o.ctrl = cmap(1, "paging", *paging);
+  fh_op(&h, o);
+  bool more = false;
+  while (get_bool(*paging, "hasMore", &more) && more && rec_count(calls) < 4) {
+    fh_op(&h, o);
+  }
+  return calls;
+}
+
+static voxgig_value* paging_walk(FhReplyFn reply, voxgig_value** paging) {
+  return paging_walk_with(reply, v_undef(), paging);
+}
+
+static void check_walk_n(voxgig_value* calls, voxgig_value* paging, const char** want, int n,
+                         const char* label) {
+  CHECK_INT_EQ(rec_count(calls), n, label);
+  for (int i = 0; i < n && i < rec_count(calls); i++) {
+    CHECK_STR_EQ(rec_url(calls, i), want[i], label);
+  }
+  bool more = true;
+  CHECK(get_bool(paging, "hasMore", &more) && !more, label);
+}
+
+static void check_walk(voxgig_value* calls, voxgig_value* paging, const char** want, const char* label) {
+  check_walk_n(calls, paging, want, 3, label);
+}
+
+static void test_paging_foreign_link_ends_the_walk(void) {
+  if (!fh_present("paging")) return;
+  voxgig_value* paging;
+  voxgig_value* calls = paging_walk(rep_paging_foreign, &paging);
+  const char* want[] = { "http://api.test/w?page=1" };
+  check_walk_n(calls, paging, want, 1, "paging: a foreign link ends the walk");
+  CHECK_STR_EQ(get_str(paging, "foreign"), "https://elsewhere.test/w?after=b3", "paging: the foreign link is kept");
+}
+
+static void test_paging_cursor_mode_sends_a_slash_cursor(void) {
+  if (!fh_present("paging")) return;
+  voxgig_value* paging;
+  voxgig_value* calls = paging_walk_with(rep_paging_slash_cursor, cmap(1, "next", v_str("cursor")), &paging);
+  // The harness writes query values unescaped.
+  const char* want[] = { "http://api.test/w?page=1", "http://api.test/w?cursor=/c3" };
+  check_walk_n(calls, paging, want, 2, "paging: next cursor sends a / cursor");
+}
+
+static void test_paging_body_next_is_sent_as_the_cursor(void) {
+  if (!fh_present("paging")) return;
+  voxgig_value* paging;
+  voxgig_value* calls = paging_walk(rep_paging_next_cursor, &paging);
+  const char* want[] = {
+    "http://api.test/w?page=1", "http://api.test/w?cursor=c3", "http://api.test/w?cursor=c6",
+  };
+  check_walk(calls, paging, want, "paging: a body next is the cursor");
+}
+
+static void test_paging_body_next_url_is_the_next_request(void) {
+  if (!fh_present("paging")) return;
+  voxgig_value* paging;
+  voxgig_value* calls = paging_walk(rep_paging_next_url, &paging);
+  // The harness writes query values unescaped, so the decoded cursor shows.
+  const char* want[] = {
+    "http://api.test/w?page=1", "http://api.test/v2/w?cursor=c/3&limit=3",
+    "http://api.test/v2/w?cursor=c6",
+  };
+  check_walk(calls, paging, want, "paging: a body next URL is the next request");
+}
+
+static void test_paging_link_next_url_is_the_next_request(void) {
+  if (!fh_present("paging")) return;
+  voxgig_value* paging;
+  voxgig_value* calls = paging_walk(rep_paging_link, &paging);
+  const char* want[] = {
+    "http://api.test/w?page=1", "http://api.test/w?after=b3", "http://api.test/w?after=b6",
+  };
+  check_walk(calls, paging, want, "paging: a Link next URL is the next request");
+}
+
+static void test_paging_query_only_link_keeps_the_path(void) {
+  if (!fh_present("paging")) return;
+  voxgig_value* paging;
+  voxgig_value* calls = paging_walk(rep_paging_query_only, &paging);
+  const char* want[] = {
+    "http://api.test/w?page=1", "http://api.test/v1/items?page=2", "http://api.test/v1/items?page=3",
+  };
+  check_walk(calls, paging, want, "paging: a query-only Link keeps the path");
+}
+
+static void test_paging_path_relative_link_resolves_against_the_request(void) {
+  if (!fh_present("paging")) return;
+  voxgig_value* paging;
+  voxgig_value* calls = paging_walk(rep_paging_path_relative, &paging);
+  const char* want[] = {
+    "http://api.test/w?page=1", "http://api.test/v1/items?page=2", "http://api.test/v1/more?page=3",
+  };
+  check_walk(calls, paging, want, "paging: a path-relative Link resolves against the request");
+}
+
 static void test_paging_non_list_not_paged(void) {
   if (!fh_present("paging")) return;
   voxgig_value* calls;
@@ -1307,6 +1614,37 @@ static void test_streaming_batches_with_chunksize(void) {
   voxgig_value* want = clist(3, clist(2, v_num(1), v_num(2)), clist(2, v_num(3), v_num(4)),
                             clist(1, v_num(5)));
   CHECK(v_eq(batches, want), "streaming: chunked batches");
+}
+
+static voxgig_value* rep_stream_empty(void* ud, int64_t n, voxgig_value* fd, Context* ctx, PNError** e) {
+  (void)ud; (void)n; (void)fd; (void)ctx; *e = NULL;
+  return fh_response(200, clist(0), v_undef());
+}
+
+static void test_streaming_failed_result_is_not_streamed(void) {
+  if (!fh_present("streaming")) return;
+  Fetcher* srv = fh_recorder(rep_503, NULL, NULL);
+  Feature* f = feature_streaming_new();
+  FhFeat feats[] = {{f, v_undef()}};
+  FhHarness h = fh_make(srv, feats, 1);
+  FhOpResult res = fh_op(&h, op_list_path("/w"));
+  CHECK(!res.result->streaming && res.result->stream == NULL,
+        "streaming: a failed result keeps no stream");
+  CHECK_INT_EQ(fh_track_int(f, "opened"), 0, "streaming: a failed result opens nothing");
+}
+
+static void test_streaming_empty_list_streams_nothing(void) {
+  if (!fh_present("streaming")) return;
+  Fetcher* srv = fh_recorder(rep_stream_empty, NULL, NULL);
+  Feature* f = feature_streaming_new();
+  FhFeat feats[] = {{f, v_undef()}};
+  FhHarness h = fh_make(srv, feats, 1);
+  FhOpResult res = fh_op(&h, op_list_path("/w"));
+  CHECK(res.result->stream != NULL, "streaming: an empty list still streams");
+  if (res.result->stream != NULL) {
+    voxgig_value* seen = res.result->stream(res.result->stream_ud);
+    CHECK(v_eq(seen, clist(0)), "streaming: an empty list streams nothing");
+  }
 }
 
 static void test_streaming_non_list_not_streamed(void) {
@@ -1444,6 +1782,11 @@ int main(void) {
   RUN(test_ratelimit_burst_defaults_to_rate_and_refills);
   RUN(test_ratelimit_inactive_does_not_wrap);
   // cache
+  RUN(test_cancel_ends_the_retry_backoff);
+  RUN(test_cancel_ends_the_netsim_latency);
+  RUN(test_cancel_ends_the_ratelimit_wait);
+  RUN(test_cancel_signal_reads_its_flag);
+
   RUN(test_cache_serves_repeated_read_from_cache);
   RUN(test_cache_does_not_cache_non_get);
   RUN(test_cache_does_not_cache_non_2xx);
@@ -1451,6 +1794,11 @@ int main(void) {
   RUN(test_cache_refetches_after_ttl);
   RUN(test_cache_evicts_oldest_past_max);
   RUN(test_cache_inactive_does_not_wrap);
+  RUN(test_cache_keys_on_request_headers);
+  RUN(test_cache_a_write_drops_its_collection);
+  RUN(test_cache_control_prevents_storing);
+  RUN(test_cache_max_age_caps_the_ttl);
+  RUN(test_cache_siphash_matches_the_reference_vectors);
   // idempotency
   RUN(test_idempotency_adds_key_to_mutating_ops);
   RUN(test_idempotency_adds_key_by_http_method);
@@ -1506,11 +1854,20 @@ int main(void) {
   // paging
   RUN(test_paging_stamps_page_limit_and_reads_headers);
   RUN(test_paging_body_cursor_and_explicit_cursor);
+  RUN(test_paging_body_next_is_sent_as_the_cursor);
+  RUN(test_paging_body_next_url_is_the_next_request);
+  RUN(test_paging_link_next_url_is_the_next_request);
+  RUN(test_paging_query_only_link_keeps_the_path);
+  RUN(test_paging_path_relative_link_resolves_against_the_request);
+  RUN(test_paging_foreign_link_ends_the_walk);
+  RUN(test_paging_cursor_mode_sends_a_slash_cursor);
   RUN(test_paging_non_list_not_paged);
   RUN(test_paging_inactive_stamps_nothing);
   // streaming
   RUN(test_streaming_streams_list_items);
   RUN(test_streaming_batches_with_chunksize);
+  RUN(test_streaming_failed_result_is_not_streamed);
+  RUN(test_streaming_empty_list_streams_nothing);
   RUN(test_streaming_non_list_not_streamed);
   RUN(test_streaming_inactive_is_noop);
   // proxy

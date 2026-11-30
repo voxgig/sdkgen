@@ -1,6 +1,6 @@
 <?php
-// VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (php/plugins/hashicorp.php)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (php/plugins/hashicorp.php)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 
 /**
@@ -62,7 +62,8 @@ class HashicorpProvider implements Provider
         ?string $mount = null,
         ?int $kv = null,
         private ?string $vaultnamespace = null,
-        private ?array $auth = null
+        private ?array $auth = null,
+        private mixed $refuse = null
     ) {
         $this->mount = $mount ?? 'secret';
         $this->kv = $kv ?: 2;
@@ -125,7 +126,13 @@ class HashicorpProvider implements Provider
             );
         }
 
-        [$status, $answer] = fetchjson('POST', $url, $this->baseheaders(), writejson($body));
+        [$status, $answer] = fetchjson(
+            'POST',
+            $url,
+            $this->baseheaders(),
+            writejson($body),
+            $this->refuse
+        );
 
         $got = $answer['auth']['client_token'] ?? null;
         if (200 !== $status || !$got) {
@@ -153,7 +160,7 @@ class HashicorpProvider implements Provider
         $headers = $this->baseheaders();
         $headers[] = 'X-Vault-Token: ' . $this->livetoken;
 
-        [$status, $body] = fetchjson('GET', $url, $headers);
+        [$status, $body] = fetchjson('GET', $url, $headers, null, $this->refuse);
 
         if (404 === $status) {
             return null;
@@ -189,6 +196,7 @@ function hashicorp(): array
         $spec['mount'] ?? null,
         isset($spec['kv']) ? (int) $spec['kv'] : null,
         $spec['vaultnamespace'] ?? null,
-        $spec['auth'] ?? null
+        $spec['auth'] ?? null,
+        $spec['refuse'] ?? null
     ));
 }

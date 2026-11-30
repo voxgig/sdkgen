@@ -76,14 +76,27 @@ function renderHeader(spec: AuthSpec, head: string): string {
 ` + (spec.basic ? `(def OPTION-SECRET "secret")
 ` : '') + `(def NOT-FOUND "__NOTFOUND__")
 ${authName('HEADER-AUTH', true)}
+;; A call passing the credential header as an argument its operation
+;; declares sends that value, under the declared or the run-time name.
+;; A redirect to another origin drops what the registry knows.
+(defn- own-header? [ctx options]
+  (let [named (hash-set HEADER-AUTH (prepare-auth-name options))
+        own (filter (fn [[_ wire v]]
+                      (and (some? v) (contains? named (.toLowerCase ^String wire java.util.Locale/ROOT))))
+                    (call-args ctx "header"))]
+    (doseq [[_ _ v] own] (ucall ctx :clean-add (vs/stringify v)))
+    (boolean (seq own))))
+
 (defn u-prepare-auth [ctx]
   (let [spec (oget ctx :spec)]
     (if (nil? spec) [nil (ctx-error ctx "auth_no_spec" "Expected context spec property to be defined.")]
         (let [headers (oget spec :headers)
               options (client-options-map (oget ctx :client))]
-          (if (nil? (vs/getprop options "auth"))
+          (cond
+            (own-header? ctx options) [spec nil]
             ;; Public APIs that need no auth omit the options.auth block entirely.
-            (do (vs/delprop headers HEADER-AUTH) [spec nil])
+            (nil? (vs/getprop options "auth")) (do (vs/delprop headers HEADER-AUTH) [spec nil])
+            :else
             (let [cred (prepare-auth-name options)
                   apikey (vs/getprop options OPTION-APIKEY NOT-FOUND)]
               ;; A credential left under the declared name would travel beside the renamed one.

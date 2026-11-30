@@ -2,15 +2,18 @@
 import * as Path from 'node:path'
 
 import {
-  cmp, each, names, cmap,
+  cmp, each, names, cmap, camelify,
   List, File, Content, Copy, Folder, Fragment, Line, FeatureHook,
   inactiveFeatureExcludes,
   pluginExcludes,
   codecExcludes,
+  stationLibrary,
   targetFeatures,
   TEST_CONTROL_EXCLUDE,
   TargetLicense,
   TargetVersion,
+  LICENSE_EXCLUDE,
+  VERSION_EXCLUDE,
 } from '@voxgig/sdkgen'
 
 
@@ -55,7 +58,7 @@ const Main = cmp(async function Main(props: any) {
   // Copy tm/php files with replacements
   Copy({
     from: 'tm/' + target.name,
-    exclude: [/^src(\/|$)/, TEST_CONTROL_EXCLUDE,
+    exclude: [LICENSE_EXCLUDE, VERSION_EXCLUDE, /^src(\/|$)/, TEST_CONTROL_EXCLUDE,
       ...inactiveFeatureExcludes(props.ctx$, target), ...pluginExcludes(model),
       ...codecExcludes(model)],
     replace: {
@@ -86,6 +89,19 @@ const Main = cmp(async function Main(props: any) {
           MainEntity(entprops)
         })
       })
+
+    const stationPkg = stationLibrary(model, target.name)
+    if (null != stationPkg) {
+      Fragment({
+        from: Path.normalize(__dirname + '/../../../src/cmp/php/fragment/MainStation.fragment.php'),
+        replace: {
+          ...props.ctx$.stdrep,
+          // The composer package's namespace, camelized as station's php
+          // loader reads a package name.
+          STATIONNS: stationPkg.split('/').map((seg: string) => camelify(seg)).join('\\'),
+        }
+      })
+    }
   })
 
   // Generate config module

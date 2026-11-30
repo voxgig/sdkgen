@@ -21,6 +21,11 @@ class Control {
   // Called as a binary transfer moves, at most every 100 ms and once at the end.
   var progress: ((Map<String, Any?>) -> Unit)? = null
 
-  // Cancels a binary transfer: a flag the transfer checks between chunks.
-  var signal: (() -> Boolean)? = null
+  // Cancels the request: done, by cancel or completion, cancels the call,
+  // and a binary transfer between its chunks.
+  var signal: java.util.concurrent.Future<*>? = null
+
+  val cancelled: Boolean get() = signal?.isDone == true
+  // One of the point's declared response types, sent as Accept.
+  var accept: String? = null
 }

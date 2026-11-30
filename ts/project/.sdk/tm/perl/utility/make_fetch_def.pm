@@ -54,6 +54,7 @@ $REGISTRY{make_fetch_def} = sub {
     'headers' => $spec->{headers},
   };
   $fetchdef->{transfer} = $ctx->{transfer} if ref $ctx->{transfer} eq 'HASH';
+  $fetchdef->{signal} = $ctx->{ctrl}{signal} if defined $ctx->{ctrl}{signal};
 
   my $body = $spec->{body};
   if (Scalar::Util::blessed($body) && $body->isa('ProjectNameBodyPlan')) {

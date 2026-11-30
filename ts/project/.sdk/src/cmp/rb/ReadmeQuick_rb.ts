@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, isAuthActive, envName, canonKey, canonScalarKey, opRequestShape, entityIdField, entityDataIdField, entityOps, safeVarName, exampleVarName, matchExampleItems, requiredItems, litString, requestExampleItems, sendsId, fact, seriesList } from '@voxgig/sdkgen'
+import { cmp, each, Content, isAuthActive, envName, canonKey, canonScalarKey, opRequestShape, entityIdField, entityDataIdField, entityOps, safeVarName, exampleVarName, matchExampleItems, requiredItems, litString, requestExampleItems, sendsId, fact, seriesList, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -94,8 +94,8 @@ client = ${ctor}
 \`\`\`ruby
 begin
   # list returns an Array of ${eName} entities, one per record; data_get reads the record.
-  ${eVar}s = client.${eName}.list${rbListArgs(exampleEntity)}
-  ${eVar}s.each do |item|
+  ${entityListVar(eVar, 'rb')} = client.${eName}.list${rbListArgs(exampleEntity)}
+  ${entityListVar(eVar, 'rb')}.each do |item|
     record = item.data_get
     puts "${itemPrint}"
   end

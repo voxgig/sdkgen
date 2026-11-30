@@ -60,6 +60,16 @@ fun makeSpec(ctx: Context): Spec {
   spec.query = utility.prepareQuery(ctx)
   spec.headers = utility.prepareHeaders(ctx)
 
+  // A call's accept names one declared response type, and wins over the client's.
+  ctx.ctrl.accept?.let { want ->
+    val accept = Media.chosenMedia(point, want)
+      ?: throw ctx.makeError("spec_accept_undeclared", "Accept \"" + want +
+        "\" is not a response type operation \"" + ctx.op.name + "\" declares (declared: " +
+        Media.declaredMedia(point).joinToString(", ").ifEmpty { "none" } + ").")
+    spec.headers.keys.removeIf { "accept".equals(it, ignoreCase = true) }
+    spec.headers["accept"] = accept
+  }
+
   if ("graphql" == Struct.getprop(ctx.point, "kind") as? String) {
     // GraphQL addresses one endpoint: no path parts, no query string, and
     // the body carries the operation. prepareBody is skipped deliberately
@@ -193,6 +203,7 @@ fun makeFetchDef(ctx: Context): MutableMap<String, Any?> {
   fetchdef["url"] = url
   fetchdef["method"] = spec.method
   fetchdef["headers"] = spec.headers
+  ctx.ctrl.signal?.let { fetchdef["signal"] = it }
 
   if (ctx.transfer != null) {
     fetchdef["transfer"] = ctx.transfer

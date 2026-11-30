@@ -1,5 +1,5 @@
 
-import { cmp, each, Content, isAuthActive, packageName, envName, entityIdField, entityOps, safeVarName, exampleVarName, jsKey, matchArg, listMatchArg, matchExampleItems, requestExampleItems, sendsId, fact } from '@voxgig/sdkgen'
+import { cmp, each, Content, isAuthActive, packageName, envName, entityIdField, entityOps, safeVarName, exampleVarName, jsKey, matchArg, listMatchArg, matchExampleItems, requestExampleItems, sendsId, fact, entityListVar } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -97,8 +97,8 @@ console.log(${eVar}.data())
 ### List ${eName} Records
 
 \`\`\`js
-const ${eVar}s = await client.${eName}().list(${listMatchArg('js', exampleEntity)})
-for (const ${eVar} of ${eVar}s) {
+const ${entityListVar(eVar, 'js')} = await client.${eName}().list(${listMatchArg('js', exampleEntity)})
+for (const ${eVar} of ${entityListVar(eVar, 'js')}) {
   console.log(${eVar}.data())
 }
 \`\`\`

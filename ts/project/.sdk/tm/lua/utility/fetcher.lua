@@ -2,33 +2,9 @@
 
 local vs = require("utility.struct.struct")
 local json = require("dkjson")
-local ProjectNameError = require("core.error")
 local tls = require("utility.tls")
 
-local GETONLY_ENV = "VOXGIG_GETONLY_GUARD"
-
--- A GET-only live run refuses any other method before it is sent. The error
--- names the path alone: the query can carry a credential.
-local function getonly_refusal(fullurl, method)
-  method = string.upper(tostring(method or ""))
-  if method == "" then
-    method = "GET"
-  end
-  if os.getenv(GETONLY_ENV) ~= "TRUE" or method == "GET" then
-    return nil
-  end
-  local rest = fullurl
-  local scheme = string.find(rest, "://", 1, true)
-  if scheme then
-    rest = string.gsub(string.sub(rest, scheme + 3), "^[^/?#]*", "")
-  end
-  local path = string.match(rest, "^[^?#]*")
-  if path == "" then
-    path = "/"
-  end
-  return ProjectNameError.new("fetch_getonly_block",
-    "[GET-ONLY GUARD] blocked " .. method .. " " .. path)
-end
+local getonly_refusal = require("utility.getonly")
 
 -- Inflate, in Lua: luasocket decodes no Content-Encoding, and a server may
 -- compress its answer unasked. Canonical Huffman decoding a bit at a time, as
@@ -381,7 +357,7 @@ local function stream_once(http, fullurl, method, headers, body_str, body_source
 end
 
 
-local function send_once(fullurl, fetchdef)
+local function send_once(fullurl, fetchdef, trust)
   -- Use LuaSocket or similar for real HTTP requests.
   -- This is the default live implementation.
   local http_ok, http = pcall(require, "socket.http")
@@ -419,7 +395,7 @@ local function send_once(fullurl, fetchdef)
   end
 
   -- An https connection is verified before any byte of the request is sent.
-  local create, refused = tls.create(fullurl)
+  local create, refused = tls.create(fullurl, trust)
   if refused ~= nil then
     return nil, refused
   end
@@ -427,6 +403,14 @@ local function send_once(fullurl, fetchdef)
   local transfer = fetchdef["transfer"]
   if type(transfer) == "table" and transfer.direction == "read" and type(http.open) == "function" then
     return stream_once(http, fullurl, method, headers, body_str, body_source, create)
+  end
+
+  -- A bound in milliseconds, for a caller beneath the timeout feature;
+  -- luasocket reads its timeout from the module, so it is restored after.
+  local bound = fetchdef["timeout"]
+  local was = http.TIMEOUT
+  if type(bound) == "number" and bound > 0 then
+    http.TIMEOUT = bound / 1000
   end
 
   local response_body = {}
@@ -439,6 +423,7 @@ local function send_once(fullurl, fetchdef)
     redirect = false,
     create = create,
   })
+  http.TIMEOUT = was
 
   if not res then
     return nil, code
@@ -516,6 +501,11 @@ end
 -- or where a body would go to another origin, the 3xx is the answer. Another
 -- origin is not sent the credentials.
 local function default_http_fetch(ctx, fullurl, fetchdef)
+  local trust, untrusted = tls.trust(type(ctx) == "table" and ctx.client ~= nil
+    and ctx.client:options_map() or {})
+  if untrusted ~= nil then
+    return nil, untrusted
+  end
   local method = string.upper(tostring(fetchdef["method"] or "GET"))
   local follow = (method == "GET" or method == "HEAD") and fetchdef["redirect"] ~= "manual"
   local url = fullurl
@@ -525,7 +515,7 @@ local function default_http_fetch(ctx, fullurl, fetchdef)
     if refused then
       return nil, refused
     end
-    local res, err = send_once(url, fetchdef)
+    local res, err = send_once(url, fetchdef, trust)
     local location = res ~= nil and res.headers ~= nil and res.headers["location"] or nil
     if not follow or type(location) ~= "string" or hops >= REDIRECT_MAX
         or not REDIRECT_STATUS[res.status] then

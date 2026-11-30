@@ -50,8 +50,10 @@ sub PreResult {
   my ($self, $ctx) = @_;
   return unless $self->{active};
   return unless $self->_streamable($ctx);
+  # A failed result keeps no stream, so the entity's stream raises its error.
   my $result = $ctx->{result};
   return unless $result;
+  return if defined $result->{err};
 
   my $feature = $self;
   $result->{streaming} = 1;

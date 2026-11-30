@@ -46,3 +46,6 @@ main: kit: target: cpp: feature: {
   trim: true
   fullset: ['test/feature_test.cpp']
 }
+
+
+main: kit: target: cpp: make: unix: ['clean', 'test']

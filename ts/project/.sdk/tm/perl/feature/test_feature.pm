@@ -119,24 +119,8 @@ sub init {
     my $entmap = ProjectNameHelpers::gp($entity, $op->{entity});
     $entmap = {} unless Voxgig::Struct::ismap($entmap);
 
-    # For single-entity ops (load, remove) with an empty explicit match, fall
-    # back to the id the entity client already knows from a prior create/load
-    # (in fctx.match / fctx.data). Mirrors the TS mock where param() resolves
-    # the id from that accumulated state.
-    my $resolve_match = sub {
-      my ($explicit) = @_;
-      return $explicit
-        if Voxgig::Struct::ismap($explicit) && !Voxgig::Struct::isempty($explicit);
-      for my $src ($fctx->{match}, $fctx->{data}) {
-        next unless defined $src;
-        my $v = ProjectNameHelpers::gp($src, 'id');
-        return { 'id' => $v } if defined $v && "$v" ne '__UNDEFINED__';
-      }
-      return {};
-    };
-
     if ('load' eq $op->{name}) {
-      my $args = $test_self->build_args($fctx, $op, $resolve_match->($fctx->{reqmatch}));
+      my $args = $test_self->build_args($fctx, $op, $fctx->{reqmatch});
       my $found = Voxgig::Struct::select($entmap, $args);
       my $ent = ProjectNameHelpers::ge($found, 0);
       return $respond->($fctx, 404, undef, { 'statusText' => 'Not found' })
@@ -157,24 +141,7 @@ sub init {
       return $respond->($fctx, 200, $out, undef);
     }
     elsif ('update' eq $op->{name} || 'patch' eq $op->{name}) {
-      # Match the existing entity by id only (or its alias). reqdata also
-      # contains the new field values, which would otherwise cause select
-      # to filter out the entity we want to update. When reqdata has no id,
-      # fall back to the id the entity client carries from a prior
-      # create/load (in fctx.match / fctx.data), mirroring the TS mock
-      # where param(ctx,'id') resolves from accumulated state.
-      my $update_match = {};
-      if (Voxgig::Struct::ismap($fctx->{reqdata})) {
-        $update_match->{id} = $fctx->{reqdata}{id} if exists $fctx->{reqdata}{id};
-        if ($op->{alias}) {
-          my $alias_id = ProjectNameHelpers::gp($op->{alias}, 'id');
-          if (defined $alias_id && exists $fctx->{reqdata}{$alias_id}) {
-            $update_match->{$alias_id} = $fctx->{reqdata}{$alias_id};
-          }
-        }
-      }
-      $update_match = $resolve_match->({}) unless keys %$update_match;
-      my $args = $test_self->build_args($fctx, $op, $update_match);
+      my $args = $test_self->build_args($fctx, $op, _record($fctx->{reqdata}));
       my $found = Voxgig::Struct::select($entmap, $args);
       my $ent = ProjectNameHelpers::ge($found, 0);
       # update miss: 404, never another record
@@ -188,7 +155,7 @@ sub init {
       return $respond->($fctx, 200, $out, undef);
     }
     elsif ('remove' eq $op->{name}) {
-      my $args = $test_self->build_args($fctx, $op, $resolve_match->($fctx->{reqmatch}));
+      my $args = $test_self->build_args($fctx, $op, $fctx->{reqmatch});
       my $found = Voxgig::Struct::select($entmap, $args);
       my $ent = ProjectNameHelpers::ge($found, 0);
       # Remove only the first matched entity. If nothing matches,
@@ -266,14 +233,8 @@ sub make_netsim {
   };
 
   my $do_sleep = sub {
-    my ($ms) = @_;
-    return if !defined $ms || $ms <= 0;
-    if (ref $net->{sleep} eq 'CODE') {
-      $net->{sleep}->($ms);
-    }
-    else {
-      ProjectNameHelpers::sleep_ms($ms);
-    }
+    my ($ms, $fetchdef) = @_;
+    return ProjectNameHelpers::wait_ms($ms, $net->{sleep}, $fetchdef);
   };
 
   my $n = sub {
@@ -290,19 +251,22 @@ sub make_netsim {
     my $call = $test_self->{netcalls};
 
     if (ProjectNameHelpers::is_true($net->{offline})) {
-      $do_sleep->($pick_latency->());
+      return (undef, $fctx->make_error('request_aborted', 'request aborted'))
+        if $do_sleep->($pick_latency->(), $fetchdef);
       return (undef, $fctx->make_error('netsim_offline',
         "Simulated network offline (URL was: \"$fullurl\")"));
     }
 
     if ($call <= $n->($net->{errorTimes})) {
-      $do_sleep->($pick_latency->());
+      return (undef, $fctx->make_error('request_aborted', 'request aborted'))
+        if $do_sleep->($pick_latency->(), $fetchdef);
       return (undef, $fctx->make_error('netsim_conn',
         "Simulated connection error (call $call)"));
     }
 
     if ($call <= $n->($net->{failTimes})) {
-      $do_sleep->($pick_latency->());
+      return (undef, $fctx->make_error('request_aborted', 'request aborted'))
+        if $do_sleep->($pick_latency->(), $fetchdef);
       my $status = defined $net->{failStatus} ? $net->{failStatus} : 503;
       return ({
         'status' => $status,
@@ -313,7 +277,8 @@ sub make_netsim {
       }, undef);
     }
 
-    $do_sleep->($pick_latency->());
+    return (undef, $fctx->make_error('request_aborted', 'request aborted'))
+      if $do_sleep->($pick_latency->(), $fetchdef);
     return $inner->($fctx, $fullurl, $fetchdef);
   };
 }
@@ -371,24 +336,45 @@ sub build_args {
   my $qand = [];
   my $q = { '`$AND`' => $qand };
 
-  if ($args) {
-    my $keys = Voxgig::Struct::keysof($args);
-    if ($keys) {
-      for my $key (@$keys) {
-        my $is_id = ('id' eq $key);
-        my $selected = Voxgig::Struct::select($reqd, $key);
-        my $is_reqd = !Voxgig::Struct::isempty($selected);
+  my $idfrom = ProjectNameHelpers::gpath($ctx->{config}, "entity.$entname.id.from");
+  $idfrom = {} unless Voxgig::Struct::ismap($idfrom);
 
-        if ($is_id || $is_reqd) {
-          my $v = $ctx->{utility}{param}->($ctx, $key);
-          my $ka = $op->{alias} ? ProjectNameHelpers::gp($op->{alias}, $key) : undef;
+  my @names = $args ? @{ Voxgig::Struct::keysof($args) || [] } : ();
 
-          my $qor = [{ $key => $v }];
-          push @$qor, { $ka => $v } if defined $ka && !ref $ka;
+  # With no id in the call, the entity's held id (or composite parts) stands in.
+  unless (defined ProjectNameHelpers::gp($args, 'id')) {
+    my $parts = ProjectNameHelpers::gpath($ctx->{config}, "entity.$entname.id.parts");
+    $parts = ('list' eq $opname ? [] : ['id']) unless Voxgig::Struct::islist($parts);
+    for my $part (@$parts) {
+      my $pname = "$part";
+      push @names, $pname
+        if !grep({ $_ eq $pname } @names)
+        && (_held($ctx->{match}, $pname) || _held($ctx->{data}, $pname));
+    }
+  }
 
-          push @$qand, { '`$OR`' => $qor };
-        }
+  for my $key (@names) {
+    my $is_id = ('id' eq $key);
+    my $selected = Voxgig::Struct::select($reqd, $key);
+    my $is_reqd = !Voxgig::Struct::isempty($selected);
+
+    if ($is_id || $is_reqd) {
+      my $v = $ctx->{utility}{param}->($ctx, $key);
+      my $ka = $op->{alias} ? ProjectNameHelpers::gp($op->{alias}, $key) : undef;
+
+      my $qor = [{ $key => $v }];
+      push @$qor, { $ka => $v } if defined $ka && !ref $ka;
+
+      # An alternative, never a replacement: a seed keeping the parameter
+      # flat is still found.
+      my $kf = $idfrom->{$key};
+      if (defined $kf && !ref $kf && $kf ne $key) {
+        my $nest = $v;
+        $nest = { $_ => $nest } for reverse split /\./, $kf;
+        push @$qor, $nest;
       }
+
+      push @$qand, { '`$OR`' => $qor };
     }
   }
 
@@ -398,6 +384,13 @@ sub build_args {
   }
 
   return $q;
+}
+
+sub _held {
+  my ($src, $key) = @_;
+  return 0 unless defined $src;
+  my $v = ProjectNameHelpers::gp($src, $key);
+  return defined $v && "$v" ne '__UNDEFINED__';
 }
 
 1;

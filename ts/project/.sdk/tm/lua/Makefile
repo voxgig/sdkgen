@@ -33,7 +33,7 @@ clean:
 # <package>-<version>.rockspec, so we upload a canonically-named copy. boru
 # `--dry-run` rehearses (no upload/tag). set -e + tag-last: a failed upload
 # never leaves a tag behind.
-VERSION := $(shell sed -nE 's/^version *= *"([0-9.]+).*/\1/p' *.rockspec | head -1)
+VERSION = $(shell sed -nE 's/^version *= *"([0-9.]+).*/\1/p' *.rockspec | head -1)
 TAG := RELEASETAG
 BORU_DRY_RUN_FILLER := BORU-DRY-RUN-FILLER-NOT-A-REAL-SECRET
 publish: test

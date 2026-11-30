@@ -57,7 +57,7 @@ public final class NetsimFeature: BaseFeature {
 
     // Total outage: every call fails at the transport level.
     if foptBool(opts, "offline", false) {
-      sleepMs(pickLatency())
+      try sleepMs(ctx, fetchdef, pickLatency())
       applied.entries["offline"] = .bool(true)
       track(ctx, applied)
       throw ctx.makeError("netsim_offline",
@@ -66,7 +66,7 @@ public final class NetsimFeature: BaseFeature {
 
     // Connection-level errors for the first N calls (e.g. ECONNRESET).
     if call <= foptInt(opts, "errorTimes", 0) {
-      sleepMs(pickLatency())
+      try sleepMs(ctx, fetchdef, pickLatency())
       applied.entries["error"] = .bool(true)
       track(ctx, applied)
       throw ctx.makeError("netsim_conn",
@@ -75,7 +75,7 @@ public final class NetsimFeature: BaseFeature {
 
     // Rate-limit responses (HTTP 429 + Retry-After) for the first N calls.
     if call <= foptInt(opts, "rateLimitTimes", 0) {
-      sleepMs(pickLatency())
+      try sleepMs(ctx, fetchdef, pickLatency())
       applied.entries["rateLimited"] = .bool(true)
       track(ctx, applied)
       let extra = VMap()
@@ -95,7 +95,7 @@ public final class NetsimFeature: BaseFeature {
     let failRate = foptNum(opts, "failRate", 0)
     let failByRate = failRate > 0 && rand() < failRate
     if failByCount || failByEvery || failByRate {
-      sleepMs(pickLatency())
+      try sleepMs(ctx, fetchdef, pickLatency())
       applied.entries["failStatus"] = .int(Int64(failStatus))
       track(ctx, applied)
       let extra = VMap()
@@ -107,7 +107,7 @@ public final class NetsimFeature: BaseFeature {
     let latency = pickLatency()
     applied.entries["latency"] = .int(Int64(latency))
     track(ctx, applied)
-    sleepMs(latency)
+    try sleepMs(ctx, fetchdef, latency)
     return try inner(ctx, url, fetchdef)
   }
 
@@ -129,11 +129,10 @@ public final class NetsimFeature: BaseFeature {
     return fixedMs < 0 ? 0 : fixedMs
   }
 
-  private func sleepMs(_ ms: Int) {
-    if ms <= 0 {
-      return
+  private func sleepMs(_ ctx: Context, _ fetchdef: VMap, _ ms: Int) throws {
+    if fwait(options, fetchdef, ms) {
+      throw ctx.makeError("request_aborted", "request aborted")
     }
-    foptSleep(options)(ms)
   }
 
   // Rand yields a deterministic 0..1 pseudo-random via a linear congruential

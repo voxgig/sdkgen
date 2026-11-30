@@ -352,7 +352,13 @@ function fieldInOp(field, opname) {
     const fop = field && field.op && field.op[opname];
     return null == fop || fop.active !== false;
 }
-function fieldOptional(field, opname) {
+// Any route of the op takes the param, as an op with no route is taken to.
+function opHasParam(op, name) {
+    const points = op && op.points ? (0, jostraca_1.each)(op.points) : [];
+    return 0 === points.length || points.some((pt) => [...(pt?.g?.params ? (0, jostraca_1.each)(pt.g.params) : []), ...(pt?.g?.query ? (0, jostraca_1.each)(pt.g.query) : [])]
+        .some((p) => p && name === p.n));
+}
+function fieldOptional(field, opname, op) {
     switch (opname) {
         case 'create': {
             const req = field.op?.[opname]?.req;
@@ -363,7 +369,7 @@ function fieldOptional(field, opname) {
             return true;
         case 'load':
         case 'remove':
-            return 'id' !== field.n;
+            return 'id' !== field.n || !opHasParam(op, 'id');
         case 'list':
         default:
             return true;
@@ -421,7 +427,7 @@ function opRequestShape(ent, opname) {
         .map((f) => ({
         name: f.n,
         type: f.t,
-        optional: fieldOptional(f, opname),
+        optional: fieldOptional(f, opname, op),
     })), undeclared);
     return { items, fromParams: false };
 }

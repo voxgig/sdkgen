@@ -43,7 +43,7 @@ function makeOptions(ctx) {
   const layer = (b) => null != b && 'object' === typeof b && !Array.isArray(b) ? b : {}
   const cleancfg = makeCleanConfig(merge([{}, OPTSPEC.clean,
     struct.clone(layer(cfgopts.clean)), layer(opts.clean)]))
-  const cleanctx = { options: { __derived__: { clean: cleancfg } } }
+  const cleanctx = { cleancfg }
   cleanAddSensitive(cleanctx, settings(opts))
   for (const raw of [...splitvalues(cfgopts.clean?.values), ...splitvalues(opts.clean?.values)]) {
     cleanAdd(cleanctx, raw)
@@ -66,6 +66,11 @@ function makeOptions(ctx) {
       }
     }
     opts = { ...opts, feature: fmap }
+  }
+
+  const fdefaults = featureDefaults(struct, config.feature, opts.feature)
+  if (fdefaults !== opts.feature) {
+    opts = { ...opts, feature: fdefaults }
   }
 
   const customUtils = opts.utility || {}
@@ -142,11 +147,12 @@ function makeOptions(ctx) {
       })
   }
 
-  // Resolve the feature add-order: an explicit array order (above) wins;
-  // otherwise order the map test-first, then the remaining names sorted, so
-  // the outcome is deterministic and `test` is always the base transport.
-  if (0 === featureorder.length) {
-    let names = Object.keys(opts.feature || {}).sort()
+  // Resolve the feature add-order: an explicit array order (above) wins, and
+  // the names it leaves out follow it test-first, then sorted, so the outcome
+  // is deterministic and `test` is the base transport of a map.
+  {
+    let names = Object.keys(opts.feature || {})
+      .filter((n) => !featureorder.includes(n)).sort()
     names = names.indexOf('test') < 0
       ? names
       : ['test'].concat(names.filter((n) => 'test' !== n))
@@ -161,18 +167,38 @@ function makeOptions(ctx) {
       names.splice(si, 1)
       names.splice(names.indexOf('test') + 1, 0, 'station')
     }
-    featureorder = names
+    featureorder = featureorder.concat(names)
   }
 
-  opts.__derived__ = {
-    clean: cleancfg,
-    featureorder,
-  }
+  opts.__derived__ = { featureorder }
+
+  // Beside the options, not in them: options() hands them to callers.
+  ctx.cleancfg = cleancfg
 
   // Again over the merged result: the config's own defaults can carry one.
-  cleanAddSensitive({ options: opts }, settings(opts))
+  cleanAddSensitive(cleanctx, settings(opts))
 
   return opts
+}
+
+// The model's options for a feature sit beneath the caller's, key by key: a
+// key the caller sets replaces the default whole, so a list is never merged.
+function featureDefaults(struct, cfgfeature, feature) {
+  const isMap = (b) => null != b && 'object' === typeof b && !Array.isArray(b)
+  if (null != feature && !isMap(feature)) {
+    return feature
+  }
+  const out = { ...(feature || {}) }
+  for (const name of Object.keys(cfgfeature || {})) {
+    const dflt = cfgfeature[name]?.options
+    const given = out[name]
+    if (!isMap(dflt) || (null == given && true !== dflt.active) ||
+      (null != given && !isMap(given))) {
+      continue
+    }
+    out[name] = { ...struct.clone(dflt), ...(given || {}) }
+  }
+  return null == feature && 0 === Object.keys(out).length ? feature : out
 }
 
 // Registration skips entity blocks, and rbac's rules, keyed by entity and op names.

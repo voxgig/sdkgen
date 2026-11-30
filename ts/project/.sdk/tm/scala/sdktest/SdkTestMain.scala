@@ -205,6 +205,7 @@ object SdkTestMain {
       val fetchdef = new LinkedHashMap[String, Object]()
       fetchdef.put("url", ctx.spec.url); fetchdef.put("method", ctx.spec.method); fetchdef.put("headers", ctx.spec.headers)
       if (ctx.spec.body != null) fetchdef.put("body", ctx.spec.body)
+      if (ctx.ctrl.signal != null) fetchdef.put("signal", ctx.ctrl.signal)
 
       var response: Object = null
       var fetchErr: RuntimeException = null
@@ -330,6 +331,34 @@ object SdkTestMain {
       h.op(fhOp("load")); check("netsim.ranged", clk.t >= 100 && clk.t < 300, "expected latency in [100,300), got " + clk.t) }
   }
 
+  // A signal done soon after the call starts ends each wait at once, and the
+  // call fails as request_aborted.
+  private def testCancel(): Unit = {
+    def cancelling(): JMap[String, Object] = {
+      val signal = new java.util.concurrent.CompletableFuture[Object]()
+      java.util.concurrent.CompletableFuture.delayedExecutor(50, java.util.concurrent.TimeUnit.MILLISECONDS)
+        .execute(() => signal.cancel(true))
+      om("signal" -> signal)
+    }
+    def aborted(name: String, h: FhHarness, within: Long): Unit = {
+      val started = System.nanoTime()
+      val r = h.op(fhOp("load").withCtrl(cancelling()))
+      val took = (System.nanoTime() - started) / 1000000L
+      eq(name + ".code", "request_aborted", fhErrCode(r.err))
+      check(name + ".prompt", took < within, "settled after " + took + " ms")
+    }
+    { val rec = new FhRecorder(); rec.reply = (n, fd) => fhResponse(503, null, null)
+      aborted("cancel.retry", fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(new RetryFeature(),
+        om("retries" -> I(3), "minDelay" -> I(20000), "maxDelay" -> I(20000), "jitter" -> B(false)))), 5000)
+      eqI("cancel.retry.calls", 1, rec.calls.size()) }
+    aborted("cancel.netsim", fhMake(null, fhF(new NetsimFeature(), om("latency" -> I(20000)))), 5000)
+    { val h = fhMake(null, fhF(new RatelimitFeature(), om("rate" -> java.lang.Double.valueOf(0.05), "burst" -> I(1))))
+      check("cancel.ratelimit.first", h.op(fhOp("load")).ok, "the first call has a token")
+      aborted("cancel.ratelimit", h, 5000) }
+    { val rec = new FhRecorder(); rec.reply = (n, fd) => { Thread.sleep(3000); fhResponse(200, null, null) }
+      aborted("cancel.timeout", fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(new TimeoutFeature(), om("ms" -> I(20000)))), 2000) }
+  }
+
   private def testRetry(): Unit = {
     { val clk = new FhClock(); val rf = new RetryFeature()
       val h = fhMake(null, fhF(new NetsimFeature(), om("failTimes" -> I(2), "failStatus" -> I(503))),
@@ -443,6 +472,34 @@ object SdkTestMain {
         (sent.get(1).get("headers") eq b.ctx.response.headers),
         "the cache handed on a copy it had read")
       eqI("cache.notJson.bypass", 2, f.bypass) }
+    { val rec = new FhRecorder()
+      val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(new CacheFeature(), om("ttl" -> I(10000))))
+      h.op(fhOp("load").withPath("/w/1").withHeaders(om("x-tenant" -> "tenant-a")))
+      h.op(fhOp("load").withPath("/w/1").withHeaders(om("X-Tenant" -> "tenant-b")))
+      eqI("cache.tenantHeader", 2, rec.calls.size())
+      h.op(fhOp("load").withPath("/w/1").withHeaders(om("x-tenant" -> "tenant-b")))
+      eqI("cache.sameHeaders", 2, rec.calls.size()) }
+    { val rec = new FhRecorder(); val f = new CacheFeature()
+      val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(f, om("ttl" -> I(10000))))
+      val paths = Seq("/w/1", "/w", "/w/1/part", "/other/1", "/w/2")
+      paths.foreach(p => h.op(fhOp("load").withPath(p)))
+      h.op(fhOp("update").withMethod("PUT").withPath("/w/1"))
+      paths.foreach(p => h.op(fhOp("load").withPath(p)))
+      eqI("cache.writeDrops", 9, rec.calls.size()); eqI("cache.writeKeepsOther", 2, f.hit) }
+    for (control <- Seq("no-store", "private", "No-Cache", "max-age=60, private")) {
+      val rec = new FhRecorder()
+      rec.reply = (n, fd) => fhResponse(200, om("ok" -> B(true)), om("Cache-Control" -> control))
+      val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(new CacheFeature(), om("ttl" -> I(10000))))
+      h.op(fhOp("load").withPath("/w")); h.op(fhOp("load").withPath("/w"))
+      eqI("cache.unstored " + control, 2, rec.calls.size())
+    }
+    { val clk = new FhClock(); val rec = new FhRecorder()
+      rec.reply = (n, fd) => fhResponse(200, om("ok" -> B(true)), om("cache-control" -> "max-age=1"))
+      val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(new CacheFeature(), om("ttl" -> I(10000), "now" -> f0(clk.nowFn))))
+      h.op(fhOp("load").withPath("/w")); clk.advance(500); h.op(fhOp("load").withPath("/w"))
+      eqI("cache.insideMaxAge", 1, rec.calls.size())
+      clk.advance(600); h.op(fhOp("load").withPath("/w"))
+      eqI("cache.maxAge", 2, rec.calls.size()) }
   }
 
   private def testIdempotency(): Unit = {
@@ -754,6 +811,36 @@ object SdkTestMain {
     { val rec = new FhRecorder()
       val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(new PagingFeature(), om("active" -> B(false))))
       h.op(fhOp("list").withPath("/w")); check("paging.inactive", !rec.url(0).contains("page="), "url=" + rec.url(0)) }
+
+    // The documented hasMore loop, one request per page.
+    def walk(name: String, reply: Int => JMap[String, Object], want: Seq[String],
+        options: JMap[String, Object] = null): JMap[String, Object] = {
+      val rec = new FhRecorder()
+      rec.reply = (n, fd) => reply(n.intValue)
+      val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(new PagingFeature(), options))
+      val paging = om()
+      val ctrl = om("paging" -> paging)
+      h.op(fhOp("list").withPath("/w").withCtrl(ctrl))
+      while (B(true) == paging.get("hasMore") && rec.calls.size < 4) h.op(fhOp("list").withPath("/w").withCtrl(ctrl))
+      val urls = (0 until rec.calls.size).map(rec.url)
+      check(name, urls == want, "urls=" + urls.mkString(" | "))
+      eq(name + ".end", B(false), paging.get("hasMore"))
+      paging
+    }
+    walk("paging.bodyNextCursor", n => fhResponse(200, if (n <= 2) om("next" -> Seq("c3", "c6")(n - 1)) else om(), null),
+      Seq("http://api.test/w?page=1", "http://api.test/w?cursor=c3", "http://api.test/w?cursor=c6"))
+    walk("paging.bodyNextUrl", n => fhResponse(200,
+      if (n <= 2) om("next" -> Seq("http://api.test/v2/w?cursor=c%2F3&limit=3", "/v2/w?cursor=c6")(n - 1)) else om(), null),
+      Seq("http://api.test/w?page=1", "http://api.test/v2/w?cursor=c%2F3&limit=3", "http://api.test/v2/w?cursor=c6"))
+    walk("paging.linkNextUrl", n => fhResponse(200, jl(),
+      if (n <= 2) om("link" -> Seq("<http://api.test/w?after=b3>; rel=\"next\"", "</w?after=b6>; rel=\"next\"")(n - 1)) else null),
+      Seq("http://api.test/w?page=1", "http://api.test/w?after=b3", "http://api.test/w?after=b6"))
+    val foreign = walk("paging.foreignLink", n => fhResponse(200, jl(),
+      om("link" -> "<https://elsewhere.test/w?after=b3>; rel=\"next\"")),
+      Seq("http://api.test/w?page=1"))
+    eq("paging.foreignLink.kept", "https://elsewhere.test/w?after=b3", foreign.get("foreign"))
+    walk("paging.cursorMode", n => fhResponse(200, if (n == 1) om("next" -> "/c3") else om(), null),
+      Seq("http://api.test/w?page=1", "http://api.test/w?cursor=%2Fc3"), om("next" -> "cursor"))
   }
 
   private def testStreaming(): Unit = {
@@ -776,6 +863,17 @@ object SdkTestMain {
     { val f = new StreamingFeature()
       val h = fhMake(null, fhF(f, om("active" -> B(false))))
       val r = h.op(fhOp("list").withPath("/w")); check("streaming.inactive.nostream", !r.result.streaming, "inactive must not attach"); eqI("streaming.inactive.opened", 0, f.opened) }
+    { val rec = new FhRecorder(); val f = new StreamingFeature()
+      rec.reply = (n, fd) => fhResponse(503, jl(), null)
+      val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(f, null))
+      val r = h.op(fhOp("list").withPath("/w"))
+      check("streaming.failed.nostream", !r.result.streaming && r.result.stream == null, "a failed result must keep no stream")
+      eqI("streaming.failed.opened", 0, f.opened) }
+    { val rec = new FhRecorder()
+      rec.reply = (n, fd) => fhResponse(200, jl(), null)
+      val h = fhMake((c, u, fd) => rec.fetch(c, u, fd), fhF(new StreamingFeature(), null))
+      val r = h.op(fhOp("list").withPath("/w"))
+      check("streaming.empty", r.result.stream != null && !r.result.stream.get().hasNext, "an empty list streams nothing") }
   }
 
   private def testProxy(): Unit = {
@@ -1204,7 +1302,7 @@ object SdkTestMain {
         val pb = new ProcessBuilder(ProcessHandle.current().info().command().orElse("java"),
           "-cp", System.getProperty("java.class.path"), "SdkGetOnlyProbe")
         pb.environment().put("VOXGIG_GETONLY_GUARD", "TRUE")
-        pb.redirectErrorStream(true)
+        pb.redirectError(ProcessBuilder.Redirect.INHERIT)
         val proc = pb.start()
         val text = new String(proc.getInputStream.readAllBytes(), "UTF-8")
         eqI("getonly.exit", 0, proc.waitFor())
@@ -1218,7 +1316,7 @@ object SdkTestMain {
 
   def main(args: Array[String]): Unit = {
     val suites: Seq[(String, () => Unit)] = Seq(
-      "netsim" -> testNetsim, "retry" -> testRetry, "timeout" -> testTimeout,
+      "netsim" -> testNetsim, "retry" -> testRetry, "timeout" -> testTimeout, "cancel" -> testCancel,
       "ratelimit" -> testRatelimit, "cache" -> testCache, "idempotency" -> testIdempotency,
       "rbac" -> testRbac, "actionKeys" -> testActionKeys, "actionKeysClean" -> testActionKeysClean, "allowAction" -> testAllowAction,
       "metrics" -> testMetrics, "telemetry" -> testTelemetry,

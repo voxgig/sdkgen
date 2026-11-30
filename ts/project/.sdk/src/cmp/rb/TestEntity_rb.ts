@@ -182,7 +182,7 @@ require "json"
 ${dofile ? 'require "digest"\n' : ''}require_relative "../${model.const.Name}_sdk"
 require_relative "runner"
 
-class ${entity.Name}EntityTest < Minitest::Test
+class ${model.const.Name}::${entity.Name}EntityTest < Minitest::Test
 ${liveStrictNote(strict, '#', '  ')}
   LIVE_STRICT = ${strict}
 ${dobasic ? '' : filetest + 'end\n\n'}`)

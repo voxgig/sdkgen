@@ -65,6 +65,29 @@ func unfilledParams(ctx *core.Context, point map[string]any) []string {
 	return missing
 }
 
+// The fields the points' select.exist lists that neither the call nor the
+// entity holds, each named once.
+func absentFields(reqselector, selector map[string]any, points []map[string]any) []string {
+	missing := []string{}
+	for _, cand := range points {
+		exist, _ := vs.GetProp(vs.GetProp(cand, "select"), "exist").([]any)
+		for _, ek := range exist {
+			key, _ := ek.(string)
+			if nil != vs.GetProp(reqselector, key) || nil != vs.GetProp(selector, key) {
+				continue
+			}
+			seen := false
+			for _, m := range missing {
+				seen = seen || m == key
+			}
+			if !seen {
+				missing = append(missing, key)
+			}
+		}
+	}
+	return missing
+}
+
 // Once the point is known, a body of bytes it answers is refused and the
 // sources its binary fields carry are lifted out of the data.
 func makePointUtil(ctx *core.Context) (map[string]any, error) {
@@ -183,10 +206,23 @@ func selectPoint(ctx *core.Context) (map[string]any, error) {
 		// than whichever point came last.
 		if !matched {
 			if reqselector != nil && vs.GetProp(reqselector, "$action") != nil {
-				return nil, ctx.MakeError("point_action_invalid",
-					"Operation \""+op.Name+
-						"\" action \""+vs.Stringify(vs.GetProp(reqselector, "$action"))+
-						"\" is not valid.")
+				action := vs.GetProp(reqselector, "$action")
+				acting := []map[string]any{}
+				for _, cand := range op.Points {
+					if action == vs.GetProp(vs.GetProp(cand, "select"), "$action") {
+						acting = append(acting, cand)
+					}
+				}
+				if 0 == len(acting) {
+					return nil, ctx.MakeError("point_action_invalid",
+						"Operation \""+op.Name+
+							"\" action \""+vs.Stringify(action)+
+							"\" is not valid.")
+				}
+				return nil, ctx.MakeError("point_no_match",
+					"Operation \""+op.Name+"\" action \""+vs.Stringify(action)+
+						"\" has no endpoint whose required fields are all given (missing: "+
+						strings.Join(absentFields(reqselector, selector, acting), ", ")+").")
 			}
 
 			// A call without an action falls back to a point without one, as

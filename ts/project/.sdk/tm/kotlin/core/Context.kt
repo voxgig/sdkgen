@@ -20,6 +20,8 @@ class Context(ctxmap: MutableMap<String, Any?>?, basectx: Context?) {
   var config: MutableMap<String, Any?>? = null
   var entopts: MutableMap<String, Any?>? = null
   var options: MutableMap<String, Any?>? = null
+  // The clean registry, beside the options rather than in them.
+  var cleancfg: Any? = null
   var opmap: MutableMap<String, Operation>? = null
   var response: Response? = null
   var result: Result? = null
@@ -74,6 +76,7 @@ class Context(ctxmap: MutableMap<String, Any?>?, basectx: Context?) {
         if (a is String) {
           this.ctrl.actor = a
         }
+        (cm["accept"] as? String)?.let { this.ctrl.accept = it }
         val p = cm["paging"]
         if (p is MutableMap<*, *>) {
           this.ctrl.paging = p as MutableMap<String, Any?>
@@ -86,9 +89,9 @@ class Context(ctxmap: MutableMap<String, Any?>?, basectx: Context?) {
         if (pg is Function1<*, *>) {
           this.ctrl.progress = pg as (Map<String, Any?>) -> Unit
         }
-        val sg = cm["signal"]
-        if (sg is Function0<*>) {
-          this.ctrl.signal = sg as () -> Boolean
+        val s = cm["signal"]
+        if (s is java.util.concurrent.Future<*>) {
+          this.ctrl.signal = s
         }
       } else if (cv is Control) {
         this.ctrl = cv
@@ -134,6 +137,7 @@ class Context(ctxmap: MutableMap<String, Any?>?, basectx: Context?) {
     if (this.options == null && basectx != null) {
       this.options = basectx.options
     }
+    this.cleancfg = Helpers.getCtxProp(ctxmap, "cleancfg") ?: basectx?.cleancfg
 
     // Entity
     val e = Helpers.getCtxProp(ctxmap, "entity")

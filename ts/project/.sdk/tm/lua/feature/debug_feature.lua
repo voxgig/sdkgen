@@ -5,8 +5,7 @@
 -- status and timing — on `client._debug.entries`. Every entry passes
 -- through the SDK's clean rules (clean.keys and every registered secret);
 -- the `redact` option ADDS header names on top of them. An optional
--- `on_entry` callback (camelCase `onEntry` also accepted, matching the
--- other targets) receives each finished entry. `max` caps the buffer
+-- `onEntry` callback receives each finished entry. `max` caps the buffer
 -- (default 100). The clock is injectable (`now`) for deterministic tests.
 
 local BaseFeature = require("feature.base_feature")
@@ -148,7 +147,7 @@ function DebugFeature:_finish(ctx, ok)
     table.remove(buf, 1)
   end
 
-  local on_entry = self.options["on_entry"] or self.options["onEntry"]
+  local on_entry = self.options["onEntry"]
   if type(on_entry) == "function" then
     pcall(on_entry, entry)
   end

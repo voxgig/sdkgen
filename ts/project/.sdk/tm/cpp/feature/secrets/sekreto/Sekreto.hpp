@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (cpp/src/Sekreto.hpp)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (cpp/src/Sekreto.hpp)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // sekreto: one interface for secrets, wherever they live.
 //
@@ -51,6 +51,9 @@ struct SekretoOptions {
   std::vector<Definition> plugins;
   /// Cache resolved values (default: true).
   bool cache = true;
+  /// Asked before every HTTP request a plugin sends; handed to every
+  /// provider built from a spec.
+  Refuse refuse;
 };
 
 /// Uppercase and lowercase the ASCII letters and nothing else. The C
@@ -214,13 +217,15 @@ class Sekreto {
   // clears it.
   std::vector<std::string> seen_;
   bool docache_;
+  Refuse refuse_;
 };
 
 /// Make a Sekreto from declarative provider specs and the plugin kinds
 /// they may name - the same shape the shared spec and an app's config file
 /// use.
 Sekreto makesekreto(const std::vector<ProviderSpec>& specs,
-                    const std::vector<Definition>& plugins = {}, bool cache = true);
+                    const std::vector<Definition>& plugins = {}, bool cache = true,
+                    const Refuse& refuse = Refuse());
 
 }  // namespace sekreto
 

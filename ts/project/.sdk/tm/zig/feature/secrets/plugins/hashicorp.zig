@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (zig/plugins/hashicorp.zig)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (zig/plugins/hashicorp.zig)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 //! HashiCorp Vault - a sekreto plugin.
 //!
@@ -113,7 +113,7 @@ pub const HashicorpProvider = struct {
         var headers = try self.baseheaders(alloc);
         try headers.append(alloc, .{ .name = "content-type", .value = "application/json" });
 
-        const res = switch (try httpjson.fetchjson(alloc, self.config.io, .POST, url, headers.items, body)) {
+        const res = switch (try httpjson.fetchjson(alloc, self.config.io, .POST, url, headers.items, body, self.config.refuse)) {
             .err => |message| return .{ .err = message },
             .ok => |got| got,
         };
@@ -163,7 +163,7 @@ pub const HashicorpProvider = struct {
         var headers = try self.baseheaders(alloc);
         try headers.append(alloc, .{ .name = "X-Vault-Token", .value = self.livetoken.? });
 
-        const res = switch (try httpjson.fetchjson(alloc, self.config.io, .GET, url, headers.items, null)) {
+        const res = switch (try httpjson.fetchjson(alloc, self.config.io, .GET, url, headers.items, null, self.config.refuse)) {
             .err => |message| return .{ .err = message },
             .ok => |got| got,
         };

@@ -1,11 +1,12 @@
-// VENDORED: @voxgig/struct 0.2.0 (go/voxgigstruct.go)
-// Source: https://github.com/voxgig/struct @ 358af9d51c90b589a295a70b2165dbe4629eaf8e  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/struct 0.3.1 (go/voxgigstruct.go)
+// Source: https://github.com/voxgig/struct @ 35235a3fca3a6d54b9db0df98366ac0ac33cf1ed  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 /* Copyright (c) 2025 Voxgig Ltd. MIT LICENSE. */
 
 package voxgigstruct
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -72,6 +73,7 @@ const (
 	S_BVAL     = "`$VAL`"
 	S_DSPEC    = "$SPEC"
 	S_VIZ      = ": "
+	S_FUNCVIZ  = "<function>"
 )
 
 // Type bits - using bit positions from 31 downward, matching the TS implementation.
@@ -1267,11 +1269,14 @@ func Stringify(val any, maxlen ...int) string {
 	// Unwrap any nested ListRefs before marshaling to JSON.
 	val = _unwrapListRefs(val)
 
-	b, err := json.Marshal(val)
-	if err != nil {
+	// Unescaped, as JSON.stringify writes them: Marshal would print < as \u003c.
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(val); err != nil {
 		return "__STRINGIFY_FAILED__"
 	}
-	jsonStr := string(b)
+	jsonStr := strings.TrimSuffix(buf.String(), "\n")
 
 	jsonStr = strings.ReplaceAll(jsonStr, `"`, "")
 
@@ -5739,6 +5744,9 @@ func _unwrapListRefs(val any) any {
 }
 
 func _unwrapListRefsD(val any, depth int) any {
+	if IsFunc(val) {
+		return S_FUNCVIZ
+	}
 	if depth > 32 {
 		return val
 	}

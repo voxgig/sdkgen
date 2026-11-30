@@ -20,6 +20,31 @@ def is_json_media(media):
 
 # The declared JSON type alone, else every declared type in the model's
 # order; None when no success response declares a body.
+# Every response type a point declares, in model order.
+def declared_media(point):
+    res = vs.getprop(point, "response")
+    types = []
+    media = vs.getprop(res, "media")
+    if isinstance(media, str) and media != "":
+        types.append(media)
+    alts = vs.getprop(res, "alternatives")
+    if isinstance(alts, list):
+        for alt in alts:
+            m = vs.getprop(alt, "media")
+            if isinstance(m, str) and m != "":
+                types.append(m)
+    return types
+
+
+# The declared type a call names with ctrl.accept, in its declared spelling.
+def chosen_media(point, accept):
+    want = str(accept).strip().lower()
+    for media in declared_media(point):
+        if want == media.lower():
+            return media
+    return None
+
+
 def accept_of(point):
     res = vs.getprop(point, "response")
     media = vs.getprop(res, "media")

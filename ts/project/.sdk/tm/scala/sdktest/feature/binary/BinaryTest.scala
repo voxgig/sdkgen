@@ -19,7 +19,6 @@ import java.nio.file.attribute.PosixFilePermissions
 import java.security.MessageDigest
 import java.util.{ArrayList, Base64, LinkedHashMap, List => JList, Map => JMap}
 import java.util.concurrent.{CountDownLatch, Executors, TimeUnit}
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.function.{BiFunction, Supplier}
 import java.util.zip.GZIPOutputStream
 
@@ -625,10 +624,10 @@ object SdkBinaryTestMain {
       add("a cancelled save leaves no partial file") { net =>
         net.fault = "stall"
         val dir = tmpdir()
-        val cancelled = new AtomicBoolean(false)
+        val signal = new java.util.concurrent.CompletableFuture[Object]()
         val (_, h) = handle(client(net.base), slot)
         val err = refused(call(h, "save", dir.resolve("x.bin").toString, null,
-          om("signal" -> cancelled, "progress" -> ((_: JMap[String, Object]) => cancelled.set(true)))))
+          om("signal" -> signal, "progress" -> ((_: JMap[String, Object]) => signal.cancel(true)))))
         same("code", "request_aborted", err.code)
         same("dir", Nil, listing(dir))
       }

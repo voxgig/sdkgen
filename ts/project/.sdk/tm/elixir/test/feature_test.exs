@@ -276,6 +276,52 @@ defmodule ProjectName.FeatureTest do
     end
   end
 
+  # === cancel ===
+
+  # A signal that answers true soon after the call starts ends each wait at
+  # once, and the call fails as request_aborted.
+  defp cancelling do
+    finish = System.monotonic_time(:millisecond) + 50
+    S.jm(["signal", fn -> System.monotonic_time(:millisecond) >= finish end])
+  end
+
+  defp assert_aborted(res, started) do
+    assert res.ok == false
+    assert res.error.code == "request_aborted"
+    assert System.monotonic_time(:millisecond) - started < 5000
+  end
+
+  test "cancel ends the retry backoff" do
+    if has?("retry") do
+      {server, calls} = FH.recording_server(fn _n, _fd -> {FH.make_response(503), nil} end)
+
+      h =
+        harness([fspec("retry", %{"retries" => 3, "minDelay" => 20000, "maxDelay" => 20000, "jitter" => false})],
+          %{server: server})
+
+      started = System.monotonic_time(:millisecond)
+      assert_aborted(FH.op(h, %{ctrl: cancelling()}), started)
+      assert S.size(calls) == 1
+    end
+  end
+
+  test "cancel ends the netsim latency" do
+    if has?("netsim") do
+      h = harness([fspec("netsim", %{"latency" => 20000})])
+      started = System.monotonic_time(:millisecond)
+      assert_aborted(FH.op(h, %{ctrl: cancelling()}), started)
+    end
+  end
+
+  test "cancel ends the ratelimit wait" do
+    if has?("ratelimit") do
+      h = harness([fspec("ratelimit", %{"rate" => 0.05, "burst" => 1})])
+      assert FH.op(h, %{}).ok == true
+      started = System.monotonic_time(:millisecond)
+      assert_aborted(FH.op(h, %{ctrl: cancelling()}), started)
+    end
+  end
+
   # === timeout ===
 
   test "timeout expires a slow request" do
@@ -457,6 +503,67 @@ defmodule ProjectName.FeatureTest do
       h = harness([fspec("cache", %{"active" => false})], %{server: server})
       FH.op(h, %{path: "/x"})
       FH.op(h, %{path: "/x"})
+      assert S.size(calls) == 2
+    end
+  end
+
+  test "cache keys on the request headers" do
+    if has?("cache") do
+      {server, calls} = FH.recording_server()
+      h = harness([fspec("cache", %{"ttl" => 10000})], %{server: server})
+      FH.op(h, %{path: "/w/1", headers: S.jm(["x-tenant", "tenant-a"])})
+      FH.op(h, %{path: "/w/1", headers: S.jm(["X-Tenant", "tenant-b"])})
+      assert S.size(calls) == 2
+      FH.op(h, %{path: "/w/1", headers: S.jm(["x-tenant", "tenant-b"])})
+      assert S.size(calls) == 2
+    end
+  end
+
+  test "cache drops a write's collection" do
+    if has?("cache") do
+      {server, calls} = FH.recording_server()
+      h = harness([fspec("cache", %{"ttl" => 10000})], %{server: server})
+      paths = ["/w/1", "/w", "/w/1/part", "/other/1", "/w/2"]
+      Enum.each(paths, fn p -> FH.op(h, %{path: p}) end)
+      FH.op(h, %{op: "update", method: "PUT", path: "/w/1"})
+      Enum.each(paths, fn p -> FH.op(h, %{path: p}) end)
+      assert S.size(calls) == 9
+      assert S.getprop(track(h, "_cache"), "hit") == 2
+    end
+  end
+
+  test "cache does not store what Cache-Control forbids" do
+    if has?("cache") do
+      for control <- ["no-store", "private", "No-Cache", "max-age=60, private"] do
+        {server, calls} =
+          FH.recording_server(fn _n, _fd ->
+            {FH.make_response(200, S.jm(["ok", true]), S.jm(["Cache-Control", control])), nil}
+          end)
+
+        h = harness([fspec("cache", %{"ttl" => 10000})], %{server: server})
+        FH.op(h, %{path: "/w"})
+        FH.op(h, %{path: "/w"})
+        assert S.size(calls) == 2, control
+      end
+    end
+  end
+
+  test "cache caps the ttl by max-age" do
+    if has?("cache") do
+      clock = FH.make_clock()
+
+      {server, calls} =
+        FH.recording_server(fn _n, _fd ->
+          {FH.make_response(200, S.jm(["ok", true]), S.jm(["cache-control", "max-age=1"])), nil}
+        end)
+
+      h = harness([fspec("cache", %{"ttl" => 10000, "now" => FH.clock_now(clock)})], %{server: server})
+      FH.op(h, %{path: "/w"})
+      FH.clock_advance(clock, 500)
+      FH.op(h, %{path: "/w"})
+      assert S.size(calls) == 1
+      FH.clock_advance(clock, 600)
+      FH.op(h, %{path: "/w"})
       assert S.size(calls) == 2
     end
   end
@@ -824,7 +931,8 @@ defmodule ProjectName.FeatureTest do
     if keys != nil, do: S.setprop(cleanopts, "keys", keys)
     S.setprop(ctx, "options", S.jm(["apikey", @action_secret, "clean", cleanopts]))
     S.setprop(ctx, "config", S.jm(["options", S.jm([])]))
-    ProjectName.Utility.make_options(ctx)
+    opts = ProjectName.Utility.make_options(ctx)
+    %{options: opts, cleancfg: S.getprop(ctx, "cleancfg")}
   end
 
   defp secret_action, do: S.jm(["$action", @action_secret, "id", "e1"])
@@ -838,16 +946,16 @@ defmodule ProjectName.FeatureTest do
       h =
         harness([fspec("rbac", %{
           "rules" => %{("episode.load:" <> @action_secret) => "audio"},
-          "permissions" => ["audio"]})], %{options: opts})
+          "permissions" => ["audio"]})], opts)
 
       assert episode(h, secret_action()).ok == true
       last = S.getprop(track(h, "_rbac"), "last")
-      assert S.getprop(last, "action") == S.getpath(opts, "__derived__.clean.mask")
+      assert S.getprop(last, "action") == S.getprop(opts.cleancfg, "mask")
       assert S.getprop(last, "required") == "audio"
       assert S.getprop(track(h, "_rbac"), "allowed") == 1
 
       plain = harness([fspec("rbac", %{"rules" => %{"episode.load:audio" => "audio"},
-        "permissions" => ["audio"]})], %{options: secret_options(false)})
+        "permissions" => ["audio"]})], secret_options(false))
       assert episode(plain, audio()).ok == true
       assert S.getprop(S.getprop(track(plain, "_rbac"), "last"), "action") == "audio"
     end
@@ -855,14 +963,14 @@ defmodule ProjectName.FeatureTest do
 
   test "action-keys metrics: an action holding a secret is cleaned in the bucket name" do
     if has?("metrics") do
-      h = harness([fspec("metrics")], %{options: secret_options()})
+      h = harness([fspec("metrics")], secret_options())
       episode(h, secret_action())
       episode(h, audio())
       ops = S.getprop(track(h, "_metrics"), "ops")
       assert not keys_hold_secret(ops)
       assert S.getprop(S.getprop(ops, "episode.load:audio"), "count") == 1
 
-      off = harness([fspec("metrics")], %{options: secret_options(false)})
+      off = harness([fspec("metrics")], secret_options(false))
       episode(off, secret_action())
       assert keys_hold_secret(S.getprop(track(off, "_metrics"), "ops"))
     end
@@ -871,14 +979,14 @@ defmodule ProjectName.FeatureTest do
   test "action-keys: an action under a sensitive key name is masked in the record and bucket names" do
     if has?("rbac") and has?("metrics") and has?("cost") do
       opts = secret_options(true, "apikey,action")
-      mask = S.getpath(opts, "__derived__.clean.mask")
+      mask = S.getprop(opts.cleancfg, "mask")
 
       h =
         harness([
           fspec("rbac", %{"rules" => %{"episode.load:audio" => "audio"}, "permissions" => ["audio"]}),
           fspec("metrics"),
           fspec("cost", %{"rates" => %{"episode.load:audio" => 5}})
-        ], %{options: opts})
+        ], opts)
 
       assert episode(h, audio()).ok == true
       assert S.getprop(S.getprop(track(h, "_rbac"), "last"), "action") == mask
@@ -891,7 +999,7 @@ defmodule ProjectName.FeatureTest do
   test "action-keys cost: an action holding a secret is cleaned in the bucket name" do
     if has?("cost") do
       rates = %{("episode.load:" <> @action_secret) => 7, "episode.load:audio" => 5}
-      h = harness([fspec("cost", %{"rates" => rates})], %{options: secret_options()})
+      h = harness([fspec("cost", %{"rates" => rates})], secret_options())
       episode(h, secret_action())
       episode(h, audio())
       cost = track(h, "_cost")
@@ -1008,6 +1116,124 @@ defmodule ProjectName.FeatureTest do
     end
   end
 
+  # The documented hasMore loop, one request per page.
+  defp paging_walk(reply, options \\ %{}) do
+    {server, calls} = FH.recording_server(fn n, _fd -> {reply.(n), nil} end)
+    h = harness([fspec("paging", options)], %{server: server})
+    paging = S.jm([])
+    ctrl = S.jm(["paging", paging])
+    FH.op(h, %{op: "list", path: "/w", ctrl: ctrl})
+
+    Enum.reduce_while(1..3, nil, fn _, _ ->
+      if S.getprop(paging, "hasMore") == true and S.size(calls) < 4 do
+        FH.op(h, %{op: "list", path: "/w", ctrl: ctrl})
+        {:cont, nil}
+      else
+        {:halt, nil}
+      end
+    end)
+
+    {for(i <- 0..(S.size(calls) - 1), do: call_url(calls, i)), paging}
+  end
+
+  test "paging body next that is not a URL is sent back as the cursor" do
+    if has?("paging") do
+      pages = ["c3", "c6", nil]
+      {urls, paging} = paging_walk(fn n -> FH.make_response(200, H.deep(%{"next" => Enum.at(pages, n - 1)})) end)
+      assert urls == ["http://api.test/w?page=1", "http://api.test/w?cursor=c3", "http://api.test/w?cursor=c6"]
+      assert S.getprop(paging, "hasMore") == false
+    end
+  end
+
+  test "paging body next URL is the next request" do
+    if has?("paging") do
+      pages = ["http://api.test/v2/w?cursor=c%2F3&limit=3", "/v2/w?cursor=c6", nil]
+      {urls, paging} = paging_walk(fn n -> FH.make_response(200, H.deep(%{"next" => Enum.at(pages, n - 1)})) end)
+
+      assert urls == [
+               "http://api.test/w?page=1",
+               "http://api.test/v2/w?cursor=c%2F3&limit=3",
+               "http://api.test/v2/w?cursor=c6"
+             ]
+
+      assert S.getprop(paging, "hasMore") == false
+    end
+  end
+
+  test "paging a query-only Link keeps the path" do
+    if has?("paging") do
+      links = ["</v1/items?page=2>; rel=\"next\"", "<?page=3>; rel=\"next\""]
+
+      {urls, _paging} =
+        paging_walk(fn n ->
+          case Enum.at(links, n - 1) do
+            nil -> FH.make_response(200, H.deep([]))
+            link -> FH.make_response(200, H.deep([]), H.deep(%{"link" => link}))
+          end
+        end)
+
+      assert urls == ["http://api.test/w?page=1", "http://api.test/v1/items?page=2", "http://api.test/v1/items?page=3"]
+    end
+  end
+
+  test "paging a path-relative Link resolves against the request" do
+    if has?("paging") do
+      links = ["</v1/items?page=2>; rel=\"next\"", "<more?page=3>; rel=\"next\""]
+
+      {urls, _paging} =
+        paging_walk(fn n ->
+          case Enum.at(links, n - 1) do
+            nil -> FH.make_response(200, H.deep([]))
+            link -> FH.make_response(200, H.deep([]), H.deep(%{"link" => link}))
+          end
+        end)
+
+      assert urls == ["http://api.test/w?page=1", "http://api.test/v1/items?page=2", "http://api.test/v1/more?page=3"]
+    end
+  end
+
+  test "paging Link next URL is the next request" do
+    if has?("paging") do
+      links = ["<http://api.test/w?after=b3>; rel=\"next\"", "</w?after=b6>; rel=\"next\""]
+
+      {urls, paging} =
+        paging_walk(fn n ->
+          case Enum.at(links, n - 1) do
+            nil -> FH.make_response(200, H.deep([]))
+            link -> FH.make_response(200, H.deep([]), H.deep(%{"link" => link}))
+          end
+        end)
+
+      assert urls == ["http://api.test/w?page=1", "http://api.test/w?after=b3", "http://api.test/w?after=b6"]
+      assert S.getprop(paging, "hasMore") == false
+    end
+  end
+
+  test "paging a link to another origin ends the walk" do
+    if has?("paging") do
+      {urls, paging} =
+        paging_walk(fn _n ->
+          FH.make_response(200, H.deep([]), H.deep(%{"link" => "<https://elsewhere.test/w?after=b3>; rel=\"next\""}))
+        end)
+
+      assert urls == ["http://api.test/w?page=1"]
+      assert S.getprop(paging, "hasMore") == false
+      assert S.getprop(paging, "foreign") == "https://elsewhere.test/w?after=b3"
+    end
+  end
+
+  test "paging next cursor sends a value starting with a slash as the cursor" do
+    if has?("paging") do
+      pages = ["/c3", nil]
+
+      {urls, paging} =
+        paging_walk(fn n -> FH.make_response(200, H.deep(%{"next" => Enum.at(pages, n - 1)})) end, %{"next" => "cursor"})
+
+      assert urls == ["http://api.test/w?page=1", "http://api.test/w?cursor=%2Fc3"]
+      assert S.getprop(paging, "hasMore") == false
+    end
+  end
+
   test "paging non-list op is not paged" do
     if has?("paging") do
       {server, calls} = FH.recording_server()
@@ -1042,6 +1268,25 @@ defmodule ProjectName.FeatureTest do
       h = harness([fspec("streaming", %{"chunkSize" => 2})], %{server: server})
       res = FH.op(h, %{op: "list", path: "/w"})
       assert S.getprop(res.result, "stream").() == [[1, 2], [3, 4], [5]]
+    end
+  end
+
+  test "streaming keeps no stream on a failed result" do
+    if has?("streaming") do
+      {server, _calls} = FH.recording_server(fn _n, _fd -> {FH.make_response(503, H.deep([])), nil} end)
+      h = harness([fspec("streaming")], %{server: server})
+      res = FH.op(h, %{op: "list", path: "/w"})
+      assert S.getprop(res.result, "stream") == nil
+      assert S.getprop(res.result, "streaming") == nil
+    end
+  end
+
+  test "streaming an empty list streams nothing" do
+    if has?("streaming") do
+      {server, _calls} = FH.recording_server(fn _n, _fd -> {FH.make_response(200, H.deep([])), nil} end)
+      h = harness([fspec("streaming")], %{server: server})
+      res = FH.op(h, %{op: "list", path: "/w"})
+      assert S.getprop(res.result, "stream").() == []
     end
   end
 

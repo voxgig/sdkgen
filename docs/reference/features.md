@@ -31,7 +31,7 @@ is no runtime to install and no service to call.
 | [`retry`](#retry) | Retries transient failures with exponential backoff, jitter, and `Retry-After` | transport |
 | [`timeout`](#timeout) | Bounds each request with a deadline and aborts the transport | transport |
 | [`ratelimit`](#ratelimit) | Keeps the client under a quota with a token bucket | transport |
-| [`cache`](#cache) | Serves safe reads from a bounded TTL cache | transport |
+| [`cache`](#cache) | Serves safe reads from a bounded per-client cache | transport |
 | [`proxy`](#proxy) | Routes outbound calls through an HTTP(S) proxy | transport |
 | [`netsim`](#netsim) | Injects latency, failures and outages for offline tests | transport |
 | [`cost`](#cost) | Prices every call, attributes the spend, and stops on a budget | transport + hooks |
@@ -75,9 +75,41 @@ npm run build && npm run generate
 that target's implementation of the feature. A project carries only the
 features it asked for.
 
-**2. Construction time.** Every feature is **off until you switch it on**.
-An added but unactivated feature is not even instantiated: it costs
-nothing.
+**2. Construction time.** A feature is on when its options say
+`active: true`. Those options start from the feature's `config.options` in
+the model, and the caller's options for the feature replace them key by
+key, so a key the caller sets replaces the default whole (a list is never
+merged into the default list). Every bundled feature is **off until you
+switch it on**, in the constructor options or in the project's own model
+with `main: kit: feature: <name>: config: options: active: true`, which the
+bundled default `*false | boolean` gives way to. An added but inactive
+feature is not even instantiated: it costs nothing.
+
+Every key is checked against the feature's declared options when the
+client is constructed. A key the feature does not declare, such as a
+misspelled `retires`, refuses construction with an error that names it. A
+feature that takes keys of its own choosing declares `config.strict: false`
+in its model; no bundled feature does.
+
+**Migration.** Before this release a feature's options accepted any key,
+so `feature: { retry: { active: true, retires: 5 } }` built a client that
+retried with the default count and said nothing. Such a key now refuses
+construction, naming it. A caller passing a key a feature does not declare
+removes it or corrects its spelling; a project feature of its own that reads
+undeclared keys declares them in `config.options` or `config.optspec`, or
+sets `config.strict: false`. The targets whose constructor collected option
+errors without acting on them (`go`, `java`, `kotlin`, `scala`, `swift`,
+`rust`, `c` and `zig`) now refuse a mistyped option of any kind, as the
+others already did; `swift`'s constructor cannot throw, so it traps.
+
+**Migration.** Before this release a feature's `config.options` in the
+model were documentation only: every feature stayed off until the caller
+switched it on, whatever the model said. They are now the defaults a
+caller's options start from, so a caller that names a feature gets the
+model's values for the keys it leaves out. A project whose own model
+declares a feature active now gets it without a caller option. The bundled
+`log` model, which said `active: true` without effect, now says `false`, so
+no SDK starts logging.
 
 ```ts
 const client = new MyapiSDK({
@@ -125,6 +157,8 @@ const client = new MyapiSDK({
 ```
 
 Both forms accept the same option keys; the array form just adds `name`.
+A feature on by its model default that the array does not name is added
+after the named ones, in the map order.
 
 Hook dispatch follows the same order, so where two features both act at
 `PreRequest` the earlier one runs first.
@@ -135,12 +169,26 @@ Hook dispatch follows the same order, so where two features both act at
 a host application injects a feature the generated SDK does not carry:
 
 ```ts
-const client = new MyapiSDK({ extend: [new MyOwnFeature()] })
+const client = new MyapiSDK({
+  feature: { mine: { active: true } },
+  extend: [new MyOwnFeature()],
+})
 ```
 
-Extended instances are added after the configured ones. An instance can
-place itself precisely by carrying `__before__`, `__after__` or
-`__replace__` in its own `_options`, naming another feature:
+An extended instance is installed, and its hooks fire, only while it is
+active. `feature.<name>.active` in the options decides, as it does for a
+configured feature; where the options do not set it, the instance's own
+`active` flag decides. An inactive instance is left out, and none of its
+hooks fire.
+
+An instance whose name the feature order holds, but which the SDK was
+generated without, takes that slot in the order. That is how an adapter
+carried in `extend`, such as station's, sits at the base of the transport
+features in live mode as well as in test mode. Other extended instances
+are added after the configured ones. An instance can place itself
+precisely by carrying `__before__`, `__after__` or `__replace__` in its
+own `_options`, naming another feature; when the named feature is absent,
+the instance keeps the place it would otherwise have:
 
 ```ts
 class MyOwnFeature extends BaseFeature {
@@ -215,7 +263,7 @@ for the TCP and TLS handshake once rather than on every call.
 | `go` | `http.DefaultClient`, plus one cached client per proxy URL. |
 | `java`, `kotlin`, `scala`, `csharp` | One `HttpClient` per proxy, built once. |
 | `rust` | One `ureq::Agent` per proxy setting. |
-| `py` | One `requests.Session`. |
+| `py` | The standard library's `http.client`, through a pool of started connections keyed by scheme, host, port and proxy. A connection the server closed while it sat idle is dropped, and a `GET`, `HEAD` or `OPTIONS` is sent once more on a fresh one. It reads the proxy from `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` when no feature sets one, and the package declares no runtime dependency. |
 | `rb` | A pool of started `Net::HTTP` connections keyed by scheme, host, port and proxy. A connection the server closed while it sat idle is dropped and the request is sent once more on a fresh one. |
 | `php` | One cURL handle, reset between calls so its connection cache survives. |
 | `perl` | One `HTTP::Tiny` per proxy and redirect setting, which keeps its connection alive. |
@@ -228,6 +276,21 @@ The pool is per process, not per SDK instance, so two clients constructed
 in one process share it, and it is never closed explicitly: an idle
 connection is dropped by the library's own timeout or by the server.
 
+The `py` target also ships a transport built on `requests`, for a
+project that wants that library's connection handling. It is an opt-in:
+install the package's `requests` extra and pass the transport as
+`system.fetch`.
+
+```python
+from acme_sdk import AcmeSDK
+from acme_sdk.utility.requests_fetch import requests_fetch
+
+client = AcmeSDK({"system": {"fetch": requests_fetch}})
+```
+
+The module imports `requests` when it loads, so a missing package fails
+at that import rather than at the first request.
+
 To use a client of your own, whether to tune its pool, share it with the
 rest of an application or replace it in a test, set `options.system.fetch`
 to a function taking `(url, fetchdef)` and returning the response map
@@ -235,8 +298,8 @@ to a function taking `(url, fetchdef)` and returning the response map
 goes through that function and the SDK opens no connection of its own. The
 `fetchdef` carries `method`, `headers` and `body`, plus the `proxy` and
 `redirect` annotations a transport feature adds, which a supplied client
-is expected to honour the same way the default one does. In `ts` and `js`
-it also carries the caller's `signal`, described next.
+is expected to honour the same way the default one does. It also carries
+the caller's `signal`, described next.
 
 ### Redirects are followed
 
@@ -323,25 +386,52 @@ exchange, unless `exchange.redirect` allows one on its own origin.
 
 ### Cancelling a request
 
-In `ts` and `js` a call takes an `AbortSignal`: as `ctrl.signal` on an
-entity operation, `fetchargs.ctrl.signal` on `direct()`, and
-`callopts.signal` on `stream()`. The signal goes to the transport as
-`fetchdef.signal`, so aborting it cancels the request in flight, and a
-request whose signal has already aborted is never sent.
+Every bundled target lets a caller cancel a call, each in its own idiom.
+The control of an entity operation takes a `signal`, which goes to the
+transport as `fetchdef.signal`, and a request whose signal has already
+cancelled is never sent. What the signal is depends on the target:
 
-An aborted operation fails with an error whose `code` is `request_aborted`
-and whose `cause` is the signal's reason. Each call gets an error of its
-own, so one signal can abort several calls at once. `direct()` returns
-that error as `err`, with `ok: false`, and `stream()` ends without one, as
-it does when the signal aborts between two items.
+| Target | The signal | What it cancels |
+| --- | --- | --- |
+| `ts`, `js` | an `AbortSignal` | the request in flight, and every wait |
+| `go` | a `context.Context` | the request in flight (`http.NewRequestWithContext`), and every wait |
+| `csharp` | a `CancellationToken` | the request in flight, and every wait |
+| `java`, `kotlin`, `scala` | a `Future`, cancelled once it is done | the request in flight (the asynchronous send), and every wait |
+| `swift` | a function answering `true` once cancelled; a `Task` bridges its own cancel to it with `withTaskCancellationHandler` | the request in flight, and every wait |
+| `py` | a `threading.Event`, or any object with `is_set()` | every wait |
+| `rb`, `php`, `perl`, `lua`, `elixir`, `clojure` | a function of no arguments answering `true` once cancelled | every wait |
+| `rust`, `c`, `cpp`, `zig`, `ocaml` | a function value answering `true` once cancelled, such as one over a flag another thread sets (`cancel_signal` in `c` and `zig`, `cancelSignal` in `cpp`) | every wait |
 
-The transport wrappers that wait stop when the signal aborts. `timeout`
-aborts its own request with it, `retry` makes no further attempt and ends
-its backoff, `ratelimit` ends the wait for a token, and the simulated
-latency of `netsim` and of the `test` feature's `net` block ends with it.
+In `ts` and `js` the signal is `ctrl.signal` on an entity operation,
+`fetchargs.ctrl.signal` on `direct()`, and `callopts.signal` on
+`stream()`.
+
+The default transports of `py`, `rb`, `php`, `perl`, `lua`, `rust`,
+`elixir` and `clojure` are synchronous, so a request already sent runs to
+its end; the call then fails as cancelled, even when the response was a
+success, and the next wait does not start. That is the most a synchronous
+transport can be given. In `c`, `cpp`, `zig` and `ocaml` the
+transport is the caller's own `system.fetch`, which receives the signal in
+`fetchdef.signal` and is the caller's to stop.
+
+A cancelled operation fails with an error whose `code` is
+`request_aborted`. In `ts` and `js` its `cause` is the signal's reason. Each
+call gets an error of its own, so one signal can cancel several calls at
+once. In `ts` and `js`, `direct()` returns that error as `err`, with
+`ok: false`, and `stream()` ends without one, as it does when the signal
+aborts between two items.
+
+The transport wrappers that wait stop when the signal cancels. `retry`
+makes no further attempt and ends its backoff, `ratelimit` ends the wait
+for a token, and the simulated latency of `netsim` and of the `test`
+feature's `net` block ends with it. `timeout` cancels its own request with
+the signal where the target cancels a request in flight. A wait given an
+injected `sleep(ms)` reads the signal before and after that sleep, since
+only the injected function can end itself early.
+
 A client supplied as `system.fetch` receives the signal in
-`fetchdef.signal`, and is expected to reject with `signal.reason` when it
-aborts, as `fetch` does.
+`fetchdef.signal`, and is expected to stop when it cancels. In `ts` and
+`js` it rejects with `signal.reason`, as `fetch` does.
 
 ---
 
@@ -408,8 +498,9 @@ of the way of your API's own surface.
 | `clienttrack` | `client._clienttrack` | `{ session, requests, clientName, lastRequestId }` |
 | `cost` | `client._cost` | `{ currency, total, ops, actors, budget, last }` |
 
-`audit`, `debug` and `telemetry` also take a callback (`sink`, `onEntry`,
-`exporter`) so records can be forwarded as they happen instead of polled.
+`audit`, `debug`, `telemetry` and `metrics` also take a callback (`sink`,
+`onEntry`, `exporter`, `sink`) so records can be forwarded as they happen
+instead of polled.
 
 ### Deterministic tests
 
@@ -460,7 +551,13 @@ wastes time.
 Backoff is `minDelay * factor ^ attempt`, plus a random jitter of up to
 `minDelay`, capped at `maxDelay`. A `Retry-After` header on the response
 overrides the computed delay (still capped at `maxDelay`), so a server that
-states its own recovery time is believed rather than guessed at.
+states its own recovery time is believed rather than guessed at. The header
+is read as RFC 9110 defines it: a whole number of seconds (`1*DIGIT`), or an
+HTTP date in the IMF-fixdate form (`Sun, 06 Nov 1994 08:49:37 GMT`), which
+waits until that time, or not at all when it has passed. Any other value,
+such as `""`, `-5`, `0x10`, `1e3`, `1.5` or `nan`, is ignored and the computed
+backoff applies. The `ocaml` target has no wall clock to measure a date
+against, so there a date falls back to the backoff too.
 
 **Seam:** transport wrapper. No pipeline hooks.
 
@@ -471,7 +568,7 @@ states its own recovery time is believed rather than guessed at.
 | `minDelay` | `50` | Base delay in ms, and the jitter ceiling. |
 | `maxDelay` | `2000` | Upper bound on any single wait, in ms. |
 | `factor` | `2` | Backoff multiplier. |
-| `statuses` | `[408, 425, 429, 500, 502, 503, 504]` | Response statuses treated as transient. |
+| `statuses` | `[408, 425, 429, 500, 502, 503, 504]` | Response statuses treated as transient. An empty list retries no status; only an absent or null value takes the default. |
 | `jitter` | on | Set `false` for exact, testable delays. |
 | `sleep(ms)` | `setTimeout` | Injectable wait. |
 
@@ -482,8 +579,9 @@ feature: { retry: { active: true, retries: 4, minDelay: 100, maxDelay: 5000 } }
 **Notes.** When the budget is exhausted, a *thrown* error is rethrown and a
 failed *response* is returned, which preserves whatever the pipeline would
 have done without retry. Pair `retry` with [`idempotency`](#idempotency)
-before retrying writes. In `ts` and `js` a request whose signal has
-aborted is not retried, and an abort ends the backoff at once.
+before retrying writes. A request whose signal has cancelled is not
+retried, and a cancel ends the backoff at once, in every target: see
+[Cancelling a request](#cancelling-a-request).
 
 In `ts` and `js` a request whose body is a stream is sent again only from
 a fresh copy its body plan supplies, and only on a method that may be
@@ -503,9 +601,10 @@ call resolves to a `timeout` error instead of hanging. The deadline runs
 from the request's start in every target: a response, or a transport
 failure, after it is a `timeout` error however late the caller observes it. An
 `AbortController` signal is attached to the request, so a live `fetch` is
-genuinely cancelled rather than left running. In `ts` and `js` that
-controller also follows the caller's own signal, so either one aborts the
-request: see [Cancelling a request](#cancelling-a-request).
+genuinely cancelled rather than left running. In the targets that cancel
+a request in flight (`ts`, `js`, `go`, `csharp`, `java`, `kotlin`, `scala`
+and `swift`) the deadline also follows the caller's own signal, so either
+one ends the request: see [Cancelling a request](#cancelling-a-request).
 
 **Seam:** transport wrapper. No pipeline hooks.
 
@@ -544,6 +643,9 @@ Each request consumes a token. The bucket refills at `rate` tokens per
 second up to `burst` capacity; when it is empty the request waits for a
 token rather than being rejected. This keeps a client under a published
 quota by construction instead of discovering the quota through 429 responses.
+A request takes its token before it waits, so requests that overlap on one
+client are paced exactly as requests made one after another are: the second
+of two simultaneous requests waits one token's time, the third two.
 
 **Seam:** transport wrapper. No pipeline hooks.
 
@@ -559,19 +661,20 @@ feature: { ratelimit: { active: true, rate: 10, burst: 20 } }
 ```
 
 **Notes.** This is a per-client-instance budget, not a distributed one.
-Two processes each get their own bucket.
+Two processes each get their own bucket. A cancelled call ends its wait
+for a token and fails as `request_aborted`: see
+[Cancelling a request](#cancelling-a-request).
 
 ## `cache`
 
-> Response caching for safe read requests
+> Per-client response caching for safe read requests
 
 Serves a cached snapshot instead of hitting the network when the same
-method and URL was fetched within `ttl` milliseconds. Only successful
-(2xx) responses to cacheable methods are stored, keyed by method plus URL.
-The store is bounded: at `max` entries the oldest is evicted. A body that
-is not JSON is never stored: it passes through, so the operation raises
-the same `response_content_type` or `response_json_invalid` error it
-raises without the cache.
+request was answered within `ttl` milliseconds. Only successful (2xx)
+responses to cacheable methods are stored. The store is bounded: at `max`
+entries the oldest is evicted. A body that is not JSON is never stored: it
+passes through, so the operation raises the same `response_content_type`
+or `response_json_invalid` error it raises without the cache.
 
 Response bodies are one-shot streams, so a hit cannot simply replay the
 original object. The feature normalises the body on capture, which means
@@ -583,8 +686,8 @@ repeatedly.
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `active` | `false` | Enable the feature. |
-| `ttl` | `5000` | Freshness window in ms. |
-| `max` | `256` | Maximum entries before eviction. |
+| `ttl` | `5000` | Freshness window in ms; a response's `max-age` can shorten it. |
+| `max` | `256` | Maximum entries in this client's store before eviction. |
 | `methods` | `['GET']` | Methods eligible for caching. |
 | `now()` | `Date.now` | Injectable clock. |
 
@@ -592,10 +695,76 @@ repeatedly.
 feature: { cache: { active: true, ttl: 30000, max: 1000 } }
 ```
 
+### The store and the key
+
+The store belongs to one client instance. Two clients never share an
+entry, and nothing is written outside the process.
+
+An entry's key is the method, the full URL, and a digest of the request
+headers. The digest covers every header, sorted by lowercased name, with
+its value. It is a keyed hash under a secret drawn at random when the
+client is built, so no header value appears in the key in plain form, and
+two clients digest the same headers differently. Two requests that differ
+only in a header, such as a tenant or a credential, never share an entry.
+
+The keyed hash is HMAC-SHA256 wherever the standard library has it: `ts`,
+`js`, `go`, `py`, `rb`, `php`, `perl`, `java`, `kotlin`, `scala`,
+`csharp`, `clojure`, `elixir` and `zig`. Where it does not, the target
+uses a keyed hash it does have:
+
+| Target | Keyed hash |
+| --- | --- |
+| `rust` | The standard library's SipHash, under the random keys of a per-client `RandomState`. |
+| `swift` | The standard library's `Hasher`, with its per-process random seed and a random per-client salt. |
+| `ocaml` | HMAC-MD5, built over the standard library's `Digest`. |
+| `c`, `cpp`, `lua` | SipHash-2-4, shipped in the feature, under a random per-client key. |
+
+### Writes invalidate
+
+A request whose method is neither GET nor HEAD, and is not listed in
+`methods`, is a write. It passes through to the transport, and afterwards,
+whether or not it succeeded, the cache drops two kinds of entry, matched
+on the URL path with any query string ignored:
+
+- every entry whose path is the path the write was sent to, or lies under it;
+- every entry whose path is exactly that path's parent, the
+  collection listing the write has made stale.
+
+Nothing else is dropped, and in particular nothing else under the parent.
+A `PUT /planet/p1` drops `/planet/p1`, `/planet/p1/moon` and every
+`/planet` listing, but keeps `/planet/p2` and anything under `/moon`. A
+`POST /planet` drops every `/planet` listing, everything under `/planet`
+and the exact root listing, and keeps the other collections.
+
+### `Cache-Control`
+
+The response's `Cache-Control` header is read before anything is stored:
+
+- `no-store`, `private` and `no-cache` prevent storing. The response is
+  counted as a `bypass`.
+- `max-age=N` caps the entry's lifetime at N seconds when that is shorter
+  than `ttl`. It never extends `ttl`.
+
+`Expires`, `ETag` and conditional revalidation are out of scope: the cache
+does not read `Expires` and does not send `If-None-Match`. A `no-cache`
+response may be stored only if it is checked with the server again before
+reuse, and since that check is out of scope, the cache does not store it.
+
 **Notes.** `client._cache` counts `hit`, `miss` and `bypass` (a request
-that was cacheable by method but whose response was not stored). This is
-a plain TTL cache: it does not read `Cache-Control` or revalidate with
-`ETag`.
+that was cacheable by method but whose response was not stored).
+
+One hazard remains. A client shared between tenants, where the tenant is
+chosen per call by something that is not a request header, such as a path
+segment the server ignores or an option never sent to the server, gets one
+entry for every tenant. The key cannot tell those calls apart. Give each
+tenant its own client, or send the tenant as a header.
+
+**Migration.** Before this release the key was the method and URL alone,
+no response header was read, and a write left the store untouched. A
+repeat of a GET with different headers now goes to the network, a write
+drops its own entries and its parent listing, and a response marked `no-store` or with
+a short `max-age` is cached for less time or not at all. A consumer that
+relied on a shared entry across credentials gets one entry per credential.
 
 ## `proxy`
 
@@ -689,7 +858,9 @@ feature: {
 to sit *inside* them in the chain, which the default ordering already
 does. The [`test`](#test) feature also accepts a smaller `net` block
 directly for the common cases. See
-[Simulate network conditions](../how-to/simulate-network.md).
+[Simulate network conditions](../how-to/simulate-network.md). A cancelled call ends its simulated
+latency and fails as `request_aborted`: see
+[Cancelling a request](#cancelling-a-request).
 
 ## `test`
 
@@ -716,7 +887,14 @@ identifier as the API names it, not a hardcoded `id`, so an API keyed on
 A `load`, `list` or `remove` answers only the seeded records that match the
 call on `id` and on each parameter the operation's route requires, in its
 path or its query. A seed for a list that requires `q` must carry the `q`
-the call sends; a parameter the route does not require is not compared.
+the call sends; a parameter the route does not require is not compared. An
+`update` or `patch` finds its record by the same rule, read from the request
+data: `id` or its alias, and each parameter its route requires, so an update
+under another parent answers 404 rather than moving the record. Where the
+entity declares a composite id (`id.parts`), a call whose data has no `id`
+also matches each part the entity's stored match holds, and a part that
+`id.from` locates in a nested field matches a record that keeps it there as
+well as one that keeps it flat. Every target applies the same rule.
 
 While `test` is active, the live transport refuses to send anything
 (`fetch_test_block`), so a mis-seeded test fails loudly instead of silently
@@ -871,6 +1049,11 @@ client._cost.actors['user:42']
 client._cost.budget         // { limit, spent, remaining, exceeded }
 ```
 
+An actor is any string, `__proto__` and `constructor` included: each gets an
+entry of its own and nothing outside `client._cost` changes. In ts and js the
+`ops` and `actors` tables have no prototype, so read them by key, with
+`Object.keys`, or with `Object.hasOwn`, not with a `hasOwnProperty` method.
+
 ### The budget
 
 `budget` is checked at `PrePoint`, before an endpoint is even resolved, so
@@ -939,6 +1122,9 @@ loop that would otherwise run until the invoice arrives.
   cannot be gated before the fact, because there is no `PrePoint` to refuse
   at.
 - No currency conversion. `currency` is a label.
+- **A failing `sink` is ignored.** A `sink` that throws, or returns an
+  error, never changes the outcome of the operation it reports on, as
+  with `metrics` and `audit`.
 
 ## `idempotency`
 
@@ -992,13 +1178,35 @@ Signals understood:
   operation returns: at `data.issues` for a response path of
   `body.data.issues.nodes`, unless the model records a `connpath`
 
-Normalised result: `{ page, totalCount, nextPage, next, cursor, hasMore }`.
+Normalised result: `{ page, totalCount, nextPage, next, cursor, foreign, hasMore }`.
+
+The `Link` header always holds a link. A body `next` is read by the `next`
+option. Under the default, `'auto'`, a URL or a path starting with `/` is a
+link to the next page, and the record holds it as `next`; anything else is
+a cursor, and the record holds it as `cursor`. A page number in `next` is a
+cursor too. `'cursor'` reads every body `next` as a cursor, for an API whose
+cursors can start with `/`, and `'url'` reads every one as a link.
+
+A relative link is resolved against the URL of the request that returned
+it, by the rules of RFC 3986: `?page=2` keeps that request's path,
+`items?page=2` replaces its last segment, and the record holds the result
+as a path and query.
+
+A link to another origin than the SDK's `base` is never followed: the
+record holds it as `foreign`, with `hasMore` false, so the walk ends there
+and the caller can see where the server pointed.
 
 After every list operation the record is written back into the call's
 control argument as `ctrl.paging`, so the object the caller passed in
 carries it once the call returns. Passing the same control object to the
-next call continues from where the last one stopped: a `cursor` is sent as
-the cursor parameter, otherwise `nextPage` as the page parameter.
+next call continues from where the last one stopped, by the first of these
+the record holds:
+
+1. A `cursor` is sent as the cursor parameter.
+2. A `next` link, relative or on the origin of the SDK's `base`, becomes
+   the next request: its path and its query replace the operation's own,
+   and a credential sent in the query is kept.
+3. A `nextPage` is sent as the page parameter.
 
 **Seam:** `PreRequest`, `PreResult`.
 
@@ -1009,6 +1217,7 @@ the cursor parameter, otherwise `nextPage` as the page parameter.
 | `limitParam` | `'limit'` | Query parameter for the page size. |
 | `cursorParam` | `'cursor'` | Query parameter for a cursor. |
 | `startPage` | `1` | First page number. |
+| `next` | `'auto'` | How a body `next` is read: `'auto'`, `'cursor'` or `'url'`. |
 | `limit` | unset | Page size to send. Omitted entirely when unset. |
 | `ops` | `['list']` | Operation names treated as list operations. |
 | `afterVar` | `'after'` | GraphQL variable carrying the cursor. |
@@ -1092,6 +1301,11 @@ for await (const product of client.Product().stream('list')) {
 }
 ```
 
+A result that carries an error gets no stream, so when the body is cut
+off partway the entity's `stream()` raises the same error, such as
+`response_body_read`, that `list()` raises. A whole body yields every item,
+and an empty list yields none, without error.
+
 **Notes.** The entity-level `stream()` also takes an `AbortSignal` in
 `callopts.signal`, which cancels the request as well as ending the
 iteration. It sends no request body of its own: a `body` in `callopts` is
@@ -1112,6 +1326,9 @@ Required permissions are looked up in `rules` by the
 The first rule present decides. When no rule matches, `deny`
 decides: allow by default, or default-deny if you set it. Held permissions
 come from `permissions`, where `'*'` grants everything.
+A permission is held only when `permissions` names it, so a required
+permission spelled like a built-in property, such as `constructor`, is not
+held by default.
 
 **Seam:** `PrePoint`.
 
@@ -1170,7 +1387,7 @@ span per operation, whatever the transport did underneath.
 | `active` | `false` | Enable the feature. |
 | `exporter(span)` | none | Called with each finished span. |
 | `headers` | `{ trace: 'X-Trace-Id', span: 'X-Span-Id', parent: 'traceparent' }` | Header names. |
-| `idgen(kind)` | sequential | Injectable trace/span id generation. |
+| `idgen(kind)` | random | Injectable trace/span id generation; `kind` is `trace` or `span`. |
 | `now()` | `Date.now` | Injectable clock. |
 
 ```ts
@@ -1183,6 +1400,14 @@ A finished span is
 `{ traceId, spanId, correlationId, name, start, end, durationMs, ok }`,
 where `name` is `<entity>.<op>` and `correlationId` is the operation's own
 id, the one its `audit` record and `debug` entry carry.
+
+By default the trace id is 32 and the span id 16 lowercase hex digits from
+the platform's random source, never all zeros, as W3C Trace Context requires
+of a `traceparent`. An `idgen` of your own replaces both, and its ids are sent
+as given, so they must keep that form for a W3C propagator to accept them.
+
+An `exporter` that throws, or returns an error, is ignored, so a failing
+exporter never changes the outcome of the operation whose span it was given.
 
 ## `metrics`
 
@@ -1202,19 +1427,26 @@ transfer has been recorded in a bucket, it also holds
 | --- | --- | --- |
 | `active` | `false` | Enable the feature. |
 | `now()` | `Date.now` | Injectable clock. |
+| `sink(counters)` | none | Called with a copy of `{ total, ops }` after each operation. |
 
 ```ts
-feature: { metrics: { active: true } }
+feature: { metrics: { active: true, sink: (m) => exporter.export(m.total) } }
 
 // ... after some calls
 client._metrics.total          // { count: 12, ok: 11, err: 1, totalMs: 840, maxMs: 210 }
 client._metrics.ops['product.list']   // the same shape, for one operation
 ```
 
+In ts and js, `ops` has no prototype, as `client._cost.ops` has none.
+
 **Notes.** A non-2xx result reaches `PreDone` before the pipeline throws,
 so `PreUnexpected` then fires for the same operation. The feature records
 once per operation and classifies by the actual result, so a failed call
-counts as one `err`, not one `ok` and one `err`.
+counts as one `err`, not one `ok` and one `err`, and the sink is called once
+for it. The sink receives a copy passed through the SDK's redaction, so
+changing it changes nothing the feature holds. A `sink` that throws, or
+returns an error, is ignored, as audit's is, so a failing exporter never
+changes the outcome of an operation.
 
 ## `audit`
 
@@ -1253,8 +1485,10 @@ and `bytes`, the count of bytes it moved; a plain operation's record holds
 neither, and no record ever holds the bytes themselves.
 
 **Notes.** Exactly one record per operation: a `PreDone` followed by
-`PreUnexpected` on a non-2xx does not double-log. A throwing `sink` is
-swallowed, so audit forwarding can never take down a call.
+`PreUnexpected` on a non-2xx does not double-log. The mark that says so is
+kept on the call's own context, so the feature holds nothing once a call
+ends, however long the client lives. A throwing `sink` is swallowed, so
+audit forwarding can never take down a call.
 
 ## `debug`
 
@@ -1332,7 +1566,7 @@ and takes any pino-compatible logger instead.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `active` | `true` | The one feature on by default; `false` switches it off. |
+| `active` | `false` | Enable the feature. |
 | `level` | `'info'` | Log level. |
 | `logger` | pino + pino-pretty | Supply your own logger instead. |
 
@@ -1370,9 +1604,9 @@ the chain resolves is a REFRESH token, which buys a short-lived ACCESS token
 from a token endpoint, and the access token expires. With
 `exchange.active`, the resolved secret is POSTed to `exchange.path` (relative
 to `base` — so a templated server URL's account or tenant segment is already
-in it), the access token is written into the live options where the
-synchronous `prepareAuth` reads it, and a response in `exchange.statuses`
-buys another and retries the request once.
+in it), the feature holds the access token that comes back and every request
+carries it, and a response in `exchange.statuses` buys another and retries
+the request once.
 
 By default the exchange follows no redirect. A `3xx` from the token
 endpoint is a failed exchange, reported as `secrets: token exchange failed:
@@ -1393,6 +1627,23 @@ redirect points. In `ocaml`, `cpp` and `zig` the client the exchange ships
 with reports no response headers, so the option takes effect there only
 with a `system.fetch` of the caller's own, and without one the exchange
 refuses as it does by default.
+
+The purchase goes through the SDK's own transport, beneath every feature
+that wraps it, so it is held to what that transport refuses. A GET-only live
+run (`VOXGIG_GETONLY_GUARD=TRUE`) refuses it with `fetch_getonly_block` before
+anything is sent, redirect hops included, and a client with the `test`
+feature active refuses it with `fetch_test_block`, so an offline suite never
+buys a real token; either refusal is the operation's error. A `system.fetch`
+you supply carries the purchase unguarded, as it carries every other request.
+`cpp`, `zig` and `ocaml` are the deliberate exception: their core ships no
+HTTP client, so the purchase goes out through the vendored sekreto client,
+which only the GET-only guard is applied before. The purchase has its own
+30-second limit; the timeout feature's wrappers do not see it. In `cpp`, `zig`
+and `ocaml` the vendored client's own 10-second limit applies instead. A vault
+provider's own requests meet the same guard: the feature hands it to sekreto,
+which asks it before each request a provider sends, so a GET-only run refuses
+a provider's login or other POST with `fetch_getonly_block` before anything is
+sent, and that refusal is the operation's error as well.
 
 Set `name` to the refresh secret when exchanging — `name` is what the chain
 is asked for.
@@ -1606,6 +1857,9 @@ feature: [
 
 The entity itself is safe either way: a rejected response is cleared before
 it can be absorbed into the entity's state.
+
+An `onInvalid` that throws is ignored: the operation goes on as `mode`
+says, as if the callback had returned.
 
 **Availability.** Every bundled language target. The generated schema module
 this feature reads is emitted everywhere — it is what each SDK validates its
@@ -1924,10 +2178,12 @@ what ships.
 A case is entirely data — the ordered feature list, the options, the
 scripted transport responses, the operations to run, and the expected
 subset of `client._<name>`. The one thing each language writes for itself
-is the few lines that turn scripted responses into a fetcher. Two things
-are therefore out of reach and are covered per-language instead: anything
-whose subject is a function (a `sink` callback), and anything about a
-language's own idiom.
+is the few lines that turn scripted responses into a fetcher, and the
+function it passes where a case writes `#SINK` for a callback option, which
+keeps every value the feature hands it so the case can list them. Two
+things are therefore out of reach and are covered per-language instead: a
+function whose own behaviour is the subject (an injected clock or a custom
+logger), and anything about a language's own idiom.
 
 Eight targets run the corpus today: `ts`, `js`, `go`, `py`, `rb`, `php`,
 `perl` and `java`. The cases script the transport through

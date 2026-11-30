@@ -80,9 +80,10 @@ defmodule ProjectName.Context do
         # Called as a binary transfer moves, at most every 100 ms and once at the end.
         pr = S.getprop(ctrl_raw, "progress")
         if S.isfunc(pr), do: S.setprop(ctrl, "progress", pr)
-        # The cancellation: a function of no arguments that answers true once cancelled.
         sg = S.getprop(ctrl_raw, "signal")
-        if S.isfunc(sg), do: S.setprop(ctrl, "signal", sg)
+        if is_function(sg, 0), do: S.setprop(ctrl, "signal", sg)
+        acc = S.getprop(ctrl_raw, "accept")
+        if is_binary(acc), do: S.setprop(ctrl, "accept", acc)
         S.setprop(ctx, "ctrl", ctrl)
 
       basectx != nil and bp.("ctrl") != nil and gp.("opname") == nil ->
@@ -103,6 +104,8 @@ defmodule ProjectName.Context do
     S.setprop(ctx, "config", inh_map.("config"))
     S.setprop(ctx, "entopts", inh_map.("entopts"))
     S.setprop(ctx, "options", inh_map.("options"))
+    # The clean registry, beside the options rather than in them.
+    S.setprop(ctx, "cleancfg", inh_map.("cleancfg"))
     S.setprop(ctx, "entity", inh.("entity"))
     S.setprop(ctx, "shared", inh_map.("shared"))
 

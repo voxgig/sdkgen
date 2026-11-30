@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/struct 0.1.3 (swift/Sources/VoxgigStruct/Walk.swift)
-// Source: https://github.com/voxgig/struct @ 358af9d51c90b589a295a70b2165dbe4629eaf8e  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/struct 0.2.0 (swift/Sources/VoxgigStruct/Walk.swift)
+// Source: https://github.com/voxgig/struct @ 35235a3fca3a6d54b9db0df98366ac0ac33cf1ed  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // walk — depth-first recursive descent with optional before / after
 // callbacks. Each callback receives (key, val, parent, path) and may

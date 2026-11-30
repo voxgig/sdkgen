@@ -86,12 +86,12 @@ ${f.title}.
       ReadmeFeatureFiles({ target })
     }
 
-    if (0 < f.options.length) {
+    if (0 < f.options.length || 0 < f.extras.length) {
       ReadmeFeatureOptions({ feature: f })
     }
 
     Content(`Set \`feature.${f.name}.active\` to enable it${
-      0 < f.options.length ? ', then override any of the options above' : ''}.
+      0 < f.options.length || 0 < f.extras.length ? ', then override any of the options above' : ''}.
 
 `)
 
@@ -109,15 +109,30 @@ activated earlier.
 const ReadmeFeatureOptions = cmp(function ReadmeFeatureOptions(props: any) {
   const f: FeatureDoc = props.feature
 
-  Content(`| Option | Default |
+  if (0 < f.options.length) {
+    Content(`| Option | Default |
 |---|---|
 `)
-  for (const o of f.options) {
-    Content(`| \`${o.name}\` | ${o.code} |
+    for (const o of f.options) {
+      Content(`| \`${o.name}\` | ${o.code} |
+`)
+    }
+    Content(`
 `)
   }
-  Content(`
+
+  // An option with no default still changes what the feature does.
+  if (0 < f.extras.length) {
+    Content(`| Option | Type |
+|---|---|
 `)
+    for (const o of f.extras) {
+      Content(`| \`${o.name}\` | ${o.type} |
+`)
+    }
+    Content(`
+`)
+  }
 })
 
 

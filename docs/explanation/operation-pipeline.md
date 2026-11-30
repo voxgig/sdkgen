@@ -18,17 +18,93 @@ PrePoint → PreSpec → PreRequest → PreResponse → PreResult → PreDone
 
 | Stage | Responsibility |
 | --- | --- |
-| **PrePoint** | Resolve which API endpoint (the "point") the operation maps to. |
-| **PreSpec** | Build the HTTP spec: URL, method, headers, query, body. |
-| **PreRequest** | Send the HTTP request. A feature can intercept here to replace the transport (this is how test mode injects a mock). |
-| **PreResponse** | Parse the raw HTTP response. |
-| **PreResult** | Extract the business data from the parsed response. |
-| **PreDone** | Final stage before returning; entity state (match, data) is updated here. |
+| **PrePoint** | Fires before the endpoint (the "point") is resolved. A hook can refuse the call here by placing an error in `ctx.out.point`. |
+| **PreSpec** | Fires before the HTTP spec is built, so the spec does not exist yet. |
+| **PreRequest** | Fires before the request is sent. The spec is complete; the response is not there yet. |
+| **PreResponse** | Fires before the raw HTTP response is parsed. |
+| **PreResult** | Fires before the business data is extracted from the parsed response. |
+| **PreDone** | Fires before the call returns, on every exit; entity state (match, data) is updated after it on success. |
 
 If a stage returns an error the pipeline short-circuits and the error is
 returned to the caller (the exact shape is language-idiomatic — a tuple
 in Python, a second return value in Go/Ruby/Lua, an exception elsewhere).
-An unexpected exception/panic fires **`PreUnexpected`**.
+A failed operation fires **`PreUnexpected`** once. **`PreDone`** still runs
+when a hook refuses the call, a step fails or a hook throws, last, as a
+`finally` does. The [hooks reference](../reference/hooks.md) lists what
+each stage can read.
+
+A caller can cancel an operation through its control's `signal`, in the
+idiom of each target: an `AbortSignal` in `ts` and `js`, a
+`context.Context` in `go`, a `CancellationToken` in `csharp`, and
+elsewhere a flag or function that the waits read. The pipeline hands the signal to the
+transport, sends no request once it has cancelled, and reports a call that
+failed after it as `request_aborted`, whatever the transport said. The
+transport features that wait (`retry`, `ratelimit`, `netsim`, `timeout`)
+end their waits on it. The
+[features reference](../reference/features.md#cancelling-a-request) lists
+the idiom of each target.
+
+## Choosing the endpoint
+
+An operation can declare several endpoints, each with the fields it
+requires (`select.exist`) and, for a custom action, the `$action` that
+names it. A call without `$action` takes the entity's own endpoint among
+those it can fill; when none can be filled, it fails with
+`point_no_match`, naming the missing path parameters. A call that names
+an `$action` takes that action's endpoint. When the action names an
+endpoint but the call lacks a field the endpoint requires, it fails with
+`point_no_match` as well, naming the missing fields. Only an action that
+no endpoint declares fails with `point_action_invalid`.
+
+**Migration.** Before this release a call that named a declared action
+but lacked a required field failed with `point_action_invalid`; it now
+fails with `point_no_match`, and the message names the missing fields.
+
+## Choosing the response type
+
+An endpoint declares the media types its response comes in. By default a
+call asks for the JSON type alone, or for every declared type when none
+is JSON; an `accept` in the client's `headers` option replaces that for
+every call. A single call chooses one declared type with `accept` in its
+control, `{ accept: 'text/markdown' }`, which wins over the client's
+header. The type must be one the endpoint declares, compared without
+regard to case: any other fails the call with `spec_accept_undeclared`
+before anything is sent.
+
+## What a call keeps of the response
+
+Every target reads the response body as text, keeps that text on the
+result as `text`, and parses `body` from it, so the body is read once and
+the payload is there verbatim: key order, number spelling, and escapes as
+the server sent them. A call reaches the result through its control's
+`explain` record (`explain.result`), and a failed call through the
+error's `result`, which is a cleaned copy: a credential in the text is
+masked there, and a body of bytes is described rather than copied. A
+transport that offers no text, such as the `test` feature's mock, leaves
+`text` unset.
+
+**Migration.** Before this release the result held the parsed `body`
+alone; `text` is new, and nothing that read `body` changes.
+
+## An error a caller's fetcher raises
+
+A transport supplied as `options.utility.fetcher` is the caller's own
+code, so an error it raises stays reachable from the SDK error, typed as
+the caller made it: through `Unwrap` in Go (so `errors.As` finds it),
+the exception's cause in Java, Kotlin and Scala, `InnerException` in C#,
+and `source()` in Rust, where the fetcher returns
+`Error::with_cause`. The cause is kept only while its printed form holds
+nothing the clean pass would mask, since a cause reaches every log: a
+fetcher error quoting a URL that carries a query credential is dropped,
+and the SDK error keeps its cleaned message alone. An error of the SDK's
+own transport has no such
+cause: its message is cleaned and nothing else of it is kept. In
+TypeScript and JavaScript the error a fetcher throws is itself the error
+the call fails with: its message is prefixed, then cleaned in place.
+
+**Migration.** Before this release the Go SDK error had no `Unwrap`, and
+the JVM, C# and Rust SDK errors no cause, so `errors.Is` and `errors.As`
+on an SDK error now also match the caller's fetcher error.
 
 ## Beyond the pipeline: lifecycle and state hooks
 
@@ -48,8 +124,8 @@ The authoritative list is the base feature class shipped in each target
 A feature is a small unit that implements one or more hooks. In each
 language it takes the idiomatic shape:
 
-- **TypeScript/JavaScript** — an object with a `hooks` map (or a class
-  implementing the hook methods).
+- **TypeScript/JavaScript** — an object with a `name`, an `init` method
+  and a method named after each stage it hooks.
 - **Python / PHP / Ruby** — a class with methods named after the stages.
 - **Go** — a type implementing the `Feature` interface.
 - **Lua** — a table with hook functions.
@@ -57,14 +133,25 @@ language it takes the idiomatic shape:
 Features are initialised in order, and hooks fire in that order, so a
 later feature can override an earlier one. Built-in features are declared
 in the model under `main.kit.feature` and shipped as templates; callers
-add their own via the `extend` option at construction time.
+add their own via the `extend` option at construction time. A feature
+passed in `extend` is installed, and its hooks fire, only while it is
+active: `feature.<name>.active` in the client options decides, as it does
+for a built-in feature, and where the options do not set it, the
+instance's own `active` flag does. It takes the slot the feature order gives its
+name, so a `__before__` or `__after__` anchor that is absent leaves it
+there rather than at the end.
 
 ### The two built-in features
 
 | Feature | Purpose | Active by default |
 | --- | --- | --- |
-| **`log`** | Structured request/response logging | options active |
-| **`test`** | In-memory mock transport so unit tests run offline | options inactive (opt-in) |
+| **`log`** | Structured request/response logging | no: switched on by the caller or the project's model |
+| **`test`** | In-memory mock transport so unit tests run offline | no: switched on by `SDK.test()` or by the caller |
+
+A feature's `config.options` in the model are the defaults its options
+start from at construction: the caller's own options for that feature sit
+on top, key by key. So a feature whose model sets `active: true` is on
+without a caller option, and a caller turns it off with `active: false`.
 
 `test` is special: every generated target depends on it (the generated
 test suite calls `SDK.test()`), so `target add` always ensures the

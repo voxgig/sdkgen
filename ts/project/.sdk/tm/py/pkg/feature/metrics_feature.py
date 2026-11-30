@@ -87,6 +87,13 @@ class ProjectNameMetricsFeature(ProjectNameBaseFeature):
                 tally = bucket.setdefault("bytes", {"read": 0, "written": 0})
                 tally[way] += moved["bytes"]
 
+        sink = self.options.get("sink")
+        if callable(sink):
+            try:
+                sink(ctx.utility.clean(ctx, metrics))
+            except Exception:
+                pass
+
     def _bump(self, bucket, ok, dur):
         bucket["count"] += 1
         bucket["ok" if ok else "err"] += 1

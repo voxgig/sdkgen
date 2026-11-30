@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (csharp/plugins/AzureSecrets.cs)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (csharp/plugins/AzureSecrets.cs)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // Azure Key Vault, as a voxgig/plugin definition.
 //
@@ -47,6 +47,9 @@ namespace Voxgig.Sekreto.Plugins
         private readonly string imdsaddr;
         private readonly string apiversion;
 
+        /// <summary>Asked before every request this provider sends; see <see cref="Refuse"/>.</summary>
+        public Refuse Refuse { get; set; }
+
         // A configured token is kept forever; logged-in and IMDS tokens
         // carry expires_in and are renewed shortly before they run out.
         private string livetoken;
@@ -91,7 +94,8 @@ namespace Voxgig.Sekreto.Plugins
                     {
                         ["content-type"] = "application/x-www-form-urlencoded",
                     },
-                    form);
+                    form,
+                    Refuse);
 
                 object got = (body as Dictionary<string, object>)?.GetValueOrDefault("access_token");
                 string text = null == got ? null : Convert.ToString(got);
@@ -113,7 +117,7 @@ namespace Voxgig.Sekreto.Plugins
                 + Url.Encode(Resource);
 
             var (imdsstatus, imdsbody) = Http.FetchJson("GET", imds,
-                new Dictionary<string, string> { ["Metadata"] = "true" });
+                new Dictionary<string, string> { ["Metadata"] = "true" }, null, Refuse);
 
             object found = (imdsbody as Dictionary<string, object>)?.GetValueOrDefault("access_token");
             string foundtext = null == found ? null : Convert.ToString(found);
@@ -154,7 +158,7 @@ namespace Voxgig.Sekreto.Plugins
                 + "?api-version=" + (string.IsNullOrEmpty(apiversion) ? "7.4" : apiversion);
 
             var (status, body) = Http.FetchJson("GET", url,
-                new Dictionary<string, string> { ["authorization"] = "Bearer " + livetoken });
+                new Dictionary<string, string> { ["authorization"] = "Bearer " + livetoken }, null, Refuse);
 
             if (404 == status)
             {
@@ -190,6 +194,9 @@ namespace Voxgig.Sekreto.Plugins
                 Providers.Text(spec.GetValueOrDefault("clientsecret")),
                 Providers.Text(spec.GetValueOrDefault("loginaddr")),
                 Providers.Text(spec.GetValueOrDefault("imdsaddr")),
-                Providers.Text(spec.GetValueOrDefault("apiversion"))));
+                Providers.Text(spec.GetValueOrDefault("apiversion")))
+            {
+                Refuse = Providers.RefuseOf(spec.GetValueOrDefault("refuse")),
+            });
     }
 }

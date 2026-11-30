@@ -771,7 +771,36 @@ class TestFeature extends BaseFeature {
     const qand = []
     const q = { '`$AND`': qand }
 
-    for (let k of keysof(args)) {
+    const idfrom = getpath(ctx.config, [
+      'entity', getprop(ctx.entity, 'name'), 'id', 'from']) || {}
+
+    const nest = (path, value) => {
+      const keys = String(path).split('.')
+      let out = value
+      for (let i = keys.length - 1; 0 <= i; i--) {
+        out = { [keys[i]]: out }
+      }
+      return out
+    }
+
+    const match = ctx.match || {}
+    const data = ctx.data || {}
+    const names = [...keysof(args)]
+
+    // With no id in the call, the entity's held id (or composite parts) stands in.
+    if (null == getprop(args, 'id')) {
+      const parts = getpath(ctx.config, ['entity', getprop(ctx.entity, 'name'), 'id', 'parts']) ||
+        ('list' === opname ? [] : ['id'])
+      for (const part of parts) {
+        const pname = String(part)
+        if (!names.includes(pname) &&
+          (null != getprop(match, pname) || null != getprop(data, pname))) {
+          names.push(pname)
+        }
+      }
+    }
+
+    for (let k of names) {
       if ('id' === k || !isempty(select(reqd, k))) {
         const v = param(ctx, k)
         const ka = getprop(op.alias, k)
@@ -779,6 +808,14 @@ class TestFeature extends BaseFeature {
         let qor = [{ [k]: v }]
         if (null != ka) {
           qor.push({ [ka]: v })
+        }
+
+        // An ALTERNATIVE, never a replacement: the parameter name still
+        // matches a record that happens to carry it flat, so a seed written
+        // either way is found. `$OR` is what makes that safe.
+        const kf = getprop(idfrom, k)
+        if (null != kf && k !== kf) {
+          qor.push(nest(kf, v))
         }
 
         qor = { '`$OR`': qor }

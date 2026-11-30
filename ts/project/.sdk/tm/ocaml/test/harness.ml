@@ -77,10 +77,10 @@ type harness = {
   h_rootctx : ctx;
 }
 
-(* `options`, when given, are client options from make_options: the clean
-   registry it fills lives under them, and every op context reads them. *)
+(* `options`, when given, are client options from make_options, which every op
+   context reads; `cleancfg` is the clean registry it fills beside them. *)
 let make_client ?(server : server option) ?(mode = "test") ?(base = "http://api.test")
-    ?(headers : (string * value) list = []) ?(options = Noval)
+    ?(headers : (string * value) list = []) ?(options = Noval) ?(cleancfg = Noval)
     (features : (string * value) list) : harness =
   let hheaders = empty_map () in
   List.iter (fun (k, v) -> setp hheaders k v) headers;
@@ -99,6 +99,7 @@ let make_client ?(server : server option) ?(mode = "test") ?(base = "http://api.
   let rootctx = make_context_impl { (default_ctxspec ()) with cs_client = Some client; cs_utility = Some utility } None in
   rootctx.c_op <- new_operation (jo [("name", Str "root"); ("entity", Str "_")]);
   (match options with Map _ -> rootctx.c_options <- options | _ -> ());
+  (match cleancfg with Map _ -> rootctx.c_cleancfg <- cleancfg | _ -> ());
   client.cl_rootctx <- Some rootctx;
   List.iter (fun (name, opts) ->
       (* `netsim` is a test-only network simulator implemented in
@@ -202,6 +203,7 @@ let op (h : harness) ?(op = "load") ?(entity = "widget") ?(method_ : string opti
      | _ ->
        let fetchdef = jo [("url", Str spec.sp_url); ("method", Str spec.sp_method);
                           ("headers", spec.sp_headers); ("body", spec.sp_body)] in
+       (match ctx.c_ctrl.ctrl_signal with Func _ as s -> setp fetchdef "signal" s | _ -> ());
        let (f, e) = (cu ctx).u_fetcher ctx spec.sp_url fetchdef in
        response := f; fetch_err := e);
     let resp_val = !response in

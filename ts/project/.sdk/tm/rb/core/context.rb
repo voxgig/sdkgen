@@ -15,7 +15,7 @@ class ProjectNameContext
   OPMAP_LOCK = Mutex.new
 
   attr_accessor :id, :out, :client, :utility, :ctrl, :meta, :config,
-                :entopts, :options, :entity, :shared, :opmap,
+                :entopts, :options, :cleancfg, :entity, :shared, :opmap,
                 :data, :reqdata, :match, :reqmatch, :point,
                 :spec, :result, :response, :op, :unexpected_fired, :sources,
                 :transfer
@@ -41,6 +41,7 @@ class ProjectNameContext
       @ctrl.transfer = ctrl_raw["transfer"] if ctrl_raw["transfer"].is_a?(Hash)
       @ctrl.progress = ctrl_raw["progress"] if ctrl_raw["progress"].respond_to?(:call)
       @ctrl.signal = ctrl_raw["signal"] if ctrl_raw.key?("signal")
+      @ctrl.accept = ctrl_raw["accept"] if ctrl_raw["accept"].is_a?(String)
     elsif basectx&.ctrl && ProjectNameHelpers.get_ctx_prop(ctxmap, "opname").nil?
       @ctrl = basectx.ctrl
     end
@@ -56,6 +57,9 @@ class ProjectNameContext
 
     o = ProjectNameHelpers.get_ctx_prop(ctxmap, "options")
     @options = o.is_a?(Hash) ? o : basectx&.options
+
+    # The clean registry, beside the options rather than in them.
+    @cleancfg = ProjectNameHelpers.get_ctx_prop(ctxmap, "cleancfg") || basectx&.cleancfg
 
     e = ProjectNameHelpers.get_ctx_prop(ctxmap, "entity")
     @entity = e || basectx&.entity
@@ -102,13 +106,13 @@ class ProjectNameContext
     return cached if cached
     return ProjectNameOperation.new({}) if opname.empty?
 
-    opcfg = VoxgigStruct.getpath(@config, "entity.#{entname}.op.#{opname}")
+    opcfg = ProjectNameStruct.getpath(@config, "entity.#{entname}.op.#{opname}")
 
     input = (opname == "update" || opname == "create" || opname == "patch") ? "data" : "match"
 
     points = []
     if opcfg.is_a?(Hash)
-      t = VoxgigStruct.getprop(opcfg, "points")
+      t = ProjectNameStruct.getprop(opcfg, "points")
       points = t if t.is_a?(Array)
     end
 
@@ -147,7 +151,7 @@ class ProjectNameContext
   end
 
   def to_s
-    "Context " + VoxgigStruct.jsonify(to_h)
+    "Context " + ProjectNameStruct.jsonify(to_h)
   end
 
   def inspect

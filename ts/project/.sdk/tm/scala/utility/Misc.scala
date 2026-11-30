@@ -83,15 +83,12 @@ object Clean {
     )
   }
 
-  // A context without options (makeError accepts a bare one) still masks by
-  // the schema defaults.
+  // A context without a registry (makeError accepts a bare one) still masks
+  // by the schema defaults.
   private def cleanConfig(ctx: Context): CleanConfig = {
-    if (ctx != null && ctx.options != null) {
-      val derived = Helpers.toMapAny(ctx.options.get("__derived__"))
-      if (derived != null) derived.get("clean") match {
-        case c: CleanConfig => return c
-        case _ =>
-      }
+    if (ctx != null) ctx.cleancfg match {
+      case c: CleanConfig => return c
+      case _ =>
     }
     makeCleanConfig(Schema.optspec.get("clean"))
   }
@@ -244,7 +241,8 @@ object Clean {
       val ctype = Response.headerValue(response.headers, "content-type")
       if (Response.isBinaryResponse(ctx.point, ctype)) {
         bodies = bodies :+ new BinaryBody(
-          List(response.body).filter(isBody), if (ctype.isEmpty) null else ctype, false)
+          List(response.body, if (ctx.result == null) null else ctx.result.text).filter(isBody),
+          if (ctype.isEmpty) null else ctype, false)
       }
     }
 

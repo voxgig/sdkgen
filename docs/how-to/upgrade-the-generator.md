@@ -27,6 +27,35 @@ it cannot merge stops the update with nothing changed, as
 
 Run each target's own tests after `generate`, as after any regeneration.
 
+## Leftover output and model files
+
+A release can retire a generated file, and an earlier project can leave a
+model file that nothing includes, such as a `.aon` file from before the
+rename. `doctor` reports the first as **superseded** and the second as an
+**orphan model**. Delete superseded output with:
+
+```bash
+npx voxgig-sdkgen doctor prune
+```
+
+For orphan model files, list them first:
+
+```bash
+npx voxgig-sdkgen doctor prune --orphans
+```
+
+Check each one. A file that holds configuration the project still means
+has lost its include: add the include back rather than deleting the file.
+Delete the rest by name, with paths relative to `.sdk/model`:
+
+```bash
+npx voxgig-sdkgen doctor prune --orphans --select sdk.aon,target/old-index.aon
+```
+
+Where the orphan is the definition of a target, a feature, or an edition,
+and the item itself should go, run `<kind> remove <name>` instead. Add
+`--dryrun` to see what either command would delete.
+
 ## When `package update` stops
 
 The error lists each file and the reason. For a file the copy record holds,
@@ -111,6 +140,33 @@ Under HTTP Basic, the feature now writes the header `prepareAuth` writes:
 `Basic` and the base64 of the resolved key or bought token joined to the
 `secret` option. Earlier releases wrote `Basic` and the bare value, which
 dropped the secret.
+
+## The Python SDK sends with the standard library
+
+From the release after 4.52.0, a generated Python SDK sends its requests
+with the standard library's `http.client`, and its `pyproject.toml` declares
+no runtime dependency, where earlier releases required `requests`. Proxies
+named in `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` still apply, cookies are
+still not kept between calls, and redirects follow the same rules. The
+certificate authorities are the platform's own rather than the `certifi`
+bundle `requests` reads.
+
+An application that wants `requests` back installs the package's `requests`
+extra and passes the shipped transport as `system.fetch`, as
+[the features reference](../reference/features.md#connections-are-reused)
+shows.
+
+## Ruby SDK classes live under the SDK's module
+
+From the release after 4.52.0, a generated Ruby SDK declares its entity
+classes and typed models under a module named for the SDK, and names its
+copy of the struct library for the SDK too: an SDK named `Acme` declares
+`Acme::PlanetEntity`, `Acme::Planet` and `AcmeStruct`, where earlier
+releases declared `PlanetEntity`, `Planet` and `VoxgigStruct` at the top
+level. Two SDKs, or an SDK and the `voxgig_struct` gem, now load into one
+process without one redefining the other. A client's accessors are
+unchanged; code that names one of these constants directly takes the new
+name.
 
 ## An empty operation list in a README introduction
 

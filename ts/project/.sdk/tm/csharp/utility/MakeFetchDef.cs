@@ -24,9 +24,9 @@ public static partial class SdkUtility
             ["headers"] = spec.Headers,
         };
 
-        if (ctx.Ctrl.Signal.CanBeCanceled)
+        if (ctx.Ctrl.Signal is CancellationToken signal)
         {
-            fetchdef["signal"] = ctx.Ctrl.Signal;
+            fetchdef["signal"] = signal;
         }
 
         if (ctx.Transfer != null)

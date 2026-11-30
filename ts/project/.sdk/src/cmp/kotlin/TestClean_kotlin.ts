@@ -190,6 +190,21 @@ class CleanTest {
     else -> v
   }
 
+  // Every string a value holds, private fields included, as a debugger shows them.
+  private fun dump(v: Any?, depth: Int = 0): String = when {
+    v == null || 12 < depth -> ""
+    v is String -> v
+    v is Map<*, *> -> v.entries.joinToString(" ", "{", "}") {
+      dump(it.key, depth + 1) + "=" + dump(it.value, depth + 1)
+    }
+    v is Iterable<*> -> v.joinToString(" ", "[", "]") { dump(it, depth + 1) }
+    v.javaClass.name.startsWith("java.") || v.javaClass.name.startsWith("kotlin.") -> v.toString()
+    else -> v.javaClass.declaredFields.filter { !Modifier.isStatic(it.modifiers) }
+      .joinToString(" ", "{", "}") { f ->
+        runCatching { f.trySetAccessible(); dump(f.get(v), depth + 1) }.getOrDefault("")
+      }
+  }
+
   private fun stack(err: Throwable): String {
     val sw = StringWriter()
     err.printStackTrace(PrintWriter(sw))
@@ -637,9 +652,13 @@ class CleanTest {
       sinks.addAll(surfaces("mistyped:rejected", e))
     }
 
-    // A number is registered as the text a message quotes it in.
-    val numeric = construct(linkedMapOf<String, Any?>("apikey" to 918273645))
-    val numbered = numeric.getUtility().clean(numeric.getRootCtx(), "found 918273645")
+    // A number is registered as the text the refusal quotes it in.
+    val numbered = try {
+      ${SDK}(offline(linkedMapOf<String, Any?>("apikey" to 918273645)))
+      null
+    } catch (e: RuntimeException) {
+      e.message
+    }
 
     for (unexpected in listOf(false, true)) {
       val hooked = makeSdk(scenarios[0], sinks, null, ThrowFeature(unexpected))
@@ -684,6 +703,13 @@ class CleanTest {
       linkedMapOf<String, Any?>(canaryValue to 1, canaryHeader to 2, "plain" to 3))
     sinks.addAll(surfaces("named", named))
 
+    // The clean registry holds every credential in plain form, and is no option.
+    val held = construct(linkedMapOf<String, Any?>("apikey" to canaryApikey)).optionsMap()
+    val helddump = dump(held)
+    assertEquals(canaryApikey, held["apikey"])
+    assertEquals(listOf<String>(), leaks(helddump.replaceFirst(canaryApikey, "")),
+      "optionsMap carries a credential beyond the option the caller set: " + helddump)
+
     val leaked = sinks
       .map { Pair(it.name, leaks(it.text)) }
       .filter { it.second.isNotEmpty() }
@@ -693,7 +719,8 @@ class CleanTest {
     assertEquals(0, leaked.size, "credential leaked through: " +
       leaked.joinToString("; ") { it.first + " [" + it.second.joinToString(", ") + "]" })
 
-    assertEquals("found " + mask, numbered)
+    assertTrue(null != numbered && numbered.contains(mask) && !numbered.contains("918273645"),
+      "a numeric credential: " + numbered)
     assertEquals(linkedMapOf<String, Any?>(mask to 1, mask + "#1" to 2, "plain" to 3), named)
 
     // The positive half: the slot the credential travelled in is masked,
@@ -920,7 +947,7 @@ class CleanTest {
     val sdk = construct(linkedMapOf<String, Any?>(
       "apikey" to canaryApikey,
       "feature" to linkedMapOf<String, Any?>(
-        "secrets" to linkedMapOf<String, Any?>(
+        "zzsecrets" to linkedMapOf<String, Any?>(
           "active" to false, "kind" to "SETTING-KIND-4829", "token" to canarySecret),
         "rbac" to linkedMapOf<String, Any?>(
           "active" to false, "rules" to linkedMapOf<String, Any?>("zztoken.load" to "PLAINRULE-k7j5h3g1")),

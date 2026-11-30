@@ -45,6 +45,7 @@ defmodule ProjectName.Pipeline do
       S.setprop(out, "result", result)
       if err != nil, do: throw({:sdk_ret, Utility.make_error(ctx, err)})
 
+      S.setprop(ctx, "done_fired", true)
       # #PreDone-Hook
 
       post_done.()
@@ -54,7 +55,23 @@ defmodule ProjectName.Pipeline do
       e -> unexpected(ctx, e, __STACKTRACE__)
     catch
       {:sdk_ret, v} -> v
+    after
+      # A refusal, a failed step or a raise left before PreDone.
+      if S.getprop(ctx, "done_fired") != true do
+        late_done(ctx)
+      end
     end
+  end
+
+  # PreDone on an exit that left before it. What the hook raises leaves
+  # cleaned, in place of the error already on its way out.
+  defp late_done(ctx) do
+    Utility.feature_hook(ctx, "PreDone")
+  rescue
+    e ->
+      if S.getprop(S.getprop(ctx, "ctrl"), "throw_err") != false do
+        reraise(Utility.clean_exception(ctx, e), __STACKTRACE__)
+      end
   end
 
   # The catch path every entity call leaves through: an error a hook raised

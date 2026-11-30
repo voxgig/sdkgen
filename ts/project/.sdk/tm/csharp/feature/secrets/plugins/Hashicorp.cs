@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261125-1959-0 (csharp/plugins/Hashicorp.cs)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (csharp/plugins/Hashicorp.cs)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // HashiCorp Vault, as a voxgig/plugin definition.
 //
@@ -44,6 +44,9 @@ namespace Voxgig.Sekreto.Plugins
         private readonly int kv;
         private readonly string vaultnamespace;
         private readonly Dictionary<string, object> auth;
+
+        /// <summary>Asked before every request this provider sends; see <see cref="Refuse"/>.</summary>
+        public Refuse Refuse { get; set; }
 
         // The working token: a configured token is kept forever, a logged-in
         // token is renewed shortly before its lease runs out - a
@@ -139,7 +142,8 @@ namespace Voxgig.Sekreto.Plugins
                     "sekreto: hashicorp: unknown auth method: " + (method ?? ""));
             }
 
-            var (status, resbody) = Http.FetchJson("POST", url, BaseHeaders(), Json.Stringify(body));
+            var (status, resbody) = Http.FetchJson(
+                "POST", url, BaseHeaders(), Json.Stringify(body), Refuse);
 
             var authbody = (resbody as Dictionary<string, object>)?.GetValueOrDefault("auth")
                 as Dictionary<string, object>;
@@ -174,7 +178,7 @@ namespace Voxgig.Sekreto.Plugins
             var headers = BaseHeaders();
             headers["X-Vault-Token"] = livetoken;
 
-            var (status, body) = Http.FetchJson("GET", url, headers);
+            var (status, body) = Http.FetchJson("GET", url, headers, null, Refuse);
 
             if (404 == status)
             {
@@ -216,6 +220,9 @@ namespace Voxgig.Sekreto.Plugins
                     ? 0
                     : Convert.ToInt32(spec.GetValueOrDefault("kv"), CultureInfo.InvariantCulture),
                 Providers.Text(spec.GetValueOrDefault("vaultnamespace")),
-                spec.GetValueOrDefault("auth") as Dictionary<string, object>));
+                spec.GetValueOrDefault("auth") as Dictionary<string, object>)
+            {
+                Refuse = Providers.RefuseOf(spec.GetValueOrDefault("refuse")),
+            });
     }
 }

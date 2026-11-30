@@ -642,14 +642,15 @@ describe('secrets', { skip: NOAUTH }, () => {
 
     // The op itself may fail (no seeded data, no live API) — irrelevant
     // here. What matters is that the awaited PreSpec hook ran and the
-    // credential reached the live options before the spec was built.
+    // feature held the credential before the spec was built.
     try {
       await op()
     }
     catch (_err) { }
 
-    assert.equal(sdk.options().apikey, 'ENVKEY02',
+    assert.equal(sdk._secrets.credential(), 'ENVKEY02',
       'the entity op did not resolve the secret through PreSpec')
+    assert.equal(sdk.options().apikey, '', 'the resolved secret was written into the options')
   })
 
 })
@@ -1007,14 +1008,14 @@ describe('secrets exchange', { skip: NOAUTH }, () => {
     const feature = sdk._secrets
     const fetchdef = { headers: { [CREDHEADER]: 'Bearer STALE01' } }
 
-    sdk._options.apikey = 'STALE01'
+    feature._cred = 'STALE01'
 
     let calls = 0
     const inner = async () => {
       calls++
       if (1 === calls) {
         // While this request was in flight, another one refreshed.
-        sdk._options.apikey = 'ACCESS09'
+        feature._cred = 'ACCESS09'
         return { status: 401, json: async () => ({}), headers: {} }
       }
       return { status: 200, json: async () => ({ ok: true }), headers: {} }
@@ -1027,6 +1028,30 @@ describe('secrets exchange', { skip: NOAUTH }, () => {
     assert.equal(stub.token().length, bought,
       'the retry must reuse the token another request already bought')
     authIs({ auth: fetchdef.headers[CREDHEADER] }, 'ACCESS09')
+  })
+
+
+  // The feature HOLDS what it buys: client.options() returns what the
+  // caller set, and the clean registry, not the options, masks every token.
+  test('a bought token is held by the feature, never written into the options', async () => {
+    process.env[ENVPREFIX + 'REFRESH_TOKEN'] = REFRESH
+
+    // Refused once, so the client buys twice.
+    const stub = stubfetch({ apiStatus: [401, 200] })
+    const sdk = exchangeSdk(stub)
+
+    await sdk.direct({ path: '/thing' })
+
+    authIs(stub.api()[1], 'ACCESS02')
+    assert.equal(sdk._secrets.credential(), 'ACCESS02')
+
+    const held = JSON.stringify(sdk.options())
+    for (const secret of [REFRESH, 'ACCESS01', 'ACCESS02']) {
+      assert.ok(!held.includes(secret), 'options() carries ' + secret + ': ' + held)
+    }
+
+    const said = sdk._utility.clean(sdk._rootctx, 'bought ACCESS01, then ACCESS02')
+    assert.ok(!/ACCESS0[12]/.test(said), 'the clean registry lost a bought token: ' + said)
   })
 
 
@@ -1282,7 +1307,8 @@ describe('secrets with auth off', () => {
 
     assert.equal(stub.api().length, 1)
     assert.ok(!carries(stub.api()[0]), 'a credential was sent with auth off')
-    assert.equal(sdk.options().apikey, '', 'the resolved key was placed where prepareAuth reads it')
+    assert.equal(sdk._secrets.credential(), undefined,
+      'the resolved key was placed where prepareAuth reads it')
   })
 
 

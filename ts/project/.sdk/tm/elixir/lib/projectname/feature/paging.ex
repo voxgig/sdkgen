@@ -16,6 +16,8 @@ defmodule ProjectName.Feature.Paging do
 
   @next_re ~r/<([^>]+)>\s*;\s*rel="?next"?/i
 
+  @origin_re ~r/^[a-z][a-z0-9+.-]*:\/\/[^\/?#]*/i
+
   def new do
     f = F.base("paging")
     F.install(f, "init", fn ctx, opts -> init(f, ctx, opts) end)
@@ -66,6 +68,10 @@ defmodule ProjectName.Feature.Paging do
             S.getprop(paging, "cursor") != nil ->
               S.setprop(query, cursor_param, S.getprop(paging, "cursor"))
 
+            is_binary(S.getprop(paging, "next")) and
+                not foreign?(S.getprop(paging, "next"), S.getprop(spec, "base")) ->
+              follow(spec, S.getprop(paging, "next"))
+
             S.getprop(query, page_param) == nil ->
               # A record written back by pre_result holds the page just fetched
               # as "page" and the one to fetch as "nextPage", so nextPage wins.
@@ -79,6 +85,7 @@ defmodule ProjectName.Feature.Paging do
           end
 
           limit = S.getprop(opts, "limit")
+          query = S.getprop(spec, "query")
 
           if limit != nil and S.getprop(query, limit_param) == nil do
             S.setprop(query, limit_param, limit)
@@ -177,13 +184,12 @@ defmodule ProjectName.Feature.Paging do
             nil
           end
 
+        mode = por(S.getprop(F.opts(f), "next"), "auto")
+
         {next_val, cursor_val, has_more} =
           if S.ismap(body) do
-            n =
-              case S.getprop(body, "next") do
-                nil -> next_from_link
-                bnext -> por(next_from_link, bnext)
-              end
+            bnext = S.getprop(body, "next")
+            n = if link?(bnext, mode), do: por(next_from_link, bnext), else: next_from_link
 
             # snake_case forms rank below the camelCase ones.
             c =
@@ -191,6 +197,7 @@ defmodule ProjectName.Feature.Paging do
                 S.getprop(body, "nextCursor") != nil -> S.getprop(body, "nextCursor")
                 S.getprop(body, "cursor") != nil -> S.getprop(body, "cursor")
                 S.getprop(body, "next_cursor") != nil -> S.getprop(body, "next_cursor")
+                bnext != nil and not link?(bnext, mode) -> bnext
                 true -> nil
               end
 
@@ -255,6 +262,20 @@ defmodule ProjectName.Feature.Paging do
             next_page
           end
 
+        # A link to another origin is recorded, never followed, and ends the walk.
+        spec = S.getprop(ctx, "spec")
+        base = if spec != nil, do: S.getprop(spec, "base"), else: S.getprop(S.getprop(ctx, "options"), "base")
+
+        next_val =
+          if is_binary(next_val) and spec != nil,
+            do: resolve(next_val, S.getprop(spec, "url")),
+            else: next_val
+
+        {next_val, foreign_val} =
+          if is_binary(next_val) and foreign?(next_val, base),
+            do: {nil, next_val},
+            else: {next_val, nil}
+
         # Cursor presence only INFERS another page. When the server stated the
         # answer outright — relay's `hasNextPage: false`, or a body `hasMore`
         # — that wins: a final page normally carries both an end cursor and
@@ -267,6 +288,8 @@ defmodule ProjectName.Feature.Paging do
             has_more or next_val != nil or cursor_val != nil or next_page != nil
           end
 
+        has_more = if foreign_val != nil and cursor_val == nil and next_page == nil, do: false, else: has_more
+
         paging =
           S.jm([
             "page", page,
@@ -274,6 +297,7 @@ defmodule ProjectName.Feature.Paging do
             "nextPage", next_page,
             "next", next_val,
             "cursor", cursor_val,
+            "foreign", foreign_val,
             "hasMore", has_more
           ])
 
@@ -315,6 +339,87 @@ defmodule ProjectName.Feature.Paging do
       is_boolean(S.getprop(body, "has_more")) -> {S.getprop(body, "has_more"), true}
       true -> {false, false}
     end
+  end
+
+  # Under the `next` option's default, a URL or an absolute path is a link and
+  # anything else a cursor; `cursor` and `url` pin the reading.
+  defp link?(next, "url") when is_binary(next), do: true
+  defp link?(next, "cursor") when is_binary(next), do: false
+
+  defp link?(next, _) when is_binary(next),
+    do: Regex.match?(@origin_re, next) or String.starts_with?(next, "/")
+
+  defp link?(_, _), do: false
+
+  defp foreign?(link, base) do
+    origin = String.downcase(origin_of(link))
+    origin != "" and origin != String.downcase(origin_of(base))
+  end
+
+  defp origin_of(text) when is_binary(text) do
+    case Regex.run(@origin_re, text) do
+      [origin] -> origin
+      _ -> ""
+    end
+  end
+
+  defp origin_of(_), do: ""
+
+  @holder "http://placeholder.invalid"
+
+  # RFC 3986 reference resolution against the URL of the request that
+  # returned the link. A link on that URL's origin comes back as its path and
+  # query; an absolute link is left as the server wrote it.
+  defp resolve(link, url) when is_binary(url) and url != "" do
+    if Regex.match?(~r/^[a-z][a-z0-9+.-]*:/i, link) do
+      link
+    else
+      from = if origin_of(url) == "", do: @holder <> if(String.starts_with?(url, "/"), do: "", else: "/") <> url, else: url
+      base = URI.parse(from)
+      out = %{URI.merge(base, link) | fragment: nil}
+
+      if {out.scheme, out.host, out.port} == {base.scheme, base.host, base.port},
+        do: (out.path || "/") <> if(out.query == nil, do: "", else: "?" <> out.query),
+        else: URI.to_string(out)
+    end
+  rescue
+    _ -> link
+  end
+
+  defp resolve(link, _), do: link
+
+  # The request goes to the link's path and query, on the SDK's own origin.
+  defp follow(spec, next) do
+    origin = origin_of(next)
+    link = next |> String.slice(String.length(origin)..-1//1) |> String.split("#", parts: 2) |> hd()
+    [path | rest] = String.split(link, "?", parts: 2)
+    rawquery = List.first(rest) || ""
+
+    query = S.jm([])
+
+    for pair <- String.split(rawquery, "&"), pair != "" do
+      [key | val] = String.split(pair, "=", parts: 2)
+      S.setprop(query, unescape(key), unescape(List.first(val) || ""))
+    end
+
+    old = S.getprop(spec, "query")
+
+    for {_, key} <- ProjectName.Helpers.entries(S.getprop(spec, "authquery")) do
+      S.setprop(query, key, S.getprop(old, key))
+    end
+
+    S.setprop(spec, "base", origin_of(S.getprop(spec, "base")))
+    S.setprop(spec, "prefix", "")
+    S.setprop(spec, "path", path)
+    S.setprop(spec, "suffix", "")
+    S.setprop(spec, "query", query)
+    nil
+  end
+
+  defp unescape(text) do
+    URI.decode_www_form(text)
+  rescue
+    ArgumentError -> text
   end
 
   defp is_list_op(f, ctx) do

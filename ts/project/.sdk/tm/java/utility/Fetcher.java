@@ -12,16 +12,33 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.security.KeyStore;
+import java.security.MessageDigest;
+import java.security.cert.Certificate;
+import java.security.cert.CertificateException;
+import java.security.cert.CertificateFactory;
+import java.security.cert.X509Certificate;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.BiFunction;
 import java.util.function.Supplier;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.Inflater;
 import java.util.zip.InflaterInputStream;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.TrustManager;
+import javax.net.ssl.TrustManagerFactory;
+import javax.net.ssl.X509TrustManager;
 
 import JAVAPACKAGE.core.Context;
 import JAVAPACKAGE.core.SdkError;
@@ -32,17 +49,40 @@ public final class Fetcher {
 
   private Fetcher() {}
 
-  // Clients keyed by proxy. Each HttpClient owns a connection pool and a
-  // selector thread, so one per request reused nothing; one per key pools
-  // across calls. None follows a redirect: followRedirects does.
+  // Clients keyed by proxy and TLS trust. Each HttpClient owns a connection
+  // pool and a selector thread, so one per request reused nothing; one per
+  // key pools across calls. None follows a redirect: followRedirects does.
   private static final ConcurrentHashMap<String, HttpClient> CLIENTS =
       new ConcurrentHashMap<>();
 
-  private static HttpClient clientFor(Map<String, Object> fetchdef) {
+  // The asynchronous send, cancelled once the caller's signal is done.
+  private static <T> HttpResponse<T> sendUntil(HttpClient client, HttpRequest req,
+      HttpResponse.BodyHandler<T> handler, Future<?> signal) throws Exception {
+    CompletableFuture<HttpResponse<T>> pending = client.sendAsync(req, handler);
+    while (true) {
+      if (signal.isDone()) {
+        pending.cancel(true);
+        throw new CancellationException("request aborted");
+      }
+      try {
+        return pending.get(10, TimeUnit.MILLISECONDS);
+      }
+      catch (TimeoutException e) {
+        // Still in flight: look at the signal again.
+      }
+      catch (ExecutionException e) {
+        throw e.getCause() instanceof Exception ? (Exception) e.getCause() : e;
+      }
+    }
+  }
+
+  private static HttpClient clientFor(Map<String, Object> fetchdef, String[] trust) {
     Object praw = fetchdef.get("proxy");
     final String proxy = praw instanceof String ? (String) praw : "";
+    final String pin = null == trust ? "" : trust[0];
+    final String ca = null == trust ? "" : trust[1];
 
-    return CLIENTS.computeIfAbsent(proxy, key -> {
+    return CLIENTS.computeIfAbsent(proxy + "\n" + pin + "\n" + ca, key -> {
       HttpClient.Builder clientb =
           HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER);
       if (!"".equals(proxy)) {
@@ -55,15 +95,101 @@ public final class Fetcher {
           // Unparseable proxy target: direct connection, as the go transport.
         }
       }
+      if (null != trust) {
+        clientb.sslContext(tlsContext(pin, ca));
+      }
       return clientb.build();
     });
+  }
+
+  // The tls option: a SHA-256 pin, bare or colon-paired, and a PEM trusted as
+  // the authority. Empty is unset; null for neither.
+  static String[] tlsTrust(Context ctx) {
+    Map<String, Object> options = ctx.client.optionsMap();
+    Object fpraw = Struct.getpath(options, List.of("tls", "fingerprint"));
+    Object caraw = Struct.getpath(options, List.of("tls", "ca"));
+    String fingerprint = fpraw instanceof String ? ((String) fpraw).trim() : "";
+    String ca = caraw instanceof String ? ((String) caraw).trim() : "";
+    if (fingerprint.isEmpty() && ca.isEmpty()) {
+      return null;
+    }
+    String pin = fingerprint.toLowerCase(Locale.ROOT);
+    pin = (pin.startsWith("sha256:") ? pin.substring(7) : pin).replace(":", "");
+    if (!fingerprint.isEmpty() && !pin.matches("[0-9a-f]{64}")) {
+      throw ctx.makeError("fetch_tls", "tls.fingerprint is not a SHA-256 fingerprint of 64 hex digits");
+    }
+    return new String[] {fingerprint.isEmpty() ? "" : pin, ca};
+  }
+
+  // Verification is replaced, never dropped: under a pin the certificate
+  // presented must be the pinned one, which stands in for the trust store and
+  // is still checked for its dates, and the JDK client checks its name as for
+  // any certificate. A ca is the only authority.
+  static SSLContext tlsContext(String pin, String ca) {
+    try {
+      X509TrustManager authority = null;
+      if (!ca.isEmpty()) {
+        KeyStore store = KeyStore.getInstance(KeyStore.getDefaultType());
+        store.load(null, null);
+        int count = 0;
+        for (Certificate cert : CertificateFactory.getInstance("X.509")
+            .generateCertificates(new ByteArrayInputStream(ca.getBytes(StandardCharsets.US_ASCII)))) {
+          store.setCertificateEntry("ca" + count++, cert);
+        }
+        TrustManagerFactory tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+        tmf.init(store);
+        authority = (X509TrustManager) tmf.getTrustManagers()[0];
+      }
+      final X509TrustManager chained = authority;
+      X509TrustManager trust = pin.isEmpty() ? authority : new X509TrustManager() {
+        public void checkClientTrusted(X509Certificate[] chain, String auth) throws CertificateException {
+          throw new CertificateException("no client certificate is trusted");
+        }
+
+        public void checkServerTrusted(X509Certificate[] chain, String auth) throws CertificateException {
+          if (null == chain || 0 == chain.length) {
+            throw new CertificateException("the server presented no certificate");
+          }
+          if (null != chained) {
+            chained.checkServerTrusted(chain, auth);
+          }
+          if (!pin.equals(sha256Hex(chain[0].getEncoded()))) {
+            throw new CertificateException("the server's certificate is not the one tls.fingerprint names");
+          }
+          chain[0].checkValidity();
+        }
+
+        public X509Certificate[] getAcceptedIssuers() {
+          return new X509Certificate[0];
+        }
+      };
+      SSLContext context = SSLContext.getInstance("TLS");
+      context.init(null, new TrustManager[] {trust}, null);
+      return context;
+    }
+    catch (GeneralSecurityException | IOException e) {
+      throw new RuntimeException("fetch: tls: " + e.getMessage(), e);
+    }
+  }
+
+  static String sha256Hex(byte[] data) {
+    try {
+      StringBuilder out = new StringBuilder();
+      for (byte b : MessageDigest.getInstance("SHA-256").digest(data)) {
+        out.append(String.format("%02x", b));
+      }
+      return out.toString();
+    }
+    catch (GeneralSecurityException e) {
+      throw new IllegalStateException(e);
+    }
   }
 
   static final String GETONLY_ENV = "VOXGIG_GETONLY_GUARD";
 
   // A GET-only live run refuses any other method before it is sent. The error
   // names the path alone: the query can carry a credential.
-  static SdkError getOnlyRefusal(String fullurl, String method) {
+  public static SdkError getOnlyRefusal(String fullurl, String method) {
     method = method.toUpperCase(java.util.Locale.ROOT);
     if (!"TRUE".equals(System.getenv(GETONLY_ENV)) || "GET".equals(method)) {
       return null;
@@ -130,11 +256,12 @@ public final class Fetcher {
     boolean manual = "manual".equals(fetchdef.get("redirect"));
     boolean raw = ctx != null && "raw".equals(
         Struct.getprop(Struct.getprop(ctx.point, "response"), "kind"));
+    String[] trust = tlsTrust(ctx);
     String url = fullurl;
     Map<String, Object> def = fetchdef;
 
     for (int hops = 0; ; hops++) {
-      Map<String, Object> res = defaultHttpFetch(url, def, raw);
+      Map<String, Object> res = defaultHttpFetch(url, def, trust, raw);
       Object location = Struct.getprop(res.get("headers"), "location", null);
       if (manual || !(location instanceof String)
           || !REDIRECT_STATUS.contains(res.get("status")) || REDIRECT_MAX <= hops) {
@@ -198,13 +325,13 @@ public final class Fetcher {
   }
 
   static Map<String, Object> defaultHttpFetch(String fullurl, Map<String, Object> fetchdef) {
-    return defaultHttpFetch(fullurl, fetchdef, false);
+    return defaultHttpFetch(fullurl, fetchdef, null, false);
   }
 
   // A raw success body is left unread, as a stream, for the bounded reader;
   // every other body is read whole as text, as before.
   static Map<String, Object> defaultHttpFetch(String fullurl, Map<String, Object> fetchdef,
-      boolean raw) {
+      String[] trust, boolean raw) {
     String method = fetchdef.get("method") instanceof String
         ? (String) fetchdef.get("method") : "";
     if ("".equals(method)) {
@@ -242,6 +369,10 @@ public final class Fetcher {
     catch (RuntimeException e) {
       throw new RuntimeException("fetch: invalid url: " + fullurl, e);
     }
+    // A bound in milliseconds, for a caller beneath the timeout feature.
+    if (fetchdef.get("timeout") instanceof Number && 0 < ((Number) fetchdef.get("timeout")).longValue()) {
+      reqb.timeout(java.time.Duration.ofMillis(((Number) fetchdef.get("timeout")).longValue()));
+    }
 
     boolean hasUA = false;
     Object headersRaw = fetchdef.get("headers");
@@ -267,10 +398,17 @@ public final class Fetcher {
     }
 
     HttpResponse<?> resp;
+    Object signal = fetchdef.get("signal");
     try {
       HttpRequest req = reqb.build();
-      resp = raw ? clientFor(fetchdef).send(req, HttpResponse.BodyHandlers.ofInputStream())
-          : clientFor(fetchdef).send(req, decodedText());
+      HttpResponse.BodyHandler<?> handler =
+          raw ? HttpResponse.BodyHandlers.ofInputStream() : decodedText();
+      if (signal instanceof Future) {
+        resp = sendUntil(clientFor(fetchdef, trust), req, handler, (Future<?>) signal);
+      }
+      else {
+        resp = clientFor(fetchdef, trust).send(req, handler);
+      }
     }
     catch (Exception e) {
       throw new RuntimeException("fetch: " + e.getMessage(), e);
@@ -437,7 +575,7 @@ public final class Fetcher {
     }
   }
 
-  static Object fetcher(Context ctx, String fullurl, Map<String, Object> fetchdef) {
+  public static Object fetcher(Context ctx, String fullurl, Map<String, Object> fetchdef) {
     if (!"live".equals(ctx.client.mode)) {
       throw ctx.makeError("fetch_mode_block",
           "Request blocked by mode: \"" + ctx.client.mode

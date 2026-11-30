@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/struct 0.1.4 (cpp/src/voxgig_struct.hpp)
-// Source: https://github.com/voxgig/struct @ 358af9d51c90b589a295a70b2165dbe4629eaf8e  [tag: sdk-20261125-1959-0]
+// VENDORED: @voxgig/struct 0.2.1 (cpp/src/voxgig_struct.hpp)
+// Source: https://github.com/voxgig/struct @ 35235a3fca3a6d54b9db0df98366ac0ac33cf1ed  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // Copyright (c) 2025-2026 Voxgig Ltd. MIT LICENSE.
 //
@@ -815,7 +815,7 @@ inline void _json_escape(const std::string& s, std::string& out) {
 }
 
 inline void _jsonify_inner(const Value& v, std::string& out, int indent, int depth,
-                           bool sort_keys = false) {
+                           bool sort_keys = false, bool funcviz = false) {
   if (v.is_undef() || v.is_null()) {
     out += "null";
     return;
@@ -869,7 +869,7 @@ inline void _jsonify_inner(const Value& v, std::string& out, int indent, int dep
         out += '\n';
         out.append(static_cast<size_t>((depth + 1) * indent), ' ');
       }
-      _jsonify_inner(e, out, indent, depth + 1, sort_keys);
+      _jsonify_inner(e, out, indent, depth + 1, sort_keys, funcviz);
     }
     if (indent > 0) {
       out += '\n';
@@ -911,7 +911,7 @@ inline void _jsonify_inner(const Value& v, std::string& out, int indent, int dep
       out += '"';
       _json_escape(k, out);
       out += indent > 0 ? "\": " : "\":";
-      _jsonify_inner(e, out, indent, depth + 1, sort_keys);
+      _jsonify_inner(e, out, indent, depth + 1, sort_keys, funcviz);
     }
     if (indent > 0) {
       out += '\n';
@@ -920,7 +920,11 @@ inline void _jsonify_inner(const Value& v, std::string& out, int indent, int dep
     out += '}';
     return;
   }
-  // function / sentinel / unknown -> null
+  if (funcviz && v.is_func()) {
+    out += "\"<function>\"";
+    return;
+  }
+  // A sentinel, an unknown kind, and a function outside stringify -> null.
   out += "null";
 }
 
@@ -979,7 +983,7 @@ inline std::string stringify(const Value& v, int maxlen) {
     // AND sorted keys (matches TS canonical's stringify replacer); then
     // strip double-quotes (TS regex /"/g).
     std::string raw;
-    _jsonify_inner(v, raw, 0, 0, true);
+    _jsonify_inner(v, raw, 0, 0, true, true);
     valstr.reserve(raw.size());
     for (char c : raw)
       if (c != '"')

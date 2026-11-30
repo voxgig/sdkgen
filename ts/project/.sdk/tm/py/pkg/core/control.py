@@ -18,5 +18,12 @@ class ProjectNameControl:
         self.transfer = opts.get("transfer")
         # Called as a binary transfer moves, at most every 100 ms and once at the end.
         self.progress = opts.get("progress")
-        # The call's cancellation: an event, set to cancel.
+        # One of the point's declared response types, sent as Accept.
+        self.accept = opts.get("accept")
+        # Cancels the request: a threading.Event, or any object with is_set().
         self.signal = opts.get("signal")
+
+
+def signal_set(signal):
+    is_set = getattr(signal, "is_set", None)
+    return callable(is_set) and is_set() is True
