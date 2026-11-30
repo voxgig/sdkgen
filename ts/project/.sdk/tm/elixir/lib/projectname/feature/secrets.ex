@@ -153,7 +153,7 @@ defmodule ProjectName.Feature.Secrets do
         # SAME chain again without re-reading the options node.
         S.setprop(f, "_specs", specs)
         S.setprop(f, "_plugins", plugs)
-        S.setprop(f, "_sekreto", build(specs, plugs, S.getprop(f, "_cache")))
+        S.setprop(f, "_sekreto", build(f, specs, plugs, S.getprop(f, "_cache")))
       rescue
         err -> S.setprop(f, "_initerr", fail(err))
       catch
@@ -372,8 +372,19 @@ defmodule ProjectName.Feature.Secrets do
     if is_list(defs), do: defs, else: []
   end
 
-  defp build(specs, plugs, cache) do
-    Sekreto.new(specs, plugins: plugs, cache: cache)
+  # A vault provider's own requests meet the GET-only guard too.
+  defp build(f, specs, plugs, cache) do
+    Sekreto.new(specs,
+      plugins: plugs,
+      cache: cache,
+      refuse: fn method, url -> refusal(f, method, url) end
+    )
+  end
+
+  defp refusal(f, method, url) do
+    client = S.getprop(f, "client")
+    ctx = if client != nil, do: S.getprop(client, "_rootctx"), else: nil
+    ProjectName.Utility.getonly_error(ctx, method, url)
   end
 
   # ---- resolution ----------------------------------------------------------
@@ -421,7 +432,7 @@ defmodule ProjectName.Feature.Secrets do
     try do
       {:ok, Sekreto.tryget(sek, name)}
     rescue
-      err -> {:error, fail(err)}
+      err -> {:error, chainerr(err)}
     catch
       :exit, {:noproc, _} = reason -> revive(f, name, reason)
       :exit, {:normal, _} = reason -> revive(f, name, reason)
@@ -431,13 +442,13 @@ defmodule ProjectName.Feature.Secrets do
 
   defp revive(f, name, reason) do
     try do
-      sek = build(S.getprop(f, "_specs"), S.getprop(f, "_plugins"), S.getprop(f, "_cache"))
+      sek = build(f, S.getprop(f, "_specs"), S.getprop(f, "_plugins"), S.getprop(f, "_cache"))
       S.setprop(f, "_sekreto", sek)
 
       try do
         {:ok, Sekreto.tryget(sek, name)}
       rescue
-        err -> {:error, fail(err)}
+        err -> {:error, chainerr(err)}
       catch
         :exit, _ -> {:error, exitfail(reason)}
       end
@@ -845,6 +856,11 @@ defmodule ProjectName.Feature.Secrets do
   # PROVIDER'S OWN message is carried through verbatim: a fail-closed
   # refusal has to say which store broke, or it is indistinguishable from
   # any other failure.
+  # The guard's refusal is raised by sekreto as it was returned, and is the
+  # operation's error as it is; any other raise is a provider error.
+  defp chainerr(%ProjectName.Error{code: "fetch_getonly_block"} = err), do: err
+  defp chainerr(err), do: fail(err)
+
   defp fail(e) do
     msg =
       cond do

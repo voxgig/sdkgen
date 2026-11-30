@@ -271,6 +271,8 @@ public class SecretsFeature : BaseFeature
                 Providers = specs,
                 Plugins = plugs,
                 Cache = _cache,
+                // A vault provider's own requests meet the GET-only guard too.
+                Refuse = (method, url) => SdkUtility.GetOnlyRefusal(url, method),
             });
         }
         catch (Exception ex)

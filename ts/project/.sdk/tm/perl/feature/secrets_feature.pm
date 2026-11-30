@@ -277,6 +277,8 @@ sub _build {
       'providers' => \@providers,
       'plugins' => $plugins,
       'cache' => $self->{cache},
+      # A vault provider's own requests meet the GET-only guard too.
+      'refuse' => sub { ProjectNameUtilities::getonly_refusal($_[1], $_[0]) },
     });
   };
 

@@ -329,6 +329,9 @@ struct Fetcher {
 voxgig_value* fetcher_util(Fetcher* self, Context* ctx, const char* url,
                            voxgig_value* fetchdef, PNError** err);
 
+// The GET-only guard: its refusal of a request with this method, or NULL.
+PNError* fetcher_getonly_refusal(Context* ctx, const char* fullurl, const char* method);
+
 // The SDK's own HTTP/1.1 client (utility/http.c), which fetcher_util calls
 // when no system.fetch is supplied: a transport-shaped response map, or
 // NULL with a fetch_transport error.

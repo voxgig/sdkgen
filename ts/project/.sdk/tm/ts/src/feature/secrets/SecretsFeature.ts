@@ -1,7 +1,7 @@
 import type { Context, FeatureOptions } from '../../types'
 
 import { BaseFeature } from '../base/BaseFeature'
-import { fetcher } from '../../utility/FetcherUtility'
+import { fetcher, getOnlyRefusal } from '../../utility/FetcherUtility'
 import { Sekreto, envkey } from './sekreto'
 // The plugin DEFINITIONS the model selected for this feature, emitted by
 // Config generically from the catalogue's active `plugin.def` entries.
@@ -109,6 +109,9 @@ class SecretsFeature extends BaseFeature {
       providers,
       plugins: FEATURE_PLUGINS[this.name] || [],
       cache: this._cache,
+      // A vault provider's own requests meet the GET-only guard too.
+      refuse: (method: string, url: string) =>
+        getOnlyRefusal(this._client._rootctx, url, { method }),
     })
 
     ;(client as any)._secrets = this

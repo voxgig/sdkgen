@@ -61,7 +61,8 @@ import {
   OBSERVE_EXPECT, OBSERVE_MODEL, OBSERVE_PROBES, observeOutcomes, w3cFailures,
 } from './observeprobes'
 import {
-  GETONLY_FEATURES, GETONLY_PATH, GETONLY_PROBES, GETONLY_STALL_MS, getOnlyModel, getOnlyOutcome,
+  GETONLY_FEATURES, GETONLY_PATH, GETONLY_PROBES, GETONLY_STALL_MS, GETONLY_VAULT_PATH,
+  getOnlyModel, getOnlyOutcome,
 } from './getonlyprobes'
 
 
@@ -12798,14 +12799,14 @@ describe('probes driven through a generated SDK', () => {
     // Without the guard the same probe posts to the token endpoint, so the
     // guarded run's silence is the guard's doing.
     if (null == lane.label) {
-      test(lane.target + ': a GET-only run refuses the secrets token exchange before it is sent',
+      test(lane.target + ': a GET-only run refuses the token exchange and a vault login before they are sent',
         async (t) => {
           const missing = lane.ready() || liveExchangeUnready(lane.target)
           if (null != missing) return t.skip(missing)
           ok(null != GETONLY_PROBES[probeKey], lane.target + ': no GET-only probe')
 
-          const sdkroot = await sdkFor(lane.target, GETONLY_FEATURES, getOnlyModel(lane.target))
-          const probe = (guard: boolean, offline = false) => async () => {
+          const sdkroot = await sdkFor(lane.target, GETONLY_FEATURES, getOnlyModel())
+          const probe = (guard: boolean, offline = false, vault = false) => async () => {
             const server = await mediaServer(sdkroot)
             try {
               const env: NodeJS.ProcessEnv = {
@@ -12814,6 +12815,7 @@ describe('probes driven through a generated SDK', () => {
               if (guard) env.VOXGIG_GETONLY_GUARD = 'TRUE'
               else delete env.VOXGIG_GETONLY_GUARD
               if (offline) env.GETONLY_TEST = '1'
+              if (vault) env.GETONLY_VAULT = '1'
               const ran = lane.exec(sdkroot, env, writer(sdkroot),
                 { name: 'getonly', source: GETONLY_PROBES })
               const sent = Fs.readFileSync(server.log, 'utf8').split('\n')
@@ -12876,6 +12878,25 @@ describe('probes driven through a generated SDK', () => {
             'no outcome:\n' + tail(offline.ran.out))
           deepStrictEqual(offline.sent, [], lane.target + ': an offline run sent requests:\n' +
             tail(offline.ran.out))
+
+          // A vault provider's login is sekreto's own request, which the
+          // feature hands the same guard.
+          const vault = await probe(false, false, true)()
+          ok(vault.ran.ok, lane.target + ': the vault probe failed:\n' + tail(vault.ran.out, 60))
+          ok(vault.sent.includes('POST ' + GETONLY_VAULT_PATH),
+            lane.target + ': without the guard the vault provider never logged in: ' +
+            JSON.stringify(vault.sent) + '\n' + tail(vault.ran.out))
+
+          const vaulted = await probe(true, false, true)()
+          ok(vaulted.ran.ok, lane.target + ': the guarded vault probe failed:\n' +
+            tail(vaulted.ran.out, 60))
+          deepStrictEqual(vaulted.sent, [], lane.target + ': a GET-only run let the vault ' +
+            'provider send:\n' + tail(vaulted.ran.out))
+          const refused = getOnlyOutcome(vaulted.ran.out)
+          strictEqual(refused?.code, 'fetch_getonly_block', lane.target + ' vault probe output:\n' +
+            tail(vaulted.ran.out))
+          ok(refused!.message.includes('[GET-ONLY GUARD] blocked POST ' + GETONLY_VAULT_PATH),
+            lane.target + ' vault probe output:\n' + tail(vaulted.ran.out))
         })
     }
 

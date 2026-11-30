@@ -2748,6 +2748,14 @@ defmodule ProjectName.Utility do
     end
   end
 
+  # The guard's refusal of a request the secrets feature's providers send, or nil.
+  def getonly_error(ctx, method, url) do
+    case getonly_refusal(ctx, url, S.jm(["method", method])) do
+      {nil, err} -> err
+      nil -> nil
+    end
+  end
+
   # A GET-only live run refuses any other method before it is sent. The error
   # names the path alone: the query can carry a credential.
   defp getonly_refusal(ctx, fullurl, fetchdef) do

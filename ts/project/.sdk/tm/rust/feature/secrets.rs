@@ -14,12 +14,13 @@ use crate::core::helpers::{
 };
 use crate::core::types::{Feature, FetcherFn};
 use crate::feature::support::{fopt_bool, fopt_int, fopt_list, fopt_map, fopt_str, fres_status};
+use crate::utility::fetcher::getonly_refusal;
 use crate::utility::voxgigstruct as vs;
 use crate::utility::voxgigstruct::{JsonFlags, Value};
 
 use self::plugin::value::Value as PluginValue;
 use self::sekreto::{
-    envkey, specof, Answer, Options, Provider, ProviderSpec, Sekreto, SekretoError,
+    envkey, specof, Answer, Options, Provider, ProviderSpec, Refuse, Sekreto, SekretoError,
 };
 
 // Every refusal this feature raises carries the same error code, so a
@@ -86,6 +87,9 @@ pub struct SecretsState {
     /// while this stands, which keeps a misconfigured chain fail-closed
     /// rather than silently unauthenticated.
     initerr: Option<String>,
+
+    /// The guard's refusal of a provider's request, outside the lookup's borrow.
+    refused: Rc<RefCell<Option<ProjectNameError>>>,
 }
 
 impl SecretsState {
@@ -105,6 +109,7 @@ impl SecretsState {
             refresh: String::new(),
             resolved: false,
             initerr: None,
+            refused: Rc::new(RefCell::new(None)),
         }
     }
 }
@@ -327,10 +332,22 @@ impl Feature for SecretsFeature {
             // contract since the registry was retired: a kind not passed
             // in is unknown to this Sekreto, so the model's choice of
             // plugin groups IS the SDK's provider vocabulary.
+            let refused = state.refused.clone();
+            let refuse: Refuse = Rc::new(move |method: &str, url: &str| -> Answer<()> {
+                match getonly_refusal(url, method) {
+                    Some(err) => {
+                        let msg = err.msg.clone();
+                        *refused.borrow_mut() = Some(err);
+                        Err(SekretoError::new(msg))
+                    }
+                    None => Ok(()),
+                }
+            });
             match Sekreto::new(Options {
                 plugins: plugins::definitions(),
                 providers: specs,
                 nocache: !state.cache,
+                refuse: Some(refuse),
             }) {
                 Ok(sek) => state.sek = Some(sek),
                 // Init cannot fail construction the way ts's throwing init
@@ -459,6 +476,8 @@ fn resolve_once(state: &Rc<RefCell<SecretsState>>) -> Result<bool, ProjectNameEr
     // The chain lookup runs under a mutable borrow (Sekreto::trysecret
     // takes &mut self for its cache), so nothing here may re-enter the
     // feature. The borrow ends before anything else is touched.
+    let refused = state.borrow().refused.clone();
+    refused.borrow_mut().take();
     let found = {
         let mut s = state.borrow_mut();
         let sek = s.sek.as_mut().expect("chain checked above");
@@ -467,7 +486,9 @@ fn resolve_once(state: &Rc<RefCell<SecretsState>>) -> Result<bool, ProjectNameEr
 
     // A provider ERROR fails the op (via the transport gate); only a MISS
     // falls through.
-    let found = found.map_err(|err| fail(&format!("{}", err)))?;
+    let found = found.map_err(|err| {
+        refused.borrow_mut().take().unwrap_or_else(|| fail(&format!("{}", err)))
+    })?;
 
     if let Some(value) = &found {
         register(&state.borrow().cleancfg, value);

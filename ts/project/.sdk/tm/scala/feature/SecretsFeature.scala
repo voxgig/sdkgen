@@ -12,7 +12,7 @@ import SCALAPACKAGE.core.{Config, Context, FetcherFn, SdkClient}
 import SCALAPACKAGE.utility.Fetcher
 import SCALAPACKAGE.utility.struct.Struct
 
-import com.voxgig.sekreto.{Provider, ProviderSpec, Sekreto, SekretoError}
+import com.voxgig.sekreto.{Provider, ProviderSpec, Refuse, Sekreto, SekretoError}
 import voxgig.plugin.{Definition, VBool, VList, VMap, VNull, VNum, VStr, Value}
 
 // Secret access via a vendored @voxgig/sekreto provider chain, and the
@@ -255,6 +255,11 @@ class SecretsFeature extends BaseFeature("secrets", "0.1.0", true) {
         providers = entries.toList.asInstanceOf[List[Provider | ProviderSpec]],
         plugins = plugs.toList,
         docache = this.docache,
+        // A vault provider's own requests meet the GET-only guard too.
+        refuse = Some(new Refuse {
+          def apply(method: String, url: String): Option[Throwable] =
+            Option(Fetcher.getOnlyRefusal(url, method))
+        }),
       )
     catch { case err: RuntimeException => if (null == this.initerr) this.initerr = err }
 

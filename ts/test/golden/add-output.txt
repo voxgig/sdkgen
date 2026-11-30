@@ -53,7 +53,7 @@ tm/c/core/operation.c fb16ed309ed9
 tm/c/core/point.c 1539404e1bcc
 tm/c/core/response.c aefbc51b1689
 tm/c/core/result.c f5dab9470adb
-tm/c/core/sdk.h 12721cb6fa57
+tm/c/core/sdk.h c94705107224
 tm/c/core/spec.c cb3f60193af1
 tm/c/core/utility.c c0abea39df50
 tm/c/feature/base.c bb9766d14bfc
@@ -81,7 +81,7 @@ tm/c/utility/done.c c34b62a8b13a
 tm/c/utility/feature_add.c d77b2f280d84
 tm/c/utility/feature_hook.c 2519ac12e079
 tm/c/utility/feature_init.c c4d6683438aa
-tm/c/utility/fetcher.c 64c654987c22
+tm/c/utility/fetcher.c 362a14d40749
 tm/c/utility/graphql.c a21a86e03521
 tm/c/utility/http.c 96212870e4f3
 tm/c/utility/jsonparse.c cffd3f2ac8b1
@@ -165,7 +165,7 @@ src/cmp/clojure/fragment/EntityUpdateOp.fragment.clj 0245cb72c0ee
 src/cmp/clojure/tsconfig.json 720a3f229019
 src/cmp/clojure/utility_clojure.ts fa25f9feb766
 tm/clojure/Makefile d3ac03fe6a52
-tm/clojure/feature/secrets/sdk/feature/secrets.clj 2adba67b6f3d
+tm/clojure/feature/secrets/sdk/feature/secrets.clj b5e1bb3a697b
 tm/clojure/feature/secrets/voxgig/plugin.clj 68d9e4f2f549
 tm/clojure/feature/secrets/voxgig/plugin/capability.clj bc83ec728a68
 tm/clojure/feature/secrets/voxgig/plugin/catalog.clj 410d2718e7ad
@@ -225,7 +225,7 @@ tm/clojure/src/feature/test/.gitkeep e3b0c44298fc
 tm/clojure/src/feature/timeout/.gitkeep e3b0c44298fc
 tm/clojure/src/feature/validate/.gitkeep e3b0c44298fc
 tm/clojure/src/sdk/client.clj 7cc4c29b77f7
-tm/clojure/src/sdk/core.clj 51965719a46c
+tm/clojure/src/sdk/core.clj f625df867058
 tm/clojure/src/sdk/features.clj 189521f58747
 tm/clojure/src/voxgig/struct.clj e027209b035e
 tm/clojure/test/sdk/test/concurrency.clj a9bfd623695b
@@ -484,7 +484,7 @@ tm/elixir/lib/projectname/feature.ex 866a7573449c
 tm/elixir/lib/projectname/feature/test.ex 70d11f510f77
 tm/elixir/lib/projectname/helpers.ex c22f481d543d
 tm/elixir/lib/projectname/json.ex d69502568def
-tm/elixir/lib/projectname/utility.ex e9e7f61a90ee
+tm/elixir/lib/projectname/utility.ex 14d680119901
 tm/elixir/lib/utility/struct/voxgig_struct.ex c5b8c1c37ff6
 tm/elixir/src/feature/README.md 7a6d4b091ddd
 tm/elixir/src/feature/base/.gitkeep e3b0c44298fc
@@ -585,7 +585,7 @@ tm/go/utility/done.go 829dd26164b3
 tm/go/utility/feature_add.go 0b62e5d1c8db
 tm/go/utility/feature_hook.go 7efab96be0c6
 tm/go/utility/feature_init.go e2d9a7381261
-tm/go/utility/fetcher.go 15b89c058011
+tm/go/utility/fetcher.go e3add450da82
 tm/go/utility/graphql.go f0e6b8fef4a8
 tm/go/utility/make_context.go c30482d43cbb
 tm/go/utility/make_error.go 6fcd1ad19597
@@ -728,7 +728,7 @@ tm/java/utility/Done.java 539e95bb155a
 tm/java/utility/FeatureAdd.java 77fd1ce39d5a
 tm/java/utility/FeatureHookUtil.java c0a61e00148f
 tm/java/utility/FeatureInit.java b7ee152fc808
-tm/java/utility/Fetcher.java 2f3489612a65
+tm/java/utility/Fetcher.java fe7661471f26
 tm/java/utility/Graphql.java 375386544b43
 tm/java/utility/Json.java 319781c3f5ca
 tm/java/utility/MakeContext.java c7789b287936
@@ -828,7 +828,7 @@ tm/js/src/utility/DoneUtility.js 7da13c3a73d2
 tm/js/src/utility/FeatureAddUtility.js 7053d7f60b27
 tm/js/src/utility/FeatureHookUtility.js 55ecc0949c72
 tm/js/src/utility/FeatureInitUtility.js 8626f12492c2
-tm/js/src/utility/FetcherUtility.js bfe386099365
+tm/js/src/utility/FetcherUtility.js 9b24e57a9f77
 tm/js/src/utility/GraphqlUtility.js e8aed31713c4
 tm/js/src/utility/MakeContextUtility.js bbc1c9839da2
 tm/js/src/utility/MakeErrorUtility.js 3698cc5448f0
@@ -1053,7 +1053,8 @@ tm/lua/utility/done.lua c1c77faea694
 tm/lua/utility/feature_add.lua f6a951686474
 tm/lua/utility/feature_hook.lua 117392b0b027
 tm/lua/utility/feature_init.lua 97c94b7fa38f
-tm/lua/utility/fetcher.lua 6ddbbfbc7f9d
+tm/lua/utility/fetcher.lua b58f133710e2
+tm/lua/utility/getonly.lua 268d4b62b125
 tm/lua/utility/graphql.lua cb967f03d41b
 tm/lua/utility/make_context.lua 2b847f886881
 tm/lua/utility/make_error.lua 8df4ce12604b
@@ -1674,7 +1675,7 @@ tm/rust/utility/done.rs b15d29a24839
 tm/rust/utility/feature_add.rs 17f2d1fcb7c3
 tm/rust/utility/feature_hook.rs 6d794f025b57
 tm/rust/utility/feature_init.rs 66f96bd2cf0d
-tm/rust/utility/fetcher.rs 20443a0a4643
+tm/rust/utility/fetcher.rs eba033d575a2
 tm/rust/utility/graphql.rs 5115a012964e
 tm/rust/utility/jsonparse.rs 17f7ee7b908a
 tm/rust/utility/make_context.rs 04f34b592c9c
@@ -1783,7 +1784,7 @@ tm/scala/feature/ProxyFeature.scala c93944c9ada6
 tm/scala/feature/RatelimitFeature.scala 98970f8a5feb
 tm/scala/feature/RbacFeature.scala 978c969eccca
 tm/scala/feature/RetryFeature.scala ce6034d1f9ad
-tm/scala/feature/SecretsFeature.scala 2a6fc3e4f71d
+tm/scala/feature/SecretsFeature.scala a9c7d9ac9a5e
 tm/scala/feature/StreamingFeature.scala 31d36c2e0990
 tm/scala/feature/TelemetryFeature.scala 98f9491d640c
 tm/scala/feature/TestFeature.scala 14fa5ea5415c
@@ -2050,7 +2051,7 @@ tm/ts/src/utility/DoneUtility.ts 228a75d46df4
 tm/ts/src/utility/FeatureAddUtility.ts c391267d72a9
 tm/ts/src/utility/FeatureHookUtility.ts 95985140459e
 tm/ts/src/utility/FeatureInitUtility.ts 389de58bea48
-tm/ts/src/utility/FetcherUtility.ts 12d6eaf14482
+tm/ts/src/utility/FetcherUtility.ts 028dbf49aa33
 tm/ts/src/utility/GraphqlUtility.ts bd8ce7cadbad
 tm/ts/src/utility/MakeContextUtility.ts 50caf1a75850
 tm/ts/src/utility/MakeErrorUtility.ts d97cd55e7381
@@ -2175,7 +2176,7 @@ tm/zig/feature/proxy.zig cbe0d0918153
 tm/zig/feature/ratelimit.zig 9ac30fe150ab
 tm/zig/feature/rbac.zig c46b76ef1e31
 tm/zig/feature/retry.zig e716c3a5c32a
-tm/zig/feature/secrets.zig 548d0d8ccda9
+tm/zig/feature/secrets.zig 02d087296470
 tm/zig/feature/secrets/plugin/capability.zig 2d49fb3a106b
 tm/zig/feature/secrets/plugin/catalog.zig a30f4dbc5ab2
 tm/zig/feature/secrets/plugin/config.zig 648504892bd6

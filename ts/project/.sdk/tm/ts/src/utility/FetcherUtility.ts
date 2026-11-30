@@ -330,5 +330,6 @@ async function fetcher(
 
 export {
   fetcher,
+  getOnlyRefusal,
   DEFAULT_USER_AGENT,
 }

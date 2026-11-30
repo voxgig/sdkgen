@@ -1469,9 +1469,11 @@ you supply carries the purchase unguarded, as it carries every other request.
 HTTP client, so the purchase goes out through the vendored sekreto client,
 which only the GET-only guard is applied before. The purchase has its own
 30-second limit; the timeout feature's wrappers do not see it. In `cpp`, `zig`
-and `ocaml` the vendored client's own 10-second limit applies instead. A vault provider's own
-requests go to the vault rather than to the API under test, and stay outside
-the guard until sekreto can be handed it.
+and `ocaml` the vendored client's own 10-second limit applies instead. A vault
+provider's own requests meet the same guard: the feature hands it to sekreto,
+which asks it before each request a provider sends, so a GET-only run refuses
+a provider's login or other POST with `fetch_getonly_block` before anything is
+sent, and that refusal is the operation's error as well.
 
 Set `name` to the refresh secret when exchanging — `name` is what the chain
 is asked for.

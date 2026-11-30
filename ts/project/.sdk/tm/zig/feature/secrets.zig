@@ -160,6 +160,10 @@ pub const State = struct {
     /// while this stands, which keeps a misconfigured chain fail-closed
     /// rather than silently unauthenticated.
     initerr: ?[]const u8 = null,
+
+    /// The GET-only guard's refusal of a provider's request: sekreto carries
+    /// only the message, so the gate reads the refusal from here.
+    guarded: ?[]const u8 = null,
 };
 
 pub const SecretsFeature = struct {
@@ -386,6 +390,8 @@ pub const SecretsFeature = struct {
             .providers = specs.items,
             .plugins = defs.items,
             .cache = st.cache,
+            // A vault provider's own requests meet the GET-only guard too.
+            .refuse = .{ .ctx = st, .ask = refuse },
         }) catch sekreto.Answer(*sekreto.Sekreto){ .err = "secrets: out of memory" };
 
         switch (built) {
@@ -563,6 +569,15 @@ fn transport(st: *State, ctx: *Context, url: []const u8, fetchdef: Value, inner:
     return with_refresh(st, ctx, url, fetchdef, inner);
 }
 
+// sekreto's Refuse: the guard's message for a provider's request, kept on
+// the state for the gate as well.
+fn refuse(p: ?*anyopaque, alloc: Allocator, method: []const u8, url: []const u8) Allocator.Error!?[]const u8 {
+    const st: *State = @ptrCast(@alignCast(p orelse return null));
+    const msg = utility.getonly_refusal(url, h.jo(&.{.{ "method", h.vstr(method) }})) orelse return null;
+    st.guarded = msg;
+    return try alloc.dupe(u8, msg);
+}
+
 // One resolution, shared by every request. A settled SUCCESS is kept only
 // when caching is on; a FAILURE is never kept, so a transient vault outage
 // never poisons the client permanently - the next operation asks again.
@@ -582,14 +597,22 @@ fn resolve_once(st: *State, ctx: *Context) E!void {
     const s = st.sek orelse return;
     if (!auth_on(st)) return;
 
+    st.guarded = null;
     const found = s.trysecret(st.secretname) catch
         return ctx.fail(ERRCODE, "secrets: out of memory");
 
     const value: ?[]const u8 = switch (found) {
         // A provider ERROR fails the op (via the transport gate); only a
         // MISS falls through. The message is copied out: sekreto owns and
-        // replaces it on the next failure.
-        .err => |message| return ctx.fail(ERRCODE, h.A().dupe(u8, message) catch message),
+        // replaces it on the next failure. The guard's refusal is the SDK's
+        // own error.
+        .err => |message| {
+            if (st.guarded) |msg| {
+                st.guarded = null;
+                return ctx.fail("fetch_getonly_block", msg);
+            }
+            return ctx.fail(ERRCODE, h.A().dupe(u8, message) catch message);
+        },
         .ok => |v| v,
     };
     if (value) |v| ctx.util().clean_add(ctx, v);

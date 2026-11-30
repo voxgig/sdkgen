@@ -179,7 +179,8 @@
 ;; The HTTP status, -1 when there was no response.
 (defn err-status [e] (if (and (sdk-error? e) (number? (:status e))) (long (:status e)) -1))
 (defn not-found? [e] (= 404 (err-status e)))
-(defn sdk-throw [e] (throw (ex-info (err-msg e) {::sdk-error (if (sdk-error? e) e (make-error-obj "" (str e)))})))
+(defn sdk-ex [e] (ex-info (err-msg e) {::sdk-error (if (sdk-error? e) e (make-error-obj "" (str e)))}))
+(defn sdk-throw [e] (throw (sdk-ex e)))
 (defn ex->sdk [t] (::sdk-error (ex-data t)))
 
 ;; ctx.make_error(code, msg)

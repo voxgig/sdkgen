@@ -1,6 +1,6 @@
 
 const { BaseFeature } = require('../base/BaseFeature')
-const { fetcher } = require('../../utility/FetcherUtility')
+const { fetcher, getOnlyRefusal } = require('../../utility/FetcherUtility')
 const { Sekreto, envkey } = require('./sekreto')
 
 
@@ -176,6 +176,8 @@ class SecretsFeature extends BaseFeature {
       providers,
       plugins: plugins[this.name] || [],
       cache: this._cache,
+      // A vault provider's own requests meet the GET-only guard too.
+      refuse: (method, url) => getOnlyRefusal(this._client._rootctx, url, { method }),
     })
 
     // Seam for ProjectNameSDK.prepare() (no feature hooks on that path)

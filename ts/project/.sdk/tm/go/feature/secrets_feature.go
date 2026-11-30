@@ -184,6 +184,9 @@ func (f *SecretsFeature) Init(ctx *core.Context, options map[string]any) {
 		Providers: specs,
 		Plugins:   plugs,
 		NoCache:   !f.cache,
+		Refuse: func(method string, url string) error {
+			return utility.GetOnlyRefusal(url, method)
+		},
 	})
 	if nil != err {
 		// Init cannot fail the construction the way ts's throwing init

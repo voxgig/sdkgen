@@ -178,6 +178,8 @@ class ProjectNameSecretsFeature < ProjectNameBaseFeature
         "providers" => specs,
         "plugins" => _plugins,
         "cache" => @cache,
+        # A vault provider's own requests meet the GET-only guard too.
+        "refuse" => ->(method, url) { ProjectNameUtilities.getonly_refusal(@ctx, url, method) },
       )
     rescue StandardError => e
       # A misconfigured chain must not degrade into unauthenticated

@@ -191,6 +191,10 @@ from the Sekreto config and returns its error before opening a connection, so
 sdkgen can pass its guard without sekreto reading an SDK variable. Then
 re-vendor at the next checkpoint and have each feature pass the guard.
 
+Done at the checkpoint `sdk-20261130-1801-0`: sekreto takes `refuse` in
+every port, and each target's secrets feature passes its GET-only guard, so a
+vault provider's POST is refused with `fetch_getonly_block` before it is sent.
+
 ### WP02. The shipped features do what their reference says (T2)
 
 Issues: #503, #504, #502, #508, #425, #428, #429, #430, #422, #489, #388,

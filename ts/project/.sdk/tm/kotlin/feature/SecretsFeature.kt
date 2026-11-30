@@ -16,12 +16,14 @@ import KOTLINPACKAGE.core.SdkClient
 import KOTLINPACKAGE.feature.secrets.sekreto.Definition
 import KOTLINPACKAGE.feature.secrets.sekreto.Provider
 import KOTLINPACKAGE.feature.secrets.sekreto.ProviderSpec
+import KOTLINPACKAGE.feature.secrets.sekreto.Refuse
 import KOTLINPACKAGE.feature.secrets.sekreto.Sekreto
 import KOTLINPACKAGE.feature.secrets.sekreto.SekretoError
 import KOTLINPACKAGE.feature.secrets.sekreto.envkey
 import KOTLINPACKAGE.feature.secrets.sekreto.specof
 import KOTLINPACKAGE.feature.secrets.sekreto.Json as SekJson
 import KOTLINPACKAGE.utility.fetcher
+import KOTLINPACKAGE.utility.getOnlyRefusal
 import KOTLINPACKAGE.utility.resolveLocation
 import KOTLINPACKAGE.utility.struct.Struct
 
@@ -283,7 +285,13 @@ class SecretsFeature : BaseFeature("secrets", "0.1.0", true) {
     }
 
     try {
-      this.sek = Sekreto(providers = providers, plugins = plugs, docache = this.cache)
+      // A vault provider's own requests meet the GET-only guard too.
+      this.sek = Sekreto(
+        providers = providers,
+        plugins = plugs,
+        docache = this.cache,
+        refuse = Refuse { method, url -> getOnlyRefusal(url, method) },
+      )
     } catch (err: RuntimeException) {
       this.initerr = err
     }

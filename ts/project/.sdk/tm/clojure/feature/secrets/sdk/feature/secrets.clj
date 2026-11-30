@@ -145,6 +145,12 @@
 
 (defn- st [fa k] (clojure.core/get (deref fa) k))
 
+;; A vault provider's own requests meet the GET-only guard too: its refusal
+;; is the SDK's own error, which sekreto throws as it is.
+(defn- refusal [fa method url]
+  (when-let [refused (core/getonly-refusal (st fa :rootctx) url method)]
+    (core/sdk-ex refused)))
+
 
 ;; Every value the chain resolves and every token bought can leave through
 ;; the SDK's diagnostics, so each is registered with the clean utility the
@@ -565,7 +571,8 @@
                               [])
                             (map (fn [p] (checkspec (spec-of p))) given))]
             (swap! fa assoc :sek (sekreto/sekreto specs {:plugins (st fa :plugins)
-                                                         :cache cache})))
+                                                         :cache cache
+                                                         :refuse (fn [method url] (refusal fa method url))})))
           (catch Throwable e
             ;; Init cannot fail the construction (the feature contract is
             ;; sync and returns nothing), so the transport gate refuses to

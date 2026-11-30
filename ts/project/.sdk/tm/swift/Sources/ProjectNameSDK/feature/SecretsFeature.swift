@@ -314,7 +314,10 @@ public final class SecretsFeature: BaseFeature {
     }
 
     do {
-      sek = try Sekreto(chain: chain, plugins: plugs, cache: cache)
+      // A vault provider's own requests meet the GET-only guard too.
+      sek = try Sekreto(
+        chain: chain, plugins: plugs, cache: cache,
+        refuse: { method, url in getOnlyRefusal(url, method) })
     } catch {
       // The FIRST failure is the one reported: a malformed entry above is a
       // more useful message than whatever the shortened chain then failed

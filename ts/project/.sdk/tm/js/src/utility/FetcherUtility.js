@@ -321,5 +321,6 @@ async function fetcher(ctx, fullurl, fetchdef) {
 
 module.exports = {
   fetcher,
+  getOnlyRefusal,
   DEFAULT_USER_AGENT,
 }

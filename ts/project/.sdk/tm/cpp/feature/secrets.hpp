@@ -346,6 +346,14 @@ public:
     sopts.providers = specs;
     sopts.plugins = defs;
     sopts.cache = cache_;
+    // A vault provider's own requests meet the GET-only guard too. sekreto
+    // carries the message; the error itself waits for the gate in refused_.
+    sopts.refuse = [this](const std::string& method, const std::string& url) -> std::exception_ptr {
+      SdkErrorPtr refused = util::getOnlyRefusal(client->rootctx, url, vmap({{"method", Value(method)}}));
+      if (!refused) return nullptr;
+      refused_ = refused;
+      return std::make_exception_ptr(sekreto::SekretoError(refused->msg));
+    };
 
     try {
       sek_ = std::make_shared<sekreto::Sekreto>(sopts);
@@ -765,6 +773,7 @@ private:
     if (!sek_ || authSuppressed()) return "";
 
     std::optional<std::string> found;
+    refused_ = nullptr;
     try {
       found = sek_->tryget(secretname_);
     } catch (const std::exception& e) {

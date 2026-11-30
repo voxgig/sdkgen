@@ -8,7 +8,7 @@ import urllib.parse
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.feature.secrets.voxgig_sekreto import Sekreto, envkey
-from projectname_sdk.utility.fetcher import fetcher_util
+from projectname_sdk.utility.fetcher import _getonly_refusal, fetcher_util
 from projectname_sdk.core.error import ProjectNameError
 # The plugin DEFINITIONS the model selected for this feature, emitted by
 # config generically from the catalogue's active `plugin.def` entries.
@@ -189,6 +189,8 @@ class ProjectNameSecretsFeature(ProjectNameBaseFeature):
             "providers": providers,
             "plugins": FEATURE_PLUGINS.get(self.name) or [],
             "cache": self._cache,
+            # A vault provider's own requests meet the GET-only guard too.
+            "refuse": lambda method, url: _getonly_refusal(url, method),
         })
 
         # Seam for ProjectNameSDK.prepare() (no feature hooks on that

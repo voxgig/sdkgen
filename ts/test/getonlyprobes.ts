@@ -1,14 +1,10 @@
-// A live load with the secrets feature exchanging a refresh token and no
-// access token, so the load buys one first: a POST to the token endpoint.
-// Each probe sends to GETONLY_BASE and prints the load's outcome.
+// A live load whose secrets feature first buys a token, a POST to the token
+// endpoint, or with GETONLY_VAULT logs in to a vault provider, a POST of
+// sekreto's own. Each probe sends to GETONLY_BASE and prints the outcome.
 
-// A plugin group gives the exchange a transport where the SDK has none.
-const NO_TRANSPORT = ['cpp', 'zig', 'ocaml']
-
-function getOnlyModel(target: string): string {
-  return (NO_TRANSPORT.includes(target)
-    ? '\nmain: kit: feature: secrets: { active: true plugin: vault: active: true }\n'
-    : '\nmain: kit: feature: secrets: active: true\n') +
+// The vault group: the provider's kind, and the exchange's transport in cpp, zig and ocaml.
+function getOnlyModel(): string {
+  return '\nmain: kit: feature: secrets: { active: true plugin: vault: active: true }\n' +
     'main: kit: config: auth: active: true\n'
 }
 
@@ -20,6 +16,8 @@ const GETONLY_STALL_MS = 45000
 
 // The token endpoint the exchange posts to, by default.
 const GETONLY_PATH = '/auth/token'
+
+const GETONLY_VAULT_PATH = '/v1/auth/approle/login'
 
 type GetOnlyOutcome = { code: string, message: string }
 
@@ -37,7 +35,10 @@ const { SDK } = require('SDK_MODULE')
   const client = new SDK({
     base: process.env.GETONLY_BASE,
     feature: {
-      secrets: { active: true, exchange: { active: true, refresh: 'REFRESH01' } },
+      secrets: process.env.GETONLY_VAULT
+        ? { active: true, providers: [{ kind: 'hashicorp', addr: process.env.GETONLY_BASE,
+          auth: { method: 'approle', roleid: 'ROLE01', secretid: 'SECRET01' } }] }
+        : { active: true, exchange: { active: true, refresh: 'REFRESH01' } },
       ...(process.env.GETONLY_TEST ? { test: { active: true } } : {}),
     },
   })
@@ -68,6 +69,12 @@ func TestGetonlyProbe(t *testing.T) {
 		"active":   true,
 		"exchange": map[string]any{"active": true, "refresh": "REFRESH01"},
 	}}
+	if "" != os.Getenv("GETONLY_VAULT") {
+		feature["secrets"] = map[string]any{"active": true, "providers": []any{map[string]any{
+			"kind": "hashicorp", "addr": os.Getenv("GETONLY_BASE"),
+			"auth": map[string]any{"method": "approle", "roleid": "ROLE01", "secretid": "SECRET01"},
+		}}}
+	}
 	if "" != os.Getenv("GETONLY_TEST") {
 		feature["test"] = map[string]any{"active": true}
 	}
@@ -92,6 +99,10 @@ import os
 from demo_sdk import DemoSDK
 
 feature = {'secrets': {'active': True, 'exchange': {'active': True, 'refresh': 'REFRESH01'}}}
+if os.environ.get('GETONLY_VAULT'):
+    feature['secrets'] = {'active': True, 'providers': [{
+        'kind': 'hashicorp', 'addr': os.environ['GETONLY_BASE'],
+        'auth': {'method': 'approle', 'roleid': 'ROLE01', 'secretid': 'SECRET01'}}]}
 if os.environ.get('GETONLY_TEST'):
     feature['test'] = {'active': True}
 client = DemoSDK({'base': os.environ['GETONLY_BASE'], 'feature': feature})
@@ -108,6 +119,11 @@ require_relative 'Demo_sdk'
 
 feature = { 'secrets' => { 'active' => true,
   'exchange' => { 'active' => true, 'refresh' => 'REFRESH01' } } }
+if ENV['GETONLY_VAULT']
+  feature['secrets'] = { 'active' => true, 'providers' => [{
+    'kind' => 'hashicorp', 'addr' => ENV['GETONLY_BASE'],
+    'auth' => { 'method' => 'approle', 'roleid' => 'ROLE01', 'secretid' => 'SECRET01' } }] }
+end
 feature['test'] = { 'active' => true } if ENV['GETONLY_TEST']
 client = DemoSDK.new({ 'base' => ENV['GETONLY_BASE'], 'feature' => feature })
 begin
@@ -124,6 +140,11 @@ require_once __DIR__ . '/demo_sdk.php';
 
 $feature = ['secrets' => ['active' => true,
     'exchange' => ['active' => true, 'refresh' => 'REFRESH01']]];
+if (getenv('GETONLY_VAULT')) {
+    $feature['secrets'] = ['active' => true, 'providers' => [[
+        'kind' => 'hashicorp', 'addr' => getenv('GETONLY_BASE'),
+        'auth' => ['method' => 'approle', 'roleid' => 'ROLE01', 'secretid' => 'SECRET01']]]];
+}
 if (getenv('GETONLY_TEST')) {
     $feature['test'] = ['active' => true];
 }
@@ -145,6 +166,10 @@ use DemoSDK;
 
 my $feature = { secrets => { active => 1,
   exchange => { active => 1, refresh => 'REFRESH01' } } };
+$feature->{secrets} = { active => 1, providers => [{
+  kind => 'hashicorp', addr => $ENV{GETONLY_BASE},
+  auth => { method => 'approle', roleid => 'ROLE01', secretid => 'SECRET01' } }] }
+  if $ENV{GETONLY_VAULT};
 $feature->{test} = { active => 1 } if $ENV{GETONLY_TEST};
 my $client = DemoSDK->new({ base => $ENV{GETONLY_BASE}, feature => $feature });
 if (eval { $client->Cat(undef)->load({ id => 'c1' }, undef); 1 }) {
@@ -172,6 +197,20 @@ public class GetonlyProbe {
     Map<String, Object> opts = new LinkedHashMap<>();
     opts.put("base", System.getenv("GETONLY_BASE"));
     Map<String, Object> feature = new LinkedHashMap<>(Map.of("secrets", secrets));
+    if (System.getenv("GETONLY_VAULT") != null) {
+      Map<String, Object> auth = new LinkedHashMap<>();
+      auth.put("method", "approle");
+      auth.put("roleid", "ROLE01");
+      auth.put("secretid", "SECRET01");
+      Map<String, Object> vault = new LinkedHashMap<>();
+      vault.put("kind", "hashicorp");
+      vault.put("addr", System.getenv("GETONLY_BASE"));
+      vault.put("auth", auth);
+      Map<String, Object> viavault = new LinkedHashMap<>();
+      viavault.put("active", true);
+      viavault.put("providers", new ArrayList<Object>(List.of(vault)));
+      feature.put("secrets", viavault);
+    }
     if (System.getenv("GETONLY_TEST") != null) {
       feature.put("test", new LinkedHashMap<>(Map.of("active", true)));
     }
@@ -210,6 +249,16 @@ class GetonlyProbe {
         "exchange" to linkedMapOf<String, Any?>("active" to true, "refresh" to "REFRESH01"),
       )),
     )
+    if (System.getenv("GETONLY_VAULT") != null) {
+      @Suppress("UNCHECKED_CAST")
+      (opts["feature"] as MutableMap<String, Any?>)["secrets"] = linkedMapOf<String, Any?>(
+        "active" to true,
+        "providers" to mutableListOf<Any?>(linkedMapOf<String, Any?>(
+          "kind" to "hashicorp", "addr" to System.getenv("GETONLY_BASE"),
+          "auth" to linkedMapOf<String, Any?>("method" to "approle", "roleid" to "ROLE01", "secretid" to "SECRET01"),
+        )),
+      )
+    }
     if (System.getenv("GETONLY_TEST") != null) {
       @Suppress("UNCHECKED_CAST")
       (opts["feature"] as MutableMap<String, Any?>)["test"] = linkedMapOf<String, Any?>("active" to true)
@@ -241,6 +290,22 @@ object GetonlyProbeMain {
     secrets.put("exchange", exchange)
     val feature = new LinkedHashMap[String, Object]()
     feature.put("secrets", secrets)
+    if (System.getenv("GETONLY_VAULT") != null) {
+      val auth = new LinkedHashMap[String, Object]()
+      auth.put("method", "approle")
+      auth.put("roleid", "ROLE01")
+      auth.put("secretid", "SECRET01")
+      val vault = new LinkedHashMap[String, Object]()
+      vault.put("kind", "hashicorp")
+      vault.put("addr", System.getenv("GETONLY_BASE"))
+      vault.put("auth", auth)
+      val providers = new java.util.ArrayList[Object]()
+      providers.add(vault)
+      val viavault = new LinkedHashMap[String, Object]()
+      viavault.put("active", java.lang.Boolean.TRUE)
+      viavault.put("providers", providers)
+      feature.put("secrets", viavault)
+    }
     if (System.getenv("GETONLY_TEST") != null) {
       val test = new LinkedHashMap[String, Object]()
       test.put("active", java.lang.Boolean.TRUE)
@@ -283,6 +348,25 @@ public static class GetonlyProbe
                 },
             },
         };
+        if (Environment.GetEnvironmentVariable("GETONLY_VAULT") != null)
+        {
+            ((Dictionary<string, object?>)opts["feature"]!)["secrets"] = new Dictionary<string, object?>
+            {
+                ["active"] = true,
+                ["providers"] = new List<object?>
+                {
+                    new Dictionary<string, object?>
+                    {
+                        ["kind"] = "hashicorp",
+                        ["addr"] = Environment.GetEnvironmentVariable("GETONLY_BASE"),
+                        ["auth"] = new Dictionary<string, object?>
+                        {
+                            ["method"] = "approle", ["roleid"] = "ROLE01", ["secretid"] = "SECRET01",
+                        },
+                    },
+                },
+            };
+        }
         if (Environment.GetEnvironmentVariable("GETONLY_TEST") != null)
         {
             ((Dictionary<string, object?>)opts["feature"]!)["test"] = new Dictionary<string, object?> { ["active"] = true };
@@ -314,6 +398,14 @@ final class GetonlyProbeTest: XCTestCase {
     let exchange = vm(("active", .bool(true)), ("refresh", .string("REFRESH01")))
     let secrets = vm(("active", .bool(true)), ("exchange", .map(exchange)))
     let feature = vm(("secrets", .map(secrets)))
+    if ProcessInfo.processInfo.environment["GETONLY_VAULT"] != nil {
+      let auth = vm(("method", .string("approle")), ("roleid", .string("ROLE01")), ("secretid", .string("SECRET01")))
+      let vault = vm(
+        ("kind", .string("hashicorp")),
+        ("addr", .string(ProcessInfo.processInfo.environment["GETONLY_BASE"] ?? "")),
+        ("auth", .map(auth)))
+      feature.entries["secrets"] = .map(vm(("active", .bool(true)), ("providers", listv(.map(vault)))))
+    }
     if ProcessInfo.processInfo.environment["GETONLY_TEST"] != nil {
       feature.entries["test"] = .map(vm(("active", .bool(true))))
     }
@@ -334,13 +426,28 @@ final class GetonlyProbeTest: XCTestCase {
 
 
 const RUST_PROBE = String.raw`
-use demo_sdk::core::helpers::jo;
+use demo_sdk::core::helpers::{ja, jo};
 use demo_sdk::{DemoEntity, DemoSDK, Value};
 
 #[test]
 fn getonly_probe() {
     let exchange = jo(vec![("active", Value::Bool(true)), ("refresh", Value::str("REFRESH01"))]);
     let secrets = jo(vec![("active", Value::Bool(true)), ("exchange", exchange)]);
+    let secrets = if std::env::var("GETONLY_VAULT").is_ok() {
+        let auth = jo(vec![
+            ("method", Value::str("approle")),
+            ("roleid", Value::str("ROLE01")),
+            ("secretid", Value::str("SECRET01")),
+        ]);
+        let vault = jo(vec![
+            ("kind", Value::str("hashicorp")),
+            ("addr", Value::str(std::env::var("GETONLY_BASE").unwrap())),
+            ("auth", auth),
+        ]);
+        jo(vec![("active", Value::Bool(true)), ("providers", ja(vec![vault]))])
+    } else {
+        secrets
+    };
     let mut feature = vec![("secrets", secrets)];
     if std::env::var("GETONLY_TEST").is_ok() {
         feature.push(("test", jo(vec![("active", Value::Bool(true))])));
@@ -368,6 +475,9 @@ int main(void) {
   voxgig_value* exchange = cmap(2, "active", v_bool(true), "refresh", v_str("REFRESH01"));
   voxgig_value* opts = cmap(2, "base", v_str(getenv("GETONLY_BASE")),
     "feature", cmap(1, "secrets", cmap(2, "active", v_bool(true), "exchange", exchange)));
+  if (getenv("GETONLY_VAULT")) setp(getp(opts, "feature"), "secrets", cmap(2, "active", v_bool(true),
+    "providers", clist(1, cmap(3, "kind", v_str("hashicorp"), "addr", v_str(getenv("GETONLY_BASE")),
+      "auth", cmap(3, "method", v_str("approle"), "roleid", v_str("ROLE01"), "secretid", v_str("SECRET01")))))));
   if (getenv("GETONLY_TEST")) setp(getp(opts, "feature"), "test", cmap(1, "active", v_bool(true)));
   Entity* e = demo_cat(demo_sdk_new(opts, NULL), NULL);
   PNError* err = NULL;
@@ -397,6 +507,17 @@ int main() {
       {"exchange", vmap({{"active", Value(true)}, {"refresh", Value(std::string("REFRESH01"))}})},
     })}})},
   });
+  if (std::getenv("GETONLY_VAULT")) {
+    map_put(getp(opts, "feature"), "secrets", vmap({
+      {"active", Value(true)},
+      {"providers", vlist({vmap({
+        {"kind", Value(std::string("hashicorp"))},
+        {"addr", Value(std::string(base ? base : ""))},
+        {"auth", vmap({{"method", Value(std::string("approle"))}, {"roleid", Value(std::string("ROLE01"))},
+          {"secretid", Value(std::string("SECRET01"))}})},
+      })})},
+    }));
+  }
   if (std::getenv("GETONLY_TEST")) map_put(getp(opts, "feature"), "test", vmap({{"active", Value(true)}}));
   auto client = std::make_shared<DemoSDK>(opts);
   try {
@@ -423,6 +544,12 @@ const CLOJURE_PROBE = String.raw`
 (let [opts (vs/jm "base" (System/getenv "GETONLY_BASE")
                   "feature" (vs/jm "secrets" (vs/jm "active" true
                                                     "exchange" (vs/jm "active" true "refresh" "REFRESH01"))))]
+  (when (System/getenv "GETONLY_VAULT")
+    (.put ^java.util.Map (vs/getprop opts "feature") "secrets"
+          (vs/jm "active" true
+                 "providers" (vs/jt (vs/jm "kind" "hashicorp" "addr" (System/getenv "GETONLY_BASE")
+                                           "auth" (vs/jm "method" "approle" "roleid" "ROLE01"
+                                                         "secretid" "SECRET01"))))))
   (when (System/getenv "GETONLY_TEST")
     (.put ^java.util.Map (vs/getprop opts "feature") "test" (vs/jm "active" true)))
   (try
@@ -440,6 +567,11 @@ local sdk = require("demo_sdk")
 
 local feature = { secrets = { active = true,
   exchange = { active = true, refresh = "REFRESH01" } } }
+if os.getenv("GETONLY_VAULT") then
+  feature.secrets = { active = true, providers = { {
+    kind = "hashicorp", addr = os.getenv("GETONLY_BASE"),
+    auth = { method = "approle", roleid = "ROLE01", secretid = "SECRET01" } } } }
+end
 if os.getenv("GETONLY_TEST") then
   feature.test = { active = true }
 end
@@ -472,6 +604,13 @@ defmodule Demo.GetonlyProbeTest do
           "exchange", S.jm(["active", true, "refresh", "REFRESH01"])])])
       ])
 
+    if System.get_env("GETONLY_VAULT"),
+      do:
+        S.setprop(S.getprop(opts, "feature"), "secrets",
+          S.jm(["active", true, "providers", S.jt([S.jm([
+            "kind", "hashicorp", "addr", System.get_env("GETONLY_BASE"),
+            "auth", S.jm(["method", "approle", "roleid", "ROLE01", "secretid", "SECRET01"])])])]))
+
     if System.get_env("GETONLY_TEST"),
       do: S.setprop(S.getprop(opts, "feature"), "test", S.jm(["active", true]))
 
@@ -502,6 +641,16 @@ test "getonly probe" {
             .{ "exchange", h.jo(&.{ .{ "active", h.vbool(true) }, .{ "refresh", h.vstr("REFRESH01") } }) },
         }) }}) },
     });
+    if (environ.getAlloc(h.A(), "GETONLY_VAULT")) |_| {
+        h.setp(h.getp(opts, "feature"), "secrets", h.jo(&.{
+            .{ "active", h.vbool(true) },
+            .{ "providers", h.ja(&.{h.jo(&.{
+                .{ "kind", h.vstr("hashicorp") },
+                .{ "addr", h.vstr(base) },
+                .{ "auth", h.jo(&.{ .{ "method", h.vstr("approle") }, .{ "roleid", h.vstr("ROLE01") }, .{ "secretid", h.vstr("SECRET01") } }) },
+            })}) },
+        }));
+    } else |_| {}
     if (environ.getAlloc(h.A(), "GETONLY_TEST")) |_| {
         h.setp(h.getp(opts, "feature"), "test", h.jo(&.{.{ "active", h.vbool(true) }}));
     } else |_| {}
@@ -527,6 +676,14 @@ let () =
     ("feature", jo [("secrets", jo [
       ("active", Bool true);
       ("exchange", jo [("active", Bool true); ("refresh", Str "REFRESH01")])])])] in
+  (match Sys.getenv_opt "GETONLY_VAULT" with
+   | Some _ ->
+     setp (getp opts "feature") "secrets" (jo [
+       ("active", Bool true);
+       ("providers", ja [jo [
+         ("kind", Str "hashicorp"); ("addr", Str (Sys.getenv "GETONLY_BASE"));
+         ("auth", jo [("method", Str "approle"); ("roleid", Str "ROLE01"); ("secretid", Str "SECRET01")])]])])
+   | None -> ());
   (match Sys.getenv_opt "GETONLY_TEST" with
    | Some _ -> setp (getp opts "feature") "test" (jo [("active", Bool true)])
    | None -> ());
@@ -565,6 +722,7 @@ export {
   GETONLY_PATH,
   GETONLY_PROBES,
   GETONLY_STALL_MS,
+  GETONLY_VAULT_PATH,
   getOnlyModel,
   getOnlyOutcome,
 }
