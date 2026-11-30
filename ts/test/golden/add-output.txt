@@ -408,7 +408,7 @@ tm/csharp/utility/Graphql.cs 6b8bdb457f11
 tm/csharp/utility/MakeContext.cs d3279f4ed96d
 tm/csharp/utility/MakeError.cs 8c858faf96f3
 tm/csharp/utility/MakeFetchDef.cs b7392bdfdcaf
-tm/csharp/utility/MakeOptions.cs b26938dec4ec
+tm/csharp/utility/MakeOptions.cs e21dd26b6e06
 tm/csharp/utility/MakePoint.cs c18fb2b954c4
 tm/csharp/utility/MakeRequest.cs 5a28630f8de0
 tm/csharp/utility/MakeResponse.cs 86cf8db8ebd2
@@ -590,7 +590,7 @@ tm/go/utility/graphql.go f0e6b8fef4a8
 tm/go/utility/make_context.go c30482d43cbb
 tm/go/utility/make_error.go 6fcd1ad19597
 tm/go/utility/make_fetch_def.go 055a499c6ee7
-tm/go/utility/make_options.go 211fcf1aa714
+tm/go/utility/make_options.go 59fa4c564502
 tm/go/utility/make_point.go c90244fdde1f
 tm/go/utility/make_request.go cc5adfa41b96
 tm/go/utility/make_response.go 57ad84a7b3be
@@ -734,7 +734,7 @@ tm/java/utility/Json.java 319781c3f5ca
 tm/java/utility/MakeContext.java c7789b287936
 tm/java/utility/MakeError.java 31b591688db5
 tm/java/utility/MakeFetchDef.java 752f7553bea1
-tm/java/utility/MakeOptions.java 9326275f24f4
+tm/java/utility/MakeOptions.java 3b77b5a897e0
 tm/java/utility/MakePoint.java 3f68a45d3fcb
 tm/java/utility/MakeRequest.java 068dd34d833d
 tm/java/utility/MakeResponse.java bce6807c2f70
@@ -833,7 +833,7 @@ tm/js/src/utility/GraphqlUtility.js e8aed31713c4
 tm/js/src/utility/MakeContextUtility.js bbc1c9839da2
 tm/js/src/utility/MakeErrorUtility.js 3698cc5448f0
 tm/js/src/utility/MakeFetchDefUtility.js 1a8ea2f2fd01
-tm/js/src/utility/MakeOptionsUtility.js 3f1a6801b785
+tm/js/src/utility/MakeOptionsUtility.js ac6863f17eb6
 tm/js/src/utility/MakePointUtility.js 1ee2016045fb
 tm/js/src/utility/MakeRequestUtility.js 5c68108de666
 tm/js/src/utility/MakeResponseUtility.js e6fe699ed109
@@ -966,7 +966,7 @@ tm/kotlin/utility/FeatureUtil.kt 0afe6596ecdb
 tm/kotlin/utility/Fetcher.kt 957d240b8a78
 tm/kotlin/utility/Graphql.kt a11645f053e2
 tm/kotlin/utility/Json.kt 300cfa023e24
-tm/kotlin/utility/MakeOptions.kt 1bd364573e27
+tm/kotlin/utility/MakeOptions.kt 06e95a9513d4
 tm/kotlin/utility/MakePoint.kt 6620bb853c59
 tm/kotlin/utility/MakeReqRes.kt d148b4292bd8
 tm/kotlin/utility/MakeSpecUrl.kt 2a301f0f6e65
@@ -1420,7 +1420,7 @@ tm/py/pkg/utility/graphql.py d4f98635b652
 tm/py/pkg/utility/make_context.py 88acadd3dcc6
 tm/py/pkg/utility/make_error.py a4b8d3d9fbef
 tm/py/pkg/utility/make_fetch_def.py c672bff38462
-tm/py/pkg/utility/make_options.py d9eac3238029
+tm/py/pkg/utility/make_options.py fb3c00233865
 tm/py/pkg/utility/make_point.py ccc066898dae
 tm/py/pkg/utility/make_request.py 8d0f44476813
 tm/py/pkg/utility/make_response.py a0912bcd9cff
@@ -1680,7 +1680,7 @@ tm/rust/utility/jsonparse.rs 17f7ee7b908a
 tm/rust/utility/make_context.rs 04f34b592c9c
 tm/rust/utility/make_error.rs fd023e230a0f
 tm/rust/utility/make_fetch_def.rs d75a150f70e3
-tm/rust/utility/make_options.rs e47603b0d5e3
+tm/rust/utility/make_options.rs 46853606250c
 tm/rust/utility/make_point.rs e3068d66391a
 tm/rust/utility/make_request.rs 91f995925568
 tm/rust/utility/make_response.rs 87ae886eda3b
@@ -1862,7 +1862,7 @@ tm/scala/utility/FeatureUtils.scala 5dc80bb21e7b
 tm/scala/utility/Fetcher.scala 94ff88cd31de
 tm/scala/utility/Graphql.scala 42b7689276a6
 tm/scala/utility/Json.java d39717264d80
-tm/scala/utility/Make.scala 690b04d038aa
+tm/scala/utility/Make.scala cb435f4bedfb
 tm/scala/utility/MakeSpec.scala 737384033249
 tm/scala/utility/Media.scala e1782bd262dd
 tm/scala/utility/Misc.scala 77554ad78aeb
@@ -2055,7 +2055,7 @@ tm/ts/src/utility/GraphqlUtility.ts bd8ce7cadbad
 tm/ts/src/utility/MakeContextUtility.ts 50caf1a75850
 tm/ts/src/utility/MakeErrorUtility.ts d97cd55e7381
 tm/ts/src/utility/MakeFetchDefUtility.ts 3db0a1c9a799
-tm/ts/src/utility/MakeOptionsUtility.ts 605d360924ab
+tm/ts/src/utility/MakeOptionsUtility.ts a535860417bd
 tm/ts/src/utility/MakePointUtility.ts fad9f3a41aee
 tm/ts/src/utility/MakeRequestUtility.ts 1c327f62dffe
 tm/ts/src/utility/MakeResponseUtility.ts 0048e08c5db1
@@ -2159,7 +2159,7 @@ tm/zig/core/response.zig bc91112131b7
 tm/zig/core/result.zig f35f462eeeec
 tm/zig/core/spec.zig 25a014ab27fa
 tm/zig/core/types.zig 06a853449e9c
-tm/zig/core/utility.zig cfb5806181ae
+tm/zig/core/utility.zig 95266909d58d
 tm/zig/feature/audit.zig 83a49d77a34a
 tm/zig/feature/base.zig ca0fa806bb43
 tm/zig/feature/cache.zig 104a4d60495a

@@ -270,7 +270,6 @@ public static partial class SdkUtility
         object? validated;
         try
         {
-            RefuseStrayKeys(merged, optspec);
             validated = StructUtils.Validate(merged, optspec);
         }
         catch (Exception verr)
@@ -408,41 +407,6 @@ public static partial class SdkUtility
         CleanAddOptions(cleanctx, opts, "clean", "__derived__");
 
         return opts;
-    }
-
-    // Before validate: the struct's own refusal prints the value without its
-    // functions, so a misspelled callback key would go unnamed.
-    private static void RefuseStrayKeys(object? opts, Dictionary<string, object?> optspec)
-    {
-        var fspecs = optspec.TryGetValue("feature", out var fs) ? fs as Dictionary<string, object?> : null;
-        var feature = (opts as Dictionary<string, object?>)?.GetValueOrDefault("feature") as Dictionary<string, object?>;
-        if (fspecs == null || feature == null)
-        {
-            return;
-        }
-        foreach (var (name, fopts) in feature)
-        {
-            var spec = SpecMap(fspecs.GetValueOrDefault(name));
-            if (spec == null || spec.ContainsKey("`$OPEN`") || fopts is not Dictionary<string, object?> fm)
-            {
-                continue;
-            }
-            var stray = fm.Keys.Where(k => !spec.ContainsKey(k)).ToList();
-            if (0 < stray.Count)
-            {
-                throw new Exception("Unexpected keys at field feature." + name + ": " + string.Join(", ", stray));
-            }
-        }
-    }
-
-    private static Dictionary<string, object?>? SpecMap(object? spec)
-    {
-        if (spec is List<object?> alts)
-        {
-            var from = 0 < alts.Count && "`$NOF`".Equals(alts[0]) ? 2 : 0;
-            return alts.Skip(from).OfType<Dictionary<string, object?>>().FirstOrDefault();
-        }
-        return spec as Dictionary<string, object?>;
     }
 
     // A feature's name is not a field name: a feature called `secrets` does

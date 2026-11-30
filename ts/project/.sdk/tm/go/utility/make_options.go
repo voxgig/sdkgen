@@ -2,7 +2,6 @@ package utility
 
 import (
 	"encoding/json"
-	"errors"
 	"regexp"
 	"sort"
 	"strings"
@@ -143,11 +142,7 @@ func makeOptionsUtil(ctx *core.Context) (map[string]any, error) {
 	// UseNumber() are otherwise judged by a rule nothing else applies.
 	canonNumbers(merged)
 
-	verr := refuseStrayKeys(merged, optspec)
-	var validated any
-	if verr == nil {
-		validated, verr = vs.Validate(merged, optspec)
-	}
+	validated, verr := vs.Validate(merged, optspec)
 	if verr != nil {
 		return nil, cleanUtil(cleanctx,
 			core.NewProjectNameError("options_invalid", verr.Error(), nil)).(*core.ProjectNameError)
@@ -353,56 +348,4 @@ func cleanOmit(m map[string]any, keys ...string) map[string]any {
 		delete(out, k)
 	}
 	return out
-}
-
-
-// Before validate: the struct's own refusal prints the value without its
-// functions, so a misspelled callback key would go unnamed.
-func refuseStrayKeys(opts any, optspec map[string]any) error {
-	fspecs, _ := optspec["feature"].(map[string]any)
-	feature, _ := vs.GetProp(opts, "feature").(map[string]any)
-	for _, name := range sortedKeys(feature) {
-		fopts, ok := feature[name].(map[string]any)
-		spec := specMap(fspecs[name])
-		if !ok || spec == nil || spec["`$OPEN`"] != nil {
-			continue
-		}
-		stray := []string{}
-		for _, k := range sortedKeys(fopts) {
-			if _, has := spec[k]; !has {
-				stray = append(stray, k)
-			}
-		}
-		if 0 < len(stray) {
-			return errors.New("Unexpected keys at field feature." + name + ": " + strings.Join(stray, ", "))
-		}
-	}
-	return nil
-}
-
-func specMap(spec any) map[string]any {
-	alts, ok := spec.([]any)
-	if !ok {
-		m, _ := spec.(map[string]any)
-		return m
-	}
-	from := 0
-	if 0 < len(alts) && "`$NOF`" == alts[0] {
-		from = 2
-	}
-	for i := from; i < len(alts); i++ {
-		if m, ok := alts[i].(map[string]any); ok {
-			return m
-		}
-	}
-	return nil
-}
-
-func sortedKeys(m map[string]any) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
 }

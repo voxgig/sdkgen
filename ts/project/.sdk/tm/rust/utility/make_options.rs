@@ -92,9 +92,6 @@ pub fn make_options_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
     // written into the shared config and inherited by every client after it.
     let merged = vs::merge(
         &ja(vec![Value::empty_map(), vs::clone(&cfgopts), opts.clone()]), None);
-    if let Some(msg) = stray_keys(&merged, &optspec) {
-        return Err(ProjectNameError::new("options_invalid", &msg));
-    }
     match vs::validate(&merged, &optspec, None) {
         Ok(validated) => {
             if let Value::Map(_) = validated {
@@ -227,46 +224,6 @@ pub fn make_options_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError> {
     clean::clean_add_sensitive_cfg(&cleancfg, &without(&opts, &["clean", "__derived__"]));
 
     Ok(opts)
-}
-
-// Before validate: the struct's own refusal prints the value without its
-// functions, so a misspelled callback key would go unnamed.
-fn stray_keys(opts: &Value, optspec: &Value) -> Option<String> {
-    let fspecs = getp(optspec, "feature");
-    let Value::Map(fm) = getp(opts, "feature") else {
-        return None;
-    };
-    for (name, fopts) in fm.borrow().iter() {
-        let (Some(Value::Map(spec)), Value::Map(om)) = (spec_map(&getp(&fspecs, name)), fopts) else {
-            continue;
-        };
-        if spec.borrow().contains_key("`$OPEN`") {
-            continue;
-        }
-        let stray: Vec<String> = om.borrow().keys()
-            .filter(|k| !spec.borrow().contains_key(k))
-            .cloned()
-            .collect();
-        if !stray.is_empty() {
-            return Some(format!("Unexpected keys at field feature.{}: {}", name, stray.join(", ")));
-        }
-    }
-    None
-}
-
-fn spec_map(spec: &Value) -> Option<Value> {
-    match spec {
-        Value::Map(_) => Some(spec.clone()),
-        Value::List(alts) => {
-            let alts = alts.borrow();
-            let from = match alts.first() {
-                Some(Value::Str(s)) if "`$NOF`" == s.as_str() => 2,
-                _ => 0,
-            };
-            alts.iter().skip(from).find(|a| matches!(a, Value::Map(_))).cloned()
-        }
-        _ => None,
-    }
 }
 
 // The model's options for a feature sit beneath the caller's, key by key: a

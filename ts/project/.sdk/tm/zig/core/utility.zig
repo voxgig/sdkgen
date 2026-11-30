@@ -729,50 +729,6 @@ fn mo_plain(val: Value, name: ?[]const u8) Value {
 // settings and seeded records, never a credential, so none is scanned, and
 // nor are rbac's rules, keyed by entity and operation names. The raw scan
 // still sees the feature list form, whose entries each carry `name`.
-// Before validate: the struct's refusal prints a rejected map abridged, so a
-// misspelled key in a feature block with many defaults would go unnamed.
-fn mo_stray_keys(opts: Value, optspec: Value) ?[]const u8 {
-    const fspecs = h.getp(optspec, "feature");
-    const fmap = h.getp(opts, "feature");
-    if (fmap != .object or fspecs != .object) return null;
-    var it = fmap.object.iterator();
-    while (it.next()) |kv| {
-        const name = kv.key_ptr.*;
-        const block = kv.value_ptr.*;
-        if (block != .object) continue;
-        const spec = mo_spec_map(h.getp(fspecs, name)) orelse continue;
-        if (spec.object.get("`$OPEN`") != null) continue;
-        var stray: std.ArrayList([]const u8) = .empty;
-        var bit = block.object.iterator();
-        while (bit.next()) |bk| {
-            if (spec.object.get(bk.key_ptr.*) == null) stray.append(h.A(), bk.key_ptr.*) catch {};
-        }
-        if (stray.items.len > 0) {
-            const keys = std.mem.join(h.A(), ", ", stray.items) catch return null;
-            return std.fmt.allocPrint(h.A(), "Unexpected keys at field feature.{s}: {s}", .{ name, keys }) catch null;
-        }
-    }
-    return null;
-}
-
-// The map alternative of a spec: the map itself, or the first map after an
-// alternation's `$NOF` head and its count.
-fn mo_spec_map(spec: Value) ?Value {
-    switch (spec) {
-        .object => return spec,
-        .array => {
-            const items = spec.array.data.items;
-            const from: usize = if (items.len > 0 and items[0] == .string and std.mem.eql(u8, items[0].string, "`$NOF`")) 2 else 0;
-            var i = from;
-            while (i < items.len) : (i += 1) {
-                if (items[i] == .object) return items[i];
-            }
-            return null;
-        },
-        else => return null,
-    }
-}
-
 fn mo_without(opts: Value, keys: []const []const u8) Value {
     const out = h.omap();
     if (opts != .object) return out;
@@ -905,9 +861,6 @@ pub fn make_options_util(ctx: *Context) E!Value {
     // so without this one client's options (headers, server, ...) are written
     // into the shared config and inherited by every client built after it.
     const merged = vs.merge(h.A(), h.ja(&.{ h.omap(), h.clone(cfgopts), opts }), vs.MAXDEPTH) catch opts;
-    if (mo_stray_keys(merged, optspec)) |msg| {
-        return ctx.fail("options_invalid", clean_string(clean_view(cleancfg), msg));
-    }
     const vres = vs.validate(h.A(), merged, optspec) catch null;
     if (vres) |vr| {
         if (vr.err) |msg| {
