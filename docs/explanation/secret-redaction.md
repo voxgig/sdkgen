@@ -144,10 +144,22 @@ The `debug` feature's `redact` option adds header names on top of
 - A Rust hook that panics is not caught. The process's panic hook prints
   the message where the panic happens, before any code could clean it, so
   a hook must not panic with a credential in its message.
-- Raw values are visible in a debugger, and to a tool that annotates an
-  exception where it is thrown. PHP's Xdebug, in develop mode, writes the
-  arguments of every stack frame onto the exception after the SDK has
-  cleaned it. The PHP sweep removes that annotation before it searches.
+- `clean` governs what the SDK emits, and a reader of the process's memory
+  is outside its scope. A debugger, a heap snapshot or a core dump finds
+  the credential wherever the SDK holds it: in the options, in the
+  registry that masks it, in the `secrets` feature and in each request
+  built from it, beside the copies the language runtime makes of its own.
+  Against that reader, keep the credential short-lived or keep it out of
+  the process. The `secrets` feature can exchange a refresh token for
+  short-lived access tokens, so an access token read from memory is worth
+  its remaining lifetime, though the refresh token stays held for the life
+  of the client. A broker that replaces the key with a placeholder keeps
+  the credential out of the process altogether, and the SDK then holds
+  none to read.
+- Raw values are also visible to a tool that annotates an exception where
+  it is thrown. PHP's Xdebug, in develop mode, writes the arguments of
+  every stack frame onto the exception after the SDK has cleaned it. The
+  PHP sweep removes that annotation before it searches.
 
 ## The proof
 
