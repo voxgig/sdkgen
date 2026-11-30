@@ -131,7 +131,7 @@ The credential comes from the environment, under a name derived from the
 API's slug, \`${slug}\`: \`${secretname}\`, read as the \`${env}_APIKEY\`
 environment variable this README already documents. To pin a name
 instead, set \`secret\` on the instance block. This SDK's station library
-has no [sekreto](https://github.com/voxgig/sekreto) port, so it reads the
+does not use [sekreto](https://github.com/voxgig/sekreto): it reads the
 environment alone, and a profile that names any other store gets a
 warning event at \`open()\`. The key stays out of \`options()\` and
 \`prepare()\` output; \`station.tap(...)\` shows live traffic.
@@ -150,11 +150,11 @@ unchanged. A tagged instance derives its own: \`${slug}$test\` →
 a separate credentialed use of the API, and its env var is derivable from
 the name you chose. To pin a name instead, set \`secret\` on the instance
 block, or at the api level for several instances sharing one key. This
-SDK's station library has no [sekreto](https://github.com/voxgig/sekreto)
-port, so it reads the environment alone, and a profile that names any
-other store gets a warning event at \`open()\`. The key stays out of
-\`options()\` and \`prepare()\` output; \`station.tap(...)\` shows live
-traffic.
+SDK's station library does not use
+[sekreto](https://github.com/voxgig/sekreto): it reads the environment
+alone, and a profile that names any other store gets a warning event at
+\`open()\`. The key stays out of \`options()\` and \`prepare()\` output;
+\`station.tap(...)\` shows live traffic.
 
 `;
     }

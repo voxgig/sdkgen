@@ -85,8 +85,8 @@ Swift SDK binds through its constructor, and `station.options()` names
 the instance, a tagged one included. The Lua, Elixir, and Dart libraries
 have no tagged instances either: an SDK there binds through `connect()`
 or its own constructor, one client per API. The station libraries for C,
-C++, Swift, Lua, Elixir, and Dart read secrets from the environment
-alone, without sekreto. The copy a C SDK carries also looks up no
+C++, Swift, Lua, Elixir, and Dart do not use sekreto: they read secrets
+from the environment alone. The copy a C SDK carries also looks up no
 `station.json`: the application passes the file's text to `open()`.
 There is no station library for Clojure, Scala, Zig, OCaml, Haskell, or
 Lean, so an SDK in one of those has nothing to bind to, and its README

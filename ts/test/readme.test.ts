@@ -362,7 +362,9 @@ describe('ReadmeStation', () => {
       strictEqual(/\$test|as: 'test'/.test(out), tagged, name + ': a tagged instance')
       strictEqual(/one\s+client binds per API/.test(out), !tagged, name + ': one client per API')
       strictEqual(/documentation covers the stores/.test(out), !env, name + ': the secret stores')
-      strictEqual(/reads the\s+environment alone/.test(out), env, name + ': env-only secrets')
+      strictEqual(/reads the\s+environment\s+alone/.test(out), env, name + ': env-only secrets')
+      strictEqual(/does not use\s+\[sekreto\]/.test(out), env, name + ': no sekreto behind the secrets')
+      ok(!/has no\s+\[sekreto\]/.test(out), name + ': reads as if sekreto had no port for it')
       strictEqual(/reads and validates `station\.json`/.test(out), frontdoor && !nofile,
         name + ': open() reads the file')
       strictEqual(/looks up\s+no file/.test(out), nofile, name + ': the config passed in code')
@@ -379,7 +381,8 @@ describe('ReadmeStation', () => {
     }
     const dart = await render('dart')
     match(dart, /has no declarative front door/)
-    match(dart, /reads the\s+environment alone/)
+    match(dart, /reads the\s+environment\s+alone/)
+    match(dart, /does not use\s+\[sekreto\]/)
     ok(!/client = station\.sdk\(|\$test/.test(dart), dart)
     for (const name of ['haskell', 'lean']) {
       strictEqual(await render(name), '', name + ': a station section with no station port')
