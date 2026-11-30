@@ -1,5 +1,5 @@
 
-import { ReadmeAgentSetup } from './ReadmeAgentSetup'
+import { ReadmeAgentSetup, hasDirect, titles } from './ReadmeAgentSetup'
 import { each, names, Content, File } from 'jostraca'
 import { cmp } from '../helpers/component'
 
@@ -568,7 +568,10 @@ const ReadmeTopOtherLanguages = cmp(function ReadmeTopOtherLanguages(props: any)
 })
 
 
-const ReadmeTopDirect = cmp(function ReadmeTopDirect() {
+const ReadmeTopDirect = cmp(function ReadmeTopDirect(props: any) {
+  const { ctx$, sdkTargets } = props.s
+  const directless = sdkTargets.filter((t: any) => !hasDirect(ctx$.model, t.name))
+
   Content(`## Direct and prepare
 
 For endpoints the entity model doesn't cover, use the low-level methods:
@@ -578,7 +581,10 @@ For endpoints the entity model doesn't cover, use the low-level methods:
 
 Both accept a map with \`path\`, \`method\`, \`params\`, \`query\`,
 \`headers\`, and \`body\`. See the [How-to guides](#how-to-guides) below.
-
+${0 < directless.length ? `
+The ${titles(directless)} SDK${1 === directless.length ? ' has' : 's have'} neither: every call there is
+an entity operation.
+` : ''}
 `)
 })
 
@@ -928,5 +934,6 @@ const ReadmeTop = cmp(function ReadmeTop(props: any) {
 
 
 export {
-  ReadmeTop
+  ReadmeTop,
+  ReadmeTopDirect,
 }

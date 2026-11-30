@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.ReadmeTop = void 0;
+exports.ReadmeTopDirect = exports.ReadmeTop = void 0;
 const ReadmeAgentSetup_1 = require("./ReadmeAgentSetup");
 const jostraca_1 = require("jostraca");
 const component_1 = require("../helpers/component");
@@ -490,7 +490,9 @@ const ReadmeTopOtherLanguages = (0, component_1.cmp)(function ReadmeTopOtherLang
         });
     }
 });
-const ReadmeTopDirect = (0, component_1.cmp)(function ReadmeTopDirect() {
+const ReadmeTopDirect = (0, component_1.cmp)(function ReadmeTopDirect(props) {
+    const { ctx$, sdkTargets } = props.s;
+    const directless = sdkTargets.filter((t) => !(0, ReadmeAgentSetup_1.hasDirect)(ctx$.model, t.name));
     (0, jostraca_1.Content)(`## Direct and prepare
 
 For endpoints the entity model doesn't cover, use the low-level methods:
@@ -500,9 +502,13 @@ For endpoints the entity model doesn't cover, use the low-level methods:
 
 Both accept a map with \`path\`, \`method\`, \`params\`, \`query\`,
 \`headers\`, and \`body\`. See the [How-to guides](#how-to-guides) below.
-
+${0 < directless.length ? `
+The ${(0, ReadmeAgentSetup_1.titles)(directless)} SDK${1 === directless.length ? ' has' : 's have'} neither: every call there is
+an entity operation.
+` : ''}
 `);
 });
+exports.ReadmeTopDirect = ReadmeTopDirect;
 const ReadmeTopHowtoGuides = (0, component_1.cmp)(function ReadmeTopHowtoGuides(props) {
     const { ctx$, sdkTargets } = props.s;
     (0, jostraca_1.Content)(`## How-to guides

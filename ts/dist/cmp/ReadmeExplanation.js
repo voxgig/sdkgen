@@ -12,6 +12,7 @@ const opExample_1 = require("../helpers/opExample");
 const naming_1 = require("../helpers/naming");
 const exampleCall_1 = require("../helpers/exampleCall");
 const packageMeta_1 = require("../helpers/packageMeta");
+const ReadmeAgentSetup_1 = require("./ReadmeAgentSetup");
 function cap(s) {
     return s.charAt(0).toUpperCase() + s.slice(1);
 }
@@ -519,14 +520,19 @@ were added in.
             eName, eLower, arg: stateArg, matchIdF, idLit,
         }));
     }
-    (0, jostraca_1.Content)(`### Direct vs entity access
+    const direct = (0, ReadmeAgentSetup_1.hasDirect)(model, target.name);
+    (0, jostraca_1.Content)(`### ${direct ? 'Direct vs entity access' : 'Entity access'}
 
 The entity interface handles URL construction, parameter placement,
 and response parsing automatically. Use it for the operations each
 entity declares.
 
 `);
-    (0, jostraca_1.Content)(lang.direct);
+    (0, jostraca_1.Content)(direct ? lang.direct : `This SDK has no \`direct\` or \`prepare\` method: every call is an
+entity operation, so a route that no entity declares is out of its
+reach.
+
+`);
 });
 exports.ReadmeExplanation = ReadmeExplanation;
 //# sourceMappingURL=ReadmeExplanation.js.map

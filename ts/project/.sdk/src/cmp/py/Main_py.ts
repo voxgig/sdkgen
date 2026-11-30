@@ -7,6 +7,7 @@ import {
   entityClassName, entityCollection,
   inactiveFeatureExcludes,
   pluginExcludes,
+  stationLibrary,
   targetFeatures,
   TEST_CONTROL_EXCLUDE,
   TargetLicense,
@@ -131,6 +132,19 @@ if TYPE_CHECKING:
       each(entity, (ent: any) => {
         Content(`    from ${model.const.Name.toLowerCase()}_sdk.entity.${ent.name}_entity import ${entityClassName(ent, entityCollection(model))}
 `)
+      })
+    }
+
+    const stationPkg = stationLibrary(model, target.name)
+    if (null != stationPkg) {
+      Fragment({
+        from: Path.normalize(__dirname + '/../../../src/cmp/py/fragment/MainStation.fragment.py'),
+        replace: {
+          ...props.ctx$.stdrep,
+          // The dependency names a distribution; its module spells the hyphens
+          // as underscores.
+          "'STATIONPKG'": JSON.stringify(stationPkg.replace(/-/g, '_')),
+        }
       })
     }
   })

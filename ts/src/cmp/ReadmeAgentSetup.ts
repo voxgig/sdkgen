@@ -16,6 +16,10 @@ import { seriesList, wrapText } from '../helpers/text'
 // entity layer, so there is no instance to return.
 const VALUE_RESULT_ORIGINS = ['lean']
 
+// Targets whose client has no direct or prepare method: every lean call is an
+// entity operation.
+const DIRECTLESS_ORIGINS = ['lean']
+
 
 // Each target's test-mode constructor, as its README's test mode section writes it.
 const TEST_CLIENT: Record<string, (Name: string) => string> = {
@@ -72,10 +76,20 @@ function returnsEntity(model: any, name: string): boolean {
 }
 
 
+function hasDirect(model: any, name: string): boolean {
+  return !DIRECTLESS_ORIGINS.includes(originName(model, name))
+}
+
+
 // Whether an active entity carries an operation a test can call.
 function hasEntityOp(model: any): boolean {
   const entity = getModelPath(model, `main.${KIT}.entity`) || {}
   return each(entity).some((e: any) => e && e.active !== false && 0 < entityOps(e).length)
+}
+
+
+function titles(targets: any[]): string {
+  return seriesList(targets.map((t: any) => String(fact(t, 'title'))))
 }
 
 
@@ -120,11 +134,18 @@ function agentPrompt(model: any, targets: any[]): string {
     : 'Then show me how to build the live client.'
   const first = 'Write one test that builds the test client, which answers from an ' +
     'in-memory mock with no network or credentials, '
+  const directless = targets.filter((t: any) => !hasDirect(model, t.name))
   const test = hasEntityOp(model)
     ? first + 'calls one entity operation and checks the result. ' +
       resultSentence(model, targets) + ' Run the test until it passes.'
-    : first + "calls one route through the client's direct method and checks the result. " +
-      'Run the test until it passes.'
+    : directless.length === targets.length
+      ? first + 'and checks that it is constructed: with no entity operation and no direct ' +
+        'method, the SDK has no route to call. Run the test until it passes.'
+      : first + "calls one route through the client's direct method and checks the result. " +
+        (0 < directless.length ? 'In ' + titles(directless) + ', which ' +
+          (1 === directless.length ? 'has' : 'have') + ' no direct method, ' +
+          'the test checks only that the client is constructed. ' : '') +
+        'Run the test until it passes.'
   return `\`\`\`text
 ${lines.join('\n')}
 ${wrapText(test)}
@@ -153,7 +174,9 @@ ${agentPrompt(model, targets)}
 export {
   ReadmeAgentSetup,
   agentPrompt,
+  hasDirect,
   hasEntityOp,
   returnsEntity,
   setupItems,
+  titles,
 }

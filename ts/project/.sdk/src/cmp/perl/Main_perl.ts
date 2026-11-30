@@ -109,6 +109,17 @@ const Main = cmp(async function Main(props: any) {
             MainEntity(entprops)
           })
         })
+
+      // The station feature carries the perl station library in its own
+      // source rather than naming a dependency, so the feature is the gate.
+      if (null != (feature as any).station) {
+        Fragment({
+          from: Path.normalize(__dirname + '/../../../src/cmp/perl/fragment/MainStation.fragment.pm'),
+          replace: {
+            ...props.ctx$.stdrep,
+          }
+        })
+      }
     })
   })
 
