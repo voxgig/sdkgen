@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/struct 0.2.0 (c/src/utility.c)
-// Source: https://github.com/voxgig/struct @ f92879818ed0ae05c9da5e5af734e9f4892ffb6a  [tag: sdk-20261127-1940-0]
+// VENDORED: @voxgig/struct 0.2.1 (c/src/utility.c)
+// Source: https://github.com/voxgig/struct @ 35235a3fca3a6d54b9db0df98366ac0ac33cf1ed  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 /* Copyright (c) 2025-2026 Voxgig Ltd. MIT LICENSE.
  *
@@ -936,7 +936,7 @@ static void stringify_inner(voxgig_value* v, char** buf, size_t* len, size_t* ca
     return;
   }
   if (voxgig_is_func(v)) {
-    sb_append_str(buf, len, cap, "null");
+    sb_append_str(buf, len, cap, "\"<function>\"");
     return;
   }
   sb_append_str(buf, len, cap, "null");

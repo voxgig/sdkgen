@@ -908,7 +908,7 @@ fn raw_exchange_fetch(ctx: *Context, url: []const u8, method_name: []const u8, b
         .{ .name = "content-type", .value = "application/json" },
     };
 
-    const result = sekplugins.httpjson.fetchjson(h.A(), h.IO(), method, url, &headers, body) catch
+    const result = sekplugins.httpjson.fetchjson(h.A(), h.IO(), method, url, &headers, body, null) catch
         return ctx.fail(ERRCODE, "secrets: out of memory");
 
     return switch (result) {

@@ -1,5 +1,5 @@
 // VENDORED: @voxgig/struct 0.2.0 (swift/Sources/VoxgigStruct/Constants.swift)
-// Source: https://github.com/voxgig/struct @ f92879818ed0ae05c9da5e5af734e9f4892ffb6a  [tag: sdk-20261127-1940-0]
+// Source: https://github.com/voxgig/struct @ 35235a3fca3a6d54b9db0df98366ac0ac33cf1ed  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // Constants — mirror typescript/src/StructUtility.ts. Kept in canonical
 // SCREAMING_SNAKE so cross-port grepping is easy.

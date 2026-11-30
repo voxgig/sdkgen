@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (zig/plugins/httpjson.zig)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (zig/plugins/httpjson.zig)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 //! One JSON round-trip, for the plugins that talk to a vault over HTTP -
 //! and the small helpers every plugin shares: address trimming, the
@@ -232,7 +232,14 @@ pub fn fetchjson(
     url: []const u8,
     headers: []const Header,
     body: ?[]const u8,
+    refuse: ?sekreto.Refuse,
 ) Allocator.Error!Result {
+    if (refuse) |asked| {
+        if (try asked.ask(asked.ctx, alloc, @tagName(method), url)) |message| {
+            return .{ .err = message };
+        }
+    }
+
     var client: std.http.Client = .{ .allocator = alloc, .io = io };
     defer client.deinit();
 

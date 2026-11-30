@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (c/plugins/httpjson.c)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (c/plugins/httpjson.c)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 /* Just enough HTTP to ask a vault for a secret: the shared HTTP-JSON
  * helper every store above it is written against.
@@ -553,13 +553,21 @@ sek_err sek_http(sek_pool *pool, const char *method, const char *url, const sek_
 }
 
 sek_err sek_fetchjson(sek_pool *pool, const char *method, const char *url, const sek_map *headers,
-                      const char *body, sek_answer *out) {
+                      const char *body, const sek_refuse *refuse, sek_answer *out) {
   sek_response res;
-  sek_err err = sek_http(pool, method, url, headers, body, &res);
+  sek_err err;
 
   out->status = 0;
   out->body = NULL;
 
+  if (NULL != refuse && NULL != refuse->fn) {
+    err = refuse->fn(refuse->ctx, pool, method, url);
+    if (NULL != err) {
+      return err;
+    }
+  }
+
+  err = sek_http(pool, method, url, headers, body, &res);
   if (NULL != err) {
     return err;
   }

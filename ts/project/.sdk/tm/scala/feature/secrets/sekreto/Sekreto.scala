@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (scala/src/Sekreto.scala)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (scala/src/Sekreto.scala)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // sekreto: one interface for secrets, wherever they live.
 //
@@ -259,6 +259,8 @@ class Sekreto(
     plugins: List[Definition] = List.empty,
     names: List[Option[String]] = List.empty,
     docache: Boolean = true,
+    /** Asked before every HTTP request a plugin sends; handed to every provider built from a spec. */
+    refuse: Option[Refuse] = None,
 ):
 
   /** The definitions this Sekreto can build: the built-ins first, then what
@@ -333,7 +335,7 @@ class Sekreto(
 
     // plugin's own auto-tagging: the lowest unused positive integer,
     // assigned by the host, so nothing here counts instances.
-    val declaration = Map("options" -> optionsof(spec)) ++
+    val declaration = Map("options" -> optionsof(if refuse.isEmpty then spec else spec.copy(refuse = refuse))) ++
       (if taken then Map("tag" -> VStr("?")) else Map.empty)
 
     // `load` runs the definition's `define`, which builds the provider from
@@ -470,4 +472,5 @@ def sekreto(
     specs: List[ProviderSpec],
     plugins: List[Definition] = List.empty,
     cache: Boolean = true,
-): Sekreto = Sekreto(providers = specs, plugins = plugins, docache = cache)
+    refuse: Option[Refuse] = None,
+): Sekreto = Sekreto(providers = specs, plugins = plugins, docache = cache, refuse = refuse)

@@ -1,5 +1,5 @@
 // VENDORED: @voxgig/sekreto 0.1.0 (rust/plugins/hashicorp/src/lib.rs)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 //! The HashiCorp Vault provider, as a voxgig/plugin definition.
 //!
@@ -14,7 +14,9 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use crate::feature::secrets::plugin::catalog::Definition;
-use crate::feature::secrets::sekreto::{checkaddr, providerplugin, vaultref, Answer, AuthSpec, Provider, SekretoError};
+use crate::feature::secrets::sekreto::{
+    checkaddr, providerplugin, vaultref, Answer, AuthSpec, Provider, Refuse, SekretoError,
+};
 use super::httpjson::json::{self, Json};
 use super::httpjson::{
     expiryseconds, fetchjson, headerrefs, renewdue, renewtime, textat, trimslash,
@@ -34,6 +36,7 @@ pub struct HashicorpProvider {
     // process must not keep presenting a token the vault already expired.
     livetoken: RefCell<Option<String>>,
     renewat: RefCell<Option<Instant>>,
+    pub refuse: Option<Refuse>,
 }
 
 impl HashicorpProvider {
@@ -112,6 +115,7 @@ impl HashicorpProvider {
             &url,
             &headerrefs(&headers),
             Some(&json::stringify(&body)),
+            self.refuse.as_ref(),
         )?;
 
         let got = textat(&response.body, &["auth", "client_token"]).unwrap_or_default();
@@ -155,7 +159,7 @@ impl Provider for HashicorpProvider {
         let mut headers = self.baseheaders();
         headers.push(("X-Vault-Token".to_string(), livetoken));
 
-        let response = fetchjson("GET", &url, &headerrefs(&headers), None)?;
+        let response = fetchjson("GET", &url, &headerrefs(&headers), None, self.refuse.as_ref())?;
 
         if 404 == response.status {
             return Ok(None);
@@ -198,6 +202,7 @@ pub fn plugin() -> Definition {
         }
 
         Ok(Rc::new(HashicorpProvider {
+            refuse: spec.refuse.clone(),
             addr: spec.addr.clone(),
             token: spec.token.clone(),
             mount: if spec.mount.is_empty() {

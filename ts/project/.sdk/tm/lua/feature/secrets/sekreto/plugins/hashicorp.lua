@@ -1,5 +1,5 @@
--- VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (lua/src/sekreto/plugins/hashicorp.lua)
--- Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+-- VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (lua/src/sekreto/plugins/hashicorp.lua)
+-- Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 -- License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 -- The hashicorp plugin: HashiCorp Vault, over HTTPS. Needs a socket, so
 -- it is not a built-in kind - a chain that never names it never requires
@@ -42,7 +42,7 @@ local M = {}
 --- auth (the pod's service-account JWT, from its conventional path) or
 --- AppRole. A failed login is an error, never a miss - it means this
 --- store could not answer at all.
-local function hashicorp(useaddr, token, mount, kv, vaultnamespace, auth)
+local function hashicorp(useaddr, token, mount, kv, vaultnamespace, auth, refuse)
   local address = useaddr or ''
   local usemount = nonempty(mount) and mount or 'secret'
   local usekv = kv or 2
@@ -96,7 +96,7 @@ local function hashicorp(useaddr, token, mount, kv, vaultnamespace, auth)
       fail('sekreto: hashicorp: unknown auth method: ' .. tostring(auth.method))
     end
 
-    local res = fetchjson('POST', url, baseheaders(), json.stringify(body))
+    local res = fetchjson('POST', url, baseheaders(), json.stringify(body), refuse)
     local got = json.text(json.dig(res.body, 'auth', 'client_token'))
 
     if 200 ~= res.status or nil == got or '' == got then
@@ -124,7 +124,7 @@ local function hashicorp(useaddr, token, mount, kv, vaultnamespace, auth)
       local headers = baseheaders()
       headers[#headers + 1] = { 'X-Vault-Token', livetoken or '' }
 
-      local res = fetchjson('GET', url, headers)
+      local res = fetchjson('GET', url, headers, nil, refuse)
 
       if 404 == res.status then
         return nil
@@ -148,7 +148,7 @@ end
 --- The kind, as a voxgig/plugin definition.
 M.hashicorp = providerplugin('hashicorp', function(spec)
   return hashicorp(spec.addr, spec.token, spec.mount, spec.kv,
-    spec.vaultnamespace, spec.auth)
+    spec.vaultnamespace, spec.auth, spec.refuse)
 end)
 
 return M

@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto 0.2.0 (javascript/plugins/onepassword.js)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// VENDORED: @voxgig/sekreto 0.2.1 (javascript/plugins/onepassword.js)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 /* Copyright (c) 2025 Voxgig Ltd, MIT License */
 
@@ -32,7 +32,7 @@ function onepasswordprovider(options) {
       throw new SekretoError('sekreto: onepassword: no vault')
     }
 
-    const res = await fetchjson('GET', addr + '/v1/vaults', auth())
+    const res = await fetchjson('GET', addr + '/v1/vaults', auth(), undefined, opts.refuse)
 
     if (200 !== res.status || !Array.isArray(res.body)) {
       throw new SekretoError('sekreto: onepassword error: ' + res.status + ': listing vaults')
@@ -66,6 +66,8 @@ function onepasswordprovider(options) {
         'GET',
         addr + '/v1/vaults/' + vaultid + '/items?filter=' + filter,
         auth(),
+        undefined,
+        opts.refuse,
       )
 
       if (200 !== found.status || !Array.isArray(found.body)) {
@@ -80,6 +82,8 @@ function onepasswordprovider(options) {
         'GET',
         addr + '/v1/vaults/' + vaultid + '/items/' + found.body[0].id,
         auth(),
+        undefined,
+        opts.refuse,
       )
 
       if (200 !== item.status) {

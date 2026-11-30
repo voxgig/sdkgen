@@ -1,5 +1,5 @@
-(* VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (ocaml/plugins/azuresecrets.ml) *)
-(* Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0] *)
+(* VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (ocaml/plugins/azuresecrets.ml) *)
+(* Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0] *)
 (* License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream. *)
 (* The `azuresecrets` provider kind, as a voxgig/plugin definition.
 
@@ -26,7 +26,7 @@ let azureresource = "https://vault.azure.net"
    design and carries no credential; the login and vault addresses are
    `checkaddr`-guarded. IMDS answers `expires_in` as a STRING, which is why
    `renewtime` accepts one. *)
-let azuresecrets_provider (vault : string) (token : string) (tenant : string) (clientid : string)
+let azuresecrets_provider ?refuse (vault : string) (token : string) (tenant : string) (clientid : string)
     (clientsecret : string) (loginaddr : string) (imdsaddr : string) (apiversion : string) :
     provider =
   let livetoken = ref None in
@@ -46,7 +46,7 @@ let azuresecrets_provider (vault : string) (token : string) (tenant : string) (c
       in
 
       let res =
-        fetchjson
+        fetchjson ?refuse
           ~headers:[ ("content-type", "application/x-www-form-urlencoded") ]
           ~body:form "POST" url
       in
@@ -65,7 +65,7 @@ let azuresecrets_provider (vault : string) (token : string) (tenant : string) (c
         ^ Sigv4.uriescape azureresource
       in
 
-      let res = fetchjson ~headers:[ ("Metadata", "true") ] "GET" url in
+      let res = fetchjson ?refuse ~headers:[ ("Metadata", "true") ] "GET" url in
       let got = digtext res.jbody [ "access_token" ] in
 
       if 200 <> res.status || not (isset got) then
@@ -98,7 +98,7 @@ let azuresecrets_provider (vault : string) (token : string) (tenant : string) (c
         in
 
         let res =
-          fetchjson
+          fetchjson ?refuse
             ~headers:[ ("authorization", "Bearer " ^ Option.value ~default:"" !livetoken) ]
             "GET" url
         in
@@ -112,5 +112,5 @@ let azuresecrets_provider (vault : string) (token : string) (tenant : string) (c
 
 let plugin () : Defs.definition =
   providerplugin "azuresecrets" (fun spec ->
-      azuresecrets_provider spec.vault spec.token spec.tenant spec.clientid spec.clientsecret
+      azuresecrets_provider ?refuse:spec.refuse spec.vault spec.token spec.tenant spec.clientid spec.clientsecret
         spec.loginaddr spec.imdsaddr spec.apiversion)

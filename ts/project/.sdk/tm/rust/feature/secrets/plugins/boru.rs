@@ -1,5 +1,5 @@
 // VENDORED: @voxgig/sekreto 0.1.0 (rust/plugins/boru/src/lib.rs)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 //! The boru vault provider, as a voxgig/plugin definition.
 //!
@@ -10,7 +10,7 @@ use std::process::Command;
 use std::rc::Rc;
 
 use crate::feature::secrets::plugin::catalog::Definition;
-use crate::feature::secrets::sekreto::{checkaddr, checkname, providerplugin, Answer, Provider, SekretoError};
+use crate::feature::secrets::sekreto::{checkaddr, checkname, providerplugin, Answer, Provider, Refuse, SekretoError};
 use super::httpjson::{fetchjson, textat, trimslash};
 
 pub struct BoruProvider {
@@ -21,6 +21,7 @@ pub struct BoruProvider {
     pub addr: String,
     pub token: String,
     pub mount: String,
+    pub refuse: Option<Refuse>,
 }
 
 impl Provider for BoruProvider {
@@ -47,6 +48,7 @@ impl Provider for BoruProvider {
                 &url,
                 &[("X-Vault-Token", self.token.as_str())],
                 None,
+                self.refuse.as_ref(),
             )?;
 
             if 404 == response.status {
@@ -131,6 +133,7 @@ fn borumiss(why: &str) -> bool {
 pub fn plugin() -> Definition {
     providerplugin("boru", |spec| {
         Ok(Rc::new(BoruProvider {
+            refuse: spec.refuse.clone(),
             command: if spec.command.is_empty() {
                 "boru".to_string()
             } else {

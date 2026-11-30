@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (cpp/src/Sekreto.cpp)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (cpp/src/Sekreto.cpp)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 #include "Sekreto.hpp"
 
@@ -345,7 +345,7 @@ std::string unknownkind(const std::string& kind, const plugin::Catalog& catalog)
 }  // namespace
 
 Sekreto::Sekreto(const SekretoOptions& options)
-    : catalog_(plugin::makecatalog()), docache_(options.cache) {
+    : catalog_(plugin::makecatalog()), docache_(options.cache), refuse_(options.refuse) {
   // Built-ins first, then the plugins, into one catalog: a plugin that
   // names a built-in kind replaces it, which is how a host substitutes an
   // implementation and never an accident, because the four names are
@@ -425,6 +425,7 @@ Sekreto::Entry Sekreto::declare(const ProviderSpec& spec) {
     // `load` runs the definition's `define`, which builds the provider from
     // the spec; `activate` takes the instance live. Nothing is contacted by
     // either: a provider opens nothing until its first lookup.
+    RefuseScope scope(refuse_ ? refuse_ : spec.refuse);
     host_->load(ref, declaration);
     host_->activate(ref);
   } catch (const plugin::PluginError& err) {
@@ -601,11 +602,13 @@ Json Sekreto::tojson() const {
 }
 
 Sekreto makesekreto(const std::vector<ProviderSpec>& specs,
-                    const std::vector<Definition>& plugins, bool cache) {
+                    const std::vector<Definition>& plugins, bool cache,
+                    const Refuse& refuse) {
   SekretoOptions options;
   options.providers = specs;
   options.plugins = plugins;
   options.cache = cache;
+  options.refuse = refuse;
 
   return Sekreto(options);
 }

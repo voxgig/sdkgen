@@ -1,5 +1,5 @@
 -- VENDORED: @voxgig/struct 0.2.0 (lua/src/struct.lua)
--- Source: https://github.com/voxgig/struct @ f92879818ed0ae05c9da5e5af734e9f4892ffb6a  [tag: sdk-20261127-1940-0]
+-- Source: https://github.com/voxgig/struct @ 35235a3fca3a6d54b9db0df98366ac0ac33cf1ed  [tag: sdk-20261130-1801-0]
 -- License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 -- Copyright (c) 2025-2026 Voxgig Ltd. MIT LICENSE.
 
@@ -140,6 +140,7 @@ local S_OS = "["
 local S_SP = " "
 local S_CM = ","
 local S_VIZ = ": "
+local S_FUNCVIZ = "<function>"
 
 -- Types (bit flags)
 -- Using explicit bit positions to match TS implementation
@@ -1074,7 +1075,7 @@ stringify = function(val, maxlen, pretty)
       elseif obj_type == S_boolean then
         return tostring(obj)
       elseif obj_type == S_function then
-        return "null"
+        return S_FUNCVIZ
       elseif obj_type ~= "table" then
         return tostring(obj)
       end

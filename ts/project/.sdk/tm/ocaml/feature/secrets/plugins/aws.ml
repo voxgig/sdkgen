@@ -1,5 +1,5 @@
-(* VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (ocaml/plugins/aws.ml) *)
-(* Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0] *)
+(* VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (ocaml/plugins/aws.ml) *)
+(* Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0] *)
 (* License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream. *)
 (* The `awssecrets` and `awsparams` provider kinds, as voxgig/plugin
    definitions - and the SigV4 request signing they share.
@@ -43,7 +43,7 @@ let awsauthof (region : string) (keyid : string) (secret : string) (session : st
   { aregion = useregion; akeyid = usekeyid; asecret = usesecret; asession = usesession }
 
 (* One signed call to an AWS JSON-1.1 API. *)
-let awscall (region : string) (keyid : string) (secret : string) (session : string)
+let awscall ?refuse (region : string) (keyid : string) (secret : string) (session : string)
     (addr : string) (service : string) (target : string) (payload : string) : answer =
   let auth = awsauthof region keyid secret session in
 
@@ -77,7 +77,7 @@ let awscall (region : string) (keyid : string) (secret : string) (session : stri
       }
   in
 
-  fetchjson ~headers:(extras @ signed) ~body:payload "POST" url
+  fetchjson ?refuse ~headers:(extras @ signed) ~body:payload "POST" url
 
 (* Does this AWS error body name one of the not-found types? Those are a
    miss; every other failure is a store that could not answer. AWS sends
@@ -95,7 +95,7 @@ let awsmiss (body : Json.t option) (types : string list) : bool =
    SecretString - the AWS idiom of one JSON map per secret. A SecretString
    that is not JSON is the value itself, under the conventional field
    `value`. *)
-let awssecrets_provider (region : string) (keyid : string) (secret : string) (session : string)
+let awssecrets_provider ?refuse (region : string) (keyid : string) (secret : string) (session : string)
     (addr : string) : provider =
   {
     lookup =
@@ -103,7 +103,7 @@ let awssecrets_provider (region : string) (keyid : string) (secret : string) (se
         let ref_ = vaultref name in
 
         let res =
-          awscall region keyid secret session addr "secretsmanager"
+          awscall ?refuse region keyid secret session addr "secretsmanager"
             "secretsmanager.GetSecretValue"
             (Json.stringify (Json.obj [ ("SecretId", Json.str ref_.path) ]))
         in
@@ -141,7 +141,7 @@ let awssecrets_provider (region : string) (keyid : string) (secret : string) (se
    `db.pass.main` reads the parameter `/db/pass/main` (under an optional
    prefix path), decrypted. Parameter Store carries flat strings, so there
    is no field indirection. *)
-let awsparams_provider (region : string) (keyid : string) (secret : string) (session : string)
+let awsparams_provider ?refuse (region : string) (keyid : string) (secret : string) (session : string)
     (addr : string) (prefix : string) : provider =
   {
     lookup =
@@ -152,7 +152,7 @@ let awsparams_provider (region : string) (keyid : string) (secret : string) (ses
         in
 
         let res =
-          awscall region keyid secret session addr "ssm" "AmazonSSM.GetParameter"
+          awscall ?refuse region keyid secret session addr "ssm" "AmazonSSM.GetParameter"
             (Json.stringify payload)
         in
 
@@ -164,8 +164,8 @@ let awsparams_provider (region : string) (keyid : string) (secret : string) (ses
 
 let secretsplugin () : Defs.definition =
   providerplugin "awssecrets" (fun spec ->
-      awssecrets_provider spec.region spec.keyid spec.secret spec.session spec.addr)
+      awssecrets_provider ?refuse:spec.refuse spec.region spec.keyid spec.secret spec.session spec.addr)
 
 let paramsplugin () : Defs.definition =
   providerplugin "awsparams" (fun spec ->
-      awsparams_provider spec.region spec.keyid spec.secret spec.session spec.addr spec.prefix)
+      awsparams_provider ?refuse:spec.refuse spec.region spec.keyid spec.secret spec.session spec.addr spec.prefix)

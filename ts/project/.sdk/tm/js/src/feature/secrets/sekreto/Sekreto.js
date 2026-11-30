@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto 0.2.0 (javascript/src/Sekreto.js)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// VENDORED: @voxgig/sekreto 0.2.1 (javascript/src/Sekreto.js)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // sekreto: one interface for secrets, wherever they live.
 //
@@ -338,6 +338,10 @@ class Sekreto {
     )
     this.host = makehost({ catalog: this.catalog })
 
+    // Asked before every HTTP request a plugin sends; handed to every
+    // provider built from a spec.
+    this.refuse = opts.refuse
+
     this.entries = (opts.providers || []).map((entry) => {
       if (entry && 'function' === typeof entry.lookup) {
         return { store: storename(entry), ref: '', provider: entry }
@@ -387,7 +391,9 @@ class Sekreto {
       // from the spec; `activate` takes the instance live. Nothing is
       // contacted by either: a provider opens nothing until its first
       // lookup.
-      this.host.load(ref, { options: spec })
+      this.host.load(ref, {
+        options: null == this.refuse ? spec : { ...spec, refuse: this.refuse },
+      })
       this.host.activate(ref)
     } catch (err) {
       throw unwrap(err)

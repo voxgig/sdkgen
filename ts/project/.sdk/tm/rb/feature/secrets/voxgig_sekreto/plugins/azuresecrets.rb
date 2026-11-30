@@ -1,5 +1,5 @@
-# VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (ruby/lib/voxgig_sekreto/plugins/azuresecrets.rb)
-# Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+# VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (ruby/lib/voxgig_sekreto/plugins/azuresecrets.rb)
+# Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 # License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 # frozen_string_literal: true
 
@@ -54,7 +54,7 @@ module VoxgigSekreto
                '&scope=' + VoxgigSekreto.uriescape(RESOURCE + '/.default')
 
         status, body = VoxgigSekreto.fetchjson(
-          'POST', url, { 'content-type' => 'application/x-www-form-urlencoded' }, form
+          'POST', url, { 'content-type' => 'application/x-www-form-urlencoded' }, form, @opts['refuse']
         )
 
         got = body.is_a?(Hash) ? body['access_token'] : nil
@@ -70,7 +70,7 @@ module VoxgigSekreto
              '/metadata/identity/oauth2/token?api-version=2018-02-01&resource=' +
              VoxgigSekreto.uriescape(RESOURCE)
 
-      status, body = VoxgigSekreto.fetchjson('GET', imds, { 'Metadata' => 'true' })
+      status, body = VoxgigSekreto.fetchjson('GET', imds, { 'Metadata' => 'true' }, nil, @opts['refuse'])
 
       got = body.is_a?(Hash) ? body['access_token'] : nil
       unless 200 == status && VoxgigSekreto.given(got)
@@ -101,7 +101,8 @@ module VoxgigSekreto
             '?api-version=' + (@opts['apiversion'] || '7.4')
 
       status, body = VoxgigSekreto.fetchjson('GET', url,
-                                             { 'authorization' => 'Bearer ' + @livetoken })
+                                             { 'authorization' => 'Bearer ' + @livetoken }, nil,
+                                             @opts['refuse'])
 
       return nil if 404 == status
 
@@ -124,7 +125,7 @@ module VoxgigSekreto
     AZURESECRETS = VoxgigSekreto.providerplugin('azuresecrets', lambda { |spec|
       AzuresecretsProvider.new(spec.slice('vault', 'token', 'tenant', 'clientid',
                                           'clientsecret', 'loginaddr', 'imdsaddr',
-                                          'apiversion'))
+                                          'apiversion', 'refuse'))
     })
   end
 end

@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (go/plugins/aws/aws.go)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (go/plugins/aws/aws.go)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 package aws
 
@@ -62,7 +62,7 @@ func awsauth(region string, keyid string, secret string, session string) (*awscr
 
 func awscall(
 	region string, keyid string, secret string, session string, addr string,
-	service string, target string, payload string,
+	service string, target string, payload string, refuse sekreto.Refuse,
 ) (int, any, error) {
 	auth, err := awsauth(region, keyid, secret, session)
 	if nil != err {
@@ -108,7 +108,7 @@ func awscall(
 		headers[key] = value
 	}
 
-	return httpjson.Call(http.MethodPost, requrl, headers, payload)
+	return httpjson.Call(http.MethodPost, requrl, headers, payload, refuse)
 }
 
 // awsmiss reports whether this AWS error body names one of the not-found
@@ -132,6 +132,7 @@ type SecretsProvider struct {
 	Secret  string
 	Session string
 	Addr    string
+	Refuse  sekreto.Refuse
 }
 
 func (provider *SecretsProvider) Lookup(name string) (string, bool, error) {
@@ -146,7 +147,7 @@ func (provider *SecretsProvider) Lookup(name string) (string, bool, error) {
 
 	status, body, err := awscall(
 		provider.Region, provider.KeyID, provider.Secret, provider.Session, provider.Addr,
-		"secretsmanager", "secretsmanager.GetSecretValue", string(payload))
+		"secretsmanager", "secretsmanager.GetSecretValue", string(payload), provider.Refuse)
 	if nil != err {
 		return "", false, err
 	}
@@ -213,6 +214,7 @@ type ParamsProvider struct {
 	Session string
 	Addr    string
 	Prefix  string
+	Refuse  sekreto.Refuse
 }
 
 func (provider *ParamsProvider) Lookup(name string) (string, bool, error) {
@@ -228,7 +230,7 @@ func (provider *ParamsProvider) Lookup(name string) (string, bool, error) {
 
 	status, body, err := awscall(
 		provider.Region, provider.KeyID, provider.Secret, provider.Session, provider.Addr,
-		"ssm", "AmazonSSM.GetParameter", string(payload))
+		"ssm", "AmazonSSM.GetParameter", string(payload), provider.Refuse)
 	if nil != err {
 		return "", false, err
 	}
@@ -261,6 +263,7 @@ var Secrets = sekreto.ProviderPlugin("awssecrets", func(spec *sekreto.ProviderSp
 		Secret:  spec.Secret,
 		Session: spec.Session,
 		Addr:    spec.Addr,
+		Refuse:  spec.Refuse,
 	}, nil
 })
 
@@ -273,5 +276,6 @@ var Params = sekreto.ProviderPlugin("awsparams", func(spec *sekreto.ProviderSpec
 		Session: spec.Session,
 		Addr:    spec.Addr,
 		Prefix:  spec.Prefix,
+		Refuse:  spec.Refuse,
 	}, nil
 })

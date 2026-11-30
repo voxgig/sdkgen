@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (java/src/com/voxgig/sekreto/Support.java)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (java/src/com/voxgig/sekreto/Support.java)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // How a provider kind becomes a voxgig/plugin definition, and the few
 // helpers both halves of the split need.
@@ -83,6 +83,11 @@ public final class Support {
   }
 
   /** A spec field as text, or null when it is not there. */
+  /** A spec's `refuse`, or null when it holds none. */
+  public static Refuse refuse(Object value) {
+    return value instanceof Refuse ? (Refuse) value : null;
+  }
+
   public static String text(Object value) {
     return null == value ? null : String.valueOf(value);
   }

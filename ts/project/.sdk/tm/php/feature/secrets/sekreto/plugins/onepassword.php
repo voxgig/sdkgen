@@ -1,6 +1,6 @@
 <?php
-// VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (php/plugins/onepassword.php)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (php/plugins/onepassword.php)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 
 /**
@@ -54,7 +54,13 @@ class OnePasswordProvider implements Provider
             throw new SekretoError('sekreto: onepassword: no vault');
         }
 
-        [$status, $body] = fetchjson('GET', $addr . '/v1/vaults', $this->auth());
+        [$status, $body] = fetchjson(
+            'GET',
+            $addr . '/v1/vaults',
+            $this->auth(),
+            null,
+            $this->opts['refuse'] ?? null
+        );
 
         if (200 !== $status || !is_array($body)) {
             throw new SekretoError('sekreto: onepassword error: ' . $status . ': listing vaults');
@@ -89,7 +95,9 @@ class OnePasswordProvider implements Provider
         [$status, $found] = fetchjson(
             'GET',
             $addr . '/v1/vaults/' . $this->vaultid . '/items?filter=' . $filter,
-            $this->auth()
+            $this->auth(),
+            null,
+            $this->opts['refuse'] ?? null
         );
 
         if (200 !== $status || !is_array($found)) {
@@ -105,7 +113,9 @@ class OnePasswordProvider implements Provider
         [$status, $item] = fetchjson(
             'GET',
             $addr . '/v1/vaults/' . $this->vaultid . '/items/' . $found[0]['id'],
-            $this->auth()
+            $this->auth(),
+            null,
+            $this->opts['refuse'] ?? null
         );
 
         if (200 !== $status) {

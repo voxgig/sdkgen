@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (java/plugins/com/voxgig/sekreto/plugins/Httpjson.java)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (java/plugins/com/voxgig/sekreto/plugins/Httpjson.java)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // One JSON round-trip, shared by every plugin that speaks HTTP - and by
 // nothing in the core. A chain of built-ins never links this file, which
@@ -11,6 +11,7 @@
 package JAVAPACKAGE.feature.secrets.sekreto.plugins;
 
 import JAVAPACKAGE.feature.secrets.sekreto.Json;
+import JAVAPACKAGE.feature.secrets.sekreto.Refuse;
 import JAVAPACKAGE.feature.secrets.sekreto.Sekreto.SekretoError;
 import java.io.IOException;
 import java.net.URI;
@@ -73,6 +74,19 @@ public final class Httpjson {
    * unreachable store is a store that could not answer.
    */
   public static Answer fetchjson(String method, String url, Map<String, String> headers, String body) {
+    return fetchjson(method, url, headers, body, null);
+  }
+
+  /** The same, asking `refuse` first: its exception is thrown as it is, before anything opens. */
+  public static Answer fetchjson(
+      String method, String url, Map<String, String> headers, String body, Refuse refuse) {
+    if (null != refuse) {
+      RuntimeException refused = refuse.refuse(method, url);
+      if (null != refused) {
+        throw refused;
+      }
+    }
+
     HttpRequest.Builder builder = HttpRequest.newBuilder()
         .uri(URI.create(url))
         .timeout(Duration.ofSeconds(10))

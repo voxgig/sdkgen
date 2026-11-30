@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (c/plugins/support.h)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (c/plugins/support.h)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 /* What the PLUGINS share and the core must never link: the HTTP
  * transport, the TLS seam, the SHA-256 primitives SigV4 is built from,
@@ -92,8 +92,10 @@ typedef struct {
   sek_json *body;
 } sek_answer;
 
+/* `refuse`, when it holds a function, is asked first; its message is
+ * returned as it is, before anything is opened. */
 sek_err sek_fetchjson(sek_pool *pool, const char *method, const char *url, const sek_map *headers,
-                      const char *body, sek_answer *out);
+                      const char *body, const sek_refuse *refuse, sek_answer *out);
 
 /* ---- tls ----------------------------------------------------------- */
 

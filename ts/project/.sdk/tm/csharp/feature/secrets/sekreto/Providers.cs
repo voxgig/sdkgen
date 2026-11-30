@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (csharp/src/Providers.cs)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (csharp/src/Providers.cs)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // The four BUILT-IN provider kinds, and what a provider is.
 //
@@ -367,6 +367,12 @@ namespace Voxgig.Sekreto
     /// </summary>
     public static class Providers
     {
+        /// <summary>A spec's `refuse`, or null when it holds none.</summary>
+        public static Refuse RefuseOf(object value)
+        {
+            return value as Refuse;
+        }
+
         public static string Text(object value)
         {
             return null == value ? null : Convert.ToString(value);

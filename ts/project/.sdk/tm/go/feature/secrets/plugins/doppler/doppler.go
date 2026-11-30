@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (go/plugins/doppler/doppler.go)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (go/plugins/doppler/doppler.go)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // The doppler plugin: Doppler, one bulk download per config. Needs
 // HTTPS. A port of typescript/plugins/doppler.ts.
@@ -20,6 +20,7 @@ type Provider struct {
 	Project string
 	Config  string
 	Addr    string
+	Refuse  sekreto.Refuse
 	// Guards the memoised state below: a Sekreto may resolve from several
 	// goroutines, and a racy map read is either a crash or a zero value - a
 	// MISS where the store does hold the secret, which falls through to a
@@ -54,7 +55,7 @@ func (provider *Provider) load() (map[string]string, error) {
 	}
 
 	status, body, err := httpjson.Get(target,
-		map[string]string{"authorization": "Bearer " + provider.Token})
+		map[string]string{"authorization": "Bearer " + provider.Token}, provider.Refuse)
 	if nil != err {
 		return nil, err
 	}
@@ -104,5 +105,6 @@ var Plugin = sekreto.ProviderPlugin("doppler", func(spec *sekreto.ProviderSpec) 
 		Project: spec.Project,
 		Config:  spec.Config,
 		Addr:    spec.Addr,
+		Refuse:  spec.Refuse,
 	}, nil
 })

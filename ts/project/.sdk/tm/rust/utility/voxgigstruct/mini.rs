@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/struct 0.2.0 (rust/src/mini.rs)
-// Source: https://github.com/voxgig/struct @ f92879818ed0ae05c9da5e5af734e9f4892ffb6a  [tag: sdk-20261127-1940-0]
+// VENDORED: @voxgig/struct 0.2.1 (rust/src/mini.rs)
+// Source: https://github.com/voxgig/struct @ 35235a3fca3a6d54b9db0df98366ac0ac33cf1ed  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // Copyright (c) 2025-2026 Voxgig Ltd. MIT LICENSE.
 // VERSION: @voxgig/struct 0.1.0
@@ -819,7 +819,7 @@ fn human_json_depth(val: &Value, depth: usize) -> Option<String> {
     }
     match val {
         Value::Noval => None,
-        Value::Func(_) => None,
+        Value::Func(_) => Some(format!("\"{S_FUNCVIZ}\"")),
         Value::Null => Some("null".to_string()),
         Value::Bool(b) => Some(b.to_string()),
         Value::Num(n) => Some(if n.is_finite() {
@@ -841,7 +841,7 @@ fn human_json_depth(val: &Value, depth: usize) -> Option<String> {
             let mb = m.borrow();
             let mut keys: Vec<&String> = mb
                 .iter()
-                .filter(|(_, v)| !matches!(v, Value::Noval | Value::Func(_)))
+                .filter(|(_, v)| !matches!(v, Value::Noval))
                 .map(|(k, _)| k)
                 .collect();
             keys.sort();

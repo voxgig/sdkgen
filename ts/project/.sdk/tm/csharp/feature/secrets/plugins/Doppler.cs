@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (csharp/plugins/Doppler.cs)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (csharp/plugins/Doppler.cs)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // Doppler, as a voxgig/plugin definition.
 //
@@ -35,6 +35,9 @@ namespace Voxgig.Sekreto.Plugins
         private readonly string config;
         private readonly string addr;
 
+        /// <summary>Asked before every request this provider sends; see <see cref="Refuse"/>.</summary>
+        public Refuse Refuse { get; set; }
+
         private Dictionary<string, string> values;
 
         public DopplerProvider(string token = null, string project = null,
@@ -68,7 +71,8 @@ namespace Voxgig.Sekreto.Plugins
             }
 
             var (status, body) = Http.FetchJson("GET", url,
-                new Dictionary<string, string> { ["authorization"] = "Bearer " + (token ?? "") });
+                new Dictionary<string, string> { ["authorization"] = "Bearer " + (token ?? "") }, null,
+                Refuse);
 
             if (200 != status || !(body is Dictionary<string, object> entries))
             {
@@ -107,6 +111,9 @@ namespace Voxgig.Sekreto.Plugins
                 Providers.Text(spec.GetValueOrDefault("token")),
                 Providers.Text(spec.GetValueOrDefault("project")),
                 Providers.Text(spec.GetValueOrDefault("config")),
-                Providers.Text(spec.GetValueOrDefault("addr"))));
+                Providers.Text(spec.GetValueOrDefault("addr")))
+            {
+                Refuse = Providers.RefuseOf(spec.GetValueOrDefault("refuse")),
+            });
     }
 }

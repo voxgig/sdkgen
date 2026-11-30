@@ -1,5 +1,5 @@
-# VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (ruby/lib/voxgig_sekreto/plugins/boru.rb)
-# Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+# VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (ruby/lib/voxgig_sekreto/plugins/boru.rb)
+# Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 # License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 # frozen_string_literal: true
 
@@ -39,13 +39,15 @@ module VoxgigSekreto
   # credential. `vault serve` is the provision endpoint, built to hand
   # the value back - that is the one sekreto uses.
   class BoruProvider
-    def initialize(command = nil, namespace = nil, home = nil, addr = nil, token = nil, mount = nil)
+    def initialize(command = nil, namespace = nil, home = nil, addr = nil, token = nil, mount = nil,
+                   refuse = nil)
       @command = command || 'boru'
       @namespace = namespace
       @home = home
       @addr = VoxgigSekreto.given(addr) ? addr.sub(%r{/\z}, '') : nil
       @token = token
       @mount = mount || 'secret'
+      @refuse = refuse
     end
 
     def wirelookup(name)
@@ -55,7 +57,7 @@ module VoxgigSekreto
       alias_name = @namespace ? @namespace + '/' + name : name
       url = @addr + '/v1/' + @mount + '/data/' + alias_name
 
-      status, body = VoxgigSekreto.fetchjson('GET', url, { 'X-Vault-Token' => @token || '' })
+      status, body = VoxgigSekreto.fetchjson('GET', url, { 'X-Vault-Token' => @token || '' }, nil, @refuse)
 
       return nil if 404 == status
 
@@ -116,7 +118,7 @@ module VoxgigSekreto
     # The plugin: the `boru` provider kind, as a voxgig/plugin definition.
     BORU = VoxgigSekreto.providerplugin('boru', lambda { |spec|
       BoruProvider.new(spec['command'], spec['namespace'], spec['home'],
-                       spec['addr'], spec['token'], spec['mount'])
+                       spec['addr'], spec['token'], spec['mount'], spec['refuse'])
     })
   end
 end

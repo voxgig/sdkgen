@@ -1,5 +1,5 @@
 // VENDORED: @voxgig/sekreto 0.1.0 (rust/plugins/gcpsecrets/src/lib.rs)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 //! The GCP Secret Manager provider, as a voxgig/plugin definition.
 
@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use crate::feature::secrets::plugin::catalog::Definition;
-use crate::feature::secrets::sekreto::{checkaddr, flatname, providerplugin, Answer, Provider, SekretoError};
+use crate::feature::secrets::sekreto::{checkaddr, flatname, providerplugin, Answer, Provider, Refuse, SekretoError};
 use super::httpjson::json::Json;
 use super::httpjson::{
     expiryseconds, fetchjson, firstof, http, renewdue, renewtime, textat, trimslash,
@@ -25,6 +25,7 @@ pub struct GcpSecretsProvider {
     // expires_in and is renewed shortly before it runs out.
     livetoken: RefCell<Option<String>>,
     renewat: RefCell<Option<Instant>>,
+    pub refuse: Option<Refuse>,
 }
 
 impl GcpSecretsProvider {
@@ -49,7 +50,13 @@ impl GcpSecretsProvider {
             trimslash(&self.metadataaddr())
         );
 
-        let response = fetchjson("GET", &url, &[("Metadata-Flavor", "Google")], None)?;
+        let response = fetchjson(
+            "GET",
+            &url,
+            &[("Metadata-Flavor", "Google")],
+            None,
+            self.refuse.as_ref(),
+        )?;
 
         let got = textat(&response.body, &["access_token"]).unwrap_or_default();
 
@@ -92,7 +99,13 @@ impl Provider for GcpSecretsProvider {
         );
 
         let bearer = format!("Bearer {}", livetoken);
-        let response = fetchjson("GET", &url, &[("authorization", bearer.as_str())], None)?;
+        let response = fetchjson(
+            "GET",
+            &url,
+            &[("authorization", bearer.as_str())],
+            None,
+            self.refuse.as_ref(),
+        )?;
 
         if 404 == response.status {
             return Ok(None);
@@ -132,6 +145,7 @@ impl Provider for GcpSecretsProvider {
 pub fn plugin() -> Definition {
     providerplugin("gcpsecrets", |spec| {
         Ok(Rc::new(GcpSecretsProvider {
+            refuse: spec.refuse.clone(),
             project: spec.project.clone(),
             token: spec.token.clone(),
             addr: spec.addr.clone(),

@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (java/plugins/com/voxgig/sekreto/plugins/Doppler.java)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (java/plugins/com/voxgig/sekreto/plugins/Doppler.java)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // Doppler, as a voxgig/plugin definition.
 //
@@ -18,6 +18,7 @@ import static JAVAPACKAGE.feature.secrets.sekreto.plugins.Httpjson.headers;
 import static JAVAPACKAGE.feature.secrets.sekreto.plugins.Httpjson.trimslash;
 
 import JAVAPACKAGE.feature.secrets.sekreto.Provider;
+import JAVAPACKAGE.feature.secrets.sekreto.Refuse;
 import JAVAPACKAGE.feature.secrets.sekreto.Sekreto;
 import JAVAPACKAGE.feature.secrets.sekreto.Sekreto.SekretoError;
 import JAVAPACKAGE.feature.secrets.sekreto.Support;
@@ -40,11 +41,20 @@ public final class Doppler implements Provider {
   public static final Definition PLUGIN = Support.providerplugin("doppler", spec ->
       new Doppler(
           Support.text(spec.get("token")), Support.text(spec.get("project")),
-          Support.text(spec.get("config")), Support.text(spec.get("addr"))));
+          Support.text(spec.get("config")), Support.text(spec.get("addr")))
+          .refuse(Support.refuse(spec.get("refuse"))));
   private final String token;
   private final String project;
   private final String config;
   private final String addr;
+
+  private Refuse refuse;
+
+  /** Asked before every request this provider sends; see {@link Refuse}. */
+  public Doppler refuse(Refuse refuse) {
+    this.refuse = refuse;
+    return this;
+  }
 
   private Map<String, String> values;
 
@@ -73,7 +83,8 @@ public final class Doppler implements Provider {
     }
 
     Answer res = fetchjson(
-        "GET", url, headers("authorization", "Bearer " + (null == token ? "" : token)), null);
+        "GET", url, headers("authorization", "Bearer " + (null == token ? "" : token)), null,
+        refuse);
 
     if (200 != res.status || !(res.body instanceof Map)) {
       throw new SekretoError("sekreto: doppler error: " + res.status);

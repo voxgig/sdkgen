@@ -1,5 +1,5 @@
-;; VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (clojure/plugins/voxgig/sekreto/plugins/httpjson.clj)
-;; Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+;; VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (clojure/plugins/voxgig/sekreto/plugins/httpjson.clj)
+;; Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 ;; License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 ;; The HTTP-JSON edge every plugin that speaks to a store shares - and
 ;; NOTHING IN THE CORE REACHES IT.
@@ -128,10 +128,15 @@
 (defn fetchjson
   "One JSON round-trip: `{:status <int> :body <json>}`, where the body is
   `json/NONE` when there was nothing readable. Network failure is always an
-  error - an unreachable store is a store that could not answer."
-  ([method url] (fetchjson method url {} nil))
-  ([method url headers] (fetchjson method url headers nil))
-  ([method url headers body]
+  error - an unreachable store is a store that could not answer. `refuse`
+  is asked first: what it returns is thrown as it is, before anything is
+  opened, and nil lets the request go."
+  ([method url] (fetchjson method url {} nil nil))
+  ([method url headers] (fetchjson method url headers nil nil))
+  ([method url headers body] (fetchjson method url headers body nil))
+  ([method url headers body refuse]
+   (when-let [refused (when refuse (refuse method url))]
+     (throw refused))
    (let [builder (doto (HttpRequest/newBuilder)
                    (.uri (URI/create url))
                    (.timeout TIMEOUT)

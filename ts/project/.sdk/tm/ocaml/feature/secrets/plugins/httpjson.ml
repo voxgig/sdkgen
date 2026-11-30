@@ -1,5 +1,5 @@
-(* VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (ocaml/plugins/httpjson.ml) *)
-(* Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0] *)
+(* VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (ocaml/plugins/httpjson.ml) *)
+(* Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0] *)
 (* License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream. *)
 (* One JSON round-trip, and the reads a response body needs.
 
@@ -18,8 +18,11 @@ type answer = { status : int; jbody : Json.t option }
 
 (* One JSON round-trip. Network failure is always an error - an unreachable
    store is a store that could not answer, never a store without the
-   secret. *)
-let fetchjson ?(headers = []) ?body (meth : string) (url : string) : answer =
+   secret. `refuse` is asked first, and its exception raised as it is. *)
+let fetchjson ?(headers = []) ?body ?refuse (meth : string) (url : string) : answer =
+  (match refuse with
+   | Some ask -> ( match ask meth url with Some refused -> raise refused | None -> ())
+   | None -> ());
   let res = Http.request meth url headers body in
   let parsed = Json.parse res.Http.body in
 

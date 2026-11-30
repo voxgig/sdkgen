@@ -1,9 +1,9 @@
-// VENDORED: @voxgig/sekreto 0.3.0 (typescript/plugins/doppler.ts)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// VENDORED: @voxgig/sekreto 0.3.1 (typescript/plugins/doppler.ts)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 /* Copyright (c) 2025 Voxgig Ltd, MIT License */
 
-import { ProviderSpec, Provider, SekretoError, envkey, providerplugin } from '../provider/support'
+import { ProviderSpec, Provider, Refuse, SekretoError, envkey, providerplugin } from '../provider/support'
 import { checkaddr } from '../provider/addr'
 import { fetchjson } from './httpjson'
 
@@ -12,6 +12,7 @@ export function dopplerprovider(options?: {
   project?: string
   config?: string
   addr?: string
+  refuse?: Refuse
 }): Provider {
   const opts = options || {}
 
@@ -33,9 +34,8 @@ export function dopplerprovider(options?: {
       url += '&config=' + encodeURIComponent(opts.config)
     }
 
-    const res = await fetchjson('GET', url, {
-      authorization: 'Bearer ' + (opts.token || ''),
-    })
+    const res = await fetchjson(
+      'GET', url, { authorization: 'Bearer ' + (opts.token || '') }, undefined, opts.refuse)
 
     if (200 !== res.status || !res.body || 'object' !== typeof res.body) {
       throw new SekretoError('sekreto: doppler error: ' + res.status)

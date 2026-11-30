@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (cpp/plugins/Doppler.cpp)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (cpp/plugins/Doppler.cpp)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 #include "Doppler.hpp"
 
@@ -22,8 +22,8 @@ namespace {
 class DopplerProvider : public Provider {
  public:
   DopplerProvider(const std::string& token, const std::string& project,
-                  const std::string& config, const std::string& addr)
-      : token_(token), project_(project), config_(config), addr_(addr) {}
+                  const std::string& config, const std::string& addr, const Refuse& refuse)
+      : token_(token), project_(project), config_(config), addr_(addr), refuse_(refuse) {}
 
   std::optional<std::string> lookup(const std::string& name) override {
     load();
@@ -49,7 +49,7 @@ class DopplerProvider : public Provider {
     Ordered headers;
     headers.set("authorization", "Bearer " + token_);
 
-    Answer res = fetchjson("GET", url, headers);
+    Answer res = fetchjson("GET", url, headers, std::nullopt, refuse_);
 
     if (200 != res.status || !res.body.isobj()) {
       throw SekretoError("sekreto: doppler error: " + std::to_string(res.status));
@@ -71,6 +71,7 @@ class DopplerProvider : public Provider {
   std::string project_;
   std::string config_;
   std::string addr_;
+  Refuse refuse_;
 
   Ordered values_;
   bool loaded_ = false;
@@ -80,7 +81,8 @@ class DopplerProvider : public Provider {
 
 Definition doppler() {
   return providerplugin("doppler", [](const ProviderSpec& spec) -> std::shared_ptr<Provider> {
-    return std::make_shared<DopplerProvider>(spec.token, spec.project, spec.config, spec.addr);
+    return std::make_shared<DopplerProvider>(spec.token, spec.project, spec.config, spec.addr,
+                                             spec.refuse);
   });
 }
 

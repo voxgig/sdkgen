@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (kotlin/plugins/Gcpsecrets.kt)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (kotlin/plugins/Gcpsecrets.kt)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // GCP Secret Manager, as a voxgig/plugin definition.
 
@@ -8,6 +8,7 @@ package KOTLINPACKAGE.feature.secrets.sekreto.plugins
 import KOTLINPACKAGE.feature.secrets.sekreto.Definition
 import KOTLINPACKAGE.feature.secrets.sekreto.Provider
 import KOTLINPACKAGE.feature.secrets.sekreto.Providers.checkaddr
+import KOTLINPACKAGE.feature.secrets.sekreto.Refuse
 import KOTLINPACKAGE.feature.secrets.sekreto.SekretoError
 import KOTLINPACKAGE.feature.secrets.sekreto.flatname
 import KOTLINPACKAGE.feature.secrets.sekreto.providerplugin
@@ -33,6 +34,7 @@ class Gcpsecrets(
     private val token: String? = null,
     private val addr: String? = null,
     private val metadataaddr: String? = null,
+    private val refuse: Refuse? = null,
 ) : Provider {
 
     // A configured token is kept forever; a metadata-server token carries
@@ -58,7 +60,7 @@ class Gcpsecrets(
         val url = trimslash(usemetadataaddr()) +
             "/computeMetadata/v1/instance/service-accounts/default/token"
 
-        val res = fetchjson("GET", url, mapOf("Metadata-Flavor" to "Google"))
+        val res = fetchjson("GET", url, mapOf("Metadata-Flavor" to "Google"), null, refuse)
 
         val got = res.body?.dig("access_token")?.text
         if (200 != res.status || got.isNullOrEmpty()) {
@@ -86,7 +88,7 @@ class Gcpsecrets(
         val url = trimslash(useaddr) + "/v1/projects/" + useproject + "/secrets/" +
             flatname(name, "_") + "/versions/latest:access"
 
-        val res = fetchjson("GET", url, mapOf("authorization" to "Bearer $livetoken"))
+        val res = fetchjson("GET", url, mapOf("authorization" to "Bearer $livetoken"), null, refuse)
 
         if (404 == res.status) {
             return null
@@ -114,6 +116,6 @@ class Gcpsecrets(
  * not is a `Sekreto` that cannot build a `gcpsecrets` chain entry. */
 val gcpsecrets: Definition = providerplugin("gcpsecrets") { spec ->
     Gcpsecrets(
-        spec.project, spec.token, spec.addr, spec.metadataaddr,
+        spec.project, spec.token, spec.addr, spec.metadataaddr, spec.refuse,
     )
 }

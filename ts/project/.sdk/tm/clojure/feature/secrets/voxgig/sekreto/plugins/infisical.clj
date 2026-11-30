@@ -1,5 +1,5 @@
-;; VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (clojure/plugins/voxgig/sekreto/plugins/infisical.clj)
-;; Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+;; VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (clojure/plugins/voxgig/sekreto/plugins/infisical.clj)
+;; Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 ;; License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 ;; Infisical, as a voxgig/plugin definition.
 ;;
@@ -16,7 +16,7 @@
             [voxgig.sekreto.providers :as providers]
             [voxgig.sekreto.plugins.httpjson :as http]))
 
-(defrecord Infisical [addr token clientid clientsecret project environment path state]
+(defrecord Infisical [addr token clientid clientsecret project environment path state refuse]
   provider/Provider
 
   ;; Infisical.
@@ -45,7 +45,8 @@
                             res (http/fetchjson "POST"
                                            (str useaddr "/api/v1/auth/universal-auth/login")
                                            {"content-type" "application/json"}
-                                           (json/stringify body))
+                                           (json/stringify body)
+                                           refuse)
                             got (json/astext (json/dig (:body res) "accessToken"))]
 
                         (when (or (not= 200 (:status res)) (nil? (core/notempty got)))
@@ -59,7 +60,7 @@
                    "?workspaceId=" (http/uriescape project)
                    "&environment=" (http/uriescape environment)
                    "&secretPath=" (http/uriescape (http/firstof path "/")))
-          res (http/fetchjson "GET" url {"authorization" (str "Bearer " (or live ""))})]
+          res (http/fetchjson "GET" url {"authorization" (str "Bearer " (or live ""))} nil refuse)]
 
       (cond
         (= 404 (:status res)) nil
@@ -75,6 +76,7 @@
   "The `infisical` provider kind."
   (providers/providerplugin
    "infisical"
-   (fn [{:keys [addr token clientid clientsecret project environment path]}]
+   (fn [{:keys [addr token clientid clientsecret project environment path refuse]}]
      (->Infisical addr token clientid clientsecret project environment path
-                  (atom {:token nil :renewat Long/MAX_VALUE})))))
+                  (atom {:token nil :renewat Long/MAX_VALUE})
+                  refuse))))

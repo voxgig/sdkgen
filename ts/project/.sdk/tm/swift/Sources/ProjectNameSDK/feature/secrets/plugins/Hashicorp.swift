@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (swift/plugins/Hashicorp.swift)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (swift/plugins/Hashicorp.swift)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // The `hashicorp` provider kind: HashiCorp Vault over its HTTP API.
 //
@@ -39,6 +39,7 @@ public final class HashicorpProvider: Provider {
   private let kv: Int
   private let vaultnamespace: String?
   private let auth: AuthSpec?
+  private let refuse: Refuse?
 
   // The working token: a configured token is kept forever, a logged-in
   // token is renewed shortly before its lease runs out - a long-running
@@ -52,13 +53,15 @@ public final class HashicorpProvider: Provider {
     mount: String? = nil,
     kv: Int? = nil,
     vaultnamespace: String? = nil,
-    auth: AuthSpec? = nil
+    auth: AuthSpec? = nil,
+    refuse: Refuse? = nil
   ) throws {
     self.addr = addr
     self.mount = first(mount, "secret")
     self.kv = kv ?? 2
     self.vaultnamespace = vaultnamespace
     self.auth = auth
+    self.refuse = refuse
     self.livetoken = (token?.isEmpty ?? true) ? nil : token
 
     // A version typo like kv: 3 must not quietly behave as v2 and turn its
@@ -114,7 +117,7 @@ public final class HashicorpProvider: Provider {
       throw SekretoError("sekreto: hashicorp: unknown auth method: \(use.method)")
     }
 
-    let res = try fetchjson("POST", url, baseheaders(), Json.stringify(payload))
+    let res = try fetchjson("POST", url, baseheaders(), Json.stringify(payload), refuse)
 
     let got = res.body.dig("auth", "client_token").text
 
@@ -141,7 +144,7 @@ public final class HashicorpProvider: Provider {
     var headers = baseheaders()
     headers["X-Vault-Token"] = livetoken ?? ""
 
-    let res = try fetchjson("GET", url, headers)
+    let res = try fetchjson("GET", url, headers, nil, refuse)
 
     // A 404 is this vault saying it does not hold the secret, so the chain
     // carries on. Anything else it refuses is a store that could not
@@ -170,6 +173,7 @@ public let hashicorp: Definition = providerplugin("hashicorp") { spec in
     mount: spec.mount,
     kv: spec.kv,
     vaultnamespace: spec.vaultnamespace,
-    auth: spec.auth
+    auth: spec.auth,
+    refuse: spec.refuse
   )
 }

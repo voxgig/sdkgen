@@ -1,5 +1,5 @@
-# VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (elixir/plugins/onepassword.ex)
-# Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+# VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (elixir/plugins/onepassword.ex)
+# Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 # License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 # 1Password, through a Connect server, as a sekreto plugin.
 #
@@ -39,14 +39,14 @@ defmodule Sekreto.Plugins.Onepassword do
   `value`. A vault that cannot be found is an error - config names it, so
   its absence is a broken store, not a missing secret.
   """
-  def onepassword(addr, token, vault) do
+  def onepassword(addr, token, vault, refuse \\ nil) do
     cell = Cell.new(:unresolved)
     auth = [{"authorization", "Bearer " <> token}]
 
     resolvevault = fn useaddr ->
       if "" == vault, do: raise(Error, message: "sekreto: onepassword: no vault")
 
-      res = Httpjson.fetchjson("GET", useaddr <> "/v1/vaults", auth)
+      res = Httpjson.fetchjson("GET", useaddr <> "/v1/vaults", auth, nil, refuse)
       list = Json.asarr(res.body)
 
       if 200 != res.status or :none == list do
@@ -95,7 +95,9 @@ defmodule Sekreto.Plugins.Onepassword do
           Httpjson.fetchjson(
             "GET",
             useaddr <> "/v1/vaults/" <> id <> "/items?filter=" <> filter,
-            auth
+            auth,
+            nil,
+            refuse
           )
 
         items = Json.asarr(found.body)
@@ -117,7 +119,13 @@ defmodule Sekreto.Plugins.Onepassword do
             end
 
           item =
-            Httpjson.fetchjson("GET", useaddr <> "/v1/vaults/" <> id <> "/items/" <> itemid, auth)
+            Httpjson.fetchjson(
+              "GET",
+              useaddr <> "/v1/vaults/" <> id <> "/items/" <> itemid,
+              auth,
+              nil,
+              refuse
+            )
 
           if 200 != item.status do
             raise Error,
@@ -148,5 +156,6 @@ defmodule Sekreto.Plugins.Onepassword do
     }
   end
 
-  defp fromspec(%ProviderSpec{} = spec), do: onepassword(spec.addr, spec.token, spec.vault)
+  defp fromspec(%ProviderSpec{} = spec),
+    do: onepassword(spec.addr, spec.token, spec.vault, spec.refuse)
 end

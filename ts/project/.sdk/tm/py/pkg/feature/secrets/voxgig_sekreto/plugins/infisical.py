@@ -1,5 +1,5 @@
 # VENDORED: @voxgig/sekreto 0.2.0 (python/voxgig_sekreto/plugins/infisical.py)
-# Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+# Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 # License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 # The infisical plugin: Infisical. Needs HTTPS. A port of
 # typescript/plugins/infisical.ts.
@@ -42,6 +42,7 @@ class InfisicalProvider(Provider):
             writejson(
                 {'clientId': self.opts['clientid'], 'clientSecret': self.opts['clientsecret']}
             ),
+            self.opts.get('refuse'),
         )
 
         got = (body or {}).get('accessToken')
@@ -70,7 +71,10 @@ class InfisicalProvider(Provider):
                + '&environment=' + urlpart(environment)
                + '&secretPath=' + urlpart(self.opts.get('path') or '/'))
 
-        status, body = fetchjson('GET', url, {'authorization': 'Bearer ' + self.livetoken})
+        status, body = fetchjson(
+            'GET', url, {'authorization': 'Bearer ' + self.livetoken}, None,
+            self.opts.get('refuse'),
+        )
 
         if 404 == status:
             return None

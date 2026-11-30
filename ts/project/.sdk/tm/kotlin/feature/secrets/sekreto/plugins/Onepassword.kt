@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (kotlin/plugins/Onepassword.kt)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (kotlin/plugins/Onepassword.kt)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // 1Password Connect, as a voxgig/plugin definition.
 
@@ -8,6 +8,7 @@ package KOTLINPACKAGE.feature.secrets.sekreto.plugins
 import KOTLINPACKAGE.feature.secrets.sekreto.Definition
 import KOTLINPACKAGE.feature.secrets.sekreto.Provider
 import KOTLINPACKAGE.feature.secrets.sekreto.Providers.checkaddr
+import KOTLINPACKAGE.feature.secrets.sekreto.Refuse
 import KOTLINPACKAGE.feature.secrets.sekreto.SekretoError
 import KOTLINPACKAGE.feature.secrets.sekreto.checkname
 import KOTLINPACKAGE.feature.secrets.sekreto.providerplugin
@@ -24,6 +25,7 @@ class Onepassword(
     private val addr: String? = null,
     private val token: String? = null,
     private val vault: String? = null,
+    private val refuse: Refuse? = null,
 ) : Provider {
 
     private var vaultid: String? = null
@@ -37,7 +39,7 @@ class Onepassword(
             throw SekretoError("sekreto: onepassword: no vault")
         }
 
-        val res = fetchjson("GET", "$useaddr/v1/vaults", auth())
+        val res = fetchjson("GET", "$useaddr/v1/vaults", auth(), null, refuse)
 
         val list = res.body?.asarr
         if (200 != res.status || null == list) {
@@ -66,7 +68,7 @@ class Onepassword(
         val id = vaultid ?: resolvevault(useaddr).also { vaultid = it }
 
         val filter = uriescape("title eq \"$name\"")
-        val found = fetchjson("GET", "$useaddr/v1/vaults/$id/items?filter=$filter", auth())
+        val found = fetchjson("GET", "$useaddr/v1/vaults/$id/items?filter=$filter", auth(), null, refuse)
 
         val items = found.body?.asarr
         if (200 != found.status || null == items) {
@@ -81,6 +83,8 @@ class Onepassword(
             "GET",
             "$useaddr/v1/vaults/$id/items/${items[0].dig("id")?.text}",
             auth(),
+            null,
+            refuse,
         )
 
         if (200 != item.status) {
@@ -110,5 +114,5 @@ class Onepassword(
  * consumer imports this and hands it to `Sekreto`; a consumer that does
  * not is a `Sekreto` that cannot build a `onepassword` chain entry. */
 val onepassword: Definition = providerplugin("onepassword") { spec ->
-    Onepassword(spec.addr, spec.token, spec.vault)
+    Onepassword(spec.addr, spec.token, spec.vault, spec.refuse)
 }

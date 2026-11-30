@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (csharp/plugins/OnePassword.cs)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (csharp/plugins/OnePassword.cs)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 // 1Password Connect, as a voxgig/plugin definition.
 //
@@ -35,6 +35,9 @@ namespace Voxgig.Sekreto.Plugins
         private readonly string token;
         private readonly string vault;
 
+        /// <summary>Asked before every request this provider sends; see <see cref="Refuse"/>.</summary>
+        public Refuse Refuse { get; set; }
+
         private string vaultid;
 
         public OnePasswordProvider(string addr = null, string token = null, string vault = null)
@@ -60,7 +63,7 @@ namespace Voxgig.Sekreto.Plugins
                 throw new SekretoError("sekreto: onepassword: no vault");
             }
 
-            var (status, body) = Http.FetchJson("GET", useaddr + "/v1/vaults", Auth());
+            var (status, body) = Http.FetchJson("GET", useaddr + "/v1/vaults", Auth(), null, Refuse);
 
             if (200 != status || !(body is List<object> listing))
             {
@@ -101,7 +104,7 @@ namespace Voxgig.Sekreto.Plugins
             string filter = Url.Encode("title eq \"" + name + "\"");
 
             var (foundstatus, foundbody) = Http.FetchJson("GET",
-                useaddr + "/v1/vaults/" + vaultid + "/items?filter=" + filter, Auth());
+                useaddr + "/v1/vaults/" + vaultid + "/items?filter=" + filter, Auth(), null, Refuse);
 
             if (200 != foundstatus || !(foundbody is List<object> matches))
             {
@@ -118,7 +121,7 @@ namespace Voxgig.Sekreto.Plugins
                 (matches[0] as Dictionary<string, object>)?.GetValueOrDefault("id"));
 
             var (itemstatus, itembody) = Http.FetchJson("GET",
-                useaddr + "/v1/vaults/" + vaultid + "/items/" + itemid, Auth());
+                useaddr + "/v1/vaults/" + vaultid + "/items/" + itemid, Auth(), null, Refuse);
 
             if (200 != itemstatus)
             {
@@ -164,6 +167,9 @@ namespace Voxgig.Sekreto.Plugins
             "onepassword", spec => new OnePasswordProvider(
                 Providers.Text(spec.GetValueOrDefault("addr")),
                 Providers.Text(spec.GetValueOrDefault("token")),
-                Providers.Text(spec.GetValueOrDefault("vault"))));
+                Providers.Text(spec.GetValueOrDefault("vault")))
+            {
+                Refuse = Providers.RefuseOf(spec.GetValueOrDefault("refuse")),
+            });
     }
 }

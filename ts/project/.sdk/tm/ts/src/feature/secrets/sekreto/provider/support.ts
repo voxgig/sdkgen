@@ -1,5 +1,5 @@
-// VENDORED: @voxgig/sekreto 0.3.0 (typescript/src/provider/support.ts)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// VENDORED: @voxgig/sekreto 0.3.1 (typescript/src/provider/support.ts)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 
 import { PluginError } from '../../plugin'
@@ -41,6 +41,9 @@ export type Provider = {
   lookup: (name: string) => Promise<string | undefined> | string | undefined
   describe: () => string
 }
+
+/** Asked before each HTTP request a plugin sends; an error refuses it. */
+export type Refuse = (method: string, url: string) => Error | null | undefined | void
 
 /** The declarative form of a provider, as used in config and in the
  * shared spec. `kind` names a built-in or a plugin; the rest is that
@@ -99,6 +102,7 @@ export type ProviderSpec = {
   vaultkey?: string
   iterations?: number
   create?: boolean
+  refuse?: Refuse
 }
 
 

@@ -1,6 +1,6 @@
 <?php
-// VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (php/src/Sekreto.php)
-// Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+// VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (php/src/Sekreto.php)
+// Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 // License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 
 /**
@@ -417,6 +417,8 @@ class Sekreto
     /** @var array<int, array{0: string, 1: Provider}> */
     private array $entries = [];
     private bool $docache;
+    /** Asked before every HTTP request a plugin sends; handed to every provider built from a spec. */
+    private mixed $refuse;
     /** @var array<int, array{0: string, 1: string, 2: string}> */
     private array $cache = [];
     /**
@@ -458,6 +460,7 @@ class Sekreto
 
         $this->catalog = make_catalog($defs);
         $this->host = make_host(['catalog' => $this->catalog]);
+        $this->refuse = $opts['refuse'] ?? null;
 
         // (store, provider) pairs, in chain order. A provider handed in
         // live is backed by no instance; a spec'd one is an instance of its
@@ -503,7 +506,7 @@ class Sekreto
         }
 
         $ref = $store === $kind ? $kind : format_ref($kind, $store);
-        $declare = ['options' => $spec];
+        $declare = ['options' => null === $this->refuse ? $spec : ['refuse' => $this->refuse] + $spec];
 
         // `tag => '?'` is voxgig/plugin's explicit auto-tagging: the lowest
         // unused integer tag for this kind. The STORE name is untouched.

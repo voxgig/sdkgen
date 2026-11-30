@@ -1,5 +1,5 @@
--- VENDORED: @voxgig/sekreto sdk-20261127-1940-0 (lua/src/sekreto/plugins/infisical.lua)
--- Source: https://github.com/voxgig/sekreto @ ee837130bf444ca46a5a46181bdd6743e118898c  [tag: sdk-20261127-1940-0]
+-- VENDORED: @voxgig/sekreto sdk-20261130-1801-0 (lua/src/sekreto/plugins/infisical.lua)
+-- Source: https://github.com/voxgig/sekreto @ 82e890eeebd9c3f6f8bbe9926cf350d7be310f6f  [tag: sdk-20261130-1801-0]
 -- License: MIT (c) voxgig - see repository LICENSE. Do not edit: resync from upstream.
 -- The infisical plugin: Infisical, over HTTPS, with a token or a
 -- universal-auth machine identity.
@@ -32,7 +32,8 @@ local M = {}
 --- `api.token` reads the secret keyed `API_TOKEN` at a secret path in one
 --- environment of a project. Auth is a token, or a universal-auth
 --- (machine identity) login with clientid/clientsecret.
-local function infisical(useaddr, token, clientid, clientsecret, project, environment, path)
+local function infisical(useaddr, token, clientid, clientsecret, project, environment, path,
+  refuse)
   local livetoken = nil
   local renewat = NEVER
 
@@ -52,7 +53,7 @@ local function infisical(useaddr, token, clientid, clientsecret, project, enviro
 
     local res = fetchjson(
       'POST', address .. '/api/v1/auth/universal-auth/login',
-      { { 'content-type', 'application/json' } }, json.stringify(body)
+      { { 'content-type', 'application/json' } }, json.stringify(body), refuse
     )
 
     local got = json.text(json.dig(res.body, 'accessToken'))
@@ -86,7 +87,8 @@ local function infisical(useaddr, token, clientid, clientsecret, project, enviro
         '&environment=' .. uriescape(useenvironment) ..
         '&secretPath=' .. uriescape(first(path, '/'))
 
-      local res = fetchjson('GET', url, { { 'authorization', 'Bearer ' .. livetoken } })
+      local res = fetchjson('GET', url, { { 'authorization', 'Bearer ' .. livetoken } }, nil,
+        refuse)
 
       if 404 == res.status then
         return nil
@@ -107,7 +109,7 @@ end
 --- The kind, as a voxgig/plugin definition.
 M.infisical = providerplugin('infisical', function(spec)
   return infisical(spec.addr, spec.token, spec.clientid, spec.clientsecret,
-    spec.project, spec.environment, spec.path)
+    spec.project, spec.environment, spec.path, spec.refuse)
 end)
 
 return M
