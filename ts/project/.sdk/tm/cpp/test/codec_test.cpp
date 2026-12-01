@@ -534,6 +534,229 @@ void limitCases() {
   }
 }
 
+// ---- the core read: the binary feature off, a scripted system.fetch -----------
+
+struct CoreAnswer {
+  std::string type;
+  std::optional<std::string> coding;
+  std::optional<std::string> length;
+  int status = 200;
+  std::string body;
+  std::size_t failAt = std::string::npos;
+  std::string asked;
+};
+
+CoreAnswer CORE;
+
+Value coreFetch() {
+  return Value(vs::Injector([](vs::Injection&, const Value& args, const std::string&,
+                               const Value&) -> Value {
+    Value def = vs::getelem(args, Value(int64_t(1)));
+    CORE.asked = headerOf(getp(def, "headers"), "accept-encoding");
+    Value h = vmap({ { "content-type", Value(CORE.type) } });
+    if (CORE.coding) map_put(h, "content-encoding", Value(*CORE.coding));
+    if (CORE.length) map_put(h, "content-length", Value(*CORE.length));
+    auto at = std::make_shared<std::size_t>(0);
+    std::string body = CORE.body;
+    std::size_t failAt = CORE.failAt;
+    Value stream = Value(vs::Injector([at, body, failAt](vs::Injection&, const Value& arg,
+                                                         const std::string&, const Value&) -> Value {
+      if (arg.is_string() && "cancel" == arg.as_string()) return Value::undef();
+      if (failAt <= *at) return vmap({ { "error", Value("ECONNRESET socket hang up") } });
+      if (body.size() <= *at) return Value::undef();
+      std::size_t n = std::min(body.size(), failAt) - *at;
+      std::string chunk = body.substr(*at, n);
+      *at += n;
+      return Value(chunk);
+    }));
+    return vmap({ { "status", Value(CORE.status) },
+      { "statusText", Value(200 == CORE.status ? "OK" : "Partial Content") }, { "headers", h },
+      { "json", json_thunk(Value::undef()) }, { "stream", stream } });
+  }));
+}
+
+std::vector<std::shared_ptr<ProjectNameSDK>> CORE_CLIENTS;
+
+void coreCase(const std::string& ename, const Value& point, const std::string& label,
+              const std::string& code, const std::string& says) {
+#if CODEC_HAS_HANDLE
+  CORE_CLIENTS.push_back(std::make_shared<ProjectNameSDK>(vmap({ { "base", Value("http://api.test") },
+    { "system", vmap({ { "fetch", coreFetch() } }) } })));
+  SdkEntityPtr e = CORE_CLIENTS.back()->entityByName(ename);
+  e->data(params(point));
+  e->match(params(point));
+  std::vector<uint8_t> got;
+  SdkErrorPtr err;
+  try {
+    got = binaryHandle(e, actionOf(point)).bytes();
+  } catch (const SdkErrorPtr& e2) {
+    err = e2;
+  }
+  bool ok = code.empty()
+    ? !err && std::string(got.begin(), got.end()) == CORE.body && "identity" == CORE.asked
+    : err && code == err->code && std::string::npos != err->msg.find(says) &&
+      std::string::npos == err->msg.find("ECONNRESET");
+  report(ok, label, err ? err->code + ": " + err->msg : std::string());
+#endif
+}
+
+void coreCases(const std::string& ename, const Value& point, const std::string& base) {
+  std::string media = as_str(getp(getp(point, "response"), "media"));
+  CORE = CoreAnswer();
+  CORE.type = media;
+  CORE.body = "core-read-bytes";
+  CORE.coding = std::string("identity, IDENTITY");
+  coreCase(ename, point, base + ": the core read asks for identity, and takes it listed twice", "", "");
+  CORE.coding.reset();
+  CORE.status = 206;
+  coreCase(ename, point, base + ": the core read takes a 200 and nothing else", "request_status",
+    "request: 206: Partial Content");
+  CORE.status = 200;
+  CORE.coding = std::string("gzip");
+  coreCase(ename, point, base + ": the core read refuses a coded answer", "binary_type_unexpected",
+    "content-encoding gzip");
+  CORE.coding.reset();
+  CORE.type = "text/html";
+  coreCase(ename, point, base + ": the core read refuses an undeclared type", "binary_type_unexpected",
+    "text/html");
+  CORE.type = media;
+  CORE.body = std::string(100, 'h');
+  CORE.length = std::string("200");
+  coreCase(ename, point, base + ": the core read refuses a body short of its length", "binary_truncated",
+    "100 of the 200 bytes");
+  CORE.length.reset();
+  CORE.failAt = 40;
+  coreCase(ename, point, base + ": the core read fails a broken body as truncated", "binary_truncated",
+    "stopped after 40 bytes");
+}
+
+// ---- another origin, through the client's own handle and a scripted fetch ------
+//
+// Two logical origins: a download follows bare of every credential, an upload
+// is refused, and the Location's query never reaches a diagnostic.
+
+const std::string ORIGIN_SECRET = "ORIGIN-SECRET-w2e3r4t5";
+const std::string CAPABILITY = "CAPSIG-q1w2e3r4t5";
+const std::string API = "http://127.0.0.1:1";
+const std::string OTHER = "http://localhost:2";
+
+struct Seen {
+  std::string where;
+  std::string method;
+  std::string authorization;
+};
+
+std::vector<Seen> SEEN;
+int REFUSED = 0;
+int FOLLOWED = 0;
+int LEAKED = 0;
+int ORIGIN_CASES = 0;
+
+Value originFetch(bool self) {
+  return Value(vs::Injector([self](vs::Injection&, const Value& args, const std::string&,
+                                   const Value&) -> Value {
+    std::string url = as_str(vs::getelem(args, Value(int64_t(0))));
+    Value def = vs::getelem(args, Value(int64_t(1)));
+    Value headers = getp(def, "headers");
+    std::string method = as_str(getp(def, "method"));
+    if (method.empty()) method = "GET";
+    std::string where = 0 == url.compare(0, OTHER.size(), OTHER) ? "other" : "api";
+    SEEN.push_back({ where, method, headerOf(headers, "authorization") });
+    if ("other" == where && std::string::npos != vs::jsonify(headers, 0).find(ORIGIN_SECRET)) LEAKED++;
+    if (self) {
+      return vmap({ { "status", Value(200) }, { "statusText", Value("OK") }, { "redirected", Value(true) },
+        { "url", Value(OTHER + "/far") },
+        { "headers", vmap({ { "content-type", Value(headerOf(headers, "x-want")) } }) },
+        { "body", Value("FAR-BYTES") }, { "json", json_thunk(Value::undef()) } });
+    }
+    if ("other" == where) {
+      return vmap({ { "status", Value(200) }, { "statusText", Value("OK") },
+        { "headers", vmap({ { "content-type", Value(headerOf(headers, "x-want")) } }) },
+        { "body", Value("GET" == method ? "FAR-BYTES" : "{}") }, { "json", json_thunk(vmap()) } });
+    }
+    return vmap({ { "status", Value("GET" == method ? 302 : 307) }, { "statusText", Value("Found") },
+      { "headers", vmap({ { "location", Value(OTHER + "/far?sig=" + CAPABILITY) } }) },
+      { "json", json_thunk(Value::undef()) } });
+  }));
+}
+
+std::vector<std::shared_ptr<ProjectNameSDK>> ORIGIN_CLIENTS;
+
+SdkEntityPtr originEntity(const std::string& ename, const Value& point, const std::string& want,
+                          bool self = false) {
+  ORIGIN_CLIENTS.push_back(std::make_shared<ProjectNameSDK>(vmap({ { "base", Value(API) },
+    { "system", vmap({ { "fetch", originFetch(self) } }) },
+    { "clean", vmap({ { "values", Value(ORIGIN_SECRET) } }) },
+    { "headers", vmap({ { "authorization", Value("Bearer " + ORIGIN_SECRET) },
+                        { "x-want", Value(want) } }) } })));
+  SdkEntityPtr e = ORIGIN_CLIENTS.back()->entityByName(ename);
+  e->data(params(point));
+  e->match(params(point));
+  return e;
+}
+
+void originCases(const std::string& ename, const std::string& op, const Value& point,
+                 const std::string& label) {
+#if CODEC_HAS_HANDLE
+  Value rs = getp(point, "response");
+  Value rb = getp(point, "body");
+  bool read = "load" == op && "raw" == as_str(getp(rs, "kind")) && is_true(getp(rs, "binary"));
+  bool write = "load" != op && "raw" == as_str(getp(rb, "kind")) && is_true(getp(rb, "binary"));
+  if (read) {
+    ORIGIN_CASES++;
+    SEEN.clear();
+    std::string why;
+    bool ok = false;
+    try {
+      std::vector<uint8_t> got = binaryHandle(originEntity(ename, point, as_str(getp(rs, "media"))),
+        actionOf(point)).bytes();
+      bool api = 2 == SEEN.size() && "api" == SEEN[0].where &&
+        std::string::npos != SEEN[0].authorization.find(ORIGIN_SECRET) && "other" == SEEN[1].where &&
+        SEEN[1].authorization.empty();
+      ok = "FAR-BYTES" == std::string(got.begin(), got.end()) && api;
+      why = "the hops: " + std::to_string(SEEN.size());
+    } catch (const SdkErrorPtr& err) {
+      why = err->code + ": " + err->msg;
+    }
+    if (ok) FOLLOWED++;
+    report(ok && 0 == LEAKED, label + ": a download follows to another origin, bare", why);
+
+    ORIGIN_CASES++;
+    SEEN.clear();
+    SdkErrorPtr err;
+    try {
+      binaryHandle(originEntity(ename, point, as_str(getp(rs, "media")), true), actionOf(point)).bytes();
+    } catch (const SdkErrorPtr& e2) {
+      err = e2;
+    }
+    ok = err && "binary_redirect_refused" == err->code;
+    if (ok) REFUSED++;
+    report(ok, label + ": a fetch that followed a redirect by itself is refused",
+      err ? err->code + ": " + err->msg : std::string("it was taken"));
+  }
+  if (write) {
+    ORIGIN_CASES++;
+    SEEN.clear();
+    Value explain = vmap();
+    SdkErrorPtr err;
+    try {
+      binaryHandle(originEntity(ename, point, "application/json"), actionOf(point))
+        .put(binary::bytes(std::string("UP"), std::nullopt, as_str(getp(rb, "media"))), Value::undef(),
+             vmap({ { "explain", explain } }));
+    } catch (const SdkErrorPtr& e2) {
+      err = e2;
+    }
+    std::string shown = vs::jsonify(explain, 0) + (err ? err->msg + err->to_string() : std::string());
+    bool ok = err && "binary_redirect_refused" == err->code &&
+      std::string::npos != err->msg.find("an upload never follows") && 1 == SEEN.size() &&
+      "api" == SEEN[0].where && !explain.as_map()->empty() && std::string::npos == shown.find(CAPABILITY);
+    if (ok) REFUSED++;
+    report(ok, label + ": an upload never follows to another origin",
+      err ? err->code + ": " + err->msg : std::string("it was sent"));
+  }
+#endif
+}
+
 std::vector<std::string> sortedKeys(const Value& m) {
   std::vector<std::string> out;
   if (m.is_map()) {
@@ -569,7 +792,9 @@ int main() {
           }
           if ("load" == op && "raw" == as_str(getp(getp(point, "response"), "kind"))) {
             rawReadCase(ename, point, label);
+            if (is_true(getp(getp(point, "response"), "binary"))) coreCases(ename, point, label);
           }
+          originCases(ename, op, point, label);
         } catch (const SdkErrorPtr& err) {
           report(false, label, err->code + ": " + err->msg);
         }
@@ -577,8 +802,14 @@ int main() {
     }
   }
 
-  std::cout << "binary: this SDK ships no transport, so a supplied system.fetch decides "
-    "redirects for itself; the limits are checked around it\n";
+  std::cout << "binary: this SDK ships no transport: the hop rule and the limits are applied "
+    "around a supplied system.fetch\n";
+  if (0 < ORIGIN_CASES) {
+    std::cout << "binary: origins refused " << REFUSED << " redirect(s), followed " << FOLLOWED <<
+      ", leaked " << LEAKED << " credential(s)\n";
+  } else {
+    std::cout << "binary: origins skipped, this SDK declares no binary slot\n";
+  }
   limitCases();
 
   std::cout << "codec: ran " << RAN << " case(s), " << FAILED << " failed\n";

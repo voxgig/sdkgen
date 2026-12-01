@@ -30,6 +30,9 @@
 #ifndef O_NOFOLLOW
 #define O_NOFOLLOW 0
 #endif
+#ifndef O_NONBLOCK
+#define O_NONBLOCK 0
+#endif
 #endif
 
 namespace sdk {
@@ -40,9 +43,43 @@ namespace binaryfs {
 
 constexpr std::size_t CHUNK = 65536;
 
+// An errno by its name: a platform message would carry the path.
+inline const char* errnoName(int e) {
+  switch (e) {
+    case ENOENT: return "ENOENT";
+    case ENOTDIR: return "ENOTDIR";
+    case ENAMETOOLONG: return "ENAMETOOLONG";
+    case EACCES: return "EACCES";
+    case EPERM: return "EPERM";
+    case EEXIST: return "EEXIST";
+    case EISDIR: return "EISDIR";
+    case ELOOP: return "ELOOP";
+    case ENOSPC: return "ENOSPC";
+    case EROFS: return "EROFS";
+    case EIO: return "EIO";
+    case EINVAL: return "EINVAL";
+    case EBUSY: return "EBUSY";
+    case EMFILE: return "EMFILE";
+    case ENFILE: return "ENFILE";
+    case EXDEV: return "EXDEV";
+    case EAGAIN: return "EAGAIN";
+    default: return "Error";
+  }
+}
+
+// A file system failure as the SDK's error, named by its errno alone.
+inline SdkErrorPtr failed(const CtxPtr& ctx, const std::string& code, const std::string& what, int e) {
+  return ctx->makeError(code, what + " (" + errnoName(e) + ").");
+}
+
 inline SdkErrorPtr changed(const CtxPtr& ctx) {
-  return ctx->makeError("binary_source_refused", "The file given to binary::path() changed size "
+  return ctx->makeError("binary_source_refused", "The file given to binary.path() changed size "
     "since it was named.");
+}
+
+inline SdkErrorPtr notNamed(const CtxPtr& ctx) {
+  return ctx->makeError("binary_source_refused", "The path given to binary.path() is no longer "
+    "the file it named.");
 }
 
 class PathReader : public BinaryReader {
@@ -50,17 +87,34 @@ public:
   std::string path;
   int fd = -1;
   int64_t left = 0;
+  dev_t dev = 0;
+  ino_t ino = 0;
 
   ~PathReader() override { close(); }
 
+  // Opened without blocking, and the open file is what is checked: a regular
+  // file, the one the source named, of the size it had.
   void start(const CtxPtr& ctx) override {
     close();
-    fd = ::open(path.c_str(), O_RDONLY);
     struct stat st;
-    if (fd < 0 || 0 != fstat(fd, &st)) {
-      throw ctx->makeError("binary_source_refused", "The file given to binary::path() cannot be read.");
+    if (0 == stat(path.c_str(), &st) && !S_ISREG(st.st_mode)) throw notNamed(ctx);
+    fd = ::open(path.c_str(), O_RDONLY | O_NONBLOCK);
+    if (fd < 0) throw failed(ctx, "binary_source_refused", "The file given to binary.path() cannot be opened", errno);
+    if (0 != fstat(fd, &st)) {
+      int e = errno;
+      close();
+      throw failed(ctx, "binary_source_refused", "The file given to binary.path() cannot be read", e);
     }
-    if (static_cast<int64_t>(st.st_size) != size) throw changed(ctx);
+    if (!S_ISREG(st.st_mode) || st.st_dev != dev || st.st_ino != ino) {
+      close();
+      throw notNamed(ctx);
+    }
+    if (static_cast<int64_t>(st.st_size) != size) {
+      close();
+      throw changed(ctx);
+    }
+    int flags = fcntl(fd, F_GETFL);
+    if (0 <= flags) fcntl(fd, F_SETFL, flags & ~O_NONBLOCK);
     left = size;
   }
 
@@ -71,7 +125,8 @@ public:
     do {
       got = ::read(fd, &buf[0], buf.size());
     } while (got < 0 && EINTR == errno);
-    if (got <= 0) throw changed(ctx);
+    if (got < 0) throw failed(ctx, "binary_source_refused", "The file given to binary.path() cannot be read", errno);
+    if (0 == got) throw changed(ctx);
     left -= got;
     buf.resize(static_cast<std::size_t>(got));
     return buf;
@@ -103,10 +158,7 @@ inline std::string absolute(const std::string& path) {
 // at a character boundary, so the partial's name fits where the
 // destination's does.
 inline std::string partBase(const std::string& base) {
-  if (base.size() <= 232) return base;
-  std::size_t n = 232;
-  while (0 < n && 0x80 == (static_cast<unsigned char>(base[n]) & 0xC0)) n--;
-  return base.substr(0, n);
+  return util::cutUtf8(base, 232);
 }
 
 inline std::string partName(const std::string& file) {
@@ -128,19 +180,21 @@ inline std::string partName(const std::string& file) {
 
 inline BinarySource pathSource(const CtxPtr& ctx, const std::string& path,
                                std::optional<std::string> name, std::optional<std::string> type) {
-  if (path.empty()) throw ctx->makeError("binary_source_refused", "binary::path() takes the path of a file.");
+  if (path.empty()) throw ctx->makeError("binary_source_refused", "binary.path() takes the path of a file.");
   struct stat st;
   if (0 != stat(path.c_str(), &st)) {
-    throw ctx->makeError("binary_source_refused", "The file given to binary::path() cannot be read.");
+    throw failed(ctx, "binary_source_refused", "The file given to binary.path() cannot be opened", errno);
   }
   if (!S_ISREG(st.st_mode)) {
-    throw ctx->makeError("binary_source_refused", "The path given to binary::path() is not a file.");
+    throw ctx->makeError("binary_source_refused", "The path given to binary.path() is not a file.");
   }
   auto r = std::make_shared<PathReader>();
   r->kind = "path";
   r->size = static_cast<int64_t>(st.st_size);
   r->replayable = true;
   r->path = path;
+  r->dev = st.st_dev;
+  r->ino = st.st_ino;
   BinarySource src = binary::bytes(std::string(), name ? name : std::optional<std::string>(baseOf(path)),
                                    std::move(type));
   src.reader = r;
@@ -153,9 +207,17 @@ inline std::string target(const CtxPtr& ctx, const std::string& path, bool overw
   if (path.empty()) throw ctx->makeError("binary_path_refused", "save() takes the path of the file to write.");
   std::string file = absolute(path);
   struct stat st;
+  std::size_t slash = file.find_last_of('/');
+  std::string parent = 0 == slash ? std::string("/") : file.substr(0, slash);
+  if (0 != stat(parent.c_str(), &st)) {
+    throw failed(ctx, "binary_path_refused", "The destination's directory cannot be used", errno);
+  }
+  if (!S_ISDIR(st.st_mode)) {
+    throw ctx->makeError("binary_path_refused", "The destination's directory is not a directory.");
+  }
   if (0 != lstat(file.c_str(), &st)) {
     if (ENOENT == errno) return file;
-    throw ctx->makeError("binary_path_refused", "The destination cannot be inspected.");
+    throw failed(ctx, "binary_path_refused", "The destination cannot be inspected", errno);
   }
   if (S_ISLNK(st.st_mode) || !S_ISREG(st.st_mode)) {
     throw ctx->makeError("binary_path_refused", std::string("The destination is a ") +
@@ -192,7 +254,7 @@ inline void place(const CtxPtr& ctx, const std::string& part, const std::string&
       throw ctx->makeError("binary_path_refused", "The destination became a link or a directory.");
     }
     if (0 != rename(part.c_str(), file.c_str())) {
-      throw ctx->makeError("binary_path_refused", "The file could not be moved into place.");
+      throw failed(ctx, "binary_path_refused", "The download cannot be moved into place", errno);
     }
     return;
   }
@@ -202,11 +264,11 @@ inline void place(const CtxPtr& ctx, const std::string& part, const std::string&
   }
   if (EEXIST == errno) throw exists(ctx);
   if (EPERM != errno && ENOTSUP != errno && EXDEV != errno && ENOSYS != errno && EACCES != errno) {
-    throw ctx->makeError("binary_path_refused", "The file could not be moved into place.");
+    throw failed(ctx, "binary_path_refused", "The download cannot be moved into place", errno);
   }
   if (0 == lstat(file.c_str(), &st)) throw exists(ctx);
   if (0 != rename(part.c_str(), file.c_str())) {
-    throw ctx->makeError("binary_path_refused", "The file could not be moved into place.");
+    throw failed(ctx, "binary_path_refused", "The download cannot be moved into place", errno);
   }
 }
 
@@ -214,7 +276,7 @@ inline void place(const CtxPtr& ctx, const std::string& part, const std::string&
 inline BinarySink sink(const CtxPtr& ctx, const std::string& file, bool overwrite) {
   std::string part = partName(file);
   int fd = ::open(part.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
-  if (fd < 0) throw ctx->makeError("binary_path_refused", "The file could not be created.");
+  if (fd < 0) throw failed(ctx, "binary_path_refused", "The partial file cannot be created", errno);
   auto handle = std::make_shared<int>(fd);
   BinarySink s;
   s.write = [ctx, handle](const std::string& chunk) {
@@ -223,17 +285,19 @@ inline BinarySink sink(const CtxPtr& ctx, const std::string& file, bool overwrit
     while (0 < n) {
       ssize_t w = ::write(*handle, p, n);
       if (w < 0 && EINTR == errno) continue;
-      if (w <= 0) throw ctx->makeError("binary_path_refused", "The file could not be written.");
+      if (w <= 0) {
+        throw failed(ctx, "binary_path_refused", "The download cannot be written", w < 0 ? errno : EIO);
+      }
       p += w;
       n -= static_cast<std::size_t>(w);
     }
   };
   s.commit = [ctx, handle, part, file, overwrite]() {
-    bool synced = 0 == fsync(*handle);
+    int synced = 0 == fsync(*handle) ? 0 : errno;
     ::close(*handle);
     *handle = -1;
     try {
-      if (!synced) throw ctx->makeError("binary_path_refused", "The file could not be written.");
+      if (0 != synced) throw failed(ctx, "binary_path_refused", "The download cannot be written", synced);
       place(ctx, part, file, overwrite);
     } catch (...) {
       unlink(part.c_str());

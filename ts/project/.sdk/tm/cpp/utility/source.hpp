@@ -102,13 +102,22 @@ inline const BinarySource* liftedSource(CtxPtr ctx, const std::string& name) {
   return nullptr;
 }
 
-inline std::size_t maxBuffer(CtxPtr ctx) {
-  for (const Value& v : { getp(ctx->options, "maxBuffer"), getp(sharedOptspec(), "maxBuffer") }) {
-    if (v.is_number() && 0 <= v.as_double() && std::isfinite(v.as_double())) {
-      return static_cast<std::size_t>(v.as_double());
-    }
+constexpr int64_t SAFE_MAX = 9007199254740991LL;
+
+// A numeric option: a whole number within a safe integer, at least min;
+// anything else, a string included, takes the fallback, never "no limit".
+inline int64_t numericOption(const Value& v, int64_t fallback, int64_t min = 0) {
+  if (!v.is_number()) return fallback;
+  double n = v.as_double();
+  if (!std::isfinite(n) || n != std::floor(n) || n < 0 || static_cast<double>(SAFE_MAX) < n) {
+    return fallback;
   }
-  return 16777216;
+  return min <= static_cast<int64_t>(n) ? static_cast<int64_t>(n) : fallback;
+}
+
+inline std::size_t maxBuffer(CtxPtr ctx) {
+  int64_t fallback = numericOption(getp(sharedOptspec(), "maxBuffer"), 16777216);
+  return static_cast<std::size_t>(numericOption(getp(ctx->options, "maxBuffer"), fallback));
 }
 
 // A number as JavaScript writes it: no fraction on an integer, else the

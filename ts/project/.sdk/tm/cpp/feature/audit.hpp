@@ -93,7 +93,8 @@ private:
     int64_t bytes = 0;
     if (util::transferMoved(ctx, slot, direction, bytes)) {
       map_put(record, "slot", Value(slot));
-      map_put(record, "bytes", Value(static_cast<long long>(bytes)));
+      if (0 <= bytes) map_put(record, "bytes", Value(static_cast<long long>(bytes)));
+      else map_put(record, "streamed", Value(true));
     }
     record = ctx->utility->clean(ctx, record);
 

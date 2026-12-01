@@ -81,8 +81,13 @@ public:
     return need("saveInto")->saveInto(call(direction(true), true), dir, opts, ctrl);
   }
 
-  // The last completed transfer of this slot.
+  // The last completed transfer of this slot; a slot the entity does not
+  // have is binary_slot_unknown.
   std::optional<BinaryInfo> info() {
+    if (!def_) {
+      throw error("binary_slot_unknown", "Entity \"" + entity_->getName() +
+        "\" has no binary slot \"" + slot_ + "\".");
+    }
     BinaryApi* api = feature();
     return nullptr == api ? std::nullopt : api->info(entity_.get(), slot_);
   }

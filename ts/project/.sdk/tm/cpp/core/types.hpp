@@ -271,6 +271,8 @@ struct BinaryInfo {
   std::optional<std::string> type;
   std::optional<std::string> etag;
   std::optional<std::string> digest; // the algorithm offered
+  // "coded" when the answer's coding kept the digest unverified.
+  std::optional<std::string> digestReason;
   bool verified = false;
   bool ranged = false;
   int64_t start = 0;
@@ -296,6 +298,9 @@ struct BinaryTransfer {
   bool acceptWhole = false;
   std::optional<std::string> reprDigest;
   std::optional<BinaryInfo> info;
+  // A stream() handed to the caller: its bytes are read after the record,
+  // so it carries no count.
+  bool streamed = false;
   // The feature's copy of a response body, called by the raw reader.
   std::function<void(const CtxPtr&)> receive;
   std::function<void(bool)> tick;
@@ -388,6 +393,12 @@ public:
   void begin(const CtxPtr& ctx);
   // The next chunk, empty at the end; a source's failure is kept and thrown.
   std::string read();
+  // Closes the reader an attempt left open: a request answered before its
+  // body was read lets its source go.
+  void release() {
+    if (opened_ && at_ < parts.size() && parts[at_].source.reader) parts[at_].source.reader->close();
+    opened_ = false;
+  }
 
 private:
   // Weak: the context holds the spec that holds this plan.

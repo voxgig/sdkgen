@@ -61,9 +61,10 @@ TEST_BINS := $(TEST_SRCS:.cpp=.out)
 # test/ is listed too: the corpus suites are driven by test/*.hpp (the omni
 # resolver and the retained runner support) and by the vendored omni headers
 # under test/vendor/omni/, none of which the pattern rule below names either.
-# feature/*/ and feature/*/*/ cover a gated feature's vendored headers.
+# feature/*/ and feature/*/*/ cover a gated feature's vendored headers, and
+# feature/*/*/*/ a feature's plugins.
 SDK_HDRS := $(wildcard core/*.hpp entity/*.hpp feature/*.hpp \
-                       feature/*/*.hpp feature/*/*/*.hpp \
+                       feature/*/*.hpp feature/*/*/*.hpp feature/*/*/*/*.hpp \
                        utility/*.hpp utility/*/*.hpp *.hpp \
                        test/*.hpp test/vendor/omni/*.hpp)
 
@@ -86,6 +87,10 @@ test: build
 # (upstream sekreto's own Makefile deletes first for the same reason).
 %.o: %.cpp
 	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+# A payload object includes the runtime headers too (a feature's kinds.cpp
+# wires its plugins), so it is rebuilt when they change.
+$(FEATURE_OBJS): $(SDK_HDRS)
 
 libsdkfeature.a: $(FEATURE_OBJS)
 	@rm -f $@

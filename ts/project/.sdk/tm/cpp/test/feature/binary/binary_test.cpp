@@ -8,6 +8,8 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -18,9 +20,11 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #if !defined(_WIN32)
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -1107,7 +1111,10 @@ void joinCases(const Slot& s) {
           return std::string(65536, 'x');
         }));
       });
-      expect(err && std::string::npos != err->msg.find("the source broke mid-send"),
+      // H8: wrapped as the SDK's own, its text not repeated.
+      expect(err && "binary_source_refused" == err->code &&
+        std::string::npos != err->msg.find("The stream source failed while it was sent") &&
+        std::string::npos == err->msg.find("the source broke mid-send"),
         err ? err->code + ": " + err->msg : std::string("it did not fail"));
     });
 
@@ -1403,6 +1410,1111 @@ void storeCases(const Slot& s) {
   }
 }
 
+// ---- the hardening and transport blocks (H1 to H42, A6, A11, B10) ---------------
+//
+// Every case answers through a scripted system.fetch, so each answer is exactly
+// the one the rule is about. This SDK ships no transport: the transport block's
+// cases run around the scripted fetch too, and where the reference cuts a
+// socket, the scripted body ends early or fails mid-body instead.
+
+int HARD_RAN = 0;
+int HARD_FAILED = 0;
+int WIRE_RAN = 0;
+int WIRE_FAILED = 0;
+
+void runBlock(int& ran, int& failed, const std::string& block, const std::string& name,
+              const std::function<void()>& fn) {
+  ran++;
+  try {
+    fn();
+    return;
+  } catch (const Fail& f) {
+    std::cerr << "binary: " << block << " FAIL " << name << ": " << f.why << "\n";
+  } catch (const SdkErrorPtr& err) {
+    std::cerr << "binary: " << block << " FAIL " << name << ": " << err->code << ": " << err->msg << "\n";
+  } catch (const std::exception& e) {
+    std::cerr << "binary: " << block << " FAIL " << name << ": " << e.what() << "\n";
+  }
+  failed++;
+}
+
+void hard(const std::string& name, const std::function<void()>& fn) {
+  runBlock(HARD_RAN, HARD_FAILED, "hardening", name, fn);
+}
+
+void wire(const std::string& name, const std::function<void()>& fn) {
+  runBlock(WIRE_RAN, WIRE_FAILED, "transport", name, fn);
+}
+
+// A scripted body: chunks of `step` bytes, a failure once `failAt` bytes are
+// out, and a record of how far it was pulled and whether it was let go.
+struct ScriptBody {
+  std::string data;
+  std::size_t at = 0;
+  std::size_t step = 8192;
+  std::size_t failAt = std::string::npos;
+  int pulls = 0;
+  bool cancelled = false;
+  std::function<void()> onPull;
+};
+
+std::shared_ptr<ScriptBody> LAST_BODY;
+std::size_t BODY_FAIL_AT = std::string::npos;
+std::size_t BODY_STEP = 8192;
+std::function<void()> BODY_PULL;
+
+Value answerOf(int status, const Value& headers, const std::string& data) {
+  auto b = std::make_shared<ScriptBody>();
+  b->data = data;
+  b->step = BODY_STEP;
+  b->failAt = BODY_FAIL_AT;
+  b->onPull = BODY_PULL;
+  LAST_BODY = b;
+  Value stream = Value(vs::Injector([b](vs::Injection&, const Value& arg, const std::string&,
+                                        const Value&) -> Value {
+    if (arg.is_string() && "cancel" == arg.as_string()) {
+      b->cancelled = true;
+      return Value::undef();
+    }
+    b->pulls++;
+    if (b->onPull) b->onPull();
+    if (b->failAt <= b->at) return vmap({ { "error", Value("ECONNRESET socket hang up") } });
+    if (b->data.size() <= b->at) return Value::undef();
+    std::size_t n = std::min(b->step, b->data.size() - b->at);
+    if (std::string::npos != b->failAt && b->failAt < b->at + n) n = b->failAt - b->at;
+    std::string chunk = b->data.substr(b->at, n);
+    b->at += n;
+    return Value(chunk);
+  }));
+  return vmap({ { "status", Value(status) }, { "statusText", Value(std::to_string(status)) },
+    { "headers", headers }, { "json", json_thunk(Value::undef()) }, { "stream", stream } });
+}
+
+using Script = std::function<Value(int call, const std::string& url, const Value& def)>;
+
+int CALLS = 0;
+std::vector<std::string> CALL_URL;
+std::vector<Value> CALL_DEF;
+std::vector<std::string> CALL_BODY;
+Script SCRIPT;
+
+// Whatever a request's body holds, as a transport would send it.
+std::string drained(const Value& body) {
+  if (body.is_string()) return body.as_string();
+  std::string out;
+  for (int i = 0; body.is_injector() && i < 100000; i++) {
+    vs::Injection inj(Value::undef(), Value::undef());
+    Value chunk = body.as_injector()(inj, Value::undef(), std::string(""), Value::undef());
+    if (!chunk.is_string() || chunk.as_string().empty()) break;
+    out += chunk.as_string();
+  }
+  return out;
+}
+
+Value scriptFetch() {
+  return Value(vs::Injector([](vs::Injection&, const Value& args, const std::string&,
+                               const Value&) -> Value {
+    std::string url = as_str(vs::getelem(args, Value(int64_t(0))));
+    Value def = vs::getelem(args, Value(int64_t(1)));
+    int call = CALLS++;
+    CALL_URL.push_back(url);
+    CALL_DEF.push_back(def);
+    return SCRIPT(call, url, def);
+  }));
+}
+
+std::shared_ptr<ProjectNameSDK> scripted(Script fn, const Value& binary = Value::undef(),
+                                         const Value& sdkopts = Value::undef()) {
+  SCRIPT = std::move(fn);
+  CALLS = 0;
+  CALL_URL.clear();
+  CALL_DEF.clear();
+  CALL_BODY.clear();
+  LAST_BODY = nullptr;
+  Value opts = vmap({ { "active", Value(true) } });
+  if (binary.is_map()) {
+    for (const auto& kv : *binary.as_map()) map_put(opts, kv.first, kv.second);
+  }
+  Value all = vmap({ { "base", Value("http://api.test") },
+    { "system", vmap({ { "fetch", scriptFetch() } }) },
+    { "feature", vmap({ { "binary", opts } }) } });
+  if (sdkopts.is_map()) {
+    for (const auto& kv : *sdkopts.as_map()) map_put(all, kv.first, kv.second);
+  }
+  static std::vector<std::shared_ptr<ProjectNameSDK>> keep;
+  keep.push_back(std::make_shared<ProjectNameSDK>(all));
+  return keep.back();
+}
+
+const Slot* READ0 = nullptr;
+const Slot* WRITE0 = nullptr;
+const Slot* PART0 = nullptr;
+std::string CONTENT;
+
+Value fileHeaders(long long length) {
+  Value h = vmap({ { "content-type", Value(READ0->media) } });
+  if (0 <= length) map_put(h, "content-length", Value(std::to_string(length)));
+  return h;
+}
+
+Value plainFile(int, const std::string&, const Value&) {
+  return answerOf(200, fileHeaders(static_cast<long long>(CONTENT.size())), CONTENT);
+}
+
+Value shortFile(int, const std::string&, const Value&) {
+  return answerOf(200, fileHeaders(static_cast<long long>(CONTENT.size())), CONTENT.substr(0, 100));
+}
+
+BinaryHandle readHandle(const std::shared_ptr<ProjectNameSDK>& sdk) {
+  return handle(sdk, *READ0);
+}
+
+std::string said(const SdkErrorPtr& err) {
+  return err ? err->code + ": " + err->msg : std::string("it did not fail");
+}
+
+void failsWith(const std::shared_ptr<ProjectNameSDK>& sdk, const Value& opts, const std::string& code,
+               const std::string& says) {
+  auto h = readHandle(sdk);
+  SdkErrorPtr err = refused([&]() { h.bytes(opts); });
+  expectCode(err, code);
+  expect(says.empty() || std::string::npos != err->msg.find(says), "the message: " + err->msg);
+}
+
+bool contains(const std::string& text, const std::string& part) {
+  return std::string::npos != text.find(part);
+}
+
+// ---- H1 --------------------------------------------------------------------------
+
+int STATUS = 200;
+
+Value statusOnly(int call, const std::string&, const Value&) {
+  Value h = fileHeaders(-1);
+  if (302 == STATUS) map_put(h, "location", Value("/loop" + std::to_string(call)));
+  return answerOf(STATUS, h, "");
+}
+
+void h1Statuses() {
+  for (int status : { 204, 300, 302 }) {
+    STATUS = status;
+    auto sdk = scripted(statusOnly);
+    SdkErrorPtr err = refused([&]() { readHandle(sdk).bytes(); });
+    expectCode(err, "request_status");
+    expect(status == err->status, "the status on the error: " + std::to_string(err->status));
+    expect(302 != status || 6 == CALLS, "a redirect is followed to its limit, then refused: " +
+      std::to_string(CALLS) + " request(s)");
+  }
+}
+
+void h1Save304() {
+  STATUS = 304;
+  auto sdk = scripted(statusOnly);
+  std::string dir = tmpdir();
+  std::string file = dir + "/kept.bin";
+  writeFile(file, "mine");
+  SdkErrorPtr err = refused([&]() {
+    readHandle(sdk).save(file, vmap({ { "overwrite", Value(true) }, { "ifNoneMatch", Value(ETAG) } }));
+  });
+  bool kept = "mine" == readFile(file) && 1 == entries(dir).size();
+  std::filesystem::remove_all(dir);
+  expectCode(err, "request_status");
+  expect(304 == err->status, "the status on the error");
+  expect(kept, "the file was changed, or a partial was left");
+}
+
+// ---- H2, H28 -----------------------------------------------------------------------
+
+std::string RANGE_ANSWER;
+
+Value rangedFile(int, const std::string&, const Value&) {
+  Value h = fileHeaders(-1);
+  map_put(h, "content-range", Value(RANGE_ANSWER));
+  long first = 0, lastbyte = 9;
+  std::sscanf(RANGE_ANSWER.c_str(), "bytes %ld-%ld", &first, &lastbyte);
+  std::size_t n = 0 <= first && first <= lastbyte && lastbyte - first < 200
+    ? static_cast<std::size_t>(lastbyte - first + 1) : 10;
+  return answerOf(206, h, CONTENT.substr(0, n));
+}
+
+void rangeCase(const Value& range, const std::string& header, bool taken) {
+  RANGE_ANSWER = header;
+  auto sdk = scripted(rangedFile);
+  SdkErrorPtr err = refused([&]() {
+    readHandle(sdk).bytes(range.is_map() ? vmap({ { "range", range } }) : Value::undef());
+  });
+  expect(taken ? !err : (err && "binary_truncated" == err->code),
+    header + " was " + (taken ? "refused: " + said(err) : "taken"));
+}
+
+Value span(long long start, long long length) {
+  return vmap({ { "start", Value(start) }, { "length", Value(length) } });
+}
+
+Value lastOf(long long n) {
+  return vmap({ { "last", Value(n) } });
+}
+
+void h2ContentRange() {
+  for (const char* header : { "bytes 5-2/*", "bytes 0-9/5", "bytes 0-9/9", "bytes +0-9/10",
+       "bytes 0x0-9/10", "bytes 0-9/99999999999999999999", "bytes 0-9", "Bytes 0-9/10",
+       "bytes  0-9/10" }) {
+    rangeCase(span(0, 10), header, false);
+  }
+  rangeCase(span(0, 10), "bytes 0-9/*", true);
+  rangeCase(span(5, 10), "bytes 5-7/8", true);
+  rangeCase(span(5, 10), "bytes 5-7/*", false);
+  rangeCase(lastOf(4), "bytes 6-9/10", true);
+  rangeCase(lastOf(10), "bytes 0-9/*", false);
+  rangeCase(lastOf(3), "bytes 6-9/10", false);
+  rangeCase(Value::undef(), "bytes 0-9/10", false);
+}
+
+void h28Suffix() {
+  rangeCase(lastOf(100), "bytes 900-999/1000", true);
+  rangeCase(lastOf(100), "bytes 998-999/1000", false);
+  rangeCase(lastOf(100), "bytes 0-69/70", true);
+}
+
+// ---- H3, H4, H5, H6 ------------------------------------------------------------------
+
+std::string LENGTH_HEADER;
+
+Value statedLength(int, const std::string&, const Value&) {
+  Value h = fileHeaders(-1);
+  map_put(h, "content-length", Value(LENGTH_HEADER));
+  return answerOf(200, h, CONTENT);
+}
+
+void h3Length() {
+  LENGTH_HEADER = "0x100";
+  auto sdk = scripted(statedLength);
+  expect(CONTENT == bytesOf(readHandle(sdk).bytes()), "a length not all digits was read as one");
+  LENGTH_HEADER = "99999999999999999999";
+  failsWith(scripted(statedLength), Value::undef(), "binary_too_large", "does not fit a safe integer");
+}
+
+void h4Short() {
+  failsWith(scripted(shortFile), Value::undef(), "binary_truncated", "100 of the 256 bytes");
+  BODY_FAIL_AT = 40;
+  auto sdk = scripted(plainFile);
+  SdkErrorPtr err = refused([&]() { readHandle(sdk).bytes(); });
+  BODY_FAIL_AT = std::string::npos;
+  expectCode(err, "binary_truncated");
+  expect(contains(err->msg, "The transfer stopped after 40 of 256 bytes."), err->msg);
+  expect(!contains(err->msg, "ECONNRESET"), "the platform's text is in the message");
+  expect(nullptr != err->cause, "the platform's failure is not kept as the cause");
+}
+
+Value undeclaredFile(int, const std::string&, const Value&) {
+  return answerOf(200, fileHeaders(-1), CONTENT);
+}
+
+// maxBytes bounds a body of undeclared length that goes to a sink.
+void h5Numeric() {
+  for (double v : { -1.0, 1.5, std::nan(""), HUGE_VAL }) {
+    std::string dir = files() ? tmpdir() : std::string();
+    SdkErrorPtr err = refused([&]() {
+      auto sdk = scripted(undeclaredFile, vmap({ { "maxBytes", Value(v) } }));
+      if (files()) readHandle(sdk).save(dir + "/out.bin");
+      else if (has("stream")) readHandle(sdk).pipe([](const std::string&) {});
+      else readHandle(sdk).bytes();
+    });
+    if (!dir.empty()) std::filesystem::remove_all(dir);
+    // The options' own check refuses a value that is not finite: a refusal,
+    // never "no limit".
+    bool nan = !std::isfinite(v) && err && "options_invalid" == err->code;
+    expect(!err || nan, "a maxBytes out of range was taken: " + said(err));
+  }
+  auto sdk = scripted(plainFile);
+  failsWith(sdk, vmap({ { "range", span(9007199254740991LL, 2) } }), "binary_range_invalid", "");
+  expect(0 == CALLS, "an invalid range was sent");
+}
+
+std::string DIGEST_HEADER;
+
+Value digestedFile(int, const std::string&, const Value&) {
+  Value h = fileHeaders(static_cast<long long>(CONTENT.size()));
+  map_put(h, "repr-digest", Value(DIGEST_HEADER));
+  return answerOf(200, h, CONTENT);
+}
+
+void h6Digest() {
+  DIGEST_HEADER = "sha-256=:not base64!:";
+  failsWith(scripted(digestedFile), Value::undef(), "binary_digest_mismatch",
+    "The server's sha-256 digest is not a base64 value.");
+  DIGEST_HEADER = "sha-256=:AAAA:, " + digestField(0, CONTENT);
+  auto sdk = scripted(digestedFile);
+  auto h = readHandle(sdk);
+  h.bytes();
+  expect(h.info() && h.info()->verified == has("digest"), "the last of two digests is not the one that counts");
+}
+
+// ---- H7, H13, H16, H42, H19 -------------------------------------------------------------
+
+Value errorAnswer(int, const std::string&, const Value&) {
+  return answerOf(500, vmap({ { "content-type", Value("text/plain") } }), std::string(262144, 'e'));
+}
+
+void h7ErrorBody() {
+  auto sdk = scripted(errorAnswer);
+  expectCode(refused([&]() { readHandle(sdk).bytes(); }), "request_status");
+  expect(LAST_BODY && LAST_BODY->cancelled, "the rest of the error body was not let go");
+  expect(LAST_BODY->at <= 65536 + BODY_STEP, "the error body was read past its bound");
+}
+
+const std::string CANARY = "H13-CANARY-zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz";
+
+Value canaryFile(int, const std::string&, const Value&) {
+  return answerOf(200, fileHeaders(static_cast<long long>(CANARY.size())), CANARY);
+}
+
+void h13Explain() {
+  for (bool raw : { false, true }) {
+    auto sdk = scripted(canaryFile, Value::undef(),
+      raw ? vmap({ { "clean", vmap({ { "active", Value(false) } }) } }) : Value::undef());
+    Value explain = vmap();
+    auto got = readHandle(sdk).bytes(Value::undef(), vmap({ { "explain", explain } }));
+    Value def = getp(explain, "fetchdef");
+    std::string shown = vs::jsonify(explain, 0);
+    expect(CANARY.size() == got.size(), "the bytes");
+    expect(def.is_map() && !explain.as_map()->empty(), "nothing was explained");
+    expect((raw || !contains(shown, CANARY)) && !map_contains(def, "transfer") &&
+      !map_contains(def, "reopen"), "the explain record holds the transfer record");
+  }
+}
+
+Value typedWrong(int, const std::string&, const Value&) {
+  return answerOf(200, vmap({ { "content-type", Value("text/html") } }), CONTENT);
+}
+
+void h16Released() {
+  failsWith(scripted(typedWrong), Value::undef(), "binary_type_unexpected", "");
+  expect(LAST_BODY && LAST_BODY->cancelled, "a refused download kept its body");
+  if (has("stream")) {
+    auto sdk = scripted(plainFile);
+    BODY_STEP = 16;
+    auto rs = readHandle(sdk).stream();
+    BODY_STEP = 8192;
+    rs->next();
+    rs->cancel();
+    expect(LAST_BODY->cancelled, "an abandoned stream kept its body");
+  }
+}
+
+void h42Unread() {
+  for (int twice = 0; twice < 2; twice++) {
+    auto sdk = scripted(plainFile);
+    auto rs = readHandle(sdk).stream();
+    rs->cancel();
+    if (twice) rs->cancel();
+    expect(LAST_BODY->cancelled && 0 == LAST_BODY->pulls, "an unread stream kept its body");
+  }
+}
+
+void h19SlowReader() {
+  BODY_STEP = 16;
+  auto sdk = scripted(plainFile);
+  auto rs = readHandle(sdk).stream();
+  BODY_STEP = 8192;
+  bool held = true;
+  for (int i = 0; i < 4 && held; i++) {
+    rs->next();
+    held = LAST_BODY->pulls <= i + 2;
+  }
+  rs->cancel();
+  expect(held, "the download ran ahead of its reader");
+}
+
+// ---- H20, H21, H34 ------------------------------------------------------------------------
+
+Value followedItself(int call, const std::string&, const Value&) {
+  Value res = answerOf(200, fileHeaders(static_cast<long long>(CONTENT.size())), CONTENT);
+  if (0 == call % 2) map_put(res, "redirected", Value(true));
+  else map_put(res, "url", Value("http://elsewhere.test/file"));
+  return res;
+}
+
+void h20Supplied() {
+  for (int i = 0; i < 2; i++) {
+    auto sdk = scripted(followedItself);
+    CALLS = i;
+    SdkErrorPtr err = refused([&]() { readHandle(sdk).bytes(); });
+    expectCode(err, "binary_redirect_refused");
+    expect(contains(err->msg, "the transport followed a redirect itself"), err->msg);
+    expect("manual" == as_str(getp(CALL_DEF[0], "redirect")), "the fetch was not asked not to follow");
+  }
+}
+
+int MOVED = 302;
+std::optional<std::string> MOVED_TO = std::string("/moved");
+
+Value movedOnce(int call, const std::string&, const Value& def) {
+  CALL_BODY.push_back(drained(getp(def, "body")));
+  if (0 == call) {
+    Value h = vmap({ { "content-type", Value("application/json") } });
+    if (MOVED_TO) map_put(h, "location", Value(*MOVED_TO));
+    return answerOf(MOVED, h, "");
+  }
+  return answerOf(200, vmap({ { "content-type", Value("application/json") } }), "{\"id\":\"p1\"}");
+}
+
+void sendWith(const Slot& s, const std::shared_ptr<ProjectNameSDK>& sdk, BinarySources body) {
+  SdkEntityPtr e = sdk->entityByName(s.entity);
+  Value data = params(s.point);
+  if (!s.slot.empty()) map_put(data, "$action", Value(s.slot));
+  if ("update" == s.op) e->updateWith(data, std::move(body), Value::undef());
+  else if ("patch" == s.op) e->patchWith(data, std::move(body), Value::undef());
+  else e->createWith(data, std::move(body), Value::undef());
+}
+
+SdkErrorPtr partCreate() {
+  auto sdk = scripted(movedOnce);
+  return refused([&]() {
+    sendWith(*PART0, sdk, BinarySources{ { PART0->field, binary::bytes(std::string("PART-FILE"),
+      std::string("part.bin")) } });
+  });
+}
+
+void h21Multipart302() {
+  MOVED = 302;
+  MOVED_TO = std::string("/moved");
+  SdkErrorPtr err = partCreate();
+  expectCode(err, "binary_redirect_refused");
+  expect(contains(err->msg, "it would send the request again without its file"), err->msg);
+  expect(1 == CALLS, "the request was sent again");
+  MOVED = 303;
+  err = partCreate();
+  expect(!err && 2 == CALLS, err ? said(err) : std::string("a 303 was not followed"));
+}
+
+void h34Case(bool multipart) {
+  const std::optional<std::string> tos[] = { std::string("/moved"), std::string("/moved"),
+    std::string("https://elsewhere.test/moved"), std::nullopt };
+  const int statuses[] = { 307, 308, 307, 308 };
+  for (int i = 0; i < 4; i++) {
+    MOVED = statuses[i];
+    MOVED_TO = tos[i];
+    SdkErrorPtr err;
+    if (multipart) {
+      err = partCreate();
+    } else {
+      auto sdk = scripted(movedOnce);
+      err = refused([&]() {
+        sendWith(*WRITE0, sdk, BinarySources{ { "$body", binary::bytes(std::string("RAW-FILE"),
+          std::nullopt, WRITE0->media) } });
+      });
+    }
+    if (i < 2) {
+      expect(!err && 2 == CALLS, err ? said(err) : "a same-origin " + std::to_string(MOVED) +
+        " was not followed");
+      expect(contains(CALL_BODY[1], multipart ? "PART-FILE" : "RAW-FILE"), "the body was not sent again whole");
+    } else {
+      expectCode(err, "binary_redirect_refused");
+      expect(1 == CALLS, "a refused redirect was followed");
+    }
+  }
+}
+
+// ---- H22, B10, H29, A11, A6 ------------------------------------------------------------
+
+BinaryHandle* PROGRESS_HANDLE = nullptr;
+bool SAW_INFO = false;
+int PROGRESS_CALLS = 0;
+
+// A callback that fails: the SDK drops what it throws.
+Value failingProgress() {
+  return Value(vs::Injector([](vs::Injection&, const Value& p, const std::string&,
+                               const Value&) -> Value {
+    PROGRESS_CALLS++;
+    Value total = getp(p, "total");
+    if (nullptr != PROGRESS_HANDLE && total.is_number() && getp(p, "count").as_int() == total.as_int() &&
+        PROGRESS_HANDLE->info()) {
+      SAW_INFO = true;
+    }
+    throw std::runtime_error("CALLER-CALLBACK");
+  }));
+}
+
+void h22Read() {
+  auto sdk = scripted(plainFile);
+  auto h = readHandle(sdk);
+  PROGRESS_HANDLE = &h;
+  SAW_INFO = false;
+  PROGRESS_CALLS = 0;
+  std::vector<uint8_t> got;
+  SdkErrorPtr err = refused([&]() { got = h.bytes(Value::undef(), vmap({ { "progress", failingProgress() } })); });
+  PROGRESS_HANDLE = nullptr;
+  expect(!err && CONTENT.size() == got.size(), said(err));
+  expect(0 < PROGRESS_CALLS && 1 == CALLS, "the callback changed the transfer");
+  expect(SAW_INFO, "the last report came before the record");
+}
+
+Value stored(int, const std::string&, const Value& def) {
+  CALL_BODY.push_back(drained(getp(def, "body")));
+  return answerOf(200, vmap({ { "content-type", Value("application/json") }, { "etag", Value("\"v2\"") } }),
+    "{\"id\":\"p1\"}");
+}
+
+void h22Put() {
+  auto sdk = scripted(stored);
+  SdkEntityPtr e = entityOf(sdk, *WRITE0);
+  auto h = binaryHandle(e, WRITE0->slot.empty() ? std::nullopt : std::optional<std::string>(WRITE0->slot));
+  SdkEntityPtr got = h.put(binary::bytes(CONTENT, std::nullopt, WRITE0->media), Value::undef(),
+    vmap({ { "progress", failingProgress() } }));
+  expect(got == e, "put() did not resolve to the entity");
+  expect(h.info() && static_cast<long long>(CONTENT.size()) == h.info()->size, "info() does not have the bytes sent");
+}
+
+std::string CODING;
+
+Value codedFile(int, const std::string&, const Value&) {
+  std::string gz("\x1f\x8b\x08\x00zz", 6);
+  bool gzip = contains(CODING, "gzip");
+  std::string coded = digestField(0, gzip ? gz : CONTENT);
+  Value h = vmap({ { "content-type", Value(READ0->media) }, { "content-encoding", Value(CODING) },
+    { "repr-digest", Value(coded) } });
+  if (gzip) map_put(h, "content-digest", Value(coded));
+  return answerOf(200, h, CONTENT);
+}
+
+void h29Coded() {
+  CODING = "gzip";
+  auto h = readHandle(scripted(codedFile, vmap({ { "identity", Value(false) } })));
+  h.bytes();
+  auto info = h.info();
+  expect(info && info->digest && "sha-256" == *info->digest && !info->verified &&
+    info->digestReason && "coded" == *info->digestReason, "a coded answer's digest");
+  failsWith(scripted(codedFile, vmap({ { "identity", Value(false) }, { "requireDigest", Value(true) } })),
+    Value::undef(), "binary_digest_required", "coded file");
+  for (const char* identity : { "identity, identity", " IDENTITY ,identity" }) {
+    CODING = identity;
+    auto h2 = readHandle(scripted(codedFile));
+    h2.bytes();
+    expect(h2.info() && h2.info()->verified == has("digest"), "identity listed twice is not identity");
+  }
+  CODING = "";
+}
+
+void a11UnknownSlot() {
+  auto sdk = scripted(plainFile);
+  SdkEntityPtr e = sdk->entityByName(READ0->entity);
+  for (const char* name : { "toString", "__proto__", "constructor" }) {
+    auto h = binaryHandle(e, std::string(name));
+    expectCode(refused([&]() { h.info(); }), "binary_slot_unknown");
+  }
+}
+
+void a6Prefix() {
+  auto sdk = scripted(shortFile);
+  auto rs = readHandle(sdk).stream();
+  SdkErrorPtr err = refused([&]() { while (!rs->next().empty()) {} });
+  expectCode(err, "binary_truncated");
+  std::string prefix = "ProjectNameSDK: load: ";
+  expect(0 == err->msg.compare(0, prefix.size(), prefix) &&
+    !contains(err->msg.substr(prefix.size()), "ProjectNameSDK"), err->msg);
+}
+
+void a6Record() {
+  if ("metrics" != makeFeature("metrics")->getName() || "audit" != makeFeature("audit")->getName()) {
+    std::cout << "binary: A6's record case skipped, this SDK has no metrics or audit feature\n";
+    return;
+  }
+  auto counters = std::make_shared<Value>();
+  auto entry = std::make_shared<Value>();
+  Value metricsSink = Value(vs::Injector([counters](vs::Injection&, const Value& args, const std::string&,
+                                                    const Value&) -> Value {
+    *counters = vs::getelem(args, Value(int64_t(0)));
+    return Value::undef();
+  }));
+  Value auditSink = Value(vs::Injector([entry](vs::Injection&, const Value& args, const std::string&,
+                                               const Value&) -> Value {
+    *entry = vs::getelem(args, Value(int64_t(0)));
+    return Value::undef();
+  }));
+  auto sdk = scripted(plainFile, Value::undef(), vmap({ { "feature", vmap({
+    { "binary", vmap({ { "active", Value(true) } }) },
+    { "metrics", vmap({ { "active", Value(true) }, { "sink", metricsSink } }) },
+    { "audit", vmap({ { "active", Value(true) }, { "sink", auditSink } }) } }) } }));
+  auto h = readHandle(sdk);
+  auto rs = h.stream();
+  while (!rs->next().empty()) {}
+  expect(counters->is_map() && is_nullish(getp(getp(*counters, "total"), "bytes")),
+    "a stream() counted bytes in metrics: " + vs::jsonify(*counters, 0));
+  expect(entry->is_map() && is_true(getp(*entry, "streamed")) && is_nullish(getp(*entry, "bytes")),
+    "a stream()'s audit entry: " + vs::jsonify(*entry, 0));
+  h.bytes();
+  expect(static_cast<long long>(CONTENT.size()) ==
+    getp(getp(getp(*counters, "total"), "bytes"), "read").as_int(), "bytes() was not counted");
+  expect(!is_true(getp(*entry, "streamed")) &&
+    static_cast<long long>(CONTENT.size()) == getp(*entry, "bytes").as_int(), "bytes()'s audit entry");
+}
+
+// ---- the file system: H8 to H12, H14, H15, H22, H27, H37 --------------------------------
+
+bool noPath(const SdkErrorPtr& err, const std::string& dir) {
+  return err && !contains(err->msg, dir) && !contains(err->to_string(), dir);
+}
+
+void h8h9Directory() {
+  auto sdk = scripted(plainFile);
+  auto h = readHandle(sdk);
+  std::string dir = tmpdir();
+  SdkErrorPtr missing = refused([&]() { h.save(dir + "/missing/out.bin"); });
+  bool missingOk = missing && "binary_path_refused" == missing->code && contains(missing->msg, "ENOENT") &&
+    noPath(missing, dir) && 0 == CALLS;
+  SdkErrorPtr toolong = refused([&]() { h.save(dir + "/" + std::string(300, 'n') + "/out.bin"); });
+  bool toolongOk = toolong && "binary_path_refused" == toolong->code && noPath(toolong, dir) && 0 == CALLS;
+  writeFile(dir + "/plain", "x");
+  SdkErrorPtr notdir = refused([&]() { h.save(dir + "/plain/out.bin"); });
+  bool notdirOk = notdir && "binary_path_refused" == notdir->code && contains(notdir->msg, "is not a directory");
+  std::filesystem::remove_all(dir);
+  expect(missingOk, "a missing directory: " + said(missing));
+  expect(toolongOk, "a name too long: " + said(toolong));
+  expect(notdirOk, "a directory that is a file: " + said(notdir));
+}
+
+void h8RemovedSource() {
+  auto sdk = scripted(stored);
+  std::string dir = tmpdir();
+  std::string file = dir + "/up.bin";
+  writeFile(file, CONTENT);
+  SdkErrorPtr err = refused([&]() {
+    BinarySource src = binary::path(*sdk, file);
+    std::filesystem::remove(file);
+    handle(sdk, *WRITE0).put(src);
+  });
+  bool clean = noPath(err, dir);
+  std::filesystem::remove_all(dir);
+  expectCode(err, "binary_source_refused");
+  expect(clean, "the path is in the error: " + said(err));
+}
+
+void h9Special() {
+#if !defined(_WIN32)
+  auto sdk = scripted(plainFile);
+  std::string dir = tmpdir();
+  std::string fifo = dir + "/fifo";
+  bool made = 0 == mkfifo(fifo.c_str(), 0600);
+  SdkErrorPtr dest;
+  if (made) dest = refused([&]() { readHandle(sdk).save(fifo, vmap({ { "overwrite", Value(true) } })); });
+  bool destOk = !made || (dest && "binary_path_refused" == dest->code && 0 == CALLS);
+  SdkErrorPtr src = refused([&]() { binary::path(*sdk, made ? fifo : std::string("/dev/null")); });
+  std::filesystem::remove_all(dir);
+  expect(destOk, "a FIFO was taken as a destination: " + said(dest));
+  expectCode(src, "binary_source_refused");
+#endif
+}
+
+std::string DISPOSITION;
+
+Value namedFile(int, const std::string&, const Value&) {
+  Value h = fileHeaders(static_cast<long long>(CONTENT.size()));
+  map_put(h, "content-disposition", Value(DISPOSITION));
+  return answerOf(200, h, CONTENT);
+}
+
+// What saveInto() writes for a Content-Disposition: its one entry's name, or
+// nothing when it refused.
+std::optional<std::string> savedAs(const std::string& disposition) {
+  DISPOSITION = disposition;
+  auto sdk = scripted(namedFile);
+  std::string dir = tmpdir();
+  SdkErrorPtr err = refused([&]() { readHandle(sdk).saveInto(dir); });
+  std::vector<std::string> names = entries(dir);
+  std::filesystem::remove_all(dir);
+  if (err || 1 != names.size()) return std::nullopt;
+  return names[0];
+}
+
+void h10LongNames() {
+  std::string name = std::string(250, 'a') + ".bin";
+  std::optional<std::string> got = savedAs("attachment; filename=\"" + name + "\"");
+  expect(got && name == *got, "a 254-byte name");
+  // A leading ASCII byte puts the cut inside a character.
+  std::string wide = "attachment; filename*=UTF-8''a";
+  for (int i = 0; i < 100; i++) wide += "%E2%82%AC";
+  got = savedAs(wide);
+  expect(got.has_value(), "a 301-byte name was not saved");
+  expect(got->size() <= 255 && 1 == got->size() % 3 && 0 == got->compare(0, 4, "a\xe2\x82\xac"),
+    "a long name was not cut at a character");
+}
+
+void h11Names() {
+  const std::pair<const char*, const char*> rows[] = {
+    { "attachment; filename=\".bashrc\"", "bashrc" },
+    { "attachment; filename*=UTF-8''invoice%E2%80%AEtxt.exe", "invoicetxt.exe" },
+    { "attachment; filename*=UTF-8''a%C2%85b%E2%80%A8c.wav", "abc.wav" },
+    { "attachment; filename=\"plain.wav\"; filename*=UTF-8''bad%ZZ.wav", "plain.wav" },
+    { "attachment; filename*=UTF-8''invoice%D8%9Ctxt.exe", "invoicetxt.exe" },
+    { "attachment; filename*=UTF-8''pay%E2%80%8Bpal.exe", "paypal.exe" },
+    { "attachment; filename*=UTF-8''%EF%BB%BFreport.pdf", "report.pdf" },
+    { "attachment; filename=\"safe.txt; filename*=UTF-8''evil.exe\"", "safe.txt; filename=UTF-8''evil.exe" },
+    { "attachment; filename=\"a.wav\"; xfilename*=UTF-8''b.wav", "a.wav" },
+  };
+  for (const auto& row : rows) {
+    std::optional<std::string> got = savedAs(row.first);
+    expect(got && row.second == *got, std::string(row.first) + " saved as \"" + got.value_or("") + "\"");
+  }
+  for (const char* none : { "attachment; filename*=UTF-8''%E3%80%80", "attachment; filename*=UTF-8''%E2%80%8B",
+       "attachment; xfilename=\"chosen.exe\"" }) {
+    expect(!savedAs(none), std::string("a name with nothing left was saved: ") + none);
+  }
+}
+
+void h12Partial() {
+  BODY_FAIL_AT = 100;
+  auto sdk = scripted(plainFile);
+  std::string dir = tmpdir();
+  SdkErrorPtr err = refused([&]() {
+    readHandle(sdk).save(dir + "/out.bin", Value::undef(), vmap({ { "progress", failingProgress() } }));
+  });
+  BODY_FAIL_AT = std::string::npos;
+  std::size_t left = entries(dir).size();
+  std::filesystem::remove_all(dir);
+  expectCode(err, "binary_truncated");
+  expect(0 == left, "a partial was left");
+}
+
+void h22Save() {
+  auto sdk = scripted(plainFile);
+  auto h = readHandle(sdk);
+  std::string dir = tmpdir();
+  PROGRESS_HANDLE = &h;
+  SAW_INFO = false;
+  SdkErrorPtr err = refused([&]() {
+    h.save(dir + "/out.bin", Value::undef(), vmap({ { "progress", failingProgress() } }));
+  });
+  PROGRESS_HANDLE = nullptr;
+  bool whole = CONTENT == readFile(dir + "/out.bin");
+  std::filesystem::remove_all(dir);
+  expect(!err && whole && 1 == CALLS, err ? said(err) : std::string("the save was changed"));
+  expect(SAW_INFO, "the last report came before the record");
+}
+
+void h27ServerName() {
+  DISPOSITION = "attachment; filename=\"theirs.bin\"";
+  auto sdk = scripted(namedFile);
+  std::string dir = tmpdir();
+  writeFile(dir + "/theirs.bin", "mine");
+  SdkErrorPtr err = refused([&]() { readHandle(sdk).saveInto(dir, vmap({ { "overwrite", Value(true) } })); });
+  bool kept = "mine" == readFile(dir + "/theirs.bin");
+  std::filesystem::remove_all(dir);
+  expectCode(err, "binary_exists");
+  expect(contains(err->msg, "a name the server gives never replaces a file"), err->msg);
+  expect(kept, "the file was replaced");
+}
+
+void h37Replaced() {
+#if !defined(_WIN32)
+  auto sdk = scripted(stored);
+  std::string dir = tmpdir();
+  std::string file = dir + "/up.bin";
+  std::string other = dir + "/other.bin";
+  writeFile(file, CONTENT);
+  writeFile(other, "Z");
+  SdkErrorPtr fifoErr = refused([&]() {
+    BinarySource src = binary::path(*sdk, file);
+    std::filesystem::remove(file);
+    if (0 != mkfifo(file.c_str(), 0600)) throw Fail{ "no FIFO could be made" };
+    handle(sdk, *WRITE0).put(src);
+  });
+  std::filesystem::remove(file);
+  std::string same = CONTENT;
+  same[128] = 'q';
+  writeFile(file, same);
+  SdkErrorPtr otherErr = refused([&]() {
+    BinarySource src = binary::path(*sdk, file);
+    std::filesystem::rename(file, other);
+    writeFile(file, same);
+    handle(sdk, *WRITE0).put(src);
+  });
+  std::filesystem::remove_all(dir);
+  expect(fifoErr && "binary_source_refused" == fifoErr->code, "a FIFO in the source's place was opened: " +
+    said(fifoErr));
+  expect(otherErr && "binary_source_refused" == otherErr->code &&
+    contains(otherErr->msg, "no longer the file it named"), "another file in the source's place was sent: " +
+    said(otherErr));
+#endif
+}
+
+#if !defined(_WIN32)
+// The lowest free descriptor, as a probe of what is left open.
+int freeFd() {
+  int fd = ::open("/dev/null", O_RDONLY);
+  if (0 <= fd) ::close(fd);
+  return fd;
+}
+#endif
+
+Value early(int, const std::string&, const Value& def) {
+  Value body = getp(def, "body");
+  if (body.is_injector()) {
+    vs::Injection inj(Value::undef(), Value::undef());
+    body.as_injector()(inj, Value::undef(), std::string(""), Value::undef());
+  }
+  return answerOf(412, vmap({ { "content-type", Value("application/json") } }), "{}");
+}
+
+void h15Released() {
+#if !defined(_WIN32)
+  auto sdk = scripted(early);
+  std::string dir = tmpdir();
+  writeFile(dir + "/up.bin", std::string(262144, 'u'));
+  int before = freeFd();
+  SdkErrorPtr err = refused([&]() { handle(sdk, *WRITE0).put(binary::path(*sdk, dir + "/up.bin")); });
+  int after = freeFd();
+  std::filesystem::remove_all(dir);
+  expect(err && 412 == err->status, "an early answer: " + said(err));
+  expect(before == after, "the file stayed open");
+#endif
+}
+
+// The body stalls after a part of the file, as a supplied fetch stalls: it
+// waits on the network and watches the call's signal, which it is given.
+// The cancel comes from another thread, well inside the idle limit.
+void h14Cancel() {
+  auto stop = std::make_shared<std::atomic<bool>>(false);
+  auto sdk = scripted([](int, const std::string&, const Value& def) -> Value {
+    Value signal = getp(def, "signal");
+    Value res = answerOf(200, fileHeaders(static_cast<long long>(CONTENT.size())), CONTENT);
+    auto b = LAST_BODY;
+    map_put(res, "stream", Value(vs::Injector([b, signal](vs::Injection&, const Value& arg,
+                                                          const std::string&, const Value&) -> Value {
+      if (arg.is_string() && "cancel" == arg.as_string()) {
+        b->cancelled = true;
+        return Value::undef();
+      }
+      if (0 == b->pulls++) return Value(b->data.substr(0, 100));
+      for (int i = 0; i < 1000; i++) {
+        if (signalCancelled(signal)) return vmap({ { "error", Value("aborted") } });
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      }
+      return vmap({ { "error", Value("the stall outlived the test") } });
+    })));
+    return res;
+  }, vmap({ { "idle", Value(60000) } }));
+  std::string dir = tmpdir();
+  std::thread later([stop]() {
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    stop->store(true);
+  });
+  auto t0 = std::chrono::steady_clock::now();
+  SdkErrorPtr err = refused([&]() {
+    readHandle(sdk).save(dir + "/out.bin", Value::undef(), vmap({ { "signal", binarySignal(stop) } }));
+  });
+  double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  later.join();
+  std::size_t left = entries(dir).size();
+  std::filesystem::remove_all(dir);
+  expectCode(err, "request_aborted");
+  expect(secs < 8, "the cancel did not end the stalled read");
+  expect(0 == left, "a partial was left");
+}
+
+// A source pulled no faster than the transport takes it.
+void h19SlowTransport() {
+  struct Paced {
+    int given = 0;
+    int taken = 0;
+    bool ahead = false;
+  };
+  auto paced = std::make_shared<Paced>();
+  auto sdk = scripted([paced](int, const std::string&, const Value& def) -> Value {
+    Value body = getp(def, "body");
+    for (int i = 0; body.is_injector() && i < 64; i++) {
+      vs::Injection inj(Value::undef(), Value::undef());
+      Value chunk = body.as_injector()(inj, Value::undef(), std::string(""), Value::undef());
+      if (!chunk.is_string() || chunk.as_string().empty()) break;
+      paced->taken++;
+    }
+    return answerOf(200, vmap({ { "content-type", Value("application/json") } }), "{\"id\":\"p1\"}");
+  });
+  handle(sdk, *WRITE0).put(binary::stream(*sdk, [paced]() -> std::optional<std::string> {
+    if (8 <= paced->given) return std::nullopt;
+    if (paced->taken + 1 < paced->given) paced->ahead = true;
+    paced->given++;
+    return std::string(1024, 'u');
+  }, -1, std::nullopt, WRITE0->media));
+  expect(8 == paced->given && !paced->ahead, "the upload ran ahead of the transport");
+}
+
+// ---- the transport block: what a network does, around the scripted fetch -------
+
+const std::size_t DECLARED = 1048576;
+const std::size_t CUT = 200000;
+
+// A declared megabyte of which the scripted body gives a part, then fails as
+// a connection closed early would.
+Value cutFile(int, const std::string&, const Value&) {
+  BODY_FAIL_AT = CUT;
+  Value res = answerOf(200, fileHeaders(static_cast<long long>(DECLARED)), std::string(DECLARED, 'c'));
+  BODY_FAIL_AT = std::string::npos;
+  return res;
+}
+
+void h23Cut() {
+  auto sdk = scripted(cutFile);
+  std::size_t n = 0;
+  SdkErrorPtr err = refused([&]() {
+    readHandle(sdk).pipe([&n](const std::string& chunk) {
+      n += chunk.size();
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    });
+  });
+  expectCode(err, "binary_truncated");
+  expect(0 < n && n < DECLARED, "the cut body: " + std::to_string(n));
+}
+
+void h23CutSave() {
+  auto sdk = scripted(cutFile);
+  std::string dir = tmpdir();
+  SdkErrorPtr err = refused([&]() { readHandle(sdk).save(dir + "/out.bin"); });
+  std::size_t left = entries(dir).size();
+  std::filesystem::remove_all(dir);
+  expectCode(err, "binary_truncated");
+  expect(0 == left, "something was left behind");
+}
+
+long long CLOCK = 0;
+
+// The scripted network answers at once; the reader takes its time, on the
+// feature's own clock. A read that waits on the network still lapses.
+void h30IdleReader() {
+  Value now = Value(vs::Injector([](vs::Injection&, const Value&, const std::string&,
+                                    const Value&) -> Value { return Value(CLOCK); }));
+  Value limits = vmap({ { "idle", Value(200) }, { "now", now } });
+  std::string burst(200000, 'b');
+  auto burstFile = [burst](int, const std::string&, const Value&) -> Value {
+    return answerOf(200, fileHeaders(static_cast<long long>(burst.size())), burst);
+  };
+  for (int way = 0; way < 3; way++) {
+    CLOCK = 0;
+    auto h = readHandle(scripted(burstFile, limits));
+    std::size_t n = 0;
+    SdkErrorPtr err = refused([&]() {
+      if (1 == way) {
+        h.pipe([&n](const std::string& chunk) {
+          n += chunk.size();
+          CLOCK += 300;
+        });
+      } else {
+        auto rs = h.stream();
+        if (2 == way) CLOCK += 500;
+        for (std::string chunk; !(chunk = rs->next()).empty();) {
+          n += chunk.size();
+          if (0 == way) CLOCK += 300;
+        }
+      }
+    });
+    expect(!err, "way " + std::to_string(way) + ": " + said(err));
+    expect(burst.size() == n, "the burst did not arrive whole");
+  }
+  CLOCK = 0;
+  BODY_PULL = []() { CLOCK += 300; };
+  auto h = readHandle(scripted(burstFile, limits));
+  SdkErrorPtr err = refused([&]() { h.pipe([](const std::string&) {}); });
+  BODY_PULL = nullptr;
+  expect(err && "timeout" == err->code && "idle" == as_str(getp(err->timeout, "kind")),
+    "a read that waits on the network did not lapse: " + said(err));
+}
+
+// A redirect's body is let go whether the hop is followed or refused.
+void a11RedirectBody() {
+  std::vector<std::shared_ptr<ScriptBody>> bodies;
+  auto hop = [&bodies](const std::string& to) {
+    return [&bodies, to](int call, const std::string&, const Value&) -> Value {
+      Value res = 0 == call
+        ? answerOf(302, vmap({ { "location", Value(to) } }), "moved")
+        : answerOf(200, fileHeaders(static_cast<long long>(CONTENT.size())), CONTENT);
+      bodies.push_back(LAST_BODY);
+      return res;
+    };
+  };
+  auto followed = readHandle(scripted(hop("/elsewhere")));
+  expect(CONTENT == bytesOf(followed.bytes()) && 2 == CALLS, "a same-origin 302 was not followed");
+  expect(bodies[0]->cancelled, "a followed redirect's body was kept");
+  bodies.clear();
+  auto refusedHop = readHandle(scripted(hop("http://elsewhere.test/file")));
+  expectCode(refused([&]() { refusedHop.bytes(); }), "binary_redirect_refused");
+  expect(1 == CALLS && bodies[0]->cancelled, "a refused redirect's body was kept");
+}
+
+void hardCases() {
+  for (std::size_t i = 0; i < 256; i++) CONTENT += static_cast<char>((i * 31 + 7) & 255);
+  READ0 = READS.empty() ? nullptr : &READS[0];
+  WRITE0 = WRITES.empty() ? nullptr : &WRITES[0];
+  PART0 = PARTS.empty() ? nullptr : &PARTS[0];
+  if (nullptr != READ0) {
+    hard("H1: a 204, a 300 and a redirect past the hop limit are their status errors", h1Statuses);
+    hard("H2: a Content-Range other than the range asked, or unparsable, is refused", h2ContentRange);
+    hard("H3: a Content-Length not all digits is undeclared; one that does not fit is too large", h3Length);
+    hard("H4: a body that ends before its declared length is binary_truncated, its cause unseen", h4Short);
+    hard("H5: a numeric option out of range takes its default; a range past 2^53 is invalid", h5Numeric);
+    hard("H6: a digest that does not parse fails closed; of two, the last counts", h6Digest);
+    hard("H7: an error answer to a file point is read to 64 KiB, the rest let go", h7ErrorBody);
+    hard("H13: the explain record never holds the transfer record", h13Explain);
+    hard("H16: a refused or abandoned download lets its body go", h16Released);
+    if (has("stream")) {
+      hard("H42: a stream() that was never read is let go by cancel()", h42Unread);
+      hard("H19: a slow reader holds the download back", h19SlowReader);
+      hard("A6: a stream() that fails while it is read is the SDK's error, with its prefix", a6Prefix);
+      hard("A6: a stream() is recorded as handed over, with no byte count", a6Record);
+    }
+    hard("H20: a supplied fetch is asked not to follow, and its own redirect is refused", h20Supplied);
+    hard("H22: a progress callback that throws never changes a read; its last report sees info()", h22Read);
+    hard("H29: a coded answer is never digest-verified; identity listed twice is identity", h29Coded);
+    hard("A11: an unknown slot name is refused by info()", a11UnknownSlot);
+    if (files()) {
+      hard("H1: a 304 to a conditional save leaves the file and creates nothing", h1Save304);
+      hard("H8 H9: a missing directory and a long name are refused before any request, naming no path",
+        h8h9Directory);
+      hard("H9: a special file is never a destination, nor a source", h9Special);
+      hard("H10: a server name of 254 bytes saves whole; of 301, cut at a character", h10LongNames);
+      hard("H11 A11: dotfiles, controls and format characters never reach a saved name; the header is "
+        "read parameter by parameter", h11Names);
+      hard("H12: a progress callback that throws is dropped; a body that breaks leaves no partial", h12Partial);
+      hard("H14: a cancel from another thread ends a stalled save, and leaves nothing", h14Cancel);
+      hard("H22: a progress callback that throws never changes a save; its last report sees info()", h22Save);
+      hard("H27: a name the server gives never replaces a file, whatever overwrite says", h27ServerName);
+    }
+  }
+  if (nullptr != WRITE0) {
+    if (files()) {
+      hard("H8: a path source removed after it was made fails naming no path", h8RemovedSource);
+      hard("H37: a path source replaced by a FIFO or another file is refused, without blocking", h37Replaced);
+      hard("H15: an upload answered early lets its file go", h15Released);
+    }
+    if (has("stream")) hard("H19: a slow transport holds the upload back", h19SlowTransport);
+    hard("H22 B10: a progress callback that throws never changes a put; info() has the bytes sent", h22Put);
+  }
+  if (nullptr != PART0) {
+    hard("H21: a multipart create answered 302 is refused; a 303 is followed", h21Multipart302);
+  }
+  std::cout << "binary: hardening ran " << HARD_RAN << " case(s), " << HARD_FAILED << " failed\n";
+
+  // This SDK ships no transport: the transport block runs around the scripted
+  // fetch, a body that fails mid-way standing for a socket closed early.
+  if (nullptr != READ0) {
+    if (has("stream")) {
+      wire("H23: a body that fails mid-way under a slow reader fails the call, never the process", h23Cut);
+      wire("H30: the idle limit times the network, not a reader that waits", h30IdleReader);
+    }
+    if (files()) wire("H23: a body that fails mid-way fails a save and leaves nothing behind", h23CutSave);
+    wire("H28: a suffix range is answered whole, or refused", h28Suffix);
+    wire("A11: a redirect's body is let go, followed or refused", a11RedirectBody);
+  }
+  if (nullptr != PART0) {
+    wire("H34: a multipart create answered 307 or 308 follows by the upload rule, or fails",
+      []() { h34Case(true); });
+  }
+  if (nullptr != WRITE0) {
+    wire("H34: a plain operation sending a file as $body follows a 307 or 308 by the upload rule, or "
+      "fails", []() { h34Case(false); });
+  }
+  std::cout << "binary: transport ran " << WIRE_RAN << " case(s), " << WIRE_FAILED << " failed\n";
+}
+
 }  // namespace
 
 int main() {
@@ -1422,9 +2534,12 @@ int main() {
   for (const auto& p : PARTS) partsCase(p);
   std::cout << "binary: store ran " << STORE_RAN << " case(s), " << STORE_FAILED << " failed\n";
 
+  hardCases();
+
   std::cout << "binary: ran " << RAN << " case(s), " << FAILED << " failed\n";
   if (0 == RAN) std::cerr << "binary: this SDK has no binary slot to drive\n";
-  return 0 < RAN && 0 == FAILED && 0 < STORE_RAN && 0 == STORE_FAILED ? 0 : 1;
+  return 0 < RAN && 0 == FAILED && 0 < STORE_RAN && 0 == STORE_FAILED && 0 < HARD_RAN &&
+    0 == HARD_FAILED && 0 < WIRE_RAN && 0 == WIRE_FAILED ? 0 : 1;
 }
 
 #endif

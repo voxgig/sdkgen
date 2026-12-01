@@ -31,7 +31,18 @@ public:
   std::string read(const CtxPtr& ctx) override {
     std::string chunk;
     while (chunk.empty()) {
-      std::optional<std::string> got = next();
+      std::optional<std::string> got;
+      // The caller's failure is named by its code alone: its own message is
+      // not repeated.
+      try {
+        got = next();
+      } catch (const SdkErrorPtr& err) {
+        throw ctx->makeError("binary_source_refused", "The stream source failed while it was sent (" +
+          err->code + ").");
+      } catch (...) {
+        throw ctx->makeError("binary_source_refused", "The stream source failed while it was sent "
+          "(Error).");
+      }
       if (!got) break;
       chunk = *got;
     }

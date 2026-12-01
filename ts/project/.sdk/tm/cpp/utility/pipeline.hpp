@@ -535,6 +535,8 @@ inline Value makeError(CtxPtr ctx, SdkErrorPtr err) {
   sdkErr->result = result->toValue();
   sdkErr->spec = spec ? spec->toValue() : Value::undef();
   sdkErr->status = result->status;
+  sdkErr->cause = err->cause;
+  sdkErr->timeout = err->timeout;
   cleanError(ctx, sdkErr);
 
   if (ctx->ctrl->explain.is_map()) {
@@ -690,6 +692,57 @@ inline SdkErrorPtr getOnlyRefusal(CtxPtr ctx, const std::string& fullurl, const 
       "[GET-ONLY GUARD] blocked " + method + " " + (path.empty() ? "/" : path));
 }
 
+// This SDK ships no transport, so the hop rule runs around the supplied
+// fetch. An answer that says nothing of the URL it reached is judged by the
+// hop rule alone.
+inline Value supplyHops(CtxPtr ctx, const std::string& fullurl, const Value& fetchdef,
+                        const std::function<Value(const std::string&, const Value&)>& send) {
+  std::string url = fullurl;
+  Value def = vmap();
+  for (const auto& kv : *fetchdef.as_map()) map_put(def, kv.first, kv.second);
+  map_put(def, "redirect", Value("manual"));
+  for (int hops = 0;; hops++) {
+    Value res = send(url, def);
+    if (!res.is_map()) return res;
+    util::Hop h = util::nextHop(ctx, url, def, res, hops);
+    if (util::Hop::Answer == h.kind) return res;
+    Value stream = getp(res, "stream");
+    if (stream.is_injector()) util::callValue(stream, Value("cancel"));
+    Value s = getp(res, "status");
+    if (util::Hop::Refuse == h.kind) {
+      throw util::redirectRefused(ctx, s.is_number() ? static_cast<int>(s.as_double()) : 0, h.why);
+    }
+    std::string method = as_str(getp(def, "method"));
+    if (method.empty()) method = "GET";
+    Value next = vmap();
+    for (const auto& kv : *def.as_map()) {
+      if ("headers" != kv.first && "body" != kv.first && "reopen" != kv.first) {
+        map_put(next, kv.first, kv.second);
+      }
+    }
+    map_put(next, "method", Value(h.toget ? std::string("GET") : method));
+    Value headers = vmap();
+    Value given = getp(def, "headers");
+    if (given.is_map()) {
+      for (const auto& kv : *given.as_map()) {
+        bool dropped = (h.toget && 0 == lowerOf(kv.first).compare(0, 8, "content-")) ||
+          (h.cross && util::isCredential(ctx, kv.first, kv.second));
+        if (!dropped) map_put(headers, kv.first, kv.second);
+      }
+    }
+    map_put(next, "headers", headers);
+    Value body = getp(def, "body");
+    Value reopen = getp(def, "reopen");
+    if (!h.toget && !is_nullish(body)) {
+      map_put(next, "body", body.is_injector() ? util::callValue(reopen, Value::undef()) : body);
+      if (reopen.is_injector()) map_put(next, "reopen", reopen);
+    }
+    if (SdkErrorPtr refused = getOnlyRefusal(ctx, h.next, next)) throw refused;
+    url = h.next;
+    def = next;
+  }
+}
+
 inline Value fetcher(CtxPtr ctx, const std::string& fullurl, const Value& fetchdef) {
   if (ctx->client->mode != "live") {
     throw ctx->makeError("fetch_mode_block",
@@ -705,13 +758,19 @@ inline Value fetcher(CtxPtr ctx, const std::string& fullurl, const Value& fetchd
   Value sysFetch = Struct::getpath(options, {"system", "fetch"});
 
   if (sysFetch.is_injector()) {
-    // It decides redirects for itself; a transfer's limits are checked around it.
-    auto send = [sysFetch, fullurl](const Value& def) -> Value {
-      vs::Injection inj(Value::undef(), Value::undef());
-      return sysFetch.as_injector()(inj, vlist({Value(fullurl), def}), std::string(""), Value::undef());
+    // A governed request (a transfer, or one that carries a file) is asked
+    // not to follow, and the hop rule decides each 3xx the fetch returns;
+    // anything else is the fetch's own to decide.
+    auto sendOnce = [&ctx, sysFetch](const std::string& url, const Value& def) -> Value {
+      auto send = [sysFetch, url](const Value& d) -> Value {
+        vs::Injection inj(Value::undef(), Value::undef());
+        return sysFetch.as_injector()(inj, vlist({Value(url), d}), std::string(""), Value::undef());
+      };
+      return util::transferView(ctx, def).present ? util::transferTimedFetch(ctx, def, send)
+        : send(def);
     };
-    return util::transferView(ctx, fetchdef).present ? util::transferTimedFetch(ctx, fetchdef, send)
-      : send(fetchdef);
+    if (!util::governed(ctx, fetchdef)) return sendOnce(fullurl, fetchdef);
+    return supplyHops(ctx, fullurl, fetchdef, sendOnce);
   }
 
   if (is_nullish(sysFetch)) {
@@ -785,6 +844,21 @@ inline Value makeFetchDef(CtxPtr ctx) {
   if (ctx->ctrl && ctx->ctrl->signal.is_injector()) map_put(fetchdef, "signal", ctx->ctrl->signal);
 
   if (ctx->transfer) map_put(fetchdef, "transfer", binaryTransferValue(ctx->transfer));
+
+  // The core read asks for the bytes as stored; the feature's transfer asks
+  // for itself.
+  util::TransferView view = util::transferView(ctx, Value::undef());
+  if (view.present && !view.record && "read" == view.direction) {
+    Value headers = vmap();
+    Value given = getp(fetchdef, "headers");
+    if (given.is_map()) {
+      for (const auto& kv : *given.as_map()) {
+        if ("accept-encoding" != lowerOf(kv.first)) map_put(headers, kv.first, kv.second);
+      }
+    }
+    map_put(headers, "accept-encoding", Value("identity"));
+    map_put(fetchdef, "headers", headers);
+  }
 
   if (spec->plan) {
     if (spec->plan->spent()) {
@@ -1464,6 +1538,7 @@ inline ResponsePtr makeRequest(CtxPtr ctx) {
   } catch (const SdkErrorPtr& err) {
     fetchErr = err;
   }
+  if (spec->plan) spec->plan->release();
 
   // A request that failed once its signal cancelled failed because of it,
   // whatever the transport threw for it.
@@ -1536,6 +1611,27 @@ inline ResultPtr resultHeaders(CtxPtr ctx) {
 
 // ---- resultBody -------------------------------------------------------
 
+constexpr std::size_t ERROR_BODY_MAX = 65536;
+
+inline void errorPreview(CtxPtr ctx, const ResponsePtr& response) {
+  std::string text;
+  try {
+    while (text.size() < ERROR_BODY_MAX) {
+      std::string chunk = response->readChunk(ctx);
+      if (chunk.empty()) break;
+      text += chunk;
+    }
+  } catch (const SdkErrorPtr&) {
+  }
+  if (ERROR_BODY_MAX < text.size()) text.resize(ERROR_BODY_MAX);
+  response->cancelBody();
+  response->body = Value(text);
+  Value parsed = vs::parse_json(text);
+  if (parsed.is_null() && "null" != util::trimmed(text)) parsed = Value::undef();
+  response->jsonFunc = [parsed]() { return parsed; };
+}
+
+
 inline ResultPtr resultBody(CtxPtr ctx) {
   ResponsePtr response = ctx->response;
   ResultPtr result = ctx->result;
@@ -1545,6 +1641,12 @@ inline ResultPtr resultBody(CtxPtr ctx) {
         !response->err && result->status < 400) {
       ctx->utility->codec.raw(ctx);
       return result;
+    }
+    // An error answer to a file point is read to a bound for its preview;
+    // the rest is let go.
+    if (response && isRawResponse(ctx->point) && is_true(getp(getp(ctx->point, "response"), "binary")) &&
+        400 <= result->status && response->stream.is_injector()) {
+      errorPreview(ctx, response);
     }
     if (response && response->jsonFunc && !is_nullish(response->body)) {
       result->body = response->jsonFunc();

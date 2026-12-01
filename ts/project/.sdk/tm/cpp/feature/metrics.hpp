@@ -100,7 +100,7 @@ private:
     bump(op, ok, dur);
     std::string slot, direction;
     int64_t bytes = 0;
-    if (util::transferMoved(ctx, slot, direction, bytes)) {
+    if (util::transferMoved(ctx, slot, direction, bytes) && 0 <= bytes) {
       total.add(direction, bytes);
       op.add(direction, bytes);
     }
