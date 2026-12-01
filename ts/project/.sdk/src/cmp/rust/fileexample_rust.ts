@@ -116,7 +116,7 @@ function fileLang(model: any, ent: any, target: any): FileLang {
     write,
     resumeOption: {
       keep: '`"keepPartial"` set to `Value::Bool(true)`',
-      resume: '`token`, through its sibling `save_resume(path, &token, opts, ctrl)` rather than an',
+      call: '`save_resume(path, &token, opts, ctrl)`',
       error: 'the `resume` field of the `' + err + '`',
     },
     resume,

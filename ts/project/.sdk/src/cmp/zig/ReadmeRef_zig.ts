@@ -1,6 +1,6 @@
 
 import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, clientOptions, requiredItems } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures } from '@voxgig/sdkgen'
+import { ReadmeRefFeatures, ReadmeRefFiles } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,6 +8,7 @@ import {
 } from '@voxgig/apidef'
 
 import { zigVarName, zigListMatch } from './utility_zig'
+import { fileLang } from './fileexample_zig'
 
 
 // Canonical type sentinel -> a zig type name for the field/param tables.
@@ -148,8 +149,9 @@ const client = sdk.test_sdk(h.vnull(), h.vnull());
     publishedEntities.map((ent: any) => {
       Content(`#### \`${zigVarName(ent.name)}(entopts: Value) *${entityClassName(ent, entityCollection(model))}\`
 
-Create a new \`${entityClassName(ent, entityCollection(model))}\` instance. Pass \`h.vnull()\` for no
-initial options.
+Create a new \`${entityClassName(ent, entityCollection(model))}\` instance, with empty data and match.
+\`entopts\` is a \`Value\` map of the entity's options, not its data; pass
+\`h.vnull()\` for none.
 
 `)
     })
@@ -359,11 +361,15 @@ ${updateLines}    // ${'patch' === opname ? 'Only the fields to change' : 'Field
               values: 'a string value holding the bytes',
               source: 'a source made by `sdk.BinarySource.bytes(data, name, type)`, beside the ' +
                 'data in `OpWith.sources` to the operation\'s `_with` form',
+              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
             })
             if ('' !== note) Content(note)
           }
         })
       }
+
+
+      ReadmeRefFiles({ target, entity: ent, lang: fileLang(model, ent, target) })
 
 
       // Common methods

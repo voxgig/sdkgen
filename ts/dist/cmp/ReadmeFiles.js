@@ -145,13 +145,14 @@ const ReadmeRefResume = (0, component_1.cmp)(function ReadmeRefResume(props) {
     const opt = lang.resumeOption;
     const save = m.save.name;
     const token = m.token.name;
+    const taken = null == opt.call ? `Passed to ${save} as its ${opt.resume} option` : `Passed to ${opt.call}`;
     (0, jostraca_1.Content)(`With the \`resume\` plugin, a ${save} whose download breaks asks again for
 the rest, from the offset written so far, up to the feature's \`attempts\`
 option in all; a file that changed meanwhile restarts from zero, or fails
 with \`binary_changed\` where the \`restart\` option is off.
 With ${opt.keep}, a ${save} that fails for good leaves its partial
 file and a resume token, which ${token} returns and ${opt.error} carries.
-Passed to ${save} as its ${opt.resume} option, from this client or another,
+${taken}, from this client or another,
 the token continues the download once the server answers the same
 version and the partial holds the bytes the token binds.
 

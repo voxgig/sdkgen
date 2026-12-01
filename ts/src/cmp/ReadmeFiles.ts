@@ -30,9 +30,10 @@ type FileLang = {
   control?: string
   read?: string
   write?: string
-  // The save() option that keeps a broken download's partial, the name of
-  // the one that takes a token, and where a failed save's error holds one.
-  resumeOption?: { keep: string, resume: string, error: string }
+  // The save() option that keeps a broken download's partial, where a failed
+  // save's error holds a token, and what takes one: an option of save(), by
+  // `resume`, or a call of its own, by `call`.
+  resumeOption?: { keep: string, error: string, resume?: string, call?: string }
   resume?: string
   session?: Record<SessionMethod, FileMethodDoc>
   sessionExample?: string
@@ -208,9 +209,10 @@ function methodRow(m: FileMethodDoc): void {
 const ReadmeRefResume = cmp(function ReadmeRefResume(props: any) {
   const lang: FileLang = props.lang
   const m = lang.methods
-  const opt = lang.resumeOption as { keep: string, resume: string, error: string }
+  const opt = lang.resumeOption as { keep: string, error: string, resume?: string, call?: string }
   const save = m.save.name
   const token = (m.token as FileMethodDoc).name
+  const taken = null == opt.call ? `Passed to ${save} as its ${opt.resume} option` : `Passed to ${opt.call}`
 
   Content(`With the \`resume\` plugin, a ${save} whose download breaks asks again for
 the rest, from the offset written so far, up to the feature's \`attempts\`
@@ -218,7 +220,7 @@ option in all; a file that changed meanwhile restarts from zero, or fails
 with \`binary_changed\` where the \`restart\` option is off.
 With ${opt.keep}, a ${save} that fails for good leaves its partial
 file and a resume token, which ${token} returns and ${opt.error} carries.
-Passed to ${save} as its ${opt.resume} option, from this client or another,
+${taken}, from this client or another,
 the token continues the download once the server answers the same
 version and the partial holds the bytes the token binds.
 

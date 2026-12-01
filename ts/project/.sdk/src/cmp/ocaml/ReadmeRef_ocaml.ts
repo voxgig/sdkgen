@@ -1,6 +1,6 @@
 
 import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, clientOptions, requiredItems } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures } from '@voxgig/sdkgen'
+import { ReadmeRefFeatures, ReadmeRefFiles } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,6 +8,7 @@ import {
 } from '@voxgig/apidef'
 
 import { ocamlVarName, ocamlListMatch, ocamlString } from './utility_ocaml'
+import { fileLang } from './fileexample_ocaml'
 
 
 // A type-correct OCaml `value` literal. Strings render the quoted placeholder.
@@ -148,7 +149,9 @@ let client = Sdk_client.test ()
       const fn = ocamlVarName(ent.name)
       Content(`#### \`Sdk_client.${fn} client entopts : entity_obj\`
 
-Create a \`${ent.Name}\` entity accessor. Pass \`Noval\` for no initial options.
+Create a \`${ent.Name}\` entity instance. The \`entopts\` are the entity's
+options, a \`value\` map, not its data: set the data with \`e_data_set\`.
+Pass \`Noval\` for none.
 
 `)
     })
@@ -338,11 +341,15 @@ let result_data = result.e_data_get ()
               tier: codecTier(target),
               values: 'a `Str` holding the bytes',
               source: 'a source made by `Sdk_binary.bytes ?name ?type_ data`, beside the data in `~sources`',
+              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
             })
             if ('' !== note) Content(note)
           }
         })
       }
+
+
+      ReadmeRefFiles({ target, entity: ent, lang: fileLang(model, ent, target) })
 
 
       // Common fields

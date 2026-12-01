@@ -1,6 +1,6 @@
 
 import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, clientOptions, requiredItems } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures } from '@voxgig/sdkgen'
+import { ReadmeRefFeatures, ReadmeRefFiles } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,6 +8,7 @@ import {
 } from '@voxgig/apidef'
 
 import { cppVarName, cppListMatch, cppEscape } from './utility_cpp'
+import { fileLang } from './fileexample_cpp'
 
 
 // Type names come from the shared canonToType 'cpp' column (single source of truth).
@@ -135,6 +136,8 @@ auto client = ${model.const.Name}SDK::testSDK();
       Content(`#### \`${acc}(entopts = Value::undef()) -> std::shared_ptr<${entityClassName(ent, entityCollection(model))}>\`
 
 Create a new \`${entityClassName(ent, entityCollection(model))}\` instance bound to this client.
+\`entopts\` is the instance's options, a \`Value\` map, not its data: the
+instance starts with no data, which \`data()\` sets.
 
 `)
     })
@@ -330,12 +333,15 @@ ${updateLines}    // ${'patch' === opname ? 'Only the fields to change' : 'Field
               values: 'a `std::string` holding the bytes',
               source: 'a source made by `binary::bytes(data, name, type)` beside the data, ' +
                 'through `' + opname + 'With(data, sources, ctrl)`',
+              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
             })
             if ('' !== note) Content(note)
           }
         })
       }
 
+
+      ReadmeRefFiles({ target, entity: ent, lang: fileLang(model, ent, target) })
 
       // Common methods
       Content(`### Common Methods

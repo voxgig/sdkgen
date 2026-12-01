@@ -17,8 +17,9 @@ type FileLang = {
     write?: string;
     resumeOption?: {
         keep: string;
-        resume: string;
         error: string;
+        resume?: string;
+        call?: string;
     };
     resume?: string;
     session?: Record<SessionMethod, FileMethodDoc>;

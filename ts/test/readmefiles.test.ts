@@ -214,6 +214,19 @@ describe('readme files', () => {
   })
 
 
+  test('a target that resumes by a call of its own names the call, and no option of save', async () => {
+    const model = makeModel(['ts'], undefined, withPlugins(['fs', 'resume']), ['test', 'log', 'binary'])
+    const target = model.main.kit.target.ts
+    const lang = { ...RESUMING, resumeOption: { keep: 'KEEP', call: 'RESUME-CALL', error: 'ERR-TOKEN' } }
+    const out = await render(model, () =>
+      ReadmeRefFiles({ target, entity: entity(model, 'episode'), lang }))
+    const flat = out.replace(/\s+/g, ' ')
+
+    ok(flat.includes('carries. Passed to RESUME-CALL, from this client or another, the token continues'), out)
+    ok(!flat.includes('as its'), out)
+  })
+
+
   test('without the resume plugin, or a target\'s rows for it, the reference says nothing of resuming', async () => {
     const without = makeModel(['ts'], undefined, withPlugins(['fs']), ['test', 'log', 'binary'])
     const off = await render(without, () =>
