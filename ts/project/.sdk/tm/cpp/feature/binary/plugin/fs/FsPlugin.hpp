@@ -99,6 +99,16 @@ inline std::string absolute(const std::string& path) {
   return std::string(cwd) + "/" + path;
 }
 
+// The base name as it sits inside a partial's name: at most 232 bytes, cut
+// at a character boundary, so the partial's name fits where the
+// destination's does.
+inline std::string partBase(const std::string& base) {
+  if (base.size() <= 232) return base;
+  std::size_t n = 232;
+  while (0 < n && 0x80 == (static_cast<unsigned char>(base[n]) & 0xC0)) n--;
+  return base.substr(0, n);
+}
+
 inline std::string partName(const std::string& file) {
   unsigned char bytes[8];
 #if defined(__linux__)
@@ -113,7 +123,7 @@ inline std::string partName(const std::string& file) {
   for (std::size_t i = 0; i < sizeof(bytes); i++) std::snprintf(hex + 2 * i, 3, "%02x", bytes[i]);
   std::size_t at = file.find_last_of('/');
   std::string dir = std::string::npos == at ? std::string() : file.substr(0, at + 1);
-  return dir + "." + baseOf(file) + "." + hex + ".part";
+  return dir + "." + partBase(baseOf(file)) + "." + hex + ".part";
 }
 
 inline BinarySource pathSource(const CtxPtr& ctx, const std::string& path,

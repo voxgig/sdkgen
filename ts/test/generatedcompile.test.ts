@@ -13514,7 +13514,7 @@ const ORIGINS_LINE = /binary: origins refused (\d+) redirect\(s\), followed (\d+
 
 // The targets whose codec suite also proves the rule for other origins. One
 // that ships no transport follows no redirect and never joins.
-const ORIGINS_TARGETS = ['clojure', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift', 'ts']
+const ORIGINS_TARGETS = ['c', 'clojure', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift', 'ts']
 
 const CODEC_LANES: CodecLane[] = [
   {
@@ -13843,6 +13843,15 @@ describe('the body codecs run from a generated SDK', () => {
 const FILE_LINE = /file: (\w+) moved (\d+) transfer\(s\), (\d+) left to a live run/g
 
 
+const C_FILEFLOW_TESTS = ['tests/episode_entity_test.out', 'tests/artwork_entity_test.out',
+  'tests/filecontent_test.out']
+
+
+// The cpp entity tests of the codec model's file flows, and the content rule's.
+const CPP_FILEFLOW_TESTS = ['test/episode_entity_test.out', 'test/artwork_entity_test.out',
+  'test/filecontent_test.out']
+
+
 // A row per target: build the generated SDK, then run the tests of each
 // entity with a file flow, and the content rule's own test.
 type FileFlowLane = {
@@ -14080,6 +14089,26 @@ const FILEFLOW_LANES: FileFlowLane[] = [
       }
     },
   },
+  {
+    target: 'c',
+    needs: 'make and a C compiler',
+    prepare: (sdkroot) => {
+      const built = run(toolchain('make')!, ['CC=' + cCompiler(), ...C_FILEFLOW_TESTS], sdkroot)
+      return built.ok ? null : 'the generated SDK or its file flow tests do not build:\n' + tail(built.out)
+    },
+    command: () => null == toolchain('make') || null == cCompiler() || null == toolchain('sh') ? null
+      : { bin: toolchain('sh')!, args: ['-c', C_FILEFLOW_TESTS.map((t) => './' + t).join(' && ')] },
+  },
+  {
+    target: 'cpp',
+    needs: 'make and a C++17 compiler',
+    prepare: (sdkroot) => {
+      const built = run(toolchain('make')!, ['CXX=' + cleanCxx(), ...CPP_FILEFLOW_TESTS], sdkroot)
+      return built.ok ? null : 'the generated SDK or its file flow tests do not build:\n' + tail(built.out)
+    },
+    command: () => null == toolchain('make') || null == cleanCxx() || null == toolchain('sh') ? null
+      : { bin: toolchain('sh')!, args: ['-c', CPP_FILEFLOW_TESTS.map((t) => './' + t).join(' && ')] },
+  },
 ]
 
 describe('the codec model\'s file flows run as generated entity tests', () => {
@@ -14158,7 +14187,7 @@ const STORE_LINE = /binary: store ran (\d+) case\(s\), (\d+) failed/
 
 // The targets whose binary suite also runs against the test feature's byte
 // store.
-const STORE_TARGETS = ['clojure', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift', 'ts', 'zig']
+const STORE_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift', 'ts', 'zig']
 
 const BINARY_PLUGINS = ['digest', 'fs', 'resume', 'stream']
 

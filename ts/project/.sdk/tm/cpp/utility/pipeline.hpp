@@ -38,6 +38,7 @@
 #include "prepare_auth.hpp"
 
 #include "source.hpp"
+#include "transfer.hpp"
 
 namespace sdk {
 namespace util {
@@ -704,9 +705,13 @@ inline Value fetcher(CtxPtr ctx, const std::string& fullurl, const Value& fetchd
   Value sysFetch = Struct::getpath(options, {"system", "fetch"});
 
   if (sysFetch.is_injector()) {
-    vs::Injection inj(Value::undef(), Value::undef());
-    Value args = vlist({Value(fullurl), fetchdef});
-    return sysFetch.as_injector()(inj, args, std::string(""), Value::undef());
+    // It decides redirects for itself; a transfer's limits are checked around it.
+    auto send = [sysFetch, fullurl](const Value& def) -> Value {
+      vs::Injection inj(Value::undef(), Value::undef());
+      return sysFetch.as_injector()(inj, vlist({Value(fullurl), def}), std::string(""), Value::undef());
+    };
+    return util::transferView(ctx, fetchdef).present ? util::transferTimedFetch(ctx, fetchdef, send)
+      : send(fetchdef);
   }
 
   if (is_nullish(sysFetch)) {
@@ -1379,6 +1384,27 @@ inline SpecPtr makeSpec(CtxPtr ctx) {
 
 // ---- makeRequest ------------------------------------------------------
 
+inline Value readWithin(CtxPtr ctx, const Value& stream, std::size_t max) {
+  std::string data;
+  for (;;) {
+    Value chunk;
+    try {
+      chunk = util::callValue(stream, Value::undef());
+    } catch (...) {
+      throw ctx->makeError("binary_source_refused", "The stream given as the body failed.");
+    }
+    if (!chunk.is_string() || chunk.as_string().empty()) break;
+    if (max < data.size() + chunk.as_string().size()) {
+      util::callValue(stream, Value("cancel"));
+      throw ctx->makeError("binary_too_large", "A stream given as the body is read into memory "
+        "before it is sent, and this one is longer than maxBuffer (" + std::to_string(max) +
+        " bytes): send it as binary::stream(client, ...), which the binary feature streams.");
+    }
+    data += chunk.as_string();
+  }
+  return Value(data);
+}
+
 inline ResponsePtr makeRequest(CtxPtr ctx) {
   if (ctx->out.request) {
     return ctx->out.request;
@@ -1403,8 +1429,28 @@ inline ResponsePtr makeRequest(CtxPtr ctx) {
     return response;
   }
 
+  // A caller's bare stream can be read once; read it now, within maxBuffer,
+  // so that a retry sends the same bytes. A source's stream is never buffered.
+  Value bare = getp(fetchdef, "body");
+  if (!spec->plan && bare.is_injector()) {
+    try {
+      map_put(fetchdef, "body", readWithin(ctx, bare, util::maxBuffer(ctx)));
+    } catch (const SdkErrorPtr& err) {
+      response->err = err;
+      ctx->response = response;
+      spec->step = "postrequest";
+      return response;
+    }
+  }
+
+  // Not the transfer record or reopen: what the explain record holds is the
+  // caller's to print.
   if (ctx->ctrl->explain.is_map()) {
-    map_put(ctx->ctrl->explain, "fetchdef", fetchdef);
+    Value shown = vmap();
+    for (const auto& kv : *fetchdef.as_map()) {
+      if ("transfer" != kv.first && "reopen" != kv.first) map_put(shown, kv.first, kv.second);
+    }
+    map_put(ctx->ctrl->explain, "fetchdef", shown);
   }
 
   spec->step = "prerequest";

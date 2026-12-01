@@ -196,6 +196,82 @@ static void validate_check(ValidateFeature* vf, Context* ctx, voxgig_value* data
   vf->on_invalid(report, vf->on_invalid_ud);
 }
 
+// A lifted value as file content: a string's bytes, or a list of them,
+// described; NULL for anything else. A list of numbers is not content.
+static voxgig_value* describe_content(voxgig_value* value) {
+  if (voxgig_is_string(value)) {
+    return cmap(2, "binary$", v_str("bytes"), "size", v_num((double)voxgig_string_len(value)));
+  }
+  if (!voxgig_is_list(value)) return NULL;
+  voxgig_list* l = voxgig_as_list(value);
+  voxgig_value* out = v_list();
+  for (size_t i = 0; i < l->len; i++) {
+    if (v_is_noval(l->items[i]) || v_is_null(l->items[i])) continue;
+    voxgig_value* item = voxgig_is_string(l->items[i]) ? describe_content(l->items[i]) : NULL;
+    if (NULL == item) return NULL;
+    voxgig_list_push(voxgig_as_list(out), item);
+  }
+  return out;
+}
+
+static const char* type_word(voxgig_value* v) {
+  return voxgig_is_list(v) ? "a list holding other values" : voxgig_is_number(v) ? "number"
+    : voxgig_is_bool(v) ? "boolean" : voxgig_is_map(v) ? "object" : "a value of another type";
+}
+
+static bool named(voxgig_value* names, const char* name) {
+  return !v_is_noval(getp(names, name));
+}
+
+// A binary field's value was lifted out of the data before this hook, or
+// given as a source beside it: checked as file content and described in the
+// payload, never typed as text. Answers the spec to check against.
+static voxgig_value* lifted_content(Context* ctx, voxgig_value* opspec, voxgig_value* payload,
+                                    voxgig_value* errs) {
+  voxgig_value* found = v_map();
+  for (size_t i = 0; i < ctx->ngiven; i++) {
+    const char* name = ctx->given[i].name;
+    if (NULL == name || '\0' == name[0] || 0 == strcmp(name, "$body")) continue;
+    voxgig_value* desc = binary_source_describe(&ctx->given[i].source);
+    voxgig_value* had = getp(found, name);
+    if (v_is_noval(had)) {
+      setp(found, name, desc);
+    } else {
+      if (!voxgig_is_list(had)) {
+        had = clist(1, had);
+        setp(found, name, had);
+      }
+      voxgig_list_push(voxgig_as_list(had), desc);
+    }
+  }
+  if (voxgig_is_map(ctx->lifted)) {
+    voxgig_map* lm = voxgig_as_map(ctx->lifted);
+    for (size_t i = 0; i < lm->len; i++) {
+      const char* name = lm->entries[i].key;
+      if (0 == strcmp(name, "$body") || named(found, name)) continue;
+      voxgig_value* desc = describe_content(lm->entries[i].value);
+      if (NULL == desc) {
+        char msg[320];
+        snprintf(msg, sizeof(msg), "Expected field %s to be file content (a binary source, bytes "
+          "or a string), but found %s.", name, type_word(lm->entries[i].value));
+        voxgig_list_push(voxgig_as_list(errs), v_str(msg));
+        desc = v_null();
+      }
+      setp(found, name, desc);
+    }
+  }
+  voxgig_map* fm = voxgig_as_map(found);
+  if (0 == fm->len || !voxgig_is_map(opspec)) return opspec;
+  voxgig_value* spec = v_map();
+  voxgig_map* om = voxgig_as_map(opspec);
+  for (size_t i = 0; i < om->len; i++) setp(spec, om->entries[i].key, voxgig_retain(om->entries[i].value));
+  for (size_t i = 0; i < fm->len; i++) {
+    setp(spec, fm->entries[i].key, v_str("`$ANY`"));
+    setp(payload, fm->entries[i].key, voxgig_retain(fm->entries[i].value));
+  }
+  return spec;
+}
+
 // Outbound. make_spec surfaces an out_spec_err before the request is built,
 // the same seam rbac uses one stage earlier through out_point_err.
 static void validate_pre_spec(ValidateFeature* vf, Context* ctx) {
@@ -206,7 +282,9 @@ static void validate_pre_spec(ValidateFeature* vf, Context* ctx) {
   if (v_is_noval(opspec) || v_is_null(opspec)) return;
 
   voxgig_value* errs = v_list();
-  validate_check(vf, ctx, validate_payload(ctx, opname), opspec, "request", errs);
+  voxgig_value* payload = validate_payload(ctx, opname);
+  voxgig_value* checked = lifted_content(ctx, opspec, payload, errs);
+  validate_check(vf, ctx, payload, checked, "request", errs);
 
   if (0 == voxgig_list_len(voxgig_as_list(errs))) return;
   if (0 == strcmp(vf->mode, "report")) return;
@@ -363,4 +441,9 @@ void feature_validate_on_invalid(Feature* f, ValidateReportFn fn, void* ud) {
   ValidateFeature* vf = (ValidateFeature*)f;
   vf->on_invalid = fn;
   vf->on_invalid_ud = ud;
+}
+
+void feature_validate_spec(Feature* f, voxgig_value* spec) {
+  ValidateFeature* vf = (ValidateFeature*)f;
+  vf->spec = fopt_bool(vf->options, "strict", false) ? validate_close(spec) : spec;
 }

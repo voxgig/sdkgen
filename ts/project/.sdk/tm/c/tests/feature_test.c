@@ -1752,6 +1752,281 @@ static void test_composition_cache_hit_skips_simulated_failure(void) {
 
 // =============================================================================
 
+
+// =============================================================================
+// file transfers: retry, metrics, audit, validate
+// =============================================================================
+
+typedef struct {
+  int64_t statuses[4];
+  int nstatus;
+  voxgig_value* bodies; // what each call's body read as
+  const void* last;
+  int distinct;
+  bool break_body;
+} FtServer;
+
+static voxgig_value* ft_broken(void* ud, voxgig_value* arg) {
+  int* at = (int*)ud;
+  if (v_str_eq(arg, "cancel")) return voxgig_new_undef();
+  if (0 == (*at)++) return v_str("half");
+  return cmap(1, "error", v_str("the body broke"));
+}
+
+static voxgig_value* ft_reply(void* ud, int64_t n, voxgig_value* fetchdef, Context* ctx,
+                              PNError** err) {
+  (void)ctx;
+  *err = NULL;
+  FtServer* srv = (FtServer*)ud;
+  voxgig_value* body = getp(fetchdef, "body");
+  char text[256] = "";
+  if (voxgig_is_func(body)) {
+    if (body != srv->last) srv->distinct++;
+    srv->last = body;
+    size_t len = 0;
+    for (voxgig_value* c; voxgig_is_string(c = call_vfn(body, voxgig_new_undef())) &&
+         0 < voxgig_string_len(c);) {
+      len += (size_t)snprintf(text + len, sizeof(text) - len, "%s", voxgig_as_string(c));
+    }
+  } else if (voxgig_is_string(body)) {
+    snprintf(text, sizeof(text), "%s", voxgig_as_string(body));
+  }
+  voxgig_list_push(voxgig_as_list(srv->bodies), v_str(text));
+  int64_t status = n <= srv->nstatus ? srv->statuses[n - 1] : 200;
+  voxgig_value* res = fh_response(status, cmap(1, "id", v_str("e1")), v_undef());
+  if (srv->break_body) {
+    int* at = (int*)calloc(1, sizeof(int));
+    setp(res, "stream", vfn(ft_broken, at));
+  }
+  return res;
+}
+
+static int FT_REOPENED = 0;
+
+static voxgig_value* ft_parts(void* ud, voxgig_value* arg) {
+  (void)arg;
+  int* at = (int*)ud;
+  const char* parts[] = { "a", "b", "c" };
+  return *at < 3 ? v_str(parts[(*at)++]) : voxgig_new_undef();
+}
+
+static voxgig_value* ft_reopen(void* ud, voxgig_value* arg) {
+  (void)ud; (void)arg;
+  FT_REOPENED++;
+  return vfn(ft_parts, calloc(1, sizeof(int)));
+}
+
+static FhOpSpec ft_put(const char* method, voxgig_value* body, bool reopen) {
+  FhOpSpec o; memset(&o, 0, sizeof(o));
+  o.entity = "episode"; o.op = "update"; o.method = method;
+  o.reqdata = cmap(1, "id", v_str("e1"));
+  o.body = body;
+  o.reopen = reopen ? vfn(ft_reopen, NULL) : NULL;
+  return o;
+}
+
+static FhHarness ft_retry(FtServer* srv, voxgig_value** calls) {
+  srv->bodies = v_list();
+  static FhClock clock;
+  clock = fh_clock_new();
+  Feature* rf = feature_retry_new();
+  static FhFeat feats[1];
+  feats[0].f = rf;
+  feats[0].options = cmap(4, "retries", v_num(3), "minDelay", v_num(1), "jitter", v_bool(false),
+    "sleep", fh_sleep_fn(&clock));
+  return fh_make(fh_recorder(ft_reply, srv, calls), feats, 1);
+}
+
+static void test_retry_stream_reopened(void) {
+  if (!fh_present("retry")) return;
+  FtServer srv = { { 503, 503 }, 2, NULL, NULL, 0, false };
+  voxgig_value* calls;
+  FhHarness h = ft_retry(&srv, &calls);
+  FT_REOPENED = 0;
+  FhOpResult res = fh_op(&h, ft_put("PUT", vfn(ft_parts, calloc(1, sizeof(int))), true));
+  CHECK(res.ok, "retry stream: a PUT with reopen succeeds after its failures");
+  CHECK_INT_EQ(rec_count(calls), 3, "retry stream: three calls");
+  CHECK_INT_EQ(FT_REOPENED, 2, "retry stream: reopen called twice");
+  CHECK_INT_EQ(srv.distinct, 3, "retry stream: each attempt a different stream");
+  bool whole = true;
+  for (int i = 0; i < 3; i++) whole = whole && v_str_eq(voxgig_getelem(srv.bodies, v_int(i), NULL), "abc");
+  CHECK(whole, "retry stream: each body sent whole");
+}
+
+static void test_retry_stream_spent(void) {
+  if (!fh_present("retry")) return;
+  FtServer srv = { { 503, 503, 503 }, 3, NULL, NULL, 0, false };
+  voxgig_value* calls;
+  FhHarness h = ft_retry(&srv, &calls);
+  FhOpResult res = fh_op(&h, ft_put("PUT", vfn(ft_parts, calloc(1, sizeof(int))), false));
+  CHECK_INT_EQ(rec_count(calls), 1, "retry spent: one call");
+  CHECK_STR_EQ(fh_err_code(res.err), "binary_source_spent", "retry spent: binary_source_spent");
+  CHECK(NULL != res.err && NULL != strstr(res.err->msg, "status 503") &&
+    NULL != strstr(res.err->msg, "cannot be sent again"), "retry spent: the message");
+  CHECK(NULL != res.err && NULL != res.err->cause && 503 == res.err->cause->status,
+    "retry spent: the cause is the 503");
+}
+
+static void test_retry_stream_post_not_repeated(void) {
+  if (!fh_present("retry")) return;
+  FtServer srv = { { 503 }, 1, NULL, NULL, 0, false };
+  voxgig_value* calls;
+  FhHarness h = ft_retry(&srv, &calls);
+  FhOpResult res = fh_op(&h, ft_put("POST", vfn(ft_parts, calloc(1, sizeof(int))), true));
+  CHECK_INT_EQ(rec_count(calls), 1, "retry post: one call");
+  CHECK(!res.ok && NULL != res.result && 503 == res.result->status, "retry post: the 503 returned");
+}
+
+static void test_retry_stream_post_keyed(void) {
+  if (!fh_present("retry")) return;
+  FtServer srv = { { 503 }, 1, NULL, NULL, 0, false };
+  voxgig_value* calls;
+  FhHarness h = ft_retry(&srv, &calls);
+  FhOpSpec o = ft_put("POST", vfn(ft_parts, calloc(1, sizeof(int))), true);
+  o.headers = cmap(1, "Idempotency-Key", v_str("k1"));
+  FhOpResult res = fh_op(&h, o);
+  CHECK_INT_EQ(rec_count(calls), 2, "retry keyed post: two calls");
+  CHECK(res.ok, "retry keyed post: success");
+}
+
+static void test_retry_bytes_unchanged(void) {
+  if (!fh_present("retry")) return;
+  FtServer srv = { { 503, 503 }, 2, NULL, NULL, 0, false };
+  voxgig_value* calls;
+  FhHarness h = ft_retry(&srv, &calls);
+  FhOpResult res = fh_op(&h, ft_put("POST", v_str("bytes"), false));
+  CHECK_INT_EQ(rec_count(calls), 3, "retry bytes: three calls");
+  CHECK(res.ok, "retry bytes: success");
+}
+
+static void test_retry_download_body_not_retried(void) {
+  if (!fh_present("retry")) return;
+  FtServer srv = { { 200 }, 1, NULL, NULL, 0, true };
+  voxgig_value* calls;
+  FhHarness h = ft_retry(&srv, &calls);
+  FhOpSpec o; memset(&o, 0, sizeof(o));
+  o.entity = "episode"; o.op = "load"; o.reqmatch = cmap(1, "id", v_str("e1"));
+  o.ctrl = cmap(1, "transfer", cmap(2, "slot", v_str("audio"), "direction", v_str("read")));
+  FhOpResult res = fh_op(&h, o);
+  CHECK(res.ok && 1 == rec_count(calls), "retry download: the 200 after one call");
+  PNError* err = NULL;
+  uint8_t buf[16];
+  while (0 < response_body_read(res.ctx->response, buf, sizeof(buf), &err)) {}
+  CHECK(NULL != err && 1 == rec_count(calls), "retry download: the body fails, not requested again");
+}
+
+static voxgig_value* ft_transfer(const char* direction, const char* key, voxgig_value* value) {
+  voxgig_value* t = cmap(2, "slot", v_str("audio"), "direction", v_str(direction));
+  if (NULL != key) setp(t, key, value);
+  return cmap(1, "transfer", t);
+}
+
+static void test_metrics_audit_bytes_moved(void) {
+  if (!fh_present("metrics,audit")) return;
+  voxgig_value* sunk = v_list();
+  Feature* mf = feature_metrics_new();
+  Feature* af = feature_audit_new();
+  FhFeat feats[] = {{mf, v_undef()}, {af, cmap(1, "sink", vfn(collect_fn, sunk))}};
+  FhHarness h = fh_make(NULL, feats, 2);
+  FhOpSpec a = ak_load(ak_audio());
+  a.ctrl = ft_transfer("read", "count", v_num(5));
+  fh_op(&h, a);
+  FhOpSpec b = ak_load(ak_audio());
+  b.ctrl = ft_transfer("read", "bytes", v_str("abc"));
+  fh_op(&h, b);
+  FhOpSpec c; memset(&c, 0, sizeof(c));
+  c.entity = "episode"; c.op = "update"; c.reqdata = ak_audio(); c.body = v_str("four");
+  c.ctrl = ft_transfer("write", NULL, NULL);
+  fh_op(&h, c);
+  FhOpSpec d; memset(&d, 0, sizeof(d));
+  d.entity = "episode"; d.op = "list";
+  fh_op(&h, d);
+  voxgig_value* t = feature_track(mf);
+  voxgig_value* total = getp(getp(t, "total"), "bytes");
+  CHECK(8 == to_int(getp(total, "read")) && 4 == to_int(getp(total, "written")),
+    "metrics: total bytes read 8, written 4");
+  voxgig_value* load = getp(getp(getp(t, "ops"), "episode.load:audio"), "bytes");
+  CHECK(8 == to_int(getp(load, "read")) && 0 == to_int(getp(load, "written")),
+    "metrics: episode.load:audio read 8");
+  CHECK(v_is_noval(getp(getp(getp(t, "ops"), "episode.list"), "bytes")),
+    "metrics: a bucket without a transfer keeps its shape");
+  int64_t want[] = { 5, 3, 4 };
+  for (int i = 0; i < 3; i++) {
+    voxgig_value* r = voxgig_getelem(sunk, v_int(i), v_undef());
+    CHECK(v_str_eq(getp(r, "slot"), "audio") && want[i] == to_int(getp(r, "bytes")),
+      "audit: a transfer's record names its slot and bytes");
+  }
+  voxgig_value* last = voxgig_getelem(sunk, v_int(3), v_undef());
+  CHECK(v_is_noval(getp(last, "slot")) && v_is_noval(getp(last, "bytes")),
+    "audit: a plain operation's record has neither");
+  char* text = voxgig_jsonify(clist(2, t, sunk), NULL);
+  CHECK(NULL == strstr(text, "abc") && NULL == strstr(text, "four"), "nothing holds the bytes");
+  free(text);
+}
+
+#if defined(__has_include)
+#if __has_include("validate.h")
+#include "validate.h"
+#define FT_VALIDATE 1
+#endif
+#endif
+
+#if defined(FT_VALIDATE)
+static voxgig_value* FT_REPORTS = NULL;
+
+static void ft_report(voxgig_value* report, void* ud) {
+  (void)ud;
+  voxgig_list_push(voxgig_as_list(FT_REPORTS), voxgig_retain(report));
+}
+
+static FhOpResult ft_validated(bool strict, const BinaryField* given, size_t ngiven,
+                               voxgig_value* lifted, voxgig_value* title) {
+  char open[8];
+  snprintf(open, sizeof(open), "%c$OPEN%c", (char)96, (char)96);
+  voxgig_value* spec = cmap(1, "episode", cmap(1, "op", cmap(1, "create",
+    cmap(3, open, v_bool(true), "title", v_str("`$STRING`"), "audio", v_str("`$STRING`")))));
+  Feature* f = feature_validate_new();
+  FhFeat feats[] = {{f, cmap(1, "strict", v_bool(strict))}};
+  FhHarness h = fh_make(NULL, feats, 1);
+  feature_validate_spec(f, spec);
+  FT_REPORTS = v_list();
+  feature_validate_on_invalid(f, ft_report, NULL);
+  FhOpSpec o; memset(&o, 0, sizeof(o));
+  o.entity = "episode"; o.op = "create";
+  o.reqdata = cmap(1, "title", title);
+  o.given = given;
+  o.ngiven = ngiven;
+  o.lifted = lifted;
+  return fh_op(&h, o);
+}
+#endif
+
+static void test_validate_binary_content(void) {
+  if (!fh_present("validate")) return;
+#if defined(FT_VALIDATE)
+  BinaryField one[] = { { "audio", binary_bytes("RIFF", 4, NULL, "audio/wav") } };
+  CHECK(ft_validated(false, one, 1, NULL, v_str("t")).ok, "validate: a source is file content");
+  CHECK(ft_validated(true, one, 1, NULL, v_str("t")).ok, "validate: and under strict");
+  BinaryField two[] = { { "audio", binary_bytes("a", 1, NULL, NULL) },
+    { "audio", binary_bytes("b", 1, NULL, NULL) } };
+  CHECK(ft_validated(false, two, 2, NULL, v_str("t")).ok, "validate: a list of sources");
+  CHECK(ft_validated(false, NULL, 0, cmap(1, "audio", clist(2, v_str("x"), v_str("y"))), v_str("t")).ok,
+    "validate: a list of strings is content");
+  FhOpResult bad = ft_validated(false, NULL, 0, cmap(1, "audio", v_num(7)), v_str("t"));
+  CHECK_STR_EQ(fh_err_code(bad.err), "validate_failed", "validate: a number is not content");
+  CHECK(NULL != bad.err && NULL != strstr(bad.err->msg, "audio to be file content"),
+    "validate: the message names the field");
+  FhOpResult none = ft_validated(false, NULL, 0, NULL, v_str("t"));
+  CHECK(!none.ok && NULL != none.err && NULL != strstr(none.err->msg, "audio"),
+    "validate: a required binary field left out still fails");
+  ft_validated(false, NULL, 0, cmap(1, "audio", v_str("SECRET-CONTENT")), v_num(1));
+  char* reported = voxgig_jsonify(FT_REPORTS, NULL);
+  CHECK(0 < voxgig_list_len(voxgig_as_list(FT_REPORTS)) && NULL == strstr(reported, "SECRET-CONTENT"),
+    "validate: onInvalid never receives the content");
+  free(reported);
+#endif
+}
+
 int main(void) {
   // netsim
   RUN(test_netsim_fixed_latency_then_delegate);
@@ -1878,6 +2153,15 @@ int main(void) {
   RUN(test_proxy_inactive_does_not_wrap);
   // composition
   RUN(test_composition_cache_hit_skips_simulated_failure);
+  // file transfers
+  RUN(test_retry_stream_reopened);
+  RUN(test_retry_stream_spent);
+  RUN(test_retry_stream_post_not_repeated);
+  RUN(test_retry_stream_post_keyed);
+  RUN(test_retry_bytes_unchanged);
+  RUN(test_retry_download_body_not_retried);
+  RUN(test_metrics_audit_bytes_moved);
+  RUN(test_validate_binary_content);
 
   printf("feature: %d behaviors run\n", TESTS);
   TEST_SUMMARY("feature");

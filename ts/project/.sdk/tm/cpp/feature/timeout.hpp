@@ -21,6 +21,7 @@
 #include "../core/types.hpp"
 #include "base.hpp"
 #include "options.hpp"
+#include "../utility/transfer.hpp"
 
 namespace sdk {
 
@@ -51,8 +52,10 @@ public:
 private:
   Value withTimeout(CtxPtr ctx, const std::string& url, const Value& fetchdef,
                     std::function<Value(CtxPtr, const std::string&, const Value&)> inner) {
+    // A file transfer is bounded by its connect and idle limits instead,
+    // which the core fetcher applies.
     int deadline = fopt::foptInt(options, "ms", 30000);
-    if (deadline <= 0) {
+    if (deadline <= 0 || util::transferView(ctx, fetchdef).present) {
       return inner(ctx, url, fetchdef);
     }
 

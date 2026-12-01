@@ -291,6 +291,19 @@ static void sink_abort(void* state) {
   sink_free(s);
 }
 
+// The base name as it sits inside a partial's name: at most PART_BASE bytes,
+// cut at a character boundary, so the partial's name fits where the
+// destination's does.
+#define PART_BASE 232
+
+static size_t part_base_len(const char* base) {
+  size_t n = strlen(base);
+  if (n <= PART_BASE) return n;
+  n = PART_BASE;
+  while (0 < n && 0x80 == ((unsigned char)base[n] & 0xC0)) n--;
+  return n;
+}
+
 // A part file beside the destination, owner-only and created afresh.
 static PNError* sink(Context* ctx, const char* file, bool overwrite, BinarySink* out) {
   FileSink* s = (FileSink*)calloc(1, sizeof(FileSink));
@@ -303,7 +316,7 @@ static PNError* sink(Context* ctx, const char* file, bool overwrite, BinarySink*
   size_t dirlen = (size_t)(base - file);
   size_t n = strlen(file) + 32;
   s->part = (char*)malloc(n);
-  snprintf(s->part, n, "%.*s.%s.%s.part", (int)dirlen, file, base, hex);
+  snprintf(s->part, n, "%.*s.%.*s.%s.part", (int)dirlen, file, (int)part_base_len(base), base, hex);
   s->fd = open(s->part, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
   if (s->fd < 0) {
     sink_free(s);

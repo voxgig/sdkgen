@@ -16,16 +16,28 @@
 #include <iostream>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 #if !defined(_WIN32)
 #include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 #include "../../../core/sdk.hpp"
 
 using namespace sdk;
+
+#if !CODEC_HAS_HANDLE
+
+// The handle is generated only for an SDK that declares a slot.
+int main() {
+  std::cout << "binary: skipped, this SDK declares no binary slot\n";
+  return 0;
+}
+
+#else
 
 namespace {
 
@@ -125,7 +137,7 @@ static void digest_field(int wide, const uint8_t* data, size_t n, char* out) {
   static const char A[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
   uint8_t d[64];
   size_t len = sha(wide, data, n, d);
-  size_t o = (size_t)sprintf(out, "%s=:", wide ? "sha-512" : "sha-256");
+  size_t o = (size_t)snprintf(out, 10, "%s=:", wide ? "sha-512" : "sha-256");
   for (size_t i = 0; i < len; i += 3) {
     uint32_t v = (uint32_t)d[i] << 16 | (i + 1 < len ? (uint32_t)d[i + 1] << 8 : 0) | (i + 2 < len ? d[i + 2] : 0);
     out[o++] = A[v >> 18 & 63];
@@ -442,6 +454,16 @@ bool has(const std::string& plugin) {
   return probe->binary && probe->binary->has(plugin);
 }
 
+// The fs plugin is built on POSIX files: without them it refuses every
+// call, so its cases are left out rather than counted.
+bool files() {
+#if defined(_WIN32)
+  return false;
+#else
+  return has("fs");
+#endif
+}
+
 std::string bytesOf(const std::vector<uint8_t>& v) { return std::string(v.begin(), v.end()); }
 
 // ---- the cases ---------------------------------------------------------------------
@@ -621,7 +643,7 @@ void readCases(const Slot& s) {
   run(label, "read: false refuses before any request", [&]() {
     auto h = handle(client(vmap({ { "read", Value(false) } })), s);
     expectCode(refused([&]() { h.bytes(); }), "binary_denied");
-    if (has("fs")) {
+    if (files()) {
       std::string dir = tmpdir();
       writeFile(dir + "/kept.bin", "mine");
       auto err = refused([&]() { h.save(dir + "/kept.bin"); });
@@ -646,6 +668,20 @@ void readCases(const Slot& s) {
       static_cast<long long>(SIZE) == getp(p, "count").as_int() &&
       static_cast<long long>(SIZE) == getp(p, "total").as_int() && 1 == getp(p, "attempt").as_int() &&
       is_false(getp(p, "restarted")), "the last progress call: " + vs::jsonify(p, 0));
+  });
+
+  run(label, "a progress function that throws changes nothing", [&]() {
+    auto calls = std::make_shared<int>(0);
+    Value progress = Value(vs::Injector([calls](vs::Injection&, const Value&, const std::string&,
+                                                 const Value&) -> Value {
+      (*calls)++;
+      throw std::runtime_error("the progress function broke");
+    }));
+    auto h = handle(client(), s);
+    expect(file == bytesOf(h.bytes(Value::undef(), vmap({ { "progress", progress } }))),
+      "the bytes differ");
+    expect(0 < *calls, "no progress");
+    expect(1 == ARRIVED.size(), "the transfer was requested again");
   });
 
   if (has("stream")) {
@@ -685,7 +721,7 @@ void readCases(const Slot& s) {
     });
   }
 
-  if (has("fs")) {
+  if (files()) {
     run(label, "save() writes the file whole, owner-only, and never over one", [&]() {
       std::string dir = tmpdir();
       std::string out = dir + "/out.bin";
@@ -713,6 +749,30 @@ void readCases(const Slot& s) {
       }
       std::filesystem::remove_all(dir);
     });
+
+    for (const std::string& unit : { std::string("a"), std::string("\xe2\x82\xac") }) {
+      run(label, std::string("H10: a 255-byte name ") + (1 == unit.size() ? "" : "of multi-byte characters ") +
+          "saves, its partial's name cut to fit", [&]() {
+        std::string dir = tmpdir();
+        std::string name;
+        while (name.size() + unit.size() <= 255) name += unit;
+        while (name.size() < 255) name += 'a';
+        std::string path = dir + "/" + name;
+        if (!std::ofstream(path, std::ios::binary)) {
+          std::filesystem::remove_all(dir);
+          std::cout << "binary: skip " << label << ": this file system holds no 255-byte name\n";
+          return;
+        }
+        std::filesystem::remove(path);
+        auto h = handle(client(), s);
+        h.save(path);
+        bool whole = file == readFile(path);
+        std::size_t left = entries(dir).size();
+        std::filesystem::remove_all(dir);
+        expect(whole, "the file differs");
+        expect(1 == left, "a partial was left");
+      });
+    }
 
     run(label, "save() never writes through a link", [&]() {
       std::string dir = tmpdir();
@@ -786,7 +846,7 @@ void readCases(const Slot& s) {
         std::filesystem::remove_all(dir);
       }, "", names[i].first);
     }
-  } else {
+  } else if (!has("fs")) {
     run(label, "save() and saveInto() name the fs plugin", [&]() {
       auto h = handle(client(), s);
       for (auto err : { refused([&]() { h.save("x"); }), refused([&]() { h.saveInto("."); }) }) {
@@ -855,7 +915,7 @@ void writeCases(const Slot& s) {
     });
   }
 
-  if (has("fs")) {
+  if (files()) {
     run(label, "put() streams a file named in code, and a failure carries neither", [&]() {
       std::string dir = tmpdir();
       writeFile(dir + "/up.bin", content);
@@ -887,7 +947,7 @@ void writeCases(const Slot& s) {
       }
       std::filesystem::remove_all(dir);
     });
-  } else {
+  } else if (!has("fs")) {
     run(label, "binary::path() names the fs plugin", [&]() {
       auto sdk = client();
       auto err = refused([&]() { binary::path(*sdk, "x"); });
@@ -922,13 +982,13 @@ void writeCases(const Slot& s) {
 }
 
 void partCase(const Slot& s) {
-  if (!has("fs") && !has("stream")) return;
+  if (!files() && !has("stream")) return;
   std::string content = std::string("part\0\xFF", 6) + s.entity;
   run(s.entity, "a multipart body streams its file part", [&]() {
     auto sdk = client();
     std::string dir;
     BinarySource src;
-    if (has("fs")) {
+    if (files()) {
       dir = tmpdir();
       writeFile(dir + "/part.bin", content);
       src = binary::path(*sdk, dir + "/part.bin", std::nullopt, std::string("application/octet-stream"));
@@ -955,15 +1015,416 @@ void partCase(const Slot& s) {
   });
 }
 
+
+// ---- the joins, through a recording system.fetch (G1 to G3, G5) -----------------
+
+struct Recorded {
+  std::string direction;
+  std::string slot;
+  bool reopen = false;
+  std::string reopened;
+  std::string body;
+};
+
+Recorded RECORDED;
+
+Value recordingFetch() {
+  return Value(vs::Injector([](vs::Injection&, const Value& args, const std::string&,
+                               const Value&) -> Value {
+    Value def = vs::getelem(args, Value(int64_t(1)));
+    RECORDED = Recorded();
+    BinaryTransferPtr t = binaryTransferOf(getp(def, "transfer"));
+    if (t) {
+      RECORDED.direction = t->direction;
+      RECORDED.slot = t->slot;
+    }
+    Value reopen = getp(def, "reopen");
+    RECORDED.reopen = reopen.is_injector();
+    if (RECORDED.reopen) {
+      vs::Injection inj(Value::undef(), Value::undef());
+      Value again = reopen.as_injector()(inj, Value::undef(), std::string(""), Value::undef());
+      for (;;) {
+        Value chunk = again.as_injector()(inj, Value::undef(), std::string(""), Value::undef());
+        if (!chunk.is_string() || chunk.as_string().empty()) break;
+        RECORDED.reopened += chunk.as_string();
+      }
+    }
+    Value body = getp(def, "body");
+    if (body.is_string()) RECORDED.body = body.as_string();
+    else if (body.is_injector()) {
+      for (;;) {
+        vs::Injection inj(Value::undef(), Value::undef());
+        Value chunk = body.as_injector()(inj, Value::undef(), std::string(""), Value::undef());
+        if (!chunk.is_string() || chunk.as_string().empty()) break;
+        RECORDED.body += chunk.as_string();
+      }
+    }
+    return vmap({ { "status", Value(200) }, { "statusText", Value("OK") },
+      { "headers", vmap({ { "content-type", Value("application/json") } }) },
+      { "json", json_thunk(vmap({ { "id", Value("p1") } })) }, { "body", Value("{\"id\":\"p1\"}") } });
+  }));
+}
+
+std::shared_ptr<ProjectNameSDK> recordingClient(const Value& binary = Value::undef(),
+                                                const Value& sdkopts = Value::undef()) {
+  Value opts = vmap({ { "active", Value(true) } });
+  if (binary.is_map()) {
+    for (const auto& kv : *binary.as_map()) map_put(opts, kv.first, kv.second);
+  }
+  Value all = vmap({ { "base", Value("http://127.0.0.1:1") },
+    { "system", vmap({ { "fetch", recordingFetch() } }) },
+    { "feature", vmap({ { "binary", opts } }) } });
+  if (sdkopts.is_map()) {
+    for (const auto& kv : *sdkopts.as_map()) map_put(all, kv.first, kv.second);
+  }
+  static std::vector<std::shared_ptr<ProjectNameSDK>> keep;
+  keep.push_back(std::make_shared<ProjectNameSDK>(all));
+  return keep.back();
+}
+
+void joinCases(const Slot& s) {
+  std::string label = s.entity + "." + s.op + (s.slot.empty() ? "" : ":" + s.slot);
+  if (has("stream")) {
+    run(label, "a stream's transfer reaches the transport, without reopen", [&]() {
+      auto sdk = recordingClient();
+      auto done = std::make_shared<bool>(false);
+      handle(sdk, s).put(binary::stream(*sdk, [done]() -> std::optional<std::string> {
+        if (*done) return std::nullopt;
+        *done = true;
+        return std::string("streamed");
+      }));
+      expect("write" == RECORDED.direction && s.slot == RECORDED.slot, "the transfer");
+      expect(!RECORDED.reopen, "a stream carried reopen");
+      expect("streamed" == RECORDED.body, "the body");
+    });
+
+    run(label, "a source that breaks mid-send fails with its own error", [&]() {
+      auto sdk = recordingClient(vmap({ { "idle", Value(5000) }, { "connect", Value(5000) } }));
+      auto sent = std::make_shared<int>(0);
+      auto err = refused([&]() {
+        handle(sdk, s).put(binary::stream(*sdk, [sent]() -> std::optional<std::string> {
+          if (0 < (*sent)++) throw std::runtime_error("the source broke mid-send");
+          return std::string(65536, 'x');
+        }));
+      });
+      expect(err && std::string::npos != err->msg.find("the source broke mid-send"),
+        err ? err->code + ": " + err->msg : std::string("it did not fail"));
+    });
+
+    run(label, "a binary::stream source moves past maxBuffer", [&]() {
+      auto sdk = recordingClient(Value::undef(), vmap({ { "maxBuffer", Value(1024) } }));
+      auto n = std::make_shared<int>(0);
+      handle(sdk, s).put(binary::stream(*sdk, [n]() -> std::optional<std::string> {
+        if (64 <= *n) return std::nullopt;
+        (*n)++;
+        return std::string(512, 'y');
+      }));
+      expect(32768 == RECORDED.body.size(), "arrived " + std::to_string(RECORDED.body.size()));
+    });
+  }
+  if (files()) {
+    run(label, "a file's transfer carries reopen, which reads the file", [&]() {
+      auto sdk = recordingClient();
+      std::string dir = tmpdir();
+      writeFile(dir + "/f.bin", "from-the-file");
+      handle(sdk, s).put(binary::path(*sdk, dir + "/f.bin"));
+      std::filesystem::remove_all(dir);
+      expect("write" == RECORDED.direction, "the transfer");
+      expect(RECORDED.reopen && "from-the-file" == RECORDED.reopened, "reopen: " + RECORDED.reopened);
+    });
+  }
+}
+
+// ---- the store meets the feature, offline -------------------------------------
+
+constexpr std::size_t STORE = 1000;
+int STORE_RAN = 0;
+int STORE_FAILED = 0;
+
+std::string seedOf(const Slot& s) {
+  std::string out(STORE, '\0');
+  for (std::size_t i = 0; i < STORE; i++) out[i] = static_cast<char>((i * 13 + s.slot.size()) & 255);
+  return out;
+}
+
+std::string keyOf(const Slot& s) { return s.slot.empty() ? "$body" : s.slot; }
+
+std::shared_ptr<ProjectNameSDK> offline(const Slot& s, Value seed = Value::undef()) {
+  if (seed.is_undef()) seed = vmap({ { "data", Value(seedOf(s)) }, { "type", Value(s.media) } });
+  Value testopts = vmap({ { "entity", vmap({ { s.entity, vmap({ { "p1", params(s.point) } }) } }) },
+    { "binary", vmap({ { s.entity, vmap({ { "p1", vmap({ { keyOf(s), seed } }) } }) } }) } });
+  static std::vector<std::shared_ptr<ProjectNameSDK>> keep;
+  keep.push_back(ProjectNameSDK::testSDK(testopts,
+    vmap({ { "feature", vmap({ { "binary", vmap({ { "active", Value(true) } }) } }) } })));
+  return keep.back();
+}
+
+std::shared_ptr<TestFeature> testFeature(const std::shared_ptr<ProjectNameSDK>& sdk) {
+  for (const auto& f : sdk->features) {
+    if (auto t = std::dynamic_pointer_cast<TestFeature>(f)) return t;
+  }
+  return nullptr;
+}
+
+void store(const std::string& label, const std::string& name, const std::function<void()>& fn) {
+  STORE_RAN++;
+  try {
+    fn();
+  } catch (const Fail& f) {
+    STORE_FAILED++;
+    std::cerr << "binary: store FAIL " << label << ": " << name << ": " << f.why << "\n";
+  } catch (const SdkErrorPtr& err) {
+    STORE_FAILED++;
+    std::cerr << "binary: store FAIL " << label << ": " << name << ": " << err->code << ": " << err->msg << "\n";
+  }
+}
+
+const Slot* writeOf(const Slot& r) {
+  for (const auto& w : WRITES) {
+    if (w.entity == r.entity && w.slot == r.slot) return &w;
+  }
+  return nullptr;
+}
+
+// One read slot's request straight at the mock transport.
+struct Mocked {
+  int status;
+  Value headers;
+  std::string body;
+  Value explained;
+};
+
+Mocked mock(const std::shared_ptr<ProjectNameSDK>& sdk, const Slot& s, const std::string& opname,
+            const Value& headers, const Value& body = Value::undef()) {
+  CtxSpec cs;
+  cs.setOpname(opname);
+  bool write = "load" != opname;
+  if (write) cs.reqdata = params(s.point);
+  else cs.reqmatch = params(s.point);
+  cs.ctrl = std::make_shared<Control>();
+  cs.ctrl->explain = vmap();
+  CtxPtr ctx = sdk->getUtility()->makeContext(cs, sdk->getRootCtx());
+  ctx->op = std::make_shared<Operation>(vmap({ { "entity", Value(s.entity) }, { "name", Value(opname) },
+    { "input", Value(write ? "data" : "match") } }));
+  ctx->point = s.point;
+  Value def = vmap({ { "method", Value(write ? "PUT" : "GET") }, { "headers", headers } });
+  if (!body.is_undef()) map_put(def, "body", body);
+  Value res = sdk->getUtility()->fetcher(ctx, "http://mock/", def);
+  Value b = getp(res, "body");
+  return { static_cast<int>(getp(res, "status").as_int()), getp(res, "headers"),
+    b.is_string() ? b.as_string() : "", getp(ctx->ctrl->explain, "test") };
+}
+
+std::string hdr(const Mocked& m, const std::string& name) { return headerValue(m.headers, name); }
+
+// The mock's own table: one read slot seeded "0123456789", text/plain.
+void mockTable(const Slot& s) {
+  auto sdk = offline(s, vmap({ { "data", Value("0123456789") }, { "type", Value("text/plain") } }));
+  auto get = [&](Value h) { return mock(sdk, s, "load", h); };
+  Mocked whole = get(vmap());
+  std::string etag = hdr(whole, "etag");
+  expect(200 == whole.status && "0123456789" == whole.body && "10" == hdr(whole, "content-length") &&
+    "bytes" == hdr(whole, "accept-ranges") && 34 == etag.size() &&
+    digestField(0, "0123456789") == hdr(whole, "repr-digest") && "text/plain" == hdr(whole, "content-type"),
+    "GET");
+  struct Row { std::string range; int status; std::string body; std::string cr; };
+  for (const Row& r : std::vector<Row>{ { "bytes=2-4", 206, "234", "bytes 2-4/10" },
+      { "bytes=7-", 206, "789", "bytes 7-9/10" }, { "bytes=-3", 206, "789", "bytes 7-9/10" },
+      { "bytes=8-20", 206, "89", "bytes 8-9/10" }, { "bytes=-20", 206, "0123456789", "bytes 0-9/10" },
+      { "bytes=10-", 416, "", "bytes */10" }, { "bytes=-0", 416, "", "bytes */10" },
+      { "bytes=4-2", 200, "0123456789", "" }, { "bytes=0-1,4-5", 200, "0123456789", "" } }) {
+    Mocked m = get(vmap({ { "range", Value(r.range) } }));
+    expect(r.status == m.status && r.body == m.body && r.cr == hdr(m, "content-range"), "range " + r.range);
+  }
+  expect(304 == get(vmap({ { "if-none-match", Value(etag) } })).status, "if-none-match etag");
+  expect(304 == get(vmap({ { "if-none-match", Value("\"other\", W/" + etag) } })).status, "weak list");
+  expect(200 == get(vmap({ { "if-none-match", Value("\"other\"") } })).status, "if-none-match other");
+  expect(412 == get(vmap({ { "if-match", Value("\"other\"") } })).status, "if-match other");
+  expect(200 == get(vmap({ { "if-match", Value(etag) } })).status, "if-match etag");
+  expect(412 == get(vmap({ { "if-match", Value("W/" + etag) } })).status, "if-match weak");
+  expect(200 == get(vmap({ { "range", Value("bytes=0-0") }, { "if-range", Value("\"other\"") } })).status,
+    "if-range other");
+  expect(206 == get(vmap({ { "range", Value("bytes=0-0") }, { "if-range", Value(etag) } })).status,
+    "if-range etag");
+  Mocked desc = get(vmap());
+  Value slot = getp(desc.explained, "slot");
+  expect(slot.is_map() && 3 == slot.as_map()->size() && 10 == getp(slot, "size").as_int(),
+    "test.slot describes the slot");
+  expect(std::string::npos == vs::jsonify(desc.explained, 0).find("0123456789"), "the explain holds the bytes");
+  Value slots = testFeature(sdk)->slots();
+  expect(std::string::npos == vs::jsonify(slots, 0).find("0123456789") &&
+    3 == getp(getp(getp(slots, s.entity), "p1"), keyOf(s)).as_map()->size(), "slots()");
+
+  const Slot* w = writeOf(s);
+  if (nullptr == w) return;
+  auto put = [&](Value h, Value body) { return mock(sdk, *w, w->op, h, body); };
+  expect(412 == put(vmap({ { "if-match", Value("\"other\"") } }), Value("x")).status, "PUT if-match");
+  expect(412 == put(vmap({ { "if-none-match", Value("*") } }), Value("x")).status, "PUT if-none-match");
+  expect(400 == put(vmap({ { "repr-digest", Value("sha-256=:AAAA:") } }), Value("x")).status, "PUT digest");
+  Mocked okput = put(vmap({ { "content-type", Value("image/png") }, { "if-match", Value(etag) } }),
+    Value(std::string("\x00\xff\x01", 3)));
+  expect(200 == okput.status && !hdr(okput, "etag").empty(), "PUT bytes");
+  Mocked back = get(vmap());
+  expect(std::string("\x00\xff\x01", 3) == back.body && "image/png" == hdr(back, "content-type") &&
+    hdr(back, "etag") != etag, "GET after PUT");
+  auto at = std::make_shared<int>(0);
+  Value abc = Value(vs::Injector([at](vs::Injection&, const Value&, const std::string&, const Value&) -> Value {
+    const char* parts[] = { "a", "bc" };
+    return *at < 2 ? Value(std::string(parts[(*at)++])) : Value::undef();
+  }));
+  expect(200 == put(vmap({ { "repr-digest", Value(digestField(0, "abc")) } }), abc).status, "PUT stream");
+  expect("abc" == get(vmap()).body, "GET the stream");
+  auto bare = ProjectNameSDK::testSDK(vmap({ { "entity", vmap({ { s.entity, vmap({ { "p1", params(s.point) } }) } }) } }),
+    Value::undef());
+  static std::vector<std::shared_ptr<ProjectNameSDK>> keep;
+  keep.push_back(bare);
+  expect(404 == mock(bare, s, "load", vmap()).status, "a never-written slot");
+  expect(404 == mock(bare, s, "load", vmap({ { "if-match", Value("*") } })).status, "never written, if-match *");
+}
+
+void partsCase(const Slot& p) {
+  if ("create" != p.op) return;
+  store(p.entity, "a multipart create fills the field's slot", [&]() {
+    auto sdk = ProjectNameSDK::testSDK(vmap({ { "entity", vmap() } }), Value::undef());
+    static std::vector<std::shared_ptr<ProjectNameSDK>> keep;
+    keep.push_back(sdk);
+    std::string content("\0PART", 5);
+    SdkEntityPtr e = sdk->entityByName(p.entity);
+    Value data = vmap({ { "title", Value("t") } });
+    if (!p.slot.empty()) map_put(data, "$action", Value(p.slot));
+    e->createWith(data, BinarySources{ { p.field, binary::bytes(content, std::nullopt,
+      std::string("image/png")) } }, Value::undef());
+    std::string id = as_str(getp(e->data(), "id"));
+    Value slot = getp(getp(getp(testFeature(sdk)->slots(), p.entity), id), p.field);
+    expect(slot.is_map() && 5 == getp(slot, "size").as_int() && "image/png" == as_str(getp(slot, "type")),
+      "the field's slot: " + vs::jsonify(testFeature(sdk)->slots(), 0));
+    expect(std::string::npos == vs::jsonify(e->data(), 0).find("PART"), "the record holds the part");
+  });
+}
+
+void storeCases(const Slot& s) {
+  std::string label = s.entity + "." + s.op + (s.slot.empty() ? "" : ":" + s.slot);
+  std::string seed = seedOf(s);
+  store(label, "the mock answers a slot by its table", [&]() { mockTable(s); });
+  store(label, "bytes() reads the seed, tagged", [&]() {
+    auto h = handle(offline(s), s);
+    expect(seed == bytesOf(h.bytes()), "the bytes differ from the seed");
+    auto info = h.info();
+    expect(info && STORE == static_cast<std::size_t>(info->size) && 34 == info->etag.value_or("").size(), "info");
+    expect(info->verified == has("digest"), "info digest verified");
+  });
+  store(label, "a seed with no type is answered as the operation declares", [&]() {
+    auto h = handle(offline(s, vmap({ { "data", Value(seed) } })), s);
+    expect(seed == bytesOf(h.bytes()), "the bytes differ from the seed");
+    auto info = h.info();
+    expect(info && s.media == info->type.value_or(""), "answered as " + (info ? info->type.value_or("none") : std::string("nothing")));
+  });
+  store(label, "a range of the seed", [&]() {
+    auto h = handle(offline(s), s);
+    expect(seed.substr(10, 5) == bytesOf(h.bytes(vmap({ { "range", vmap({ { "start", Value(10) },
+      { "length", Value(5) } }) } }))), "start, length");
+    auto info = h.info();
+    expect(info && info->ranged && 10 == info->start && 14 == info->end && STORE == static_cast<std::size_t>(info->total),
+      "info range");
+    expect(seed.substr(STORE - 4) == bytesOf(h.bytes(vmap({ { "range", vmap({ { "last", Value(4) } }) } }))),
+      "last");
+  });
+  store(label, "a read is conditional", [&]() {
+    auto h = handle(offline(s), s);
+    h.bytes();
+    std::string etag = h.info()->etag.value_or("");
+    expect(seed == bytesOf(h.bytes(vmap({ { "ifMatch", Value(etag) } }))), "ifMatch etag");
+    auto err = refused([&]() { h.bytes(vmap({ { "ifMatch", Value("\"other\"") } })); });
+    expect(err && 412 == err->status, err ? err->code + ": " + err->msg : std::string("it did not fail"));
+  });
+  store(label, "a seeded digest that does not match", [&]() {
+    auto h = handle(offline(s, vmap({ { "data", Value(seed) }, { "type", Value(s.media) },
+      { "digest", Value(digestField(0, "not the content")) } })), s);
+    if (has("digest")) {
+      expectCode(refused([&]() { h.bytes(); }), "binary_digest_mismatch");
+    } else {
+      expect(seed == bytesOf(h.bytes()) && !h.info()->verified, "unverified");
+    }
+  });
+  if (has("stream")) {
+    store(label, "stream() and pipe() yield the seed", [&]() {
+      auto h = handle(offline(s), s);
+      auto rs = h.stream();
+      std::string got;
+      for (std::string chunk; !(chunk = rs->next()).empty();) got += chunk;
+      expect(seed == got, "stream()");
+      std::string piped;
+      handle(offline(s), s).pipe([&piped](const std::string& c) { piped += c; });
+      expect(seed == piped, "pipe()");
+    });
+  }
+  if (files()) {
+    store(label, "save() writes the seed", [&]() {
+      std::string dir = tmpdir();
+      SdkEntityPtr e = entityOf(offline(s), s);
+      SdkEntityPtr got = binaryHandle(e, s.slot.empty() ? std::nullopt : std::optional<std::string>(s.slot))
+        .save(dir + "/seed.bin");
+      std::string written = readFile(dir + "/seed.bin");
+      std::filesystem::remove_all(dir);
+      expect(got == e && seed == written, "the file");
+    });
+  }
+  const Slot* w = writeOf(s);
+  if (nullptr == w) return;
+  store(label, "put() is conditional, and reads back", [&]() {
+    auto h = handle(offline(s), s);
+    h.bytes();
+    std::string etag = h.info()->etag.value_or("");
+    auto e1 = refused([&]() { h.put(binary::bytes(std::string("new"))  , vmap({ { "ifMatch", Value("\"other\"") } })); });
+    expect(e1 && 412 == e1->status, "ifMatch other");
+    auto e2 = refused([&]() { h.put(binary::bytes(std::string("new")), vmap({ { "ifNoneMatch", Value("*") } })); });
+    expect(e2 && 412 == e2->status, "ifNoneMatch *");
+    h.put(binary::bytes(std::string("new content"), std::nullopt, s.media), vmap({ { "ifMatch", Value(etag) } }));
+    expect("new content" == bytesOf(h.bytes()) && h.info()->etag != etag, "read back");
+  });
+  if (has("digest")) {
+    store(label, "put() with a digest is accepted, and reads back", [&]() {
+      auto h = handle(offline(s), s);
+      h.put(binary::bytes(std::string("digested"), std::nullopt, s.media), vmap({ { "digest", Value("sha-256") } }));
+      expect("digested" == bytesOf(h.bytes()), "read back");
+    });
+  }
+  if (has("stream")) {
+    store(label, "put() of a stream reads back whole", [&]() {
+      auto sdk = offline(s);
+      auto h = handle(sdk, s);
+      auto n = std::make_shared<int>(0);
+      h.put(binary::stream(*sdk, [n]() -> std::optional<std::string> {
+        if (2 <= *n) return std::nullopt;
+        return std::string(0 == (*n)++ ? "two " : "chunks");
+      }, -1, std::nullopt, s.media));
+      expect("two chunks" == bytesOf(h.bytes()), "read back");
+    });
+  }
+}
+
 }  // namespace
 
 int main() {
-  std::cout << "binary: the listener is a supplied system.fetch, in memory\n";
   findSlots();
+  if (READS.empty() && WRITES.empty() && PARTS.empty()) {
+    std::cout << "binary: skipped, this SDK declares no binary slot\n";
+    return 0;
+  }
+  std::cout << "binary: the listener is a supplied system.fetch, in memory\n";
+  if (has("fs") && !files()) std::cout << "binary: fs cases skipped, this platform has no POSIX files\n";
   for (const auto& s : READS) readCases(s);
   for (const auto& s : WRITES) writeCases(s);
   for (const auto& s : PARTS) partCase(s);
+  for (const auto& s : WRITES) joinCases(s);
+
+  for (const auto& s : READS) storeCases(s);
+  for (const auto& p : PARTS) partsCase(p);
+  std::cout << "binary: store ran " << STORE_RAN << " case(s), " << STORE_FAILED << " failed\n";
+
   std::cout << "binary: ran " << RAN << " case(s), " << FAILED << " failed\n";
   if (0 == RAN) std::cerr << "binary: this SDK has no binary slot to drive\n";
-  return 0 < RAN && 0 == FAILED ? 0 : 1;
+  return 0 < RAN && 0 == FAILED && 0 < STORE_RAN && 0 == STORE_FAILED ? 0 : 1;
 }
+
+#endif

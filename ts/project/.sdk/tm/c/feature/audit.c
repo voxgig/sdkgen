@@ -67,6 +67,13 @@ static void audit_emit(AuditFeature* af, Context* ctx, const char* outcome) {
   }
   const char* action = op_action(ctx);
   if (action) setp(record, "action", v_str(action));
+  const char* slot = NULL;
+  const char* direction = NULL;
+  int64_t bytes = 0;
+  if (transfer_moved(ctx, &slot, &direction, &bytes)) {
+    setp(record, "slot", v_str(slot));
+    setp(record, "bytes", v_num((double)bytes));
+  }
 
   record = clean_util(ctx, record);
 

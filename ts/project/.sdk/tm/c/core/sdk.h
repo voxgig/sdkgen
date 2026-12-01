@@ -61,6 +61,8 @@ typedef struct PNError {
   voxgig_value* result; // cleaned snapshot (NULL until makeError)
   voxgig_value* spec;   // cleaned snapshot (NULL until makeError)
   int status;           // HTTP status, -1 when there was no response
+  voxgig_value* timeout; // a file transfer's lapsed limit: {kind, ms}, else NULL
+  struct PNError* cause; // the failure this error reports, else NULL
 } PNError;
 
 PNError* pn_error_new(const char* code, const char* msg);
@@ -979,6 +981,50 @@ SdkResult* result_headers_util(Context* ctx);
 voxgig_value* transform_request_util(Context* ctx);
 voxgig_value* transform_response_util(Context* ctx);
 
+// A file transfer, wherever the transport sees one (utility/transfer.c).
+// The view borrows what it names: the fetch definition's transfer, else the
+// call's (ctx->transfer, else ctrl->transfer).
+typedef struct {
+  bool present;
+  const char* direction; // "read" or "write"
+  const char* slot;
+  BinaryTransfer* record; // the binary feature's, else NULL
+  voxgig_value* map;      // a core handle's {slot, direction}, else NULL
+} TransferView;
+bool transfer_view(Context* ctx, voxgig_value* fetchdef, TransferView* out);
+// options.feature.binary.connect / .idle in ms, with their defaults; 0 is off.
+int64_t transfer_limit(Context* ctx, const char* name);
+// The binary feature's clock: its `now` option, else the process clock.
+int64_t transfer_now(Context* ctx);
+PNError* transfer_timeout_error(Context* ctx, const char* kind, int64_t ms);
+// Why a transfer may not take a redirect hop from one URL to another, or
+// NULL. A static string.
+const char* transfer_hop_refusal(Context* ctx, bool upload, const char* from, const char* to);
+bool transfer_same_origin(const char* a, const char* b);
+PNError* transfer_redirect_refused(Context* ctx, int64_t status, const char* why);
+// Registers a URL on another origin with clean: whole, host and path, its
+// query and each query value.
+void transfer_register_capability(Context* ctx, const char* url);
+// A method that may be sent again, or a request the idempotency feature keyed.
+bool transfer_idempotent(Context* ctx, voxgig_value* fetchdef);
+// The bytes the call's transfer moved, never the bytes; false for none.
+bool transfer_moved(Context* ctx, const char** slot, const char** direction, int64_t* bytes);
+// A supplied fetch called under the transfer's limits, checked at each
+// request body pull, at its return and at each response chunk.
+typedef voxgig_value* (*TransferSend)(void* user, voxgig_value* fetchdef, PNError** err);
+voxgig_value* transfer_timed_fetch(Context* ctx, voxgig_value* fetchdef,
+                                   TransferSend send, void* user, PNError** err);
+
+// SHA-256 and SHA-512 (utility/sha2.c). sha2_new answers NULL for any other
+// algorithm name; sha2_finish writes the digest, answers its length and
+// frees the state. The strings are malloc'd for the caller.
+typedef struct Sha2 Sha2;
+Sha2* sha2_new(const char* algorithm);
+void sha2_update(Sha2* h, const uint8_t* data, size_t len);
+size_t sha2_finish(Sha2* h, uint8_t out[64]);
+char* sha2_base64(const char* algorithm, const uint8_t* data, size_t len);
+char* base64_encode(const uint8_t* in, size_t n);
+
 // json parse (utility/jsonparse.c) — wraps voxgig_parse_json.
 voxgig_value* json_parse(const char* text); // returns Noval on error
 
@@ -1011,6 +1057,12 @@ int64_t fparse_int(const char* s, int64_t def);
 Feature* feature_base_new(void);
 Feature* feature_log_new(void);
 Feature* feature_test_new(void);
+// The test feature's byte store: its slots described, never their bytes
+// ({entity: {id: {slot: {size, type, etag}}}}, the unnamed slot as `$body`),
+// and seeds added in the shape of the `binary` test option. Noval, or
+// nothing, for a client without the test feature.
+voxgig_value* test_slots(ProjectNameSDK* client);
+void test_seed_slots(ProjectNameSDK* client, voxgig_value* seeds);
 Feature* feature_retry_new(void);
 Feature* feature_timeout_new(void);
 Feature* feature_ratelimit_new(void);

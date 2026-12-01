@@ -1,4 +1,5 @@
-import { entitySlots, flowSteps, invalidRequest, opReachable, flowLoadRoute, flowLoadReadsRecord, fact } from '@voxgig/sdkgen'
+import { entitySlots, flowSteps, invalidRequest, opReachable, flowLoadRoute, flowLoadReadsRecord, fact,
+  fileContentDigest } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -65,6 +66,10 @@ const TestEntity = cmp(function TestEntity(props: any) {
     return
   }
 
+  const fileflow: any = getModelPath(model, `main.${KIT}.flow.File${nom(entity, 'Name')}Flow`,
+    { required: false })
+  const dofile = null != fileflow && true === fileflow.active && 'file' === fileflow.kind
+
   const idnames = buildIdNames(entity, basicflow)
   const idnamesStr = idnames.map(n => `Value("${n}")`).join(', ')
 
@@ -88,7 +93,7 @@ const TestEntity = cmp(function TestEntity(props: any) {
 // unit mode; mirrors the rust/go TestEntity generator).
 
 #include "runner_support.hpp"
-
+${dofile ? '#include "filecontent.hpp"\n' : ''}
 using namespace sdk;
 using namespace sdk::rs;
 
@@ -244,15 +249,142 @@ static void ${evar}_entity_basic() {
     })
 
     Content(`}
+`)
 
+    if (dofile) {
+      Content(fileFlowCase(ProjectName, ENVVAR.live, evar, entity, fileflow))
+    }
+
+    Content(`
 int main() {
   T_RUN(${evar}_entity_instance);
 ${flowHasList ? `  T_RUN(${evar}_entity_stream);\n` : ''}${failure.tests.map((t) => `  T_RUN(${t});\n`).join('')}  T_RUN(${evar}_entity_basic);
-  return sdktest::summary("${entity.name}_entity_test");
+${dofile ? `  T_RUN(${evar}_entity_file);\n` : ''}  return sdktest::summary("${entity.name}_entity_test");
 }
 `)
   })
 })
+
+
+// The entity's file flow as the test `file`, offline through the byte store.
+// Unit mode only: the flow's bindings do not name a live API's records. A
+// record the flow does not create is seeded from the step's binding, and a
+// text step, which the mock does not keep, is left to a live run.
+function fileFlowCase(ProjectName: string, livevar: string, evar: string, entity: any,
+  flow: any): string {
+  const steps: any[] = (flowSteps(flow) as any[]).filter((step: any) => false !== step.a)
+  const created = steps.some((step: any) => 'create' === step.o)
+  const idf = entityRecordIdField(entity)
+  const q = (v: any) => JSON.stringify(String(v))
+  const binding = (step: any) => Object.entries(step.m || {}).filter(([k]) => !k.endsWith('$'))
+
+  const seeds: Record<string, Record<string, any>> = {}
+  if (!created) {
+    for (const step of steps) {
+      const m = Object.fromEntries(binding(step))
+      if (null != m.id) seeds[String(m.id)] = { ...(seeds[String(m.id)] || {}), ...m }
+    }
+  }
+  const record = (m: Record<string, any>) =>
+    `vmap({${Object.entries(m).map(([k, v]) => `{${q(k)}, Value(${q(v)})}`).join(', ')}})`
+  const seeded = Object.entries(seeds)
+  const testopts = 0 === seeded.length ? 'Value::undef()' : `vmap({{"entity", vmap({{${q(entity.name)}, ` +
+    `vmap({${seeded.map(([id, m]) => `{${q(id)}, ${record(m)}}`).join(', ')}})}})}})`
+
+  const content = (file: any) => `ff::fileContent(${q(file.content)}, ${Number(file.size)}, ${Number(file.seed)})`
+  const slot = (file: any) => '' === (file.action ?? '') ? 'std::nullopt' : `std::optional<std::string>(${q(file.action)})`
+
+  const lines: string[] = []
+  for (const step of steps) {
+    const files: any[] = step.f || []
+    const pairs = binding(step)
+    const match = `vmap({${pairs.map(([k, v]) => `{${q(k)}, ` +
+      ('id' === k && created ? `getp(record, ${q(idf)})` : `Value(${q(v)})`) + '}').join(', ')}})`
+    lines.push(`
+  // ${String(step.o).toUpperCase()}${0 < files.length ? ': ' + files.map((f) =>
+      f.via + ' ' + (f.field ?? (f.action || '(own)')) + ' ' + f.dir).join(', ') : ''}`)
+
+    if ('create' === step.o) {
+      const fields = files.map((file: any) =>
+        `{${'field' === file.via ? q(file.field) : '"$body"'}, binary::bytes(${content(file)})}`)
+      const action = files.find((file: any) => '' !== (file.action ?? ''))
+      lines.push(`  {
+    Value data = ${match};
+${null == action ? '' : `    map_put(data, "$action", Value(${q(action.action)}));\n`}    SdkEntityPtr e = fsdk->entityByName(${q(entity.name)});
+    e->createWith(data, BinarySources{${fields.join(', ')}}, Value::undef());
+    record = e->data();
+    ASSERT_FALSE(getp(record, ${q(idf)}).is_undef(), "file: the created record has its identity");
+    moved += ${files.length};
+  }`)
+      continue
+    }
+
+    if ('remove' === step.o) {
+      lines.push(`  {
+    Value m = ${match};
+    ff::at(fsdk, ${q(entity.name)}, record, m)->remove(m, Value::undef());
+  }`)
+      continue
+    }
+
+    for (const file of files) {
+      const put = 'put' === file.dir
+      if ('text' === file.content) {
+        lines.push(`  offline++;`)
+        continue
+      }
+      if (put && 'slot' === file.via) {
+        lines.push(`  {
+    binaryHandle(ff::at(fsdk, ${q(entity.name)}, record, ${match}), ${slot(file)})
+        .put(binary::bytes(${content(file)}));
+    moved++;
+  }`)
+      } else if (put) {
+        const name = 'field' === file.via ? q(file.field) : '"$body"'
+        lines.push(`  {
+    Value m = ${match};
+    Value data = Struct::clone(m);
+${'' === (file.action ?? '') ? '' : `    map_put(data, "$action", Value(${q(file.action)}));\n`}    ff::at(fsdk, ${q(entity.name)}, record, m)->${'patch' === step.o ? 'patchWith' : 'updateWith'}(data,
+        BinarySources{{${name}, binary::bytes(${content(file)})}}, Value::undef());
+    moved++;
+  }`)
+      } else {
+        const sized = null != file.size
+        lines.push(`  {
+    Value m = ${match};
+${sized ? '' : `    if (seeder) seeder->seedSlots(ff::seed(${q(entity.name)}, m, ${q(file.action ?? '')}));\n`}    std::vector<uint8_t> raw = binaryHandle(ff::at(fsdk, ${q(entity.name)}, record, m), ${slot(file)}).bytes();
+    std::string got(raw.begin(), raw.end());
+${sized ? `    ASSERT_TRUE(got == ${content(file)}, "file: the content read is what the flow wrote");
+    ASSERT_EQ(ff::fileSha256(got), std::string(${q(fileContentDigest(file.content, file.size, file.seed))}),
+        "file: the content read has the model's digest");` : `    ASSERT_TRUE(0 < got.size(), "file: content arrives");`}
+    moved++;
+  }`)
+      }
+    }
+  }
+
+  return `
+static void ${evar}_entity_file() {
+  if (getp(env_override(vmap({{"${livevar}", Value("FALSE")}})), "${livevar}") == Value("TRUE")) {
+    std::cout << "file: ${flow.name} skipped live: it runs in unit mode only\\n";
+    return;
+  }
+  auto fsdk = ${ProjectName}SDK::testSDK(${testopts}, Value::undef());
+  std::shared_ptr<TestFeature> seeder;
+  for (const auto& f : fsdk->features) {
+    if (auto t = std::dynamic_pointer_cast<TestFeature>(f)) seeder = t;
+  }
+  Value record = vmap();
+  int moved = 0;
+  int offline = 0;
+${lines.join('\n')}
+  (void)record;
+  std::cout << "file: ${flow.name} moved " << moved << " transfer(s), " << offline
+            << " left to a live run\\n";
+  ASSERT_TRUE(0 < moved, "file: the flow moved content");
+}
+`
+}
 
 
 // Failure paths through the real entity code: a failed or denied operation

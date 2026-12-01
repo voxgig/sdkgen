@@ -5,6 +5,7 @@
 #include "sdk.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -134,6 +135,25 @@ static void track_attempt(RetryTrack* track, int64_t attempt, voxgig_value* out,
   voxgig_list_push(voxgig_as_list(track->retries), entry);
 }
 
+static PNError* spent(Context* ctx, voxgig_value* out, PNError* e) {
+  char failed[256];
+  int64_t status = -1;
+  if (NULL != e) snprintf(failed, sizeof(failed), "%s", e->msg);
+  else if (fres_status(out, &status)) snprintf(failed, sizeof(failed), "status %lld", (long long)status);
+  else snprintf(failed, sizeof(failed), "no response");
+  char msg[400];
+  snprintf(msg, sizeof(msg), "The request failed (%s) and is not retried: its body is a stream, "
+    "which cannot be sent again.", failed);
+  PNError* err = context_make_error(ctx, "binary_source_spent", msg);
+  if (NULL != e) {
+    err->cause = e;
+  } else {
+    err->cause = pn_error_new("http_status", failed);
+    err->cause->status = (int)status;
+  }
+  return err;
+}
+
 static voxgig_value* retry_fetch(Fetcher* self, Context* ctx, const char* url,
                                  voxgig_value* fetchdef, PNError** err) {
   RetryState* st = (RetryState*)self->state;
@@ -144,14 +164,25 @@ static voxgig_value* retry_fetch(Fetcher* self, Context* ctx, const char* url,
   int64_t max_delay = fopt_int(options, "maxDelay", 2000);
   double factor = fopt_num(options, "factor", 2.0);
 
+  // A stream body is sent again only from its reopen, and only where the
+  // method may be repeated; nothing buffers it to make it so.
+  bool streamed = voxgig_is_func(getp(fetchdef, "body"));
+  voxgig_value* reopen = getp(fetchdef, "reopen");
+
   int64_t attempt = 0;
+  voxgig_value* def = fetchdef;
   while (1) {
     PNError* e = NULL;
-    voxgig_value* out = st->inner->fn(st->inner, ctx, url, fetchdef, &e);
+    voxgig_value* out = st->inner->fn(st->inner, ctx, url, def, &e);
 
-    if (signal_cancelled(getp(fetchdef, "signal")) || !retryable(options, out, e) || attempt >= max) {
+    if (signal_cancelled(getp(fetchdef, "signal")) || !retryable(options, out, e) ||
+        attempt >= max || (streamed && !transfer_idempotent(ctx, fetchdef))) {
       *err = e;
       return out;
+    }
+    if (streamed && !voxgig_is_func(reopen)) {
+      *err = spent(ctx, out, e);
+      return NULL;
     }
 
     int64_t wait = backoff(options, out, e, attempt, min_delay, max_delay, factor);
@@ -161,6 +192,15 @@ static voxgig_value* retry_fetch(Fetcher* self, Context* ctx, const char* url,
       return NULL;
     }
     attempt++;
+
+    if (streamed) {
+      def = voxgig_new_map();
+      voxgig_map* fm = voxgig_as_map(fetchdef);
+      for (size_t i = 0; i < fm->len; i++) {
+        setp(def, fm->entries[i].key, voxgig_retain(fm->entries[i].value));
+      }
+      setp(def, "body", call_vfn(reopen, voxgig_new_undef()));
+    }
   }
 }
 

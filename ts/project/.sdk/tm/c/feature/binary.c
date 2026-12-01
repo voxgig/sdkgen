@@ -142,6 +142,24 @@ static bool safe_name(const char* name, char* out) {
   return true;
 }
 
+// strcasestr and strndup are not in every C library (mingw has neither).
+static const char* find_nocase(const char* hay, const char* needle) {
+  size_t n = strlen(needle);
+  for (; '\0' != *hay; hay++) {
+    if (0 == strncasecmp(hay, needle, n)) return hay;
+  }
+  return 0 == n ? hay : NULL;
+}
+
+static char* copy_n(const char* s, size_t n) {
+  size_t len = 0;
+  while (len < n && '\0' != s[len]) len++;
+  char* out = (char*)malloc(len + 1);
+  memcpy(out, s, len);
+  out[len] = '\0';
+  return out;
+}
+
 static int hexv(char c) {
   return '0' <= c && c <= '9' ? c - '0' : 'a' <= c && c <= 'f' ? c - 'a' + 10 :
     'A' <= c && c <= 'F' ? c - 'A' + 10 : -1;
@@ -149,7 +167,7 @@ static int hexv(char c) {
 
 // RFC 6266: an extended `filename*` wins over a plain `filename`.
 static bool disposition_name(const char* header, char* out) {
-  const char* ext = strcasestr(header, "filename*");
+  const char* ext = find_nocase(header, "filename*");
   if (NULL != ext) {
     const char* eq = strchr(ext, '=');
     const char* q1 = NULL == eq ? NULL : strchr(eq, '\'');
@@ -171,7 +189,7 @@ static bool disposition_name(const char* header, char* out) {
   }
   const char* plain = header;
   for (;;) {
-    plain = strcasestr(plain, "filename");
+    plain = find_nocase(plain, "filename");
     if (NULL == plain) return false;
     const char* p = plain + 8;
     while (' ' == *p) p++;
@@ -217,7 +235,7 @@ static bool offered_digest(const char* header, char* algorithm, char** value) {
       size_t vl = strlen(v);
       while (0 < vl && isspace((unsigned char)v[vl - 1])) vl--;
       if (2 <= vl && ':' == v[0] && ':' == v[vl - 1]) {
-        char* b64 = strndup(v + 1, vl - 2);
+        char* b64 = copy_n(v + 1, vl - 2);
         size_t nl = (size_t)(name_end - s);
         if (7 == nl && 0 == strncasecmp(s, "sha-512", 7)) found512 = b64;
         else if (7 == nl && 0 == strncasecmp(s, "sha-256", 7)) found256 = b64;

@@ -324,14 +324,6 @@ private:
     bool done = false;
   };
 
-  struct InfoKey {
-    const SdkEntity* entity;
-    std::string slot;
-    bool operator<(const InfoKey& o) const {
-      return entity != o.entity ? entity < o.entity : slot < o.slot;
-    }
-  };
-  std::map<InfoKey, BinaryInfo> infos;
 
   bool on(const std::string& key) { return fopt::foptBool(options, key, true); }
 
@@ -391,7 +383,11 @@ private:
         { "attempt", Value(raw->attempt) }, { "restarted", Value(1 < raw->attempt) } });
       if (0 <= raw->total) map_put(p, "total", Value(static_cast<long long>(raw->total)));
       vs::Injection inj(Value::undef(), Value::undef());
-      progress.as_injector()(inj, p, std::string(""), Value::undef());
+      // A report to the caller never changes the transfer it reports on.
+      try {
+        progress.as_injector()(inj, p, std::string(""), Value::undef());
+      } catch (...) {
+      }
     };
     return t;
   }
@@ -415,7 +411,7 @@ private:
   }
 
   void record(const BinaryCall& call, const BinaryTransfer& t) {
-    if (t.info) infos[InfoKey{ call.entity.get(), call.slot }] = *t.info;
+    if (t.info) call.entity->binaryInfo[call.slot] = *t.info;
   }
 
   void finish(const BinaryCall& call, BinaryTransfer& t) {
@@ -840,9 +836,9 @@ private:
     api->saveInto = [self](const BinaryCall& c, const std::string& d, const Value& o, const Value& k) {
       return self->saveInto(c, d, o, k);
     };
-    api->info = [self](const SdkEntity* e, const std::string& slot) -> std::optional<BinaryInfo> {
-      auto it = self->infos.find(InfoKey{ e, slot });
-      if (it == self->infos.end()) return std::nullopt;
+    api->info = [](const SdkEntity* e, const std::string& slot) -> std::optional<BinaryInfo> {
+      auto it = e->binaryInfo.find(slot);
+      if (it == e->binaryInfo.end()) return std::nullopt;
       return it->second;
     };
     return api;

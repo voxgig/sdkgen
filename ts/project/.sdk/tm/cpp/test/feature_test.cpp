@@ -30,6 +30,7 @@
 #include "../feature/streaming.hpp"
 #include "../feature/telemetry.hpp"
 #include "../feature/timeout.hpp"
+#include "../feature/validate.hpp"
 
 using namespace sdk;
 using namespace sdk::fh;
@@ -1403,7 +1404,253 @@ static void composition_cacheHitSkipsSimulatedFailure() {
   ASSERT_EQ(nf->calls, 1, "expected 1 simulated call");
 }
 
+
+// ============================ file transfers ===========================
+
+// A stream body as the transport contract's reader: `n` chunks of `part`.
+static Value streamBody(int n, const std::string& part, std::shared_ptr<std::vector<std::string>> made,
+                        int id) {
+  auto left = std::make_shared<int>(n);
+  return Value(vs::Injector([left, part, made, id](vs::Injection&, const Value&, const std::string&,
+                                                   const Value&) -> Value {
+    if (0 >= *left) return Value::undef();
+    (*left)--;
+    if (made) made->push_back(std::to_string(id));
+    return Value(part);
+  }));
+}
+
+static std::string drain(const Value& body) {
+  std::string out;
+  if (body.is_string()) return body.as_string();
+  if (!body.is_injector()) return out;
+  for (;;) {
+    vs::Injection inj(Value::undef(), Value::undef());
+    Value chunk = body.as_injector()(inj, Value::undef(), std::string(""), Value::undef());
+    if (!chunk.is_string() || chunk.as_string().empty()) break;
+    out += chunk.as_string();
+  }
+  return out;
+}
+
+struct Scripted {
+  explicit Scripted(std::vector<int> s) : statuses(std::move(s)) {}
+  std::vector<int> statuses;
+  std::vector<std::string> bodies;
+  int calls = 0;
+  FetcherFn fn() {
+    return [this](CtxPtr, const std::string&, const Value& fd) -> Value {
+      bodies.push_back(drain(getp(fd, "body")));
+      int status = statuses[std::min<size_t>(calls, statuses.size() - 1)];
+      calls++;
+      return fhResponse(status, vmap(), vmap());
+    };
+  }
+};
+
+static Value countedReopen(std::shared_ptr<int> count, std::shared_ptr<std::vector<std::string>> made) {
+  return Value(vs::Injector([count, made](vs::Injection&, const Value&, const std::string&,
+                                          const Value&) -> Value {
+    (*count)++;
+    return streamBody(2, "ab", made, 1 + *count);
+  }));
+}
+
+static Value retryOpts() {
+  return fhMap({{"retries", Value(3)}, {"minDelay", Value(0)}, {"maxDelay", Value(0)},
+                {"jitter", Value(false)}});
+}
+
+static void transfer_retryStreamReopened() {
+  if (!have({"retry"})) return;
+  Scripted net({503, 503, 200});
+  auto made = std::make_shared<std::vector<std::string>>();
+  auto reopened = std::make_shared<int>(0);
+  auto h = fhMake(net.fn(), {FF(std::make_shared<RetryFeature>(), retryOpts())});
+  FhOpResult res = h->op(fhOp("update").setMethod("PUT").setBody(streamBody(2, "ab", made, 1))
+    .setReopen(countedReopen(reopened, made)));
+  ASSERT_TRUE(res.ok, "D1: the third attempt answers");
+  ASSERT_EQ(*reopened, 2, "D1: reopen called twice");
+  ASSERT_EQ((int) net.bodies.size(), 3, "D1: three bodies sent");
+  for (const auto& b : net.bodies) ASSERT_TRUE("abab" == b, "D1: each body whole");
+  ASSERT_TRUE(made->front() != made->back(), "D1: each a different stream");
+}
+
+static void transfer_retryStreamSpent() {
+  if (!have({"retry"})) return;
+  Scripted net({503});
+  auto h = fhMake(net.fn(), {FF(std::make_shared<RetryFeature>(), retryOpts())});
+  FhOpResult res = h->op(fhOp("update").setMethod("PUT").setBody(streamBody(1, "x", nullptr, 1)));
+  ASSERT_EQ(net.calls, 1, "D2: one call");
+  ASSERT_EQ(fhErrCode(res.err), std::string("binary_source_spent"), "D2: spent");
+  ASSERT_TRUE(res.err && std::string::npos != res.err->msg.find("status 503") &&
+    std::string::npos != res.err->msg.find("cannot be sent again"), "D2: the message");
+  ASSERT_TRUE(res.err && res.err->cause && 503 == res.err->cause->status, "D2: the cause");
+}
+
+static void transfer_retryStreamPostNotRepeated() {
+  if (!have({"retry"})) return;
+  Scripted net({503});
+  auto reopened = std::make_shared<int>(0);
+  auto h = fhMake(net.fn(), {FF(std::make_shared<RetryFeature>(), retryOpts())});
+  FhOpResult res = h->op(fhOp("create").setMethod("POST").setBody(streamBody(1, "x", nullptr, 1))
+    .setReopen(countedReopen(reopened, nullptr)));
+  ASSERT_EQ(net.calls, 1, "D3: one call");
+  ASSERT_TRUE(res.result && 503 == res.result->status, "D3: the 503 returned");
+}
+
+static void transfer_retryStreamPostKeyed() {
+  if (!have({"retry"})) return;
+  Scripted net({503, 200});
+  auto reopened = std::make_shared<int>(0);
+  auto h = fhMake(net.fn(), {FF(std::make_shared<RetryFeature>(), retryOpts())});
+  FhOpResult res = h->op(fhOp("create").setMethod("POST").setBody(streamBody(1, "x", nullptr, 1))
+    .setReopen(countedReopen(reopened, nullptr)).setHeaders(fhMap({{"Idempotency-Key", Value("k1")}})));
+  ASSERT_EQ(net.calls, 2, "D4: two calls");
+  ASSERT_TRUE(res.ok, "D4: 200");
+}
+
+static void transfer_retryBytesUnchanged() {
+  if (!have({"retry"})) return;
+  Scripted net({503, 503, 200});
+  auto h = fhMake(net.fn(), {FF(std::make_shared<RetryFeature>(), retryOpts())});
+  FhOpResult res = h->op(fhOp("create").setMethod("POST").setBody(Value("bytes")));
+  ASSERT_EQ(net.calls, 3, "D5: three calls");
+  ASSERT_TRUE(res.ok, "D5: 200");
+}
+
+static void transfer_retryDownloadBodyNotRetried() {
+  if (!have({"retry"})) return;
+  int calls = 0;
+  auto h = fhMake([&calls](CtxPtr, const std::string&, const Value&) -> Value {
+    calls++;
+    Value out = fhResponse(200, vmap(), vmap());
+    auto n = std::make_shared<int>(0);
+    map_put(out, "stream", Value(vs::Injector([n](vs::Injection&, const Value&, const std::string&,
+                                                  const Value&) -> Value {
+      if (0 == (*n)++) return Value("half");
+      throw std::make_shared<SdkError>("response_body_read", "the body broke", nullptr);
+    })));
+    return out;
+  }, {FF(std::make_shared<RetryFeature>(), retryOpts())});
+  FhOpResult res = h->op(fhOp("load").setCtrl(fhMap({{"transfer",
+    fhMap({{"direction", Value("read")}})}})));
+  ASSERT_TRUE(res.ok && 1 == calls, "D6: 200 after one call");
+  bool broke = false;
+  try {
+    while (!res.ctx->response->readChunk(res.ctx).empty()) {}
+  } catch (const SdkErrorPtr&) {
+    broke = true;
+  }
+  ASSERT_TRUE(broke && 1 == calls, "D6: reading the body fails, nothing asked again");
+}
+
+static void transfer_metricsAuditBytesMoved() {
+  if (!have({"metrics", "audit"})) return;
+  auto mf = std::make_shared<MetricsFeature>();
+  auto af = std::make_shared<AuditFeature>();
+  auto h = fhMake(nullptr, {FF(mf, fhMap({})), FF(af, fhMap({}))});
+  auto withRecord = [](const std::string& direction, long long count) {
+    auto t = std::make_shared<BinaryTransfer>();
+    t->slot = "audio";
+    t->direction = direction;
+    t->count = count;
+    return t;
+  };
+  auto run = [&](const std::string& op, Value transfer) {
+    return h->op(fhOp(op).setEntity("episode").setCtrl(transfer.is_undef() ? fhMap({})
+      : fhMap({{"transfer", transfer}})));
+  };
+  run("load", binaryTransferValue(withRecord("read", 5)));
+  run("load", fhMap({{"slot", Value("audio")}, {"direction", Value("read")}, {"bytes", Value("abc")}}));
+  run("update", binaryTransferValue(withRecord("write", 4)));
+  run("list", Value::undef());
+  Value total = mf->total.value();
+  ASSERT_EQ(getp(getp(total, "bytes"), "read").as_int(), 8LL, "E1: total read");
+  ASSERT_EQ(getp(getp(total, "bytes"), "written").as_int(), 4LL, "E1: total written");
+  bool listBytes = false, loadBytes = false;
+  for (const auto& kv : mf->ops) {
+    Value v = kv.second.value();
+    if (std::string::npos != kv.first.find("list")) listBytes = !getp(v, "bytes").is_undef();
+    if (std::string::npos != kv.first.find("load")) {
+      loadBytes = 8 == getp(getp(v, "bytes"), "read").as_int() && 0 == getp(getp(v, "bytes"), "written").as_int();
+    }
+  }
+  ASSERT_TRUE(loadBytes, "E1: the load bucket");
+  ASSERT_FALSE(listBytes, "E1: the list bucket keeps its shape");
+  const List& recs = *af->records.as_list();
+  ASSERT_EQ((int) recs.size(), 4, "E1: four audit records");
+  ASSERT_EQ(getp(recs[0], "bytes").as_int(), 5LL, "E1: load 5");
+  ASSERT_EQ(getp(recs[1], "bytes").as_int(), 3LL, "E1: load 3");
+  ASSERT_EQ(getp(recs[2], "bytes").as_int(), 4LL, "E1: update 4");
+  ASSERT_TRUE("audio" == as_str(getp(recs[0], "slot")), "E1: the slot");
+  ASSERT_TRUE(getp(recs[3], "slot").is_undef() && getp(recs[3], "bytes").is_undef(), "E1: list has neither");
+  ASSERT_TRUE(std::string::npos == vs::jsonify(af->records, 0).find("abc"), "E1: nothing holds the bytes");
+}
+
+static void transfer_validateBinaryContent() {
+  auto vf = std::make_shared<ValidateFeature>();
+  auto h = fhMake(nullptr, {FF(vf, fhMap({}))});
+  Value seen = vlist();
+  vf->onInvalid = [seen](const Value& report) { seen.as_list()->push_back(report); };
+  auto check = [&](bool open, Value lifted, std::shared_ptr<BinarySources> given) -> SdkErrorPtr {
+    Value fields = fhMap({{"title", Value("`$STRING`")}, {"audio", Value("`$STRING`")}});
+    if (open) map_put(fields, "`$OPEN`", Value(true));
+    vf->spec = fhMap({{"episode", fhMap({{"op", fhMap({{"create", fields}})}})}});
+    CtxSpec cs;
+    cs.setOpname("create");
+    cs.reqdata = fhMap({{"title", Value("t")}});
+    CtxPtr ctx = h->utility->makeContext(cs, h->rootctx);
+    ctx->op = std::make_shared<Operation>(fhMap({{"entity", Value("episode")}, {"name", Value("create")},
+      {"input", Value("data")}}));
+    ctx->lifted = lifted;
+    ctx->given = given;
+    vf->preSpec(ctx);
+    return ctx->out.specError;
+  };
+  auto source = std::make_shared<BinarySources>(BinarySources{{"audio",
+    binary::bytes(std::string("SECRET-AUDIO"))}});
+  ASSERT_NULL(check(true, vmap(), source), "F1: a source passes");
+  ASSERT_NULL(check(false, vmap(), source), "F1: a source passes, strict");
+  ASSERT_NULL(check(true, fhMap({{"audio", vlist({Value("bytes"), Value("text")})}}), source),
+    "F2: a list of content passes");
+  SdkErrorPtr f3 = check(true, fhMap({{"audio", Value(7)}}), nullptr);
+  ASSERT_TRUE(f3 && "validate_failed" == f3->code &&
+    std::string::npos != f3->msg.find("audio to be file content"), "F3: a number is not content");
+  ASSERT_NOTNULL(check(true, vmap(), nullptr), "F4: audio is required");
+  ASSERT_TRUE(std::string::npos == vs::jsonify(seen, 0).find("SECRET-AUDIO"), "F5: onInvalid never sees content");
+}
+
+static void transfer_liftRefusesASourceInAPlainField() {
+  auto client = ProjectNameSDK::testSDK();
+  CtxSpec cs;
+  cs.setOpname("create");
+  cs.sources = std::make_shared<BinarySources>(BinarySources{{"title", binary::bytes(std::string("x"))}});
+  CtxPtr ctx = client->getUtility()->makeContext(cs, client->getRootCtx());
+  ctx->op = std::make_shared<Operation>(fhMap({{"entity", Value("episode")}, {"name", Value("create")},
+    {"input", Value("data")}}));
+  ctx->point = fhMap({{"body", fhMap({{"kind", Value("multipart")}, {"fields", vlist({fhMap({
+    {"name", Value("audio")}, {"binary", Value(true)}})})}})}});
+  std::string code;
+  try {
+    util::liftSources(ctx);
+  } catch (const SdkErrorPtr& e) {
+    code = e->code;
+  }
+  ASSERT_TRUE("binary_source_refused" == code, "F6: the lift refuses it");
+}
+
 int main() {
+  T_RUN(transfer_retryStreamReopened);
+  T_RUN(transfer_retryStreamSpent);
+  T_RUN(transfer_retryStreamPostNotRepeated);
+  T_RUN(transfer_retryStreamPostKeyed);
+  T_RUN(transfer_retryBytesUnchanged);
+  T_RUN(transfer_retryDownloadBodyNotRetried);
+  T_RUN(transfer_metricsAuditBytesMoved);
+  T_RUN(transfer_validateBinaryContent);
+  T_RUN(transfer_liftRefusesASourceInAPlainField);
+
   T_RUN(netsim_fixedLatencyThenDelegate);
   T_RUN(netsim_rangedLatencyInMinMax);
   T_RUN(netsim_equalMinMaxLatencyExact);

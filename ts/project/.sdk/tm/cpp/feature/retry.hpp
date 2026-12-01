@@ -12,6 +12,7 @@
 #include "../core/types.hpp"
 #include "base.hpp"
 #include "options.hpp"
+#include "../utility/transfer.hpp"
 
 namespace sdk {
 
@@ -47,26 +48,55 @@ private:
     int maxDelay = fopt::foptInt(options, "maxDelay", 2000);
     double factor = fopt::foptNum(options, "factor", 2);
 
+    // A stream body is sent again only from its reopen, and only where the
+    // method may be repeated; nothing buffers it to make it so.
+    bool streamed = getp(fetchdef, "body").is_injector();
+    Value reopen = getp(fetchdef, "reopen");
+
     int attempt = 0;
+    Value def = fetchdef;
     while (true) {
       Value res = Value::undef();
       SdkErrorPtr err;
       try {
-        res = inner(ctx, url, fetchdef);
+        res = inner(ctx, url, def);
       } catch (const SdkErrorPtr& e) {
         err = e;
       }
 
-      if (fopt::fcancelled(fetchdef) || !retryable(res, err) || attempt >= max) {
+      if (fopt::fcancelled(fetchdef) || !retryable(res, err) || attempt >= max ||
+          (streamed && !util::transferIdempotent(ctx, fetchdef))) {
         if (err) throw err;
         return res;
       }
+      if (streamed && !reopen.is_injector()) throw spent(ctx, res, err);
 
       int wait = backoff(res, attempt, minDelay, maxDelay, factor);
       track(attempt + 1, res, err, wait);
       sleep(ctx, fetchdef, wait);
       attempt++;
+
+      if (streamed) {
+        def = vmap();
+        for (const auto& kv : *fetchdef.as_map()) map_put(def, kv.first, kv.second);
+        map_put(def, "body", util::callValue(reopen, Value::undef()));
+      }
     }
+  }
+
+  static SdkErrorPtr spent(const CtxPtr& ctx, const Value& res, const SdkErrorPtr& err) {
+    int status = fopt::fresStatus(res);
+    std::string failed = err ? err->getMessage()
+      : 0 <= status ? "status " + std::to_string(status) : std::string("no response");
+    SdkErrorPtr out = ctx->makeError("binary_source_spent", "The request failed (" + failed +
+      ") and is not retried: its body is a stream, which cannot be sent again.");
+    if (err) {
+      out->cause = err;
+    } else {
+      out->cause = std::make_shared<SdkError>("request_status", failed, nullptr);
+      out->cause->status = status;
+    }
+    return out;
   }
 
   bool retryable(const Value& res, const SdkErrorPtr& err) {

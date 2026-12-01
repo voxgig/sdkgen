@@ -240,6 +240,10 @@ typedef struct {
   voxgig_value* ctrl;
   voxgig_value* reqmatch; // the call's request argument (match ops)
   voxgig_value* reqdata;  // the call's request argument (data ops)
+  voxgig_value* reopen;   // the fetch definition's reopen, for a body function
+  const BinaryField* given; // the call's sources beside the data
+  size_t ngiven;
+  voxgig_value* lifted;   // the binary values lifted out of the data
 } FhOpSpec;
 
 typedef struct {
@@ -323,11 +327,12 @@ FH char* fh_build_url(Spec* spec) {
   }
   free((void*)keys);
 
-  char* url = (char*)malloc(strlen(base) + strlen(path) + strlen(qs) + 2);
+  size_t n = strlen(base) + strlen(path) + strlen(qs) + 2;
+  char* url = (char*)malloc(n);
   if (qs[0])
-    sprintf(url, "%s%s?%s", base, path, qs);
+    snprintf(url, n, "%s%s?%s", base, path, qs);
   else
-    sprintf(url, "%s%s", base, path);
+    snprintf(url, n, "%s%s", base, path);
   return url;
 }
 
@@ -393,6 +398,13 @@ FH FhOpResult fh_op(FhHarness* h, FhOpSpec o) {
   ctx->op = operation_new(cmap(3, "entity", v_str(entity), "name", v_str(opname), "input",
                                v_str(fh_op_input(opname))));
 
+  ctx->given = o.given;
+  ctx->ngiven = o.ngiven;
+  if (voxgig_is_map(o.lifted)) {
+    ctx->lifted = o.lifted;
+    ctx->sources_lifted = true;
+  }
+
   Utility* util = context_util(ctx);
 
   feature_hook_util(ctx, "PostConstructEntity");
@@ -403,6 +415,9 @@ FH FhOpResult fh_op(FhHarness* h, FhOpSpec o) {
   }
 
   feature_hook_util(ctx, "PreSpec");
+  if (NULL != ctx->out_spec_err) {
+    return fh_fail(h, ctx, ctx->out_spec_err);
+  }
 
   char pathbuf[256];
   const char* path = (o.path && o.path[0]) ? o.path : NULL;
@@ -438,6 +453,7 @@ FH FhOpResult fh_op(FhHarness* h, FhOpSpec o) {
                                 "headers", v_share(spec->headers));
   if (spec->body && !v_is_noval(spec->body)) setp(fetchdef, "body", v_share(spec->body));
   if (voxgig_is_func(ctx->ctrl->signal)) setp(fetchdef, "signal", v_share(ctx->ctrl->signal));
+  if (voxgig_is_func(o.reopen)) setp(fetchdef, "reopen", o.reopen);
 
   PNError* ferr = NULL;
   voxgig_value* fetched = utility_fetch(util, ctx, url, fetchdef, &ferr);

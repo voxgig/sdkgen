@@ -18,6 +18,10 @@ typedef struct {
   int64_t err;
   int64_t total_ms;
   int64_t max_ms;
+  // Bytes file transfers moved, once a transfer is recorded here.
+  bool has_bytes;
+  int64_t read;
+  int64_t written;
 } MetricsBucket;
 
 typedef struct {
@@ -35,6 +39,12 @@ typedef struct {
   size_t ops_len;
   size_t ops_cap;
 } MetricsFeature;
+
+static void add_bytes(MetricsBucket* bucket, const char* direction, int64_t bytes) {
+  bucket->has_bytes = true;
+  if (0 == strcmp(direction, "read")) bucket->read += bytes;
+  else bucket->written += bytes;
+}
 
 static void bump(MetricsBucket* bucket, bool ok, int64_t dur) {
   bucket->count += 1;
@@ -84,8 +94,16 @@ static void metrics_record(MetricsFeature* mf, Context* ctx, bool ok) {
 
   // ops_entry keeps its own copy of the key.
   char* key = op_file_key(ctx);
+  MetricsBucket* op = ops_entry(mf, key);
   bump(&mf->total, ok, dur);
-  bump(ops_entry(mf, key), ok, dur);
+  bump(op, ok, dur);
+  const char* slot = NULL;
+  const char* direction = NULL;
+  int64_t bytes = 0;
+  if (transfer_moved(ctx, &slot, &direction, &bytes)) {
+    add_bytes(&mf->total, direction, bytes);
+    add_bytes(op, direction, bytes);
+  }
   free(key);
 
   voxgig_value* sink = getp(mf->options, "sink");
@@ -137,9 +155,14 @@ static void metrics_hook(Feature* f, const char* name, Context* ctx) {
 }
 
 static voxgig_value* bucket_value(const MetricsBucket* b) {
-  return cmap(5, "count", v_num((double)b->count), "ok", v_num((double)b->ok),
+  voxgig_value* out = cmap(5, "count", v_num((double)b->count), "ok", v_num((double)b->ok),
               "err", v_num((double)b->err), "totalMs", v_num((double)b->total_ms),
               "maxMs", v_num((double)b->max_ms));
+  if (b->has_bytes) {
+    setp(out, "bytes", cmap(2, "read", v_num((double)b->read),
+      "written", v_num((double)b->written)));
+  }
+  return out;
 }
 
 static voxgig_value* metrics_track(Feature* f) {

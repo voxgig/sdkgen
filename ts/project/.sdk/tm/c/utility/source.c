@@ -110,7 +110,11 @@ size_t response_body_read(Response* r, uint8_t* buf, size_t n, PNError** err) {
       voxgig_value* chunk = call_vfn(r->stream, voxgig_new_undef());
       if (voxgig_is_map(chunk)) {
         const char* why = get_str(chunk, "error");
-        *err = pn_error_new("response_body_read", NULL == why ? "response: body could not be read" : why);
+        const char* code = get_str(chunk, "code");
+        *err = pn_error_new(NULL == code ? "response_body_read" : code,
+          NULL == why ? "response: body could not be read" : why);
+        voxgig_value* lapse = getp(chunk, "timeout");
+        if (voxgig_is_map(lapse)) (*err)->timeout = lapse;
         return 0;
       }
       if (!voxgig_is_string(chunk)) return 0;

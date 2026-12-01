@@ -122,6 +122,7 @@ struct FhOpSpec {
   Value ctrl = Value::undef();
   Value reqmatch = Value::undef(); // the call's request argument (match ops)
   Value reqdata = Value::undef();  // the call's request argument (data ops)
+  Value reopen = Value::undef();   // the fetch definition's reopen, for a stream body
 
   FhOpSpec& setOp(const std::string& v) { op = v; return *this; }
   FhOpSpec& setEntity(const std::string& v) { entity = v; return *this; }
@@ -133,6 +134,7 @@ struct FhOpSpec {
   FhOpSpec& setCtrl(const Value& v) { ctrl = v; return *this; }
   FhOpSpec& setReqmatch(const Value& v) { reqmatch = v; return *this; }
   FhOpSpec& setReqdata(const Value& v) { reqdata = v; return *this; }
+  FhOpSpec& setReopen(const Value& v) { reopen = v; return *this; }
 };
 inline FhOpSpec fhOp(const std::string& op) { FhOpSpec s; s.op = op; return s; }
 
@@ -276,6 +278,7 @@ struct FhHarness {
     map_put(fetchdef, "headers", ctx->spec->headers);
     if (!is_nullish(ctx->spec->body)) map_put(fetchdef, "body", ctx->spec->body);
     if (ctx->ctrl->signal.is_injector()) map_put(fetchdef, "signal", ctx->ctrl->signal);
+    if (o.reopen.is_injector()) map_put(fetchdef, "reopen", o.reopen);
 
     Value response = Value::undef();
     SdkErrorPtr fetchErr;

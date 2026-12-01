@@ -120,6 +120,10 @@ public:
   // never mask the pipeline's own request.
   Value result = Value::undef();
   Value spec = Value::undef();
+  // A file transfer's lapsed limit, {kind, ms}; undef otherwise.
+  Value timeout = Value::undef();
+  // The failure this error reports, else null.
+  std::shared_ptr<SdkError> cause;
 
   SdkError(const std::string& code_, const std::string& msg_, Context* ctx_)
       : std::runtime_error(msg_), code(code_), msg(msg_), ctx(ctx_) {}
@@ -1029,6 +1033,9 @@ public:
   virtual std::vector<BinarySlotDef> binarySlots() const { return {}; }
   // The client the entity is bound to.
   virtual SdkClient* sdkClient() { return nullptr; }
+  // What the last completed transfer of each slot recorded: it lives exactly
+  // as long as the entity.
+  std::map<std::string, BinaryInfo> binaryInfo;
 };
 
 // A handle's call, as the binary feature receives it.

@@ -353,6 +353,187 @@ void rawReadCase(const std::string& ename, const Value& point, const std::string
   report(ok, label);
 }
 
+// A raw point's bare stream past maxBuffer is refused before any request,
+// read no further; one within it is sent whole.
+void bareStreamCase(const std::string& ename, const std::string& op, const Value& point,
+                    const std::string& label) {
+  auto small = std::make_shared<ProjectNameSDK>(vmap({ { "base", Value("http://127.0.0.1:1") },
+    { "maxBuffer", Value(1024) }, { "system", vmap({ { "fetch", fetchValue() } }) } }));
+  auto bare = [](int count, std::size_t size, std::shared_ptr<int> pulled) {
+    return Value(vs::Injector([count, size, pulled](vs::Injection&, const Value& arg,
+                                                    const std::string&, const Value&) -> Value {
+      if ((arg.is_string() && "cancel" == arg.as_string()) || *pulled >= count) return Value::undef();
+      (*pulled)++;
+      return Value(std::string(size, 'b'));
+    }));
+  };
+  ANSWER = Answer();
+  ARRIVED = Arrived();
+  auto pulled = std::make_shared<int>(0);
+  Value data = callData(point);
+  map_put(data, "$body", bare(64, 512, pulled));
+  SdkErrorPtr err;
+  try {
+    sendWith(small->entityByName(ename), op, data, BinarySources());
+  } catch (const SdkErrorPtr& e) {
+    err = e;
+  }
+  bool ok = err && "binary_too_large" == err->code &&
+    std::string::npos != err->msg.find("binary::stream(") && *pulled <= 4 && !ARRIVED.seen;
+  auto fits = std::make_shared<int>(0);
+  data = callData(point);
+  map_put(data, "$body", bare(1, 1024, fits));
+  sendWith(small->entityByName(ename), op, data, BinarySources());
+  report(ok && 1024 == ARRIVED.body.size(), label + " refuses a bare stream past maxBuffer, read no further",
+    err ? err->code + ": " + err->msg : "it was not refused");
+}
+
+// ---- connect and idle limits, around a supplied fetch, on a virtual clock ----
+
+long long CLOCK = 0;
+
+Value chunks(std::function<Value()> next) {
+  return Value(vs::Injector([next](vs::Injection&, const Value& arg, const std::string&,
+                                   const Value&) -> Value {
+    if (arg.is_string() && "cancel" == arg.as_string()) return Value::undef();
+    return next();
+  }));
+}
+
+Value limitFetch() {
+  return Value(vs::Injector([](vs::Injection&, const Value& args, const std::string&,
+                               const Value&) -> Value {
+    std::string url = as_str(vs::getelem(args, Value(int64_t(0))));
+    Value def = vs::getelem(args, Value(int64_t(1)));
+    auto ends = [&url](const std::string& p) {
+      return url.size() >= p.size() && 0 == url.compare(url.size() - p.size(), p.size(), p);
+    };
+    auto answer = [](Value stream) {
+      return vmap({ { "status", Value(200) }, { "statusText", Value("OK") },
+        { "headers", vmap({ { "content-type", Value("application/octet-stream") } }) },
+        { "json", json_thunk(Value::undef()) }, { "stream", stream } });
+    };
+    if (ends("/silent")) {
+      CLOCK += 100;
+      return answer(chunks([]() { return Value::undef(); }));
+    }
+    if (ends("/stall-headers")) return answer(chunks([]() { CLOCK += 100; return Value("late"); }));
+    if (ends("/stall-body")) {
+      auto n = std::make_shared<int>(0);
+      return answer(chunks([n]() {
+        if (1 == ++*n) return Value("abc");
+        CLOCK += 100;
+        return Value("late");
+      }));
+    }
+    if (ends("/stall-upload")) {
+      Value body = getp(def, "body");
+      if (body.is_injector()) {
+        vs::Injection inj(Value::undef(), Value::undef());
+        body.as_injector()(inj, Value::undef(), std::string(""), Value::undef());
+        CLOCK += 200;
+        body.as_injector()(inj, Value::undef(), std::string(""), Value::undef());
+      }
+      return answer(chunks([]() { return Value::undef(); }));
+    }
+    if (ends("/trickle")) {
+      auto n = std::make_shared<int>(0);
+      return answer(chunks([n]() {
+        if (8 <= *n) return Value::undef();
+        (*n)++;
+        CLOCK += 25;
+        return Value("x");
+      }));
+    }
+    return answer(chunks([]() { return Value::undef(); }));
+  }));
+}
+
+std::vector<std::shared_ptr<ProjectNameSDK>> LIMIT_CLIENTS;
+
+std::shared_ptr<ProjectNameSDK> limitClient(const Value& binary, const Value& timeout = Value::undef()) {
+  CLOCK = 0;
+  Value now = Value(vs::Injector([](vs::Injection&, const Value&, const std::string&,
+                                    const Value&) -> Value { return Value(CLOCK); }));
+  Value b = vmap({ { "now", now } });
+  for (const auto& kv : *binary.as_map()) map_put(b, kv.first, kv.second);
+  Value feature = vmap({ { "binary", b } });
+  if (timeout.is_map()) {
+    Value t = vmap({ { "now", now } });
+    for (const auto& kv : *timeout.as_map()) map_put(t, kv.first, kv.second);
+    map_put(feature, "timeout", t);
+  }
+  LIMIT_CLIENTS.push_back(std::make_shared<ProjectNameSDK>(vmap({ { "base", Value("http://limits.test") },
+    { "system", vmap({ { "fetch", limitFetch() } }) }, { "feature", feature } })));
+  return LIMIT_CLIENTS.back();
+}
+
+struct Exchanged {
+  std::string body;
+  SdkErrorPtr err;
+};
+
+Exchanged exchange(const std::shared_ptr<ProjectNameSDK>& sdk, const std::string& path,
+                   bool transfer = true, Value body = Value::undef()) {
+  CtxPtr ctx = sdk->getUtility()->makeContext(CtxSpec(), sdk->getRootCtx());
+  Value def = vmap({ { "method", Value(body.is_undef() ? "GET" : "PUT") }, { "headers", vmap() } });
+  if (transfer) map_put(def, "transfer", vmap({ { "direction", Value(body.is_undef() ? "read" : "write") } }));
+  if (!body.is_undef()) map_put(def, "body", body);
+  Exchanged out;
+  try {
+    Value res = sdk->getUtility()->fetcher(ctx, "http://limits.test" + path, def);
+    Value stream = getp(res, "stream");
+    // A body that never ends without its limits is read no further than this.
+    for (int reads = 0; reads < 1000; reads++) {
+      vs::Injection inj(Value::undef(), Value::undef());
+      Value chunk = stream.as_injector()(inj, Value::undef(), std::string(""), Value::undef());
+      if (!chunk.is_string() || chunk.as_string().empty()) break;
+      out.body += chunk.as_string();
+    }
+  } catch (const SdkErrorPtr& err) {
+    out.err = err;
+  }
+  return out;
+}
+
+bool lapsed(const Exchanged& x, const std::string& kind, long long ms) {
+  return x.err && "timeout" == x.err->code && kind == as_str(getp(x.err->timeout, "kind")) &&
+    ms == getp(x.err->timeout, "ms").as_int() &&
+    std::string::npos != x.err->msg.find(kind + " timeout of " + std::to_string(ms) + "ms");
+}
+
+std::string why(const Exchanged& x) {
+  return x.err ? x.err->code + ": " + x.err->msg : "body " + x.body;
+}
+
+void limitCases() {
+  Exchanged x = exchange(limitClient(vmap({ { "connect", Value(60) } })), "/silent");
+  report(lapsed(x, "connect", 60), "limits: no answer within connect", why(x));
+  x = exchange(limitClient(vmap({ { "idle", Value(60) } })), "/stall-headers");
+  report(lapsed(x, "idle", 60), "limits: headers, then no byte within idle", why(x));
+  x = exchange(limitClient(vmap({ { "idle", Value(60) } })), "/stall-body");
+  report(lapsed(x, "idle", 60), "limits: some body, then no byte within idle", why(x));
+  Value endless = Value(vs::Injector([](vs::Injection&, const Value&, const std::string&,
+                                        const Value&) -> Value { return Value("xxxx"); }));
+  x = exchange(limitClient(vmap({ { "idle", Value(100) } })), "/stall-upload", true, endless);
+  report(lapsed(x, "idle", 100), "limits: an upload the server stops reading", why(x));
+  x = exchange(limitClient(vmap({ { "idle", Value(80) } })), "/trickle");
+  report(!x.err && "xxxxxxxx" == x.body, "limits: a trickle within idle arrives whole", why(x));
+  x = exchange(limitClient(vmap({ { "connect", Value(1) }, { "idle", Value(1) } })), "/trickle", false);
+  report(!x.err && "xxxxxxxx" == x.body, "limits: a record request is not timed by them", why(x));
+  if ("timeout" == makeFeature("timeout")->getName()) {
+    Value t = vmap({ { "active", Value(true) }, { "ms", Value(50) } });
+    x = exchange(limitClient(vmap({ { "idle", Value(80) } }), t), "/trickle");
+    report(!x.err && "xxxxxxxx" == x.body, "limits: the timeout feature leaves a transfer to them", why(x));
+    x = exchange(limitClient(vmap({ { "idle", Value(80) } }), t), "/stall-body");
+    report(lapsed(x, "idle", 80), "limits: a stalled transfer still fails idle", why(x));
+    x = exchange(limitClient(vmap({ { "idle", Value(80) } }), t), "/silent", false);
+    report(x.err && "timeout" == x.err->code && x.err->timeout.is_undef() &&
+      std::string::npos != x.err->msg.find("exceeded timeout"),
+      "limits: a record request fails the feature's own timeout", why(x));
+  }
+}
+
 std::vector<std::string> sortedKeys(const Value& m) {
   std::vector<std::string> out;
   if (m.is_map()) {
@@ -382,7 +563,10 @@ int main() {
         std::string rbk = as_str(getp(getp(point, "body"), "kind"));
         try {
           if (writes && ("form" == rbk || "multipart" == rbk)) encodedCase(ename, op, point, label);
-          if (writes && "raw" == rbk) rawSendCase(ename, op, point, label);
+          if (writes && "raw" == rbk) {
+            rawSendCase(ename, op, point, label);
+            bareStreamCase(ename, op, point, label);
+          }
           if ("load" == op && "raw" == as_str(getp(getp(point, "response"), "kind"))) {
             rawReadCase(ename, point, label);
           }
@@ -392,6 +576,10 @@ int main() {
       }
     }
   }
+
+  std::cout << "binary: this SDK ships no transport, so a supplied system.fetch decides "
+    "redirects for itself; the limits are checked around it\n";
+  limitCases();
 
   std::cout << "codec: ran " << RAN << " case(s), " << FAILED << " failed\n";
   if (0 == RAN) std::cerr << "codec: this SDK has no point to drive\n";

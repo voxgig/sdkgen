@@ -12,6 +12,7 @@
 #include "ctest.h"
 #include "../utility/codec/index.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -569,6 +570,346 @@ static void raw_read_case(const char* ename, voxgig_value* point, const char* la
   report(ok, label, err);
 }
 
+
+// ---- a bare stream given as the body ------------------------------------------
+
+typedef struct {
+  int pulled;
+  int count;
+  size_t size;
+} Bare;
+
+static voxgig_value* bare_next(void* ud, voxgig_value* arg) {
+  Bare* b = (Bare*)ud;
+  if (v_str_eq(arg, "cancel") || b->pulled >= b->count) return voxgig_new_undef();
+  b->pulled++;
+  char block[1024];
+  memset(block, 'b', sizeof(block));
+  return voxgig_new_string_n(block, b->size);
+}
+
+// A raw point's bare stream past maxBuffer is refused before any request,
+// read no further; one within it is sent whole.
+static void bare_stream_case(const char* ename, const char* op, voxgig_value* point,
+                             const char* label) {
+  char base[64];
+  snprintf(base, sizeof(base), "http://127.0.0.1:%d", PORT);
+  ProjectNameSDK* small = projectname_sdk_new(cmap(2, "base", v_str(base), "maxBuffer", v_num(1024)),
+    NULL);
+  Entity* e = sdk_entity(small, ename, NULL);
+  e->vt->data(e, params(point));
+  e->vt->matchv(e, params(point));
+  Bare big = { 0, 64, 512 };
+  voxgig_value* data = call_data(point);
+  setp(data, "$body", vfn(bare_next, &big));
+  PNError* err = NULL;
+  send_with(e, op, data, NULL, 0, &err);
+  bool ok = NULL != err && 0 == strcmp(err->code, "binary_too_large") &&
+    NULL != strstr(err->msg, "binary_stream(") && big.pulled <= 4;
+
+  serve("application/json", "{\"id\":\"p1\"}", 11);
+  Bare fits = { 0, 1, 1024 };
+  data = call_data(point);
+  setp(data, "$body", vfn(bare_next, &fits));
+  PNError* sent = NULL;
+  send_with(e, op, data, NULL, 0, &sent);
+  Arrived a = arrived();
+  ok = ok && NULL == sent && 1024 == a.blen;
+  char name[200];
+  snprintf(name, sizeof(name), "%s refuses a bare stream past maxBuffer, read no further", label);
+  report(ok, name, NULL == err ? sent : (ok ? NULL : err));
+  arrived_free(&a);
+}
+
+// ---- the test feature's byte store, offline --------------------------------------
+
+static ProjectNameSDK* offline(const char* ename, voxgig_value* point, voxgig_value* seeds) {
+  voxgig_value* testopts = cmap(1, "entity", cmap(1, ename, cmap(1, "p1", params(point))));
+  if (NULL != seeds) setp(testopts, "binary", seeds);
+  return test_sdk(testopts, NULL);
+}
+
+static Entity* offline_entity(ProjectNameSDK* client, const char* ename, voxgig_value* point) {
+  Entity* e = sdk_entity(client, ename, NULL);
+  e->vt->data(e, params(point));
+  e->vt->matchv(e, params(point));
+  return e;
+}
+
+static void store_cases(const char* ename, voxgig_value* ops) {
+#if CODEC_HAS_HANDLE
+  voxgig_value* loads = getp(getp(ops, "load"), "points");
+  voxgig_list* ll = voxgig_is_list(loads) ? voxgig_as_list(loads) : NULL;
+  for (size_t i = 0; NULL != ll && i < ll->len; i++) {
+    voxgig_value* point = ll->items[i];
+    voxgig_value* rs = getp(point, "response");
+    bool binary = false;
+    if (!v_str_eq(getp(rs, "kind"), "raw") || !get_bool(rs, "binary", &binary) || !binary) continue;
+    const char* slot = action_of(point);
+    const char* key = NULL == slot ? "$body" : slot;
+    char label[200];
+    snprintf(label, sizeof(label), "%s: slot \"%s\" never written answers 404, and a seeded one its "
+      "bytes", ename, NULL == slot ? "" : slot);
+
+    Entity* e = offline_entity(offline(ename, point, NULL), ename, point);
+    BinaryHandle h = entity_binary(e, slot);
+    PNError* missing = NULL;
+    size_t len = 0;
+    binary_handle_bytes(&h, NULL, NULL, &len, &missing);
+    bool ok = NULL != missing && 404 == missing->status;
+
+    Bytes seed = { NULL, 0 };
+    bytes_add(&seed, "seed\0", 5);
+    bytes_add(&seed, key, strlen(key));
+    voxgig_value* seeds = cmap(1, ename, cmap(1, "p1", cmap(1, key,
+      cmap(2, "data", voxgig_new_string_n(seed.data, seed.len), "type", v_str(str_of(rs, "media"))))));
+    ProjectNameSDK* seeded = offline(ename, point, seeds);
+    h = entity_binary(offline_entity(seeded, ename, point), slot);
+    PNError* err = NULL;
+    uint8_t* got = binary_handle_bytes(&h, NULL, NULL, &len, &err);
+    ok = ok && NULL != got && bytes_eq((const char*)got, len, seed.data, seed.len);
+    voxgig_value* desc = getp(getp(getp(test_slots(seeded), ename), "p1"), key);
+    ok = ok && 3 == voxgig_size(desc) && (size_t)to_int(getp(desc, "size")) == seed.len &&
+      34 == strlen(get_str(desc, "etag"));
+    report(ok, label, NULL == missing ? NULL : err);
+    free(got);
+    free(seed.data);
+  }
+
+  const char* writes[] = { "create", "update", "patch" };
+  for (size_t w = 0; w < 3; w++) {
+    voxgig_value* points = getp(getp(ops, writes[w]), "points");
+    voxgig_list* pl = voxgig_is_list(points) ? voxgig_as_list(points) : NULL;
+    for (size_t i = 0; NULL != pl && i < pl->len; i++) {
+      voxgig_value* point = pl->items[i];
+      voxgig_value* rb = getp(point, "body");
+      const char* slot = action_of(point);
+      bool binary = false;
+      bool raw = v_str_eq(getp(rb, "kind"), "raw") && get_bool(rb, "binary", &binary) && binary;
+      voxgig_value* read = NULL;
+      for (size_t j = 0; NULL != ll && j < ll->len && NULL == read; j++) {
+        const char* rslot = action_of(ll->items[j]);
+        bool same = (NULL == rslot && NULL == slot) ||
+          (NULL != rslot && NULL != slot && 0 == strcmp(rslot, slot));
+        bool rbin = false;
+        if (same && get_bool(getp(ll->items[j], "response"), "binary", &rbin) && rbin) {
+          read = ll->items[j];
+        }
+      }
+      if (raw && NULL != read) {
+        char label[200];
+        snprintf(label, sizeof(label), "%s.%s: slot \"%s\" round-trips offline, outside the record",
+          ename, writes[w], NULL == slot ? "" : slot);
+        ProjectNameSDK* client = offline(ename, point, NULL);
+        Entity* e = offline_entity(client, ename, point);
+        BinaryHandle h = entity_binary(e, slot);
+        Bytes c = content(label);
+        PNError* err = NULL;
+        Entity* put = binary_handle_put(&h, binary_bytes(c.data, c.len, NULL, str_of(rb, "media")),
+          NULL, NULL, &err);
+        size_t len = 0;
+        uint8_t* got = NULL == err ? binary_handle_bytes(&h, NULL, NULL, &len, &err) : NULL;
+        char* record = voxgig_jsonify(e->vt->data(e, NULL), NULL);
+        const char* key = NULL == slot ? "$body" : slot;
+        voxgig_value* desc = getp(getp(getp(test_slots(client), ename), "p1"), key);
+        bool ok = put == e && NULL != got && bytes_eq((const char*)got, len, c.data, c.len) &&
+          NULL == strstr(record, "file:") && 3 == voxgig_size(desc) &&
+          (size_t)to_int(getp(desc, "size")) == c.len;
+        report(ok, label, err);
+        free(got);
+        free(c.data);
+      }
+      voxgig_value* fields = getp(rb, "fields");
+      voxgig_list* fl = voxgig_is_list(fields) ? voxgig_as_list(fields) : NULL;
+      for (size_t f = 0; 0 == w && v_str_eq(getp(rb, "kind"), "multipart") && NULL != fl &&
+           f < fl->len; f++) {
+        const char* name = str_of(fl->items[f], "name");
+        bool fbin = false;
+        bool readable = false;
+        for (size_t j = 0; NULL != ll && j < ll->len; j++) {
+          const char* rslot = action_of(ll->items[j]);
+          readable = readable || (NULL != rslot && 0 == strcmp(rslot, name));
+        }
+        if (!get_bool(fl->items[f], "binary", &fbin) || !fbin || !readable) continue;
+        char label[200];
+        snprintf(label, sizeof(label), "%s.create: multipart field \"%s\" fills its slot offline",
+          ename, name);
+        ProjectNameSDK* client = test_sdk(cmap(1, "entity", cmap(1, ename, v_map())), NULL);
+        Entity* e = sdk_entity(client, ename, NULL);
+        Bytes c = content(label);
+        BinaryField src = { name, binary_bytes(c.data, c.len, NULL, get_str(fl->items[f], "media")) };
+        PNError* err = NULL;
+        entity_create_with(e, call_data(point), &src, 1, NULL, &err);
+        voxgig_value* made = e->vt->data(e, NULL);
+        char* record = voxgig_jsonify(made, NULL);
+        bool ok = NULL == err && NULL == strstr(record, "file:");
+        voxgig_value* rpoint = NULL;
+        for (size_t j = 0; NULL != ll && j < ll->len; j++) {
+          const char* rslot = action_of(ll->items[j]);
+          if (NULL != rslot && 0 == strcmp(rslot, name)) rpoint = ll->items[j];
+        }
+        voxgig_value* match = params(rpoint);
+        voxgig_map* mm = voxgig_as_map(match);
+        for (size_t k = 0; k < mm->len; k++) {
+          voxgig_value* v = getp(made, mm->entries[k].key);
+          setp(match, mm->entries[k].key, v_is_noval(v) ? getp(made, "id") : v);
+        }
+        e->vt->matchv(e, match);
+        BinaryHandle h = entity_binary(e, name);
+        size_t len = 0;
+        uint8_t* got = NULL == err ? binary_handle_bytes(&h, NULL, NULL, &len, &err) : NULL;
+        ok = ok && NULL != got && bytes_eq((const char*)got, len, c.data, c.len);
+        report(ok, label, err);
+        free(got);
+        free(c.data);
+      }
+    }
+  }
+#else
+  (void)ename;
+  (void)ops;
+#endif
+}
+
+// ---- other origins, through the client's own handle ---------------------------------
+
+#define ORIGIN_SECRET "ORIGIN-SECRET-w2e3r4t5"
+#define CAPABILITY "CAPSIG-q1w2e3r4t5"
+
+static int OTHER_PORT = 0;
+
+// One origin in a child, until it is killed: each request it reads is a
+// line on the pipe (where, method, whether the credential reached it); the
+// API redirects to the other origin, which answers.
+static pid_t origin(int fd, const char* where, int out) {
+  fflush(NULL);
+  pid_t pid = fork();
+  if (0 != pid) return pid;
+  alarm(20);
+  for (;;) {
+    int c = accept(fd, NULL, NULL);
+    if (c < 0) continue;
+    Bytes req = { NULL, 0 };
+    char chunk[4096];
+    const char* end = NULL;
+    while (NULL == (end = head_end(&req))) {
+      ssize_t r = read(c, chunk, sizeof(chunk));
+      if (r <= 0) break;
+      bytes_add(&req, chunk, (size_t)r);
+    }
+    if (NULL == end) {
+      close(c);
+      continue;
+    }
+    size_t hlen = (size_t)(end - req.data) + 4;
+    char* cl = header_of(req.data, hlen, "content-length");
+    size_t want = hlen + (size_t)strtoul(cl, NULL, 10);
+    while (req.len < want) {
+      ssize_t r = read(c, chunk, sizeof(chunk));
+      if (r <= 0) break;
+      bytes_add(&req, chunk, (size_t)r);
+    }
+    char method[16] = "";
+    sscanf(req.data, "%15s", method);
+    char* auth = header_of(req.data, hlen, "authorization");
+    char line[128];
+    snprintf(line, sizeof(line), "%s %s %d\n", where, method, NULL != strstr(auth, ORIGIN_SECRET));
+    write_all(out, line, strlen(line));
+    char head[512];
+    if (0 == strcmp(where, "other")) {
+      char* type = header_of(req.data, hlen, "x-want");
+      const char* body = 0 == strcmp(method, "GET") ? "FAR-BYTES" : "{}";
+      snprintf(head, sizeof(head), "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nContent-Length: %lu\r\n"
+        "Connection: close\r\n\r\n%s", '\0' == type[0] ? "application/octet-stream" : type,
+        (unsigned long)strlen(body), body);
+    } else {
+      snprintf(head, sizeof(head), "HTTP/1.1 %s\r\nLocation: http://localhost:%d/far?sig=" CAPABILITY
+        "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        0 == strcmp(method, "GET") ? "302 Found" : "307 Temporary Redirect", OTHER_PORT);
+    }
+    write_all(c, head, strlen(head));
+    close(c);
+    free(req.data);
+  }
+}
+
+static int REFUSED = 0;
+static int FOLLOWED = 0;
+static int LEAKED = 0;
+static int ORIGIN_CASES = 0;
+
+static void origins_case(int apifd, const char* ename, voxgig_value* point, bool download,
+                         const char* label) {
+#if CODEC_HAS_HANDLE
+  int fds[2];
+  if (0 != pipe(fds)) abort();
+  int otherfd = listen_loopback(&OTHER_PORT);
+  pid_t api = origin(apifd, "api", fds[1]);
+  pid_t other = origin(otherfd, "other", fds[1]);
+  close(fds[1]);
+  close(otherfd);
+
+  char base[64];
+  struct sockaddr_in addr;
+  socklen_t alen = sizeof(addr);
+  getsockname(apifd, (struct sockaddr*)&addr, &alen);
+  snprintf(base, sizeof(base), "http://127.0.0.1:%d", ntohs(addr.sin_port));
+  const char* want = download ? str_of(getp(point, "response"), "media") : "application/json";
+  ProjectNameSDK* client = projectname_sdk_new(cmap(3, "base", v_str(base),
+    "clean", cmap(1, "values", v_str(ORIGIN_SECRET)),
+    "headers", cmap(2, "authorization", v_str("Bearer " ORIGIN_SECRET), "x-want", v_str(want))), NULL);
+  Entity* e = sdk_entity(client, ename, NULL);
+  e->vt->data(e, params(point));
+  e->vt->matchv(e, params(point));
+  BinaryHandle h = entity_binary(e, action_of(point));
+  voxgig_value* explain = v_map();
+  voxgig_value* ctrl = cmap(1, "explain", explain);
+  PNError* err = NULL;
+  bool ok = false;
+  size_t len = 0;
+  uint8_t* got = NULL;
+  if (download) {
+    got = binary_handle_bytes(&h, NULL, ctrl, &len, &err);
+    ok = NULL != got && bytes_eq((const char*)got, len, "FAR-BYTES", 9);
+  } else {
+    binary_handle_put(&h, binary_bytes("UP", 2, NULL, str_of(getp(point, "body"), "media")), NULL,
+      ctrl, &err);
+    char* shown = voxgig_jsonify(explain, NULL);
+    ok = NULL != err && 0 == strcmp(err->code, "binary_redirect_refused") &&
+      0 < voxgig_size(explain) && NULL == strstr(shown, CAPABILITY) &&
+      NULL == strstr(err->msg, CAPABILITY);
+    free(shown);
+  }
+  kill(api, SIGKILL);
+  kill(other, SIGKILL);
+  waitpid(api, NULL, 0);
+  waitpid(other, NULL, 0);
+  Bytes seen = { NULL, 0 };
+  char chunk[512];
+  ssize_t r;
+  while (0 < (r = read(fds[0], chunk, sizeof(chunk)))) bytes_add(&seen, chunk, (size_t)r);
+  close(fds[0]);
+  const char* lines = NULL == seen.data ? "" : seen.data;
+  if (NULL != strstr(lines, "other GET 1") || NULL != strstr(lines, "other PUT 1") ||
+      NULL != strstr(lines, "other POST 1") || NULL != strstr(lines, "other PATCH 1")) {
+    LEAKED++;
+  }
+  bool api_cred = NULL != strstr(lines, "api ") && NULL != strstr(lines, " 1\n");
+  if (download) {
+    ok = ok && api_cred && NULL != strstr(lines, "other GET");
+    if (ok) FOLLOWED++;
+  } else {
+    ok = ok && NULL == strstr(lines, "other ");
+    if (ok) REFUSED++;
+  }
+  report(ok && 0 == LEAKED, label, err);
+  free(got);
+  free(seen.data);
+#else
+  (void)apifd; (void)ename; (void)point; (void)download; (void)label;
+#endif
+}
+
 static int key_cmp(const void* a, const void* b) {
   return strcmp(*(const char* const*)a, *(const char* const*)b);
 }
@@ -617,15 +958,62 @@ int main(void) {
         if (writes && (0 == strcmp(rbk, "form") || 0 == strcmp(rbk, "multipart"))) {
           encoded_case(ename, op, point, label);
         }
-        if (writes && 0 == strcmp(rbk, "raw")) raw_send_case(ename, op, point, label);
+        if (writes && 0 == strcmp(rbk, "raw")) {
+          raw_send_case(ename, op, point, label);
+          bare_stream_case(ename, op, point, label);
+        }
         if (0 == strcmp(op, "load") && v_str_eq(getp(getp(point, "response"), "kind"), "raw")) {
           raw_read_case(ename, point, label);
         }
       }
     }
     free(onames);
+    store_cases(ename, ops);
   }
+
+  // A slot's transfer redirected to another origin (localhost): a download
+  // follows bare of every credential, an upload is refused, and the
+  // Location's query never reaches a diagnostic. A record never holds a
+  // source here by construction: a source is a typed argument, never a value.
+  int apiport = 0;
+  int apifd = listen_loopback(&apiport);
+  for (size_t i = 0; NULL != CLIENT && i < ne; i++) {
+    const char* ename = enames[i];
+    if (NULL == sdk_entity(CLIENT, ename, NULL)) continue;
+    voxgig_value* ops = getp(getp(entities, ename), "op");
+    size_t no = 0;
+    const char** onames = sorted_keys(ops, &no);
+    for (size_t j = 0; j < no; j++) {
+      const char* op = onames[j];
+      bool load = 0 == strcmp(op, "load");
+      voxgig_value* points = getp(getp(ops, op), "points");
+      voxgig_list* pl = voxgig_is_list(points) ? voxgig_as_list(points) : NULL;
+      for (size_t k = 0; NULL != pl && k < pl->len; k++) {
+        voxgig_value* point = pl->items[k];
+        bool binary = false;
+        voxgig_value* side = getp(point, load ? "response" : "body");
+        if (load || 0 == strcmp(op, "update") || 0 == strcmp(op, "patch") || 0 == strcmp(op, "create")) {
+          if (v_str_eq(getp(side, "kind"), "raw") && get_bool(side, "binary", &binary) && binary) {
+            const char* action = action_of(point);
+            char label[200];
+            snprintf(label, sizeof(label), "%s.%s%s%s: %s", ename, op, NULL == action ? "" : ":",
+              NULL == action ? "" : action, load ? "a download follows to another origin, bare"
+              : "an upload never follows to another origin");
+            ORIGIN_CASES++;
+            origins_case(apifd, ename, point, load, label);
+          }
+        }
+      }
+    }
+    free(onames);
+  }
+  close(apifd);
   free(enames);
+  // An SDK that declares no binary slot has no transfer to redirect.
+  if (0 < ORIGIN_CASES) {
+    printf("binary: origins refused %d redirect(s), followed %d, leaked %d credential(s)\n",
+      REFUSED, FOLLOWED, LEAKED);
+  }
 
   printf("codec: ran %d case(s), %d failed\n", RAN, FAILED);
   CHECK(0 < RAN, "this SDK has a point to drive");
