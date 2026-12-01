@@ -74,15 +74,15 @@ public class BinaryTest {
 
   private record Arrived(String method, String url, Map<String, String> headers, byte[] body) {}
 
-  private record Slot(String entity, Method accessor, String slot, String op,
+  record Slot(String entity, Method accessor, String slot, String op,
       Map<String, Object> point) {}
 
   @FunctionalInterface
-  private interface Run {
+  interface Run {
     void run() throws Exception;
   }
 
-  private record Case(String name, Run run) {}
+  record Case(String name, Run run) {}
 
   private static HttpServer server;
   private static String base = "";
@@ -107,11 +107,11 @@ public class BinaryTest {
   private static final List<String> PLUGINS =
       ((BinaryFeature) PROBE.binaryFeature()).plugins();
 
-  private static boolean has(String plugin) {
+  static boolean has(String plugin) {
     return PLUGINS.contains(plugin);
   }
 
-  private static ProjectNameSDK client(Map<String, Object> opts, Map<String, Object> sdkopts) {
+  static ProjectNameSDK client(Map<String, Object> opts, Map<String, Object> sdkopts) {
     Map<String, Object> binary = new LinkedHashMap<>(opts);
     binary.put("active", true);
     Map<String, Object> options = new LinkedHashMap<>(sdkopts);
@@ -145,7 +145,7 @@ public class BinaryTest {
     return out;
   }
 
-  private static Map<String, Object> params(Map<String, Object> point) {
+  static Map<String, Object> params(Map<String, Object> point) {
     Map<String, Object> out = new LinkedHashMap<>();
     Object parts = point.get("parts");
     for (Object part : parts instanceof List ? (List<Object>) parts : List.of()) {
@@ -166,14 +166,14 @@ public class BinaryTest {
     return out.toString();
   }
 
-  private static Map<String, Object> mapOf(Object node, String key) {
+  static Map<String, Object> mapOf(Object node, String key) {
     Object val = node instanceof Map ? ((Map<String, Object>) node).get(key) : null;
     return val instanceof Map ? (Map<String, Object>) val : Map.of();
   }
 
   // The slots: an action's (or the entity's own) raw binary load, its raw
   // binary upload by update, patch or create, and multipart bodies with a file.
-  private static Map<String, List<Slot>> slots() {
+  static Map<String, List<Slot>> slots() {
     Map<String, List<Slot>> out = new LinkedHashMap<>();
     out.put("read", new ArrayList<>());
     out.put("write", new ArrayList<>());
@@ -214,7 +214,7 @@ public class BinaryTest {
   }
 
   // A handle, by reflection: an SDK whose model has no slot ships no handle.
-  private static final class H {
+  static final class H {
     final SdkEntity ent;
     final Object handle;
 
@@ -263,7 +263,7 @@ public class BinaryTest {
     }
   }
 
-  private static Object call(Object target, String method, Class<?>[] types, Object... args)
+  static Object call(Object target, String method, Class<?>[] types, Object... args)
       throws Exception {
     try {
       return target.getClass().getMethod(method, types).invoke(target, args);
@@ -273,7 +273,7 @@ public class BinaryTest {
     }
   }
 
-  private static SdkError refused(Run run) throws Exception {
+  static SdkError refused(Run run) throws Exception {
     try {
       run.run();
     }
@@ -284,11 +284,11 @@ public class BinaryTest {
     return null;
   }
 
-  private static long num(Object val) {
+  static long num(Object val) {
     return ((Number) val).longValue();
   }
 
-  private static String sha(String alg, byte[] body) throws Exception {
+  static String sha(String alg, byte[] body) throws Exception {
     return alg + "=:" + Base64.getEncoder().encodeToString(
         MessageDigest.getInstance(alg.toUpperCase()).digest(body)) + ":";
   }
@@ -311,17 +311,38 @@ public class BinaryTest {
     }
   }
 
-  private static Path tmpdir() throws Exception {
-    return Files.createTempDirectory("binary-test-");
+  // Every temporary directory a case makes, removed when the suite ends.
+  private static final List<Path> TMPDIRS = java.util.Collections.synchronizedList(new ArrayList<>());
+
+  static Path tmpdir() throws Exception {
+    Path dir = Files.createTempDirectory("binary-test-");
+    TMPDIRS.add(dir);
+    return dir;
   }
 
-  private static List<String> listing(Path dir) throws Exception {
+  static void removeTmpdirs() {
+    synchronized (TMPDIRS) {
+      for (Path dir : TMPDIRS) {
+        try (Stream<Path> walk = Files.walk(dir)) {
+          for (Path p : walk.sorted(Comparator.reverseOrder()).toList()) {
+            Files.deleteIfExists(p);
+          }
+        }
+        catch (Exception err) {
+          // Left for the system's own cleanup.
+        }
+      }
+      TMPDIRS.clear();
+    }
+  }
+
+  static List<String> listing(Path dir) throws Exception {
     try (Stream<Path> files = Files.list(dir)) {
       return files.map((f) -> f.getFileName().toString()).sorted().toList();
     }
   }
 
-  private static Map<String, Object> ctrl(Object... pairs) {
+  static Map<String, Object> ctrl(Object... pairs) {
     Map<String, Object> out = new LinkedHashMap<>();
     for (int i = 0; i < pairs.length; i += 2) {
       out.put((String) pairs[i], pairs[i + 1]);
@@ -884,7 +905,9 @@ public class BinaryTest {
               }
             };
             SdkError err = refused(() -> h.put(sdk.binary.stream(broken), null, null));
-            assertTrue(err.getMessage().contains("the source broke mid-send"), err.getMessage());
+            assertEquals("binary_source_refused", err.code, err.getMessage());
+            assertFalse((err.getMessage() + JAVAPACKAGE.utility.struct.Struct.jsonify(err.toMap()))
+                .contains("the source broke mid-send"), err.getMessage());
             assertFalse(err.getMessage().contains("fetch:"), "the transport's report won: "
                 + err.getMessage());
           }));
@@ -1319,11 +1342,35 @@ public class BinaryTest {
       System.out.println("binary: ran " + ran + " case(s), " + failed + " failed");
       System.out.println("binary: store ran " + storeRan + " case(s), " + storeFailed
           + " failed");
+      System.out.println("binary: hardening ran " + BinaryHardening.HARD[0] + " case(s), "
+          + BinaryHardening.HARD[1] + " failed");
+      System.out.println("binary: transport ran " + BinaryHardening.WIRE[0] + " case(s), "
+          + BinaryHardening.WIRE[1] + " failed");
     }
     stalled.countDown();
     if (server != null) {
       server.stop(0);
     }
+    BinaryHardening.close();
+    removeTmpdirs();
+  }
+
+  @Test
+  public void thisSdkHasASlotToHarden() {
+    Assumptions.assumeFalse(noSlot(), NO_SLOT);
+    assertFalse(BinaryHardening.hardening().isEmpty(), "no binary slot was found");
+  }
+
+  @TestFactory
+  public Stream<DynamicTest> hardening() {
+    Assumptions.assumeFalse(noSlot(), NO_SLOT);
+    return BinaryHardening.counted(BinaryHardening.hardening(), BinaryHardening.HARD);
+  }
+
+  @TestFactory
+  public Stream<DynamicTest> transport() {
+    Assumptions.assumeFalse(noSlot(), NO_SLOT);
+    return BinaryHardening.counted(BinaryHardening.transport(), BinaryHardening.WIRE);
   }
 
   @Test

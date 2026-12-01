@@ -88,7 +88,7 @@ class MetricsFeature : BaseFeature("metrics", "0.0.1", true) {
     bump(op, ok, dur)
 
     val moved = KOTLINPACKAGE.utility.Transfer.moved(ctx)
-    if (moved != null) {
+    if (moved != null && moved["bytes"] is Number) {
       count(this.total, moved)
       count(op, moved)
     }

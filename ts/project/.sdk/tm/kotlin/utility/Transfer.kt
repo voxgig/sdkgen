@@ -77,8 +77,13 @@ object Transfer {
     "write" == transfer["direction"] || fetchdef["body"] != null
 
   // The bytes a transfer moved, for a record of it; never the bytes themselves.
+  // A stream handed to the caller is recorded as handed over, with no count.
   fun moved(ctx: Context): Map<String, Any?>? {
     val transfer = transferOf(ctx, null) ?: return null
+    if (true == transfer["streamed"]) {
+      return linkedMapOf("slot" to (transfer["slot"] ?: "").toString(),
+        "direction" to (transfer["direction"] ?: "").toString(), "streamed" to true)
+    }
     val count = transfer["count"]
     val bytes: Long = if (count is Number) count.toLong() else {
       val body = if ("read" == transfer["direction"]) transfer["bytes"] else ctx.spec?.body
@@ -91,6 +96,137 @@ object Transfer {
     return linkedMapOf("slot" to (transfer["slot"] ?: "").toString(),
       "direction" to (transfer["direction"] ?: "").toString(), "bytes" to bytes)
   }
+
+  /** Digits that do not fit a safe integer, from [headerInteger]. */
+  const val UNFIT = -2L
+
+  private const val SAFE = 9007199254740991L
+
+  // A numeric header: its value; -1 when absent or not all digits; UNFIT
+  // when its digits do not fit a safe integer.
+  fun headerInteger(headers: Any?, name: String): Long {
+    val text = KOTLINPACKAGE.core.Response.headerValue(headers, name).trim()
+    if (!text.matches(Regex("\\d+"))) {
+      return -1
+    }
+    return safeDigits(text)
+  }
+
+  private fun safeDigits(digits: String): Long {
+    val trimmed = digits.replaceFirst(Regex("^0+(?=.)"), "")
+    return if (16 < trimmed.length || SAFE < trimmed.toLong()) UNFIT else trimmed.toLong()
+  }
+
+  // `bytes <first>-<last>/<total or *>`, digits only and within a safe
+  // integer, first <= last < total: { first, last, total or -1 }, else null.
+  fun contentRange(header: Any?): LongArray? {
+    val m = Regex("^bytes (\\d+)-(\\d+)/(\\d+|\\*)$").matchEntire((header ?: "").toString().trim())
+      ?: return null
+    val first = safeDigits(m.groupValues[1])
+    val last = safeDigits(m.groupValues[2])
+    val total = if ("*" == m.groupValues[3]) -1L else safeDigits(m.groupValues[3])
+    if (first < 0 || last < 0 || last < first || total == UNFIT || (0 <= total && total <= last)) {
+      return null
+    }
+    return longArrayOf(first, last, total)
+  }
+
+  // A 206's range is the one asked for: { start, length } from its start to
+  // its end, or the file's end; { last } the file's last bytes, all of them.
+  fun rangeAnswered(asked: Map<String, Any?>?, answered: LongArray?): Boolean {
+    if (asked == null || answered == null) {
+      return false
+    }
+    val (first, last, total) = Triple(answered[0], answered[1], answered[2])
+    val n = asked["last"]
+    if (n != null) {
+      return 0 <= total && last == total - 1 && first == Math.max(0, total - (n as Number).toLong())
+    }
+    val start = (asked["start"] as Number).toLong()
+    val end = start + (asked["length"] as Number).toLong() - 1
+    return first == start && last == (if (total < 0) end else Math.min(end, total - 1))
+  }
+
+  // A failure while a body was read, as the SDK's own: one it already coded
+  // stands; anything else is a truncated transfer. A cause is printed with
+  // every stack trace, and a platform message can hold a path, so none is kept.
+  fun bodyFailure(ctx: Context, err: Throwable, count: Long, total: Long?): RuntimeException {
+    if (err is SdkError) {
+      val code = err.code
+      if (code.startsWith("binary_") || "timeout" == code || "request_aborted" == code) {
+        return err
+      }
+    }
+    return ctx.makeError("binary_truncated", "The transfer stopped after " + count +
+      (if (total == null) "" else " of $total") + " bytes.")
+  }
+
+  fun essence(type: Any?): String =
+    (type ?: "").toString().split(";", limit = 2)[0].trim().lowercase()
+
+  // The codings an answer lists, "" where it lists none but identity.
+  fun contentCoding(headers: Any?): String =
+    KOTLINPACKAGE.core.Response.headerValue(headers, "content-encoding").split(",")
+      .map { it.trim().lowercase() }.filter { it.isNotEmpty() && "identity" != it }
+      .joinToString(", ")
+
+  // A declared type, or a `type/*` or `*/*` pattern, that the answered one is.
+  fun declaredType(point: Map<String, Any?>?, answered: String): Boolean {
+    val res = point?.get("response") as? Map<String, Any?>
+    val declared = mutableListOf<String>()
+    if (res != null) {
+      declared.add(essence(res["media"]))
+      (res["alternatives"] as? List<*>)?.forEach {
+        if (it is Map<*, *>) declared.add(essence(it["media"]))
+      }
+    }
+    if (answered.isEmpty()) {
+      return false
+    }
+    return declared.any { media ->
+      media.isNotEmpty() && (media == answered || "*/*" == media ||
+        (media.endsWith("/*") && answered.startsWith(media.substring(0, media.length - 1))))
+    }
+  }
+
+  // What a file answer must be before a byte of it is taken: uncoded where
+  // identity holds, and of a type the operation declares. Its essence.
+  fun answeredFile(ctx: Context, headers: Any?, identity: Boolean): String {
+    val coding = contentCoding(headers)
+    if (coding.isNotEmpty() && identity) {
+      throw ctx.makeError("binary_type_unexpected", "The server answered a file compressed (" +
+        "content-encoding $coding), which a file transfer never decodes.")
+    }
+    val type = essence(KOTLINPACKAGE.core.Response.headerValue(headers, "content-type"))
+    if (!declaredType(ctx.point, type)) {
+      val res = ctx.point?.get("response") as? Map<String, Any?>
+      throw ctx.makeError("binary_type_unexpected", "The server answered " +
+        (if (type.isEmpty()) "no media type" else type) + " where the operation declares " +
+        essence(res?.get("media")) + ".")
+    }
+    return type
+  }
+
+  // A body's count against its declared length: past it as it arrives, short
+  // of it at the end.
+  fun lengthFailure(ctx: Context, count: Long, length: Long?, ended: Boolean): SdkError? {
+    if (length == null) {
+      return null
+    }
+    if (length < count) {
+      return ctx.makeError("binary_truncated", "The server sent more than the $length bytes it declared.")
+    }
+    if (ended && count != length) {
+      return ctx.makeError("binary_truncated", "The server sent $count of the $length bytes it declared.")
+    }
+    return null
+  }
+
+  // A transfer, or a request whose body was built from a binary source.
+  fun governed(ctx: Context?, fetchdef: Map<String, Any?>?): Boolean =
+    transferOf(ctx, fetchdef) != null || carriesFile(ctx)
+
+  fun carriesFile(ctx: Context?): Boolean = ctx?.sources?.isNotEmpty() == true
 
   // A capability URL on another origin is a secret from the moment it is
   // seen: the whole of it, and what its query carries.
@@ -317,7 +453,8 @@ object Transfer {
     }
 
     // The send returned or threw: the expiry, if one came, with the
-    // interrupt it raised cleared.
+    // interrupt it raised cleared. From the headers on, the idle limit runs
+    // only while a read waits on the network.
     @Synchronized
     fun sent(): SdkError? {
       this.sender = null
@@ -327,8 +464,14 @@ object Transfer {
         stop()
         return err
       }
-      moved()
+      disarm()
       return null
+    }
+
+    @Synchronized
+    private fun disarm() {
+      this.timer?.cancel(false)
+      this.timer = null
     }
 
     @Synchronized
@@ -382,10 +525,12 @@ object Transfer {
         override fun read(buf: ByteArray, off: Int, len: Int): Int {
           clock.expired?.let { throw it }
           clock.holdReader(Thread.currentThread())
+          clock.moved()
           val n: Int
           try {
             n = source.read(buf, off, len)
           } catch (err: IOException) {
+            clock.disarm()
             clock.holdReader(null)
             clock.expired?.let {
               Thread.interrupted()
@@ -393,6 +538,7 @@ object Transfer {
             }
             throw err
           }
+          clock.disarm()
           clock.holdReader(null)
           clock.expired?.let {
             Thread.interrupted()
@@ -400,8 +546,6 @@ object Transfer {
           }
           if (n < 0) {
             clock.stop()
-          } else if (0 < n) {
-            clock.moved()
           }
           return n
         }

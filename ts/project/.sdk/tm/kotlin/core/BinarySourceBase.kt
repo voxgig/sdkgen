@@ -22,6 +22,9 @@ abstract class BinarySourceBase(val kind: String, val name: String?, type: Strin
   /** A fresh reader of the content, for one attempt. */
   abstract fun open(ctx: Context?): InputStream
 
+  /** Lets go of what the source holds once its request has ended. */
+  open fun release() {}
+
   fun describe(): MutableMap<String, Any?> {
     val desc = linkedMapOf<String, Any?>("binary\$" to this.kind)
     if (0 <= this.size) {

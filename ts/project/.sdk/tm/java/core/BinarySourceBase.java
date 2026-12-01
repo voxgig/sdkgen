@@ -34,6 +34,9 @@ public abstract class BinarySourceBase {
   /** A fresh reader of the content, for one attempt. */
   public abstract InputStream open(Context ctx);
 
+  /** Lets go of what the source holds once its request has ended. */
+  public void release() {}
+
   public Map<String, Object> describe() {
     Map<String, Object> desc = new LinkedHashMap<>();
     desc.put("binary$", this.kind);

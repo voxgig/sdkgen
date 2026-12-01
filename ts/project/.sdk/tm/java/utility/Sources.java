@@ -84,6 +84,22 @@ public final class Sources {
     return null;
   }
 
+  // The longest prefix of text within max bytes of UTF-8, whole characters only.
+  public static String cutUtf8(String text, int max) {
+    int bytes = 0;
+    int end = 0;
+    while (end < text.length()) {
+      int cp = text.codePointAt(end);
+      int size = cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+      if (max < bytes + size) {
+        break;
+      }
+      bytes += size;
+      end += Character.charCount(cp);
+    }
+    return text.substring(0, end);
+  }
+
   /** The dotted path of the first source in a value, or null. */
   public static String sourceIn(Object value) {
     return sourceAt(value, "", 0, new IdentityHashMap<>());

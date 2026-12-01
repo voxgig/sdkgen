@@ -30,6 +30,26 @@ fun resultBasic(ctx: Context): KOTLINPACKAGE.core.Result {
   return result!!
 }
 
+const val ERROR_BODY_MAX = 65536
+
+// An error answer's body, given as a stream, read to a bound: the rest is let go.
+private fun boundedError(response: KOTLINPACKAGE.core.Response) {
+  val stream = (response.stream ?: response.body) as? java.io.InputStream ?: return
+  val text = try {
+    stream.use { String(it.readNBytes(ERROR_BODY_MAX), Charsets.UTF_8) }
+  } catch (e: java.io.IOException) {
+    ""
+  }
+  response.stream = null
+  response.body = text
+  val json = if (text.isBlank()) null else try {
+    Json.parse(text)
+  } catch (e: RuntimeException) {
+    null
+  }
+  response.jsonFunc = java.util.function.Supplier { json }
+}
+
 fun resultBody(ctx: Context): KOTLINPACKAGE.core.Result {
   val response = ctx.response
   val result = ctx.result
@@ -42,6 +62,10 @@ fun resultBody(ctx: Context): KOTLINPACKAGE.core.Result {
       result.err == null && response.err == null && result.status < 400) {
       raw(ctx)
       return result
+    }
+    if (response != null && 400 <= result.status &&
+      true == Struct.getprop(Struct.getprop(ctx.point, "response", null), "binary", null)) {
+      boundedError(response)
     }
     if (response != null && response.jsonFunc != null && response.body != null) {
       result.body = response.jsonFunc!!.get()

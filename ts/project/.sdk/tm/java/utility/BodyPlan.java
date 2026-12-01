@@ -24,6 +24,9 @@ public final class BodyPlan {
   // reports as its own failure.
   public volatile RuntimeException failure;
 
+  // Every reader an attempt opened, closed when the request ends.
+  private final List<InputStream> readers = new java.util.concurrent.CopyOnWriteArrayList<>();
+
   public BodyPlan(List<Object> parts, String type) {
     this.parts = parts;
     this.type = type;
@@ -67,7 +70,7 @@ public final class BodyPlan {
     Consumer<Boolean> ticker = tick instanceof Consumer ? (Consumer<Boolean>) tick : null;
     BodyPlan plan = this;
 
-    return new InputStream() {
+    InputStream body = new InputStream() {
       private int at = 0;
       private InputStream reader;
 
@@ -134,6 +137,31 @@ public final class BodyPlan {
         }
       }
     };
+    this.readers.add(body);
+    return body;
+  }
+
+  /** The request has ended: every reader it opened is closed, every source released. */
+  public void release() {
+    for (InputStream reader : this.readers) {
+      try {
+        reader.close();
+      }
+      catch (IOException | RuntimeException err) {
+        // Nothing more is read from it either way.
+      }
+    }
+    this.readers.clear();
+    for (Object part : this.parts) {
+      if (part instanceof BinarySourceBase) {
+        try {
+          ((BinarySourceBase) part).release();
+        }
+        catch (RuntimeException err) {
+          // Released as far as it can be.
+        }
+      }
+    }
   }
 
   public Map<String, Object> describe() {

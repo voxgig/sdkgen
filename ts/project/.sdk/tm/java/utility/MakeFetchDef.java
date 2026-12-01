@@ -40,6 +40,21 @@ final class MakeFetchDef {
       fetchdef.put("transfer", ctx.transfer);
     }
 
+    // The core read, without the binary feature, asks for the bytes as stored.
+    if (ctx.transfer != null && "read".equals(ctx.transfer.get("direction"))
+        && !(ctx.transfer.get("receive") instanceof java.util.function.BiConsumer)) {
+      Map<String, Object> headers = new LinkedHashMap<>();
+      if (fetchdef.get("headers") instanceof Map) {
+        for (Map.Entry<?, ?> h : ((Map<?, ?>) fetchdef.get("headers")).entrySet()) {
+          if (!"accept-encoding".equalsIgnoreCase(String.valueOf(h.getKey()))) {
+            headers.put(String.valueOf(h.getKey()), h.getValue());
+          }
+        }
+      }
+      headers.put("accept-encoding", "identity");
+      fetchdef.put("headers", headers);
+    }
+
     if (spec.body instanceof BodyPlan) {
       BodyPlan plan = (BodyPlan) spec.body;
       if (plan.spent()) {

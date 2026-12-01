@@ -155,6 +155,10 @@ public final class HandleCodec {
 
     // What the server said of the last completed transfer of this slot.
     public Map<String, Object> info() {
+      if (this.def == null) {
+        throw error("binary_slot_unknown", "Entity \"" + this.entity.getName()
+            + "\" has no binary slot \"" + this.slot + "\".");
+      }
       BinaryDelegate feature = feature(null);
       return feature == null ? null : feature.info(this.entity, this.slot);
     }

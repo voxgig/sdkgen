@@ -953,4 +953,132 @@ public class CodecTest {
       }
     }));
   }
+
+  // The core read, without the binary feature, holds a file to the feature's
+  // rules: the bytes as stored, a declared type, the whole declared length.
+  private static Object coreHandle(List<Map<String, Object>> sent, int status,
+      Map<String, Object> headers, Object body) throws Exception {
+    Map<String, Object> read = null;
+    String accessor = null;
+    Map<String, Object> entities = (Map<String, Object>) config().get("entity");
+    for (Map.Entry<String, Method> ae : accessors().entrySet()) {
+      Map<String, Object> ops = (Map<String, Object>) ((Map<String, Object>) entities
+          .get(ae.getKey())).getOrDefault("op", Map.of());
+      Object pts = ((Map<String, Object>) ops.getOrDefault("load", Map.of())).get("points");
+      for (Object p : pts instanceof List ? (List<Object>) pts : List.of()) {
+        Map<String, Object> point = (Map<String, Object>) p;
+        Object rs = point.get("response");
+        if (read == null && rs instanceof Map && "raw".equals(((Map<String, Object>) rs).get("kind"))
+            && Boolean.TRUE.equals(((Map<String, Object>) rs).get("binary"))) {
+          read = point;
+          accessor = ae.getKey();
+        }
+      }
+    }
+    Assumptions.assumeTrue(read != null, "this SDK has no binary read");
+    java.util.function.BiFunction<String, Map<String, Object>, Object> fetch = (url, def) -> {
+      sent.add((Map<String, Object>) def.get("headers"));
+      Map<String, Object> res = new LinkedHashMap<>();
+      res.put("status", status);
+      res.put("statusText", "OK");
+      res.put("headers", headers);
+      res.put("body", body);
+      return res;
+    };
+    Map<String, Object> opts = new LinkedHashMap<>();
+    opts.put("base", "http://api.test");
+    opts.put("system", new LinkedHashMap<>(Map.of("fetch", fetch)));
+    ProjectNameSDK client = new ProjectNameSDK(opts);
+    SdkEntity ent = (SdkEntity) accessors().get(accessor).invoke(client, new Object[] {null});
+    ent.data(params(read));
+    ent.match(params(read));
+    return handle(ent, action(read));
+  }
+
+  private static Map<String, Object> mediaHeaders(Object... pairs) {
+    Map<String, Object> out = new LinkedHashMap<>();
+    for (int i = 0; i < pairs.length; i += 2) {
+      out.put((String) pairs[i], pairs[i + 1]);
+    }
+    return out;
+  }
+
+  private static SdkError coreRefusal(Object handle) throws Exception {
+    try {
+      call(handle, "bytes", new Class<?>[] {});
+    }
+    catch (SdkError err) {
+      return err;
+    }
+    throw new AssertionError("expected a refusal");
+  }
+
+  @Test
+  public void coreReadRefusesACodedAnswerAnotherTypeAndAShortBody() throws Exception {
+    byte[] file = ("CORE-" + "c".repeat(95)).getBytes(StandardCharsets.UTF_8);
+    String media = null;
+    List<Map<String, Object>> probe = new ArrayList<>();
+    Object first = coreHandle(probe, 200, Map.of(), file);
+    Map<String, Object> entities = (Map<String, Object>) config().get("entity");
+    for (Object e : entities.values()) {
+      Object loads = ((Map<String, Object>) ((Map<String, Object>) e).getOrDefault("op", Map.of()))
+          .getOrDefault("load", Map.of());
+      Object pts = ((Map<String, Object>) loads).get("points");
+      for (Object p : pts instanceof List ? (List<Object>) pts : List.of()) {
+        Object rs = ((Map<String, Object>) p).get("response");
+        if (media == null && rs instanceof Map && Boolean.TRUE.equals(
+            ((Map<String, Object>) rs).get("binary"))) {
+          media = String.valueOf(((Map<String, Object>) rs).get("media"));
+        }
+      }
+    }
+    assertNotNull(first);
+    String type = media;
+    String length = String.valueOf(file.length);
+
+    List<Map<String, Object>> sent = new ArrayList<>();
+    Object whole = coreHandle(sent, 200, mediaHeaders("content-type", type, "content-length",
+        length, "content-encoding", "identity, IDENTITY"), new java.io.ByteArrayInputStream(file));
+    assertArrayEquals(file, (byte[]) call(whole, "bytes", new Class<?>[] {}));
+    List<Object> asked = new ArrayList<>();
+    sent.get(0).forEach((k, v) -> {
+      if ("accept-encoding".equalsIgnoreCase(k)) {
+        asked.add(v);
+      }
+    });
+    assertEquals(List.of("identity"), asked);
+
+    SdkError coded = coreRefusal(coreHandle(new ArrayList<>(), 200, mediaHeaders("content-type",
+        type, "content-length", length, "content-encoding", "gzip"),
+        new java.io.ByteArrayInputStream(file)));
+    assertEquals("binary_type_unexpected", coded.code, coded.getMessage());
+    assertTrue(coded.getMessage().contains("content-encoding gzip"), coded.getMessage());
+
+    SdkError other = coreRefusal(coreHandle(new ArrayList<>(), 200,
+        mediaHeaders("content-type", "text/html"), new java.io.ByteArrayInputStream(
+            "<b>x".getBytes(StandardCharsets.UTF_8))));
+    assertEquals("binary_type_unexpected", other.code, other.getMessage());
+
+    SdkError shortOf = coreRefusal(coreHandle(new ArrayList<>(), 200, mediaHeaders("content-type",
+        type, "content-length", "200"), new java.io.ByteArrayInputStream(file)));
+    assertEquals("binary_truncated", shortOf.code, shortOf.getMessage());
+    assertTrue(shortOf.getMessage().contains("100 of the 200 bytes"), shortOf.getMessage());
+
+    InputStream broken = new InputStream() {
+      private int sent = 0;
+
+      @Override
+      public int read() throws java.io.IOException {
+        if (40 <= this.sent) {
+          throw new java.io.IOException("socket hang up");
+        }
+        this.sent++;
+        return 'c';
+      }
+    };
+    SdkError failed = coreRefusal(coreHandle(new ArrayList<>(), 200,
+        mediaHeaders("content-type", type), broken));
+    assertEquals("binary_truncated", failed.code, failed.getMessage());
+    assertFalse(failed.getMessage().contains("socket hang up"), failed.getMessage());
+  }
 }

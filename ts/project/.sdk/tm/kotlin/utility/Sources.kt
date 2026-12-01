@@ -32,6 +32,22 @@ object Sources {
     else -> value.toString().toByteArray(Charsets.UTF_8)
   }
 
+  // The longest prefix of text within max bytes of UTF-8, whole characters only.
+  fun cutUtf8(text: String, max: Int): String {
+    var bytes = 0
+    var end = 0
+    while (end < text.length) {
+      val cp = text.codePointAt(end)
+      val size = if (cp < 0x80) 1 else if (cp < 0x800) 2 else if (cp < 0x10000) 3 else 4
+      if (max < bytes + size) {
+        break
+      }
+      bytes += size
+      end += Character.charCount(cp)
+    }
+    return text.substring(0, end)
+  }
+
   /** The dotted path of the first source in a value, or null. */
   fun sourceIn(value: Any?): String? = sourceAt(value, "", 0, mutableListOf())
 

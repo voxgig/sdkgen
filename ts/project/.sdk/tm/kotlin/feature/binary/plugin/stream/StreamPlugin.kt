@@ -85,6 +85,18 @@ class BinaryStreamSource(ctx: Context, stream: Any?, opts: Map<String, Any?>?) :
 
   override val spent: Boolean get() = this.read
 
+  // The caller's stream is closed when its request ends, read or not.
+  override fun release() {
+    val given = this.stream
+    if (given is AutoCloseable) {
+      try {
+        given.close()
+      } catch (err: Exception) {
+        // Released as far as it can be.
+      }
+    }
+  }
+
   override fun open(ctx: Context?): InputStream {
     if (this.read) {
       val msg = "A stream source is read once, and this one has been: build a new one to send " +
@@ -110,7 +122,15 @@ class BinaryStreamSource(ctx: Context, stream: Any?, opts: Map<String, Any?>?) :
       }
 
       override fun read(buf: ByteArray, off: Int, len: Int): Int {
-        val n = input.read(buf, off, len)
+        val n = try {
+          input.read(buf, off, len)
+        } catch (err: SdkError) {
+          throw err
+        } catch (err: Exception) {
+          // The caller's own text is not repeated, nor kept as a printed cause.
+          throw refused(ctx, "The stream source failed while it was sent (" +
+            err.javaClass.simpleName + ").")
+        }
         if (n < 0) {
           if (0 <= declared && this.count != declared) {
             throw refused(ctx, "A stream source gave ${this.count} of the $declared bytes it " +

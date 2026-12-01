@@ -209,6 +209,17 @@ fun makeFetchDef(ctx: Context): MutableMap<String, Any?> {
     fetchdef["transfer"] = ctx.transfer
   }
 
+  // The core read, without the binary feature, asks for the bytes as stored.
+  val transfer = ctx.transfer
+  if (transfer != null && "read" == transfer["direction"] && transfer["receive"] !is Function2<*, *, *>) {
+    val headers = linkedMapOf<String, Any?>()
+    (fetchdef["headers"] as? Map<*, *>)?.forEach { (k, v) ->
+      if (!"accept-encoding".equals(k.toString(), ignoreCase = true)) headers[k.toString()] = v
+    }
+    headers["accept-encoding"] = "identity"
+    fetchdef["headers"] = headers
+  }
+
   val body = spec.body
   if (body is BodyPlan) {
     if (body.spent) {

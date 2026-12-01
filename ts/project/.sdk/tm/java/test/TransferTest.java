@@ -160,7 +160,7 @@ public class TransferTest {
             for (int i = 0; i < 8; i++) {
               os.write('x');
               os.flush();
-              Thread.sleep(25);
+              Thread.sleep(80);
             }
           }
           catch (InterruptedException e) {
@@ -658,7 +658,7 @@ public class TransferTest {
 
   @Test
   public void aTrickleThatKeepsMovingPasses() {
-    ProjectNameSDK client = client(map("idle", 400));
+    ProjectNameSDK client = client(map("idle", 600));
     Map<String, Object> res = fetch(ctx(client, true, null), limitbase + "/trickle",
         fetchdef("GET", null, "read"));
     assertEquals("xxxxxxxx", new String(read(res.get("body")), StandardCharsets.UTF_8));
@@ -669,7 +669,7 @@ public class TransferTest {
   @Test
   public void theTimeoutFeatureLeavesATransferToItsLimits() {
     Map<String, Object> opts = map("base", apibase, "feature", map(
-        "timeout", map("active", true, "ms", 50), "binary", map("idle", 400)));
+        "timeout", map("active", true, "ms", 50), "binary", map("idle", 600)));
     ProjectNameSDK client = new ProjectNameSDK(opts);
     org.junit.jupiter.api.Assumptions.assumeTrue(client.features.stream()
         .anyMatch((f) -> "timeout".equals(((JAVAPACKAGE.core.Feature) f).getName())),
@@ -684,7 +684,7 @@ public class TransferTest {
 
     Map<String, Object> stalled = fetch(ctx(client, true, null), limitbase + "/stall-body",
         fetchdef("GET", null, "read"));
-    timesOut("idle", 400, () -> read(stalled.get("body")));
+    timesOut("idle", 600, () -> read(stalled.get("body")));
 
     RuntimeException plain = null;
     try {

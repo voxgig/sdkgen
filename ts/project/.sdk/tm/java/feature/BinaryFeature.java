@@ -25,6 +25,8 @@ import JAVAPACKAGE.core.Control;
 import JAVAPACKAGE.core.Response;
 import JAVAPACKAGE.core.Schema;
 import JAVAPACKAGE.core.SdkError;
+import JAVAPACKAGE.utility.Sources;
+import JAVAPACKAGE.utility.Transfer;
 
 /**
  * Moves an entity's bytes through its binary handle: ranges, conditional
@@ -243,6 +245,7 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
     if (!mine(transfer) || !"write".equals(transfer.get("direction"))) {
       return;
     }
+    sent(transfer);
     Map<String, Object> info = new LinkedHashMap<>();
     info.put("status", ctx.result == null ? null : ctx.result.status);
     info.put("size", transfer.get("count"));
@@ -282,8 +285,8 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
     Map<String, Object> transfer = read(call, opts, ctrl, null, "defer");
     record(call, transfer);
     Object chunks = transfer.remove("chunks");
-    return plugin.readable(chunks instanceof InputStream ? (InputStream) chunks
-        : InputStream.nullInputStream(), transfer);
+    return plugin.readable(chunks instanceof InputStream
+        ? reported(call, (InputStream) chunks) : InputStream.nullInputStream(), transfer);
   }
 
   @Override
@@ -319,8 +322,25 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
         throw ctx.makeError("binary_path_refused", "The server gave no usable file name, and "
             + "saveInto() was given none in its name option.");
       }
-      Object file = plugin.target(ctx, plugin.inside(ctx, into, name), opts);
-      return plugin.sink(ctx, file, opts);
+      // overwrite is the caller's say over the caller's own name only.
+      Map<String, Object> own = opts;
+      if (given instanceof String) {
+        own = opts == null ? new LinkedHashMap<>() : new LinkedHashMap<>(opts);
+        own.put("overwrite", false);
+      }
+      Object file;
+      try {
+        file = plugin.target(ctx, plugin.inside(ctx, into, name), own);
+      }
+      catch (SdkError err) {
+        if (given instanceof String && "binary_exists".equals(err.code)) {
+          throw ctx.makeError("binary_exists", "The server named the file \"" + name
+              + "\", and a file of that name exists: a name the server gives never replaces "
+              + "a file.");
+        }
+        throw err;
+      }
+      return plugin.sink(ctx, file, own);
     }, "sink");
     return call.entity();
   }
@@ -343,12 +363,19 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
     data.put("$body", source);
     call.run(data, withTransfer(ctrl, transfer));
 
-    if (0 == ((Number) transfer.get("attempt")).intValue()) {
-      transfer.put("attempt", 1);
-      transfer.put("count", 0 <= size ? size : 0L);
-    }
+    sent(transfer);
     finish(call, transfer);
     return call.entity();
+  }
+
+  // An upload whose body went from memory counts its bytes as sent once the
+  // answer arrives, before anything records the count.
+  private static void sent(Map<String, Object> transfer) {
+    if (0 == ((Number) transfer.get("attempt")).intValue()) {
+      transfer.put("attempt", 1);
+      Object total = transfer.get("total");
+      transfer.put("count", total instanceof Number ? ((Number) total).longValue() : 0L);
+    }
   }
 
   private boolean mine(Map<String, Object> transfer) {
@@ -438,6 +465,11 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
       transfer.put("range", new LinkedHashMap<>((Map<String, Object>) range));
     }
     transfer.put("acceptWhole", opts != null && Boolean.TRUE.equals(opts.get("acceptWhole")));
+    // A stream is handed to the caller: its operation records the exchange,
+    // not the reading.
+    if ("defer".equals(mode)) {
+      transfer.put("streamed", true);
+    }
     transfer.put("receive", (BiConsumer<Context, Response>) (ctx, response) ->
         receive(ctx, response, transfer, sink, mode));
 
@@ -449,9 +481,10 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
     return transfer;
   }
 
+  // The record first, so the last report sees it.
   private void finish(Call call, Map<String, Object> transfer) {
-    ((Tick) transfer.get("tick")).accept(true);
     record(call, transfer);
+    ((Tick) transfer.get("tick")).accept(true);
   }
 
   private void record(Call call, Map<String, Object> transfer) {
@@ -517,21 +550,18 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
     transfer.put("status", status);
     transfer.put("info", info);
 
-    String encoding = essence(Response.headerValue(headers, "content-encoding"));
-    boolean encoded = !encoding.isEmpty() && !"identity".equals(encoding);
-    if (encoded && !Boolean.FALSE.equals(this.options.get("identity"))) {
-      throw ctx.makeError("binary_type_unexpected", "The server answered a file compressed ("
-          + "content-encoding " + encoding + "), which a file transfer never decodes.");
+    // Only a 200, or a 206 to a range, carries the file; any other answer is
+    // its status's error, before a sink exists.
+    if (200 != status && 206 != status) {
+      SdkError failed = ctx.makeError("request_status", "request: " + status + ": "
+          + (response == null || response.statusText == null ? "" : response.statusText));
+      failed.status = status;
+      throw failed;
     }
 
-    String type = essence(Response.headerValue(headers, "content-type"));
-    if (!declaredType(ctx.point, type)) {
-      Object declared = ctx.point == null ? null
-          : ((Map<String, Object>) ctx.point.getOrDefault("response", Map.of())).get("media");
-      throw ctx.makeError("binary_type_unexpected", "The server answered "
-          + (type.isEmpty() ? "no media type" : type) + " where the operation declares "
-          + essence(declared) + ".");
-    }
+    String type = Transfer.answeredFile(ctx, headers,
+        !Boolean.FALSE.equals(this.options.get("identity")));
+    boolean encoded = !Transfer.contentCoding(headers).isEmpty();
     info.put("type", type);
 
     String etag = Response.headerValue(headers, "etag");
@@ -543,45 +573,30 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
       info.put("name", name);
     }
 
-    String lengthText = Response.headerValue(headers, "content-length").trim();
-    Long declared = lengthText.matches("\\d{1,18}") && !encoded ? Long.valueOf(lengthText) : null;
+    long stated = encoded ? -1 : Transfer.headerInteger(headers, "content-length");
+    if (Transfer.UNFIT == stated) {
+      throw ctx.makeError("binary_too_large", "response: body declares a length that does not "
+          + "fit a safe integer");
+    }
+    Long declared = stated < 0 ? null : Long.valueOf(stated);
     Long length = declared;
 
     Map<String, Object> range = (Map<String, Object>) transfer.get("range");
     if (206 == status) {
-      Matcher m = Pattern.compile("^bytes\\s+(\\d+)-(\\d+)/(\\d+|\\*)$",
-          Pattern.CASE_INSENSITIVE).matcher(Response.headerValue(headers, "content-range").trim());
-      boolean found = m.matches();
-      long first = found ? Long.parseLong(m.group(1)) : -1;
-      long lastbyte = found ? Long.parseLong(m.group(2)) : -1;
-      Long total = !found || "*".equals(m.group(3)) ? null : Long.valueOf(m.group(3));
-      boolean asked = false;
-      if (found && range != null) {
-        if (range.get("last") != null) {
-          long last = ((Number) range.get("last")).longValue();
-          asked = total == null ? lastbyte - first + 1 <= last
-              : lastbyte == total - 1 && lastbyte - first + 1 == Math.min(last, total);
-        }
-        else {
-          long start = ((Number) range.get("start")).longValue();
-          long end = start + ((Number) range.get("length")).longValue() - 1;
-          asked = first == start && first <= lastbyte
-              && (lastbyte == end || (total != null && lastbyte == total - 1 && lastbyte < end));
-        }
-      }
-      if (!asked) {
+      long[] answered = Transfer.contentRange(Response.headerValue(headers, "content-range"));
+      if (!Transfer.rangeAnswered(range, answered)) {
         throw ctx.makeError("binary_truncated", range == null
             ? "The server answered part of a file where the whole was asked for."
             : "The server answered a range other than the one asked for ("
                 + rangeHeader(range).replace("bytes=", "") + ").");
       }
-      length = lastbyte - first + 1;
+      length = answered[1] - answered[0] + 1;
       Map<String, Object> got = new LinkedHashMap<>();
-      got.put("start", first);
-      got.put("end", lastbyte);
-      if (total != null) {
-        got.put("total", total);
-        info.put("size", total);
+      got.put("start", answered[0]);
+      got.put("end", answered[1]);
+      if (0 <= answered[2]) {
+        got.put("total", answered[2]);
+        info.put("size", answered[2]);
       }
       info.put("range", got);
     }
@@ -596,20 +611,37 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
     transfer.put("total", length);
 
     boolean memory = "memory".equals(mode);
-    long max = maxBuffer(ctx);
+    long max = Transfer.numericOption(ctx.options == null ? null : ctx.options.get("maxBuffer"),
+        Transfer.numericOption(Schema.optspec().get("maxBuffer"), 16777216L));
     if (memory && length != null && length > max) {
       throw ctx.makeError("binary_too_large", "response: body of " + length
           + " bytes exceeds maxBuffer (" + max + " bytes)");
     }
 
-    String[] digest = offeredDigest(Response.headerValue(headers, "content-digest"));
-    if (digest == null && 206 != status) {
-      digest = offeredDigest(Response.headerValue(headers, "repr-digest"));
+    String[] named = offeredDigest(Response.headerValue(headers, "content-digest"));
+    if (named == null && 206 != status) {
+      named = offeredDigest(Response.headerValue(headers, "repr-digest"));
+    }
+    // Both digest fields cover the coded bytes (RFC 9530), and a coded answer
+    // reaches the SDK decoded: neither can be compared.
+    String[] digest = encoded ? null : named;
+    if (digest != null && digest[1] == null) {
+      throw ctx.makeError("binary_digest_mismatch", "The server's " + digest[0]
+          + " digest is not a base64 value.");
     }
     boolean require = Boolean.TRUE.equals(this.options.get("requireDigest"));
     if (digest == null && require) {
-      throw ctx.makeError("binary_digest_required", "The server offered no SHA-256 or SHA-512 "
-          + "digest, and this SDK requires one (option requireDigest).");
+      throw ctx.makeError("binary_digest_required", encoded ? "The server answered a coded "
+          + "file, whose digest cannot be verified, and this SDK requires one (option "
+          + "requireDigest)." : "The server offered no SHA-256 or SHA-512 digest, and this SDK "
+          + "requires one (option requireDigest).");
+    }
+    if (encoded && named != null && named[1] != null) {
+      Map<String, Object> coded = new LinkedHashMap<>();
+      coded.put("algorithm", named[0]);
+      coded.put("verified", false);
+      coded.put("reason", "coded");
+      info.put("digest", coded);
     }
     if (digest != null) {
       if (this.plugins.get("digest") == null && require) {
@@ -622,25 +654,10 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
       info.put("digest", verified);
     }
 
-    Long cap = memory ? Long.valueOf(max) : length == null ? Long.valueOf(maxBytes()) : null;
+    Long cap = memory ? Long.valueOf(max) : length == null
+        ? Long.valueOf(Transfer.numericOption(this.options.get("maxBytes"), 1073741824L)) : null;
     return new Expect(length, cap, memory ? "maxBuffer" : "maxBytes",
         this.plugins.get("digest") == null ? null : digest);
-  }
-
-  private long maxBytes() {
-    Object val = this.options.get("maxBytes");
-    return val instanceof Number ? ((Number) val).longValue() : 1073741824L;
-  }
-
-  private static long maxBuffer(Context ctx) {
-    for (Object val : new Object[] {
-        ctx.options == null ? null : ctx.options.get("maxBuffer"),
-        Schema.optspec().get("maxBuffer")}) {
-      if (val instanceof Number && 0 <= ((Number) val).doubleValue()) {
-        return ((Number) val).longValue();
-      }
-    }
-    return 16777216L;
   }
 
   // The body's chunks, counted and hashed as they pass; the last read fails
@@ -671,7 +688,16 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
         if (this.done) {
           return -1;
         }
-        int n = body.read(buf, off, len);
+        int n;
+        try {
+          n = body.read(buf, off, len);
+        }
+        catch (IOException | RuntimeException err) {
+          this.done = true;
+          BinaryFeature.close(body);
+          throw Transfer.bodyFailure(ctx, err,
+              ((Number) transfer.get("count")).longValue(), expect.length());
+        }
         if (n < 0) {
           this.done = true;
           close();
@@ -680,9 +706,9 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
         }
         long count = ((Number) transfer.get("count")).longValue() + n;
         transfer.put("count", count);
-        if (expect.length() != null && expect.length() < count) {
-          fail(ctx.makeError("binary_truncated", "The server sent more than the "
-              + expect.length() + " bytes it declared."));
+        SdkError more = Transfer.lengthFailure(ctx, count, expect.length(), false);
+        if (more != null) {
+          fail(more);
         }
         if (expect.cap() != null && expect.cap() < count) {
           fail(ctx.makeError("binary_too_large", "response: body is longer than "
@@ -705,10 +731,10 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
       }
 
       private void finished() {
-        long count = ((Number) transfer.get("count")).longValue();
-        if (expect.length() != null && count != expect.length()) {
-          throw ctx.makeError("binary_truncated", "The server sent " + count
-              + " of the " + expect.length() + " bytes it declared.");
+        SdkError shortOf = Transfer.lengthFailure(ctx,
+            ((Number) transfer.get("count")).longValue(), expect.length(), true);
+        if (shortOf != null) {
+          throw shortOf;
         }
         if (hasher != null) {
           if (!hasher.digest().equals(expect.digest()[1])) {
@@ -788,120 +814,174 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
     return algorithm + "=:" + hasher.digest() + ":";
   }
 
-  // The name a server gives a file, made safe to join to a directory: its
-  // base name, without control or reserved characters, never `.` or `..`.
+  // Controls (C0, C1), line and paragraph separators, format characters (the
+  // bidirectional and zero-width ones among them), and the characters a file
+  // system reserves.
+  private static final Pattern UNSAFE_NAME =
+      Pattern.compile("[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\p{Cf}:*?\"<>|]");
+
+  // The name a server gives a file, made safe to join to a directory: its base
+  // name, without control or reserved characters, never a dotfile, `.` or `..`.
   public static String safeName(Object name) {
     if (!(name instanceof String)) {
       return null;
     }
     String text = (String) name;
     int cut = Math.max(text.lastIndexOf('/'), text.lastIndexOf('\\'));
-    String base = text.substring(cut + 1)
-        .replaceAll("[\\u0000-\\u001f\\u007f:*?\"<>|]", "")
+    String base = UNSAFE_NAME.matcher(text.substring(cut + 1)).replaceAll("")
+        .replaceAll("^\\.+", "")
         .replaceAll("[. ]+$", "");
-    if (base.replace(".", "").trim().isEmpty()) {
+    if (base.replaceAll("(?U)[\\s.]", "").isEmpty()) {
       return null;
     }
     if (Pattern.compile("^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\\.|$)", Pattern.CASE_INSENSITIVE)
         .matcher(base).find()) {
       base = "_" + base;
     }
-    while (255 < base.getBytes(StandardCharsets.UTF_8).length) {
-      base = base.substring(0, base.length() - 1);
+    return Sources.cutUtf8(base, 255);
+  }
+
+  // The parameters after a Content-Disposition type, by lowercased name: each
+  // value a token or a quoted string, so a quoted value never holds a
+  // parameter. The first of a repeated name counts.
+  public static Map<String, String> dispositionParams(String header) {
+    Map<String, String> params = new LinkedHashMap<>();
+    int at = header.indexOf(';');
+    while (0 <= at) {
+      int eq = header.indexOf('=', at + 1);
+      int semi = header.indexOf(';', at + 1);
+      if (eq < 0) {
+        break;
+      }
+      if (0 <= semi && semi < eq) {
+        at = semi;
+        continue;
+      }
+      String name = header.substring(at + 1, eq).trim().toLowerCase(java.util.Locale.ROOT);
+      int i = eq + 1;
+      while (i < header.length() && (' ' == header.charAt(i) || '\t' == header.charAt(i))) {
+        i++;
+      }
+      StringBuilder value = new StringBuilder();
+      if (i < header.length() && '"' == header.charAt(i)) {
+        for (i++; i < header.length() && '"' != header.charAt(i); i++) {
+          if ('\\' == header.charAt(i) && i + 1 < header.length()) {
+            i++;
+          }
+          value.append(header.charAt(i));
+        }
+        at = header.indexOf(';', i);
+      }
+      else {
+        at = header.indexOf(';', i);
+        value.append(header.substring(Math.min(i, header.length()),
+            at < 0 ? header.length() : at).trim());
+      }
+      params.putIfAbsent(name, value.toString());
     }
-    return base;
+    return params;
   }
 
   // RFC 6266: an extended `filename*` wins over a plain `filename`.
   public static String dispositionName(String header) {
-    Matcher ext = Pattern.compile("filename\\*\\s*=\\s*[^']*'[^']*'([^;]*)",
-        Pattern.CASE_INSENSITIVE).matcher(header);
-    if (ext.find()) {
-      String decoded = percentDecode(ext.group(1).trim());
+    Map<String, String> params = dispositionParams(header);
+    Matcher ext = Pattern.compile("^utf-8'[^']*'(.*)$", Pattern.CASE_INSENSITIVE)
+        .matcher(params.getOrDefault("filename*", ""));
+    if (ext.matches()) {
+      String decoded = percentDecode(ext.group(1));
       if (decoded != null) {
         return safeName(decoded);
       }
     }
-    Matcher plain = Pattern.compile("filename\\s*=\\s*(?:\"((?:[^\"\\\\]|\\\\.)*)\"|([^;]*))",
-        Pattern.CASE_INSENSITIVE).matcher(header);
-    if (!plain.find()) {
-      return null;
-    }
-    return safeName(plain.group(1) != null ? plain.group(1).replaceAll("\\\\(.)", "$1")
-        : plain.group(2).trim());
+    return safeName(params.get("filename"));
   }
 
+  // Strict UTF-8: a bad escape or a byte sequence that is not UTF-8 is null.
   private static String percentDecode(String text) {
     ByteArrayOutputStream out = new ByteArrayOutputStream();
     for (int i = 0; i < text.length(); i++) {
       char c = text.charAt(i);
       if ('%' == c) {
-        if (text.length() < i + 3) {
+        if (text.length() < i + 3 || !text.substring(i + 1, i + 3).matches("[0-9A-Fa-f]{2}")) {
           return null;
         }
-        try {
-          out.write(Integer.parseInt(text.substring(i + 1, i + 3), 16));
-        }
-        catch (NumberFormatException e) {
-          return null;
-        }
+        out.write(Integer.parseInt(text.substring(i + 1, i + 3), 16));
         i += 2;
       }
       else {
         out.writeBytes(String.valueOf(c).getBytes(StandardCharsets.UTF_8));
       }
     }
-    return out.toString(StandardCharsets.UTF_8);
+    try {
+      return StandardCharsets.UTF_8.newDecoder()
+          .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+          .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+          .decode(java.nio.ByteBuffer.wrap(out.toByteArray())).toString();
+    }
+    catch (java.nio.charset.CharacterCodingException e) {
+      return null;
+    }
   }
 
+  private static final Pattern DIGEST_VALUE = Pattern.compile(
+      "^:(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{4}):$");
+
   // Digest fields: the strongest SHA-2 digest offered, as { algorithm, base64 }.
+  // An offered SHA-2 value that is not `:<base64>:` fails closed: it is
+  // answered as { algorithm, null }, never as no digest. The last of a
+  // repeated key counts.
   public static String[] offeredDigest(String header) {
     Map<String, String> found = new LinkedHashMap<>();
     for (String item : header.split(",")) {
-      Matcher m = Pattern.compile("^\\s*([a-z0-9-]+)\\s*=\\s*:([A-Za-z0-9+/=]*):\\s*$",
+      Matcher m = Pattern.compile("^\\s*([a-z0-9-]+)\\s*=\\s*(.*?)\\s*$",
           Pattern.CASE_INSENSITIVE).matcher(item);
       if (m.matches()) {
         found.put(m.group(1).toLowerCase(java.util.Locale.ROOT), m.group(2));
       }
     }
     for (String algorithm : DIGESTS) {
+      if (found.containsKey(algorithm) && !DIGEST_VALUE.matcher(found.get(algorithm)).matches()) {
+        return new String[] {algorithm, null};
+      }
+    }
+    for (String algorithm : DIGESTS) {
       if (found.containsKey(algorithm)) {
-        return new String[] {algorithm, found.get(algorithm)};
+        String value = found.get(algorithm);
+        return new String[] {algorithm, value.substring(1, value.length() - 1)};
       }
     }
     return null;
   }
 
-  private static String essence(Object type) {
-    return String.valueOf(type == null ? "" : type).split(";", 2)[0].trim()
-        .toLowerCase(java.util.Locale.ROOT);
-  }
+  // A stream's read failure, once coded, is the SDK's error with its prefix.
+  private static InputStream reported(Call call, InputStream chunks) {
+    String prefix = "ProjectNameSDK: " + call.op() + ": ";
+    return new InputStream() {
+      @Override
+      public int read() throws IOException {
+        byte[] one = new byte[1];
+        int n = read(one, 0, 1);
+        return n < 0 ? -1 : one[0] & 0xff;
+      }
 
-  // A declared type, or a `type/*` or `*/*` pattern, that the answered one is.
-  private static boolean declaredType(Map<String, Object> point, String answered) {
-    Object res = point == null ? null : point.get("response");
-    List<String> declared = new ArrayList<>();
-    if (res instanceof Map) {
-      declared.add(essence(((Map<String, Object>) res).get("media")));
-      Object alts = ((Map<String, Object>) res).get("alternatives");
-      if (alts instanceof List) {
-        for (Object alt : (List<Object>) alts) {
-          if (alt instanceof Map) {
-            declared.add(essence(((Map<String, Object>) alt).get("media")));
+      @Override
+      public int read(byte[] buf, int off, int len) throws IOException {
+        try {
+          return chunks.read(buf, off, len);
+        }
+        catch (SdkError err) {
+          if (!err.msg.startsWith(prefix)) {
+            err.msg = prefix + err.msg;
           }
+          throw err;
         }
       }
-    }
-    if (answered.isEmpty()) {
-      return false;
-    }
-    for (String media : declared) {
-      if (!media.isEmpty() && (media.equals(answered) || "*/*".equals(media)
-          || (media.endsWith("/*") && answered.startsWith(media.substring(0, media.length() - 1))))) {
-        return true;
+
+      @Override
+      public void close() throws IOException {
+        chunks.close();
       }
-    }
-    return false;
+    };
   }
 
   private static String rangeHeader(Map<String, Object> range) {
@@ -931,6 +1011,7 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
     return (whole(range.get("last"), 1) && range.get("start") == null
         && range.get("length") == null)
         || (whole(range.get("start"), 0) && whole(range.get("length"), 1)
-            && range.get("last") == null);
+            && range.get("last") == null && ((Number) range.get("start")).doubleValue()
+                <= 9007199254740991d - ((Number) range.get("length")).doubleValue() + 1);
   }
 }

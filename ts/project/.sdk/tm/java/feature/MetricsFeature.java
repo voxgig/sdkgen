@@ -111,7 +111,7 @@ public class MetricsFeature extends BaseFeature {
     bump(op, ok, dur);
 
     Map<String, Object> moved = JAVAPACKAGE.utility.Transfer.moved(ctx);
-    if (moved != null) {
+    if (moved != null && moved.get("bytes") instanceof Number) {
       count(this.total, moved);
       count(op, moved);
     }

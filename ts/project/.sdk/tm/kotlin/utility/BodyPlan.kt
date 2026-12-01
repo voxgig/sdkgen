@@ -18,6 +18,9 @@ class BodyPlan(val parts: List<Any>, val type: String?) {
   @Volatile
   var failure: RuntimeException? = null
 
+  // Every reader an attempt opened, closed when the request ends.
+  private val readers = java.util.concurrent.CopyOnWriteArrayList<InputStream>()
+
   /** The sum of the parts' sizes, or -1 when one is not known. */
   val size: Long
     get() {
@@ -45,7 +48,7 @@ class BodyPlan(val parts: List<Any>, val type: String?) {
     val tick = transfer?.get("tick") as? (Boolean) -> Unit
     val plan = this
 
-    return object : InputStream() {
+    val body = object : InputStream() {
       private var at = 0
       private var reader: InputStream? = null
 
@@ -96,6 +99,29 @@ class BodyPlan(val parts: List<Any>, val type: String?) {
       override fun close() {
         this.reader?.close()
         this.reader = null
+      }
+    }
+    this.readers.add(body)
+    return body
+  }
+
+  /** The request has ended: every reader it opened is closed, every source released. */
+  fun release() {
+    for (reader in this.readers) {
+      try {
+        reader.close()
+      } catch (err: Exception) {
+        // Nothing more is read from it either way.
+      }
+    }
+    this.readers.clear()
+    for (part in this.parts) {
+      if (part is BinarySourceBase) {
+        try {
+          part.release()
+        } catch (err: RuntimeException) {
+          // Released as far as it can be.
+        }
       }
     }
   }

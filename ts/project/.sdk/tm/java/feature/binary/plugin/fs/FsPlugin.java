@@ -2,7 +2,6 @@ package JAVAPACKAGE.feature.binary.plugin.fs;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.FileAlreadyExistsException;
@@ -64,6 +63,7 @@ public final class FsPlugin implements BinaryFeature.Files {
 
     private final Path path;
     private final long size;
+    private final Object id;
 
     BinaryPathSource(Context ctx, Object given, Map<String, Object> opts) {
       super("path", opts != null && opts.get("name") instanceof String
@@ -87,6 +87,7 @@ public final class FsPlugin implements BinaryFeature.Files {
       }
       this.path = path;
       this.size = stat.size();
+      this.id = identity(stat);
     }
 
     private static String baseOf(Object given) {
@@ -105,19 +106,45 @@ public final class FsPlugin implements BinaryFeature.Files {
       return true;
     }
 
+    // The JVM opens a FIFO blocking: the path is checked to be a regular file
+    // just before the open, and the open file after it, by its identity (the
+    // file key, else its creation time) and size. The window between is the
+    // platform's.
     @Override
     public InputStream open(Context ctx) {
-      InputStream file;
+      FileChannel file;
       try {
-        if (Files.size(this.path) != this.size) {
-          throw changed(ctx);
+        if (!Files.readAttributes(this.path, BasicFileAttributes.class).isRegularFile()) {
+          throw moved(ctx);
         }
-        file = Files.newInputStream(this.path);
+        file = FileChannel.open(this.path, StandardOpenOption.READ);
       }
       catch (IOException err) {
-        throw ctx.makeError("binary_source_refused",
-            "The file given to binary.path() cannot be read.");
+        throw failed(ctx, "binary_source_refused",
+            "The file given to binary.path() cannot be opened", err);
       }
+      try {
+        BasicFileAttributes now = Files.readAttributes(this.path, BasicFileAttributes.class);
+        if (!now.isRegularFile() || !java.util.Objects.equals(identity(now), this.id)) {
+          throw moved(ctx);
+        }
+        if (file.size() != this.size) {
+          throw changed(ctx);
+        }
+      }
+      catch (IOException | RuntimeException err) {
+        try {
+          file.close();
+        }
+        catch (IOException e) {
+          // Refused either way.
+        }
+        throw err instanceof RuntimeException && err instanceof JAVAPACKAGE.core.SdkError
+            ? (RuntimeException) err
+            : failed(ctx, "binary_source_refused", "The file given to binary.path() cannot be read",
+                err);
+      }
+      InputStream stream = java.nio.channels.Channels.newInputStream(file);
       long expected = this.size;
 
       return new InputStream() {
@@ -135,7 +162,14 @@ public final class FsPlugin implements BinaryFeature.Files {
           if (this.left <= 0) {
             return -1;
           }
-          int n = file.read(buf, off, (int) Math.min(Math.min(len, CHUNK), this.left));
+          int n;
+          try {
+            n = stream.read(buf, off, (int) Math.min(Math.min(len, CHUNK), this.left));
+          }
+          catch (IOException err) {
+            throw failed(ctx, "binary_source_refused",
+                "The file given to binary.path() cannot be read", err);
+          }
           if (n <= 0) {
             throw changed(ctx);
           }
@@ -145,15 +179,34 @@ public final class FsPlugin implements BinaryFeature.Files {
 
         @Override
         public void close() throws IOException {
-          file.close();
+          stream.close();
         }
       };
+    }
+
+    private static RuntimeException moved(Context ctx) {
+      return ctx.makeError("binary_source_refused", "The path given to binary.path() is no "
+          + "longer the file it named.");
     }
 
     private static RuntimeException changed(Context ctx) {
       return ctx.makeError("binary_source_refused", "The file given to binary.path() "
           + "changed size since it was named.");
     }
+  }
+
+  // A file's identity across a rename: its key where the platform gives one,
+  // else its creation time.
+  static Object identity(BasicFileAttributes stat) {
+    return stat.fileKey() != null ? stat.fileKey() : stat.creationTime();
+  }
+
+  // A file system failure as the SDK's own error, named by its class alone:
+  // a platform message holds the path, and a cause is printed with every
+  // stack trace, so none is kept.
+  static JAVAPACKAGE.core.SdkError failed(Context ctx, String code, String what, Throwable err) {
+    return ctx.makeError(code, what + " ("
+        + (err == null ? "Error" : err.getClass().getSimpleName()) + ").");
   }
 
   // The caller's destination, checked before any request: a link or a
@@ -165,6 +218,16 @@ public final class FsPlugin implements BinaryFeature.Files {
       throw ctx.makeError("binary_path_refused", "save() takes the path of the file to write.");
     }
     Path file = path.toAbsolutePath().normalize();
+    BasicFileAttributes parent;
+    try {
+      parent = Files.readAttributes(file.getParent(), BasicFileAttributes.class);
+    }
+    catch (IOException | RuntimeException err) {
+      throw failed(ctx, "binary_path_refused", "The destination's directory cannot be used", err);
+    }
+    if (!parent.isDirectory()) {
+      throw ctx.makeError("binary_path_refused", "The destination's directory is not a directory.");
+    }
     BasicFileAttributes stat;
     try {
       stat = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
@@ -223,22 +286,10 @@ public final class FsPlugin implements BinaryFeature.Files {
     return file;
   }
 
-  // The longest prefix of text within max bytes of UTF-8, whole characters
-  // only: the partial's name is the base plus 23 bytes, within 255.
-  private static String cutUtf8(String text, int max) {
-    int bytes = 0;
-    int end = 0;
-    while (end < text.length()) {
-      int cp = text.codePointAt(end);
-      int size = new String(Character.toChars(cp))
-          .getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
-      if (max < bytes + size) {
-        break;
-      }
-      bytes += size;
-      end += Character.charCount(cp);
-    }
-    return text.substring(0, end);
+  // The start of every partial of a destination: its base cut so that the
+  // partial's name, 23 bytes longer, stays within 255.
+  static String partPrefix(Path file) {
+    return "." + JAVAPACKAGE.utility.Sources.cutUtf8(file.getFileName().toString(), 232) + ".";
   }
 
   // A temporary file beside the destination, owner-only where the file
@@ -249,8 +300,7 @@ public final class FsPlugin implements BinaryFeature.Files {
     Path file = (Path) target;
     byte[] tag = new byte[8];
     RANDOM.nextBytes(tag);
-    Path part = file.resolveSibling("." + cutUtf8(file.getFileName().toString(), 232) + "."
-        + HexFormat.of().formatHex(tag) + ".part");
+    Path part = file.resolveSibling(partPrefix(file) + HexFormat.of().formatHex(tag) + ".part");
     boolean overwrite = opts != null && Boolean.TRUE.equals(opts.get("overwrite"));
     FileChannel channel;
     try {
@@ -262,8 +312,7 @@ public final class FsPlugin implements BinaryFeature.Files {
           : FileChannel.open(part, open);
     }
     catch (IOException err) {
-      throw ctx.makeError("binary_path_refused", "The file cannot be created beside its "
-          + "destination (" + err.getClass().getSimpleName() + ").");
+      throw failed(ctx, "binary_path_refused", "The partial file cannot be created", err);
     }
 
     return new BinaryFeature.Sink() {
@@ -275,7 +324,7 @@ public final class FsPlugin implements BinaryFeature.Files {
           }
         }
         catch (IOException err) {
-          throw new UncheckedIOException(err);
+          throw failed(ctx, "binary_path_refused", "The download cannot be written", err);
         }
       }
 
@@ -283,10 +332,15 @@ public final class FsPlugin implements BinaryFeature.Files {
         try {
           channel.force(true);
           channel.close();
+        }
+        catch (IOException err) {
+          throw failed(ctx, "binary_path_refused", "The download cannot be written", err);
+        }
+        try {
           place();
         }
         catch (IOException err) {
-          throw new UncheckedIOException(err);
+          throw failed(ctx, "binary_path_refused", "The download cannot be moved into place", err);
         }
       }
 

@@ -16,6 +16,8 @@ import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.Response
 import KOTLINPACKAGE.core.Schema
 import KOTLINPACKAGE.core.SdkError
+import KOTLINPACKAGE.utility.Sources
+import KOTLINPACKAGE.utility.Transfer
 
 private const val PROGRESS_INTERVAL = 100L
 
@@ -177,6 +179,7 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
   override fun preDone(ctx: Context) {
     val transfer = ctx.transfer
     if (!mine(transfer) || "write" != transfer!!["direction"]) return
+    sent(transfer)
     val info = linkedMapOf<String, Any?>("status" to ctx.result?.status, "size" to transfer["count"])
     val etag = Response.headerValue(ctx.result?.headers, "etag")
     if (etag.isNotEmpty()) info["etag"] = etag
@@ -206,7 +209,8 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
     val plugin = plugin(call, "stream", "stream()") as Streams
     val transfer = read(call, opts, ctrl, null, "defer")
     record(call, transfer)
-    val chunks = transfer.remove("chunks") as? InputStream ?: InputStream.nullInputStream()
+    val chunks = (transfer.remove("chunks") as? InputStream)?.let { reported(call, it) }
+      ?: InputStream.nullInputStream()
     return plugin.readable(chunks, transfer)
   }
 
@@ -233,11 +237,23 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
     allowed(call)
     val into = plugin.directory(call.entctx, dir)
     read(call, opts, ctrl, { ctx, transfer ->
-      val name = (transfer["info"] as Map<String, Any?>)["name"] as? String
-        ?: safeName(opts?.get("name"))
+      val given = (transfer["info"] as Map<String, Any?>)["name"] as? String
+      val name = given ?: safeName(opts?.get("name"))
         ?: throw ctx.makeError("binary_path_refused", "The server gave no usable file name, " +
           "and saveInto() was given none in its name option.")
-      plugin.sink(ctx, plugin.target(ctx, plugin.inside(ctx, into, name), opts), opts)
+      // overwrite is the caller's say over the caller's own name only.
+      val own = if (given == null) opts
+      else LinkedHashMap<String, Any?>(opts ?: mapOf()).also { it["overwrite"] = false }
+      val file = try {
+        plugin.target(ctx, plugin.inside(ctx, into, name), own)
+      } catch (e: SdkError) {
+        if (given != null && "binary_exists" == e.code) {
+          throw ctx.makeError("binary_exists", "The server named the file \"$name\", and a " +
+            "file of that name exists: a name the server gives never replaces a file.")
+        }
+        throw e
+      }
+      plugin.sink(ctx, file, own)
     }, "sink")
     return call.entity
   }
@@ -259,12 +275,18 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
     data["\$body"] = source
     call.run(data, withTransfer(ctrl, transfer))
 
-    if (0 == (transfer["attempt"] as Number).toInt()) {
-      transfer["attempt"] = 1
-      transfer["count"] = if (0 <= size) size else 0L
-    }
+    sent(transfer)
     finish(call, transfer)
     return call.entity
+  }
+
+  // An upload whose body went from memory counts its bytes as sent once the
+  // answer arrives, before anything records the count.
+  private fun sent(transfer: MutableMap<String, Any?>) {
+    if (0 == (transfer["attempt"] as Number).toInt()) {
+      transfer["attempt"] = 1
+      transfer["count"] = (transfer["total"] as? Number)?.toLong() ?: 0L
+    }
   }
 
   private fun mine(transfer: Map<String, Any?>?): Boolean =
@@ -329,6 +351,9 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
     val transfer = transfer(call, opts, ctrl)
     if (range != null) transfer["range"] = LinkedHashMap(range as Map<String, Any?>)
     transfer["acceptWhole"] = true == opts?.get("acceptWhole")
+    // A stream is handed to the caller: its operation records the exchange,
+    // not the reading.
+    if ("defer" == mode) transfer["streamed"] = true
     transfer["receive"] = { ctx: Context, response: Response? ->
       receive(ctx, response, transfer, sink, mode)
     }
@@ -339,9 +364,10 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
     return transfer
   }
 
+  // The record first, so the last report sees it.
   private fun finish(call: BinaryDelegate.Call, transfer: MutableMap<String, Any?>) {
-    (transfer["tick"] as Tick)(true)
     record(call, transfer)
+    (transfer["tick"] as Tick)(true)
   }
 
   private fun record(call: BinaryDelegate.Call, transfer: MutableMap<String, Any?>) {
@@ -399,63 +425,44 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
     transfer["status"] = status
     transfer["info"] = info
 
-    val encoding = essence(Response.headerValue(headers, "content-encoding"))
-    val encoded = encoding.isNotEmpty() && "identity" != encoding
-    if (encoded && false != this.options["identity"]) {
-      throw ctx.makeError("binary_type_unexpected", "The server answered a file compressed (" +
-        "content-encoding $encoding), which a file transfer never decodes.")
+    // Only a 200, or a 206 to a range, carries the file; any other answer is
+    // its status's error, before a sink exists.
+    if (200 != status && 206 != status) {
+      val failed = ctx.makeError("request_status", "request: $status: " + (response?.statusText ?: ""))
+      failed.status = status
+      throw failed
     }
 
-    val type = essence(Response.headerValue(headers, "content-type"))
-    if (!declaredType(ctx.point, type)) {
-      val declared = (ctx.point?.get("response") as? Map<String, Any?>)?.get("media")
-      throw ctx.makeError("binary_type_unexpected", "The server answered " +
-        (if (type.isEmpty()) "no media type" else type) + " where the operation declares " +
-        essence(declared) + ".")
-    }
+    val type = Transfer.answeredFile(ctx, headers, false != this.options["identity"])
+    val encoded = Transfer.contentCoding(headers).isNotEmpty()
     info["type"] = type
 
     val etag = Response.headerValue(headers, "etag")
     if (etag.isNotEmpty()) info["etag"] = etag
     dispositionName(Response.headerValue(headers, "content-disposition"))?.let { info["name"] = it }
 
-    val lengthText = Response.headerValue(headers, "content-length").trim()
-    val declared = if (Regex("\\d{1,18}").matches(lengthText) && !encoded) lengthText.toLong()
-    else null
+    val stated = if (encoded) -1L else Transfer.headerInteger(headers, "content-length")
+    if (Transfer.UNFIT == stated) {
+      throw ctx.makeError("binary_too_large", "response: body declares a length that does not " +
+        "fit a safe integer")
+    }
+    val declared = if (stated < 0) null else stated
     var length = declared
 
     val range = transfer["range"] as? Map<String, Any?>
     if (206 == status) {
-      val m = Regex("^bytes\\s+(\\d+)-(\\d+)/(\\d+|\\*)$", RegexOption.IGNORE_CASE)
-        .find(Response.headerValue(headers, "content-range").trim())
-      val first = m?.groupValues?.get(1)?.toLong() ?: -1L
-      val lastbyte = m?.groupValues?.get(2)?.toLong() ?: -1L
-      val total = if (m == null || "*" == m.groupValues[3]) null else m.groupValues[3].toLong()
-      val asked = when {
-        m == null || range == null -> false
-        range["last"] != null -> {
-          val last = (range["last"] as Number).toLong()
-          if (total == null) lastbyte - first + 1 <= last
-          else lastbyte == total - 1 && lastbyte - first + 1 == minOf(last, total)
-        }
-        else -> {
-          val start = (range["start"] as Number).toLong()
-          val end = start + (range["length"] as Number).toLong() - 1
-          first == start && first <= lastbyte &&
-            (lastbyte == end || (total != null && lastbyte == total - 1 && lastbyte < end))
-        }
-      }
-      if (!asked) {
+      val answered = Transfer.contentRange(Response.headerValue(headers, "content-range"))
+      if (!Transfer.rangeAnswered(range, answered)) {
         throw ctx.makeError("binary_truncated", if (range == null)
           "The server answered part of a file where the whole was asked for."
         else "The server answered a range other than the one asked for (" +
           rangeHeader(range).replace("bytes=", "") + ").")
       }
-      length = lastbyte - first + 1
-      val got = linkedMapOf<String, Any?>("start" to first, "end" to lastbyte)
-      if (total != null) {
-        got["total"] = total
-        info["size"] = total
+      length = answered!![1] - answered[0] + 1
+      val got = linkedMapOf<String, Any?>("start" to answered[0], "end" to answered[1])
+      if (0 <= answered[2]) {
+        got["total"] = answered[2]
+        info["size"] = answered[2]
       }
       info["range"] = got
     } else if (range != null && true != transfer["acceptWhole"]) {
@@ -468,18 +475,32 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
     transfer["total"] = length
 
     val memory = "memory" == mode
-    val max = maxBuffer(ctx)
+    val max = Transfer.numericOption(ctx.options?.get("maxBuffer"),
+      Transfer.numericOption(Schema.optspec["maxBuffer"], 16777216L))
     if (memory && length != null && length > max) {
       throw ctx.makeError("binary_too_large", "response: body of $length bytes exceeds " +
         "maxBuffer ($max bytes)")
     }
 
-    val digest = offeredDigest(Response.headerValue(headers, "content-digest"))
+    val named = offeredDigest(Response.headerValue(headers, "content-digest"))
       ?: if (206 != status) offeredDigest(Response.headerValue(headers, "repr-digest")) else null
+    // Both digest fields cover the coded bytes (RFC 9530), and a coded answer
+    // reaches the SDK decoded: neither can be compared.
+    val digest = if (encoded) null else named
+    if (digest != null && digest.second == null) {
+      throw ctx.makeError("binary_digest_mismatch", "The server's ${digest.first} digest is " +
+        "not a base64 value.")
+    }
     val require = true == this.options["requireDigest"]
     if (digest == null && require) {
-      throw ctx.makeError("binary_digest_required", "The server offered no SHA-256 or SHA-512 " +
-        "digest, and this SDK requires one (option requireDigest).")
+      throw ctx.makeError("binary_digest_required", if (encoded) "The server answered a coded " +
+        "file, whose digest cannot be verified, and this SDK requires one (option " +
+        "requireDigest)." else "The server offered no SHA-256 or SHA-512 digest, and this SDK " +
+        "requires one (option requireDigest).")
+    }
+    if (encoded && named?.second != null) {
+      info["digest"] = linkedMapOf<String, Any?>("algorithm" to named.first, "verified" to false,
+        "reason" to "coded")
     }
     if (digest != null) {
       if (this.plugins["digest"] == null && require) {
@@ -489,16 +510,10 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
       info["digest"] = linkedMapOf<String, Any?>("algorithm" to digest.first, "verified" to false)
     }
 
-    val maxBytes = (this.options["maxBytes"] as? Number)?.toLong() ?: 1073741824L
-    return Expect(length, if (memory) max else if (length == null) maxBytes else null,
-      if (memory) "maxBuffer" else "maxBytes", if (this.plugins["digest"] == null) null else digest)
-  }
-
-  private fun maxBuffer(ctx: Context): Long {
-    for (v in listOf(ctx.options?.get("maxBuffer"), Schema.optspec["maxBuffer"])) {
-      if (v is Number && 0 <= v.toDouble()) return v.toLong()
-    }
-    return 16777216L
+    val cap = if (memory) max else if (length == null)
+      Transfer.numericOption(this.options["maxBytes"], 1073741824L) else null
+    return Expect(length, cap, if (memory) "maxBuffer" else "maxBytes",
+      if (this.plugins["digest"] == null) null else digest?.let { it.first to it.second!! })
   }
 
   // The body's chunks, counted and hashed as they pass; the last read fails
@@ -524,7 +539,13 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
 
       override fun read(buf: ByteArray, off: Int, len: Int): Int {
         if (this.done) return -1
-        val n = body.read(buf, off, len)
+        val n = try {
+          body.read(buf, off, len)
+        } catch (e: Exception) {
+          this.done = true
+          closeQuietly(body)
+          throw Transfer.bodyFailure(ctx, e, (transfer["count"] as Number).toLong(), expect.length)
+        }
         if (n < 0) {
           this.done = true
           close()
@@ -533,10 +554,7 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
         }
         val count = (transfer["count"] as Number).toLong() + n
         transfer["count"] = count
-        if (expect.length != null && expect.length < count) {
-          fail(ctx.makeError("binary_truncated", "The server sent more than the " +
-            "${expect.length} bytes it declared."))
-        }
+        Transfer.lengthFailure(ctx, count, expect.length, false)?.let { fail(it) }
         if (expect.cap != null && expect.cap < count) {
           fail(ctx.makeError("binary_too_large", "response: body is longer than " +
             "${expect.capName} (${expect.cap} bytes)"))
@@ -556,11 +574,8 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
       }
 
       private fun finished() {
-        val count = (transfer["count"] as Number).toLong()
-        if (expect.length != null && count != expect.length) {
-          throw ctx.makeError("binary_truncated", "The server sent $count of the " +
-            "${expect.length} bytes it declared.")
-        }
+        Transfer.lengthFailure(ctx, (transfer["count"] as Number).toLong(), expect.length, true)
+          ?.let { throw it }
         if (hasher != null) {
           if (hasher.digest() != expect.digest!!.second) {
             throw ctx.makeError("binary_digest_mismatch", "The file does not match its " +
@@ -630,72 +645,137 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
       }
     }
 
-    // The name a server gives a file, made safe to join to a directory: its
-    // base name, without control or reserved characters, never `.` or `..`.
+    // Controls (C0, C1), line and paragraph separators, format characters (the
+    // bidirectional and zero-width ones among them), and the characters a file
+    // system reserves.
+    private val UNSAFE_NAME = Regex("[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\p{Cf}:*?\"<>|]")
+
+    // The name a server gives a file, made safe to join to a directory: its base
+    // name, without control or reserved characters, never a dotfile, `.` or `..`.
     fun safeName(name: Any?): String? {
       if (name !is String) return null
       var base = name.substring(maxOf(name.lastIndexOf('/'), name.lastIndexOf('\\')) + 1)
-        .replace(Regex("[\\u0000-\\u001f\\u007f:*?\"<>|]"), "")
+        .replace(UNSAFE_NAME, "")
+        .replace(Regex("^\\.+"), "")
         .replace(Regex("[. ]+$"), "")
-      if (base.replace(".", "").trim().isEmpty()) return null
+      if (base.replace(Regex("(?U)[\\s.]"), "").isEmpty()) return null
       if (Regex("^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\\.|$)", RegexOption.IGNORE_CASE)
           .containsMatchIn(base)) {
         base = "_$base"
       }
-      while (255 < base.toByteArray(Charsets.UTF_8).size) base = base.dropLast(1)
-      return base
+      return Sources.cutUtf8(base, 255)
+    }
+
+    // The parameters after a Content-Disposition type, by lowercased name: each
+    // value a token or a quoted string, so a quoted value never holds a
+    // parameter. The first of a repeated name counts.
+    fun dispositionParams(header: String): Map<String, String> {
+      val params = linkedMapOf<String, String>()
+      var at = header.indexOf(';')
+      while (0 <= at) {
+        val eq = header.indexOf('=', at + 1)
+        val semi = header.indexOf(';', at + 1)
+        if (eq < 0) break
+        if (0 <= semi && semi < eq) {
+          at = semi
+          continue
+        }
+        val name = header.substring(at + 1, eq).trim().lowercase()
+        var i = eq + 1
+        while (i < header.length && (' ' == header[i] || '\t' == header[i])) i++
+        val value = StringBuilder()
+        if (i < header.length && '"' == header[i]) {
+          i++
+          while (i < header.length && '"' != header[i]) {
+            if ('\\' == header[i] && i + 1 < header.length) i++
+            value.append(header[i])
+            i++
+          }
+          at = header.indexOf(';', i)
+        } else {
+          at = header.indexOf(';', i)
+          value.append(header.substring(minOf(i, header.length),
+            if (at < 0) header.length else at).trim())
+        }
+        params.putIfAbsent(name, value.toString())
+      }
+      return params
     }
 
     // RFC 6266: an extended `filename*` wins over a plain `filename`.
     fun dispositionName(header: String): String? {
-      Regex("filename\\*\\s*=\\s*[^']*'[^']*'([^;]*)", RegexOption.IGNORE_CASE).find(header)
-        ?.let { m -> percentDecode(m.groupValues[1].trim())?.let { return safeName(it) } }
-      val plain = Regex("filename\\s*=\\s*(?:\"((?:[^\"\\\\]|\\\\.)*)\"|([^;]*))",
-        RegexOption.IGNORE_CASE).find(header) ?: return null
-      return safeName(if (plain.groups[1] != null)
-        plain.groupValues[1].replace(Regex("\\\\(.)"), "$1") else plain.groupValues[2].trim())
+      val params = dispositionParams(header)
+      Regex("^utf-8'[^']*'(.*)$", RegexOption.IGNORE_CASE).matchEntire(params["filename*"] ?: "")
+        ?.let { m -> percentDecode(m.groupValues[1])?.let { return safeName(it) } }
+      return safeName(params["filename"])
     }
 
+    // Strict UTF-8: a bad escape or a byte sequence that is not UTF-8 is null.
     private fun percentDecode(text: String): String? {
       val out = ByteArrayOutputStream()
       var i = 0
       while (i < text.length) {
         val c = text[i]
         if ('%' == c) {
-          if (text.length < i + 3) return null
-          out.write(text.substring(i + 1, i + 3).toIntOrNull(16) ?: return null)
+          if (text.length < i + 3 || !text.substring(i + 1, i + 3).matches(Regex("[0-9A-Fa-f]{2}"))) {
+            return null
+          }
+          out.write(text.substring(i + 1, i + 3).toInt(16))
           i += 3
         } else {
           out.writeBytes(c.toString().toByteArray(Charsets.UTF_8))
           i++
         }
       }
-      return out.toString(Charsets.UTF_8)
+      return try {
+        Charsets.UTF_8.newDecoder()
+          .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+          .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+          .decode(java.nio.ByteBuffer.wrap(out.toByteArray())).toString()
+      } catch (e: java.nio.charset.CharacterCodingException) {
+        null
+      }
     }
+
+    private val DIGEST_VALUE = Regex(
+      "^:(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{4}):$")
 
     // Digest fields: the strongest SHA-2 digest offered, as (algorithm, base64).
-    fun offeredDigest(header: String): Pair<String, String>? {
+    // An offered SHA-2 value that is not `:<base64>:` fails closed: it is
+    // answered as (algorithm, null), never as no digest. The last of a
+    // repeated key counts.
+    fun offeredDigest(header: String): Pair<String, String?>? {
       val found = linkedMapOf<String, String>()
       for (item in header.split(",")) {
-        Regex("^\\s*([a-z0-9-]+)\\s*=\\s*:([A-Za-z0-9+/=]*):\\s*$", RegexOption.IGNORE_CASE)
+        Regex("^\\s*([a-z0-9-]+)\\s*=\\s*(.*?)\\s*$", RegexOption.IGNORE_CASE)
           .matchEntire(item)?.let { found[it.groupValues[1].lowercase()] = it.groupValues[2] }
       }
-      return DIGESTS.firstOrNull { found.containsKey(it) }?.let { it to found[it]!! }
+      DIGESTS.firstOrNull { found.containsKey(it) && !DIGEST_VALUE.matches(found[it]!!) }
+        ?.let { return it to null }
+      return DIGESTS.firstOrNull { found.containsKey(it) }
+        ?.let { it to found[it]!!.let { v -> v.substring(1, v.length - 1) } }
     }
 
-    private fun essence(type: Any?): String =
-      (type?.toString() ?: "").split(";", limit = 2)[0].trim().lowercase()
+    // A stream's read failure, once coded, is the SDK's error with its prefix.
+    private fun reported(call: BinaryDelegate.Call, chunks: InputStream): InputStream {
+      val prefix = "ProjectNameSDK: " + call.op + ": "
+      return object : InputStream() {
+        override fun read(): Int {
+          val one = ByteArray(1)
+          val n = read(one, 0, 1)
+          return if (n < 0) -1 else one[0].toInt() and 0xff
+        }
 
-    // A declared type, or a `type/*` or `*/*` pattern, that the answered one is.
-    private fun declaredType(point: Map<String, Any?>?, answered: String): Boolean {
-      val res = point?.get("response") as? Map<String, Any?>
-      val declared = mutableListOf(essence(res?.get("media")))
-      (res?.get("alternatives") as? List<*>)?.forEach {
-        declared.add(essence((it as? Map<String, Any?>)?.get("media")))
-      }
-      return answered.isNotEmpty() && declared.any { media ->
-        media.isNotEmpty() && (media == answered || "*/*" == media ||
-          (media.endsWith("/*") && answered.startsWith(media.dropLast(1))))
+        override fun read(buf: ByteArray, off: Int, len: Int): Int {
+          try {
+            return chunks.read(buf, off, len)
+          } catch (e: SdkError) {
+            if (!e.msg.startsWith(prefix)) e.msg = prefix + e.msg
+            throw e
+          }
+        }
+
+        override fun close() = chunks.close()
       }
     }
 
@@ -717,7 +797,9 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
     private fun validRange(given: Any?): Boolean {
       val range = given as? Map<String, Any?> ?: return false
       return (whole(range["last"], 1) && range["start"] == null && range["length"] == null) ||
-        (whole(range["start"], 0) && whole(range["length"], 1) && range["last"] == null)
+        (whole(range["start"], 0) && whole(range["length"], 1) && range["last"] == null &&
+          (range["start"] as Number).toDouble() <=
+          9007199254740991.0 - (range["length"] as Number).toDouble() + 1)
     }
   }
 }

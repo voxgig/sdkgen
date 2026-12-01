@@ -96,7 +96,13 @@ object HandleCodec {
     }
 
     // What the server said of the last completed transfer of this slot.
-    fun info(): Map<String, Any?>? = feature(null)?.info(this.entity, this.slot)
+    fun info(): Map<String, Any?>? {
+      if (this.def == null) {
+        throw error("binary_slot_unknown", "Entity \"" + this.entity.name +
+          "\" has no binary slot \"" + this.slot + "\".")
+      }
+      return feature(null)?.info(this.entity, this.slot)
+    }
 
     private fun feature(what: String?): BinaryDelegate? {
       val feature = this.entctx?.client?.binaryFeature

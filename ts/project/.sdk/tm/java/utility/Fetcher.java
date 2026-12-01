@@ -251,21 +251,61 @@ public final class Fetcher {
   // where a body would go to another origin, the 3xx is the answer.
   static Map<String, Object> followRedirects(Context ctx, String fullurl,
       Map<String, Object> fetchdef) {
-    // "manual" (set by the station feature's middleware under a hosts
-    // policy) is answered by the 3xx, like any other response.
-    boolean manual = "manual".equals(fetchdef.get("redirect"));
     boolean raw = ctx != null && "raw".equals(
         Struct.getprop(Struct.getprop(ctx.point, "response"), "kind"));
     String[] trust = tlsTrust(ctx);
+    return (Map<String, Object>) followRedirects(ctx, fullurl, fetchdef,
+        (url, def) -> defaultHttpFetch(url, def, trust, raw));
+  }
+
+  private static final List<Integer> FILE_REDIRECT = List.of(301, 302, 307, 308);
+
+  // The hop loop around any fetch. A file transfer, or a request that
+  // carries a file, is held to the hop rule; a supplied fetch is asked not to
+  // follow, and an answer it followed itself is refused.
+  static Object followRedirects(Context ctx, String fullurl, Map<String, Object> fetchdef,
+      BiFunction<String, Map<String, Object>, Object> once) {
+    // "manual" (set by the station feature's middleware under a hosts
+    // policy) is answered by the 3xx, like any other response.
+    boolean manual = "manual".equals(fetchdef.get("redirect"));
     String url = fullurl;
     Map<String, Object> def = fetchdef;
 
     for (int hops = 0; ; hops++) {
-      Map<String, Object> res = defaultHttpFetch(url, def, trust, raw);
-      Object location = Struct.getprop(res.get("headers"), "location", null);
-      if (manual || !(location instanceof String)
-          || !REDIRECT_STATUS.contains(res.get("status")) || REDIRECT_MAX <= hops) {
+      boolean governed = Transfer.governed(ctx, def);
+      Map<String, Object> asked = def;
+      if (governed && !manual) {
+        asked = new LinkedHashMap<>(def);
+        asked.put("redirect", "manual");
+      }
+      Object res = once.apply(url, asked);
+      Object status = Struct.getprop(res, "status", null);
+
+      // A fetch that followed a redirect itself took the hop out of the rule.
+      Object landed = Struct.getprop(res, "url", null);
+      if (governed && (Boolean.TRUE.equals(Struct.getprop(res, "redirected", null))
+          || (landed instanceof String && !((String) landed).isEmpty()
+              && !sameOrigin((String) landed, url)))) {
+        release(res);
+        throw Transfer.redirectRefused(ctx, statusOf(status),
+            "the transport followed a redirect itself");
+      }
+      if (manual) {
         return res;
+      }
+
+      // A request that carries a file never resolves on a redirect it leaves.
+      boolean filed = Transfer.transferOf(ctx, def) == null && Transfer.carriesFile(ctx)
+          && FILE_REDIRECT.contains(status);
+      Object location = Struct.getprop(Struct.getprop(res, "headers", null), "location", null);
+      if (!(location instanceof String) || !REDIRECT_STATUS.contains(status)
+          || REDIRECT_MAX <= hops) {
+        if (!filed) {
+          return res;
+        }
+        release(res);
+        throw Transfer.redirectRefused(ctx, statusOf(status), !(location instanceof String)
+            ? "it names no location" : "it is past the redirect limit");
       }
 
       URI from;
@@ -273,18 +313,23 @@ public final class Fetcher {
       try {
         from = URI.create(url);
         next = resolveLocation(from, (String) location);
+        if (next.getScheme() == null) {
+          throw new IllegalArgumentException("no scheme");
+        }
       }
       catch (RuntimeException e) {
-        return res;
+        if (!filed) {
+          return res;
+        }
+        release(res);
+        throw Transfer.redirectRefused(ctx, statusOf(status), "its location is not a URL");
       }
 
-      // A file transfer decides each hop for itself.
       Map<String, Object> transfer = Transfer.transferOf(ctx, def);
-      if (transfer == null) {
+      if (transfer == null && !Transfer.carriesFile(ctx)) {
         // As the JDK client follows: to the same scheme, or up to https.
         String scheme = next.getScheme();
-        if (scheme == null
-            || !(scheme.equalsIgnoreCase(from.getScheme()) || "https".equalsIgnoreCase(scheme))) {
+        if (!(scheme.equalsIgnoreCase(from.getScheme()) || "https".equalsIgnoreCase(scheme))) {
           return res;
         }
       }
@@ -294,12 +339,21 @@ public final class Fetcher {
       Object given = def.get("method");
       String method = given instanceof String && !"".equals(given)
           ? ((String) given).toUpperCase(Locale.ROOT) : "GET";
-      int status = (Integer) res.get("status");
-      boolean toget = 303 == status
-          || ("POST".equals(method) && 307 != status && 308 != status);
+      int code = statusOf(status);
+      boolean toget = 303 == code || ("POST".equals(method) && 307 != code && 308 != code);
       boolean cross = next.getHost() == null || !originOf(next).equals(originOf(from));
       Object body = toget ? null : def.get("body");
 
+      if (toget && 303 != code && Transfer.carriesFile(ctx)) {
+        release(res);
+        throw Transfer.redirectRefused(ctx, code,
+            "it would send the request again without its file");
+      }
+
+      // A file transfer, or a body that carries a file, decides each hop for itself.
+      if (transfer == null && body != null && Transfer.carriesFile(ctx)) {
+        transfer = Map.of("direction", "write");
+      }
       if (transfer != null) {
         if (cross && next.getHost() != null) {
           Transfer.registerCapability(ctx, next);
@@ -310,7 +364,8 @@ public final class Fetcher {
           why = "its body, a stream, cannot be sent again";
         }
         if (why != null) {
-          throw Transfer.redirectRefused(ctx, status, why);
+          release(res);
+          throw Transfer.redirectRefused(ctx, code, why);
         }
         body = resent[0];
       }
@@ -340,8 +395,37 @@ public final class Fetcher {
         nextdef.put("body", body);
       }
 
+      release(res);
       url = next.toString();
       def = nextdef;
+    }
+  }
+
+  private static int statusOf(Object status) {
+    return status instanceof Number ? ((Number) status).intValue() : -1;
+  }
+
+  private static boolean sameOrigin(String a, String b) {
+    try {
+      return originOf(URI.create(a)).equals(originOf(URI.create(b)));
+    }
+    catch (RuntimeException e) {
+      return false;
+    }
+  }
+
+  // A hop's answer, followed or refused, lets its body go.
+  private static void release(Object res) {
+    for (String key : List.of("stream", "body")) {
+      Object body = Struct.getprop(res, key, null);
+      if (body instanceof java.io.Closeable) {
+        try {
+          ((java.io.Closeable) body).close();
+        }
+        catch (IOException e) {
+          // Nothing more is read from it either way.
+        }
+      }
     }
   }
 
@@ -459,13 +543,23 @@ public final class Fetcher {
         out.put("body", decodedStream(stream, encoding));
         return out;
       }
+      // An error answer to a file point is read to a bound; the rest is let go.
+      byte[] head;
       try (InputStream in = stream) {
-        bodyText = new String(decodeBody(in.readAllBytes(), encoding),
-            charsetOf(String.valueOf(headers.getOrDefault("content-type", ""))));
+        head = in.readNBytes(ResultBody.ERROR_BODY_MAX);
       }
       catch (IOException e) {
         throw new UncheckedIOException(e);
       }
+      byte[] decoded;
+      try {
+        decoded = decodeBody(head, encoding);
+      }
+      catch (IOException | RuntimeException e) {
+        decoded = head;
+      }
+      bodyText = new String(decoded,
+          charsetOf(String.valueOf(headers.getOrDefault("content-type", ""))));
     }
     else {
       bodyText = resp.body() == null ? "" : (String) resp.body();
@@ -637,6 +731,13 @@ public final class Fetcher {
     if (system == null) {
       return followRedirects(ctx, fullurl, fetchdef);
     }
-    return ((BiFunction<String, Map<String, Object>, Object>) system).apply(fullurl, fetchdef);
+    BiFunction<String, Map<String, Object>, Object> supplied =
+        (BiFunction<String, Map<String, Object>, Object>) system;
+    // A supplied fetch decides redirects for itself, unless the request is
+    // a file transfer or carries a file: then the hop rule holds around it.
+    if (!Transfer.governed(ctx, fetchdef)) {
+      return supplied.apply(fullurl, fetchdef);
+    }
+    return followRedirects(ctx, fullurl, fetchdef, supplied);
   }
 }

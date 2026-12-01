@@ -195,22 +195,57 @@ private fun isCredential(ctx: Context?, name: String, value: Any?): Boolean {
 internal fun followRedirects(
   ctx: Context?, fullurl: String, fetchdef: MutableMap<String, Any?>,
 ): MutableMap<String, Any?> {
+  val raw = "raw" == Struct.getprop(Struct.getprop(ctx?.point, "response", null), "kind", null)
+  val trust = tlsTrust(ctx)
+  @Suppress("UNCHECKED_CAST")
+  return followRedirects(ctx, fullurl, fetchdef) { url, def -> fetchOnce(url, def, trust, raw) }
+    as MutableMap<String, Any?>
+}
+
+private val FILE_REDIRECT = listOf(301, 302, 307, 308)
+
+// The hop loop around any fetch. A file transfer, or a request that
+// carries a file, is held to the hop rule; a supplied fetch is asked not to
+// follow, and an answer it followed itself is refused.
+internal fun followRedirects(
+  ctx: Context?, fullurl: String, fetchdef: MutableMap<String, Any?>,
+  once: (String, MutableMap<String, Any?>) -> Any?,
+): Any? {
   // "manual" (set by the station feature's middleware under a hosts
   // policy) is answered by the 3xx, like any other response.
   val manual = "manual" == fetchdef["redirect"]
-  val raw = "raw" == Struct.getprop(Struct.getprop(ctx?.point, "response", null), "kind", null)
-  val trust = tlsTrust(ctx)
   var url = fullurl
   var def = fetchdef
 
   var hops = 0
   while (true) {
-    val res = fetchOnce(url, def, trust, raw)
-    val location = (res["headers"] as? Map<*, *>)?.get("location")
-    val status = res["status"] as? Int
-    if (manual || location !is String || status == null ||
-      !REDIRECT_STATUS.contains(status) || REDIRECT_MAX <= hops) {
+    val governed = Transfer.governed(ctx, def)
+    val asked = if (governed && !manual) LinkedHashMap(def).also { it["redirect"] = "manual" } else def
+    val res = once(url, asked)
+    val status = statusOf(Struct.getprop(res, "status", null))
+
+    // A fetch that followed a redirect itself took the hop out of the rule.
+    val landed = Struct.getprop(res, "url", null)
+    if (governed && (true == Struct.getprop(res, "redirected", null) ||
+        (landed is String && landed.isNotEmpty() && !sameOrigin(landed, url)))) {
+      release(res)
+      throw Transfer.redirectRefused(ctx, status, "the transport followed a redirect itself")
+    }
+    if (manual) {
       return res
+    }
+
+    // A request that carries a file never resolves on a redirect it leaves.
+    val filed = Transfer.transferOf(ctx, def) == null && Transfer.carriesFile(ctx) &&
+      FILE_REDIRECT.contains(status)
+    val location = Struct.getprop(Struct.getprop(res, "headers", null), "location", null)
+    if (location !is String || !REDIRECT_STATUS.contains(status) || REDIRECT_MAX <= hops) {
+      if (!filed) {
+        return res
+      }
+      release(res)
+      throw Transfer.redirectRefused(ctx, status, if (location !is String) "it names no location"
+      else "it is past the redirect limit")
     }
 
     val from: URI
@@ -218,17 +253,20 @@ internal fun followRedirects(
     try {
       from = URI.create(url)
       next = resolveLocation(from, location)
+      if (next.scheme == null) throw IllegalArgumentException("no scheme")
     } catch (e: RuntimeException) {
-      return res
+      if (!filed) {
+        return res
+      }
+      release(res)
+      throw Transfer.redirectRefused(ctx, status, "its location is not a URL")
     }
 
-    // A file transfer decides each hop for itself.
-    val transfer = Transfer.transferOf(ctx, def)
-    if (transfer == null) {
+    var transfer = Transfer.transferOf(ctx, def)
+    if (transfer == null && !Transfer.carriesFile(ctx)) {
       // As the JDK client follows: to the same scheme, or up to https.
       val scheme = next.scheme
-      if (scheme == null ||
-        !(scheme.equals(from.scheme, ignoreCase = true) || "https".equals(scheme, ignoreCase = true))) {
+      if (!(scheme.equals(from.scheme, ignoreCase = true) || "https".equals(scheme, ignoreCase = true))) {
         return res
       }
     }
@@ -241,6 +279,15 @@ internal fun followRedirects(
     val cross = next.host == null || originOf(next) != originOf(from)
     var body = if (toget) null else def["body"]
 
+    if (toget && 303 != status && Transfer.carriesFile(ctx)) {
+      release(res)
+      throw Transfer.redirectRefused(ctx, status, "it would send the request again without its file")
+    }
+
+    // A file transfer, or a body that carries a file, decides each hop for itself.
+    if (transfer == null && body != null && Transfer.carriesFile(ctx)) {
+      transfer = mutableMapOf<String, Any?>("direction" to "write")
+    }
     if (transfer != null) {
       if (cross && next.host != null) {
         Transfer.registerCapability(ctx, next)
@@ -251,6 +298,7 @@ internal fun followRedirects(
         why = "its body, a stream, cannot be sent again"
       }
       if (why != null) {
+        release(res)
         throw Transfer.redirectRefused(ctx, status, why)
       }
       body = resent!![0]
@@ -282,9 +330,32 @@ internal fun followRedirects(
       nextdef["body"] = body
     }
 
+    release(res)
     url = next.toString()
     def = nextdef
     hops++
+  }
+}
+
+private fun statusOf(status: Any?): Int = (status as? Number)?.toInt() ?: -1
+
+private fun sameOrigin(a: String, b: String): Boolean = try {
+  originOf(URI.create(a)) == originOf(URI.create(b))
+} catch (e: RuntimeException) {
+  false
+}
+
+// A hop's answer, followed or refused, lets its body go.
+private fun release(res: Any?) {
+  for (key in listOf("stream", "body")) {
+    val body = Struct.getprop(res, key, null)
+    if (body is java.io.Closeable) {
+      try {
+        body.close()
+      } catch (e: IOException) {
+        // Nothing more is read from it either way.
+      }
+    }
   }
 }
 
@@ -401,10 +472,14 @@ private fun fetchOnce(
       out["body"] = decodedStream(stream, encoding)
       return out
     }
-    bodyText = stream.use {
-      String(decodeBody(it.readAllBytes(), encoding),
-        charsetOf(headers["content-type"] as? String ?: ""))
+    // An error answer to a file point is read to a bound; the rest is let go.
+    val head = stream.use { it.readNBytes(ERROR_BODY_MAX) }
+    val decoded = try {
+      decodeBody(head, encoding)
+    } catch (e: Exception) {
+      head
     }
+    bodyText = String(decoded, charsetOf(headers["content-type"] as? String ?: ""))
   } else {
     bodyText = resp.body() as String? ?: ""
   }
@@ -549,6 +624,11 @@ fun fetcher(ctx: Context, fullurl: String, fetchdef: MutableMap<String, Any?>): 
   return res
 }
 
+// A supplied fetch decides redirects for itself, unless the request is a
+// file transfer or carries a file: then the hop rule holds around it.
 private fun send(ctx: Context, system: BiFunction<String, MutableMap<String, Any?>, Any?>?,
-  fullurl: String, fetchdef: MutableMap<String, Any?>): Any? =
-  if (system != null) system.apply(fullurl, fetchdef) else followRedirects(ctx, fullurl, fetchdef)
+  fullurl: String, fetchdef: MutableMap<String, Any?>): Any? = when {
+  system == null -> followRedirects(ctx, fullurl, fetchdef)
+  !Transfer.governed(ctx, fetchdef) -> system.apply(fullurl, fetchdef)
+  else -> followRedirects(ctx, fullurl, fetchdef) { url, def -> system.apply(url, def) }
+}

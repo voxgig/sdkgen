@@ -128,6 +128,20 @@ public final class StreamPlugin implements BinaryFeature.Streams {
       return this.spent;
     }
 
+    // The caller's stream is closed when its request ends, read or not.
+    @Override
+    public void release() {
+      Object given = this.stream;
+      if (given instanceof AutoCloseable) {
+        try {
+          ((AutoCloseable) given).close();
+        }
+        catch (Exception err) {
+          // Released as far as it can be.
+        }
+      }
+    }
+
     @Override
     public InputStream open(Context ctx) {
       if (this.spent) {
@@ -152,7 +166,18 @@ public final class StreamPlugin implements BinaryFeature.Streams {
 
         @Override
         public int read(byte[] buf, int off, int len) throws IOException {
-          int n = in.read(buf, off, len);
+          int n;
+          try {
+            n = in.read(buf, off, len);
+          }
+          catch (JAVAPACKAGE.core.SdkError err) {
+            throw err;
+          }
+          catch (IOException | RuntimeException err) {
+            // The caller's own text is not repeated, nor kept as a printed cause.
+            throw ctx.makeError("binary_source_refused", "The stream source failed while it was "
+                + "sent (" + err.getClass().getSimpleName() + ").");
+          }
           if (n < 0) {
             if (0 <= declared && this.count != declared) {
               throw ctx.makeError("binary_source_refused", "A stream source gave " + this.count

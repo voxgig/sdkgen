@@ -141,7 +141,7 @@ class TransferTest {
             repeat(8) {
               os.write('x'.code)
               os.flush()
-              Thread.sleep(25)
+              Thread.sleep(80)
             }
           }
         }
@@ -570,7 +570,7 @@ class TransferTest {
 
   @Test
   fun aTrickleThatKeepsMovingPasses() {
-    val client = client(map("idle", 400))
+    val client = client(map("idle", 600))
     val res = fetch(ctx(client, true), "$limitbase/trickle", fetchdef("GET", null, "read"))
     assertEquals("xxxxxxxx", String(read(res["body"]), Charsets.UTF_8))
   }
@@ -580,7 +580,7 @@ class TransferTest {
   @Test
   fun theTimeoutFeatureLeavesATransferToItsLimits() {
     val client = ProjectNameSDK(map("base", apibase, "feature", map(
-      "timeout", map("active", true, "ms", 50), "binary", map("idle", 400))))
+      "timeout", map("active", true, "ms", 50), "binary", map("idle", 600))))
     Assumptions.assumeTrue(client.features.any { "timeout" == it.name },
       "the timeout feature is not in this SDK")
     val res = fetch(ctx(client, true), "$limitbase/trickle", fetchdef("GET", null, "read"))
@@ -590,7 +590,7 @@ class TransferTest {
     assertEquals("xxxxxxxx", String(read(late["body"]), Charsets.UTF_8))
 
     val stalled = fetch(ctx(client, true), "$limitbase/stall-body", fetchdef("GET", null, "read"))
-    timesOut("idle", 400) { read(stalled["body"]) }
+    timesOut("idle", 600) { read(stalled["body"]) }
 
     val plain = try {
       fetch(ctx(client, false), "$limitbase/silent", fetchdef("GET", null, null))

@@ -72,6 +72,7 @@ fun makeRequest(ctx: Context): Response {
   // A source that failed while the transport read it says why; the
   // transport's own report names only itself.
   val failure = (spec.body as? BodyPlan)?.failure
+  (spec.body as? BodyPlan)?.release()
   if (failure != null && response.err != null) {
     response.err = failure
   }

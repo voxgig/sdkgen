@@ -109,10 +109,18 @@ public final class Transfer {
   }
 
   // The bytes a transfer moved, for a record of it; never the bytes themselves.
+  // A stream handed to the caller is recorded as handed over, with no count.
   public static Map<String, Object> moved(Context ctx) {
     Map<String, Object> transfer = transferOf(ctx, null);
     if (transfer == null) {
       return null;
+    }
+    if (Boolean.TRUE.equals(transfer.get("streamed"))) {
+      Map<String, Object> out = new LinkedHashMap<>();
+      out.put("slot", String.valueOf(transfer.getOrDefault("slot", "")));
+      out.put("direction", String.valueOf(transfer.getOrDefault("direction", "")));
+      out.put("streamed", true);
+      return out;
     }
     Object count = transfer.get("count");
     long bytes;
@@ -131,6 +139,171 @@ public final class Transfer {
     out.put("direction", String.valueOf(transfer.getOrDefault("direction", "")));
     out.put("bytes", bytes);
     return out;
+  }
+
+
+  /** Digits that do not fit a safe integer, from {@link #headerInteger}. */
+  public static final long UNFIT = -2;
+
+  private static final long SAFE = 9007199254740991L;
+
+  // A numeric header: its value; -1 when absent or not all digits; UNFIT
+  // when its digits do not fit a safe integer.
+  public static long headerInteger(Object headers, String name) {
+    String text = JAVAPACKAGE.core.Response.headerValue(headers, name).trim();
+    if (!text.matches("\\d+")) {
+      return -1;
+    }
+    String digits = text.replaceFirst("^0+(?=.)", "");
+    if (16 < digits.length() || SAFE < Long.parseLong(digits)) {
+      return UNFIT;
+    }
+    return Long.parseLong(digits);
+  }
+
+  // `bytes <first>-<last>/<total or *>`, digits only and within a safe
+  // integer, first <= last < total: { first, last, total or -1 }, else null.
+  public static long[] contentRange(Object header) {
+    java.util.regex.Matcher m = java.util.regex.Pattern.compile("^bytes (\\d+)-(\\d+)/(\\d+|\\*)$")
+        .matcher(String.valueOf(header == null ? "" : header).trim());
+    if (!m.matches()) {
+      return null;
+    }
+    long first = safeDigits(m.group(1));
+    long last = safeDigits(m.group(2));
+    long total = "*".equals(m.group(3)) ? -1 : safeDigits(m.group(3));
+    if (first < 0 || last < 0 || last < first || total == UNFIT || (0 <= total && total <= last)) {
+      return null;
+    }
+    return new long[] {first, last, total};
+  }
+
+  private static long safeDigits(String digits) {
+    String trimmed = digits.replaceFirst("^0+(?=.)", "");
+    return 16 < trimmed.length() || SAFE < Long.parseLong(trimmed) ? UNFIT
+        : Long.parseLong(trimmed);
+  }
+
+  // A 206's range is the one asked for: { start, length } from its start to
+  // its end, or the file's end; { last } the file's last bytes, all of them.
+  public static boolean rangeAnswered(Map<String, Object> asked, long[] answered) {
+    if (asked == null || answered == null) {
+      return false;
+    }
+    long first = answered[0];
+    long last = answered[1];
+    long total = answered[2];
+    if (asked.get("last") != null) {
+      long n = ((Number) asked.get("last")).longValue();
+      return 0 <= total && last == total - 1 && first == Math.max(0, total - n);
+    }
+    long start = ((Number) asked.get("start")).longValue();
+    long end = start + ((Number) asked.get("length")).longValue() - 1;
+    return first == start && last == (total < 0 ? end : Math.min(end, total - 1));
+  }
+
+  // A failure while a body was read, as the SDK's own: one it already coded
+  // stands; anything else is a truncated transfer. A cause is printed with
+  // every stack trace, and a platform message can hold a path, so none is kept.
+  public static RuntimeException bodyFailure(Context ctx, Throwable err, long count, Long total) {
+    if (err instanceof SdkError) {
+      String code = ((SdkError) err).code;
+      if (code != null && (code.startsWith("binary_") || "timeout".equals(code)
+          || "request_aborted".equals(code))) {
+        return (SdkError) err;
+      }
+    }
+    return ctx.makeError("binary_truncated", "The transfer stopped after " + count
+        + (total == null ? "" : " of " + total) + " bytes.");
+  }
+
+  public static String essence(Object type) {
+    return String.valueOf(type == null ? "" : type).split(";", 2)[0].trim()
+        .toLowerCase(Locale.ROOT);
+  }
+
+  // The codings an answer lists, "" where it lists none but identity.
+  public static String contentCoding(Object headers) {
+    List<String> out = new ArrayList<>();
+    for (String coding : JAVAPACKAGE.core.Response.headerValue(headers, "content-encoding")
+        .split(",")) {
+      String c = coding.trim().toLowerCase(Locale.ROOT);
+      if (!c.isEmpty() && !"identity".equals(c)) {
+        out.add(c);
+      }
+    }
+    return String.join(", ", out);
+  }
+
+  // A declared type, or a `type/*` or `*/*` pattern, that the answered one is.
+  public static boolean declaredType(Map<String, Object> point, String answered) {
+    Object res = point == null ? null : point.get("response");
+    List<String> declared = new ArrayList<>();
+    if (res instanceof Map) {
+      declared.add(essence(((Map<String, Object>) res).get("media")));
+      Object alts = ((Map<String, Object>) res).get("alternatives");
+      if (alts instanceof List) {
+        for (Object alt : (List<Object>) alts) {
+          if (alt instanceof Map) {
+            declared.add(essence(((Map<String, Object>) alt).get("media")));
+          }
+        }
+      }
+    }
+    if (answered.isEmpty()) {
+      return false;
+    }
+    for (String media : declared) {
+      if (!media.isEmpty() && (media.equals(answered) || "*/*".equals(media)
+          || (media.endsWith("/*") && answered.startsWith(media.substring(0, media.length() - 1))))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // What a file answer must be before a byte of it is taken: uncoded where
+  // identity holds, and of a type the operation declares. Its essence.
+  public static String answeredFile(Context ctx, Object headers, boolean identity) {
+    String coding = contentCoding(headers);
+    if (!coding.isEmpty() && identity) {
+      throw ctx.makeError("binary_type_unexpected", "The server answered a file compressed ("
+          + "content-encoding " + coding + "), which a file transfer never decodes.");
+    }
+    String type = essence(JAVAPACKAGE.core.Response.headerValue(headers, "content-type"));
+    if (!declaredType(ctx.point, type)) {
+      Object res = ctx.point == null ? null : ctx.point.get("response");
+      throw ctx.makeError("binary_type_unexpected", "The server answered "
+          + (type.isEmpty() ? "no media type" : type) + " where the operation declares "
+          + essence(res instanceof Map ? ((Map<String, Object>) res).get("media") : null) + ".");
+    }
+    return type;
+  }
+
+  // A body's count against its declared length: past it as it arrives, short
+  // of it at the end.
+  public static SdkError lengthFailure(Context ctx, long count, Long length, boolean ended) {
+    if (length == null) {
+      return null;
+    }
+    if (length < count) {
+      return ctx.makeError("binary_truncated", "The server sent more than the " + length
+          + " bytes it declared.");
+    }
+    if (ended && count != length) {
+      return ctx.makeError("binary_truncated", "The server sent " + count + " of the " + length
+          + " bytes it declared.");
+    }
+    return null;
+  }
+
+  // A transfer, or a request whose body was built from a binary source.
+  public static boolean governed(Context ctx, Map<String, Object> fetchdef) {
+    return transferOf(ctx, fetchdef) != null || carriesFile(ctx);
+  }
+
+  public static boolean carriesFile(Context ctx) {
+    return ctx != null && ctx.sources != null && !ctx.sources.isEmpty();
   }
 
   // A capability URL on another origin is a secret from the moment it is
@@ -408,7 +581,8 @@ public final class Transfer {
     }
 
     // The send returned or threw: the expiry, if one came, with the
-    // interrupt it raised cleared.
+    // interrupt it raised cleared. From the headers on, the idle limit runs
+    // only while a read waits on the network.
     synchronized SdkError sent() {
       this.sender = null;
       if (this.expired != null) {
@@ -416,8 +590,15 @@ public final class Transfer {
         stop();
         return this.expired;
       }
-      moved();
+      disarm();
       return null;
+    }
+
+    private synchronized void disarm() {
+      if (this.timer != null) {
+        this.timer.cancel(false);
+        this.timer = null;
+      }
     }
 
     synchronized void stop() {
@@ -482,11 +663,13 @@ public final class Transfer {
             throw clock.expired;
           }
           clock.holdReader(Thread.currentThread());
+          clock.moved();
           int n;
           try {
             n = source.read(buf, off, len);
           }
           catch (IOException err) {
+            clock.disarm();
             clock.holdReader(null);
             if (clock.expired != null) {
               Thread.interrupted();
@@ -494,6 +677,7 @@ public final class Transfer {
             }
             throw err;
           }
+          clock.disarm();
           clock.holdReader(null);
           if (clock.expired != null) {
             Thread.interrupted();
@@ -501,9 +685,6 @@ public final class Transfer {
           }
           if (n < 0) {
             clock.stop();
-          }
-          else if (0 < n) {
-            clock.moved();
           }
           return n;
         }

@@ -775,4 +775,98 @@ class CodecTest {
     }
     assertTrue(calls.isEmpty(), "a refused call ran an operation")
   }
+
+  // The core read, without the binary feature, holds a file to the feature's
+  // rules: the bytes as stored, a declared type, the whole declared length.
+  private fun coreHandle(sent: MutableList<Map<String, Any?>>, status: Int,
+    headers: Map<String, Any?>, body: Any?): Any {
+    var read: Map<String, Any?>? = null
+    var accessor: String? = null
+    val entities = config()["entity"] as Map<String, Any?>
+    for ((name, _) in accessors()) {
+      val ops = (entities[name] as Map<String, Any?>)["op"] as? Map<String, Any?> ?: mapOf()
+      for (p in (ops["load"] as? Map<String, Any?>)?.get("points") as? List<*> ?: listOf<Any?>()) {
+        val point = p as Map<String, Any?>
+        val rs = point["response"] as? Map<String, Any?>
+        if (read == null && "raw" == rs?.get("kind") && true == rs["binary"]) {
+          read = point
+          accessor = name
+        }
+      }
+    }
+    Assumptions.assumeTrue(read != null, "this SDK has no binary read")
+    val fetch = java.util.function.BiFunction<String, MutableMap<String, Any?>, Any?> { _, def ->
+      sent.add(def["headers"] as Map<String, Any?>)
+      linkedMapOf<String, Any?>("status" to status, "statusText" to "OK", "headers" to headers,
+        "body" to body)
+    }
+    val client = ProjectNameSDK(linkedMapOf<String, Any?>("base" to "http://api.test",
+      "system" to linkedMapOf<String, Any?>("fetch" to fetch)))
+    val ent = accessors()[accessor]!!.invoke(client, *arrayOf<Any?>(null)) as SdkEntity
+    ent.data(params(read!!))
+    ent.match(params(read!!))
+    return handle(ent, action(read!!))
+  }
+
+  private fun coreBytes(handle: Any): ByteArray =
+    call(handle, "bytes", arrayOf(Map::class.java, Map::class.java), null, null) as ByteArray
+
+  private fun coreRefusal(handle: Any): SdkError {
+    try {
+      coreBytes(handle)
+    } catch (err: SdkError) {
+      return err
+    }
+    throw AssertionError("expected a refusal")
+  }
+
+  @Test
+  fun coreReadRefusesACodedAnswerAnotherTypeAndAShortBody() {
+    val file = ("CORE-" + "c".repeat(95)).toByteArray(Charsets.UTF_8)
+    assertNotNull(coreHandle(mutableListOf(), 200, mapOf(), file))
+    var media: String? = null
+    for (e in (config()["entity"] as Map<String, Any?>).values) {
+      val loads = ((e as Map<String, Any?>)["op"] as? Map<String, Any?>)?.get("load") as? Map<String, Any?>
+      for (p in loads?.get("points") as? List<*> ?: listOf<Any?>()) {
+        val rs = (p as Map<String, Any?>)["response"] as? Map<String, Any?>
+        if (media == null && true == rs?.get("binary")) media = rs["media"].toString()
+      }
+    }
+    val type = media
+    val length = file.size.toString()
+
+    val sent = mutableListOf<Map<String, Any?>>()
+    val whole = coreHandle(sent, 200, linkedMapOf("content-type" to type, "content-length" to length,
+      "content-encoding" to "identity, IDENTITY"), java.io.ByteArrayInputStream(file))
+    assertArrayEquals(file, coreBytes(whole))
+    assertEquals(listOf<Any?>("identity"),
+      sent[0].filterKeys { "accept-encoding".equals(it, ignoreCase = true) }.values.toList())
+
+    val coded = coreRefusal(coreHandle(mutableListOf(), 200, linkedMapOf("content-type" to type,
+      "content-length" to length, "content-encoding" to "gzip"), java.io.ByteArrayInputStream(file)))
+    assertEquals("binary_type_unexpected", coded.code, coded.message)
+    assertTrue(coded.message.contains("content-encoding gzip"), coded.message)
+
+    val other = coreRefusal(coreHandle(mutableListOf(), 200, linkedMapOf("content-type" to "text/html"),
+      java.io.ByteArrayInputStream("<b>x".toByteArray())))
+    assertEquals("binary_type_unexpected", other.code, other.message)
+
+    val shortOf = coreRefusal(coreHandle(mutableListOf(), 200, linkedMapOf("content-type" to type,
+      "content-length" to "200"), java.io.ByteArrayInputStream(file)))
+    assertEquals("binary_truncated", shortOf.code, shortOf.message)
+    assertTrue(shortOf.message.contains("100 of the 200 bytes"), shortOf.message)
+
+    val broken = object : java.io.InputStream() {
+      private var count = 0
+
+      override fun read(): Int {
+        if (40 <= count) throw java.io.IOException("socket hang up")
+        count++
+        return 'c'.code
+      }
+    }
+    val failed = coreRefusal(coreHandle(mutableListOf(), 200, linkedMapOf("content-type" to type), broken))
+    assertEquals("binary_truncated", failed.code, failed.message)
+    assertFalse(failed.message.contains("socket hang up"), failed.message)
+  }
 }

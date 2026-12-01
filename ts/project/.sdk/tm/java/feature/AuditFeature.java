@@ -100,7 +100,12 @@ public class AuditFeature extends BaseFeature {
     Map<String, Object> moved = JAVAPACKAGE.utility.Transfer.moved(ctx);
     if (moved != null) {
       record.put("slot", moved.get("slot"));
-      record.put("bytes", moved.get("bytes"));
+      if (moved.get("bytes") instanceof Number) {
+        record.put("bytes", moved.get("bytes"));
+      }
+      if (Boolean.TRUE.equals(moved.get("streamed"))) {
+        record.put("streamed", true);
+      }
     }
     if (ctx.result != null) {
       record.put("status", ctx.result.status);

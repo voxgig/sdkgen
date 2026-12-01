@@ -65,10 +65,10 @@ class BinaryTest {
   private class Arrived(val method: String, val url: String, val headers: Map<String, String>,
     val body: ByteArray)
 
-  private class Slot(val entity: String, val accessor: Method, val slot: String, val op: String,
+  internal class Slot(val entity: String, val accessor: Method, val slot: String, val op: String,
     val point: Map<String, Any?>)
 
-  private class Case(val name: String, val run: () -> Unit)
+  internal class Case(val name: String, val run: () -> Unit)
 
   private var server: HttpServer? = null
   private var base = ""
@@ -89,9 +89,9 @@ class BinaryTest {
   // The plugins this SDK was generated with, as the active feature holds them.
   private val plugins: List<String> = (probe.binaryFeature as BinaryFeature).plugins()
 
-  private fun has(plugin: String) = plugins.contains(plugin)
+  internal fun has(plugin: String) = plugins.contains(plugin)
 
-  private fun client(opts: Map<String, Any?> = mapOf(), sdkopts: Map<String, Any?> = mapOf()):
+  internal fun client(opts: Map<String, Any?> = mapOf(), sdkopts: Map<String, Any?> = mapOf()):
     ProjectNameSDK {
     val binary = LinkedHashMap(opts)
     binary["active"] = true
@@ -119,7 +119,7 @@ class BinaryTest {
     return out
   }
 
-  private fun params(point: Map<String, Any?>): MutableMap<String, Any?> {
+  internal fun params(point: Map<String, Any?>): MutableMap<String, Any?> {
     val out = linkedMapOf<String, Any?>()
     for (part in point["parts"] as? List<*> ?: listOf<Any?>()) {
       Regex("^\\{(.+)\\}$").matchEntire(part.toString())?.let { out[it.groupValues[1]] = "p1" }
@@ -131,12 +131,12 @@ class BinaryTest {
     (point["parts"] as? List<*> ?: listOf<Any?>())
       .joinToString("") { "/" + if (it.toString().startsWith("{")) "p1" else it.toString() }
 
-  private fun sub(node: Any?, key: String): Map<String, Any?> =
+  internal fun sub(node: Any?, key: String): Map<String, Any?> =
     (node as? Map<String, Any?>)?.get(key) as? Map<String, Any?> ?: emptyMap()
 
   // The slots: an action's (or the entity's own) raw binary load, its raw
   // binary upload by update, patch or create, and multipart bodies with a file.
-  private fun slots(): Map<String, List<Slot>> {
+  internal fun slots(): Map<String, List<Slot>> {
     val read = mutableListOf<Slot>()
     val write = mutableListOf<Slot>()
     val multipart = mutableListOf<Slot>()
@@ -166,7 +166,7 @@ class BinaryTest {
   }
 
   // A handle, by reflection: an SDK whose model has no slot ships no handle.
-  private inner class H(sdk: ProjectNameSDK, slot: Slot) {
+  internal inner class H(sdk: ProjectNameSDK, slot: Slot) {
     val ent: SdkEntity = slot.accessor.invoke(sdk, *arrayOf<Any?>(null)) as SdkEntity
     val handle: Any
 
@@ -180,8 +180,8 @@ class BinaryTest {
     fun bytes(opts: Map<String, Any?>? = null, ctrl: Map<String, Any?>? = null): ByteArray =
       call(handle, "bytes", arrayOf(Map::class.java, Map::class.java), opts, ctrl) as ByteArray
 
-    fun stream(): InputStream =
-      call(handle, "stream", arrayOf(Map::class.java, Map::class.java), null, null) as InputStream
+    fun stream(opts: Map<String, Any?>? = null, ctrl: Map<String, Any?>? = null): InputStream =
+      call(handle, "stream", arrayOf(Map::class.java, Map::class.java), opts, ctrl) as InputStream
 
     fun pipe(sink: Any?): Any? = call(handle, "pipe",
       arrayOf(Any::class.java, Map::class.java, Map::class.java), sink, null, null)
@@ -200,14 +200,14 @@ class BinaryTest {
     fun info(): Map<String, Any?> = call(handle, "info", arrayOf()) as Map<String, Any?>
   }
 
-  private fun call(target: Any, method: String, types: Array<Class<*>>, vararg args: Any?): Any? =
+  internal fun call(target: Any, method: String, types: Array<Class<*>>, vararg args: Any?): Any? =
     try {
       target.javaClass.getMethod(method, *types).invoke(target, *args)
     } catch (e: InvocationTargetException) {
       throw e.cause ?: e
     }
 
-  private fun refused(run: () -> Unit): SdkError {
+  internal fun refused(run: () -> Unit): SdkError {
     try {
       run()
     } catch (err: SdkError) {
@@ -217,9 +217,9 @@ class BinaryTest {
     throw IllegalStateException()
   }
 
-  private fun num(v: Any?): Long = (v as Number).toLong()
+  internal fun num(v: Any?): Long = (v as Number).toLong()
 
-  private fun sha(alg: String, body: ByteArray): String = alg + "=:" +
+  internal fun sha(alg: String, body: ByteArray): String = alg + "=:" +
     Base64.getEncoder().encodeToString(MessageDigest.getInstance(alg.uppercase()).digest(body)) + ":"
 
   private fun file(url: String): ByteArray = synchronized(files) {
@@ -228,9 +228,27 @@ class BinaryTest {
 
   private fun arrived(): List<Arrived> = synchronized(arrivals) { arrivals.toList() }
 
-  private fun tmpdir(): Path = Files.createTempDirectory("binary-test-")
+  // Every temporary directory a case makes, removed when the suite ends.
+  private val tmpdirs = java.util.Collections.synchronizedList(mutableListOf<Path>())
 
-  private fun listing(dir: Path): List<String> =
+  internal fun tmpdir(): Path = Files.createTempDirectory("binary-test-").also { tmpdirs.add(it) }
+
+  private fun removeTmpdirs() {
+    synchronized(tmpdirs) {
+      for (dir in tmpdirs) {
+        try {
+          Files.walk(dir).use { walk ->
+            for (p in walk.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(p)
+          }
+        } catch (e: Exception) {
+          // Left for the system's own cleanup.
+        }
+      }
+      tmpdirs.clear()
+    }
+  }
+
+  internal fun listing(dir: Path): List<String> =
     Files.list(dir).use { s -> s.map { it.fileName.toString() }.sorted().toList() }
 
   // A transport that answers with the listener's headers and fewer bytes than
@@ -737,7 +755,9 @@ class BinaryTest {
           }
         }
         val err = refused { h.put(sdk.binary.stream(broken)) }
-        assertTrue(err.message.contains("the source broke mid-send"), err.message)
+        assertEquals("binary_source_refused", err.code, err.message)
+        assertFalse((err.message + Struct.jsonify(err.toMap())).contains("the source broke mid-send"),
+          err.message)
         assertFalse(err.message.contains("fetch:"), "the transport's report won: " + err.message)
       }
     } else {
@@ -1108,9 +1128,33 @@ class BinaryTest {
     } else {
       println("binary: ran $ran case(s), $failed failed")
       println("binary: store ran $storeRan case(s), $storeFailed failed")
+      println("binary: hardening ran ${harden.hard[0]} case(s), ${harden.hard[1]} failed")
+      println("binary: transport ran ${harden.wire[0]} case(s), ${harden.wire[1]} failed")
     }
     stalled.countDown()
     server?.stop(0)
+    harden.close()
+    removeTmpdirs()
+  }
+
+  private val harden = BinaryHardening(this)
+
+  @Test
+  fun thisSdkHasASlotToHarden() {
+    skipWithoutSlot()
+    assertFalse(harden.hardening().isEmpty(), "no binary slot was found")
+  }
+
+  @TestFactory
+  fun hardening(): Stream<DynamicTest> {
+    skipWithoutSlot()
+    return harden.counted(harden.hardening(), harden.hard)
+  }
+
+  @TestFactory
+  fun transport(): Stream<DynamicTest> {
+    skipWithoutSlot()
+    return harden.counted(harden.transport(), harden.wire)
   }
 
   @Test

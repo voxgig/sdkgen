@@ -90,6 +90,9 @@ final class MakeRequest {
     // A source that failed while the transport read it says why; the
     // transport's own report names only itself.
     RuntimeException failure = spec.body instanceof BodyPlan ? ((BodyPlan) spec.body).failure : null;
+    if (spec.body instanceof BodyPlan) {
+      ((BodyPlan) spec.body).release();
+    }
     if (failure != null && response.err != null) {
       response.err = failure;
     }

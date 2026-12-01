@@ -35,6 +35,16 @@ private fun pathOf(given: Any?): Path? = when {
 private fun err(ctx: Context?, code: String, msg: String): SdkError =
   ctx?.makeError(code, msg) ?: SdkError(code, msg, null)
 
+// A file's identity across a rename: its key where the platform gives one,
+// else its creation time.
+internal fun identity(stat: BasicFileAttributes): Any = stat.fileKey() ?: stat.creationTime()
+
+// A file system failure as the SDK's own error, named by its class alone:
+// a platform message holds the path, and a cause is printed with every
+// stack trace, so none is kept.
+internal fun failed(ctx: Context?, code: String, what: String, e: Throwable?): SdkError =
+  err(ctx, code, what + " (" + (e?.javaClass?.simpleName ?: "Error") + ").")
+
 /**
  * The binary feature's fs plugin: path sources, and the files save() and
  * saveInto() write. The only code in the SDK that opens a file.
@@ -51,6 +61,14 @@ class FsPlugin : BinaryFeature.Files {
   override fun target(ctx: Context?, path: Any?, opts: Map<String, Any?>?): Any {
     val file = pathOf(path)?.toAbsolutePath()?.normalize()
       ?: throw err(ctx, "binary_path_refused", "save() takes the path of the file to write.")
+    val parent = try {
+      Files.readAttributes(file.parent, BasicFileAttributes::class.java)
+    } catch (e: Exception) {
+      throw failed(ctx, "binary_path_refused", "The destination's directory cannot be used", e)
+    }
+    if (!parent.isDirectory) {
+      throw err(ctx, "binary_path_refused", "The destination's directory is not a directory.")
+    }
     val stat = try {
       Files.readAttributes(file, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
     } catch (e: NoSuchFileException) {
@@ -94,20 +112,10 @@ class FsPlugin : BinaryFeature.Files {
     return file
   }
 
-  // The longest prefix of text within max bytes of UTF-8, whole characters
-  // only: the partial's name is the base plus 23 bytes, within 255.
-  private fun cutUtf8(text: String, max: Int): String {
-    var bytes = 0
-    var end = 0
-    while (end < text.length) {
-      val cp = text.codePointAt(end)
-      val size = String(Character.toChars(cp)).toByteArray(Charsets.UTF_8).size
-      if (max < bytes + size) break
-      bytes += size
-      end += Character.charCount(cp)
-    }
-    return text.substring(0, end)
-  }
+  // The start of every partial of a destination: its base cut so that the
+  // partial's name, 23 bytes longer, stays within 255.
+  internal fun partPrefix(file: Path): String =
+    "." + KOTLINPACKAGE.utility.Sources.cutUtf8(file.fileName.toString(), 232) + "."
 
   // A temporary file beside the destination, owner-only where the file
   // system has POSIX modes and created afresh, moved into place whole or
@@ -115,8 +123,7 @@ class FsPlugin : BinaryFeature.Files {
   override fun sink(ctx: Context?, file: Any, opts: Map<String, Any?>?): BinaryFeature.Sink {
     val target = file as Path
     val tag = ByteArray(8).also { RANDOM.nextBytes(it) }
-    val part = target.resolveSibling("." + cutUtf8(target.fileName.toString(), 232) + "." +
-      HexFormat.of().formatHex(tag) + ".part")
+    val part = target.resolveSibling(partPrefix(target) + HexFormat.of().formatHex(tag) + ".part")
     val overwrite = true == opts?.get("overwrite")
     val options = setOf(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
     val channel = try {
@@ -127,21 +134,32 @@ class FsPlugin : BinaryFeature.Files {
         FileChannel.open(part, options)
       }
     } catch (e: IOException) {
-      throw err(ctx, "binary_path_refused", "The file cannot be created beside its " +
-        "destination (" + e.javaClass.simpleName + ").")
+      throw failed(ctx, "binary_path_refused", "The partial file cannot be created", e)
     }
     val exists = { err(ctx, "binary_exists", "The destination exists; pass overwrite: true to replace it.") }
 
     return object : BinaryFeature.Sink {
       override fun write(buf: ByteArray, off: Int, len: Int) {
         val data = ByteBuffer.wrap(buf, off, len)
-        while (data.hasRemaining()) channel.write(data)
+        try {
+          while (data.hasRemaining()) channel.write(data)
+        } catch (e: IOException) {
+          throw failed(ctx, "binary_path_refused", "The download cannot be written", e)
+        }
       }
 
       override fun commit() {
-        channel.force(true)
-        channel.close()
-        place()
+        try {
+          channel.force(true)
+          channel.close()
+        } catch (e: IOException) {
+          throw failed(ctx, "binary_path_refused", "The download cannot be written", e)
+        }
+        try {
+          place()
+        } catch (e: IOException) {
+          throw failed(ctx, "binary_path_refused", "The download cannot be moved into place", e)
+        }
       }
 
       override fun abort() {
@@ -202,6 +220,7 @@ class BinaryPathSource(ctx: Context, given: Any?, opts: Map<String, Any?>?) : Bi
 
   private val path: Path
   private val known: Long
+  private val id: Any
 
   init {
     val path = pathOf(given)
@@ -217,21 +236,42 @@ class BinaryPathSource(ctx: Context, given: Any?, opts: Map<String, Any?>?) : Bi
     }
     this.path = path
     this.known = stat.size()
+    this.id = identity(stat)
   }
 
   override val size: Long get() = this.known
 
   override val replayable: Boolean get() = true
 
+  // The JVM opens a FIFO blocking: the path is checked to be a regular file
+  // just before the open, and the open file after it, by its identity (the
+  // file key, else its creation time) and size. The window between is the
+  // platform's.
   override fun open(ctx: Context?): InputStream {
     val changed = { err(ctx, "binary_source_refused",
       "The file given to binary.path() changed size since it was named.") }
-    val file = try {
-      if (Files.size(this.path) != this.known) throw changed()
-      Files.newInputStream(this.path)
+    val moved = { err(ctx, "binary_source_refused",
+      "The path given to binary.path() is no longer the file it named.") }
+    val channel = try {
+      if (!Files.readAttributes(this.path, BasicFileAttributes::class.java).isRegularFile) throw moved()
+      FileChannel.open(this.path, StandardOpenOption.READ)
     } catch (e: IOException) {
-      throw err(ctx, "binary_source_refused", "The file given to binary.path() cannot be read.")
+      throw failed(ctx, "binary_source_refused", "The file given to binary.path() cannot be opened", e)
     }
+    try {
+      val now = Files.readAttributes(this.path, BasicFileAttributes::class.java)
+      if (!now.isRegularFile || identity(now) != this.id) throw moved()
+      if (channel.size() != this.known) throw changed()
+    } catch (e: Exception) {
+      try {
+        channel.close()
+      } catch (c: IOException) {
+        // Refused either way.
+      }
+      throw e as? SdkError
+        ?: failed(ctx, "binary_source_refused", "The file given to binary.path() cannot be read", e)
+    }
+    val file = java.nio.channels.Channels.newInputStream(channel)
     val expected = this.known
 
     return object : InputStream() {
@@ -245,7 +285,11 @@ class BinaryPathSource(ctx: Context, given: Any?, opts: Map<String, Any?>?) : Bi
 
       override fun read(buf: ByteArray, off: Int, len: Int): Int {
         if (this.left <= 0) return -1
-        val n = file.read(buf, off, minOf(minOf(len, CHUNK).toLong(), this.left).toInt())
+        val n = try {
+          file.read(buf, off, minOf(minOf(len, CHUNK).toLong(), this.left).toInt())
+        } catch (e: IOException) {
+          throw failed(ctx, "binary_source_refused", "The file given to binary.path() cannot be read", e)
+        }
         if (n <= 0) throw changed()
         this.left -= n
         return n
