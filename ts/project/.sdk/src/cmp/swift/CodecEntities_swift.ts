@@ -1,6 +1,6 @@
 import {
   cmp, each, File, Content,
-  codecsUsed, entityClassName, entityCollection, entitySlots,
+  codecsUsed, entityClassName, entityCollection, entitySlots, targetFeatures,
 } from '@voxgig/sdkgen'
 
 import {
@@ -11,16 +11,17 @@ import {
 import { swiftString } from './utility_swift'
 
 
-// The codec suite is a template, and swift cannot find an accessor or a
-// method by name at run time, so the entities it drives and their binary
-// handles are generated beside it, as an extension of its test case. Emitted
-// exactly when the suite ships.
+// The codec and binary suites are templates, and swift cannot find an
+// accessor or a method by name at run time, so the entities they drive and
+// their binary handles are generated beside them. A type of its own, since
+// either suite ships without the other. Emitted when either one does.
 const CodecEntities = cmp(function CodecEntities(props: any) {
   const { model } = props.ctx$
   const { target } = props
 
   const used = codecsUsed(model)
-  if (!Object.values(used).some((u: any) => true === u)) return
+  const binary = null != targetFeatures(model, target).binary
+  if (!binary && !Object.values(used).some((u: any) => true === u)) return
 
   const Name = model.const.Name
   const entityColl = entityCollection(model)
@@ -50,13 +51,24 @@ const CodecEntities = cmp(function CodecEntities(props: any) {
   })
 
   File({ name: 'CodecEntities.' + target.ext }, () => {
-    Content(`// The entities the codec suite drives, and their binary handles; generated per model.
+    Content(`// The entities the codec and binary suites drive, and their binary handles; generated per model.
 
 import Foundation
 
 @testable import ${Name}Sdk
 
-extension CodecTest {
+enum CodecEntities {
+  // An entity's binary handle, whatever the entity's class.
+  struct AnyHandle {
+    let bytes: (VMap?, VMap?) throws -> Data
+    let put: (Any, VMap?, VMap?) throws -> ${Name}EntityBase
+    let stream: (VMap?, VMap?) throws -> BinaryReadStream
+    let pipe: (Any, VMap?, VMap?) throws -> ${Name}EntityBase
+    let save: (String, VMap?, VMap?) throws -> ${Name}EntityBase
+    let saveInto: (String, VMap?, VMap?) throws -> ${Name}EntityBase
+    let info: () -> VMap?
+  }
+
   static let entities: [String: (${Name}SDK) -> ${Name}EntityBase] = ${0 === accessors.length ? '[:]' :
     '[\n' + accessors.join('\n') + '\n  ]'}
 

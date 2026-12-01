@@ -398,7 +398,7 @@ final class BinaryTest: XCTestCase {
     var multipart: [Slot] = []
     let entities = gp(SdkConfig.sharedConfig(), "entity").asMap ?? VMap()
     for ename in sortedKeys(entities) {
-      guard let make = CodecTest.entities[ename] else { continue }
+      guard let make = CodecEntities.entities[ename] else { continue }
       let ops = gp(entities.entries[ename] ?? .noval, "op").asMap ?? VMap()
       for opname in sortedKeys(ops) {
         for pointv in gp(ops.entries[opname] ?? .noval, "points").asList?.items ?? [] {
@@ -455,12 +455,12 @@ final class BinaryTest: XCTestCase {
   }
 
   static func handleOf(_ sdk: ProjectNameSDK, _ slot: Slot) throws
-    -> (ent: ProjectNameEntityBase, h: CodecTest.AnyHandle)
+    -> (ent: ProjectNameEntityBase, h: CodecEntities.AnyHandle)
   {
     let ent = slot.make(sdk)
     _ = ent.data(Value.map(params(slot.point)))
     _ = ent.matchv(Value.map(params(slot.point)))
-    guard let h = CodecTest.handle(ent, slot.name.isEmpty ? nil : slot.name) else {
+    guard let h = CodecEntities.handle(ent, slot.name.isEmpty ? nil : slot.name) else {
       throw Failed(description: "no binary handle for " + slot.entity)
     }
     return (ent: ent, h: h)
@@ -1114,9 +1114,9 @@ final class BinaryTest: XCTestCase {
       seed.entries["digest"] = .string(digest)
     }
     return ProjectNameSDK.testSDK(
-      vm(("entity", .map(vm((slot.entity, .map(vm(("p1", .map(params(slot.point)))))))))),
+      vm(("entity", .map(vm((slot.entity, .map(vm(("p1", .map(params(slot.point))))))))),
         ("binary", .map(vm((slot.entity, .map(vm(("p1", .map(vm((slot.name.isEmpty ? "$body" : slot.name,
-          .map(seed))))))))))))),
+          .map(seed)))))))))))),
       vm(("feature", .map(vm(("binary", .map(vm(("active", .bool(true))))))))))
   }
 

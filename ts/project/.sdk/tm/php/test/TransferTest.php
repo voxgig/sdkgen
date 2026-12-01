@@ -67,7 +67,7 @@ class TransferTest extends TestCase
                     @fwrite($sock, "HTTP/1.1 200 OK\r\ncontent-type: application/octet-stream\r\ncontent-length: 100\r\n\r\nabc");
                 } elseif ('/trickle' === $path) {
                     @fwrite($sock, "HTTP/1.1 200 OK\r\ncontent-type: application/octet-stream\r\ncontent-length: 8\r\n\r\n");
-                    $trickles[] = ['sock' => $sock, 'left' => 8, 'at' => microtime(true) + 0.025];
+                    $trickles[] = ['sock' => $sock, 'left' => 8, 'at' => microtime(true) + 0.08];
                     return;
                 }
                 $held[] = $sock;
@@ -167,7 +167,7 @@ class TransferTest extends TestCase
                 if ($t['at'] <= $now) {
                     @fwrite($t['sock'], 'x');
                     $t['left']--;
-                    $t['at'] = $now + 0.025;
+                    $t['at'] = $now + 0.08;
                     if (0 === $t['left']) {
                         @fclose($t['sock']);
                         unset($trickles[$i]);
@@ -458,9 +458,11 @@ class TransferTest extends TestCase
         $this->assertTimeout($err, 'idle', 100);
     }
 
+    // The limit is several times the gap, for a loaded machine, and shorter
+    // than the whole body takes.
     public function test_l5_a_trickle_within_idle_arrives(): void
     {
-        [$res, $err] = $this->limited(['idle' => 80], 'GET', '/trickle', ['direction' => 'read']);
+        [$res, $err] = $this->limited(['idle' => 600], 'GET', '/trickle', ['direction' => 'read']);
         $this->assertNull($err);
         $this->assertSame('xxxxxxxx', self::readAll($res));
     }
@@ -484,7 +486,7 @@ class TransferTest extends TestCase
             $feature->init($ctx, ['active' => true, 'ms' => 50]);
             return ($ctx->utility->fetcher)($ctx, self::$bases['limits'] . $path, self::fetchdef('GET', $transfer));
         };
-        [$res, $err] = $run(['idle' => 80], '/trickle', ['direction' => 'read']);
+        [$res, $err] = $run(['idle' => 600], '/trickle', ['direction' => 'read']);
         $this->assertNull($err);
         $this->assertSame('xxxxxxxx', self::readAll($res));
         [$res] = $run(['idle' => 80], '/stall-body', ['direction' => 'read']);

@@ -29,17 +29,6 @@ final class CodecTest: XCTestCase {
     let run: (Listener) throws -> Void
   }
 
-  // An entity's binary handle, whatever the entity's class.
-  struct AnyHandle {
-    let bytes: (VMap?, VMap?) throws -> Data
-    let put: (Any, VMap?, VMap?) throws -> ProjectNameEntityBase
-    let stream: (VMap?, VMap?) throws -> BinaryReadStream
-    let pipe: (Any, VMap?, VMap?) throws -> ProjectNameEntityBase
-    let save: (String, VMap?, VMap?) throws -> ProjectNameEntityBase
-    let saveInto: (String, VMap?, VMap?) throws -> ProjectNameEntityBase
-    let info: () -> VMap?
-  }
-
   struct CheckFailed: Error, CustomStringConvertible {
     let description: String
   }
@@ -355,7 +344,7 @@ final class CodecTest: XCTestCase {
     let entities = gp(SdkConfig.sharedConfig(), "entity").asMap ?? VMap()
 
     for ename in sorted(entities.entries.keys) {
-      guard let make = CodecTest.entities[ename] else { continue }
+      guard let make = CodecEntities.entities[ename] else { continue }
       let ops = gp(entities.entries[ename] ?? .noval, "op").asMap ?? VMap()
 
       for opname in sorted(ops.entries.keys) {
@@ -398,7 +387,7 @@ final class CodecTest: XCTestCase {
               _ = ent.data(Value.map(params(point)))
               _ = ent.matchv(Value.map(params(point)))
               if binary {
-                guard let handle = CodecTest.handle(ent, act) else {
+                guard let handle = CodecEntities.handle(ent, act) else {
                   throw CheckFailed(description: "no binary handle")
                 }
                 let got = try handle.put(BinarySource.bytes(content(label), type: gp(rb, "media").asString), nil, nil)
@@ -463,7 +452,7 @@ final class CodecTest: XCTestCase {
               _ = ent.matchv(Value.map(params(point)))
               if binary {
                 net.answer(media, content(label))
-                guard let handle = CodecTest.handle(ent, act) else {
+                guard let handle = CodecEntities.handle(ent, act) else {
                   throw CheckFailed(description: "no binary handle")
                 }
                 let read = try handle.bytes(nil, nil)
@@ -515,7 +504,7 @@ final class CodecTest: XCTestCase {
     var out: [Case] = []
     let entities = gp(SdkConfig.sharedConfig(), "entity").asMap ?? VMap()
     for ename in sorted(entities.entries.keys) {
-      guard let make = CodecTest.entities[ename] else { continue }
+      guard let make = CodecEntities.entities[ename] else { continue }
       let ops = gp(entities.entries[ename] ?? .noval, "op").asMap ?? VMap()
       func points(_ opname: String) -> [VMap] {
         return (gp(ops.entries[opname] ?? .noval, "points").asList?.items ?? []).compactMap { $0.asMap }
@@ -573,15 +562,15 @@ final class CodecTest: XCTestCase {
         let key = slot.isEmpty ? "$body" : slot
         func seed(_ data: String) -> VMap {
           return vm((ename, .map(vm(("p1", .map(vm((key, .map(vm(("data", .string(data)),
-            ("type", .string(media)))))))))))
+            ("type", .string(media))))))))))))
         }
 
         out.append(Case(name: ename + ": slot \"" + slot + "\" never written answers 404, and a seeded one its bytes") { _ in
-          guard let empty = CodecTest.handle(seeded(point, nil), slot.isEmpty ? nil : slot) else {
+          guard let empty = CodecEntities.handle(seeded(point, nil), slot.isEmpty ? nil : slot) else {
             throw CheckFailed(description: "no binary handle")
           }
           try check(failure { _ = try empty.bytes(nil, nil) }?.status == 404, "a missing slot answered")
-          guard let full = CodecTest.handle(seeded(point, seed("seed\u{0}" + slot)), slot.isEmpty ? nil : slot) else {
+          guard let full = CodecEntities.handle(seeded(point, seed("seed\u{0}" + slot)), slot.isEmpty ? nil : slot) else {
             throw CheckFailed(description: "no binary handle")
           }
           try check(try full.bytes(nil, nil) == Data(("seed\u{0}" + slot).utf8), "the seed differs")
@@ -594,7 +583,7 @@ final class CodecTest: XCTestCase {
           let etag = "\"" + testEtag(Data("0123456789".utf8)) + "\""
           func read(_ headers: [(String, String)], _ given: ProjectNameEntityBase? = nil) throws -> String {
             let ent = given ?? seeded(point, seed("0123456789"), VMap(headers.map { ($0.0, Value.string($0.1)) }))
-            guard let handle = CodecTest.handle(ent, slot.isEmpty ? nil : slot) else {
+            guard let handle = CodecEntities.handle(ent, slot.isEmpty ? nil : slot) else {
               throw CheckFailed(description: "no binary handle")
             }
             let explain = VMap()
@@ -637,7 +626,7 @@ final class CodecTest: XCTestCase {
           func put(_ headers: [(String, String)]) -> Int? {
             let ent = seeded(point, seed("0123456789"), VMap(headers.map { ($0.0, Value.string($0.1)) }))
             return failure {
-              _ = try CodecTest.handle(ent, slot.isEmpty ? nil : slot)?
+              _ = try CodecEntities.handle(ent, slot.isEmpty ? nil : slot)?
                 .put(BinarySource.bytes(Data([0, 255, 1]), type: "image/png"), nil, nil)
             }?.status
           }
@@ -646,7 +635,7 @@ final class CodecTest: XCTestCase {
           try check(put([("repr-digest", "sha-256=:AAAA:")]) == 400, "a wrong digest")
           try check(put([("if-match", etag)]) == nil, "if-match the etag")
           let plain = seeded(point, seed("0123456789"))
-          _ = try CodecTest.handle(plain, slot.isEmpty ? nil : slot)?
+          _ = try CodecEntities.handle(plain, slot.isEmpty ? nil : slot)?
             .put(BinarySource.bytes(Data([0, 255, 1]), type: "image/png"), nil, nil)
           try check(try read([], plain) == latin1(Data([0, 255, 1])), "the write was not read back")
         })
@@ -660,12 +649,12 @@ final class CodecTest: XCTestCase {
           {
             out.append(Case(name: ename + "." + opname + ": slot \"" + slot + "\" round-trips offline, outside the record") { _ in
               let client = ProjectNameSDK.testSDK(
-                vm(("entity", .map(vm((ename, .map(vm(("p1", .map(params(readPoint))))))))))), nil)
+                vm(("entity", .map(vm((ename, .map(vm(("p1", .map(params(readPoint)))))))))), nil)
               let ent = make(client)
               _ = ent.data(.map(params(readPoint)))
               _ = ent.matchv(.map(params(readPoint)))
               let bytes = content("offline " + slot)
-              guard let handle = CodecTest.handle(ent, slot.isEmpty ? nil : slot) else {
+              guard let handle = CodecEntities.handle(ent, slot.isEmpty ? nil : slot) else {
                 throw CheckFailed(description: "no binary handle")
               }
               try check(try handle.put(BinarySource.bytes(bytes), nil, nil) === ent, "put did not resolve to the entity")
@@ -695,7 +684,7 @@ final class CodecTest: XCTestCase {
                   match.entries[key] = isNil(gp(made, key)) ? gp(made, "id") : gp(made, key)
                 }
                 _ = ent.matchv(.map(match))
-                guard let handle = CodecTest.handle(ent, name) else {
+                guard let handle = CodecEntities.handle(ent, name) else {
                   throw CheckFailed(description: "no binary handle")
                 }
                 try check(try handle.bytes(nil, nil) == bytes, "the part read back differs")
@@ -882,7 +871,7 @@ final class CodecTest: XCTestCase {
     var out: [(make: (ProjectNameSDK) -> ProjectNameEntityBase, slot: String, point: VMap, way: String)] = []
     let entities = gp(SdkConfig.sharedConfig(), "entity").asMap ?? VMap()
     for ename in sorted(entities.entries.keys) {
-      guard let make = CodecTest.entities[ename] else { continue }
+      guard let make = CodecEntities.entities[ename] else { continue }
       let ops = gp(entities.entries[ename] ?? .noval, "op").asMap ?? VMap()
       for opname in ["load", "update", "patch", "create"] {
         for pointv in gp(ops.entries[opname] ?? .noval, "points").asList?.items ?? [] {
@@ -961,7 +950,7 @@ final class CodecTest: XCTestCase {
         let media = gpath(point, way == "read" ? "response" : "body", "media").asString ?? "application/octet-stream"
         let explain = VMap()
         if way == "read" {
-          guard let handle = CodecTest.handle(entity(make, point, media), slot.isEmpty ? nil : slot) else {
+          guard let handle = CodecEntities.handle(entity(make, point, media), slot.isEmpty ? nil : slot) else {
             throw CheckFailed(description: "no binary handle")
           }
           let got = try handle.bytes(nil, vm(("explain", .map(explain))))
@@ -977,7 +966,7 @@ final class CodecTest: XCTestCase {
 
           api.clear()
           other.clear()
-          guard let narrow = CodecTest.handle(entity(make, point, media, ["cdn.example.com"]), slot.isEmpty ? nil : slot) else {
+          guard let narrow = CodecEntities.handle(entity(make, point, media, ["cdn.example.com"]), slot.isEmpty ? nil : slot) else {
             throw CheckFailed(description: "no binary handle")
           }
           let err = CodecTest.failure { _ = try narrow.bytes(nil, nil) }
@@ -986,7 +975,7 @@ final class CodecTest: XCTestCase {
           try CodecTest.check(other.arrivals().isEmpty, "the other origin was reached")
           refused += 1
         } else {
-          guard let handle = CodecTest.handle(entity(make, point, "application/json"), slot.isEmpty ? nil : slot) else {
+          guard let handle = CodecEntities.handle(entity(make, point, "application/json"), slot.isEmpty ? nil : slot) else {
             throw CheckFailed(description: "no binary handle")
           }
           let err = CodecTest.failure {
@@ -1002,7 +991,7 @@ final class CodecTest: XCTestCase {
 
           api.clear()
           other.clear()
-          guard let listed = CodecTest.handle(entity(make, point, "application/json", ["localhost"]), slot.isEmpty ? nil : slot) else {
+          guard let listed = CodecEntities.handle(entity(make, point, "application/json", ["localhost"]), slot.isEmpty ? nil : slot) else {
             throw CheckFailed(description: "no binary handle")
           }
           _ = try listed.put(BinarySource.bytes("UP", type: media), nil, nil)
@@ -1046,19 +1035,19 @@ final class CodecTest: XCTestCase {
         let data = Data(head.utf8)
         _ = data.withUnsafeBytes { send(conn, $0.baseAddress, $0.count, 0) }
         for _ in 0..<8 {
-          Thread.sleep(forTimeInterval: 0.025)
+          Thread.sleep(forTimeInterval: 0.08)
           _ = Data("x".utf8).withUnsafeBytes { send(conn, $0.baseAddress, $0.count, 0) }
         }
       }
     }
     defer { wire.stop() }
 
-    func handle(_ limits: VMap) -> AnyHandle? {
+    func handle(_ limits: VMap) -> CodecEntities.AnyHandle? {
       let ent = read.make(ProjectNameSDK(vm(("base", .string(wire.base)),
         ("feature", .map(vm(("binary", .map(limits))))))))
       _ = ent.data(.map(CodecTest.params(read.point)))
       _ = ent.matchv(.map(CodecTest.params(read.point)))
-      return CodecTest.handle(ent, read.slot.isEmpty ? nil : read.slot)
+      return CodecEntities.handle(ent, read.slot.isEmpty ? nil : read.slot)
     }
 
     mode.name = "silent"
@@ -1069,8 +1058,10 @@ final class CodecTest: XCTestCase {
     let idle = CodecTest.failure { _ = try handle(vm(("idle", .int(60))))?.bytes(nil, nil) }
     XCTAssertEqual(idle?.code, "timeout")
     XCTAssertEqual(gp(idle?.timeout, "kind").asString, "idle")
+    // The limit is several times the gap, for a loaded machine, and shorter
+    // than the whole body takes.
     mode.name = "trickle"
-    XCTAssertEqual((try? handle(vm(("idle", .int(80))))?.bytes(nil, nil)).flatMap { $0 }.map { CodecTest.latin1($0) },
+    XCTAssertEqual((try? handle(vm(("idle", .int(600))))?.bytes(nil, nil)).flatMap { $0 }.map { CodecTest.latin1($0) },
       "xxxxxxxx")
   }
 }

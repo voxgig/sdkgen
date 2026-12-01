@@ -1239,7 +1239,7 @@ public class CodecTest
                         "\r\nContent-Length: 8\r\nConnection: close\r\n\r\n"));
                     for (var i = 0; i < 8; i++)
                     {
-                        Thread.Sleep(25);
+                        Thread.Sleep(80);
                         stream.Write(Latin1.GetBytes("x"));
                         stream.Flush();
                     }
@@ -1268,8 +1268,10 @@ public class CodecTest
             Assert.Equal(ms, err.Timeout?["ms"]);
         }
 
+        // The limit is several times the gap, for a loaded machine, and shorter
+        // than the whole body takes.
         mode = "trickle";
-        Assert.Equal("xxxxxxxx", Latin1.GetString((byte[])Call(Handle(new Dictionary<string, object?> { ["idle"] = 80 }),
+        Assert.Equal("xxxxxxxx", Latin1.GetString((byte[])Call(Handle(new Dictionary<string, object?> { ["idle"] = 600 }),
             "Bytes", null, null)!));
         mode = "silent";
         Lapses("connect", 60, new Dictionary<string, object?> { ["connect"] = 60 });

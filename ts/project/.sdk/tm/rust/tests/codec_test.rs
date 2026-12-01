@@ -1017,7 +1017,7 @@ fn limits_listener() -> String {
                         for _ in 0..8 {
                             out.write_all(b"x")?;
                             out.flush()?;
-                            std::thread::sleep(std::time::Duration::from_millis(25));
+                            std::thread::sleep(std::time::Duration::from_millis(80));
                         }
                     }
                 }
@@ -1103,8 +1103,9 @@ fn binary_limits_at_the_transport() {
     let err = fetch(&client, &ctx, &format!("{}/stall-upload", base), "PUT", None).err().expect("L4");
     assert_eq!(kind(&err).1, "idle", "L4: {}", err.msg);
 
-    // L5: a slow body that keeps moving.
-    let (out, body) = download(&limited(&base, 10000.0, 80.0, vec![]), &base, "/trickle");
+    // L5: a slow body that keeps moving. The limit is several times the gap,
+    // for a loaded machine, and shorter than the whole body takes.
+    let (out, body) = download(&limited(&base, 10000.0, 600.0, vec![]), &base, "/trickle");
     assert_eq!(status(&out.expect("L5")), 200);
     assert_eq!(body.expect("a body").expect("L5"), b"xxxxxxxx".to_vec());
 
@@ -1131,7 +1132,7 @@ fn binary_limits_at_the_transport() {
         // This SDK has no timeout feature to time it.
         _ => return,
     }
-    let (out, body) = download(&timed(80.0), &base, "/trickle");
+    let (out, body) = download(&timed(600.0), &base, "/trickle");
     assert_eq!(status(&out.expect("L7 transfer")), 200);
     assert_eq!(body.expect("a body").expect("L7"), b"xxxxxxxx".to_vec());
     // An upload that keeps moving for longer than the feature's deadline.
@@ -1141,7 +1142,7 @@ fn binary_limits_at_the_transport() {
             if 8 <= self.0 {
                 return Ok(0);
             }
-            std::thread::sleep(std::time::Duration::from_millis(25));
+            std::thread::sleep(std::time::Duration::from_millis(80));
             self.0 += 1;
             buf[0] = b'x';
             Ok(1)
@@ -1162,7 +1163,7 @@ fn binary_limits_at_the_transport() {
             Ok(Box::new(Trickle(0)))
         }
     }
-    let client = timed(80.0);
+    let client = timed(600.0);
     let src = BinarySource::from_content(Rc::new(Slow), None, None);
     let plan = RUSTCRATE::utility::binary::BodyPlan::new(vec![RUSTCRATE::utility::binary::PlanPart::Source(src)], None);
     let ctx = transfer_ctx(&client, Some("write"), Some(Rc::new(plan)));

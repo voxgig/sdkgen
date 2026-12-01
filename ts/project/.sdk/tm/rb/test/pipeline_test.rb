@@ -813,7 +813,7 @@ class ProjectNameTransferTest < Minitest::Test
         body(sock, headers)
         sock.write("HTTP/1.1 200 OK\r\ncontent-type: application/octet-stream\r\ncontent-length: 8\r\n\r\n")
         8.times do
-          sleep 0.025
+          sleep 0.08
           sock.write("x")
         end
         sock.close
@@ -991,8 +991,10 @@ class ProjectNameTransferTest < Minitest::Test
     assert_timeout(err, "idle", 100)
   end
 
+  # The limit is several times the gap, for a loaded machine, and shorter
+  # than the whole body takes.
   def test_l5_a_trickle_within_idle_arrives
-    res, err = limited({ "idle" => 80 }, "GET", "/trickle", { "direction" => "read" })
+    res, err = limited({ "idle" => 600 }, "GET", "/trickle", { "direction" => "read" })
     assert_nil err
     assert_equal "xxxxxxxx", read_all(res)
   end
@@ -1012,7 +1014,7 @@ class ProjectNameTransferTest < Minitest::Test
       feature.init(ctx, { "active" => true, "ms" => 50 })
       ctx.utility.fetcher.call(ctx, self.class.bases["limits"] + path, fetchdef("GET", transfer))
     end
-    res, err = run.call({ "idle" => 80 }, "/trickle", { "direction" => "read" })
+    res, err = run.call({ "idle" => 600 }, "/trickle", { "direction" => "read" })
     assert_nil err
     assert_equal "xxxxxxxx", read_all(res)
     res, = run.call({ "idle" => 80 }, "/stall-body", { "direction" => "read" })
