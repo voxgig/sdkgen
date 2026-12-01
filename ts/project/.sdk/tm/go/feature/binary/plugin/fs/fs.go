@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 )
 
 // A refusal with the SDK error code the feature raises it under.
@@ -194,12 +195,24 @@ type fileSink struct {
 	overwrite bool
 }
 
+// The longest prefix of text within max bytes, never inside a character.
+func cutUTF8(text string, max int) string {
+	if len(text) <= max {
+		return text
+	}
+	end := max
+	for 0 < end && !utf8.RuneStart(text[end]) {
+		end--
+	}
+	return text[:end]
+}
+
 func (plugin) Sink(file string, overwrite bool) (any, error) {
 	buf := make([]byte, 8)
 	if _, err := rand.Read(buf); nil != err {
 		return nil, err
 	}
-	part := filepath.Join(filepath.Dir(file), "."+filepath.Base(file)+"."+hex.EncodeToString(buf)+".part")
+	part := filepath.Join(filepath.Dir(file), "."+cutUTF8(filepath.Base(file), 232)+"."+hex.EncodeToString(buf)+".part")
 	handle, err := os.OpenFile(part, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if nil != err {
 		return nil, &Refusal{"binary_path_refused", "The destination's directory cannot be written."}

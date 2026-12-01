@@ -378,7 +378,12 @@ another origin, fails with `binary_redirect_refused`. A request whose body
 was built from a binary source, a raw body or a multipart body with a file
 part, never loses that body to a redirect: a `301` or `302` that would turn
 it into a `GET` fails with `binary_redirect_refused`, and a `303` is
-followed as before.
+followed as before. A `307` or `308` that answers such a request follows the
+upload rule: on its own origin, or to a host `hosts` names, the body is sent
+again where it can be, and otherwise the call fails with
+`binary_redirect_refused`. A redirect it does not follow, for want of a
+usable `Location` or past the redirect limit, fails the same way, and is
+never the call's answer.
 
 The token exchange of the [`secrets`](#secrets) feature makes its own
 request and follows no redirect: a redirect that answers it is a failed
@@ -629,11 +634,23 @@ a binary slot's bytes is bounded instead by two limits, whether `timeout`
 is active or not: `connect`, from the start of the request to the first
 byte moved either way, which is the request body starting to send or the
 response headers arriving; and `idle`, the longest time between two bytes
-moved, the response body included. Each limit fails the call with the
+moved. While a download is read, `idle` runs only when a read waits on the
+network: a reader that has not asked for more, such as a slow `pipe()` sink
+or a `stream()` not yet read, is not an idle network, and a server that has
+sent everything is never timed out for it. Each limit fails the call with the
 `timeout` code, and the error's `timeout` field names which one,
 `{ kind: 'connect' | 'idle', ms }`. The limits are options of the `binary`
 feature, `connect` and `idle`, 10 and 30 seconds by default, `0` to switch
 one off. A transfer that keeps moving runs as long as it needs.
+
+In `ts` and `js` under Node.js, a file transfer through the SDK's own
+transport is sent by `node:http` or `node:https` rather than the platform's
+`fetch`. A server that closes a body early, while the reader is behind,
+could otherwise end the process from inside `fetch`; here it fails the call
+with `binary_truncated`, and a `save()` with the `resume` plugin asks again
+from where it stopped. A `system.fetch` the caller supplies, a request
+through a proxy, and every request that is not a file transfer are sent as
+before. A `Blob` sent as a file is streamed, never read whole first.
 
 ## `ratelimit`
 
@@ -842,9 +859,12 @@ call.
 is where a download fails in practice. `cut` ends the body with a
 `netsim_cut` error after `after` bytes; `stall` waits `ms` after `after`
 bytes, through `sleep` when it is given; `corrupt` flips the byte at offset
-`at`. Each applies to the next `times` answers, one by default, that have a
-`2xx` status and a body, and composes with `retry`, `timeout` and a
-resumed `save()` like the other faults. The `test` feature's `net` block
+`at`. Each applies to the next `times` answers to a file transfer, one by
+default, that have a `2xx` status and a body; any other answer, such as a
+JSON call's, passes untouched and leaves the count as it was. A value that
+is not a whole number of zero or more takes its default, and each fault
+composes with `retry`, `timeout` and a resumed `save()` like the other
+faults. The `test` feature's `net` block
 takes the same `body`, so a resume can be tested offline.
 
 ```ts
@@ -1873,7 +1893,10 @@ feature beside it.
 An entity whose model has a binary slot reaches its bytes through
 `entity.binary(slot)`, never through its data. Without this feature the
 handle answers `bytes()` and a `put()` of content held in memory, and refuses
-everything else with `binary_feature_inactive`. With it on, every handle
+everything else with `binary_feature_inactive`. That `bytes()` still asks for
+the bytes as stored and refuses a compressed answer, a media type the
+operation does not declare and a body that is not its declared length, with
+the codes the feature uses. With it on, every handle
 call is still one run of the entity's own operation on the slot's endpoint,
 so every hook fires and every other feature applies, and the call gains
 ranges, conditional requests, progress, cancellation, and a verified
@@ -1904,7 +1927,9 @@ main: kit: feature: binary: plugin: { stream: active: true, fs: active: true }
 **Seam:** `PreRequest` (the headers of a transfer, and the read and write
 switches for every operation that moves bytes), `PreDone` (what
 the answer to an upload says of the new version). The response body is copied to its sink
-inside the response step, so `PreResult` and `PreDone` see final counts.
+inside the response step, so `PreResult` and `PreDone` see final counts,
+except for `stream()` and `open()`, whose body is read after the operation
+completes.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
@@ -1920,7 +1945,7 @@ inside the response step, so `PreResult` and `PreDone` see final counts.
 | `attempts` | `5` | Attempts of one `save()` with the `resume` plugin, the first included. |
 | `restart` | `true` | A file that changed between attempts restarts from zero; `false` fails with `binary_changed` instead. |
 | `session.chunk` | `8388608` | Bytes an upload session sends per append. A server's declared maximum lowers it. |
-| `session.attempts` | `5` | Appends of an upload session that may fail in a row before `send()` gives up. |
+| `session.attempts` | `5` | Appends of an upload session that may fail in a row before `send()` gives up, and times the server may move its offset back in one `send()`. |
 
 ```ts
 const client = new ProjectNameSDK({ feature: { binary: { active: true } } })
@@ -1951,10 +1976,24 @@ A `range` is `{ start, length }` or `{ last }`, one per call. A range the
 server answers with the whole file fails with `binary_range_ignored` unless
 `acceptWhole` is set. The control (`ctrl`) takes the caller's `signal`, and a
 `progress` callback called with `{ slot, direction, count, total, attempt,
-restarted }` at most every 100 ms and once at the end. A cancelled or failed
-`save` removes its partial file. `stream()` completes the operation when the
-headers arrive and verifies the length and the digest on its last read; it
-does not resume.
+restarted }` at most every 100 ms and once at the end. The callback reports
+on the transfer and never changes it: one that throws, or returns a promise
+that rejects, is ignored, and the transfer goes on and ends as it would
+have. The SDK never awaits it, and a transfer is cancelled only through the
+`signal`. The last report comes after `info()` holds the transfer's answer.
+`send()` on an upload session takes the same callback by the same rule. A
+cancelled or failed `save` removes its partial file.
+
+`stream()` and `open()` complete the operation when the headers arrive and
+hand the body to the caller: `audit`, `metrics` and the explain record see
+the exchange, not the reading. The transfer record says the bytes were
+handed over (`streamed: true`) and carries no byte count, so `metrics` adds
+nothing to its byte totals for it and an `audit` entry has `streamed: true`
+in place of `bytes`. The length and the digest are verified on the last
+read; a failure there is the SDK's error, with its code and the operation's
+message prefix, and reaches no hook. A stream does not resume. Its
+`cancel()` lets the response go whether or not a chunk was read, and a
+second `cancel()` does nothing more.
 
 A source is built in the caller's code: `client.binary.bytes(data)`, a
 `Blob` or `File`, `client.binary.stream(readable, { size })`, or
@@ -1981,18 +2020,55 @@ in chunks, and after a failed append reads the offset again and carries on,
 until the session holds the whole source; it resolves to the entity. Each
 offset read and each append is one run of the entity's own operation, so
 every hook and feature applies. The dialect's own headers are the plugin's
-to send: a caller never supplies them. A `409` answer moves the next append
-to the offset it names. An answer of `404` or `410` ends the call with
-`binary_session_expired`. Bytes, a `Blob`, a string, and a file source are
-sent again from any offset; a stream source is read once, so an append that
-fails after its bytes left ends the call with `binary_source_spent`.
+to send: a caller never supplies them. A `409` answer is a failed append:
+the next append starts from the offset an offset read then states, never
+from the `409`'s own header. Every offset the server states is checked: a
+whole number, no larger than the size and no larger than what this call has
+sent, else `send()` fails with `binary_session_conflict` (`err.status` is
+`409`) and never takes the claim. An append answer must state the offset it
+reached; with `tus` it always must, and with the IETF dialect it may leave
+it out only on the answer to the final append. An offset short of what was
+sent is taken as stated: the next append starts from it, and an append the
+server takes no bytes of counts as a failure. An answer of `404` or `410`
+ends the call with `binary_session_expired`. Bytes, a `Blob`, a string, and a file
+source are sent again from any offset; a stream source is read once, so an
+append that fails after its bytes left ends the call with
+`binary_source_spent`.
 
-`token()` returns plain data: the entity, its match, the offset, the size and
-the session URL where the server gave one. It is a capability, registered as
+`send()` resolves only when the server confirms the upload complete: with
+`tus`, an answered `Upload-Offset` equal to the size; with the IETF dialect,
+the answer to the final append, which carries `Upload-Complete: ?1`, when
+it confirms completion or states the size as its offset without denying
+it, and else an offset read that says the upload is complete at the size. `session.attempts`
+bounds the whole call as well as the failures in a row: each time the
+server moves its offset back behind bytes it acknowledged counts against
+it, a later success does not clear it, and the call fails with
+`binary_session_conflict` when the count reaches `attempts`. A server's
+`max-append-size` below 1024 bytes, while more than that is left to send,
+fails the call before any append with `binary_session_conflict`, naming the
+limit; a `max-append-size` of `0` is no limit. `send()` lets the caller's
+source go on every exit, success included: a stream is returned or
+cancelled, and a file's handle closed.
+
+`token()` returns plain data: the entity, its match, the offset, the size,
+the session URL where the server gave one, and `sha256`, the base64 SHA-256
+of the bytes the server has acknowledged, where the runtime has SHA-256 and
+the source could be hashed from its start. It is a capability, registered as
 a secret when it is made, and the SDK writes it nowhere. `resume(token)`
 returns a new instance of the entity, ready to send; a token for another
 entity or dialect, or one that is malformed, fails with
-`binary_resume_invalid`. A session URL on another origin is followed by no
+`binary_resume_invalid`. So does a token whose URL carries a user name or
+password, is not `http` or `https`, or is on an origin that is neither the
+API's own nor a host in `hosts`, and one whose offset is past its size.
+
+A resumed session takes the same file or refuses it: when the source's
+size, the `size` option, the token's size and the size the server states
+disagree, `send()` fails with `binary_resume_invalid` before any append,
+and a source that can be read from its start is hashed up to the token's
+offset and compared with its `sha256`. A stream source cannot be read
+again, so a stream resumed at an offset is taken on the caller's word. On a
+session that was not resumed, a size disagreement fails with
+`binary_source_refused`. A session URL on another origin is followed by no
 append unless its host is in `hosts` (`binary_redirect_refused`), and a
 `Location` an answer gives on another origin is registered as a secret as
 the answer arrives. Without the dialect's plugin, `send()` fails with
@@ -2016,7 +2092,10 @@ redirect left after the hop limit, fails as the ordinary status error,
 `save(path, { overwrite: true })` leaves the existing file whole. A
 `Content-Range` is read digits only, within a safe integer, and must be the
 range asked for: a suffix range needs the total, and no range may end at or
-past it. A `Content-Length` that is not all digits is undeclared, and one
+past it. A `{ last }` range is answered by the file's last bytes, all of
+them, or by the whole file when it is shorter: a partial answer that holds
+fewer of the last bytes than were asked for fails with `binary_truncated`.
+A `Content-Length` that is not all digits is undeclared, and one
 too large for a safe integer fails with `binary_too_large`. A `Repr-Digest`
 or `Content-Digest` that offers SHA-256 or SHA-512 with a value that is not
 base64 fails with `binary_digest_mismatch`; of a key given twice, the last
@@ -2024,6 +2103,14 @@ counts. A body that stops before its declared length fails with
 `binary_truncated`, the transport's own failure kept as an unseen cause. An
 error answer to a file point is read to 64 KiB for its preview, and the
 rest is never read.
+
+With `identity: false`, an answer whose `Content-Encoding` names a coding
+other than `identity` is taken decoded, and no digest is compared: both
+digest fields cover the coded bytes, and the SDK receives them decoded.
+`info().digest` then says `{ algorithm, verified: false, reason: 'coded' }`,
+and under `requireDigest: true` the transfer fails with
+`binary_digest_required` before anything is placed. A `Content-Encoding`
+listing only `identity`, in any case and any number of times, is no coding.
 
 Two bounds are as follows today, and are open questions. `maxBytes` bounds a
 download of undeclared length only: a declared length, however large, is
@@ -2033,20 +2120,29 @@ there is neither a floor on its rate nor a ceiling on its whole duration.
 
 `save` writes a temporary file beside the destination, created afresh with
 owner-only permissions, and moves it into place only when the download is
-whole. It does not replace an existing file without `overwrite: true`
-(`binary_exists`), and never writes through a link or onto a directory
-(`binary_path_refused`). `saveInto` uses the server's
-`Content-Disposition` name only after reducing it to a base name without
-control or reserved characters, and refuses one that is empty, `.` or `..`
-unless the call gives `name`. The SDK never unpacks, renames by extension or
+whole. The temporary file's name holds the destination's base name cut to
+232 bytes at a character, so every name a destination may have fits. The saved file keeps the temporary file's owner-only mode, also
+when it replaces an existing file under `overwrite: true`. It does not
+replace an existing file without `overwrite: true` (`binary_exists`), and
+never writes through a link or onto a directory (`binary_path_refused`).
+`saveInto` uses the server's `Content-Disposition` name only after reducing
+it to a base name without control or reserved characters, and refuses one
+that is empty, `.` or `..` unless the call gives `name`. `overwrite` applies
+only to a name the caller chose: under a name the server gave, `saveInto`
+never replaces a file, and fails with `binary_exists` naming that name and
+saying it came from the server. The SDK never unpacks, renames by extension or
 marks executable what it saves.
 
 The destination's directory must exist and the destination must be absent,
 or a regular file with `overwrite`: a link, a directory or a special file,
 such as a pipe or a device, is refused before any request. `saveInto` also
-removes the line and paragraph separators, the bidirectional controls and
-the dots a name starts with, refuses a name that is only white space, reads
-an extended `filename*` only in UTF-8, and cuts a long name at a character
+removes the line and paragraph separators, every format character (the
+bidirectional controls, the zero-width space and the byte order mark among
+them) and the dots a name starts with, refuses a name that is only white
+space, reads the header parameter by parameter, so that a `filename*` inside
+a quoted `filename` value is part of that value and `xfilename` is not
+`filename`, reads an extended `filename*` only in UTF-8, and cuts a long
+name at a character
 so that it fits beside the temporary file's suffix. A failure on the file
 system fails with the SDK's code, `binary_path_refused` for the destination
 and `binary_source_refused` for a path source, naming the failure's kind
@@ -2067,26 +2163,63 @@ A resume never joins two versions of a file. An answer of the whole file,
 because the file changed or the server ignored the range, restarts the
 download from zero, truncating what was written, and progress reports
 `restarted: true`; with `restart: false` it fails with `binary_changed`
-instead. A partial answer naming another version fails with
-`binary_truncated`. A file whose `ETag` is weak, or that has none, is not
-resumed: the first failure is final. The declared length and an offered
-digest are checked over the whole file, the digest's state carried across
-attempts.
+instead. Within one `save()`, a partial answer that is not the rest of the
+same version (another or a missing `ETag`, another first byte, or another
+total) fails with `binary_truncated`. Every partial answer is held to the
+checks the first answer passes: a media type the operation does not
+declare, or a compressed answer with `identity` on, fails with
+`binary_type_unexpected`, and nothing of it is written. A file whose
+`ETag` is weak, or that has none, is not resumed: the first failure is
+final. The declared length is checked over the whole file.
+
+A `Content-Digest` on a partial answer covers that part: it is compared
+with the part's bytes, a mismatch fails with `binary_digest_mismatch`, and
+it never marks the file verified. `info().digest.verified` is `true` only
+when a digest of the whole file was verified over the whole file: within
+one `save()`, the first answer's digest, its state carried across
+attempts; from a token, the partial answer's `Repr-Digest`, over the
+partial's bytes and the rest. Under `requireDigest`, a resume from a token
+whose answer offers no digest of the whole file fails with
+`binary_digest_required` before anything is placed, and the partial is left
+as it was.
 
 On a final failure the partial file is removed, unless the call passed
-`keepPartial: true`. Then `handle.token()` returns plain data that resumes
-it later, in another client or another process:
-`{ binary$: 'resume', entity, match, slot, part, offset, size, etag }`,
-where `part` is the base name of the partial beside the destination. It
-holds no bytes and no path. Pass it back as `save(path, { resume: token })`:
-a token for another slot, entity, record or version, or a partial of another
-size, fails with `binary_resume_invalid` before any request. The SDK writes
-no state file of its own. `stream()`, `pipe()` and `bytes()` do not resume,
+`keepPartial: true`. Then the call's error carries plain data that resumes
+it later, in another client or another process, as `err.resume`:
+`{ binary$: 'resume', entity, match, slot, part, offset, size, etag,
+sha256 }`, where `part` is the base name of the partial beside the
+destination and `sha256` the SHA-256 of the bytes it holds, kept as they
+were written. It holds no bytes and no path. `handle.token()` returns the
+slot's last one only as a convenience, and a later transfer of the slot
+does not clear it unless it resumed that partial. Pass it back as
+`save(path, { resume: token })`: a token for another slot, entity or
+record, or one without a strong `ETag`, fails with `binary_resume_invalid`
+before any request. The SDK
+writes no state file of its own.
+
+A resume from a token opens the partial before any request, never through
+a link, and checks the open file: a regular file with one name, of the
+process's user where the platform reports one, of the token's offset in
+size and with the bytes the token binds. Its `part` must be a partial of
+that destination. Anything else fails with `binary_resume_invalid`, and
+nothing is written or truncated. The answer is taken only as the
+continuation: a partial answer with the token's strong `ETag`, from its
+offset, to the end of its size. Any other partial answer fails with
+`binary_resume_invalid`, and a whole answer restarts the file only where
+`restart` is on; with `restart: false` it fails with `binary_changed` for
+another version and `binary_resume_invalid` for the same one. Either way
+the partial is left as it was. The file moved into place is checked to be the partial
+that was written: one replaced meanwhile is refused and never moved. On a
+platform without file identities or a no-follow open, the content hash is
+what binds the partial. `stream()`, `pipe()` and `bytes()` do not resume,
 and without the plugin a `resume` option fails with `binary_feature_inactive`.
 
 **Recorded state.** `handle.info()` returns `{ status, name, size, type,
-etag, digest: { algorithm, verified }, range }`, each where the answer
-stated it. During the call the context carries `ctx.transfer`, with the
+etag, digest: { algorithm, verified, reason }, range }`, each where the
+answer stated it, for the slot's last completed transfer: a convenience, as
+the token is. After a `put()` from memory, `size` is the bytes sent.
+`info()` and `token()` on a slot the entity does not have fail with
+`binary_slot_unknown`. During the call the context carries `ctx.transfer`, with the
 slot, the direction and the counts, for any hook to read.
 
 **Ordering.** The feature has no transport role: it runs inside the
@@ -2112,10 +2245,14 @@ the feature; the HTTP status of an answer the server refused stays on
 | `binary_digest_mismatch` | An offered SHA-256 or SHA-512 digest does not match. |
 | `binary_digest_required` | `requireDigest` is set and no SHA-256 or SHA-512 digest is offered. |
 | `binary_too_large` | Past `maxBuffer` in memory, or past `maxBytes` with no declared length. |
-| `binary_exists` | `save` or `saveInto` onto an existing file without `overwrite`. |
+| `binary_exists` | `save` or `saveInto` onto an existing file without `overwrite`, or `saveInto` under a name the server gave. |
 | `binary_path_refused` | A link, directory or special file at the destination, a `saveInto` directory that does not exist, or no usable filename. |
 | `binary_source_spent` | A stream source sent a second time, or a stream body that failed and has no fresh copy to retry with. |
-| `binary_source_refused` | A path that is not a readable file or changed size, a stream that gave more or fewer bytes than its `size`, a stream or path source in a form body, or a digest asked for over a stream. |
+| `binary_source_refused` | A path that is not a readable file or changed size, or a path source that is no longer the file it named (another file, or not a regular file), a stream that gave more or fewer bytes than its `size`, a stream or path source in a form body, a digest asked for over a stream, or a size that disagrees with an upload session's. |
+| `binary_resume_invalid` | A token that does not fit: slot, entity, record, `ETag`, the partial file (a link, a second name, another size or other content), another destination, or an answer that is not its continuation. For an upload session, a token for another entity, dialect or origin, or a source that is not the file the session holds. |
+| `binary_changed` | Under `restart: false`, the file changed between attempts of a `save()`, or since a token's partial was kept. |
+| `binary_session_conflict` | An upload session stated an offset past the size or past what was sent, left out the offset it reached, did not confirm completion, moved its offset back more often than `session.attempts` allows, or limits appends below 1024 bytes. `err.status` is `409`. |
+| `binary_session_expired` | The upload session answered `404` or `410`. |
 | `binary_sink_required` | `pipe()` given neither a `WritableStream` nor a function. |
 | `binary_redirect_refused` | A redirect the transfer may not follow; see [A file transfer and other origins](#a-file-transfer-and-other-origins). |
 | `request_aborted` | The caller's signal cancelled the transfer; a `save` removes its partial file. |

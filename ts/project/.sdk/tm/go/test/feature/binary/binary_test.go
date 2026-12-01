@@ -254,6 +254,19 @@ func slots() (reads []slot, writes []slot, multiparts []slot) {
 	return
 }
 
+var noSlot sync.Once
+
+// An SDK built with every feature need not declare a binary slot; the binary
+// lane requires the `ran` line, so a skip there still fails it.
+func skipWithoutSlot(t *testing.T) {
+	reads, writes, multiparts := slots()
+	if 0 < len(reads)+len(writes)+len(multiparts) {
+		return
+	}
+	noSlot.Do(func() { fmt.Println("binary: skipped, this SDK declares no binary slot") })
+	t.Skip("this SDK declares no binary slot")
+}
+
 func entityOf(client *sdk.ProjectNameSDK, accessor string) sdk.ProjectNameEntityBase {
 	return reflect.ValueOf(client).MethodByName(accessor).
 		Call([]reflect.Value{reflect.ValueOf(map[string]any(nil))})[0].
@@ -635,6 +648,31 @@ func readCases(s slot) []kase {
 				t.Fatalf("left %v", names)
 			}
 		})
+
+		for _, long := range []struct{ name, base string }{
+			{"Save() takes a 255-byte name, its partial cut to fit", strings.Repeat("a", 251) + ".bin"},
+			{"Save() takes a 255-byte name of multi-byte characters, its partial cut between them", strings.Repeat("\u20ac", 85)},
+		} {
+			base := long.base
+			add(long.name, func(t *testing.T, net *listener) {
+				dir := tmpdir(t)
+				file := filepath.Join(dir, base)
+				if err := os.WriteFile(file, nil, 0o600); nil != err {
+					t.Skip("the temporary directory cannot hold a 255-byte name")
+				}
+				os.Remove(file)
+				_, h := handleOf(t, newClient(t, net.base, nil, nil), s)
+				if _, err := h.Save(bg(), file, nil, nil); nil != err {
+					t.Fatal(err)
+				}
+				if got, _ := os.ReadFile(file); !bytes.Equal(got, net.file(u)) {
+					t.Fatal("the file differs")
+				}
+				if names := entries(t, dir); 1 != len(names) || base != names[0] {
+					t.Fatalf("left %v", names)
+				}
+			})
+		}
 
 		add("Save() never writes through a link", func(t *testing.T, net *listener) {
 			dir := tmpdir(t)
@@ -1158,6 +1196,7 @@ func (n *listener) serve(w http.ResponseWriter, r *http.Request) {
 }
 
 func TestBinary(t *testing.T) {
+	skipWithoutSlot(t)
 	reads, writes, multiparts := slots()
 	cases := []kase{}
 	for _, s := range reads {
@@ -1299,6 +1338,7 @@ func storeClient(s slot, extra map[string]any) *sdk.ProjectNameSDK {
 // The same handle in test mode, against the test feature's byte store: no
 // listener, every slot seeded or written through the feature itself.
 func TestBinaryStore(t *testing.T) {
+	skipWithoutSlot(t)
 	reads, writes, _ := slots()
 	type storeCase struct {
 		name string

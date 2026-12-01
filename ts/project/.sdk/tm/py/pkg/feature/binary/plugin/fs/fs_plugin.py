@@ -62,6 +62,17 @@ class BinaryPathSource(BinarySourceBase):
                 yield chunk
 
 
+# The longest prefix of text within max bytes of UTF-8, never inside a character.
+def _cut_utf8(text, max):
+    raw = text.encode("utf-8", "surrogateescape")
+    if len(raw) <= max:
+        return text
+    end = max
+    while 0 < end and 0x80 == raw[end] & 0xC0:
+        end -= 1
+    return raw[:end].decode("utf-8", "surrogateescape")
+
+
 def _exists(ctx):
     return ctx.make_error("binary_exists", "The destination exists; pass overwrite: True to replace it.")
 
@@ -74,7 +85,7 @@ class _FileSink:
         self._ctx = ctx
         self._file = file
         self._overwrite = overwrite
-        self._part = os.path.join(os.path.dirname(file), "." + os.path.basename(file) + "." +
+        self._part = os.path.join(os.path.dirname(file), "." + _cut_utf8(os.path.basename(file), 232) + "." +
                                   secrets.token_hex(8) + ".part")
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
         try:

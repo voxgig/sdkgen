@@ -125,13 +125,26 @@ class ProjectNameBinaryFsPlugin
         return rtrim($dir, '/') . '/' . $name;
     }
 
+    // The longest prefix of text within max bytes, never inside a character.
+    private static function cutUtf8(string $text, int $max): string
+    {
+        if (strlen($text) <= $max) {
+            return $text;
+        }
+        $end = $max;
+        while (0 < $end && 0x80 === (ord($text[$end]) & 0xC0)) {
+            $end--;
+        }
+        return substr($text, 0, $end);
+    }
+
     // Exclusive creation ('x') never follows a link at the part's name.
     // Where the platform has no file modes the chmod is a no-op and
     // exclusivity stays.
     public static function sink(ProjectNameContext $ctx, string $file, ?array $opts): array
     {
         $overwrite = true === ($opts['overwrite'] ?? null);
-        $part = dirname($file) . '/.' . basename($file) . '.' . bin2hex(random_bytes(8)) . '.part';
+        $part = dirname($file) . '/.' . self::cutUtf8(basename($file), 232) . '.' . bin2hex(random_bytes(8)) . '.part';
         $old = umask(0077);
         try {
             $handle = fopen($part, 'xb');

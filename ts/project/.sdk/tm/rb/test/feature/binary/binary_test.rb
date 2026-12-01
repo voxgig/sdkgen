@@ -23,7 +23,11 @@ class ProjectNameBinaryTest < Minitest::Test
   @@failed = 0
 
   Minitest.after_run do
-    puts "binary: ran #{@@ran} case(s), #{@@failed} failed"
+    if NOSLOT
+      puts "binary: skipped, this SDK declares no binary slot"
+    else
+      puts "binary: ran #{@@ran} case(s), #{@@failed} failed"
+    end
   end
 
   PROBE = ProjectNameSDK.new({ "base" => "http://127.0.0.1:1" })
@@ -464,6 +468,25 @@ class ProjectNameBinaryTest < Minitest::Test
         t.assert_equal [], entries(dir).select { |f| f.end_with?(".part") }
       end)
 
+      [["save() takes a 255-byte name, its partial cut to fit", "#{'a' * 251}.bin"],
+       ["save() takes a 255-byte name of multi-byte characters, its partial cut between them",
+        "\u20ac" * 85]].each do |name, base|
+        add.call(name, lambda do |t|
+          dir = tmpdir
+          file = File.join(dir, base)
+          begin
+            File.binwrite(file, "")
+          rescue SystemCallError
+            t.skip "the temporary directory cannot hold a 255-byte name"
+          end
+          File.delete(file)
+          _, h = handle(client, slot)
+          h.save(file)
+          t.assert_equal NET.file(url), File.binread(file)
+          t.assert_equal [base.b], entries(dir).map(&:b)
+        end)
+      end
+
       add.call("save() never writes through a link", lambda do |t|
         dir = tmpdir
         aim = File.join(dir, "aim.txt")
@@ -727,12 +750,16 @@ class ProjectNameBinaryTest < Minitest::Test
   end
 
   FOUND = slots
+  # An SDK built with every feature need not declare a binary slot; the binary
+  # lane requires the `ran` line, so a skip there still fails it.
+  NOSLOT = FOUND.values.all?(&:empty?)
   (FOUND["read"] + FOUND["write"]).each { |s| NET.points[url_of(s["point"])] ||= s["point"] }
   CASES = FOUND["read"].flat_map { |s| read_cases(s) } +
     FOUND["write"].flat_map { |s| write_cases(s) } +
     FOUND["multipart"].flat_map { |s| multipart_cases(s) }
 
   def test_this_sdk_has_a_binary_slot_to_drive
+    skip "this SDK declares no binary slot" if NOSLOT
     refute_empty CASES, "no binary slot was found"
   end
 
@@ -742,6 +769,8 @@ class ProjectNameBinaryTest < Minitest::Test
       NET.reset
       begin
         run.call(self)
+      rescue Minitest::Skip
+        raise
       rescue StandardError, Minitest::Assertion
         @@failed += 1
         raise
@@ -761,7 +790,7 @@ class ProjectNameBinaryStoreTest < Minitest::Test
   @@failed = 0
 
   Minitest.after_run do
-    puts "binary: store ran #{@@ran} case(s), #{@@failed} failed"
+    puts "binary: store ran #{@@ran} case(s), #{@@failed} failed" unless T::NOSLOT
   end
 
   def self.seeded(slot)
@@ -872,6 +901,7 @@ class ProjectNameBinaryStoreTest < Minitest::Test
   CASES = cases
 
   def test_this_sdk_has_a_slot_to_store
+    skip "this SDK declares no binary slot" if T::NOSLOT
     refute_empty CASES, "no binary slot was found"
   end
 
@@ -880,6 +910,8 @@ class ProjectNameBinaryStoreTest < Minitest::Test
       @@ran += 1
       begin
         run.call(self)
+      rescue Minitest::Skip
+        raise
       rescue StandardError, Minitest::Assertion
         @@failed += 1
         raise

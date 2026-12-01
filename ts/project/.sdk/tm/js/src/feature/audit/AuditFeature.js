@@ -74,7 +74,12 @@ class AuditFeature extends BaseFeature {
     const moved = transferMoved(ctx)
     if (null != moved) {
       entry.slot = moved.slot
-      entry.bytes = moved.bytes
+      if ('number' === typeof moved.bytes) {
+        entry.bytes = moved.bytes
+      }
+      if (true === moved.streamed) {
+        entry.streamed = true
+      }
     }
     const record = ctx.utility.clean(ctx, entry)
 

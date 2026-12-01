@@ -1,4 +1,6 @@
-const { bodyFailure, contentRange, numericOption } = require('../../../../utility/TransferUtility')
+const {
+  answeredFile, bodyFailure, contentCoding, contentRange, numericOption,
+} = require('../../../../utility/TransferUtility')
 
 
 const ATTEMPTS = 5
@@ -87,6 +89,8 @@ async function receive(feature, env, ctx, response,
   let total = expect.length
   let digest = expect.digest
   let offset = 0
+  // A continuation's own digest: of its part, never of the file.
+  let part
 
   const fail = async (failure) => {
     const err = bodyFailure(ctx, failure, offset, total)
@@ -107,6 +111,17 @@ async function receive(feature, env, ctx, response,
       feature._dropToken(ctx.entity, transfer.slot, out.part)
     }
     throw err
+  }
+
+  // The Content-Digest a continuation offers, checked over its own bytes.
+  const partOf = async (answer) => {
+    const offered = '' !== contentCoding(answer.headers) || null == feature._plugins.digest ?
+      undefined : env.offeredDigest(env.headerValue(answer.headers, 'content-digest'))
+    if (true === offered?.invalid) {
+      await fail(ctx.error('binary_digest_mismatch', 'The server\'s ' + offered.algorithm +
+        ' digest is not a base64 value.'))
+    }
+    part = null == offered ? undefined : { digest: offered, hash: hasher(offered) }
   }
 
   // A whole answer (a 200) replaces whatever the partial held.
@@ -133,6 +148,14 @@ async function receive(feature, env, ctx, response,
       if (null == feature._plugins.digest) {
         digest = undefined
       }
+      // Only a digest of the whole file can stand for it.
+      if (null == digest && true === opts.requireDigest) {
+        await env.cancelBody(res)
+        await out.keep()
+        throw ctx.error('binary_digest_required', 'The server offered no digest of the whole ' +
+          'file with the rest of it, and this SDK requires one (option requireDigest).')
+      }
+      await partOf(res)
       transfer.restarted = false
     }
     else if (206 === res.status || !restart) {
@@ -176,6 +199,7 @@ async function receive(feature, env, ctx, response,
             expect.capName + ' (' + expect.cap + ' bytes)')
         }
         hash?.update(chunk)
+        part?.hash?.update(chunk)
         await out.write(chunk)
         offset += chunk.byteLength
         transfer.count = offset
@@ -245,6 +269,13 @@ async function receive(feature, env, ctx, response,
             'other than the rest of the file.'))
         }
         res = next
+        try {
+          answeredFile(ctx, next.headers, false !== opts.identity)
+        }
+        catch (err) {
+          await fail(err)
+        }
+        await partOf(next)
         transfer.restarted = false
         break
       }
@@ -270,6 +301,7 @@ async function receive(feature, env, ctx, response,
           transfer.range = asked
         }
         res = next
+        part = undefined
         await whole(next, ex)
         expect = ex
         hash = hasher(digest)
@@ -284,6 +316,12 @@ async function receive(feature, env, ctx, response,
         (null == total ? '' : ' of ' + total) + ' bytes, and a resume was answered with status ' +
         next.status + '.'))
     }
+  }
+
+  const sent = part
+  if (null != sent?.hash && sent.hash.digest() !== sent.digest.value) {
+    await fail(ctx.error('binary_digest_mismatch', 'The rest of the file does not match its ' +
+      sent.digest.algorithm + ' digest.'))
   }
 
   if (null != hash) {

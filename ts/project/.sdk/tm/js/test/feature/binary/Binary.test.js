@@ -590,7 +590,20 @@ function multipartCases(slot) {
 }
 
 
-describe('binary', () => {
+// An SDK that declares no binary slot and no upload session has nothing to
+// drive: every block skips, by name, and one line says why.
+const NO_SLOT = (() => {
+  const found = slots()
+  return 0 === found.read.length + found.write.length + found.multipart.length &&
+    0 === sessions().length
+})()
+const SKIP = NO_SLOT ? 'this SDK declares no binary slot' : false
+if (NO_SLOT) {
+  console.log('binary: skipped, this SDK declares no binary slot')
+}
+
+
+describe('binary', { skip: SKIP }, () => {
   const found = slots()
   const CASES = [
     ...found.read.flatMap(readCases),
@@ -732,7 +745,7 @@ describe('binary', () => {
 
 // The same handle in test mode, against the test feature's byte store: no
 // listener, every slot seeded or written through the feature itself.
-describe('binary: store', () => {
+describe('binary: store', { skip: SKIP }, () => {
   const found = slots()
   const STORE = 1000
   let ran = 0
@@ -884,7 +897,7 @@ describe('binary: store', () => {
 // A save() that survives a broken body, against a listener that cuts its
 // answers, changes its file, ignores ranges or offers only a weak validator;
 // then the same against the test feature's store, offline.
-describe('binary: resume', () => {
+describe('binary: resume', { skip: SKIP }, () => {
   const found = slots()
   const read = found.read[0]
   let server
@@ -1185,7 +1198,7 @@ function sessions() {
 }
 
 
-describe('binary: session', () => {
+describe('binary: session', { skip: SKIP }, () => {
   const FOUND = sessions()
   let server
   let elsewhere
@@ -1708,9 +1721,9 @@ describe('binary: session', () => {
         arrived.push((await bodyOf(def.body)).length)
         return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
       } } })
-      const { h } = handle(sdk, write)
-      try { await h.put(make(sdk), undefined, { progress: () => { throw new Error('caller bug') } }) }
-      catch (_e) { }
+      const { ent, h } = handle(sdk, write)
+      strictEqual(await h.put(make(sdk), undefined,
+        { progress: () => { throw new Error('caller bug') } }), ent, kind)
       deepStrictEqual(arrived, [content.length], kind)
     }
   })
@@ -1916,7 +1929,7 @@ describe('binary: session', () => {
 
 // What a server, a file system or a caller's own code may not do to a
 // transfer: each case scripts the transport, or a listener of its own.
-describe('binary: hardening', () => {
+describe('binary: hardening', { skip: SKIP }, () => {
   const found = slots()
   const read = found.read[0]
   const write = found.write.find((w) => null != found.read.find((r) => r.entity === w.entity &&
@@ -2083,6 +2096,19 @@ describe('binary: hardening', () => {
       ok(feature._mine instanceof WeakSet, 'transfer records')
       ok(feature._info instanceof WeakMap && feature._tokens instanceof WeakMap, 'slot records')
     })
+
+    if (has('stream')) {
+      add('H42: a stream() that was never read is let go by cancel()', async () => {
+        for (const times of [1, 2]) {
+          const body = counted(64, 1024)
+          const s = scripted(() => answer(200, typed(), body.stream))
+          const reader = await handle(via(s.fetch), read).h.stream()
+          for (let i = 0; i < times; i++) await reader.cancel()
+          await settle(() => body.seen.cancelled)
+          ok(body.seen.cancelled, times + ': the response of an unread stream was kept open')
+        }
+      })
+    }
 
     if (has('stream')) {
       add('H19: a slow reader holds the download back', async () => {
@@ -2565,6 +2591,89 @@ describe('binary: hardening', () => {
         deepStrictEqual(Fs.readdirSync(dir), [])
       })
 
+      add('H40: a continuation is checked as the first answer is: its media type and its coding', async () => {
+        const wrongs = [
+          ['another media type', { 'content-type': 'text/html' }],
+          ['a coded answer', { 'content-encoding': 'gzip' }],
+        ]
+        for (const [name, over] of wrongs) {
+          const dir = tmpdir()
+          const file = Path.join(dir, 'g.bin')
+          const s = scripted((_u, _d, n) => 1 === n ? cut(5000) : rest(5000, over))
+          const err = await refused(handle(via(s.fetch), read).h.save(file, { keepPartial: true }))
+          strictEqual(err.code, 'binary_type_unexpected', name)
+          strictEqual(s.calls.length, 2, name)
+          ok(!Fs.existsSync(file), name)
+          deepStrictEqual(Fs.readFileSync(Path.join(dir, String(err.resume?.part))),
+            FULL.subarray(0, 5000), name + ': the continuation was written')
+
+          const bare = tmpdir()
+          const t = scripted((_u, _d, n) => 1 === n ? cut(5000) : rest(5000, over))
+          strictEqual((await refused(handle(via(t.fetch), read).h.save(Path.join(bare, 'g.bin')))).code,
+            'binary_type_unexpected', name)
+          deepStrictEqual(Fs.readdirSync(bare), [], name)
+
+          const k = await kept()
+          const before = k.bytes()
+          const u = scripted(() => rest(5000, over))
+          strictEqual((await refused(handle(via(u.fetch), read).h.save(k.file, { resume: k.token }))).code,
+            'binary_type_unexpected', name)
+          deepStrictEqual(k.bytes(), before, name)
+          ok(!Fs.existsSync(k.file), name)
+        }
+      })
+
+      if (has('digest')) {
+        add('H41: a digest on a resumed download is verified, or it does not count', async () => {
+          const part = (alg) => sha(alg, FULL.subarray(5000))
+          const wrong = sha('sha-256', Buffer.from('another file'))
+          const resumed = async (over, opts = {}) => {
+            const k = await kept()
+            const before = k.bytes()
+            const { h } = handle(via(scripted(() => rest(5000, over)).fetch, opts), read)
+            let err
+            try { await h.save(k.file, { resume: k.token }) } catch (e) { err = e }
+            return { k, h, err, before }
+          }
+
+          let r = await resumed({ 'content-digest': wrong })
+          strictEqual(r.err?.code, 'binary_digest_mismatch', 'a wrong digest of the part passed')
+          ok(!Fs.existsSync(r.k.file))
+
+          r = await resumed({ 'content-digest': part('sha-256') }, { requireDigest: true })
+          strictEqual(r.err?.code, 'binary_digest_required', 'a digest of the part stood for the file')
+          ok(!Fs.existsSync(r.k.file))
+          deepStrictEqual(r.k.bytes(), r.before)
+
+          r = await resumed({ 'content-digest': part('sha-256') })
+          strictEqual(r.err, undefined)
+          ok(true !== r.h.info().digest?.verified, 'a digest of the part verified the file')
+
+          for (const alg of ['sha-256', 'sha-512']) {
+            r = await resumed({ 'repr-digest': sha(alg, FULL) }, { requireDigest: true })
+            strictEqual(r.err, undefined, alg)
+            deepStrictEqual(Fs.readFileSync(r.k.file), FULL, alg)
+            deepStrictEqual(r.h.info().digest, { algorithm: alg, verified: true }, alg)
+          }
+
+          r = await resumed({ 'repr-digest': wrong })
+          strictEqual(r.err?.code, 'binary_digest_mismatch')
+          ok(!Fs.existsSync(r.k.file))
+
+          const dir = tmpdir()
+          const s = scripted((_u, _d, n) => 1 === n ? cut(5000) : rest(5000, { 'content-digest': wrong }))
+          strictEqual((await refused(handle(via(s.fetch), read).h.save(Path.join(dir, 'g.bin')))).code,
+            'binary_digest_mismatch', 'a continuation\'s wrong digest passed')
+          deepStrictEqual(Fs.readdirSync(dir), [])
+          const t = scripted((_u, _d, n) => 1 === n ? cut(5000, { 'repr-digest': sha('sha-256', FULL) }) :
+            rest(5000, { 'content-digest': part('sha-256') }))
+          const { h } = handle(via(t.fetch), read)
+          await h.save(Path.join(dir, 'g.bin'))
+          deepStrictEqual(Fs.readFileSync(Path.join(dir, 'g.bin')), FULL)
+          strictEqual(h.info().digest.verified, true)
+        })
+      }
+
       add('H25: a kept partial that is a link, has another name, or other content is refused', async () => {
         const k = await kept()
         ok('string' === typeof k.token.sha256, 'the token binds no content')
@@ -2686,6 +2795,37 @@ describe('binary: hardening', () => {
     }
   }
 
+  const featured = (name) => {
+    try { return null != CONFIG.makeFeature?.(name) } catch (_e) { return false }
+  }
+  if (null != read && has('stream') && featured('metrics') && featured('audit')) {
+    add('A6: a stream() is recorded as handed over, with no byte count', async () => {
+      const s = scripted(() => answer(200, typed({ 'content-length': String(FILE.length) }), FILE))
+      const sdk = new ProjectNameSDK({
+        base: 'http://api.test', system: { fetch: s.fetch },
+        feature: { binary: { active: true }, metrics: { active: true }, audit: { active: true } },
+      })
+      const { h } = handle(sdk, read)
+      let size = 0
+      for await (const chunk of await h.stream()) size += chunk.byteLength
+      strictEqual(size, FILE.length)
+      const records = sdk._audit.records
+      strictEqual(sdk._metrics.total.bytes, undefined)
+      strictEqual(records[records.length - 1].streamed, true)
+      ok(!('bytes' in records[records.length - 1]))
+      ok(FILE.equals(Buffer.from(await h.bytes())))
+      deepStrictEqual(sdk._metrics.total.bytes, { read: FILE.length, written: 0 })
+      strictEqual(records[records.length - 1].bytes, FILE.length)
+      ok(!('streamed' in records[records.length - 1]))
+      if (has('fs')) {
+        const dir = tmpdir()
+        await h.save(Path.join(dir, 'saved.bin'))
+        deepStrictEqual(sdk._metrics.total.bytes, { read: 2 * FILE.length, written: 0 })
+        strictEqual(records[records.length - 1].bytes, FILE.length)
+      }
+    })
+  }
+
   before(async () => {
     stall = createServer((req, res) => {
       res.writeHead(200, { 'content-type': media, 'content-length': String(SIZE) })
@@ -2723,7 +2863,7 @@ describe('binary: hardening', () => {
 // What the wire may do to a transfer: a server that closes early, a slow
 // reader, a suffix range, a redirect to a request that carries a file, a
 // simulated fault. None of it may end the process or resolve a call wrongly.
-describe('binary: transport', () => {
+describe('binary: transport', { skip: SKIP }, () => {
   const found = slots()
   const read = found.read[0]
   const write = found.write[0]

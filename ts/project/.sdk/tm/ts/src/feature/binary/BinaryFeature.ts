@@ -7,7 +7,8 @@ import {
 } from '../../utility/BinaryUtility'
 import { RAW_BODY, headerInteger, headerValue, isStream } from '../../utility/MediaUtility'
 import {
-  bodyFailure, contentRange, numericOption, rangeAnswered,
+  answeredFile, bodyFailure, contentCoding, contentRange, lengthFailure, numericOption,
+  rangeAnswered,
 } from '../../utility/TransferUtility'
 import { BinarySessions, sessionAnswer } from './BinarySession'
 
@@ -147,21 +148,6 @@ function offeredDigest(header: string):
 }
 
 
-function essence(type: any): string {
-  return String(null == type ? '' : type).split(';')[0].trim().toLowerCase()
-}
-
-
-// A declared type, or a `type/*` or `*/*` pattern, that the answered one is.
-function declaredType(point: any, answered: string): boolean {
-  const res = point?.response
-  const declared = [res?.media, ...(Array.isArray(res?.alternatives) ?
-    res.alternatives.map((alt: any) => alt?.media) : [])].map(essence).filter((m) => '' !== m)
-  return '' !== answered && declared.some((media) => media === answered || '*/*' === media ||
-    (media.endsWith('/*') && answered.startsWith(media.slice(0, -1))))
-}
-
-
 function rangeHeader(range: any): string {
   return null != range.last ? 'bytes=-' + range.last :
     'bytes=' + range.start + '-' + (range.start + range.length - 1)
@@ -227,13 +213,6 @@ async function cancelBody(response: any): Promise<void> {
     }
   }
   catch (_e) { }
-}
-
-
-// The content codings an answer lists, `identity` aside.
-function codings(header: string): string[] {
-  return header.split(',').map((c) => c.trim().toLowerCase())
-    .filter((c) => '' !== c && 'identity' !== c)
 }
 
 
@@ -683,6 +662,7 @@ class BinaryFeature extends BaseFeature {
     const chunks = this._verified(ctx, response, transfer, expect)
     if ('defer' === mode || null == sink) {
       transfer.chunks = reported(ctx, chunks)
+      transfer.release = () => cancelBody(response)
       return
     }
 
@@ -730,19 +710,8 @@ class BinaryFeature extends BaseFeature {
       throw ctx.error('request_status', 'request: ' + status + ': ' + (response?.statusText ?? ''))
     }
 
-    const coded = codings(headerValue(headers, 'content-encoding'))
-    const encoded = 0 < coded.length
-    if (encoded && false !== this._options.identity) {
-      throw ctx.error('binary_type_unexpected', 'The server answered a file compressed (' +
-        'content-encoding ' + coded.join(', ') + '), which a file transfer never decodes.')
-    }
-
-    const type = essence(headerValue(headers, 'content-type'))
-    if (!declaredType(ctx.point, type)) {
-      throw ctx.error('binary_type_unexpected', 'The server answered ' +
-        ('' === type ? 'no media type' : type) + ' where the operation declares ' +
-        essence(ctx.point?.response?.media) + '.')
-    }
+    const type = answeredFile(ctx, headers, false !== this._options.identity)
+    const encoded = '' !== contentCoding(headers)
     info.type = type
 
     const etag = headerValue(headers, 'etag')
@@ -807,7 +776,9 @@ class BinaryFeature extends BaseFeature {
       throw ctx.error('binary_digest_mismatch', 'The server\'s ' + digest.algorithm +
         ' digest is not a base64 value.')
     }
-    if (null == digest && true === this._options.requireDigest) {
+    // A resume's partial answer: the plugin asks for a digest of the whole file.
+    const resuming = 206 === status && null != transfer.resumeFrom
+    if (null == digest && true === this._options.requireDigest && !resuming) {
       throw ctx.error('binary_digest_required', encoded ? 'The server answered a coded file, ' +
         'whose digest cannot be verified, and this SDK requires one (option requireDigest).' :
         'The server offered no SHA-256 or SHA-512 digest, and this SDK requires one ' +
@@ -861,9 +832,9 @@ class BinaryFeature extends BaseFeature {
         }
         const chunk = next.value
         transfer.count += chunk.byteLength
-        if (null != expect.length && expect.length < transfer.count) {
-          throw ctx.error('binary_truncated', 'The server sent more than the ' +
-            expect.length + ' bytes it declared.')
+        const more = lengthFailure(ctx, transfer.count, expect.length, false)
+        if (null != more) {
+          throw more
         }
         if (null != expect.cap && expect.cap < transfer.count) {
           throw ctx.error('binary_too_large', 'response: body is longer than ' +
@@ -880,9 +851,9 @@ class BinaryFeature extends BaseFeature {
       }
     }
 
-    if (null != expect.length && transfer.count !== expect.length) {
-      throw ctx.error('binary_truncated', 'The server sent ' + transfer.count +
-        ' of the ' + expect.length + ' bytes it declared.')
+    const short = lengthFailure(ctx, transfer.count, expect.length, true)
+    if (null != short) {
+      throw short
     }
 
     if (null != hasher) {

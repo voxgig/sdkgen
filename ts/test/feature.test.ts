@@ -1872,6 +1872,36 @@ describe('feature:file-transfer', () => {
       ok(!JSON.stringify({ m, recs }).includes('9,9,9'))
     })
 
+    test(lang + ': a streamed transfer is recorded as handed over, with no byte count', () => {
+      const ctx = bareCtx()
+      const metrics: any = new (featureClass(lang, 'metrics'))()
+      const audit: any = new (featureClass(lang, 'audit'))()
+      metrics.init(ctx, { active: true })
+      audit.init(ctx, { active: true })
+      const op = (transfer: any) => {
+        const octx = bareCtx({
+          op: { name: 'load', entity: 'episode', input: 'match' },
+          ctrl: { transfer }, spec: {}, result: { ok: true, status: 200 }, id: 'c' + transfer.count,
+          reqmatch: { $action: 'audio' },
+        })
+        metrics.PrePoint(octx)
+        metrics.PreDone(octx)
+        audit.PreDone(octx)
+      }
+      op({ slot: 'audio', direction: 'read', count: 0, streamed: true })
+      const m = ctx.client._metrics
+      strictEqual(m.total.bytes, undefined)
+      strictEqual(m.ops['episode.load:audio'].bytes, undefined)
+      const recs = ctx.client._audit.records
+      strictEqual(recs[0].slot, 'audio')
+      strictEqual(recs[0].streamed, true)
+      ok(!('bytes' in recs[0]))
+      op({ slot: 'audio', direction: 'read', count: 6 })
+      deepStrictEqual(m.total.bytes, { read: 6, written: 0 })
+      strictEqual(recs[1].bytes, 6)
+      ok(!('streamed' in recs[1]))
+    })
+
     test(lang + ': validate checks a lifted binary field as file content', () => {
       const ENTITYSPEC = { episode: { op: { create: {
         [OPEN]: true, title: '`$STRING`', audio: '`$STRING`',

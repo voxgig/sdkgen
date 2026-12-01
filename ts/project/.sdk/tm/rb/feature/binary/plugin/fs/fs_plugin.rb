@@ -111,7 +111,15 @@ module ProjectNameBinaryFs
   end
 
   def self.part_name(file)
-    File.join(File.dirname(file), ".#{File.basename(file)}.#{SecureRandom.hex(8)}.part")
+    File.join(File.dirname(file), ".#{cut_utf8(File.basename(file), 232)}.#{SecureRandom.hex(8)}.part")
+  end
+
+  # The longest prefix of text within max bytes, never inside a character.
+  def self.cut_utf8(text, max)
+    return text if text.bytesize <= max
+    cut = max
+    cut -= 1 while 0 < cut && 0x80 == (text.getbyte(cut) & 0xC0)
+    text.byteslice(0, cut)
   end
 
   # Exclusive creation never follows a link at the part's name. Where the

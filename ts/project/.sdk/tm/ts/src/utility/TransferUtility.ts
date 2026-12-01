@@ -167,10 +167,16 @@ function isUpload(transfer: any, fetchdef: any): boolean {
 
 
 // The bytes a transfer moved, for a record of it; never the bytes themselves.
-function transferMoved(ctx: any): { slot: string, direction: string, bytes: number } | undefined {
+// A stream handed to the caller is read after the record: it has no count.
+function transferMoved(ctx: any):
+  { slot: string, direction: string, bytes?: number, streamed?: true } | undefined {
   const transfer = transferOf(ctx)
   if (null == transfer || 'object' !== typeof transfer) {
     return undefined
+  }
+  if (true === transfer.streamed) {
+    return { slot: String(transfer.slot ?? ''), direction: String(transfer.direction ?? ''),
+      streamed: true }
   }
   let bytes = transfer.count
   if ('number' !== typeof bytes) {
@@ -292,6 +298,12 @@ function timeoutError(ctx: any, kind: 'connect' | 'idle', ms: number): Error {
 }
 
 
+// A body no read has started: a stream cancelled, an iterator returned.
+function letGo(source: any, reason?: any): Promise<any> | undefined {
+  return 'function' === typeof source?.cancel ? source.cancel(reason) : source?.return?.()
+}
+
+
 // Each chunk that passes is a byte moved; a lapse fails the read waiting on it.
 // `waiting` brackets each read, where only a pending read is timed.
 function ticking(source: any, moved: () => void, lapse: Promise<never>, stopped: () => any,
@@ -332,7 +344,8 @@ function ticking(source: any, moved: () => void, lapse: Promise<never>, stopped:
     },
     async cancel(reason) {
       done?.()
-      await (reader ? reader.cancel(reason) : iterator?.return?.())?.catch?.(() => undefined)
+      await (reader ? reader.cancel(reason) : null != iterator ? iterator.return?.() :
+        letGo(source, reason))?.catch?.(() => undefined)
     },
   })
 }
@@ -484,8 +497,10 @@ function faultyBody(ctx: any, raw: any, apply: Record<string, any>, sleep: (ms: 
   const corrupt = null == apply.corrupt ? undefined : numericOption(apply.corrupt.at, 0)
   const marks = [cut, stall].filter((n) => null != n) as number[]
   let stalled = false
+  let opened = false
 
   async function* chunks(): AsyncGenerator<Uint8Array> {
+    opened = true
     if (!isStream(raw)) {
       yield raw instanceof Uint8Array ? raw : new Uint8Array(raw.buffer ?? raw, raw.byteOffset ?? 0,
         raw.byteLength)
@@ -554,6 +569,9 @@ function faultyBody(ctx: any, raw: any, apply: Record<string, any>, sleep: (ms: 
     },
     async cancel() {
       await source.return(undefined)
+      if (!opened && isStream(raw)) {
+        await letGo(raw)?.catch?.(() => undefined)
+      }
     },
   })
 }

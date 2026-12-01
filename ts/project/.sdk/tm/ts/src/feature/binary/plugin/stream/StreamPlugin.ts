@@ -162,6 +162,8 @@ class BinaryReadStream implements AsyncIterable<Uint8Array> {
   async cancel(): Promise<void> {
     this.#taken = true
     await this.#chunks.return(undefined)
+    // A generator never started runs no cleanup: the response is let go here.
+    await this.#transfer.release?.()
   }
 }
 

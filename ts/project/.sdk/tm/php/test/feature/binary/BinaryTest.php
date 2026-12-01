@@ -25,6 +25,7 @@ class BinaryTest extends TestCase
 {
     private const ETAG = '"v1"';
     private const SIZE = 70000;
+    private const NOSLOT = 'this SDK declares no binary slot';
 
     private static mixed $proc = null;
     private static array $pipes = [];
@@ -185,8 +186,12 @@ class BinaryTest extends TestCase
 
     public static function tearDownAfterClass(): void
     {
-        fwrite(STDOUT, 'binary: ran ' . self::$ran . ' case(s), ' . self::$failed . " failed\n");
-        fwrite(STDOUT, 'binary: store ran ' . self::$storeRan . ' case(s), ' . self::$storeFailed . " failed\n");
+        if (self::noSlot()) {
+            fwrite(STDOUT, "binary: skipped, this SDK declares no binary slot\n");
+        } else {
+            fwrite(STDOUT, 'binary: ran ' . self::$ran . ' case(s), ' . self::$failed . " failed\n");
+            fwrite(STDOUT, 'binary: store ran ' . self::$storeRan . ' case(s), ' . self::$storeFailed . " failed\n");
+        }
         if (null !== self::$proc) {
             fclose(self::$pipes[0]);
             proc_terminate(self::$proc);
@@ -295,8 +300,19 @@ class BinaryTest extends TestCase
         return $out;
     }
 
+    // An SDK built with every feature need not declare a binary slot; the
+    // binary lane requires the `ran` line, so a skip there still fails it. A
+    // provider gives one row to skip, as an empty one is an error.
+    private static function noSlot(): bool
+    {
+        return [] === array_merge(...array_values(self::found()));
+    }
+
     public static function cases(): array
     {
+        if (self::noSlot()) {
+            return [self::NOSLOT => ['none', 'none', []]];
+        }
         $found = self::found();
         $out = [];
         $label = fn (array $s) => "{$s['entity']}.{$s['op']}" . ('' === $s['slot'] ? '' : ':' . $s['slot']);
@@ -309,7 +325,8 @@ class BinaryTest extends TestCase
                 $names[] = 'no-stream';
             }
             if (self::has('fs')) {
-                array_push($names, 'save', 'save-link', 'save-short', 'save-maxbytes', 'save-cancel');
+                array_push($names, 'save', 'save-long', 'save-long-multibyte', 'save-link', 'save-short',
+                    'save-maxbytes', 'save-cancel');
                 foreach ([0, 1, 2, 3, 4, 5] as $i) {
                     $names[] = 'into-' . $i;
                 }
@@ -433,6 +450,9 @@ class BinaryTest extends TestCase
 
     public function test_this_sdk_has_a_binary_slot_to_drive(): void
     {
+        if (self::noSlot()) {
+            $this->markTestSkipped(self::NOSLOT);
+        }
         $this->assertNotEmpty(self::cases(), 'no binary slot was found');
     }
 
@@ -440,6 +460,9 @@ class BinaryTest extends TestCase
     #[DataProvider('cases')]
     public function test_binary(string $kind, string $name, array $slot): void
     {
+        if ('none' === $kind) {
+            $this->markTestSkipped(self::NOSLOT);
+        }
         self::$ran++;
         self::$seq++;
         try {
@@ -448,6 +471,8 @@ class BinaryTest extends TestCase
                 'write' => $this->writeCase($name, $slot),
                 'multipart' => $this->multipartCase($slot),
             };
+        } catch (\PHPUnit\Framework\SkippedTest $err) {
+            throw $err;
         } catch (\Throwable $err) {
             self::$failed++;
             throw $err;
@@ -609,6 +634,20 @@ class BinaryTest extends TestCase
                 $this->assertSame($file, file_get_contents($out));
                 $this->assertSame([], array_values(array_filter(self::entries($dir),
                     fn ($f) => str_ends_with($f, '.part'))));
+                return;
+            case 'save-long':
+            case 'save-long-multibyte':
+                $base = 'save-long' === $name ? str_repeat('a', 251) . '.bin' : str_repeat("\u{20ac}", 85);
+                $dir = self::tmpdir();
+                $out = $dir . '/' . $base;
+                if (false === @file_put_contents($out, '')) {
+                    $this->markTestSkipped('the temporary directory cannot hold a 255-byte name');
+                }
+                unlink($out);
+                [, $h] = self::handle(self::client(), $slot);
+                $h->save($out);
+                $this->assertSame($file, file_get_contents($out));
+                $this->assertSame([$base], self::entries($dir));
                 return;
             case 'save-link':
                 $dir = self::tmpdir();
@@ -870,6 +909,9 @@ class BinaryTest extends TestCase
 
     public static function storeCases(): array
     {
+        if (self::noSlot()) {
+            return [self::NOSLOT => ['none', [], []]];
+        }
         $found = self::found();
         $out = [];
         $label = fn (array $s, string $n) => $s['entity'] . ':' . ('' === $s['slot'] ? '(unnamed)' : $s['slot']) . ': ' . $n;
@@ -907,6 +949,9 @@ class BinaryTest extends TestCase
 
     public function test_this_sdk_has_a_slot_to_store(): void
     {
+        if (self::noSlot()) {
+            $this->markTestSkipped(self::NOSLOT);
+        }
         $this->assertNotEmpty(self::storeCases(), 'no binary slot was found');
     }
 
@@ -914,6 +959,9 @@ class BinaryTest extends TestCase
     #[DataProvider('storeCases')]
     public function test_store(string $name, array $slot, array $read): void
     {
+        if ('none' === $name) {
+            $this->markTestSkipped(self::NOSLOT);
+        }
         self::$storeRan++;
         try {
             $this->storeCase($name, $slot, $read);

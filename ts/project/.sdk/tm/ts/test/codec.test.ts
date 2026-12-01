@@ -425,20 +425,8 @@ describe('codec', () => {
 })
 
 
-// A slot's transfer and other origins, through the client's own handle: the
-// API redirects, a second origin records what reaches it. A download follows
-// bare of every credential, an upload is refused, and the Location's query
-// never reaches a diagnostic.
-describe('binary: origins', () => {
-  const SECRET = 'ORIGIN-SECRET-w2e3r4t5'
-  const CAPABILITY = 'CAPSIG-q1w2e3r4t5'
-  const tally = { refused: 0, followed: 0, leaked: 0 }
-  const arrived: { where: string, method: string, url: string, headers: any }[] = []
-  let api: any
-  let other: any
-  let apibase = ''
-  let otherbase = ''
-
+// The raw binary slots, read and written, that another origin can be tried with.
+function originSlots(): { accessor: string, slot: string, point: any, way: 'read' | 'write' }[] {
   const slots: { accessor: string, slot: string, point: any, way: 'read' | 'write' }[] = []
   const acc = accessors(PROBE)
   for (const ename of Object.keys(CONFIG.entity).sort()) {
@@ -455,6 +443,26 @@ describe('binary: origins', () => {
       }
     }
   }
+  return slots
+}
+
+
+// A slot's transfer and other origins, through the client's own handle: the
+// API redirects, a second origin records what reaches it. A download follows
+// bare of every credential, an upload is refused, and the Location's query
+// never reaches a diagnostic.
+describe('binary: origins', {
+  skip: 0 === originSlots().length ? 'this SDK declares no binary slot' : false,
+}, () => {
+  const slots = originSlots()
+  const SECRET = 'ORIGIN-SECRET-w2e3r4t5'
+  const CAPABILITY = 'CAPSIG-q1w2e3r4t5'
+  const tally = { refused: 0, followed: 0, leaked: 0 }
+  const arrived: { where: string, method: string, url: string, headers: any }[] = []
+  let api: any
+  let other: any
+  let apibase = ''
+  let otherbase = ''
 
   function listener(where: string) {
     return createServer((req, res) => {

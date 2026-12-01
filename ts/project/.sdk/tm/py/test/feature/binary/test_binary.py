@@ -362,6 +362,25 @@ def _read_cases(slot):
                 assert f.read() == net.file(url)
             assert ["out.bin"] == os.listdir(d)
 
+        for name, base in (
+                ("save() takes a 255-byte name, its partial cut to fit", "a" * 251 + ".bin"),
+                ("save() takes a 255-byte name of multi-byte characters, its partial cut between them",
+                 "\u20ac" * 85)):
+            @add(name)
+            def _(net, base=base):
+                d = _tmpdir()
+                file = os.path.join(d, base)
+                try:
+                    open(file, "wb").close()
+                except (OSError, UnicodeError):
+                    pytest.skip("the temporary directory cannot hold a 255-byte name")
+                os.remove(file)
+                _ent, h = _handle(_client(net.base), slot)
+                h.save(file)
+                with open(file, "rb") as f:
+                    assert f.read() == net.file(url)
+                assert [base] == os.listdir(d)
+
         @add("save() never writes through a link")
         def _(net):
             d = _tmpdir()
@@ -636,6 +655,14 @@ def _multipart_cases(slot):
 
 
 FOUND = _slots()
+
+# An SDK built with every feature need not declare a binary slot; the binary
+# lane requires the `ran` line, so a skip there still fails it.
+NOSLOT = not (FOUND["read"] or FOUND["write"] or FOUND["multipart"])
+pytestmark = pytest.mark.skipif(NOSLOT, reason="this SDK declares no binary slot")
+if NOSLOT:
+    print("binary: skipped, this SDK declares no binary slot")
+
 CASES = [c for s in FOUND["read"] for c in _read_cases(s)] + \
     [c for s in FOUND["write"] for c in _write_cases(s)] + \
     [c for s in FOUND["multipart"] for c in _multipart_cases(s)]
@@ -791,6 +818,8 @@ def test_binary(net, name, run):
     net.set_fault(None)
     try:
         run(net)
+    except pytest.skip.Exception:
+        raise
     except BaseException:
         RAN["failed"] += 1
         raise

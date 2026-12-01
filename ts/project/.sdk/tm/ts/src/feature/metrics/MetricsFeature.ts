@@ -75,7 +75,7 @@ class MetricsFeature extends BaseFeature {
 
     // Bytes a file transfer moved, beside the counts; never the bytes.
     const moved = transferMoved(ctx)
-    if (null != moved) {
+    if ('number' === typeof moved?.bytes) {
       for (const bucket of [m.total, op]) {
         const way = 'read' === moved.direction ? 'read' : 'written'
         bucket.bytes = bucket.bytes || { read: 0, written: 0 }

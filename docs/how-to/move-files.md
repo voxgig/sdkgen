@@ -87,6 +87,12 @@ option (16 MiB by default); past it the call fails with
 does. A plain `load` of the audio route, without the handle, is refused
 with `binary_sink_required`, whose message names the handle to use.
 
+Without the feature, `bytes()` still checks what it reads. It asks for the
+bytes as stored, and fails with `binary_type_unexpected` when the answer
+is compressed or of a media type the operation does not declare, and with
+`binary_truncated` when the body is shorter or longer than its declared
+length.
+
 A slot read is addressed by the entity's match and a slot write by its data,
 as `load` and `update` are. An entity that a `load` returned has both. One
 you build yourself needs the identity set on the side the call reads:
@@ -147,7 +153,8 @@ A range that is not one of the two forms fails with `binary_range_invalid`
 before any request. A server that answers the whole file instead fails the
 call with `binary_range_ignored`; pass `acceptWhole: true` to take the
 whole file. A partial answer for a range other than the one asked for fails
-with `binary_truncated`.
+with `binary_truncated`. So does an answer to `{ last }` that holds fewer of
+the file's last bytes than were asked for.
 
 ## Read or write only a version you know
 
@@ -194,16 +201,21 @@ What `save()` promises:
   temporary file and leaves the destination as it was.
 - Without `overwrite`, the move never replaces a file that appeared in the
   meantime: it fails with `binary_exists`.
+- The saved file has owner-only permissions, also when it replaces a file
+  under `overwrite: true`.
 
 `saveInto(dir)` names the file from the server's `Content-Disposition`,
 reduced to a base name without control or reserved characters; a name that
 is empty, `.` or `..` is refused unless the call gives `name`. The SDK never
 unpacks, renames by extension, or marks executable what it saves.
+`overwrite` covers a name you give. Under a name the server gave, `saveInto`
+never replaces a file: it fails with `binary_exists`.
 
-The reduction also removes the line and paragraph separators and the
-bidirectional controls, which could make a name display as something it is
-not, and the dots a name starts with, so a server never writes a hidden file. A
-name that is only white space is no name. An extended `filename*` is read
+The reduction also removes the line and paragraph separators and every
+format character, the bidirectional controls among them, which could make
+a name display as something it is not, and the dots a name starts with,
+so a server never writes a hidden file. A name that is only white space is
+no name. An extended `filename*` is read
 only in UTF-8; one that does not decode falls back to the plain `filename`.
 A long name is cut, at a character, to fit the file system with the
 temporary file's suffix.
@@ -227,10 +239,16 @@ await audio.put(client.binary.stream(readable, { size }))
 ```
 
 The operation completes at the headers, so the last read is where a short
-body or a digest that does not match is reported. A stream source is read
-once: sending it again fails with `binary_source_spent`, and nothing
-buffers it to make it repeatable, so `retry` sends it again only when a
-fresh copy exists, which a stream never has.
+body or a digest that does not match is reported, as the SDK's error with
+its code. Audit and metrics record the exchange, not the reading: a
+`stream()` is recorded as handed over, with no byte count. To stop early,
+call `cancel()` on the stream: the response is let go whether or not you
+read from it.
+
+A stream source is read once: sending it again fails with
+`binary_source_spent`, and nothing buffers it to make it repeatable, so
+`retry` sends it again only when a fresh copy exists, which a stream never
+has.
 
 ## Follow progress and cancel
 
@@ -247,8 +265,10 @@ await audio.save('./pilot.wav', undefined, {
 })
 ```
 
-A cancelled transfer fails with `request_aborted`, and a cancelled save
-removes its temporary file.
+A `progress` callback reports on the transfer and cannot change it: an
+exception it throws, or a promise it returns that rejects, is ignored. Use
+the `signal` to stop a transfer. A cancelled transfer fails with
+`request_aborted`, and a cancelled save removes its temporary file.
 
 ## Verify a download
 
@@ -265,6 +285,9 @@ no digest at all, set `requireDigest`:
 ```ts
 const client = new MyapiSDK({ feature: { binary: { active: true, requireDigest: true } } })
 ```
+
+With `identity: false`, a compressed answer is not digest-verified:
+`info().digest.reason` is `'coded'`, and `requireDigest` refuses it.
 
 ## Change the limits
 
@@ -284,7 +307,9 @@ const client = new MyapiSDK({
 
 `connect` and `idle` replace a deadline on the whole exchange, so a large
 transfer that keeps moving runs as long as it needs; `0` switches either
-off. They hold whether the `timeout` feature is active or not
+off. `idle` measures the network, not the reader: it runs only while a
+read of the download waits for bytes, so a slow sink or a stream read later
+does not time out. Both hold whether the `timeout` feature is active or not
 ([`timeout`](../reference/features.md#timeout)).
 
 ## Allow other origins
@@ -372,7 +397,7 @@ Branch on `err.code`, never on the message:
 | `binary_slot_unknown` | The entity has no such slot. |
 | `binary_slot_direction` | The slot cannot be read, or cannot be written. |
 | `binary_sink_required` | A plain operation on a route that answers bytes: use the handle. |
-| `binary_source_refused` | A source outside a binary field or in `data()`, a path that is not a readable file or changed size, or a stream or file in a form body. |
+| `binary_source_refused` | A source outside a binary field or in `data()`, a path that is not a readable file, changed size or is no longer the file it named, a stream or file in a form body, or a size that disagrees with the upload session's. |
 | `binary_source_spent` | A stream source sent a second time. |
 | `binary_range_invalid` | A range that is neither `{ start, length }` nor `{ last }`. |
 | `binary_range_ignored` | The server answered the whole file to a range, without `acceptWhole`. |
@@ -381,7 +406,10 @@ Branch on `err.code`, never on the message:
 | `binary_digest_mismatch` | The file does not match its SHA-256 or SHA-512 digest. |
 | `binary_digest_required` | `requireDigest` is set and the server offered no digest. |
 | `binary_too_large` | Past `maxBuffer` in memory, or past `maxBytes` with no declared length. |
-| `binary_exists` | `save()` onto an existing file without `overwrite`. |
+| `binary_exists` | `save()` onto an existing file without `overwrite`, or `saveInto()` under a name the server gave. |
+| `binary_resume_invalid` | A resume token that is malformed, for another entity, record, dialect or origin, or a partial file or source that is not the file it names. |
+| `binary_session_conflict` | An upload session stated an offset past the size or past what was sent, left out the offset it reached, did not confirm completion, moved back more often than `session.attempts` allows, or limits appends below 1024 bytes. `err.status` is `409`. |
+| `binary_session_expired` | The upload session answered `404` or `410`. |
 | `binary_path_refused` | A link, directory or special file at the destination, or no usable name for `saveInto()`. |
 | `binary_redirect_refused` | A redirect the transfer may not follow. |
 | `timeout` | The `connect` or `idle` limit passed; `err.timeout.kind` says which. |

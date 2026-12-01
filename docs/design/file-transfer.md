@@ -1033,6 +1033,41 @@ response headers from sekreto's client upstream, then a resync.
 R5 and R9 were answered in the maintainer's own words. R5's reading was
 then confirmed; R9's reach, everywhere, was put as a second question.
 
+### Open points
+
+**Settling a `stream()`'s record when the caller finishes reading** (open).
+Today `stream()` and `open()` complete their operation when the headers
+arrive, so `PreDone`, `audit`, `metrics` and the explain record see the
+exchange, and the transfer record says `streamed: true` with no byte count
+(`transferMoved` answers no `bytes`; `metrics` adds nothing to its byte
+totals; the `audit` entry carries `streamed: true` and no `bytes`).
+Settling it at the stream's end would need, in every target: an operation
+whose pipeline stays open until the body's last read (or a second hook
+stage, such as `PostStream`, that the reading side fires once with the
+count, the digest outcome and any failure); `metrics` and `audit` reading
+that stage instead of `PreDone` for a streamed transfer; a rule for a
+stream that is abandoned or never read (it would settle on `cancel()` or on
+garbage collection, which no target can rely on, so as cancelled); and the
+per-call state that waits for the reading to live on the call's context,
+not on the feature. The closed-union targets (rust, c, zig, ocaml, cpp)
+hand the reader out as a handle with no callback into the pipeline, so the
+hook would be called from the handle's read and close; the ports that read
+a stream on another thread or task (java, kotlin, scala, csharp, swift)
+would need the stage to be safe to call from there.
+
+**For the maintainer: a TLS pin and other origins.** A `tls.fingerprint`
+or `tls.ca` applies to every origin a transfer reaches, so a download that
+is redirected to another origin, such as a storage service, fails under a
+pin. Is that the intent, or should a pin hold for the API's own origin
+only, with another origin verified by the platform's trust store?
+
+**For the maintainer: the injected clock `feature.binary.now`.** The option
+is declared for every target (`optspec` in `model/feature/binary.aontu`)
+because `ocaml` reads it: it times a transfer around a supplied fetch. `ts`
+and `js` time a transfer with the platform's timers and do not read it.
+Should the reference read it too, or should the option table say where it
+applies?
+
 ---
 
 ## 13. Traps to refuse
