@@ -1,11 +1,13 @@
 
 import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, safeVarName, exampleVarName, entityOps, bodyNote, listMatchArg, entityClassName, entityCollection, matchExampleItems, litString, requestExampleItems, featureDocs, fact, clientOptions, requiredItems } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures } from '@voxgig/sdkgen'
+import { ReadmeRefFeatures, ReadmeRefFiles } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
+
+import { fileLang } from './fileexample_py'
 
 
 // A type-correct, JSON-serialisable Python literal — never an Ellipsis (`...`),
@@ -126,7 +128,9 @@ client = ${model.const.Name}SDK.test()
     publishedEntities.map((ent: any) => {
       Content(`#### \`${ent.Name}(data=None)\`
 
-Create a new \`${entityClassName(ent, entityCollection(model))}\` instance. Pass \`None\` for no initial data.
+Create a new \`${entityClassName(ent, entityCollection(model))}\` instance. The argument is a \`dict\` of entity options,
+which \`make()\` passes on to the instances it creates; it is not the
+entity's data, which \`data_set()\` sets. Pass \`None\` for no options.
 
 `)
     })
@@ -331,6 +335,7 @@ ${updateLines}    # ${'patch' === opname ? 'Only the fields to change' : 'Fields
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
             const note = bodyNote(ent.op[opname], {
               tier: codecTier(target),
+              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
               values: '`bytes`, `bytearray`, `memoryview`, a `str` or a file object',
               once: 'a file object',
               source: 'a source made by `client.binary.bytes(data, {"name": name, "type": media_type})`',
@@ -340,6 +345,8 @@ ${updateLines}    # ${'patch' === opname ? 'Only the fields to change' : 'Fields
         })
       }
 
+
+      ReadmeRefFiles({ target, entity: ent, lang: fileLang(model, ent, target) })
 
       Content(`### Common Methods
 

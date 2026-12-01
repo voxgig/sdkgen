@@ -1,11 +1,14 @@
 
-import { cmp, each, File, Content, fact } from '@voxgig/sdkgen'
+import { cmp, each, File, Content, fact, featureDocs, entitySession } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
   nom,
 } from '@voxgig/apidef'
+
+import { fileSeed } from './fileexample_py'
+import { formatPyDict } from './utility_py'
 
 
 const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
@@ -39,6 +42,12 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
     .filter((e: any) => 'string' === typeof e.id?.field && '' !== e.id.field && 'id' !== e.id.field)
     .map((e: any) => `${JSON.stringify(e.name)}: ${JSON.stringify(e.id.field)}`)
     .join(', ') + '}'
+
+  const files = fileSeed(model, entities.filter((e: any) => 'string' === typeof e.name), target)
+  const sessions = entities.filter((e: any) => null != entitySession(e))
+    .map((e: any) => nom(e, 'Name')).sort()
+  const sdkopts = featureDocs(model, target).some((f: any) => 'binary' === f.name) ?
+    '{"feature": {"binary": {"active": True}}}' : 'None'
 
   File({ name: 'test_readme_examples.' + target.ext }, () => {
     Content(`# ${Name} SDK — documentation python-examples COMPLETENESS gate.
@@ -75,8 +84,10 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
 #      result["err"] on a direct() envelope with no err key raises KeyError.
 #
 #   3. COMPLETENESS: every block is partitioned into exactly one of
-#      {executed, compiled-nonrunnable, illustration} and the test asserts
-#      total == executed + compiled + illustration. "illustration" is a NARROW
+#      {executed, compiled-nonrunnable, compiled-session, illustration} and
+#      the test asserts total == executed + compiled + session + illustration.
+#      A block that drives an upload session is compiled only: the mock
+#      answers no upload session. "illustration" is a NARROW
 #      explicit class — a non-runnable block whose every top-level statement is
 #      an import, a signature stub, a bare reference, or a literal assignment (a
 #      pure signature/table snippet). It can never absorb a runnable example: a
@@ -122,6 +133,22 @@ _ENTITIES = ${entitiesLiteral}
 
 # Fixture key -> the entity's declared identity field, where it is not "id".
 _ID_FIELDS = ${idFieldsLiteral}
+
+# Fixture key -> the records a file example addresses, by id.
+_FILE_RECORDS = ${formatPyDict(files.entity)}
+
+# Fixture key -> the slot content those records hold.
+_FILE_BINARY = ${formatPyDict(files.binary)}
+
+# The simulated network the seed adds, where a file example resumes a download.
+_FILE_NET = ${formatPyDict(files.net ?? {})}
+
+# The accessors of the upload session entities, whose send() and resume()
+# the mock does not answer.
+_SESSIONS = (${sessions.map((n: string) => JSON.stringify(n) + ', ').join('')})
+
+# The client options every seeded constructor adds.
+_SDK_OPTS = ${sdkopts}
 
 # The three documents held to the gate, tagged by human label.
 _DOCS = (
@@ -367,7 +394,18 @@ def _is_illustration(block):
     return True
 
 
+def _is_session(block):
+    # "client.<Session>()" and later a ".send(" or ".resume(" call.
+    for name in _SESSIONS:
+        at = block.find("client." + name + "(")
+        if at >= 0 and (block.find(".send(", at) >= 0 or block.find(".resume(", at) >= 0):
+            return True
+    return False
+
+
 def _classify(block):
+    if _is_session(block):
+        return "session"
     if _is_runnable(block):
         return "runnable"
     if _is_illustration(block):
@@ -392,13 +430,21 @@ def _seed_literal(block):
     # entity the block references, so list()/load() resolve offline. Detection
     # is by the "client.<Entity>(" factory call the generated examples use.
     seeded = {}
+    binary = {}
     for cap, key in _ENTITIES.items():
         if ("." + cap + "(") in block:
             record = {"id": "test01"}
             if key in _ID_FIELDS:
                 record[_ID_FIELDS[key]] = "test01"
-            seeded[key] = {"test01": record}
-    return {"entity": seeded}
+            seeded[key] = dict({"test01": record}, **_FILE_RECORDS.get(key, {}))
+            if key in _FILE_BINARY:
+                binary[key] = _FILE_BINARY[key]
+    seed = {"entity": seeded}
+    if binary:
+        seed["binary"] = binary
+        if _FILE_NET:
+            seed["net"] = _FILE_NET
+    return seed
 
 
 def _rewrite_to_test_mode(block):
@@ -408,7 +454,7 @@ def _rewrite_to_test_mode(block):
     # multi-line constructor argument is consumed whole. A bare mention of the
     # class name (e.g. in an import) is left untouched.
     seed = repr(_seed_literal(block))
-    replacement = _SDK_CLASS + ".test(" + seed + ")"
+    replacement = _SDK_CLASS + ".test(" + seed + ", " + repr(_SDK_OPTS) + ")"
     out = []
     i = 0
     n = len(block)
@@ -461,7 +507,7 @@ def _build_exec_source(block):
     seed = repr(_seed_literal(block))
     for var in _CLIENT_VARS:
         if _uses_var(block, var):
-            inject += var + " = " + _SDK_CLASS + ".test(" + seed + ")" + _NL
+            inject += var + " = " + _SDK_CLASS + ".test(" + seed + ", " + repr(_SDK_OPTS) + ")" + _NL
             used = True
     if used:
         return preamble + inject + block
@@ -488,16 +534,24 @@ def _run_batch(items, label):
     # So the batch is not trusted blindly. Any snippet whose END marker is
     # missing is re-run on its own by the caller, and that isolated verdict is
     # the one that counts.
+    #
+    # A file example writes where it runs: each snippet runs in a directory
+    # of its own, removed after.
     driver = (
-        "import sys, traceback" + _NL
+        "import os, shutil, sys, tempfile, traceback" + _NL
         + "_S = __VOX_SOURCES__" + _NL
+        + "_HOME = os.getcwd()" + _NL
         + "for _i, _src in _S:" + _NL
         + "    print('@@VOXBEGIN ' + str(_i), flush=True)" + _NL
+        + "    _dir = tempfile.mkdtemp(prefix='readme_py_')" + _NL
+        + "    os.chdir(_dir)" + _NL
         + "    try:" + _NL
         + "        _g = {'__name__': '__main__'}" + _NL
         + "        exec(compile(_src, '<snippet>', 'exec'), _g)" + _NL
         + "    except BaseException:" + _NL
         + "        traceback.print_exc(file=sys.stdout)" + _NL
+        + "    os.chdir(_HOME)" + _NL
+        + "    shutil.rmtree(_dir, ignore_errors=True)" + _NL
         + "    print('@@VOXEND ' + str(_i), flush=True)" + _NL
     )
     driver = driver.replace("__VOX_SOURCES__", repr(items))
@@ -571,14 +625,15 @@ def _run_source(source, label, index):
     env["PYTHONPATH"] = _PY_ROOT + os.pathsep + env.get("PYTHONPATH", "")
     env["PYTHONIOENCODING"] = "utf-8"
 
-    proc = subprocess.run(
-        [sys.executable, "-c", source],
-        cwd=_PY_ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-    )
+    with tempfile.TemporaryDirectory() as td:
+        proc = subprocess.run(
+            [sys.executable, "-c", source],
+            cwd=td,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
     if proc.returncode == 0:
         return None
 
@@ -614,6 +669,9 @@ def _completeness_gate(label, blocks):
     runnable = 0
     illustration = 0
     compiled = 0
+    session = 0
+    ran = []
+    checked = []
     failures = []
     _pending = []
 
@@ -633,7 +691,11 @@ def _completeness_gate(label, blocks):
                 )
                 continue
             executed += 1
+            ran.append(i)
             _pending.append((i, source))
+        elif kind == "session":
+            session += 1
+            checked.append(i)
         elif kind == "illustration":
             illustration += 1
         else:
@@ -654,7 +716,11 @@ def _completeness_gate(label, blocks):
     print(
         _NL + "[readme-examples] " + label + " python blocks: total="
         + str(total) + " executed=" + str(executed) + " compiled="
-        + str(compiled) + " illustration=" + str(illustration)
+        + str(compiled + session) + " illustration=" + str(illustration)
+        + _NL + "[readme-examples] " + label + " executed blocks: "
+        + (", ".join(str(n) for n in ran) or "none")
+        + ("" if not checked else "; compiled only, as the mock answers no upload session: "
+           + ", ".join(str(n) for n in checked))
     )
 
     if failures:
@@ -672,10 +738,10 @@ def _completeness_gate(label, blocks):
         + ", runnable=" + str(runnable) + ")"
     )
     # Every block is accounted for by exactly one bucket.
-    assert total == executed + compiled + illustration, (
+    assert total == executed + compiled + session + illustration, (
         label + ": python-block accounting does not add up — total=" + str(total)
-        + " but executed+compiled+illustration="
-        + str(executed + compiled + illustration)
+        + " but executed+compiled+session+illustration="
+        + str(executed + compiled + session + illustration)
         + ". Every block must be executed, compiled-nonrunnable, or a narrow "
         "illustration; none may be dropped."
     )
@@ -683,6 +749,7 @@ def _completeness_gate(label, blocks):
         "total": total,
         "executed": executed,
         "compiled": compiled,
+        "session": session,
         "illustration": illustration,
     }
 
