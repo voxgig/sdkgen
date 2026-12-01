@@ -11558,7 +11558,11 @@ describe('the README examples run for a slug carrying the word client', () => {
 // REFERENCE and the root README. A fragment is compiled inside a function, with
 // the client and the arguments a signature names in scope, and with the first
 // imports its page shows when it has none of its own.
-type DocBlock = { doc: string, line: number, code: string }
+type DocBlock = {
+  doc: string, line: number, code: string,
+  // The last line of prose before the block.
+  lead: string,
+}
 
 const DOC_PAGES = ['../README.md', 'README.md', 'REFERENCE.md']
 
@@ -11576,9 +11580,12 @@ function docBlocks(sdkroot: string, fence: string, join = '\n'): DocBlock[] {
     let step = false
     let steps: DocBlock | null = null
     let stepsIn = -1
+    let prose = ''
+    let lead = ''
     lines.forEach((line, i) => {
       const mark = /^\s*```\s*(\S*)\s*$/.exec(line)
       if (null == mark) {
+        if (open < 0 && '' !== line.trim()) prose = line.trim()
         if (open < 0 && /^## /.test(line)) {
           section = i
           step = false
@@ -11589,6 +11596,7 @@ function docBlocks(sdkroot: string, fence: string, join = '\n'): DocBlock[] {
       if (open < 0) {
         open = i
         lang = mark[1]
+        lead = prose
         return
       }
       if (fence === lang) {
@@ -11597,7 +11605,7 @@ function docBlocks(sdkroot: string, fence: string, join = '\n'): DocBlock[] {
           steps.code += join + code
         }
         else {
-          const block = { doc, line: open + 1, code }
+          const block = { doc, line: open + 1, code, lead }
           blocks.push(block)
           steps = step ? block : null
           stepsIn = section
@@ -11947,6 +11955,8 @@ const DOC_LANES: {
   join?: string,
   // A block calling a method the SDK lacks, which the lane must refuse.
   bogus: string,
+  // How a block reaches a slot's handle, where the pages show files.
+  handle?: RegExp,
   // Writes the examples into the SDK, and returns how to compile them, or
   // null when this machine has no toolchain for them.
   compile: (sdkroot: string, blocks: DocBlock[]) => DocCompile[] | null,
@@ -11956,6 +11966,7 @@ const DOC_LANES: {
     fence: 'c',
     needs: 'C compiler',
     bogus: 'no_such_function(client);',
+    handle: /\w+_binary\(\w+/,
     compile: (sdkroot, blocks) => {
       const cc = cCompiler()
       const make = toolchain('make')
@@ -11988,6 +11999,7 @@ const DOC_LANES: {
     fence: 'cpp',
     needs: 'C++ compiler',
     bogus: 'client.noSuchMethod();',
+    handle: /\w+->binary\(/,
     compile: (sdkroot, blocks) => {
       const cxx = cleanCxx()
       if (null == cxx) return null
@@ -12013,6 +12025,7 @@ const DOC_LANES: {
     fence: 'rust',
     needs: 'cargo',
     bogus: 'client.no_such_method();',
+    handle: /\b(?!client\b)\w+\.binary\(/,
     compile: (sdkroot, blocks) => {
       const cargo = toolchain('cargo')
       if (null == cargo) return null
@@ -12035,6 +12048,7 @@ const DOC_LANES: {
     fence: 'zig',
     needs: 'zig 0.16',
     bogus: '_ = client.no_such_method();',
+    handle: /\w+\.binary\("/,
     manifest: (block) => /^\s*\./.test(block.code.replace(/^\s*\n/, '')),
     compile: (sdkroot, blocks) => {
       const zig = toolchain('zig')
@@ -12059,6 +12073,7 @@ const DOC_LANES: {
     needs: 'ocamlc and make',
     join: '\n;;\n',
     bogus: 'let _ = Sdk_client.no_such_function client',
+    handle: /\.binary (~slot:\S+ )?\w+/,
     compile: (sdkroot, blocks) => {
       const ocamlc = toolchain('ocamlc')
       const make = toolchain('make')
@@ -12080,6 +12095,7 @@ const DOC_LANES: {
     fence: 'csharp',
     needs: 'dotnet',
     bogus: 'client.NoSuchMethod();',
+    handle: /\b(?!client\b)\w+\.Binary\(/,
     compile: (sdkroot, blocks) => {
       const dotnet = toolchain('dotnet')
       if (null == dotnet) return null
@@ -12122,6 +12138,7 @@ const DOC_LANES: {
     fence: 'scala',
     needs: 'scala-cli (which resolves the Scala compiler from the network)',
     bogus: 'client.noSuchMethod()',
+    handle: /\b(?!client\b)\w+\.binary\(/,
     compile: (sdkroot, blocks) => {
       const scalacli = toolchain('scala-cli')
       if (null == scalacli) return null
@@ -12193,6 +12210,7 @@ const DOC_LANES: {
     // The deps.edn entries are shown in clojure blocks.
     manifest: (block) => /^;; deps\.edn/.test(block.code),
     bogus: '(api/no-such-function client)',
+    handle: /\(e-[\w-]+\/binary \w+/,
     compile: (sdkroot, blocks) => {
       const clj = toolchain('clojure')
       if (null == clj) return null
@@ -12223,6 +12241,48 @@ const DOC_LANES: {
 ]
 
 
+// The targets whose pages show no file example yet.
+const DOC_FILES_PENDING = ['swift']
+
+// What the shared components put before each file example, by page.
+const DOC_FILE_LEADS: Record<string, { lead: string, shows: string, handle?: boolean, code?: RegExp }[]> = {
+  'README.md': [
+    { lead: 'Read the slot:', shows: 'a read of a slot', handle: true },
+  ],
+  'REFERENCE.md': [
+    { lead: 'Read a slot:', shows: 'a read of a slot', handle: true },
+    { lead: 'Write a slot:', shows: 'a write of a slot', handle: true },
+    { lead: 'Resume a download:', shows: 'a broken download resumed', handle: true, code: /keepPartial/ },
+    { lead: 'Send content, and resume the upload from its token:', shows: 'an upload session',
+      code: /token/ },
+  ],
+}
+
+// The blocks a lane compiles hold every file example its pages show.
+function docFileBlocks(lane: typeof DOC_LANES[number], blocks: DocBlock[]): void {
+  const leads = Object.values(DOC_FILE_LEADS).flat().map((l) => l.lead)
+  if (DOC_FILES_PENDING.includes(lane.target)) {
+    ok(!blocks.some((b) => leads.includes(b.lead)), lane.target +
+      ': the pages show file examples now, so take it off DOC_FILES_PENDING')
+    return
+  }
+  for (const [doc, expected] of Object.entries(DOC_FILE_LEADS)) {
+    for (const want of expected) {
+      const found = blocks.filter((b) => b.doc === doc && b.lead === want.lead)
+      ok(0 < found.length, lane.target + ': ' + doc + ': no compiled block shows ' + want.shows +
+        ' (none after "' + want.lead + '")')
+      ok(true !== want.handle || null != lane.handle, lane.target + ': the lane names no slot handle to look for')
+      for (const block of found) {
+        ok(true !== want.handle || lane.handle!.test(block.code), lane.target + ': ' + doc + ':' +
+          block.line + ' (' + want.shows + ') reaches no slot handle ' + lane.handle)
+        ok(null == want.code || want.code.test(block.code), lane.target + ': ' + doc + ':' + block.line +
+          ' is not ' + want.shows + ': no ' + want.code)
+      }
+    }
+  }
+}
+
+
 describe('the documented c, cpp, rust, zig, ocaml, csharp, scala, swift and clojure examples compile', () => {
 
   let tmp = ''
@@ -12235,41 +12295,57 @@ describe('the documented c, cpp, rust, zig, ocaml, csharp, scala, swift and cloj
     if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
   })
 
+  const docLane = async (t: any, lane: typeof DOC_LANES[number], shape: string, extra?: string,
+    features?: string[], check?: (blocks: DocBlock[]) => void) => {
+    const sdkroot = Path.join(tmp, lane.target + '-' + shape, lane.target)
+    await generateTo(lane.target, sdkroot, extra, features, { top: true })
+
+    const blocks = docBlocks(sdkroot, lane.fence, lane.join).filter((b) => !lane.manifest?.(b))
+    for (const doc of DOC_PAGES) {
+      ok(blocks.some((b) => b.doc === doc),
+        lane.target + ': ' + doc + ' shows no ' + lane.fence + ' example, so nothing checks it')
+    }
+    const code = blocks.map((b) => b.code).join('\n')
+    if ('basic-templated' === shape) {
+      ok(/APIKEY/.test(code) && /SECRET/.test(code) && /"tenant"/.test(code) && !/region/.test(code),
+        lane.target + ': the examples do not build the client with its key, secret and server variable')
+    }
+    if ('basic-query' === shape) {
+      ok(/APIKEY/.test(code) && !/SECRET/.test(code),
+        lane.target + ': the examples ask for a secret no PrepareAuth reads, or for no key')
+    }
+
+    check?.(blocks)
+
+    const compiles = lane.compile(sdkroot, blocks)
+    if (null == compiles) return t.skip('no ' + lane.needs + ' here')
+
+    const failed: string[] = []
+    for (const c of compiles) {
+      const res = run(c.bin, c.args, sdkroot, c.env, c.timeoutMs)
+      if (res.unlaunchable) {
+        return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(res.out, 3))
+      }
+      if (!res.ok) failed.push(c.label + ':\n' + tail(res.out, 40))
+    }
+    ok(0 === failed.length, lane.target + ': ' + failed.length + ' of ' + compiles.length +
+      ' compile(s) of ' + blocks.length + ' documented example(s) failed:\n' + failed.join('\n'))
+  }
+
   // The last model names a load parameter and a create field a"b\c.
   const docModels: [string, string | undefined][] = [...DOC_MODELS, ['quoted-name', namedFieldEntity('a"b\\c')]]
   for (const lane of DOC_LANES) for (const [shape, extra] of docModels) {
     test(lane.target + ': every documented example compiles, ' + shape + ' first', async (t) => {
-      const sdkroot = Path.join(tmp, lane.target + '-' + shape, lane.target)
-      await generateTo(lane.target, sdkroot, extra, undefined, { top: true })
+      await docLane(t, lane, shape, extra)
+    })
+  }
 
-      const blocks = docBlocks(sdkroot, lane.fence, lane.join).filter((b) => !lane.manifest?.(b))
-      for (const doc of DOC_PAGES) {
-        ok(blocks.some((b) => b.doc === doc),
-          lane.target + ': ' + doc + ' shows no ' + lane.fence + ' example, so nothing checks it')
-      }
-      const code = blocks.map((b) => b.code).join('\n')
-      if ('basic-templated' === shape) {
-        ok(/APIKEY/.test(code) && /SECRET/.test(code) && /"tenant"/.test(code) && !/region/.test(code),
-          lane.target + ': the examples do not build the client with its key, secret and server variable')
-      }
-      if ('basic-query' === shape) {
-        ok(/APIKEY/.test(code) && !/SECRET/.test(code),
-          lane.target + ': the examples ask for a secret no PrepareAuth reads, or for no key')
-      }
-
-      const compiles = lane.compile(sdkroot, blocks)
-      if (null == compiles) return t.skip('no ' + lane.needs + ' here')
-
-      const failed: string[] = []
-      for (const c of compiles) {
-        const res = run(c.bin, c.args, sdkroot, c.env, c.timeoutMs)
-        if (res.unlaunchable) {
-          return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(res.out, 3))
-        }
-        if (!res.ok) failed.push(c.label + ':\n' + tail(res.out, 40))
-      }
-      ok(0 === failed.length, lane.target + ': ' + failed.length + ' of ' + compiles.length +
-        ' compile(s) of ' + blocks.length + ' documented example(s) failed:\n' + failed.join('\n'))
+  // Binary slots, every plugin of the binary feature and both upload
+  // sessions: the pages show a slot's handle, a resume and a session.
+  for (const lane of DOC_LANES) {
+    test(lane.target + ': every documented example compiles, files first', async (t) => {
+      await docLane(t, lane, 'files', binaryModel([...BINARY_PLUGINS, ...SESSION_PLUGINS], true),
+        ['test', 'log', 'binary'], (blocks) => docFileBlocks(lane, blocks))
     })
   }
 
