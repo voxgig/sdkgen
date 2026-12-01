@@ -1,11 +1,13 @@
 
 import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, safeVarName, exampleVarName, luaKey, entityOps, bodyNote, listMatchArg, matchExampleItems, litString, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, clientOptions, requiredItems } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures } from '@voxgig/sdkgen'
+import { ReadmeRefFeatures, ReadmeRefFiles } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
+
+import { fileLang } from './fileexample_lua'
 
 
 // A type-correct, executable Lua literal for a param: numeric/boolean/table
@@ -124,7 +126,10 @@ local client = sdk.test()
     publishedEntities.map((ent: any) => {
       Content(`#### \`${ent.Name}(data)\`
 
-Create a new \`${ent.Name}\` entity instance. Pass \`nil\` for no initial data.
+Return this client's \`${ent.Name}\` entity instance: with \`nil\`, the same
+instance on every call. A table makes a new instance instead, and is the
+entity's options, such as \`{ active = false }\`, not its data: set the data
+with \`data_set\`.
 
 `)
     })
@@ -330,12 +335,15 @@ ${updateLines}  -- ${'patch' === opname ? 'Only the fields to change' : 'Fields 
               tier: codecTier(target),
               values: 'a string',
               source: 'a source made by `client.binary.bytes(data, { name = ..., type = ... })`',
+              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
             })
             if ('' !== note) Content(note)
           }
         })
       }
 
+
+      ReadmeRefFiles({ target, entity: ent, lang: fileLang(model, ent, target) })
 
       Content(`### Common Methods
 
