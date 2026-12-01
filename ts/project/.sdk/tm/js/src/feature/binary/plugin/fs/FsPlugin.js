@@ -201,7 +201,8 @@ function closer(handle) {
 }
 
 
-const PART_NAME = /^\.[^/\\]+\.[0-9a-f]{16}\.part$/
+// What follows a destination's prefix in the name of its partial.
+const PART_TAIL = /^[0-9a-f]{16}\.part$/
 
 // The partial a resume token names, opened before any request and checked
 // on the open handle: this destination's own, never through a link, a
@@ -212,7 +213,9 @@ async function resumePart(ctx, file, token) {
   const refused = (why) => ctx.error('binary_resume_invalid', 'The resume token does ' +
     'not fit this download: ' + why + '.')
   const name = token.part
-  if ('string' !== typeof name || !PART_NAME.test(name) || !name.startsWith(partPrefix(file))) {
+  const prefix = partPrefix(file)
+  if ('string' !== typeof name || !name.startsWith(prefix) ||
+    !PART_TAIL.test(name.slice(prefix.length))) {
     throw refused('it names no partial file of this destination')
   }
   const part = Path.join(Path.dirname(file), name)

@@ -2759,6 +2759,8 @@ describe('binary: hardening', { skip: SKIP }, () => {
         Fs.writeFileSync(k.part, before)
 
         strictEqual(await resume(Path.join(k.dir, 'z.bin')), 'binary_resume_invalid', 'another destination')
+        strictEqual(await resume(Path.join(k.dir, Path.basename(k.file, Path.extname(k.file)))),
+          'binary_resume_invalid', 'a destination it prefixes')
         strictEqual(await resume(k.file, { ...k.token, sha256: undefined }), 'binary_resume_invalid', 'no hash')
         deepStrictEqual(k.bytes(), before)
         ok(!Fs.existsSync(k.file))
