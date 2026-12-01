@@ -130,6 +130,12 @@ async function target(ctx, path, opts) {
   if (!parent.isDirectory()) {
     throw ctx.error('binary_path_refused', 'The destination\'s directory is not a directory.')
   }
+  // Refused here and not by the platform: Windows reports a name it cannot
+  // hold as a file that is not there.
+  const base = Path.basename(file)
+  if (255 < ('win32' === process.platform ? base.length : Buffer.byteLength(base))) {
+    throw ctx.error('binary_path_refused', 'The destination cannot be inspected (ENAMETOOLONG).')
+  }
   let stat
   try {
     stat = await Fsp.lstat(file)

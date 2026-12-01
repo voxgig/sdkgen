@@ -3593,16 +3593,17 @@ function tail(out: string, lines = 40): string {
 
 
 // A long suite's tail shows how it ended, not which case failed: the lines
-// that name a failure, each with what follows it, and then the tail.
+// that name a failure, each with what follows it as far as its message, and
+// then the tail.
 const FAILED_CASE = /^\s*(not ok\b|✖|#\s+Failed test\b|\S.*\bFAIL(ED|URE)?\b|-{3} FAIL\b|Failed\s|\s*\d+\) )/
 
 function failedTail(out: string, lines = 60): string {
   const all = out.split(/\r?\n/)
   const named: string[] = []
-  for (let i = 0; i < all.length && named.length < 120; i++) {
+  for (let i = 0; i < all.length && named.length < 240; i++) {
     if (FAILED_CASE.test(all[i])) {
-      named.push(...all.slice(i, i + 6))
-      i += 5
+      named.push(...all.slice(i, i + 16))
+      i += 15
     }
   }
   return (0 === named.length ? '' : named.join('\n') + '\n[...]\n') + tail(out, lines)
