@@ -249,6 +249,22 @@ object Transfer {
     }
   }
 
+  // A Location an answer gives on another origin than the request's names a
+  // resource there, such as an upload session: a capability from the moment
+  // the answer arrives.
+  fun registerLocation(ctx: Context?, requested: String, response: Map<String, Any?>) {
+    val location = KOTLINPACKAGE.core.Response.headerValue(response["headers"], "location")
+    if (location.isEmpty()) return
+    try {
+      val from = URI(requested)
+      val to = from.resolve(location.trim())
+      if (to.scheme == null || to.host == null || from.host == null) return
+      if (origin(to) != origin(from)) registerCapability(ctx, to)
+    } catch (e: Exception) {
+      // Not a URL: nothing to register.
+    }
+  }
+
   private fun loopback(url: URI): Boolean = url.host?.lowercase()?.let { LOOPBACK.contains(it) } == true
 
   private fun origin(uri: URI): String {

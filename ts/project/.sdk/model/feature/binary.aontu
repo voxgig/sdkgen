@@ -186,6 +186,7 @@ main: kit: feature: binary: {
       def: go: { 'sessiontus.Plugin': 'feature/binary/plugin/session-tus/tus.go' }
       def: java: { 'TusPlugin.PLUGIN': 'feature/binary/plugin/session_tus/TusPlugin.java' }
       def: perl: { binarySessionTus: 'feature/binary/plugin/session-tus/tus_plugin.pm' }
+      def: kotlin: { binarySessionTus: 'feature/binary/plugin/session-tus/TusPlugin.kt' }
     }
 
     'session-rufh': {
@@ -205,6 +206,7 @@ main: kit: feature: binary: {
       def: go: { 'sessionrufh.Plugin': 'feature/binary/plugin/session-rufh/rufh.go' }
       def: java: { 'RufhPlugin.PLUGIN': 'feature/binary/plugin/session_rufh/RufhPlugin.java' }
       def: perl: { binarySessionRufh: 'feature/binary/plugin/session-rufh/rufh_plugin.pm' }
+      def: kotlin: { binarySessionRufh: 'feature/binary/plugin/session-rufh/RufhPlugin.kt' }
     }
   }
 

@@ -4,7 +4,7 @@ import * as Path from 'node:path'
 import {
   cmp, camelify, names,
   File, Content, Folder, Fragment,
-  entityClassName, entityCollection, entitySlots,
+  entityClassName, entityCollection, entitySlots, entitySession,
 } from '@voxgig/sdkgen'
 
 import {
@@ -58,6 +58,32 @@ ${named.length < slots.length ? `
     ${handle}.BinaryHandle(this, this.entctx, BINARY_SLOTS, slot)
 ` : ''}`
 
+  // An upload session: send(), token() and resume(), through the binary feature.
+  const session = entitySession(entity)
+  const delegate = kotlinpackage + '.core.BinaryDelegate'
+  const sessionDriver = null == session ? '' : `  private val binarySessionDef: Map<String, Any?> = mapOf(
+${Object.entries(session).map(([k, v]: [string, any]) => '    ' + str(k) + ' to ' + str(v)).join(',\n')},
+  )
+
+  // An upload session: send() moves a whole source through the entity's own
+  // operations, from the offset the server holds.
+  override fun send(source: Any?, opts: Map<String, Any?>?, ctrl: Map<String, Any?>?): ${cls} {
+    binarySession().sessionSend(this, this.entctx, this.binarySessionDef, source, opts, ctrl)
+    return this
+  }
+
+  // What resumes this session in another process: plain data, and a capability.
+  override fun token(): Map<String, Any?> =
+    binarySession().sessionToken(this, this.entctx, this.binarySessionDef)
+
+  override fun resume(token: Any?): ${cls} =
+    binarySession().sessionResume(this, this.entctx, this.binarySessionDef, token) as ${cls}
+
+  private fun binarySession(): ${delegate} = this.client.binaryFeature
+    ?: throw this.entctx.makeError("binary_feature_inactive", "Entity \\"${entity.name}\\" is an " +
+      "upload session: send(), token() and resume() need the binary feature.")
+`
+
   // Entity classes go to the entity/ folder.
   Folder({ name: 'entity' }, () => {
 
@@ -92,6 +118,11 @@ ${named.length < slots.length ? `
           // Class tokens are decoupled from the EntityName data-type token so
           // the class can be renamed independently.
           EntyClass: cls,
+
+          SessionImplements: null == session ? '' : ', ' + delegate + '.SessionEntity',
+
+          '// #SessionDriver': ({ indent }: any) =>
+            '' === sessionDriver ? undefined : Content({ indent }, sessionDriver),
 
           '// #BinarySlot': ({ indent }: any) =>
             '' === binarySlot ? undefined : Content({ indent }, binarySlot),

@@ -17,7 +17,10 @@ class BinarySource(data: ByteArray?, name: String?, type: String?) :
 
   override val replayable: Boolean get() = true
 
-  override fun open(ctx: Context?): InputStream = ByteArrayInputStream(this.data)
+  override fun openAt(ctx: Context?, offset: Long): InputStream {
+    val at = offset.coerceIn(0L, this.data.size.toLong()).toInt()
+    return ByteArrayInputStream(this.data, at, this.data.size - at)
+  }
 
   companion object {
     internal fun toBytes(data: Any?): ByteArray = when (data) {

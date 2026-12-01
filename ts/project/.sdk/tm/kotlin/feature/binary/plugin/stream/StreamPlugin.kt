@@ -97,7 +97,9 @@ class BinaryStreamSource(ctx: Context, stream: Any?, opts: Map<String, Any?>?) :
     }
   }
 
-  override fun open(ctx: Context?): InputStream {
+  // From an offset, the bytes before it are read and dropped: a stream
+  // cannot seek, and is read once either way.
+  override fun openAt(ctx: Context?, offset: Long): InputStream {
     if (this.read) {
       val msg = "A stream source is read once, and this one has been: build a new one to send " +
         "it again."
@@ -112,7 +114,7 @@ class BinaryStreamSource(ctx: Context, stream: Any?, opts: Map<String, Any?>?) :
     }
     val declared = this.declared
 
-    return object : InputStream() {
+    val counted = object : InputStream() {
       private var count = 0L
 
       override fun read(): Int {
@@ -147,6 +149,14 @@ class BinaryStreamSource(ctx: Context, stream: Any?, opts: Map<String, Any?>?) :
 
       override fun close() = input.close()
     }
+    var skip = maxOf(0L, offset)
+    val drop = ByteArray(minOf(skip, 65536L).toInt().coerceAtLeast(1))
+    while (0 < skip) {
+      val n = counted.read(drop, 0, minOf(skip, drop.size.toLong()).toInt())
+      if (n < 0) break
+      skip -= n
+    }
+    return counted
   }
 
   private fun refused(ctx: Context?, msg: String): SdkError =

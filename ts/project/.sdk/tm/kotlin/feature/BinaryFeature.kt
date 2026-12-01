@@ -15,7 +15,10 @@ import KOTLINPACKAGE.core.Config
 import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.Response
 import KOTLINPACKAGE.core.Schema
+import KOTLINPACKAGE.core.SdkEntity
 import KOTLINPACKAGE.core.SdkError
+import KOTLINPACKAGE.feature.binary.BinarySessions
+import KOTLINPACKAGE.feature.binary.sessionAnswer
 import KOTLINPACKAGE.utility.Sources
 import KOTLINPACKAGE.utility.Transfer
 
@@ -127,6 +130,34 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
     val dropToken: (String?) -> Unit,
   )
 
+  /**
+   * An upload session's wire dialect, over header maps with lowercased names.
+   * An offset or size reads -1 where the answer states none, and
+   * Transfer.UNFIT where it does not fit a safe integer.
+   */
+  interface Dialect : Plugin {
+    val dialect: String
+
+    val revision: String
+
+    /** Whether the dialect says completion in its own field (Upload-Complete). */
+    val signals: Boolean get() = false
+
+    fun offsetHeaders(): Map<String, String>
+
+    fun appendHeaders(offset: Long, length: Long, last: Boolean): Map<String, String>
+
+    fun offsetOf(headers: Map<String, String>): Long
+
+    fun sizeOf(headers: Map<String, String>): Long
+
+    /** The most one append may carry, or null. */
+    fun limitOf(headers: Map<String, String>): Long? = null
+
+    /** What the answer says of completion: true, false, or null for nothing. */
+    fun completeOf(headers: Map<String, String>): Boolean? = null
+  }
+
   /** The digest plugin: SHA-256 and SHA-512. */
   interface Digests : Plugin {
     fun hasher(algorithm: String): Hasher
@@ -177,6 +208,17 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
   private val tokens: MutableMap<Any, MutableMap<String, Map<String, Any?>>> =
     Collections.synchronizedMap(WeakHashMap())
 
+  private val sessions = BinarySessions({ this.options },
+    { name -> this.plugins[name] as? Dialect }, { ctx -> denied(ctx, "write") },
+    { dialect, phase, headers ->
+      val transfer = linkedMapOf<String, Any?>("slot" to "", "direction" to "write",
+        "count" to 0L, "attempt" to 0)
+      transfer["tick"] = Tick(transfer, null)
+      transfer["session"] = linkedMapOf<String, Any?>("dialect" to dialect.dialect,
+        "phase" to phase, "headers" to headers)
+      transfer
+    })
+
   init {
     this.version = "0.1.0"
     this.name = "binary"
@@ -209,6 +251,16 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
 
   override fun token(entity: Any, slot: String): Map<String, Any?>? =
     this.tokens[entity]?.get(slot)?.let { copy(it) as Map<String, Any?> }
+
+  override fun sessionSend(entity: SdkEntity, entctx: Context, def: Map<String, Any?>,
+    source: Any?, opts: Map<String, Any?>?, ctrl: Map<String, Any?>?) =
+    this.sessions.send(entity, entctx, def, source, opts, ctrl)
+
+  override fun sessionToken(entity: SdkEntity, entctx: Context, def: Map<String, Any?>):
+    Map<String, Any?> = this.sessions.token(entity, entctx, def)
+
+  override fun sessionResume(entity: SdkEntity, entctx: Context, def: Map<String, Any?>,
+    token: Any?): SdkEntity = this.sessions.resume(entity, entctx, def, token)
 
   // The slot's last kept partial, a convenience: the call that kept it also
   // has it on its error.
@@ -243,7 +295,11 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
     val transfer = ctx.transfer
     if (!mine(transfer) || ctx.spec == null) return
     val headers = ctx.spec!!.headers
-    if ("read" == transfer!!["direction"]) {
+    for ((name, value) in (transfer!!["session"] as? Map<String, Any?>)?.get("headers")
+      as? Map<String, Any?> ?: mapOf()) {
+      set(headers, name, value)
+    }
+    if ("read" == transfer["direction"]) {
       (transfer["range"] as? Map<String, Any?>)?.let { set(headers, "range", rangeHeader(it)) }
       if (false != this.options["identity"]) set(headers, "accept-encoding", "identity")
       transfer["ifRange"]?.let { set(headers, "if-range", it) }
@@ -257,6 +313,8 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
   // What an upload's answer says of the stored version.
   override fun preDone(ctx: Context) {
     val transfer = ctx.transfer
+    if (mine(transfer)) sessionAnswer(transfer, ctx.result?.headers)
+    this.sessions.done(ctx)
     if (!mine(transfer) || "write" != transfer!!["direction"]) return
     sent(transfer)
     val info = linkedMapOf<String, Any?>("status" to ctx.result?.status, "size" to transfer["count"])

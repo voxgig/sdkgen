@@ -26,6 +26,18 @@ interface BinaryDelegate {
     }
   }
 
+  /**
+   * An upload session entity: send() moves a whole source through the
+   * entity's own operations; token() and resume() carry it to another process.
+   */
+  interface SessionEntity : SdkEntity {
+    fun send(source: Any?, opts: Map<String, Any?>? = null, ctrl: Map<String, Any?>? = null): SdkEntity
+
+    fun token(): Map<String, Any?>
+
+    fun resume(token: Any?): SdkEntity
+  }
+
   /** The constructor of an active plugin's source kind, or null. */
   fun source(kind: String): ((Context, Any?, Map<String, Any?>?) -> BinarySourceBase)?
 
@@ -45,4 +57,12 @@ interface BinaryDelegate {
 
   /** The resume token of the slot's last kept partial, or null. */
   fun token(entity: Any, slot: String): Map<String, Any?>?
+
+  /** A session entity's send(): `def` is the entity's session fact. */
+  fun sessionSend(entity: SdkEntity, entctx: Context, def: Map<String, Any?>, source: Any?,
+    opts: Map<String, Any?>?, ctrl: Map<String, Any?>?)
+
+  fun sessionToken(entity: SdkEntity, entctx: Context, def: Map<String, Any?>): Map<String, Any?>
+
+  fun sessionResume(entity: SdkEntity, entctx: Context, def: Map<String, Any?>, token: Any?): SdkEntity
 }

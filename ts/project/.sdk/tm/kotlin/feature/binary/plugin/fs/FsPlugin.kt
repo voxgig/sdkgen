@@ -450,7 +450,7 @@ class BinaryPathSource(ctx: Context, given: Any?, opts: Map<String, Any?>?) : Bi
   // just before the open, and the open file after it, by its identity (the
   // file key, else its creation time) and size. The window between is the
   // platform's.
-  override fun open(ctx: Context?): InputStream {
+  override fun openAt(ctx: Context?, offset: Long): InputStream {
     val changed = { err(ctx, "binary_source_refused",
       "The file given to binary.path() changed size since it was named.") }
     val moved = { err(ctx, "binary_source_refused",
@@ -474,8 +474,19 @@ class BinaryPathSource(ctx: Context, given: Any?, opts: Map<String, Any?>?) : Bi
       throw e as? SdkError
         ?: failed(ctx, "binary_source_refused", "The file given to binary.path() cannot be read", e)
     }
+    val at = offset.coerceIn(0L, this.known)
+    try {
+      channel.position(at)
+    } catch (e: IOException) {
+      try {
+        channel.close()
+      } catch (c: IOException) {
+        // Refused either way.
+      }
+      throw failed(ctx, "binary_source_refused", "The file given to binary.path() cannot be read", e)
+    }
     val file = java.nio.channels.Channels.newInputStream(channel)
-    val expected = this.known
+    val expected = this.known - at
 
     return object : InputStream() {
       private var left = expected
@@ -487,6 +498,7 @@ class BinaryPathSource(ctx: Context, given: Any?, opts: Map<String, Any?>?) : Bi
       }
 
       override fun read(buf: ByteArray, off: Int, len: Int): Int {
+        if (0 == len) return 0
         if (this.left <= 0) return -1
         val n = try {
           file.read(buf, off, minOf(minOf(len, CHUNK).toLong(), this.left).toInt())

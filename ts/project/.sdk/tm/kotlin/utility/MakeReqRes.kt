@@ -64,6 +64,7 @@ fun makeRequest(ctx: Context): Response {
     resmap["err"] = ctx.makeError("request_no_response", "response: undefined")
     response = Response(resmap)
   } else if (fetched is MutableMap<*, *>) {
+    Transfer.registerLocation(ctx, if (url is String) url else "", fetched as Map<String, Any?>)
     response = Response(fetched as MutableMap<String, Any?>)
   } else {
     response.err = ctx.makeError("request_invalid_response", "response: invalid type")

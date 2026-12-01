@@ -14223,7 +14223,7 @@ const SESSION_LINE = /binary: session ran (\d+) case\(s\), (\d+) failed/
 
 // The targets whose binary suite drives upload sessions, in both dialects:
 // their lane generates the session entities and turns the dialect plugins on.
-const SESSION_TARGETS = ['go', 'java', 'js', 'perl', 'php', 'py', 'rb', 'ts']
+const SESSION_TARGETS = ['go', 'java', 'js', 'kotlin', 'perl', 'php', 'py', 'rb', 'ts']
 
 const SESSION_PLUGINS = ['session-rufh', 'session-tus']
 
@@ -14699,7 +14699,16 @@ class BinaryOffProbe {
       code { h.javaClass.getMethod("stream", m, m).invoke(h, null, null) },
       code { client.binary.path("x") },
       code { client.binary.stream(listOf<ByteArray>()) },
-    )
+    ).toMutableList()
+    // An upload session's send, where the SDK has the session entity.
+    client.javaClass.methods.firstOrNull {
+      1 == it.parameterCount && Map::class.java == it.parameterTypes[0] &&
+        "upload".equals(it.name, ignoreCase = true)
+    }?.let { upload ->
+      val session = upload.invoke(client, *arrayOf<Any?>(null))
+      codes.add(code { session.javaClass.getMethod("send", Any::class.java, m, m)
+        .invoke(session, "x".toByteArray(), null, null) })
+    }
     println("BINARY-OFF " + codes.joinToString(","))
   }
 }

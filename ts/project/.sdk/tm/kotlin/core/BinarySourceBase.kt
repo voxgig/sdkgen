@@ -20,7 +20,10 @@ abstract class BinarySourceBase(val kind: String, val name: String?, type: Strin
   open val spent: Boolean get() = false
 
   /** A fresh reader of the content, for one attempt. */
-  abstract fun open(ctx: Context?): InputStream
+  open fun open(ctx: Context?): InputStream = openAt(ctx, 0)
+
+  /** A reader of the content from an offset, for one attempt. */
+  abstract fun openAt(ctx: Context?, offset: Long): InputStream
 
   /** Lets go of what the source holds once its request has ended. */
   open fun release() {}

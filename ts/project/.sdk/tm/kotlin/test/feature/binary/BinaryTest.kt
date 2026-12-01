@@ -47,6 +47,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestFactory
 import org.junit.jupiter.api.TestInstance
 
+import KOTLINPACKAGE.core.BinaryDelegate
 import KOTLINPACKAGE.core.ProjectNameSDK
 import KOTLINPACKAGE.core.SdkEntity
 import KOTLINPACKAGE.core.SdkError
@@ -84,7 +85,7 @@ class BinaryTest {
 
   private val probe = client()
 
-  private fun config(): Map<String, Any?> = probe.getRootCtx().config!!
+  internal fun config(): Map<String, Any?> = probe.getRootCtx().config!!
 
   // The plugins this SDK was generated with, as the active feature holds them.
   private val plugins: List<String> = (probe.binaryFeature as BinaryFeature).plugins()
@@ -101,7 +102,7 @@ class BinaryTest {
     return ProjectNameSDK(options)
   }
 
-  private fun accessors(): Map<String, Method> {
+  internal fun accessors(): Map<String, Method> {
     val out = sortedMapOf<String, Method>()
     val entities = config()["entity"] as Map<String, Any?>
     for (m in ProjectNameSDK::class.java.methods) {
@@ -142,6 +143,8 @@ class BinaryTest {
     val multipart = mutableListOf<Slot>()
     val entities = config()["entity"] as Map<String, Any?>
     for ((ename, accessor) in accessors()) {
+      // An upload session's append is its driver's, not a slot.
+      if (accessor.invoke(probe, *arrayOf<Any?>(null)) is BinaryDelegate.SessionEntity) continue
       for ((opname, opdef) in sub(entities[ename], "op").toSortedMap()) {
         for (p in (opdef as Map<String, Any?>)["points"] as? List<*> ?: listOf<Any?>()) {
           val point = p as Map<String, Any?>
@@ -1134,16 +1137,25 @@ class BinaryTest {
       println("binary: transport ran ${harden.wire[0]} case(s), ${harden.wire[1]} failed")
       println("binary: resume ran ${resumer.tally[0]} case(s), ${resumer.tally[1]} failed")
     }
+    if (!noSlot() || sessioner.found().isNotEmpty()) {
+      println("binary: session ran ${sessioner.tally[0]} case(s), ${sessioner.tally[1]} failed")
+    }
     stalled.countDown()
     server?.stop(0)
     harden.close()
     resumer.close()
+    sessioner.close()
     removeTmpdirs()
   }
 
   private val harden = BinaryHardening(this)
 
   internal val resumer = BinaryResume(this, harden)
+
+  private val sessioner = BinarySessionCases(this)
+
+  @TestFactory
+  fun session(): Stream<DynamicTest> = harden.counted(sessioner.cases(), sessioner.tally)
 
   @Test
   fun thisSdkHasASaveToResume() {

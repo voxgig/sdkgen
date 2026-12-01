@@ -27,6 +27,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestFactory
 import org.junit.jupiter.api.TestInstance
 
+import KOTLINPACKAGE.core.BinaryDelegate
 import KOTLINPACKAGE.core.ProjectNameSDK
 import KOTLINPACKAGE.core.SdkEntity
 import KOTLINPACKAGE.core.SdkError
@@ -85,6 +86,10 @@ class CodecTest {
     }
     return out
   }
+
+  // An upload session's append is its driver's, not a slot.
+  private fun session(accessor: Method): Boolean =
+    accessor.invoke(probe, *arrayOf<Any?>(null)) is BinaryDelegate.SessionEntity
 
   private fun params(point: Map<String, Any?>): MutableMap<String, Any?> {
     val out = linkedMapOf<String, Any?>()
@@ -288,7 +293,7 @@ class CodecTest {
               assertEquals(1024, arrived().body.size)
             })
             val bin = true == rb["binary"]
-            out.add(Case("$label sends a raw " + (if (bin) "binary" else "text") + " body") { client ->
+            if (!session(accessor)) out.add(Case("$label sends a raw " + (if (bin) "binary" else "text") + " body") { client ->
               answer = Answer(200, "application/json", json())
               val ent = entity(client)
               ent.data(params(point))
@@ -572,6 +577,7 @@ class CodecTest {
     val entities = config()["entity"] as Map<String, Any?>
     val out = mutableListOf<DynamicTest>()
     for ((ename, accessor) in accessors()) {
+      if (session(accessor)) continue
       val ops = (entities[ename] as Map<String, Any?>)["op"] as? Map<String, Any?> ?: mapOf()
       for (opname in listOf("load", "update", "patch", "create")) {
         for (p in (ops[opname] as? Map<String, Any?>)?.get("points") as? List<*> ?: listOf<Any?>()) {
@@ -783,7 +789,8 @@ class CodecTest {
     var read: Map<String, Any?>? = null
     var accessor: String? = null
     val entities = config()["entity"] as Map<String, Any?>
-    for ((name, _) in accessors()) {
+    for ((name, method) in accessors()) {
+      if (session(method)) continue
       val ops = (entities[name] as Map<String, Any?>)["op"] as? Map<String, Any?> ?: mapOf()
       for (p in (ops["load"] as? Map<String, Any?>)?.get("points") as? List<*> ?: listOf<Any?>()) {
         val point = p as Map<String, Any?>
