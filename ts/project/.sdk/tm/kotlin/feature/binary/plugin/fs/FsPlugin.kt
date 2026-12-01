@@ -38,8 +38,13 @@ private fun err(ctx: Context?, code: String, msg: String): SdkError =
   ctx?.makeError(code, msg) ?: SdkError(code, msg, null)
 
 // A file's identity across a rename: its key where the platform gives one,
-// else its creation time.
+// else its creation time. Windows gives no key, and there a file that takes
+// a name another just left inherits its creation time (tunneling), so
+// without a key the last write is compared as well.
 internal fun identity(stat: BasicFileAttributes): Any = stat.fileKey() ?: stat.creationTime()
+
+internal fun unwritten(now: BasicFileAttributes, was: BasicFileAttributes): Boolean =
+  now.fileKey() != null || now.lastModifiedTime() == was.lastModifiedTime()
 
 // A file system failure as the SDK's own error, named by its class alone:
 // a platform message holds the path, and a cause is printed with every
@@ -120,7 +125,7 @@ class FsPlugin : BinaryFeature.Files {
     "." + KOTLINPACKAGE.utility.Sources.cutUtf8(file.fileName.toString(), 232) + "."
 
   // A partial opened for a resume, shared with the sink that continues it.
-  internal class Kept(val part: Path, val channel: FileChannel, val id: Any, val size: Long,
+  internal class Kept(val part: Path, val channel: FileChannel, val id: Any?, val size: Long,
     val hash: MessageDigest) : AutoCloseable {
     private var closed = false
 
@@ -180,10 +185,11 @@ class FsPlugin : BinaryFeature.Files {
         throw refused(ctx, "its partial file does not hold the bytes it was kept with")
       }
       val again = lstat(part)
-      if (again == null || !again.isRegularFile || identity(again) != identity(named)) {
+      if (again == null || !again.isRegularFile || identity(again) != identity(named) ||
+        !unwritten(again, named)) {
         throw refused(ctx, "its partial file is not a file of this download alone")
       }
-      return Kept(part, channel, identity(named), offset, hash)
+      return Kept(part, channel, named.fileKey(), offset, hash)
     } catch (e: Exception) {
       try {
         channel.close()
@@ -208,7 +214,7 @@ class FsPlugin : BinaryFeature.Files {
     val overwrite = true == opts?.get("overwrite")
     val partFile: Path
     val channel: FileChannel
-    val id: Any
+    val id: Any?
     if (given != null) {
       partFile = given.part
       channel = given.channel
@@ -238,7 +244,7 @@ class FsPlugin : BinaryFeature.Files {
         }
         throw err(ctx, "binary_path_refused", "The partial file cannot be created (Error).")
       }
-      id = identity(made)
+      id = made.fileKey()
     }
     val created = if (given == null) "binary_path_refused" else "binary_resume_invalid"
     val close: AutoCloseable = given ?: channel
@@ -313,13 +319,14 @@ class FsPlugin : BinaryFeature.Files {
         } catch (e: Exception) {
           throw failed(ctx, "binary_path_refused", "The download cannot be written", e)
         }
-        if (!ours(partFile)) throw replaced()
+        val was = if (id != null) null else holding(partFile)
+        if (if (id != null) !ours(partFile) else was == null) throw replaced()
         try {
           place()
         } catch (e: IOException) {
           throw failed(ctx, "binary_path_refused", "The download cannot be moved into place", e)
         }
-        if (!ours(target)) {
+        if (if (id != null) !ours(target) else !unchanged(lstat(target), was!!)) {
           try {
             Files.deleteIfExists(target)
           } catch (e: IOException) {
@@ -331,7 +338,7 @@ class FsPlugin : BinaryFeature.Files {
 
       override fun abort() {
         shut()
-        if (ours(partFile)) {
+        if (if (id != null) ours(partFile) else holding(partFile) != null) {
           try {
             Files.deleteIfExists(partFile)
           } catch (e: IOException) {
@@ -350,8 +357,21 @@ class FsPlugin : BinaryFeature.Files {
 
       private fun ours(path: Path): Boolean {
         val now = lstat(path)
-        return now != null && now.isRegularFile && identity(now) == id
+        return now != null && now.isRegularFile && id == now.fileKey()
       }
+
+      // Where the platform gives no file key (Windows), the partial is held by
+      // its content: before the move its bytes hash to what was written, and
+      // after it the destination has the size and last write it had then.
+      private fun holding(path: Path): BasicFileAttributes? {
+        val now = lstat(path)
+        return if (now != null && now.isRegularFile && now.size() == this.position &&
+          sha256() == hashOf(path, this.position) && unchanged(lstat(path), now)) now else null
+      }
+
+      private fun unchanged(now: BasicFileAttributes?, was: BasicFileAttributes): Boolean =
+        now != null && now.isRegularFile && now.size() == was.size() &&
+          now.lastModifiedTime() == was.lastModifiedTime()
 
       private fun replaced(): SdkError =
         err(ctx, created, "The partial file was replaced while it was written.")
@@ -391,6 +411,27 @@ class FsPlugin : BinaryFeature.Files {
   }
 }
 
+// The SHA-256 of a file of the given size, read without following a link;
+// null when it cannot be read or holds another count of bytes.
+private fun hashOf(path: Path, size: Long): String? = try {
+  FileChannel.open(path, setOf<java.nio.file.OpenOption>(StandardOpenOption.READ,
+    LinkOption.NOFOLLOW_LINKS)).use { channel ->
+    val hash = MessageDigest.getInstance("SHA-256")
+    val buf = ByteBuffer.allocate(CHUNK)
+    var at = 0L
+    while (true) {
+      buf.clear()
+      val n = channel.read(buf, at)
+      if (n <= 0) break
+      hash.update(buf.array(), 0, n)
+      at += n
+    }
+    if (at == size) base64(hash) else null
+  }
+} catch (e: Exception) {
+  null
+}
+
 private val PART_TAIL = Regex("^[0-9a-f]{16}\\.part$")
 
 private fun refused(ctx: Context?, why: String): SdkError =
@@ -424,6 +465,7 @@ class BinaryPathSource(ctx: Context, given: Any?, opts: Map<String, Any?>?) : Bi
   private val path: Path
   private val known: Long
   private val id: Any
+  private val named: BasicFileAttributes
 
   init {
     val path = pathOf(given)
@@ -440,6 +482,7 @@ class BinaryPathSource(ctx: Context, given: Any?, opts: Map<String, Any?>?) : Bi
     this.path = path
     this.known = stat.size()
     this.id = identity(stat)
+    this.named = stat
   }
 
   override val size: Long get() = this.known
@@ -447,9 +490,8 @@ class BinaryPathSource(ctx: Context, given: Any?, opts: Map<String, Any?>?) : Bi
   override val replayable: Boolean get() = true
 
   // The JVM opens a FIFO blocking: the path is checked to be a regular file
-  // just before the open, and the open file after it, by its identity (the
-  // file key, else its creation time) and size. The window between is the
-  // platform's.
+  // just before the open, and the open file after it, by its identity and
+  // size. The window between is the platform's.
   override fun openAt(ctx: Context?, offset: Long): InputStream {
     val changed = { err(ctx, "binary_source_refused",
       "The file given to binary.path() changed size since it was named.") }
@@ -465,6 +507,7 @@ class BinaryPathSource(ctx: Context, given: Any?, opts: Map<String, Any?>?) : Bi
       val now = Files.readAttributes(this.path, BasicFileAttributes::class.java)
       if (!now.isRegularFile || identity(now) != this.id) throw moved()
       if (channel.size() != this.known) throw changed()
+      if (!unwritten(now, this.named)) throw moved()
     } catch (e: Exception) {
       try {
         channel.close()

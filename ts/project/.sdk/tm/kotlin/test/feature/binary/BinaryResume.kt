@@ -11,6 +11,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.util.function.IntConsumer
 
@@ -658,10 +659,11 @@ internal class BinaryResume(private val t: BinaryTest, private val harden: Binar
 
       val hard = victim.resolveSibling("victim.hard")
       val twice = try {
+        Files.getAttribute(k.part, "unix:nlink", LinkOption.NOFOLLOW_LINKS)
         Files.createLink(hard, k.part)
         true
       } catch (e: Exception) {
-        println("binary: H25 has no hard link here (" + e.javaClass.simpleName +
+        println("binary: H25 has no hard link or link count here (" + e.javaClass.simpleName +
           "), so a second name is not checked")
         false
       }
@@ -687,6 +689,23 @@ internal class BinaryResume(private val t: BinaryTest, private val harden: Binar
     }
 
     add("H25: a partial swapped for a link while it is written is never moved into place") {
+      val j = kept(read)
+      var replaced = false
+      val replace: (Map<String, Any?>) -> Unit = {
+        if (!replaced) {
+          replaced = true
+          val other = FULL.clone()
+          other[0] = (other[0].toInt() xor 0xff).toByte()
+          Files.move(j.part, j.part.resolveSibling(j.part.fileName.toString() + ".away"))
+          Files.write(j.part, other)
+        }
+      }
+      val g = via({ _, _, _ -> rest(read, 5000) }, mapOf(), read)
+      val other = t.refused { g.save(j.file, map("resume", j.token), map("progress", replace)) }
+      assertTrue(replaced, "no progress was reported")
+      assertEquals("binary_resume_invalid", other.code, other.message)
+      assertFalse(Files.exists(j.file), "another file was moved into place")
+
       val k = kept(read)
       val victim = t.tmpdir().resolve("victim.bin")
       Files.writeString(victim, "VICTIM")

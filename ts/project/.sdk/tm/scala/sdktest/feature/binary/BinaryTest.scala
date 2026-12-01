@@ -2444,12 +2444,18 @@ object SdkBinaryTestMain {
       Files.move(away, k.part)
 
       val hard = victim.resolveSibling("victim.bin.hard")
-      val second = try { Files.createLink(hard, k.part); true } catch { case _: Exception => false }
+      val second =
+        try {
+          Files.getAttribute(k.part, "unix:nlink", java.nio.file.LinkOption.NOFOLLOW_LINKS)
+          Files.createLink(hard, k.part)
+          true
+        }
+        catch { case _: Exception => false }
       if (second) {
         same("a second link", "binary_resume_invalid", resume())
         Files.delete(hard)
       }
-      else println("skip H25 hard link: the platform made no second link")
+      else println("skip H25 hard link: the platform made no second link or reports no link count")
 
       val other = before.clone()
       other(100) = (other(100) ^ 0xff).toByte
@@ -2468,6 +2474,24 @@ object SdkBinaryTestMain {
     }
 
     add("H25: a partial swapped for a link while it is written is never moved into place") { _ =>
+      val j = kept()
+      var replaced = false
+      val replace = om("progress" -> ((_: JMap[String, Object]) => {
+        if (!replaced) {
+          replaced = true
+          val other = FULL.clone()
+          other(0) = (other(0) ^ 0xff).toByte
+          Files.move(j.part, j.part.resolveSibling(j.part.getFileName.toString + ".away"))
+          Files.write(j.part, other)
+        }
+        ()
+      }))
+      val g = via(scripted((s, _, _) => rest(s, 5000)))
+      val other = refused(call(g, "save", j.file.toString, om("resume" -> j.token), replace))
+      check(replaced, "no progress was reported")
+      same("code", "binary_resume_invalid", other.code)
+      check(!Files.exists(j.file), "another file was moved into place")
+
       val k = kept()
       val victim = scratch().resolve("victim.bin")
       Files.write(victim, B8("VICTIM"))

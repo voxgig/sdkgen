@@ -28,9 +28,8 @@ final class BinaryPathSource(ctx: Context, path0: Object, name0: String, mediaTy
     case _ => throw ctx.makeError("binary_source_refused", "binary.path() takes the path of a file.")
   }
 
-  // Where the platform has one, the file's identity, to check the open file
-  // is the one named.
-  private val (length, key): (Long, Object) = {
+  // The file as named, to check the open file is the same one.
+  private val named: BasicFileAttributes = {
     val attrs =
       try Files.readAttributes(path, classOf[BasicFileAttributes])
       catch { case _: Exception => throw FsPlugin.unreadable(ctx) }
@@ -38,8 +37,10 @@ final class BinaryPathSource(ctx: Context, path0: Object, name0: String, mediaTy
       throw ctx.makeError("binary_source_refused", "The path given to binary.path() is not a file.")
     }
     if (!Files.isReadable(path)) throw FsPlugin.unreadable(ctx)
-    (attrs.size(), attrs.fileKey())
+    attrs
   }
+
+  private val length: Long = named.size()
 
   def kind: String = "path"
 
@@ -57,25 +58,25 @@ final class BinaryPathSource(ctx: Context, path0: Object, name0: String, mediaTy
       "changed size since it was named.")
     def replaced() = octx.makeError("binary_source_refused", "The path given to binary.path() " +
       "is no longer the file it named.")
-    def same(): Boolean = {
+    def stat(): BasicFileAttributes = {
       val now =
         try Files.readAttributes(path, classOf[BasicFileAttributes])
         catch { case e: Exception => throw FsPlugin.failed(octx, "binary_source_refused",
           "The file given to binary.path() cannot be opened", e) }
-      now.isRegularFile && (key == null || now.fileKey() == null || key == now.fileKey())
+      if (!now.isRegularFile || FsPlugin.identity(now) != FsPlugin.identity(named)) throw replaced()
+      now
     }
-    if (!same()) throw replaced()
+    stat()
     val channel =
       try FileChannel.open(path, StandardOpenOption.READ)
       catch { case e: Exception => throw FsPlugin.failed(octx, "binary_source_refused",
         "The file given to binary.path() cannot be opened", e) }
-    val size =
-      try { if (!same()) throw replaced(); channel.size() }
-      catch { case e: Throwable => channel.close(); throw e }
-    if (size != length) {
-      channel.close()
-      throw changed()
+    try {
+      val now = stat()
+      if (channel.size() != length) throw changed()
+      if (!FsPlugin.unwritten(now, named)) throw replaced()
     }
+    catch { case e: Throwable => channel.close(); throw e }
     val from = Math.min(Math.max(0L, offset), length)
     try channel.position(from)
     catch { case e: java.io.IOException => channel.close(); throw FsPlugin.failed(octx, "binary_source_refused",
@@ -141,6 +142,16 @@ object FsPlugin extends BinaryFsPlugin {
 
   def source(ctx: Context, path: Object, name: String, mediaType: String): BinarySourceBase =
     new BinaryPathSource(ctx, path, name, mediaType)
+
+  // A file's identity across a rename: its key where the platform gives one,
+  // else its creation time. Windows gives no key, and there a file that takes
+  // a name another just left inherits its creation time (tunneling), so
+  // without a key the last write is compared as well.
+  def identity(attrs: BasicFileAttributes): Object =
+    if (attrs.fileKey() != null) attrs.fileKey() else attrs.creationTime()
+
+  def unwritten(now: BasicFileAttributes, was: BasicFileAttributes): Boolean =
+    now.fileKey() != null || now.lastModifiedTime() == was.lastModifiedTime()
 
   private def lstat(path: Path): BasicFileAttributes =
     try Files.readAttributes(path, classOf[BasicFileAttributes], LinkOption.NOFOLLOW_LINKS)
@@ -228,6 +239,28 @@ object FsPlugin extends BinaryFsPlugin {
     }
     catch { case _: Exception => 1 }
 
+  // The SHA-256 of a file of the given size, read without following a link;
+  // null when it cannot be read or holds another count of bytes.
+  private def hashOf(path: Path, size: Long): String =
+    try {
+      val channel = FileChannel.open(path, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)
+      try {
+        val hash = newSha256()
+        val buf = ByteBuffer.allocate(Chunk)
+        var at = 0L
+        var n = channel.read(buf, at)
+        while (n > 0) {
+          hash.update(buf.array(), 0, n)
+          at += n
+          buf.clear()
+          n = channel.read(buf, at)
+        }
+        if (at == size) base64(hash) else null
+      }
+      finally channel.close()
+    }
+    catch { case _: Exception => null }
+
   private def refused(ctx: Context, why: String): SdkError =
     ctx.makeError("binary_resume_invalid", "The resume token does not fit this download: " + why + ".")
 
@@ -278,7 +311,8 @@ object FsPlugin extends BinaryFsPlugin {
         throw refused(ctx, "its partial file does not hold the bytes it was kept with")
       }
       val again = try lstat(part) catch { case _: Exception => null }
-      if (again == null || !again.isRegularFile || again.fileKey() != named.fileKey()) {
+      if (again == null || !again.isRegularFile || identity(again) != identity(named) ||
+          !unwritten(again, named)) {
         throw refused(ctx, "its partial file is not a file of this download alone")
       }
       new Kept(part, channel, named.fileKey(), offset, hash)
@@ -302,7 +336,8 @@ object FsPlugin extends BinaryFsPlugin {
   // A temporary file beside the destination, owner-only where the file system
   // has modes and created afresh, or a kept partial already opened; moved into
   // place whole, removed, or kept for a later resume. A running SHA-256 of
-  // what it holds binds a token.
+  // what it holds binds a token. Only the file this sink wrote is ever moved
+  // into place or removed.
   def sink(ctx: Context, file0: String, opts: JMap[String, Object], handed: AutoCloseable): BinarySink = {
     val file = Paths.get(file0)
     val kept: Kept = handed match { case k: Kept => k; case _ => null }
@@ -327,10 +362,22 @@ object FsPlugin extends BinaryFsPlugin {
     val closer: AutoCloseable = if (kept != null) kept else channel
     val overwrite = opts != null && java.lang.Boolean.TRUE == opts.get("overwrite")
 
-    // Only the file this sink wrote is ever moved into place or removed.
+    def stat(path: Path): BasicFileAttributes = try lstat(path) catch { case _: Exception => null }
     def ours(path: Path): Boolean = {
-      val now = try lstat(path) catch { case _: Exception => null }
-      now != null && now.isRegularFile && (id == null || now.fileKey() == null || id == now.fileKey())
+      val now = stat(path)
+      now != null && now.isRegularFile && id == now.fileKey()
+    }
+    def unchanged(now: BasicFileAttributes, was: BasicFileAttributes): Boolean =
+      now != null && now.isRegularFile && now.size() == was.size() &&
+        now.lastModifiedTime() == was.lastModifiedTime()
+    // Where the platform gives no file key (Windows), the partial is held by
+    // its content: before the move its bytes hash to what was written, and
+    // after it the destination has the size and last write it had then.
+    def holding(path: Path, size: Long, sha: String): BasicFileAttributes = {
+      val now = stat(path)
+      if (now != null && now.isRegularFile && now.size() == size && sha == hashOf(path, size) &&
+          unchanged(stat(path), now)) now
+      else null
     }
     def placing(e: Throwable) = failed(ctx, "binary_path_refused", "The download cannot be moved into place", e)
     def replaced() = ctx.makeError(if (kept == null) "binary_path_refused" else "binary_resume_invalid",
@@ -361,10 +408,11 @@ object FsPlugin extends BinaryFsPlugin {
       try Files.delete(partPath) catch { case _: Exception => }
     }
 
-    def place(): Unit = {
-      if (!ours(partPath)) throw replaced()
+    def place(size: Long, sha: String): Unit = {
+      val was = if (id != null) null else holding(partPath, size, sha)
+      if (if (id != null) !ours(partPath) else was == null) throw replaced()
       move()
-      if (!ours(file)) {
+      if (if (id != null) !ours(file) else !unchanged(stat(file), was)) {
         try Files.deleteIfExists(file) catch { case _: Exception => }
         throw replaced()
       }
@@ -423,14 +471,15 @@ object FsPlugin extends BinaryFsPlugin {
             closer.close()
           }
           catch { case e: Exception => throw writing(e) }
-          place()
+          place(position, sha256())
         }
         catch { case err: Throwable => abort(); throw err }
       }
 
       def abort(): Unit = {
         shut()
-        if (ours(partPath)) try Files.deleteIfExists(partPath) catch { case _: Exception => }
+        val held = if (id != null) ours(partPath) else holding(partPath, position, sha256()) != null
+        if (held) try Files.deleteIfExists(partPath) catch { case _: Exception => }
       }
     }
   }

@@ -1,6 +1,6 @@
 
 import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, entityOps, bodyNote, elixirAccessor, entityCollection, exampleVarName, matchExampleItems, requestExampleItems, featureDocs, fact, clientOptions, requiredItems, entityListVar } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures } from '@voxgig/sdkgen'
+import { ReadmeRefFeatures, ReadmeRefFiles } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -9,6 +9,7 @@ import {
 
 // Type names come from the shared canonToType 'elixir' column (single source of truth).
 import { elixirLit, elixirListArgs, elixirString } from './utility_elixir'
+import { fileLang } from './fileexample_elixir'
 
 
 const LIST_ALL = ' The match is optional — call `list(entity)` to list all records.'
@@ -99,7 +100,9 @@ sdk = ${Name}.test()
     publishedEntities.map((ent: any) => {
       Content(`#### \`${Name}.${elixirAccessor(ent, entityCollection(model))}(client, entopts \\\\ nil)\`
 
-Create a \`${Name}.Entity.${ent.Name}\` handle.
+Create a \`${Name}.Entity.${ent.Name}\` handle. The optional \`entopts\` are the
+entity's options, a struct value node built with \`${Name}.Helpers.deep/1\`,
+not its data: set the data with \`data_set/2\`. Pass \`nil\` for none.
 
 `)
     })
@@ -266,11 +269,15 @@ ${updateLines}  # ${'patch' === opname ? 'Only the fields to change' : 'Fields t
               tier: codecTier(target),
               values: 'a binary',
               source: 'a source made by `' + Name + '.Binary.bytes(data, name: name, type: type)`',
+              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
             })
             if ('' !== note) Content(note)
           }
         })
       }
+
+
+      ReadmeRefFiles({ target, entity: ent, lang: fileLang(model, ent, target) })
 
 
       // Common functions
