@@ -27,6 +27,7 @@ int main(void) {
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <signal.h>
 #include <strings.h>
 #include <sys/socket.h>
@@ -454,9 +455,13 @@ static void limit_answer(int c) {
   } else if (0 == strcmp(target, "/stall-body")) {
     say(c, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 10\r\n\r\nabc");
   } else if (0 == strcmp(target, "/trickle")) {
+    // Each byte leaves when written: held back for the peer's acknowledgement,
+    // they would arrive in bursts whose gaps are the peer's, not the trickle's.
+    int now = 1;
+    setsockopt(c, IPPROTO_TCP, TCP_NODELAY, &now, sizeof(now));
     say(c, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 8\r\n\r\n");
     for (int i = 0; i < 8; i++) {
-      struct timespec pause = { 0, 25 * 1000000L };
+      struct timespec pause = { 0, 80 * 1000000L };
       nanosleep(&pause, NULL);
       say(c, "x");
     }
@@ -1028,8 +1033,10 @@ int main(void) {
     cmap(3, "method", v_str("PUT"), "headers", v_map(), "body", vfn(endless, NULL)), &err);
   CHECK(lapsed(err, "idle", 100), "L4: an upload the server never reads fails idle");
 
+  // The limit is several times the trickle's gap, for a loaded machine, and
+  // shorter than the whole body takes.
   snprintf(url, sizeof(url), "%s/trickle", lbase);
-  res = transfer_on(binary_client(lbase, cmap(1, "idle", v_num(80))), "read", url,
+  res = transfer_on(binary_client(lbase, cmap(1, "idle", v_num(400))), "read", url,
     cmap(2, "method", v_str("GET"), "headers", v_map()), &err);
   CHECK(NULL == err && arrived_is(res, "xxxxxxxx"), "L5: a trickle within idle arrives");
 
@@ -1040,7 +1047,7 @@ int main(void) {
 
   if (voxgig_is_map(getp(getp(make_config(), "feature"), "timeout"))) {
     voxgig_value* opts = cmap(2, "base", v_str(lbase), "feature", cmap(2,
-      "binary", cmap(1, "idle", v_num(80)),
+      "binary", cmap(1, "idle", v_num(400)),
       "timeout", cmap(2, "active", v_bool(true), "ms", v_num(50))));
     ProjectNameSDK* timed = projectname_sdk_new(opts, NULL);
     res = transfer_on(timed, "read", url, cmap(2, "method", v_str("GET"), "headers", v_map()), &err);
@@ -1049,7 +1056,7 @@ int main(void) {
     snprintf(url, sizeof(url), "%s/stall-body", lbase);
     res = deferred_on(timed, &rec, url, &err);
     if (NULL == err) free(drained(res, &err));
-    CHECK(lapsed(err, "idle", 80), "L7: a stalled transfer still fails idle");
+    CHECK(lapsed(err, "idle", 400), "L7: a stalled transfer still fails idle");
     snprintf(url, sizeof(url), "%s/silent", lbase);
     res = fetch_on(timed, url, cmap(2, "method", v_str("GET"), "headers", v_map()), &err);
     CHECK(NULL != err && 0 == strcmp(err->code, "timeout") && NULL == err->timeout,
