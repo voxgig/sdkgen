@@ -948,10 +948,11 @@
                     (java.nio.file.Files/delete (path (:part k))))
                 (println "binary: H25 makes no symbolic link on this platform"))
               (java.nio.file.Files/move (path (str (:part k) ".away")) (path (:part k)) (make-array java.nio.file.CopyOption 0))
-              (if (linked? #(java.nio.file.Files/createLink (path (str victim ".hard")) (path (:part k))))
+              (if (linked? #(do (java.nio.file.Files/getAttribute (path (:part k)) "unix:nlink" (into-array java.nio.file.LinkOption [java.nio.file.LinkOption/NOFOLLOW_LINKS]))
+                                (java.nio.file.Files/createLink (path (str victim ".hard")) (path (:part k)))))
                 (do (t/is-eq (resume) "binary_resume_invalid" "a second link")
                     (java.nio.file.Files/delete (path (str victim ".hard"))))
-                (println "binary: H25 makes no hard link on this platform"))
+                (println "binary: H25 has no hard link or link count here, so a second name is not checked"))
               (let [other (aclone ^bytes before)]
                 (aset-byte other 100 (unchecked-byte (bit-xor (aget other 100) 0xff)))
                 (write-file (:part k) other)
@@ -965,6 +966,20 @@
               (t/is-false (exists? (:file k)) "the destination")))]
          ["H25: a partial swapped for a link while it is written is never moved into place"
           (fn []
+            (let [j (kept)
+                  path #(.toPath (io/file %))
+                  replaced (atom false)
+                  other (aclone ^bytes RFULL)
+                  [f _] (scripted (fn [_ _ _] (rest* 5000)))]
+              (aset-byte other 0 (unchecked-byte (bit-xor (aget other 0) 0xff)))
+              (let [e (refused #(handle/save (h (via f)) (:file j) {:resume (:token j)}
+                                             {"progress" (fn [_]
+                                                           (when (compare-and-set! replaced false true)
+                                                             (java.nio.file.Files/move (path (:part j)) (path (str (:part j) ".away")) (make-array java.nio.file.CopyOption 0))
+                                                             (write-file (:part j) other)))}))]
+                (t/is-true @replaced "no progress was reported")
+                (t/is-eq (:code e) "binary_resume_invalid" (:msg e))
+                (t/is-false (exists? (:file j)) "another file was moved into place")))
             (let [k (kept)
                   victim (str (htmp) "/victim.bin")
                   path #(.toPath (io/file %))
@@ -1398,6 +1413,7 @@
                   c (via f)]
               (write-file src HFILE)
               (let [same (client/binary-path c src)]
+                (Thread/sleep 20)
                 (write-file (str src ".new") (byte-array (alength HFILE) (byte 1)))
                 (.renameTo (io/file (str src ".new")) (io/file src))
                 (t/is-eq (:code (refused #(handle/put (h c w) same))) "binary_source_refused" "another file"))

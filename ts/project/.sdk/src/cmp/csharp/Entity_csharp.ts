@@ -147,6 +147,19 @@ function slotConst(name: string, taken: string[]): string {
 }
 
 
+// Each named slot's constant in the entity's BinarySlot class.
+function slotConsts(slots: any[]): Record<string, string> {
+  const taken: string[] = []
+  const out: Record<string, string> = {}
+  for (const slot of slots) {
+    if ('' !== slot.name) {
+      out[slot.name] = slotConst(slot.name, taken)
+    }
+  }
+  return out
+}
+
+
 // The entity's binary slots, by name; "" is its own bytes, reached with no name.
 function binarySlotSource(Name: string, cls: string, slots: any[]): string | undefined {
   if (0 === slots.length) return undefined
@@ -155,10 +168,10 @@ function binarySlotSource(Name: string, cls: string, slots: any[]): string | und
   const table = slots.map((slot: any) => `        [${lit(slot.name)}] = new ${Name}BinarySlot(` +
     `${lit(slot.action)}, ${lit(slot.read)}, ${lit(slot.write)}),`).join('\n')
 
-  const taken: string[] = []
   const named = slots.map((slot: any) => slot.name).filter((name: string) => '' !== name)
+  const idents = slotConsts(slots)
   const consts = named.map((name: string) =>
-    `    public const string ${slotConst(name, taken)} = ${lit(name)};`).join('\n')
+    `    public const string ${idents[name]} = ${lit(name)};`).join('\n')
 
   const param = 0 === named.length ? '' :
     named.length < slots.length ? 'string? slot = null' : 'string slot'
@@ -184,5 +197,6 @@ public ${Name}BinaryHandle<${cls}> Binary(${param})
 
 
 export {
-  Entity
+  Entity,
+  slotConsts,
 }

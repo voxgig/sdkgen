@@ -46,6 +46,16 @@
 
 (declare read-file place*)
 
+;; A file's identity across a rename: its key where the platform gives one,
+;; else its creation time. Windows gives no key, and there a file that takes
+;; a name another just left inherits its creation time (tunneling), so
+;; without a key the last write is compared as well.
+(defn- identity-of [^java.nio.file.attribute.BasicFileAttributes a]
+  (or (.fileKey a) (.creationTime a)))
+
+(defn- unwritten? [^java.nio.file.attribute.BasicFileAttributes now ^java.nio.file.attribute.BasicFileAttributes was]
+  (or (some? (.fileKey now)) (= (.lastModifiedTime now) (.lastModifiedTime was))))
+
 ;; A local file the caller named in their own code. The only reader of a
 ;; path in the SDK: a string anywhere else is content.
 (defn source [ctx path opts]
@@ -65,7 +75,7 @@
 ;; Exactly the file named at construction, in chunks, from an offset (its
 ;; channel positioned there). Its type is read again just before the open,
 ;; which a FIFO would block (the JVM opens no file without blocking), so the
-;; remaining window is the platform's; the file key and size are read once
+;; remaining window is the platform's; its identity and size are read once
 ;; more after it. The channel is let go when the request ends, read or not.
 (defn- read-file [ctx ^Path p ^java.nio.file.attribute.BasicFileAttributes named offset]
   (let [refuse #(raise ctx "binary_source_refused" %)
@@ -80,10 +90,12 @@
            _ (core/on-release! ctx #(.close ch))
            ^java.nio.file.attribute.BasicFileAttributes now
            (guard ctx "binary_source_refused" "The file given to binary-path cannot be read" (attrs p true))]
-       (when-not (and (.isRegularFile now) (= (.fileKey now) (.fileKey named)))
+       (when-not (and (.isRegularFile now) (= (identity-of now) (identity-of named)))
          (.close ch) (refuse "The path given to binary-path is no longer the file it named."))
        (when (not= size (.size now))
          (.close ch) (refuse "The file given to binary-path changed size since it was named."))
+       (when-not (unwritten? now named)
+         (.close ch) (refuse "The path given to binary-path is no longer the file it named."))
        (guard ctx "binary_source_refused" "The file given to binary-path cannot be read" (.position ch (long (min offset size))))
        ((fn step [left]
           (lazy-seq
@@ -152,15 +164,16 @@
                 (make-array FileAttribute 0))]
     (Files/createFile part attrs)))
 
-;; A file key the platform does not give counts as the same file.
-(defn- same-file? [a b] (or (nil? a) (nil? b) (= a b)))
-
 (defn- lstat [^Path p] (try (attrs p false) (catch Throwable _ nil)))
 
 ;; The file a sink wrote, still under its name: never a link, never another.
 (defn- ours? [^Path p id]
   (let [^java.nio.file.attribute.BasicFileAttributes now (lstat p)]
-    (and (some? now) (.isRegularFile now) (same-file? (.fileKey now) id))))
+    (and (some? now) (.isRegularFile now) (= id (.fileKey now)))))
+
+(defn- unchanged? [^java.nio.file.attribute.BasicFileAttributes now ^java.nio.file.attribute.BasicFileAttributes was]
+  (and (some? now) (.isRegularFile now) (= (.size now) (.size was))
+       (= (.lastModifiedTime now) (.lastModifiedTime was))))
 
 (defn- place [ctx ^Path part ^Path file opts]
   (guard ctx "binary_path_refused" "The download cannot be moved into place" (place* ctx part file opts)))
@@ -190,6 +203,22 @@
 
 (defn- sha256-of [^java.security.MessageDigest md]
   (.encodeToString (java.util.Base64/getEncoder) (.digest ^java.security.MessageDigest (.clone md))))
+
+;; The SHA-256 of a file of the given size, read without following a link;
+;; nil when it cannot be read or holds another count of bytes.
+(defn- hash-of [^Path p size]
+  (try
+    (with-open [^java.nio.channels.FileChannel ch (java.nio.channels.FileChannel/open p (into-array java.nio.file.OpenOption [StandardOpenOption/READ LinkOption/NOFOLLOW_LINKS]))]
+      (let [md (java.security.MessageDigest/getInstance "SHA-256")
+            buf (java.nio.ByteBuffer/allocate CHUNK)
+            at (loop [at 0]
+                 (.clear buf)
+                 (let [n (.read ch buf (long at))]
+                   (if (pos? n)
+                     (do (.update md (.array buf) 0 n) (recur (+ at n)))
+                     at)))]
+        (when (= at size) (sha256-of md))))
+    (catch Throwable _ nil)))
 
 ;; The process's user where the platform names one.
 (def ^:private uid
@@ -242,7 +271,8 @@
                       (.update md (.array buf) 0 n)
                       (recur (+ at n)))))))
             (let [^java.nio.file.attribute.BasicFileAttributes again (lstat part)]
-              (when-not (and again (.isRegularFile again) (= (.fileKey again) (.fileKey named)) (= size (.size again)))
+              (when-not (and again (.isRegularFile again) (= (identity-of again) (identity-of named))
+                             (unwritten? again named) (= size (.size again)))
                 (refused alone)))
             (when-not (= (sha256-of md) (get token "sha256"))
               (refused "its partial file does not hold the bytes it was kept with"))
@@ -277,7 +307,16 @@
          hash (atom (or (:hash kept) (java.security.MessageDigest/getInstance "SHA-256")))
          position (atom (long (or (:size kept) 0)))
          replaced #(raise ctx (if kept "binary_resume_invalid" "binary_path_refused")
-                          "The partial file was replaced while it was written.")]
+                          "The partial file was replaced while it was written.")
+         ;; Where the platform gives no file key (Windows), the partial is held
+         ;; by its content: before the move its bytes hash to what was written,
+         ;; and after it the destination has the size and last write it had then.
+         holding (fn [^Path p]
+                   (let [^java.nio.file.attribute.BasicFileAttributes now (lstat p)]
+                     (when (and (some? now) (.isRegularFile now) (= (.size now) @position)
+                                (= (sha256-of @hash) (hash-of p @position))
+                                (unchanged? (lstat p) now))
+                       now)))]
      {:state ch
       :part (str (.getFileName ^Path part))
       :size (fn [] @position)
@@ -310,14 +349,15 @@
               (try (close) (catch Throwable _ nil)))
       :commit (fn [ch]
                 (guard ctx "binary_path_refused" "The download cannot be written" (.force ^java.nio.channels.FileChannel ch true) (close))
-                (when-not (ours? part id) (replaced))
-                (place ctx part file opts)
-                (when-not (ours? file id)
-                  (try (Files/deleteIfExists file) (catch Throwable _ nil))
-                  (replaced)))
+                (let [was (when (nil? id) (holding part))]
+                  (when-not (if id (ours? part id) was) (replaced))
+                  (place ctx part file opts)
+                  (when-not (if id (ours? file id) (unchanged? (lstat file) was))
+                    (try (Files/deleteIfExists file) (catch Throwable _ nil))
+                    (replaced))))
       :abort (fn [_]
                (try (close) (catch Throwable _ nil))
-               (when (ours? part id)
+               (when (if id (ours? part id) (holding part))
                  (try (Files/deleteIfExists part) (catch Throwable _ nil))))})))
 
 (def plugin {:name "fs" :source source :target target :directory directory :inside inside :sink sink :resume-part resume-part})

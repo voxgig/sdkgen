@@ -205,6 +205,19 @@ function clean(o: any, dropDefaults?: boolean): any {
 }
 
 // A list's required route and query parameters, as the match it is called with.
+// A type-correct, JSON-serialisable C# literal for a field's canonical type.
+function csLit(type: any, placeholder: string = 'example'): string {
+  const k = canonScalarKey(type)
+  if ('NULL' === k) return 'null'
+  if ('INTEGER' === k) return '1L'
+  if ('NUMBER' === k) return '1.0'
+  if ('BOOLEAN' === k) return 'true'
+  if ('ARRAY' === k) return 'new List<object?>()'
+  if ('OBJECT' === k) return 'new Dictionary<string, object?>()'
+  return csStringLiteral(placeholder)
+}
+
+
 function csListMatch(entity: any): string {
   const lit = (type: any): string =>
     (({ NULL: 'null', INTEGER: '1L', NUMBER: '1.0', BOOLEAN: 'true', ARRAY: 'new List<object?>()', OBJECT: 'new Dictionary<string, object?>()' }) as any)[canonScalarKey(type)] ?? '"example"'
@@ -217,6 +230,7 @@ function csListMatch(entity: any): string {
 
 export {
   csListMatch,
+  csLit,
   clean,
   csPascalName,
   csStringLiteral,
