@@ -74,18 +74,70 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
 
     fun inside(ctx: Context?, dir: Any, name: String): Any
 
-    fun sink(ctx: Context?, file: Any, opts: Map<String, Any?>?): Sink
+    /** The partial a resume token names, opened and checked before any request. */
+    fun resumePart(ctx: Context?, file: Any, token: Map<String, Any?>): AutoCloseable
+
+    /** A fresh partial beside the file, or the kept one resumePart opened. */
+    fun sink(ctx: Context?, file: Any, opts: Map<String, Any?>?, kept: AutoCloseable?): Sink
   }
+
+  /** A sink whose partial file can be kept for a later resume. */
+  interface PartSink : Sink {
+    /** The partial's base name. */
+    val part: String
+
+    fun size(): Long
+
+    fun truncate()
+
+    /** The partial's bytes so far. */
+    fun read(): InputStream
+
+    /** Closed, the file left in place. */
+    fun keep()
+
+    /** The SHA-256 of what the partial holds, base64. */
+    fun sha256(): String
+  }
+
+  /** The resume plugin: the token check and the loop of a save() that survives a broken body. */
+  interface Resumes : Plugin {
+    fun check(ctx: Context?, token: Any?, entity: String, match: Any?, slot: String):
+      Map<String, Any?>
+
+    fun receive(env: ResumeEnv, ctx: Context, response: Response, transfer: MutableMap<String, Any?>,
+      expect: Expect, out: PartSink)
+  }
+
+  /**
+   * What the resume plugin's loop needs of this feature for one call, as plain
+   * values, so the plugin never names the feature's own methods.
+   */
+  class ResumeEnv(
+    val options: Map<String, Any?>,
+    val digests: Boolean,
+    val hasher: (String) -> Hasher?,
+    val expect: (Context, Response, MutableMap<String, Any?>) -> Expect,
+    val offeredDigest: (String) -> Pair<String, String?>?,
+    val bodyOf: (Response?) -> InputStream,
+    val cancelBody: (Response?) -> Unit,
+    val entity: String?,
+    val match: Map<String, Any?>,
+    val keepToken: (Map<String, Any?>) -> Unit,
+    val dropToken: (String?) -> Unit,
+  )
 
   /** The digest plugin: SHA-256 and SHA-512. */
   interface Digests : Plugin {
     fun hasher(algorithm: String): Hasher
   }
 
-  // What a body must add up to: its declared length, else a bound named by
-  // the option that sets it.
-  private class Expect(val length: Long?, val cap: Long?, val capName: String,
-    val digest: Pair<String, String>?)
+  /**
+   * What a body must add up to: its declared length, else a bound named by
+   * the option that sets it; the digest to verify; whether it is coded.
+   */
+  class Expect(val length: Long?, val cap: Long?, val capName: String,
+    val digest: Pair<String, String>?, val coded: Boolean)
 
   // The progress counter of a transfer this feature made; its presence on a
   // transfer is how the feature knows the transfer is its own.
@@ -108,7 +160,8 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
             "slot" to transfer["slot"], "direction" to transfer["direction"],
             "count" to transfer["count"], "total" to transfer["total"],
             "attempt" to transfer["attempt"],
-            "restarted" to (1 < (transfer["attempt"] as Number).toInt()),
+            "restarted" to ((transfer["restarted"] as? Boolean)
+              ?: (1 < (transfer["attempt"] as Number).toInt())),
           ))
         } catch (err: RuntimeException) {
           // Ignored.
@@ -120,6 +173,8 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
   private var options: Map<String, Any?> = mapOf()
   private val plugins = linkedMapOf<String, Plugin>()
   private val infos: MutableMap<Any, MutableMap<String, Map<String, Any?>>> =
+    Collections.synchronizedMap(WeakHashMap())
+  private val tokens: MutableMap<Any, MutableMap<String, Map<String, Any?>>> =
     Collections.synchronizedMap(WeakHashMap())
 
   init {
@@ -152,9 +207,32 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
   override fun info(entity: Any, slot: String): Map<String, Any?>? =
     this.infos[entity]?.get(slot)?.let { copy(it) as Map<String, Any?> }
 
-  private fun copy(v: Any?): Any? =
-    if (v is Map<*, *>) v.entries.associateTo(linkedMapOf()) { it.key.toString() to copy(it.value) }
-    else v
+  override fun token(entity: Any, slot: String): Map<String, Any?>? =
+    this.tokens[entity]?.get(slot)?.let { copy(it) as Map<String, Any?> }
+
+  // The slot's last kept partial, a convenience: the call that kept it also
+  // has it on its error.
+  private fun keepToken(entity: Any?, slot: String, token: Map<String, Any?>) {
+    if (entity == null) return
+    synchronized(this.tokens) {
+      this.tokens.getOrPut(entity) { linkedMapOf() }[slot] = token
+    }
+  }
+
+  // A call forgets the slot's token only when it is that call's own partial.
+  private fun dropToken(entity: Any?, slot: String, part: String?) {
+    if (entity == null || part == null) return
+    synchronized(this.tokens) {
+      val slots = this.tokens[entity] ?: return
+      if (part == slots[slot]?.get("part")) slots.remove(slot)
+    }
+  }
+
+  private fun copy(v: Any?): Any? = when (v) {
+    is Map<*, *> -> v.entries.associateTo(linkedMapOf()) { it.key.toString() to copy(it.value) }
+    is List<*> -> v.map { copy(it) }
+    else -> v
+  }
 
   // A plain operation that moves bytes is held to the switches too; a
   // transfer of this feature's also gets its headers.
@@ -168,6 +246,7 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
     if ("read" == transfer!!["direction"]) {
       (transfer["range"] as? Map<String, Any?>)?.let { set(headers, "range", rangeHeader(it)) }
       if (false != this.options["identity"]) set(headers, "accept-encoding", "identity")
+      transfer["ifRange"]?.let { set(headers, "if-range", it) }
     } else if (transfer["reprDigest"] != null) {
       set(headers, "repr-digest", transfer["reprDigest"])
     }
@@ -189,7 +268,7 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
 
   override fun bytes(call: BinaryDelegate.Call, opts: Map<String, Any?>?,
     ctrl: Map<String, Any?>?): ByteArray {
-    val transfer = read(call, opts, ctrl, { _, into ->
+    val transfer = read(call, opts, ctrl, null, { _, into ->
       val out = ByteArrayOutputStream()
       object : Sink {
         override fun write(buf: ByteArray, off: Int, len: Int) = out.write(buf, off, len)
@@ -207,7 +286,7 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
   override fun stream(call: BinaryDelegate.Call, opts: Map<String, Any?>?,
     ctrl: Map<String, Any?>?): InputStream {
     val plugin = plugin(call, "stream", "stream()") as Streams
-    val transfer = read(call, opts, ctrl, null, "defer")
+    val transfer = read(call, opts, ctrl, null, null, "defer")
     record(call, transfer)
     val chunks = (transfer.remove("chunks") as? InputStream)?.let { reported(call, it) }
       ?: InputStream.nullInputStream()
@@ -218,7 +297,7 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
     ctrl: Map<String, Any?>?): Any? {
     val plugin = plugin(call, "stream", "pipe()") as Streams
     val target = plugin.sink(call.entctx, sink)
-    read(call, opts, ctrl, { _, _ -> target }, "sink")
+    read(call, opts, ctrl, null, { _, _ -> target }, "sink")
     return call.entity
   }
 
@@ -226,17 +305,50 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
     ctrl: Map<String, Any?>?): Any? {
     val plugin = plugin(call, "fs", "save()") as Files
     allowed(call)
+    val token = resumeFrom(call, opts)
     val file = plugin.target(call.entctx, path, opts)
-    read(call, opts, ctrl, { ctx, _ -> plugin.sink(ctx, file, opts) }, "sink")
+    val kept = token?.let { plugin.resumePart(call.entctx, file, it) }
+    try {
+      var asked = opts
+      var resuming: Map<String, Any?>? = null
+      if (token != null) {
+        val offset = (token["offset"] as Number).toLong()
+        asked = LinkedHashMap<String, Any?>(opts ?: mapOf()).also {
+          it["range"] = linkedMapOf<String, Any?>("start" to offset,
+            "length" to (token["size"] as Number).toLong() - offset)
+          it["acceptWhole"] = true
+        }
+        resuming = linkedMapOf("ifRange" to token["etag"], "resumeFrom" to token)
+      }
+      read(call, asked, ctrl, resuming, { ctx, _ -> plugin.sink(ctx, file, opts, kept) }, "sink")
+    } finally {
+      try {
+        kept?.close()
+      } catch (e: Exception) {
+        // Closed as far as it can be.
+      }
+    }
     return call.entity
+  }
+
+  // A save asked to continue a kept partial: its token checked against this
+  // call, before any file is touched or request made.
+  private fun resumeFrom(call: BinaryDelegate.Call, opts: Map<String, Any?>?): Map<String, Any?>? {
+    val given = opts?.get("resume") ?: return null
+    val plugin = plugin(call, "resume", "save() with a resume token") as Resumes
+    return plugin.check(call.entctx, given, call.entity.name, call.entity.match(), call.slot)
   }
 
   override fun saveInto(call: BinaryDelegate.Call, dir: Any?, opts: Map<String, Any?>?,
     ctrl: Map<String, Any?>?): Any? {
     val plugin = plugin(call, "fs", "saveInto()") as Files
     allowed(call)
+    if (opts?.get("resume") != null) {
+      throw err(call.entctx, "binary_resume_invalid", "saveInto() takes no resume token: " +
+        "resume with save() and the path the partial belongs to.")
+    }
     val into = plugin.directory(call.entctx, dir)
-    read(call, opts, ctrl, { ctx, transfer ->
+    read(call, opts, ctrl, null, { ctx, transfer ->
       val given = (transfer["info"] as Map<String, Any?>)["name"] as? String
       val name = given ?: safeName(opts?.get("name"))
         ?: throw ctx.makeError("binary_path_refused", "The server gave no usable file name, " +
@@ -253,7 +365,7 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
         }
         throw e
       }
-      plugin.sink(ctx, file, own)
+      plugin.sink(ctx, file, own, null)
     }, "sink")
     return call.entity
   }
@@ -340,7 +452,8 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
     LinkedHashMap<String, Any?>(ctrl ?: mapOf()).also { it["transfer"] = transfer }
 
   private fun read(call: BinaryDelegate.Call, opts: Map<String, Any?>?, ctrl: Map<String, Any?>?,
-    sink: ((Context, MutableMap<String, Any?>) -> Sink)?, mode: String):
+    resuming: Map<String, Any?>?, sink: ((Context, MutableMap<String, Any?>) -> Sink)?,
+    mode: String):
     MutableMap<String, Any?> {
     allowed(call)
     val range = opts?.get("range")
@@ -350,7 +463,9 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
     }
     val transfer = transfer(call, opts, ctrl)
     if (range != null) transfer["range"] = LinkedHashMap(range as Map<String, Any?>)
+    resuming?.let { transfer.putAll(it) }
     transfer["acceptWhole"] = true == opts?.get("acceptWhole")
+    transfer["keepPartial"] = true == opts?.get("keepPartial")
     // A stream is handed to the caller: its operation records the exchange,
     // not the reading.
     if ("defer" == mode) transfer["streamed"] = true
@@ -384,9 +499,8 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
       throw e
     }
 
-    val chunks = verified(ctx, response, transfer, expect)
     if ("defer" == mode || sink == null) {
-      transfer["chunks"] = chunks
+      transfer["chunks"] = verified(ctx, response, transfer, expect)
       return
     }
 
@@ -396,6 +510,14 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
       cancelBody(response)
       throw e
     }
+
+    // A sink that can be kept is resumed through, where the plugin is.
+    val resume = this.plugins["resume"]
+    if (resume is Resumes && out is PartSink && response != null) {
+      resume.receive(resumeEnv(ctx, transfer), ctx, response, transfer, expect, out)
+      return
+    }
+    val chunks = verified(ctx, response, transfer, expect)
     try {
       val buf = ByteArray(CHUNK)
       var n = chunks.read(buf)
@@ -413,6 +535,19 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
       closeQuietly(chunks)
       throw e
     }
+  }
+
+  // Built per call from the call's context, so a transfer record never holds
+  // the entity.
+  private fun resumeEnv(ctx: Context, transfer: MutableMap<String, Any?>): ResumeEnv {
+    val digests = this.plugins["digest"] as? Digests
+    val entity = ctx.entity
+    val slot = transfer["slot"].toString()
+    return ResumeEnv(this.options, digests != null, { algorithm -> digests?.hasher(algorithm) },
+      { c, response, t -> expect(c, response, t, "sink") },
+      { header -> offeredDigest(header) }, { r -> bodyOf(r) }, { r -> cancelBody(r) }, entity?.name,
+      copy(ctx.match) as Map<String, Any?>,
+      { token -> keepToken(entity, slot, token) }, { part -> dropToken(entity, slot, part) })
   }
 
   // The checks an answer must pass before a byte of it is taken, and what
@@ -453,6 +588,10 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
     if (206 == status) {
       val answered = Transfer.contentRange(Response.headerValue(headers, "content-range"))
       if (!Transfer.rangeAnswered(range, answered)) {
+        if (transfer["resumeFrom"] != null) {
+          throw ctx.makeError("binary_resume_invalid", "The resume token does not fit this " +
+            "download: the server answered a range other than the rest of the file.")
+        }
         throw ctx.makeError("binary_truncated", if (range == null)
           "The server answered part of a file where the whole was asked for."
         else "The server answered a range other than the one asked for (" +
@@ -492,7 +631,9 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
         "not a base64 value.")
     }
     val require = true == this.options["requireDigest"]
-    if (digest == null && require) {
+    // A resume's partial answer: the plugin asks for a digest of the whole file.
+    val resuming = 206 == status && transfer["resumeFrom"] != null
+    if (digest == null && require && !resuming) {
       throw ctx.makeError("binary_digest_required", if (encoded) "The server answered a coded " +
         "file, whose digest cannot be verified, and this SDK requires one (option " +
         "requireDigest)." else "The server offered no SHA-256 or SHA-512 digest, and this SDK " +
@@ -513,7 +654,7 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
     val cap = if (memory) max else if (length == null)
       Transfer.numericOption(this.options["maxBytes"], 1073741824L) else null
     return Expect(length, cap, if (memory) "maxBuffer" else "maxBytes",
-      if (this.plugins["digest"] == null) null else digest?.let { it.first to it.second!! })
+      if (this.plugins["digest"] == null) null else digest?.let { it.first to it.second!! }, encoded)
   }
 
   // The body's chunks, counted and hashed as they pass; the last read fails

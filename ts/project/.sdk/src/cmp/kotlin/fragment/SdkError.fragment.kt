@@ -18,6 +18,9 @@ class SdkError(code: String?, msg: String, ctx: Context?) : RuntimeException(msg
   // A file transfer's limit that expired: { kind: connect | idle, ms }.
   var timeout: Any? = null
 
+  // A failed download's resume token, where its partial file was kept.
+  var resume: Any? = null
+
   // Reachable for a debugger, out of every serialisation: the context holds
   // the live spec and options, and an error is what gets logged.
   @Transient
@@ -45,6 +48,7 @@ class SdkError(code: String?, msg: String, ctx: Context?) : RuntimeException(msg
     out["status"] = this.status
     out["result"] = this.result
     out["spec"] = this.spec
+    this.resume?.let { out["resume"] = it }
     return out
   }
 

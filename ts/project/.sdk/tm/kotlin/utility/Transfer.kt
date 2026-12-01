@@ -322,6 +322,111 @@ object Transfer {
     return null
   }
 
+  /** An answer passed through a simulated network's body faults. */
+  fun interface Faults {
+    fun apply(ctx: Context?, res: Any?, fetchdef: Map<String, Any?>?): Any?
+  }
+
+  // Faults inside an answer's body, for a simulated network: the body fails
+  // after N bytes, waits T ms after N bytes, or has byte N flipped. Each kind
+  // applies to the next `times` answers (default 1) to a file transfer that
+  // have a 2xx status and a body of bytes or a stream; any other answer passes
+  // untouched and leaves the count as it was.
+  fun bodyFaults(spec: Any?, sleep: (Int) -> Unit): Faults {
+    val faults = spec as? Map<String, Any?>
+    val left = linkedMapOf<String, Long>()
+    for (kind in listOf("cut", "stall", "corrupt")) {
+      val fault = faults?.get(kind)
+      left[kind] = if (fault is Map<*, *>) numericOption(fault["times"], 1) else 0L
+    }
+
+    return Faults { ctx, res, fetchdef ->
+      if (faults == null || transferOf(ctx, fetchdef) == null || res !is Map<*, *>) {
+        return@Faults res
+      }
+      val answer = res as Map<String, Any?>
+      val raw = answer["stream"] ?: answer["body"]
+      val code = (answer["status"] as? Number)?.toInt() ?: -1
+      if (!(raw is InputStream || raw is ByteArray) || code < 200 || 300 <= code) {
+        return@Faults res
+      }
+      val apply = linkedMapOf<String, Map<String, Any?>>()
+      synchronized(left) {
+        for (e in left.entries) {
+          if (0 < e.value) {
+            e.setValue(e.value - 1)
+            apply[e.key] = faults[e.key] as Map<String, Any?>
+          }
+        }
+      }
+      if (apply.isEmpty()) {
+        return@Faults res
+      }
+      val body = FaultyBody(ctx, if (raw is ByteArray) java.io.ByteArrayInputStream(raw)
+        else raw as InputStream, apply, sleep)
+      val out = LinkedHashMap(answer)
+      out["body"] = body
+      if (answer["stream"] != null) out["stream"] = body
+      out
+    }
+  }
+
+  // A body read up to each mark and no further in one read, so a cut or a
+  // stall falls on its byte whatever the chunking.
+  private class FaultyBody(
+    private val ctx: Context?,
+    private val source: InputStream,
+    apply: Map<String, Map<String, Any?>>,
+    private val sleep: (Int) -> Unit,
+  ) : InputStream() {
+    private val cut = mark(apply["cut"], "after")
+    private val stall = mark(apply["stall"], "after")
+    private val stallMs = apply["stall"]?.let { numericOption(it["ms"], 0) } ?: 0L
+    private val corrupt = mark(apply["corrupt"], "at")
+    private var stalled = false
+    private var at = 0L
+
+    private fun mark(fault: Map<String, Any?>?, key: String): Long? =
+      fault?.let { numericOption(it[key], 0) }
+
+    private fun cutError(): SdkError {
+      val msg = "Simulated connection cut after $cut bytes"
+      return ctx?.makeError("netsim_cut", msg) ?: SdkError("netsim_cut", msg, null)
+    }
+
+    override fun read(): Int {
+      val one = ByteArray(1)
+      val n = read(one, 0, 1)
+      return if (n < 0) -1 else one[0].toInt() and 0xff
+    }
+
+    override fun read(buf: ByteArray, off: Int, len: Int): Int {
+      if (0 == len) return 0
+      if (cut != null && cut <= at) throw cutError()
+      if (stall != null && !stalled && stall <= at) {
+        stalled = true
+        sleep(minOf(Int.MAX_VALUE.toLong(), stallMs).toInt())
+      }
+      var limit = len
+      for (m in listOf(cut, stall)) {
+        if (m != null && at < m) limit = minOf(limit.toLong(), m - at).toInt()
+      }
+      val n = source.read(buf, off, limit)
+      if (n < 0) {
+        if (cut != null && cut <= at) throw cutError()
+        return -1
+      }
+      if (corrupt != null && at <= corrupt && corrupt < at + n) {
+        val i = off + (corrupt - at).toInt()
+        buf[i] = (buf[i].toInt() xor 0xff).toByte()
+      }
+      at += n
+      return n
+    }
+
+    override fun close() = source.close()
+  }
+
   internal fun timeoutError(ctx: Context?, kind: String, ms: Long): SdkError {
     val msg = "File transfer " + (if ("connect" == kind) "did not start within its connect timeout"
       else "moved no byte within its idle timeout") + " of " + ms + "ms"

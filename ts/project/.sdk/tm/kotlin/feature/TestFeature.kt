@@ -8,6 +8,7 @@ import KOTLINPACKAGE.core.FetcherFn
 import KOTLINPACKAGE.core.Helpers
 import KOTLINPACKAGE.core.Operation
 import KOTLINPACKAGE.core.SdkClient
+import KOTLINPACKAGE.utility.Transfer
 import KOTLINPACKAGE.utility.struct.Struct
 
 /**
@@ -545,6 +546,7 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
   // makeNetsim wraps a transport with simulated network conditions.
   private fun makeNetsim(net: MutableMap<String, Any?>, inner: FetcherFn): FetcherFn {
     this.netcalls = 0
+    val faults = Transfer.bodyFaults(net["body"]) { ms -> FeatureOptions.fwait(net, null, ms) }
 
     return { ctx, url, fetchdef ->
       this.netcalls++
@@ -573,7 +575,7 @@ class TestFeature : BaseFeature("test", "0.0.1", true) {
         out
       } else {
         netSleep(ctx, fetchdef, net, pickLatency(net))
-        inner(ctx, url, fetchdef)
+        faults.apply(ctx, inner(ctx, url, fetchdef), fetchdef)
       }
     }
   }

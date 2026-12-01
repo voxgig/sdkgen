@@ -42,4 +42,7 @@ interface BinaryDelegate {
   fun put(call: Call, source: Any?, opts: Map<String, Any?>?, ctrl: Map<String, Any?>?): Any?
 
   fun info(entity: Any, slot: String): Map<String, Any?>?
+
+  /** The resume token of the slot's last kept partial, or null. */
+  fun token(entity: Any, slot: String): Map<String, Any?>?
 }

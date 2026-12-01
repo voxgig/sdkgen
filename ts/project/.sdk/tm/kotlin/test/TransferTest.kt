@@ -28,6 +28,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assertions.fail
 import org.junit.jupiter.api.Assumptions
@@ -608,5 +609,87 @@ class TransferTest {
     val client = client(map("connect", 1, "idle", 1))
     val res = fetch(ctx(client, false), "$limitbase/trickle", fetchdef("GET", null, null))
     assertEquals("xxxxxxxx", String(read(res["body"]), Charsets.UTF_8))
+  }
+
+  // --- faults inside a body: the one shape netsim and the test feature share ---
+
+  private fun bodied(status: Int, chunk: Int): MutableMap<String, Any?> {
+    val all = "abcdefghij".toByteArray(Charsets.UTF_8)
+    val two = object : InputStream() {
+      private var at = 0
+
+      override fun read(): Int = if (at < all.size) all[at++].toInt() and 0xff else -1
+
+      override fun read(buf: ByteArray, off: Int, len: Int): Int {
+        if (all.size <= at) return -1
+        val n = minOf(minOf(len, chunk), all.size - at)
+        System.arraycopy(all, at, buf, off, n)
+        at += n
+        return n
+      }
+    }
+    return map("status", status, "statusText", "OK", "headers", map(), "body", two)
+  }
+
+  // What a faulted body reads, and the code it fails with, if any.
+  private fun drained(answer: Any?): Pair<String, String?> {
+    val input = (answer as Map<String, Any?>)["body"] as InputStream
+    val got = java.io.ByteArrayOutputStream()
+    val buf = ByteArray(64)
+    try {
+      var n = input.read(buf)
+      while (0 <= n) {
+        got.write(buf, 0, n)
+        n = input.read(buf)
+      }
+    } catch (e: SdkError) {
+      return got.toString(Charsets.ISO_8859_1) to e.code
+    } catch (e: IOException) {
+      return got.toString(Charsets.ISO_8859_1) to "io"
+    }
+    return got.toString(Charsets.ISO_8859_1) to null
+  }
+
+  private fun faulted(faults: Transfer.Faults, ctx: Context, answer: Any?): Any? =
+    faults.apply(ctx, answer, fetchdef("GET", null, "read"))
+
+  @Test
+  fun aBodyCutFailsAfterItsBytesOnce() {
+    val ctx = ctx(client(null), true)
+    val faults = Transfer.bodyFaults(map("cut", map("after", 4, "times", 1))) { }
+    assertEquals("abcd" to "netsim_cut", drained(faulted(faults, ctx, bodied(200, 5))))
+    assertEquals("abcdefghij" to null, drained(faulted(faults, ctx, bodied(200, 5))))
+  }
+
+  @Test
+  fun aCorruptByteIsFlippedForItsTimes() {
+    val ctx = ctx(client(null), true)
+    val faults = Transfer.bodyFaults(map("corrupt", map("at", 6, "times", 2))) { }
+    val flipped = "abcdef" + ('g'.code xor 0xff).toChar() + "hij"
+    assertEquals(flipped, drained(faulted(faults, ctx, bodied(200, 5))).first)
+    assertEquals(flipped, drained(faulted(faults, ctx, bodied(200, 5))).first)
+    assertEquals("abcdefghij", drained(faulted(faults, ctx, bodied(200, 5))).first)
+  }
+
+  @Test
+  fun aStallWaitsThroughTheInjectedSleep() {
+    val ctx = ctx(client(null), true)
+    val slept = mutableListOf<Int>()
+    val faults = Transfer.bodyFaults(map("stall", map("after", 3, "ms", 250))) { slept.add(it) }
+    assertEquals("abcdefghij" to null, drained(faulted(faults, ctx, bodied(200, 5))))
+    assertEquals(listOf(250), slept)
+  }
+
+  @Test
+  fun aBodyFaultLeavesAnErrorAnswerAndABodilessOneAlone() {
+    val ctx = ctx(client(null), true)
+    val faults = Transfer.bodyFaults(map("cut", map("after", 1, "times", -1))) { }
+    assertEquals("abcdefghij" to null, drained(faulted(faults, ctx, bodied(404, 5))))
+    val bare = map("status", 200, "statusText", "OK", "headers", map())
+    assertEquals(bare, faulted(faults, ctx, bare))
+    val plain = bodied(200, 5)
+    assertSame(plain, faults.apply(ctx, plain, map("method", "GET", "headers", map())),
+      "a body fault reached a request that is not a transfer")
+    assertEquals("a" to "netsim_cut", drained(faulted(faults, ctx, bodied(200, 5))))
   }
 }

@@ -98,6 +98,40 @@ class FeatureTest {
   }
 
   @Test
+  fun netsim_bodyFaultsApplyToATransferAndNothingElse() {
+    assumeFeatures("netsim")
+    val fetch = java.util.function.BiFunction<String, MutableMap<String, Any?>, Any?> { _, _ ->
+      fhMap("status", 200, "statusText", "OK", "headers", fhMap(),
+        "body", java.io.ByteArrayInputStream("abcdefghij".toByteArray()))
+    }
+    val client = KOTLINPACKAGE.core.ProjectNameSDK(fhMap("base", "http://api.test",
+      "system", fhMap("fetch", fetch),
+      "feature", fhMap("netsim", fhMap("active", true, "body", fhMap("cut", fhMap("after", 4))))))
+    val ctx = client.getUtility().makeContext(fhMap("opname", "load"), client.getRootCtx())
+    val read = { url: String, def: MutableMap<String, Any?> ->
+      val body = (ctx.utility!!.fetcher(ctx, url, def) as Map<String, Any?>)["body"] as java.io.InputStream
+      val got = java.io.ByteArrayOutputStream()
+      var code: String? = null
+      try {
+        val buf = ByteArray(64)
+        var n = body.read(buf)
+        while (0 <= n) {
+          got.write(buf, 0, n)
+          n = body.read(buf)
+        }
+      } catch (e: KOTLINPACKAGE.core.SdkError) {
+        code = e.code
+      }
+      got.toString(Charsets.UTF_8) to code
+    }
+    assertEquals("abcdefghij" to null, read("http://api.test/j", fhMap("method", "GET", "headers", fhMap())))
+    val transfer = { fhMap("method", "GET", "headers", fhMap(),
+      "transfer", fhMap("direction", "read", "slot", "f")) }
+    assertEquals("abcd" to "netsim_cut", read("http://api.test/f", transfer()))
+    assertEquals("abcdefghij" to null, read("http://api.test/f", transfer()))
+  }
+
+  @Test
   fun netsim_failTimesReturnsRetryableStatus() {
     assumeFeatures("netsim")
     val f = NetsimFeature()

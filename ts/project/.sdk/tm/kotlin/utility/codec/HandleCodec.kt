@@ -104,6 +104,15 @@ object HandleCodec {
       return feature(null)?.info(this.entity, this.slot)
     }
 
+    // The resume token of this slot's last download kept partial, if any.
+    fun token(): Map<String, Any?>? {
+      if (this.def == null) {
+        throw error("binary_slot_unknown", "Entity \"" + this.entity.name +
+          "\" has no binary slot \"" + this.slot + "\".")
+      }
+      return feature(null)?.token(this.entity, this.slot)
+    }
+
     private fun feature(what: String?): BinaryDelegate? {
       val feature = this.entctx?.client?.binaryFeature
       if (feature == null && what != null) throw inactive(what)

@@ -5,6 +5,7 @@ import java.util.function.Supplier
 import KOTLINPACKAGE.core.Context
 import KOTLINPACKAGE.core.FetcherFn
 import KOTLINPACKAGE.core.SdkClient
+import KOTLINPACKAGE.utility.Transfer
 
 // Network behaviour simulation. Wraps the active transport and injects
 // realistic network conditions so offline unit tests can exercise slowness,
@@ -16,6 +17,7 @@ class NetsimFeature : BaseFeature("netsim", "0.0.1", true) {
   private var client: SdkClient? = null
   private var options: MutableMap<String, Any?>? = null
   private var seed = 1L
+  private var faults = Transfer.Faults { _, res, _ -> res }
 
   // Activity tracking (mirrors the ts client._netsim record).
   var calls = 0
@@ -30,6 +32,7 @@ class NetsimFeature : BaseFeature("netsim", "0.0.1", true) {
     if (this.seed == 0L) {
       this.seed = 1L
     }
+    this.faults = Transfer.bodyFaults(options["body"]) { ms -> FeatureOptions.fwait(this.options, null, ms) }
 
     if (!this.active) {
       return
@@ -99,7 +102,7 @@ class NetsimFeature : BaseFeature("netsim", "0.0.1", true) {
     appliedRec["latency"] = latency
     track(ctx, appliedRec)
     sleep(ctx, fetchdef, latency)
-    return inner(ctx, url, fetchdef)
+    return this.faults.apply(ctx, inner(ctx, url, fetchdef), fetchdef)
   }
 
   // pickLatency yields ms: a fixed number, or a uniform sample from {min,max}.

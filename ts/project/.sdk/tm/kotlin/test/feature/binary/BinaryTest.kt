@@ -198,6 +198,8 @@ class BinaryTest {
         ctrl)
 
     fun info(): Map<String, Any?> = call(handle, "info", arrayOf()) as Map<String, Any?>
+
+    fun token(): Map<String, Any?>? = call(handle, "token", arrayOf()) as Map<String, Any?>?
   }
 
   internal fun call(target: Any, method: String, types: Array<Class<*>>, vararg args: Any?): Any? =
@@ -1130,14 +1132,31 @@ class BinaryTest {
       println("binary: store ran $storeRan case(s), $storeFailed failed")
       println("binary: hardening ran ${harden.hard[0]} case(s), ${harden.hard[1]} failed")
       println("binary: transport ran ${harden.wire[0]} case(s), ${harden.wire[1]} failed")
+      println("binary: resume ran ${resumer.tally[0]} case(s), ${resumer.tally[1]} failed")
     }
     stalled.countDown()
     server?.stop(0)
     harden.close()
+    resumer.close()
     removeTmpdirs()
   }
 
   private val harden = BinaryHardening(this)
+
+  internal val resumer = BinaryResume(this, harden)
+
+  @Test
+  fun thisSdkHasASaveToResume() {
+    skipWithoutSlot()
+    assertTrue(resumer.cases().isNotEmpty() || slots()["read"]!!.isEmpty() || !has("fs"),
+      "no resume case was built")
+  }
+
+  @TestFactory
+  fun resume(): Stream<DynamicTest> {
+    skipWithoutSlot()
+    return harden.counted(resumer.cases(), resumer.tally)
+  }
 
   @Test
   fun thisSdkHasASlotToHarden() {

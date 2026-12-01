@@ -14,7 +14,9 @@ import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.PosixFilePermissions
+import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.Base64
 import java.util.HexFormat
 
 import KOTLINPACKAGE.core.BinarySourceBase
@@ -117,63 +119,242 @@ class FsPlugin : BinaryFeature.Files {
   internal fun partPrefix(file: Path): String =
     "." + KOTLINPACKAGE.utility.Sources.cutUtf8(file.fileName.toString(), 232) + "."
 
-  // A temporary file beside the destination, owner-only where the file
-  // system has POSIX modes and created afresh, moved into place whole or
-  // removed. Where hard links are unsupported, check and then rename.
-  override fun sink(ctx: Context?, file: Any, opts: Map<String, Any?>?): BinaryFeature.Sink {
-    val target = file as Path
-    val tag = ByteArray(8).also { RANDOM.nextBytes(it) }
-    val part = target.resolveSibling(partPrefix(target) + HexFormat.of().formatHex(tag) + ".part")
-    val overwrite = true == opts?.get("overwrite")
-    val options = setOf(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
-    val channel = try {
-      if (part.fileSystem.supportedFileAttributeViews().contains("posix")) {
-        FileChannel.open(part, options,
-          PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
-      } else {
-        FileChannel.open(part, options)
+  // A partial opened for a resume, shared with the sink that continues it.
+  internal class Kept(val part: Path, val channel: FileChannel, val id: Any, val size: Long,
+    val hash: MessageDigest) : AutoCloseable {
+    private var closed = false
+
+    @Synchronized
+    override fun close() {
+      if (!this.closed) {
+        this.closed = true
+        this.channel.close()
       }
-    } catch (e: IOException) {
-      throw failed(ctx, "binary_path_refused", "The partial file cannot be created", e)
     }
+  }
+
+  // The partial a resume token names, opened before any request without
+  // following a link, then checked: this destination's own, a regular file
+  // with one name, holding exactly the bytes the token binds. The JVM gives
+  // no attributes of an open channel, so the name is read without following
+  // a link before and after the content is hashed through the channel, and
+  // must be the same file both times with the channel's size. It exposes no
+  // process uid either, so the owner is not compared.
+  override fun resumePart(ctx: Context?, file: Any, token: Map<String, Any?>): AutoCloseable {
+    val target = file as Path
+    val name = token["part"]
+    val prefix = partPrefix(target)
+    if (name !is String || !name.startsWith(prefix) ||
+      !PART_TAIL.matches(name.substring(prefix.length))) {
+      throw refused(ctx, "it names no partial file of this destination")
+    }
+    val part = target.resolveSibling(name)
+    val channel = try {
+      FileChannel.open(part, setOf<java.nio.file.OpenOption>(StandardOpenOption.READ, StandardOpenOption.WRITE,
+        LinkOption.NOFOLLOW_LINKS))
+    } catch (e: Exception) {
+      throw refused(ctx, "its partial file cannot be opened (" + e.javaClass.simpleName + ")")
+    }
+    try {
+      val named = lstat(part)
+      if (named == null || named.isSymbolicLink || !named.isRegularFile || 1 != links(part) ||
+        channel.size() != named.size()) {
+        throw refused(ctx, "its partial file is not a file of this download alone")
+      }
+      val offset = (token["offset"] as Number).toLong()
+      if (channel.size() != offset) {
+        throw refused(ctx, "its partial file holds " + channel.size() + " bytes, not " + offset)
+      }
+      val hash = MessageDigest.getInstance("SHA-256")
+      val buf = ByteBuffer.allocate(CHUNK)
+      var at = 0L
+      while (at < offset) {
+        buf.clear()
+        buf.limit(minOf(CHUNK.toLong(), offset - at).toInt())
+        val n = channel.read(buf, at)
+        if (n <= 0) break
+        hash.update(buf.array(), 0, n)
+        at += n
+      }
+      if (base64(hash) != token["sha256"]) {
+        throw refused(ctx, "its partial file does not hold the bytes it was kept with")
+      }
+      val again = lstat(part)
+      if (again == null || !again.isRegularFile || identity(again) != identity(named)) {
+        throw refused(ctx, "its partial file is not a file of this download alone")
+      }
+      return Kept(part, channel, identity(named), offset, hash)
+    } catch (e: Exception) {
+      try {
+        channel.close()
+      } catch (c: IOException) {
+        // Refused either way.
+      }
+      throw e as? SdkError
+        ?: refused(ctx, "its partial file cannot be opened (" + e.javaClass.simpleName + ")")
+    }
+  }
+
+  // A temporary file beside the destination, owner-only where the file
+  // system has POSIX modes and created afresh, or a kept partial already
+  // opened; moved into place whole, removed, or kept for a later resume. A
+  // running SHA-256 of what it holds binds a token. Only the file this sink
+  // wrote is ever moved into place or removed. Where hard links are
+  // unsupported, check and then rename.
+  override fun sink(ctx: Context?, file: Any, opts: Map<String, Any?>?, kept: AutoCloseable?):
+    BinaryFeature.Sink {
+    val target = file as Path
+    val given = kept as? Kept
+    val overwrite = true == opts?.get("overwrite")
+    val partFile: Path
+    val channel: FileChannel
+    val id: Any
+    if (given != null) {
+      partFile = given.part
+      channel = given.channel
+      id = given.id
+    } else {
+      val tag = ByteArray(8).also { RANDOM.nextBytes(it) }
+      partFile = target.resolveSibling(partPrefix(target) + HexFormat.of().formatHex(tag) + ".part")
+      val options = setOf(StandardOpenOption.CREATE_NEW, StandardOpenOption.READ,
+        StandardOpenOption.WRITE)
+      channel = try {
+        if (partFile.fileSystem.supportedFileAttributeViews().contains("posix")) {
+          FileChannel.open(partFile, options,
+            PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
+        } else {
+          FileChannel.open(partFile, options)
+        }
+      } catch (e: IOException) {
+        throw failed(ctx, "binary_path_refused", "The partial file cannot be created", e)
+      }
+      val made = lstat(partFile)
+      if (made == null) {
+        try {
+          channel.close()
+          Files.deleteIfExists(partFile)
+        } catch (e: IOException) {
+          // Refused either way.
+        }
+        throw err(ctx, "binary_path_refused", "The partial file cannot be created (Error).")
+      }
+      id = identity(made)
+    }
+    val created = if (given == null) "binary_path_refused" else "binary_resume_invalid"
+    val close: AutoCloseable = given ?: channel
     val exists = { err(ctx, "binary_exists", "The destination exists; pass overwrite: true to replace it.") }
 
-    return object : BinaryFeature.Sink {
+    return object : BinaryFeature.PartSink {
+      private var hash: MessageDigest = given?.hash ?: MessageDigest.getInstance("SHA-256")
+      private var position = given?.size ?: 0L
+
+      override val part: String = partFile.fileName.toString()
+
+      override fun size(): Long = this.position
+
       override fun write(buf: ByteArray, off: Int, len: Int) {
         val data = ByteBuffer.wrap(buf, off, len)
         try {
-          while (data.hasRemaining()) channel.write(data)
+          while (data.hasRemaining()) this.position += channel.write(data, this.position)
         } catch (e: IOException) {
           throw failed(ctx, "binary_path_refused", "The download cannot be written", e)
         }
+        this.hash.update(buf, off, len)
+      }
+
+      override fun truncate() {
+        try {
+          channel.truncate(0)
+        } catch (e: IOException) {
+          throw failed(ctx, "binary_path_refused", "The download cannot be written", e)
+        }
+        this.position = 0
+        this.hash = MessageDigest.getInstance("SHA-256")
+      }
+
+      override fun sha256(): String = base64(this.hash)
+
+      // The partial's bytes so far, for a digest carried over from a token.
+      override fun read(): InputStream {
+        val end = this.position
+        return object : InputStream() {
+          private var at = 0L
+
+          override fun read(): Int {
+            val one = ByteArray(1)
+            val n = read(one, 0, 1)
+            return if (n < 0) -1 else one[0].toInt() and 0xff
+          }
+
+          override fun read(buf: ByteArray, off: Int, len: Int): Int {
+            if (end <= this.at) return -1
+            val n = channel.read(ByteBuffer.wrap(buf, off, minOf(len.toLong(), end - this.at).toInt()),
+              this.at)
+            if (n <= 0) return -1
+            this.at += n
+            return n
+          }
+        }
+      }
+
+      override fun keep() {
+        try {
+          channel.force(true)
+        } catch (e: IOException) {
+          // Kept as far as it was written.
+        }
+        shut()
       }
 
       override fun commit() {
         try {
           channel.force(true)
-          channel.close()
-        } catch (e: IOException) {
+          close.close()
+        } catch (e: Exception) {
           throw failed(ctx, "binary_path_refused", "The download cannot be written", e)
         }
+        if (!ours(partFile)) throw replaced()
         try {
           place()
         } catch (e: IOException) {
           throw failed(ctx, "binary_path_refused", "The download cannot be moved into place", e)
         }
+        if (!ours(target)) {
+          try {
+            Files.deleteIfExists(target)
+          } catch (e: IOException) {
+            // Refused either way.
+          }
+          throw replaced()
+        }
       }
 
       override fun abort() {
-        try {
-          channel.close()
-        } catch (e: IOException) {
-          // The partial is removed either way.
-        }
-        try {
-          Files.deleteIfExists(part)
-        } catch (e: IOException) {
-          // Nothing more can be done for it.
+        shut()
+        if (ours(partFile)) {
+          try {
+            Files.deleteIfExists(partFile)
+          } catch (e: IOException) {
+            // Nothing more can be done for it.
+          }
         }
       }
+
+      private fun shut() {
+        try {
+          close.close()
+        } catch (e: Exception) {
+          // Closed as far as it can be.
+        }
+      }
+
+      private fun ours(path: Path): Boolean {
+        val now = lstat(path)
+        return now != null && now.isRegularFile && identity(now) == id
+      }
+
+      private fun replaced(): SdkError =
+        err(ctx, created, "The partial file was replaced while it was written.")
 
       private fun place() {
         if (overwrite) {
@@ -181,11 +362,11 @@ class FsPlugin : BinaryFeature.Files {
               !Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS))) {
             throw err(ctx, "binary_path_refused", "The destination became a link or a directory.")
           }
-          Files.move(part, target, StandardCopyOption.REPLACE_EXISTING)
+          Files.move(partFile, target, StandardCopyOption.REPLACE_EXISTING)
           return
         }
         try {
-          Files.createLink(target, part)
+          Files.createLink(target, partFile)
         } catch (e: FileAlreadyExistsException) {
           throw exists()
         } catch (e: FileSystemException) {
@@ -195,19 +376,41 @@ class FsPlugin : BinaryFeature.Files {
           fallback()
           return
         }
-        Files.deleteIfExists(part)
+        Files.deleteIfExists(partFile)
       }
 
       private fun fallback() {
         if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) throw exists()
         try {
-          Files.move(part, target)
+          Files.move(partFile, target)
         } catch (e: FileAlreadyExistsException) {
           throw exists()
         }
       }
     }
   }
+}
+
+private val PART_TAIL = Regex("^[0-9a-f]{16}\\.part$")
+
+private fun refused(ctx: Context?, why: String): SdkError =
+  err(ctx, "binary_resume_invalid", "The resume token does not fit this download: $why.")
+
+private fun base64(hash: MessageDigest): String =
+  Base64.getEncoder().encodeToString((hash.clone() as MessageDigest).digest())
+
+private fun lstat(path: Path): BasicFileAttributes? = try {
+  Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+} catch (e: Exception) {
+  null
+}
+
+// The name's link count, where the file system reports one (`unix:nlink`
+// is absent on Windows, and there the count is not checked).
+private fun links(path: Path): Int = try {
+  (Files.getAttribute(path, "unix:nlink", LinkOption.NOFOLLOW_LINKS) as? Number)?.toInt() ?: 1
+} catch (e: Exception) {
+  1
 }
 
 val binaryFs: BinaryFeature.Files = FsPlugin()

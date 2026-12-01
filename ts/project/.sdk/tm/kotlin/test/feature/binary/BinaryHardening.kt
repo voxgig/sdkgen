@@ -50,6 +50,8 @@ private val FILE = ("FILE-" + "x".repeat(995)).toByteArray(Charsets.UTF_8)
 private const val BIG = 1048576
 private const val CUT = 200000
 
+private val WHOLE = ByteArray(BIG) { i -> ((i * 13 + 5) and 255).toByte() }
+
 internal typealias Reply = (String, MutableMap<String, Any?>, Int) -> Any?
 
 @Suppress("UNCHECKED_CAST")
@@ -60,6 +62,9 @@ internal class BinaryHardening(private val t: BinaryTest) {
   val wire = IntArray(2)
 
   private val open = java.util.Collections.synchronizedList(mutableListOf<AutoCloseable>())
+
+  // The first byte each request to the early listener asked for, "" for none.
+  private val asked = java.util.Collections.synchronizedList(mutableListOf<String>())
 
   fun counted(cases: List<BinaryTest.Case>, tally: IntArray): Stream<DynamicTest> =
     cases.stream().map { kase ->
@@ -137,7 +142,7 @@ internal class BinaryHardening(private val t: BinaryTest) {
   private fun media(slot: BinaryTest.Slot): String =
     t.sub(slot.point, "response")["media"]?.toString() ?: "application/octet-stream"
 
-  private fun typed(slot: BinaryTest.Slot, vararg extra: Any?): MutableMap<String, Any?> {
+  internal fun typed(slot: BinaryTest.Slot, vararg extra: Any?): MutableMap<String, Any?> {
     val out = map("content-type", media(slot))
     out.putAll(map(*extra))
     return out
@@ -155,7 +160,7 @@ internal class BinaryHardening(private val t: BinaryTest) {
     return ProjectNameSDK(options)
   }
 
-  private fun via(s: Scripted, opts: Map<String, Any?> = mapOf()): ProjectNameSDK =
+  internal fun via(s: Scripted, opts: Map<String, Any?> = mapOf()): ProjectNameSDK =
     at("http://api.test", opts, map("system", map("fetch", s.fetch)))
 
   private fun text(err: SdkError): String {
@@ -696,6 +701,10 @@ internal class BinaryHardening(private val t: BinaryTest) {
       }
     }
 
+    if (read != null && t.has("fs") && t.has("resume")) {
+      out.addAll(t.resumer.hardening(read))
+    }
+
     if (write != null) {
       val ok: Reply = { _, _, _ -> answer(200, map("content-type", "application/json"), "{}") }
 
@@ -847,7 +856,8 @@ internal class BinaryHardening(private val t: BinaryTest) {
 
   // --- the transport block ---------------------------------------------------
 
-  // A raw listener that declares a whole file, sends part of it, and closes.
+  // A raw listener that declares a whole file, sends part of it, and closes;
+  // a range is answered whole, as a 206.
   private fun earlyBase(media: String): String {
     val server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
     open.add(server)
@@ -876,14 +886,19 @@ internal class BinaryHardening(private val t: BinaryTest) {
           if (b < 0) return
           head.append(b.toChar())
         }
+        val range = Regex("\r\nrange: *bytes=(\\d+)-", RegexOption.IGNORE_CASE).find(head)
+        asked.add(range?.groupValues?.get(1) ?: "")
+        val start = range?.groupValues?.get(1)?.toInt() ?: 0
         val out = one.getOutputStream()
-        out.write(("HTTP/1.1 200 OK\r\ncontent-type: $media\r\ncontent-length: $BIG\r\n" +
-          "etag: \"e1\"\r\naccept-ranges: bytes\r\nconnection: close\r\n\r\n")
-          .toByteArray(Charsets.ISO_8859_1))
-        out.write(ByteArray(CUT))
+        out.write(((if (range != null) "HTTP/1.1 206 Partial Content" else "HTTP/1.1 200 OK") +
+          "\r\ncontent-type: $media\r\ncontent-length: " + (BIG - start) +
+          "\r\netag: \"e1\"\r\naccept-ranges: bytes\r\nrepr-digest: " + t.sha("sha-256", WHOLE) +
+          (if (range != null) "\r\ncontent-range: bytes $start-" + (BIG - 1) + "/" + BIG else "") +
+          "\r\nconnection: close\r\n\r\n").toByteArray(Charsets.ISO_8859_1))
+        out.write(WHOLE, start, if (range != null) BIG - start else CUT)
         out.flush()
       }
-    } catch (e: IOException) {
+    } catch (e: Exception) {
       // The client went first.
     }
   }
@@ -947,11 +962,52 @@ internal class BinaryHardening(private val t: BinaryTest) {
         add("H23: a body closed early fails a save and leaves nothing behind") {
           contained {
             val dir = t.tmpdir()
-            val sdk = at(earlyBase(media(read)), mapOf(), mapOf())
+            val sdk = at(earlyBase(media(read)), map("attempts", 1), mapOf())
             val err = t.refused { t.H(sdk, read).save(dir.resolve("early.bin").toString()) }
             assertEquals("binary_truncated", err.code, err.message)
             assertEquals(listOf<String>(), t.listing(dir))
           }
+        }
+      }
+
+      if (t.has("fs") && t.has("resume")) {
+        add("H23: a body closed early is asked again from where it stopped, and completes") {
+          contained {
+            asked.clear()
+            val file = t.tmpdir().resolve("resumed.bin")
+            val sdk = at(earlyBase(media(read)), mapOf(), mapOf())
+            t.H(sdk, read).save(file.toString())
+            val seen = asked.toList()
+            assertEquals(2, seen.size, seen.toString())
+            assertEquals("", seen[0])
+            assertTrue(0 < seen[1].toLong() && seen[1].toLong() <= CUT, seen.toString())
+            assertEquals(t.sha("sha-256", WHOLE), t.sha("sha-256", Files.readAllBytes(file)))
+          }
+        }
+      }
+
+      if (featured("netsim")) {
+        add("H38: a simulated body fault touches a transfer and nothing else") {
+          val s = Scripted { u, _, _ ->
+            if (u.endsWith("/json")) {
+              // The transport contract's JSON arrives through its supplier.
+              val json = answer(200, map("content-type", "application/json"), "{\"name\":\"whole\"}")
+              val body = json["body"] as InputStream
+              json["json"] = java.util.function.Supplier<Any?> {
+                KOTLINPACKAGE.utility.Json.parse(String(body.readAllBytes(), Charsets.UTF_8))
+              }
+              json
+            } else answer(200, typed(read), FILE)
+          }
+          val sdk = at("http://api.test", mapOf(), map("system", map("fetch", s.fetch),
+            "feature", map("netsim", map("active", true, "body", map(
+              "cut", map("after", 10), "corrupt", map("at", 2))))))
+          val res = sdk.direct(map("path", "json")) as Map<String, Any?>
+          assertEquals(true, res["ok"], res.toString())
+          assertEquals(map("name", "whole"), res["data"])
+          val h = t.H(sdk, read)
+          assertEquals("binary_truncated", t.refused { h.bytes() }.code)
+          assertArrayEquals(FILE, h.bytes())
         }
       }
 

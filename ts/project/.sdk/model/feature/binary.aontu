@@ -126,6 +126,7 @@ main: kit: feature: binary: {
       def: rust: { 'resume::plugin': 'feature/binary/plugin/resume/mod.rs' }
       def: perl: { binaryResume: 'feature/binary/plugin/resume/resume_plugin.pm' }
       def: lua: { binaryResume: 'feature/binary/plugin/resume/resume_plugin.lua' }
+      def: kotlin: { binaryResume: 'feature/binary/plugin/resume/ResumePlugin.kt' }
     }
 
     digest: {
