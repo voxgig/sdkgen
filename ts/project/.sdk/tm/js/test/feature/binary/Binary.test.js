@@ -41,46 +41,76 @@ function accessors(client) {
 }
 
 
-function params(point) {
-  const out = {}
+// What a call on a point needs: a value for each path parameter and each
+// field its selector requires (the match), and those with its action (the data).
+function needs(point) {
+  const match = {}
   for (const part of point.parts || []) {
     const m = /^\{(.+)\}$/.exec(String(part))
-    if (null != m) out[m[1]] = 'p1'
+    if (null != m) match[m[1]] = 'p1'
   }
-  return out
+  for (const p of point.args?.params || []) {
+    if ('string' === typeof p?.name) match[p.name] = 'p1'
+  }
+  for (const name of point.select?.exist || []) {
+    match[name] = 'p1'
+  }
+  const action = point.select?.$action
+  return { match, data: { ...match, ...(null == action ? {} : { $action: action }) } }
 }
 
 
-// The slots: an action's (or the entity's own) raw binary load, and its raw
-// binary upload by update, patch or create.
+// The slots, as the generator makes them: a raw binary load is a read slot,
+// by its action or ''; a raw binary write by update, patch or create is one
+// by its action, and an unnamed one only beside an unnamed read. Any other
+// raw binary write is an operation's own body, or an upload session's append.
 function slots() {
   const acc = accessors(PROBE)
-  const out = { read: [] , write: [] , multipart: []  }
+  const out = { read: [], write: [], multipart: [] }
   for (const ename of Object.keys(CONFIG.entity).sort()) {
     const accessor = acc[ename]
     if (null == accessor) continue
-    // An upload session's append is its driver's, not a slot.
     if ('function' === typeof PROBE[accessor]().send) continue
     const ops = CONFIG.entity[ename].op || {}
+    const named = (point) => null == point.select?.$action ? '' : point.select.$action
+    const reads = new Set()
+    for (const point of ops.load?.points || []) {
+      if ('raw' === point.response?.kind && true === point.response.binary) {
+        reads.add(named(point))
+        out.read.push({ entity: ename, accessor, slot: named(point), op: 'load', point })
+      }
+    }
+    for (const opname of ['update', 'patch', 'create']) {
+      for (const point of ops[opname]?.points || []) {
+        const slot = named(point)
+        if ('raw' === point.body?.kind && true === point.body.binary && ('' !== slot || reads.has('')) &&
+          !out.write.some((w) => w.entity === ename && w.slot === slot)) {
+          out.write.push({ entity: ename, accessor, slot, op: opname, point })
+        }
+      }
+    }
     for (const opname of Object.keys(ops).sort()) {
+      if (!['create', 'update', 'patch'].includes(opname)) continue
       for (const point of ops[opname].points || []) {
-        const slot = null == point.select?.$action ? '' : point.select.$action
-        const one = { entity: ename, accessor, slot, op: opname, point }
-        if ('load' === opname && 'raw' === point.response?.kind && true === point.response.binary) {
-          out.read.push(one)
-        }
-        if (['update', 'patch', 'create'].includes(opname) && 'raw' === point.body?.kind &&
-          true === point.body.binary && !out.write.some((w) => w.entity === ename && w.slot === slot)) {
-          out.write.push(one)
-        }
-        if (['create', 'update', 'patch'].includes(opname) && 'multipart' === point.body?.kind &&
-          (point.body.fields || []).some((f) => true === f.binary)) {
-          out.multipart.push(one)
+        if ('multipart' === point.body?.kind && (point.body.fields || []).some((f) => true === f.binary)) {
+          out.multipart.push({ entity: ename, accessor, slot: named(point), op: opname, point })
         }
       }
     }
   }
   return out
+}
+
+
+// A block that needs what this SDK lacks is left out, and says so once,
+// with its counted line at zero.
+function lacking(block, why) {
+  if (false !== why) {
+    const at = 'binary: ' + ('' === block ? '' : block + ' ')
+    console.log(at + 'skipped, ' + why)
+    console.log(at + 'ran 0 case(s), 0 failed')
+  }
+  return why
 }
 
 
@@ -93,8 +123,9 @@ function client(base, opts = {}, sdkopts = {}) {
 
 function handle(sdk, slot) {
   const ent = sdk[slot.accessor]()
-  ent.data(params(slot.point))
-  ent.match(params(slot.point))
+  const { match } = needs(slot.point)
+  ent.data(match)
+  ent.match(match)
   return { ent, h: '' === slot.slot ? ent.binary() : ent.binary(slot.slot) }
 }
 
@@ -463,8 +494,7 @@ function writeCases(slot) {
     const sdk = client(base, { write: false })
     const { ent, h } = handle(sdk, slot)
     strictEqual((await refused(h.put(sdk.binary.bytes(content)))).code, 'binary_denied')
-    const select = '' === slot.slot ? {} : { $action: slot.slot }
-    strictEqual((await refused(ent[slot.op]({ ...params(slot.point), ...select,
+    strictEqual((await refused(ent[slot.op]({ ...needs(slot.point).data,
       $body: sdk.binary.bytes(content) }))).code, 'binary_denied')
     strictEqual(net.arrivals.length, 0)
   })
@@ -602,8 +632,7 @@ function multipartCases(slot) {
       else {
         src = sdk.binary.stream((async function* () { yield content })(), { name: 'part.bin' })
       }
-      const select = null == slot.point.select?.$action ? {} : { $action: slot.point.select.$action }
-      await sdk[slot.accessor]()[slot.op]({ ...params(slot.point), ...select, [field.name]: src })
+      await sdk[slot.accessor]()[slot.op]({ ...needs(slot.point).data, [field.name]: src })
       const body = net.arrivals[0].body.toString('latin1')
       ok(body.includes('filename="part.bin"'), body)
       ok(body.includes(content.toString('latin1')), body)
@@ -623,10 +652,17 @@ const NO_SLOT = (() => {
 const SKIP = NO_SLOT ? 'this SDK declares no binary slot' : false
 if (NO_SLOT) {
   console.log('binary: skipped, this SDK declares no binary slot')
+  for (const block of ['', 'store ', 'resume ', 'session ', 'hardening ', 'transport ']) {
+    console.log('binary: ' + block + 'ran 0 case(s), 0 failed')
+  }
 }
+const SLOTS = slots()
+const READ = 0 < SLOTS.read.length ? false : 'this SDK declares no binary slot to read'
+const ANY = 0 < SLOTS.read.length + SLOTS.write.length + SLOTS.multipart.length ? false :
+  'this SDK declares no binary slot, only upload sessions'
 
 
-describe('binary', { skip: SKIP }, () => {
+describe('binary', { skip: SKIP || lacking('', ANY) }, () => {
   const found = slots()
   const CASES = [
     ...found.read.flatMap(readCases),
@@ -768,7 +804,7 @@ describe('binary', { skip: SKIP }, () => {
 
 // The same handle in test mode, against the test feature's byte store: no
 // listener, every slot seeded or written through the feature itself.
-describe('binary: store', { skip: SKIP }, () => {
+describe('binary: store', { skip: SKIP || lacking('store', READ) }, () => {
   const found = slots()
   const STORE = 1000
   let ran = 0
@@ -785,7 +821,7 @@ describe('binary: store', { skip: SKIP }, () => {
     const media = String(slot.point.response?.media || slot.point.body?.media ||
       'application/octet-stream')
     return ProjectNameSDK.test({
-      entity: { [slot.entity]: { p1: params(slot.point) } },
+      entity: { [slot.entity]: { p1: needs(slot.point).match } },
       binary: { [slot.entity]: { p1: { [slot.slot || '$body']: {
         data: new Uint8Array(seeded(slot)), type: media, ...extra } } } },
     }, { feature: { binary: { active: true } } })
@@ -920,7 +956,7 @@ describe('binary: store', { skip: SKIP }, () => {
 // A save() that survives a broken body, against a listener that cuts its
 // answers, changes its file, ignores ranges or offers only a weak validator;
 // then the same against the test feature's store, offline.
-describe('binary: resume', { skip: SKIP }, () => {
+describe('binary: resume', { skip: SKIP || lacking('resume', READ) }, () => {
   const found = slots()
   const read = found.read[0]
   let server
@@ -1133,7 +1169,7 @@ describe('binary: resume', { skip: SKIP }, () => {
   if (null != read && has('fs') && has('resume')) {
     const seed = version(3)
     const offline = (net, opts = {}) => ProjectNameSDK.test({
-      entity: { [read.entity]: { p1: params(read.point) } },
+      entity: { [read.entity]: { p1: needs(read.point).match } },
       binary: { [read.entity]: { p1: { [read.slot || '$body']: {
         data: new Uint8Array(seed), type: read.point.response.media } } } },
       net,
@@ -1221,7 +1257,9 @@ function sessions() {
 }
 
 
-describe('binary: session', { skip: SKIP }, () => {
+describe('binary: session', {
+  skip: SKIP || lacking('session', 0 < sessions().length ? false : 'this SDK declares no upload session'),
+}, () => {
   const FOUND = sessions()
   let server
   let elsewhere
@@ -1952,7 +1990,7 @@ describe('binary: session', { skip: SKIP }, () => {
 
 // What a server, a file system or a caller's own code may not do to a
 // transfer: each case scripts the transport, or a listener of its own.
-describe('binary: hardening', { skip: SKIP }, () => {
+describe('binary: hardening', { skip: SKIP || lacking('hardening', ANY) }, () => {
   const found = slots()
   const read = found.read[0]
   const write = found.write.find((w) => null != found.read.find((r) => r.entity === w.entity &&
@@ -2334,12 +2372,11 @@ describe('binary: hardening', { skip: SKIP }, () => {
   if (null != multi) {
     add('H21: a multipart create answered 302 is refused; a 303 is followed', async () => {
       const field = multi.point.body.fields.find((f) => true === f.binary)
-      const select = null == multi.point.select?.$action ? {} : { $action: multi.point.select.$action }
       for (const status of [302, 301]) {
         const sdk = via(scripted((_u, def) => 'POST' === def.method ?
           answer(status, { location: '/elsewhere' }, '') :
           answer(200, { 'content-type': 'application/json' }, '{"id":"p1"}')).fetch)
-        const err = await refused(sdk[multi.accessor]()[multi.op]({ ...params(multi.point), ...select,
+        const err = await refused(sdk[multi.accessor]()[multi.op]({ ...needs(multi.point).data,
           [field.name]: sdk.binary.bytes(FILE) }))
         strictEqual(err.code, 'binary_redirect_refused', String(status))
       }
@@ -2347,7 +2384,7 @@ describe('binary: hardening', { skip: SKIP }, () => {
         answer(303, { location: '/done' }, '') :
         answer(200, { 'content-type': 'application/json' }, '{"id":"p1"}'))
       const sdk = via(see.fetch)
-      await sdk[multi.accessor]()[multi.op]({ ...params(multi.point), ...select,
+      await sdk[multi.accessor]()[multi.op]({ ...needs(multi.point).data,
         [field.name]: sdk.binary.bytes(FILE) })
       deepStrictEqual(see.calls.map((c) => c.def.method), ['POST', 'GET'])
     })
@@ -2775,7 +2812,8 @@ describe('binary: hardening', { skip: SKIP }, () => {
 
     if (null != write) {
       add('H22 B10: a progress callback that throws never changes a put; info() has the bytes sent', async () => {
-        const ok200 = () => answer(200, { 'content-type': 'application/json' }, '{}')
+        const ok200 = () => answer(200, { 'content-type': 'application/json' },
+          JSON.stringify(needs(write.point).match))
         for (const progress of [throwing, rejecting]) {
           await quiet(async () => {
             const sdk = via(scripted(async (_u, def) => {
@@ -2887,7 +2925,7 @@ describe('binary: hardening', { skip: SKIP }, () => {
 // What the wire may do to a transfer: a server that closes early, a slow
 // reader, a suffix range, a redirect to a request that carries a file, a
 // simulated fault. None of it may end the process or resolve a call wrongly.
-describe('binary: transport', { skip: SKIP }, () => {
+describe('binary: transport', { skip: SKIP || lacking('transport', ANY) }, () => {
   const found = slots()
   const read = found.read[0]
   const write = found.write[0]
@@ -3090,17 +3128,15 @@ describe('binary: transport', { skip: SKIP }, () => {
   if (null != multi) {
     add('H34: a multipart create answered 307 or 308 follows by the upload rule, or fails', async () => {
       const field = multi.point.body.fields.find((f) => true === f.binary)
-      const select = null == multi.point.select?.$action ? {} : { $action: multi.point.select.$action }
-      await redirected((sdk, source) => sdk[multi.accessor]()[multi.op]({ ...params(multi.point),
-        ...select, [field.name]: source(sdk) }), String(field.media || 'application/octet-stream'))
+      await redirected((sdk, source) => sdk[multi.accessor]()[multi.op]({ ...needs(multi.point).data,
+        [field.name]: source(sdk) }), String(field.media || 'application/octet-stream'))
     })
   }
 
   if (null != write) {
     add('H34: a plain operation sending a file as $body follows a 307 or 308 by the upload rule, or fails', async () => {
-      const select = null == write.point.select?.$action ? {} : { $action: write.point.select.$action }
-      await redirected((sdk, source) => sdk[write.accessor]()[write.op]({ ...params(write.point),
-        ...select, $body: source(sdk) }), String(write.point.body.media || 'application/octet-stream'))
+      await redirected((sdk, source) => sdk[write.accessor]()[write.op]({ ...needs(write.point).data,
+        $body: source(sdk) }), String(write.point.body.media || 'application/octet-stream'))
     })
   }
 

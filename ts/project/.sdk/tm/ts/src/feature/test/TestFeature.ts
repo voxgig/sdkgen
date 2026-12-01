@@ -125,13 +125,17 @@ const SLOT_CHUNK = 65536
 
 
 // What a point moves: bytes out of a slot, bytes into one, or a multipart
-// body whose binary fields each fill a slot.
-function slotKind(point: any, opname: string): 'read' | 'write' | 'parts' | undefined {
+// body whose binary fields each fill a slot. A raw binary write is a slot's
+// when named by its action, or unnamed beside the entity's unnamed read;
+// any other is the operation's own body, and a record call like any other.
+function slotKind(point: any, opname: string, loads: any[]): 'read' | 'write' | 'parts' | undefined {
   const writes = 'create' === opname || 'update' === opname || 'patch' === opname
-  if ('load' === opname && 'raw' === point?.response?.kind && true === point.response.binary) {
+  const rawBinary = (side: any) => 'raw' === side?.kind && true === side.binary
+  if ('load' === opname && rawBinary(point?.response)) {
     return 'read'
   }
-  if (writes && 'raw' === point?.body?.kind && true === point.body.binary) {
+  if (writes && rawBinary(point?.body) && (null != point?.select?.$action ||
+    loads.some((load: any) => null == load?.select?.$action && rawBinary(load?.response)))) {
     return 'write'
   }
   if (writes && 'multipart' === point?.body?.kind &&
@@ -454,7 +458,8 @@ class TestFeature extends BaseFeature {
       const entmap = getprop(entity, op.entity) ??
         getprop(setprop(entity, op.entity, {}), op.entity)
 
-      const slotkind = slotKind(ctx.point, op.name)
+      const slotkind = slotKind(ctx.point, op.name,
+        struct.getpath(ctx.config, ['entity', op.entity, 'op', 'load', 'points']) || [])
       if ('read' === slotkind || 'write' === slotkind) {
         return self._slotAnswer(ctx, op, entmap, _fetchdef, slotkind, respond)
       }

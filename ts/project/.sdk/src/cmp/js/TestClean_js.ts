@@ -407,7 +407,24 @@ function capabilityLeaks(text) {
 }
 
 
-// Every transfer this SDK can make: a slot's read and a slot's write.
+// What a call on a point needs: a value for each path parameter and each
+// field its selector requires.
+function pointMatch(point) {
+  const match = {}
+  for (const p of point?.args?.params || []) {
+    if ('string' === typeof p?.name) match[p.name] = 'p1'
+  }
+  for (const name of point?.select?.exist || []) {
+    match[name] = 'p1'
+  }
+  return match
+}
+
+
+// Every transfer this SDK can make, by its slots as the generator makes them:
+// a raw binary load is a read slot, by its action or ''; a raw binary write
+// is one by its action, and an unnamed one only beside an unnamed read. Any
+// other raw binary write is an operation's own body, or an upload session's append.
 function binarySlots() {
   const plain = construct({ apikey: CANARY.apikey })
   const entities = plain._rootctx.config.entity || {}
@@ -417,19 +434,18 @@ function binarySlots() {
     let inst
     try { inst = plain[m]() } catch (_e) { continue }
     if (null == inst || 'string' !== typeof inst.name || null == entities[inst.name]) { continue }
-    if ('function' !== typeof inst.binary) { continue }
     const opdefs = entities[inst.name].op || {}
+    const unnamedRead = (opdefs.load?.points || []).some((point) =>
+      null == point?.select?.$action && 'raw' === point?.response?.kind && true === point.response.binary)
     for (const op of ['load', 'update', 'patch', 'create']) {
       for (const point of opdefs[op]?.points || []) {
+        const name = point?.select?.$action ?? ''
         const read = 'load' === op && 'raw' === point?.response?.kind && true === point.response.binary
-        const write = 'load' !== op && 'raw' === point?.body?.kind && true === point.body.binary
+        const write = 'load' !== op && 'raw' === point?.body?.kind && true === point.body.binary &&
+          ('' !== name || unnamedRead)
         if (!read && !write) { continue }
-        const match = {}
-        for (const p of point?.args?.params || []) {
-          if ('string' === typeof p?.name) match[p.name] = 'p1'
-        }
-        out.push({ accessor: m, slot: point?.select?.$action ?? '', way: read ? 'read' : 'write',
-          match, media: read ? point.response.media : point.body.media })
+        out.push({ accessor: m, slot: name, way: read ? 'read' : 'write',
+          match: pointMatch(point), media: read ? point.response.media : point.body.media })
       }
     }
   }
@@ -860,6 +876,8 @@ describe('clean', () => {
   test('no capability URL leaves the SDK in any form', async (t) => {
     const slots = binarySlots()
     if (0 === slots.length) {
+      console.log('clean: capability skipped, this SDK declares no binary slot')
+      console.log('clean: capability swept 0 surface(s), 0 leak(s)')
       return t.skip('no slot of this SDK moves bytes; nothing to sweep')
     }
 
@@ -876,7 +894,8 @@ describe('clean', () => {
             { name: 'explain', ctrl: () => ({ explain: {} }) },
             { name: 'nothrow', ctrl: () => ({ throw: false, explain: {} }) },
           ]) {
-            const key = slot.way + '/' + slot.slot + '/' + (listed ? 'listed' : 'unlisted') + '/' +
+            const key = slot.accessor + '/' + slot.way + '/' + slot.slot + '/' +
+              (listed ? 'listed' : 'unlisted') + '/' +
               far.name + '/' + variant.name
             const err = await withFetch(far, slot, hops, () =>
               transfer(capabilitySdk(sinks, listed), slot, variant.ctrl(), sinks))
@@ -898,7 +917,7 @@ describe('clean', () => {
     // The positive half: the redirect was followed, and what was refused says so.
     ok(hops.some((h) => h === CAPABILITY), 'no transfer reached the other origin: the sweep followed nothing')
     for (const slot of slots.filter((s) => 'write' === s.way)) {
-      const refused = errors['write/' + slot.slot + '/unlisted/ok/throw']
+      const refused = errors[slot.accessor + '/write/' + slot.slot + '/unlisted/ok/throw']
       equal(refused?.code, 'binary_redirect_refused', 'an unlisted write must refuse the redirect')
     }
   })
