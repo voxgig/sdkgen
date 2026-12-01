@@ -110,9 +110,12 @@ module ProjectNameBinaryFs
     ctx.make_error("binary_exists", "The destination exists; pass overwrite: true to replace it.")
   end
 
-  # Where the platform reports no inode, any file is the same one.
+  # Where the platform reports no inode, any file is the same one. Windows
+  # numbers a device one way by name and another by handle, so there the
+  # file's own number decides.
   def self.same_file?(a, b)
-    a[1].to_i.zero? || b[1].to_i.zero? || a == b
+    return true if a[1].to_i.zero? || b[1].to_i.zero?
+    RUBY_PLATFORM.match?(/mswin|mingw/) ? a[1] == b[1] : a == b
   end
 
   def self.errno(err)

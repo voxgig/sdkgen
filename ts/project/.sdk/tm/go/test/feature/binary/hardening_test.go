@@ -263,8 +263,18 @@ func partials(t *testing.T, dir string) []string {
 	return out
 }
 
+// A FIFO this platform sees as one: a tool that only pretends leaves
+// something else behind.
 func mkfifo(path string) bool {
-	return nil == exec.Command("mkfifo", path).Run()
+	if nil != exec.Command("mkfifo", path).Run() {
+		return false
+	}
+	info, err := os.Lstat(path)
+	if nil != err || 0 == info.Mode()&os.ModeNamedPipe {
+		os.Remove(path)
+		return false
+	}
+	return true
 }
 
 func digestAlg(info map[string]any) map[string]any {

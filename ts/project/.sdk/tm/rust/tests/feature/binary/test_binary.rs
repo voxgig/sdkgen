@@ -1480,8 +1480,26 @@ fn refused<T>(res: Result<T, ProjectNameError>) -> Result<ProjectNameError, Stri
     res.err().ok_or_else(|| "expected a refusal".to_string())
 }
 
+// A FIFO this platform sees as one: a tool that only pretends leaves
+// something else behind.
 fn mkfifo(path: &std::path::Path) -> bool {
-    std::process::Command::new("mkfifo").arg(path).status().map_or(false, |s| s.success())
+    let made = std::process::Command::new("mkfifo").arg(path).status().map_or(false, |s| s.success());
+    if made && !is_fifo(path) {
+        let _ = std::fs::remove_file(path);
+        return false;
+    }
+    made
+}
+
+#[cfg(unix)]
+fn is_fifo(path: &std::path::Path) -> bool {
+    use std::os::unix::fs::FileTypeExt;
+    std::fs::symlink_metadata(path).map_or(false, |m| m.file_type().is_fifo())
+}
+
+#[cfg(not(unix))]
+fn is_fifo(_path: &std::path::Path) -> bool {
+    false
 }
 
 fn hardening_cases(found: &Found, net: &Net) -> Vec<(String, Box<dyn Fn() -> R>)> {

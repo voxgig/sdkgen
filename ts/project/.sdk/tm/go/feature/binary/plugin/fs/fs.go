@@ -70,6 +70,9 @@ func (plugin) Source(value any, opts map[string]any) (any, error) {
 	if !stat.Mode().IsRegular() {
 		return nil, &Refusal{Code: "binary_source_refused", Msg: "The path given to Binary.Path() is not a file."}
 	}
+	// Windows reads a file's identity by its name when it is first compared:
+	// compared here, it is the file named now.
+	os.SameFile(stat, stat)
 	src := &Source{path: path, size: stat.Size(), name: filepath.Base(path), id: stat}
 	if name, ok := opts["name"].(string); ok {
 		src.name = name
