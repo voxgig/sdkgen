@@ -541,7 +541,21 @@ static int listen_loopback(int* port) {
   return fd;
 }
 
+// A connection the last case left before its listener took it is still
+// waiting: the next listener would serve it first, as this case's own.
+static void drop_waiting(void) {
+  int flags = fcntl(LISTEN, F_GETFL, 0);
+  fcntl(LISTEN, F_SETFL, flags | O_NONBLOCK);
+  for (;;) {
+    int c = accept(LISTEN, NULL, NULL);
+    if (c < 0) break;
+    close(c);
+  }
+  fcntl(LISTEN, F_SETFL, flags);
+}
+
 static void start(const char* fault, const char* name) {
+  drop_waiting();
   snprintf(FAULT, sizeof(FAULT), "%s", NULL == fault ? "" : fault);
   snprintf(NAME, sizeof(NAME), "%s", NULL == name ? "take.bin" : name);
   // What arrives goes to a file, not a pipe: a pipe can hold as little as a
