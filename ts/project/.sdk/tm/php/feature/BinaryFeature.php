@@ -31,6 +31,7 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
     public array $plugins = [];
     private \WeakMap $mine;
     private \WeakMap $infos;
+    private \WeakMap $tokens;
 
     public function __construct()
     {
@@ -40,6 +41,12 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
         $this->active = false;
         $this->mine = new \WeakMap();
         $this->infos = new \WeakMap();
+        $this->tokens = new \WeakMap();
+    }
+
+    public function options(): array
+    {
+        return $this->options;
     }
 
     public function init(ProjectNameContext $ctx, array $options): void
@@ -69,6 +76,45 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
     {
         $found = isset($this->infos[$entity]) ? ($this->infos[$entity][$slot] ?? null) : null;
         return null === $found ? null : json_decode(json_encode($found), true);
+    }
+
+    public function token(object $entity, string $slot): ?array
+    {
+        $found = isset($this->tokens[$entity]) ? ($this->tokens[$entity][$slot] ?? null) : null;
+        return null === $found ? null : json_decode(json_encode($found), true);
+    }
+
+    // The slot's last kept partial, a convenience: the call that kept it also
+    // has it on its error.
+    public function keepToken(object $entity, string $slot, array $token): void
+    {
+        $slots = isset($this->tokens[$entity]) ? $this->tokens[$entity] : [];
+        $slots[$slot] = $token;
+        $this->tokens[$entity] = $slots;
+    }
+
+    // A call forgets the slot's token only when it is that call's own partial.
+    public function dropToken(object $entity, string $slot, string $part): void
+    {
+        if (!isset($this->tokens[$entity])) {
+            return;
+        }
+        $slots = $this->tokens[$entity];
+        if (($slots[$slot]['part'] ?? null) === $part) {
+            unset($slots[$slot]);
+            $this->tokens[$entity] = $slots;
+        }
+    }
+
+    // What the resume plugin's loop needs of this module.
+    private static function resumeEnv(): array
+    {
+        return [
+            'bodyChunks' => fn (?ProjectNameResponse $res): \Generator => self::bodyChunks($res),
+            'cancelBody' => fn (?ProjectNameResponse $res) => self::cancelBody($res),
+            'offeredDigest' => fn (string $header): ?array => self::offeredDigest($header),
+            'headerValue' => fn (mixed $headers, string $name): string => ProjectNameMedia::headerValue($headers, $name),
+        ];
     }
 
     // The name a server gives a file, made safe to join to a directory: its
@@ -283,6 +329,9 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
             if (false !== ($this->options['identity'] ?? null)) {
                 $set('accept-encoding', 'identity');
             }
+            if (isset($transfer['ifRange'])) {
+                $set('if-range', $transfer['ifRange']);
+            }
         } elseif (isset($transfer['reprDigest'])) {
             $set('repr-digest', $transfer['reprDigest']);
         }
@@ -345,15 +394,53 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
     {
         $plugin = $this->pluginOf($call, 'fs', 'save()');
         $this->allowed($call);
+        $resume = $this->resumeFrom($call, $opts);
         $file = ($plugin['target'])($this->root($call), $path, $opts);
-        $this->read($call, $opts, $ctrl, 'sink', fn ($ctx) => ($plugin['sink'])($ctx, $file, $opts));
+        $kept = null === $resume ? null : ($plugin['resumePart'])($this->root($call), $file, $resume['token']);
+        try {
+            $this->read($call, $resume['opts'] ?? $opts, $ctrl, 'sink',
+                fn ($ctx) => ($plugin['sink'])($ctx, $file, $opts, $kept), $resume['resuming'] ?? null);
+        } finally {
+            if (null !== $kept) {
+                ($kept['close'])();
+            }
+        }
         return $call['entity'];
+    }
+
+    // A save asked to continue a kept partial: its token checked against
+    // this call, and the request it makes, from the offset, only if
+    // unchanged. The resume's own transfer fields travel beside the options,
+    // out of the caller's reach.
+    private function resumeFrom(array $call, ?array $opts): ?array
+    {
+        if (null === ($opts['resume'] ?? null)) {
+            return null;
+        }
+        $plugin = $this->pluginOf($call, 'resume', 'save() with a resume token');
+        $token = ($plugin['check'])($this->root($call), $opts['resume'], [
+            'entity' => $call['entity']->get_name(), 'match' => $call['entity']->match_get(), 'slot' => $call['slot'],
+        ]);
+        $own = $opts;
+        unset($own['resume']);
+        return [
+            'token' => $token,
+            'opts' => array_merge($own, [
+                'range' => ['start' => $token['offset'], 'length' => $token['size'] - $token['offset']],
+                'acceptWhole' => true,
+            ]),
+            'resuming' => ['ifRange' => $token['etag'], 'resumeFrom' => $token],
+        ];
     }
 
     public function saveInto(array $call, mixed $dir, ?array $opts, ?array $ctrl): mixed
     {
         $plugin = $this->pluginOf($call, 'fs', 'saveInto()');
         $this->allowed($call);
+        if (null !== ($opts['resume'] ?? null)) {
+            throw $this->root($call)->make_error('binary_resume_invalid', 'saveInto() takes no resume ' .
+                'token: resume with save() and the path the partial belongs to.');
+        }
         $into = ($plugin['directory'])($this->root($call), $dir);
         $this->read($call, $opts, $ctrl, 'sink', function ($ctx, $transfer) use ($plugin, $into, $opts) {
             $given = $transfer['info']['name'] ?? null;
@@ -469,7 +556,8 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
                 $progress([
                     'slot' => $transfer['slot'], 'direction' => $transfer['direction'],
                     'count' => $transfer['count'], 'total' => $transfer['total'] ?? null,
-                    'attempt' => $transfer['attempt'], 'restarted' => 1 < $transfer['attempt'],
+                    'attempt' => $transfer['attempt'],
+                    'restarted' => $transfer['restarted'] ?? 1 < $transfer['attempt'],
                 ]);
             } catch (\Throwable $_e) {
             }
@@ -478,7 +566,8 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
         return $transfer;
     }
 
-    private function read(array $call, ?array $opts, ?array $ctrl, string $mode, ?callable $sink): \ArrayObject
+    private function read(array $call, ?array $opts, ?array $ctrl, string $mode, ?callable $sink,
+        ?array $resuming = null): \ArrayObject
     {
         $this->allowed($call);
         $range = $opts['range'] ?? null;
@@ -490,7 +579,11 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
         if (null !== $range) {
             $transfer['range'] = $range;
         }
+        foreach ($resuming ?? [] as $key => $value) {
+            $transfer[$key] = $value;
+        }
         $transfer['acceptWhole'] = true === ($opts['acceptWhole'] ?? null);
+        $transfer['keepPartial'] = true === ($opts['keepPartial'] ?? null);
         if ('defer' === $mode) {
             $transfer['streamed'] = true;
         }
@@ -544,6 +637,14 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
             self::cancelBody($response);
             throw $err;
         }
+
+        // A sink that can be kept is resumed through, where the plugin is.
+        // The verified chunks were never started, so nothing of them runs.
+        $resume = $this->plugins['resume'] ?? null;
+        if (null !== $resume && isset($out['keep'])) {
+            ($resume['receive'])($this, self::resumeEnv(), $ctx, $response, $transfer, $expect, $out);
+            return;
+        }
         try {
             foreach ($chunks as $chunk) {
                 ($out['write'])($chunk);
@@ -561,7 +662,7 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
 
     // The checks an answer must pass before a byte of it is taken, and what
     // its body must then add up to.
-    private function expected(ProjectNameContext $ctx, ?ProjectNameResponse $response, \ArrayObject $transfer,
+    public function expected(ProjectNameContext $ctx, ?ProjectNameResponse $response, \ArrayObject $transfer,
         string $mode): array
     {
         $headers = $response?->headers;
@@ -602,7 +703,9 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
         if (206 === $status) {
             $answered = ProjectNameTransfer::contentRange($value('content-range'));
             if (!ProjectNameTransfer::rangeAnswered($range, $answered)) {
-                throw $ctx->make_error('binary_truncated', null === $range ?
+                throw isset($transfer['resumeFrom']) ? $ctx->make_error('binary_resume_invalid', 'The resume ' .
+                    'token does not fit this download: the server answered a range other than the rest ' .
+                    'of the file.') : $ctx->make_error('binary_truncated', null === $range ?
                     'The server answered part of a file where the whole was asked for.' :
                     'The server answered a range other than the one asked for (' .
                     str_replace('bytes=', '', self::rangeHeader($range)) . ').');
@@ -642,7 +745,9 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
             throw $ctx->make_error('binary_digest_mismatch', "The server's {$digest['algorithm']} digest is " .
                 'not a base64 value.');
         }
-        if (null === $digest && true === ($this->options['requireDigest'] ?? null)) {
+        // A resume's partial answer: the plugin asks for a digest of the whole file.
+        $resuming = 206 === $status && isset($transfer['resumeFrom']);
+        if (null === $digest && true === ($this->options['requireDigest'] ?? null) && !$resuming) {
             throw $ctx->make_error('binary_digest_required', $encoded ? 'The server answered a coded file, ' .
                 'whose digest cannot be verified, and this SDK requires one (option requireDigest).' :
                 'The server offered no SHA-256 or SHA-512 digest, and this SDK requires one ' .
@@ -666,6 +771,7 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
                 ProjectNameTransfer::numericOption($this->options['maxBytes'] ?? null, self::MAX_BYTES) : null),
             'capName' => $memory ? 'maxBuffer' : 'maxBytes',
             'digest' => isset($this->plugins['digest']) ? $digest : null,
+            'coded' => $encoded,
         ];
     }
 

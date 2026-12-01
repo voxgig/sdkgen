@@ -356,6 +356,127 @@ class ProjectNameTransfer
         return is_callable($reopen) ? ['body' => $reopen(), 'spent' => false] : ['spent' => true];
     }
 
+    public const BODY_FAULTS = ['cut', 'stall', 'corrupt'];
+
+    // Faults inside a body, for netsim and the test feature's net block: each
+    // kind applies to the next `times` answers (default 1) to a file transfer
+    // that have a 2xx status and a body; any other answer passes untouched
+    // and leaves the count as it was.
+    public static function bodyFaults(mixed $spec, callable $sleep): \Closure
+    {
+        $spec = is_array($spec) ? $spec : null;
+        $left = [];
+        foreach (self::BODY_FAULTS as $kind) {
+            $fault = $spec[$kind] ?? null;
+            $left[$kind] = is_array($fault) ? self::numericOption($fault['times'] ?? null, 1) : 0;
+        }
+
+        return function (?ProjectNameContext $ctx, mixed $res, ?array $fetchdef = null) use ($spec, &$left, $sleep) {
+            if (!is_array($res) || null === $spec || null === self::of($ctx, $fetchdef)) {
+                return $res;
+            }
+            $raw = $res['stream'] ?? $res['body'] ?? null;
+            $status = $res['status'] ?? null;
+            if (!(is_string($raw) || is_resource($raw) || is_iterable($raw)) || !is_int($status) ||
+                $status < 200 || 300 <= $status) {
+                return $res;
+            }
+            $apply = [];
+            foreach ($left as $kind => $n) {
+                if (0 < $n) {
+                    $left[$kind] = $n - 1;
+                    $apply[$kind] = $spec[$kind];
+                }
+            }
+            if ([] === $apply) {
+                return $res;
+            }
+            $res['stream'] = self::faultyBody($ctx, $raw, $apply, $sleep);
+            $res['body'] = null;
+            return $res;
+        };
+    }
+
+    private static function faultyBody(?ProjectNameContext $ctx, mixed $raw, array $apply, callable $sleep): object
+    {
+        $cut = isset($apply['cut']) ? self::numericOption($apply['cut']['after'] ?? null, 0) : null;
+        $stall = isset($apply['stall']) ? self::numericOption($apply['stall']['after'] ?? null, 0) : null;
+        $corrupt = isset($apply['corrupt']) ? self::numericOption($apply['corrupt']['at'] ?? null, 0) : null;
+        $ms = isset($apply['stall']) ? self::numericOption($apply['stall']['ms'] ?? null, 0) : 0;
+        $marks = array_values(array_filter([$cut, $stall], fn ($m) => null !== $m));
+        $cutting = fn () => null === $ctx ? new ProjectNameError('netsim_cut', "Simulated connection cut after {$cut} bytes") :
+            $ctx->make_error('netsim_cut', "Simulated connection cut after {$cut} bytes");
+
+        $chunks = function () use ($raw): \Generator {
+            if (is_string($raw)) {
+                yield $raw;
+            } elseif (is_resource($raw)) {
+                while (!feof($raw)) {
+                    $piece = fread($raw, 65536);
+                    if (false === $piece || '' === $piece) {
+                        break;
+                    }
+                    yield $piece;
+                }
+            } else {
+                foreach ($raw as $chunk) {
+                    yield ProjectNameBinaryUtility::toBytes($chunk);
+                }
+            }
+        };
+
+        // Each chunk split at the marks, so a cut or a stall falls on its byte.
+        $faulted = function () use ($chunks, $marks, $cut, $stall, $corrupt, $ms, $cutting, $sleep): \Generator {
+            $at = 0;
+            $stalled = false;
+            foreach ($chunks() as $whole) {
+                $chunk = (string)$whole;
+                while ('' !== $chunk) {
+                    $len = strlen($chunk);
+                    $inside = array_filter($marks, fn ($m) => $at < $m && $m < $at + $len);
+                    $mark = [] === $inside ? null : min($inside);
+                    $piece = null === $mark ? $chunk : substr($chunk, 0, $mark - $at);
+                    $chunk = null === $mark ? '' : substr($chunk, $mark - $at);
+                    if (null !== $corrupt && $at <= $corrupt && $corrupt < $at + strlen($piece)) {
+                        $piece[$corrupt - $at] = chr(ord($piece[$corrupt - $at]) ^ 0xff);
+                    }
+                    if (null !== $cut && $cut <= $at) {
+                        throw $cutting();
+                    }
+                    if (null !== $stall && !$stalled && $stall <= $at) {
+                        $stalled = true;
+                        $sleep($ms);
+                    }
+                    $at += strlen($piece);
+                    yield $piece;
+                }
+            }
+            if (null !== $cut && $cut <= $at) {
+                throw $cutting();
+            }
+        };
+
+        return new class($faulted, $raw) implements \IteratorAggregate {
+            public function __construct(private \Closure $faulted, private mixed $raw)
+            {
+            }
+
+            public function getIterator(): \Generator
+            {
+                return ($this->faulted)();
+            }
+
+            public function close(): void
+            {
+                if (is_resource($this->raw)) {
+                    @fclose($this->raw);
+                } elseif (is_object($this->raw) && method_exists($this->raw, 'close')) {
+                    $this->raw->close();
+                }
+            }
+        };
+    }
+
     public static function timeoutError(string $kind, int $ms): ProjectNameError
     {
         $err = new ProjectNameError('timeout', 'File transfer ' . ('connect' === $kind ?

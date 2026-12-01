@@ -214,25 +214,51 @@ class ProjectNameBinaryFsPlugin
         return rtrim($dir, '/') . '/' . $name;
     }
 
-    // Exclusive creation ('x') never follows a link at the part's name.
-    // Where the platform has no file modes the chmod is a no-op and
-    // exclusivity stays.
-    public static function sink(ProjectNameContext $ctx, string $file, ?array $opts): array
+    private const CHUNK = 65536;
+    // What follows a destination's prefix in its partial's name.
+    private const PART_TAIL = '/^[0-9a-f]{16}\.part$/D';
+
+    // The start of every partial file of a destination.
+    public static function partPrefix(string $file): string
     {
-        $overwrite = true === ($opts['overwrite'] ?? null);
-        $part = dirname($file) . '/.' . ProjectNameBinaryUtility::cutUtf8(basename($file), 232) . '.' .
-            bin2hex(random_bytes(8)) . '.part';
-        $old = umask(0077);
+        return '.' . ProjectNameBinaryUtility::cutUtf8(basename($file), 232) . '.';
+    }
+
+    private static function idOf(array $stat): array
+    {
+        return [$stat['dev'], $stat['ino']];
+    }
+
+    // The partial a resume token names, opened before any request and
+    // checked on the open handle: this destination's own, never through a
+    // link, a regular file with one name, of the process's user, holding
+    // exactly the bytes the token binds. Everything after uses the handle.
+    // php's fopen has no no-follow flag: a link is refused by the look
+    // before the open, and the name is held to the opened file after it.
+    public static function resumePart(ProjectNameContext $ctx, string $file, array $token): array
+    {
+        $refused = fn (string $why) => $ctx->make_error('binary_resume_invalid', 'The resume token does ' .
+            'not fit this download: ' . $why . '.');
+        $name = $token['part'] ?? null;
+        $prefix = self::partPrefix($file);
+        if (!is_string($name) || !str_starts_with($name, $prefix) ||
+            1 !== preg_match(self::PART_TAIL, substr($name, strlen($prefix)))) {
+            throw $refused('it names no partial file of this destination');
+        }
+        $part = dirname($file) . '/' . $name;
+        clearstatcache(true, $part);
+        $before = @lstat($part);
+        if (false !== $before && 0120000 === ($before['mode'] & 0170000)) {
+            throw $refused('its partial file cannot be opened (ELOOP)');
+        }
+        if (false !== $before && 0100000 !== ($before['mode'] & 0170000)) {
+            throw $refused('its partial file is not a file of this download alone');
+        }
         error_clear_last();
-        try {
-            $handle = @fopen($part, 'xb');
-        } finally {
-            umask($old);
-        }
+        $handle = false === $before ? false : @fopen($part, 'r+b');
         if (false === $handle) {
-            throw self::failed($ctx, 'binary_path_refused', 'The partial file cannot be created');
+            throw $refused('its partial file cannot be opened (' . self::errno() . ')');
         }
-        @chmod($part, 0600);
         $open = true;
         $close = function () use (&$open, $handle): void {
             if ($open) {
@@ -240,8 +266,99 @@ class ProjectNameBinaryFsPlugin
                 fclose($handle);
             }
         };
+        try {
+            $stat = fstat($handle);
+            $uid = function_exists('posix_getuid') ? posix_getuid() : null;
+            if (0100000 !== ($stat['mode'] & 0170000) || 1 !== (int)$stat['nlink'] ||
+                (null !== $uid && $uid !== (int)$stat['uid'])) {
+                throw $refused('its partial file is not a file of this download alone');
+            }
+            clearstatcache(true, $part);
+            $named = @lstat($part);
+            if (false === $named || 0100000 !== ($named['mode'] & 0170000) ||
+                !self::sameFile(self::idOf($named), self::idOf($stat))) {
+                throw $refused('its partial file is not a file of this download alone');
+            }
+            $offset = $token['offset'] ?? null;
+            if ($stat['size'] !== $offset) {
+                throw $refused('its partial file holds ' . $stat['size'] . ' bytes, not ' . $offset);
+            }
+            $hash = hash_init('sha256');
+            fseek($handle, 0);
+            for ($at = 0; $at < $stat['size'];) {
+                $piece = fread($handle, min(self::CHUNK, $stat['size'] - $at));
+                if (false === $piece || '' === $piece) {
+                    break;
+                }
+                hash_update($hash, $piece);
+                $at += strlen($piece);
+            }
+            if (base64_encode(hash_final(hash_copy($hash), true)) !== ($token['sha256'] ?? null)) {
+                throw $refused('its partial file does not hold the bytes it was kept with');
+            }
+            return ['part' => $part, 'handle' => $handle, 'id' => self::idOf($stat), 'size' => $stat['size'],
+                'hash' => $hash, 'close' => $close];
+        } catch (\Throwable $err) {
+            $close();
+            throw $err;
+        }
+    }
 
-        $place = function () use ($ctx, $part, $file, $overwrite): void {
+    private static function errno(): string
+    {
+        $last = error_get_last();
+        $text = null === $last ? '' : (string)$last['message'];
+        $at = strrpos($text, ': ');
+        return self::ERRNO[trim(false === $at ? $text : substr($text, $at + 2))] ?? 'Error';
+    }
+
+    // A temporary file beside the destination, owner-only and created
+    // afresh ('x' never follows a link at the part's name), or a kept
+    // partial already opened; moved into place whole, removed, or kept for
+    // a later resume. A running SHA-256 of what it holds binds a token.
+    // Where the platform has no file modes the chmod is a no-op and
+    // exclusivity stays.
+    public static function sink(ProjectNameContext $ctx, string $file, ?array $opts, ?array $kept = null): array
+    {
+        $overwrite = true === ($opts['overwrite'] ?? null);
+        if (null === $kept) {
+            $part = dirname($file) . '/' . self::partPrefix($file) . bin2hex(random_bytes(8)) . '.part';
+            $old = umask(0077);
+            error_clear_last();
+            try {
+                $handle = @fopen($part, 'x+b');
+            } finally {
+                umask($old);
+            }
+            if (false === $handle) {
+                throw self::failed($ctx, 'binary_path_refused', 'The partial file cannot be created');
+            }
+            @chmod($part, 0600);
+            $open = true;
+            $close = function () use (&$open, $handle): void {
+                if ($open) {
+                    $open = false;
+                    fclose($handle);
+                }
+            };
+            $id = self::idOf(fstat($handle));
+            $hash = hash_init('sha256');
+            $position = 0;
+        } else {
+            ['part' => $part, 'handle' => $handle, 'close' => $close, 'id' => $id, 'hash' => $hash] = $kept;
+            $position = $kept['size'];
+        }
+
+        // Only the file this sink wrote is ever moved into place or removed.
+        $ours = function (string $path) use ($id): bool {
+            clearstatcache(true, $path);
+            $now = @lstat($path);
+            return false !== $now && 0100000 === ($now['mode'] & 0170000) && self::sameFile(self::idOf($now), $id);
+        };
+        $replaced = fn () => $ctx->make_error(null === $kept ? 'binary_path_refused' : 'binary_resume_invalid',
+            'The partial file was replaced while it was written.');
+
+        $move = function () use ($ctx, $part, $file, $overwrite): void {
             clearstatcache(true, $file);
             if ($overwrite) {
                 $stat = @lstat($file);
@@ -268,16 +385,64 @@ class ProjectNameBinaryFsPlugin
             }
         };
 
+        $place = function () use ($ours, $replaced, $move, $part, $file): void {
+            if (!$ours($part)) {
+                throw $replaced();
+            }
+            $move();
+            if (!$ours($file)) {
+                @unlink($file);
+                throw $replaced();
+            }
+        };
+
+        $writing = fn () => self::failed($ctx, 'binary_path_refused', 'The download cannot be written');
+
         return [
-            'write' => function (string $chunk) use ($handle, $ctx): void {
+            'part' => basename($part),
+            'size' => function () use (&$position): int { return $position; },
+            'write' => function (string $chunk) use ($handle, &$position, &$hash, $writing): void {
+                if (0 !== fseek($handle, $position)) {
+                    throw $writing();
+                }
                 for ($at = 0; $at < strlen($chunk);) {
                     error_clear_last();
                     $wrote = @fwrite($handle, substr($chunk, $at));
                     if (false === $wrote || 0 === $wrote) {
-                        throw self::failed($ctx, 'binary_path_refused', 'The download cannot be written');
+                        throw $writing();
                     }
                     $at += $wrote;
+                    $position += $wrote;
                 }
+                hash_update($hash, $chunk);
+            },
+            'truncate' => function () use ($handle, &$position, &$hash): void {
+                ftruncate($handle, 0);
+                $position = 0;
+                $hash = hash_init('sha256');
+            },
+            'sha256' => function () use (&$hash): string {
+                return base64_encode(hash_final(hash_copy($hash), true));
+            },
+            // The partial's bytes so far, for a digest carried over from a token.
+            'read' => function () use ($handle, &$position): \Generator {
+                $end = $position;
+                for ($at = 0; $at < $end;) {
+                    fseek($handle, $at);
+                    $piece = fread($handle, min(self::CHUNK, $end - $at));
+                    if (false === $piece || '' === $piece) {
+                        return;
+                    }
+                    $at += strlen($piece);
+                    yield $piece;
+                }
+            },
+            'keep' => function () use ($handle, $close): void {
+                @fflush($handle);
+                if (function_exists('fsync')) {
+                    @fsync($handle);
+                }
+                $close();
             },
             'commit' => function () use ($handle, $close, $place): void {
                 fflush($handle);
@@ -287,9 +452,9 @@ class ProjectNameBinaryFsPlugin
                 $close();
                 $place();
             },
-            'abort' => function () use ($close, $part): void {
+            'abort' => function () use ($close, $part, $ours): void {
                 $close();
-                if (file_exists($part)) {
+                if ($ours($part)) {
                     @unlink($part);
                 }
             },
@@ -305,7 +470,10 @@ class ProjectNameBinaryFsPlugin
             'target' => fn (ProjectNameContext $ctx, mixed $path, ?array $opts) => self::target($ctx, $path, $opts),
             'directory' => fn (ProjectNameContext $ctx, mixed $dir) => self::directory($ctx, $dir),
             'inside' => fn (ProjectNameContext $ctx, string $dir, string $name) => self::inside($ctx, $dir, $name),
-            'sink' => fn (ProjectNameContext $ctx, string $file, ?array $opts) => self::sink($ctx, $file, $opts),
+            'resumePart' => fn (ProjectNameContext $ctx, string $file, array $token) =>
+                self::resumePart($ctx, $file, $token),
+            'sink' => fn (ProjectNameContext $ctx, string $file, ?array $opts, ?array $kept = null) =>
+                self::sink($ctx, $file, $opts, $kept),
         ];
     }
 }

@@ -13,6 +13,8 @@ use Fcntl ();
 use IO::Handle ();
 use Scalar::Util ();
 use Errno ();
+use Digest::SHA ();
+use MIME::Base64 ();
 
 my $__dir;
 BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
@@ -190,38 +192,121 @@ sub _random_hex {
   return unpack('H*', $bytes);
 }
 
-# A temporary file beside the destination, created afresh and owner-only,
-# moved into place whole or removed.
-sub _fs_sink {
-  my ($ctx, $file, $opts) = @_;
-  my ($vol, $dirs, $base) = File::Spec->splitpath($file);
-  my $part = File::Spec->catpath($vol, $dirs, '.' . ProjectNameBinary::cut_utf8($base, 232) . '.'
-    . _random_hex() . '.part');
+# The start of every partial of a destination; the rest is the random part.
+sub _part_prefix {
+  my ($file) = @_;
+  my (undef, undef, $base) = File::Spec->splitpath($file);
+  return '.' . ProjectNameBinary::cut_utf8($base, 232) . '.';
+}
+
+my $PART_TAIL = qr/\A[0-9a-f]{16}\.part\z/;
+
+# Windows has no such flag: there the name is held to the opened file.
+my $NOFOLLOW = eval { Fcntl::O_NOFOLLOW() } // 0;
+
+sub _sha256_of {
+  my ($sha) = @_;
+  return MIME::Base64::encode_base64($sha->clone->digest, '');
+}
+
+# The partial a resume token names, opened before any request and checked
+# on the open handle: this destination's own, never through a link, a
+# regular file with one name, of the process's user, holding exactly the
+# bytes the token binds. Everything after uses the handle.
+sub _fs_resume_part {
+  my ($ctx, $file, $token) = @_;
+  my $refused = sub {
+    $ctx->make_error('binary_resume_invalid', "The resume token does not fit this download: $_[0].");
+  };
+  my $name = ref $token eq 'HASH' ? $token->{part} : undef;
+  my $prefix = _part_prefix($file);
+  my $bytes = defined $name && !ref $name ? _os_path($name) : undef;
+  die $refused->('it names no partial file of this destination')
+    unless defined $bytes && 0 == index($bytes, $prefix)
+      && substr($bytes, length $prefix) =~ $PART_TAIL;
+  my ($vol, $dirs) = File::Spec->splitpath($file);
+  my $part = File::Spec->catpath($vol, $dirs, $bytes);
   my $fh;
+  unless (sysopen($fh, $part, Fcntl::O_RDWR() | $NOFOLLOW)) {
+    my $errno = _errname() || 'Error';
+    die $refused->("its partial file cannot be opened ($errno)");
+  }
+  binmode($fh);
+  my $open = 1;
+  my $close = sub { if ($open) { $open = 0; close($fh) } return };
+  my $kept = eval {
+    my @stat = stat($fh);
+    die $refused->('its partial file is not a file of this download alone')
+      unless @stat && -f _ && 1 == $stat[3] && ($^O eq 'MSWin32' || $stat[4] == $<);
+    my @named = lstat($part);
+    die $refused->('its partial file is not a file of this download alone')
+      unless @named && !-l _ && _same_file(\@named, \@stat);
+    die $refused->("its partial file holds $stat[7] bytes, not $token->{offset}")
+      unless defined $token->{offset} && $stat[7] == $token->{offset};
+    my $sha = Digest::SHA->new(256);
+    sysseek($fh, 0, 0);
+    for (my $at = 0; $at < $stat[7];) {
+      my $n = sysread($fh, my $buf, $stat[7] - $at < $CHUNK ? $stat[7] - $at : $CHUNK);
+      last unless $n;
+      $sha->add($buf);
+      $at += $n;
+    }
+    die $refused->('its partial file does not hold the bytes it was kept with')
+      unless defined $token->{sha256} && _sha256_of($sha) eq $token->{sha256};
+    +{ part => $part, fh => $fh, id => [$stat[0], $stat[1]], size => $stat[7], hash => $sha,
+      close => $close };
+  };
+  unless ($kept) {
+    my $err = $@;
+    $close->();
+    die $err;
+  }
+  return $kept;
+}
+
+# A temporary file beside the destination, created afresh and owner-only, or
+# a kept partial already opened, moved into place whole or removed, or kept
+# for a later resume. A running SHA-256 of what it holds binds a token.
+sub _fs_sink {
+  my ($ctx, $file, $opts, $kept) = @_;
+  my $part = $kept ? $kept->{part} : File::Spec->catpath((File::Spec->splitpath($file))[0, 1],
+    _part_prefix($file) . _random_hex() . '.part');
+  my $fh = $kept ? $kept->{fh} : undef;
   # Where the platform has no file modes (Windows) the mode is not applied;
   # the exclusive creation still is.
-  sysopen($fh, $part, Fcntl::O_WRONLY() | Fcntl::O_CREAT() | Fcntl::O_EXCL(), 0600)
-    or die _failed($ctx, 'binary_path_refused', 'The partial file cannot be created');
-  binmode($fh);
+  unless ($kept) {
+    sysopen($fh, $part, Fcntl::O_RDWR() | Fcntl::O_CREAT() | Fcntl::O_EXCL(), 0600)
+      or die _failed($ctx, 'binary_path_refused', 'The partial file cannot be created');
+    binmode($fh);
+  }
+  my @stat = $kept ? () : stat($fh);
+  my $id = $kept ? $kept->{id} : [$stat[0], $stat[1]];
   # Whatever ends the call, an error or a callback leaving it by a loop exit,
-  # the partial goes with the sink unless it was moved into place.
-  my $guard = ProjectNamePartGuard->new($part);
+  # the partial goes with the sink unless it was moved into place or kept.
+  my $guard = ProjectNamePartGuard->new($part, $id);
   my $writing = sub { _failed($ctx, 'binary_path_refused', 'The download cannot be written') };
   my $placing = sub { _failed($ctx, 'binary_path_refused', 'The download cannot be moved into place') };
   my $open = 1;
   my $close = sub {
     if ($open) {
       $open = 0;
-      close($fh) or die $writing->();
+      $kept ? $kept->{close}->() : (close($fh) or die $writing->());
     }
   };
   my $overwrite = ref $opts eq 'HASH' && ProjectNameHelpers::is_true($opts->{overwrite});
+  my $hash = $kept ? $kept->{hash} : Digest::SHA->new(256);
+  my $position = $kept ? $kept->{size} : 0;
 
-  my $place = sub {
+  my $replaced = sub {
+    $ctx->make_error($kept ? 'binary_resume_invalid' : 'binary_path_refused',
+      'The partial file was replaced while it was written.');
+  };
+
+  my $move = sub {
     if ($overwrite) {
-      my @stat = lstat($file);
+      my @at = lstat($file);
       die $ctx->make_error('binary_path_refused', 'The destination became a link or a directory.')
-        if @stat && (-l _ || !-f _);
+        if @at && (-l _ || !-f _);
       rename($part, $file) or die $placing->();
       return;
     }
@@ -240,15 +325,55 @@ sub _fs_sink {
     return;
   };
 
+  # Only the file this sink wrote is ever moved into place or removed.
+  my $place = sub {
+    die $replaced->() unless _ours($part, $id);
+    $move->();
+    unless (_ours($file, $id)) {
+      unlink($file);
+      die $replaced->();
+    }
+    return;
+  };
+
+  my (undef, undef, $partname) = File::Spec->splitpath($part);
   return {
+    part => $partname,
+    size => sub { $position },
     write => sub {
       my ($chunk) = @_;
       my $at = 0;
       while ($at < length $chunk) {
+        defined sysseek($fh, $position, 0) or die $writing->();
         my $n = syswrite($fh, $chunk, length($chunk) - $at, $at);
         die $writing->() unless defined $n;
         $at += $n;
+        $position += $n;
       }
+      $hash->add($chunk);
+    },
+    truncate => sub {
+      truncate($fh, 0) or die $writing->();
+      $position = 0;
+      $hash = Digest::SHA->new(256);
+    },
+    sha256 => sub { _sha256_of($hash) },
+    # The partial's bytes so far, for a digest carried over from a token.
+    read => sub {
+      my $at = 0;
+      return sub {
+        return undef unless $at < $position;
+        defined sysseek($fh, $at, 0) or return undef;
+        my $n = sysread($fh, my $buf, $position - $at < $CHUNK ? $position - $at : $CHUNK);
+        return undef unless $n;
+        $at += $n;
+        return $buf;
+      };
+    },
+    keep => sub {
+      eval { $fh->sync };
+      eval { $close->() };
+      $guard->disarm;
     },
     commit => sub {
       $fh->sync or die $writing->();
@@ -258,11 +383,17 @@ sub _fs_sink {
     },
     abort => sub {
       eval { $close->() };
-      unlink($part);
+      unlink($part) if _ours($part, $id);
       $guard->disarm;
     },
     guard => $guard,
   };
+}
+
+sub _ours {
+  my ($path, $id) = @_;
+  my @now = lstat($path);
+  return @now && !-l _ && -f _ && _same_file(\@now, $id) ? 1 : 0;
 }
 
 sub binaryFs {
@@ -273,20 +404,22 @@ sub binaryFs {
     directory => \&_fs_directory,
     inside => \&_fs_inside,
     sink => \&_fs_sink,
+    resumePart => \&_fs_resume_part,
   };
 }
 
 
 package ProjectNamePartGuard;
 
-sub new { bless { part => $_[1], armed => 1 }, $_[0] }
+sub new { bless { part => $_[1], id => $_[2], armed => 1 }, $_[0] }
 
 sub disarm { $_[0]->{armed} = 0; return }
 
 sub DESTROY {
   my ($self) = @_;
   local ($!, $@);
-  unlink($self->{part}) if $self->{armed};
+  unlink($self->{part})
+    if $self->{armed} && (!$self->{id} || ProjectNameFeaturePlugins::_ours($self->{part}, $self->{id}));
   return;
 }
 

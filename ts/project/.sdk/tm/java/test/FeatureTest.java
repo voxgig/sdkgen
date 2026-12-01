@@ -119,6 +119,44 @@ public class FeatureTest {
   }
 
   @Test
+  public void netsim_bodyFaultsApplyToATransferAndNothingElse() throws IOException {
+    assumeFeatures("netsim");
+    java.util.function.BiFunction<String, Map<String, Object>, Object> fetch = (url, def) ->
+        fhMap("status", 200, "statusText", "OK", "headers", fhMap(),
+            "body", new ByteArrayInputStream("abcdefghij".getBytes()));
+    JAVAPACKAGE.core.ProjectNameSDK client = new JAVAPACKAGE.core.ProjectNameSDK(fhMap(
+        "base", "http://api.test", "system", fhMap("fetch", fetch),
+        "feature", fhMap("netsim", fhMap("active", true,
+            "body", fhMap("cut", fhMap("after", 4))))));
+    Context ctx = client.getUtility().makeContext.apply(fhMap("opname", "load"),
+        client.getRootCtx());
+    Map<String, Object> plain = (Map<String, Object>) ctx.utility.fetcher.fetch(ctx,
+        "http://api.test/j", fhMap("method", "GET", "headers", fhMap()));
+    assertEquals("abcdefghij", new String(((InputStream) plain.get("body")).readAllBytes()));
+    Map<String, Object> cut = (Map<String, Object>) ctx.utility.fetcher.fetch(ctx,
+        "http://api.test/f", fhMap("method", "GET", "headers", fhMap(),
+            "transfer", fhMap("direction", "read", "slot", "f")));
+    InputStream body = (InputStream) cut.get("body");
+    byte[] buf = new byte[64];
+    int got = 0;
+    String code = null;
+    try {
+      for (int n = body.read(buf, got, 64 - got); 0 <= n; n = body.read(buf, got, 64 - got)) {
+        got += n;
+      }
+    }
+    catch (RuntimeException err) {
+      code = fhErrCode(err);
+    }
+    assertEquals("abcd", new String(buf, 0, got));
+    assertEquals("netsim_cut", code);
+    Map<String, Object> whole = (Map<String, Object>) ctx.utility.fetcher.fetch(ctx,
+        "http://api.test/f", fhMap("method", "GET", "headers", fhMap(),
+            "transfer", fhMap("direction", "read", "slot", "f")));
+    assertEquals("abcdefghij", new String(((InputStream) whole.get("body")).readAllBytes()));
+  }
+
+  @Test
   public void netsim_failTimesReturnsRetryableStatus() {
     assumeFeatures("netsim");
     NetsimFeature f = new NetsimFeature();

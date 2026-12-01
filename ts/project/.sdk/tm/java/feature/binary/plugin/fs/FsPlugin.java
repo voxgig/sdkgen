@@ -15,7 +15,10 @@ import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
+import java.util.Base64;
 import java.util.HexFormat;
 import java.util.Map;
 import java.util.Set;
@@ -292,49 +295,290 @@ public final class FsPlugin implements BinaryFeature.Files {
     return "." + JAVAPACKAGE.utility.Sources.cutUtf8(file.getFileName().toString(), 232) + ".";
   }
 
-  // A temporary file beside the destination, owner-only where the file
-  // system has POSIX modes and created afresh, moved into place whole or
-  // removed. Where hard links are unsupported, check and then rename.
-  @Override
-  public BinaryFeature.Sink sink(Context ctx, Object target, Map<String, Object> opts) {
-    Path file = (Path) target;
-    byte[] tag = new byte[8];
-    RANDOM.nextBytes(tag);
-    Path part = file.resolveSibling(partPrefix(file) + HexFormat.of().formatHex(tag) + ".part");
-    boolean overwrite = opts != null && Boolean.TRUE.equals(opts.get("overwrite"));
-    FileChannel channel;
-    try {
-      Set<StandardOpenOption> open = Set.of(StandardOpenOption.CREATE_NEW,
-          StandardOpenOption.WRITE);
-      channel = part.getFileSystem().supportedFileAttributeViews().contains("posix")
-          ? FileChannel.open(part, open, (FileAttribute<?>) PosixFilePermissions.asFileAttribute(
-              PosixFilePermissions.fromString("rw-------")))
-          : FileChannel.open(part, open);
-    }
-    catch (IOException err) {
-      throw failed(ctx, "binary_path_refused", "The partial file cannot be created", err);
+  private static final java.util.regex.Pattern PART_TAIL =
+      java.util.regex.Pattern.compile("^[0-9a-f]{16}\\.part$");
+
+  // A partial opened for a resume, shared with the sink that continues it.
+  static final class Kept implements AutoCloseable {
+    final Path part;
+    final FileChannel channel;
+    final Object id;
+    final long size;
+    final MessageDigest hash;
+    private boolean closed = false;
+
+    Kept(Path part, FileChannel channel, Object id, long size, MessageDigest hash) {
+      this.part = part;
+      this.channel = channel;
+      this.id = id;
+      this.size = size;
+      this.hash = hash;
     }
 
-    return new BinaryFeature.Sink() {
+    @Override
+    public synchronized void close() throws IOException {
+      if (!this.closed) {
+        this.closed = true;
+        this.channel.close();
+      }
+    }
+  }
+
+  private static MessageDigest newSha256() {
+    try {
+      return MessageDigest.getInstance("SHA-256");
+    }
+    catch (NoSuchAlgorithmException err) {
+      throw new IllegalStateException(err);
+    }
+  }
+
+  private static String base64(MessageDigest hash) {
+    try {
+      return Base64.getEncoder().encodeToString(((MessageDigest) hash.clone()).digest());
+    }
+    catch (CloneNotSupportedException err) {
+      throw new IllegalStateException(err);
+    }
+  }
+
+  private static BasicFileAttributes lstat(Path path) {
+    try {
+      return Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+    }
+    catch (IOException | RuntimeException err) {
+      return null;
+    }
+  }
+
+  // The name's link count, where the file system reports one (`unix:nlink`
+  // is absent on Windows, and there the count is not checked).
+  private static int links(Path path) {
+    try {
+      Object n = Files.getAttribute(path, "unix:nlink", LinkOption.NOFOLLOW_LINKS);
+      return n instanceof Number ? ((Number) n).intValue() : 1;
+    }
+    catch (IOException | RuntimeException err) {
+      return 1;
+    }
+  }
+
+  // The partial a resume token names, opened before any request without
+  // following a link, then checked: this destination's own, a regular file
+  // with one name, holding exactly the bytes the token binds. The JVM gives
+  // no attributes of an open channel, so the name is read without following
+  // a link before and after the content is hashed through the channel, and
+  // must be the same file both times with the channel's size. It exposes no
+  // process uid either, so the owner is not compared.
+  @Override
+  public AutoCloseable resumePart(Context ctx, Object target, Map<String, Object> token) {
+    Path file = (Path) target;
+    Object name = token.get("part");
+    String prefix = partPrefix(file);
+    if (!(name instanceof String) || !((String) name).startsWith(prefix)
+        || !PART_TAIL.matcher(((String) name).substring(prefix.length())).matches()) {
+      throw refused(ctx, "it names no partial file of this destination");
+    }
+    Path part = file.resolveSibling((String) name);
+    FileChannel channel;
+    try {
+      channel = FileChannel.open(part, Set.of(StandardOpenOption.READ, StandardOpenOption.WRITE,
+          LinkOption.NOFOLLOW_LINKS));
+    }
+    catch (IOException | RuntimeException err) {
+      throw refused(ctx, "its partial file cannot be opened ("
+          + err.getClass().getSimpleName() + ")");
+    }
+    try {
+      BasicFileAttributes named = lstat(part);
+      if (named == null || named.isSymbolicLink() || !named.isRegularFile() || 1 != links(part)
+          || channel.size() != named.size()) {
+        throw refused(ctx, "its partial file is not a file of this download alone");
+      }
+      long offset = ((Number) token.get("offset")).longValue();
+      if (channel.size() != offset) {
+        throw refused(ctx, "its partial file holds " + channel.size() + " bytes, not " + offset);
+      }
+      MessageDigest hash = newSha256();
+      ByteBuffer buf = ByteBuffer.allocate(CHUNK);
+      for (long at = 0; at < offset;) {
+        buf.clear();
+        buf.limit((int) Math.min(CHUNK, offset - at));
+        int n = channel.read(buf, at);
+        if (n <= 0) {
+          break;
+        }
+        hash.update(buf.array(), 0, n);
+        at += n;
+      }
+      if (!base64(hash).equals(token.get("sha256"))) {
+        throw refused(ctx, "its partial file does not hold the bytes it was kept with");
+      }
+      BasicFileAttributes again = lstat(part);
+      if (again == null || !again.isRegularFile()
+          || !java.util.Objects.equals(identity(again), identity(named))) {
+        throw refused(ctx, "its partial file is not a file of this download alone");
+      }
+      return new Kept(part, channel, identity(named), offset, hash);
+    }
+    catch (IOException | RuntimeException err) {
+      try {
+        channel.close();
+      }
+      catch (IOException e) {
+        // Refused either way.
+      }
+      throw err instanceof JAVAPACKAGE.core.SdkError ? (RuntimeException) err
+          : refused(ctx, "its partial file cannot be opened (" + err.getClass().getSimpleName()
+              + ")");
+    }
+  }
+
+  private static JAVAPACKAGE.core.SdkError refused(Context ctx, String why) {
+    return ctx.makeError("binary_resume_invalid", "The resume token does not fit this download: "
+        + why + ".");
+  }
+
+  // A temporary file beside the destination, owner-only where the file
+  // system has POSIX modes and created afresh, or a kept partial already
+  // opened; moved into place whole, removed, or kept for a later resume. A
+  // running SHA-256 of what it holds binds a token. Only the file this sink
+  // wrote is ever moved into place or removed. Where hard links are
+  // unsupported, check and then rename.
+  @Override
+  public BinaryFeature.Sink sink(Context ctx, Object target, Map<String, Object> opts,
+      AutoCloseable given) {
+    Path file = (Path) target;
+    Kept kept = given instanceof Kept ? (Kept) given : null;
+    boolean overwrite = opts != null && Boolean.TRUE.equals(opts.get("overwrite"));
+    Path part;
+    FileChannel channel;
+    Object id;
+    if (kept != null) {
+      part = kept.part;
+      channel = kept.channel;
+      id = kept.id;
+    }
+    else {
+      byte[] tag = new byte[8];
+      RANDOM.nextBytes(tag);
+      part = file.resolveSibling(partPrefix(file) + HexFormat.of().formatHex(tag) + ".part");
+      try {
+        Set<StandardOpenOption> open = Set.of(StandardOpenOption.CREATE_NEW,
+            StandardOpenOption.READ, StandardOpenOption.WRITE);
+        channel = part.getFileSystem().supportedFileAttributeViews().contains("posix")
+            ? FileChannel.open(part, open, (FileAttribute<?>) PosixFilePermissions.asFileAttribute(
+                PosixFilePermissions.fromString("rw-------")))
+            : FileChannel.open(part, open);
+      }
+      catch (IOException err) {
+        throw failed(ctx, "binary_path_refused", "The partial file cannot be created", err);
+      }
+      BasicFileAttributes made = lstat(part);
+      if (made == null) {
+        try {
+          channel.close();
+          Files.deleteIfExists(part);
+        }
+        catch (IOException err) {
+          // Refused either way.
+        }
+        throw ctx.makeError("binary_path_refused", "The partial file cannot be created (Error).");
+      }
+      id = identity(made);
+    }
+    String created = kept == null ? "binary_path_refused" : "binary_resume_invalid";
+    AutoCloseable close = kept != null ? kept : channel;
+
+    return new BinaryFeature.PartSink() {
+      private MessageDigest hash = kept != null ? kept.hash : newSha256();
+      private long position = kept != null ? kept.size : 0;
+
+      public String part() {
+        return part.getFileName().toString();
+      }
+
+      public long size() {
+        return this.position;
+      }
+
       public void write(byte[] buf, int off, int len) {
         try {
           ByteBuffer data = ByteBuffer.wrap(buf, off, len);
           while (data.hasRemaining()) {
-            channel.write(data);
+            this.position += channel.write(data, this.position);
           }
         }
         catch (IOException err) {
           throw failed(ctx, "binary_path_refused", "The download cannot be written", err);
         }
+        this.hash.update(buf, off, len);
+      }
+
+      public void truncate() {
+        try {
+          channel.truncate(0);
+        }
+        catch (IOException err) {
+          throw failed(ctx, "binary_path_refused", "The download cannot be written", err);
+        }
+        this.position = 0;
+        this.hash = newSha256();
+      }
+
+      public String sha256() {
+        return base64(this.hash);
+      }
+
+      // The partial's bytes so far, for a digest carried over from a token.
+      public InputStream read() {
+        long end = this.position;
+        return new InputStream() {
+          private long at = 0;
+
+          @Override
+          public int read() throws IOException {
+            byte[] one = new byte[1];
+            int n = read(one, 0, 1);
+            return n < 0 ? -1 : one[0] & 0xff;
+          }
+
+          @Override
+          public int read(byte[] buf, int off, int len) throws IOException {
+            if (end <= this.at) {
+              return -1;
+            }
+            int n = channel.read(ByteBuffer.wrap(buf, off, (int) Math.min(len, end - this.at)),
+                this.at);
+            if (n <= 0) {
+              return -1;
+            }
+            this.at += n;
+            return n;
+          }
+        };
+      }
+
+      public void keep() {
+        try {
+          channel.force(true);
+        }
+        catch (IOException err) {
+          // Kept as far as it was written.
+        }
+        shut();
       }
 
       public void commit() {
         try {
           channel.force(true);
-          channel.close();
+          close.close();
         }
-        catch (IOException err) {
+        catch (Exception err) {
           throw failed(ctx, "binary_path_refused", "The download cannot be written", err);
+        }
+        if (!ours(part)) {
+          throw replaced();
         }
         try {
           place();
@@ -342,21 +586,45 @@ public final class FsPlugin implements BinaryFeature.Files {
         catch (IOException err) {
           throw failed(ctx, "binary_path_refused", "The download cannot be moved into place", err);
         }
+        if (!ours(file)) {
+          try {
+            Files.deleteIfExists(file);
+          }
+          catch (IOException err) {
+            // Refused either way.
+          }
+          throw replaced();
+        }
       }
 
       public void abort() {
+        shut();
+        if (ours(part)) {
+          try {
+            Files.deleteIfExists(part);
+          }
+          catch (IOException err) {
+            // Nothing more can be done for it.
+          }
+        }
+      }
+
+      private void shut() {
         try {
-          channel.close();
+          close.close();
         }
-        catch (IOException err) {
-          // The partial is removed either way.
+        catch (Exception err) {
+          // Closed as far as it can be.
         }
-        try {
-          Files.deleteIfExists(part);
-        }
-        catch (IOException err) {
-          // Nothing more can be done for it.
-        }
+      }
+
+      private boolean ours(Path path) {
+        BasicFileAttributes now = lstat(path);
+        return now != null && now.isRegularFile() && java.util.Objects.equals(identity(now), id);
+      }
+
+      private RuntimeException replaced() {
+        return ctx.makeError(created, "The partial file was replaced while it was written.");
       }
 
       private void place() throws IOException {

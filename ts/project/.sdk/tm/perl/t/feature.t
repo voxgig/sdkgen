@@ -418,6 +418,96 @@ if (has_feature('netsim')) {
 else { note('feature "netsim" not present in this SDK') }
 
 
+# === body faults ===
+
+# The body faults of netsim and of the test feature's net block, one
+# implementation behind both: each fetcher is driven on its own answers.
+sub body_fault_fetchers {
+  my ($net, %opt) = @_;
+  my $status = $opt{status} // 200;
+  my $inner = sub {
+    my @chunks = exists $opt{body} ? () : ('abcde', 'fghij');
+    my $res = make_response($status, undef);
+    $res->{body} = undef;
+    $res->{stream} = exists $opt{body} ? $opt{body} : sub { shift @chunks };
+    return ($res, undef);
+  };
+  my @out;
+  if (has_feature('netsim')) {
+    my $h = harness([fspec('netsim', %$net)], server => $inner);
+    push @out, ['netsim', $h->{rootctx}, $h->{utility}{fetcher}];
+  }
+  push @out, ['test', harness([])->{rootctx}, ProjectNameTestFeature->new->make_netsim($net, $inner)];
+  return @out;
+}
+
+my $MOVING = { transfer => { slot => '', direction => 'read' } };
+
+sub drained {
+  my ($res) = @_;
+  my $got = '';
+  my $ok = eval {
+    while (defined(my $chunk = $res->{stream}->())) { $got .= $chunk }
+    1;
+  };
+  my $err = $@;
+  return [$got, $ok ? undef : (Scalar::Util::blessed($err) && $err->can('code') ? $err->code : "$err")];
+}
+
+for my $f (body_fault_fetchers({ body => { cut => { after => 4, times => 1 } } })) {
+  my ($name, $ctx, $fetch) = @$f;
+  my ($res) = $fetch->($ctx, 'u', $MOVING);
+  is($res->{status}, 200, "$name: body cut: the answer arrived");
+  is_deeply(drained($res), ['abcd', 'netsim_cut'], "$name: body cut after its bytes");
+  is_deeply(drained(($fetch->($ctx, 'u', $MOVING))[0]), ['abcdefghij', undef],
+    "$name: body cut: the next answer whole");
+}
+
+for my $f (body_fault_fetchers({ body => { corrupt => { at => 6, times => 2 } } })) {
+  my ($name, $ctx, $fetch) = @$f;
+  my $flipped = 'abcdef' . chr(ord('g') ^ 0xff) . 'hij';
+  for my $n (1, 2) {
+    is_deeply(drained(($fetch->($ctx, 'u', $MOVING))[0]), [$flipped, undef],
+      "$name: body corrupt flips its byte, answer $n");
+  }
+  is_deeply(drained(($fetch->($ctx, 'u', $MOVING))[0]), ['abcdefghij', undef],
+    "$name: body corrupt: the third answer whole");
+}
+
+{
+  my @slept;
+  my $net = { sleep => sub { push @slept, $_[0] }, body => { stall => { after => 3, ms => 250 } } };
+  for my $f (body_fault_fetchers($net)) {
+    my ($name, $ctx, $fetch) = @$f;
+    @slept = ();
+    is_deeply(drained(($fetch->($ctx, 'u', $MOVING))[0]), ['abcdefghij', undef],
+      "$name: body stall: whole");
+    is_deeply(\@slept, [250], "$name: body stall waits through the injected sleep");
+  }
+}
+
+for my $f (body_fault_fetchers({ body => { cut => { after => 1 } } }, status => 404)) {
+  my ($name, $ctx, $fetch) = @$f;
+  is_deeply(drained(($fetch->($ctx, 'u', $MOVING))[0]), ['abcdefghij', undef],
+    "$name: body fault leaves an error answer untouched");
+}
+for my $f (body_fault_fetchers({ body => { cut => { after => 1 } } }, body => undef)) {
+  my ($name, $ctx, $fetch) = @$f;
+  my ($res) = $fetch->($ctx, 'u', $MOVING);
+  ok(!defined $res->{stream} && !defined $res->{body}, "$name: body fault leaves an empty answer untouched");
+}
+
+for my $f (body_fault_fetchers({ body => { cut => { after => 2, times => -1 } } })) {
+  my ($name, $ctx, $fetch) = @$f;
+  is_deeply(drained(($fetch->($ctx, 'u', {}))[0]), ['abcdefghij', undef],
+    "$name: body fault leaves an answer without a transfer untouched");
+  is_deeply(drained(($fetch->($ctx, 'u', $MOVING))[0]), ['ab', 'netsim_cut'],
+    "$name: body fault: times -1 counts as 1");
+  is_deeply(drained(($fetch->($ctx, 'u', $MOVING))[0]), ['abcdefghij', undef],
+    "$name: body fault spent");
+}
+
+
 # === retry ===
 
 if (has_feature('retry')) {

@@ -26,6 +26,10 @@ class ProjectNameError extends \Exception implements \JsonSerializable
     // A file transfer's limit that expired: `['kind' => 'connect'|'idle', 'ms' => ...]`.
     public ?array $timeout = null;
 
+    // A failed download's token for its kept partial, plain data. Not
+    // `token`: clean masks a value under that key name.
+    public ?array $resume = null;
+
     // What failed beneath this error, kept out of every serialiser.
     public mixed $cause = null;
 
@@ -81,7 +85,7 @@ class ProjectNameError extends \Exception implements \JsonSerializable
             'status' => $this->status,
             'result' => $this->result,
             'spec' => $this->spec,
-        ];
+        ] + (null === $this->resume ? [] : ['resume' => $this->resume]);
     }
 
     public function __debugInfo(): array

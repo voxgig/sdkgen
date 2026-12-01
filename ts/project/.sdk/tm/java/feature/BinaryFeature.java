@@ -83,8 +83,61 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
 
     Object inside(Context ctx, Object dir, String name);
 
-    Sink sink(Context ctx, Object file, Map<String, Object> opts);
+    /** The partial a resume token names, opened and checked before any request. */
+    AutoCloseable resumePart(Context ctx, Object file, Map<String, Object> token);
+
+    /** A fresh partial beside the file, or the kept one resumePart opened. */
+    Sink sink(Context ctx, Object file, Map<String, Object> opts, AutoCloseable kept);
   }
+
+  /** A sink whose partial file can be kept for a later resume. */
+  public interface PartSink extends Sink {
+    /** The partial's base name. */
+    String part();
+
+    long size();
+
+    void truncate();
+
+    /** The partial's bytes so far. */
+    InputStream read();
+
+    /** Closed, the file left in place. */
+    void keep();
+
+    /** The SHA-256 of what the partial holds, base64. */
+    String sha256();
+  }
+
+  /** The resume plugin: the token check and the loop of a save() that survives a broken body. */
+  public interface Resumes extends Plugin {
+    Map<String, Object> check(Context ctx, Object token, String entity, Object match,
+        String slot);
+
+    void receive(ResumeEnv env, Context ctx, Response response, Map<String, Object> transfer,
+        Expect expect, PartSink out);
+  }
+
+  @FunctionalInterface
+  public interface Expecter {
+    Expect expect(Context ctx, Response response, Map<String, Object> transfer);
+  }
+
+  @FunctionalInterface
+  public interface TokenKeeper {
+    void keep(Map<String, Object> token);
+  }
+
+  /**
+   * What the resume plugin's loop needs of this feature for one call, as plain
+   * values, so the plugin never names the feature's own methods.
+   */
+  public record ResumeEnv(Map<String, Object> options, boolean digests,
+      java.util.function.Function<String, Hasher> hasher, Expecter expect,
+      java.util.function.Function<String, String[]> offeredDigest,
+      java.util.function.Function<Response, InputStream> bodyOf,
+      Consumer<Response> cancelBody, String entity, Map<String, Object> match,
+      TokenKeeper keepToken, Consumer<String> dropToken) {}
 
   /** The digest plugin: SHA-256 and SHA-512. */
   public interface Digests extends Plugin {
@@ -96,9 +149,11 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
     Sink make(Context ctx, Map<String, Object> transfer);
   }
 
-  // What a body must add up to: its declared length, else a bound named by
-  // the option that sets it.
-  private record Expect(Long length, Long cap, String capName, String[] digest) {}
+  /**
+   * What a body must add up to: its declared length, else a bound named by
+   * the option that sets it; the digest to verify; whether it is coded.
+   */
+  public record Expect(Long length, Long cap, String capName, String[] digest, boolean coded) {}
 
   // The progress counter of a transfer this feature made; its presence on a
   // transfer is how the feature knows the transfer is its own.
@@ -128,7 +183,9 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
         p.put("count", this.transfer.get("count"));
         p.put("total", this.transfer.get("total"));
         p.put("attempt", this.transfer.get("attempt"));
-        p.put("restarted", 1 < ((Number) this.transfer.get("attempt")).intValue());
+        Object restarted = this.transfer.get("restarted");
+        p.put("restarted", restarted instanceof Boolean ? restarted
+            : 1 < ((Number) this.transfer.get("attempt")).intValue());
         // A report to the caller never changes the transfer it reports on.
         try {
           this.progress.accept(p);
@@ -143,6 +200,8 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
   private Map<String, Object> options = new LinkedHashMap<>();
   private final Map<String, Plugin> plugins = new LinkedHashMap<>();
   private final Map<Object, Map<String, Map<String, Object>>> infos =
+      Collections.synchronizedMap(new WeakHashMap<>());
+  private final Map<Object, Map<String, Map<String, Object>>> tokens =
       Collections.synchronizedMap(new WeakHashMap<>());
 
   public BinaryFeature() {
@@ -191,11 +250,40 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
     return info == null ? null : (Map<String, Object>) copy(info);
   }
 
+  @Override
+  public Map<String, Object> token(Object entity, String slot) {
+    Map<String, Map<String, Object>> slots = this.tokens.get(entity);
+    Map<String, Object> token = slots == null ? null : slots.get(slot);
+    return token == null ? null : (Map<String, Object>) copy(token);
+  }
+
+  // The slot's last kept partial, a convenience: the call that kept it also
+  // has it on its error.
+  private void keepToken(Object entity, String slot, Map<String, Object> token) {
+    this.tokens.computeIfAbsent(entity, (k) -> new LinkedHashMap<>()).put(slot, token);
+  }
+
+  // A call forgets the slot's token only when it is that call's own partial.
+  private void dropToken(Object entity, String slot, String part) {
+    Map<String, Map<String, Object>> slots = this.tokens.get(entity);
+    if (slots != null && slots.get(slot) != null && part != null
+        && part.equals(slots.get(slot).get("part"))) {
+      slots.remove(slot);
+    }
+  }
+
   private static Object copy(Object val) {
     if (val instanceof Map) {
       Map<String, Object> out = new LinkedHashMap<>();
       for (Map.Entry<?, ?> e : ((Map<?, ?>) val).entrySet()) {
         out.put(String.valueOf(e.getKey()), copy(e.getValue()));
+      }
+      return out;
+    }
+    if (val instanceof List) {
+      List<Object> out = new ArrayList<>();
+      for (Object item : (List<?>) val) {
+        out.add(copy(item));
       }
       return out;
     }
@@ -224,6 +312,9 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
       }
       if (!Boolean.FALSE.equals(this.options.get("identity"))) {
         set(headers, "accept-encoding", "identity");
+      }
+      if (transfer.get("ifRange") != null) {
+        set(headers, "if-range", transfer.get("ifRange"));
       }
     }
     else if (transfer.get("reprDigest") != null) {
@@ -259,7 +350,7 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
 
   @Override
   public byte[] bytes(Call call, Map<String, Object> opts, Map<String, Object> ctrl) {
-    Map<String, Object> transfer = read(call, opts, ctrl, (ctx, into) -> {
+    Map<String, Object> transfer = read(call, opts, ctrl, null, (ctx, into) -> {
       ByteArrayOutputStream out = new ByteArrayOutputStream();
       return new Sink() {
         public void write(byte[] buf, int off, int len) {
@@ -282,7 +373,7 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
   @Override
   public InputStream stream(Call call, Map<String, Object> opts, Map<String, Object> ctrl) {
     Streams plugin = (Streams) plugin(call, "stream", "stream()");
-    Map<String, Object> transfer = read(call, opts, ctrl, null, "defer");
+    Map<String, Object> transfer = read(call, opts, ctrl, null, null, "defer");
     record(call, transfer);
     Object chunks = transfer.remove("chunks");
     return plugin.readable(chunks instanceof InputStream
@@ -294,7 +385,7 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
       Map<String, Object> ctrl) {
     Streams plugin = (Streams) plugin(call, "stream", "pipe()");
     Sink target = plugin.sink(call.entctx(), sink);
-    read(call, opts, ctrl, (ctx, transfer) -> target, "sink");
+    read(call, opts, ctrl, null, (ctx, transfer) -> target, "sink");
     return call.entity();
   }
 
@@ -303,9 +394,48 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
       Map<String, Object> ctrl) {
     Files plugin = (Files) plugin(call, "fs", "save()");
     allowed(call);
+    Map<String, Object> token = resumeFrom(call, opts);
     Object file = plugin.target(call.entctx(), path, opts);
-    read(call, opts, ctrl, (ctx, transfer) -> plugin.sink(ctx, file, opts), "sink");
+    AutoCloseable kept = token == null ? null
+        : plugin.resumePart(call.entctx(), file, token);
+    try {
+      Map<String, Object> asked = opts;
+      Map<String, Object> resuming = null;
+      if (token != null) {
+        long offset = ((Number) token.get("offset")).longValue();
+        asked = new LinkedHashMap<>(opts);
+        asked.put("range", new LinkedHashMap<>(Map.of("start", offset,
+            "length", ((Number) token.get("size")).longValue() - offset)));
+        asked.put("acceptWhole", true);
+        resuming = new LinkedHashMap<>();
+        resuming.put("ifRange", token.get("etag"));
+        resuming.put("resumeFrom", token);
+      }
+      read(call, asked, ctrl, resuming, (ctx, transfer) -> plugin.sink(ctx, file, opts, kept),
+          "sink");
+    }
+    finally {
+      if (kept != null) {
+        try {
+          kept.close();
+        }
+        catch (Exception err) {
+          // Closed as far as it can be.
+        }
+      }
+    }
     return call.entity();
+  }
+
+  // A save asked to continue a kept partial: its token checked against this
+  // call, before any file is touched or request made.
+  private Map<String, Object> resumeFrom(Call call, Map<String, Object> opts) {
+    if (opts == null || opts.get("resume") == null) {
+      return null;
+    }
+    Resumes plugin = (Resumes) plugin(call, "resume", "save() with a resume token");
+    return plugin.check(call.entctx(), opts.get("resume"), call.entity().getName(),
+        call.entity().match(), call.slot());
   }
 
   @Override
@@ -313,8 +443,12 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
       Map<String, Object> ctrl) {
     Files plugin = (Files) plugin(call, "fs", "saveInto()");
     allowed(call);
+    if (opts != null && opts.get("resume") != null) {
+      throw call.entctx().makeError("binary_resume_invalid", "saveInto() takes no resume "
+          + "token: resume with save() and the path the partial belongs to.");
+    }
     Object into = plugin.directory(call.entctx(), dir);
-    read(call, opts, ctrl, (ctx, transfer) -> {
+    read(call, opts, ctrl, null, (ctx, transfer) -> {
       Object given = ((Map<String, Object>) transfer.get("info")).get("name");
       String name = given instanceof String ? (String) given
           : safeName(opts == null ? null : opts.get("name"));
@@ -340,7 +474,7 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
         }
         throw err;
       }
-      return plugin.sink(ctx, file, own);
+      return plugin.sink(ctx, file, own, null);
     }, "sink");
     return call.entity();
   }
@@ -453,7 +587,7 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
   }
 
   private Map<String, Object> read(Call call, Map<String, Object> opts,
-      Map<String, Object> ctrl, SinkMaker sink, String mode) {
+      Map<String, Object> ctrl, Map<String, Object> resuming, SinkMaker sink, String mode) {
     allowed(call);
     Object range = opts == null ? null : opts.get("range");
     if (range != null && !validRange(range)) {
@@ -464,7 +598,11 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
     if (range != null) {
       transfer.put("range", new LinkedHashMap<>((Map<String, Object>) range));
     }
+    if (resuming != null) {
+      transfer.putAll(resuming);
+    }
     transfer.put("acceptWhole", opts != null && Boolean.TRUE.equals(opts.get("acceptWhole")));
+    transfer.put("keepPartial", opts != null && Boolean.TRUE.equals(opts.get("keepPartial")));
     // A stream is handed to the caller: its operation records the exchange,
     // not the reading.
     if ("defer".equals(mode)) {
@@ -506,9 +644,8 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
       throw err;
     }
 
-    InputStream chunks = verified(ctx, response, transfer, expect);
     if ("defer".equals(mode) || sink == null) {
-      transfer.put("chunks", chunks);
+      transfer.put("chunks", verified(ctx, response, transfer, expect));
       return;
     }
 
@@ -520,6 +657,14 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
       cancelBody(response);
       throw err;
     }
+
+    // A sink that can be kept is resumed through, where the plugin is.
+    if (this.plugins.get("resume") instanceof Resumes && out instanceof PartSink) {
+      ((Resumes) this.plugins.get("resume")).receive(resumeEnv(ctx, transfer), ctx, response,
+          transfer, expect, (PartSink) out);
+      return;
+    }
+    InputStream chunks = verified(ctx, response, transfer, expect);
     try {
       byte[] buf = new byte[CHUNK];
       for (int n = chunks.read(buf); 0 <= n; n = chunks.read(buf)) {
@@ -537,6 +682,22 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
       close(chunks);
       throw err;
     }
+  }
+
+  // Built per call from the call's context, so a transfer record never holds
+  // the entity.
+  private ResumeEnv resumeEnv(Context ctx, Map<String, Object> transfer) {
+    Digests digests = this.plugins.get("digest") instanceof Digests
+        ? (Digests) this.plugins.get("digest") : null;
+    Object entity = ctx.entity;
+    String slot = String.valueOf(transfer.get("slot"));
+    return new ResumeEnv(this.options, digests != null,
+        (algorithm) -> digests == null ? null : digests.hasher(algorithm),
+        (c, response, t) -> expect(c, response, t, "sink"),
+        BinaryFeature::offeredDigest, BinaryFeature::bodyOf, BinaryFeature::cancelBody,
+        ctx.entity == null ? null : ctx.entity.getName(),
+        ctx.match == null ? new LinkedHashMap<>() : (Map<String, Object>) copy(ctx.match),
+        (token) -> keepToken(entity, slot, token), (part) -> dropToken(entity, slot, part));
   }
 
   // The checks an answer must pass before a byte of it is taken, and what
@@ -585,7 +746,9 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
     if (206 == status) {
       long[] answered = Transfer.contentRange(Response.headerValue(headers, "content-range"));
       if (!Transfer.rangeAnswered(range, answered)) {
-        throw ctx.makeError("binary_truncated", range == null
+        throw transfer.get("resumeFrom") != null ? ctx.makeError("binary_resume_invalid",
+            "The resume token does not fit this download: the server answered a range other "
+            + "than the rest of the file.") : ctx.makeError("binary_truncated", range == null
             ? "The server answered part of a file where the whole was asked for."
             : "The server answered a range other than the one asked for ("
                 + rangeHeader(range).replace("bytes=", "") + ").");
@@ -630,7 +793,9 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
           + " digest is not a base64 value.");
     }
     boolean require = Boolean.TRUE.equals(this.options.get("requireDigest"));
-    if (digest == null && require) {
+    // A resume's partial answer: the plugin asks for a digest of the whole file.
+    boolean resuming = 206 == status && transfer.get("resumeFrom") != null;
+    if (digest == null && require && !resuming) {
       throw ctx.makeError("binary_digest_required", encoded ? "The server answered a coded "
           + "file, whose digest cannot be verified, and this SDK requires one (option "
           + "requireDigest)." : "The server offered no SHA-256 or SHA-512 digest, and this SDK "
@@ -657,7 +822,7 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
     Long cap = memory ? Long.valueOf(max) : length == null
         ? Long.valueOf(Transfer.numericOption(this.options.get("maxBytes"), 1073741824L)) : null;
     return new Expect(length, cap, memory ? "maxBuffer" : "maxBytes",
-        this.plugins.get("digest") == null ? null : digest);
+        this.plugins.get("digest") == null ? null : digest, encoded);
   }
 
   // The body's chunks, counted and hashed as they pass; the last read fails

@@ -306,6 +306,86 @@ sub resend_body {
   return (undef, 1);
 }
 
+my @BODY_FAULTS = qw(cut stall corrupt);
+
+# Faults inside an answer's body, for a simulated network: the body fails
+# after N bytes, waits T ms after N bytes, or has byte N flipped. Each kind
+# applies to the next `times` answers (default 1) to a file transfer that
+# have a 2xx status and a body; any other answer passes untouched and leaves
+# the count as it was.
+sub body_faults {
+  my ($spec, $sleep) = @_;
+  $spec = undef unless ref $spec eq 'HASH';
+  my %left;
+  for my $kind (@BODY_FAULTS) {
+    my $fault = $spec ? $spec->{$kind} : undef;
+    $left{$kind} = ref $fault eq 'HASH' ? numeric_option($fault->{times}, 1) : 0;
+  }
+  return sub {
+    my ($ctx, $res, $fetchdef) = @_;
+    return $res unless $spec && ref $res eq 'HASH' && transfer_of($ctx, $fetchdef);
+    my $raw = defined $res->{stream} ? $res->{stream} : $res->{body};
+    my $status = $res->{status};
+    return $res unless (ref $raw eq 'CODE' || (defined $raw && !ref $raw)
+      || (ref $raw && Scalar::Util::openhandle($raw)))
+      && safe_digits($status) && 200 <= $status && $status < 300;
+    my %apply;
+    for my $kind (@BODY_FAULTS) {
+      next unless 0 < $left{$kind};
+      $left{$kind} -= 1;
+      $apply{$kind} = $spec->{$kind};
+    }
+    return $res unless %apply;
+    return { %$res, stream => _faulty_body($ctx, $raw, \%apply, $sleep), body => undef };
+  };
+}
+
+sub _faulty_body {
+  my ($ctx, $raw, $apply, $sleep) = @_;
+  my $cut = $apply->{cut} ? numeric_option($apply->{cut}{after}, 0) : undef;
+  my $stall = $apply->{stall} ? numeric_option($apply->{stall}{after}, 0) : undef;
+  my $corrupt = $apply->{corrupt} ? numeric_option($apply->{corrupt}{at}, 0) : undef;
+  my @marks = grep { defined } ($cut, $stall);
+  my $next = ref $raw eq 'CODE' ? $raw
+    : ref $raw ? sub { my $n = read($raw, my $chunk, 65536); $n ? $chunk : undef }
+    : do { my $whole = $raw; sub { my $out = $whole; $whole = undef; $out } };
+  my ($at, $pending, $ended, $stalled, $broken) = (0, '', 0, 0, undef);
+  my $cutting = sub {
+    $broken //= $ctx->make_error('netsim_cut', "Simulated connection cut after $cut bytes");
+    die $broken;
+  };
+
+  # Each chunk split at the marks, so a cut or a stall falls on its byte.
+  return sub {
+    die $broken if $broken;
+    while ('' eq $pending) {
+      return undef if $ended;
+      my $chunk = $next->();
+      unless (defined $chunk) {
+        $ended = 1;
+        $cutting->() if defined $cut && $cut <= $at;
+        return undef;
+      }
+      $pending = "$chunk";
+      utf8::encode($pending) if utf8::is_utf8($pending);
+    }
+    my $len = length $pending;
+    my ($mark) = sort { $a <=> $b } grep { $at < $_ && $_ < $at + $len } @marks;
+    my $piece = defined $mark ? substr($pending, 0, $mark - $at, '') : $pending;
+    $pending = '' unless defined $mark;
+    if (defined $corrupt && $at <= $corrupt && $corrupt < $at + length $piece) {
+      substr($piece, $corrupt - $at, 1) = chr(ord(substr($piece, $corrupt - $at, 1)) ^ 0xff);
+    }
+    $cutting->() if defined $cut && $cut <= $at;
+    if (defined $stall && !$stalled && $stall <= $at) {
+      $stalled = 1;
+      $sleep->(numeric_option($apply->{stall}{ms}, 0));
+    }
+    $at += length $piece;
+    return $piece;
+  };
+}
+
 sub timeout_error {
   my ($ctx, $kind, $ms) = @_;
   my $err = $ctx->make_error('timeout', 'File transfer ' . ('connect' eq $kind

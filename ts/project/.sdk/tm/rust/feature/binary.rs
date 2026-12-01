@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use crate::core::context::Context;
 use crate::core::control::{
-    tick, BinaryCtrl, ByteRange, DigestInfo, Progress, RangeInfo, Transfer, TransferInfo,
+    tick, BinaryCtrl, ByteRange, DigestInfo, Progress, RangeInfo, ResumeToken, Transfer, TransferInfo,
 };
 use crate::core::error::ProjectNameError;
 use crate::core::helpers::{get_str, getp, setp};
@@ -22,7 +22,7 @@ use crate::core::types::{Feature, OpWith, OutVal};
 use crate::feature::support::fopt_bool;
 use crate::utility::binary::{
     aborted, cut_utf8, io_error, max_buffer, plugin_inactive, sdk_error, stream_failed, BinaryCall,
-    BinaryExt, BinaryReadStream, BinarySource, Sink,
+    BinaryExt, BinaryReadStream, BinarySource, Sink, SlotInfos,
 };
 use crate::utility::media::{body_bytes, RAW_BODY};
 use crate::utility::transfer::{
@@ -55,6 +55,9 @@ pub trait FsPlugin {
     fn directory(&self, dir: &str) -> Res<String>;
     fn inside(&self, dir: &str, name: &str) -> Res<String>;
     fn sink(&self, file: &str, overwrite: bool) -> Res<Box<dyn ChunkSink>>;
+    // The partial a token names, checked before any request, as a sink
+    // that writes on from its end.
+    fn resume(&self, file: &str, overwrite: bool, token: &ResumeToken) -> Res<Box<dyn ChunkSink>>;
 }
 
 pub trait DigestPlugin {
@@ -71,6 +74,75 @@ pub trait ChunkSink {
     fn write(&mut self, chunk: &[u8]) -> Res<()>;
     fn commit(&mut self) -> Res<()>;
     fn abort(&mut self);
+    // A sink that can keep its partial for a later resume answers true, and
+    // the rest of these with it.
+    fn keeps(&self) -> bool {
+        false
+    }
+    fn part(&self) -> String {
+        String::new()
+    }
+    fn truncate(&mut self) -> Res<()> {
+        Ok(())
+    }
+    // The partial's bytes so far.
+    fn read(&mut self, _each: &mut dyn FnMut(&[u8])) -> Res<()> {
+        Ok(())
+    }
+    fn keep(&mut self) {}
+    fn sha256(&self) -> String {
+        String::new()
+    }
+}
+
+// The loop that resumes a broken save(), and the check of a caller's token.
+pub trait ResumePlugin {
+    fn check(&self, token: &ResumeToken, owner: &Owner, slot: &str) -> Res<ResumeToken>;
+    fn receive(
+        &self,
+        env: &ResumeEnv,
+        ctx: &Rc<Context>,
+        response: &Rc<RefCell<Response>>,
+        transfer: &Rc<RefCell<Transfer>>,
+        expect: Expect,
+        out: Box<dyn ChunkSink>,
+    ) -> Res<()>;
+}
+
+// The entity a save belongs to: where its tokens are kept, and what a
+// token must name.
+pub struct Owner {
+    pub infos: SlotInfos,
+    pub entity: String,
+    pub matched: std::collections::BTreeMap<String, String>,
+}
+
+// What the resume plugin needs of this module, as values, so the feature
+// compiles without it.
+pub struct ResumeEnv {
+    pub options: Value,
+    pub digest: Option<Rc<dyn DigestPlugin>>,
+    // An answer checked as a first answer is, into a sink.
+    pub expect: Box<dyn Fn(&Rc<Context>, &Response, &Rc<RefCell<Transfer>>) -> Res<Expect>>,
+    pub body: fn(&mut Response) -> Box<dyn Read>,
+    pub offered_digest: fn(&str) -> Option<Offered>,
+    pub owner: Rc<Owner>,
+}
+
+impl ResumeEnv {
+    // The slot's last kept partial, a convenience: the call that kept it
+    // also has it on its error.
+    pub fn keep_token(&self, token: ResumeToken) {
+        self.owner.infos.borrow_mut().tokens.insert(token.slot.clone(), token);
+    }
+
+    // A call forgets the slot's token only when it is that call's own partial.
+    pub fn drop_token(&self, slot: &str, part: &str) {
+        let mut records = self.owner.infos.borrow_mut();
+        if records.tokens.get(slot).map_or(false, |t| t.part == part) {
+            records.tokens.remove(slot);
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -78,6 +150,7 @@ pub struct Plugins {
     pub stream: Option<Rc<dyn StreamPlugin>>,
     pub fs: Option<Rc<dyn FsPlugin>>,
     pub digest: Option<Rc<dyn DigestPlugin>>,
+    pub resume: Option<Rc<dyn ResumePlugin>>,
 }
 
 // Unicode's format characters (category Cf), the bidirectional and
@@ -367,6 +440,9 @@ impl Feature for BinaryFeature {
             if let Some(range) = &t.range {
                 set_header(&headers, "range", &range_header(range));
             }
+            if let Some(v) = &t.if_range {
+                set_header(&headers, "if-range", v);
+            }
             if self.core.identity() {
                 set_header(&headers, "accept-encoding", "identity");
             }
@@ -455,11 +531,12 @@ enum Mode {
 type SinkFactory = Box<dyn FnOnce(&Rc<Context>, &TransferInfo) -> Res<Box<dyn ChunkSink>>>;
 
 // What a download's body must add up to, once its headers pass.
-struct Expect {
-    length: Option<u64>,
-    cap: Option<u64>,
-    cap_name: &'static str,
-    digest: Option<(String, String)>,
+pub struct Expect {
+    pub length: Option<u64>,
+    pub cap: Option<u64>,
+    pub cap_name: &'static str,
+    pub digest: Option<(String, String)>,
+    pub coded: bool,
 }
 
 pub struct BinaryCore {
@@ -511,7 +588,7 @@ impl BinaryCore {
                         count: t.count,
                         total: t.total,
                         attempt: t.attempt,
-                        restarted: 1 < t.attempt,
+                        restarted: t.restarted.unwrap_or(1 < t.attempt),
                     }
                 };
                 // A report never changes the transfer it reports on: a
@@ -536,22 +613,32 @@ impl BinaryCore {
         ctrl: &BinaryCtrl,
         mode: Mode,
         streamed: bool,
+        owner: Option<Rc<Owner>>,
+        from: Option<ResumeToken>,
     ) -> Res<Rc<RefCell<Transfer>>> {
         self.allowed(call)?;
-        let range = parse_range(opts)?;
+        let range = if from.is_some() { None } else { parse_range(opts)? };
         let transfer = self.transfer(call, opts, ctrl);
         {
             let mut t = transfer.borrow_mut();
             t.range = range;
             t.accept_whole = getp(opts, "acceptWhole") == Value::Bool(true);
             t.streamed = streamed;
+            t.keep_partial = getp(opts, "keepPartial") == Value::Bool(true);
+            // A token's request: the rest of its file, only if unchanged.
+            if let Some(token) = from {
+                t.range = Some(ByteRange::Span { start: token.offset, length: token.size - token.offset });
+                t.accept_whole = true;
+                t.if_range = Some(token.etag.clone());
+                t.resume_from = Some(token);
+            }
         }
         let defer = matches!(mode, Mode::Defer);
         let core = self.clone();
         let weak = Rc::downgrade(&transfer);
         transfer.borrow_mut().receive = Some(Rc::new(move |ctx: &Rc<Context>, response: &Rc<RefCell<Response>>| {
             match weak.upgrade() {
-                Some(t) => core.receive(ctx, response, &t, &mode),
+                Some(t) => core.receive(ctx, response, &t, &mode, owner.clone()),
                 None => Ok(()),
             }
         }));
@@ -572,16 +659,17 @@ impl BinaryCore {
 
     fn record(&self, call: &BinaryCall, transfer: &Rc<RefCell<Transfer>>) {
         if let Some(info) = transfer.borrow().info.clone() {
-            call.infos.borrow_mut().insert(call.slot.clone(), info);
+            call.infos.borrow_mut().infos.insert(call.slot.clone(), info);
         }
     }
 
     fn receive(
-        &self,
+        self: &Rc<Self>,
         ctx: &Rc<Context>,
         response: &Rc<RefCell<Response>>,
         transfer: &Rc<RefCell<Transfer>>,
         mode: &Mode,
+        owner: Option<Rc<Owner>>,
     ) -> Res<()> {
         let memory = matches!(mode, Mode::Memory);
         let checked = self.expect(ctx, &response.borrow(), transfer, memory);
@@ -593,19 +681,59 @@ impl BinaryCore {
                 return Err(e);
             }
         };
-        let handed = response.borrow_mut().stream.take();
-        let inner: Box<dyn Read> = match handed {
-            Some(stream) => stream,
-            None => {
-                let body = response.borrow().body.clone();
-                let bytes = match &body {
-                    Value::Noval | Value::Null => Vec::new(),
-                    Value::Str(s) => s.as_bytes().to_vec(),
-                    other => body_bytes(other).unwrap_or_default(),
-                };
-                Box::new(std::io::Cursor::new(bytes))
+
+        if let Mode::Sink(factory) = mode {
+            let Some(factory) = factory.borrow_mut().take() else {
+                return Ok(());
+            };
+            let info = transfer.borrow().info.clone().unwrap_or_default();
+            let mut sink = match factory(ctx, &info) {
+                Ok(sink) => sink,
+                Err(e) => {
+                    response.borrow_mut().stream = None;
+                    return Err(e);
+                }
+            };
+            // A sink that can be kept is resumed through, where the plugin is.
+            if let (Some(resume), Some(owner), true) = (&self.plugins.resume, owner, sink.keeps()) {
+                let env = self.resume_env(owner);
+                return resume.receive(&env, ctx, response, transfer, expect, sink);
             }
-        };
+            let mut chunks = self.verified(response, transfer, expect);
+            return match read_all(&mut chunks, |chunk| sink.write(chunk)) {
+                Ok(()) => match sink.commit() {
+                    Ok(()) => Ok(()),
+                    Err(e) => {
+                        sink.abort();
+                        Err(e)
+                    }
+                },
+                Err(e) => {
+                    sink.abort();
+                    Err(e)
+                }
+            };
+        }
+
+        let mut chunks = self.verified(response, transfer, expect);
+        if memory {
+            let mut out = Vec::new();
+            read_all(&mut chunks, |chunk| {
+                out.extend_from_slice(chunk);
+                Ok(())
+            })?;
+            transfer.borrow_mut().bytes = Some(out);
+            return Ok(());
+        }
+        let op = ctx.op.borrow().name.clone();
+        let prefix = format!("ProjectNameSDK: {}: ", if op.is_empty() { "unknown operation" } else { op.as_str() });
+        transfer.borrow_mut().chunks = Some(Box::new(Reported { inner: Box::new(chunks), prefix }));
+        Ok(())
+    }
+
+    // One attempt's body, counted and checked as it is read.
+    fn verified(&self, response: &Rc<RefCell<Response>>, transfer: &Rc<RefCell<Transfer>>, expect: Expect) -> Verified {
+        let inner = body_reader(&mut response.borrow_mut());
         let hasher = match (&expect.digest, &self.plugins.digest) {
             (Some((alg, _)), Some(plugin)) => Some(plugin.hasher(alg)),
             _ => None,
@@ -615,45 +743,29 @@ impl BinaryCore {
             t.attempt += 1;
             t.count = 0;
         }
-        let mut chunks = Verified { inner, transfer: transfer.clone(), expect, hasher, done: false };
+        Verified { inner, transfer: transfer.clone(), expect, hasher, done: false }
+    }
 
-        match mode {
-            Mode::Defer => {
-                let op = ctx.op.borrow().name.clone();
-                let prefix = format!("ProjectNameSDK: {}: ", if op.is_empty() { "unknown operation" } else { op.as_str() });
-                transfer.borrow_mut().chunks = Some(Box::new(Reported { inner: Box::new(chunks), prefix }));
-                Ok(())
-            }
-            Mode::Memory => {
-                let mut out = Vec::new();
-                read_all(&mut chunks, |chunk| {
-                    out.extend_from_slice(chunk);
-                    Ok(())
-                })?;
-                transfer.borrow_mut().bytes = Some(out);
-                Ok(())
-            }
-            Mode::Sink(factory) => {
-                let Some(factory) = factory.borrow_mut().take() else {
-                    return Ok(());
-                };
-                let info = transfer.borrow().info.clone().unwrap_or_default();
-                let mut sink = factory(ctx, &info)?;
-                match read_all(&mut chunks, |chunk| sink.write(chunk)) {
-                    Ok(()) => match sink.commit() {
-                        Ok(()) => Ok(()),
-                        Err(e) => {
-                            sink.abort();
-                            Err(e)
-                        }
-                    },
-                    Err(e) => {
-                        sink.abort();
-                        Err(e)
-                    }
-                }
-            }
+    fn resume_env(self: &Rc<Self>, owner: Rc<Owner>) -> ResumeEnv {
+        let core = self.clone();
+        ResumeEnv {
+            options: self.options.borrow().clone(),
+            digest: self.plugins.digest.clone(),
+            expect: Box::new(move |ctx, response, transfer| core.expect(ctx, response, transfer, false)),
+            body: body_reader,
+            offered_digest,
+            owner,
         }
+    }
+
+    // A save's entity, where the resume plugin is there to keep its tokens.
+    fn owner(&self, call: &BinaryCall) -> Option<Rc<Owner>> {
+        self.plugins.resume.as_ref()?;
+        Some(Rc::new(Owner {
+            infos: call.infos.clone(),
+            entity: call.entity_name.clone(),
+            matched: (call.matched)(),
+        }))
     }
 
     // The checks an answer must pass before a byte of it is taken, and what
@@ -662,11 +774,11 @@ impl BinaryCore {
         let headers = &response.headers;
         let status = response.status;
         let mut info = TransferInfo { status, ..Default::default() };
-        let (range, accept_whole) = {
+        let (range, accept_whole, resuming) = {
             let mut t = transfer.borrow_mut();
             t.status = Some(status);
             t.info = Some(info.clone());
-            (t.range.clone(), t.accept_whole)
+            (t.range.clone(), t.accept_whole, t.resume_from.is_some())
         };
         let refuse = |info: TransferInfo, e: ProjectNameError| -> Res<Expect> {
             transfer.borrow_mut().info = Some(info);
@@ -706,6 +818,12 @@ impl BinaryCore {
         if 206 == status {
             let answered = content_range(&header_value(headers, "content-range"));
             let Some((first, lastbyte, total)) = answered.filter(|_| range_answered(&range, answered)) else {
+                if resuming {
+                    return refuse(info, err(
+                        "binary_resume_invalid",
+                        "The resume token does not fit this download: the server answered a range other than the rest of the file.",
+                    ));
+                }
                 return refuse(info, err(
                     "binary_truncated",
                     &match &range {
@@ -755,7 +873,8 @@ impl BinaryCore {
             ));
         }
         let require = fopt_bool(&self.options.borrow(), "requireDigest", false);
-        if digest.is_none() && require {
+        // A token's partial answer: the plugin asks for a digest of the whole file.
+        if digest.is_none() && require && !(206 == status && resuming) {
             return refuse(info, err(
                 "binary_digest_required",
                 if encoded {
@@ -785,6 +904,7 @@ impl BinaryCore {
             cap: if memory { Some(max) } else if length.is_none() { Some(max_bytes) } else { None },
             cap_name: if memory { "maxBuffer" } else { "maxBytes" },
             digest: if self.plugins.digest.is_some() { digest.map(|d| (d.algorithm, d.value)) } else { None },
+            coded: encoded,
         })
     }
 
@@ -824,6 +944,19 @@ impl BinaryCore {
             .take()
             .ok_or_else(|| err("binary_truncated", "The server answered no body."))
     }
+}
+
+// A response's body as a reader: the transport's stream, else its bytes.
+fn body_reader(response: &mut Response) -> Box<dyn Read> {
+    if let Some(stream) = response.stream.take() {
+        return stream;
+    }
+    let bytes = match &response.body {
+        Value::Noval | Value::Null => Vec::new(),
+        Value::Str(s) => s.as_bytes().to_vec(),
+        other => body_bytes(other).unwrap_or_default(),
+    };
+    Box::new(std::io::Cursor::new(bytes))
 }
 
 fn read_all(reader: &mut Verified, mut each: impl FnMut(&[u8]) -> Res<()>) -> Res<()> {
@@ -962,7 +1095,7 @@ impl BinaryExt for BinaryCore {
     }
 
     fn bytes(self: Rc<Self>, call: &BinaryCall, opts: &Value, ctrl: BinaryCtrl) -> Res<Vec<u8>> {
-        let transfer = self.read(call, opts, &ctrl, Mode::Memory, false)?;
+        let transfer = self.read(call, opts, &ctrl, Mode::Memory, false, None, None)?;
         let bytes = transfer.borrow_mut().bytes.take();
         Ok(bytes.unwrap_or_default())
     }
@@ -971,7 +1104,7 @@ impl BinaryExt for BinaryCore {
         if self.plugins.stream.is_none() {
             return Err(self.plugin_missing("stream()", "stream"));
         }
-        let transfer = self.read(call, opts, &ctrl, Mode::Defer, true)?;
+        let transfer = self.read(call, opts, &ctrl, Mode::Defer, true, None, None)?;
         let chunks = self.deferred(call, &transfer)?;
         Ok(BinaryReadStream::new(chunks, transfer))
     }
@@ -981,7 +1114,7 @@ impl BinaryExt for BinaryCore {
         if self.plugins.stream.is_none() {
             return Err(self.plugin_missing("pipe()", "stream"));
         }
-        let transfer = self.read(call, opts, &ctrl, Mode::Defer, false)?;
+        let transfer = self.read(call, opts, &ctrl, Mode::Defer, false, None, None)?;
         let mut chunks = self.deferred(call, &transfer)?;
         let mut buf = vec![0u8; 65536];
         let mut sink = sink;
@@ -1003,15 +1136,35 @@ impl BinaryExt for BinaryCore {
         Ok(())
     }
 
-    fn save(self: Rc<Self>, call: &BinaryCall, path: &str, opts: &Value, ctrl: BinaryCtrl) -> Res<()> {
+    fn save(
+        self: Rc<Self>,
+        call: &BinaryCall,
+        path: &str,
+        resume: Option<&ResumeToken>,
+        opts: &Value,
+        ctrl: BinaryCtrl,
+    ) -> Res<()> {
         let Some(fs) = self.plugins.fs.clone() else {
             return Err(self.plugin_missing("save()", "fs"));
         };
         self.allowed(call)?;
+        let owner = self.owner(call);
+        let from = match (resume, &self.plugins.resume, &owner) {
+            (None, _, _) => None,
+            (Some(token), Some(plugin), Some(owner)) => Some(plugin.check(token, owner, &call.slot)?),
+            _ => return Err(self.plugin_missing("save() with a resume token", "resume")),
+        };
         let overwrite = getp(opts, "overwrite") == Value::Bool(true);
         let file = fs.target(path, overwrite)?;
-        let factory: SinkFactory = Box::new(move |_ctx, _info| fs.sink(&file, overwrite));
-        self.read(call, opts, &ctrl, Mode::Sink(RefCell::new(Some(factory))), false)?;
+        let kept = match &from {
+            Some(token) => Some(fs.resume(&file, overwrite, token)?),
+            None => None,
+        };
+        let factory: SinkFactory = Box::new(move |_ctx, _info| match kept {
+            Some(sink) => Ok(sink),
+            None => fs.sink(&file, overwrite),
+        });
+        self.read(call, opts, &ctrl, Mode::Sink(RefCell::new(Some(factory))), false, owner, from)?;
         Ok(())
     }
 
@@ -1045,7 +1198,8 @@ impl BinaryExt for BinaryCore {
             })?;
             fs.sink(&file, own)
         });
-        self.read(call, opts, &ctrl, Mode::Sink(RefCell::new(Some(factory))), false)?;
+        let owner = self.owner(call);
+        self.read(call, opts, &ctrl, Mode::Sink(RefCell::new(Some(factory))), false, owner, None)?;
         Ok(())
     }
 

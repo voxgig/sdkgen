@@ -64,6 +64,7 @@ class ProjectNameBinaryHandle
     }
 
     // The body as it arrives, at constant memory: an iterable of chunks.
+    // A body cut short fails once; only save() resumes.
     public function stream(?array $opts = null, ?array $ctrl = null): mixed
     {
         return $this->needed('stream')->stream($this->call('read'), $opts, $ctrl);
@@ -100,6 +101,17 @@ class ProjectNameBinaryHandle
                 "Entity \"{$this->entity->get_name()}\" has no binary slot \"{$this->slot}\".");
         }
         return $this->feature()?->info($this->entity, $this->slot);
+    }
+
+    // The resume token of this slot's last download kept partial, if any.
+    public function token(): ?array
+    {
+        if (null === $this->def) {
+            throw new ProjectNameError('binary_slot_unknown',
+                "Entity \"{$this->entity->get_name()}\" has no binary slot \"{$this->slot}\".");
+        }
+        $feature = $this->feature();
+        return null !== $feature && method_exists($feature, 'token') ? $feature->token($this->entity, $this->slot) : null;
     }
 
     private function feature(): mixed

@@ -383,12 +383,21 @@ pub fn aborted() -> ProjectNameError {
 
 // The call a binary handle hands the feature: the slot, its direction and
 // point selection, and one run of the entity's own operation.
-// What the last transfer of each slot recorded, by slot.
-pub type SlotInfos = Rc<RefCell<std::collections::HashMap<String, TransferInfo>>>;
+// What the last transfer of each slot recorded, and the token of its last
+// kept partial, by slot.
+#[derive(Default)]
+pub struct SlotRecords {
+    pub infos: std::collections::HashMap<String, TransferInfo>,
+    pub tokens: std::collections::HashMap<String, crate::core::control::ResumeToken>,
+}
+
+pub type SlotInfos = Rc<RefCell<SlotRecords>>;
 
 pub struct BinaryCall<'a> {
     pub infos: SlotInfos,
     pub entity_name: String,
+    // The entity's match, which a resume token names, read only when asked.
+    pub matched: &'a dyn Fn() -> std::collections::BTreeMap<String, String>,
     pub slot: String,
     pub direction: &'static str,
     pub select: Value,
@@ -450,7 +459,14 @@ pub trait BinaryExt {
     fn bytes(self: Rc<Self>, call: &BinaryCall, opts: &Value, ctrl: BinaryCtrl) -> Result<Vec<u8>, ProjectNameError>;
     fn stream(self: Rc<Self>, call: &BinaryCall, opts: &Value, ctrl: BinaryCtrl) -> Result<BinaryReadStream, ProjectNameError>;
     fn pipe(self: Rc<Self>, call: &BinaryCall, sink: Sink, opts: &Value, ctrl: BinaryCtrl) -> Result<(), ProjectNameError>;
-    fn save(self: Rc<Self>, call: &BinaryCall, path: &str, opts: &Value, ctrl: BinaryCtrl) -> Result<(), ProjectNameError>;
+    fn save(
+        self: Rc<Self>,
+        call: &BinaryCall,
+        path: &str,
+        resume: Option<&crate::core::control::ResumeToken>,
+        opts: &Value,
+        ctrl: BinaryCtrl,
+    ) -> Result<(), ProjectNameError>;
     fn save_into(self: Rc<Self>, call: &BinaryCall, dir: &str, opts: &Value, ctrl: BinaryCtrl) -> Result<(), ProjectNameError>;
     fn put(self: Rc<Self>, call: &BinaryCall, source: BinarySource, opts: &Value, ctrl: BinaryCtrl) -> Result<(), ProjectNameError>;
 }
@@ -688,4 +704,17 @@ pub fn latin1(bytes: &[u8]) -> String {
 // string must be UTF-8.
 pub fn bytes_body(bytes: &[u8]) -> Value {
     crate::utility::media::bytes_value(bytes)
+}
+
+// A match as a token holds it: each value's text, by key.
+pub fn match_text(matched: &Value) -> std::collections::BTreeMap<String, String> {
+    let mut out = std::collections::BTreeMap::new();
+    if let Value::Map(m) = matched {
+        for (k, v) in m.borrow().iter() {
+            if !v.is_nullish() {
+                out.insert(k.clone(), item_text(v));
+            }
+        }
+    }
+    out
 }

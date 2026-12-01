@@ -163,6 +163,16 @@ public final class HandleCodec {
       return feature == null ? null : feature.info(this.entity, this.slot);
     }
 
+    // The resume token of this slot's last download kept partial, if any.
+    public Map<String, Object> token() {
+      if (this.def == null) {
+        throw error("binary_slot_unknown", "Entity \"" + this.entity.getName()
+            + "\" has no binary slot \"" + this.slot + "\".");
+      }
+      BinaryDelegate feature = feature(null);
+      return feature == null ? null : feature.token(this.entity, this.slot);
+    }
+
     private BinaryDelegate feature(String what) {
       BinaryDelegate feature = this.entctx == null || this.entctx.client == null ? null
           : this.entctx.client.binaryFeature();

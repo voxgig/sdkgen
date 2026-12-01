@@ -4,6 +4,7 @@ declare(strict_types=1);
 // ProjectName SDK netsim feature
 
 require_once __DIR__ . '/BaseFeature.php';
+require_once __DIR__ . '/../utility/TransferUtility.php';
 
 // Network behaviour simulation. Wraps the active transport (the live
 // fetcher or the `test` feature's in-memory mock) and injects realistic
@@ -20,6 +21,7 @@ class ProjectNameNetsimFeature extends ProjectNameBaseFeature
     private ?array $options;
     private int $calls;
     private int $seed;
+    private ?\Closure $faults = null;
 
     public function __construct()
     {
@@ -40,6 +42,8 @@ class ProjectNameNetsimFeature extends ProjectNameBaseFeature
         $this->active = ($options['active'] ?? null) === true;
         $seed = is_numeric($options['seed'] ?? null) ? (int)$options['seed'] : 0;
         $this->seed = $seed !== 0 ? $seed : 1;
+        $this->faults = ProjectNameTransfer::bodyFaults($options['body'] ?? null,
+            fn (mixed $ms) => $this->_wait($ms, $this->options['sleep'] ?? null, []));
 
         if (!$this->active) {
             return;
@@ -122,7 +126,8 @@ class ProjectNameNetsimFeature extends ProjectNameBaseFeature
         if ($this->_sleep($latency, $fetchdef)) {
             return [null, $this->_aborted($ctx)];
         }
-        return $inner($ctx, $url, $fetchdef);
+        [$res, $err] = $inner($ctx, $url, $fetchdef);
+        return [($this->faults)($ctx, $res, $fetchdef), $err];
     }
 
     // Latency in ms: a fixed number, or a uniform sample from {min,max}.

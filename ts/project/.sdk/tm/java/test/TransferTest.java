@@ -706,4 +706,107 @@ public class TransferTest {
         fetchdef("GET", null, null));
     assertEquals("xxxxxxxx", new String(read(res.get("body")), StandardCharsets.UTF_8));
   }
+
+  // --- faults inside a body: the one shape netsim and the test feature share ---
+
+  private static Map<String, Object> bodied(int status, int chunk) {
+    byte[] all = "abcdefghij".getBytes(StandardCharsets.UTF_8);
+    InputStream two = new InputStream() {
+      private int at = 0;
+
+      @Override
+      public int read() {
+        return this.at < all.length ? all[this.at++] & 0xff : -1;
+      }
+
+      @Override
+      public int read(byte[] buf, int off, int len) {
+        if (all.length <= this.at) {
+          return -1;
+        }
+        int n = Math.min(Math.min(len, chunk), all.length - this.at);
+        System.arraycopy(all, this.at, buf, off, n);
+        this.at += n;
+        return n;
+      }
+    };
+    return map("status", status, "statusText", "OK", "headers", map(), "body", two);
+  }
+
+  // What a faulted body reads, and the code it fails with, if any.
+  private static Object[] drained(Object answer) {
+    InputStream in = (InputStream) ((Map<String, Object>) answer).get("body");
+    java.io.ByteArrayOutputStream got = new java.io.ByteArrayOutputStream();
+    byte[] buf = new byte[64];
+    try {
+      for (int n = in.read(buf); 0 <= n; n = in.read(buf)) {
+        got.write(buf, 0, n);
+      }
+    }
+    catch (SdkError err) {
+      return new Object[] {got.toString(StandardCharsets.ISO_8859_1), err.code};
+    }
+    catch (IOException err) {
+      return new Object[] {got.toString(StandardCharsets.ISO_8859_1), "io"};
+    }
+    return new Object[] {got.toString(StandardCharsets.ISO_8859_1), null};
+  }
+
+  private static Object faulted(Transfer.Faults faults, Context ctx, Object answer) {
+    return faults.apply(ctx, answer, fetchdef("GET", null, "read"));
+  }
+
+  @Test
+  public void aBodyCutFailsAfterItsBytesOnce() {
+    Context ctx = ctx(client(null), true, null);
+    Transfer.Faults faults = Transfer.bodyFaults(map("cut", map("after", 4, "times", 1)),
+        (ms) -> { });
+    Object[] first = drained(faulted(faults, ctx, bodied(200, 5)));
+    assertEquals("abcd", first[0]);
+    assertEquals("netsim_cut", first[1]);
+    Object[] next = drained(faulted(faults, ctx, bodied(200, 5)));
+    assertEquals("abcdefghij", next[0]);
+    assertNull(next[1]);
+  }
+
+  @Test
+  public void aCorruptByteIsFlippedForItsTimes() {
+    Context ctx = ctx(client(null), true, null);
+    Transfer.Faults faults = Transfer.bodyFaults(map("corrupt", map("at", 6, "times", 2)),
+        (ms) -> { });
+    String flipped = "abcdef" + (char) ('g' ^ 0xff) + "hij";
+    assertEquals(flipped, drained(faulted(faults, ctx, bodied(200, 5)))[0]);
+    assertEquals(flipped, drained(faulted(faults, ctx, bodied(200, 5)))[0]);
+    assertEquals("abcdefghij", drained(faulted(faults, ctx, bodied(200, 5)))[0]);
+  }
+
+  @Test
+  public void aStallWaitsThroughTheInjectedSleep() {
+    Context ctx = ctx(client(null), true, null);
+    List<Integer> slept = new ArrayList<>();
+    Transfer.Faults faults = Transfer.bodyFaults(map("stall", map("after", 3, "ms", 250)),
+        slept::add);
+    Object[] got = drained(faulted(faults, ctx, bodied(200, 5)));
+    assertEquals("abcdefghij", got[0]);
+    assertNull(got[1]);
+    assertEquals(List.of(250), slept);
+  }
+
+  @Test
+  public void aBodyFaultLeavesAnErrorAnswerAndABodilessOneAlone() {
+    Context ctx = ctx(client(null), true, null);
+    Transfer.Faults faults = Transfer.bodyFaults(map("cut", map("after", 1, "times", -1)),
+        (ms) -> { });
+    Object[] missing = drained(faulted(faults, ctx, bodied(404, 5)));
+    assertEquals("abcdefghij", missing[0]);
+    assertNull(missing[1]);
+    Map<String, Object> bare = map("status", 200, "statusText", "OK", "headers", map());
+    assertEquals(bare, faulted(faults, ctx, bare));
+    Map<String, Object> plain = bodied(200, 5);
+    Object untouched = faults.apply(ctx, plain, map("method", "GET", "headers", map()));
+    assertEquals(plain, untouched, "a body fault reached a request that is not a transfer");
+    Object[] cut = drained(faulted(faults, ctx, bodied(200, 5)));
+    assertEquals("a", cut[0]);
+    assertEquals("netsim_cut", cut[1]);
+  }
 }

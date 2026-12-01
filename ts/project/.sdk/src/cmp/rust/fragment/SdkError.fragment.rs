@@ -14,6 +14,8 @@ pub struct ProjectNameError {
     // The caller's fetcher error or a refused retry's failure; `timeout` is a lapsed transfer limit.
     pub cause: Option<std::rc::Rc<dyn std::error::Error>>,
     pub timeout: Value,
+    // A failed save's resume token, where it kept its partial.
+    pub resume: Option<crate::core::control::ResumeToken>,
 }
 
 impl ProjectNameError {
@@ -27,6 +29,7 @@ impl ProjectNameError {
             status: -1,
             cause: None,
             timeout: Value::Noval,
+            resume: None,
         }
     }
 
@@ -56,6 +59,9 @@ impl ProjectNameError {
         if !self.timeout.is_noval() {
             crate::core::helpers::setp(&out, "timeout", self.timeout.clone());
         }
+        if let Some(token) = &self.resume {
+            crate::core::helpers::setp(&out, "resume", token.to_value());
+        }
         out
     }
 
@@ -74,6 +80,7 @@ impl std::fmt::Debug for ProjectNameError {
             .field("status", &self.status)
             .field("result", &self.result)
             .field("spec", &self.spec)
+            .field("resume", &self.resume)
             .finish()
     }
 }

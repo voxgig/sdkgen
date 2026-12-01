@@ -22,6 +22,7 @@ BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
 require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/base_feature.pm"));
+require(Cwd::abs_path("$__dir/../utility/transfer.pm"));
 
 package ProjectNameNetsimFeature;
 
@@ -56,6 +57,8 @@ sub init {
   return unless $self->{active};
 
   my $feature = $self;
+  $self->{faults} = ProjectNameUtilities::body_faults($self->{options}{body},
+    sub { $feature->_sleep($_[0]) });
   my $utility = $ctx->{utility};
   my $inner = $utility->{fetcher};
 
@@ -137,7 +140,9 @@ sub simulate {
   $self->_track($ctx, $applied);
   return (undef, $ctx->make_error('request_aborted', 'request aborted'))
     if $self->_sleep($latency, $fetchdef);
-  return $inner->($ctx, $url, $fetchdef);
+  my ($res, $err) = $inner->($ctx, $url, $fetchdef);
+  return ($res, $err) if defined $err || !$self->{faults};
+  return ($self->{faults}->($ctx, $res, $fetchdef), undef);
 }
 
 # Latency in ms: a fixed number, or a uniform sample from {min,max}.

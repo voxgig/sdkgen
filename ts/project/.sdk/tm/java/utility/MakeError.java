@@ -70,6 +70,10 @@ final class MakeError {
     // `err.status` / `err.notFound()` instead of reaching into `err.result`.
     sdkErr.status = result.status;
 
+    if (err instanceof SdkError && ((SdkError) err).resume != null) {
+      sdkErr.resume = Clean.clean(ctx, ((SdkError) err).resume);
+    }
+
     Throwable cause = CallerFetchError.of(ctx, err);
     if (null != cause) {
       sdkErr.initCause(cause);

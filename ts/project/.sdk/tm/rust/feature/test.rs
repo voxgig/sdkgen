@@ -433,6 +433,10 @@ fn test_fetch(
 // across a test.
 fn make_netsim(net: Value, inner: FetcherFn) -> FetcherFn {
     let netcalls = Rc::new(RefCell::new(0i64));
+    let waits = net.clone();
+    let faults = crate::utility::transfer::body_faults(&getp(&net, "body"), Rc::new(move |ms| {
+        fwait(&waits, &Value::Noval, ms as i64);
+    }));
 
     Rc::new(move |ctx, url, fetchdef| {
         let call = {
@@ -490,7 +494,7 @@ fn make_netsim(net: Value, inner: FetcherFn) -> FetcherFn {
             ]));
         }
         sleep(pick_latency())?;
-        inner(ctx, url, fetchdef)
+        faults.apply(ctx, fetchdef, inner(ctx, url, fetchdef))
     })
 }
 

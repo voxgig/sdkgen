@@ -3,9 +3,9 @@
 # Moves an entity's bytes through its binary handle: ranges, conditional
 # requests, verified downloads into memory or a plugin's sink, uploads from
 # any source, progress and cancellation. Each call is one run of the
-# entity's own operation. The plugins (stream, fs, digest) are read from the
-# config's plugin table, never required here, so a trimmed one leaves nothing
-# behind.
+# entity's own operation. The plugins (stream, fs, digest, resume) are read
+# from the config's plugin table, never required here, so a trimmed one
+# leaves nothing behind.
 
 use strict;
 use warnings;
@@ -43,6 +43,15 @@ my $MAX_BYTES = 1073741824;
 # and slot, keyed by the object so neither keeps it alive.
 Hash::Util::FieldHash::fieldhash(my %MINE);
 Hash::Util::FieldHash::fieldhash(my %INFO);
+Hash::Util::FieldHash::fieldhash(my %TOKENS);
+
+# What the resume plugin's loop needs of this module.
+my $RESUME_ENV = {
+  body_chunks => \&_body_chunks,
+  cancel_body => \&_cancel_body,
+  offered_digest => \&offered_digest,
+  header_value => \&ProjectNameUtilities::header_value,
+};
 
 sub new {
   my ($class) = @_;
@@ -85,6 +94,29 @@ sub info {
   return defined $info ? Voxgig::Struct::clone($info) : undef;
 }
 
+sub token {
+  my ($self, $entity, $slot) = @_;
+  my $token = $TOKENS{$entity} ? $TOKENS{$entity}{$slot} : undef;
+  return defined $token ? Voxgig::Struct::clone($token) : undef;
+}
+
+# The slot's last kept partial, a convenience: the call that kept it also
+# has it on its error.
+sub _keep_token {
+  my ($self, $entity, $slot, $token) = @_;
+  ($TOKENS{$entity} //= {})->{$slot} = $token;
+  return;
+}
+
+# A call forgets the slot's token only when it is that call's own partial.
+sub _drop_token {
+  my ($self, $entity, $slot, $part) = @_;
+  my $slots = $TOKENS{$entity};
+  delete $slots->{$slot}
+    if $slots && $slots->{$slot} && defined $part && ($slots->{$slot}{part} // '') eq $part;
+  return;
+}
+
 sub _option_off {
   my ($self, $name) = @_;
   return ProjectNameHelpers::is_false($self->{options}{$name}) ? 1 : 0;
@@ -113,6 +145,7 @@ sub PreRequest {
   if ('read' eq $transfer->{direction}) {
     $set->('range', _range_header($transfer->{range})) if defined $transfer->{range};
     $set->('accept-encoding', 'identity') unless $self->_option_off('identity');
+    $set->('if-range', $transfer->{ifRange}) if defined $transfer->{ifRange};
   }
   elsif (defined $transfer->{reprDigest}) {
     $set->('repr-digest', $transfer->{reprDigest});
@@ -171,15 +204,45 @@ sub save {
   my ($self, $call, $path, $opts, $ctrl) = @_;
   my $plugin = $self->_plugin($call, 'fs', 'save()');
   $self->_allowed($call);
+  my $resume = $self->_resume_from($call, $opts);
   my $file = $plugin->{target}->($call->{entity}{_entctx}, $path, $opts);
-  $self->_read($call, $opts, $ctrl, sub { $plugin->{sink}->($_[0], $file, $opts) }, 'sink');
+  my $kept = $resume ? $plugin->{resumePart}->($call->{entity}{_entctx}, $file, $resume->{token})
+    : undef;
+  my $ok = eval {
+    $self->_read($call, $resume ? $resume->{opts} : $opts, $ctrl,
+      sub { $plugin->{sink}->($_[0], $file, $opts, $kept) }, 'sink',
+      $resume ? { ifRange => $resume->{token}{etag}, resumeFrom => $resume->{token} } : undef);
+    1;
+  };
+  my $err = $@;
+  eval { $kept->{close}->() } if $kept;
+  die $err unless $ok;
   return $call->{entity};
+}
+
+# A save asked to continue a kept partial: its token checked against this
+# call, and the request it makes, from the offset, only if unchanged.
+sub _resume_from {
+  my ($self, $call, $opts) = @_;
+  return undef unless ref $opts eq 'HASH' && defined $opts->{resume};
+  my $plugin = $self->_plugin($call, 'resume', 'save() with a resume token');
+  my $entity = $call->{entity};
+  my $token = $plugin->{check}->($entity->{_entctx}, $opts->{resume}, {
+    entity => $entity->get_name, match => $entity->match_get, slot => $call->{slot} });
+  return {
+    token => $token,
+    opts => { %$opts, range => { start => $token->{offset}, length => $token->{size} - $token->{offset} },
+      acceptWhole => Voxgig::Struct::JTRUE() },
+  };
 }
 
 sub saveInto {
   my ($self, $call, $dir, $opts, $ctrl) = @_;
   my $plugin = $self->_plugin($call, 'fs', 'saveInto()');
   $self->_allowed($call);
+  die $call->{entity}{_entctx}->make_error('binary_resume_invalid', 'saveInto() takes no resume '
+    . 'token: resume with save() and the path the partial belongs to.')
+    if ref $opts eq 'HASH' && defined $opts->{resume};
   my $into = $plugin->{directory}->($call->{entity}{_entctx}, $dir);
   $self->_read($call, $opts, $ctrl, sub {
     my ($ctx, $transfer) = @_;
@@ -293,7 +356,8 @@ sub _transfer {
     eval { $progress->({
       slot => $held->{slot}, direction => $held->{direction},
       count => $held->{count}, total => $held->{total},
-      attempt => $held->{attempt}, restarted => (1 < $held->{attempt} ? 1 : 0),
+      attempt => $held->{attempt}, restarted => (defined $held->{restarted}
+        ? ($held->{restarted} ? 1 : 0) : 1 < $held->{attempt} ? 1 : 0),
     }) };
     return;
   };
@@ -302,7 +366,7 @@ sub _transfer {
 }
 
 sub _read {
-  my ($self, $call, $opts, $ctrl, $sink, $mode) = @_;
+  my ($self, $call, $opts, $ctrl, $sink, $mode, $resuming) = @_;
   $self->_allowed($call);
   my $range = ref $opts eq 'HASH' ? $opts->{range} : undef;
   die $call->{entity}{_entctx}->make_error('binary_range_invalid', 'A range is { start, length } '
@@ -312,6 +376,9 @@ sub _read {
   $transfer->{range} = { %$range } if defined $range;
   $transfer->{acceptWhole} = ref $opts eq 'HASH' && ProjectNameHelpers::is_true($opts->{acceptWhole})
     ? 1 : 0;
+  $transfer->{keepPartial} = ref $opts eq 'HASH' && ProjectNameHelpers::is_true($opts->{keepPartial})
+    ? 1 : 0;
+  @$transfer{ keys %$resuming } = values %$resuming if $resuming;
   $transfer->{streamed} = 1 if 'defer' eq $mode;
   my $signal = ref $ctrl eq 'HASH' && ref $ctrl->{signal} eq 'CODE' ? $ctrl->{signal} : undef;
   my $held = $transfer;
@@ -363,6 +430,12 @@ sub _receive {
     _cancel_body($response);
     die $err;
   }
+
+  # A sink that can be kept is resumed through, where the plugin is.
+  my $resume = $self->{plugins}{resume};
+  return $resume->{receive}->($self, $RESUME_ENV, $ctx, $response, $transfer, $expect, $out)
+    if $resume && ref $out->{keep} eq 'CODE';
+
   my $ok = eval {
     while (defined(my $chunk = $chunks->())) {
       $out->{write}->($chunk);
@@ -415,6 +488,9 @@ sub _expect {
   if (206 == $status) {
     my $answered = ProjectNameUtilities::content_range($hv->('content-range'));
     unless (ProjectNameUtilities::range_answered($range, $answered)) {
+      die $ctx->make_error('binary_resume_invalid', 'The resume token does not fit this '
+        . 'download: the server answered a range other than the rest of the file.')
+        if $transfer->{resumeFrom};
       die $ctx->make_error('binary_truncated', !defined $range
         ? 'The server answered part of a file where the whole was asked for.'
         : 'The server answered a range other than the one asked for ('
@@ -451,10 +527,12 @@ sub _expect {
   die $ctx->make_error('binary_digest_mismatch', "The server's $digest->{algorithm} digest is not a "
     . 'base64 value.') if $digest && $digest->{invalid};
   my $require = ProjectNameHelpers::is_true($self->{options}{requireDigest});
+  # A resume's partial answer: the plugin asks for a digest of the whole file.
+  my $resuming = 206 == $status && $transfer->{resumeFrom};
   die $ctx->make_error('binary_digest_required', $encoded ? 'The server answered a coded file, '
     . 'whose digest cannot be verified, and this SDK requires one (option requireDigest).'
     : 'The server offered no SHA-256 or SHA-512 digest, and this SDK requires one '
-    . '(option requireDigest).') if !$digest && $require;
+    . '(option requireDigest).') if !$digest && $require && !$resuming;
   $info->{digest} = { algorithm => $named->{algorithm}, verified => Voxgig::Struct::JFALSE(),
     reason => 'coded' } if $encoded && $named && !$named->{invalid};
   if ($digest) {
@@ -470,6 +548,7 @@ sub _expect {
       ? ProjectNameUtilities::numeric_option($self->{options}{maxBytes}, $MAX_BYTES) : undef),
     capname => ($memory ? 'maxBuffer' : 'maxBytes'),
     digest => ($self->{plugins}{digest} ? $digest : undef),
+    coded => ($encoded ? 1 : 0),
   };
 }
 

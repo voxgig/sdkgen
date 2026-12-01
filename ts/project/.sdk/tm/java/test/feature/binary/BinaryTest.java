@@ -261,6 +261,10 @@ public class BinaryTest {
     Map<String, Object> info() throws Exception {
       return (Map<String, Object>) call(this.handle, "info", new Class<?>[] {});
     }
+
+    Map<String, Object> token() throws Exception {
+      return (Map<String, Object>) call(this.handle, "token", new Class<?>[] {});
+    }
   }
 
   static Object call(Object target, String method, Class<?>[] types, Object... args)
@@ -1346,12 +1350,15 @@ public class BinaryTest {
           + BinaryHardening.HARD[1] + " failed");
       System.out.println("binary: transport ran " + BinaryHardening.WIRE[0] + " case(s), "
           + BinaryHardening.WIRE[1] + " failed");
+      System.out.println("binary: resume ran " + BinaryResume.TALLY[0] + " case(s), "
+          + BinaryResume.TALLY[1] + " failed");
     }
     stalled.countDown();
     if (server != null) {
       server.stop(0);
     }
     BinaryHardening.close();
+    BinaryResume.close();
     removeTmpdirs();
   }
 
@@ -1371,6 +1378,19 @@ public class BinaryTest {
   public Stream<DynamicTest> transport() {
     Assumptions.assumeFalse(noSlot(), NO_SLOT);
     return BinaryHardening.counted(BinaryHardening.transport(), BinaryHardening.WIRE);
+  }
+
+  @Test
+  public void thisSdkHasASaveToResume() {
+    Assumptions.assumeFalse(noSlot(), NO_SLOT);
+    assertTrue(!BinaryResume.cases().isEmpty() || slots().get("read").isEmpty() || !has("fs"),
+        "no resume case was built");
+  }
+
+  @TestFactory
+  public Stream<DynamicTest> resume() {
+    Assumptions.assumeFalse(noSlot(), NO_SLOT);
+    return BinaryHardening.counted(BinaryResume.cases(), BinaryResume.TALLY);
   }
 
   @Test

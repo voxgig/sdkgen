@@ -95,6 +95,14 @@ sub info {
   return $feature ? $feature->info($self->{entity}, $self->{slot}) : undef;
 }
 
+# The resume token of this slot's last download kept partial, if any.
+sub token {
+  my ($self) = @_;
+  $self->_known;
+  my $feature = $self->_feature;
+  return $feature ? $feature->token($self->{entity}, $self->{slot}) : undef;
+}
+
 sub _feature {
   my ($self, $what) = @_;
   my $client = $self->{entity}{_client};

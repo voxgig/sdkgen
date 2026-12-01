@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use crate::core::control::{BinaryCtrl, Transfer, TransferInfo};
+use crate::core::control::{BinaryCtrl, ResumeToken, Transfer, TransferInfo};
 use crate::core::error::ProjectNameError;
 use crate::core::helpers::{getp, jo};
 use crate::core::types::{OpWith, ProjectNameEntityBase};
@@ -118,7 +118,23 @@ impl<E: ProjectNameEntityBase + 'static> BinaryHandle<E> {
         let ctrl = ctrl.into();
         let ext = self.feature("save")?;
         let def = self.direction("read")?;
-        self.call(def, "read", |call| ext.save(call, path, &opts, ctrl.clone()))?;
+        self.call(def, "read", |call| ext.save(call, path, None, &opts, ctrl.clone()))?;
+        Ok(self.entity.clone())
+    }
+
+    // A save that continues the partial a token names, from its offset;
+    // resolves to the entity.
+    pub fn save_resume(
+        &self,
+        path: &str,
+        token: &ResumeToken,
+        opts: Value,
+        ctrl: impl Into<BinaryCtrl>,
+    ) -> Result<Rc<E>, ProjectNameError> {
+        let ctrl = ctrl.into();
+        let ext = self.feature("save")?;
+        let def = self.direction("read")?;
+        self.call(def, "read", |call| ext.save(call, path, Some(token), &opts, ctrl.clone()))?;
         Ok(self.entity.clone())
     }
 
@@ -134,7 +150,13 @@ impl<E: ProjectNameEntityBase + 'static> BinaryHandle<E> {
     // What the server said of the last completed transfer of this slot.
     pub fn info(&self) -> Result<Option<TransferInfo>, ProjectNameError> {
         self.known()?;
-        Ok(self.entity.binary_info().and_then(|infos| infos.borrow().get(&self.slot).cloned()))
+        Ok(self.entity.binary_info().and_then(|infos| infos.borrow().infos.get(&self.slot).cloned()))
+    }
+
+    // The resume token of this slot's last kept partial, if any.
+    pub fn token(&self) -> Result<Option<ResumeToken>, ProjectNameError> {
+        self.known()?;
+        Ok(self.entity.binary_info().and_then(|infos| infos.borrow().tokens.get(&self.slot).cloned()))
     }
 
     fn known(&self) -> Result<&'static BinarySlot, ProjectNameError> {
@@ -174,9 +196,11 @@ impl<E: ProjectNameEntityBase + 'static> BinaryHandle<E> {
         then: impl FnOnce(&BinaryCall) -> Result<T, ProjectNameError>,
     ) -> Result<T, ProjectNameError> {
         let run = |select: Value, ctrl: Value, opwith: OpWith| self.run(def, way, select, ctrl, opwith);
+        let matched = || crate::utility::binary::match_text(&self.entity.matchv(None));
         let call = BinaryCall {
             infos: self.entity.binary_info().unwrap_or_default(),
             entity_name: self.entity.get_name(),
+            matched: &matched,
             slot: self.slot.clone(),
             direction: way,
             select: self.select(def),

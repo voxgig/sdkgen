@@ -526,6 +526,94 @@ class FeatureTest extends TestCase
         $this->assertFalse(isset($h->client->_netsim));
     }
 
+    // The body faults of netsim and of the test feature's net block, one
+    // implementation behind both: each fetcher is driven on its own answers.
+    private static function bodyFaultFetchers(array $net, int $status = 200, mixed $body = 'split'): array
+    {
+        $inner = function (ProjectNameContext $_c, string $_u, array $_d) use ($status, $body): array {
+            $res = FtHarness::response($status);
+            $res['body'] = null;
+            $res['stream'] = 'split' === $body ? ['abcde', 'fghij'] : $body;
+            return [$res, null];
+        };
+        $out = [];
+        if (FtHarness::hasFeature('netsim')) {
+            $h = new FtHarness([['name' => 'netsim', 'options' => $net]], $inner);
+            $out[] = ['netsim', $h->rootctx, $h->utility->fetcher];
+        }
+        $out[] = ['test', (new FtHarness([]))->rootctx, (new ProjectNameTestFeature())->makeNetsim($net, $inner)];
+        return $out;
+    }
+
+    private const MOVING = ['transfer' => ['slot' => '', 'direction' => 'read']];
+
+    private static function drained(?array $res): array
+    {
+        $got = '';
+        try {
+            foreach ($res['stream'] ?? [] as $chunk) {
+                $got .= $chunk;
+            }
+        } catch (ProjectNameError $err) {
+            return [$got, $err->sdk_code];
+        }
+        return [$got, null];
+    }
+
+    public function test_netsim_body_cut_fails_the_body_once_after_its_bytes(): void
+    {
+        foreach (self::bodyFaultFetchers(['body' => ['cut' => ['after' => 4, 'times' => 1]]]) as [$name, $ctx, $f]) {
+            [$res] = $f($ctx, 'u', self::MOVING);
+            $this->assertSame(200, $res['status'], $name);
+            $this->assertSame(['abcd', 'netsim_cut'], self::drained($res), $name);
+            $this->assertSame(['abcdefghij', null], self::drained($f($ctx, 'u', self::MOVING)[0]), $name);
+        }
+    }
+
+    public function test_netsim_body_corrupt_flips_its_byte_times_answers(): void
+    {
+        $flipped = 'abcdef' . chr(ord('g') ^ 0xff) . 'hij';
+        foreach (self::bodyFaultFetchers(['body' => ['corrupt' => ['at' => 6, 'times' => 2]]]) as [$name, $ctx, $f]) {
+            $this->assertSame([$flipped, null], self::drained($f($ctx, 'u', self::MOVING)[0]), $name);
+            $this->assertSame([$flipped, null], self::drained($f($ctx, 'u', self::MOVING)[0]), $name);
+            $this->assertSame(['abcdefghij', null], self::drained($f($ctx, 'u', self::MOVING)[0]), $name);
+        }
+    }
+
+    public function test_netsim_body_stall_waits_through_the_injected_sleep(): void
+    {
+        $slept = [];
+        $net = ['sleep' => function (mixed $ms) use (&$slept): void { $slept[] = $ms; },
+            'body' => ['stall' => ['after' => 3, 'ms' => 250]]];
+        foreach (self::bodyFaultFetchers($net) as [$name, $ctx, $f]) {
+            $slept = [];
+            $this->assertSame(['abcdefghij', null], self::drained($f($ctx, 'u', self::MOVING)[0]), $name);
+            $this->assertSame([250], $slept, $name);
+        }
+    }
+
+    public function test_netsim_body_fault_leaves_an_error_and_an_empty_answer_untouched(): void
+    {
+        $net = ['body' => ['cut' => ['after' => 1]]];
+        foreach (self::bodyFaultFetchers($net, 404) as [$name, $ctx, $f]) {
+            $this->assertSame(['abcdefghij', null], self::drained($f($ctx, 'u', self::MOVING)[0]), $name);
+        }
+        foreach (self::bodyFaultFetchers($net, 200, null) as [$name, $ctx, $f]) {
+            [$res] = $f($ctx, 'u', self::MOVING);
+            $this->assertNull($res['stream'], $name);
+            $this->assertNull($res['body'], $name);
+        }
+    }
+
+    public function test_netsim_body_fault_touches_only_a_transfer_counted_fail_closed(): void
+    {
+        foreach (self::bodyFaultFetchers(['body' => ['cut' => ['after' => 2, 'times' => -1]]]) as [$name, $ctx, $f]) {
+            $this->assertSame(['abcdefghij', null], self::drained($f($ctx, 'u', [])[0]), $name);
+            $this->assertSame(['ab', 'netsim_cut'], self::drained($f($ctx, 'u', self::MOVING)[0]), $name);
+            $this->assertSame(['abcdefghij', null], self::drained($f($ctx, 'u', self::MOVING)[0]), $name);
+        }
+    }
+
 
     // --- retry ------------------------------------------------------------
 

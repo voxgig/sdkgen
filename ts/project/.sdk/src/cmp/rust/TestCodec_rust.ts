@@ -125,6 +125,12 @@ impl Handle for H${cls} {
     fn info_checked(&self) -> R<Option<TransferInfo>> {
         ${bin}.info()
     }
+    fn save_resume(&self, path: &str, token: &ResumeToken, opts: Value, ctrl: BinaryCtrl) -> R<bool> {
+        ${bin}.save_resume(path, token, opts, ctrl).map(|got| Rc::ptr_eq(&got, &self.0))
+    }
+    fn token(&self) -> R<Option<ResumeToken>> {
+        ${bin}.token()
+    }
 }
 `
   })
@@ -138,7 +144,7 @@ impl Handle for H${cls} {
 use std::rc::Rc;
 
 use ${rustcrate}::{BinarySource, Entity, OpWith, ${Name}EntityBase, ${Name}Error, ${Name}SDK, Value};
-use ${rustcrate}::core::control::{BinaryCtrl, TransferInfo};
+use ${rustcrate}::core::control::{BinaryCtrl, ResumeToken, TransferInfo};
 use ${rustcrate}::utility::binary::{BinaryReadStream, Sink};
 
 type R<T> = Result<T, ${Name}Error>;
@@ -154,6 +160,9 @@ pub trait Handle {
     fn info(&self) -> Option<TransferInfo>;
     // info() as it answers: an unknown slot is refused.
     fn info_checked(&self) -> R<Option<TransferInfo>>;
+    fn save_resume(&self, path: &str, token: &ResumeToken, opts: Value, ctrl: BinaryCtrl) -> R<bool>;
+    // The slot's last kept partial's token; an unknown slot is refused.
+    fn token(&self) -> R<Option<ResumeToken>>;
 }
 
 pub type OpFn = Box<dyn Fn(&str, Value, Value, OpWith) -> Result<Value, ${Name}Error>>;

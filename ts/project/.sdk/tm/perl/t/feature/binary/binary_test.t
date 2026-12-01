@@ -287,9 +287,16 @@ sub answer {
     if 'nodigest' ne $fault && 'sha512' ne $fault;
   $h{'content-digest'} = sha('sha-512', $file) if 'sha512' eq $fault;
 
-  # A body declared whole, cut after a part of it, the connection closed.
+  # A body declared whole, cut after a part of it, the connection closed; the
+  # rest asked again is answered whole.
   if ('early' eq $fault) {
     my $big = $file x 16;
+    $h{'repr-digest'} = sha('sha-256', $big);
+    if (($headers{range} // '') =~ /\Abytes=(\d+)-\d*\z/) {
+      my $part = substr($big, $1);
+      return $send->(206, { %h, 'content-range' => "bytes $1-" . (length($big) - 1) . '/'
+        . length($big), 'content-length' => length $part }, $part);
+    }
     $send->(200, { %h, 'content-length' => length $big }, substr($big, 0, 200000));
     return;
   }
@@ -1615,6 +1622,274 @@ sub hardening_cases {
     });
   }
 
+  if ($read && has('fs') && has('resume')) {
+    my $RSIZE = 20000;
+    my $FULL = pack('C*', map { ($_ * 11 + 17) & 255 } 0 .. $RSIZE - 1);
+    # A 200 of the whole file whose body breaks after `$at` bytes.
+    my $cut = sub {
+      my ($at, %over) = @_;
+      my $sent = 0;
+      return reply(200, $typed->(etag => '"k1"', 'content-length' => $RSIZE, %over), sub {
+        die "cut\n" if $sent;
+        $sent = 1;
+        return substr($FULL, 0, $at);
+      });
+    };
+    # A 206 for the rest of the file from `$first`, each header overridable,
+    # or left out when given as undef.
+    my $rest = sub {
+      my ($first, $over, $body) = @_;
+      my $headers = $typed->(etag => '"k1"', 'content-range' => "bytes $first-" . ($RSIZE - 1)
+        . "/$RSIZE", 'content-length' => $RSIZE - $first);
+      for my $name (keys %{ $over || {} }) {
+        if (defined $over->{$name}) { $headers->{$name} = $over->{$name} }
+        else { delete $headers->{$name} }
+      }
+      return reply(206, $headers, $body // substr($FULL, $first));
+    };
+    # A save broken at `$at` bytes that kept its partial.
+    my $kept = sub {
+      my ($at) = @_;
+      my $dir = tmpdir();
+      my $file = "$dir/k.bin";
+      my (undef, $fetch) = scripted(sub { $cut->($at // 5000) });
+      my (undef, $h) = handle(via($fetch, { attempts => 1 }), $read);
+      my $err = refused(sub { $h->save($file, { keepPartial => $JTRUE }) });
+      my $token = $h->token;
+      my $part = "$dir/" . ($token ? $token->{part} : '');
+      return { dir => $dir, file => $file, err => $err, token => $token, part => $part, h => $h,
+        bytes => sub { slurp($part) } };
+    };
+
+    $add->('H24: a token resume takes a 206 only as its continuation; the partial is left as it was', sub {
+      my $k = $kept->();
+      is(code_of($k->{err}), 'binary_truncated', 'the first save broke');
+      my $before = $k->{bytes}->();
+      my @others = (
+        ['no etag', sub { $rest->(5000, { etag => undef }) }],
+        ['a weak etag', sub { $rest->(5000, { etag => 'W/"k1"' }) }],
+        ['another etag', sub { $rest->(5000, { etag => '"k2"' }) }],
+        ['another first byte', sub { $rest->(4000) }],
+        ['another total', sub { $rest->(5000, { 'content-range' => 'bytes 5000-19999/30000' }) }],
+        ['no total', sub { $rest->(5000, { 'content-range' => 'bytes 5000-19999/*' }) }],
+      );
+      for my $other (@others) {
+        my ($name, $reply) = @$other;
+        my (undef, $fetch) = scripted($reply);
+        my $err = refused(sub { (handle(via($fetch), $read))[1]->save($k->{file},
+          { resume => $k->{token} }) });
+        is(code_of($err), 'binary_resume_invalid', $name);
+        ok($k->{bytes}->() eq $before, "$name: the partial as it was");
+        ok(!-e $k->{file}, "$name: no destination");
+      }
+      my (undef, $whole) = scripted(sub { reply(200, $typed->(etag => '"k2"',
+        'content-length' => $RSIZE), $FULL) });
+      is(code_of(refused(sub { (handle(via($whole, { restart => $JFALSE }), $read))[1]->save(
+        $k->{file}, { resume => $k->{token} }) })), 'binary_changed', 'a changed whole file');
+      ok($k->{bytes}->() eq $before, 'the partial as it was');
+      my $elsewhere = { %{ $k->{token} }, match => { %{ $k->{token}{match} }, other => 'p2' } };
+      my ($none, $nfetch) = scripted(sub { $rest->(5000) });
+      is(code_of(refused(sub { (handle(via($nfetch), $read))[1]->save($k->{file},
+        { resume => $elsewhere }) })), 'binary_resume_invalid', 'another record');
+      is(scalar @$none, 0, 'no request');
+      my (undef, $t) = scripted(sub { $rest->(5000,
+        { 'content-digest' => sha('sha-256', substr($FULL, 5000)) }) });
+      my (undef, $h) = handle(via($t), $read);
+      $h->save($k->{file}, { resume => $k->{token} });
+      ok(slurp($k->{file}) eq $FULL, 'saved whole');
+      ok(!(($h->info // {})->{digest} // {})->{verified}, 'a digest of the part verified nothing');
+      is_deeply(partials($k->{dir}), [], 'no partial');
+    });
+
+    $add->('H24: a continuation that sends more than it declared, or starts elsewhere, is final', sub {
+      my $k = $kept->();
+      my ($more, $mfetch) = scripted(sub { $rest->(5000, {}, substr($FULL, 5000) . ("\0" x 100)) });
+      is(code_of(refused(sub { (handle(via($mfetch), $read))[1]->save($k->{file},
+        { resume => $k->{token} }) })), 'binary_truncated', 'more than declared');
+      is(scalar @$more, 1, 'one request');
+      ok(!-e $k->{file}, 'no destination');
+      my $dir = tmpdir();
+      my ($calls, $fetch) = scripted(sub { 1 == $_[2] ? $cut->(5000) : $rest->(6000) });
+      is(code_of(refused(sub { (handle(via($fetch), $read))[1]->save("$dir/g.bin") })),
+        'binary_truncated', 'another first byte');
+      is(scalar @$calls, 2, 'two requests');
+      is_deeply(listing($dir), [], 'nothing left');
+    });
+
+    $add->('H40: a continuation is checked as the first answer is: its media type and its coding', sub {
+      for my $wrong (['another media type', { 'content-type' => 'text/html' }],
+        ['a coded answer', { 'content-encoding' => 'gzip' }]) {
+        my ($name, $over) = @$wrong;
+        my $dir = tmpdir();
+        my ($calls, $fetch) = scripted(sub { 1 == $_[2] ? $cut->(5000) : $rest->(5000, $over) });
+        my $err = refused(sub { (handle(via($fetch), $read))[1]->save("$dir/g.bin",
+          { keepPartial => $JTRUE }) });
+        is(code_of($err), 'binary_type_unexpected', $name);
+        is(scalar @$calls, 2, "$name: two requests");
+        ok(!-e "$dir/g.bin", "$name: no destination");
+        ok(ref $err->{resume} && slurp("$dir/" . $err->{resume}{part}) eq substr($FULL, 0, 5000),
+          "$name: the continuation was not written");
+
+        my $bare = tmpdir();
+        my (undef, $t) = scripted(sub { 1 == $_[2] ? $cut->(5000) : $rest->(5000, $over) });
+        is(code_of(refused(sub { (handle(via($t), $read))[1]->save("$bare/g.bin") })),
+          'binary_type_unexpected', "$name: without keepPartial");
+        is_deeply(listing($bare), [], "$name: nothing left");
+
+        my $k = $kept->();
+        my $before = $k->{bytes}->();
+        my (undef, $u) = scripted(sub { $rest->(5000, $over) });
+        is(code_of(refused(sub { (handle(via($u), $read))[1]->save($k->{file},
+          { resume => $k->{token} }) })), 'binary_type_unexpected', "$name: from a token");
+        ok($k->{bytes}->() eq $before, "$name: the partial as it was");
+        ok(!-e $k->{file}, "$name: no destination");
+      }
+    });
+
+    if (has('digest')) {
+      $add->('H41: a digest on a resumed download is verified, or it does not count', sub {
+        my $part = sub { sha($_[0], substr($FULL, 5000)) };
+        my $wrong = sha('sha-256', 'another file');
+        my $resumed = sub {
+          my ($over, $opts) = @_;
+          my $k = $kept->();
+          my $before = $k->{bytes}->();
+          my (undef, $fetch) = scripted(sub { $rest->(5000, $over) });
+          my (undef, $h) = handle(via($fetch, $opts), $read);
+          my $ok = eval { $h->save($k->{file}, { resume => $k->{token} }); 1 };
+          return { k => $k, h => $h, err => ($ok ? undef : $@), before => $before };
+        };
+
+        my $r = $resumed->({ 'content-digest' => $wrong });
+        is(code_of($r->{err}), 'binary_digest_mismatch', 'a wrong digest of the part');
+        ok(!-e $r->{k}{file}, 'no destination');
+
+        $r = $resumed->({ 'content-digest' => $part->('sha-256') }, { requireDigest => $JTRUE });
+        is(code_of($r->{err}), 'binary_digest_required', 'a digest of the part stood for the file');
+        ok(!-e $r->{k}{file}, 'no destination');
+        ok($r->{k}{bytes}->() eq $r->{before}, 'the partial as it was');
+
+        $r = $resumed->({ 'content-digest' => $part->('sha-256') });
+        ok(!defined $r->{err}, 'saved');
+        ok(!(($r->{h}->info // {})->{digest} // {})->{verified}, 'a digest of the part verified the file');
+
+        for my $alg ('sha-256', 'sha-512') {
+          $r = $resumed->({ 'repr-digest' => sha($alg, $FULL) }, { requireDigest => $JTRUE });
+          ok(!defined $r->{err}, "$alg: saved");
+          ok(slurp($r->{k}{file}) eq $FULL, "$alg: whole");
+          is_deeply($r->{h}->info->{digest}, { algorithm => $alg, verified => $JTRUE }, "$alg: verified");
+        }
+
+        $r = $resumed->({ 'repr-digest' => $wrong });
+        is(code_of($r->{err}), 'binary_digest_mismatch', 'a wrong digest of the file');
+        ok(!-e $r->{k}{file}, 'no destination');
+
+        my $dir = tmpdir();
+        my (undef, $s) = scripted(sub { 1 == $_[2] ? $cut->(5000)
+          : $rest->(5000, { 'content-digest' => $wrong }) });
+        is(code_of(refused(sub { (handle(via($s), $read))[1]->save("$dir/g.bin") })),
+          'binary_digest_mismatch', "a continuation's wrong digest");
+        is_deeply(listing($dir), [], 'nothing left');
+        my (undef, $t) = scripted(sub { 1 == $_[2] ? $cut->(5000, 'repr-digest' => sha('sha-256', $FULL))
+          : $rest->(5000, { 'content-digest' => $part->('sha-256') }) });
+        my (undef, $h) = handle(via($t), $read);
+        $h->save("$dir/g.bin");
+        ok(slurp("$dir/g.bin") eq $FULL, 'whole');
+        ok($h->info->{digest}{verified}, 'the whole file verified');
+      });
+    }
+
+    $add->('H25: a kept partial that is a link, has another name, or other content is refused', sub {
+      my $k = $kept->();
+      ok(defined $k->{token}{sha256}, 'the token binds its content');
+      my $before = $k->{bytes}->();
+      my $victim = tmpdir() . '/victim.bin';
+      my $resume = sub {
+        my ($file, $token) = @_;
+        my ($calls, $fetch) = scripted(sub { $rest->(5000) });
+        my $err = refused(sub { (handle(via($fetch), $read))[1]->save($file // $k->{file},
+          { resume => $token // $k->{token} }) });
+        is(scalar @$calls, 0, 'no request');
+        return code_of($err);
+      };
+
+      spew($victim, $before);
+      rename($k->{part}, "$k->{part}.away") or die "rename: $!";
+      if (symlink($victim, $k->{part})) {
+        is($resume->(), 'binary_resume_invalid', 'a link');
+        ok(slurp($victim) eq $before, 'the victim as it was');
+        unlink($k->{part});
+      }
+      else {
+        note('H25: this platform makes no symbolic link');
+      }
+      rename("$k->{part}.away", $k->{part}) or die "rename: $!";
+
+      if (link($k->{part}, "$victim.hard")) {
+        is($resume->(), 'binary_resume_invalid', 'a second link');
+        unlink("$victim.hard");
+      }
+      else {
+        note('H25: this platform makes no hard link');
+      }
+
+      my $other = $before;
+      substr($other, 100, 1) = chr(ord(substr($other, 100, 1)) ^ 0xff);
+      spew($k->{part}, $other);
+      is($resume->(), 'binary_resume_invalid', 'other content');
+      ok($k->{bytes}->() eq $other, 'the partial as it was');
+      spew($k->{part}, $before);
+
+      is($resume->("$k->{dir}/z.bin"), 'binary_resume_invalid', 'another destination');
+      is($resume->("$k->{dir}/k"), 'binary_resume_invalid', 'a destination it prefixes');
+      is($resume->(undef, { %{ $k->{token} }, sha256 => undef }), 'binary_resume_invalid', 'no hash');
+      ok($k->{bytes}->() eq $before, 'the partial as it was');
+      ok(!-e $k->{file}, 'no destination');
+    });
+
+    $add->('H25: a partial swapped for a link while it is written is never moved into place', sub {
+      my $k = $kept->();
+      my $victim = tmpdir() . '/victim.bin';
+      spew($victim, 'VICTIM');
+      unless (symlink($victim, "$k->{dir}/probe")) {
+        note('H25: this platform makes no symbolic link');
+        return;
+      }
+      unlink("$k->{dir}/probe");
+      my $swapped = 0;
+      my (undef, $fetch) = scripted(sub { $rest->(5000) });
+      my $err = refused(sub { (handle(via($fetch), $read))[1]->save($k->{file},
+        { resume => $k->{token} }, { progress => sub {
+          return if $swapped;
+          $swapped = 1;
+          rename($k->{part}, "$k->{part}.away");
+          symlink($victim, $k->{part});
+        } }) });
+      ok($swapped, 'progress was reported');
+      is(code_of($err), 'binary_resume_invalid', 'refused');
+      is(slurp($victim), 'VICTIM', 'the victim as it was');
+      ok(!-e $k->{file}, 'no destination');
+    });
+
+    $add->("H26: a failed save's token is on its error, and a later save of the slot keeps it", sub {
+      my $dir = tmpdir();
+      my (undef, $fetch) = scripted(sub { my (undef, $def, $n) = @_;
+        1 == $n ? $cut->(7000) : defined $def->{headers}{range} ? $rest->(7000)
+          : reply(200, $typed->(etag => '"k1"'), $FULL) });
+      my (undef, $h) = handle(via($fetch, { attempts => 1 }), $read);
+      my $err = refused(sub { $h->save("$dir/a.bin", { keepPartial => $JTRUE }) });
+      is(ref $err->{resume} ? $err->{resume}{offset} : undef, 7000, 'the token on the error');
+      ok(-1 == index(text_of($err), $dir), 'the error names no path');
+      is_deeply($h->token, $err->{resume}, 'the same token');
+      $h->save("$dir/b.bin");
+      is_deeply($h->token, $err->{resume}, 'kept by another save');
+      $h->save("$dir/a.bin", { resume => $err->{resume} });
+      ok(slurp("$dir/a.bin") eq $FULL, 'resumed whole');
+      ok(!defined $h->token, 'the token is gone');
+      is_deeply(listing($dir), ['a.bin', 'b.bin'], 'nothing else');
+    });
+  }
+
   if ($write) {
     my $drained = sub { scripted(sub { json_reply() }, 1) };
 
@@ -1813,6 +2088,21 @@ sub transport_cases {
       });
     }
 
+    if (has('fs') && has('resume')) {
+      $add->('H23: a body closed early is asked again from where it stopped, and completes', sub {
+        set_fault('early');
+        my $dir = tmpdir();
+        (handle(client($BASE), $read))[1]->save("$dir/resumed.bin");
+        my @asked = map { $_->{headers}{range} // '' } @{ arrivals() };
+        is(scalar @asked, 2, 'two requests: ' . join(',', @asked));
+        is($asked[0], '', 'the first asks the whole');
+        my ($from) = ($asked[1] // '') =~ /\Abytes=(\d+)-/;
+        ok(defined $from && 0 < $from && $from <= 200000, "from where it stopped: $asked[1]");
+        my $whole = file_for(url_of($read->{point})) x 16;
+        is(sha('sha-256', slurp("$dir/resumed.bin")), sha('sha-256', $whole), 'the whole file');
+      });
+    }
+
     $add->('H28: a suffix range is answered whole, or refused', sub {
       my (undef, $short) = scripted(sub { reply(206, $typed->('content-range' => 'bytes 998-999/1000',
         'content-length' => 2), substr($FILE, 0, 2)) });
@@ -1843,6 +2133,24 @@ sub transport_cases {
         my $late = 0;
         while (defined(my $c = $unread->read)) { $late += length $c }
         is($late, $SIZE, 'a stream left unread');
+      });
+    }
+
+    if (Voxgig::Struct::ismap($CONFIG->{feature}) && defined $CONFIG->{feature}{netsim}) {
+      $add->('H38: a simulated body fault touches a transfer and nothing else', sub {
+        my $json = '{"id":"p1","pad":"' . ('z' x 40) . '"}';
+        my (undef, $fetch) = scripted(sub { $_[0] =~ m{/plain}
+          ? +{ %{ json_reply($json) }, json => sub { JSON::PP->new->decode($json) } }
+          : reply(200, $typed->(), $FILE) });
+        my $sdk = ProjectNameSDK->new({ base => 'http://api.test', system => { fetch => $fetch },
+          feature => { binary => { active => $JTRUE }, netsim => { active => $JTRUE,
+            body => { cut => { after => 10 }, corrupt => { at => 2 } } } } });
+        my $plain = $sdk->direct({ path => '/plain' });
+        ok($plain->{ok}, 'the plain call resolved');
+        is_deeply($plain->{data}, { id => 'p1', pad => 'z' x 40 }, 'its data whole');
+        is(code_of(refused(sub { (handle($sdk, $read))[1]->bytes })), 'binary_truncated',
+          'the transfer took the fault');
+        is((handle($sdk, $read))[1]->bytes, $FILE, 'the next transfer whole');
       });
     }
 
@@ -1933,6 +2241,314 @@ for my $block (['hardening', \&hardening_cases], ['transport', \&transport_cases
     $bfailed++ unless $ok;
   }
   note("binary: $name ran $bran case(s), $bfailed failed");
+}
+
+
+# A broken save() asked again from where it stopped: a listener of its own
+# that cuts each answer where the case says, honours Range and If-Range, and
+# changes or misstates the file on request.
+my $RCTL = File::Temp::tempdir(CLEANUP => 1);
+my %RVERSION;
+
+sub rversion {
+  my ($v) = @_;
+  return $RVERSION{$v} //= pack('C*', map { ($_ * 7 + $v * 31) & 255 } 0 .. $SIZE - 1);
+}
+
+sub rplan {
+  my (%plan) = @_;
+  spew("$RCTL/plan", JSON::PP->new->encode({ cuts => [], weak => 0, norange => 0, lie => 0,
+    retagAfter => undef, %plan }));
+  spew("$RCTL/gets", '');
+  return;
+}
+
+sub rgets {
+  my $text = slurp("$RCTL/gets");
+  return [ map { JSON::PP->new->decode($_) } grep { length } split /\n/, $text ];
+}
+
+sub ranswer {
+  my ($conn, $media) = @_;
+  my $head = '';
+  while ($head !~ /\r\n\r\n/) {
+    my $n = sysread($conn, my $buf, 1);
+    return unless $n;
+    $head .= $buf;
+  }
+  my (undef, @lines) = split /\r\n/, $head;
+  my %headers = map { my ($k, $v) = split /:\s*/, $_, 2; (lc $k => $v) } grep { length } @lines;
+  my $plan = JSON::PP->new->decode(slurp("$RCTL/plan"));
+  open(my $log, '>>:raw', "$RCTL/gets") or die "gets: $!";
+  flock($log, 2);
+  my $count = 1 + scalar(@{ rgets() });
+  print {$log} JSON::PP->new->canonical->encode(\%headers) . "\n";
+  close $log;
+
+  my $version = defined $plan->{retagAfter} && $plan->{retagAfter} < $count ? 2 : 1;
+  my $body = rversion($version);
+  my $tag = ($plan->{weak} ? 'W/' : '') . "\"r$version\"";
+  my %h = ('content-type' => $media, etag => $tag, 'accept-ranges' => 'bytes',
+    'repr-digest' => sha('sha-256', $body));
+  my $status = 200;
+  my $part = $body;
+  my ($start, $end) = ($headers{range} // '') =~ /\Abytes=(\d+)-(\d*)\z/;
+  my $if_range = $headers{'if-range'};
+  my $honour = defined $start && !$plan->{norange} && (!defined $if_range || $if_range eq $tag);
+  if ($honour || ($plan->{lie} && defined $start)) {
+    $end = $SIZE - 1 if '' eq $end;
+    $part = substr($body, $start, $end - $start + 1);
+    $status = 206;
+    $h{'content-range'} = "bytes $start-$end/$SIZE";
+  }
+  $h{'content-length'} = length $part;
+  my $cut = $plan->{cuts}[ $count - 1 ];
+  print {$conn} "HTTP/1.1 $status X\r\n" . join('', map { "$_: $h{$_}\r\n" } sort keys %h)
+    . "Connection: close\r\n\r\n" . (defined $cut ? substr($part, 0, $cut) : $part);
+  if (defined $cut) {
+    $conn->flush;
+    Time::HiRes::sleep(0.02);
+  }
+  return;
+}
+
+sub rlisten {
+  my ($media) = @_;
+  my $listen = IO::Socket::INET->new(LocalAddr => '127.0.0.1', LocalPort => 0,
+    Listen => 16, Proto => 'tcp', ReuseAddr => 1) or die "listen: $!";
+  my $port = $listen->sockport;
+  my $pid = fork();
+  die "fork: $!" unless defined $pid;
+  if (0 == $pid) {
+    local $SIG{CHLD} = 'IGNORE';
+    while (my $conn = $listen->accept) {
+      my $child = fork();
+      if (defined $child && 0 == $child) {
+        local $SIG{PIPE} = 'IGNORE';
+        alarm 20;
+        eval { ranswer($conn, $media) };
+        close $conn;
+        POSIX::_exit(0);
+      }
+      close $conn;
+    }
+    POSIX::_exit(0);
+  }
+  close $listen;
+  return ($pid, "http://127.0.0.1:$port");
+}
+
+sub resume_cases {
+  my ($base) = @_;
+  my @out;
+  my $add = sub { push @out, { name => $_[0], run => $_[1] } };
+  my $read = $FOUND->{read}[0];
+  return () unless $read && has('fs');
+
+  unless (has('resume')) {
+    $add->('without the resume plugin a cut save fails once, and a token is refused', sub {
+      rplan(cuts => [1000]);
+      my $dir = tmpdir();
+      my (undef, $h) = handle(client($base), $read);
+      refused(sub { $h->save("$dir/r.bin", { keepPartial => $JTRUE }) });
+      is(scalar @{ rgets() }, 1, 'one request');
+      is_deeply(listing($dir), [], 'nothing left');
+      my $err = refused(sub { $h->save("$dir/r.bin", { resume => { 'binary$' => 'resume' } }) });
+      is(code_of($err), 'binary_feature_inactive', 'inactive');
+      like("$err", qr/resume plugin/, 'names the plugin');
+    });
+    return @out;
+  }
+
+  $add->('a cut body is asked again from where it stopped, If-Range on its validator', sub {
+    rplan(cuts => [1000]);
+    my $dir = tmpdir();
+    my (undef, $h) = handle(client($base), $read);
+    my @seen;
+    $h->save("$dir/r.bin", undef, { progress => sub { push @seen, $_[0] } });
+    ok(slurp("$dir/r.bin") eq rversion(1), 'the file is version 1');
+    my $gets = rgets();
+    is(scalar @$gets, 2, 'two requests');
+    is($gets->[1]{range}, 'bytes=1000-' . ($SIZE - 1), 'the rest asked');
+    is($gets->[1]{'if-range'}, '"r1"', 'on its validator');
+    is($seen[-1]{count}, $SIZE, 'count');
+    is($seen[-1]{attempt}, 2, 'attempt');
+    ok(!$seen[-1]{restarted}, 'not restarted');
+    is_deeply(partials($dir), [], 'no partial');
+  });
+
+  $add->('three cuts at different offsets still make one whole file', sub {
+    rplan(cuts => [500, 20000, 9000]);
+    my $dir = tmpdir();
+    (handle(client($base), $read))[1]->save("$dir/r.bin");
+    ok(slurp("$dir/r.bin") eq rversion(1), 'the file is version 1');
+    my $gets = rgets();
+    is(scalar @$gets, 4, 'four requests');
+    is_deeply([ map { $_->{range} } @$gets[1 .. 3] ],
+      ['bytes=500-69999', 'bytes=20500-69999', 'bytes=29500-69999'], 'each from where it stopped');
+  });
+
+  $add->('a server that ignores the range restarts the file from zero, and says so', sub {
+    rplan(cuts => [4000], norange => 1);
+    my $dir = tmpdir();
+    my @seen;
+    (handle(client($base), $read))[1]->save("$dir/r.bin", undef,
+      { progress => sub { push @seen, $_[0] } });
+    ok(slurp("$dir/r.bin") eq rversion(1), 'the file is version 1, not doubled');
+    ok($seen[-1]{restarted}, 'restarted');
+  });
+
+  $add->('a file that changes between attempts is never joined: it restarts whole', sub {
+    rplan(cuts => [30000], retagAfter => 1);
+    my $dir = tmpdir();
+    (handle(client($base), $read))[1]->save("$dir/r.bin");
+    ok(slurp("$dir/r.bin") eq rversion(2), 'the file is version 2');
+    is(rgets()->[1]{'if-range'}, '"r1"', 'asked on the first validator');
+  });
+
+  $add->('with restart: false a changed file fails binary_changed, and leaves nothing', sub {
+    rplan(cuts => [30000], retagAfter => 1);
+    my $dir = tmpdir();
+    my (undef, $h) = handle(client($base, { restart => $JFALSE }), $read);
+    is(code_of(refused(sub { $h->save("$dir/r.bin") })), 'binary_changed', 'changed');
+    is_deeply(listing($dir), [], 'nothing left');
+  });
+
+  $add->('a server that answers a resume with another version is refused', sub {
+    rplan(cuts => [30000], retagAfter => 1, lie => 1);
+    my $dir = tmpdir();
+    is(code_of(refused(sub { (handle(client($base), $read))[1]->save("$dir/r.bin") })),
+      'binary_truncated', 'refused');
+    is_deeply(listing($dir), [], 'nothing left');
+  });
+
+  $add->('a weak validator means no resume: one request, and the failure is final', sub {
+    rplan(cuts => [1000], weak => 1);
+    my $dir = tmpdir();
+    my (undef, $h) = handle(client($base), $read);
+    refused(sub { $h->save("$dir/r.bin", { keepPartial => $JTRUE }) });
+    is(scalar @{ rgets() }, 1, 'one request');
+    is_deeply(listing($dir), [], 'nothing left');
+    ok(!defined $h->token, 'no token');
+  });
+
+  $add->('the attempts option bounds the loop', sub {
+    rplan(cuts => [100, 100, 100, 100]);
+    my $dir = tmpdir();
+    refused(sub { (handle(client($base, { attempts => 3 }), $read))[1]->save("$dir/r.bin") });
+    is(scalar @{ rgets() }, 3, 'three requests');
+    is_deeply(listing($dir), [], 'nothing left');
+  });
+
+  if (has('digest')) {
+    $add->('the digest is verified over the whole resumed file', sub {
+      rplan(cuts => [33333]);
+      my $dir = tmpdir();
+      my (undef, $h) = handle(client($base), $read);
+      $h->save("$dir/r.bin");
+      is_deeply($h->info->{digest}, { algorithm => 'sha-256', verified => $JTRUE }, 'verified');
+    });
+  }
+
+  $add->('a kept partial resumes in another client from its token', sub {
+    rplan(cuts => [5000]);
+    my $dir = tmpdir();
+    my $file = "$dir/r.bin";
+    my (undef, $first) = handle(client($base, { attempts => 1 }), $read);
+    refused(sub { $first->save($file, { keepPartial => $JTRUE }) });
+    my $token = $first->token;
+    is($token->{offset}, 5000, 'offset');
+    is($token->{size}, $SIZE, 'size');
+    is($token->{etag}, '"r1"', 'etag');
+    ok(-1 == index($JSONX->encode($token), $dir), 'the token names no path');
+    is(scalar @{ partials($dir) }, 1, 'one partial');
+
+    my (undef, $other) = handle(client($base), $read);
+    for my $bad ({ %$token, slot => 'other' }, { %$token, offset => 4000 },
+      { %$token, etag => 'W/"r1"' }, { %$token, part => '../x.part' }) {
+      is(code_of(refused(sub { $other->save($file, { resume => $bad }) })), 'binary_resume_invalid',
+        'refused');
+    }
+    is(scalar @{ rgets() }, 1, 'no request for a token that does not fit');
+    $other->save($file, { resume => $token });
+    ok(slurp($file) eq rversion(1), 'the file is version 1');
+    my $gets = rgets();
+    is($gets->[1]{range}, 'bytes=5000-69999', 'the rest asked');
+    is($gets->[1]{'if-range'}, '"r1"', 'on its validator');
+    is_deeply(partials($dir), [], 'no partial');
+  });
+
+  if (has('stream')) {
+    $add->('stream() is not resumed: a cut stream fails once', sub {
+      rplan(cuts => [1000]);
+      my $reader = (handle(client($base), $read))[1]->stream;
+      refused(sub { 1 while defined $reader->read });
+      is(scalar @{ rgets() }, 1, 'one request');
+    });
+  }
+
+  # The same loop against the store and its simulated faults: no socket.
+  my $seed = rversion(3);
+  my $offline = sub {
+    my ($net, $opts) = @_;
+    my $sdk = ProjectNameSDK->test({
+      entity => { $read->{entity} => { p1 => { id => 'p1', %{ params($read->{point}) } } } },
+      binary => { $read->{entity} => { p1 => { ('' eq $read->{slot} ? '$body' : $read->{slot}) => {
+        data => $seed, type => $read->{point}{response}{media} } } } },
+      net => $net,
+    }, { feature => { binary => { active => $JTRUE, %{ $opts || {} } } } });
+    return (handle($sdk, $read))[1];
+  };
+
+  $add->("offline: a cut in the store's answer is resumed to the whole file", sub {
+    my $h = $offline->({ body => { cut => { after => 12345, times => 2 } } });
+    my $dir = tmpdir();
+    $h->save("$dir/r.bin");
+    ok(slurp("$dir/r.bin") eq $seed, 'the seed');
+    ok($h->info->{digest}{verified}, 'verified') if has('digest');
+  });
+
+  if (has('digest')) {
+    $add->('offline: a corrupt byte fails the digest, and nothing is kept', sub {
+      my $h = $offline->({ body => { corrupt => { at => 777 } } });
+      my $dir = tmpdir();
+      is(code_of(refused(sub { $h->save("$dir/r.bin", { keepPartial => $JTRUE }) })),
+        'binary_digest_mismatch', 'mismatch');
+      is_deeply(listing($dir), [], 'nothing left');
+    });
+  }
+
+  $add->('offline: a stall shorter than the idle limit is waited through', sub {
+    my @slept;
+    my $h = $offline->({ sleep => sub { push @slept, $_[0] }, body => { stall => { after => 100, ms => 5 } } });
+    my $dir = tmpdir();
+    $h->save("$dir/r.bin");
+    ok(slurp("$dir/r.bin") eq $seed, 'the seed');
+    is_deeply(\@slept, [5], 'slept once');
+  });
+
+  return @out;
+}
+
+{
+  my $read = $FOUND->{read}[0];
+  my $media = ($read ? $read->{point}{response}{media} : undef) // 'application/octet-stream';
+  my ($rpid, $rbase) = rlisten($media);
+  my @cases = resume_cases($rbase);
+  my ($rran, $rfailed) = (0, 0);
+  ok(0 < @cases || !$read || !has('fs'), 'this SDK has a save() to resume, or says why not');
+  for my $kase (@cases) {
+    $rran++;
+    rplan();
+    my $ok = subtest "resume: $kase->{name}" => sub {
+      my $done = eval { $kase->{run}->(); 1 };
+      fail($kase->{name} . ': ' . (ref $@ ? code_of($@) . ' ' . "$@" : $@)) unless $done;
+    };
+    $rfailed++ unless $ok;
+  }
+  kill 'TERM', $rpid;
+  waitpid($rpid, 0);
+  note("binary: resume ran $rran case(s), $rfailed failed");
 }
 
 kill 'TERM', $PID;

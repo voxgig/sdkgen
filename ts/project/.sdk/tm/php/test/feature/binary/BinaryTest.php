@@ -193,6 +193,12 @@ class BinaryTest extends TestCase
             fwrite(STDOUT, 'binary: store ran ' . self::$storeRan . ' case(s), ' . self::$storeFailed . " failed\n");
             fwrite(STDOUT, 'binary: hardening ran ' . self::$hardRan . ' case(s), ' . self::$hardFailed . " failed\n");
             fwrite(STDOUT, 'binary: transport ran ' . self::$wireRan . ' case(s), ' . self::$wireFailed . " failed\n");
+            fwrite(STDOUT, 'binary: resume ran ' . self::$resumeRan . ' case(s), ' . self::$resumeFailed . " failed\n");
+        }
+        if (null !== self::$resumeProc) {
+            fclose(self::$resumePipes[0]);
+            proc_terminate(self::$resumeProc);
+            proc_close(self::$resumeProc);
         }
         foreach (self::$listeners as $listener) {
             fclose($listener['pipes'][0]);
@@ -1064,6 +1070,368 @@ class BinaryTest extends TestCase
         }
     }
 
+    // A broken save() resumed: against a listener that cuts its answers, and
+    // against the test feature's store with its simulated body faults.
+
+    private const RSIZE = 70000;
+
+    private static int $resumeRan = 0;
+    private static int $resumeFailed = 0;
+    private static mixed $resumeProc = null;
+    private static array $resumePipes = [];
+    private static string $resumeBase = '';
+
+    // Each line on its stdin is a case's plan; it answers `ready`. Each
+    // request is a line on its stdout, written before the answer. A cut
+    // sends that many bytes of the body and closes the connection.
+    private const RESUME_SERVER = <<<'SERVER'
+        $size = (int)$argv[1];
+        $media = $argv[2];
+        $srv = stream_socket_server('tcp://127.0.0.1:0');
+        fwrite(STDOUT, explode(':', stream_socket_get_name($srv, false))[1] . "\n");
+        fflush(STDOUT);
+        $plan = ['cuts' => [], 'weak' => false, 'norange' => false, 'lie' => false, 'retagAfter' => null];
+        $gets = 0;
+        $body = function (int $v) use ($size): string {
+            $out = '';
+            for ($i = 0; $i < $size; $i++) {
+                $out .= chr(($i * 7 + $v * 31) & 255);
+            }
+            return $out;
+        };
+        $bodies = [1 => $body(1), 2 => $body(2)];
+        for (;;) {
+            $ready = [STDIN, $srv];
+            $none = null;
+            if (!stream_select($ready, $none, $none, 120)) {
+                break;
+            }
+            if (in_array(STDIN, $ready, true)) {
+                $line = fgets(STDIN);
+                if (false === $line) {
+                    break;
+                }
+                $plan = json_decode($line, true);
+                $gets = 0;
+                fwrite(STDOUT, "ready\n");
+                fflush(STDOUT);
+                continue;
+            }
+            $sock = @stream_socket_accept($srv, 5);
+            if (false === $sock) {
+                continue;
+            }
+            fgets($sock);
+            $headers = [];
+            while (!in_array($hl = fgets($sock), ["\r\n", "\n", false], true)) {
+                [$k, $v] = array_pad(explode(':', $hl, 2), 2, '');
+                $headers[strtolower(trim($k))] = trim($v);
+            }
+            $gets++;
+            fwrite(STDOUT, json_encode(['range' => $headers['range'] ?? null,
+                'if-range' => $headers['if-range'] ?? null]) . "\n");
+            fflush(STDOUT);
+            $version = null !== $plan['retagAfter'] && $plan['retagAfter'] < $gets ? 2 : 1;
+            $tag = ($plan['weak'] ? 'W/' : '') . '"r' . $version . '"';
+            $data = $bodies[$version];
+            $out = ['content-type' => $media, 'etag' => $tag, 'accept-ranges' => 'bytes',
+                'repr-digest' => 'sha-256=:' . base64_encode(hash('sha256', $data, true)) . ':'];
+            $status = '200 OK';
+            $part = $data;
+            $range = preg_match('/^bytes=(\d+)-(\d*)$/', $headers['range'] ?? '', $r) ? $r : null;
+            $ifRange = $headers['if-range'] ?? null;
+            $honour = null !== $range && !$plan['norange'] && (null === $ifRange || $ifRange === $tag);
+            if ($honour || ($plan['lie'] && null !== $range)) {
+                $start = (int)$range[1];
+                $end = '' === $range[2] ? $size - 1 : (int)$range[2];
+                $part = substr($data, $start, $end - $start + 1);
+                $status = '206 Partial Content';
+                $out['content-range'] = "bytes {$start}-{$end}/{$size}";
+            }
+            $out['content-length'] = strlen($part);
+            $head = "HTTP/1.1 {$status}\r\n";
+            foreach ($out as $k => $v) {
+                $head .= "{$k}: {$v}\r\n";
+            }
+            $cut = array_shift($plan['cuts']);
+            fwrite($sock, $head . "connection: close\r\n\r\n" . (null === $cut ? $part : substr($part, 0, $cut)));
+            fflush($sock);
+            if (null !== $cut) {
+                usleep(20000);
+            }
+            fclose($sock);
+        }
+        SERVER;
+
+    private static function version(int $v): string
+    {
+        $out = '';
+        for ($i = 0; $i < self::RSIZE; $i++) {
+            $out .= chr(($i * 7 + $v * 31) & 255);
+        }
+        return $out;
+    }
+
+    private static function resumeListener(): string
+    {
+        if (null === self::$resumeProc) {
+            $media = self::typed()['content-type'];
+            self::$resumeProc = proc_open([PHP_BINARY, '-r', self::RESUME_SERVER, '--', (string)self::RSIZE, $media],
+                [0 => ['pipe', 'r'], 1 => ['pipe', 'w']], self::$resumePipes);
+            self::$resumeBase = 'http://127.0.0.1:' . trim((string)fgets(self::$resumePipes[1]));
+        }
+        return self::$resumeBase;
+    }
+
+    private static function plan(array $plan = []): void
+    {
+        self::resumeListener();
+        fwrite(self::$resumePipes[0], json_encode(array_merge(['cuts' => [], 'weak' => false, 'norange' => false,
+            'lie' => false, 'retagAfter' => null], $plan)) . "\n");
+        fflush(self::$resumePipes[0]);
+        while (false !== ($line = fgets(self::$resumePipes[1])) && "ready\n" !== $line) {
+        }
+    }
+
+    // The requests the listener has seen since the case's plan.
+    private static function gets(): array
+    {
+        $out = [];
+        for (;;) {
+            $ready = [self::$resumePipes[1]];
+            $none = null;
+            if (0 === (int)stream_select($ready, $none, $none, 0, 100000)) {
+                return $out;
+            }
+            $out[] = json_decode((string)fgets(self::$resumePipes[1]), true);
+        }
+    }
+
+    private static function rclient(array $opts = []): ProjectNameSDK
+    {
+        return new ProjectNameSDK(['base' => self::resumeListener(),
+            'feature' => ['binary' => array_merge(['active' => true], $opts)]]);
+    }
+
+    private static function resumeOffline(array $read, array $net, array $opts = []): ProjectNameSDK
+    {
+        return ProjectNameSDK::test([
+            'entity' => [$read['entity'] => ['p1' => self::params($read['point'])]],
+            'binary' => [$read['entity'] => ['p1' => [('' === $read['slot'] ? '$body' : $read['slot']) =>
+                ['data' => self::version(3), 'type' => self::typed()['content-type']]]]],
+            'net' => $net,
+        ], ['feature' => ['binary' => array_merge(['active' => true], $opts)]]);
+    }
+
+    public static function resumeCases(): array
+    {
+        if (self::noSlot() || null === self::readSlot() || !self::has('fs')) {
+            return ['no save() to resume' => ['none']];
+        }
+        $names = [];
+        if (self::has('resume')) {
+            array_push($names, 'RS1 cut', 'RS2 cuts', 'RS3 norange', 'RS4 retag', 'RS5 restart false',
+                'RS6 lie', 'RS7 weak', 'RS8 attempts', 'RS10 token', 'RO1 offline cut', 'RO3 offline stall');
+            if (self::has('digest')) {
+                array_push($names, 'RS9 digest', 'RO2 offline corrupt');
+            }
+            if (self::has('stream')) {
+                $names[] = 'RS11 stream';
+            }
+        } else {
+            $names[] = 'no resume plugin';
+        }
+        $out = [];
+        foreach ($names as $n) {
+            $out[$n] = [$n];
+        }
+        return $out;
+    }
+
+    public function test_this_sdk_has_a_save_to_resume(): void
+    {
+        if (self::noSlot()) {
+            $this->markTestSkipped(self::NOSLOT);
+        }
+        $built = !isset(self::resumeCases()['no save() to resume']);
+        $this->assertTrue($built || null === self::readSlot() || !self::has('fs'), 'no resume case was built');
+    }
+
+    /** @dataProvider resumeCases */
+    #[DataProvider('resumeCases')]
+    public function test_resume(string $name): void
+    {
+        if ('none' === $name) {
+            $this->markTestSkipped('this SDK has no save() to resume');
+        }
+        self::$resumeRan++;
+        try {
+            $this->resumeCase($name);
+        } catch (\Throwable $err) {
+            self::$resumeFailed++;
+            throw $err;
+        }
+    }
+
+    private function resumeCase(string $name): void
+    {
+        $read = self::readSlot();
+        $v1 = self::version(1);
+        $last = self::RSIZE - 1;
+        switch ($name) {
+            case 'RS1 cut':
+                self::plan(['cuts' => [1000]]);
+                $file = self::tmpdir() . '/r.bin';
+                $seen = [];
+                self::h(self::rclient(), $read)->save($file, null,
+                    ['progress' => function (array $p) use (&$seen): void { $seen[] = $p; }]);
+                $this->assertSame($v1, file_get_contents($file));
+                $gets = self::gets();
+                $this->assertCount(2, $gets);
+                $this->assertSame("bytes=1000-{$last}", $gets[1]['range']);
+                $this->assertSame('"r1"', $gets[1]['if-range']);
+                $p = end($seen);
+                $this->assertSame([self::RSIZE, 2, false], [$p['count'], $p['attempt'], $p['restarted']]);
+                $this->assertSame([], self::partials(dirname($file)));
+                return;
+            case 'RS2 cuts':
+                self::plan(['cuts' => [500, 20000, 9000]]);
+                $file = self::tmpdir() . '/r.bin';
+                self::h(self::rclient(), $read)->save($file);
+                $this->assertSame($v1, file_get_contents($file));
+                $gets = self::gets();
+                $this->assertCount(4, $gets);
+                $this->assertSame(["bytes=500-{$last}", "bytes=20500-{$last}", "bytes=29500-{$last}"],
+                    array_column(array_slice($gets, 1), 'range'));
+                return;
+            case 'RS3 norange':
+                self::plan(['cuts' => [4000], 'norange' => true]);
+                $file = self::tmpdir() . '/r.bin';
+                $seen = [];
+                self::h(self::rclient(), $read)->save($file, null,
+                    ['progress' => function (array $p) use (&$seen): void { $seen[] = $p; }]);
+                $this->assertSame($v1, file_get_contents($file));
+                $this->assertTrue(end($seen)['restarted']);
+                return;
+            case 'RS4 retag':
+                self::plan(['cuts' => [30000], 'retagAfter' => 1]);
+                $file = self::tmpdir() . '/r.bin';
+                self::h(self::rclient(), $read)->save($file);
+                $this->assertSame(self::version(2), file_get_contents($file));
+                $this->assertSame('"r1"', self::gets()[1]['if-range']);
+                return;
+            case 'RS5 restart false':
+                self::plan(['cuts' => [30000], 'retagAfter' => 1]);
+                $dir = self::tmpdir();
+                $h = self::h(self::rclient(['restart' => false]), $read);
+                $this->assertSame('binary_changed', self::refused(fn () => $h->save($dir . '/r.bin'))->sdk_code);
+                $this->assertSame([], self::entries($dir));
+                return;
+            case 'RS6 lie':
+                self::plan(['cuts' => [30000], 'retagAfter' => 1, 'lie' => true]);
+                $dir = self::tmpdir();
+                $h = self::h(self::rclient(), $read);
+                $this->assertSame('binary_truncated', self::refused(fn () => $h->save($dir . '/r.bin'))->sdk_code);
+                $this->assertSame([], self::entries($dir));
+                return;
+            case 'RS7 weak':
+                self::plan(['cuts' => [1000], 'weak' => true]);
+                $dir = self::tmpdir();
+                $h = self::h(self::rclient(), $read);
+                self::refused(fn () => $h->save($dir . '/r.bin', ['keepPartial' => true]));
+                $this->assertCount(1, self::gets());
+                $this->assertSame([], self::entries($dir));
+                $this->assertNull($h->token());
+                return;
+            case 'RS8 attempts':
+                self::plan(['cuts' => [100, 100, 100, 100]]);
+                $dir = self::tmpdir();
+                $h = self::h(self::rclient(['attempts' => 3]), $read);
+                self::refused(fn () => $h->save($dir . '/r.bin'));
+                $this->assertCount(3, self::gets());
+                $this->assertSame([], self::entries($dir));
+                return;
+            case 'RS9 digest':
+                self::plan(['cuts' => [33333]]);
+                $h = self::h(self::rclient(), $read);
+                $h->save(self::tmpdir() . '/r.bin');
+                $this->assertSame(['algorithm' => 'sha-256', 'verified' => true], $h->info()['digest']);
+                return;
+            case 'RS10 token':
+                self::plan(['cuts' => [5000]]);
+                $dir = self::tmpdir();
+                $file = $dir . '/r.bin';
+                $first = self::h(self::rclient(['attempts' => 1]), $read);
+                self::refused(fn () => $first->save($file, ['keepPartial' => true]));
+                $token = $first->token();
+                $this->assertSame([5000, self::RSIZE, '"r1"'], [$token['offset'], $token['size'], $token['etag']]);
+                $this->assertStringNotContainsString($dir, json_encode($token), 'the token names a path');
+                $this->assertCount(1, self::partials($dir));
+                $other = self::h(self::rclient(), $read);
+                foreach ([['slot' => 'other'], ['offset' => 4000], ['etag' => 'W/"r1"'], ['part' => '../x.part']] as $bad) {
+                    $this->assertSame('binary_resume_invalid',
+                        self::refused(fn () => $other->save($file, ['resume' => array_merge($token, $bad)]))->sdk_code,
+                        json_encode($bad));
+                }
+                $this->assertCount(1, self::gets());
+                $other->save($file, ['resume' => $token]);
+                $this->assertSame($v1, file_get_contents($file));
+                $gets = self::gets();
+                $this->assertCount(1, $gets);
+                $this->assertSame("bytes=5000-{$last}", $gets[0]['range']);
+                $this->assertSame('"r1"', $gets[0]['if-range']);
+                $this->assertSame([], self::partials($dir));
+                return;
+            case 'RS11 stream':
+                self::plan(['cuts' => [1000]]);
+                $reader = self::h(self::rclient(), $read)->stream();
+                self::refused(function () use ($reader) {
+                    foreach ($reader as $_c) {
+                    }
+                });
+                $this->assertCount(1, self::gets());
+                return;
+            case 'no resume plugin':
+                self::plan(['cuts' => [1000]]);
+                $dir = self::tmpdir();
+                $h = self::h(self::rclient(), $read);
+                self::refused(fn () => $h->save($dir . '/r.bin', ['keepPartial' => true]));
+                $this->assertCount(1, self::gets());
+                $this->assertSame([], self::entries($dir));
+                $err = self::refused(fn () => $h->save($dir . '/r.bin', ['resume' => ['binary$' => 'resume']]));
+                $this->assertSame('binary_feature_inactive', $err->sdk_code);
+                $this->assertStringContainsString('resume plugin', $err->getMessage());
+                return;
+            case 'RO1 offline cut':
+                $h = self::h(self::resumeOffline($read, ['body' => ['cut' => ['after' => 12345, 'times' => 2]]]), $read);
+                $file = self::tmpdir() . '/r.bin';
+                $h->save($file);
+                $this->assertSame(self::version(3), file_get_contents($file));
+                if (self::has('digest')) {
+                    $this->assertTrue($h->info()['digest']['verified'] ?? null);
+                }
+                return;
+            case 'RO2 offline corrupt':
+                $h = self::h(self::resumeOffline($read, ['body' => ['corrupt' => ['at' => 777]]]), $read);
+                $dir = self::tmpdir();
+                $this->assertSame('binary_digest_mismatch',
+                    self::refused(fn () => $h->save($dir . '/r.bin', ['keepPartial' => true]))->sdk_code);
+                $this->assertSame([], self::entries($dir));
+                return;
+            case 'RO3 offline stall':
+                $slept = [];
+                $h = self::h(self::resumeOffline($read, ['sleep' => function (mixed $ms) use (&$slept): void {
+                    $slept[] = $ms;
+                }, 'body' => ['stall' => ['after' => 100, 'ms' => 5]]]), $read);
+                $file = self::tmpdir() . '/r.bin';
+                $h->save($file);
+                $this->assertSame(self::version(3), file_get_contents($file));
+                $this->assertSame([5], $slept);
+                return;
+        }
+        $this->fail('no such case: ' . $name);
+    }
+
     // What a server, the path or the caller's own code may do to a transfer,
     // and what the SDK holds against each, mostly on a scripted system.fetch.
     // A second block, the transport's, adds listeners that close early and
@@ -1255,8 +1623,18 @@ class BinaryTest extends TestCase
                     fwrite(\$sock, "HTTP/1.1 200 OK\\r\\ncontent-type: " . {$media} . "\\r\\ncontent-length: {$cut}\\r\\nconnection: close\\r\\n\\r\\n");
                     fwrite(\$sock, substr(\$whole, 0, {$cut}));
                 } else {
-                    fwrite(\$sock, "HTTP/1.1 200 OK\\r\\ncontent-type: " . {$media} . "\\r\\ncontent-length: {$big}\\r\\netag: \\"t1\\"\\r\\nconnection: close\\r\\n\\r\\n");
-                    fwrite(\$sock, substr(\$whole, 0, {$cut}));
+                    // A range is answered whole from its start; each asked start is reported.
+                    \$start = preg_match('/\\r?\\nrange: *bytes=(\\d+)-/i', "\\n" . \$head, \$m) ? (int)\$m[1] : null;
+                    fwrite(STDOUT, 'ASK ' . (null === \$start ? '' : \$start) . "\\n");
+                    fflush(STDOUT);
+                    if (null === \$start) {
+                        fwrite(\$sock, "HTTP/1.1 200 OK\\r\\ncontent-type: " . {$media} . "\\r\\ncontent-length: {$big}\\r\\netag: \\"t1\\"\\r\\nconnection: close\\r\\n\\r\\n");
+                        fwrite(\$sock, substr(\$whole, 0, {$cut}));
+                    } else {
+                        \$last = {$big} - 1;
+                        fwrite(\$sock, "HTTP/1.1 206 Partial Content\\r\\ncontent-type: " . {$media} . "\\r\\ncontent-length: " . ({$big} - \$start) . "\\r\\ncontent-range: bytes \$start-\$last/{$big}\\r\\netag: \\"t1\\"\\r\\nconnection: close\\r\\n\\r\\n");
+                        fwrite(\$sock, substr(\$whole, \$start));
+                    }
                 }
                 fclose(\$sock);
             }
@@ -1266,6 +1644,26 @@ class BinaryTest extends TestCase
         $base = 'http://127.0.0.1:' . trim((string)fgets($pipes[1]));
         self::$listeners[$kind] = ['proc' => $proc, 'pipes' => $pipes, 'base' => $base];
         return $base;
+    }
+
+    // The range starts a listener was asked for since this was last read.
+    private static function asks(string $kind): array
+    {
+        $out = [];
+        for (;;) {
+            $ready = [self::$listeners[$kind]['pipes'][1]];
+            $none = null;
+            if (0 === (int)stream_select($ready, $none, $none, 0, 100000)) {
+                return $out;
+            }
+            $line = fgets(self::$listeners[$kind]['pipes'][1]);
+            if (false === $line) {
+                return $out;
+            }
+            if (str_starts_with($line, 'ASK ')) {
+                $out[] = trim(substr($line, 4));
+            }
+        }
     }
 
     public static function hardeningCases(): array
@@ -1288,6 +1686,13 @@ class BinaryTest extends TestCase
             if (self::has('fs')) {
                 array_push($names, 'H1 conditional save', 'H8 H9 destination', 'H9 special file', 'H10 long name',
                     'H11 names', 'H12 partial', 'H14 cancel', 'H22 save', 'H27 server name', 'A11 format names');
+                if (self::has('resume')) {
+                    array_push($names, 'H24 continuation', 'H24 final', 'H40 continuation checked',
+                        'H25 kept partial', 'H25 swapped partial', 'H26 token on error');
+                    if (self::has('digest')) {
+                        $names[] = 'H41 resumed digest';
+                    }
+                }
             }
             if (self::has('stream') && class_exists('ProjectNameMetricsFeature') && class_exists('ProjectNameAuditFeature')) {
                 $names[] = 'A6 stream record';
@@ -1325,6 +1730,12 @@ class BinaryTest extends TestCase
             }
             if (self::has('fs')) {
                 $names[] = 'H23 save';
+                if (self::has('resume')) {
+                    $names[] = 'H23 resumed';
+                }
+            }
+            if (class_exists('ProjectNameNetsimFeature')) {
+                $names[] = 'H38 body fault';
             }
             $names[] = 'H28 suffix';
             if (self::has('stream')) {
@@ -1386,12 +1797,304 @@ class BinaryTest extends TestCase
         }
     }
 
+    // A resume's file in the hardening block: 20000 bytes, ETag "k1".
+    private const KSIZE = 20000;
+
+    private static function kfull(): string
+    {
+        $out = '';
+        for ($i = 0; $i < self::KSIZE; $i++) {
+            $out .= chr(($i * 11 + 17) & 255);
+        }
+        return $out;
+    }
+
+    // The whole file's answer, whose body gives `at` bytes and then fails.
+    private static function kcut(int $at, array $headers = []): array
+    {
+        $head = substr(self::kfull(), 0, $at);
+        return self::answer(200, self::typed(array_merge(['etag' => '"k1"', 'content-length' => (string)self::KSIZE],
+            $headers)), (function () use ($head) {
+                yield $head;
+                throw new \TypeError('cut');
+            })());
+    }
+
+    // A 206 for the rest of the file from `first`, each header overridable,
+    // or left out when given as null.
+    private static function krest(int $first, array $over = [], ?string $body = null): array
+    {
+        $headers = self::typed(['etag' => '"k1"', 'content-range' => "bytes {$first}-" . (self::KSIZE - 1) . '/' . self::KSIZE,
+            'content-length' => (string)(self::KSIZE - $first)]);
+        foreach ($over as $name => $value) {
+            if (null === $value) {
+                unset($headers[$name]);
+            } else {
+                $headers[$name] = $value;
+            }
+        }
+        return self::answer(206, $headers, [$body ?? substr(self::kfull(), $first)]);
+    }
+
+    // A save broken at `at` bytes that kept its partial.
+    private static function kept(int $at = 5000): array
+    {
+        $dir = self::tmpdir();
+        $file = $dir . '/k.bin';
+        $calls = [];
+        $h = self::h(self::via(self::scripted(fn () => self::kcut($at), $calls), ['attempts' => 1]), self::readSlot());
+        $err = self::refused(fn () => $h->save($file, ['keepPartial' => true]));
+        $token = $h->token();
+        $part = $dir . '/' . ($token['part'] ?? '');
+        return ['dir' => $dir, 'file' => $file, 'err' => $err, 'token' => $token, 'part' => $part, 'h' => $h,
+            'bytes' => fn () => (string)@file_get_contents($part)];
+    }
+
+    // A save() from a token through a scripted fetch: its error, if any, and
+    // how many requests it made.
+    private static function resumed(array $k, callable $reply, array $opts = [], ?string $file = null): array
+    {
+        $calls = [];
+        $h = self::h(self::via(self::scripted($reply, $calls), $opts), self::readSlot());
+        $err = null;
+        try {
+            $h->save($file ?? $k['file'], ['resume' => $k['token']]);
+        } catch (ProjectNameError $e) {
+            $err = $e;
+        }
+        return ['err' => $err, 'calls' => count($calls), 'h' => $h];
+    }
+
+    private function resumeHardening(string $name): void
+    {
+        $read = self::readSlot();
+        $full = self::kfull();
+        $calls = [];
+        switch ($name) {
+            case 'H24 continuation':
+                $k = self::kept();
+                $this->assertSame('binary_truncated', $k['err']->sdk_code);
+                $before = ($k['bytes'])();
+                foreach ([['no etag', ['etag' => null]], ['a weak etag', ['etag' => 'W/"k1"']],
+                    ['another etag', ['etag' => '"k2"']], ['another first byte', 4000],
+                    ['another total', ['content-range' => 'bytes 5000-19999/30000']],
+                    ['no total', ['content-range' => 'bytes 5000-19999/*']]] as [$what, $over]) {
+                    $r = self::resumed($k, fn () => is_int($over) ? self::krest($over) : self::krest(5000, $over));
+                    $this->assertSame('binary_resume_invalid', $r['err']?->sdk_code, $what);
+                    $this->assertSame($before, ($k['bytes'])(), $what);
+                    $this->assertFileDoesNotExist($k['file'], $what);
+                }
+                $r = self::resumed($k, fn () => self::answer(200, self::typed(['etag' => '"k2"',
+                    'content-length' => (string)self::KSIZE]), $full), ['restart' => false]);
+                $this->assertSame('binary_changed', $r['err']?->sdk_code);
+                $this->assertSame($before, ($k['bytes'])());
+                $elsewhere = $k;
+                $elsewhere['token']['match'] = array_merge($k['token']['match'], ['other' => 'p2']);
+                $r = self::resumed($elsewhere, fn () => self::krest(5000));
+                $this->assertSame('binary_resume_invalid', $r['err']?->sdk_code);
+                $this->assertSame(0, $r['calls']);
+                $r = self::resumed($k, fn () => self::krest(5000, ['content-digest' => self::sha('sha-256',
+                    substr($full, 5000))]));
+                $this->assertNull($r['err']);
+                $this->assertSame($full, file_get_contents($k['file']));
+                $this->assertNotTrue($r['h']->info()['digest']['verified'] ?? null, 'a digest of the part verified the file');
+                $this->assertSame([], self::partials($k['dir']));
+                return;
+            case 'H24 final':
+                $k = self::kept();
+                $r = self::resumed($k, fn () => self::krest(5000, [], substr($full, 5000) . str_repeat("\0", 100)));
+                $this->assertSame('binary_truncated', $r['err']?->sdk_code);
+                $this->assertSame(1, $r['calls']);
+                $this->assertFileDoesNotExist($k['file']);
+                $dir = self::tmpdir();
+                $fetch = self::scripted(fn ($_u, $_d, $n) => 1 === $n ? self::kcut(5000) : self::krest(6000), $calls);
+                $this->assertSame('binary_truncated', self::refused(fn () => self::h(self::via($fetch), $read)
+                    ->save($dir . '/g.bin'))->sdk_code);
+                $this->assertCount(2, $calls);
+                $this->assertSame([], self::entries($dir));
+                return;
+            case 'H40 continuation checked':
+                foreach ([['another media type', ['content-type' => 'text/html']],
+                    ['a coded answer', ['content-encoding' => 'gzip']]] as [$what, $over]) {
+                    $dir = self::tmpdir();
+                    $calls = [];
+                    $fetch = self::scripted(fn ($_u, $_d, $n) => 1 === $n ? self::kcut(5000) : self::krest(5000, $over), $calls);
+                    $err = self::refused(fn () => self::h(self::via($fetch), $read)->save($dir . '/g.bin',
+                        ['keepPartial' => true]));
+                    $this->assertSame('binary_type_unexpected', $err->sdk_code, $what);
+                    $this->assertCount(2, $calls, $what);
+                    $this->assertFileDoesNotExist($dir . '/g.bin', $what);
+                    $this->assertSame(substr($full, 0, 5000), file_get_contents($dir . '/' . ($err->resume['part'] ?? '')),
+                        $what . ': the continuation was written');
+
+                    $bare = self::tmpdir();
+                    $calls = [];
+                    $fetch = self::scripted(fn ($_u, $_d, $n) => 1 === $n ? self::kcut(5000) : self::krest(5000, $over), $calls);
+                    $this->assertSame('binary_type_unexpected', self::refused(fn () => self::h(self::via($fetch), $read)
+                        ->save($bare . '/g.bin'))->sdk_code, $what);
+                    $this->assertSame([], self::entries($bare), $what);
+                    $this->assertCount(2, $calls, $what);
+
+                    $k = self::kept();
+                    $before = ($k['bytes'])();
+                    $r = self::resumed($k, fn () => self::krest(5000, $over));
+                    $this->assertSame('binary_type_unexpected', $r['err']?->sdk_code, $what);
+                    $this->assertSame($before, ($k['bytes'])(), $what);
+                    $this->assertFileDoesNotExist($k['file'], $what);
+                }
+                return;
+            case 'H41 resumed digest':
+                $part = fn (string $alg) => self::sha($alg, substr($full, 5000));
+                $wrong = self::sha('sha-256', 'another file');
+
+                $k = self::kept();
+                $r = self::resumed($k, fn () => self::krest(5000, ['content-digest' => $wrong]));
+                $this->assertSame('binary_digest_mismatch', $r['err']?->sdk_code, 'a wrong digest of the part passed');
+                $this->assertFileDoesNotExist($k['file']);
+
+                $k = self::kept();
+                $before = ($k['bytes'])();
+                $r = self::resumed($k, fn () => self::krest(5000, ['content-digest' => $part('sha-256')]),
+                    ['requireDigest' => true]);
+                $this->assertSame('binary_digest_required', $r['err']?->sdk_code, 'a digest of the part stood for the file');
+                $this->assertFileDoesNotExist($k['file']);
+                $this->assertSame($before, ($k['bytes'])());
+
+                $k = self::kept();
+                $r = self::resumed($k, fn () => self::krest(5000, ['content-digest' => $part('sha-256')]));
+                $this->assertNull($r['err']);
+                $this->assertNotTrue($r['h']->info()['digest']['verified'] ?? null, 'a digest of the part verified the file');
+
+                foreach (['sha-256', 'sha-512'] as $alg) {
+                    $k = self::kept();
+                    $r = self::resumed($k, fn () => self::krest(5000, ['repr-digest' => self::sha($alg, $full)]),
+                        ['requireDigest' => true]);
+                    $this->assertNull($r['err'], $alg);
+                    $this->assertSame($full, file_get_contents($k['file']), $alg);
+                    $this->assertSame(['algorithm' => $alg, 'verified' => true], $r['h']->info()['digest'], $alg);
+                }
+
+                $k = self::kept();
+                $r = self::resumed($k, fn () => self::krest(5000, ['repr-digest' => $wrong]));
+                $this->assertSame('binary_digest_mismatch', $r['err']?->sdk_code);
+                $this->assertFileDoesNotExist($k['file']);
+
+                $dir = self::tmpdir();
+                $fetch = self::scripted(fn ($_u, $_d, $n) => 1 === $n ? self::kcut(5000) :
+                    self::krest(5000, ['content-digest' => $wrong]), $calls);
+                $this->assertSame('binary_digest_mismatch', self::refused(fn () => self::h(self::via($fetch), $read)
+                    ->save($dir . '/g.bin'))->sdk_code, "a continuation's wrong digest passed");
+                $this->assertSame([], self::entries($dir));
+                $calls = [];
+                $fetch = self::scripted(fn ($_u, $_d, $n) => 1 === $n ?
+                    self::kcut(5000, ['repr-digest' => self::sha('sha-256', $full)]) :
+                    self::krest(5000, ['content-digest' => $part('sha-256')]), $calls);
+                $h = self::h(self::via($fetch), $read);
+                $h->save($dir . '/g.bin');
+                $this->assertSame($full, file_get_contents($dir . '/g.bin'));
+                $this->assertTrue($h->info()['digest']['verified']);
+                return;
+            case 'H25 kept partial':
+                $k = self::kept();
+                $this->assertIsString($k['token']['sha256'] ?? null, 'the token binds no content');
+                $before = ($k['bytes'])();
+                $victim = self::tmpdir() . '/victim.bin';
+                $resume = function (?string $file = null, ?array $token = null) use ($k): string {
+                    $r = self::resumed(array_merge($k, ['token' => $token ?? $k['token']]), fn () => self::krest(5000),
+                        [], $file);
+                    $this->assertSame(0, $r['calls']);
+                    return (string)$r['err']?->sdk_code;
+                };
+
+                file_put_contents($victim, $before);
+                rename($k['part'], $k['part'] . '.away');
+                if (@symlink($victim, $k['part'])) {
+                    $this->assertSame('binary_resume_invalid', $resume(), 'a link');
+                    $this->assertSame($before, file_get_contents($victim));
+                    unlink($k['part']);
+                } else {
+                    fwrite(STDOUT, "binary: hardening: no symbolic link on this platform; the link half is not run\n");
+                }
+                rename($k['part'] . '.away', $k['part']);
+
+                if (@link($k['part'], $victim . '.hard')) {
+                    $this->assertSame('binary_resume_invalid', $resume(), 'a second link');
+                    unlink($victim . '.hard');
+                }
+
+                $other = $before;
+                $other[100] = chr(ord($other[100]) ^ 0xff);
+                file_put_contents($k['part'], $other);
+                $this->assertSame('binary_resume_invalid', $resume(), 'other content');
+                $this->assertSame($other, ($k['bytes'])());
+                file_put_contents($k['part'], $before);
+
+                $this->assertSame('binary_resume_invalid', $resume($k['dir'] . '/z.bin'), 'another destination');
+                $this->assertSame('binary_resume_invalid', $resume($k['dir'] . '/k'), 'a destination it prefixes');
+                $bare = $k['token'];
+                unset($bare['sha256']);
+                $this->assertSame('binary_resume_invalid', $resume(null, $bare), 'no hash');
+                $this->assertSame($before, ($k['bytes'])());
+                $this->assertFileDoesNotExist($k['file']);
+                return;
+            case 'H25 swapped partial':
+                $k = self::kept();
+                $victim = self::tmpdir() . '/victim.bin';
+                file_put_contents($victim, 'VICTIM');
+                if (!@symlink($victim, $victim . '.probe')) {
+                    fwrite(STDOUT, "binary: hardening: no symbolic link on this platform; the swap is not run\n");
+                    $this->assertTrue(true);
+                    return;
+                }
+                unlink($victim . '.probe');
+                $swapped = false;
+                $fetch = self::scripted(fn () => self::krest(5000), $calls);
+                $swap = function () use (&$swapped, $k, $victim): void {
+                    if ($swapped) {
+                        return;
+                    }
+                    $swapped = true;
+                    rename($k['part'], $k['part'] . '.away');
+                    symlink($victim, $k['part']);
+                };
+                $err = self::refused(fn () => self::h(self::via($fetch), $read)->save($k['file'], ['resume' => $k['token']],
+                    ['progress' => $swap]));
+                $this->assertTrue($swapped, 'no progress was reported');
+                $this->assertSame('binary_resume_invalid', $err->sdk_code);
+                $this->assertSame('VICTIM', file_get_contents($victim));
+                $this->assertFileDoesNotExist($k['file'], 'the destination was written');
+                return;
+            case 'H26 token on error':
+                $dir = self::tmpdir();
+                $fetch = self::scripted(fn ($_u, $def, $n) => 1 === $n ? self::kcut(7000) :
+                    (isset($def['headers']['range']) ? self::krest(7000) :
+                    self::answer(200, self::typed(['etag' => '"k1"']), $full)), $calls);
+                $h = self::h(self::via($fetch, ['attempts' => 1]), $read);
+                $err = self::refused(fn () => $h->save($dir . '/a.bin', ['keepPartial' => true]));
+                $this->assertSame(7000, $err->resume['offset'] ?? null);
+                $this->assertStringNotContainsString($dir, json_encode($err), 'the error names a path');
+                $this->assertSame($err->resume, $h->token());
+                $h->save($dir . '/b.bin');
+                $this->assertSame($err->resume, $h->token());
+                $h->save($dir . '/a.bin', ['resume' => $err->resume]);
+                $this->assertSame($full, file_get_contents($dir . '/a.bin'));
+                $this->assertNull($h->token());
+                $this->assertSame(['a.bin', 'b.bin'], self::entries($dir));
+                return;
+        }
+        $this->fail('no such case: ' . $name);
+    }
+
     private function hardening(string $name): void
     {
         $read = self::readSlot();
         $write = self::writeSlot();
         $file = self::hfile();
         $calls = [];
+        if (1 === preg_match('/^H(24|25|26|40|41) /', $name)) {
+            $this->resumeHardening($name);
+            return;
+        }
         switch ($name) {
             case 'H1 statuses':
                 foreach ([[204, null], [300, 'CHOICES']] as [$status, $body]) {
@@ -1949,9 +2652,38 @@ class BinaryTest extends TestCase
                 return;
             case 'H23 save':
                 $dir = self::hardDir();
-                $err = self::refused(fn () => self::h($client(self::listener('early')), $read)->save($dir . '/early.bin'));
+                $err = self::refused(fn () => self::h($client(self::listener('early'), ['attempts' => 1]), $read)
+                    ->save($dir . '/early.bin'));
                 $this->assertSame('binary_truncated', $err->sdk_code, $err->getMessage());
                 $this->assertSame([], self::entries($dir));
+                return;
+            case 'H23 resumed':
+                self::listener('early');
+                self::asks('early');
+                $file = self::hardDir() . '/resumed.bin';
+                self::h($client(self::listener('early')), $read)->save($file);
+                $asked = self::asks('early');
+                $this->assertCount(2, $asked, json_encode($asked));
+                $this->assertSame('', $asked[0]);
+                $this->assertTrue(0 < (int)$asked[1] && (int)$asked[1] <= self::CUT, json_encode($asked));
+                $whole = '';
+                for ($i = 0; $i < self::BIG; $i++) {
+                    $whole .= chr(($i * 13 + 5) & 255);
+                }
+                $this->assertSame(hash('sha256', $whole), hash_file('sha256', $file));
+                return;
+            case 'H38 body fault':
+                $calls = [];
+                $fetch = self::scripted(fn ($url) => str_contains($url, '/plain') ?
+                    self::json('{"id":"p1","pad":"' . str_repeat('z', 40) . '"}') : self::answer(200, self::typed(), $file), $calls);
+                $sdk = new ProjectNameSDK(['base' => 'http://api.test', 'system' => ['fetch' => $fetch],
+                    'feature' => ['binary' => ['active' => true],
+                        'netsim' => ['active' => true, 'body' => ['cut' => ['after' => 10], 'corrupt' => ['at' => 2]]]]]);
+                $plain = $sdk->direct(['path' => '/plain']);
+                $this->assertTrue($plain['ok']);
+                $this->assertSame(['id' => 'p1', 'pad' => str_repeat('z', 40)], $plain['data']);
+                $this->assertSame('binary_truncated', self::refused(fn () => self::h($sdk, $read)->bytes())->sdk_code);
+                $this->assertSame($file, self::h($sdk, $read)->bytes());
                 return;
             case 'H28 suffix':
                 $short = self::scripted(fn () => self::answer(206, self::typed(['content-range' => 'bytes 998-999/1000',

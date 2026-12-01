@@ -15,6 +15,7 @@ require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/base_feature.pm"));
 require(Cwd::abs_path("$__dir/../utility/media.pm"));
+require(Cwd::abs_path("$__dir/../utility/transfer.pm"));
 
 package ProjectNameTestFeature;
 
@@ -436,6 +437,8 @@ sub make_netsim {
   };
 
   my $test_self = $self;
+  my $faults = ProjectNameUtilities::body_faults($net->{body},
+    sub { ProjectNameHelpers::wait_ms($_[0], $net->{sleep}, undef) });
 
   return sub {
     my ($fctx, $fullurl, $fetchdef) = @_;
@@ -471,7 +474,9 @@ sub make_netsim {
 
     return (undef, $fctx->make_error('request_aborted', 'request aborted'))
       if $do_sleep->($pick_latency->(), $fetchdef);
-    return $inner->($fctx, $fullurl, $fetchdef);
+    my ($res, $err) = $inner->($fctx, $fullurl, $fetchdef);
+    return ($res, $err) if defined $err;
+    return ($faults->($fctx, $res, $fetchdef), undef);
   };
 }
 

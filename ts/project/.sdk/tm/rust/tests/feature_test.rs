@@ -224,6 +224,111 @@ fn feature_netsim_rate_limit_times_429_retry_after() {
     );
 }
 
+// A body in short reads, as a transport hands one over.
+struct Halves(Vec<u8>, usize);
+
+impl std::io::Read for Halves {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = (self.0.len() - self.1).min(5).min(buf.len());
+        buf[..n].copy_from_slice(&self.0[self.1..self.1 + n]);
+        self.1 += n;
+        Ok(n)
+    }
+}
+
+// Netsim's body faults over a transport answering `status`, with or without
+// a body; each call returns its status and what reading the body gave.
+fn body_faulted(body: Value, status: u16, bodied: bool) -> (Rc<RefCell<Vec<f64>>>, impl Fn() -> (Value, Result<Vec<u8>, (String, Vec<u8>)>)) {
+    let util = RUSTCRATE::Utility::new();
+    *util.fetcher.borrow_mut() = Rc::new(move |ctx, _url, _def| {
+        if bodied {
+            *ctx.stream_in.borrow_mut() = Some(Box::new(Halves(b"abcdefghij".to_vec(), 0)));
+        }
+        Ok(jo(vec![("status", Value::Num(status as f64)), ("headers", Value::empty_map())]))
+    });
+    let ctx = Context::new(RUSTCRATE::CtxSpec { utility: Some(util), ..Default::default() }, None);
+    let slept: Rc<RefCell<Vec<f64>>> = Rc::new(RefCell::new(Vec::new()));
+    let keep = slept.clone();
+    let sleep = vfn(move |ms| {
+        if let Value::Num(v) = ms {
+            keep.borrow_mut().push(*v);
+        }
+        Value::Noval
+    });
+    let f = Rc::new(RefCell::new(NetsimFeature::new()));
+    RUSTCRATE::Feature::init(&mut *f.borrow_mut(), &ctx, &jo(vec![("active", Value::Bool(true)), ("sleep", sleep), ("body", body)]));
+    let def = jo(vec![("transfer", jo(vec![("slot", Value::str("")), ("direction", Value::str("read"))]))]);
+    let call = move || {
+        let res = ctx.util().fetch(&ctx, "http://api.test/f", &def).expect("the transport answers");
+        let mut got = Vec::new();
+        let read = match ctx.stream_in.borrow_mut().take() {
+            None => Ok(got),
+            Some(mut stream) => {
+                let mut buf = [0u8; 64];
+                loop {
+                    match std::io::Read::read(&mut stream, &mut buf) {
+                        Ok(0) => break Ok(got),
+                        Ok(n) => got.extend_from_slice(&buf[..n]),
+                        Err(e) => {
+                            let code = RUSTCRATE::utility::binary::sdk_error(&e).map(|x| x.code).unwrap_or_default();
+                            break Err((code, got));
+                        }
+                    }
+                }
+            }
+        };
+        (getp(&res, "status"), read)
+    };
+    (slept, call)
+}
+
+#[test]
+fn feature_netsim_body_cut_fails_after_its_bytes_once() {
+    if !fh_present(&["netsim"]) {
+        return;
+    }
+    let (_, call) = body_faulted(jo(vec![("cut", jo(vec![("after", Value::Num(4.0)), ("times", Value::Num(1.0))]))]), 200, true);
+    let (status, read) = call();
+    assert_eq!(status, Value::Num(200.0));
+    assert_eq!(read, Err(("netsim_cut".to_string(), b"abcd".to_vec())));
+    assert_eq!(call().1, Ok(b"abcdefghij".to_vec()), "the next answer is whole");
+}
+
+#[test]
+fn feature_netsim_body_corrupt_flips_its_byte_times() {
+    if !fh_present(&["netsim"]) {
+        return;
+    }
+    let (_, call) = body_faulted(jo(vec![("corrupt", jo(vec![("at", Value::Num(6.0)), ("times", Value::Num(2.0))]))]), 200, true);
+    let mut flipped = b"abcdefghij".to_vec();
+    flipped[6] ^= 0xff;
+    assert_eq!(call().1, Ok(flipped.clone()));
+    assert_eq!(call().1, Ok(flipped));
+    assert_eq!(call().1, Ok(b"abcdefghij".to_vec()), "the third answer is whole");
+}
+
+#[test]
+fn feature_netsim_body_stall_waits_through_the_injected_sleep() {
+    if !fh_present(&["netsim"]) {
+        return;
+    }
+    let (slept, call) = body_faulted(jo(vec![("stall", jo(vec![("after", Value::Num(3.0)), ("ms", Value::Num(250.0))]))]), 200, true);
+    assert_eq!(call().1, Ok(b"abcdefghij".to_vec()));
+    assert_eq!(*slept.borrow(), vec![250.0]);
+}
+
+#[test]
+fn feature_netsim_body_fault_leaves_a_404_and_an_empty_answer_untouched() {
+    if !fh_present(&["netsim"]) {
+        return;
+    }
+    let cut = || jo(vec![("cut", jo(vec![("after", Value::Num(1.0))]))]);
+    let (_, call) = body_faulted(cut(), 404, true);
+    assert_eq!(call().1, Ok(b"abcdefghij".to_vec()), "a 404 with a body");
+    let (_, call) = body_faulted(cut(), 200, false);
+    assert_eq!(call().1, Ok(Vec::new()), "a 200 without one");
+}
+
 #[test]
 fn feature_netsim_inactive_does_not_wrap() {
     if !fh_present(&["netsim"]) {

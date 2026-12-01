@@ -12,6 +12,7 @@ import JAVAPACKAGE.core.Helpers;
 import JAVAPACKAGE.core.Operation;
 import JAVAPACKAGE.core.SdkClient;
 import JAVAPACKAGE.core.Utility;
+import JAVAPACKAGE.utility.Transfer;
 import JAVAPACKAGE.utility.struct.Struct;
 
 /**
@@ -708,6 +709,8 @@ public class TestFeature extends BaseFeature {
   // across a test.
   private Utility.FetcherFn makeNetsim(Map<String, Object> net, Utility.FetcherFn inner) {
     this.netcalls = 0;
+    Transfer.Faults faults = Transfer.bodyFaults(net.get("body"),
+        (ms) -> FeatureOptions.fwait(net, null, ms));
 
     return (ctx, url, fetchdef) -> {
       this.netcalls++;
@@ -735,7 +738,7 @@ public class TestFeature extends BaseFeature {
         return out;
       }
       netSleep(ctx, fetchdef, net, pickLatency(net));
-      return inner.fetch(ctx, url, fetchdef);
+      return faults.apply(ctx, inner.fetch(ctx, url, fetchdef), fetchdef);
     };
   }
 

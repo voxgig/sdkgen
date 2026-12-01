@@ -6,6 +6,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/BaseFeature.php';
 require_once __DIR__ . '/../utility/Param.php';
 require_once __DIR__ . '/../utility/BinaryUtility.php';
+require_once __DIR__ . '/../utility/TransferUtility.php';
 
 class ProjectNameTestFeature extends ProjectNameBaseFeature
 {
@@ -679,8 +680,10 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
         $sleep = function (mixed $ms, array $fetchdef) use ($net): bool {
             return $this->_wait($ms, $net['sleep'] ?? null, $fetchdef);
         };
+        $faults = ProjectNameTransfer::bodyFaults($net['body'] ?? null,
+            fn (mixed $ms) => $this->_wait($ms, $net['sleep'] ?? null, []));
 
-        return function (ProjectNameContext $fctx, string $url, array $fetchdef) use ($net, $inner, $pick_latency, $sleep): array {
+        return function (ProjectNameContext $fctx, string $url, array $fetchdef) use ($net, $inner, $pick_latency, $sleep, $faults): array {
             $this->_netcalls++;
             $call = $this->_netcalls;
 
@@ -714,7 +717,8 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
             if ($sleep($pick_latency(), $fetchdef)) {
                 return [null, $this->_aborted($fctx)];
             }
-            return $inner($fctx, $url, $fetchdef);
+            [$res, $err] = $inner($fctx, $url, $fetchdef);
+            return [$faults($fctx, $res, $fetchdef), $err];
         };
     }
 

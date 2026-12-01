@@ -43,6 +43,10 @@ class ProjectNameMakeError
         if ($err instanceof ProjectNameError && null !== $err->timeout) {
             $sdk_err->timeout = $err->timeout;
         }
+        // The token travels to the error the caller sees.
+        if ($err instanceof ProjectNameError && null !== $err->resume) {
+            $sdk_err->resume = ($ctx->utility->clean)($ctx, $err->resume);
+        }
         ($ctx->utility->clean)($ctx, $sdk_err);
 
         if ($ctx->ctrl->explain) {

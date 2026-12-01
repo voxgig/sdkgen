@@ -13,6 +13,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
+import java.util.function.IntConsumer;
 import java.util.function.Supplier;
 
 import JAVAPACKAGE.core.Context;
@@ -417,6 +418,140 @@ public final class Transfer {
       return new Object[] {((Supplier<Object>) reopen).get()};
     }
     return null;
+  }
+
+  /** An answer passed through a simulated network's body faults. */
+  @FunctionalInterface
+  public interface Faults {
+    Object apply(Context ctx, Object res, Map<String, Object> fetchdef);
+  }
+
+  // Faults inside an answer's body, for a simulated network: the body fails
+  // after N bytes, waits T ms after N bytes, or has byte N flipped. Each kind
+  // applies to the next `times` answers (default 1) to a file transfer that
+  // have a 2xx status and a body of bytes or a stream; any other answer passes
+  // untouched and leaves the count as it was.
+  public static Faults bodyFaults(Object spec, java.util.function.IntConsumer sleep) {
+    Map<String, Object> faults = spec instanceof Map ? (Map<String, Object>) spec : null;
+    Map<String, Long> left = new LinkedHashMap<>();
+    for (String kind : List.of("cut", "stall", "corrupt")) {
+      Object fault = faults == null ? null : faults.get(kind);
+      left.put(kind, fault instanceof Map
+          ? numericOption(((Map<String, Object>) fault).get("times"), 1) : 0L);
+    }
+
+    return (ctx, res, fetchdef) -> {
+      if (faults == null || transferOf(ctx, fetchdef) == null || !(res instanceof Map)) {
+        return res;
+      }
+      Map<String, Object> answer = (Map<String, Object>) res;
+      Object raw = answer.get("stream") != null ? answer.get("stream") : answer.get("body");
+      Object status = answer.get("status");
+      int code = status instanceof Number ? ((Number) status).intValue() : -1;
+      if (!(raw instanceof InputStream || raw instanceof byte[]) || code < 200 || 300 <= code) {
+        return res;
+      }
+      Map<String, Map<String, Object>> apply = new LinkedHashMap<>();
+      synchronized (left) {
+        for (Map.Entry<String, Long> e : left.entrySet()) {
+          if (0 < e.getValue()) {
+            e.setValue(e.getValue() - 1);
+            apply.put(e.getKey(), (Map<String, Object>) faults.get(e.getKey()));
+          }
+        }
+      }
+      if (apply.isEmpty()) {
+        return res;
+      }
+      InputStream body = new FaultyBody(ctx, raw instanceof byte[]
+          ? new java.io.ByteArrayInputStream((byte[]) raw) : (InputStream) raw, apply, sleep);
+      Map<String, Object> out = new LinkedHashMap<>(answer);
+      out.put("body", body);
+      if (answer.get("stream") != null) {
+        out.put("stream", body);
+      }
+      return out;
+    };
+  }
+
+  // A body read up to each mark and no further in one read, so a cut or a
+  // stall falls on its byte whatever the chunking.
+  private static final class FaultyBody extends InputStream {
+    private final Context ctx;
+    private final InputStream source;
+    private final IntConsumer sleep;
+    private final Long cut;
+    private final Long stall;
+    private final long stallMs;
+    private final Long corrupt;
+    private boolean stalled = false;
+    private long at = 0;
+
+    FaultyBody(Context ctx, InputStream source, Map<String, Map<String, Object>> apply,
+        IntConsumer sleep) {
+      this.ctx = ctx;
+      this.source = source;
+      this.sleep = sleep;
+      this.cut = mark(apply.get("cut"), "after");
+      this.stall = mark(apply.get("stall"), "after");
+      this.stallMs = apply.get("stall") == null ? 0
+          : numericOption(apply.get("stall").get("ms"), 0);
+      this.corrupt = mark(apply.get("corrupt"), "at");
+    }
+
+    private static Long mark(Map<String, Object> fault, String key) {
+      return fault == null ? null : Long.valueOf(numericOption(fault.get(key), 0));
+    }
+
+    private SdkError cutError() {
+      String msg = "Simulated connection cut after " + this.cut + " bytes";
+      return this.ctx == null ? new SdkError("netsim_cut", msg, null)
+          : this.ctx.makeError("netsim_cut", msg);
+    }
+
+    @Override
+    public int read() throws IOException {
+      byte[] one = new byte[1];
+      int n = read(one, 0, 1);
+      return n < 0 ? -1 : one[0] & 0xff;
+    }
+
+    @Override
+    public int read(byte[] buf, int off, int len) throws IOException {
+      if (0 == len) {
+        return 0;
+      }
+      if (this.cut != null && this.cut <= this.at) {
+        throw cutError();
+      }
+      if (this.stall != null && !this.stalled && this.stall <= this.at) {
+        this.stalled = true;
+        this.sleep.accept((int) Math.min(Integer.MAX_VALUE, this.stallMs));
+      }
+      int limit = len;
+      for (Long m : new Long[] {this.cut, this.stall}) {
+        if (m != null && this.at < m) {
+          limit = (int) Math.min(limit, m - this.at);
+        }
+      }
+      int n = this.source.read(buf, off, limit);
+      if (n < 0) {
+        if (this.cut != null && this.cut <= this.at) {
+          throw cutError();
+        }
+        return -1;
+      }
+      if (this.corrupt != null && this.at <= this.corrupt && this.corrupt < this.at + n) {
+        buf[off + (int) (this.corrupt - this.at)] ^= (byte) 0xff;
+      }
+      this.at += n;
+      return n;
+    }
+
+    @Override
+    public void close() throws IOException {
+      this.source.close();
+    }
   }
 
   static SdkError timeoutError(Context ctx, String kind, long ms) {

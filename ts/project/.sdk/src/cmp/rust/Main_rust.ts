@@ -275,6 +275,7 @@ pub fn plugins() -> super::Plugins {
         stream: ${slot('stream')},
         fs: ${slot('fs')},
         digest: ${slot('digest')},
+        resume: ${slot('resume')},
     }
 }
 `)

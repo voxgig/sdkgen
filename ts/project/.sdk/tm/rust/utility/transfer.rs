@@ -121,11 +121,25 @@ pub fn range_answered(asked: &Option<ByteRange>, answered: Option<(u64, u64, Opt
 // A failure while a body was read, as the SDK's own: one it already coded
 // stands; anything else is a truncated transfer, the cause kept unseen.
 pub fn body_failure(e: std::io::Error, count: u64, total: Option<u64>) -> ProjectNameError {
-    if let Some(found) = sdk_error(&e) {
-        if found.code.starts_with("binary_") || "timeout" == found.code || "request_aborted" == found.code {
-            return found;
-        }
+    match sdk_error(&e) {
+        Some(found) if stands(&found) => found,
+        _ => truncated(Rc::new(e), count, total),
     }
+}
+
+// The same rule for a failure that is already an SDK error.
+pub fn stopped(e: ProjectNameError, count: u64, total: Option<u64>) -> ProjectNameError {
+    if stands(&e) {
+        return e;
+    }
+    truncated(Rc::new(e), count, total)
+}
+
+fn stands(e: &ProjectNameError) -> bool {
+    e.code.starts_with("binary_") || "timeout" == e.code || "request_aborted" == e.code
+}
+
+fn truncated(cause: Rc<dyn std::error::Error>, count: u64, total: Option<u64>) -> ProjectNameError {
     let mut failed = ProjectNameError::new(
         "binary_truncated",
         &format!(
@@ -134,7 +148,7 @@ pub fn body_failure(e: std::io::Error, count: u64, total: Option<u64>) -> Projec
             total.map(|t| format!(" of {}", t)).unwrap_or_default()
         ),
     );
-    failed.cause = Some(Rc::new(e));
+    failed.cause = Some(cause);
     failed
 }
 
@@ -537,4 +551,117 @@ pub fn transfer_moved(ctx: &Rc<Context>) -> Option<(String, String, Option<u64>)
             .unwrap_or(0)
     };
     Some((t.slot.clone(), t.direction.clone(), Some(bytes)))
+}
+
+// Faults inside an answer's body, for a simulated network: the body fails
+// after N bytes, waits T ms after N bytes, or has byte N flipped. Each kind
+// applies to the next `times` answers (default 1) to a file transfer that
+// have a 2xx status and a body of bytes or a stream; any other answer passes
+// untouched and leaves the count as it was.
+pub struct BodyFaults {
+    spec: Value,
+    left: std::cell::RefCell<Vec<(&'static str, u64)>>,
+    sleep: Rc<dyn Fn(u64)>,
+}
+
+pub fn body_faults(spec: &Value, sleep: Rc<dyn Fn(u64)>) -> Rc<BodyFaults> {
+    let left = ["cut", "stall", "corrupt"]
+        .iter()
+        .map(|kind| {
+            let fault = getp(spec, kind);
+            (*kind, if fault.is_nullish() { 0 } else { numeric_option(&getp(&fault, "times"), 1, 0) })
+        })
+        .collect();
+    Rc::new(BodyFaults { spec: spec.clone(), left: std::cell::RefCell::new(left), sleep })
+}
+
+impl BodyFaults {
+    pub fn apply(
+        &self,
+        ctx: &Rc<Context>,
+        fetchdef: &Value,
+        got: Result<Value, ProjectNameError>,
+    ) -> Result<Value, ProjectNameError> {
+        let res = got?;
+        let transfer = ctx.transfer().is_some() || !getp(fetchdef, "transfer").is_nullish();
+        let status = match getp(&res, "status") {
+            Value::Num(n) => n,
+            _ => 0.0,
+        };
+        let listed = crate::utility::media::body_bytes(&getp(&res, "body"))
+            .filter(|_| matches!(getp(&res, "body"), Value::List(_)));
+        let bodied = ctx.stream_in.borrow().is_some() || listed.is_some();
+        if !matches!(self.spec, Value::Map(_)) || !transfer || !bodied || !(200.0..300.0).contains(&status) {
+            return Ok(res);
+        }
+        let mut apply: Vec<&'static str> = Vec::new();
+        for (kind, n) in self.left.borrow_mut().iter_mut() {
+            if 0 < *n {
+                *n -= 1;
+                apply.push(kind);
+            }
+        }
+        if apply.is_empty() {
+            return Ok(res);
+        }
+        let inner: Box<dyn Read> = match ctx.stream_in.borrow_mut().take() {
+            Some(stream) => stream,
+            None => Box::new(std::io::Cursor::new(listed.unwrap_or_default())),
+        };
+        let mark = |kind: &str, key: &str| {
+            apply.contains(&kind).then(|| numeric_option(&getp(&getp(&self.spec, kind), key), 0, 0))
+        };
+        let stall = mark("stall", "after").map(|after| (after, mark("stall", "ms").unwrap_or(0)));
+        *ctx.stream_in.borrow_mut() = Some(Box::new(Faulty {
+            inner,
+            at: 0,
+            cut: mark("cut", "after"),
+            stall,
+            stalled: false,
+            corrupt: mark("corrupt", "at"),
+            sleep: self.sleep.clone(),
+        }));
+        Ok(res)
+    }
+}
+
+// Each read stops at the next mark, so a cut or a stall falls on its byte
+// whatever the chunking.
+struct Faulty {
+    inner: Box<dyn Read>,
+    at: u64,
+    cut: Option<u64>,
+    stall: Option<(u64, u64)>,
+    stalled: bool,
+    corrupt: Option<u64>,
+    sleep: Rc<dyn Fn(u64)>,
+}
+
+impl Read for Faulty {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if let Some(cut) = self.cut.filter(|c| *c <= self.at) {
+            return Err(io_error(ProjectNameError::new(
+                "netsim_cut",
+                &format!("Simulated connection cut after {} bytes", cut),
+            )));
+        }
+        let mut limit = buf.len() as u64;
+        if let Some(cut) = self.cut {
+            limit = limit.min(cut - self.at);
+        }
+        if let Some((after, ms)) = self.stall.filter(|_| !self.stalled) {
+            if after <= self.at {
+                self.stalled = true;
+                (self.sleep)(ms);
+            } else {
+                limit = limit.min(after - self.at);
+            }
+        }
+        let n = self.inner.read(&mut buf[..limit as usize])?;
+        if let Some(c) = self.corrupt.filter(|c| self.at <= *c && *c < self.at + n as u64) {
+            buf[(c - self.at) as usize] ^= 0xff;
+        }
+        self.at += n as u64;
+        Ok(n)
+    }
 }

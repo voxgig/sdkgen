@@ -53,6 +53,97 @@ pub struct Transfer {
     pub signal: Option<Value>,
     pub chunks: Option<Box<dyn Read>>,
     pub streamed: bool,
+    // A save's resume: the validator its range is conditional on, whether a
+    // final failure keeps the partial, whether the last answer restarted the
+    // file, and the token it continues.
+    pub if_range: Option<String>,
+    pub keep_partial: bool,
+    pub restarted: Option<bool>,
+    pub resume_from: Option<ResumeToken>,
+}
+
+// The token of a kept partial download: plain data, never bytes or a path.
+// `part` is the partial's base name beside the destination; `sha256` binds
+// its content. The request data is a closed value union, so the token is a
+// record of its own, and its JSON form a helper.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ResumeToken {
+    pub entity: String,
+    pub matched: std::collections::BTreeMap<String, String>,
+    pub slot: String,
+    pub part: String,
+    pub offset: u64,
+    pub size: u64,
+    pub etag: String,
+    pub sha256: String,
+}
+
+impl ResumeToken {
+    pub fn to_value(&self) -> Value {
+        let matched = Value::empty_map();
+        for (k, v) in &self.matched {
+            crate::core::helpers::setp(&matched, k, Value::str(v.clone()));
+        }
+        crate::core::helpers::jo(vec![
+            ("binary$", Value::str("resume")),
+            ("entity", Value::str(self.entity.clone())),
+            ("match", matched),
+            ("slot", Value::str(self.slot.clone())),
+            ("part", Value::str(self.part.clone())),
+            ("offset", Value::Num(self.offset as f64)),
+            ("size", Value::Num(self.size as f64)),
+            ("etag", Value::str(self.etag.clone())),
+            ("sha256", Value::str(self.sha256.clone())),
+        ])
+    }
+
+    pub fn to_json(&self) -> String {
+        crate::utility::voxgigstruct::jsonify(
+            &self.to_value(),
+            Some(&crate::utility::voxgigstruct::JsonFlags { indent: 0, offset: 0 }),
+        )
+    }
+
+    // A token read back from its JSON form; anything else is no token.
+    pub fn from_json(text: &str) -> Result<ResumeToken, ProjectNameError> {
+        let invalid = |why: &str| {
+            ProjectNameError::new(
+                "binary_resume_invalid",
+                &format!("The resume token does not fit this download: {}.", why),
+            )
+        };
+        let v = crate::utility::jsonparse::json_parse(text).map_err(|_| invalid("it is not a resume token"))?;
+        let text_of = |k: &str| crate::core::helpers::get_str(&v, k);
+        if text_of("binary$").as_deref() != Some("resume") {
+            return Err(invalid("it is not a resume token"));
+        }
+        let whole = |k: &str| match crate::core::helpers::getp(&v, k) {
+            Value::Num(n) if n.is_finite() && 0.0 == n.fract() && 0.0 <= n && n < 18446744073709551616.0 => Some(n as u64),
+            _ => None,
+        };
+        let (Some(offset), Some(size)) = (whole("offset"), whole("size")) else {
+            return Err(invalid("its offset is not within its size"));
+        };
+        let mut matched = std::collections::BTreeMap::new();
+        if let Value::Map(m) = crate::core::helpers::getp(&v, "match") {
+            for (k, val) in m.borrow().iter() {
+                matched.insert(k.clone(), match val {
+                    Value::Str(s) => s.clone(),
+                    other => crate::utility::voxgigstruct::stringify(other, None, false),
+                });
+            }
+        }
+        Ok(ResumeToken {
+            entity: text_of("entity").unwrap_or_default(),
+            matched,
+            slot: text_of("slot").unwrap_or_default(),
+            part: text_of("part").unwrap_or_default(),
+            offset,
+            size,
+            etag: text_of("etag").unwrap_or_default(),
+            sha256: text_of("sha256").unwrap_or_default(),
+        })
+    }
 }
 
 pub type ReceiveFn = Rc<dyn Fn(&Rc<Context>, &Rc<RefCell<Response>>) -> Result<(), ProjectNameError>>;

@@ -181,7 +181,7 @@ final class BinaryHardening {
     return media == null ? "application/octet-stream" : String.valueOf(media);
   }
 
-  private static Map<String, Object> typed(BinaryTest.Slot slot, Object... extra) {
+  static Map<String, Object> typed(BinaryTest.Slot slot, Object... extra) {
     Map<String, Object> out = map("content-type", media(slot));
     out.putAll(map(extra));
     return out;
@@ -881,6 +881,10 @@ final class BinaryHardening {
           });
     }
 
+    if (read != null && BinaryTest.has("fs") && BinaryTest.has("resume")) {
+      BinaryResume.hardening(read, add);
+    }
+
     if (write != null) {
       Reply ok = (u, d, n) -> answer(200, map("content-type", "application/json"), "{}");
 
@@ -1066,7 +1070,19 @@ final class BinaryHardening {
   private static final int BIG = 1048576;
   private static final int CUT = 200000;
 
-  // A raw listener that declares a whole file, sends part of it, and closes.
+  private static final byte[] WHOLE = new byte[BIG];
+
+  static {
+    for (int i = 0; i < BIG; i++) {
+      WHOLE[i] = (byte) ((i * 13 + 5) & 255);
+    }
+  }
+
+  // The first byte each request to the early listener asked for, "" for none.
+  private static final List<String> ASKED = Collections.synchronizedList(new ArrayList<>());
+
+  // A raw listener that declares a whole file, sends part of it, and closes;
+  // a range is answered whole, as a 206.
   private static String earlyBase(String media) throws Exception {
     ServerSocket server = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
     OPEN.add(server);
@@ -1097,14 +1113,22 @@ final class BinaryHardening {
         }
         head.append((char) b);
       }
+      java.util.regex.Matcher range = java.util.regex.Pattern.compile(
+          "\r\nrange: *bytes=(\\d+)-", java.util.regex.Pattern.CASE_INSENSITIVE).matcher(head);
+      boolean ranged = range.find();
+      ASKED.add(ranged ? range.group(1) : "");
+      int start = ranged ? Integer.parseInt(range.group(1)) : 0;
       OutputStream out = one.getOutputStream();
-      out.write(("HTTP/1.1 200 OK\r\ncontent-type: " + media + "\r\ncontent-length: " + BIG
-          + "\r\netag: \"e1\"\r\naccept-ranges: bytes\r\nconnection: close\r\n\r\n")
-          .getBytes(StandardCharsets.ISO_8859_1));
-      out.write(new byte[CUT]);
+      out.write(((ranged ? "HTTP/1.1 206 Partial Content" : "HTTP/1.1 200 OK")
+          + "\r\ncontent-type: " + media + "\r\ncontent-length: " + (BIG - start)
+          + "\r\netag: \"e1\"\r\naccept-ranges: bytes\r\nrepr-digest: "
+          + BinaryTest.sha("sha-256", WHOLE)
+          + (ranged ? "\r\ncontent-range: bytes " + start + "-" + (BIG - 1) + "/" + BIG : "")
+          + "\r\nconnection: close\r\n\r\n").getBytes(StandardCharsets.ISO_8859_1));
+      out.write(WHOLE, start, ranged ? BIG - start : CUT);
       out.flush();
     }
-    catch (IOException err) {
+    catch (Exception err) {
       // The client went first.
     }
   }
@@ -1179,12 +1203,45 @@ final class BinaryHardening {
         add.apply("H23: a body closed early fails a save and leaves nothing behind",
             () -> contained(() -> {
               Path dir = BinaryTest.tmpdir();
-              ProjectNameSDK sdk = at(earlyBase(media(read)), Map.of(), Map.of());
+              ProjectNameSDK sdk = at(earlyBase(media(read)), map("attempts", 1), Map.of());
               SdkError err = BinaryTest.refused(() -> new BinaryTest.H(sdk, read).save(
                   dir.resolve("early.bin").toString(), null, null));
               assertEquals("binary_truncated", err.code, err.getMessage());
               assertEquals(List.of(), BinaryTest.listing(dir));
             }));
+      }
+
+      if (BinaryTest.has("fs") && BinaryTest.has("resume")) {
+        add.apply("H23: a body closed early is asked again from where it stopped, and completes",
+            () -> contained(() -> {
+              ASKED.clear();
+              Path file = BinaryTest.tmpdir().resolve("resumed.bin");
+              ProjectNameSDK sdk = at(earlyBase(media(read)), Map.of(), Map.of());
+              new BinaryTest.H(sdk, read).save(file.toString(), null, null);
+              assertEquals(2, ASKED.size(), String.valueOf(ASKED));
+              assertEquals("", ASKED.get(0));
+              assertTrue(0 < Long.parseLong(ASKED.get(1)) && Long.parseLong(ASKED.get(1)) <= CUT,
+                  String.valueOf(ASKED));
+              assertEquals(BinaryTest.sha("sha-256", WHOLE),
+                  BinaryTest.sha("sha-256", Files.readAllBytes(file)));
+            }));
+      }
+
+      if (featured("netsim")) {
+        add.apply("H38: a simulated body fault touches a transfer and nothing else", () -> {
+          Scripted s = new Scripted((u, d, n) -> u.endsWith("/json")
+              ? answer(200, map("content-type", "application/json"), "{\"name\":\"whole\"}")
+              : answer(200, typed(read), FILE));
+          ProjectNameSDK sdk = at("http://api.test", Map.of(), map("system", map("fetch", s.fetch),
+              "feature", map("netsim", map("active", true, "body", map(
+                  "cut", map("after", 10), "corrupt", map("at", 2))))));
+          Map<String, Object> res = sdk.direct(map("path", "json"));
+          assertEquals(true, res.get("ok"), String.valueOf(res));
+          assertEquals(map("name", "whole"), res.get("data"));
+          BinaryTest.H h = new BinaryTest.H(sdk, read);
+          assertEquals("binary_truncated", BinaryTest.refused(() -> h.bytes(null, null)).code);
+          assertArrayEquals(FILE, h.bytes(null, null));
+        });
       }
 
       add.apply("H28: a suffix range is answered whole, or refused", () -> {

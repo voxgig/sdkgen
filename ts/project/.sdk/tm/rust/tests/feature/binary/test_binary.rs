@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use codec_entities::{entity, new_client, CodecEntity, Handle};
-use RUSTCRATE::core::control::{BinaryCtrl, Progress};
+use RUSTCRATE::core::control::{BinaryCtrl, DigestInfo, Progress, ResumeToken};
 use RUSTCRATE::core::helpers::{get_str, getp, jo, setp};
 use RUSTCRATE::core::types::FetcherFn;
 use RUSTCRATE::feature::binary::plugin::plugins;
@@ -339,6 +339,7 @@ fn has(plugin: &str) -> bool {
     match plugin {
         "stream" => p.stream.is_some(),
         "fs" => p.fs.is_some(),
+        "resume" => p.resume.is_some(),
         _ => p.digest.is_some(),
     }
 }
@@ -2136,6 +2137,11 @@ fn hardening_cases(found: &Found, net: &Net) -> Vec<(String, Box<dyn Fn() -> R>)
             eq(methods, vec!["POST".to_string(), "GET".to_string()], "methods")
         }));
     }
+    if let Some(read) = found.read.first().cloned() {
+        if has("fs") && has("resume") {
+            out.extend(resume_hardening_cases(&read));
+        }
+    }
     out
 }
 
@@ -2208,25 +2214,39 @@ fn whole() -> Vec<u8> {
 }
 
 // A listener per kind: one that declares the whole file and closes after
-// CUT bytes, and one that sends CUT bytes at once.
-fn raw_listener(media: String, early: bool) -> String {
+// CUT bytes, answering a range with the rest of it whole, and one that sends
+// CUT bytes at once. Each keeps the first byte of each range it was asked.
+fn raw_listener(media: String, early: bool) -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("a local listener");
     let base = format!("http://{}", listener.local_addr().unwrap());
+    let asked: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen = asked.clone();
     std::thread::spawn(move || {
         let body = whole();
+        let digest = sha("sha-256", if early { &body } else { &body[..CUT] });
         for stream in listener.incoming().flatten() {
-            let (media, body) = (media.clone(), body.clone());
+            let (media, body, digest, seen) = (media.clone(), body.clone(), digest.clone(), seen.clone());
             std::thread::spawn(move || {
                 let mut reader = BufReader::new(match stream.try_clone() {
                     Ok(s) => s,
                     Err(_) => return,
                 });
                 let mut out = stream;
-                if read_request(&mut reader).is_err() {
+                let Ok(req) = read_request(&mut reader) else {
+                    return;
+                };
+                let from = req.header("range").and_then(|r| r.strip_prefix("bytes=")?.split('-').next()?.parse::<usize>().ok());
+                seen.lock().unwrap().push(from.map(|n| n.to_string()).unwrap_or_default());
+                let common = format!("content-type: {}\r\netag: \"t1\"\r\naccept-ranges: bytes\r\nrepr-digest: {}\r\nconnection: close", media, digest);
+                if let (Some(start), true) = (from, early) {
+                    let head = format!("HTTP/1.1 206 Partial Content\r\n{}\r\ncontent-length: {}\r\ncontent-range: bytes {}-{}/{}\r\n\r\n", common, BIG - start, start, BIG - 1, BIG);
+                    let _ = out.write_all(head.as_bytes());
+                    let _ = out.write_all(&body[start..]);
+                    let _ = out.flush();
                     return;
                 }
                 let length = if early { BIG } else { CUT };
-                let head = format!("HTTP/1.1 200 OK\r\ncontent-type: {}\r\ncontent-length: {}\r\netag: \"t1\"\r\nconnection: close\r\n\r\n", media, length);
+                let head = format!("HTTP/1.1 200 OK\r\n{}\r\ncontent-length: {}\r\n\r\n", common, length);
                 let _ = out.write_all(head.as_bytes());
                 let _ = out.write_all(&body[..CUT]);
                 let _ = out.flush();
@@ -2234,7 +2254,7 @@ fn raw_listener(media: String, early: bool) -> String {
             });
         }
     });
-    base
+    (base, asked)
 }
 
 fn transport_cases(found: &Found) -> Vec<(String, Box<dyn Fn() -> R>)> {
@@ -2244,8 +2264,8 @@ fn transport_cases(found: &Found) -> Vec<(String, Box<dyn Fn() -> R>)> {
 
     if let Some(read) = found.read.first().cloned() {
         let media = get_str(&getp(&read.point, "response"), "media").unwrap_or("application/octet-stream".into());
-        let early = raw_listener(media.clone(), true);
-        let flood = raw_listener(media.clone(), false);
+        let (early, asked) = raw_listener(media.clone(), true);
+        let (flood, _) = raw_listener(media.clone(), false);
 
         if has("stream") {
             let (rd, base) = (read.clone(), early.clone());
@@ -2267,9 +2287,45 @@ fn transport_cases(found: &Found) -> Vec<(String, Box<dyn Fn() -> R>)> {
             let (rd, base) = (read.clone(), early.clone());
             add("H23: a body closed early fails a save and leaves nothing behind", Box::new(move || {
                 let dir = tmpdir();
-                let h = handle(&client_at(&base, Value::Noval, Value::Noval), &rd);
+                let h = handle(&client_at(&base, o(vec![("attempts", n(1))]), Value::Noval), &rd);
                 eq(code(h.save(&dir.join("early.bin").to_string_lossy(), Value::Noval, BinaryCtrl::default())), "binary_truncated".into(), "code")?;
                 eq(listing(&dir), Vec::<String>::new(), "listing")
+            }));
+        }
+
+        if has("fs") && has("resume") {
+            let (rd, base, asked) = (read.clone(), early.clone(), asked.clone());
+            add("H23: a body closed early is asked again from where it stopped, and completes", Box::new(move || {
+                asked.lock().unwrap().clear();
+                let dir = tmpdir();
+                let h = handle(&client_at(&base, Value::Noval, Value::Noval), &rd);
+                h.save(&path_of(&dir, "resumed.bin"), Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
+                let asked = asked.lock().unwrap().clone();
+                eq(asked.len(), 2, &format!("{:?}", asked))?;
+                eq(asked[0].as_str(), "", "the first request")?;
+                let from: usize = asked[1].parse().unwrap_or(0);
+                check(0 < from && from <= CUT, &format!("{:?}", asked))?;
+                eq(sha("sha-256", &std::fs::read(dir.join("resumed.bin")).unwrap_or_default()), sha("sha-256", &whole()), "the file")
+            }));
+        }
+
+        // Only where the SDK has netsim: a body fault touches a transfer alone.
+        if !getp(&getp(&make_config(), "feature"), "netsim").is_nullish() {
+            let (rd, net) = (read.clone(), listen(vec![(url_of(&read.point), media.clone())]));
+            add("H38: a simulated body fault touches a transfer and nothing else", Box::new(move || {
+                let faults = o(vec![("cut", o(vec![("after", n(10))])), ("corrupt", o(vec![("at", n(2))]))]);
+                let cl = new_client(o(vec![
+                    ("base", Value::str(net.base.clone())),
+                    ("feature", o(vec![
+                        ("binary", o(vec![("active", Value::Bool(true))])),
+                        ("netsim", o(vec![("active", Value::Bool(true)), ("body", faults)])),
+                    ])),
+                ]));
+                let res = cl.direct(o(vec![("path", Value::str("/json")), ("method", Value::str("POST"))])).map_err(|e| e.msg)?;
+                eq(getp(&getp(&res, "data"), "id"), Value::str("p1"), "the JSON call's data")?;
+                let h = handle(&cl, &rd);
+                eq(code(h.bytes(Value::Noval, BinaryCtrl::default())), "binary_truncated".into(), "the first read")?;
+                eq(h.bytes(Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?, self::file(&url_of(&rd.point)), "the next read")
             }));
         }
 
@@ -2391,4 +2447,756 @@ fn binary_transport() {
         return;
     }
     run_block("transport", transport_cases(&found));
+}
+
+
+// A save() that survives a broken body, against a listener that serves one
+// file per version, honours ranges and If-Range, and cuts each answer where
+// a case says; and the same loop against the test feature's faults.
+const RESUME_SIZE: usize = 70000;
+
+fn version(v: usize) -> Vec<u8> {
+    (0..RESUME_SIZE).map(|i| ((i * 7 + v * 31) & 255) as u8).collect()
+}
+
+#[derive(Clone, Default)]
+struct Plan {
+    cuts: Vec<usize>,
+    version: usize,
+    weak: bool,
+    norange: bool,
+    lie: bool,
+    retag_after: Option<usize>,
+}
+
+#[derive(Clone)]
+struct ResumeNet {
+    base: String,
+    plan: Arc<Mutex<Plan>>,
+    gets: Arc<Mutex<Vec<Arrived>>>,
+}
+
+impl ResumeNet {
+    fn set(&self, plan: Plan) {
+        *self.plan.lock().unwrap() = Plan { version: 1, ..plan };
+    }
+
+    fn gets(&self) -> Vec<Arrived> {
+        self.gets.lock().unwrap().clone()
+    }
+}
+
+fn resume_serve(stream: TcpStream, net: &ResumeNet, media: &str) -> std::io::Result<()> {
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let req = read_request(&mut reader)?;
+    let mut out = stream;
+    let (plan, cut) = {
+        let mut gets = net.gets.lock().unwrap();
+        gets.push(req.clone());
+        let mut plan = net.plan.lock().unwrap();
+        if plan.retag_after.map_or(false, |n| n < gets.len()) {
+            plan.version = 2;
+        }
+        let cut = if plan.cuts.is_empty() { None } else { Some(plan.cuts.remove(0)) };
+        (plan.clone(), cut)
+    };
+    let body = version(plan.version);
+    let tag = format!("{}\"r{}\"", if plan.weak { "W/" } else { "" }, plan.version);
+    let h = |k: &str, v: &str| (k.to_string(), v.to_string());
+    let mut headers = vec![
+        h("content-type", media),
+        h("etag", &tag),
+        h("accept-ranges", "bytes"),
+        h("repr-digest", &sha("sha-256", &body)),
+    ];
+    let range = req.header("range").and_then(|r| {
+        let (a, b) = r.strip_prefix("bytes=")?.split_once('-')?;
+        let start = a.parse::<usize>().ok()?;
+        let end = if b.is_empty() { RESUME_SIZE - 1 } else { b.parse::<usize>().ok()? };
+        Some((start, end))
+    });
+    let honour = range.is_some() && !plan.norange && req.header("if-range").map_or(true, |t| t == tag);
+    let (status, part) = match range {
+        Some((start, end)) if honour || plan.lie => {
+            headers.push(h("content-range", &format!("bytes {}-{}/{}", start, end, RESUME_SIZE)));
+            ("206 Partial Content", body[start..=end].to_vec())
+        }
+        _ => ("200 OK", body),
+    };
+    headers.push(h("content-length", &part.len().to_string()));
+    match cut {
+        None => respond(&mut out, status, &headers, &part),
+        Some(n) => {
+            respond(&mut out, status, &headers, &part[..n.min(part.len())])?;
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            out.shutdown(std::net::Shutdown::Both)
+        }
+    }
+}
+
+fn resume_listener(media: String) -> ResumeNet {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a local listener");
+    let net = ResumeNet {
+        base: format!("http://{}", listener.local_addr().unwrap()),
+        plan: Arc::new(Mutex::new(Plan { version: 1, ..Default::default() })),
+        gets: Arc::new(Mutex::new(Vec::new())),
+    };
+    let served = net.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let (net, media) = (served.clone(), media.clone());
+            std::thread::spawn(move || {
+                let _ = resume_serve(stream, &net, &media);
+            });
+        }
+    });
+    net
+}
+
+fn partials(dir: &std::path::Path) -> Vec<String> {
+    listing(dir).into_iter().filter(|n| n.ends_with(".part")).collect()
+}
+
+fn path_of(dir: &std::path::Path, name: &str) -> String {
+    dir.join(name).to_string_lossy().to_string()
+}
+
+fn keep() -> Value {
+    o(vec![("keepPartial", Value::Bool(true))])
+}
+
+type ResumeCase = (String, Box<dyn Fn(&ResumeNet) -> R>);
+
+fn resume_cases(read: &Slot) -> Vec<ResumeCase> {
+    let mut out: Vec<ResumeCase> = Vec::new();
+    let mut add = |name: &str, run: Box<dyn Fn(&ResumeNet) -> R>| out.push((name.to_string(), run));
+    let rc = |net: &ResumeNet, opts: Value| client_at(&net.base, opts, Value::Noval);
+
+    if has("fs") && has("resume") {
+        let rd = read.clone();
+        add("a cut body is asked again from where it stopped, If-Range on its validator", Box::new(move |net| {
+            net.set(Plan { cuts: vec![1000], ..Default::default() });
+            let dir = tmpdir();
+            let seen: Rc<RefCell<Vec<Progress>>> = Rc::new(RefCell::new(Vec::new()));
+            handle(&rc(net, Value::Noval), &rd).save(&path_of(&dir, "r.bin"), Value::Noval, ctrl_progress(seen.clone())).map_err(|e| e.msg)?;
+            eq(std::fs::read(dir.join("r.bin")).unwrap(), version(1), "file")?;
+            let gets = net.gets();
+            eq(gets.len(), 2, "requests")?;
+            eq(gets[1].header("range").as_deref(), Some("bytes=1000-69999"), "range")?;
+            eq(gets[1].header("if-range").as_deref(), Some("\"r1\""), "if-range")?;
+            let last = seen.borrow().last().cloned().ok_or("no progress")?;
+            eq((last.count, last.attempt, last.restarted), (RESUME_SIZE as u64, 2, false), "last progress")?;
+            eq(partials(&dir), Vec::<String>::new(), "partials")
+        }));
+
+        let rd = read.clone();
+        add("three cuts at different offsets still make one whole file", Box::new(move |net| {
+            net.set(Plan { cuts: vec![500, 20000, 9000], ..Default::default() });
+            let dir = tmpdir();
+            handle(&rc(net, Value::Noval), &rd).save(&path_of(&dir, "r.bin"), Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
+            eq(std::fs::read(dir.join("r.bin")).unwrap(), version(1), "file")?;
+            let ranges: Vec<Option<String>> = net.gets().iter().skip(1).map(|g| g.header("range")).collect();
+            eq(ranges, vec![Some("bytes=500-69999".into()), Some("bytes=20500-69999".into()), Some("bytes=29500-69999".into())], "ranges")
+        }));
+
+        let rd = read.clone();
+        add("a server that ignores the range restarts the file from zero, and says so", Box::new(move |net| {
+            net.set(Plan { cuts: vec![4000], norange: true, ..Default::default() });
+            let dir = tmpdir();
+            let seen: Rc<RefCell<Vec<Progress>>> = Rc::new(RefCell::new(Vec::new()));
+            handle(&rc(net, Value::Noval), &rd).save(&path_of(&dir, "r.bin"), Value::Noval, ctrl_progress(seen.clone())).map_err(|e| e.msg)?;
+            eq(std::fs::read(dir.join("r.bin")).unwrap(), version(1), "file")?;
+            let last = seen.borrow().last().map(|p| p.restarted);
+            eq(last, Some(true), "restarted")
+        }));
+
+        let rd = read.clone();
+        add("a file that changes between attempts is never joined: it restarts whole", Box::new(move |net| {
+            net.set(Plan { cuts: vec![30000], retag_after: Some(1), ..Default::default() });
+            let dir = tmpdir();
+            handle(&rc(net, Value::Noval), &rd).save(&path_of(&dir, "r.bin"), Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
+            eq(std::fs::read(dir.join("r.bin")).unwrap(), version(2), "file")?;
+            eq(net.gets()[1].header("if-range").as_deref(), Some("\"r1\""), "if-range")
+        }));
+
+        let rd = read.clone();
+        add("with restart: false a changed file fails binary_changed, and leaves nothing", Box::new(move |net| {
+            net.set(Plan { cuts: vec![30000], retag_after: Some(1), ..Default::default() });
+            let dir = tmpdir();
+            let h = handle(&rc(net, o(vec![("restart", Value::Bool(false))])), &rd);
+            eq(code(h.save(&path_of(&dir, "r.bin"), Value::Noval, BinaryCtrl::default())), "binary_changed".into(), "code")?;
+            eq(listing(&dir), Vec::<String>::new(), "listing")
+        }));
+
+        let rd = read.clone();
+        add("a server that answers a resume with another version is refused", Box::new(move |net| {
+            net.set(Plan { cuts: vec![30000], retag_after: Some(1), lie: true, ..Default::default() });
+            let dir = tmpdir();
+            let h = handle(&rc(net, Value::Noval), &rd);
+            eq(code(h.save(&path_of(&dir, "r.bin"), Value::Noval, BinaryCtrl::default())), "binary_truncated".into(), "code")?;
+            eq(listing(&dir), Vec::<String>::new(), "listing")
+        }));
+
+        let rd = read.clone();
+        add("a weak validator means no resume: one request, and the failure is final", Box::new(move |net| {
+            net.set(Plan { cuts: vec![1000], weak: true, ..Default::default() });
+            let dir = tmpdir();
+            let h = handle(&rc(net, Value::Noval), &rd);
+            refused(h.save(&path_of(&dir, "r.bin"), keep(), BinaryCtrl::default()))?;
+            eq(net.gets().len(), 1, "requests")?;
+            eq(listing(&dir), Vec::<String>::new(), "listing")?;
+            eq(h.token().map_err(|e| e.msg)?, None, "token")
+        }));
+
+        let rd = read.clone();
+        add("the attempts option bounds the loop", Box::new(move |net| {
+            net.set(Plan { cuts: vec![100, 100, 100, 100], ..Default::default() });
+            let dir = tmpdir();
+            let h = handle(&rc(net, o(vec![("attempts", n(3))])), &rd);
+            refused(h.save(&path_of(&dir, "r.bin"), Value::Noval, BinaryCtrl::default()))?;
+            eq(net.gets().len(), 3, "requests")?;
+            eq(listing(&dir), Vec::<String>::new(), "listing")
+        }));
+
+        if has("digest") {
+            let rd = read.clone();
+            add("the digest is verified over the whole resumed file", Box::new(move |net| {
+                net.set(Plan { cuts: vec![33333], ..Default::default() });
+                let h = handle(&rc(net, Value::Noval), &rd);
+                h.save(&path_of(&tmpdir(), "r.bin"), Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
+                let want = DigestInfo { algorithm: "sha-256".into(), verified: true, reason: None };
+                eq(h.info().and_then(|i| i.digest), Some(want), "digest")
+            }));
+        }
+
+        let rd = read.clone();
+        add("a kept partial resumes in another client from its token", Box::new(move |net| {
+            net.set(Plan { cuts: vec![5000], ..Default::default() });
+            let dir = tmpdir();
+            let file = path_of(&dir, "r.bin");
+            let first = handle(&rc(net, o(vec![("attempts", n(1))])), &rd);
+            refused(first.save(&file, keep(), BinaryCtrl::default()))?;
+            let token = first.token().map_err(|e| e.msg)?.ok_or("no token")?;
+            eq((token.offset, token.size, token.etag.as_str()), (5000, RESUME_SIZE as u64, "\"r1\""), "token")?;
+            check(!token.to_json().contains(&dir.to_string_lossy().to_string()), "the token names a path")?;
+            eq(partials(&dir).len(), 1, "partials")?;
+
+            let other = handle(&rc(net, Value::Noval), &rd);
+            let bad = [
+                ResumeToken { slot: "other".into(), ..token.clone() },
+                ResumeToken { offset: 4000, ..token.clone() },
+                ResumeToken { etag: "W/\"r1\"".into(), ..token.clone() },
+                ResumeToken { part: "../x.part".into(), ..token.clone() },
+            ];
+            for t in bad.iter() {
+                eq(code(other.save_resume(&file, t, Value::Noval, BinaryCtrl::default())), "binary_resume_invalid".into(), &format!("{:?}", t))?;
+            }
+            eq(net.gets().len(), 1, "no request for a bad token")?;
+            other.save_resume(&file, &token, Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
+            eq(std::fs::read(&file).unwrap(), version(1), "file")?;
+            let gets = net.gets();
+            eq(gets[1].header("range").as_deref(), Some("bytes=5000-69999"), "range")?;
+            eq(gets[1].header("if-range").as_deref(), Some("\"r1\""), "if-range")?;
+            eq(partials(&dir), Vec::<String>::new(), "partials")
+        }));
+
+        let rd = read.clone();
+        add("a token read back from its JSON is the token", Box::new(move |net| {
+            net.set(Plan { cuts: vec![5000], ..Default::default() });
+            let dir = tmpdir();
+            let h = handle(&rc(net, o(vec![("attempts", n(1))])), &rd);
+            refused(h.save(&path_of(&dir, "r.bin"), keep(), BinaryCtrl::default()))?;
+            let token = h.token().map_err(|e| e.msg)?.ok_or("no token")?;
+            eq(ResumeToken::from_json(&token.to_json()).map_err(|e| e.msg)?, token, "round trip")?;
+            eq(code(ResumeToken::from_json("{\"offset\":1}")), "binary_resume_invalid".into(), "no marker")
+        }));
+
+        if has("stream") {
+            let rd = read.clone();
+            add("stream() is not resumed: a cut stream fails once", Box::new(move |net| {
+                net.set(Plan { cuts: vec![1000], ..Default::default() });
+                let mut reader = handle(&rc(net, Value::Noval), &rd).stream(Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
+                let mut all = Vec::new();
+                check(reader.read_to_end(&mut all).is_err(), "the cut stream read whole")?;
+                eq(net.gets().len(), 1, "requests")
+            }));
+        }
+    } else if has("fs") {
+        let rd = read.clone();
+        add("without the resume plugin a cut save fails once, and a token is refused", Box::new(move |net| {
+            net.set(Plan { cuts: vec![1000], ..Default::default() });
+            let dir = tmpdir();
+            let h = handle(&rc(net, Value::Noval), &rd);
+            refused(h.save(&path_of(&dir, "r.bin"), keep(), BinaryCtrl::default()))?;
+            eq(net.gets().len(), 1, "requests")?;
+            eq(listing(&dir), Vec::<String>::new(), "listing")?;
+            let e = refused(h.save_resume(&path_of(&dir, "r.bin"), &ResumeToken::default(), Value::Noval, BinaryCtrl::default()))?;
+            eq(e.code.as_str(), "binary_feature_inactive", "code")?;
+            check(e.msg.contains("resume plugin"), &e.msg)
+        }));
+    }
+
+    // The same loop against the store and its simulated faults: no socket.
+    if has("fs") && has("resume") {
+        let offline = |rd: &Slot, net: Value| {
+            let media = get_str(&getp(&rd.point, "response"), "media").unwrap_or("application/octet-stream".into());
+            let data = Value::list(version(3).into_iter().map(|b| Value::Num(b as f64)).collect());
+            let key = if rd.slot.is_empty() { "$body" } else { rd.slot.as_str() };
+            let seed = jo(vec![("data", data), ("type", Value::str(media))]);
+            let testopts = jo(vec![
+                ("entity", jo(vec![(rd.entity.as_str(), jo(vec![("p1", params(&rd.point))]))])),
+                ("binary", jo(vec![(rd.entity.as_str(), jo(vec![("p1", jo(vec![(key, seed)]))]))])),
+                ("net", net),
+            ]);
+            RUSTCRATE::test_sdk(testopts, jo(vec![("feature", jo(vec![("binary", jo(vec![("active", Value::Bool(true))]))]))]))
+        };
+        let offline = Rc::new(offline);
+
+        let (rd, off) = (read.clone(), offline.clone());
+        add("offline: a cut in the store's answer is resumed to the whole file", Box::new(move |_| {
+            let net = o(vec![("body", o(vec![("cut", o(vec![("after", n(12345)), ("times", n(2))]))]))]);
+            let h = handle(&off(&rd, net), &rd);
+            let dir = tmpdir();
+            h.save(&path_of(&dir, "r.bin"), Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
+            eq(std::fs::read(dir.join("r.bin")).unwrap(), version(3), "file")?;
+            if has("digest") {
+                eq(h.info().and_then(|i| i.digest).map(|d| d.verified), Some(true), "verified")?;
+            }
+            Ok(())
+        }));
+
+        if has("digest") {
+            let (rd, off) = (read.clone(), offline.clone());
+            add("offline: a corrupt byte fails the digest, and nothing is kept", Box::new(move |_| {
+                let net = o(vec![("body", o(vec![("corrupt", o(vec![("at", n(777))]))]))]);
+                let h = handle(&off(&rd, net), &rd);
+                let dir = tmpdir();
+                eq(code(h.save(&path_of(&dir, "r.bin"), keep(), BinaryCtrl::default())), "binary_digest_mismatch".into(), "code")?;
+                eq(listing(&dir), Vec::<String>::new(), "listing")
+            }));
+        }
+
+        let (rd, off) = (read.clone(), offline.clone());
+        add("offline: a stall shorter than the idle limit is waited through", Box::new(move |_| {
+            let slept: Rc<RefCell<Vec<f64>>> = Rc::new(RefCell::new(Vec::new()));
+            let keepms = slept.clone();
+            let sleep = RUSTCRATE::core::helpers::vfn(move |ms| {
+                if let Value::Num(v) = ms {
+                    keepms.borrow_mut().push(*v);
+                }
+                Value::Noval
+            });
+            let net = o(vec![("sleep", sleep), ("body", o(vec![("stall", o(vec![("after", n(100)), ("ms", n(5))]))]))]);
+            let h = handle(&off(&rd, net), &rd);
+            let dir = tmpdir();
+            h.save(&path_of(&dir, "r.bin"), Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
+            eq(std::fs::read(dir.join("r.bin")).unwrap(), version(3), "file")?;
+            let slept = slept.borrow().clone();
+            eq(slept, vec![5.0], "slept")
+        }));
+    }
+    out
+}
+
+#[test]
+fn binary_resume() {
+    let _cleanup = Cleanup;
+    let found = slots();
+    if no_slot(&found) {
+        return;
+    }
+    let Some(read) = found.read.first().cloned() else {
+        println!("binary: resume ran 0 case(s), 0 failed");
+        return;
+    };
+    let media = get_str(&getp(&read.point, "response"), "media").unwrap_or("application/octet-stream".into());
+    let net = resume_listener(media);
+    let cases = resume_cases(&read);
+    assert!(!cases.is_empty() || !has("fs"), "no resume case was built");
+    let mut failed = 0;
+    for (name, run) in &cases {
+        *net.gets.lock().unwrap() = Vec::new();
+        net.set(Plan::default());
+        match catch_unwind(AssertUnwindSafe(|| run(&net))) {
+            Ok(Ok(())) => println!("binary: ok {}", name),
+            Ok(Err(why)) => {
+                failed += 1;
+                println!("binary: FAILED {}: {}", name, why);
+            }
+            Err(_) => {
+                failed += 1;
+                println!("binary: FAILED {}: panicked", name);
+            }
+        }
+    }
+    println!("binary: resume ran {} case(s), {} failed", cases.len(), failed);
+    assert_eq!(0, failed, "resume cases failed");
+}
+
+
+// The resume rules H24, H25, H26, H40 and H41, against a script whose first
+// answer breaks at a byte and whose later answers are the rest of one file.
+const RSIZE: usize = 20000;
+
+fn rfull() -> Vec<u8> {
+    (0..RSIZE).map(|i| ((i * 11 + 17) & 255) as u8).collect()
+}
+
+// A body that ends in a failure where the network would cut it.
+struct Broken(std::io::Cursor<Vec<u8>>);
+
+impl Read for Broken {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self.0.read(buf)? {
+            0 => Err(std::io::Error::other("cut")),
+            k => Ok(k),
+        }
+    }
+}
+
+type Reply = (Value, Option<Streamed>);
+
+#[derive(Clone)]
+struct Kit {
+    media: String,
+}
+
+struct Kept {
+    dir: std::path::PathBuf,
+    file: String,
+    err: ProjectNameError,
+    token: ResumeToken,
+    part: std::path::PathBuf,
+}
+
+impl Kept {
+    fn bytes(&self) -> Vec<u8> {
+        std::fs::read(&self.part).unwrap_or_default()
+    }
+
+    fn placed(&self) -> bool {
+        std::path::Path::new(&self.file).exists()
+    }
+}
+
+impl Kit {
+    fn reply(&self, status: u16, over: Vec<(&str, Option<String>)>, body: Streamed) -> Reply {
+        let mut headers: Vec<(String, String)> = vec![("content-type".into(), self.media.clone())];
+        for (k, v) in over {
+            headers.retain(|(name, _)| name != k);
+            if let Some(v) = v {
+                headers.push((k.to_string(), v));
+            }
+        }
+        let refs: Vec<(&str, &str)> = headers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        (answer(status, &refs, None), Some(body))
+    }
+
+    fn cut(&self, at: usize, extra: Vec<(&str, Option<String>)>) -> Reply {
+        let mut over = vec![("etag", Some("\"k1\"".to_string())), ("content-length", Some(RSIZE.to_string()))];
+        over.extend(extra);
+        self.reply(200, over, Box::new(Broken(std::io::Cursor::new(rfull()[..at].to_vec()))))
+    }
+
+    // A 206 for the rest of the file from `first`, each header overridable,
+    // or left out where given as None.
+    fn rest(&self, first: usize, extra: Vec<(&str, Option<String>)>, body: Option<Vec<u8>>) -> Reply {
+        let mut over = vec![
+            ("etag", Some("\"k1\"".to_string())),
+            ("content-range", Some(format!("bytes {}-{}/{}", first, RSIZE - 1, RSIZE))),
+            ("content-length", Some((RSIZE - first).to_string())),
+        ];
+        over.extend(extra);
+        let body = body.unwrap_or_else(|| rfull()[first..].to_vec());
+        self.reply(206, over, Box::new(std::io::Cursor::new(body)))
+    }
+
+    fn whole(&self, etag: &str) -> Reply {
+        let over = vec![("etag", Some(etag.to_string())), ("content-length", Some(RSIZE.to_string()))];
+        self.reply(200, over, Box::new(std::io::Cursor::new(rfull())))
+    }
+
+    // A save broken at `at` bytes that kept its partial.
+    fn kept(&self, rd: &Slot, at: usize) -> Result<Kept, String> {
+        let dir = tmpdir();
+        let file = path_of(&dir, "k.bin");
+        let kit = self.clone();
+        let (cl, _) = streamed_via(o(vec![("attempts", n(1))]), move |_, _, _| kit.cut(at, vec![]));
+        let h = handle(&cl, rd);
+        let err = refused(h.save(&file, keep(), BinaryCtrl::default()))?;
+        let token = h.token().map_err(|e| e.msg)?.ok_or("no token was kept")?;
+        let part = dir.join(&token.part);
+        Ok(Kept { dir, file, err, token, part })
+    }
+}
+
+fn resume_hardening_cases(read: &Slot) -> Vec<(String, Box<dyn Fn() -> R>)> {
+    let mut out: Vec<(String, Box<dyn Fn() -> R>)> = Vec::new();
+    let mut add = |name: &str, run: Box<dyn Fn() -> R>| out.push((name.to_string(), run));
+    let kit = Kit { media: get_str(&getp(&read.point, "response"), "media").unwrap_or("application/octet-stream".into()) };
+    let s = |v: &str| Some(v.to_string());
+
+    let (rd, k0) = (read.clone(), kit.clone());
+    add("H24: a token resume takes a 206 only as its continuation; the partial is left as it was", Box::new(move || {
+        let k = k0.kept(&rd, 5000)?;
+        eq(k.err.code.as_str(), "binary_truncated", "the first save")?;
+        let before = k.bytes();
+        let others: Vec<(&str, Vec<(&str, Option<String>)>, usize)> = vec![
+            ("no etag", vec![("etag", None)], 5000),
+            ("a weak etag", vec![("etag", s("W/\"k1\""))], 5000),
+            ("another etag", vec![("etag", s("\"k2\""))], 5000),
+            ("another first byte", vec![], 4000),
+            ("another total", vec![("content-range", s("bytes 5000-19999/30000"))], 5000),
+            ("no total", vec![("content-range", s("bytes 5000-19999/*"))], 5000),
+        ];
+        for (name, over, first) in others {
+            let kit = k0.clone();
+            let (cl, _) = streamed_via(Value::Noval, move |_, _, _| kit.rest(first, over.clone(), None));
+            let e = refused(handle(&cl, &rd).save_resume(&k.file, &k.token, Value::Noval, BinaryCtrl::default()))?;
+            eq(e.code.as_str(), "binary_resume_invalid", name)?;
+            eq(k.bytes() == before, true, name)?;
+            check(!k.placed(), name)?;
+        }
+        let kit = k0.clone();
+        let (cl, _) = streamed_via(o(vec![("restart", Value::Bool(false))]), move |_, _, _| kit.whole("\"k2\""));
+        eq(code(handle(&cl, &rd).save_resume(&k.file, &k.token, Value::Noval, BinaryCtrl::default())), "binary_changed".into(), "a changed file")?;
+        eq(k.bytes() == before, true, "a changed file")?;
+        let mut elsewhere = k.token.clone();
+        elsewhere.matched.insert("other".into(), "p2".into());
+        let kit = k0.clone();
+        let (cl, calls) = streamed_via(Value::Noval, move |_, _, _| kit.rest(5000, vec![], None));
+        eq(code(handle(&cl, &rd).save_resume(&k.file, &elsewhere, Value::Noval, BinaryCtrl::default())), "binary_resume_invalid".into(), "another record")?;
+        eq(calls.borrow().len(), 0, "requests for another record")?;
+        let kit = k0.clone();
+        let (cl, _) = streamed_via(Value::Noval, move |_, _, _| kit.rest(5000, vec![("content-digest", Some(sha("sha-256", &rfull()[5000..])))], None));
+        let h = handle(&cl, &rd);
+        h.save_resume(&k.file, &k.token, Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
+        eq(std::fs::read(&k.file).unwrap() == rfull(), true, "the whole file")?;
+        check(h.info().and_then(|i| i.digest).map_or(true, |d| !d.verified), "a digest of the part verified the file")?;
+        eq(partials(&k.dir), Vec::<String>::new(), "partials")
+    }));
+
+    let (rd, k0) = (read.clone(), kit.clone());
+    add("H24: a continuation that sends more than it declared, or starts elsewhere, is final", Box::new(move || {
+        let k = k0.kept(&rd, 5000)?;
+        let kit = k0.clone();
+        let more = [rfull()[5000..].to_vec(), vec![0u8; 100]].concat();
+        let (cl, calls) = streamed_via(Value::Noval, move |_, _, _| kit.rest(5000, vec![], Some(more.clone())));
+        eq(code(handle(&cl, &rd).save_resume(&k.file, &k.token, Value::Noval, BinaryCtrl::default())), "binary_truncated".into(), "more")?;
+        eq(calls.borrow().len(), 1, "requests")?;
+        check(!k.placed(), "placed")?;
+        let dir = tmpdir();
+        let kit = k0.clone();
+        let (cl, calls) = streamed_via(Value::Noval, move |_, _, n| if 1 == n { kit.cut(5000, vec![]) } else { kit.rest(6000, vec![], None) });
+        eq(code(handle(&cl, &rd).save(&path_of(&dir, "g.bin"), Value::Noval, BinaryCtrl::default())), "binary_truncated".into(), "elsewhere")?;
+        eq(calls.borrow().len(), 2, "requests")?;
+        eq(listing(&dir), Vec::<String>::new(), "listing")
+    }));
+
+    let (rd, k0) = (read.clone(), kit.clone());
+    add("H40: a continuation is checked as the first answer is: its media type and its coding", Box::new(move || {
+        let wrongs: Vec<(&str, Vec<(&str, Option<String>)>)> = vec![
+            ("another media type", vec![("content-type", s("text/html"))]),
+            ("a coded answer", vec![("content-encoding", s("gzip"))]),
+        ];
+        for (name, over) in wrongs {
+            let dir = tmpdir();
+            let (kit, ov) = (k0.clone(), over.clone());
+            let (cl, calls) = streamed_via(Value::Noval, move |_, _, n| if 1 == n { kit.cut(5000, vec![]) } else { kit.rest(5000, ov.clone(), None) });
+            let e = refused(handle(&cl, &rd).save(&path_of(&dir, "g.bin"), keep(), BinaryCtrl::default()))?;
+            eq(e.code.as_str(), "binary_type_unexpected", name)?;
+            eq(calls.borrow().len(), 2, name)?;
+            check(!dir.join("g.bin").exists(), name)?;
+            let part = e.resume.as_ref().map(|t| t.part.clone()).ok_or("no token on the error")?;
+            eq(std::fs::read(dir.join(part)).unwrap_or_default() == rfull()[..5000].to_vec(), true, "the continuation was written")?;
+
+            let bare = tmpdir();
+            let (kit, ov) = (k0.clone(), over.clone());
+            let (cl, _) = streamed_via(Value::Noval, move |_, _, n| if 1 == n { kit.cut(5000, vec![]) } else { kit.rest(5000, ov.clone(), None) });
+            eq(code(handle(&cl, &rd).save(&path_of(&bare, "g.bin"), Value::Noval, BinaryCtrl::default())), "binary_type_unexpected".into(), name)?;
+            eq(listing(&bare), Vec::<String>::new(), name)?;
+
+            let k = k0.kept(&rd, 5000)?;
+            let before = k.bytes();
+            let (kit, ov) = (k0.clone(), over.clone());
+            let (cl, _) = streamed_via(Value::Noval, move |_, _, _| kit.rest(5000, ov.clone(), None));
+            eq(code(handle(&cl, &rd).save_resume(&k.file, &k.token, Value::Noval, BinaryCtrl::default())), "binary_type_unexpected".into(), name)?;
+            eq(k.bytes() == before, true, name)?;
+            check(!k.placed(), name)?;
+        }
+        Ok(())
+    }));
+
+    if has("digest") {
+        let (rd, k0) = (read.clone(), kit.clone());
+        add("H41: a digest on a resumed download is verified, or it does not count", Box::new(move || {
+            let part = |alg: &str| sha(alg, &rfull()[5000..]);
+            let wrong = sha("sha-256", b"another file");
+            let resumed = |over: Vec<(&'static str, Option<String>)>, opts: Value| -> Result<(Kept, Box<dyn Handle>, Option<ProjectNameError>, Vec<u8>), String> {
+                let k = k0.kept(&rd, 5000)?;
+                let before = k.bytes();
+                let kit = k0.clone();
+                let (cl, _) = streamed_via(opts, move |_, _, _| kit.rest(5000, over.clone(), None));
+                let h = handle(&cl, &rd);
+                let e = h.save_resume(&k.file, &k.token, Value::Noval, BinaryCtrl::default()).err();
+                Ok((k, h, e, before))
+            };
+            let require = || o(vec![("requireDigest", Value::Bool(true))]);
+
+            let (k, _, e, _) = resumed(vec![("content-digest", Some(wrong.clone()))], Value::Noval)?;
+            eq(e.map(|e| e.code), Some("binary_digest_mismatch".into()), "a wrong digest of the part passed")?;
+            check(!k.placed(), "placed")?;
+
+            let (k, _, e, before) = resumed(vec![("content-digest", Some(part("sha-256")))], require())?;
+            eq(e.map(|e| e.code), Some("binary_digest_required".into()), "a digest of the part stood for the file")?;
+            check(!k.placed(), "placed")?;
+            eq(k.bytes() == before, true, "the partial as it was")?;
+
+            let (_, h, e, _) = resumed(vec![("content-digest", Some(part("sha-256")))], Value::Noval)?;
+            eq(e.map(|e| e.msg), None, "the part's digest")?;
+            check(h.info().and_then(|i| i.digest).map_or(true, |d| !d.verified), "a digest of the part verified the file")?;
+
+            for alg in ["sha-256", "sha-512"] {
+                let (k, h, e, _) = resumed(vec![("repr-digest", Some(sha(alg, &rfull())))], require())?;
+                eq(e.map(|e| e.msg), None, alg)?;
+                eq(std::fs::read(&k.file).unwrap_or_default() == rfull(), true, alg)?;
+                let want = DigestInfo { algorithm: alg.into(), verified: true, reason: None };
+                eq(h.info().and_then(|i| i.digest), Some(want), alg)?;
+            }
+
+            let (k, _, e, _) = resumed(vec![("repr-digest", Some(wrong.clone()))], Value::Noval)?;
+            eq(e.map(|e| e.code), Some("binary_digest_mismatch".into()), "a wrong whole digest")?;
+            check(!k.placed(), "placed")?;
+
+            let dir = tmpdir();
+            let (kit, w) = (k0.clone(), wrong.clone());
+            let (cl, _) = streamed_via(Value::Noval, move |_, _, n| if 1 == n { kit.cut(5000, vec![]) } else {
+                kit.rest(5000, vec![("content-digest", Some(w.clone()))], None)
+            });
+            eq(code(handle(&cl, &rd).save(&path_of(&dir, "g.bin"), Value::Noval, BinaryCtrl::default())), "binary_digest_mismatch".into(), "a continuation's wrong digest passed")?;
+            eq(listing(&dir), Vec::<String>::new(), "listing")?;
+            let kit = k0.clone();
+            let (cl, _) = streamed_via(Value::Noval, move |_, _, n| if 1 == n {
+                kit.cut(5000, vec![("repr-digest", Some(sha("sha-256", &rfull())))])
+            } else {
+                kit.rest(5000, vec![("content-digest", Some(sha("sha-256", &rfull()[5000..])))], None)
+            });
+            let h = handle(&cl, &rd);
+            h.save(&path_of(&dir, "g.bin"), Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
+            eq(std::fs::read(dir.join("g.bin")).unwrap_or_default() == rfull(), true, "the whole file")?;
+            eq(h.info().and_then(|i| i.digest).map(|d| d.verified), Some(true), "verified")
+        }));
+    }
+
+    let (rd, k0) = (read.clone(), kit.clone());
+    add("H25: a kept partial that is a link, has another name, or other content is refused", Box::new(move || {
+        let k = k0.kept(&rd, 5000)?;
+        check(!k.token.sha256.is_empty(), "the token binds no content")?;
+        let before = k.bytes();
+        let victim = tmpdir().join("victim.bin");
+        let resume = |file: &str, token: &ResumeToken| -> Result<String, String> {
+            let kit = k0.clone();
+            let (cl, calls) = streamed_via(Value::Noval, move |_, _, _| kit.rest(5000, vec![], None));
+            let e = refused(handle(&cl, &rd).save_resume(file, token, Value::Noval, BinaryCtrl::default()))?;
+            eq(calls.borrow().len(), 0, "requests")?;
+            Ok(e.code)
+        };
+        let invalid = "binary_resume_invalid".to_string();
+
+        std::fs::write(&victim, &before).unwrap();
+        let away = k.part.with_extension("away");
+        std::fs::rename(&k.part, &away).unwrap();
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&victim, &k.part).is_ok();
+        #[cfg(not(unix))]
+        let linked = false;
+        if linked {
+            eq(resume(&k.file, &k.token)?, invalid.clone(), "a link")?;
+            eq(std::fs::read(&victim).unwrap() == before, true, "the victim")?;
+            std::fs::remove_file(&k.part).unwrap();
+        } else {
+            println!("binary: H25: no symbolic link here, the link half is not run");
+        }
+        std::fs::rename(&away, &k.part).unwrap();
+
+        let hard = victim.with_extension("hard");
+        if std::fs::hard_link(&k.part, &hard).is_ok() {
+            eq(resume(&k.file, &k.token)?, invalid.clone(), "a second link")?;
+            std::fs::remove_file(&hard).unwrap();
+        } else {
+            println!("binary: H25: no hard link here, the second-name half is not run");
+        }
+
+        let mut other = before.clone();
+        other[100] ^= 0xff;
+        std::fs::write(&k.part, &other).unwrap();
+        eq(resume(&k.file, &k.token)?, invalid.clone(), "other content")?;
+        eq(k.bytes() == other, true, "the partial as it was")?;
+        std::fs::write(&k.part, &before).unwrap();
+
+        eq(resume(&path_of(&k.dir, "z.bin"), &k.token)?, invalid.clone(), "another destination")?;
+        eq(resume(&path_of(&k.dir, "k"), &k.token)?, invalid.clone(), "a destination it prefixes")?;
+        eq(resume(&k.file, &ResumeToken { sha256: String::new(), ..k.token.clone() })?, invalid.clone(), "no hash")?;
+        eq(k.bytes() == before, true, "the partial")?;
+        check(!k.placed(), "placed")
+    }));
+
+    #[cfg(unix)]
+    {
+        let (rd, k0) = (read.clone(), kit.clone());
+        add("H25: a partial swapped for a link while it is written is never moved into place", Box::new(move || {
+            let k = k0.kept(&rd, 5000)?;
+            let victim = tmpdir().join("victim.bin");
+            std::fs::write(&victim, "VICTIM").unwrap();
+            let swapped = Rc::new(std::cell::Cell::new(false));
+            let (flag, part, target) = (swapped.clone(), k.part.clone(), victim.clone());
+            let ctrl = BinaryCtrl {
+                progress: Some(Rc::new(move |_p: &Progress| {
+                    if flag.get() {
+                        return;
+                    }
+                    flag.set(true);
+                    let _ = std::fs::rename(&part, part.with_extension("away"));
+                    let _ = std::os::unix::fs::symlink(&target, &part);
+                })),
+                ..Default::default()
+            };
+            let kit = k0.clone();
+            let (cl, _) = streamed_via(Value::Noval, move |_, _, _| kit.rest(5000, vec![], None));
+            let e = refused(handle(&cl, &rd).save_resume(&k.file, &k.token, Value::Noval, ctrl))?;
+            check(swapped.get(), "no progress was reported")?;
+            eq(e.code.as_str(), "binary_resume_invalid", "code")?;
+            eq(std::fs::read_to_string(&victim).unwrap(), "VICTIM".to_string(), "the victim")?;
+            check(!k.placed(), "the destination was written")
+        }));
+    }
+
+    let (rd, k0) = (read.clone(), kit.clone());
+    add("H26: a failed save's token is on its error, and a later save of the slot keeps it", Box::new(move || {
+        let dir = tmpdir();
+        let kit = k0.clone();
+        let (cl, _) = streamed_via(o(vec![("attempts", n(1))]), move |_, def, n| {
+            if 1 == n {
+                kit.cut(7000, vec![])
+            } else if !getp(&getp(def, "headers"), "range").is_nullish() {
+                kit.rest(7000, vec![], None)
+            } else {
+                kit.whole("\"k1\"")
+            }
+        });
+        let h = handle(&cl, &rd);
+        let e = refused(h.save(&path_of(&dir, "a.bin"), keep(), BinaryCtrl::default()))?;
+        let token = e.resume.clone().ok_or("no token on the error")?;
+        eq(token.offset, 7000, "offset")?;
+        check(!e.to_json().contains(&dir.to_string_lossy().to_string()), "the error names a path")?;
+        check(e.to_json().contains("\"resume\""), "the error does not show its token")?;
+        eq(h.token().map_err(|e| e.msg)?, Some(token.clone()), "token")?;
+        h.save(&path_of(&dir, "b.bin"), Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
+        eq(h.token().map_err(|e| e.msg)?, Some(token.clone()), "kept by a later save")?;
+        h.save_resume(&path_of(&dir, "a.bin"), &token, Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
+        eq(std::fs::read(dir.join("a.bin")).unwrap_or_default() == rfull(), true, "the whole file")?;
+        eq(h.token().map_err(|e| e.msg)?, None, "token after the resume")?;
+        eq(listing(&dir), vec!["a.bin".to_string(), "b.bin".to_string()], "listing")
+    }));
+    out
 }

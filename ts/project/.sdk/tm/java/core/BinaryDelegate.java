@@ -44,4 +44,7 @@ public interface BinaryDelegate {
   Object put(Call call, Object source, Map<String, Object> opts, Map<String, Object> ctrl);
 
   Map<String, Object> info(Object entity, String slot);
+
+  /** The resume token of the slot's last kept partial, or null. */
+  Map<String, Object> token(Object entity, String slot);
 }

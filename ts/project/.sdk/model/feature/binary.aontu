@@ -121,6 +121,10 @@ main: kit: feature: binary: {
       def: rb: { ProjectNameBinaryResumePlugin: 'feature/binary/plugin/resume/resume_plugin.rb' }
       def: py: { binary_resume: 'pkg/feature/binary/plugin/resume/resume_plugin.py' }
       def: go: { 'resume.Plugin': 'feature/binary/plugin/resume/resume.go' }
+      def: php: { 'ProjectNameBinaryResumePlugin::plugin': 'feature/binary/plugin/resume/ResumePlugin.php' }
+      def: java: { 'ResumePlugin.PLUGIN': 'feature/binary/plugin/resume/ResumePlugin.java' }
+      def: rust: { 'resume::plugin': 'feature/binary/plugin/resume/mod.rs' }
+      def: perl: { binaryResume: 'feature/binary/plugin/resume/resume_plugin.pm' }
     }
 
     digest: {
