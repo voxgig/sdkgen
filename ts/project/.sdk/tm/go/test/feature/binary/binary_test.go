@@ -45,7 +45,7 @@ type handle interface {
 	Pipe(gctx context.Context, sink any, opts map[string]any, ctrl map[string]any) (sdk.ProjectNameEntityBase, error)
 	Save(gctx context.Context, path string, opts map[string]any, ctrl map[string]any) (sdk.ProjectNameEntityBase, error)
 	SaveInto(gctx context.Context, dir string, opts map[string]any, ctrl map[string]any) (sdk.ProjectNameEntityBase, error)
-	Info() map[string]any
+	Info() (map[string]any, error)
 }
 
 type slot struct {
@@ -290,6 +290,16 @@ func handleOf(t *testing.T, client *sdk.ProjectNameSDK, s slot) (sdk.ProjectName
 	return ent, h
 }
 
+// A slot's info, which a known slot always answers.
+func infoOf(t *testing.T, h handle) map[string]any {
+	t.Helper()
+	info, err := h.Info()
+	if nil != err {
+		t.Fatal(err)
+	}
+	return info
+}
+
 func code(err error) string {
 	if perr, ok := err.(*sdk.ProjectNameError); ok {
 		return perr.Code
@@ -400,7 +410,7 @@ func readCases(s slot) []kase {
 		if !bytes.Equal(got, net.file(u)) {
 			t.Fatal("the bytes differ")
 		}
-		info := h.Info()
+		info := infoOf(t, h)
 		digest, _ := info["digest"].(map[string]any)
 		if float64(size) != info["size"] || etag != info["etag"] || "take.bin" != info["name"] ||
 			has["digest"] != digest["verified"] {
@@ -420,7 +430,7 @@ func readCases(s slot) []kase {
 		if "bytes=10-14" != net.arrived()[0].headers.Get("Range") {
 			t.Fatal("range header " + net.arrived()[0].headers.Get("Range"))
 		}
-		rng, _ := h.Info()["range"].(map[string]any)
+		rng, _ := infoOf(t, h)["range"].(map[string]any)
 		if float64(10) != rng["start"] || float64(14) != rng["end"] || float64(size) != rng["total"] {
 			t.Fatalf("range info %v", rng)
 		}
@@ -503,9 +513,9 @@ func readCases(s slot) []kase {
 		if has["digest"] {
 			refused(t, err, "binary_digest_mismatch")
 		} else {
-			digest, _ := h.Info()["digest"].(map[string]any)
+			digest, _ := infoOf(t, h)["digest"].(map[string]any)
 			if nil != err || false != digest["verified"] {
-				t.Fatalf("%v %v", err, h.Info())
+				t.Fatalf("%v %v", err, infoOf(t, h))
 			}
 		}
 	})
@@ -516,7 +526,7 @@ func readCases(s slot) []kase {
 		if _, err := h.Bytes(bg(), nil, nil); nil != err {
 			t.Fatal(err)
 		}
-		digest, _ := h.Info()["digest"].(map[string]any)
+		digest, _ := infoOf(t, h)["digest"].(map[string]any)
 		if "sha-512" != digest["algorithm"] || has["digest"] != digest["verified"] {
 			t.Fatalf("digest %v", digest)
 		}
@@ -801,8 +811,8 @@ func writeCases(s slot) []kase {
 			runtime.GC()
 			time.Sleep(5 * time.Millisecond)
 		}
-		if `"v9"` != h.Info()["etag"] {
-			t.Fatalf("info after a collection %v", h.Info())
+		if `"v9"` != infoOf(t, h)["etag"] {
+			t.Fatalf("info after a collection %v", infoOf(t, h))
 		}
 		if nil != collected && !collected() {
 			t.Fatal("the transfer record is still retained")
@@ -816,8 +826,8 @@ func writeCases(s slot) []kase {
 		if nil != err || back != ent {
 			t.Fatal(err)
 		}
-		if !bytes.Equal(net.arrived()[0].body, content) || `"v2"` != h.Info()["etag"] {
-			t.Fatalf("arrived %q, info %v", net.arrived()[0].body, h.Info())
+		if !bytes.Equal(net.arrived()[0].body, content) || `"v2"` != infoOf(t, h)["etag"] {
+			t.Fatalf("arrived %q, info %v", net.arrived()[0].body, infoOf(t, h))
 		}
 	})
 
@@ -1362,7 +1372,7 @@ func TestBinaryStore(t *testing.T) {
 			if nil != err || !bytes.Equal(got, storeSeed(s)) {
 				t.Fatalf("%d %v", len(got), err)
 			}
-			info := h.Info()
+			info := infoOf(t, h)
 			digest, _ := info["digest"].(map[string]any)
 			etagText, _ := info["etag"].(string)
 			if float64(storeSize) != info["size"] || 34 != len(etagText) || has["digest"] != digest["verified"] {
@@ -1376,7 +1386,7 @@ func TestBinaryStore(t *testing.T) {
 			if nil != err || !bytes.Equal(got, storeSeed(s)[10:15]) {
 				t.Fatalf("%v %v", got, err)
 			}
-			rng, _ := h.Info()["range"].(map[string]any)
+			rng, _ := infoOf(t, h)["range"].(map[string]any)
 			if float64(10) != rng["start"] || float64(14) != rng["end"] || float64(storeSize) != rng["total"] {
 				t.Fatalf("range %v", rng)
 			}
@@ -1391,7 +1401,7 @@ func TestBinaryStore(t *testing.T) {
 			if _, err := h.Bytes(bg(), nil, nil); nil != err {
 				t.Fatal(err)
 			}
-			etagText := h.Info()["etag"]
+			etagText := infoOf(t, h)["etag"]
 			got, err := h.Bytes(bg(), map[string]any{"ifMatch": etagText}, nil)
 			if nil != err || !bytes.Equal(got, storeSeed(s)) {
 				t.Fatalf("%v", err)
@@ -1409,9 +1419,9 @@ func TestBinaryStore(t *testing.T) {
 				refused(t, err, "binary_digest_mismatch")
 				return
 			}
-			digest, _ := h.Info()["digest"].(map[string]any)
+			digest, _ := infoOf(t, h)["digest"].(map[string]any)
 			if nil != err || false != digest["verified"] {
-				t.Fatalf("%v %v", err, h.Info())
+				t.Fatalf("%v %v", err, infoOf(t, h))
 			}
 		})
 
@@ -1468,7 +1478,7 @@ func TestBinaryStore(t *testing.T) {
 			if _, err := h.Bytes(bg(), nil, nil); nil != err {
 				t.Fatal(err)
 			}
-			before := h.Info()["etag"]
+			before := infoOf(t, h)["etag"]
 			for _, opts := range []map[string]any{{"ifMatch": `"other"`}, {"ifNoneMatch": "*"}} {
 				_, err := h.Put(bg(), client.Binary.Bytes(content, nil), opts, nil)
 				if perr, ok := err.(*sdk.ProjectNameError); !ok || 412 != perr.Status {
@@ -1478,7 +1488,7 @@ func TestBinaryStore(t *testing.T) {
 			if _, err := h.Put(bg(), client.Binary.Bytes(content, nil), map[string]any{"ifMatch": before}, nil); nil != err {
 				t.Fatal(err)
 			}
-			if before == h.Info()["etag"] {
+			if before == infoOf(t, h)["etag"] {
 				t.Fatal("the stored version did not change")
 			}
 			got, err := h.Bytes(bg(), nil, nil)

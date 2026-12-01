@@ -82,6 +82,7 @@ function isDirLayout(target: any): boolean {
 
 // Each feature's runtime template as discovery finds it in the target's tree,
 // skipping the empty `src/feature/<name>/` a flat-layout target also keeps.
+// Where a feature is a file with a folder beside it, the file is its entry.
 function featureTemplates(fs: any, target: any, features: any[]): Record<string, string> {
   const dirLayout = isDirLayout(target)
   const out: Record<string, string> = {}
@@ -89,7 +90,9 @@ function featureTemplates(fs: any, target: any, features: any[]): Record<string,
     features.map((f: any) => String(f.name).toLowerCase()))
   for (const s of found) {
     if (!dirLayout && s.path.startsWith('src/feature/')) continue
-    if (null == out[s.name]) out[s.name] = s.path + (s.folder ? '/' : '')
+    if (null == out[s.name] || (!s.folder && out[s.name].endsWith('/'))) {
+      out[s.name] = s.path + (s.folder ? '/' : '')
+    }
   }
   return out
 }

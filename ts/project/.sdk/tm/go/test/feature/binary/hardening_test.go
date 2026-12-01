@@ -430,8 +430,8 @@ func hardeningCases(reads []slot, writes []slot, multiparts []slot, stallBase st
 			})
 			_, h = handleOf(t, via(t, twice, nil, nil), read)
 			got, err := h.Bytes(bg(), nil, nil)
-			if nil != err || !bytes.Equal(got, file) || has["digest"] != digestAlg(h.Info())["verified"] {
-				t.Fatalf("%v %v", err, h.Info())
+			if nil != err || !bytes.Equal(got, file) || has["digest"] != digestAlg(infoOf(t, h))["verified"] {
+				t.Fatalf("%v %v", err, infoOf(t, h))
 			}
 		})
 
@@ -619,7 +619,7 @@ func hardeningCases(reads []slot, writes []slot, multiparts []slot, stallBase st
 			if nil != err || !bytes.Equal(got, file) {
 				t.Fatalf("%v", err)
 			}
-			digest := digestAlg(h.Info())
+			digest := digestAlg(infoOf(t, h))
 			if 3 != len(digest) || "sha-256" != digest["algorithm"] || false != digest["verified"] ||
 				"coded" != digest["reason"] {
 				t.Fatalf("digest %v", digest)
@@ -637,8 +637,8 @@ func hardeningCases(reads []slot, writes []slot, multiparts []slot, stallBase st
 				})
 				_, h := handleOf(t, via(t, one, nil, nil), read)
 				got, err := h.Bytes(bg(), nil, nil)
-				if nil != err || !bytes.Equal(got, file) || has["digest"] != digestAlg(h.Info())["verified"] {
-					t.Fatalf("%q: %v %v", listed, err, h.Info())
+				if nil != err || !bytes.Equal(got, file) || has["digest"] != digestAlg(infoOf(t, h))["verified"] {
+					t.Fatalf("%q: %v %v", listed, err, infoOf(t, h))
 				}
 			}
 		})
@@ -652,8 +652,28 @@ func hardeningCases(reads []slot, writes []slot, multiparts []slot, stallBase st
 			if _, err := h.Bytes(bg(), nil, nil); nil != err {
 				t.Fatal(err)
 			}
-			if has["digest"] != digestAlg(h.Info())["verified"] {
-				t.Fatalf("info %v", h.Info())
+			if has["digest"] != digestAlg(infoOf(t, h))["verified"] {
+				t.Fatalf("info %v", infoOf(t, h))
+			}
+		})
+
+		add("A11: an unknown slot is refused by Info(), never answered empty", func(t *testing.T) {
+			named := slot{}
+			for _, r := range reads {
+				if "" != r.slot {
+					named = r
+				}
+			}
+			if "" == named.slot {
+				fmt.Println("binary: hardening: this SDK has no named slot; the unknown-slot case is not run")
+				return
+			}
+			for _, name := range []string{"toString", "__proto__", "nope"} {
+				unknown := named
+				unknown.slot = name
+				_, h := handleOf(t, newClient(t, "http://api.test", nil, nil), unknown)
+				_, err := h.Info()
+				refused(t, err, "binary_slot_unknown")
 			}
 		})
 
@@ -853,7 +873,7 @@ func hardeningCases(reads []slot, writes []slot, multiparts []slot, stallBase st
 			_, h := handleOf(t, via(t, s, nil, nil), read)
 			last := ""
 			_, err := h.Save(bg(), filepath.Join(dir, "p.wav"), nil, map[string]any{"progress": func(map[string]any) {
-				last = fmt.Sprint(h.Info()["status"])
+				last = fmt.Sprint(infoOf(t, h)["status"])
 				panic("CALLER-CALLBACK")
 			}})
 			if nil != err {
@@ -1079,21 +1099,21 @@ func hardeningCases(reads []slot, writes []slot, multiparts []slot, stallBase st
 			_, h := handleOf(t, client, write)
 			sizes := []string{}
 			if _, err := h.Put(bg(), make([]byte, 300), nil, map[string]any{"progress": func(p map[string]any) {
-				sizes = append(sizes, fmt.Sprint(h.Info()["size"]))
+				sizes = append(sizes, fmt.Sprint(infoOf(t, h)["size"]))
 				progress(p)
 			}}); nil != err {
 				t.Fatal(err)
 			}
-			if "300" != fmt.Sprint(h.Info()["size"]) || 0 == len(sizes) || "300" != sizes[len(sizes)-1] {
-				t.Fatalf("info %v, reported %v", h.Info(), sizes)
+			if "300" != fmt.Sprint(infoOf(t, h)["size"]) || 0 == len(sizes) || "300" != sizes[len(sizes)-1] {
+				t.Fatalf("info %v, reported %v", infoOf(t, h), sizes)
 			}
 			if has["stream"] {
 				src, _ := client.Binary.Stream(bytes.NewReader(make([]byte, 400)), map[string]any{"size": 400})
 				if _, err := h.Put(bg(), src, nil, map[string]any{"progress": progress}); nil != err {
 					t.Fatal(err)
 				}
-				if "400" != fmt.Sprint(h.Info()["size"]) {
-					t.Fatalf("info %v", h.Info())
+				if "400" != fmt.Sprint(infoOf(t, h)["size"]) {
+					t.Fatalf("info %v", infoOf(t, h))
 				}
 			}
 		})

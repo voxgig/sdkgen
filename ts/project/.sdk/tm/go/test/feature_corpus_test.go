@@ -831,7 +831,7 @@ type fcSlotRef struct {
 type fcBinaryHandle interface {
 	Bytes(gctx context.Context, opts map[string]any, ctrl map[string]any) ([]byte, error)
 	Put(gctx context.Context, source any, opts map[string]any, ctrl map[string]any) (sdk.ProjectNameEntityBase, error)
-	Info() map[string]any
+	Info() (map[string]any, error)
 }
 
 var fcParamRe = regexp.MustCompile(`^\{(.+)\}$`)
@@ -1119,7 +1119,11 @@ func fcRunBinaryCase(kase map[string]any, ref *fcSlotRef) []string {
 		}
 	}
 	if want, has := out["info"]; has {
-		fcSubset(sub, handle.Info(), want, label+": info")
+		info, ierr := handle.Info()
+		if nil != ierr {
+			fail("info: %v", ierr)
+		}
+		fcSubset(sub, info, want, label+": info")
 	}
 	if want, has := out["sent"]; has {
 		if count, isnum := fcNum(want); isnum {

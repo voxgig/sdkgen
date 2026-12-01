@@ -630,7 +630,7 @@ tm/go/src/feature/test/.gitkeep e3b0c44298fc
 tm/go/test/codec_test.go 5996e364e221
 tm/go/test/concurrency_test.go 99c5e9de0fa7
 tm/go/test/custom_utility_test.go eaa31da36d92
-tm/go/test/feature_corpus_test.go 09f051b32284
+tm/go/test/feature_corpus_test.go 36e9562d5651
 tm/go/test/feature_harness_test.go b4ca5c39161b
 tm/go/test/filecontent_test.go edd2ccb6178c
 tm/go/test/netsim_test.go 30f992e9d5c0
@@ -647,7 +647,7 @@ tm/go/test/testsupport_test.go b69b7fab4079
 tm/go/utility/binary_lift.go faa248f602e4
 tm/go/utility/clean.go 3087807728fc
 tm/go/utility/codec/form_codec.go e58b4324ae4e
-tm/go/utility/codec/handle_codec.go bd52e0abd382
+tm/go/utility/codec/handle_codec.go a765428f2d1d
 tm/go/utility/codec/multipart_codec.go d07e67a8451f
 tm/go/utility/codec/raw_codec.go 3bc97c98763c
 tm/go/utility/done.go 829dd26164b3

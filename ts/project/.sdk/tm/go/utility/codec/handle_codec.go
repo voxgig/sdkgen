@@ -148,11 +148,20 @@ func (h *BinaryHandle) SaveInto(gctx context.Context, dir string, opts map[strin
 }
 
 // What the server said of the last completed transfer of this slot, a copy.
-func (h *BinaryHandle) Info() map[string]any {
-	if seam := h.seam(); nil != seam {
-		return seam.Info(h.entity, h.slot)
+// An unknown slot is refused, never answered empty.
+func (h *BinaryHandle) Info() (map[string]any, error) {
+	if nil == h.def {
+		return nil, h.unknown()
 	}
-	return nil
+	if seam := h.seam(); nil != seam {
+		return seam.Info(h.entity, h.slot), nil
+	}
+	return nil, nil
+}
+
+func (h *BinaryHandle) unknown() error {
+	return h.error("binary_slot_unknown", "Entity \""+h.entity.GetName()+"\" has no binary slot \""+
+		h.slot+"\".")
 }
 
 func background(gctx context.Context) context.Context {
@@ -222,8 +231,7 @@ func (h *BinaryHandle) selector(def *BinarySlot) map[string]any {
 
 func (h *BinaryHandle) direction(way string) (*BinarySlot, error) {
 	if nil == h.def {
-		return nil, h.error("binary_slot_unknown", "Entity \""+
-			h.entity.GetName()+"\" has no binary slot \""+h.slot+"\".")
+		return nil, h.unknown()
 	}
 	if ("read" == way && "" == h.def.Read) || ("write" == way && "" == h.def.Write) {
 		what := "read"
