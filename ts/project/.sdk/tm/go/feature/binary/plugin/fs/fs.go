@@ -253,7 +253,8 @@ func partPrefix(file string) string {
 	return "." + cutUTF8(filepath.Base(file), 232) + "."
 }
 
-var partNameRe = regexp.MustCompile(`^\.[^/\\]+\.[0-9a-f]{16}\.part$`)
+// What follows a destination's prefix in the name of its partial.
+var partTailRe = regexp.MustCompile(`^[0-9a-f]{16}\.part$`)
 
 // An idempotent close, shared by a kept partial and the sink that takes it.
 type closer struct {
@@ -281,6 +282,15 @@ func (k *Kept) Close() error {
 	return k.close.Close()
 }
 
+// One name, and the process's own user. Where the platform reports no link
+// count the content hash alone binds the partial.
+func alone(links uint64, owned bool, err error) bool {
+	if errors.Is(err, errors.ErrUnsupported) {
+		return owned
+	}
+	return nil == err && 1 == links && owned
+}
+
 func invalid(why string) error {
 	return &Refusal{Code: "binary_resume_invalid", Msg: "The resume token does not fit this download: " +
 		why + "."}
@@ -291,7 +301,8 @@ func invalid(why string) error {
 // regular file with one name, of the process's user, holding exactly the
 // bytes the token binds. Everything after uses the handle.
 func (plugin) ResumePart(file string, name string, offset int64, sum string) (any, error) {
-	if !partNameRe.MatchString(name) || !strings.HasPrefix(name, partPrefix(file)) {
+	prefix := partPrefix(file)
+	if !strings.HasPrefix(name, prefix) || !partTailRe.MatchString(name[len(prefix):]) {
 		return nil, invalid("it names no partial file of this destination")
 	}
 	part := filepath.Join(filepath.Dir(file), name)
@@ -308,7 +319,7 @@ func (plugin) ResumePart(file string, name string, offset int64, sum string) (an
 		}
 	}()
 	stat, err := handle.Stat()
-	if nil != err || !stat.Mode().IsRegular() || !alone(stat) {
+	if nil != err || !stat.Mode().IsRegular() || !alone(identity(handle, stat)) {
 		return nil, invalid("its partial file is not a file of this download alone")
 	}
 	// Where the open cannot refuse a link, the name is held to the file

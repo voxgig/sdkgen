@@ -816,6 +816,8 @@ func resumeHardeningCases(reads []slot) []kase {
 		os.WriteFile(k.part, before, 0o600)
 
 		refusedNow("another destination", filepath.Join(k.dir, "z.bin"), k.token)
+		refusedNow("a destination it prefixes",
+			filepath.Join(k.dir, strings.TrimSuffix(filepath.Base(k.file), filepath.Ext(k.file))), k.token)
 		refusedNow("no hash", k.file, withKeys(k.token, map[string]any{"sha256": nil}))
 		if !bytes.Equal(before, bytesOf(t, k.part)) {
 			t.Fatal("the partial changed")
