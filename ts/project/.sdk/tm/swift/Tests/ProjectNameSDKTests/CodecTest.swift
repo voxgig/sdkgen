@@ -806,6 +806,18 @@ final class CodecTest: XCTestCase {
         let done = stopped
         lock.unlock()
         if done {
+          // The stop request is answered: Apple's loader asks again when a
+          // connection closes unanswered, and nothing accepts that one.
+          var got: [UInt8] = []
+          var buf = [UInt8](repeating: 0, count: 4096)
+          while CodecTest.find(got, Array("\r\n\r\n".utf8), 0) == nil {
+            let n = buf.withUnsafeMutableBytes { recv(conn, $0.baseAddress, $0.count, 0) }
+            if n <= 0 {
+              break
+            }
+            got.append(contentsOf: buf[0..<n])
+          }
+          Wire.reply(conn, 204, [], Data())
           close(conn)
           return
         }
@@ -1029,7 +1041,11 @@ final class CodecTest: XCTestCase {
       case "silent":
         Thread.sleep(forTimeInterval: 3)
       case "stall-body":
-        let data = Data((head + "abc").utf8)
+        // Half of a body long enough that Apple's loader hands the answer
+        // over: it holds one back until it has the bytes it reads a type from.
+        let stalled = "HTTP/1.1 200 OK\r\nContent-Type: \(media)\r\nContent-Length: 4096\r\n\r\n" +
+          String(repeating: "a", count: 2048)
+        let data = Data(stalled.utf8)
         _ = data.withUnsafeBytes { send(conn, $0.baseAddress, $0.count, 0) }
         Thread.sleep(forTimeInterval: 3)
       default:

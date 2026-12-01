@@ -222,6 +222,18 @@ final class BinaryTest: XCTestCase {
         let done = stopped
         lock.unlock()
         if done {
+          // The stop request is answered: Apple's loader asks again when a
+          // connection closes unanswered, and nothing accepts that one.
+          var got: [UInt8] = []
+          var buf = [UInt8](repeating: 0, count: 4096)
+          while BinaryTest.find(got, Array("\r\n\r\n".utf8), 0) == nil {
+            let n = buf.withUnsafeMutableBytes { recv(conn, $0.baseAddress, $0.count, 0) }
+            if n <= 0 {
+              break
+            }
+            got.append(contentsOf: buf[0..<n])
+          }
+          answer(conn, 204, [], Data())
           close(conn)
           return
         }

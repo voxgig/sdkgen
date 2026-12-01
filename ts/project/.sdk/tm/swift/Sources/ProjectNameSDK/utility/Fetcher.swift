@@ -579,6 +579,8 @@ extension Response {
       running?.cancel()
     }
 
+    // Apple's loader holds an answer back until it has the bytes it reads a
+    // type from, so there the connect limit runs until then.
     func urlSession(
       _ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
       completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
