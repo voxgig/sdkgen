@@ -24,6 +24,30 @@ abstract class BinarySourceBase(val name: String, mediaType0: String) {
 
   def open(ctx: Context): InputStream
 
+  // A fresh reader of the content from an offset, for one attempt. This one
+  // reads the bytes before it and drops them; a source that can seek says so.
+  def openAt(ctx: Context, offset: Long): InputStream = {
+    val in = open(ctx)
+    val buf = new Array[Byte](8192)
+    var left = offset
+    try {
+      while (0 < left) {
+        val n = in.read(buf, 0, Math.min(buf.length.toLong, left).toInt)
+        if (n < 0) left = 0 else left -= n
+      }
+    }
+    catch {
+      case e: java.io.IOException =>
+        in.close()
+        throw ctx.makeError("binary_source_refused", "The source could not be read to the offset " +
+          offset + ".")
+    }
+    in
+  }
+
+  // Lets go of what the source holds once its sending has ended.
+  def release(): Unit = {}
+
   def describe(): JMap[String, Object] = {
     val desc = new LinkedHashMap[String, Object]()
     desc.put("binary$", kind)
@@ -47,6 +71,11 @@ final class BinarySource private (val data: Array[Byte], name0: String, mediaTyp
   def replayable: Boolean = true
 
   def open(ctx: Context): InputStream = new ByteArrayInputStream(data)
+
+  override def openAt(ctx: Context, offset: Long): InputStream = {
+    val from = Math.min(Math.max(0L, offset), data.length.toLong).toInt
+    new ByteArrayInputStream(data, from, data.length - from)
+  }
 }
 
 // The JVM has no Blob or File value that is content rather than a path, so
@@ -187,9 +216,20 @@ object BodyPlan {
 final class BinaryCall(val entity: SdkEntity, val entctx: Context, val slot: String,
     val op: String, val select: JMap[String, Object], val direction: String)
 
+// An entity whose model declares an upload session.
+trait BinarySessionEntity
+
+// An upload session entity's send(), token() and resume().
+trait BinarySessionDriver {
+  def send(source: Object, opts: JMap[String, Object], ctrl: JMap[String, Object]): Object
+  def token(): JMap[String, Object]
+  def resume(token: Object): SdkEntity
+}
+
 // The active binary feature, as the client holds it while it is on. Core
 // names only this, so the feature's source may be trimmed away.
 trait BinaryTransfers {
+  def session(entity: SdkEntity, entctx: Context, defn: JMap[String, Object]): BinarySessionDriver
   def hasSource(kind: String): Boolean
   def bytes(call: BinaryCall, opts: JMap[String, Object], ctrl: JMap[String, Object]): Array[Byte]
   def stream(call: BinaryCall, opts: JMap[String, Object], ctrl: JMap[String, Object]): InputStream

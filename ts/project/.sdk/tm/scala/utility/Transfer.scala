@@ -264,10 +264,28 @@ object Transfer {
     }
   }
 
+  // A Location an answer gives on another origin than the request's names a
+  // resource there, such as an upload session: a capability from the moment
+  // the answer arrives.
+  def registerLocation(ctx: Context, requested: Object, response: Object): Unit = {
+    val headers = response match {
+      case m: JMap[_, _] => m.asInstanceOf[JMap[String, Object]].get("headers")
+      case _ => null
+    }
+    val location = Response.headerValue(headers, "location")
+    if (location.isEmpty) return
+    try {
+      val from = new URI(String.valueOf(requested))
+      val to = from.resolve(location)
+      if (to.getHost != null && origin(to) != origin(from)) registerCapability(ctx, to)
+    }
+    catch { case _: Exception => }
+  }
+
   private def loopback(url: URI): Boolean =
     url.getHost != null && Loopback.contains(url.getHost.toLowerCase(java.util.Locale.ROOT))
 
-  private def origin(url: URI): String = {
+  def origin(url: URI): String = {
     val scheme = String.valueOf(url.getScheme).toLowerCase(java.util.Locale.ROOT)
     val port = if (url.getPort < 0) (if ("https" == scheme) 443 else 80) else url.getPort
     scheme + "://" + String.valueOf(url.getHost).toLowerCase(java.util.Locale.ROOT) + ":" + port

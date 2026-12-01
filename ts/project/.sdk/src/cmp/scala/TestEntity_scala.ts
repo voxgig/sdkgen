@@ -51,7 +51,8 @@ const TestEntity = cmp(function TestEntity(props: any) {
     getModelPath(model, `main.${KIT}.flow.Basic${EntityName}Flow`)
   const fileflow: any = getModelPath(model, `main.${KIT}.flow.File${EntityName}Flow`, { required: false })
   const hasBasic = null != basicflow && true === basicflow.active
-  const hasFile = null != fileflow && true === fileflow.active && 'file' === fileflow.kind
+  const hasFile = null != fileflow && true === fileflow.active && 'file' === fileflow.kind &&
+    (null == (entity as any).session || false === (entity as any).session.active)
   if (!hasBasic && !hasFile) {
     return
   }

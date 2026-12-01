@@ -755,7 +755,9 @@ object MakeRequest {
       resmap.put("err", ctx.makeError("request_no_response", "response: undefined"))
       response = new Response(resmap)
     } else fetched match {
-      case m: JMap[_, _] => response = new Response(m.asInstanceOf[JMap[String, Object]])
+      case m: JMap[_, _] =>
+        Transfer.registerLocation(ctx, url, m)
+        response = new Response(m.asInstanceOf[JMap[String, Object]])
       case _ => response.err = ctx.makeError("request_invalid_response", "response: invalid type")
     }
 

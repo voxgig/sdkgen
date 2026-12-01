@@ -30,6 +30,12 @@ final class BinaryStreamSource(ctx: Context, stream: Object, size0: Long, name0:
 
   override def spent: Boolean = used
 
+  // The caller's stream is closed when its sending ends, read or not.
+  override def release(): Unit = stream match {
+    case c: AutoCloseable => try c.close() catch { case _: Exception => }
+    case _ =>
+  }
+
   def open(octx: Context): InputStream = {
     if (used) {
       throw octx.makeError("binary_source_spent", "A stream source is read once, and this one " +

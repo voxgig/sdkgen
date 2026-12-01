@@ -12,7 +12,7 @@ main: kit: target: scala: {
   # secrets through sekreto can apply here.
   provides: { sekreto: true, schema: true, binary: true }
 
-  codec: tier: 'streamed'
+  codec: tier: 'resumable'
 
   superseded: []
 

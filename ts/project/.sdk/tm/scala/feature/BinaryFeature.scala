@@ -60,6 +60,23 @@ trait BinaryDigestPlugin extends BinaryPlugin {
   def hasher(algorithm: String): BinaryHasher
 }
 
+// An upload session dialect: what its offset reads and appends carry, and
+// how its answers read, over header maps with lowercase names. An offset or
+// size is Transfer.Undeclared when absent and Transfer.Unfit past a safe integer.
+trait BinarySessionPlugin extends BinaryPlugin {
+  def dialect: String
+  def revision: String
+  def offsetHeaders(): JMap[String, String]
+  def appendHeaders(offset: Long, length: Long, last: Boolean): JMap[String, String]
+  def offsetOf(headers: JMap[String, String]): Long
+  def sizeOf(headers: JMap[String, String]): Long
+  // The largest append the server takes, or -1.
+  def limitOf(headers: JMap[String, String]): Long = -1L
+  // Whether the dialect says completion itself, through completeOf.
+  def signals: Boolean = false
+  def completeOf(headers: JMap[String, String]): java.lang.Boolean = null
+}
+
 // The token check and the loop of a save() that survives a broken body.
 trait BinaryResumePlugin extends BinaryPlugin {
   def check(ctx: Context, token: Object, entity: String, matchData: Object, slot: String): JMap[String, Object]
@@ -195,6 +212,7 @@ class BinaryFeature extends BaseFeature("binary", "0.1.0", true) with BinaryTran
     Collections.synchronizedMap(new WeakHashMap[Object, JMap[String, Object]]())
   private val tokens: JMap[Object, JMap[String, Object]] =
     Collections.synchronizedMap(new WeakHashMap[Object, JMap[String, Object]]())
+  private val sessions = new SCALAPACKAGE.feature.binary.BinarySessions(this)
 
   // The tick of a transfer this feature made, which marks the transfer as its own.
   private final class Tick(transfer: JMap[String, Object], progress: Object) extends Function1[Boolean, Unit] {
@@ -245,6 +263,24 @@ class BinaryFeature extends BaseFeature("binary", "0.1.0", true) with BinaryTran
 
   def pathSource(ctx: Context, path: Object, name: String, mediaType: String): BinarySourceBase =
     plugins.get("fs").asInstanceOf[BinaryFsPlugin].source(ctx, path, name, mediaType)
+
+  def session(entity: SdkEntity, entctx: Context, defn: JMap[String, Object]): BinarySessionDriver =
+    sessions.driver(entity, entctx, defn)
+
+  private[feature] def optionsOf: JMap[String, Object] = options
+
+  private[feature] def plugin(name: String): BinaryPlugin = plugins.get(name)
+
+  // A transfer record of this feature's, for one run of a session's operation.
+  private[feature] def sessionTransfer(): JMap[String, Object] = {
+    val transfer = new LinkedHashMap[String, Object]()
+    transfer.put("slot", "")
+    transfer.put("direction", "write")
+    transfer.put("count", java.lang.Long.valueOf(0L))
+    transfer.put("attempt", java.lang.Integer.valueOf(0))
+    transfer.put("tick", new Tick(transfer, null))
+    transfer
+  }
 
   def info(entity: Object, slot: String): JMap[String, Object] = {
     val slots = infos.get(entity)
@@ -304,6 +340,11 @@ class BinaryFeature extends BaseFeature("binary", "0.1.0", true) with BinaryTran
       headers.put(name, String.valueOf(value))
     }
 
+    Helpers.toMapAny(prop(transfer.get("session"), "headers")) match {
+      case null =>
+      case sent => sent.forEach((k, v) => set(k, v))
+    }
+
     if ("read" == transfer.get("direction")) {
       Helpers.toMapAny(transfer.get("range")) match {
         case null =>
@@ -324,6 +365,9 @@ class BinaryFeature extends BaseFeature("binary", "0.1.0", true) with BinaryTran
   // What an upload's answer says of the stored version.
   override def preDone(ctx: Context): Unit = {
     val transfer = ctx.transfer
+    SCALAPACKAGE.feature.binary.BinarySessions.answer(transfer,
+      if (ctx.result == null) null else ctx.result.headers)
+    sessions.done(ctx)
     if (!mine(transfer) || "write" != transfer.get("direction")) return
     BinaryFeature.sent(transfer)
     val info = new LinkedHashMap[String, Object]()
@@ -469,7 +513,7 @@ class BinaryFeature extends BaseFeature("binary", "0.1.0", true) with BinaryTran
     null
   }
 
-  private def denied(ctx: Context, way: String): SdkError =
+  private[feature] def denied(ctx: Context, way: String): SdkError =
     ctx.makeError("binary_denied", "This SDK's binary feature is set not to " +
       (if ("read" == way) "download" else "upload") + " bytes (option " + way + ": false).")
 

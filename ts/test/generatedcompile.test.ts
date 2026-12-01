@@ -14229,7 +14229,7 @@ const SESSION_LINE = /binary: session ran (\d+) case\(s\), (\d+) failed/
 
 // The targets whose binary suite drives upload sessions, in both dialects:
 // their lane generates the session entities and turns the dialect plugins on.
-const SESSION_TARGETS = ['c', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'ts', 'zig']
+const SESSION_TARGETS = ['c', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'ts', 'zig']
 
 const SESSION_PLUGINS = ['session-rufh', 'session-tus']
 
@@ -14439,7 +14439,17 @@ object BinaryOffProbe {
       tryit(ent.binary("audio").save("x")),
       tryit(ent.binary("audio").stream()),
       tryit(client.binary.path("x")),
-      tryit(client.binary.stream(Iterator.empty)))
+      tryit(client.binary.stream(Iterator.empty))) ++
+      // An upload session's send(), where the SDK has the session entity.
+      client.getClass.getMethods.toSeq.filter(m => 1 == m.getParameterCount &&
+          "upload".equalsIgnoreCase(m.getName)).take(1).map { upload =>
+        val session = upload.invoke(client, Seq[Object](null)*)
+        tryit {
+          try session.getClass.getMethod("send", classOf[Object], classOf[java.util.Map[?, ?]],
+            classOf[java.util.Map[?, ?]]).invoke(session, Array[Byte](), null, null)
+          catch { case e: java.lang.reflect.InvocationTargetException => throw e.getCause }
+        }
+      }
     println("BINARY-OFF " + codes.mkString(","))
   }
 }

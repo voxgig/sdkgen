@@ -4,7 +4,7 @@ import * as Path from 'node:path'
 import {
   cmp, camelify, names,
   File, Content, Folder, Fragment,
-  entityClassName, entityCollection, entitySlots,
+  entityClassName, entityCollection, entitySlots, entitySession,
 } from '@voxgig/sdkgen'
 
 import {
@@ -35,6 +35,8 @@ const Entity = cmp(function Entity(props: any) {
   const ff = Path.normalize(__dirname + '/../../../src/cmp/scala/fragment/')
 
   const binary = binarySlotSource(scalapackage, cls, entitySlots(entity))
+
+  const session = sessionSource(scalapackage, cls, entity.name, entitySession(entity))
 
   // Entity classes go to the entity/ folder.
   Folder({ name: 'entity' }, () => {
@@ -80,6 +82,12 @@ const Entity = cmp(function Entity(props: any) {
 
           '// #BinaryTable': ({ indent }: any) => null == binary ? undefined :
             Content({ indent }, binary.table),
+
+          '// #SessionDriver': ({ indent }: any) => null == session ? undefined :
+            Content({ indent }, session),
+
+          ', client0, entopts0) {': ', client0, entopts0)' +
+            (null == session ? '' : ' with ' + scalapackage + '.core.BinarySessionEntity') + ' {',
 
           ...opfrags,
         }
@@ -140,6 +148,36 @@ ${rows}
 }
 `,
   }
+}
+
+
+// An upload session's send(), token() and resume(), through the feature.
+function sessionSource(pkg: string, cls: string, name: string, session: any): string | undefined {
+  if (null == session) return undefined
+  const lit = (v: any) => JSON.stringify(String(v))
+  const def = Object.entries(session).map(([k, v]: [string, any]) => lit(k) + ', ' + lit(v)).join(', ')
+  return `  // An upload session: send() moves a whole source through the entity's own
+  // operations, from the offset the server holds.
+  def send(source: Object, opts: java.util.Map[String, Object] = null,
+      ctrl: java.util.Map[String, Object] = null): ${cls} = {
+    binarySession().send(source, opts, ctrl)
+    this
+  }
+
+  // What resumes this session in another process: plain data, and a capability.
+  def token(): java.util.Map[String, Object] = binarySession().token()
+
+  def resume(token: Object): ${cls} = binarySession().resume(token).asInstanceOf[${cls}]
+
+  private def binarySession(): ${pkg}.core.BinarySessionDriver = {
+    val feature = this.client.binaryFeature
+    if (feature == null) {
+      throw this.entctx.makeError("binary_feature_inactive", ${lit('Entity "' + name +
+    '" is an upload session: send(), token() and resume() need the binary feature.')})
+    }
+    feature.session(this, this.entctx, java.util.Map.of(${def}))
+  }
+`
 }
 
 

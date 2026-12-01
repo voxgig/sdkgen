@@ -107,6 +107,8 @@ object SdkCodecTestMain {
   }
 
   // The entity accessors of the client, by entity name.
+  private def session(ent: Object): Boolean = ent.isInstanceOf[SCALAPACKAGE.core.BinarySessionEntity]
+
   private def accessors(client: ProjectNameSDK): Map[String, Method] =
     classOf[ProjectNameSDK].getMethods.toSeq
       .filter(m => classOf[SdkEntity].isAssignableFrom(m.getReturnType) && 1 == m.getParameterCount)
@@ -270,7 +272,8 @@ object SdkCodecTestMain {
           })
         }
 
-        if ("raw" == rbkind && writes) {
+        // An upload session's append is its driver's, not a slot.
+        if ("raw" == rbkind && writes && !session(accessor.invoke(probe, Seq[Object](null)*))) {
           val binary = java.lang.Boolean.TRUE == rb.get("binary")
           out += CodecCase(label + " sends a raw " + (if (binary) "binary" else "text") + " body", net => {
             net.answer("application/json", "{\"id\":\"p1\"}".getBytes(StandardCharsets.UTF_8))
@@ -328,7 +331,8 @@ object SdkCodecTestMain {
     val access = accessors(probe)
     val entities = mapOf(Config.sharedConfig().get("entity"))
     if (entities == null) return Seq.empty
-    val found = entities.keySet().toArray(Array.empty[String]).sorted.filter(access.contains).flatMap { ename =>
+    val found = entities.keySet().toArray(Array.empty[String]).sorted
+        .filter(e => access.contains(e) && !session(access(e).invoke(probe, Seq[Object](null)*))).flatMap { ename =>
       val load = mapOf(mapOf(mapOf(entities.get(ename)).get("op")).get("load"))
       (if (load == null) Seq.empty else listOf(load.get("points")).map(mapOf)).filter { p =>
         val rs = mapOf(p.get("response"))

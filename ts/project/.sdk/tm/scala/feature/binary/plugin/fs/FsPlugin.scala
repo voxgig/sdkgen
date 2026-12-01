@@ -50,7 +50,9 @@ final class BinaryPathSource(ctx: Context, path0: Object, name0: String, mediaTy
   // The JVM's open blocks on a FIFO, so the file is checked to be a regular
   // one, the one named, just before the open and again after it: the window
   // between the two checks is the platform's.
-  def open(octx: Context): InputStream = {
+  def open(octx: Context): InputStream = openAt(octx, 0L)
+
+  override def openAt(octx: Context, offset: Long): InputStream = {
     def changed() = octx.makeError("binary_source_refused", "The file given to binary.path() " +
       "changed size since it was named.")
     def replaced() = octx.makeError("binary_source_refused", "The path given to binary.path() " +
@@ -74,8 +76,12 @@ final class BinaryPathSource(ctx: Context, path0: Object, name0: String, mediaTy
       channel.close()
       throw changed()
     }
+    val from = Math.min(Math.max(0L, offset), length)
+    try channel.position(from)
+    catch { case e: java.io.IOException => channel.close(); throw FsPlugin.failed(octx, "binary_source_refused",
+      "The file given to binary.path() cannot be read", e) }
     new InputStream {
-      private var left = length
+      private var left = length - from
 
       override def read(): Int = {
         val one = new Array[Byte](1)
@@ -84,6 +90,7 @@ final class BinaryPathSource(ctx: Context, path0: Object, name0: String, mediaTy
 
       override def read(buf: Array[Byte], off: Int, len: Int): Int = {
         if (left <= 0) return -1
+        if (0 == len) return 0
         val want = Math.min(Math.min(len.toLong, left), FsPlugin.Chunk.toLong).toInt
         val n =
           try channel.read(ByteBuffer.wrap(buf, off, want))
@@ -397,6 +404,7 @@ object FsPlugin extends BinaryFsPlugin {
           }
           override def read(buf: Array[Byte], off: Int, len: Int): Int = {
             if (end <= at) return -1
+            if (0 == len) return 0
             val n = channel.read(ByteBuffer.wrap(buf, off, Math.min(len.toLong, end - at).toInt), at)
             if (n <= 0) -1 else { at += n; n }
           }

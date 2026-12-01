@@ -310,7 +310,8 @@ object SdkBinaryTestMain {
     val multipart = scala.collection.mutable.ArrayBuffer[Slot]()
     val entities = Helpers.toMapAny(Config.sharedConfig().get("entity"))
     if (entities == null) return (Nil, Nil, Nil)
-    for (ename <- entities.keySet().toArray(Array.empty[String]).sorted) {
+    // A session's append is its driver's, not a slot.
+    for (ename <- entities.keySet().toArray(Array.empty[String]).sorted if !sessionEntity(ename)) {
       val ops = Helpers.toMapAny(Helpers.toMapAny(entities.get(ename)).get("op"))
       val opnames = if (ops == null) Array.empty[String] else ops.keySet().toArray(Array.empty[String]).sorted
       for (opname <- opnames; p <- listOf(Helpers.toMapAny(ops.get(opname)).get("points"))) {
@@ -338,6 +339,10 @@ object SdkBinaryTestMain {
     }
     (read.toSeq, write.toSeq, multipart.toSeq)
   }
+
+  private def sessionEntity(ename: String): Boolean =
+    try isSession(entity(new ProjectNameSDK(om("base" -> "http://127.0.0.1:1")), ename))
+    catch { case _: IllegalStateException => false }
 
   private def prop(v: Object, key: String): Object = Helpers.toMapAny(v) match {
     case null => null
@@ -2510,6 +2515,872 @@ object SdkBinaryTestMain {
     out.toSeq
   }
 
+  // Upload sessions: every session entity this SDK has, in its dialect,
+  // against one listener that serves both dialects by path and misbehaves
+  // when a case asks it to, and against sessions scripted on system.fetch.
+  // A session entity is found by the marker the generator writes on its class.
+
+  private val SSIZE = 5000
+
+  final case class SessionRef(entity: String, path: String, dialect: String)
+
+  private final class SKept(val id: String, val size: Long, val dialect: String, val location: String) {
+    var bytes: Array[Byte] = Array.emptyByteArray
+  }
+
+  private final case class SPatch(headers: Map[String, String], length: Int)
+
+  private def sessionContent(seed: Int): Array[Byte] = Array.tabulate[Byte](SSIZE)(i => ((i * 13 + seed) & 255).toByte)
+
+  private def isSession(ent: Object): Boolean = ent.isInstanceOf[SCALAPACKAGE.core.BinarySessionEntity]
+
+  private lazy val SESSIONS: Seq[SessionRef] = {
+    val entities = Helpers.toMapAny(Config.sharedConfig().get("entity"))
+    if (entities == null) Nil
+    else entities.keySet().toArray(Array.empty[String]).sorted.toSeq.flatMap { ename =>
+      try {
+        val ent = entity(client("http://127.0.0.1:1"), ename)
+        if (!isSession(ent)) None
+        else {
+          val dialect = String.valueOf(Helpers.toMapAny(call(ent, "token")).get("dialect"))
+          val create = Helpers.toMapAny(Helpers.toMapAny(Helpers.toMapAny(entities.get(ename)).get("op")).get("create"))
+          listOf(if (create == null) null else create.get("points")).headOption.map { p =>
+            SessionRef(ename, listOf(Helpers.toMapAny(p).get("parts")).map("/" + _).mkString, dialect)
+          }
+        }
+      }
+      catch { case _: Exception => None }
+    }
+  }
+
+  // The listener serves one connection per thread: what a case plans for a
+  // request is read under this lock as it arrives, before a byte is answered.
+  private val SPLAN = new Object()
+  @volatile private var sfault: String = null
+  private val SKEPT = new LinkedHashMap[String, SKept]()
+  private val SPATCHES = java.util.Collections.synchronizedList(new ArrayList[SPatch]())
+  private val SREADS = java.util.Collections.synchronizedList(new ArrayList[String]())
+  private var sserver: java.net.ServerSocket = null
+  private var selsewhere: java.net.ServerSocket = null
+  private var sbase = ""
+  private var sother = ""
+
+  private def plan(what: String): Unit = SPLAN.synchronized { sfault = what }
+
+  private def slisten(): Unit = synchronized {
+    if (sserver != null) return
+    sserver = new java.net.ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1"))
+    selsewhere = new java.net.ServerSocket(0, 50, java.net.InetAddress.getByName("localhost"))
+    saccept(sserver, sserve)
+    saccept(selsewhere, socket =>
+      try {
+        socket.getOutputStream.write("HTTP/1.1 500 S\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".getBytes(Latin1))
+        socket.close()
+      }
+      catch { case _: java.io.IOException => })
+    sbase = "http://127.0.0.1:" + sserver.getLocalPort
+    sother = "http://localhost:" + selsewhere.getLocalPort
+  }
+
+  private def saccept(listener: java.net.ServerSocket, serve: java.net.Socket => Unit): Unit = {
+    val t = new Thread(() => {
+      var open = true
+      while (open && !listener.isClosed) {
+        try {
+          val socket = listener.accept()
+          val one = new Thread(() => serve(socket))
+          one.setDaemon(true)
+          one.start()
+        }
+        catch { case _: java.io.IOException => open = false }
+      }
+    })
+    t.setDaemon(true)
+    t.start()
+  }
+
+  private def sstop(): Unit =
+    for (one <- Seq(sserver, selsewhere)) try if (one != null) one.close() catch { case _: Exception => }
+
+  private def sline(in: InputStream): String = {
+    val out = new StringBuilder()
+    var b = in.read()
+    while (0 <= b) {
+      if ('\n' == b) return out.toString.stripSuffix("\r")
+      out.append(b.toChar)
+      b = in.read()
+    }
+    if (out.isEmpty) null else out.toString
+  }
+
+  private def sbody(in: InputStream, headers: Map[String, String], stop: Int): Array[Byte] = {
+    val out = new ByteArrayOutputStream()
+    if ("chunked".equalsIgnoreCase(headers.getOrElse("transfer-encoding", ""))) {
+      var size = sline(in)
+      while (size != null) {
+        val n = Integer.parseInt(size.split(";")(0).trim, 16)
+        if (0 == n) { sline(in); return out.toByteArray }
+        out.write(in.readNBytes(n))
+        sline(in)
+        if (0 <= stop && stop <= out.size) return out.toByteArray
+        size = sline(in)
+      }
+      return out.toByteArray
+    }
+    val length = headers.getOrElse("content-length", "0").toLong
+    val buf = new Array[Byte](500)
+    var more = true
+    while (more && out.size < length) {
+      val n = in.read(buf, 0, Math.min(buf.length.toLong, length - out.size).toInt)
+      if (n < 0) more = false
+      else {
+        out.write(buf, 0, n)
+        if (0 <= stop && stop <= out.size) more = false
+      }
+    }
+    out.toByteArray
+  }
+
+  private def sanswer(out: java.io.OutputStream, status: Int, headers: Seq[(String, String)], json: String): Unit = {
+    val body = if (json == null) Array.emptyByteArray else json.getBytes(StandardCharsets.UTF_8)
+    val head = new StringBuilder("HTTP/1.1 " + status + " S\r\n")
+    headers.foreach { case (k, v) => head.append(k).append(": ").append(v).append("\r\n") }
+    if (json != null) head.append("content-type: application/json\r\n")
+    head.append("content-length: ").append(body.length).append("\r\nconnection: close\r\n\r\n")
+    out.write(head.toString.getBytes(Latin1))
+    out.write(body)
+    out.flush()
+  }
+
+  private def srecord(k: SKept): String =
+    "{\"id\":\"" + k.id + "\",\"size\":" + k.size + ",\"offset\":" + k.bytes.length + "}"
+
+  private def sserve(socket: java.net.Socket): Unit =
+    try {
+      val in = socket.getInputStream
+      val request = sline(in)
+      if (request == null) return
+      val parts = request.split(" ")
+      val method = parts(0)
+      val url = parts(1).split("\\?")(0)
+      val hb = scala.collection.mutable.Map[String, String]()
+      var h = sline(in)
+      while (h != null && h.nonEmpty) {
+        val colon = h.indexOf(':')
+        if (0 < colon) hb.put(h.substring(0, colon).trim.toLowerCase, h.substring(colon + 1).trim)
+        h = sline(in)
+      }
+      val headers = hb.toMap
+      val planned = SPLAN.synchronized {
+        val p = sfault
+        if ("PATCH" == method && ("drop" == p || "advance" == p)) sfault = null
+        p
+      }
+      val dialect = SESSIONS.find(r => url.startsWith(r.path)).map(_.dialect).getOrElse("")
+      val id = url.substring(url.lastIndexOf('/') + 1)
+      val out = socket.getOutputStream
+
+      if ("drop" == planned && "PATCH" == method) {
+        val got = sbody(in, headers, 1000)
+        SKEPT.synchronized {
+          val k = SKEPT.get(id)
+          if (k != null) k.bytes = k.bytes ++ got.take(600)
+        }
+        socket.setSoLinger(true, 0)
+        return
+      }
+
+      val body = sbody(in, headers, -1)
+      val own = if ("tus" == dialect) Seq("tus-resumable" -> "1.0.0") else Nil
+      if ("POST" == method) {
+        val spec = Helpers.toMapAny(SCALAPACKAGE.utility.Json.parse(new String(body, StandardCharsets.UTF_8)))
+        val k = SKEPT.synchronized {
+          val made = "s" + SKEPT.size
+          val location = (if ("elsewhere" == planned) sother else "") + url + "/" + made
+          val one = new SKept(made, spec.get("size").asInstanceOf[Number].longValue, dialect, location)
+          SKEPT.put(made, one)
+          one
+        }
+        sanswer(out, 201, own :+ ("location" -> k.location), srecord(k))
+        return
+      }
+      val k = SKEPT.synchronized(SKEPT.get(id))
+      if (k == null || "expire" == planned || ("lapse" == planned && "PATCH" == method)) {
+        sanswer(out, 404, Nil, "{\"error\":\"gone\"}")
+        return
+      }
+      if ("GET" == method) {
+        SREADS.add(id)
+        SKEPT.synchronized {
+          val hs = own ++ (if ("ietf" == k.dialect) Seq("upload-offset" -> String.valueOf(k.bytes.length)) else Nil) ++
+            (if ("limit" == planned) Seq("upload-limit" -> "max-append-size=1024") else Nil)
+          sanswer(out, 200, hs, srecord(k))
+        }
+        return
+      }
+      if ("DELETE" == method) {
+        SKEPT.synchronized(SKEPT.remove(id))
+        sanswer(out, 204, own, null)
+        return
+      }
+      SPATCHES.add(SPatch(headers, body.length))
+      val mtype = headers.getOrElse("content-type", "")
+      if ("tus" == k.dialect && ("1.0.0" != headers.getOrElse("tus-resumable", "") ||
+          "application/offset+octet-stream" != mtype)) {
+        sanswer(out, 412, own, null)
+        return
+      }
+      if ("ietf" == k.dialect && ("10" != headers.getOrElse("upload-draft-interop-version", "") ||
+          "application/partial-upload" != mtype)) {
+        sanswer(out, 400, Nil, null)
+        return
+      }
+      SKEPT.synchronized {
+        if ("advance" == planned) k.bytes = k.bytes ++ body.take(100)
+        val offset = headers.getOrElse("upload-offset", "-1").toLong
+        if (offset != k.bytes.length) {
+          sanswer(out, 409, own ++ Seq("upload-offset" -> String.valueOf(k.bytes.length)) ++
+            (if ("ietf" == k.dialect) Seq("upload-complete" -> "?0") else Nil), null)
+        }
+        else {
+          k.bytes = k.bytes ++ body
+          val complete = k.bytes.length == k.size
+          if ("ietf" == k.dialect && complete != ("?1" == headers.getOrElse("upload-complete", ""))) {
+            sanswer(out, 400, Nil, null)
+          }
+          else {
+            sanswer(out, 204, own ++ Seq("upload-offset" -> String.valueOf(k.bytes.length)) ++
+              (if ("ietf" == k.dialect) Seq("upload-complete" -> (if (complete) "?1" else "?0")) else Nil), null)
+          }
+        }
+      }
+    }
+    catch { case _: Exception => }
+    finally try socket.close() catch { case _: Exception => }
+
+  private def sclientOf(url: String, opts: JMap[String, Object] = om(), sdkopts: JMap[String, Object] = om()): ProjectNameSDK =
+    client(url, opts, sdkopts)
+
+  private def sessionOpts(kv: (String, Object)*): JMap[String, Object] = om("session" -> om(kv*))
+
+  private def opened(sdk: ProjectNameSDK, ref: SessionRef, size: Long): SdkEntity = {
+    val ent = entity(sdk, ref.entity)
+    ent.create(om("size" -> java.lang.Long.valueOf(size)), null)
+    ent
+  }
+
+  private def send(ent: Object, source: Object, opts: JMap[String, Object] = null, ctrl: JMap[String, Object] = null): Object =
+    call(ent, "send", source, opts, ctrl)
+
+  private def stoken(ent: Object): JMap[String, Object] = Helpers.toMapAny(call(ent, "token"))
+
+  private def sresume(ent: Object, token: Object): Object = call(ent, "resume", token)
+
+  private def stored(ent: SdkEntity): Array[Byte] = {
+    val id = String.valueOf(Helpers.toMapAny(ent.data()).get("id"))
+    SKEPT.synchronized { val k = SKEPT.get(id); if (k == null) null else k.bytes.clone() }
+  }
+
+  private def splugin(ref: SessionRef): String = if ("tus" == ref.dialect) "session-tus" else "session-rufh"
+
+  private def masked(sdk: ProjectNameSDK, value: Object): String =
+    SCALAPACKAGE.utility.struct.Struct.jsonify(sdk.getUtility().clean(sdk.getRootCtx(), value))
+
+  private def chunked(content: Array[Byte], size: Int): Iterator[Array[Byte]] = content.grouped(size).toList.iterator
+
+  private def sha256Of(bytes: Array[Byte]): String =
+    Base64.getEncoder.encodeToString(MessageDigest.getInstance("SHA-256").digest(bytes))
+
+  private def conflicted(what: => Any, why: String): SdkError = {
+    val err = refused(what)
+    same(why + ": code (" + err.getMessage + ")", "binary_session_conflict", err.code)
+    same(why + ": status", I(409), I(err.status))
+    err
+  }
+
+  private def num(v: Object): Long = v match { case n: java.lang.Number => n.longValue; case _ => -1L }
+
+  private final case class Said(status: Int, headers: Seq[(String, String)], body: String)
+
+  // A session server on system.fetch that keeps one upload and answers as
+  // its dialect does, unless the case's script answers first.
+  private final class Scripted(val ref: SessionRef, onRead: Scripted => Said = null,
+      onAppend: (Scripted, Long, Array[Byte], Boolean) => Said = null) {
+    var size = 0L
+    var bytes: Array[Byte] = Array.emptyByteArray
+    var patches = 0
+    var reads = 0
+    val puts = new ArrayList[String]()
+    var complete = false
+
+    def tus: Boolean = "tus" == ref.dialect
+
+    def done(d: Boolean): Seq[(String, String)] = if (tus) Nil else Seq("upload-complete" -> (if (d) "?1" else "?0"))
+
+    // The JSON-producing member as well as the body text: the pipeline reads the record from either.
+    def say(said: Said): JMap[String, Object] = {
+      val hs = new LinkedHashMap[String, Object]()
+      hs.put("content-type", "application/json")
+      if (tus) hs.put("tus-resumable", "1.0.0")
+      if (said.headers != null) said.headers.foreach { case (k, v) => hs.put(k, v) }
+      val text = if (said.body == null) "" else said.body
+      val json: Supplier[Object] = () => if (text.isEmpty) null else SCALAPACKAGE.utility.Json.parse(text)
+      om("status" -> I(said.status), "statusText" -> "S", "headers" -> hs, "body" -> text, "json" -> json)
+    }
+
+    def record(): String = "{\"id\":\"s1\",\"size\":" + size + ",\"offset\":" + bytes.length + "}"
+
+    val fetch: BiFunction[String, JMap[String, Object], Object] = (url, d) => synchronized {
+      val method = String.valueOf(d.getOrDefault("method", "GET")).toUpperCase
+      val body = drain(d.get("body"))
+      val headers = d.get("headers")
+      if ("POST" == method) {
+        size = Helpers.toMapAny(SCALAPACKAGE.utility.Json.parse(new String(body, StandardCharsets.UTF_8)))
+          .get("size").asInstanceOf[Number].longValue
+        complete = tus && 0 == size
+        say(Said(201, Seq("location" -> (URI.create(url).getPath + "/s1")),
+          "{\"id\":\"s1\",\"size\":" + size + ",\"offset\":0}"))
+      }
+      else if ("GET" == method) {
+        reads += 1
+        val said = if (onRead == null) null else onRead(this)
+        say(if (said != null) said
+          else Said(200, done(complete) :+ ("upload-offset" -> String.valueOf(bytes.length)), record()))
+      }
+      else {
+        patches += 1
+        val flag = SCALAPACKAGE.core.Response.headerValue(headers, "upload-complete")
+        puts.add(flag)
+        val offset = SCALAPACKAGE.core.Response.headerValue(headers, "upload-offset").toLong
+        val last = "?1" == flag
+        val scripted = if (onAppend == null) null else onAppend(this, offset, body, last)
+        if (scripted != null) say(scripted)
+        else if (offset != bytes.length) say(Said(409, Seq("upload-offset" -> String.valueOf(bytes.length)), null))
+        else {
+          bytes = bytes ++ body
+          complete = bytes.length == size && (tus || last)
+          say(Said(204, done(complete) :+ ("upload-offset" -> String.valueOf(bytes.length)), null))
+        }
+      }
+    }
+
+    def system: JMap[String, Object] = om("system" -> om("fetch" -> fetch))
+  }
+
+  private def scriptedOpen(ref: SessionRef, s: Scripted, opts: JMap[String, Object] = om(), size: Long = SSIZE,
+      sdkopts: JMap[String, Object] = om()): (ProjectNameSDK, SdkEntity) = {
+    val sdk = client("http://api.test", opts, merge(sdkopts, s.system))
+    (sdk, opened(sdk, ref, size))
+  }
+
+  private def answered(): JMap[String, Object] = {
+    val json: Supplier[Object] = () => new LinkedHashMap[String, Object]()
+    om("status" -> I(200), "statusText" -> "OK", "headers" -> om("content-type" -> "application/json"),
+      "body" -> "{}", "json" -> json)
+  }
+
+  // A caller's stream that says whether it was let go.
+  private final class CallerStream(total: Int) extends InputStream {
+    var served = 0
+    @volatile var closed = false
+    override def read(): Int = {
+      val one = new Array[Byte](1)
+      if (read(one, 0, 1) < 0) -1 else one(0) & 0xff
+    }
+    override def read(buf: Array[Byte], off: Int, len: Int): Int = {
+      if (closed || total <= served) return -1
+      val n = Math.min(len, Math.min(500, total - served))
+      java.util.Arrays.fill(buf, off, off + n, (served & 255).toByte)
+      served += n
+      n
+    }
+    override def close(): Unit = closed = true
+  }
+
+  // A session the server dropped after its first append, and its token.
+  private def droppedToken(ref: SessionRef, s: Scripted, content: Array[Byte]): JMap[String, Object] = {
+    val (_, ent) = scriptedOpen(ref, s, sessionOpts("chunk" -> I(1000), "attempts" -> I(1)))
+    refused(send(ent, content))
+    Helpers.toMapAny(SCALAPACKAGE.utility.Json.parse(SCALAPACKAGE.utility.struct.Struct.jsonify(stoken(ent))))
+  }
+
+  private def tokenOf(ref: SessionRef, extra: (String, Object)*): JMap[String, Object] =
+    merge(om("binary$" -> "session", "entity" -> ref.entity, "dialect" -> ref.dialect, "match" -> om("id" -> "s1"),
+      "offset" -> I(0), "size" -> I(10)), om(extra*))
+
+  private def sessionCases(): Seq[(String, SessionRef => Unit)] = {
+    val out = scala.collection.mutable.ArrayBuffer[(String, SessionRef => Unit)]()
+    def add(name: String)(run: SessionRef => Unit): Unit = out += ((name, run))
+
+    add("send() moves the whole source in chunks, with the dialect's own headers") { ref =>
+      val sdk = sclientOf(sbase, sessionOpts("chunk" -> I(1000)))
+      val ent = opened(sdk, ref, SSIZE)
+      val seen = new ArrayList[JMap[String, Object]]()
+      check(send(ent, sessionContent(1), null, om("progress" -> ((p: JMap[String, Object]) => seen.add(p)))) eq ent,
+        "send did not resolve to the entity")
+      same("stored", sessionContent(1), stored(ent))
+      same("patches", I(5), I(SPATCHES.size))
+      val lastp = SPATCHES.get(SPATCHES.size - 1).headers
+      if ("tus" == ref.dialect) same("tus-resumable", "1.0.0", lastp.getOrElse("tus-resumable", null))
+      else {
+        same("last upload-complete", "?1", lastp.getOrElse("upload-complete", null))
+        same("first upload-complete", "?0", SPATCHES.get(0).headers.getOrElse("upload-complete", null))
+      }
+      same("last count", I(SSIZE), seen.get(seen.size - 1).get("count"))
+    }
+
+    add("a dropped append resumes from the offset the server holds") { ref =>
+      if (has("fs")) {
+        val file = tmpdir().resolve("up.bin")
+        Files.write(file, sessionContent(2))
+        val sdk = sclientOf(sbase, sessionOpts("chunk" -> I(2000)))
+        val ent = opened(sdk, ref, SSIZE)
+        plan("drop")
+        send(ent, sdk.binary.path(file.toString))
+        same("stored", sessionContent(2), stored(ent))
+      }
+    }
+
+    add("a stream source that failed after bytes left is spent, never buffered") { ref =>
+      if (has("stream")) {
+        val sdk = sclientOf(sbase, sessionOpts("chunk" -> I(2000)))
+        val ent = opened(sdk, ref, SSIZE)
+        plan("drop")
+        val src = sdk.binary.stream(chunked(sessionContent(3), 500), SSIZE.toLong)
+        same("code", "binary_source_spent", refused(send(ent, src)).code)
+        same("reads", I(1), I(SREADS.size))
+      }
+    }
+
+    add("a 409 moves the append to the offset read after it") { ref =>
+      val sdk = sclientOf(sbase, sessionOpts("chunk" -> I(1000)))
+      val ent = opened(sdk, ref, SSIZE)
+      plan("advance")
+      send(ent, sessionContent(4))
+      same("stored", sessionContent(4), stored(ent))
+      same("reads", I(2), I(SREADS.size))
+    }
+
+    add("an expired session is final, with its status") { ref =>
+      for (lapse <- Seq("expire", "lapse")) {
+        val sdk = sclientOf(sbase)
+        val ent = opened(sdk, ref, SSIZE)
+        plan(lapse)
+        val err = refused(send(ent, sessionContent(5)))
+        same(lapse + " code", "binary_session_expired", err.code)
+        same(lapse + " status", I(404), I(err.status))
+      }
+    }
+
+    add("a token resumes the session in another client") { ref =>
+      val sdk = sclientOf(sbase, sessionOpts("chunk" -> I(2000), "attempts" -> I(1)))
+      val ent = opened(sdk, ref, SSIZE)
+      plan("drop")
+      refused(send(ent, sessionContent(6)))
+      val token = Helpers.toMapAny(SCALAPACKAGE.utility.Json.parse(SCALAPACKAGE.utility.struct.Struct.jsonify(stoken(ent))))
+      same("binary$", "session", token.get("binary$"))
+      same("entity", ref.entity, token.get("entity"))
+      val again = sresume(entity(sclientOf(sbase, sessionOpts("chunk" -> I(2000))), ref.entity), token)
+      send(again, sessionContent(6))
+      val id = String.valueOf(Helpers.toMapAny(token.get("match")).get("id"))
+      same("stored", sessionContent(6), SKEPT.synchronized(SKEPT.get(id).bytes))
+    }
+
+    add("a token for another entity, or none, is refused") { ref =>
+      val ent = entity(sclientOf(sbase), ref.entity)
+      val tokens: Seq[Object] = Seq(null,
+        om("binary$" -> "session", "entity" -> "other", "dialect" -> ref.dialect, "match" -> om(), "offset" -> I(0)),
+        om("binary$" -> "session", "entity" -> ref.entity, "dialect" -> ref.dialect, "match" -> om("id" -> om()),
+          "offset" -> I(0)),
+        om("binary$" -> "session", "entity" -> ref.entity, "dialect" -> ref.dialect, "match" -> om(),
+          "offset" -> I(-1)))
+      for (token <- tokens) same(String.valueOf(token), "binary_resume_invalid", refused(sresume(ent, token)).code)
+    }
+
+    add("a session on another origin is refused, and its URL is a secret") { ref =>
+      val sdk = sclientOf(sbase)
+      plan("elsewhere")
+      val ent = opened(sdk, ref, SSIZE)
+      plan(null)
+      val told = SKEPT.synchronized(SKEPT.get(String.valueOf(Helpers.toMapAny(ent.data()).get("id"))).location)
+      check(!masked(sdk, om("told" -> told)).contains(told), told)
+      same("code", "binary_redirect_refused", refused(send(ent, sessionContent(7))).code)
+      val url = String.valueOf(stoken(ent).get("url"))
+      check(url.startsWith(sother), url)
+      check(!masked(sdk, om("url" -> url)).contains(url), url)
+    }
+
+    add("write: false refuses before any request") { ref =>
+      val ent = opened(sclientOf(sbase, om("write" -> B(false))), ref, SSIZE)
+      SPATCHES.clear()
+      same("code", "binary_denied", refused(send(ent, sessionContent(8))).code)
+      same("patches", I(0), I(SPATCHES.size))
+    }
+
+    add("a server's max-append-size bounds each append") { ref =>
+      if ("ietf" == ref.dialect) {
+        val sdk = sclientOf(sbase, sessionOpts("chunk" -> I(4000)))
+        val ent = opened(sdk, ref, SSIZE)
+        plan("limit")
+        send(ent, sessionContent(9))
+        SPATCHES.synchronized(SPATCHES.forEach(p => check(p.length <= 1024, String.valueOf(p.length))))
+        same("stored", sessionContent(9), stored(ent))
+      }
+    }
+
+    add("send() names the dialect's plugin when the SDK lacks it") { ref =>
+      if (!has(splugin(ref))) {
+        val ent = opened(sclientOf(sbase), ref, SSIZE)
+        val err = refused(send(ent, sessionContent(10)))
+        same("code", "binary_feature_inactive", err.code)
+        check(err.getMessage.contains(splugin(ref) + " plugin"), err.getMessage)
+      }
+    }
+
+    // What a session server, a token or the caller's own code may not do to a
+    // send(): each case scripts the server on system.fetch, so none depends on
+    // the listener above or on a clock.
+
+    add("H32: an append answered with an offset past what it sent is refused for good") { ref =>
+      val s = new Scripted(ref, onAppend = (t, _, body, _) => {
+        t.bytes = t.bytes ++ body
+        Said(204, Seq("upload-offset" -> String.valueOf(SSIZE)), null)
+      })
+      val (_, ent) = scriptedOpen(ref, s, sessionOpts("chunk" -> I(1000)))
+      conflicted(send(ent, sessionContent(11)), "offset past the bytes sent")
+      same("patches", I(1), I(s.patches))
+      same("held", I(1000), I(s.bytes.length))
+    }
+
+    add("H32: an offset read past the size is refused before any append") { ref =>
+      val s = new Scripted(ref, onRead = t => Said(200, Seq("upload-offset" -> "999999"),
+        "{\"id\":\"s1\",\"size\":" + t.size + ",\"offset\":999999}"))
+      val (_, ent) = scriptedOpen(ref, s, sessionOpts("chunk" -> I(1000)))
+      conflicted(send(ent, sessionContent(12)), "read past the size")
+      same("patches", I(0), I(s.patches))
+    }
+
+    add("H32: an offset that does not fit a safe integer is refused, read or answered") { ref =>
+      val huge = "99999999999999999999"
+      val read = new Scripted(ref, onRead = t => Said(200, Seq("upload-offset" -> huge),
+        "{\"id\":\"s1\",\"size\":" + t.size + "}"))
+      val (_, first) = scriptedOpen(ref, read)
+      conflicted(send(first, sessionContent(13)), "read")
+      same("read patches", I(0), I(read.patches))
+      val answeredBy = new Scripted(ref, onAppend = (_, _, _, _) => Said(204, Seq("upload-offset" -> huge), null))
+      val (_, second) = scriptedOpen(ref, answeredBy, sessionOpts("chunk" -> I(1000)))
+      val err = conflicted(send(second, sessionContent(13)), "answered")
+      check(err.getMessage.contains("safe integer"), err.getMessage)
+      same("answered patches", I(1), I(answeredBy.patches))
+    }
+
+    add("H32: a 409 is judged by the offset read after it, never by its own header") { ref =>
+      val s = new Scripted(ref, onAppend = (_, _, _, _) => Said(409, Seq("upload-offset" -> String.valueOf(SSIZE)), null))
+      val (_, ent) = scriptedOpen(ref, s, sessionOpts("chunk" -> I(1000), "attempts" -> I(3)))
+      refused(send(ent, sessionContent(14)))
+      same("held", I(0), I(s.bytes.length))
+      same("patches", I(3), I(s.patches))
+      same("reads", I(3), I(s.reads))
+    }
+
+    add("H32: an append answered without the offset it reached is refused") { ref =>
+      val s = new Scripted(ref, onAppend = (t, _, body, _) => {
+        t.bytes = t.bytes ++ body
+        Said(204, Nil, null)
+      })
+      val (_, ent) = scriptedOpen(ref, s, sessionOpts("chunk" -> I(1000)))
+      val err = conflicted(send(ent, sessionContent(15)), "no offset")
+      check(err.getMessage.contains("without the offset"), err.getMessage)
+      same("patches", I(1), I(s.patches))
+    }
+
+    add("H32: an offset short of what was sent is continued from") { ref =>
+      val s = new Scripted(ref, onAppend = (t, offset, body, last) => {
+        if (offset != t.bytes.length) null
+        else {
+          t.bytes = t.bytes ++ (if (body.length <= 100) body else body.take(body.length - 100))
+          t.complete = t.bytes.length == t.size && (t.tus || last)
+          Said(204, t.done(t.complete) :+ ("upload-offset" -> String.valueOf(t.bytes.length)), null)
+        }
+      })
+      val (_, ent) = scriptedOpen(ref, s, sessionOpts("chunk" -> I(1000)))
+      send(ent, sessionContent(16))
+      same("held", sessionContent(16), s.bytes)
+    }
+
+    add("H32: an append the server takes no bytes of is a failure") { ref =>
+      val s = new Scripted(ref, onAppend = (t, _, _, _) =>
+        if (20 < t.patches) Said(410, null, "{}")
+        else Said(204, t.done(false) :+ ("upload-offset" -> String.valueOf(t.bytes.length)), null))
+      val (_, ent) = scriptedOpen(ref, s, sessionOpts("chunk" -> I(1000), "attempts" -> I(3)))
+      conflicted(send(ent, sessionContent(17)), "no advance")
+      same("patches", I(3), I(s.patches))
+    }
+
+    add("H32: an empty source completes the session the dialect's way") { ref =>
+      val s = new Scripted(ref)
+      val (_, ent) = scriptedOpen(ref, s, om(), 0L)
+      check(send(ent, Array.emptyByteArray) eq ent, "send did not resolve to the entity")
+      same("puts", if ("ietf" == ref.dialect) java.util.List.of("?1") else java.util.List.of(), s.puts)
+      check(s.complete, "the server does not hold the upload complete")
+    }
+
+    add("H32: the IETF upload ends only when the server says it is complete") { ref =>
+      if ("ietf" == ref.dialect) {
+        val unconfirmed = new Scripted(ref, onAppend = (t, offset, body, last) =>
+          if (offset != t.bytes.length) null
+          else {
+            t.bytes = t.bytes ++ body
+            Said(204, Seq("upload-offset" -> String.valueOf(t.bytes.length)) ++
+              (if (last) Seq("upload-complete" -> "?0") else Nil), null)
+          })
+        val (_, first) = scriptedOpen(ref, unconfirmed, sessionOpts("chunk" -> I(1000)))
+        conflicted(send(first, sessionContent(18)), "unconfirmed")
+        same("reads", I(2), I(unconfirmed.reads))
+
+        val confirmed = new Scripted(ref, onAppend = (t, offset, body, last) =>
+          if (offset != t.bytes.length) null
+          else {
+            t.bytes = t.bytes ++ body
+            t.complete = last
+            if (last) Said(200, Seq("upload-complete" -> "?1"), "{\"id\":\"s1\"}")
+            else Said(204, Seq("upload-offset" -> String.valueOf(t.bytes.length)), null)
+          })
+        val (_, second) = scriptedOpen(ref, confirmed, sessionOpts("chunk" -> I(1000)))
+        check(send(second, sessionContent(18)) eq second, "send did not resolve to the entity")
+        same("held", sessionContent(18), confirmed.bytes)
+      }
+    }
+
+    add("H33: a server that rewinds after every success fails within attempts") { ref =>
+      val s = new Scripted(ref, onAppend = (t, offset, body, _) =>
+        if (50 < t.patches) null
+        else if (0 != offset) {
+          t.bytes = Array.emptyByteArray
+          Said(409, Seq("upload-offset" -> "0"), null)
+        }
+        else {
+          t.bytes = body.clone()
+          Said(204, t.done(false) :+ ("upload-offset" -> String.valueOf(t.bytes.length)), null)
+        })
+      val (_, ent) = scriptedOpen(ref, s, sessionOpts("chunk" -> I(1000), "attempts" -> I(3)))
+      conflicted(send(ent, sessionContent(19)), "rewinds")
+      check(s.patches <= 6, "appends sent: " + s.patches)
+    }
+
+    add("H22: a progress callback that throws, or fails with a coded error, changes nothing in send()") { ref =>
+      val kinds = Seq("bytes") ++ (if (has("stream")) Seq("stream") else Nil)
+      val thrown: Seq[RuntimeException] = Seq(new IllegalStateException("caller bug"),
+        new SdkError("caller_bug", "caller bug", null))
+      for (kind <- kinds; fails <- thrown) {
+        val s = new Scripted(ref)
+        val (sdk, ent) = scriptedOpen(ref, s, sessionOpts("chunk" -> I(1000)))
+        val src: Object = if ("bytes" == kind) sessionContent(20)
+          else sdk.binary.stream(chunked(sessionContent(20), 500), SSIZE.toLong)
+        var calls = 0
+        val progress = (_: JMap[String, Object]) => { calls += 1; throw fails }
+        check(send(ent, src, null, om("progress" -> progress)) eq ent, kind + ": send did not resolve to the entity")
+        same(kind + " held", sessionContent(20), s.bytes)
+        same(kind + " reads", I(1), I(s.reads))
+        check(0 < calls, kind + ": the callback was not called")
+      }
+    }
+
+    add("H22: a progress callback that throws does not cut a put()'s body") { ref =>
+      if ((ref eq SESSIONS.head) && writers.nonEmpty) {
+        val content = Array.fill[Byte](70000)(7)
+        val file = tmpdir().resolve("up.bin")
+        Files.write(file, content)
+        val kinds = (if (has("stream")) Seq("stream") else Nil) ++ (if (has("fs")) Seq("path") else Nil)
+        for (kind <- kinds) {
+          val arrived = java.util.Collections.synchronizedList(new ArrayList[Integer]())
+          val fetch: BiFunction[String, JMap[String, Object], Object] = (_, d) => {
+            arrived.add(I(drain(d.get("body")).length).asInstanceOf[Integer])
+            answered()
+          }
+          val sdk = client("http://api.test", om(), om("system" -> om("fetch" -> fetch)))
+          val (ent, h) = handle(sdk, writers.head)
+          val src: Object = if ("stream" == kind) sdk.binary.stream(chunked(content, 7000), content.length.toLong)
+            else sdk.binary.path(file.toString)
+          val progress = (_: JMap[String, Object]) => throw new IllegalStateException("caller bug")
+          check(call(h, "put", src, null, om("progress" -> progress)) eq ent, kind + ": put did not resolve to the entity")
+          same(kind + " arrived", java.util.List.of(I(content.length)), arrived)
+        }
+      }
+    }
+
+    add("H35: send() lets the caller's stream go, whatever the end") { ref =>
+      if (has("stream")) {
+        for (status <- Seq(410, 413)) {
+          val s = new Scripted(ref, onAppend = (_, _, _, _) => Said(status, null, "{}"))
+          val (sdk, ent) = scriptedOpen(ref, s, sessionOpts("chunk" -> I(1000)))
+          val caller = new CallerStream(SSIZE)
+          refused(send(ent, sdk.binary.stream(caller, SSIZE.toLong)))
+          check(caller.closed, status + ": the caller's stream was kept")
+        }
+        val unread = new Scripted(ref, onRead = _ => Said(410, null, "{}"))
+        val (esdk, early) = scriptedOpen(ref, unread)
+        val first = new CallerStream(SSIZE)
+        same("code", "binary_session_expired", refused(send(early, esdk.binary.stream(first, SSIZE.toLong))).code)
+        check(first.closed, "the unread stream was kept")
+
+        val s = new Scripted(ref)
+        val (sdk, ent) = scriptedOpen(ref, s, sessionOpts("chunk" -> I(1000)), 3000L)
+        val longer = new CallerStream(SSIZE)
+        check(send(ent, sdk.binary.stream(longer), om("size" -> I(3000))) eq ent, "send did not resolve to the entity")
+        same("held", I(3000), I(s.bytes.length))
+        check(longer.closed, "the longer stream was kept after the send")
+      }
+    }
+
+    add("H36: a resumed session refuses a source of another size") { ref =>
+      val s = new Scripted(ref, onAppend = (t, _, _, _) => if (2 == t.patches) Said(500, null, "{}") else null)
+      val token = droppedToken(ref, s, sessionContent(21))
+      same("offset", I(1000), token.get("offset"))
+      val again = entity(client("http://api.test", om(), s.system), ref.entity)
+      val patches = s.patches
+      val bigger = sessionContent(21) ++ sessionContent(21)
+      same("bigger", "binary_resume_invalid", refused(send(sresume(again, token), bigger)).code)
+      same("size option", "binary_resume_invalid",
+        refused(send(sresume(again, token), sessionContent(21), om("size" -> I(6000)))).code)
+      same("patches", I(patches), I(s.patches))
+
+      val fresh = new Scripted(ref)
+      val (_, ent) = scriptedOpen(ref, fresh)
+      same("fresh", "binary_source_refused", refused(send(ent, sessionContent(21), om("size" -> I(6000)))).code)
+      val told = new Scripted(ref, onRead = t => Said(200, Seq("upload-offset" -> "0", "upload-length" -> "6000"),
+        "{\"id\":\"s1\",\"size\":" + t.size + ",\"offset\":0}"))
+      val (_, opened2) = scriptedOpen(ref, told)
+      same("told", "binary_source_refused", refused(send(opened2, sessionContent(21))).code)
+      same("fresh patches", I(0), I(fresh.patches + told.patches))
+    }
+
+    add("H36: a resumed session refuses a source of other content, and takes its own") { ref =>
+      val s = new Scripted(ref, onAppend = (t, _, _, _) => if (2 == t.patches) Said(500, null, "{}") else null)
+      val token = droppedToken(ref, s, sessionContent(22))
+      same("sha256", sha256Of(sessionContent(22).take(1000)), token.get("sha256"))
+      val again = entity(client("http://api.test", sessionOpts("chunk" -> I(1000)), s.system), ref.entity)
+      val patches = s.patches
+      same("other", "binary_resume_invalid", refused(send(sresume(again, token), sessionContent(23))).code)
+      same("patches", I(patches), I(s.patches))
+      val resumed = sresume(again, token)
+      check(send(resumed, sessionContent(22)) eq resumed, "send did not resolve to the entity")
+      same("held", sessionContent(22), s.bytes)
+      same("next sha256", sha256Of(sessionContent(22)), stoken(resumed).get("sha256"))
+    }
+
+    add("H39: a token naming credentials, another scheme or an unlisted origin is refused") { ref =>
+      val ent = entity(client("http://api.test", om("hosts" -> java.util.List.of("cdn.test"))), ref.entity)
+      val extras: Seq[(String, Object)] = Seq(
+        "url" -> "http://user:pw@api.test/upload/s1",
+        "url" -> "ftp://api.test/upload/s1",
+        "url" -> "ftp://cdn.test/upload/s1",
+        "url" -> "javascript:alert(1)",
+        "url" -> "http://elsewhere.test/upload/s1",
+        "offset" -> I(11),
+        "sha256" -> "not a digest")
+      for (extra <- extras) {
+        same(String.valueOf(extra), "binary_resume_invalid", refused(sresume(ent, tokenOf(ref, extra))).code)
+      }
+      for (url <- Seq("http://api.test/upload/s1", "https://cdn.test/upload/s1")) {
+        same("taken", url, stoken(sresume(ent, tokenOf(ref, "url" -> url))).get("url"))
+      }
+    }
+
+    add("H39: resume() makes the token's URL and record a secret of the client") { ref =>
+      val sdk = client("http://api.test")
+      val url = "http://api.test/upload/s1?sig=CAPSIG-r5t6y7u8i9"
+      val id = "CAPID-o9i8u7y6t5"
+      sresume(entity(sdk, ref.entity), om("binary$" -> "session", "entity" -> ref.entity, "dialect" -> ref.dialect,
+        "match" -> om("id" -> id), "offset" -> I(0), "url" -> url))
+      val seen = masked(sdk, om("url" -> url, "id" -> id))
+      check(!(seen.contains("CAPSIG") || seen.contains(id)), seen)
+    }
+
+    add("H39: an append limit below the floor is refused; a limit of zero is none") { ref =>
+      if ("ietf" == ref.dialect) {
+        for (limit <- Seq("500", "0")) {
+          val s = new Scripted(ref, onRead = t => Said(200, t.done(t.complete) ++
+            Seq("upload-offset" -> String.valueOf(t.bytes.length), "upload-limit" -> ("max-append-size=" + limit)),
+            t.record()))
+          val (_, ent) = scriptedOpen(ref, s, sessionOpts("chunk" -> I(1000)))
+          if ("500" == limit) {
+            val err = conflicted(send(ent, sessionContent(24)), "limit")
+            check(err.getMessage.contains("500"), err.getMessage)
+          }
+          else send(ent, sessionContent(24))
+          same("max-append-size=" + limit, I(if ("500" == limit) 0 else 5), I(s.patches))
+        }
+      }
+    }
+
+    add("a chunk option of 0 takes the default chunk") { ref =>
+      val s = new Scripted(ref)
+      val (_, ent) = scriptedOpen(ref, s, sessionOpts("chunk" -> I(0)))
+      send(ent, sessionContent(25))
+      same("patches", I(1), I(s.patches))
+      same("held", sessionContent(25), s.bytes)
+    }
+
+    add("a source in a field the operation does not declare binary is refused, unsent") { ref =>
+      val s = new Scripted(ref)
+      val sdk = client("http://api.test", om(), s.system)
+      val err = refused(entity(sdk, ref.entity).create(om("size" -> I(5), "note" -> sdk.binary.bytes("x")), null))
+      same("code", "binary_source_refused", err.code)
+      same("size", I(0), java.lang.Long.valueOf(s.size))
+    }
+
+    add("a source that changes, says more than it has, or is spent is refused") { ref =>
+      if ((ref eq SESSIONS.head) && writers.nonEmpty) {
+        val calls = java.util.Collections.synchronizedList(new ArrayList[Integer]())
+        val fetch: BiFunction[String, JMap[String, Object], Object] = (_, d) => {
+          calls.add(I(drain(d.get("body")).length).asInstanceOf[Integer])
+          answered()
+        }
+        val sdk = client("http://api.test", om(), om("system" -> om("fetch" -> fetch)))
+        val write = writers.head
+        if (has("stream")) {
+          val more = sdk.binary.stream(Iterator(new Array[Byte](4000)), 3000L)
+          val err = refused(call(handle(sdk, write)._2, "put", more, null, null))
+          same("code", "binary_source_refused", err.code)
+          check(err.getMessage.contains("more than the 3000 bytes"), err.getMessage)
+
+          calls.clear()
+          val once = sdk.binary.stream(Iterator(new Array[Byte](100)), 100L)
+          call(handle(sdk, write)._2, "put", once, null, null)
+          same("spent", "binary_source_spent", refused(call(handle(sdk, write)._2, "put", once, null, null)).code)
+          same("calls", java.util.List.of(I(100)), calls)
+        }
+        if (has("fs")) {
+          val file = tmpdir().resolve("grows.bin")
+          Files.write(file, new Array[Byte](3000))
+          val named = sdk.binary.path(file.toString)
+          Files.write(file, new Array[Byte](10), java.nio.file.StandardOpenOption.APPEND)
+          val err = refused(call(handle(sdk, write)._2, "put", named, null, null))
+          same("code", "binary_source_refused", err.code)
+          check(err.getMessage.contains("changed size"), err.getMessage)
+        }
+      }
+    }
+
+    out.toSeq
+  }
+
+  // Every case for every session entity; a case for the dialect's absent
+  // plugin runs only where it is absent, every other only where it is there.
+  private def sessionBlock(): Seq[(String, Script => Unit)] =
+    for {
+      ref <- SESSIONS
+      (name, run) <- sessionCases()
+      if name.startsWith("send() names") != has(splugin(ref))
+    } yield (ref.entity + " (" + ref.dialect + "): " + name, (_: Script) => {
+      slisten()
+      plan(null)
+      SPATCHES.clear()
+      SREADS.clear()
+      run(ref)
+    })
+
   private def runBlock(label: String, cases: Seq[(String, Script => Unit)]): (Int, Int) = {
     var failed = 0
     for ((name, run) <- cases) {
@@ -2576,9 +3447,12 @@ object SdkBinaryTestMain {
     }
     if (resumes.isEmpty && read.nonEmpty && has("fs")) println("FAILED this SDK has a save() to resume: no case was built")
     val (rran, rfailed) = try runBlock("binary: resume ran", resumes) finally { removeAll(); resumeNet.stop() }
+    val (_, sfailed) =
+      if (SESSIONS.isEmpty) (0, 0)
+      else try runBlock("binary: session ran", sessionBlock()) finally { removeAll(); sstop() }
 
     if (all.isEmpty || store.isEmpty || 0 < failures.size() || 0 < storeFailures.size() ||
-        0 == hran || 0 < hfailed || 0 == tran || 0 < tfailed || 0 < rfailed ||
+        0 == hran || 0 < hfailed || 0 == tran || 0 < tfailed || 0 < rfailed || 0 < sfailed ||
         (0 == rran && read.nonEmpty && has("fs"))) System.exit(1)
   }
 }
