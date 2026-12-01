@@ -7411,15 +7411,17 @@ const CLEAN_CONTENT_LINE = /clean: content swept (\d+) surface\(s\), (\d+) leak\
 const CLEAN_RESPONSE_LINE = /clean: response swept (\d+) surface\(s\), (\d+) leak\(s\)/
 
 // The fourth: a capability URL, the Location of a redirect to another origin.
-// A target with no transport of its own follows no redirect and says so.
+// A sweep whose transport cannot run where it is follows no redirect and
+// says so.
 const CLEAN_CAPABILITY_LINE =
   /clean: capability swept (\d+) surface\(s\), (\d+) leak\(s\)(: no transport follows a redirect here)?/
 
 // The targets whose sweep carries the capability canary.
 const CAPABILITY_TARGETS = ['go', 'java', 'js', 'lua', 'php', 'py', 'rb', 'ts']
 
-// The targets that follow no redirect, whose sweep has nothing to follow.
-const CAPABILITY_NO_TRANSPORT = ['cpp', 'zig', 'ocaml']
+// The targets whose transport is a library a machine may lack: only their
+// sweep may say that it had no redirect to follow.
+const CAPABILITY_NO_TRANSPORT = ['lua']
 
 // An operation that sends a raw body the model marks binary, which no
 // fixture entity has and the content sweep needs: an action point, as

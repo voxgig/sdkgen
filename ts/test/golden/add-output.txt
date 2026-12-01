@@ -1127,7 +1127,7 @@ src/cmp/lua/ReadmeTopHowto_lua.ts b5c1700d9d0e
 src/cmp/lua/ReadmeTopQuick_lua.ts 065f0c2f3774
 src/cmp/lua/ReadmeTopTest_lua.ts a5647e458051
 src/cmp/lua/Schema_lua.ts e64ff9cff3b1
-src/cmp/lua/TestClean_lua.ts 94f8eecff5a0
+src/cmp/lua/TestClean_lua.ts cc98876748eb
 src/cmp/lua/TestDirect_lua.ts 24a0315b486d
 src/cmp/lua/TestEntity_lua.ts 901e7acab965
 src/cmp/lua/Test_lua.ts c206f43dff79

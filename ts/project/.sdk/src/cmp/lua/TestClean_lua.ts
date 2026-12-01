@@ -1357,6 +1357,7 @@ describe("clean", function()
       return
     end
     if not live_transport() then
+      print("clean: capability swept 0 surface(s), 0 leak(s): no transport follows a redirect here")
       pending("LuaSocket and LuaSec are not both installed: no transport follows a redirect here")
       return
     end
