@@ -2126,6 +2126,9 @@ class ProjectNameBinaryHardeningTest < Minitest::Test
       File.binwrite(k["part"], before)
 
       t.assert_equal "binary_resume_invalid", resume.call(File.join(k["dir"], "z.bin")), "another destination"
+      t.assert_equal "binary_resume_invalid",
+        resume.call(File.join(k["dir"], File.basename(k["file"], File.extname(k["file"])))),
+        "a destination it prefixes"
       t.assert_equal "binary_resume_invalid", resume.call(k["file"], k["token"].merge("sha256" => nil)), "no hash"
       t.assert_equal before, k["bytes"].call
       t.refute File.exist?(k["file"])

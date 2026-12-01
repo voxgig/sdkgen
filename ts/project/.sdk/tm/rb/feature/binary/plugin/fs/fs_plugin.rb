@@ -173,7 +173,8 @@ module ProjectNameBinaryFs
   # Where the platform has no such flag, a partial's content hash and the
   # name held to the opened file are what bind it.
   NOFOLLOW = defined?(File::NOFOLLOW) ? File::NOFOLLOW : 0
-  PART_NAME = /\A\.[^\/\\]+\.[0-9a-f]{16}\.part\z/
+  # What follows a destination's prefix in the name of its partial.
+  PART_TAIL = /\A[0-9a-f]{16}\.part\z/
   CHUNK = 65536
 
   # The start of every partial of a destination.
@@ -200,7 +201,8 @@ module ProjectNameBinaryFs
   def self.resume_part(ctx, file, token)
     refused = ->(why) { ctx.make_error("binary_resume_invalid", "The resume token does not fit this download: #{why}.") }
     name = token["part"]
-    unless name.is_a?(String) && name.match?(PART_NAME) && name.start_with?(part_prefix(file))
+    prefix = part_prefix(file)
+    unless name.is_a?(String) && name.start_with?(prefix) && name[prefix.length..-1].match?(PART_TAIL)
       raise refused.call("it names no partial file of this destination")
     end
     part = File.join(File.dirname(file), name)

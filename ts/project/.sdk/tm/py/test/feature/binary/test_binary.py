@@ -1017,6 +1017,9 @@ class _ResumeHandler(http.server.BaseHTTPRequestHandler):
         import socket
         import time
         PLAN.gets.append({k.lower(): v for k, v in self.headers.items()})
+        # Taken before anything is answered: once the client has the headers,
+        # the next case may have set its own.
+        cut = PLAN.cuts.pop(0) if PLAN.cuts else None
         if PLAN.retag_after is not None and PLAN.retag_after < len(PLAN.gets):
             PLAN.version = 2
         body = _version(PLAN.version)
@@ -1040,7 +1043,6 @@ class _ResumeHandler(http.server.BaseHTTPRequestHandler):
         for k, v in headers.items():
             self.send_header(k, v)
         self.end_headers()
-        cut = PLAN.cuts.pop(0) if PLAN.cuts else None
         if cut is None:
             self.wfile.write(part)
             return
