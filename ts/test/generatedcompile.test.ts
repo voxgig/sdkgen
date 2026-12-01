@@ -7883,6 +7883,82 @@ const CLEAN_LANES: CleanLane[] = [
 ]
 
 
+// One sweep: the SDK generated from `model`, its shipped sweep run, and each
+// line it prints required.
+async function cleanSweep(t: any, lane: CleanLane, sdkroot: string, model: string,
+  features: string[], label: string) {
+  const files = await generateTo(lane.target, sdkroot, model, features)
+
+  ok(null != files[lane.runner],
+    'the sweep was not generated into the SDK: expected ' + lane.runner +
+    ' among ' + Object.keys(files).length + ' files')
+
+  const cmd = lane.command()
+  if (null == cmd) {
+    return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+  }
+
+  const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
+  ok(null == notready, lane.target + ': ' + notready)
+
+  const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+
+  if (ran.unlaunchable) {
+    return t.skip(lane.target + ': the toolchain could not be started here: ' +
+      tail(ran.out, 3))
+  }
+
+  const gap = UNUSABLE.find((re) => re.test(ran.out))
+  if (null != gap && !ran.ok) {
+    return t.skip(lane.target + ': toolchain present but not usable (' +
+      gap.source + '):\n' + tail(ran.out))
+  }
+
+  ok(ran.ok, 'the canary sweep FAILED against the generated ' + lane.target +
+    ' SDK (' + label + '):\n' + tail(ran.out, 60))
+
+  const swept = ran.out.match(CLEAN_LINE)
+  ok(null != swept, 'the ' + lane.target + ' sweep did not report what it swept:\n' +
+    tail(ran.out))
+  ok(0 < Number(swept![1]), 'the ' + lane.target + ' sweep swept nothing')
+  strictEqual(Number(swept![2]), 0, 'the ' + lane.target + ' sweep found leaks')
+
+  const content = ran.out.match(CLEAN_CONTENT_LINE)
+  ok(null != content, 'the ' + lane.target + ' sweep did not report a search ' +
+    'for a body of bytes:\n' + tail(ran.out))
+  ok(0 < Number(content![1]), 'the ' + lane.target + ' sweep sent no body of bytes')
+  strictEqual(Number(content![2]), 0,
+    'the ' + lane.target + ' sweep found a body of bytes that left the SDK')
+
+  const answered = ran.out.match(CLEAN_RESPONSE_LINE)
+  ok(null != answered, 'the ' + lane.target + ' sweep did not report a search ' +
+    'for a response of bytes:\n' + tail(ran.out))
+  ok(0 < Number(answered![1]), 'the ' + lane.target + ' sweep answered with no bytes')
+  strictEqual(Number(answered![2]), 0,
+    'the ' + lane.target + ' sweep found a response of bytes that left the SDK')
+
+  if (CAPABILITY_TARGETS.includes(lane.target)) {
+    const capability = ran.out.match(CLEAN_CAPABILITY_LINE)
+    ok(null != capability, 'the ' + lane.target + ' sweep did not report a search ' +
+      'for a capability URL:\n' + tail(ran.out))
+    if (null != capability![3]) {
+      ok(CAPABILITY_NO_TRANSPORT.includes(lane.target),
+        'the ' + lane.target + ' sweep followed no redirect, and it has a transport')
+      strictEqual(Number(capability![1]), 0)
+    }
+    else {
+      ok(0 < Number(capability![1]),
+        'the ' + lane.target + ' sweep followed no redirect to another origin')
+    }
+    strictEqual(Number(capability![2]), 0,
+      'the ' + lane.target + ' sweep found a capability URL that left the SDK')
+  }
+
+  const noise = null == lane.quiet ? null : ran.out.match(lane.quiet)
+  strictEqual(noise?.[0], undefined, 'the ' + lane.target + ' sweep run printed noise')
+}
+
+
 describe('the canary sweep runs from a generated SDK', () => {
 
   let tmp = ''
@@ -7902,76 +7978,8 @@ describe('the canary sweep runs from a generated SDK', () => {
         async (t) => {
           const sdkroot = Path.join(tmp, lane.target + '-' + auth.name +
             (null == auth.features ? '' : '-bare'))
-          const files = await generateTo(lane.target, sdkroot, auth.extra + CLEAN_BINARY,
-            auth.features ?? CLEAN_FEATURES)
-
-          ok(null != files[lane.runner],
-            'the sweep was not generated into the SDK: expected ' + lane.runner +
-            ' among ' + Object.keys(files).length + ' files')
-
-          const cmd = lane.command()
-          if (null == cmd) {
-            return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
-          }
-
-          const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
-          ok(null == notready, lane.target + ': ' + notready)
-
-          const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
-
-          if (ran.unlaunchable) {
-            return t.skip(lane.target + ': the toolchain could not be started here: ' +
-              tail(ran.out, 3))
-          }
-
-          const gap = UNUSABLE.find((re) => re.test(ran.out))
-          if (null != gap && !ran.ok) {
-            return t.skip(lane.target + ': toolchain present but not usable (' +
-              gap.source + '):\n' + tail(ran.out))
-          }
-
-          ok(ran.ok, 'the canary sweep FAILED against the generated ' + lane.target +
-            ' SDK (' + auth.name + ' auth):\n' + tail(ran.out, 60))
-
-          const swept = ran.out.match(CLEAN_LINE)
-          ok(null != swept, 'the ' + lane.target + ' sweep did not report what it swept:\n' +
-            tail(ran.out))
-          ok(0 < Number(swept![1]), 'the ' + lane.target + ' sweep swept nothing')
-          strictEqual(Number(swept![2]), 0, 'the ' + lane.target + ' sweep found leaks')
-
-          const content = ran.out.match(CLEAN_CONTENT_LINE)
-          ok(null != content, 'the ' + lane.target + ' sweep did not report a search ' +
-            'for a body of bytes:\n' + tail(ran.out))
-          ok(0 < Number(content![1]), 'the ' + lane.target + ' sweep sent no body of bytes')
-          strictEqual(Number(content![2]), 0,
-            'the ' + lane.target + ' sweep found a body of bytes that left the SDK')
-
-          const answered = ran.out.match(CLEAN_RESPONSE_LINE)
-          ok(null != answered, 'the ' + lane.target + ' sweep did not report a search ' +
-            'for a response of bytes:\n' + tail(ran.out))
-          ok(0 < Number(answered![1]), 'the ' + lane.target + ' sweep answered with no bytes')
-          strictEqual(Number(answered![2]), 0,
-            'the ' + lane.target + ' sweep found a response of bytes that left the SDK')
-
-          if (CAPABILITY_TARGETS.includes(lane.target)) {
-            const capability = ran.out.match(CLEAN_CAPABILITY_LINE)
-            ok(null != capability, 'the ' + lane.target + ' sweep did not report a search ' +
-              'for a capability URL:\n' + tail(ran.out))
-            if (null != capability![3]) {
-              ok(CAPABILITY_NO_TRANSPORT.includes(lane.target),
-                'the ' + lane.target + ' sweep followed no redirect, and it has a transport')
-              strictEqual(Number(capability![1]), 0)
-            }
-            else {
-              ok(0 < Number(capability![1]),
-                'the ' + lane.target + ' sweep followed no redirect to another origin')
-            }
-            strictEqual(Number(capability![2]), 0,
-              'the ' + lane.target + ' sweep found a capability URL that left the SDK')
-          }
-
-          const noise = null == lane.quiet ? null : ran.out.match(lane.quiet)
-          strictEqual(noise?.[0], undefined, 'the ' + lane.target + ' sweep run printed noise')
+          await cleanSweep(t, lane, sdkroot, auth.extra + CLEAN_BINARY,
+            auth.features ?? CLEAN_FEATURES, auth.name + ' auth')
         })
     }
   }
@@ -14244,18 +14252,39 @@ const FILEFLOW_LANES: FileFlowLane[] = [
   },
 ]
 
+// One target's entity tests for `artwork` and `episode`, generated from
+// `model` under `base`: each file flow must move something.
+async function fileFlowRun(t: any, lane: FileFlowLane, base: string, model: string) {
+  const root = Path.join(base, lane.target)
+  await generateTo(lane.target, root, model)
+
+  const cmd = lane.command()
+  if (null == cmd) {
+    return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+  }
+
+  const notready = lane.prepare(root)
+  ok(null == notready, lane.target + ': ' + notready)
+
+  const res = run(cmd.bin, cmd.args, root, cmd.env)
+  if (res.unlaunchable) {
+    return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(res.out, 3))
+  }
+
+  ok(res.ok, lane.target + ': the file flows failed:\n' + failedTail(res.out))
+  const moved = Object.fromEntries([...res.out.matchAll(FILE_LINE)].map((m) => [m[1], Number(m[2])]))
+  deepStrictEqual(Object.keys(moved).sort(), ['FileArtworkFlow', 'FileEpisodeFlow'], tail(res.out))
+  ok(Object.values(moved).every((n) => 0 < n), JSON.stringify(moved))
+}
+
+
 describe('the codec model\'s file flows run as generated entity tests', () => {
 
   let tmp = ''
 
   before(() => {
     tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-fileflow-'))
-    for (const entity of Object.values(makeModel(['ts'], undefined, CODEC_MODEL).main.kit.entity) as any[]) {
-      const Name = entity.name.split('_').map((w: string) => w[0].toUpperCase() + w.slice(1)).join('')
-      const dir = Path.join(tmp, '.sdk', 'test', 'entity', entity.name)
-      Fs.mkdirSync(dir, { recursive: true })
-      Fs.writeFileSync(Path.join(dir, Name + 'TestData.json'), JSON.stringify(entityTestData(entity)))
-    }
+    writeEntityData(tmp, makeModel(['ts'], undefined, CODEC_MODEL))
   })
 
   after(() => {
@@ -14264,26 +14293,7 @@ describe('the codec model\'s file flows run as generated entity tests', () => {
 
   for (const lane of FILEFLOW_LANES) {
     test(lane.target + ': file flow lane: every file step runs', async (t) => {
-      const root = Path.join(tmp, lane.target)
-      await generateTo(lane.target, root, CODEC_MODEL)
-
-      const cmd = lane.command()
-      if (null == cmd) {
-        return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
-      }
-
-      const notready = lane.prepare(root)
-      ok(null == notready, lane.target + ': ' + notready)
-
-      const res = run(cmd.bin, cmd.args, root, cmd.env)
-      if (res.unlaunchable) {
-        return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(res.out, 3))
-      }
-
-      ok(res.ok, lane.target + ': the file flows failed:\n' + failedTail(res.out))
-      const moved = Object.fromEntries([...res.out.matchAll(FILE_LINE)].map((m) => [m[1], Number(m[2])]))
-      deepStrictEqual(Object.keys(moved).sort(), ['FileArtworkFlow', 'FileEpisodeFlow'], tail(res.out))
-      ok(Object.values(moved).every((n) => 0 < n), JSON.stringify(moved))
+      await fileFlowRun(t, lane, tmp, CODEC_MODEL)
     })
   }
 })
@@ -17243,3 +17253,288 @@ function unlinkDeps(sdkroot: string) {
     Fs.rmdirSync(nm)
   }
 }
+
+
+// Every lane above generates from one model, and a generated suite ships to
+// whoever has the API: it must pass whatever that API holds, and say what
+// it left out. These lanes generate from APIs of other shapes.
+const SHAPES_ON = '1' === process.env.SDKGEN_SHAPES
+const SHAPES_OFF = 'set SDKGEN_SHAPES=1 to run every shape (the nightly runs some of them)'
+
+const shapeId = (ex: string) =>
+  `{ k: "param", n: "id", or: "id", r: true, t: "\`$STRING\`", ex: "${ex}" }`
+
+const shapeEntity = (name: string, ops: string) => {
+  const Name = name[0].toUpperCase() + name.slice(1)
+  return `
+main: kit: entity: ${name}: {
+  alias: field: {}
+  name: "${name}"
+  id: { field: "id", name: "id" }
+  field: {
+    id:    { name: "id",    kind: "field", type: "\`$STRING\`", required: true }
+    label: { name: "label", kind: "field", type: "\`$STRING\`" }
+  }
+  fields: {
+    "id": { h: 'Id', n: "id", r: true, t: "\`$STRING\`" }
+    "label": { h: 'Label', n: "label", r: false, t: "\`$STRING\`" }
+  }
+  op: {${ops}
+  }
+}
+
+main: kit: flow: Basic${Name}Flow: { entity: "${name}", kind: "basic", name: "Basic${Name}Flow", step: [] }
+`
+}
+
+const shapeLoad = (name: string, ex: string, more = '') => `
+    load: {
+      name: "load"
+      points: [
+        {
+          g: { params: [ ${shapeId(ex)} ] }
+          m: "GET", o: "/${name}/{id}", s: [{ lit: "${name}" }, { var: "id" }]
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+        }${more}
+      ]
+    }`
+
+// The entity is its bytes, and they are only read.
+const SHAPE_POSTER = shapeEntity('poster', `
+    load: {
+      name: "load"
+      points: [ {
+        g: { params: [ ${shapeId('p01')} ] }
+        m: "GET", o: "/poster/{id}", s: [{ lit: "poster" }, { var: "id" }]
+        rs: { kind: "raw", media: "image/png", binary: true }
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }`)
+
+// A record whose update takes raw bytes: a plain body, not a slot.
+const SHAPE_MEMO = shapeEntity('memo', shapeLoad('memo', 'm01') + `
+    update: {
+      name: "update"
+      points: [ {
+        g: { params: [ ${shapeId('m01')} ] }
+        m: "PUT", o: "/memo/{id}", s: [{ lit: "memo" }, { var: "id" }]
+        rb: { kind: "raw", media: "application/pdf", binary: true }
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }`)
+
+// A record made by sending raw bytes.
+const SHAPE_DROP = shapeEntity('drop', shapeLoad('drop', 'r01') + `
+    create: {
+      name: "create"
+      points: [ {
+        g: {}, m: "POST", o: "/drop", s: [{ lit: "drop" }]
+        rb: { kind: "raw", media: "application/octet-stream", binary: true }
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }`)
+
+// A named slot that is read, beside a plain raw body.
+const SHAPE_DOC = shapeEntity('doc', shapeLoad('doc', 'd01', `
+        {
+          g: { params: [ ${shapeId('d01')} ] }
+          m: "GET", o: "/doc/{id}/thumb", s: [{ lit: "doc" }, { var: "id" }, { lit: "thumb" }]
+          q: { "$action": "thumb", exist: ["id"] }
+          rs: { kind: "raw", media: "image/png", binary: true }
+          t: { req: "\`reqdata\`", res: "\`body\`" }
+        }`) + `
+    update: {
+      name: "update"
+      points: [ {
+        g: { params: [ ${shapeId('d01')} ] }
+        m: "PUT", o: "/doc/{id}", s: [{ lit: "doc" }, { var: "id" }]
+        rb: { kind: "raw", media: "application/pdf", binary: true }
+        t: { req: "\`reqdata\`", res: "\`body\`" }
+      } ]
+    }`)
+
+
+// A model apidef built from one of its own definitions (the file says
+// which), as model text. `rename` takes only the entities it names, each
+// under another name, with its flows.
+function apidefShape(file: string, rename?: Record<string, string>): string {
+  const built = JSON.parse(Fs.readFileSync(Path.resolve(__dirname, '..', 'test', file), 'utf8'))
+  const cap = (s: string) => s.split('_').map((w) => w[0].toUpperCase() + w.slice(1)).join('')
+  // The name is in a flow's refs and ids too, so the text is renamed whole.
+  const renamed = (text: string, from: string, to: string) => from === to ? text : text
+    .replace(new RegExp('(?<![A-Za-z])' + from + '(?![A-Za-z])', 'g'), to)
+    .replace(new RegExp('(?<![A-Za-z])' + cap(from) + '(?![a-z])', 'g'), cap(to))
+  const names: Record<string, string> = rename ??
+    Object.fromEntries(Object.keys(built.entity).map((name) => [name, name]))
+
+  let text = ''
+  for (const [from, to] of Object.entries(names)) {
+    text += 'main: kit: entity: ' + JSON.stringify(to) + ': ' +
+      renamed(JSON.stringify(built.entity[from], null, 1), from, to) + '\n\n'
+    for (const flow of Object.values(built.flow) as any[]) {
+      if (from !== flow.entity) continue
+      const name = ('file' === flow.kind ? 'File' : 'Basic') + cap(to) + 'Flow'
+      text += 'main: kit: flow: ' + JSON.stringify(name) + ': ' +
+        renamed(JSON.stringify({ ...flow, name }, null, 1), from, to) + '\n\n'
+    }
+  }
+  return text
+}
+
+
+type Shape = {
+  key: string
+  holds: string
+  model: () => string
+  // Whether this API has a point the codec suite is generated for.
+  codec: boolean
+  // The suites the nightly runs this shape for; the others wait for SDKGEN_SHAPES.
+  nightly: string[]
+}
+
+const SHAPES: Shape[] = [
+  { key: 'written', holds: 'only a slot that is written', model: () => CLEAN_BINARY,
+    codec: true, nightly: ['binary'] },
+  { key: 'read', holds: 'only a slot that is read', model: () => SHAPE_POSTER,
+    codec: true, nightly: [] },
+  { key: 'plain', holds: 'plain raw bodies and no slot', model: () => SHAPE_MEMO + SHAPE_DROP,
+    codec: false, nightly: [] },
+  { key: 'sessions', holds: 'upload sessions and no slot', model: () => SESSION_MODEL,
+    codec: false, nightly: ['binary'] },
+  { key: 'file-slot', holds: 'what apidef builds from its file-slot definition',
+    model: () => apidefShape('shape-file-slot.json'), codec: true, nightly: [] },
+  { key: 'request-body', holds: 'what apidef builds from its request-body definition',
+    model: () => apidefShape('shape-request-body.json'), codec: true, nightly: ['codec'] },
+]
+
+// The file-flow lanes run the entity tests of `artwork` and `episode` by
+// name, so a flow shape gives those names to entities of another shape.
+const FLOW_SHAPES: { key: string, holds: string, model: () => string, nightly: boolean }[] = [
+  { key: 'plain-update', holds: 'an update that takes a plain raw body',
+    model: () => apidefShape('shape-file-slot.json', { part: 'artwork', track: 'episode' }),
+    nightly: false },
+  { key: 'plain-create', holds: 'a create that takes a plain raw body',
+    model: () => apidefShape('shape-request-body.json', { upload: 'artwork', render: 'episode' }),
+    nightly: true },
+]
+
+// The targets whose suites take any shape. swift's were written to the
+// lanes' model alone; it joins when they are not.
+const SHAPE_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'ts', 'zig']
+
+const BINARY_NONE_LINE = /binary: skipped, this SDK declares no binary slot/
+
+const shapePlugins = (names: string[]) =>
+  names.map((p) => `main: kit: feature: binary: plugin: '${p}': active: true`).join('\n')
+
+
+describe('a generated suite passes whatever its API holds', () => {
+
+  let tmp = ''
+
+  before(() => {
+    tmp = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdkgen-shape-'))
+  })
+
+  after(() => {
+    if ('' !== tmp) Fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  const off = (nightly: boolean) => SHAPES_ON || (WHOLE_SUITES && nightly) ? null : SHAPES_OFF
+
+  for (const shape of SHAPES) {
+    for (const lane of BINARY_LANES.filter((l) => SHAPE_TARGETS.includes(l.target))) {
+      test(lane.target + ': the binary suite passes for an API with ' + shape.holds, async (t) => {
+        const skip = off(shape.nightly.includes('binary'))
+        if (null != skip) return t.skip(skip)
+
+        const sdkroot = Path.join(tmp, 'binary-' + shape.key, lane.target)
+        const files = await generateTo(lane.target, sdkroot,
+          shape.model() + '\n' + shapePlugins(lanePlugins(lane.target)), ['test', 'log', 'binary'])
+        ok(null != files[lane.runner], 'the binary suite was not generated into the SDK: expected ' +
+          lane.runner + ' among ' + Object.keys(files).length + ' files')
+
+        const cmd = lane.command()
+        if (null == cmd) {
+          return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+        }
+
+        const notready = lane.prepare(sdkroot)
+        ok(null == notready, lane.target + ': ' + notready)
+
+        const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+        if (ran.unlaunchable) {
+          return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+        }
+
+        ok(ran.ok, 'the binary suite FAILED against the generated ' + lane.target + ' SDK:\n' +
+          failedTail(ran.out))
+        const line = ran.out.match(BINARY_LINE)
+        ok(null != line || BINARY_NONE_LINE.test(ran.out), 'the ' + lane.target +
+          ' binary suite said neither what it ran nor why it ran nothing:\n' + tail(ran.out))
+        strictEqual(Number(line?.[2] ?? 0), 0, 'the ' + lane.target + ' binary suite reported failures')
+      })
+    }
+
+    for (const lane of CODEC_LANES.filter((l) => SHAPE_TARGETS.includes(l.target))) {
+      test(lane.target + ': the codec suite passes for an API with ' + shape.holds, async (t) => {
+        const skip = off(shape.nightly.includes('codec'))
+        if (null != skip) return t.skip(skip)
+
+        const sdkroot = Path.join(tmp, 'codec-' + shape.key, lane.target)
+        const files = await generateTo(lane.target, sdkroot, shape.model())
+        strictEqual(null != files[lane.runner], shape.codec, 'the codec suite is ' +
+          (shape.codec ? 'not ' : '') + 'generated for this API: ' + lane.runner)
+        if (!shape.codec) return
+
+        const cmd = lane.command()
+        if (null == cmd) {
+          return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+        }
+
+        const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
+        ok(null == notready, lane.target + ': ' + notready)
+
+        const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+        if (ran.unlaunchable) {
+          return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+        }
+
+        ok(ran.ok, 'the codec suite FAILED against the generated ' + lane.target + ' SDK:\n' +
+          failedTail(ran.out))
+        const line = ran.out.match(CODEC_LINE)
+        ok(null != line, 'the ' + lane.target + ' codec suite did not report what it ran:\n' +
+          tail(ran.out))
+        strictEqual(Number(line![2]), 0, 'the ' + lane.target + ' codec suite reported failures')
+      })
+    }
+
+    for (const lane of CLEAN_LANES.filter((l) => SHAPE_TARGETS.includes(l.target))) {
+      test(lane.target + ': the clean sweep passes for an API with ' + shape.holds, async (t) => {
+        const skip = off(shape.nightly.includes('clean'))
+        if (null != skip) return t.skip(skip)
+
+        // Beside the lanes' own entity, which gives the sweep a body of bytes
+        // to send, with the binary feature and its plugins shipped.
+        const model = CLEAN_MODELS[0].extra + ('written' === shape.key ? '' : CLEAN_BINARY + '\n') +
+          shape.model() + '\n' + shapePlugins([...BINARY_PLUGINS, ...SESSION_PLUGINS])
+        await cleanSweep(t, lane, Path.join(tmp, 'clean-' + shape.key, lane.target), model,
+          [...CLEAN_FEATURES, 'binary'], shape.key)
+      })
+    }
+  }
+
+  for (const shape of FLOW_SHAPES) {
+    for (const lane of FILEFLOW_LANES.filter((l) => SHAPE_TARGETS.includes(l.target))) {
+      test(lane.target + ': the file flows pass for an API with ' + shape.holds, async (t) => {
+        const skip = off(shape.nightly)
+        if (null != skip) return t.skip(skip)
+
+        const base = Path.join(tmp, 'flow-' + shape.key + '-' + lane.target)
+        const model = shape.model()
+        writeEntityData(base, makeModel(['ts'], undefined, model))
+        await fileFlowRun(t, lane, base, model)
+      })
+    }
+  }
+})

@@ -1,0 +1,1341 @@
+{
+  "from": "the model @voxgig/apidef 8.36.0 builds from its own ts/test/def/file-slot-def.json, with no guide entry; each entity's relations are left out",
+  "entity": {
+    "draft": {
+      "fields": {
+        "id": {
+          "h": "Id",
+          "n": "id",
+          "r": false,
+          "t": "`$STRING`"
+        },
+        "offset": {
+          "h": "Offset",
+          "n": "offset",
+          "r": false,
+          "ro": true,
+          "t": "`$INTEGER`"
+        },
+        "size": {
+          "h": "Size",
+          "n": "size",
+          "r": false,
+          "t": "`$INTEGER`"
+        }
+      },
+      "id": {
+        "field": "id",
+        "name": "id"
+      },
+      "name": "draft",
+      "op": {
+        "create": {
+          "name": "create",
+          "points": [
+            {
+              "bf": [
+                "id",
+                "size"
+              ],
+              "co": {
+                "id": "POST /drafts",
+                "source": "openapi3",
+                "version": 2
+              },
+              "m": "POST",
+              "o": "/drafts",
+              "rs": {
+                "kind": "json",
+                "media": "application/json"
+              },
+              "s": [
+                {
+                  "lit": "drafts"
+                }
+              ],
+              "t": {
+                "req": "`reqdata`",
+                "res": "`body`"
+              }
+            }
+          ]
+        },
+        "load": {
+          "name": "load",
+          "points": [
+            {
+              "co": {
+                "id": "GET /drafts/{draft_id}",
+                "source": "openapi3",
+                "version": 2
+              },
+              "g": {
+                "params": [
+                  {
+                    "k": "param",
+                    "n": "id",
+                    "or": "draft_id",
+                    "r": true,
+                    "t": "`$STRING`"
+                  }
+                ]
+              },
+              "m": "GET",
+              "o": "/drafts/{draft_id}",
+              "q": {
+                "exist": [
+                  "id"
+                ]
+              },
+              "r": {
+                "param": {
+                  "draft_id": "id"
+                }
+              },
+              "rs": {
+                "kind": "json",
+                "media": "application/json"
+              },
+              "s": [
+                {
+                  "lit": "drafts"
+                },
+                {
+                  "var": "id"
+                }
+              ],
+              "t": {
+                "req": "`reqdata`",
+                "res": "`body`"
+              }
+            }
+          ]
+        },
+        "update": {
+          "name": "update",
+          "points": [
+            {
+              "co": {
+                "id": "PATCH /drafts/{draft_id}",
+                "source": "openapi3",
+                "version": 2
+              },
+              "g": {
+                "header": [
+                  {
+                    "a": false,
+                    "explode": false,
+                    "k": "header",
+                    "n": "upload_complete",
+                    "or": "Upload-Complete",
+                    "r": true,
+                    "style": "simple",
+                    "t": "`$BOOLEAN`"
+                  },
+                  {
+                    "a": false,
+                    "explode": false,
+                    "k": "header",
+                    "n": "upload_offset",
+                    "or": "Upload-Offset",
+                    "r": true,
+                    "style": "simple",
+                    "t": "`$INTEGER`"
+                  }
+                ],
+                "params": [
+                  {
+                    "k": "param",
+                    "n": "id",
+                    "or": "draft_id",
+                    "r": true,
+                    "t": "`$STRING`"
+                  }
+                ]
+              },
+              "m": "PATCH",
+              "o": "/drafts/{draft_id}",
+              "q": {
+                "exist": [
+                  "id"
+                ]
+              },
+              "r": {
+                "param": {
+                  "draft_id": "id"
+                }
+              },
+              "rb": {
+                "binary": true,
+                "kind": "raw",
+                "media": "application/partial-upload"
+              },
+              "s": [
+                {
+                  "lit": "drafts"
+                },
+                {
+                  "var": "id"
+                }
+              ],
+              "t": {
+                "req": "`reqdata`",
+                "res": "`body`"
+              }
+            }
+          ]
+        }
+      },
+      "session": {
+        "append": "update",
+        "dialect": "ietf",
+        "offset": "load"
+      }
+    },
+    "part": {
+      "fields": {
+        "id": {
+          "h": "Id",
+          "n": "id",
+          "r": false,
+          "t": "`$STRING`"
+        },
+        "size": {
+          "h": "Size",
+          "n": "size",
+          "r": false,
+          "t": "`$INTEGER`"
+        }
+      },
+      "id": {
+        "field": "id",
+        "name": "id"
+      },
+      "name": "part",
+      "op": {
+        "create": {
+          "name": "create",
+          "points": [
+            {
+              "bf": [
+                "id",
+                "size"
+              ],
+              "co": {
+                "id": "POST /parts",
+                "source": "openapi3",
+                "version": 2
+              },
+              "m": "POST",
+              "o": "/parts",
+              "rs": {
+                "kind": "json",
+                "media": "application/json"
+              },
+              "s": [
+                {
+                  "lit": "parts"
+                }
+              ],
+              "t": {
+                "req": "`reqdata`",
+                "res": "`body`"
+              }
+            }
+          ]
+        },
+        "load": {
+          "name": "load",
+          "points": [
+            {
+              "co": {
+                "id": "GET /parts/{part_id}",
+                "source": "openapi3",
+                "version": 2
+              },
+              "g": {
+                "params": [
+                  {
+                    "k": "param",
+                    "n": "id",
+                    "or": "part_id",
+                    "r": true,
+                    "t": "`$STRING`"
+                  }
+                ]
+              },
+              "m": "GET",
+              "o": "/parts/{part_id}",
+              "q": {
+                "exist": [
+                  "id"
+                ]
+              },
+              "r": {
+                "param": {
+                  "part_id": "id"
+                }
+              },
+              "rs": {
+                "kind": "json",
+                "media": "application/json"
+              },
+              "s": [
+                {
+                  "lit": "parts"
+                },
+                {
+                  "var": "id"
+                }
+              ],
+              "t": {
+                "req": "`reqdata`",
+                "res": "`body`"
+              }
+            }
+          ]
+        },
+        "update": {
+          "name": "update",
+          "points": [
+            {
+              "co": {
+                "id": "PATCH /parts/{part_id}",
+                "source": "openapi3",
+                "version": 2
+              },
+              "g": {
+                "header": [
+                  {
+                    "explode": false,
+                    "k": "header",
+                    "n": "tus_resumable",
+                    "or": "Tus-Resumable",
+                    "r": true,
+                    "style": "simple",
+                    "t": "`$STRING`"
+                  }
+                ],
+                "params": [
+                  {
+                    "k": "param",
+                    "n": "id",
+                    "or": "part_id",
+                    "r": true,
+                    "t": "`$STRING`"
+                  }
+                ]
+              },
+              "m": "PATCH",
+              "o": "/parts/{part_id}",
+              "q": {
+                "exist": [
+                  "id",
+                  "tus_resumable"
+                ]
+              },
+              "r": {
+                "param": {
+                  "part_id": "id"
+                }
+              },
+              "rb": {
+                "binary": true,
+                "kind": "raw",
+                "media": "application/offset+octet-stream"
+              },
+              "s": [
+                {
+                  "lit": "parts"
+                },
+                {
+                  "var": "id"
+                }
+              ],
+              "t": {
+                "req": "`reqdata`",
+                "res": "`body`"
+              }
+            }
+          ]
+        }
+      }
+    },
+    "track": {
+      "fields": {
+        "audio": {
+          "h": "Audio",
+          "n": "audio",
+          "r": false,
+          "ro": true,
+          "t": "`$ANY`"
+        },
+        "id": {
+          "h": "Id",
+          "n": "id",
+          "r": true,
+          "t": "`$STRING`"
+        },
+        "title": {
+          "h": "Title",
+          "n": "title",
+          "r": true,
+          "t": "`$STRING`"
+        }
+      },
+      "id": {
+        "field": "id",
+        "name": "id"
+      },
+      "name": "track",
+      "op": {
+        "create": {
+          "name": "create",
+          "points": [
+            {
+              "bf": [
+                "id",
+                "title"
+              ],
+              "co": {
+                "id": "POST /tracks",
+                "source": "openapi3",
+                "version": 2
+              },
+              "m": "POST",
+              "o": "/tracks",
+              "rs": {
+                "kind": "json",
+                "media": "application/json"
+              },
+              "s": [
+                {
+                  "lit": "tracks"
+                }
+              ],
+              "t": {
+                "req": "`reqdata`",
+                "res": "`body`"
+              }
+            }
+          ]
+        },
+        "list": {
+          "name": "list",
+          "points": [
+            {
+              "co": {
+                "id": "GET /tracks",
+                "source": "openapi3",
+                "version": 2
+              },
+              "m": "GET",
+              "o": "/tracks",
+              "rs": {
+                "kind": "json",
+                "media": "application/json"
+              },
+              "s": [
+                {
+                  "lit": "tracks"
+                }
+              ],
+              "t": {
+                "req": "`reqdata`",
+                "res": "`body`"
+              }
+            }
+          ]
+        },
+        "load": {
+          "name": "load",
+          "points": [
+            {
+              "co": {
+                "id": "GET /tracks/{track_id}",
+                "source": "openapi3",
+                "version": 2
+              },
+              "g": {
+                "params": [
+                  {
+                    "k": "param",
+                    "n": "id",
+                    "or": "track_id",
+                    "r": true,
+                    "t": "`$STRING`"
+                  }
+                ]
+              },
+              "m": "GET",
+              "o": "/tracks/{track_id}",
+              "q": {
+                "exist": [
+                  "id"
+                ]
+              },
+              "r": {
+                "param": {
+                  "track_id": "id"
+                }
+              },
+              "rs": {
+                "kind": "json",
+                "media": "application/json"
+              },
+              "s": [
+                {
+                  "lit": "tracks"
+                },
+                {
+                  "var": "id"
+                }
+              ],
+              "t": {
+                "req": "`reqdata`",
+                "res": "`body`"
+              }
+            },
+            {
+              "bn": {
+                "field": "audio",
+                "head": true,
+                "max": 4194304
+              },
+              "co": {
+                "id": "GET /tracks/{track_id}/audio",
+                "source": "openapi3",
+                "version": 2
+              },
+              "g": {
+                "header": [
+                  {
+                    "explode": false,
+                    "k": "header",
+                    "n": "range",
+                    "or": "Range",
+                    "r": false,
+                    "style": "simple",
+                    "t": "`$STRING`"
+                  }
+                ],
+                "params": [
+                  {
+                    "k": "param",
+                    "n": "id",
+                    "or": "track_id",
+                    "r": true,
+                    "t": "`$STRING`"
+                  }
+                ]
+              },
+              "m": "GET",
+              "o": "/tracks/{track_id}/audio",
+              "q": {
+                "$action": "audio",
+                "exist": [
+                  "id"
+                ]
+              },
+              "r": {
+                "param": {
+                  "track_id": "id"
+                }
+              },
+              "rs": {
+                "binary": true,
+                "kind": "raw",
+                "media": "audio/mpeg"
+              },
+              "s": [
+                {
+                  "lit": "tracks"
+                },
+                {
+                  "var": "id"
+                },
+                {
+                  "lit": "audio"
+                }
+              ],
+              "t": {
+                "req": "`reqdata`",
+                "res": "`body`"
+              }
+            },
+            {
+              "co": {
+                "id": "GET /tracks/{track_id}/cover",
+                "source": "openapi3",
+                "version": 2
+              },
+              "g": {
+                "params": [
+                  {
+                    "k": "param",
+                    "n": "id",
+                    "or": "track_id",
+                    "r": true,
+                    "t": "`$STRING`"
+                  }
+                ]
+              },
+              "m": "GET",
+              "o": "/tracks/{track_id}/cover",
+              "q": {
+                "$action": "cover",
+                "exist": [
+                  "id"
+                ]
+              },
+              "r": {
+                "param": {
+                  "track_id": "id"
+                }
+              },
+              "rs": {
+                "alternatives": [
+                  {
+                    "binary": true,
+                    "kind": "raw",
+                    "media": "image/png"
+                  }
+                ],
+                "kind": "json",
+                "media": "application/json"
+              },
+              "s": [
+                {
+                  "lit": "tracks"
+                },
+                {
+                  "var": "id"
+                },
+                {
+                  "lit": "cover"
+                }
+              ],
+              "t": {
+                "req": "`reqdata`",
+                "res": "`body`"
+              }
+            }
+          ]
+        },
+        "update": {
+          "name": "update",
+          "points": [
+            {
+              "bn": {
+                "field": "audio",
+                "max": 4194304
+              },
+              "co": {
+                "id": "PUT /tracks/{track_id}/audio",
+                "source": "openapi3",
+                "version": 2
+              },
+              "g": {
+                "header": [
+                  {
+                    "explode": false,
+                    "k": "header",
+                    "n": "content_length",
+                    "or": "Content-Length",
+                    "r": false,
+                    "style": "simple",
+                    "t": "`$INTEGER`"
+                  }
+                ],
+                "params": [
+                  {
+                    "k": "param",
+                    "n": "id",
+                    "or": "track_id",
+                    "r": true,
+                    "t": "`$STRING`"
+                  }
+                ]
+              },
+              "m": "PUT",
+              "o": "/tracks/{track_id}/audio",
+              "q": {
+                "$action": "audio",
+                "exist": [
+                  "id"
+                ]
+              },
+              "r": {
+                "param": {
+                  "track_id": "id"
+                }
+              },
+              "rb": {
+                "binary": true,
+                "kind": "raw",
+                "media": "audio/mpeg"
+              },
+              "rs": {
+                "kind": "json",
+                "media": "application/json"
+              },
+              "s": [
+                {
+                  "lit": "tracks"
+                },
+                {
+                  "var": "id"
+                },
+                {
+                  "lit": "audio"
+                }
+              ],
+              "t": {
+                "req": "`reqdata`",
+                "res": "`body`"
+              }
+            }
+          ]
+        }
+      }
+    },
+    "track_lyric": {
+      "name": "track_lyric",
+      "op": {
+        "load": {
+          "name": "load",
+          "points": [
+            {
+              "co": {
+                "id": "GET /tracks/{track_id}/lyrics",
+                "source": "openapi3",
+                "version": 2
+              },
+              "g": {
+                "params": [
+                  {
+                    "k": "param",
+                    "n": "track_id",
+                    "or": "track_id",
+                    "r": true,
+                    "t": "`$STRING`"
+                  }
+                ]
+              },
+              "m": "GET",
+              "o": "/tracks/{track_id}/lyrics",
+              "q": {
+                "exist": [
+                  "track_id"
+                ]
+              },
+              "rs": {
+                "kind": "raw",
+                "media": "text/plain"
+              },
+              "s": [
+                {
+                  "lit": "tracks"
+                },
+                {
+                  "var": "track_id"
+                },
+                {
+                  "lit": "lyrics"
+                }
+              ],
+              "t": {
+                "req": "`reqdata`",
+                "res": "`body`"
+              }
+            }
+          ]
+        }
+      },
+      "fields": {}
+    },
+    "upload": {
+      "fields": {
+        "id": {
+          "h": "Id",
+          "n": "id",
+          "r": false,
+          "t": "`$STRING`"
+        },
+        "offset": {
+          "h": "Offset",
+          "n": "offset",
+          "r": false,
+          "ro": true,
+          "t": "`$INTEGER`"
+        },
+        "size": {
+          "h": "Size",
+          "n": "size",
+          "r": false,
+          "t": "`$INTEGER`"
+        }
+      },
+      "id": {
+        "field": "id",
+        "name": "id"
+      },
+      "name": "upload",
+      "op": {
+        "create": {
+          "name": "create",
+          "points": [
+            {
+              "bf": [
+                "id",
+                "size"
+              ],
+              "co": {
+                "id": "POST /uploads",
+                "source": "openapi3",
+                "version": 2
+              },
+              "m": "POST",
+              "o": "/uploads",
+              "rs": {
+                "kind": "json",
+                "media": "application/json"
+              },
+              "s": [
+                {
+                  "lit": "uploads"
+                }
+              ],
+              "t": {
+                "req": "`reqdata`",
+                "res": "`body`"
+              }
+            }
+          ]
+        },
+        "load": {
+          "name": "load",
+          "points": [
+            {
+              "co": {
+                "id": "GET /uploads/{upload_id}",
+                "source": "openapi3",
+                "version": 2
+              },
+              "g": {
+                "params": [
+                  {
+                    "k": "param",
+                    "n": "id",
+                    "or": "upload_id",
+                    "r": true,
+                    "t": "`$STRING`"
+                  }
+                ]
+              },
+              "m": "GET",
+              "o": "/uploads/{upload_id}",
+              "q": {
+                "exist": [
+                  "id"
+                ]
+              },
+              "r": {
+                "param": {
+                  "upload_id": "id"
+                }
+              },
+              "rs": {
+                "kind": "json",
+                "media": "application/json"
+              },
+              "s": [
+                {
+                  "lit": "uploads"
+                },
+                {
+                  "var": "id"
+                }
+              ],
+              "t": {
+                "req": "`reqdata`",
+                "res": "`body`"
+              }
+            }
+          ]
+        },
+        "remove": {
+          "name": "remove",
+          "points": [
+            {
+              "co": {
+                "id": "DELETE /uploads/{upload_id}",
+                "source": "openapi3",
+                "version": 2
+              },
+              "g": {
+                "params": [
+                  {
+                    "k": "param",
+                    "n": "id",
+                    "or": "upload_id",
+                    "r": true,
+                    "t": "`$STRING`"
+                  }
+                ]
+              },
+              "m": "DELETE",
+              "o": "/uploads/{upload_id}",
+              "q": {
+                "exist": [
+                  "id"
+                ]
+              },
+              "r": {
+                "param": {
+                  "upload_id": "id"
+                }
+              },
+              "s": [
+                {
+                  "lit": "uploads"
+                },
+                {
+                  "var": "id"
+                }
+              ],
+              "t": {
+                "req": "`reqdata`",
+                "res": "`body`"
+              }
+            }
+          ]
+        },
+        "update": {
+          "name": "update",
+          "points": [
+            {
+              "co": {
+                "id": "PATCH /uploads/{upload_id}",
+                "source": "openapi3",
+                "version": 2
+              },
+              "g": {
+                "header": [
+                  {
+                    "a": false,
+                    "explode": false,
+                    "k": "header",
+                    "n": "tus_resumable",
+                    "or": "Tus-Resumable",
+                    "r": true,
+                    "style": "simple",
+                    "t": "`$STRING`"
+                  },
+                  {
+                    "a": false,
+                    "explode": false,
+                    "k": "header",
+                    "n": "upload_checksum",
+                    "or": "Upload-Checksum",
+                    "r": false,
+                    "style": "simple",
+                    "t": "`$STRING`"
+                  },
+                  {
+                    "a": false,
+                    "explode": false,
+                    "k": "header",
+                    "n": "upload_offset",
+                    "or": "Upload-Offset",
+                    "r": true,
+                    "style": "simple",
+                    "t": "`$INTEGER`"
+                  },
+                  {
+                    "explode": false,
+                    "k": "header",
+                    "n": "x_trace",
+                    "or": "X-Trace",
+                    "r": false,
+                    "style": "simple",
+                    "t": "`$STRING`"
+                  }
+                ],
+                "params": [
+                  {
+                    "k": "param",
+                    "n": "id",
+                    "or": "upload_id",
+                    "r": true,
+                    "t": "`$STRING`"
+                  }
+                ]
+              },
+              "m": "PATCH",
+              "o": "/uploads/{upload_id}",
+              "q": {
+                "exist": [
+                  "id"
+                ]
+              },
+              "r": {
+                "param": {
+                  "upload_id": "id"
+                }
+              },
+              "rb": {
+                "binary": true,
+                "kind": "raw",
+                "media": "application/offset+octet-stream"
+              },
+              "s": [
+                {
+                  "lit": "uploads"
+                },
+                {
+                  "var": "id"
+                }
+              ],
+              "t": {
+                "req": "`reqdata`",
+                "res": "`body`"
+              }
+            }
+          ]
+        }
+      },
+      "session": {
+        "append": "update",
+        "dialect": "tus",
+        "offset": "load"
+      }
+    }
+  },
+  "flow": {
+    "BasicDraftFlow": {
+      "entity": "draft",
+      "kind": "basic",
+      "name": "BasicDraftFlow",
+      "step": [
+        {
+          "i": {
+            "ref": "draft_ref01"
+          },
+          "o": "create"
+        },
+        {
+          "a": false,
+          "i": {
+            "ref": "draft_ref01",
+            "srcdatavar": "draft_ref01_data",
+            "suffix": "_up0"
+          },
+          "o": "update",
+          "s": [
+            {
+              "apply": "TextFieldMark",
+              "def": {
+                "mark": "Mark01-draft_ref01"
+              }
+            }
+          ]
+        },
+        {
+          "i": {
+            "ref": "draft_ref01",
+            "srcdatavar": "draft_ref01_data",
+            "suffix": "_dt0"
+          },
+          "m": {
+            "id": "draft01"
+          },
+          "o": "load"
+        }
+      ]
+    },
+    "BasicPartFlow": {
+      "entity": "part",
+      "kind": "basic",
+      "name": "BasicPartFlow",
+      "step": [
+        {
+          "i": {
+            "ref": "part_ref01"
+          },
+          "o": "create"
+        },
+        {
+          "a": false,
+          "i": {
+            "ref": "part_ref01",
+            "srcdatavar": "part_ref01_data",
+            "suffix": "_up0"
+          },
+          "o": "update",
+          "s": [
+            {
+              "apply": "TextFieldMark",
+              "def": {
+                "mark": "Mark01-part_ref01"
+              }
+            }
+          ]
+        },
+        {
+          "i": {
+            "ref": "part_ref01",
+            "srcdatavar": "part_ref01_data",
+            "suffix": "_dt0"
+          },
+          "m": {
+            "id": "part01"
+          },
+          "o": "load"
+        }
+      ]
+    },
+    "BasicTrackFlow": {
+      "entity": "track",
+      "kind": "basic",
+      "name": "BasicTrackFlow",
+      "step": [
+        {
+          "i": {
+            "ref": "track_ref01"
+          },
+          "o": "create"
+        },
+        {
+          "o": "list",
+          "v": [
+            {
+              "apply": "ItemExists",
+              "def": {
+                "ref": "track_ref01"
+              }
+            }
+          ]
+        },
+        {
+          "a": false,
+          "i": {
+            "ref": "track_ref01",
+            "srcdatavar": "track_ref01_data",
+            "suffix": "_up0",
+            "textfield": "title"
+          },
+          "o": "update",
+          "s": [
+            {
+              "apply": "TextFieldMark",
+              "def": {
+                "mark": "Mark01-track_ref01"
+              }
+            }
+          ]
+        },
+        {
+          "i": {
+            "ref": "track_ref01",
+            "srcdatavar": "track_ref01_data",
+            "suffix": "_dt0"
+          },
+          "m": {
+            "id": "track01"
+          },
+          "o": "load"
+        }
+      ]
+    },
+    "BasicTrackLyricFlow": {
+      "entity": "track_lyric",
+      "kind": "basic",
+      "name": "BasicTrackLyricFlow",
+      "step": [
+        {
+          "a": false,
+          "i": {
+            "ref": "track_lyric_ref01",
+            "srcdatavar": "track_lyric_ref01_data",
+            "suffix": "_dt0"
+          },
+          "m": {
+            "id": "track_lyric01"
+          },
+          "o": "load",
+          "v": [
+            {
+              "apply": "TextFieldMark",
+              "def": {
+                "mark": "Mark01-track_lyric_ref01"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "BasicUploadFlow": {
+      "entity": "upload",
+      "kind": "basic",
+      "name": "BasicUploadFlow",
+      "step": [
+        {
+          "i": {
+            "ref": "upload_ref01"
+          },
+          "o": "create"
+        },
+        {
+          "a": false,
+          "i": {
+            "ref": "upload_ref01",
+            "srcdatavar": "upload_ref01_data",
+            "suffix": "_up0"
+          },
+          "o": "update",
+          "s": [
+            {
+              "apply": "TextFieldMark",
+              "def": {
+                "mark": "Mark01-upload_ref01"
+              }
+            }
+          ]
+        },
+        {
+          "i": {
+            "ref": "upload_ref01",
+            "srcdatavar": "upload_ref01_data",
+            "suffix": "_dt0"
+          },
+          "m": {
+            "id": "upload01"
+          },
+          "o": "load"
+        },
+        {
+          "i": {
+            "ref": "upload_ref01",
+            "suffix": "_rm0"
+          },
+          "m": {
+            "id": "upload01"
+          },
+          "o": "remove"
+        }
+      ]
+    },
+    "FilePartFlow": {
+      "entity": "part",
+      "kind": "file",
+      "name": "FilePartFlow",
+      "step": [
+        {
+          "i": {
+            "ref": "part_ref01"
+          },
+          "o": "create"
+        },
+        {
+          "f": [
+            {
+              "action": "",
+              "content": "bytes",
+              "dir": "put",
+              "seed": 1,
+              "size": 512,
+              "via": "body"
+            }
+          ],
+          "i": {
+            "ref": "part_ref01",
+            "suffix": "_tf0"
+          },
+          "m": {
+            "id": "part01"
+          },
+          "o": "update"
+        }
+      ]
+    },
+    "FileTrackFlow": {
+      "entity": "track",
+      "kind": "file",
+      "name": "FileTrackFlow",
+      "step": [
+        {
+          "i": {
+            "ref": "track_ref01"
+          },
+          "o": "create"
+        },
+        {
+          "f": [
+            {
+              "action": "audio",
+              "content": "bytes",
+              "dir": "put",
+              "seed": 1,
+              "size": 512,
+              "via": "slot"
+            }
+          ],
+          "i": {
+            "ref": "track_ref01",
+            "suffix": "_tf0"
+          },
+          "m": {
+            "id": "track01"
+          },
+          "o": "update"
+        },
+        {
+          "f": [
+            {
+              "action": "audio",
+              "content": "bytes",
+              "dir": "get",
+              "seed": 1,
+              "size": 512,
+              "via": "slot"
+            }
+          ],
+          "i": {
+            "ref": "track_ref01",
+            "suffix": "_tf1"
+          },
+          "m": {
+            "id": "track01"
+          },
+          "o": "load"
+        }
+      ]
+    },
+    "FileTrackLyricFlow": {
+      "entity": "track_lyric",
+      "kind": "file",
+      "name": "FileTrackLyricFlow",
+      "step": [
+        {
+          "f": [
+            {
+              "action": "",
+              "content": "text",
+              "dir": "get",
+              "via": "body"
+            }
+          ],
+          "i": {
+            "ref": "track_lyric_ref01",
+            "suffix": "_tf0"
+          },
+          "m": {
+            "id": "track_lyric01"
+          },
+          "o": "load"
+        }
+      ]
+    }
+  }
+}
