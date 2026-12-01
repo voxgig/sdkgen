@@ -10,25 +10,55 @@ private func rawTooLarge(_ ctx: Context, _ code: String, _ max: Int64, _ declare
 }
 
 // The whole body, refused past the bound: by its declared length before a
-// byte is read, else by the count as it arrives.
-func readBounded(_ ctx: Context, _ response: Response?, _ max: Int64, _ code: String) throws -> Data {
-  let length = Response.headerValue(response?.headers ?? .noval, "content-length")
-    .trimmingCharacters(in: .whitespaces)
-  if !length.isEmpty, length.unicodeScalars.allSatisfy({ ("0"..."9").contains($0) }),
-    let declared = Int64(length), max < declared
-  {
+// byte is read, else by the count as it arrives. A file's is also held to the
+// length it declares, and a read that fails is a truncated transfer.
+func readBounded(_ ctx: Context, _ response: Response?, _ max: Int64, _ code: String, _ file: Bool = false)
+  throws -> Data
+{
+  var declared: Int64? = nil
+  switch headerInteger(response?.headers ?? .noval, "content-length") {
+  case .value(let n):
+    declared = n
+  case .unfit:
+    response?.cancel?()
+    throw file ? ctx.makeError("binary_too_large", "response: body declares a length that does not " +
+      "fit a safe integer") : rawTooLarge(ctx, code, max, nil)
+  case .undeclared:
+    break
+  }
+  if let declared = declared, max < declared {
     response?.cancel?()
     throw rawTooLarge(ctx, code, max, declared)
   }
+  let length = file ? declared : nil
 
   if let reader = response?.stream {
     var all = Data()
-    while let chunk = try reader() {
-      all.append(chunk)
-      if max < Int64(all.count) {
-        response?.cancel?()
-        throw rawTooLarge(ctx, code, max, nil)
+    do {
+      while true {
+        let chunk: Data?
+        do {
+          chunk = try reader()
+        } catch {
+          throw file ? bodyFailure(ctx, error, Int64(all.count), length) : error
+        }
+        guard let got = chunk else {
+          break
+        }
+        all.append(got)
+        if let failed = lengthFailure(ctx, Int64(all.count), length, false) {
+          throw failed
+        }
+        if max < Int64(all.count) {
+          throw rawTooLarge(ctx, code, max, nil)
+        }
       }
+    } catch {
+      response?.cancel?()
+      throw error
+    }
+    if let failed = lengthFailure(ctx, Int64(all.count), length, true) {
+      throw failed
     }
     return all
   }
@@ -47,6 +77,9 @@ func readBounded(_ ctx: Context, _ response: Response?, _ max: Int64, _ code: St
   if max < Int64(bytes.count) {
     throw rawTooLarge(ctx, code, max, nil)
   }
+  if let failed = lengthFailure(ctx, Int64(bytes.count), length, true) {
+    throw failed
+  }
   return bytes
 }
 
@@ -63,8 +96,18 @@ func readRawUtil(_ ctx: Context) throws {
       let response = ctx.response
     {
       try receive(ctx, response)
-    } else if let transfer = transfer, transfer.entries["direction"]?.asString == "read" {
-      let bytes = try readBounded(ctx, ctx.response, max, "binary_too_large")
+    } else if let transfer = transfer, transfer.entries["direction"]?.asString == "read",
+      let response = ctx.response
+    {
+      // The feature's rules for a file, by the feature's own functions.
+      do {
+        try fileStatus(ctx, response, false)
+        _ = try answeredFile(ctx, response.headers, true)
+      } catch {
+        response.cancel?()
+        throw error
+      }
+      let bytes = try readBounded(ctx, response, max, "binary_too_large", true)
       transfer.entries["bytes"] = .nat(bytes)
     } else {
       ctx.response?.cancel?()

@@ -126,18 +126,12 @@ final class CodecTest: XCTestCase {
         headers[String(line[..<colon]).lowercased()] =
           String(line[line.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
       }
-      let length = Int(headers["content-length"] ?? "") ?? 0
-      while got.count < at + 4 + length {
-        let n = buf.withUnsafeMutableBytes { recv(conn, $0.baseAddress, $0.count, 0) }
-        if n <= 0 { break }
-        got.append(contentsOf: buf[0..<n])
-      }
+      let sent = CodecTest.requestBody(conn, headers, Array(got[(at + 4)...]))
       let target = lines.first?.split(separator: " ").dropFirst().first.map(String.init) ?? ""
 
       lock.lock()
       if target != "/codec-stop" {
-        arrivals.append(Arrived(headers: headers,
-          body: Data(got[(at + 4)..<min(got.count, at + 4 + length)])))
+        arrivals.append(Arrived(headers: headers, body: sent))
       }
       let reply = Data(("HTTP/1.1 200 X\r\nContent-Type: \(type)\r\nContent-Length: \(body.count)" +
         "\r\nConnection: close\r\n\r\n").utf8) + body
@@ -145,6 +139,52 @@ final class CodecTest: XCTestCase {
 
       _ = reply.withUnsafeBytes { send(conn, $0.baseAddress, $0.count, 0) }
       return target == "/codec-stop"
+    }
+  }
+
+  // A request body as it arrives: within its declared length, or chunked, as
+  // a streamed upload of no declared size is sent. A client that waits for
+  // leave to send its body is given it.
+  static func requestBody(_ conn: Int32, _ headers: [String: String], _ rest: [UInt8]) -> Data {
+    if (headers["expect"] ?? "").lowercased() == "100-continue" {
+      let go = Data("HTTP/1.1 100 Continue\r\n\r\n".utf8)
+      _ = go.withUnsafeBytes { send(conn, $0.baseAddress, $0.count, 0) }
+    }
+    var got = rest
+    var buf = [UInt8](repeating: 0, count: 65536)
+    func more() -> Bool {
+      let n = buf.withUnsafeMutableBytes { recv(conn, $0.baseAddress, $0.count, 0) }
+      if n <= 0 {
+        return false
+      }
+      got.append(contentsOf: buf[0..<n])
+      return true
+    }
+    if !(headers["transfer-encoding"] ?? "").lowercased().contains("chunked") {
+      let length = Int(headers["content-length"] ?? "") ?? 0
+      while got.count < length && more() {}
+      return Data(got.prefix(length))
+    }
+    var out = Data()
+    var at = 0
+    while true {
+      var end = find(got, [13, 10], at)
+      while end == nil && more() {
+        end = find(got, [13, 10], at)
+      }
+      guard let line = end else {
+        return out
+      }
+      let text = String(decoding: got[at..<line], as: UTF8.self)
+      let size = Int(text.split(separator: ";").first.map { $0.trimmingCharacters(in: .whitespaces) } ?? "",
+        radix: 16) ?? 0
+      at = line + 2
+      if size <= 0 {
+        return out
+      }
+      while got.count < at + size && more() {}
+      out.append(contentsOf: got[at..<Swift.min(got.count, at + size)])
+      at += size + 2
     }
   }
 
@@ -598,13 +638,16 @@ final class CodecTest: XCTestCase {
               return String(err.status)
             }
           }
+          // The core read takes a 200 alone: a range a caller's header asks
+          // for is answered 206 and refused by its status. The partial
+          // bodies are the binary suite's store cases.
           let rows: [([(String, String)], String)] = [
             ([], "0123456789"),
-            ([("range", "bytes=2-4")], "234"),
-            ([("range", "bytes=7-")], "789"),
-            ([("range", "bytes=-3")], "789"),
-            ([("range", "bytes=8-20")], "89"),
-            ([("range", "bytes=-20")], "0123456789"),
+            ([("range", "bytes=2-4")], "206"),
+            ([("range", "bytes=7-")], "206"),
+            ([("range", "bytes=-3")], "206"),
+            ([("range", "bytes=8-20")], "206"),
+            ([("range", "bytes=-20")], "206"),
             ([("range", "bytes=10-")], "416"),
             ([("range", "bytes=-0")], "416"),
             ([("range", "bytes=4-2")], "0123456789"),
@@ -616,7 +659,7 @@ final class CodecTest: XCTestCase {
             ([("if-match", etag)], "0123456789"),
             ([("if-match", "W/" + etag)], "412"),
             ([("range", "bytes=0-0"), ("if-range", "\"other\"")], "0123456789"),
-            ([("range", "bytes=0-0"), ("if-range", etag)], "0"),
+            ([("range", "bytes=0-0"), ("if-range", etag)], "206"),
           ]
           for (headers, expected) in rows {
             let got = try read(headers)
@@ -852,18 +895,10 @@ final class CodecTest: XCTestCase {
         headers[String(line[..<colon]).lowercased()] =
           String(line[line.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
       }
-      let length = Int(headers["content-length"] ?? "") ?? 0
-      while got.count < at + 4 + length {
-        let n = buf.withUnsafeMutableBytes { recv(conn, $0.baseAddress, $0.count, 0) }
-        if n <= 0 {
-          break
-        }
-        got.append(contentsOf: buf[0..<n])
-      }
       let method = lines.first?.split(separator: " ").first.map(String.init) ?? ""
       let target = lines.first?.split(separator: " ").dropFirst().first.map(String.init) ?? ""
       let request = Seen(method: method, target: target, headers: headers,
-        body: Data(got[(at + 4)..<min(got.count, at + 4 + length)]))
+        body: CodecTest.requestBody(conn, headers, Array(got[(at + 4)...])))
       lock.lock()
       seen.append(request)
       lock.unlock()
@@ -1099,5 +1134,129 @@ final class CodecTest: XCTestCase {
     mode.name = "trickle"
     XCTAssertEqual((try? handle(vm(("idle", .int(600))))?.bytes(nil, nil)).flatMap { $0 }.map { CodecTest.latin1($0) },
       "xxxxxxxx")
+  }
+
+  // The core read, the binary feature off, on a scripted system.fetch: a file
+  // answer is held to the rules the feature holds, by the feature's own
+  // functions (H1, H31).
+  static func fileAnswer(_ status: Int, _ headers: [(String, String)], _ reader: (() throws -> Data?)? = nil)
+    -> Value
+  {
+    let named = VMap()
+    for (name, value) in headers {
+      named.entries[name.lowercased()] = .string(value)
+    }
+    let res = vm(("status", .int(Int64(status))), ("statusText", .string(200 == status ? "OK" : "Status \(status)")),
+      ("headers", .map(named)))
+    if let reader = reader {
+      res.entries["stream"] = .nat(reader)
+    }
+    return .map(res)
+  }
+
+  static func once(_ data: Data) -> () throws -> Data? {
+    var pending: Data? = data
+    return {
+      let chunk = pending
+      pending = nil
+      return chunk
+    }
+  }
+
+  func testTheCoreReadHoldsTheFileRules() {
+    guard let read = CodecTest.binarySlots().first(where: { $0.way == "read" }) else {
+      print("codec: core read skipped, this SDK declares no binary read")
+      return
+    }
+    let media = gpath(read.point, "response", "media").asString ?? "application/octet-stream"
+    let body = Data((0..<100).map { UInt8(truncatingIfNeeded: $0 * 7) })
+
+    final class Sent {
+      var defs: [VMap] = []
+    }
+
+    func handle(_ sent: Sent, _ answer: @escaping () -> Value) -> CodecEntities.AnyHandle? {
+      let fetch: SystemFetch = { _, def in
+        sent.defs.append(def)
+        return answer()
+      }
+      let ent = read.make(ProjectNameSDK(vm(("base", .string("http://api.test")),
+        ("system", .map(vm(("fetch", .nat(fetch))))))))
+      _ = ent.data(.map(CodecTest.params(read.point)))
+      _ = ent.matchv(.map(CodecTest.params(read.point)))
+      return CodecEntities.handle(ent, read.slot.isEmpty ? nil : read.slot)
+    }
+
+    func refusal(_ answer: @escaping () -> Value) -> ProjectNameError? {
+      return CodecTest.failure { _ = try handle(Sent(), answer)?.bytes(nil, nil) }
+    }
+
+    var cases: [(String, () throws -> Void)] = []
+    cases.append(("identity listed twice is identity, and identity is asked for", {
+      let sent = Sent()
+      let got = try handle(sent, {
+        CodecTest.fileAnswer(200, [("content-type", media), ("content-encoding", "identity, IDENTITY")],
+          CodecTest.once(body))
+      })?.bytes(nil, nil)
+      try CodecTest.check(got == body, "the bytes differ")
+      var asked: String? = nil
+      for (key, value) in gpath(sent.defs.first, "headers").asMap?.entries ?? [:] where key.lowercased() == "accept-encoding" {
+        asked = value.asString
+      }
+      try CodecTest.check(asked == "identity", "accept-encoding " + (asked ?? "none"))
+    }))
+    cases.append(("a coded answer is refused", {
+      let err = refusal { CodecTest.fileAnswer(200, [("content-type", media), ("content-encoding", "gzip")], CodecTest.once(body)) }
+      try CodecTest.check(err?.code == "binary_type_unexpected", err?.message ?? "none")
+      try CodecTest.check(err?.message.contains("content-encoding gzip") == true, err?.message ?? "none")
+    }))
+    cases.append(("an undeclared type is refused", {
+      let err = refusal { CodecTest.fileAnswer(200, [("content-type", "text/html")], CodecTest.once(body)) }
+      try CodecTest.check(err?.code == "binary_type_unexpected", err?.message ?? "none")
+    }))
+    cases.append(("a body short of its declared length is truncated", {
+      let err = refusal { CodecTest.fileAnswer(200, [("content-type", media), ("content-length", "200")], CodecTest.once(body)) }
+      try CodecTest.check(err?.code == "binary_truncated", err?.message ?? "none")
+      try CodecTest.check(err?.message.contains("100 of the 200 bytes") == true, err?.message ?? "none")
+    }))
+    cases.append(("a body whose read fails is truncated, the failure unseen", {
+      let err = refusal {
+        var given = false
+        let reader: () throws -> Data? = {
+          if given {
+            throw CheckFailed(description: "PLATFORM-TEXT socket gone")
+          }
+          given = true
+          return Data(count: 40)
+        }
+        return CodecTest.fileAnswer(200, [("content-type", media), ("content-length", "100")], reader)
+      }
+      try CodecTest.check(err?.code == "binary_truncated", err?.message ?? "none")
+      try CodecTest.check(err?.message.contains("PLATFORM-TEXT") == false, err?.message ?? "none")
+    }))
+    cases.append(("an answer that is not a 200 is its status error", {
+      for status in [206, 304, 204] {
+        let err = refusal {
+          CodecTest.fileAnswer(status, [("content-type", media), ("content-range", "bytes 0-99/100")],
+            304 == status || 204 == status ? nil : CodecTest.once(body))
+        }
+        try CodecTest.check(err?.code == "request_status" && err?.status == status, "\(status): " + (err?.message ?? "none"))
+      }
+    }))
+
+    var failures: [String] = []
+    for (name, run) in cases {
+      do {
+        try run()
+        print("ok core read: " + name)
+      } catch {
+        failures.append("core read: " + name + ": " + errMessage(error))
+      }
+    }
+    print("codec: core read ran \(cases.count) case(s), \(failures.count) failed")
+    for failure in failures {
+      print("FAILED " + failure)
+    }
+    XCTAssertEqual(failures, [])
   }
 }

@@ -46,9 +46,11 @@ extension BinaryPlugin {
   final class StreamSource: BinarySourceBase {
     private let next: () throws -> Data?
     private let declared: Int64?
+    private let input: InputStream?
     private var used = false
 
     init(_ ctx: Context, _ from: Any, _ size: Int64?, _ name: String?, _ type: String?) throws {
+      input = from as? InputStream
       if let input = from as? InputStream {
         next = StreamSource.reading(input)
       } else if let chunks = from as? [Data] {
@@ -86,6 +88,11 @@ extension BinaryPlugin {
     override var replayable: Bool { false }
 
     override var spent: Bool { used }
+
+    // The caller's stream is closed, read or not.
+    override func release() {
+      input?.close()
+    }
 
     override func chunks(_ ctx: Context) throws -> () throws -> Data? {
       if used {

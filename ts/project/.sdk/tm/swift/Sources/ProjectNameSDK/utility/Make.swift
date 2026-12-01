@@ -386,6 +386,18 @@ func makeFetchDefUtil(_ ctx: Context) throws -> VMap {
 
   if let transfer = ctx.transfer {
     fetchdef.entries["transfer"] = .map(transfer)
+
+    // The core read, without the binary feature, asks for the bytes as stored.
+    if transfer.entries["direction"]?.asString == "read",
+      !(transfer.entries["receive"]?.asNative is (Context, Response) throws -> Void)
+    {
+      let headers = VMap()
+      for (key, value) in spec.headers.entries where key.lowercased() != "accept-encoding" {
+        headers.entries[key] = value
+      }
+      headers.entries["accept-encoding"] = .string("identity")
+      fetchdef.entries["headers"] = .map(headers)
+    }
   }
 
   if let plan = spec.body.asNative as? BodyPlan {
@@ -448,8 +460,12 @@ func makeRequestUtil(_ ctx: Context) throws -> Response {
     return response
   }
 
+  // Not the transfer record, which later holds an in-memory read's bytes.
   if let explain = ctx.ctrl.explain {
-    explain.entries["fetchdef"] = .map(fetchdef)
+    let shown = VMap(fetchdef.entries)
+    _ = shown.entries.removeValue(forKey: "transfer")
+    _ = shown.entries.removeValue(forKey: "reopen")
+    explain.entries["fetchdef"] = .map(shown)
   }
 
   // What the transport is handed, for the hooks after this step.
@@ -493,6 +509,9 @@ func makeRequestUtil(_ ctx: Context) throws -> Response {
   {
     response.err = failure
   }
+
+  // Whatever the request ended with, the sources it did not read are let go.
+  (spec.body.asNative as? BodyPlan)?.release()
 
   spec.step = "postrequest"
   ctx.response = response

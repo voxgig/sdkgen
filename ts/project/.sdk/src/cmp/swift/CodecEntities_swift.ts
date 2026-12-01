@@ -42,7 +42,7 @@ const CodecEntities = cmp(function CodecEntities(props: any) {
       '        pipe: { try handle.pipe($0, $1, $2) as ' + Name + 'EntityBase },',
       '        save: { try handle.save($0, $1, $2) as ' + Name + 'EntityBase },',
       '        saveInto: { try handle.saveInto($0, $1, $2) as ' + Name + 'EntityBase },',
-      '        info: { handle.info() })',
+      '        info: { try handle.info() })',
       '    }',
     ].join('\n')
   })
@@ -63,7 +63,7 @@ enum CodecEntities {
     let pipe: (Any, VMap?, VMap?) throws -> ${Name}EntityBase
     let save: (String, VMap?, VMap?) throws -> ${Name}EntityBase
     let saveInto: (String, VMap?, VMap?) throws -> ${Name}EntityBase
-    let info: () -> VMap?
+    let info: () throws -> VMap?
   }
 
   static let entities: [String: (${Name}SDK) -> ${Name}EntityBase] = ${0 === accessors.length ? '[:]' :

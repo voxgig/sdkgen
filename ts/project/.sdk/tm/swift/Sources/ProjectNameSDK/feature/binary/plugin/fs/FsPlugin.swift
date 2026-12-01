@@ -36,19 +36,82 @@ extension BinaryPlugin {
     return ctx.makeError("binary_exists", "The destination exists; pass overwrite: true to replace it.")
   }
 
-  // The caller's destination, checked before any request: a link or a
-  // directory there is refused, and an existing file is kept unless overwrite.
+  // An errno by its name alone: a platform message holds the path.
+  static func errnoName(_ code: Int32) -> String {
+    switch code {
+    case ENOENT: return "ENOENT"
+    case ENOTDIR: return "ENOTDIR"
+    case ENAMETOOLONG: return "ENAMETOOLONG"
+    case EACCES: return "EACCES"
+    case EPERM: return "EPERM"
+    case EEXIST: return "EEXIST"
+    case EISDIR: return "EISDIR"
+    case ELOOP: return "ELOOP"
+    case ENOSPC: return "ENOSPC"
+    case EDQUOT: return "EDQUOT"
+    case EROFS: return "EROFS"
+    case EXDEV: return "EXDEV"
+    case EIO: return "EIO"
+    case EMLINK: return "EMLINK"
+    case EBUSY: return "EBUSY"
+    case EINVAL: return "EINVAL"
+    case EBADF: return "EBADF"
+    case ENXIO: return "ENXIO"
+    case EMFILE: return "EMFILE"
+    case ENFILE: return "ENFILE"
+    case EFBIG: return "EFBIG"
+    default: return "Error"
+    }
+  }
+
+  // A file system failure as the SDK's own error, named by its errno alone.
+  // The errno is kept as the cause, which no record serialises.
+  static func failed(_ ctx: Context, _ code: String, _ what: String, _ number: Int32) -> ProjectNameError {
+    let err = ctx.makeError(code, what + " (" + errnoName(number) + ").")
+    err.cause = Int(number)
+    return err
+  }
+
+  // The kind of an lstat or fstat: the file type bits of its mode.
+  static func modeKind<T: BinaryInteger>(_ mode: T) -> Int {
+    return Int(mode) & 0o170000
+  }
+
+  static let regularKind = 0o100000
+  static let directoryKind = 0o040000
+  static let linkKind = 0o120000
+
+  // The caller's destination, checked whole before any request: its parent a
+  // directory, its name one the file system holds, and no link, directory or
+  // special file there; an existing file is kept unless overwrite.
   static func fsTarget(_ ctx: Context, _ path: String, _ overwrite: Bool) throws -> String {
     if path.isEmpty {
       throw ctx.makeError("binary_path_refused", "save() takes the path of the file to write.")
     }
     let file = URL(fileURLWithPath: path).standardizedFileURL.path
-    guard let kind = fsKind(file) else {
-      return file
+    let parent = URL(fileURLWithPath: file).deletingLastPathComponent().path
+    var info = stat()
+    if 0 != stat(parent, &info) {
+      throw failed(ctx, "binary_path_refused", "The destination's directory cannot be used", errno)
     }
-    if kind != .typeRegular {
+    if modeKind(info.st_mode) != directoryKind {
+      throw ctx.makeError("binary_path_refused", "The destination's directory is not a directory.")
+    }
+    if 255 < URL(fileURLWithPath: file).lastPathComponent.utf8.count {
+      throw ctx.makeError("binary_path_refused", "The destination cannot be inspected (ENAMETOOLONG).")
+    }
+    if 0 != lstat(file, &info) {
+      let number = errno
+      if number == ENOENT {
+        return file
+      }
+      throw ctx.makeError("binary_path_refused", "The destination cannot be inspected (" +
+        errnoName(number) + ").")
+    }
+    let kind = modeKind(info.st_mode)
+    if kind != regularKind {
       throw ctx.makeError("binary_path_refused", "The destination is a " +
-        (kind == .typeSymbolicLink ? "link" : kind == .typeDirectory ? "directory" : "special file") +
+        (kind == linkKind ? "link" : kind == directoryKind ? "directory" : "special file") +
         ", which a download never writes through.")
     }
     if !overwrite {
@@ -79,20 +142,6 @@ extension BinaryPlugin {
     return file
   }
 
-  // The partial's name stays within the file system's name limit, cut at a character.
-  static func fsCutUtf8(_ text: String, _ max: Int) -> String {
-    var out = String.UnicodeScalarView()
-    var size = 0
-    for scalar in text.unicodeScalars {
-      size += String(scalar).utf8.count
-      if max < size {
-        break
-      }
-      out.append(scalar)
-    }
-    return String(out)
-  }
-
   // A temporary file beside the destination, owner-only and created afresh,
   // moved into place whole or removed.
   static func fsSink(_ ctx: Context, _ file: String, _ overwrite: Bool) throws -> Sink {
@@ -103,11 +152,11 @@ extension BinaryPlugin {
     }.joined()
     let url = URL(fileURLWithPath: file)
     let part = url.deletingLastPathComponent().appendingPathComponent(
-      "." + fsCutUtf8(url.lastPathComponent, 232) + "." + tag + ".part").path
+      "." + cutUtf8(url.lastPathComponent, 232) + "." + tag + ".part").path
 
     let fd = open(part, O_WRONLY | O_CREAT | O_EXCL, 0o600)
     if fd < 0 {
-      throw ctx.makeError("binary_path_refused", "The partial file beside the destination cannot be created.")
+      throw failed(ctx, "binary_path_refused", "The partial file cannot be created", errno)
     }
     var held: Int32? = fd
 
@@ -124,7 +173,7 @@ extension BinaryPlugin {
           throw ctx.makeError("binary_path_refused", "The destination became a link or a directory.")
         }
         if rename(part, file) != 0 {
-          throw ctx.makeError("binary_path_refused", "The file could not be moved into place.")
+          throw failed(ctx, "binary_path_refused", "The download cannot be moved into place", errno)
         }
         return
       }
@@ -140,7 +189,7 @@ extension BinaryPlugin {
         throw fsExists(ctx)
       }
       if rename(part, file) != 0 {
-        throw ctx.makeError("binary_path_refused", "The file could not be moved into place.")
+        throw failed(ctx, "binary_path_refused", "The download cannot be moved into place", errno)
       }
     }
 
@@ -153,14 +202,14 @@ extension BinaryPlugin {
             return write(open, base + at, buf.count - at)
           }
           if wrote <= 0 {
-            throw ctx.makeError("binary_path_refused", "The file could not be written.")
+            throw failed(ctx, "binary_path_refused", "The download cannot be written", errno)
           }
           at += wrote
         }
       },
       commit: {
-        if let open = held {
-          _ = fsync(open)
+        if let open = held, fsync(open) != 0 {
+          throw failed(ctx, "binary_path_refused", "The download cannot be written", errno)
         }
         closeOnce()
         try place()
@@ -172,24 +221,32 @@ extension BinaryPlugin {
   }
 
   // A local file the caller named in their own code. The only reader of a
-  // path in the SDK: a string anywhere else is content.
+  // path in the SDK: a string anywhere else is content. It is the file named
+  // then that is sent: each reader checks the file it opened.
   final class PathSource: BinarySourceBase {
     private let path: String
     private let declared: Int64
+    private let device: UInt64
+    private let inode: UInt64
+    private let lock = NSLock()
+    private var held: [Int32] = []
 
     init(_ ctx: Context, _ from: Any, _ name: String?, _ type: String?) throws {
       guard let given = from as? String, !given.isEmpty else {
         throw ctx.makeError("binary_source_refused", "BinarySource.path() takes the path of a file.")
       }
       let real = URL(fileURLWithPath: given).resolvingSymlinksInPath().path
-      guard let attrs = try? FileManager.default.attributesOfItem(atPath: real) else {
+      var info = stat()
+      if 0 != stat(real, &info) {
         throw ctx.makeError("binary_source_refused", "The file given to BinarySource.path() cannot be read.")
       }
-      if (attrs[.type] as? FileAttributeType) != .typeRegular {
+      if BinaryPlugin.modeKind(info.st_mode) != BinaryPlugin.regularKind {
         throw ctx.makeError("binary_source_refused", "The path given to BinarySource.path() is not a file.")
       }
       path = real
-      declared = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+      declared = Int64(info.st_size)
+      device = UInt64(truncatingIfNeeded: info.st_dev)
+      inode = UInt64(truncatingIfNeeded: info.st_ino)
       super.init(kind: "path", name: name ?? URL(fileURLWithPath: given).lastPathComponent, type: type)
     }
 
@@ -197,30 +254,96 @@ extension BinaryPlugin {
 
     override var replayable: Bool { true }
 
+    // Opened without blocking, so a FIFO put in its place cannot hold the
+    // process, and checked on the open descriptor, not by its name.
     override func chunks(_ ctx: Context) throws -> () throws -> Data? {
       let changed = {
         ctx.makeError("binary_source_refused", "The file given to BinarySource.path() changed size " +
           "since it was named.")
       }
-      let attrs = try? FileManager.default.attributesOfItem(atPath: path)
-      guard let handle = FileHandle(forReadingAtPath: path),
-        (attrs?[.size] as? NSNumber)?.int64Value == declared
-      else {
+      let fd = open(path, O_RDONLY | O_NONBLOCK, 0)
+      if fd < 0 {
+        throw BinaryPlugin.failed(ctx, "binary_source_refused",
+          "The file given to BinarySource.path() cannot be opened", errno)
+      }
+      var info = stat()
+      if 0 != fstat(fd, &info) || BinaryPlugin.modeKind(info.st_mode) != BinaryPlugin.regularKind ||
+        UInt64(truncatingIfNeeded: info.st_dev) != device || UInt64(truncatingIfNeeded: info.st_ino) != inode
+      {
+        _ = close(fd)
+        throw ctx.makeError("binary_source_refused", "The path given to BinarySource.path() is no " +
+          "longer the file it named.")
+      }
+      if Int64(info.st_size) != declared {
+        _ = close(fd)
         throw changed()
       }
+      hold(fd)
+      var current: Int32? = fd
       var left = declared
-      return {
-        if left <= 0 {
-          handle.closeFile()
+      let finish = { [weak self] in
+        if let one = current {
+          current = nil
+          self?.drop(one)
+        }
+      }
+      return { [weak self] in
+        guard let one = current, self?.holds(one) == true else {
           return nil
         }
-        let chunk = handle.readData(ofLength: Int(min(Int64(65536), left)))
-        if chunk.isEmpty {
-          handle.closeFile()
+        if left <= 0 {
+          finish()
+          return nil
+        }
+        var buf = [UInt8](repeating: 0, count: Int(min(Int64(65536), left)))
+        let got = buf.withUnsafeMutableBytes { read(one, $0.baseAddress, $0.count) }
+        if got < 0 {
+          let number = errno
+          finish()
+          throw BinaryPlugin.failed(ctx, "binary_source_refused",
+            "The file given to BinarySource.path() cannot be read", number)
+        }
+        if got == 0 {
+          finish()
           throw changed()
         }
-        left -= Int64(chunk.count)
-        return chunk
+        left -= Int64(got)
+        return Data(buf[0..<got])
+      }
+    }
+
+    // Every descriptor a reader still holds is closed.
+    override func release() {
+      lock.lock()
+      let all = held
+      held = []
+      lock.unlock()
+      for fd in all {
+        _ = close(fd)
+      }
+    }
+
+    private func hold(_ fd: Int32) {
+      lock.lock()
+      held.append(fd)
+      lock.unlock()
+    }
+
+    private func holds(_ fd: Int32) -> Bool {
+      lock.lock()
+      defer { lock.unlock() }
+      return held.contains(fd)
+    }
+
+    private func drop(_ fd: Int32) {
+      lock.lock()
+      let mine = held.firstIndex(of: fd)
+      if let at = mine {
+        held.remove(at: at)
+      }
+      lock.unlock()
+      if mine != nil {
+        _ = close(fd)
       }
     }
   }

@@ -15404,7 +15404,7 @@ const NO_POSIX_LINE = /binary: fs cases skipped, this platform has no POSIX file
 
 // The targets whose binary suite holds the hardening rules H1 to H21: their
 // lane requires the hardening line. Another joins as its hardening lands.
-const HARDENED_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'ts', 'zig']
+const HARDENED_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift', 'ts', 'zig']
 
 const HARDENED_LINE = /binary: hardening ran (\d+) case\(s\), (\d+) failed/
 

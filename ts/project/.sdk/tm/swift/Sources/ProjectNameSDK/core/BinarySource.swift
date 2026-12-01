@@ -30,6 +30,10 @@ open class BinarySourceBase: CustomStringConvertible {
     return { nil }
   }
 
+  // What the source holds open is let go: a request that ended before its
+  // body was read leaves nothing of the caller's open.
+  open func release() {}
+
   public func describe() -> VMap {
     let desc = VMap()
     desc.entries["binary$"] = .string(kind)
@@ -148,6 +152,12 @@ public final class BodyPlan: CustomStringConvertible {
 
   public var spent: Bool {
     return parts.contains { ($0 as? BinarySourceBase)?.spent ?? false }
+  }
+
+  public func release() {
+    for part in parts {
+      (part as? BinarySourceBase)?.release()
+    }
   }
 
   // One attempt's body: each chunk counted into the transfer as it is read.

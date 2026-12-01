@@ -54,6 +54,8 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
   // them in a cycle.
   private final class Holder {
     var chunks: (() throws -> Data?)? = nil
+    var release: (() -> Void)? = nil
+    var op = ""
   }
 
   private var options = VMap()
@@ -151,6 +153,7 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
     else {
       return
     }
+    BinaryFeature.sent(transfer)
     let info = VMap()
     info.entries["status"] = .int(Int64(ctx.result?.status ?? -1))
     info.entries["size"] = transfer.entries["count"] ?? .int(0)
@@ -179,9 +182,8 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
     let holder = Holder()
     let transfer = try read(call, opts, ctrl, nil, "defer", holder)
     record(call, transfer)
-    let chunks = holder.chunks ?? { nil }
-    let response = call.ctx.response
-    return BinaryReadStream(chunks, transfer, { response?.cancel?() })
+    let chunks = BinaryFeature.reported(holder.chunks ?? { nil }, holder.op)
+    return BinaryReadStream(chunks, transfer, { holder.release?() })
   }
 
   public func pipe(_ call: BinaryCall, _ sink: Any, _ opts: VMap?, _ ctrl: VMap?) throws {
@@ -218,7 +220,17 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
     let into = try folder(call.ctx, dir)
     let given = BinaryFeature.safeName(opts?.entries["name"]?.asString)
     _ = try read(call, opts, ctrl, { ctx, transfer in
-      guard let name = transfer.entries["info"]?.asMap?.entries["name"]?.asString ?? given else {
+      // A name the server gives never replaces a file; overwrite is the caller's, for its own.
+      if let served = transfer.entries["info"]?.asMap?.entries["name"]?.asString {
+        do {
+          let file = try target(ctx, try inside(ctx, into, served), false)
+          return try fileSink(ctx, file, false)
+        } catch let exists as ProjectNameError where "binary_exists" == exists.code {
+          throw ctx.makeError("binary_exists", "The server named the file \"" + served + "\", and a " +
+            "file of that name exists: a name the server gives never replaces a file.")
+        }
+      }
+      guard let name = given else {
         throw ctx.makeError("binary_path_refused", "The server gave no usable file name, and " +
           "saveInto() was given none in its name option.")
       }
@@ -234,6 +246,8 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
       transfer.entries["total"] = .int(size)
     } else if let data = source as? Data {
       transfer.entries["total"] = .int(Int64(data.count))
+    } else if let text = source as? String {
+      transfer.entries["total"] = .int(Int64(text.utf8.count))
     }
 
     if let algorithm = opts?.entries["digest"], !isNil(algorithm) {
@@ -250,11 +264,17 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
     }
     _ = try call.run(reqdata, withTransfer(ctrl, transfer))
 
+    BinaryFeature.sent(transfer)
+    finish(call, transfer)
+  }
+
+  // A body sent from memory is counted whole once its request is answered;
+  // a streamed one counted itself as it went.
+  private static func sent(_ transfer: VMap) {
     if 0 == (transfer.entries["attempt"]?.asInt ?? 0) {
       transfer.entries["attempt"] = .int(1)
       transfer.entries["count"] = transfer.entries["total"] ?? .int(0)
     }
-    finish(call, transfer)
   }
 
   private func moves(_ ctx: Context) -> String? {
@@ -348,6 +368,10 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
       transfer.entries["range"] = .map(VMap(asked.entries))
     }
     transfer.entries["acceptWhole"] = .bool(opts?.entries["acceptWhole"] == .bool(true))
+    // A stream is handed over when the headers arrive: no count is recorded for it.
+    if mode == "defer" {
+      transfer.entries["streamed"] = .bool(true)
+    }
     let receive: (Context, Response) throws -> Void = { [weak self, weak transfer] ctx, response in
       guard let self = self, let transfer = transfer else {
         return
@@ -367,9 +391,10 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
     return transfer
   }
 
+  // The record first, so the last report sees it.
   private func finish(_ call: BinaryCall, _ transfer: VMap) {
-    (transfer.entries["tick"]?.asNative as? ((Bool) -> Void))?(true)
     record(call, transfer)
+    (transfer.entries["tick"]?.asNative as? ((Bool) -> Void))?(true)
   }
 
   private func record(_ call: BinaryCall, _ transfer: VMap) {
@@ -393,9 +418,11 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
       throw error
     }
 
+    holder.op = ctx.op?.name ?? ""
     let chunks = verified(ctx, response, transfer, expect)
     guard let make = sink, mode != "defer" else {
       holder.chunks = chunks
+      holder.release = { response.cancel?() }
       return
     }
 
@@ -431,19 +458,10 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
     transfer.entries["status"] = .int(Int64(status))
     transfer.entries["info"] = .map(info)
 
-    let encoding = BinaryFeature.essence(Response.headerValue(headers, "content-encoding"))
-    let encoded = !encoding.isEmpty && encoding != "identity"
-    if encoded && fopt(options, "identity") != .bool(false) {
-      throw ctx.makeError("binary_type_unexpected", "The server answered a file compressed " +
-        "(content-encoding " + encoding + "), which a file transfer never decodes.")
-    }
+    try fileStatus(ctx, response, true)
 
-    let type = BinaryFeature.essence(Response.headerValue(headers, "content-type"))
-    if !BinaryFeature.declaredType(ctx.point, type) {
-      throw ctx.makeError("binary_type_unexpected", "The server answered " +
-        (type.isEmpty ? "no media type" : type) + " where the operation declares " +
-        BinaryFeature.essence(gpath(ctx.point, "response", "media").asString ?? "") + ".")
-    }
+    let type = try answeredFile(ctx, headers, fopt(options, "identity") != .bool(false))
+    let encoded = !contentCoding(headers).isEmpty
     info.entries["type"] = .string(type)
 
     let etag = Response.headerValue(headers, "etag")
@@ -454,32 +472,28 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
       info.entries["name"] = .string(name)
     }
 
-    let lengthText = Response.headerValue(headers, "content-length").trimmingCharacters(in: .whitespaces)
-    let declared: Int64? = BinaryFeature.digits(lengthText) && !encoded ? Int64(lengthText) : nil
+    var declared: Int64? = nil
+    if !encoded {
+      switch headerInteger(headers, "content-length") {
+      case .value(let n):
+        declared = n
+      case .unfit:
+        throw ctx.makeError("binary_too_large", "response: body declares a length that does not fit " +
+          "a safe integer")
+      case .undeclared:
+        break
+      }
+    }
     var length = declared
     let range = transfer.entries["range"]?.asMap
 
     if 206 == status {
-      let span = BinaryFeature.contentRange(Response.headerValue(headers, "content-range"))
-      var asked = false
-      if let span = span, let range = range {
-        if let last = range.entries["last"]?.asInt {
-          if let total = span.total {
-            asked = span.last == total - 1 && span.last - span.first + 1 == min(last, total)
-          } else {
-            asked = span.last - span.first + 1 <= last
-          }
-        } else if let start = range.entries["start"]?.asInt, let size = range.entries["length"]?.asInt {
-          let end = start + size - 1
-          asked = span.first == start && span.first <= span.last &&
-            (span.last == end || (span.total.map { span.last == $0 - 1 && span.last < end } ?? false))
-        }
-      }
-      guard asked, let got = span else {
-        throw ctx.makeError("binary_truncated", range == nil ?
-          "The server answered part of a file where the whole was asked for." :
+      let span = contentRange(Response.headerValue(headers, "content-range"))
+      guard let got = span, rangeAnswered(range, span) else {
+        throw ctx.makeError("binary_truncated", range.map { asked in
           "The server answered a range other than the one asked for (" +
-          BinaryFeature.rangeHeader(range!).replacingOccurrences(of: "bytes=", with: "") + ").")
+            BinaryFeature.rangeHeader(asked).replacingOccurrences(of: "bytes=", with: "") + ")."
+        } ?? "The server answered part of a file where the whole was asked for.")
       }
       length = got.last - got.first + 1
       let spanInfo = vm(("start", .int(got.first)), ("end", .int(got.last)))
@@ -498,17 +512,30 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
     transfer.entries["total"] = length.map { Value.int($0) } ?? .noval
 
     let memory = mode == "memory"
-    let max = gp(ctx.options, "maxBuffer").asInt ?? 16777216
+    let max = maxBuffer(ctx)
     if memory, let length = length, length > max {
       throw ctx.makeError("binary_too_large", "response: body of \(length) bytes exceeds maxBuffer (\(max) bytes)")
     }
 
-    let digest = BinaryFeature.offeredDigest(Response.headerValue(headers, "content-digest")) ??
-      (206 == status ? nil : BinaryFeature.offeredDigest(Response.headerValue(headers, "repr-digest")))
+    let named = BinaryFeature.offeredDigest(Response.headerValue(headers, "content-digest")) ??
+      BinaryFeature.offeredDigest(206 == status ? "" : Response.headerValue(headers, "repr-digest"))
+    // Both digest fields cover the coded bytes (RFC 9530), and a coded answer
+    // reaches the SDK decoded: neither can be compared.
+    let digest = encoded ? nil : named
+    if let digest = digest, digest.invalid {
+      throw ctx.makeError("binary_digest_mismatch", "The server's " + digest.algorithm +
+        " digest is not a base64 value.")
+    }
     let requireDigest = fopt(options, "requireDigest") == .bool(true)
     if digest == nil && requireDigest {
-      throw ctx.makeError("binary_digest_required", "The server offered no SHA-256 or SHA-512 " +
-        "digest, and this SDK requires one (option requireDigest).")
+      throw ctx.makeError("binary_digest_required", encoded ? "The server answered a coded file, " +
+        "whose digest cannot be verified, and this SDK requires one (option requireDigest)." :
+        "The server offered no SHA-256 or SHA-512 digest, and this SDK requires one " +
+        "(option requireDigest).")
+    }
+    if encoded, let named = named, !named.invalid {
+      info.entries["digest"] = .map(vm(("algorithm", .string(named.algorithm)), ("verified", .bool(false)),
+        ("reason", .string("coded"))))
     }
     let hashing = plugins["digest"]?.hasher != nil
     if let digest = digest {
@@ -519,7 +546,7 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
       info.entries["digest"] = .map(vm(("algorithm", .string(digest.algorithm)), ("verified", .bool(false))))
     }
 
-    let maxBytes = fopt(options, "maxBytes").asInt ?? 1073741824
+    let maxBytes = numericOption(fopt(options, "maxBytes"), 1073741824)
     return Expected(
       length: length,
       cap: memory ? max : (length == nil ? maxBytes : nil),
@@ -543,15 +570,18 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
     var count: Int64 = 0
     var ended = false
 
-    return {
-      if ended {
-        return nil
+    func take() throws -> Data? {
+      let got: Data?
+      do {
+        got = try next()
+      } catch {
+        throw bodyFailure(ctx, error, count, expect.length)
       }
-      if let chunk = try next() {
+      if let chunk = got {
         count += Int64(chunk.count)
         transfer.entries["count"] = .int(count)
-        if let length = expect.length, length < count {
-          throw ctx.makeError("binary_truncated", "The server sent more than the \(length) bytes it declared.")
+        if let failed = lengthFailure(ctx, count, expect.length, false) {
+          throw failed
         }
         if let cap = expect.cap, cap < count {
           throw ctx.makeError("binary_too_large",
@@ -562,8 +592,8 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
         return chunk
       }
       ended = true
-      if let length = expect.length, count != length {
-        throw ctx.makeError("binary_truncated", "The server sent \(count) of the \(length) bytes it declared.")
+      if let failed = lengthFailure(ctx, count, expect.length, true) {
+        throw failed
       }
       if let hasher = hasher {
         if hasher.digest() != expect.value {
@@ -575,6 +605,36 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
         }
       }
       return nil
+    }
+
+    // A body that fails is let go.
+    return {
+      if ended {
+        return nil
+      }
+      do {
+        return try take()
+      } catch {
+        ended = true
+        response.cancel?()
+        throw error
+      }
+    }
+  }
+
+  // A failure met while the caller reads a stream is the SDK's error, with
+  // the prefix every other error of the operation carries.
+  private static func reported(_ chunks: @escaping () throws -> Data?, _ op: String) -> () throws -> Data? {
+    let prefix = "ProjectNameSDK: " + (op.isEmpty || op == "_" ? "unknown operation" : op) + ": "
+    return {
+      do {
+        return try chunks()
+      } catch let err as ProjectNameError {
+        if !err.message.hasPrefix(prefix) {
+          err.message = prefix + err.message
+        }
+        throw err
+      }
     }
   }
 
@@ -645,103 +705,147 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
     }
   }
 
-  private static func digits(_ text: String) -> Bool {
-    return !text.isEmpty && text.unicodeScalars.allSatisfy { ("0"..."9").contains($0) }
-  }
-
   // The name a server gives a file, made safe to join to a directory: its base
-  // name, without control or reserved characters, never `.` or `..`.
+  // name, without control, format or reserved characters, no leading dot,
+  // never `.` or `..`.
   static func safeName(_ name: String?) -> String? {
     guard let name = name else {
       return nil
     }
     let last = name.unicodeScalars.split(omittingEmptySubsequences: false,
       whereSeparator: { $0 == "/" || $0 == "\\" }).last.map { String(String.UnicodeScalarView($0)) } ?? ""
-    let reserved = ":*?\"<>|".unicodeScalars
-    var base = String(String.UnicodeScalarView(last.unicodeScalars.filter { scalar in
-      !(scalar.value < 0x20 || scalar.value == 0x7f || reserved.contains(scalar))
-    }))
+    var base = String(String.UnicodeScalarView(last.unicodeScalars.filter { !BinaryFeature.unsafeScalar($0) }))
+    while let head = base.unicodeScalars.first, head == "." {
+      base.unicodeScalars.removeFirst()
+    }
     while let tail = base.unicodeScalars.last, tail == "." || tail == " " {
       base.unicodeScalars.removeLast()
     }
-    if base.replacingOccurrences(of: ".", with: "").trimmingCharacters(in: .whitespaces).isEmpty {
+    if base.unicodeScalars.allSatisfy({ $0 == "." || $0.properties.isWhitespace }) {
       return nil
     }
     if groups("^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\\.|$)", base) != nil {
       base = "_" + base
     }
-    while 255 < base.utf8.count {
-      base.unicodeScalars.removeLast()
-    }
-    return base
+    return cutUtf8(base, 255)
   }
 
-  // RFC 6266: an extended `filename*` wins over a plain `filename`.
-  static func dispositionName(_ header: String) -> String? {
-    if let ext = groups("filename\\*\\s*=\\s*[^']*'[^']*'([^;]*)", header), 1 < ext.count,
-      let coded = ext[1],
-      let decoded = coded.trimmingCharacters(in: .whitespaces).removingPercentEncoding,
-      let name = safeName(decoded)
-    {
-      return name
-    }
-    guard let plain = groups("filename\\s*=\\s*(?:\"((?:[^\"\\\\]|\\\\.)*)\"|([^;]*))", header),
-      3 <= plain.count
-    else {
+  // C0 and C1 controls, the line and paragraph separators, every format
+  // character (the bidirectional controls among them) and the reserved.
+  private static func unsafeScalar(_ scalar: Unicode.Scalar) -> Bool {
+    let code = scalar.value
+    return code < 0x20 || (0x7f <= code && code <= 0x9f) || code == 0x2028 || code == 0x2029 ||
+      scalar.properties.generalCategory == .format || ":*?\"<>|".unicodeScalars.contains(scalar)
+  }
+
+  // The parameters after the disposition type, each a token or a quoted
+  // string; the first of a name wins.
+  static func dispositionParams(_ header: String) -> [String: String] {
+    let text = Array(header.unicodeScalars)
+    var params: [String: String] = [:]
+    func find(_ scalar: Unicode.Scalar, _ from: Int) -> Int? {
+      var i = from
+      while i < text.count {
+        if text[i] == scalar {
+          return i
+        }
+        i += 1
+      }
       return nil
     }
-    if let quoted = plain[1] {
-      guard let re = try? NSRegularExpression(pattern: "\\\\(.)", options: []) else {
-        return safeName(quoted)
-      }
-      let range = NSRange(quoted.startIndex..., in: quoted)
-      return safeName(re.stringByReplacingMatches(in: quoted, options: [], range: range, withTemplate: "$1"))
+    func string(_ from: Int, _ to: Int) -> String {
+      return from < to ? String(String.UnicodeScalarView(text[from..<to])) : ""
     }
-    return safeName((plain[2] ?? "").trimmingCharacters(in: .whitespaces))
+    var at = find(";", 0)
+    while let semi = at {
+      guard let eq = find("=", semi + 1) else {
+        break
+      }
+      if let next = find(";", semi + 1), next < eq {
+        at = next
+        continue
+      }
+      let name = string(semi + 1, eq).trimmingCharacters(in: .whitespaces).lowercased()
+      var i = eq + 1
+      while i < text.count && (text[i] == " " || text[i] == "\t") {
+        i += 1
+      }
+      var value = ""
+      if i < text.count && text[i] == "\"" {
+        var quoted = String.UnicodeScalarView()
+        i += 1
+        while i < text.count && text[i] != "\"" {
+          if text[i] == "\\" && i + 1 < text.count {
+            i += 1
+          }
+          quoted.append(text[i])
+          i += 1
+        }
+        value = String(quoted)
+        at = find(";", i)
+      } else {
+        at = find(";", i)
+        value = string(i, at ?? text.count).trimmingCharacters(in: .whitespaces)
+      }
+      if params[name] == nil {
+        params[name] = value
+      }
+    }
+    return params
   }
 
-  // Digest fields: the strongest SHA-2 digest offered, if any.
-  static func offeredDigest(_ header: String) -> (algorithm: String, value: String)? {
+  // RFC 6266: an extended `filename*` in UTF-8 wins over a plain `filename`;
+  // one that does not decode is passed over.
+  static func dispositionName(_ header: String) -> String? {
+    let params = dispositionParams(header)
+    if let ext = params["filename*"], ext.lowercased().hasPrefix("utf-8'") {
+      let rest = ext.dropFirst("utf-8'".count)
+      if let quote = rest.firstIndex(of: "'"),
+        let decoded = String(rest[rest.index(after: quote)...]).removingPercentEncoding
+      {
+        return safeName(decoded)
+      }
+    }
+    return safeName(params["filename"])
+  }
+
+  // Digest fields: the strongest SHA-2 digest offered, the last of an
+  // algorithm counting; one that is not `:<base64>:` is invalid.
+  static func offeredDigest(_ header: String) -> (algorithm: String, value: String, invalid: Bool)? {
     var found: [String: String] = [:]
     for item in header.split(separator: ",") {
-      if let parts = groups("^\\s*([a-z0-9-]+)\\s*=\\s*:([A-Za-z0-9+/=]*):\\s*$", String(item)),
-        3 <= parts.count, let name = parts[1], let value = parts[2]
-      {
-        found[name.lowercased()] = value
+      let text = String(item)
+      guard let eq = text.firstIndex(of: "=") else {
+        continue
+      }
+      let name = text[..<eq].trimmingCharacters(in: .whitespaces).lowercased()
+      if !name.isEmpty && name.utf8.allSatisfy({ (0x61 <= $0 && $0 <= 0x7a) || (0x30 <= $0 && $0 <= 0x39) || $0 == 0x2d }) {
+        found[name] = String(text[text.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
       }
     }
-    for algorithm in digests {
-      if let value = found[algorithm] {
-        return (algorithm: algorithm, value: value)
-      }
+    let offered = digests.filter { found[$0] != nil }
+    if let bad = offered.first(where: { !base64Field(found[$0] ?? "") }) {
+      return (algorithm: bad, value: "", invalid: true)
     }
-    return nil
-  }
-
-  private static func contentRange(_ header: String) -> (first: Int64, last: Int64, total: Int64?)? {
-    guard let parts = groups("^bytes\\s+(\\d+)-(\\d+)/(\\d+|\\*)$",
-      header.trimmingCharacters(in: .whitespaces)), 4 <= parts.count,
-      let first = parts[1].flatMap({ Int64($0) }), let last = parts[2].flatMap({ Int64($0) })
-    else {
+    guard let algorithm = offered.first, let value = found[algorithm] else {
       return nil
     }
-    return (first: first, last: last, total: parts[3].flatMap { Int64($0) })
+    return (algorithm: algorithm, value: String(value.dropFirst().dropLast()), invalid: false)
   }
 
-  private static func essence(_ type: String) -> String {
-    return (type.split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false).first
-      .map(String.init) ?? "").trimmingCharacters(in: .whitespaces).lowercased()
-  }
-
-  // A declared type, or a `type/*` or `*/*` pattern, that the answered one is.
-  private static func declaredType(_ point: VMap?, _ answered: String) -> Bool {
-    var declared = [essence(gpath(point, "response", "media").asString ?? "")]
-    for alt in gpath(point, "response", "alternatives").asList?.items ?? [] {
-      declared.append(essence(gp(alt, "media").asString ?? ""))
+  // `:<base64>:`, padded, at least one quad.
+  static func base64Field(_ text: String) -> Bool {
+    let bytes = Array(text.utf8)
+    guard 6 <= bytes.count, bytes[0] == 0x3a, bytes[bytes.count - 1] == 0x3a else {
+      return false
     }
-    return !answered.isEmpty && declared.filter { !$0.isEmpty }.contains { media in
-      media == answered || media == "*/*" ||
-        (media.hasSuffix("/*") && answered.hasPrefix(String(media.dropLast())))
+    let body = Array(bytes[1..<(bytes.count - 1)])
+    let pad = body.reversed().prefix(while: { $0 == 0x3d }).count
+    guard 0 == body.count % 4, pad <= 2 else {
+      return false
+    }
+    return body.dropLast(pad).allSatisfy { b in
+      (0x41 <= b && b <= 0x5a) || (0x61 <= b && b <= 0x7a) || (0x30 <= b && b <= 0x39) || b == 0x2b || b == 0x2f
     }
   }
 
@@ -754,6 +858,7 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
     return "bytes=\(start)-\(start + length - 1)"
   }
 
+  // Whole numbers within 2^53 - 1, the last byte asked for among them.
   private static func validRange(_ range: Value) -> Bool {
     guard let given = range.asMap else {
       return false
@@ -761,11 +866,16 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
     let start = given.entries["start"] ?? .noval
     let length = given.entries["length"] ?? .noval
     let last = given.entries["last"] ?? .noval
-    func whole(_ value: Value, _ least: Int64) -> Bool {
-      guard let n = value.asInt else { return false }
-      return least <= n
+    func whole(_ value: Value, _ least: Int64) -> Int64? {
+      guard let n = value.asInt, least <= n, n <= safeIntegerMax else { return nil }
+      return n
     }
-    return (whole(last, 1) && isNil(start) && isNil(length)) ||
-      (whole(start, 0) && whole(length, 1) && isNil(last))
+    if whole(last, 1) != nil && isNil(start) && isNil(length) {
+      return true
+    }
+    guard let first = whole(start, 0), let size = whole(length, 1), isNil(last) else {
+      return false
+    }
+    return first <= safeIntegerMax - size + 1
   }
 }

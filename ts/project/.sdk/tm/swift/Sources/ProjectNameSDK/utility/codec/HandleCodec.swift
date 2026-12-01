@@ -89,8 +89,10 @@ public final class BinaryHandle<E: ProjectNameEntityBase> {
     return entity
   }
 
-  // What the server said of the last completed transfer of this slot.
-  public func info() -> VMap? {
+  // What the server said of the last completed transfer of this slot; a slot
+  // the entity does not have is refused, as every call of the handle refuses it.
+  public func info() throws -> VMap? {
+    _ = try known()
     return entity.client.binaryTransfers?.info(entity, slot)
   }
 
@@ -138,11 +140,16 @@ public final class BinaryHandle<E: ProjectNameEntityBase> {
     return def.action.isEmpty ? VMap() : vm(("$action", .string(def.action)))
   }
 
-  private func direction(_ way: String) throws -> Slot {
+  private func known() throws -> Slot {
     guard let def = def else {
       throw entctx.makeError("binary_slot_unknown",
         "Entity \"\(entity.getName())\" has no binary slot \"\(slot)\".")
     }
+    return def
+  }
+
+  private func direction(_ way: String) throws -> Slot {
+    let def = try known()
     if (way == "read" ? def.read : def.write) == nil {
       throw entctx.makeError("binary_slot_direction",
         "The binary slot \"\(slot)\" of entity \"\(entity.getName())\" cannot be " +

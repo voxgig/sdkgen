@@ -420,6 +420,8 @@ public final class TestFeature: BaseFeature {
     let type: String
     var etag: String? = nil
     var digest: String? = nil
+    // Seeded with no type: answered as the type the read declares.
+    var untyped = false
 
     init(_ data: Data, _ type: String, _ digest: String? = nil) {
       self.data = data
@@ -617,10 +619,13 @@ public final class TestFeature: BaseFeature {
       for (id, slotsv) in idsv.asMap?.entries ?? [:] {
         for (slot, seed) in slotsv.asMap?.entries ?? [:] {
           let plain = seed.asMap
-          stored[SlotKey(entity: entity, id: id, slot: slot == rawBodyKey ? "" : slot)] = StoredSlot(
+          let type = plain.flatMap { gp($0, "type").asString }
+          let seeded = StoredSlot(
             testSeedBytes(plain.map { gp($0, "data") } ?? seed),
-            plain.flatMap { gp($0, "type").asString } ?? "application/octet-stream",
+            type ?? "application/octet-stream",
             plain.flatMap { gp($0, "digest").asString })
+          seeded.untyped = type == nil
+          stored[SlotKey(entity: entity, id: id, slot: slot == rawBodyKey ? "" : slot)] = seeded
         }
       }
     }
@@ -692,9 +697,10 @@ public final class TestFeature: BaseFeature {
       return testBytesAnswer(304, "Not Modified", vm(("etag", .string(slotted.etag ?? ""))), nil)
     }
 
+    let type = slotted.untyped ? gpath(ctx.point, "response", "media").asString ?? slotted.type : slotted.type
     let tags = vm(
       ("etag", .string(slotted.etag ?? "")), ("accept-ranges", .string("bytes")),
-      ("repr-digest", .string(slotted.digest ?? "")), ("content-type", .string(slotted.type)))
+      ("repr-digest", .string(slotted.digest ?? "")), ("content-type", .string(type)))
     let ifRange = testHeader(headers, "if-range").trimmingCharacters(in: .whitespaces)
     let range = ifRange.isEmpty || ifRange == slotted.etag ? testRangeOf(testHeader(headers, "range"), size) : nil
     if let span = range, span.start < 0 {
