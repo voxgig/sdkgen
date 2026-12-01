@@ -13648,11 +13648,11 @@ const CODEC_LANES: CodecLane[] = [
   {
     target: 'py',
     runner: 'test/test_codec.py',
-    needs: 'python3 with pytest and requests',
+    needs: 'python3 with pytest',
     command: () => {
       const py = toolchain('python3') || toolchain('python')
       if (null == py) return null
-      if (!probeOk(py, ['-c', 'import pytest, requests'])) return null
+      if (!probeOk(py, ['-c', 'import pytest'])) return null
       return { bin: py, args: ['-m', 'pytest', 'test/test_codec.py', '-q', '-s'],
         env: pythonEnv() }
     },
@@ -14060,7 +14060,7 @@ const FILEFLOW_LANES: FileFlowLane[] = [
   },
   {
     target: 'py',
-    needs: 'python3 with pytest and requests',
+    needs: 'python3 with pytest',
     prepare: (sdkroot) => {
       const py = toolchain('python3') || toolchain('python')
       const built = run(py!, ['-m', 'compileall', '-q', '.'], sdkroot, pythonEnv())
@@ -14068,7 +14068,7 @@ const FILEFLOW_LANES: FileFlowLane[] = [
     },
     command: () => {
       const py = toolchain('python3') || toolchain('python')
-      if (null == py || !probeOk(py, ['-c', 'import pytest, requests'])) return null
+      if (null == py || !probeOk(py, ['-c', 'import pytest'])) return null
       return {
         bin: py,
         args: ['-m', 'pytest', 'test/test_episode_entity.py', 'test/test_artwork_entity.py',
@@ -14931,7 +14931,7 @@ const BINARY_LANES: BinaryLane[] = [
   {
     target: 'py',
     runner: 'test/feature/binary/test_binary.py',
-    needs: 'python3 with pytest and requests',
+    needs: 'python3 with pytest',
     prepare: (sdkroot) => {
       const py = toolchain('python3') || toolchain('python')
       const built = run(py!, ['-m', 'compileall', '-q', '.'], sdkroot, pythonEnv())
@@ -14939,7 +14939,7 @@ const BINARY_LANES: BinaryLane[] = [
     },
     command: () => {
       const py = toolchain('python3') || toolchain('python')
-      if (null == py || !probeOk(py, ['-c', 'import pytest, requests'])) return null
+      if (null == py || !probeOk(py, ['-c', 'import pytest'])) return null
       return { bin: py, args: ['-m', 'pytest', 'test/feature/binary/test_binary.py', '-q', '-s',
         '-p', 'no:cacheprovider'], env: pythonEnv() }
     },
