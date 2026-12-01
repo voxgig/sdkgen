@@ -1,10 +1,13 @@
 
-import { cmp, File, Content, fact } from '@voxgig/sdkgen'
+import { cmp, File, Content, fact, featureDocs } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
+
+import { fileSeed } from './fileexample_rb'
+import { formatRubyHash } from './utility_rb'
 
 
 const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
@@ -36,6 +39,13 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
       'string' === typeof e.id?.field && '' !== e.id.field && 'id' !== e.id.field)
     .map((e: any) => `    ${JSON.stringify(e.name)} => ${JSON.stringify(e.id.field)},`)
     .join('\n')
+
+  // The records and slot content the file examples read.
+  const files = fileSeed(model, Object.values(entity)
+    .filter((e: any) => e && e.active !== false && 'string' === typeof e.name))
+  // The examples of an SDK with the binary feature turn it on.
+  const sdkopts = featureDocs(model, target).some((f: any) => 'binary' === f.name) ?
+    ', { "feature" => { "binary" => { "active" => true } } }' : ''
 
   File({ name: 'readme_examples_test.' + target.ext }, () => {
     Content(`# ${model.const.Name} SDK — documentation example COMPLETENESS GATE.
@@ -90,6 +100,15 @@ ${entityLines}
   ID_FIELDS = {
 ${idFieldLines}
   }
+
+  # Fixture key => the records a file example addresses, by id.
+  FILE_RECORDS = ${formatRubyHash(files.entity, 1)}
+
+  # Fixture key => the slot content those records hold.
+  FILE_BINARY = ${formatRubyHash(files.binary, 1)}
+
+  # The client options every seeded constructor adds.
+  SDK_OPTS = ${JSON.stringify(sdkopts)}
 
   # Documented SDK method names — used only to recognise the NARROW
   # signature/method-table "illustration" class.
@@ -197,9 +216,12 @@ ${idFieldLines}
     refs.each_value do |storage|
       record = { "id" => "test01" }
       record[ID_FIELDS[storage]] = "test01" if ID_FIELDS.key?(storage)
-      entity[storage] = { "test01" => record }
+      entity[storage] = { "test01" => record }.merge(FILE_RECORDS[storage] || {})
     end
-    { "entity" => entity }.inspect
+    seed = { "entity" => entity }
+    binary = FILE_BINARY.select { |storage, _| refs.value?(storage) }
+    seed["binary"] = binary unless binary.empty?
+    seed.inspect
   end
 
   # Rewrite a runnable block into an executable offline test-mode program: the
@@ -214,9 +236,9 @@ ${idFieldLines}
     ctor_re = /#{Regexp.escape(SDK_CLASS)}\\.(?:new|test)(?<args>\\((?:[^()]|\\g<args>)*\\))?/
     body =
       if block =~ /#{Regexp.escape(SDK_CLASS)}\\.(?:new|test)\\b/
-        block.gsub(ctor_re) { "#{SDK_CLASS}.test(#{fixtures})" }
+        block.gsub(ctor_re) { "#{SDK_CLASS}.test(#{fixtures}#{SDK_OPTS})" }
       else
-        "client = #{SDK_CLASS}.test(#{fixtures})\\n" + block
+        "client = #{SDK_CLASS}.test(#{fixtures}#{SDK_OPTS})\\n" + block
       end
     "require_relative #{SDK.inspect}\\n" + body
   end
