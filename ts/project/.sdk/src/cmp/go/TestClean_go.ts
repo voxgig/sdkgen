@@ -38,6 +38,7 @@ function render(gomodule: string, Name: string, auth: {
   return `package sdktest
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/hex"
@@ -45,6 +46,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"reflect"
 	"sort"
@@ -1327,6 +1329,340 @@ func TestCleanResponseSensitivity(t *testing.T) {
 	}
 	if leaked == 0 {
 		t.Error("a response of text showed nowhere: the sweep is blind")
+	}
+}
+
+// A capability URL: another origin's presigned address, with a marker in its
+// path and in a query value.
+const cleanCapHost = "files.example.net"
+const cleanCapPath = "CANARY-CAPPATH-r6t1y8u3i5"
+const cleanCapSig = "CANARY-CAPSIG-o2p7a4s9d3"
+const cleanCapability = "https://" + cleanCapHost + "/" + cleanCapPath + "/object.bin?sig=" + cleanCapSig + "&x=1"
+
+const cleanNoSlot = "no slot of this SDK moves bytes; nothing to sweep"
+
+var cleanCapForms = func() []string {
+	out := []string{}
+	for _, v := range []string{cleanCapPath, cleanCapSig} {
+		out = append(out, v, base64.StdEncoding.EncodeToString([]byte(v)), url.QueryEscape(v))
+	}
+	return out
+}()
+
+func cleanCapLeaks(text string) []string {
+	found := []string{}
+	for _, f := range cleanCapForms {
+		if strings.Contains(text, f) {
+			found = append(found, f)
+		}
+	}
+	return found
+}
+
+// Every transfer this SDK can make: a slot's read and a slot's write.
+type cleanSlot struct {
+	accessor string
+	slot     string
+	way      string
+	match    map[string]any
+	media    string
+}
+
+func cleanSlots() []cleanSlot {
+	probe := cleanNew(map[string]any{"apikey": cleanCanary["apikey"]})
+	entities := core.ToMapAny(probe.GetRootCtx().Config["entity"])
+	out := []cleanSlot{}
+	for _, accessor := range cleanAccessors(probe) {
+		entity := reflect.ValueOf(cleanEntity(probe, accessor).Interface())
+		if !entity.MethodByName("Binary").IsValid() {
+			continue
+		}
+		name := entity.MethodByName("GetName").Call(nil)[0].String()
+		opdefs := core.ToMapAny(core.ToMapAny(entities[name])["op"])
+		for _, opname := range []string{"load", "update", "patch", "create"} {
+			points, _ := core.ToMapAny(opdefs[opname])["points"].([]any)
+			for _, p := range points {
+				point := core.ToMapAny(p)
+				response := core.ToMapAny(point["response"])
+				body := core.ToMapAny(point["body"])
+				read := "load" == opname && "raw" == response["kind"] && true == response["binary"]
+				write := "load" != opname && "raw" == body["kind"] && true == body["binary"]
+				if !read && !write {
+					continue
+				}
+				match := map[string]any{}
+				params, _ := core.ToMapAny(point["args"])["params"].([]any)
+				for _, param := range params {
+					if pname, ok := core.ToMapAny(param)["name"].(string); ok {
+						match[pname] = "p1"
+					}
+				}
+				slot, _ := core.ToMapAny(point["select"])["$action"].(string)
+				way, media := "write", body["media"]
+				if read {
+					way, media = "read", response["media"]
+				}
+				mtype, _ := media.(string)
+				out = append(out, cleanSlot{accessor: accessor, slot: slot, way: way, match: match, media: mtype})
+			}
+		}
+	}
+	return out
+}
+
+type cleanHandle interface {
+	Bytes(context.Context, map[string]any, map[string]any) ([]byte, error)
+	Put(context.Context, any, map[string]any, map[string]any) (sdk.${Name}EntityBase, error)
+}
+
+// The entity's handle for a slot, through whichever form its Binary takes.
+func cleanBinary(entity reflect.Value, slot string) cleanHandle {
+	m := entity.MethodByName("Binary")
+	var args []reflect.Value
+	if 0 < m.Type().NumIn() && ("" != slot || !m.Type().IsVariadic()) {
+		args = []reflect.Value{reflect.ValueOf(slot)}
+	}
+	return m.Call(args)[0].Interface().(cleanHandle)
+}
+
+// What the other origin answers once the redirect is followed.
+type cleanFar struct {
+	name   string
+	answer func(req *http.Request, slot cleanSlot) (*http.Response, error)
+}
+
+// A response as net/http hands one back from that origin: the body a stream.
+func cleanFarResponse(req *http.Request, status int, body []byte, ctype string) *http.Response {
+	return &http.Response{
+		Status:     strconv.Itoa(status) + " " + http.StatusText(status),
+		StatusCode: status,
+		Proto:      "HTTP/1.1",
+		ProtoMajor: 1,
+		ProtoMinor: 1,
+		Header: http.Header{"Content-Type": {ctype},
+			"Content-Location": {req.URL.String()}},
+		Body:          io.NopCloser(bytes.NewReader(body)),
+		ContentLength: int64(len(body)),
+		Request:       req,
+	}
+}
+
+var cleanFars = []cleanFar{
+	{"ok", func(req *http.Request, slot cleanSlot) (*http.Response, error) {
+		if "read" == slot.way {
+			return cleanFarResponse(req, 200, []byte(cleanContent), slot.media), nil
+		}
+		return cleanFarResponse(req, 200, []byte(\`{"id":"p1"}\`), "application/json"), nil
+	}},
+	{"denied", func(req *http.Request, _ cleanSlot) (*http.Response, error) {
+		// As the reference writes it: an ampersand is not escaped.
+		var body bytes.Buffer
+		enc := json.NewEncoder(&body)
+		enc.SetEscapeHTML(false)
+		enc.Encode(map[string]any{"error": "signature expired", "url": req.URL.String()})
+		return cleanFarResponse(req, 403, bytes.TrimSpace(body.Bytes()), "application/json"), nil
+	}},
+	{"transport", func(req *http.Request, _ cleanSlot) (*http.Response, error) {
+		return nil, fmt.Errorf("connection reset (URL was: %q)", req.URL.String())
+	}},
+}
+
+// The transport beneath net/http's client, scripted: the API redirects every
+// transfer to the capability URL, and that origin answers as far does.
+type cleanCapTransport struct {
+	far  cleanFar
+	slot cleanSlot
+	hops *[]string
+}
+
+func (rt *cleanCapTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	href := req.URL.String()
+	*rt.hops = append(*rt.hops, href)
+	if nil != req.Body {
+		io.Copy(io.Discard, req.Body)
+		req.Body.Close()
+	}
+	if !strings.HasPrefix(href, "https://"+cleanCapHost+"/") {
+		status := 307
+		if "GET" == req.Method {
+			status = 302
+		}
+		res := cleanFarResponse(req, status, nil, "text/plain")
+		res.Header = http.Header{"Location": {cleanCapability}}
+		return res, nil
+	}
+	return rt.far.answer(req, rt.slot)
+}
+
+// The SDK's own transport sends through http.DefaultTransport, which stands
+// in for the network for one transfer.
+func cleanWithTransport(rt http.RoundTripper, fn func() error) error {
+	platform := http.DefaultTransport
+	http.DefaultTransport = rt
+	defer func() { http.DefaultTransport = platform }()
+	return fn()
+}
+
+// A live client, as a transfer's redirect is followed only live; the other
+// origin is one a write may follow to when listed.
+func cleanCapabilitySdk(sinks *[]cleanSink, listed bool, cleanopts map[string]any) *sdk.${Name}SDK {
+	opts := cleanOptions(cleanScenarios[0], sinks, cleanopts)
+	delete(opts, "utility")
+	opts["base"] = "https://api.example.test"
+	hosts := []any{}
+	if listed {
+		hosts = append(hosts, cleanCapHost)
+	}
+	opts["feature"].(map[string]any)["binary"] = map[string]any{"active": false, "hosts": hosts}
+	defer func() {
+		if r := recover(); r != nil {
+			panic(cleanHarnessError{r})
+		}
+	}()
+	return newClient(opts)
+}
+
+func cleanTransfer(client *sdk.${Name}SDK, slot cleanSlot, ctrl map[string]any, sinks *[]cleanSink) error {
+	held, _ := ctrl["explain"].(map[string]any)
+	entity := reflect.ValueOf(cleanEntity(client, slot.accessor).Interface())
+	for _, set := range []string{"Data", "Match"} {
+		given := map[string]any{}
+		for k, v := range slot.match {
+			given[k] = v
+		}
+		entity.MethodByName(set).Call([]reflect.Value{reflect.ValueOf(given)})
+	}
+	handle := cleanBinary(entity, slot.slot)
+	var out any
+	var err error
+	if "read" == slot.way {
+		var got []byte
+		got, err = handle.Bytes(context.Background(), nil, ctrl)
+		if nil != got {
+			out = got
+		}
+	} else {
+		var got sdk.${Name}EntityBase
+		got, err = handle.Put(context.Background(), []byte(cleanContent), nil, ctrl)
+		if nil != got {
+			out = got
+		}
+	}
+	if err != nil {
+		*sinks = append(*sinks, cleanSurfaces("error", err)...)
+	}
+	if out != nil {
+		*sinks = append(*sinks, cleanSurfaces("result", out)...)
+	}
+	*sinks = append(*sinks, cleanSurfaces("match",
+		entity.MethodByName("Match").Call(nil)[0].Interface())...)
+	*sinks = append(*sinks, cleanSurfaces("ctrl", ctrl)...)
+	explain, ok := ctrl["explain"].(map[string]any)
+	if ok {
+		*sinks = append(*sinks, cleanSurfaces("explain", explain)...)
+	}
+	if held != nil && reflect.ValueOf(held).Pointer() != reflect.ValueOf(explain).Pointer() {
+		*sinks = append(*sinks, cleanSurfaces("explain:held", held)...)
+	}
+	*sinks = append(*sinks, cleanSurfaces("sdk", client)...)
+	return err
+}
+
+func TestCleanCapabilitySweep(t *testing.T) {
+	defer cleanHarness(t)
+	slots := cleanSlots()
+	if 0 == len(slots) {
+		t.Skip(cleanNoSlot)
+	}
+
+	sinks := []cleanSink{}
+	hops := []string{}
+	errs := map[string]error{}
+
+	for _, slot := range slots {
+		// A write follows to another origin only where its host is listed.
+		listings := []bool{false}
+		if "write" == slot.way {
+			listings = []bool{true, false}
+		}
+		for _, listed := range listings {
+			for _, far := range cleanFars {
+				for _, variant := range cleanVariants {
+					listing := "unlisted"
+					if listed {
+						listing = "listed"
+					}
+					key := slot.way + "/" + slot.slot + "/" + listing + "/" + far.name + "/" + variant.name
+					rt := &cleanCapTransport{far: far, slot: slot, hops: &hops}
+					err := cleanWithTransport(rt, func() error {
+						return cleanTransfer(cleanCapabilitySdk(&sinks, listed, nil), slot, variant.ctrl(), &sinks)
+					})
+					if err != nil {
+						errs[key] = err
+					}
+				}
+			}
+		}
+	}
+
+	leaked := []string{}
+	for _, s := range sinks {
+		if found := cleanCapLeaks(s.text); 0 < len(found) {
+			leaked = append(leaked, s.name+" ["+strings.Join(found, ", ")+"]")
+		}
+	}
+
+	fmt.Printf("clean: capability swept %d surface(s), %d leak(s)\\n", len(sinks), len(leaked))
+
+	if 0 < len(leaked) {
+		t.Fatalf("a capability URL leaked through: %s", strings.Join(leaked, "; "))
+	}
+
+	// The positive half: the redirect was followed, and what was refused says so.
+	reached := false
+	for _, h := range hops {
+		reached = reached || cleanCapability == h
+	}
+	if !reached {
+		t.Error("no transfer reached the other origin: the sweep followed nothing")
+	}
+	for _, slot := range slots {
+		if "write" != slot.way {
+			continue
+		}
+		refused, _ := errs["write/"+slot.slot+"/unlisted/ok/throw"].(*sdk.${Name}Error)
+		if nil == refused || "binary_redirect_refused" != refused.Code {
+			t.Errorf("an unlisted write must refuse the redirect, got %v",
+				errs["write/"+slot.slot+"/unlisted/ok/throw"])
+		}
+	}
+}
+
+func TestCleanCapabilitySensitivity(t *testing.T) {
+	defer cleanHarness(t)
+	slots := cleanSlots()
+	if 0 == len(slots) {
+		t.Skip(cleanNoSlot)
+	}
+
+	sinks := []cleanSink{}
+	slot := slots[0]
+	rt := &cleanCapTransport{far: cleanFars[2], slot: slot, hops: &[]string{}}
+	err := cleanWithTransport(rt, func() error {
+		return cleanTransfer(cleanCapabilitySdk(&sinks, true, map[string]any{"active": false}), slot,
+			map[string]any{"explain": map[string]any{}}, &sinks)
+	})
+	if nil == err {
+		t.Fatal("a transport failure at the other origin must fail the transfer")
+	}
+	leaked := 0
+	for _, s := range sinks {
+		if 0 < len(cleanCapLeaks(s.text)) {
+			leaked++
+		}
+	}
+	if leaked == 0 {
+		t.Error("with clean off, nothing showed the capability URL: the sweep is blind")
 	}
 }
 `

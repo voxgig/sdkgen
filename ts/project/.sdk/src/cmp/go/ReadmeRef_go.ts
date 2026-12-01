@@ -1,6 +1,6 @@
 
 import { cmp, each, Content, codecTier, canonToType, File, isAuthActive, entityIdField, entityOps, bodyNote, listMatchArg, matchExampleItems, litString, requestExampleItems, entityClassName, entityCollection, featureDocs, fact, clientOptions, requiredItems } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures } from '@voxgig/sdkgen'
+import { ReadmeRefFeatures, ReadmeRefFiles } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,6 +8,7 @@ import {
 } from '@voxgig/apidef'
 
 import { exampleValue, goVarName } from './utility_go'
+import { fileLang } from './fileexample_go'
 
 
 const OP_SIGNATURES: Record<string, { sig: string, returns: string, desc: string }> = {
@@ -124,7 +125,9 @@ client := sdk.TestSDK(testopts, sdkopts)
     publishedEntities.map((ent: any) => {
       Content(`#### \`${ent.Name}(data map[string]any) ${model.const.Name}EntityBase\`
 
-Create a new \`${ent.Name}\` entity instance. Pass \`nil\` for no initial data.
+Create a new \`${ent.Name}\` entity instance bound to this client. The
+argument is the entity's options, not its data: it sets nothing that
+\`Data()\` reads. Pass \`nil\` for none.
 
 `)
     })
@@ -355,12 +358,15 @@ fmt.Println(result.(sdk.Entity).Data())
               values: 'a `[]byte`, a `string` or an `io.Reader`',
               once: 'an `io.Reader`',
               source: 'a source made by `client.Binary.Bytes(data, map[string]any{"name": name, "type": mediaType})`',
+              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
             })
             if ('' !== note) Content(note)
           }
         })
       }
 
+
+      ReadmeRefFiles({ target, entity: ent, lang: fileLang(model, ent, target) })
 
       Content(`### Common Methods
 

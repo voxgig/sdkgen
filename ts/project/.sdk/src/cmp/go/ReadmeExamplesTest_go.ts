@@ -1,9 +1,11 @@
-import { cmp, Content, File, fact } from '@voxgig/sdkgen'
+import { cmp, Content, File, fact, featureDocs, entitySession } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
+
+import { fileSeed, goLiteral } from './fileexample_go'
 
 
 const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
@@ -20,16 +22,32 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
   // examples load by "example_id", so seed that record for each entity; the
   // offline mock then returns it instead of 404-ing.
   const entity = getModelPath(model, `main.${KIT}.entity`) || {}
-  const goSeedEntries = Object.values(entity)
-    .filter((e: any) => e && e.active !== false)
-    .map((e: any) => {
-      const idField = e.id?.field
-      const extra = 'string' === typeof idField && '' !== idField && 'id' !== idField
-        ? `, ${JSON.stringify(idField)}: "example_id"` : ''
-      return `"${e.name}": map[string]any{"example_id": map[string]any{"id": "example_id"${extra}}}`
-    })
-    .join(', ')
-  const goSeed = `map[string]any{"entity": map[string]any{${goSeedEntries}}}`
+  const active = Object.values(entity).filter((e: any) => e && e.active !== false)
+  const seedEntities: Record<string, any> = {}
+  for (const e of active as any[]) {
+    const idField = e.id?.field
+    seedEntities[e.name] = {
+      example_id: 'string' === typeof idField && '' !== idField && 'id' !== idField ?
+        { id: 'example_id', [idField]: 'example_id' } : { id: 'example_id' },
+    }
+  }
+  // The records and slot content the file examples read.
+  const files = fileSeed(model, active, target)
+  for (const [name, records] of Object.entries(files.entity)) {
+    seedEntities[name] = { ...seedEntities[name], ...records }
+  }
+  const goSeed = goLiteral({
+    entity: seedEntities,
+    ...(0 < Object.keys(files.binary).length ? { binary: files.binary } : {}),
+    ...(null == files.net ? {} : { net: files.net }),
+  })
+  // The examples of an SDK with the binary feature turn it on.
+  const goOpts = featureDocs(model, target).some((f: any) => 'binary' === f.name) ?
+    goLiteral({ feature: { binary: { active: true } } }) : 'map[string]any(nil)'
+  const sessions = active.filter((e: any) => null != entitySession(e))
+    .map((e: any) => e.Name).sort()
+  const sessionCall = 0 === sessions.length ? '' :
+    '\\bclient\\.(?:' + sessions.join('|') + ')\\(nil\\)[\\s\\S]*\\.(?:Send|Resume)\\('
 
   File({ name: 'readme_examples_test.go' }, () => {
     Content(`package sdktest
@@ -62,12 +80,36 @@ const testSeed = \`${goSeed}\`
 // seedRef is how a snippet names the shared fixture; seedFile declares it.
 const seedRef = "readmeTestSeed"
 
+// optsRef names the client options every seeded constructor passes.
+const optsRef = "readmeTestOpts"
+
+const testOpts = \`${goOpts}\`
+
+// A block that drives an upload session is compiled and never run: the mock
+// answers no session.
+var sessionCall = optionalRegexp(\`${sessionCall}\`)
+
+// A block that moves a slot's bytes also runs, in a directory of its own.
+var fileCall = regexp.MustCompile(\`\\.Binary\\(\`)
+
+func optionalRegexp(pattern string) *regexp.Regexp {
+	if "" == pattern {
+		return nil
+	}
+	return regexp.MustCompile(pattern)
+}
+
+func drivesSession(block string) bool {
+	return nil != sessionCall && sessionCall.MatchString(block)
+}
+
 // The client variable, not the word: an import path carries the word between
 // hyphens (github.com/voxgig-sdk/multifon-client-sdk/go).
 var clientVar = regexp.MustCompile(\`(^|[^\\w.\\-/"])client([^\\w\\-/"]|$)\`)
 
 func seedFile(pkg string) []byte {
-	return []byte("package " + pkg + "\\n\\nvar " + seedRef + " = " + testSeed + "\\n")
+	return []byte("package " + pkg + "\\n\\nvar " + seedRef + " = " + testSeed + "\\n\\nvar " +
+		optsRef + " = " + testOpts + "\\n")
 }
 
 // doc names one of the three docs that carry go examples, with its path
@@ -84,6 +126,8 @@ type docStat struct {
 	compiled     int
 	illustration int
 	leaked       []int
+	executed     []int
+	sessionOnly  []int
 }
 
 // TestReadmeGoSnippets is a completeness gate over every \`\`\`go fenced block
@@ -134,6 +178,7 @@ ${'' === link ? '' : `		{"root README", filepath.Join(testDir, "..", ${link.spli
 	fragFiles := map[string]string{}
 	var progDirs []string
 	var runDirs []string
+	var fileDirs []string
 	progCount := 0
 
 	stats := make([]*docStat, len(docs))
@@ -202,6 +247,24 @@ ${'' === link ? '' : `		{"root README", filepath.Join(testDir, "..", ${link.spli
 			name := "snip" + strconv.Itoa(len(fragFiles))
 			fragFiles[name] = wrapFragment(name, block, modulePath)
 			st.compiled++
+			if drivesSession(block) {
+				st.sessionOnly = append(st.sessionOnly, bi+1)
+			} else if fileCall.MatchString(block) {
+				fileName := "file" + strconv.Itoa(len(fileDirs))
+				dir := filepath.Join(work, fileName)
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "main.go"),
+					[]byte(wrapSource("main", "main", block, modulePath)), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "seed.go"), seedFile("main"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				fileDirs = append(fileDirs, "./"+rel+"/"+fileName)
+				st.executed = append(st.executed, bi+1)
+			}
 		}
 	}
 
@@ -216,6 +279,8 @@ ${'' === link ? '' : `		{"root README", filepath.Join(testDir, "..", ${link.spli
 		}
 		fragPkg = "./" + rel + "/frag"
 	}
+
+	progDirs = append(progDirs, fileDirs...)
 
 	if len(progDirs) == 0 && fragPkg == "" {
 		t.Fatal("no buildable go snippets across docs")
@@ -255,6 +320,11 @@ ${'' === link ? '' : `		{"root README", filepath.Join(testDir, "..", ${link.spli
 		t.Fatal(fail)
 	}
 
+	// The file examples run against the seed with nothing tolerated.
+	if fail := runFiles(binDir, fileDirs); fail != "" {
+		t.Fatal(fail)
+	}
+
 	// Completeness: every block in every doc is either compiled/run or a
 	// recognized (narrow) illustration. A leaked block or a count mismatch is
 	// a silently-untested example and fails the gate.
@@ -273,7 +343,36 @@ ${'' === link ? '' : `		{"root README", filepath.Join(testDir, "..", ${link.spli
 		}
 		fmt.Printf("[readme-go] %s: total=%d compiled=%d illustration=%d\\n",
 			d.label, st.total, st.compiled, st.illustration)
+		sessionNote := ""
+		if 0 < len(st.sessionOnly) {
+			sessionNote = fmt.Sprintf("; compiled only, as the mock answers no upload session: %v",
+				st.sessionOnly)
+		}
+		fmt.Printf("[readme-go] %s: executed file blocks %v%s\\n", d.label, st.executed, sessionNote)
 	}
+}
+
+// runFiles executes each built file example in a directory of its own, as
+// the current directory, removed afterwards; any failure fails the gate.
+func runFiles(binDir string, dirs []string) string {
+	for _, d := range dirs {
+		bin := filepath.Join(binDir, filepath.Base(d))
+		if "windows" == runtime.GOOS {
+			bin += ".exe"
+		}
+		cwd, err := os.MkdirTemp("", "readme-file-")
+		if err != nil {
+			return err.Error()
+		}
+		cmd := exec.Command(bin)
+		cmd.Dir = cwd
+		out, err := cmd.CombinedOutput()
+		os.RemoveAll(cwd)
+		if err != nil {
+			return "README go file example " + filepath.Base(d) + " failed:\\n" + string(out)
+		}
+	}
+	return ""
 }
 
 // runProgs executes each test-mode program variant with \`go run\` and reports
@@ -328,7 +427,7 @@ func runProgs(moduleRoot string, dirs []string) string {
 // balanced-paren matching; returns the rewritten source and whether any
 // replacement was made.
 func rewriteCtorsToTest(src string) (string, bool) {
-	repl := "sdk.TestSDK(" + seedRef + ", nil)"
+	repl := "sdk.TestSDK(" + seedRef + ", " + optsRef + ")"
 	var b strings.Builder
 	changed := false
 	i := 0
@@ -538,6 +637,10 @@ func stripImportLines(block string) string {
 }
 
 func wrapFragment(name, block, modulePath string) string {
+	return wrapSource("readmefrag", name, block, modulePath)
+}
+
+func wrapSource(pkg, name, block, modulePath string) string {
 	// Drop stray import lines and rewrite constructors to the seeded test
 	// client so placeholder args (options, testopts, ...) type-check.
 	block = stripImportLines(block)
@@ -549,12 +652,20 @@ func wrapFragment(name, block, modulePath string) string {
 	injectClient := !declaresClient && clientVar.MatchString(block)
 
 	needSdk := injectClient || strings.Contains(block, "sdk.")
+	usesContext := strings.Contains(block, "context.")
+	usesErrors := strings.Contains(block, "errors.")
 	usesFmt := strings.Contains(block, "fmt.")
 	usesOs := strings.Contains(block, "os.")
 	usesCore := strings.Contains(block, "core.")
 	usesEntity := strings.Contains(block, "entity.")
 
 	var imports []string
+	if usesContext {
+		imports = append(imports, "\\t\\"context\\"")
+	}
+	if usesErrors {
+		imports = append(imports, "\\t\\"errors\\"")
+	}
 	if usesFmt {
 		imports = append(imports, "\\t\\"fmt\\"")
 	}
@@ -572,7 +683,7 @@ func wrapFragment(name, block, modulePath string) string {
 	}
 
 	var b strings.Builder
-	b.WriteString("package readmefrag\\n\\n")
+	b.WriteString("package " + pkg + "\\n\\n")
 	if len(imports) > 0 {
 		b.WriteString("import (\\n")
 		b.WriteString(strings.Join(imports, "\\n"))
@@ -581,7 +692,7 @@ func wrapFragment(name, block, modulePath string) string {
 	b.WriteString("func " + name + "() {\\n")
 	if injectClient {
 		// Seeded test client so the fragment's documented calls have data.
-		b.WriteString("\\tclient := sdk.TestSDK(" + seedRef + ", nil)\\n")
+		b.WriteString("\\tclient := sdk.TestSDK(" + seedRef + ", " + optsRef + ")\\n")
 	}
 	b.WriteString(block)
 	b.WriteString("\\n}\\n")
