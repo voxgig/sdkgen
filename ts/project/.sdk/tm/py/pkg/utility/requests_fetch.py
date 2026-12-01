@@ -14,6 +14,7 @@ from urllib.parse import urljoin
 
 import requests
 
+from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 from projectname_sdk.utility.fetcher import (
     _REDIRECT_MAX, _SENDING, _getonly_refusal, _is_credential, _origin_of,
     _request_data, _request_headers, _response)
@@ -50,6 +51,25 @@ class _Session(requests.Session):
         return target
 
 
+# A body still to be read, decoded as it arrives; closing it releases the
+# connection.
+class _StreamBody:
+    def __init__(self, resp):
+        self._resp = resp
+        self._chunks = resp.iter_content(65536)
+
+    def read(self, size=-1):
+        out = b""
+        for chunk in self._chunks:
+            out += chunk
+            if 0 <= size <= len(out):
+                break
+        return out
+
+    def close(self):
+        self._resp.close()
+
+
 # Pooled connections, retaining no response cookie between calls.
 def _session():
     global _SESSION
@@ -82,8 +102,21 @@ def requests_fetch(fullurl, fetchdef):
     if isinstance(timeout, (int, float)) and timeout > 0:
         kwargs["timeout"] = timeout
 
+    # A raw success body is left unread: the raw codec reads it to maxBuffer.
+    ctx = _SENDING.get()
+    raw = ctx is not None and "raw" == vs.getpath(getattr(ctx, "point", None), "response.kind")
+    if raw:
+        kwargs["stream"] = True
+
     try:
         resp = _session().request(method, fullurl, data=data, headers=headers, **kwargs)
+        if raw and resp.status_code < 400:
+            return {
+                "status": resp.status_code,
+                "statusText": resp.reason or "OK",
+                "headers": {k.lower(): v for k, v in resp.headers.items()},
+                "body": _StreamBody(resp),
+            }, None
         # Bytes that are not text still reach the unreadable-body error.
         body = resp.content.decode("utf-8", errors="replace")
     except Exception as e:

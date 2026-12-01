@@ -56,9 +56,9 @@ public final class Fetcher {
       new ConcurrentHashMap<>();
 
   // The asynchronous send, cancelled once the caller's signal is done.
-  private static HttpResponse<String> sendUntil(HttpClient client, HttpRequest req,
-      Future<?> signal) throws Exception {
-    CompletableFuture<HttpResponse<String>> pending = client.sendAsync(req, decodedText());
+  private static <T> HttpResponse<T> sendUntil(HttpClient client, HttpRequest req,
+      HttpResponse.BodyHandler<T> handler, Future<?> signal) throws Exception {
+    CompletableFuture<HttpResponse<T>> pending = client.sendAsync(req, handler);
     while (true) {
       if (signal.isDone()) {
         pending.cancel(true);
@@ -254,12 +254,14 @@ public final class Fetcher {
     // "manual" (set by the station feature's middleware under a hosts
     // policy) is answered by the 3xx, like any other response.
     boolean manual = "manual".equals(fetchdef.get("redirect"));
+    boolean raw = ctx != null && "raw".equals(
+        Struct.getprop(Struct.getprop(ctx.point, "response"), "kind"));
     String[] trust = tlsTrust(ctx);
     String url = fullurl;
     Map<String, Object> def = fetchdef;
 
     for (int hops = 0; ; hops++) {
-      Map<String, Object> res = defaultHttpFetch(url, def, trust);
+      Map<String, Object> res = defaultHttpFetch(url, def, trust, raw);
       Object location = Struct.getprop(res.get("headers"), "location", null);
       if (manual || !(location instanceof String)
           || !REDIRECT_STATUS.contains(res.get("status")) || REDIRECT_MAX <= hops) {
@@ -323,11 +325,13 @@ public final class Fetcher {
   }
 
   static Map<String, Object> defaultHttpFetch(String fullurl, Map<String, Object> fetchdef) {
-    return defaultHttpFetch(fullurl, fetchdef, null);
+    return defaultHttpFetch(fullurl, fetchdef, null, false);
   }
 
+  // A raw success body is left unread, as a stream, for the bounded reader;
+  // every other body is read whole as text, as before.
   static Map<String, Object> defaultHttpFetch(String fullurl, Map<String, Object> fetchdef,
-      String[] trust) {
+      String[] trust, boolean raw) {
     String method = fetchdef.get("method") instanceof String
         ? (String) fetchdef.get("method") : "";
     if ("".equals(method)) {
@@ -386,14 +390,17 @@ public final class Fetcher {
       }
     }
 
-    HttpResponse<String> resp;
+    HttpResponse<?> resp;
     Object signal = fetchdef.get("signal");
     try {
+      HttpRequest req = reqb.build();
+      HttpResponse.BodyHandler<?> handler =
+          raw ? HttpResponse.BodyHandlers.ofInputStream() : decodedText();
       if (signal instanceof Future) {
-        resp = sendUntil(clientFor(fetchdef, trust), reqb.build(), (Future<?>) signal);
+        resp = sendUntil(clientFor(fetchdef, trust), req, handler, (Future<?>) signal);
       }
       else {
-        resp = clientFor(fetchdef, trust).send(reqb.build(), decodedText());
+        resp = clientFor(fetchdef, trust).send(req, handler);
       }
     }
     catch (Exception e) {
@@ -411,7 +418,30 @@ public final class Fetcher {
       }
     }
 
-    String bodyText = resp.body() == null ? "" : resp.body();
+    String bodyText;
+    if (raw) {
+      InputStream stream = (InputStream) resp.body();
+      String encoding = String.valueOf(headers.getOrDefault("content-encoding", ""))
+          .trim().toLowerCase(Locale.ROOT);
+      if (resp.statusCode() < 300) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("status", resp.statusCode());
+        out.put("statusText", statusText(resp.statusCode()));
+        out.put("headers", headers);
+        out.put("body", decodedStream(stream, encoding));
+        return out;
+      }
+      try (InputStream in = stream) {
+        bodyText = new String(decodeBody(in.readAllBytes(), encoding),
+            charsetOf(String.valueOf(headers.getOrDefault("content-type", ""))));
+      }
+      catch (IOException e) {
+        throw new UncheckedIOException(e);
+      }
+    }
+    else {
+      bodyText = resp.body() == null ? "" : (String) resp.body();
+    }
     Object parsed = null;
     boolean unreadable = false;
     if (!bodyText.isBlank()) {
@@ -454,6 +484,23 @@ public final class Fetcher {
             }
           });
     };
+  }
+
+  // A compressed stream is undone as it is read, so the bound counts the
+  // body the caller gets.
+  static InputStream decodedStream(InputStream in, String encoding) {
+    try {
+      if ("gzip".equals(encoding) || "x-gzip".equals(encoding)) {
+        return new GZIPInputStream(in);
+      }
+      if ("deflate".equals(encoding)) {
+        return new InflaterInputStream(in);
+      }
+    }
+    catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+    return in;
   }
 
   // Deflate is zlib-wrapped, or raw as some servers send it.

@@ -132,8 +132,12 @@ defmodule ProjectName.FeatureHarness do
   end
 
   defp mk_op(name, entity) do
-    S.jm(["name", name, "entity", entity, "input", "match", "points", S.jt([]), "alias", nil])
+    S.jm(["name", name, "entity", entity, "input", op_input(name), "points", S.jt([]), "alias", nil])
   end
+
+  # Which request argument an operation reads, as the generated Context decides.
+  defp op_input(name) when name in ["create", "update", "patch"], do: "data"
+  defp op_input(_name), do: "match"
 
   defp mk_entity(name), do: S.jm(["_name", name])
 
@@ -169,7 +173,8 @@ defmodule ProjectName.FeatureHarness do
 
     rootctx = mk_ctx(client, utility, mk_op("root", "_"), nil, nil)
 
-    h = %{client: client, utility: utility, rootctx: rootctx, base: base, headers: headers}
+    h = %{client: client, utility: utility, rootctx: rootctx, base: base, headers: headers,
+          options: Map.get(opts, :options), cleancfg: Map.get(opts, :cleancfg)}
 
     Enum.each(feature_specs, fn fspec ->
       name = S.getprop(fspec, "name")
@@ -248,7 +253,10 @@ defmodule ProjectName.FeatureHarness do
   end
 
   # Run one op through the mini pipeline. opts is a keyword/map:
-  #   op:, entity:, method:, path:, query:(node), headers:(node), body:, ctrl:(node)
+  #   op:, entity:, method:, path:, query:(node), headers:(node), body:, ctrl:(node),
+  #   reqmatch:(node), reqdata:(node)
+  # FH.new's opts may carry :options, the client options every op context reads,
+  # and :cleancfg, the clean registry make_options fills beside them.
   def op(h, opts \\ %{}) do
     opname = Map.get(opts, :op, "load")
     entity = Map.get(opts, :entity, "widget")
@@ -256,6 +264,10 @@ defmodule ProjectName.FeatureHarness do
     ctrl = Control.new(Map.get(opts, :ctrl) || S.jm([]))
 
     ctx = mk_ctx(h.client, h.utility, mk_op(opname, entity), mk_entity(entity), ctrl)
+    if S.ismap(h.options), do: S.setprop(ctx, "options", h.options)
+    if S.ismap(h.cleancfg), do: S.setprop(ctx, "cleancfg", h.cleancfg)
+    S.setprop(ctx, "reqmatch", Map.get(opts, :reqmatch) || S.jm([]))
+    S.setprop(ctx, "reqdata", Map.get(opts, :reqdata) || S.jm([]))
 
     feature_hook(h, ctx, "PostConstructEntity")
 

@@ -206,7 +206,7 @@ public static partial class SdkUtility
                 throw refused;
             }
 
-            var res = SendOnce(url, method, def, trust);
+            var res = SendOnce(url, method, def, trust, ctx);
             if (manual || RedirectMax <= hops || res["status"] is not int status ||
                 !RedirectStatus.Contains(status) ||
                 StructUtils.GetProp(res["headers"], "location") is not string location ||
@@ -265,7 +265,8 @@ public static partial class SdkUtility
     }
 
     private static Dictionary<string, object?> SendOnce(
-        string fullurl, string method, Dictionary<string, object?> fetchdef, (string Pin, string Ca)? trust)
+        string fullurl, string method, Dictionary<string, object?> fetchdef, (string Pin, string Ca)? trust,
+        Context? ctx)
     {
         using var req = new HttpRequestMessage(new HttpMethod(method), fullurl);
 
@@ -331,9 +332,12 @@ public static partial class SdkUtility
         {
             bound.CancelAfter(ms);
         }
-        using var resp = ClientFor(fetchdef, trust).Send(req, HttpCompletionOption.ResponseContentRead, bound.Token);
 
-        var bodyText = resp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+        // A raw response is left unread for the raw codec, which reads it to
+        // maxBuffer and disposes it; a failure is read as text, as ever.
+        var raw = "raw".Equals(StructUtils.GetProp(StructUtils.GetProp(ctx?.Point, "response"), "kind"));
+        var resp = ClientFor(fetchdef, trust).Send(req, raw
+            ? HttpCompletionOption.ResponseHeadersRead : HttpCompletionOption.ResponseContentRead, bound.Token);
 
         var resheaders = new Dictionary<string, object?>();
         foreach (var kv in resp.Headers.Concat(resp.Content.Headers))
@@ -342,6 +346,21 @@ public static partial class SdkUtility
             resheaders[kv.Key.ToLowerInvariant()] =
                 vals.Count == 1 ? vals[0] : string.Join(", ", vals);
         }
+
+        var status = (int)resp.StatusCode;
+        if (raw && 200 <= status && status < 300)
+        {
+            return new Dictionary<string, object?>
+            {
+                ["status"] = status,
+                ["statusText"] = resp.ReasonPhrase ?? "",
+                ["headers"] = resheaders,
+                ["body"] = resp.Content.ReadAsStream(),
+            };
+        }
+
+        using var held = resp;
+        var bodyText = resp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
 
         object? jsonBody = null;
         var unreadable = false;

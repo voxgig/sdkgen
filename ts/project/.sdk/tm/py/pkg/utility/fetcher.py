@@ -376,8 +376,63 @@ def _decode(raw, coding):
         return raw
 
 
-# One request and its response, read whole, on a pooled connection.
-def _exchange(method, url, data, headers, proxy, timeout, trust=None):
+# A body still to be read, decoded from its content coding as it arrives.
+# Its connection is not pooled again: closing the body closes it.
+class _StreamBody:
+    def __init__(self, resp, conn):
+        self._resp = resp
+        self._conn = conn
+        self._coding = ""
+        self._inflate = None
+        self._out = b""
+
+    def decode(self, coding):
+        self._coding = (coding or "").strip().lower()
+
+    def _inflated(self, data):
+        if self._coding in ("gzip", "x-gzip"):
+            out = b""
+            while data:
+                if self._inflate is None or self._inflate.eof:
+                    self._inflate = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                out += self._inflate.decompress(data)
+                data = self._inflate.unused_data if self._inflate.eof else b""
+            return out
+        if "deflate" == self._coding:
+            if self._inflate is None:
+                wrapped = 2 <= len(data) and 0x78 == data[0] and 0 == (data[0] << 8 | data[1]) % 31
+                self._inflate = zlib.decompressobj(zlib.MAX_WBITS if wrapped else -zlib.MAX_WBITS)
+            return self._inflate.decompress(data)
+        return data
+
+    def read(self, size=-1):
+        while self._resp is not None and (size < 0 or len(self._out) < size):
+            data = self._resp.read(65536)
+            if not data:
+                if self._inflate is not None:
+                    self._out += self._inflate.flush()
+                self.close()
+                break
+            try:
+                self._out += self._inflated(data)
+            except zlib.error as e:
+                self.close()
+                raise ValueError("response body is not valid %s data: %s" % (self._coding, e))
+        if size < 0 or len(self._out) <= size:
+            out, self._out = self._out, b""
+        else:
+            out, self._out = self._out[:size], self._out[size:]
+        return out
+
+    def close(self):
+        if self._resp is not None:
+            self._resp = None
+            self._conn.close()
+
+
+# One request and its response, read whole, on a pooled connection; under
+# `stream`, a success body is left unread.
+def _exchange(method, url, data, headers, proxy, timeout, trust=None, stream=False):
     parts = urlsplit(url)
     key = (parts.scheme, parts.hostname, parts.port, proxy, trust)
     target = (parts.path or "/") + ("?" + parts.query if parts.query else "")
@@ -400,6 +455,8 @@ def _exchange(method, url, data, headers, proxy, timeout, trust=None):
         try:
             conn.request(method, target, body=data, headers=sent)
             resp = conn.getresponse()
+            if stream and resp.status < 400:
+                return resp, _StreamBody(resp, conn)
             raw = resp.read()
         except (http.client.RemoteDisconnected, ConnectionResetError, BrokenPipeError):
             conn.close()
@@ -519,13 +576,17 @@ def _default_http_fetch(fullurl, fetchdef, ctx=None):
     if untrusted is not None:
         return None, untrusted
 
+    # A raw success body is left unread: the raw codec reads it to maxBuffer.
+    stream = ctx is not None and "raw" == vs.getpath(getattr(ctx, "point", None), "response.kind")
+
     url = fullurl
+    raw = None
     hops = 0
     try:
         while True:
             trust = (pin, ca) if (pin is not None or ca != "") and url.lower().startswith("https:") else None
             proxy = _proxy_for(url, fetchdef, trust is None)
-            resp, raw = _exchange(method, url, data, headers, proxy, timeout, trust)
+            resp, raw = _exchange(method, url, data, headers, proxy, timeout, trust, stream)
             resp_headers = _headers_of(resp)
             location = resp_headers.get("location")
             if not follow or resp.status not in _REDIRECT_STATUS or not location:
@@ -534,6 +595,8 @@ def _default_http_fetch(fullurl, fetchdef, ctx=None):
             crosses = _origin_of(nxt) != _origin_of(url)
             if crosses and data is not None and resp.status in (307, 308):
                 break
+            if isinstance(raw, _StreamBody):
+                raw.close()
             if hops >= _REDIRECT_MAX:
                 return None, "Exceeded %d redirects." % _REDIRECT_MAX
             method, data, headers = _redirected(method, resp.status, data, headers)
@@ -546,7 +609,18 @@ def _default_http_fetch(fullurl, fetchdef, ctx=None):
             url = nxt
             hops += 1
     except Exception as e:
+        if isinstance(raw, _StreamBody):
+            raw.close()
         return None, str(e) or e.__class__.__name__
+
+    if isinstance(raw, _StreamBody):
+        raw.decode(resp_headers.get("content-encoding"))
+        return {
+            "status": resp.status,
+            "statusText": resp.reason or "OK",
+            "headers": resp_headers,
+            "body": raw,
+        }, None
 
     # Bytes that are not text still reach the unreadable-body error.
     body = _decode(raw, resp_headers.get("content-encoding")).decode("utf-8", errors="replace")

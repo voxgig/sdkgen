@@ -16,6 +16,10 @@ class Control {
 
   var paging: JMap[String, Object] = null
 
+  // Set by an entity's binary handle: the slot, the direction its bytes
+  // move, and the bytes a read leaves.
+  var transfer: JMap[String, Object] = null
+
   // Cancels the request: done, by cancel or completion, cancels the call.
   var signal: java.util.concurrent.Future[_] = null
 

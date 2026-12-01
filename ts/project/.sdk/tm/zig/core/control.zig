@@ -14,6 +14,8 @@ pub const Control = struct {
     explain: Value = .{ .null = {} },
     actor: []const u8 = "",
     paging: Value = .{ .null = {} },
+    // Set by an entity's binary handle: the slot and the direction its bytes move.
+    transfer: ?*Transfer = null,
     // Cancels the request: a function value answering true once cancelled,
     // such as cancel_signal over a flag another thread sets.
     signal: Value = .{ .null = {} },
@@ -32,6 +34,18 @@ pub const Control = struct {
 
     pub fn cancelled(self: *const Control) bool {
         return signal_cancelled(self.signal);
+    }
+};
+
+pub const Transfer = struct {
+    slot: []const u8 = "",
+    direction: []const u8 = "",
+    bytes: ?[]const u8 = null,
+
+    pub fn make(slot: []const u8, direction: []const u8) *Transfer {
+        const t = h.A().create(Transfer) catch unreachable;
+        t.* = .{ .slot = slot, .direction = direction };
+        return t;
     }
 };
 

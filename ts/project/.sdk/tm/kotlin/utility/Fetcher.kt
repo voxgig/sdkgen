@@ -38,9 +38,9 @@ import KOTLINPACKAGE.utility.struct.Struct
 private val clients = ConcurrentHashMap<String, HttpClient>()
 
 // The asynchronous send, cancelled once the caller's signal is done.
-private fun sendUntil(client: HttpClient, req: HttpRequest,
-  signal: java.util.concurrent.Future<*>): HttpResponse<String> {
-  val pending = client.sendAsync(req, decodedText())
+private fun <T> sendUntil(client: HttpClient, req: HttpRequest,
+  handler: HttpResponse.BodyHandler<T>, signal: java.util.concurrent.Future<*>): HttpResponse<T> {
+  val pending = client.sendAsync(req, handler)
   while (true) {
     if (signal.isDone) {
       pending.cancel(true)
@@ -198,13 +198,14 @@ internal fun followRedirects(
   // "manual" (set by the station feature's middleware under a hosts
   // policy) is answered by the 3xx, like any other response.
   val manual = "manual" == fetchdef["redirect"]
+  val raw = "raw" == Struct.getprop(Struct.getprop(ctx?.point, "response", null), "kind", null)
   val trust = tlsTrust(ctx)
   var url = fullurl
   var def = fetchdef
 
   var hops = 0
   while (true) {
-    val res = fetchOnce(url, def, trust)
+    val res = fetchOnce(url, def, trust, raw)
     val location = (res["headers"] as? Map<*, *>)?.get("location")
     val status = res["status"] as? Int
     if (manual || location !is String || status == null ||
@@ -285,8 +286,10 @@ fun defaultHttpFetch(fullurl: String, fetchdef: MutableMap<String, Any?>): Mutab
   followRedirects(null, fullurl, fetchdef)
 
 @Suppress("UNCHECKED_CAST")
+// A raw success body is left unread, as a stream, for the bounded reader;
+// every other body is read whole as text, as before.
 private fun fetchOnce(
-  fullurl: String, fetchdef: MutableMap<String, Any?>, trust: Pair<String, String>?,
+  fullurl: String, fetchdef: MutableMap<String, Any?>, trust: Pair<String, String>?, raw: Boolean,
 ): MutableMap<String, Any?> {
   var method = if (fetchdef["method"] is String) fetchdef["method"] as String else ""
   if ("" == method) {
@@ -338,14 +341,15 @@ private fun fetchOnce(
     }
   }
 
-  val resp: HttpResponse<String>
+  val resp: HttpResponse<*>
   try {
+    val req = reqb.build()
+    val client = clientFor(fetchdef, trust)
     val signal = fetchdef["signal"]
-    resp = if (signal is java.util.concurrent.Future<*>) {
-      sendUntil(clientFor(fetchdef, trust), reqb.build(), signal)
-    } else {
-      clientFor(fetchdef, trust).send(reqb.build(), decodedText())
-    }
+    fun <T> sendWith(handler: HttpResponse.BodyHandler<T>): HttpResponse<T> =
+      if (signal is java.util.concurrent.Future<*>) sendUntil(client, req, handler, signal)
+      else client.send(req, handler)
+    resp = if (raw) sendWith(HttpResponse.BodyHandlers.ofInputStream()) else sendWith(decodedText())
   } catch (e: Exception) {
     throw RuntimeException("fetch: " + e.message, e)
   }
@@ -359,7 +363,25 @@ private fun fetchOnce(
     }
   }
 
-  val bodyText = resp.body() ?: ""
+  val bodyText: String
+  if (raw) {
+    val stream = resp.body() as InputStream
+    val encoding = (headers["content-encoding"] as? String ?: "").trim().lowercase()
+    if (resp.statusCode() < 300) {
+      val out = linkedMapOf<String, Any?>()
+      out["status"] = resp.statusCode()
+      out["statusText"] = statusText(resp.statusCode())
+      out["headers"] = headers
+      out["body"] = decodedStream(stream, encoding)
+      return out
+    }
+    bodyText = stream.use {
+      String(decodeBody(it.readAllBytes(), encoding),
+        charsetOf(headers["content-type"] as? String ?: ""))
+    }
+  } else {
+    bodyText = resp.body() as String? ?: ""
+  }
   var jsonBody: Any? = null
   var unreadable = false
   if (bodyText.isNotBlank()) {
@@ -396,6 +418,14 @@ internal fun decodedText(): HttpResponse.BodyHandler<String> =
       }
     }
   }
+
+// A compressed stream is undone as it is read, so the bound counts the body
+// the caller gets.
+internal fun decodedStream(input: InputStream, encoding: String): InputStream = when (encoding) {
+  "gzip", "x-gzip" -> GZIPInputStream(input)
+  "deflate" -> InflaterInputStream(input)
+  else -> input
+}
 
 // Deflate is zlib-wrapped, or raw as some servers send it.
 internal fun decodeBody(bytes: ByteArray?, encoding: String): ByteArray {

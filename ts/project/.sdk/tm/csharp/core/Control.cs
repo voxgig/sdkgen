@@ -9,6 +9,10 @@ public class Control
     public Dictionary<string, object?>? Explain;
     public string Actor = "";
     public Dictionary<string, object?>? Paging;
+    // Set by an entity's binary handle: the slot, the direction its bytes
+    // move, and the bytes a read leaves.
+    public Dictionary<string, object?>? Transfer;
+
     // Cancels the request: the transport and every wait end with it.
     public CancellationToken? Signal;
 

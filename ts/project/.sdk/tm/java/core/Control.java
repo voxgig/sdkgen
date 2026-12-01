@@ -16,6 +16,10 @@ public class Control {
 
   public Map<String, Object> paging;
 
+  // Set by an entity's binary handle: the slot, the direction its bytes move
+  // (`read` or `write`), and after a read the bytes themselves.
+  public Map<String, Object> transfer;
+
   // Cancels the request: done, by cancel or completion, cancels the call.
   public java.util.concurrent.Future<?> signal;
 

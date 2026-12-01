@@ -10,6 +10,10 @@ public final class Control {
   public var explain: VMap? = nil
   public var actor: String = ""
   public var paging: VMap? = nil
+  // Set by an entity's binary handle: the slot, the direction its bytes
+  // move, and the bytes a read leaves.
+  public var transfer: VMap? = nil
+
   // Cancels the request: true once cancelled. A Task bridges its own cancel
   // to it with withTaskCancellationHandler.
   public var signal: (() -> Bool)? = nil
