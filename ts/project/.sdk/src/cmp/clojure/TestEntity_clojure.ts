@@ -224,8 +224,12 @@ function fileFlowCheck(entity: any, flow: any, fixture: string): string {
 ${body.map((line) => '               ' + line).join('\n')})`)
   })
 
+  // The fixture is a full project's: an SDK generated on its own has none,
+  // and its runner runs every check.
   return `  (t/run-check rec "gen-file-${entity.name}"
-    (fn [] (let [fixture (core/json-parse (slurp ${ex(fixture)}))
+    (fn [] (if-not (.exists (java.io.File. ${ex(fixture)}))
+           (println "skip: no test data for this entity in this project: ${entity.name}")
+           (let [fixture (core/json-parse (slurp ${ex(fixture)}))
                  sdk (api/test-sdk (vs/jm "entity" (or (vs/getprop fixture "existing") (vs/jm))) nil)
                  idmap {${idmap.join(' ')}}
                  record (vs/jm)
@@ -250,7 +254,7 @@ ${body.map((line) => '               ' + line).join('\n')})`)
                            (vs/jm ${ex(entity.name)} (vs/jm (second (first (filter #(= "id" (first %)) pairs)))
                                                      (vs/jm (if (= "" slot) "$body" slot) (fc/content "bytes" 64 0)))))))]
 ${lines.join('\n')}
-             (println (str "file: ${flow.name} moved " @moved " transfer(s), " @offline " left to a live run")))))
+             (println (str "file: ${flow.name} moved " @moved " transfer(s), " @offline " left to a live run"))))))
 `
 }
 
