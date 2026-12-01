@@ -647,22 +647,30 @@ ${candidateLines}
   }
 
   // Every transfer this SDK can make. The handle is reached through
-  // CodecEntities, which names no slot type in an SDK without one.
+  // CodecEntities, which names no slot type in an SDK without one; an upload
+  // session's append is a raw write on an entity with no handle, and no slot.
   static func binarySlots() -> [CapSlot] {
     let entities = gp(SdkConfig.makeConfig(), "entity").asMap?.entries ?? [:]
+    let plainopts = VMap()
+    plainopts.entries["apikey"] = .string(canaryApikey)
+    let plain = ${Name}SDK(${Name}CleanTest.offline(plainopts))
     var out: [CapSlot] = []
-    for name in entities.keys.sorted() where CodecEntities.entities[name] != nil {
+    for name in entities.keys.sorted() {
+      guard let make = CodecEntities.entities[name] else { continue }
+      let made = make(plain)
       for op in ["load", "update", "patch", "create"] {
         for point in gpath(entities[name] ?? .noval, "op", op, "points").asList?.items ?? [] {
           let part = gp(point, "load" == op ? "response" : "body")
           guard gp(part, "kind").asString == "raw", gp(part, "binary").asBool == true else {
             continue
           }
+          let action = gpath(point, "select", "$action").asString ?? ""
+          if CodecEntities.handle(made, action.isEmpty ? nil : action) == nil { continue }
           let match = VMap()
           for arg in gpath(point, "args", "params").asList?.items ?? [] {
             if let pname = gp(arg, "name").asString { match.entries[pname] = .string("p1") }
           }
-          out.append(CapSlot(entity: name, slot: gpath(point, "select", "$action").asString ?? "",
+          out.append(CapSlot(entity: name, slot: action,
             way: "load" == op ? "read" : "write", match: match, media: gp(part, "media").asString))
         }
       }
@@ -1234,8 +1242,8 @@ ${candidateLines}
       for listed in "write" == slot.way ? [true, false] : [false] {
         for far in ["ok", "denied", "transport"] {
           for (vname, makeCtrl) in ${Name}CleanTest.variants {
-            let key = slot.entity + "/" + slot.slot + "/" + slot.way + "/" +
-              (listed ? "listed" : "unlisted") + "/" + far + "/" + vname
+            let listing = listed ? "listed" : "unlisted"
+            let key = "\\(slot.entity)/\\(slot.slot)/\\(slot.way)/\\(listing)/\\(far)/\\(vname)"
             let sdk = ${Name}CleanTest.capabilitySdk(${Name}CleanTest.capFetch(far, slot, hops), box, listed)
             if let e = ${Name}CleanTest.capTransfer(sdk, slot, makeCtrl(), box) { errors[key] = e }
           }
