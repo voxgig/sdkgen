@@ -291,6 +291,9 @@ typedef struct {
   int64_t last;
   int moved;
   const char* lapsed; // "connect" or "idle" once a limit expired
+  // The call whose signal a blocked transfer read or write listens for.
+  Context* ctx;
+  int aborted;
 } HttpConn;
 
 static int64_t monotonic_ms(void) {
@@ -316,6 +319,19 @@ static void conn_moved(HttpConn* c) {
   c->last = monotonic_ms();
 }
 
+// A transfer waits in slices, so that its call's signal ends a read the
+// network holds.
+#define HTTP_SLICE_MS 50
+
+static int64_t slice(HttpConn* c, int64_t left) {
+  return c->transfer && HTTP_SLICE_MS < left ? HTTP_SLICE_MS : left;
+}
+
+static int stop(HttpConn* c) {
+  if (c->transfer && binary_aborted(c->ctx)) c->aborted = 1;
+  return c->aborted;
+}
+
 // What is left of the deadline, as the socket's bound on one call.
 static void bound(int fd, int opt, int64_t ms) {
   struct timeval tv;
@@ -333,7 +349,11 @@ static long sock_send(void* io, const char* data, size_t len, const char** why) 
       *why = "timed out";
       return -1;
     }
-    bound(c->fd, SO_SNDTIMEO, left);
+    if (stop(c)) {
+      *why = "request aborted";
+      return -1;
+    }
+    bound(c->fd, SO_SNDTIMEO, slice(c, left));
     ssize_t n = send(c->fd, data, len, HTTP_SEND_FLAGS);
     if (0 <= n) return (long)n;
     if (EINTR == errno || (c->transfer && (EAGAIN == errno || EWOULDBLOCK == errno))) continue;
@@ -350,7 +370,11 @@ static long sock_recv(void* io, char* data, size_t len, const char** why) {
       *why = "timed out";
       return -1;
     }
-    bound(c->fd, SO_RCVTIMEO, left);
+    if (stop(c)) {
+      *why = "request aborted";
+      return -1;
+    }
+    bound(c->fd, SO_RCVTIMEO, slice(c, left));
     ssize_t n = recv(c->fd, data, len, 0);
     if (0 <= n) return (long)n;
     if (EINTR == errno || (c->transfer && (EAGAIN == errno || EWOULDBLOCK == errno))) continue;
@@ -359,7 +383,10 @@ static long sock_recv(void* io, char* data, size_t len, const char** why) {
   }
 }
 
+// The idle limit times the network, not the reader: it runs from the
+// start of each read.
 static long conn_recv(HttpConn* c, char* data, size_t len, const char** why) {
+  if (c->transfer && c->moved && NULL == c->lapsed) c->last = monotonic_ms();
   long n = NULL == c->tls ? sock_recv(c, data, len, why) : http_tls_read(c->tls, data, len, why);
   if (0 < n) conn_moved(c);
   return n;
@@ -664,14 +691,16 @@ static const char* read_response(HttpConn* c, HttpResp* r, int head) {
 
   if (head || 204 == r->status || 304 == r->status || r->status < 200) return NULL;
   if (400 <= r->status) r->cap = SIZE_MAX;
-  if (r->defer && 300 > r->status) {
+  // A length the transfer cannot read is undeclared here: the body runs to
+  // the close, and the feature judges the header.
+  if (r->defer) {
     const char* dte = get_str(r->headers, "transfer-encoding");
     const char* dcl = get_str(r->headers, "content-length");
     r->deferred = 1;
     r->from = from;
-    r->stream_mode = NULL != dte && ends_chunked(dte) ? 1 : NULL == dte && NULL != dcl ? 0 : 2;
+    r->stream_mode = NULL != dte && ends_chunked(dte) ? 1 : NULL == dte && NULL != dcl &&
+      0 <= content_length(dcl) ? 0 : 2;
     r->stream_left = 0 == r->stream_mode ? content_length(dcl) : 0;
-    if (0 == r->stream_mode && r->stream_left < 0) return "its content-length is malformed";
     return NULL;
   }
 
@@ -1315,7 +1344,9 @@ static int stream_fill(HttpStream* st, size_t need, const char** why) {
 static voxgig_value* stream_failed(HttpStream* st, const char* why) {
   if (NULL == st->failed) {
     const char* kind = st->c.lapsed;
-    if (NULL != kind) {
+    if (st->c.aborted) {
+      st->failed = cmap(2, "error", v_str("request aborted"), "code", v_str("request_aborted"));
+    } else if (NULL != kind) {
       int64_t ms = 0 == strcmp(kind, "idle") ? st->c.idle_ms : st->c.connect_ms;
       char msg[160];
       snprintf(msg, sizeof(msg), "File transfer %s of %lldms", 0 == strcmp(kind, "connect")
@@ -1472,6 +1503,7 @@ voxgig_value* http_fetch(Context* ctx, const char* url, voxgig_value* fetchdef, 
   c.fd = -1;
   c.tls = NULL;
   c.start = monotonic_ms();
+  c.ctx = ctx;
   TransferView view;
   c.transfer = transfer_view(ctx, fetchdef, &view);
   c.connect_ms = c.transfer ? transfer_limit(ctx, "connect") : 0;
@@ -1511,8 +1543,10 @@ voxgig_value* http_fetch(Context* ctx, const char* url, voxgig_value* fetchdef, 
   HttpResp r;
   memset(&r, 0, sizeof(r));
   r.cap = NULL != ctx && binary_raw_response(ctx->point) ? binary_max_buffer(ctx) : SIZE_MAX;
-  BinaryTransfer* transfer = NULL == ctx ? NULL : ctx->transfer;
-  r.defer = NULL != transfer && NULL != transfer->receive && !ieq(method, "HEAD");
+  // A download is read as it arrives, by the feature or the core read, and
+  // never decoded.
+  r.defer = c.transfer && (0 == strcmp(view.direction, "read") ||
+    (NULL != view.record && NULL != view.record->receive)) && !ieq(method, "HEAD");
   if (NULL == bad) bad = read_response(&c, &r, ieq(method, "HEAD"));
   if (NULL == bad && r.deferred) {
     HttpStream* st = (HttpStream*)calloc(1, sizeof(HttpStream));
@@ -1532,7 +1566,8 @@ voxgig_value* http_fetch(Context* ctx, const char* url, voxgig_value* fetchdef, 
   if (0 <= c.fd) close(c.fd);
   if (NULL == bad) bad = decode_body(&r);
   if (NULL != bad) {
-    *err = NULL != c.lapsed
+    *err = c.aborted ? context_make_error(ctx, "request_aborted", "request aborted")
+      : NULL != c.lapsed
       ? transfer_timeout_error(ctx, c.lapsed, 0 == strcmp(c.lapsed, "idle") ? c.idle_ms : c.connect_ms)
       : transport_error(ctx, url, "the request failed", bad);
     free(r.raw.data);

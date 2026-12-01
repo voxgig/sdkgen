@@ -40,6 +40,9 @@ int main(void) {
 #else
 
 #include <arpa/inet.h>
+#include <math.h>
+#include <pthread.h>
+#include <time.h>
 #include <dirent.h>
 #include <fcntl.h>
 #include <netinet/in.h>
@@ -53,6 +56,7 @@ int main(void) {
 
 #define SIZE 70000
 #define ETAG "\"v1\""
+#define BURST 200000
 
 typedef struct {
   char* data;
@@ -442,7 +446,8 @@ done:;
     adds(&heads, "\r\n");
   }
   char field[160];
-  if (0 != strcmp(FAULT, "nodigest") && 0 != strcmp(FAULT, "sha512")) {
+  if (0 != strcmp(FAULT, "nodigest") && 0 != strcmp(FAULT, "sha512") && 0 != strcmp(FAULT, "cut") &&
+      0 != strcmp(FAULT, "burst")) {
     if (0 == strcmp(FAULT, "corrupt")) digest_field(0, (const uint8_t*)"x", 1, field);
     else digest_field(0, file, SIZE, field);
     adds(&heads, "repr-digest: ");
@@ -492,6 +497,18 @@ done:;
     adds(&res, line);
     add(&res, file + 1000, SIZE - 1000);
     adds(&res, "\r\n0\r\n\r\n");
+  } else if (0 == strcmp(FAULT, "cut")) {
+    snprintf(line, sizeof(line), "HTTP/1.1 200 OK\r\n%scontent-length: 1048576\r\n"
+      "connection: close\r\n\r\n", heads.data);
+    adds(&res, line);
+    static uint8_t part[200000];
+    add(&res, part, sizeof(part));
+  } else if (0 == strcmp(FAULT, "burst")) {
+    snprintf(line, sizeof(line), "HTTP/1.1 200 OK\r\n%scontent-length: %d\r\n"
+      "connection: close\r\n\r\n", heads.data, BURST);
+    adds(&res, line);
+    static uint8_t burst[BURST];
+    add(&res, burst, sizeof(burst));
   } else {
     snprintf(line, sizeof(line), "HTTP/1.1 200 OK\r\n%scontent-length: %d\r\nconnection: close\r\n\r\n",
       heads.data, SIZE);
@@ -767,7 +784,7 @@ static bool r_bytes(const Slot* s) {
   free(want);
   EXPECT(same, "the bytes differ");
   BinaryInfo info;
-  EXPECT(binary_handle_info(&h, &info), "no info");
+  EXPECT(binary_handle_info(&h, &info, NULL), "no info");
   EXPECT(SIZE == info.size, "info size");
   EXPECT(0 == strcmp(info.etag, ETAG), "info etag");
   EXPECT(0 == strcmp(info.name, "take.bin"), "info name");
@@ -799,7 +816,7 @@ static bool r_range(const Slot* s) {
     "no range header");
   start(NULL, NULL);
   BinaryInfo info;
-  EXPECT(binary_handle_info(&h, &info) && info.ranged && 10 == info.start && 14 == info.end &&
+  EXPECT(binary_handle_info(&h, &info, NULL) && info.ranged && 10 == info.start && 14 == info.end &&
     SIZE == info.total, "info range");
   return true;
 }
@@ -885,7 +902,7 @@ static bool r_corrupt(const Slot* s) {
   free(binary_handle_bytes(&h, NULL, NULL, &len, &err));
   EXPECT(NULL == err, NULL == err ? "" : err->msg);
   BinaryInfo info;
-  EXPECT(binary_handle_info(&h, &info) && 0 == strcmp(info.digest, "sha-256") && !info.verified,
+  EXPECT(binary_handle_info(&h, &info, NULL) && 0 == strcmp(info.digest, "sha-256") && !info.verified,
     "an unverified digest was not reported");
   return true;
 }
@@ -898,7 +915,7 @@ static bool r_sha512(const Slot* s) {
   free(binary_handle_bytes(&h, NULL, NULL, &len, &err));
   EXPECT(NULL == err, NULL == err ? "" : err->msg);
   BinaryInfo info;
-  EXPECT(binary_handle_info(&h, &info) && 0 == strcmp(info.digest, "sha-512") &&
+  EXPECT(binary_handle_info(&h, &info, NULL) && 0 == strcmp(info.digest, "sha-512") &&
     info.verified == has("digest"), "the sha-512 digest");
   return true;
 }
@@ -1277,7 +1294,7 @@ static bool w_put(const Slot* s) {
   EXPECT(NULL == err && r == e, NULL == err ? "put did not resolve to the entity" : err->msg);
   EXPECT(same, "the bytes did not arrive");
   BinaryInfo info;
-  EXPECT(binary_handle_info(&h, &info) && 0 == strcmp(info.etag, "\"v2\""), "info etag");
+  EXPECT(binary_handle_info(&h, &info, NULL) && 0 == strcmp(info.etag, "\"v2\""), "info etag");
   return true;
 }
 
@@ -1590,7 +1607,7 @@ static bool s_bytes(const Slot* s) {
   free(got);
   EXPECT(NULL == err && same, NULL == err ? "the bytes differ from the seed" : err->msg);
   BinaryInfo info;
-  EXPECT(binary_handle_info(&h, &info) && SEEDED == info.size && 34 == strlen(info.etag),
+  EXPECT(binary_handle_info(&h, &info, NULL) && SEEDED == info.size && 34 == strlen(info.etag),
     "info size and etag");
   EXPECT(info.verified == has("digest"), "info digest verified");
   return true;
@@ -1609,7 +1626,7 @@ static bool s_untyped(const Slot* s) {
   free(got);
   EXPECT(NULL == err && same, NULL == err ? "the bytes differ from the seed" : err->msg);
   BinaryInfo info;
-  EXPECT(binary_handle_info(&h, &info) && 0 == strcmp(info.type, s->media),
+  EXPECT(binary_handle_info(&h, &info, NULL) && 0 == strcmp(info.type, s->media),
     "answered as another type than the operation declares");
   return true;
 }
@@ -1625,7 +1642,7 @@ static bool s_range(const Slot* s) {
   free(got);
   EXPECT(NULL == err && same, NULL == err ? "the range differs" : err->msg);
   BinaryInfo info;
-  EXPECT(binary_handle_info(&h, &info) && info.ranged && 10 == info.start && 14 == info.end &&
+  EXPECT(binary_handle_info(&h, &info, NULL) && info.ranged && 10 == info.start && 14 == info.end &&
     SEEDED == info.total, "info range");
   got = binary_handle_bytes(&h, cmap(1, "range", cmap(1, "last", v_int(4))), NULL, &len, &err);
   same = seeded(got, len, s, SEEDED - 4, 4);
@@ -1641,7 +1658,7 @@ static bool s_conditional(const Slot* s) {
   size_t len = 0;
   free(binary_handle_bytes(&h, NULL, NULL, &len, &err));
   BinaryInfo info;
-  EXPECT(NULL == err && binary_handle_info(&h, &info), "a first read");
+  EXPECT(NULL == err && binary_handle_info(&h, &info, NULL), "a first read");
   char etag[128];
   snprintf(etag, sizeof(etag), "%s", info.etag);
   uint8_t* got = binary_handle_bytes(&h, cmap(1, "ifMatch", v_str(etag)), NULL, &len, &err);
@@ -1672,7 +1689,7 @@ static bool s_mismatch(const Slot* s) {
     EXPECT_CODE(err, "binary_digest_mismatch");
   } else {
     BinaryInfo info;
-    EXPECT(NULL == err && binary_handle_info(&h, &info) && !info.verified,
+    EXPECT(NULL == err && binary_handle_info(&h, &info, NULL) && !info.verified,
       "without the digest plugin the read succeeds unverified");
   }
   return true;
@@ -1733,7 +1750,7 @@ static bool s_put(const Slot* s) {
   size_t len = 0;
   free(binary_handle_bytes(&h, NULL, NULL, &len, &err));
   BinaryInfo before;
-  EXPECT(NULL == err && binary_handle_info(&h, &before), "a first read");
+  EXPECT(NULL == err && binary_handle_info(&h, &before, NULL), "a first read");
   Bytes c = content_of(s);
   BinarySource src = binary_bytes(c.data, c.len, NULL, s->media);
   binary_handle_put(&h, src, cmap(1, "ifMatch", v_str("\"other\"")), NULL, &err);
@@ -1743,7 +1760,7 @@ static bool s_put(const Slot* s) {
   binary_handle_put(&h, src, cmap(1, "ifMatch", v_str(before.etag)), NULL, &err);
   bool third = NULL == err;
   BinaryInfo after;
-  bool tagged = binary_handle_info(&h, &after) && 34 == strlen(after.etag) &&
+  bool tagged = binary_handle_info(&h, &after, NULL) && 34 == strlen(after.etag) &&
     0 != strcmp(after.etag, before.etag);
   bool back = s_written(&h, &c);
   free(c.data);
@@ -2119,6 +2136,1210 @@ static bool g_past_buffer(const Slot* s) {
   return true;
 }
 
+// ---- the hardening and transport blocks ----------------------------------------
+//
+// Most cases answer through a scripted system.fetch, so each answer is exactly
+// the one the rule is about; the cases that need a socket (a stall, a body cut
+// by the server, a burst the reader takes slowly) use the listener.
+
+static int HARD_RAN = 0;
+static int HARD_FAILED = 0;
+static int WIRE_RAN = 0;
+static int WIRE_FAILED = 0;
+
+static void run_block(int* ran, int* failed, const char* block, const char* name,
+                      bool (*fn)(void)) {
+  (*ran)++;
+  WHY = NULL;
+  if (!fn()) {
+    (*failed)++;
+    fprintf(stderr, "binary: %s FAIL %s: %s\n", block, name, NULL == WHY ? "" : WHY);
+  }
+}
+
+static void hard(const char* name, bool (*fn)(void)) {
+  run_block(&HARD_RAN, &HARD_FAILED, "hardening", name, fn);
+}
+
+static void wire(const char* name, bool (*fn)(void)) {
+  run_block(&WIRE_RAN, &WIRE_FAILED, "transport", name, fn);
+}
+
+// A scripted body: chunks of `step` bytes, a failure once `fail_at` bytes are
+// out, and a record of how far it was pulled and whether it was let go.
+typedef struct {
+  uint8_t* data;
+  size_t len;
+  size_t at;
+  size_t step;
+  size_t fail_at;
+  int pulls;
+  bool cancelled;
+} ScriptBody;
+
+static ScriptBody* LAST_BODY = NULL;
+static size_t BODY_FAIL_AT = SIZE_MAX;
+static size_t BODY_STEP = 8192;
+
+static voxgig_value* script_next(void* ud, voxgig_value* arg) {
+  ScriptBody* b = (ScriptBody*)ud;
+  if (v_str_eq(arg, "cancel")) {
+    b->cancelled = true;
+    return voxgig_new_undef();
+  }
+  b->pulls++;
+  if (b->fail_at <= b->at) return cmap(1, "error", v_str("ECONNRESET socket hang up"));
+  if (b->len <= b->at) return voxgig_new_undef();
+  size_t n = b->len - b->at < b->step ? b->len - b->at : b->step;
+  if (b->fail_at < b->at + n) n = b->fail_at - b->at;
+  voxgig_value* out = voxgig_new_string_n((const char*)b->data + b->at, n);
+  b->at += n;
+  return out;
+}
+
+static voxgig_value* answer(int status, voxgig_value* headers, const void* data, size_t len) {
+  ScriptBody* b = (ScriptBody*)calloc(1, sizeof(ScriptBody));
+  b->data = (uint8_t*)malloc(len + 1);
+  if (0 < len) memcpy(b->data, data, len);
+  b->len = len;
+  b->step = BODY_STEP;
+  b->fail_at = BODY_FAIL_AT;
+  LAST_BODY = b;
+  char text[32];
+  snprintf(text, sizeof(text), "%d", status);
+  return cmap(5, "status", v_num(status), "statusText", v_str(text), "headers", headers,
+    "json", json_thunk(voxgig_new_undef()), "stream", vfn(script_next, b));
+}
+
+// What the scripted fetch was asked, call by call.
+static int CALLS = 0;
+static char CALL_URL[16][512];
+static voxgig_value* CALL_DEF[16];
+static voxgig_value* (*SCRIPT)(int call, const char* url, voxgig_value* def) = NULL;
+
+static voxgig_value* script_fetch(void* ud, voxgig_value* args) {
+  (void)ud;
+  const char* url = voxgig_as_string(voxgig_as_list(args)->items[0]);
+  voxgig_value* def = voxgig_as_list(args)->items[1];
+  int call = CALLS++;
+  if (call < 16) {
+    snprintf(CALL_URL[call], sizeof(CALL_URL[call]), "%s", url);
+    CALL_DEF[call] = def;
+  }
+  return SCRIPT(call, url, def);
+}
+
+static ProjectNameSDK* scripted(voxgig_value* (*fn)(int, const char*, voxgig_value*),
+                                voxgig_value* binary, voxgig_value* sdkopts) {
+  SCRIPT = fn;
+  CALLS = 0;
+  LAST_BODY = NULL;
+  voxgig_value* opts = cmap(1, "active", v_bool(true));
+  if (voxgig_is_map(binary)) {
+    voxgig_map* m = voxgig_as_map(binary);
+    for (size_t i = 0; i < m->len; i++) setp(opts, m->entries[i].key, m->entries[i].value);
+  }
+  voxgig_value* all = cmap(3, "base", v_str("http://api.test"),
+    "system", cmap(1, "fetch", vfn(script_fetch, NULL)), "feature", cmap(1, "binary", opts));
+  if (voxgig_is_map(sdkopts)) {
+    voxgig_map* m = voxgig_as_map(sdkopts);
+    for (size_t i = 0; i < m->len; i++) setp(all, m->entries[i].key, m->entries[i].value);
+  }
+  return projectname_sdk_new(all, NULL);
+}
+
+static const Slot* READ0 = NULL;
+static const Slot* WRITE0 = NULL;
+static const Slot* PART0 = NULL;
+
+static voxgig_value* file_headers(int64_t length) {
+  voxgig_value* h = cmap(1, "content-type", v_str(READ0->media));
+  if (0 <= length) {
+    char text[32];
+    snprintf(text, sizeof(text), "%lld", (long long)length);
+    setp(h, "content-length", v_str(text));
+  }
+  return h;
+}
+
+static uint8_t CONTENT[256];
+
+static voxgig_value* plain_file(int call, const char* url, voxgig_value* def) {
+  (void)call; (void)url; (void)def;
+  return answer(200, file_headers(sizeof(CONTENT)), CONTENT, sizeof(CONTENT));
+}
+
+static BinaryHandle read_handle(ProjectNameSDK* sdk) {
+  return handle(sdk, READ0, NULL);
+}
+
+static bool bytes_fail(ProjectNameSDK* sdk, voxgig_value* opts, const char* code,
+                       const char* says) {
+  BinaryHandle h = read_handle(sdk);
+  PNError* err = NULL;
+  size_t len = 0;
+  free(binary_handle_bytes(&h, opts, NULL, &len, &err));
+  if (!code_is(err, code)) return false;
+  if (NULL != says && NULL == strstr(err->msg, says)) {
+    snprintf(WHYBUF, sizeof(WHYBUF), "the message: %s", err->msg);
+    return false;
+  }
+  return true;
+}
+
+#define EXPECT_FAIL(sdk, opts, code, says) do { if (!bytes_fail((sdk), (opts), (code), (says))) { \
+  WHY = WHYBUF; return false; } } while (0)
+
+// ---- H1 --------------------------------------------------------------------------
+
+static int STATUS = 200;
+
+static voxgig_value* status_only(int call, const char* url, voxgig_value* def) {
+  (void)url; (void)def;
+  voxgig_value* h = file_headers(-1);
+  if (302 == STATUS) {
+    char loc[64];
+    snprintf(loc, sizeof(loc), "/loop%d", call);
+    setp(h, "location", v_str(loc));
+  }
+  return answer(STATUS, h, "", 0);
+}
+
+static bool h1_statuses(void) {
+  int statuses[] = { 204, 300, 302 };
+  for (size_t i = 0; i < 3; i++) {
+    STATUS = statuses[i];
+    ProjectNameSDK* sdk = scripted(status_only, NULL, NULL);
+    BinaryHandle h = read_handle(sdk);
+    PNError* err = NULL;
+    size_t len = 0;
+    free(binary_handle_bytes(&h, NULL, NULL, &len, &err));
+    EXPECT_CODE(err, "request_status");
+    EXPECT(statuses[i] == err->status, "the status on the error");
+    EXPECT(302 != statuses[i] || 6 == CALLS, "a redirect is followed to its limit, then refused");
+  }
+  return true;
+}
+
+static bool h1_save_304(void) {
+  STATUS = 304;
+  ProjectNameSDK* sdk = scripted(status_only, NULL, NULL);
+  char* dir = tmpdir();
+  char file[512];
+  snprintf(file, sizeof(file), "%s/kept.bin", dir);
+  write_file(file, "mine", 4);
+  BinaryHandle h = read_handle(sdk);
+  PNError* err = NULL;
+  binary_handle_save(&h, file, cmap(2, "overwrite", v_bool(true), "ifNoneMatch", v_str(ETAG)),
+    NULL, &err);
+  bool kept = file_is(file, "mine", 4) && 1 == entries(dir, NULL, 0);
+  rmtree(dir);
+  EXPECT_CODE(err, "request_status");
+  EXPECT(304 == err->status, "the status on the error");
+  EXPECT(kept, "the file was changed, or a partial was left");
+  return true;
+}
+
+// ---- H2, H28 -----------------------------------------------------------------------
+
+static const char* RANGE_ANSWER = "";
+
+static voxgig_value* ranged_file(int call, const char* url, voxgig_value* def) {
+  (void)call; (void)url; (void)def;
+  voxgig_value* h = file_headers(-1);
+  setp(h, "content-range", v_str(RANGE_ANSWER));
+  long first = 0, lastbyte = 9;
+  sscanf(RANGE_ANSWER, "bytes %ld-%ld", &first, &lastbyte);
+  size_t n = 0 <= first && first <= lastbyte && lastbyte - first < 200 ? (size_t)(lastbyte - first + 1) : 10;
+  return answer(206, h, CONTENT, n);
+}
+
+static bool range_case(voxgig_value* range, const char* header, bool taken) {
+  RANGE_ANSWER = header;
+  ProjectNameSDK* sdk = scripted(ranged_file, NULL, NULL);
+  BinaryHandle h = read_handle(sdk);
+  PNError* err = NULL;
+  size_t len = 0;
+  free(binary_handle_bytes(&h, NULL == range ? NULL : cmap(1, "range", range), NULL, &len, &err));
+  if (taken ? NULL != err : !code_is(err, "binary_truncated")) {
+    snprintf(WHYBUF, sizeof(WHYBUF), "%s was %s", header, taken ? "refused" : "taken");
+    return false;
+  }
+  return true;
+}
+
+static voxgig_value* span(int start, int length) {
+  return cmap(2, "start", v_num(start), "length", v_num(length));
+}
+
+static voxgig_value* last(int n) {
+  return cmap(1, "last", v_num(n));
+}
+
+static bool h2_content_range(void) {
+  const char* refused[] = { "bytes 5-2/*", "bytes 0-9/5", "bytes 0-9/9", "bytes +0-9/10",
+    "bytes 0x0-9/10", "bytes 0-9/99999999999999999999", "bytes 0-9", "Bytes 0-9/10",
+    "bytes  0-9/10", NULL };
+  for (size_t i = 0; NULL != refused[i]; i++) {
+    if (!range_case(span(0, 10), refused[i], false)) {
+      WHY = WHYBUF;
+      return false;
+    }
+  }
+  struct { voxgig_value* range; const char* header; bool taken; } rows[] = {
+    { span(0, 10), "bytes 0-9/*", true }, { span(5, 10), "bytes 5-7/8", true },
+    { span(5, 10), "bytes 5-7/*", false }, { last(4), "bytes 6-9/10", true },
+    { last(10), "bytes 0-9/*", false }, { last(3), "bytes 6-9/10", false },
+    { NULL, "bytes 0-9/10", false },
+  };
+  for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+    if (!range_case(rows[i].range, rows[i].header, rows[i].taken)) {
+      WHY = WHYBUF;
+      return false;
+    }
+  }
+  return true;
+}
+
+static bool h28_suffix(void) {
+  struct { voxgig_value* range; const char* header; bool taken; } rows[] = {
+    { last(100), "bytes 900-999/1000", true }, { last(100), "bytes 998-999/1000", false },
+    { last(100), "bytes 0-69/70", true },
+  };
+  for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+    if (!range_case(rows[i].range, rows[i].header, rows[i].taken)) {
+      WHY = WHYBUF;
+      return false;
+    }
+  }
+  return true;
+}
+
+// ---- H3, H4, H5, H6 ------------------------------------------------------------------
+
+static const char* LENGTH_HEADER = "";
+
+static voxgig_value* stated_length(int call, const char* url, voxgig_value* def) {
+  (void)call; (void)url; (void)def;
+  voxgig_value* h = file_headers(-1);
+  setp(h, "content-length", v_str(LENGTH_HEADER));
+  return answer(200, h, CONTENT, sizeof(CONTENT));
+}
+
+static bool h3_length(void) {
+  LENGTH_HEADER = "0x100";
+  ProjectNameSDK* sdk = scripted(stated_length, NULL, NULL);
+  BinaryHandle h = read_handle(sdk);
+  PNError* err = NULL;
+  size_t len = 0;
+  uint8_t* got = binary_handle_bytes(&h, NULL, NULL, &len, &err);
+  bool whole = NULL == err && sizeof(CONTENT) == len && 0 == memcmp(got, CONTENT, len);
+  free(got);
+  EXPECT(whole, NULL == err ? "a length not all digits was read as one" : err->msg);
+  LENGTH_HEADER = "99999999999999999999";
+  EXPECT_FAIL(scripted(stated_length, NULL, NULL), NULL, "binary_too_large",
+    "does not fit a safe integer");
+  return true;
+}
+
+static voxgig_value* short_file(int call, const char* url, voxgig_value* def) {
+  (void)call; (void)url; (void)def;
+  return answer(200, file_headers(sizeof(CONTENT)), CONTENT, 100);
+}
+
+static bool h4_short(void) {
+  EXPECT_FAIL(scripted(short_file, NULL, NULL), NULL, "binary_truncated", "100 of the 256 bytes");
+  BODY_FAIL_AT = 40;
+  ProjectNameSDK* sdk = scripted(plain_file, NULL, NULL);
+  BinaryHandle h = read_handle(sdk);
+  PNError* err = NULL;
+  size_t len = 0;
+  free(binary_handle_bytes(&h, NULL, NULL, &len, &err));
+  BODY_FAIL_AT = SIZE_MAX;
+  EXPECT_CODE(err, "binary_truncated");
+  EXPECT(NULL != strstr(err->msg, "The transfer stopped after 40 of 256 bytes."), err->msg);
+  EXPECT(NULL == strstr(err->msg, "ECONNRESET"), "the platform's text is in the message");
+  EXPECT(NULL != err->cause, "the platform's failure is not kept as the cause");
+  return true;
+}
+
+static bool h5_numeric(void) {
+  double values[] = { -1, 1.5, NAN, INFINITY };
+  for (size_t i = 0; i < 4; i++) {
+    ProjectNameSDK* sdk = scripted(plain_file, cmap(1, "maxBytes", v_num(values[i])), NULL);
+    BinaryHandle h = read_handle(sdk);
+    PNError* err = NULL;
+    size_t n = 0;
+    free(binary_handle_bytes(&h, NULL, NULL, &n, &err));
+    EXPECT(NULL == err && sizeof(CONTENT) == n, "a maxBytes out of range was taken");
+  }
+  ProjectNameSDK* sdk = scripted(plain_file, NULL, NULL);
+  EXPECT_FAIL(sdk, cmap(1, "range", cmap(2, "start", v_num(9007199254740991.0), "length",
+    v_num(2))), "binary_range_invalid", NULL);
+  EXPECT(0 == CALLS, "an invalid range was sent");
+  return true;
+}
+
+static const char* DIGEST_HEADER = "";
+
+static voxgig_value* digested_file(int call, const char* url, voxgig_value* def) {
+  (void)call; (void)url; (void)def;
+  voxgig_value* h = file_headers(sizeof(CONTENT));
+  setp(h, "repr-digest", v_str(DIGEST_HEADER));
+  return answer(200, h, CONTENT, sizeof(CONTENT));
+}
+
+static bool h6_digest(void) {
+  DIGEST_HEADER = "sha-256=:not base64!:";
+  EXPECT_FAIL(scripted(digested_file, NULL, NULL), NULL, "binary_digest_mismatch",
+    "The server's sha-256 digest is not a base64 value.");
+  char right[160];
+  digest_field(0, CONTENT, sizeof(CONTENT), right);
+  char two[400];
+  snprintf(two, sizeof(two), "sha-256=:AAAA:, %s", right);
+  DIGEST_HEADER = two;
+  ProjectNameSDK* sdk = scripted(digested_file, NULL, NULL);
+  BinaryHandle h = read_handle(sdk);
+  PNError* err = NULL;
+  size_t len = 0;
+  free(binary_handle_bytes(&h, NULL, NULL, &len, &err));
+  BinaryInfo info;
+  EXPECT(NULL == err && binary_handle_info(&h, &info, NULL), NULL == err ? "no info" : err->msg);
+  EXPECT(info.verified == has("digest"), "the last of two digests is not the one that counts");
+  return true;
+}
+
+// ---- H7, H13, H16, H42, H19 -------------------------------------------------------------
+
+static voxgig_value* error_answer(int call, const char* url, voxgig_value* def) {
+  (void)call; (void)url; (void)def;
+  static uint8_t big[262144];
+  memset(big, 'e', sizeof(big));
+  return answer(500, cmap(1, "content-type", v_str("text/plain")), big, sizeof(big));
+}
+
+static bool h7_error_body(void) {
+  ProjectNameSDK* sdk = scripted(error_answer, NULL, NULL);
+  BinaryHandle h = read_handle(sdk);
+  PNError* err = NULL;
+  size_t len = 0;
+  free(binary_handle_bytes(&h, NULL, NULL, &len, &err));
+  EXPECT_CODE(err, "request_status");
+  EXPECT(NULL != LAST_BODY && LAST_BODY->cancelled, "the rest of the error body was not let go");
+  EXPECT(LAST_BODY->at <= 65536 + BODY_STEP, "the error body was read past its bound");
+  return true;
+}
+
+#define CANARY "H13-CANARY-zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+
+static voxgig_value* canary_file(int call, const char* url, voxgig_value* def) {
+  (void)call; (void)url; (void)def;
+  return answer(200, file_headers(strlen(CANARY)), CANARY, strlen(CANARY));
+}
+
+static bool h13_explain(void) {
+  for (int raw = 0; raw < 2; raw++) {
+    voxgig_value* opts = raw ? cmap(1, "clean", cmap(1, "active", v_bool(false))) : NULL;
+    ProjectNameSDK* sdk = scripted(canary_file, NULL, opts);
+    BinaryHandle h = read_handle(sdk);
+    voxgig_value* explain = v_map();
+    PNError* err = NULL;
+    size_t len = 0;
+    free(binary_handle_bytes(&h, NULL, cmap(1, "explain", explain), &len, &err));
+    char* shown = voxgig_jsonify(explain, NULL);
+    voxgig_value* def = getp(explain, "fetchdef");
+    bool clean = (raw || NULL == strstr(shown, CANARY)) && voxgig_is_map(def) &&
+      !voxgig_is_func(getp(def, "transfer")) && !voxgig_is_func(getp(def, "reopen"));
+    free(shown);
+    EXPECT(NULL == err && len == strlen(CANARY), NULL == err ? "the bytes" : err->msg);
+    EXPECT(0 < voxgig_size(explain), "nothing was explained");
+    EXPECT(clean, "the explain record holds the transfer record");
+  }
+  return true;
+}
+
+static voxgig_value* typed_wrong(int call, const char* url, voxgig_value* def) {
+  (void)call; (void)url; (void)def;
+  return answer(200, cmap(1, "content-type", v_str("text/html")), CONTENT, sizeof(CONTENT));
+}
+
+static bool h16_released(void) {
+  EXPECT_FAIL(scripted(typed_wrong, NULL, NULL), NULL, "binary_type_unexpected", NULL);
+  EXPECT(NULL != LAST_BODY && LAST_BODY->cancelled, "a refused download kept its body");
+  if (has("stream")) {
+    ProjectNameSDK* sdk = scripted(plain_file, NULL, NULL);
+    BinaryHandle h = read_handle(sdk);
+    PNError* err = NULL;
+    BinaryReadStream* rs = binary_handle_stream(&h, NULL, NULL, &err);
+    uint8_t buf[16];
+    if (NULL != rs) binary_read_stream_read(rs, buf, sizeof(buf), &err);
+    binary_read_stream_free(rs);
+    EXPECT(NULL == err && LAST_BODY->cancelled, "an abandoned stream kept its body");
+  }
+  return true;
+}
+
+static bool h42_unread(void) {
+  for (int twice = 0; twice < 2; twice++) {
+    ProjectNameSDK* sdk = scripted(plain_file, NULL, NULL);
+    BinaryHandle h = read_handle(sdk);
+    PNError* err = NULL;
+    BinaryReadStream* rs = binary_handle_stream(&h, NULL, NULL, &err);
+    EXPECT(NULL != rs, NULL == err ? "no stream" : err->msg);
+    binary_read_stream_cancel(rs);
+    if (twice) binary_read_stream_cancel(rs);
+    EXPECT(LAST_BODY->cancelled && 0 == LAST_BODY->pulls, "an unread stream kept its body");
+    binary_read_stream_free(rs);
+  }
+  return true;
+}
+
+static bool h19_slow_reader(void) {
+  BODY_STEP = 16;
+  ProjectNameSDK* sdk = scripted(plain_file, NULL, NULL);
+  BinaryHandle h = read_handle(sdk);
+  PNError* err = NULL;
+  BinaryReadStream* rs = binary_handle_stream(&h, NULL, NULL, &err);
+  BODY_STEP = 8192;
+  EXPECT(NULL != rs, NULL == err ? "no stream" : err->msg);
+  uint8_t buf[16];
+  bool held = true;
+  for (int i = 0; i < 4 && held; i++) {
+    binary_read_stream_read(rs, buf, sizeof(buf), &err);
+    held = LAST_BODY->pulls <= i + 2;
+  }
+  binary_read_stream_free(rs);
+  EXPECT(held, "the download ran ahead of its reader");
+  return true;
+}
+
+// ---- H20, H21, H34 ------------------------------------------------------------------------
+
+static voxgig_value* followed_itself(int call, const char* url, voxgig_value* def) {
+  (void)url; (void)def;
+  voxgig_value* res = answer(200, file_headers(sizeof(CONTENT)), CONTENT, sizeof(CONTENT));
+  if (0 == call % 2) setp(res, "redirected", v_bool(true));
+  else setp(res, "url", v_str("http://elsewhere.test/file"));
+  return res;
+}
+
+static bool h20_supplied(void) {
+  for (int i = 0; i < 2; i++) {
+    ProjectNameSDK* sdk = scripted(followed_itself, NULL, NULL);
+    CALLS = i;
+    BinaryHandle h = read_handle(sdk);
+    PNError* err = NULL;
+    size_t len = 0;
+    free(binary_handle_bytes(&h, NULL, NULL, &len, &err));
+    EXPECT_CODE(err, "binary_redirect_refused");
+    EXPECT(NULL != strstr(err->msg, "the transport followed a redirect itself"), err->msg);
+    EXPECT(v_str_eq(getp(CALL_DEF[i], "redirect"), "manual"), "the fetch was not asked not to follow");
+  }
+  return true;
+}
+
+static int MOVED = 302;
+static const char* MOVED_TO = "/moved";
+
+static voxgig_value* moved_once(int call, const char* url, voxgig_value* def) {
+  (void)url; (void)def;
+  if (0 == call) {
+    voxgig_value* h = cmap(1, "content-type", v_str("application/json"));
+    if (NULL != MOVED_TO) setp(h, "location", v_str(MOVED_TO));
+    return answer(MOVED, h, "", 0);
+  }
+  return answer(200, cmap(1, "content-type", v_str("application/json")), "{\"id\":\"p1\"}", 11);
+}
+
+static char* drain_body(voxgig_value* def) {
+  voxgig_value* body = getp(def, "body");
+  if (voxgig_is_string(body)) return strdup(voxgig_as_string(body));
+  char* out = (char*)calloc(1, 1);
+  size_t n = 0;
+  for (int i = 0; voxgig_is_func(body) && i < 100000; i++) {
+    voxgig_value* chunk = call_vfn(body, voxgig_new_undef());
+    if (!voxgig_is_string(chunk) || 0 == voxgig_string_len(chunk)) break;
+    out = (char*)realloc(out, n + voxgig_string_len(chunk) + 1);
+    memcpy(out + n, voxgig_as_string(chunk), voxgig_string_len(chunk));
+    n += voxgig_string_len(chunk);
+    out[n] = '\0';
+  }
+  return out;
+}
+
+static bool part_create(PNError** err) {
+  ProjectNameSDK* sdk = scripted(moved_once, NULL, NULL);
+  Entity* e = sdk_entity(sdk, PART0->entity, NULL);
+  voxgig_value* data = params(PART0->point);
+  if ('\0' != PART0->slot[0]) setp(data, "$action", v_str(PART0->slot));
+  BinaryField src = { PART0->field, binary_bytes("PART-FILE", 9, "part.bin", NULL) };
+  *err = NULL;
+  entity_create_with(e, data, &src, 1, NULL, err);
+  return true;
+}
+
+static bool h21_multipart_302(void) {
+  if (NULL == PART0) return true;
+  PNError* err = NULL;
+  MOVED = 302;
+  MOVED_TO = "/moved";
+  part_create(&err);
+  EXPECT_CODE(err, "binary_redirect_refused");
+  EXPECT(NULL != strstr(err->msg, "it would send the request again without its file"), err->msg);
+  EXPECT(1 == CALLS, "the request was sent again");
+  MOVED = 303;
+  part_create(&err);
+  EXPECT(NULL == err && 2 == CALLS, NULL == err ? "a 303 was not followed" : err->msg);
+  return true;
+}
+
+static bool h34_case(bool multipart) {
+  const char* tos[] = { "/moved", "/moved", "https://elsewhere.test/moved", NULL };
+  int statuses[] = { 307, 308, 307, 308 };
+  for (size_t i = 0; i < 4; i++) {
+    MOVED = statuses[i];
+    MOVED_TO = tos[i];
+    PNError* err = NULL;
+    if (multipart) {
+      part_create(&err);
+    } else {
+      ProjectNameSDK* sdk = scripted(moved_once, NULL, NULL);
+      Entity* e = sdk_entity(sdk, WRITE0->entity, NULL);
+      voxgig_value* data = params(WRITE0->point);
+      if ('\0' != WRITE0->slot[0]) setp(data, "$action", v_str(WRITE0->slot));
+      BinaryField src = { "$body", binary_bytes("RAW-FILE", 8, NULL, WRITE0->media) };
+      if (0 == strcmp(WRITE0->op, "update")) entity_update_with(e, data, &src, 1, NULL, &err);
+      else if (0 == strcmp(WRITE0->op, "patch")) entity_patch_with(e, data, &src, 1, NULL, &err);
+      else entity_create_with(e, data, &src, 1, NULL, &err);
+    }
+    if (i < 2) {
+      EXPECT(NULL == err && 2 == CALLS, NULL == err ? "a same-origin 307 or 308 was not followed"
+        : err->msg);
+      char* first = drain_body(CALL_DEF[0]);
+      char* again = drain_body(CALL_DEF[1]);
+      bool same = 0 < strlen(again) && NULL != strstr(again, multipart ? "PART-FILE" : "RAW-FILE");
+      free(first);
+      free(again);
+      EXPECT(same, "the body was not sent again whole");
+    } else {
+      EXPECT_CODE(err, "binary_redirect_refused");
+      EXPECT(1 == CALLS, "a refused redirect was followed");
+    }
+  }
+  return true;
+}
+
+static bool h34_multipart(void) {
+  return NULL == PART0 || h34_case(true);
+}
+
+static bool h34_raw(void) {
+  return NULL == WRITE0 || h34_case(false);
+}
+
+// ---- H22, B10, H29, A11, A6 ------------------------------------------------------------
+
+static BinaryHandle* PROGRESS_HANDLE = NULL;
+static bool SAW_INFO = false;
+
+// A callback fails by answering an error map: the SDK drops what it answers.
+static voxgig_value* reporting_progress(void* ud, voxgig_value* p) {
+  (void)ud;
+  PROGRESS_CALLS++;
+  BinaryInfo info;
+  if (NULL != PROGRESS_HANDLE && to_int(getp(p, "count")) == to_int(getp(p, "total")) &&
+      binary_handle_info(PROGRESS_HANDLE, &info, NULL)) {
+    SAW_INFO = true;
+  }
+  return cmap(1, "error", v_str("CALLER-CALLBACK"));
+}
+
+static bool h22_read(void) {
+  ProjectNameSDK* sdk = scripted(plain_file, NULL, NULL);
+  BinaryHandle h = read_handle(sdk);
+  PROGRESS_HANDLE = &h;
+  SAW_INFO = false;
+  PROGRESS_CALLS = 0;
+  PNError* err = NULL;
+  size_t len = 0;
+  uint8_t* got = binary_handle_bytes(&h, NULL, cmap(1, "progress", vfn(reporting_progress, NULL)),
+    &len, &err);
+  free(got);
+  PROGRESS_HANDLE = NULL;
+  EXPECT(NULL == err && sizeof(CONTENT) == len, NULL == err ? "the bytes" : err->msg);
+  EXPECT(0 < PROGRESS_CALLS && 1 == CALLS, "the callback changed the transfer");
+  EXPECT(SAW_INFO, "the last report came before the record");
+  return true;
+}
+
+static voxgig_value* stored(int call, const char* url, voxgig_value* def) {
+  (void)call; (void)url;
+  free(drain_body(def));
+  return answer(200, cmap(2, "content-type", v_str("application/json"), "etag", v_str("\"v2\"")),
+    "{\"id\":\"p1\"}", 11);
+}
+
+static bool h22_put(void) {
+  ProjectNameSDK* sdk = scripted(stored, NULL, NULL);
+  Entity* e = NULL;
+  BinaryHandle h = handle(sdk, WRITE0, &e);
+  PNError* err = NULL;
+  Entity* got = binary_handle_put(&h, binary_bytes(CONTENT, sizeof(CONTENT), NULL, WRITE0->media),
+    NULL, cmap(1, "progress", vfn(reporting_progress, NULL)), &err);
+  BinaryInfo info;
+  EXPECT(NULL == err && got == e, NULL == err ? "put() did not resolve to the entity" : err->msg);
+  EXPECT(binary_handle_info(&h, &info, NULL) && sizeof(CONTENT) == (size_t)info.size,
+    "info() does not have the bytes sent");
+  return true;
+}
+
+static const char* CODING = "";
+
+static voxgig_value* coded_file(int call, const char* url, voxgig_value* def) {
+  (void)call; (void)url; (void)def;
+  static const uint8_t gz[] = { 0x1f, 0x8b, 0x08, 0x00, 'z', 'z' };
+  char coded[160];
+  const uint8_t* over = '\0' == CODING[0] || NULL == strstr(CODING, "gzip") ? CONTENT : gz;
+  size_t n = over == gz ? sizeof(gz) : sizeof(CONTENT);
+  digest_field(0, over, n, coded);
+  voxgig_value* h = cmap(3, "content-type", v_str(READ0->media), "content-encoding", v_str(CODING),
+    "repr-digest", v_str(coded));
+  if (over == gz) setp(h, "content-digest", v_str(coded));
+  return answer(200, h, CONTENT, sizeof(CONTENT));
+}
+
+static bool h29_coded(void) {
+  CODING = "gzip";
+  ProjectNameSDK* sdk = scripted(coded_file, cmap(1, "identity", v_bool(false)), NULL);
+  BinaryHandle h = read_handle(sdk);
+  PNError* err = NULL;
+  size_t len = 0;
+  free(binary_handle_bytes(&h, NULL, NULL, &len, &err));
+  BinaryInfo info;
+  EXPECT(NULL == err && binary_handle_info(&h, &info, NULL), NULL == err ? "no info" : err->msg);
+  EXPECT(0 == strcmp(info.digest, "sha-256") && !info.verified &&
+    0 == strcmp(info.digest_reason, "coded"), "a coded answer's digest");
+  EXPECT_FAIL(scripted(coded_file, cmap(2, "identity", v_bool(false), "requireDigest",
+    v_bool(true)), NULL), NULL, "binary_digest_required", "coded file");
+  const char* identities[] = { "identity, identity", " IDENTITY ,identity" };
+  for (size_t i = 0; i < 2; i++) {
+    CODING = identities[i];
+    sdk = scripted(coded_file, NULL, NULL);
+    h = read_handle(sdk);
+    err = NULL;
+    free(binary_handle_bytes(&h, NULL, NULL, &len, &err));
+    EXPECT(NULL == err && binary_handle_info(&h, &info, NULL), NULL == err ? "identity refused" : err->msg);
+    EXPECT(info.verified == has("digest"), "identity listed twice is not identity");
+  }
+  CODING = "";
+  return true;
+}
+
+static bool a11_unknown_slot(void) {
+  ProjectNameSDK* sdk = scripted(plain_file, NULL, NULL);
+  Entity* e = sdk_entity(sdk, READ0->entity, NULL);
+  const char* names[] = { "toString", "__proto__", "constructor" };
+  for (size_t i = 0; i < 3; i++) {
+    BinaryHandle h = entity_binary(e, names[i]);
+    BinaryInfo info;
+    PNError* err = NULL;
+    EXPECT(!binary_handle_info(&h, &info, &err), "an unknown slot has info");
+    EXPECT_CODE(err, "binary_slot_unknown");
+  }
+  return true;
+}
+
+static bool a6_prefix(void) {
+  if (!has("stream")) return true;
+  ProjectNameSDK* sdk = scripted(short_file, NULL, NULL);
+  BinaryHandle h = read_handle(sdk);
+  PNError* err = NULL;
+  BinaryReadStream* rs = binary_handle_stream(&h, NULL, NULL, &err);
+  EXPECT(NULL != rs, NULL == err ? "no stream" : err->msg);
+  uint8_t buf[512];
+  while (NULL == err && 0 < binary_read_stream_read(rs, buf, sizeof(buf), &err)) {}
+  binary_read_stream_free(rs);
+  EXPECT_CODE(err, "binary_truncated");
+  const char* prefix = "ProjectNameSDK: load: ";
+  EXPECT(0 == strncmp(err->msg, prefix, strlen(prefix)) &&
+    NULL == strstr(err->msg + strlen(prefix), "ProjectNameSDK"), err->msg);
+  return true;
+}
+
+static Feature* feature_named(ProjectNameSDK* sdk, const char* name) {
+  for (size_t i = 0; i < sdk->features_len; i++) {
+    if (0 == strcmp(sdk->features[i]->vt->name(sdk->features[i]), name)) return sdk->features[i];
+  }
+  return NULL;
+}
+
+static voxgig_value* AUDITED = NULL;
+
+static voxgig_value* audited(void* ud, voxgig_value* record) {
+  (void)ud;
+  AUDITED = record;
+  return voxgig_new_undef();
+}
+
+static bool a6_record(void) {
+  voxgig_value* features = getp(make_config(), "feature");
+  if (!has("stream") || !voxgig_is_map(getp(features, "metrics")) ||
+      !voxgig_is_map(getp(features, "audit"))) {
+    printf("binary: A6's record case skipped, this SDK has no metrics, audit or stream plugin\n");
+    return true;
+  }
+  ProjectNameSDK* sdk = scripted(plain_file, NULL, cmap(1, "feature", cmap(3,
+    "binary", cmap(1, "active", v_bool(true)), "metrics", cmap(1, "active", v_bool(true)),
+    "audit", cmap(2, "active", v_bool(true), "sink", vfn(audited, NULL)))));
+  BinaryHandle h = read_handle(sdk);
+  PNError* err = NULL;
+  BinaryReadStream* rs = binary_handle_stream(&h, NULL, NULL, &err);
+  uint8_t buf[512];
+  while (NULL != rs && NULL == err && 0 < binary_read_stream_read(rs, buf, sizeof(buf), &err)) {}
+  binary_read_stream_free(rs);
+  voxgig_value* metrics = feature_track(feature_named(sdk, "metrics"));
+  voxgig_value* entry = AUDITED;
+  EXPECT(NULL == err && v_is_noval(getp(getp(metrics, "total"), "bytes")),
+    "a stream() counted bytes in metrics");
+  EXPECT(NULL != entry && v_eq(getp(entry, "streamed"), v_bool(true)) &&
+    v_is_noval(getp(entry, "bytes")), "a stream()'s audit entry");
+  size_t len = 0;
+  free(binary_handle_bytes(&h, NULL, NULL, &len, &err));
+  metrics = feature_track(feature_named(sdk, "metrics"));
+  EXPECT(sizeof(CONTENT) == (size_t)to_int(getp(getp(getp(metrics, "total"), "bytes"), "read")),
+    "bytes() was not counted");
+  return true;
+}
+
+// ---- the file system: H8 to H12, H14, H22, H27, H37, H15 --------------------------------
+
+static bool no_path(PNError* err, const char* dir) {
+  char* shown = voxgig_jsonify(pn_error_to_value(err), NULL);
+  bool clean = NULL == strstr(err->msg, dir) && NULL == strstr(shown, dir);
+  free(shown);
+  return clean;
+}
+
+static bool h8_h9_directory(void) {
+  ProjectNameSDK* sdk = scripted(plain_file, NULL, NULL);
+  BinaryHandle h = read_handle(sdk);
+  char* dir = tmpdir();
+  char file[1024];
+  snprintf(file, sizeof(file), "%s/missing/out.bin", dir);
+  PNError* err = NULL;
+  binary_handle_save(&h, file, NULL, NULL, &err);
+  bool missing = code_is(err, "binary_path_refused") && NULL != strstr(err->msg, "ENOENT") &&
+    no_path(err, dir) && 0 == CALLS;
+  char longname[400];
+  memset(longname, 'n', 300);
+  longname[300] = '\0';
+  snprintf(file, sizeof(file), "%s/%s/out.bin", dir, longname);
+  binary_handle_save(&h, file, NULL, NULL, &err);
+  bool toolong = code_is(err, "binary_path_refused") && no_path(err, dir) && 0 == CALLS;
+  char asfile[1024];
+  snprintf(asfile, sizeof(asfile), "%s/plain", dir);
+  write_file(asfile, "x", 1);
+  snprintf(file, sizeof(file), "%s/plain/out.bin", dir);
+  binary_handle_save(&h, file, NULL, NULL, &err);
+  bool notdir = code_is(err, "binary_path_refused") && NULL != strstr(err->msg, "is not a directory");
+  rmtree(dir);
+  EXPECT(missing, "a missing directory");
+  EXPECT(toolong, "a name too long");
+  EXPECT(notdir, "a directory that is a file");
+  return true;
+}
+
+static bool h8_removed_source(void) {
+  ProjectNameSDK* sdk = scripted(stored, NULL, NULL);
+  char* dir = tmpdir();
+  char file[512];
+  snprintf(file, sizeof(file), "%s/up.bin", dir);
+  write_file(file, CONTENT, sizeof(CONTENT));
+  PNError* err = NULL;
+  BinarySource src = binary_path(sdk, file, NULL, NULL, &err);
+  unlink(file);
+  BinaryHandle h = handle(sdk, WRITE0, NULL);
+  if (NULL == err) binary_handle_put(&h, src, NULL, NULL, &err);
+  binary_source_free(&src);
+  bool clean = NULL != err && no_path(err, dir);
+  rmtree(dir);
+  EXPECT_CODE(err, "binary_source_refused");
+  EXPECT(clean, "the path is in the error");
+  return true;
+}
+
+static bool h9_special(void) {
+  ProjectNameSDK* sdk = scripted(plain_file, NULL, NULL);
+  char* dir = tmpdir();
+  char fifo[512];
+  snprintf(fifo, sizeof(fifo), "%s/fifo", dir);
+  bool made = 0 == mkfifo(fifo, 0600);
+  BinaryHandle h = read_handle(sdk);
+  PNError* err = NULL;
+  if (made) binary_handle_save(&h, fifo, cmap(1, "overwrite", v_bool(true)), NULL, &err);
+  bool dest = !made || (code_is(err, "binary_path_refused") && 0 == CALLS);
+  err = NULL;
+  BinarySource src = binary_path(sdk, made ? fifo : "/dev/null", NULL, NULL, &err);
+  binary_source_free(&src);
+  rmtree(dir);
+  EXPECT(dest, "a FIFO was taken as a destination");
+  EXPECT_CODE(err, "binary_source_refused");
+  return true;
+}
+
+static const char* DISPOSITION = "";
+
+static voxgig_value* named_file(int call, const char* url, voxgig_value* def) {
+  (void)call; (void)url; (void)def;
+  voxgig_value* h = file_headers(sizeof(CONTENT));
+  setp(h, "content-disposition", v_str(DISPOSITION));
+  return answer(200, h, CONTENT, sizeof(CONTENT));
+}
+
+// What saveInto() writes for a Content-Disposition: its one entry's name,
+// or "" when it refused.
+static bool saved_as(const char* disposition, voxgig_value* opts, char* out, size_t cap) {
+  DISPOSITION = disposition;
+  ProjectNameSDK* sdk = scripted(named_file, NULL, NULL);
+  BinaryHandle h = read_handle(sdk);
+  char* dir = tmpdir();
+  PNError* err = NULL;
+  binary_handle_save_into(&h, dir, opts, NULL, &err);
+  out[0] = '\0';
+  if (NULL == err) entries(dir, out, cap);
+  rmtree(dir);
+  return NULL == err;
+}
+
+static bool h10_long_names(void) {
+  char name[320];
+  memset(name, 'a', 250);
+  snprintf(name + 250, sizeof(name) - 250, ".bin");
+  char header[400];
+  snprintf(header, sizeof(header), "attachment; filename=\"%s\"", name);
+  char got[512];
+  EXPECT(saved_as(header, NULL, got, sizeof(got)) && 0 == strcmp(got, name), "a 254-byte name");
+  char wide[1100] = "attachment; filename*=UTF-8''";
+  for (int i = 0; i < 100; i++) strcat(wide, "%E2%82%AC");
+  EXPECT(saved_as(wide, NULL, got, sizeof(got)), "a 300-byte name was not saved");
+  EXPECT(255 >= strlen(got) && 0 == strlen(got) % 3 && 0 == strncmp(got, "\xe2\x82\xac", 3),
+    "a long name was not cut at a character");
+  return true;
+}
+
+static bool h11_names(void) {
+  struct { const char* header; const char* want; } rows[] = {
+    { "attachment; filename=\".bashrc\"", "bashrc" },
+    { "attachment; filename*=UTF-8''invoice%E2%80%AEtxt.exe", "invoicetxt.exe" },
+    { "attachment; filename*=UTF-8''a%C2%85b%E2%80%A8c.wav", "abc.wav" },
+    { "attachment; filename=\"plain.wav\"; filename*=UTF-8''bad%ZZ.wav", "plain.wav" },
+    { "attachment; filename*=UTF-8''invoice%D8%9Ctxt.exe", "invoicetxt.exe" },
+    { "attachment; filename*=UTF-8''pay%E2%80%8Bpal.exe", "paypal.exe" },
+    { "attachment; filename*=UTF-8''%EF%BB%BFreport.pdf", "report.pdf" },
+    { "attachment; filename=\"safe.txt; filename*=UTF-8''evil.exe\"",
+      "safe.txt; filename=UTF-8''evil.exe" },
+    { "attachment; filename=\"a.wav\"; xfilename*=UTF-8''b.wav", "a.wav" },
+  };
+  char got[512];
+  for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+    if (!saved_as(rows[i].header, NULL, got, sizeof(got)) || 0 != strcmp(got, rows[i].want)) {
+      snprintf(WHYBUF, sizeof(WHYBUF), "%.200s saved as \"%.255s\"", rows[i].header, got);
+      WHY = WHYBUF;
+      return false;
+    }
+  }
+  const char* none[] = { "attachment; filename*=UTF-8''%E3%80%80", "attachment; filename*=UTF-8''%E2%80%8B",
+    "attachment; xfilename=\"chosen.exe\"" };
+  for (size_t i = 0; i < 3; i++) {
+    EXPECT(!saved_as(none[i], NULL, got, sizeof(got)), "a name with nothing left was saved");
+  }
+  return true;
+}
+
+static bool h12_partial(void) {
+  BODY_FAIL_AT = 100;
+  ProjectNameSDK* sdk = scripted(plain_file, NULL, NULL);
+  BinaryHandle h = read_handle(sdk);
+  char* dir = tmpdir();
+  char file[512];
+  snprintf(file, sizeof(file), "%s/out.bin", dir);
+  PNError* err = NULL;
+  binary_handle_save(&h, file, NULL, cmap(1, "progress", vfn(reporting_progress, NULL)), &err);
+  BODY_FAIL_AT = SIZE_MAX;
+  size_t left = entries(dir, NULL, 0);
+  rmtree(dir);
+  EXPECT_CODE(err, "binary_truncated");
+  EXPECT(0 == left, "a partial was left");
+  return true;
+}
+
+static bool h22_save(void) {
+  ProjectNameSDK* sdk = scripted(plain_file, NULL, NULL);
+  BinaryHandle h = read_handle(sdk);
+  char* dir = tmpdir();
+  char file[512];
+  snprintf(file, sizeof(file), "%s/out.bin", dir);
+  PROGRESS_HANDLE = &h;
+  SAW_INFO = false;
+  PNError* err = NULL;
+  binary_handle_save(&h, file, NULL, cmap(1, "progress", vfn(reporting_progress, NULL)), &err);
+  PROGRESS_HANDLE = NULL;
+  bool whole = file_is(file, CONTENT, sizeof(CONTENT));
+  rmtree(dir);
+  EXPECT(NULL == err && whole && 1 == CALLS, NULL == err ? "the save was changed" : err->msg);
+  EXPECT(SAW_INFO, "the last report came before the record");
+  return true;
+}
+
+static bool h27_server_name(void) {
+  DISPOSITION = "attachment; filename=\"theirs.bin\"";
+  ProjectNameSDK* sdk = scripted(named_file, NULL, NULL);
+  BinaryHandle h = read_handle(sdk);
+  char* dir = tmpdir();
+  char file[512];
+  snprintf(file, sizeof(file), "%s/theirs.bin", dir);
+  write_file(file, "mine", 4);
+  PNError* err = NULL;
+  binary_handle_save_into(&h, dir, cmap(1, "overwrite", v_bool(true)), NULL, &err);
+  bool kept = file_is(file, "mine", 4);
+  rmtree(dir);
+  EXPECT_CODE(err, "binary_exists");
+  EXPECT(NULL != strstr(err->msg, "a name the server gives never replaces a file"), err->msg);
+  EXPECT(kept, "the file was replaced");
+  return true;
+}
+
+static bool h37_replaced(void) {
+  ProjectNameSDK* sdk = scripted(stored, NULL, NULL);
+  char* dir = tmpdir();
+  char file[512], other[512];
+  snprintf(file, sizeof(file), "%s/up.bin", dir);
+  snprintf(other, sizeof(other), "%s/other.bin", dir);
+  write_file(file, CONTENT, sizeof(CONTENT));
+  write_file(other, "Z", 1);
+  PNError* err = NULL;
+  BinarySource src = binary_path(sdk, file, NULL, NULL, &err);
+  unlink(file);
+  bool fifo = 0 == mkfifo(file, 0600);
+  BinaryHandle h = handle(sdk, WRITE0, NULL);
+  if (NULL == err) binary_handle_put(&h, src, NULL, NULL, &err);
+  bool refused = code_is(err, "binary_source_refused");
+  binary_source_free(&src);
+  unlink(file);
+  memset(CONTENT + 128, 'q', 1);
+  write_file(file, CONTENT, sizeof(CONTENT));
+  err = NULL;
+  src = binary_path(sdk, file, NULL, NULL, &err);
+  rename(file, other);
+  write_file(file, CONTENT, sizeof(CONTENT));
+  if (NULL == err) binary_handle_put(&h, src, NULL, NULL, &err);
+  bool other_file = code_is(err, "binary_source_refused") && NULL != strstr(err->msg,
+    "no longer the file it named");
+  binary_source_free(&src);
+  rmtree(dir);
+  EXPECT(fifo && refused, "a FIFO in the source's place was opened");
+  EXPECT(other_file, "another file in the source's place was sent");
+  return true;
+}
+
+// The lowest free descriptor, as a probe of what is left open.
+static int free_fd(void) {
+  int fd = open("/dev/null", O_RDONLY);
+  if (0 <= fd) close(fd);
+  return fd;
+}
+
+static voxgig_value* early(int call, const char* url, voxgig_value* def) {
+  (void)call; (void)url;
+  voxgig_value* body = getp(def, "body");
+  if (voxgig_is_func(body)) call_vfn(body, voxgig_new_undef());
+  return answer(412, cmap(1, "content-type", v_str("application/json")), "{}", 2);
+}
+
+static bool h15_released(void) {
+  ProjectNameSDK* sdk = scripted(early, NULL, NULL);
+  char* dir = tmpdir();
+  char file[512];
+  snprintf(file, sizeof(file), "%s/up.bin", dir);
+  static uint8_t big[262144];
+  write_file(file, big, sizeof(big));
+  int before = free_fd();
+  PNError* err = NULL;
+  BinarySource src = binary_path(sdk, file, NULL, NULL, &err);
+  BinaryHandle h = handle(sdk, WRITE0, NULL);
+  if (NULL == err) binary_handle_put(&h, src, NULL, NULL, &err);
+  int after = free_fd();
+  binary_source_free(&src);
+  rmtree(dir);
+  EXPECT(NULL != err && 412 == err->status, "an early answer");
+  EXPECT(before == after, "the file stayed open");
+  return true;
+}
+
+static volatile int STOP = 0;
+
+static void* cancel_later(void* arg) {
+  (void)arg;
+  struct timespec ms300 = { 0, 300000000 };
+  nanosleep(&ms300, NULL);
+  STOP = 1;
+  return NULL;
+}
+
+// The listener stalls after a part of the file; the cancel comes from
+// another thread, well inside the idle limit.
+static bool h14_cancel(void) {
+  start("stall", NULL);
+  ProjectNameSDK* sdk = client(cmap(1, "idle", v_num(20000)), NULL);
+  BinaryHandle h = read_handle(sdk);
+  char* dir = tmpdir();
+  char file[512];
+  snprintf(file, sizeof(file), "%s/out.bin", dir);
+  STOP = 0;
+  pthread_t th;
+  pthread_create(&th, NULL, cancel_later, NULL);
+  struct timespec t0, t1;
+  clock_gettime(CLOCK_MONOTONIC, &t0);
+  PNError* err = NULL;
+  binary_handle_save(&h, file, NULL, cmap(1, "signal", binary_signal(&STOP)), &err);
+  clock_gettime(CLOCK_MONOTONIC, &t1);
+  pthread_join(th, NULL);
+  stop();
+  size_t left = entries(dir, NULL, 0);
+  rmtree(dir);
+  double secs = (double)(t1.tv_sec - t0.tv_sec) + (t1.tv_nsec - t0.tv_nsec) / 1e9;
+  EXPECT_CODE(err, "request_aborted");
+  EXPECT(secs < 10, "the cancel did not interrupt the stalled read");
+  EXPECT(0 == left, "a partial was left");
+  return true;
+}
+
+static int count_slowly(void* user, const uint8_t* chunk, size_t len) {
+  (void)chunk;
+  *(int*)user += (int)len;
+  struct timespec ms15 = { 0, 15000000 };
+  nanosleep(&ms15, NULL);
+  return 0;
+}
+
+// ---- the transport block: a socket's own behaviour ----------------------------------
+
+static bool h23_cut(void) {
+  if (!has("stream")) return true;
+  start("cut", NULL);
+  ProjectNameSDK* sdk = client(NULL, NULL);
+  BinaryHandle h = read_handle(sdk);
+  PNError* err = NULL;
+  int n = 0;
+  binary_handle_pipe(&h, count_slowly, &n, NULL, NULL, &err);
+  stop();
+  EXPECT_CODE(err, "binary_truncated");
+  EXPECT(0 < n && n < 1048576, "the cut body");
+  return true;
+}
+
+static bool h23_cut_save(void) {
+  if (!has("fs")) return true;
+  start("cut", NULL);
+  ProjectNameSDK* sdk = client(NULL, NULL);
+  BinaryHandle h = read_handle(sdk);
+  char* dir = tmpdir();
+  char file[512];
+  snprintf(file, sizeof(file), "%s/out.bin", dir);
+  PNError* err = NULL;
+  binary_handle_save(&h, file, NULL, NULL, &err);
+  stop();
+  size_t left = entries(dir, NULL, 0);
+  rmtree(dir);
+  EXPECT_CODE(err, "binary_truncated");
+  EXPECT(0 == left, "something was left behind");
+  return true;
+}
+
+static int wait_sink(void* user, const uint8_t* chunk, size_t len) {
+  (void)chunk;
+  *(int*)user += (int)len;
+  struct timespec ms300 = { 0, 300000000 };
+  nanosleep(&ms300, NULL);
+  return 0;
+}
+
+// The listener sends its whole body at once; the reader takes its time.
+static bool h30_idle_reader(void) {
+  if (!has("stream")) return true;
+  struct timespec ms300 = { 0, 300000000 };
+  struct timespec ms500 = { 0, 500000000 };
+  for (int way = 0; way < 3; way++) {
+    start("burst", NULL);
+    ProjectNameSDK* sdk = client(cmap(1, "idle", v_num(200)), NULL);
+    BinaryHandle h = read_handle(sdk);
+    PNError* err = NULL;
+    int n = 0;
+    if (1 == way) {
+      binary_handle_pipe(&h, wait_sink, &n, NULL, NULL, &err);
+    } else {
+      BinaryReadStream* rs = binary_handle_stream(&h, NULL, NULL, &err);
+      if (2 == way) nanosleep(&ms500, NULL);
+      uint8_t buf[65536];
+      for (size_t got; NULL != rs && NULL == err && 0 < (got = binary_read_stream_read(rs, buf,
+           sizeof(buf), &err));) {
+        n += (int)got;
+        if (0 == way) nanosleep(&ms300, NULL);
+      }
+      binary_read_stream_free(rs);
+    }
+    stop();
+    EXPECT(NULL == err, NULL == err ? "" : err->msg);
+    EXPECT(BURST == n, "the burst did not arrive whole");
+  }
+  return true;
+}
+
+// A source pulled no faster than the transport takes it: the scripted fetch
+// reads a chunk, and the source has given at most one more.
+typedef struct {
+  int given;
+  int taken;
+  bool ahead;
+} Paced;
+
+static Paced PACED;
+
+static size_t paced_read(void* user, uint8_t* buf, size_t n) {
+  Paced* p = (Paced*)user;
+  if (8 <= p->given) return 0;
+  if (p->taken + 1 < p->given) p->ahead = true;
+  p->given++;
+  size_t len = n < 1024 ? n : 1024;
+  memset(buf, 'u', len);
+  return len;
+}
+
+static voxgig_value* slow_taker(int call, const char* url, voxgig_value* def) {
+  (void)call; (void)url;
+  voxgig_value* body = getp(def, "body");
+  for (int i = 0; voxgig_is_func(body) && i < 64; i++) {
+    voxgig_value* chunk = call_vfn(body, voxgig_new_undef());
+    if (!voxgig_is_string(chunk) || 0 == voxgig_string_len(chunk)) break;
+    PACED.taken++;
+  }
+  return answer(200, cmap(1, "content-type", v_str("application/json")), "{\"id\":\"p1\"}", 11);
+}
+
+static bool h19_slow_transport(void) {
+  if (!has("stream")) return true;
+  ProjectNameSDK* sdk = scripted(slow_taker, NULL, NULL);
+  BinaryHandle h = handle(sdk, WRITE0, NULL);
+  memset(&PACED, 0, sizeof(PACED));
+  PNError* err = NULL;
+  BinarySource src = binary_stream(sdk, paced_read, &PACED, -1, NULL, WRITE0->media, &err);
+  if (NULL == err) binary_handle_put(&h, src, NULL, NULL, &err);
+  binary_source_free(&src);
+  EXPECT(NULL == err, NULL == err ? "" : err->msg);
+  EXPECT(8 == PACED.given && !PACED.ahead, "the upload ran ahead of the transport");
+  return true;
+}
+
 int main(void) {
   signal(SIGPIPE, SIG_IGN);
   LISTEN = listen_loopback(&PORT);
@@ -2242,6 +3463,80 @@ int main(void) {
     }
   }
   printf("binary: store ran %d case(s), %d failed\n", STORE_RAN, STORE_FAILED);
+
+  READ0 = 0 < NREAD ? &READS[0] : NULL;
+  WRITE0 = 0 < NWRITE ? &WRITES[0] : NULL;
+  PART0 = 0 < NPART ? &PARTS[0] : NULL;
+  for (size_t i = 0; i < sizeof(CONTENT); i++) CONTENT[i] = (uint8_t)(i * 31 + 7);
+  if (NULL != READ0) {
+    hard("H1: a 204, a 300 and a redirect past the hop limit are their status errors", h1_statuses);
+    hard("H2: a Content-Range other than the range asked, or unparsable, is refused", h2_content_range);
+    hard("H3: a Content-Length not all digits is undeclared; one that does not fit is too large", h3_length);
+    hard("H4: a body that ends before its declared length is binary_truncated, its cause unseen", h4_short);
+    hard("H5: a numeric option out of range takes its default; a range past 2^53 is invalid", h5_numeric);
+    hard("H6: a digest that does not parse fails closed; of two, the last counts", h6_digest);
+    hard("H7: an error answer to a file point is read to 64 KiB, the rest let go", h7_error_body);
+    hard("H13: the explain record never holds the transfer record", h13_explain);
+    hard("H16: a refused or abandoned download lets its body go", h16_released);
+    if (has("stream")) {
+      hard("H42: a stream() that was never read is let go by cancel()", h42_unread);
+      hard("H19: a slow reader holds the download back", h19_slow_reader);
+      hard("A6: a stream() that fails while it is read is the SDK's error, with its prefix", a6_prefix);
+      hard("A6: a stream() is recorded as handed over, with no byte count", a6_record);
+    }
+    hard("H20: a supplied fetch is asked not to follow, and its own redirect is refused", h20_supplied);
+    hard("H22: a progress callback that fails never changes a read; its last report sees info()", h22_read);
+    hard("H29: a coded answer is never digest-verified; identity listed twice is identity", h29_coded);
+    hard("A11: an unknown slot name is refused by info()", a11_unknown_slot);
+    if (has("fs")) {
+      hard("H1: a 304 to a conditional save leaves the file and creates nothing", h1_save_304);
+      hard("H8 H9: a missing directory and a long name are refused before any request, naming no path",
+        h8_h9_directory);
+      hard("H9: a special file is never a destination, nor a source", h9_special);
+      hard("H10: a server name of 254 bytes saves whole; of 300, cut at a character", h10_long_names);
+      hard("H11 A11: dotfiles, controls and format characters never reach a saved name; the header is "
+        "read parameter by parameter", h11_names);
+      hard("H12: a progress callback that fails is dropped; a body that breaks leaves no partial",
+        h12_partial);
+      hard("H14: a cancel from another thread ends a stalled save, and leaves nothing", h14_cancel);
+      hard("H22: a progress callback that fails never changes a save; its last report sees info()",
+        h22_save);
+      hard("H27: a name the server gives never replaces a file, whatever overwrite says", h27_server_name);
+    }
+  }
+  if (NULL != WRITE0) {
+    if (has("fs")) {
+      hard("H8: a path source removed after it was made fails naming no path", h8_removed_source);
+      hard("H37: a path source replaced by a FIFO or another file is refused, without blocking",
+        h37_replaced);
+      hard("H15: an upload answered early lets its file go", h15_released);
+    }
+    if (has("stream")) hard("H19: a slow transport holds the upload back", h19_slow_transport);
+    hard("H22 B10: a progress callback that fails never changes a put; info() has the bytes sent", h22_put);
+  }
+  if (NULL != PART0) {
+    hard("H21: a multipart create answered 302 is refused; a 303 is followed", h21_multipart_302);
+  }
+  printf("binary: hardening ran %d case(s), %d failed\n", HARD_RAN, HARD_FAILED);
+  CHECK(0 < HARD_RAN && 0 == HARD_FAILED, "every hardening case passes");
+
+  if (NULL != READ0) {
+    if (has("stream")) {
+      wire("H23: a body closed early under a slow reader fails the call, never the process", h23_cut);
+      wire("H30: the idle limit times the network, not a reader that waits", h30_idle_reader);
+    }
+    if (has("fs")) wire("H23: a body closed early fails a save and leaves nothing behind", h23_cut_save);
+    wire("H28: a suffix range is answered whole, or refused", h28_suffix);
+  }
+  if (NULL != PART0) {
+    wire("H34: a multipart create answered 307 or 308 follows by the upload rule, or fails", h34_multipart);
+  }
+  if (NULL != WRITE0) {
+    wire("H34: a plain operation sending a file as $body follows a 307 or 308 by the upload rule, or "
+      "fails", h34_raw);
+  }
+  printf("binary: transport ran %d case(s), %d failed\n", WIRE_RAN, WIRE_FAILED);
+  CHECK(0 < WIRE_RAN && 0 == WIRE_FAILED, "every transport case passes");
   CHECK(0 < STORE_RAN && 0 == STORE_FAILED, "every store case passes");
 
   printf("binary: ran %d case(s), %d failed\n", RAN, FAILED);

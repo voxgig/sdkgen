@@ -231,6 +231,7 @@ typedef struct BinaryInfo {
   char type[128];
   char etag[128];
   char digest[16];     // "" when none was offered
+  char digest_reason[16]; // "coded" when the answer's coding kept it unverified
   bool verified;
   bool ranged;
   int64_t start, end, total; // total -1 when not known
@@ -294,8 +295,10 @@ Entity* binary_handle_save(BinaryHandle* h, const char* path, voxgig_value* opts
                            voxgig_value* ctrl, PNError** err);
 Entity* binary_handle_save_into(BinaryHandle* h, const char* dir, voxgig_value* opts,
                                 voxgig_value* ctrl, PNError** err);
-// The last completed transfer of this slot: false when there is none.
-bool binary_handle_info(BinaryHandle* h, BinaryInfo* out);
+// The last completed transfer of this slot: false when there is none, and
+// for a slot the entity does not have, with binary_slot_unknown in *err
+// (err may be NULL).
+bool binary_handle_info(BinaryHandle* h, BinaryInfo* out, PNError** err);
 
 // ---- the binary feature's seam ----------------------------------------------
 
@@ -349,6 +352,9 @@ struct BinaryTransfer {
   char* repr_digest;
   BinaryInfo info;
   bool has_info;
+  // A stream() handed to the caller: the bytes are read after the record,
+  // so it carries no count.
+  bool streamed;
   // The feature's copy of a response body, called by the raw reader.
   PNError* (*receive)(BinaryTransfer* t, Context* ctx, Response* response);
   void (*tick)(BinaryTransfer* t, bool final);
@@ -397,6 +403,9 @@ bool body_plan_spent(const BodyPlan* plan);
 // One attempt: counts into ctx->transfer as it reads.
 PNError* body_plan_open(BodyPlan* plan, Context* ctx);
 size_t body_plan_read(BodyPlan* plan, uint8_t* buf, size_t n, PNError** err);
+// Closes the reader an attempt left open: a request answered before its body
+// was read lets its source go.
+void body_plan_release(BodyPlan* plan);
 voxgig_value* body_plan_describe(const BodyPlan* plan);
 
 // ===========================================================================
@@ -992,8 +1001,38 @@ typedef struct {
   voxgig_value* map;      // a core handle's {slot, direction}, else NULL
 } TransferView;
 bool transfer_view(Context* ctx, voxgig_value* fetchdef, TransferView* out);
+// A numeric option: a whole number within a safe integer, at least min;
+// anything else, a string included, takes the fallback, never "no limit".
+int64_t transfer_numeric_option(voxgig_value* v, int64_t fallback, int64_t min);
 // options.feature.binary.connect / .idle in ms, with their defaults; 0 is off.
 int64_t transfer_limit(Context* ctx, const char* name);
+// A numeric header, digits only: absent when missing or not all digits,
+// unfit when it does not fit a safe integer.
+typedef enum { TRANSFER_INT_ABSENT, TRANSFER_INT_VALUE, TRANSFER_INT_UNFIT } TransferInt;
+TransferInt transfer_header_integer(voxgig_value* headers, const char* name, int64_t* out);
+// `bytes <first>-<last>/<total or *>`, digits only within a safe integer,
+// first <= last < total (total -1 when `*`); false for anything else.
+typedef struct { int64_t first, last, total; } TransferRange;
+bool transfer_content_range(const char* header, TransferRange* out);
+// A 206's range is the one the transfer asked for: { start, length } to its
+// end or the file's, { last } the file's last bytes, all of them.
+bool transfer_range_answered(const BinaryTransfer* t, const TransferRange* answered);
+// A failure while a body was read, as the SDK's own: a binary_, timeout or
+// request_aborted error stands; any other is binary_truncated, its cause kept.
+PNError* transfer_body_failure(Context* ctx, PNError* err, int64_t count, int64_t total);
+void transfer_essence(const char* type, char* out, size_t cap);
+// The codings an answer lists, "" where it lists none but identity.
+void transfer_content_coding(voxgig_value* headers, char* out, size_t cap);
+bool transfer_declared_type(voxgig_value* point, const char* answered);
+// What a file answer must be before a byte of it is taken: uncoded where
+// identity holds, and of a type the operation declares. Its essence into type.
+PNError* transfer_answered_file(Context* ctx, voxgig_value* headers, bool identity, char* type,
+                                size_t cap);
+// A body's count against its declared length (-1: none): past it as it
+// arrives, short of it at the end.
+PNError* transfer_length_failure(Context* ctx, int64_t count, int64_t length, bool ended);
+// How much of text fits max bytes, cut at a UTF-8 character boundary.
+size_t transfer_cut_utf8(const char* text, size_t max);
 // The binary feature's clock: its `now` option, else the process clock.
 int64_t transfer_now(Context* ctx);
 PNError* transfer_timeout_error(Context* ctx, const char* kind, int64_t ms);
@@ -1001,13 +1040,19 @@ PNError* transfer_timeout_error(Context* ctx, const char* kind, int64_t ms);
 // NULL. A static string.
 const char* transfer_hop_refusal(Context* ctx, bool upload, const char* from, const char* to);
 bool transfer_same_origin(const char* a, const char* b);
+// A request whose body was built from a binary source.
+bool transfer_carries_file(Context* ctx);
+// A transfer, or a request that carries a file: held to the hop rule
+// whatever fetch sends it.
+bool transfer_governed(Context* ctx);
 PNError* transfer_redirect_refused(Context* ctx, int64_t status, const char* why);
 // Registers a URL on another origin with clean: whole, host and path, its
 // query and each query value.
 void transfer_register_capability(Context* ctx, const char* url);
 // A method that may be sent again, or a request the idempotency feature keyed.
 bool transfer_idempotent(Context* ctx, voxgig_value* fetchdef);
-// The bytes the call's transfer moved, never the bytes; false for none.
+// The bytes the call's transfer moved, never the bytes; false for none;
+// -1 for a stream() handed to the caller, whose bytes are read after.
 bool transfer_moved(Context* ctx, const char** slot, const char** direction, int64_t* bytes);
 // A supplied fetch called under the transfer's limits, checked at each
 // request body pull, at its return and at each response chunk.

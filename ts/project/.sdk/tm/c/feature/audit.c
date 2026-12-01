@@ -72,7 +72,8 @@ static void audit_emit(AuditFeature* af, Context* ctx, const char* outcome) {
   int64_t bytes = 0;
   if (transfer_moved(ctx, &slot, &direction, &bytes)) {
     setp(record, "slot", v_str(slot));
-    setp(record, "bytes", v_num((double)bytes));
+    if (0 <= bytes) setp(record, "bytes", v_num((double)bytes));
+    else setp(record, "streamed", v_bool(true));
   }
 
   record = clean_util(ctx, record);

@@ -100,7 +100,7 @@ static void metrics_record(MetricsFeature* mf, Context* ctx, bool ok) {
   const char* slot = NULL;
   const char* direction = NULL;
   int64_t bytes = 0;
-  if (transfer_moved(ctx, &slot, &direction, &bytes)) {
+  if (transfer_moved(ctx, &slot, &direction, &bytes) && 0 <= bytes) {
     add_bytes(&mf->total, direction, bytes);
     add_bytes(op, direction, bytes);
   }

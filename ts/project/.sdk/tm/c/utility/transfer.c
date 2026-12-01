@@ -10,9 +10,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #define TRANSFER_CONNECT 10000
 #define TRANSFER_IDLE 30000
+#define TRANSFER_SAFE_MAX 9007199254740991LL
 
 bool transfer_view(Context* ctx, voxgig_value* fetchdef, TransferView* out) {
   memset(out, 0, sizeof(*out));
@@ -61,14 +63,190 @@ static voxgig_value* shallow(voxgig_value* map) {
   return out;
 }
 
+int64_t transfer_numeric_option(voxgig_value* v, int64_t fallback, int64_t min) {
+  if (!voxgig_is_number(v)) return fallback;
+  double n = voxgig_as_double(v);
+  if (!isfinite(n) || n != floor(n) || n < 0 || TRANSFER_SAFE_MAX < n) return fallback;
+  return min <= (int64_t)n ? (int64_t)n : fallback;
+}
+
 int64_t transfer_limit(Context* ctx, const char* name) {
   int64_t fallback = 0 == strcmp(name, "connect") ? TRANSFER_CONNECT : TRANSFER_IDLE;
-  // A whole number within a safe integer, at least zero; anything else takes
-  // the default, never "no limit".
-  voxgig_value* given = getp(binary_options(ctx), name);
-  if (!voxgig_is_number(given)) return fallback;
-  double n = voxgig_as_double(given);
-  return isfinite(n) && 0 <= n && n <= 9007199254740991.0 && n == floor(n) ? (int64_t)n : fallback;
+  return transfer_numeric_option(getp(binary_options(ctx), name), fallback, 0);
+}
+
+// Digits only, within a safe integer: -1 for anything else, -2 for digits
+// that do not fit.
+static int64_t digits_of(const char* s, size_t n) {
+  if (0 == n) return -1;
+  int64_t v = 0;
+  for (size_t i = 0; i < n; i++) {
+    if (!isdigit((unsigned char)s[i])) return -1;
+  }
+  for (size_t i = 0; i < n; i++) {
+    if ((TRANSFER_SAFE_MAX - (s[i] - '0')) / 10 < v) return -2;
+    v = v * 10 + (s[i] - '0');
+  }
+  return v;
+}
+
+TransferInt transfer_header_integer(voxgig_value* headers, const char* name, int64_t* out) {
+  const char* text = response_header(headers, name);
+  while (isspace((unsigned char)*text)) text++;
+  size_t n = strlen(text);
+  while (0 < n && isspace((unsigned char)text[n - 1])) n--;
+  int64_t v = digits_of(text, n);
+  if (-2 == v) return TRANSFER_INT_UNFIT;
+  if (v < 0) return TRANSFER_INT_ABSENT;
+  *out = v;
+  return TRANSFER_INT_VALUE;
+}
+
+bool transfer_content_range(const char* header, TransferRange* out) {
+  if (0 != strncmp(header, "bytes ", 6)) return false;
+  const char* p = header + 6;
+  const char* dash = strchr(p, '-');
+  const char* slash = NULL == dash ? NULL : strchr(dash, '/');
+  if (NULL == slash) return false;
+  int64_t first = digits_of(p, (size_t)(dash - p));
+  int64_t last = digits_of(dash + 1, (size_t)(slash - dash - 1));
+  int64_t total = 0 == strcmp(slash + 1, "*") ? -1 : digits_of(slash + 1, strlen(slash + 1));
+  if (first < 0 || last < 0 || (-1 > total) || (-1 == total && 0 != strcmp(slash + 1, "*"))) {
+    return false;
+  }
+  if (last < first || (0 <= total && total <= last)) return false;
+  out->first = first;
+  out->last = last;
+  out->total = total;
+  return true;
+}
+
+bool transfer_range_answered(const BinaryTransfer* t, const TransferRange* answered) {
+  if (NULL == answered || !t->ranged) return false;
+  if (0 < t->last) {
+    return 0 <= answered->total && answered->last == answered->total - 1 &&
+      answered->first == (t->last < answered->total ? answered->total - t->last : 0);
+  }
+  int64_t end = t->start + t->length - 1;
+  int64_t want = 0 <= answered->total && answered->total - 1 < end ? answered->total - 1 : end;
+  return answered->first == t->start && answered->last == want;
+}
+
+PNError* transfer_body_failure(Context* ctx, PNError* err, int64_t count, int64_t total) {
+  if (NULL != err && (0 == strncmp(err->code, "binary_", 7) || 0 == strcmp(err->code, "timeout") ||
+      0 == strcmp(err->code, "request_aborted"))) {
+    return err;
+  }
+  char msg[160];
+  if (0 <= total) {
+    snprintf(msg, sizeof(msg), "The transfer stopped after %lld of %lld bytes.", (long long)count,
+      (long long)total);
+  } else {
+    snprintf(msg, sizeof(msg), "The transfer stopped after %lld bytes.", (long long)count);
+  }
+  PNError* out = context_make_error(ctx, "binary_truncated", msg);
+  out->cause = err;
+  return out;
+}
+
+void transfer_essence(const char* type, char* out, size_t cap) {
+  const char* t = NULL == type ? "" : type;
+  while (isspace((unsigned char)*t)) t++;
+  size_t n = strcspn(t, ";");
+  while (0 < n && isspace((unsigned char)t[n - 1])) n--;
+  if (n >= cap) n = cap - 1;
+  for (size_t i = 0; i < n; i++) out[i] = (char)tolower((unsigned char)t[i]);
+  out[n] = '\0';
+}
+
+void transfer_content_coding(voxgig_value* headers, char* out, size_t cap) {
+  const char* p = response_header(headers, "content-encoding");
+  size_t o = 0;
+  out[0] = '\0';
+  while (*p) {
+    size_t len = strcspn(p, ",");
+    size_t b = 0;
+    while (b < len && isspace((unsigned char)p[b])) b++;
+    size_t e = len;
+    while (b < e && isspace((unsigned char)p[e - 1])) e--;
+    bool identity = 8 == e - b && 0 == strncasecmp(p + b, "identity", 8);
+    if (b < e && !identity && o + (e - b) + 3 < cap) {
+      if (0 < o) {
+        out[o++] = ',';
+        out[o++] = ' ';
+      }
+      for (size_t i = b; i < e; i++) out[o++] = (char)tolower((unsigned char)p[i]);
+      out[o] = '\0';
+    }
+    p += len;
+    if (',' == *p) p++;
+  }
+}
+
+static bool type_matches(const char* declared, const char* answered) {
+  char media[128];
+  transfer_essence(declared, media, sizeof(media));
+  if ('\0' == media[0]) return false;
+  size_t n = strlen(media);
+  return 0 == strcmp(media, answered) || 0 == strcmp(media, "*/*") ||
+    (2 <= n && 0 == strcmp(media + n - 2, "/*") && 0 == strncmp(answered, media, n - 1));
+}
+
+bool transfer_declared_type(voxgig_value* point, const char* answered) {
+  if ('\0' == answered[0]) return false;
+  voxgig_value* res = getp(point, "response");
+  if (type_matches(get_str(res, "media"), answered)) return true;
+  voxgig_value* alts = getp(res, "alternatives");
+  voxgig_list* al = voxgig_is_list(alts) ? voxgig_as_list(alts) : NULL;
+  for (size_t i = 0; NULL != al && i < al->len; i++) {
+    if (type_matches(get_str(al->items[i], "media"), answered)) return true;
+  }
+  return false;
+}
+
+PNError* transfer_answered_file(Context* ctx, voxgig_value* headers, bool identity, char* type,
+                                size_t cap) {
+  char coding[128];
+  transfer_content_coding(headers, coding, sizeof(coding));
+  char msg[384];
+  if ('\0' != coding[0] && identity) {
+    snprintf(msg, sizeof(msg), "The server answered a file compressed (content-encoding %s), "
+      "which a file transfer never decodes.", coding);
+    return context_make_error(ctx, "binary_type_unexpected", msg);
+  }
+  transfer_essence(response_header(headers, "content-type"), type, cap);
+  if (!transfer_declared_type(ctx->point, type)) {
+    char declared[128];
+    transfer_essence(get_str(getp(ctx->point, "response"), "media"), declared, sizeof(declared));
+    snprintf(msg, sizeof(msg), "The server answered %s where the operation declares %s.",
+      '\0' == type[0] ? "no media type" : type, declared);
+    return context_make_error(ctx, "binary_type_unexpected", msg);
+  }
+  return NULL;
+}
+
+PNError* transfer_length_failure(Context* ctx, int64_t count, int64_t length, bool ended) {
+  if (length < 0) return NULL;
+  char msg[160];
+  if (length < count) {
+    snprintf(msg, sizeof(msg), "The server sent more than the %lld bytes it declared.",
+      (long long)length);
+    return context_make_error(ctx, "binary_truncated", msg);
+  }
+  if (ended && count != length) {
+    snprintf(msg, sizeof(msg), "The server sent %lld of the %lld bytes it declared.",
+      (long long)count, (long long)length);
+    return context_make_error(ctx, "binary_truncated", msg);
+  }
+  return NULL;
+}
+
+size_t transfer_cut_utf8(const char* text, size_t max) {
+  size_t n = strlen(text);
+  if (n <= max) return n;
+  n = max;
+  while (0 < n && 0x80 == ((unsigned char)text[n] & 0xC0)) n--;
+  return n;
 }
 
 int64_t transfer_now(Context* ctx) {
@@ -177,6 +355,15 @@ const char* transfer_hop_refusal(Context* ctx, bool upload, const char* from, co
   return NULL;
 }
 
+bool transfer_carries_file(Context* ctx) {
+  return NULL != ctx && 0 < ctx->ngiven;
+}
+
+bool transfer_governed(Context* ctx) {
+  TransferView view;
+  return transfer_view(ctx, NULL, &view) || transfer_carries_file(ctx);
+}
+
 bool transfer_same_origin(const char* a, const char* b) {
   HopUrl x, y;
   return hop_url(a, &x) && hop_url(b, &y) && 0 == strcmp(x.origin, y.origin);
@@ -269,7 +456,9 @@ bool transfer_moved(Context* ctx, const char** slot, const char** direction, int
   *bytes = 0;
   bool read = 0 == strcmp(view.direction, "read");
   voxgig_value* count = getp(view.map, "count");
-  if (NULL != view.record) {
+  if (NULL != view.record && view.record->streamed) {
+    *bytes = -1;
+  } else if (NULL != view.record) {
     *bytes = view.record->count;
   } else if (voxgig_is_number(count)) {
     *bytes = to_int(count);

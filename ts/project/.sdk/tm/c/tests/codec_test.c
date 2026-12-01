@@ -771,6 +771,114 @@ static void store_cases(const char* ename, voxgig_value* ops) {
 #endif
 }
 
+
+// ---- the core read: the binary feature off, a scripted system.fetch --------------
+
+typedef struct {
+  const char* type;
+  const char* coding;
+  const char* length;
+  int status;
+  const char* body;
+  size_t len;
+  size_t fail_at;
+  size_t at;
+  char asked[64];
+} CoreAnswer;
+
+static CoreAnswer CORE;
+
+static voxgig_value* core_next(void* ud, voxgig_value* arg) {
+  (void)ud;
+  if (v_str_eq(arg, "cancel")) return voxgig_new_undef();
+  if (CORE.fail_at <= CORE.at) return cmap(1, "error", v_str("ECONNRESET socket hang up"));
+  if (CORE.len <= CORE.at) return voxgig_new_undef();
+  size_t n = CORE.len - CORE.at;
+  if (CORE.fail_at < CORE.at + n) n = CORE.fail_at - CORE.at;
+  voxgig_value* out = voxgig_new_string_n(CORE.body + CORE.at, n);
+  CORE.at += n;
+  return out;
+}
+
+static voxgig_value* core_fetch(void* ud, voxgig_value* args) {
+  (void)ud;
+  voxgig_value* def = voxgig_as_list(args)->items[1];
+  snprintf(CORE.asked, sizeof(CORE.asked), "%s", response_header(getp(def, "headers"),
+    "accept-encoding"));
+  voxgig_value* h = cmap(1, "content-type", v_str(CORE.type));
+  if (NULL != CORE.coding) setp(h, "content-encoding", v_str(CORE.coding));
+  if (NULL != CORE.length) setp(h, "content-length", v_str(CORE.length));
+  CORE.at = 0;
+  int status = 0 == CORE.status ? 200 : CORE.status;
+  const char* text = 200 == status ? "OK" : "Partial Content";
+  return cmap(5, "status", v_num(status), "statusText", v_str(text), "headers", h,
+    "json", json_thunk(voxgig_new_undef()), "stream", vfn(core_next, NULL));
+}
+
+static void core_case(const char* ename, voxgig_value* point, const char* label,
+                      const char* code, const char* says) {
+#if CODEC_HAS_HANDLE
+  ProjectNameSDK* sdk = projectname_sdk_new(cmap(2, "base", v_str("http://api.test"),
+    "system", cmap(1, "fetch", vfn(core_fetch, NULL))), NULL);
+  Entity* e = sdk_entity(sdk, ename, NULL);
+  e->vt->data(e, params(point));
+  e->vt->matchv(e, params(point));
+  BinaryHandle h = entity_binary(e, action_of(point));
+  PNError* err = NULL;
+  size_t len = 0;
+  uint8_t* got = binary_handle_bytes(&h, NULL, NULL, &len, &err);
+  bool ok;
+  if (NULL == code) {
+    ok = NULL == err && len == CORE.len && 0 == memcmp(got, CORE.body, len) &&
+      0 == strcmp(CORE.asked, "identity");
+  } else {
+    ok = NULL != err && 0 == strcmp(err->code, code) && NULL != strstr(err->msg, says) &&
+      NULL == strstr(err->msg, "ECONNRESET");
+  }
+  free(got);
+  report(ok, label, err);
+#else
+  (void)ename; (void)point; (void)label; (void)code; (void)says;
+#endif
+}
+
+static void core_cases(const char* ename, voxgig_value* point, const char* base) {
+  const char* media = str_of(getp(point, "response"), "media");
+  char label[240];
+  memset(&CORE, 0, sizeof(CORE));
+  CORE.type = media;
+  CORE.body = "core-read-bytes";
+  CORE.len = 15;
+  CORE.fail_at = SIZE_MAX;
+  CORE.coding = "identity, IDENTITY";
+  snprintf(label, sizeof(label), "%s: the core read asks for identity, and takes it listed twice", base);
+  core_case(ename, point, label, NULL, NULL);
+  CORE.coding = NULL;
+  CORE.status = 206;
+  snprintf(label, sizeof(label), "%s: the core read takes a 200 and nothing else", base);
+  core_case(ename, point, label, "request_status", "request: 206: Partial Content");
+  CORE.status = 0;
+  CORE.coding = "gzip";
+  snprintf(label, sizeof(label), "%s: the core read refuses a coded answer", base);
+  core_case(ename, point, label, "binary_type_unexpected", "content-encoding gzip");
+  CORE.coding = NULL;
+  CORE.type = "text/html";
+  snprintf(label, sizeof(label), "%s: the core read refuses an undeclared type", base);
+  core_case(ename, point, label, "binary_type_unexpected", "text/html");
+  CORE.type = media;
+  static char hundred[100];
+  memset(hundred, 'h', sizeof(hundred));
+  CORE.body = hundred;
+  CORE.len = 100;
+  CORE.length = "200";
+  snprintf(label, sizeof(label), "%s: the core read refuses a body short of its length", base);
+  core_case(ename, point, label, "binary_truncated", "100 of the 200 bytes");
+  CORE.length = NULL;
+  CORE.fail_at = 40;
+  snprintf(label, sizeof(label), "%s: the core read fails a broken body as truncated", base);
+  core_case(ename, point, label, "binary_truncated", "stopped after 40 bytes");
+}
+
 // ---- other origins, through the client's own handle ---------------------------------
 
 #define ORIGIN_SECRET "ORIGIN-SECRET-w2e3r4t5"
@@ -964,6 +1072,8 @@ int main(void) {
         }
         if (0 == strcmp(op, "load") && v_str_eq(getp(getp(point, "response"), "kind"), "raw")) {
           raw_read_case(ename, point, label);
+          bool bin = false;
+          if (get_bool(getp(point, "response"), "binary", &bin) && bin) core_cases(ename, point, label);
         }
       }
     }

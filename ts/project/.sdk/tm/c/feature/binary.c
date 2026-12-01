@@ -8,6 +8,7 @@
 #include "binary/BinaryFeature.h"
 
 #include <ctype.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -107,9 +108,54 @@ static bool reserved_stem(const char* base) {
     isdigit((unsigned char)base[3]);
 }
 
+// One UTF-8 character at s: its code point and length, or a length of 0
+// where the bytes are not UTF-8.
+static size_t utf8_at(const unsigned char* s, size_t n, uint32_t* cp) {
+  if (0 == n) return 0;
+  unsigned char c = s[0];
+  size_t len = c < 0x80 ? 1 : 0xC2 <= c && c < 0xE0 ? 2 : 0xE0 <= c && c < 0xF0 ? 3 :
+    0xF0 <= c && c < 0xF5 ? 4 : 0;
+  if (0 == len || n < len) return 0;
+  uint32_t v = 1 == len ? c : 2 == len ? c & 0x1F : 3 == len ? c & 0x0F : c & 0x07;
+  for (size_t i = 1; i < len; i++) {
+    if (0x80 != (s[i] & 0xC0)) return 0;
+    v = (v << 6) | (s[i] & 0x3F);
+  }
+  if ((3 == len && (v < 0x800 || (0xD800 <= v && v <= 0xDFFF))) || (4 == len && (v < 0x10000 ||
+      0x10FFFF < v))) {
+    return 0;
+  }
+  *cp = v;
+  return len;
+}
+
+// Unicode format characters (category Cf), the bidirectional and
+// zero-width ones among them.
+static bool format_char(uint32_t c) {
+  return 0xAD == c || (0x600 <= c && c <= 0x605) || 0x61C == c || 0x6DD == c || 0x70F == c ||
+    (0x890 <= c && c <= 0x891) || 0x8E2 == c || 0x180E == c || (0x200B <= c && c <= 0x200F) ||
+    (0x202A <= c && c <= 0x202E) || (0x2060 <= c && c <= 0x2064) ||
+    (0x2066 <= c && c <= 0x206F) || 0xFEFF == c || (0xFFF9 <= c && c <= 0xFFFB) ||
+    0x110BD == c || 0x110CD == c || (0x13430 <= c && c <= 0x1343F) ||
+    (0x1BCA0 <= c && c <= 0x1BCA3) || (0x1D173 <= c && c <= 0x1D17A) || 0xE0001 == c ||
+    (0xE0020 <= c && c <= 0xE007F);
+}
+
+static bool unsafe_char(uint32_t c) {
+  return c < 0x20 || (0x7F <= c && c <= 0x9F) || 0x2028 == c || 0x2029 == c || format_char(c) ||
+    (c < 0x80 && NULL != strchr(":*?\"<>|", (int)c));
+}
+
+static bool space_char(uint32_t c) {
+  return (0x09 <= c && c <= 0x0D) || 0x20 == c || 0x85 == c || 0xA0 == c || 0x1680 == c ||
+    (0x2000 <= c && c <= 0x200A) || 0x2028 == c || 0x2029 == c || 0x202F == c || 0x205F == c ||
+    0x3000 == c || 0xFEFF == c;
+}
+
 // The name a server gives a file, made safe to join to a directory: its base
-// name, without control or reserved characters, never `.` or `..`. Into
-// out (256 bytes); false when nothing usable is left.
+// name, without control, format or reserved characters, never a dotfile, `.`
+// or `..`, cut to 255 bytes at a character. Into out (256 bytes); false when
+// nothing usable is left.
 static bool safe_name(const char* name, char* out) {
   if (NULL == name) return false;
   const char* base = name;
@@ -118,39 +164,139 @@ static bool safe_name(const char* name, char* out) {
   }
   char buf[1024];
   size_t n = 0;
-  for (const char* p = base; *p && n + 2 < sizeof(buf); p++) {
-    unsigned char c = (unsigned char)*p;
-    if (c < 0x20 || 0x7f == c || NULL != strchr(":*?\"<>|", c)) continue;
-    buf[n++] = (char)c;
+  const unsigned char* p = (const unsigned char*)base;
+  size_t left = strlen(base);
+  while (0 < left && n + 5 < sizeof(buf)) {
+    uint32_t cp = 0;
+    size_t len = utf8_at(p, left, &cp);
+    if (0 == len) {
+      buf[n++] = (char)*p;
+      p++;
+      left--;
+      continue;
+    }
+    if (!unsafe_char(cp)) {
+      memcpy(buf + n, p, len);
+      n += len;
+    }
+    p += len;
+    left -= len;
   }
+  buf[n] = '\0';
+  size_t lead = 0;
+  while ('.' == buf[lead]) lead++;
+  memmove(buf, buf + lead, n - lead + 1);
+  n -= lead;
   while (0 < n && ('.' == buf[n - 1] || ' ' == buf[n - 1])) n--;
   buf[n] = '\0';
   bool content = false;
-  for (size_t i = 0; i < n; i++) {
-    if ('.' != buf[i] && !isspace((unsigned char)buf[i])) content = true;
+  p = (const unsigned char*)buf;
+  left = n;
+  while (0 < left && !content) {
+    uint32_t cp = 0;
+    size_t len = utf8_at(p, left, &cp);
+    if (0 == len) {
+      content = true;
+      break;
+    }
+    if ('.' != cp && !space_char(cp)) content = true;
+    p += len;
+    left -= len;
   }
   if (!content) return false;
-  char safe[1024];
+  char safe[1100];
   snprintf(safe, sizeof(safe), "%s%s", reserved_stem(buf) ? "_" : "", buf);
-  size_t len = strlen(safe);
-  if (255 < len) {
-    len = 255;
-    while (0 < len && 0x80 == ((unsigned char)safe[len] & 0xC0)) len--;
-  }
+  size_t len = transfer_cut_utf8(safe, 255);
   memcpy(out, safe, len);
   out[len] = '\0';
   return true;
 }
 
-// strcasestr and strndup are not in every C library (mingw has neither).
-static const char* find_nocase(const char* hay, const char* needle) {
-  size_t n = strlen(needle);
-  for (; '\0' != *hay; hay++) {
-    if (0 == strncasecmp(hay, needle, n)) return hay;
-  }
-  return 0 == n ? hay : NULL;
+static int hexv(char c) {
+  return '0' <= c && c <= '9' ? c - '0' : 'a' <= c && c <= 'f' ? c - 'a' + 10 :
+    'A' <= c && c <= 'F' ? c - 'A' + 10 : -1;
 }
 
+// One parameter of a Content-Disposition header, by name (any case): each
+// value a token or a quoted string, so a quoted value never holds a
+// parameter. The first of a repeated name counts. Into out; false if absent.
+static bool disposition_param(const char* header, const char* want, char* out, size_t cap) {
+  const char* at = strchr(header, ';');
+  while (NULL != at) {
+    const char* eq = strchr(at + 1, '=');
+    const char* semi = strchr(at + 1, ';');
+    if (NULL == eq) break;
+    if (NULL != semi && semi < eq) {
+      at = semi;
+      continue;
+    }
+    const char* ns = at + 1;
+    while (ns < eq && isspace((unsigned char)*ns)) ns++;
+    const char* ne = eq;
+    while (ne > ns && isspace((unsigned char)ne[-1])) ne--;
+    const char* i = eq + 1;
+    while (' ' == *i || '\t' == *i) i++;
+    size_t n = 0;
+    if ('"' == *i) {
+      for (i++; *i && '"' != *i; i++) {
+        if ('\\' == *i && i[1]) i++;
+        if (n + 1 < cap) out[n++] = *i;
+      }
+      at = strchr(i, ';');
+    } else {
+      const char* end = strchr(i, ';');
+      size_t len = NULL == end ? strlen(i) : (size_t)(end - i);
+      while (0 < len && isspace((unsigned char)i[len - 1])) len--;
+      for (size_t k = 0; k < len && n + 1 < cap; k++) out[n++] = i[k];
+      at = end;
+    }
+    out[n] = '\0';
+    if ((size_t)(ne - ns) == strlen(want) && 0 == strncasecmp(ns, want, strlen(want))) return true;
+  }
+  return false;
+}
+
+// `utf-8''<percent-encoded>`, decoded strictly: false for another charset, a
+// bad escape or bytes that are not UTF-8.
+static bool extended_value(const char* value, char* out, size_t cap) {
+  if (0 != strncasecmp(value, "utf-8'", 6)) return false;
+  const char* q = strchr(value + 6, '\'');
+  if (NULL == q) return false;
+  size_t n = 0;
+  for (const char* p = q + 1; *p; p++) {
+    if (n + 1 >= cap) return false;
+    if ('%' == *p) {
+      if (hexv(p[1]) < 0 || hexv(p[2]) < 0) return false;
+      out[n++] = (char)(hexv(p[1]) * 16 + hexv(p[2]));
+      p += 2;
+    } else {
+      out[n++] = *p;
+    }
+  }
+  out[n] = '\0';
+  const unsigned char* u = (const unsigned char*)out;
+  for (size_t left = n; 0 < left;) {
+    uint32_t cp;
+    size_t len = utf8_at(u, left, &cp);
+    if (0 == len) return false;
+    u += len;
+    left -= len;
+  }
+  return true;
+}
+
+// RFC 6266: an extended `filename*` wins over a plain `filename`.
+static bool disposition_name(const char* header, char* out) {
+  char value[1024];
+  char decoded[1024];
+  if (disposition_param(header, "filename*", value, sizeof(value)) &&
+      extended_value(value, decoded, sizeof(decoded))) {
+    return safe_name(decoded, out);
+  }
+  return disposition_param(header, "filename", value, sizeof(value)) && safe_name(value, out);
+}
+
+// strndup is not in every C library (mingw has none).
 static char* copy_n(const char* s, size_t n) {
   size_t len = 0;
   while (len < n && '\0' != s[len]) len++;
@@ -160,135 +306,68 @@ static char* copy_n(const char* s, size_t n) {
   return out;
 }
 
-static int hexv(char c) {
-  return '0' <= c && c <= '9' ? c - '0' : 'a' <= c && c <= 'f' ? c - 'a' + 10 :
-    'A' <= c && c <= 'F' ? c - 'A' + 10 : -1;
+// A digest value as the field writes it: `:<base64, padded>:`.
+static bool digest_value(const char* v, size_t n) {
+  if (n < 2 || ':' != v[0] || ':' != v[n - 1]) return false;
+  const char* b = v + 1;
+  size_t m = n - 2;
+  if (0 == m || 0 != m % 4) return false;
+  for (size_t i = 0; i < m; i++) {
+    char c = b[i];
+    bool alpha = isalnum((unsigned char)c) || '+' == c || '/' == c;
+    bool pad = '=' == c && (i == m - 1 || (i == m - 2 && '=' == b[m - 1]));
+    if (!alpha && !pad) return false;
+  }
+  return true;
 }
 
-// RFC 6266: an extended `filename*` wins over a plain `filename`.
-static bool disposition_name(const char* header, char* out) {
-  const char* ext = find_nocase(header, "filename*");
-  if (NULL != ext) {
-    const char* eq = strchr(ext, '=');
-    const char* q1 = NULL == eq ? NULL : strchr(eq, '\'');
-    const char* q2 = NULL == q1 ? NULL : strchr(q1 + 1, '\'');
-    if (NULL != q2) {
-      char decoded[1024];
-      size_t n = 0;
-      for (const char* p = q2 + 1; *p && ';' != *p && n + 1 < sizeof(decoded); p++) {
-        if ('%' == *p && 0 <= hexv(p[1]) && 0 <= hexv(p[2])) {
-          decoded[n++] = (char)(hexv(p[1]) * 16 + hexv(p[2]));
-          p += 2;
-        } else if (!isspace((unsigned char)*p)) {
-          decoded[n++] = *p;
-        }
-      }
-      decoded[n] = '\0';
-      return safe_name(decoded, out);
-    }
-  }
-  const char* plain = header;
-  for (;;) {
-    plain = find_nocase(plain, "filename");
-    if (NULL == plain) return false;
-    const char* p = plain + 8;
-    while (' ' == *p) p++;
-    if ('=' == *p) {
-      plain = p + 1;
-      break;
-    }
-    plain = p;
-  }
-  while (' ' == *plain) plain++;
-  char name[1024];
-  size_t n = 0;
-  if ('"' == *plain) {
-    for (const char* p = plain + 1; *p && '"' != *p && n + 1 < sizeof(name); p++) {
-      if ('\\' == *p && p[1]) p++;
-      name[n++] = *p;
-    }
-  } else {
-    for (const char* p = plain; *p && ';' != *p && n + 1 < sizeof(name); p++) name[n++] = *p;
-    while (0 < n && isspace((unsigned char)name[n - 1])) n--;
-  }
-  name[n] = '\0';
-  return safe_name(name, out);
-}
-
-// Digest fields: the strongest SHA-2 digest offered, if any.
-static bool offered_digest(const char* header, char* algorithm, char** value) {
-  char* found256 = NULL;
-  char* found512 = NULL;
+// Digest fields: the strongest SHA-2 digest offered, if any. An offered
+// SHA-2 value that is not `:<base64>:` fails closed: *invalid names its
+// algorithm. The last of a repeated key counts.
+static bool offered_digest(const char* header, char* algorithm, char** value, bool* invalid) {
+  char v256[256] = "", v512[256] = "";
+  bool has256 = false, has512 = false;
+  *invalid = false;
   const char* p = header;
   while (*p) {
     size_t len = strcspn(p, ",");
-    char item[512];
-    snprintf(item, sizeof(item), "%.*s", (int)(len < sizeof(item) - 1 ? len : sizeof(item) - 1), p);
-    char* s = item;
-    while (isspace((unsigned char)*s)) s++;
-    char* eq = strchr(s, '=');
+    const char* eq = memchr(p, '=', len);
     if (NULL != eq) {
-      char* name_end = eq;
-      while (name_end > s && isspace((unsigned char)name_end[-1])) name_end--;
-      char* v = eq + 1;
-      while (isspace((unsigned char)*v)) v++;
-      size_t vl = strlen(v);
-      while (0 < vl && isspace((unsigned char)v[vl - 1])) vl--;
-      if (2 <= vl && ':' == v[0] && ':' == v[vl - 1]) {
-        char* b64 = copy_n(v + 1, vl - 2);
-        size_t nl = (size_t)(name_end - s);
-        if (7 == nl && 0 == strncasecmp(s, "sha-512", 7)) found512 = b64;
-        else if (7 == nl && 0 == strncasecmp(s, "sha-256", 7)) found256 = b64;
-        else free(b64);
+      const char* s = p;
+      while (s < eq && isspace((unsigned char)*s)) s++;
+      const char* ne = eq;
+      while (ne > s && isspace((unsigned char)ne[-1])) ne--;
+      const char* v = eq + 1;
+      const char* ve = p + len;
+      while (v < ve && isspace((unsigned char)*v)) v++;
+      while (ve > v && isspace((unsigned char)ve[-1])) ve--;
+      size_t vl = (size_t)(ve - v);
+      if (vl >= sizeof(v256)) vl = sizeof(v256) - 1;
+      if (7 == ne - s && 0 == strncasecmp(s, "sha-512", 7)) {
+        snprintf(v512, sizeof(v512), "%.*s", (int)vl, v);
+        has512 = true;
+      } else if (7 == ne - s && 0 == strncasecmp(s, "sha-256", 7)) {
+        snprintf(v256, sizeof(v256), "%.*s", (int)vl, v);
+        has256 = true;
       }
     }
     p += len;
     if (',' == *p) p++;
   }
-  if (NULL != found512) {
-    strcpy(algorithm, "sha-512");
-    *value = found512;
-    free(found256);
+  const char* alg = has512 ? "sha-512" : has256 ? "sha-256" : NULL;
+  if (NULL == alg) return false;
+  if (has512 && !digest_value(v512, strlen(v512))) alg = "sha-512";
+  else if (has256 && !digest_value(v256, strlen(v256))) alg = "sha-256";
+  else {
+    const char* v = has512 ? v512 : v256;
+    strcpy(algorithm, alg);
+    *value = copy_n(v + 1, strlen(v) - 2);
     return true;
   }
-  if (NULL != found256) {
-    strcpy(algorithm, "sha-256");
-    *value = found256;
-    return true;
-  }
-  return false;
-}
-
-static void essence(const char* type, char* out, size_t cap) {
-  const char* t = NULL == type ? "" : type;
-  while (isspace((unsigned char)*t)) t++;
-  size_t n = strcspn(t, ";");
-  while (0 < n && isspace((unsigned char)t[n - 1])) n--;
-  if (n >= cap) n = cap - 1;
-  for (size_t i = 0; i < n; i++) out[i] = (char)tolower((unsigned char)t[i]);
-  out[n] = '\0';
-}
-
-static bool type_matches(const char* declared, const char* answered) {
-  char media[128];
-  essence(declared, media, sizeof(media));
-  if ('\0' == media[0]) return false;
-  size_t n = strlen(media);
-  return 0 == strcmp(media, answered) || 0 == strcmp(media, "*/*") ||
-    (2 <= n && 0 == strcmp(media + n - 2, "/*") && 0 == strncmp(answered, media, n - 1));
-}
-
-// A declared type, or a `type/*` or `*/*` pattern, that the answered one is.
-static bool declared_type(voxgig_value* point, const char* answered) {
-  if ('\0' == answered[0]) return false;
-  voxgig_value* res = getp(point, "response");
-  if (type_matches(get_str(res, "media"), answered)) return true;
-  voxgig_value* alts = getp(res, "alternatives");
-  voxgig_list* al = voxgig_is_list(alts) ? voxgig_as_list(alts) : NULL;
-  for (size_t i = 0; NULL != al && i < al->len; i++) {
-    if (type_matches(get_str(al->items[i], "media"), answered)) return true;
-  }
-  return false;
+  strcpy(algorithm, alg);
+  *value = NULL;
+  *invalid = true;
+  return true;
 }
 
 static void range_text(const BinaryTransfer* t, char* out, size_t cap) {
@@ -320,7 +399,8 @@ static bool read_range(voxgig_value* range, BinaryTransfer* t) {
     return absent(start) && absent(length) && whole(last, 1, &t->last);
   }
   t->last = 0;
-  return whole(start, 0, &t->start) && whole(length, 1, &t->length);
+  return whole(start, 0, &t->start) && whole(length, 1, &t->length) &&
+    t->start <= 9007199254740991LL - t->length + 1;
 }
 
 // ---- headers -----------------------------------------------------------------
@@ -405,9 +485,18 @@ static bool info_of(void* feature, Entity* e, const char* slot, BinaryInfo* out)
   return false;
 }
 
+// The record is written before the last report, which may read info().
 static void finish(Call* c) {
-  tick(&c->t, true);
   record(c->f, c->hcall->entity, c->hcall->slot, &c->t);
+  tick(&c->t, true);
+}
+
+// A body from memory went in one attempt, whole.
+static void sent(BinaryTransfer* t) {
+  if (0 == t->attempt) {
+    t->attempt = 1;
+    t->count = t->total < 0 ? 0 : t->total;
+  }
 }
 
 // ---- the call ------------------------------------------------------------------
@@ -479,67 +568,43 @@ static PNError* expect_of(Call* c, Context* ctx, Response* response, Expect* out
   t->status = response->status;
   t->has_info = true;
 
-  char encoding[64];
-  essence(response_header(headers, "content-encoding"), encoding, sizeof(encoding));
-  bool encoded = '\0' != encoding[0] && 0 != strcmp(encoding, "identity");
-  if (encoded && option_on(f, "identity")) {
+  // Only a 200, or a 206 to a range, carries the file; any other answer is
+  // its status's error, before a sink exists.
+  if (200 != response->status && 206 != response->status) {
     char msg[192];
-    snprintf(msg, sizeof(msg), "The server answered a file compressed (content-encoding %s), "
-      "which a file transfer never decodes.", encoding);
-    return err_of(ctx, "binary_type_unexpected", msg);
+    snprintf(msg, sizeof(msg), "request: %lld: %s", (long long)response->status,
+      NULL == response->status_text ? "" : response->status_text);
+    PNError* err = err_of(ctx, "request_status", msg);
+    err->status = (int)response->status;
+    return err;
   }
 
-  char type[128];
-  essence(response_header(headers, "content-type"), type, sizeof(type));
-  if (!declared_type(ctx->point, type)) {
-    char declared[128];
-    essence(get_str(getp(ctx->point, "response"), "media"), declared, sizeof(declared));
-    char msg[384];
-    snprintf(msg, sizeof(msg), "The server answered %s where the operation declares %s.",
-      '\0' == type[0] ? "no media type" : type, declared);
-    return err_of(ctx, "binary_type_unexpected", msg);
-  }
-  snprintf(t->info.type, sizeof(t->info.type), "%s", type);
+  PNError* err = transfer_answered_file(ctx, headers, option_on(f, "identity"), t->info.type,
+    sizeof(t->info.type));
+  if (NULL != err) return err;
+  char coding[128];
+  transfer_content_coding(headers, coding, sizeof(coding));
+  bool encoded = '\0' != coding[0];
   snprintf(t->info.etag, sizeof(t->info.etag), "%s", response_header(headers, "etag"));
   disposition_name(response_header(headers, "content-disposition"), t->info.name);
 
-  const char* cl = response_header(headers, "content-length");
-  while (isspace((unsigned char)*cl)) cl++;
   int64_t declared = -1;
-  if ('\0' != *cl && !encoded) {
-    declared = 0;
-    for (const char* p = cl; *p && !isspace((unsigned char)*p); p++) {
-      if (!isdigit((unsigned char)*p)) {
-        declared = -1;
-        break;
-      }
-      declared = declared * 10 + (*p - '0');
-    }
+  if (!encoded && TRANSFER_INT_UNFIT == transfer_header_integer(headers, "content-length",
+      &declared)) {
+    return err_of(ctx, "binary_too_large", "response: body declares a length that does not fit "
+      "a safe integer");
   }
   int64_t length = declared;
 
   if (206 == response->status) {
-    long long a = -1, b = -1, total = -1;
-    char star[2] = "";
-    const char* cr = response_header(headers, "content-range");
-    while (isspace((unsigned char)*cr)) cr++;
-    int got = sscanf(cr, "bytes %lld-%lld/%lld", &a, &b, &total);
-    if (got < 3 && 3 == sscanf(cr, "bytes %lld-%lld/%1[*]", &a, &b, star)) {
-      got = 3;
-      total = -1;
-    }
-    bool asked = false;
-    if (3 == got && 0 <= a && a <= b) {
-      if (!t->ranged) asked = false;
-      else if (0 < t->last) {
-        asked = total < 0 ? b - a + 1 <= t->last
-          : b == total - 1 && b - a + 1 == (t->last < total ? t->last : total);
-      } else {
-        asked = a == t->start && (b == t->start + t->length - 1 ||
-          (0 <= total && b == total - 1 && b < t->start + t->length - 1));
-      }
-    }
-    if (!asked) {
+    char cr[128];
+    const char* raw = response_header(headers, "content-range");
+    while (isspace((unsigned char)*raw)) raw++;
+    snprintf(cr, sizeof(cr), "%s", raw);
+    size_t n = strlen(cr);
+    while (0 < n && isspace((unsigned char)cr[n - 1])) cr[--n] = '\0';
+    TransferRange answered;
+    if (!transfer_content_range(cr, &answered) || !transfer_range_answered(t, &answered)) {
       char msg[192];
       char rt[64];
       if (t->ranged) {
@@ -552,12 +617,12 @@ static PNError* expect_of(Call* c, Context* ctx, Response* response, Expect* out
       }
       return err_of(ctx, "binary_truncated", msg);
     }
-    length = b - a + 1;
+    length = answered.last - answered.first + 1;
     t->info.ranged = true;
-    t->info.start = a;
-    t->info.end = b;
-    t->info.total = total;
-    if (0 <= total) t->info.size = total;
+    t->info.start = answered.first;
+    t->info.end = answered.last;
+    t->info.total = answered.total;
+    if (0 <= answered.total) t->info.size = answered.total;
   } else if (t->ranged && !t->accept_whole) {
     return err_of(ctx, "binary_range_ignored", "The server answered the whole file where a "
       "range was asked for; pass acceptWhole: true to take it.");
@@ -578,15 +643,32 @@ static PNError* expect_of(Call* c, Context* ctx, Response* response, Expect* out
 
   char algorithm[16] = "";
   char* value = NULL;
-  bool offered = offered_digest(response_header(headers, "content-digest"), algorithm, &value) ||
-    (206 != response->status &&
-     offered_digest(response_header(headers, "repr-digest"), algorithm, &value));
-  bool require = fopt_bool(f->options, "requireDigest", false);
-  if (!offered && require) {
-    return err_of(ctx, "binary_digest_required", "The server offered no SHA-256 or SHA-512 "
-      "digest, and this SDK requires one (option requireDigest).");
+  bool invalid = false;
+  bool offered = offered_digest(response_header(headers, "content-digest"), algorithm, &value,
+    &invalid) || (206 != response->status &&
+    offered_digest(response_header(headers, "repr-digest"), algorithm, &value, &invalid));
+  // Both digest fields cover the coded bytes (RFC 9530), and a coded answer
+  // reaches the SDK decoded: neither can be compared.
+  bool digest = offered && !encoded;
+  if (digest && invalid) {
+    char msg[96];
+    snprintf(msg, sizeof(msg), "The server's %s digest is not a base64 value.", algorithm);
+    return err_of(ctx, "binary_digest_mismatch", msg);
   }
-  if (offered) {
+  bool require = fopt_bool(f->options, "requireDigest", false);
+  if (!digest && require) {
+    free(value);
+    return err_of(ctx, "binary_digest_required", encoded
+      ? "The server answered a coded file, whose digest cannot be verified, and this SDK "
+        "requires one (option requireDigest)."
+      : "The server offered no SHA-256 or SHA-512 digest, and this SDK requires one (option "
+        "requireDigest).");
+  }
+  if (encoded && offered && !invalid) {
+    snprintf(t->info.digest, sizeof(t->info.digest), "%s", algorithm);
+    snprintf(t->info.digest_reason, sizeof(t->info.digest_reason), "coded");
+  }
+  if (digest) {
     if (NULL == f->digest && require) {
       free(value);
       return err_of(ctx, "binary_feature_inactive", "A digest cannot be verified without the "
@@ -597,9 +679,10 @@ static PNError* expect_of(Call* c, Context* ctx, Response* response, Expect* out
   }
 
   out->length = length;
-  out->cap = memory ? max : length < 0 ? fopt_int(f->options, "maxBytes", 1073741824) : -1;
+  out->cap = memory ? max : length < 0
+    ? transfer_numeric_option(getp(f->options, "maxBytes"), 1073741824, 0) : -1;
   out->cap_name = memory ? "maxBuffer" : "maxBytes";
-  if (offered && NULL != f->digest) {
+  if (digest && NULL != f->digest) {
     snprintf(out->algorithm, sizeof(out->algorithm), "%s", algorithm);
     out->value = value;
   } else {
@@ -639,16 +722,15 @@ static size_t verified_read(Verified* v, uint8_t* buf, size_t n, PNError** err) 
     return 0;
   }
   size_t got = response_body_read(v->response, buf, n, err);
-  if (NULL != *err) return 0;
+  if (NULL != *err) {
+    *err = transfer_body_failure(v->ctx, *err, t->count, v->expect.length);
+    return 0;
+  }
   if (0 < got) {
     t->count += (int64_t)got;
     char msg[192];
-    if (0 <= v->expect.length && v->expect.length < t->count) {
-      snprintf(msg, sizeof(msg), "The server sent more than the %lld bytes it declared.",
-        (long long)v->expect.length);
-      *err = err_of(v->ctx, "binary_truncated", msg);
-      return 0;
-    }
+    *err = transfer_length_failure(v->ctx, t->count, v->expect.length, false);
+    if (NULL != *err) return 0;
     if (0 <= v->expect.cap && v->expect.cap < t->count) {
       snprintf(msg, sizeof(msg), "response: body is longer than %s (%lld bytes)",
         v->expect.cap_name, (long long)v->expect.cap);
@@ -661,13 +743,8 @@ static size_t verified_read(Verified* v, uint8_t* buf, size_t n, PNError** err) 
   }
 
   v->done = true;
-  if (0 <= v->expect.length && t->count != v->expect.length) {
-    char msg[192];
-    snprintf(msg, sizeof(msg), "The server sent %lld of the %lld bytes it declared.",
-      (long long)t->count, (long long)v->expect.length);
-    *err = err_of(v->ctx, "binary_truncated", msg);
-    return 0;
-  }
+  *err = transfer_length_failure(v->ctx, t->count, v->expect.length, true);
+  if (NULL != *err) return 0;
   if (v->hashing) {
     char* digest = v->hasher.finish(v->hasher.state);
     v->hashing = false;
@@ -754,21 +831,31 @@ static PNError* make_sink(Call* c, Context* ctx, BinarySink* out) {
   if (NULL != c->dir) {
     char name[256];
     const char* chosen = c->t.info.name;
-    if ('\0' == chosen[0]) {
+    // A name the server gives never replaces a file, whatever overwrite says.
+    bool served = '\0' != chosen[0];
+    if (!served) {
       chosen = safe_name(get_str(c->opts, "name"), name) ? name : NULL;
     }
     if (NULL == chosen) {
       return err_of(ctx, "binary_path_refused", "The server gave no usable file name, and "
         "saveInto() was given none in its name option.");
     }
+    bool replace = overwrite && !served;
     PNError* err = NULL;
     char* inside = fs->inside(ctx, c->dir, chosen, &err);
     if (NULL != err) return err;
-    char* file = fs->target(ctx, inside, overwrite, &err);
+    char* file = fs->target(ctx, inside, replace, &err);
     free(inside);
-    if (NULL != err) return err;
-    err = fs->sink(ctx, file, overwrite, out);
-    free(file);
+    if (NULL == err) {
+      err = fs->sink(ctx, file, replace, out);
+      free(file);
+    }
+    if (NULL != err && served && 0 == strcmp(err->code, "binary_exists")) {
+      char msg[512];
+      snprintf(msg, sizeof(msg), "The server named the file \"%s\", and a file of that name "
+        "exists: a name the server gives never replaces a file.", chosen);
+      err = err_of(ctx, "binary_exists", msg);
+    }
     return err;
   }
   return fs->sink(ctx, c->path, overwrite, out);
@@ -876,6 +963,7 @@ static BinaryReadStream* api_stream(void* feature, BinaryCall* hcall, voxgig_val
   }
   Call* c = read_call(f, hcall, opts, ctrl, MODE_DEFER, err);
   if (NULL == c) return NULL;
+  c->t.streamed = true;
   read_run(c, ctrl, err);
   record(f, hcall->entity, hcall->slot, &c->t);
   if (NULL != *err || NULL == c->deferred) {
@@ -890,11 +978,29 @@ static BinaryReadStream* api_stream(void* feature, BinaryCall* hcall, voxgig_val
   return rs;
 }
 
+// A failure while the caller reads a stream() is the SDK's error, with the
+// prefix every operation's error has; no hook runs, as the operation is done.
+static PNError* reported(Call* c, PNError* err) {
+  char prefix[160];
+  snprintf(prefix, sizeof(prefix), "ProjectNameSDK: %s: ", c->hcall->op);
+  if (0 == strncmp(err->msg, prefix, strlen(prefix))) return err;
+  size_t n = strlen(prefix) + strlen(err->msg) + 1;
+  char* msg = (char*)malloc(n);
+  snprintf(msg, n, "%s%s", prefix, err->msg);
+  PNError* out = pn_error_new(err->code, msg);
+  free(msg);
+  out->status = err->status;
+  out->cause = err->cause;
+  out->timeout = err->timeout;
+  return out;
+}
+
 size_t binary_read_stream_read(BinaryReadStream* rs, uint8_t* buf, size_t n, PNError** err) {
   *err = NULL;
   if (NULL == rs->v || rs->taken) return 0;
   size_t got = verified_read(rs->v, buf, n, err);
   if (NULL != *err) {
+    *err = reported(rs->call, *err);
     response_body_cancel(rs->v->response);
     rs->taken = true;
     return 0;
@@ -1057,10 +1163,7 @@ static Entity* api_put(void* feature, BinaryCall* hcall, BinarySource source, vo
   voxgig_value* run = run_ctrl(ctrl, &c->t);
   run_op(hcall, hcall->select, &body, run, err);
 
-  if (0 == c->t.attempt) {
-    c->t.attempt = 1;
-    c->t.count = c->t.total < 0 ? 0 : c->t.total;
-  }
+  sent(&c->t);
   if (NULL == *err) finish(c);
   else record(f, hcall->entity, hcall->slot, &c->t);
   free(c->t.repr_digest);
@@ -1125,6 +1228,7 @@ static void pre_done(Context* ctx) {
   if (NULL == t || t->tick != tick || 0 != strcmp(t->direction, "write") || NULL == ctx->result) {
     return;
   }
+  sent(t);
   memset(&t->info, 0, sizeof(t->info));
   t->info.status = ctx->result->status;
   t->info.size = t->count;

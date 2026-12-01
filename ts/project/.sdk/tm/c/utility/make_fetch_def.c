@@ -80,6 +80,27 @@ voxgig_value* make_fetch_def_util(Context* ctx, PNError** err) {
 
   if (NULL != ctx->transfer) setp(fetchdef, "transfer", binary_transfer_value(ctx->transfer));
 
+  // The core read asks for the bytes as stored; the feature's transfer asks
+  // for itself.
+  TransferView view;
+  if (transfer_view(ctx, NULL, &view) && NULL == view.record && 0 == strcmp(view.direction, "read")) {
+    voxgig_value* headers = voxgig_new_map();
+    voxgig_value* given = getp(fetchdef, "headers");
+    if (voxgig_is_map(given)) {
+      voxgig_map* hm = voxgig_as_map(given);
+      for (size_t i = 0; i < hm->len; i++) {
+        if (0 != strcasecmp(hm->entries[i].key, "accept-encoding")) {
+          setp(headers, hm->entries[i].key, voxgig_retain(hm->entries[i].value));
+        }
+      }
+    }
+    setp(headers, "accept-encoding", v_str("identity"));
+    setp(fetchdef, "headers", headers);
+  }
+  // A governed request's redirects are the SDK's to decide, whatever fetch
+  // sends it.
+  if (transfer_governed(ctx)) setp(fetchdef, "redirect", v_str("manual"));
+
   if (NULL != spec->plan) {
     if (body_plan_spent(spec->plan)) {
       *err = context_make_error(ctx, "binary_source_spent", "A stream source is read once, and "

@@ -103,6 +103,7 @@ Response* make_request_util(Context* ctx, PNError** err) {
   } else {
     fetched = utility_fetch(ctx->utility, ctx, url, fetchdef, &ferr);
   }
+  if (NULL != spec->plan) body_plan_release(spec->plan);
 
   // A request that failed once its signal cancelled failed because of it,
   // whatever the transport returned for it.
@@ -127,8 +128,7 @@ Response* make_request_util(Context* ctx, PNError** err) {
 
   // A source that failed while the transport read it says why; the
   // transport's own report names only itself.
-  if (NULL != spec->plan && NULL != spec->plan->failure && NULL != out_response->err &&
-      !binary_aborted(ctx)) {
+  if (NULL != spec->plan && NULL != spec->plan->failure && !binary_aborted(ctx)) {
     out_response->err = spec->plan->failure;
   }
 

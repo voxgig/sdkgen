@@ -555,6 +555,17 @@ static char* drained(voxgig_value* res, PNError** err) {
   return out;
 }
 
+// What a download's answer carries: its body, or its stream read to the end.
+static bool arrived_is(voxgig_value* res, const char* want) {
+  if (voxgig_is_string(getp(res, "body"))) return v_str_eq(getp(res, "body"), want);
+  PNError* err = NULL;
+  char* got = drained(res, &err);
+  bool same = NULL == err && 0 == strcmp(got, want);
+  free(got);
+  return same;
+}
+
+
 static bool lapsed(PNError* err, const char* kind, int64_t ms) {
   return NULL != err && 0 == strcmp(err->code, "timeout") && NULL != err->timeout &&
     v_str_eq(getp(err->timeout, "kind"), kind) && ms == to_int(getp(err->timeout, "ms"));
@@ -861,7 +872,7 @@ int main(void) {
   snprintf(url, sizeof(url), "%s/dl-out", base);
   res = transfer_on(plain, "read", url, cmap(2, "method", v_str("GET"),
     "headers", credential_headers()), &err);
-  CHECK(NULL == err && 200 == to_int(getp(res, "status")) && v_str_eq(getp(res, "body"), "BYTES"),
+  CHECK(NULL == err && 200 == to_int(getp(res, "status")) && arrived_is(res, "BYTES"),
     "O1: a download follows to another origin");
   api = seen_by(sdk, port);
   voxgig_value* far = seen_by(sdk, other_port);
@@ -1020,7 +1031,7 @@ int main(void) {
   snprintf(url, sizeof(url), "%s/trickle", lbase);
   res = transfer_on(binary_client(lbase, cmap(1, "idle", v_num(80))), "read", url,
     cmap(2, "method", v_str("GET"), "headers", v_map()), &err);
-  CHECK(NULL == err && v_str_eq(getp(res, "body"), "xxxxxxxx"), "L5: a trickle within idle arrives");
+  CHECK(NULL == err && arrived_is(res, "xxxxxxxx"), "L5: a trickle within idle arrives");
 
   res = fetch_on(binary_client(lbase, cmap(2, "connect", v_num(1), "idle", v_num(1))), url,
     cmap(2, "method", v_str("GET"), "headers", v_map()), &err);
@@ -1033,7 +1044,7 @@ int main(void) {
       "timeout", cmap(2, "active", v_bool(true), "ms", v_num(50))));
     ProjectNameSDK* timed = projectname_sdk_new(opts, NULL);
     res = transfer_on(timed, "read", url, cmap(2, "method", v_str("GET"), "headers", v_map()), &err);
-    CHECK(NULL == err && v_str_eq(getp(res, "body"), "xxxxxxxx"),
+    CHECK(NULL == err && arrived_is(res, "xxxxxxxx"),
       "L7: the timeout feature leaves a transfer to its limits");
     snprintf(url, sizeof(url), "%s/stall-body", lbase);
     res = deferred_on(timed, &rec, url, &err);

@@ -31,8 +31,8 @@ static size_t stream_read(BinaryReader* r, Context* ctx, uint8_t* buf, size_t n,
   size_t got = s->read(s->user, buf, n);
   char msg[160];
   if (SIZE_MAX == got) {
-    *err = context_make_error(ctx, "binary_source_refused", "A stream source failed while it "
-      "was read.");
+    *err = context_make_error(ctx, "binary_source_refused", "The stream source failed while it "
+      "was sent (Error).");
     return 0;
   }
   s->count += (int64_t)got;

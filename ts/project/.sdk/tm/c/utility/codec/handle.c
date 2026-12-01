@@ -192,7 +192,16 @@ Entity* binary_handle_save_into(BinaryHandle* h, const char* dir, voxgig_value* 
   return api->save_into(api->feature, &call, dir, opts, ctrl, err);
 }
 
-bool binary_handle_info(BinaryHandle* h, BinaryInfo* out) {
+bool binary_handle_info(BinaryHandle* h, BinaryInfo* out, PNError** err) {
+  if (NULL != err) *err = NULL;
+  if (NULL == h->def) {
+    const char* entity = h->entity->vt->get_name(h->entity);
+    if (NULL != err) {
+      *err = handle_error("binary_slot_unknown", "Entity \"%s\" has no binary slot \"%s\".%s",
+        entity, h->slot, "");
+    }
+    return false;
+  }
   BinaryApi* api = feature_of(h);
   return NULL != api && api->info(api->feature, h->entity, h->slot, out);
 }

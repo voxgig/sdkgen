@@ -210,6 +210,10 @@ static void plan_close_part(BodyPlan* plan) {
   plan->opened = false;
 }
 
+void body_plan_release(BodyPlan* plan) {
+  plan_close_part(plan);
+}
+
 PNError* body_plan_open(BodyPlan* plan, Context* ctx) {
   plan_close_part(plan);
   plan->ctx = ctx;
@@ -404,18 +408,9 @@ const BinarySource* binary_lifted_source(Context* ctx, const char* name) {
 }
 
 size_t binary_max_buffer(Context* ctx) {
-  voxgig_value* found[2] = { getp(ctx->options, "maxBuffer"),
-    getp(shared_optspec(), "maxBuffer") };
-  for (size_t i = 0; i < 2; i++) {
-    if (voxgig_is_int(found[i]) && 0 <= voxgig_as_int(found[i])) {
-      return (size_t)voxgig_as_int(found[i]);
-    }
-    if (voxgig_is_double(found[i]) && 0 <= voxgig_as_double(found[i]) &&
-        isfinite(voxgig_as_double(found[i]))) {
-      return (size_t)voxgig_as_double(found[i]);
-    }
-  }
-  return MAX_BUFFER_DEFAULT;
+  int64_t fallback = transfer_numeric_option(getp(shared_optspec(), "maxBuffer"),
+    MAX_BUFFER_DEFAULT, 0);
+  return (size_t)transfer_numeric_option(getp(ctx->options, "maxBuffer"), fallback, 0);
 }
 
 // A number as JavaScript writes it: no fraction on an integer, else the
