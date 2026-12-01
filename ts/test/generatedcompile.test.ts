@@ -194,7 +194,9 @@ function run(
       ...opts,
     })
 
-  return outcome(cmd, timeoutMs, String(res.stdout || '') + String(res.stderr || ''),
+  // stdout last: a runner's verdict is there, and a tail of the whole has to
+  // show it past a compiler's warnings.
+  return outcome(cmd, timeoutMs, String(res.stderr || '') + String(res.stdout || ''),
     res.status, res.signal, res.error)
 }
 
