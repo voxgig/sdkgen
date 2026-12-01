@@ -3070,7 +3070,7 @@ namespace {
  $run = new \\ReflectionMethod($suite, 'runOutput');
  $segment = new \\ReflectionMethod($suite, 'batchSegment');
  foreach (['clean', 'error'] as $kind) {
-  [$summary, $rc] = $run->invoke($suite, escapeshellarg(PHP_BINARY) . ' -d memory_limit=16M ' . escapeshellarg(__DIR__ . '/writer.php') . ' ' . $kind);
+  [$summary, $rc] = $run->invoke($suite, escapeshellarg(PHP_BINARY) . ' -d memory_limit=16M ' . escapeshellarg(__DIR__ . '/writer.php') . ' ' . $kind, __DIR__);
   $text = $segment->invoke($suite, $summary, 0);
   if ($text === null || strlen($summary) > 2048 || $rc !== ($kind === 'error' ? 7 : 0)) exit(1);
   if (str_contains($text, 'Call to undefined method') !== ($kind === 'error')) exit(2);
@@ -14254,6 +14254,12 @@ const RESUME_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java',
 
 const RESUME_LINE = /binary: resume ran (\d+) case\(s\), (\d+) failed/
 
+// A resumed save writes a file, and cpp's fs plugin is built on POSIX files:
+// only its suite may leave the resume block out, where it says there are none.
+const RESUME_NEEDS_POSIX = ['cpp']
+
+const NO_POSIX_LINE = /binary: fs cases skipped, this platform has no POSIX files/
+
 // The targets whose binary suite holds the hardening rules H1 to H21: their
 // lane requires the hardening line. Another joins as its hardening lands.
 const HARDENED_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'ts', 'zig']
@@ -15573,7 +15579,8 @@ describe('the binary feature runs from a generated SDK', () => {
       }
 
       // A broken save() resumed, against a listener and the store's faults.
-      if (RESUME_TARGETS.includes(lane.target)) {
+      const nofiles = RESUME_NEEDS_POSIX.includes(lane.target) && NO_POSIX_LINE.test(ran.out)
+      if (RESUME_TARGETS.includes(lane.target) && !nofiles) {
         const resumed = ran.out.match(RESUME_LINE)
         ok(null != resumed, 'the ' + lane.target + ' binary suite did not run its resume block:\n' +
           tail(ran.out))
