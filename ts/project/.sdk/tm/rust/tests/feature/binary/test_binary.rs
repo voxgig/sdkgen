@@ -3144,8 +3144,12 @@ fn resume_hardening_cases(read: &Slot) -> Vec<(String, Box<dyn Fn() -> R>)> {
         }
         std::fs::rename(&away, &k.part).unwrap();
 
+        // The SDK sees a link count only where std reports one.
+        let link_counted = cfg!(unix);
         let hard = victim.with_extension("hard");
-        if std::fs::hard_link(&k.part, &hard).is_ok() {
+        if !link_counted {
+            println!("binary: H25: no link count here, the second-name half is not run");
+        } else if std::fs::hard_link(&k.part, &hard).is_ok() {
             eq(resume(&k.file, &k.token)?, invalid.clone(), "a second link")?;
             std::fs::remove_file(&hard).unwrap();
         } else {

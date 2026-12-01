@@ -206,6 +206,8 @@ fn alone(meta: &fs::Metadata) -> bool {
         let user = fs::metadata("/proc/self").map(|m| m.uid()).ok();
         meta.is_file() && 1 == meta.nlink() && user.map_or(true, |u| u == meta.uid())
     }
+    // Stable std reports no link count on Windows: the content hash alone
+    // binds the partial there.
     #[cfg(not(unix))]
     {
         meta.is_file()
