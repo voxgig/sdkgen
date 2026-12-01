@@ -637,7 +637,7 @@ defmodule ProjectName.CodecOriginsTest do
   defp client(api, extra \\ [], hosts \\ nil) do
     feature = if hosts, do: [{"feature", S.jm(["binary", S.jm(["hosts", S.jt(hosts)])])}], else: []
 
-    ProjectName.new(S.jm(Enum.flat_map([{"base", api}, {"clean", S.jm(["values", @secret])},
+    ProjectName.new(S.jm(Enum.flat_map([{"base", api}, {"apikey", @secret}, {"clean", S.jm(["values", @secret])},
       {"headers", S.jm(Enum.flat_map([{"authorization", "Bearer " <> @secret} | extra], fn {k, v} -> [k, v] end))}
       | feature], fn {k, v} -> [k, v] end)))
   end
@@ -658,12 +658,25 @@ defmodule ProjectName.CodecOriginsTest do
 
   defp bare(net) do
     arrivals = Agent.get(net, & &1.arrivals)
-    assert Enum.any?(arrivals, &(&1.where == "api" and to_string(&1.headers["authorization"]) =~ @secret)),
+    assert Enum.any?(arrivals, &(&1.where == "api" and carries?(&1))),
            "the API itself was not sent the credential"
 
-    leaked = Enum.count(arrivals, &(&1.where == "other" and inspect(&1.headers) =~ @secret))
+    leaked = Enum.count(arrivals, &(&1.where == "other" and carries?(&1)))
     Agent.update(net, &%{&1 | leaked: &1.leaked + leaked})
     assert leaked == 0, "a credential reached another origin"
+  end
+
+  # The credential where a listener may see it: where this API's own auth
+  # puts it (a header, a Basic pair, a cookie, the query), or in the header
+  # these cases set, which is all an API declaring no auth carries.
+  defp carries?(arrival) do
+    basic =
+      case Regex.run(~r/^basic\s+(\S+)/i, to_string(arrival.headers["authorization"])) do
+        [_, pair] -> with({:ok, plain} <- Base.decode64(pair), do: plain, else: (_ -> ""))
+        _ -> ""
+      end
+
+    Enum.any?(Map.values(arrival.headers), &(&1 =~ @secret)) or arrival.url =~ @secret or basic =~ @secret
   end
 
   # ---- the listeners ------------------------------------------------------------
@@ -690,7 +703,7 @@ defmodule ProjectName.CodecOriginsTest do
   defp serve(sock, net, where) do
     [head, rest] = :binary.split(read_head(sock, ""), "\r\n\r\n")
     [request | lines] = String.split(head, "\r\n")
-    [method, path | _] = String.split(request, " ") ++ ["", ""]
+    [method, url | _] = String.split(request, " ") ++ ["", ""]
 
     headers =
       for line <- lines, [k, v] <- [String.split(line, ":", parts: 2)], into: %{},
@@ -701,11 +714,11 @@ defmodule ProjectName.CodecOriginsTest do
         do: read_chunked(rest, sock, ""),
         else: read_body(rest, sock, String.to_integer(Map.get(headers, "content-length", "0")))
 
-    path = hd(String.split(path, "?"))
+    path = hd(String.split(url, "?"))
 
     other =
       Agent.get_and_update(net, fn st ->
-        {st.other, %{st | arrivals: st.arrivals ++ [%{where: where, method: method, path: path, headers: headers, body: body}]}}
+        {st.other, %{st | arrivals: st.arrivals ++ [%{where: where, method: method, path: path, url: url, headers: headers, body: body}]}}
       end)
 
     cond do

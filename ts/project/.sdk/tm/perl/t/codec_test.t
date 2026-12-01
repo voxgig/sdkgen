@@ -781,9 +781,19 @@ sub drain {
       @{ $api->{arrived}->() }, @{ $other->{arrived}->() }]
   };
   my $clear = sub { $_->{clear}->() for $api, $other };
+  # The credential where a listener may see it: where this API's own auth
+  # puts it (a header, a Basic pair, a cookie, the query), or in the header
+  # these cases set, which is all an API declaring no auth carries.
+  my $carries = sub {
+    my ($a) = @_;
+    my ($pair) = ($a->{headers}{authorization} // '') =~ /\Abasic\s+(\S+)/i;
+    return JSON::PP->new->canonical->encode($a->{headers}) =~ /\Q$SECRET\E/
+      || ($a->{url} // '') =~ /\Q$SECRET\E/
+      || (defined $pair && MIME::Base64::decode_base64($pair) =~ /\Q$SECRET\E/);
+  };
   my $bare = sub {
     for my $a (@{ $other->{arrived}->() }) {
-      $tally{leaked}++ if JSON::PP->new->canonical->encode($a->{headers}) =~ /\Q$SECRET\E/;
+      $tally{leaked}++ if $carries->($a);
     }
     same($tally{leaked}, 0, 'no credential reached another origin');
   };
@@ -833,8 +843,8 @@ sub drain {
       : 'an upload never follows to another origin') => sub {
       $clear->();
       my $want = 'read' eq $way ? $point->{response}{media} : 'application/json';
-      my $client = ProjectNameSDK->new({ base => $api->{base}, clean => { values => $SECRET },
-        headers => { authorization => "Bearer $SECRET", 'x-want' => $want } });
+      my $client = ProjectNameSDK->new({ base => $api->{base}, apikey => $SECRET,
+        clean => { values => $SECRET }, headers => { authorization => "Bearer $SECRET", 'x-want' => $want } });
       my $ent = $client->$accessor();
       $ent->data_set(params($point));
       $ent->match_set(params($point));
@@ -843,7 +853,7 @@ sub drain {
       if ('read' eq $way) {
         same($handle->bytes(undef, { explain => $explain }), 'FAR-BYTES', 'the far bytes');
         same($wheres->(), ['api', 'other'], 'both origins reached');
-        ok($api->{arrived}->()->[0]{headers}{authorization} =~ /\Q$SECRET\E/, 'the API got the credential');
+        ok($carries->($api->{arrived}->()->[0]), 'the API got the credential');
         $bare->();
         $tally{followed}++;
       }
@@ -916,7 +926,7 @@ sub drain {
     same($reopened, 1, 'O6: reopened once');
     my $arr = $api->{arrived}->();
     same([map { $_->{body} } @$arr], ['REOPEN', 'REOPEN'], 'O6: both carry the body');
-    ok($arr->[1]{headers}{authorization} =~ /\Q$SECRET\E/, 'O6: the same origin kept its credential');
+    ok($carries->($arr->[1]), 'O6: the same origin kept its credential');
     $tally{followed}++;
 
     $clear->();

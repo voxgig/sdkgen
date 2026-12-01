@@ -885,9 +885,18 @@ describe("binary: origins", function()
     return out
   end
   local function clear() api.clear() other.clear() end
+  -- The credential where a listener may see it: where this API's own auth
+  -- puts it (a header, a Basic pair, a cookie, the query), or in the header
+  -- these cases set, which is all an API declaring no auth carries.
+  local function carries(a)
+    local pair = tostring(a.headers.authorization or ""):match("^[Bb][Aa][Ss][Ii][Cc]%s+(%S+)")
+    return require("dkjson").encode(a.headers):find(SECRET, 1, true) ~= nil
+      or tostring(a.url or ""):find(SECRET, 1, true) ~= nil
+      or (pair ~= nil and (require("mime").unb64(pair) or ""):find(SECRET, 1, true) ~= nil)
+  end
   local function bare()
     for _, a in ipairs(other.arrived()) do
-      if require("dkjson").encode(a.headers):find(SECRET, 1, true) then
+      if carries(a) then
         tally.leaked = tally.leaked + 1
       end
     end
@@ -940,7 +949,7 @@ describe("binary: origins", function()
       "a download follows to another origin, bare" or "an upload never follows to another origin"), function()
       clear()
       local want = s.way == "read" and s.point.response.media or "application/json"
-      local client = sdk.new({ base = api.base, clean = { values = SECRET },
+      local client = sdk.new({ base = api.base, apikey = SECRET, clean = { values = SECRET },
         headers = { authorization = "Bearer " .. SECRET, ["x-want"] = want } })
       local ent = client[s.accessor](client)
       ent:data_set(params(s.point))
@@ -952,7 +961,7 @@ describe("binary: origins", function()
         assert.is_nil(err)
         assert.are.equal("FAR-BYTES", got)
         assert.are.same({ "api", "other" }, wheres())
-        assert.is_truthy(api.arrived()[1].headers.authorization:find(SECRET, 1, true))
+        assert.is_true(carries(api.arrived()[1]), "the API itself was not sent the credential")
         bare()
         tally.followed = tally.followed + 1
       else
@@ -1028,7 +1037,7 @@ describe("binary: origins", function()
     assert.are.equal(1, reopened)
     local arr = api.arrived()
     assert.are.same({ "REOPEN", "REOPEN" }, { arr[1].body, arr[2] and arr[2].body })
-    assert.is_truthy(arr[2].headers.authorization:find(SECRET, 1, true))
+    assert.is_true(carries(arr[2]))
     tally.followed = tally.followed + 1
 
     clear()

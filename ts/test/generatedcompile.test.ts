@@ -13525,6 +13525,13 @@ const ORIGINS_LINE = /binary: origins refused (\d+) redirect\(s\), followed (\d+
 // supplied fetch.
 const ORIGINS_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift', 'ts', 'zig']
 
+// The auth an API may declare, under which the codec suite runs again: the
+// origins run then looks for the credential where that auth puts it.
+const CODEC_AUTH: [string, string][] = [
+  ['bearer', "main: kit: config: auth: { active: true, prefix: 'Bearer', in: 'header', name: 'Authorization' }"],
+  ['basic', "main: kit: config: auth: { active: true, prefix: 'Basic', basic: true }"],
+]
+
 const CODEC_LANES: CodecLane[] = [
   {
     target: 'ts',
@@ -13836,6 +13843,36 @@ describe('the body codecs run from a generated SDK', () => {
 
       // A slot's transfer redirected to another origin: refused for an
       // upload, followed bare for a download, and nothing leaked.
+      const origins = ran.out.match(ORIGINS_LINE)
+      ok(null != origins, 'the ' + lane.target + ' codec suite did not report its origins run:\n' +
+        tail(ran.out))
+      ok(0 < Number(origins![1]) && 0 < Number(origins![2]),
+        'the ' + lane.target + ' origins run refused or followed nothing: ' + origins![0])
+      strictEqual(Number(origins![3]), 0, 'the ' + lane.target + ' origins run leaked a credential')
+    })
+  }
+
+  for (const [shape, auth] of CODEC_AUTH) for (const lane of CODEC_LANES) {
+    test(lane.target + ': codec lane under ' + shape + ' auth: the credential reaches the API alone', async (t) => {
+      const sdkroot = Path.join(tmp, shape, lane.target)
+      await generateTo(lane.target, sdkroot, CODEC_MODEL + '\n' + auth +
+        (SESSION_TARGETS.includes(lane.target) ? '\n' + SESSION_MODEL : ''))
+
+      const cmd = lane.command()
+      if (null == cmd) {
+        return t.skip('no usable ' + lane.target + ' toolchain here (' + lane.needs + ')')
+      }
+
+      const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
+      ok(null == notready, lane.target + ': ' + notready)
+
+      const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
+      if (ran.unlaunchable) {
+        return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(ran.out, 3))
+      }
+
+      ok(ran.ok, 'the codec suite FAILED against the generated ' + lane.target + ' SDK under ' +
+        shape + ' auth:\n' + failedTail(ran.out))
       const origins = ran.out.match(ORIGINS_LINE)
       ok(null != origins, 'the ' + lane.target + ' codec suite did not report its origins run:\n' +
         tail(ran.out))

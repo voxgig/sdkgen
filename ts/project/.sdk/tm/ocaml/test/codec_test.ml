@@ -368,6 +368,21 @@ let contains hay needle =
   let rec go i = i + n <= String.length hay && (String.sub hay i n = needle || go (i + 1)) in
   go 0
 
+(* Characters outside the alphabet, padding among them, end the text. *)
+let base64_decode (text : string) : string =
+  let buf = Buffer.create (String.length text) in
+  let acc = ref 0 and bits = ref 0 in
+  (try
+     String.iter (fun c ->
+         acc := ((!acc lsl 6) lor String.index b64_alphabet c) land 0xffffff;
+         bits := !bits + 6;
+         if !bits >= 8 then begin
+           bits := !bits - 8;
+           Buffer.add_char buf (Char.chr ((!acc lsr !bits) land 0xff))
+         end) text
+   with Not_found -> ());
+  Buffer.contents buf
+
 let refusal (f : unit -> 'a) : sdk_error =
   match f () with
   | _ -> raise (Check "expected a refusal")
@@ -463,7 +478,7 @@ let origins_cases () : (string * (unit -> unit)) list * (unit -> unit) =
   let secret = "ORIGIN-SECRET-w2e3r4t5" and capability = "CAPSIG-q1w2e3r4t5" in
   let api = "http://127.0.0.1:1" and other = "http://localhost:2" in
   let refused = ref 0 and followed = ref 0 and leaked = ref 0 in
-  let seen : (string * string * (string * string) list) list ref = ref [] in
+  let seen : (string * string * string * (string * string) list) list ref = ref [] in
   let starts p u = String.length u >= String.length p && String.sub u 0 (String.length p) = p in
   let fetch ~self = Func (fun _ args _ _ ->
       let url = match getelem args (Num 0.) with Str u -> u | _ -> "" in
@@ -472,7 +487,7 @@ let origins_cases () : (string * (unit -> unit)) list * (unit -> unit) =
       let hs = getp def "headers" in
       let pairs = List.map (fun k -> (String.lowercase_ascii k, match getp hs k with Str v -> v | v -> js_string v)) (keysof hs) in
       let where = if starts other url then "other" else "api" in
-      seen := !seen @ [(where, meth, pairs)];
+      seen := !seen @ [(where, meth, url, pairs)];
       if self then
         jo [("status", vint_of 200); ("statusText", Str "OK"); ("redirected", Bool true);
             ("url", Str (other ^ "/far")); ("headers", jo [("content-type", Str "application/octet-stream")]);
@@ -487,14 +502,22 @@ let origins_cases () : (string * (unit -> unit)) list * (unit -> unit) =
             ("headers", jo [("location", Str (other ^ "/far?sig=" ^ capability))]);
             ("json", json_thunk Noval)]) in
   let client ?(self = false) want =
-    Sdk_client.make (jo [("base", Str api); ("system", jo [("fetch", fetch ~self)]);
+    Sdk_client.make (jo [("base", Str api); ("apikey", Str secret); ("system", jo [("fetch", fetch ~self)]);
                          ("clean", jo [("values", Str secret)]);
                          ("headers", jo [("authorization", Str ("Bearer " ^ secret)); ("x-want", Str want)])]) in
+  (* The credential where a listener may see it: where this API's own auth
+   * puts it (a header, a Basic pair, a cookie, the query), or in the header
+   * these cases set, which is all an API declaring no auth carries. *)
+  let carries url h =
+    contains url secret || List.exists (fun (_, v) -> contains v secret) h ||
+    (match List.assoc_opt "authorization" h with
+     | Some v when String.length v > 6 && String.lowercase_ascii (String.sub v 0 6) = "basic " ->
+       contains (base64_decode (String.trim (String.sub v 6 (String.length v - 6)))) secret
+     | _ -> false) in
   let bare () =
     check "the API itself was sent the credential"
-      (List.exists (fun (w, _, h) -> w = "api" && contains (Option.value (List.assoc_opt "authorization" h) ~default:"") secret) !seen);
-    List.iter (fun (w, _, h) ->
-        if w = "other" && List.exists (fun (_, v) -> contains v secret) h then incr leaked) !seen;
+      (List.exists (fun (w, _, u, h) -> w = "api" && carries u h) !seen);
+    List.iter (fun (w, _, u, h) -> if w = "other" && carries u h then incr leaked) !seen;
     check "a credential reached another origin" (!leaked = 0) in
   let config = Sdk_config.make_config () in
   let entities = getp config "entity" in
@@ -516,7 +539,7 @@ let origins_cases () : (string * (unit -> unit)) list * (unit -> unit) =
                     seen := [];
                     let h = handle (client (get_str_d rs "media" "application/octet-stream")) in
                     check_eq "bytes" (h.bh_bytes ()) "FAR-BYTES";
-                    check "where" (List.map (fun (w, _, _) -> w) !seen = ["api"; "other"]);
+                    check "where" (List.map (fun (w, _, _, _) -> w) !seen = ["api"; "other"]);
                     bare ();
                     incr followed)];
                 out := !out @ [(label ^ "a fetch that followed a redirect by itself is refused", fun () ->
@@ -535,7 +558,7 @@ let origins_cases () : (string * (unit -> unit)) list * (unit -> unit) =
                         h.bh_put ~ctrl:(jo [("explain", explain)]) (Sdk_binary.bytes ?type_:(get_str rb "media") "UP")) in
                     check_eq "code" e.err_code "binary_redirect_refused";
                     check "upload rule" (contains e.err_msg "an upload never follows");
-                    check "where" (List.map (fun (w, _, _) -> w) !seen = ["api"]);
+                    check "where" (List.map (fun (w, _, _, _) -> w) !seen = ["api"]);
                     check "explain" (not (is_nullish (getp explain "fetchdef")) && not (is_nullish (getp explain "err")));
                     check "the Location reached a diagnostic"
                       (not (contains (e.err_msg ^ jsonify e.err_result ^ jsonify e.err_spec ^ jsonify explain) capability));

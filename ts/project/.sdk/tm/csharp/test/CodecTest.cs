@@ -867,6 +867,28 @@ public class CodecTest
     private const string OriginSecret = "ORIGIN-SECRET-w2e3r4t5";
     private const string Capability = "CAPSIG-q1w2e3r4t5";
 
+    // The credential where a listener may see it: where this API's own auth
+    // puts it (a header, a Basic pair, a cookie, the query), or in the header
+    // these cases set, which is all an API declaring no auth carries.
+    private static bool Carries(Arrived arrived)
+    {
+        var basic = Regex.Match(arrived.Headers.GetValueOrDefault("authorization") ?? "", @"^basic\s+(\S+)",
+            RegexOptions.IgnoreCase);
+        var pair = "";
+        if (basic.Success)
+        {
+            try
+            {
+                pair = Encoding.UTF8.GetString(Convert.FromBase64String(basic.Groups[1].Value));
+            }
+            catch (FormatException)
+            {
+            }
+        }
+        return arrived.Headers.Values.Any(v => v.Contains(OriginSecret)) || arrived.Url.Contains(OriginSecret) ||
+            pair.Contains(OriginSecret);
+    }
+
     // A loopback origin that hands each request, read whole, to its handler,
     // which writes the answer or holds the connection as a case needs.
     private sealed class Wire : IDisposable
@@ -1098,12 +1120,11 @@ public class CodecTest
         {
             lock (api.Arrivals)
             {
-                Assert.True(api.Arrivals.Any(a => (a.Arrived.Headers.GetValueOrDefault("authorization") ?? "")
-                    .Contains(OriginSecret)), "the API itself was not sent the credential");
+                Assert.True(api.Arrivals.Any(a => Carries(a.Arrived)), "the API itself was not sent the credential");
             }
             lock (other.Arrivals)
             {
-                leaked += other.Arrivals.Count(a => a.Arrived.Headers.Values.Any(v => v.Contains(OriginSecret)));
+                leaked += other.Arrivals.Count(a => Carries(a.Arrived));
             }
             Assert.Equal(0, leaked);
         }
@@ -1115,6 +1136,7 @@ public class CodecTest
             var options = new Dictionary<string, object?>
             {
                 ["base"] = api.Base,
+                ["apikey"] = OriginSecret,
                 ["clean"] = new Dictionary<string, object?> { ["values"] = OriginSecret },
                 ["headers"] = new Dictionary<string, object?>
                 {

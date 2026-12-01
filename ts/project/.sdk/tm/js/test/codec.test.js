@@ -482,11 +482,20 @@ describe('binary: origins', {
     await new Promise((resolve) => other.close(resolve))
   })
 
+  // The credential where a listener may see it: where this API's own auth
+  // puts it (a header, a Basic pair, a cookie, the query), or in the header
+  // these cases set, which is all an API declaring no auth carries.
+  function carries(a) {
+    const basic = /^basic\s+(\S+)/i.exec(String(a.headers.authorization ?? ''))
+    return JSON.stringify(a.headers).includes(SECRET) || a.url.includes(SECRET) ||
+      (null != basic && Buffer.from(basic[1], 'base64').toString().includes(SECRET))
+  }
+
   function bare() {
-    ok(arrived.some((a) => 'api' === a.where && String(a.headers.authorization).includes(SECRET)),
+    ok(arrived.some((a) => 'api' === a.where && carries(a)),
       'the API itself was not sent the credential')
     for (const a of arrived.filter((a) => 'other' === a.where)) {
-      if (JSON.stringify(a.headers).includes(SECRET)) tally.leaked++
+      if (carries(a)) tally.leaked++
     }
     strictEqual(tally.leaked, 0, 'a credential reached another origin')
   }
@@ -501,8 +510,8 @@ describe('binary: origins', {
     async () => {
       arrived.length = 0
       const want = 'read' === way ? point.response.media : 'application/json'
-      const client = new ProjectNameSDK({ base: apibase, clean: { values: SECRET },
-        headers: { authorization: 'Bearer ' + SECRET, 'x-want': want } })
+      const client = new ProjectNameSDK({ base: apibase, apikey: SECRET,
+        clean: { values: SECRET }, headers: { authorization: 'Bearer ' + SECRET, 'x-want': want } })
       const ent = client[accessor]()
       ent.data(params(point))
       ent.match(params(point))

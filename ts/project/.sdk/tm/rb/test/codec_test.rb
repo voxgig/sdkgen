@@ -403,7 +403,7 @@ class ProjectNameCodecOriginsTest < Minitest::Test
         loop do
           sock = server.accept
           begin
-            method = sock.gets("\r\n").to_s.split(" ")[0]
+            method, url = sock.gets("\r\n").to_s.split(" ")
             headers = {}
             while (line = sock.gets("\r\n")) && line != "\r\n"
               k, v = line.split(":", 2)
@@ -411,7 +411,7 @@ class ProjectNameCodecOriginsTest < Minitest::Test
             end
             length = headers["content-length"].to_i
             sock.read(length) if length > 0
-            @@arrived << { "where" => where, "method" => method, "headers" => headers }
+            @@arrived << { "where" => where, "method" => method, "url" => url.to_s, "headers" => headers }
             if where == "other"
               body = method == "GET" ? "FAR-BYTES" : "{}"
               sock.write("HTTP/1.1 200 OK\r\ncontent-type: #{headers['x-want'] || 'application/octet-stream'}\r\n" \
@@ -456,11 +456,20 @@ class ProjectNameCodecOriginsTest < Minitest::Test
 
   SLOTS = slots
 
+  # The credential where a listener may see it: where this API's own auth puts
+  # it (a header, a Basic pair, a cookie, the query), or in the header these
+  # cases set, which is all an API declaring no auth carries.
+  def carries(a)
+    return true if JSON.generate(a["headers"]).include?(SECRET) || a["url"].include?(SECRET)
+    basic = /\Abasic\s+(\S+)/i.match(a["headers"]["authorization"].to_s)
+    !basic.nil? && basic[1].unpack1("m").include?(SECRET.b)
+  end
+
   def bare
-    assert @@arrived.any? { |a| a["where"] == "api" && a["headers"]["authorization"].to_s.include?(SECRET) },
+    assert @@arrived.any? { |a| a["where"] == "api" && carries(a) },
       "the API itself was not sent the credential"
     @@arrived.select { |a| a["where"] == "other" }.each do |a|
-      @@tally["leaked"] += 1 if JSON.generate(a["headers"]).include?(SECRET)
+      @@tally["leaked"] += 1 if carries(a)
     end
     assert_equal 0, @@tally["leaked"], "a credential reached another origin"
   end
@@ -474,7 +483,8 @@ class ProjectNameCodecOriginsTest < Minitest::Test
     define_method(name) do
       @@arrived.clear
       want = s["way"] == "read" ? s["point"]["response"]["media"] : "application/json"
-      client = ProjectNameSDK.new({ "base" => self.class.bases, "clean" => { "values" => SECRET },
+      client = ProjectNameSDK.new({ "base" => self.class.bases, "apikey" => SECRET,
+        "clean" => { "values" => SECRET },
         "headers" => { "authorization" => "Bearer #{SECRET}", "x-want" => want } })
       ent = client.public_send(s["accessor"])
       ent.data_set(C.params(s["point"]))

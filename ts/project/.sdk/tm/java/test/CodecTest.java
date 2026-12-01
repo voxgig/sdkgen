@@ -20,6 +20,7 @@ import java.lang.reflect.Proxy;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -657,7 +658,7 @@ public class CodecTest {
 
   private static final String CAPABILITY = "CAPSIG-q1w2e3r4t5";
 
-  private record Hop(String where, String method, Map<String, List<String>> headers) {}
+  private record Hop(String where, String method, String url, Map<String, List<String>> headers) {}
 
   private static final List<Hop> hops = new ArrayList<>();
 
@@ -679,7 +680,8 @@ public class CodecTest {
       exchange.getRequestBody().readAllBytes();
       String method = exchange.getRequestMethod();
       synchronized (hops) {
-        hops.add(new Hop(where, method, new TreeMap<>(exchange.getRequestHeaders())));
+        hops.add(new Hop(where, method, String.valueOf(exchange.getRequestURI()),
+            new TreeMap<>(exchange.getRequestHeaders())));
       }
       if ("other".equals(where)) {
         String want = exchange.getRequestHeaders().getFirst("x-want");
@@ -708,13 +710,34 @@ public class CodecTest {
     }
   }
 
+  // The credential where a listener may see it: where this API's own auth
+  // puts it (a header, a Basic pair, a cookie, the query), or in the header
+  // these cases set, which is all an API declaring no auth carries.
+  private static boolean carries(Hop h) {
+    if (String.valueOf(h.headers()).contains(SECRET) || h.url().contains(SECRET)) {
+      return true;
+    }
+    for (Map.Entry<String, List<String>> e : h.headers().entrySet()) {
+      if (!"authorization".equalsIgnoreCase(e.getKey())) {
+        continue;
+      }
+      for (String v : e.getValue()) {
+        Matcher m = Pattern.compile("(?i)^basic\\s+(\\S+)").matcher(v);
+        if (m.find() && new String(Base64.getDecoder().decode(m.group(1)),
+            StandardCharsets.UTF_8).contains(SECRET)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   private static void bare() {
     synchronized (hops) {
-      assertTrue(hops.stream().anyMatch((h) -> "api".equals(h.where())
-          && String.valueOf(h.headers()).contains(SECRET)),
+      assertTrue(hops.stream().anyMatch((h) -> "api".equals(h.where()) && carries(h)),
           "the API itself was not sent the credential");
       for (Hop h : hops) {
-        if ("other".equals(h.where()) && String.valueOf(h.headers()).contains(SECRET)) {
+        if ("other".equals(h.where()) && carries(h)) {
           leaked++;
         }
       }
@@ -765,6 +788,7 @@ public class CodecTest {
                 headers.put("x-want", read ? rs.get("media") : "application/json");
                 Map<String, Object> opts = new LinkedHashMap<>();
                 opts.put("base", apibase);
+                opts.put("apikey", SECRET);
                 opts.put("clean", Map.of("values", SECRET));
                 opts.put("headers", headers);
                 ProjectNameSDK client = new ProjectNameSDK(opts);

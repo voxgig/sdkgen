@@ -643,8 +643,40 @@ const std::string OTHER = "http://localhost:2";
 struct Seen {
   std::string where;
   std::string method;
+  std::string url;
+  Value headers;
   std::string authorization;
 };
+
+// RFC 4648 base64; other bytes are skipped.
+std::string unbase64(const std::string& in) {
+  static const std::string A = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  std::string out;
+  unsigned acc = 0;
+  int bits = 0;
+  for (char c : in) {
+    size_t at = A.find(c);
+    if (std::string::npos == at) continue;
+    acc = ((acc << 6) | static_cast<unsigned>(at)) & 0xFFFFu;
+    bits += 6;
+    if (8 <= bits) {
+      bits -= 8;
+      out.push_back(static_cast<char>((acc >> bits) & 0xFFu));
+    }
+  }
+  return out;
+}
+
+// The credential where a hop may carry it: where this API's own auth puts it
+// (a header, a Basic pair, a cookie, the query), or in the header these cases
+// set, which is all an API declaring no auth carries.
+bool carries(const Seen& s) {
+  std::string basic = s.authorization.substr(0, 6);
+  std::transform(basic.begin(), basic.end(), basic.begin(), ::tolower);
+  return std::string::npos != vs::jsonify(s.headers, 0).find(ORIGIN_SECRET) ||
+    std::string::npos != s.url.find(ORIGIN_SECRET) ||
+    ("basic " == basic && std::string::npos != unbase64(s.authorization.substr(6)).find(ORIGIN_SECRET));
+}
 
 std::vector<Seen> SEEN;
 int REFUSED = 0;
@@ -661,8 +693,8 @@ Value originFetch(bool self) {
     std::string method = as_str(getp(def, "method"));
     if (method.empty()) method = "GET";
     std::string where = 0 == url.compare(0, OTHER.size(), OTHER) ? "other" : "api";
-    SEEN.push_back({ where, method, headerOf(headers, "authorization") });
-    if ("other" == where && std::string::npos != vs::jsonify(headers, 0).find(ORIGIN_SECRET)) LEAKED++;
+    SEEN.push_back({ where, method, url, headers, headerOf(headers, "authorization") });
+    if ("other" == where && carries(SEEN.back())) LEAKED++;
     if (self) {
       return vmap({ { "status", Value(200) }, { "statusText", Value("OK") }, { "redirected", Value(true) },
         { "url", Value(OTHER + "/far") },
@@ -685,6 +717,7 @@ std::vector<std::shared_ptr<ProjectNameSDK>> ORIGIN_CLIENTS;
 SdkEntityPtr originEntity(const std::string& ename, const Value& point, const std::string& want,
                           bool self = false) {
   ORIGIN_CLIENTS.push_back(std::make_shared<ProjectNameSDK>(vmap({ { "base", Value(API) },
+    { "apikey", Value(ORIGIN_SECRET) },
     { "system", vmap({ { "fetch", originFetch(self) } }) },
     { "clean", vmap({ { "values", Value(ORIGIN_SECRET) } }) },
     { "headers", vmap({ { "authorization", Value("Bearer " + ORIGIN_SECRET) },
@@ -711,7 +744,7 @@ void originCases(const std::string& ename, const std::string& op, const Value& p
       std::vector<uint8_t> got = binaryHandle(originEntity(ename, point, as_str(getp(rs, "media"))),
         actionOf(point)).bytes();
       bool api = 2 == SEEN.size() && "api" == SEEN[0].where &&
-        std::string::npos != SEEN[0].authorization.find(ORIGIN_SECRET) && "other" == SEEN[1].where &&
+        carries(SEEN[0]) && "other" == SEEN[1].where &&
         SEEN[1].authorization.empty();
       ok = "FAR-BYTES" == std::string(got.begin(), got.end()) && api;
       why = "the hops: " + std::to_string(SEEN.size());

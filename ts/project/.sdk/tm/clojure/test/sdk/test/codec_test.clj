@@ -339,13 +339,14 @@
                               headers (into {} (for [[k hv] (.getRequestHeaders ex)] [(str/lower-case k) (first hv)]))
                               method (.getRequestMethod ex)
                               path (.getPath (.getRequestURI ex))
+                              url (str (.getRequestURI ex))
                               other @(:other net)
                               reply (fn [status hs ^bytes body]
                                       (doseq [[k v] hs] (.add (.getResponseHeaders ex) k v))
                                       (.sendResponseHeaders ex status (if (zero? (alength body)) -1 (alength body)))
                                       (when (pos? (alength body)) (with-open [out (.getResponseBody ex)] (.write out body)))
                                       (.close ex))]
-                          (swap! (:arrivals net) conj {:where where :method method :path path :headers headers :body sent})
+                          (swap! (:arrivals net) conj {:where where :method method :path path :url url :headers headers :body sent})
                           (cond
                             (= "other" where)
                             (reply 200 [["Content-Type" (get headers "x-want" "application/octet-stream")]]
@@ -362,10 +363,23 @@
 (defn- origin-sdk
   ([api] (origin-sdk api nil nil))
   ([api want hosts]
-   (client/make-sdk (vs/jm "base" api "clean" (vs/jm "values" SECRET)
+   (client/make-sdk (vs/jm "base" api "apikey" SECRET "clean" (vs/jm "values" SECRET)
                            "headers" (cond-> (vs/jm "authorization" (str "Bearer " SECRET))
                                        want (doto (.put "x-want" want)))
                            "feature" (if hosts (vs/jm "binary" (vs/jm "hosts" (apply vs/jt hosts))) (vs/jm))))))
+
+;; The credential where a listener may see it: where this API's own auth puts
+;; it (a header, a Basic pair, a cookie, the query), or in the header these
+;; cases set, which is all an API declaring no auth carries.
+(defn- carries? [arrival]
+  (let [basic (second (re-find #"(?i)^basic\s+(\S+)" (str (get-in arrival [:headers "authorization"]))))
+        pair (if basic
+               (try (String. (.decode (java.util.Base64/getDecoder) ^String basic) "UTF-8")
+                    (catch IllegalArgumentException _ ""))
+               "")]
+    (boolean (or (some #(str/includes? (str %) SECRET) (vals (:headers arrival)))
+                 (str/includes? (str (:url arrival)) SECRET)
+                 (str/includes? pair SECRET)))))
 
 (defn- fetch-ctx [sdk] (core/make-context (vs/jm) (core/client-root-ctx sdk)))
 
@@ -394,9 +408,9 @@
         tally (atom {:refused 0 :followed 0 :leaked 0})
         wheres (fn [] (mapv :where @(:arrivals net)))
         bare (fn []
-               (t/is-true (some #(and (= "api" (:where %)) (str/includes? (str (get-in % [:headers "authorization"])) SECRET))
-                                @(:arrivals net)) "the API itself was not sent the credential")
-               (let [leaked (count (filter #(and (= "other" (:where %)) (str/includes? (pr-str (:headers %)) SECRET))
+               (t/is-true (some #(and (= "api" (:where %)) (carries? %)) @(:arrivals net))
+                          "the API itself was not sent the credential")
+               (let [leaked (count (filter #(and (= "other" (:where %)) (carries? %))
                                            @(:arrivals net)))]
                  (swap! tally update :leaked + leaked)
                  (t/is-eq leaked 0 "a credential reached another origin")))

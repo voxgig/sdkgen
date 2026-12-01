@@ -752,10 +752,35 @@ impl Origins {
     }
 }
 
+// RFC 4648 base64; other bytes are skipped.
+fn unbase64(s: &str) -> Vec<u8> {
+    const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let (mut out, mut acc, mut bits) = (Vec::new(), 0u32, 0);
+    for c in s.bytes() {
+        if let Some(i) = A.iter().position(|&a| a == c) {
+            acc = ((acc << 6) | i as u32) & 0xFFFF;
+            bits += 6;
+            if 8 <= bits {
+                bits -= 8;
+                out.push((acc >> bits) as u8);
+            }
+        }
+    }
+    out
+}
+
+// The credential where a hop may carry it: where this API's own auth puts it
+// (a header, a Basic pair, a cookie, the query), or in the header these cases
+// set, which is all an API declaring no auth carries.
+fn carries(h: &Hop) -> bool {
+    h.url.contains(SECRET) || h.headers.iter().any(|(k, v)| {
+        let basic = "authorization" == k && v.get(..6).map_or(false, |p| p.eq_ignore_ascii_case("basic "));
+        v.contains(SECRET) || (basic && String::from_utf8_lossy(&unbase64(&v[6..])).contains(SECRET))
+    })
+}
+
 fn leaked(hops: &[Hop]) -> usize {
-    hops.iter()
-        .filter(|h| "other" == h.where_ && h.headers.iter().any(|(_, v)| v.contains(SECRET)))
-        .count()
+    hops.iter().filter(|h| "other" == h.where_ && carries(h)).count()
 }
 
 #[test]
@@ -781,6 +806,7 @@ fn binary_origins_through_the_handle() {
                 let want = if read { get_str(&rs, "media").unwrap_or_default() } else { "application/json".to_string() };
                 let client = new_client(jo(vec![
                     ("base", Value::str(format!("{}/redirect-", o.api))),
+                    ("apikey", Value::str(SECRET)),
                     ("clean", jo(vec![("values", Value::str(SECRET))])),
                     ("headers", jo(vec![
                         ("authorization", Value::str(format!("Bearer {}", SECRET))),
@@ -798,7 +824,7 @@ fn binary_origins_through_the_handle() {
                     assert_eq!(got, b"FAR-BYTES".to_vec());
                     let hops = o.take();
                     assert_eq!(hops.iter().map(|h| h.where_.as_str()).collect::<Vec<_>>(), vec!["api", "other"]);
-                    assert!(hops[0].headers.iter().any(|(_, v)| v.contains(SECRET)), "the API was not sent the credential");
+                    assert!(carries(&hops[0]), "the API was not sent the credential");
                     leaks += leaked(&hops);
                     followed += 1;
                 } else {
@@ -943,7 +969,7 @@ fn binary_origins_at_the_transport() {
     let hops = o.take();
     assert_eq!(*opens.borrow(), 2, "O6: opened again once");
     assert!(hops.len() == 2 && hops.iter().all(|h| h.body == b"abc".to_vec()));
-    assert!(hops[1].headers.iter().any(|(_, v)| v.contains(SECRET)), "O6: the same origin kept its credential");
+    assert!(carries(&hops[1]), "O6: the same origin kept its credential");
 
     // O7: a download to a host the list does not name.
     let cdn = new_client(opts(vec!["cdn.example.com"]));

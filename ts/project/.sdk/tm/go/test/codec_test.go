@@ -2,6 +2,7 @@ package sdktest
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -980,7 +981,25 @@ const originCapability = "CAPSIG-q1w2e3r4t5"
 type originArrival struct {
 	where   string
 	method  string
+	uri     string
 	headers http.Header
+}
+
+var originBasic = regexp.MustCompile(`(?i)^basic\s+(\S+)`)
+
+// The credential where a listener may see it: where this API's own auth puts
+// it (a header, a Basic pair, a cookie, the query), or in the header these
+// cases set, which is all an API declaring no auth carries.
+func originCarries(uri string, headers http.Header) bool {
+	if strings.Contains(uri, originSecret) || strings.Contains(fmt.Sprint(headers), originSecret) {
+		return true
+	}
+	basic := originBasic.FindStringSubmatch(headers.Get("Authorization"))
+	if nil == basic {
+		return false
+	}
+	pair, _ := base64.StdEncoding.DecodeString(basic[1])
+	return strings.Contains(string(pair), originSecret)
 }
 
 // A slot's transfer and other origins, through the client's own handle: the
@@ -1001,7 +1020,8 @@ func codecOrigins(t *testing.T) {
 		return func(w http.ResponseWriter, r *http.Request) {
 			io.Copy(io.Discard, r.Body)
 			mu.Lock()
-			arrived = append(arrived, originArrival{where: where, method: r.Method, headers: r.Header.Clone()})
+			arrived = append(arrived, originArrival{where: where, method: r.Method, uri: r.RequestURI,
+				headers: r.Header.Clone()})
 			mu.Unlock()
 			w.Header().Set("Connection", "close")
 			if "other" == where {
@@ -1095,7 +1115,7 @@ func codecOrigins(t *testing.T) {
 			if "read" == one.way {
 				want, _ = one.point["response"].(map[string]any)["media"].(string)
 			}
-			client, err := sdk.NewProjectNameSDK(map[string]any{"base": api.URL,
+			client, err := sdk.NewProjectNameSDK(map[string]any{"base": api.URL, "apikey": originSecret,
 				"clean":   map[string]any{"values": originSecret},
 				"headers": map[string]any{"authorization": "Bearer " + originSecret, "x-want": want}})
 			if err != nil {
@@ -1126,10 +1146,10 @@ func codecOrigins(t *testing.T) {
 				mu.Lock()
 				sent := false
 				for _, a := range arrived {
-					if "api" == a.where && strings.Contains(a.headers.Get("Authorization"), originSecret) {
+					if "api" == a.where && originCarries(a.uri, a.headers) {
 						sent = true
 					}
-					if "other" == a.where && strings.Contains(fmt.Sprint(a.headers), originSecret) {
+					if "other" == a.where && originCarries(a.uri, a.headers) {
 						leaked++
 					}
 				}
@@ -1214,15 +1234,15 @@ func codecBody(res map[string]any) string {
 func codecFetcherOrigins(t *testing.T, refused, followed, leaked *int) {
 	var mu sync.Mutex
 	type landed struct {
-		where, path string
-		headers     http.Header
-		body        string
+		where, path, uri string
+		headers          http.Header
+		body             string
 	}
 	arrived := []landed{}
 	record := func(where string, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		mu.Lock()
-		arrived = append(arrived, landed{where, r.URL.Path, r.Header.Clone(), string(body)})
+		arrived = append(arrived, landed{where, r.URL.Path, r.RequestURI, r.Header.Clone(), string(body)})
 		mu.Unlock()
 	}
 	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1273,7 +1293,7 @@ func codecFetcherOrigins(t *testing.T, refused, followed, leaked *int) {
 	}
 	noLeak := func(t *testing.T) {
 		for _, a := range seen() {
-			if "other" == a.where && strings.Contains(fmt.Sprint(a.headers), originSecret) {
+			if "other" == a.where && originCarries(a.uri, a.headers) {
 				*leaked++
 				t.Fatalf("the other origin received a credential: %v", a.headers)
 			}

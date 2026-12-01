@@ -57,7 +57,8 @@ class CodecTest extends TestCase
                     continue;
                 }
                 $sock = stream_socket_accept($srv, 5);
-                $method = explode(' ', trim((string)fgets($sock)))[0] ?? '';
+                $first = explode(' ', trim((string)fgets($sock)));
+                $method = $first[0] ?? '';
                 $headers = [];
                 while (!in_array($hl = fgets($sock), ["\r\n", "\n", false], true)) {
                     [$k, $v] = array_pad(explode(':', $hl, 2), 2, '');
@@ -69,7 +70,8 @@ class CodecTest extends TestCase
                     $read += strlen((string)fread($sock, $length - $read));
                 }
                 $where = $srv === $api ? 'api' : 'other';
-                fwrite(STDOUT, json_encode(['where' => $where, 'method' => $method, 'headers' => $headers]) . "\n");
+                fwrite(STDOUT, json_encode(['where' => $where, 'method' => $method, 'url' => $first[1] ?? '',
+                    'headers' => $headers]) . "\n");
                 fflush(STDOUT);
                 if ('other' === $where) {
                     $body = 'GET' === $method ? 'FAR-BYTES' : '{}';
@@ -502,6 +504,17 @@ class CodecTest extends TestCase
         return $out;
     }
 
+    // The credential where a listener may see it: where this API's own auth
+    // puts it (a header, a Basic pair, a cookie, the query), or in the header
+    // these cases set, which is all an API declaring no auth carries.
+    private static function carries(array $a): bool
+    {
+        $pair = 1 === preg_match('/^basic\s+(\S+)/i', (string)($a['headers']['authorization'] ?? ''), $m) ?
+            (string)base64_decode($m[1]) : '';
+        return str_contains((string)json_encode($a['headers']), self::ORIGIN_SECRET) ||
+            str_contains((string)($a['url'] ?? ''), self::ORIGIN_SECRET) || str_contains($pair, self::ORIGIN_SECRET);
+    }
+
     public function test_this_sdk_has_a_slot_to_send_to_another_origin(): void
     {
         $this->assertNotEmpty(self::originSlots(), 'no binary slot was found');
@@ -513,7 +526,8 @@ class CodecTest extends TestCase
     {
         $this->originArrivals();
         $want = 'read' === $way ? $point['response']['media'] : 'application/json';
-        $client = new ProjectNameSDK(['base' => self::$obase, 'clean' => ['values' => self::ORIGIN_SECRET],
+        $client = new ProjectNameSDK(['base' => self::$obase, 'apikey' => self::ORIGIN_SECRET,
+            'clean' => ['values' => self::ORIGIN_SECRET],
             'headers' => ['authorization' => 'Bearer ' . self::ORIGIN_SECRET, 'x-want' => $want]]);
         $ent = $client->$accessor();
         $ent->data_set(self::params($point));
@@ -523,9 +537,8 @@ class CodecTest extends TestCase
             $this->assertSame('FAR-BYTES', $h->bytes(null, ['explain' => []]));
             $arrived = $this->originArrivals();
             $this->assertSame(['api', 'other'], array_column($arrived, 'where'));
-            $this->assertStringContainsString(self::ORIGIN_SECRET, (string)($arrived[0]['headers']['authorization'] ?? ''),
-                'the API itself was not sent the credential');
-            if (str_contains((string)json_encode($arrived[1]['headers']), self::ORIGIN_SECRET)) {
+            $this->assertTrue(self::carries($arrived[0]), 'the API itself was not sent the credential');
+            if (self::carries($arrived[1])) {
                 self::$tally['leaked']++;
             }
             $this->assertSame(0, self::$tally['leaked'], 'a credential reached another origin');

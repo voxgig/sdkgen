@@ -713,10 +713,24 @@ const CAPABILITY = "CAPSIG-q1w2e3r4t5";
 const API = "http://127.0.0.1:1";
 const OTHER = "http://localhost:2";
 
-const OriginSeen = struct { where: []const u8, method: []const u8, authorization: []const u8 };
+const OriginSeen = struct { where: []const u8, method: []const u8, url: []const u8, headers: []const u8, authorization: []const u8 };
 
 var origin_seen: std.ArrayList(OriginSeen) = .empty;
 var origin_leaked: usize = 0;
+
+// The credential where a listener may see it: where this API's own auth
+// puts it (a header, a Basic pair, a cookie, the query), or in the header
+// these cases set, which is all an API declaring no auth carries.
+fn carries(seen: OriginSeen) bool {
+    if (std.mem.indexOf(u8, seen.headers, ORIGIN_SECRET) != null or std.mem.indexOf(u8, seen.url, ORIGIN_SECRET) != null) return true;
+    const auth = std.mem.trim(u8, seen.authorization, " ");
+    if (auth.len < 6 or !std.ascii.eqlIgnoreCase(auth[0..6], "basic ")) return false;
+    const pair = std.mem.trim(u8, auth[6..], " ");
+    const dec = std.base64.standard.Decoder;
+    const plain = A().alloc(u8, dec.calcSizeForSlice(pair) catch return false) catch return false;
+    dec.decode(plain, pair) catch return false;
+    return std.mem.indexOf(u8, plain, ORIGIN_SECRET) != null;
+}
 
 // A fetch that follows a redirect by itself, or one that leaves it to the SDK.
 const OriginFetch = struct {
@@ -730,8 +744,9 @@ const OriginFetch = struct {
         const headers = h.getp(def, "headers");
         const method = h.get_str(def, "method") orelse "GET";
         const where = if (std.mem.startsWith(u8, url, OTHER)) "other" else "api";
-        origin_seen.append(A(), .{ .where = where, .method = method, .authorization = header(headers, "authorization") }) catch {};
-        if (eql(where, "other") and std.mem.indexOf(u8, h.jsonify_compact(headers), ORIGIN_SECRET) != null) origin_leaked += 1;
+        const seen: OriginSeen = .{ .where = where, .method = method, .url = url, .headers = h.jsonify_compact(headers), .authorization = header(headers, "authorization") };
+        origin_seen.append(A(), seen) catch {};
+        if (eql(where, "other") and carries(seen)) origin_leaked += 1;
         const typed = h.jo(&.{.{ "content-type", h.vstr(header(headers, "x-want")) }});
         if (self.self_follows) {
             return h.jo(&.{
@@ -758,6 +773,7 @@ fn originEntity(ename: []const u8, point: Value, want: []const u8, self_follows:
     f.* = .{ .self_follows = self_follows };
     const opts = h.jo(&.{
         .{ "base", h.vstr(API) },
+        .{ "apikey", h.vstr(ORIGIN_SECRET) },
         .{ "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(f), OriginFetch.call) }}) },
         .{ "clean", h.jo(&.{.{ "values", h.vstr(ORIGIN_SECRET) }}) },
         .{ "headers", h.jo(&.{ .{ "authorization", h.vstr("Bearer " ++ ORIGIN_SECRET) }, .{ "x-want", h.vstr(want) } }) },
@@ -800,7 +816,7 @@ test "codec: another origin" {
                     const e = try originEntity(ename, point, media, false);
                     const ok = switch ((e.bytes orelse return error.NoSlot)(e.ptr, slot, h.vnull(), h.vnull())) {
                         .ok => |got| eql(got, "FAR-BYTES") and 2 == origin_seen.items.len and eql(origin_seen.items[0].where, "api") and
-                            std.mem.indexOf(u8, origin_seen.items[0].authorization, ORIGIN_SECRET) != null and
+                            carries(origin_seen.items[0]) and
                             eql(origin_seen.items[1].where, "other") and 0 == origin_seen.items[1].authorization.len,
                         .err => |x| blk: {
                             std.debug.print("codec: {s}: {s}: {s}\n", .{ label, x.code, x.msg });

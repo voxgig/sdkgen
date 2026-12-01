@@ -522,7 +522,8 @@ class CodecTest {
 
   private val capability = "CAPSIG-q1w2e3r4t5"
 
-  private class Hop(val where: String, val method: String, val headers: Map<String, List<String>>)
+  private class Hop(val where: String, val method: String, val url: String,
+    val headers: Map<String, List<String>>)
 
   private val hops = mutableListOf<Hop>()
   private var api: HttpServer? = null
@@ -538,7 +539,8 @@ class CodecTest {
       exchange.requestBody.readAllBytes()
       val method = exchange.requestMethod
       synchronized(hops) {
-        hops.add(Hop(where, method, java.util.TreeMap(exchange.requestHeaders)))
+        hops.add(Hop(where, method, exchange.requestURI.toString(),
+          java.util.TreeMap(exchange.requestHeaders)))
       }
       if ("other" == where) {
         val want = exchange.requestHeaders.getFirst("x-want")
@@ -559,12 +561,23 @@ class CodecTest {
 
   private fun wheres(): List<String> = synchronized(hops) { hops.map { it.where } }
 
+  // The credential where a listener may see it: where this API's own auth
+  // puts it (a header, a Basic pair, a cookie, the query), or in the header
+  // these cases set, which is all an API declaring no auth carries.
+  private fun carries(h: Hop): Boolean =
+    h.headers.toString().contains(secret) || h.url.contains(secret) ||
+      h.headers.entries.filter { "authorization".equals(it.key, ignoreCase = true) }
+        .flatMap { it.value }
+        .mapNotNull { Regex("^basic\\s+(\\S+)", RegexOption.IGNORE_CASE).find(it) }
+        .any { String(java.util.Base64.getDecoder().decode(it.groupValues[1]), Charsets.UTF_8)
+          .contains(secret) }
+
   private fun bare() {
     synchronized(hops) {
-      assertTrue(hops.any { "api" == it.where && it.headers.toString().contains(secret) },
+      assertTrue(hops.any { "api" == it.where && carries(it) },
         "the API itself was not sent the credential")
       for (h in hops) {
-        if ("other" == h.where && h.headers.toString().contains(secret)) {
+        if ("other" == h.where && carries(h)) {
           leaked++
         }
       }
@@ -594,6 +607,7 @@ class CodecTest {
             synchronized(hops) { hops.clear() }
             val client = ProjectNameSDK(linkedMapOf<String, Any?>(
               "base" to "http://127.0.0.1:" + api!!.address.port,
+              "apikey" to secret,
               "clean" to mapOf("values" to secret),
               "headers" to linkedMapOf<String, Any?>("authorization" to "Bearer $secret",
                 "x-want" to (if (read) rs["media"] else "application/json"))))

@@ -562,7 +562,8 @@ def _origin_handler(origins, where):
                 body = self.rfile.read(length) if 0 < length else b""
             path = self.path.split("?")[0]
             with origins.lock:
-                origins.arrivals.append({"where": where, "path": path, "body": body,
+                origins.arrivals.append({"where": where, "path": path, "url": self.path,
+                                         "body": body,
                                          "headers": {k.lower(): v for k, v in self.headers.items()}})
             # A slot's own path is sent to the other origin, as a store's
             # signed URL would be.
@@ -666,9 +667,25 @@ def test_binary_origins():
               str(counts["followed"]) + ", leaked " + str(counts["leaked"]) + " credential(s)")
 
 
+# The credential where a listener may see it: where this API's own auth puts
+# it (a header, a Basic pair, a cookie, the query), or in the header these
+# cases set, which is all an API declaring no auth carries.
+def _carries(a):
+    if ORIGIN_SECRET in json.dumps(a["headers"]) or ORIGIN_SECRET in a["url"]:
+        return True
+    basic = re.match(r"(?i)basic\s+(\S+)", a["headers"].get("authorization", ""))
+    if basic is None:
+        return False
+    try:
+        pair = base64.b64decode(basic.group(1) + "==")
+    except ValueError:
+        return False
+    return ORIGIN_SECRET.encode("utf-8") in pair
+
+
 def _no_leak(origins, counts):
     for a in origins.landed():
-        if "other" == a["where"] and ORIGIN_SECRET in json.dumps(a["headers"]):
+        if "other" == a["where"] and _carries(a):
             counts["leaked"] += 1
             raise AssertionError("the other origin received a credential: " + repr(a["headers"]))
 
@@ -791,7 +808,8 @@ def _handle_origins(origins, api, counts):
     for accessor, slot, point, way in slots:
         origins.arrivals.clear()
         want = (point.get("response") or {}).get("media") if "read" == way else "application/json"
-        client = ProjectNameSDK({"base": api, "clean": {"values": ORIGIN_SECRET},
+        client = ProjectNameSDK({"base": api, "apikey": ORIGIN_SECRET,
+                                 "clean": {"values": ORIGIN_SECRET},
                                  "headers": {"authorization": "Bearer " + ORIGIN_SECRET,
                                              "x-want": want}})
         ent = getattr(client, accessor)()
@@ -803,7 +821,7 @@ def _handle_origins(origins, api, counts):
             got = handle.bytes(None, {"explain": explain})
             assert b"FAR-BYTES" == got
             assert ["api", "other"] == [a["where"] for a in origins.landed()]
-            assert ORIGIN_SECRET in origins.landed()[0]["headers"].get("authorization", "")
+            assert _carries(origins.landed()[0])
             _no_leak(origins, counts)
             counts["followed"] += 1
             continue

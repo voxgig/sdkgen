@@ -886,6 +886,46 @@ static void core_cases(const char* ename, voxgig_value* point, const char* base)
 
 static int OTHER_PORT = 0;
 
+// RFC 4648 base64 into a NUL-terminated malloc'd string; other bytes are skipped.
+static char* unbase64(const char* in) {
+  static const char A[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  char* out = (char*)malloc(strlen(in) + 1);
+  size_t n = 0;
+  unsigned acc = 0;
+  int bits = 0;
+  for (const char* c = in; '\0' != *c; c++) {
+    const char* at = strchr(A, *c);
+    if (NULL == at) continue;
+    acc = ((acc << 6) | (unsigned)(at - A)) & 0xFFFFu;
+    bits += 6;
+    if (8 <= bits) {
+      bits -= 8;
+      out[n++] = (char)((acc >> bits) & 0xFFu);
+    }
+  }
+  out[n] = '\0';
+  return out;
+}
+
+// The credential where a listener may see it: where this API's own auth puts
+// it (a header, a Basic pair, a cookie, the query), or in the header these
+// cases set, which is all an API declaring no auth carries.
+static bool carries(const char* req, size_t hlen) {
+  char* head = (char*)malloc(hlen + 1);
+  memcpy(head, req, hlen);
+  head[hlen] = '\0';
+  bool found = NULL != strstr(head, ORIGIN_SECRET);
+  char* auth = header_of(head, hlen, "authorization");
+  if (!found && 0 == strncasecmp(auth, "basic ", 6)) {
+    char* pair = unbase64(auth + 6);
+    found = NULL != strstr(pair, ORIGIN_SECRET);
+    free(pair);
+  }
+  free(auth);
+  free(head);
+  return found;
+}
+
 // One origin in a child, until it is killed: each request it reads is a
 // line on the pipe (where, method, whether the credential reached it); the
 // API redirects to the other origin, which answers.
@@ -919,9 +959,8 @@ static pid_t origin(int fd, const char* where, int out) {
     }
     char method[16] = "";
     sscanf(req.data, "%15s", method);
-    char* auth = header_of(req.data, hlen, "authorization");
     char line[128];
-    snprintf(line, sizeof(line), "%s %s %d\n", where, method, NULL != strstr(auth, ORIGIN_SECRET));
+    snprintf(line, sizeof(line), "%s %s %d\n", where, method, carries(req.data, hlen));
     write_all(out, line, strlen(line));
     char head[512];
     if (0 == strcmp(where, "other")) {
@@ -963,8 +1002,8 @@ static void origins_case(int apifd, const char* ename, voxgig_value* point, bool
   getsockname(apifd, (struct sockaddr*)&addr, &alen);
   snprintf(base, sizeof(base), "http://127.0.0.1:%d", ntohs(addr.sin_port));
   const char* want = download ? str_of(getp(point, "response"), "media") : "application/json";
-  ProjectNameSDK* client = projectname_sdk_new(cmap(3, "base", v_str(base),
-    "clean", cmap(1, "values", v_str(ORIGIN_SECRET)),
+  ProjectNameSDK* client = projectname_sdk_new(cmap(4, "base", v_str(base),
+    "apikey", v_str(ORIGIN_SECRET), "clean", cmap(1, "values", v_str(ORIGIN_SECRET)),
     "headers", cmap(2, "authorization", v_str("Bearer " ORIGIN_SECRET), "x-want", v_str(want))), NULL);
   Entity* e = sdk_entity(client, ename, NULL);
   e->vt->data(e, params(point));
@@ -1002,7 +1041,12 @@ static void origins_case(int apifd, const char* ename, voxgig_value* point, bool
       NULL != strstr(lines, "other POST 1") || NULL != strstr(lines, "other PATCH 1")) {
     LEAKED++;
   }
-  bool api_cred = NULL != strstr(lines, "api ") && NULL != strstr(lines, " 1\n");
+  bool api_cred = false;
+  for (const char* l = lines; '\0' != *l; l = strchr(l, '\n') + 1) {
+    const char* nl = strchr(l, '\n');
+    if (NULL == nl) break;
+    if (0 == strncmp(l, "api ", 4) && 2 <= nl - l && 0 == strncmp(nl - 2, " 1", 2)) api_cred = true;
+  }
   if (download) {
     ok = ok && api_cred && NULL != strstr(lines, "other GET");
     if (ok) FOLLOWED++;

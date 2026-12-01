@@ -736,6 +736,7 @@ final class CodecTest: XCTestCase {
   final class Wire {
     struct Seen {
       let method: String
+      let target: String
       let headers: [String: String]
       let body: Data
     }
@@ -857,7 +858,8 @@ final class CodecTest: XCTestCase {
         got.append(contentsOf: buf[0..<n])
       }
       let method = lines.first?.split(separator: " ").first.map(String.init) ?? ""
-      let request = Seen(method: method, headers: headers,
+      let target = lines.first?.split(separator: " ").dropFirst().first.map(String.init) ?? ""
+      let request = Seen(method: method, target: target, headers: headers,
         body: Data(got[(at + 4)..<min(got.count, at + 4 + length)]))
       lock.lock()
       seen.append(request)
@@ -934,6 +936,7 @@ final class CodecTest: XCTestCase {
     {
       let options = vm(
         ("base", .string(api.base)),
+        ("apikey", .string(CodecTest.originSecret)),
         ("clean", .map(vm(("values", .string(CodecTest.originSecret))))),
         ("headers", .map(vm(("authorization", .string("Bearer " + CodecTest.originSecret)),
           ("x-want", .string(want))))))
@@ -948,10 +951,22 @@ final class CodecTest: XCTestCase {
       return ent
     }
 
+    // The credential where a listener may see it: where this API's own auth
+    // puts it (a header, a Basic pair, a cookie, the query), or in the header
+    // these cases set, which is all an API declaring no auth carries.
+    func carries(_ seen: Wire.Seen) -> Bool {
+      let auth = seen.headers["authorization"] ?? ""
+      let pair: Data? = auth.lowercased().hasPrefix("basic ")
+        ? Data(base64Encoded: String(auth.dropFirst(6)).trimmingCharacters(in: .whitespaces)) : nil
+      return seen.headers.values.contains { $0.contains(CodecTest.originSecret) } ||
+        seen.target.contains(CodecTest.originSecret) ||
+        CodecTest.latin1(pair ?? Data()).contains(CodecTest.originSecret)
+    }
+
     func bare() throws {
-      try CodecTest.check(api.arrivals().contains { ($0.headers["authorization"] ?? "").contains(CodecTest.originSecret) },
+      try CodecTest.check(api.arrivals().contains { carries($0) },
         "the API itself was not sent the credential")
-      leaked += other.arrivals().filter { $0.headers.values.contains { $0.contains(CodecTest.originSecret) } }.count
+      leaked += other.arrivals().filter { carries($0) }.count
       try CodecTest.check(leaked == 0, "a credential reached another origin")
     }
 
