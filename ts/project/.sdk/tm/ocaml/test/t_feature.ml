@@ -63,7 +63,78 @@ let () =
         check "ok" (op h ~op:"load" ()).or_ok;
         check "no track" (is_nullish (track h "netsim")));
     test "netsim.no_latency" (fun () ->
-        let h = make_client [("netsim", empty_map ())] in check "ok" (op h ~op:"load" ()).or_ok)
+        let h = make_client [("netsim", empty_map ())] in check "ok" (op h ~op:"load" ()).or_ok);
+
+    (* Faults inside a body, around a server that answers `abcdefghij` in
+       chunks of five, a 404 with a body, or a 200 with none. *)
+    let body_server : server = fun _ url _ ->
+      let ends p = let n = String.length p in String.length url >= n && String.sub url (String.length url - n) n = p in
+      let chunks = ref ["abcde"; "fghij"] in
+      let stream = Func (fun _ _ _ _ -> match !chunks with c :: t -> chunks := t; Str c | [] -> Noval) in
+      if ends "/missing" then
+        (jo [("status", vint_of 404); ("statusText", Str "Not Found"); ("headers", empty_map ());
+             ("stream", stream)], None)
+      else if ends "/empty" then
+        (jo [("status", vint_of 200); ("statusText", Str "OK"); ("headers", empty_map ())], None)
+      else (jo [("status", vint_of 200); ("statusText", Str "OK"); ("headers", empty_map ());
+                ("stream", stream)], None) in
+    let fetch ?(transfer = true) h path =
+      let u = h.h_utility in
+      let ctx = u.u_make_context (Sdk_runtime.default_ctxspec ()) (Some h.h_rootctx) in
+      let fd = jo [("method", Str "GET"); ("headers", empty_map ())] in
+      if transfer then setp fd "transfer" (jo [("slot", Str ""); ("direction", Str "read")]);
+      match u.u_fetcher ctx ("http://api.test" ^ path) fd with
+      | (res, None) -> res
+      | (_, Some e) -> raise (Sdk_error_exc e) in
+    (* What a reader of the answer gets, and the code it fails with. *)
+    let read res =
+      let b = Buffer.create 16 in
+      let rec go () = match getp res "stream" with
+        | Func _ as f -> (match call_vfn f Noval with Str c -> Buffer.add_string b c; go () | _ -> None)
+        | _ -> None in
+      match go () with
+      | _ -> (Buffer.contents b, "")
+      | exception Sdk_error_exc e -> (Buffer.contents b, e.err_code) in
+    let faulty body = make_client ~server:body_server [("netsim", jo [("body", body)])] in
+    test "netsim.body_cut" (fun () ->
+        let h = faulty (jo [("cut", jo [("after", Num 4.); ("times", Num 1.)])]) in
+        let res = fetch h "/f" in
+        check_vnum "status" (getp res "status") 200.;
+        let (got, code) = read res in
+        check_str "cut" got "abcd"; check_str "code" code "netsim_cut";
+        let (got, code) = read (fetch h "/f") in
+        check_str "whole" got "abcdefghij"; check_str "no code" code "");
+    test "netsim.body_corrupt" (fun () ->
+        let h = faulty (jo [("corrupt", jo [("at", Num 6.); ("times", Num 2.)])]) in
+        let flipped = "abcdef" ^ String.make 1 (Char.chr (Char.code 'g' lxor 0xff)) ^ "hij" in
+        check_str "first" (fst (read (fetch h "/f"))) flipped;
+        check_str "second" (fst (read (fetch h "/f"))) flipped;
+        check_str "third" (fst (read (fetch h "/f"))) "abcdefghij");
+    test "netsim.body_stall" (fun () ->
+        let slept = ref [] in
+        let h = make_client ~server:body_server
+            [("netsim", jo [("sleep", Func (fun _ v _ _ -> (match v with Num n -> slept := !slept @ [n] | _ -> ()); Noval));
+                            ("body", jo [("stall", jo [("after", Num 3.); ("ms", Num 250.)])])])] in
+        check_str "whole" (fst (read (fetch h "/f"))) "abcdefghij";
+        check "slept" (!slept = [250.]));
+    test "netsim.body_untouched" (fun () ->
+        let h = faulty (jo [("cut", jo [("after", Num 1.)])]) in
+        let res = fetch h "/missing" in
+        check_vnum "404" (getp res "status") 404.;
+        check_str "404 body" (fst (read res)) "abcdefghij";
+        check "no body" (is_nullish (getp (fetch h "/empty") "stream"));
+        check_str "times unspent" (snd (read (fetch h "/f"))) "netsim_cut");
+    test "netsim.H38_body_fault_touches_only_a_transfer" (fun () ->
+        let faults = Sdk_binary.body_faults (jo [("cut", jo [("after", Num 2.); ("times", Num (-1.))])]) (fun _ -> ()) in
+        let answer () = jo [("status", vint_of 200); ("headers", empty_map ()); ("body", Str "\001\002\003\004")] in
+        let plain = answer () in
+        check "no transfer" (faults (jo [("method", Str "POST"); ("headers", empty_map ())]) plain == plain);
+        let moved = faults (jo [("transfer", jo [("slot", Str ""); ("direction", Str "read")])]) (answer ()) in
+        let (got, code) = read moved in
+        check_str "cut" got "\001\002"; check_str "code" code "netsim_cut";
+        let again = answer () in
+        check "times -1 counts as 1"
+          (faults (jo [("transfer", jo [("slot", Str ""); ("direction", Str "read")])]) again == again))
   end;
 
   (* ---------------- retry ---------------- *)

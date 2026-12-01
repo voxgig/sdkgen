@@ -131,6 +131,7 @@ main: kit: feature: binary: {
       def: elixir: { 'ProjectName.Feature.Binary.Plugin.Resume.plugin': 'lib/projectname/feature/binary/plugin/resume/resume.ex' }
       def: csharp: { 'BinaryResumePlugin.Instance': 'feature/binary/plugin/resume/ResumePlugin.cs' }
       def: scala: { 'SCALAPACKAGE.feature.binary.ResumePlugin': 'feature/binary/plugin/resume/ResumePlugin.scala' }
+      def: ocaml: { 'Resume_plugin.plugin': 'feature/binary/plugin/resume/resume_plugin.ml' }
     }
 
     digest: {

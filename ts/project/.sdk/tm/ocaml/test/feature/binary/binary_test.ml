@@ -24,7 +24,8 @@ let has name =
   List.exists (function
       | Stream_plugin _ -> name = "stream"
       | Fs_plugin _ -> name = "fs"
-      | Digest_plugin _ -> name = "digest") plugins
+      | Digest_plugin _ -> name = "digest"
+      | Resume_plugin _ -> name = "resume") plugins
 
 let hasher = List.find_map (function Digest_plugin d -> Some d.dg_hasher | _ -> None) plugins
 
@@ -118,8 +119,11 @@ let fetch = Func (fun _ args _ _ ->
           | _ -> (0, size - 1) in
         let (start, stop) = if !fault = "badrange" then (start + 1, stop + 1) else (start, stop) in
         let part = String.sub body start (min size (stop + 1) - start) in
+        let n = String.length part in
+        (* A short answer is short however often it is asked again. *)
         answer 206 [("content-range", Str (Printf.sprintf "bytes %d-%d/%d" start stop size));
-                    ("content-length", Str (string_of_int (String.length part)))] ("body", Str part)
+                    ("content-length", Str (string_of_int n))]
+          (if !fault = "short" then ("stream", reader [String.sub part 0 (n - 1)]) else ("body", Str part))
       end
       else match !fault with
         | "gzip" ->
@@ -1549,7 +1553,7 @@ let transport_cases (r : slot option) (w : slot option) (m : slot option) =
        add "H23: a body closed early fails a save and leaves nothing behind" (fun () ->
            let dir = tmpdir () in
            script := (fun _ _ _ -> cut ());
-           let (_, h) = handle (sclient ()) r in
+           let (_, h) = handle (sclient ~opts:[("attempts", Num 1.)] ()) r in
            check_eq "code" (code (fun () -> h.bh_save (Filename.concat dir "x.bin"))) "binary_truncated";
            check "empty" (listing dir = []));
 
@@ -1665,6 +1669,580 @@ let transport_cases (r : slot option) (w : slot option) (m : slot option) =
    | None -> ());
   !out
 
+(* ---- resume: a broken save() asked again, and its token ---- *)
+
+(* The listener is a scripted system.fetch, since this SDK ships no
+ * transport: each request is one call, which records what it was asked
+ * (range, if-range) and answers what a listener would, its body a reader
+ * that fails after a case's cut. It answers one call at a time and reads the
+ * plan as the call arrives, so no late answer can take another case's cut. *)
+type plan = { mutable cuts : int list; mutable version : int; mutable weak : bool;
+              mutable norange : bool; mutable lie : bool; mutable retag_after : int option }
+
+let plan = { cuts = []; version = 1; weak = false; norange = false; lie = false; retag_after = None }
+let gets : (string * string) list list ref = ref []
+let resume_media = ref "application/octet-stream"
+
+let version v = String.init size (fun i -> Char.chr ((i * 7 + v * 31) land 255))
+let tag v = (if plan.weak then "W/" else "") ^ "\"r" ^ string_of_int v ^ "\""
+let sha_field alg body = alg ^ "=:" ^ base64_encode (Sdk_sha2.digest alg body) ^ ":"
+
+let pieces (s : string) : string list =
+  let n = String.length s in
+  List.init ((n + 16383) / 16384) (fun i -> String.sub s (i * 16384) (min 16384 (n - i * 16384)))
+
+let resume_fetch = Func (fun _ args _ _ ->
+    let def = getelem args (Num 1.) in
+    let headers = getp def "headers" in
+    let hs = List.map (fun k -> (String.lowercase_ascii k, match getp headers k with Str v -> v | v -> js_string v))
+        (keysof headers) in
+    gets := !gets @ [hs];
+    (match plan.retag_after with Some n when n < List.length !gets -> plan.version <- 2 | _ -> ());
+    let cut = match plan.cuts with c :: rest -> plan.cuts <- rest; Some c | [] -> None in
+    let body = version plan.version in
+    let hv k = Option.value (List.assoc_opt k hs) ~default:"" in
+    let range = hv "range" in
+    let asked =
+      if String.length range > 6 && String.sub range 0 6 = "bytes=" then
+        match String.split_on_char '-' (String.sub range 6 (String.length range - 6)) with
+        | [a; b] when a <> "" -> Some (int_of_string a, if b = "" then size - 1 else int_of_string b)
+        | _ -> None
+      else None in
+    let honour = asked <> None && not plan.norange && (hv "if-range" = "" || hv "if-range" = tag plan.version) in
+    let (status, part, extra) = match asked with
+      | Some (a, b) when honour || plan.lie ->
+        (206, String.sub body a (b - a + 1), [("content-range", Printf.sprintf "bytes %d-%d/%d" a b size)])
+      | _ -> (200, body, []) in
+    let h = [("content-type", !resume_media); ("etag", tag plan.version); ("accept-ranges", "bytes");
+             ("repr-digest", sha_field "sha-256" body); ("content-length", string_of_int (String.length part))]
+            @ extra in
+    match cut with
+    | Some c -> reply ~status ~headers:h ~broken:"connection reset by the peer" ""
+                  (pieces (String.sub part 0 (min c (String.length part))))
+    | None -> reply ~status ~headers:h "" (pieces part))
+
+let rclient ?(opts = []) () : sdk_client =
+  Sdk_client.make (jo [("base", Str "http://listener.test"); ("system", jo [("fetch", resume_fetch)]);
+                       ("feature", jo [("binary", jo (("active", Bool true) :: opts))])])
+
+let partials dir =
+  List.filter (fun f -> String.length f > 5 && String.sub f (String.length f - 5) 5 = ".part") (listing dir)
+
+let progress_into (seen : value list ref) =
+  jo [("progress", Func (fun _ v _ _ -> seen := !seen @ [v]; Noval))]
+
+let last_progress (seen : value list ref) =
+  match List.rev !seen with p :: _ -> p | [] -> raise (Check "no progress was reported")
+
+let get_header n k = match List.nth_opt !gets n with
+  | Some hs -> Option.value (List.assoc_opt k hs) ~default:""
+  | None -> raise (Check ("no request " ^ string_of_int n))
+
+let token_of h = match h.bh_token () with Some t -> t | None -> raise (Check "no token was kept")
+
+let resume_cases (r : slot) =
+  resume_media := media_of r;
+  let out = ref [] in
+  let add name run = out := !out @ [(name, run)] in
+  let save_in dir = Filename.concat dir "r.bin" in
+  if has "fs" && has "resume" then begin
+    add "a cut body is asked again from where it stopped, If-Range on its validator" (fun () ->
+        plan.cuts <- [1000];
+        let (_, h) = handle (rclient ()) r in
+        let file = save_in (tmpdir ()) in
+        let seen = ref [] in
+        ignore (h.bh_save ~ctrl:(progress_into seen) file);
+        check "v1" (read_file file = version 1);
+        check_eq "requests" (string_of_int (List.length !gets)) "2";
+        check_eq "range" (get_header 1 "range") ("bytes=1000-" ^ string_of_int (size - 1));
+        check_eq "if-range" (get_header 1 "if-range") "\"r1\"";
+        let last = last_progress seen in
+        check "count" (getp last "count" = Num (float_of_int size));
+        check "attempt" (getp last "attempt" = Num 2.);
+        check "restarted" (getp last "restarted" = Bool false);
+        check "no partial" (partials (Filename.dirname file) = []));
+
+    add "three cuts at different offsets still make one whole file" (fun () ->
+        plan.cuts <- [500; 20000; 9000];
+        let (_, h) = handle (rclient ()) r in
+        let file = save_in (tmpdir ()) in
+        ignore (h.bh_save file);
+        check "v1" (read_file file = version 1);
+        check_eq "requests" (string_of_int (List.length !gets)) "4";
+        check "ranges" (List.map (fun n -> get_header n "range") [1; 2; 3]
+                        = ["bytes=500-69999"; "bytes=20500-69999"; "bytes=29500-69999"]));
+
+    add "a server that ignores the range restarts the file from zero, and says so" (fun () ->
+        plan.cuts <- [4000];
+        plan.norange <- true;
+        let (_, h) = handle (rclient ()) r in
+        let file = save_in (tmpdir ()) in
+        let seen = ref [] in
+        ignore (h.bh_save ~ctrl:(progress_into seen) file);
+        check "v1, not doubled" (read_file file = version 1);
+        check "restarted" (getp (last_progress seen) "restarted" = Bool true));
+
+    add "a file that changes between attempts is never joined: it restarts whole" (fun () ->
+        plan.cuts <- [30000];
+        plan.retag_after <- Some 1;
+        let (_, h) = handle (rclient ()) r in
+        let file = save_in (tmpdir ()) in
+        ignore (h.bh_save file);
+        check "v2" (read_file file = version 2);
+        check_eq "if-range" (get_header 1 "if-range") "\"r1\"");
+
+    add "with restart: false a changed file fails binary_changed, and leaves nothing" (fun () ->
+        plan.cuts <- [30000];
+        plan.retag_after <- Some 1;
+        let (_, h) = handle (rclient ~opts:[("restart", Bool false)] ()) r in
+        let dir = tmpdir () in
+        check_eq "code" (code (fun () -> h.bh_save (save_in dir))) "binary_changed";
+        check "empty" (listing dir = []));
+
+    add "a server that answers a resume with another version is refused" (fun () ->
+        plan.cuts <- [30000];
+        plan.retag_after <- Some 1;
+        plan.lie <- true;
+        let (_, h) = handle (rclient ()) r in
+        let dir = tmpdir () in
+        check_eq "code" (code (fun () -> h.bh_save (save_in dir))) "binary_truncated";
+        check "empty" (listing dir = []));
+
+    add "a weak validator means no resume: one request, and the failure is final" (fun () ->
+        plan.cuts <- [1000];
+        plan.weak <- true;
+        let (_, h) = handle (rclient ()) r in
+        let dir = tmpdir () in
+        ignore (refused (fun () -> h.bh_save ~opts:(jo [("keepPartial", Bool true)]) (save_in dir)));
+        check_eq "requests" (string_of_int (List.length !gets)) "1";
+        check "empty" (listing dir = []);
+        check "no token" (h.bh_token () = None));
+
+    add "the attempts option bounds the loop" (fun () ->
+        plan.cuts <- [100; 100; 100; 100];
+        let (_, h) = handle (rclient ~opts:[("attempts", Num 3.)] ()) r in
+        let dir = tmpdir () in
+        ignore (refused (fun () -> h.bh_save (save_in dir)));
+        check_eq "requests" (string_of_int (List.length !gets)) "3";
+        check "empty" (listing dir = []));
+
+    if has "digest" then
+      add "the digest is verified over the whole resumed file" (fun () ->
+          plan.cuts <- [33333];
+          let (_, h) = handle (rclient ()) r in
+          ignore (h.bh_save (save_in (tmpdir ())));
+          let i = info_of h in
+          check "verified" (i.ti_digest = Some ("sha-256", true) && i.ti_digest_reason = None));
+
+    add "a kept partial resumes in another client from its token" (fun () ->
+        plan.cuts <- [5000];
+        let dir = tmpdir () in
+        let file = save_in dir in
+        let (_, first) = handle (rclient ~opts:[("attempts", Num 1.)] ()) r in
+        ignore (refused (fun () -> first.bh_save ~opts:(jo [("keepPartial", Bool true)]) file));
+        let token = token_of first in
+        check "offset" (token.tk_offset = 5000);
+        check "size" (token.tk_size = size);
+        check_eq "etag" token.tk_etag "\"r1\"";
+        check "the token names no path" (not (contains (Sdk_binary.token_json token) dir));
+        check "one partial" (List.length (partials dir) = 1);
+        let (_, other) = handle (rclient ()) r in
+        List.iter (fun (name, bad) ->
+            check_eq name (code (fun () -> other.bh_save_resume file bad)) "binary_resume_invalid")
+          [("another slot", { token with tk_slot = "other" }); ("another offset", { token with tk_offset = 4000 });
+           ("a weak etag", { token with tk_etag = "W/\"r1\"" }); ("a path", { token with tk_part = "../x.part" })];
+        check_eq "no request" (string_of_int (List.length !gets)) "1";
+        ignore (other.bh_save_resume file token);
+        check "v1" (read_file file = version 1);
+        check_eq "range" (get_header 1 "range") "bytes=5000-69999";
+        check_eq "if-range" (get_header 1 "if-range") "\"r1\"";
+        check "no partial" (partials dir = []));
+
+    add "a token read back from its JSON form resumes as the record does" (fun () ->
+        plan.cuts <- [5000];
+        let dir = tmpdir () in
+        let file = save_in dir in
+        let (_, first) = handle (rclient ~opts:[("attempts", Num 1.)] ()) r in
+        ignore (refused (fun () -> first.bh_save ~opts:(jo [("keepPartial", Bool true)]) file));
+        let text = Sdk_binary.token_json (token_of first) in
+        check "the same record" (Sdk_binary.token_of_json text = token_of first);
+        check_eq "not a token" (code (fun () -> Sdk_binary.token_of_json "{\"binary$\":\"other\"}")) "binary_resume_invalid";
+        check_eq "does not fit" (code (fun () -> Sdk_binary.token_of_json
+                                         "{\"binary$\":\"resume\",\"offset\":1e300,\"size\":1e301}")) "binary_resume_invalid";
+        let (_, other) = handle (rclient ()) r in
+        ignore (other.bh_save ~opts:(jo [("resume", Sdk_json.json_read text)]) file);
+        check "v1" (read_file file = version 1);
+        check "no partial" (partials dir = []));
+
+    if has "stream" then
+      add "stream() is not resumed: a cut stream fails once" (fun () ->
+          plan.cuts <- [1000];
+          let (_, h) = handle (rclient ()) r in
+          let rd = h.bh_stream () in
+          ignore (refused (fun () -> let rec go () = match rd.br_read () with Some _ -> go () | None -> () in go ()));
+          check_eq "requests" (string_of_int (List.length !gets)) "1")
+  end
+  else if has "fs" then
+    add "without the resume plugin a cut save fails once, and a token is refused" (fun () ->
+        plan.cuts <- [1000];
+        let (_, h) = handle (rclient ()) r in
+        let dir = tmpdir () in
+        ignore (refused (fun () -> h.bh_save ~opts:(jo [("keepPartial", Bool true)]) (save_in dir)));
+        check_eq "requests" (string_of_int (List.length !gets)) "1";
+        check "empty" (listing dir = []);
+        let e = refused (fun () -> h.bh_save ~opts:(jo [("resume", jo [("binary$", Str "resume")])]) (save_in dir)) in
+        check_eq "code" e.err_code "binary_feature_inactive";
+        check ("names the plugin: " ^ e.err_msg) (contains e.err_msg "resume plugin"));
+
+  (* The same loop against the store and its simulated faults: no listener. *)
+  if has "fs" && has "resume" then begin
+    let seed = version 3 in
+    let offline ?(opts = []) net =
+      let key = if r.s_slot = "" then "$body" else r.s_slot in
+      Sdk_client.test_with
+        (jo [("entity", jo [(r.s_entity, jo [("p1", jo (params r.s_point))])]);
+             (* Text, not an array of bytes: the options merge walks an array
+                element by element. *)
+             ("binary", jo [(r.s_entity, jo [("p1", jo [(key, jo [("data", Str seed);
+                                                                   ("type", Str (media_of r))])])])]);
+             ("net", net)])
+        (jo [("feature", jo [("binary", jo (("active", Bool true) :: opts))])]) in
+    add "offline: a cut in the store's answer is resumed to the whole file" (fun () ->
+        let (_, h) = handle (offline (jo [("body", jo [("cut", jo [("after", Num 12345.); ("times", Num 2.)])])])) r in
+        let file = save_in (tmpdir ()) in
+        ignore (h.bh_save file);
+        check "the seed" (read_file file = seed);
+        if has "digest" then check "verified" ((info_of h).ti_digest = Some ("sha-256", true)));
+    if has "digest" then
+      add "offline: a corrupt byte fails the digest, and nothing is kept" (fun () ->
+          let (_, h) = handle (offline (jo [("body", jo [("corrupt", jo [("at", Num 777.)])])])) r in
+          let dir = tmpdir () in
+          check_eq "code" (code (fun () -> h.bh_save ~opts:(jo [("keepPartial", Bool true)]) (save_in dir)))
+            "binary_digest_mismatch";
+          check "empty" (listing dir = []));
+    add "offline: a stall shorter than the idle limit is waited through" (fun () ->
+        let slept = ref [] in
+        let sleep = Func (fun _ v _ _ -> (match v with Num n -> slept := !slept @ [n] | _ -> ()); Noval) in
+        let (_, h) = handle (offline (jo [("sleep", sleep);
+                                          ("body", jo [("stall", jo [("after", Num 100.); ("ms", Num 5.)])])])) r in
+        let file = save_in (tmpdir ()) in
+        ignore (h.bh_save file);
+        check "the seed" (read_file file = seed);
+        check "slept" (!slept = [5.]))
+  end;
+  List.map (fun (name, run) -> (name, fun () ->
+      plan.cuts <- []; plan.version <- 1; plan.weak <- false; plan.norange <- false; plan.lie <- false;
+      plan.retag_after <- None; gets := [];
+      run ())) !out
+
+(* ---- resume, hardened: a token takes only its continuation, and each
+   continuation is checked as a first answer is ---- *)
+
+let rsize = 20000
+let full = String.init rsize (fun i -> Char.chr ((i * 11 + 17) land 255))
+
+let resume_hardening_cases (r : slot) =
+  let out = ref [] in
+  let add name run = out := !out @ [(name, run)] in
+  let media = media_of r in
+  let typed extra = ("content-type", media) :: extra in
+  let scripted_by f = calls := 0; defs := []; script := f in
+  let cut ?(headers = []) at =
+    reply ~headers:(typed ([("etag", "\"k1\""); ("content-length", string_of_int rsize)] @ headers))
+      ~broken:"connection reset by the peer" "" (pieces (String.sub full 0 at)) in
+  (* A 206 for the rest of the file from `first`, each header overridable,
+     or left out when given as None. *)
+  let rest ?(over = []) ?body first =
+    let base = typed [("etag", "\"k1\""); ("content-range", Printf.sprintf "bytes %d-%d/%d" first (rsize - 1) rsize);
+                      ("content-length", string_of_int (rsize - first))] in
+    let headers = List.fold_left (fun acc (k, v) ->
+        let acc = List.remove_assoc k acc in
+        match v with Some v -> acc @ [(k, v)] | None -> acc) base over in
+    reply ~status:206 ~headers "" (pieces (match body with Some b -> b | None ->
+        String.sub full first (rsize - first))) in
+  let whole headers = reply ~headers:(typed headers) "" (pieces full) in
+  let has_range def = not (is_nullish (getp (getp def "headers") "range")) in
+  (* A save broken at 5000 bytes that kept its partial. *)
+  let kept () =
+    let dir = tmpdir () in
+    let file = Filename.concat dir "k.bin" in
+    scripted_by (fun _ _ _ -> cut 5000);
+    let (_, h) = handle (sclient ~opts:[("attempts", Num 1.)] ()) r in
+    let err = refused (fun () -> h.bh_save ~opts:(jo [("keepPartial", Bool true)]) file) in
+    let token = token_of h in
+    let part = Filename.concat dir token.tk_part in
+    (dir, file, err, token, part) in
+  let resume_with ?(opts = []) ?ctrl file token =
+    let (_, h) = handle (sclient ~opts ()) r in
+    (h, fun () -> h.bh_save_resume ?ctrl file token) in
+  if has "fs" && has "resume" then begin
+    add "H24: a token resume takes a 206 only as its continuation; the partial is left as it was" (fun () ->
+        let (dir, file, err, token, part) = kept () in
+        check_eq "kept" err.err_code "binary_truncated";
+        let before = read_file part in
+        List.iter (fun (name, answer) ->
+            scripted_by (fun _ _ _ -> answer ());
+            let (_, go) = resume_with file token in
+            check_eq name (code go) "binary_resume_invalid";
+            check (name ^ ": the partial") (read_file part = before);
+            check (name ^ ": no destination") (not (Sys.file_exists file)))
+          [("no etag", fun () -> rest ~over:[("etag", None)] 5000);
+           ("a weak etag", fun () -> rest ~over:[("etag", Some "W/\"k1\"")] 5000);
+           ("another etag", fun () -> rest ~over:[("etag", Some "\"k2\"")] 5000);
+           ("another first byte", fun () -> rest 4000);
+           ("another total", fun () -> rest ~over:[("content-range", Some "bytes 5000-19999/30000")] 5000);
+           ("no total", fun () -> rest ~over:[("content-range", Some "bytes 5000-19999/*")] 5000)];
+        scripted_by (fun _ _ _ -> whole [("etag", "\"k2\""); ("content-length", string_of_int rsize)]);
+        let (_, go) = resume_with ~opts:[("restart", Bool false)] file token in
+        check_eq "restart: false" (code go) "binary_changed";
+        check "the partial, again" (read_file part = before);
+        scripted_by (fun _ _ _ -> rest 5000);
+        let (_, go) = resume_with file { token with tk_match = token.tk_match @ [("other", "p2")] } in
+        check_eq "another record" (code go) "binary_resume_invalid";
+        check "no request" (!calls = 0);
+        scripted_by (fun _ _ _ -> rest ~over:[("content-digest", Some (sha_field "sha-256" (String.sub full 5000 (rsize - 5000))))] 5000);
+        let (h, go) = resume_with file token in
+        ignore (go ());
+        check "saved" (read_file file = full);
+        check "a digest of the part verified the file"
+          (match (info_of h).ti_digest with Some (_, true) -> false | _ -> true);
+        check "no partial" (partials dir = []));
+
+    add "H24: a continuation that sends more than it declared, or starts elsewhere, is final" (fun () ->
+        let (_, file, _, token, _) = kept () in
+        scripted_by (fun _ _ _ -> rest ~body:(String.sub full 5000 (rsize - 5000) ^ String.make 100 '\000') 5000);
+        let (_, go) = resume_with file token in
+        check_eq "more" (code go) "binary_truncated";
+        check "one request" (!calls = 1);
+        check "no destination" (not (Sys.file_exists file));
+        let dir = tmpdir () in
+        scripted_by (fun n _ _ -> if n = 1 then cut 5000 else rest 6000);
+        let (_, h) = handle (sclient ()) r in
+        check_eq "elsewhere" (code (fun () -> h.bh_save (Filename.concat dir "g.bin"))) "binary_truncated";
+        check "two requests" (!calls = 2);
+        check "empty" (listing dir = []));
+
+    add "H40: a continuation is checked as the first answer is: its media type and its coding" (fun () ->
+        List.iter (fun (name, over) ->
+            let dir = tmpdir () in
+            let file = Filename.concat dir "g.bin" in
+            scripted_by (fun n _ _ -> if n = 1 then cut 5000 else rest ~over 5000);
+            let (_, h) = handle (sclient ()) r in
+            let e = refused (fun () -> h.bh_save ~opts:(jo [("keepPartial", Bool true)]) file) in
+            check_eq name e.err_code "binary_type_unexpected";
+            check (name ^ ": two requests") (!calls = 2);
+            check (name ^ ": no destination") (not (Sys.file_exists file));
+            (match e.err_resume with
+             | Some t -> check (name ^ ": the continuation was written")
+                           (read_file (Filename.concat dir t.tk_part) = String.sub full 0 5000)
+             | None -> raise (Check (name ^ ": no token on the error")));
+            let bare = tmpdir () in
+            scripted_by (fun n _ _ -> if n = 1 then cut 5000 else rest ~over 5000);
+            let (_, h) = handle (sclient ()) r in
+            check_eq name (code (fun () -> h.bh_save (Filename.concat bare "g.bin"))) "binary_type_unexpected";
+            check (name ^ ": empty") (listing bare = []);
+            let (_, file, _, token, part) = kept () in
+            let before = read_file part in
+            scripted_by (fun _ _ _ -> rest ~over 5000);
+            let (_, go) = resume_with file token in
+            check_eq name (code go) "binary_type_unexpected";
+            check (name ^ ": the partial") (read_file part = before);
+            check (name ^ ": no destination, again") (not (Sys.file_exists file)))
+          [("another media type", [("content-type", Some "text/html")]);
+           ("a coded answer", [("content-encoding", Some "gzip")])]);
+
+    if has "digest" then
+      add "H41: a digest on a resumed download is verified, or it does not count" (fun () ->
+          let tail = String.sub full 5000 (rsize - 5000) in
+          let wrong = sha_field "sha-256" "another file" in
+          let resumed ?(opts = []) over =
+            let (_, file, _, token, part) = kept () in
+            let before = read_file part in
+            scripted_by (fun _ _ _ -> rest ~over 5000);
+            let (h, go) = resume_with ~opts file token in
+            let err = match go () with _ -> None | exception Sdk_error_exc e -> Some e.err_code in
+            (file, part, before, h, err) in
+          let (file, _, _, _, err) = resumed [("content-digest", Some wrong)] in
+          check "a wrong digest of the part passed" (err = Some "binary_digest_mismatch");
+          check "no destination" (not (Sys.file_exists file));
+          let (file, part, before, _, err) =
+            resumed ~opts:[("requireDigest", Bool true)] [("content-digest", Some (sha_field "sha-256" tail))] in
+          check "a digest of the part stood for the file" (err = Some "binary_digest_required");
+          check "no destination, required" (not (Sys.file_exists file));
+          check "the partial, required" (read_file part = before);
+          let (_, _, _, h, err) = resumed [("content-digest", Some (sha_field "sha-256" tail))] in
+          check "the part's digest" (err = None);
+          check "a digest of the part verified the file"
+            (match (info_of h).ti_digest with Some (_, true) -> false | _ -> true);
+          List.iter (fun alg ->
+              let (file, _, _, h, err) = resumed ~opts:[("requireDigest", Bool true)] [("repr-digest", Some (sha_field alg full))] in
+              check (alg ^ " saved") (err = None);
+              check (alg ^ " whole") (read_file file = full);
+              let i = info_of h in
+              check (alg ^ " verified") (i.ti_digest = Some (alg, true) && i.ti_digest_reason = None))
+            ["sha-256"; "sha-512"];
+          let (file, _, _, _, err) = resumed [("repr-digest", Some wrong)] in
+          check "a wrong digest of the file" (err = Some "binary_digest_mismatch");
+          check "no destination, wrong" (not (Sys.file_exists file));
+          let dir = tmpdir () in
+          scripted_by (fun n _ _ -> if n = 1 then cut 5000 else rest ~over:[("content-digest", Some wrong)] 5000);
+          let (_, h) = handle (sclient ()) r in
+          check_eq "a continuation's wrong digest passed" (code (fun () -> h.bh_save (Filename.concat dir "g.bin")))
+            "binary_digest_mismatch";
+          check "empty" (listing dir = []);
+          scripted_by (fun n _ _ -> if n = 1 then cut ~headers:[("repr-digest", sha_field "sha-256" full)] 5000
+                        else rest ~over:[("content-digest", Some (sha_field "sha-256" tail))] 5000);
+          let (_, h) = handle (sclient ()) r in
+          ignore (h.bh_save (Filename.concat dir "g.bin"));
+          check "whole" (read_file (Filename.concat dir "g.bin") = full);
+          check "verified" ((info_of h).ti_digest = Some ("sha-256", true)));
+
+    add "H25: a kept partial that is a link, has another name, or other content is refused" (fun () ->
+        let (dir, file, _, token, part) = kept () in
+        check "the token binds its content" (String.length token.tk_sha256 = 44);
+        let before = read_file part in
+        let victim = Filename.concat (tmpdir ()) "victim.bin" in
+        let resume ?(file = file) ?(token = token) () =
+          scripted_by (fun _ _ _ -> rest 5000);
+          let (_, go) = resume_with file token in
+          let c = code go in
+          check "no request" (!calls = 0);
+          c in
+        write_file victim before;
+        Unix.rename part (part ^ ".away");
+        (match Unix.symlink victim part with
+         | () ->
+           check_eq "a link" (resume ()) "binary_resume_invalid";
+           check "the victim" (read_file victim = before);
+           Unix.unlink part
+         | exception _ -> print_endline "skip H25 link: the file system makes no symbolic link");
+        Unix.rename (part ^ ".away") part;
+        (match Unix.link part (victim ^ ".hard") with
+         | () ->
+           check_eq "a second link" (resume ()) "binary_resume_invalid";
+           Unix.unlink (victim ^ ".hard")
+         | exception _ -> print_endline "skip H25 hard link: the file system makes no hard link");
+        let other = Bytes.of_string before in
+        Bytes.set other 100 (Char.chr (Char.code (Bytes.get other 100) lxor 0xff));
+        write_file part (Bytes.to_string other);
+        check_eq "other content" (resume ()) "binary_resume_invalid";
+        check "unchanged" (read_file part = Bytes.to_string other);
+        write_file part before;
+        check_eq "another destination" (resume ~file:(Filename.concat dir "z.bin") ()) "binary_resume_invalid";
+        check_eq "a destination it prefixes" (resume ~file:(Filename.concat dir "k") ()) "binary_resume_invalid";
+        check_eq "no hash" (resume ~token:{ token with tk_sha256 = "" } ()) "binary_resume_invalid";
+        check "the partial" (read_file part = before);
+        check "no destination" (not (Sys.file_exists file)));
+
+    add "H25: a partial swapped for a link while it is written is never moved into place" (fun () ->
+        let (_, file, _, token, part) = kept () in
+        let victim = Filename.concat (tmpdir ()) "victim.bin" in
+        write_file victim "VICTIM";
+        let probe = victim ^ ".probe" in
+        match Unix.symlink victim probe with
+        | exception _ -> print_endline "skip H25 swap: the file system makes no symbolic link"
+        | () ->
+          Unix.unlink probe;
+          let swapped = ref false in
+          let ctrl = jo [("progress", Func (fun _ _ _ _ ->
+              if not !swapped then begin
+                swapped := true;
+                Unix.rename part (part ^ ".away");
+                Unix.symlink victim part
+              end;
+              Noval))] in
+          scripted_by (fun _ _ _ -> rest 5000);
+          let (_, go) = resume_with ~ctrl file token in
+          let e = refused go in
+          check "swapped" !swapped;
+          check_eq "code" e.err_code "binary_resume_invalid";
+          check "the victim" (read_file victim = "VICTIM");
+          check "no destination" (not (Sys.file_exists file)));
+
+    add "H26: a failed save's token is on its error, and a later save of the slot keeps it" (fun () ->
+        let dir = tmpdir () in
+        scripted_by (fun n _ def -> if n = 1 then cut 7000 else if has_range def then rest 7000
+                      else whole [("etag", "\"k1\"")]);
+        let (_, h) = handle (sclient ~opts:[("attempts", Num 1.)] ()) r in
+        let e = refused (fun () -> h.bh_save ~opts:(jo [("keepPartial", Bool true)]) (Filename.concat dir "a.bin")) in
+        let token = match e.err_resume with Some t -> t | None -> raise (Check "no token on the error") in
+        check "offset" (token.tk_offset = 7000);
+        check "the error names no path" (not (contains (shown e ^ Sdk_binary.token_json token) dir));
+        check "token()" (h.bh_token () = Some token);
+        ignore (h.bh_save (Filename.concat dir "b.bin"));
+        check "kept by another save" (h.bh_token () = Some token);
+        ignore (h.bh_save_resume (Filename.concat dir "a.bin") token);
+        check "whole" (read_file (Filename.concat dir "a.bin") = full);
+        check "cleared" (h.bh_token () = None);
+        check "listing" (listing dir = ["a.bin"; "b.bin"]))
+  end;
+  !out
+
+(* A body closed early, asked again from where it stopped: around a scripted
+   fetch, a connection closed early is a body read that fails. *)
+let resume_transport_cases (r : slot) =
+  let media = media_of r in
+  let whole = String.init 200000 (fun i -> Char.chr ((i * 5 + 3) land 255)) in
+  let cut = 60000 in
+  if not (has "fs" && has "resume") then []
+  else
+    [("H23: a body closed early is asked again from where it stopped, and completes", fun () ->
+         let asked = ref [] in
+         script := (fun n _ def ->
+             let range = match getp (getp def "headers") "range" with Str s -> s | _ -> "" in
+             asked := !asked @ [range];
+             let common = [("etag", "\"w1\""); ("accept-ranges", "bytes")] in
+             if n = 1 then
+               reply ~headers:(common @ [("content-length", "200000")]) ~broken:"connection reset by the peer"
+                 media (pieces (String.sub whole 0 cut))
+             else begin
+               let first = int_of_string (List.hd (String.split_on_char '-' (String.sub range 6 (String.length range - 6)))) in
+               reply ~status:206 ~headers:(common @ [("content-length", string_of_int (200000 - first));
+                                                      ("content-range", Printf.sprintf "bytes %d-199999/200000" first)])
+                 media (pieces (String.sub whole first (200000 - first)))
+             end);
+         let file = Filename.concat (tmpdir ()) "resumed.bin" in
+         let (_, h) = handle (sclient ()) r in
+         ignore (h.bh_save file);
+         check "two requests" (List.length !asked = 2);
+         check_eq "the first" (List.hd !asked) "";
+         let from = int_of_string (List.hd (String.split_on_char '-' (String.sub (List.nth !asked 1) 6 (String.length (List.nth !asked 1) - 6)))) in
+         check "from where it stopped" (0 < from && from <= cut);
+         check "whole" (Sdk_sha2.digest "sha-256" (read_file file) = Sdk_sha2.digest "sha-256" whole))]
+
+(* H38, through the test feature's net: this SDK's netsim is not a model
+   feature, so the store's simulated network stands for it. A record load of
+   an entity whose load answers JSON carries no transfer. *)
+let fault_transport_cases (r : slot) =
+  let entities = getp (Sdk_config.make_config ()) "entity" in
+  let record = List.find_map (fun en ->
+      match getp (getp (getp (getp entities en) "op") "load") "points" with
+      | List { contents = p :: _ } when getp (getp p "response") "kind" <> Str "raw" -> Some (en, p)
+      | _ -> None) (List.sort compare (keysof entities)) in
+  [("H38: a simulated body fault touches a transfer and nothing else", fun () ->
+       let key = if r.s_slot = "" then "$body" else r.s_slot in
+       let seed = seed_of r.s_slot in
+       let records = jo ((r.s_entity, jo [("p1", jo (params r.s_point))])
+                         :: (match record with
+                             | Some (en, p) when en <> r.s_entity -> [(en, jo [("p1", jo (params p))])]
+                             | _ -> [])) in
+       let cl = Sdk_client.test_with
+           (jo [("entity", records);
+                ("binary", jo [(r.s_entity, jo [("p1", jo [(key, jo [("data", Str seed); ("type", Str (media_of r))])])])]);
+                ("net", jo [("body", jo [("cut", jo [("after", Num 10.)]); ("corrupt", jo [("at", Num 2.)])])])])
+           (jo [("feature", jo [("binary", jo [("active", Bool true)])])]) in
+       (match record with
+        | Some (en, p) ->
+          (match Sdk_client.entity cl en Noval with
+           | Some ent ->
+             ignore (ent.e_load (jo (params p)) Noval);
+             check "the record, whole" (not (is_nullish (ent.e_data_get ())))
+           | None -> raise (Check ("no entity " ^ en)))
+        | None -> print_endline "skip H38 record: this SDK has no entity whose load answers JSON");
+       let (_, h) = handle cl r in
+       check_eq "cut" (code (fun () -> h.bh_bytes ())) "binary_truncated";
+       check_eq "whole" (h.bh_bytes ()) seed)]
+
 let run_block label cases =
   let ran = ref 0 and failed = ref 0 in
   List.iter (fun (name, run) ->
@@ -1698,14 +2276,21 @@ let () =
   let (sran, sfailed) = run_block "binary: store ran" stored in
   let (ran, failed) = run_block "binary: ran" all in
   let first l = match l with s :: _ -> Some s | [] -> None in
-  let hardening = hardening_cases (first read) (first write) (first multipart) in
+  let hardening = hardening_cases (first read) (first write) (first multipart)
+                  @ (match first read with Some r -> resume_hardening_cases r | None -> []) in
   if hardening = [] then print_endline "FAIL this SDK has a binary slot to harden: none was found";
   let (hran, hfailed) = run_block "binary: hardening ran" hardening in
   (* This SDK ships no transport: these cases run around a scripted
      system.fetch, and a connection closed early is a body read that fails. *)
-  let transport = transport_cases (first read) (first write) (first multipart) in
+  let transport = transport_cases (first read) (first write) (first multipart)
+                  @ (match first read with Some r -> resume_transport_cases r @ fault_transport_cases r
+                                         | None -> []) in
   if transport = [] then print_endline "FAIL this SDK has a binary slot to send over the wire: none was found";
   let (tran, tfailed) = run_block "binary: transport ran" transport in
+  let resumed = match first read with Some r -> resume_cases r | None -> [] in
+  let unbuilt = resumed = [] && first read <> None && has "fs" in
+  if unbuilt then print_endline "FAIL this SDK has a save() to resume: no resume case was built";
+  let (_, rfailed) = run_block "binary: resume ran" resumed in
   cleanup ();
   exit (if all = [] || stored = [] || failed > 0 || sfailed > 0 || sran = 0 || ran = 0
-           || hran = 0 || hfailed > 0 || tran = 0 || tfailed > 0 then 1 else 0)
+           || hran = 0 || hfailed > 0 || tran = 0 || tfailed > 0 || unbuilt || rfailed > 0 then 1 else 0)

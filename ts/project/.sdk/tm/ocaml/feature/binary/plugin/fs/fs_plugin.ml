@@ -144,24 +144,51 @@ let part_name (file : string) : string =
 
 let exists () = fail "binary_exists" "The destination exists; pass overwrite: true to replace it."
 
-(* A temporary file beside the destination, owner-only and created afresh,
- * moved into place whole or removed: only the file this sink wrote. Where
- * the filesystem makes no hard link, a check then a rename. *)
-let sink (file : string) (overwrite : bool) : sink_ops =
-  let part = part_name file in
-  let fd = (try Unix.openfile part [Unix.O_WRONLY; Unix.O_CREAT; Unix.O_EXCL; Unix.O_CLOEXEC] 0o600
-            with e -> failed "binary_path_refused" "The partial file cannot be created" e) in
+(* What follows a destination's prefix in the name of its partial. *)
+let part_tail (tail : string) : bool =
+  String.length tail = 21 && String.sub tail 16 5 = ".part"
+  && String.for_all (fun c -> (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) (String.sub tail 0 16)
+
+let sha256_base64 (h : hasher) : string = Sdk_helpers.base64_encode (h.hs_digest ())
+
+(* A partial already open: its name, descriptor, identity, size, and the
+ * running SHA-256 of what it holds. *)
+type kept = { k_part : string; k_fd : Unix.file_descr; k_id : Unix.stats; k_size : int;
+              k_hash : hasher; k_close : unit -> unit }
+
+let closer (fd : Unix.file_descr) : unit -> unit =
   let opened = ref true in
-  let close () = if !opened then (opened := false; Unix.close fd) in
-  let id = (try Unix.fstat fd
-            with e -> (try close () with _ -> ()); (try Unix.unlink part with _ -> ());
-              failed "binary_path_refused" "The partial file cannot be created" e) in
+  fun () -> if !opened then (opened := false; Unix.close fd)
+
+(* A temporary file beside the destination, owner-only and created afresh,
+ * or a kept partial already opened; written at its end, moved into place
+ * whole, removed, or kept for a later resume. Only the file this sink wrote
+ * is ever moved or removed. Where the filesystem makes no hard link, a
+ * check then a rename. *)
+let open_sink ?(kept : kept option) (file : string) (overwrite : bool) : sink_ops =
+  let part, fd, close, id = match kept with
+    | Some k -> (k.k_part, k.k_fd, k.k_close, k.k_id)
+    | None ->
+      let part = part_name file in
+      let fd = (try Unix.openfile part [Unix.O_RDWR; Unix.O_CREAT; Unix.O_EXCL; Unix.O_CLOEXEC] 0o600
+                with e -> failed "binary_path_refused" "The partial file cannot be created" e) in
+      let close = closer fd in
+      let id = (try Unix.fstat fd
+                with e -> (try close () with _ -> ()); (try Unix.unlink part with _ -> ());
+                  failed "binary_path_refused" "The partial file cannot be created" e) in
+      (part, fd, close, id) in
+  (* The SHA-2 here keeps no copy of its state, so the running hash is
+   * finished only when the partial is kept. *)
+  let hash = ref (match kept with Some k -> k.k_hash | None -> Sdk_sha2.raw "sha-256") in
+  let position = ref (match kept with Some k -> k.k_size | None -> 0) in
   let ours path = match Unix.lstat path with
     | st -> st.Unix.st_kind = Unix.S_REG && same_file st id
     | exception _ -> false in
   let unlink_part () = if ours part then (try Unix.unlink part with _ -> ()) in
   let placing e = failed "binary_path_refused" "The download cannot be moved into place" e in
-  let replaced () = fail "binary_path_refused" "The partial file was replaced while it was written." in
+  let writing e = failed "binary_path_refused" "The download cannot be written" e in
+  let replaced () = fail (if kept = None then "binary_path_refused" else "binary_resume_invalid")
+      "The partial file was replaced while it was written." in
   let move () =
     if overwrite then begin
       (match Unix.lstat file with
@@ -186,20 +213,101 @@ let sink (file : string) (overwrite : bool) : sink_ops =
     if not (ours part) then replaced ();
     move ();
     if not (ours file) then ((try Unix.unlink file with _ -> ()); replaced ()) in
+  let partial = {
+    pt_part = Filename.basename part;
+    pt_size = (fun () -> !position);
+    pt_truncate = (fun () ->
+        (try Unix.ftruncate fd 0 with e -> writing e);
+        position := 0;
+        hash := Sdk_sha2.raw "sha-256");
+    pt_read = (fun () ->
+        let at = ref 0 in
+        let stop = !position in
+        fun () ->
+          if !at >= stop then None
+          else begin
+            let buf = Bytes.create (min chunk_size (stop - !at)) in
+            let n = (try ignore (Unix.lseek fd !at Unix.SEEK_SET); Unix.read fd buf 0 (Bytes.length buf)
+                     with e -> writing e) in
+            if n = 0 then None else (at := !at + n; Some (Bytes.sub_string buf 0 n))
+          end);
+    pt_keep = (fun () -> (try Unix.fsync fd with _ -> ()); (try close () with _ -> ()));
+    pt_sha256 = (fun () -> sha256_base64 !hash);
+  } in
   { so_write = (fun chunk ->
+        (try ignore (Unix.lseek fd !position Unix.SEEK_SET) with e -> writing e);
         let at = ref 0 in
         while !at < String.length chunk do
           at := !at + (try Unix.write_substring fd chunk !at (String.length chunk - !at)
-                       with e -> failed "binary_path_refused" "The download cannot be written" e)
-        done);
+                       with e -> writing e)
+        done;
+        position := !position + String.length chunk;
+        !hash.hs_update chunk);
     so_commit = (fun () ->
         (try
-           (try Unix.fsync fd; close ()
-            with e -> failed "binary_path_refused" "The download cannot be written" e);
+           (try Unix.fsync fd; close () with e -> writing e);
            place ()
          with e -> (try close () with _ -> ()); unlink_part (); raise e));
-    so_abort = (fun () -> (try close () with _ -> ()); unlink_part ()) }
+    so_abort = (fun () -> (try close () with _ -> ()); unlink_part ());
+    so_partial = Some partial }
+
+let sink (file : string) (overwrite : bool) : sink_ops = open_sink file overwrite
+
+(* The partial a resume token names, opened before any request and checked
+ * on the open handle: this destination's own, never through a link, a
+ * regular file with one name, of the process's user, holding exactly the
+ * bytes the token binds. Everything after uses the handle. *)
+let resume_part (file : string) (token : resume_token) : kept_part =
+  let refused why = fail "binary_resume_invalid" ("The resume token does not fit this download: " ^ why ^ ".") in
+  let prefix = part_prefix file in
+  let name = token.tk_part in
+  let np = String.length prefix in
+  if not (String.length name > np && String.sub name 0 np = prefix
+          && part_tail (String.sub name np (String.length name - np))) then
+    refused "it names no partial file of this destination";
+  let part = Filename.concat (Filename.dirname file) name in
+  let alone () = refused "its partial file is not a file of this download alone" in
+  (* The standard library's open has no no-follow flag: the name is read
+   * without following before the open, and held to the opened file after
+   * it. The window between is the platform's. *)
+  let named = (try Unix.lstat part
+               with e -> refused ("its partial file cannot be opened (" ^ errno e ^ ")")) in
+  if named.Unix.st_kind = Unix.S_LNK then refused "its partial file cannot be opened (ELOOP)";
+  let fd = (try Unix.openfile part [Unix.O_RDWR; Unix.O_NONBLOCK; Unix.O_CLOEXEC] 0
+            with e -> refused ("its partial file cannot be opened (" ^ errno e ^ ")")) in
+  let close = closer fd in
+  try
+    let st = Unix.fstat fd in
+    if st.Unix.st_kind <> Unix.S_REG || st.Unix.st_nlink <> 1 || st.Unix.st_uid <> Unix.getuid () then alone ();
+    (match Unix.lstat part with
+     | now when now.Unix.st_kind = Unix.S_REG && same_file now st && same_file named st -> ()
+     | _ -> alone ()
+     | exception _ -> alone ());
+    (try Unix.clear_nonblock fd with _ -> ());
+    if st.Unix.st_size <> token.tk_offset then
+      refused ("its partial file holds " ^ string_of_int st.Unix.st_size ^ " bytes, not " ^
+               string_of_int token.tk_offset);
+    (* The SHA-2 here keeps no copy of its state: the partial is read into a
+       hash finished for the check and a hash the sink writes on into. *)
+    let check = Sdk_sha2.raw "sha-256" and run = Sdk_sha2.raw "sha-256" in
+    let buf = Bytes.create chunk_size in
+    let rec feed at =
+      if at < st.Unix.st_size then begin
+        let n = Unix.read fd buf 0 (min chunk_size (st.Unix.st_size - at)) in
+        if n > 0 then begin
+          let c = Bytes.sub_string buf 0 n in
+          check.hs_update c; run.hs_update c;
+          feed (at + n)
+        end
+      end in
+    feed 0;
+    if sha256_base64 check <> token.tk_sha256 then
+      refused "its partial file does not hold the bytes it was kept with";
+    let k = { k_part = part; k_fd = fd; k_id = st; k_size = st.Unix.st_size; k_hash = run; k_close = close } in
+    { kp_sink = (fun overwrite -> open_sink ~kept:k file overwrite);
+      kp_close = (fun () -> try close () with _ -> ()) }
+  with e -> (try close () with _ -> ()); raise e
 
 let plugin () : binary_plugin =
   Fs_plugin { fp_source = source; fp_target = target; fp_directory = directory;
-              fp_inside = inside; fp_sink = sink }
+              fp_inside = inside; fp_sink = sink; fp_resume_part = resume_part }

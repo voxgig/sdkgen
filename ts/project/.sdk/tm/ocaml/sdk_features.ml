@@ -1821,6 +1821,7 @@ let proxy_feature () : feature =
 let netsim_feature () : feature =
   let options = ref (empty_map ()) in
   let calls = ref 0 and seed = ref 1 in
+  let faults = ref (fun _ res -> res) in
   let f = { f_name = "netsim"; f_version = "0.0.1"; f_active = true; f_options = Noval;
             f_init = (fun _ _ -> ()); f_hook = (fun _ _ -> ()) } in
   let rand () =
@@ -1887,13 +1888,17 @@ let netsim_feature () : feature =
         let latency = pick_latency () in
         setp applied "latency" (Num latency); track ctx applied;
         if wait_of opts fetchdef latency then aborted ()
-        else inner ctx url fetchdef
+        else match inner ctx url fetchdef with
+          | (Map _ as res, None) -> (!faults fetchdef res, None)
+          | other -> other
       end
     end in
   f.f_init <- (fun ctx opts ->
       options := (match to_map opts with Map _ -> opts | _ -> empty_map ());
       f.f_active <- opt_active opts;
       seed := (match getp !options "seed" with Num n when int_of_float n <> 0 -> int_of_float n | _ -> 1);
+      let sopts = !options in
+      faults := Sdk_binary.body_faults (getp sopts "body") (sleep_of sopts);
       if f.f_active then begin
         let u = cu ctx in
         let inner = u.u_fetcher in
@@ -2433,6 +2438,7 @@ let test_feature () : feature =
         let mx = match getp lat "max" with Num n -> int_of_float n | _ -> mn in
         if mx <= mn then float_of_int mn else float_of_int (mn + ((mx - mn) asr 1))
       | _ -> 0. in
+    let faults = Sdk_binary.body_faults (getp net "body") (sleep_of net) in
     fun fctx url fetchdef ->
       incr netcalls; let call = !netcalls in
       let aborted () = (Noval, Some (ctx_make_error fctx "request_aborted" "request aborted")) in
@@ -2446,7 +2452,10 @@ let test_feature () : feature =
         let status = match getp net "failStatus" with Num n -> int_of_float n | _ -> 503 in
         (jo [("status", vint_of status); ("statusText", Str "Simulated Failure"); ("body", Str "not-used"); ("json", json_thunk Noval); ("headers", empty_map ())], None)
       end
-      else (if sleep (pick_latency ()) then aborted () else inner fctx url fetchdef) in
+      else if sleep (pick_latency ()) then aborted ()
+      else match inner fctx url fetchdef with
+        | (Map _ as res, None) -> (faults fetchdef res, None)
+        | other -> other in
   f.f_init <- (fun ctx opts ->
       let entity = match getp opts "entity" with Map _ as m -> m | _ -> empty_map () in
       (cc ctx).cl_mode <- "test";

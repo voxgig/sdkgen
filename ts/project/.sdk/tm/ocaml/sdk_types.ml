@@ -19,6 +19,21 @@ open Voxgig_struct
 
 module OpMap = Map.Make (String)
 
+(* The token of a kept partial download: plain data, never bytes or a path.
+ * `tk_part` is the partial's base name beside the destination, `tk_sha256`
+ * binds its content. The request data is a closed value union, so the token
+ * is a record of its own; its JSON form is Sdk_binary's. *)
+type resume_token = {
+  tk_entity : string;
+  tk_match : (string * string) list;  (* sorted by key *)
+  tk_slot : string;
+  tk_part : string;
+  tk_offset : int;
+  tk_size : int;
+  tk_etag : string;
+  tk_sha256 : string;
+}
+
 (* Branded SDK error. Raised as `Sdk_error_exc` on the throwing path; carried
  * as `sdk_error option` on the (value, err) pipeline return tuples. *)
 type sdk_error = {
@@ -26,6 +41,8 @@ type sdk_error = {
   mutable err_msg : string;
   mutable err_result : value;
   mutable err_spec : value;
+  (* A failed save's token, where it kept its partial. *)
+  mutable err_resume : resume_token option;
 }
 
 exception Sdk_error_exc of sdk_error
@@ -296,6 +313,8 @@ and entity_obj = {
   (* What the last transfer of each slot recorded: kept on the entity, so it
    * lives exactly as long as the entity does. *)
   mutable e_info : (string * transfer_info) list;
+  (* The token of each slot's last kept partial. *)
+  mutable e_tokens : (string * resume_token) list;
 }
 
 (* An entity's named bytes. Each call is one run of the entity's own
@@ -311,6 +330,9 @@ and binary_handle = {
   bh_save : ?opts:value -> ?ctrl:value -> string -> entity_obj;
   bh_save_into : ?opts:value -> ?ctrl:value -> string -> entity_obj;
   bh_info : unit -> transfer_info option;
+  (* save() continuing the partial a token names. *)
+  bh_save_resume : ?opts:value -> ?ctrl:value -> string -> resume_token -> entity_obj;
+  bh_token : unit -> resume_token option;
 }
 
 (* A download as it arrives: `br_read` answers chunks until None, and its
@@ -356,6 +378,8 @@ and binary_api = {
   ba_save : binary_call -> string -> value -> value -> entity_obj;
   ba_save_into : binary_call -> string -> value -> value -> entity_obj;
   ba_info : entity_obj -> string -> transfer_info option;
+  ba_save_resume : binary_call -> string -> resume_token -> value -> value -> entity_obj;
+  ba_token : entity_obj -> string -> resume_token option;
   ba_plugins : binary_plugin list;
 }
 
@@ -365,11 +389,32 @@ and binary_plugin =
   | Stream_plugin of stream_plugin
   | Fs_plugin of fs_plugin
   | Digest_plugin of digest_plugin
+  | Resume_plugin of resume_plugin
 
 and sink_ops = {
   so_write : string -> unit;
   so_commit : unit -> unit;
   so_abort : unit -> unit;
+  (* A sink over a partial file, which a resume can keep. *)
+  so_partial : partial_ops option;
+}
+
+(* The partial behind a sink: its base name, its size, written at its end;
+ * emptied, read back, or kept (closed and left) for a token. *)
+and partial_ops = {
+  pt_part : string;
+  pt_size : unit -> int;
+  pt_truncate : unit -> unit;
+  pt_read : unit -> (unit -> string option);
+  pt_keep : unit -> unit;
+  pt_sha256 : unit -> string;
+}
+
+(* A kept partial reopened and checked before any request: the sink that
+ * writes on at its end, and the close the save owes it either way. *)
+and kept_part = {
+  kp_sink : bool -> sink_ops;
+  kp_close : unit -> unit;
 }
 
 and stream_plugin = {
@@ -383,6 +428,7 @@ and fs_plugin = {
   fp_directory : string -> string;
   fp_inside : string -> string -> string;
   fp_sink : string -> bool -> sink_ops;
+  fp_resume_part : string -> resume_token -> kept_part;
 }
 
 and digest_plugin = {
@@ -392,6 +438,41 @@ and digest_plugin = {
 and hasher = {
   hs_update : string -> unit;
   hs_digest : unit -> string;
+}
+
+(* A digest field's strongest SHA-2 value, or the algorithm whose value is
+ * not base64. *)
+and offered = Offered of string * string | Invalid of string
+
+(* The checks a whole answer passes, as a resume restarted from zero needs
+ * them: its length, the cap on an undeclared one, a comparable digest. *)
+and resume_expect = {
+  re_length : int option;
+  re_cap : (int * string) option;
+  re_digest : (string * string) option;
+  re_coded : bool;
+}
+
+(* What the resume plugin needs of the feature, as plain functions, so the
+ * plugin names no feature module and the feature none of the plugin's. *)
+and resume_env = {
+  rv_entity : string;
+  rv_match : (string * string) list;
+  rv_slot : string;
+  rv_options : value;
+  rv_hasher : (string -> hasher) option;
+  rv_body_chunks : response -> (unit -> string option);
+  rv_offered : string -> offered option;
+  rv_whole : response -> resume_expect;
+  rv_keep : resume_token -> unit;
+  rv_drop : string -> unit;
+  rv_digest : string -> bool -> unit;
+  rv_cancelled : unit -> bool;
+}
+
+and resume_plugin = {
+  rp_check : resume_token -> entity:string -> mtch:(string * string) list -> slot:string -> resume_token;
+  rp_receive : resume_env -> ctx -> response -> value -> resume_token option -> resume_expect -> sink_ops -> partial_ops -> unit;
 }
 
 (* Construction spec for a context (py passes an untyped ctxmap dict that

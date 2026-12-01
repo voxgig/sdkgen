@@ -424,3 +424,115 @@ let transfer_moved (ctx : ctx) : (string * string * int option) option =
             | None -> 0 in
       Some (slot, direction, Some bytes)
   | _ -> None
+
+(* ---- the resume token's plain-data forms ---- *)
+
+(* An entity's match as the token holds it: text values, by key. *)
+let match_pairs (m : value) : (string * string) list =
+  match m with
+  | Map _ ->
+    List.sort compare (List.filter_map (fun k ->
+        match getp m k with
+        | Noval | Null -> None
+        | Str s -> Some (k, s)
+        | v -> Some (k, item_text v)) (keysof m))
+  | _ -> []
+
+let token_value (t : resume_token) : value =
+  jo [("binary$", Str "resume"); ("entity", Str t.tk_entity);
+      ("match", jo (List.map (fun (k, v) -> (k, Str v)) t.tk_match));
+      ("slot", Str t.tk_slot); ("part", Str t.tk_part);
+      ("offset", vint_of t.tk_offset); ("size", vint_of t.tk_size);
+      ("etag", Str t.tk_etag); ("sha256", Str t.tk_sha256)]
+
+let token_json (t : resume_token) : string =
+  jsonify ~flags:(jo [("indent", Num 0.)]) (token_value t)
+
+let token_invalid (why : string) =
+  refused "binary_resume_invalid" ("The resume token does not fit this download: " ^ why ^ ".")
+
+(* A token read back from its plain-data form; anything else is no token. A
+ * count beyond this platform's integer does not fit. *)
+let token_of_value (v : value) : resume_token =
+  if getp v "binary$" <> Str "resume" then raise (token_invalid "it is not a resume token");
+  let text k = match getp v k with Str s -> s | _ -> "" in
+  let whole k = match getp v k with
+    | Num n when Float.is_integer n && 0. <= n && n < float_of_int max_int -> int_of_float n
+    | _ -> raise (token_invalid "its offset is not within its size") in
+  { tk_entity = text "entity"; tk_match = match_pairs (getp v "match"); tk_slot = text "slot";
+    tk_part = text "part"; tk_offset = whole "offset"; tk_size = whole "size";
+    tk_etag = text "etag"; tk_sha256 = text "sha256" }
+
+let token_of_json (text : string) : resume_token =
+  match Sdk_json.json_read text with
+  | v -> token_of_value v
+  | exception Sdk_error_exc e when e.err_code = "binary_resume_invalid" -> raise (Sdk_error_exc e)
+  | exception _ -> raise (token_invalid "it is not a resume token")
+
+(* ---- faults inside a body, for netsim and the test feature's net ---- *)
+
+(* `{ cut: { after, times }, stall: { after, ms, times }, corrupt: { at,
+ * times } }`: applied to a 2xx answer with a body whose request carries a
+ * transfer, each kind spending one of its `times` per answer it applies to.
+ * Chunks are split at the marks, so a fault falls on its byte. *)
+let body_faults (spec : value) (sleep : float -> unit) : value -> value -> value =
+  let left = List.map (fun kind ->
+      (kind, Atomic.make (match getp spec kind with
+           | Map _ as f -> numeric_option (getp f "times") 1
+           | _ -> 0))) ["cut"; "stall"; "corrupt"] in
+  let rec take n = let k = Atomic.get n in k > 0 && (Atomic.compare_and_set n k (k - 1) || take n) in
+  fun fetchdef res ->
+    let status = match getp res "status" with Num n -> int_of_float n | _ -> 0 in
+    let raw = match getp res "stream", getp res "body" with
+      | (Func _ as f), _ | _, (Func _ as f) -> f
+      | _, (Str _ as b) -> b
+      | _ -> Noval in
+    let governed = (match spec with Map _ -> true | _ -> false)
+                   && (match getp fetchdef "transfer" with Map _ -> true | _ -> false) in
+    if not governed || raw = Noval || status < 200 || 300 <= status then res
+    else
+      let apply = List.filter_map (fun (kind, n) -> if take n then Some (kind, getp spec kind) else None) left in
+      if apply = [] then res
+      else begin
+        let mark kind key = Option.map (fun f -> numeric_option (getp f key) 0) (List.assoc_opt kind apply) in
+        let cut = mark "cut" "after" and stall = mark "stall" "after" and corrupt = mark "corrupt" "at" in
+        let ms = match List.assoc_opt "stall" apply with
+          | Some f -> float_of_int (numeric_option (getp f "ms") 0) | None -> 0. in
+        let next = match raw with
+          | Func _ -> (fun () -> match call_vfn raw Noval with
+              | Str s -> Some s | Noval | Null -> None | v -> Some (item_text v))
+          | Str s -> let given = ref (Some s) in (fun () -> let c = !given in given := None; c)
+          | _ -> (fun () -> None) in
+        let cut_error n = refused "netsim_cut" ("Simulated connection cut after " ^ string_of_int n ^ " bytes") in
+        let at = ref 0 and pending = ref "" and ended = ref false and stalled = ref false in
+        let rec pull () =
+          if !pending = "" then
+            match (if !ended then None else next ()) with
+            | None ->
+              ended := true;
+              (match cut with Some c when c <= !at -> raise (cut_error c) | _ -> Noval)
+            | Some c -> pending := c; pull ()
+          else begin
+            let chunk = !pending in
+            let len = String.length chunk in
+            let split = List.fold_left (fun acc m -> match m with
+                | Some m when !at < m && m < !at + len -> min acc (m - !at)
+                | _ -> acc) len [cut; stall] in
+            let piece = Bytes.of_string (String.sub chunk 0 split) in
+            pending := String.sub chunk split (len - split);
+            (match corrupt with
+             | Some c when !at <= c && c < !at + split ->
+               Bytes.set piece (c - !at) (Char.chr (Char.code (Bytes.get piece (c - !at)) lxor 0xff))
+             | _ -> ());
+            (match cut with Some c when c <= !at -> raise (cut_error c) | _ -> ());
+            (match stall with
+             | Some s when not !stalled && s <= !at -> stalled := true; sleep ms
+             | _ -> ());
+            at := !at + split;
+            Str (Bytes.to_string piece)
+          end in
+        let out = empty_map () in
+        List.iter (fun k -> if k <> "body" then setp out k (getp res k)) (keysof res);
+        setp out "stream" (Func (fun _ _ _ _ -> pull ()));
+        out
+      end

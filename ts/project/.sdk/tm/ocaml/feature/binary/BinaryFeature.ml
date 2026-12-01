@@ -181,8 +181,6 @@ let base64_value (v : string) : bool =
    (let pad = if inner.[m - 1] = '=' then (if inner.[m - 2] = '=' then 2 else 1) else 0 in
     String.for_all b64 (String.sub inner 0 (m - pad))))
 
-type offered = Offered of string * string | Invalid of string
-
 (* Digest fields: the strongest SHA-2 digest offered, if any. A value that
  * is not `:<base64>:` fails closed; the last of a repeated key counts. *)
 let offered_digest (field : string) : offered option =
@@ -241,6 +239,8 @@ type xfer = {
   mutable x_info : transfer_info option;
   mutable x_chunks : (unit -> string option) option;
   mutable x_release : unit -> unit;
+  (* The token a save continues from, checked already. *)
+  x_resume : resume_token option;
 }
 
 let new_info (status : int) : transfer_info =
@@ -285,6 +285,7 @@ let make ?(plugins : binary_plugin list = []) () : feature =
   let stream_p = List.find_map (function Stream_plugin p -> Some p | _ -> None) plugins in
   let fs_p = List.find_map (function Fs_plugin p -> Some p | _ -> None) plugins in
   let digest_p = List.find_map (function Digest_plugin p -> Some p | _ -> None) plugins in
+  let resume_p = List.find_map (function Resume_plugin p -> Some p | _ -> None) plugins in
 
   (* Transfers in flight and the last info per entity and slot, guarded as
    * the clean registry is: a client may run requests on several threads, and
@@ -322,6 +323,16 @@ let make ?(plugins : binary_plugin list = []) () : feature =
       guarded (fun () ->
           ent.e_info <- (x.x_call.bc_slot, info) :: List.remove_assoc x.x_call.bc_slot ent.e_info) in
 
+  (* The token of a slot's last kept partial, dropped only by the call
+   * whose partial it names. *)
+  let keep_token (ent : entity_obj) slot (token : resume_token) =
+    guarded (fun () -> ent.e_tokens <- (slot, token) :: List.remove_assoc slot ent.e_tokens) in
+  let drop_token (ent : entity_obj) slot part =
+    guarded (fun () ->
+        match List.assoc_opt slot ent.e_tokens with
+        | Some t when t.tk_part = part -> ent.e_tokens <- List.remove_assoc slot ent.e_tokens
+        | _ -> ()) in
+
   (* A report to the caller never changes the transfer it reports on. *)
   let tick_of (tmap : value) (ctrl : value) =
     let last = ref neg_infinity in
@@ -332,12 +343,13 @@ let make ?(plugins : binary_plugin list = []) () : feature =
         if final || now -. !last >= progress_interval then begin
           last := now;
           let attempt = num (getp tmap "attempt") in
+          let restarted = match getp tmap "restarted" with Bool b -> b | _ -> attempt > 1 in
           try
             ignore (call_vfn progress
                       (jo [("slot", getp tmap "slot"); ("direction", getp tmap "direction");
                            ("count", vint_of (num (getp tmap "count")));
                            ("total", getp tmap "total");
-                           ("attempt", vint_of attempt); ("restarted", Bool (attempt > 1))]))
+                           ("attempt", vint_of attempt); ("restarted", Bool restarted)]))
           with _ -> ()
         end
       | _ -> () in
@@ -345,15 +357,19 @@ let make ?(plugins : binary_plugin list = []) () : feature =
   let tick (x : xfer) final =
     match getp x.x_map "tick" with Func _ as t -> ignore (call_vfn t (Bool final)) | _ -> () in
 
-  let transfer (call : binary_call) (opts : value) (ctrl : value) mode sink : xfer =
+  let transfer ?resume (call : binary_call) (opts : value) (ctrl : value) mode sink : xfer =
     let tmap = jo [("slot", Str call.bc_slot); ("direction", Str call.bc_direction);
                    ("count", vint_of 0); ("attempt", vint_of 0)] in
     List.iter (fun key -> match getp opts key with Str s -> setp tmap key (Str s) | _ -> ())
       ["ifMatch"; "ifNoneMatch"];
+    if getp opts "keepPartial" = Bool true then setp tmap "keepPartial" (Bool true);
+    (match resume with
+     | Some t -> setp tmap "ifRange" (Str t.tk_etag); setp tmap "resumeFrom" (Bool true)
+     | None -> ());
     let report = tick_of tmap ctrl in
     setp tmap "tick" (Func (fun _ v _ _ -> report (v = Bool true); Noval));
     { x_map = tmap; x_call = call; x_mode = mode; x_sink = sink; x_ctrl = ctrl;
-      x_info = None; x_chunks = None; x_release = (fun () -> ()) } in
+      x_info = None; x_chunks = None; x_release = (fun () -> ()); x_resume = resume } in
 
   let with_transfer (ctrl : value) (tmap : value) : value =
     let out = empty_map () in
@@ -403,6 +419,10 @@ let make ?(plugins : binary_plugin list = []) () : feature =
       if status = 206 then begin
         let answered = Sdk_binary.content_range (header headers "content-range") in
         if not (Sdk_binary.range_answered range answered) then
+          if getp x.x_map "resumeFrom" = Bool true then
+            refuse "binary_resume_invalid"
+              "The resume token does not fit this download: the server answered a range other than the rest of the file."
+          else
           refuse "binary_truncated"
             (match range with
              | Map _ -> "The server answered a range other than the one asked for (" ^
@@ -448,8 +468,10 @@ let make ?(plugins : binary_plugin list = []) () : feature =
        refuse "binary_digest_mismatch" ("The server's " ^ alg ^ " digest is not a base64 value.")
      | _ -> ());
     let require = flag "requireDigest" false in
+    (* A resume's partial answer: the plugin asks for a digest of the whole file. *)
+    let resuming = status = 206 && getp x.x_map "resumeFrom" = Bool true in
     (match digest with
-     | None when require ->
+     | None when require && not resuming ->
        refuse "binary_digest_required"
          (if encoded then "The server answered a coded file, whose digest cannot be verified, and this SDK requires one (option requireDigest)."
           else "The server offered no SHA-256 or SHA-512 digest, and this SDK requires one (option requireDigest).")
@@ -470,7 +492,7 @@ let make ?(plugins : binary_plugin list = []) () : feature =
     let checked = match digest_p, digest with
       | Some p, Some (Offered (alg, v)) -> Some (p, (alg, v))
       | _ -> None in
-    (length, cap, checked) in
+    (length, cap, checked, encoded) in
 
   let body_chunks (response : response) : unit -> string option =
     let pull f () = match call_vfn f Noval with Str s -> Some s | Noval | Null -> None | v -> Some (Sdk_binary.item_text v) in
@@ -489,7 +511,7 @@ let make ?(plugins : binary_plugin list = []) () : feature =
    * blocked inside a supplied system.fetch cannot be interrupted from here:
    * the signal is seen before each read and after each chunk, and a read
    * the fetch never returns is the fetch's own to time out. *)
-  let verified (response : response) (x : xfer) (length, cap, digest) : unit -> string option =
+  let verified (response : response) (x : xfer) (length, cap, digest, _) : unit -> string option =
     let hasher = Option.map (fun ((p : digest_plugin), (alg, _)) -> p.dg_hasher alg) digest in
     setp x.x_map "attempt" (vint_of (num (getp x.x_map "attempt") + 1));
     setp x.x_map "count" (vint_of 0);
@@ -534,23 +556,51 @@ let make ?(plugins : binary_plugin list = []) () : feature =
         try pull ()
         with e -> ended := true; cancel_body response; raise e in
 
+  let resume_expect (length, cap, checked, encoded) : resume_expect =
+    { re_length = length; re_cap = cap; re_coded = encoded;
+      re_digest = Option.map (fun (_, d) -> d) checked } in
+
+  (* What the resume plugin's loop needs of this module. *)
+  let resume_env ctx (x : xfer) : resume_env =
+    let ent = x.x_call.bc_entity and slot = x.x_call.bc_slot in
+    { rv_entity = ent.e_name; rv_match = Sdk_binary.match_pairs (ent.e_match_get ()); rv_slot = slot;
+      rv_options = !options;
+      rv_hasher = Option.map (fun (p : digest_plugin) -> p.dg_hasher) digest_p;
+      rv_body_chunks = body_chunks;
+      rv_offered = offered_digest;
+      rv_whole = (fun response ->
+          let asked = getp x.x_map "range" in
+          ignore (delprop x.x_map (Str "range"));
+          Fun.protect ~finally:(fun () -> match asked with Map _ -> setp x.x_map "range" asked | _ -> ())
+            (fun () -> resume_expect (expect ctx response x)));
+      rv_keep = keep_token ent slot;
+      rv_drop = drop_token ent slot;
+      rv_digest = (fun alg verified ->
+          match x.x_info with Some info -> info.ti_digest <- Some (alg, verified) | None -> ());
+      rv_cancelled = (fun () -> cancelled x.x_ctrl) } in
+
   let receive ctx (x : xfer) =
     match ctx.c_response with
     | None -> ()
     | Some response ->
       let checks = (try expect ctx response x with e -> cancel_body response; raise e) in
-      let chunks = verified response x checks in
       match x.x_mode, x.x_sink with
       | Defer, _ | _, None ->
-        x.x_chunks <- Some chunks;
+        x.x_chunks <- Some (verified response x checks);
         x.x_release <- (fun () -> cancel_body response)
       | _, Some sink ->
         let out = (try sink ctx x with e -> cancel_body response; raise e) in
-        (try
-           let rec copy () = match chunks () with Some c -> out.so_write c; copy () | None -> () in
-           copy ();
-           out.so_commit ()
-         with e -> (try out.so_abort () with _ -> ()); cancel_body response; raise e) in
+        (* A sink that can be kept is resumed through, where the plugin is. *)
+        match resume_p, out.so_partial with
+        | Some rp, Some partial ->
+          rp.rp_receive (resume_env ctx x) ctx response x.x_map x.x_resume (resume_expect checks) out partial
+        | _ ->
+          let chunks = verified response x checks in
+          (try
+             let rec copy () = match chunks () with Some c -> out.so_write c; copy () | None -> () in
+             copy ();
+             out.so_commit ()
+           with e -> (try out.so_abort () with _ -> ()); cancel_body response; raise e) in
 
   (* A plain operation that moves bytes is held to the switches too; a
    * transfer of this feature's also gets its headers. *)
@@ -576,6 +626,7 @@ let make ?(plugins : binary_plugin list = []) () : feature =
           setp headers name (Str v) in
         if x.x_call.bc_direction = "read" then begin
           (match getp tmap "range" with Map _ as r -> set "range" (range_header r) | _ -> ());
+          (match getp tmap "ifRange" with Str v -> set "if-range" v | _ -> ());
           if flag "identity" true then set "accept-encoding" "identity"
         end
         else (match getp tmap "reprDigest" with Str d -> set "repr-digest" d | _ -> ());
@@ -600,7 +651,7 @@ let make ?(plugins : binary_plugin list = []) () : feature =
       x.x_info <- Some info
     | _ -> () in
 
-  let read ?(streamed = false) (call : binary_call) (opts : value) (ctrl : value) mode sink : xfer =
+  let read ?(streamed = false) ?resume (call : binary_call) (opts : value) (ctrl : value) mode sink : xfer =
     allowed call;
     (match getp opts "range" with
      | Noval | Null -> ()
@@ -608,7 +659,7 @@ let make ?(plugins : binary_plugin list = []) () : feature =
        refuse "binary_range_invalid"
          "A range is { start, length } or { last }, in whole bytes, with length and last at least 1."
      | _ -> ());
-    let x = transfer call opts ctrl mode sink in
+    let x = transfer ?resume call opts ctrl mode sink in
     (match getp opts "range" with Map _ as r -> setp x.x_map "range" (clone r) | _ -> ());
     setp x.x_map "acceptWhole" (Bool (getp opts "acceptWhole" = Bool true));
     if streamed then setp x.x_map "streamed" (Bool true);
@@ -630,13 +681,42 @@ let make ?(plugins : binary_plugin list = []) () : feature =
     feed ();
     algorithm ^ "=:" ^ h.hs_digest () ^ ":" in
 
+  (* A save, and a save asked to continue a kept partial: its token checked
+   * against this call, its partial reopened and checked before the request,
+   * which asks from the offset only if the file is unchanged. *)
+  let save (call : binary_call) path opts ctrl (token : resume_token option) =
+    let p = need fs_p "fs" "save()" in
+    allowed call;
+    let resume = Option.map (fun t ->
+        let rp = need resume_p "resume" "save() with a resume token" in
+        let ent = call.bc_entity in
+        rp.rp_check t ~entity:ent.e_name ~mtch:(Sdk_binary.match_pairs (ent.e_match_get ()))
+          ~slot:call.bc_slot) token in
+    let overwrite = getp opts "overwrite" = Bool true in
+    let file = p.fp_target path overwrite in
+    let kept = Option.map (fun t -> p.fp_resume_part file t) resume in
+    let opts = match resume with
+      | None -> opts
+      | Some t ->
+        let o = clone opts in
+        ignore (delprop o (Str "resume"));
+        setp o "range" (jo [("start", vint_of t.tk_offset); ("length", vint_of (t.tk_size - t.tk_offset))]);
+        setp o "acceptWhole" (Bool true);
+        o in
+    Fun.protect ~finally:(fun () -> Option.iter (fun k -> k.kp_close ()) kept) (fun () ->
+        ignore (read ?resume call opts ctrl Sink (Some (fun _ _ ->
+            match kept with
+            | Some k -> k.kp_sink overwrite
+            | None -> p.fp_sink file overwrite))));
+    call.bc_entity in
+
   let api = {
     ba_bytes = (fun call opts ctrl ->
         let sink _ (x : xfer) =
           let b = Buffer.create 4096 in
           { so_write = Buffer.add_string b;
             so_commit = (fun () -> setp x.x_map "bytes" (Str (Buffer.contents b)));
-            so_abort = (fun () -> Buffer.clear b) } in
+            so_abort = (fun () -> Buffer.clear b); so_partial = None } in
         let x = read call opts ctrl Memory (Some sink) in
         match getp x.x_map "bytes" with Str s -> s | _ -> "");
 
@@ -665,16 +745,23 @@ let make ?(plugins : binary_plugin list = []) () : feature =
         call.bc_entity);
 
     ba_save = (fun call path opts ctrl ->
-        let p = need fs_p "fs" "save()" in
-        allowed call;
-        let overwrite = getp opts "overwrite" = Bool true in
-        let file = p.fp_target path overwrite in
-        ignore (read call opts ctrl Sink (Some (fun _ _ -> p.fp_sink file overwrite)));
-        call.bc_entity);
+        ignore (need fs_p "fs" "save()");
+        match getp opts "resume" with
+        | Noval | Null -> save call path opts ctrl None
+        | given ->
+          ignore (need resume_p "resume" "save() with a resume token");
+          save call path opts ctrl (Some (Sdk_binary.token_of_value given)));
+
+    ba_save_resume = (fun call path token opts ctrl -> save call path opts ctrl (Some token));
+
+    ba_token = (fun ent slot -> guarded (fun () -> List.assoc_opt slot ent.e_tokens));
 
     ba_save_into = (fun call dir opts ctrl ->
         let p = need fs_p "fs" "saveInto()" in
         allowed call;
+        if not (is_nullish (getp opts "resume")) then
+          refuse "binary_resume_invalid"
+            "saveInto() takes no resume token: resume with save() and the path the partial belongs to.";
         let overwrite = getp opts "overwrite" = Bool true in
         let into = p.fp_directory dir in
         ignore (read call opts ctrl Sink (Some (fun _ (x : xfer) ->

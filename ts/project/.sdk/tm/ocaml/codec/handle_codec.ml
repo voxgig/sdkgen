@@ -87,4 +87,13 @@ let make (ent : entity_obj) (slots : (string * slot_def) list) (slot : string op
         match ent.e_client.cl_binary with
         | Some api -> api.ba_info ent name
         | None -> None);
+    bh_save_resume = (fun ?opts ?(ctrl = Noval) path token ->
+        let api = feature "save" in api.ba_save_resume (call "read") path token (opts_of opts) ctrl);
+    (* The resume token of this slot's last download kept partial, if any. *)
+    bh_token = (fun () ->
+        if def = None then
+          fail "binary_slot_unknown" ("Entity \"" ^ ent.e_name ^ "\" has no binary slot \"" ^ name ^ "\".");
+        match ent.e_client.cl_binary with
+        | Some api -> api.ba_token ent name
+        | None -> None);
   }

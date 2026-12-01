@@ -93,7 +93,7 @@ let base64_encode (text : string) : string =
 (* ----- errors ----- *)
 
 let mk_error (code : string) (msg : string) : sdk_error =
-  { err_code = code; err_msg = msg; err_result = Noval; err_spec = Noval }
+  { err_code = code; err_msg = msg; err_result = Noval; err_spec = Noval; err_resume = None }
 
 let ctx_make_error (_ctx : ctx) (code : string) (msg : string) : sdk_error =
   mk_error code msg

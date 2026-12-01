@@ -575,13 +575,23 @@ let clean_util (ctx : ctx) (v : value) : value =
  * standard string-carrying one keeps its constructor, and any other whose
  * printed form quotes a registered value leaves as a Failure of that form,
  * cleaned. *)
+(* A token carried onto an error, cleaned like the rest. *)
+let clean_token (ctx : ctx) (t : resume_token) : resume_token =
+  let cfg = clean_config ctx in
+  if getp cfg "active" = Bool false then t
+  else
+    let c = clean_string cfg in
+    { t with tk_entity = c t.tk_entity; tk_slot = c t.tk_slot; tk_part = c t.tk_part;
+             tk_etag = c t.tk_etag; tk_match = List.map (fun (k, v) -> (k, c v)) t.tk_match }
+
 let clean_exn (ctx : ctx) (e : exn) : exn =
   let cfg = clean_config ctx in
   if getp cfg "active" = Bool false then e
   else match e with
     | Sdk_error_exc er ->
       Sdk_error_exc { err_code = clean_string cfg er.err_code; err_msg = clean_string cfg er.err_msg;
-                      err_result = clean_util ctx er.err_result; err_spec = clean_util ctx er.err_spec }
+                      err_result = clean_util ctx er.err_result; err_spec = clean_util ctx er.err_spec;
+                      err_resume = Option.map (clean_token ctx) er.err_resume }
     | Failure msg -> Failure (clean_string cfg msg)
     | Invalid_argument msg -> Invalid_argument (clean_string cfg msg)
     | Struct_error msg -> Struct_error (clean_string cfg msg)
@@ -673,6 +683,7 @@ let make_error_util (ctx : ctx) (err_opt : sdk_error option) : value =
     err_code = code; err_msg = msg;
     err_result = (cu ctx).u_clean ctx (result_to_value result);
     err_spec = (match ctx.c_spec with Some s -> (cu ctx).u_clean ctx (spec_to_value s) | None -> Noval);
+    err_resume = Option.map (clean_token ctx) err.err_resume;
   } in
   ctx.c_ctrl.ctrl_err <- Some sdk_err;
   (* Fire PreUnexpected so features hooked on it close/record error paths

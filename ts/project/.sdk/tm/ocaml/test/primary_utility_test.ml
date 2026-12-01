@@ -62,7 +62,7 @@ let ctx_from (cl : sdk_client) (ctxmap : value) : ctx =
       | Map _ as em ->
         (match R.getp em "message" with
          | Str msg when msg <> "" ->
-           rt.rt_err <- Some { err_code = ""; err_msg = msg; err_result = Noval; err_spec = Noval }
+           rt.rt_err <- Some { err_code = ""; err_msg = msg; err_result = Noval; err_spec = Noval; err_resume = None }
          | _ -> ())
       | _ -> ());
      c.c_result <- Some rt
@@ -414,7 +414,7 @@ let () =
       let a1 = arg args 1 in
       let c = ctx_from cl a0 in
       let msg = (match R.getp a1 "message" with Str m -> m | _ -> "") in
-      let e = { err_code = ""; err_msg = msg; err_result = Noval; err_spec = Noval } in
+      let e = { err_code = ""; err_msg = msg; err_result = Noval; err_spec = Noval; err_resume = None } in
       let out = make_error_util c (if msg = "" then None else Some e) in
       publish a0 c;
       out);

@@ -61,8 +61,9 @@ let source ?size ?name ?type_ ?close (reader : unit -> string option) : binary_s
 (* A callback per chunk, or a channel the caller opened and keeps. *)
 let sink (target : binary_sink) : sink_ops =
   match target with
-  | Sink_fn write -> { so_write = write; so_commit = (fun () -> ()); so_abort = (fun () -> ()) }
+  | Sink_fn write -> { so_write = write; so_commit = (fun () -> ()); so_abort = (fun () -> ()); so_partial = None }
   | Sink_channel oc ->
-    { so_write = output_string oc; so_commit = (fun () -> flush oc); so_abort = (fun () -> ()) }
+    { so_write = output_string oc; so_commit = (fun () -> flush oc); so_abort = (fun () -> ());
+      so_partial = None }
 
 let plugin () : binary_plugin = Stream_plugin { sm_source = source; sm_sink = sink }

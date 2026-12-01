@@ -275,7 +275,7 @@ let throw_feature ?(unexpected = false) () : feature =
         match name, unexpected with
         | "PreResponse", true ->
           raise (Sdk_error_exc { err_code = "throwhook"; err_msg = saw ctx;
-                                 err_result = Noval; err_spec = Noval })
+                                 err_result = Noval; err_spec = Noval; err_resume = None })
         | "PreResponse", false | "PreUnexpected", true -> failwith (saw ctx)
         | _ -> ()) }
 
@@ -302,7 +302,7 @@ let raise_feature () : feature =
     f_hook = (fun name _ ->
         if name = "PreResponse" then
           raise (Sdk_error_exc { err_code = "raised:" ^ canary_of "value"; err_msg = "raised";
-                                 err_result = Noval; err_spec = Noval })) }
+                                 err_result = Noval; err_spec = Noval; err_resume = None })) }
 
 (* A stream whose producer fails while the caller consumes it, quoting a
  * credential. *)
