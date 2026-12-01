@@ -8124,7 +8124,7 @@ const CLEAN_CAPABILITY_LINE =
   /clean: capability swept (\d+) surface\(s\), (\d+) leak\(s\)(: no transport follows a redirect here)?/
 
 // The targets whose sweep carries the capability canary.
-const CAPABILITY_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'ts', 'zig']
+const CAPABILITY_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift', 'ts', 'zig']
 
 // The targets whose transport is a library a machine may lack: only their
 // sweep may say that it had no redirect to follow.
@@ -13202,6 +13202,7 @@ const DOC_LANES: {
     // The Package.swift dependency entry is shown in a swift block.
     manifest: (block) => /^\s*dependencies:\s*\[/.test(block.code),
     bogus: 'client.noSuchMethod()',
+    handle: /\b(?!client\b)\w+\.binary\(/,
     compile: (sdkroot, blocks) => {
       const swift = toolchain('swift')
       if (null == swift) return null
@@ -13280,9 +13281,6 @@ const DOC_LANES: {
 ]
 
 
-// The targets whose pages show no file example yet.
-const DOC_FILES_PENDING = ['swift']
-
 // What the shared components put before each file example, by page.
 const DOC_FILE_LEADS: Record<string, { lead: string, shows: string, handle?: boolean, code?: RegExp }[]> = {
   'README.md': [
@@ -13299,12 +13297,6 @@ const DOC_FILE_LEADS: Record<string, { lead: string, shows: string, handle?: boo
 
 // The blocks a lane compiles hold every file example its pages show.
 function docFileBlocks(lane: typeof DOC_LANES[number], blocks: DocBlock[]): void {
-  const leads = Object.values(DOC_FILE_LEADS).flat().map((l) => l.lead)
-  if (DOC_FILES_PENDING.includes(lane.target)) {
-    ok(!blocks.some((b) => leads.includes(b.lead)), lane.target +
-      ': the pages show file examples now, so take it off DOC_FILES_PENDING')
-    return
-  }
   for (const [doc, expected] of Object.entries(DOC_FILE_LEADS)) {
     for (const want of expected) {
       const found = blocks.filter((b) => b.doc === doc && b.lead === want.lead)

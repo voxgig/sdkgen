@@ -1,6 +1,6 @@
 
-import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, clientOptions, requiredItems } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonToType, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, clientOptions, requiredItems, entityClassName, entityCollection } from '@voxgig/sdkgen'
+import { ReadmeRefFeatures, ReadmeRefFiles, ReadmeRefOptions, ReadmeRefServers } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,6 +8,7 @@ import {
 } from '@voxgig/apidef'
 
 import { swiftVarName, swiftListMatch, swiftString } from './utility_swift'
+import { fileLang } from './fileexample_swift'
 
 
 // Type names come from the shared canonToType 'swift' column (single source of truth).
@@ -135,8 +136,9 @@ let client = ${SDK}.testSDK(nil, nil)
     publishedEntities.map((ent: any) => {
       Content(`#### \`${ent.Name}(entopts)\`
 
-Create a new \`${ent.Name}\` entity instance. Pass \`nil\` for none.
-Its \`active\` member is an entity option; any other member starts the
+Create a new \`${ent.Name}\` entity instance, typed as \`${model.const.Name}EntityBase\`; a cast to
+\`${entityClassName(ent, entityCollection(model))}\` reaches the methods only that class declares.
+Pass \`nil\` for none. Its \`active\` member is an entity option; any other member starts the
 entity's match, such as a parent path parameter.
 
 `)
@@ -339,11 +341,15 @@ ${updateLines}]), nil)
               tier: codecTier(target),
               values: 'a `String`, or `Data` or `[UInt8]` as a `.nat` value',
               source: 'a source made by `BinarySource.bytes(data, name: name, type: type)`, as a `.nat` value',
+              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
             })
             if ('' !== note) Content(note)
           }
         })
       }
+
+
+      ReadmeRefFiles({ target, entity: ent, lang: fileLang(model, ent, target) })
 
 
       // Common methods
