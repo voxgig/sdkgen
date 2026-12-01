@@ -979,6 +979,315 @@ def test_binary_store(store, name, run):
         raise
 
 
+# A save() broken inside its body and resumed: against a listener that
+# serves one file per version and cuts its answers where a case says, and
+# against the test store's simulated body faults.
+RSIZE = 70000
+RESUME = {"ran": 0, "failed": 0, "base": ""}
+
+
+def _version(v):
+    return bytes((i * 7 + v * 31) & 255 for i in range(RSIZE))
+
+
+class _Plan:
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.cuts = []
+        self.version = 1
+        self.weak = False
+        self.norange = False
+        self.lie = False
+        self.retag_after = None
+        self.gets = []
+
+    def tag(self, v):
+        return ("W/" if self.weak else "") + '"r' + str(v) + '"'
+
+
+PLAN = _Plan()
+
+
+class _ResumeHandler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def do_GET(self):
+        import socket
+        import time
+        PLAN.gets.append({k.lower(): v for k, v in self.headers.items()})
+        if PLAN.retag_after is not None and PLAN.retag_after < len(PLAN.gets):
+            PLAN.version = 2
+        body = _version(PLAN.version)
+        read = FOUND["read"][0] if FOUND["read"] else None
+        headers = {"content-type": _media(read) if read else "application/octet-stream",
+                   "etag": PLAN.tag(PLAN.version), "accept-ranges": "bytes",
+                   "repr-digest": _sha("sha-256", body)}
+        m = re.fullmatch(r"bytes=(\d+)-(\d*)", self.headers.get("range") or "")
+        if_range = self.headers.get("if-range")
+        honour = m is not None and not PLAN.norange and \
+            (if_range is None or if_range == PLAN.tag(PLAN.version))
+        status, part = 200, body
+        if honour or (PLAN.lie and m is not None):
+            start = int(m.group(1))
+            end = RSIZE - 1 if "" == m.group(2) else int(m.group(2))
+            part = body[start:end + 1]
+            status = 206
+            headers["content-range"] = "bytes " + str(start) + "-" + str(end) + "/" + str(RSIZE)
+        headers["content-length"] = str(len(part))
+        self.send_response(status)
+        for k, v in headers.items():
+            self.send_header(k, v)
+        self.end_headers()
+        cut = PLAN.cuts.pop(0) if PLAN.cuts else None
+        if cut is None:
+            self.wfile.write(part)
+            return
+        self.wfile.write(part[:cut])
+        self.wfile.flush()
+        time.sleep(0.02)
+        try:
+            self.connection.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        self.close_connection = True
+
+    def log_message(self, *args):
+        pass
+
+
+def _resume_cases():
+    out = []
+
+    def add(name):
+        def wrap(fn):
+            out.append((name, fn))
+            return fn
+        return wrap
+
+    read = FOUND["read"][0] if FOUND["read"] else None
+    if read is None or not has("fs"):
+        return out
+
+    def client(opts=None):
+        return _client(RESUME["base"], opts)
+
+    def file_in(directory=None):
+        return os.path.join(directory or _tmpdir(), "r.bin")
+
+    def content(path):
+        with open(path, "rb") as f:
+            return f.read()
+
+    if has("resume"):
+        @add("a cut body is asked again from where it stopped, If-Range on its validator")
+        def _():
+            PLAN.cuts = [1000]
+            _ent, h = _handle(client(), read)
+            file = file_in()
+            seen = []
+            h.save(file, None, {"progress": seen.append})
+            assert _version(1) == content(file)
+            assert 2 == len(PLAN.gets), len(PLAN.gets)
+            assert "bytes=1000-" + str(RSIZE - 1) == PLAN.gets[1].get("range"), PLAN.gets[1]
+            assert '"r1"' == PLAN.gets[1].get("if-range"), PLAN.gets[1]
+            last = seen[-1]
+            assert (RSIZE, 2, False) == (last["count"], last["attempt"], last["restarted"]), last
+            assert [] == _partials(os.path.dirname(file))
+
+        @add("three cuts at different offsets still make one whole file")
+        def _():
+            PLAN.cuts = [500, 20000, 9000]
+            _ent, h = _handle(client(), read)
+            file = file_in()
+            h.save(file)
+            assert _version(1) == content(file)
+            assert 4 == len(PLAN.gets), len(PLAN.gets)
+            assert ["bytes=500-69999", "bytes=20500-69999", "bytes=29500-69999"] == \
+                [g.get("range") for g in PLAN.gets[1:]]
+
+        @add("a server that ignores the range restarts the file from zero, and says so")
+        def _():
+            PLAN.cuts = [4000]
+            PLAN.norange = True
+            _ent, h = _handle(client(), read)
+            file = file_in()
+            seen = []
+            h.save(file, None, {"progress": seen.append})
+            assert _version(1) == content(file)
+            assert True is seen[-1]["restarted"], seen[-1]
+
+        @add("a file that changes between attempts is never joined: it restarts whole")
+        def _():
+            PLAN.cuts = [30000]
+            PLAN.retag_after = 1
+            _ent, h = _handle(client(), read)
+            file = file_in()
+            h.save(file)
+            assert _version(2) == content(file)
+            assert '"r1"' == PLAN.gets[1].get("if-range")
+
+        @add("with restart: false a changed file fails binary_changed, and leaves nothing")
+        def _():
+            PLAN.cuts = [30000]
+            PLAN.retag_after = 1
+            _ent, h = _handle(client({"restart": False}), read)
+            directory = _tmpdir()
+            _refused(lambda: h.save(file_in(directory)), "binary_changed")
+            assert [] == os.listdir(directory)
+
+        @add("a server that answers a resume with another version is refused")
+        def _():
+            PLAN.cuts = [30000]
+            PLAN.retag_after = 1
+            PLAN.lie = True
+            _ent, h = _handle(client(), read)
+            directory = _tmpdir()
+            _refused(lambda: h.save(file_in(directory)), "binary_truncated")
+            assert [] == os.listdir(directory)
+
+        @add("a weak validator means no resume: one request, and the failure is final")
+        def _():
+            PLAN.cuts = [1000]
+            PLAN.weak = True
+            _ent, h = _handle(client(), read)
+            directory = _tmpdir()
+            _refused(lambda: h.save(file_in(directory), {"keepPartial": True}))
+            assert 1 == len(PLAN.gets)
+            assert [] == os.listdir(directory)
+            assert h.token() is None
+
+        @add("the attempts option bounds the loop")
+        def _():
+            PLAN.cuts = [100, 100, 100, 100]
+            _ent, h = _handle(client({"attempts": 3}), read)
+            directory = _tmpdir()
+            _refused(lambda: h.save(file_in(directory)))
+            assert 3 == len(PLAN.gets), len(PLAN.gets)
+            assert [] == os.listdir(directory)
+
+        if has("digest"):
+            @add("the digest is verified over the whole resumed file")
+            def _():
+                PLAN.cuts = [33333]
+                _ent, h = _handle(client(), read)
+                h.save(file_in())
+                assert {"algorithm": "sha-256", "verified": True} == h.info()["digest"]
+
+        @add("a kept partial resumes in another client from its token")
+        def _():
+            PLAN.cuts = [5000]
+            directory = _tmpdir()
+            file = file_in(directory)
+            first = _handle(client({"attempts": 1}), read)[1]
+            _refused(lambda: first.save(file, {"keepPartial": True}))
+            token = first.token()
+            assert (5000, RSIZE, '"r1"') == (token["offset"], token["size"], token["etag"]), token
+            assert directory not in json.dumps(token), "the token names a path"
+            assert 1 == len(_partials(directory))
+
+            other = _handle(client(), read)[1]
+            for bad in (dict(token, slot="other"), dict(token, offset=4000),
+                        dict(token, etag='W/"r1"'), dict(token, part="../x.part")):
+                _refused(lambda: other.save(file, {"resume": bad}), "binary_resume_invalid")
+            assert 1 == len(PLAN.gets)
+            other.save(file, {"resume": token})
+            assert _version(1) == content(file)
+            assert "bytes=5000-69999" == PLAN.gets[1].get("range")
+            assert '"r1"' == PLAN.gets[1].get("if-range")
+            assert [] == _partials(directory)
+
+        if has("stream"):
+            @add("stream() is not resumed: a cut stream fails once")
+            def _():
+                PLAN.cuts = [1000]
+                _ent, h = _handle(client(), read)
+                reader = h.stream()
+                _refused(lambda: b"".join(reader))
+                assert 1 == len(PLAN.gets)
+
+        # The same loop against the store and its simulated faults: no socket.
+        seed = _version(3)
+
+        def offline(net):
+            return ProjectNameSDK.test({
+                "entity": {read["entity"]: {"p1": _params(read["point"])}},
+                "binary": {read["entity"]: {"p1": {read["slot"] or "$body": {
+                    "data": list(seed), "type": _media(read)}}}},
+                "net": net,
+            }, {"feature": {"binary": {"active": True}}})
+
+        @add("offline: a cut in the store's answer is resumed to the whole file")
+        def _():
+            _ent, h = _handle(offline({"body": {"cut": {"after": 12345, "times": 2}}}), read)
+            file = file_in()
+            h.save(file)
+            assert seed == content(file)
+            if has("digest"):
+                assert True is h.info()["digest"]["verified"], h.info()
+
+        if has("digest"):
+            @add("offline: a corrupt byte fails the digest, and nothing is kept")
+            def _():
+                _ent, h = _handle(offline({"body": {"corrupt": {"at": 777}}}), read)
+                directory = _tmpdir()
+                _refused(lambda: h.save(file_in(directory), {"keepPartial": True}),
+                         "binary_digest_mismatch")
+                assert [] == os.listdir(directory)
+
+        @add("offline: a stall shorter than the idle limit is waited through")
+        def _():
+            slept = []
+            _ent, h = _handle(offline({"sleep": slept.append,
+                                       "body": {"stall": {"after": 100, "ms": 5}}}), read)
+            file = file_in()
+            h.save(file)
+            assert seed == content(file)
+            assert [5] == slept, slept
+    else:
+        @add("without the resume plugin a cut save fails once, and a token is refused")
+        def _():
+            PLAN.cuts = [1000]
+            _ent, h = _handle(client(), read)
+            directory = _tmpdir()
+            _refused(lambda: h.save(file_in(directory), {"keepPartial": True}))
+            assert 1 == len(PLAN.gets)
+            assert [] == os.listdir(directory)
+            err = _refused(lambda: h.save(file_in(directory), {"resume": {"binary$": "resume"}}),
+                           "binary_feature_inactive")
+            assert "resume plugin" in str(err), str(err)
+    return out
+
+
+RESUME_CASES = _resume_cases()
+
+
+@pytest.fixture(scope="module")
+def resume():
+    server, base = _serve(_ResumeHandler)
+    RESUME["base"] = base
+    yield RESUME
+    server.shutdown()
+    server.server_close()
+    print("binary: resume ran " + str(RESUME["ran"]) + " case(s), " + str(RESUME["failed"]) + " failed")
+
+
+def test_this_sdk_has_a_save_to_resume():
+    assert 0 < len(RESUME_CASES) or not FOUND["read"] or not has("fs"), "no resume case was built"
+
+
+@pytest.mark.parametrize("name,run", RESUME_CASES, ids=[c[0] for c in RESUME_CASES])
+def test_binary_resume(resume, name, run):
+    resume["ran"] += 1
+    PLAN.reset()
+    try:
+        run()
+    except BaseException:
+        resume["failed"] += 1
+        raise
+
+
 # What a server, the path or a caller's callback may do to a transfer, each
 # case on a scripted system.fetch unless it names a listener.
 class _Scripted:
@@ -1093,6 +1402,298 @@ def _settle(until):
         if until():
             return
         threading.Event().wait(0.005)
+
+
+# The hardening of a resumed download: a token's partial, its continuation
+# and its digest, each on a scripted system.fetch.
+def _resume_hardening_cases():
+    out = []
+
+    def add(name):
+        def wrap(fn):
+            out.append((name, fn))
+            return fn
+        return wrap
+
+    if not FOUND["read"] or not has("fs") or not has("resume"):
+        return out
+    read = FOUND["read"][0]
+    media = _media(read)
+    size = 20000
+    full = bytes((i * 11 + 17) & 255 for i in range(size))
+
+    def typed(extra=None):
+        return dict({"content-type": media}, **(extra or {}))
+
+    def scripted(reply):
+        return _Scripted(lambda u, d, n: reply(u, d, n))
+
+    def cut(at, headers=None):
+        return _answer(200, typed(dict({"etag": '"k1"', "content-length": str(size)}, **(headers or {}))),
+                       _Failing(full[:at]))
+
+    # A 206 for the rest of the file from `first`, each header overridable,
+    # or left out when given as None.
+    def rest(first, over=None, body=None):
+        headers = typed({"etag": '"k1"', "content-range": "bytes " + str(first) + "-" + str(size - 1) +
+                         "/" + str(size), "content-length": str(size - first)})
+        for name, value in (over or {}).items():
+            if value is None:
+                headers.pop(name, None)
+            else:
+                headers[name] = value
+        return _answer(206, headers, full[first:] if body is None else body)
+
+    def content(path):
+        with open(path, "rb") as f:
+            return f.read()
+
+    # A save broken at `at` bytes that kept its partial.
+    def kept(at=5000):
+        directory = _tmpdir()
+        file = os.path.join(directory, "k.bin")
+        _ent, h = _handle(_via(scripted(lambda u, d, n: cut(at)), {"attempts": 1}), read)
+        err = _refused(lambda: h.save(file, {"keepPartial": True}))
+        token = h.token()
+        part = os.path.join(directory, str((token or {}).get("part")))
+        return {"dir": directory, "file": file, "err": err, "token": token, "part": part, "h": h,
+                "bytes": lambda: content(part)}
+
+    def link_made(aim, link):
+        try:
+            os.symlink(aim, link)
+            return True
+        except (OSError, NotImplementedError):
+            return False
+
+    @add("H24: a token resume takes a 206 only as its continuation; the partial is left as it was")
+    def _():
+        k = kept()
+        assert "binary_truncated" == k["err"].code, k["err"].code
+        before = k["bytes"]()
+        others = (("no etag", lambda: rest(5000, {"etag": None})),
+                  ("a weak etag", lambda: rest(5000, {"etag": 'W/"k1"'})),
+                  ("another etag", lambda: rest(5000, {"etag": '"k2"'})),
+                  ("another first byte", lambda: rest(4000)),
+                  ("another total", lambda: rest(5000, {"content-range": "bytes 5000-19999/30000"})),
+                  ("no total", lambda: rest(5000, {"content-range": "bytes 5000-19999/*"})))
+        for name, reply in others:
+            s = scripted(lambda u, d, n: reply())
+            err = _refused(lambda: _handle(_via(s), read)[1].save(k["file"], {"resume": k["token"]}))
+            assert "binary_resume_invalid" == err.code, (name, err.code, str(err))
+            assert before == k["bytes"](), name
+            assert not os.path.exists(k["file"]), name
+        whole = scripted(lambda u, d, n: _answer(200, typed({"etag": '"k2"', "content-length": str(size)}),
+                                                 full))
+        _refused(lambda: _handle(_via(whole, {"restart": False}), read)[1].save(
+            k["file"], {"resume": k["token"]}), "binary_changed")
+        assert before == k["bytes"]()
+        elsewhere = dict(k["token"], match=dict(k["token"]["match"], other="p2"))
+        s = scripted(lambda u, d, n: rest(5000))
+        _refused(lambda: _handle(_via(s), read)[1].save(k["file"], {"resume": elsewhere}),
+                 "binary_resume_invalid")
+        assert 0 == len(s.calls)
+        t = scripted(lambda u, d, n: rest(5000, {"content-digest": _sha("sha-256", full[5000:])}))
+        _ent, h = _handle(_via(t), read)
+        h.save(k["file"], {"resume": k["token"]})
+        assert full == content(k["file"])
+        assert True is not (h.info().get("digest") or {}).get("verified"), "a digest of the part verified the file"
+        assert [] == _partials(k["dir"])
+
+    @add("H24: a continuation that sends more than it declared, or starts elsewhere, is final")
+    def _():
+        k = kept()
+        more = scripted(lambda u, d, n: rest(5000, {}, full[5000:] + bytes(100)))
+        _refused(lambda: _handle(_via(more), read)[1].save(k["file"], {"resume": k["token"]}),
+                 "binary_truncated")
+        assert 1 == len(more.calls), len(more.calls)
+        assert not os.path.exists(k["file"])
+        directory = _tmpdir()
+        s = scripted(lambda u, d, n: cut(5000) if 1 == n else rest(6000))
+        _refused(lambda: _handle(_via(s), read)[1].save(os.path.join(directory, "g.bin")),
+                 "binary_truncated")
+        assert 2 == len(s.calls), len(s.calls)
+        assert [] == os.listdir(directory)
+
+    @add("H40: a continuation is checked as the first answer is: its media type and its coding")
+    def _():
+        for name, over in (("another media type", {"content-type": "text/html"}),
+                           ("a coded answer", {"content-encoding": "gzip"})):
+            directory = _tmpdir()
+            file = os.path.join(directory, "g.bin")
+            s = scripted(lambda u, d, n: cut(5000) if 1 == n else rest(5000, over))
+            err = _refused(lambda: _handle(_via(s), read)[1].save(file, {"keepPartial": True}),
+                           "binary_type_unexpected")
+            assert 2 == len(s.calls), name
+            assert not os.path.exists(file), name
+            assert full[:5000] == content(os.path.join(directory, str(getattr(err, "resume", {}).get("part")))), \
+                name + ": the continuation was written"
+
+            bare = _tmpdir()
+            t = scripted(lambda u, d, n: cut(5000) if 1 == n else rest(5000, over))
+            _refused(lambda: _handle(_via(t), read)[1].save(os.path.join(bare, "g.bin")),
+                     "binary_type_unexpected")
+            assert [] == os.listdir(bare), name
+
+            k = kept()
+            before = k["bytes"]()
+            u = scripted(lambda u_, d, n: rest(5000, over))
+            _refused(lambda: _handle(_via(u), read)[1].save(k["file"], {"resume": k["token"]}),
+                     "binary_type_unexpected")
+            assert before == k["bytes"](), name
+            assert not os.path.exists(k["file"]), name
+
+    if has("digest"):
+        @add("H41: a digest on a resumed download is verified, or it does not count")
+        def _():
+            def part(alg):
+                return _sha(alg, full[5000:])
+            wrong = _sha("sha-256", b"another file")
+
+            def resumed(over, opts=None):
+                k = kept()
+                before = k["bytes"]()
+                _ent, h = _handle(_via(scripted(lambda u, d, n: rest(5000, over)), opts), read)
+                err = None
+                try:
+                    h.save(k["file"], {"resume": k["token"]})
+                except Exception as e:
+                    err = e
+                return k, h, err, before
+
+            k, h, err, before = resumed({"content-digest": wrong})
+            assert "binary_digest_mismatch" == getattr(err, "code", None), "a wrong digest of the part passed"
+            assert not os.path.exists(k["file"])
+
+            k, h, err, before = resumed({"content-digest": part("sha-256")}, {"requireDigest": True})
+            assert "binary_digest_required" == getattr(err, "code", None), \
+                "a digest of the part stood for the file"
+            assert not os.path.exists(k["file"])
+            assert before == k["bytes"]()
+
+            k, h, err, before = resumed({"content-digest": part("sha-256")})
+            assert err is None, err
+            assert True is not (h.info().get("digest") or {}).get("verified"), \
+                "a digest of the part verified the file"
+
+            for alg in ("sha-256", "sha-512"):
+                k, h, err, before = resumed({"repr-digest": _sha(alg, full)}, {"requireDigest": True})
+                assert err is None, (alg, err)
+                assert full == content(k["file"]), alg
+                assert {"algorithm": alg, "verified": True} == h.info()["digest"], alg
+
+            k, h, err, before = resumed({"repr-digest": wrong})
+            assert "binary_digest_mismatch" == getattr(err, "code", None)
+            assert not os.path.exists(k["file"])
+
+            directory = _tmpdir()
+            s = scripted(lambda u, d, n: cut(5000) if 1 == n else rest(5000, {"content-digest": wrong}))
+            _refused(lambda: _handle(_via(s), read)[1].save(os.path.join(directory, "g.bin")),
+                     "binary_digest_mismatch")
+            assert [] == os.listdir(directory)
+            t = scripted(lambda u, d, n: cut(5000, {"repr-digest": _sha("sha-256", full)}) if 1 == n else
+                         rest(5000, {"content-digest": part("sha-256")}))
+            _ent, h = _handle(_via(t), read)
+            h.save(os.path.join(directory, "g.bin"))
+            assert full == content(os.path.join(directory, "g.bin"))
+            assert True is h.info()["digest"]["verified"]
+
+    @add("H25: a kept partial that is a link, has another name, or other content is refused")
+    def _():
+        k = kept()
+        assert isinstance(k["token"].get("sha256"), str), "the token binds no content"
+        before = k["bytes"]()
+        victim = os.path.join(_tmpdir(), "victim.bin")
+
+        def resume(file=None, token=None):
+            s = scripted(lambda u, d, n: rest(5000))
+            err = _refused(lambda: _handle(_via(s), read)[1].save(file or k["file"],
+                                                                 {"resume": token or k["token"]}))
+            assert 0 == len(s.calls)
+            return err.code
+
+        with open(victim, "wb") as f:
+            f.write(before)
+        os.rename(k["part"], k["part"] + ".away")
+        if link_made(victim, k["part"]):
+            assert "binary_resume_invalid" == resume(), "a link"
+            assert before == content(victim)
+            os.unlink(k["part"])
+        else:
+            print("binary: hardening: no symbolic link can be made here; the link half is not run")
+        os.rename(k["part"] + ".away", k["part"])
+
+        try:
+            os.link(k["part"], victim + ".hard")
+            linked = True
+        except OSError:
+            linked = False
+            print("binary: hardening: no hard link can be made here; the second-link half is not run")
+        if linked:
+            assert "binary_resume_invalid" == resume(), "a second link"
+            os.unlink(victim + ".hard")
+
+        other = bytearray(before)
+        other[100] ^= 0xFF
+        with open(k["part"], "wb") as f:
+            f.write(other)
+        assert "binary_resume_invalid" == resume(), "other content"
+        assert bytes(other) == k["bytes"]()
+        with open(k["part"], "wb") as f:
+            f.write(before)
+
+        assert "binary_resume_invalid" == resume(os.path.join(k["dir"], "z.bin")), "another destination"
+        assert "binary_resume_invalid" == resume(os.path.join(k["dir"], "k")), "a destination it prefixes"
+        assert "binary_resume_invalid" == resume(k["file"], dict(k["token"], sha256=None)), "no hash"
+        assert before == k["bytes"]()
+        assert not os.path.exists(k["file"])
+
+    probe = os.path.join(_tmpdir(), "probe")
+    if link_made(probe + ".aim", probe):
+        @add("H25: a partial swapped for a link while it is written is never moved into place")
+        def _():
+            k = kept()
+            victim = os.path.join(_tmpdir(), "victim.bin")
+            with open(victim, "w") as f:
+                f.write("VICTIM")
+            swapped = []
+
+            def progress(_p):
+                if swapped:
+                    return
+                swapped.append(True)
+                os.rename(k["part"], k["part"] + ".away")
+                os.symlink(victim, k["part"])
+            s = scripted(lambda u, d, n: rest(5000))
+            _refused(lambda: _handle(_via(s), read)[1].save(k["file"], {"resume": k["token"]},
+                                                            {"progress": progress}),
+                     "binary_resume_invalid")
+            assert swapped, "no progress was reported"
+            with open(victim) as f:
+                assert "VICTIM" == f.read()
+            assert not os.path.exists(k["file"]), "the destination was written"
+    else:
+        print("binary: hardening: no symbolic link can be made here; the swap case is not run")
+
+    @add("H26: a failed save's token is on its error, and a later save of the slot keeps it")
+    def _():
+        directory = _tmpdir()
+        s = scripted(lambda u, d, n: cut(7000) if 1 == n else
+                     rest(7000) if any("range" == str(h).lower() for h in (d.get("headers") or {})) else
+                     _answer(200, typed({"etag": '"k1"'}), full))
+        _ent, h = _handle(_via(s, {"attempts": 1}), read)
+        err = _refused(lambda: h.save(os.path.join(directory, "a.bin"), {"keepPartial": True}))
+        assert 7000 == (getattr(err, "resume", None) or {}).get("offset"), getattr(err, "resume", None)
+        assert directory not in _err_text(err) + json.dumps(err.resume), "the error names a path"
+        assert err.resume == h.token()
+        h.save(os.path.join(directory, "b.bin"))
+        assert err.resume == h.token()
+        h.save(os.path.join(directory, "a.bin"), {"resume": err.resume})
+        assert full == content(os.path.join(directory, "a.bin"))
+        assert h.token() is None
+        assert ["a.bin", "b.bin"] == sorted(os.listdir(directory))
+
+    return out
 
 
 def _hardening_cases(stall_base):
@@ -1614,7 +2215,7 @@ def _hardening_cases(stall_base):
                 dict(_params(multi["point"]), **select, **{field["name"]: sdk.binary.bytes(file)}))
             assert ["POST", "GET"] == [c["def"].get("method") for c in see.calls]
 
-    return out
+    return out + _resume_hardening_cases()
 
 
 BIG = 1048576
@@ -1665,9 +2266,21 @@ def _transport_cases(early_base, flood_base):
             @add("H23: a body closed early fails a save and leaves nothing behind")
             def _():
                 directory = _tmpdir()
-                _refused(lambda: _handle(_client(early_base), read)[1].save(
+                _refused(lambda: _handle(_client(early_base, {"attempts": 1}), read)[1].save(
                     os.path.join(directory, "early.bin")), "binary_truncated")
                 assert [] == os.listdir(directory)
+
+        if has("fs") and has("resume"):
+            @add("H23: a body closed early is asked again from where it stopped, and completes")
+            def _():
+                del ASKED[:]
+                file = os.path.join(_tmpdir(), "resumed.bin")
+                _handle(_client(early_base), read)[1].save(file)
+                assert 2 == len(ASKED), ASKED
+                assert "" == ASKED[0], ASKED
+                assert 0 < int(ASKED[1]) <= CUT, ASKED
+                with open(file, "rb") as f:
+                    assert _sha("sha-256", f.read()) == _sha("sha-256", _whole())
 
         @add("H28: a suffix range is answered whole, or refused")
         def _():
@@ -1810,8 +2423,12 @@ def test_binary_hardening(hardening, name):
         raise
 
 
+ASKED = []
+
+
 # A raw listener, no HTTP library: it declares the whole file, sends part of
-# it, and closes the connection once that part is flushed.
+# it, and closes the connection once that part is flushed. A range is
+# answered with the rest of the file, whole.
 def _early_listener():
     import socket
     data = _whole()
@@ -1836,11 +2453,17 @@ def _early_listener():
                 if not part:
                     return
                 head += part
-            conn.sendall(("HTTP/1.1 200 OK\r\ncontent-type: " + media + "\r\ncontent-length: " +
-                          str(BIG) + "\r\netag: \"t1\"\r\naccept-ranges: bytes\r\nrepr-digest: " +
-                          _sha("sha-256", data) + "\r\nconnection: close\r\n\r\n").encode("latin-1"))
+            m = re.search(rb"\r\nrange: *bytes=(\d+)-", head, re.I)
+            ASKED.append("" if m is None else m.group(1).decode("ascii"))
+            start = 0 if m is None else int(m.group(1))
+            conn.sendall(("HTTP/1.1 " + ("200 OK" if m is None else "206 Partial Content") +
+                          "\r\ncontent-type: " + media + "\r\ncontent-length: " +
+                          str(BIG - start) + "\r\netag: \"t1\"\r\naccept-ranges: bytes\r\nrepr-digest: " +
+                          _sha("sha-256", data) + "\r\nconnection: close\r\n" +
+                          ("" if m is None else "content-range: bytes " + str(start) + "-" + str(BIG - 1) +
+                           "/" + str(BIG) + "\r\n") + "\r\n").encode("latin-1"))
             try:
-                conn.sendall(data[:CUT])
+                conn.sendall(data[:CUT] if m is None else data[start:])
             except OSError:
                 pass
 

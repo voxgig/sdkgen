@@ -14194,7 +14194,7 @@ const BINARY_PLUGINS = ['digest', 'fs', 'resume', 'stream']
 
 // The targets whose binary suite resumes a broken save(): their lane
 // requires the resume line. Another joins as its resume port lands.
-const RESUME_TARGETS = ['js', 'rb', 'ts']
+const RESUME_TARGETS = ['js', 'py', 'rb', 'ts']
 
 const RESUME_LINE = /binary: resume ran (\d+) case\(s\), (\d+) failed/
 

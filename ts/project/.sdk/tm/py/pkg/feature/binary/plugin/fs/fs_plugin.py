@@ -3,8 +3,11 @@
 # a file.
 
 from __future__ import annotations
+import base64
 import errno
+import hashlib
 import os
+import re
 import secrets
 import stat as statmod
 
@@ -94,38 +97,191 @@ def _exists(ctx):
     return ctx.make_error("binary_exists", "The destination exists; pass overwrite: True to replace it.")
 
 
+# Where the platform has no such flag (Windows) the name is held to the
+# file opened instead.
+_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+
+_PART_TAIL = re.compile(r"[0-9a-f]{16}\.part")
+
+
+def _part_prefix(file):
+    return "." + cut_utf8(os.path.basename(file), 232) + "."
+
+
+# A platform with no inode number reports 0: that counts as the same file.
+def _same_file(a, b):
+    return 0 == a.st_ino or 0 == b.st_ino or (a.st_dev == b.st_dev and a.st_ino == b.st_ino)
+
+
+# Windows has no positioned write: there the offset is set before each write.
+def _write_at(fd, view, position):
+    if hasattr(os, "pwrite"):
+        return os.pwrite(fd, view, position)
+    os.lseek(fd, position, os.SEEK_SET)
+    return os.write(fd, view)
+
+
+def _read_at(fd, size, position):
+    if hasattr(os, "pread"):
+        return os.pread(fd, size, position)
+    os.lseek(fd, position, os.SEEK_SET)
+    return os.read(fd, size)
+
+
+# The partial a resume token names, opened and checked on the open handle.
+class _Kept:
+    def __init__(self, part, fd, info, hasher):
+        self.part = part
+        self.fd = fd
+        self.id = info
+        self.size = info.st_size
+        self.hash = hasher
+
+    def close(self):
+        if self.fd is not None:
+            fd, self.fd = self.fd, None
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+# The partial a resume token names, opened before any request and checked
+# on the open handle: this destination's own, never through a link, a
+# regular file with one name, of the process's user, holding exactly the
+# bytes the token binds. Everything after uses the handle.
+def _resume_part(ctx, file, token):
+    def refused(why):
+        return ctx.make_error("binary_resume_invalid", "The resume token does not fit this "
+                              "download: " + why + ".")
+    name = token.get("part")
+    prefix = _part_prefix(file)
+    # Stricter than the reference's pattern: the rest after this
+    # destination's prefix is the random tail and nothing else, so a
+    # partial of "k.bin" is never taken for a destination "k".
+    if not isinstance(name, str) or not name.startswith(prefix) or \
+            _PART_TAIL.fullmatch(name[len(prefix):]) is None:
+        raise refused("it names no partial file of this destination")
+    part = os.path.join(os.path.dirname(file), name)
+    try:
+        fd = os.open(part, os.O_RDWR | _NOFOLLOW | getattr(os, "O_BINARY", 0))
+    except (OSError, ValueError) as err:
+        raise refused("its partial file cannot be opened (" + error_name(err) + ")") from None
+    kept = _Kept(part, fd, os.fstat(fd), None)
+    try:
+        info = kept.id
+        uid = os.getuid() if hasattr(os, "getuid") else None
+        if not statmod.S_ISREG(info.st_mode) or 1 != info.st_nlink or \
+                (uid is not None and uid != info.st_uid):
+            raise refused("its partial file is not a file of this download alone")
+        try:
+            named = os.lstat(part)
+        except OSError:
+            named = None
+        if named is None or statmod.S_ISLNK(named.st_mode) or not _same_file(named, info):
+            raise refused("its partial file is not a file of this download alone")
+        if info.st_size != token.get("offset"):
+            raise refused("its partial file holds " + str(info.st_size) + " bytes, not " +
+                          str(token.get("offset")))
+        hasher = hashlib.sha256()
+        at = 0
+        while at < info.st_size:
+            chunk = _read_at(fd, min(CHUNK, info.st_size - at), at)
+            if not chunk:
+                break
+            hasher.update(chunk)
+            at += len(chunk)
+        if base64.b64encode(hasher.digest()).decode("ascii") != token.get("sha256"):
+            raise refused("its partial file does not hold the bytes it was kept with")
+        kept.hash = hasher
+        return kept
+    except BaseException:
+        kept.close()
+        raise
+
+
 # A temporary file beside the destination, owner-only and created afresh,
-# moved into place whole or removed. Where the platform has no file mode
-# (Windows) the mode is ignored and the exclusive creation still holds.
+# or a kept partial already opened, moved into place whole or removed, or
+# kept for a later resume. A running SHA-256 of what it holds binds a
+# token. Where the platform has no file mode (Windows) the mode is ignored
+# and the exclusive creation still holds.
 class _FileSink:
-    def __init__(self, ctx, file, overwrite):
+    def __init__(self, ctx, file, overwrite, kept=None):
         self._ctx = ctx
         self._file = file
         self._overwrite = overwrite
-        self._part = os.path.join(os.path.dirname(file), "." + cut_utf8(os.path.basename(file), 232) + "." +
-                                  secrets.token_hex(8) + ".part")
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
-        try:
-            self._fd = os.open(self._part, flags, 0o600)
-        except (OSError, ValueError) as err:
-            raise _failed(ctx, "binary_path_refused", "The partial file cannot be created", err) from err
+        self._kept = kept
+        if kept is not None:
+            self._part = kept.part
+            self._fd = kept.fd
+            self._id = kept.id
+            self._hash = kept.hash
+            self._position = kept.size
+        else:
+            self._part = os.path.join(os.path.dirname(file), _part_prefix(file) +
+                                      secrets.token_hex(8) + ".part")
+            flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+            try:
+                self._fd = os.open(self._part, flags, 0o600)
+            except (OSError, ValueError) as err:
+                raise _failed(ctx, "binary_path_refused", "The partial file cannot be created",
+                              err) from err
+            try:
+                self._id = os.fstat(self._fd)
+            except OSError as err:
+                self._close()
+                self._remove()
+                raise _failed(ctx, "binary_path_refused", "The partial file cannot be created",
+                              err) from err
+            self._hash = hashlib.sha256()
+            self._position = 0
+        self.part = os.path.basename(self._part)
+
+    def size(self):
+        return self._position
 
     def write(self, chunk):
         view = memoryview(chunk)
         try:
             while view:
-                written = os.write(self._fd, view)
+                written = _write_at(self._fd, view, self._position)
                 view = view[written:]
+                self._position += written
         except (OSError, ValueError) as err:
             raise _failed(self._ctx, "binary_path_refused", "The download cannot be written",
                           err) from err
+        self._hash.update(chunk)
+
+    def truncate(self):
+        os.ftruncate(self._fd, 0)
+        self._position = 0
+        self._hash = hashlib.sha256()
+
+    def sha256(self):
+        return base64.b64encode(self._hash.copy().digest()).decode("ascii")
+
+    # The partial's bytes so far, for a digest carried over from a token.
+    def read(self):
+        at = 0
+        while at < self._position:
+            chunk = _read_at(self._fd, min(CHUNK, self._position - at), at)
+            if not chunk:
+                return
+            at += len(chunk)
+            yield chunk
+
+    def keep(self):
+        try:
+            os.fsync(self._fd)
+        except (OSError, ValueError):
+            pass
+        self._close()
 
     def commit(self):
         try:
             os.fsync(self._fd)
         except (OSError, ValueError) as err:
-            self._close()
-            self._remove()
+            self.abort()
             raise _failed(self._ctx, "binary_path_refused", "The download cannot be written",
                           err) from err
         self._close()
@@ -139,9 +295,33 @@ class _FileSink:
             self._remove()
             raise
 
+    # Only the file this sink wrote is ever moved into place or removed.
+    def _ours(self, path):
+        try:
+            now = os.lstat(path)
+        except OSError:
+            return False
+        return statmod.S_ISREG(now.st_mode) and _same_file(now, self._id)
+
+    def _replaced(self):
+        return self._ctx.make_error("binary_path_refused" if self._kept is None else
+                                    "binary_resume_invalid",
+                                    "The partial file was replaced while it was written.")
+
+    def _place(self):
+        if not self._ours(self._part):
+            raise self._replaced()
+        self._move()
+        if not self._ours(self._file):
+            try:
+                os.unlink(self._file)
+            except OSError:
+                pass
+            raise self._replaced()
+
     # No clobber by default: a hard link fails where the destination exists.
     # Where links are not supported, the check and the rename stand in.
-    def _place(self):
+    def _move(self):
         if self._overwrite:
             try:
                 info = os.lstat(self._file)
@@ -163,7 +343,7 @@ class _FileSink:
                 raise _exists(self._ctx) from None
             os.rename(self._part, self._file)
             return
-        self._remove()
+        self._unlink()
 
     def abort(self):
         self._close()
@@ -172,9 +352,15 @@ class _FileSink:
     def _close(self):
         if self._fd is not None:
             fd, self._fd = self._fd, None
+            if self._kept is not None:
+                self._kept.fd = None
             os.close(fd)
 
     def _remove(self):
+        if self._ours(self._part):
+            self._unlink()
+
+    def _unlink(self):
         try:
             os.unlink(self._part)
         except OSError:
@@ -233,8 +419,11 @@ class _FsPlugin:
             raise ctx.make_error("binary_path_refused", "The file name does not stay inside the directory.")
         return file
 
-    def sink(self, ctx, file, overwrite):
-        return _FileSink(ctx, file, overwrite)
+    def resume_part(self, ctx, file, token):
+        return _resume_part(ctx, file, token)
+
+    def sink(self, ctx, file, overwrite, kept=None):
+        return _FileSink(ctx, file, overwrite, kept)
 
 
 binary_fs = _FsPlugin()

@@ -214,6 +214,15 @@ def _signalled(ctrl):
     return signal is not None and signal.is_set()
 
 
+# A resume's own transfer fields, out of reach of a caller's options.
+_RESUMING = object()
+
+
+# What the resume plugin's loop needs of this module.
+RESUME_ENV = {"body_chunks": _body_chunks, "cancel_body": _cancel_body,
+              "offered_digest": offered_digest, "header_value": header_value}
+
+
 # A transfer record: plain data, marked with the feature that made it.
 class _Transfer(dict):
     owner = None
@@ -267,6 +276,23 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
         info = (getattr(entity, "_binary_info", None) or {}).get(slot)
         return None if info is None else copy.deepcopy(info)
 
+    def token(self, entity, slot):
+        token = (getattr(entity, "_binary_tokens", None) or {}).get(slot)
+        return None if token is None else copy.deepcopy(token)
+
+    # The slot's last kept partial, a convenience: the call that kept it also
+    # has it on its error. It lives on its entity, as info does.
+    def _keep_token(self, entity, slot, token):
+        if getattr(entity, "_binary_tokens", None) is None:
+            entity._binary_tokens = {}
+        entity._binary_tokens[slot] = token
+
+    # A call forgets the slot's token only when it is that call's own partial.
+    def _drop_token(self, entity, slot, part):
+        slots = getattr(entity, "_binary_tokens", None)
+        if slots is not None and (slots.get(slot) or {}).get("part") == part:
+            del slots[slot]
+
     # A plain operation that moves bytes is held to the switches too; a
     # transfer of this feature's also gets its headers.
     def PreRequest(self, ctx):
@@ -293,6 +319,8 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
                 put("range", _range_header(transfer["range"]))
             if self._options.get("identity") is not False:
                 put("accept-encoding", "identity")
+            if transfer.get("ifRange") is not None:
+                put("if-range", transfer["ifRange"])
         elif transfer.get("reprDigest") is not None:
             put("repr-digest", transfer["reprDigest"])
 
@@ -336,13 +364,39 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
         plugin = self._plugin(call, "fs", "save()")
         self._allowed(call)
         overwrite = True is (opts or {}).get("overwrite")
+        resume = self._resume_from(call, opts)
         file = plugin.target(call["entity"]._entctx, path, overwrite)
-        self._read(call, opts, ctrl, lambda ctx, _t: plugin.sink(ctx, file, overwrite), "sink")
+        kept = None if resume is None else \
+            plugin.resume_part(call["entity"]._entctx, file, resume["token"])
+        try:
+            self._read(call, opts if resume is None else resume["opts"], ctrl,
+                       lambda ctx, _t: plugin.sink(ctx, file, overwrite, kept), "sink")
+        finally:
+            if kept is not None:
+                kept.close()
         return call["entity"]
+
+    # A save asked to continue a kept partial: its token checked against
+    # this call, and the request it makes, from the offset, only if unchanged.
+    def _resume_from(self, call, opts):
+        if (opts or {}).get("resume") is None:
+            return None
+        plugin = self._plugin(call, "resume", "save() with a resume token")
+        token = plugin.check(call["entity"]._entctx, opts["resume"], {
+            "entity": call["entity"].get_name(), "match": call["entity"].match_get(),
+            "slot": call["slot"]})
+        resumed = dict(opts, range={"start": token["offset"], "length": token["size"] - token["offset"]},
+                       acceptWhole=True)
+        resumed[_RESUMING] = {"ifRange": token["etag"], "resumeFrom": token}
+        return {"token": token, "opts": resumed}
 
     def save_into(self, call, directory, opts=None, ctrl=None):
         plugin = self._plugin(call, "fs", "save_into()")
         self._allowed(call)
+        if (opts or {}).get("resume") is not None:
+            raise call["entity"]._entctx.make_error(
+                "binary_resume_invalid", "save_into() takes no resume token: resume with save() and "
+                "the path the partial belongs to.")
         into = plugin.directory(call["entity"]._entctx, directory)
 
         def sink(ctx, transfer):
@@ -428,7 +482,9 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
                 _report(progress, {
                     "slot": transfer["slot"], "direction": transfer["direction"],
                     "count": transfer["count"], "total": transfer.get("total"),
-                    "attempt": transfer["attempt"], "restarted": 1 < transfer["attempt"],
+                    "attempt": transfer["attempt"],
+                    "restarted": 1 < transfer["attempt"] if transfer.get("restarted") is None else
+                    transfer["restarted"],
                 })
 
         transfer["tick"] = tick
@@ -449,7 +505,9 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
         transfer = self._transfer(call, opts, ctrl)
         if opts.get("range") is not None:
             transfer["range"] = dict(opts["range"])
+        transfer.update(opts.get(_RESUMING) or {})
         transfer["acceptWhole"] = True is opts.get("acceptWhole")
+        transfer["keepPartial"] = True is opts.get("keepPartial")
         if "defer" == mode:
             transfer["streamed"] = True
         transfer["receive"] = lambda ctx, response: self._receive(ctx, response, transfer, sink,
@@ -491,6 +549,12 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
         except BaseException:
             _cancel_body(response)
             raise
+
+        # A sink that can be kept is resumed through, where the plugin is.
+        resume = self._plugins.get("resume")
+        if resume is not None and callable(getattr(out, "keep", None)):
+            chunks.close()
+            return resume.receive(self, RESUME_ENV, ctx, response, transfer, expect, out)
         try:
             for chunk in chunks:
                 out.write(chunk)
@@ -538,6 +602,10 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
         if 206 == status:
             answered = content_range(header_value(headers, "content-range"))
             if not range_answered(rng, answered):
+                if transfer.get("resumeFrom") is not None:
+                    raise ctx.make_error("binary_resume_invalid", "The resume token does not fit this "
+                                         "download: the server answered a range other than the rest "
+                                         "of the file.")
                 raise ctx.make_error("binary_truncated",
                                      "The server answered part of a file where the whole was "
                                      "asked for." if rng is None else
@@ -572,7 +640,9 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
             raise ctx.make_error("binary_digest_mismatch", "The server's " + digest["algorithm"] +
                                  " digest is not a base64 value.")
         require = True is self._options.get("requireDigest")
-        if digest is None and require:
+        # A resume's partial answer: the plugin asks for a digest of the whole file.
+        resuming = 206 == status and transfer.get("resumeFrom") is not None
+        if digest is None and require and not resuming:
             raise ctx.make_error("binary_digest_required", "The server answered a coded file, "
                                  "whose digest cannot be verified, and this SDK requires one "
                                  "(option requireDigest)." if encoded else
@@ -593,6 +663,7 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
             numeric_option(self._options.get("maxBytes"), 1073741824) if length is None else None,
             "capName": "maxBuffer" if memory else "maxBytes",
             "digest": None if self._plugins.get("digest") is None else digest,
+            "coded": encoded,
         }
 
     # The body's chunks, counted and hashed as they pass; the last read

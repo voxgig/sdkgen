@@ -114,10 +114,12 @@ main: kit: feature: binary: {
       path: [
         'src/feature/binary/plugin/resume/'
         'feature/binary/plugin/resume/'
+        'pkg/feature/binary/plugin/resume/'
       ]
       def: ts: { binaryResume: 'src/feature/binary/plugin/resume/ResumePlugin.ts' }
       def: js: { binaryResume: 'src/feature/binary/plugin/resume/ResumePlugin.js' }
       def: rb: { ProjectNameBinaryResumePlugin: 'feature/binary/plugin/resume/resume_plugin.rb' }
+      def: py: { binary_resume: 'pkg/feature/binary/plugin/resume/resume_plugin.py' }
     }
 
     digest: {

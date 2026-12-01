@@ -74,6 +74,12 @@ class BinaryHandle:
         feature = self._feature()
         return None if feature is None else feature.info(self._entity, self._slot)
 
+    # The resume token of this slot's last download kept partial, if any.
+    def token(self):
+        self._known()
+        feature = self._feature()
+        return None if feature is None else feature.token(self._entity, self._slot)
+
     def _feature(self, what=None):
         feature = getattr(getattr(self._entity, "_client", None), "_binary", None)
         if feature is None and what is not None:
