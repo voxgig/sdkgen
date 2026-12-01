@@ -13,6 +13,7 @@ public final class NetsimFeature: BaseFeature {
   private var client: ProjectNameSDK?
   private var options: VMap?
   private var seed: Int64 = 0
+  private var faults: (Context, Value, VMap?) -> Value = { _, res, _ in res }
 
   // Activity tracking (mirrors the ts client._netsim record).
   public var calls = 0
@@ -34,6 +35,7 @@ public final class NetsimFeature: BaseFeature {
     if seed == 0 {
       seed = 1
     }
+    faults = bodyFaults(gp(options, "body").asMap, foptSleep(options))
 
     if !active {
       return
@@ -108,7 +110,8 @@ public final class NetsimFeature: BaseFeature {
     applied.entries["latency"] = .int(Int64(latency))
     track(ctx, applied)
     try sleepMs(ctx, fetchdef, latency)
-    return try inner(ctx, url, fetchdef)
+    let answered = try inner(ctx, url, fetchdef)
+    return faults(ctx, answered, fetchdef)
   }
 
   // PickLatency yields ms: a fixed number, or a uniform sample from {min,max}.

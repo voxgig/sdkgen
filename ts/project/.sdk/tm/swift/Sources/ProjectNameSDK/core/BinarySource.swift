@@ -295,4 +295,5 @@ public protocol BinaryTransfers: AnyObject {
   func saveInto(_ call: BinaryCall, _ dir: String, _ opts: VMap?, _ ctrl: VMap?) throws
   func put(_ call: BinaryCall, _ source: Any, _ opts: VMap?, _ ctrl: VMap?) throws
   func info(_ entity: AnyObject, _ slot: String) -> VMap?
+  func token(_ entity: AnyObject, _ slot: String) -> VMap?
 }

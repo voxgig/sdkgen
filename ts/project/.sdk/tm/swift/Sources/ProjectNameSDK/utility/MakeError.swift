@@ -36,6 +36,9 @@ func makeErrorUtil(_ ctx: Context, _ err: Error?) throws -> Value {
   if let inner = e as? ProjectNameError {
     sdkErr.timeout = inner.timeout
     sdkErr.cause = inner.cause
+    if let resume = inner.resume {
+      sdkErr.resume = cleanUtil(ctx, clone(.map(resume))).asMap
+    }
   }
 
   // The HTTP status at the top level, so a consumer can branch on

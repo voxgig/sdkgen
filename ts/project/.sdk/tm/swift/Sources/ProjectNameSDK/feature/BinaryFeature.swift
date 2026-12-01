@@ -19,9 +19,94 @@ public struct BinaryPlugin {
   public var inside: ((Context, String, String) throws -> String)? = nil
   public var fileSink: ((Context, String, Bool) throws -> Sink)? = nil
   public var hasher: ((String) -> Hasher)? = nil
+  // fs: the partial a resume token names, and a sink that can be kept.
+  var resumePart: ((Context, String, VMap) throws -> Kept)? = nil
+  var partSink: ((Context, String, Bool, Kept?) throws -> PartSink)? = nil
+  // resume: the token check, and the receive step of a save() that resumes.
+  var check: ((Context, Value, String, VMap, String) throws -> VMap)? = nil
+  var receive: ((ResumeEnv, Context, Response, VMap, Expect, PartSink) throws -> Void)? = nil
 
   public init(name: String) {
     self.name = name
+  }
+
+  // What a body must add up to: its declared length, else a bound named by
+  // the option that sets it; the digest to verify; whether it is coded.
+  struct Expect {
+    let length: Int64?
+    let cap: Int64?
+    let capName: String
+    let algorithm: String?
+    let value: String?
+    let coded: Bool
+  }
+
+  // A descriptor closed once, by whichever holder lets it go first.
+  final class Descriptor {
+    private let lock = NSLock()
+    private var fd: Int32?
+
+    init(_ fd: Int32) {
+      self.fd = fd
+    }
+
+    var current: Int32? {
+      lock.lock()
+      defer { lock.unlock() }
+      return fd
+    }
+
+    func release() {
+      lock.lock()
+      let held = fd
+      fd = nil
+      lock.unlock()
+      if let one = held {
+        _ = close(one)
+      }
+    }
+  }
+
+  // A kept partial, opened and checked before any request: its path, its
+  // descriptor, the file it is, its size and the hash of what it holds.
+  struct Kept {
+    let part: String
+    let descriptor: Descriptor
+    let device: UInt64
+    let inode: UInt64
+    let size: Int64
+    let hash: BinarySource.Sha256
+  }
+
+  // A sink whose partial file can be kept for a later resume.
+  struct PartSink {
+    let part: String
+    let size: () -> Int64
+    let write: (Data) throws -> Void
+    let truncate: () throws -> Void
+    // The partial's bytes so far.
+    let bytes: () -> () throws -> Data?
+    // Closed, the file left in place.
+    let keep: () -> Void
+    // The SHA-256 of what the partial holds, base64.
+    let sha256: () -> String
+    let commit: () throws -> Void
+    let abort: () -> Void
+  }
+
+  // What the resume plugin's loop needs of the feature for one call, as plain
+  // values, so the feature never names the plugin.
+  struct ResumeEnv {
+    let options: VMap
+    let digests: Bool
+    let hasher: (String) -> Hasher?
+    let expect: (Context, Response, VMap) throws -> Expect
+    let offeredDigest: (String) -> (algorithm: String, value: String, invalid: Bool)?
+    let bodyChunks: (Context, Response) -> () throws -> Data?
+    let entity: String
+    let match: VMap
+    let keepToken: (VMap) -> Void
+    let dropToken: (String) -> Void
   }
 }
 
@@ -29,15 +114,7 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
   private static let progressInterval = 0.1
   private static let digests = ["sha-512", "sha-256"]
 
-  // What a body must add up to: its declared length, else a bound named by the
-  // option that sets it, and the digest to verify.
-  private struct Expected {
-    let length: Int64?
-    let cap: Int64?
-    let capName: String
-    let algorithm: String?
-    let value: String?
-  }
+  private typealias Expected = BinaryPlugin.Expect
 
   // The mark a transfer record of this feature's carries, by identity: no
   // table of records outlives one, and an object's identifier, reused once
@@ -107,6 +184,32 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
     return clone(.map(info)).asMap
   }
 
+  public func token(_ entity: AnyObject, _ slot: String) -> VMap? {
+    lock.lock()
+    defer { lock.unlock() }
+    guard let token = (entity as? ProjectNameEntityBase)?.binaryTokens[slot] else {
+      return nil
+    }
+    return clone(.map(token)).asMap
+  }
+
+  // The slot's last kept partial, a convenience: the call that kept it also
+  // has it on its error.
+  private func keepToken(_ entity: ProjectNameEntityBase, _ slot: String, _ token: VMap) {
+    lock.lock()
+    defer { lock.unlock() }
+    entity.binaryTokens[slot] = token
+  }
+
+  // A call forgets the slot's token only when it is that call's own partial.
+  private func dropToken(_ entity: ProjectNameEntityBase, _ slot: String, _ part: String) {
+    lock.lock()
+    defer { lock.unlock() }
+    if entity.binaryTokens[slot]?.entries["part"]?.asString == part {
+      _ = entity.binaryTokens.removeValue(forKey: slot)
+    }
+  }
+
   // A plain operation that moves bytes is held to the switches too; a transfer
   // of this feature's also gets its headers.
   public override func preRequest(_ ctx: Context) {
@@ -133,6 +236,9 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
       }
       if fopt(options, "identity") != .bool(false) {
         setHeader("accept-encoding", "identity")
+      }
+      if let ifRange = transfer.entries["ifRange"]?.asString {
+        setHeader("if-range", ifRange)
       }
     } else if let repr = transfer.entries["reprDigest"]?.asString {
       setHeader("repr-digest", repr)
@@ -199,32 +305,62 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
     let plugin = try self.plugin(call, "fs", "save()")
     try allowed(call)
     let overwrite = opts?.entries["overwrite"] == .bool(true)
-    guard let target = plugin.target, let fileSink = plugin.fileSink else {
+    guard let target = plugin.target, let partSink = plugin.partSink, let resumePart = plugin.resumePart else {
       throw call.ctx.makeError("binary_feature_inactive", "save() needs the binary feature's fs plugin, " +
         "which this SDK does not have active.")
     }
+    let resume = try resumeFrom(call, opts)
     let file = try target(call.ctx, path, overwrite)
-    _ = try read(call, opts, ctrl, { ctx, _ in try fileSink(ctx, file, overwrite) }, "sink", Holder())
+    let kept = try resume.map { try resumePart(call.ctx, file, $0.token) }
+    defer { kept?.descriptor.release() }
+    _ = try read(call, resume?.opts ?? opts, ctrl, nil, "sink", Holder(),
+      { ctx, _ in try partSink(ctx, file, overwrite, kept) }, resume?.resuming)
+  }
+
+  // A save asked to continue a kept partial: its token checked against this
+  // call, and the request it makes, from the offset, only if unchanged.
+  private func resumeFrom(_ call: BinaryCall, _ opts: VMap?) throws -> (token: VMap, opts: VMap, resuming: VMap)? {
+    guard let given = opts?.entries["resume"], !isNil(given) else {
+      return nil
+    }
+    let plugin = try self.plugin(call, "resume", "save() with a resume token")
+    guard let check = plugin.check else {
+      throw call.ctx.makeError("binary_feature_inactive", "save() with a resume token needs the binary " +
+        "feature's resume plugin, which this SDK does not have active.")
+    }
+    let token = try check(call.ctx, given, call.entity.getName(), clone(.map(call.entity.match)).asMap ?? VMap(),
+      call.slot)
+    let offset = token.entries["offset"]?.asInt ?? 0
+    let size = token.entries["size"]?.asInt ?? 0
+    let asked = VMap(opts?.entries ?? [:])
+    asked.entries["range"] = .map(vm(("start", .int(offset)), ("length", .int(size - offset))))
+    asked.entries["acceptWhole"] = .bool(true)
+    let resuming = vm(("ifRange", token.entries["etag"] ?? .noval), ("resumeFrom", .map(token)))
+    return (token: token, opts: asked, resuming: resuming)
   }
 
   public func saveInto(_ call: BinaryCall, _ dir: String, _ opts: VMap?, _ ctrl: VMap?) throws {
     let plugin = try self.plugin(call, "fs", "saveInto()")
     try allowed(call)
+    if let given = opts?.entries["resume"], !isNil(given) {
+      throw call.ctx.makeError("binary_resume_invalid", "saveInto() takes no resume token: resume with " +
+        "save() and the path the partial belongs to.")
+    }
     let overwrite = opts?.entries["overwrite"] == .bool(true)
     guard let folder = plugin.folder, let inside = plugin.inside, let target = plugin.target,
-      let fileSink = plugin.fileSink
+      let fileSink = plugin.partSink
     else {
       throw call.ctx.makeError("binary_feature_inactive", "saveInto() needs the binary feature's fs " +
         "plugin, which this SDK does not have active.")
     }
     let into = try folder(call.ctx, dir)
     let given = BinaryFeature.safeName(opts?.entries["name"]?.asString)
-    _ = try read(call, opts, ctrl, { ctx, transfer in
+    let named: (Context, VMap) throws -> BinaryPlugin.PartSink = { ctx, transfer in
       // A name the server gives never replaces a file; overwrite is the caller's, for its own.
       if let served = transfer.entries["info"]?.asMap?.entries["name"]?.asString {
         do {
           let file = try target(ctx, try inside(ctx, into, served), false)
-          return try fileSink(ctx, file, false)
+          return try fileSink(ctx, file, false, nil)
         } catch let exists as ProjectNameError where "binary_exists" == exists.code {
           throw ctx.makeError("binary_exists", "The server named the file \"" + served + "\", and a " +
             "file of that name exists: a name the server gives never replaces a file.")
@@ -235,8 +371,9 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
           "saveInto() was given none in its name option.")
       }
       let file = try target(ctx, try inside(ctx, into, name), overwrite)
-      return try fileSink(ctx, file, overwrite)
-    }, "sink", Holder())
+      return try fileSink(ctx, file, overwrite, nil)
+    }
+    _ = try read(call, opts, ctrl, nil, "sink", Holder(), named)
   }
 
   public func put(_ call: BinaryCall, _ source: Any, _ opts: VMap?, _ ctrl: VMap?) throws {
@@ -339,13 +476,14 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
       if final || BinaryFeature.progressInterval <= now - last {
         last = now
         let attempt = transfer.entries["attempt"]?.asInt ?? 0
+        let restarted = transfer.entries["restarted"]?.asBool ?? (1 < attempt)
         progress(vm(
           ("slot", transfer.entries["slot"] ?? .noval),
           ("direction", transfer.entries["direction"] ?? .noval),
           ("count", transfer.entries["count"] ?? .int(0)),
           ("total", transfer.entries["total"] ?? .noval),
           ("attempt", .int(attempt)),
-          ("restarted", .bool(1 < attempt))))
+          ("restarted", .bool(restarted))))
       }
     }
     transfer.entries["tick"] = .nat(tick)
@@ -355,7 +493,8 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
 
   private func read(
     _ call: BinaryCall, _ opts: VMap?, _ ctrl: VMap?,
-    _ sink: ((Context, VMap) throws -> BinaryPlugin.Sink)?, _ mode: String, _ holder: Holder
+    _ sink: ((Context, VMap) throws -> BinaryPlugin.Sink)?, _ mode: String, _ holder: Holder,
+    _ part: ((Context, VMap) throws -> BinaryPlugin.PartSink)? = nil, _ resuming: VMap? = nil
   ) throws -> VMap {
     try allowed(call)
     let range = opts?.entries["range"] ?? .noval
@@ -368,6 +507,10 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
       transfer.entries["range"] = .map(VMap(asked.entries))
     }
     transfer.entries["acceptWhole"] = .bool(opts?.entries["acceptWhole"] == .bool(true))
+    transfer.entries["keepPartial"] = .bool(opts?.entries["keepPartial"] == .bool(true))
+    for (key, value) in resuming?.entries ?? [:] {
+      transfer.entries[key] = value
+    }
     // A stream is handed over when the headers arrive: no count is recorded for it.
     if mode == "defer" {
       transfer.entries["streamed"] = .bool(true)
@@ -376,7 +519,7 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
       guard let self = self, let transfer = transfer else {
         return
       }
-      try self.receive(ctx, response, transfer, sink, mode, holder)
+      try self.receive(call, ctx, response, transfer, sink, part, mode, holder)
     }
     transfer.entries["receive"] = .nat(receive)
     defer {
@@ -407,8 +550,9 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
   }
 
   private func receive(
-    _ ctx: Context, _ response: Response, _ transfer: VMap,
-    _ sink: ((Context, VMap) throws -> BinaryPlugin.Sink)?, _ mode: String, _ holder: Holder
+    _ call: BinaryCall, _ ctx: Context, _ response: Response, _ transfer: VMap,
+    _ sink: ((Context, VMap) throws -> BinaryPlugin.Sink)?,
+    _ part: ((Context, VMap) throws -> BinaryPlugin.PartSink)?, _ mode: String, _ holder: Holder
   ) throws {
     let expect: Expected
     do {
@@ -420,18 +564,33 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
 
     holder.op = ctx.op?.name ?? ""
     let chunks = verified(ctx, response, transfer, expect)
-    guard let make = sink, mode != "defer" else {
+    if mode == "defer" || (sink == nil && part == nil) {
       holder.chunks = chunks
       holder.release = { response.cancel?() }
       return
     }
 
     let out: BinaryPlugin.Sink
+    var partial: BinaryPlugin.PartSink? = nil
     do {
-      out = try make(ctx, transfer)
+      if let make = part {
+        let made = try make(ctx, transfer)
+        partial = made
+        out = (write: made.write, commit: made.commit, abort: made.abort)
+      } else if let make = sink {
+        out = try make(ctx, transfer)
+      } else {
+        throw ctx.makeError("binary_sink_required", "A download needs somewhere to go.")
+      }
     } catch {
       response.cancel?()
       throw error
+    }
+
+    // A sink that can be kept is resumed through, where the plugin is.
+    if let kept = partial, let resume = plugins["resume"]?.receive {
+      try resume(resumeEnv(call, transfer), ctx, response, transfer, expect, kept)
+      return
     }
 
     do {
@@ -444,6 +603,37 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
       response.cancel?()
       throw error
     }
+  }
+
+  // Built per call, so a transfer record never holds the entity.
+  private func resumeEnv(_ call: BinaryCall, _ transfer: VMap) -> BinaryPlugin.ResumeEnv {
+    let digests = plugins["digest"]?.hasher
+    let entity = call.entity
+    let slot = transfer.entries["slot"]?.asString ?? call.slot
+    return BinaryPlugin.ResumeEnv(
+      options: options,
+      digests: digests != nil,
+      hasher: { algorithm in digests?(algorithm) },
+      expect: { [weak self] ctx, response, transfer in
+        guard let self = self else {
+          throw ctx.makeError("binary_feature_inactive", "The binary feature is gone.")
+        }
+        return try self.expectOf(ctx, response, transfer, "sink")
+      },
+      offeredDigest: { header in BinaryFeature.offeredDigest(header) },
+      bodyChunks: { ctx, response in BinaryFeature.bodyChunks(ctx, response) },
+      entity: entity.getName(),
+      match: clone(.map(entity.match)).asMap ?? VMap(),
+      keepToken: { [weak self, weak entity] token in
+        if let entity = entity {
+          self?.keepToken(entity, slot, token)
+        }
+      },
+      dropToken: { [weak self, weak entity] part in
+        if let entity = entity {
+          self?.dropToken(entity, slot, part)
+        }
+      })
   }
 
   // The checks an answer must pass before a byte of it is taken, and what its
@@ -490,6 +680,10 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
     if 206 == status {
       let span = contentRange(Response.headerValue(headers, "content-range"))
       guard let got = span, rangeAnswered(range, span) else {
+        if transfer.entries["resumeFrom"]?.asMap != nil {
+          throw ctx.makeError("binary_resume_invalid", "The resume token does not fit this download: " +
+            "the server answered a range other than the rest of the file.")
+        }
         throw ctx.makeError("binary_truncated", range.map { asked in
           "The server answered a range other than the one asked for (" +
             BinaryFeature.rangeHeader(asked).replacingOccurrences(of: "bytes=", with: "") + ")."
@@ -527,7 +721,9 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
         " digest is not a base64 value.")
     }
     let requireDigest = fopt(options, "requireDigest") == .bool(true)
-    if digest == nil && requireDigest {
+    // A resume's partial answer: the plugin asks for a digest of the whole file.
+    let resuming = 206 == status && transfer.entries["resumeFrom"]?.asMap != nil
+    if digest == nil && requireDigest && !resuming {
       throw ctx.makeError("binary_digest_required", encoded ? "The server answered a coded file, " +
         "whose digest cannot be verified, and this SDK requires one (option requireDigest)." :
         "The server offered no SHA-256 or SHA-512 digest, and this SDK requires one " +
@@ -552,7 +748,8 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
       cap: memory ? max : (length == nil ? maxBytes : nil),
       capName: memory ? "maxBuffer" : "maxBytes",
       algorithm: hashing ? digest?.algorithm : nil,
-      value: hashing ? digest?.value : nil)
+      value: hashing ? digest?.value : nil,
+      coded: encoded)
   }
 
   // The body's chunks, counted and hashed as they pass; the last read fails

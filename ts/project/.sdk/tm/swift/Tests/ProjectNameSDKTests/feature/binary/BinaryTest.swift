@@ -191,6 +191,25 @@ final class BinaryTest: XCTestCase {
     var media: [String: String] = [:]
     var fault: String? = nil
     var fileName = "take.bin"
+    private var resume: Resume? = nil
+
+    // What the resume block's file does per request: each answer in turn
+    // sends `cuts` bytes of its body and closes; `retagAfter` requests in,
+    // the file is version 2.
+    struct Resume {
+      var cuts: [Int] = []
+      var version = 1
+      var weak = false
+      var norange = false
+      var lie = false
+      var retagAfter: Int? = nil
+    }
+
+    func plan(_ given: Resume) {
+      lock.lock()
+      resume = given
+      lock.unlock()
+    }
 
     init() {
       #if os(Linux)
@@ -225,6 +244,7 @@ final class BinaryTest: XCTestCase {
       arrivals = []
       fault = nil
       fileName = "take.bin"
+      resume = nil
       lock.unlock()
     }
 
@@ -315,6 +335,39 @@ final class BinaryTest: XCTestCase {
       sendAll(conn, Data(head.utf8) + body)
     }
 
+    // One version of the file, honouring a range unless If-Range names
+    // another version; a lie answers the range from the current version.
+    private func serveResume(_ conn: Int32, _ headers: [String: String], _ plan: Resume, _ cut: Int?,
+      _ media: String)
+    {
+      let body = BinaryTest.version(plan.version)
+      let tag = (plan.weak ? "W/" : "") + "\"r\(plan.version)\""
+      var out: [(String, String)] = [
+        ("content-type", media), ("etag", tag), ("accept-ranges", "bytes"),
+        ("repr-digest", BinaryTest.sha("sha-256", body)),
+      ]
+      var status = 200
+      var part = body
+      if let asked = headers["range"], asked.hasPrefix("bytes=") {
+        let spec = asked.dropFirst("bytes=".count).components(separatedBy: "-")
+        let start = 2 == spec.count ? Int(spec[0]) : nil
+        let end = 2 == spec.count ? (spec[1].isEmpty ? BinaryTest.size - 1 : Int(spec[1])) : nil
+        let ifRange = headers["if-range"]
+        let honour = !plan.norange && (ifRange == nil || ifRange == tag)
+        if let start = start, let end = end, start <= end, end < BinaryTest.size, honour || plan.lie {
+          part = body.subdata(in: start..<(end + 1))
+          status = 206
+          out.append(("content-range", "bytes \(start)-\(end)/\(BinaryTest.size)"))
+        }
+      }
+      guard let cut = cut else {
+        answer(conn, status, out, part)
+        return
+      }
+      out.append(("content-length", String(part.count)))
+      answer(conn, status, out, part.prefix(cut), false)
+    }
+
     private func handle(_ conn: Int32) {
       var got: [UInt8] = []
       var buf = [UInt8](repeating: 0, count: 65536)
@@ -341,12 +394,28 @@ final class BinaryTest: XCTestCase {
       let method = first.first ?? ""
       let target = 1 < first.count ? first[1] : ""
       let url = target.components(separatedBy: "?").first ?? target
+      // Everything a case planned for this request is read as it arrives,
+      // under the lock, before a byte of the answer is sent.
       lock.lock()
       arrivals.append(Arrived(method: method, url: url, headers: headers, body: sent))
       let fault = self.fault
       let name = self.fileName
       let media = self.media[url] ?? "application/octet-stream"
+      var resumed: (plan: Resume, cut: Int?)? = nil
+      if method == "GET", var plan = resume {
+        if let after = plan.retagAfter, after < arrivals.count {
+          plan.version = 2
+        }
+        let cut = plan.cuts.isEmpty ? nil : plan.cuts.removeFirst()
+        resume = plan
+        resumed = (plan: plan, cut: cut)
+      }
       lock.unlock()
+
+      if let resumed = resumed {
+        serveResume(conn, headers, resumed.plan, resumed.cut, media)
+        return
+      }
 
       if method != "GET" {
         let refused = (headers["if-match"].map { $0 != BinaryTest.etag } ?? false) ||
@@ -1341,6 +1410,283 @@ final class BinaryTest: XCTestCase {
     XCTAssertEqual(failures, [])
   }
 
+  // --- the resume block --------------------------------------------------------
+
+  // One version of the resume block's file: byte i is (i * 7 + v * 31) & 255.
+  static func version(_ v: Int) -> Data {
+    return Data((0..<size).map { UInt8(truncatingIfNeeded: $0 * 7 + v * 31) })
+  }
+
+  static func partials(_ dir: String) -> [String] {
+    return entries(dir).filter { $0.hasSuffix(".part") }
+  }
+
+  static func exists(_ path: String) -> Bool {
+    return FileManager.default.fileExists(atPath: path)
+  }
+
+  // What a progress callback was called with, from whichever thread.
+  final class Reports {
+    private let lock = NSLock()
+    private var seen: [VMap] = []
+
+    var report: (VMap) -> Void {
+      return { [self] p in
+        lock.lock()
+        seen.append(p)
+        lock.unlock()
+      }
+    }
+
+    var last: VMap? {
+      lock.lock()
+      defer { lock.unlock() }
+      return seen.last
+    }
+  }
+
+  static func resumeOpts(_ pairs: (String, Value)...) -> VMap {
+    return VMap(pairs)
+  }
+
+  // The store's answer for the slot, with the simulated network a case asks for.
+  static func resumeOffline(_ read: Slot, _ seed: Data, _ net: VMap) -> ProjectNameSDK {
+    let slotted = vm(("data", .nat(seed)), ("type", .string(media(read))))
+    let held = vm((read.name.isEmpty ? "$body" : read.name, .map(slotted)))
+    let binary = vm((read.entity, .map(vm(("p1", .map(held))))))
+    let entity = vm((read.entity, .map(vm(("p1", .map(params(read.point)))))))
+    let test = vm(("entity", .map(entity)), ("binary", .map(binary)), ("net", .map(net)))
+    let active = vm(("binary", .map(vm(("active", .bool(true))))))
+    return ProjectNameSDK.testSDK(test, vm(("feature", .map(active))))
+  }
+
+  // A download into a file that survives a broken body, against the listener's
+  // versioned file; and the same loop against the store's simulated faults.
+  static func resumeCases() -> [Case] {
+    guard let read = slots().read.first, has("fs") else {
+      return []
+    }
+    var out: [Case] = []
+    func add(_ name: String, _ run: @escaping (Server) throws -> Void) {
+      out.append(Case(name: name, run: run))
+    }
+    let v1 = version(1)
+    func ranges(_ net: Server) -> [String] {
+      return net.seen().map { $0.headers["range"] ?? "" }
+    }
+
+    if !has("resume") {
+      add("without the resume plugin a cut save fails once, and a token is refused") { net in
+        net.plan(Server.Resume(cuts: [1000]))
+        let h = try handleOf(client(net), read).h
+        let dir = tmpdir()
+        _ = refused { _ = try h.save(dir + "/r.bin", resumeOpts(("keepPartial", .bool(true))), nil) }
+        try check(net.seen().count == 1, "requests \(net.seen().count)")
+        try check(entries(dir).isEmpty, entries(dir).joined(separator: ","))
+        let err = refused {
+          _ = try h.save(dir + "/r.bin", resumeOpts(("resume", .map(vm(("binary$", .string("resume")))))), nil)
+        }
+        try check(code(err) == "binary_feature_inactive", seenIn(err))
+        try check(err?.message.contains("resume plugin") == true, seenIn(err))
+      }
+      return out
+    }
+
+    add("a cut body is asked again from where it stopped, If-Range on its validator") { net in
+      net.plan(Server.Resume(cuts: [1000]))
+      let h = try handleOf(client(net), read).h
+      let dir = tmpdir()
+      let reports = Reports()
+      _ = try h.save(dir + "/r.bin", nil, vm(("progress", .nat(reports.report))))
+      try check(BinaryTest.read(dir + "/r.bin") == v1, "the file is not version 1")
+      try check(ranges(net) == ["", "bytes=1000-69999"], ranges(net).joined(separator: ","))
+      try check(net.seen().last?.headers["if-range"] == "\"r1\"", "if-range")
+      let last = reports.last
+      try check(last?.entries["count"]?.asInt == Int64(size) && last?.entries["attempt"]?.asInt == 2 &&
+        last?.entries["restarted"] == .bool(false), jsonify(.map(last ?? VMap()), indent: 0))
+      try check(partials(dir).isEmpty, partials(dir).joined(separator: ","))
+    }
+
+    // The reference cuts at 500; Apple's loader holds an answer back until
+    // about 512 bytes of it arrive, so the first cut here is past that.
+    add("three cuts at different offsets still make one whole file") { net in
+      net.plan(Server.Resume(cuts: [600, 20000, 9000]))
+      let h = try handleOf(client(net), read).h
+      let dir = tmpdir()
+      _ = try h.save(dir + "/r.bin", nil, nil)
+      try check(BinaryTest.read(dir + "/r.bin") == v1, "the file is not version 1")
+      try check(ranges(net) == ["", "bytes=600-69999", "bytes=20600-69999", "bytes=29600-69999"],
+        ranges(net).joined(separator: ","))
+    }
+
+    add("a server that ignores the range restarts the file from zero, and says so") { net in
+      net.plan(Server.Resume(cuts: [4000], norange: true))
+      let h = try handleOf(client(net), read).h
+      let dir = tmpdir()
+      let reports = Reports()
+      _ = try h.save(dir + "/r.bin", nil, vm(("progress", .nat(reports.report))))
+      try check(BinaryTest.read(dir + "/r.bin") == v1, "the file is not version 1")
+      try check(reports.last?.entries["restarted"] == .bool(true), "restarted")
+    }
+
+    add("a file that changes between attempts is never joined: it restarts whole") { net in
+      net.plan(Server.Resume(cuts: [30000], retagAfter: 1))
+      let h = try handleOf(client(net), read).h
+      let dir = tmpdir()
+      _ = try h.save(dir + "/r.bin", nil, nil)
+      try check(BinaryTest.read(dir + "/r.bin") == version(2), "the file is not version 2")
+      try check(net.seen().count == 2 && net.seen()[1].headers["if-range"] == "\"r1\"", "if-range")
+    }
+
+    add("with restart: false a changed file fails binary_changed, and leaves nothing") { net in
+      net.plan(Server.Resume(cuts: [30000], retagAfter: 1))
+      let h = try handleOf(client(net, resumeOpts(("restart", .bool(false)))), read).h
+      let dir = tmpdir()
+      let err = refused { _ = try h.save(dir + "/r.bin", nil, nil) }
+      try check(code(err) == "binary_changed", seenIn(err))
+      try check(entries(dir).isEmpty, entries(dir).joined(separator: ","))
+    }
+
+    add("a server that answers a resume with another version is refused") { net in
+      net.plan(Server.Resume(cuts: [30000], lie: true, retagAfter: 1))
+      let h = try handleOf(client(net), read).h
+      let dir = tmpdir()
+      let err = refused { _ = try h.save(dir + "/r.bin", nil, nil) }
+      try check(code(err) == "binary_truncated", seenIn(err))
+      try check(entries(dir).isEmpty, entries(dir).joined(separator: ","))
+    }
+
+    add("a weak validator means no resume: one request, and the failure is final") { net in
+      net.plan(Server.Resume(cuts: [1000], weak: true))
+      let h = try handleOf(client(net), read).h
+      let dir = tmpdir()
+      _ = refused { _ = try h.save(dir + "/r.bin", resumeOpts(("keepPartial", .bool(true))), nil) }
+      try check(net.seen().count == 1, "requests \(net.seen().count)")
+      try check(entries(dir).isEmpty, entries(dir).joined(separator: ","))
+      try check(try h.token() == nil, "a token was kept")
+    }
+
+    // Cut past 512 bytes, as above.
+    add("the attempts option bounds the loop") { net in
+      net.plan(Server.Resume(cuts: [600, 600, 600, 600]))
+      let h = try handleOf(client(net, resumeOpts(("attempts", .int(3)))), read).h
+      let dir = tmpdir()
+      _ = refused { _ = try h.save(dir + "/r.bin", nil, nil) }
+      try check(net.seen().count == 3, "requests \(net.seen().count)")
+      try check(entries(dir).isEmpty, entries(dir).joined(separator: ","))
+    }
+
+    if has("digest") {
+      add("the digest is verified over the whole resumed file") { net in
+        net.plan(Server.Resume(cuts: [33333]))
+        let h = try handleOf(client(net), read).h
+        _ = try h.save(tmpdir() + "/r.bin", nil, nil)
+        let digest = try h.info()?.entries["digest"]?.asMap
+        try check(digest?.entries["algorithm"]?.asString == "sha-256" && digest?.entries["verified"] == .bool(true) &&
+          digest?.entries.count == 2, jsonify(.map(digest ?? VMap()), indent: 0))
+      }
+    }
+
+    add("a kept partial resumes in another client from its token") { net in
+      net.plan(Server.Resume(cuts: [5000]))
+      let dir = tmpdir()
+      let file = dir + "/r.bin"
+      let first = try handleOf(client(net, resumeOpts(("attempts", .int(1)))), read).h
+      _ = refused { _ = try first.save(file, resumeOpts(("keepPartial", .bool(true))), nil) }
+      guard let token = try first.token() else {
+        throw Failed(description: "no token")
+      }
+      try check(token.entries["offset"]?.asInt == 5000 && token.entries["size"]?.asInt == Int64(size) &&
+        token.entries["etag"]?.asString == "\"r1\"", jsonify(.map(token), indent: 0))
+      try check(!jsonify(.map(token), indent: 0).contains(dir), "the token names a path")
+      try check(partials(dir).count == 1, partials(dir).joined(separator: ","))
+
+      let other = try handleOf(client(net), read).h
+      for (key, value) in [("slot", Value.string("other")), ("offset", .int(4000)), ("etag", .string("W/\"r1\"")),
+        ("part", .string("../x.part"))]
+      {
+        let bad = VMap(token.entries)
+        bad.entries[key] = value
+        let err = refused { _ = try other.save(file, resumeOpts(("resume", .map(bad))), nil) }
+        try check(code(err) == "binary_resume_invalid", key + ": " + seenIn(err))
+      }
+      try check(net.seen().count == 1, "requests \(net.seen().count)")
+      _ = try other.save(file, resumeOpts(("resume", .map(token))), nil)
+      try check(BinaryTest.read(file) == v1, "the file is not version 1")
+      try check(net.seen().count == 2 && net.seen()[1].headers["range"] == "bytes=5000-69999" &&
+        net.seen()[1].headers["if-range"] == "\"r1\"", ranges(net).joined(separator: ","))
+      try check(partials(dir).isEmpty, partials(dir).joined(separator: ","))
+    }
+
+    if has("stream") {
+      add("stream() is not resumed: a cut stream fails once") { net in
+        net.plan(Server.Resume(cuts: [1000]))
+        let h = try handleOf(client(net), read).h
+        let reader = try h.stream(nil, nil)
+        _ = refused { _ = try reader.readAll() }
+        try check(net.seen().count == 1, "requests \(net.seen().count)")
+      }
+    }
+
+    // The same loop against the store and its simulated faults: no socket.
+    let seed = version(3)
+    add("offline: a cut in the store's answer is resumed to the whole file") { _ in
+      let sdk = resumeOffline(read, seed, vm(("body", .map(vm(("cut", .map(vm(("after", .int(12345)),
+        ("times", .int(2))))))))))
+      let h = try handleOf(sdk, read).h
+      let file = tmpdir() + "/r.bin"
+      _ = try h.save(file, nil, nil)
+      try check(BinaryTest.read(file) == seed, "the file is not the seed")
+      if has("digest") {
+        try check(try h.info()?.entries["digest"]?.asMap?.entries["verified"] == .bool(true), "unverified")
+      }
+    }
+
+    if has("digest") {
+      add("offline: a corrupt byte fails the digest, and nothing is kept") { _ in
+        let sdk = resumeOffline(read, seed, vm(("body", .map(vm(("corrupt", .map(vm(("at", .int(777))))))))))
+        let h = try handleOf(sdk, read).h
+        let dir = tmpdir()
+        let err = refused { _ = try h.save(dir + "/r.bin", resumeOpts(("keepPartial", .bool(true))), nil) }
+        try check(code(err) == "binary_digest_mismatch", seenIn(err))
+        try check(entries(dir).isEmpty, entries(dir).joined(separator: ","))
+      }
+    }
+
+    // A latency of 0 reaches an injected sleep too; only the stall is kept.
+    add("offline: a stall shorter than the idle limit is waited through") { _ in
+      final class Slept {
+        let lock = NSLock()
+        var all: [Int] = []
+      }
+      let slept = Slept()
+      let sleep: (Int) -> Void = { ms in
+        if 0 < ms {
+          slept.lock.lock()
+          slept.all.append(ms)
+          slept.lock.unlock()
+        }
+      }
+      let sdk = resumeOffline(read, seed, vm(("sleep", .nat(sleep)),
+        ("body", .map(vm(("stall", .map(vm(("after", .int(100)), ("ms", .int(5))))))))))
+      let h = try handleOf(sdk, read).h
+      let file = tmpdir() + "/r.bin"
+      _ = try h.save(file, nil, nil)
+      try check(BinaryTest.read(file) == seed, "the file is not the seed")
+      try check(slept.all == [5], "slept \(slept.all)")
+    }
+    return out
+  }
+
+  func testASaveResumesWhereItBroke() throws {
+    try BinaryTest.skipWithoutSlot()
+    let cases = BinaryTest.resumeCases()
+    let failures = BinaryTest.counted("resume", cases)
+    XCTAssertTrue(0 < cases.count || BinaryTest.slots().read.isEmpty || !BinaryTest.has("fs"),
+      "no resume case was built")
+    XCTAssertEqual(failures, [])
+  }
+
   // No case of the store's reaches a listener; this one stands in for it.
   static let idle = Server()
 
@@ -2301,6 +2647,343 @@ final class BinaryTest: XCTestCase {
         try check(2 == methods.count && methods[1] == "GET", methods.joined(separator: ","))
       }
     }
+    out.append(contentsOf: resumeHardening())
+    return out
+  }
+
+  // The resume loop's and the token's hardening cases, on a scripted fetch.
+  static let rsize = 20000
+  static let full = Data((0..<rsize).map { UInt8(truncatingIfNeeded: $0 * 11 + 17) })
+
+  // A body that gives its bytes and then fails, as a cut connection does.
+  static func broken(_ head: Data) -> () throws -> Data? {
+    var given = false
+    return {
+      if given {
+        throw Failed(description: "cut")
+      }
+      given = true
+      return head
+    }
+  }
+
+  // The whole file declared, cut after `at` bytes.
+  static func cutAt(_ read: Slot, _ at: Int, _ extra: [(String, String)] = []) -> Value {
+    return reply(200, typed(read, ("etag", "\"k1\""), ("content-length", String(rsize))) + extra, nil,
+      broken(full.prefix(at)))
+  }
+
+  // A 206 for the rest of the file from `first`, each header overridable, or
+  // left out when given as nil.
+  static func rest(_ read: Slot, _ first: Int, _ over: [(String, String?)] = [], _ body: Data? = nil) -> Value {
+    var headers: [(String, String)] = typed(read, ("etag", "\"k1\""),
+      ("content-range", "bytes \(first)-\(rsize - 1)/\(rsize)"), ("content-length", String(rsize - first)))
+    for (name, value) in over {
+      headers = headers.filter { $0.0 != name }
+      if let value = value {
+        headers.append((name, value))
+      }
+    }
+    return reply(206, headers, body ?? full.subdata(in: first..<rsize))
+  }
+
+  struct KeptPartial {
+    let dir: String
+    let file: String
+    let err: ProjectNameError?
+    let token: VMap
+    let part: String
+
+    var bytes: Data? { BinaryTest.read(part) }
+  }
+
+  // A save broken at `at` bytes that kept its partial.
+  static func keptPartial(_ read: Slot, _ at: Int = 5000) throws -> KeptPartial {
+    let dir = tmpdir()
+    let file = dir + "/k.bin"
+    let h = try handleOf(via(Scripted { _, _, _ in cutAt(read, at) }, vm(("attempts", .int(1)))), read).h
+    let err = refused { _ = try h.save(file, vm(("keepPartial", .bool(true))), nil) }
+    guard let token = try h.token() else {
+      throw Failed(description: "no token was kept: " + seenIn(err))
+    }
+    return KeptPartial(dir: dir, file: file, err: err, token: token,
+      part: dir + "/" + (token.entries["part"]?.asString ?? ""))
+  }
+
+  static func resumed(_ token: VMap) -> VMap {
+    return vm(("resume", .map(token)))
+  }
+
+  static func resumeHardening() -> [Case] {
+    guard let read = slots().read.first, has("fs"), has("resume") else {
+      return []
+    }
+    var out: [Case] = []
+    func add(_ name: String, _ run: @escaping (Server) throws -> Void) {
+      out.append(Case(name: name, run: run))
+    }
+
+    add("H24: a token resume takes a 206 only as its continuation; the partial is left as it was") { _ in
+      let k = try keptPartial(read)
+      try check(code(k.err) == "binary_truncated", seenIn(k.err))
+      let before = k.bytes
+      let others: [(String, Int, [(String, String?)])] = [
+        ("no etag", 5000, [("etag", nil)]),
+        ("a weak etag", 5000, [("etag", "W/\"k1\"")]),
+        ("another etag", 5000, [("etag", "\"k2\"")]),
+        ("another first byte", 4000, []),
+        ("another total", 5000, [("content-range", "bytes 5000-19999/30000")]),
+        ("no total", 5000, [("content-range", "bytes 5000-19999/*")]),
+      ]
+      for (name, first, over) in others {
+        let s = Scripted { _, _, _ in rest(read, first, over) }
+        let err = refused { _ = try handleOf(via(s), read).h.save(k.file, resumed(k.token), nil) }
+        try check(code(err) == "binary_resume_invalid", name + ": " + seenIn(err))
+        try check(k.bytes == before, name + ": the partial changed")
+        try check(!exists(k.file), name + ": the destination was written")
+      }
+      let whole = Scripted { _, _, _ in
+        reply(200, typed(read, ("etag", "\"k2\""), ("content-length", String(rsize))), full)
+      }
+      let changed = refused {
+        _ = try handleOf(via(whole, vm(("restart", .bool(false)))), read).h.save(k.file, resumed(k.token), nil)
+      }
+      try check(code(changed) == "binary_changed", seenIn(changed))
+      try check(k.bytes == before, "the partial changed")
+      let elsewhere = VMap(k.token.entries)
+      let match = VMap((k.token.entries["match"]?.asMap ?? VMap()).entries)
+      match.entries["other"] = .string("p2")
+      elsewhere.entries["match"] = .map(match)
+      let none = Scripted { _, _, _ in rest(read, 5000) }
+      let other = refused { _ = try handleOf(via(none), read).h.save(k.file, resumed(elsewhere), nil) }
+      try check(code(other) == "binary_resume_invalid", seenIn(other))
+      try check(none.calls == 0, "calls \(none.calls)")
+      let partDigest = Scripted { _, _, _ in
+        rest(read, 5000, [("content-digest", sha("sha-256", full.subdata(in: 5000..<rsize)))])
+      }
+      let h = try handleOf(via(partDigest), read).h
+      _ = try h.save(k.file, resumed(k.token), nil)
+      try check(BinaryTest.read(k.file) == full, "the file is not whole")
+      try check(try h.info()?.entries["digest"]?.asMap?.entries["verified"] != .bool(true),
+        "a digest of the part verified the file")
+      try check(partials(k.dir).isEmpty, partials(k.dir).joined(separator: ","))
+    }
+
+    add("H24: a continuation that sends more than it declared, or starts elsewhere, is final") { _ in
+      let k = try keptPartial(read)
+      let more = Scripted { _, _, _ in rest(read, 5000, [], full.subdata(in: 5000..<rsize) + Data(count: 100)) }
+      let err = refused { _ = try handleOf(via(more), read).h.save(k.file, resumed(k.token), nil) }
+      try check(code(err) == "binary_truncated", seenIn(err))
+      try check(more.calls == 1, "calls \(more.calls)")
+      try check(!exists(k.file), "the destination was written")
+      let dir = tmpdir()
+      let s = Scripted { _, _, n in 1 == n ? cutAt(read, 5000) : rest(read, 6000) }
+      let elsewhere = refused { _ = try handleOf(via(s), read).h.save(dir + "/g.bin", nil, nil) }
+      try check(code(elsewhere) == "binary_truncated", seenIn(elsewhere))
+      try check(s.calls == 2, "calls \(s.calls)")
+      try check(entries(dir).isEmpty, entries(dir).joined(separator: ","))
+    }
+
+    add("H40: a continuation is checked as the first answer is: its media type and its coding") { _ in
+      for (name, over) in [("another media type", ("content-type", "text/html")),
+        ("a coded answer", ("content-encoding", "gzip"))] as [(String, (String, String))]
+      {
+        let dir = tmpdir()
+        let file = dir + "/g.bin"
+        let s = Scripted { _, _, n in 1 == n ? cutAt(read, 5000) : rest(read, 5000, [(over.0, over.1)]) }
+        let err = refused {
+          _ = try handleOf(via(s), read).h.save(file, vm(("keepPartial", .bool(true))), nil)
+        }
+        try check(code(err) == "binary_type_unexpected", name + ": " + seenIn(err))
+        try check(s.calls == 2, name + ": calls \(s.calls)")
+        try check(!exists(file), name + ": the destination was written")
+        let kept = err?.resume?.entries["part"]?.asString ?? ""
+        try check(BinaryTest.read(dir + "/" + kept) == full.prefix(5000), name + ": the continuation was written")
+
+        let bare = tmpdir()
+        let t = Scripted { _, _, n in 1 == n ? cutAt(read, 5000) : rest(read, 5000, [(over.0, over.1)]) }
+        let plain = refused { _ = try handleOf(via(t), read).h.save(bare + "/g.bin", nil, nil) }
+        try check(code(plain) == "binary_type_unexpected", name + ": " + seenIn(plain))
+        try check(entries(bare).isEmpty, name + ": " + entries(bare).joined(separator: ","))
+
+        let k = try keptPartial(read)
+        let before = k.bytes
+        let u = Scripted { _, _, _ in rest(read, 5000, [(over.0, over.1)]) }
+        let token = refused { _ = try handleOf(via(u), read).h.save(k.file, resumed(k.token), nil) }
+        try check(code(token) == "binary_type_unexpected", name + ": " + seenIn(token))
+        try check(k.bytes == before, name + ": the partial changed")
+        try check(!exists(k.file), name + ": the destination was written")
+      }
+    }
+
+    if has("digest") {
+      add("H41: a digest on a resumed download is verified, or it does not count") { _ in
+        let part: (String) -> String = { alg in sha(alg, full.subdata(in: 5000..<rsize)) }
+        let wrong = sha("sha-256", Data("another file".utf8))
+        func resumedWith(_ over: [(String, String?)], _ opts: VMap? = nil) throws
+          -> (k: KeptPartial, h: CodecEntities.AnyHandle, err: ProjectNameError?, before: Data?)
+        {
+          let k = try keptPartial(read)
+          let before = k.bytes
+          let h = try handleOf(via(Scripted { _, _, _ in rest(read, 5000, over) }, opts), read).h
+          let err = refused { _ = try h.save(k.file, resumed(k.token), nil) }
+          return (k: k, h: h, err: err, before: before)
+        }
+        let required = vm(("requireDigest", .bool(true)))
+
+        var r = try resumedWith([("content-digest", wrong)])
+        try check(code(r.err) == "binary_digest_mismatch", "a wrong digest of the part passed: " + seenIn(r.err))
+        try check(!exists(r.k.file), "the destination was written")
+
+        r = try resumedWith([("content-digest", part("sha-256"))], required)
+        try check(code(r.err) == "binary_digest_required", "a digest of the part stood for the file: " + seenIn(r.err))
+        try check(!exists(r.k.file), "the destination was written")
+        try check(r.k.bytes == r.before, "the partial changed")
+
+        r = try resumedWith([("content-digest", part("sha-256"))])
+        try check(r.err == nil, seenIn(r.err))
+        try check(try r.h.info()?.entries["digest"]?.asMap?.entries["verified"] != .bool(true),
+          "a digest of the part verified the file")
+
+        for alg in ["sha-256", "sha-512"] {
+          r = try resumedWith([("repr-digest", sha(alg, full))], required)
+          try check(r.err == nil, alg + ": " + seenIn(r.err))
+          try check(BinaryTest.read(r.k.file) == full, alg + ": the file is not whole")
+          let digest = try r.h.info()?.entries["digest"]?.asMap
+          try check(digest?.entries["algorithm"]?.asString == alg && digest?.entries["verified"] == .bool(true) &&
+            digest?.entries.count == 2, alg + ": " + jsonify(.map(digest ?? VMap()), indent: 0))
+        }
+
+        r = try resumedWith([("repr-digest", wrong)])
+        try check(code(r.err) == "binary_digest_mismatch", seenIn(r.err))
+        try check(!exists(r.k.file), "the destination was written")
+
+        let dir = tmpdir()
+        let s = Scripted { _, _, n in 1 == n ? cutAt(read, 5000) : rest(read, 5000, [("content-digest", wrong)]) }
+        let err = refused { _ = try handleOf(via(s), read).h.save(dir + "/g.bin", nil, nil) }
+        try check(code(err) == "binary_digest_mismatch", "a continuation's wrong digest passed: " + seenIn(err))
+        try check(entries(dir).isEmpty, entries(dir).joined(separator: ","))
+        let t = Scripted { _, _, n in
+          1 == n ? cutAt(read, 5000, [("repr-digest", sha("sha-256", full))]) :
+            rest(read, 5000, [("content-digest", part("sha-256"))])
+        }
+        let h = try handleOf(via(t), read).h
+        _ = try h.save(dir + "/g.bin", nil, nil)
+        try check(BinaryTest.read(dir + "/g.bin") == full, "the file is not whole")
+        try check(try h.info()?.entries["digest"]?.asMap?.entries["verified"] == .bool(true), "unverified")
+      }
+    }
+
+    add("H25: a kept partial that is a link, has another name, or other content is refused") { _ in
+      let k = try keptPartial(read)
+      try check(k.token.entries["sha256"]?.asString != nil, "the token binds no content")
+      guard let before = k.bytes else {
+        throw Failed(description: "no partial")
+      }
+      let fm = FileManager.default
+      let victim = tmpdir() + "/victim.bin"
+      func resume(_ file: String, _ token: VMap) throws -> String {
+        let s = Scripted { _, _, _ in rest(read, 5000) }
+        let err = refused { _ = try handleOf(via(s), read).h.save(file, resumed(token), nil) }
+        try check(s.calls == 0, "calls \(s.calls)")
+        return code(err)
+      }
+
+      try before.write(to: URL(fileURLWithPath: victim))
+      try fm.moveItem(atPath: k.part, toPath: k.part + ".away")
+      if (try? fm.createSymbolicLink(atPath: k.part, withDestinationPath: victim)) != nil {
+        try check(try resume(k.file, k.token) == "binary_resume_invalid", "a link")
+        try check(BinaryTest.read(victim) == before, "the victim changed")
+        try fm.removeItem(atPath: k.part)
+      } else {
+        print("binary: hardening: no symbolic link here, the link half of H25 skipped")
+      }
+      try fm.moveItem(atPath: k.part + ".away", toPath: k.part)
+
+      if (try? fm.linkItem(atPath: k.part, toPath: victim + ".hard")) != nil {
+        try check(try resume(k.file, k.token) == "binary_resume_invalid", "a second link")
+        try fm.removeItem(atPath: victim + ".hard")
+      } else {
+        print("binary: hardening: no hard link here, the second-link half of H25 skipped")
+      }
+
+      var other = [UInt8](before)
+      other[100] ^= 0xff
+      try Data(other).write(to: URL(fileURLWithPath: k.part))
+      try check(try resume(k.file, k.token) == "binary_resume_invalid", "other content")
+      try check(k.bytes == Data(other), "the partial changed")
+      try before.write(to: URL(fileURLWithPath: k.part))
+
+      try check(try resume(k.dir + "/z.bin", k.token) == "binary_resume_invalid", "another destination")
+      try check(try resume(k.dir + "/k", k.token) == "binary_resume_invalid", "a destination it prefixes")
+      let unbound = VMap(k.token.entries)
+      _ = unbound.entries.removeValue(forKey: "sha256")
+      try check(try resume(k.file, unbound) == "binary_resume_invalid", "no hash")
+      try check(k.bytes == before, "the partial changed")
+      try check(!exists(k.file), "the destination was written")
+    }
+
+    add("H25: a partial swapped for a link while it is written is never moved into place") { _ in
+      let k = try keptPartial(read)
+      let victim = tmpdir() + "/victim.bin"
+      try Data("VICTIM".utf8).write(to: URL(fileURLWithPath: victim))
+      final class Swap {
+        var done = false
+        var linked = false
+      }
+      let swap = Swap()
+      let part = k.part
+      let progress: (VMap) -> Void = { _ in
+        if swap.done {
+          return
+        }
+        swap.done = true
+        let fm = FileManager.default
+        if (try? fm.moveItem(atPath: part, toPath: part + ".away")) != nil,
+          (try? fm.createSymbolicLink(atPath: part, withDestinationPath: victim)) != nil
+        {
+          swap.linked = true
+        }
+      }
+      let s = Scripted { _, _, _ in rest(read, 5000) }
+      let err = refused {
+        _ = try handleOf(via(s), read).h.save(k.file, resumed(k.token), vm(("progress", .nat(progress))))
+      }
+      try check(swap.done, "no progress was reported")
+      if !swap.linked {
+        print("binary: hardening: no symbolic link here, the swap half of H25 skipped")
+        return
+      }
+      try check(code(err) == "binary_resume_invalid", seenIn(err))
+      try check(BinaryTest.read(victim) == Data("VICTIM".utf8), "the victim changed")
+      try check(!exists(k.file), "the destination was written")
+    }
+
+    add("H26: a failed save's token is on its error, and a later save of the slot keeps it") { _ in
+      let dir = tmpdir()
+      let s = Scripted { _, def, n in
+        if 1 == n {
+          return cutAt(read, 7000)
+        }
+        let ranged = (gp(def, "headers").asMap?.entries.keys ?? []).contains { $0.lowercased() == "range" }
+        return ranged ? rest(read, 7000) :
+          reply(200, typed(read, ("etag", "\"k1\""), ("content-length", String(rsize))), full)
+      }
+      let h = try handleOf(via(s, vm(("attempts", .int(1)))), read).h
+      let err = refused { _ = try h.save(dir + "/a.bin", vm(("keepPartial", .bool(true))), nil) }
+      guard let token = err?.resume else {
+        throw Failed(description: "no token on the error: " + seenIn(err))
+      }
+      try check(token.entries["offset"]?.asInt == 7000, jsonify(.map(token), indent: 0))
+      try check(!seenIn(err).contains(dir), "the error names a path")
+      try check(stringify(.map(try h.token() ?? VMap())) == stringify(.map(token)), "the slot's token")
+      _ = try h.save(dir + "/b.bin", nil, nil)
+      try check(stringify(.map(try h.token() ?? VMap())) == stringify(.map(token)), "a later save dropped it")
+      _ = try h.save(dir + "/a.bin", resumed(token), nil)
+      try check(BinaryTest.read(dir + "/a.bin") == full, "the file is not whole")
+      try check(try h.token() == nil, "the token outlived its partial")
+      try check(entries(dir) == ["a.bin", "b.bin"], entries(dir).joined(separator: ","))
+    }
     return out
   }
 
@@ -2406,13 +3089,50 @@ final class BinaryTest: XCTestCase {
     return true
   }
 
-  // Declares the whole file, sends part of it, and closes.
-  static func early(_ media: String) -> Plain {
-    return Plain { _, conn in
-      let head = "HTTP/1.1 200 OK\r\ncontent-type: \(media)\r\ncontent-length: \(BinaryTest.big)\r\n" +
+  // The ranges each request asked from, "" for none.
+  final class Asked {
+    private let lock = NSLock()
+    private var seen: [String] = []
+
+    func add(_ range: String) {
+      lock.lock()
+      seen.append(range)
+      lock.unlock()
+    }
+
+    var all: [String] {
+      lock.lock()
+      defer { lock.unlock() }
+      return seen
+    }
+  }
+
+  // Declares the whole file, sends part of it, and closes; a range is
+  // answered whole from where it starts.
+  static func early(_ media: String, _ asked: Asked? = nil) -> Plain {
+    return Plain { head, conn in
+      var start: Int? = nil
+      for line in head.components(separatedBy: "\r\n") {
+        let lower = line.lowercased()
+        if lower.hasPrefix("range:") {
+          let spec = lower.dropFirst("range:".count).trimmingCharacters(in: .whitespaces)
+          if spec.hasPrefix("bytes=") {
+            start = Int(spec.dropFirst("bytes=".count).components(separatedBy: "-").first ?? "")
+          }
+        }
+      }
+      asked?.add(start.map { String($0) } ?? "")
+      let from = Swift.min(start ?? 0, BinaryTest.big)
+      var lines = (start == nil ? "HTTP/1.1 200 OK" : "HTTP/1.1 206 Partial Content") +
+        "\r\ncontent-type: \(media)\r\ncontent-length: \(BinaryTest.big - from)\r\n" +
         "etag: \"e1\"\r\naccept-ranges: bytes\r\nrepr-digest: " + BinaryTest.sha("sha-256", BinaryTest.whole) +
-        "\r\nconnection: close\r\n\r\n"
-      sendAll(conn, Data(head.utf8) + BinaryTest.whole.prefix(BinaryTest.cut))
+        "\r\nconnection: close\r\n"
+      if start != nil {
+        lines += "content-range: bytes \(from)-\(BinaryTest.big - 1)/\(BinaryTest.big)\r\n"
+      }
+      lines += "\r\n"
+      sendAll(conn, Data(lines.utf8) + (start == nil ? BinaryTest.whole.prefix(BinaryTest.cut) :
+        BinaryTest.whole.subdata(in: from..<BinaryTest.big)))
     }
   }
 
@@ -2460,10 +3180,112 @@ final class BinaryTest: XCTestCase {
           let listener = early(media(read))
           defer { listener.stop() }
           let dir = tmpdir()
-          let err = refused { _ = try handleOf(at(listener.base), read).h.save(dir + "/early.bin", nil, nil) }
+          let once = at(listener.base, vm(("attempts", .int(1))))
+          let err = refused { _ = try handleOf(once, read).h.save(dir + "/early.bin", nil, nil) }
           try check(code(err) == "binary_truncated", seenIn(err))
           try check(entries(dir).isEmpty, entries(dir).joined(separator: ","))
         }
+      }
+
+      if has("fs") && has("resume") {
+        add("H23: a body closed early is asked again from where it stopped, and completes") { _ in
+          let asked = Asked()
+          let listener = early(media(read), asked)
+          defer { listener.stop() }
+          let file = tmpdir() + "/resumed.bin"
+          _ = try handleOf(at(listener.base), read).h.save(file, nil, nil)
+          let ranges = asked.all
+          try check(2 == ranges.count && ranges[0] == "", ranges.joined(separator: ","))
+          try check(0 < (Int(ranges[1]) ?? 0) && (Int(ranges[1]) ?? 0) <= cut, ranges.joined(separator: ","))
+          try check(sha("sha-256", BinaryTest.read(file) ?? Data()) == sha("sha-256", whole), "the file is not whole")
+        }
+      }
+
+      if featured("netsim") {
+        add("H38: a simulated body fault touches a transfer and nothing else") { _ in
+          let s = Scripted { url, _, _ in
+            if url.hasSuffix("/h38") {
+              let text = "{\"id\":\"p1\"}"
+              guard let json = jsonReply(200, text).asMap else {
+                return .noval
+              }
+              var pending: Data? = Data(text.utf8)
+              let reader: () throws -> Data? = {
+                let chunk = pending
+                pending = nil
+                return chunk
+              }
+              json.entries["stream"] = .nat(reader)
+              return .map(json)
+            }
+            return reply(200, typed(read), file)
+          }
+          let faults = vm(("cut", .map(vm(("after", .int(10))))), ("corrupt", .map(vm(("at", .int(2))))))
+          let sdk = via(s, nil, vm(("feature", .map(vm(("netsim", .map(vm(("active", .bool(true)),
+            ("body", .map(faults))))))))))
+          let res = sdk.direct(vm(("path", .string("h38"))))
+          try check(gp(res, "ok") == .bool(true), stringify(.map(res)))
+          let h = try handleOf(sdk, read).h
+          let err = refused { _ = try h.bytes(nil, nil) }
+          try check(code(err) == "binary_truncated", seenIn(err))
+          try check(try h.bytes(nil, nil) == file, "the next read is not whole")
+        }
+      }
+
+      add("faults: a cut, a corrupt byte and a stall fall on their bytes, and spend their times") { _ in
+        let ctx = ProjectNameSDK(vm(("base", .string("http://api.test")))).getRootCtx()
+        let carried = vm(("transfer", .map(VMap())))
+        let two: () -> Value = {
+          var chunks = [Data("abcde".utf8), Data("fghij".utf8)]
+          let reader: () throws -> Data? = {
+            chunks.isEmpty ? nil : chunks.removeFirst()
+          }
+          return reply(200, [("content-type", "application/octet-stream")], nil, reader)
+        }
+        func drained(_ answer: Value) -> (Data, String?) {
+          var got = Data()
+          guard let reader = gp(answer, "stream").asNative as? () throws -> Data? else {
+            return (got, "no body")
+          }
+          do {
+            while let chunk = try reader() {
+              got.append(chunk)
+            }
+          } catch {
+            return (got, code(error as? ProjectNameError))
+          }
+          return (got, nil)
+        }
+        let whole = Data("abcdefghij".utf8)
+
+        let cutting = bodyFaults(vm(("cut", .map(vm(("after", .int(4)), ("times", .int(1)))))), { _ in })
+        let first = drained(cutting(ctx, two(), carried))
+        try check(first.0 == Data("abcd".utf8) && first.1 == "netsim_cut", "cut: \(first)")
+        try check(drained(cutting(ctx, two(), carried)).0 == whole, "cut: the next answer")
+
+        let flipping = bodyFaults(vm(("corrupt", .map(vm(("at", .int(6)), ("times", .int(2)))))), { _ in })
+        var flipped = [UInt8](whole)
+        flipped[6] ^= 0xff
+        for _ in 0..<2 {
+          try check(drained(flipping(ctx, two(), carried)).0 == Data(flipped), "corrupt")
+        }
+        try check(drained(flipping(ctx, two(), carried)).0 == whole, "corrupt: the third answer")
+
+        let slept = Asked()
+        let stalling = bodyFaults(vm(("stall", .map(vm(("after", .int(3)), ("ms", .int(250)))))),
+          { ms in slept.add(String(ms)) })
+        try check(drained(stalling(ctx, two(), carried)).0 == whole, "stall")
+        try check(slept.all == ["250"], "slept " + slept.all.joined(separator: ","))
+
+        let untouched = bodyFaults(vm(("cut", .map(vm(("after", .int(1)), ("times", .int(-1)))))), { _ in })
+        let missing = reply(404, [("content-type", "text/plain")], Data("missing".utf8))
+        try check(untouched(ctx, missing, carried) == missing, "a 404 was touched")
+        let empty = reply(200, [("content-type", "application/octet-stream")])
+        try check(untouched(ctx, empty, carried) == empty, "a 200 without a body was touched")
+        let plain = two()
+        try check(untouched(ctx, plain, vm(("method", .string("GET")))) == plain, "an answer of no transfer was touched")
+        try check(drained(untouched(ctx, two(), carried)).1 == "netsim_cut", "times -1 is not 1")
+        try check(drained(untouched(ctx, two(), carried)).1 == nil, "times -1 is more than 1")
       }
 
       add("H28: a suffix range is answered whole, or refused") { _ in

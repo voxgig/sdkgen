@@ -19,7 +19,14 @@ extension BinaryPlugin {
       try fsInside(ctx, dir, name)
     }
     plugin.fileSink = { ctx, file, overwrite in
-      try fsSink(ctx, file, overwrite)
+      let out = try fsPartSink(ctx, file, overwrite, nil)
+      return (write: out.write, commit: out.commit, abort: out.abort)
+    }
+    plugin.partSink = { ctx, file, overwrite, kept in
+      try fsPartSink(ctx, file, overwrite, kept)
+    }
+    plugin.resumePart = { ctx, file, token in
+      try fsResumePart(ctx, file, token)
     }
     return plugin
   }()
@@ -142,32 +149,141 @@ extension BinaryPlugin {
     return file
   }
 
-  // A temporary file beside the destination, owner-only and created afresh,
-  // moved into place whole or removed.
-  static func fsSink(_ ctx: Context, _ file: String, _ overwrite: Bool) throws -> Sink {
-    var generator = SystemRandomNumberGenerator()
-    let tag = (0..<8).map { _ -> String in
-      let hex = String(UInt8.random(in: 0...255, using: &generator), radix: 16)
-      return hex.count == 1 ? "0" + hex : hex
-    }.joined()
-    let url = URL(fileURLWithPath: file)
-    let part = url.deletingLastPathComponent().appendingPathComponent(
-      "." + cutUtf8(url.lastPathComponent, 232) + "." + tag + ".part").path
+  // The start of every partial of a destination.
+  static func partPrefix(_ file: String) -> String {
+    return "." + cutUtf8(URL(fileURLWithPath: file).lastPathComponent, 232) + "."
+  }
 
-    let fd = open(part, O_WRONLY | O_CREAT | O_EXCL, 0o600)
+  // Sixteen lowercase hex digits and `.part`, after the prefix.
+  static func partTail(_ tail: [UInt8]) -> Bool {
+    let suffix = Array(".part".utf8)
+    guard tail.count == 16 + suffix.count, Array(tail[16...]) == suffix else {
+      return false
+    }
+    return tail[0..<16].allSatisfy { (0x30 <= $0 && $0 <= 0x39) || (0x61 <= $0 && $0 <= 0x66) }
+  }
+
+  // No inode on either side (a platform with none) counts as the same file.
+  static func sameFile(_ device: UInt64, _ inode: UInt64, _ otherDevice: UInt64, _ otherInode: UInt64) -> Bool {
+    return 0 == inode || 0 == otherInode || (device == otherDevice && inode == otherInode)
+  }
+
+  // The partial a resume token names, opened before any request and checked
+  // on the open descriptor: this destination's own, never through a link, a
+  // regular file with one name, of the process's user, holding exactly the
+  // bytes the token binds. Everything after uses the descriptor.
+  static func fsResumePart(_ ctx: Context, _ file: String, _ token: VMap) throws -> Kept {
+    func refused(_ why: String) -> ProjectNameError {
+      return ctx.makeError("binary_resume_invalid", "The resume token does not fit this download: " + why + ".")
+    }
+    let prefix = Array(partPrefix(file).utf8)
+    guard let name = token.entries["part"]?.asString, Array(name.utf8).starts(with: prefix),
+      partTail(Array(Array(name.utf8)[prefix.count...]))
+    else {
+      throw refused("it names no partial file of this destination")
+    }
+    let part = URL(fileURLWithPath: file).deletingLastPathComponent().appendingPathComponent(name).path
+    let offset = token.entries["offset"]?.asInt ?? -1
+    let fd = open(part, O_RDWR | O_NOFOLLOW, 0)
     if fd < 0 {
-      throw failed(ctx, "binary_path_refused", "The partial file cannot be created", errno)
+      let number = errno
+      throw refused("its partial file cannot be opened (" + errnoName(number) + ")")
     }
-    var held: Int32? = fd
-
-    func closeOnce() {
-      if let open = held {
-        held = nil
-        _ = close(open)
+    let held = Descriptor(fd)
+    do {
+      var info = stat()
+      if 0 != fstat(fd, &info) || modeKind(info.st_mode) != regularKind || 1 != Int(info.st_nlink) ||
+        UInt64(truncatingIfNeeded: info.st_uid) != UInt64(truncatingIfNeeded: getuid())
+      {
+        throw refused("its partial file is not a file of this download alone")
       }
+      let device = UInt64(truncatingIfNeeded: info.st_dev)
+      let inode = UInt64(truncatingIfNeeded: info.st_ino)
+      // Where the open cannot refuse a link, the name is held to the file
+      // that was opened.
+      var named = stat()
+      if 0 != lstat(part, &named) || modeKind(named.st_mode) != regularKind ||
+        !sameFile(UInt64(truncatingIfNeeded: named.st_dev), UInt64(truncatingIfNeeded: named.st_ino), device, inode)
+      {
+        throw refused("its partial file is not a file of this download alone")
+      }
+      let size = Int64(info.st_size)
+      if size != offset {
+        throw refused("its partial file holds \(size) bytes, not \(offset)")
+      }
+      let hash = BinarySource.Sha256()
+      var at: Int64 = 0
+      while at < size {
+        var buf = [UInt8](repeating: 0, count: Int(min(Int64(65536), size - at)))
+        let got = buf.withUnsafeMutableBytes { pread(fd, $0.baseAddress, $0.count, off_t(at)) }
+        if got <= 0 {
+          break
+        }
+        hash.update(Data(buf[0..<got]))
+        at += Int64(got)
+      }
+      if hash.copy().finish() != token.entries["sha256"]?.asString {
+        throw refused("its partial file does not hold the bytes it was kept with")
+      }
+      return Kept(part: part, descriptor: held, device: device, inode: inode, size: size, hash: hash)
+    } catch {
+      held.release()
+      throw error
+    }
+  }
+
+  // A temporary file beside the destination, owner-only and created afresh,
+  // or a kept partial already opened; moved into place whole, removed, or
+  // kept for a later resume. A running SHA-256 of what it holds binds a token.
+  static func fsPartSink(_ ctx: Context, _ file: String, _ overwrite: Bool, _ kept: Kept?) throws -> PartSink {
+    let part: String
+    let held: Descriptor
+    let device: UInt64
+    let inode: UInt64
+    if let kept = kept {
+      part = kept.part
+      held = kept.descriptor
+      device = kept.device
+      inode = kept.inode
+    } else {
+      var generator = SystemRandomNumberGenerator()
+      let tag = (0..<8).map { _ -> String in
+        let hex = String(UInt8.random(in: 0...255, using: &generator), radix: 16)
+        return hex.count == 1 ? "0" + hex : hex
+      }.joined()
+      part = URL(fileURLWithPath: file).deletingLastPathComponent().appendingPathComponent(
+        partPrefix(file) + tag + ".part").path
+      let fd = open(part, O_RDWR | O_CREAT | O_EXCL, 0o600)
+      if fd < 0 {
+        throw failed(ctx, "binary_path_refused", "The partial file cannot be created", errno)
+      }
+      var info = stat()
+      if 0 != fstat(fd, &info) {
+        let number = errno
+        _ = close(fd)
+        _ = unlink(part)
+        throw failed(ctx, "binary_path_refused", "The partial file cannot be created", number)
+      }
+      held = Descriptor(fd)
+      device = UInt64(truncatingIfNeeded: info.st_dev)
+      inode = UInt64(truncatingIfNeeded: info.st_ino)
+    }
+    var hash = kept?.hash ?? BinarySource.Sha256()
+    var position: Int64 = kept?.size ?? 0
+
+    // Only the file this sink wrote is ever moved into place or removed.
+    func ours(_ path: String) -> Bool {
+      var now = stat()
+      return 0 == lstat(path, &now) && modeKind(now.st_mode) == regularKind &&
+        sameFile(UInt64(truncatingIfNeeded: now.st_dev), UInt64(truncatingIfNeeded: now.st_ino), device, inode)
     }
 
-    func place() throws {
+    func replaced() -> ProjectNameError {
+      return ctx.makeError(kept == nil ? "binary_path_refused" : "binary_resume_invalid",
+        "The partial file was replaced while it was written.")
+    }
+
+    func move() throws {
       if overwrite {
         if let kind = fsKind(file), kind != .typeRegular {
           throw ctx.makeError("binary_path_refused", "The destination became a link or a directory.")
@@ -193,30 +309,79 @@ extension BinaryPlugin {
       }
     }
 
-    return (
+    func place() throws {
+      if !ours(part) {
+        throw replaced()
+      }
+      try move()
+      if !ours(file) {
+        _ = unlink(file)
+        throw replaced()
+      }
+    }
+
+    return PartSink(
+      part: URL(fileURLWithPath: part).lastPathComponent,
+      size: { position },
       write: { chunk in
         var at = 0
         while at < chunk.count {
           let wrote = chunk.withUnsafeBytes { buf -> Int in
-            guard let open = held, let base = buf.baseAddress else { return -1 }
-            return write(open, base + at, buf.count - at)
+            guard let open = held.current, let base = buf.baseAddress else { return -1 }
+            return pwrite(open, base + at, buf.count - at, off_t(position))
           }
           if wrote <= 0 {
             throw failed(ctx, "binary_path_refused", "The download cannot be written", errno)
           }
           at += wrote
+          position += Int64(wrote)
         }
+        hash.update(chunk)
       },
-      commit: {
-        if let open = held, fsync(open) != 0 {
+      truncate: {
+        guard let open = held.current, 0 == ftruncate(open, 0) else {
           throw failed(ctx, "binary_path_refused", "The download cannot be written", errno)
         }
-        closeOnce()
+        position = 0
+        hash = BinarySource.Sha256()
+      },
+      bytes: {
+        var at: Int64 = 0
+        return {
+          guard at < position, let open = held.current else {
+            return nil
+          }
+          var buf = [UInt8](repeating: 0, count: Int(min(Int64(65536), position - at)))
+          let got = buf.withUnsafeMutableBytes { pread(open, $0.baseAddress, $0.count, off_t(at)) }
+          if got < 0 {
+            throw failed(ctx, "binary_path_refused", "The download cannot be read", errno)
+          }
+          if got == 0 {
+            return nil
+          }
+          at += Int64(got)
+          return Data(buf[0..<got])
+        }
+      },
+      keep: {
+        if let open = held.current {
+          _ = fsync(open)
+        }
+        held.release()
+      },
+      sha256: { hash.copy().finish() },
+      commit: {
+        if let open = held.current, fsync(open) != 0 {
+          throw failed(ctx, "binary_path_refused", "The download cannot be written", errno)
+        }
+        held.release()
         try place()
       },
       abort: {
-        closeOnce()
-        _ = unlink(part)
+        held.release()
+        if ours(part) {
+          _ = unlink(part)
+        }
       })
   }
 

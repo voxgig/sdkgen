@@ -96,6 +96,12 @@ public final class BinaryHandle<E: ProjectNameEntityBase> {
     return entity.client.binaryTransfers?.info(entity, slot)
   }
 
+  // The resume token of this slot's last download kept partial, if any.
+  public func token() throws -> VMap? {
+    _ = try known()
+    return entity.client.binaryTransfers?.token(entity, slot)
+  }
+
   private func active(_ what: String) throws -> BinaryTransfers {
     guard let feature = entity.client.binaryTransfers else {
       throw inactive(what)

@@ -765,6 +765,7 @@ public final class TestFeature: BaseFeature {
 
   private func makeNetsim(_ net: VMap, _ inner: @escaping FetcherFunc) -> FetcherFunc {
     netcalls = 0
+    let faults = bodyFaults(gp(net, "body").asMap, foptSleep(net))
 
     func pickLatency() -> Int {
       let l = gp(net, "latency")
@@ -810,7 +811,8 @@ public final class TestFeature: BaseFeature {
         return .map(r)
       }
       try sleepMs(ctx, fetchdef, pickLatency())
-      return try inner(ctx, url, fetchdef)
+      let answered = try inner(ctx, url, fetchdef)
+      return faults(ctx, answered, fetchdef)
     }
   }
 }

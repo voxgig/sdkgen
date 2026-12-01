@@ -589,3 +589,108 @@ func timedTransfer(_ ctx: Context?, _ fetchdef: VMap, _ send: @escaping (VMap) t
   out.entries["cancel"] = .nat(release)
   return .map(out)
 }
+
+// Faults inside a body, for netsim and the test feature's `net` block alike:
+// `cut` fails the body once `after` bytes have passed, `stall` waits `ms`
+// after `after` bytes, `corrupt` flips the byte `at`. Each counts down its
+// `times` per answer it applied to: a 2xx with a body, of a transfer.
+func bodyFaults(_ spec: VMap?, _ sleep: @escaping (Int) -> Void) -> (Context, Value, VMap?) -> Value {
+  let kinds = ["cut", "stall", "corrupt"]
+  let lock = NSLock()
+  var left: [String: Int64] = [:]
+  for kind in kinds {
+    left[kind] = gp(spec, kind).asMap == nil ? 0 : numericOption(gpath(spec, kind, "times"), 1)
+  }
+  return { ctx, answered, fetchdef in
+    guard let spec = spec, let res = answered.asMap, transferOf(ctx, fetchdef) != nil else {
+      return answered
+    }
+    let status = gp(res, "status").asInt ?? 0
+    let reader = gp(res, "stream").asNative as? () throws -> Data?
+    let bytes = reader == nil ? bytesOf(gp(res, "body")) : nil
+    guard 200 <= status && status < 300, reader != nil || bytes != nil else {
+      return answered
+    }
+    var apply: [String: VMap] = [:]
+    lock.lock()
+    for kind in kinds {
+      if let n = left[kind], 0 < n, let fault = gp(spec, kind).asMap {
+        left[kind] = n - 1
+        apply[kind] = fault
+      }
+    }
+    lock.unlock()
+    if apply.isEmpty {
+      return answered
+    }
+    var pending = bytes
+    var source: () throws -> Data? = {
+      let chunk = pending
+      pending = nil
+      return chunk
+    }
+    if let given = reader {
+      source = given
+    }
+    let out = VMap(res.entries)
+    _ = out.entries.removeValue(forKey: "body")
+    out.entries["stream"] = .nat(faultyBody(ctx, source, apply, sleep))
+    return .map(out)
+  }
+}
+
+// Each chunk split at the marks, so a cut or a stall falls on its byte.
+private func faultyBody(
+  _ ctx: Context, _ source: @escaping () throws -> Data?, _ apply: [String: VMap],
+  _ sleep: @escaping (Int) -> Void
+) -> () throws -> Data? {
+  let cut = apply["cut"].map { numericOption(gp($0, "after"), 0) }
+  let stall = apply["stall"].map { numericOption(gp($0, "after"), 0) }
+  let pause = Int(apply["stall"].map { numericOption(gp($0, "ms"), 0) } ?? 0)
+  let corrupt = apply["corrupt"].map { numericOption(gp($0, "at"), 0) }
+  let marks = [cut, stall].compactMap { $0 }
+  var at: Int64 = 0
+  var rest = Data()
+  var stalled = false
+  var finished = false
+  let severed = { ctx.makeError("netsim_cut", "Simulated connection cut after \(cut ?? 0) bytes") }
+  return {
+    if finished {
+      return nil
+    }
+    while rest.isEmpty {
+      guard let next = try source() else {
+        finished = true
+        if let cut = cut, cut <= at {
+          throw severed()
+        }
+        return nil
+      }
+      rest = next
+    }
+    let end = at + Int64(rest.count)
+    var piece = rest
+    if let mark = marks.filter({ at < $0 && $0 < end }).min() {
+      let n = Int(mark - at)
+      piece = Data(rest.prefix(n))
+      rest = Data(rest.dropFirst(n))
+    } else {
+      rest = Data()
+    }
+    if let corrupt = corrupt, at <= corrupt && corrupt < at + Int64(piece.count) {
+      var flipped = [UInt8](piece)
+      flipped[Int(corrupt - at)] ^= 0xff
+      piece = Data(flipped)
+    }
+    if let cut = cut, cut <= at {
+      finished = true
+      throw severed()
+    }
+    if let stall = stall, !stalled && stall <= at {
+      stalled = true
+      sleep(pause)
+    }
+    at += Int64(piece.count)
+    return piece
+  }
+}
