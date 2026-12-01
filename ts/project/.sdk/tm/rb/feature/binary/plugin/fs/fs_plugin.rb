@@ -12,7 +12,9 @@ require_relative '../../../../utility/binary_utility'
 class ProjectNameBinaryPathSource < ProjectNameBinarySourceBase
   CHUNK = 65536
   # A FIFO opens at once, to be refused, rather than waiting for a writer.
-  NONBLOCK = defined?(File::NONBLOCK) ? File::NONBLOCK : 0
+  # Ruby on Windows, which has no FIFO, defines NONBLOCK as the write-only
+  # access bit, which would open the file unreadable.
+  NONBLOCK = defined?(File::NONBLOCK) && (File::NONBLOCK & (File::WRONLY | File::RDWR)).zero? ? File::NONBLOCK : 0
 
   def initialize(ctx, path, opts = {})
     named = ProjectNameUtilities.binary_opt(opts, "name")

@@ -2144,19 +2144,35 @@ class ProjectNameBinaryHardeningTest < Minitest::Test
       victim = File.join(T.tmpdir, "victim.bin")
       File.write(victim, "VICTIM")
       swapped = false
+      held = false
       _, fetch = scripted { rest(5000) }
-      err = refused do
+      err = begin
         handle(via(fetch), READ).save(k["file"], { "resume" => k["token"] }, { "progress" => lambda do |_p|
-          next if swapped
+          next if swapped || held
+          # Windows refuses to rename a file another handle holds open.
+          begin
+            File.rename(k["part"], k["part"] + ".away")
+          rescue Errno::EACCES
+            held = true
+            next
+          end
           swapped = true
-          File.rename(k["part"], k["part"] + ".away")
           File.symlink(victim, k["part"])
         end })
+        nil
+      rescue ProjectNameError => e
+        e
       end
-      t.assert swapped, "no progress was reported"
-      t.assert_equal "binary_resume_invalid", err.code
+      if held
+        puts "binary: hardening: a partial held open cannot be renamed on this platform; the swap half is not run"
+        t.assert_nil err
+        t.assert_equal FULL, File.binread(k["file"])
+      else
+        t.assert swapped, "no progress was reported"
+        t.assert_equal "binary_resume_invalid", err&.code
+        t.refute File.exist?(k["file"]), "the destination was written"
+      end
       t.assert_equal "VICTIM", File.read(victim)
-      t.refute File.exist?(k["file"]), "the destination was written"
     end
 
     add("H26: a failed save's token is on its error, and a later save of the slot keeps it") do |t|
