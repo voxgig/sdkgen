@@ -122,7 +122,7 @@ function streamedShipped(target: string): { feature: boolean, plugins: string[],
 // the binary lane requires of the targets named in RESUME_TARGETS. A target
 // below the tier may ship them: the reference does until both halves land.
 const RESUMABLE_PLUGINS = ['resume']
-const RESUMABLE_LINES = ['binary: resume ran ']
+const RESUMABLE_LINES = ['binary: resume ran']
 
 function resumeTargets(): string[] {
   const src = readFileSync(Path.resolve(__dirname, '..', 'test', 'generatedcompile.test.ts'), 'utf8')
@@ -173,7 +173,7 @@ describe('codec tier', () => {
   })
 
   test('the tier table: the targets that resume; the others do not yet', () => {
-    deepStrictEqual(SDK_TARGETS.filter((t) => atTier(TARGETS[t], 'resumable')), ['c', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'perl', 'php', 'py', 'rb', 'rust', 'ts', 'zig'])
+    deepStrictEqual(SDK_TARGETS.filter((t) => atTier(TARGETS[t], 'resumable')), ['c', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'ts', 'zig'])
   })
 
   for (const t of SDK_TARGETS) {

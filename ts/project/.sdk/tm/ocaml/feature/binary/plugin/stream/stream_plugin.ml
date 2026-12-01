@@ -26,7 +26,9 @@ let source ?size ?name ?type_ ?close (reader : unit -> string option) : binary_s
     bs_type = (match type_ with Some "" -> None | t -> t);
     bs_size = size; bs_replayable = false;
     bs_spent = (fun () -> !spent);
-    bs_release = (fun () -> if !spent then release ());
+    (* A stream never read is let go too, and cannot be read after. *)
+    bs_release = (fun () -> spent := true; release ());
+    bs_open_at = None;
     bs_open = (fun () ->
         if !spent then raise (Sdk_error_exc (Sdk_binary.spent_error ()));
         spent := true;

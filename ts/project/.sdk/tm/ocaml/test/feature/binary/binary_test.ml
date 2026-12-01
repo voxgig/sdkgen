@@ -25,7 +25,8 @@ let has name =
       | Stream_plugin _ -> name = "stream"
       | Fs_plugin _ -> name = "fs"
       | Digest_plugin _ -> name = "digest"
-      | Resume_plugin _ -> name = "resume") plugins
+      | Resume_plugin _ -> name = "resume"
+      | Session_plugin p -> name = p.sp_name) plugins
 
 let hasher = List.find_map (function Digest_plugin d -> Some d.dg_hasher | _ -> None) plugins
 
@@ -165,7 +166,18 @@ let action (point : value) = match getp (getp point "select") "$action" with Str
 
 let select (point : value) = match action point with "" -> [] | a -> [("$action", Str a)]
 
+(* The entities the generator marked as upload sessions: a session's append
+   is its driver's, not a slot. *)
+let session_entities () : string list =
+  let probe = Sdk_client.make (jo [("base", Str "http://probe.test")]) in
+  List.filter (fun ename ->
+      match Sdk_client.entity probe ename Noval with
+      | Some ent -> ent.e_session <> None
+      | None -> false)
+    (List.sort compare (keysof (getp (Sdk_config.make_config ()) "entity")))
+
 let slots () =
+  let sessions = session_entities () in
   let entities = getp (Sdk_config.make_config ()) "entity" in
   let read = ref [] and write = ref [] and multipart = ref [] in
   List.iter (fun ename ->
@@ -186,7 +198,7 @@ let slots () =
                      | List r -> List.exists (fun f -> getp f "binary" = Bool true) !r | _ -> false) then
                 multipart := !multipart @ [s]) pts)
         (List.sort compare (keysof ops)))
-    (List.sort compare (keysof entities));
+    (List.filter (fun e -> not (List.mem e sessions)) (List.sort compare (keysof entities)));
   points := List.map (fun s -> (s.s_url, s.s_point)) (!read @ !write);
   (!read, !write, !multipart)
 
@@ -2243,6 +2255,701 @@ let fault_transport_cases (r : slot) =
        check_eq "cut" (code (fun () -> h.bh_bytes ())) "binary_truncated";
        check_eq "whole" (h.bh_bytes ()) seed)]
 
+(* ---- upload sessions: every session entity, driven by send() ----
+   The listener is a system.fetch in memory that serves both dialects by
+   path (tus 1.0.0, and the IETF draft "Resumable Uploads for HTTP",
+   revision 15) and misbehaves per case: drops the connection mid-append,
+   moves the offset on, expires the session, or puts it on another origin.
+   A scripted fetch answers one call at a time and reads a case's fault as
+   the call arrives, so there is no window between cases. A connection
+   dropped mid-append is a fetch that takes part of the body and fails. *)
+
+type sref = { r_entity : string; r_path : string; r_dialect : string }
+
+type kept = { k_id : string; k_size : int; mutable k_bytes : string; k_dialect : string; k_location : string }
+
+let session_size = 5000
+
+let session_content seed = String.init session_size (fun i -> Char.chr ((i * 13 + seed) land 255))
+
+let session_refs () : sref list =
+  let config = getp (Sdk_config.make_config ()) "entity" in
+  let probe = Sdk_client.make (jo [("base", Str "http://probe.test")]) in
+  List.filter_map (fun ename ->
+      match Sdk_client.entity probe ename Noval with
+      | Some { e_session = Some d; _ } ->
+        (match getp (getp (getp (getp config ename) "op") "create") "points" with
+         | List { contents = p :: _ } -> Some { r_entity = ename; r_path = url_of p; r_dialect = d.sd_dialect }
+         | _ -> None)
+      | _ -> None)
+    (List.sort compare (keysof config))
+
+let plugin_of (r : sref) = if r.r_dialect = "tus" then "session-tus" else "session-rufh"
+
+let s_base = "http://api.test"
+let s_other = "http://elsewhere.test"
+let s_kept : (string, kept) Hashtbl.t = Hashtbl.create 16
+let s_fault = ref ""
+let s_patches : ((string * string) list * int) list ref = ref []
+let s_reads = ref 0
+let s_refs : sref list ref = ref []
+
+(* A request's body as the transport reads it: all of it, or until `upto`
+   bytes have arrived. *)
+let body_of ?(upto = max_int) (body : value) : string =
+  match body with
+  | Str s -> s
+  | Func _ ->
+    let b = Buffer.create 4096 in
+    let rec go () =
+      if Buffer.length b < upto then
+        match call_vfn body Noval with Str s -> Buffer.add_string b s; go () | _ -> () in
+    go (); Buffer.contents b
+  | _ -> ""
+
+let headers_of (def : value) : (string * string) list =
+  let h = getp def "headers" in
+  List.map (fun k -> (String.lowercase_ascii k, match getp h k with Str v -> v | v -> js_string v)) (keysof h)
+
+let path_only (url : string) : string =
+  let url = match String.index_opt url '?' with Some i -> String.sub url 0 i | None -> url in
+  match String.index_from_opt url (min (String.length url) 8) '/' with
+  | Some i -> String.sub url i (String.length url - i)
+  | None -> "/"
+
+let say ?(dialect = "") (status : int) (headers : (string * string) list) (body : string option) : value =
+  let own = if dialect = "tus" then [("tus-resumable", "1.0.0")] else [] in
+  jo ([("status", vint_of status); ("statusText", Str (if status < 400 then "OK" else "Error"));
+       ("headers", jo (List.map (fun (k, v) -> (k, Str v)) (("content-type", "application/json") :: own @ headers)))]
+      @ (match body with
+          | Some text -> [("body", Str text); ("json", Func (fun _ _ _ _ -> Sdk_json.json_read text))]
+          | None -> []))
+
+let record_text id size offset =
+  Printf.sprintf "{\"id\":\"%s\",\"size\":%d,\"offset\":%d}" id size offset
+
+let last_segment (path : string) =
+  match String.rindex_opt path '/' with Some i -> String.sub path (i + 1) (String.length path - i - 1) | None -> path
+
+let listener = Func (fun _ args _ _ ->
+    let url = match getelem args (Num 0.) with Str s -> s | _ -> "" in
+    let def = getelem args (Num 1.) in
+    let path = path_only url in
+    let dialect = match List.find_opt (fun r -> String.length path >= String.length r.r_path
+                                                 && String.sub path 0 (String.length r.r_path) = r.r_path) !s_refs with
+      | Some r -> r.r_dialect | None -> "" in
+    let meth = String.uppercase_ascii (get_str_d def "method" "GET") in
+    let hs = headers_of def in
+    let hv k = Option.value (List.assoc_opt k hs) ~default:"" in
+    let fault = !s_fault in
+    let say = say ~dialect in
+    if meth = "PATCH" && fault = "drop" then begin
+      s_fault := "";
+      let got = body_of ~upto:1000 (getp def "body") in
+      (match Hashtbl.find_opt s_kept (last_segment path) with
+       | Some k -> k.k_bytes <- k.k_bytes ^ String.sub got 0 (min 600 (String.length got))
+       | None -> ());
+      jo [("__err__", Str "the connection was dropped mid-append")]
+    end else begin
+      let body = body_of (getp def "body") in
+      if meth = "POST" then begin
+        let size = match getp (Sdk_json.json_read (if body = "" then "{}" else body)) "size" with
+          | Num n -> int_of_float n | _ -> 0 in
+        let id = "s" ^ string_of_int (Hashtbl.length s_kept) in
+        let location = (if fault = "elsewhere" then s_other else "") ^ path ^ "/" ^ id in
+        Hashtbl.replace s_kept id { k_id = id; k_size = size; k_bytes = ""; k_dialect = dialect; k_location = location };
+        say 201 [("location", location)] (Some (record_text id size 0))
+      end else
+        let id = last_segment path in
+        match Hashtbl.find_opt s_kept id with
+        | None -> say 404 [] (Some "{\"error\":\"gone\"}")
+        | Some _ when fault = "expire" || (fault = "lapse" && meth = "PATCH") -> say 404 [] (Some "{\"error\":\"gone\"}")
+        | Some k when meth = "GET" ->
+          incr s_reads;
+          say 200 ((if k.k_dialect = "ietf" then [("upload-offset", string_of_int (String.length k.k_bytes))] else [])
+                   @ (if fault = "limit" then [("upload-limit", "max-append-size=1024")] else []))
+            (Some (record_text id k.k_size (String.length k.k_bytes)))
+        | Some _ when meth = "DELETE" -> Hashtbl.remove s_kept id; say 204 [] None
+        | Some k ->
+          s_patches := !s_patches @ [(hs, String.length body)];
+          let ctype = hv "content-type" in
+          let offset = match int_of_string_opt (hv "upload-offset") with Some n -> n | None -> -1 in
+          if k.k_dialect = "tus" && (hv "tus-resumable" <> "1.0.0" || ctype <> "application/offset+octet-stream") then
+            say 412 [] None
+          else if k.k_dialect = "ietf" && (hv "upload-draft-interop-version" <> "10" || ctype <> "application/partial-upload") then
+            say 400 [] None
+          else begin
+            if fault = "advance" then begin
+              s_fault := "";
+              k.k_bytes <- k.k_bytes ^ String.sub body 0 (min 100 (String.length body))
+            end;
+            if offset <> String.length k.k_bytes then
+              say 409 ((("upload-offset", string_of_int (String.length k.k_bytes)))
+                       :: (if k.k_dialect = "ietf" then [("upload-complete", "?0")] else [])) None
+            else begin
+              k.k_bytes <- k.k_bytes ^ body;
+              let complete = String.length k.k_bytes = k.k_size in
+              if k.k_dialect = "ietf" && complete <> (hv "upload-complete" = "?1") then say 400 [] None
+              else
+                say 204 ((("upload-offset", string_of_int (String.length k.k_bytes)))
+                         :: (if k.k_dialect = "ietf" then [("upload-complete", if complete then "?1" else "?0")] else []))
+                  None
+            end
+          end
+    end)
+
+let session_client ?(opts = []) ?(sdk = []) (fetch : value) : sdk_client =
+  Sdk_client.make (jo ([("base", Str s_base); ("system", jo [("fetch", fetch)]);
+                        ("feature", jo [("binary", jo (("active", Bool true) :: opts))])] @ sdk))
+
+let chunked n = [("session", jo [("chunk", vint_of n)])]
+
+let entity_of (cl : sdk_client) (r : sref) : entity_obj =
+  match Sdk_client.entity cl r.r_entity Noval with
+  | Some e -> e
+  | None -> raise (Check ("no entity " ^ r.r_entity))
+
+let opened ?(size = session_size) (cl : sdk_client) (r : sref) : entity_obj =
+  let ent = entity_of cl r in
+  ignore (ent.e_create (jo [("size", vint_of size)]) Noval);
+  ent
+
+let id_of (ent : entity_obj) = match getp (ent.e_data_get ()) "id" with Str s -> s | _ -> ""
+
+let stored (ent : entity_obj) : string =
+  match Hashtbl.find_opt s_kept (id_of ent) with Some k -> k.k_bytes | None -> ""
+
+let send ?opts ?ctrl ent src = Sdk_binary.session_send ?opts ?ctrl ent src
+
+let bytes_of s = Sdk_binary.bytes s
+
+let sha256_of (s : string) = base64_encode (Sdk_sha2.digest "sha-256" s)
+
+let conflicted why (f : unit -> 'a) : sdk_error =
+  let e = refused f in
+  check_eq (why ^ ": " ^ e.err_msg) e.err_code "binary_session_conflict";
+  check (why ^ ": status") (err_status e = 409);
+  e
+
+let masked (cl : sdk_client) (text : string) : bool =
+  match cl.cl_rootctx with
+  | Some root -> not (contains (jsonify (cl.cl_utility.u_clean root (jo [("v", Str text)]))) text)
+  | None -> false
+
+(* A session server that keeps one upload and answers as its dialect does,
+   unless the case's script answers first. *)
+type sserver = {
+  mutable v_size : int; mutable v_bytes : string; mutable v_patches : int; mutable v_reads : int;
+  mutable v_puts : string list; mutable v_complete : bool; mutable v_fetch : value;
+}
+
+type said = { st : int; hs : (string * string) list; bd : string option }
+
+let scripted_session ?read ?append (r : sref) : sserver =
+  let s = { v_size = 0; v_bytes = ""; v_patches = 0; v_reads = 0; v_puts = []; v_complete = false; v_fetch = Noval } in
+  let ietf_done d = if r.r_dialect = "ietf" then [("upload-complete", if d then "?1" else "?0")] else [] in
+  let out (x : said) = say ~dialect:r.r_dialect x.st x.hs x.bd in
+  s.v_fetch <- Func (fun _ args _ _ ->
+      let url = match getelem args (Num 0.) with Str u -> u | _ -> "" in
+      let def = getelem args (Num 1.) in
+      let meth = String.uppercase_ascii (get_str_d def "method" "GET") in
+      let hs = headers_of def in
+      let hv k = Option.value (List.assoc_opt k hs) ~default:"" in
+      let body = body_of (getp def "body") in
+      if meth = "POST" then begin
+        s.v_size <- (match getp (Sdk_json.json_read (if body = "" then "{}" else body)) "size" with
+            | Num n -> int_of_float n | _ -> 0);
+        s.v_complete <- r.r_dialect = "tus" && 0 = s.v_size;
+        out { st = 201; hs = [("location", path_only url ^ "/s1")]; bd = Some (record_text "s1" s.v_size 0) }
+      end
+      else if meth = "GET" then begin
+        s.v_reads <- s.v_reads + 1;
+        out (match (match read with Some f -> f s | None -> None) with
+            | Some x -> x
+            | None -> { st = 200; hs = ("upload-offset", string_of_int (String.length s.v_bytes)) :: ietf_done s.v_complete;
+                        bd = Some (record_text "s1" s.v_size (String.length s.v_bytes)) })
+      end
+      else begin
+        s.v_patches <- s.v_patches + 1;
+        s.v_puts <- s.v_puts @ [hv "upload-complete"];
+        let offset = Option.value (int_of_string_opt (hv "upload-offset")) ~default:(-1) in
+        let last = hv "upload-complete" = "?1" in
+        match (match append with Some f -> f s offset body last | None -> None) with
+        | Some x -> out x
+        | None ->
+          if offset <> String.length s.v_bytes then
+            out { st = 409; hs = [("upload-offset", string_of_int (String.length s.v_bytes))]; bd = None }
+          else begin
+            s.v_bytes <- s.v_bytes ^ body;
+            s.v_complete <- String.length s.v_bytes = s.v_size && (r.r_dialect = "tus" || last);
+            out { st = 204; hs = ("upload-offset", string_of_int (String.length s.v_bytes)) :: ietf_done s.v_complete;
+                  bd = None }
+          end
+      end);
+  s
+
+let scripted_open ?(opts = []) ?(size = session_size) (r : sref) (s : sserver) : sdk_client * entity_obj =
+  let cl = session_client ~opts s.v_fetch in
+  (cl, opened ~size cl r)
+
+(* A caller's stream of 500-byte chunks that counts its closes. *)
+let caller_stream (cl : sdk_client) ?size (total : int) : binary_source * int ref =
+  let closed = ref 0 and given = ref 0 in
+  let src = Sdk_binary.stream cl ?size ~close:(fun () -> incr closed) (fun () ->
+      if total <= !given then None
+      else (let c = String.make 500 (Char.chr (!given land 255)) in given := !given + 500; Some c)) in
+  (src, closed)
+
+let stream_of (cl : sdk_client) (content : string) (piece : int) : binary_source =
+  let at = ref 0 in
+  Sdk_binary.stream cl ~size:(String.length content) (fun () ->
+      if String.length content <= !at then None
+      else (let n = min piece (String.length content - !at) in
+            let c = String.sub content !at n in at := !at + n; Some c))
+
+let session_cases (refs : sref list) (write : slot option) : (string * (unit -> unit)) list =
+  let first = match refs with r :: _ -> Some r | [] -> None in
+  let cases : (string * (sref -> unit)) list ref = ref [] in
+  let add name run = cases := !cases @ [(name, run)] in
+
+  add "send() moves the whole source in chunks, with the dialect's own headers" (fun r ->
+      let cl = session_client ~opts:(chunked 1000) listener in
+      let ent = opened cl r in
+      let seen = ref [] in
+      let ctrl = jo [("progress", Func (fun _ v _ _ -> seen := v :: !seen; Noval))] in
+      check "resolves to the entity" (send ~ctrl ent (bytes_of (session_content 1)) == ent);
+      check "stored" (stored ent = session_content 1);
+      check_eq "appends" (string_of_int (List.length !s_patches)) "5";
+      let hd l k = Option.value (List.assoc_opt k (fst l)) ~default:"" in
+      let last = List.nth !s_patches 4 in
+      if r.r_dialect = "tus" then check_eq "tus" (hd last "tus-resumable") "1.0.0"
+      else begin
+        check_eq "last" (hd last "upload-complete") "?1";
+        check_eq "first" (hd (List.hd !s_patches) "upload-complete") "?0"
+      end;
+      match !seen with
+      | v :: _ -> check "last progress" (getp v "count" = vint_of session_size)
+      | [] -> raise (Check "no progress"));
+
+  add "a dropped append resumes from the offset the server holds" (fun r ->
+      if has "fs" then begin
+        let file = Filename.concat (tmpdir ()) "up.bin" in
+        write_file file (session_content 2);
+        let cl = session_client ~opts:(chunked 2000) listener in
+        let ent = opened cl r in
+        s_fault := "drop";
+        ignore (send ent (Sdk_binary.path cl file));
+        check "stored" (stored ent = session_content 2)
+      end);
+
+  add "a stream source that failed after bytes left is spent, never buffered" (fun r ->
+      if has "stream" then begin
+        let cl = session_client ~opts:(chunked 2000) listener in
+        let ent = opened cl r in
+        s_fault := "drop";
+        check_eq "code" (code (fun () -> send ent (stream_of cl (session_content 3) 500))) "binary_source_spent";
+        check_eq "one offset read" (string_of_int !s_reads) "1"
+      end);
+
+  add "a 409 moves the append to the offset read after it" (fun r ->
+      let cl = session_client ~opts:(chunked 1000) listener in
+      let ent = opened cl r in
+      s_fault := "advance";
+      ignore (send ent (bytes_of (session_content 4)));
+      check "stored" (stored ent = session_content 4);
+      check_eq "offset reads" (string_of_int !s_reads) "2");
+
+  add "an expired session is final, with its status" (fun r ->
+      List.iter (fun lapse ->
+          let cl = session_client listener in
+          let ent = opened cl r in
+          s_fault := lapse;
+          let e = refused (fun () -> send ent (bytes_of (session_content 5))) in
+          s_fault := "";
+          check_eq lapse e.err_code "binary_session_expired";
+          check (lapse ^ ": status") (err_status e = 404)) ["expire"; "lapse"]);
+
+  add "a token resumes the session in another client" (fun r ->
+      let cl = session_client ~opts:[("session", jo [("chunk", Num 2000.); ("attempts", Num 1.)])] listener in
+      let ent = opened cl r in
+      s_fault := "drop";
+      ignore (refused (fun () -> send ent (bytes_of (session_content 6))));
+      let json = Sdk_binary.session_token_json (Sdk_binary.session_token_of ent) in
+      let token = Sdk_binary.session_token_of_json json in
+      check "binary$" (contains json "\"binary$\":\"session\"");
+      check_eq "entity" token.sk_entity r.r_entity;
+      let again = Sdk_binary.session_resume (entity_of (session_client ~opts:(chunked 2000) listener) r) token in
+      ignore (send again (bytes_of (session_content 6)));
+      let id = Option.value (List.assoc_opt "id" token.sk_match) ~default:"" in
+      check "stored" ((Hashtbl.find s_kept id).k_bytes = session_content 6));
+
+  add "a token for another entity, or none, is refused" (fun r ->
+      let ent = entity_of (session_client listener) r in
+      let record = { sk_entity = r.r_entity; sk_dialect = r.r_dialect; sk_match = []; sk_offset = 0;
+                     sk_size = None; sk_url = None; sk_sha256 = None } in
+      List.iter (fun (what, f) -> check_eq what (code f) "binary_resume_invalid")
+        [("null", (fun () -> Sdk_binary.session_resume ent (Sdk_binary.session_token_of_value Null)));
+         ("another entity", (fun () -> Sdk_binary.session_resume ent { record with sk_entity = "other" }));
+         ("a non-scalar match", (fun () -> Sdk_binary.session_resume ent (Sdk_binary.session_token_of_json
+              ("{\"binary$\":\"session\",\"entity\":\"" ^ r.r_entity ^ "\",\"dialect\":\"" ^ r.r_dialect ^
+               "\",\"match\":{\"id\":{}},\"offset\":0}"))));
+         ("offset -1", (fun () -> Sdk_binary.session_resume ent { record with sk_offset = -1 }))]);
+
+  add "a session on another origin is refused, and its URL is a secret" (fun r ->
+      let cl = session_client listener in
+      s_fault := "elsewhere";
+      let ent = opened cl r in
+      s_fault := "";
+      let told = (Hashtbl.find s_kept (id_of ent)).k_location in
+      check "the Location masked as it arrived" (masked cl told);
+      check_eq "code" (code (fun () -> send ent (bytes_of (session_content 7)))) "binary_redirect_refused";
+      match (Sdk_binary.session_token_of ent).sk_url with
+      | Some url ->
+        check ("on the other origin: " ^ url) (String.length url > String.length s_other
+                                                && String.sub url 0 (String.length s_other) = s_other);
+        check "the token's URL masked" (masked cl url)
+      | None -> raise (Check "the token has no URL"));
+
+  add "write: false refuses before any request" (fun r ->
+      let ent = opened (session_client ~opts:[("write", Bool false)] listener) r in
+      s_patches := [];
+      check_eq "code" (code (fun () -> send ent (bytes_of (session_content 8)))) "binary_denied";
+      check "no append" (!s_patches = []));
+
+  add "a server's max-append-size bounds each append" (fun r ->
+      if r.r_dialect = "ietf" then begin
+        let cl = session_client ~opts:(chunked 4000) listener in
+        let ent = opened cl r in
+        s_fault := "limit";
+        ignore (send ent (bytes_of (session_content 9)));
+        check "every append within the limit" (List.for_all (fun (_, n) -> n <= 1024) !s_patches);
+        check "stored" (stored ent = session_content 9)
+      end);
+
+  add "send() names the dialect's plugin when the SDK lacks it" (fun r ->
+      if not (has (plugin_of r)) then begin
+        let ent = opened (session_client listener) r in
+        let e = refused (fun () -> send ent (bytes_of (session_content 10))) in
+        check_eq "code" e.err_code "binary_feature_inactive";
+        check ("names the plugin: " ^ e.err_msg) (contains e.err_msg (plugin_of r ^ " plugin"))
+      end);
+
+  (* What a session server, a token or the caller's own code may not do to a
+     send(): each case scripts the server on system.fetch. *)
+  let ietf_done r d = if r.r_dialect = "ietf" then [("upload-complete", if d then "?1" else "?0")] else [] in
+  let offset_hs s = [("upload-offset", string_of_int (String.length s.v_bytes))] in
+
+  add "H32: an append answered with an offset past what it sent is refused for good" (fun r ->
+      let s = scripted_session r ~append:(fun s _ body _ ->
+          s.v_bytes <- s.v_bytes ^ body;
+          Some { st = 204; hs = [("upload-offset", string_of_int session_size)]; bd = None }) in
+      let (_, ent) = scripted_open ~opts:(chunked 1000) r s in
+      ignore (conflicted "offset past the bytes sent" (fun () -> send ent (bytes_of (session_content 11))));
+      check "one append" (s.v_patches = 1);
+      check "the server holds 1000" (String.length s.v_bytes = 1000));
+
+  add "H32: an offset read past the size is refused before any append" (fun r ->
+      let s = scripted_session r ~read:(fun s ->
+          Some { st = 200; hs = [("upload-offset", "999999")]; bd = Some (record_text "s1" s.v_size 999999) }) in
+      let (_, ent) = scripted_open ~opts:(chunked 1000) r s in
+      ignore (conflicted "read past the size" (fun () -> send ent (bytes_of (session_content 12))));
+      check "no append" (s.v_patches = 0));
+
+  add "H32: an offset that does not fit a safe integer is refused, read or answered" (fun r ->
+      let huge = "99999999999999999999" in
+      let read = scripted_session r ~read:(fun s ->
+          Some { st = 200; hs = [("upload-offset", huge)];
+                 bd = Some (Printf.sprintf "{\"id\":\"s1\",\"size\":%d}" s.v_size) }) in
+      let (_, first) = scripted_open r read in
+      ignore (conflicted "read" (fun () -> send first (bytes_of (session_content 13))));
+      check "no append" (read.v_patches = 0);
+      let answered = scripted_session r ~append:(fun _ _ _ _ ->
+          Some { st = 204; hs = [("upload-offset", huge)]; bd = None }) in
+      let (_, second) = scripted_open ~opts:(chunked 1000) r answered in
+      let e = conflicted "answered" (fun () -> send second (bytes_of (session_content 13))) in
+      check e.err_msg (contains e.err_msg "safe integer");
+      check "one append" (answered.v_patches = 1));
+
+  add "H32: a 409 is judged by the offset read after it, never by its own header" (fun r ->
+      let s = scripted_session r ~append:(fun _ _ _ _ ->
+          Some { st = 409; hs = [("upload-offset", string_of_int session_size)]; bd = None }) in
+      let (_, ent) = scripted_open ~opts:[("session", jo [("chunk", Num 1000.); ("attempts", Num 3.)])] r s in
+      ignore (refused (fun () -> send ent (bytes_of (session_content 14))));
+      check "nothing stored" (s.v_bytes = "");
+      check_eq "appends" (string_of_int s.v_patches) "3";
+      check_eq "reads" (string_of_int s.v_reads) "3");
+
+  add "H32: an append answered without the offset it reached is refused" (fun r ->
+      let s = scripted_session r ~append:(fun s _ body _ ->
+          s.v_bytes <- s.v_bytes ^ body; Some { st = 204; hs = []; bd = None }) in
+      let (_, ent) = scripted_open ~opts:(chunked 1000) r s in
+      let e = conflicted "no offset" (fun () -> send ent (bytes_of (session_content 15))) in
+      check e.err_msg (contains e.err_msg "without the offset");
+      check "one append" (s.v_patches = 1));
+
+  add "H32: an offset short of what was sent is continued from" (fun r ->
+      let s = scripted_session r ~append:(fun s offset body last ->
+          if offset <> String.length s.v_bytes then None
+          else begin
+            let n = String.length body in
+            s.v_bytes <- s.v_bytes ^ (if n <= 100 then body else String.sub body 0 (n - 100));
+            s.v_complete <- String.length s.v_bytes = s.v_size && (r.r_dialect = "tus" || last);
+            Some { st = 204; hs = offset_hs s @ ietf_done r s.v_complete; bd = None }
+          end) in
+      let (_, ent) = scripted_open ~opts:(chunked 1000) r s in
+      ignore (send ent (bytes_of (session_content 16)));
+      check "stored" (s.v_bytes = session_content 16));
+
+  add "H32: an append the server takes no bytes of is a failure" (fun r ->
+      let s = scripted_session r ~append:(fun s _ _ _ ->
+          if 20 < s.v_patches then Some { st = 410; hs = []; bd = Some "{}" }
+          else Some { st = 204; hs = offset_hs s @ ietf_done r false; bd = None }) in
+      let (_, ent) = scripted_open ~opts:[("session", jo [("chunk", Num 1000.); ("attempts", Num 3.)])] r s in
+      ignore (conflicted "no advance" (fun () -> send ent (bytes_of (session_content 17))));
+      check_eq "appends" (string_of_int s.v_patches) "3");
+
+  add "H32: an empty source completes the session the dialect's way" (fun r ->
+      let s = scripted_session r in
+      let (_, ent) = scripted_open ~size:0 r s in
+      check "resolves to the entity" (send ent (bytes_of "") == ent);
+      check "appends" (s.v_puts = (if r.r_dialect = "ietf" then ["?1"] else []));
+      check "the server holds the upload complete" s.v_complete);
+
+  add "H32: the IETF upload ends only when the server says it is complete" (fun r ->
+      if r.r_dialect = "ietf" then begin
+        let unconfirmed = scripted_session r ~append:(fun s offset body last ->
+            if offset <> String.length s.v_bytes then None
+            else begin
+              s.v_bytes <- s.v_bytes ^ body;
+              Some { st = 204; hs = offset_hs s @ (if last then [("upload-complete", "?0")] else []); bd = None }
+            end) in
+        let (_, first) = scripted_open ~opts:(chunked 1000) r unconfirmed in
+        ignore (conflicted "unconfirmed" (fun () -> send first (bytes_of (session_content 18))));
+        check_eq "reads" (string_of_int unconfirmed.v_reads) "2";
+        let confirmed = scripted_session r ~append:(fun s offset body last ->
+            if offset <> String.length s.v_bytes then None
+            else begin
+              s.v_bytes <- s.v_bytes ^ body;
+              s.v_complete <- last;
+              Some (if last then { st = 200; hs = [("upload-complete", "?1")]; bd = Some "{\"id\":\"s1\"}" }
+                    else { st = 204; hs = offset_hs s; bd = None })
+            end) in
+        let (_, second) = scripted_open ~opts:(chunked 1000) r confirmed in
+        check "resolves to the entity" (send second (bytes_of (session_content 18)) == second);
+        check "stored" (confirmed.v_bytes = session_content 18)
+      end);
+
+  add "H33: a server that rewinds after every success fails within attempts" (fun r ->
+      let s = scripted_session r ~append:(fun s offset body _ ->
+          if 50 < s.v_patches then None
+          else if 0 <> offset then begin
+            s.v_bytes <- "";
+            Some { st = 409; hs = [("upload-offset", "0")]; bd = None }
+          end else begin
+            s.v_bytes <- body;
+            Some { st = 204; hs = offset_hs s @ ietf_done r false; bd = None }
+          end) in
+      let (_, ent) = scripted_open ~opts:[("session", jo [("chunk", Num 1000.); ("attempts", Num 3.)])] r s in
+      ignore (conflicted "rewinds" (fun () -> send ent (bytes_of (session_content 19))));
+      check ("appends sent: " ^ string_of_int s.v_patches) (s.v_patches <= 6));
+
+  add "H22: a progress callback that throws changes nothing in send()" (fun r ->
+      let sources = [("bytes", fun (_ : sdk_client) -> bytes_of (session_content 20))]
+                    @ (if has "stream" then [("stream", fun cl -> stream_of cl (session_content 20) 500)] else []) in
+      List.iter (fun (kind, make) ->
+          let s = scripted_session r in
+          let (cl, ent) = scripted_open ~opts:(chunked 1000) r s in
+          let calls = ref 0 in
+          let ctrl = jo [("progress", Func (fun _ _ _ _ -> incr calls; failwith "caller bug"))] in
+          check kind (send ~ctrl ent (make cl) == ent);
+          check (kind ^ ": stored") (s.v_bytes = session_content 20);
+          check_eq (kind ^ ": reads") (string_of_int s.v_reads) "1";
+          check (kind ^ ": called") (0 < !calls)) sources);
+
+  add "H22: a progress callback that throws does not cut a put()'s body" (fun r ->
+      match write with
+      | Some w when Some r = first ->
+        let content = String.make 70000 '\007' in
+        let file = Filename.concat (tmpdir ()) "up.bin" in
+        write_file file content;
+        let sources = (if has "stream" then [("stream", fun cl -> stream_of cl content 7000)] else [])
+                      @ (if has "fs" then [("path", fun cl -> Sdk_binary.path cl file)] else []) in
+        List.iter (fun (kind, make) ->
+            let arrived = ref [] in
+            let cl = session_client (Func (fun _ args _ _ ->
+                arrived := !arrived @ [String.length (body_of (getp (getelem args (Num 1.)) "body"))];
+                say 200 [] (Some "{}"))) in
+            let (ent, h) = handle cl w in
+            check kind (h.bh_put ~ctrl:raising (make cl) == ent);
+            check (kind ^ ": one whole body") (!arrived = [70000])) sources
+      | _ -> ());
+
+  add "H35: send() lets the caller's stream go, whatever the end" (fun r ->
+      if has "stream" then begin
+        List.iter (fun status ->
+            let s = scripted_session r ~append:(fun _ _ _ _ -> Some { st = status; hs = []; bd = Some "{}" }) in
+            let (cl, ent) = scripted_open ~opts:(chunked 1000) r s in
+            let (src, closed) = caller_stream cl ~size:session_size session_size in
+            ignore (refused (fun () -> send ent src));
+            check (string_of_int status ^ ": the caller's stream was kept") (!closed = 1)) [410; 413];
+        let unread = scripted_session r ~read:(fun _ -> Some { st = 410; hs = []; bd = Some "{}" }) in
+        let (cl, ent) = scripted_open r unread in
+        let (src, closed) = caller_stream cl ~size:session_size session_size in
+        check_eq "code" (code (fun () -> send ent src)) "binary_session_expired";
+        check "the unread stream was kept" (!closed = 1);
+        let s = scripted_session r in
+        let (cl, ent) = scripted_open ~opts:(chunked 1000) ~size:3000 r s in
+        let (src, closed) = caller_stream cl session_size in
+        check "resolves to the entity" (send ~opts:(jo [("size", Num 3000.)]) ent src == ent);
+        check "3000 stored" (String.length s.v_bytes = 3000);
+        check "the longer stream was kept after the send" (!closed = 1)
+      end);
+
+  (* A session the server dropped after its first append, and its token. *)
+  let dropped r content =
+    let s = scripted_session r ~append:(fun s _ _ _ ->
+        if 2 = s.v_patches then Some { st = 500; hs = []; bd = Some "{}" } else None) in
+    let (_, ent) = scripted_open ~opts:[("session", jo [("chunk", Num 1000.); ("attempts", Num 1.)])] r s in
+    ignore (refused (fun () -> send ent (bytes_of content)));
+    (s, Sdk_binary.session_token_of_json (Sdk_binary.session_token_json (Sdk_binary.session_token_of ent))) in
+
+  add "H36: a resumed session refuses a source of another size" (fun r ->
+      let (s, token) = dropped r (session_content 21) in
+      check_eq "offset" (string_of_int token.sk_offset) "1000";
+      let again = entity_of (session_client s.v_fetch) r in
+      let patches = s.v_patches in
+      check_eq "bigger" (code (fun () -> send (Sdk_binary.session_resume again token)
+                                  (bytes_of (session_content 21 ^ session_content 21)))) "binary_resume_invalid";
+      check_eq "size option" (code (fun () -> send ~opts:(jo [("size", Num 6000.)])
+                                       (Sdk_binary.session_resume again token) (bytes_of (session_content 21))))
+        "binary_resume_invalid";
+      check "no append" (s.v_patches = patches);
+      let fresh = scripted_session r in
+      let (_, ent) = scripted_open r fresh in
+      check_eq "fresh" (code (fun () -> send ~opts:(jo [("size", Num 6000.)]) ent (bytes_of (session_content 21))))
+        "binary_source_refused";
+      let told = scripted_session r ~read:(fun s ->
+          Some { st = 200; hs = [("upload-offset", "0"); ("upload-length", "6000")];
+                 bd = Some (record_text "s1" s.v_size 0) }) in
+      let (_, opened_) = scripted_open r told in
+      check_eq "told" (code (fun () -> send opened_ (bytes_of (session_content 21)))) "binary_source_refused";
+      check "no append" (fresh.v_patches + told.v_patches = 0));
+
+  add "H36: a resumed session refuses a source of other content, and takes its own" (fun r ->
+      let (s, token) = dropped r (session_content 22) in
+      check "sha256" (token.sk_sha256 = Some (sha256_of (String.sub (session_content 22) 0 1000)));
+      let again = entity_of (session_client ~opts:(chunked 1000) s.v_fetch) r in
+      let patches = s.v_patches in
+      check_eq "other content" (code (fun () -> send (Sdk_binary.session_resume again token)
+                                         (bytes_of (session_content 23)))) "binary_resume_invalid";
+      check "no append" (s.v_patches = patches);
+      let resumed = Sdk_binary.session_resume again token in
+      check "resolves to the entity" (send resumed (bytes_of (session_content 22)) == resumed);
+      check "stored" (s.v_bytes = session_content 22);
+      check "the next token" ((Sdk_binary.session_token_of resumed).sk_sha256 = Some (sha256_of (session_content 22))));
+
+  add "H39: a token naming credentials, another scheme or an unlisted origin is refused" (fun r ->
+      let token = { sk_entity = r.r_entity; sk_dialect = r.r_dialect; sk_match = [("id", "s1")];
+                    sk_offset = 0; sk_size = Some 10; sk_url = None; sk_sha256 = None } in
+      let ent = entity_of (session_client ~opts:[("hosts", ja [Str "cdn.test"])] listener) r in
+      List.iter (fun (what, t) ->
+          let e = refused (fun () -> Sdk_binary.session_resume ent t) in
+          check_eq what e.err_code "binary_resume_invalid";
+          (* This SDK's URL parser keeps userinfo in the host, which the origin
+             check would refuse as well: the message tells the two apart. *)
+          if what = "userinfo" then check e.err_msg (contains e.err_msg "credentials"))
+        [("userinfo", { token with sk_url = Some "http://user:pw@api.test/upload/s1" });
+         ("ftp", { token with sk_url = Some "ftp://api.test/upload/s1" });
+         ("ftp listed", { token with sk_url = Some "ftp://cdn.test/upload/s1" });
+         ("javascript", { token with sk_url = Some "javascript:alert(1)" });
+         ("unlisted", { token with sk_url = Some "http://elsewhere.test/upload/s1" });
+         ("offset past size", { token with sk_offset = 11 });
+         ("digest", { token with sk_sha256 = Some "not a digest" })];
+      List.iter (fun url ->
+          let next = Sdk_binary.session_resume ent { token with sk_url = Some url } in
+          check url ((Sdk_binary.session_token_of next).sk_url = Some url))
+        ["http://api.test/upload/s1"; "https://cdn.test/upload/s1"]);
+
+  add "H39: resume() makes the token's URL and record a secret of the client" (fun r ->
+      let cl = session_client listener in
+      let url = "http://api.test/upload/s1?sig=CAPSIG-r5t6y7u8i9" in
+      let id = "CAPID-o9i8u7y6t5" in
+      ignore (Sdk_binary.session_resume (entity_of cl r)
+                { sk_entity = r.r_entity; sk_dialect = r.r_dialect; sk_match = [("id", id)];
+                  sk_offset = 0; sk_size = None; sk_url = Some url; sk_sha256 = None });
+      let seen = match cl.cl_rootctx with
+        | Some root -> jsonify (cl.cl_utility.u_clean root (jo [("url", Str url); ("id", Str id)]))
+        | None -> url in
+      check seen (not (contains seen "CAPSIG") && not (contains seen id)));
+
+  add "H39: an append limit below the floor is refused; a limit of zero is none" (fun r ->
+      if r.r_dialect = "ietf" then
+        List.iter (fun (limit, patches) ->
+            let s = scripted_session r ~read:(fun s ->
+                Some { st = 200; hs = offset_hs s @ [("upload-limit", "max-append-size=" ^ limit)] @ ietf_done r s.v_complete;
+                       bd = Some (record_text "s1" s.v_size (String.length s.v_bytes)) }) in
+            let (_, ent) = scripted_open ~opts:(chunked 1000) r s in
+            if limit = "500" then begin
+              let e = conflicted "limit" (fun () -> send ent (bytes_of (session_content 24))) in
+              check e.err_msg (contains e.err_msg "500")
+            end
+            else ignore (send ent (bytes_of (session_content 24)));
+            check_eq ("max-append-size=" ^ limit) (string_of_int s.v_patches) (string_of_int patches))
+          [("500", 0); ("0", 5)]);
+
+  add "a chunk option of 0 takes the default chunk" (fun r ->
+      let s = scripted_session r in
+      let (_, ent) = scripted_open ~opts:(chunked 0) r s in
+      ignore (send ent (bytes_of (session_content 25)));
+      check_eq "appends" (string_of_int s.v_patches) "1";
+      check "stored" (s.v_bytes = session_content 25));
+
+  add "a source in a field the operation does not declare binary is refused, unsent" (fun r ->
+      let s = scripted_session r in
+      let ent = entity_of (session_client s.v_fetch) r in
+      check_eq "code" (code (fun () -> ent.e_create ~sources:[("note", bytes_of "x")] (jo [("size", Num 5.)]) Noval))
+        "binary_source_refused";
+      check "nothing created" (s.v_size = 0));
+
+  add "a source that changes, says more than it has, or is spent is refused" (fun r ->
+      match write with
+      | Some w when Some r = first ->
+        let calls = ref [] in
+        let cl = session_client (Func (fun _ args _ _ ->
+            calls := !calls @ [String.length (body_of (getp (getelem args (Num 1.)) "body"))];
+            say 200 [] (Some "{}"))) in
+        if has "stream" then begin
+          let more = Sdk_binary.stream cl ~size:3000 (let given = ref false in
+                                                     fun () -> if !given then None else (given := true; Some (String.make 4000 'm'))) in
+          let e = refused (fun () -> (snd (handle cl w)).bh_put more) in
+          check_eq "code" e.err_code "binary_source_refused";
+          check e.err_msg (contains e.err_msg "more than the 3000 bytes");
+          calls := [];
+          let once = stream_of cl (String.make 100 'o') 100 in
+          ignore ((snd (handle cl w)).bh_put once);
+          check_eq "spent" (code (fun () -> (snd (handle cl w)).bh_put once)) "binary_source_spent";
+          check "one body" (!calls = [100])
+        end;
+        if has "fs" then begin
+          let file = Filename.concat (tmpdir ()) "grows.bin" in
+          write_file file (String.make 3000 '\001');
+          let named = Sdk_binary.path cl file in
+          let oc = open_out_gen [Open_append; Open_binary] 0o600 file in
+          output_string oc (String.make 10 '\002'); close_out oc;
+          let e = refused (fun () -> (snd (handle cl w)).bh_put named) in
+          check_eq "code" e.err_code "binary_source_refused";
+          check e.err_msg (contains e.err_msg "changed size")
+        end
+      | _ -> ());
+
+  List.concat_map (fun r ->
+      List.filter_map (fun (name, run) ->
+          let named = String.length name >= 12 && String.sub name 0 12 = "send() names" in
+          if named = has (plugin_of r) then None
+          else Some (r.r_entity ^ " (" ^ r.r_dialect ^ "): " ^ name, fun () ->
+              s_fault := ""; s_patches := []; s_reads := 0;
+              run r)) !cases) refs
+
 let run_block label cases =
   let ran = ref 0 and failed = ref 0 in
   List.iter (fun (name, run) ->
@@ -2260,11 +2967,23 @@ let run_block label cases =
 
 let () =
   let (read, write, multipart) = slots () in
+  s_refs := session_refs ();
+  let first l = match l with s :: _ -> Some s | [] -> None in
+  (* An upload session drives its entity's own operations, whether or not
+     the SDK has a binary slot beside it. *)
+  let session () =
+    let cases = session_cases !s_refs (first write) in
+    if !s_refs = [] then 0 else snd (run_block "binary: session ran" cases) in
   (* An SDK need not declare a binary slot; the binary lanes require the
      counted lines, so a skip there still fails them. *)
   if read = [] && write = [] && multipart = [] then begin
-    print_endline "binary: skipped, this SDK declares no binary slot";
-    exit 0
+    if !s_refs = [] then begin
+      print_endline "binary: skipped, this SDK declares no binary slot";
+      exit 0
+    end;
+    let failed = session () in
+    cleanup ();
+    exit (if failed > 0 then 1 else 0)
   end;
   print_endline ("binary: the listener is a system.fetch in memory: this SDK ships no transport, " ^
                  "so redirects are the supplied fetch's to follow or refuse");
@@ -2275,7 +2994,6 @@ let () =
   let stored = store_cases read write in
   let (sran, sfailed) = run_block "binary: store ran" stored in
   let (ran, failed) = run_block "binary: ran" all in
-  let first l = match l with s :: _ -> Some s | [] -> None in
   let hardening = hardening_cases (first read) (first write) (first multipart)
                   @ (match first read with Some r -> resume_hardening_cases r | None -> []) in
   if hardening = [] then print_endline "FAIL this SDK has a binary slot to harden: none was found";
@@ -2291,6 +3009,8 @@ let () =
   let unbuilt = resumed = [] && first read <> None && has "fs" in
   if unbuilt then print_endline "FAIL this SDK has a save() to resume: no resume case was built";
   let (_, rfailed) = run_block "binary: resume ran" resumed in
+  let sessfailed = session () in
   cleanup ();
   exit (if all = [] || stored = [] || failed > 0 || sfailed > 0 || sran = 0 || ran = 0
-           || hran = 0 || hfailed > 0 || tran = 0 || tfailed > 0 || unbuilt || rfailed > 0 then 1 else 0)
+           || hran = 0 || hfailed > 0 || tran = 0 || tfailed > 0 || unbuilt || rfailed > 0
+           || sessfailed > 0 then 1 else 0)

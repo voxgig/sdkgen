@@ -34,6 +34,42 @@ type resume_token = {
   tk_sha256 : string;
 }
 
+(* An upload session's token: plain data, never a value, and a capability.
+ * `sk_match` names the record, by key; `sk_url` is the create's Location;
+ * `sk_sha256` binds the bytes the server had acknowledged at `sk_offset`.
+ * Its JSON form is Sdk_binary's. *)
+type session_token = {
+  sk_entity : string;
+  sk_dialect : string;
+  sk_match : (string * string) list;  (* sorted by key *)
+  sk_offset : int;
+  sk_size : int option;
+  sk_url : string option;
+  sk_sha256 : string option;
+}
+
+(* What a session entity is, written on it by the generator: the marker a
+ * session entity is found by, and the operations its driver runs. *)
+type session_def = {
+  sd_dialect : string;
+  sd_append : string;
+  sd_offset : string;
+}
+
+(* What the SDK knows of one session, kept on its entity instance and gone
+ * with it: where the create said it is, and how far it has gone. *)
+type session_state = {
+  mutable ss_location : string option;
+  mutable ss_origin : string option;
+  mutable ss_size : int option;
+  mutable ss_offset : int option;
+  mutable ss_sha256 : string option;
+  mutable ss_resumed : bool;
+}
+
+(* A header's whole number: absent, past this platform's integer, or stated. *)
+type stated_int = Not_stated | Unfit_int | Stated of int
+
 (* Branded SDK error. Raised as `Sdk_error_exc` on the throwing path; carried
  * as `sdk_error option` on the (value, err) pipeline return tuples. *)
 type sdk_error = {
@@ -65,6 +101,9 @@ type binary_source = {
   bs_replayable : bool;
   bs_spent : unit -> bool;
   bs_open : unit -> (unit -> string option);
+  (* A reader from an offset, with its close, where the source can be read
+   * again; a stream has none, and is spent after a failure. *)
+  bs_open_at : (int -> (unit -> string option) * (unit -> unit)) option;
   (* Lets go of whatever an unfinished read holds: a file closed, the
    * caller's stream told it is no longer read. *)
   bs_release : unit -> unit;
@@ -315,6 +354,10 @@ and entity_obj = {
   mutable e_info : (string * transfer_info) list;
   (* The token of each slot's last kept partial. *)
   mutable e_tokens : (string * resume_token) list;
+  (* Set by the generator on an upload session entity alone. *)
+  mutable e_session : session_def option;
+  (* What this instance knows of its session. *)
+  mutable e_sstate : session_state option;
 }
 
 (* An entity's named bytes. Each call is one run of the entity's own
@@ -380,6 +423,10 @@ and binary_api = {
   ba_info : entity_obj -> string -> transfer_info option;
   ba_save_resume : binary_call -> string -> resume_token -> value -> value -> entity_obj;
   ba_token : entity_obj -> string -> resume_token option;
+  (* An upload session's send(), token() and resume(). *)
+  ba_send : entity_obj -> binary_source -> value -> value -> entity_obj;
+  ba_session_token : entity_obj -> session_token;
+  ba_resume : entity_obj -> session_token -> entity_obj;
   ba_plugins : binary_plugin list;
 }
 
@@ -390,6 +437,7 @@ and binary_plugin =
   | Fs_plugin of fs_plugin
   | Digest_plugin of digest_plugin
   | Resume_plugin of resume_plugin
+  | Session_plugin of session_plugin
 
 and sink_ops = {
   so_write : string -> unit;
@@ -473,6 +521,20 @@ and resume_env = {
 and resume_plugin = {
   rp_check : resume_token -> entity:string -> mtch:(string * string) list -> slot:string -> resume_token;
   rp_receive : resume_env -> ctx -> response -> value -> resume_token option -> resume_expect -> sink_ops -> partial_ops -> unit;
+}
+
+(* An upload session's dialect, over header lists with lowercase names. *)
+and session_plugin = {
+  sp_name : string;
+  sp_dialect : string;
+  sp_revision : string;
+  sp_offset_headers : unit -> (string * string) list;
+  (* offset, length, whether it is the last append *)
+  sp_append_headers : int -> int -> bool -> (string * string) list;
+  sp_offset_of : (string * string) list -> stated_int;
+  sp_size_of : (string * string) list -> stated_int;
+  sp_limit_of : ((string * string) list -> int option) option;
+  sp_complete_of : ((string * string) list -> bool option) option;
 }
 
 (* Construction spec for a context (py passes an untyped ctxmap dict that

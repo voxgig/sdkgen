@@ -56,43 +56,51 @@ let source ?name ?type_ (path : string) : binary_source =
       open_fds := List.filter (fun x -> x != d) !open_fds;
       (try Unix.close d with _ -> ())
     end in
+  let reader (offset : int) : (unit -> string option) * (unit -> unit) =
+    let fd = ref None in
+    let left = ref (size - offset) in
+    let close () = match !fd with Some d -> fd := None; close_fd d | None -> () in
+    let rec next () =
+      match !fd with
+      | None ->
+        let d = (try Unix.openfile path [Unix.O_RDONLY; Unix.O_NONBLOCK; Unix.O_CLOEXEC] 0
+                 with e -> failed "binary_source_refused" "The file given to binary.path() cannot be opened" e) in
+        fd := Some d;
+        open_fds := d :: !open_fds;
+        let now = (try Unix.fstat d
+                   with e -> close (); failed "binary_source_refused" "The file given to binary.path() cannot be read" e) in
+        if now.Unix.st_kind <> Unix.S_REG || not (same_file now st) then begin
+          close ();
+          fail "binary_source_refused" "The path given to binary.path() is no longer the file it named."
+        end;
+        if now.Unix.st_size <> size then (close (); changed ());
+        (try Unix.clear_nonblock d with _ -> ());
+        if 0 < offset then
+          (try ignore (Unix.lseek d offset Unix.SEEK_SET)
+           with e -> close (); failed "binary_source_refused" "The file given to binary.path() cannot be read" e);
+        next ()
+      | Some d ->
+        if !left = 0 then (close (); None)
+        else begin
+          let buf = Bytes.create (min chunk_size !left) in
+          let n = (try Unix.read d buf 0 (Bytes.length buf)
+                   with e -> close (); failed "binary_source_refused" "The file given to binary.path() cannot be read" e) in
+          if n = 0 then (close (); changed ());
+          left := !left - n;
+          Some (Bytes.sub_string buf 0 n)
+        end in
+    (next, close) in
   { bs_kind = "path"; bs_data = "";
     bs_name = (match name with Some n -> Some n | None -> Some (Filename.basename path));
     bs_type = (match type_ with Some "" -> None | t -> t);
     bs_size = Some size; bs_replayable = true;
     bs_spent = (fun () -> false);
     bs_release = (fun () -> List.iter close_fd !open_fds);
-    bs_open = (fun () ->
-        let fd = ref None in
-        let left = ref size in
-        let close () = match !fd with Some d -> fd := None; close_fd d | None -> () in
-        let rec next () =
-          match !fd with
-          | None ->
-            let d = (try Unix.openfile path [Unix.O_RDONLY; Unix.O_NONBLOCK; Unix.O_CLOEXEC] 0
-                     with e -> failed "binary_source_refused" "The file given to binary.path() cannot be opened" e) in
-            fd := Some d;
-            open_fds := d :: !open_fds;
-            let now = (try Unix.fstat d
-                       with e -> close (); failed "binary_source_refused" "The file given to binary.path() cannot be read" e) in
-            if now.Unix.st_kind <> Unix.S_REG || not (same_file now st) then begin
-              close ();
-              fail "binary_source_refused" "The path given to binary.path() is no longer the file it named."
-            end;
-            if now.Unix.st_size <> size then (close (); changed ());
-            (try Unix.clear_nonblock d with _ -> ());
-            next ()
-          | Some d ->
-            if !left = 0 then (close (); None)
-            else begin
-              let buf = Bytes.create (min chunk_size !left) in
-              let n = (try Unix.read d buf 0 (Bytes.length buf)
-                       with e -> close (); failed "binary_source_refused" "The file given to binary.path() cannot be read" e) in
-              if n = 0 then (close (); changed ());
-              left := !left - n;
-              Some (Bytes.sub_string buf 0 n)
-            end in
-        next) }
+    bs_open = (fun () -> fst (reader 0));
+    (* OCaml 4.14 has no O_NOFOLLOW: the open file is checked as bs_open's
+     * is, and then seeked. A read of nothing opens nothing. *)
+    bs_open_at = Some (fun offset ->
+        if size <= offset then ((fun () -> None), (fun () -> ())) else reader offset) }
 
 let kind_name (k : Unix.file_kind) : string =
   match k with

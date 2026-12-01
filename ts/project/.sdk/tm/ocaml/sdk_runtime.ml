@@ -1771,6 +1771,60 @@ let make_url_util (ctx : ctx) : (string * sdk_error option) =
 (* A body streamed from its sources: a reader system.fetch pulls as it sends,
  * sized where every part is, and opened again for another attempt only
  * where every source can be read again. Never buffered here. *)
+type url_parts = { u_scheme : string; u_host : string; u_hostname : string; u_rest : string }
+
+let parse_url (u : string) : url_parts option =
+  match String.index_opt u ':' with
+  | Some i when i > 0 && i + 2 < String.length u && String.sub u (i + 1) 2 = "//" ->
+    let scheme = String.lowercase_ascii (String.sub u 0 i) in
+    let after = String.sub u (i + 3) (String.length u - i - 3) in
+    let stop = List.fold_left (fun acc c -> match String.index_opt after c with
+        | Some j -> min acc j | None -> acc) (String.length after) ['/'; '?'; '#'] in
+    let host = String.lowercase_ascii (String.sub after 0 stop) in
+    let hostname =
+      if String.length host > 0 && host.[0] = '[' then
+        (match String.index_opt host ']' with Some j -> String.sub host 0 (j + 1) | None -> host)
+      else (match String.index_opt host ':' with Some j -> String.sub host 0 j | None -> host) in
+    if host = "" then None
+    else Some { u_scheme = scheme; u_host = host; u_hostname = hostname;
+                u_rest = String.sub after stop (String.length after - stop) }
+  | _ -> None
+
+let origin_of (p : url_parts) : string = p.u_scheme ^ "://" ^ p.u_host
+
+(* A capability URL on another origin is a secret from the moment it is seen:
+ * the whole of it, host with path and query, the query, and each value. *)
+let register_capability (ctx : ctx) (url : string) (p : url_parts) =
+  let add v = if v <> "" then (cu ctx).u_clean_add ctx v in
+  add url;
+  add (p.u_host ^ p.u_rest);
+  match String.index_opt p.u_rest '?' with
+  | Some i ->
+    let q = String.sub p.u_rest (i + 1) (String.length p.u_rest - i - 1) in
+    let q = List.hd (String.split_on_char '#' q) in
+    add q;
+    List.iter (fun pair ->
+        match String.index_opt pair '=' with
+        | Some j -> add (String.sub pair (j + 1) (String.length pair - j - 1))
+        | None -> ()) (String.split_on_char '&' q)
+  | None -> ()
+
+(* A Location an answer gives on another origin than the request's names a
+ * resource there, such as an upload session: a capability from the moment
+ * the answer arrives, before any hook sees it. *)
+let register_location (ctx : ctx) (requested : string) (fetched : value) : unit =
+  match header_ci (getp fetched "headers") "location", parse_url requested with
+  | Str loc, Some from when loc <> "" ->
+    let target =
+      if parse_url loc <> None then loc
+      else if String.length loc >= 2 && String.sub loc 0 2 = "//" then from.u_scheme ^ ":" ^ loc
+      else if loc.[0] = '/' then origin_of from ^ loc
+      else loc in
+    (match parse_url target with
+     | Some t when origin_of t <> origin_of from -> register_capability ctx target t
+     | _ -> ())
+  | _ -> ()
+
 let plan_body (ctx : ctx) (plan : body_plan) (fetchdef : value) : unit =
   let reader () =
     let read = Sdk_binary.plan_open ctx plan in
@@ -1885,7 +1939,7 @@ let make_request_util (ctx : ctx) : (response option * sdk_error option) =
                response := new_response (empty_map ());
                (!response).rs_err <- Some (ctx_make_error ctx "request_no_response" "response: undefined")
              end else (match fetched with
-               | Map _ -> response := new_response fetched
+               | Map _ -> register_location ctx url fetched; response := new_response fetched
                | _ -> (!response).rs_err <- Some (ctx_make_error ctx "request_invalid_response" "response: invalid type")));
           spec.sp_step <- "postrequest";
           ctx.c_response <- Some !response;
@@ -2070,26 +2124,6 @@ let redirect_max = 5
 let credential_headers = ["authorization"; "cookie"; "proxy-authorization"]
 let loopback_hosts = ["127.0.0.1"; "[::1]"; "localhost"]
 
-type url_parts = { u_scheme : string; u_host : string; u_hostname : string; u_rest : string }
-
-let parse_url (u : string) : url_parts option =
-  match String.index_opt u ':' with
-  | Some i when i > 0 && i + 2 < String.length u && String.sub u (i + 1) 2 = "//" ->
-    let scheme = String.lowercase_ascii (String.sub u 0 i) in
-    let after = String.sub u (i + 3) (String.length u - i - 3) in
-    let stop = List.fold_left (fun acc c -> match String.index_opt after c with
-        | Some j -> min acc j | None -> acc) (String.length after) ['/'; '?'; '#'] in
-    let host = String.lowercase_ascii (String.sub after 0 stop) in
-    let hostname =
-      if String.length host > 0 && host.[0] = '[' then
-        (match String.index_opt host ']' with Some j -> String.sub host 0 (j + 1) | None -> host)
-      else (match String.index_opt host ':' with Some j -> String.sub host 0 j | None -> host) in
-    if host = "" then None
-    else Some { u_scheme = scheme; u_host = host; u_hostname = hostname;
-                u_rest = String.sub after stop (String.length after - stop) }
-  | _ -> None
-
-let origin_of (p : url_parts) : string = p.u_scheme ^ "://" ^ p.u_host
 
 (* A Location against the URL it answered. *)
 let resolve_url (base : url_parts) (loc : string) : string =
@@ -2129,23 +2163,6 @@ let redirect_refused (status : int) (why : string) : sdk_error =
   mk_error "binary_redirect_refused"
     ("The file transfer was answered by a redirect (" ^ string_of_int status ^
      ") that it does not follow: " ^ why ^ ".")
-
-(* A capability URL on another origin is a secret from the moment it is seen:
- * the whole of it, host with path and query, the query, and each value. *)
-let register_capability (ctx : ctx) (url : string) (p : url_parts) =
-  let add v = if v <> "" then (cu ctx).u_clean_add ctx v in
-  add url;
-  add (p.u_host ^ p.u_rest);
-  match String.index_opt p.u_rest '?' with
-  | Some i ->
-    let q = String.sub p.u_rest (i + 1) (String.length p.u_rest - i - 1) in
-    let q = List.hd (String.split_on_char '#' q) in
-    add q;
-    List.iter (fun pair ->
-        match String.index_opt pair '=' with
-        | Some j -> add (String.sub pair (j + 1) (String.length pair - j - 1))
-        | None -> ()) (String.split_on_char '&' q)
-  | None -> ()
 
 let credential_header (ctx : ctx) (name : string) (v : value) : bool =
   let cfg = clean_config ctx in

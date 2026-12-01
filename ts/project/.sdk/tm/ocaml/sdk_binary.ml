@@ -18,6 +18,12 @@ let bytes ?name ?type_ (data : string) : binary_source =
     bs_open = (fun () ->
         let given = ref false in
         fun () -> if !given then None else (given := true; Some data));
+    bs_open_at = Some (fun offset ->
+        let given = ref (offset >= String.length data) in
+        ((fun () ->
+            if !given then None
+            else (given := true; Some (String.sub data offset (String.length data - offset)))),
+         (fun () -> ())));
     bs_release = (fun () -> ()) }
 
 (* A source serialised anywhere is described, never copied, and never names
@@ -468,6 +474,63 @@ let token_of_json (text : string) : resume_token =
   | v -> token_of_value v
   | exception Sdk_error_exc e when e.err_code = "binary_resume_invalid" -> raise (Sdk_error_exc e)
   | exception _ -> raise (token_invalid "it is not a resume token")
+
+(* ---- an upload session: its token's plain-data forms, and the entity's
+ * send(), token() and resume(), reached through the client's feature ---- *)
+
+let session_token_value (t : session_token) : value =
+  jo ([("binary$", Str "session"); ("entity", Str t.sk_entity); ("dialect", Str t.sk_dialect);
+       ("match", jo (List.map (fun (k, v) -> (k, Str v)) t.sk_match));
+       ("offset", vint_of t.sk_offset)]
+      @ (match t.sk_size with Some n -> [("size", vint_of n)] | None -> [])
+      @ (match t.sk_url with Some u -> [("url", Str u)] | None -> [])
+      @ (match t.sk_sha256 with Some d -> [("sha256", Str d)] | None -> []))
+
+let session_token_json (t : session_token) : string =
+  jsonify ~flags:(jo [("indent", Num 0.)]) (session_token_value t)
+
+let session_invalid (why : string) = refused "binary_resume_invalid" ("The resume token " ^ why ^ ".")
+
+(* A token read back from its plain-data form; anything else is no token. A
+ * count beyond this platform's integer does not fit. *)
+let session_token_of_value (v : value) : session_token =
+  if getp v "binary$" <> Str "session" then raise (session_invalid "is not an upload session's");
+  let text k = match getp v k with Str s -> s | _ -> "" in
+  let whole = function
+    | Num n when Float.is_integer n && 0. <= n && n < float_of_int max_int -> int_of_float n
+    | _ -> raise (session_invalid "holds no whole offset and size") in
+  let optional k f = match getp v k with Noval | Null -> None | x -> Some (f x) in
+  let m = getp v "match" in
+  (match m with
+   | Map _ when List.for_all (fun k -> match getp m k with Map _ | List _ -> false | _ -> true) (keysof m) -> ()
+   | _ -> raise (session_invalid "names no record"));
+  { sk_entity = text "entity"; sk_dialect = text "dialect"; sk_match = match_pairs m;
+    sk_offset = whole (getp v "offset"); sk_size = optional "size" whole;
+    sk_url = optional "url" (function
+        | Str s -> s | _ -> raise (session_invalid "holds a session URL that is not http or https"));
+    sk_sha256 = optional "sha256" (function
+        | Str s -> s | _ -> raise (session_invalid "holds a digest that is not a SHA-256 value")) }
+
+let session_token_of_json (text : string) : session_token =
+  match Sdk_json.json_read text with
+  | v -> session_token_of_value v
+  | exception Sdk_error_exc e when e.err_code = "binary_resume_invalid" -> raise (Sdk_error_exc e)
+  | exception _ -> raise (session_invalid "is not an upload session's")
+
+let session_api (ent : entity_obj) : binary_api =
+  match ent.e_client.cl_binary with
+  | Some api -> api
+  | None ->
+    raise (refused "binary_feature_inactive"
+             ("Entity \"" ^ ent.e_name ^ "\" is an upload session: send(), token() and resume() " ^
+              "need the binary feature."))
+
+let session_send ?(opts = Noval) ?(ctrl = Noval) (ent : entity_obj) (src : binary_source) : entity_obj =
+  (session_api ent).ba_send ent src opts ctrl
+
+let session_token_of (ent : entity_obj) : session_token = (session_api ent).ba_session_token ent
+
+let session_resume (ent : entity_obj) (t : session_token) : entity_obj = (session_api ent).ba_resume ent t
 
 (* ---- faults inside a body, for netsim and the test feature's net ---- *)
 

@@ -179,3 +179,40 @@ let digest (algorithm : string) (data : string) : string =
   let h = raw algorithm in
   h.hs_update data;
   h.hs_digest ()
+
+(* A SHA-256 whose state is copied: an upload session keeps the digest of
+ * the bytes a server has acknowledged while it reads on past them. *)
+type sha256_state = { s_h : int array; s_pending : Buffer.t; mutable s_total : int }
+
+let sha256_start () : sha256_state = { s_h = Array.copy h256; s_pending = Buffer.create 64; s_total = 0 }
+
+let sha256_copy (s : sha256_state) : sha256_state =
+  let b = Buffer.create 64 in
+  Buffer.add_buffer b s.s_pending;
+  { s_h = Array.copy s.s_h; s_pending = b; s_total = s.s_total }
+
+let sha256_update (s : sha256_state) (data : string) : unit =
+  s.s_total <- s.s_total + String.length data;
+  Buffer.add_string s.s_pending data;
+  let all = Buffer.contents s.s_pending in
+  let whole = String.length all / 64 * 64 in
+  let off = ref 0 in
+  while !off < whole do compress256 s.s_h all !off; off := !off + 64 done;
+  Buffer.clear s.s_pending;
+  Buffer.add_string s.s_pending (String.sub all whole (String.length all - whole))
+
+(* The raw digest of what was fed so far; the state goes on unchanged. *)
+let sha256_value (s : sha256_state) : string =
+  let c = sha256_copy s in
+  let rest = Buffer.length c.s_pending in
+  let padlen = let n = (64 - 8 - 1 - rest) mod 64 in if n < 0 then n + 64 else n in
+  let tail = Bytes.make (1 + padlen + 8) '\000' in
+  Bytes.set tail 0 '\x80';
+  let bits = c.s_total * 8 in
+  for i = 0 to 7 do
+    Bytes.set tail (Bytes.length tail - 1 - i) (Char.chr ((bits lsr (8 * i)) land 0xff))
+  done;
+  let data = Buffer.contents c.s_pending ^ Bytes.to_string tail in
+  let off = ref 0 in
+  while !off < String.length data do compress256 c.s_h data !off; off := !off + 64 done;
+  String.init 32 (fun i -> Char.chr ((c.s_h.(i / 4) lsr (8 * (3 - i mod 4))) land 0xff))

@@ -241,6 +241,8 @@ type xfer = {
   mutable x_release : unit -> unit;
   (* The token a save continues from, checked already. *)
   x_resume : resume_token option;
+  (* An upload session's run: its dialect's headers, and its answer. *)
+  x_session : BinarySession.wire option;
 }
 
 let new_info (status : int) : transfer_info =
@@ -357,7 +359,7 @@ let make ?(plugins : binary_plugin list = []) () : feature =
   let tick (x : xfer) final =
     match getp x.x_map "tick" with Func _ as t -> ignore (call_vfn t (Bool final)) | _ -> () in
 
-  let transfer ?resume (call : binary_call) (opts : value) (ctrl : value) mode sink : xfer =
+  let transfer ?resume ?session (call : binary_call) (opts : value) (ctrl : value) mode sink : xfer =
     let tmap = jo [("slot", Str call.bc_slot); ("direction", Str call.bc_direction);
                    ("count", vint_of 0); ("attempt", vint_of 0)] in
     List.iter (fun key -> match getp opts key with Str s -> setp tmap key (Str s) | _ -> ())
@@ -369,7 +371,8 @@ let make ?(plugins : binary_plugin list = []) () : feature =
     let report = tick_of tmap ctrl in
     setp tmap "tick" (Func (fun _ v _ _ -> report (v = Bool true); Noval));
     { x_map = tmap; x_call = call; x_mode = mode; x_sink = sink; x_ctrl = ctrl;
-      x_info = None; x_chunks = None; x_release = (fun () -> ()); x_resume = resume } in
+      x_info = None; x_chunks = None; x_release = (fun () -> ()); x_resume = resume;
+      x_session = session } in
 
   let with_transfer (ctrl : value) (tmap : value) : value =
     let out = empty_map () in
@@ -624,6 +627,9 @@ let make ?(plugins : binary_plugin list = []) () : feature =
           List.iter (fun k -> if String.lowercase_ascii k = name then ignore (delprop headers (Str k)))
             (keysof headers);
           setp headers name (Str v) in
+        (match x.x_session with
+         | Some w -> List.iter (fun (k, v) -> set k v) w.BinarySession.w_headers
+         | None -> ());
         if x.x_call.bc_direction = "read" then begin
           (match getp tmap "range" with Map _ as r -> set "range" (range_header r) | _ -> ());
           (match getp tmap "ifRange" with Str v -> set "if-range" v | _ -> ());
@@ -640,8 +646,14 @@ let make ?(plugins : binary_plugin list = []) () : feature =
 
   (* What an upload's answer says of the stored version. *)
   let pre_done ctx =
+    BinarySession.created ctx;
     let tmap = ctx.c_ctrl.ctrl_transfer in
-    match List.find_opt (fun x -> x.x_map == tmap) (guarded (fun () -> !flight)), ctx.c_result with
+    let found = List.find_opt (fun x -> x.x_map == tmap) (guarded (fun () -> !flight)) in
+    (match found, ctx.c_result with
+     | Some { x_session = Some w; _ }, Some result ->
+       w.BinarySession.w_answer <- BinarySession.header_list result.rt_headers
+     | _ -> ());
+    match found, ctx.c_result with
     | Some x, Some result when x.x_call.bc_direction = "write" ->
       sent tmap;
       let info = new_info result.rt_status in
@@ -709,6 +721,33 @@ let make ?(plugins : binary_plugin list = []) () : feature =
             | Some k -> k.kp_sink overwrite
             | None -> p.fp_sink file overwrite))));
     call.bc_entity in
+
+  (* One run of a session entity's operation, as a transfer of this feature's
+     whose report is the session's own. *)
+  let session_run (ent : entity_obj) opname sources (w : BinarySession.wire) total (ctrl : value) =
+    let ctrl = match ctrl with
+      | Map _ -> let c = clone ctrl in ignore (delprop c (Str "progress")); c
+      | _ -> empty_map () in
+    let call = { bc_entity = ent; bc_slot = ""; bc_op = opname; bc_select = empty_map ();
+                 bc_direction = "write" } in
+    let x = transfer ~session:w call (empty_map ()) ctrl Sink None in
+    (match total with Some n -> setp x.x_map "total" (vint_of n) | None -> ());
+    let given = with_transfer ctrl x.x_map in
+    run x (fun () ->
+        ignore (match opname with
+            | "load" -> ent.e_load (empty_map ()) given
+            | "create" -> ent.e_create ~sources (empty_map ()) given
+            | "patch" -> ent.e_patch ~sources (empty_map ()) given
+            | "remove" -> ent.e_remove (empty_map ()) given
+            | _ -> ent.e_update ~sources (empty_map ()) given)) in
+
+  let session_env = {
+    BinarySession.ev_options = (fun () -> !options);
+    ev_plugin = (fun dialect ->
+        List.find_map (function Session_plugin p when p.sp_dialect = dialect -> Some p | _ -> None) plugins);
+    ev_denied = (fun () -> Sdk_error_exc (denied "write"));
+    ev_run = session_run;
+  } in
 
   let api = {
     ba_bytes = (fun call opts ctrl ->
@@ -800,6 +839,10 @@ let make ?(plugins : binary_plugin list = []) () : feature =
 
     ba_info = (fun ent slot ->
         guarded (fun () -> Option.map copy_info (List.assoc_opt slot ent.e_info)));
+
+    ba_send = (fun ent src opts ctrl -> BinarySession.send session_env ent src opts ctrl);
+    ba_session_token = BinarySession.token;
+    ba_resume = BinarySession.resume;
 
     ba_plugins = plugins;
   } in

@@ -88,7 +88,7 @@ const Main = cmp(async function Main(props: any) {
 
 FEATURE_INC += -I feature/binary${binary.dirs.map((d: string) => ' -I ' + d).join('')}${binary.unix ? ' -I +unix' : ''}
 ${binary.unix ? 'FEATURE_LIB := $(filter-out unix.cma,$(FEATURE_LIB)) unix.cma\n' : ''}
-FEATURE_SRC += ${[...binary.files, 'feature/binary/BinaryFeature.ml'].join(' \\\n  ')}
+FEATURE_SRC += ${[...binary.files, 'feature/binary/BinarySession.ml', 'feature/binary/BinaryFeature.ml'].join(' \\\n  ')}
 
 BINARY_TESTS = test/feature/binary/binary_test.ml
 `)

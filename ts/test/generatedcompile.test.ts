@@ -13672,6 +13672,7 @@ const CODEC_LANES: CodecLane[] = [
     target: 'ocaml',
     runner: 'test/codec_test.ml',
     needs: 'ocamlc with its unix and threads libraries, and make',
+    session: /sdk_entity_(upload|part)\.ml$/,
     prepare: (sdkroot) => {
       const built = run(toolchain('make')!, ['OCAMLC=' + toolchain('ocamlc'), 'build'], sdkroot)
       return built.ok ? null : 'the generated SDK does not type-check:\n' + tail(built.out)
@@ -14228,7 +14229,7 @@ const SESSION_LINE = /binary: session ran (\d+) case\(s\), (\d+) failed/
 
 // The targets whose binary suite drives upload sessions, in both dialects:
 // their lane generates the session entities and turns the dialect plugins on.
-const SESSION_TARGETS = ['c', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'perl', 'php', 'py', 'rb', 'rust', 'ts', 'zig']
+const SESSION_TARGETS = ['c', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'ts', 'zig']
 
 const SESSION_PLUGINS = ['session-rufh', 'session-tus']
 
@@ -14897,7 +14898,13 @@ const BINARY_LANES: BinaryLane[] = [
         : { bin: make, args: ['OCAMLC=' + ocamlc, 'test-binary'] }
     },
     probe: (sdkroot) => {
-      Fs.writeFileSync(Path.join(sdkroot, 'test', 'binary_off_probe.ml'), OCAML_BINARY_OFF_PROBE)
+      Fs.writeFileSync(Path.join(sdkroot, 'test', 'binary_off_probe.ml'), OCAML_BINARY_OFF_PROBE.replace(
+        '    print_endline ("BINARY-OFF ',
+        '    (match Sdk_client.entity client "upload" Noval with\n' +
+        '     | Some ({ e_session = Some _; _ } as up) ->\n' +
+        '       tryit (fun () -> ignore (Sdk_binary.session_send up (Sdk_binary.bytes "x")))\n' +
+        '     | _ -> ());\n' +
+        '    print_endline ("BINARY-OFF '))
       Fs.writeFileSync(Path.join(sdkroot, 'binary_off_probe.mk'), 'include Makefile\n' +
         'run_binary_off_probe: $(SDK) test/binary_off_probe.ml\n' +
         '\t$(OCAMLC) $(INC) $(FEATURE_LIB) $(SDK) test/binary_off_probe.ml ' +

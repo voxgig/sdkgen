@@ -276,6 +276,13 @@ let at_params (ent : entity_obj) (point : value) =
   ent.e_data_set (jo (params point));
   ent.e_match_set (jo (params point))
 
+(* An upload session's append is its driver's, not a slot: the generator
+   marks a session entity, and the scans below leave it out. *)
+let session_entity (ename : string) : bool =
+  match Sdk_client.entity (Sdk_client.make (jo [("base", Str "http://probe.test")])) ename Noval with
+  | Some ent -> ent.e_session <> None
+  | None -> false
+
 let cases (client : unit -> sdk_client) : (string * (unit -> unit)) list =
   let config = Sdk_config.make_config () in
   let entities = getp config "entity" in
@@ -309,7 +316,7 @@ let cases (client : unit -> sdk_client) : (string * (unit -> unit)) list =
                        else check_items (multipart_items a) expect)]
                 else [] in
               let raw_sent =
-                if writes && kind = "raw" then
+                if writes && kind = "raw" && not (session_entity ename) then
                   let binary = getp rb "binary" = Bool true in
                   [(label ^ " sends a raw " ^ (if binary then "binary" else "text") ^ " body", fun () ->
                        answer json_answer;
@@ -534,7 +541,7 @@ let origins_cases () : (string * (unit -> unit)) list * (unit -> unit) =
                       (not (contains (e.err_msg ^ jsonify e.err_result ^ jsonify e.err_spec ^ jsonify explain) capability));
                     incr refused)]) pts)
         ["load"; "update"; "patch"; "create"])
-    (List.sort compare (keysof entities));
+    (List.filter (fun e -> not (session_entity e)) (List.sort compare (keysof entities)));
   (!out, fun () ->
       Printf.printf "binary: origins refused %d redirect(s), followed %d, leaked %d credential(s)\n%!"
         !refused !followed !leaked)
@@ -549,7 +556,7 @@ let core_cases () : (string * (unit -> unit)) list =
       List.find_map (fun p ->
           let rs = getp p "response" in
           if getp rs "kind" = Str "raw" && getp rs "binary" = Bool true then Some (ename, p) else None) pts)
-      (List.sort compare (keysof entities)) in
+      (List.filter (fun e -> not (session_entity e)) (List.sort compare (keysof entities))) in
   match found with
   | None -> []
   | Some (ename, point) ->

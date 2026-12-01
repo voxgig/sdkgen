@@ -194,7 +194,9 @@ let () =
 `)
     }
 
-    if (fileflow && true === fileflow.active && 'file' === fileflow.kind) {
+    // A session entity's append is its driver's: it has no file flow.
+    if (fileflow && true === fileflow.active && 'file' === fileflow.kind &&
+      (null == (entity as any).session || false === (entity as any).session.active)) {
       Content(fileFlowTest(entity, fileflow))
     }
 
