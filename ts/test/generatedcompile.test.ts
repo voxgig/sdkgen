@@ -1237,7 +1237,7 @@ pub fn main() void {
   // compile the snippets in the OS temp directory, whose mtime moves while the
   // SDK's own folders keep theirs. FOLD_ENTITY's contacts_field has a PATCH
   // beside its PUT, and the crud model's tutorial patches its first entity.
-  for (const [what, dir, extra] of [
+  for (const [what, dir, extra, features] of [
     ['the examples', 'ts-readme', undefined],
     ['the examples, with a patch', 'ts-readme-patch', FOLD_ENTITY],
     ['the examples, with a patch in the tutorial', 'ts-readme-crud', CRUD_MODEL],
@@ -1263,13 +1263,25 @@ pub fn main() void {
     ['examples with HTTP Basic in the header and a templated server URL', 'ts-readme-basic-templated',
       BASIC_TEMPLATED],
     ['examples with HTTP Basic in the query', 'ts-readme-basic-query', BASIC_QUERY],
-  ] as [string, string, string | undefined][]) {
+    // An entity's files as the README and the reference show them: by the
+    // handle alone, and with the feature, its plugins and an upload session.
+    ['the file examples, by the handle alone', 'ts-readme-files-core', () => CODEC_MODEL],
+    ['the file examples, with the binary feature', 'ts-readme-files',
+      () => binaryModel([...BINARY_PLUGINS, ...SESSION_PLUGINS], true), ['test', 'log', 'binary']],
+  ] as [string, string, string | undefined | (() => string), string[]?][]) {
     test('typescript: the README example tests type-check and run ' + what, async () => {
       ok(Fs.existsSync(TSC), 'no local typescript — run `npm install`')
 
       const sdkroot = Path.join(tmp, dir, 'ts')
-      await generateTo('ts', sdkroot, extra, undefined, { top: true })
+      const files = 'function' === typeof extra
+      await generateTo('ts', sdkroot, files ? extra() : extra, features, { top: true })
       linkDeps(sdkroot)
+      if (files) {
+        const pages = ['README.md', 'REFERENCE.md']
+          .map((f) => Fs.readFileSync(Path.join(sdkroot, f), 'utf8')).join('\n')
+        ok(/\.binary\(/.test((pages.match(/```ts\n[\s\S]*?```/g) ?? []).join('\n')),
+          'the pages show no file example, so this tests none')
+      }
       if (FOLD_ENTITY === extra || CRUD_MODEL === extra) {
         ok(Fs.readFileSync(Path.join(sdkroot, 'REFERENCE.md'), 'utf8').includes('.patch({'),
           'the reference has no patch example')
