@@ -25,9 +25,15 @@ class MetricsFeature : BaseFeature("metrics", "0.0.1", true) {
     var err = 0
     var totalMs = 0L
     var maxMs = 0L
+    // Bytes a file transfer moved, from the first transfer this bucket saw.
+    var bytes: MutableMap<String, Any?>? = null
 
-    fun record(): MutableMap<String, Any?> =
-      linkedMapOf("count" to count, "ok" to ok, "err" to err, "totalMs" to totalMs, "maxMs" to maxMs)
+    fun record(): MutableMap<String, Any?> {
+      val out: MutableMap<String, Any?> =
+        linkedMapOf("count" to count, "ok" to ok, "err" to err, "totalMs" to totalMs, "maxMs" to maxMs)
+      bytes?.let { out["bytes"] = LinkedHashMap(it) }
+      return out
+    }
   }
 
   override fun init(ctx: Context, options: MutableMap<String, Any?>) {
@@ -81,6 +87,12 @@ class MetricsFeature : BaseFeature("metrics", "0.0.1", true) {
     bump(this.total, ok, dur)
     bump(op, ok, dur)
 
+    val moved = KOTLINPACKAGE.utility.Transfer.moved(ctx)
+    if (moved != null) {
+      count(this.total, moved)
+      count(op, moved)
+    }
+
     val sink = this.options?.get("sink")
     if (sink is Consumer<*>) {
       val ops = linkedMapOf<String, Any?>()
@@ -96,6 +108,13 @@ class MetricsFeature : BaseFeature("metrics", "0.0.1", true) {
       } catch (e: Exception) {
       }
     }
+  }
+
+  private fun count(bucket: MetricsBucket, moved: Map<String, Any?>) {
+    val bytes = bucket.bytes ?: linkedMapOf<String, Any?>("read" to 0L, "written" to 0L)
+    bucket.bytes = bytes
+    val way = if ("read" == moved["direction"]) "read" else "written"
+    bytes[way] = (bytes[way] as Number).toLong() + (moved["bytes"] as Number).toLong()
   }
 
   private fun bump(bucket: MetricsBucket, ok: Boolean, dur: Long) {

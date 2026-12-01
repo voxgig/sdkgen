@@ -35,6 +35,7 @@ public class ValidateFeature extends BaseFeature {
 
   // Built rather than written, so the backticks cannot be lost in an edit.
   private static final String OPEN = ((char) 96) + "$OPEN" + ((char) 96);
+  private static final String ANY = ((char) 96) + "$ANY" + ((char) 96);
 
   private SdkClient client;
   private Map<String, Object> options = new LinkedHashMap<>();
@@ -91,7 +92,10 @@ public class ValidateFeature extends BaseFeature {
       return;
     }
 
-    List<String> errs = check(ctx, payload(ctx, opname), opspec, "request");
+    Map<String, Object> payload = payload(ctx, opname);
+    List<String> errs = new ArrayList<>();
+    Object checked = liftedContent(ctx, opspec, payload, errs);
+    errs.addAll(check(ctx, payload, checked, "request"));
     if (errs.isEmpty() || "report".equals(this.mode)) {
       return;
     }
@@ -172,6 +176,77 @@ public class ValidateFeature extends BaseFeature {
     // the caller holding an entity populated from a payload this feature had
     // just declared invalid.
     ctx.result.resdata = null;
+  }
+
+  // A binary field's value was lifted out of the data before this hook: it is
+  // checked as file content and described in the payload, never typed as text.
+  @SuppressWarnings("unchecked")
+  private static Object liftedContent(Context ctx, Object opspec, Map<String, Object> payload,
+      List<String> errs) {
+    Map<String, Object> sources = ctx.sources == null ? Map.of() : ctx.sources;
+    if (!(opspec instanceof Map) || sources.keySet().stream().allMatch("$body"::equals)) {
+      return opspec;
+    }
+    Map<String, Object> spec = new LinkedHashMap<>((Map<String, Object>) opspec);
+    for (Map.Entry<String, Object> lifted : sources.entrySet()) {
+      String name = lifted.getKey();
+      if ("$body".equals(name)) {
+        continue;
+      }
+      Object desc = describeContent(lifted.getValue());
+      if (desc == null) {
+        errs.add("Expected field " + name + " to be file content (a binary source, bytes or "
+            + "a string), but found " + (lifted.getValue() instanceof List
+                ? "a list holding other values" : typeName(lifted.getValue())) + ".");
+      }
+      spec.put(name, ANY);
+      payload.put(name, desc);
+    }
+    return spec;
+  }
+
+  private static String typeName(Object value) {
+    return value == null ? "null" : value instanceof Number ? "number"
+        : value instanceof Boolean ? "boolean" : value instanceof Map ? "object"
+        : value.getClass().getSimpleName();
+  }
+
+  @SuppressWarnings("unchecked")
+  private static Object describeContent(Object value) {
+    if (value instanceof List) {
+      List<Object> items = new ArrayList<>();
+      for (Object item : (List<Object>) value) {
+        if (item == null) {
+          continue;
+        }
+        Object desc = describeContent(item);
+        if (desc == null) {
+          return null;
+        }
+        items.add(desc);
+      }
+      return items;
+    }
+    if (value instanceof JAVAPACKAGE.core.BinarySourceBase) {
+      return ((JAVAPACKAGE.core.BinarySourceBase) value).describe();
+    }
+    Map<String, Object> desc = new LinkedHashMap<>();
+    if (value instanceof byte[] || value instanceof java.nio.ByteBuffer) {
+      desc.put("binary$", "bytes");
+      desc.put("size", value instanceof byte[] ? ((byte[]) value).length
+          : ((java.nio.ByteBuffer) value).remaining());
+      return desc;
+    }
+    if (value instanceof String) {
+      desc.put("binary$", "bytes");
+      desc.put("size", ((String) value).getBytes(java.nio.charset.StandardCharsets.UTF_8).length);
+      return desc;
+    }
+    if (value instanceof java.io.InputStream || value instanceof java.io.Reader) {
+      desc.put("binary$", "stream");
+      return desc;
+    }
+    return null;
   }
 
   // The payload an operation is about to send.

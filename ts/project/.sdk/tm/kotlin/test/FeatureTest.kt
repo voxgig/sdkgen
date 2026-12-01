@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNotSame
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -36,7 +37,10 @@ import KOTLINPACKAGE.feature.RetryFeature
 import KOTLINPACKAGE.feature.StreamingFeature
 import KOTLINPACKAGE.feature.TelemetryFeature
 import KOTLINPACKAGE.feature.TimeoutFeature
+import KOTLINPACKAGE.feature.ValidateFeature
 import KOTLINPACKAGE.sdktest.FeatureHarness.FhClock
+import KOTLINPACKAGE.sdktest.FeatureHarness.FhHarness
+import KOTLINPACKAGE.sdktest.FeatureHarness.FhOpSpec
 import KOTLINPACKAGE.sdktest.FeatureHarness.FhRecorder
 import KOTLINPACKAGE.sdktest.FeatureHarness.fhErrCode
 import KOTLINPACKAGE.sdktest.FeatureHarness.fhF
@@ -1414,5 +1418,257 @@ class FeatureTest {
     val b = h.op(fhOp("load").path("/w"))
     assertTrue(b.ok, "second load should hit the cache: ${b.err}")
     assertEquals(1, nf.calls, "expected 1 simulated call")
+  }
+
+  // --- file transfers ----------------------------------------------------------
+
+  private fun transferDef(method: String, body: Any?, direction: String): MutableMap<String, Any?> {
+    val def = fhMap("method", method, "headers", linkedMapOf<String, Any?>())
+    if (body != null) {
+      def["body"] = body
+    }
+    def["transfer"] = fhMap("direction", direction, "slot", "audio")
+    return def
+  }
+
+  private fun retrying(rec: FhRecorder): FhHarness {
+    val clock = FhClock()
+    return fhMake({ c, u, d -> rec.fetch(c, u, d) }, fhF(RetryFeature(), fhMap("retries", 3,
+      "minDelay", 1, "jitter", false, "sleep", sleepFn(clock))))
+  }
+
+  private fun send(h: FhHarness, def: MutableMap<String, Any?>): Any? =
+    h.utility.fetcher(h.rootctx, "http://api.test/episode/e1/audio", def)
+
+  private fun statuses(rec: FhRecorder, vararg codes: Int): MutableList<ByteArray> {
+    val bodies = mutableListOf<ByteArray>()
+    rec.reply = { n, fetchdef ->
+      val body = fetchdef["body"]
+      bodies.add(if (body is java.io.InputStream) body.readAllBytes() else body as ByteArray)
+      fhResponse(codes[minOf(n, codes.size) - 1], fhMap("ok", true), null)
+    }
+    return bodies
+  }
+
+  @Test
+  fun retry_aStreamIsSentAgainFromItsReopenEachTime() {
+    assumeFeatures("retry")
+    val rec = FhRecorder()
+    val bodies = statuses(rec, 503, 503, 200)
+    val opened = mutableListOf<java.io.InputStream>()
+    val def = transferDef("PUT", java.io.ByteArrayInputStream(byteArrayOf(1, 2, 3)), "write")
+    def["reopen"] = {
+      val fresh = java.io.ByteArrayInputStream(byteArrayOf(1, 2, 3))
+      opened.add(fresh)
+      fresh
+    }
+    val res = send(retrying(rec), def) as Map<String, Any?>
+    assertEquals(200, res["status"])
+    assertEquals(2, opened.size, "reopen was not called for each retry")
+    assertEquals(3, bodies.size)
+    for (body in bodies) {
+      assertEquals(listOf<Byte>(1, 2, 3), body.toList(), "a body was not sent whole")
+    }
+    assertNotSame(rec.fetchdef(1)["body"], rec.fetchdef(2)["body"])
+  }
+
+  @Test
+  fun retry_aStreamWithoutReopenIsSpent() {
+    assumeFeatures("retry")
+    val rec = FhRecorder()
+    statuses(rec, 503)
+    var err: RuntimeException? = null
+    try {
+      send(retrying(rec), transferDef("PUT", java.io.ByteArrayInputStream(byteArrayOf(1)), "write"))
+    } catch (e: RuntimeException) {
+      err = e
+    }
+    assertNotNull(err, "a spent stream was not refused")
+    assertEquals("binary_source_spent", fhErrCode(err))
+    assertTrue(err!!.message!!.contains("status 503"), err.message)
+    assertTrue(err.message!!.contains("cannot be sent again"), err.message)
+    assertEquals(503, (err.cause as KOTLINPACKAGE.core.SdkError).status)
+    assertEquals(1, rec.calls.size)
+  }
+
+  @Test
+  fun retry_aStreamedPostIsRetriedOnlyUnderAKey() {
+    assumeFeatures("retry")
+    val rec = FhRecorder()
+    statuses(rec, 503, 200)
+    val def = transferDef("POST", java.io.ByteArrayInputStream(byteArrayOf(1)), "write")
+    def["reopen"] = { java.io.ByteArrayInputStream(byteArrayOf(1)) }
+    val res = send(retrying(rec), def) as Map<String, Any?>
+    assertEquals(503, res["status"])
+    assertEquals(1, rec.calls.size)
+
+    val keyed = FhRecorder()
+    statuses(keyed, 503, 200)
+    val again = transferDef("POST", java.io.ByteArrayInputStream(byteArrayOf(1)), "write")
+    again["reopen"] = { java.io.ByteArrayInputStream(byteArrayOf(1)) }
+    (again["headers"] as MutableMap<String, Any?>)["Idempotency-Key"] = "k1"
+    assertEquals(200, (send(retrying(keyed), again) as Map<String, Any?>)["status"])
+    assertEquals(2, keyed.calls.size)
+  }
+
+  @Test
+  fun retry_bytesAreRetriedAsBefore() {
+    assumeFeatures("retry")
+    val rec = FhRecorder()
+    statuses(rec, 503, 503, 200)
+    val res = send(retrying(rec), transferDef("POST", byteArrayOf(1, 2), "write")) as Map<String, Any?>
+    assertEquals(200, res["status"])
+    assertEquals(3, rec.calls.size)
+  }
+
+  @Test
+  fun retry_aBodyThatBreaksAfterTheStatusIsNotRetried() {
+    assumeFeatures("retry")
+    val rec = FhRecorder()
+    rec.reply = { _, _ ->
+      val res = fhResponse(200, null, null)
+      res["body"] = object : java.io.InputStream() {
+        private var sent = 0
+
+        override fun read(): Int {
+          if (2 <= this.sent) {
+            throw java.io.IOException("half")
+          }
+          this.sent++
+          return 'h'.code
+        }
+      }
+      res
+    }
+    val res = send(retrying(rec), transferDef("GET", null, "read")) as Map<String, Any?>
+    assertEquals(200, res["status"])
+    assertEquals(1, rec.calls.size)
+    var err: Exception? = null
+    try {
+      (res["body"] as java.io.InputStream).readAllBytes()
+    } catch (e: Exception) {
+      err = e
+    }
+    assertNotNull(err, "the broken body read whole")
+  }
+
+  private fun transferOp(op: String, action: String?, transfer: MutableMap<String, Any?>?,
+    body: Any?): FhOpSpec {
+    val spec = fhOp(op).entity("episode")
+    if (action != null) {
+      if ("load" == op) {
+        spec.reqmatch(fhMap("id", "e1", "\$action", action))
+      } else {
+        spec.reqdata(fhMap("id", "e1", "\$action", action))
+      }
+    }
+    if (transfer != null) {
+      spec.ctrl(fhMap("transfer", transfer))
+    }
+    if (body != null) {
+      spec.body(body)
+    }
+    return spec
+  }
+
+  @Test
+  fun metricsAndAudit_countTheBytesATransferMoved() {
+    assumeFeatures("metrics", "audit")
+    val metrics = MetricsFeature()
+    val audit = AuditFeature()
+    val h = fhMake(null, fhF(metrics, null), fhF(audit, null))
+    h.op(transferOp("load", "audio", fhMap("direction", "read", "slot", "audio", "count", 5), null))
+    h.op(transferOp("load", "audio", fhMap("direction", "read", "slot", "audio",
+      "bytes", byteArrayOf(1, 2, 3)), null))
+    h.op(transferOp("update", "audio", fhMap("direction", "write", "slot", "audio"),
+      byteArrayOf(1, 2, 3, 4)))
+    h.op(fhOp("list").entity("episode"))
+
+    assertEquals(fhMap("read", 8L, "written", 4L), metrics.total.bytes)
+    assertEquals(fhMap("read", 8L, "written", 0L), metrics.ops["episode.load:audio"]!!.bytes)
+    assertNull(metrics.ops["episode.list"]!!.bytes)
+
+    val seen = mutableListOf<List<Any?>>()
+    for (rec in audit.records) {
+      val row = mutableListOf<Any?>(rec["op"])
+      if (rec.containsKey("slot")) {
+        row.add(rec["slot"])
+        row.add((rec["bytes"] as Number).toLong())
+      }
+      assertEquals(rec.containsKey("slot"), rec.containsKey("bytes"))
+      seen.add(row)
+    }
+    assertEquals(listOf(listOf("load", "audio", 5L), listOf("load", "audio", 3L),
+      listOf("update", "audio", 4L), listOf("list")), seen)
+    for (rec in audit.records) {
+      assertFalse(rec.values.any { it is ByteArray }, "a record held bytes")
+    }
+  }
+
+  // The `$OPEN` markers removed, as strict mode closes the spec.
+  private fun closed(node: Any?): Any? = when (node) {
+    is Map<*, *> -> linkedMapOf<String, Any?>().also { out ->
+      for ((k, v) in node) {
+        if (96.toChar() + "\$OPEN" + 96.toChar() != k.toString()) out[k.toString()] = closed(v)
+      }
+    }
+    else -> node
+  }
+
+  // The validate feature's spec for one create, as the model would declare it.
+  private fun validating(options: MutableMap<String, Any?>): ValidateFeature {
+    val f = ValidateFeature()
+    fhMake(null, fhF(f, options))
+    val spec = linkedMapOf<String, Any?>(96.toChar() + "\$OPEN" + 96.toChar() to true,
+      "title" to "`\$STRING`", "audio" to "`\$STRING`")
+    var espec: Any? = fhMap("episode", fhMap("op", fhMap("create", spec)))
+    if (true == options["strict"]) {
+      espec = closed(espec)
+    }
+    val field = ValidateFeature::class.java.getDeclaredField("spec")
+    field.isAccessible = true
+    field.set(f, espec)
+    return f
+  }
+
+  private fun validated(f: ValidateFeature, sources: MutableMap<String, Any?>,
+    title: Any? = "t"): RuntimeException? {
+    val h = fhMake(null)
+    val ctx = h.utility.makeContext(fhMap("opname", "create", "reqdata", fhMap("title", title)),
+      h.rootctx)
+    ctx.op = KOTLINPACKAGE.core.Operation(fhMap("entity", "episode", "name", "create",
+      "input", "data"))
+    ctx.sources = sources
+    f.preSpec(ctx)
+    return ctx.out["spec"] as RuntimeException?
+  }
+
+  @Test
+  fun validate_aLiftedFieldIsCheckedAsFileContent() {
+    assumeFeatures("validate")
+    val sdk = KOTLINPACKAGE.core.ProjectNameSDK.testSDK(null, null)
+    val source = sdk.binary.bytes(byteArrayOf(1, 2))
+    for (strict in listOf(false, true)) {
+      assertNull(validated(validating(fhMap("active", true, "strict", strict)),
+        fhMap("audio", source)), "strict $strict")
+    }
+    assertNull(validated(validating(fhMap("active", true)),
+      fhMap("audio", listOf(source, byteArrayOf(1), "text"))))
+
+    val reports = mutableListOf<Map<String, Any?>>()
+    val f = validating(fhMap("active", true))
+    f.onInvalid = { reports.add(it) }
+    val bad = validated(f, fhMap("audio", 7))
+    assertEquals("validate_failed", fhErrCode(bad))
+    assertTrue(bad!!.message!!.contains("audio to be file content"), bad.message)
+
+    val none = validated(validating(fhMap("active", true)), fhMap())
+    assertNotNull(none, "a missing field passed")
+    assertTrue(none!!.message!!.contains("audio"), none.message)
+
+    reports.clear()
+    validated(f, fhMap("audio", sdk.binary.bytes("SECRET-CONTENT")), 7)
+    assertFalse(reports.isEmpty(), "onInvalid was not called")
+    assertFalse(reports.toString().contains("SECRET-CONTENT"), reports.toString())
   }
 }

@@ -85,7 +85,10 @@ class ValidateFeature : BaseFeature("validate", "0.0.1", true) {
     val opname = opname(ctx)
     val opspec = opSpec(entitySpec(ctx), opname) ?: return
 
-    val errs = check(ctx, payload(ctx, opname), opspec, "request")
+    val payload = payload(ctx, opname)
+    val errs = mutableListOf<String>()
+    val checked = liftedContent(ctx, opspec, payload, errs)
+    errs.addAll(check(ctx, payload, checked, "request"))
     if (errs.isEmpty() || "report" == this.mode) {
       return
     }
@@ -156,6 +159,57 @@ class ValidateFeature : BaseFeature("validate", "0.0.1", true) {
     // the caller holding an entity populated from a payload this feature had
     // just declared invalid.
     result.resdata = null
+  }
+
+  // A binary field's value was lifted out of the data before this hook: it is
+  // checked as file content and described in the payload, never typed as text.
+  private fun liftedContent(ctx: Context, opspec: Any?, payload: MutableMap<String, Any?>,
+    errs: MutableList<String>): Any? {
+    val sources = ctx.sources ?: mapOf<String, Any?>()
+    if (opspec !is Map<*, *> || sources.keys.all { "\$body" == it }) {
+      return opspec
+    }
+    val spec = LinkedHashMap(opspec as Map<String, Any?>)
+    for ((name, value) in sources) {
+      if ("\$body" == name) continue
+      val desc = describeContent(value)
+      if (desc == null) {
+        errs.add("Expected field " + name + " to be file content (a binary source, bytes or " +
+          "a string), but found " + (if (value is List<*>) "a list holding other values"
+          else typeName(value)) + ".")
+      }
+      spec[name] = ANY
+      payload[name] = desc
+    }
+    return spec
+  }
+
+  private fun typeName(value: Any?): String = when (value) {
+    null -> "null"
+    is Number -> "number"
+    is Boolean -> "boolean"
+    is Map<*, *> -> "object"
+    else -> value.javaClass.simpleName
+  }
+
+  private fun describeContent(value: Any?): Any? {
+    if (value is List<*>) {
+      val items = mutableListOf<Any?>()
+      for (item in value) {
+        if (item == null) continue
+        items.add(describeContent(item) ?: return null)
+      }
+      return items
+    }
+    return when (value) {
+      is KOTLINPACKAGE.core.BinarySourceBase -> value.describe()
+      is ByteArray -> linkedMapOf<String, Any?>("binary\$" to "bytes", "size" to value.size)
+      is java.nio.ByteBuffer -> linkedMapOf<String, Any?>("binary\$" to "bytes", "size" to value.remaining())
+      is String -> linkedMapOf<String, Any?>("binary\$" to "bytes",
+        "size" to value.toByteArray(Charsets.UTF_8).size)
+      is java.io.InputStream, is java.io.Reader -> linkedMapOf<String, Any?>("binary\$" to "stream")
+      else -> null
+    }
   }
 
   // The payload an operation is about to send.
@@ -255,6 +309,7 @@ class ValidateFeature : BaseFeature("validate", "0.0.1", true) {
   companion object {
     // Built rather than written, so the backticks cannot be lost in an edit.
     private val OPEN = 96.toChar().toString() + "\$OPEN" + 96.toChar().toString()
+    private val ANY = 96.toChar().toString() + "\$ANY" + 96.toChar().toString()
 
     // A RESULT RECORD AS DATA.
     //

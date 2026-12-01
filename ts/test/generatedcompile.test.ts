@@ -13514,7 +13514,7 @@ const ORIGINS_LINE = /binary: origins refused (\d+) redirect\(s\), followed (\d+
 
 // The targets whose codec suite also proves the rule for other origins. One
 // that ships no transport follows no redirect and never joins.
-const ORIGINS_TARGETS = ['clojure', 'csharp', 'elixir', 'go', 'js', 'lua', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift', 'ts']
+const ORIGINS_TARGETS = ['clojure', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift', 'ts']
 
 const CODEC_LANES: CodecLane[] = [
   {
@@ -14061,6 +14061,25 @@ const FILEFLOW_LANES: FileFlowLane[] = [
       return null == clj ? null : { bin: clj, args: ['-M:test', '--sdk-only'] }
     },
   },
+  {
+    target: 'java',
+    needs: 'java and maven',
+    prepare: () => null,
+    command: () => maven(['-Dtest=EpisodeEntityTest,ArtworkEntityTest,FileContentTest']),
+  },
+  {
+    target: 'kotlin',
+    needs: 'gradle (which resolves the Kotlin plugin from the network)',
+    prepare: () => null,
+    command: () => {
+      const gradle = toolchain('gradle')
+      return 'win32' === process.platform || null == gradle ? null : {
+        bin: gradle,
+        args: ['--console=plain', 'test', '--tests', '*EpisodeEntityTest*', '--tests',
+          '*ArtworkEntityTest*', '--tests', '*FileContentTest*'],
+      }
+    },
+  },
 ]
 
 describe('the codec model\'s file flows run as generated entity tests', () => {
@@ -14139,7 +14158,7 @@ const STORE_LINE = /binary: store ran (\d+) case\(s\), (\d+) failed/
 
 // The targets whose binary suite also runs against the test feature's byte
 // store.
-const STORE_TARGETS = ['clojure', 'csharp', 'elixir', 'go', 'js', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift', 'ts', 'zig']
+const STORE_TARGETS = ['clojure', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift', 'ts', 'zig']
 
 const BINARY_PLUGINS = ['digest', 'fs', 'resume', 'stream']
 

@@ -37,6 +37,21 @@ public final class RunnerSupport {
 
   private RunnerSupport() {}
 
+  // A file flow's content: k = (seed + 7 * floor(i / 2)) mod n; bytes take
+  // k (n = 256), text takes the character 32 + k, or a line feed at k = 95 (n = 96).
+  public static Object fileContent(String content, int size, int seed) {
+    boolean text = "text".equals(content);
+    int n = text ? 96 : 256;
+    byte[] bytes = new byte[size];
+    StringBuilder chars = new StringBuilder(size);
+    for (int i = 0; i < size; i++) {
+      int k = (seed + 7 * (i / 2)) % n;
+      bytes[i] = (byte) k;
+      chars.append(95 == k ? '\n' : (char) (32 + k));
+    }
+    return text ? chars.toString() : bytes;
+  }
+
   private static boolean envLocalLoaded = false;
   private static final Map<String, String> envLocal = new LinkedHashMap<>();
 

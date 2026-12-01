@@ -84,6 +84,11 @@ public final class Sources {
     return null;
   }
 
+  /** The dotted path of the first source in a value, or null. */
+  public static String sourceIn(Object value) {
+    return sourceAt(value, "", 0, new IdentityHashMap<>());
+  }
+
   // The data keys whose values are file content: a multipart or form body's
   // binary fields, and the whole of a raw body.
   public static List<String> binaryNames(Object point) {

@@ -32,7 +32,11 @@ fun makeRequest(ctx: Context): Response {
   }
 
   if (ctx.ctrl.explain != null) {
-    ctx.ctrl.explain!!["fetchdef"] = fetchdef
+    // A copy without the transfer record, which holds what the transfer moved.
+    val explained = LinkedHashMap(fetchdef)
+    explained.remove("transfer")
+    explained.remove("reopen")
+    ctx.ctrl.explain!!["fetchdef"] = explained
   }
 
   spec.step = "prerequest"

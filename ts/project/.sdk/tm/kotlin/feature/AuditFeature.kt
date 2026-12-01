@@ -74,6 +74,11 @@ class AuditFeature : BaseFeature("audit", "0.0.1", true) {
     raw["op"] = opname
     raw["outcome"] = outcome
     raw["correlationId"] = ctx.id
+    val moved = KOTLINPACKAGE.utility.Transfer.moved(ctx)
+    if (moved != null) {
+      raw["slot"] = moved["slot"]
+      raw["bytes"] = moved["bytes"]
+    }
     val result = ctx.result
     if (result != null) {
       raw["status"] = result.status

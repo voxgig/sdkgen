@@ -249,6 +249,44 @@ class CodecTest {
           }
 
           if ("raw" == rbkind && writes.contains(opname)) {
+            out.add(Case("$label refuses a bare stream past maxBuffer, read no further") { _ ->
+              val small = ProjectNameSDK(linkedMapOf<String, Any?>("base" to base, "maxBuffer" to 1024))
+              var pulled = 0
+              val stream = object : java.io.InputStream() {
+                override fun read(): Int = -1
+
+                override fun read(buf: ByteArray, off: Int, len: Int): Int {
+                  if (64 <= pulled) return -1
+                  pulled++
+                  val n = minOf(512, len)
+                  java.util.Arrays.fill(buf, off, off + n, 0.toByte())
+                  return n
+                }
+              }
+              val ent = entity(small)
+              ent.data(params(point))
+              ent.match(params(point))
+              val data = params(point)
+              data.putAll(select(point))
+              data["\$body"] = stream
+              val refused = try {
+                call(ent, opname, arrayOf(MutableMap::class.java, MutableMap::class.java), data, null)
+                null
+              } catch (err: SdkError) {
+                err
+              }
+              assertNotNull(refused, "a bare stream past maxBuffer was sent")
+              assertEquals("binary_too_large", refused!!.code)
+              assertTrue(refused.message.contains("client.binary.stream("), refused.message)
+              assertTrue(pulled <= 4, "the stream was read on to chunk $pulled")
+              synchronized(arrivals) {
+                assertTrue(arrivals.isEmpty(), "the body was sent")
+              }
+              answer = Answer(200, "application/json", json())
+              data["\$body"] = java.io.ByteArrayInputStream(ByteArray(1024))
+              call(ent, opname, arrayOf(MutableMap::class.java, MutableMap::class.java), data, null)
+              assertEquals(1024, arrived().body.size)
+            })
             val bin = true == rb["binary"]
             out.add(Case("$label sends a raw " + (if (bin) "binary" else "text") + " body") { client ->
               answer = Answer(200, "application/json", json())
@@ -303,6 +341,139 @@ class CodecTest {
         }
       }
     }
+    out.addAll(storeCases())
+    return out
+  }
+
+  private fun offline(entity: Map<String, Any?>, binary: Map<String, Any?>?): ProjectNameSDK {
+    val testopts = linkedMapOf<String, Any?>("entity" to entity)
+    if (binary != null) {
+      testopts["binary"] = binary
+    }
+    return ProjectNameSDK.testSDK(testopts, null)
+  }
+
+  private fun nest(vararg pairs: Any?): MutableMap<String, Any?> {
+    val out = linkedMapOf<String, Any?>()
+    for (i in pairs.indices step 2) {
+      out[pairs[i] as String] = pairs[i + 1]
+    }
+    return out
+  }
+
+  private fun store(client: ProjectNameSDK): Map<String, Any?> =
+    client.features.first { "test" == it.name }
+      .let { call(it, "slots", arrayOf()) as Map<String, Any?> }
+
+  // The test feature's byte store, offline: a slot never written, a seeded
+  // one, a round trip outside the record, and a multipart field's slot.
+  private fun storeCases(): List<Case> {
+    val out = mutableListOf<Case>()
+    val entities = config()["entity"] as Map<String, Any?>
+    for ((ename, accessor) in accessors()) {
+      val ops = (entities[ename] as Map<String, Any?>)["op"] as? Map<String, Any?> ?: mapOf()
+      val entity = { client: ProjectNameSDK -> accessor.invoke(client, *arrayOf<Any?>(null)) as SdkEntity }
+      val reads = sortedMapOf<String, Map<String, Any?>>()
+      for (p in (ops["load"] as? Map<String, Any?>)?.get("points") as? List<*> ?: listOf<Any?>()) {
+        val point = p as Map<String, Any?>
+        val rs = point["response"] as? Map<String, Any?> ?: mapOf()
+        if ("raw" == rs["kind"] && true == rs["binary"]) {
+          reads[action(point) ?: ""] = point
+        }
+      }
+
+      if (reads.isNotEmpty()) {
+        out.add(Case("$ename: data() refuses a binary source, and keeps the record it had") { client ->
+          val ent = entity(client)
+          ent.data(nest("title", "kept"))
+          val refused = try {
+            ent.data(nest("title", "lost", "meta", nest("file", client.binary.bytes("x"))))
+            null
+          } catch (err: SdkError) {
+            err
+          }
+          assertNotNull(refused, "data() took a source")
+          assertEquals("binary_source_refused", refused!!.code)
+          assertTrue(refused.message.contains("meta.file"), refused.message)
+          assertEquals(nest("title", "kept"), ent.data())
+        })
+      }
+
+      for ((slot, point) in reads) {
+        out.add(Case("$ename: slot \"$slot\" never written answers 404, and a seeded one its bytes") { _ ->
+          val ent = entity(offline(nest(ename, nest("p1", params(point))), null))
+          ent.data(params(point))
+          ent.match(params(point))
+          val missing = try {
+            call(handle(ent, slot.ifEmpty { null }), "bytes", arrayOf(Map::class.java, Map::class.java), null, null)
+            null
+          } catch (err: SdkError) {
+            err
+          }
+          assertNotNull(missing, "a slot never written answered")
+          assertEquals(404, missing!!.status)
+
+          val rs = point["response"] as Map<String, Any?>
+          val seeded = entity(offline(nest(ename, nest("p1", params(point))),
+            nest(ename, nest("p1", nest(slot.ifEmpty { "\$body" },
+              nest("data", "seed\u0000$slot", "type", rs["media"]))))))
+          seeded.data(params(point))
+          seeded.match(params(point))
+          assertArrayEquals("seed\u0000$slot".toByteArray(Charsets.UTF_8),
+            call(handle(seeded, slot.ifEmpty { null }), "bytes", arrayOf(Map::class.java, Map::class.java), null, null) as ByteArray)
+        })
+      }
+
+      for (opname in writes) {
+        for (p in (ops[opname] as? Map<String, Any?>)?.get("points") as? List<*> ?: listOf<Any?>()) {
+          val point = p as Map<String, Any?>
+          val rb = point["body"] as? Map<String, Any?> ?: mapOf()
+          val slot = action(point) ?: ""
+          if ("raw" == rb["kind"] && true == rb["binary"] && reads.containsKey(slot)) {
+            out.add(Case("$ename.$opname: slot \"$slot\" round-trips offline, outside the record") { _ ->
+              val sdk = offline(nest(ename, nest("p1", params(point))), null)
+              val ent = entity(sdk)
+              ent.data(params(point))
+              ent.match(params(point))
+              val bytes = content("offline $slot")
+              val h = handle(ent, slot.ifEmpty { null })
+              assertSame(ent, call(h, "put", arrayOf(Any::class.java, Map::class.java, Map::class.java),
+                sdk.binary.bytes(bytes, null, rb["media"] as? String), null, null))
+              assertArrayEquals(bytes, call(h, "bytes", arrayOf(Map::class.java, Map::class.java), null, null) as ByteArray)
+              assertFalse(ent.data().toString().contains("offline"), "the bytes reached the record")
+              val one = ((store(sdk)[ename] as Map<String, Any?>)["p1"] as Map<String, Any?>)[slot]
+                as Map<String, Any?>
+              assertEquals(listOf("etag", "size", "type"), one.keys.sorted())
+              assertEquals(bytes.size, (one["size"] as Number).toInt())
+            })
+          }
+          if ("multipart" == rb["kind"] && "create" == opname) {
+            for (f in rb["fields"] as? List<*> ?: listOf<Any?>()) {
+              val field = f as Map<String, Any?>
+              val name = field["name"].toString()
+              if (true != field["binary"] || !reads.containsKey(name)) continue
+              out.add(Case("$ename.create: multipart field \"$name\" fills its slot offline") { _ ->
+                val sdk = offline(nest(ename, linkedMapOf<String, Any?>()), null)
+                val bytes = content("part $name")
+                val ent = entity(sdk)
+                val data = params(point)
+                data.putAll(select(point))
+                data[name] = sdk.binary.bytes(bytes, null, field["media"] as? String)
+                ent.create(data, null)
+                assertFalse(ent.data().toString().contains("part "), "the bytes reached the record")
+                val made = ent.data() as Map<String, Any?>
+                val match = linkedMapOf<String, Any?>()
+                for (key in params(reads[name]!!).keys) {
+                  match[key] = if (made.containsKey(key)) made[key] else made["id"]
+                }
+                ent.match(match)
+                assertArrayEquals(bytes, call(handle(ent, name), "bytes", arrayOf(Map::class.java, Map::class.java), null, null) as ByteArray)
+              })
+            }
+          }
+        }
+      }
+    }
     return out
   }
 
@@ -328,7 +499,143 @@ class CodecTest {
   @AfterAll
   fun report() {
     println("codec: ran $ran case(s), $failed failed")
-    server?.stop(0)
+    if (originsRan) {
+      println("binary: origins refused $refusedHops redirect(s), followed $followedHops, " +
+        "leaked $leaked credential(s)")
+    }
+    for (one in listOf(server, api, other)) {
+      one?.stop(0)
+    }
+  }
+
+  // A slot's transfer and other origins, through the client's own handle: the
+  // API redirects, a second origin records what reaches it. A download follows
+  // bare of every credential, an upload is refused, and the Location's query
+  // never reaches a diagnostic.
+
+  private val secret = "ORIGIN-SECRET-w2e3r4t5"
+
+  private val capability = "CAPSIG-q1w2e3r4t5"
+
+  private class Hop(val where: String, val method: String, val headers: Map<String, List<String>>)
+
+  private val hops = mutableListOf<Hop>()
+  private var api: HttpServer? = null
+  private var other: HttpServer? = null
+  private var originsRan = false
+  private var refusedHops = 0
+  private var followedHops = 0
+  private var leaked = 0
+
+  private fun origin(where: String): HttpServer {
+    val one = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    one.createContext("/") { exchange ->
+      exchange.requestBody.readAllBytes()
+      val method = exchange.requestMethod
+      synchronized(hops) {
+        hops.add(Hop(where, method, java.util.TreeMap(exchange.requestHeaders)))
+      }
+      if ("other" == where) {
+        val want = exchange.requestHeaders.getFirst("x-want")
+        val body = (if ("GET" == method) "FAR-BYTES" else "{}").toByteArray(Charsets.UTF_8)
+        exchange.responseHeaders.set("content-type", want ?: "application/octet-stream")
+        exchange.sendResponseHeaders(200, body.size.toLong())
+        exchange.responseBody.use { it.write(body) }
+        return@createContext
+      }
+      exchange.responseHeaders.set("location", "http://localhost:" + other!!.address.port +
+        "/far?sig=" + capability)
+      exchange.sendResponseHeaders(if ("GET" == method) 302 else 307, -1)
+      exchange.close()
+    }
+    one.start()
+    return one
+  }
+
+  private fun wheres(): List<String> = synchronized(hops) { hops.map { it.where } }
+
+  private fun bare() {
+    synchronized(hops) {
+      assertTrue(hops.any { "api" == it.where && it.headers.toString().contains(secret) },
+        "the API itself was not sent the credential")
+      for (h in hops) {
+        if ("other" == h.where && h.headers.toString().contains(secret)) {
+          leaked++
+        }
+      }
+    }
+    assertEquals(0, leaked, "a credential reached another origin")
+  }
+
+  @TestFactory
+  fun origins(): Stream<DynamicTest> {
+    val entities = config()["entity"] as Map<String, Any?>
+    val out = mutableListOf<DynamicTest>()
+    for ((ename, accessor) in accessors()) {
+      val ops = (entities[ename] as Map<String, Any?>)["op"] as? Map<String, Any?> ?: mapOf()
+      for (opname in listOf("load", "update", "patch", "create")) {
+        for (p in (ops[opname] as? Map<String, Any?>)?.get("points") as? List<*> ?: listOf<Any?>()) {
+          val point = p as Map<String, Any?>
+          val rs = point["response"] as? Map<String, Any?> ?: mapOf()
+          val rb = point["body"] as? Map<String, Any?> ?: mapOf()
+          val read = "load" == opname && "raw" == rs["kind"] && true == rs["binary"]
+          val write = "load" != opname && "raw" == rb["kind"] && true == rb["binary"]
+          if (!read && !write) continue
+          val slot = action(point)
+          out.add(DynamicTest.dynamicTest("$ename slot \"" + (slot ?: "") + "\": " +
+            (if (read) "a download follows to another origin, bare"
+            else "an upload never follows to another origin")) {
+            synchronized(hops) { hops.clear() }
+            val client = ProjectNameSDK(linkedMapOf<String, Any?>(
+              "base" to "http://127.0.0.1:" + api!!.address.port,
+              "clean" to mapOf("values" to secret),
+              "headers" to linkedMapOf<String, Any?>("authorization" to "Bearer $secret",
+                "x-want" to (if (read) rs["media"] else "application/json"))))
+            val ent = accessor.invoke(client, *arrayOf<Any?>(null)) as SdkEntity
+            ent.data(params(point))
+            ent.match(params(point))
+            val h = handle(ent, slot)
+            val explain = linkedMapOf<String, Any?>()
+            val ctrl = linkedMapOf<String, Any?>("explain" to explain)
+            if (read) {
+              val got = call(h, "bytes", arrayOf(Map::class.java, Map::class.java), null, ctrl)
+                as ByteArray
+              assertEquals("FAR-BYTES", String(got, Charsets.UTF_8))
+              assertEquals(listOf("api", "other"), wheres())
+              val masked = client.getUtility().clean(client.getRootCtx(), "at $capability")
+              assertFalse(masked.toString().contains(capability),
+                "the Location's query was not registered as a secret")
+              bare()
+              followedHops++
+            } else {
+              val refused = try {
+                call(h, "put", arrayOf(Any::class.java, Map::class.java, Map::class.java),
+                  client.binary.bytes("UP", null, rb["media"] as? String), null, ctrl)
+                null
+              } catch (err: SdkError) {
+                err
+              }
+              assertNotNull(refused, "the upload followed the redirect")
+              assertEquals("binary_redirect_refused", refused!!.code)
+              assertEquals(listOf("api"), wheres())
+              assertNotNull(explain["fetchdef"], "the explain record has no fetchdef")
+              assertNotNull(explain["err"], "the explain record has no err")
+              assertFalse((refused.message + refused + explain).contains(capability),
+                "the Location reached a diagnostic")
+              refusedHops++
+            }
+          })
+        }
+      }
+    }
+    // An SDK that declares no binary slot has no transfer to redirect.
+    Assumptions.assumeFalse(out.isEmpty(), "this SDK declares no binary slot")
+    originsRan = true
+    if (api == null) {
+      api = origin("api")
+      other = origin("other")
+    }
+    return out.stream()
   }
 
   @Test

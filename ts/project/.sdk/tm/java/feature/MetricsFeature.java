@@ -31,6 +31,8 @@ public class MetricsFeature extends BaseFeature {
     public int err = 0;
     public long totalMs = 0;
     public long maxMs = 0;
+    // Bytes a file transfer moved, from the first transfer this bucket saw.
+    public Map<String, Object> bytes;
 
     public Map<String, Object> record() {
       Map<String, Object> out = new LinkedHashMap<>();
@@ -39,6 +41,9 @@ public class MetricsFeature extends BaseFeature {
       out.put("err", err);
       out.put("totalMs", totalMs);
       out.put("maxMs", maxMs);
+      if (bytes != null) {
+        out.put("bytes", new LinkedHashMap<>(bytes));
+      }
       return out;
     }
   }
@@ -105,6 +110,12 @@ public class MetricsFeature extends BaseFeature {
     bump(this.total, ok, dur);
     bump(op, ok, dur);
 
+    Map<String, Object> moved = JAVAPACKAGE.utility.Transfer.moved(ctx);
+    if (moved != null) {
+      count(this.total, moved);
+      count(op, moved);
+    }
+
     if (this.options.get("sink") instanceof Consumer) {
       Map<String, Object> ops = new LinkedHashMap<>();
       for (Map.Entry<String, MetricsBucket> e : this.ops.entrySet()) {
@@ -123,6 +134,17 @@ public class MetricsFeature extends BaseFeature {
       } catch (RuntimeException e) {
       }
     }
+  }
+
+  private static void count(MetricsBucket bucket, Map<String, Object> moved) {
+    if (bucket.bytes == null) {
+      bucket.bytes = new LinkedHashMap<>();
+      bucket.bytes.put("read", 0L);
+      bucket.bytes.put("written", 0L);
+    }
+    String way = "read".equals(moved.get("direction")) ? "read" : "written";
+    bucket.bytes.put(way, ((Number) bucket.bytes.get(way)).longValue()
+        + ((Number) moved.get("bytes")).longValue());
   }
 
   private void bump(MetricsBucket bucket, boolean ok, long dur) {

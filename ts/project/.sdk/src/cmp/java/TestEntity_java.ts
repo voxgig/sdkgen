@@ -1,4 +1,4 @@
-import { flowSteps, opReachable, invalidRequest, flowLoadRoute, flowLoadReadsRecord, fact } from '@voxgig/sdkgen'
+import { flowSteps, opReachable, invalidRequest, flowLoadRoute, flowLoadReadsRecord, fact, fileContentDigest, hasLiveScenarios, entityClassName, entityCollection } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -131,10 +131,16 @@ const TestEntity = cmp(function TestEntity(props: any) {
   const javapackage: string = props.javapackage
 
   const basicflow: ModelEntityFlow | undefined =
-    getModelPath(model, `main.${KIT}.flow.Basic${nom(entity, 'Name')}Flow`)
-  if (null == basicflow || true !== basicflow.active) {
+    getModelPath(model, `main.${KIT}.flow.Basic${nom(entity, 'Name')}Flow`, { required: false })
+  const fileflow: any =
+    getModelPath(model, `main.${KIT}.flow.File${nom(entity, 'Name')}Flow`, { required: false })
+  const dobasic = null != basicflow && true === basicflow.active
+  const dofile = null != fileflow && true === fileflow.active && 'file' === fileflow.kind &&
+    (null == (entity as any).session || false === (entity as any).session.active)
+  if (!dobasic && !dofile) {
     return
   }
+  const setupflow: ModelEntityFlow = dobasic ? basicflow as ModelEntityFlow : fileflow
 
   const ENVVAR = fact(model.main[KIT], 'env')
   const PROJUPPER = ENVVAR.prefix
@@ -160,16 +166,17 @@ const TestEntity = cmp(function TestEntity(props: any) {
       `      serveropt.put("${v.name}", env.get("${ENVVAR.server[v.name]}"));\n`).join('') +
     `      liveOpts.put("server", serveropt);\n`
 
-  const idnames = buildIdNames(entity, basicflow)
+  const idnames = [...new Set([...buildIdNames(entity, setupflow),
+    ...(dofile ? buildIdNames(entity, fileflow) : [])])]
 
   // Get all update data entries for alias generation
-  const allSteps = Object.values(flowSteps(basicflow)) as any[]
+  const allSteps = Object.values(flowSteps(setupflow)) as any[]
   const updateData = Object.entries(Object.assign({}, ...allSteps
     .filter((s: any) => 'update' === s.o || 'patch' === s.o).map((s: any) => s.d || {})))
     .filter(([k]: any) => k !== 'id' && !k.endsWith('$'))
   const aliases = updateData.map(([k, v]: any) => [k, v])
 
-  const genCtx: GenCtx = { model, entity, javapackage, flow: basicflow, PROJUPPER, accessor }
+  const genCtx: GenCtx = { model, entity, javapackage, flow: setupflow, PROJUPPER, accessor }
 
   const strict = liveStrict(model, target.name)
 
@@ -219,7 +226,10 @@ ${liveStrictNote(strict, '//', '  ')}
     SdkEntity ent = testsdk.${accessor}(null);
     assertNotNull(ent, "expected non-null ${entity.name} entity");
   }
+${dofile ? fileFlowTest(model, entity, fileflow, javapackage, accessor, SDK, ENVVAR) : ''}`)
 
+    if (dobasic) {
+    Content(`
   @Test
   public void basic() {
     RunnerSupport.EntityTestSetup setup = ${accessor}BasicSetup(null);
@@ -270,7 +280,7 @@ ${liveStrictNote(strict, '//', '  ')}
 `)
     }
 
-    for (const { getOnly, plan, runs } of liveGates(entity, basicflow)) {
+    for (const { getOnly, plan, runs } of liveGates(entity, basicflow as ModelEntityFlow)) {
       Content(`    if (setup.live${getOnly ? ` && "TRUE".equals(System.getenv(${javaLit(LIVE_GETONLY_ENV)}))` : ''}) {
 ${liveExcludedLines(plan).map((line) => '      System.out.println(' + javaLit(line) + ');\n').join('')}`)
       if (!runs) {
@@ -289,14 +299,15 @@ ${liveExcludedLines(plan).map((line) => '      System.out.println(' + javaLit(li
       }
     }
 
-    flowBody(basicflow)
+    flowBody(basicflow as ModelEntityFlow)
 
     Content(`  }
 
 `)
+    }
 
     // The stream test lists with no match, so a bare call must reach a route.
-    const flowHasList = allSteps.some((s: any) => s.o === 'list') &&
+    const flowHasList = dobasic && allSteps.some((s: any) => s.o === 'list') &&
       opReachable((entity.op as any)?.list, [])
     if (flowHasList) {
       Content(`  @Test
@@ -341,7 +352,9 @@ ${liveExcludedLines(plan).map((line) => '      System.out.println(' + javaLit(li
     }
 
     const hasList = opReachable((entity.op as any)?.list, [])
-    Content(failureTests(SDK, entity, accessor, hasList))
+    if (dobasic) {
+      Content(failureTests(SDK, entity, accessor, hasList))
+    }
 
     // Generate setup function
     Content(`  static RunnerSupport.EntityTestSetup ${accessor}BasicSetup(Map<String, Object> extra) {
@@ -436,6 +449,186 @@ ${authActive ? `      liveOpts.put("apikey", env.get("${ENVVAR.apikey}"));\n` : 
 `)
   })
 })
+
+
+// The entity's file flow: each step moves content the model describes by
+// size and seed, through the slot's handle, a binary field, or the raw body,
+// and a read compares with what the flow wrote. Steps switched off are left
+// out, as in a basic flow.
+function fileFlowTest(model: any, entity: any, flow: any, pkg: string, accessor: string,
+  SDK: string, ENVVAR: any): string {
+  const cls = pkg + '.entity.' + entityClassName(entity, entityCollection(model))
+  const steps: any[] = (flowSteps(flow) as any[]).filter((step: any) => false !== step.a)
+  const writes = steps.some((step: any) => 'create' === step.o ||
+    (step.f || []).some((file: any) => 'put' === file.dir))
+  const ops = [...new Set(steps.map((step: any) => step.o))]
+  const created = steps.some((step: any) => 'create' === step.o)
+  const idfield = entityRecordIdField(entity)
+  const lit = (v: any) => JSON.stringify(v)
+  const content = (file: any) =>
+    `RunnerSupport.fileContent(${lit(file.content)}, ${Number(file.size)}, ${Number(file.seed)})`
+  const source = (file: any) => 'bytes' === file.content ?
+    `client.binary.bytes((byte[]) ${content(file)})` : `(String) ${content(file)}`
+  const handle = (file: any) => '' === (file.action ?? '') ? 'binary()' :
+    `binary(${lit(file.action)})`
+  const action = (file: any) => '' === (file.action ?? '') ? '' : `, "$action", ${lit(file.action)}`
+
+  const lines: string[] = []
+  for (const step of steps) {
+    const files: any[] = step.f || []
+    const suffix = javaVar('x' + (step.i?.suffix ?? '')).slice(1)
+    const match = 'fileMap(' + Object.entries(step.m || {})
+      .filter(([k]) => !k.endsWith('$'))
+      .map(([k, v]) => lit(k) + ', ' + ('id' === k && created ? `record.get(${lit(idfield)})` :
+        `fileId(setup.idmap, ${lit(v)}, ${lit(k)})`))
+      .join(', ') + ')'
+    const merged = (extra: string) => `fileMerge(${match}, fileMap(${extra}))`
+
+    lines.push(`
+    // ${step.o.toUpperCase()}${0 < files.length ? ': ' + files.map((f) =>
+      f.via + ' ' + (f.field ?? (f.action || '(own)')) + ' ' + f.dir).join(', ') : ''}`)
+
+    if ('create' === step.o) {
+      const create = 'create' + suffix
+      lines.push(`    Map<String, Object> ${create} = fileMerge(Helpers.toMapAny(Struct.getprop(
+        Struct.getpath(setup.data, ${lit('new.' + entity.name)}), ${lit(step.i?.ref ?? entity.name + '_ref01')})),
+        fileMap());`)
+      for (const [k, v] of Object.entries(step.m || {})) {
+        if (!k.endsWith('$')) lines.push(`    ${create}.put(${lit(k)}, setup.idmap.get(${lit(v)}));`)
+      }
+      for (const file of files) {
+        const key = 'field' === file.via ? file.field : '$body'
+        lines.push(`    ${create}.put(${lit(key)}, ${source(file)});`)
+        if ('' !== (file.action ?? '')) lines.push(`    ${create}.put("$action", ${lit(file.action)});`)
+      }
+      lines.push(`    record.clear();
+    record.putAll(Helpers.toMapAny(((SdkEntity) client.${accessor}(null).create(${create}, null)).data()));
+    assertNotNull(record.get(${lit(idfield)}), "expected the created record to have its identity");
+    moved += ${files.length};`)
+      continue
+    }
+
+    if ('remove' === step.o) {
+      lines.push(`    at.apply(${match}).remove(${match}, null);`)
+      continue
+    }
+
+    for (const file of files) {
+      const got = 'got' + suffix
+      if ('put' === file.dir && 'slot' === file.via) {
+        lines.push(`    at.apply(${match}).${handle(file)}.put(${source(file)});`)
+      }
+      else if ('put' === file.dir && 'text' === file.content) {
+        lines.push(`    if (setup.live) {
+      at.apply(${match}).${step.o}(${merged(`"$body", ${source(file)}${action(file)}`)}, null);
+    }`)
+      }
+      else if ('put' === file.dir) {
+        const key = 'field' === file.via ? file.field : '$body'
+        lines.push(`    at.apply(${match}).${step.o}(${merged(`${lit(key)}, ${source(file)}${action(file)}`)}, null);`)
+      }
+      else if ('slot' === file.via) {
+        if (null == file.size) {
+          lines.push(`    if (!setup.live) {
+      fileSeed(client, ${lit(entity.name)}, ${match}.get("id"), ${lit(file.action ?? '')});
+    }`)
+        }
+        lines.push(`    byte[] ${got} = at.apply(${match}).${handle(file)}.bytes();`)
+        lines.push(null == file.size ? `    assertTrue(0 < ${got}.length, "the read moved no byte");` :
+          `    org.junit.jupiter.api.Assertions.assertArrayEquals((byte[]) ${content(file)}, ${got});
+    assertEquals(${lit(fileContentDigest(file.content, file.size, file.seed))}, fileSha256(${got}));`)
+      }
+      else {
+        lines.push(`    if (setup.live) {
+      String ${got} = (String) Helpers.toMapAny(((SdkEntity) at.apply(${match}).load(${merged(action(file).replace(/^, /, ''))}, null)).data()).get("$body");
+      ${null == file.size ? `assertTrue(${got} != null && !${got}.isEmpty(), "the read moved no text");` :
+          `assertEquals((String) ${content(file)}, ${got});
+      assertEquals(${lit(fileContentDigest(file.content, file.size, file.seed))},
+          fileSha256(${got}.getBytes(java.nio.charset.StandardCharsets.ISO_8859_1)));`}
+    }`)
+      }
+      // The mock keeps no text body: a text step runs live only.
+      lines.push('text' === file.content ? `    if (setup.live) {
+      moved++;
+    }
+    else {
+      offline++;
+    }` : '    moved++;')
+    }
+  }
+
+  return `
+  // The ${flow.name}: each step moves content by the model's rule; a read
+  // compares with what was written and with the model's own digest of it.
+  @Test
+  public void file() throws Exception {
+    RunnerSupport.EntityTestSetup setup = ${accessor}BasicSetup(null);
+    String fmode = setup.live ? "live" : "unit";
+    for (String op : new String[] { ${ops.map(lit).join(', ')} }) {
+      String reason = RunnerSupport.skipReason("entityOp", "${entity.name}." + op, fmode);
+      Assumptions.assumeTrue(reason == null,
+          reason == null || "".equals(reason)
+              ? "skipped via sdk-test-control.json" : reason);
+    }
+${writes ? `    Assumptions.assumeFalse(setup.live && "TRUE".equals(System.getenv(${lit(LIVE_GETONLY_ENV)})),
+        ${lit('GET-only live run: the ' + flow.name + ' flow writes')});
+` : ''}${hasLiveScenarios(model) ? `    Assumptions.assumeFalse(setup.live, "Covered by live operation scenarios");
+` : ''}    ${SDK} client = setup.client;
+    Map<String, Object> record = new LinkedHashMap<>();
+    int moved = 0;
+    int offline = 0;
+
+    // Each step addresses its record afresh: a read of text replaces an entity's data.
+    java.util.function.Function<Map<String, Object>, ${cls}> at = (m) -> {
+      ${cls} ent = (${cls}) client.${accessor}(null);
+      ent.data(fileMerge(record, m));
+      ent.match(m);
+      return ent;
+    };
+${lines.join('\n')}
+
+    System.out.println("file: ${flow.name} moved " + moved + " transfer(s), " + offline
+        + " left to a live run");
+  }
+
+  private static Map<String, Object> fileMap(Object... kv) {
+    Map<String, Object> out = new LinkedHashMap<>();
+    for (int i = 0; i + 1 < kv.length; i += 2) {
+      out.put((String) kv[i], kv[i + 1]);
+    }
+    return out;
+  }
+
+  private static Map<String, Object> fileMerge(Map<String, Object> a, Map<String, Object> b) {
+    Map<String, Object> out = a == null ? new LinkedHashMap<>() : new LinkedHashMap<>(a);
+    out.putAll(b);
+    return out;
+  }
+
+  private static Object fileId(Map<String, Object> idmap, String name, String key) {
+    Object id = idmap.get(name);
+    return id != null ? id : idmap.get(key);
+  }
+
+  // The model's digest of what a read must return, independent of fileContent.
+  private static String fileSha256(byte[] data) throws Exception {
+    return java.util.HexFormat.of().formatHex(
+        java.security.MessageDigest.getInstance("SHA-256").digest(data));
+  }
+
+  // Offline, a read of content the flow did not write reads what the mock is seeded with.
+  private static void fileSeed(${SDK} client, String entity, Object id, String slot)
+      throws Exception {
+    for (Object feature : client.features) {
+      if ("test".equals(((${pkg}.core.Feature) feature).getName())) {
+        feature.getClass().getMethod("seedSlots", Object.class).invoke(feature,
+            fileMap(entity, fileMap(String.valueOf(id),
+                fileMap("".equals(slot) ? "$body" : slot, RunnerSupport.fileContent("bytes", 64, 0)))));
+      }
+    }
+  }
+`
+}
 
 
 const generateCreate: OpGen = (ctx, step, index) => {

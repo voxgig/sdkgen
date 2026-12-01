@@ -223,6 +223,24 @@ public final class FsPlugin implements BinaryFeature.Files {
     return file;
   }
 
+  // The longest prefix of text within max bytes of UTF-8, whole characters
+  // only: the partial's name is the base plus 23 bytes, within 255.
+  private static String cutUtf8(String text, int max) {
+    int bytes = 0;
+    int end = 0;
+    while (end < text.length()) {
+      int cp = text.codePointAt(end);
+      int size = new String(Character.toChars(cp))
+          .getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+      if (max < bytes + size) {
+        break;
+      }
+      bytes += size;
+      end += Character.charCount(cp);
+    }
+    return text.substring(0, end);
+  }
+
   // A temporary file beside the destination, owner-only where the file
   // system has POSIX modes and created afresh, moved into place whole or
   // removed. Where hard links are unsupported, check and then rename.
@@ -231,8 +249,8 @@ public final class FsPlugin implements BinaryFeature.Files {
     Path file = (Path) target;
     byte[] tag = new byte[8];
     RANDOM.nextBytes(tag);
-    Path part = file.resolveSibling("." + file.getFileName() + "." + HexFormat.of().formatHex(tag)
-        + ".part");
+    Path part = file.resolveSibling("." + cutUtf8(file.getFileName().toString(), 232) + "."
+        + HexFormat.of().formatHex(tag) + ".part");
     boolean overwrite = opts != null && Boolean.TRUE.equals(opts.get("overwrite"));
     FileChannel channel;
     try {

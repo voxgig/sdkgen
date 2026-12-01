@@ -30,6 +30,9 @@ public class SdkError extends RuntimeException {
    */
   public int status = -1;
 
+  // A file transfer's limit that expired: { kind: connect | idle, ms }.
+  public Object timeout;
+
   public boolean notFound() {
     return 404 == this.status;
   }

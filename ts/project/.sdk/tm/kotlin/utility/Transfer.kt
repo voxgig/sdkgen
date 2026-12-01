@@ -1,0 +1,416 @@
+package KOTLINPACKAGE.utility
+
+import java.io.IOException
+import java.io.InputStream
+import java.net.URI
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+
+import KOTLINPACKAGE.core.Context
+import KOTLINPACKAGE.core.SdkError
+import KOTLINPACKAGE.utility.struct.Struct
+
+/**
+ * What a file transfer adds to the transport: its record on the fetch
+ * definition, the rule for a redirect to another origin, the connect and
+ * idle limits that replace a deadline, and what a retry may send again.
+ */
+@Suppress("UNCHECKED_CAST")
+object Transfer {
+
+  private const val CONNECT = 10000L
+  private const val IDLE = 30000L
+
+  private val LOOPBACK = listOf("127.0.0.1", "[::1]", "::1", "localhost")
+
+  private val IDEMPOTENT = listOf("GET", "HEAD", "OPTIONS", "PUT", "DELETE", "TRACE")
+
+  private val WATCH: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { run ->
+    val thread = Thread(run, "sdk-transfer-limits")
+    thread.isDaemon = true
+    thread
+  }
+
+  /** A fetch definition already timed, so a second wrapper leaves it alone. */
+  class TimedDef(def: Map<String, Any?>) : LinkedHashMap<String, Any?>(def)
+
+  // The transfer record a request carries: the fetch definition's mark, else
+  // the call's own.
+  fun transferOf(ctx: Context?, fetchdef: Map<String, Any?>?): MutableMap<String, Any?>? {
+    val mark = fetchdef?.get("transfer")
+    if (mark is MutableMap<*, *>) {
+      return mark as MutableMap<String, Any?>
+    }
+    return ctx?.transfer ?: ctx?.ctrl?.transfer
+  }
+
+  private fun binaryOptions(ctx: Context?): Map<String, Any?> {
+    val options = ctx?.options ?: ctx?.client?.optionsMap()
+    return Struct.getpath(options, listOf("feature", "binary")) as? Map<String, Any?> ?: mapOf()
+  }
+
+  // A whole number from zero to 2^53 - 1; anything else takes the default,
+  // never "no limit".
+  fun numericOption(value: Any?, fallback: Long): Long {
+    if (value !is Number) {
+      return fallback
+    }
+    val num = value.toDouble()
+    return if (num.isFinite() && num == Math.rint(num) && 0 <= num && num <= 9007199254740991.0)
+      value.toLong() else fallback
+  }
+
+  // Zero switches a limit off.
+  fun limits(ctx: Context?): LongArray {
+    val opts = binaryOptions(ctx)
+    return longArrayOf(numericOption(opts["connect"], CONNECT), numericOption(opts["idle"], IDLE))
+  }
+
+  fun hosts(ctx: Context?): List<String> =
+    (binaryOptions(ctx)["hosts"] as? List<*> ?: listOf<Any?>())
+      .filterIsInstance<String>().filter { it.isNotEmpty() }.map { it.trim().lowercase() }
+
+  internal fun isUpload(transfer: Map<String, Any?>, fetchdef: Map<String, Any?>): Boolean =
+    "write" == transfer["direction"] || fetchdef["body"] != null
+
+  // The bytes a transfer moved, for a record of it; never the bytes themselves.
+  fun moved(ctx: Context): Map<String, Any?>? {
+    val transfer = transferOf(ctx, null) ?: return null
+    val count = transfer["count"]
+    val bytes: Long = if (count is Number) count.toLong() else {
+      val body = if ("read" == transfer["direction"]) transfer["bytes"] else ctx.spec?.body
+      when (body) {
+        is ByteArray -> body.size.toLong()
+        is String -> body.toByteArray(Charsets.UTF_8).size.toLong()
+        else -> 0L
+      }
+    }
+    return linkedMapOf("slot" to (transfer["slot"] ?: "").toString(),
+      "direction" to (transfer["direction"] ?: "").toString(), "bytes" to bytes)
+  }
+
+  // A capability URL on another origin is a secret from the moment it is
+  // seen: the whole of it, and what its query carries.
+  internal fun registerCapability(given: Context?, url: URI) {
+    val ctx = given ?: return
+    val utility = ctx.utility ?: return
+    utility.cleanAdd(ctx, url.toString())
+    val query = url.rawQuery
+    utility.cleanAdd(ctx, url.rawAuthority + (url.rawPath ?: "") + (if (query == null) "" else "?$query"))
+    if (!query.isNullOrEmpty()) {
+      utility.cleanAdd(ctx, query)
+      for (pair in query.split("&")) {
+        val eq = pair.indexOf('=')
+        val value = if (eq < 0) "" else pair.substring(eq + 1)
+        if (value.isNotEmpty()) {
+          utility.cleanAdd(ctx, value)
+          utility.cleanAdd(ctx, java.net.URLDecoder.decode(value, Charsets.UTF_8))
+        }
+      }
+    }
+  }
+
+  private fun loopback(url: URI): Boolean = url.host?.lowercase()?.let { LOOPBACK.contains(it) } == true
+
+  private fun origin(uri: URI): String {
+    val scheme = uri.scheme.toString().lowercase()
+    val port = if (uri.port < 0) (if ("https" == scheme) 443 else 80) else uri.port
+    return scheme + "://" + uri.host.toString().lowercase() + ":" + port
+  }
+
+  /** Why a file transfer may not take a redirect hop, or null. */
+  fun hopRefusal(ctx: Context?, transfer: Map<String, Any?>, fetchdef: Map<String, Any?>,
+    from: URI, to: URI): String? {
+    val scheme = to.scheme.toString().lowercase()
+    if ("http" != scheme && "https" != scheme) {
+      return "it leaves http and https"
+    }
+    if ("https".equals(from.scheme, ignoreCase = true) && "http" == scheme) {
+      return "it leaves https for http"
+    }
+    if (origin(from) == origin(to)) {
+      return null
+    }
+    val hosts = hosts(ctx)
+    val host = to.host.toString().lowercase()
+    val hostport = if (to.port < 0) host else "$host:${to.port}"
+    val listed = hosts.contains(host) || hosts.contains(hostport)
+    if (isUpload(transfer, fetchdef) && !listed) {
+      return "an upload never follows a redirect to another origin"
+    }
+    if (hosts.isNotEmpty() && !listed) {
+      return "its host is not one the binary feature's hosts option names"
+    }
+    if ("http" == scheme && !listed && !(loopback(from) && loopback(to))) {
+      return "another origin is reached only over https"
+    }
+    return null
+  }
+
+  internal fun redirectRefused(ctx: Context?, status: Int, why: String): SdkError {
+    val msg = "The file transfer was answered by a redirect ($status) that it does not follow: $why."
+    return ctx?.makeError("binary_redirect_refused", msg) ?: SdkError("binary_redirect_refused", msg, null)
+  }
+
+  // A method whose request may be sent again with the same effect, or one
+  // the idempotency feature keyed.
+  fun idempotent(ctx: Context?, fetchdef: Map<String, Any?>?): Boolean {
+    val given = fetchdef?.get("method")
+    val method = if (given is String && "" != given) given.uppercase() else "GET"
+    if (IDEMPOTENT.contains(method)) {
+      return true
+    }
+    val header = Struct.getpath(ctx?.options, listOf("feature", "idempotency", "header"))
+    val name = (header as? String ?: "idempotency-key").lowercase()
+    val headers = fetchdef?.get("headers") as? Map<*, *> ?: return false
+    return headers.keys.any { name == it.toString().lowercase() }
+  }
+
+  /**
+   * The body for another attempt: a stream only from its reopen, never a
+   * stream read twice and never one buffered to make it re-sendable. Null
+   * when the body is a stream that cannot be sent again.
+   */
+  fun resendBody(fetchdef: Map<String, Any?>?): Array<Any?>? {
+    val body = fetchdef?.get("body")
+    if (body !is InputStream) {
+      return arrayOf(body)
+    }
+    val reopen = fetchdef["reopen"]
+    if (reopen is Function0<*>) {
+      return arrayOf(reopen())
+    }
+    return null
+  }
+
+  internal fun timeoutError(ctx: Context?, kind: String, ms: Long): SdkError {
+    val msg = "File transfer " + (if ("connect" == kind) "did not start within its connect timeout"
+      else "moved no byte within its idle timeout") + " of " + ms + "ms"
+    val err = ctx?.makeError("timeout", msg) ?: SdkError("timeout", msg, null)
+    err.timeout = linkedMapOf("kind" to kind, "ms" to ms)
+    return err
+  }
+
+  /**
+   * One exchange of a file transfer under its connect and idle limits:
+   * connect until the first byte moves either way (a request body chunk
+   * pulled, or the response headers), then idle between bytes, the response
+   * body included. java.net.http does not report its connect phase, so
+   * connect ends there, as on a platform fetch. A blocking call cannot be
+   * timed from inside: a watchdog thread interrupts the thread it holds and
+   * closes the body, and the wrapper answers the expiry. The same watchdog
+   * polls the caller's signal, so a cancellation stops a body the server is
+   * not reading.
+   */
+  fun timed(ctx: Context?, fetchdef: MutableMap<String, Any?>,
+    send: (MutableMap<String, Any?>) -> Any?): Any? {
+    val limits = limits(ctx)
+    val signal = ctx?.ctrl?.signal
+    if (fetchdef is TimedDef || (limits[0] <= 0 && limits[1] <= 0 && signal == null)) {
+      return send(fetchdef)
+    }
+    val clock = Clock(ctx, limits[0], limits[1], signal)
+
+    val def = TimedDef(fetchdef)
+    val body = def["body"]
+    if (body is InputStream) {
+      def["body"] = clock.ticking(body)
+    }
+    val reopen = fetchdef["reopen"]
+    if (reopen is Function0<*>) {
+      def["reopen"] = {
+        val fresh = reopen()
+        if (fresh is InputStream) clock.ticking(fresh) else fresh
+      }
+    }
+
+    clock.start()
+    val res: Any?
+    try {
+      res = send(def)
+    } catch (err: RuntimeException) {
+      clock.sent()?.let { return it }
+      clock.stop()
+      throw err
+    }
+    clock.sent()?.let { return it }
+    if (res !is Map<*, *>) {
+      clock.stop()
+      return res
+    }
+    val out = LinkedHashMap(res as Map<String, Any?>)
+    val raw = out["stream"] ?: out["body"]
+    if (raw !is InputStream) {
+      clock.stop()
+      return out
+    }
+    val wrapped = clock.reading(raw)
+    if (out["stream"] != null) {
+      out["stream"] = wrapped
+    }
+    if (out["body"] is InputStream) {
+      out["body"] = wrapped
+    }
+    return out
+  }
+
+  // The watchdog of one exchange.
+  private class Clock(
+    private val ctx: Context?, private val connect: Long, private val idle: Long,
+    private val signal: Future<*>?,
+  ) {
+    private var timer: ScheduledFuture<*>? = null
+    private var poll: ScheduledFuture<*>? = null
+    @Volatile
+    var expired: SdkError? = null
+    private var sender: Thread? = null
+    private var reader: Thread? = null
+    private var response: InputStream? = null
+    private var done = false
+
+    @Synchronized
+    fun start() {
+      this.sender = Thread.currentThread()
+      arm("connect")
+      if (this.signal != null) {
+        this.poll = WATCH.scheduleWithFixedDelay({ cancelled() }, 0, 20, TimeUnit.MILLISECONDS)
+      }
+    }
+
+    private fun cancelled() {
+      if (this.signal?.isDone == true) {
+        fire(this.ctx?.makeError("request_aborted", "The request was cancelled.")
+          ?: SdkError("request_aborted", "The request was cancelled.", null))
+      }
+    }
+
+    @Synchronized
+    private fun arm(kind: String) {
+      this.timer?.cancel(false)
+      val ms = if ("connect" == kind) this.connect else this.idle
+      if (this.expired == null && !this.done && 0 < ms) {
+        this.timer = WATCH.schedule({ fire(timeoutError(this.ctx, kind, ms)) }, ms, TimeUnit.MILLISECONDS)
+      }
+    }
+
+    @Synchronized
+    private fun fire(err: SdkError) {
+      if (this.done || this.expired != null) {
+        return
+      }
+      this.expired = err
+      this.poll?.cancel(false)
+      this.sender?.interrupt()
+      this.reader?.interrupt()
+      try {
+        this.response?.close()
+      } catch (e: IOException) {
+        // The read waiting on it fails either way.
+      }
+    }
+
+    fun moved() {
+      arm("idle")
+    }
+
+    // The send returned or threw: the expiry, if one came, with the
+    // interrupt it raised cleared.
+    @Synchronized
+    fun sent(): SdkError? {
+      this.sender = null
+      val err = this.expired
+      if (err != null) {
+        Thread.interrupted()
+        stop()
+        return err
+      }
+      moved()
+      return null
+    }
+
+    @Synchronized
+    fun stop() {
+      this.done = true
+      this.timer?.cancel(false)
+      this.poll?.cancel(false)
+    }
+
+    @Synchronized
+    private fun holdReader(thread: Thread?) {
+      this.reader = thread
+    }
+
+    fun ticking(source: InputStream): InputStream {
+      val clock = this
+      return object : InputStream() {
+        override fun read(): Int {
+          val one = ByteArray(1)
+          val n = read(one, 0, 1)
+          return if (n < 0) -1 else one[0].toInt() and 0xff
+        }
+
+        override fun read(buf: ByteArray, off: Int, len: Int): Int {
+          clock.expired?.let { throw IOException(it.message) }
+          val n = source.read(buf, off, len)
+          if (0 < n) {
+            clock.moved()
+          }
+          return n
+        }
+
+        override fun close() {
+          source.close()
+        }
+      }
+    }
+
+    fun reading(source: InputStream): InputStream {
+      val clock = this
+      synchronized(this) {
+        this.response = source
+      }
+      return object : InputStream() {
+        override fun read(): Int {
+          val one = ByteArray(1)
+          val n = read(one, 0, 1)
+          return if (n < 0) -1 else one[0].toInt() and 0xff
+        }
+
+        override fun read(buf: ByteArray, off: Int, len: Int): Int {
+          clock.expired?.let { throw it }
+          clock.holdReader(Thread.currentThread())
+          val n: Int
+          try {
+            n = source.read(buf, off, len)
+          } catch (err: IOException) {
+            clock.holdReader(null)
+            clock.expired?.let {
+              Thread.interrupted()
+              throw it
+            }
+            throw err
+          }
+          clock.holdReader(null)
+          clock.expired?.let {
+            Thread.interrupted()
+            throw it
+          }
+          if (n < 0) {
+            clock.stop()
+          } else if (0 < n) {
+            clock.moved()
+          }
+          return n
+        }
+
+        override fun close() {
+          clock.stop()
+          source.close()
+        }
+      }
+    }
+  }
+}

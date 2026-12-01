@@ -100,12 +100,17 @@ open class BinaryFeature : BaseFeature(), BinaryDelegate {
       val progress = this.progress ?: return
       if (final || PROGRESS_INTERVAL <= now - this.last) {
         this.last = now
-        progress(linkedMapOf(
-          "slot" to transfer["slot"], "direction" to transfer["direction"],
-          "count" to transfer["count"], "total" to transfer["total"],
-          "attempt" to transfer["attempt"],
-          "restarted" to (1 < (transfer["attempt"] as Number).toInt()),
-        ))
+        // A report to the caller never changes the transfer it reports on.
+        try {
+          progress(linkedMapOf(
+            "slot" to transfer["slot"], "direction" to transfer["direction"],
+            "count" to transfer["count"], "total" to transfer["total"],
+            "attempt" to transfer["attempt"],
+            "restarted" to (1 < (transfer["attempt"] as Number).toInt()),
+          ))
+        } catch (err: RuntimeException) {
+          // Ignored.
+        }
       }
     }
   }

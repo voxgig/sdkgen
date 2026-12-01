@@ -44,7 +44,11 @@ final class MakeRequest {
     }
 
     if (ctx.ctrl.explain != null) {
-      ctx.ctrl.explain.put("fetchdef", fetchdef);
+      // A copy without the transfer record, which holds what the transfer moved.
+      Map<String, Object> explained = new LinkedHashMap<>(fetchdef);
+      explained.remove("transfer");
+      explained.remove("reopen");
+      ctx.ctrl.explain.put("fetchdef", explained);
     }
 
     spec.step = "prerequest";

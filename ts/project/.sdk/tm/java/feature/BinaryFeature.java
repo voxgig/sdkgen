@@ -127,7 +127,13 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
         p.put("total", this.transfer.get("total"));
         p.put("attempt", this.transfer.get("attempt"));
         p.put("restarted", 1 < ((Number) this.transfer.get("attempt")).intValue());
-        this.progress.accept(p);
+        // A report to the caller never changes the transfer it reports on.
+        try {
+          this.progress.accept(p);
+        }
+        catch (RuntimeException err) {
+          // Ignored.
+        }
       }
     }
   }

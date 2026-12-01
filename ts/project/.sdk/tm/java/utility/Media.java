@@ -133,15 +133,39 @@ public final class Media {
   // Bytes, an InputStream or a String, sent as they are. An InputStream can be
   // read once, so it is read here, before the first attempt, and a retry sends
   // the same bytes again.
-  static Object rawBody(Object body) {
-    if (body instanceof InputStream) {
-      try {
-        return ((InputStream) body).readAllBytes();
-      }
-      catch (IOException e) {
-        throw new UncheckedIOException(e);
+  // A caller's bare InputStream is read once, so it is read here, before the
+  // first attempt, within maxBuffer, and a retry sends the same bytes again.
+  // Past the bound the read stops and the call fails before any request.
+  static Object rawBody(JAVAPACKAGE.core.Context ctx, Object body) {
+    if (!(body instanceof InputStream)) {
+      return body;
+    }
+    long max = maxBuffer(ctx);
+    InputStream in = (InputStream) body;
+    java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+    byte[] buf = new byte[8192];
+    try {
+      for (int n = in.read(buf); 0 <= n; n = in.read(buf)) {
+        if (max < (long) out.size() + n) {
+          in.close();
+          throw ctx.makeError("binary_too_large", "A stream given as the body is read into "
+              + "memory before it is sent, and this one is longer than maxBuffer (" + max
+              + " bytes): send it as client.binary.stream(...), which the binary feature streams.");
+        }
+        out.write(buf, 0, n);
       }
     }
-    return body;
+    catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+    return out.toByteArray();
   }
+
+  static long maxBuffer(JAVAPACKAGE.core.Context ctx) {
+    long fallback = Transfer.numericOption(
+        JAVAPACKAGE.core.Schema.optspec().get("maxBuffer"), 16777216L);
+    return Transfer.numericOption(ctx == null || ctx.options == null ? null
+        : ctx.options.get("maxBuffer"), fallback);
+  }
+
 }

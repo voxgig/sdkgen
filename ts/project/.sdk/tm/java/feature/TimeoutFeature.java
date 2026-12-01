@@ -49,6 +49,16 @@ public class TimeoutFeature extends BaseFeature {
   private Object withTimeout(Context ctx, String url, Map<String, Object> fetchdef,
       Utility.FetcherFn inner) {
 
+    // A file transfer is bounded by its connect and idle limits instead.
+    if (JAVAPACKAGE.utility.Transfer.transferOf(ctx, fetchdef) != null) {
+      Object res = JAVAPACKAGE.utility.Transfer.timed(ctx, fetchdef,
+          (def) -> inner.fetch(ctx, url, def));
+      if (res instanceof RuntimeException) {
+        throw (RuntimeException) res;
+      }
+      return res;
+    }
+
     int deadline = FeatureOptions.foptInt(this.options, "ms", 30000);
     if (deadline <= 0) {
       return inner.fetch(ctx, url, fetchdef);

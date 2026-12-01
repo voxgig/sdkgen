@@ -278,11 +278,15 @@ public final class Fetcher {
         return res;
       }
 
-      // As the JDK client follows: to the same scheme, or up to https.
-      String scheme = next.getScheme();
-      if (scheme == null
-          || !(scheme.equalsIgnoreCase(from.getScheme()) || "https".equalsIgnoreCase(scheme))) {
-        return res;
+      // A file transfer decides each hop for itself.
+      Map<String, Object> transfer = Transfer.transferOf(ctx, def);
+      if (transfer == null) {
+        // As the JDK client follows: to the same scheme, or up to https.
+        String scheme = next.getScheme();
+        if (scheme == null
+            || !(scheme.equalsIgnoreCase(from.getScheme()) || "https".equalsIgnoreCase(scheme))) {
+          return res;
+        }
       }
 
       // As the JDK client rewrites it: a 303, and a 301 or 302 answering a
@@ -293,11 +297,25 @@ public final class Fetcher {
       int status = (Integer) res.get("status");
       boolean toget = 303 == status
           || ("POST".equals(method) && 307 != status && 308 != status);
-      boolean cross = !originOf(next).equals(originOf(from));
+      boolean cross = next.getHost() == null || !originOf(next).equals(originOf(from));
       Object body = toget ? null : def.get("body");
 
+      if (transfer != null) {
+        if (cross && next.getHost() != null) {
+          Transfer.registerCapability(ctx, next);
+        }
+        Object[] resent = body == null ? new Object[] {null} : Transfer.resendBody(def);
+        String why = Transfer.hopRefusal(ctx, transfer, def, from, next);
+        if (why == null && resent == null) {
+          why = "its body, a stream, cannot be sent again";
+        }
+        if (why != null) {
+          throw Transfer.redirectRefused(ctx, status, why);
+        }
+        body = resent[0];
+      }
       // A stream is read once, so it cannot be sent again either.
-      if (body != null && (cross || body instanceof InputStream)) {
+      else if (body != null && (cross || body instanceof InputStream)) {
         return res;
       }
 
@@ -317,6 +335,9 @@ public final class Fetcher {
       nextdef.put("headers", headers);
       if (body == null) {
         nextdef.remove("body");
+      }
+      else {
+        nextdef.put("body", body);
       }
 
       url = next.toString();
@@ -595,15 +616,27 @@ public final class Fetcher {
       sysFetch = null;
     }
 
-    if (sysFetch == null) {
+    if (sysFetch != null && !(sysFetch instanceof BiFunction)) {
+      throw ctx.makeError("fetch_invalid", "system.fetch is not a valid function");
+    }
+    Object system = sysFetch;
+
+    // A file transfer is held to its connect and idle limits, whatever sends it.
+    if (Transfer.transferOf(ctx, fetchdef) == null) {
+      return send(ctx, system, fullurl, fetchdef);
+    }
+    Object res = Transfer.timed(ctx, fetchdef, (def) -> send(ctx, system, fullurl, def));
+    if (res instanceof RuntimeException) {
+      throw (RuntimeException) res;
+    }
+    return res;
+  }
+
+  private static Object send(Context ctx, Object system, String fullurl,
+      Map<String, Object> fetchdef) {
+    if (system == null) {
       return followRedirects(ctx, fullurl, fetchdef);
     }
-
-    if (sysFetch instanceof BiFunction) {
-      return ((BiFunction<String, Map<String, Object>, Object>) sysFetch)
-          .apply(fullurl, fetchdef);
-    }
-
-    throw ctx.makeError("fetch_invalid", "system.fetch is not a valid function");
+    return ((BiFunction<String, Map<String, Object>, Object>) system).apply(fullurl, fetchdef);
   }
 }

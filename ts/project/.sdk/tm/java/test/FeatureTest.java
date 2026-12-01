@@ -10,6 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -18,6 +19,7 @@ import static JAVAPACKAGE.sdktest.FeatureHarness.FhClock;
 import static JAVAPACKAGE.sdktest.FeatureHarness.FhFeature;
 import static JAVAPACKAGE.sdktest.FeatureHarness.FhHarness;
 import static JAVAPACKAGE.sdktest.FeatureHarness.FhOpResult;
+import static JAVAPACKAGE.sdktest.FeatureHarness.FhOpSpec;
 import static JAVAPACKAGE.sdktest.FeatureHarness.FhRecorder;
 import static JAVAPACKAGE.sdktest.FeatureHarness.fhErrCode;
 import static JAVAPACKAGE.sdktest.FeatureHarness.fhF;
@@ -28,6 +30,9 @@ import static JAVAPACKAGE.sdktest.FeatureHarness.fhMap;
 import static JAVAPACKAGE.sdktest.FeatureHarness.fhOp;
 import static JAVAPACKAGE.sdktest.FeatureHarness.fhResponse;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -60,6 +65,7 @@ import JAVAPACKAGE.feature.RetryFeature;
 import JAVAPACKAGE.feature.StreamingFeature;
 import JAVAPACKAGE.feature.TelemetryFeature;
 import JAVAPACKAGE.feature.TimeoutFeature;
+import JAVAPACKAGE.feature.ValidateFeature;
 
 @SuppressWarnings({"unchecked"})
 public class FeatureTest {
@@ -1405,5 +1411,278 @@ public class FeatureTest {
     FhOpResult b = h.op(fhOp("load").path("/w"));
     assertTrue(b.ok, "second load should hit the cache: " + b.err);
     assertEquals(1, nf.calls, "expected 1 simulated call");
+  }
+
+  // --- file transfers ----------------------------------------------------------
+
+  private static Map<String, Object> transferDef(String method, Object body, String direction) {
+    Map<String, Object> def = fhMap("method", method, "headers", new LinkedHashMap<>());
+    if (body != null) {
+      def.put("body", body);
+    }
+    def.put("transfer", fhMap("direction", direction, "slot", "audio"));
+    return def;
+  }
+
+  private static byte[] drain(Object body) {
+    try {
+      return ((InputStream) body).readAllBytes();
+    }
+    catch (IOException e) {
+      throw new RuntimeException(e);
+    }
+  }
+
+  private static FhHarness retrying(FhRecorder rec) {
+    FhClock clock = new FhClock();
+    return fhMake(rec::fetch, fhF(new RetryFeature(), fhMap("retries", 3, "minDelay", 1,
+        "jitter", false, "sleep", (IntConsumer) clock::sleep)));
+  }
+
+  private static Object send(FhHarness h, Map<String, Object> def) {
+    return h.utility.fetcher.fetch(h.rootctx, "http://api.test/episode/e1/audio", def);
+  }
+
+  private static Map<String, Object> statuses(FhRecorder rec, int... codes) {
+    List<byte[]> bodies = new ArrayList<>();
+    rec.reply = (n, fetchdef) -> {
+      Object body = fetchdef.get("body");
+      bodies.add(body instanceof InputStream ? drain(body) : (byte[]) body);
+      return fhResponse(codes[Math.min(n, codes.length) - 1], fhMap("ok", true), null);
+    };
+    return fhMap("bodies", bodies);
+  }
+
+  @Test
+  public void retry_aStreamIsSentAgainFromItsReopenEachTime() {
+    assumeFeatures("retry");
+    FhRecorder rec = new FhRecorder();
+    Map<String, Object> seen = statuses(rec, 503, 503, 200);
+    List<InputStream> opened = new ArrayList<>();
+    Map<String, Object> def = transferDef("PUT", new ByteArrayInputStream(new byte[] {1, 2, 3}),
+        "write");
+    def.put("reopen", (Supplier<Object>) () -> {
+      InputStream fresh = new ByteArrayInputStream(new byte[] {1, 2, 3});
+      opened.add(fresh);
+      return fresh;
+    });
+    Map<String, Object> res = (Map<String, Object>) send(retrying(rec), def);
+    assertEquals(200, res.get("status"));
+    assertEquals(2, opened.size(), "reopen was not called for each retry");
+    List<byte[]> bodies = (List<byte[]>) seen.get("bodies");
+    assertEquals(3, bodies.size());
+    for (byte[] body : bodies) {
+      assertEquals(List.of((byte) 1, (byte) 2, (byte) 3),
+          List.of(body[0], body[1], body[2]), "a body was not sent whole");
+    }
+    assertNotSame(rec.fetchdef(1).get("body"), rec.fetchdef(2).get("body"));
+  }
+
+  @Test
+  public void retry_aStreamWithoutReopenIsSpent() {
+    assumeFeatures("retry");
+    FhRecorder rec = new FhRecorder();
+    statuses(rec, 503);
+    RuntimeException err = null;
+    try {
+      send(retrying(rec), transferDef("PUT", new ByteArrayInputStream(new byte[] {1}), "write"));
+    }
+    catch (RuntimeException e) {
+      err = e;
+    }
+    assertNotNull(err, "a spent stream was not refused");
+    assertEquals("binary_source_spent", fhErrCode(err));
+    assertTrue(err.getMessage().contains("status 503"), err.getMessage());
+    assertTrue(err.getMessage().contains("cannot be sent again"), err.getMessage());
+    assertEquals(503, ((JAVAPACKAGE.core.SdkError) err.getCause()).status);
+    assertEquals(1, rec.calls.size());
+  }
+
+  @Test
+  public void retry_aStreamedPostIsRetriedOnlyUnderAKey() {
+    assumeFeatures("retry");
+    FhRecorder rec = new FhRecorder();
+    statuses(rec, 503, 200);
+    Map<String, Object> def = transferDef("POST", new ByteArrayInputStream(new byte[] {1}),
+        "write");
+    def.put("reopen", (Supplier<Object>) () -> new ByteArrayInputStream(new byte[] {1}));
+    Map<String, Object> res = (Map<String, Object>) send(retrying(rec), def);
+    assertEquals(503, res.get("status"));
+    assertEquals(1, rec.calls.size());
+
+    FhRecorder keyed = new FhRecorder();
+    statuses(keyed, 503, 200);
+    Map<String, Object> again = transferDef("POST", new ByteArrayInputStream(new byte[] {1}),
+        "write");
+    again.put("reopen", (Supplier<Object>) () -> new ByteArrayInputStream(new byte[] {1}));
+    ((Map<String, Object>) again.get("headers")).put("Idempotency-Key", "k1");
+    assertEquals(200, ((Map<String, Object>) send(retrying(keyed), again)).get("status"));
+    assertEquals(2, keyed.calls.size());
+  }
+
+  @Test
+  public void retry_bytesAreRetriedAsBefore() {
+    assumeFeatures("retry");
+    FhRecorder rec = new FhRecorder();
+    statuses(rec, 503, 503, 200);
+    Map<String, Object> res = (Map<String, Object>) send(retrying(rec),
+        transferDef("POST", new byte[] {1, 2}, "write"));
+    assertEquals(200, res.get("status"));
+    assertEquals(3, rec.calls.size());
+  }
+
+  @Test
+  public void retry_aBodyThatBreaksAfterTheStatusIsNotRetried() {
+    assumeFeatures("retry");
+    FhRecorder rec = new FhRecorder();
+    rec.reply = (n, fetchdef) -> {
+      Map<String, Object> res = fhResponse(200, null, null);
+      res.put("body", new InputStream() {
+        private int sent = 0;
+
+        public int read() throws IOException {
+          if (2 <= this.sent) {
+            throw new IOException("half");
+          }
+          this.sent++;
+          return 'h';
+        }
+      });
+      return res;
+    };
+    Map<String, Object> res = (Map<String, Object>) send(retrying(rec),
+        transferDef("GET", null, "read"));
+    assertEquals(200, res.get("status"));
+    assertEquals(1, rec.calls.size());
+    RuntimeException err = null;
+    try {
+      drain(res.get("body"));
+    }
+    catch (RuntimeException e) {
+      err = e;
+    }
+    assertNotNull(err, "the broken body read whole");
+  }
+
+  private static FhOpSpec transferOp(String op, String action, Map<String, Object> transfer,
+      Object body) {
+    FhOpSpec spec = fhOp(op).entity("episode");
+    if (action != null) {
+      if ("load".equals(op)) {
+        spec.reqmatch(fhMap("id", "e1", "$action", action));
+      }
+      else {
+        spec.reqdata(fhMap("id", "e1", "$action", action));
+      }
+    }
+    if (transfer != null) {
+      spec.ctrl(fhMap("transfer", transfer));
+    }
+    if (body != null) {
+      spec.body(body);
+    }
+    return spec;
+  }
+
+  @Test
+  public void metricsAndAudit_countTheBytesATransferMoved() {
+    assumeFeatures("metrics", "audit");
+    MetricsFeature metrics = new MetricsFeature();
+    AuditFeature audit = new AuditFeature();
+    FhHarness h = fhMake(null, fhF(metrics, null), fhF(audit, null));
+    h.op(transferOp("load", "audio", fhMap("direction", "read", "slot", "audio", "count", 5),
+        null));
+    h.op(transferOp("load", "audio", fhMap("direction", "read", "slot", "audio",
+        "bytes", new byte[] {1, 2, 3}), null));
+    h.op(transferOp("update", "audio", fhMap("direction", "write", "slot", "audio"),
+        new byte[] {1, 2, 3, 4}));
+    h.op(fhOp("list").entity("episode"));
+
+    assertEquals(fhMap("read", 8L, "written", 4L), metrics.total.bytes);
+    assertEquals(fhMap("read", 8L, "written", 0L), metrics.ops.get("episode.load:audio").bytes);
+    assertNull(metrics.ops.get("episode.list").bytes);
+
+    List<List<Object>> seen = new ArrayList<>();
+    for (Map<String, Object> rec : audit.records) {
+      List<Object> row = new ArrayList<>();
+      row.add(rec.get("op"));
+      if (rec.containsKey("slot")) {
+        row.add(rec.get("slot"));
+        row.add(((Number) rec.get("bytes")).longValue());
+      }
+      assertEquals(rec.containsKey("slot"), rec.containsKey("bytes"));
+      seen.add(row);
+    }
+    assertEquals(List.of(List.of("load", "audio", 5L), List.of("load", "audio", 3L),
+        List.of("update", "audio", 4L), List.of("list")), seen);
+    for (Map<String, Object> rec : audit.records) {
+      assertFalse(rec.values().stream().anyMatch((v) -> v instanceof byte[]), "a record held bytes");
+    }
+  }
+
+  // The validate feature's spec for one create, as the model would declare it.
+  private static ValidateFeature validating(Map<String, Object> options) throws Exception {
+    ValidateFeature f = new ValidateFeature();
+    fhMake(null, fhF(f, options));
+    Map<String, Object> spec = new LinkedHashMap<>();
+    spec.put(((char) 96) + "$OPEN" + ((char) 96), true);
+    spec.put("title", "`$STRING`");
+    spec.put("audio", "`$STRING`");
+    Object espec = fhMap("episode", fhMap("op", fhMap("create", spec)));
+    if (Boolean.TRUE.equals(options.get("strict"))) {
+      java.lang.reflect.Method close = ValidateFeature.class.getDeclaredMethod("close",
+          Object.class);
+      close.setAccessible(true);
+      espec = close.invoke(null, espec);
+    }
+    java.lang.reflect.Field field = ValidateFeature.class.getDeclaredField("spec");
+    field.setAccessible(true);
+    field.set(f, espec);
+    return f;
+  }
+
+  private static RuntimeException validated(ValidateFeature f, Map<String, Object> sources) {
+    return validated(f, sources, "t");
+  }
+
+  private static RuntimeException validated(ValidateFeature f, Map<String, Object> sources,
+      Object title) {
+    FhHarness h = fhMake(null);
+    Context ctx = h.utility.makeContext.apply(fhMap("opname", "create",
+        "reqdata", fhMap("title", title)), h.rootctx);
+    ctx.op = new JAVAPACKAGE.core.Operation(fhMap("entity", "episode", "name", "create",
+        "input", "data"));
+    ctx.sources = sources;
+    f.preSpec(ctx);
+    return (RuntimeException) ctx.out.get("spec");
+  }
+
+  @Test
+  public void validate_aLiftedFieldIsCheckedAsFileContent() throws Exception {
+    assumeFeatures("validate");
+    JAVAPACKAGE.core.ProjectNameSDK sdk = JAVAPACKAGE.core.ProjectNameSDK.testSDK(null, null);
+    Object source = sdk.binary.bytes(new byte[] {1, 2});
+    for (Boolean strict : List.of(false, true)) {
+      assertNull(validated(validating(fhMap("active", true, "strict", strict)),
+          fhMap("audio", source)), "strict " + strict);
+    }
+    assertNull(validated(validating(fhMap("active", true)),
+        fhMap("audio", List.of(source, new byte[] {1}, "text"))));
+
+    List<Map<String, Object>> reports = new ArrayList<>();
+    ValidateFeature f = validating(fhMap("active", true,
+        "onInvalid", (Consumer<Map<String, Object>>) reports::add));
+    RuntimeException bad = validated(f, fhMap("audio", 7));
+    assertEquals("validate_failed", fhErrCode(bad));
+    assertTrue(bad.getMessage().contains("audio to be file content"), bad.getMessage());
+
+    RuntimeException none = validated(validating(fhMap("active", true)), fhMap());
+    assertNotNull(none, "a missing field passed");
+    assertTrue(none.getMessage().contains("audio"), none.getMessage());
+
+    reports.clear();
+    validated(f, fhMap("audio", sdk.binary.bytes("SECRET-CONTENT")), 7);
+    assertFalse(reports.isEmpty(), "onInvalid was not called");
+    assertFalse(String.valueOf(reports).contains("SECRET-CONTENT"), String.valueOf(reports));
   }
 }

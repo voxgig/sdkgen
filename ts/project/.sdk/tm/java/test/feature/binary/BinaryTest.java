@@ -15,6 +15,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.reflect.InvocationTargetException;
@@ -53,6 +54,7 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
@@ -352,6 +354,43 @@ public class BinaryTest {
     return ctrl("system", ctrl("fetch", fetch));
   }
 
+  // A transport that keeps each fetch definition it is handed, then sends it.
+  private static Map<String, Object> recording(List<Map<String, Object>> defs) {
+    BiFunction<String, Map<String, Object>, Object> fetch = (url, def) -> {
+      defs.add(def);
+      try {
+        Object body = def.get("body");
+        byte[] bytes = body instanceof byte[] ? (byte[]) body
+            : body instanceof InputStream ? ((InputStream) body).readAllBytes()
+            : body == null ? new byte[0] : String.valueOf(body).getBytes(StandardCharsets.UTF_8);
+        HttpRequest.Builder req = HttpRequest.newBuilder(URI.create(url)).method(
+            String.valueOf(def.getOrDefault("method", "GET")),
+            HttpRequest.BodyPublishers.ofByteArray(bytes));
+        Map<String, Object> sent = mapOf(def, "headers");
+        for (Map.Entry<String, Object> e : sent.entrySet()) {
+          if (e.getValue() instanceof String && !List.of("content-length", "host", "connection")
+              .contains(e.getKey().toLowerCase())) {
+            req.setHeader(e.getKey(), (String) e.getValue());
+          }
+        }
+        HttpResponse<byte[]> res = HttpClient.newHttpClient().send(req.build(),
+            HttpResponse.BodyHandlers.ofByteArray());
+        Map<String, Object> headers = new LinkedHashMap<>();
+        res.headers().map().forEach((k, v) -> headers.put(k.toLowerCase(), v.get(0)));
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("status", res.statusCode());
+        out.put("statusText", "OK");
+        out.put("headers", headers);
+        out.put("body", new String(res.body(), StandardCharsets.UTF_8));
+        return out;
+      }
+      catch (IOException | InterruptedException err) {
+        throw new RuntimeException(err);
+      }
+    };
+    return ctrl("system", ctrl("fetch", fetch));
+  }
+
   private static List<Case> readCases(Slot slot) {
     String label = slot.entity() + "." + slot.op() + ("".equals(slot.slot()) ? "" : ":" + slot.slot());
     String url = urlOf(slot.point());
@@ -488,6 +527,15 @@ public class BinaryTest {
       assertEquals(false, p.get("restarted"));
     }));
 
+    out.add(add.apply("a progress callback that throws changes nothing", () -> {
+      H h = new H(client(), slot);
+      assertArrayEquals(file(url), h.bytes(null, ctrl("progress",
+          (Consumer<Map<String, Object>>) (p) -> {
+            throw new IllegalStateException("the caller's progress broke");
+          })));
+      assertEquals(1, arrivals().size());
+    }));
+
     if (has("stream")) {
       out.add(add.apply("stream() yields the file a chunk at a time", () -> {
         H h = new H(client(), slot);
@@ -528,6 +576,24 @@ public class BinaryTest {
     boolean posix = !System.getProperty("os.name").toLowerCase().contains("win");
 
     if (has("fs")) {
+      for (String[] unit : new String[][] {{"ASCII", "a"}, {"multi-byte", "\u20ac"}}) {
+        out.add(add.apply("save() to a 255-byte " + unit[0] + " name completes and leaves no "
+            + "partial", () -> {
+              Path dir = tmpdir();
+              String name = unit[1].repeat(255 / unit[1].getBytes(StandardCharsets.UTF_8).length);
+              try {
+                Files.delete(Files.createFile(dir.resolve(name)));
+              }
+              catch (IOException | java.nio.file.InvalidPathException err) {
+                Assumptions.abort("this file system cannot hold a 255-byte name");
+              }
+              H h = new H(client(), slot);
+              h.save(dir.resolve(name).toString(), null, null);
+              assertArrayEquals(file(url), Files.readAllBytes(dir.resolve(name)));
+              assertEquals(List.of(name), listing(dir));
+            }));
+      }
+
       out.add(add.apply("save() writes the file whole, owner-only, and never over one", () -> {
         Path dir = tmpdir();
         Path out1 = dir.resolve("out.bin");
@@ -650,6 +716,17 @@ public class BinaryTest {
       assertEquals("\"v2\"", h.info().get("etag"));
     }));
 
+    out.add(add.apply("a progress callback that throws changes nothing, uploading", () -> {
+      ProjectNameSDK sdk = client();
+      H h = new H(sdk, slot);
+      assertSame(h.ent, h.put(sdk.binary.bytes(content), null, ctrl("progress",
+          (Consumer<Map<String, Object>>) (p) -> {
+            throw new IllegalStateException("the caller's progress broke");
+          })));
+      assertEquals(1, arrivals().size());
+      assertArrayEquals(content, arrivals().get(0).body());
+    }));
+
     out.add(add.apply("a string is content, never a path", () -> {
       H h = new H(client(), slot);
       h.put("/etc/passwd", null, null);
@@ -693,6 +770,23 @@ public class BinaryTest {
     }
 
     if (has("fs")) {
+      out.add(add.apply("a file upload is marked a transfer, with a reopen for another attempt",
+          () -> {
+            Path up = tmpdir().resolve("again.bin");
+            Files.write(up, content);
+            List<Map<String, Object>> defs = new ArrayList<>();
+            ProjectNameSDK sdk = client(Map.of(), recording(defs));
+            H h = new H(sdk, slot);
+            h.put(sdk.binary.path(up), null, null);
+            assertEquals("write", mapOf(defs.get(0), "transfer").get("direction"));
+            Object reopen = defs.get(0).get("reopen");
+            assertTrue(reopen instanceof java.util.function.Supplier, String.valueOf(reopen));
+            try (InputStream again = (InputStream)
+                ((java.util.function.Supplier<Object>) reopen).get()) {
+              assertArrayEquals(content, again.readAllBytes());
+            }
+          }));
+
       out.add(add.apply("put() streams a file named in code", () -> {
         Path up = tmpdir().resolve("up.bin");
         Files.write(up, content);
@@ -741,6 +835,59 @@ public class BinaryTest {
         assertEquals("binary_source_spent", refused(() -> h.put(src, null, null)).code);
         assertEquals(1, STARTED.get(), "a spent source is refused before any request");
       }));
+
+      out.add(add.apply("a streamed upload is marked a transfer, with no reopen", () -> {
+        List<Map<String, Object>> defs = new ArrayList<>();
+        ProjectNameSDK sdk = client(Map.of(), recording(defs));
+        H h = new H(sdk, slot);
+        h.put(sdk.binary.stream(new ByteArrayInputStream(content)), null, null);
+        assertEquals("write", mapOf(defs.get(0), "transfer").get("direction"));
+        assertEquals(slot.slot(), mapOf(defs.get(0), "transfer").get("slot"));
+        assertFalse(defs.get(0).containsKey("reopen"), "a stream was given a reopen");
+      }));
+
+      out.add(add.apply("a stream source past maxBuffer still moves, unbuffered", () -> {
+        ProjectNameSDK sdk = client(Map.of(), ctrl("maxBuffer", 1024));
+        H h = new H(sdk, slot);
+        List<byte[]> chunks = new ArrayList<>();
+        for (int i = 0; i < 64; i++) {
+          byte[] chunk = new byte[512];
+          Arrays.fill(chunk, (byte) i);
+          chunks.add(chunk);
+        }
+        h.put(sdk.binary.stream(chunks), null, null);
+        byte[] body = arrivals().get(0).body();
+        assertEquals(64 * 512, body.length);
+        assertEquals(63, body[64 * 512 - 1]);
+      }));
+
+      out.add(add.apply("a source that fails mid-send under its transfer limits reports its "
+          + "own error", () -> {
+            ProjectNameSDK sdk = client(ctrl("idle", 5000, "connect", 5000), Map.of());
+            H h = new H(sdk, slot);
+            InputStream broken = new InputStream() {
+              private int sent = 0;
+
+              public int read() throws IOException {
+                byte[] one = new byte[1];
+                return read(one, 0, 1) < 0 ? -1 : one[0] & 0xff;
+              }
+
+              public int read(byte[] buf, int off, int len) throws IOException {
+                if (65536 <= this.sent) {
+                  throw new IOException("the source broke mid-send");
+                }
+                int n = Math.min(len, 65536 - this.sent);
+                Arrays.fill(buf, off, off + n, (byte) 0);
+                this.sent += n;
+                return n;
+              }
+            };
+            SdkError err = refused(() -> h.put(sdk.binary.stream(broken), null, null));
+            assertTrue(err.getMessage().contains("the source broke mid-send"), err.getMessage());
+            assertFalse(err.getMessage().contains("fetch:"), "the transport's report won: "
+                + err.getMessage());
+          }));
     }
     else {
       out.add(add.apply("binary.stream() names the stream plugin", () -> {
@@ -929,9 +1076,250 @@ public class BinaryTest {
     base = "http://127.0.0.1:" + server.getAddress().getPort();
   }
 
+  // The same handle in test mode, against the test feature's byte store: no
+  // listener, every slot seeded or written through the feature itself.
+
+  private static final int STORE = 1000;
+
+  private static int storeRan = 0;
+
+  private static int storeFailed = 0;
+
+  private static byte[] seeded(Slot slot) {
+    byte[] buf = new byte[STORE];
+    for (int i = 0; i < STORE; i++) {
+      buf[i] = (byte) ((i * 13 + slot.slot().length()) & 255);
+    }
+    return buf;
+  }
+
+  // A test client whose slot holds the seeded content, served as the point declares.
+  private static ProjectNameSDK offline(Slot slot, Map<String, Object> extra) {
+    Object media = mapOf(slot.point(), "response").get("media");
+    if (media == null) {
+      media = mapOf(slot.point(), "body").get("media");
+    }
+    Map<String, Object> seed = ctrl("data", seeded(slot), "type",
+        media == null ? "application/octet-stream" : media);
+    seed.putAll(extra);
+    Map<String, Object> testopts = ctrl(
+        "entity", ctrl(slot.entity(), ctrl("p1", params(slot.point()))),
+        "binary", ctrl(slot.entity(), ctrl("p1",
+            ctrl("".equals(slot.slot()) ? "$body" : slot.slot(), seed))));
+    return ProjectNameSDK.testSDK(testopts,
+        ctrl("feature", ctrl("binary", ctrl("active", true))));
+  }
+
+  private static List<Case> storeCases() {
+    Map<String, List<Slot>> found = slots();
+    List<Case> out = new ArrayList<>();
+    BiFunction<Slot, String, String> label = (slot, name) -> slot.entity() + ":"
+        + ("".equals(slot.slot()) ? "(unnamed)" : slot.slot()) + ": " + name;
+
+    for (Slot slot : found.get("read")) {
+      out.add(new Case(label.apply(slot, "bytes() reads the seeded slot, verified where it can be"),
+          () -> {
+            H h = new H(offline(slot, Map.of()), slot);
+            assertArrayEquals(seeded(slot), h.bytes(null, null));
+            Map<String, Object> info = h.info();
+            assertEquals(STORE, num(info.get("size")));
+            assertTrue(String.valueOf(info.get("etag")).matches("^\"[0-9a-f]{32}\"$"),
+                String.valueOf(info.get("etag")));
+            assertEquals(has("digest"), mapOf(info, "digest").get("verified"));
+          }));
+
+      Object declared = mapOf(slot.point(), "response").get("media");
+      if (declared instanceof String) {
+        out.add(new Case(label.apply(slot, "a slot seeded with no type is answered as declared"),
+            () -> {
+              ProjectNameSDK sdk = ProjectNameSDK.testSDK(ctrl(
+                  "entity", ctrl(slot.entity(), ctrl("p1", params(slot.point()))),
+                  "binary", ctrl(slot.entity(), ctrl("p1",
+                      ctrl("".equals(slot.slot()) ? "$body" : slot.slot(), seeded(slot))))),
+                  ctrl("feature", ctrl("binary", ctrl("active", true))));
+              H h = new H(sdk, slot);
+              assertArrayEquals(seeded(slot), h.bytes(null, null));
+              assertEquals(declared, h.info().get("type"));
+            }));
+      }
+
+      out.add(new Case(label.apply(slot, "bytes() reads a range of each form"), () -> {
+        H h = new H(offline(slot, Map.of()), slot);
+        assertArrayEquals(Arrays.copyOfRange(seeded(slot), 10, 15),
+            h.bytes(ctrl("range", ctrl("start", 10, "length", 5)), null));
+        Map<String, Object> range = mapOf(h.info(), "range");
+        assertEquals(List.of(10L, 14L, (long) STORE),
+            List.of(num(range.get("start")), num(range.get("end")), num(range.get("total"))));
+        assertArrayEquals(Arrays.copyOfRange(seeded(slot), STORE - 4, STORE),
+            h.bytes(ctrl("range", ctrl("last", 4)), null));
+      }));
+
+      out.add(new Case(label.apply(slot, "ifMatch reads the version named, and refuses another"),
+          () -> {
+            H h = new H(offline(slot, Map.of()), slot);
+            h.bytes(null, null);
+            Object etag = h.info().get("etag");
+            assertArrayEquals(seeded(slot), h.bytes(ctrl("ifMatch", etag), null));
+            assertEquals(412, refused(() -> h.bytes(ctrl("ifMatch", "\"other\""), null)).status);
+          }));
+
+      out.add(new Case(label.apply(slot, "a seeded digest that does not match fails closed"),
+          () -> {
+            String wrong = sha("sha-256", "not the content".getBytes(StandardCharsets.UTF_8));
+            H h = new H(offline(slot, Map.of("digest", wrong)), slot);
+            if (has("digest")) {
+              assertEquals("binary_digest_mismatch", refused(() -> h.bytes(null, null)).code);
+            }
+            else {
+              h.bytes(null, null);
+              assertEquals(false, mapOf(h.info(), "digest").get("verified"));
+            }
+          }));
+
+      if (has("stream")) {
+        out.add(new Case(label.apply(slot, "stream() and pipe() read the slot"), () -> {
+          H h = new H(offline(slot, Map.of()), slot);
+          try (InputStream in = h.stream(null, null)) {
+            assertArrayEquals(seeded(slot), in.readAllBytes());
+          }
+          ByteArrayOutputStream piped = new ByteArrayOutputStream();
+          h.pipe(piped);
+          assertArrayEquals(seeded(slot), piped.toByteArray());
+        }));
+      }
+
+      if (has("fs")) {
+        out.add(new Case(label.apply(slot, "save() writes the slot to a file"), () -> {
+          H h = new H(offline(slot, Map.of()), slot);
+          Path file = tmpdir().resolve("saved.bin");
+          assertSame(h.ent, h.save(file.toString(), null, null));
+          assertArrayEquals(seeded(slot), Files.readAllBytes(file));
+        }));
+      }
+    }
+
+    for (Slot slot : found.get("write")) {
+      Slot read = found.get("read").stream().filter((r) -> r.entity().equals(slot.entity())
+          && r.slot().equals(slot.slot())).findFirst().orElse(null);
+      if (read == null) {
+        continue;
+      }
+      byte[] content = ("stored\u0000\u00ff" + slot.slot()).getBytes(StandardCharsets.ISO_8859_1);
+
+      out.add(new Case(label.apply(slot, "put() stores what bytes() then reads, under its "
+          + "conditions"), () -> {
+            ProjectNameSDK sdk = offline(read, Map.of());
+            H h = new H(sdk, slot);
+            h.bytes(null, null);
+            Object before = h.info().get("etag");
+            assertEquals(412, refused(() -> h.put(sdk.binary.bytes(content),
+                ctrl("ifMatch", "\"other\""), null)).status);
+            assertEquals(412, refused(() -> h.put(sdk.binary.bytes(content),
+                ctrl("ifNoneMatch", "*"), null)).status);
+            h.put(sdk.binary.bytes(content), ctrl("ifMatch", before), null);
+            assertFalse(before.equals(h.info().get("etag")), "the stored version did not change");
+            assertArrayEquals(content, h.bytes(null, null));
+          }));
+
+      if (has("digest")) {
+        out.add(new Case(label.apply(slot, "put() with a digest is checked by the store"), () -> {
+          ProjectNameSDK sdk = offline(read, Map.of());
+          H h = new H(sdk, slot);
+          h.put(sdk.binary.bytes(content), ctrl("digest", "sha-256"), null);
+          assertArrayEquals(content, h.bytes(null, null));
+        }));
+      }
+
+      if (has("stream")) {
+        out.add(new Case(label.apply(slot, "put() of a stream source stores it whole"), () -> {
+          ProjectNameSDK sdk = offline(read, Map.of());
+          H h = new H(sdk, slot);
+          InputStream parts = new java.io.SequenceInputStream(
+              new ByteArrayInputStream(content, 0, 3),
+              new ByteArrayInputStream(content, 3, content.length - 3));
+          h.put(sdk.binary.stream(parts), null, null);
+          assertArrayEquals(content, h.bytes(null, null));
+        }));
+      }
+    }
+    return out;
+  }
+
+  private static final String NO_SLOT = "this SDK declares no binary slot";
+
+  // An SDK whose model declares no binary slot has nothing for this suite to
+  // drive: every test skips, by name.
+  private static boolean noSlot() {
+    return slots().values().stream().allMatch(List::isEmpty);
+  }
+
+  @Test
+  public void thisSdkHasASlotToStore() {
+    Assumptions.assumeFalse(noSlot(), NO_SLOT);
+    assertFalse(storeCases().isEmpty(), "no binary slot was found");
+  }
+
+  @TestFactory
+  public Stream<DynamicTest> store() {
+    Assumptions.assumeFalse(noSlot(), NO_SLOT);
+    return storeCases().stream().map((kase) -> DynamicTest.dynamicTest(kase.name(), () -> {
+      storeRan++;
+      try {
+        kase.run().run();
+      }
+      catch (org.opentest4j.TestAbortedException skip) {
+        storeRan--;
+        throw skip;
+      }
+      catch (Throwable err) {
+        storeFailed++;
+        throw err;
+      }
+    }));
+  }
+
+  private static java.lang.ref.WeakReference<Object> transferred(ProjectNameSDK sdk, Slot slot)
+      throws Exception {
+    H h = new H(sdk, slot);
+    h.bytes(null, null);
+    assertNotNull(h.info().get("size"));
+    return new java.lang.ref.WeakReference<>(h.ent);
+  }
+
+  // A slot's info lives exactly as long as its entity: a collection while the
+  // entity is held keeps it, and the feature does not keep the entity alive.
+  @Test
+  public void aSlotsInfoLivesAsLongAsItsEntity() throws Exception {
+    Assumptions.assumeFalse(noSlot(), NO_SLOT);
+    Assumptions.assumeFalse(slots().get("read").isEmpty(), "this SDK declares no binary read");
+    Slot slot = slots().get("read").get(0);
+    ProjectNameSDK sdk = offline(slot, Map.of());
+    H h = new H(sdk, slot);
+    h.bytes(null, null);
+    for (int i = 0; i < 3; i++) {
+      System.gc();
+      Thread.sleep(20);
+    }
+    assertEquals(STORE, num(h.info().get("size")));
+
+    java.lang.ref.WeakReference<Object> gone = transferred(sdk, slot);
+    for (int i = 0; i < 50 && gone.get() != null; i++) {
+      System.gc();
+      Thread.sleep(20);
+    }
+    assertTrue(gone.get() == null, "the feature kept an entity alive");
+  }
+
   @AfterAll
   public static void report() {
-    System.out.println("binary: ran " + ran + " case(s), " + failed + " failed");
+    if (noSlot()) {
+      System.out.println("binary: skipped, " + NO_SLOT);
+    }
+    else {
+      System.out.println("binary: ran " + ran + " case(s), " + failed + " failed");
+      System.out.println("binary: store ran " + storeRan + " case(s), " + storeFailed
+          + " failed");
+    }
     stalled.countDown();
     if (server != null) {
       server.stop(0);
@@ -940,11 +1328,13 @@ public class BinaryTest {
 
   @Test
   public void thisSdkHasABinarySlotToDrive() {
+    Assumptions.assumeFalse(noSlot(), NO_SLOT);
     assertFalse(cases().isEmpty(), "no binary slot was found");
   }
 
   @TestFactory
   public Stream<DynamicTest> binary() {
+    Assumptions.assumeFalse(noSlot(), NO_SLOT);
     return cases().stream().map((kase) -> DynamicTest.dynamicTest(kase.name(), () -> {
       ran++;
       synchronized (ARRIVALS) {
@@ -957,6 +1347,10 @@ public class BinaryTest {
       stalled = new CountDownLatch(1);
       try {
         kase.run().run();
+      }
+      catch (org.opentest4j.TestAbortedException skip) {
+        ran--;
+        throw skip;
       }
       catch (Throwable err) {
         failed++;

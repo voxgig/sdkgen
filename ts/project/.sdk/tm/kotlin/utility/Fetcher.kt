@@ -222,11 +222,15 @@ internal fun followRedirects(
       return res
     }
 
-    // As the JDK client follows: to the same scheme, or up to https.
-    val scheme = next.scheme
-    if (scheme == null ||
-      !(scheme.equals(from.scheme, ignoreCase = true) || "https".equals(scheme, ignoreCase = true))) {
-      return res
+    // A file transfer decides each hop for itself.
+    val transfer = Transfer.transferOf(ctx, def)
+    if (transfer == null) {
+      // As the JDK client follows: to the same scheme, or up to https.
+      val scheme = next.scheme
+      if (scheme == null ||
+        !(scheme.equals(from.scheme, ignoreCase = true) || "https".equals(scheme, ignoreCase = true))) {
+        return res
+      }
     }
 
     // As the JDK client rewrites it: a 303, and a 301 or 302 answering a
@@ -234,11 +238,25 @@ internal fun followRedirects(
     val given = def["method"]
     val method = if (given is String && "" != given) given.uppercase() else "GET"
     val toget = 303 == status || ("POST" == method && 307 != status && 308 != status)
-    val cross = originOf(next) != originOf(from)
-    val body = if (toget) null else def["body"]
+    val cross = next.host == null || originOf(next) != originOf(from)
+    var body = if (toget) null else def["body"]
 
+    if (transfer != null) {
+      if (cross && next.host != null) {
+        Transfer.registerCapability(ctx, next)
+      }
+      val resent = if (body == null) arrayOf<Any?>(null) else Transfer.resendBody(def)
+      var why = Transfer.hopRefusal(ctx, transfer, def, from, next)
+      if (why == null && resent == null) {
+        why = "its body, a stream, cannot be sent again"
+      }
+      if (why != null) {
+        throw Transfer.redirectRefused(ctx, status, why)
+      }
+      body = resent!![0]
+    }
     // A stream is read once, so it cannot be sent again either.
-    if (body != null && (cross || body is InputStream)) {
+    else if (body != null && (cross || body is InputStream)) {
       return res
     }
 
@@ -260,6 +278,8 @@ internal fun followRedirects(
     nextdef["headers"] = headers
     if (body == null) {
       nextdef.remove("body")
+    } else {
+      nextdef["body"] = body
     }
 
     url = next.toString()
@@ -513,13 +533,22 @@ fun fetcher(ctx: Context, fullurl: String, fetchdef: MutableMap<String, Any?>): 
     sysFetch = null
   }
 
-  if (sysFetch == null) {
-    return followRedirects(ctx, fullurl, fetchdef)
+  if (sysFetch != null && sysFetch !is BiFunction<*, *, *>) {
+    throw ctx.makeError("fetch_invalid", "system.fetch is not a valid function")
   }
+  val system = sysFetch as BiFunction<String, MutableMap<String, Any?>, Any?>?
 
-  if (sysFetch is BiFunction<*, *, *>) {
-    return (sysFetch as BiFunction<String, MutableMap<String, Any?>, Any?>).apply(fullurl, fetchdef)
+  // A file transfer is held to its connect and idle limits, whatever sends it.
+  if (Transfer.transferOf(ctx, fetchdef) == null) {
+    return send(ctx, system, fullurl, fetchdef)
   }
-
-  throw ctx.makeError("fetch_invalid", "system.fetch is not a valid function")
+  val res = Transfer.timed(ctx, fetchdef) { def -> send(ctx, system, fullurl, def) }
+  if (res is RuntimeException) {
+    throw res
+  }
+  return res
 }
+
+private fun send(ctx: Context, system: BiFunction<String, MutableMap<String, Any?>, Any?>?,
+  fullurl: String, fetchdef: MutableMap<String, Any?>): Any? =
+  if (system != null) system.apply(fullurl, fetchdef) else followRedirects(ctx, fullurl, fetchdef)

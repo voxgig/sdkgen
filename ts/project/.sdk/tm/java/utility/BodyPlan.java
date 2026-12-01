@@ -119,9 +119,9 @@ public final class BodyPlan {
           throw new IOException(err.getMessage(), err);
         }
         catch (IOException err) {
-          if (err.getCause() instanceof RuntimeException) {
-            plan.failure = (RuntimeException) err.getCause();
-          }
+          plan.failure = err.getCause() instanceof RuntimeException
+              ? (RuntimeException) err.getCause()
+              : new java.io.UncheckedIOException(err.getMessage(), err);
           throw err;
         }
       }

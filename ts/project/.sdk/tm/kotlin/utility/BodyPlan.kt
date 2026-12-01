@@ -88,7 +88,7 @@ class BodyPlan(val parts: List<Any>, val type: String?) {
           plan.failure = err
           throw IOException(err.message, err)
         } catch (err: IOException) {
-          (err.cause as? RuntimeException)?.let { plan.failure = it }
+          plan.failure = err.cause as? RuntimeException ?: java.io.UncheckedIOException(err.message, err)
           throw err
         }
       }

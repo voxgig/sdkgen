@@ -94,14 +94,29 @@ class FsPlugin : BinaryFeature.Files {
     return file
   }
 
+  // The longest prefix of text within max bytes of UTF-8, whole characters
+  // only: the partial's name is the base plus 23 bytes, within 255.
+  private fun cutUtf8(text: String, max: Int): String {
+    var bytes = 0
+    var end = 0
+    while (end < text.length) {
+      val cp = text.codePointAt(end)
+      val size = String(Character.toChars(cp)).toByteArray(Charsets.UTF_8).size
+      if (max < bytes + size) break
+      bytes += size
+      end += Character.charCount(cp)
+    }
+    return text.substring(0, end)
+  }
+
   // A temporary file beside the destination, owner-only where the file
   // system has POSIX modes and created afresh, moved into place whole or
   // removed. Where hard links are unsupported, check and then rename.
   override fun sink(ctx: Context?, file: Any, opts: Map<String, Any?>?): BinaryFeature.Sink {
     val target = file as Path
     val tag = ByteArray(8).also { RANDOM.nextBytes(it) }
-    val part = target.resolveSibling("." + target.fileName + "." + HexFormat.of().formatHex(tag) +
-      ".part")
+    val part = target.resolveSibling("." + cutUtf8(target.fileName.toString(), 232) + "." +
+      HexFormat.of().formatHex(tag) + ".part")
     val overwrite = true == opts?.get("overwrite")
     val options = setOf(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
     val channel = try {

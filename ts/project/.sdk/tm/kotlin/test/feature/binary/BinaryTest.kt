@@ -34,6 +34,7 @@ import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 
 import org.junit.jupiter.api.AfterAll
+import org.junit.jupiter.api.Assumptions
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -54,6 +55,8 @@ import KOTLINPACKAGE.utility.struct.Struct
 
 private const val ETAG = "\"v1\""
 private const val SIZE = 70000
+private const val STORE = 1000
+private const val NO_SLOT = "this SDK declares no binary slot"
 
 @Suppress("UNCHECKED_CAST")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
@@ -245,6 +248,33 @@ class BinaryTest {
     return linkedMapOf("system" to linkedMapOf<String, Any?>("fetch" to fetch))
   }
 
+  // A transport that keeps each fetch definition it is handed, then sends it.
+  private fun recording(defs: MutableList<MutableMap<String, Any?>>): Map<String, Any?> {
+    val fetch = java.util.function.BiFunction<String, MutableMap<String, Any?>, Any?> { url, def ->
+      defs.add(def)
+      val body = def["body"]
+      val bytes = when (body) {
+        is ByteArray -> body
+        is InputStream -> body.readAllBytes()
+        null -> ByteArray(0)
+        else -> body.toString().toByteArray(Charsets.UTF_8)
+      }
+      val req = HttpRequest.newBuilder(URI.create(url)).method((def["method"] ?: "GET").toString(),
+        HttpRequest.BodyPublishers.ofByteArray(bytes))
+      for ((k, v) in sub(def, "headers")) {
+        if (v is String && k.lowercase() !in listOf("content-length", "host", "connection")) {
+          req.setHeader(k, v)
+        }
+      }
+      val res = HttpClient.newHttpClient().send(req.build(), HttpResponse.BodyHandlers.ofByteArray())
+      val headers = linkedMapOf<String, Any?>()
+      res.headers().map().forEach { (k, v) -> headers[k.lowercase()] = v[0] }
+      linkedMapOf<String, Any?>("status" to res.statusCode(), "statusText" to "OK",
+        "headers" to headers, "body" to String(res.body(), Charsets.UTF_8))
+    }
+    return linkedMapOf("system" to linkedMapOf<String, Any?>("fetch" to fetch))
+  }
+
   private fun readCases(slot: Slot): List<Case> {
     val label = slot.entity + "." + slot.op + (if ("" == slot.slot) "" else ":" + slot.slot)
     val url = urlOf(slot.point)
@@ -382,6 +412,14 @@ class BinaryTest {
       assertEquals(false, p["restarted"])
     }
 
+    add("a progress callback that throws changes nothing") {
+      val h = H(client(), slot)
+      assertArrayEquals(file(url), h.bytes(null, linkedMapOf("progress" to { _: Map<String, Any?> ->
+        throw IllegalStateException("the caller's progress broke")
+      })))
+      assertEquals(1, arrived().size)
+    }
+
     if (has("stream")) {
       add("stream() yields the file a chunk at a time") {
         val h = H(client(), slot)
@@ -419,6 +457,22 @@ class BinaryTest {
     val posix = !System.getProperty("os.name").lowercase().contains("win")
 
     if (has("fs")) {
+      for ((kind, unit) in listOf("ASCII" to "a", "multi-byte" to "\u20ac")) {
+        add("save() to a 255-byte $kind name completes and leaves no partial") {
+          val dir = tmpdir()
+          val name = unit.repeat(255 / unit.toByteArray(Charsets.UTF_8).size)
+          try {
+            Files.delete(Files.createFile(dir.resolve(name)))
+          } catch (e: Exception) {
+            org.junit.jupiter.api.Assumptions.abort<Unit>("this file system cannot hold a 255-byte name")
+          }
+          val h = H(client(), slot)
+          h.save(dir.resolve(name).toString())
+          assertArrayEquals(file(url), Files.readAllBytes(dir.resolve(name)))
+          assertEquals(listOf(name), listing(dir))
+        }
+      }
+
       add("save() writes the file whole, owner-only, and never over one") {
         val dir = tmpdir()
         val target = dir.resolve("out.bin")
@@ -531,6 +585,15 @@ class BinaryTest {
       assertEquals("\"v2\"", h.info()["etag"])
     }
 
+    add("a progress callback that throws changes nothing, uploading") {
+      val sdk = client()
+      val h = H(sdk, slot)
+      assertSame(h.ent, h.put(sdk.binary.bytes(content), null, linkedMapOf("progress" to
+        { _: Map<String, Any?> -> throw IllegalStateException("the caller's progress broke") })))
+      assertEquals(1, arrived().size)
+      assertArrayEquals(content, arrived()[0].body)
+    }
+
     add("a string is content, never a path") {
       val h = H(client(), slot)
       h.put("/etc/passwd")
@@ -573,6 +636,19 @@ class BinaryTest {
     }
 
     if (has("fs")) {
+      add("a file upload is marked a transfer, with a reopen for another attempt") {
+        val up = tmpdir().resolve("again.bin")
+        Files.write(up, content)
+        val defs = mutableListOf<MutableMap<String, Any?>>()
+        val sdk = client(mapOf(), recording(defs))
+        val h = H(sdk, slot)
+        h.put(sdk.binary.path(up))
+        assertEquals("write", sub(defs[0], "transfer")["direction"])
+        val reopen = defs[0]["reopen"]
+        assertTrue(reopen is Function0<*>, reopen.toString())
+        ((reopen as Function0<*>)() as InputStream).use { assertArrayEquals(content, it.readAllBytes()) }
+      }
+
       add("put() streams a file named in code") {
         val up = tmpdir().resolve("up.bin")
         Files.write(up, content)
@@ -618,6 +694,51 @@ class BinaryTest {
         assertArrayEquals(content, arrived()[0].body)
         assertEquals("binary_source_spent", refused { h.put(src) }.code)
         assertEquals(1, started.get(), "a spent source is refused before any request")
+      }
+
+      add("a streamed upload is marked a transfer, with no reopen") {
+        val defs = mutableListOf<MutableMap<String, Any?>>()
+        val sdk = client(mapOf(), recording(defs))
+        val h = H(sdk, slot)
+        h.put(sdk.binary.stream(ByteArrayInputStream(content)))
+        assertEquals("write", sub(defs[0], "transfer")["direction"])
+        assertEquals(slot.slot, sub(defs[0], "transfer")["slot"])
+        assertFalse(defs[0].containsKey("reopen"), "a stream was given a reopen")
+      }
+
+      add("a stream source past maxBuffer still moves, unbuffered") {
+        val sdk = client(mapOf(), linkedMapOf("maxBuffer" to 1024))
+        val h = H(sdk, slot)
+        h.put(sdk.binary.stream((0 until 64).map { i -> ByteArray(512) { i.toByte() } }))
+        val body = arrived()[0].body
+        assertEquals(64 * 512, body.size)
+        assertEquals(63, body[64 * 512 - 1].toInt())
+      }
+
+      add("a source that fails mid-send under its transfer limits reports its own error") {
+        val sdk = client(linkedMapOf("idle" to 5000, "connect" to 5000))
+        val h = H(sdk, slot)
+        val broken = object : InputStream() {
+          private var sent = 0
+
+          override fun read(): Int {
+            val one = ByteArray(1)
+            return if (read(one, 0, 1) < 0) -1 else one[0].toInt() and 0xff
+          }
+
+          override fun read(buf: ByteArray, off: Int, len: Int): Int {
+            if (65536 <= this.sent) {
+              throw java.io.IOException("the source broke mid-send")
+            }
+            val n = minOf(len, 65536 - this.sent)
+            java.util.Arrays.fill(buf, off, off + n, 0.toByte())
+            this.sent += n
+            return n
+          }
+        }
+        val err = refused { h.put(sdk.binary.stream(broken)) }
+        assertTrue(err.message.contains("the source broke mid-send"), err.message)
+        assertFalse(err.message.contains("fetch:"), "the transport's report won: " + err.message)
       }
     } else {
       add("binary.stream() names the stream plugin") {
@@ -774,20 +895,237 @@ class BinaryTest {
     base = "http://127.0.0.1:" + srv.address.port
   }
 
+  // The same handle in test mode, against the test feature's byte store: no
+  // listener, every slot seeded or written through the feature itself.
+
+  private var storeRan = 0
+
+  private var storeFailed = 0
+
+  private fun seeded(slot: Slot): ByteArray = ByteArray(STORE) { i -> ((i * 13 + slot.slot.length) and 255).toByte() }
+
+  private fun seeding(slot: Slot, seed: Any?): ProjectNameSDK = ProjectNameSDK.testSDK(
+    linkedMapOf("entity" to linkedMapOf(slot.entity to linkedMapOf("p1" to params(slot.point))),
+      "binary" to linkedMapOf(slot.entity to linkedMapOf("p1" to
+        linkedMapOf((if ("" == slot.slot) "\$body" else slot.slot) to seed)))),
+    linkedMapOf("feature" to linkedMapOf("binary" to linkedMapOf("active" to true))))
+
+  // A test client whose slot holds the seeded content, served as the point declares.
+  private fun offline(slot: Slot, extra: Map<String, Any?> = mapOf()): ProjectNameSDK {
+    val media = sub(slot.point, "response")["media"] ?: sub(slot.point, "body")["media"]
+    val seed = linkedMapOf<String, Any?>("data" to seeded(slot), "type" to (media ?: "application/octet-stream"))
+    seed.putAll(extra)
+    return seeding(slot, seed)
+  }
+
+  private fun storeCases(): List<Case> {
+    val found = slots()
+    val out = mutableListOf<Case>()
+    val add = { slot: Slot, name: String, run: () -> Unit ->
+      out.add(Case(slot.entity + ":" + (if ("" == slot.slot) "(unnamed)" else slot.slot) + ": " + name, run))
+    }
+
+    for (slot in found["read"]!!) {
+      add(slot, "bytes() reads the seeded slot, verified where it can be") {
+        val h = H(offline(slot), slot)
+        assertArrayEquals(seeded(slot), h.bytes())
+        val info = h.info()
+        assertEquals(STORE.toLong(), num(info["size"]))
+        assertTrue(Regex("^\"[0-9a-f]{32}\"$").matches(info["etag"].toString()), info["etag"].toString())
+        assertEquals(has("digest"), sub(info, "digest")["verified"])
+      }
+
+      val declared = sub(slot.point, "response")["media"]
+      if (declared is String) {
+        add(slot, "a slot seeded with no type is answered as declared") {
+          val h = H(seeding(slot, seeded(slot)), slot)
+          assertArrayEquals(seeded(slot), h.bytes())
+          assertEquals(declared, h.info()["type"])
+        }
+      }
+
+      add(slot, "bytes() reads a range of each form") {
+        val h = H(offline(slot), slot)
+        assertArrayEquals(seeded(slot).copyOfRange(10, 15),
+          h.bytes(linkedMapOf("range" to linkedMapOf("start" to 10, "length" to 5))))
+        val range = sub(h.info(), "range")
+        assertEquals(listOf(10L, 14L, STORE.toLong()),
+          listOf(num(range["start"]), num(range["end"]), num(range["total"])))
+        assertArrayEquals(seeded(slot).copyOfRange(STORE - 4, STORE),
+          h.bytes(linkedMapOf("range" to linkedMapOf("last" to 4))))
+      }
+
+      add(slot, "ifMatch reads the version named, and refuses another") {
+        val h = H(offline(slot), slot)
+        h.bytes()
+        val etag = h.info()["etag"]
+        assertArrayEquals(seeded(slot), h.bytes(linkedMapOf("ifMatch" to etag)))
+        assertEquals(412, refused { h.bytes(linkedMapOf("ifMatch" to "\"other\"")) }.status)
+      }
+
+      add(slot, "a seeded digest that does not match fails closed") {
+        val wrong = sha("sha-256", "not the content".toByteArray(Charsets.UTF_8))
+        val h = H(offline(slot, mapOf("digest" to wrong)), slot)
+        if (has("digest")) {
+          assertEquals("binary_digest_mismatch", refused { h.bytes() }.code)
+        } else {
+          h.bytes()
+          assertEquals(false, sub(h.info(), "digest")["verified"])
+        }
+      }
+
+      if (has("stream")) {
+        add(slot, "stream() and pipe() read the slot") {
+          val h = H(offline(slot), slot)
+          h.stream().use { assertArrayEquals(seeded(slot), it.readAllBytes()) }
+          val piped = ByteArrayOutputStream()
+          h.pipe(piped)
+          assertArrayEquals(seeded(slot), piped.toByteArray())
+        }
+      }
+
+      if (has("fs")) {
+        add(slot, "save() writes the slot to a file") {
+          val h = H(offline(slot), slot)
+          val file = tmpdir().resolve("saved.bin")
+          assertSame(h.ent, h.save(file.toString()))
+          assertArrayEquals(seeded(slot), Files.readAllBytes(file))
+        }
+      }
+    }
+
+    for (slot in found["write"]!!) {
+      val read = found["read"]!!.firstOrNull { it.entity == slot.entity && it.slot == slot.slot } ?: continue
+      val content = ("stored\u0000\u00ff" + slot.slot).toByteArray(Charsets.ISO_8859_1)
+
+      add(slot, "put() stores what bytes() then reads, under its conditions") {
+        val sdk = offline(read)
+        val h = H(sdk, slot)
+        h.bytes()
+        val before = h.info()["etag"]
+        assertEquals(412, refused {
+          h.put(sdk.binary.bytes(content), linkedMapOf("ifMatch" to "\"other\""))
+        }.status)
+        assertEquals(412, refused { h.put(sdk.binary.bytes(content), linkedMapOf("ifNoneMatch" to "*")) }.status)
+        h.put(sdk.binary.bytes(content), linkedMapOf("ifMatch" to before))
+        assertFalse(before == h.info()["etag"], "the stored version did not change")
+        assertArrayEquals(content, h.bytes())
+      }
+
+      if (has("digest")) {
+        add(slot, "put() with a digest is checked by the store") {
+          val sdk = offline(read)
+          val h = H(sdk, slot)
+          h.put(sdk.binary.bytes(content), linkedMapOf("digest" to "sha-256"))
+          assertArrayEquals(content, h.bytes())
+        }
+      }
+
+      if (has("stream")) {
+        add(slot, "put() of a stream source stores it whole") {
+          val sdk = offline(read)
+          val h = H(sdk, slot)
+          h.put(sdk.binary.stream(java.io.SequenceInputStream(ByteArrayInputStream(content, 0, 3),
+            ByteArrayInputStream(content, 3, content.size - 3))))
+          assertArrayEquals(content, h.bytes())
+        }
+      }
+    }
+    return out
+  }
+
+  // An SDK whose model declares no binary slot has nothing for this suite to
+  // drive: every test skips, by name.
+  private fun noSlot(): Boolean = slots().values.all { it.isEmpty() }
+
+  private fun skipWithoutSlot() {
+    Assumptions.assumeFalse(noSlot(), NO_SLOT)
+  }
+
+  @Test
+  fun thisSdkHasASlotToStore() {
+    skipWithoutSlot()
+    assertFalse(storeCases().isEmpty(), "no binary slot was found")
+  }
+
+  @TestFactory
+  fun store(): Stream<DynamicTest> {
+    skipWithoutSlot()
+    return storeCases().stream().map { kase ->
+      DynamicTest.dynamicTest(kase.name) {
+        storeRan++
+        try {
+          kase.run()
+        } catch (skip: org.opentest4j.TestAbortedException) {
+          storeRan--
+          throw skip
+        } catch (err: Throwable) {
+          storeFailed++
+          throw err
+        }
+      }
+    }
+  }
+
+  private fun transferred(sdk: ProjectNameSDK, slot: Slot): java.lang.ref.WeakReference<Any> {
+    val h = H(sdk, slot)
+    h.bytes()
+    assertTrue(h.info()["size"] != null)
+    return java.lang.ref.WeakReference<Any>(h.ent)
+  }
+
+  // A slot's info lives exactly as long as its entity: a collection while the
+  // entity is held keeps it, and the feature does not keep the entity alive.
+  @Test
+  fun aSlotsInfoLivesAsLongAsItsEntity() {
+    skipWithoutSlot()
+    val reads = slots()["read"]!!
+    Assumptions.assumeFalse(reads.isEmpty(), "this SDK declares no binary read")
+    val slot = reads[0]
+    val sdk = offline(slot)
+    val h = H(sdk, slot)
+    h.bytes()
+    repeat(3) {
+      System.gc()
+      Thread.sleep(20)
+    }
+    assertEquals(STORE.toLong(), num(h.info()["size"]))
+
+    val gone = transferred(sdk, slot)
+    var tries = 0
+    while (tries < 50 && gone.get() != null) {
+      System.gc()
+      Thread.sleep(20)
+      tries++
+    }
+    assertTrue(gone.get() == null, "the feature kept an entity alive")
+  }
+
   @AfterAll
   fun report() {
-    println("binary: ran $ran case(s), $failed failed")
+    if (noSlot()) {
+      println("binary: skipped, this SDK declares no binary slot")
+    } else {
+      println("binary: ran $ran case(s), $failed failed")
+      println("binary: store ran $storeRan case(s), $storeFailed failed")
+    }
     stalled.countDown()
     server?.stop(0)
   }
 
   @Test
   fun thisSdkHasABinarySlotToDrive() {
+    skipWithoutSlot()
     assertFalse(cases().isEmpty(), "no binary slot was found")
   }
 
   @TestFactory
-  fun binary(): Stream<DynamicTest> = cases().stream().map { kase ->
+  fun binary(): Stream<DynamicTest> {
+    skipWithoutSlot()
+    return binaryTests()
+  }
+
+  private fun binaryTests(): Stream<DynamicTest> = cases().stream().map { kase ->
     DynamicTest.dynamicTest(kase.name) {
       ran++
       synchronized(arrivals) { arrivals.clear() }
@@ -798,6 +1136,9 @@ class BinaryTest {
       stalled = CountDownLatch(1)
       try {
         kase.run()
+      } catch (skip: org.opentest4j.TestAbortedException) {
+        ran--
+        throw skip
       } catch (err: Throwable) {
         failed++
         throw err

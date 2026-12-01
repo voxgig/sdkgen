@@ -32,6 +32,9 @@ object Sources {
     else -> value.toString().toByteArray(Charsets.UTF_8)
   }
 
+  /** The dotted path of the first source in a value, or null. */
+  fun sourceIn(value: Any?): String? = sourceAt(value, "", 0, mutableListOf())
+
   // The path of the first source in a value, or null.
   private fun sourceAt(value: Any?, path: String, depth: Int, seen: MutableList<Any>): String? {
     if (value == null || MAXDEPTH <= depth || seen.any { it === value }) return null
