@@ -46,6 +46,10 @@ object MakeError {
     sdkErr.result = Clean.clean(ctx, result)
     sdkErr.spec = Clean.clean(ctx, spec)
     sdkErr.status = result.status
+    err match {
+      case e: SdkError if e.resume != null => sdkErr.resume = Clean.clean(ctx, e.resume)
+      case _ =>
+    }
     val cause = MakeOptions.callerCause(ctx, err)
     if (cause != null) sdkErr.initCause(cause)
 

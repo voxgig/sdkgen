@@ -62,12 +62,31 @@ class ProjectNameBinaryStreamSource extends ProjectNameBinarySourceBase
 
     public function open(ProjectNameContext $ctx): iterable
     {
+        return $this->openAt($ctx, 0);
+    }
+
+    // From an offset, the bytes before it are read and dropped: a stream
+    // cannot seek, and is read once either way.
+    public function openAt(ProjectNameContext $ctx, int $offset): iterable
+    {
         if ($this->spent) {
             throw $ctx->make_error('binary_source_spent', 'A stream source is read once, and this one ' .
                 'has been: build a new one to send it again.');
         }
         $this->spent = true;
-        return $this->chunks($ctx);
+        return 0 === $offset ? $this->chunks($ctx) : $this->from($this->chunks($ctx), $offset);
+    }
+
+    private function from(\Generator $chunks, int $offset): \Generator
+    {
+        $count = 0;
+        foreach ($chunks as $chunk) {
+            $count += strlen($chunk);
+            $skip = max(0, $offset - ($count - strlen($chunk)));
+            if ($skip < strlen($chunk)) {
+                yield 0 === $skip ? $chunk : substr($chunk, $skip);
+            }
+        }
     }
 
     private function chunks(ProjectNameContext $ctx): \Generator

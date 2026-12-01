@@ -3,6 +3,7 @@ package SCALAPACKAGE.feature
 import java.util.{ArrayList, LinkedHashMap, List => JList, Map => JMap}
 import java.util.function.Supplier
 import SCALAPACKAGE.core.{Context, FetcherFn, SdkClient}
+import SCALAPACKAGE.utility.Transfer
 
 // Network behaviour simulation. Wraps the active transport and injects
 // realistic network conditions so offline unit tests can exercise slowness,
@@ -12,6 +13,7 @@ class NetsimFeature extends BaseFeature("netsim", "0.0.1", true) {
   private var client: SdkClient = null
   private var options: JMap[String, Object] = null
   private var seed: Long = 1
+  private var faults: (Context, Object, JMap[String, Object]) => Object = (_, res, _) => res
 
   var calls: Int = 0
   var applied: JList[JMap[String, Object]] = new ArrayList[JMap[String, Object]]()
@@ -23,6 +25,8 @@ class NetsimFeature extends BaseFeature("netsim", "0.0.1", true) {
 
     this.seed = FeatureOptions.foptInt(this.options, "seed", 0).toLong
     if (this.seed == 0) this.seed = 1
+    this.faults = Transfer.bodyFaults(if (options == null) null else options.get("body"),
+      ms => FeatureOptions.fwait(this.options, null, ms))
 
     if (!this.active) return
 
@@ -82,7 +86,7 @@ class NetsimFeature extends BaseFeature("netsim", "0.0.1", true) {
     appliedRec.put("latency", java.lang.Integer.valueOf(latency))
     track(ctx, appliedRec)
     sleep(ctx, fetchdef, latency)
-    inner(ctx, url, fetchdef)
+    faults(ctx, inner(ctx, url, fetchdef), fetchdef)
   }
 
   private def pickLatency(): Int = {

@@ -331,6 +331,76 @@ object SdkTestMain {
       h.op(fhOp("load")); check("netsim.ranged", clk.t >= 100 && clk.t < 300, "expected latency in [100,300), got " + clk.t) }
   }
 
+  // Faults inside a body, through netsim: a body of ten bytes in two chunks
+  // of five, read whole once the faults are spent. The test feature's net
+  // block runs the same bodyFaults; the binary suite drives it offline.
+  private def testNetsimBody(): Unit = {
+    def chunked(status: Int, withBody: Boolean): FetcherFn = (_, _, _) => {
+      val in = new java.io.InputStream {
+        private val data = "abcdefghij".getBytes(java.nio.charset.StandardCharsets.UTF_8)
+        private var at = 0
+        override def read(): Int = { val one = new Array[Byte](1); if (read(one, 0, 1) < 0) -1 else one(0) & 0xff }
+        override def read(buf: Array[Byte], off: Int, len: Int): Int = {
+          if (at >= data.length) return -1
+          val n = Math.min(len, Math.min(5 - at % 5, data.length - at))
+          System.arraycopy(data, at, buf, off, n)
+          at += n
+          n
+        }
+      }
+      val res = new LinkedHashMap[String, Object]()
+      res.put("status", I(status)); res.put("statusText", "OK"); res.put("headers", new LinkedHashMap[String, Object]())
+      if (withBody) { res.put("body", in); res.put("stream", in) }
+      res
+    }
+    def read(res: Object): (String, String) = {
+      val body = Helpers.toMapAny(res).get("body").asInstanceOf[java.io.InputStream]
+      val out = new java.io.ByteArrayOutputStream()
+      val buf = new Array[Byte](64)
+      try {
+        var n = body.read(buf)
+        while (0 <= n) { out.write(buf, 0, n); n = body.read(buf) }
+        (out.toString("ISO-8859-1"), null)
+      }
+      catch { case e: SdkError => (out.toString("ISO-8859-1"), e.code) }
+    }
+    def fetch(h: FhHarness, transfer: Boolean): Object = {
+      val fd = new LinkedHashMap[String, Object]()
+      fd.put("method", "GET"); fd.put("headers", new LinkedHashMap[String, Object]())
+      if (transfer) fd.put("transfer", om("direction" -> "read", "slot" -> "f"))
+      h.utility.fetcher(h.rootctx, "http://api.test/f", fd)
+    }
+    def netsim(server: FetcherFn, body: JMap[String, Object], extra: (String, Object)*): FhHarness =
+      fhMake(server, fhF(new NetsimFeature(), om((Seq("body" -> body) ++ extra)*)))
+
+    { val h = netsim(chunked(200, true), om("cut" -> om("after" -> I(4), "times" -> I(1))))
+      eq("netsim.body.cut.plain", "(abcdefghij,null)", String.valueOf(read(fetch(h, false))))
+      eq("netsim.body.cut", "(abcd,netsim_cut)", String.valueOf(read(fetch(h, true))))
+      eq("netsim.body.cut.next", "(abcdefghij,null)", String.valueOf(read(fetch(h, true)))) }
+    { val h = netsim(chunked(200, true), om("corrupt" -> om("at" -> I(6), "times" -> I(2))))
+      val flipped = "abcdef" + ('g' ^ 0xff).toChar + "hij"
+      eq("netsim.body.corrupt1", "(" + flipped + ",null)", String.valueOf(read(fetch(h, true))))
+      eq("netsim.body.corrupt2", "(" + flipped + ",null)", String.valueOf(read(fetch(h, true))))
+      eq("netsim.body.corrupt3", "(abcdefghij,null)", String.valueOf(read(fetch(h, true)))) }
+    { val slept = new ArrayList[Integer]()
+      val sleep: IntConsumer = ms => slept.add(Integer.valueOf(ms))
+      val h = netsim(chunked(200, true), om("stall" -> om("after" -> I(3), "ms" -> I(250))), "sleep" -> sleep)
+      eq("netsim.body.stall", "(abcdefghij,null)", String.valueOf(read(fetch(h, true))))
+      eq("netsim.body.stall.slept", "[250]", String.valueOf(slept)) }
+    { var n = 0
+      val server: FetcherFn = (c, u, d) => { n += 1; (if (1 == n) chunked(404, true) else chunked(200, 2 < n))(c, u, d) }
+      val h = netsim(server, om("cut" -> om("after" -> I(1))))
+      eq("netsim.body.404", "(abcdefghij,null)", String.valueOf(read(fetch(h, true))))
+      check("netsim.body.nobody", Helpers.toMapAny(fetch(h, true)).get("body") == null, "a body appeared")
+      eq("netsim.body.unspent", "(a,netsim_cut)", String.valueOf(read(fetch(h, true)))) }
+    { val f = SCALAPACKAGE.utility.Transfer.bodyFaults(om("cut" -> om("after" -> I(2), "times" -> I(-1))), _ => ())
+      val h = fhMake(null)
+      eq("netsim.body.times.default", "(ab,netsim_cut)", String.valueOf(read(f(h.rootctx, chunked(200, true)(null, null, null),
+        om("transfer" -> om("direction" -> "read"))))))
+      eq("netsim.body.times.spent", "(abcdefghij,null)", String.valueOf(read(f(h.rootctx, chunked(200, true)(null, null, null),
+        om("transfer" -> om("direction" -> "read")))))) }
+  }
+
   // A signal done soon after the call starts ends each wait at once, and the
   // call fails as request_aborted.
   private def testCancel(): Unit = {
@@ -1316,7 +1386,7 @@ object SdkTestMain {
 
   def main(args: Array[String]): Unit = {
     val suites: Seq[(String, () => Unit)] = Seq(
-      "netsim" -> testNetsim, "retry" -> testRetry, "timeout" -> testTimeout, "cancel" -> testCancel,
+      "netsim" -> testNetsim, "netsimBody" -> testNetsimBody, "retry" -> testRetry, "timeout" -> testTimeout, "cancel" -> testCancel,
       "ratelimit" -> testRatelimit, "cache" -> testCache, "idempotency" -> testIdempotency,
       "rbac" -> testRbac, "actionKeys" -> testActionKeys, "actionKeysClean" -> testActionKeysClean, "allowAction" -> testAllowAction,
       "metrics" -> testMetrics, "telemetry" -> testTelemetry,

@@ -7,13 +7,15 @@ require_once __DIR__ . '/BaseFeature.php';
 require_once __DIR__ . '/../utility/BinaryUtility.php';
 require_once __DIR__ . '/../utility/Media.php';
 require_once __DIR__ . '/../utility/TransferUtility.php';
+require_once __DIR__ . '/binary/BinarySession.php';
 
 // Moves an entity's bytes through its binary handle: ranges, conditional
 // requests, verified downloads into memory or a plugin's sink, uploads from
 // any source, progress and cancellation. Each call is one run of the
-// entity's own operation. The plugins (stream, fs, digest) are read from the
-// config's plugin table, never required here, so a trimmed one leaves
-// nothing behind.
+// entity's own operation. The plugins (stream, fs, digest, resume and the
+// session dialects) are read from the config's plugin table, never required
+// here, so a trimmed one leaves nothing behind. An upload session's driver is
+// the feature's own.
 class ProjectNameBinaryFeature extends ProjectNameBaseFeature
 {
     private const PROGRESS_INTERVAL = 0.1;
@@ -32,6 +34,7 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
     private \WeakMap $mine;
     private \WeakMap $infos;
     private \WeakMap $tokens;
+    private ProjectNameBinarySessions $sessions;
 
     public function __construct()
     {
@@ -42,6 +45,19 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
         $this->mine = new \WeakMap();
         $this->infos = new \WeakMap();
         $this->tokens = new \WeakMap();
+        $this->sessions = new ProjectNameBinarySessions($this);
+    }
+
+    // An upload session entity's driver: send(), token() and resume().
+    public function session(object $entity, array $def): array
+    {
+        return $this->sessions->driver($entity, $def);
+    }
+
+    // A transfer record of this feature's, for one run of a session's operation.
+    public function sessionTransfer(): \ArrayObject
+    {
+        return $this->makeTransfer(['slot' => '', 'direction' => 'write'], null, null);
     }
 
     public function options(): array
@@ -322,6 +338,10 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
             $headers[$name] = $value;
         };
 
+        foreach ($transfer['session']['headers'] ?? [] as $name => $value) {
+            $set(strtolower((string)$name), (string)$value);
+        }
+
         if ('read' === $transfer['direction']) {
             if (isset($transfer['range'])) {
                 $set('range', self::rangeHeader($transfer['range']));
@@ -348,6 +368,8 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
     public function PreDone(ProjectNameContext $ctx): void
     {
         $transfer = $ctx->transfer;
+        ProjectNameBinarySessions::answer($transfer, $ctx->result?->headers ?? null);
+        $this->sessions->done($ctx);
         if (!is_object($transfer) || !isset($this->mine[$transfer]) || 'write' !== $transfer['direction']) {
             return;
         }
@@ -506,7 +528,7 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
         return null;
     }
 
-    private function denied(ProjectNameContext $ctx, string $way): ProjectNameError
+    public function denied(ProjectNameContext $ctx, string $way): ProjectNameError
     {
         return $ctx->make_error('binary_denied', "This SDK's binary feature is set not to " .
             ('read' === $way ? 'download' : 'upload') . " bytes (option {$way}: false).");

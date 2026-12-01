@@ -209,7 +209,8 @@ func slots() (reads []slot, writes []slot, multiparts []slot) {
 	sort.Strings(names)
 	for _, ename := range names {
 		accessor, ok := acc[ename]
-		if !ok {
+		// An upload session's append is its driver's, not a slot.
+		if !ok || isSession(entityOf(probe, accessor)) {
 			continue
 		}
 		entcfg, _ := entities[ename].(map[string]any)
@@ -266,6 +267,11 @@ func skipWithoutSlot(t *testing.T) {
 	}
 	noSlot.Do(func() { fmt.Println("binary: skipped, this SDK declares no binary slot") })
 	t.Skip("this SDK declares no binary slot")
+}
+
+// An upload session entity, by the driver's Resume, which no other has.
+func isSession(ent any) bool {
+	return reflect.ValueOf(ent).MethodByName("Resume").IsValid()
 }
 
 func entityOf(client *sdk.ProjectNameSDK, accessor string) sdk.ProjectNameEntityBase {

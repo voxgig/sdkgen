@@ -1,6 +1,7 @@
 package entity
 
 import (
+	// #SessionImport
 	"encoding/json"
 	"fmt"
 
@@ -23,6 +24,7 @@ type EntyClass struct {
 	// its last kept partial.
 	binaryInfo  map[string]map[string]any
 	binaryToken map[string]map[string]any
+	// #SessionField
 }
 
 func NewEntyClass(client *core.ProjectNameSDK, entopts map[string]any) *EntyClass {
@@ -127,6 +129,8 @@ func (e *EntyClass) Make() core.Entity {
 }
 
 // #BinarySlot
+
+// #SessionDriver
 
 // A record never holds a binary source: setting one panics with the SDK's
 // binary_source_refused, Go's form of the throw, and leaves the record as it was.

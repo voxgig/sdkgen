@@ -96,6 +96,11 @@ func codecAccessors(client *sdk.ProjectNameSDK) map[string]string {
 	return out
 }
 
+// An upload session entity, by the driver's Resume, which no other has.
+func codecSession(client *sdk.ProjectNameSDK, accessor string) bool {
+	return reflect.ValueOf(codecEntity(client, accessor)).MethodByName("Resume").IsValid()
+}
+
 func codecEntity(client *sdk.ProjectNameSDK, accessor string) sdk.ProjectNameEntityBase {
 	return reflect.ValueOf(client).MethodByName(accessor).
 		Call([]reflect.Value{reflect.ValueOf(map[string]any(nil))})[0].
@@ -377,7 +382,8 @@ func codecCases(client *sdk.ProjectNameSDK) []codecCase {
 					})
 				}
 
-				if "raw" == rb["kind"] && writes {
+				// An upload session's append is its driver's, not a slot.
+				if "raw" == rb["kind"] && writes && !codecSession(client, accessor) {
 					point := point
 					binary := true == rb["binary"]
 					kind := "text"
@@ -1046,7 +1052,7 @@ func codecOrigins(t *testing.T) {
 	sort.Strings(enames)
 	for _, ename := range enames {
 		accessor, ok := acc[ename]
-		if !ok {
+		if !ok || codecSession(probe, accessor) {
 			continue
 		}
 		entcfg, _ := entities[ename].(map[string]any)
@@ -1523,7 +1529,7 @@ func codecCoreRead(t *testing.T) {
 	var accessor string
 	var point map[string]any
 	for _, ename := range names {
-		if _, ok := acc[ename]; !ok || nil != point {
+		if _, ok := acc[ename]; !ok || nil != point || codecSession(probe, acc[ename]) {
 			continue
 		}
 		points, _ := vsPath(entities[ename], "op", "load", "points").([]any)

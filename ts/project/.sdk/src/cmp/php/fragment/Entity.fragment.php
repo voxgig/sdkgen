@@ -59,6 +59,8 @@ class EntyClass
 
     // #BinarySlot
 
+    // #SessionDriver
+
     // What print_r shows: the record, cleaned. The client and utility this
     // instance holds print every feature's state through their closures,
     // credentials included.

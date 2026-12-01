@@ -106,6 +106,10 @@ func changed() error {
 // waited on, and what is checked is the file opened. Where the platform has
 // no such flag (Windows) it is ignored, and the size still binds the source.
 func (s *Source) Open() (io.ReadCloser, error) {
+	return s.OpenAt(0)
+}
+
+func (s *Source) OpenAt(offset int64) (io.ReadCloser, error) {
 	file, err := os.OpenFile(s.path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if nil != err {
 		return nil, failed("binary_source_refused", "The file given to Binary.Path() cannot be opened", err)
@@ -120,7 +124,14 @@ func (s *Source) Open() (io.ReadCloser, error) {
 		file.Close()
 		return nil, changed()
 	}
-	return &exactReader{file: file, left: s.size}, nil
+	if offset < 0 || s.size < offset {
+		offset = s.size
+	}
+	if _, err := file.Seek(offset, io.SeekStart); nil != err {
+		file.Close()
+		return nil, failed("binary_source_refused", "The file given to Binary.Path() cannot be read", err)
+	}
+	return &exactReader{file: file, left: s.size - offset}, nil
 }
 
 type exactReader struct {

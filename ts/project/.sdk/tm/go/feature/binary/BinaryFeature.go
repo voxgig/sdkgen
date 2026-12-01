@@ -353,7 +353,7 @@ func (f *BinaryFeature) Init(ctx *core.Context, options map[string]any) {
 // The names of the plugins this SDK was generated with and holds active.
 func (f *BinaryFeature) Plugins() []string {
 	out := []string{}
-	for _, name := range []string{"digest", "fs", "resume", "stream"} {
+	for _, name := range []string{"digest", "fs", "resume", "session-rufh", "session-tus", "stream"} {
 		if nil != f.plugins[name] {
 			out = append(out, name)
 		}
@@ -452,6 +452,12 @@ func (f *BinaryFeature) PreRequest(ctx *core.Context) {
 		headers[name] = value
 	}
 
+	if nil != transfer.Session {
+		for name, value := range transfer.Session.Headers {
+			set(name, value)
+		}
+	}
+
 	if "read" == transfer.Direction {
 		if nil != transfer.Range {
 			set("range", transfer.Range.Header())
@@ -477,6 +483,8 @@ func (f *BinaryFeature) PreRequest(ctx *core.Context) {
 // What an upload's answer says of the stored version.
 func (f *BinaryFeature) PreDone(ctx *core.Context) {
 	transfer := ctx.Transfer
+	sessionAnswer(transfer, ctx.Result)
+	f.sessionDone(ctx)
 	if nil == transfer || f != transfer.Owner || "write" != transfer.Direction {
 		return
 	}

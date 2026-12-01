@@ -299,8 +299,11 @@ class CodecTest extends TestCase
                         $out["{$label} sends a {$rb['kind']} body"] = ['send', $accessor, $opname, $point];
                     }
                     if ('raw' === ($rb['kind'] ?? null) && $writes) {
-                        $out["{$label} sends a raw " . (true === ($rb['binary'] ?? null) ? 'binary' : 'text') . ' body'] =
-                            ['raw', $accessor, $opname, $point];
+                        // An upload session's append is its driver's, not a slot.
+                        if (!method_exists($probe->$accessor(), 'send')) {
+                            $out["{$label} sends a raw " . (true === ($rb['binary'] ?? null) ? 'binary' : 'text') .
+                                ' body'] = ['raw', $accessor, $opname, $point];
+                        }
                         $out["{$label} refuses a bare stream past maxBuffer, read no further"] =
                             ['bare', $accessor, $opname, $point];
                     }
@@ -450,12 +453,13 @@ class CodecTest extends TestCase
     public static function originSlots(): array
     {
         $config = ProjectNameConfig::shared_config();
-        $acc = self::accessors(new ProjectNameSDK(['base' => 'http://127.0.0.1:1']), $config);
+        $probe = new ProjectNameSDK(['base' => 'http://127.0.0.1:1']);
+        $acc = self::accessors($probe, $config);
         $out = [];
         $entities = array_keys($config['entity'] ?? []);
         sort($entities);
         foreach ($entities as $ename) {
-            if (null === ($acc[$ename] ?? null)) {
+            if (null === ($acc[$ename] ?? null) || method_exists($probe->{$acc[$ename]}(), 'send')) {
                 continue;
             }
             $ops = $config['entity'][$ename]['op'] ?? [];

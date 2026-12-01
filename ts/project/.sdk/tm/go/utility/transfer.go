@@ -92,6 +92,31 @@ func registerCapability(ctx *core.Context, to *url.URL) {
 	}
 }
 
+// A Location an answer gives on another origin than the request's names a
+// resource there, such as an upload session: a capability from the moment
+// the answer arrives.
+func registerLocation(ctx *core.Context, requested string, fetched any) {
+	res, ok := fetched.(map[string]any)
+	if !ok {
+		return
+	}
+	location := core.HeaderValue(res["headers"], "location")
+	if "" == location {
+		return
+	}
+	from, err := url.Parse(requested)
+	if nil != err {
+		return
+	}
+	to, err := from.Parse(location)
+	if nil != err {
+		return
+	}
+	if originOf(to) != originOf(from) {
+		registerCapability(ctx, to)
+	}
+}
+
 func isLoopback(u *url.URL) bool {
 	host := strings.ToLower(u.Hostname())
 	for _, lb := range loopbackHosts {

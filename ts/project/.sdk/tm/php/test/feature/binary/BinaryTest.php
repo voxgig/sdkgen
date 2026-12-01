@@ -186,7 +186,7 @@ class BinaryTest extends TestCase
 
     public static function tearDownAfterClass(): void
     {
-        if (self::noSlot()) {
+        if (self::noSlot() && [] === self::sessions()) {
             fwrite(STDOUT, "binary: skipped, this SDK declares no binary slot\n");
         } else {
             fwrite(STDOUT, 'binary: ran ' . self::$ran . ' case(s), ' . self::$failed . " failed\n");
@@ -194,6 +194,13 @@ class BinaryTest extends TestCase
             fwrite(STDOUT, 'binary: hardening ran ' . self::$hardRan . ' case(s), ' . self::$hardFailed . " failed\n");
             fwrite(STDOUT, 'binary: transport ran ' . self::$wireRan . ' case(s), ' . self::$wireFailed . " failed\n");
             fwrite(STDOUT, 'binary: resume ran ' . self::$resumeRan . ' case(s), ' . self::$resumeFailed . " failed\n");
+            fwrite(STDOUT, 'binary: session ran ' . self::$sessionRan . ' case(s), ' . self::$sessionFailed .
+                " failed\n");
+        }
+        if (null !== self::$sessionProc) {
+            fclose(self::$sessionPipes[0]);
+            proc_terminate(self::$sessionProc);
+            proc_close(self::$sessionProc);
         }
         if (null !== self::$resumeProc) {
             fclose(self::$resumePipes[0]);
@@ -284,7 +291,8 @@ class BinaryTest extends TestCase
         sort($entities);
         foreach ($entities as $ename) {
             $accessor = $acc[$ename] ?? null;
-            if (null === $accessor) {
+            // An upload session's append is its driver's, not a slot.
+            if (null === $accessor || method_exists($probe->$accessor(), 'send')) {
                 continue;
             }
             $ops = $config['entity'][$ename]['op'] ?? [];
@@ -2643,10 +2651,12 @@ class BinaryTest extends TestCase
         switch ($name) {
             case 'H23 slow reader':
                 $took = 0;
-                $err = self::refused(fn () => self::h($client(self::listener('early')), $read)->pipe(function (string $chunk) use (&$took): void {
-                    $took += strlen($chunk);
-                    usleep(15000);
-                }));
+                $err = self::refused(function () use ($client, $read, &$took) {
+                    self::h($client(self::listener('early')), $read)->pipe(function (string $chunk) use (&$took): void {
+                        $took += strlen($chunk);
+                        usleep(15000);
+                    });
+                });
                 $this->assertSame('binary_truncated', $err->sdk_code, $err->getMessage());
                 $this->assertLessThan(self::BIG, $took);
                 return;
@@ -2795,5 +2805,992 @@ class BinaryTest extends TestCase
                 $this->assertCount(1, $far);
             }
         }
+    }
+
+
+    // Upload sessions: every session entity this SDK has, in its dialect,
+    // against a listener that serves both dialects by path and misbehaves
+    // when a case asks it to, and against a scripted system.fetch.
+
+    private const SSIZE = 5000;
+
+    private static int $sessionRan = 0;
+    private static int $sessionFailed = 0;
+    private static mixed $sessionProc = null;
+    private static array $sessionPipes = [];
+    private static string $sessionBase = '';
+    private static string $sessionOther = '';
+
+    // The listener. Each line on its stdin is a command: `plan` sets the
+    // case's fault and forgets the requests counted so far, `state` answers
+    // what it holds. It serves one connection at a time in one process, so
+    // what a case planned for a request is read as the request arrives,
+    // before a byte is answered, and no later case can take it.
+    private const SESSION_SERVER = <<<'SERVER'
+        $found = json_decode($argv[1], true);
+        $srv = stream_socket_server('tcp://127.0.0.1:0');
+        $far = stream_socket_server('tcp://127.0.0.1:0');
+        fwrite(STDOUT, explode(':', stream_socket_get_name($srv, false))[1] . ' ' .
+            explode(':', stream_socket_get_name($far, false))[1] . "\n");
+        fflush(STDOUT);
+        $other = 'http://localhost:' . explode(':', stream_socket_get_name($far, false))[1];
+        $fault = null;
+        $kept = [];
+        $patches = [];
+        $reads = [];
+        $reply = function ($sock, int $status, array $headers, mixed $body = null): void {
+            $text = null === $body ? '' : json_encode($body);
+            $head = "HTTP/1.1 {$status} X\r\n";
+            foreach (['content-type' => 'application/json'] + $headers + ['content-length' => strlen($text)] as $k => $v) {
+                $head .= "{$k}: {$v}\r\n";
+            }
+            @fwrite($sock, $head . "connection: close\r\n\r\n" . $text);
+        };
+        $dialectOf = function (string $url) use ($found): ?string {
+            foreach ($found as $f) {
+                if ($url === $f['path'] || str_starts_with($url, $f['path'] . '/')) {
+                    return $f['dialect'];
+                }
+            }
+            return null;
+        };
+        for (;;) {
+            $ready = [STDIN, $srv, $far];
+            $none = null;
+            if (!stream_select($ready, $none, $none, 120)) {
+                break;
+            }
+            if (in_array(STDIN, $ready, true)) {
+                $line = fgets(STDIN);
+                if (false === $line) {
+                    break;
+                }
+                $cmd = json_decode($line, true);
+                if ('plan' === $cmd['cmd']) {
+                    $fault = $cmd['fault'];
+                    $patches = [];
+                    $reads = [];
+                    fwrite(STDOUT, "ready\n");
+                } else {
+                    $out = [];
+                    foreach ($kept as $id => $k) {
+                        $out[$id] = ['size' => $k['size'], 'bytes' => base64_encode($k['bytes']),
+                            'location' => $k['location']];
+                    }
+                    fwrite(STDOUT, json_encode(['kept' => (object)$out, 'patches' => $patches,
+                        'reads' => $reads]) . "\n");
+                }
+                fflush(STDOUT);
+                continue;
+            }
+            if (in_array($far, $ready, true)) {
+                $sock = @stream_socket_accept($far, 5);
+                if (false !== $sock) {
+                    fgets($sock);
+                    $reply($sock, 500, []);
+                    fclose($sock);
+                }
+                continue;
+            }
+            $sock = @stream_socket_accept($srv, 5);
+            if (false === $sock) {
+                continue;
+            }
+            [$method, $url] = array_pad(explode(' ', trim((string)fgets($sock))), 2, '');
+            $url = explode('?', $url)[0];
+            $headers = [];
+            while (!in_array($hl = fgets($sock), ["\r\n", "\n", false], true)) {
+                [$k, $v] = array_pad(explode(':', $hl, 2), 2, '');
+                $headers[strtolower(trim($k))] = trim($v);
+            }
+            if ('100-continue' === strtolower($headers['expect'] ?? '')) {
+                fwrite($sock, "HTTP/1.1 100 Continue\r\n\r\n");
+            }
+            $length = (int)($headers['content-length'] ?? 0);
+            $planned = $fault;
+            if ('PATCH' === $method && in_array($fault, ['drop', 'advance'], true)) {
+                $fault = null;
+            }
+            $id = preg_match('~/([^/]+)$~', $url, $m) ? $m[1] : '';
+            if ('drop' === $planned && 'PATCH' === $method) {
+                $got = '';
+                while (strlen($got) < min(1000, $length) && !feof($sock)) {
+                    $got .= (string)fread($sock, min(1000, $length) - strlen($got));
+                }
+                if (isset($kept[$id])) {
+                    $kept[$id]['bytes'] .= substr($got, 0, 600);
+                }
+                fclose($sock);
+                continue;
+            }
+            $body = '';
+            while (strlen($body) < $length && !feof($sock)) {
+                $body .= (string)fread($sock, $length - strlen($body));
+            }
+            $dialect = $dialectOf($url);
+            $own = 'tus' === $dialect ? ['tus-resumable' => '1.0.0'] : [];
+            if ('POST' === $method) {
+                $spec = json_decode('' === $body ? '{}' : $body, true);
+                $id = 's' . count($kept);
+                $location = ('elsewhere' === $planned ? $other : '') . $url . '/' . $id;
+                $kept[$id] = ['size' => (int)($spec['size'] ?? 0), 'bytes' => '', 'dialect' => (string)$dialect,
+                    'location' => $location];
+                $reply($sock, 201, ['location' => $location] + $own, ['id' => $id, 'size' => $kept[$id]['size'],
+                    'offset' => 0]);
+                fclose($sock);
+                continue;
+            }
+            $k = $kept[$id] ?? null;
+            if (null === $k || 'expire' === $planned || ('lapse' === $planned && 'PATCH' === $method)) {
+                $reply($sock, 404, [], ['error' => 'gone']);
+                fclose($sock);
+                continue;
+            }
+            if ('GET' === $method) {
+                $reads[] = $id;
+                $out = $own;
+                if ('ietf' === $k['dialect']) {
+                    $out['upload-offset'] = strlen($k['bytes']);
+                }
+                if ('limit' === $planned) {
+                    $out['upload-limit'] = 'max-append-size=1024';
+                }
+                $reply($sock, 200, $out, ['id' => $id, 'size' => $k['size'], 'offset' => strlen($k['bytes'])]);
+                fclose($sock);
+                continue;
+            }
+            $patches[] = ['headers' => $headers, 'length' => strlen($body)];
+            $type = $headers['content-type'] ?? '';
+            if ('tus' === $k['dialect'] && ('1.0.0' !== ($headers['tus-resumable'] ?? null) ||
+                'application/offset+octet-stream' !== $type)) {
+                $reply($sock, 412, $own);
+            } elseif ('ietf' === $k['dialect'] && ('10' !== ($headers['upload-draft-interop-version'] ?? null) ||
+                'application/partial-upload' !== $type)) {
+                $reply($sock, 400, []);
+            } else {
+                if ('advance' === $planned) {
+                    $kept[$id]['bytes'] .= substr($body, 0, 100);
+                }
+                $held = strlen($kept[$id]['bytes']);
+                if (1 !== preg_match('/^\d+$/D', $headers['upload-offset'] ?? '') ||
+                    (int)$headers['upload-offset'] !== $held) {
+                    $reply($sock, 409, $own + ['upload-offset' => $held] +
+                        ('ietf' === $k['dialect'] ? ['upload-complete' => '?0'] : []));
+                } else {
+                    $kept[$id]['bytes'] .= $body;
+                    $held = strlen($kept[$id]['bytes']);
+                    $complete = $held === $k['size'];
+                    if ('ietf' === $k['dialect'] && $complete !== ('?1' === ($headers['upload-complete'] ?? null))) {
+                        $reply($sock, 400, []);
+                    } else {
+                        $reply($sock, 204, $own + ['upload-offset' => $held] +
+                            ('ietf' === $k['dialect'] ? ['upload-complete' => $complete ? '?1' : '?0'] : []));
+                    }
+                }
+            }
+            fclose($sock);
+        }
+        SERVER;
+
+    // Every upload session entity: one whose instance has send(), with the
+    // path its create posts to and the dialect its token names.
+    private static function sessions(): array
+    {
+        $config = ProjectNameConfig::shared_config();
+        $probe = new ProjectNameSDK(['base' => 'http://127.0.0.1:1']);
+        $acc = [];
+        foreach (get_class_methods($probe) as $m) {
+            if (1 !== preg_match('/^[A-Z]/', $m)) {
+                continue;
+            }
+            try {
+                $ent = $probe->$m();
+            } catch (\Throwable $e) {
+                continue;
+            }
+            if (is_object($ent) && method_exists($ent, 'get_name') && isset($config['entity'][$ent->get_name()])) {
+                $acc[$ent->get_name()] = $m;
+            }
+        }
+        $entities = array_keys($config['entity'] ?? []);
+        sort($entities);
+        $out = [];
+        foreach ($entities as $ename) {
+            $accessor = $acc[$ename] ?? null;
+            if (null === $accessor || !method_exists($probe->$accessor(), 'send')) {
+                continue;
+            }
+            $dialect = null;
+            try {
+                $dialect = self::sclient('http://127.0.0.1:1')->$accessor()->token()['dialect'] ?? null;
+            } catch (\Throwable $_e) {
+            }
+            $create = $config['entity'][$ename]['op']['create']['points'][0] ?? null;
+            if (null === $create || !is_string($dialect)) {
+                continue;
+            }
+            $out[] = ['entity' => $ename, 'accessor' => $accessor, 'dialect' => $dialect,
+                'path' => '/' . implode('/', $create['parts'] ?? [])];
+        }
+        return $out;
+    }
+
+    private static function sclient(string $base, array $opts = [], array $sdkopts = []): ProjectNameSDK
+    {
+        return new ProjectNameSDK(array_merge(['base' => $base], $sdkopts,
+            ['feature' => ['binary' => array_merge(['active' => true], $opts)]]));
+    }
+
+    private static function content(int $seed, int $size = self::SSIZE): string
+    {
+        $out = '';
+        for ($i = 0; $i < $size; $i++) {
+            $out .= chr(($i * 13 + $seed) & 255);
+        }
+        return $out;
+    }
+
+    private static function sessionListener(): void
+    {
+        if (null !== self::$sessionProc) {
+            return;
+        }
+        $found = array_map(fn ($f) => ['path' => $f['path'], 'dialect' => $f['dialect']], self::sessions());
+        self::$sessionProc = proc_open([PHP_BINARY, '-r', self::SESSION_SERVER, '--', json_encode($found)],
+            [0 => ['pipe', 'r'], 1 => ['pipe', 'w']], self::$sessionPipes);
+        [$port, $far] = explode(' ', trim((string)fgets(self::$sessionPipes[1])));
+        self::$sessionBase = 'http://127.0.0.1:' . $port;
+        self::$sessionOther = 'http://localhost:' . $far;
+    }
+
+    private static function fault(?string $fault): void
+    {
+        self::sessionListener();
+        fwrite(self::$sessionPipes[0], json_encode(['cmd' => 'plan', 'fault' => $fault]) . "\n");
+        fflush(self::$sessionPipes[0]);
+        while (false !== ($line = fgets(self::$sessionPipes[1])) && "ready\n" !== $line) {
+        }
+    }
+
+    // What the listener holds: each session's bytes, and the appends and
+    // offset reads since the case's plan.
+    private static function held(): array
+    {
+        fwrite(self::$sessionPipes[0], json_encode(['cmd' => 'state']) . "\n");
+        fflush(self::$sessionPipes[0]);
+        $state = json_decode((string)fgets(self::$sessionPipes[1]), true);
+        foreach ($state['kept'] as $id => $k) {
+            $state['kept'][$id]['bytes'] = base64_decode($k['bytes']);
+        }
+        return $state;
+    }
+
+    private static function opened(ProjectNameSDK $sdk, array $ref, int $size = self::SSIZE): object
+    {
+        $ent = $sdk->{$ref['accessor']}();
+        $ent->create(['size' => $size]);
+        return $ent;
+    }
+
+    private static function stored(object $ent): ?string
+    {
+        return self::held()['kept'][$ent->data_get()['id']]['bytes'] ?? null;
+    }
+
+    private static function plugin(array $ref): string
+    {
+        return 'tus' === $ref['dialect'] ? 'session-tus' : 'session-rufh';
+    }
+
+    private static function cleaned(ProjectNameSDK $sdk, array $value): string
+    {
+        return (string)json_encode(($sdk->get_utility()->clean)($sdk->get_root_ctx(), $value));
+    }
+
+    // A caller's iterable that says whether it was let go.
+    private static function callerStream(int $total): object
+    {
+        return new class($total) implements \IteratorAggregate {
+            public bool $closed = false;
+            public int $given = 0;
+
+            public function __construct(private int $total)
+            {
+            }
+
+            public function getIterator(): \Generator
+            {
+                while ($this->given < $this->total) {
+                    $this->given += 500;
+                    yield str_repeat(chr($this->given & 255), 500);
+                }
+            }
+
+            public function close(): void
+            {
+                $this->closed = true;
+            }
+        };
+    }
+
+    private static function chunked(string $content, int $size): \Generator
+    {
+        for ($i = 0; $i < strlen($content); $i += $size) {
+            yield substr($content, $i, $size);
+        }
+    }
+
+    private static function ietfDone(array $ref, bool $done): array
+    {
+        return 'ietf' === $ref['dialect'] ? ['upload-complete' => $done ? '?1' : '?0'] : [];
+    }
+
+    // A session server that keeps one upload and answers as its dialect
+    // does, unless the case's script answers first. Its record is an
+    // ArrayObject, so the script and the case see one state.
+    private static function scriptedSession(array $ref, ?callable $read = null, ?callable $append = null): \ArrayObject
+    {
+        $s = new \ArrayObject(['size' => 0, 'bytes' => '', 'patches' => 0, 'reads' => 0, 'puts' => [],
+            'complete' => false]);
+        $say = function (array $said) use ($ref): array {
+            $headers = array_merge(['content-type' => 'application/json'],
+                'tus' === $ref['dialect'] ? ['tus-resumable' => '1.0.0'] : [], $said['headers'] ?? []);
+            return self::answer($said['status'], $headers, array_key_exists('body', $said) ?
+                json_encode($said['body']) : null);
+        };
+        $s['fetch'] = function (string $url, array $def) use ($s, $ref, $read, $append, $say): array {
+            try {
+                $method = strtoupper((string)($def['method'] ?? 'GET'));
+                $body = $def['body'] ?? '';
+                $body = $body instanceof \ProjectNameBodyReader ? $body->readAll() : (string)$body;
+                $headers = array_change_key_case($def['headers'] ?? []);
+                if ('POST' === $method) {
+                    $s['size'] = (int)(json_decode('' === $body ? '{}' : $body, true)['size'] ?? 0);
+                    $s['complete'] = 'tus' === $ref['dialect'] && 0 === $s['size'];
+                    return [$say(['status' => 201, 'headers' => ['location' => parse_url($url, PHP_URL_PATH) . '/s1'],
+                        'body' => ['id' => 's1', 'size' => $s['size'], 'offset' => 0]]), null];
+                }
+                if ('GET' === $method) {
+                    $s['reads'] = $s['reads'] + 1;
+                    return [$say((null === $read ? null : $read($s)) ?? ['status' => 200,
+                        'headers' => ['upload-offset' => (string)strlen($s['bytes'])] + self::ietfDone($ref, $s['complete']),
+                        'body' => ['id' => 's1', 'size' => $s['size'], 'offset' => strlen($s['bytes'])]]), null];
+                }
+                $s['patches'] = $s['patches'] + 1;
+                $s['puts'] = array_merge($s['puts'], [(string)($headers['upload-complete'] ?? '')]);
+                $offset = (int)($headers['upload-offset'] ?? -1);
+                $last = '?1' === ($headers['upload-complete'] ?? null);
+                $scripted = null === $append ? null : $append($s, $offset, $body, $last);
+                if (null !== $scripted) {
+                    return [$say($scripted), null];
+                }
+                if ($offset !== strlen($s['bytes'])) {
+                    return [$say(['status' => 409, 'headers' => ['upload-offset' => (string)strlen($s['bytes'])]]), null];
+                }
+                $s['bytes'] .= $body;
+                $s['complete'] = strlen($s['bytes']) === $s['size'] && ('tus' === $ref['dialect'] || $last);
+                return [$say(['status' => 204, 'headers' => ['upload-offset' => (string)strlen($s['bytes'])] +
+                    self::ietfDone($ref, $s['complete'])]), null];
+            } catch (\Throwable $err) {
+                return [null, $err];
+            }
+        };
+        return $s;
+    }
+
+    private static function scriptedOpen(array $ref, \ArrayObject $s, array $opts = [], int $size = self::SSIZE): array
+    {
+        $sdk = self::sclient('http://api.test', $opts, ['system' => ['fetch' => $s['fetch']]]);
+        $ent = $sdk->{$ref['accessor']}();
+        $ent->create(['size' => $size]);
+        return [$sdk, $ent];
+    }
+
+    private function conflicted(callable $fn, string $why): ProjectNameError
+    {
+        $err = self::refused($fn);
+        $this->assertSame('binary_session_conflict', $err->sdk_code, $why . ': ' . $err->getMessage());
+        $this->assertSame(409, $err->status, $why);
+        return $err;
+    }
+
+    private const SESSION_CASES = [
+        'send() moves the whole source in chunks, with the dialect\'s own headers',
+        'a dropped append resumes from the offset the server holds',
+        'a stream source that failed after bytes left is spent, never buffered',
+        'a 409 moves the append to the offset read after it',
+        'an expired session is final, with its status',
+        'a token resumes the session in another client',
+        'a token for another entity, or none, is refused',
+        'a session on another origin is refused, and its URL is a secret',
+        'write: false refuses before any request',
+        'a server\'s max-append-size bounds each append',
+        'send() names the dialect\'s plugin when the SDK lacks it',
+        'H32: an append answered with an offset past what it sent is refused for good',
+        'H32: an offset read past the size is refused before any append',
+        'H32: an offset that does not fit a safe integer is refused, read or answered',
+        'H32: a 409 is judged by the offset read after it, never by its own header',
+        'H32: an append answered without the offset it reached is refused',
+        'H32: an offset short of what was sent is continued from',
+        'H32: an append the server takes no bytes of is a failure',
+        'H32: an empty source completes the session the dialect\'s way',
+        'H32: the IETF upload ends only when the server says it is complete',
+        'H33: a server that rewinds after every success fails within attempts',
+        'H22: a progress callback that throws changes nothing in send()',
+        'H22: a progress callback that throws does not cut a put()\'s body',
+        'H35: send() lets the caller\'s stream go, whatever the end',
+        'H36: a resumed session refuses a source of another size',
+        'H36: a resumed session refuses a source of other content, and takes its own',
+        'H39: a token naming credentials, another scheme or an unlisted origin is refused',
+        'H39: resume() makes the token\'s URL and record a secret of the client',
+        'H39: an append limit below the floor is refused; a limit of zero is none',
+        'a chunk option of 0 takes the default chunk',
+        'a source in a field the operation does not declare binary is refused, unsent',
+        'a source that changes, says more than it has, or is spent is refused',
+    ];
+
+    // A case that is one dialect's only returns at once on the other's
+    // entity and still counts as run. The case naming a missing plugin runs
+    // exactly where the plugin is missing, and the rest where it is present.
+    public static function sessionCases(): array
+    {
+        $found = self::sessions();
+        if ([] === $found) {
+            return ['this SDK has no upload session' => [null, '']];
+        }
+        $out = [];
+        foreach ($found as $ref) {
+            foreach (self::SESSION_CASES as $name) {
+                if (str_starts_with($name, 'send() names') === self::has(self::plugin($ref))) {
+                    continue;
+                }
+                $out["{$ref['entity']} ({$ref['dialect']}): {$name}"] = [$ref, $name];
+            }
+        }
+        return $out;
+    }
+
+    /** @dataProvider sessionCases */
+    #[DataProvider('sessionCases')]
+    public function test_session(?array $ref, string $name): void
+    {
+        if (null === $ref) {
+            $this->markTestSkipped('this SDK has no upload session');
+        }
+        self::$sessionRan++;
+        try {
+            self::fault(null);
+            $this->sessionCase($ref, $name);
+        } catch (\Throwable $err) {
+            self::$sessionFailed++;
+            throw $err;
+        }
+    }
+
+    private function sessionCase(array $ref, string $name): void
+    {
+        $base = (function (): string {
+            self::sessionListener();
+            return self::$sessionBase;
+        })();
+        $accessor = $ref['accessor'];
+        switch ($name) {
+            case 'send() moves the whole source in chunks, with the dialect\'s own headers':
+                $sdk = self::sclient($base, ['session' => ['chunk' => 1000]]);
+                $ent = self::opened($sdk, $ref);
+                $seen = [];
+                $this->assertSame($ent, $ent->send(self::content(1), null,
+                    ['progress' => function (array $p) use (&$seen): void { $seen[] = $p; }]));
+                $this->assertSame(self::content(1), self::stored($ent));
+                $patches = self::held()['patches'];
+                $this->assertCount(5, $patches);
+                $last = end($patches)['headers'];
+                if ('tus' === $ref['dialect']) {
+                    $this->assertSame('1.0.0', $last['tus-resumable']);
+                } else {
+                    $this->assertSame('?1', $last['upload-complete']);
+                    $this->assertSame('?0', $patches[0]['headers']['upload-complete']);
+                }
+                $this->assertSame(self::SSIZE, end($seen)['count']);
+                return;
+
+            case 'a dropped append resumes from the offset the server holds':
+                if (!self::has('fs')) {
+                    return;
+                }
+                $file = self::tmpdir() . '/up.bin';
+                file_put_contents($file, self::content(2));
+                $sdk = self::sclient($base, ['session' => ['chunk' => 2000]]);
+                $ent = self::opened($sdk, $ref);
+                self::fault('drop');
+                $ent->send($sdk->binary()->path($file));
+                $this->assertSame(self::content(2), self::stored($ent));
+                return;
+
+            case 'a stream source that failed after bytes left is spent, never buffered':
+                if (!self::has('stream')) {
+                    return;
+                }
+                $sdk = self::sclient($base, ['session' => ['chunk' => 2000]]);
+                $ent = self::opened($sdk, $ref);
+                self::fault('drop');
+                $src = $sdk->binary()->stream(self::chunked(self::content(3), 500), ['size' => self::SSIZE]);
+                $this->assertSame('binary_source_spent', self::refused(fn () => $ent->send($src))->sdk_code);
+                $this->assertCount(1, self::held()['reads']);
+                return;
+
+            case 'a 409 moves the append to the offset read after it':
+                $sdk = self::sclient($base, ['session' => ['chunk' => 1000]]);
+                $ent = self::opened($sdk, $ref);
+                self::fault('advance');
+                $ent->send(self::content(4));
+                $this->assertSame(self::content(4), self::stored($ent));
+                $this->assertCount(2, self::held()['reads']);
+                return;
+
+            case 'an expired session is final, with its status':
+                foreach (['expire', 'lapse'] as $lapse) {
+                    self::fault(null);
+                    $ent = self::opened(self::sclient($base), $ref);
+                    self::fault($lapse);
+                    $err = self::refused(fn () => $ent->send(self::content(5)));
+                    $this->assertSame('binary_session_expired', $err->sdk_code, $lapse);
+                    $this->assertSame(404, $err->status, $lapse);
+                }
+                return;
+
+            case 'a token resumes the session in another client':
+                $sdk = self::sclient($base, ['session' => ['chunk' => 2000, 'attempts' => 1]]);
+                $ent = self::opened($sdk, $ref);
+                self::fault('drop');
+                self::refused(fn () => $ent->send(self::content(6)));
+                $token = json_decode((string)json_encode($ent->token()), true);
+                $this->assertSame('session', $token['binary$']);
+                $this->assertSame($ref['entity'], $token['entity']);
+                $again = self::sclient($base, ['session' => ['chunk' => 2000]])->$accessor()->resume($token);
+                $again->send(self::content(6));
+                $this->assertSame(self::content(6), self::held()['kept'][$token['match']['id']]['bytes']);
+                return;
+
+            case 'a token for another entity, or none, is refused':
+                $ent = self::sclient($base)->$accessor();
+                foreach ([null, ['binary$' => 'session', 'entity' => 'other', 'dialect' => $ref['dialect'],
+                    'match' => [], 'offset' => 0], ['binary$' => 'session', 'entity' => $ref['entity'],
+                    'dialect' => $ref['dialect'], 'match' => ['id' => []], 'offset' => 0],
+                    ['binary$' => 'session', 'entity' => $ref['entity'], 'dialect' => $ref['dialect'],
+                    'match' => [], 'offset' => -1]] as $token) {
+                    $this->assertSame('binary_resume_invalid',
+                        self::refused(fn () => $ent->resume($token))->sdk_code, (string)json_encode($token));
+                }
+                return;
+
+            case 'a session on another origin is refused, and its URL is a secret':
+                $sdk = self::sclient($base);
+                self::fault('elsewhere');
+                $ent = self::opened($sdk, $ref);
+                self::fault(null);
+                $told = self::held()['kept'][$ent->data_get()['id']]['location'];
+                $this->assertStringStartsWith(self::$sessionOther, $told);
+                $this->assertStringNotContainsString($told, self::cleaned($sdk, ['told' => $told]));
+                $this->assertSame('binary_redirect_refused',
+                    self::refused(fn () => $ent->send(self::content(7)))->sdk_code);
+                $url = $ent->token()['url'];
+                $this->assertStringStartsWith(self::$sessionOther, $url);
+                $this->assertStringNotContainsString($url, self::cleaned($sdk, ['url' => $url]));
+                return;
+
+            case 'write: false refuses before any request':
+                $ent = self::opened(self::sclient($base, ['write' => false]), $ref);
+                $this->assertSame('binary_denied', self::refused(fn () => $ent->send(self::content(8)))->sdk_code);
+                $this->assertCount(0, self::held()['patches']);
+                return;
+
+            case 'a server\'s max-append-size bounds each append':
+                if ('ietf' !== $ref['dialect']) {
+                    return;
+                }
+                $sdk = self::sclient($base, ['session' => ['chunk' => 4000]]);
+                $ent = self::opened($sdk, $ref);
+                self::fault('limit');
+                $ent->send(self::content(9));
+                $lengths = array_map(fn ($p) => $p['length'], self::held()['patches']);
+                $this->assertEmpty(array_filter($lengths, fn ($n) => 1024 < $n), (string)json_encode($lengths));
+                $this->assertSame(self::content(9), self::stored($ent));
+                return;
+
+            case 'send() names the dialect\'s plugin when the SDK lacks it':
+                $ent = self::opened(self::sclient($base), $ref);
+                $err = self::refused(fn () => $ent->send(self::content(10)));
+                $this->assertSame('binary_feature_inactive', $err->sdk_code);
+                $this->assertStringContainsString(self::plugin($ref) . ' plugin', $err->getMessage());
+                return;
+        }
+        $this->scriptedCase($ref, $name);
+    }
+
+    // What a session server, a token or the caller's own code may not do to
+    // a send(): each case scripts the server on system.fetch, so none
+    // depends on the listener or on a clock.
+    private function scriptedCase(array $ref, string $name): void
+    {
+        $accessor = $ref['accessor'];
+        $sha = fn (string $bytes): string => base64_encode(hash('sha256', $bytes, true));
+        // A session the server dropped after its first append, and its token.
+        $dropped = function (string $content) use ($ref): array {
+            $s = self::scriptedSession($ref, null, fn ($s) => 2 === $s['patches'] ? ['status' => 500, 'body' => []] : null);
+            [, $ent] = self::scriptedOpen($ref, $s, ['session' => ['chunk' => 1000, 'attempts' => 1]]);
+            self::refused(fn () => $ent->send($content));
+            return [$s, json_decode((string)json_encode($ent->token()), true)];
+        };
+        switch ($name) {
+            case 'H32: an append answered with an offset past what it sent is refused for good':
+                $s = self::scriptedSession($ref, null, function ($s, $_offset, $body) {
+                    $s['bytes'] .= $body;
+                    return ['status' => 204, 'headers' => ['upload-offset' => (string)self::SSIZE]];
+                });
+                [, $ent] = self::scriptedOpen($ref, $s, ['session' => ['chunk' => 1000]]);
+                $this->conflicted(fn () => $ent->send(self::content(11)), 'offset past the bytes sent');
+                $this->assertSame(1, $s['patches']);
+                $this->assertSame(1000, strlen($s['bytes']));
+                return;
+
+            case 'H32: an offset read past the size is refused before any append':
+                $s = self::scriptedSession($ref, fn ($s) => ['status' => 200, 'headers' => ['upload-offset' => '999999'],
+                    'body' => ['id' => 's1', 'size' => $s['size'], 'offset' => 999999]]);
+                [, $ent] = self::scriptedOpen($ref, $s, ['session' => ['chunk' => 1000]]);
+                $this->conflicted(fn () => $ent->send(self::content(12)), 'read past the size');
+                $this->assertSame(0, $s['patches']);
+                return;
+
+            case 'H32: an offset that does not fit a safe integer is refused, read or answered':
+                $huge = '99999999999999999999';
+                $read = self::scriptedSession($ref, fn ($s) => ['status' => 200, 'headers' => ['upload-offset' => $huge],
+                    'body' => ['id' => 's1', 'size' => $s['size']]]);
+                [, $ent] = self::scriptedOpen($ref, $read);
+                $this->conflicted(fn () => $ent->send(self::content(13)), 'read');
+                $this->assertSame(0, $read['patches']);
+                $answered = self::scriptedSession($ref, null,
+                    fn () => ['status' => 204, 'headers' => ['upload-offset' => $huge]]);
+                [, $ent] = self::scriptedOpen($ref, $answered, ['session' => ['chunk' => 1000]]);
+                $this->assertStringContainsString('safe integer',
+                    $this->conflicted(fn () => $ent->send(self::content(13)), 'answered')->getMessage());
+                $this->assertSame(1, $answered['patches']);
+                return;
+
+            case 'H32: a 409 is judged by the offset read after it, never by its own header':
+                $s = self::scriptedSession($ref, null,
+                    fn () => ['status' => 409, 'headers' => ['upload-offset' => (string)self::SSIZE]]);
+                [, $ent] = self::scriptedOpen($ref, $s, ['session' => ['chunk' => 1000, 'attempts' => 3]]);
+                self::refused(fn () => $ent->send(self::content(14)));
+                $this->assertSame('', $s['bytes']);
+                $this->assertSame(3, $s['patches']);
+                $this->assertSame(3, $s['reads']);
+                return;
+
+            case 'H32: an append answered without the offset it reached is refused':
+                $s = self::scriptedSession($ref, null, function ($s, $_offset, $body) {
+                    $s['bytes'] .= $body;
+                    return ['status' => 204];
+                });
+                [, $ent] = self::scriptedOpen($ref, $s, ['session' => ['chunk' => 1000]]);
+                $this->assertStringContainsString('without the offset',
+                    $this->conflicted(fn () => $ent->send(self::content(15)), 'no offset')->getMessage());
+                $this->assertSame(1, $s['patches']);
+                return;
+
+            case 'H32: an offset short of what was sent is continued from':
+                $s = self::scriptedSession($ref, null, function ($s, $offset, $body, $last) use ($ref) {
+                    if ($offset !== strlen($s['bytes'])) {
+                        return null;
+                    }
+                    $s['bytes'] .= strlen($body) <= 100 ? $body : substr($body, 0, strlen($body) - 100);
+                    $s['complete'] = strlen($s['bytes']) === $s['size'] && ('tus' === $ref['dialect'] || $last);
+                    return ['status' => 204, 'headers' => ['upload-offset' => (string)strlen($s['bytes'])] +
+                        self::ietfDone($ref, $s['complete'])];
+                });
+                [, $ent] = self::scriptedOpen($ref, $s, ['session' => ['chunk' => 1000]]);
+                $ent->send(self::content(16));
+                $this->assertSame(self::content(16), $s['bytes']);
+                return;
+
+            case 'H32: an append the server takes no bytes of is a failure':
+                $s = self::scriptedSession($ref, null, fn ($s) => 20 < $s['patches'] ? ['status' => 410, 'body' => []] :
+                    ['status' => 204, 'headers' => ['upload-offset' => (string)strlen($s['bytes'])] +
+                        self::ietfDone($ref, false)]);
+                [, $ent] = self::scriptedOpen($ref, $s, ['session' => ['chunk' => 1000, 'attempts' => 3]]);
+                $this->conflicted(fn () => $ent->send(self::content(17)), 'no advance');
+                $this->assertSame(3, $s['patches']);
+                return;
+
+            case 'H32: an empty source completes the session the dialect\'s way':
+                $s = self::scriptedSession($ref);
+                [, $ent] = self::scriptedOpen($ref, $s, [], 0);
+                $this->assertSame($ent, $ent->send(''));
+                $this->assertSame('ietf' === $ref['dialect'] ? ['?1'] : [], $s['puts']);
+                $this->assertTrue($s['complete'], 'the server does not hold the upload complete');
+                return;
+
+            case 'H32: the IETF upload ends only when the server says it is complete':
+                if ('ietf' !== $ref['dialect']) {
+                    return;
+                }
+                $unconfirmed = self::scriptedSession($ref, null, function ($s, $offset, $body, $last) {
+                    if ($offset !== strlen($s['bytes'])) {
+                        return null;
+                    }
+                    $s['bytes'] .= $body;
+                    return ['status' => 204, 'headers' => ['upload-offset' => (string)strlen($s['bytes'])] +
+                        ($last ? ['upload-complete' => '?0'] : [])];
+                });
+                [, $ent] = self::scriptedOpen($ref, $unconfirmed, ['session' => ['chunk' => 1000]]);
+                $this->conflicted(fn () => $ent->send(self::content(18)), 'unconfirmed');
+                $this->assertSame(2, $unconfirmed['reads']);
+                $confirmed = self::scriptedSession($ref, null, function ($s, $offset, $body, $last) {
+                    if ($offset !== strlen($s['bytes'])) {
+                        return null;
+                    }
+                    $s['bytes'] .= $body;
+                    $s['complete'] = $last;
+                    return $last ? ['status' => 200, 'headers' => ['upload-complete' => '?1'], 'body' => ['id' => 's1']] :
+                        ['status' => 204, 'headers' => ['upload-offset' => (string)strlen($s['bytes'])]];
+                });
+                [, $ent] = self::scriptedOpen($ref, $confirmed, ['session' => ['chunk' => 1000]]);
+                $this->assertSame($ent, $ent->send(self::content(18)));
+                $this->assertSame(self::content(18), $confirmed['bytes']);
+                return;
+
+            case 'H33: a server that rewinds after every success fails within attempts':
+                $s = self::scriptedSession($ref, null, function ($s, $offset, $body) use ($ref) {
+                    if (50 < $s['patches']) {
+                        return null;
+                    }
+                    if (0 !== $offset) {
+                        $s['bytes'] = '';
+                        return ['status' => 409, 'headers' => ['upload-offset' => '0']];
+                    }
+                    $s['bytes'] = $body;
+                    return ['status' => 204, 'headers' => ['upload-offset' => (string)strlen($s['bytes'])] +
+                        self::ietfDone($ref, false)];
+                });
+                [, $ent] = self::scriptedOpen($ref, $s, ['session' => ['chunk' => 1000, 'attempts' => 3]]);
+                $this->conflicted(fn () => $ent->send(self::content(19)), 'rewinds');
+                $this->assertLessThanOrEqual(6, $s['patches'], 'appends sent: ' . $s['patches']);
+                return;
+
+            case 'H22: a progress callback that throws changes nothing in send()':
+                $sources = ['bytes' => fn ($sdk) => self::content(20)];
+                if (self::has('stream')) {
+                    $sources['stream'] = fn ($sdk) => $sdk->binary()->stream(self::chunked(self::content(20), 500),
+                        ['size' => self::SSIZE]);
+                }
+                foreach ($sources as $kind => $make) {
+                    foreach ([fn () => throw new \RuntimeException('caller bug'),
+                        fn () => throw new \TypeError('caller bug')] as $fails) {
+                        $s = self::scriptedSession($ref);
+                        [$sdk, $ent] = self::scriptedOpen($ref, $s, ['session' => ['chunk' => 1000]]);
+                        $calls = 0;
+                        $this->assertSame($ent, $ent->send($make($sdk), null,
+                            ['progress' => function () use (&$calls, $fails): void {
+                                $calls++;
+                                $fails();
+                            }]), $kind);
+                        $this->assertSame(self::content(20), $s['bytes'], $kind);
+                        $this->assertSame(1, $s['reads'], $kind);
+                        $this->assertGreaterThan(0, $calls, $kind);
+                    }
+                }
+                return;
+
+            case 'H22: a progress callback that throws does not cut a put()\'s body':
+                $write = self::found()['write'][0] ?? null;
+                if ($ref !== self::sessions()[0] || null === $write) {
+                    return;
+                }
+                $content = str_repeat("\x07", 70000);
+                $file = self::tmpdir() . '/up.bin';
+                file_put_contents($file, $content);
+                $sources = [];
+                if (self::has('stream')) {
+                    $sources['stream'] = fn ($sdk) => $sdk->binary()->stream(self::chunked($content, 7000),
+                        ['size' => strlen($content)]);
+                }
+                if (self::has('fs')) {
+                    $sources['path'] = fn ($sdk) => $sdk->binary()->path($file);
+                }
+                foreach ($sources as $kind => $make) {
+                    $calls = [];
+                    $sdk = self::via(self::scripted(fn () => self::json('{}'), $calls));
+                    [$ent, $h] = self::handle($sdk, $write);
+                    $this->assertSame($ent, $h->put($make($sdk), null,
+                        ['progress' => fn () => throw new \RuntimeException('caller bug')]), $kind);
+                    $this->assertSame([strlen($content)], array_map(fn ($c) => $c['size'], $calls), $kind);
+                }
+                return;
+
+            case 'H35: send() lets the caller\'s stream go, whatever the end':
+                if (!self::has('stream')) {
+                    return;
+                }
+                foreach ([410, 413] as $status) {
+                    $s = self::scriptedSession($ref, null, fn () => ['status' => $status, 'body' => []]);
+                    [$sdk, $ent] = self::scriptedOpen($ref, $s, ['session' => ['chunk' => 1000]]);
+                    $caller = self::callerStream(self::SSIZE);
+                    self::refused(fn () => $ent->send($sdk->binary()->stream($caller, ['size' => self::SSIZE])));
+                    $this->assertTrue($caller->closed, $status . ": the caller's stream was kept");
+                }
+                $unread = self::scriptedSession($ref, fn () => ['status' => 410, 'body' => []]);
+                [$sdk, $ent] = self::scriptedOpen($ref, $unread);
+                $caller = self::callerStream(self::SSIZE);
+                $this->assertSame('binary_session_expired', self::refused(fn () =>
+                    $ent->send($sdk->binary()->stream($caller, ['size' => self::SSIZE])))->sdk_code);
+                $this->assertTrue($caller->closed, 'the unread stream was kept');
+                $s = self::scriptedSession($ref);
+                [$sdk, $ent] = self::scriptedOpen($ref, $s, ['session' => ['chunk' => 1000]], 3000);
+                $caller = self::callerStream(self::SSIZE);
+                $this->assertSame($ent, $ent->send($sdk->binary()->stream($caller), ['size' => 3000]));
+                $this->assertSame(3000, strlen($s['bytes']));
+                $this->assertTrue($caller->closed, 'the longer stream was kept after the send');
+                return;
+
+            case 'H36: a resumed session refuses a source of another size':
+                [$s, $token] = $dropped(self::content(21));
+                $this->assertSame(1000, $token['offset']);
+                $again = self::sclient('http://api.test', [], ['system' => ['fetch' => $s['fetch']]])->$accessor();
+                $patches = $s['patches'];
+                $bigger = self::content(21) . self::content(21);
+                $this->assertSame('binary_resume_invalid',
+                    self::refused(fn () => $again->resume($token)->send($bigger))->sdk_code);
+                $this->assertSame('binary_resume_invalid',
+                    self::refused(fn () => $again->resume($token)->send(self::content(21), ['size' => 6000]))->sdk_code);
+                $this->assertSame($patches, $s['patches']);
+                $fresh = self::scriptedSession($ref);
+                [, $ent] = self::scriptedOpen($ref, $fresh);
+                $this->assertSame('binary_source_refused',
+                    self::refused(fn () => $ent->send(self::content(21), ['size' => 6000]))->sdk_code);
+                $told = self::scriptedSession($ref, fn ($s) => ['status' => 200,
+                    'headers' => ['upload-offset' => '0', 'upload-length' => '6000'],
+                    'body' => ['id' => 's1', 'size' => $s['size'], 'offset' => 0]]);
+                [, $ent] = self::scriptedOpen($ref, $told);
+                $this->assertSame('binary_source_refused', self::refused(fn () => $ent->send(self::content(21)))->sdk_code);
+                $this->assertSame(0, $fresh['patches'] + $told['patches']);
+                return;
+
+            case 'H36: a resumed session refuses a source of other content, and takes its own':
+                [$s, $token] = $dropped(self::content(22));
+                $this->assertSame($sha(substr(self::content(22), 0, 1000)), $token['sha256']);
+                $again = self::sclient('http://api.test', ['session' => ['chunk' => 1000]],
+                    ['system' => ['fetch' => $s['fetch']]])->$accessor();
+                $patches = $s['patches'];
+                $this->assertSame('binary_resume_invalid',
+                    self::refused(fn () => $again->resume($token)->send(self::content(23)))->sdk_code);
+                $this->assertSame($patches, $s['patches']);
+                $resumed = $again->resume($token);
+                $this->assertSame($resumed, $resumed->send(self::content(22)));
+                $this->assertSame(self::content(22), $s['bytes']);
+                $this->assertSame($sha(self::content(22)), $resumed->token()['sha256']);
+                return;
+
+            case 'H39: a token naming credentials, another scheme or an unlisted origin is refused':
+                $token = fn (array $extra) => array_merge(['binary$' => 'session', 'entity' => $ref['entity'],
+                    'dialect' => $ref['dialect'], 'match' => ['id' => 's1'], 'offset' => 0, 'size' => 10], $extra);
+                $ent = self::sclient('http://api.test', ['hosts' => ['cdn.test']])->$accessor();
+                foreach ([
+                    ['url' => 'http://user:pw@api.test/upload/s1'],
+                    ['url' => 'ftp://api.test/upload/s1'],
+                    ['url' => 'ftp://cdn.test/upload/s1'],
+                    ['url' => 'javascript:alert(1)'],
+                    ['url' => 'http://elsewhere.test/upload/s1'],
+                    ['offset' => 11],
+                    ['sha256' => 'not a digest'],
+                ] as $extra) {
+                    $this->assertSame('binary_resume_invalid',
+                        self::refused(fn () => $ent->resume($token($extra)))->sdk_code, (string)json_encode($extra));
+                }
+                foreach (['http://api.test/upload/s1', 'https://cdn.test/upload/s1'] as $url) {
+                    $this->assertSame($url, $ent->resume($token(['url' => $url]))->token()['url']);
+                }
+                return;
+
+            case 'H39: resume() makes the token\'s URL and record a secret of the client':
+                $sdk = self::sclient('http://api.test');
+                $url = 'http://api.test/upload/s1?sig=CAPSIG-r5t6y7u8i9';
+                $id = 'CAPID-o9i8u7y6t5';
+                $sdk->$accessor()->resume(['binary$' => 'session', 'entity' => $ref['entity'],
+                    'dialect' => $ref['dialect'], 'match' => ['id' => $id], 'offset' => 0, 'url' => $url]);
+                $seen = self::cleaned($sdk, ['url' => $url, 'id' => $id]);
+                $this->assertStringNotContainsString('CAPSIG', $seen);
+                $this->assertStringNotContainsString($id, $seen);
+                return;
+
+            case 'H39: an append limit below the floor is refused; a limit of zero is none':
+                if ('ietf' !== $ref['dialect']) {
+                    return;
+                }
+                foreach ([['500', 0], ['0', 5]] as [$limit, $patches]) {
+                    $s = self::scriptedSession($ref, fn ($s) => ['status' => 200,
+                        'headers' => ['upload-offset' => (string)strlen($s['bytes']),
+                            'upload-limit' => 'max-append-size=' . $limit] + self::ietfDone($ref, $s['complete']),
+                        'body' => ['id' => 's1', 'size' => $s['size'], 'offset' => strlen($s['bytes'])]]);
+                    [, $ent] = self::scriptedOpen($ref, $s, ['session' => ['chunk' => 1000]]);
+                    if ('500' === $limit) {
+                        $this->assertStringContainsString('500',
+                            $this->conflicted(fn () => $ent->send(self::content(24)), 'limit')->getMessage());
+                    } else {
+                        $ent->send(self::content(24));
+                    }
+                    $this->assertSame($patches, $s['patches'], 'max-append-size=' . $limit);
+                }
+                return;
+
+            case 'a chunk option of 0 takes the default chunk':
+                $s = self::scriptedSession($ref);
+                [, $ent] = self::scriptedOpen($ref, $s, ['session' => ['chunk' => 0]]);
+                $ent->send(self::content(25));
+                $this->assertSame(1, $s['patches']);
+                $this->assertSame(self::content(25), $s['bytes']);
+                return;
+
+            case 'a source in a field the operation does not declare binary is refused, unsent':
+                $s = self::scriptedSession($ref);
+                $sdk = self::sclient('http://api.test', [], ['system' => ['fetch' => $s['fetch']]]);
+                $this->assertSame('binary_source_refused', self::refused(fn () =>
+                    $sdk->$accessor()->create(['size' => 5, 'note' => $sdk->binary()->bytes('x')]))->sdk_code);
+                $this->assertSame(0, $s['size']);
+                return;
+
+            case 'a source that changes, says more than it has, or is spent is refused':
+                $write = self::found()['write'][0] ?? null;
+                if ($ref !== self::sessions()[0] || null === $write) {
+                    return;
+                }
+                $calls = [];
+                $sdk = self::via(self::scripted(fn () => self::json('{}'), $calls));
+                if (self::has('stream')) {
+                    $more = $sdk->binary()->stream((function () {
+                        yield str_repeat("\0", 4000);
+                    })(), ['size' => 3000]);
+                    $err = self::refused(fn () => self::h($sdk, $write)->put($more));
+                    $this->assertSame('binary_source_refused', $err->sdk_code);
+                    $this->assertStringContainsString('more than the 3000 bytes', $err->getMessage());
+                    $calls = [];
+                    $once = $sdk->binary()->stream((function () {
+                        yield str_repeat("\0", 100);
+                    })(), ['size' => 100]);
+                    self::h($sdk, $write)->put($once);
+                    $this->assertSame('binary_source_spent', self::refused(fn () => self::h($sdk, $write)->put($once))->sdk_code);
+                    $this->assertSame([100], array_map(fn ($c) => $c['size'], $calls));
+                }
+                if (self::has('fs')) {
+                    $file = self::tmpdir() . '/grows.bin';
+                    file_put_contents($file, str_repeat("\x01", 3000));
+                    $named = $sdk->binary()->path($file);
+                    file_put_contents($file, str_repeat("\x02", 10), FILE_APPEND);
+                    $err = self::refused(fn () => self::h($sdk, $write)->put($named));
+                    $this->assertSame('binary_source_refused', $err->sdk_code);
+                    $this->assertStringContainsString('changed size', $err->getMessage());
+                }
+                return;
+        }
+        $this->fail('no session case is named ' . $name);
     }
 }

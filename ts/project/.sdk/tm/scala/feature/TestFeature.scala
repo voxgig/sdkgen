@@ -369,6 +369,8 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
 
   private def makeNetsim(net: JMap[String, Object], inner: FetcherFn): FetcherFn = {
     this.netcalls = 0
+    val faults = SCALAPACKAGE.utility.Transfer.bodyFaults(net.get("body"),
+      ms => FeatureOptions.fwait(net, null, ms))
     (ctx, url, fetchdef) => {
       this.netcalls += 1
       val call = this.netcalls
@@ -394,7 +396,7 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
         out
       } else {
         netSleep(ctx, fetchdef, net, pickLatency(net))
-        inner(ctx, url, fetchdef)
+        faults(ctx, inner(ctx, url, fetchdef), fetchdef)
       }
     }
   }

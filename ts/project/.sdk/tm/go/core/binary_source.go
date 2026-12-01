@@ -29,6 +29,9 @@ type BinarySourceBase interface {
 	Replayable() bool
 	Spent() bool
 	Open() (io.ReadCloser, error)
+	// Its content from an offset, for one attempt: a source that cannot be
+	// read again skips to it, once.
+	OpenAt(offset int64) (io.ReadCloser, error)
 }
 
 // File content a caller hands the SDK, held as given. A string is content,
@@ -54,7 +57,14 @@ func (s *BinarySource) SourceSize() (int64, bool) {
 }
 
 func (s *BinarySource) Open() (io.ReadCloser, error) {
-	return io.NopCloser(bytes.NewReader(s.Data)), nil
+	return s.OpenAt(0)
+}
+
+func (s *BinarySource) OpenAt(offset int64) (io.ReadCloser, error) {
+	if offset < 0 || int64(len(s.Data)) < offset {
+		offset = int64(len(s.Data))
+	}
+	return io.NopCloser(bytes.NewReader(s.Data[offset:])), nil
 }
 
 // A source serialised anywhere is described, never copied.
@@ -192,6 +202,26 @@ type Transfer struct {
 	// The binary feature that made the record, by identity: nothing else
 	// keeps a record alive.
 	Owner any
+	// An upload session's run: the dialect's headers out, the answer's back.
+	Session *SessionStep
+}
+
+// One offset read or append of an upload session.
+type SessionStep struct {
+	Dialect string
+	Phase   string
+	Headers map[string]string
+	// The answer's headers, names lowercased.
+	Answer map[string]string
+}
+
+// An upload session's driver, which the active binary feature holds. The
+// def is the entity's session fact; ctx the entity's own context.
+type BinarySessions interface {
+	SessionSend(gctx context.Context, entity ProjectNameEntityBase, ctx *Context, def map[string]any,
+		source any, opts, ctrl map[string]any) error
+	SessionToken(entity ProjectNameEntityBase, ctx *Context, def map[string]any) (map[string]any, error)
+	SessionResume(entity ProjectNameEntityBase, ctx *Context, def map[string]any, token any) (Entity, error)
 }
 
 // One run of the entity's own operation, by name.

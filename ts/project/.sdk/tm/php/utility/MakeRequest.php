@@ -6,6 +6,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/../core/Response.php';
 require_once __DIR__ . '/../core/Result.php';
 require_once __DIR__ . '/BinaryUtility.php';
+require_once __DIR__ . '/Fetcher.php';
 
 class ProjectNameMakeRequest
 {
@@ -62,6 +63,7 @@ class ProjectNameMakeRequest
         } elseif ($fetched === null) {
             $response = new ProjectNameResponse(['err' => $ctx->make_error('request_no_response', 'response: undefined')]);
         } elseif (is_array($fetched)) {
+            ProjectNameTransfer::registerLocation($ctx, $url, $fetched);
             $response = new ProjectNameResponse($fetched);
         } else {
             $response->err = $ctx->make_error('request_invalid_response', 'response: invalid type');

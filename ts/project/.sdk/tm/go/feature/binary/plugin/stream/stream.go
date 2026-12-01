@@ -91,11 +91,17 @@ func (s *Source) MarshalJSON() ([]byte, error) {
 }
 
 func (s *Source) Open() (io.ReadCloser, error) {
+	return s.OpenAt(0)
+}
+
+// From an offset, the bytes before it are read and dropped: a stream cannot
+// seek, and is read once either way.
+func (s *Source) OpenAt(offset int64) (io.ReadCloser, error) {
 	if s.spent {
 		return nil, &Refusal{Code: "binary_source_spent", Msg: "A stream source is read once, and this one has been: build a new one to send it again."}
 	}
 	s.spent = true
-	return &sizedReader{src: s}, nil
+	return &sizedReader{src: s, skip: offset}, nil
 }
 
 // A request that never read this source still lets the caller's stream go.
@@ -113,9 +119,27 @@ func (s *Source) Release() {
 type sizedReader struct {
 	src   *Source
 	count int64
+	skip  int64
 }
 
 func (r *sizedReader) Read(buf []byte) (int, error) {
+	for r.count < r.skip {
+		drop := buf
+		if int64(len(drop)) > r.skip-r.count {
+			drop = drop[:r.skip-r.count]
+		}
+		n, err := r.read(drop)
+		if nil != err {
+			return 0, err
+		}
+		if 0 == n {
+			return 0, nil
+		}
+	}
+	return r.read(buf)
+}
+
+func (r *sizedReader) read(buf []byte) (int, error) {
 	n, err := r.src.reader.Read(buf)
 	r.count += int64(n)
 	size := strconv.FormatInt(r.src.size, 10)

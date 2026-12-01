@@ -275,6 +275,22 @@ class ProjectNameTransfer
         }
     }
 
+    // A Location an answer gives on another origin than the request's names
+    // a resource there, such as an upload session: a capability from the
+    // moment the answer arrives.
+    public static function registerLocation(?ProjectNameContext $ctx, mixed $requested, mixed $response): void
+    {
+        $location = ProjectNameMedia::headerValue(is_array($response) ? ($response['headers'] ?? null) : null,
+            'location');
+        if ('' === $location || !is_string($requested) || !class_exists('ProjectNameFetcher', false)) {
+            return;
+        }
+        $to = ProjectNameFetcher::resolveLocation($requested, $location);
+        if (null !== $to && self::origin($to) !== self::origin($requested)) {
+            self::registerCapability($ctx, $to);
+        }
+    }
+
     public static function origin(string $url): array
     {
         $p = parse_url($url) ?: [];

@@ -55,9 +55,14 @@ class ProjectNameBinaryPathSource extends ProjectNameBinarySourceBase
         return true;
     }
 
-    // The open file is what is checked: a regular file, the one named, of
-    // the size it had.
     public function open(ProjectNameContext $ctx): iterable
+    {
+        return $this->openAt($ctx, 0);
+    }
+
+    // The open file is what is checked: a regular file, the one named, of
+    // the size it had. It is read from the offset on.
+    public function openAt(ProjectNameContext $ctx, int $offset): iterable
     {
         $changed = fn () => $ctx->make_error('binary_source_refused', 'The file given to binary()->path() ' .
             'changed size since it was named.');
@@ -87,7 +92,10 @@ class ProjectNameBinaryPathSource extends ProjectNameBinarySourceBase
             if ($stat['size'] !== $this->bytes) {
                 throw $changed();
             }
-            for ($left = $this->bytes; 0 < $left;) {
+            if (0 < $offset && 0 !== fseek($file, $offset)) {
+                throw $changed();
+            }
+            for ($left = $this->bytes - $offset; 0 < $left;) {
                 error_clear_last();
                 $piece = @fread($file, min(self::CHUNK, $left));
                 if (false === $piece) {

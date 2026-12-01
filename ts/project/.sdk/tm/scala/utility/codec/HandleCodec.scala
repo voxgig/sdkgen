@@ -80,6 +80,16 @@ class BinaryHandle[E <: SdkEntity](entity: E, entctx: Context, slots: JMap[Strin
     if (f == null) null else f.info(entity, slot)
   }
 
+  // The resume token of this slot's last download kept partial, if any.
+  def token(): JMap[String, Object] = {
+    if (slotdef == null) {
+      throw entctx.makeError("binary_slot_unknown", "Entity \"" + entity.getName() +
+        "\" has no binary slot \"" + slot + "\".")
+    }
+    val f = feature(null)
+    if (f == null) null else f.token(entity, slot)
+  }
+
   private def feature(what: String): BinaryTransfers = {
     val f = if (entctx.client == null) null else entctx.client.binaryFeature
     if (f == null && what != null) throw inactive(what)

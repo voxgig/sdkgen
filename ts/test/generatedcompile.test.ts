@@ -7416,7 +7416,7 @@ const CLEAN_CAPABILITY_LINE =
   /clean: capability swept (\d+) surface\(s\), (\d+) leak\(s\)(: no transport follows a redirect here)?/
 
 // The targets whose sweep carries the capability canary.
-const CAPABILITY_TARGETS = ['js', 'ts']
+const CAPABILITY_TARGETS = ['js', 'rb', 'ts']
 
 // The targets that follow no redirect, whose sweep has nothing to follow.
 const CAPABILITY_NO_TRANSPORT = ['cpp', 'zig', 'ocaml']
@@ -14201,7 +14201,7 @@ const BINARY_PLUGINS = ['digest', 'fs', 'resume', 'stream']
 
 // The targets whose binary suite resumes a broken save(): their lane
 // requires the resume line. Another joins as its resume port lands.
-const RESUME_TARGETS = ['csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'perl', 'php', 'py', 'rb', 'rust', 'ts']
+const RESUME_TARGETS = ['csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'ts']
 
 const RESUME_LINE = /binary: resume ran (\d+) case\(s\), (\d+) failed/
 
@@ -14223,7 +14223,7 @@ const SESSION_LINE = /binary: session ran (\d+) case\(s\), (\d+) failed/
 
 // The targets whose binary suite drives upload sessions, in both dialects:
 // their lane generates the session entities and turns the dialect plugins on.
-const SESSION_TARGETS = ['js', 'py', 'rb', 'ts']
+const SESSION_TARGETS = ['go', 'js', 'php', 'py', 'rb', 'ts']
 
 const SESSION_PLUGINS = ['session-rufh', 'session-tus']
 
@@ -14239,6 +14239,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 
 	sdk "GOMODULE"
@@ -14264,6 +14265,17 @@ func main() {
 	codes = append(codes, code(err))
 	_, err = client.Binary.Stream(bytes.NewReader(nil), nil)
 	codes = append(codes, code(err))
+	// An upload session's Send, where the SDK has the session entity.
+	if accessor := reflect.ValueOf(client).MethodByName("Upload"); accessor.IsValid() {
+		ent := reflect.ValueOf(accessor.Call([]reflect.Value{reflect.ValueOf(map[string]any(nil))})[0].Interface())
+		if send := ent.MethodByName("Send"); send.IsValid() {
+			none := reflect.Zero(reflect.TypeOf(map[string]any(nil)))
+			out := send.Call([]reflect.Value{reflect.ValueOf(context.Background()),
+				reflect.ValueOf([]byte("x")), none, none})
+			err, _ = out[1].Interface().(error)
+			codes = append(codes, code(err))
+		}
+	}
 	fmt.Println("BINARY-OFF " + strings.Join(codes, ","))
 }
 `
@@ -14790,7 +14802,7 @@ const BINARY_LANES: BinaryLane[] = [
       const go = toolchain('go')
       return null == go ? null : {
         bin: go,
-        args: ['test', './test/feature/binary/', '-run', '^TestBinary(Store|Hardening|Transport|Resume)?$', '-v', '-count=1'],
+        args: ['test', './test/feature/binary/', '-run', '^TestBinary(Store|Hardening|Transport|Resume|Session)?$', '-v', '-count=1'],
       }
     },
     probe: (sdkroot, _script) => {
@@ -14881,7 +14893,8 @@ const BINARY_LANES: BinaryLane[] = [
       return null == phpunit ? null : { bin: phpunit, args: ['--no-configuration', suite] }
     },
     probe: (sdkroot) => {
-      Fs.writeFileSync(Path.join(sdkroot, 'probe.php'), BINARY_OFF_PROBE_PHP)
+      Fs.writeFileSync(Path.join(sdkroot, 'probe.php'), BINARY_OFF_PROBE_PHP.replace("echo 'BINARY-OFF",
+        "if (method_exists($client, 'Upload')) {\n    $tryit(fn () => $client->Upload()->send('x'));\n}\necho 'BINARY-OFF"))
       return run(toolchain('php')!, ['probe.php'], sdkroot)
     },
   },

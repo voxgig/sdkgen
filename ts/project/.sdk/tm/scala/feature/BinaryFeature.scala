@@ -14,6 +14,20 @@ trait BinarySink {
   def abort(): Unit
 }
 
+// A sink whose partial file can be kept for a later resume.
+trait BinaryPartSink extends BinarySink {
+  // The partial's base name.
+  def part: String
+  def size: Long
+  def truncate(): Unit
+  // The partial's bytes so far.
+  def read(): InputStream
+  // Closed, the file left in place.
+  def keep(): Unit
+  // The SHA-256 of what the partial holds, base64.
+  def sha256(): String
+}
+
 trait BinaryHasher {
   def update(chunk: Array[Byte]): Unit
   def digest(): String
@@ -36,18 +50,41 @@ trait BinaryFsPlugin extends BinaryPlugin {
   def target(ctx: Context, path: Object, opts: JMap[String, Object]): String
   def directory(ctx: Context, dir: Object): String
   def inside(ctx: Context, dir: String, name: String): String
-  def sink(ctx: Context, file: String, opts: JMap[String, Object]): BinarySink
+  // The partial a resume token names, opened and checked before any request.
+  def resumePart(ctx: Context, file: String, token: JMap[String, Object]): AutoCloseable
+  // A fresh partial beside the file, or the kept one resumePart opened.
+  def sink(ctx: Context, file: String, opts: JMap[String, Object], kept: AutoCloseable): BinarySink
 }
 
 trait BinaryDigestPlugin extends BinaryPlugin {
   def hasher(algorithm: String): BinaryHasher
 }
 
+// The token check and the loop of a save() that survives a broken body.
+trait BinaryResumePlugin extends BinaryPlugin {
+  def check(ctx: Context, token: Object, entity: String, matchData: Object, slot: String): JMap[String, Object]
+  def receive(env: BinaryResumeEnv, ctx: Context, response: Response, transfer: JMap[String, Object],
+      expect: BinaryExpect, out: BinaryPartSink): Unit
+}
+
+// What the resume plugin's loop needs of this feature for one call, as plain
+// values, so the plugin never names the feature's own methods.
+final class BinaryResumeEnv(val options: JMap[String, Object], val digests: Boolean,
+    val hasher: String => BinaryHasher,
+    val expect: (Context, Response, JMap[String, Object]) => BinaryExpect,
+    val offeredDigest: String => (String, String),
+    val bodyOf: Response => InputStream,
+    val readSome: (Context, InputStream, Array[Byte]) => Int,
+    val cancelBody: Response => Unit,
+    val entity: String, val matchData: JMap[String, Object],
+    val keepToken: JMap[String, Object] => Unit, val dropToken: String => Unit)
+
 
 // What a body must add up to: its declared length (-1 when not), else a
-// bound named by the option that sets it.
+// bound named by the option that sets it; the digest to verify; whether the
+// answer is coded.
 final class BinaryExpect(val length: Long, val cap: Long, val capName: String,
-    val algorithm: String, val value: String)
+    val algorithm: String, val value: String, val coded: Boolean = false)
 
 
 // A response body's chunks, counted and hashed as they pass; the last read
@@ -84,26 +121,7 @@ final class BinaryChunks(ctx: Context, response: Response, transfer: JMap[String
 
   private def cancelled: Boolean = ctx.ctrl != null && ctx.ctrl.cancelled
 
-  private def readSome(buf: Array[Byte]): Int = {
-    val signal = if (ctx.ctrl == null) null else ctx.ctrl.signal
-    if (signal == null) return input.read(buf)
-    val task = Transfer.pool.submit(new java.util.concurrent.Callable[Integer] {
-      def call(): Integer = java.lang.Integer.valueOf(input.read(buf))
-    })
-    while (true) {
-      try return task.get(10, java.util.concurrent.TimeUnit.MILLISECONDS).intValue
-      catch {
-        case _: java.util.concurrent.TimeoutException =>
-          if (cancelled) {
-            close()
-            task.cancel(true)
-            throw Control.abortedError(ctx)
-          }
-        case e: java.util.concurrent.ExecutionException => throw e.getCause
-      }
-    }
-    -1
-  }
+  private def readSome(buf: Array[Byte]): Int = BinaryFeature.readSome(ctx, input, buf, () => close())
 
   // The next chunk, or null once the body has ended and verified.
   def next(): Array[Byte] = {
@@ -175,6 +193,8 @@ class BinaryFeature extends BaseFeature("binary", "0.1.0", true) with BinaryTran
   private val plugins = new LinkedHashMap[String, BinaryPlugin]()
   private val infos: JMap[Object, JMap[String, Object]] =
     Collections.synchronizedMap(new WeakHashMap[Object, JMap[String, Object]]())
+  private val tokens: JMap[Object, JMap[String, Object]] =
+    Collections.synchronizedMap(new WeakHashMap[Object, JMap[String, Object]]())
 
   // The tick of a transfer this feature made, which marks the transfer as its own.
   private final class Tick(transfer: JMap[String, Object], progress: Object) extends Function1[Boolean, Unit] {
@@ -191,7 +211,10 @@ class BinaryFeature extends BaseFeature("binary", "0.1.0", true) with BinaryTran
         p.put("total", transfer.get("total"))
         val attempt = BinaryFeature.num(transfer.get("attempt"))
         p.put("attempt", java.lang.Integer.valueOf(attempt.toInt))
-        p.put("restarted", java.lang.Boolean.valueOf(1 < attempt))
+        p.put("restarted", transfer.get("restarted") match {
+          case b: java.lang.Boolean => b
+          case _ => java.lang.Boolean.valueOf(1 < attempt)
+        })
         // A report to the caller never changes the transfer it reports on.
         try progress match {
           case f: Function1[_, _] => f.asInstanceOf[JMap[String, Object] => Any](p)
@@ -229,6 +252,36 @@ class BinaryFeature extends BaseFeature("binary", "0.1.0", true) with BinaryTran
     if (one == null) null else Helpers.toMapAny(Struct.clone(one))
   }
 
+  def token(entity: Object, slot: String): JMap[String, Object] = {
+    val slots = tokens.get(entity)
+    val one = if (slots == null) null else slots.get(slot)
+    if (one == null) null else Helpers.toMapAny(Struct.clone(one))
+  }
+
+  // The slot's last kept partial, a convenience: the call that kept it also
+  // has it on its error.
+  private def keepToken(entity: Object, slot: String, token: JMap[String, Object]): Unit =
+    tokens.synchronized {
+      var slots = tokens.get(entity)
+      if (slots == null) {
+        slots = new LinkedHashMap[String, Object]()
+        tokens.put(entity, slots)
+      }
+      slots.put(slot, token)
+    }
+
+  // A call forgets the slot's token only when it is that call's own partial.
+  private def dropToken(entity: Object, slot: String, part: String): Unit =
+    tokens.synchronized {
+      val slots = tokens.get(entity)
+      if (slots != null && part != null && part == prop(slots.get(slot), "part")) slots.remove(slot)
+    }
+
+  private def prop(v: Object, key: String): Object = Helpers.toMapAny(v) match {
+    case null => null
+    case m => m.get(key)
+  }
+
   private def mine(transfer: JMap[String, Object]): Boolean =
     transfer != null && (transfer.get("tick") match {
       case t: Tick => t.owner eq this
@@ -256,6 +309,7 @@ class BinaryFeature extends BaseFeature("binary", "0.1.0", true) with BinaryTran
         case null =>
         case range => set("range", BinaryFeature.rangeHeader(range))
       }
+      transfer.get("ifRange") match { case s: String => set("if-range", s); case _ => }
       if (java.lang.Boolean.FALSE != options.get("identity")) set("accept-encoding", "identity")
     }
     else transfer.get("reprDigest") match {
@@ -315,14 +369,45 @@ class BinaryFeature extends BaseFeature("binary", "0.1.0", true) with BinaryTran
   def save(call: BinaryCall, path: Object, opts: JMap[String, Object], ctrl: JMap[String, Object]): Object = {
     val plugin = pluginOf[BinaryFsPlugin](call, "fs", "save()")
     allowed(call)
+    val token = resumeFrom(call, opts)
     val file = plugin.target(call.entctx, path, opts)
-    read(call, opts, ctrl, (ctx, _) => plugin.sink(ctx, file, opts), "sink")
+    val kept = if (token == null) null else plugin.resumePart(call.entctx, file, token)
+    try {
+      var asked = opts
+      var resuming: JMap[String, Object] = null
+      if (token != null) {
+        val offset = BinaryFeature.num(token.get("offset"))
+        asked = new LinkedHashMap[String, Object](opts)
+        val range = new LinkedHashMap[String, Object]()
+        range.put("start", java.lang.Long.valueOf(offset))
+        range.put("length", java.lang.Long.valueOf(BinaryFeature.num(token.get("size")) - offset))
+        asked.put("range", range)
+        asked.put("acceptWhole", java.lang.Boolean.TRUE)
+        resuming = new LinkedHashMap[String, Object]()
+        resuming.put("ifRange", token.get("etag"))
+        resuming.put("resumeFrom", token)
+      }
+      read(call, asked, ctrl, (ctx, _) => plugin.sink(ctx, file, opts, kept), "sink", resuming = resuming)
+    }
+    finally if (kept != null) try kept.close() catch { case _: Exception => }
     call.entity
+  }
+
+  // A save asked to continue a kept partial: its token checked against this
+  // call, before any file is touched or request made.
+  private def resumeFrom(call: BinaryCall, opts: JMap[String, Object]): JMap[String, Object] = {
+    if (opts == null || opts.get("resume") == null) return null
+    val plugin = pluginOf[BinaryResumePlugin](call, "resume", "save() with a resume token")
+    plugin.check(call.entctx, opts.get("resume"), call.entity.getName(), call.entity.matchArgs(), call.slot)
   }
 
   def saveInto(call: BinaryCall, dir: Object, opts: JMap[String, Object], ctrl: JMap[String, Object]): Object = {
     val plugin = pluginOf[BinaryFsPlugin](call, "fs", "saveInto()")
     allowed(call)
+    if (opts != null && opts.get("resume") != null) {
+      throw call.entctx.makeError("binary_resume_invalid", "saveInto() takes no resume token: " +
+        "resume with save() and the path the partial belongs to.")
+    }
     val into = plugin.directory(call.entctx, dir)
     read(call, opts, ctrl, (ctx, transfer) => {
       val chosen = Helpers.toMapAny(transfer.get("info")).get("name") match {
@@ -347,7 +432,7 @@ class BinaryFeature extends BaseFeature("binary", "0.1.0", true) with BinaryTran
             throw ctx.makeError("binary_exists", "The server named the file \"" + chosen + "\", and a file of " +
               "that name exists: a name the server gives never replaces a file.")
         }
-      plugin.sink(ctx, file, own)
+      plugin.sink(ctx, file, own, null)
     }, "sink")
     call.entity
   }
@@ -433,7 +518,7 @@ class BinaryFeature extends BaseFeature("binary", "0.1.0", true) with BinaryTran
 
   private def read(call: BinaryCall, opts: JMap[String, Object], ctrl: JMap[String, Object],
       sink: (Context, JMap[String, Object]) => BinarySink, mode: String,
-      streamed: Boolean = false): JMap[String, Object] = {
+      streamed: Boolean = false, resuming: JMap[String, Object] = null): JMap[String, Object] = {
     allowed(call)
     val range = if (opts == null) null else Helpers.toMapAny(opts.get("range"))
     if (opts != null && opts.get("range") != null && !BinaryFeature.validRange(range)) {
@@ -442,8 +527,11 @@ class BinaryFeature extends BaseFeature("binary", "0.1.0", true) with BinaryTran
     }
     val transfer = newTransfer(call, opts, ctrl)
     if (range != null) transfer.put("range", new LinkedHashMap[String, Object](range))
+    if (resuming != null) transfer.putAll(resuming)
     transfer.put("acceptWhole", java.lang.Boolean.valueOf(opts != null &&
       java.lang.Boolean.TRUE == opts.get("acceptWhole")))
+    transfer.put("keepPartial", java.lang.Boolean.valueOf(opts != null &&
+      java.lang.Boolean.TRUE == opts.get("keepPartial")))
     if (streamed) transfer.put("streamed", java.lang.Boolean.TRUE)
     val receive: (Context, Response) => Unit = (ctx, response) => this.receive(ctx, response, transfer, sink, mode)
     transfer.put("receive", receive)
@@ -482,15 +570,24 @@ class BinaryFeature extends BaseFeature("binary", "0.1.0", true) with BinaryTran
 
     val hasher = if (expect.algorithm == null) null
       else plugins.get("digest").asInstanceOf[BinaryDigestPlugin].hasher(expect.algorithm)
-    val chunks = new BinaryChunks(ctx, response, transfer, expect, hasher)
     if ("defer" == mode || sink == null) {
-      transfer.put("chunks", chunks)
+      transfer.put("chunks", new BinaryChunks(ctx, response, transfer, expect, hasher))
       return
     }
 
     val out =
       try sink(ctx, transfer)
-      catch { case err: Throwable => chunks.close(); throw err }
+      catch { case err: Throwable => BinaryFeature.cancel(response); throw err }
+
+    // A sink that can be kept is resumed through, where the plugin is.
+    (plugins.get("resume"), out) match {
+      case (resume: BinaryResumePlugin, part: BinaryPartSink) =>
+        resume.receive(resumeEnv(ctx, transfer), ctx, response, transfer, expect, part)
+        return
+      case _ =>
+    }
+
+    val chunks = new BinaryChunks(ctx, response, transfer, expect, hasher)
     try {
       var chunk = chunks.next()
       while (chunk != null) {
@@ -505,6 +602,23 @@ class BinaryFeature extends BaseFeature("binary", "0.1.0", true) with BinaryTran
         chunks.close()
         throw err
     }
+  }
+
+  // Built per call from the call's context, so a transfer record never holds
+  // the entity.
+  private def resumeEnv(ctx: Context, transfer: JMap[String, Object]): BinaryResumeEnv = {
+    val digests = plugins.get("digest") match { case d: BinaryDigestPlugin => d; case _ => null }
+    val entity: Object = ctx.entity
+    val slot = String.valueOf(transfer.get("slot"))
+    new BinaryResumeEnv(options, digests != null,
+      alg => if (digests == null) null else digests.hasher(alg),
+      (c, response, t) => expectOf(c, response, t, "sink"),
+      BinaryFeature.offeredDigest, BinaryFeature.bodyOf,
+      (c, in, buf) => BinaryFeature.readSome(c, in, buf, () => try in.close() catch { case _: Exception => }),
+      BinaryFeature.cancel,
+      if (ctx.entity == null) null else ctx.entity.getName(),
+      if (ctx.matchData == null) new LinkedHashMap[String, Object]() else Helpers.toMapAny(Struct.clone(ctx.matchData)),
+      token => keepToken(entity, slot, token), part => dropToken(entity, slot, part))
   }
 
   // The checks an answer must pass before a byte of it is taken, and what
@@ -549,6 +663,10 @@ class BinaryFeature extends BaseFeature("binary", "0.1.0", true) with BinaryTran
     if (206 == status) {
       val answered = Transfer.contentRange(header("content-range"))
       if (!Transfer.rangeAnswered(range, answered)) {
+        if (transfer.get("resumeFrom") != null) {
+          throw ctx.makeError("binary_resume_invalid", "The resume token does not fit this download: " +
+            "the server answered a range other than the rest of the file.")
+        }
         throw ctx.makeError("binary_truncated", if (range == null)
           "The server answered part of a file where the whole was asked for."
         else "The server answered a range other than the one asked for (" +
@@ -589,7 +707,9 @@ class BinaryFeature extends BaseFeature("binary", "0.1.0", true) with BinaryTran
         " digest is not a base64 value.")
     }
     val require = java.lang.Boolean.TRUE == options.get("requireDigest")
-    if (digest == null && require) {
+    // A resume's partial answer: the plugin asks for a digest of the whole file.
+    val resuming = 206 == status && transfer.get("resumeFrom") != null
+    if (digest == null && require && !resuming) {
       throw ctx.makeError("binary_digest_required", if (encoded) "The server answered a coded file, " +
         "whose digest cannot be verified, and this SDK requires one (option requireDigest)."
         else "The server offered no SHA-256 or SHA-512 digest, and this SDK requires one (option requireDigest).")
@@ -617,7 +737,7 @@ class BinaryFeature extends BaseFeature("binary", "0.1.0", true) with BinaryTran
     new BinaryExpect(length,
       if (memory) max else if (length < 0) maxBytes else -1L,
       if (memory) "maxBuffer" else "maxBytes",
-      if (verify) digest._1 else null, if (verify) digest._2 else null)
+      if (verify) digest._1 else null, if (verify) digest._2 else null, encoded)
   }
 
   private def uploadDigest(call: BinaryCall, source: Object, algorithm: Object): String = {
@@ -680,6 +800,39 @@ object BinaryFeature {
       transfer.put("attempt", java.lang.Integer.valueOf(1))
       transfer.put("count", java.lang.Long.valueOf(num(transfer.get("total"))))
     }
+
+  // One read of a body under the caller's signal: cancelled, the body is
+  // closed and the read fails at once.
+  def readSome(ctx: Context, input: InputStream, buf: Array[Byte], close: () => Unit): Int = {
+    val signal = if (ctx.ctrl == null) null else ctx.ctrl.signal
+    if (signal == null) return input.read(buf)
+    val task = Transfer.pool.submit(new java.util.concurrent.Callable[Integer] {
+      def call(): Integer = java.lang.Integer.valueOf(input.read(buf))
+    })
+    while (true) {
+      try return task.get(10, java.util.concurrent.TimeUnit.MILLISECONDS).intValue
+      catch {
+        case _: java.util.concurrent.TimeoutException =>
+          if (ctx.ctrl.cancelled) {
+            close()
+            task.cancel(true)
+            throw Control.abortedError(ctx)
+          }
+        case e: java.util.concurrent.ExecutionException => throw e.getCause
+      }
+    }
+    -1
+  }
+
+  def bodyOf(response: Response): InputStream = {
+    val raw = if (response == null) null else if (response.stream != null) response.stream else response.body
+    raw match {
+      case in: InputStream => in
+      case b: Array[Byte] => new java.io.ByteArrayInputStream(b)
+      case null => new java.io.ByteArrayInputStream(Array.emptyByteArray)
+      case other => new java.io.ByteArrayInputStream(String.valueOf(other).getBytes(StandardCharsets.UTF_8))
+    }
+  }
 
   // A body that is not read is let go.
   def cancel(response: Response): Unit = if (response != null) {

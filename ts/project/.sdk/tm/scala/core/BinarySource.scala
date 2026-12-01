@@ -198,6 +198,7 @@ trait BinaryTransfers {
   def saveInto(call: BinaryCall, dir: Object, opts: JMap[String, Object], ctrl: JMap[String, Object]): Object
   def put(call: BinaryCall, source: Object, opts: JMap[String, Object], ctrl: JMap[String, Object]): Object
   def info(entity: Object, slot: String): JMap[String, Object]
+  def token(entity: Object, slot: String): JMap[String, Object]
   def streamSource(ctx: Context, stream: Object, size: Long, name: String, mediaType: String): BinarySourceBase
   def pathSource(ctx: Context, path: Object, name: String, mediaType: String): BinarySourceBase
 }

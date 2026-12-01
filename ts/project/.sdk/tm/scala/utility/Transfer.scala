@@ -324,6 +324,100 @@ object Transfer {
     case body => (body, false)
   }
 
+  // Faults inside an answer's body, for a simulated network: the body fails
+  // after N bytes, waits T ms after N bytes, or has byte N flipped. Each kind
+  // applies to the next `times` answers (default 1) to a file transfer that
+  // have a 2xx status and a body of bytes or a stream; any other answer passes
+  // untouched and leaves the count as it was.
+  def bodyFaults(spec: Object, sleep: Int => Unit): (Context, Object, JMap[String, Object]) => Object = {
+    val faults = Helpers.toMapAny(spec)
+    val left = new LinkedHashMap[String, java.lang.Long]()
+    for (kind <- Seq("cut", "stall", "corrupt")) {
+      val fault = if (faults == null) null else Helpers.toMapAny(faults.get(kind))
+      left.put(kind, java.lang.Long.valueOf(if (fault == null) 0L else numericOption(fault.get("times"), 1L)))
+    }
+
+    (ctx, res, fetchdef) => res match {
+      case answer0: JMap[_, _] if faults != null && transferOf(ctx, fetchdef) != null =>
+        val answer = answer0.asInstanceOf[JMap[String, Object]]
+        val raw = if (answer.get("stream") != null) answer.get("stream") else answer.get("body")
+        val code = answer.get("status") match { case n: java.lang.Number => n.intValue; case _ => -1 }
+        val apply = new LinkedHashMap[String, JMap[String, Object]]()
+        if ((raw.isInstanceOf[InputStream] || raw.isInstanceOf[Array[Byte]]) && 200 <= code && code < 300) {
+          left.synchronized {
+            left.forEach { (kind, n) =>
+              if (0 < n) {
+                left.put(kind, java.lang.Long.valueOf(n - 1))
+                apply.put(kind, Helpers.toMapAny(faults.get(kind)))
+              }
+            }
+          }
+        }
+        if (apply.isEmpty) res
+        else {
+          val source = raw match {
+            case b: Array[Byte] => new java.io.ByteArrayInputStream(b)
+            case in: InputStream => in
+          }
+          val body = new FaultyBody(ctx, source, apply, sleep)
+          val out = new LinkedHashMap[String, Object](answer)
+          out.put("body", body)
+          if (answer.get("stream") != null) out.put("stream", body)
+          out
+        }
+      case _ => res
+    }
+  }
+
+  // A body read up to each mark and no further in one read, so a cut or a
+  // stall falls on its byte whatever the chunking.
+  private final class FaultyBody(ctx: Context, source: InputStream, apply: JMap[String, JMap[String, Object]],
+      sleep: Int => Unit) extends InputStream {
+    private def mark(kind: String, key: String): Long = apply.get(kind) match {
+      case null => -1L
+      case fault => numericOption(fault.get(key), 0L)
+    }
+    private val cut = mark("cut", "after")
+    private val stall = mark("stall", "after")
+    private val stallMs = mark("stall", "ms")
+    private val corrupt = mark("corrupt", "at")
+    private var stalled = false
+    private var at = 0L
+
+    private def cutError(): SdkError = {
+      val msg = "Simulated connection cut after " + cut + " bytes"
+      if (ctx == null) new SdkError("netsim_cut", msg, null) else ctx.makeError("netsim_cut", msg)
+    }
+
+    override def read(): Int = {
+      val one = new Array[Byte](1)
+      if (read(one, 0, 1) < 0) -1 else one(0) & 0xff
+    }
+
+    override def read(buf: Array[Byte], off: Int, len: Int): Int = {
+      if (0 == len) return 0
+      if (0 <= cut && cut <= at) throw cutError()
+      if (0 <= stall && !stalled && stall <= at) {
+        stalled = true
+        sleep(Math.min(Int.MaxValue.toLong, stallMs).toInt)
+      }
+      var limit = len.toLong
+      for (m <- Seq(cut, stall) if 0 <= m && at < m) limit = Math.min(limit, m - at)
+      val n = source.read(buf, off, limit.toInt)
+      if (n < 0) {
+        if (0 <= cut && cut <= at) throw cutError()
+        return -1
+      }
+      if (0 <= corrupt && at <= corrupt && corrupt < at + n) {
+        buf(off + (corrupt - at).toInt) = (buf(off + (corrupt - at).toInt) ^ 0xff).toByte
+      }
+      at += n
+      n
+    }
+
+    override def close(): Unit = source.close()
+  }
+
   def timeoutError(ctx: Context, kind: String, ms: Long): SdkError = {
     val err = ctx.makeError("timeout", "File transfer " + (if ("connect" == kind)
       "did not start within its connect timeout" else "moved no byte within its idle timeout") +

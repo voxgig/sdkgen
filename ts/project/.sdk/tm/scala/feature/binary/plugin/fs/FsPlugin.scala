@@ -6,10 +6,10 @@ import java.nio.channels.FileChannel
 import java.nio.file.{FileAlreadyExistsException, FileSystemException, Files, LinkOption, NoSuchFileException,
   Path, Paths, StandardCopyOption, StandardOpenOption}
 import java.nio.file.attribute.{BasicFileAttributes, PosixFilePermissions}
-import java.security.SecureRandom
-import java.util.{Map => JMap}
+import java.security.{MessageDigest, SecureRandom}
+import java.util.{Base64, Map => JMap}
 import SCALAPACKAGE.core._
-import SCALAPACKAGE.feature.{BinaryFsPlugin, BinarySink}
+import SCALAPACKAGE.feature.{BinaryFsPlugin, BinaryPartSink, BinarySink}
 import SCALAPACKAGE.utility.Transfer
 
 // A local file the caller named in their own code. The only reader of a
@@ -193,6 +193,99 @@ object FsPlugin extends BinaryFsPlugin {
   // file system's name limit beside the suffix, at a character.
   def partPrefix(file: Path): String = "." + Transfer.cutUtf8(file.getFileName.toString, 232) + "."
 
+  private val PartTail = "^[0-9a-f]{16}\\.part$".r
+
+  // A partial opened for a resume, shared with the sink that continues it.
+  final class Kept(val part: Path, val channel: FileChannel, val id: Object, val size: Long,
+      val hash: MessageDigest) extends AutoCloseable {
+    private var closed = false
+    def close(): Unit = synchronized {
+      if (!closed) {
+        closed = true
+        channel.close()
+      }
+    }
+  }
+
+  private def newSha256(): MessageDigest = MessageDigest.getInstance("SHA-256")
+
+  private def base64(hash: MessageDigest): String =
+    Base64.getEncoder.encodeToString(hash.clone().asInstanceOf[MessageDigest].digest())
+
+  // The name's link count, where the file system reports one (`unix:nlink`
+  // is absent on Windows, and there the count is not checked).
+  private def links(path: Path): Int =
+    try Files.getAttribute(path, "unix:nlink", LinkOption.NOFOLLOW_LINKS) match {
+      case n: java.lang.Number => n.intValue
+      case _ => 1
+    }
+    catch { case _: Exception => 1 }
+
+  private def refused(ctx: Context, why: String): SdkError =
+    ctx.makeError("binary_resume_invalid", "The resume token does not fit this download: " + why + ".")
+
+  // The partial a resume token names, opened before any request without
+  // following a link, then checked: this destination's own, a regular file
+  // with one name, holding exactly the bytes the token binds. The JVM gives
+  // no attributes of an open channel, so the name is read without following
+  // a link before and after the content is hashed through the channel, and
+  // must be the same file both times with the channel's size. It exposes no
+  // process uid either, so the owner is not compared.
+  def resumePart(ctx: Context, file0: String, token: JMap[String, Object]): AutoCloseable = {
+    val file = Paths.get(file0)
+    val prefix = partPrefix(file)
+    val name = token.get("part") match {
+      case n: String if n.startsWith(prefix) && PartTail.matches(n.substring(prefix.length)) => n
+      case _ => throw refused(ctx, "it names no partial file of this destination")
+    }
+    val part = file.resolveSibling(name)
+    val channel =
+      try FileChannel.open(part, java.util.Set.of[java.nio.file.OpenOption](StandardOpenOption.READ,
+        StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS))
+      catch { case e: Exception => throw refused(ctx, "its partial file cannot be opened (" + e.getClass.getSimpleName + ")") }
+    try {
+      val named = try lstat(part) catch { case _: Exception => null }
+      if (named == null || named.isSymbolicLink || !named.isRegularFile || 1 != links(part) ||
+          channel.size() != named.size()) {
+        throw refused(ctx, "its partial file is not a file of this download alone")
+      }
+      val offset = token.get("offset") match { case n: java.lang.Number => n.longValue; case _ => -1L }
+      if (channel.size() != offset) {
+        throw refused(ctx, "its partial file holds " + channel.size() + " bytes, not " + offset)
+      }
+      val hash = newSha256()
+      val buf = ByteBuffer.allocate(Chunk)
+      var at = 0L
+      var reading = true
+      while (reading && at < offset) {
+        buf.clear()
+        buf.limit(Math.min(Chunk.toLong, offset - at).toInt)
+        val n = channel.read(buf, at)
+        if (n <= 0) reading = false
+        else {
+          hash.update(buf.array(), 0, n)
+          at += n
+        }
+      }
+      if (base64(hash) != token.get("sha256")) {
+        throw refused(ctx, "its partial file does not hold the bytes it was kept with")
+      }
+      val again = try lstat(part) catch { case _: Exception => null }
+      if (again == null || !again.isRegularFile || again.fileKey() != named.fileKey()) {
+        throw refused(ctx, "its partial file is not a file of this download alone")
+      }
+      new Kept(part, channel, named.fileKey(), offset, hash)
+    }
+    catch {
+      case err: Throwable =>
+        try channel.close() catch { case _: Exception => }
+        err match {
+          case e: SdkError => throw e
+          case e => throw refused(ctx, "its partial file cannot be opened (" + e.getClass.getSimpleName + ")")
+        }
+    }
+  }
+
   private def partName(file: Path): Path = {
     val bytes = new Array[Byte](8)
     random.nextBytes(bytes)
@@ -200,26 +293,31 @@ object FsPlugin extends BinaryFsPlugin {
   }
 
   // A temporary file beside the destination, owner-only where the file system
-  // has modes and created afresh, moved into place whole or removed.
-  def sink(ctx: Context, file0: String, opts: JMap[String, Object]): BinarySink = {
+  // has modes and created afresh, or a kept partial already opened; moved into
+  // place whole, removed, or kept for a later resume. A running SHA-256 of
+  // what it holds binds a token.
+  def sink(ctx: Context, file0: String, opts: JMap[String, Object], handed: AutoCloseable): BinarySink = {
     val file = Paths.get(file0)
-    val part = partName(file)
-    try {
-      val posix = Files.getFileStore(file.getParent).supportsFileAttributeView("posix")
-      if (posix) Files.createFile(part, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
-      else Files.createFile(part)
-    }
-    catch { case e: Exception => throw failed(ctx, "binary_path_refused", "The partial file cannot be created", e) }
-    val (channel, id) =
+    val kept: Kept = handed match { case k: Kept => k; case _ => null }
+    val (partPath, channel, id) = if (kept != null) (kept.part, kept.channel, kept.id) else {
+      val made = partName(file)
       try {
-        val c = FileChannel.open(part, StandardOpenOption.WRITE)
-        (c, Files.readAttributes(part, classOf[BasicFileAttributes], LinkOption.NOFOLLOW_LINKS).fileKey())
+        val posix = Files.getFileStore(file.getParent).supportsFileAttributeView("posix")
+        if (posix) Files.createFile(made, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
+        else Files.createFile(made)
+      }
+      catch { case e: Exception => throw failed(ctx, "binary_path_refused", "The partial file cannot be created", e) }
+      try {
+        val c = FileChannel.open(made, StandardOpenOption.READ, StandardOpenOption.WRITE)
+        (made, c, Files.readAttributes(made, classOf[BasicFileAttributes], LinkOption.NOFOLLOW_LINKS).fileKey())
       }
       catch {
         case e: Exception =>
-          try Files.deleteIfExists(part) catch { case _: Exception => }
+          try Files.deleteIfExists(made) catch { case _: Exception => }
           throw failed(ctx, "binary_path_refused", "The partial file cannot be created", e)
       }
+    }
+    val closer: AutoCloseable = if (kept != null) kept else channel
     val overwrite = opts != null && java.lang.Boolean.TRUE == opts.get("overwrite")
 
     // Only the file this sink wrote is ever moved into place or removed.
@@ -228,7 +326,10 @@ object FsPlugin extends BinaryFsPlugin {
       now != null && now.isRegularFile && (id == null || now.fileKey() == null || id == now.fileKey())
     }
     def placing(e: Throwable) = failed(ctx, "binary_path_refused", "The download cannot be moved into place", e)
-    def replaced() = ctx.makeError("binary_path_refused", "The partial file was replaced while it was written.")
+    def replaced() = ctx.makeError(if (kept == null) "binary_path_refused" else "binary_resume_invalid",
+      "The partial file was replaced while it was written.")
+    def writing(e: Throwable) = failed(ctx, "binary_path_refused", "The download cannot be written", e)
+    def shut(): Unit = try closer.close() catch { case _: Exception => }
 
     // Where a hard link cannot be made, the check-then-move fallback.
     def move(): Unit = {
@@ -237,24 +338,24 @@ object FsPlugin extends BinaryFsPlugin {
         if (attrs != null && (attrs.isSymbolicLink || !attrs.isRegularFile)) {
           throw ctx.makeError("binary_path_refused", "The destination became a link or a directory.")
         }
-        try Files.move(part, file, StandardCopyOption.REPLACE_EXISTING)
+        try Files.move(partPath, file, StandardCopyOption.REPLACE_EXISTING)
         catch { case e: Exception => throw placing(e) }
         return
       }
-      try Files.createLink(file, part)
+      try Files.createLink(file, partPath)
       catch {
         case _: FileAlreadyExistsException => throw exists(ctx)
         case _: UnsupportedOperationException | _: FileSystemException =>
           if (lstat(file) != null) throw exists(ctx)
-          try Files.move(part, file)
+          try Files.move(partPath, file)
           catch { case e: Exception => throw placing(e) }
           return
       }
-      try Files.delete(part) catch { case _: Exception => }
+      try Files.delete(partPath) catch { case _: Exception => }
     }
 
     def place(): Unit = {
-      if (!ours(part)) throw replaced()
+      if (!ours(partPath)) throw replaced()
       move()
       if (!ours(file)) {
         try Files.deleteIfExists(file) catch { case _: Exception => }
@@ -262,26 +363,66 @@ object FsPlugin extends BinaryFsPlugin {
       }
     }
 
-    new BinarySink {
+    new BinaryPartSink {
+      private var hash: MessageDigest = if (kept != null) kept.hash else newSha256()
+      private var position: Long = if (kept != null) kept.size else 0L
+
+      def part: String = partPath.getFileName.toString
+      def size: Long = position
+
       def write(chunk: Array[Byte]): Unit = {
         val buf = ByteBuffer.wrap(chunk)
-        try while (buf.hasRemaining) channel.write(buf)
-        catch { case e: java.io.IOException => throw failed(ctx, "binary_path_refused", "The download cannot be written", e) }
+        try while (buf.hasRemaining) position += channel.write(buf, position)
+        catch { case e: java.io.IOException => throw writing(e) }
+        hash.update(chunk)
       }
+
+      def truncate(): Unit = {
+        try channel.truncate(0)
+        catch { case e: java.io.IOException => throw writing(e) }
+        position = 0L
+        hash = newSha256()
+      }
+
+      def sha256(): String = base64(hash)
+
+      // The partial's bytes so far, for a digest carried over from a token.
+      def read(): InputStream = {
+        val end = position
+        new InputStream {
+          private var at = 0L
+          override def read(): Int = {
+            val one = new Array[Byte](1)
+            if (read(one, 0, 1) < 0) -1 else one(0) & 0xff
+          }
+          override def read(buf: Array[Byte], off: Int, len: Int): Int = {
+            if (end <= at) return -1
+            val n = channel.read(ByteBuffer.wrap(buf, off, Math.min(len.toLong, end - at).toInt), at)
+            if (n <= 0) -1 else { at += n; n }
+          }
+        }
+      }
+
+      def keep(): Unit = {
+        try channel.force(true) catch { case _: Exception => }
+        shut()
+      }
+
       def commit(): Unit = {
         try {
           try {
             channel.force(true)
-            channel.close()
+            closer.close()
           }
-          catch { case e: java.io.IOException => throw failed(ctx, "binary_path_refused", "The download cannot be written", e) }
+          catch { case e: Exception => throw writing(e) }
           place()
         }
         catch { case err: Throwable => abort(); throw err }
       }
+
       def abort(): Unit = {
-        try channel.close() catch { case _: Exception => }
-        if (ours(part)) try Files.deleteIfExists(part) catch { case _: Exception => }
+        shut()
+        if (ours(partPath)) try Files.deleteIfExists(partPath) catch { case _: Exception => }
       }
     }
   }

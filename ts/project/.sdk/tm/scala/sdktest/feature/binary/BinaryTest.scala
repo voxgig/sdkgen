@@ -46,6 +46,17 @@ object SdkBinaryTestMain {
 
   private def has(plugin: String): Boolean = PLUGINS.contains(plugin)
 
+  // A feature this SDK was generated with: on when asked for.
+  private def featured(feature: String): Boolean =
+    try {
+      val sdk = new ProjectNameSDK(om("base" -> "http://api.test", "feature" -> om(feature -> om("active" -> B(true)))))
+      sdk.features.toArray.exists {
+        case f: SCALAPACKAGE.core.Feature => feature == f.getName()
+        case _ => false
+      }
+    }
+    catch { case _: RuntimeException => false }
+
   // A loopback origin that serves a generated file per URL and keeps each request.
   final class Net {
     private val server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0)
@@ -1764,6 +1775,75 @@ object SdkBinaryTestMain {
         finally server.close()
       }
 
+      // A raw listener that closes the first answer early and honours a
+      // range after it. Each connection is served on the accepting thread,
+      // one at a time, so no case's plan can reach another's request.
+      val WHOLE = Array.tabulate[Byte](300000)(i => ((i * 13 + 5) & 255).toByte)
+      val CUT = 100000
+      def earlyListener(asked: java.util.List[String]): java.net.ServerSocket = {
+        val server = new java.net.ServerSocket(0, 50, java.net.InetAddress.getLoopbackAddress)
+        val t = new Thread(() => {
+          try while (!server.isClosed) {
+            val sock = server.accept()
+            try {
+              val in = sock.getInputStream
+              val head = new StringBuilder
+              while (!head.endsWith("\r\n\r\n")) { val c = in.read(); if (c < 0) throw new java.io.EOFException(); head.append(c.toChar) }
+              val range = "(?im)^range:\\s*bytes=(\\d+)-".r.findFirstMatchIn(head.toString).map(_.group(1)).getOrElse("")
+              asked.add(range)
+              val start = if (range.isEmpty) 0 else range.toInt
+              val o = sock.getOutputStream
+              val status = if (range.isEmpty) "200 OK" else "206 Partial Content"
+              o.write(("HTTP/1.1 " + status + "\r\ncontent-type: " + media + "\r\ncontent-length: " + (WHOLE.length - start) +
+                "\r\netag: \"e1\"\r\naccept-ranges: bytes\r\n" +
+                (if (range.isEmpty) "" else "content-range: bytes " + start + "-" + (WHOLE.length - 1) + "/" + WHOLE.length + "\r\n") +
+                "connection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII))
+              o.write(WHOLE, start, if (range.isEmpty) CUT else WHOLE.length - start)
+              o.flush()
+            }
+            catch { case _: Exception => }
+            finally sock.close()
+          }
+          catch { case _: Exception => }
+        })
+        t.setDaemon(true)
+        t.start()
+        server
+      }
+
+      if (has("fs") && has("resume")) add("H23: a body closed early is asked again from where it stopped, and completes") { s =>
+        val asked = java.util.Collections.synchronizedList(new ArrayList[String]())
+        val server = earlyListener(asked)
+        try {
+          val file = scratch().resolve("resumed.bin")
+          val (_, h) = handle(client("http://127.0.0.1:" + server.getLocalPort), r)
+          call(h, "save", file.toString, null, null)
+          same("requests", I(2), I(asked.size))
+          same("first", "", asked.get(0))
+          check(0 < asked.get(1).toInt && asked.get(1).toInt <= CUT, String.valueOf(asked))
+          same("file", sha("sha-256", WHOLE), sha("sha-256", Files.readAllBytes(file)))
+        }
+        finally server.close()
+      }
+
+      if (featured("netsim")) add("H38: a simulated body fault touches a transfer and nothing else") { s =>
+        val file = Array.tabulate[Byte](1000)(i => i.toByte)
+        s.answer = (_, url, _) => if (url.endsWith("/json")) {
+          val json: Supplier[Object] = () => SCALAPACKAGE.utility.Json.parse("{\"name\":\"whole\"}")
+          om("status" -> I(200), "statusText" -> "OK", "headers" -> om("content-type" -> "application/json"),
+            "json" -> json, "body" -> "{\"name\":\"whole\"}")
+        } else s.reply(media, Seq(file))
+        val sdk = new ProjectNameSDK(om("base" -> "http://api.test", "system" -> om("fetch" -> s.fetch),
+          "feature" -> om("binary" -> om("active" -> B(true)), "netsim" -> om("active" -> B(true),
+            "body" -> om("cut" -> om("after" -> I(10)), "corrupt" -> om("at" -> I(2)))))))
+        val res = sdk.direct(om("path" -> "json"))
+        same("ok", B(true), res.get("ok"))
+        same("data", "whole", prop(res.get("data"), "name"))
+        val (_, h) = handle(sdk, r)
+        same("cut", "binary_truncated", code(bytes(h)))
+        same("whole", file, bytes(h))
+      }
+
       add("H28: a suffix range is answered whole, or refused") { s =>
         val ask = om("range" -> om("last" -> I(100)))
         def answer(cr: String, n: Int): Unit =
@@ -1875,6 +1955,561 @@ object SdkBinaryTestMain {
     out.toSeq
   }
 
+  // The resume block's listener: one file of SIZE bytes per version, its
+  // strong (or weak) validator and digest, ranges honoured unless If-Range
+  // names another version. Everything a case planned for a request is taken
+  // when the request arrives, under one lock, before a byte is answered.
+  final class ResumeNet(media: String) {
+    var cuts: List[Int] = Nil
+    var version = 1
+    var weak = false
+    var norange = false
+    var lie = false
+    var retagAfter = -1
+    val gets = new ArrayList[Map[String, String]]()
+
+    private val server = new java.net.ServerSocket(0, 50, java.net.InetAddress.getLoopbackAddress)
+    val base: String = "http://127.0.0.1:" + server.getLocalPort
+
+    def reset(): Unit = synchronized {
+      cuts = Nil; version = 1; weak = false; norange = false; lie = false; retagAfter = -1
+      gets.clear()
+    }
+
+    def asked(): Int = synchronized(gets.size())
+
+    def got(i: Int): Map[String, String] = synchronized(gets.get(i))
+
+    def tag(v: Int, w: Boolean): String = (if (w) "W/" else "") + "\"r" + v + "\""
+
+    private val accepting = new Thread(() => {
+      try while (!server.isClosed) {
+        val sock = server.accept()
+        val one = new Thread(() => serve(sock))
+        one.setDaemon(true)
+        one.start()
+      }
+      catch { case _: Exception => }
+    })
+    accepting.setDaemon(true)
+    accepting.start()
+
+    private def serve(sock: java.net.Socket): Unit = {
+      try {
+        val in = sock.getInputStream
+        val head = new StringBuilder
+        while (!head.endsWith("\r\n\r\n")) {
+          val c = in.read()
+          if (c < 0) throw new java.io.EOFException()
+          head.append(c.toChar)
+        }
+        val headers = head.toString.split("\r\n").toSeq.drop(1).flatMap { line =>
+          val colon = line.indexOf(':')
+          if (0 < colon) Some(line.substring(0, colon).trim.toLowerCase -> line.substring(colon + 1).trim) else None
+        }.toMap
+        val (v, w, nr, li, cut) = synchronized {
+          gets.add(headers)
+          if (0 <= retagAfter && retagAfter < gets.size()) version = 2
+          val c = cuts.headOption
+          cuts = cuts.drop(1)
+          (version, weak, norange, lie, c)
+        }
+        val body = resumeVersion(v)
+        val lines = scala.collection.mutable.ArrayBuffer("content-type: " + media, "etag: " + tag(v, w),
+          "accept-ranges: bytes", "repr-digest: " + sha("sha-256", body))
+        val range = "^bytes=(\\d+)-(\\d*)$".r.findFirstMatchIn(headers.getOrElse("range", ""))
+        val honour = range.isDefined && !nr && headers.get("if-range").forall(_ == tag(v, w))
+        var status = "200 OK"
+        var part = body
+        if (honour || (li && range.isDefined)) {
+          val start = range.get.group(1).toInt
+          val end = if (range.get.group(2).isEmpty) SIZE - 1 else range.get.group(2).toInt
+          part = java.util.Arrays.copyOfRange(body, start, end + 1)
+          status = "206 Partial Content"
+          lines += "content-range: bytes " + start + "-" + end + "/" + SIZE
+        }
+        lines += "content-length: " + part.length
+        lines += "connection: close"
+        val o = sock.getOutputStream
+        o.write(("HTTP/1.1 " + status + "\r\n" + lines.mkString("\r\n") + "\r\n\r\n").getBytes(Latin1))
+        o.write(part, 0, cut.map(n => Math.min(n, part.length)).getOrElse(part.length))
+        o.flush()
+        if (cut.isDefined) Thread.sleep(20)
+      }
+      catch { case _: Exception => }
+      finally try sock.close() catch { case _: Exception => }
+    }
+
+    def stop(): Unit = server.close()
+  }
+
+  private def resumeVersion(v: Int): Array[Byte] = Array.tabulate[Byte](SIZE)(i => ((i * 7 + v * 31) & 255).toByte)
+
+  private def partials(dir: Path): Seq[String] = listing(dir).filter(_.endsWith(".part"))
+
+  private def seen(list: java.util.List[JMap[String, Object]]): JMap[String, Object] =
+    om("progress" -> ((p: JMap[String, Object]) => { list.add(p); () }))
+
+  private def token(h: Object): JMap[String, Object] = Helpers.toMapAny(call(h, "token"))
+
+  private def save(h: Object, path: Path, opts: JMap[String, Object] = null, ctrl: JMap[String, Object] = null): Object =
+    call(h, "save", path.toString, opts, ctrl)
+
+  private def resumeCases(r: Option[Slot], net: ResumeNet): Seq[(String, Script => Unit)] = {
+    val out = scala.collection.mutable.ArrayBuffer[(String, Script => Unit)]()
+    def add(name: String)(run: Script => Unit): Unit = out += ((name, run))
+    if (r.isEmpty || !has("fs")) return Nil
+    val read = r.get
+    val base = net.base
+
+    if (!has("resume")) {
+      add("without the resume plugin a cut save fails once, and a token is refused") { _ =>
+        net.cuts = List(1000)
+        val (_, h) = handle(client(base), read)
+        val dir = scratch()
+        refused(save(h, dir.resolve("r.bin"), om("keepPartial" -> B(true))))
+        same("requests", I(1), I(net.asked()))
+        same("empty", Seq(), listing(dir))
+        val e = refused(save(h, dir.resolve("r.bin"), om("resume" -> om("binary$" -> "resume"))))
+        same("code", "binary_feature_inactive", e.code)
+        check(contains(e.getMessage, "resume plugin"), e.getMessage)
+      }
+      return out.toSeq
+    }
+
+    add("a cut body is asked again from where it stopped, If-Range on its validator") { _ =>
+      net.cuts = List(1000)
+      val (_, h) = handle(client(base), read)
+      val file = scratch().resolve("r.bin")
+      val progress = java.util.Collections.synchronizedList(new ArrayList[JMap[String, Object]]())
+      save(h, file, null, seen(progress))
+      same("file", resumeVersion(1), Files.readAllBytes(file))
+      same("requests", I(2), I(net.asked()))
+      same("range", "bytes=1000-" + (SIZE - 1), net.got(1).getOrElse("range", null))
+      same("if-range", "\"r1\"", net.got(1).getOrElse("if-range", null))
+      val last = progress.get(progress.size() - 1)
+      same("count", I(SIZE), last.get("count"))
+      same("attempt", I(2), last.get("attempt"))
+      same("restarted", B(false), last.get("restarted"))
+      same("partials", Seq(), partials(file.getParent))
+    }
+
+    add("three cuts at different offsets still make one whole file") { _ =>
+      net.cuts = List(500, 20000, 9000)
+      val (_, h) = handle(client(base), read)
+      val file = scratch().resolve("r.bin")
+      save(h, file)
+      same("file", resumeVersion(1), Files.readAllBytes(file))
+      same("requests", I(4), I(net.asked()))
+      same("ranges", Seq("bytes=500-69999", "bytes=20500-69999", "bytes=29500-69999"),
+        (1 to 3).map(i => net.got(i).getOrElse("range", null)))
+    }
+
+    add("a server that ignores the range restarts the file from zero, and says so") { _ =>
+      net.cuts = List(4000)
+      net.norange = true
+      val (_, h) = handle(client(base), read)
+      val file = scratch().resolve("r.bin")
+      val progress = java.util.Collections.synchronizedList(new ArrayList[JMap[String, Object]]())
+      save(h, file, null, seen(progress))
+      same("file", resumeVersion(1), Files.readAllBytes(file))
+      same("restarted", B(true), progress.get(progress.size() - 1).get("restarted"))
+    }
+
+    add("a file that changes between attempts is never joined: it restarts whole") { _ =>
+      net.cuts = List(30000)
+      net.retagAfter = 1
+      val (_, h) = handle(client(base), read)
+      val file = scratch().resolve("r.bin")
+      save(h, file)
+      same("file", resumeVersion(2), Files.readAllBytes(file))
+      same("if-range", "\"r1\"", net.got(1).getOrElse("if-range", null))
+    }
+
+    add("with restart: false a changed file fails binary_changed, and leaves nothing") { _ =>
+      net.cuts = List(30000)
+      net.retagAfter = 1
+      val (_, h) = handle(client(base, om("restart" -> B(false))), read)
+      val dir = scratch()
+      same("code", "binary_changed", code(save(h, dir.resolve("r.bin"))))
+      same("empty", Seq(), listing(dir))
+    }
+
+    add("a server that answers a resume with another version is refused") { _ =>
+      net.cuts = List(30000)
+      net.retagAfter = 1
+      net.lie = true
+      val (_, h) = handle(client(base), read)
+      val dir = scratch()
+      same("code", "binary_truncated", code(save(h, dir.resolve("r.bin"))))
+      same("empty", Seq(), listing(dir))
+    }
+
+    add("a weak validator means no resume: one request, and the failure is final") { _ =>
+      net.cuts = List(1000)
+      net.weak = true
+      val (_, h) = handle(client(base), read)
+      val dir = scratch()
+      refused(save(h, dir.resolve("r.bin"), om("keepPartial" -> B(true))))
+      same("requests", I(1), I(net.asked()))
+      same("empty", Seq(), listing(dir))
+      same("token", null, token(h))
+    }
+
+    add("the attempts option bounds the loop") { _ =>
+      net.cuts = List(100, 100, 100, 100)
+      val (_, h) = handle(client(base, om("attempts" -> I(3))), read)
+      val dir = scratch()
+      refused(save(h, dir.resolve("r.bin")))
+      same("requests", I(3), I(net.asked()))
+      same("empty", Seq(), listing(dir))
+    }
+
+    if (has("digest")) add("the digest is verified over the whole resumed file") { _ =>
+      net.cuts = List(33333)
+      val (_, h) = handle(client(base), read)
+      save(h, scratch().resolve("r.bin"))
+      same("digest", om("algorithm" -> "sha-256", "verified" -> B(true)), info(h).get("digest"))
+    }
+
+    add("a kept partial resumes in another client from its token") { _ =>
+      net.cuts = List(5000)
+      val dir = scratch()
+      val file = dir.resolve("r.bin")
+      val (_, first) = handle(client(base, om("attempts" -> I(1))), read)
+      refused(save(first, file, om("keepPartial" -> B(true))))
+      val t = token(first)
+      same("offset", I(5000), t.get("offset"))
+      same("size", I(SIZE), t.get("size"))
+      same("etag", "\"r1\"", t.get("etag"))
+      check(!String.valueOf(t).contains(dir.toString), "the token names a path")
+      same("one partial", I(1), I(partials(dir).size))
+
+      val (_, other) = handle(client(base), read)
+      for (bad <- Seq("slot" -> "other", "offset" -> I(4000), "etag" -> "W/\"r1\"", "part" -> "../x.part")) {
+        same("code for " + bad._1, "binary_resume_invalid",
+          code(save(other, file, om("resume" -> merge(t, om(bad))))))
+      }
+      same("requests", I(1), I(net.asked()))
+      save(other, file, om("resume" -> t))
+      same("file", resumeVersion(1), Files.readAllBytes(file))
+      same("range", "bytes=5000-69999", net.got(1).getOrElse("range", null))
+      same("if-range", "\"r1\"", net.got(1).getOrElse("if-range", null))
+      same("partials", Seq(), partials(dir))
+    }
+
+    if (has("stream")) add("stream() is not resumed: a cut stream fails once") { _ =>
+      net.cuts = List(1000)
+      val (_, h) = handle(client(base), read)
+      val in = call(h, "stream", null, null).asInstanceOf[InputStream]
+      refused(readAll(in))
+      same("requests", I(1), I(net.asked()))
+    }
+
+    // The same loop against the store and its simulated faults: no socket.
+    val seed = resumeVersion(3)
+    def offline(netopts: JMap[String, Object], opts: JMap[String, Object] = om()): ProjectNameSDK =
+      ProjectNameSDK.testSDK(om(
+        "entity" -> om(read.entity -> om("p1" -> params(read.point))),
+        "binary" -> om(read.entity -> om("p1" -> om((if ("" == read.slot) "$body" else read.slot) ->
+          om("data" -> seed.clone(), "type" -> mediaOf(read))))),
+        "net" -> netopts), om("feature" -> om("binary" -> merge(om("active" -> B(true)), opts))))
+
+    add("offline: a cut in the store's answer is resumed to the whole file") { _ =>
+      val (_, h) = handle(offline(om("body" -> om("cut" -> om("after" -> I(12345), "times" -> I(2))))), read)
+      val file = scratch().resolve("r.bin")
+      save(h, file)
+      same("file", seed, Files.readAllBytes(file))
+      if (has("digest")) same("verified", B(true), prop(info(h).get("digest"), "verified"))
+    }
+
+    if (has("digest")) add("offline: a corrupt byte fails the digest, and nothing is kept") { _ =>
+      val (_, h) = handle(offline(om("body" -> om("corrupt" -> om("at" -> I(777))))), read)
+      val dir = scratch()
+      same("code", "binary_digest_mismatch", code(save(h, dir.resolve("r.bin"), om("keepPartial" -> B(true)))))
+      same("empty", Seq(), listing(dir))
+    }
+
+    add("offline: a stall shorter than the idle limit is waited through") { _ =>
+      val slept = java.util.Collections.synchronizedList(new ArrayList[Integer]())
+      val sleep: java.util.function.IntConsumer = ms => slept.add(Integer.valueOf(ms))
+      val (_, h) = handle(offline(om("sleep" -> sleep, "body" -> om("stall" -> om("after" -> I(100), "ms" -> I(5))))), read)
+      val file = scratch().resolve("r.bin")
+      save(h, file)
+      same("file", seed, Files.readAllBytes(file))
+      same("slept", "[5]", String.valueOf(slept))
+    }
+
+    out.toSeq
+  }
+
+  // The read side's resume rules, each answered by a scripted transport: a
+  // token's continuation, a continuation inside one save, the kept partial
+  // and the failed call's token.
+  private def resumeHardening(r: Option[Slot]): Seq[(String, Script => Unit)] = {
+    val out = scala.collection.mutable.ArrayBuffer[(String, Script => Unit)]()
+    def add(name: String)(run: Script => Unit): Unit = out += ((name, run))
+    if (r.isEmpty || !has("fs") || !has("resume")) return Nil
+    val read = r.get
+    val media = mediaOf(read)
+    val RSIZE = 20000
+    val FULL = Array.tabulate[Byte](RSIZE)(i => ((i * 11 + 17) & 255).toByte)
+
+    def answer(s: Script, status: Int, headers: Seq[(String, String)], body: Array[Byte], broken: String = null) =
+      s.reply(null, Seq(body), status = status, headers = headers, broken = broken)
+    def typed(extra: (String, String)*): Seq[(String, String)] = Seq("content-type" -> media) ++ extra
+    def cut(s: Script, at: Int, extra: (String, String)*) =
+      answer(s, 200, typed((Seq("etag" -> "\"k1\"", "content-length" -> String.valueOf(RSIZE)) ++ extra)*),
+        FULL.take(at), "cut")
+    // A 206 for the rest of the file from `first`, each header overridable,
+    // or left out when given as null.
+    def rest(s: Script, first: Int, over: Seq[(String, String)] = Nil, body: Array[Byte] = null) = {
+      val headers = new LinkedHashMap[String, String]()
+      typed("etag" -> "\"k1\"", "content-range" -> ("bytes " + first + "-" + (RSIZE - 1) + "/" + RSIZE),
+        "content-length" -> String.valueOf(RSIZE - first)).foreach { case (k, v) => headers.put(k, v) }
+      over.foreach { case (k, v) => if (v == null) headers.remove(k) else headers.put(k, v) }
+      val hs = scala.collection.mutable.ArrayBuffer[(String, String)]()
+      headers.forEach((k, v) => hs += (k -> v))
+      answer(s, 206, hs.toSeq, if (body == null) FULL.drop(first) else body)
+    }
+    def scripted(reply: (Script, Int, JMap[String, Object]) => Object): Script = {
+      val s = new Script()
+      s.answer = (n, _, d) => reply(s, n, d)
+      s
+    }
+    def via(s: Script, opts: JMap[String, Object] = om()): Object = handle(sclient(s, opts), read)._2
+    final case class Kept(dir: Path, file: Path, err: SdkError, token: JMap[String, Object], part: Path, h: Object) {
+      def bytes(): Array[Byte] = Files.readAllBytes(part)
+    }
+    // A save broken at `at` bytes that kept its partial.
+    def kept(at: Int = 5000): Kept = {
+      val dir = scratch()
+      val file = dir.resolve("k.bin")
+      val h = via(scripted((s, _, _) => cut(s, at)), om("attempts" -> I(1)))
+      val err = refused(save(h, file, om("keepPartial" -> B(true))))
+      val t = token(h)
+      Kept(dir, file, err, t, dir.resolve(String.valueOf(prop(t, "part"))), h)
+    }
+    def resumed(k: Kept, s: Script, opts: JMap[String, Object] = om(), t: JMap[String, Object] = null): (Object, SdkError) = {
+      val h = via(s, opts)
+      try { save(h, k.file, om("resume" -> (if (t == null) k.token else t))); (h, null) }
+      catch { case e: Throwable => unwrapped(e) match { case se: SdkError => (h, se); case o => throw o } }
+    }
+
+    add("H24: a token resume takes a 206 only as its continuation; the partial is left as it was") { _ =>
+      val k = kept()
+      same("first", "binary_truncated", k.err.code)
+      val before = k.bytes()
+      for ((name, over) <- Seq("no etag" -> Seq("etag" -> null), "a weak etag" -> Seq("etag" -> "W/\"k1\""),
+          "another etag" -> Seq("etag" -> "\"k2\""), "another total" -> Seq("content-range" -> "bytes 5000-19999/30000"),
+          "no total" -> Seq("content-range" -> "bytes 5000-19999/*"))) {
+        val (_, e) = resumed(k, scripted((s, _, _) => rest(s, 5000, over)))
+        same(name, "binary_resume_invalid", if (e == null) null else e.code)
+        same(name + ": partial", before, k.bytes())
+        check(!Files.exists(k.file), name + ": destination written")
+      }
+      val (_, e4) = resumed(k, scripted((s, _, _) => rest(s, 4000)))
+      same("another first byte", "binary_resume_invalid", if (e4 == null) null else e4.code)
+      same("partial", before, k.bytes())
+      val (_, changed) = resumed(k, scripted((s, _, _) => answer(s, 200, typed("etag" -> "\"k2\"",
+        "content-length" -> String.valueOf(RSIZE)), FULL)), om("restart" -> B(false)))
+      same("changed", "binary_changed", if (changed == null) null else changed.code)
+      same("partial", before, k.bytes())
+      val none = scripted((s, _, _) => rest(s, 5000))
+      val elsewhere = merge(k.token, om("match" -> merge(Helpers.toMapAny(k.token.get("match")), om("other" -> "p2"))))
+      val (_, e5) = resumed(k, none, om(), elsewhere)
+      same("another record", "binary_resume_invalid", if (e5 == null) null else e5.code)
+      same("no request", I(0), I(none.calls.get))
+      val (h, e6) = resumed(k, scripted((s, _, _) => rest(s, 5000, Seq("content-digest" -> sha("sha-256", FULL.drop(5000))))))
+      same("saved", null, e6)
+      same("file", FULL, Files.readAllBytes(k.file))
+      check(B(true) != prop(info(h).get("digest"), "verified"), "a digest of the part verified the file")
+      same("partials", Seq(), partials(k.dir))
+    }
+
+    add("H24: a continuation that sends more than it declared, or starts elsewhere, is final") { _ =>
+      val k = kept()
+      val more = scripted((s, _, _) => rest(s, 5000, Nil, FULL.drop(5000) ++ new Array[Byte](100)))
+      val (_, e) = resumed(k, more)
+      same("more", "binary_truncated", if (e == null) null else e.code)
+      same("one request", I(1), I(more.calls.get))
+      check(!Files.exists(k.file), "destination written")
+      val dir = scratch()
+      val s2 = scripted((s, n, _) => if (1 == n) cut(s, 5000) else rest(s, 6000))
+      same("elsewhere", "binary_truncated", code(save(via(s2), dir.resolve("g.bin"))))
+      same("two requests", I(2), I(s2.calls.get))
+      same("empty", Seq(), listing(dir))
+    }
+
+    add("H40: a continuation is checked as the first answer is: its media type and its coding") { _ =>
+      for ((name, over) <- Seq("another media type" -> Seq("content-type" -> "text/html"),
+          "a coded answer" -> Seq("content-encoding" -> "gzip"))) {
+        val dir = scratch()
+        val file = dir.resolve("g.bin")
+        val s1 = scripted((s, n, _) => if (1 == n) cut(s, 5000) else rest(s, 5000, over))
+        val err = refused(save(via(s1), file, om("keepPartial" -> B(true))))
+        same(name, "binary_type_unexpected", err.code)
+        same(name + ": requests", I(2), I(s1.calls.get))
+        check(!Files.exists(file), name + ": destination written")
+        same(name + ": the continuation was written", FULL.take(5000),
+          Files.readAllBytes(dir.resolve(String.valueOf(prop(err.resume, "part")))))
+
+        val bare = scratch()
+        val s2 = scripted((s, n, _) => if (1 == n) cut(s, 5000) else rest(s, 5000, over))
+        same(name + ": bare", "binary_type_unexpected", code(save(via(s2), bare.resolve("g.bin"))))
+        same(name + ": empty", Seq(), listing(bare))
+
+        val k = kept()
+        val before = k.bytes()
+        val (_, e) = resumed(k, scripted((s, _, _) => rest(s, 5000, over)))
+        same(name + ": token", "binary_type_unexpected", if (e == null) null else e.code)
+        same(name + ": partial", before, k.bytes())
+        check(!Files.exists(k.file), name + ": destination written from a token")
+      }
+    }
+
+    if (has("digest")) add("H41: a digest on a resumed download is verified, or it does not count") { _ =>
+      def part(alg: String) = sha(alg, FULL.drop(5000))
+      val wrong = sha("sha-256", B8("another file"))
+      def one(over: Seq[(String, String)], opts: JMap[String, Object] = om()) = {
+        val k = kept()
+        val before = k.bytes()
+        val (h, e) = resumed(k, scripted((s, _, _) => rest(s, 5000, over)), opts)
+        (k, h, e, before)
+      }
+      one(Seq("content-digest" -> wrong)) match { case (k1, _, e1, _) =>
+        same("a wrong digest of the part", "binary_digest_mismatch", if (e1 == null) null else e1.code)
+        check(!Files.exists(k1.file), "destination written")
+      }
+
+      one(Seq("content-digest" -> part("sha-256")), om("requireDigest" -> B(true))) match { case (k2, _, e2, b2) =>
+        same("a digest of the part stood for the file", "binary_digest_required", if (e2 == null) null else e2.code)
+        check(!Files.exists(k2.file), "destination written")
+        same("partial", b2, k2.bytes())
+      }
+      one(Seq("content-digest" -> part("sha-256"))) match { case (_, h3, e3, _) =>
+        same("saved", null, e3)
+        check(B(true) != prop(info(h3).get("digest"), "verified"), "a digest of the part verified the file")
+      }
+      for (alg <- Seq("sha-256", "sha-512")) one(Seq("repr-digest" -> sha(alg, FULL)), om("requireDigest" -> B(true))) match {
+        case (k4, h4, e4, _) =>
+          same(alg, null, e4)
+          same(alg + " file", FULL, Files.readAllBytes(k4.file))
+          same(alg + " info", om("algorithm" -> alg, "verified" -> B(true)), info(h4).get("digest"))
+      }
+      one(Seq("repr-digest" -> wrong)) match { case (k5, _, e5, _) =>
+        same("a wrong repr-digest", "binary_digest_mismatch", if (e5 == null) null else e5.code)
+        check(!Files.exists(k5.file), "destination written")
+      }
+
+      val dir = scratch()
+      val s1 = scripted((s, n, _) => if (1 == n) cut(s, 5000) else rest(s, 5000, Seq("content-digest" -> wrong)))
+      same("a continuation's wrong digest", "binary_digest_mismatch", code(save(via(s1), dir.resolve("g.bin"))))
+      same("empty", Seq(), listing(dir))
+      val s2 = scripted((s, n, _) => if (1 == n) cut(s, 5000, "repr-digest" -> sha("sha-256", FULL))
+        else rest(s, 5000, Seq("content-digest" -> part("sha-256"))))
+      val h6 = via(s2)
+      save(h6, dir.resolve("g.bin"))
+      same("file", FULL, Files.readAllBytes(dir.resolve("g.bin")))
+      same("verified", B(true), prop(info(h6).get("digest"), "verified"))
+    }
+
+    add("H25: a kept partial that is a link, has another name, or other content is refused") { _ =>
+      val k = kept()
+      check(k.token.get("sha256").isInstanceOf[String], "the token binds no content")
+      val before = k.bytes()
+      val victim = scratch().resolve("victim.bin")
+      def resume(file: Path = k.file, t: JMap[String, Object] = k.token): String = {
+        val s = scripted((sc, _, _) => rest(sc, 5000))
+        val h = via(s)
+        val e = refused(save(h, file, om("resume" -> t)))
+        same("no request", I(0), I(s.calls.get))
+        e.code
+      }
+      Files.write(victim, before)
+      val away = k.part.resolveSibling(k.part.getFileName.toString + ".away")
+      Files.move(k.part, away)
+      val linked = try { Files.createSymbolicLink(k.part, victim); true } catch { case _: Exception => false }
+      if (linked) {
+        same("a link", "binary_resume_invalid", resume())
+        same("victim", before, Files.readAllBytes(victim))
+        Files.delete(k.part)
+      }
+      else println("skip H25 link: the platform made no symbolic link")
+      Files.move(away, k.part)
+
+      val hard = victim.resolveSibling("victim.bin.hard")
+      val second = try { Files.createLink(hard, k.part); true } catch { case _: Exception => false }
+      if (second) {
+        same("a second link", "binary_resume_invalid", resume())
+        Files.delete(hard)
+      }
+      else println("skip H25 hard link: the platform made no second link")
+
+      val other = before.clone()
+      other(100) = (other(100) ^ 0xff).toByte
+      Files.write(k.part, other)
+      same("other content", "binary_resume_invalid", resume())
+      same("partial", other, k.bytes())
+      Files.write(k.part, before)
+
+      same("another destination", "binary_resume_invalid", resume(k.dir.resolve("z.bin")))
+      same("a destination it prefixes", "binary_resume_invalid", resume(k.dir.resolve("k")))
+      val bare = new LinkedHashMap[String, Object](k.token)
+      bare.remove("sha256")
+      same("no hash", "binary_resume_invalid", resume(k.file, bare))
+      same("partial", before, k.bytes())
+      check(!Files.exists(k.file), "destination written")
+    }
+
+    add("H25: a partial swapped for a link while it is written is never moved into place") { _ =>
+      val k = kept()
+      val victim = scratch().resolve("victim.bin")
+      Files.write(victim, B8("VICTIM"))
+      val probe = k.dir.resolve("probe")
+      val links = try { Files.createSymbolicLink(probe, victim); Files.delete(probe); true } catch { case _: Exception => false }
+      if (!links) println("skip H25 swap: the platform made no symbolic link")
+      else {
+        var swapped = false
+        val progress = om("progress" -> ((_: JMap[String, Object]) => {
+          if (!swapped) {
+            swapped = true
+            Files.move(k.part, k.part.resolveSibling(k.part.getFileName.toString + ".away"))
+            Files.createSymbolicLink(k.part, victim)
+          }
+          ()
+        }))
+        val h = via(scripted((s, _, _) => rest(s, 5000)))
+        val e = refused(call(h, "save", k.file.toString, om("resume" -> k.token), progress))
+        check(swapped, "no progress was reported")
+        same("code", "binary_resume_invalid", e.code)
+        same("victim", "VICTIM", new String(Files.readAllBytes(victim), StandardCharsets.UTF_8))
+        check(!Files.exists(k.file, java.nio.file.LinkOption.NOFOLLOW_LINKS), "the destination was written")
+      }
+    }
+
+    add("H26: a failed save's token is on its error, and a later save of the slot keeps it") { _ =>
+      val dir = scratch()
+      val s1 = scripted((s, n, d) => if (1 == n) cut(s, 7000)
+        else if (Helpers.toMapAny(d.get("headers")) != null && Helpers.toMapAny(d.get("headers")).keySet().toArray
+          .exists(k => "range" == String.valueOf(k).toLowerCase)) rest(s, 7000)
+        else answer(s, 200, typed("etag" -> "\"k1\""), FULL))
+      val h = via(s1, om("attempts" -> I(1)))
+      val err = refused(save(h, dir.resolve("a.bin"), om("keepPartial" -> B(true))))
+      same("offset", I(7000), prop(err.resume, "offset"))
+      check(!err.toJson().contains(dir.toString), "the error names a path")
+      same("token", err.resume, token(h))
+      save(h, dir.resolve("b.bin"))
+      same("kept", err.resume, token(h))
+      save(h, dir.resolve("a.bin"), om("resume" -> err.resume))
+      same("file", FULL, Files.readAllBytes(dir.resolve("a.bin")))
+      same("dropped", null, token(h))
+      same("listing", Seq("a.bin", "b.bin"), listing(dir))
+    }
+
+    out.toSeq
+  }
+
   private def runBlock(label: String, cases: Seq[(String, Script => Unit)]): (Int, Int) = {
     var failed = 0
     for ((name, run) <- cases) {
@@ -1928,14 +2563,22 @@ object SdkBinaryTestMain {
     println("binary: ran " + ran + " case(s), " + failures.size() + " failed")
     if (all.isEmpty) println("FAILED this SDK has no binary slot to drive")
 
-    val hardening = hardeningCases(read.headOption, write.headOption, multipart.headOption)
+    val hardening = hardeningCases(read.headOption, write.headOption, multipart.headOption) ++
+      resumeHardening(read.headOption)
     if (hardening.isEmpty) println("FAILED this SDK has a binary slot to harden: none was found")
     val (hran, hfailed) = try runBlock("binary: hardening ran", hardening) finally removeAll()
     val transport = transportCases(read.headOption, write.headOption, multipart.headOption)
     if (transport.isEmpty) println("FAILED this SDK has a binary slot to send over the wire: none was found")
     val (tran, tfailed) = try runBlock("binary: transport ran", transport) finally removeAll()
+    val resumeNet = new ResumeNet(read.headOption.map(mediaOf).getOrElse("application/octet-stream"))
+    val resumes = resumeCases(read.headOption, resumeNet).map { case (name, run) =>
+      (name, (sc: Script) => { resumeNet.reset(); run(sc) })
+    }
+    if (resumes.isEmpty && read.nonEmpty && has("fs")) println("FAILED this SDK has a save() to resume: no case was built")
+    val (rran, rfailed) = try runBlock("binary: resume ran", resumes) finally { removeAll(); resumeNet.stop() }
 
     if (all.isEmpty || store.isEmpty || 0 < failures.size() || 0 < storeFailures.size() ||
-        0 == hran || 0 < hfailed || 0 == tran || 0 < tfailed) System.exit(1)
+        0 == hran || 0 < hfailed || 0 == tran || 0 < tfailed || 0 < rfailed ||
+        (0 == rran && read.nonEmpty && has("fs"))) System.exit(1)
   }
 }

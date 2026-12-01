@@ -58,6 +58,9 @@ func makeRequestUtil(ctx *core.Context) (*core.Response, error) {
 		fetchErr = context.Canceled
 	} else {
 		fetched, fetchErr = utility.Fetcher(ctx, url, fetchdef)
+		if nil == fetchErr {
+			registerLocation(ctx, url, fetched)
+		}
 	}
 
 	if fetchErr != nil && aborted(ctx) {

@@ -45,6 +45,21 @@ abstract class ProjectNameBinarySourceBase implements \JsonSerializable
     // Each chunk of the content for one attempt.
     abstract public function open(ProjectNameContext $ctx): iterable;
 
+    // Each chunk of the content from an offset, for one attempt: the bytes
+    // before it are read and dropped where a source has no better way.
+    public function openAt(ProjectNameContext $ctx, int $offset): iterable
+    {
+        $count = 0;
+        foreach ($this->open($ctx) as $chunk) {
+            $chunk = ProjectNameBinaryUtility::toBytes($chunk);
+            $count += strlen($chunk);
+            $skip = max(0, $offset - ($count - strlen($chunk)));
+            if ($skip < strlen($chunk)) {
+                yield 0 === $skip ? $chunk : substr($chunk, $skip);
+            }
+        }
+    }
+
     public function jsonSerialize(): array
     {
         $desc = ['binary$' => $this->kind()];
@@ -93,7 +108,12 @@ class ProjectNameBinarySource extends ProjectNameBinarySourceBase
 
     public function open(ProjectNameContext $ctx): iterable
     {
-        yield $this->data;
+        return $this->openAt($ctx, 0);
+    }
+
+    public function openAt(ProjectNameContext $ctx, int $offset): iterable
+    {
+        yield 0 === $offset ? $this->data : substr($this->data, $offset);
     }
 }
 
