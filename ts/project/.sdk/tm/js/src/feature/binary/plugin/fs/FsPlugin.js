@@ -226,6 +226,12 @@ async function resumePart(ctx, file, token) {
     if (!stat.isFile() || 1 !== stat.nlink || (null != uid && uid !== stat.uid)) {
       throw refused('its partial file is not a file of this download alone')
     }
+    // Where the open cannot refuse a link, the name is held to the file
+    // that was opened.
+    const named = await Fsp.lstat(part).catch(() => undefined)
+    if (null == named || named.isSymbolicLink() || !sameFile(named, stat)) {
+      throw refused('its partial file is not a file of this download alone')
+    }
     if (stat.size !== token.offset) {
       throw refused('its partial file holds ' + stat.size + ' bytes, not ' + token.offset)
     }

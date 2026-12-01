@@ -3592,6 +3592,23 @@ function tail(out: string, lines = 40): string {
 }
 
 
+// A long suite's tail shows how it ended, not which case failed: the lines
+// that name a failure, each with what follows it, and then the tail.
+const FAILED_CASE = /^\s*(not ok\b|✖|#\s+Failed test\b|\S.*\bFAIL(ED|URE)?\b|-{3} FAIL\b|Failed\s|\s*\d+\) )/
+
+function failedTail(out: string, lines = 60): string {
+  const all = out.split(/\r?\n/)
+  const named: string[] = []
+  for (let i = 0; i < all.length && named.length < 120; i++) {
+    if (FAILED_CASE.test(all[i])) {
+      named.push(...all.slice(i, i + 6))
+      i += 5
+    }
+  }
+  return (0 === named.length ? '' : named.join('\n') + '\n[...]\n') + tail(out, lines)
+}
+
+
 function writeCorpus(tmp: string) {
   const testdir = Path.join(tmp, '.sdk', 'test')
   Fs.mkdirSync(testdir, { recursive: true })
@@ -5512,7 +5529,7 @@ describe('the binary corpus section runs from a generated SDK', () => {
       const notready = null == lane.prepare ? null : lane.prepare(sdkroot)
       ok(null == notready, target + ': ' + notready)
       const ran = run(cmd.bin, cmd.args, sdkroot, cmd.env)
-      ok(ran.ok, target + ': the binary corpus FAILED:\n' + tail(ran.out, 60))
+      ok(ran.ok, target + ': the binary corpus FAILED:\n' + failedTail(ran.out))
       const counted = ran.out.match(ranLine('binary'))
       ok(null != counted, target + ': the runner did not run feature.binary:\n' + tail(ran.out))
       strictEqual(Number(counted![1]), BINARY_CASES.length, counted![0])
@@ -13788,7 +13805,7 @@ describe('the body codecs run from a generated SDK', () => {
       }
 
       ok(ran.ok, 'the codec suite FAILED against the generated ' + lane.target + ' SDK:\n' +
-        tail(ran.out, 60))
+        failedTail(ran.out))
       const line = ran.out.match(CODEC_LINE)
       ok(null != line, 'the ' + lane.target + ' codec suite did not report what it ran:\n' +
         tail(ran.out))
@@ -14082,7 +14099,7 @@ describe('the codec model\'s file flows run as generated entity tests', () => {
         return t.skip(lane.target + ': the toolchain could not be started here: ' + tail(res.out, 3))
       }
 
-      ok(res.ok, lane.target + ': the file flows failed:\n' + tail(res.out, 60))
+      ok(res.ok, lane.target + ': the file flows failed:\n' + failedTail(res.out))
       const moved = Object.fromEntries([...res.out.matchAll(FILE_LINE)].map((m) => [m[1], Number(m[2])]))
       deepStrictEqual(Object.keys(moved).sort(), ['FileArtworkFlow', 'FileEpisodeFlow'], tail(res.out))
       ok(Object.values(moved).every((n) => 0 < n), JSON.stringify(moved))
@@ -14895,11 +14912,14 @@ const BINARY_LANES: BinaryLane[] = [
   {
     target: 'perl',
     runner: 't/feature/binary/binary_test.t',
-    needs: 'perl',
+    // The suite's listener forks per connection, and a perl that forks
+    // threads shares the socket with the parent that closes it: the suite
+    // says so there and runs no case.
+    needs: 'perl with a POSIX fork',
     prepare: () => null,
     command: () => {
       const perl = toolchain('perl')
-      return null == perl ? null :
+      return null == perl || 'win32' === process.platform ? null :
         { bin: perl, args: ['-Ilib', Path.join('t', 'feature', 'binary', 'binary_test.t')] }
     },
     probe: (sdkroot) => {
@@ -15329,7 +15349,7 @@ describe('the binary feature runs from a generated SDK', () => {
       }
 
       ok(ran.ok, 'the binary suite FAILED against the generated ' + lane.target + ' SDK:\n' +
-        tail(ran.out, 60))
+        failedTail(ran.out))
       const line = ran.out.match(BINARY_LINE)
       ok(null != line, 'the ' + lane.target + ' binary suite did not report what it ran:\n' +
         tail(ran.out))
@@ -15410,7 +15430,7 @@ describe('the binary feature runs from a generated SDK', () => {
         ok(null == notready, lane.target + ' without ' + without + ': ' + notready)
         const cmd = lane.command()!
         const ran = run(cmd.bin, cmd.args, root, cmd.env)
-        ok(ran.ok, lane.target + ' without ' + without + ': the binary suite FAILED:\n' + tail(ran.out, 60))
+        ok(ran.ok, lane.target + ' without ' + without + ': the binary suite FAILED:\n' + failedTail(ran.out))
         const line = ran.out.match(BINARY_LINE)
         ok(null != line && 0 < Number(line[1]) && 0 === Number(line[2]),
           lane.target + ' without ' + without + ':\n' + tail(ran.out))

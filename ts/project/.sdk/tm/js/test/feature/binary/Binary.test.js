@@ -123,6 +123,18 @@ function tmpdir() {
   return dir
 }
 
+// A FIFO the platform itself sees as one: an emulated `mkfifo` (Git's, on
+// Windows) leaves a plain file.
+function mkfifo(path) {
+  const made = require('node:child_process').spawnSync('mkfifo', [path]).status
+  let fifo = false
+  try { fifo = 0 === made && Fs.lstatSync(path).isFIFO() } catch (_e) { }
+  if (!fifo) {
+    try { Fs.unlinkSync(path) } catch (_e) { }
+  }
+  return fifo
+}
+
 // Best effort: a directory the platform still holds open is left.
 after(() => {
   for (const dir of TMPDIRS.splice(0)) {
@@ -2177,8 +2189,7 @@ describe('binary: hardening', { skip: SKIP }, () => {
     add('H9: a special file is never a destination, nor a source', async () => {
       const dir = tmpdir()
       const fifo = Path.join(dir, 'pipe')
-      const made = require('node:child_process').spawnSync('mkfifo', [fifo]).status
-      if (0 === made) {
+      if (mkfifo(fifo)) {
         const s = scripted(() => answer(200, typed(), FILE))
         strictEqual((await refused(handle(via(s.fetch), read).h.save(fifo, { overwrite: true }))).code,
           'binary_path_refused')
@@ -2796,7 +2807,7 @@ describe('binary: hardening', { skip: SKIP }, () => {
           strictEqual((await refused(handle(sdk, write).h.put(same))).code, 'binary_source_refused')
           const fifo = sdk.binary.path(src)
           Fs.unlinkSync(src)
-          if (0 === require('node:child_process').spawnSync('mkfifo', [src]).status) {
+          if (mkfifo(src)) {
             const began = Date.now()
             strictEqual((await refused(handle(sdk, write).h.put(fifo))).code, 'binary_source_refused')
             ok(Date.now() - began < 5000, 'the open blocked')

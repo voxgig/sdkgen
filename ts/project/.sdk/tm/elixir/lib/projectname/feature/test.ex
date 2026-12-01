@@ -416,7 +416,7 @@ defmodule ProjectName.Feature.Test do
   # match what arrived.
   defp digest_holds?(header, data) do
     Enum.all?([{"sha-256", :sha256}, {"sha-512", :sha512}], fn {label, alg} ->
-      case Regex.run(~r/(?:^|,)\s*#{label}\s*=\s*:([^:]*):/i, header) do
+      case Regex.run(~r/(?:,|^)\s*#{label}\s*=\s*:([^:]*):/i, header) do
         [_, v] -> v == Base.encode64(:crypto.hash(alg, data))
         _ -> true
       end
