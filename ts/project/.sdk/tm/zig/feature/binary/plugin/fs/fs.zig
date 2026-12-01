@@ -8,6 +8,7 @@ const h = @import("../../../../core/helpers.zig");
 const errmod = @import("../../../../core/error.zig");
 const binary = @import("../../../../core/binary.zig");
 const feature = @import("../../../binary.zig");
+const control = @import("../../../../core/control.zig");
 
 const Dir = std.Io.Dir;
 const File = std.Io.File;
@@ -207,31 +208,223 @@ fn partBase(base: []const u8) []const u8 {
     return base[0..end];
 }
 
+// The start of every partial of a destination.
+fn partPrefix(file: []const u8) []const u8 {
+    return std.fmt.allocPrint(h.A(), ".{s}.", .{partBase(Path.basename(file))}) catch "";
+}
+
 fn partName(file: []const u8) []const u8 {
     var bytes: [8]u8 = undefined;
     h.IO().randomSecure(&bytes) catch @panic("no source of random bytes for a partial file name");
     const hex = std.fmt.bytesToHex(bytes, .lower);
     const dir = Path.dirname(file) orelse ".";
-    const name = std.fmt.allocPrint(h.A(), ".{s}.{s}.part", .{ partBase(Path.basename(file)), &hex }) catch "";
+    const name = std.fmt.allocPrint(h.A(), "{s}{s}.part", .{ partPrefix(file), &hex }) catch "";
     return Path.join(h.A(), &.{ dir, name }) catch name;
 }
 
-// A temporary file beside the destination, created afresh, moved into place
-// whole or removed.
+// What follows a destination's prefix in its partial's name.
+fn partTail(tail: []const u8) bool {
+    if (tail.len != 16 + ".part".len or !std.mem.endsWith(u8, tail, ".part")) return false;
+    for (tail[0..16]) |c| {
+        if (!std.ascii.isDigit(c) and !('a' <= c and c <= 'f')) return false;
+    }
+    return true;
+}
+
+// std reports no inode on Windows, and no device anywhere: a missing inode
+// counts as the same file, and a partial lives in its destination's own
+// directory, so the inode alone holds a name to its file.
+fn idOf(stat: File.Stat) ?File.INode {
+    return if (builtin.os.tag == .windows) null else stat.inode;
+}
+
+fn sameFile(a: ?File.INode, b: ?File.INode) bool {
+    if (a == null or b == null) return true;
+    return a.? == b.?;
+}
+
+// The user the open file belongs to is held to the process's own where std
+// can tell: Linux, through statx on the handle. Elsewhere it is not checked.
+fn ownedHere(file: File) bool {
+    if (builtin.os.tag != .linux) return true;
+    const linux = std.os.linux;
+    var st: linux.Statx = undefined;
+    const rc = linux.statx(file.handle, "", linux.AT.EMPTY_PATH, .{ .UID = true }, &st);
+    if (linux.errno(rc) != .SUCCESS or !st.mask.UID) return true;
+    return st.uid == linux.getuid();
+}
+
+const Sha256 = std.crypto.hash.sha2.Sha256;
+
+fn sha256Of(hash: Sha256) []const u8 {
+    var copy = hash;
+    var out: [Sha256.digest_length]u8 = undefined;
+    copy.final(&out);
+    const enc = std.base64.standard.Encoder;
+    const buf = h.A().alloc(u8, enc.calcSize(out.len)) catch return "";
+    return enc.encode(buf, &out);
+}
+
+// The partial a resume token names, opened before any request and checked on
+// the open handle: this destination's own, never through a link, a regular
+// file with one name, of the process's user, holding exactly the bytes the
+// token binds. Everything after uses the handle.
+const Kept = struct {
+    part: []const u8,
+    file: ?File,
+    inode: ?File.INode,
+    size: u64,
+    hash: Sha256,
+
+    fn close(p: *anyopaque) void {
+        const self: *Kept = @ptrCast(@alignCast(p));
+        if (self.file) |f| f.close(h.IO());
+        self.file = null;
+    }
+};
+
+fn resumePart(file: []const u8, token: *const control.ResumeToken) Res(feature.KeptPart) {
+    const refused = struct {
+        fn f(why: []const u8) Res(feature.KeptPart) {
+            return .{ .err = mk("binary_resume_invalid", std.fmt.allocPrint(h.A(),
+                "The resume token does not fit this download: {s}.", .{why}) catch why) };
+        }
+    }.f;
+    const io = h.IO();
+    const prefix = partPrefix(file);
+    const name = token.part;
+    if (!std.mem.startsWith(u8, name, prefix) or !partTail(name[prefix.len..])) {
+        return refused("it names no partial file of this destination");
+    }
+    const part = Path.join(h.A(), &.{ Path.dirname(file) orelse ".", name }) catch name;
+    const handle = Dir.cwd().openFile(io, part, .{ .mode = .read_write, .follow_symlinks = false, .allow_directory = false }) catch |e|
+        return refused(std.fmt.allocPrint(h.A(), "its partial file cannot be opened ({s})", .{errnoName(e)}) catch "");
+    var kept: ?*Kept = h.A().create(Kept) catch unreachable;
+    kept.?.* = .{ .part = part, .file = handle, .inode = null, .size = 0, .hash = Sha256.init(.{}) };
+    defer if (kept) |k| Kept.close(@ptrCast(k));
+    const alone = "its partial file is not a file of this download alone";
+    const stat = handle.stat(io) catch return refused(alone);
+    if (stat.kind != .file or 1 != stat.nlink or !ownedHere(handle)) return refused(alone);
+    // Where the open cannot refuse a link, the name is held to the file that
+    // was opened.
+    const named = Dir.cwd().statFile(io, part, .{ .follow_symlinks = false }) catch return refused(alone);
+    if (named.kind != .file or !sameFile(idOf(named), idOf(stat))) return refused(alone);
+    if (stat.size != token.offset) {
+        return refused(std.fmt.allocPrint(h.A(), "its partial file holds {d} bytes, not {d}", .{ stat.size, token.offset }) catch "");
+    }
+    var hash = Sha256.init(.{});
+    var buf: [65536]u8 = undefined;
+    var at: u64 = 0;
+    while (at < stat.size) {
+        const want: usize = @intCast(@min(@as(u64, buf.len), stat.size - at));
+        const n = handle.readPositional(io, &.{buf[0..want]}, at) catch return refused(alone);
+        if (0 == n) break;
+        hash.update(buf[0..n]);
+        at += n;
+    }
+    if (!std.mem.eql(u8, sha256Of(hash), token.sha256)) return refused("its partial file does not hold the bytes it was kept with");
+    const out = kept.?;
+    out.inode = idOf(stat);
+    out.size = stat.size;
+    out.hash = hash;
+    kept = null;
+    return .{ .ok = .{ .ptr = @ptrCast(out), .close = Kept.close } };
+}
+
+// A temporary file beside the destination, owner-only and created afresh, or
+// a kept partial already opened, moved into place whole or removed, or kept
+// for a later resume. Writes are positioned; a running SHA-256 of what it
+// holds binds a token.
 const PartSink = struct {
     file: ?File,
     part: []const u8,
     target: []const u8,
     overwrite: bool,
+    inode: ?File.INode,
+    resumed: bool,
+    position: u64,
+    hash: Sha256,
+
+    fn of(p: *anyopaque) *PartSink {
+        return @ptrCast(@alignCast(p));
+    }
 
     fn write(p: *anyopaque, chunk: []const u8) ?*SdkError {
-        const self: *PartSink = @ptrCast(@alignCast(p));
+        const self = of(p);
         const file = self.file orelse return null;
-        file.writeStreamingAll(h.IO(), chunk) catch |e| return failed("binary_path_refused", "The download cannot be written", e);
+        file.writePositionalAll(h.IO(), chunk, self.position) catch |e| return failed("binary_path_refused", "The download cannot be written", e);
+        self.position += chunk.len;
+        self.hash.update(chunk);
         return null;
     }
 
+    fn truncate(p: *anyopaque) ?*SdkError {
+        const self = of(p);
+        const file = self.file orelse return null;
+        file.setLength(h.IO(), 0) catch |e| return failed("binary_path_refused", "The download cannot be written", e);
+        self.position = 0;
+        self.hash = Sha256.init(.{});
+        return null;
+    }
+
+    // The partial's bytes so far, for a digest carried over from a token.
+    fn read(p: *anyopaque, into: feature.Hasher) ?*SdkError {
+        const self = of(p);
+        const file = self.file orelse return null;
+        var buf: [65536]u8 = undefined;
+        var at: u64 = 0;
+        while (at < self.position) {
+            const want: usize = @intCast(@min(@as(u64, buf.len), self.position - at));
+            const n = file.readPositional(h.IO(), &.{buf[0..want]}, at) catch |e| return failed("binary_path_refused", "The partial file cannot be read", e);
+            if (0 == n) break;
+            into.update(into.ptr, buf[0..n]);
+            at += n;
+        }
+        return null;
+    }
+
+    fn partOf(p: *anyopaque) []const u8 {
+        return Path.basename(of(p).part);
+    }
+
+    fn sizeOf(p: *anyopaque) u64 {
+        return of(p).position;
+    }
+
+    fn sha256(p: *anyopaque) []const u8 {
+        return sha256Of(of(p).hash);
+    }
+
+    fn keep(p: *anyopaque) void {
+        const self = of(p);
+        if (self.file) |file| {
+            file.sync(h.IO()) catch {};
+            file.close(h.IO());
+        }
+        self.file = null;
+    }
+
+    // Only the file this sink wrote is ever moved into place or removed.
+    fn ours(self: *PartSink, path: []const u8) bool {
+        const now = Dir.cwd().statFile(h.IO(), path, .{ .follow_symlinks = false }) catch return false;
+        return now.kind == .file and sameFile(idOf(now), self.inode);
+    }
+
+    fn replaced(self: *PartSink) *SdkError {
+        return mk(if (self.resumed) "binary_resume_invalid" else "binary_path_refused", "The partial file was replaced while it was written.");
+    }
+
     fn place(self: *PartSink) ?*SdkError {
+        if (!self.ours(self.part)) return self.replaced();
+        if (self.move()) |e| return e;
+        if (!self.ours(self.target)) {
+            Dir.cwd().deleteFile(h.IO(), self.target) catch {};
+            return self.replaced();
+        }
+        return null;
+    }
+
+    fn move(self: *PartSink) ?*SdkError {
         const io = h.IO();
         const cwd = Dir.cwd();
         if (self.overwrite) {
@@ -257,34 +450,53 @@ const PartSink = struct {
     }
 
     fn commit(p: *anyopaque) ?*SdkError {
-        const self: *PartSink = @ptrCast(@alignCast(p));
+        const self = of(p);
         const io = h.IO();
         if (self.file) |file| {
             file.sync(io) catch |e| return failed("binary_path_refused", "The download cannot be written", e);
             file.close(io);
             self.file = null;
         }
-        const placed = self.place();
-        if (placed != null) Dir.cwd().deleteFile(io, self.part) catch {};
-        return placed;
+        return self.place();
     }
 
     fn abort(p: *anyopaque) void {
-        const self: *PartSink = @ptrCast(@alignCast(p));
+        const self = of(p);
         const io = h.IO();
         if (self.file) |file| file.close(io);
         self.file = null;
-        Dir.cwd().deleteFile(io, self.part) catch {};
+        if (self.ours(self.part)) Dir.cwd().deleteFile(io, self.part) catch {};
     }
+
+    const kept_ops: feature.KeptOps = .{
+        .part = partOf,
+        .size = sizeOf,
+        .truncate = truncate,
+        .read = read,
+        .keep = keep,
+        .sha256 = sha256,
+    };
 };
 
-fn sink(file: []const u8, overwrite: bool) Res(feature.ChunkSink) {
-    const part = partName(file);
-    const handle = Dir.cwd().createFile(h.IO(), part, .{ .exclusive = true, .permissions = OWNER_ONLY }) catch |e|
-        return .{ .err = failed("binary_path_refused", "The partial file cannot be created", e) };
+fn sink(file: []const u8, overwrite: bool, kept: ?feature.KeptPart) Res(feature.ChunkSink) {
     const s = h.A().create(PartSink) catch unreachable;
-    s.* = .{ .file = handle, .part = part, .target = file, .overwrite = overwrite };
-    return .{ .ok = .{ .ptr = @ptrCast(s), .write = PartSink.write, .commit = PartSink.commit, .abort = PartSink.abort } };
+    if (kept) |k| {
+        const from: *Kept = @ptrCast(@alignCast(k.ptr));
+        s.* = .{ .file = from.file, .part = from.part, .target = file, .overwrite = overwrite, .inode = from.inode, .resumed = true, .position = from.size, .hash = from.hash };
+        // The sink owns the handle from here.
+        from.file = null;
+    } else {
+        const part = partName(file);
+        const handle = Dir.cwd().createFile(h.IO(), part, .{ .exclusive = true, .permissions = OWNER_ONLY, .read = true }) catch |e|
+            return .{ .err = failed("binary_path_refused", "The partial file cannot be created", e) };
+        const stat = handle.stat(h.IO()) catch |e| {
+            handle.close(h.IO());
+            Dir.cwd().deleteFile(h.IO(), part) catch {};
+            return .{ .err = failed("binary_path_refused", "The partial file cannot be created", e) };
+        };
+        s.* = .{ .file = handle, .part = part, .target = file, .overwrite = overwrite, .inode = idOf(stat), .resumed = false, .position = 0, .hash = Sha256.init(.{}) };
+    }
+    return .{ .ok = .{ .ptr = @ptrCast(s), .write = PartSink.write, .commit = PartSink.commit, .abort = PartSink.abort, .kept = &PartSink.kept_ops } };
 }
 
 pub fn plugin() feature.FsPlugin {
@@ -294,5 +506,6 @@ pub fn plugin() feature.FsPlugin {
         .directory = directory,
         .inside = inside,
         .sink = sink,
+        .resumePart = resumePart,
     };
 }

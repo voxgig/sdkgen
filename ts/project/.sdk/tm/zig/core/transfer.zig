@@ -570,3 +570,132 @@ pub fn nextHop(ctx: *Context, ask: HopAsk) Hop {
     }
     return .{ .follow = .{ .next = next, .method = if (toget) "GET" else ask.method, .toget = toget, .cross = cross } };
 }
+
+// --- faults inside a body, for a simulated network ----------------------------
+
+// The body fails after N bytes, waits T ms after N bytes, or has byte N
+// flipped, for the next `times` answers to a file transfer with a 2xx status
+// and a body; any other answer passes untouched and spends nothing. The
+// stream contract has no slot for an error: a cut reads as a failed read.
+pub const BodyFaults = struct {
+    spec: Value,
+    // The options holding `sleep`, an injected clock's wait.
+    options: Value,
+    left: [3]u64,
+
+    const KINDS = [_][]const u8{ "cut", "stall", "corrupt" };
+
+    pub fn make(spec: Value, options_: Value) *BodyFaults {
+        const f = h.A().create(BodyFaults) catch unreachable;
+        f.* = .{ .spec = spec, .options = options_, .left = .{ 0, 0, 0 } };
+        if (spec == .object) {
+            for (KINDS, 0..) |kind, i| {
+                const fault = h.getp(spec, kind);
+                if (fault != .null) f.left[i] = numericOption(h.getp(fault, "times"), 1, 0);
+            }
+        }
+        return f;
+    }
+
+    pub fn apply(self: *BodyFaults, ctx: *Context, res: Value) Value {
+        if (self.spec != .object or ctx.transfer() == null or res != .object) return res;
+        const status = h.to_int(h.getp(res, "status"));
+        const stream = h.getp(res, "stream");
+        const body = h.getp(res, "body");
+        if (status < 200 or 300 <= status or (stream != .function and body != .string)) return res;
+        var apply_: [3]bool = .{ false, false, false };
+        var any = false;
+        for (&self.left, 0..) |*n, i| {
+            if (0 < n.*) {
+                n.* -= 1;
+                apply_[i] = true;
+                any = true;
+            }
+        }
+        if (!any) return res;
+        const at = struct {
+            fn f(spec: Value, kind: []const u8, field: []const u8) u64 {
+                return numericOption(h.getp(h.getp(spec, kind), field), 0, 0);
+            }
+        }.f;
+        const fb = h.A().create(FaultyBody) catch unreachable;
+        fb.* = .{
+            .inner = stream,
+            .whole = if (stream == .function) null else body.string,
+            .options = self.options,
+            .cut = if (apply_[0]) at(self.spec, "cut", "after") else null,
+            .stall = if (apply_[1]) at(self.spec, "stall", "after") else null,
+            .stall_ms = if (apply_[1]) at(self.spec, "stall", "ms") else 0,
+            .corrupt = if (apply_[2]) at(self.spec, "corrupt", "at") else null,
+        };
+        h.setp(res, "stream", h.callable(@ptrCast(fb), FaultyBody.call));
+        return res;
+    }
+};
+
+const FaultyBody = struct {
+    inner: Value,
+    whole: ?[]const u8,
+    options: Value,
+    cut: ?u64,
+    stall: ?u64,
+    stall_ms: u64,
+    corrupt: ?u64,
+    at: u64 = 0,
+    pending: []const u8 = "",
+    ended: bool = false,
+    stalled: bool = false,
+
+    // Each chunk split at the marks, so a cut or a stall falls on its byte.
+    fn call(p: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
+        const self: *FaultyBody = @ptrCast(@alignCast(p));
+        while (0 == self.pending.len) {
+            if (self.ended) {
+                if (self.cut) |c| {
+                    if (c <= self.at) return h.vnull();
+                }
+                return h.vstr("");
+            }
+            if (self.whole) |w| {
+                self.pending = w;
+                self.whole = null;
+                self.ended = true;
+                continue;
+            }
+            const got = h.call_vfn(self.inner, h.vnull());
+            if (got != .string) return got;
+            if (0 == got.string.len) self.ended = true else self.pending = got.string;
+        }
+        var end = self.pending.len;
+        for ([_]?u64{ self.cut, self.stall }) |mark| {
+            const m = mark orelse continue;
+            if (self.at < m and m < self.at + end) end = @intCast(m - self.at);
+        }
+        var piece = self.pending[0..end];
+        self.pending = self.pending[end..];
+        if (self.corrupt) |c| {
+            if (self.at <= c and c < self.at + piece.len) {
+                const copy = h.A().dupe(u8, piece) catch unreachable;
+                copy[@intCast(c - self.at)] ^= 0xff;
+                piece = copy;
+            }
+        }
+        if (self.cut) |c| {
+            if (c <= self.at) {
+                self.pending = "";
+                self.ended = true;
+                return h.vnull();
+            }
+        }
+        if (self.stall) |s| {
+            if (!self.stalled and s <= self.at) {
+                self.stalled = true;
+                const sleep = h.getp(self.options, "sleep");
+                const ms: i64 = @intCast(@min(self.stall_ms, std.math.maxInt(i64)));
+                if (sleep == .function) _ = h.call_vfn(sleep, h.vnum(ms)) else if (0 < ms) h.sleep_ms(ms);
+            }
+        }
+        self.at += piece.len;
+        return h.vstr(piece);
+    }
+};

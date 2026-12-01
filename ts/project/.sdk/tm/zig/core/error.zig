@@ -6,6 +6,7 @@
 const std = @import("std");
 const vs = @import("voxgig-struct");
 const mem = @import("mem.zig");
+const control = @import("control.zig");
 const Value = vs.JsonValue;
 
 pub const ProjectNameError = struct {
@@ -22,6 +23,9 @@ pub const ProjectNameError = struct {
     timeout: Value = .{ .null = {} },
     // What a refused retry failed with, as a record.
     cause: Value = .{ .null = {} },
+    // A failed save's kept partial, the token that resumes it. Not named
+    // `token`: that is a sensitive key name, which a clean masks whole.
+    @"resume": ?control.ResumeToken = null,
 
     // Heap-allocate a fresh error on the SDK arena (so it can be pointed at
     // from ctx.pending_err / ctrl.err and outlive the call frame).
@@ -44,6 +48,11 @@ pub const ProjectNameError = struct {
         out.object.put("result", self.result) catch {};
         out.object.put("spec", self.spec) catch {};
         if (self.timeout != .null) out.object.put("timeout", self.timeout) catch {};
+        if (self.@"resume") |token| {
+            const text = token.toJson(mem.a()) catch "null";
+            const parsed = @import("../utility/jsonparse.zig").json_parse(text) catch Value{ .null = {} };
+            out.object.put("resume", parsed) catch {};
+        }
         return vs.jsonifyCompact(mem.a(), out) catch "{}";
     }
 

@@ -284,9 +284,10 @@ fn fetchCall(_: *anyopaque, _: std.mem.Allocator, arg: Value) anyerror!Value {
             const part = served[@min(start, SIZE)..@min(end + 1, SIZE)];
             h.setp(out_headers, "content-range", h.vstr(fmt("bytes {d}-{d}/{d}", .{ start, end, SIZE })));
             h.setp(out_headers, "content-length", h.vstr(fmt("{d}", .{part.len})));
-            // A whole body, as a transport that reads one returns it.
+            // A whole body, as a transport that reads one returns it; a short
+            // body is short on every answer, a resume's too.
             const out = answer(206, "Partial Content", out_headers);
-            h.setp(out, "body", h.vstr(part));
+            h.setp(out, "body", h.vstr(if (eql(fault, "short") and 0 < part.len) part[0 .. part.len - 1] else part));
             return out;
         }
     }
@@ -447,6 +448,7 @@ fn has(plugin: []const u8) bool {
     const p = bf.table.plugins();
     if (eql(plugin, "stream")) return p.stream != null;
     if (eql(plugin, "fs")) return p.fs != null;
+    if (eql(plugin, "resume")) return p.@"resume" != null;
     return p.digest != null;
 }
 
@@ -2328,6 +2330,15 @@ test "binary: hardening" {
             add(&all, "H14: a cancel from another thread ends a slow save, and leaves nothing", hH14);
             add(&all, "H22: the last progress report of a save sees info()", hH22Save);
             add(&all, "H27: a name the server gives never replaces a file, whatever overwrite says", hH27);
+            if (has("resume")) {
+                add(&all, "H24: a token resume takes a 206 only as its continuation; the partial is left as it was", hH24);
+                add(&all, "H24: a continuation that sends more than it declared, or starts elsewhere, is final", hH24Final);
+                add(&all, "H40: a continuation is checked as the first answer is: its media type and its coding", hH40);
+                if (has("digest")) add(&all, "H41: a digest on a resumed download is verified, or it does not count", hH41);
+                add(&all, "H25: a kept partial that is a link, has another name, or other content is refused", hH25);
+                add(&all, "H25: a partial swapped for a link while it is written is never moved into place", hH25Swap);
+                add(&all, "H26: a failed save's token is on its error, and a later save of the slot keeps it", hH26);
+            }
         }
     }
     if (hw != null) {
@@ -2556,6 +2567,8 @@ test "binary: transport" {
     if (hr != null) {
         if (has("stream")) add(&all, "H23: a body that fails early under a slow reader fails the call", tH23Pipe);
         if (has("fs")) add(&all, "H23: a body that fails early fails a save and leaves nothing behind", tH23Save);
+        if (has("fs") and has("resume")) add(&all, "H23: a body closed early is asked again from where it stopped, and completes", tH23Resume);
+        add(&all, "H38: a simulated body fault touches a transfer and nothing else", tH38);
         add(&all, "H28: a suffix range is answered whole, or refused", tH28);
         if (has("stream")) add(&all, "H30: the idle limit times the fetch's chunks, not a reader that waits", tH30);
     }
@@ -2573,4 +2586,864 @@ test "binary: transport" {
     }
     std.debug.print("binary: transport ran {d} case(s), {d} failed\n", .{ all.items.len, failed });
     try std.testing.expectEqual(@as(usize, 0), failed);
+}
+
+
+// A broken save() resumed: the listener is a scripted system.fetch that
+// answers one call at a time and reads the case's plan as each request
+// arrives, before it answers a byte, so a case's cut never reaches the
+// next case. A cut is a body that fails after that many bytes.
+const RPlan = struct {
+    cuts: []const usize = &.{},
+    used: usize = 0,
+    version: u8 = 1,
+    weak: bool = false,
+    norange: bool = false,
+    lie: bool = false,
+    retag_after: ?usize = null,
+};
+
+const RGot = struct { range: ?[]const u8, if_range: ?[]const u8 };
+
+var rplan: RPlan = .{};
+var gets: std.ArrayList(RGot) = .empty;
+
+fn version(v: u8) []const u8 {
+    const out = A().alloc(u8, SIZE) catch unreachable;
+    for (out, 0..) |*b, i| b.* = @truncate(i * 7 + @as(usize, v) * 31);
+    return out;
+}
+
+fn rtag(v: u8) []const u8 {
+    return fmt("{s}\"r{d}\"", .{ if (rplan.weak) "W/" else "", v });
+}
+
+const Asked = struct { first: usize, last: ?usize };
+
+fn rangeStart(range: []const u8) ?Asked {
+    if (!std.mem.startsWith(u8, range, "bytes=")) return null;
+    const spec = range[6..];
+    const dash = std.mem.indexOfScalar(u8, spec, '-') orelse return null;
+    const a = std.fmt.parseInt(usize, spec[0..dash], 10) catch return null;
+    const b: ?usize = if (dash + 1 == spec.len) null else (std.fmt.parseInt(usize, spec[dash + 1 ..], 10) catch return null);
+    return .{ .first = a, .last = b };
+}
+
+fn resumeReply(_: *Script, _: []const u8, def: Value) Value {
+    const headers = h.getp(def, "headers");
+    const range = headerOf(headers, "range");
+    const if_range = headerOf(headers, "if-range");
+    gets.append(A(), .{ .range = range, .if_range = if_range }) catch {};
+    if (rplan.retag_after) |n| {
+        if (n < gets.items.len) rplan.version = 2;
+    }
+    const body = version(rplan.version);
+    const tag = rtag(rplan.version);
+    const out_headers = hdrs(withType(&.{ .{ "etag", tag }, .{ "accept-ranges", "bytes" }, .{ "repr-digest", sha("sha-256", body) } }));
+    var status: i64 = 200;
+    var part = body;
+    if (range) |r| {
+        if (rangeStart(r)) |ab| {
+            const honour = !rplan.norange and (if_range == null or eql(if_range.?, tag));
+            if (honour or rplan.lie) {
+                const end = ab.last orelse SIZE - 1;
+                part = body[ab.first .. end + 1];
+                status = 206;
+                h.setp(out_headers, "content-range", h.vstr(fmt("bytes {d}-{d}/{d}", .{ ab.first, end, SIZE })));
+            }
+        }
+    }
+    h.setp(out_headers, "content-length", h.vstr(fmt("{d}", .{part.len})));
+    const cut: ?usize = if (rplan.used < rplan.cuts.len) blk: {
+        rplan.used += 1;
+        break :blk rplan.cuts[rplan.used - 1];
+    } else null;
+    const out = answer(status, "x", out_headers);
+    h.setp(out, "stream", chunks(part, cut));
+    return out;
+}
+
+fn rclient(opts: Value) !struct { e: ents.CodecEntity, s: *Script } {
+    const s = scriptWith(resumeReply);
+    return .{ .e = try readEnt(s.fetch(), opts), .s = s };
+}
+
+fn keepPartial() Value {
+    return h.jo(&.{.{ "keepPartial", h.vbool(true) }});
+}
+
+fn opt(name: []const u8, v: Value) Value {
+    return h.jo(&.{.{ name, v }});
+}
+
+fn saveR(e: ents.CodecEntity, path: []const u8, opts: Value, ctrl: Ctrl) ents.Same {
+    return e.xsave.?(e.ptr, hr.?.slot, path, opts, ctrl);
+}
+
+fn tokenOf(e: ents.CodecEntity) !?control.ResumeToken {
+    return switch (e.xtoken.?(e.ptr, hr.?.slot, A())) {
+        .err => |x| fail("token(): {s}", .{x.msg}),
+        .ok => |t| t,
+    };
+}
+
+fn rs1() !void {
+    rplan.cuts = &.{1000};
+    const r = try rclient(h.vnull());
+    const dir = tmpdir();
+    var seen: Seen = .{};
+    _ = try okOf(saveR(r.e, join(dir, "r.bin"), h.vnull(), seen.ctrl()));
+    try check(eql(readFile(join(dir, "r.bin")), version(1)), "the file is not version 1");
+    try eqNum(gets.items.len, 2, "requests");
+    try eqStr(gets.items[1].range, "bytes=1000-69999", "range");
+    try eqStr(gets.items[1].if_range, "\"r1\"", "if-range");
+    const last = seen.last() orelse return fail("no progress", .{});
+    try eqNum(last.count, @as(u64, SIZE), "count");
+    try eqNum(last.attempt, 2, "attempt");
+    try check(!last.restarted, "restarted");
+    try noPartials(dir);
+}
+
+fn rs2() !void {
+    rplan.cuts = &.{ 500, 20000, 9000 };
+    const r = try rclient(h.vnull());
+    const dir = tmpdir();
+    _ = try okOf(saveR(r.e, join(dir, "r.bin"), h.vnull(), .{}));
+    try check(eql(readFile(join(dir, "r.bin")), version(1)), "the file is not version 1");
+    try eqNum(gets.items.len, 4, "requests");
+    for ([_][]const u8{ "bytes=500-69999", "bytes=20500-69999", "bytes=29500-69999" }, 1..) |want, i| try eqStr(gets.items[i].range, want, "range");
+}
+
+fn rs3() !void {
+    rplan.cuts = &.{4000};
+    rplan.norange = true;
+    const r = try rclient(h.vnull());
+    const dir = tmpdir();
+    var seen: Seen = .{};
+    _ = try okOf(saveR(r.e, join(dir, "r.bin"), h.vnull(), seen.ctrl()));
+    try check(eql(readFile(join(dir, "r.bin")), version(1)), "the file is not version 1");
+    try check((seen.last() orelse return fail("no progress", .{})).restarted, "not restarted");
+}
+
+fn rs4() !void {
+    rplan.cuts = &.{30000};
+    rplan.retag_after = 1;
+    const r = try rclient(h.vnull());
+    const dir = tmpdir();
+    _ = try okOf(saveR(r.e, join(dir, "r.bin"), h.vnull(), .{}));
+    try check(eql(readFile(join(dir, "r.bin")), version(2)), "the file is not version 2");
+    try eqStr(gets.items[1].if_range, "\"r1\"", "if-range");
+}
+
+fn rs5() !void {
+    rplan.cuts = &.{30000};
+    rplan.retag_after = 1;
+    const r = try rclient(opt("restart", h.vbool(false)));
+    const dir = tmpdir();
+    try expectCode(saveR(r.e, join(dir, "r.bin"), h.vnull(), .{}), "binary_changed", "restart: false");
+    try emptyDir(dir);
+}
+
+fn rs6() !void {
+    rplan.cuts = &.{30000};
+    rplan.retag_after = 1;
+    rplan.lie = true;
+    const r = try rclient(h.vnull());
+    const dir = tmpdir();
+    try expectCode(saveR(r.e, join(dir, "r.bin"), h.vnull(), .{}), "binary_truncated", "another version");
+    try emptyDir(dir);
+}
+
+fn rs7() !void {
+    rplan.cuts = &.{1000};
+    rplan.weak = true;
+    const r = try rclient(h.vnull());
+    const dir = tmpdir();
+    _ = try errOf(saveR(r.e, join(dir, "r.bin"), keepPartial(), .{}));
+    try eqNum(gets.items.len, 1, "requests");
+    try emptyDir(dir);
+    try check(try tokenOf(r.e) == null, "a token was kept");
+}
+
+fn rs8() !void {
+    rplan.cuts = &.{ 100, 100, 100, 100 };
+    const r = try rclient(opt("attempts", h.vnum(3)));
+    const dir = tmpdir();
+    _ = try errOf(saveR(r.e, join(dir, "r.bin"), h.vnull(), .{}));
+    try eqNum(gets.items.len, 3, "requests");
+    try emptyDir(dir);
+}
+
+fn rs9() !void {
+    rplan.cuts = &.{33333};
+    const r = try rclient(h.vnull());
+    _ = try okOf(saveR(r.e, join(tmpdir(), "r.bin"), h.vnull(), .{}));
+    const info = r.e.xinfo.?(r.e.ptr, hr.?.slot) orelse return fail("no info", .{});
+    const d = info.digest orelse return fail("no digest", .{});
+    try eqStr(d.algorithm, "sha-256", "algorithm");
+    try check(d.verified, "not verified");
+}
+
+fn rs10() !void {
+    rplan.cuts = &.{5000};
+    const dir = tmpdir();
+    const path = join(dir, "r.bin");
+    const first = try rclient(opt("attempts", h.vnum(1)));
+    _ = try errOf(saveR(first.e, path, keepPartial(), .{}));
+    // The caller's copy, on the testing allocator: freed, or the suite fails.
+    var token = switch (first.e.xtoken.?(first.e.ptr, hr.?.slot, std.testing.allocator)) {
+        .err => |x| return fail("token(): {s}", .{x.msg}),
+        .ok => |t| t orelse return fail("no token", .{}),
+    };
+    defer token.deinit(std.testing.allocator);
+    try eqNum(token.offset, 5000, "offset");
+    try eqNum(token.size, @as(u64, SIZE), "size");
+    try eqStr(token.etag, "\"r1\"", "etag");
+    const text = try token.toJson(std.testing.allocator);
+    defer std.testing.allocator.free(text);
+    try check(std.mem.indexOf(u8, text, dir) == null, "the token names a path");
+    var back = switch (control.ResumeToken.fromJson(std.testing.allocator, text)) {
+        .err => |x| return fail("fromJson: {s}", .{x.msg}),
+        .ok => |t| t,
+    };
+    defer back.deinit(std.testing.allocator);
+    try eqStr(back.part, token.part, "the token read back");
+    var parts: usize = 0;
+    for (listing(dir)) |name| {
+        if (std.mem.endsWith(u8, name, ".part")) parts += 1;
+    }
+    try eqNum(parts, 1, "partials");
+
+    const other = try rclient(h.vnull());
+    var bad = [_]control.ResumeToken{ token, token, token, token };
+    bad[0].slot = "other";
+    bad[1].offset = 4000;
+    bad[2].etag = "W/\"r1\"";
+    bad[3].part = "../x.part";
+    for (bad) |b| try expectCode(other.e.xsaveResume.?(other.e.ptr, hr.?.slot, path, &b, h.vnull(), .{}), "binary_resume_invalid", "a token that does not fit");
+    try eqNum(gets.items.len, 1, "requests");
+    _ = try okOf(other.e.xsaveResume.?(other.e.ptr, hr.?.slot, path, &back, h.vnull(), .{}));
+    try check(eql(readFile(path), version(1)), "the file is not version 1");
+    try eqStr(gets.items[1].range, "bytes=5000-69999", "range");
+    try eqStr(gets.items[1].if_range, "\"r1\"", "if-range");
+    try noPartials(dir);
+}
+
+fn rs11() !void {
+    rplan.cuts = &.{1000};
+    const r = try rclient(h.vnull());
+    const rs = try okOf(r.e.xstream.?(r.e.ptr, hr.?.slot, h.vnull(), .{}));
+    var buf: [65536]u8 = undefined;
+    const failed = while (true) {
+        switch (rs.read(&buf)) {
+            .err => break true,
+            .n => |n| if (0 == n) break false,
+        }
+    };
+    try check(failed, "the cut stream ended whole");
+    try eqNum(gets.items.len, 1, "requests");
+}
+
+fn rsOff() !void {
+    rplan.cuts = &.{1000};
+    const r = try rclient(h.vnull());
+    const dir = tmpdir();
+    _ = try errOf(saveR(r.e, join(dir, "r.bin"), keepPartial(), .{}));
+    try eqNum(gets.items.len, 1, "requests");
+    try emptyDir(dir);
+    const token: control.ResumeToken = .{};
+    const x = try errOf(r.e.xsaveResume.?(r.e.ptr, hr.?.slot, join(dir, "r.bin"), &token, h.vnull(), .{}));
+    try eqStr(x.code, "binary_feature_inactive", x.msg);
+    try check(std.mem.indexOf(u8, x.msg, "resume plugin") != null, x.msg);
+}
+
+// The same loop against the test feature's store and its simulated faults.
+fn offlineResume(net: Value, opts: Value) *sdk.SDK {
+    const s = hr.?;
+    const seed = h.jo(&.{ .{ "data", h.vstr(version(3)) }, .{ "type", h.vstr(hmedia) }, .{ "digest", h.vstr(sha("sha-256", version(3))) } });
+    const key = if (0 == s.slot.len) "$body" else s.slot;
+    const testopts = h.jo(&.{
+        .{ "entity", h.jo(&.{.{ s.entity, h.jo(&.{.{ "p1", params(s.point) }}) }}) },
+        .{ "binary", h.jo(&.{.{ s.entity, h.jo(&.{.{ "p1", h.jo(&.{.{ key, seed }}) }}) }}) },
+        .{ "net", net },
+    });
+    const binary = h.jo(&.{.{ "active", h.vbool(true) }});
+    merge(binary, opts);
+    return sdk.test_sdk(testopts, h.jo(&.{.{ "feature", h.jo(&.{.{ "binary", binary }}) }}));
+}
+
+fn bodyFault(kind: []const u8, fields: Value) Value {
+    return h.jo(&.{.{ "body", h.jo(&.{.{ kind, fields }}) }});
+}
+
+fn ro1() !void {
+    const e = try ent(offlineResume(bodyFault("cut", h.jo(&.{ .{ "after", h.vnum(12345) }, .{ "times", h.vnum(2) } })), h.vnull()), hr.?);
+    const path = join(tmpdir(), "r.bin");
+    _ = try okOf(saveR(e, path, h.vnull(), .{}));
+    try check(eql(readFile(path), version(3)), "the file is not the seed");
+    if (has("digest")) {
+        const info = e.xinfo.?(e.ptr, hr.?.slot) orelse return fail("no info", .{});
+        try check(info.digest != null and info.digest.?.verified, "the digest was not verified");
+    }
+}
+
+fn ro2() !void {
+    const e = try ent(offlineResume(bodyFault("corrupt", h.jo(&.{.{ "at", h.vnum(777) }})), h.vnull()), hr.?);
+    const dir = tmpdir();
+    try expectCode(saveR(e, join(dir, "r.bin"), keepPartial(), .{}), "binary_digest_mismatch", "a corrupt byte");
+    try emptyDir(dir);
+}
+
+var slept: std.ArrayList(i64) = .empty;
+
+fn recordSleep(_: *anyopaque, _: std.mem.Allocator, arg: Value) anyerror!Value {
+    slept.append(A(), h.to_int(arg)) catch {};
+    return h.vnull();
+}
+
+var sleep_anchor: u8 = 0;
+
+fn ro3() !void {
+    slept.clearRetainingCapacity();
+    const net = bodyFault("stall", h.jo(&.{ .{ "after", h.vnum(100) }, .{ "ms", h.vnum(5) } }));
+    h.setp(net, "sleep", h.callable(@ptrCast(&sleep_anchor), recordSleep));
+    const e = try ent(offlineResume(net, h.vnull()), hr.?);
+    const path = join(tmpdir(), "r.bin");
+    _ = try okOf(saveR(e, path, h.vnull(), .{}));
+    try check(eql(readFile(path), version(3)), "the file is not the seed");
+    try eqNum(slept.items.len, 1, "sleeps");
+    try eqNum(slept.items[0], 5, "slept");
+}
+
+test "binary: resume" {
+    const found = slots();
+    if (0 == found.read.items.len and 0 == found.write.items.len and 0 == found.multipart.items.len) return noSlot();
+    defer cleanup();
+    hr = if (0 < found.read.items.len) found.read.items[0] else null;
+    if (hr) |r| hmedia = h.get_str(h.getp(r.point, "response"), "media") orelse "application/octet-stream";
+
+    var all: std.ArrayList(HCase) = .empty;
+    const add = struct {
+        fn f(o: *std.ArrayList(HCase), name: []const u8, run_: *const fn () anyerror!void) void {
+            o.append(A(), .{ .name = name, .run = run_ }) catch {};
+        }
+    }.f;
+    if (hr != null and has("fs") and has("resume")) {
+        add(&all, "a cut body is asked again from where it stopped, If-Range on its validator", rs1);
+        add(&all, "three cuts at different offsets still make one whole file", rs2);
+        add(&all, "a server that ignores the range restarts the file from zero, and says so", rs3);
+        add(&all, "a file that changes between attempts is never joined: it restarts whole", rs4);
+        add(&all, "with restart: false a changed file fails binary_changed, and leaves nothing", rs5);
+        add(&all, "a server that answers a resume with another version is refused", rs6);
+        add(&all, "a weak validator means no resume: one request, and the failure is final", rs7);
+        add(&all, "the attempts option bounds the loop", rs8);
+        if (has("digest")) add(&all, "the digest is verified over the whole resumed file", rs9);
+        add(&all, "a kept partial resumes in another client from its token", rs10);
+        if (has("stream")) add(&all, "stream() is not resumed: a cut stream fails once", rs11);
+        add(&all, "offline: a cut in the store's answer is resumed to the whole file", ro1);
+        if (has("digest")) add(&all, "offline: a corrupt byte fails the digest, and nothing is kept", ro2);
+        add(&all, "offline: a stall shorter than the idle limit is waited through", ro3);
+    } else if (hr != null and has("fs")) {
+        add(&all, "without the resume plugin a cut save fails once, and a token is refused", rsOff);
+    }
+    if (hr != null and has("fs")) try check(0 < all.items.len, "no resume case was built");
+    if (hr == null or !has("fs")) return;
+
+    var failed: usize = 0;
+    for (all.items) |c| {
+        gets.clearRetainingCapacity();
+        rplan = .{};
+        c.run() catch |e| {
+            failed += 1;
+            std.debug.print("binary: FAILED {s}: {s}\n", .{ c.name, @errorName(e) });
+            continue;
+        };
+        std.debug.print("binary: ok {s}\n", .{c.name});
+    }
+    std.debug.print("binary: resume ran {d} case(s), {d} failed\n", .{ all.items.len, failed });
+    try std.testing.expectEqual(@as(usize, 0), failed);
+}
+
+
+// A resume from a token, and inside one save, against scripted answers: a
+// file of KSIZE bytes whose strong validator is "k1".
+const KSIZE: usize = 20000;
+
+fn kfull() []const u8 {
+    const out = A().alloc(u8, KSIZE) catch unreachable;
+    for (out, 0..) |*b, i| b.* = @truncate(i * 11 + 17);
+    return out;
+}
+
+const Over = struct { name: []const u8, value: ?[]const u8 };
+
+fn overridden(base: []const [2][]const u8, over: []const Over) Value {
+    const out = hdrs(withType(base));
+    for (over) |o| {
+        if (o.value) |v| {
+            h.setp(out, o.name, h.vstr(v));
+        } else {
+            _ = out.object.fetchOrderedRemove(o.name);
+        }
+    }
+    return out;
+}
+
+// A 200 broken at `at` bytes.
+fn kcut(at: usize, over: []const Over) Value {
+    const out = answer(200, "OK", overridden(&.{ .{ "etag", "\"k1\"" }, .{ "content-length", fmt("{d}", .{KSIZE}) } }, over));
+    h.setp(out, "stream", chunks(kfull()[0..at], at));
+    return out;
+}
+
+// A 206 for the rest of the file from `first`, each header overridable or
+// left out, with the body given or the rest of the file.
+fn krest(first: usize, over: []const Over, body: ?[]const u8) Value {
+    const out = answer(206, "Partial Content", overridden(&.{
+        .{ "etag", "\"k1\"" },
+        .{ "content-range", fmt("bytes {d}-{d}/{d}", .{ first, KSIZE - 1, KSIZE }) },
+        .{ "content-length", fmt("{d}", .{KSIZE - first}) },
+    }, over));
+    h.setp(out, "stream", chunks(body orelse kfull()[first..], null));
+    return out;
+}
+
+// The answers a script gives, by the number of the call.
+var kreply: *const fn (n: usize, def: Value) Value = undefined;
+
+fn kdispatch(self: *Script, _: []const u8, def: Value) Value {
+    return kreply(self.calls(), def);
+}
+
+fn kscript(reply: *const fn (n: usize, def: Value) Value) *Script {
+    kreply = reply;
+    return scriptWith(kdispatch);
+}
+
+const Kept = struct {
+    dir: []const u8,
+    file: []const u8,
+    err: *Err,
+    token: control.ResumeToken,
+    part: []const u8,
+
+    fn bytes(self: Kept) []const u8 {
+        return readFile(self.part);
+    }
+};
+
+fn cut5000(_: usize, _: Value) Value {
+    return kcut(5000, &.{});
+}
+
+// A save broken at 5000 bytes that kept its partial.
+fn keptPartial() !Kept {
+    const dir = tmpdir();
+    const file_ = join(dir, "k.bin");
+    const e = try readEnt(kscript(cut5000).fetch(), opt("attempts", h.vnum(1)));
+    const x = try errOf(e.xsave.?(e.ptr, hr.?.slot, file_, keepPartial(), .{}));
+    const token = (try tokenOf(e)) orelse return fail("no token was kept", .{});
+    return .{ .dir = dir, .file = file_, .err = x, .token = token, .part = join(dir, token.part) };
+}
+
+fn exists(path: []const u8) bool {
+    _ = Dir.cwd().statFile(h.IO(), path, .{ .follow_symlinks = false }) catch return false;
+    return true;
+}
+
+var kover: []const Over = &.{};
+var kbody: ?[]const u8 = null;
+var kfirst: usize = 5000;
+
+fn restOver(_: usize, _: Value) Value {
+    return krest(kfirst, kover, kbody);
+}
+
+fn resumeWith(k: Kept, reply: *const fn (n: usize, def: Value) Value, opts: Value) !struct { r: ents.Same, s: *Script, e: ents.CodecEntity } {
+    const s = kscript(reply);
+    const e = try readEnt(s.fetch(), opts);
+    return .{ .r = e.xsaveResume.?(e.ptr, hr.?.slot, k.file, &k.token, h.vnull(), .{}), .s = s, .e = e };
+}
+
+fn hH24() !void {
+    const k = try keptPartial();
+    try eqStr(k.err.code, "binary_truncated", k.err.msg);
+    const before = k.bytes();
+    const Other = struct { name: []const u8, first: usize, over: []const Over };
+    const others = [_]Other{
+        .{ .name = "no etag", .first = 5000, .over = &.{.{ .name = "etag", .value = null }} },
+        .{ .name = "a weak etag", .first = 5000, .over = &.{.{ .name = "etag", .value = "W/\"k1\"" }} },
+        .{ .name = "another etag", .first = 5000, .over = &.{.{ .name = "etag", .value = "\"k2\"" }} },
+        .{ .name = "another first byte", .first = 4000, .over = &.{} },
+        .{ .name = "another total", .first = 5000, .over = &.{.{ .name = "content-range", .value = "bytes 5000-19999/30000" }} },
+        .{ .name = "no total", .first = 5000, .over = &.{.{ .name = "content-range", .value = "bytes 5000-19999/*" }} },
+    };
+    for (others) |o| {
+        kfirst = o.first;
+        kover = o.over;
+        kbody = null;
+        const got = try resumeWith(k, restOver, h.vnull());
+        try expectCode(got.r, "binary_resume_invalid", o.name);
+        try check(eql(k.bytes(), before), o.name);
+        try check(!exists(k.file), o.name);
+    }
+    kfirst = 5000;
+    kover = &.{};
+    const whole = struct {
+        fn f(_: usize, _: Value) Value {
+            const out = answer(200, "OK", hdrs(withType(&.{ .{ "etag", "\"k2\"" }, .{ "content-length", fmt("{d}", .{KSIZE}) } })));
+            h.setp(out, "stream", chunks(kfull(), null));
+            return out;
+        }
+    }.f;
+    try expectCode((try resumeWith(k, whole, opt("restart", h.vbool(false)))).r, "binary_changed", "a whole answer under restart: false");
+    try check(eql(k.bytes(), before), "the partial changed");
+
+    var elsewhere = k.token;
+    const pairs = A().alloc(control.MatchPair, k.token.match.len + 1) catch unreachable;
+    @memcpy(pairs[0..k.token.match.len], k.token.match);
+    pairs[k.token.match.len] = .{ .key = "other", .value = "p2" };
+    elsewhere.match = pairs;
+    const s = kscript(restOver);
+    const e = try readEnt(s.fetch(), h.vnull());
+    try expectCode(e.xsaveResume.?(e.ptr, hr.?.slot, k.file, &elsewhere, h.vnull(), .{}), "binary_resume_invalid", "another record");
+    try eqNum(s.calls(), 0, "requests");
+
+    kover = &.{.{ .name = "content-digest", .value = sha("sha-256", kfull()[5000..]) }};
+    const got = try resumeWith(k, restOver, h.vnull());
+    _ = try okOf(got.r);
+    try check(eql(readFile(k.file), kfull()), "the file is not whole");
+    const info = got.e.xinfo.?(got.e.ptr, hr.?.slot);
+    try check(info == null or info.?.digest == null or !info.?.digest.?.verified, "a digest of the part verified the file");
+    try noPartials(k.dir);
+    kover = &.{};
+}
+
+fn cutThenRest6000(n: usize, _: Value) Value {
+    return if (1 == n) kcut(5000, &.{}) else krest(6000, &.{}, null);
+}
+
+fn hH24Final() !void {
+    const k = try keptPartial();
+    var more: std.ArrayList(u8) = .empty;
+    more.appendSlice(A(), kfull()[5000..]) catch {};
+    more.appendNTimes(A(), 0, 100) catch {};
+    kfirst = 5000;
+    kover = &.{};
+    kbody = more.items;
+    const got = try resumeWith(k, restOver, h.vnull());
+    kbody = null;
+    try expectCode(got.r, "binary_truncated", "more than declared");
+    try eqNum(got.s.calls(), 1, "requests");
+    try check(!exists(k.file), "the destination was written");
+    const dir = tmpdir();
+    const s = kscript(cutThenRest6000);
+    const e = try readEnt(s.fetch(), h.vnull());
+    try expectCode(e.xsave.?(e.ptr, hr.?.slot, join(dir, "g.bin"), h.vnull(), .{}), "binary_truncated", "another first byte");
+    try eqNum(s.calls(), 2, "requests");
+    try emptyDir(dir);
+}
+
+fn cutThenOver(n: usize, _: Value) Value {
+    return if (1 == n) kcut(5000, &.{}) else krest(5000, kover, null);
+}
+
+fn hH40() !void {
+    const Wrong = struct { name: []const u8, over: []const Over };
+    const wrongs = [_]Wrong{
+        .{ .name = "another media type", .over = &.{.{ .name = "content-type", .value = "text/html" }} },
+        .{ .name = "a coded answer", .over = &.{.{ .name = "content-encoding", .value = "gzip" }} },
+    };
+    for (wrongs) |w| {
+        kover = w.over;
+        const dir = tmpdir();
+        const path = join(dir, "g.bin");
+        const s = kscript(cutThenOver);
+        const e = try readEnt(s.fetch(), h.vnull());
+        const x = try errOf(e.xsave.?(e.ptr, hr.?.slot, path, keepPartial(), .{}));
+        try eqStr(x.code, "binary_type_unexpected", w.name);
+        try eqNum(s.calls(), 2, w.name);
+        try check(!exists(path), w.name);
+        const token = x.@"resume" orelse return fail("{s}: no token on the error", .{w.name});
+        try check(eql(readFile(join(dir, token.part)), kfull()[0..5000]), "the continuation was written");
+
+        const bare = tmpdir();
+        const t = kscript(cutThenOver);
+        const e2 = try readEnt(t.fetch(), h.vnull());
+        try expectCode(e2.xsave.?(e2.ptr, hr.?.slot, join(bare, "g.bin"), h.vnull(), .{}), "binary_type_unexpected", w.name);
+        try emptyDir(bare);
+
+        const k = try keptPartial();
+        const before = k.bytes();
+        kfirst = 5000;
+        kbody = null;
+        try expectCode((try resumeWith(k, restOver, h.vnull())).r, "binary_type_unexpected", w.name);
+        try check(eql(k.bytes(), before), w.name);
+        try check(!exists(k.file), w.name);
+    }
+    kover = &.{};
+}
+
+fn hH41() !void {
+    const wrong = sha("sha-256", "another file");
+    const part256 = sha("sha-256", kfull()[5000..]);
+    kfirst = 5000;
+    kbody = null;
+
+    kover = &.{.{ .name = "content-digest", .value = wrong }};
+    var k = try keptPartial();
+    try expectCode((try resumeWith(k, restOver, h.vnull())).r, "binary_digest_mismatch", "a wrong digest of the part passed");
+    try check(!exists(k.file), "a wrong digest of the part");
+
+    kover = &.{.{ .name = "content-digest", .value = part256 }};
+    k = try keptPartial();
+    var before = k.bytes();
+    try expectCode((try resumeWith(k, restOver, opt("requireDigest", h.vbool(true)))).r, "binary_digest_required", "a digest of the part stood for the file");
+    try check(!exists(k.file), "required");
+    try check(eql(k.bytes(), before), "required: the partial changed");
+
+    k = try keptPartial();
+    var got = try resumeWith(k, restOver, h.vnull());
+    _ = try okOf(got.r);
+    const info = got.e.xinfo.?(got.e.ptr, hr.?.slot);
+    try check(info == null or info.?.digest == null or !info.?.digest.?.verified, "a digest of the part verified the file");
+
+    for ([_][]const u8{ "sha-256", "sha-512" }) |alg| {
+        kover = &.{.{ .name = "repr-digest", .value = sha(alg, kfull()) }};
+        k = try keptPartial();
+        got = try resumeWith(k, restOver, opt("requireDigest", h.vbool(true)));
+        _ = try okOf(got.r);
+        try check(eql(readFile(k.file), kfull()), alg);
+        const d = (got.e.xinfo.?(got.e.ptr, hr.?.slot) orelse return fail("no info", .{})).digest orelse return fail("no digest", .{});
+        try eqStr(d.algorithm, alg, alg);
+        try check(d.verified and d.reason == null, alg);
+    }
+
+    kover = &.{.{ .name = "repr-digest", .value = wrong }};
+    k = try keptPartial();
+    before = k.bytes();
+    try expectCode((try resumeWith(k, restOver, h.vnull())).r, "binary_digest_mismatch", "a wrong digest of the file");
+    try check(!exists(k.file), "a wrong digest of the file");
+
+    kover = &.{.{ .name = "content-digest", .value = wrong }};
+    const dir = tmpdir();
+    const s = kscript(cutThenOver);
+    const e = try readEnt(s.fetch(), h.vnull());
+    try expectCode(e.xsave.?(e.ptr, hr.?.slot, join(dir, "g.bin"), h.vnull(), .{}), "binary_digest_mismatch", "a continuation's wrong digest passed");
+    try emptyDir(dir);
+
+    kover = &.{.{ .name = "content-digest", .value = part256 }};
+    const t = kscript(struct {
+        fn f(n: usize, _: Value) Value {
+            return if (1 == n) kcut(5000, &.{.{ .name = "repr-digest", .value = sha("sha-256", kfull()) }}) else krest(5000, kover, null);
+        }
+    }.f);
+    const e2 = try readEnt(t.fetch(), h.vnull());
+    _ = try okOf(e2.xsave.?(e2.ptr, hr.?.slot, join(dir, "g.bin"), h.vnull(), .{}));
+    try check(eql(readFile(join(dir, "g.bin")), kfull()), "the file is not whole");
+    const d = (e2.xinfo.?(e2.ptr, hr.?.slot) orelse return fail("no info", .{})).digest orelse return fail("no digest", .{});
+    try check(d.verified, "the whole file's digest was not verified");
+    kover = &.{};
+}
+
+fn realpath(path: []const u8) []const u8 {
+    return Dir.cwd().realPathFileAlloc(h.IO(), path, A()) catch path;
+}
+
+// A link the platform really made, or null where it made none.
+fn symlinked(target: []const u8, at: []const u8) bool {
+    Dir.cwd().symLink(h.IO(), realpath(target), at, .{}) catch return false;
+    const st = Dir.cwd().statFile(h.IO(), at, .{ .follow_symlinks = false }) catch return false;
+    return st.kind == .sym_link;
+}
+
+fn kresume(k: Kept, file_: []const u8, token: *const control.ResumeToken) ![]const u8 {
+    kfirst = 5000;
+    kover = &.{};
+    kbody = null;
+    const s = kscript(restOver);
+    const e = try readEnt(s.fetch(), h.vnull());
+    const x = try errOf(e.xsaveResume.?(e.ptr, hr.?.slot, file_, token, h.vnull(), .{}));
+    try eqNum(s.calls(), 0, "requests");
+    _ = k;
+    return x.code;
+}
+
+fn hH25() !void {
+    const io = h.IO();
+    const cwd = Dir.cwd();
+    const k = try keptPartial();
+    try check(0 < k.token.sha256.len, "the token binds no content");
+    const before = k.bytes();
+    const victim = join(tmpdir(), "victim.bin");
+    writeFile(victim, before);
+    const away = fmt("{s}.away", .{k.part});
+    cwd.rename(k.part, cwd, away, io) catch return fail("no rename", .{});
+    if (symlinked(victim, k.part)) {
+        try eqStr(try kresume(k, k.file, &k.token), "binary_resume_invalid", "a link");
+        try check(eql(readFile(victim), before), "the victim changed");
+        cwd.deleteFile(io, k.part) catch {};
+    } else {
+        std.debug.print("binary: H25: no link is made here, its link half is not run\n", .{});
+    }
+    cwd.rename(away, cwd, k.part, io) catch return fail("no rename back", .{});
+
+    const hard = fmt("{s}.hard", .{victim});
+    if (cwd.hardLink(k.part, cwd, hard, io, .{})) {
+        try eqStr(try kresume(k, k.file, &k.token), "binary_resume_invalid", "a second link");
+        cwd.deleteFile(io, hard) catch {};
+    } else |_| {
+        std.debug.print("binary: H25: no hard link is made here, its half is not run\n", .{});
+    }
+
+    const other = A().dupe(u8, before) catch unreachable;
+    other[100] ^= 0xff;
+    writeFile(k.part, other);
+    try eqStr(try kresume(k, k.file, &k.token), "binary_resume_invalid", "other content");
+    try check(eql(k.bytes(), other), "other content: the partial changed");
+    writeFile(k.part, before);
+
+    try eqStr(try kresume(k, join(k.dir, "z.bin"), &k.token), "binary_resume_invalid", "another destination");
+    try eqStr(try kresume(k, join(k.dir, "k"), &k.token), "binary_resume_invalid", "a destination it prefixes");
+    var bare = k.token;
+    bare.sha256 = "";
+    try eqStr(try kresume(k, k.file, &bare), "binary_resume_invalid", "no hash");
+    try check(eql(k.bytes(), before), "the partial changed");
+    try check(!exists(k.file), "the destination was written");
+}
+
+// The first report renames the partial away and puts a link to a victim in
+// its place.
+const Swap = struct {
+    part: []const u8,
+    victim: []const u8,
+    swapped: bool = false,
+    linked: bool = false,
+
+    fn call(p: *anyopaque, _: control.Progress) void {
+        const self: *Swap = @ptrCast(@alignCast(p));
+        if (self.swapped) return;
+        self.swapped = true;
+        Dir.cwd().rename(self.part, Dir.cwd(), fmt("{s}.away", .{self.part}), h.IO()) catch return;
+        self.linked = symlinked(self.victim, self.part);
+    }
+};
+
+fn hH25Swap() !void {
+    const k = try keptPartial();
+    const victim = join(tmpdir(), "victim.bin");
+    writeFile(victim, "VICTIM");
+    var swap: Swap = .{ .part = k.part, .victim = victim };
+    kfirst = 5000;
+    kover = &.{};
+    kbody = null;
+    const s = kscript(restOver);
+    const e = try readEnt(s.fetch(), h.vnull());
+    const r = e.xsaveResume.?(e.ptr, hr.?.slot, k.file, &k.token, h.vnull(), .{ .progress = .{ .ptr = @ptrCast(&swap), .call = Swap.call } });
+    try check(swap.swapped, "no progress was reported");
+    if (!swap.linked) {
+        std.debug.print("binary: H25: no link is made here, the swap is not run\n", .{});
+        return;
+    }
+    try expectCode(r, "binary_resume_invalid", "a swapped partial");
+    try check(eql(readFile(victim), "VICTIM"), "the victim changed");
+    try check(!exists(k.file), "the destination was written");
+}
+
+fn h26Reply(n: usize, def: Value) Value {
+    if (1 == n) return kcut(7000, &.{});
+    if (headerOf(h.getp(def, "headers"), "range") != null) return krest(7000, &.{}, null);
+    const out = answer(200, "OK", hdrs(withType(&.{ .{ "etag", "\"k1\"" }, .{ "content-length", fmt("{d}", .{KSIZE}) } })));
+    h.setp(out, "stream", chunks(kfull(), null));
+    return out;
+}
+
+fn sameToken(a: control.ResumeToken, b: control.ResumeToken) bool {
+    if (a.match.len != b.match.len) return false;
+    for (a.match, b.match) |x, y| {
+        if (!eql(x.key, y.key) or !eql(x.value, y.value)) return false;
+    }
+    return eql(a.entity, b.entity) and eql(a.slot, b.slot) and eql(a.part, b.part) and a.offset == b.offset and
+        a.size == b.size and eql(a.etag, b.etag) and eql(a.sha256, b.sha256);
+}
+
+fn hH26() !void {
+    const dir = tmpdir();
+    const e = try readEnt(kscript(h26Reply).fetch(), opt("attempts", h.vnum(1)));
+    const x = try errOf(e.xsave.?(e.ptr, hr.?.slot, join(dir, "a.bin"), keepPartial(), .{}));
+    const token = x.@"resume" orelse return fail("no token on the error", .{});
+    try eqNum(token.offset, 7000, "offset");
+    try check(std.mem.indexOf(u8, x.to_json(), dir) == null, "the error names a path");
+    try check(sameToken((try tokenOf(e)) orelse return fail("no token kept", .{}), token), "token() is not the error's");
+    _ = try okOf(e.xsave.?(e.ptr, hr.?.slot, join(dir, "b.bin"), h.vnull(), .{}));
+    try check(sameToken((try tokenOf(e)) orelse return fail("the token was dropped", .{}), token), "another save dropped the token");
+    _ = try okOf(e.xsaveResume.?(e.ptr, hr.?.slot, join(dir, "a.bin"), &token, h.vnull(), .{}));
+    try check(eql(readFile(join(dir, "a.bin")), kfull()), "the file is not whole");
+    try check((try tokenOf(e)) == null, "the token outlived its partial");
+    const names = listing(dir);
+    try eqNum(names.len, 2, "files");
+    try eqStr(names[0], "a.bin", "files");
+    try eqStr(names[1], "b.bin", "files");
+}
+
+// H23's second half: a body closed early is asked again from where it
+// stopped, and completes.
+const EARLY_CUT: usize = 9000;
+var early_asked: std.ArrayList(?usize) = .empty;
+
+fn earlyReply(_: *Script, url: []const u8, def: Value) Value {
+    const whole = file(url);
+    const range = headerOf(h.getp(def, "headers"), "range");
+    early_asked.append(A(), if (range) |r| (if (rangeStart(r)) |a| a.first else null) else null) catch {};
+    const headers = hdrs(withType(&.{ .{ "etag", "\"t1\"" }, .{ "accept-ranges", "bytes" } }));
+    if (range) |r| {
+        if (rangeStart(r)) |a| {
+            h.setp(headers, "content-range", h.vstr(fmt("bytes {d}-{d}/{d}", .{ a.first, SIZE - 1, SIZE })));
+            h.setp(headers, "content-length", h.vstr(fmt("{d}", .{SIZE - a.first})));
+            const out = answer(206, "Partial Content", headers);
+            h.setp(out, "stream", chunks(whole[a.first..], null));
+            return out;
+        }
+    }
+    h.setp(headers, "content-length", h.vstr(fmt("{d}", .{SIZE})));
+    const out = answer(200, "OK", headers);
+    h.setp(out, "stream", chunks(whole[0..EARLY_CUT], EARLY_CUT));
+    return out;
+}
+
+fn tH23Resume() !void {
+    early_asked.clearRetainingCapacity();
+    const s = scriptWith(earlyReply);
+    const e = try readEnt(s.fetch(), h.vnull());
+    const path = join(tmpdir(), "resumed.bin");
+    _ = try okOf(e.xsave.?(e.ptr, hr.?.slot, path, h.vnull(), .{}));
+    try eqNum(early_asked.items.len, 2, "requests");
+    try check(early_asked.items[0] == null, "the first request asked a range");
+    const second = early_asked.items[1] orelse return fail("the second request asked no range", .{});
+    try check(0 < second and second <= EARLY_CUT, "the second request did not ask from where the body stopped");
+    try eqStr(sha("sha-256", readFile(path)), sha("sha-256", file(s.urls.items[0])), "the file");
+}
+
+// H38: a simulated body fault touches a transfer and nothing else.
+fn tH38() !void {
+    var json_op: ?Slot = null;
+    for (slots().read.items) |r| {
+        if (0 < r.slot.len) json_op = r;
+    }
+    const s = json_op orelse {
+        std.debug.print("binary: H38: no read slot here has an operation of its own beside it, the case is not run\n", .{});
+        return;
+    };
+    const seed = A().alloc(u8, STORE) catch unreachable;
+    for (seed, 0..) |*b, i| b.* = @truncate(i * 5 + 3);
+    const testopts = h.jo(&.{
+        .{ "entity", h.jo(&.{.{ s.entity, h.jo(&.{.{ "p1", params(s.point) }}) }}) },
+        .{ "binary", h.jo(&.{.{ s.entity, h.jo(&.{.{ "p1", h.jo(&.{.{ s.slot, h.vstr(seed) }}) }}) }}) },
+        .{ "net", h.jo(&.{.{ "body", h.jo(&.{ .{ "cut", h.jo(&.{.{ "after", h.vnum(10) }}) }, .{ "corrupt", h.jo(&.{.{ "at", h.vnum(2) }}) } }) }}) },
+    });
+    const cl = sdk.test_sdk(testopts, h.jo(&.{.{ "feature", h.jo(&.{.{ "binary", h.jo(&.{.{ "active", h.vbool(true) }}) }}) }}));
+    const e = try ent(cl, s);
+    _ = try okOf(e.op(e.ptr, "load", params(s.point), h.vnull(), .{}));
+    try expectCode(e.xbytes.?(e.ptr, s.slot, h.vnull(), .{}), "binary_truncated", "the slot's first read");
+    try check(eql(try okOf(e.xbytes.?(e.ptr, s.slot, h.vnull(), .{})), seed), "the next read is not whole");
 }

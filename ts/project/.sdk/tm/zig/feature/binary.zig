@@ -25,6 +25,7 @@ const Response = response_mod.Response;
 const Transfer = control.Transfer;
 const TransferInfo = control.TransferInfo;
 const BinaryCtrl = control.BinaryCtrl;
+const ResumeToken = control.ResumeToken;
 const BinaryCall = binary.BinaryCall;
 const BinarySource = binary.BinarySource;
 const Reader = binary.Reader;
@@ -53,6 +54,28 @@ pub const ChunkSink = struct {
     write: *const fn (ptr: *anyopaque, chunk: []const u8) ?*SdkError,
     commit: *const fn (ptr: *anyopaque) ?*SdkError,
     abort: *const fn (ptr: *anyopaque) void,
+    // A sink that can keep its partial for a later resume.
+    kept: ?*const KeptOps = null,
+};
+
+pub const KeptOps = struct {
+    // The partial's base name.
+    part: *const fn (ptr: *anyopaque) []const u8,
+    size: *const fn (ptr: *anyopaque) u64,
+    truncate: *const fn (ptr: *anyopaque) ?*SdkError,
+    // The partial's bytes so far, fed to a hasher.
+    read: *const fn (ptr: *anyopaque, into: Hasher) ?*SdkError,
+    // Closes the partial and leaves it in place.
+    keep: *const fn (ptr: *anyopaque) void,
+    // The base64 SHA-256 of what the partial holds.
+    sha256: *const fn (ptr: *anyopaque) []const u8,
+};
+
+// A kept partial, opened and checked before any request; the sink made from
+// it takes its handle, and `close` lets go of one no sink took.
+pub const KeptPart = struct {
+    ptr: *anyopaque,
+    close: *const fn (ptr: *anyopaque) void,
 };
 
 pub const FsPlugin = struct {
@@ -61,7 +84,8 @@ pub const FsPlugin = struct {
     target: *const fn (path: []const u8, overwrite: bool) Res([]const u8),
     directory: *const fn (dir: []const u8) Res([]const u8),
     inside: *const fn (dir: []const u8, name: []const u8) Res([]const u8),
-    sink: *const fn (file: []const u8, overwrite: bool) Res(ChunkSink),
+    sink: *const fn (file: []const u8, overwrite: bool, kept: ?KeptPart) Res(ChunkSink),
+    resumePart: *const fn (file: []const u8, token: *const ResumeToken) Res(KeptPart),
 };
 
 pub const Hasher = struct {
@@ -75,10 +99,42 @@ pub const DigestPlugin = struct {
     hasher: *const fn (algorithm: []const u8) Hasher,
 };
 
+// The loop that resumes a broken save(), and the check of a caller's token.
+pub const ResumePlugin = struct {
+    check: *const fn (token: *const ResumeToken, call: BinaryCall) Res(*ResumeToken),
+    receive: *const fn (env: *const ResumeEnv, ctx: *Context, response: *Response, t: *Transfer, expect: Expect, out: ChunkSink) ?*SdkError,
+};
+
+// What the resume plugin needs of this module, as values, so the feature
+// compiles without it.
+pub const ResumeEnv = struct {
+    core: *anyopaque,
+    options: Value,
+    digest: ?DigestPlugin,
+    // An answer checked as a first answer is, into a sink.
+    expect: *const fn (core: *anyopaque, ctx: *Context, response: *Response, t: *Transfer) Res(Expect),
+    tokens: *binary.SlotTokens,
+    entity: []const u8,
+    matched: []const control.MatchPair,
+
+    // The slot's last kept partial, a convenience: the call that kept it
+    // also has it on its error.
+    pub fn keepToken(self: *const ResumeEnv, token: ResumeToken) void {
+        self.tokens.put(h.A(), token.slot, token) catch {};
+    }
+
+    // A call forgets the slot's token only when it is that call's own partial.
+    pub fn dropToken(self: *const ResumeEnv, slot: []const u8, part: []const u8) void {
+        const kept = self.tokens.get(slot) orelse return;
+        if (std.mem.eql(u8, kept.part, part)) _ = self.tokens.remove(slot);
+    }
+};
+
 pub const Plugins = struct {
     stream: ?StreamPlugin = null,
     fs: ?FsPlugin = null,
     digest: ?DigestPlugin = null,
+    @"resume": ?ResumePlugin = null,
 };
 
 // Unicode's format characters (category Cf), the bidirectional and
@@ -341,7 +397,7 @@ const SinkFactory = struct {
     make: *const fn (ptr: *anyopaque, info: TransferInfo) Res(ChunkSink),
 };
 
-const Expect = struct {
+pub const Expect = struct {
     length: ?u64,
     cap: ?u64,
     cap_name: []const u8,
@@ -364,7 +420,7 @@ const TickState = struct {
                 .count = t.count,
                 .total = t.total,
                 .attempt = t.attempt,
-                .restarted = 1 < t.attempt,
+                .restarted = t.restarted orelse (1 < t.attempt),
             });
         }
     }
@@ -483,6 +539,7 @@ const ReadJob = struct {
     transfer: *Transfer,
     mode: Mode,
     factory: ?SinkFactory = null,
+    call: BinaryCall,
 
     fn receive(p: *anyopaque, ctx: *Context, response: *Response) errmod.E!void {
         const self: *ReadJob = @ptrCast(@alignCast(p));
@@ -514,6 +571,7 @@ pub const Core = struct {
         t.if_none_match = h.get_str(opts, "ifNoneMatch");
         t.cancel = ctrl.cancel;
         t.signal = h.getp(ctrl.ctrl, "signal");
+        t.keep_partial = h.getp(opts, "keepPartial") == .bool and h.getp(opts, "keepPartial").bool;
         const st = h.A().create(TickState) catch unreachable;
         st.* = .{ .progress = ctrl.progress };
         t.tick = .{ .ptr = @ptrCast(st), .call = TickState.call };
@@ -531,7 +589,7 @@ pub const Core = struct {
         t.tickNow(true);
     }
 
-    fn read(self: *Core, call: BinaryCall, opts: Value, ctrl: BinaryCtrl, mode: Mode, factory: ?SinkFactory, streamed: bool) Res(*Transfer) {
+    fn read(self: *Core, call: BinaryCall, opts: Value, ctrl: BinaryCtrl, mode: Mode, factory: ?SinkFactory, streamed: bool, from: ?*const ResumeToken) Res(*Transfer) {
         if (!self.allows(call.direction)) return .{ .err = denied(call.direction) };
         const range = switch (parse_range(opts)) {
             .err => |e| return .{ .err = e },
@@ -541,8 +599,12 @@ pub const Core = struct {
         t.range = range;
         t.accept_whole = h.getp(opts, "acceptWhole") == .bool and h.getp(opts, "acceptWhole").bool;
         t.streamed = streamed;
+        if (from) |tok| {
+            t.if_range = tok.etag;
+            t.resume_from = tok;
+        }
         const job = h.A().create(ReadJob) catch unreachable;
-        job.* = .{ .core = self, .transfer = t, .mode = mode, .factory = factory };
+        job.* = .{ .core = self, .transfer = t, .mode = mode, .factory = factory, .call = call };
         t.receive = .{ .ptr = @ptrCast(job), .call = ReadJob.receive };
         if (call.runOp(ctrl.ctrl, .{ .transfer = t })) |e| return .{ .err = e };
         if (mode != .defer_) self.finish(call, t);
@@ -592,6 +654,13 @@ pub const Core = struct {
                     },
                     .ok => |s| s,
                 };
+                // A sink that can be kept is resumed through, where the plugin is.
+                if (self.plugins.@"resume") |plugin| {
+                    if (sink.kept != null) {
+                        const env = self.resumeEnv(job);
+                        return plugin.receive(&env, ctx, response, t, expect, sink);
+                    }
+                }
                 if (copy(reader, null, sink)) |e| {
                     reader.close();
                     sink.abort(sink.ptr);
@@ -643,6 +712,8 @@ pub const Core = struct {
         if (206 == status) {
             const answered = transfer.contentRange(header(headers, "content-range"));
             if (!transfer.rangeAnswered(t.range, answered)) {
+                if (t.resume_from != null) return .{ .err = mk("binary_resume_invalid", "The resume token does not fit " ++
+                    "this download: the server answered a range other than the rest of the file.") };
                 return .{ .err = mk("binary_truncated", if (t.range) |r|
                     fmt("The server answered a range other than the one asked for ({s}).", .{range_header(r)[6..]})
                 else
@@ -676,7 +747,9 @@ pub const Core = struct {
             if (d.invalid) return .{ .err = mk("binary_digest_mismatch", fmt("The server's {s} digest is not a base64 value.", .{d.algorithm})) };
         }
         const require = sup.fopt_bool(self.options, "requireDigest", false);
-        if (digest == null and require) {
+        // A resume's partial answer: the plugin asks for a digest of the whole file.
+        const resuming = 206 == status and t.resume_from != null;
+        if (digest == null and require and !resuming) {
             return .{ .err = mk("binary_digest_required", if (encoded)
                 "The server answered a coded file, whose digest cannot be verified, and this SDK requires one (option requireDigest)."
             else
@@ -702,6 +775,23 @@ pub const Core = struct {
             .cap_name = if (memory) "maxBuffer" else "maxBytes",
             .digest = if (self.plugins.digest != null) digest else null,
         } };
+    }
+
+    fn resumeEnv(self: *Core, job: *ReadJob) ResumeEnv {
+        return .{
+            .core = @ptrCast(self),
+            .options = self.options,
+            .digest = self.plugins.digest,
+            .expect = expectSink,
+            .tokens = job.call.tokens,
+            .entity = job.call.entity_name,
+            .matched = job.call.matched,
+        };
+    }
+
+    fn expectSink(p: *anyopaque, ctx: *Context, response: *Response, t: *Transfer) Res(Expect) {
+        const self: *Core = @ptrCast(@alignCast(p));
+        return self.expectOf(ctx, response, t, false);
     }
 
     fn uploadDigest(self: *Core, source: BinarySource, algorithm: []const u8) Res([]const u8) {
@@ -746,6 +836,7 @@ pub const Core = struct {
             .stream = extStream,
             .pipe = extPipe,
             .save = extSave,
+            .saveResume = extSaveResume,
             .saveInto = extSaveInto,
             .put = extPut,
         };
@@ -782,7 +873,7 @@ fn extPathSource(p: *anyopaque, path: []const u8, name: ?[]const u8, ty: ?[]cons
 }
 
 fn extBytes(p: *anyopaque, call: BinaryCall, opts: Value, ctrl: BinaryCtrl) Res([]const u8) {
-    const t = switch (core_of(p).read(call, opts, ctrl, .memory, null, false)) {
+    const t = switch (core_of(p).read(call, opts, ctrl, .memory, null, false, null)) {
         .err => |e| return .{ .err = e },
         .ok => |t| t,
     };
@@ -792,7 +883,7 @@ fn extBytes(p: *anyopaque, call: BinaryCall, opts: Value, ctrl: BinaryCtrl) Res(
 fn extStream(p: *anyopaque, call: BinaryCall, opts: Value, ctrl: BinaryCtrl) Res(*binary.BinaryReadStream) {
     const core = core_of(p);
     if (core.plugins.stream == null) return .{ .err = binary.plugin_inactive("stream()", "stream") };
-    const t = switch (core.read(call, opts, ctrl, .defer_, null, true)) {
+    const t = switch (core.read(call, opts, ctrl, .defer_, null, true, null)) {
         .err => |e| return .{ .err = e },
         .ok => |t| t,
     };
@@ -809,7 +900,7 @@ fn extStream(p: *anyopaque, call: BinaryCall, opts: Value, ctrl: BinaryCtrl) Res
 fn extPipe(p: *anyopaque, call: BinaryCall, sink: binary.Sink, opts: Value, ctrl: BinaryCtrl) ?*SdkError {
     const core = core_of(p);
     if (core.plugins.stream == null) return binary.plugin_inactive("pipe()", "stream");
-    const t = switch (core.read(call, opts, ctrl, .defer_, null, false)) {
+    const t = switch (core.read(call, opts, ctrl, .defer_, null, false, null)) {
         .err => |e| return e,
         .ok => |t| t,
     };
@@ -839,10 +930,11 @@ const SaveFactory = struct {
     dir: []const u8 = "",
     fallback: ?[]const u8 = null,
     overwrite: bool,
+    kept: ?KeptPart = null,
 
     fn file_sink(ptr: *anyopaque, _: TransferInfo) Res(ChunkSink) {
         const self: *SaveFactory = @ptrCast(@alignCast(ptr));
-        return self.fs.sink(self.file, self.overwrite);
+        return self.fs.sink(self.file, self.overwrite, self.kept);
     }
 
     fn named_sink(ptr: *anyopaque, info: TransferInfo) Res(ChunkSink) {
@@ -863,7 +955,7 @@ const SaveFactory = struct {
                 e },
             .ok => |f| f,
         };
-        return self.fs.sink(file, own);
+        return self.fs.sink(file, own, null);
     }
 };
 
@@ -872,17 +964,45 @@ fn overwriteOf(opts: Value) bool {
 }
 
 fn extSave(p: *anyopaque, call: BinaryCall, path: []const u8, opts: Value, ctrl: BinaryCtrl) ?*SdkError {
-    const core = core_of(p);
+    return save(core_of(p), call, path, null, opts, ctrl);
+}
+
+fn extSaveResume(p: *anyopaque, call: BinaryCall, path: []const u8, token: *const ResumeToken, opts: Value, ctrl: BinaryCtrl) ?*SdkError {
+    return save(core_of(p), call, path, token, opts, ctrl);
+}
+
+// A save, or one that continues a kept partial: its token checked against
+// this call before any request, and the request it makes, from the offset,
+// only if unchanged.
+fn save(core: *Core, call: BinaryCall, path: []const u8, resume_: ?*const ResumeToken, opts: Value, ctrl: BinaryCtrl) ?*SdkError {
     const fs = core.plugins.fs orelse return binary.plugin_inactive("save()", "fs");
     if (!core.allows(call.direction)) return denied(call.direction);
+    const from: ?*ResumeToken = if (resume_) |given| blk: {
+        const plugin = core.plugins.@"resume" orelse return binary.plugin_inactive("save() with a resume token", "resume");
+        break :blk switch (plugin.check(given, call)) {
+            .err => |e| return e,
+            .ok => |tok| tok,
+        };
+    } else null;
     const overwrite = overwriteOf(opts);
     const file = switch (fs.target(path, overwrite)) {
         .err => |e| return e,
         .ok => |f| f,
     };
+    const kept: ?KeptPart = if (from) |tok| switch (fs.resumePart(file, tok)) {
+        .err => |e| return e,
+        .ok => |k| k,
+    } else null;
+    defer if (kept) |k| k.close(k.ptr);
     const sf = h.A().create(SaveFactory) catch unreachable;
-    sf.* = .{ .fs = fs, .file = file, .overwrite = overwrite };
-    return switch (core.read(call, opts, ctrl, .sink, .{ .ptr = @ptrCast(sf), .make = SaveFactory.file_sink }, false)) {
+    sf.* = .{ .fs = fs, .file = file, .overwrite = overwrite, .kept = kept };
+    var given = opts;
+    if (from) |tok| {
+        given = h.clone(if (opts == .object) opts else h.omap());
+        h.setp(given, "range", h.jo(&.{ .{ "start", h.vnum(@intCast(tok.offset)) }, .{ "length", h.vnum(@intCast(tok.size - tok.offset)) } }));
+        h.setp(given, "acceptWhole", h.vbool(true));
+    }
+    return switch (core.read(call, given, ctrl, .sink, .{ .ptr = @ptrCast(sf), .make = SaveFactory.file_sink }, false, from)) {
         .err => |e| e,
         .ok => null,
     };
@@ -903,7 +1023,7 @@ fn extSaveInto(p: *anyopaque, call: BinaryCall, dir: []const u8, opts: Value, ct
         .overwrite = overwriteOf(opts),
         .fallback = if (h.get_str(opts, "name")) |n| safe_name(n) else null,
     };
-    return switch (core.read(call, opts, ctrl, .sink, .{ .ptr = @ptrCast(sf), .make = SaveFactory.named_sink }, false)) {
+    return switch (core.read(call, opts, ctrl, .sink, .{ .ptr = @ptrCast(sf), .make = SaveFactory.named_sink }, false, null)) {
         .err => |e| e,
         .ok => null,
     };
@@ -983,6 +1103,7 @@ pub const BinaryFeature = struct {
         const headers = spec.headers;
         if (std.mem.eql(u8, t.direction, "read")) {
             if (t.range) |r| set_header(headers, "range", range_header(r));
+            if (t.if_range) |v| set_header(headers, "if-range", v);
             if (self.core.identity()) set_header(headers, "accept-encoding", "identity");
         } else if (t.repr_digest) |d| {
             set_header(headers, "repr-digest", d);

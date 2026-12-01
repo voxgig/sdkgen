@@ -279,11 +279,17 @@ const PlanReader = struct {
 // lives exactly as long as the entity does.
 pub const SlotInfos = std.StringHashMapUnmanaged(control_mod.TransferInfo);
 
+// The token of each slot's last kept partial, kept beside the infos.
+pub const SlotTokens = std.StringHashMapUnmanaged(control_mod.ResumeToken);
+
 // The call a binary handle hands the feature: the slot, its direction and
 // point selection, and one run of the entity's own operation.
 pub const BinaryCall = struct {
     infos: *SlotInfos,
+    tokens: *SlotTokens,
     entity_name: []const u8,
+    // The entity's match, sorted by key, which a resume token names.
+    matched: []const control_mod.MatchPair = &.{},
     slot: []const u8,
     direction: []const u8,
     select: Value,
@@ -345,6 +351,7 @@ pub const BinaryExt = struct {
     stream: *const fn (ptr: *anyopaque, call: BinaryCall, opts: Value, ctrl: control_mod.BinaryCtrl) Res(*BinaryReadStream),
     pipe: *const fn (ptr: *anyopaque, call: BinaryCall, sink: Sink, opts: Value, ctrl: control_mod.BinaryCtrl) ?*SdkError,
     save: *const fn (ptr: *anyopaque, call: BinaryCall, path: []const u8, opts: Value, ctrl: control_mod.BinaryCtrl) ?*SdkError,
+    saveResume: *const fn (ptr: *anyopaque, call: BinaryCall, path: []const u8, token: *const control_mod.ResumeToken, opts: Value, ctrl: control_mod.BinaryCtrl) ?*SdkError,
     saveInto: *const fn (ptr: *anyopaque, call: BinaryCall, dir: []const u8, opts: Value, ctrl: control_mod.BinaryCtrl) ?*SdkError,
     put: *const fn (ptr: *anyopaque, call: BinaryCall, source: BinarySource, opts: Value, ctrl: control_mod.BinaryCtrl) ?*SdkError,
 };

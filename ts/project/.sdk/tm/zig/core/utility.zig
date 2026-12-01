@@ -632,6 +632,7 @@ pub fn make_error_util(ctx: *Context) E!Value {
     sdk_err.status = result.status;
     sdk_err.timeout = the_err.timeout;
     sdk_err.cause = clean_util(ctx, the_err.cause);
+    if (the_err.@"resume") |token| sdk_err.@"resume" = clean_token(ctx, token);
 
     c.err = sdk_err;
 
@@ -646,6 +647,21 @@ pub fn make_error_util(ctx: *Context) E!Value {
     }
 
     return ctx.fail_err(sdk_err);
+}
+
+fn clean_token(ctx: *Context, token: control_mod.ResumeToken) control_mod.ResumeToken {
+    const pairs = h.A().alloc(control_mod.MatchPair, token.match.len) catch unreachable;
+    for (token.match, 0..) |m, i| pairs[i] = .{ .key = clean_str_util(ctx, m.key), .value = clean_str_util(ctx, m.value) };
+    return .{
+        .entity = clean_str_util(ctx, token.entity),
+        .match = pairs,
+        .slot = clean_str_util(ctx, token.slot),
+        .part = clean_str_util(ctx, token.part),
+        .offset = token.offset,
+        .size = token.size,
+        .etag = clean_str_util(ctx, token.etag),
+        .sha256 = clean_str_util(ctx, token.sha256),
+    };
 }
 
 // ============================================================================

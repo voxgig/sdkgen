@@ -9,6 +9,7 @@ const h = @import("../core/helpers.zig");
 const err = @import("../core/error.zig");
 const types = @import("../core/types.zig");
 const sup = @import("support.zig");
+const transfer = @import("../core/transfer.zig");
 pub const store = @import("test/store.zig");
 
 const Value = h.Value;
@@ -76,7 +77,7 @@ pub const TestFeature = struct {
             const nw = h.A().create(NetWrap) catch unreachable;
             const counter = h.A().create(i64) catch unreachable;
             counter.* = 0;
-            nw.* = .{ .net = net, .inner = test_fetcher, .calls = counter };
+            nw.* = .{ .net = net, .inner = test_fetcher, .calls = counter, .faults = transfer.BodyFaults.make(h.getp(net, "body"), net) };
             util.fetcher = .{ .ctx = @ptrCast(nw), .call = netCall };
         }
     }
@@ -457,6 +458,7 @@ const NetWrap = struct {
     net: Value,
     inner: Fetcher,
     calls: *i64,
+    faults: *transfer.BodyFaults,
 };
 
 fn netCall(p: *anyopaque, ctx: *Context, url: []const u8, fetchdef: Value) err.E!Value {
@@ -487,7 +489,7 @@ fn netCall(p: *anyopaque, ctx: *Context, url: []const u8, fetchdef: Value) err.E
         });
     }
     if (sup.fwait(net, fetchdef, latency)) return ctx.fail("request_aborted", "request aborted");
-    return w.inner.invoke(ctx, url, fetchdef);
+    return w.faults.apply(ctx, try w.inner.invoke(ctx, url, fetchdef));
 }
 
 fn pick_latency_net(net: Value) i64 {

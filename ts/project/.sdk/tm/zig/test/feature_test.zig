@@ -93,6 +93,132 @@ fn asNetsim(f: sdk.Feature) *sdk.NetsimFeature {
 // netsim
 // =====================================================================
 
+// Faults inside a body, through netsim, on a body that arrives in halves. The
+// stream contract has no slot for an error: a cut reads as a chunk that is
+// not a string.
+const Halves = struct {
+    n: usize = 0,
+
+    fn call(p: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
+        const self: *Halves = @ptrCast(@alignCast(p));
+        self.n += 1;
+        return h.vstr(switch (self.n) {
+            1 => "abcde",
+            2 => "fghij",
+            else => "",
+        });
+    }
+};
+
+var fault_status: i64 = 200;
+var fault_bodied: bool = true;
+
+fn replyHalves(_: i64, _: *sdk.Context, _: Value) fh.E!Value {
+    const out = h.jo(&.{
+        .{ "status", h.vnum(fault_status) },
+        .{ "statusText", h.vstr("x") },
+        .{ "headers", h.omap() },
+    });
+    if (fault_bodied) {
+        const halves = h.A().create(Halves) catch unreachable;
+        halves.* = .{};
+        h.setp(out, "stream", h.callable(@ptrCast(halves), Halves.call));
+    }
+    return out;
+}
+
+const Read = struct { got: []const u8, failed: bool };
+
+fn readBody(res: Value) Read {
+    var got: std.ArrayList(u8) = .empty;
+    const stream = h.getp(res, "stream");
+    if (stream != .function) return .{ .got = got.items, .failed = false };
+    while (true) {
+        const chunk = h.call_vfn(stream, vnull());
+        if (chunk != .string) return .{ .got = got.items, .failed = true };
+        if (0 == chunk.string.len) return .{ .got = got.items, .failed = false };
+        got.appendSlice(h.A(), chunk.string) catch {};
+    }
+}
+
+// One fetch through the harness's transport, as a file transfer's.
+fn faultFetch(hh: *fh.FhHarness, transfer: bool) Value {
+    const ctx = hh.utility.make_context(sdk.CtxSpec{ .opname = "load", .ctrl = h.omap() }, hh.rootctx);
+    if (transfer) ctx.ctrl.transfer = sdk.control.Transfer.make("", "read");
+    return hh.utility.fetch(ctx, "http://api.test/f", h.jo(&.{.{ "method", h.vstr("GET") }})) catch vnull();
+}
+
+fn faulted(body: Value, extra: []const struct { []const u8, Value }) *fh.FhHarness {
+    const opts = h.jo(&.{.{ "body", body }});
+    for (extra) |kv| h.setp(opts, kv[0], kv[1]);
+    return fh.fh_make(fh.Recorder.new(replyHalves).fetcher(), &.{.{ .feat = sdk.NetsimFeature.make(), .options = opts }});
+}
+
+test "feature netsim: a body cut after N bytes fails there, once" {
+    if (!fh.fh_present(&.{"netsim"})) return;
+    fault_status = 200;
+    fault_bodied = true;
+    const hh = faulted(h.jo(&.{.{ "cut", h.jo(&.{ .{ "after", h.vnum(4) }, .{ "times", h.vnum(1) } }) }}), &.{});
+    const first = faultFetch(hh, true);
+    try testing.expectEqual(@as(i64, 200), h.to_int(h.getp(first, "status")));
+    const one = readBody(first);
+    try testing.expectEqualStrings("abcd", one.got);
+    try testing.expect(one.failed);
+    const two = readBody(faultFetch(hh, true));
+    try testing.expectEqualStrings("abcdefghij", two.got);
+    try testing.expect(!two.failed);
+}
+
+test "feature netsim: a corrupt byte is flipped in the answers it counts" {
+    if (!fh.fh_present(&.{"netsim"})) return;
+    fault_status = 200;
+    fault_bodied = true;
+    const hh = faulted(h.jo(&.{.{ "corrupt", h.jo(&.{ .{ "at", h.vnum(6) }, .{ "times", h.vnum(2) } }) }}), &.{});
+    const flipped = [_]u8{ 'a', 'b', 'c', 'd', 'e', 'f', 'g' ^ 0xff, 'h', 'i', 'j' };
+    for (0..2) |_| try testing.expectEqualSlices(u8, &flipped, readBody(faultFetch(hh, true)).got);
+    try testing.expectEqualStrings("abcdefghij", readBody(faultFetch(hh, true)).got);
+}
+
+var fault_slept: std.ArrayList(i64) = .empty;
+var fault_sleep_anchor: u8 = 0;
+
+fn faultSleep(_: *anyopaque, _: std.mem.Allocator, arg: Value) anyerror!Value {
+    fault_slept.append(h.A(), h.to_int(arg)) catch {};
+    return vnull();
+}
+
+test "feature netsim: a stall waits through the injected sleep" {
+    if (!fh.fh_present(&.{"netsim"})) return;
+    fault_status = 200;
+    fault_bodied = true;
+    fault_slept.clearRetainingCapacity();
+    const hh = faulted(h.jo(&.{.{ "stall", h.jo(&.{ .{ "after", h.vnum(3) }, .{ "ms", h.vnum(250) } }) }}), &.{
+        .{ "sleep", h.callable(@ptrCast(&fault_sleep_anchor), faultSleep) },
+    });
+    const got = readBody(faultFetch(hh, true));
+    try testing.expectEqualStrings("abcdefghij", got.got);
+    try testing.expect(!got.failed);
+    try testing.expectEqualSlices(i64, &.{250}, fault_slept.items);
+}
+
+test "feature netsim: a body fault leaves an error answer, an empty one and a record request untouched" {
+    if (!fh.fh_present(&.{"netsim"})) return;
+    const hh = faulted(h.jo(&.{.{ "cut", h.jo(&.{.{ "after", h.vnum(1) }}) }}), &.{});
+    fault_status = 404;
+    fault_bodied = true;
+    try testing.expectEqualStrings("abcdefghij", readBody(faultFetch(hh, true)).got);
+    fault_status = 200;
+    fault_bodied = false;
+    try testing.expect(h.getp(faultFetch(hh, true), "stream") != .function);
+    fault_bodied = true;
+    try testing.expectEqualStrings("abcdefghij", readBody(faultFetch(hh, false)).got);
+    // None of them spent the fault.
+    const cut = readBody(faultFetch(hh, true));
+    try testing.expectEqualStrings("a", cut.got);
+    try testing.expect(cut.failed);
+}
+
+
 test "feature netsim: fixed latency then delegate" {
     if (!fh.fh_present(&.{"netsim"})) return;
     const clock = fh.FhClock.new();

@@ -35,6 +35,21 @@ fn fmt(comptime f: []const u8, args: anytype) []const u8 {
     return std.fmt.allocPrint(h.A(), f, args) catch "";
 }
 
+// An entity's match as text pairs, sorted by key.
+fn matchedOf(mtch: Value) []const control_mod.MatchPair {
+    var out: std.ArrayList(control_mod.MatchPair) = .empty;
+    if (mtch == .object) {
+        var it = mtch.object.iterator();
+        while (it.next()) |kv| {
+            const v = kv.value_ptr.*;
+            if (v == .null) continue;
+            out.append(h.A(), .{ .key = kv.key_ptr.*, .value = if (v == .string) v.string else h.jsonify_compact(v) }) catch {};
+        }
+    }
+    control_mod.sortPairs(out.items);
+    return out.items;
+}
+
 pub fn BinaryHandle(comptime Ent: type) type {
     return struct {
         const Self = @This();
@@ -122,6 +137,18 @@ pub fn BinaryHandle(comptime Ent: type) type {
             return .{ .ok = self.entity };
         }
 
+        // A save that continues the partial a failed save kept, from its
+        // token; checked before any request. Resolves to the entity.
+        pub fn save_resume(self: Self, path: []const u8, from: *const control_mod.ResumeToken, opts: Value, ctrl: control_mod.BinaryCtrl) Ent.Result {
+            const ext = self.featureExt() orelse return .{ .err = self.inactive("save") };
+            const def = switch (self.direction(true)) {
+                .err => |e| return .{ .err = e },
+                .ok => |d| d,
+            };
+            if (ext.saveResume(ext.ptr, self.call(def, "read"), path, from, opts, ctrl)) |e| return .{ .err = e };
+            return .{ .ok = self.entity };
+        }
+
         // Under the server's name, once made safe; resolves to the entity.
         pub fn save_into(self: Self, dir: []const u8, opts: Value, ctrl: control_mod.BinaryCtrl) Ent.Result {
             const ext = self.featureExt() orelse return .{ .err = self.inactive("saveInto") };
@@ -141,6 +168,18 @@ pub fn BinaryHandle(comptime Ent: type) type {
             if (self.def == null) return .{ .err = SdkError.make("binary_slot_unknown",
                 fmt("Entity \"{s}\" has no binary slot \"{s}\".", .{ self.entity.name, self.slot })) };
             return .{ .ok = self.entity.binary_info.get(self.slot) };
+        }
+
+        pub const TokenResult = union(enum) { ok: ?control_mod.ResumeToken, err: *SdkError };
+
+        // The resume token of this slot's last download kept partial, as a
+        // copy owned by `a` (free it with deinit), or null. An unknown slot
+        // is refused.
+        pub fn token(self: Self, a: std.mem.Allocator) TokenResult {
+            if (self.def == null) return .{ .err = SdkError.make("binary_slot_unknown",
+                fmt("Entity \"{s}\" has no binary slot \"{s}\".", .{ self.entity.name, self.slot })) };
+            const kept = self.entity.binary_tokens.get(self.slot) orelse return .{ .ok = null };
+            return .{ .ok = kept.clone(a) catch return .{ .err = SdkError.make("binary_resume_invalid", "The resume token cannot be copied.") } };
         }
 
         fn reader(self: Self, what: []const u8, opts: Value, ctrl: control_mod.BinaryCtrl) StreamResult {
@@ -175,6 +214,8 @@ pub fn BinaryHandle(comptime Ent: type) type {
             run.* = .{ .entity = self.entity, .op = (if (read) def.read else def.write) orelse "update" };
             return .{
                 .infos = &self.entity.binary_info,
+                .tokens = &self.entity.binary_tokens,
+                .matched = matchedOf(self.entity.mtch),
                 .entity_name = self.entity.name,
                 .slot = self.slot,
                 .direction = way,

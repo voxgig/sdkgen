@@ -72,6 +72,15 @@ const TestCodec = cmp(function TestCodec(props: any) {
     fn xsaveInto(p: *anyopaque, slot: []const u8, dir: []const u8, opts: Value, ctrl: Ctrl) Same {
         return same(p, of(p).binary(slot).save_into(dir, opts, ctrl));
     }
+    fn xsaveResume(p: *anyopaque, slot: []const u8, path: []const u8, from: *const sdk.control.ResumeToken, opts: Value, ctrl: Ctrl) Same {
+        return same(p, of(p).binary(slot).save_resume(path, from, opts, ctrl));
+    }
+    fn xtoken(p: *anyopaque, slot: []const u8, a: std.mem.Allocator) Token {
+        return switch (of(p).binary(slot).token(a)) {
+            .err => |x| .{ .err = x },
+            .ok => |t| .{ .ok = t },
+        };
+    }
     fn xinfo(p: *anyopaque, slot: []const u8) ?sdk.control.TransferInfo {
         return switch (of(p).binary(slot).info()) {
             .ok => |i| i,
@@ -125,6 +134,8 @@ ${0 === slots.length ? '' : `            .bytes = bytes,
             .xpipe = xpipe,
             .xsave = xsave,
             .xsaveInto = xsaveInto,
+            .xsaveResume = xsaveResume,
+            .xtoken = xtoken,
             .xinfo = xinfo,
             .xinfoChecked = xinfoChecked,
 `}        };
@@ -159,6 +170,12 @@ pub const Same = union(enum) {
 
 pub const Ctrl = sdk.control.BinaryCtrl;
 
+// A slot's kept resume token, a copy owned by the allocator given.
+pub const Token = union(enum) {
+    ok: ?sdk.control.ResumeToken,
+    err: *Err,
+};
+
 pub const Stream = union(enum) {
     ok: *sdk.binary.BinaryReadStream,
     err: *Err,
@@ -191,6 +208,8 @@ pub const CodecEntity = struct {
     xpipe: ?*const fn (*anyopaque, []const u8, sdk.binary.Sink, Value, Ctrl) Same = null,
     xsave: ?*const fn (*anyopaque, []const u8, []const u8, Value, Ctrl) Same = null,
     xsaveInto: ?*const fn (*anyopaque, []const u8, []const u8, Value, Ctrl) Same = null,
+    xsaveResume: ?*const fn (*anyopaque, []const u8, []const u8, *const sdk.control.ResumeToken, Value, Ctrl) Same = null,
+    xtoken: ?*const fn (*anyopaque, []const u8, std.mem.Allocator) Token = null,
     xinfo: ?*const fn (*anyopaque, []const u8) ?sdk.control.TransferInfo = null,
     // info() as it answers: an unknown slot is refused.
     xinfoChecked: ?*const fn (*anyopaque, []const u8) ?*Err = null,

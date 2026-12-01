@@ -697,3 +697,148 @@ test "codec: core read" {
     });
     std.debug.print("codec: core read ran 5 case(s), 0 failed\n", .{});
 }
+
+// Another origin, through the client's own handle and a scripted fetch with
+// two logical origins: a download follows bare of every credential, an upload
+// is refused, and the Location's query never reaches a diagnostic.
+const ORIGIN_SECRET = "ORIGIN-SECRET-w2e3r4t5";
+const CAPABILITY = "CAPSIG-q1w2e3r4t5";
+const API = "http://127.0.0.1:1";
+const OTHER = "http://localhost:2";
+
+const OriginSeen = struct { where: []const u8, method: []const u8, authorization: []const u8 };
+
+var origin_seen: std.ArrayList(OriginSeen) = .empty;
+var origin_leaked: usize = 0;
+
+// A fetch that follows a redirect by itself, or one that leaves it to the SDK.
+const OriginFetch = struct {
+    self_follows: bool,
+
+    fn call(p: *anyopaque, _: std.mem.Allocator, arg: Value) anyerror!Value {
+        const self: *OriginFetch = @ptrCast(@alignCast(p));
+        const first = h.get_elem(arg, h.vnum(0), h.vnull());
+        const url = if (first == .string) first.string else "";
+        const def = h.get_elem(arg, h.vnum(1), h.vnull());
+        const headers = h.getp(def, "headers");
+        const method = h.get_str(def, "method") orelse "GET";
+        const where = if (std.mem.startsWith(u8, url, OTHER)) "other" else "api";
+        origin_seen.append(A(), .{ .where = where, .method = method, .authorization = header(headers, "authorization") }) catch {};
+        if (eql(where, "other") and std.mem.indexOf(u8, h.jsonify_compact(headers), ORIGIN_SECRET) != null) origin_leaked += 1;
+        const typed = h.jo(&.{.{ "content-type", h.vstr(header(headers, "x-want")) }});
+        if (self.self_follows) {
+            return h.jo(&.{
+                .{ "status", h.vnum(200) },    .{ "statusText", h.vstr("OK") },  .{ "redirected", h.vbool(true) },
+                .{ "url", h.vstr(OTHER ++ "/far") }, .{ "headers", typed }, .{ "body", h.vstr("FAR-BYTES") },
+            });
+        }
+        if (eql(where, "other")) {
+            const get = std.ascii.eqlIgnoreCase(method, "GET");
+            const out = h.jo(&.{ .{ "status", h.vnum(200) }, .{ "statusText", h.vstr("OK") }, .{ "headers", typed }, .{ "body", h.vstr(if (get) "FAR-BYTES" else "{}") } });
+            if (!get) h.setp(out, "json", h.json_thunk(h.omap()));
+            return out;
+        }
+        return h.jo(&.{
+            .{ "status", h.vnum(if (std.ascii.eqlIgnoreCase(method, "GET")) 302 else 307) },
+            .{ "statusText", h.vstr("Found") },
+            .{ "headers", h.jo(&.{.{ "location", h.vstr(OTHER ++ "/far?sig=" ++ CAPABILITY) }}) },
+        });
+    }
+};
+
+fn originEntity(ename: []const u8, point: Value, want: []const u8, self_follows: bool) !ents.CodecEntity {
+    const f = A().create(OriginFetch) catch unreachable;
+    f.* = .{ .self_follows = self_follows };
+    const opts = h.jo(&.{
+        .{ "base", h.vstr(API) },
+        .{ "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(f), OriginFetch.call) }}) },
+        .{ "clean", h.jo(&.{.{ "values", h.vstr(ORIGIN_SECRET) }}) },
+        .{ "headers", h.jo(&.{ .{ "authorization", h.vstr("Bearer " ++ ORIGIN_SECRET) }, .{ "x-want", h.vstr(want) } }) },
+    });
+    const cl = switch (sdk.SDK.new(opts)) {
+        .ok => |c| c,
+        .err => |e| std.debug.panic("{s}", .{e.msg}),
+    };
+    const e = ents.entity(cl, ename) orelse return error.NoEntity;
+    e.set(e.ptr, params(point));
+    return e;
+}
+
+fn isTrue(v: Value) bool {
+    return v == .bool and v.bool;
+}
+
+test "codec: another origin" {
+    const config = sdk.make_config();
+    const entmap = h.getp(config, "entity");
+    var cases_: usize = 0;
+    var refused: usize = 0;
+    var followed: usize = 0;
+    var failed: usize = 0;
+    for (keys(entmap)) |ename| {
+        const ops = h.getp(h.getp(entmap, ename), "op");
+        for (keys(ops)) |op| {
+            for (items(h.getp(h.getp(ops, op), "points"))) |point| {
+                const rs = h.getp(point, "response");
+                const rb = h.getp(point, "body");
+                const read = eql(op, "load") and eql(h.get_str(rs, "kind") orelse "", "raw") and isTrue(h.getp(rs, "binary"));
+                const write = !eql(op, "load") and eql(h.get_str(rb, "kind") orelse "", "raw") and isTrue(h.getp(rb, "binary"));
+                const slot = action(point) orelse "";
+                const label = std.fmt.allocPrint(A(), "{s}.{s}:{s}", .{ ename, op, slot }) catch "";
+                if (read) {
+                    cases_ += 1;
+                    origin_seen.clearRetainingCapacity();
+                    const media = h.get_str(rs, "media") orelse "";
+                    const e = try originEntity(ename, point, media, false);
+                    const ok = switch ((e.bytes orelse return error.NoSlot)(e.ptr, slot, h.vnull(), h.vnull())) {
+                        .ok => |got| eql(got, "FAR-BYTES") and 2 == origin_seen.items.len and eql(origin_seen.items[0].where, "api") and
+                            std.mem.indexOf(u8, origin_seen.items[0].authorization, ORIGIN_SECRET) != null and
+                            eql(origin_seen.items[1].where, "other") and 0 == origin_seen.items[1].authorization.len,
+                        .err => |x| blk: {
+                            std.debug.print("codec: {s}: {s}: {s}\n", .{ label, x.code, x.msg });
+                            break :blk false;
+                        },
+                    };
+                    if (ok) followed += 1;
+                    if (!ok or 0 != origin_leaked) failed += 1;
+                    std.debug.print("codec: {s} {s}: a download follows to another origin, bare\n", .{ if (ok and 0 == origin_leaked) "ok" else "FAILED", label });
+
+                    cases_ += 1;
+                    origin_seen.clearRetainingCapacity();
+                    const e2 = try originEntity(ename, point, media, true);
+                    const refusedHere = switch ((e2.bytes orelse return error.NoSlot)(e2.ptr, slot, h.vnull(), h.vnull())) {
+                        .ok => false,
+                        .err => |x| eql(x.code, "binary_redirect_refused"),
+                    };
+                    if (refusedHere) refused += 1 else failed += 1;
+                    std.debug.print("codec: {s} {s}: a fetch that followed a redirect by itself is refused\n", .{ if (refusedHere) "ok" else "FAILED", label });
+                }
+                if (write) {
+                    cases_ += 1;
+                    origin_seen.clearRetainingCapacity();
+                    const e = try originEntity(ename, point, "application/json", false);
+                    const explain = h.omap();
+                    const src = sdk.BinarySource.bytes("UP", null, h.get_str(rb, "media"));
+                    const ok = switch ((e.put orelse return error.NoSlot)(e.ptr, slot, src, h.jo(&.{.{ "explain", explain }}))) {
+                        .ok => false,
+                        .err => |x| blk: {
+                            const shown = std.fmt.allocPrint(A(), "{s}{s}{s}", .{ h.jsonify_compact(explain), x.msg, x.to_json() }) catch "";
+                            break :blk eql(x.code, "binary_redirect_refused") and std.mem.indexOf(u8, x.msg, "an upload never follows") != null and
+                                1 == origin_seen.items.len and eql(origin_seen.items[0].where, "api") and
+                                explain.object.count() != 0 and std.mem.indexOf(u8, shown, CAPABILITY) == null;
+                        },
+                    };
+                    if (ok) refused += 1 else failed += 1;
+                    std.debug.print("codec: {s} {s}: an upload never follows to another origin\n", .{ if (ok) "ok" else "FAILED", label });
+                }
+            }
+        }
+    }
+    if (0 == cases_) {
+        std.debug.print("binary: origins skipped, this SDK declares no binary slot\n", .{});
+        return;
+    }
+    std.debug.print("binary: origins refused {d} redirect(s), followed {d}, leaked {d} credential(s)\n", .{ refused, followed, origin_leaked });
+    try std.testing.expectEqual(@as(usize, 0), failed);
+    try std.testing.expectEqual(@as(usize, 0), origin_leaked);
+}

@@ -69,6 +69,13 @@ pub const Transfer = struct {
     lapse: ?*err.ProjectNameError = null,
     // A stream() handed to its caller: recorded with no byte count.
     streamed: bool = false,
+    // A resume: the validator sent as If-Range, the token it continues,
+    // whether a failed save keeps its partial, and whether the last answer
+    // restarted the file (null: Phase 2's `attempt > 1`).
+    if_range: ?[]const u8 = null,
+    resume_from: ?*const ResumeToken = null,
+    keep_partial: bool = false,
+    restarted: ?bool = null,
 
     pub fn make(slot: []const u8, direction: []const u8) *Transfer {
         const t = h.A().create(Transfer) catch unreachable;
@@ -87,6 +94,158 @@ pub const Transfer = struct {
         if (self.tick) |t| t.call(t.ptr, self, last);
     }
 };
+
+pub const MatchPair = struct { key: []const u8, value: []const u8 };
+
+// The token of a kept partial download: plain data, never bytes or a path.
+// `part` is the partial's base name; `sha256` binds its content. Request data
+// is a closed value union, so the token is a record of its own with a JSON
+// form. A copy handed to a caller is freed with `deinit` on its allocator.
+pub const ResumeToken = struct {
+    entity: []const u8 = "",
+    match: []const MatchPair = &.{},
+    slot: []const u8 = "",
+    part: []const u8 = "",
+    offset: u64 = 0,
+    size: u64 = 0,
+    etag: []const u8 = "",
+    sha256: []const u8 = "",
+
+    pub fn clone(self: ResumeToken, a: std.mem.Allocator) std.mem.Allocator.Error!ResumeToken {
+        var out: ResumeToken = .{ .offset = self.offset, .size = self.size };
+        errdefer out.deinit(a);
+        const pairs = try a.alloc(MatchPair, self.match.len);
+        for (pairs) |*p| p.* = .{ .key = "", .value = "" };
+        out.match = pairs;
+        for (self.match, 0..) |m, i| {
+            pairs[i].key = try a.dupe(u8, m.key);
+            pairs[i].value = try a.dupe(u8, m.value);
+        }
+        out.entity = try a.dupe(u8, self.entity);
+        out.slot = try a.dupe(u8, self.slot);
+        out.part = try a.dupe(u8, self.part);
+        out.etag = try a.dupe(u8, self.etag);
+        out.sha256 = try a.dupe(u8, self.sha256);
+        return out;
+    }
+
+    pub fn deinit(self: *ResumeToken, a: std.mem.Allocator) void {
+        for (self.match) |m| {
+            a.free(m.key);
+            a.free(m.value);
+        }
+        a.free(self.match);
+        a.free(self.entity);
+        a.free(self.slot);
+        a.free(self.part);
+        a.free(self.etag);
+        a.free(self.sha256);
+        self.* = .{};
+    }
+
+    pub fn toJson(self: ResumeToken, a: std.mem.Allocator) std.mem.Allocator.Error![]u8 {
+        var aw: std.Io.Writer.Allocating = .init(a);
+        errdefer aw.deinit();
+        var s: std.json.Stringify = .{ .writer = &aw.writer };
+        self.jsonWrite(&s) catch return error.OutOfMemory;
+        return aw.toOwnedSlice();
+    }
+
+    fn jsonWrite(self: ResumeToken, s: *std.json.Stringify) std.json.Stringify.Error!void {
+        try s.beginObject();
+        try s.objectField("binary$");
+        try s.write("resume");
+        try s.objectField("entity");
+        try s.write(self.entity);
+        try s.objectField("match");
+        try s.beginObject();
+        for (self.match) |m| {
+            try s.objectField(m.key);
+            try s.write(m.value);
+        }
+        try s.endObject();
+        try s.objectField("slot");
+        try s.write(self.slot);
+        try s.objectField("part");
+        try s.write(self.part);
+        try s.objectField("offset");
+        try s.write(self.offset);
+        try s.objectField("size");
+        try s.write(self.size);
+        try s.objectField("etag");
+        try s.write(self.etag);
+        try s.objectField("sha256");
+        try s.write(self.sha256);
+        try s.endObject();
+    }
+
+    pub const Read = union(enum) { ok: ResumeToken, err: *err.ProjectNameError };
+
+    // A token read back from its JSON form; anything else is no token. An
+    // offset or a size past u64 does not fit.
+    pub fn fromJson(a: std.mem.Allocator, text: []const u8) Read {
+        const invalid = struct {
+            fn f(why: []const u8) Read {
+                return .{ .err = err.ProjectNameError.make("binary_resume_invalid", std.fmt.allocPrint(h.A(), "The resume token does not fit this download: {s}.", .{why}) catch why) };
+            }
+        }.f;
+        var parsed = std.json.parseFromSlice(std.json.Value, a, text, .{}) catch return invalid("it is not a resume token");
+        defer parsed.deinit();
+        const v = parsed.value;
+        if (v != .object) return invalid("it is not a resume token");
+        const tag = v.object.get("binary$") orelse return invalid("it is not a resume token");
+        if (tag != .string or !std.mem.eql(u8, tag.string, "resume")) return invalid("it is not a resume token");
+        const offset = jsonWhole(v.object.get("offset")) orelse return invalid("its offset is not within its size");
+        const size = jsonWhole(v.object.get("size")) orelse return invalid("its offset is not within its size");
+        var pairs: std.ArrayList(MatchPair) = .empty;
+        defer pairs.deinit(a);
+        if (v.object.get("match")) |m| {
+            if (m == .object) {
+                var it = m.object.iterator();
+                while (it.next()) |kv| {
+                    if (kv.value_ptr.* != .string) return invalid("it is for another record");
+                    pairs.append(a, .{ .key = kv.key_ptr.*, .value = kv.value_ptr.*.string }) catch return invalid("it is not a resume token");
+                }
+            }
+        }
+        sortPairs(pairs.items);
+        const text_of = struct {
+            fn f(o: std.json.ObjectMap, k: []const u8) []const u8 {
+                const x = o.get(k) orelse return "";
+                return if (x == .string) x.string else "";
+            }
+        }.f;
+        const view: ResumeToken = .{
+            .entity = text_of(v.object, "entity"),
+            .match = pairs.items,
+            .slot = text_of(v.object, "slot"),
+            .part = text_of(v.object, "part"),
+            .offset = offset,
+            .size = size,
+            .etag = text_of(v.object, "etag"),
+            .sha256 = text_of(v.object, "sha256"),
+        };
+        return .{ .ok = view.clone(a) catch return invalid("it is not a resume token") };
+    }
+};
+
+pub fn sortPairs(pairs: []MatchPair) void {
+    std.mem.sort(MatchPair, pairs, {}, struct {
+        fn less(_: void, x: MatchPair, y: MatchPair) bool {
+            return std.mem.lessThan(u8, x.key, y.key);
+        }
+    }.less);
+}
+
+fn jsonWhole(v: ?std.json.Value) ?u64 {
+    const x = v orelse return null;
+    return switch (x) {
+        .integer => |i| if (0 <= i) @intCast(i) else null,
+        .number_string => |s| std.fmt.parseInt(u64, s, 10) catch null,
+        .float => |f| if (std.math.isFinite(f) and @floor(f) == f and 0 <= f and f < 18446744073709551616.0) @intFromFloat(f) else null,
+        else => null,
+    };
+}
 
 pub const Receive = struct {
     ptr: *anyopaque,

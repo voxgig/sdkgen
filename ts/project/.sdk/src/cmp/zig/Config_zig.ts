@@ -22,6 +22,7 @@ import {
 
 import {
   formatZigValue,
+  zigVarName,
 } from './utility_zig'
 
 
@@ -264,7 +265,7 @@ const BinaryPlugins = cmp(function BinaryPlugins(props: any) {
       active[plugin.key$] = String(one).replace(/^feature\/binary\//, '')
     }
   })
-  const slot = (name: string) => null == active[name] ? 'null' : name + '.plugin()'
+  const slot = (name: string) => null == active[name] ? 'null' : zigVarName(name) + '.plugin()'
 
   Folder({ name: 'feature' }, () => {
     Folder({ name: 'binary' }, () => {
@@ -272,12 +273,13 @@ const BinaryPlugins = cmp(function BinaryPlugins(props: any) {
         Content(`// The binary feature's active plugins (generated - see Config_zig).
 
 const binary = @import("../binary.zig");
-${Object.keys(active).sort().map((n) => 'const ' + n + ' = @import("' + active[n] + '");\n').join('')}
+${Object.keys(active).sort().map((n) => 'const ' + zigVarName(n) + ' = @import("' + active[n] + '");\n').join('')}
 pub fn plugins() binary.Plugins {
     return .{
         .stream = ${slot('stream')},
         .fs = ${slot('fs')},
         .digest = ${slot('digest')},
+        .@"resume" = ${slot('resume')},
     };
 }
 `)

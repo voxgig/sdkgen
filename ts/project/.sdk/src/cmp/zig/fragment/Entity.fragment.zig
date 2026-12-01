@@ -48,6 +48,7 @@ pub const EntyClass = struct {
     // Set when a remove marks this instance deleted.
     deleted: bool = false,
     binary_info: binmod.SlotInfos = .empty,
+    binary_tokens: binmod.SlotTokens = .empty,
 
     pub fn new(client: *sdk.ProjectNameSDK, entopts_in: Value) *EntyClass {
         const entopts: Value = switch (entopts_in) {
