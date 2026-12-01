@@ -341,11 +341,17 @@ sub _send_once {
     $new_args{SSL_options} = _tls_options($trust);
   }
 
-  my $tiny = _http_client(%new_args);
   my $transfer = $fetchdef->{transfer};
-  return _stream_once($tiny, $method, $fullurl, $opts, $fetchdef->{signal})
-    if ref $transfer eq 'HASH' && 'read' eq ($transfer->{direction} // '')
-      && $tiny->can('_open_handle') && $tiny->can('_prepare_headers_and_cb');
+  my $download = ref $transfer eq 'HASH' && 'read' eq ($transfer->{direction} // '');
+  # A transfer's limits where no alarm holds them: a download waits for its
+  # headers within connect, an upload's every socket wait is within idle.
+  my $limits = ref $fetchdef->{limits} eq 'HASH' ? $fetchdef->{limits} : {};
+  my $bound = $limits->{$download ? 'connect' : 'idle'};
+  $new_args{timeout} = $bound / 1000 if defined $bound && $bound > 0;
+
+  my $tiny = _http_client(%new_args);
+  return _stream_once($tiny, $method, $fullurl, $opts, $fetchdef->{signal}, $limits->{idle})
+    if $download && $tiny->can('_open_handle') && $tiny->can('_prepare_headers_and_cb');
 
   # A request that got no answer fails the operation.
   my $res = eval { $tiny->request($method, $fullurl, $opts) };
@@ -406,7 +412,7 @@ sub _send_once {
 # methods itself, as its own `request` does, and reads one socket read at a
 # time. `cancel` closes the connection.
 sub _stream_once {
-  my ($tiny, $method, $url, $args, $signal) = @_;
+  my ($tiny, $method, $url, $args, $signal, $idle) = @_;
   my ($handle, $res);
   my $sent = eval {
     my ($scheme, $host, $port, $path_query, $auth) = $tiny->_split_url($url);
@@ -428,6 +434,8 @@ sub _stream_once {
     $handle->close if $handle;
     return (undef, length $e ? $e : 'request failed');
   }
+
+  $handle->{timeout} = $idle / 1000 if defined $idle && $idle > 0;
 
   my $headers = {};
   for my $k (keys %{ $res->{headers} || {} }) {

@@ -28,6 +28,13 @@ my @IDEMPOTENT = qw(GET HEAD OPTIONS PUT DELETE TRACE);
 # The fetch definitions already under a transfer's limits, by identity.
 Hash::Util::FieldHash::fieldhash(my %TIMED);
 
+# Windows perl has no Time::HiRes::alarm. Probing it cancels a pending
+# alarm, so the remainder is armed again.
+my $ALARM = eval { my $left = Time::HiRes::alarm(0); Time::HiRes::alarm($left) if $left; 1 } ? 1 : 0;
+
+# What HTTP::Tiny and the download's reader say when a socket wait ends.
+my $SOCKET_TIMEOUT = qr/Timed out while waiting for socket|Could not connect to .*timed out/i;
+
 # The transfer record a request carries: the fetch definition's mark, else
 # the call's own.
 sub transfer_of {
@@ -405,6 +412,7 @@ sub timed_transfer {
   my ($ctx, $fetchdef, $send) = @_;
   my ($connect, $idle) = transfer_limits($ctx);
   return $send->($fetchdef) if $TIMED{$fetchdef} || (0 >= $connect && 0 >= $idle);
+  return socket_timed_transfer($ctx, $fetchdef, $send, $connect, $idle) unless $ALARM;
 
   my $phase = 'connect';
   my $expired;
@@ -467,6 +475,55 @@ sub timed_transfer {
     }
     die $e unless $ok;
     return $chunk;
+  };
+  return ($res, $err);
+}
+
+# Where the alarm cannot be armed, the socket's own timeout stands in: the
+# transport holds the exchange to `limits` on the fetch definition, and a
+# socket wait it ends is the limit's own error. A fetch that ignores
+# `limits` is held to neither, an upload's connect is held to its idle
+# limit, and a download's idle limit is no finer than the reader's poll.
+sub socket_timed_transfer {
+  my ($ctx, $fetchdef, $send, $connect, $idle) = @_;
+  my $phase = 'connect';
+  my $expired = sub {
+    my ($kind, $err) = @_;
+    my $ms = 'connect' eq $kind ? $connect : $idle;
+    return 0 < $ms && defined $err && !ref $err && $err =~ $SOCKET_TIMEOUT
+      ? timeout_error($ctx, $kind, $ms) : undef;
+  };
+  my $tick = sub {
+    my ($source) = @_;
+    return sub { my $chunk = $source->(); $phase = 'idle'; return $chunk };
+  };
+
+  my %def = (%$fetchdef, limits => { connect => $connect, idle => $idle });
+  $def{body} = $tick->($fetchdef->{body}) if ref $fetchdef->{body} eq 'CODE';
+  $def{reopen} = sub { $tick->($fetchdef->{reopen}->()) } if ref $fetchdef->{reopen} eq 'CODE';
+  $TIMED{ \%def } = 1;
+
+  my ($res, $err) = $send->(\%def);
+  if (defined $err) {
+    my $timeout = $expired->($phase, $err);
+    return $timeout ? (undef, $timeout) : ($res, $err);
+  }
+  return ($res, $err) if ref $res ne 'HASH' || ref $res->{stream} ne 'CODE' || 0 >= $idle;
+
+  # Holds its error rather than the context, as the alarm path's wrapper does.
+  my $stream = $res->{stream};
+  my $cancel = $res->{cancel};
+  my $idle_error = timeout_error($ctx, 'idle', $idle);
+  my $stalled;
+  $res->{stream} = sub {
+    die $stalled if $stalled;
+    my $chunk;
+    return $chunk if eval { $chunk = $stream->(); 1 };
+    my $e = $@;
+    die $e if ref $e || $e !~ $SOCKET_TIMEOUT;
+    $stalled = $idle_error;
+    eval { $cancel->() } if ref $cancel eq 'CODE';
+    die $stalled;
   };
   return ($res, $err);
 }
