@@ -67,6 +67,7 @@ public final class FsPlugin implements BinaryFeature.Files {
     private final Path path;
     private final long size;
     private final Object id;
+    private final BasicFileAttributes named;
 
     BinaryPathSource(Context ctx, Object given, Map<String, Object> opts) {
       super("path", opts != null && opts.get("name") instanceof String
@@ -91,6 +92,7 @@ public final class FsPlugin implements BinaryFeature.Files {
       this.path = path;
       this.size = stat.size();
       this.id = identity(stat);
+      this.named = stat;
     }
 
     private static String baseOf(Object given) {
@@ -110,9 +112,8 @@ public final class FsPlugin implements BinaryFeature.Files {
     }
 
     // The JVM opens a FIFO blocking: the path is checked to be a regular file
-    // just before the open, and the open file after it, by its identity (the
-    // file key, else its creation time) and size. The window between is the
-    // platform's.
+    // just before the open, and the open file after it, by its identity and
+    // size. The window between is the platform's.
     @Override
     public InputStream open(Context ctx) {
       return openAt(ctx, 0);
@@ -138,6 +139,9 @@ public final class FsPlugin implements BinaryFeature.Files {
         }
         if (file.size() != this.size) {
           throw changed(ctx);
+        }
+        if (!unwritten(now, this.named)) {
+          throw moved(ctx);
         }
         file.position(Math.min(Math.max(0, offset), this.size));
       }
@@ -208,9 +212,15 @@ public final class FsPlugin implements BinaryFeature.Files {
   }
 
   // A file's identity across a rename: its key where the platform gives one,
-  // else its creation time.
+  // else its creation time. Windows gives no key, and there a file that takes
+  // a name another just left inherits its creation time (tunneling), so
+  // without a key the last write is compared as well.
   static Object identity(BasicFileAttributes stat) {
     return stat.fileKey() != null ? stat.fileKey() : stat.creationTime();
+  }
+
+  static boolean unwritten(BasicFileAttributes now, BasicFileAttributes was) {
+    return now.fileKey() != null || now.lastModifiedTime().equals(was.lastModifiedTime());
   }
 
   // A file system failure as the SDK's own error, named by its class alone:
@@ -372,6 +382,24 @@ public final class FsPlugin implements BinaryFeature.Files {
     }
   }
 
+  // The SHA-256 of a file of the given size, read without following a link;
+  // null when it cannot be read or holds another count of bytes.
+  private static String hashOf(Path path, long size) {
+    try (FileChannel channel = FileChannel.open(path, Set.of(StandardOpenOption.READ,
+        LinkOption.NOFOLLOW_LINKS))) {
+      MessageDigest hash = newSha256();
+      ByteBuffer buf = ByteBuffer.allocate(CHUNK);
+      long at = 0;
+      for (int n; (n = channel.read(buf.clear(), at)) > 0; at += n) {
+        hash.update(buf.array(), 0, n);
+      }
+      return at == size ? base64(hash) : null;
+    }
+    catch (IOException | RuntimeException err) {
+      return null;
+    }
+  }
+
   // The partial a resume token names, opened before any request without
   // following a link, then checked: this destination's own, a regular file
   // with one name, holding exactly the bytes the token binds. The JVM gives
@@ -425,10 +453,11 @@ public final class FsPlugin implements BinaryFeature.Files {
       }
       BasicFileAttributes again = lstat(part);
       if (again == null || !again.isRegularFile()
-          || !java.util.Objects.equals(identity(again), identity(named))) {
+          || !java.util.Objects.equals(identity(again), identity(named))
+          || !unwritten(again, named)) {
         throw refused(ctx, "its partial file is not a file of this download alone");
       }
-      return new Kept(part, channel, identity(named), offset, hash);
+      return new Kept(part, channel, named.fileKey(), offset, hash);
     }
     catch (IOException | RuntimeException err) {
       try {
@@ -494,7 +523,7 @@ public final class FsPlugin implements BinaryFeature.Files {
         }
         throw ctx.makeError("binary_path_refused", "The partial file cannot be created (Error).");
       }
-      id = identity(made);
+      id = made.fileKey();
     }
     String created = kept == null ? "binary_path_refused" : "binary_resume_invalid";
     AutoCloseable close = kept != null ? kept : channel;
@@ -586,7 +615,8 @@ public final class FsPlugin implements BinaryFeature.Files {
         catch (Exception err) {
           throw failed(ctx, "binary_path_refused", "The download cannot be written", err);
         }
-        if (!ours(part)) {
+        BasicFileAttributes was = id != null ? null : holding(part);
+        if (id != null ? !ours(part) : was == null) {
           throw replaced();
         }
         try {
@@ -595,7 +625,7 @@ public final class FsPlugin implements BinaryFeature.Files {
         catch (IOException err) {
           throw failed(ctx, "binary_path_refused", "The download cannot be moved into place", err);
         }
-        if (!ours(file)) {
+        if (id != null ? !ours(file) : !unchanged(lstat(file), was)) {
           try {
             Files.deleteIfExists(file);
           }
@@ -608,7 +638,7 @@ public final class FsPlugin implements BinaryFeature.Files {
 
       public void abort() {
         shut();
-        if (ours(part)) {
+        if (id != null ? ours(part) : holding(part) != null) {
           try {
             Files.deleteIfExists(part);
           }
@@ -629,7 +659,22 @@ public final class FsPlugin implements BinaryFeature.Files {
 
       private boolean ours(Path path) {
         BasicFileAttributes now = lstat(path);
-        return now != null && now.isRegularFile() && java.util.Objects.equals(identity(now), id);
+        return now != null && now.isRegularFile() && id.equals(now.fileKey());
+      }
+
+      // Where the platform gives no file key (Windows), the partial is held by
+      // its content: before the move its bytes hash to what was written, and
+      // after it the destination has the size and last write it had then.
+      private BasicFileAttributes holding(Path path) {
+        BasicFileAttributes now = lstat(path);
+        return now != null && now.isRegularFile() && now.size() == this.position
+            && sha256().equals(hashOf(path, this.position))
+            && unchanged(lstat(path), now) ? now : null;
+      }
+
+      private boolean unchanged(BasicFileAttributes now, BasicFileAttributes was) {
+        return now != null && now.isRegularFile() && now.size() == was.size()
+            && now.lastModifiedTime().equals(was.lastModifiedTime());
       }
 
       private RuntimeException replaced() {

@@ -20,6 +20,7 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -775,12 +776,13 @@ final class BinaryResume {
           Path hard = victim.resolveSibling("victim.hard");
           boolean twice;
           try {
+            Files.getAttribute(k.part(), "unix:nlink", LinkOption.NOFOLLOW_LINKS);
             Files.createLink(hard, k.part());
             twice = true;
           }
           catch (Exception err) {
             twice = false;
-            System.out.println("binary: H25 has no hard link here ("
+            System.out.println("binary: H25 has no hard link or link count here ("
                 + err.getClass().getSimpleName() + "), so a second name is not checked");
           }
           if (twice) {
@@ -809,6 +811,30 @@ final class BinaryResume {
 
     add.apply("H25: a partial swapped for a link while it is written is never moved into place",
         () -> {
+          Kept j = kept(read);
+          boolean[] replaced = {false};
+          Consumer<Map<String, Object>> replace = (p) -> {
+            if (replaced[0]) {
+              return;
+            }
+            replaced[0] = true;
+            byte[] other = FULL.clone();
+            other[0] ^= (byte) 0xff;
+            try {
+              Files.move(j.part(), j.part().resolveSibling(j.part().getFileName() + ".away"));
+              Files.write(j.part(), other);
+            }
+            catch (IOException err) {
+              throw new IllegalStateException(err);
+            }
+          };
+          BinaryTest.H g = via((u, d, n) -> rest(read, 5000), Map.of(), read, null);
+          SdkError other = BinaryTest.refused(() -> g.save(j.file(),
+              BinaryTest.ctrl("resume", j.token()), BinaryTest.ctrl("progress", replace)));
+          assertTrue(replaced[0], "no progress was reported");
+          assertEquals("binary_resume_invalid", other.code, other.getMessage());
+          assertFalse(Files.exists(j.file()), "another file was moved into place");
+
           Kept k = kept(read);
           Path victim = BinaryTest.tmpdir().resolve("victim.bin");
           Files.writeString(victim, "VICTIM");
