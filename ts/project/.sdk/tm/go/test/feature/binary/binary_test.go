@@ -1024,8 +1024,9 @@ func writeCases(s slot) []kase {
 				t.Fatal(err)
 			}
 			_, err = h.Put(bg(), src, nil, nil)
-			if nil == err || !strings.Contains(err.Error(), "the source broke mid-send") {
-				t.Fatalf("expected the source's own error, got %v", err)
+			refused(t, err, "binary_source_refused")
+			if raw, _ := json.Marshal(err); strings.Contains(err.Error()+string(raw), "the source broke mid-send") {
+				t.Fatalf("the source's own text was repeated: %v", err)
 			}
 		})
 	} else {

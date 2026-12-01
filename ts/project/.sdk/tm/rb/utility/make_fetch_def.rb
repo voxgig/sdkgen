@@ -17,6 +17,15 @@ module ProjectNameUtilities
 
     fetchdef = { "url" => url, "method" => spec.method, "headers" => spec.headers }
     fetchdef["transfer"] = ctx.transfer unless ctx.transfer.nil?
+
+    # The core read of a file asks for its bytes as stored.
+    transfer = ctx.transfer
+    if transfer.is_a?(Hash) && transfer["direction"] == "read" && !transfer["receive"].respond_to?(:call)
+      headers = (spec.headers || {}).reject { |k, _| k.to_s.downcase == "accept-encoding" }
+      headers["accept-encoding"] = "identity"
+      spec.headers = headers
+      fetchdef["headers"] = headers
+    end
     fetchdef["signal"] = ctx.ctrl.signal unless ctx.ctrl&.signal.nil?
 
     if spec.body.is_a?(ProjectNameBodyPlan)

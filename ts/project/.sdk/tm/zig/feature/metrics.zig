@@ -85,9 +85,12 @@ pub const MetricsFeature = struct {
 
         // Bytes a file transfer moved, beside the counts; never the bytes.
         if (transfer.transferMoved(ctx)) |moved| {
+            // A stream handed to its caller has no count: the totals are left.
+            const n = moved.bytes orelse 0;
             for ([_]*MetricsBucket{ &self.total, gop.value_ptr }) |bucket| {
+                if (moved.bytes == null) break;
                 var b = bucket.bytes orelse Bytes{};
-                if (std.mem.eql(u8, moved.direction, "read")) b.read += moved.bytes else b.written += moved.bytes;
+                if (std.mem.eql(u8, moved.direction, "read")) b.read += n else b.written += n;
                 bucket.bytes = b;
             }
         }

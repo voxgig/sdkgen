@@ -286,8 +286,17 @@ class ProjectNameBinaryTest < Minitest::Test
     end
   end
 
+  # Every directory a case makes, removed when the run ends, pass or fail.
+  TMPDIRS = []
+
+  Minitest.after_run do
+    TMPDIRS.each { |dir| FileUtils.rm_rf(dir) }
+  end
+
   def self.tmpdir
-    Dir.mktmpdir("binary-test-")
+    dir = Dir.mktmpdir("binary-test-")
+    TMPDIRS << dir
+    dir
   end
 
   def self.entries(dir)
@@ -707,12 +716,13 @@ class ProjectNameBinaryTest < Minitest::Test
         rescue StandardError => e
           e
         end
-        t.refute_nil err, "the upload succeeded"
-        t.assert_includes err.message, "the source broke mid-send"
         # The listener records the cut request late; a later case must not see it.
         deadline = Time.now + 5
         sleep 0.01 while NET.arrivals.empty? && Time.now < deadline
         NET.arrivals.clear
+        t.refute_nil err, "the upload succeeded"
+        t.assert_equal "binary_source_refused", err.code
+        t.refute_includes err.message + err.to_json, "the source broke mid-send"
       end)
     else
       add.call("binary.stream() names the stream plugin", lambda do |t|
@@ -907,6 +917,968 @@ class ProjectNameBinaryStoreTest < Minitest::Test
 
   CASES.each_with_index do |(name, run), i|
     define_method("test_store_#{i.to_s.rjust(3, '0')}_#{name.gsub(/\W+/, '_')}") do
+      @@ran += 1
+      begin
+        run.call(self)
+      rescue Minitest::Skip
+        raise
+      rescue StandardError, Minitest::Assertion
+        @@failed += 1
+        raise
+      end
+    end
+  end
+end
+
+
+# What a server, the path or the caller's own code may do to a transfer, and
+# what the SDK holds against each, mostly on a scripted system.fetch.
+class ProjectNameBinaryHardeningTest < Minitest::Test
+  T = ProjectNameBinaryTest
+  FILE = ("FILE-" + "x" * 995).b
+  REASONS = { 200 => "OK", 204 => "No Content", 206 => "Partial Content", 300 => "Multiple Choices",
+    301 => "Moved Permanently", 302 => "Found", 303 => "See Other", 304 => "Not Modified",
+    307 => "Temporary Redirect", 308 => "Permanent Redirect", 413 => "Content Too Large",
+    500 => "Internal Server Error" }.freeze
+
+  @@ran = 0
+  @@failed = 0
+
+  Minitest.after_run do
+    puts "binary: hardening ran #{@@ran} case(s), #{@@failed} failed" unless T::NOSLOT
+  end
+
+  # A body that counts what its consumer has pulled from it, and its close.
+  class Counted
+    attr_reader :pulls, :cancelled
+
+    def initialize(chunks, size)
+      @chunks = chunks
+      @size = size
+      @pulls = 0
+      @cancelled = false
+    end
+
+    def each
+      return enum_for(:each) unless block_given?
+      loop do
+        @pulls += 1
+        break if @chunks < @pulls
+        yield ([@pulls & 255].pack("C") * @size)
+      end
+    end
+
+    def close
+      @cancelled = true
+    end
+  end
+
+  # A system.fetch that answers each request from a script, and counts them.
+  # A body it is sent is read whole first, as a transport would.
+  def self.scripted(&reply)
+    calls = []
+    fetch = lambda do |url, fetchdef|
+      calls << { "url" => url, "def" => fetchdef }
+      begin
+        body = fetchdef["body"]
+        body.read if !body.nil? && !body.is_a?(String) && body.respond_to?(:read)
+        [reply.call(url, fetchdef, calls.length), nil]
+      rescue StandardError => e
+        [nil, e]
+      end
+    end
+    [calls, fetch]
+  end
+
+  def self.answer(status, headers = {}, body = nil)
+    res = { "status" => status, "statusText" => REASONS[status] || "X", "headers" => headers }
+    return res if [204, 304].include?(status) || body.nil?
+    if body.is_a?(String)
+      res["body"] = body
+      if ProjectNameUtilities.header_value(headers, "content-type").include?("json")
+        res["json"] = -> { JSON.parse(body) }
+      end
+    else
+      res["stream"] = body
+    end
+    res
+  end
+
+  def self.json(text)
+    answer(200, { "content-type" => "application/json" }, text)
+  end
+
+  def self.via(fetch, opts = {}, sdkopts = {})
+    ProjectNameSDK.new({ "base" => "http://api.test" }.merge(sdkopts)
+      .merge("system" => { "fetch" => fetch }, "feature" => { "binary" => { "active" => true }.merge(opts) }))
+  end
+
+  def self.partials(dir)
+    Dir.children(dir).select { |n| n.end_with?(".part") }
+  end
+
+  def self.encode(text)
+    text.b.bytes.map { |b| format("%%%02X", b) }.join
+  end
+
+  def self.add(name, &run)
+    CASES << [name, run]
+  end
+
+  CASES = []
+  FOUND = T::FOUND
+  READ = FOUND["read"].first
+  WRITE = FOUND["write"].find { |w| FOUND["read"].any? { |r| r["entity"] == w["entity"] && r["slot"] == w["slot"] } } ||
+    FOUND["write"].first
+  MULTI = FOUND["multipart"].first
+  MEDIA = (READ.nil? ? nil : READ.dig("point", "response", "media")) || "application/octet-stream"
+
+  def self.typed(extra = {})
+    { "content-type" => MEDIA }.merge(extra)
+  end
+
+  def self.handle(sdk, slot)
+    T.handle(sdk, slot)[1]
+  end
+
+  def self.refused(&block)
+    T.refused(&block)
+  end
+
+  unless READ.nil?
+    add("H1: a 204, a 300 and a redirect past the hop limit are their status errors") do |t|
+      [[204, nil], [300, "CHOICES"]].each do |status, body|
+        _, fetch = scripted { answer(status, typed, body) }
+        err = refused { handle(via(fetch), READ).bytes }
+        t.assert_equal "request_status", err.code, status.to_s
+        t.assert_equal status, err.status
+      end
+      calls, fetch = scripted { |url| answer(302, typed("location" => url), "NOT-THE-FILE") }
+      err = refused { handle(via(fetch), READ).bytes }
+      t.assert_equal "request_status", err.code
+      t.assert_equal 302, err.status
+      t.assert_equal 6, calls.length
+    end
+
+    add("H2: a Content-Range other than the range asked, or unparsable, is refused") do |t|
+      [[{ "last" => 10 }, "bytes 0-9/*"], [{ "start" => 0, "length" => 10 }, "bytes 0-9/5"],
+        [{ "start" => 5, "length" => 3 }, "bytes 7-5/*"],
+        [{ "start" => 0, "length" => 10 }, "bytes 0-9/99999999999999999999"],
+        [{ "start" => 0, "length" => 10 }, "bytes +0-9/10"],
+        [{ "start" => 0, "length" => 10 }, "bytes 0x0-9/10"]].each do |range, header|
+        _, fetch = scripted { answer(206, typed("content-range" => header, "content-length" => "10"), FILE.byteslice(0, 10)) }
+        t.assert_equal "binary_truncated", refused { handle(via(fetch), READ).bytes({ "range" => range }) }.code, header
+      end
+      _, fetch = scripted { answer(206, typed("content-range" => "bytes 0-9/1000", "content-length" => "10"), FILE.byteslice(0, 10)) }
+      t.assert_equal FILE.byteslice(0, 10), handle(via(fetch), READ).bytes({ "range" => { "start" => 0, "length" => 10 } })
+    end
+
+    add("H3: a Content-Length not all digits is undeclared; one that does not fit is too large") do |t|
+      _, hex = scripted { answer(200, typed("content-length" => "0x10"), FILE) }
+      t.assert_equal FILE.bytesize, handle(via(hex), READ).bytes.bytesize
+      _, big = scripted { answer(200, typed("content-length" => "99999999999999999999"), FILE) }
+      t.assert_equal "binary_too_large", refused { handle(via(big), READ).bytes }.code
+      if T.has?("stream")
+        _, big = scripted { answer(200, typed("content-length" => "99999999999999999999"), FILE) }
+        t.assert_equal "binary_too_large", refused { handle(via(big), READ).stream.each { |_c| nil } }.code
+      end
+    end
+
+    add("H4: a body that ends before its declared length is binary_truncated, its cause unseen") do |t|
+      _, fetch = scripted do
+        answer(200, typed("content-length" => "10"), Enumerator.new do |y|
+          y << ("\0" * 5).b
+          raise TypeError, "terminated at /local/x"
+        end)
+      end
+      err = refused { handle(via(fetch), READ).bytes }
+      t.assert_equal "binary_truncated", err.code
+      t.refute err.to_h.key?("cause"), "the cause is serialised"
+      t.refute_includes err.to_json + err.message, "/local/x"
+    end
+
+    add("H5: a numeric option out of range takes its default; a range past 2^53 is invalid") do |t|
+      if T.has?("stream")
+        [-1, Float::NAN, Float::INFINITY, 1.5].each do |bad|
+          _, fetch = scripted { answer(200, typed, FILE) }
+          n = 0
+          handle(via(fetch, { "maxBytes" => bad }), READ).stream.each { |chunk| n += chunk.bytesize }
+          t.assert_equal FILE.bytesize, n, "maxBytes #{bad}"
+        end
+      end
+      calls, fetch = scripted { answer(200, typed, FILE) }
+      t.assert_equal "binary_range_invalid", refused {
+        handle(via(fetch), READ).bytes({ "range" => { "start" => 9007199254740991, "length" => 2 } })
+      }.code
+      t.assert_equal 0, calls.length
+    end
+
+    add("H6: a digest that does not parse fails closed; of two, the last counts") do |t|
+      _, bad = scripted { answer(200, typed("repr-digest" => "sha-256=:not base64!:"), FILE) }
+      t.assert_equal "binary_digest_mismatch", refused { handle(via(bad), READ).bytes }.code
+      _, twice = scripted do
+        answer(200, typed("repr-digest" => T::NET.sha("sha-256", "x") + ", " + T::NET.sha("sha-256", FILE)), FILE)
+      end
+      h = handle(via(twice), READ)
+      t.assert_equal FILE, h.bytes
+      t.assert_equal T.has?("digest"), h.info.dig("digest", "verified")
+    end
+
+    add("H7: an error answer to a file point is read to 64 KiB, the rest cancelled") do |t|
+      body = Counted.new(1024, 1024)
+      _, fetch = scripted { answer(500, { "content-type" => "application/json" }, body) }
+      err = refused { handle(via(fetch), READ).bytes }
+      t.assert_equal 500, err.status
+      t.assert body.pulls <= 64 + 3, "pulled #{body.pulls} chunks of the error body"
+      t.assert body.cancelled, "the rest of the error body was not let go"
+    end
+
+    add("H13: the explain record never holds the transfer record") do |t|
+      canary = ("H13-CANARY-" + "z" * 40).b
+      _, fetch = scripted { answer(200, typed, canary) }
+      explain = {}
+      handle(via(fetch), READ).bytes(nil, { "explain" => explain })
+      t.refute_nil explain["fetchdef"], "no explain record"
+      t.refute explain["fetchdef"].key?("transfer") || explain["fetchdef"].key?("reopen"), "the transfer is shown"
+      t.refute_includes explain.inspect, canary
+    end
+
+    add("H16: a refused or abandoned download releases its body") do |t|
+      wrong = Counted.new(10, 100)
+      _, fetch = scripted { answer(200, { "content-type" => "text/html" }, wrong) }
+      t.assert_equal "binary_type_unexpected", refused { handle(via(fetch), READ).bytes }.code
+      t.assert wrong.cancelled, "the refused body was not let go"
+      if T.has?("stream")
+        left = Counted.new(10, 100)
+        _, fetch = scripted { answer(200, typed, left) }
+        handle(via(fetch), READ).stream.each { break }
+        t.assert left.cancelled, "an abandoned stream() did not let its body go"
+      end
+    end
+
+    add("H17: the feature knows its records weakly, and the slot's record lives on its entity") do |t|
+      _, fetch = scripted { answer(200, typed, FILE) }
+      sdk = via(fetch)
+      ent, h = T.handle(sdk, READ)
+      h.bytes
+      feature = sdk._binary
+      t.assert_kind_of ObjectSpace::WeakMap, feature.instance_variable_get(:@mine)
+      t.assert_equal 200, (ent.instance_variable_get(:@_binary_info) || {}).dig(READ["slot"], "status")
+      held = feature.instance_variables.map { |v| feature.instance_variable_get(v) }
+        .select { |v| v.is_a?(Hash) || v.is_a?(Array) }
+      t.assert held.none? { |v| (v.is_a?(Hash) ? v.keys + v.values : v).any? { |x| x.equal?(ent) } },
+        "the feature holds the entity"
+    end
+
+    if T.has?("stream")
+      add("H42: a stream() that was never read is let go by cancel()") do |t|
+        [1, 2].each do |times|
+          body = Counted.new(64, 1024)
+          _, fetch = scripted { answer(200, typed, body) }
+          reader = handle(via(fetch), READ).stream
+          times.times { reader.cancel }
+          t.assert body.cancelled, "#{times}: the response of an unread stream was kept open"
+          t.assert_equal 0, body.pulls
+        end
+      end
+
+      add("H19: a slow reader holds the download back") do |t|
+        body = Counted.new(64, 1024)
+        _, fetch = scripted { answer(200, typed, body) }
+        taken = 0
+        handle(via(fetch), READ).stream.each do |_chunk|
+          taken += 1
+          break if 3 <= taken
+        end
+        t.assert body.pulls <= taken + 3, "pulled #{body.pulls} for #{taken} read"
+      end
+    end
+
+    add("H20: a supplied fetch is asked not to follow, and its own redirect is refused") do |t|
+      calls, hop = scripted { answer(302, typed("location" => "http://elsewhere.test/f"), "") }
+      t.assert_equal "binary_redirect_refused", refused { handle(via(hop), READ).bytes }.code
+      t.assert_equal "manual", calls[0]["def"]["redirect"]
+      _, followed = scripted do
+        answer(200, typed, FILE).merge("redirected" => true, "url" => "http://elsewhere.test/f")
+      end
+      t.assert_equal "binary_redirect_refused", refused { handle(via(followed), READ).bytes }.code
+      _, moved = scripted { answer(200, typed, FILE).merge("url" => "http://elsewhere.test/f") }
+      t.assert_equal "binary_redirect_refused", refused { handle(via(moved), READ).bytes }.code
+    end
+
+    add("H22: a progress callback that raises never changes a read") do |t|
+      progress = ->(_p) { raise "CALLER-CALLBACK" }
+      calls, fetch = scripted { answer(200, typed, FILE) }
+      t.assert_equal FILE, handle(via(fetch), READ).bytes(nil, { "progress" => progress })
+      t.assert_equal 1, calls.length
+      if T.has?("stream")
+        _, fetch = scripted { answer(200, typed, FILE) }
+        got = "".b
+        handle(via(fetch), READ).stream(nil, { "progress" => progress }).each { |chunk| got << chunk }
+        t.assert_equal FILE, got
+      end
+    end
+
+    add("H29: a coded answer is never digest-verified; identity listed twice is identity") do |t|
+      io = StringIO.new("".b)
+      gz = Zlib::GzipWriter.new(io)
+      gz.write(FILE)
+      gz.close
+      coded = io.string
+      digests = { "content-digest" => T::NET.sha("sha-256", coded), "repr-digest" => T::NET.sha("sha-256", coded) }
+      _, fetch = scripted { answer(200, typed({ "content-encoding" => "gzip" }.merge(digests)), FILE) }
+      h = handle(via(fetch, { "identity" => false }), READ)
+      t.assert_equal FILE, h.bytes
+      t.assert_equal({ "algorithm" => "sha-256", "verified" => false, "reason" => "coded" }, h.info["digest"])
+      _, fetch = scripted { answer(200, typed({ "content-encoding" => "gzip" }.merge(digests)), FILE) }
+      t.assert_equal "binary_digest_required",
+        refused { handle(via(fetch, { "identity" => false, "requireDigest" => true }), READ).bytes }.code
+      ["identity, identity", " IDENTITY ,identity"].each do |listed|
+        _, fetch = scripted { answer(200, typed("content-encoding" => listed, "repr-digest" => T::NET.sha("sha-256", FILE)), FILE) }
+        one = handle(via(fetch), READ)
+        t.assert_equal FILE, one.bytes, listed
+        t.assert_equal T.has?("digest"), one.info.dig("digest", "verified"), listed
+      end
+    end
+
+    add("A11: a slot outside the entity's is unknown to info(), and a digest name is only a name") do |t|
+      _, fetch = scripted do
+        answer(200, typed("repr-digest" => "__proto__=:AAAA:, constructor=x, " + T::NET.sha("sha-256", FILE)), FILE)
+      end
+      h = handle(via(fetch), READ)
+      h.bytes
+      t.assert_equal T.has?("digest"), h.info.dig("digest", "verified")
+      # Only an entity with named slots takes a slot name.
+      named = FOUND["read"].find { |r| !r["slot"].empty? }
+      unless named.nil?
+        ent, = T.handle(via(fetch), named)
+        ["toString", "__proto__", "constructor", "nope"].each do |name|
+          err = refused { ent.binary(name).info }
+          t.assert_equal "binary_slot_unknown", err.code, name
+        end
+      end
+    end
+
+    add("A11: an unread body is let go, whatever the answer") do |t|
+      [304, 200].each do |status|
+        body = Counted.new(10, 10)
+        _, fetch = scripted do
+          { "status" => status, "statusText" => "x",
+            "headers" => { "content-type" => status == 304 ? MEDIA : "text/html" }, "stream" => body }
+        end
+        refused { handle(via(fetch), READ).bytes }
+        t.assert body.cancelled, "the body of a #{status} was not let go"
+      end
+    end
+
+    if T.has?("stream") && T.has?("digest")
+      add("A6: a stream() that fails while it is read is the SDK's error, with its prefix") do |t|
+        _, fetch = scripted { answer(200, typed("repr-digest" => T::NET.sha("sha-256", "other")), FILE) }
+        reader = handle(via(fetch), READ).stream
+        err = refused { reader.each { |_c| nil } }
+        t.assert_equal "binary_digest_mismatch", err.code
+        t.assert_match(/\A\w+SDK: \w+: The file does not match/, err.message)
+      end
+    end
+  end
+
+  if !READ.nil? && T.has?("fs")
+    add("H1: a 304 to a conditional save leaves the file and creates nothing") do |t|
+      dir = T.tmpdir
+      file = File.join(dir, "keep.wav")
+      File.write(file, "PRECIOUS-LOCAL-COPY")
+      _, fetch = scripted { answer(304, typed("etag" => '"v1"')) }
+      err = refused { handle(via(fetch), READ).save(file, { "overwrite" => true, "ifNoneMatch" => '"v1"' }) }
+      t.assert_equal "request_status", err.code
+      t.assert_equal 304, err.status
+      t.assert_equal "PRECIOUS-LOCAL-COPY", File.read(file)
+      t.assert_equal ["keep.wav"], Dir.children(dir)
+    end
+
+    add("H8 H9: a missing directory and a long name are refused before any request, naming no path") do |t|
+      dir = T.tmpdir
+      [[File.join(dir, "no-such-sub", "x.wav"), "no-such-sub"],
+        [File.join(dir, "n" * 300 + ".wav"), "nnnnnnnnnn"]].each do |file, secret|
+        calls, fetch = scripted { answer(200, typed, FILE) }
+        explain = {}
+        err = refused { handle(via(fetch), READ).save(file, nil, { "explain" => explain }) }
+        t.assert_equal "binary_path_refused", err.code, err.message
+        t.assert_equal 0, calls.length
+        text = err.message + err.to_json + explain.inspect
+        t.refute text.include?(dir) || text.include?(secret), text
+      end
+      file = File.join(dir, "plain-file")
+      File.write(file, "x")
+      _, fetch = scripted { answer(200, typed, FILE) }
+      err = refused { handle(via(fetch), READ).save(File.join(file, "x.wav")) }
+      t.assert_equal "binary_path_refused", err.code
+      t.refute_includes err.message, dir
+    end
+
+    add("H9: a special file is never a destination, nor a source") do |t|
+      dir = T.tmpdir
+      fifo = File.join(dir, "pipe")
+      made = begin
+        File.mkfifo(fifo)
+        true
+      rescue NotImplementedError, SystemCallError
+        puts "binary: hardening: no FIFO on this platform; the destination half is not run"
+        false
+      end
+      if made
+        calls, fetch = scripted { answer(200, typed, FILE) }
+        t.assert_equal "binary_path_refused", refused { handle(via(fetch), READ).save(fifo, { "overwrite" => true }) }.code
+        t.assert_equal 0, calls.length
+      end
+      if File.exist?("/dev/zero")
+        _, fetch = scripted { answer(200, typed, FILE) }
+        t.assert_equal "binary_source_refused", refused { via(fetch).binary.path("/dev/zero") }.code
+      end
+    end
+
+    add("H10: a server name of 250 bytes saves whole; of 300, cut at a character") do |t|
+      ["a" * 246 + ".wav", "é" * 150 + ".wav"].each do |name|
+        dir = T.tmpdir
+        _, fetch = scripted { answer(200, typed("content-disposition" => "attachment; filename*=UTF-8''" + encode(name)), FILE) }
+        handle(via(fetch), READ).save_into(dir)
+        saved = Dir.children(dir).first.dup.force_encoding(Encoding::UTF_8)
+        t.assert saved.bytesize <= 255, saved
+        t.assert saved.valid_encoding?, "cut inside a character"
+        t.assert name.start_with?(saved.sub(/\.wav\z/, "")) || saved == name, saved
+        t.assert_equal [], partials(dir)
+      end
+    end
+
+    add("H11: dotfiles, controls and bidi controls never reach a saved name") do |t|
+      [["attachment; filename=\".bashrc\"", "bashrc"],
+        ["attachment; filename*=UTF-8''" + encode("invoice‮txt.exe"), "invoicetxt.exe"],
+        ["attachment; filename*=UTF-8''" + encode("a\u0085b c.wav"), "abc.wav"],
+        ["attachment; filename=\"plain.wav\"; filename*=UTF-8''bad%ZZ.wav", "plain.wav"],
+        ["attachment; filename=\"plain.wav\"; filename*=UTF-8''bad%FF.wav", "plain.wav"],
+        ["attachment; filename*=UTF-8''%E3%80%80", nil]].each do |header, want|
+        dir = T.tmpdir
+        _, fetch = scripted { answer(200, typed("content-disposition" => header), FILE) }
+        h = handle(via(fetch), READ)
+        if want.nil?
+          t.assert_equal "binary_path_refused", refused { h.save_into(dir) }.code, header
+        else
+          h.save_into(dir)
+          t.assert_equal [want], Dir.children(dir).map { |n| n.dup.force_encoding(Encoding::UTF_8) }, header
+        end
+      end
+    end
+
+    add("H12: a progress callback that raises is ignored; a body that breaks, or a non-local exit, leaves no partial") do |t|
+      dir = T.tmpdir
+      _, fetch = scripted { answer(200, typed, FILE) }
+      handle(via(fetch), READ).save(File.join(dir, "p.wav"), nil, { "progress" => ->(_p) { raise "caller" } })
+      t.assert_equal ["p.wav"], Dir.children(dir)
+      broken = T.tmpdir
+      _, fetch = scripted do
+        answer(200, typed("content-length" => FILE.bytesize.to_s), Enumerator.new do |y|
+          y << FILE.byteslice(0, 100)
+          raise TypeError, "cut"
+        end)
+      end
+      refused { handle(via(fetch), READ).save(File.join(broken, "p.wav")) }
+      t.assert_equal [], Dir.children(broken)
+      thrown = T.tmpdir
+      _, fetch = scripted { answer(200, typed, Counted.new(4, 100)) }
+      h = handle(via(fetch), READ)
+      catch(:out) { h.save(File.join(thrown, "p.wav"), nil, { "progress" => ->(_p) { throw :out } }) }
+      catch(:out) { h.pipe(->(_c) { throw :out }) } if T.has?("stream")
+      t.assert_equal [], Dir.children(thrown)
+    end
+
+    add("H14: a cancel from another thread interrupts a stalled save, and leaves nothing") do |t|
+      T::NET.reset
+      T::NET.fault = "stall"
+      dir = T.tmpdir
+      cancelled = false
+      h = handle(T.client, READ)
+      began = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      err = refused do
+        h.save(File.join(dir, "s.wav"), nil, { "signal" => -> { cancelled },
+          "progress" => ->(_p) { Thread.new { sleep 0.05; cancelled = true } } })
+      end
+      t.assert_equal "request_aborted", err.code
+      t.assert Process.clock_gettime(Process::CLOCK_MONOTONIC) - began < 10, "the stalled read was not interrupted"
+      t.assert_equal [], Dir.children(dir)
+      T::NET.reset
+    end
+
+    add("H22: a progress callback that raises never changes a save, nor makes it ask again") do |t|
+      dir = T.tmpdir
+      file = File.join(dir, "g.bin")
+      calls, fetch = scripted { answer(200, typed("etag" => '"k1"'), FILE) }
+      h = handle(via(fetch), READ)
+      seen = []
+      h.save(file, nil, { "progress" => ->(_p) { seen << h.info&.dig("status"); raise "CALLER-CALLBACK" } })
+      t.assert_equal FILE, File.binread(file)
+      t.assert_equal 1, calls.length
+      t.assert_equal 200, h.info["status"]
+      t.assert_equal 200, seen.last, "the final report came before the record"
+      t.assert_equal ["g.bin"], Dir.children(dir)
+    end
+
+    add("H27: a name the server gives never replaces a file, whatever overwrite says") do |t|
+      dir = T.tmpdir
+      File.write(File.join(dir, "keep-me.cfg"), "LOCAL")
+      _, fetch = scripted { answer(200, typed("content-disposition" => "attachment; filename=\"keep-me.cfg\""), FILE) }
+      err = refused { handle(via(fetch), READ).save_into(dir, { "overwrite" => true, "name" => "mine.bin" }) }
+      t.assert_equal "binary_exists", err.code
+      t.assert err.message.include?("keep-me.cfg") && err.message.include?("server"), err.message
+      t.refute_includes err.message, dir
+      t.assert_equal "LOCAL", File.read(File.join(dir, "keep-me.cfg"))
+      t.assert_equal ["keep-me.cfg"], Dir.children(dir)
+      File.write(File.join(dir, "mine.bin"), "OLD")
+      _, fetch = scripted { answer(200, typed, FILE) }
+      handle(via(fetch), READ).save_into(dir, { "overwrite" => true, "name" => "mine.bin" })
+      t.assert_equal FILE, File.binread(File.join(dir, "mine.bin"))
+    end
+
+    add("A11: format characters never reach a saved name; the header is read parameter by parameter") do |t|
+      [["attachment; filename*=UTF-8''" + encode("invoice؜txt.exe"), "invoicetxt.exe"],
+        ["attachment; filename*=UTF-8''" + encode("pay​pal.exe"), "paypal.exe"],
+        ["attachment; filename*=UTF-8''" + encode("﻿report.pdf"), "report.pdf"],
+        ["attachment; filename*=UTF-8''" + encode("​"), nil],
+        ["attachment; filename=\"safe.txt; filename*=UTF-8''evil.exe\"", "safe.txt; filename=UTF-8''evil.exe"],
+        ["attachment; xfilename=\"chosen.exe\"", nil],
+        ["attachment; filename=\"a.wav\"; xfilename*=UTF-8''b.wav", "a.wav"]].each do |header, want|
+        dir = T.tmpdir
+        _, fetch = scripted { answer(200, typed("content-disposition" => header), FILE) }
+        h = handle(via(fetch), READ)
+        if want.nil?
+          t.assert_equal "binary_path_refused", refused { h.save_into(dir) }.code, header
+        else
+          h.save_into(dir)
+          t.assert_equal [want], Dir.children(dir).map { |n| n.dup.force_encoding(Encoding::UTF_8) }, header
+        end
+      end
+    end
+  end
+
+  unless WRITE.nil?
+    ok200 = -> { answer(200, { "content-type" => "application/json" }, "{}") }
+
+    if T.has?("fs")
+      add("H8: a path source removed after it was made fails naming no path") do |t|
+        dir = T.tmpdir
+        src = File.join(dir, "secret-source-name.wav")
+        File.binwrite(src, FILE)
+        _, fetch = scripted { ok200.call }
+        sdk = via(fetch)
+        source = sdk.binary.path(src)
+        File.unlink(src)
+        err = refused { handle(sdk, WRITE).put(source) }
+        t.assert_equal "binary_source_refused", err.code, err.message
+        text = err.message + err.to_json
+        t.refute text.include?(dir) || text.include?("secret-source-name"), text
+      end
+
+      add("H37: a path source replaced by a FIFO or another file is refused, without blocking") do |t|
+        dir = T.tmpdir
+        src = File.join(dir, "src.bin")
+        _, fetch = scripted { ok200.call }
+        sdk = via(fetch)
+        File.binwrite(src, FILE)
+        same = sdk.binary.path(src)
+        File.binwrite(src + ".new", "\x01".b * FILE.bytesize)
+        File.rename(src + ".new", src)
+        t.assert_equal "binary_source_refused", refused { handle(sdk, WRITE).put(same) }.code
+        fifo = sdk.binary.path(src)
+        File.unlink(src)
+        made = begin
+          File.mkfifo(src)
+          true
+        rescue NotImplementedError, SystemCallError
+          puts "binary: hardening: no FIFO on this platform; the FIFO half is not run"
+          false
+        end
+        if made
+          began = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+          t.assert_equal "binary_source_refused", refused { handle(sdk, WRITE).put(fifo) }.code
+          t.assert Process.clock_gettime(Process::CLOCK_MONOTONIC) - began < 5, "the open blocked"
+        end
+      end
+    end
+
+    if T.has?("stream")
+      add("a stream source declaring more bytes than it yields, or fewer, is refused") do |t|
+        [10, 3].each do |size|
+          _, fetch = scripted { ok200.call }
+          sdk = via(fetch)
+          source = sdk.binary.stream([("\0" * 5).b], { "size" => size })
+          t.assert_equal "binary_source_refused", refused { handle(sdk, WRITE).put(source) }.code, "size #{size}"
+        end
+      end
+
+      add("H15: an upload answered early releases its stream source") do |t|
+        closed = false
+        caller_stream = Object.new
+        caller_stream.define_singleton_method(:read) { |n = nil, _buf = nil| ("\0" * (n || 1024)).b }
+        caller_stream.define_singleton_method(:close) { closed = true }
+        calls = []
+        fetch = lambda do |url, fetchdef|
+          calls << url
+          [answer(413, { "content-type" => "application/json" }, "{}"), nil]
+        end
+        sdk = via(fetch)
+        t.assert_equal 413, refused { handle(sdk, WRITE).put(sdk.binary.stream(caller_stream)) }.status
+        t.assert closed, "the caller's stream was not closed"
+      end
+
+      add("H19: a slow transport holds the upload back") do |t|
+        produced = 0
+        seen = -1
+        fetch = lambda do |_url, fetchdef|
+          fetchdef["body"].read(1024)
+          fetchdef["body"].read(1024)
+          seen = produced
+          [answer(413, { "content-type" => "application/json" }, "{}"), nil]
+        end
+        sdk = via(fetch)
+        source = sdk.binary.stream(Enumerator.new { |y| loop { produced += 1; y << ("\0" * 1024).b } })
+        refused { handle(sdk, WRITE).put(source) }
+        t.assert 0 <= seen && seen <= 2 + 3, "produced #{seen} chunks for 2 read"
+      end
+    end
+
+    add("H22 B10: a progress callback that raises never changes a put; info() has the bytes sent") do |t|
+      progress = ->(_p) { raise "CALLER-CALLBACK" }
+      _, fetch = scripted { ok200.call }
+      sdk = via(fetch)
+      h = handle(sdk, WRITE)
+      h.put(("\0" * 300).b, nil, { "progress" => progress })
+      t.assert_equal 300, h.info["size"]
+      if T.has?("stream")
+        h.put(sdk.binary.stream([("\0" * 400).b], { "size" => 400 }), nil, { "progress" => progress })
+        t.assert_equal 400, h.info["size"]
+      end
+    end
+  end
+
+  unless MULTI.nil?
+    add("H21: a multipart create answered 302 is refused; a 303 is followed") do |t|
+      field = MULTI["point"]["body"]["fields"].find { |f| f["binary"] == true }
+      action = (MULTI["point"]["select"] || {})["$action"]
+      select = action.nil? ? {} : { "$action" => action }
+      [302, 301].each do |status|
+        _, fetch = scripted do |_u, fdef|
+          fdef["method"] == "POST" ? answer(status, { "location" => "/elsewhere" }, "") : json('{"id":"p1"}')
+        end
+        sdk = via(fetch)
+        err = refused do
+          sdk.public_send(MULTI["accessor"]).public_send(MULTI["op"],
+            T.params(MULTI["point"]).merge(select).merge(field["name"] => sdk.binary.bytes(FILE)))
+        end
+        t.assert_equal "binary_redirect_refused", err.code, status.to_s
+      end
+      calls, fetch = scripted do |_u, fdef|
+        fdef["method"] == "POST" ? answer(303, { "location" => "/done" }, "") : json('{"id":"p1"}')
+      end
+      sdk = via(fetch)
+      sdk.public_send(MULTI["accessor"]).public_send(MULTI["op"],
+        T.params(MULTI["point"]).merge(select).merge(field["name"] => sdk.binary.bytes(FILE)))
+      t.assert_equal ["POST", "GET"], calls.map { |c| c["def"]["method"] }
+    end
+  end
+
+  if !READ.nil? && T.has?("stream") && defined?(ProjectNameMetricsFeature) && defined?(ProjectNameAuditFeature)
+    add("A6: a stream() is recorded as handed over, with no byte count") do |t|
+      _, fetch = scripted { answer(200, typed("content-length" => FILE.bytesize.to_s), FILE) }
+      sdk = ProjectNameSDK.new({ "base" => "http://api.test", "system" => { "fetch" => fetch },
+        "feature" => { "binary" => { "active" => true }, "metrics" => { "active" => true }, "audit" => { "active" => true } } })
+      h = handle(sdk, READ)
+      size = 0
+      h.stream.each { |chunk| size += chunk.bytesize }
+      t.assert_equal FILE.bytesize, size
+      records = sdk.instance_variable_get(:@_audit)["records"]
+      metrics = sdk.instance_variable_get(:@_metrics)
+      t.assert_nil metrics["total"]["bytes"]
+      t.assert_equal true, records.last["streamed"]
+      t.refute records.last.key?("bytes")
+      t.assert_equal FILE, h.bytes
+      t.assert_equal({ "read" => FILE.bytesize, "written" => 0 }, metrics["total"]["bytes"])
+      t.assert_equal FILE.bytesize, records.last["bytes"]
+      t.refute records.last.key?("streamed")
+    end
+  end
+
+  def test_this_sdk_has_a_slot_to_harden
+    skip "this SDK declares no binary slot" if T::NOSLOT
+    refute_empty CASES, "no binary slot was found"
+  end
+
+  CASES.each_with_index do |(name, run), i|
+    define_method("test_hardening_#{i.to_s.rjust(3, '0')}_#{name.gsub(/\W+/, '_')}") do
+      skip "this SDK declares no binary slot" if T::NOSLOT
+      @@ran += 1
+      begin
+        run.call(self)
+      rescue Minitest::Skip
+        raise
+      rescue StandardError, Minitest::Assertion
+        @@failed += 1
+        raise
+      end
+    end
+  end
+end
+
+
+# What the wire may do to a transfer: a server that closes early, a slow
+# reader, a suffix range, a redirect to a request that carries a file. None
+# of it may end the process or resolve a call wrongly. The transport reads
+# on the caller's own thread, so a failure has nowhere to go but the call.
+class ProjectNameBinaryTransportTest < Minitest::Test
+  T = ProjectNameBinaryTest
+  H = ProjectNameBinaryHardeningTest
+  FILE = ("FILE-" + "y" * 995).b
+  BIG = 1048576
+  CUT = 200000
+  WHOLE = (0...BIG).map { |i| (i * 13 + 5) & 255 }.pack("C*")
+
+  @@ran = 0
+  @@failed = 0
+
+  # A listener that answers a whole read with a declared megabyte, sends a
+  # part of it and closes; a range is answered in full.
+  class Listener
+    attr_reader :base, :asked
+
+    def initialize(&serve)
+      @asked = []
+      @server = TCPServer.new("127.0.0.1", 0)
+      @base = "http://127.0.0.1:#{@server.addr[1]}"
+      @thread = Thread.new do
+        loop do
+          sock = @server.accept
+          Thread.new(sock) do |s|
+            begin
+              head = +""
+              while (line = s.gets("\r\n")) && line != "\r\n"
+                head << line
+              end
+              serve.call(s, head, @asked)
+            rescue StandardError
+              nil
+            ensure
+              s.close rescue nil
+            end
+          end
+        end
+      rescue IOError, SystemCallError
+        nil
+      end
+    end
+
+    def close
+      @server.close rescue nil
+      @thread.kill
+    end
+  end
+
+  def self.media
+    H::MEDIA
+  end
+
+  EARLY = Listener.new do |s, head, asked|
+    range = head.match(/\r\nrange: *bytes=(\d+)-/i)
+    asked << (range.nil? ? "" : range[1])
+    start = range.nil? ? 0 : range[1].to_i
+    part = WHOLE.byteslice(start..)
+    lines = [range.nil? ? "HTTP/1.1 200 OK" : "HTTP/1.1 206 Partial Content", "content-type: #{media}",
+      "content-length: #{part.bytesize}", 'etag: "t1"', "accept-ranges: bytes",
+      "repr-digest: " + T::NET.sha("sha-256", WHOLE), "connection: close"]
+    lines << "content-range: bytes #{start}-#{BIG - 1}/#{BIG}" unless range.nil?
+    s.write(lines.join("\r\n") + "\r\n\r\n")
+    s.write(range.nil? ? part.byteslice(0, CUT) : part)
+    s.flush
+  end
+
+  FLOOD = Listener.new do |s, _head, _asked|
+    s.write("HTTP/1.1 200 OK\r\ncontent-type: #{media}\r\ncontent-length: #{CUT}\r\nconnection: close\r\n\r\n")
+    s.write(WHOLE.byteslice(0, CUT))
+    s.flush
+  end
+
+  Minitest.after_run do
+    puts "binary: transport ran #{@@ran} case(s), #{@@failed} failed" unless T::NOSLOT
+    EARLY.close
+    FLOOD.close
+  end
+
+  CASES = []
+
+  def self.add(name, &run)
+    CASES << [name, run]
+  end
+
+  # A scripted system.fetch that also records the size of the body it is sent.
+  def self.scripted(&reply)
+    calls = []
+    fetch = lambda do |url, fetchdef|
+      body = fetchdef["body"]
+      size = if body.nil?
+               0
+             elsif body.is_a?(String)
+               body.bytesize
+             else
+               body.read.to_s.bytesize
+             end
+      calls << { "url" => url, "def" => fetchdef, "size" => size }
+      [reply.call(url, fetchdef, calls.length), nil]
+    end
+    [calls, fetch]
+  end
+
+  def self.client(base, opts = {})
+    ProjectNameSDK.new({ "base" => base, "feature" => { "binary" => { "active" => true }.merge(opts) } })
+  end
+
+  READ = H::READ
+  WRITE = T::FOUND["write"].first
+  MULTI = H::MULTI
+
+  def self.slow(seconds, count)
+    lambda do |chunk|
+      count[0] += chunk.bytesize
+      sleep seconds
+    end
+  end
+
+  unless READ.nil?
+    if T.has?("stream")
+      add("H23: a body closed early under a slow reader fails the call, not the process") do |t|
+        took = [0]
+        err = H.refused { H.handle(client(EARLY.base), READ).pipe(slow(0.015, took)) }
+        t.assert_equal "binary_truncated", err.code, err.message
+        t.assert took[0] < BIG, "took #{took[0]}"
+      end
+    end
+
+    if T.has?("fs")
+      add("H23: a body closed early fails a save and leaves nothing behind") do |t|
+        dir = T.tmpdir
+        err = H.refused { H.handle(client(EARLY.base), READ).save(File.join(dir, "early.bin")) }
+        t.assert_equal "binary_truncated", err.code, err.message
+        t.assert_equal [], Dir.children(dir)
+      end
+    end
+
+    add("H28: a suffix range is answered whole, or refused") do |t|
+      _, short = H.scripted do
+        H.answer(206, H.typed("content-range" => "bytes 998-999/1000", "content-length" => "2"), FILE.byteslice(0, 2))
+      end
+      t.assert_equal "binary_truncated", H.refused { H.handle(H.via(short), READ).bytes({ "range" => { "last" => 100 } }) }.code
+      _, whole = H.scripted do
+        H.answer(206, H.typed("content-range" => "bytes 0-69/70", "content-length" => "70"), FILE.byteslice(0, 70))
+      end
+      t.assert_equal FILE.byteslice(0, 70), H.handle(H.via(whole), READ).bytes({ "range" => { "last" => 100 } })
+    end
+
+    if T.has?("stream")
+      add("H30: the idle limit times the network, not a reader that waits") do |t|
+        opts = { "idle" => 200 }
+        got = 0
+        H.handle(client(FLOOD.base, opts), READ).stream.each do |chunk|
+          got += chunk.bytesize
+          sleep 0.3
+        end
+        t.assert_equal CUT, got
+        piped = [0]
+        H.handle(client(FLOOD.base, opts), READ).pipe(slow(0.3, piped))
+        t.assert_equal CUT, piped[0]
+        unread = H.handle(client(FLOOD.base, opts), READ).stream
+        sleep 0.5
+        late = 0
+        unread.each { |chunk| late += chunk.bytesize }
+        t.assert_equal CUT, late
+      end
+    end
+
+    add("A11: a redirect's body is released, followed or refused") do |t|
+      released = []
+      body = lambda do |name|
+        held = Object.new
+        held.define_singleton_method(:each) { |&b| b&.call("x") }
+        held.define_singleton_method(:close) { released << name }
+        held
+      end
+      _, hop = H.scripted do |url|
+        url.end_with?("/g") ? H.answer(200, H.typed, FILE) :
+          { "status" => 302, "statusText" => "Found", "headers" => { "location" => "/g" }, "stream" => body.call("hop") }
+      end
+      t.assert_equal FILE, H.handle(H.via(hop), READ).bytes
+      _, away = H.scripted do
+        { "status" => 302, "statusText" => "Found", "headers" => { "location" => "http://elsewhere.test/f" },
+          "stream" => body.call("away") }
+      end
+      t.assert_equal "binary_redirect_refused", H.refused { H.handle(H.via(away), READ).bytes }.code
+      t.assert_equal ["hop", "away"], released
+    end
+  end
+
+  # A request that carries a file follows a 307 or 308 by the upload rule,
+  # or fails; the redirect is never its answer.
+  def self.redirected(t, type, &send)
+    [307, 308].each do |status|
+      near, fetch = scripted { |url| url.end_with?("/moved") ? H.json('{"id":"p1"}') : H.answer(status, { "location" => "/moved" }, "") }
+      sdk = H.via(fetch)
+      source = if T.has?("fs")
+                 dir = T.tmpdir
+                 File.binwrite(File.join(dir, "up.bin"), FILE)
+                 sdk.binary.path(File.join(dir, "up.bin"), { "type" => type })
+               else
+                 sdk.binary.bytes(FILE, { "type" => type })
+               end
+      send.call(sdk, source)
+      t.assert_equal ["http://api.test" + URI.parse(near[0]["url"]).path, "http://api.test/moved"],
+        near.map { |c| c["url"] }, status.to_s
+      t.assert_equal near[0]["size"], near[1]["size"], status.to_s
+      t.assert FILE.bytesize <= near[1]["size"], status.to_s
+      ["https://elsewhere.test/moved", nil].each do |location|
+        far, fetch = scripted { H.answer(status, location.nil? ? {} : { "location" => location }, "") }
+        sdk = H.via(fetch)
+        err = H.refused { send.call(sdk, sdk.binary.bytes(FILE, { "type" => type })) }
+        t.assert_equal "binary_redirect_refused", err.code, "#{status} #{location}"
+        t.assert_equal 1, far.length
+      end
+    end
+  end
+
+  unless MULTI.nil?
+    add("H34: a multipart create answered 307 or 308 follows by the upload rule, or fails") do |t|
+      field = MULTI["point"]["body"]["fields"].find { |f| f["binary"] == true }
+      action = (MULTI["point"]["select"] || {})["$action"]
+      select = action.nil? ? {} : { "$action" => action }
+      redirected(t, (field["media"] || "application/octet-stream").to_s) do |sdk, source|
+        sdk.public_send(MULTI["accessor"]).public_send(MULTI["op"],
+          T.params(MULTI["point"]).merge(select).merge(field["name"] => source))
+      end
+    end
+  end
+
+  unless WRITE.nil?
+    add("H34: a plain operation sending a file as $body follows a 307 or 308 by the upload rule, or fails") do |t|
+      action = (WRITE["point"]["select"] || {})["$action"]
+      select = action.nil? ? {} : { "$action" => action }
+      redirected(t, (WRITE["point"]["body"]["media"] || "application/octet-stream").to_s) do |sdk, source|
+        sdk.public_send(WRITE["accessor"]).public_send(WRITE["op"],
+          T.params(WRITE["point"]).merge(select).merge("$body" => source))
+      end
+    end
+  end
+
+  def test_this_sdk_has_a_slot_to_send_over_the_wire
+    skip "this SDK declares no binary slot" if T::NOSLOT
+    refute_empty CASES, "no binary slot was found"
+  end
+
+  CASES.each_with_index do |(name, run), i|
+    define_method("test_transport_#{i.to_s.rjust(3, '0')}_#{name.gsub(/\W+/, '_')}") do
+      skip "this SDK declares no binary slot" if T::NOSLOT
       @@ran += 1
       begin
         run.call(self)

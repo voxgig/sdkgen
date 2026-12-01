@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"GOMODULE/core"
@@ -54,56 +55,109 @@ type sink interface {
 	Abort()
 }
 
-var unsafeChars = regexp.MustCompile(`[\x00-\x1f\x7f:*?"<>|]`)
+// Controls (C0, C1), line and paragraph separators, format characters (the
+// bidirectional and zero-width ones among them), and the characters a file
+// system reserves.
+var unsafeChars = regexp.MustCompile(`[\x00-\x1f\x7f-\x{9f}\x{2028}\x{2029}\p{Cf}:*?"<>|]`)
 var trailing = regexp.MustCompile(`[. ]+$`)
 var reserved = regexp.MustCompile(`(?i)^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)`)
 
 // The name a server gives a file, made safe to join to a directory: its base
-// name, without control or reserved characters, never `.` or `..`.
+// name, without control or reserved characters, never a dotfile, `.` or `..`.
 func SafeName(name string) string {
 	base := name
 	if at := strings.LastIndexAny(base, "/\\"); 0 <= at {
 		base = base[at+1:]
 	}
-	base = trailing.ReplaceAllString(unsafeChars.ReplaceAllString(base, ""), "")
-	if "" == strings.TrimSpace(strings.ReplaceAll(base, ".", "")) {
+	base = unsafeChars.ReplaceAllString(base, "")
+	base = trailing.ReplaceAllString(strings.TrimLeft(base, "."), "")
+	if "" == strings.TrimFunc(base, func(r rune) bool { return '.' == r || unicode.IsSpace(r) }) {
 		return ""
 	}
 	if reserved.MatchString(base) {
 		base = "_" + base
 	}
-	for 255 < len(base) {
-		_, size := utf8.DecodeLastRuneInString(base)
-		base = base[:len(base)-size]
-	}
-	return base
+	return core.CutUTF8(base, 255)
 }
 
-var extName = regexp.MustCompile(`(?i)filename\*\s*=\s*[^']*'[^']*'([^;]*)`)
-var plainName = regexp.MustCompile(`(?i)filename\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;]*))`)
-var escaped = regexp.MustCompile(`\\(.)`)
+// The parameters after a Content-Disposition type, by lowercased name: each
+// value a token or a quoted string, so a quoted value never holds a parameter.
+// The first of a repeated name counts.
+func dispositionParams(header string) map[string]string {
+	params := map[string]string{}
+	at := strings.IndexByte(header, ';')
+	for 0 <= at {
+		eq := indexFrom(header, '=', at+1)
+		semi := indexFrom(header, ';', at+1)
+		if eq < 0 {
+			break
+		}
+		if 0 <= semi && semi < eq {
+			at = semi
+			continue
+		}
+		name := strings.ToLower(strings.TrimSpace(header[at+1 : eq]))
+		i := eq + 1
+		for i < len(header) && (' ' == header[i] || '\t' == header[i]) {
+			i++
+		}
+		var value strings.Builder
+		if i < len(header) && '"' == header[i] {
+			for i++; i < len(header) && '"' != header[i]; i++ {
+				if '\\' == header[i] && i+1 < len(header) {
+					i++
+				}
+				value.WriteByte(header[i])
+			}
+			at = indexFrom(header, ';', i)
+		} else {
+			at = indexFrom(header, ';', i)
+			end := len(header)
+			if 0 <= at {
+				end = at
+			}
+			value.WriteString(strings.TrimSpace(header[i:end]))
+		}
+		if _, seen := params[name]; !seen {
+			params[name] = value.String()
+		}
+	}
+	return params
+}
 
-// RFC 6266: an extended `filename*` wins over a plain `filename`.
+func indexFrom(text string, ch byte, from int) int {
+	if len(text) <= from {
+		return -1
+	}
+	at := strings.IndexByte(text[from:], ch)
+	if at < 0 {
+		return -1
+	}
+	return from + at
+}
+
+var extValue = regexp.MustCompile(`(?i)^utf-8'[^']*'(.*)$`)
+
+// RFC 6266: an extended `filename*` wins over a plain `filename`, unless it
+// does not decode (a bad escape, or bytes that are not UTF-8).
 func DispositionName(header string) string {
-	if m := extName.FindStringSubmatch(header); nil != m {
-		if decoded, err := url.PathUnescape(strings.TrimSpace(m[1])); nil == err {
+	params := dispositionParams(header)
+	if m := extValue.FindStringSubmatch(params["filename*"]); nil != m {
+		if decoded, err := url.PathUnescape(m[1]); nil == err && utf8.ValidString(decoded) {
 			return SafeName(decoded)
 		}
 	}
-	m := plainName.FindStringSubmatch(header)
-	if nil == m {
-		return ""
-	}
-	if strings.Contains(m[0], "\"") {
-		return SafeName(escaped.ReplaceAllString(m[1], "$1"))
-	}
-	return SafeName(strings.TrimSpace(m[2]))
+	return SafeName(params["filename"])
 }
 
-var digestItem = regexp.MustCompile(`(?i)^\s*([a-z0-9-]+)\s*=\s*:([A-Za-z0-9+/=]*):\s*$`)
+var digestItem = regexp.MustCompile(`(?i)^\s*([a-z0-9-]+)\s*=\s*(.*?)\s*$`)
 
-// Digest fields: the strongest SHA-2 digest offered, if any.
-func OfferedDigest(header string) (string, string) {
+var digestValue = regexp.MustCompile(`^:(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{4}):$`)
+
+// Digest fields: the strongest SHA-2 digest offered, if any. An offered
+// SHA-2 value that is not `:<base64>:` fails closed: it is answered as
+// invalid, never as no digest. The last of a repeated key counts.
+func OfferedDigest(header string) (algorithm string, value string, invalid bool) {
 	found := map[string]string{}
 	for _, item := range strings.Split(header, ",") {
 		if m := digestItem.FindStringSubmatch(item); nil != m {
@@ -111,55 +165,21 @@ func OfferedDigest(header string) (string, string) {
 		}
 	}
 	for _, alg := range digests {
-		if value, ok := found[alg]; ok {
-			return alg, value
+		if offered, ok := found[alg]; ok && !digestValue.MatchString(offered) {
+			return alg, "", true
 		}
 	}
-	return "", ""
-}
-
-func essence(mtype string) string {
-	return strings.ToLower(strings.TrimSpace(strings.SplitN(mtype, ";", 2)[0]))
-}
-
-// A declared type, or a `type/*` or `*/*` pattern, that the answered one is.
-func declaredType(point map[string]any, answered string) bool {
-	res, _ := point["response"].(map[string]any)
-	declared := []string{}
-	if media, ok := res["media"].(string); ok {
-		declared = append(declared, essence(media))
-	}
-	if alts, ok := res["alternatives"].([]any); ok {
-		for _, alt := range alts {
-			if am, ok := alt.(map[string]any); ok {
-				if media, ok := am["media"].(string); ok {
-					declared = append(declared, essence(media))
-				}
-			}
+	for _, alg := range digests {
+		if offered, ok := found[alg]; ok {
+			return alg, offered[1 : len(offered)-1], false
 		}
 	}
-	for _, media := range declared {
-		if "" == media || "" == answered {
-			continue
-		}
-		if media == answered || "*/*" == media ||
-			(strings.HasSuffix(media, "/*") && strings.HasPrefix(answered, media[:len(media)-1])) {
-			return true
-		}
-	}
-	return false
+	return "", "", false
 }
 
 func wholeNumber(value any, min int64) (int64, bool) {
-	switch n := value.(type) {
-	case int:
-		return int64(n), int64(n) >= min
-	case int64:
-		return n, n >= min
-	case float64:
-		return int64(n), n == float64(int64(n)) && int64(n) >= min
-	}
-	return 0, false
+	n := core.NumericOption(value, -1, min)
+	return n, min <= n
 }
 
 func validRange(value any) (*core.BinaryRange, bool) {
@@ -175,7 +195,8 @@ func validRange(value any) (*core.BinaryRange, bool) {
 	}
 	start, okStart := wholeNumber(m["start"], 0)
 	length, okLength := wholeNumber(m["length"], 1)
-	return &core.BinaryRange{Start: start, Length: length}, okStart && okLength
+	return &core.BinaryRange{Start: start, Length: length},
+		okStart && okLength && start <= core.MaxSafeInteger-length+1
 }
 
 func optBool(opts map[string]any, key string, dflt bool) bool {
@@ -186,10 +207,7 @@ func optBool(opts map[string]any, key string, dflt bool) bool {
 }
 
 func optNumber(opts map[string]any, key string, dflt int64) int64 {
-	if n, ok := wholeNumber(opts[key], 0); ok {
-		return n
-	}
-	return dflt
+	return core.NumericOption(opts[key], dflt, 0)
 }
 
 func headerValue(headers any, name string) string {
@@ -411,6 +429,7 @@ func (f *BinaryFeature) PreDone(ctx *core.Context) {
 	if nil == transfer || f != transfer.Owner || "write" != transfer.Direction {
 		return
 	}
+	sent(transfer)
 	info := map[string]any{"size": transfer.Count}
 	if nil != ctx.Result {
 		info["status"] = ctx.Result.Status
@@ -512,23 +531,30 @@ func (f *BinaryFeature) SaveInto(gctx context.Context, call *core.BinaryCall, di
 	if nil != err {
 		return core.BinaryError(call.Ctx, err)
 	}
-	overwrite := optBool(opts, "overwrite", false)
 	_, err = f.read(gctx, call, opts, ctrl, func(ctx *core.Context, transfer *core.Transfer) (sink, error) {
-		name, _ := transfer.Info["name"].(string)
+		given, _ := transfer.Info["name"].(string)
+		name := given
 		if "" == name {
-			given, _ := opts["name"].(string)
-			name = SafeName(given)
+			own, _ := opts["name"].(string)
+			name = SafeName(own)
 		}
 		if "" == name {
 			return nil, ctx.MakeError("binary_path_refused", "The server gave no usable file name, "+
 				"and SaveInto() was given none in its name option.")
 		}
+		// overwrite is the caller's say over the caller's own name only.
+		overwrite := "" == given && optBool(opts, "overwrite", false)
 		joined, err := plugin.Inside(into, name)
 		if nil != err {
 			return nil, core.BinaryError(ctx, err)
 		}
 		file, err := plugin.Target(joined, overwrite)
 		if nil != err {
+			if coded, ok := err.(interface{ BinaryCode() string }); ok && "" != given &&
+				"binary_exists" == coded.BinaryCode() {
+				return nil, ctx.MakeError("binary_exists", "The server named the file \""+name+
+					"\", and a file of that name exists: a name the server gives never replaces a file.")
+			}
 			return nil, core.BinaryError(ctx, err)
 		}
 		made, err := plugin.Sink(file, overwrite)
@@ -571,12 +597,18 @@ func (f *BinaryFeature) Put(gctx context.Context, call *core.BinaryCall, source 
 		return err
 	}
 
+	sent(transfer)
+	f.finish(call, transfer)
+	return nil
+}
+
+// An upload whose body went from memory counts its bytes as sent once the
+// answer arrives, before anything records the count.
+func sent(transfer *core.Transfer) {
 	if 0 == transfer.Attempt {
 		transfer.Attempt = 1
 		transfer.Count = transfer.Total
 	}
-	f.finish(call, transfer)
-	return nil
 }
 
 func (f *BinaryFeature) moves(ctx *core.Context) string {
@@ -642,7 +674,7 @@ func (f *BinaryFeature) transfer(call *core.BinaryCall, opts map[string]any,
 			if transfer.HasTotal {
 				total = transfer.Total
 			}
-			progress(map[string]any{
+			report(progress, map[string]any{
 				"slot": transfer.Slot, "direction": transfer.Direction, "count": transfer.Count,
 				"total": total, "attempt": transfer.Attempt, "restarted": 1 < transfer.Attempt,
 			})
@@ -650,6 +682,13 @@ func (f *BinaryFeature) transfer(call *core.BinaryCall, opts map[string]any,
 	}
 	transfer.Owner = f
 	return transfer
+}
+
+// A report to the caller never changes the transfer it reports on: the
+// callback has no error return, so a panic in it is dropped here.
+func report(progress func(map[string]any), state map[string]any) {
+	defer func() { recover() }()
+	progress(state)
 }
 
 // The caller's control with the transfer and the cancellation added.
@@ -681,6 +720,7 @@ func (f *BinaryFeature) read(gctx context.Context, call *core.BinaryCall, opts, 
 	transfer := f.transfer(call, opts, ctrl)
 	transfer.Range = asked
 	transfer.AcceptWhole = optBool(opts, "acceptWhole", false)
+	transfer.Streamed = "defer" == mode
 	transfer.Receive = func(ctx *core.Context, response *core.Response) error {
 		return f.receive(gctx, ctx, response, transfer, makeSink, mode)
 	}
@@ -696,8 +736,8 @@ func (f *BinaryFeature) read(gctx context.Context, call *core.BinaryCall, opts, 
 }
 
 func (f *BinaryFeature) finish(call *core.BinaryCall, transfer *core.Transfer) {
-	transfer.Tick(true)
 	f.record(call, transfer)
+	transfer.Tick(true)
 }
 
 func (f *BinaryFeature) record(call *core.BinaryCall, transfer *core.Transfer) {
@@ -721,13 +761,13 @@ func (f *BinaryFeature) receive(gctx context.Context, ctx *core.Context, respons
 
 	chunks := f.verified(gctx, ctx, next, transfer, expect)
 	if "defer" == mode || nil == makeSink {
-		transfer.Chunks = func() ([]byte, error) {
+		transfer.Chunks = reported(ctx, func() ([]byte, error) {
 			chunk, err := chunks()
 			if nil != err {
 				closeBody()
 			}
 			return chunk, err
-		}
+		})
 		transfer.Cancel = closeBody
 		return nil
 	}
@@ -761,31 +801,27 @@ func (f *BinaryFeature) expect(ctx *core.Context, response *core.Response, trans
 	mode string) (*expectation, error) {
 	var headers any
 	status := 0
+	statusText := ""
 	if nil != response {
-		headers, status = response.Headers, response.Status
+		headers, status, statusText = response.Headers, response.Status, response.StatusText
 	}
 	info := map[string]any{"status": status}
 	transfer.Status = status
 	transfer.Info = info
 
-	encoding := essence(headerValue(headers, "content-encoding"))
-	encoded := "" != encoding && "identity" != encoding
-	if encoded && optBool(f.options, "identity", true) {
-		return nil, ctx.MakeError("binary_type_unexpected", "The server answered a file compressed ("+
-			"content-encoding "+encoding+"), which a file transfer never decodes.")
+	// Only a 200, or a 206 to a range, carries the file; any other answer is
+	// its status's error, before a sink exists.
+	if 200 != status && 206 != status {
+		failed := ctx.MakeError("request_status", "request: "+strconv.Itoa(status)+": "+statusText)
+		failed.Status = status
+		return nil, failed
 	}
 
-	mtype := essence(headerValue(headers, "content-type"))
-	if !declaredType(ctx.Point, mtype) {
-		shown := mtype
-		if "" == shown {
-			shown = "no media type"
-		}
-		response, _ := ctx.Point["response"].(map[string]any)
-		declared, _ := response["media"].(string)
-		return nil, ctx.MakeError("binary_type_unexpected", "The server answered "+shown+
-			" where the operation declares "+essence(declared)+".")
+	mtype, err := core.AnsweredFile(ctx, headers, optBool(f.options, "identity", true))
+	if nil != err {
+		return nil, err
 	}
+	encoded := "" != core.ContentCoding(headers)
 	info["type"] = mtype
 
 	if etag := headerValue(headers, "etag"); "" != etag {
@@ -796,42 +832,20 @@ func (f *BinaryFeature) expect(ctx *core.Context, response *core.Response, trans
 	}
 
 	expect := &expectation{}
-	clen := strings.TrimSpace(headerValue(headers, "content-length"))
-	declared, derr := strconv.ParseInt(clen, 10, 64)
-	hasDeclared := nil == derr && regexp.MustCompile(`^\d+$`).MatchString(clen) && !encoded
-	expect.length, expect.hasLength = declared, hasDeclared
+	if !encoded {
+		declared, stated, fits := core.HeaderInteger(headers, "content-length")
+		if !fits {
+			return nil, ctx.MakeError("binary_too_large", "response: body declares a length that does "+
+				"not fit a safe integer")
+		}
+		expect.length, expect.hasLength = declared, stated
+	}
+	declared, hasDeclared := expect.length, expect.hasLength
 
 	asked := transfer.Range
 	if 206 == status {
-		m := regexp.MustCompile(`(?i)^bytes\s+(\d+)-(\d+)/(\d+|\*)$`).
-			FindStringSubmatch(strings.TrimSpace(headerValue(headers, "content-range")))
-		var first, lastbyte, total int64 = -1, -2, -1
-		if nil != m {
-			first, _ = strconv.ParseInt(m[1], 10, 64)
-			lastbyte, _ = strconv.ParseInt(m[2], 10, 64)
-			if "*" != m[3] {
-				total, _ = strconv.ParseInt(m[3], 10, 64)
-			}
-		}
-		ok := false
-		if nil != asked && nil != m {
-			if 0 < asked.Last {
-				if 0 > total {
-					ok = lastbyte-first+1 <= asked.Last
-				} else {
-					shortest := asked.Last
-					if total < shortest {
-						shortest = total
-					}
-					ok = lastbyte == total-1 && lastbyte-first+1 == shortest
-				}
-			} else {
-				end := asked.Start + asked.Length - 1
-				ok = first == asked.Start && first <= lastbyte && (lastbyte == end ||
-					(0 <= total && lastbyte == total-1 && lastbyte < end))
-			}
-		}
-		if !ok {
+		answered := core.ContentRange(headerValue(headers, "content-range"))
+		if !core.RangeAnswered(asked, answered) {
 			msg := "The server answered part of a file where the whole was asked for."
 			if nil != asked {
 				msg = "The server answered a range other than the one asked for (" +
@@ -839,11 +853,11 @@ func (f *BinaryFeature) expect(ctx *core.Context, response *core.Response, trans
 			}
 			return nil, ctx.MakeError("binary_truncated", msg)
 		}
-		expect.length, expect.hasLength = lastbyte-first+1, true
-		rng := map[string]any{"start": first, "end": lastbyte}
-		if 0 <= total {
-			rng["total"] = total
-			info["size"] = total
+		expect.length, expect.hasLength = answered.Last-answered.First+1, true
+		rng := map[string]any{"start": answered.First, "end": answered.Last}
+		if answered.HasTotal {
+			rng["total"] = answered.Total
+			info["size"] = answered.Total
 		}
 		info["range"] = rng
 	} else if nil != asked && !transfer.AcceptWhole {
@@ -868,12 +882,28 @@ func (f *BinaryFeature) expect(ctx *core.Context, response *core.Response, trans
 		expect.cap, expect.capName, expect.hasCap = optNumber(f.options, "maxBytes", 1073741824), "maxBytes", true
 	}
 
-	algorithm, value := OfferedDigest(headerValue(headers, "content-digest"))
+	algorithm, value, invalid := OfferedDigest(headerValue(headers, "content-digest"))
 	if "" == algorithm && 206 != status {
-		algorithm, value = OfferedDigest(headerValue(headers, "repr-digest"))
+		algorithm, value, invalid = OfferedDigest(headerValue(headers, "repr-digest"))
+	}
+	// Both digest fields cover the coded bytes (RFC 9530), and a coded answer
+	// reaches the SDK decoded: neither can be compared.
+	if encoded && "" != algorithm && !invalid {
+		info["digest"] = map[string]any{"algorithm": algorithm, "verified": false, "reason": "coded"}
+	}
+	if encoded {
+		algorithm, value, invalid = "", "", false
+	}
+	if invalid {
+		return nil, ctx.MakeError("binary_digest_mismatch", "The server's "+algorithm+
+			" digest is not a base64 value.")
 	}
 	requireDigest := optBool(f.options, "requireDigest", false)
 	if "" == algorithm && requireDigest {
+		if encoded {
+			return nil, ctx.MakeError("binary_digest_required", "The server answered a coded file, "+
+				"whose digest cannot be verified, and this SDK requires one (option requireDigest).")
+		}
 		return nil, ctx.MakeError("binary_digest_required", "The server offered no SHA-256 or SHA-512 "+
 			"digest, and this SDK requires one (option requireDigest).")
 	}
@@ -898,6 +928,9 @@ func (f *BinaryFeature) verified(gctx context.Context, ctx *core.Context, next f
 	transfer *core.Transfer, expect *expectation) func() ([]byte, error) {
 	started := false
 	done := false
+	aborted := func() error {
+		return ctx.MakeError("request_aborted", "request: aborted by the caller's context")
+	}
 	return func() ([]byte, error) {
 		if done {
 			return nil, io.EOF
@@ -910,7 +943,7 @@ func (f *BinaryFeature) verified(gctx context.Context, ctx *core.Context, next f
 		for {
 			if nil != gctx.Err() {
 				done = true
-				return nil, ctx.MakeError("request_aborted", "request: aborted by the caller's context")
+				return nil, aborted()
 			}
 			chunk, err := next()
 			if io.EOF == err {
@@ -919,18 +952,17 @@ func (f *BinaryFeature) verified(gctx context.Context, ctx *core.Context, next f
 			if nil != err {
 				done = true
 				if nil != gctx.Err() {
-					return nil, ctx.MakeError("request_aborted", "request: aborted by the caller's context")
+					return nil, aborted()
 				}
-				return nil, err
+				return nil, core.BodyFailure(ctx, err, transfer.Count, expect.length, expect.hasLength)
 			}
 			if 0 == len(chunk) {
 				continue
 			}
 			transfer.Count += int64(len(chunk))
-			if expect.hasLength && expect.length < transfer.Count {
+			if more := core.LengthFailure(ctx, transfer.Count, expect.length, expect.hasLength, false); nil != more {
 				done = true
-				return nil, ctx.MakeError("binary_truncated", "The server sent more than the "+
-					strconv.FormatInt(expect.length, 10)+" bytes it declared.")
+				return nil, more
 			}
 			if expect.hasCap && expect.cap < transfer.Count {
 				done = true
@@ -945,10 +977,8 @@ func (f *BinaryFeature) verified(gctx context.Context, ctx *core.Context, next f
 		}
 
 		done = true
-		if expect.hasLength && transfer.Count != expect.length {
-			return nil, ctx.MakeError("binary_truncated", "The server sent "+
-				strconv.FormatInt(transfer.Count, 10)+" of the "+strconv.FormatInt(expect.length, 10)+
-				" bytes it declared.")
+		if short := core.LengthFailure(ctx, transfer.Count, expect.length, expect.hasLength, true); nil != short {
+			return nil, short
 		}
 		if nil != expect.hasher {
 			if base64.StdEncoding.EncodeToString(expect.hasher.Sum(nil)) != expect.digest {
@@ -960,6 +990,24 @@ func (f *BinaryFeature) verified(gctx context.Context, ctx *core.Context, next f
 			}
 		}
 		return nil, io.EOF
+	}
+}
+
+// A Stream() completes its operation before it is read, so a failure while
+// it is read takes the operation's prefix here, as any other call's does.
+func reported(ctx *core.Context, next func() ([]byte, error)) func() ([]byte, error) {
+	opname := "unknown operation"
+	if nil != ctx && nil != ctx.Op && "" != ctx.Op.Name && "_" != ctx.Op.Name {
+		opname = ctx.Op.Name
+	}
+	prefix := "ProjectNameSDK: " + opname + ": "
+	return func() ([]byte, error) {
+		chunk, err := next()
+		if coded, ok := err.(*core.ProjectNameError); ok && "" != coded.Code &&
+			!strings.HasPrefix(coded.Msg, prefix) {
+			coded.Msg = prefix + coded.Msg
+		}
+		return chunk, err
 	}
 }
 

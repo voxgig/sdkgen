@@ -73,7 +73,16 @@ const TestCodec = cmp(function TestCodec(props: any) {
         return same(p, of(p).binary(slot).save_into(dir, opts, ctrl));
     }
     fn xinfo(p: *anyopaque, slot: []const u8) ?sdk.control.TransferInfo {
-        return of(p).binary(slot).info();
+        return switch (of(p).binary(slot).info()) {
+            .ok => |i| i,
+            .err => null,
+        };
+    }
+    fn xinfoChecked(p: *anyopaque, slot: []const u8) ?*Err {
+        return switch (of(p).binary(slot).info()) {
+            .ok => null,
+            .err => |x| x,
+        };
     }
     fn same(p: *anyopaque, r: T.Result) Same {
         return switch (r) {
@@ -117,6 +126,7 @@ ${0 === slots.length ? '' : `            .bytes = bytes,
             .xsave = xsave,
             .xsaveInto = xsaveInto,
             .xinfo = xinfo,
+            .xinfoChecked = xinfoChecked,
 `}        };
     }
 };
@@ -182,6 +192,8 @@ pub const CodecEntity = struct {
     xsave: ?*const fn (*anyopaque, []const u8, []const u8, Value, Ctrl) Same = null,
     xsaveInto: ?*const fn (*anyopaque, []const u8, []const u8, Value, Ctrl) Same = null,
     xinfo: ?*const fn (*anyopaque, []const u8) ?sdk.control.TransferInfo = null,
+    // info() as it answers: an unknown slot is refused.
+    xinfoChecked: ?*const fn (*anyopaque, []const u8) ?*Err = null,
 };
 
 ${decls.join('\n')}

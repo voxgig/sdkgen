@@ -344,13 +344,17 @@ fn has(plugin: &str) -> bool {
 }
 
 fn client(net: &Net, opts: Value, sdkopts: Value) -> codec_entities::Client {
+    client_at(&net.base, opts, sdkopts)
+}
+
+fn client_at(base: &str, opts: Value, sdkopts: Value) -> codec_entities::Client {
     let binary = jo(vec![("active", Value::Bool(true))]);
     if let Value::Map(m) = &opts {
         for (k, v) in m.borrow().iter() {
             setp(&binary, k, v.clone());
         }
     }
-    let all = jo(vec![("base", Value::str(net.base.clone())), ("feature", jo(vec![("binary", binary)]))]);
+    let all = jo(vec![("base", Value::str(base)), ("feature", jo(vec![("binary", binary)]))]);
     if let Value::Map(m) = &sdkopts {
         for (k, v) in m.borrow().iter() {
             setp(&all, k, v.clone());
@@ -405,11 +409,29 @@ fn span(start: f64, length: f64) -> Value {
     o(vec![("range", o(vec![("start", Value::Num(start)), ("length", Value::Num(length))]))])
 }
 
+thread_local! {
+    static MADE: RefCell<Vec<std::path::PathBuf>> = const { RefCell::new(Vec::new()) };
+}
+
+// Each test removes the directories its thread made, on success and on failure.
+struct Cleanup;
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        MADE.with(|made| {
+            for dir in made.borrow_mut().drain(..) {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        });
+    }
+}
+
 fn tmpdir() -> std::path::PathBuf {
     let mut bytes = [0u8; 8];
     getrandom::getrandom(&mut bytes).unwrap();
     let dir = std::env::temp_dir().join(format!("binary-test-{}", bytes.iter().map(|b| format!("{:02x}", b)).collect::<String>()));
     std::fs::create_dir_all(&dir).unwrap();
+    MADE.with(|made| made.borrow_mut().push(dir.clone()));
     dir
 }
 
@@ -750,7 +772,7 @@ fn read_cases(s: &Slot) -> Vec<Case> {
         }));
 
         let sl = s.clone();
-        add("a progress callback that panics is not caught, and leaves no partial file", Box::new(move |net| {
+        add("a progress callback that panics is dropped, and the save completes", Box::new(move |net| {
             let dir = tmpdir();
             let ctrl = BinaryCtrl {
                 progress: Some(Rc::new(|_p: &Progress| panic!("the progress callback broke"))),
@@ -759,8 +781,8 @@ fn read_cases(s: &Slot) -> Vec<Case> {
             let h = handle(&client(net, Value::Noval, Value::Noval), &sl);
             let target = dir.join("x.bin").to_string_lossy().to_string();
             let unwound = catch_unwind(AssertUnwindSafe(|| h.save(&target, Value::Noval, ctrl)));
-            check(unwound.is_err(), "the panic reached the caller")?;
-            eq(listing(&dir), Vec::<String>::new(), "listing")
+            check(matches!(unwound, Ok(Ok(true))), "the panic reached the caller")?;
+            eq(listing(&dir), vec!["x.bin".to_string()], "listing")
         }));
 
         let sl = s.clone();
@@ -971,7 +993,7 @@ fn write_cases(s: &Slot) -> Vec<Case> {
         }));
 
         let sl = s.clone();
-        add("a source that fails mid-send under its transfer limits reports its own error", Box::new(move |net| {
+        add("a source that fails mid-send under its transfer limits is refused, its error not repeated", Box::new(move |net| {
             struct Broken(usize);
             impl Read for Broken {
                 fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
@@ -988,7 +1010,8 @@ fn write_cases(s: &Slot) -> Vec<Case> {
             let h = handle(&cl, &sl);
             let src = cl.binary().stream(Broken(0), None, None, None).map_err(|e| e.msg)?;
             let err = h.put(src, Value::Noval, BinaryCtrl::default()).err().ok_or("not refused")?;
-            check(err.msg.contains("the source broke mid-send"), &err.msg)
+            eq(err.code.as_str(), "binary_source_refused", "code")?;
+            check(!format!("{}{}", err.msg, err.to_json()).contains("the source broke mid-send"), &err.msg)
         }));
     } else {
         add("binary.stream() names the stream plugin", Box::new(move |net| {
@@ -1049,6 +1072,7 @@ fn no_slot(found: &Found) -> bool {
 
 #[test]
 fn binary_slots_move_through_the_feature() {
+    let _cleanup = Cleanup;
     let found = slots();
     if no_slot(&found) {
         return;
@@ -1100,7 +1124,7 @@ fn binary_slots_move_through_the_feature() {
 
 #[test]
 fn a_server_file_name_and_a_digest_field() {
-    use RUSTCRATE::feature::binary::{disposition_name, offered_digest, safe_name};
+    use RUSTCRATE::feature::binary::{disposition_name, offered_digest, safe_name, Offered};
     assert_eq!(safe_name("../../etc/passwd").as_deref(), Some("passwd"));
     assert_eq!(safe_name("CON.wav").as_deref(), Some("_CON.wav"));
     assert_eq!(safe_name("com1").as_deref(), Some("_com1"));
@@ -1108,11 +1132,36 @@ fn a_server_file_name_and_a_digest_field() {
     assert_eq!(safe_name(".."), None);
     assert_eq!(disposition_name("attachment; filename=\"a\\\"b.wav\"").as_deref(), Some("ab.wav"));
     assert_eq!(disposition_name("attachment; filename=\"x.bin\"; filename*=UTF-8''caf%C3%A9.bin").as_deref(), Some("café.bin"));
-    assert_eq!(offered_digest("md5=:AAA=:, sha-256=:BBB=:"), Some(("sha-256".to_string(), "BBB=".to_string())));
-    assert_eq!(offered_digest("sha-256=:A=:,sha-512=:B=:").map(|d| d.0), Some("sha-512".to_string()));
+    let offered = |alg: &str, value: &str, invalid: bool| Some(Offered { algorithm: alg.into(), value: value.into(), invalid });
+    assert_eq!(offered_digest("md5=:AAA=:, sha-256=:BBB=:"), offered("sha-256", "BBB=", false));
+    assert_eq!(offered_digest("sha-256=:AAAA:,sha-512=:BBBB:").map(|d| d.algorithm), Some("sha-512".to_string()));
     assert_eq!(offered_digest("md5=:AAA=:"), None);
+    assert_eq!(offered_digest("sha-256=:not base64!:"), offered("sha-256", "", true));
+    assert_eq!(offered_digest("sha-256=:AAAA:, sha-256=:BBBB:"), offered("sha-256", "BBBB", false));
 }
 
+
+#[test]
+fn the_range_rules() {
+    use RUSTCRATE::core::control::ByteRange;
+    use RUSTCRATE::utility::transfer::{content_range, range_answered};
+    for refused in ["bytes 5-2/*", "bytes 0-9/5", "bytes 0-9/9", "bytes +0-9/10", "bytes 0x0-9/10",
+        "bytes 0-9/99999999999999999999", "bytes 0-9", "Bytes 0-9/10", "bytes  0-9/10", "bytes 0-0/0"] {
+        assert_eq!(content_range(refused), None, "{}", refused);
+    }
+    assert_eq!(content_range("bytes 0-9/10"), Some((0, 9, Some(10))));
+    assert_eq!(content_range("bytes 3-4/*"), Some((3, 4, None)));
+    let span = |start, length| Some(ByteRange::Span { start, length });
+    let last = |n| Some(ByteRange::Last(n));
+    for (asked, header, want) in [
+        (span(0, 10), "bytes 0-9/*", true), (span(5, 10), "bytes 5-7/8", true), (span(5, 10), "bytes 5-7/*", false),
+        (last(4), "bytes 6-9/10", true), (last(10), "bytes 0-9/*", false), (last(3), "bytes 6-9/10", false),
+        (last(100), "bytes 900-999/1000", true), (last(100), "bytes 998-999/1000", false), (last(100), "bytes 0-69/70", true),
+        (None, "bytes 0-9/10", false),
+    ] {
+        assert_eq!(range_answered(&asked, content_range(header)), want, "{:?} {}", asked, header);
+    }
+}
 
 // The same handle in test mode, against the test feature's byte store: no
 // listener, every slot seeded or written through the feature itself.
@@ -1263,6 +1312,7 @@ fn store_cases(found: &Found) -> Vec<StoreCase> {
 
 #[test]
 fn binary_slots_move_through_the_store() {
+    let _cleanup = Cleanup;
     let found = slots();
     if no_slot(&found) {
         return;
@@ -1305,4 +1355,1040 @@ fn an_entity_keeps_its_own_transfer_info() {
         assert!(other.info().is_none(), "a new entity inherited another's info");
     }
     assert_eq!(first.info().and_then(|i| i.size), Some(STORE as u64));
+}
+
+
+// What the reviews found, a case per rule. Most cases answer from a script
+// in place of the transport: a system.fetch of values, or, where the case
+// needs a body that streams, the client's fetcher handing over a reader as
+// the default transport does.
+type Client = codec_entities::Client;
+
+fn scripted(reply: impl Fn(&str, &Value, usize) -> Value + 'static) -> (Value, Rc<RefCell<Vec<(String, Value)>>>) {
+    let calls: Rc<RefCell<Vec<(String, Value)>>> = Rc::new(RefCell::new(Vec::new()));
+    let seen = calls.clone();
+    let fetch = RUSTCRATE::core::helpers::vfn(move |args| {
+        let url = RUSTCRATE::utility::voxgigstruct::get_elem(args, &Value::Num(0.0), Value::Noval);
+        let def = RUSTCRATE::utility::voxgigstruct::get_elem(args, &Value::Num(1.0), Value::Noval);
+        let url = url.as_str().unwrap_or_default().to_string();
+        seen.borrow_mut().push((url.clone(), def.clone()));
+        let n = seen.borrow().len();
+        reply(&url, &def, n)
+    });
+    (fetch, calls)
+}
+
+fn answer(status: u16, headers: &[(&str, &str)], body: Option<&[u8]>) -> Value {
+    let hs = Value::empty_map();
+    for (k, v) in headers {
+        setp(&hs, k, Value::str(*v));
+    }
+    let out = jo(vec![
+        ("status", Value::Num(status as f64)),
+        ("statusText", Value::str("x")),
+        ("headers", hs),
+    ]);
+    if let Some(body) = body {
+        let value = match std::str::from_utf8(body) {
+            Ok(text) => Value::str(text),
+            Err(_) => RUSTCRATE::utility::media::bytes_value(body),
+        };
+        setp(&out, "body", value);
+    }
+    out
+}
+
+fn json_ok() -> Value {
+    let out = answer(200, &[("content-type", "application/json")], Some(b"{\"id\":\"p1\"}"));
+    setp(&out, "json", RUSTCRATE::core::helpers::json_thunk(jo(vec![("id", Value::str("p1"))])));
+    out
+}
+
+fn via(fetch: Value, opts: Value) -> Client {
+    client_at("http://api.test", opts, jo(vec![("system", jo(vec![("fetch", fetch)]))]))
+}
+
+type Streamed = Box<dyn Read>;
+
+// The transport replaced by a script whose answer may hand its body over as
+// a reader. A transport and the hop loop are both out of it.
+fn streamed_via(
+    opts: Value,
+    reply: impl Fn(&Rc<RUSTCRATE::core::context::Context>, &Value, usize) -> (Value, Option<Streamed>) + 'static,
+) -> (Client, Rc<RefCell<Vec<Value>>>) {
+    let cl = client_at("http://api.test", opts, Value::Noval);
+    let calls: Rc<RefCell<Vec<Value>>> = Rc::new(RefCell::new(Vec::new()));
+    let seen = calls.clone();
+    let util = cl.get_root_ctx().util();
+    *util.fetcher.borrow_mut() = Rc::new(move |ctx, _url, def| {
+        seen.borrow_mut().push(def.clone());
+        let n = seen.borrow().len();
+        let (out, stream) = reply(ctx, def, n);
+        if let Some(stream) = stream {
+            *ctx.stream_in.borrow_mut() = Some(stream);
+        }
+        Ok(out)
+    });
+    (cl, calls)
+}
+
+// A body that counts what its reader pulled, and says when it is let go.
+#[derive(Clone, Default)]
+struct Tally {
+    pulls: Rc<std::cell::Cell<usize>>,
+    taken: Rc<std::cell::Cell<usize>>,
+    dropped: Rc<std::cell::Cell<bool>>,
+}
+
+struct Counted {
+    chunks: usize,
+    size: usize,
+    tally: Tally,
+    fail_after: Option<String>,
+}
+
+impl Read for Counted {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.tally.pulls.get() + 1;
+        self.tally.pulls.set(n);
+        if self.chunks < n {
+            return match &self.fail_after {
+                Some(why) => Err(std::io::Error::other(why.clone())),
+                None => Ok(0),
+            };
+        }
+        let take = buf.len().min(self.size);
+        buf[..take].fill((n & 255) as u8);
+        self.tally.taken.set(self.tally.taken.get() + take);
+        Ok(take)
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.tally.dropped.set(true);
+    }
+}
+
+fn counted(chunks: usize, size: usize) -> (Streamed, Tally) {
+    let tally = Tally::default();
+    (Box::new(Counted { chunks, size, tally: tally.clone(), fail_after: None }), tally)
+}
+
+fn refused<T>(res: Result<T, ProjectNameError>) -> Result<ProjectNameError, String> {
+    res.err().ok_or_else(|| "expected a refusal".to_string())
+}
+
+fn mkfifo(path: &std::path::Path) -> bool {
+    std::process::Command::new("mkfifo").arg(path).status().map_or(false, |s| s.success())
+}
+
+fn hardening_cases(found: &Found, net: &Net) -> Vec<(String, Box<dyn Fn() -> R>)> {
+    let mut out: Vec<(String, Box<dyn Fn() -> R>)> = Vec::new();
+    let mut add = |name: &str, run: Box<dyn Fn() -> R>| out.push((name.to_string(), run));
+    let file: Rc<Vec<u8>> = Rc::new([b"FILE-".to_vec(), vec![b'x'; 995]].concat());
+
+    if let Some(read) = found.read.first().cloned() {
+        let media = get_str(&getp(&read.point, "response"), "media").unwrap_or("application/octet-stream".into());
+        let typed = {
+            let media = media.clone();
+            move |extra: &[(&str, &str)]| -> Vec<(String, String)> {
+                let mut h = vec![("content-type".to_string(), media.clone())];
+                h.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+                h
+            }
+        };
+        let typed = Rc::new(typed);
+        let ans = |status: u16, h: Vec<(String, String)>, body: Option<&[u8]>| {
+            let refs: Vec<(&str, &str)> = h.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+            answer(status, &refs, body)
+        };
+
+        let (rd, ty, f) = (read.clone(), typed.clone(), file.clone());
+        add("H1: a 204, a 300 and a redirect past the hop limit are their status errors", Box::new(move || {
+            for status in [204u16, 300] {
+                let (ty, f) = (ty.clone(), f.clone());
+                let (fetch, _) = scripted(move |_, _, _| ans(status, ty(&[]), if 204 == status { None } else { Some(&f[..]) }));
+                let e = refused(handle(&via(fetch, Value::Noval), &rd).bytes(Value::Noval, BinaryCtrl::default()))?;
+                eq((e.code.as_str(), e.status), ("request_status", status as i64), "status error")?;
+            }
+            let ty2 = ty.clone();
+            let (fetch, calls) = scripted(move |url, _, _| ans(302, ty2(&[("location", url)]), Some(b"NOT-THE-FILE")));
+            let e = refused(handle(&via(fetch, Value::Noval), &rd).bytes(Value::Noval, BinaryCtrl::default()))?;
+            eq((e.code.as_str(), e.status), ("request_status", 302), "past the hop limit")?;
+            let made = calls.borrow().len();
+            eq(made, 6, "requests")
+        }));
+
+        let (rd, ty, f) = (read.clone(), typed.clone(), file.clone());
+        add("H2: a Content-Range other than the range asked, or unparsable, is refused, and never panics", Box::new(move || {
+            let last = |n: u64| o(vec![("range", o(vec![("last", Value::Num(n as f64))]))]);
+            let table: Vec<(Value, &str)> = vec![
+                (last(10), "bytes 0-9/*"),
+                (span(0.0, 10.0), "bytes 0-9/5"),
+                (span(5.0, 3.0), "bytes 7-5/*"),
+                (span(0.0, 10.0), "bytes 0-9/99999999999999999999"),
+                (span(0.0, 10.0), "bytes +0-9/10"),
+                (span(0.0, 10.0), "bytes 0x0-9/10"),
+                (last(4), "bytes 10-5/*"),
+                (last(4), "bytes 0-18446744073709551615/5"),
+                (span(0.0, 5.0), "bytes 0-18446744073709551615/18446744073709551615"),
+                (last(4), "bytes 0-0/0"),
+            ];
+            for (range, header) in table {
+                let (ty, f) = (ty.clone(), f.clone());
+                let (fetch, _) = scripted(move |_, _, _| ans(206, ty(&[("content-range", header), ("content-length", "10")]), Some(&f[..10])));
+                let got = catch_unwind(AssertUnwindSafe(|| code(handle(&via(fetch, Value::Noval), &rd).bytes(range.clone(), BinaryCtrl::default()))));
+                eq(got.map_err(|_| "panicked".to_string()), Ok("binary_truncated".to_string()), header)?;
+            }
+            let (ty, f2) = (ty.clone(), f.clone());
+            let (fetch, _) = scripted(move |_, _, _| ans(206, ty(&[("content-range", "bytes 0-9/1000"), ("content-length", "10")]), Some(&f2[..10])));
+            eq(handle(&via(fetch, Value::Noval), &rd).bytes(span(0.0, 10.0), BinaryCtrl::default()).map_err(|e| e.msg)?, f[..10].to_vec(), "a range within the file")
+        }));
+
+        let (rd, ty, f) = (read.clone(), typed.clone(), file.clone());
+        add("H3: a Content-Length not all digits is undeclared; one that does not fit is too large", Box::new(move || {
+            let (t1, f1) = (ty.clone(), f.clone());
+            let (fetch, _) = scripted(move |_, _, _| ans(200, t1(&[("content-length", "0x10")]), Some(&f1[..])));
+            eq(handle(&via(fetch, Value::Noval), &rd).bytes(Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?.len(), f.len(), "hex")?;
+            let (t2, f2) = (ty.clone(), f.clone());
+            let (fetch, _) = scripted(move |_, _, _| ans(200, t2(&[("content-length", "99999999999999999999")]), Some(&f2[..])));
+            eq(code(handle(&via(fetch, Value::Noval), &rd).bytes(Value::Noval, BinaryCtrl::default())), "binary_too_large".into(), "too large")
+        }));
+
+        let (rd, ty) = (read.clone(), typed.clone());
+        add("H4: a body that ends before its declared length is binary_truncated, its cause unseen", Box::new(move || {
+            let ty = ty.clone();
+            let (cl, _) = streamed_via(Value::Noval, move |_, _, _| {
+                let tally = Tally::default();
+                let body = Counted { chunks: 1, size: 5, tally, fail_after: Some("terminated at /local/x".into()) };
+                (ans(200, ty(&[("content-length", "10")]), None), Some(Box::new(body) as Streamed))
+            });
+            let e = refused(handle(&cl, &rd).bytes(Value::Noval, BinaryCtrl::default()))?;
+            eq(e.code.as_str(), "binary_truncated", "code")?;
+            let text = format!("{}{}{:?}", e.msg, e.to_json(), e);
+            check(!text.contains("/local/x"), &text)
+        }));
+
+        let (rd, ty, f) = (read.clone(), typed.clone(), file.clone());
+        add("H5: a numeric option out of range takes its default; a range past 2^53 is invalid", Box::new(move || {
+            // A NaN or an infinity cannot reach the options: validation refuses it.
+            for bad in [-1.0, 1.5, 1e20] {
+                let (t, f2) = (ty.clone(), f.clone());
+                let (fetch, _) = scripted(move |_, _, _| ans(200, t(&[]), Some(&f2[..])));
+                let opts = o(vec![("maxBytes", Value::Num(bad)), ("idle", Value::Num(bad)), ("connect", Value::Num(bad))]);
+                let h = handle(&via(fetch, opts), &rd);
+                let got = if has("stream") {
+                    let mut all = Vec::new();
+                    h.stream(Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?.read_to_end(&mut all).map_err(|e| e.to_string())?;
+                    all
+                } else {
+                    h.bytes(Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?
+                };
+                eq(got.len(), f.len(), &format!("maxBytes {}", bad))?;
+                let (t, f3) = (ty.clone(), f.clone());
+                let (fetch, _) = scripted(move |_, _, _| ans(200, t(&[]), Some(&f3[..])));
+                let cl = client_at("http://api.test", Value::Noval,
+                    jo(vec![("maxBuffer", Value::Num(bad)), ("system", jo(vec![("fetch", fetch)]))]));
+                eq(handle(&cl, &rd).bytes(Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?.len(), f.len(), &format!("maxBuffer {}", bad))?;
+            }
+            let (fetch, calls) = scripted(|_, _, _| Value::Noval);
+            eq(code(handle(&via(fetch, Value::Noval), &rd).bytes(span(9007199254740991.0, 2.0), BinaryCtrl::default())),
+                "binary_range_invalid".into(), "past 2^53")?;
+            let made = calls.borrow().len();
+            eq(made, 0, "requests")
+        }));
+
+        let (rd, ty, f) = (read.clone(), typed.clone(), file.clone());
+        add("H6: a digest that does not parse fails closed; of two, the last counts", Box::new(move || {
+            let (t, f1) = (ty.clone(), f.clone());
+            let (fetch, _) = scripted(move |_, _, _| ans(200, t(&[("repr-digest", "sha-256=:not base64!:")]), Some(&f1[..])));
+            eq(code(handle(&via(fetch, Value::Noval), &rd).bytes(Value::Noval, BinaryCtrl::default())), "binary_digest_mismatch".into(), "invalid")?;
+            let twice = format!("{}, {}", sha("sha-256", b"x"), sha("sha-256", &f));
+            let (t, f2) = (ty.clone(), f.clone());
+            let (fetch, _) = scripted(move |_, _, _| ans(200, t(&[("repr-digest", &twice)]), Some(&f2[..])));
+            let h = handle(&via(fetch, Value::Noval), &rd);
+            eq(h.bytes(Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?, f.to_vec(), "bytes")?;
+            eq(h.info().and_then(|i| i.digest).map(|d| d.verified), Some(has("digest")), "verified")
+        }));
+
+        let rd = read.clone();
+        add("H7: an error answer to a file point is read to 64 KiB, the rest let go", Box::new(move || {
+            let tally = Rc::new(RefCell::new(Tally::default()));
+            let seen = tally.clone();
+            let (cl, _) = streamed_via(Value::Noval, move |_, _, _| {
+                let (body, t) = counted(1024, 1024);
+                *seen.borrow_mut() = t;
+                (answer(500, &[("content-type", "application/json")], None), Some(body))
+            });
+            let e = refused(handle(&cl, &rd).bytes(Value::Noval, BinaryCtrl::default()))?;
+            eq(e.status, 500, "status")?;
+            let taken = tally.borrow().taken.get();
+            check(taken <= 65536, &format!("took {} bytes of the error body", taken))?;
+            let dropped = tally.borrow().dropped.get();
+            check(dropped, "the rest of the body was kept")
+        }));
+
+        let (rd, ty) = (read.clone(), typed.clone());
+        add("H13: the explain record never holds the transfer record", Box::new(move || {
+            let canary = format!("H13-CANARY-{}", "z".repeat(40));
+            let (t, c) = (ty.clone(), canary.clone());
+            let (fetch, _) = scripted(move |_, _, _| ans(200, t(&[]), Some(c.as_bytes())));
+            let explain = Value::empty_map();
+            handle(&via(fetch, Value::Noval), &rd).bytes(Value::Noval, BinaryCtrl::from(jo(vec![("explain", explain.clone())]))).map_err(|e| e.msg)?;
+            let fd = getp(&explain, "fetchdef");
+            check(!fd.is_noval(), "no explain record")?;
+            check(getp(&fd, "transfer").is_noval() && getp(&fd, "reopen").is_noval(), "the transfer is shown")?;
+            let text = RUSTCRATE::utility::voxgigstruct::jsonify(&explain, None);
+            check(!text.contains(&canary), "the content reached the record")
+        }));
+
+        let (rd, ty) = (read.clone(), typed.clone());
+        add("H16: a refused or abandoned download lets its body go", Box::new(move || {
+            let tally = Rc::new(RefCell::new(Tally::default()));
+            let seen = tally.clone();
+            let (cl, _) = streamed_via(Value::Noval, move |_, _, _| {
+                let (body, t) = counted(10, 100);
+                *seen.borrow_mut() = t;
+                (answer(200, &[("content-type", "text/html")], None), Some(body))
+            });
+            eq(code(handle(&cl, &rd).bytes(Value::Noval, BinaryCtrl::default())), "binary_type_unexpected".into(), "refused")?;
+            check(tally.borrow().dropped.get(), "the refused body was kept")?;
+            if has("stream") {
+                let seen = tally.clone();
+                let t = ty.clone();
+                let (cl, _) = streamed_via(Value::Noval, move |_, _, _| {
+                    let (body, tl) = counted(10, 100);
+                    *seen.borrow_mut() = tl;
+                    (ans(200, t(&[]), None), Some(body))
+                });
+                let mut reader = handle(&cl, &rd).stream(Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
+                let mut one = [0u8; 100];
+                reader.read(&mut one).map_err(|e| e.to_string())?;
+                drop(reader);
+                check(tally.borrow().dropped.get(), "an abandoned stream() kept its body")?;
+            }
+            Ok(())
+        }));
+
+        if has("stream") {
+            let (rd, ty) = (read.clone(), typed.clone());
+            add("H42: a stream() that was never read is let go by cancel()", Box::new(move || {
+                for times in [1, 2] {
+                    let tally = Rc::new(RefCell::new(Tally::default()));
+                    let (seen, t) = (tally.clone(), ty.clone());
+                    let (cl, _) = streamed_via(Value::Noval, move |_, _, _| {
+                        let (body, tl) = counted(64, 1024);
+                        *seen.borrow_mut() = tl;
+                        (ans(200, t(&[]), None), Some(body))
+                    });
+                    let mut reader = handle(&cl, &rd).stream(Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
+                    for _ in 0..times {
+                        reader.cancel();
+                    }
+                    check(tally.borrow().dropped.get(), &format!("{}: the response of an unread stream was kept", times))?;
+                    check(0 == tally.borrow().pulls.get(), "read before it was asked")?;
+                }
+                Ok(())
+            }));
+
+            let (rd, ty) = (read.clone(), typed.clone());
+            add("H19: a slow reader holds the download back", Box::new(move || {
+                let tally = Rc::new(RefCell::new(Tally::default()));
+                let (seen, t) = (tally.clone(), ty.clone());
+                let (cl, _) = streamed_via(Value::Noval, move |_, _, _| {
+                    let (body, tl) = counted(64, 1024);
+                    *seen.borrow_mut() = tl;
+                    (ans(200, t(&[]), None), Some(body))
+                });
+                let mut reader = handle(&cl, &rd).stream(Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
+                let mut chunk = [0u8; 1024];
+                for _ in 0..3 {
+                    reader.read(&mut chunk).map_err(|e| e.to_string())?;
+                }
+                let pulls = tally.borrow().pulls.get();
+                check(pulls <= 3 + 3, &format!("pulled {} for 3 read", pulls))
+            }));
+        }
+
+        let (rd, ty, f) = (read.clone(), typed.clone(), file.clone());
+        add("H20: a supplied fetch is asked not to follow, and its own redirect is refused", Box::new(move || {
+            let t = ty.clone();
+            let (fetch, calls) = scripted(move |_, _, _| ans(302, t(&[("location", "http://elsewhere.test/f")]), Some(b"")));
+            eq(code(handle(&via(fetch, Value::Noval), &rd).bytes(Value::Noval, BinaryCtrl::default())), "binary_redirect_refused".into(), "hop")?;
+            eq(get_str(&calls.borrow()[0].1, "redirect"), Some("manual".to_string()), "redirect")?;
+            let (t, f2) = (ty.clone(), f.clone());
+            let (fetch, _) = scripted(move |_, _, _| {
+                let out = ans(200, t(&[]), Some(&f2[..]));
+                setp(&out, "redirected", Value::Bool(true));
+                setp(&out, "url", Value::str("http://elsewhere.test/f"));
+                out
+            });
+            eq(code(handle(&via(fetch, Value::Noval), &rd).bytes(Value::Noval, BinaryCtrl::default())), "binary_redirect_refused".into(), "followed")
+        }));
+
+        let (rd, ty, f) = (read.clone(), typed.clone(), file.clone());
+        add("H22: a progress callback that panics never changes a read", Box::new(move || {
+            let (t, f1) = (ty.clone(), f.clone());
+            let (fetch, calls) = scripted(move |_, _, _| ans(200, t(&[]), Some(&f1[..])));
+            let ctrl = BinaryCtrl { progress: Some(Rc::new(|_p: &Progress| panic!("CALLER-CALLBACK"))), ..Default::default() };
+            eq(handle(&via(fetch, Value::Noval), &rd).bytes(Value::Noval, ctrl.clone()).map_err(|e| e.msg)?, f.to_vec(), "bytes")?;
+            eq(calls.borrow().len(), 1, "requests")?;
+            if has("stream") {
+                let (t, f2) = (ty.clone(), f.clone());
+                let (fetch, _) = scripted(move |_, _, _| ans(200, t(&[]), Some(&f2[..])));
+                let mut got = Vec::new();
+                handle(&via(fetch, Value::Noval), &rd).stream(Value::Noval, ctrl).map_err(|e| e.msg)?
+                    .read_to_end(&mut got).map_err(|e| e.to_string())?;
+                eq(got, f.to_vec(), "stream")?;
+            }
+            Ok(())
+        }));
+
+        let (rd, ty, f) = (read.clone(), typed.clone(), file.clone());
+        add("H29: a coded answer is never digest-verified; identity listed twice is identity", Box::new(move || {
+            let coded = {
+                let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+                enc.write_all(&f).unwrap();
+                enc.finish().unwrap()
+            };
+            let dg = sha("sha-256", &coded);
+            for require in [false, true] {
+                let (t, f1, d) = (ty.clone(), f.clone(), dg.clone());
+                let (fetch, _) = scripted(move |_, _, _| ans(200, t(&[("content-encoding", "gzip"), ("content-digest", &d), ("repr-digest", &d)]), Some(&f1[..])));
+                let h = handle(&via(fetch, o(vec![("identity", Value::Bool(false)), ("requireDigest", Value::Bool(require))])), &rd);
+                if require {
+                    eq(code(h.bytes(Value::Noval, BinaryCtrl::default())), "binary_digest_required".into(), "required")?;
+                } else {
+                    eq(h.bytes(Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?, f.to_vec(), "bytes")?;
+                    let d = h.info().and_then(|i| i.digest).ok_or("no digest")?;
+                    eq((d.algorithm.as_str(), d.verified, d.reason.as_deref()), ("sha-256", false, Some("coded")), "digest")?;
+                }
+            }
+            for listed in ["identity, identity", " IDENTITY ,identity"] {
+                let (t, f1) = (ty.clone(), f.clone());
+                let whole = sha("sha-256", &f);
+                let (fetch, _) = scripted(move |_, _, _| ans(200, t(&[("content-encoding", listed), ("repr-digest", &whole)]), Some(&f1[..])));
+                let h = handle(&via(fetch, Value::Noval), &rd);
+                eq(h.bytes(Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?, f.to_vec(), listed)?;
+                eq(h.info().and_then(|i| i.digest).map(|d| d.verified), Some(has("digest")), listed)?;
+            }
+            Ok(())
+        }));
+
+        let (rd, ty, f, all) = (read.clone(), typed.clone(), file.clone(), found.read.clone());
+        add("A11: an unknown slot name is refused by info(); a digest name is never a key that counts", Box::new(move || {
+            let whole = format!("__proto__=:AAAA:, constructor=x, {}", sha("sha-256", &f));
+            let (t, f1) = (ty.clone(), f.clone());
+            let (fetch, _) = scripted(move |_, _, _| ans(200, t(&[("repr-digest", &whole)]), Some(&f1[..])));
+            let h = handle(&via(fetch, Value::Noval), &rd);
+            h.bytes(Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
+            eq(h.info().and_then(|i| i.digest).map(|d| d.verified), Some(has("digest")), "verified")?;
+            // Only an entity with named slots takes a slot name.
+            if let Some(named) = all.iter().find(|r| !r.slot.is_empty()) {
+                let cl = client_at("http://api.test", Value::Noval, Value::Noval);
+                let e = ent(&cl, named);
+                for name in ["toString", "__proto__", "nope"] {
+                    let other = (e.handle.as_ref().ok_or("no handle")?)(name);
+                    eq(other.info_checked().err().map(|e| e.code), Some("binary_slot_unknown".to_string()), name)?;
+                }
+            }
+            Ok(())
+        }));
+
+        if has("stream") && has("digest") {
+            let (rd, ty, f) = (read.clone(), typed.clone(), file.clone());
+            add("A6: a stream() that fails while it is read is the SDK's error, with its prefix", Box::new(move || {
+                let (t, f1) = (ty.clone(), f.clone());
+                let (fetch, _) = scripted(move |_, _, _| ans(200, t(&[("repr-digest", &sha("sha-256", b"other"))]), Some(&f1[..])));
+                let mut reader = handle(&via(fetch, Value::Noval), &rd).stream(Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
+                let mut got = Vec::new();
+                let e = reader.read_to_end(&mut got).err().ok_or("no failure")?;
+                let e = RUSTCRATE::utility::binary::sdk_error(&e).ok_or("not the SDK's error")?;
+                eq(e.code.as_str(), "binary_digest_mismatch", "code")?;
+                check(e.msg.contains("SDK: load: The file does not match") && 1 == e.msg.matches("SDK: ").count(), &e.msg)
+            }));
+        }
+
+        if has("fs") {
+            let (rd, ty) = (read.clone(), typed.clone());
+            add("H1: a 304 to a conditional save leaves the file and creates nothing", Box::new(move || {
+                let dir = tmpdir();
+                let path = dir.join("keep.wav");
+                std::fs::write(&path, "PRECIOUS-LOCAL-COPY").unwrap();
+                let t = ty.clone();
+                let (fetch, _) = scripted(move |_, _, _| ans(304, t(&[("etag", "\"v1\"")]), None));
+                let e = refused(handle(&via(fetch, Value::Noval), &rd).save(&path.to_string_lossy(),
+                    o(vec![("overwrite", Value::Bool(true)), ("ifNoneMatch", Value::str("\"v1\""))]), BinaryCtrl::default()))?;
+                eq((e.code.as_str(), e.status), ("request_status", 304), "status")?;
+                eq(std::fs::read_to_string(&path).unwrap(), "PRECIOUS-LOCAL-COPY".to_string(), "kept")?;
+                eq(listing(&dir), vec!["keep.wav".to_string()], "listing")
+            }));
+
+            let (rd, ty, f) = (read.clone(), typed.clone(), file.clone());
+            add("H8 H9: a missing directory and a long name are refused before any request, naming no path", Box::new(move || {
+                let dir = tmpdir();
+                let long = format!("{}.wav", "n".repeat(300));
+                for (path, secret) in [(dir.join("no-such-sub").join("x.wav"), "no-such-sub"), (dir.join(&long), "nnnnnnnnnn")] {
+                    let (t, f1) = (ty.clone(), f.clone());
+                    let (fetch, calls) = scripted(move |_, _, _| ans(200, t(&[]), Some(&f1[..])));
+                    let explain = Value::empty_map();
+                    let e = refused(handle(&via(fetch, Value::Noval), &rd).save(&path.to_string_lossy(), Value::Noval,
+                        BinaryCtrl::from(jo(vec![("explain", explain.clone())]))))?;
+                    eq(e.code.as_str(), "binary_path_refused", &e.msg)?;
+                    eq(calls.borrow().len(), 0, "requests")?;
+                    let text = format!("{}{}{:?}{}", e.msg, e.to_json(), e, RUSTCRATE::utility::voxgigstruct::jsonify(&explain, None));
+                    check(!text.contains(&*dir.to_string_lossy()) && !text.contains(secret), &text)?;
+                }
+                let file_parent = dir.join("plain");
+                std::fs::write(&file_parent, "x").unwrap();
+                let (fetch, _) = scripted(|_, _, _| Value::Noval);
+                let e = refused(handle(&via(fetch, Value::Noval), &rd).save(&file_parent.join("x.wav").to_string_lossy(), Value::Noval, BinaryCtrl::default()))?;
+                eq(e.code.as_str(), "binary_path_refused", &e.msg)?;
+                check(e.msg.contains("is not a directory"), &e.msg)
+            }));
+
+            let (rd, ty, f) = (read.clone(), typed.clone(), file.clone());
+            add("H9: a special file is never a destination, nor a source", Box::new(move || {
+                let dir = tmpdir();
+                let fifo = dir.join("pipe");
+                if mkfifo(&fifo) {
+                    let (t, f1) = (ty.clone(), f.clone());
+                    let (fetch, calls) = scripted(move |_, _, _| ans(200, t(&[]), Some(&f1[..])));
+                    eq(code(handle(&via(fetch, Value::Noval), &rd).save(&fifo.to_string_lossy(), o(vec![("overwrite", Value::Bool(true))]), BinaryCtrl::default())),
+                        "binary_path_refused".into(), "fifo")?;
+                    eq(calls.borrow().len(), 0, "requests")?;
+                } else {
+                    println!("binary: H9: no mkfifo here, the FIFO half is not run");
+                }
+                if std::path::Path::new("/dev/zero").exists() {
+                    let e = client_at("http://api.test", Value::Noval, Value::Noval).binary().path("/dev/zero", None, None).err();
+                    eq(e.map(|e| e.code), Some("binary_source_refused".to_string()), "/dev/zero")?;
+                }
+                Ok(())
+            }));
+
+            let (rd, ty, f) = (read.clone(), typed.clone(), file.clone());
+            add("H10: a server name of 250 bytes saves whole; of 300, cut at a character", Box::new(move || {
+                for name in [format!("{}.wav", "a".repeat(246)), format!("{}.wav", "\u{e9}".repeat(150))] {
+                    let dir = tmpdir();
+                    let header = format!("attachment; filename*=UTF-8''{}", percent(&name));
+                    let (t, f1) = (ty.clone(), f.clone());
+                    let (fetch, _) = scripted(move |_, _, _| ans(200, t(&[("content-disposition", &header)]), Some(&f1[..])));
+                    handle(&via(fetch, Value::Noval), &rd).save_into(&dir.to_string_lossy(), Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
+                    let saved = listing(&dir);
+                    eq(saved.len(), 1, "one file")?;
+                    check(saved[0].len() <= 255 && (name.starts_with(&saved[0]) || saved[0] == name), &saved[0])?;
+                }
+                Ok(())
+            }));
+
+            let (rd, ty, f) = (read.clone(), typed.clone(), file.clone());
+            add("H11 A11: dotfiles, controls and format characters never reach a saved name; the header is read parameter by parameter", Box::new(move || {
+                let enc = |name: &str| format!("attachment; filename*=UTF-8''{}", percent(name));
+                let table: Vec<(String, Option<&str>)> = vec![
+                    ("attachment; filename=\".bashrc\"".into(), Some("bashrc")),
+                    (enc("invoice\u{202e}txt.exe"), Some("invoicetxt.exe")),
+                    (enc("a\u{85}b\u{2028}c.wav"), Some("abc.wav")),
+                    ("attachment; filename=\"plain.wav\"; filename*=UTF-8''bad%ZZ.wav".into(), Some("plain.wav")),
+                    ("attachment; filename*=UTF-8''%E3%80%80".into(), None),
+                    (enc("invoice\u{61c}txt.exe"), Some("invoicetxt.exe")),
+                    (enc("pay\u{200b}pal.exe"), Some("paypal.exe")),
+                    (enc("\u{feff}report.pdf"), Some("report.pdf")),
+                    (enc("\u{200b}"), None),
+                    ("attachment; filename=\"safe.txt; filename*=UTF-8''evil.exe\"".into(), Some("safe.txt; filename=UTF-8''evil.exe")),
+                    ("attachment; xfilename=\"chosen.exe\"".into(), None),
+                    ("attachment; filename=\"a.wav\"; xfilename*=UTF-8''b.wav".into(), Some("a.wav")),
+                ];
+                for (header, want) in table {
+                    let dir = tmpdir();
+                    let (t, f1, hd) = (ty.clone(), f.clone(), header.clone());
+                    let (fetch, _) = scripted(move |_, _, _| ans(200, t(&[("content-disposition", &hd)]), Some(&f1[..])));
+                    let done = handle(&via(fetch, Value::Noval), &rd).save_into(&dir.to_string_lossy(), Value::Noval, BinaryCtrl::default());
+                    match want {
+                        None => eq(code(done), "binary_path_refused".into(), &header)?,
+                        Some(want) => {
+                            done.map_err(|e| e.msg)?;
+                            eq(listing(&dir), vec![want.to_string()], &header)?;
+                        }
+                    }
+                }
+                Ok(())
+            }));
+
+            let (rd, ty, f) = (read.clone(), typed.clone(), file.clone());
+            add("H12: a progress callback that panics is dropped; a body that breaks leaves no partial", Box::new(move || {
+                let dir = tmpdir();
+                let (t, f1) = (ty.clone(), f.clone());
+                let (fetch, _) = scripted(move |_, _, _| ans(200, t(&[]), Some(&f1[..])));
+                let ctrl = BinaryCtrl { progress: Some(Rc::new(|_p: &Progress| panic!("caller"))), ..Default::default() };
+                handle(&via(fetch, Value::Noval), &rd).save(&dir.join("p.wav").to_string_lossy(), Value::Noval, ctrl).map_err(|e| e.msg)?;
+                eq(listing(&dir), vec!["p.wav".to_string()], "saved")?;
+                let broken = tmpdir();
+                let (t, n) = (ty.clone(), f.len().to_string());
+                let (cl, _) = streamed_via(Value::Noval, move |_, _, _| {
+                    let body = Counted { chunks: 1, size: 100, tally: Tally::default(), fail_after: Some("cut".into()) };
+                    (ans(200, t(&[("content-length", &n)]), None), Some(Box::new(body) as Streamed))
+                });
+                eq(code(handle(&cl, &rd).save(&broken.join("p.wav").to_string_lossy(), Value::Noval, BinaryCtrl::default())), "binary_truncated".into(), "broken")?;
+                eq(listing(&broken), Vec::<String>::new(), "listing")
+            }));
+
+            let (rd, base) = (read.clone(), net.base.clone());
+            let state = net.state.clone();
+            add("H14: a cancel from another thread ends a stalled save within the idle limit, and leaves nothing", Box::new(move || {
+                state.lock().unwrap().fault = "stall".into();
+                let dir = tmpdir();
+                let flag = Arc::new(AtomicBool::new(false));
+                let setter = flag.clone();
+                let ctrl = BinaryCtrl { cancel: Some(flag), ..Default::default() };
+                let began = std::time::Instant::now();
+                let thread = std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                    setter.store(true, Ordering::SeqCst);
+                });
+                let h = handle(&client_at(&base, o(vec![("idle", n(1000))]), Value::Noval), &rd);
+                let got = code(h.save(&dir.join("s.wav").to_string_lossy(), Value::Noval, ctrl));
+                let _ = thread.join();
+                state.lock().unwrap().fault.clear();
+                eq(got, "request_aborted".into(), "code")?;
+                check(began.elapsed() < std::time::Duration::from_millis(4500), "the stalled read was not ended")?;
+                eq(listing(&dir), Vec::<String>::new(), "listing")
+            }));
+
+            let (rd, ty, f) = (read.clone(), typed.clone(), file.clone());
+            add("H22: a progress callback that panics never changes a save; its last report sees info()", Box::new(move || {
+                let dir = tmpdir();
+                let path = dir.join("g.bin");
+                let (t, f1) = (ty.clone(), f.clone());
+                let (fetch, calls) = scripted(move |_, _, _| ans(200, t(&[("etag", "\"k1\"")]), Some(&f1[..])));
+                let h: Rc<Box<dyn Handle>> = Rc::new(handle(&via(fetch, Value::Noval), &rd));
+                let seen: Rc<RefCell<Vec<Option<i64>>>> = Rc::new(RefCell::new(Vec::new()));
+                let (hh, ss) = (Rc::downgrade(&h), seen.clone());
+                let ctrl = BinaryCtrl {
+                    progress: Some(Rc::new(move |_p: &Progress| {
+                        ss.borrow_mut().push(hh.upgrade().and_then(|h| h.info()).map(|i| i.status));
+                        panic!("CALLER-CALLBACK")
+                    })),
+                    ..Default::default()
+                };
+                h.save(&path.to_string_lossy(), Value::Noval, ctrl).map_err(|e| e.msg)?;
+                eq(std::fs::read(&path).unwrap(), f.to_vec(), "file")?;
+                eq(calls.borrow().len(), 1, "requests")?;
+                eq(seen.borrow().last().cloned(), Some(Some(200)), "the final report came before the record")?;
+                eq(listing(&dir), vec!["g.bin".to_string()], "listing")
+            }));
+
+            let (rd, ty, f) = (read.clone(), typed.clone(), file.clone());
+            add("H27: a name the server gives never replaces a file, whatever overwrite says", Box::new(move || {
+                let dir = tmpdir();
+                let d = dir.to_string_lossy().to_string();
+                std::fs::write(dir.join("keep-me.cfg"), "LOCAL").unwrap();
+                let (t, f1) = (ty.clone(), f.clone());
+                let (fetch, _) = scripted(move |_, _, _| ans(200, t(&[("content-disposition", "attachment; filename=\"keep-me.cfg\"")]), Some(&f1[..])));
+                let opts = || o(vec![("overwrite", Value::Bool(true)), ("name", Value::str("mine.bin"))]);
+                let e = refused(handle(&via(fetch, Value::Noval), &rd).save_into(&d, opts(), BinaryCtrl::default()))?;
+                eq(e.code.as_str(), "binary_exists", "code")?;
+                check(e.msg.contains("keep-me.cfg") && e.msg.contains("server") && !e.msg.contains(&d), &e.msg)?;
+                eq(std::fs::read_to_string(dir.join("keep-me.cfg")).unwrap(), "LOCAL".to_string(), "kept")?;
+                std::fs::write(dir.join("mine.bin"), "OLD").unwrap();
+                let (t, f2) = (ty.clone(), f.clone());
+                let (fetch, _) = scripted(move |_, _, _| ans(200, t(&[]), Some(&f2[..])));
+                handle(&via(fetch, Value::Noval), &rd).save_into(&d, opts(), BinaryCtrl::default()).map_err(|e| e.msg)?;
+                eq(std::fs::read(dir.join("mine.bin")).unwrap(), f.to_vec(), "the caller's own name")
+            }));
+        }
+    }
+
+    let write = found.write.iter().find(|w| found.read.iter().any(|r| r.entity == w.entity && r.slot == w.slot))
+        .or(found.write.first()).cloned();
+    if let Some(write) = write {
+        let ok200 = || answer(200, &[("content-type", "application/json")], Some(b"{}"));
+        if has("fs") {
+            let (wr, f) = (write.clone(), file.clone());
+            add("H8: a path source removed after it was made fails naming no path", Box::new(move || {
+                let dir = tmpdir();
+                let src = dir.join("secret-source-name.wav");
+                std::fs::write(&src, &f[..]).unwrap();
+                let (fetch, _) = scripted(move |_, _, _| ok200());
+                let cl = via(fetch, Value::Noval);
+                let source = cl.binary().path(&src.to_string_lossy(), None, None).map_err(|e| e.msg)?;
+                std::fs::remove_file(&src).unwrap();
+                let e = refused(handle(&cl, &wr).put(source, Value::Noval, BinaryCtrl::default()))?;
+                eq(e.code.as_str(), "binary_source_refused", &e.msg)?;
+                let text = format!("{}{}{:?}", e.msg, e.to_json(), e);
+                check(!text.contains(&*dir.to_string_lossy()) && !text.contains("secret-source-name"), &text)
+            }));
+
+            let (wr, f) = (write.clone(), file.clone());
+            add("H37: a path source replaced by a FIFO or another file is refused, without blocking", Box::new(move || {
+                let dir = tmpdir();
+                let src = dir.join("src.bin");
+                let (fetch, _) = scripted(move |_, _, _| ok200());
+                let cl = via(fetch, Value::Noval);
+                std::fs::write(&src, &f[..]).unwrap();
+                let same = cl.binary().path(&src.to_string_lossy(), None, None).map_err(|e| e.msg)?;
+                std::fs::write(dir.join("src.new"), vec![1u8; f.len()]).unwrap();
+                std::fs::rename(dir.join("src.new"), &src).unwrap();
+                if cfg!(unix) {
+                    eq(code(handle(&cl, &wr).put(same, Value::Noval, BinaryCtrl::default())), "binary_source_refused".into(), "another file")?;
+                } else {
+                    println!("binary: H37: no inode here, another file of the same size is not told apart");
+                }
+                let fifo = cl.binary().path(&src.to_string_lossy(), None, None).map_err(|e| e.msg)?;
+                std::fs::remove_file(&src).unwrap();
+                if mkfifo(&src) {
+                    let began = std::time::Instant::now();
+                    eq(code(handle(&cl, &wr).put(fifo, Value::Noval, BinaryCtrl::default())), "binary_source_refused".into(), "fifo")?;
+                    check(began.elapsed() < std::time::Duration::from_secs(5), "the open blocked")?;
+                }
+                Ok(())
+            }));
+        }
+
+        if has("stream") {
+            let wr = write.clone();
+            add("a stream source declaring more bytes than it yields, or fewer, is refused", Box::new(move || {
+                for size in [10u64, 3] {
+                    let (fetch, _) = scripted(move |_, _, _| ok200());
+                    let cl = via(fetch, Value::Noval);
+                    let source = cl.binary().stream(std::io::Cursor::new(vec![0u8; 5]), Some(size), None, None).map_err(|e| e.msg)?;
+                    eq(code(handle(&cl, &wr).put(source, Value::Noval, BinaryCtrl::default())), "binary_source_refused".into(), &format!("size {}", size))?;
+                }
+                Ok(())
+            }));
+
+            let wr = write.clone();
+            add("H15: an upload answered early lets its stream source go", Box::new(move || {
+                let (cl, _) = streamed_via(Value::Noval, |_, _, _| (answer(413, &[("content-type", "application/json")], Some(b"{}")), None));
+                let (reader, tally) = counted(usize::MAX, 1024);
+                let source = cl.binary().stream(reader, None, None, None).map_err(|e| e.msg)?;
+                let kept = source.clone();
+                eq(refused(handle(&cl, &wr).put(source, Value::Noval, BinaryCtrl::default()))?.status, 413, "status")?;
+                check(tally.dropped.get(), "the caller's stream was kept")?;
+                drop(kept);
+                Ok(())
+            }));
+
+            let wr = write.clone();
+            add("H19: a slow transport holds the upload back", Box::new(move || {
+                let seen = Rc::new(std::cell::Cell::new(usize::MAX));
+                let tally = Rc::new(RefCell::new(Tally::default()));
+                let (s, tl) = (seen.clone(), tally.clone());
+                let (cl, _) = streamed_via(Value::Noval, move |ctx, _, _| {
+                    if let Some(plan) = ctx.plan.borrow().clone() {
+                        let mut body = plan.open(ctx);
+                        let mut chunk = [0u8; 1024];
+                        let _ = body.read(&mut chunk);
+                        let _ = body.read(&mut chunk);
+                    }
+                    s.set(tl.borrow().pulls.get());
+                    (answer(413, &[("content-type", "application/json")], Some(b"{}")), None)
+                });
+                let (reader, t) = counted(usize::MAX, 1024);
+                *tally.borrow_mut() = t;
+                let source = cl.binary().stream(reader, None, None, None).map_err(|e| e.msg)?;
+                let _ = handle(&cl, &wr).put(source, Value::Noval, BinaryCtrl::default());
+                check(seen.get() <= 2 + 3, &format!("produced {} chunks for 2 read", seen.get()))
+            }));
+        }
+
+        let wr = write.clone();
+        add("H22 B10: a progress callback that panics never changes a put; info() has the bytes sent", Box::new(move || {
+            let (fetch, _) = scripted(move |_, _, _| ok200());
+            let cl = via(fetch, Value::Noval);
+            let h = handle(&cl, &wr);
+            let ctrl = || BinaryCtrl { progress: Some(Rc::new(|_p: &Progress| panic!("CALLER-CALLBACK"))), ..Default::default() };
+            check(h.put(cl.binary().bytes(vec![0u8; 300], None, None), Value::Noval, ctrl()).map_err(|e| e.msg)?, "resolves to the entity")?;
+            eq(h.info().and_then(|i| i.size), Some(300), "bytes")?;
+            if has("stream") {
+                let src = cl.binary().stream(std::io::Cursor::new(vec![0u8; 400]), Some(400), None, None).map_err(|e| e.msg)?;
+                h.put(src, Value::Noval, ctrl()).map_err(|e| e.msg)?;
+                eq(h.info().and_then(|i| i.size), Some(400), "stream")?;
+            }
+            Ok(())
+        }));
+    }
+
+    if let Some(multi) = found.multipart.first().cloned() {
+        let f = file.clone();
+        add("H21: a multipart create answered 302 is refused; a 303 is followed", Box::new(move || {
+            let field = multipart_field(&multi);
+            for status in [302u16, 301] {
+                let (fetch, _) = scripted(move |_, def, _| if get_str(def, "method").as_deref() == Some("POST") {
+                    answer(status, &[("location", "/elsewhere")], Some(b""))
+                } else {
+                    json_ok()
+                });
+                let cl = via(fetch, Value::Noval);
+                let src = cl.binary().bytes(f.to_vec(), Some("f.bin"), None);
+                eq(code(multi_op(&cl, &multi, &field, src)), "binary_redirect_refused".into(), &status.to_string())?;
+            }
+            let (fetch, calls) = scripted(move |_, def, _| if get_str(def, "method").as_deref() == Some("POST") {
+                answer(303, &[("location", "/done")], Some(b""))
+            } else {
+                json_ok()
+            });
+            let cl = via(fetch, Value::Noval);
+            let src = cl.binary().bytes(f.to_vec(), Some("f.bin"), None);
+            multi_op(&cl, &multi, &field, src).map_err(|e| e.msg)?;
+            let methods: Vec<String> = calls.borrow().iter().map(|(_, d)| get_str(d, "method").unwrap_or_default()).collect();
+            eq(methods, vec!["POST".to_string(), "GET".to_string()], "methods")
+        }));
+    }
+    out
+}
+
+fn multipart_field(s: &Slot) -> String {
+    strs(&getp(&getp(&s.point, "body"), "fields"))
+        .into_iter()
+        .find(|f| getp(f, "binary") == Value::Bool(true))
+        .and_then(|f| get_str(&f, "name"))
+        .unwrap_or_default()
+}
+
+fn select_args(s: &Slot) -> Value {
+    let args = params(&s.point);
+    if !s.slot.is_empty() {
+        setp(&args, "$action", Value::str(s.slot.clone()));
+    }
+    args
+}
+
+fn multi_op(cl: &Client, s: &Slot, field: &str, src: RUSTCRATE::BinarySource) -> Result<Value, ProjectNameError> {
+    let e = entity(cl, &s.entity).expect("the generated table names the entity");
+    (e.op)(&s.op, select_args(s), Value::Noval, OpWith::sources(vec![(field.to_string(), src)]))
+}
+
+fn run_block(label: &str, cases: Vec<(String, Box<dyn Fn() -> R>)>) {
+    assert!(!cases.is_empty(), "no binary slot was found");
+    let mut failed = 0;
+    for (name, run) in &cases {
+        match catch_unwind(AssertUnwindSafe(|| run())) {
+            Ok(Ok(())) => println!("binary: ok {}", name),
+            Ok(Err(why)) => {
+                failed += 1;
+                println!("binary: FAILED {}: {}", name, why);
+            }
+            Err(_) => {
+                failed += 1;
+                println!("binary: FAILED {}: panicked", name);
+            }
+        }
+    }
+    println!("binary: {} ran {} case(s), {} failed", label, cases.len(), failed);
+    assert_eq!(0, failed, "{} cases failed", label);
+}
+
+#[test]
+fn binary_hardening() {
+    let _cleanup = Cleanup;
+    let found = slots();
+    if no_slot(&found) {
+        return;
+    }
+    let media: Vec<(String, String)> = found
+        .read
+        .iter()
+        .map(|s| (url_of(&s.point), get_str(&getp(&s.point, "response"), "media").unwrap_or_default()))
+        .collect();
+    let net = listen(media);
+    run_block("hardening", hardening_cases(&found, &net));
+}
+
+
+// What the wire may do to a transfer: a server that closes early, a slow
+// reader, a suffix range, a redirect to a request that carries a file. None
+// of it may panic or resolve a call wrongly.
+const BIG: usize = 1048576;
+const CUT: usize = 200000;
+
+fn whole() -> Vec<u8> {
+    (0..BIG).map(|i| ((i * 13 + 5) & 255) as u8).collect()
+}
+
+// A listener per kind: one that declares the whole file and closes after
+// CUT bytes, and one that sends CUT bytes at once.
+fn raw_listener(media: String, early: bool) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a local listener");
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let body = whole();
+        for stream in listener.incoming().flatten() {
+            let (media, body) = (media.clone(), body.clone());
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(match stream.try_clone() {
+                    Ok(s) => s,
+                    Err(_) => return,
+                });
+                let mut out = stream;
+                if read_request(&mut reader).is_err() {
+                    return;
+                }
+                let length = if early { BIG } else { CUT };
+                let head = format!("HTTP/1.1 200 OK\r\ncontent-type: {}\r\ncontent-length: {}\r\netag: \"t1\"\r\nconnection: close\r\n\r\n", media, length);
+                let _ = out.write_all(head.as_bytes());
+                let _ = out.write_all(&body[..CUT]);
+                let _ = out.flush();
+                let _ = out.shutdown(std::net::Shutdown::Both);
+            });
+        }
+    });
+    base
+}
+
+fn transport_cases(found: &Found) -> Vec<(String, Box<dyn Fn() -> R>)> {
+    let mut out: Vec<(String, Box<dyn Fn() -> R>)> = Vec::new();
+    let mut add = |name: &str, run: Box<dyn Fn() -> R>| out.push((name.to_string(), run));
+    let file: Rc<Vec<u8>> = Rc::new([b"FILE-".to_vec(), vec![b'y'; 995]].concat());
+
+    if let Some(read) = found.read.first().cloned() {
+        let media = get_str(&getp(&read.point, "response"), "media").unwrap_or("application/octet-stream".into());
+        let early = raw_listener(media.clone(), true);
+        let flood = raw_listener(media.clone(), false);
+
+        if has("stream") {
+            let (rd, base) = (read.clone(), early.clone());
+            add("H23: a body closed early under a slow reader fails the call, never the process", Box::new(move || {
+                let h = handle(&client_at(&base, Value::Noval, Value::Noval), &rd);
+                let mut took = 0;
+                let mut slow = |chunk: &[u8]| -> std::io::Result<()> {
+                    took += chunk.len();
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                    Ok(())
+                };
+                let e = refused(h.pipe(Sink::Callback(&mut slow), Value::Noval, BinaryCtrl::default()))?;
+                eq(e.code.as_str(), "binary_truncated", &e.msg)?;
+                check(took < BIG, &format!("took {}", took))
+            }));
+        }
+
+        if has("fs") {
+            let (rd, base) = (read.clone(), early.clone());
+            add("H23: a body closed early fails a save and leaves nothing behind", Box::new(move || {
+                let dir = tmpdir();
+                let h = handle(&client_at(&base, Value::Noval, Value::Noval), &rd);
+                eq(code(h.save(&dir.join("early.bin").to_string_lossy(), Value::Noval, BinaryCtrl::default())), "binary_truncated".into(), "code")?;
+                eq(listing(&dir), Vec::<String>::new(), "listing")
+            }));
+        }
+
+        let (rd, m, f) = (read.clone(), media.clone(), file.clone());
+        add("H28: a suffix range is answered whole, or refused", Box::new(move || {
+            let last = o(vec![("range", o(vec![("last", n(100))]))]);
+            let (m1, f1) = (m.clone(), f.clone());
+            let (fetch, _) = scripted(move |_, _, _| answer(206, &[("content-type", &m1), ("content-range", "bytes 998-999/1000"), ("content-length", "2")], Some(&f1[..2])));
+            eq(code(handle(&via(fetch, Value::Noval), &rd).bytes(last.clone(), BinaryCtrl::default())), "binary_truncated".into(), "short")?;
+            let (m2, f2) = (m.clone(), f.clone());
+            let (fetch, _) = scripted(move |_, _, _| answer(206, &[("content-type", &m2), ("content-range", "bytes 0-69/70"), ("content-length", "70")], Some(&f2[..70])));
+            eq(handle(&via(fetch, Value::Noval), &rd).bytes(last, BinaryCtrl::default()).map_err(|e| e.msg)?, f[..70].to_vec(), "a shorter file whole")
+        }));
+
+        if has("stream") {
+            let (rd, base) = (read.clone(), flood.clone());
+            add("H30: the idle limit times the network, not a reader that waits", Box::new(move || {
+                let opts = || o(vec![("idle", n(200))]);
+                let wait = || std::thread::sleep(std::time::Duration::from_millis(300));
+                let mut reader = handle(&client_at(&base, opts(), Value::Noval), &rd).stream(Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
+                let (mut got, mut chunk) = (0, vec![0u8; 65536]);
+                loop {
+                    let k = reader.read(&mut chunk).map_err(|e| e.to_string())?;
+                    if 0 == k {
+                        break;
+                    }
+                    got += k;
+                    wait();
+                }
+                eq(got, CUT, "stream")?;
+                let mut piped = 0;
+                let mut slow = |c: &[u8]| -> std::io::Result<()> {
+                    piped += c.len();
+                    wait();
+                    Ok(())
+                };
+                handle(&client_at(&base, opts(), Value::Noval), &rd).pipe(Sink::Callback(&mut slow), Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
+                eq(piped, CUT, "pipe")?;
+                let mut unread = handle(&client_at(&base, opts(), Value::Noval), &rd).stream(Value::Noval, BinaryCtrl::default()).map_err(|e| e.msg)?;
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                let mut late = Vec::new();
+                unread.read_to_end(&mut late).map_err(|e| e.to_string())?;
+                eq(late.len(), CUT, "unread")
+            }));
+        }
+    }
+
+    // A request that carries a file follows a 307 or 308 by the upload rule,
+    // or fails; the redirect is never its answer.
+    let redirected = |send: Rc<dyn Fn(&Client, RUSTCRATE::BinarySource) -> Result<Value, ProjectNameError>>, ty: String, f: Rc<Vec<u8>>| -> R {
+        let size = |def: &Value| RUSTCRATE::utility::media::body_bytes(&getp(def, "body")).map_or(0, |b| b.len());
+        for status in [307u16, 308] {
+            let (fetch, calls) = scripted(move |url, _, _| if url.ends_with("/moved") {
+                json_ok()
+            } else {
+                answer(status, &[("location", "/moved")], Some(b""))
+            });
+            let cl = via(fetch, Value::Noval);
+            let src = if has("fs") {
+                let path = tmpdir().join("up.bin");
+                std::fs::write(&path, &f[..]).unwrap();
+                cl.binary().path(&path.to_string_lossy(), None, Some(&ty)).map_err(|e| e.msg)?
+            } else {
+                cl.binary().bytes(f.to_vec(), Some("up.bin"), Some(&ty))
+            };
+            send(&cl, src).map_err(|e| format!("{}: {}", status, e.msg))?;
+            let calls = calls.borrow();
+            eq(calls.len(), 2, &format!("{} requests", status))?;
+            eq(calls[1].0.as_str(), "http://api.test/moved", &status.to_string())?;
+            eq(size(&calls[1].1), size(&calls[0].1), &status.to_string())?;
+            check(f.len() <= size(&calls[1].1), &status.to_string())?;
+            for location in [Some("https://elsewhere.test/moved"), None] {
+                let (fetch, calls) = scripted(move |_, _, _| match location {
+                    Some(l) => answer(status, &[("location", l)], Some(b"")),
+                    None => answer(status, &[], Some(b"")),
+                });
+                let cl = via(fetch, Value::Noval);
+                let e = refused(send(&cl, cl.binary().bytes(f.to_vec(), Some("up.bin"), Some(&ty))))?;
+                eq(e.code.as_str(), "binary_redirect_refused", &format!("{} {:?}", status, location))?;
+                eq(calls.borrow().len(), 1, "requests")?;
+            }
+        }
+        Ok(())
+    };
+    let redirected = Rc::new(redirected);
+
+    if let Some(multi) = found.multipart.first().cloned() {
+        let (r, f) = (redirected.clone(), file.clone());
+        add("H34: a multipart create answered 307 or 308 follows by the upload rule, or fails", Box::new(move || {
+            let field = multipart_field(&multi);
+            let ty = strs(&getp(&getp(&multi.point, "body"), "fields")).into_iter()
+                .find(|x| getp(x, "binary") == Value::Bool(true))
+                .and_then(|x| get_str(&x, "media"))
+                .unwrap_or("application/octet-stream".into());
+            let m = multi.clone();
+            r(Rc::new(move |cl, src| multi_op(cl, &m, &field, src)), ty, f.clone())
+        }));
+    }
+
+    if let Some(write) = found.write.first().cloned() {
+        let (r, f) = (redirected.clone(), file.clone());
+        add("H34: a plain operation sending a file as $body follows a 307 or 308 by the upload rule, or fails", Box::new(move || {
+            let ty = get_str(&getp(&write.point, "body"), "media").unwrap_or("application/octet-stream".into());
+            let w = write.clone();
+            r(Rc::new(move |cl, src| {
+                let e = entity(cl, &w.entity).expect("the generated table names the entity");
+                (e.op)(&w.op, select_args(&w), Value::Noval, OpWith::sources(vec![("$body".to_string(), src)]))
+            }), ty, f.clone())
+        }));
+    }
+    out
+}
+
+#[test]
+fn binary_transport() {
+    let _cleanup = Cleanup;
+    let found = slots();
+    if no_slot(&found) {
+        return;
+    }
+    run_block("transport", transport_cases(&found));
 }

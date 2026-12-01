@@ -14170,7 +14170,7 @@ const RESUME_LINE = /binary: resume ran (\d+) case\(s\), (\d+) failed/
 
 // The targets whose binary suite holds the hardening rules H1 to H21: their
 // lane requires the hardening line. Another joins as its hardening lands.
-const HARDENED_TARGETS = ['js', 'ts']
+const HARDENED_TARGETS = ['go', 'js', 'php', 'py', 'rb', 'rust', 'ts', 'zig']
 
 const HARDENED_LINE = /binary: hardening ran (\d+) case\(s\), (\d+) failed/
 
@@ -14753,7 +14753,7 @@ const BINARY_LANES: BinaryLane[] = [
       const go = toolchain('go')
       return null == go ? null : {
         bin: go,
-        args: ['test', './test/feature/binary/', '-run', '^TestBinary(Store)?$', '-v', '-count=1'],
+        args: ['test', './test/feature/binary/', '-run', '^TestBinary(Store|Hardening|Transport)?$', '-v', '-count=1'],
       }
     },
     probe: (sdkroot, _script) => {

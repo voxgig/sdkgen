@@ -32,6 +32,15 @@ def make_fetch_def_util(ctx):
     if getattr(ctx, "transfer", None) is not None:
         fetchdef["transfer"] = ctx.transfer
 
+    # The core read, without the binary feature, asks for the bytes as stored.
+    transfer = getattr(ctx, "transfer", None)
+    if isinstance(transfer, dict) and "read" == transfer.get("direction") and \
+            not callable(transfer.get("receive")):
+        headers = {k: v for k, v in (fetchdef.get("headers") or {}).items()
+                   if "accept-encoding" != str(k).lower()}
+        headers["accept-encoding"] = "identity"
+        fetchdef["headers"] = headers
+
     if getattr(ctx.ctrl, "signal", None) is not None:
         fetchdef["signal"] = ctx.ctrl.signal
 

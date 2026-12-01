@@ -3,89 +3,125 @@
 from __future__ import annotations
 import base64
 import copy
+import inspect
 import re
 import time
+import unicodedata
 from urllib.parse import unquote
 
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
 from projectname_sdk.core.binary_source import is_bytes, is_source, is_stream, to_bytes
 from projectname_sdk.utility.media import RAW_BODY, header_value
+from projectname_sdk.utility.transfer import (
+    MAX_SAFE_INTEGER, answered_file, body_failure, content_coding, content_range, cut_utf8,
+    header_integer, length_failure, numeric_option, range_answered)
 
 
 PROGRESS_INTERVAL = 0.1
 
 DIGESTS = ("sha-512", "sha-256")
 
-_UNSAFE = re.compile(r'[\x00-\x1f\x7f:*?"<>|]')
-_TRAILING = re.compile(r"[. ]+$")
+# Controls (C0, C1), line and paragraph separators, format characters (the
+# bidirectional and zero-width ones among them), and the characters a file
+# system reserves.
 _RESERVED = re.compile(r"^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)", re.I)
+_TRAILING = re.compile(r"[. ]+$")
+
+
+def _unsafe(ch):
+    return ch in ':*?"<>|  ' or ord(ch) < 0x20 or 0x7f <= ord(ch) <= 0x9f or \
+        "Cf" == unicodedata.category(ch)
 
 
 # The name a server gives a file, made safe to join to a directory: its base
-# name, without control or reserved characters, never `.` or `..`.
+# name, without control or reserved characters, never a dotfile, `.` or `..`.
 def safe_name(name):
     if not isinstance(name, str):
         return None
     base = re.split(r"[\\/]", name)[-1]
-    base = _TRAILING.sub("", _UNSAFE.sub("", base))
-    if "" == base.replace(".", "").strip():
+    base = "".join(ch for ch in base if not _unsafe(ch))
+    base = _TRAILING.sub("", base.lstrip("."))
+    if "" == "".join(ch for ch in base if "." != ch and not ch.isspace()):
         return None
     if _RESERVED.match(base):
         base = "_" + base
-    while 255 < len(base.encode("utf-8")):
-        base = base[:-1]
-    return base
+    return cut_utf8(base, 255)
 
 
-_EXT_NAME = re.compile(r"filename\*\s*=\s*[^']*'[^']*'([^;]*)", re.I)
-_PLAIN_NAME = re.compile(r'filename\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;]*))', re.I)
+# The parameters after a Content-Disposition type, by lowercased name: each
+# value a token or a quoted string, so a quoted value never holds a
+# parameter. The first of a repeated name counts.
+def _disposition_params(header):
+    params = {}
+    at = header.find(";")
+    while 0 <= at:
+        eq = header.find("=", at + 1)
+        semi = header.find(";", at + 1)
+        if eq < 0:
+            break
+        if 0 <= semi < eq:
+            at = semi
+            continue
+        name = header[at + 1:eq].strip().lower()
+        i = eq + 1
+        while i < len(header) and header[i] in " \t":
+            i += 1
+        if i < len(header) and '"' == header[i]:
+            value = []
+            i += 1
+            while i < len(header) and '"' != header[i]:
+                if "\\" == header[i] and i + 1 < len(header):
+                    i += 1
+                value.append(header[i])
+                i += 1
+            value = "".join(value)
+            at = header.find(";", i)
+        else:
+            at = header.find(";", i)
+            value = header[i:None if at < 0 else at].strip()
+        params.setdefault(name, value)
+    return params
 
 
-# RFC 6266: an extended `filename*` wins over a plain `filename`.
+_EXT_VALUE = re.compile(r"utf-8'[^']*'(.*)", re.I | re.S)
+
+
+# RFC 6266: an extended `filename*` wins over a plain `filename`, unless it
+# does not decode (a bad escape, or bytes that are not UTF-8).
 def disposition_name(header):
-    ext = _EXT_NAME.search(header or "")
+    params = _disposition_params(header or "")
+    ext = _EXT_VALUE.fullmatch(params.get("filename*", ""))
     if ext is not None:
         try:
-            return safe_name(unquote(ext.group(1).strip(), errors="strict"))
+            if re.search(r"%(?![0-9A-Fa-f]{2})", ext.group(1)) is None:
+                return safe_name(unquote(ext.group(1), errors="strict"))
         except UnicodeDecodeError:
             pass
-    plain = _PLAIN_NAME.search(header or "")
-    if plain is None:
-        return None
-    if plain.group(1) is not None:
-        return safe_name(re.sub(r"\\(.)", r"\1", plain.group(1)))
-    return safe_name(plain.group(2).strip())
+    return safe_name(params.get("filename"))
 
 
-_DIGEST_ITEM = re.compile(r"^\s*([a-z0-9-]+)\s*=\s*:([A-Za-z0-9+/=]*):\s*$", re.I)
+_DIGEST_ITEM = re.compile(r"^\s*([a-z0-9-]+)\s*=\s*(.*?)\s*$", re.I)
+
+_DIGEST_VALUE = re.compile(
+    r":(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{4}):")
 
 
-# Digest fields: the strongest SHA-2 digest offered, if any.
+# Digest fields: the strongest SHA-2 digest offered, if any. An offered
+# SHA-2 value that is not `:<base64>:` fails closed: it is answered as
+# invalid, never as no digest. The last of a repeated key counts.
 def offered_digest(header):
     found = {}
     for item in (header or "").split(","):
         m = _DIGEST_ITEM.match(item)
         if m is not None:
             found[m.group(1).lower()] = m.group(2)
-    for algorithm in DIGESTS:
-        if algorithm in found:
-            return {"algorithm": algorithm, "value": found[algorithm]}
-    return None
-
-
-def _essence(mtype):
-    return str("" if mtype is None else mtype).split(";")[0].strip().lower()
-
-
-# A declared type, or a `type/*` or `*/*` pattern, that the answered one is.
-def _declared_type(point, answered):
-    res = (point or {}).get("response") or {}
-    declared = [res.get("media")] + [alt.get("media") for alt in (res.get("alternatives") or [])
-                                     if isinstance(alt, dict)]
-    declared = [m for m in (_essence(d) for d in declared) if "" != m]
-    return "" != answered and any(
-        media == answered or "*/*" == media or
-        (media.endswith("/*") and answered.startswith(media[:-1])) for media in declared)
+    offered = [alg for alg in DIGESTS if alg in found]
+    bad = next((alg for alg in offered if _DIGEST_VALUE.fullmatch(found[alg]) is None), None)
+    if bad is not None:
+        return {"algorithm": bad, "value": "", "invalid": True}
+    if not offered:
+        return None
+    return {"algorithm": offered[0], "value": found[offered[0]][1:-1]}
 
 
 def _range_header(rng):
@@ -95,7 +131,7 @@ def _range_header(rng):
 
 
 def _whole(n, least):
-    return isinstance(n, int) and not isinstance(n, bool) and least <= n
+    return isinstance(n, int) and not isinstance(n, bool) and least <= n <= MAX_SAFE_INTEGER
 
 
 def _valid_range(rng):
@@ -103,7 +139,8 @@ def _valid_range(rng):
         return False
     if rng.get("last") is not None:
         return _whole(rng["last"], 1) and rng.get("start") is None and rng.get("length") is None
-    return _whole(rng.get("start"), 0) and _whole(rng.get("length"), 1)
+    return _whole(rng.get("start"), 0) and _whole(rng.get("length"), 1) and \
+        rng["start"] <= MAX_SAFE_INTEGER - rng["length"] + 1
 
 
 # Every chunk of a response body, as bytes: from its reader where it has one.
@@ -136,6 +173,40 @@ def _cancel_body(response):
                 close()
             except Exception:
                 pass
+
+
+# An upload whose body went from memory counts its bytes as sent once the
+# answer arrives, before anything records the count.
+def _sent(transfer):
+    if 0 == transfer["attempt"]:
+        transfer["attempt"] = 1
+        transfer["count"] = transfer.get("total") or 0
+
+
+# A report to the caller never changes the transfer it reports on: what it
+# raises is dropped, and a coroutine it returns is closed, never awaited.
+def _report(progress, state):
+    try:
+        answer = progress(state)
+        if inspect.iscoroutine(answer):
+            answer.close()
+    except Exception:
+        pass
+
+
+# A stream() completes its operation before it is read, so a failure while
+# it is read takes the operation's prefix here, as any other call's does.
+def _reported(ctx, chunks):
+    op = getattr(getattr(ctx, "op", None), "name", None)
+    prefix = "ProjectNameSDK: " + (op if op and "_" != op else "unknown operation") + ": "
+    try:
+        yield from chunks
+    except Exception as err:
+        message = str(err)
+        if getattr(err, "code", None) and not message.startswith(prefix):
+            err.msg = prefix + message
+            err.args = (err.msg,)
+        raise
 
 
 def _signalled(ctrl):
@@ -235,6 +306,7 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
         transfer = getattr(ctx, "transfer", None)
         if not self._owns(transfer) or "write" != transfer["direction"]:
             return
+        _sent(transfer)
         result = ctx.result
         info = {"status": None if result is None else result.status, "size": transfer["count"]}
         etag = header_value(None if result is None else result.headers, "etag")
@@ -272,14 +344,23 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
         plugin = self._plugin(call, "fs", "save_into()")
         self._allowed(call)
         into = plugin.directory(call["entity"]._entctx, directory)
-        overwrite = True is (opts or {}).get("overwrite")
 
         def sink(ctx, transfer):
-            name = transfer["info"].get("name") or safe_name((opts or {}).get("name"))
+            given = transfer["info"].get("name")
+            name = given or safe_name((opts or {}).get("name"))
             if name is None:
                 raise ctx.make_error("binary_path_refused", "The server gave no usable file name, "
                                      "and save_into() was given none in its name option.")
-            file = plugin.target(ctx, plugin.inside(ctx, into, name), overwrite)
+            # overwrite is the caller's say over the caller's own name only.
+            overwrite = given is None and True is (opts or {}).get("overwrite")
+            try:
+                file = plugin.target(ctx, plugin.inside(ctx, into, name), overwrite)
+            except Exception as err:
+                if given is not None and "binary_exists" == getattr(err, "code", None):
+                    raise ctx.make_error("binary_exists", 'The server named the file "' + name +
+                                         '", and a file of that name exists: a name the server '
+                                         "gives never replaces a file.") from None
+                raise
             return plugin.sink(ctx, file, overwrite)
 
         self._read(call, opts, ctrl, sink, "sink")
@@ -298,9 +379,7 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
         getattr(call["entity"], call["op"])(dict(call["select"], **{RAW_BODY: source}),
                                             dict(ctrl or {}, transfer=transfer))
 
-        if 0 == transfer["attempt"]:
-            transfer["attempt"] = 1
-            transfer["count"] = transfer["total"] or 0
+        _sent(transfer)
         self._finish(call, transfer)
         return call["entity"]
 
@@ -346,7 +425,7 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
             now = time.monotonic()
             if callable(progress) and (final or PROGRESS_INTERVAL <= now - last[0]):
                 last[0] = now
-                progress({
+                _report(progress, {
                     "slot": transfer["slot"], "direction": transfer["direction"],
                     "count": transfer["count"], "total": transfer.get("total"),
                     "attempt": transfer["attempt"], "restarted": 1 < transfer["attempt"],
@@ -371,6 +450,8 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
         if opts.get("range") is not None:
             transfer["range"] = dict(opts["range"])
         transfer["acceptWhole"] = True is opts.get("acceptWhole")
+        if "defer" == mode:
+            transfer["streamed"] = True
         transfer["receive"] = lambda ctx, response: self._receive(ctx, response, transfer, sink,
                                                                   mode, ctrl)
 
@@ -381,8 +462,8 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
         return transfer
 
     def _finish(self, call, transfer):
-        transfer["tick"](True)
         self._record(call, transfer)
+        transfer["tick"](True)
 
     def _record(self, call, transfer):
         if transfer.get("info") is not None:
@@ -401,7 +482,7 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
 
         chunks = self._verified(ctx, response, transfer, expect, ctrl)
         if "defer" == mode or sink is None:
-            transfer["chunks"] = chunks
+            transfer["chunks"] = _reported(ctx, chunks)
             transfer["cancel"] = lambda: (chunks.close(), _cancel_body(response))
             return
 
@@ -429,20 +510,16 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
         transfer["status"] = status
         transfer["info"] = info
 
-        encoding = _essence(header_value(headers, "content-encoding"))
-        encoded = "" != encoding and "identity" != encoding
-        if encoded and self._options.get("identity") is not False:
-            raise ctx.make_error("binary_type_unexpected", "The server answered a file compressed "
-                                 "(content-encoding " + encoding + "), which a file transfer "
-                                 "never decodes.")
+        # Only a 200, or a 206 to a range, carries the file; any other answer
+        # is its status's error, before a sink exists.
+        if status not in (200, 206):
+            err = ctx.make_error("request_status", "request: " + str(status) + ": " +
+                                 str(getattr(response, "status_text", "") or ""))
+            err.status = status
+            raise err
 
-        mtype = _essence(header_value(headers, "content-type"))
-        if not _declared_type(ctx.point, mtype):
-            raise ctx.make_error("binary_type_unexpected", "The server answered " +
-                                 ("no media type" if "" == mtype else mtype) +
-                                 " where the operation declares " +
-                                 _essence(((ctx.point or {}).get("response") or {}).get("media")) + ".")
-        info["type"] = mtype
+        info["type"] = answered_file(ctx, headers, self._options.get("identity") is not False)
+        encoded = "" != content_coding(headers)
 
         etag = header_value(headers, "etag")
         if "" != etag:
@@ -451,37 +528,26 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
         if name is not None:
             info["name"] = name
 
-        clen = header_value(headers, "content-length").strip()
-        declared = int(clen) if re.fullmatch(r"\d+", clen) and not encoded else None
+        declared, unfit = (None, False) if encoded else header_integer(headers, "content-length")
+        if unfit:
+            raise ctx.make_error("binary_too_large", "response: body declares a length that does "
+                                 "not fit a safe integer")
         length = declared
         rng = transfer.get("range")
 
         if 206 == status:
-            m = re.fullmatch(r"bytes\s+(\d+)-(\d+)/(\d+|\*)",
-                             header_value(headers, "content-range").strip(), re.I)
-            first = None if m is None else int(m.group(1))
-            lastbyte = None if m is None else int(m.group(2))
-            total = None if m is None or "*" == m.group(3) else int(m.group(3))
-            asked = False
-            if m is not None and rng is not None:
-                if rng.get("last") is not None:
-                    asked = (lastbyte - first + 1 <= rng["last"]) if total is None else \
-                        (lastbyte == total - 1 and lastbyte - first + 1 == min(rng["last"], total))
-                else:
-                    end = rng["start"] + rng["length"] - 1
-                    asked = first == rng["start"] and first <= lastbyte and (
-                        lastbyte == end or (total is not None and lastbyte == total - 1 and lastbyte < end))
-            if not asked:
+            answered = content_range(header_value(headers, "content-range"))
+            if not range_answered(rng, answered):
                 raise ctx.make_error("binary_truncated",
                                      "The server answered part of a file where the whole was "
                                      "asked for." if rng is None else
                                      "The server answered a range other than the one asked for (" +
                                      _range_header(rng).replace("bytes=", "") + ").")
-            length = lastbyte - first + 1
-            info["range"] = {"start": first, "end": lastbyte}
-            if total is not None:
-                info["range"]["total"] = total
-                info["size"] = total
+            length = answered["last"] - answered["first"] + 1
+            info["range"] = {"start": answered["first"], "end": answered["last"]}
+            if answered["total"] is not None:
+                info["range"]["total"] = answered["total"]
+                info["size"] = answered["total"]
         elif rng is not None and not transfer["acceptWhole"]:
             raise ctx.make_error("binary_range_ignored", "The server answered the whole file where "
                                  "a range was asked for; pass acceptWhole: True to take it.")
@@ -491,19 +557,29 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
         transfer["total"] = length
 
         memory = "memory" == mode
-        limit = (ctx.options or {}).get("maxBuffer")
-        limit = limit if _whole(limit, 0) else 16777216
+        limit = numeric_option((ctx.options or {}).get("maxBuffer"), 16777216)
         if memory and length is not None and length > limit:
             raise ctx.make_error("binary_too_large", "response: body of " + str(length) +
                                  " bytes exceeds maxBuffer (" + str(limit) + " bytes)")
 
         offered = None if 206 == status else header_value(headers, "repr-digest")
-        digest = offered_digest(header_value(headers, "content-digest")) or \
+        named = offered_digest(header_value(headers, "content-digest")) or \
             (None if offered is None else offered_digest(offered))
+        # Both digest fields cover the coded bytes (RFC 9530), and a coded
+        # answer reaches the SDK decoded: neither can be compared.
+        digest = None if encoded else named
+        if digest is not None and digest.get("invalid"):
+            raise ctx.make_error("binary_digest_mismatch", "The server's " + digest["algorithm"] +
+                                 " digest is not a base64 value.")
         require = True is self._options.get("requireDigest")
         if digest is None and require:
-            raise ctx.make_error("binary_digest_required", "The server offered no SHA-256 or "
-                                 "SHA-512 digest, and this SDK requires one (option requireDigest).")
+            raise ctx.make_error("binary_digest_required", "The server answered a coded file, "
+                                 "whose digest cannot be verified, and this SDK requires one "
+                                 "(option requireDigest)." if encoded else
+                                 "The server offered no SHA-256 or SHA-512 digest, and this SDK "
+                                 "requires one (option requireDigest).")
+        if encoded and named is not None and not named.get("invalid"):
+            info["digest"] = {"algorithm": named["algorithm"], "verified": False, "reason": "coded"}
         if digest is not None:
             if self._plugins.get("digest") is None and require:
                 raise ctx.make_error("binary_feature_inactive", "A digest cannot be verified "
@@ -511,11 +587,10 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
                                      "does not have active.")
             info["digest"] = {"algorithm": digest["algorithm"], "verified": False}
 
-        max_bytes = self._options.get("maxBytes")
         return {
             "length": length,
             "cap": limit if memory else
-            (max_bytes if _whole(max_bytes, 0) else 1073741824) if length is None else None,
+            numeric_option(self._options.get("maxBytes"), 1073741824) if length is None else None,
             "capName": "maxBuffer" if memory else "maxBytes",
             "digest": None if self._plugins.get("digest") is None else digest,
         }
@@ -528,26 +603,40 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
         transfer["attempt"] += 1
         transfer["count"] = 0
 
-        for chunk in _body_chunks(response):
-            if _signalled(ctrl):
-                raise ctx.make_error("request_aborted", "request: aborted by the caller's signal")
-            transfer["count"] += len(chunk)
-            if expect["length"] is not None and expect["length"] < transfer["count"]:
-                raise ctx.make_error("binary_truncated", "The server sent more than the " +
-                                     str(expect["length"]) + " bytes it declared.")
-            if expect["cap"] is not None and expect["cap"] < transfer["count"]:
-                raise ctx.make_error("binary_too_large", "response: body is longer than " +
-                                     expect["capName"] + " (" + str(expect["cap"]) + " bytes)")
-            if hasher is not None:
-                hasher.update(chunk)
-            transfer["tick"]()
-            yield chunk
-            if _signalled(ctrl):
-                raise ctx.make_error("request_aborted", "request: aborted by the caller's signal")
+        body = _body_chunks(response)
+        try:
+            while True:
+                if _signalled(ctrl):
+                    raise ctx.make_error("request_aborted", "request: aborted by the caller's signal")
+                try:
+                    chunk = next(body)
+                except StopIteration:
+                    if _signalled(ctrl):
+                        raise ctx.make_error("request_aborted",
+                                             "request: aborted by the caller's signal") from None
+                    break
+                except Exception as err:
+                    if _signalled(ctrl):
+                        raise ctx.make_error("request_aborted",
+                                             "request: aborted by the caller's signal") from None
+                    raise body_failure(ctx, err, transfer["count"], expect["length"])
+                transfer["count"] += len(chunk)
+                more = length_failure(ctx, transfer["count"], expect["length"], False)
+                if more is not None:
+                    raise more
+                if expect["cap"] is not None and expect["cap"] < transfer["count"]:
+                    raise ctx.make_error("binary_too_large", "response: body is longer than " +
+                                         expect["capName"] + " (" + str(expect["cap"]) + " bytes)")
+                if hasher is not None:
+                    hasher.update(chunk)
+                transfer["tick"]()
+                yield chunk
+        finally:
+            body.close()
 
-        if expect["length"] is not None and transfer["count"] != expect["length"]:
-            raise ctx.make_error("binary_truncated", "The server sent " + str(transfer["count"]) +
-                                 " of the " + str(expect["length"]) + " bytes it declared.")
+        short = length_failure(ctx, transfer["count"], expect["length"], True)
+        if short is not None:
+            raise short
 
         if hasher is not None:
             if base64.b64encode(hasher.digest()).decode("ascii") != expect["digest"]["value"]:

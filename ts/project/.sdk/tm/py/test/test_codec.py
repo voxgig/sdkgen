@@ -890,3 +890,105 @@ def test_binary_limits():
         quit.set()
         server.shutdown()
         server.server_close()
+
+
+# Without the binary feature, a slot's bytes() holds the same type, identity
+# and length rules as the feature, through the same functions.
+def _core_read():
+    acc = _accessors(PROBE)
+    for ename in sorted(CONFIG.get("entity") or {}):
+        if acc.get(ename) is None:
+            continue
+        for point in ((CONFIG["entity"][ename].get("op") or {}).get("load") or {}).get("points") or []:
+            res = point.get("response") or {}
+            if "raw" == res.get("kind") and res.get("binary") is True:
+                return acc[ename], point
+    return None, None
+
+
+def test_core_read():
+    accessor, point = _core_read()
+    if point is None:
+        pytest.skip("this SDK has no binary read")
+    file = b"CORE-" + b"c" * 95
+    media = point["response"]["media"]
+
+    def core(status, headers, body):
+        sent = []
+
+        def fetch(_url, fetchdef):
+            sent.append(fetchdef.get("headers") or {})
+            return {"status": status, "statusText": "OK", "headers": headers, "stream": body}, None
+        client = ProjectNameSDK({"base": "http://api.test", "system": {"fetch": fetch}})
+        ent = getattr(client, accessor)()
+        ent.data_set(_params(point))
+        ent.match_set(_params(point))
+        return sent, _binary(ent, _action(point) or "")
+
+    def refusal(run):
+        try:
+            run()
+        except Exception as err:
+            return err
+        raise AssertionError("expected a refusal")
+
+    typed = {"content-type": media, "content-length": str(len(file))}
+
+    sent, handle = core(200, dict(typed, **{"content-encoding": "identity, IDENTITY"}), io.BytesIO(file))
+    assert file == handle.bytes()
+    assert ["identity"] == [v for k, v in sent[0].items() if "accept-encoding" == k.lower()], sent
+
+    err = refusal(core(200, dict(typed, **{"content-encoding": "gzip"}), io.BytesIO(file))[1].bytes)
+    assert "binary_type_unexpected" == err.code and "content-encoding gzip" in str(err), str(err)
+
+    err = refusal(core(200, {"content-type": "text/html"}, io.BytesIO(b"<b>x"))[1].bytes)
+    assert "binary_type_unexpected" == err.code, str(err)
+
+    err = refusal(core(200, dict(typed, **{"content-length": "200"}), io.BytesIO(file))[1].bytes)
+    assert "binary_truncated" == err.code and "100 of the 200 bytes" in str(err), str(err)
+
+    class Broken:
+        def __init__(self):
+            self.given = False
+
+        def read(self, _size=-1):
+            if not self.given:
+                self.given = True
+                return file[:40]
+            raise ConnectionResetError("socket hang up")
+
+    err = refusal(core(200, typed, Broken())[1].bytes)
+    assert "binary_truncated" == err.code and "socket hang up" not in str(err), str(err)
+
+
+# The numbers a transfer reads, by the one function each.
+def test_transfer_numbers():
+    from projectname_sdk.utility.transfer import (
+        content_range, header_integer, numeric_option, range_answered)
+    for header in ("bytes 5-2/*", "bytes 0-9/5", "bytes 0-9/9", "bytes +0-9/10", "bytes 0x0-9/10",
+                   "bytes 0-9/99999999999999999999", "bytes 0-9/9007199254740993", "bytes 0-9",
+                   "Bytes 0-9/10", "bytes  0-9/10", "bytes \u0661-9/10"):
+        assert content_range(header) is None, header
+    assert {"first": 0, "last": 9, "total": 10} == content_range("bytes 0-9/10")
+    assert {"first": 3, "last": 4, "total": None} == content_range("bytes 3-4/*")
+    for asked, header, taken in (
+            ({"start": 0, "length": 10}, "bytes 0-9/*", True),
+            ({"start": 5, "length": 10}, "bytes 5-7/8", True),
+            ({"start": 5, "length": 10}, "bytes 5-7/*", False),
+            ({"last": 4}, "bytes 6-9/10", True),
+            ({"last": 10}, "bytes 0-9/*", False),
+            ({"last": 3}, "bytes 6-9/10", False),
+            ({"last": 100}, "bytes 900-999/1000", True),
+            ({"last": 100}, "bytes 998-999/1000", False),
+            ({"last": 100}, "bytes 0-69/70", True)):
+        assert taken == range_answered(asked, content_range(header)), (asked, header)
+    assert not range_answered(None, content_range("bytes 0-9/10"))
+    for bad in (-1, float("nan"), float("inf"), 1.5, "10", None, True, 2 ** 53, float(2 ** 53)):
+        assert 7 == numeric_option(bad, 7), bad
+    assert 0 == numeric_option(0, 7) and 7 == numeric_option(0, 7, 1) and 3 == numeric_option(3.0, 7, 1)
+    for value, expect in (("10", (10, False)), (" 10 ", (10, False)), ("0x10", (None, False)),
+                          ("-1", (None, False)), ("1e3", (None, False)), ("", (None, False)),
+                          ("\u0661\u0660", (None, False)),
+                          ("9007199254740991", (9007199254740991, False)),
+                          ("9007199254740992", (None, True)), ("99999999999999999999", (None, True))):
+        assert expect == header_integer({"content-length": value}, "content-length"), value

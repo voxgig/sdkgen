@@ -23,6 +23,8 @@ pub trait SourceContent {
         false
     }
     fn open(&self, ctx: &Context) -> Result<Box<dyn Read>, ProjectNameError>;
+    // Lets go of what the source holds once its request has ended, read or not.
+    fn release(&self) {}
 }
 
 // File content a caller hands the SDK, held as given. A string is content,
@@ -246,6 +248,16 @@ impl BodyPlan {
         self.parts.iter().any(|p| matches!(p, PlanPart::Source(s) if s.spent()))
     }
 
+    // Each source lets go of what it holds: a caller's reader never read is
+    // dropped, not kept until the caller drops the source.
+    pub fn release(&self) {
+        for part in &self.parts {
+            if let PlanPart::Source(BinarySource { content: Some(c), .. }) = part {
+                c.release();
+            }
+        }
+    }
+
     // One attempt's body, at constant memory.
     pub fn open(self: &Rc<Self>, ctx: &Rc<Context>) -> PlanReader {
         let transfer = ctx.transfer();
@@ -296,9 +308,7 @@ impl Read for PlanReader {
                 let n = match cur.read(buf) {
                     Ok(n) => n,
                     Err(e) => {
-                        let err = sdk_error(&e).unwrap_or_else(|| {
-                            ProjectNameError::new("binary_source_refused", &format!("A source could not be read: {}", e))
-                        });
+                        let err = sdk_error(&e).unwrap_or_else(|| stream_failed(&e));
                         return Err(self.fail(err));
                     }
                 };
@@ -324,6 +334,47 @@ impl Read for PlanReader {
             });
         }
     }
+}
+
+// An io failure named by its errno, else its kind: never its text, which
+// can carry a path.
+pub fn io_name(e: &std::io::Error) -> String {
+    use std::io::ErrorKind as K;
+    let known = match e.kind() {
+        K::NotFound => "ENOENT",
+        K::PermissionDenied => "EACCES",
+        K::AlreadyExists => "EEXIST",
+        K::NotADirectory => "ENOTDIR",
+        K::IsADirectory => "EISDIR",
+        K::InvalidFilename => "ENAMETOOLONG",
+        K::StorageFull => "ENOSPC",
+        K::ReadOnlyFilesystem => "EROFS",
+        K::CrossesDevices => "EXDEV",
+        K::ResourceBusy => "EBUSY",
+        _ => "",
+    };
+    if known.is_empty() {
+        format!("{:?}", e.kind())
+    } else {
+        known.to_string()
+    }
+}
+
+// A caller's own source that failed mid-send, its message not repeated.
+pub fn stream_failed(e: &std::io::Error) -> ProjectNameError {
+    ProjectNameError::new(
+        "binary_source_refused",
+        &format!("The stream source failed while it was sent ({}).", io_name(e)),
+    )
+}
+
+// At most `max` bytes of UTF-8, never cut inside a character.
+pub fn cut_utf8(text: &str, max: usize) -> String {
+    let mut end = text.len().min(max);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_string()
 }
 
 pub fn aborted() -> ProjectNameError {
@@ -426,16 +477,12 @@ pub type Encoder =
     fn(&Rc<Context>, &Value, &[(String, Lifted)]) -> Result<Encoded, ProjectNameError>;
 
 pub fn max_buffer(ctx: &Context) -> usize {
-    let declared = getp(&ctx.options.borrow(), "maxBuffer");
-    let spec = getp(&crate::core::schema::optspec(), "maxBuffer");
-    for val in [declared, spec] {
-        if let Value::Num(n) = val {
-            if n.is_finite() && 0.0 <= n {
-                return n as usize;
-            }
-        }
-    }
-    DEFAULT_MAX_BUFFER
+    let spec = crate::utility::transfer::numeric_option(
+        &getp(&crate::core::schema::optspec(), "maxBuffer"),
+        DEFAULT_MAX_BUFFER as u64,
+        0,
+    );
+    crate::utility::transfer::numeric_option(&getp(&ctx.options.borrow(), "maxBuffer"), spec, 0) as usize
 }
 
 // The data keys whose values are file content: a multipart or form body's

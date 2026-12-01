@@ -76,7 +76,7 @@ pub const AuditFeature = struct {
         if (h.op_action(ctx)) |action| h.setp(record, "action", h.vstr(action));
         if (transfer.transferMoved(ctx)) |moved| {
             h.setp(record, "slot", h.vstr(moved.slot));
-            h.setp(record, "bytes", h.vnum(@intCast(moved.bytes)));
+            if (moved.bytes) |n| h.setp(record, "bytes", h.vnum(@intCast(n))) else h.setp(record, "streamed", h.vbool(true));
         }
 
         const out = ctx.util().clean(ctx, record);

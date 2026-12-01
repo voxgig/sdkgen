@@ -33,6 +33,11 @@ impl SourceContent for StreamContent {
         self.spent.get()
     }
 
+    fn release(&self) {
+        self.reader.borrow_mut().take();
+        self.spent.set(true);
+    }
+
     fn open(&self, _ctx: &Context) -> Result<Box<dyn Read>, ProjectNameError> {
         let reader = self.reader.borrow_mut().take();
         self.spent.set(true);

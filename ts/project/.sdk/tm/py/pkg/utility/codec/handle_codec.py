@@ -70,6 +70,7 @@ class BinaryHandle:
 
     # What the server said of the last completed transfer of this slot.
     def info(self):
+        self._known()
         feature = self._feature()
         return None if feature is None else feature.info(self._entity, self._slot)
 
@@ -89,12 +90,16 @@ class BinaryHandle:
             "direction": way,
         }
 
+    # An unknown slot is refused, never answered empty.
+    def _known(self):
+        if self._def is None:
+            raise self._error("binary_slot_unknown", 'Entity "' + self._entity.get_name() +
+                              '" has no binary slot "' + self._slot + '".')
+
     def _direction(self, way):
+        self._known()
         slot = self._def
         name = self._entity.get_name()
-        if slot is None:
-            raise self._error("binary_slot_unknown", 'Entity "' + name +
-                              '" has no binary slot "' + self._slot + '".')
         if slot.get(way) is None:
             raise self._error("binary_slot_direction", 'The binary slot "' + self._slot +
                               '" of entity "' + name + '" cannot be ' +

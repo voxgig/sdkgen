@@ -514,6 +514,14 @@ fn span(start: i64, length: i64) Value {
 
 var tmp_count: usize = 0;
 
+var made: std.ArrayList([]const u8) = .empty;
+
+// Each test removes the directories it made, on success and on failure.
+fn cleanup() void {
+    for (made.items) |dir| Dir.cwd().deleteTree(h.IO(), dir) catch {};
+    made.clearRetainingCapacity();
+}
+
 fn tmpdir() []const u8 {
     tmp_count += 1;
     var bytes: [6]u8 = undefined;
@@ -521,6 +529,7 @@ fn tmpdir() []const u8 {
     const hex = std.fmt.bytesToHex(bytes, .lower);
     const dir = fmt(".zig-cache/tmp/binary-test-{s}-{d}", .{ &hex, tmp_count });
     Dir.cwd().createDirPath(h.IO(), dir) catch @panic("a scratch directory");
+    made.append(A(), dir) catch {};
     return dir;
 }
 
@@ -738,7 +747,7 @@ fn writeCases(out: *std.ArrayList(Case), s: Slot) void {
     if (has("stream")) {
         add(out, s, .put_stream, "put() streams a source once, and refuses it spent");
         add(out, s, .marked_stream, "a streamed upload is marked a transfer, with no reopen");
-        add(out, s, .broken_source, "a source that fails mid-send under its transfer limits reports its own error");
+        add(out, s, .broken_source, "a source that fails mid-send under its transfer limits is refused, its error not repeated");
         add(out, s, .past_max_buffer, "a stream source past maxBuffer still moves, unbuffered");
         add(out, s, .limit_upload, "an upload the server stops reading fails idle");
     } else {
@@ -1142,7 +1151,8 @@ fn run(c: Case) !void {
             const e = try ent(cl, s);
             const src = try okOf(cl.Binary().stream(.{ .ptr = @ptrCast(b), .readFn = Broken.read }, null, null, null));
             const x = try errOf(e.xput.?(e.ptr, s.slot, src, none, .{}));
-            try check(std.mem.indexOf(u8, x.msg, "the source broke mid-send") != null, x.msg);
+            try eqStr(x.code, "binary_source_refused", "code");
+            try check(std.mem.indexOf(u8, x.msg, "the source broke mid-send") == null, x.msg);
         },
         .past_max_buffer => {
             const cl = client(none, h.jo(&.{.{ "maxBuffer", h.vnum(1024) }}));
@@ -1255,6 +1265,7 @@ fn noSlot() error{SkipZigTest} {
 }
 
 test "binary: slots move through the feature" {
+    defer cleanup();
     var found = slots();
     var all: std.ArrayList(Case) = .empty;
     for (found.read.items) |s| {
@@ -1300,8 +1311,34 @@ test "binary: a server file name and a digest field" {
     const d = bf.offered_digest("md5=:AAA=:, sha-256=:BBB=:").?;
     try std.testing.expectEqualStrings("sha-256", d.algorithm);
     try std.testing.expectEqualStrings("BBB=", d.value);
-    try std.testing.expectEqualStrings("sha-512", bf.offered_digest("sha-256=:A=:,sha-512=:B=:").?.algorithm);
+    try std.testing.expectEqualStrings("sha-512", bf.offered_digest("sha-256=:AAAA:,sha-512=:BBBB:").?.algorithm);
     try std.testing.expect(bf.offered_digest("md5=:AAA=:") == null);
+    try std.testing.expect(bf.offered_digest("sha-256=:not base64!:").?.invalid);
+    try std.testing.expectEqualStrings("BBBB", bf.offered_digest("sha-256=:AAAA:, sha-256=:BBBB:").?.value);
+}
+
+test "binary: the range rules" {
+    const tr = sdk.transfer;
+    for ([_][]const u8{ "bytes 5-2/*", "bytes 0-9/5", "bytes 0-9/9", "bytes +0-9/10", "bytes 0x0-9/10",
+        "bytes 0-9/99999999999999999999", "bytes 0-9", "Bytes 0-9/10", "bytes  0-9/10", "bytes 0-0/0" }) |refused| {
+        try std.testing.expect(tr.contentRange(refused) == null);
+    }
+    try std.testing.expectEqual(@as(?u64, 10), tr.contentRange("bytes 0-9/10").?.total);
+    const R = struct { asked: ?control.ByteRange, header: []const u8, want: bool };
+    for ([_]R{
+        .{ .asked = .{ .span = .{ .start = 0, .length = 10 } }, .header = "bytes 0-9/*", .want = true },
+        .{ .asked = .{ .span = .{ .start = 5, .length = 10 } }, .header = "bytes 5-7/8", .want = true },
+        .{ .asked = .{ .span = .{ .start = 5, .length = 10 } }, .header = "bytes 5-7/*", .want = false },
+        .{ .asked = .{ .last = 4 }, .header = "bytes 6-9/10", .want = true },
+        .{ .asked = .{ .last = 10 }, .header = "bytes 0-9/*", .want = false },
+        .{ .asked = .{ .last = 3 }, .header = "bytes 6-9/10", .want = false },
+        .{ .asked = .{ .last = 100 }, .header = "bytes 900-999/1000", .want = true },
+        .{ .asked = .{ .last = 100 }, .header = "bytes 998-999/1000", .want = false },
+        .{ .asked = .{ .last = 100 }, .header = "bytes 0-69/70", .want = true },
+        .{ .asked = null, .header = "bytes 0-9/10", .want = false },
+    }) |r| {
+        try std.testing.expectEqual(r.want, tr.rangeAnswered(r.asked, tr.contentRange(r.header)));
+    }
 }
 
 
@@ -1428,6 +1465,7 @@ fn runStore(c: StoreCase) !void {
 }
 
 test "binary: slots move through the store" {
+    defer cleanup();
     const found = slots();
     if (0 == found.read.items.len and 0 == found.write.items.len and 0 == found.multipart.items.len) return noSlot();
     var all: std.ArrayList(StoreCase) = .empty;
@@ -1482,4 +1520,1057 @@ test "binary: an entity keeps its own transfer info" {
         try std.testing.expect(other.xinfo.?(other.ptr, s.slot) == null);
     }
     try std.testing.expectEqual(@as(?u64, STORE), (first.xinfo.?(first.ptr, s.slot) orelse return error.NoInfo).size);
+}
+
+
+// What the reviews found, a case per rule. This target ships no transport:
+// every case answers from a scripted system.fetch, and where a case names
+// the wire (a body cut short, a slow reader) the script does what that wire
+// would do to the fetch's answer.
+const Script = struct {
+    reply: *const fn (self: *Script, url: []const u8, def: Value) Value,
+    urls: std.ArrayList([]const u8) = .empty,
+    defs: std.ArrayList(Value) = .empty,
+    status: i64 = 200,
+    headers: []const [2][]const u8 = &.{},
+    body: []const u8 = "",
+    // A body the script hands over as a stream, with its pulls and its cancel.
+    counted: ?*Counted = null,
+
+    fn call(p: *anyopaque, _: std.mem.Allocator, arg: Value) anyerror!Value {
+        const self: *Script = @ptrCast(@alignCast(p));
+        const first = h.get_elem(arg, h.vnum(0), h.vnull());
+        const url = if (first == .string) first.string else "";
+        const def = h.get_elem(arg, h.vnum(1), h.vnull());
+        self.urls.append(A(), url) catch {};
+        self.defs.append(A(), def) catch {};
+        return self.reply(self, url, def);
+    }
+
+    fn fetch(self: *Script) Value {
+        return h.callable(@ptrCast(self), call);
+    }
+
+    fn calls(self: *Script) usize {
+        return self.urls.items.len;
+    }
+};
+
+fn fixed(self: *Script, _: []const u8, _: Value) Value {
+    const out = answer(self.status, "x", hdrs(self.headers));
+    if (self.counted) |c| return c.attach(out);
+    if (204 != self.status and 304 != self.status) h.setp(out, "body", h.vstr(self.body));
+    return out;
+}
+
+fn script(status: i64, headers: []const [2][]const u8, body: []const u8) *Script {
+    const s = A().create(Script) catch unreachable;
+    s.* = .{ .reply = fixed, .status = status, .headers = headers, .body = body };
+    return s;
+}
+
+fn scriptWith(reply: *const fn (self: *Script, url: []const u8, def: Value) Value) *Script {
+    const s = A().create(Script) catch unreachable;
+    s.* = .{ .reply = reply };
+    return s;
+}
+
+// A body that counts what its reader pulled, and whether it was let go.
+const Counted = struct {
+    chunks: usize,
+    size: usize,
+    pulls: usize = 0,
+    cancelled: bool = false,
+    fail_after: ?usize = null,
+
+    fn next(p: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
+        const self: *Counted = @ptrCast(@alignCast(p));
+        self.pulls += 1;
+        if (self.fail_after) |f| {
+            if (f < self.pulls) return h.vnull();
+        }
+        if (self.chunks < self.pulls) return h.vstr("");
+        const buf = A().alloc(u8, self.size) catch unreachable;
+        @memset(buf, @truncate(self.pulls));
+        return h.vstr(buf);
+    }
+
+    fn cancel(p: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
+        const self: *Counted = @ptrCast(@alignCast(p));
+        self.cancelled = true;
+        return h.vnull();
+    }
+
+    fn attach(self: *Counted, out: Value) Value {
+        h.setp(out, "stream", h.callable(@ptrCast(self), next));
+        h.setp(out, "cancel", h.callable(@ptrCast(self), cancel));
+        return out;
+    }
+};
+
+fn countedBody(n: usize, size: usize) *Counted {
+    const c = A().create(Counted) catch unreachable;
+    c.* = .{ .chunks = n, .size = size };
+    return c;
+}
+
+fn via(fetch: Value, opts: Value, sdkopts: Value) *sdk.SDK {
+    const binary = h.jo(&.{.{ "active", h.vbool(true) }});
+    merge(binary, opts);
+    const all = h.jo(&.{
+        .{ "base", h.vstr(BASE) },
+        .{ "system", h.jo(&.{.{ "fetch", fetch }}) },
+        .{ "feature", h.jo(&.{.{ "binary", binary }}) },
+    });
+    merge(all, sdkopts);
+    return switch (sdk.SDK.new(all)) {
+        .ok => |c| c,
+        .err => |e| std.debug.panic("{s}", .{e.msg}),
+    };
+}
+
+var hr: ?Slot = null;
+var hw: ?Slot = null;
+var hm: ?Slot = null;
+var hmedia: []const u8 = "application/octet-stream";
+const HFILE = "FILE-" ++ "x" ** 995;
+
+fn withType(extra: []const [2][]const u8) []const [2][]const u8 {
+    var out: std.ArrayList([2][]const u8) = .empty;
+    out.append(A(), .{ "content-type", hmedia }) catch {};
+    out.appendSlice(A(), extra) catch {};
+    return out.items;
+}
+
+fn readEnt(fetch: Value, opts: Value) !ents.CodecEntity {
+    return ent(via(fetch, opts, h.vnull()), hr.?);
+}
+
+fn bytesOf(e: ents.CodecEntity, opts: Value, ctrl: Ctrl) ents.Bytes {
+    return e.xbytes.?(e.ptr, hr.?.slot, opts, ctrl);
+}
+
+fn rangeLast(n: i64) Value {
+    return h.jo(&.{.{ "range", h.jo(&.{.{ "last", h.vnum(n) }}) }});
+}
+
+fn hH1() !void {
+    for ([_]i64{ 204, 300 }) |status| {
+        const s = script(status, withType(&.{}), "CHOICES");
+        const x = try errOf(bytesOf(try readEnt(s.fetch(), h.vnull()), h.vnull(), .{}));
+        try eqStr(x.code, "request_status", "code");
+        try eqNum(x.status, status, "status");
+    }
+    const Loop = struct {
+        fn reply(_: *Script, url: []const u8, _: Value) Value {
+            const out = answer(302, "Found", hdrs(withType(&.{.{ "location", url }})));
+            h.setp(out, "body", h.vstr("NOT-THE-FILE"));
+            return out;
+        }
+    };
+    const loop = scriptWith(Loop.reply);
+    const x = try errOf(bytesOf(try readEnt(loop.fetch(), h.vnull()), h.vnull(), .{}));
+    try eqStr(x.code, "request_status", "past the hop limit");
+    try eqNum(x.status, 302, "status");
+    try eqNum(loop.calls(), 6, "requests");
+}
+
+fn hH2() !void {
+    const Row = struct { range: Value, header: []const u8 };
+    const rows = [_]Row{
+        .{ .range = rangeLast(10), .header = "bytes 0-9/*" },
+        .{ .range = span(0, 10), .header = "bytes 0-9/5" },
+        .{ .range = span(5, 3), .header = "bytes 7-5/*" },
+        .{ .range = span(0, 10), .header = "bytes 0-9/99999999999999999999" },
+        .{ .range = span(0, 10), .header = "bytes +0-9/10" },
+        .{ .range = span(0, 10), .header = "bytes 0x0-9/10" },
+        .{ .range = rangeLast(4), .header = "bytes 10-5/*" },
+        .{ .range = rangeLast(4), .header = "bytes 0-18446744073709551615/5" },
+        .{ .range = span(0, 5), .header = "bytes 0-18446744073709551615/18446744073709551615" },
+        .{ .range = rangeLast(4), .header = "bytes 0-0/0" },
+    };
+    for (rows) |row| {
+        const s = script(206, withType(&.{ .{ "content-range", row.header }, .{ "content-length", "10" } }), HFILE[0..10]);
+        try expectCode(bytesOf(try readEnt(s.fetch(), h.vnull()), row.range, .{}), "binary_truncated", row.header);
+    }
+    const s = script(206, withType(&.{ .{ "content-range", "bytes 0-9/1000" }, .{ "content-length", "10" } }), HFILE[0..10]);
+    try check(eql(try okOf(bytesOf(try readEnt(s.fetch(), h.vnull()), span(0, 10), .{})), HFILE[0..10]), "a range within the file");
+}
+
+fn hH3() !void {
+    const hex = script(200, withType(&.{.{ "content-length", "0x10" }}), HFILE);
+    try eqNum((try okOf(bytesOf(try readEnt(hex.fetch(), h.vnull()), h.vnull(), .{}))).len, HFILE.len, "hex");
+    const big = script(200, withType(&.{.{ "content-length", "99999999999999999999" }}), HFILE);
+    try expectCode(bytesOf(try readEnt(big.fetch(), h.vnull()), h.vnull(), .{}), "binary_too_large", "too large");
+}
+
+fn hH4() !void {
+    const s = script(200, withType(&.{.{ "content-length", "10" }}), "");
+    const c = countedBody(1, 5);
+    c.fail_after = 1;
+    s.counted = c;
+    const x = try errOf(bytesOf(try readEnt(s.fetch(), h.vnull()), h.vnull(), .{}));
+    try eqStr(x.code, "binary_truncated", "code");
+    try check(c.cancelled, "the broken body was not let go");
+}
+
+fn hH5() !void {
+    // A NaN or an infinity cannot reach the options: validation refuses it.
+    for ([_]f64{ -1, 1.5, 1e20 }) |bad| {
+        const s = script(200, withType(&.{}), HFILE);
+        const opts = h.jo(&.{ .{ "maxBytes", .{ .float = bad } }, .{ "idle", .{ .float = bad } }, .{ "connect", .{ .float = bad } } });
+        const e = try readEnt(s.fetch(), opts);
+        if (has("stream")) {
+            const rs = try okOf(e.xstream.?(e.ptr, hr.?.slot, h.vnull(), .{}));
+            var n: usize = 0;
+            var buf: [4096]u8 = undefined;
+            while (true) {
+                switch (rs.read(&buf)) {
+                    .err => |x| return fail("maxBytes {d}: {s}", .{ bad, x.msg }),
+                    .n => |k| {
+                        if (0 == k) break;
+                        n += k;
+                    },
+                }
+            }
+            try eqNum(n, HFILE.len, "maxBytes");
+        } else {
+            try eqNum((try okOf(bytesOf(e, h.vnull(), .{}))).len, HFILE.len, "bytes");
+        }
+        const t = script(200, withType(&.{}), HFILE);
+        const cl = via(t.fetch(), h.vnull(), h.jo(&.{.{ "maxBuffer", .{ .float = bad } }}));
+        const ce = try ent(cl, hr.?);
+        try eqNum((try okOf(bytesOf(ce, h.vnull(), .{}))).len, HFILE.len, "maxBuffer");
+    }
+    const s = script(200, withType(&.{}), HFILE);
+    try expectCode(bytesOf(try readEnt(s.fetch(), h.vnull()), span(9007199254740991, 2), .{}), "binary_range_invalid", "past 2^53");
+    try eqNum(s.calls(), 0, "requests");
+}
+
+fn hH6() !void {
+    const bad = script(200, withType(&.{.{ "repr-digest", "sha-256=:not base64!:" }}), HFILE);
+    try expectCode(bytesOf(try readEnt(bad.fetch(), h.vnull()), h.vnull(), .{}), "binary_digest_mismatch", "invalid");
+    const twice = fmt("{s}, {s}", .{ sha("sha-256", "x"), sha("sha-256", HFILE) });
+    const s = script(200, withType(&.{.{ "repr-digest", twice }}), HFILE);
+    const e = try readEnt(s.fetch(), h.vnull());
+    try check(eql(try okOf(bytesOf(e, h.vnull(), .{})), HFILE), "bytes");
+    const d = (e.xinfo.?(e.ptr, hr.?.slot) orelse return fail("no info", .{})).digest orelse return fail("no digest", .{});
+    try eqNum(d.verified, has("digest"), "verified");
+}
+
+fn hH7() !void {
+    const s = script(500, &.{.{ "content-type", "application/json" }}, "");
+    const c = countedBody(1024, 1024);
+    s.counted = c;
+    const x = try errOf(bytesOf(try readEnt(s.fetch(), h.vnull()), h.vnull(), .{}));
+    try eqNum(x.status, 500, "status");
+    try check(c.pulls <= 64 + 1, fmt("pulled {d} chunks of the error body", .{c.pulls}));
+    try check(c.cancelled, "the rest of the body was kept");
+}
+
+fn hH13() !void {
+    const canary = "H13-CANARY-" ++ "z" ** 40;
+    const s = script(200, withType(&.{}), canary);
+    const explain = h.omap();
+    _ = try okOf(bytesOf(try readEnt(s.fetch(), h.vnull()), h.vnull(), .{ .ctrl = h.jo(&.{.{ "explain", explain }}) }));
+    const fd = h.getp(explain, "fetchdef");
+    try check(fd != .null, "no explain record");
+    try check(h.getp(fd, "transfer") == .null and h.getp(fd, "reopen") == .null, "the transfer is shown");
+    try check(std.mem.indexOf(u8, h.jsonify_compact(explain), canary) == null, "the content reached the record");
+}
+
+fn hH16() !void {
+    const s = script(200, &.{.{ "content-type", "text/html" }}, "");
+    const c = countedBody(10, 100);
+    s.counted = c;
+    try expectCode(bytesOf(try readEnt(s.fetch(), h.vnull()), h.vnull(), .{}), "binary_type_unexpected", "refused");
+    try check(c.cancelled, "the refused body was kept");
+    if (has("stream")) {
+        const t = script(200, withType(&.{}), "");
+        const d = countedBody(10, 100);
+        t.counted = d;
+        const e = try readEnt(t.fetch(), h.vnull());
+        const rs = try okOf(e.xstream.?(e.ptr, hr.?.slot, h.vnull(), .{}));
+        var buf: [100]u8 = undefined;
+        _ = rs.read(&buf);
+        rs.cancel();
+        try check(d.cancelled, "an abandoned stream() kept its body");
+    }
+}
+
+fn hH42() !void {
+    for ([_]usize{ 1, 2 }) |times| {
+        const s = script(200, withType(&.{}), "");
+        const c = countedBody(64, 1024);
+        s.counted = c;
+        const e = try readEnt(s.fetch(), h.vnull());
+        const rs = try okOf(e.xstream.?(e.ptr, hr.?.slot, h.vnull(), .{}));
+        for (0..times) |_| rs.cancel();
+        try check(c.cancelled, "the response of an unread stream was kept");
+        try eqNum(c.pulls, 0, "read before it was asked");
+    }
+}
+
+fn hH19() !void {
+    const s = script(200, withType(&.{}), "");
+    const c = countedBody(64, 1024);
+    s.counted = c;
+    const e = try readEnt(s.fetch(), h.vnull());
+    const rs = try okOf(e.xstream.?(e.ptr, hr.?.slot, h.vnull(), .{}));
+    var buf: [1024]u8 = undefined;
+    for (0..3) |_| _ = rs.read(&buf);
+    try check(c.pulls <= 3 + 3, fmt("pulled {d} for 3 read", .{c.pulls}));
+}
+
+fn hH20() !void {
+    const hop = script(302, withType(&.{.{ "location", "http://elsewhere.test/f" }}), "");
+    try expectCode(bytesOf(try readEnt(hop.fetch(), h.vnull()), h.vnull(), .{}), "binary_redirect_refused", "hop");
+    try eqStr(h.get_str(hop.defs.items[0], "redirect"), "manual", "redirect");
+    const Followed = struct {
+        fn reply(_: *Script, _: []const u8, _: Value) Value {
+            const out = answer(200, "OK", hdrs(withType(&.{})));
+            h.setp(out, "body", h.vstr(HFILE));
+            h.setp(out, "redirected", h.vbool(true));
+            h.setp(out, "url", h.vstr("http://elsewhere.test/f"));
+            return out;
+        }
+    };
+    try expectCode(bytesOf(try readEnt(scriptWith(Followed.reply).fetch(), h.vnull()), h.vnull(), .{}), "binary_redirect_refused", "followed");
+}
+
+// A report reads info() at its last call: the record comes first.
+const LastSeen = struct {
+    e: ents.CodecEntity,
+    status: ?i64 = null,
+    reports: usize = 0,
+
+    fn call(p: *anyopaque, _: control.Progress) void {
+        const self: *LastSeen = @ptrCast(@alignCast(p));
+        self.reports += 1;
+        self.status = if (self.e.xinfo.?(self.e.ptr, hr.?.slot)) |i| i.status else null;
+    }
+};
+
+fn hH22() !void {
+    const s = script(200, withType(&.{.{ "etag", "\"k1\"" }}), HFILE);
+    const e = try readEnt(s.fetch(), h.vnull());
+    var seen: LastSeen = .{ .e = e };
+    _ = try okOf(bytesOf(e, h.vnull(), .{ .progress = .{ .ptr = @ptrCast(&seen), .call = LastSeen.call } }));
+    try check(0 < seen.reports, "no report");
+    try eqNum(seen.status, @as(?i64, 200), "the final report came before the record");
+}
+
+fn hH29() !void {
+    // The digests cover the coded bytes; the body is the decoded file, as a
+    // decoding transport delivers it.
+    const dg = sha("sha-256", "\x1f\x8b CODED BYTES");
+    for ([_]bool{ false, true }) |require| {
+        const s = script(200, withType(&.{ .{ "content-encoding", "gzip" }, .{ "content-digest", dg }, .{ "repr-digest", dg } }), HFILE);
+        const e = try readEnt(s.fetch(), h.jo(&.{ .{ "identity", h.vbool(false) }, .{ "requireDigest", h.vbool(require) } }));
+        if (require) {
+            try expectCode(bytesOf(e, h.vnull(), .{}), "binary_digest_required", "required");
+        } else {
+            try check(eql(try okOf(bytesOf(e, h.vnull(), .{})), HFILE), "bytes");
+            const d = (e.xinfo.?(e.ptr, hr.?.slot) orelse return fail("no info", .{})).digest orelse return fail("no digest", .{});
+            try eqStr(d.algorithm, "sha-256", "algorithm");
+            try eqNum(d.verified, false, "verified");
+            try eqStr(d.reason, "coded", "reason");
+        }
+    }
+    for ([_][]const u8{ "identity, identity", " IDENTITY ,identity" }) |listed| {
+        const s = script(200, withType(&.{ .{ "content-encoding", listed }, .{ "repr-digest", sha("sha-256", HFILE) } }), HFILE);
+        const e = try readEnt(s.fetch(), h.vnull());
+        try check(eql(try okOf(bytesOf(e, h.vnull(), .{})), HFILE), listed);
+        const d = (e.xinfo.?(e.ptr, hr.?.slot) orelse return fail("no info", .{})).digest orelse return fail("no digest", .{});
+        try eqNum(d.verified, has("digest"), listed);
+    }
+}
+
+fn hA11() !void {
+    const whole = fmt("__proto__=:AAAA:, constructor=x, {s}", .{sha("sha-256", HFILE)});
+    const s = script(200, withType(&.{.{ "repr-digest", whole }}), HFILE);
+    const e = try readEnt(s.fetch(), h.vnull());
+    _ = try okOf(bytesOf(e, h.vnull(), .{}));
+    const d = (e.xinfo.?(e.ptr, hr.?.slot) orelse return fail("no info", .{})).digest orelse return fail("no digest", .{});
+    try eqNum(d.verified, has("digest"), "verified");
+    for ([_][]const u8{ "toString", "__proto__", "nope" }) |name| {
+        const x = e.xinfoChecked.?(e.ptr, name) orelse return fail("{s}: not refused", .{name});
+        try eqStr(x.code, "binary_slot_unknown", name);
+    }
+}
+
+fn hA6() !void {
+    const s = script(200, withType(&.{.{ "repr-digest", sha("sha-256", "other") }}), HFILE);
+    const e = try readEnt(s.fetch(), h.vnull());
+    const rs = try okOf(e.xstream.?(e.ptr, hr.?.slot, h.vnull(), .{}));
+    var buf: [4096]u8 = undefined;
+    const x: *Err = while (true) {
+        switch (rs.read(&buf)) {
+            .err => |x| break x,
+            .n => |n| if (0 == n) return fail("no failure", .{}),
+        }
+    };
+    try eqStr(x.code, "binary_digest_mismatch", "code");
+    try check(std.mem.indexOf(u8, x.msg, "SDK: load: The file does not match") != null and
+        1 == std.mem.count(u8, x.msg, "SDK: "), x.msg);
+}
+
+fn hH1Save() !void {
+    const dir = tmpdir();
+    const path = join(dir, "keep.wav");
+    writeFile(path, "PRECIOUS-LOCAL-COPY");
+    const s = script(304, withType(&.{.{ "etag", "\"v1\"" }}), "");
+    const e = try readEnt(s.fetch(), h.vnull());
+    const x = try errOf(e.xsave.?(e.ptr, hr.?.slot, path, h.jo(&.{ .{ "overwrite", h.vbool(true) }, .{ "ifNoneMatch", h.vstr("\"v1\"") } }), .{}));
+    try eqStr(x.code, "request_status", "code");
+    try eqNum(x.status, 304, "status");
+    try check(eql(readFile(path), "PRECIOUS-LOCAL-COPY"), "the file changed");
+    try eqNum(listing(dir).len, 1, "files");
+}
+
+fn hH8H9() !void {
+    const dir = tmpdir();
+    const long = "n" ** 300 ++ ".wav";
+    for ([_][2][]const u8{ .{ join(join(dir, "no-such-sub"), "x.wav"), "no-such-sub" }, .{ join(dir, long), "nnnnnnnnnn" } }) |pair| {
+        const s = script(200, withType(&.{}), HFILE);
+        const explain = h.omap();
+        const e = try readEnt(s.fetch(), h.vnull());
+        const x = try errOf(e.xsave.?(e.ptr, hr.?.slot, pair[0], h.vnull(), .{ .ctrl = h.jo(&.{.{ "explain", explain }}) }));
+        try eqStr(x.code, "binary_path_refused", x.msg);
+        try eqNum(s.calls(), 0, "requests");
+        const text = fmt("{s}{s}{s}", .{ x.msg, x.to_json(), h.jsonify_compact(explain) });
+        try check(std.mem.indexOf(u8, text, dir) == null and std.mem.indexOf(u8, text, pair[1]) == null, text);
+    }
+    const plainfile = join(dir, "plain");
+    writeFile(plainfile, "x");
+    const s = script(200, withType(&.{}), HFILE);
+    const e = try readEnt(s.fetch(), h.vnull());
+    const x = try errOf(e.xsave.?(e.ptr, hr.?.slot, join(plainfile, "x.wav"), h.vnull(), .{}));
+    try eqStr(x.code, "binary_path_refused", x.msg);
+    try check(std.mem.indexOf(u8, x.msg, "is not a directory") != null, x.msg);
+}
+
+fn hH9() !void {
+    if (@import("builtin").os.tag != .windows) {
+        const x = try errOf(via(script(200, &.{}, "").fetch(), h.vnull(), h.vnull()).Binary().path("/dev/zero", null, null));
+        try eqStr(x.code, "binary_source_refused", "/dev/zero");
+    }
+    std.debug.print("binary: H9: no FIFO is made here (std.Io makes none), its half is not run\n", .{});
+}
+
+fn hH10() !void {
+    for ([_][]const u8{ "a" ** 246 ++ ".wav", "\u{e9}" ** 150 ++ ".wav" }) |name| {
+        const dir = tmpdir();
+        const header = fmt("attachment; filename*=UTF-8''{s}", .{percent(name)});
+        const s = script(200, withType(&.{.{ "content-disposition", header }}), HFILE);
+        const e = try readEnt(s.fetch(), h.vnull());
+        _ = try okOf(e.xsaveInto.?(e.ptr, hr.?.slot, dir, h.vnull(), .{}));
+        const saved = listing(dir);
+        try eqNum(saved.len, 1, "one file");
+        try check(saved[0].len <= 255 and std.mem.startsWith(u8, name, saved[0]) and std.unicode.utf8ValidateSlice(saved[0]), saved[0]);
+    }
+}
+
+fn hH11() !void {
+    const Row = struct { header: []const u8, want: ?[]const u8 };
+    const enc = struct {
+        fn f(name: []const u8) []const u8 {
+            return fmt("attachment; filename*=UTF-8''{s}", .{percent(name)});
+        }
+    }.f;
+    const rows = [_]Row{
+        .{ .header = "attachment; filename=\".bashrc\"", .want = "bashrc" },
+        .{ .header = enc("invoice\u{202e}txt.exe"), .want = "invoicetxt.exe" },
+        .{ .header = enc("a\u{85}b\u{2028}c.wav"), .want = "abc.wav" },
+        .{ .header = "attachment; filename=\"plain.wav\"; filename*=UTF-8''bad%ZZ.wav", .want = "plain.wav" },
+        .{ .header = "attachment; filename*=UTF-8''%E3%80%80", .want = null },
+        .{ .header = enc("invoice\u{61c}txt.exe"), .want = "invoicetxt.exe" },
+        .{ .header = enc("pay\u{200b}pal.exe"), .want = "paypal.exe" },
+        .{ .header = enc("\u{feff}report.pdf"), .want = "report.pdf" },
+        .{ .header = enc("\u{200b}"), .want = null },
+        .{ .header = "attachment; filename=\"safe.txt; filename*=UTF-8''evil.exe\"", .want = "safe.txt; filename=UTF-8''evil.exe" },
+        .{ .header = "attachment; xfilename=\"chosen.exe\"", .want = null },
+        .{ .header = "attachment; filename=\"a.wav\"; xfilename*=UTF-8''b.wav", .want = "a.wav" },
+    };
+    for (rows) |row| {
+        const dir = tmpdir();
+        const s = script(200, withType(&.{.{ "content-disposition", row.header }}), HFILE);
+        const e = try readEnt(s.fetch(), h.vnull());
+        const done = e.xsaveInto.?(e.ptr, hr.?.slot, dir, h.vnull(), .{});
+        if (row.want) |want| {
+            _ = try okOf(done);
+            const names = listing(dir);
+            try eqNum(names.len, 1, row.header);
+            try eqStr(names[0], want, row.header);
+        } else {
+            try expectCode(done, "binary_path_refused", row.header);
+        }
+    }
+}
+
+fn hH12() !void {
+    const broken = tmpdir();
+    const s = script(200, withType(&.{.{ "content-length", fmt("{d}", .{HFILE.len}) }}), "");
+    const c = countedBody(1, 100);
+    c.fail_after = 1;
+    s.counted = c;
+    const e = try readEnt(s.fetch(), h.vnull());
+    try expectCode(e.xsave.?(e.ptr, hr.?.slot, join(broken, "p.wav"), h.vnull(), .{}), "binary_truncated", "broken");
+    try emptyDir(broken);
+    try check(c.cancelled, "the broken body was not let go");
+}
+
+// A body that never ends, a chunk at a time, until the call is cancelled.
+const Unending = struct {
+    fn reply(_: *Script, _: []const u8, _: Value) Value {
+        const out = answer(200, "OK", hdrs(withType(&.{.{ "content-length", "1000000000" }})));
+        const c = countedBody(std.math.maxInt(usize), 10);
+        const Slowly = struct {
+            fn next(p: *anyopaque, a: std.mem.Allocator, v: Value) anyerror!Value {
+                sleepMs(20);
+                return Counted.next(p, a, v);
+            }
+        };
+        h.setp(out, "stream", h.callable(@ptrCast(c), Slowly.next));
+        h.setp(out, "cancel", h.callable(@ptrCast(c), Counted.cancel));
+        return out;
+    }
+};
+
+fn setLater(flag: *std.atomic.Value(bool)) void {
+    sleepMs(200);
+    flag.store(true, .seq_cst);
+}
+
+fn hH14() !void {
+    const dir = tmpdir();
+    var flag = std.atomic.Value(bool).init(false);
+    const e = try readEnt(scriptWith(Unending.reply).fetch(), h.vnull());
+    const began = h.now_ms();
+    const thread = std.Thread.spawn(.{}, setLater, .{&flag}) catch return fail("no thread", .{});
+    const got = e.xsave.?(e.ptr, hr.?.slot, join(dir, "s.wav"), h.vnull(), .{ .cancel = &flag });
+    thread.join();
+    try expectCode(got, "request_aborted", "code");
+    try check(h.now_ms() - began < 5000, "the stalled save was not ended");
+    try emptyDir(dir);
+}
+
+fn hH22Save() !void {
+    const dir = tmpdir();
+    const path = join(dir, "g.bin");
+    const s = script(200, withType(&.{.{ "etag", "\"k1\"" }}), HFILE);
+    const e = try readEnt(s.fetch(), h.vnull());
+    var seen: LastSeen = .{ .e = e };
+    _ = try okOf(e.xsave.?(e.ptr, hr.?.slot, path, h.vnull(), .{ .progress = .{ .ptr = @ptrCast(&seen), .call = LastSeen.call } }));
+    try check(eql(readFile(path), HFILE), "file");
+    try eqNum(s.calls(), 1, "requests");
+    try eqNum(seen.status, @as(?i64, 200), "the final report came before the record");
+    try eqNum(listing(dir).len, 1, "files");
+}
+
+fn hH27() !void {
+    const dir = tmpdir();
+    writeFile(join(dir, "keep-me.cfg"), "LOCAL");
+    const opts = h.jo(&.{ .{ "overwrite", h.vbool(true) }, .{ "name", h.vstr("mine.bin") } });
+    const s = script(200, withType(&.{.{ "content-disposition", "attachment; filename=\"keep-me.cfg\"" }}), HFILE);
+    const e = try readEnt(s.fetch(), h.vnull());
+    const x = try errOf(e.xsaveInto.?(e.ptr, hr.?.slot, dir, opts, .{}));
+    try eqStr(x.code, "binary_exists", "code");
+    try check(std.mem.indexOf(u8, x.msg, "keep-me.cfg") != null and std.mem.indexOf(u8, x.msg, "server") != null and
+        std.mem.indexOf(u8, x.msg, dir) == null, x.msg);
+    try check(eql(readFile(join(dir, "keep-me.cfg")), "LOCAL"), "replaced");
+    writeFile(join(dir, "mine.bin"), "OLD");
+    const t = script(200, withType(&.{}), HFILE);
+    const f = try readEnt(t.fetch(), h.vnull());
+    _ = try okOf(f.xsaveInto.?(f.ptr, hr.?.slot, dir, opts, .{}));
+    try check(eql(readFile(join(dir, "mine.bin")), HFILE), "the caller's own name");
+}
+
+fn okAnswer(_: *Script, _: []const u8, def: Value) Value {
+    // Reads an upload's body to its end, as a transport would.
+    const b = h.getp(def, "body");
+    if (b == .function) {
+        while (true) {
+            const chunk = h.call_vfn(b, h.vnull());
+            if (chunk != .string) return h.jo(&.{.{ "__err__", h.vstr("the upload's body could not be read") }});
+            if (0 == chunk.string.len) break;
+        }
+    }
+    return json(200, "OK", null, "{}");
+}
+
+fn wr(fetch: Value) !ents.CodecEntity {
+    return ent(via(fetch, h.vnull(), h.vnull()), hw.?);
+}
+
+fn openFds() ?usize {
+    var d = Dir.cwd().openDir(h.IO(), "/proc/self/fd", .{ .iterate = true }) catch return null;
+    defer d.close(h.IO());
+    var n: usize = 0;
+    var it = d.iterate();
+    while (it.next(h.IO()) catch null) |_| n += 1;
+    return n;
+}
+
+fn hH8Source() !void {
+    const dir = tmpdir();
+    const src = join(dir, "secret-source-name.wav");
+    writeFile(src, HFILE);
+    const s = scriptWith(okAnswer);
+    const cl = via(s.fetch(), h.vnull(), h.vnull());
+    const source = try okOf(cl.Binary().path(src, null, null));
+    Dir.cwd().deleteFile(h.IO(), src) catch {};
+    const e = try ent(cl, hw.?);
+    const x = try errOf(e.xput.?(e.ptr, hw.?.slot, source, h.vnull(), .{}));
+    try eqStr(x.code, "binary_source_refused", x.msg);
+    const text = fmt("{s}{s}", .{ x.msg, x.to_json() });
+    try check(std.mem.indexOf(u8, text, dir) == null and std.mem.indexOf(u8, text, "secret-source-name") == null, text);
+}
+
+fn hH37() !void {
+    if (@import("builtin").os.tag == .windows) return;
+    const dir = tmpdir();
+    const src = join(dir, "src.bin");
+    const cl = via(scriptWith(okAnswer).fetch(), h.vnull(), h.vnull());
+    writeFile(src, HFILE);
+    const same = try okOf(cl.Binary().path(src, null, null));
+    writeFile(join(dir, "src.new"), "y" ** HFILE.len);
+    Dir.cwd().rename(join(dir, "src.new"), Dir.cwd(), src, h.IO()) catch return fail("no rename", .{});
+    const e = try ent(cl, hw.?);
+    try expectCode(e.xput.?(e.ptr, hw.?.slot, same, h.vnull(), .{}), "binary_source_refused", "another file");
+    std.debug.print("binary: H37: no FIFO is made here (std.Io makes none), its half is not run\n", .{});
+}
+
+fn early413(_: *Script, _: []const u8, def: Value) Value {
+    const b = h.getp(def, "body");
+    if (b == .function) {
+        _ = h.call_vfn(b, h.vnull());
+        _ = h.call_vfn(b, h.vnull());
+    }
+    return json(413, "Content Too Large", null, "{}");
+}
+
+// A caller's reader that counts what it produced, and whether it was closed.
+const Produced = struct {
+    n: usize = 0,
+    closed: bool = false,
+
+    fn read(p: *anyopaque, buf: []u8) sdk.binary.ReadResult {
+        const self: *Produced = @ptrCast(@alignCast(p));
+        self.n += 1;
+        const k = @min(buf.len, 1024);
+        @memset(buf[0..k], 'p');
+        return .{ .n = k };
+    }
+
+    fn close(p: *anyopaque) void {
+        const self: *Produced = @ptrCast(@alignCast(p));
+        self.closed = true;
+    }
+
+    fn reader(self: *Produced) sdk.binary.Reader {
+        return .{ .ptr = @ptrCast(self), .readFn = read, .closeFn = close };
+    }
+};
+
+fn hStreamSize() !void {
+    for ([_]u64{ 10, 3 }) |size| {
+        const cl = via(scriptWith(okAnswer).fetch(), h.vnull(), h.vnull());
+        const src = try okOf(cl.Binary().stream(sdk.binary.bytesReader("abcde"), size, null, null));
+        const e = try ent(cl, hw.?);
+        try expectCode(e.xput.?(e.ptr, hw.?.slot, src, h.vnull(), .{}), "binary_source_refused", fmt("size {d}", .{size}));
+    }
+}
+
+fn hH15() !void {
+    // Answered before a byte is read, and after a chunk: the caller's reader
+    // is let go either way.
+    for ([_]bool{ false, true }) |reads| {
+        const Early = struct {
+            fn none(_: *Script, _: []const u8, _: Value) Value {
+                return json(413, "Content Too Large", null, "{}");
+            }
+        };
+        const cl = via(scriptWith(if (reads) early413 else Early.none).fetch(), h.vnull(), h.vnull());
+        var produced: Produced = .{};
+        const src = try okOf(cl.Binary().stream(produced.reader(), null, null, null));
+        const e = try ent(cl, hw.?);
+        try eqNum((try errOf(e.xput.?(e.ptr, hw.?.slot, src, h.vnull(), .{}))).status, 413, "status");
+        try check(produced.closed, "the caller's stream was kept");
+    }
+    if (has("fs")) {
+        const path = join(tmpdir(), "up.bin");
+        writeFile(path, "u" ** 200000);
+        const before = openFds() orelse return;
+        for (0..20) |_| {
+            const cl = via(scriptWith(early413).fetch(), h.vnull(), h.vnull());
+            const src = try okOf(cl.Binary().path(path, null, null));
+            const e = try ent(cl, hw.?);
+            _ = e.xput.?(e.ptr, hw.?.slot, src, h.vnull(), .{});
+        }
+        const after = openFds() orelse return;
+        try check(after <= before + 1, fmt("file descriptors went from {d} to {d}", .{ before, after }));
+    }
+}
+
+fn hH19Up() !void {
+    const cl = via(scriptWith(early413).fetch(), h.vnull(), h.vnull());
+    var produced: Produced = .{};
+    const src = try okOf(cl.Binary().stream(produced.reader(), null, null, null));
+    const e = try ent(cl, hw.?);
+    _ = e.xput.?(e.ptr, hw.?.slot, src, h.vnull(), .{});
+    try check(produced.n <= 2 + 3, fmt("produced {d} chunks for 2 read", .{produced.n}));
+}
+
+fn hB10() !void {
+    const cl = via(scriptWith(okAnswer).fetch(), h.vnull(), h.vnull());
+    const e = try ent(cl, hw.?);
+    const data = A().alloc(u8, 300) catch unreachable;
+    @memset(data, 0);
+    _ = try okOf(e.xput.?(e.ptr, hw.?.slot, sdk.BinarySource.bytes(data, null, null), h.vnull(), .{}));
+    try eqNum((e.xinfo.?(e.ptr, hw.?.slot) orelse return fail("no info", .{})).size, @as(?u64, 300), "bytes");
+    if (has("stream")) {
+        const four = A().alloc(u8, 400) catch unreachable;
+        @memset(four, 1);
+        const src = try okOf(cl.Binary().stream(sdk.binary.bytesReader(four), 400, null, null));
+        _ = try okOf(e.xput.?(e.ptr, hw.?.slot, src, h.vnull(), .{}));
+        try eqNum((e.xinfo.?(e.ptr, hw.?.slot) orelse return fail("no info", .{})).size, @as(?u64, 400), "stream");
+    }
+}
+
+fn multiField() []const u8 {
+    for (items(h.getp(h.getp(hm.?.point, "body"), "fields"))) |f| {
+        if (isTrue(h.getp(f, "binary"))) return h.get_str(f, "name") orelse "";
+    }
+    return "";
+}
+
+fn multiOp(cl: *sdk.SDK, src: sdk.BinarySource) sdk.binary.Res(Value) {
+    const e = ents.entity(cl, hm.?.entity) orelse return .{ .err = Err.make("no_entity", "no entity") };
+    const sources = A().alloc(sdk.SourceEntry, 1) catch unreachable;
+    sources[0] = .{ .name = multiField(), .source = src };
+    return switch (e.op(e.ptr, hm.?.op, opArgs(hm.?), h.vnull(), .{ .sources = sources })) {
+        .err => |x| .{ .err = x },
+        .ok => |v| .{ .ok = v },
+    };
+}
+
+var redirect_status: i64 = 302;
+
+fn postRedirects(_: *Script, _: []const u8, def: Value) Value {
+    if (eql(h.get_str(def, "method") orelse "", "POST")) {
+        return answer(redirect_status, "x", hdrs(&.{.{ "location", if (303 == redirect_status) "/done" else "/elsewhere" }}));
+    }
+    return json(200, "OK", null, "{\"id\":\"p1\"}");
+}
+
+fn hH21() !void {
+    for ([_]i64{ 302, 301 }) |status| {
+        redirect_status = status;
+        const cl = via(scriptWith(postRedirects).fetch(), h.vnull(), h.vnull());
+        try expectCode(multiOp(cl, sdk.BinarySource.bytes(HFILE, "f.bin", null)), "binary_redirect_refused", fmt("{d}", .{status}));
+    }
+    redirect_status = 303;
+    const s = scriptWith(postRedirects);
+    _ = try okOf(multiOp(via(s.fetch(), h.vnull(), h.vnull()), sdk.BinarySource.bytes(HFILE, "f.bin", null)));
+    try eqNum(s.calls(), 2, "requests");
+    try eqStr(h.get_str(s.defs.items[1], "method"), "GET", "the 303 is a GET");
+}
+
+const HCase = struct { name: []const u8, run: *const fn () anyerror!void };
+
+test "binary: hardening" {
+    const found = slots();
+    if (0 == found.read.items.len and 0 == found.write.items.len and 0 == found.multipart.items.len) return noSlot();
+    defer cleanup();
+    hr = if (0 < found.read.items.len) found.read.items[0] else null;
+    hw = if (0 < found.write.items.len) found.write.items[0] else null;
+    for (found.write.items) |w| {
+        for (found.read.items) |r| {
+            if (eql(r.entity, w.entity) and eql(r.slot, w.slot)) hw = w;
+        }
+    }
+    hm = if (0 < found.multipart.items.len) found.multipart.items[0] else null;
+    if (hr) |r| hmedia = h.get_str(h.getp(r.point, "response"), "media") orelse "application/octet-stream";
+
+    var all: std.ArrayList(HCase) = .empty;
+    const add = struct {
+        fn f(o: *std.ArrayList(HCase), name: []const u8, run_: *const fn () anyerror!void) void {
+            o.append(A(), .{ .name = name, .run = run_ }) catch {};
+        }
+    }.f;
+    if (hr != null) {
+        add(&all, "H1: a 204, a 300 and a redirect past the hop limit are their status errors", hH1);
+        add(&all, "H2: a Content-Range other than the range asked, or unparsable, is refused, and never overflows", hH2);
+        add(&all, "H3: a Content-Length not all digits is undeclared; one that does not fit is too large", hH3);
+        add(&all, "H4: a body that breaks before its declared length is binary_truncated, and let go", hH4);
+        add(&all, "H5: a numeric option out of range takes its default; a range past 2^53 is invalid", hH5);
+        add(&all, "H6: a digest that does not parse fails closed; of two, the last counts", hH6);
+        add(&all, "H7: an error answer to a file point is read to 64 KiB, the rest let go", hH7);
+        add(&all, "H13: the explain record never holds the transfer record", hH13);
+        add(&all, "H16: a refused or abandoned download lets its body go", hH16);
+        add(&all, "H20: a supplied fetch is asked not to follow, and its own redirect is refused", hH20);
+        add(&all, "H22: the last progress report sees info()", hH22);
+        add(&all, "H29: a coded answer is never digest-verified; identity listed twice is identity", hH29);
+        add(&all, "A11: an unknown slot name is refused by info(); a digest name is never a key that counts", hA11);
+        if (has("stream")) {
+            add(&all, "H42: a stream() that was never read is let go by cancel()", hH42);
+            add(&all, "H19: a slow reader holds the download back", hH19);
+            if (has("digest")) add(&all, "A6: a stream() that fails while it is read is the SDK's error, with its prefix", hA6);
+        }
+        if (has("fs")) {
+            add(&all, "H1: a 304 to a conditional save leaves the file and creates nothing", hH1Save);
+            add(&all, "H8 H9: a missing directory and a long name are refused before any request, naming no path", hH8H9);
+            add(&all, "H9: a special file is never a source", hH9);
+            add(&all, "H10: a server name of 250 bytes saves whole; of 300, cut at a character", hH10);
+            add(&all, "H11 A11: dotfiles, controls and format characters never reach a saved name; the header is read parameter by parameter", hH11);
+            add(&all, "H12: a body that breaks leaves no partial", hH12);
+            add(&all, "H14: a cancel from another thread ends a slow save, and leaves nothing", hH14);
+            add(&all, "H22: the last progress report of a save sees info()", hH22Save);
+            add(&all, "H27: a name the server gives never replaces a file, whatever overwrite says", hH27);
+        }
+    }
+    if (hw != null) {
+        add(&all, "H22 B10: info() after a put has the bytes sent", hB10);
+        if (has("fs")) {
+            add(&all, "H8: a path source removed after it was made fails naming no path", hH8Source);
+            add(&all, "H37: a path source replaced by another file is refused", hH37);
+        }
+        if (has("stream")) {
+            add(&all, "a stream source declaring more bytes than it yields, or fewer, is refused", hStreamSize);
+            add(&all, "H15: an upload answered early lets its source go", hH15);
+            add(&all, "H19: a slow transport holds the upload back", hH19Up);
+        }
+    }
+    if (hm != null) add(&all, "H21: a multipart create answered 302 is refused; a 303 is followed", hH21);
+
+    var failed: usize = 0;
+    for (all.items) |c| {
+        c.run() catch |e| {
+            failed += 1;
+            std.debug.print("binary: FAILED {s}: {s}\n", .{ c.name, @errorName(e) });
+            continue;
+        };
+        std.debug.print("binary: ok {s}\n", .{c.name});
+    }
+    std.debug.print("binary: hardening ran {d} case(s), {d} failed\n", .{ all.items.len, failed });
+    try std.testing.expectEqual(@as(usize, 0), failed);
+}
+
+
+// What the wire may do to a transfer, around a scripted system.fetch: this
+// target ships no transport, so a connection closed early is a body that
+// fails after its first chunks, and a slow network is a clock the suite
+// moves itself.
+var fake_now: i64 = 1000;
+
+fn fakeNow(_: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
+    return h.vnum(fake_now);
+}
+
+var clock_anchor: u8 = 0;
+
+fn clocked(idle: i64) Value {
+    return h.jo(&.{ .{ "idle", h.vnum(idle) }, .{ "now", h.callable(@ptrCast(&clock_anchor), fakeNow) } });
+}
+
+const SlowSink = struct {
+    took: usize = 0,
+    wait: i64 = 0,
+
+    fn write(p: *anyopaque, chunk: []const u8) ?*Err {
+        const self: *SlowSink = @ptrCast(@alignCast(p));
+        self.took += chunk.len;
+        if (0 < self.wait) fake_now += self.wait else sleepMs(15);
+        return null;
+    }
+};
+
+fn cutBody(_: *Script, _: []const u8, _: Value) Value {
+    const out = answer(200, "OK", hdrs(withType(&.{ .{ "content-length", "1048576" }, .{ "etag", "\"t1\"" } })));
+    const c = countedBody(12, 16384);
+    c.fail_after = 12;
+    return c.attach(out);
+}
+
+fn tH23Pipe() !void {
+    const e = try readEnt(scriptWith(cutBody).fetch(), h.vnull());
+    var sink: SlowSink = .{};
+    const x = try errOf(e.xpipe.?(e.ptr, hr.?.slot, .{ .ptr = @ptrCast(&sink), .write = SlowSink.write }, h.vnull(), .{}));
+    try eqStr(x.code, "binary_truncated", x.msg);
+    try check(sink.took < 1048576, "took the whole file");
+}
+
+fn tH23Save() !void {
+    const dir = tmpdir();
+    const e = try readEnt(scriptWith(cutBody).fetch(), h.vnull());
+    try expectCode(e.xsave.?(e.ptr, hr.?.slot, join(dir, "early.bin"), h.vnull(), .{}), "binary_truncated", "code");
+    try emptyDir(dir);
+}
+
+fn tH28() !void {
+    const short = script(206, withType(&.{ .{ "content-range", "bytes 998-999/1000" }, .{ "content-length", "2" } }), HFILE[0..2]);
+    try expectCode(bytesOf(try readEnt(short.fetch(), h.vnull()), rangeLast(100), .{}), "binary_truncated", "short");
+    const whole = script(206, withType(&.{ .{ "content-range", "bytes 0-69/70" }, .{ "content-length", "70" } }), HFILE[0..70]);
+    try check(eql(try okOf(bytesOf(try readEnt(whole.fetch(), h.vnull()), rangeLast(100), .{})), HFILE[0..70]), "a shorter file whole");
+}
+
+fn flood(self: *Script, _: []const u8, _: Value) Value {
+    const out = answer(200, "OK", hdrs(withType(&.{.{ "content-length", "200000" }})));
+    const c = countedBody(10, 20000);
+    self.counted = c;
+    return c.attach(out);
+}
+
+// The clock moves only while the reader waits, never inside a chunk call:
+// a limit that timed the reader would lapse at once.
+fn tH30() !void {
+    const s1 = scriptWith(flood);
+    const e1 = try readEnt(s1.fetch(), clocked(200));
+    const rs = try okOf(e1.xstream.?(e1.ptr, hr.?.slot, h.vnull(), .{}));
+    var got: usize = 0;
+    var buf: [65536]u8 = undefined;
+    while (true) {
+        switch (rs.read(&buf)) {
+            .err => |x| return fail("stream: {s}", .{x.msg}),
+            .n => |n| {
+                if (0 == n) break;
+                got += n;
+                fake_now += 1000;
+            },
+        }
+    }
+    try eqNum(got, 200000, "stream");
+    const e2 = try readEnt(scriptWith(flood).fetch(), clocked(200));
+    var sink: SlowSink = .{ .wait = 1000 };
+    _ = try okOf(e2.xpipe.?(e2.ptr, hr.?.slot, .{ .ptr = @ptrCast(&sink), .write = SlowSink.write }, h.vnull(), .{}));
+    try eqNum(sink.took, 200000, "pipe");
+    const e3 = try readEnt(scriptWith(flood).fetch(), clocked(200));
+    const unread = try okOf(e3.xstream.?(e3.ptr, hr.?.slot, h.vnull(), .{}));
+    fake_now += 5000;
+    var late: usize = 0;
+    while (true) {
+        switch (unread.read(&buf)) {
+            .err => |x| return fail("unread: {s}", .{x.msg}),
+            .n => |n| {
+                if (0 == n) break;
+                late += n;
+            },
+        }
+    }
+    try eqNum(late, 200000, "unread");
+}
+
+var moved_status: i64 = 307;
+var moved_far: ?[]const u8 = null;
+var moved_sizes: std.ArrayList(usize) = .empty;
+
+fn bodySize(def: Value) usize {
+    const b = h.getp(def, "body");
+    if (b == .string) return b.string.len;
+    if (b != .function) return 0;
+    var n: usize = 0;
+    while (true) {
+        const chunk = h.call_vfn(b, h.vnull());
+        if (chunk != .string or 0 == chunk.string.len) break;
+        n += chunk.string.len;
+    }
+    return n;
+}
+
+fn moved(_: *Script, url: []const u8, def: Value) Value {
+    moved_sizes.append(A(), bodySize(def)) catch {};
+    if (std.mem.endsWith(u8, url, "/moved") and moved_far == null) return json(200, "OK", null, "{\"id\":\"p1\"}");
+    if (moved_far) |far| {
+        if (0 == far.len) return answer(moved_status, "x", hdrs(&.{}));
+        return answer(moved_status, "x", hdrs(&.{.{ "location", far }}));
+    }
+    return answer(moved_status, "x", hdrs(&.{.{ "location", "/moved" }}));
+}
+
+fn redirected(send: *const fn (cl: *sdk.SDK, src: sdk.BinarySource) sdk.binary.Res(Value)) !void {
+    for ([_]i64{ 307, 308 }) |status| {
+        moved_status = status;
+        moved_far = null;
+        moved_sizes.clearRetainingCapacity();
+        const near = scriptWith(moved);
+        const cl = via(near.fetch(), h.vnull(), h.vnull());
+        const src = if (has("fs")) blk: {
+            const path = join(tmpdir(), "up.bin");
+            writeFile(path, HFILE);
+            break :blk try okOf(cl.Binary().path(path, null, null));
+        } else sdk.BinarySource.bytes(HFILE, "up.bin", null);
+        _ = try okOf(send(cl, src));
+        try eqNum(near.calls(), 2, "requests");
+        try check(std.mem.endsWith(u8, near.urls.items[1], "/moved"), near.urls.items[1]);
+        try eqNum(moved_sizes.items[1], moved_sizes.items[0], "the body went again whole");
+        try check(HFILE.len <= moved_sizes.items[1], "the file went again");
+        for ([_][]const u8{ "https://elsewhere.test/moved", "" }) |far| {
+            moved_far = far;
+            const s = scriptWith(moved);
+            const c2 = via(s.fetch(), h.vnull(), h.vnull());
+            try expectCode(send(c2, sdk.BinarySource.bytes(HFILE, "up.bin", null)), "binary_redirect_refused", far);
+            try eqNum(s.calls(), 1, "requests");
+        }
+    }
+    moved_far = null;
+}
+
+fn sendMulti(cl: *sdk.SDK, src: sdk.BinarySource) sdk.binary.Res(Value) {
+    return multiOp(cl, src);
+}
+
+fn sendBody(cl: *sdk.SDK, src: sdk.BinarySource) sdk.binary.Res(Value) {
+    const e = ents.entity(cl, hw.?.entity) orelse return .{ .err = Err.make("no_entity", "no entity") };
+    const sources = A().alloc(sdk.SourceEntry, 1) catch unreachable;
+    sources[0] = .{ .name = "$body", .source = src };
+    return switch (e.op(e.ptr, hw.?.op, opArgs(hw.?), h.vnull(), .{ .sources = sources })) {
+        .err => |x| .{ .err = x },
+        .ok => |v| .{ .ok = v },
+    };
+}
+
+fn tH34Multi() !void {
+    try redirected(sendMulti);
+}
+
+fn tH34Body() !void {
+    try redirected(sendBody);
+}
+
+test "binary: transport" {
+    const found = slots();
+    if (0 == found.read.items.len and 0 == found.write.items.len and 0 == found.multipart.items.len) return noSlot();
+    defer cleanup();
+    hr = if (0 < found.read.items.len) found.read.items[0] else null;
+    hw = if (0 < found.write.items.len) found.write.items[0] else null;
+    hm = if (0 < found.multipart.items.len) found.multipart.items[0] else null;
+    if (hr) |r| hmedia = h.get_str(h.getp(r.point, "response"), "media") orelse "application/octet-stream";
+
+    var all: std.ArrayList(HCase) = .empty;
+    const add = struct {
+        fn f(o: *std.ArrayList(HCase), name: []const u8, run_: *const fn () anyerror!void) void {
+            o.append(A(), .{ .name = name, .run = run_ }) catch {};
+        }
+    }.f;
+    if (hr != null) {
+        if (has("stream")) add(&all, "H23: a body that fails early under a slow reader fails the call", tH23Pipe);
+        if (has("fs")) add(&all, "H23: a body that fails early fails a save and leaves nothing behind", tH23Save);
+        add(&all, "H28: a suffix range is answered whole, or refused", tH28);
+        if (has("stream")) add(&all, "H30: the idle limit times the fetch's chunks, not a reader that waits", tH30);
+    }
+    if (hm != null) add(&all, "H34: a multipart create answered 307 or 308 follows by the upload rule, or fails", tH34Multi);
+    if (hw != null) add(&all, "H34: a plain operation sending a file as $body follows a 307 or 308 by the upload rule, or fails", tH34Body);
+
+    var failed: usize = 0;
+    for (all.items) |c| {
+        c.run() catch |e| {
+            failed += 1;
+            std.debug.print("binary: FAILED {s}: {s}\n", .{ c.name, @errorName(e) });
+            continue;
+        };
+        std.debug.print("binary: ok {s}\n", .{c.name});
+    }
+    std.debug.print("binary: transport ran {d} case(s), {d} failed\n", .{ all.items.len, failed });
+    try std.testing.expectEqual(@as(usize, 0), failed);
 }

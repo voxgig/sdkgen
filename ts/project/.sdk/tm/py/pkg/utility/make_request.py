@@ -33,8 +33,10 @@ def make_request_util(ctx):
         spec.step = "postrequest"
         return response, None
 
+    # The transfer record later holds a read's bytes: the record never has it.
     if ctx.ctrl.explain is not None:
-        ctx.ctrl.explain["fetchdef"] = fetchdef
+        ctx.ctrl.explain["fetchdef"] = {k: v for k, v in fetchdef.items()
+                                        if k not in ("transfer", "reopen")}
 
     spec.step = "prerequest"
 
@@ -65,6 +67,10 @@ def make_request_util(ctx):
     failure = getattr(spec.body, "failure", None) if isinstance(spec.body, BodyPlan) else None
     if failure is not None and response.err is not None and not signal_set(signal):
         response.err = failure
+
+    # A source the request did not take to its end is let go.
+    if isinstance(spec.body, BodyPlan):
+        spec.body.release()
 
     spec.step = "postrequest"
     ctx.response = response

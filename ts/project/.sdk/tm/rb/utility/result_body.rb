@@ -1,6 +1,8 @@
 # ProjectName SDK utility: result_body
+require 'json'
 require_relative 'struct/voxgig_struct'
 require_relative 'media'
+require_relative 'transfer_utility'
 
 module ProjectNameUtilities
   ResultBody = ->(ctx) {
@@ -10,6 +12,15 @@ module ProjectNameUtilities
     if result && response && raw && ProjectNameStruct.getpath(ctx.point, "response.kind") == "raw" &&
         result.err.nil? && response.err.nil? && result.status < 400
       raw.call(ctx)
+      return result
+    end
+    if result && response && true == ProjectNameStruct.getpath(ctx.point, "response.binary") && 400 <= result.status
+      text = BoundedText.call(response, ERROR_BODY_MAX)
+      begin
+        result.body = text.strip.empty? ? nil : JSON.parse(text)
+      rescue JSON::ParserError
+        nil
+      end
       return result
     end
     if result && response && response.json_func && response.body
@@ -25,6 +36,35 @@ module ProjectNameUtilities
   }
 
   BODY_PREVIEW_LENGTH = 160
+
+  # A body's first `max` bytes as text; the rest is never read.
+  BoundedText = ->(response, max) {
+    source = response.stream.nil? ? response.body : response.stream
+    return source.b.byteslice(0, max) if source.is_a?(String)
+    out = "".b
+    unless source.nil?
+      each = source.respond_to?(:each) ? source.to_enum(:each) : nil
+      if each.nil? && source.respond_to?(:read)
+        out << source.read(max).to_s.b
+      elsif !each.nil?
+        loop do
+          break if max <= out.bytesize
+          chunk = begin
+            each.next
+          rescue StopIteration
+            break
+          end
+          out << ProjectNameUtilities.to_bytes(chunk)
+        end
+      end
+      begin
+        source.close if source.respond_to?(:close)
+      rescue StandardError
+        nil
+      end
+    end
+    out.byteslice(0, max).force_encoding(Encoding::UTF_8).scrub("?")
+  }
 
   # A body that is not JSON. An HTTP failure keeps its own error, with the
   # response described; otherwise the code tells a wrong content type from

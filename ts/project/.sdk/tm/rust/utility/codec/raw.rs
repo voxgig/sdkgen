@@ -3,9 +3,10 @@ use std::rc::Rc;
 use crate::core::context::Context;
 use crate::core::error::ProjectNameError;
 use crate::core::helpers::{jo, setp};
-use crate::core::response::{header_value, Response};
+use crate::core::response::Response;
 use crate::utility::binary::max_buffer;
 use crate::utility::media::{body_bytes, RAW_BODY};
+use crate::utility::transfer::{answered_file, body_failure, header_integer, length_failure, HeaderInt};
 use crate::utility::voxgigstruct::Value;
 
 fn too_large(ctx: &Context, code: &str, max: usize, declared: Option<usize>) -> ProjectNameError {
@@ -18,20 +19,23 @@ fn too_large(ctx: &Context, code: &str, max: usize, declared: Option<usize>) -> 
 
 // The whole body, refused past the bound: by its declared length before a
 // byte is taken, else by the count. The transport has already read it: the
-// default one reads no further than the bound for a raw point.
+// default one reads no further than the bound for a raw point. A file is
+// also held to its declared length, and a read that fails is a truncated
+// transfer.
 pub fn read_bounded(
     ctx: &Context,
     response: &mut Response,
     max: usize,
     code: &str,
+    file: bool,
 ) -> Result<Vec<u8>, ProjectNameError> {
-    let length = header_value(&response.headers, "content-length");
-    let length = length.trim();
-    if !length.is_empty() && length.bytes().all(|b| b.is_ascii_digit()) {
-        let declared = length.parse::<usize>().unwrap_or(usize::MAX);
-        if max < declared {
-            return Err(too_large(ctx, code, max, Some(declared)));
-        }
+    let stated = match header_integer(&response.headers, "content-length") {
+        HeaderInt::Value(n) => Some(n),
+        HeaderInt::Unfit => return Err(too_large(ctx, code, max, None)),
+        HeaderInt::Absent => None,
+    };
+    if let Some(declared) = stated.filter(|n| (max as u64) < *n) {
+        return Err(too_large(ctx, code, max, Some(declared as usize)));
     }
 
     // A body handed over as a reader is read no further than the bound.
@@ -39,11 +43,13 @@ pub fn read_bounded(
         Some(reader) => {
             use std::io::Read;
             let mut out = Vec::new();
-            reader
-                .take(max as u64 + 1)
-                .read_to_end(&mut out)
-                .map_err(|e| ctx.make_error("response_body_read", &format!("response: body could not be read ({})", e)))?;
-            Some(out)
+            match reader.take(max as u64 + 1).read_to_end(&mut out) {
+                Ok(_) => Some(out),
+                Err(e) if file => return Err(body_failure(e, out.len() as u64, stated)),
+                Err(e) => {
+                    return Err(ctx.make_error("response_body_read", &format!("response: body could not be read ({})", e)))
+                }
+            }
         }
         None => None,
     };
@@ -58,6 +64,11 @@ pub fn read_bounded(
     };
     if max < bytes.len() {
         return Err(too_large(ctx, code, max, None));
+    }
+    if file {
+        if let Some(e) = length_failure(bytes.len() as u64, stated, true) {
+            return Err(e);
+        }
     }
     Ok(bytes)
 }
@@ -91,14 +102,29 @@ pub fn read_raw(ctx: &Rc<Context>) -> Result<(), ProjectNameError> {
         let transfer = ctx.ctrl.borrow().borrow().transfer.clone();
         if let Some(transfer) = transfer {
             if "read" == transfer.borrow().direction {
-                let bytes = read_bounded(ctx, &mut response.borrow_mut(), max, "binary_too_large")?;
+                // A file is a 200's body, uncoded and of a declared type.
+                let (status, status_text, headers) = {
+                    let r = response.borrow();
+                    (r.status, r.status_text.clone(), r.headers.clone())
+                };
+                if 200 != status {
+                    response.borrow_mut().stream = None;
+                    let mut e = ctx.make_error("request_status", &format!("request: {}: {}", status, status_text));
+                    e.status = status;
+                    return Err(e);
+                }
+                if let Err(e) = answered_file(ctx, &headers, true) {
+                    response.borrow_mut().stream = None;
+                    return Err(e);
+                }
+                let bytes = read_bounded(ctx, &mut response.borrow_mut(), max, "binary_too_large", true)?;
                 transfer.borrow_mut().bytes = Some(bytes);
             }
         }
         return Ok(());
     }
 
-    let bytes = read_bounded(ctx, &mut response.borrow_mut(), max, "response_too_large")?;
+    let bytes = read_bounded(ctx, &mut response.borrow_mut(), max, "response_too_large", false)?;
     let out = jo(vec![]);
     setp(&out, RAW_BODY, Value::str(String::from_utf8_lossy(&bytes).to_string()));
     result.borrow_mut().body = out;

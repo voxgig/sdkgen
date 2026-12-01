@@ -13,11 +13,27 @@ const StreamContent = struct {
     reader: binary.Reader,
     size: ?u64,
     spent: bool = false,
+    closed: bool = false,
     count: u64 = 0,
 
     fn spentOf(p: *anyopaque) bool {
         const self: *StreamContent = @ptrCast(@alignCast(p));
         return self.spent;
+    }
+
+    // A request that ended before the caller's reader was asked for it lets
+    // that reader go; it is never read later.
+    fn release(p: *anyopaque) void {
+        const self: *StreamContent = @ptrCast(@alignCast(p));
+        if (!self.closed) self.reader.close();
+        self.closed = true;
+        self.spent = true;
+    }
+
+    fn close(p: *anyopaque) void {
+        const self: *StreamContent = @ptrCast(@alignCast(p));
+        if (!self.closed) self.reader.close();
+        self.closed = true;
     }
 
     fn open(p: *anyopaque) binary.OpenResult {
@@ -27,14 +43,16 @@ const StreamContent = struct {
                 "build a new one to send it again.") };
         }
         self.spent = true;
-        return .{ .ok = .{ .ptr = p, .readFn = read } };
+        return .{ .ok = .{ .ptr = p, .readFn = read, .closeFn = close } };
     }
 
     // The caller's reader, held to the size its source declared.
     fn read(p: *anyopaque, buf: []u8) binary.ReadResult {
         const self: *StreamContent = @ptrCast(@alignCast(p));
+        // The caller's own failure is named by its code, its message not repeated.
         const n = switch (self.reader.read(buf)) {
-            .err => |e| return .{ .err = e },
+            .err => |e| return .{ .err = if (std.mem.startsWith(u8, e.code, "binary_")) e else SdkError.make("binary_source_refused",
+                std.fmt.allocPrint(h.A(), "The stream source failed while it was sent ({s}).", .{e.code}) catch "") },
             .n => |n| n,
         };
         self.count += n;
@@ -63,6 +81,7 @@ fn source(reader: binary.Reader, size: ?u64, name: ?[]const u8, ty: ?[]const u8)
         .replayable = false,
         .spentFn = StreamContent.spentOf,
         .openFn = StreamContent.open,
+        .releaseFn = StreamContent.release,
     };
     return .{ .ok = src };
 }

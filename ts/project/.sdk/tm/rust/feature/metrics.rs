@@ -85,7 +85,7 @@ impl MetricsFeature {
         bump(self.ops.entry(key.clone()).or_default(), ok, dur);
 
         // Bytes a file transfer moved, beside the counts; never the bytes.
-        if let Some((_, direction, moved)) = crate::utility::transfer::transfer_moved(ctx) {
+        if let Some((_, direction, Some(moved))) = crate::utility::transfer::transfer_moved(ctx) {
             for bucket in [&mut self.total, self.ops.entry(key).or_default()] {
                 let (read, written) = bucket.bytes.get_or_insert((0, 0));
                 if "read" == direction {

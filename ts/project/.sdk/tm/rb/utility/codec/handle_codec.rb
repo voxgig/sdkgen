@@ -66,6 +66,10 @@ class ProjectNameBinaryHandle
 
   # What the server said of the last completed transfer of this slot.
   def info
+    if @def.nil?
+      raise ProjectNameError.new("Entity \"#{@entity.get_name}\" has no binary slot \"#{@slot}\".",
+        code: "binary_slot_unknown")
+    end
     feature&.info(@entity, @slot)
   end
 

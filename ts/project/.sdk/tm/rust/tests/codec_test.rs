@@ -1171,3 +1171,109 @@ fn binary_limits_at_the_transport() {
     let (_, body) = download(&timed(60.0), &base, "/stall-body");
     assert_eq!(kind(&body.expect("a body").err().expect("L7 stall")).1, "idle");
 }
+
+// --- the core read, the binary feature off ----------------------------------
+
+// A file read in core holds the type, identity and length rules, by the
+// functions the feature uses: answered from a script, nothing listening.
+#[test]
+fn codec_core_read() {
+    let config = make_config();
+    let entmap = getp(&config, "entity");
+    let mut read: Option<(String, String, Value)> = None;
+    for ename in keys(&entmap) {
+        for point in strs(&getp(&getp(&getp(&getp(&entmap, &ename), "op"), "load"), "points")) {
+            let res = getp(&point, "response");
+            if read.is_none() && get_str(&res, "kind").as_deref() == Some("raw") && getp(&res, "binary") == Value::Bool(true) {
+                read = Some((ename.clone(), action(&point).unwrap_or_default(), point.clone()));
+            }
+        }
+    }
+    let Some((ename, slot, point)) = read else {
+        println!("codec: core read skipped, this SDK has no binary read");
+        return;
+    };
+    let media = get_str(&getp(&point, "response"), "media").unwrap_or_default();
+    let file: Vec<u8> = [b"CORE-".to_vec(), vec![b'c'; 95]].concat();
+    let answer = |headers: Vec<(&str, String)>, body: &[u8]| {
+        let hs = Value::empty_map();
+        for (k, v) in headers {
+            setp(&hs, k, Value::str(v));
+        }
+        jo(vec![
+            ("status", Value::Num(200.0)),
+            ("statusText", Value::str("OK")),
+            ("headers", hs),
+            ("body", RUSTCRATE::utility::media::bytes_value(body)),
+        ])
+    };
+    let sent: Rc<std::cell::RefCell<Vec<Value>>> = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let core = |reply: Value| -> (Client, CodecEntity) {
+        let seen = sent.clone();
+        let fetch = RUSTCRATE::core::helpers::vfn(move |args| {
+            let def = RUSTCRATE::utility::voxgigstruct::get_elem(args, &Value::Num(1.0), Value::Noval);
+            seen.borrow_mut().push(getp(&def, "headers"));
+            reply.clone()
+        });
+        let client = new_client(jo(vec![("base", Value::str("http://api.test")), ("system", jo(vec![("fetch", fetch)]))]));
+        let e = entity(&client, &ename).expect("the generated codec table names the entity");
+        (e.set)(params(&point));
+        (client, e)
+    };
+    let typed = |extra: Vec<(&'static str, String)>| {
+        let mut h = vec![("content-type", media.clone())];
+        h.extend(extra);
+        h
+    };
+    let read_of = |e: &CodecEntity| (e.bytes.as_ref().expect("a binary read"))(&slot, Value::Noval, Value::Noval);
+
+    let (_c, e) = core(answer(typed(vec![("content-length", "100".into()), ("content-encoding", "identity, IDENTITY".into())]), &file));
+    assert_eq!(read_of(&e).expect("identity listed twice is identity"), file);
+    let asked: Vec<String> = match sent.borrow().last() {
+        Some(Value::Map(m)) => m.borrow().iter().filter(|(k, _)| k.eq_ignore_ascii_case("accept-encoding"))
+            .filter_map(|(_, v)| v.as_str().map(String::from)).collect(),
+        _ => Vec::new(),
+    };
+    assert_eq!(asked, vec!["identity".to_string()], "the core read asks for the bytes as stored");
+
+    let (_c, e) = core(answer(typed(vec![("content-encoding", "gzip".into())]), &file));
+    let err = read_of(&e).err().expect("a coded answer is refused");
+    assert_eq!(err.code, "binary_type_unexpected", "{}", err.msg);
+    assert!(err.msg.contains("content-encoding gzip"), "{}", err.msg);
+
+    let (_c, e) = core(answer(vec![("content-type", "text/html".into())], b"<b>x"));
+    assert_eq!(read_of(&e).err().map(|e| e.code), Some("binary_type_unexpected".to_string()));
+
+    let (_c, e) = core(answer(typed(vec![("content-length", "200".into())]), &file));
+    let err = read_of(&e).err().expect("a short body is refused");
+    assert_eq!(err.code, "binary_truncated", "{}", err.msg);
+    assert!(err.msg.contains("100 of the 200 bytes"), "{}", err.msg);
+
+    struct Broken(usize);
+    impl Read for Broken {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if 40 <= self.0 {
+                return Err(std::io::Error::other("socket hang up"));
+            }
+            let n = buf.len().min(40 - self.0);
+            buf[..n].fill(b'c');
+            self.0 += n;
+            Ok(n)
+        }
+    }
+    let (client, e) = core(Value::Noval);
+    let headers = typed(vec![("content-length", "100".into())]);
+    let util = client.get_root_ctx().util();
+    *util.fetcher.borrow_mut() = Rc::new(move |ctx, _url, _def| {
+        *ctx.stream_in.borrow_mut() = Some(Box::new(Broken(0)));
+        let hs = Value::empty_map();
+        for (k, v) in &headers {
+            setp(&hs, k, Value::str(v.clone()));
+        }
+        Ok(jo(vec![("status", Value::Num(200.0)), ("statusText", Value::str("OK")), ("headers", hs)]))
+    });
+    let err = read_of(&e).err().expect("a body that breaks is refused");
+    assert_eq!(err.code, "binary_truncated", "{}", err.msg);
+    assert!(!format!("{}{}", err.msg, err.to_json()).contains("socket hang up"), "{}", err.msg);
+    println!("codec: core read ran 5 case(s), 0 failed");
+}

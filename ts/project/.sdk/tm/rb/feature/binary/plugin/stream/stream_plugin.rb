@@ -20,10 +20,21 @@ class ProjectNameBinaryStreamSource < ProjectNameBinarySourceBase
     @stream = stream
     @size = size
     @spent = false
+    @ended = false
   end
 
   def kind
     "stream"
+  end
+
+  # A request that ended before this source was read to its end closes the
+  # caller's stream.
+  def release
+    return if @ended
+    @ended = true
+    @stream.close if @stream.respond_to?(:close)
+  rescue StandardError
+    nil
   end
 
   attr_reader :size
@@ -55,13 +66,23 @@ class ProjectNameBinaryStreamSource < ProjectNameBinarySourceBase
         end
         out << bytes
       end
-      if stream.respond_to?(:read) && !stream.is_a?(Enumerator)
-        while (piece = stream.read(CHUNK)) && !piece.empty?
-          take.call(piece)
+      begin
+        if stream.respond_to?(:read) && !stream.is_a?(Enumerator)
+          while (piece = stream.read(CHUNK)) && !piece.empty?
+            take.call(piece)
+          end
+        else
+          stream.each { |chunk| take.call(chunk) }
         end
-      else
-        stream.each { |chunk| take.call(chunk) }
+      rescue ProjectNameError
+        raise
+      rescue StandardError => e
+        failed = ctx.make_error("binary_source_refused", "The stream source failed while it was " \
+          "sent (#{e.class.name.to_s.split('::').last}).")
+        failed.failure = e
+        raise failed
       end
+      @ended = true
       if !size.nil? && count != size
         raise ctx.make_error("binary_source_refused", "A stream source gave #{count} of the " \
           "#{size} bytes it declared.")

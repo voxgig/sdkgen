@@ -94,7 +94,11 @@ func (f *AuditFeature) emit(ctx *core.Context, outcome string) {
 	}
 	if moved := transferMoved(ctx); nil != moved {
 		record["slot"] = moved.slot
-		record["bytes"] = moved.bytes
+		if moved.streamed {
+			record["streamed"] = true
+		} else {
+			record["bytes"] = moved.bytes
+		}
 	}
 	record = fclean(ctx, record)
 

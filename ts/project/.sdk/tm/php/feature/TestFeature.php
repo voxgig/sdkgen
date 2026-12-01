@@ -390,6 +390,10 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
                     if ($plain && is_string($seed['digest'] ?? null)) {
                         $stored['digest'] = $seed['digest'];
                     }
+                    // A seed that names no type is served as the operation declares.
+                    if (!$plain || !is_string($seed['type'] ?? null)) {
+                        $stored['untyped'] = true;
+                    }
                     $this->bytes[self::slotKey((string)$entity, (string)$id,
                         '$body' === $slot ? '' : (string)$slot)] = $stored;
                 }
@@ -581,6 +585,8 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
         $this->explainSlot($ctx, $stored);
 
         $size = strlen($stored['data']);
+        $media = \Voxgig\Struct\Struct::getpath($ctx->point, 'response.media');
+        $type = true === ($stored['untyped'] ?? null) && is_string($media) ? $media : $stored['type'];
         $tags = ['etag' => $stored['etag'], 'accept-ranges' => 'bytes', 'repr-digest' => $stored['digest']];
         $failed = self::precondition($stored, $headers, true);
         if (412 === $failed) {
@@ -599,10 +605,10 @@ class ProjectNameTestFeature extends ProjectNameBaseFeature
         if (is_array($range)) {
             [$first, $last] = $range;
             return self::bytesAnswer(206, 'Partial Content', $tags + [
-                'content-type' => $stored['type'], 'content-length' => (string)($last - $first + 1),
+                'content-type' => $type, 'content-length' => (string)($last - $first + 1),
                 'content-range' => "bytes {$first}-{$last}/{$size}"], substr($stored['data'], $first, $last - $first + 1));
         }
-        return self::bytesAnswer(200, 'OK', $tags + ['content-type' => $stored['type'],
+        return self::bytesAnswer(200, 'OK', $tags + ['content-type' => $type,
             'content-length' => (string)$size], $stored['data']);
     }
 

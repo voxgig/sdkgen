@@ -29,9 +29,15 @@ pub const ReadResult = union(enum) {
 pub const Reader = struct {
     ptr: *anyopaque,
     readFn: *const fn (ptr: *anyopaque, buf: []u8) ReadResult,
+    // Lets go of what the reader holds (a file, a body); called once.
+    closeFn: ?*const fn (ptr: *anyopaque) void = null,
 
     pub fn read(self: Reader, buf: []u8) ReadResult {
         return self.readFn(self.ptr, buf);
+    }
+
+    pub fn close(self: Reader) void {
+        if (self.closeFn) |f| f(self.ptr);
     }
 };
 
@@ -50,6 +56,8 @@ pub const SourceContent = struct {
     replayable: bool,
     spentFn: ?*const fn (ptr: *anyopaque) bool = null,
     openFn: *const fn (ptr: *anyopaque) OpenResult,
+    // Lets go of what the source holds once its request has ended, read or not.
+    releaseFn: ?*const fn (ptr: *anyopaque) void = null,
 };
 
 // Held as given. A string is content, sent as it is: nothing here reads a
@@ -149,6 +157,7 @@ pub const BodyPlan = struct {
     // What a source returned while the transport read it, which the
     // transport reports as its own failure.
     failure: ?*SdkError = null,
+    opened: std.ArrayList(*PlanReader) = .empty,
 
     pub fn make(parts: []const PlanPart, ty: ?[]const u8) *BodyPlan {
         const p = h.A().create(BodyPlan) catch unreachable;
@@ -189,7 +198,19 @@ pub const BodyPlan = struct {
         }
         const r = h.A().create(PlanReader) catch unreachable;
         r.* = .{ .plan = self, .transfer = transfer };
-        return .{ .ptr = @ptrCast(r), .readFn = PlanReader.read };
+        self.opened.append(h.A(), r) catch {};
+        return .{ .ptr = @ptrCast(r), .readFn = PlanReader.read, .closeFn = PlanReader.close };
+    }
+
+    // Every reader the plan opened closes what it holds, and each source lets
+    // go of what it was never asked for.
+    pub fn release(self: *BodyPlan) void {
+        for (self.opened.items) |r| PlanReader.close(@ptrCast(r));
+        for (self.parts) |part| {
+            if (part != .source) continue;
+            const c = part.source.content orelse continue;
+            if (c.releaseFn) |f| f(c.ptr);
+        }
     }
 
     pub fn to_value(self: *const BodyPlan) Value {
@@ -205,6 +226,13 @@ const PlanReader = struct {
     transfer: ?*control_mod.Transfer,
     at: usize = 0,
     cur: ?Reader = null,
+
+    fn close(p: *anyopaque) void {
+        const self: *PlanReader = @ptrCast(@alignCast(p));
+        if (self.cur) |cur| cur.close();
+        self.cur = null;
+        self.at = self.plan.parts.len;
+    }
 
     fn fail(self: *PlanReader, e: *SdkError) ReadResult {
         self.plan.failure = e;
@@ -228,6 +256,7 @@ const PlanReader = struct {
                             }
                             return .{ .n = n };
                         }
+                        cur.close();
                         self.cur = null;
                     },
                 }
@@ -292,7 +321,9 @@ pub const BinaryReadStream = struct {
         return self.transfer.info;
     }
 
+    // Lets the response go whether or not a chunk was read; twice is harmless.
     pub fn cancel(self: *BinaryReadStream) void {
+        if (self.inner) |inner| inner.close();
         self.inner = null;
     }
 };
@@ -384,8 +415,9 @@ fn as_size(v: Value) ?usize {
 }
 
 pub fn max_buffer(ctx: *Context) usize {
-    return as_size(h.getp(ctx.options, "maxBuffer")) orelse
-        as_size(h.getp(schema.shared_optspec(), "maxBuffer")) orelse DEFAULT_MAX_BUFFER;
+    const transfer = @import("transfer.zig");
+    const spec = transfer.numericOption(h.getp(schema.shared_optspec(), "maxBuffer"), DEFAULT_MAX_BUFFER, 0);
+    return @intCast(transfer.numericOption(h.getp(ctx.options, "maxBuffer"), spec, 0));
 }
 
 fn eql(a: []const u8, b: []const u8) bool {

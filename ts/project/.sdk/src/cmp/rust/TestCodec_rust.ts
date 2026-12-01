@@ -120,6 +120,9 @@ impl Handle for H${cls} {
         ${bin}.save_into(dir, opts, ctrl).map(|got| Rc::ptr_eq(&got, &self.0))
     }
     fn info(&self) -> Option<TransferInfo> {
+        ${bin}.info().ok().flatten()
+    }
+    fn info_checked(&self) -> R<Option<TransferInfo>> {
         ${bin}.info()
     }
 }
@@ -149,6 +152,8 @@ pub trait Handle {
     fn save(&self, path: &str, opts: Value, ctrl: BinaryCtrl) -> R<bool>;
     fn save_into(&self, dir: &str, opts: Value, ctrl: BinaryCtrl) -> R<bool>;
     fn info(&self) -> Option<TransferInfo>;
+    // info() as it answers: an unknown slot is refused.
+    fn info_checked(&self) -> R<Option<TransferInfo>>;
 }
 
 pub type OpFn = Box<dyn Fn(&str, Value, Value, OpWith) -> Result<Value, ${Name}Error>>;

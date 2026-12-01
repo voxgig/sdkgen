@@ -672,4 +672,85 @@ class CodecTest extends TestCase
             $this->assertSame("café {$label}", $ent->data_get()['$body'] ?? null);
         }
     }
+
+    // The core read of a slot, with the binary feature off: the same type,
+    // identity and length rules as the feature's, by the same functions.
+    private static function coreRead(): ?array
+    {
+        foreach (self::originSlots() as [$accessor, $slot, $point, $way]) {
+            if ('read' === $way) {
+                return [$accessor, $slot, $point];
+            }
+        }
+        return null;
+    }
+
+    private static function core(int $status, array $headers, mixed $body, array &$sent): object
+    {
+        [$accessor, $slot, $point] = self::coreRead();
+        $fetch = function (string $_url, array $def) use ($status, $headers, $body, &$sent): array {
+            $sent[] = $def['headers'] ?? [];
+            $res = ['status' => $status, 'statusText' => 'OK', 'headers' => $headers];
+            $res[is_string($body) ? 'body' : 'stream'] = $body;
+            return [$res, null];
+        };
+        $client = new ProjectNameSDK(['base' => 'http://api.test', 'system' => ['fetch' => $fetch]]);
+        $ent = $client->$accessor();
+        $ent->data_set(self::params($point));
+        $ent->match_set(self::params($point));
+        return self::handle($ent, '' === $slot ? null : $slot);
+    }
+
+    private static function refusal(callable $fn): ProjectNameError
+    {
+        try {
+            $fn();
+        } catch (ProjectNameError $err) {
+            return $err;
+        }
+        throw new \RuntimeException('expected a refusal');
+    }
+
+    public function test_h31_the_core_read_refuses_a_coded_answer_another_type_and_a_short_body(): void
+    {
+        if (null === self::coreRead()) {
+            $this->markTestSkipped('this SDK has no binary read');
+        }
+        $file = 'CORE-' . str_repeat('c', 95);
+        $media = (string)self::coreRead()[2]['response']['media'];
+        $typed = ['content-type' => $media, 'content-length' => (string)strlen($file)];
+
+        $sent = [];
+        $this->assertSame($file, self::core(200, $typed + ['content-encoding' => 'identity, IDENTITY'], $file, $sent)->bytes());
+        $asked = [];
+        foreach ($sent[0] ?? [] as $name => $value) {
+            if ('accept-encoding' === strtolower((string)$name)) {
+                $asked[] = $value;
+            }
+        }
+        $this->assertSame(['identity'], $asked);
+
+        $coded = self::refusal(fn () => self::core(200, $typed + ['content-encoding' => 'gzip'], $file, $sent)->bytes());
+        $this->assertSame('binary_type_unexpected', $coded->sdk_code, $coded->getMessage());
+        $this->assertStringContainsString('content-encoding gzip', $coded->getMessage());
+
+        $other = self::refusal(fn () => self::core(200, ['content-type' => 'text/html'], '<b>x', $sent)->bytes());
+        $this->assertSame('binary_type_unexpected', $other->sdk_code, $other->getMessage());
+
+        $short = self::refusal(fn () => self::core(200, ['content-length' => '200'] + $typed, $file, $sent)->bytes());
+        $this->assertSame('binary_truncated', $short->sdk_code, $short->getMessage());
+        $this->assertStringContainsString('100 of the 200 bytes', $short->getMessage());
+
+        $broken = (function () use ($file) {
+            yield substr($file, 0, 40);
+            throw new \RuntimeException('socket hang up');
+        })();
+        $failed = self::refusal(fn () => self::core(200, $typed, $broken, $sent)->bytes());
+        $this->assertSame('binary_truncated', $failed->sdk_code, $failed->getMessage());
+        $this->assertStringNotContainsString('socket hang up', $failed->getMessage());
+
+        $unchanged = self::refusal(fn () => self::core(304, $typed, null, $sent)->bytes());
+        $this->assertSame('request_status', $unchanged->sdk_code);
+        $this->assertSame(304, $unchanged->status);
+    }
 }

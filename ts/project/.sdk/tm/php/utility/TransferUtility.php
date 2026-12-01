@@ -5,6 +5,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/../core/Error.php';
 require_once __DIR__ . '/BinaryUtility.php';
+require_once __DIR__ . '/Media.php';
 
 class ProjectNameTransfer
 {
@@ -14,6 +15,12 @@ class ProjectNameTransfer
     public const IDLE = 30000;
     public const LOOPBACK = ['127.0.0.1', '[::1]', '::1', 'localhost'];
     public const IDEMPOTENT = ['GET', 'HEAD', 'OPTIONS', 'PUT', 'DELETE', 'TRACE'];
+    // The largest whole number every target holds exactly.
+    public const MAX_SAFE = 9007199254740991;
+    // A numeric header past MAX_SAFE: no header value is negative.
+    public const UNFIT = -1;
+    // What an error answer to a file point is read to; the rest is let go.
+    public const ERROR_BODY_MAX = 65536;
 
     // The transfer record a request carries: the fetch definition's mark,
     // else the call's own.
@@ -32,9 +39,152 @@ class ProjectNameTransfer
         return is_array($found) ? $found : [];
     }
 
-    private static function limit(mixed $value, int $fallback): int
+    // A numeric option: a whole number within MAX_SAFE, at least `min`;
+    // anything else, a string included, takes the default and never "no limit".
+    public static function numericOption(mixed $value, int $fallback, int $min = 0): int
     {
-        return is_numeric($value) && is_finite((float)$value) && 0 <= (float)$value ? (int)$value : $fallback;
+        $whole = is_int($value) || (is_float($value) && is_finite($value) && floor($value) === $value);
+        return $whole && $min <= $value && $value <= self::MAX_SAFE ? (int)$value : $fallback;
+    }
+
+    // A numeric header, digits only: its value, null when absent or not all
+    // digits, UNFIT past MAX_SAFE.
+    public static function headerInteger(mixed $headers, string $name): ?int
+    {
+        $text = trim(ProjectNameMedia::headerValue($headers, $name));
+        if (1 !== preg_match('/^\d+$/D', $text)) {
+            return null;
+        }
+        $digits = ltrim($text, '0');
+        return 16 < strlen($digits) || self::MAX_SAFE < (int)$digits ? self::UNFIT : (int)$digits;
+    }
+
+    // `bytes <first>-<last>/<total or *>`, digits only and within MAX_SAFE,
+    // first <= last < total; null for anything else.
+    public static function contentRange(mixed $header): ?array
+    {
+        if (1 !== preg_match('/^bytes (\d+)-(\d+)\/(\d+|\*)$/D', trim((string)$header), $m)) {
+            return null;
+        }
+        $num = function (string $digits): ?int {
+            $digits = ltrim($digits, '0');
+            return 16 < strlen($digits) || self::MAX_SAFE < (int)$digits ? null : (int)$digits;
+        };
+        $first = $num($m[1]);
+        $last = $num($m[2]);
+        $total = '*' === $m[3] ? null : $num($m[3]);
+        if (null === $first || null === $last || $last < $first || ('*' !== $m[3] && (null === $total || $total <= $last))) {
+            return null;
+        }
+        return null === $total ? ['first' => $first, 'last' => $last] :
+            ['first' => $first, 'last' => $last, 'total' => $total];
+    }
+
+    // A 206's range is the one asked for: `{ start, length }` from its start
+    // to its end, or the file's end; `{ last }` the file's last bytes, all of
+    // them.
+    public static function rangeAnswered(?array $asked, ?array $answered): bool
+    {
+        if (null === $asked || null === $answered) {
+            return false;
+        }
+        $total = $answered['total'] ?? null;
+        if (isset($asked['last'])) {
+            return null !== $total && $answered['last'] === $total - 1 &&
+                $answered['first'] === max(0, $total - $asked['last']);
+        }
+        $end = $asked['start'] + $asked['length'] - 1;
+        return $answered['first'] === $asked['start'] &&
+            $answered['last'] === (null === $total ? $end : min($end, $total - 1));
+    }
+
+    // A failure while a body was read, as the SDK's own: one it already
+    // coded stands; anything else is a truncated transfer, the cause kept
+    // unseen.
+    public static function bodyFailure(ProjectNameContext $ctx, \Throwable $err, int $count, ?int $total = null): ProjectNameError
+    {
+        if ($err instanceof ProjectNameError && (str_starts_with($err->sdk_code, 'binary_') ||
+            'timeout' === $err->sdk_code || 'request_aborted' === $err->sdk_code)) {
+            return $err;
+        }
+        $failed = $ctx->make_error('binary_truncated', "The transfer stopped after {$count}" .
+            (null === $total ? '' : " of {$total}") . ' bytes.');
+        $failed->cause = $err;
+        return $failed;
+    }
+
+    public static function essence(mixed $type): string
+    {
+        return strtolower(trim(explode(';', is_string($type) ? $type : '')[0]));
+    }
+
+    // The codings an answer lists, '' where it lists none but identity.
+    public static function contentCoding(mixed $headers): string
+    {
+        $out = [];
+        foreach (explode(',', ProjectNameMedia::headerValue($headers, 'content-encoding')) as $coding) {
+            $coding = strtolower(trim($coding));
+            if ('' !== $coding && 'identity' !== $coding) {
+                $out[] = $coding;
+            }
+        }
+        return implode(', ', $out);
+    }
+
+    // A declared type, or a `type/*` or `*/*` pattern, that the answered one is.
+    public static function declaredType(mixed $point, string $answered): bool
+    {
+        $res = \Voxgig\Struct\Struct::getprop($point, 'response');
+        $alts = \Voxgig\Struct\Struct::getprop($res, 'alternatives');
+        $declared = [\Voxgig\Struct\Struct::getprop($res, 'media')];
+        foreach (is_array($alts) ? $alts : [] as $alt) {
+            $declared[] = \Voxgig\Struct\Struct::getprop($alt, 'media');
+        }
+        if ('' === $answered) {
+            return false;
+        }
+        foreach ($declared as $media) {
+            $media = self::essence($media);
+            if ('' !== $media && ($media === $answered || '*/*' === $media ||
+                (str_ends_with($media, '/*') && str_starts_with($answered, substr($media, 0, -1))))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // What a file answer must be before a byte of it is taken: uncoded where
+    // `identity` holds, and of a type the operation declares. Its essence.
+    public static function answeredFile(ProjectNameContext $ctx, mixed $headers, bool $identity): string
+    {
+        $coding = self::contentCoding($headers);
+        if ('' !== $coding && $identity) {
+            throw $ctx->make_error('binary_type_unexpected', 'The server answered a file compressed ' .
+                "(content-encoding {$coding}), which a file transfer never decodes.");
+        }
+        $type = self::essence(ProjectNameMedia::headerValue($headers, 'content-type'));
+        if (!self::declaredType($ctx->point, $type)) {
+            throw $ctx->make_error('binary_type_unexpected', 'The server answered ' .
+                ('' === $type ? 'no media type' : $type) . ' where the operation declares ' .
+                self::essence(\Voxgig\Struct\Struct::getpath($ctx->point, 'response.media')) . '.');
+        }
+        return $type;
+    }
+
+    // A body's count against its declared length: past it as it arrives,
+    // short of it at the end.
+    public static function lengthFailure(ProjectNameContext $ctx, int $count, ?int $length, bool $ended): ?ProjectNameError
+    {
+        if (null === $length) {
+            return null;
+        }
+        if ($length < $count) {
+            return $ctx->make_error('binary_truncated', "The server sent more than the {$length} bytes it declared.");
+        }
+        if ($ended && $count !== $length) {
+            return $ctx->make_error('binary_truncated', "The server sent {$count} of the {$length} bytes it declared.");
+        }
+        return null;
     }
 
     // Zero switches a limit off.
@@ -42,8 +192,8 @@ class ProjectNameTransfer
     {
         $opts = self::binaryOptions($ctx);
         return [
-            'connect' => self::limit($opts['connect'] ?? null, self::CONNECT),
-            'idle' => self::limit($opts['idle'] ?? null, self::IDLE),
+            'connect' => self::numericOption($opts['connect'] ?? null, self::CONNECT),
+            'idle' => self::numericOption($opts['idle'] ?? null, self::IDLE),
         ];
     }
 
@@ -73,6 +223,11 @@ class ProjectNameTransfer
         $transfer = self::of($ctx);
         if (null === $transfer) {
             return null;
+        }
+        // A stream handed to the caller is read after the record: it has no count.
+        if (true === ($transfer['streamed'] ?? null)) {
+            return ['slot' => (string)($transfer['slot'] ?? ''), 'direction' => (string)($transfer['direction'] ?? ''),
+                'streamed' => true];
         }
         $bytes = $transfer['count'] ?? null;
         if (!is_int($bytes) && !is_float($bytes)) {

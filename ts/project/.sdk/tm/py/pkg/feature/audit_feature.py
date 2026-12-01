@@ -85,7 +85,10 @@ class ProjectNameAuditFeature(ProjectNameBaseFeature):
         moved = transfer_moved(ctx)
         if moved is not None:
             entry["slot"] = moved["slot"]
-            entry["bytes"] = moved["bytes"]
+            if moved.get("streamed") is True:
+                entry["streamed"] = True
+            else:
+                entry["bytes"] = moved["bytes"]
         record = ctx.utility.clean(ctx, entry)
 
         records = self.client._audit["records"]

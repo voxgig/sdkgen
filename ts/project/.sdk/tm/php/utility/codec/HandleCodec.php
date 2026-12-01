@@ -95,6 +95,10 @@ class ProjectNameBinaryHandle
     // What the server said of the last completed transfer of this slot.
     public function info(): ?array
     {
+        if (null === $this->def) {
+            throw new ProjectNameError('binary_slot_unknown',
+                "Entity \"{$this->entity->get_name()}\" has no binary slot \"{$this->slot}\".");
+        }
         return $this->feature()?->info($this->entity, $this->slot);
     }
 

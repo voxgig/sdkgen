@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from projectname_sdk.core.binary_source import BinarySourceBase, to_bytes
+from projectname_sdk.utility.transfer import error_name
 
 
 def _whole(value):
@@ -48,17 +49,52 @@ class BinaryStreamSource(BinarySourceBase):
         self._spent = True
         return self._read(ctx)
 
+    # A request that never read this source still lets the caller's go.
+    def release(self):
+        if self._spent:
+            return
+        self._spent = True
+        _let_go(self._stream)
+
     def _read(self, ctx):
         count = 0
-        for chunk in _chunks(self._stream):
-            count += len(chunk)
-            if self._size is not None and self._size < count:
-                raise ctx.make_error("binary_source_refused", "A stream source gave more than the " +
-                                     str(self._size) + " bytes it declared.")
-            yield chunk
+        ended = False
+        chunks = _chunks(self._stream)
+        try:
+            while True:
+                try:
+                    chunk = next(chunks)
+                except StopIteration:
+                    ended = True
+                    break
+                except Exception as err:
+                    ended = True
+                    made = ctx.make_error("binary_source_refused", "The stream source failed while "
+                                          "it was sent (" + error_name(err) + ").")
+                    made.__cause__ = err
+                    raise made from err
+                count += len(chunk)
+                if self._size is not None and self._size < count:
+                    raise ctx.make_error("binary_source_refused", "A stream source gave more than the " +
+                                         str(self._size) + " bytes it declared.")
+                yield chunk
+        finally:
+            if not ended:
+                _let_go(self._stream)
         if self._size is not None and count != self._size:
             raise ctx.make_error("binary_source_refused", "A stream source gave " + str(count) +
                                  " of the " + str(self._size) + " bytes it declared.")
+
+
+# A caller's stream left before its end: closed, a file object and a
+# generator alike.
+def _let_go(stream):
+    close = getattr(stream, "close", None)
+    if callable(close):
+        try:
+            close()
+        except Exception:
+            pass
 
 
 def _chunks(stream):

@@ -44,6 +44,18 @@ pub fn make_fetch_def_util(ctx: &Rc<Context>) -> Result<Value, ProjectNameError>
             ("slot", Value::str(t.slot.clone())),
             ("direction", Value::str(t.direction.clone())),
         ]));
+        // A file read in core asks for the bytes as stored; the feature asks for itself.
+        if "read" == t.direction && t.receive.is_none() {
+            let headers = spec.borrow().headers.clone();
+            if let Value::Map(m) = &headers {
+                let named: Vec<String> =
+                    m.borrow().keys().filter(|k| k.eq_ignore_ascii_case("accept-encoding")).cloned().collect();
+                for k in named {
+                    m.borrow_mut().shift_remove(&k);
+                }
+                setp(&headers, "accept-encoding", Value::str("identity"));
+            }
+        }
     }
 
     // A body that streams stays beside the definition, in ctx.plan, as the

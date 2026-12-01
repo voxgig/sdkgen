@@ -52,28 +52,11 @@ func binaryOptions(ctx *core.Context) map[string]any {
 	return map[string]any{}
 }
 
-func limitOf(value any, fallback int) int {
-	switch n := value.(type) {
-	case int:
-		if 0 <= n {
-			return n
-		}
-	case int64:
-		if 0 <= n {
-			return int(n)
-		}
-	case float64:
-		if 0 <= n {
-			return int(n)
-		}
-	}
-	return fallback
-}
-
 // Zero switches a limit off.
 func transferLimits(ctx *core.Context) (int, int) {
 	opts := binaryOptions(ctx)
-	return limitOf(opts["connect"], transferConnect), limitOf(opts["idle"], transferIdle)
+	return int(core.NumericOption(opts["connect"], transferConnect, 0)),
+		int(core.NumericOption(opts["idle"], transferIdle, 0))
 }
 
 func transferHosts(ctx *core.Context) []string {
@@ -220,6 +203,15 @@ func (t *transferTimer) stopped() error {
 	return t.expired
 }
 
+// No limit runs while nothing waits on the network.
+func (t *transferTimer) pause() {
+	t.mu.Lock()
+	if nil != t.timer {
+		t.timer.Stop()
+	}
+	t.mu.Unlock()
+}
+
 func (t *transferTimer) settle() {
 	t.mu.Lock()
 	if nil != t.timer {
@@ -229,23 +221,31 @@ func (t *transferTimer) settle() {
 }
 
 // Each chunk that passes is a byte moved; once a limit has expired, no read
-// is taken again.
+// is taken again. A response body is timed only while a read of it waits on
+// the network, never while its reader has not asked for more.
 type tickingReader struct {
-	inner io.Reader
-	timer *transferTimer
-	done  func()
+	inner   io.Reader
+	timer   *transferTimer
+	done    func()
+	waiting bool
 }
 
 func (r *tickingReader) Read(buf []byte) (int, error) {
 	if err := r.timer.stopped(); nil != err {
 		return 0, err
 	}
+	if r.waiting {
+		r.timer.arm("idle")
+	}
 	n, err := r.inner.Read(buf)
+	if r.waiting {
+		r.timer.pause()
+	}
 	if expired := r.timer.stopped(); nil != expired {
 		r.finish()
 		return 0, expired
 	}
-	if 0 < n {
+	if 0 < n && !r.waiting {
 		r.timer.moved()
 	}
 	if nil != err {
@@ -271,8 +271,9 @@ func (r *tickingReader) Close() error {
 
 // Runs one exchange of a file transfer under its connect and idle limits:
 // connect until the first byte moves either way (request body sent or
-// response headers read), then idle between bytes, the response body
-// included. Each expiry aborts the exchange and fails it with `timeout`.
+// response headers read), then idle between bytes sent and while a read of
+// the response body waits on the network. Each expiry aborts the exchange
+// and fails it with `timeout`.
 func timedTransfer(ctx *core.Context, fetchdef map[string]any,
 	send func(def map[string]any) (any, error)) (any, error) {
 	connect, idle := transferLimits(ctx)
@@ -332,7 +333,7 @@ func timedTransfer(ctx *core.Context, fetchdef map[string]any,
 		release()
 		return got.res, got.err
 	}
-	t.moved()
+	t.pause()
 
 	res, ok := got.res.(map[string]any)
 	if !ok {
@@ -347,7 +348,7 @@ func timedTransfer(ctx *core.Context, fetchdef map[string]any,
 		release()
 		return res, nil
 	}
-	wrapped := &tickingReader{inner: stream, timer: t, done: release}
+	wrapped := &tickingReader{inner: stream, timer: t, done: release, waiting: true}
 	answer := map[string]any{}
 	for k, v := range res {
 		answer[k] = v

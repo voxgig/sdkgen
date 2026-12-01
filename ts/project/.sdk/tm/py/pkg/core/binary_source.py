@@ -161,6 +161,7 @@ class BodyPlan:
         self.type = mtype
         # What a source raised while the transport read it.
         self.failure = None
+        self._bodies = []
 
     @property
     def size(self):
@@ -186,8 +187,20 @@ class BodyPlan:
             transfer["attempt"] = transfer.get("attempt", 0) + 1
             transfer["count"] = 0
         body = PlanBody(self, ctx, transfer)
+        self._bodies.append(body)
         size = self.size
         return SizedPlanBody(body, size) if size else body
+
+    # Once a request ends, every body opened for it is closed, and a source
+    # no body reached is let go: a caller's stream is closed, read or not.
+    def release(self):
+        bodies, self._bodies = self._bodies, []
+        for body in bodies:
+            body.close()
+        for part in self.parts:
+            release = getattr(part, "release", None)
+            if is_source(part) and callable(release):
+                release()
 
     def to_json(self):
         desc = {"binary$": "stream"}
@@ -253,6 +266,12 @@ class PlanBody:
             if not chunk:
                 return
             yield chunk
+
+    def close(self):
+        try:
+            self._chunks.close()
+        except Exception:
+            pass
 
     def to_json(self):
         return self._plan.to_json()

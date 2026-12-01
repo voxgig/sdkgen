@@ -132,8 +132,18 @@ impl<E: ProjectNameEntityBase + 'static> BinaryHandle<E> {
     }
 
     // What the server said of the last completed transfer of this slot.
-    pub fn info(&self) -> Option<TransferInfo> {
-        self.entity.binary_info()?.borrow().get(&self.slot).cloned()
+    pub fn info(&self) -> Result<Option<TransferInfo>, ProjectNameError> {
+        self.known()?;
+        Ok(self.entity.binary_info().and_then(|infos| infos.borrow().get(&self.slot).cloned()))
+    }
+
+    fn known(&self) -> Result<&'static BinarySlot, ProjectNameError> {
+        self.def.ok_or_else(|| {
+            ProjectNameError::new(
+                "binary_slot_unknown",
+                &format!("Entity \"{}\" has no binary slot \"{}\".", self.entity.get_name(), self.slot),
+            )
+        })
     }
 
     fn feature(&self, what: &str) -> Result<Rc<dyn BinaryExt>, ProjectNameError> {
@@ -188,16 +198,7 @@ impl<E: ProjectNameEntityBase + 'static> BinaryHandle<E> {
     }
 
     fn direction(&self, way: &str) -> Result<&'static BinarySlot, ProjectNameError> {
-        let def = self.def.ok_or_else(|| {
-            ProjectNameError::new(
-                "binary_slot_unknown",
-                &format!(
-                    "Entity \"{}\" has no binary slot \"{}\".",
-                    self.entity.get_name(),
-                    self.slot
-                ),
-            )
-        })?;
+        let def = self.known()?;
         let op = if "read" == way { def.read } else { def.write };
         if op.is_none() {
             return Err(ProjectNameError::new(

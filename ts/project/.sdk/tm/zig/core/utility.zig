@@ -1480,6 +1480,18 @@ pub fn make_fetch_def_util(ctx: *Context) E!Value {
     // transfer from a record request.
     if (ctx.transfer()) |t| {
         h.setp(fetchdef, "transfer", h.jo(&.{ .{ "slot", h.vstr(t.slot) }, .{ "direction", h.vstr(t.direction) } }));
+        // A file read in core asks for the bytes as stored; the feature asks for itself.
+        const sent = h.getp(fetchdef, "headers");
+        if (std.mem.eql(u8, t.direction, "read") and t.receive == null and sent == .object) {
+            while (true) {
+                var kit = sent.object.iterator();
+                const named: ?[]const u8 = while (kit.next()) |kv| {
+                    if (std.ascii.eqlIgnoreCase(kv.key_ptr.*, "accept-encoding")) break kv.key_ptr.*;
+                } else null;
+                _ = sent.object.fetchOrderedRemove(named orelse break);
+            }
+            h.setp(sent, "accept-encoding", h.vstr("identity"));
+        }
     }
 
     // A body that streams goes to the transport as a reader: `body` is a
@@ -1581,8 +1593,20 @@ pub fn make_request_util(ctx: *Context) E!*Response {
         return response;
     };
 
+    // A copy without the transfer: what it later holds is never shown.
     const c = ctx.ctrl;
-    if (c.has_explain()) h.setp(c.explain, "fetchdef", fetchdef);
+    if (c.has_explain()) {
+        const shown = h.omap();
+        if (fetchdef == .object) {
+            var it = fetchdef.object.iterator();
+            while (it.next()) |kv| {
+                if (!std.mem.eql(u8, kv.key_ptr.*, "transfer") and !std.mem.eql(u8, kv.key_ptr.*, "reopen")) {
+                    h.setp(shown, kv.key_ptr.*, kv.value_ptr.*);
+                }
+            }
+        }
+        h.setp(c.explain, "fetchdef", shown);
+    }
 
     spec.step = "prerequest";
 
@@ -1617,11 +1641,29 @@ pub fn make_request_util(ctx: *Context) E!*Response {
         if (plan.failure) |f| {
             if (out_resp.err != null) out_resp.err = f;
         }
+        plan.release();
     }
+    boundErrorBody(ctx, out_resp);
 
     spec.step = "postrequest";
     ctx.response = out_resp;
     return out_resp;
+}
+
+// A failed answer to a file transfer is read to a small bound for the
+// error's preview; the rest of its body is let go.
+fn boundErrorBody(ctx: *Context, r: *Response) void {
+    if (ctx.transfer() == null or r.status < 400 or r.stream != .function) return;
+    var out: std.ArrayList(u8) = .empty;
+    while (out.items.len < transfer_mod.ERROR_BODY_MAX) {
+        const chunk = h.call_vfn(r.stream, h.vnull());
+        if (chunk != .string or 0 == chunk.string.len) break;
+        const room = transfer_mod.ERROR_BODY_MAX - out.items.len;
+        out.appendSlice(h.A(), chunk.string[0..@min(room, chunk.string.len)]) catch {};
+    }
+    if (r.cancel == .function) _ = h.call_vfn(r.cancel, h.vnull());
+    r.stream = h.vnull();
+    r.body = h.vstr(out.items);
 }
 
 pub fn make_response_util(ctx: *Context) E!*Response {
@@ -2720,17 +2762,82 @@ pub fn fetcher_util(ctx: *Context, fullurl: []const u8, fetchdef: Value) E!Value
     }
 
     if (sys_fetch == .function) {
-        const out = if (ctx.transfer()) |t| transfer_mod.timedFetch(ctx, t, sys_fetch, fullurl, fetchdef) else h.call_vfn(sys_fetch, h.ja(&.{ h.vstr(fullurl), fetchdef }));
-        if (h.get_str(out, "__lapse__") != null) {
-            return ctx.fail_err(ctx.transfer().?.lapse.?);
-        }
-        if (h.get_str(out, "__err__")) |msg| {
-            return ctx.fail("fetch_system", msg);
-        }
-        return out;
+        if (!transfer_mod.governed(ctx)) return sendOnce(ctx, sys_fetch, fullurl, fetchdef);
+        return suppliedHops(ctx, sys_fetch, fullurl, fetchdef);
     }
 
     return ctx.fail("fetch_invalid", "system.fetch is not a valid function");
+}
+
+fn sendOnce(ctx: *Context, fetch: Value, url: []const u8, def: Value) E!Value {
+    const out = if (ctx.transfer()) |t| transfer_mod.timedFetch(ctx, t, fetch, url, def) else h.call_vfn(fetch, h.ja(&.{ h.vstr(url), def }));
+    if (h.get_str(out, "__lapse__") != null) {
+        return ctx.fail_err(ctx.transfer().?.lapse.?);
+    }
+    if (h.get_str(out, "__err__")) |msg| {
+        return ctx.fail("fetch_system", msg);
+    }
+    return out;
+}
+
+// This target ships no transport, so the hop rule runs around the supplied
+// fetch: it is asked not to follow, a 3xx it returns is decided here, and an
+// answer that shows it followed a redirect itself is refused. A fetch whose
+// answer says nothing of the URL it reached is judged by the hop rule alone.
+fn suppliedHops(ctx: *Context, fetch: Value, fullurl: []const u8, fetchdef: Value) E!Value {
+    var url = fullurl;
+    var def = h.clone(fetchdef);
+    h.setp(def, "redirect", h.vstr("manual"));
+    var hops: usize = 0;
+    while (true) {
+        const out = try sendOnce(ctx, fetch, url, def);
+        const status: i64 = if (h.getp(out, "status") == .null) 0 else h.to_int(h.getp(out, "status"));
+        const ask: transfer_mod.HopAsk = .{
+            .url = url,
+            .method = h.get_str(def, "method") orelse "GET",
+            .status = status,
+            .location = transfer_mod.header(h.getp(out, "headers"), "location"),
+            .hops = hops,
+            .body = h.getp(def, "body") != .null,
+            .replayable = if (ctx.plan) |p| p.replayable() else true,
+            .redirected = h.get_bool(out, "redirected") orelse false,
+            .final_url = h.get_str(out, "url") orelse "",
+        };
+        switch (transfer_mod.nextHop(ctx, ask)) {
+            .answer => return out,
+            .refuse => |why| {
+                transfer_mod.cancelBody(out);
+                return ctx.fail_err(transfer_mod.redirectRefused(status, why));
+            },
+            .follow => |f| {
+                transfer_mod.cancelBody(out);
+                const headers = h.omap();
+                const given = h.getp(def, "headers");
+                if (given == .object) {
+                    var it = given.object.iterator();
+                    while (it.next()) |kv| {
+                        const name = kv.key_ptr.*;
+                        const drop = (f.toget and std.ascii.startsWithIgnoreCase(name, "content-")) or
+                            (f.cross and transfer_mod.isCredential(ctx, name));
+                        if (!drop) h.setp(headers, name, kv.value_ptr.*);
+                    }
+                }
+                const nextdef = h.clone(def);
+                h.setp(nextdef, "method", h.vstr(f.method));
+                h.setp(nextdef, "headers", headers);
+                if (f.toget) {
+                    _ = nextdef.object.fetchOrderedRemove("body");
+                    _ = nextdef.object.fetchOrderedRemove("reopen");
+                } else if (h.getp(def, "reopen") == .function) {
+                    h.setp(nextdef, "body", h.call_vfn(h.getp(def, "reopen"), h.vnull()));
+                }
+                if (getonly_refusal(f.next, nextdef)) |msg| return ctx.fail("fetch_getonly_block", msg);
+                url = f.next;
+                def = nextdef;
+                hops += 1;
+            },
+        }
+    }
 }
 
 // A GET-only live run refuses any other method before it is sent. The error

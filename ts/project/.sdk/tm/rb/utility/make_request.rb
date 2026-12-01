@@ -24,7 +24,8 @@ module ProjectNameUtilities
       return response, nil
     end
 
-    ctx.ctrl.explain["fetchdef"] = fetchdef if ctx.ctrl.explain
+    # The transfer record can come to hold the bytes it read: never shown.
+    ctx.ctrl.explain["fetchdef"] = fetchdef.reject { |k, _| k == "transfer" || k == "reopen" } if ctx.ctrl.explain
 
     spec.step = "prerequest"
     url = fetchdef["url"] || ""
@@ -53,6 +54,7 @@ module ProjectNameUtilities
     # transport's own report names only itself.
     failure = spec.body.is_a?(ProjectNameBodyPlan) ? spec.body.failure : nil
     response.err = failure if !failure.nil? && !response.err.nil?
+    spec.body.release if spec.body.is_a?(ProjectNameBodyPlan)
 
     spec.step = "postrequest"
     ctx.response = response

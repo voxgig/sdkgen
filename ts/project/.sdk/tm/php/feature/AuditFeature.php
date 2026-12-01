@@ -105,7 +105,12 @@ class ProjectNameAuditFeature extends ProjectNameBaseFeature
         $moved = ProjectNameTransfer::moved($ctx);
         if (null !== $moved) {
             $entry['slot'] = $moved['slot'];
-            $entry['bytes'] = $moved['bytes'];
+            if (is_int($moved['bytes'] ?? null)) {
+                $entry['bytes'] = $moved['bytes'];
+            }
+            if (true === ($moved['streamed'] ?? null)) {
+                $entry['streamed'] = true;
+            }
         }
         $record = ($ctx->utility->clean)($ctx, $entry);
 

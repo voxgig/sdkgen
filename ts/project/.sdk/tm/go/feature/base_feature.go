@@ -69,10 +69,12 @@ func (f *BaseFeature) PreDone(ctx *core.Context)                       {}
 func (f *BaseFeature) PreUnexpected(ctx *core.Context)                 {}
 
 // What a file transfer moved, for a record of it; never the bytes themselves.
+// A stream handed to the caller is read after the record: it has no count.
 type transferBytes struct {
 	slot      string
 	direction string
 	bytes     int64
+	streamed  bool
 }
 
 func transferMoved(ctx *core.Context) *transferBytes {
@@ -82,6 +84,9 @@ func transferMoved(ctx *core.Context) *transferBytes {
 	}
 	if nil == transfer {
 		return nil
+	}
+	if transfer.Streamed {
+		return &transferBytes{slot: transfer.Slot, direction: transfer.Direction, streamed: true}
 	}
 	moved := &transferBytes{slot: transfer.Slot, direction: transfer.Direction, bytes: transfer.Count}
 	if 0 == moved.bytes && 0 == transfer.Attempt {

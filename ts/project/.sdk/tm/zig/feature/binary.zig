@@ -14,6 +14,7 @@ const binary = @import("../core/binary.zig");
 const control = @import("../core/control.zig");
 const response_mod = @import("../core/response.zig");
 const sup = @import("support.zig");
+const transfer = @import("../core/transfer.zig");
 pub const table = @import("binary/plugins.zig");
 
 const Value = h.Value;
@@ -31,7 +32,7 @@ const Res = binary.Res;
 
 const PROGRESS_INTERVAL_MS: i64 = 100;
 
-const DEFAULT_MAX_BYTES: f64 = 1073741824.0;
+const DEFAULT_MAX_BYTES: u64 = 1073741824;
 
 const CHUNK: usize = 65536;
 
@@ -80,22 +81,61 @@ pub const Plugins = struct {
     digest: ?DigestPlugin = null,
 };
 
+// Unicode's format characters (category Cf), the bidirectional and
+// zero-width ones among them; std has no category table.
+const FORMAT_CHARS = [_][2]u21{
+    .{ 0x00AD, 0x00AD }, .{ 0x0600, 0x0605 }, .{ 0x061C, 0x061C }, .{ 0x06DD, 0x06DD }, .{ 0x070F, 0x070F },
+    .{ 0x0890, 0x0891 }, .{ 0x08E2, 0x08E2 }, .{ 0x180E, 0x180E }, .{ 0x200B, 0x200F }, .{ 0x202A, 0x202E },
+    .{ 0x2060, 0x2064 }, .{ 0x2066, 0x206F }, .{ 0xFEFF, 0xFEFF }, .{ 0xFFF9, 0xFFFB }, .{ 0x110BD, 0x110BD },
+    .{ 0x110CD, 0x110CD }, .{ 0x13430, 0x1343F }, .{ 0x1BCA0, 0x1BCA3 }, .{ 0x1D173, 0x1D17A },
+    .{ 0xE0001, 0xE0001 }, .{ 0xE0020, 0xE007F },
+};
+
+// Controls (C0, C1), line and paragraph separators, format characters, and
+// the characters a file system reserves.
+fn unsafeChar(c: u21) bool {
+    if (c <= 0x1f or (0x7f <= c and c <= 0x9f) or c == 0x2028 or c == 0x2029) return true;
+    for (FORMAT_CHARS) |r| {
+        if (r[0] <= c and c <= r[1]) return true;
+    }
+    return c < 0x80 and std.mem.indexOfScalar(u8, ":*?\"<>|", @intCast(c)) != null;
+}
+
+fn isSpace(c: u21) bool {
+    return switch (c) {
+        0x09...0x0d, 0x20, 0x85, 0xa0, 0x1680, 0x2000...0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff => true,
+        else => false,
+    };
+}
+
+// At most `max` bytes of UTF-8, never cut inside a character.
+pub fn cut_utf8(text: []const u8, max: usize) []const u8 {
+    if (text.len <= max) return text;
+    var end = max;
+    while (0 < end and 0x80 == (text[end] & 0xC0)) end -= 1;
+    return text[0..end];
+}
+
 // The name a server gives a file, made safe to join to a directory: its base
-// name, without control or reserved characters, never `.` or `..`.
+// name, without control or reserved characters, never a dotfile, `.` or `..`.
+// A name that is not UTF-8 is no name.
 pub fn safe_name(name: []const u8) ?[]const u8 {
     const at = std.mem.lastIndexOfAny(u8, name, "/\\");
     const last = if (at) |i| name[i + 1 ..] else name;
+    const view = std.unicode.Utf8View.init(last) catch return null;
     var out: std.ArrayList(u8) = .empty;
-    for (last) |c| {
-        if (c < 0x20 or c == 0x7f or std.mem.indexOfScalar(u8, ":*?\"<>|", c) != null) continue;
-        out.append(h.A(), c) catch {};
+    var it = view.iterator();
+    while (it.nextCodepointSlice()) |cs| {
+        const c = std.unicode.utf8Decode(cs) catch continue;
+        if (!unsafeChar(c)) out.appendSlice(h.A(), cs) catch {};
     }
-    var base = std.mem.trimEnd(u8, out.items, ". ");
-    var dotless = true;
-    for (base) |c| {
-        if (c != '.' and c != ' ') dotless = false;
+    var base = std.mem.trimEnd(u8, std.mem.trimStart(u8, out.items, "."), ". ");
+    var blank = true;
+    var bit = (std.unicode.Utf8View.init(base) catch return null).iterator();
+    while (bit.nextCodepoint()) |c| {
+        if (c != '.' and !isSpace(c)) blank = false;
     }
-    if (0 == base.len or dotless) return null;
+    if (blank) return null;
     const dot = std.mem.indexOfScalar(u8, base, '.') orelse base.len;
     const stem = std.ascii.allocLowerString(h.A(), base[0..dot]) catch base[0..dot];
     const reserved = std.mem.eql(u8, stem, "con") or std.mem.eql(u8, stem, "prn") or
@@ -103,8 +143,7 @@ pub fn safe_name(name: []const u8) ?[]const u8 {
         (4 == stem.len and (std.mem.startsWith(u8, stem, "com") or std.mem.startsWith(u8, stem, "lpt")) and
         std.ascii.isDigit(stem[3]));
     if (reserved) base = fmt("_{s}", .{base});
-    if (255 < base.len) base = base[0..255];
-    return base;
+    return cut_utf8(base, 255);
 }
 
 fn percent_decode(text: []const u8) ?[]const u8 {
@@ -112,7 +151,7 @@ fn percent_decode(text: []const u8) ?[]const u8 {
     var i: usize = 0;
     while (i < text.len) {
         if (text[i] == '%') {
-            if (text.len < i + 3) return null;
+            if (text.len < i + 3 or !std.ascii.isHex(text[i + 1]) or !std.ascii.isHex(text[i + 2])) return null;
             out.append(h.A(), std.fmt.parseInt(u8, text[i + 1 .. i + 3], 16) catch return null) catch {};
             i += 3;
         } else {
@@ -124,53 +163,85 @@ fn percent_decode(text: []const u8) ?[]const u8 {
     return out.items;
 }
 
-// RFC 6266: an extended `filename*` wins over a plain `filename`.
-pub fn disposition_name(field: []const u8) ?[]const u8 {
-    const lower = std.ascii.allocLowerString(h.A(), field) catch field;
-    if (std.mem.indexOf(u8, lower, "filename*")) |at| {
-        const rest = field[at + 9 ..];
-        if (std.mem.indexOfScalar(u8, rest, '=')) |eq| {
-            const end = std.mem.indexOfScalar(u8, rest[eq + 1 ..], ';') orelse rest.len - eq - 1;
-            const value = std.mem.trim(u8, rest[eq + 1 .. eq + 1 + end], " \t");
-            var quotes = std.mem.splitScalar(u8, value, '\'');
-            _ = quotes.next();
-            _ = quotes.next();
-            if (quotes.next()) |encoded| {
-                if (percent_decode(std.mem.trim(u8, encoded, " \t"))) |decoded| return safe_name(decoded);
+pub const Param = struct { name: []const u8, value: []const u8 };
+
+// The parameters after a Content-Disposition type, by lowercased name: each
+// value a token or a quoted string, so a quoted value never holds a
+// parameter. The first of a repeated name counts.
+pub fn disposition_params(field: []const u8) []const Param {
+    var params: std.ArrayList(Param) = .empty;
+    var at = std.mem.indexOfScalar(u8, field, ';');
+    while (at) |semi_at| {
+        const eq = std.mem.indexOfScalarPos(u8, field, semi_at + 1, '=') orelse break;
+        if (std.mem.indexOfScalarPos(u8, field, semi_at + 1, ';')) |semi| {
+            if (semi < eq) {
+                at = semi;
+                continue;
             }
         }
+        const name = std.ascii.allocLowerString(h.A(), std.mem.trim(u8, field[semi_at + 1 .. eq], " \t")) catch "";
+        var i = eq + 1;
+        while (i < field.len and (field[i] == ' ' or field[i] == '\t')) i += 1;
+        var value: std.ArrayList(u8) = .empty;
+        if (i < field.len and field[i] == '"') {
+            i += 1;
+            while (i < field.len and field[i] != '"') : (i += 1) {
+                if (field[i] == '\\' and i + 1 < field.len) i += 1;
+                value.append(h.A(), field[i]) catch {};
+            }
+            at = std.mem.indexOfScalarPos(u8, field, @min(i, field.len), ';');
+        } else {
+            at = std.mem.indexOfScalarPos(u8, field, @min(i, field.len), ';');
+            value.appendSlice(h.A(), std.mem.trim(u8, field[@min(i, field.len)..(at orelse field.len)], " \t")) catch {};
+        }
+        var seen = false;
+        for (params.items) |p| {
+            if (std.mem.eql(u8, p.name, name)) seen = true;
+        }
+        if (!seen) params.append(h.A(), .{ .name = name, .value = value.items }) catch {};
     }
-    var search: usize = 0;
-    while (std.mem.indexOfPos(u8, lower, search, "filename")) |found| {
-        const at = found + 8;
-        search = at;
-        const rest = std.mem.trimStart(u8, field[at..], " \t");
-        if (rest.len == 0 or rest[0] != '=') continue;
-        const value = std.mem.trimStart(u8, rest[1..], " \t");
-        if (0 < value.len and value[0] == '"') {
-            var out: std.ArrayList(u8) = .empty;
-            var i: usize = 1;
-            while (i < value.len) : (i += 1) {
-                if (value[i] == '\\' and i + 1 < value.len) {
-                    i += 1;
-                    out.append(h.A(), value[i]) catch {};
-                } else if (value[i] == '"') {
-                    break;
-                } else {
-                    out.append(h.A(), value[i]) catch {};
-                }
-            }
-            return safe_name(out.items);
-        }
-        const end = std.mem.indexOfScalar(u8, value, ';') orelse value.len;
-        return safe_name(std.mem.trim(u8, value[0..end], " \t"));
+    return params.items;
+}
+
+fn param(params: []const Param, name: []const u8) ?[]const u8 {
+    for (params) |p| {
+        if (std.mem.eql(u8, p.name, name)) return p.value;
     }
     return null;
 }
 
-pub const Offered = struct { algorithm: []const u8, value: []const u8 };
+// An extended `filename*` wins over a plain `filename`, which stands in
+// when the extended one does not decode as UTF-8.
+pub fn disposition_name(field: []const u8) ?[]const u8 {
+    const params = disposition_params(field);
+    if (param(params, "filename*")) |ext| {
+        if (6 <= ext.len and std.ascii.eqlIgnoreCase(ext[0..6], "utf-8'")) {
+            if (std.mem.indexOfScalar(u8, ext[6..], '\'')) |q| {
+                if (percent_decode(ext[6 + q + 1 ..])) |decoded| return safe_name(decoded);
+            }
+        }
+    }
+    return safe_name(param(params, "filename") orelse return null);
+}
 
-// Digest fields: the strongest SHA-2 digest offered, if any.
+// A SHA-2 value that is not `:<base64>:` is invalid, never no digest.
+pub const Offered = struct { algorithm: []const u8, value: []const u8, invalid: bool = false };
+
+fn digestValue(text: []const u8) bool {
+    if (text.len < 2 or text[0] != ':' or text[text.len - 1] != ':') return false;
+    const inner = text[1 .. text.len - 1];
+    if (0 == inner.len or 0 != inner.len % 4) return false;
+    var pad: usize = 0;
+    while (pad < inner.len and inner[inner.len - 1 - pad] == '=') pad += 1;
+    if (2 < pad) return false;
+    for (inner[0 .. inner.len - pad]) |c| {
+        if (!std.ascii.isAlphanumeric(c) and c != '+' and c != '/') return false;
+    }
+    return true;
+}
+
+// Digest fields: the strongest SHA-2 digest offered, if any. The last of a
+// repeated algorithm counts.
 pub fn offered_digest(field: []const u8) ?Offered {
     var sha256: ?[]const u8 = null;
     var sha512: ?[]const u8 = null;
@@ -179,18 +250,17 @@ pub fn offered_digest(field: []const u8) ?Offered {
         const eq = std.mem.indexOfScalar(u8, item, '=') orelse continue;
         const alg = std.ascii.allocLowerString(h.A(), std.mem.trim(u8, item[0..eq], " \t")) catch continue;
         const value = std.mem.trim(u8, item[eq + 1 ..], " \t");
-        if (value.len < 2 or value[0] != ':' or value[value.len - 1] != ':') continue;
-        if (std.mem.eql(u8, alg, "sha-256")) sha256 = value[1 .. value.len - 1];
-        if (std.mem.eql(u8, alg, "sha-512")) sha512 = value[1 .. value.len - 1];
+        if (std.mem.eql(u8, alg, "sha-256")) sha256 = value;
+        if (std.mem.eql(u8, alg, "sha-512")) sha512 = value;
     }
-    if (sha512) |v| return .{ .algorithm = "sha-512", .value = v };
-    if (sha256) |v| return .{ .algorithm = "sha-256", .value = v };
+    for ([_]struct { []const u8, ?[]const u8 }{ .{ "sha-512", sha512 }, .{ "sha-256", sha256 } }) |pair| {
+        if (pair[1]) |v| {
+            if (!digestValue(v)) return .{ .algorithm = pair[0], .value = "", .invalid = true };
+        }
+    }
+    if (sha512) |v| return .{ .algorithm = "sha-512", .value = v[1 .. v.len - 1] };
+    if (sha256) |v| return .{ .algorithm = "sha-256", .value = v[1 .. v.len - 1] };
     return null;
-}
-
-fn essence(media: []const u8) []const u8 {
-    const semi = std.mem.indexOfScalar(u8, media, ';') orelse media.len;
-    return std.ascii.allocLowerString(h.A(), std.mem.trim(u8, media[0..semi], " \t")) catch media;
 }
 
 fn header(headers: Value, name: []const u8) []const u8 {
@@ -216,26 +286,6 @@ fn set_header(headers: Value, name: []const u8, value: []const u8) void {
     h.setp(headers, name, h.vstr(value));
 }
 
-// A declared type, or a `type/*` or `*/*` pattern, that the answered one is.
-fn declared_type(point: Value, answered: []const u8) bool {
-    if (0 == answered.len) return false;
-    const res = h.getp(point, "response");
-    var declared: std.ArrayList([]const u8) = .empty;
-    if (h.get_str(res, "media")) |m| declared.append(h.A(), essence(m)) catch {};
-    const alts = h.getp(res, "alternatives");
-    if (alts == .array) {
-        for (alts.array.data.items) |alt| {
-            if (h.get_str(alt, "media")) |m| declared.append(h.A(), essence(m)) catch {};
-        }
-    }
-    for (declared.items) |m| {
-        if (0 == m.len) continue;
-        if (std.mem.eql(u8, m, answered) or std.mem.eql(u8, m, "*/*")) return true;
-        if (std.mem.endsWith(u8, m, "/*") and std.mem.startsWith(u8, answered, m[0 .. m.len - 1])) return true;
-    }
-    return false;
-}
-
 fn range_header(range: control.ByteRange) []const u8 {
     return switch (range) {
         .last => |n| fmt("bytes=-{d}", .{n}),
@@ -245,7 +295,7 @@ fn range_header(range: control.ByteRange) []const u8 {
 
 fn whole(v: Value, min: i64) ?u64 {
     return switch (v) {
-        .integer => |i| if (min <= i) @intCast(i) else null,
+        .integer => |i| if (min <= i and i <= transfer.SAFE_MAX) @intCast(i) else null,
         .float => |f| if (std.math.isFinite(f) and @floor(f) == f and @as(f64, @floatFromInt(min)) <= f and f < 9007199254740992.0)
             @intFromFloat(f)
         else
@@ -272,6 +322,7 @@ fn parse_range(opts: Value) RangeParse {
     if (last == .null) {
         const s = whole(start, 0) orelse return invalid;
         const l = whole(length, 1) orelse return invalid;
+        if (transfer.SAFE_MAX - l + 1 < s) return invalid;
         return .{ .ok = .{ .span = .{ .start = s, .length = l } } };
     }
     return invalid;
@@ -323,11 +374,13 @@ const TickState = struct {
 // the count or the digest is not what the answer declared.
 const Verified = struct {
     stream: Value,
+    cancel: Value,
     whole: ?Reader,
     transfer: *Transfer,
     expect: Expect,
     hasher: ?Hasher,
     done: bool = false,
+    released: bool = false,
     // What is left of a chunk longer than the caller's buffer.
     rest: []const u8 = "",
 
@@ -336,7 +389,7 @@ const Verified = struct {
         if (0 == self.rest.len) {
             switch (h.call_vfn(self.stream, h.vnull())) {
                 .string => |s| self.rest = s,
-                else => return .{ .err = self.transfer.lapse orelse mk("response_body_read", "response: body could not be read") },
+                else => return .{ .err = transfer.bodyFailure(self.transfer.lapse, self.transfer.count, self.expect.length) },
             }
         }
         const n = @min(self.rest.len, buf.len);
@@ -345,11 +398,24 @@ const Verified = struct {
         return .{ .n = n };
     }
 
+    // The supplied fetch lets go of the body: on a failure, an early end,
+    // or the caller's cancel. Once.
+    fn release(p: *anyopaque) void {
+        const self: *Verified = @ptrCast(@alignCast(p));
+        if (self.released) return;
+        self.released = true;
+        self.done = true;
+        if (self.cancel == .function) _ = h.call_vfn(self.cancel, h.vnull());
+    }
+
+    fn failed(self: *Verified, e: *SdkError) binary.ReadResult {
+        release(@ptrCast(self));
+        return .{ .err = e };
+    }
+
     fn endCheck(self: *Verified) ?*SdkError {
         const t = self.transfer;
-        if (self.expect.length) |len| {
-            if (t.count != len) return mk("binary_truncated", fmt("The server sent {d} of the {d} bytes it declared.", .{ t.count, len }));
-        }
+        if (transfer.lengthFailure(t.count, self.expect.length, true)) |e| return e;
         if (self.hasher) |hs| {
             const d = self.expect.digest.?;
             if (!std.mem.eql(u8, hs.digest(hs.ptr), d.value)) {
@@ -366,9 +432,9 @@ const Verified = struct {
         const self: *Verified = @ptrCast(@alignCast(p));
         if (self.done) return .{ .n = 0 };
         const t = self.transfer;
-        if (t.cancelled()) return .{ .err = binary.aborted() };
+        if (t.cancelled()) return self.failed(binary.aborted());
         const n = switch (self.next(buf)) {
-            .err => |e| return .{ .err = e },
+            .err => |e| return self.failed(if (t.cancelled()) binary.aborted() else e),
             .n => |n| n,
         };
         if (0 == n) {
@@ -377,15 +443,36 @@ const Verified = struct {
             return .{ .n = 0 };
         }
         t.count += n;
-        if (self.expect.length) |len| {
-            if (len < t.count) return .{ .err = mk("binary_truncated", fmt("The server sent more than the {d} bytes it declared.", .{len})) };
-        }
+        if (transfer.lengthFailure(t.count, self.expect.length, false)) |e| return self.failed(e);
         if (self.expect.cap) |cap| {
-            if (cap < t.count) return .{ .err = mk("binary_too_large", fmt("response: body is longer than {s} ({d} bytes)", .{ self.expect.cap_name, cap })) };
+            if (cap < t.count) return self.failed(mk("binary_too_large", fmt("response: body is longer than {s} ({d} bytes)", .{ self.expect.cap_name, cap })));
         }
         if (self.hasher) |hs| hs.update(hs.ptr, buf[0..n]);
         t.tickNow(false);
         return .{ .n = n };
+    }
+};
+
+// A body read after its operation: a failure there reaches no hook, so it
+// carries the prefix the operation's own errors carry, once.
+const Reported = struct {
+    inner: Reader,
+    prefix: []const u8,
+
+    fn read(p: *anyopaque, buf: []u8) binary.ReadResult {
+        const self: *Reported = @ptrCast(@alignCast(p));
+        return switch (self.inner.read(buf)) {
+            .n => |n| .{ .n = n },
+            .err => |e| blk: {
+                if (!std.mem.startsWith(u8, e.msg, self.prefix)) e.msg = fmt("{s}{s}", .{ self.prefix, e.msg });
+                break :blk .{ .err = e };
+            },
+        };
+    }
+
+    fn close(p: *anyopaque) void {
+        const self: *Reported = @ptrCast(@alignCast(p));
+        self.inner.close();
     }
 };
 
@@ -402,6 +489,11 @@ const ReadJob = struct {
         if (self.core.receive(ctx, response, self)) |e| return ctx.fail_err(e);
     }
 };
+
+fn letGo(response: *Response) void {
+    if (response.cancel == .function) _ = h.call_vfn(response.cancel, h.vnull());
+    response.stream = h.vnull();
+}
 
 pub const Core = struct {
     options: Value = .{ .null = {} },
@@ -421,6 +513,7 @@ pub const Core = struct {
         t.if_match = h.get_str(opts, "ifMatch");
         t.if_none_match = h.get_str(opts, "ifNoneMatch");
         t.cancel = ctrl.cancel;
+        t.signal = h.getp(ctrl.ctrl, "signal");
         const st = h.A().create(TickState) catch unreachable;
         st.* = .{ .progress = ctrl.progress };
         t.tick = .{ .ptr = @ptrCast(st), .call = TickState.call };
@@ -432,12 +525,13 @@ pub const Core = struct {
         call.infos.put(h.A(), call.slot, info) catch {};
     }
 
+    // The record first, so the last report sees info().
     fn finish(self: *Core, call: BinaryCall, t: *Transfer) void {
-        t.tickNow(true);
         self.record(call, t);
+        t.tickNow(true);
     }
 
-    fn read(self: *Core, call: BinaryCall, opts: Value, ctrl: BinaryCtrl, mode: Mode, factory: ?SinkFactory) Res(*Transfer) {
+    fn read(self: *Core, call: BinaryCall, opts: Value, ctrl: BinaryCtrl, mode: Mode, factory: ?SinkFactory, streamed: bool) Res(*Transfer) {
         if (!self.allows(call.direction)) return .{ .err = denied(call.direction) };
         const range = switch (parse_range(opts)) {
             .err => |e| return .{ .err = e },
@@ -446,6 +540,7 @@ pub const Core = struct {
         const t = self.makeTransfer(call, opts, ctrl);
         t.range = range;
         t.accept_whole = h.getp(opts, "acceptWhole") == .bool and h.getp(opts, "acceptWhole").bool;
+        t.streamed = streamed;
         const job = h.A().create(ReadJob) catch unreachable;
         job.* = .{ .core = self, .transfer = t, .mode = mode, .factory = factory };
         t.receive = .{ .ptr = @ptrCast(job), .call = ReadJob.receive };
@@ -458,7 +553,10 @@ pub const Core = struct {
         const t = job.transfer;
         const memory = job.mode == .memory;
         const expect = switch (self.expectOf(ctx, response, t, memory)) {
-            .err => |e| return e,
+            .err => |e| {
+                letGo(response);
+                return e;
+            },
             .ok => |x| x,
         };
         const hasher: ?Hasher = if (expect.digest) |d| (if (self.plugins.digest) |p| p.hasher(d.algorithm) else null) else null;
@@ -469,12 +567,14 @@ pub const Core = struct {
             else => binary.bytesReader(""),
         };
         const v = h.A().create(Verified) catch unreachable;
-        v.* = .{ .stream = response.stream, .whole = body_whole, .transfer = t, .expect = expect, .hasher = hasher };
-        const reader: Reader = .{ .ptr = @ptrCast(v), .readFn = Verified.read };
+        v.* = .{ .stream = response.stream, .cancel = response.cancel, .whole = body_whole, .transfer = t, .expect = expect, .hasher = hasher };
+        const reader: Reader = .{ .ptr = @ptrCast(v), .readFn = Verified.read, .closeFn = Verified.release };
 
         switch (job.mode) {
             .defer_ => {
-                t.chunks = reader;
+                const r = h.A().create(Reported) catch unreachable;
+                r.* = .{ .inner = reader, .prefix = fmt("ProjectNameSDK: {s}: ", .{if (0 < ctx.op.name.len) ctx.op.name else "unknown operation"}) };
+                t.chunks = .{ .ptr = @ptrCast(r), .readFn = Reported.read, .closeFn = Reported.close };
                 return null;
             },
             .memory => {
@@ -486,10 +586,14 @@ pub const Core = struct {
             .sink => {
                 const factory = job.factory orelse return null;
                 const sink = switch (factory.make(factory.ptr, t.info orelse .{})) {
-                    .err => |e| return e,
+                    .err => |e| {
+                        reader.close();
+                        return e;
+                    },
                     .ok => |s| s,
                 };
                 if (copy(reader, null, sink)) |e| {
+                    reader.close();
                     sink.abort(sink.ptr);
                     return e;
                 }
@@ -511,51 +615,40 @@ pub const Core = struct {
         t.status = status;
         defer t.info = info;
 
-        const encoding = essence(header(headers, "content-encoding"));
-        const encoded = 0 < encoding.len and !std.mem.eql(u8, encoding, "identity");
-        if (encoded and self.identity()) {
-            return .{ .err = mk("binary_type_unexpected", fmt("The server answered a file compressed (content-encoding {s}), " ++
-                "which a file transfer never decodes.", .{encoding})) };
+        // Only a 200, or a 206 to a range, carries the file; any other answer
+        // is its status's error, before a sink exists.
+        if (200 != status and 206 != status) {
+            const e = mk("request_status", fmt("request: {d}: {s}", .{ status, response.status_text }));
+            e.status = status;
+            return .{ .err = e };
         }
 
-        const ty = essence(header(headers, "content-type"));
-        if (!declared_type(ctx.point, ty)) {
-            return .{ .err = mk("binary_type_unexpected", fmt("The server answered {s} where the operation declares {s}.", .{
-                if (0 == ty.len) "no media type" else ty, essence(h.get_str(h.getp(ctx.point, "response"), "media") orelse ""),
-            })) };
-        }
+        const ty = switch (transfer.answeredFile(ctx.point, headers, self.identity())) {
+            .err => |e| return .{ .err = e },
+            .ok => |x| x,
+        };
+        const encoded = 0 < transfer.contentCoding(headers).len;
         info.ty = ty;
         const etag = header(headers, "etag");
         if (0 < etag.len) info.etag = etag;
         info.name = disposition_name(header(headers, "content-disposition"));
 
-        const length_text = std.mem.trim(u8, header(headers, "content-length"), " \t");
-        var digits = 0 < length_text.len;
-        for (length_text) |c| {
-            if (!std.ascii.isDigit(c)) digits = false;
-        }
-        const declared: ?u64 = if (!encoded and digits) std.fmt.parseInt(u64, length_text, 10) catch null else null;
+        const declared: ?u64 = if (encoded) null else switch (transfer.headerInteger(headers, "content-length")) {
+            .unfit => return .{ .err = mk("binary_too_large", "response: body declares a length that does not fit a safe integer") },
+            .value => |n| n,
+            .absent => null,
+        };
         var length = declared;
 
         if (206 == status) {
-            const parsed = parse_content_range(std.mem.trim(u8, header(headers, "content-range"), " \t"));
-            var asked = false;
-            if (t.range) |range| {
-                if (parsed) |cr| {
-                    asked = switch (range) {
-                        .last => |n| if (cr.total) |tot| cr.last + 1 == tot and cr.last - cr.first + 1 == @min(n, tot) else cr.last - cr.first + 1 <= n,
-                        .span => |s| cr.first == s.start and cr.first <= cr.last and (cr.last == s.start + s.length - 1 or
-                            (cr.total != null and cr.last + 1 == cr.total.? and cr.last < s.start + s.length - 1)),
-                    };
-                }
-            }
-            if (!asked or parsed == null) {
+            const answered = transfer.contentRange(header(headers, "content-range"));
+            if (!transfer.rangeAnswered(t.range, answered)) {
                 return .{ .err = mk("binary_truncated", if (t.range) |r|
                     fmt("The server answered a range other than the one asked for ({s}).", .{range_header(r)[6..]})
                 else
                     "The server answered part of a file where the whole was asked for.") };
             }
-            const cr = parsed.?;
+            const cr = answered.?;
             length = cr.last - cr.first + 1;
             info.range = .{ .start = cr.first, .end = cr.last, .total = cr.total };
             if (cr.total) |tot| info.size = tot;
@@ -575,11 +668,24 @@ pub const Core = struct {
         }
 
         const repr = if (206 == status) "" else header(headers, "repr-digest");
-        const digest = offered_digest(header(headers, "content-digest")) orelse offered_digest(repr);
+        const named = offered_digest(header(headers, "content-digest")) orelse offered_digest(repr);
+        // Both digest fields cover the coded bytes, and a coded answer reaches
+        // the SDK decoded: neither can be compared.
+        const digest = if (encoded) null else named;
+        if (digest) |d| {
+            if (d.invalid) return .{ .err = mk("binary_digest_mismatch", fmt("The server's {s} digest is not a base64 value.", .{d.algorithm})) };
+        }
         const require = sup.fopt_bool(self.options, "requireDigest", false);
         if (digest == null and require) {
-            return .{ .err = mk("binary_digest_required", "The server offered no SHA-256 or SHA-512 digest, and this SDK " ++
-                "requires one (option requireDigest).") };
+            return .{ .err = mk("binary_digest_required", if (encoded)
+                "The server answered a coded file, whose digest cannot be verified, and this SDK requires one (option requireDigest)."
+            else
+                "The server offered no SHA-256 or SHA-512 digest, and this SDK requires one (option requireDigest).") };
+        }
+        if (encoded) {
+            if (named) |n| {
+                if (!n.invalid) info.digest = .{ .algorithm = n.algorithm, .verified = false, .reason = "coded" };
+            }
         }
         if (digest) |d| {
             if (self.plugins.digest == null and require) {
@@ -589,7 +695,7 @@ pub const Core = struct {
             info.digest = .{ .algorithm = d.algorithm, .verified = false };
         }
 
-        const max_bytes: u64 = @intFromFloat(sup.fopt_num(self.options, "maxBytes", DEFAULT_MAX_BYTES));
+        const max_bytes = transfer.numericOption(h.getp(self.options, "maxBytes"), DEFAULT_MAX_BYTES, 0);
         return .{ .ok = .{
             .length = length,
             .cap = if (memory) max else if (length == null) max_bytes else null,
@@ -646,22 +752,6 @@ pub const Core = struct {
     }
 };
 
-const ContentRange = struct { first: u64, last: u64, total: ?u64 };
-
-fn parse_content_range(text: []const u8) ?ContentRange {
-    if (!std.mem.startsWith(u8, text, "bytes")) return null;
-    const rest = std.mem.trimStart(u8, text[5..], " \t");
-    const slash = std.mem.indexOfScalar(u8, rest, '/') orelse return null;
-    const dash = std.mem.indexOfScalar(u8, rest[0..slash], '-') orelse return null;
-    const total_text = std.mem.trim(u8, rest[slash + 1 ..], " \t");
-    const out: ContentRange = .{
-        .first = std.fmt.parseInt(u64, std.mem.trim(u8, rest[0..dash], " "), 10) catch return null,
-        .last = std.fmt.parseInt(u64, std.mem.trim(u8, rest[dash + 1 .. slash], " "), 10) catch return null,
-        .total = if (std.mem.eql(u8, total_text, "*")) null else std.fmt.parseInt(u64, total_text, 10) catch return null,
-    };
-    return if (out.first <= out.last) out else null;
-}
-
 fn copy(reader: Reader, into: ?*std.ArrayList(u8), sink: ?ChunkSink) ?*SdkError {
     const buf = h.A().alloc(u8, CHUNK) catch unreachable;
     while (true) {
@@ -692,7 +782,7 @@ fn extPathSource(p: *anyopaque, path: []const u8, name: ?[]const u8, ty: ?[]cons
 }
 
 fn extBytes(p: *anyopaque, call: BinaryCall, opts: Value, ctrl: BinaryCtrl) Res([]const u8) {
-    const t = switch (core_of(p).read(call, opts, ctrl, .memory, null)) {
+    const t = switch (core_of(p).read(call, opts, ctrl, .memory, null, false)) {
         .err => |e| return .{ .err = e },
         .ok => |t| t,
     };
@@ -702,7 +792,7 @@ fn extBytes(p: *anyopaque, call: BinaryCall, opts: Value, ctrl: BinaryCtrl) Res(
 fn extStream(p: *anyopaque, call: BinaryCall, opts: Value, ctrl: BinaryCtrl) Res(*binary.BinaryReadStream) {
     const core = core_of(p);
     if (core.plugins.stream == null) return .{ .err = binary.plugin_inactive("stream()", "stream") };
-    const t = switch (core.read(call, opts, ctrl, .defer_, null)) {
+    const t = switch (core.read(call, opts, ctrl, .defer_, null, true)) {
         .err => |e| return .{ .err = e },
         .ok => |t| t,
     };
@@ -719,7 +809,7 @@ fn extStream(p: *anyopaque, call: BinaryCall, opts: Value, ctrl: BinaryCtrl) Res
 fn extPipe(p: *anyopaque, call: BinaryCall, sink: binary.Sink, opts: Value, ctrl: BinaryCtrl) ?*SdkError {
     const core = core_of(p);
     if (core.plugins.stream == null) return binary.plugin_inactive("pipe()", "stream");
-    const t = switch (core.read(call, opts, ctrl, .defer_, null)) {
+    const t = switch (core.read(call, opts, ctrl, .defer_, null, false)) {
         .err => |e| return e,
         .ok => |t| t,
     };
@@ -734,7 +824,10 @@ fn extPipe(p: *anyopaque, call: BinaryCall, sink: binary.Sink, opts: Value, ctrl
             .n => |n| n,
         };
         if (0 == n) break;
-        if (sink.write(sink.ptr, buf[0..n])) |e| return e;
+        if (sink.write(sink.ptr, buf[0..n])) |e| {
+            chunks.close();
+            return e;
+        }
     }
     core.finish(call, t);
     return null;
@@ -760,11 +853,17 @@ const SaveFactory = struct {
             .err => |e| return .{ .err = e },
             .ok => |f| f,
         };
-        const file = switch (self.fs.target(inside, self.overwrite)) {
-            .err => |e| return .{ .err = e },
+        // overwrite is the caller's say over the caller's own name only.
+        const own = info.name == null and self.overwrite;
+        const file = switch (self.fs.target(inside, own)) {
+            .err => |e| return .{ .err = if (info.name != null and std.mem.eql(u8, e.code, "binary_exists"))
+                mk("binary_exists", fmt("The server named the file \"{s}\", and a file of that name exists: a name the " ++
+                    "server gives never replaces a file.", .{name}))
+            else
+                e },
             .ok => |f| f,
         };
-        return self.fs.sink(file, self.overwrite);
+        return self.fs.sink(file, own);
     }
 };
 
@@ -783,7 +882,7 @@ fn extSave(p: *anyopaque, call: BinaryCall, path: []const u8, opts: Value, ctrl:
     };
     const sf = h.A().create(SaveFactory) catch unreachable;
     sf.* = .{ .fs = fs, .file = file, .overwrite = overwrite };
-    return switch (core.read(call, opts, ctrl, .sink, .{ .ptr = @ptrCast(sf), .make = SaveFactory.file_sink })) {
+    return switch (core.read(call, opts, ctrl, .sink, .{ .ptr = @ptrCast(sf), .make = SaveFactory.file_sink }, false)) {
         .err => |e| e,
         .ok => null,
     };
@@ -804,7 +903,7 @@ fn extSaveInto(p: *anyopaque, call: BinaryCall, dir: []const u8, opts: Value, ct
         .overwrite = overwriteOf(opts),
         .fallback = if (h.get_str(opts, "name")) |n| safe_name(n) else null,
     };
-    return switch (core.read(call, opts, ctrl, .sink, .{ .ptr = @ptrCast(sf), .make = SaveFactory.named_sink })) {
+    return switch (core.read(call, opts, ctrl, .sink, .{ .ptr = @ptrCast(sf), .make = SaveFactory.named_sink }, false)) {
         .err => |e| e,
         .ok => null,
     };
@@ -824,12 +923,17 @@ fn extPut(p: *anyopaque, call: BinaryCall, source: BinarySource, opts: Value, ct
     const sources = h.A().alloc(binary.SourceEntry, 1) catch unreachable;
     sources[0] = .{ .name = binary.RAW_BODY, .source = source };
     if (call.runOp(ctrl.ctrl, .{ .sources = sources, .transfer = t })) |e| return e;
+    sent(t);
+    core.finish(call, t);
+    return null;
+}
+
+// A body from memory went whole in one attempt; a streamed one counted itself.
+fn sent(t: *Transfer) void {
     if (0 == t.attempt) {
         t.attempt = 1;
         t.count = t.total orelse 0;
     }
-    core.finish(call, t);
-    return null;
 }
 
 // Which way a plain operation moves bytes, if it does.
@@ -891,6 +995,7 @@ pub const BinaryFeature = struct {
     fn preDone(_: *BinaryFeature, ctx: *Context) void {
         const t = ctx.transfer() orelse return;
         if (t.tick == null or !std.mem.eql(u8, t.direction, "write")) return;
+        sent(t);
         const result = ctx.result orelse return;
         const etag = header(result.headers, "etag");
         t.status = result.status;

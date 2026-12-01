@@ -191,6 +191,16 @@ class BinaryTest extends TestCase
         } else {
             fwrite(STDOUT, 'binary: ran ' . self::$ran . ' case(s), ' . self::$failed . " failed\n");
             fwrite(STDOUT, 'binary: store ran ' . self::$storeRan . ' case(s), ' . self::$storeFailed . " failed\n");
+            fwrite(STDOUT, 'binary: hardening ran ' . self::$hardRan . ' case(s), ' . self::$hardFailed . " failed\n");
+            fwrite(STDOUT, 'binary: transport ran ' . self::$wireRan . ' case(s), ' . self::$wireFailed . " failed\n");
+        }
+        foreach (self::$listeners as $listener) {
+            fclose($listener['pipes'][0]);
+            proc_terminate($listener['proc']);
+            proc_close($listener['proc']);
+        }
+        foreach (self::$dirs as $dir) {
+            self::removeTree($dir);
         }
         if (null !== self::$proc) {
             fclose(self::$pipes[0]);
@@ -434,10 +444,12 @@ class BinaryTest extends TestCase
         };
     }
 
+    // Every directory a case makes, removed when the class ends, pass or fail.
     private static function tmpdir(): string
     {
         $dir = sys_get_temp_dir() . '/binary-test-' . bin2hex(random_bytes(6));
         mkdir($dir, 0700);
+        self::$dirs[] = $dir;
         return $dir;
     }
 
@@ -843,7 +855,8 @@ class BinaryTest extends TestCase
                     $err = $e;
                 }
                 $this->assertNotNull($err, 'the upload succeeded');
-                $this->assertStringContainsString('the source broke mid-send', $err->getMessage());
+                $this->assertSame('binary_source_refused', $err->sdk_code ?? null);
+                $this->assertStringNotContainsString('the source broke mid-send', $err->getMessage() . json_encode($err));
                 // The listener records the cut request late; a later case must not see it.
                 $deadline = microtime(true) + 5;
                 while ([] === $this->arrivals() && microtime(true) < $deadline) {
@@ -1051,4 +1064,1004 @@ class BinaryTest extends TestCase
         }
     }
 
+    // What a server, the path or the caller's own code may do to a transfer,
+    // and what the SDK holds against each, mostly on a scripted system.fetch.
+    // A second block, the transport's, adds listeners that close early and
+    // that send a body at once.
+
+    private const HFILE = 'FILE-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx';
+    private const REASONS = [200 => 'OK', 204 => 'No Content', 206 => 'Partial Content', 300 => 'Multiple Choices',
+        301 => 'Moved Permanently', 302 => 'Found', 303 => 'See Other', 304 => 'Not Modified',
+        307 => 'Temporary Redirect', 308 => 'Permanent Redirect', 413 => 'Content Too Large',
+        500 => 'Internal Server Error'];
+    private const BIG = 1048576;
+    private const CUT = 200000;
+
+    private static int $hardRan = 0;
+    private static int $hardFailed = 0;
+    private static int $wireRan = 0;
+    private static int $wireFailed = 0;
+    private static array $dirs = [];
+    private static array $listeners = [];
+
+    private static function hfile(int $n = 1000): string
+    {
+        return substr(str_repeat(self::HFILE, 1 + intdiv($n, strlen(self::HFILE))), 0, $n);
+    }
+
+    // A body that counts what its consumer has pulled from it, and its close.
+    private static function counted(int $chunks, int $size): object
+    {
+        return new class($chunks, $size) implements \IteratorAggregate {
+            public int $pulls = 0;
+            public bool $cancelled = false;
+
+            public function __construct(private int $chunks, private int $size)
+            {
+            }
+
+            public function getIterator(): \Generator
+            {
+                for (;;) {
+                    $this->pulls++;
+                    if ($this->chunks < $this->pulls) {
+                        return;
+                    }
+                    yield str_repeat(chr($this->pulls & 255), $this->size);
+                }
+            }
+
+            public function close(): void
+            {
+                $this->cancelled = true;
+            }
+        };
+    }
+
+    // A system.fetch that answers each request from a script, and records
+    // each with the size of the body it was sent, read whole first.
+    private static function scripted(callable $reply, array &$calls): \Closure
+    {
+        return function (string $url, array $def) use ($reply, &$calls): array {
+            try {
+                $body = $def['body'] ?? null;
+                $size = 0;
+                if (is_string($body)) {
+                    $size = strlen($body);
+                } elseif ($body instanceof \ProjectNameBodyReader) {
+                    $size = strlen($body->readAll());
+                }
+                $calls[] = ['url' => $url, 'def' => $def, 'size' => $size];
+                return [$reply($url, $def, count($calls)), null];
+            } catch (\Throwable $err) {
+                return [null, $err];
+            }
+        };
+    }
+
+    private static function answer(int $status, array $headers = [], mixed $body = null): array
+    {
+        $res = ['status' => $status, 'statusText' => self::REASONS[$status] ?? 'X', 'headers' => $headers];
+        if (in_array($status, [204, 304], true) || null === $body) {
+            return $res;
+        }
+        if (is_string($body)) {
+            $res['body'] = $body;
+            if (str_contains(strtolower((string)($headers['content-type'] ?? '')), 'json')) {
+                $res['json'] = fn () => json_decode($body, true);
+            }
+        } else {
+            $res['stream'] = $body;
+        }
+        return $res;
+    }
+
+    private static function json(string $text): array
+    {
+        return self::answer(200, ['content-type' => 'application/json'], $text);
+    }
+
+    private static function via(callable $fetch, array $opts = [], array $sdkopts = []): ProjectNameSDK
+    {
+        return new ProjectNameSDK(array_merge(['base' => 'http://api.test'], $sdkopts, ['system' => ['fetch' => $fetch],
+            'feature' => ['binary' => array_merge(['active' => true], $opts)]]));
+    }
+
+    private static function readSlot(): ?array
+    {
+        return self::found()['read'][0] ?? null;
+    }
+
+    private static function writeSlot(): ?array
+    {
+        $found = self::found();
+        foreach ($found['write'] as $w) {
+            foreach ($found['read'] as $r) {
+                if ($r['entity'] === $w['entity'] && $r['slot'] === $w['slot']) {
+                    return $w;
+                }
+            }
+        }
+        return $found['write'][0] ?? null;
+    }
+
+    private static function typed(array $extra = []): array
+    {
+        $media = self::readSlot()['point']['response']['media'] ?? 'application/octet-stream';
+        return array_merge(['content-type' => $media], $extra);
+    }
+
+    private static function h(ProjectNameSDK $sdk, array $slot): mixed
+    {
+        return self::handle($sdk, $slot)[1];
+    }
+
+    private static function encode(string $text): string
+    {
+        return implode('', array_map(fn ($b) => sprintf('%%%02X', $b), unpack('C*', $text)));
+    }
+
+    private static function partials(string $dir): array
+    {
+        return array_values(array_filter(self::entries($dir), fn ($n) => str_ends_with($n, '.part')));
+    }
+
+    private static function hardDir(): string
+    {
+        return self::tmpdir();
+    }
+
+    private static function removeTree(string $dir): void
+    {
+        if (!is_dir($dir) || is_link($dir)) {
+            @unlink($dir);
+            return;
+        }
+        foreach (array_diff(scandir($dir), ['.', '..']) as $name) {
+            $path = $dir . '/' . $name;
+            is_dir($path) && !is_link($path) ? self::removeTree($path) : @unlink($path);
+        }
+        @rmdir($dir);
+    }
+
+    private static function gzip(string $data): string
+    {
+        return (string)gzencode($data);
+    }
+
+    // A listener in a child process, as PHP serves nothing while it waits:
+    // `early` declares a megabyte and closes after a part of it; `flood`
+    // sends its whole body at once.
+    private static function listener(string $kind): string
+    {
+        if (isset(self::$listeners[$kind])) {
+            return self::$listeners[$kind]['base'];
+        }
+        $media = var_export(self::typed()['content-type'], true);
+        $big = self::BIG;
+        $cut = self::CUT;
+        $code = <<<CODE
+            \$srv = stream_socket_server('tcp://127.0.0.1:0');
+            fwrite(STDOUT, explode(':', stream_socket_get_name(\$srv, false))[1] . "\\n");
+            fflush(STDOUT);
+            \$whole = '';
+            for (\$i = 0; \$i < {$big}; \$i++) { \$whole .= chr((\$i * 13 + 5) & 255); }
+            for (;;) {
+                \$sock = @stream_socket_accept(\$srv, -1);
+                if (false === \$sock) { continue; }
+                \$head = '';
+                while (false !== (\$line = fgets(\$sock)) && "\\r\\n" !== \$line) { \$head .= \$line; }
+                if ('flood' === '{$kind}') {
+                    fwrite(\$sock, "HTTP/1.1 200 OK\\r\\ncontent-type: " . {$media} . "\\r\\ncontent-length: {$cut}\\r\\nconnection: close\\r\\n\\r\\n");
+                    fwrite(\$sock, substr(\$whole, 0, {$cut}));
+                } else {
+                    fwrite(\$sock, "HTTP/1.1 200 OK\\r\\ncontent-type: " . {$media} . "\\r\\ncontent-length: {$big}\\r\\netag: \\"t1\\"\\r\\nconnection: close\\r\\n\\r\\n");
+                    fwrite(\$sock, substr(\$whole, 0, {$cut}));
+                }
+                fclose(\$sock);
+            }
+            CODE;
+        $pipes = [];
+        $proc = proc_open([PHP_BINARY, '-r', $code], [0 => ['pipe', 'r'], 1 => ['pipe', 'w']], $pipes);
+        $base = 'http://127.0.0.1:' . trim((string)fgets($pipes[1]));
+        self::$listeners[$kind] = ['proc' => $proc, 'pipes' => $pipes, 'base' => $base];
+        return $base;
+    }
+
+    public static function hardeningCases(): array
+    {
+        if (self::noSlot()) {
+            return [self::NOSLOT => ['none']];
+        }
+        $found = self::found();
+        $names = [];
+        if (null !== self::readSlot()) {
+            array_push($names, 'H1 statuses', 'H2 content-range', 'H3 content-length', 'H4 short body', 'H5 options',
+                'H6 digest', 'H7 error body', 'H13 explain', 'H16 release', 'H17 weak', 'H20 supplied fetch',
+                'H22 read', 'H29 coded', 'A11 slots', 'A11 unread body');
+            if (self::has('stream')) {
+                array_push($names, 'H42 cancel unread', 'H19 slow reader');
+                if (self::has('digest')) {
+                    $names[] = 'A6 stream prefix';
+                }
+            }
+            if (self::has('fs')) {
+                array_push($names, 'H1 conditional save', 'H8 H9 destination', 'H9 special file', 'H10 long name',
+                    'H11 names', 'H12 partial', 'H14 cancel', 'H22 save', 'H27 server name', 'A11 format names');
+            }
+            if (self::has('stream') && class_exists('ProjectNameMetricsFeature') && class_exists('ProjectNameAuditFeature')) {
+                $names[] = 'A6 stream record';
+            }
+        }
+        if (null !== self::writeSlot()) {
+            $names[] = 'H22 B10 put';
+            if (self::has('fs')) {
+                array_push($names, 'H8 path source', 'H37 path source');
+            }
+            if (self::has('stream')) {
+                array_push($names, 'stream size', 'H15 release', 'H19 slow transport');
+            }
+        }
+        if ([] !== $found['multipart']) {
+            $names[] = 'H21 multipart';
+        }
+        $out = [];
+        foreach ($names as $n) {
+            $out[$n] = [$n];
+        }
+        return $out;
+    }
+
+    public static function transportCases(): array
+    {
+        if (self::noSlot()) {
+            return [self::NOSLOT => ['none']];
+        }
+        $found = self::found();
+        $names = [];
+        if (null !== self::readSlot()) {
+            if (self::has('stream')) {
+                $names[] = 'H23 slow reader';
+            }
+            if (self::has('fs')) {
+                $names[] = 'H23 save';
+            }
+            $names[] = 'H28 suffix';
+            if (self::has('stream')) {
+                $names[] = 'H30 idle';
+            }
+            $names[] = 'A11 redirect body';
+        }
+        if ([] !== $found['multipart']) {
+            $names[] = 'H34 multipart';
+        }
+        if ([] !== $found['write']) {
+            $names[] = 'H34 raw body';
+        }
+        $out = [];
+        foreach ($names as $n) {
+            $out[$n] = [$n];
+        }
+        return $out;
+    }
+
+    public function test_this_sdk_has_a_slot_to_harden(): void
+    {
+        if (self::noSlot()) {
+            $this->markTestSkipped(self::NOSLOT);
+        }
+        $this->assertNotEmpty(self::hardeningCases(), 'no binary slot was found');
+        $this->assertNotEmpty(self::transportCases(), 'no binary slot was found');
+    }
+
+    /** @dataProvider hardeningCases */
+    #[DataProvider('hardeningCases')]
+    public function test_hardening(string $name): void
+    {
+        if ('none' === $name) {
+            $this->markTestSkipped(self::NOSLOT);
+        }
+        self::$hardRan++;
+        try {
+            $this->hardening($name);
+        } catch (\Throwable $err) {
+            self::$hardFailed++;
+            throw $err;
+        }
+    }
+
+    /** @dataProvider transportCases */
+    #[DataProvider('transportCases')]
+    public function test_transport(string $name): void
+    {
+        if ('none' === $name) {
+            $this->markTestSkipped(self::NOSLOT);
+        }
+        self::$wireRan++;
+        try {
+            $this->transport($name);
+        } catch (\Throwable $err) {
+            self::$wireFailed++;
+            throw $err;
+        }
+    }
+
+    private function hardening(string $name): void
+    {
+        $read = self::readSlot();
+        $write = self::writeSlot();
+        $file = self::hfile();
+        $calls = [];
+        switch ($name) {
+            case 'H1 statuses':
+                foreach ([[204, null], [300, 'CHOICES']] as [$status, $body]) {
+                    $calls = [];
+                    $fetch = self::scripted(fn () => self::answer($status, self::typed(), $body), $calls);
+                    $err = self::refused(fn () => self::h(self::via($fetch), $read)->bytes());
+                    $this->assertSame('request_status', $err->sdk_code, (string)$status);
+                    $this->assertSame($status, $err->status);
+                }
+                $calls = [];
+                $loop = self::scripted(fn ($url) => self::answer(302, self::typed(['location' => $url]), 'NOT-THE-FILE'), $calls);
+                $err = self::refused(fn () => self::h(self::via($loop), $read)->bytes());
+                $this->assertSame('request_status', $err->sdk_code);
+                $this->assertSame(302, $err->status);
+                $this->assertCount(6, $calls);
+                return;
+            case 'H2 content-range':
+                foreach ([[['last' => 10], 'bytes 0-9/*'], [['start' => 0, 'length' => 10], 'bytes 0-9/5'],
+                    [['start' => 5, 'length' => 3], 'bytes 7-5/*'],
+                    [['start' => 0, 'length' => 10], 'bytes 0-9/99999999999999999999'],
+                    [['start' => 0, 'length' => 10], 'bytes +0-9/10'],
+                    [['start' => 0, 'length' => 10], 'bytes 0x0-9/10']] as [$range, $header]) {
+                    $fetch = self::scripted(fn () => self::answer(206, self::typed(['content-range' => $header,
+                        'content-length' => '10']), substr($file, 0, 10)), $calls);
+                    $this->assertSame('binary_truncated', self::refused(fn () =>
+                        self::h(self::via($fetch), $read)->bytes(['range' => $range]))->sdk_code, $header);
+                }
+                $fetch = self::scripted(fn () => self::answer(206, self::typed(['content-range' => 'bytes 0-9/1000',
+                    'content-length' => '10']), substr($file, 0, 10)), $calls);
+                $this->assertSame(substr($file, 0, 10),
+                    self::h(self::via($fetch), $read)->bytes(['range' => ['start' => 0, 'length' => 10]]));
+                return;
+            case 'H3 content-length':
+                $hex = self::scripted(fn () => self::answer(200, self::typed(['content-length' => '0x10']), $file), $calls);
+                $this->assertSame(strlen($file), strlen(self::h(self::via($hex), $read)->bytes()));
+                $big = self::scripted(fn () => self::answer(200, self::typed(['content-length' => '99999999999999999999']),
+                    $file), $calls);
+                $this->assertSame('binary_too_large', self::refused(fn () => self::h(self::via($big), $read)->bytes())->sdk_code);
+                if (self::has('stream')) {
+                    $this->assertSame('binary_too_large', self::refused(function () use ($big, $read) {
+                        foreach (self::h(self::via($big), $read)->stream() as $_c) {
+                        }
+                    })->sdk_code);
+                }
+                return;
+            case 'H4 short body':
+                $fetch = self::scripted(fn () => self::answer(200, self::typed(['content-length' => '10']), (function () {
+                    yield str_repeat("\0", 5);
+                    throw new \TypeError('terminated at /local/x');
+                })()), $calls);
+                $err = self::refused(fn () => self::h(self::via($fetch), $read)->bytes());
+                $this->assertSame('binary_truncated', $err->sdk_code);
+                $this->assertArrayNotHasKey('cause', $err->jsonSerialize());
+                $this->assertStringNotContainsString('/local/x', json_encode($err) . $err->getMessage());
+                return;
+            case 'H5 options':
+                if (self::has('stream')) {
+                    // The options' own validation takes numbers only.
+                    foreach ([-1, 1.5, 2 ** 60] as $bad) {
+                        $fetch = self::scripted(fn () => self::answer(200, self::typed(), $file), $calls);
+                        $n = 0;
+                        foreach (self::h(self::via($fetch, ['maxBytes' => $bad]), $read)->stream() as $chunk) {
+                            $n += strlen($chunk);
+                        }
+                        $this->assertSame(strlen($file), $n, 'maxBytes ' . var_export($bad, true));
+                    }
+                }
+                $calls = [];
+                $fetch = self::scripted(fn () => self::answer(200, self::typed(), $file), $calls);
+                $this->assertSame('binary_range_invalid', self::refused(fn () => self::h(self::via($fetch), $read)
+                    ->bytes(['range' => ['start' => 9007199254740991, 'length' => 2]]))->sdk_code);
+                $this->assertCount(0, $calls);
+                return;
+            case 'H6 digest':
+                $bad = self::scripted(fn () => self::answer(200, self::typed(['repr-digest' => 'sha-256=:not base64!:']),
+                    $file), $calls);
+                $this->assertSame('binary_digest_mismatch', self::refused(fn () => self::h(self::via($bad), $read)->bytes())->sdk_code);
+                $twice = self::scripted(fn () => self::answer(200, self::typed(['repr-digest' =>
+                    self::sha('sha-256', 'x') . ', ' . self::sha('sha-256', $file)]), $file), $calls);
+                $h = self::h(self::via($twice), $read);
+                $this->assertSame($file, $h->bytes());
+                $this->assertSame(self::has('digest'), $h->info()['digest']['verified'] ?? null);
+                return;
+            case 'H7 error body':
+                $body = self::counted(1024, 1024);
+                $fetch = self::scripted(fn () => self::answer(500, ['content-type' => 'application/json'], $body), $calls);
+                $err = self::refused(fn () => self::h(self::via($fetch), $read)->bytes());
+                $this->assertSame(500, $err->status);
+                $this->assertLessThanOrEqual(64 + 3, $body->pulls, 'pulled ' . $body->pulls . ' chunks of the error body');
+                $this->assertTrue($body->cancelled, 'the rest of the error body was not let go');
+                return;
+            case 'H13 explain':
+                // php hands the record back only on a failure: the body is cut
+                // short after the canary has been read.
+                $canary = 'H13-CANARY-' . str_repeat('z', 40);
+                $fetch = self::scripted(fn () => self::answer(200, self::typed(['content-length' =>
+                    (string)(strlen($canary) + 5)]), $canary), $calls);
+                $err = self::refused(fn () => self::h(self::via($fetch), $read)->bytes(null, ['explain' => ['on' => true]]));
+                $explain = $err->ctx()?->ctrl?->explain ?? [];
+                $this->assertNotNull($explain['fetchdef'] ?? null, 'no explain record');
+                $this->assertArrayNotHasKey('transfer', $explain['fetchdef']);
+                $this->assertArrayNotHasKey('reopen', $explain['fetchdef']);
+                $this->assertStringNotContainsString($canary, print_r($explain, true));
+                return;
+            case 'H16 release':
+                $wrong = self::counted(10, 100);
+                $fetch = self::scripted(fn () => self::answer(200, ['content-type' => 'text/html'], $wrong), $calls);
+                $this->assertSame('binary_type_unexpected', self::refused(fn () => self::h(self::via($fetch), $read)->bytes())->sdk_code);
+                $this->assertTrue($wrong->cancelled, 'the refused body was not let go');
+                if (self::has('stream')) {
+                    $left = self::counted(10, 100);
+                    $fetch = self::scripted(fn () => self::answer(200, self::typed(), $left), $calls);
+                    $reader = self::h(self::via($fetch), $read)->stream();
+                    foreach ($reader as $_c) {
+                        break;
+                    }
+                    unset($reader);
+                    gc_collect_cycles();
+                    $this->assertTrue($left->cancelled, 'an abandoned stream() did not let its body go');
+                }
+                return;
+            case 'H17 weak':
+                $fetch = self::scripted(fn () => self::answer(200, self::typed(), $file), $calls);
+                $sdk = self::via($fetch);
+                [$ent, $h] = self::handle($sdk, $read);
+                $h->bytes();
+                $feature = $sdk->_binary;
+                foreach (['mine', 'infos'] as $field) {
+                    $prop = new \ReflectionProperty($feature, $field);
+                    if (PHP_VERSION_ID < 80100) {
+                        $prop->setAccessible(true);
+                    }
+                    $this->assertInstanceOf(\WeakMap::class, $prop->getValue($feature), $field);
+                }
+                $this->assertSame(200, $h->info()['status'] ?? null);
+                return;
+            case 'H20 supplied fetch':
+                $calls = [];
+                $hop = self::scripted(fn () => self::answer(302, self::typed(['location' => 'http://elsewhere.test/f']), ''), $calls);
+                $this->assertSame('binary_redirect_refused', self::refused(fn () => self::h(self::via($hop), $read)->bytes())->sdk_code);
+                $this->assertSame('manual', $calls[0]['def']['redirect'] ?? null);
+                $followed = self::scripted(fn () => array_merge(self::answer(200, self::typed(), $file),
+                    ['redirected' => true, 'url' => 'http://elsewhere.test/f']), $calls);
+                $this->assertSame('binary_redirect_refused', self::refused(fn () => self::h(self::via($followed), $read)->bytes())->sdk_code);
+                $moved = self::scripted(fn () => array_merge(self::answer(200, self::typed(), $file),
+                    ['url' => 'http://elsewhere.test/f']), $calls);
+                $this->assertSame('binary_redirect_refused', self::refused(fn () => self::h(self::via($moved), $read)->bytes())->sdk_code);
+                return;
+            case 'H22 read':
+                $progress = function (): void {
+                    throw new \RuntimeException('CALLER-CALLBACK');
+                };
+                $calls = [];
+                $fetch = self::scripted(fn () => self::answer(200, self::typed(), $file), $calls);
+                $this->assertSame($file, self::h(self::via($fetch), $read)->bytes(null, ['progress' => $progress]));
+                $this->assertCount(1, $calls);
+                if (self::has('stream')) {
+                    $got = '';
+                    foreach (self::h(self::via($fetch), $read)->stream(null, ['progress' => $progress]) as $chunk) {
+                        $got .= $chunk;
+                    }
+                    $this->assertSame($file, $got);
+                }
+                return;
+            case 'H29 coded':
+                $coded = self::gzip($file);
+                $digests = ['content-digest' => self::sha('sha-256', $coded), 'repr-digest' => self::sha('sha-256', $coded)];
+                $fetch = self::scripted(fn () => self::answer(200, self::typed(['content-encoding' => 'gzip'] + $digests), $file), $calls);
+                $h = self::h(self::via($fetch, ['identity' => false]), $read);
+                $this->assertSame($file, $h->bytes());
+                $this->assertSame(['algorithm' => 'sha-256', 'verified' => false, 'reason' => 'coded'], $h->info()['digest']);
+                $this->assertSame('binary_digest_required', self::refused(fn () => self::h(self::via($fetch,
+                    ['identity' => false, 'requireDigest' => true]), $read)->bytes())->sdk_code);
+                foreach (['identity, identity', ' IDENTITY ,identity'] as $listed) {
+                    $fetch = self::scripted(fn () => self::answer(200, self::typed(['content-encoding' => $listed,
+                        'repr-digest' => self::sha('sha-256', $file)]), $file), $calls);
+                    $one = self::h(self::via($fetch), $read);
+                    $this->assertSame($file, $one->bytes(), $listed);
+                    $this->assertSame(self::has('digest'), $one->info()['digest']['verified'] ?? null, $listed);
+                }
+                return;
+            case 'A11 slots':
+                $fetch = self::scripted(fn () => self::answer(200, self::typed(['repr-digest' =>
+                    '__proto__=:AAAA:, constructor=x, ' . self::sha('sha-256', $file)]), $file), $calls);
+                $h = self::h(self::via($fetch), $read);
+                $h->bytes();
+                $this->assertSame(self::has('digest'), $h->info()['digest']['verified'] ?? null);
+                foreach (self::found()['read'] as $named) {
+                    if ('' === $named['slot']) {
+                        continue;
+                    }
+                    [$ent] = self::handle(self::via($fetch), $named);
+                    foreach (['toString', '__proto__', 'constructor', 'nope'] as $slot) {
+                        $this->assertSame('binary_slot_unknown', self::refused(fn () => $ent->binary($slot)->info())->sdk_code, $slot);
+                    }
+                    break;
+                }
+                return;
+            case 'A11 unread body':
+                foreach ([304, 200] as $status) {
+                    $body = self::counted(10, 10);
+                    $fetch = self::scripted(fn () => ['status' => $status, 'statusText' => 'x',
+                        'headers' => ['content-type' => 304 === $status ? self::typed()['content-type'] : 'text/html'],
+                        'stream' => $body], $calls);
+                    self::refused(fn () => self::h(self::via($fetch), $read)->bytes());
+                    $this->assertTrue($body->cancelled, 'the body of a ' . $status . ' was not let go');
+                }
+                return;
+            case 'H42 cancel unread':
+                foreach ([1, 2] as $times) {
+                    $body = self::counted(64, 1024);
+                    $fetch = self::scripted(fn () => self::answer(200, self::typed(), $body), $calls);
+                    $reader = self::h(self::via($fetch), $read)->stream();
+                    for ($i = 0; $i < $times; $i++) {
+                        $reader->cancel();
+                    }
+                    $this->assertTrue($body->cancelled, $times . ': the response of an unread stream was kept open');
+                    $this->assertSame(0, $body->pulls);
+                }
+                return;
+            case 'H19 slow reader':
+                $body = self::counted(64, 1024);
+                $fetch = self::scripted(fn () => self::answer(200, self::typed(), $body), $calls);
+                $taken = 0;
+                foreach (self::h(self::via($fetch), $read)->stream() as $_c) {
+                    if (3 <= ++$taken) {
+                        break;
+                    }
+                }
+                $this->assertLessThanOrEqual($taken + 3, $body->pulls, 'pulled ' . $body->pulls . ' for ' . $taken . ' read');
+                return;
+            case 'A6 stream prefix':
+                $fetch = self::scripted(fn () => self::answer(200, self::typed(['repr-digest' => self::sha('sha-256', 'other')]),
+                    $file), $calls);
+                $reader = self::h(self::via($fetch), $read)->stream();
+                $err = self::refused(function () use ($reader) {
+                    foreach ($reader as $_c) {
+                    }
+                });
+                $this->assertSame('binary_digest_mismatch', $err->sdk_code);
+                $this->assertSame(1, preg_match('/^\w+SDK: \w+: The file does not match/', $err->getMessage()), $err->getMessage());
+                return;
+            case 'A6 stream record':
+                $fetch = self::scripted(fn () => self::answer(200, self::typed(['content-length' => (string)strlen($file)]), $file), $calls);
+                $sdk = new ProjectNameSDK(['base' => 'http://api.test', 'system' => ['fetch' => $fetch],
+                    'feature' => ['binary' => ['active' => true], 'metrics' => ['active' => true], 'audit' => ['active' => true]]]);
+                $h = self::h($sdk, $read);
+                $size = 0;
+                foreach ($h->stream() as $chunk) {
+                    $size += strlen($chunk);
+                }
+                $this->assertSame(strlen($file), $size);
+                $records = $sdk->_audit['records'];
+                $this->assertNull($sdk->_metrics['total']['bytes'] ?? null);
+                $this->assertTrue(end($records)['streamed'] ?? null);
+                $this->assertArrayNotHasKey('bytes', end($records));
+                $this->assertSame($file, $h->bytes());
+                $records = $sdk->_audit['records'];
+                $this->assertSame(['read' => strlen($file), 'written' => 0], $sdk->_metrics['total']['bytes']);
+                $this->assertSame(strlen($file), end($records)['bytes']);
+                $this->assertArrayNotHasKey('streamed', end($records));
+                return;
+            case 'H1 conditional save':
+                $dir = self::hardDir();
+                file_put_contents($dir . '/keep.wav', 'PRECIOUS-LOCAL-COPY');
+                $fetch = self::scripted(fn () => self::answer(304, self::typed(['etag' => '"v1"'])), $calls);
+                $err = self::refused(fn () => self::h(self::via($fetch), $read)->save($dir . '/keep.wav',
+                    ['overwrite' => true, 'ifNoneMatch' => '"v1"']));
+                $this->assertSame('request_status', $err->sdk_code);
+                $this->assertSame(304, $err->status);
+                $this->assertSame('PRECIOUS-LOCAL-COPY', file_get_contents($dir . '/keep.wav'));
+                $this->assertSame(['keep.wav'], self::entries($dir));
+                return;
+            case 'H8 H9 destination':
+                $dir = self::hardDir();
+                foreach ([[$dir . '/no-such-sub/x.wav', 'no-such-sub'], [$dir . '/' . str_repeat('n', 300) . '.wav', 'nnnnnnnnnn']]
+                    as [$path, $secret]) {
+                    $calls = [];
+                    $fetch = self::scripted(fn () => self::answer(200, self::typed(), $file), $calls);
+                    $ctrl = ['explain' => []];
+                    $err = self::refused(fn () => self::h(self::via($fetch), $read)->save($path, null, $ctrl));
+                    $this->assertSame('binary_path_refused', $err->sdk_code, $err->getMessage());
+                    $this->assertCount(0, $calls);
+                    $text = $err->getMessage() . json_encode($err) . print_r($ctrl, true);
+                    $this->assertStringNotContainsString($dir, $text);
+                    $this->assertStringNotContainsString($secret, $text);
+                }
+                file_put_contents($dir . '/plain-file', 'x');
+                $fetch = self::scripted(fn () => self::answer(200, self::typed(), $file), $calls);
+                $err = self::refused(fn () => self::h(self::via($fetch), $read)->save($dir . '/plain-file/x.wav'));
+                $this->assertSame('binary_path_refused', $err->sdk_code);
+                $this->assertStringNotContainsString($dir, $err->getMessage());
+                return;
+            case 'H9 special file':
+                $dir = self::hardDir();
+                $fifo = $dir . '/pipe';
+                if (function_exists('posix_mkfifo') && posix_mkfifo($fifo, 0600)) {
+                    $calls = [];
+                    $fetch = self::scripted(fn () => self::answer(200, self::typed(), $file), $calls);
+                    $this->assertSame('binary_path_refused', self::refused(fn () => self::h(self::via($fetch), $read)
+                        ->save($fifo, ['overwrite' => true]))->sdk_code);
+                    $this->assertCount(0, $calls);
+                } else {
+                    fwrite(STDOUT, "binary: hardening: no FIFO on this platform; the destination half is not run\n");
+                }
+                if (file_exists('/dev/zero')) {
+                    $fetch = self::scripted(fn () => self::answer(200, self::typed(), $file), $calls);
+                    $this->assertSame('binary_source_refused', self::refused(fn () => self::via($fetch)->binary()->path('/dev/zero'))->sdk_code);
+                }
+                return;
+            case 'H10 long name':
+                foreach ([str_repeat('a', 246) . '.wav', str_repeat("\u{e9}", 150) . '.wav'] as $long) {
+                    $dir = self::hardDir();
+                    $fetch = self::scripted(fn () => self::answer(200, self::typed(['content-disposition' =>
+                        "attachment; filename*=UTF-8''" . self::encode($long)]), $file), $calls);
+                    self::h(self::via($fetch), $read)->saveInto($dir);
+                    $saved = self::entries($dir)[0];
+                    $this->assertLessThanOrEqual(255, strlen($saved), $saved);
+                    $this->assertTrue(mb_check_encoding($saved, 'UTF-8'), 'cut inside a character');
+                    $this->assertTrue(str_starts_with($long, (string)preg_replace('/\.wav$/', '', $saved)) || $saved === $long, $saved);
+                    $this->assertSame([], self::partials($dir));
+                }
+                return;
+            case 'H11 names':
+                foreach ([['attachment; filename=".bashrc"', 'bashrc'],
+                    ["attachment; filename*=UTF-8''" . self::encode("invoice\u{202e}txt.exe"), 'invoicetxt.exe'],
+                    ["attachment; filename*=UTF-8''" . self::encode("a\u{85}b\u{2028}c.wav"), 'abc.wav'],
+                    ["attachment; filename=\"plain.wav\"; filename*=UTF-8''bad%ZZ.wav", 'plain.wav'],
+                    ["attachment; filename=\"plain.wav\"; filename*=UTF-8''bad%FF.wav", 'plain.wav'],
+                    ["attachment; filename*=UTF-8''%E3%80%80", null]] as [$header, $want]) {
+                    $this->savedAs($header, $want);
+                }
+                return;
+            case 'A11 format names':
+                foreach ([["attachment; filename*=UTF-8''" . self::encode("invoice\u{61c}txt.exe"), 'invoicetxt.exe'],
+                    ["attachment; filename*=UTF-8''" . self::encode("pay\u{200b}pal.exe"), 'paypal.exe'],
+                    ["attachment; filename*=UTF-8''" . self::encode("\u{feff}report.pdf"), 'report.pdf'],
+                    ["attachment; filename*=UTF-8''" . self::encode("\u{200b}"), null],
+                    ["attachment; filename=\"safe.txt; filename*=UTF-8''evil.exe\"", "safe.txt; filename=UTF-8''evil.exe"],
+                    ['attachment; xfilename="chosen.exe"', null],
+                    ["attachment; filename=\"a.wav\"; xfilename*=UTF-8''b.wav", 'a.wav']] as [$header, $want]) {
+                    $this->savedAs($header, $want);
+                }
+                return;
+            case 'H12 partial':
+                $dir = self::hardDir();
+                $fetch = self::scripted(fn () => self::answer(200, self::typed(), $file), $calls);
+                self::h(self::via($fetch), $read)->save($dir . '/p.wav', null, ['progress' => function (): void {
+                    throw new \RuntimeException('caller');
+                }]);
+                $this->assertSame(['p.wav'], self::entries($dir));
+                $broken = self::hardDir();
+                $fetch = self::scripted(fn () => self::answer(200, self::typed(['content-length' => (string)strlen($file)]),
+                    (function () use ($file) {
+                        yield substr($file, 0, 100);
+                        throw new \TypeError('cut');
+                    })()), $calls);
+                self::refused(fn () => self::h(self::via($fetch), $read)->save($broken . '/p.wav'));
+                $this->assertSame([], self::entries($broken));
+                return;
+            case 'H14 cancel':
+                self::$seq++;
+                self::begin('stall');
+                $dir = self::hardDir();
+                // php runs one task: the other side's cancel is a signal that
+                // turns true a moment after the stall begins.
+                $at = null;
+                $began = microtime(true);
+                $err = self::refused(fn () => self::h(self::client(), $read)->save($dir . '/s.wav', null, [
+                    'signal' => function () use (&$at): bool { return null !== $at && $at <= microtime(true); },
+                    'progress' => function () use (&$at): void { $at ??= microtime(true) + 0.05; },
+                ]));
+                $this->assertSame('request_aborted', $err->sdk_code);
+                $this->assertLessThan(10, microtime(true) - $began, 'the stalled read was not interrupted');
+                $this->assertSame([], self::entries($dir));
+                self::begin(null);
+                return;
+            case 'H22 save':
+                $dir = self::hardDir();
+                $calls = [];
+                $fetch = self::scripted(fn () => self::answer(200, self::typed(['etag' => '"k1"']), $file), $calls);
+                $h = self::h(self::via($fetch), $read);
+                $seen = [];
+                $h->save($dir . '/g.bin', null, ['progress' => function () use (&$seen, $h): void {
+                    $seen[] = $h->info()['status'] ?? null;
+                    throw new \RuntimeException('CALLER-CALLBACK');
+                }]);
+                $this->assertSame($file, file_get_contents($dir . '/g.bin'));
+                $this->assertCount(1, $calls);
+                $this->assertSame(200, $h->info()['status']);
+                $this->assertSame(200, end($seen), 'the final report came before the record');
+                $this->assertSame(['g.bin'], self::entries($dir));
+                return;
+            case 'H27 server name':
+                $dir = self::hardDir();
+                file_put_contents($dir . '/keep-me.cfg', 'LOCAL');
+                $fetch = self::scripted(fn () => self::answer(200, self::typed(['content-disposition' =>
+                    'attachment; filename="keep-me.cfg"']), $file), $calls);
+                $err = self::refused(fn () => self::h(self::via($fetch), $read)->saveInto($dir, ['overwrite' => true, 'name' => 'mine.bin']));
+                $this->assertSame('binary_exists', $err->sdk_code);
+                $this->assertStringContainsString('keep-me.cfg', $err->getMessage());
+                $this->assertStringContainsString('server', $err->getMessage());
+                $this->assertStringNotContainsString($dir, $err->getMessage());
+                $this->assertSame('LOCAL', file_get_contents($dir . '/keep-me.cfg'));
+                $this->assertSame(['keep-me.cfg'], self::entries($dir));
+                file_put_contents($dir . '/mine.bin', 'OLD');
+                $fetch = self::scripted(fn () => self::answer(200, self::typed(), $file), $calls);
+                self::h(self::via($fetch), $read)->saveInto($dir, ['overwrite' => true, 'name' => 'mine.bin']);
+                $this->assertSame($file, file_get_contents($dir . '/mine.bin'));
+                return;
+            case 'H22 B10 put':
+                $progress = function (): void {
+                    throw new \RuntimeException('CALLER-CALLBACK');
+                };
+                $fetch = self::scripted(fn () => self::json('{}'), $calls);
+                $sdk = self::via($fetch);
+                $h = self::h($sdk, $write);
+                $h->put(str_repeat("\0", 300), null, ['progress' => $progress]);
+                $this->assertSame(300, $h->info()['size']);
+                if (self::has('stream')) {
+                    $h->put($sdk->binary()->stream([str_repeat("\0", 400)], ['size' => 400]), null, ['progress' => $progress]);
+                    $this->assertSame(400, $h->info()['size']);
+                }
+                return;
+            case 'H8 path source':
+                $dir = self::hardDir();
+                $src = $dir . '/secret-source-name.wav';
+                file_put_contents($src, $file);
+                $sdk = self::via(self::scripted(fn () => self::json('{}'), $calls));
+                $source = $sdk->binary()->path($src);
+                unlink($src);
+                $err = self::refused(fn () => self::h($sdk, $write)->put($source));
+                $this->assertSame('binary_source_refused', $err->sdk_code, $err->getMessage());
+                $text = $err->getMessage() . json_encode($err);
+                $this->assertStringNotContainsString($dir, $text);
+                $this->assertStringNotContainsString('secret-source-name', $text);
+                return;
+            case 'H37 path source':
+                $dir = self::hardDir();
+                $src = $dir . '/src.bin';
+                $sdk = self::via(self::scripted(fn () => self::json('{}'), $calls));
+                file_put_contents($src, $file);
+                $same = $sdk->binary()->path($src);
+                file_put_contents($src . '.new', str_repeat("\x01", strlen($file)));
+                rename($src . '.new', $src);
+                $this->assertSame('binary_source_refused', self::refused(fn () => self::h($sdk, $write)->put($same))->sdk_code);
+                $fifo = $sdk->binary()->path($src);
+                unlink($src);
+                if (function_exists('posix_mkfifo') && posix_mkfifo($src, 0600)) {
+                    $began = microtime(true);
+                    $this->assertSame('binary_source_refused', self::refused(fn () => self::h($sdk, $write)->put($fifo))->sdk_code);
+                    $this->assertLessThan(5, microtime(true) - $began, 'the open blocked');
+                } else {
+                    fwrite(STDOUT, "binary: hardening: no FIFO on this platform; the FIFO half is not run\n");
+                }
+                return;
+            case 'stream size':
+                foreach ([10, 3] as $size) {
+                    $sdk = self::via(self::scripted(fn () => self::json('{}'), $calls));
+                    $source = $sdk->binary()->stream([str_repeat("\0", 5)], ['size' => $size]);
+                    $this->assertSame('binary_source_refused', self::refused(fn () => self::h($sdk, $write)->put($source))->sdk_code,
+                        'size ' . $size);
+                }
+                return;
+            case 'H15 release':
+                $stream = fopen('php://temp', 'w+b');
+                fwrite($stream, str_repeat("\0", 4096));
+                rewind($stream);
+                $sdk = self::via(fn () => [self::answer(413, ['content-type' => 'application/json'], '{}'), null]);
+                $this->assertSame(413, self::refused(fn () => self::h($sdk, $write)->put($sdk->binary()->stream($stream)))->status);
+                $this->assertFalse(is_resource($stream), "the caller's stream was not closed");
+                return;
+            case 'H19 slow transport':
+                $produced = 0;
+                $seen = -1;
+                $sdk = self::via(function (string $_url, array $def) use (&$produced, &$seen): array {
+                    $def['body']->read(1024);
+                    $def['body']->read(1024);
+                    $seen = $produced;
+                    return [self::answer(413, ['content-type' => 'application/json'], '{}'), null];
+                });
+                $source = $sdk->binary()->stream((function () use (&$produced) {
+                    for (;;) {
+                        $produced++;
+                        yield str_repeat("\0", 1024);
+                    }
+                })());
+                self::refused(fn () => self::h($sdk, $write)->put($source));
+                $this->assertTrue(0 <= $seen && $seen <= 2 + 3, 'produced ' . $seen . ' chunks for 2 read');
+                return;
+            case 'H21 multipart':
+                $multi = self::found()['multipart'][0];
+                [$field, $select] = self::multiField($multi);
+                foreach ([302, 301] as $status) {
+                    $fetch = self::scripted(fn ($_u, $def) => 'POST' === $def['method'] ?
+                        self::answer($status, ['location' => '/elsewhere'], '') : self::json('{"id":"p1"}'), $calls);
+                    $sdk = self::via($fetch);
+                    $err = self::refused(fn () => $sdk->{$multi['accessor']}()->{$multi['op']}(array_merge(
+                        self::params($multi['point']), $select, [$field['name'] => $sdk->binary()->bytes($file)])));
+                    $this->assertSame('binary_redirect_refused', $err->sdk_code, (string)$status);
+                }
+                $calls = [];
+                $fetch = self::scripted(fn ($_u, $def) => 'POST' === $def['method'] ?
+                    self::answer(303, ['location' => '/done'], '') : self::json('{"id":"p1"}'), $calls);
+                $sdk = self::via($fetch);
+                $sdk->{$multi['accessor']}()->{$multi['op']}(array_merge(self::params($multi['point']), $select,
+                    [$field['name'] => $sdk->binary()->bytes($file)]));
+                $this->assertSame(['POST', 'GET'], array_map(fn ($c) => $c['def']['method'], $calls));
+                return;
+        }
+        throw new \LogicException('no hardening case ' . $name);
+    }
+
+    private static function multiField(array $multi): array
+    {
+        foreach ($multi['point']['body']['fields'] as $field) {
+            if (true === ($field['binary'] ?? null)) {
+                $action = $multi['point']['select']['$action'] ?? null;
+                return [$field, null === $action ? [] : ['$action' => $action]];
+            }
+        }
+        throw new \LogicException('no binary field');
+    }
+
+    private function savedAs(string $header, ?string $want): void
+    {
+        $dir = self::hardDir();
+        $calls = [];
+        $fetch = self::scripted(fn () => self::answer(200, self::typed(['content-disposition' => $header]), self::hfile()), $calls);
+        $h = self::h(self::via($fetch), self::readSlot());
+        if (null === $want) {
+            $this->assertSame('binary_path_refused', self::refused(fn () => $h->saveInto($dir))->sdk_code, $header);
+        } else {
+            $h->saveInto($dir);
+            $this->assertSame([$want], self::entries($dir), $header);
+        }
+    }
+
+    private function transport(string $name): void
+    {
+        $read = self::readSlot();
+        $file = self::hfile();
+        $calls = [];
+        $client = fn (string $base, array $opts = []) => new ProjectNameSDK(['base' => $base,
+            'feature' => ['binary' => array_merge(['active' => true], $opts)]]);
+        switch ($name) {
+            case 'H23 slow reader':
+                $took = 0;
+                $err = self::refused(fn () => self::h($client(self::listener('early')), $read)->pipe(function (string $chunk) use (&$took): void {
+                    $took += strlen($chunk);
+                    usleep(15000);
+                }));
+                $this->assertSame('binary_truncated', $err->sdk_code, $err->getMessage());
+                $this->assertLessThan(self::BIG, $took);
+                return;
+            case 'H23 save':
+                $dir = self::hardDir();
+                $err = self::refused(fn () => self::h($client(self::listener('early')), $read)->save($dir . '/early.bin'));
+                $this->assertSame('binary_truncated', $err->sdk_code, $err->getMessage());
+                $this->assertSame([], self::entries($dir));
+                return;
+            case 'H28 suffix':
+                $short = self::scripted(fn () => self::answer(206, self::typed(['content-range' => 'bytes 998-999/1000',
+                    'content-length' => '2']), substr($file, 0, 2)), $calls);
+                $this->assertSame('binary_truncated', self::refused(fn () => self::h(self::via($short), $read)
+                    ->bytes(['range' => ['last' => 100]]))->sdk_code);
+                $whole = self::scripted(fn () => self::answer(206, self::typed(['content-range' => 'bytes 0-69/70',
+                    'content-length' => '70']), substr($file, 0, 70)), $calls);
+                $this->assertSame(substr($file, 0, 70), self::h(self::via($whole), $read)->bytes(['range' => ['last' => 100]]));
+                return;
+            case 'H30 idle':
+                // The reader waits far longer than the idle limit; the network,
+                // which sent the whole body at once, never does.
+                $opts = ['idle' => 200];
+                $got = 0;
+                foreach (self::h($client(self::listener('flood'), $opts), $read)->stream() as $chunk) {
+                    $got += strlen($chunk);
+                    usleep(300000);
+                }
+                $this->assertSame(self::CUT, $got);
+                $piped = 0;
+                self::h($client(self::listener('flood'), $opts), $read)->pipe(function (string $chunk) use (&$piped): void {
+                    $piped += strlen($chunk);
+                    usleep(300000);
+                });
+                $this->assertSame(self::CUT, $piped);
+                $unread = self::h($client(self::listener('flood'), $opts), $read)->stream();
+                usleep(500000);
+                $late = 0;
+                foreach ($unread as $chunk) {
+                    $late += strlen($chunk);
+                }
+                $this->assertSame(self::CUT, $late);
+                return;
+            case 'A11 redirect body':
+                $released = [];
+                $body = function (string $tag) use (&$released): object {
+                    return new class($tag, $released) implements \IteratorAggregate {
+                        public function __construct(private string $tag, private array &$released)
+                        {
+                        }
+
+                        public function getIterator(): \Generator
+                        {
+                            yield 'x';
+                        }
+
+                        public function close(): void
+                        {
+                            $this->released[] = $this->tag;
+                        }
+                    };
+                };
+                $hop = self::scripted(fn ($url) => str_ends_with($url, '/g') ? self::answer(200, self::typed(), self::hfile()) :
+                    ['status' => 302, 'statusText' => 'Found', 'headers' => ['location' => '/g'], 'stream' => $body('hop')], $calls);
+                $this->assertSame($file, self::h(self::via($hop), $read)->bytes());
+                $away = self::scripted(fn () => ['status' => 302, 'statusText' => 'Found',
+                    'headers' => ['location' => 'http://elsewhere.test/f'], 'stream' => $body('away')], $calls);
+                $this->assertSame('binary_redirect_refused', self::refused(fn () => self::h(self::via($away), $read)->bytes())->sdk_code);
+                $this->assertSame(['hop', 'away'], $released);
+                return;
+            case 'H34 multipart':
+                $multi = self::found()['multipart'][0];
+                [$field, $select] = self::multiField($multi);
+                $this->redirected((string)($field['media'] ?? 'application/octet-stream'),
+                    fn ($sdk, $source) => $sdk->{$multi['accessor']}()->{$multi['op']}(array_merge(
+                        self::params($multi['point']), $select, [$field['name'] => $source])));
+                return;
+            case 'H34 raw body':
+                $write = self::found()['write'][0];
+                $action = $write['point']['select']['$action'] ?? null;
+                $select = null === $action ? [] : ['$action' => $action];
+                $this->redirected((string)($write['point']['body']['media'] ?? 'application/octet-stream'),
+                    fn ($sdk, $source) => $sdk->{$write['accessor']}()->{$write['op']}(array_merge(
+                        self::params($write['point']), $select, ['$body' => $source])));
+                return;
+        }
+        throw new \LogicException('no transport case ' . $name);
+    }
+
+    // A request that carries a file follows a 307 or 308 by the upload rule,
+    // or fails; the redirect is never its answer.
+    private function redirected(string $type, callable $send): void
+    {
+        $file = self::hfile();
+        foreach ([307, 308] as $status) {
+            $near = [];
+            $fetch = self::scripted(fn ($url) => str_ends_with($url, '/moved') ? self::json('{"id":"p1"}') :
+                self::answer($status, ['location' => '/moved'], ''), $near);
+            $sdk = self::via($fetch);
+            if (self::has('fs')) {
+                $dir = self::hardDir();
+                file_put_contents($dir . '/up.bin', $file);
+                $source = $sdk->binary()->path($dir . '/up.bin', ['type' => $type]);
+            } else {
+                $source = $sdk->binary()->bytes($file, ['type' => $type]);
+            }
+            $send($sdk, $source);
+            $this->assertSame(['http://api.test' . parse_url($near[0]['url'], PHP_URL_PATH), 'http://api.test/moved'],
+                array_map(fn ($c) => $c['url'], $near), (string)$status);
+            $this->assertSame($near[0]['size'], $near[1]['size'], (string)$status);
+            $this->assertGreaterThanOrEqual(strlen($file), $near[1]['size'], (string)$status);
+            foreach (['https://elsewhere.test/moved', null] as $location) {
+                $far = [];
+                $fetch = self::scripted(fn () => self::answer($status, null === $location ? [] : ['location' => $location], ''), $far);
+                $sdk = self::via($fetch);
+                $err = self::refused(fn () => $send($sdk, $sdk->binary()->bytes($file, ['type' => $type])));
+                $this->assertSame('binary_redirect_refused', $err->sdk_code, $status . ' ' . $location);
+                $this->assertCount(1, $far);
+            }
+        }
+    }
 }

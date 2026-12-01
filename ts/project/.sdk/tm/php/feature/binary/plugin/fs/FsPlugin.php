@@ -16,6 +16,9 @@ class ProjectNameBinaryPathSource extends ProjectNameBinarySourceBase
     private const CHUNK = 65536;
     private string $path;
     private int $bytes;
+    private array $id;
+    /** @var resource[] */
+    private array $held = [];
 
     public function __construct(ProjectNameContext $ctx, mixed $path, array $opts = [])
     {
@@ -25,11 +28,16 @@ class ProjectNameBinaryPathSource extends ProjectNameBinarySourceBase
             throw $ctx->make_error('binary_source_refused', 'binary()->path() takes the path of a file.');
         }
         clearstatcache(true, $path);
-        if (!@is_file($path) || !@is_readable($path)) {
+        $stat = @stat($path);
+        if (false === $stat) {
             throw $ctx->make_error('binary_source_refused', 'The file given to binary()->path() cannot be read.');
         }
+        if (0100000 !== ($stat['mode'] & 0170000)) {
+            throw $ctx->make_error('binary_source_refused', 'The path given to binary()->path() is not a file.');
+        }
         $this->path = $path;
-        $this->bytes = (int)filesize($path);
+        $this->bytes = (int)$stat['size'];
+        $this->id = [$stat['dev'], $stat['ino']];
     }
 
     public function kind(): string
@@ -47,38 +55,106 @@ class ProjectNameBinaryPathSource extends ProjectNameBinarySourceBase
         return true;
     }
 
+    // The open file is what is checked: a regular file, the one named, of
+    // the size it had.
     public function open(ProjectNameContext $ctx): iterable
     {
         $changed = fn () => $ctx->make_error('binary_source_refused', 'The file given to binary()->path() ' .
             'changed size since it was named.');
-        $file = @fopen($this->path, 'rb');
-        if (false === $file) {
-            throw $ctx->make_error('binary_source_refused', 'The file given to binary()->path() cannot be read.');
+        $moved = fn () => $ctx->make_error('binary_source_refused', 'The path given to binary()->path() is no ' .
+            'longer the file it named.');
+        // php opens a file only blocking: a FIFO is refused by the look just
+        // before the open, and the window between them is the platform's.
+        clearstatcache(true, $this->path);
+        $before = @stat($this->path);
+        if (false !== $before && (0100000 !== ($before['mode'] & 0170000) ||
+            !ProjectNameBinaryFsPlugin::sameFile([$before['dev'], $before['ino']], $this->id))) {
+            throw $moved();
         }
+        error_clear_last();
+        $file = false === $before ? false : @fopen($this->path, 'rb');
+        if (false === $file) {
+            throw ProjectNameBinaryFsPlugin::failed($ctx, 'binary_source_refused',
+                'The file given to binary()->path() cannot be opened');
+        }
+        $this->held[] = $file;
         try {
-            if (fstat($file)['size'] !== $this->bytes) {
+            $stat = fstat($file);
+            if (0100000 !== ($stat['mode'] & 0170000) ||
+                !ProjectNameBinaryFsPlugin::sameFile([$stat['dev'], $stat['ino']], $this->id)) {
+                throw $moved();
+            }
+            if ($stat['size'] !== $this->bytes) {
                 throw $changed();
             }
             for ($left = $this->bytes; 0 < $left;) {
-                $piece = fread($file, min(self::CHUNK, $left));
-                if (false === $piece || '' === $piece) {
+                error_clear_last();
+                $piece = @fread($file, min(self::CHUNK, $left));
+                if (false === $piece) {
+                    throw ProjectNameBinaryFsPlugin::failed($ctx, 'binary_source_refused',
+                        'The file given to binary()->path() cannot be read');
+                }
+                if ('' === $piece) {
                     throw $changed();
                 }
                 $left -= strlen($piece);
                 yield $piece;
             }
         } finally {
-            fclose($file);
+            $this->held = array_values(array_filter($this->held, fn ($h) => $h !== $file));
+            if (is_resource($file)) {
+                fclose($file);
+            }
         }
+    }
+
+    // A reader left before its end holds its file open: closed here.
+    public function release(): void
+    {
+        foreach ($this->held as $file) {
+            if (is_resource($file)) {
+                fclose($file);
+            }
+        }
+        $this->held = [];
     }
 }
 
 
 class ProjectNameBinaryFsPlugin
 {
+    // The errno names a platform message reports by its text.
+    private const ERRNO = [
+        'No such file or directory' => 'ENOENT', 'Permission denied' => 'EACCES',
+        'Not a directory' => 'ENOTDIR', 'Is a directory' => 'EISDIR', 'File exists' => 'EEXIST',
+        'File name too long' => 'ENAMETOOLONG', 'No space left on device' => 'ENOSPC',
+        'Read-only file system' => 'EROFS', 'Too many levels of symbolic links' => 'ELOOP',
+        'Operation not permitted' => 'EPERM', 'Invalid cross-device link' => 'EXDEV',
+        'Disk quota exceeded' => 'EDQUOT', 'Input/output error' => 'EIO',
+    ];
+
     private static function exists(ProjectNameContext $ctx): ProjectNameError
     {
         return $ctx->make_error('binary_exists', 'The destination exists; pass overwrite: true to replace it.');
+    }
+
+    // Where the platform reports no inode, any file is the same one.
+    public static function sameFile(array $a, array $b): bool
+    {
+        return 0 === (int)$a[1] || 0 === (int)$b[1] || ($a[0] === $b[0] && $a[1] === $b[1]);
+    }
+
+    // A file system failure as the SDK's own error, named by its errno alone:
+    // a platform message holds the path. The cause is kept, unserialised.
+    public static function failed(ProjectNameContext $ctx, string $code, string $what): ProjectNameError
+    {
+        $last = error_get_last();
+        $text = null === $last ? '' : (string)$last['message'];
+        $at = strrpos($text, ': ');
+        $reason = trim(false === $at ? $text : substr($text, $at + 2));
+        $err = $ctx->make_error($code, $what . ' (' . (self::ERRNO[$reason] ?? 'Error') . ').');
+        $err->cause = $last;
+        return $err;
     }
 
     // The caller's destination, checked before any request: a link, a
@@ -91,8 +167,21 @@ class ProjectNameBinaryFsPlugin
         }
         $file = str_starts_with($path, '/') ? $path : getcwd() . '/' . $path;
         clearstatcache(true, $file);
+        error_clear_last();
+        $parent = @stat(dirname($file));
+        if (false === $parent) {
+            throw self::failed($ctx, 'binary_path_refused', "The destination's directory cannot be used");
+        }
+        if (0040000 !== ($parent['mode'] & 0170000)) {
+            throw $ctx->make_error('binary_path_refused', "The destination's directory is not a directory.");
+        }
         $stat = @lstat($file);
         if (false === $stat) {
+            // php's lstat reports no errno: a name too long is the one failure
+            // left once the directory is usable.
+            if (255 < strlen(basename($file))) {
+                throw $ctx->make_error('binary_path_refused', 'The destination cannot be inspected (ENAMETOOLONG).');
+            }
             return $file;
         }
         $kind = $stat['mode'] & 0170000;
@@ -125,34 +214,23 @@ class ProjectNameBinaryFsPlugin
         return rtrim($dir, '/') . '/' . $name;
     }
 
-    // The longest prefix of text within max bytes, never inside a character.
-    private static function cutUtf8(string $text, int $max): string
-    {
-        if (strlen($text) <= $max) {
-            return $text;
-        }
-        $end = $max;
-        while (0 < $end && 0x80 === (ord($text[$end]) & 0xC0)) {
-            $end--;
-        }
-        return substr($text, 0, $end);
-    }
-
     // Exclusive creation ('x') never follows a link at the part's name.
     // Where the platform has no file modes the chmod is a no-op and
     // exclusivity stays.
     public static function sink(ProjectNameContext $ctx, string $file, ?array $opts): array
     {
         $overwrite = true === ($opts['overwrite'] ?? null);
-        $part = dirname($file) . '/.' . self::cutUtf8(basename($file), 232) . '.' . bin2hex(random_bytes(8)) . '.part';
+        $part = dirname($file) . '/.' . ProjectNameBinaryUtility::cutUtf8(basename($file), 232) . '.' .
+            bin2hex(random_bytes(8)) . '.part';
         $old = umask(0077);
+        error_clear_last();
         try {
-            $handle = fopen($part, 'xb');
+            $handle = @fopen($part, 'xb');
         } finally {
             umask($old);
         }
         if (false === $handle) {
-            throw $ctx->make_error('binary_path_refused', 'The destination directory cannot be written.');
+            throw self::failed($ctx, 'binary_path_refused', 'The partial file cannot be created');
         }
         @chmod($part, 0600);
         $open = true;
@@ -170,8 +248,9 @@ class ProjectNameBinaryFsPlugin
                 if (false !== $stat && 0100000 !== ($stat['mode'] & 0170000)) {
                     throw $ctx->make_error('binary_path_refused', 'The destination became a link or a directory.');
                 }
-                if (!rename($part, $file)) {
-                    throw $ctx->make_error('binary_path_refused', 'The download could not be moved into place.');
+                error_clear_last();
+                if (!@rename($part, $file)) {
+                    throw self::failed($ctx, 'binary_path_refused', 'The download cannot be moved into place');
                 }
                 return;
             }
@@ -183,17 +262,19 @@ class ProjectNameBinaryFsPlugin
                 throw self::exists($ctx);
             }
             // Where a hard link cannot be made: check, then rename.
-            if (!rename($part, $file)) {
-                throw $ctx->make_error('binary_path_refused', 'The download could not be moved into place.');
+            error_clear_last();
+            if (!@rename($part, $file)) {
+                throw self::failed($ctx, 'binary_path_refused', 'The download cannot be moved into place');
             }
         };
 
         return [
             'write' => function (string $chunk) use ($handle, $ctx): void {
                 for ($at = 0; $at < strlen($chunk);) {
-                    $wrote = fwrite($handle, substr($chunk, $at));
+                    error_clear_last();
+                    $wrote = @fwrite($handle, substr($chunk, $at));
                     if (false === $wrote || 0 === $wrote) {
-                        throw $ctx->make_error('binary_path_refused', 'The download could not be written.');
+                        throw self::failed($ctx, 'binary_path_refused', 'The download cannot be written');
                     }
                     $at += $wrote;
                 }

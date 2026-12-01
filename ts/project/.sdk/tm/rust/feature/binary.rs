@@ -19,19 +19,23 @@ use crate::core::error::ProjectNameError;
 use crate::core::helpers::{get_str, getp, setp};
 use crate::core::response::{header_value, Response};
 use crate::core::types::{Feature, OpWith, OutVal};
-use crate::feature::support::{fopt_bool, fopt_num};
+use crate::feature::support::fopt_bool;
 use crate::utility::binary::{
-    aborted, io_error, max_buffer, plugin_inactive, sdk_error, BinaryCall, BinaryExt,
-    BinaryReadStream, BinarySource, Sink,
+    aborted, cut_utf8, io_error, max_buffer, plugin_inactive, sdk_error, stream_failed, BinaryCall,
+    BinaryExt, BinaryReadStream, BinarySource, Sink,
 };
 use crate::utility::media::{body_bytes, RAW_BODY};
+use crate::utility::transfer::{
+    answered_file, body_failure, content_coding, content_range, header_integer, length_failure,
+    numeric_option, range_answered, HeaderInt, SAFE_MAX,
+};
 use crate::utility::voxgigstruct::Value;
 
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 
 const DIGESTS: [&str; 2] = ["sha-512", "sha-256"];
 
-const DEFAULT_MAX_BYTES: f64 = 1073741824.0;
+const DEFAULT_MAX_BYTES: u64 = 1073741824;
 
 type Res<T> = Result<T, ProjectNameError>;
 
@@ -76,16 +80,35 @@ pub struct Plugins {
     pub digest: Option<Rc<dyn DigestPlugin>>,
 }
 
+// Unicode's format characters (category Cf), the bidirectional and
+// zero-width ones among them; std has no category table.
+const FORMAT_CHARS: [(u32, u32); 21] = [
+    (0x00AD, 0x00AD), (0x0600, 0x0605), (0x061C, 0x061C), (0x06DD, 0x06DD), (0x070F, 0x070F),
+    (0x0890, 0x0891), (0x08E2, 0x08E2), (0x180E, 0x180E), (0x200B, 0x200F), (0x202A, 0x202E),
+    (0x2060, 0x2064), (0x2066, 0x206F), (0xFEFF, 0xFEFF), (0xFFF9, 0xFFFB), (0x110BD, 0x110BD),
+    (0x110CD, 0x110CD), (0x13430, 0x1343F), (0x1BCA0, 0x1BCA3), (0x1D173, 0x1D17A),
+    (0xE0001, 0xE0001), (0xE0020, 0xE007F),
+];
+
+// Controls (C0, C1), line and paragraph separators, format characters, and
+// the characters a file system reserves.
+fn unsafe_char(c: char) -> bool {
+    let n = c as u32;
+    n <= 0x1f
+        || (0x7f..=0x9f).contains(&n)
+        || 0x2028 == n
+        || 0x2029 == n
+        || FORMAT_CHARS.iter().any(|(a, b)| (*a..=*b).contains(&n))
+        || matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|')
+}
+
 // The name a server gives a file, made safe to join to a directory: its base
-// name, without control or reserved characters, never `.` or `..`.
+// name, without control or reserved characters, never a dotfile, `.` or `..`.
 pub fn safe_name(name: &str) -> Option<String> {
     let last = name.rsplit(['/', '\\']).next().unwrap_or("");
-    let cleaned: String = last
-        .chars()
-        .filter(|c| !(c.is_control() || matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|')))
-        .collect();
-    let mut base = cleaned.trim_end_matches(['.', ' ']).to_string();
-    if base.replace('.', "").trim().is_empty() {
+    let cleaned: String = last.chars().filter(|c| !unsafe_char(*c)).collect();
+    let mut base = cleaned.trim_start_matches('.').trim_end_matches(['.', ' ']).to_string();
+    if base.chars().all(|c| '.' == c || c.is_whitespace()) {
         return None;
     }
     let stem = base.split('.').next().unwrap_or("").to_ascii_lowercase();
@@ -96,10 +119,7 @@ pub fn safe_name(name: &str) -> Option<String> {
     if reserved {
         base = format!("_{}", base);
     }
-    while 255 < base.len() {
-        base.pop();
-    }
-    Some(base)
+    Some(cut_utf8(&base, 255))
 }
 
 fn percent_decode(text: &str) -> Option<String> {
@@ -108,8 +128,11 @@ fn percent_decode(text: &str) -> Option<String> {
     let mut i = 0;
     while i < bytes.len() {
         if b'%' == bytes[i] {
-            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
-            out.push(u8::from_str_radix(hex, 16).ok()?);
+            let hex = bytes.get(i + 1..i + 3)?;
+            if !hex.iter().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
+            out.push(u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?);
             i += 3;
         } else {
             out.push(bytes[i]);
@@ -119,90 +142,109 @@ fn percent_decode(text: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-// RFC 6266: an extended `filename*` wins over a plain `filename`.
+// The parameters after a Content-Disposition type, by lowercased name: each
+// value a token or a quoted string, so a quoted value never holds a
+// parameter. The first of a repeated name counts.
+pub fn disposition_params(header: &str) -> Vec<(String, String)> {
+    let chars: Vec<char> = header.chars().collect();
+    let find = |c: char, from: usize| (from..chars.len()).find(|i| chars[*i] == c);
+    let mut params: Vec<(String, String)> = Vec::new();
+    let mut at = find(';', 0);
+    while let Some(semi_at) = at {
+        let Some(eq) = find('=', semi_at + 1) else {
+            break;
+        };
+        if let Some(semi) = find(';', semi_at + 1).filter(|s| *s < eq) {
+            at = Some(semi);
+            continue;
+        }
+        let name: String = chars[semi_at + 1..eq].iter().collect::<String>().trim().to_ascii_lowercase();
+        let mut i = eq + 1;
+        while i < chars.len() && (' ' == chars[i] || '\t' == chars[i]) {
+            i += 1;
+        }
+        let mut value = String::new();
+        if i < chars.len() && '"' == chars[i] {
+            i += 1;
+            while i < chars.len() && '"' != chars[i] {
+                if '\\' == chars[i] && i + 1 < chars.len() {
+                    i += 1;
+                }
+                value.push(chars[i]);
+                i += 1;
+            }
+            at = find(';', i);
+        } else {
+            at = find(';', i);
+            value = chars[i.min(chars.len())..at.unwrap_or(chars.len())].iter().collect::<String>().trim().to_string();
+        }
+        if !params.iter().any(|(n, _)| *n == name) {
+            params.push((name, value));
+        }
+    }
+    params
+}
+
+// An extended `filename*` wins over a plain `filename`, which stands in
+// when the extended one does not decode as UTF-8.
 pub fn disposition_name(header: &str) -> Option<String> {
-    let lower = header.to_ascii_lowercase();
-    if let Some(at) = lower.find("filename*") {
-        let rest = &header[at + 9..];
-        if let Some(eq) = rest.find('=') {
-            let value = rest[eq + 1..].split(';').next().unwrap_or("").trim();
-            let mut quotes = value.splitn(3, '\'');
-            if let (Some(_), Some(_), Some(encoded)) = (quotes.next(), quotes.next(), quotes.next()) {
-                if let Some(decoded) = percent_decode(encoded.trim()) {
+    let params = disposition_params(header);
+    let param = |name: &str| params.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone());
+    if let Some(ext) = param("filename*") {
+        if 6 <= ext.len() && ext.is_char_boundary(6) && ext[..6].eq_ignore_ascii_case("utf-8'") {
+            if let Some((_, encoded)) = ext[6..].split_once('\'') {
+                if let Some(decoded) = percent_decode(encoded) {
                     return safe_name(&decoded);
                 }
             }
         }
     }
-    let mut search = 0;
-    while let Some(found) = lower[search..].find("filename") {
-        let at = search + found + 8;
-        search = at;
-        let rest = header[at..].trim_start();
-        let Some(rest) = rest.strip_prefix('=') else {
-            continue;
-        };
-        let rest = rest.trim_start();
-        if let Some(quoted) = rest.strip_prefix('"') {
-            let mut out = String::new();
-            let mut chars = quoted.chars();
-            while let Some(c) = chars.next() {
-                match c {
-                    '\\' => {
-                        if let Some(n) = chars.next() {
-                            out.push(n);
-                        }
-                    }
-                    '"' => break,
-                    _ => out.push(c),
-                }
-            }
-            return safe_name(&out);
-        }
-        return safe_name(rest.split(';').next().unwrap_or("").trim());
-    }
-    None
+    safe_name(&param("filename")?)
 }
 
-// Digest fields: the strongest SHA-2 digest offered, if any.
-pub fn offered_digest(header: &str) -> Option<(String, String)> {
+// A digest a server offers. A SHA-2 value that is not `:<base64>:` is
+// invalid, never no digest.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Offered {
+    pub algorithm: String,
+    pub value: String,
+    pub invalid: bool,
+}
+
+fn digest_value(text: &str) -> bool {
+    let Some(inner) = text.strip_prefix(':').and_then(|t| t.strip_suffix(':')) else {
+        return false;
+    };
+    let b = inner.as_bytes();
+    let alpha = |c: &u8| c.is_ascii_alphanumeric() || b'+' == *c || b'/' == *c;
+    if b.is_empty() || 0 != b.len() % 4 {
+        return false;
+    }
+    let pad = b.iter().rev().take_while(|c| b'=' == **c).count();
+    pad <= 2 && b[..b.len() - pad].iter().all(alpha)
+}
+
+// Digest fields: the strongest SHA-2 digest offered, if any. The last of a
+// repeated algorithm counts.
+pub fn offered_digest(header: &str) -> Option<Offered> {
     let mut found: Vec<(String, String)> = Vec::new();
     for item in header.split(',') {
         let Some((alg, value)) = item.split_once('=') else {
             continue;
         };
-        let value = value.trim();
-        if 2 <= value.len() && value.starts_with(':') && value.ends_with(':') {
-            found.push((alg.trim().to_ascii_lowercase(), value[1..value.len() - 1].to_string()));
+        let alg = alg.trim().to_ascii_lowercase();
+        if alg.is_empty() || !alg.bytes().all(|b| b.is_ascii_alphanumeric() || b'-' == b) {
+            continue;
         }
+        found.retain(|(a, _)| *a != alg);
+        found.push((alg, value.trim().to_string()));
     }
-    DIGESTS.iter().find_map(|alg| {
-        found.iter().find(|(a, _)| a == alg).map(|(a, v)| (a.clone(), v.clone()))
-    })
-}
-
-fn essence(media: &str) -> String {
-    media.split(';').next().unwrap_or("").trim().to_ascii_lowercase()
-}
-
-// A declared type, or a `type/*` or `*/*` pattern, that the answered one is.
-fn declared_type(point: &Value, answered: &str) -> bool {
-    let res = getp(point, "response");
-    let mut declared: Vec<String> = Vec::new();
-    if let Some(m) = get_str(&res, "media") {
-        declared.push(essence(&m));
+    let offered: Vec<&(String, String)> =
+        DIGESTS.iter().filter_map(|alg| found.iter().find(|(a, _)| a == alg)).collect();
+    if let Some((alg, _)) = offered.iter().find(|(_, v)| !digest_value(v)) {
+        return Some(Offered { algorithm: alg.clone(), value: String::new(), invalid: true });
     }
-    if let Value::List(alts) = getp(&res, "alternatives") {
-        for alt in alts.borrow().iter() {
-            if let Some(m) = get_str(alt, "media") {
-                declared.push(essence(&m));
-            }
-        }
-    }
-    !answered.is_empty()
-        && declared.iter().filter(|m| !m.is_empty()).any(|m| {
-            m == answered || "*/*" == m || (m.ends_with("/*") && answered.starts_with(&m[..m.len() - 1]))
-        })
+    offered.first().map(|(a, v)| Offered { algorithm: a.clone(), value: v[1..v.len() - 1].to_string(), invalid: false })
 }
 
 fn range_header(range: &ByteRange) -> String {
@@ -232,7 +274,7 @@ fn parse_range(opts: &Value) -> Res<Option<ByteRange>> {
         whole(&last, 1.0).map(ByteRange::Last)
     } else if last.is_nullish() {
         match (whole(&start, 0.0), whole(&length, 1.0)) {
-            (Some(start), Some(length)) => Some(ByteRange::Span { start, length }),
+            (Some(start), Some(length)) if start <= SAFE_MAX - length + 1 => Some(ByteRange::Span { start, length }),
             _ => None,
         }
     } else {
@@ -347,6 +389,7 @@ impl Feature for BinaryFeature {
         if transfer.borrow().tick.is_none() || "write" != transfer.borrow().direction {
             return;
         }
+        sent(&mut transfer.borrow_mut());
         let (status, headers) = match ctx.result.borrow().as_ref() {
             Some(r) => (r.borrow().status, r.borrow().headers.clone()),
             None => (0, Value::Noval),
@@ -361,6 +404,14 @@ impl Feature for BinaryFeature {
         };
         t.status = Some(status);
         t.info = Some(info);
+    }
+}
+
+// A body from memory went whole in one attempt; a streamed one counted itself.
+fn sent(t: &mut Transfer) {
+    if 0 == t.attempt {
+        t.attempt = 1;
+        t.count = t.total.unwrap_or(0);
     }
 }
 
@@ -440,6 +491,7 @@ impl BinaryCore {
             t.if_match = get_str(opts, "ifMatch");
             t.if_none_match = get_str(opts, "ifNoneMatch");
             t.cancel = ctrl.cancel.clone();
+            t.signal = Some(getp(&ctrl.ctrl, "signal"));
         }
         let weak: Weak<RefCell<Transfer>> = Rc::downgrade(&transfer);
         let progress = ctrl.progress.clone();
@@ -462,7 +514,11 @@ impl BinaryCore {
                         restarted: 1 < t.attempt,
                     }
                 };
-                progress(&p);
+                // A report never changes the transfer it reports on: a
+                // callback that panics is dropped here. No borrow of the
+                // record is held across the call, so an unwind leaves it
+                // whole; a panic set to abort ends the process regardless.
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| progress(&p)));
             }
         }));
         transfer
@@ -472,7 +528,15 @@ impl BinaryCore {
         plugin_inactive(what, name)
     }
 
-    fn read(self: &Rc<Self>, call: &BinaryCall, opts: &Value, ctrl: &BinaryCtrl, mode: Mode) -> Res<Rc<RefCell<Transfer>>> {
+    // A stream handed to its caller is recorded as handed over, uncounted.
+    fn read(
+        self: &Rc<Self>,
+        call: &BinaryCall,
+        opts: &Value,
+        ctrl: &BinaryCtrl,
+        mode: Mode,
+        streamed: bool,
+    ) -> Res<Rc<RefCell<Transfer>>> {
         self.allowed(call)?;
         let range = parse_range(opts)?;
         let transfer = self.transfer(call, opts, ctrl);
@@ -480,6 +544,7 @@ impl BinaryCore {
             let mut t = transfer.borrow_mut();
             t.range = range;
             t.accept_whole = getp(opts, "acceptWhole") == Value::Bool(true);
+            t.streamed = streamed;
         }
         let defer = matches!(mode, Mode::Defer);
         let core = self.clone();
@@ -499,9 +564,10 @@ impl BinaryCore {
         Ok(transfer)
     }
 
+    // The record first, so the last report sees info().
     fn finish(&self, call: &BinaryCall, transfer: &Rc<RefCell<Transfer>>) {
-        tick(transfer, true);
         self.record(call, transfer);
+        tick(transfer, true);
     }
 
     fn record(&self, call: &BinaryCall, transfer: &Rc<RefCell<Transfer>>) {
@@ -518,8 +584,17 @@ impl BinaryCore {
         mode: &Mode,
     ) -> Res<()> {
         let memory = matches!(mode, Mode::Memory);
-        let expect = self.expect(ctx, &response.borrow(), transfer, memory)?;
-        let inner: Box<dyn Read> = match response.borrow_mut().stream.take() {
+        let checked = self.expect(ctx, &response.borrow(), transfer, memory);
+        let expect = match checked {
+            Ok(expect) => expect,
+            Err(e) => {
+                // A refused answer lets its connection go.
+                response.borrow_mut().stream = None;
+                return Err(e);
+            }
+        };
+        let handed = response.borrow_mut().stream.take();
+        let inner: Box<dyn Read> = match handed {
             Some(stream) => stream,
             None => {
                 let body = response.borrow().body.clone();
@@ -544,7 +619,9 @@ impl BinaryCore {
 
         match mode {
             Mode::Defer => {
-                transfer.borrow_mut().chunks = Some(Box::new(chunks));
+                let op = ctx.op.borrow().name.clone();
+                let prefix = format!("ProjectNameSDK: {}: ", if op.is_empty() { "unknown operation" } else { op.as_str() });
+                transfer.borrow_mut().chunks = Some(Box::new(Reported { inner: Box::new(chunks), prefix }));
                 Ok(())
             }
             Mode::Memory => {
@@ -586,37 +663,29 @@ impl BinaryCore {
         let status = response.status;
         let mut info = TransferInfo { status, ..Default::default() };
         let (range, accept_whole) = {
-            let t = transfer.borrow();
+            let mut t = transfer.borrow_mut();
+            t.status = Some(status);
+            t.info = Some(info.clone());
             (t.range.clone(), t.accept_whole)
         };
-        transfer.borrow_mut().status = Some(status);
-
-        let encoding = essence(&header_value(headers, "content-encoding"));
-        let encoded = !encoding.is_empty() && "identity" != encoding;
-        if encoded && self.identity() {
+        let refuse = |info: TransferInfo, e: ProjectNameError| -> Res<Expect> {
             transfer.borrow_mut().info = Some(info);
-            return Err(err(
-                "binary_type_unexpected",
-                &format!(
-                    "The server answered a file compressed (content-encoding {}), which a file transfer never decodes.",
-                    encoding
-                ),
-            ));
+            Err(e)
+        };
+
+        // Only a 200, or a 206 to a range, carries the file; any other answer
+        // is its status's error, before a sink exists.
+        if 200 != status && 206 != status {
+            let mut e = err("request_status", &format!("request: {}: {}", status, response.status_text));
+            e.status = status;
+            return refuse(info, e);
         }
 
-        let ty = essence(&header_value(headers, "content-type"));
-        let point = ctx.point.borrow().clone();
-        if !declared_type(&point, &ty) {
-            transfer.borrow_mut().info = Some(info);
-            return Err(err(
-                "binary_type_unexpected",
-                &format!(
-                    "The server answered {} where the operation declares {}.",
-                    if ty.is_empty() { "no media type".to_string() } else { ty.clone() },
-                    essence(&get_str(&getp(&point, "response"), "media").unwrap_or_default())
-                ),
-            ));
-        }
+        let ty = match answered_file(ctx, headers, self.identity()) {
+            Ok(ty) => ty,
+            Err(e) => return refuse(info, e),
+        };
+        let encoded = !content_coding(headers).is_empty();
         info.ty = Some(ty);
 
         let etag = header_value(headers, "etag");
@@ -625,34 +694,19 @@ impl BinaryCore {
         }
         info.name = disposition_name(&header_value(headers, "content-disposition"));
 
-        let length_text = header_value(headers, "content-length");
-        let length_text = length_text.trim();
-        let declared = if !encoded && !length_text.is_empty() && length_text.bytes().all(|b| b.is_ascii_digit()) {
-            length_text.parse::<u64>().ok()
-        } else {
-            None
+        let declared = match if encoded { HeaderInt::Absent } else { header_integer(headers, "content-length") } {
+            HeaderInt::Unfit => {
+                return refuse(info, err("binary_too_large", "response: body declares a length that does not fit a safe integer"))
+            }
+            HeaderInt::Value(n) => Some(n),
+            HeaderInt::Absent => None,
         };
         let mut length = declared;
 
         if 206 == status {
-            let cr = header_value(headers, "content-range");
-            let parsed = parse_content_range(cr.trim());
-            let asked = match (&range, parsed) {
-                (None, _) | (_, None) => false,
-                (Some(ByteRange::Last(last)), Some((first, lastbyte, total))) => match total {
-                    None => lastbyte - first + 1 <= *last,
-                    Some(total) => lastbyte + 1 == total && lastbyte - first + 1 == (*last).min(total),
-                },
-                (Some(ByteRange::Span { start, length }), Some((first, lastbyte, total))) => {
-                    first == *start
-                        && first <= lastbyte
-                        && (lastbyte == start + length - 1
-                            || (total.map_or(false, |t| lastbyte + 1 == t) && lastbyte < start + length - 1))
-                }
-            };
-            let Some((first, lastbyte, total)) = parsed.filter(|_| asked) else {
-                transfer.borrow_mut().info = Some(info);
-                return Err(err(
+            let answered = content_range(&header_value(headers, "content-range"));
+            let Some((first, lastbyte, total)) = answered.filter(|_| range_answered(&range, answered)) else {
+                return refuse(info, err(
                     "binary_truncated",
                     &match &range {
                         None => "The server answered part of a file where the whole was asked for.".to_string(),
@@ -669,8 +723,7 @@ impl BinaryCore {
                 info.size = total;
             }
         } else if range.is_some() && !accept_whole {
-            transfer.borrow_mut().info = Some(info);
-            return Err(err(
+            return refuse(info, err(
                 "binary_range_ignored",
                 "The server answered the whole file where a range was asked for; pass acceptWhole: true to take it.",
             ));
@@ -681,46 +734,57 @@ impl BinaryCore {
         transfer.borrow_mut().total = length;
 
         let max = max_buffer(ctx) as u64;
-        if memory {
-            if let Some(length) = length {
-                if length > max {
-                    transfer.borrow_mut().info = Some(info);
-                    return Err(err(
-                        "binary_too_large",
-                        &format!("response: body of {} bytes exceeds maxBuffer ({} bytes)", length, max),
-                    ));
-                }
+        if let (true, Some(length)) = (memory, length) {
+            if length > max {
+                return refuse(info, err(
+                    "binary_too_large",
+                    &format!("response: body of {} bytes exceeds maxBuffer ({} bytes)", length, max),
+                ));
             }
         }
 
         let repr = if 206 == status { String::new() } else { header_value(headers, "repr-digest") };
-        let digest = offered_digest(&header_value(headers, "content-digest")).or_else(|| offered_digest(&repr));
-        let require = fopt_bool(&self.options.borrow(), "requireDigest", false);
-        if digest.is_none() && require {
-            transfer.borrow_mut().info = Some(info);
-            return Err(err(
-                "binary_digest_required",
-                "The server offered no SHA-256 or SHA-512 digest, and this SDK requires one (option requireDigest).",
+        let named = offered_digest(&header_value(headers, "content-digest")).or_else(|| offered_digest(&repr));
+        // Both digest fields cover the coded bytes, and a coded answer reaches
+        // the SDK decoded: neither can be compared.
+        let digest = if encoded { None } else { named.clone() };
+        if let Some(d) = digest.as_ref().filter(|d| d.invalid) {
+            return refuse(info, err(
+                "binary_digest_mismatch",
+                &format!("The server's {} digest is not a base64 value.", d.algorithm),
             ));
         }
-        if let Some((alg, _)) = &digest {
+        let require = fopt_bool(&self.options.borrow(), "requireDigest", false);
+        if digest.is_none() && require {
+            return refuse(info, err(
+                "binary_digest_required",
+                if encoded {
+                    "The server answered a coded file, whose digest cannot be verified, and this SDK requires one (option requireDigest)."
+                } else {
+                    "The server offered no SHA-256 or SHA-512 digest, and this SDK requires one (option requireDigest)."
+                },
+            ));
+        }
+        if let Some(n) = named.as_ref().filter(|n| encoded && !n.invalid) {
+            info.digest = Some(DigestInfo { algorithm: n.algorithm.clone(), verified: false, reason: Some("coded".to_string()) });
+        }
+        if let Some(d) = &digest {
             if self.plugins.digest.is_none() && require {
-                transfer.borrow_mut().info = Some(info);
-                return Err(err(
+                return refuse(info, err(
                     "binary_feature_inactive",
                     "A digest cannot be verified without the binary feature's digest plugin, which this SDK does not have active.",
                 ));
             }
-            info.digest = Some(DigestInfo { algorithm: alg.clone(), verified: false });
+            info.digest = Some(DigestInfo { algorithm: d.algorithm.clone(), verified: false, reason: None });
         }
         transfer.borrow_mut().info = Some(info);
 
-        let max_bytes = fopt_num(&self.options.borrow(), "maxBytes", DEFAULT_MAX_BYTES) as u64;
+        let max_bytes = numeric_option(&getp(&self.options.borrow(), "maxBytes"), DEFAULT_MAX_BYTES, 0);
         Ok(Expect {
             length,
             cap: if memory { Some(max) } else if length.is_none() { Some(max_bytes) } else { None },
             cap_name: if memory { "maxBuffer" } else { "maxBytes" },
-            digest: if self.plugins.digest.is_some() { digest } else { None },
+            digest: if self.plugins.digest.is_some() { digest.map(|d| (d.algorithm, d.value)) } else { None },
         })
     }
 
@@ -743,7 +807,7 @@ impl BinaryCore {
         loop {
             let n = reader
                 .read(&mut buf)
-                .map_err(|e| sdk_error(&e).unwrap_or_else(|| err("binary_source_refused", &e.to_string())))?;
+                .map_err(|e| sdk_error(&e).unwrap_or_else(|| stream_failed(&e)))?;
             if 0 == n {
                 break;
             }
@@ -762,18 +826,10 @@ impl BinaryCore {
     }
 }
 
-fn parse_content_range(text: &str) -> Option<(u64, u64, Option<u64>)> {
-    let rest = text.strip_prefix("bytes")?.trim_start();
-    let (span, total) = rest.split_once('/')?;
-    let (a, b) = span.split_once('-')?;
-    let total = if "*" == total.trim() { None } else { Some(total.trim().parse().ok()?) };
-    Some((a.trim().parse().ok()?, b.trim().parse().ok()?, total))
-}
-
 fn read_all(reader: &mut Verified, mut each: impl FnMut(&[u8]) -> Res<()>) -> Res<()> {
     let mut buf = vec![0u8; 65536];
     loop {
-        let n = reader.read(&mut buf).map_err(|e| reader.failure(&e))?;
+        let n = reader.step(&mut buf)?;
         if 0 == n {
             return Ok(());
         }
@@ -792,29 +848,10 @@ struct Verified {
 }
 
 impl Verified {
-    fn failure(&self, e: &std::io::Error) -> ProjectNameError {
-        if let Some(found) = sdk_error(e) {
-            return found;
-        }
-        let count = self.transfer.borrow().count;
-        match (e.kind(), self.expect.length) {
-            (std::io::ErrorKind::UnexpectedEof, Some(length)) => err(
-                "binary_truncated",
-                &format!("The server sent {} of the {} bytes it declared.", count, length),
-            ),
-            _ => err("response_body_read", &format!("response: body could not be read ({:?})", e.kind())),
-        }
-    }
-
     fn check_end(&mut self) -> Res<()> {
         let count = self.transfer.borrow().count;
-        if let Some(length) = self.expect.length {
-            if count != length {
-                return Err(err(
-                    "binary_truncated",
-                    &format!("The server sent {} of the {} bytes it declared.", count, length),
-                ));
-            }
+        if let Some(e) = length_failure(count, self.expect.length, true) {
+            return Err(e);
         }
         if let (Some(hasher), Some((alg, value))) = (self.hasher.as_mut(), &self.expect.digest) {
             if &hasher.digest() != value {
@@ -829,6 +866,9 @@ impl Verified {
         Ok(())
     }
 
+    // A read blocked on the network is not interrupted: ureq exposes no
+    // socket to shut down. A cancel is seen at the next chunk, or when the
+    // idle limit ends the read.
     fn step(&mut self, buf: &mut [u8]) -> Res<usize> {
         if self.done {
             return Ok(0);
@@ -838,7 +878,11 @@ impl Verified {
         }
         let n = match self.inner.read(buf) {
             Ok(n) => n,
-            Err(e) => return Err(self.failure(&e)),
+            Err(_) if self.transfer.borrow().cancelled() => return Err(aborted()),
+            Err(e) => {
+                let count = self.transfer.borrow().count;
+                return Err(body_failure(e, count, self.expect.length));
+            }
         };
         if 0 == n {
             self.done = true;
@@ -850,13 +894,8 @@ impl Verified {
             t.count += n as u64;
             t.count
         };
-        if let Some(length) = self.expect.length {
-            if length < count {
-                return Err(err(
-                    "binary_truncated",
-                    &format!("The server sent more than the {} bytes it declared.", length),
-                ));
-            }
+        if let Some(e) = length_failure(count, self.expect.length, false) {
+            return Err(e);
         }
         if let Some(cap) = self.expect.cap {
             if cap < count {
@@ -871,6 +910,27 @@ impl Verified {
         }
         tick(&self.transfer, false);
         Ok(n)
+    }
+}
+
+// A body read after its operation: a failure there reaches no hook, so it
+// carries the prefix the operation's own errors carry, once.
+struct Reported {
+    inner: Box<dyn Read>,
+    prefix: String,
+}
+
+impl Read for Reported {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.inner.read(buf).map_err(|e| match sdk_error(&e) {
+            Some(mut found) => {
+                if !found.msg.starts_with(&self.prefix) {
+                    found.msg = format!("{}{}", self.prefix, found.msg);
+                }
+                io_error(found)
+            }
+            None => e,
+        })
     }
 }
 
@@ -902,7 +962,7 @@ impl BinaryExt for BinaryCore {
     }
 
     fn bytes(self: Rc<Self>, call: &BinaryCall, opts: &Value, ctrl: BinaryCtrl) -> Res<Vec<u8>> {
-        let transfer = self.read(call, opts, &ctrl, Mode::Memory)?;
+        let transfer = self.read(call, opts, &ctrl, Mode::Memory, false)?;
         let bytes = transfer.borrow_mut().bytes.take();
         Ok(bytes.unwrap_or_default())
     }
@@ -911,7 +971,7 @@ impl BinaryExt for BinaryCore {
         if self.plugins.stream.is_none() {
             return Err(self.plugin_missing("stream()", "stream"));
         }
-        let transfer = self.read(call, opts, &ctrl, Mode::Defer)?;
+        let transfer = self.read(call, opts, &ctrl, Mode::Defer, true)?;
         let chunks = self.deferred(call, &transfer)?;
         Ok(BinaryReadStream::new(chunks, transfer))
     }
@@ -921,7 +981,7 @@ impl BinaryExt for BinaryCore {
         if self.plugins.stream.is_none() {
             return Err(self.plugin_missing("pipe()", "stream"));
         }
-        let transfer = self.read(call, opts, &ctrl, Mode::Defer)?;
+        let transfer = self.read(call, opts, &ctrl, Mode::Defer, false)?;
         let mut chunks = self.deferred(call, &transfer)?;
         let mut buf = vec![0u8; 65536];
         let mut sink = sink;
@@ -951,7 +1011,7 @@ impl BinaryExt for BinaryCore {
         let overwrite = getp(opts, "overwrite") == Value::Bool(true);
         let file = fs.target(path, overwrite)?;
         let factory: SinkFactory = Box::new(move |_ctx, _info| fs.sink(&file, overwrite));
-        self.read(call, opts, &ctrl, Mode::Sink(RefCell::new(Some(factory))))?;
+        self.read(call, opts, &ctrl, Mode::Sink(RefCell::new(Some(factory))), false)?;
         Ok(())
     }
 
@@ -964,16 +1024,28 @@ impl BinaryExt for BinaryCore {
         let into = fs.directory(dir)?;
         let fallback = get_str(opts, "name").and_then(|n| safe_name(&n));
         let factory: SinkFactory = Box::new(move |_ctx, info| {
-            let name = info.name.clone().or(fallback).ok_or_else(|| {
+            let given = info.name.clone();
+            let name = given.clone().or(fallback).ok_or_else(|| {
                 err(
                     "binary_path_refused",
                     "The server gave no usable file name, and saveInto() was given none in its name option.",
                 )
             })?;
-            let file = fs.target(&fs.inside(&into, &name)?, overwrite)?;
-            fs.sink(&file, overwrite)
+            // overwrite is the caller's say over the caller's own name only.
+            let own = given.is_none() && overwrite;
+            let file = fs.target(&fs.inside(&into, &name)?, own).map_err(|e| match &given {
+                Some(_) if "binary_exists" == e.code => err(
+                    "binary_exists",
+                    &format!(
+                        "The server named the file \"{}\", and a file of that name exists: a name the server gives never replaces a file.",
+                        name
+                    ),
+                ),
+                _ => e,
+            })?;
+            fs.sink(&file, own)
         });
-        self.read(call, opts, &ctrl, Mode::Sink(RefCell::new(Some(factory))))?;
+        self.read(call, opts, &ctrl, Mode::Sink(RefCell::new(Some(factory))), false)?;
         Ok(())
     }
 
@@ -991,13 +1063,7 @@ impl BinaryExt for BinaryCore {
             ctrl.ctrl.clone(),
             OpWith { sources: vec![(RAW_BODY.to_string(), source)], transfer: Some(transfer.clone()) },
         )?;
-        {
-            let mut t = transfer.borrow_mut();
-            if 0 == t.attempt {
-                t.attempt = 1;
-                t.count = t.total.unwrap_or(0);
-            }
-        }
+        sent(&mut transfer.borrow_mut());
         self.finish(call, &transfer);
         Ok(())
     }

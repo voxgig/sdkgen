@@ -453,6 +453,8 @@ type storedSlot struct {
 	mtype  string
 	etag   string
 	digest string
+	// Seeded with no type: served as the type the point declares.
+	untyped bool
 }
 
 // What a point moves: bytes out of a slot, bytes into one, or a multipart
@@ -527,11 +529,11 @@ func (f *TestFeature) SeedSlots(seeds map[string]any) {
 				if "$body" == slot {
 					slot = ""
 				}
-				stored := &storedSlot{mtype: "application/octet-stream"}
+				stored := &storedSlot{mtype: "application/octet-stream", untyped: true}
 				if plain, ok := seed.(map[string]any); ok {
 					stored.data = seedBytes(plain["data"])
 					if t, ok := plain["type"].(string); ok {
-						stored.mtype = t
+						stored.mtype, stored.untyped = t, false
 					}
 					stored.digest, _ = plain["digest"].(string)
 				} else {
@@ -773,8 +775,12 @@ func (f *TestFeature) slotAnswer(ctx *core.Context, op *core.Operation, entmap m
 		return bytesAnswer(304, "Not Modified", map[string]any{"etag": stored.etag}, nil)
 	}
 
+	mtype := stored.mtype
+	if declared, ok := vs.GetPath(ctx.Point, []any{"response", "media"}).(string); ok && stored.untyped {
+		mtype = declared
+	}
 	tags := map[string]any{"etag": stored.etag, "accept-ranges": "bytes", "repr-digest": stored.digest,
-		"content-type": stored.mtype}
+		"content-type": mtype}
 	ifRange := strings.TrimSpace(core.HeaderValue(headers, "if-range"))
 	if "" == ifRange || ifRange == stored.etag {
 		start, end, none, ranged := rangeOf(core.HeaderValue(headers, "range"), size)

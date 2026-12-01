@@ -30,29 +30,79 @@ fn exists() *SdkError {
     return mk("binary_exists", "The destination exists; pass overwrite: true to replace it.");
 }
 
-// A local file the caller named in their own code, sized when named.
+// A file system failure named by its errno alone: a platform message holds
+// the path.
+fn errnoName(e: anyerror) []const u8 {
+    return switch (e) {
+        error.FileNotFound => "ENOENT",
+        error.AccessDenied, error.PermissionDenied => "EACCES",
+        error.NotDir => "ENOTDIR",
+        error.IsDir => "EISDIR",
+        error.NameTooLong => "ENAMETOOLONG",
+        error.SymLinkLoop => "ELOOP",
+        error.PathAlreadyExists => "EEXIST",
+        error.NoSpaceLeft => "ENOSPC",
+        error.ReadOnlyFileSystem => "EROFS",
+        else => @errorName(e),
+    };
+}
+
+fn failed(code: []const u8, what: []const u8, e: anyerror) *SdkError {
+    return mk(code, std.fmt.allocPrint(h.A(), "{s} ({s}).", .{ what, errnoName(e) }) catch what);
+}
+
+// A local file the caller named in their own code, sized and identified
+// when named.
 const PathContent = struct {
     path: []const u8,
     size: u64,
+    inode: ?File.INode = null,
     file: ?File = null,
     left: u64 = 0,
+    // The reader each open made, so a request that ends early closes it.
+    reader: ?*PathContent = null,
 
+    // The open file is what is checked. std.Io opens no file without
+    // blocking, so the path's kind is checked just before the open: a FIFO
+    // put there between the two can still block it.
     fn open(p: *anyopaque) binary.OpenResult {
         const self: *PathContent = @ptrCast(@alignCast(p));
         const io = h.IO();
-        const file = Dir.cwd().openFile(io, self.path, .{}) catch
-            return .{ .err = mk("binary_source_refused", "The file given to binary.path() cannot be read.") };
-        const stat = file.stat(io) catch {
+        const gone = mk("binary_source_refused", "The path given to binary.path() is no longer the file it named.");
+        if (Dir.cwd().statFile(io, self.path, .{})) |st| {
+            if (st.kind != .file) return .{ .err = gone };
+        } else |_| {}
+        const file = Dir.cwd().openFile(io, self.path, .{ .allow_directory = false }) catch |e|
+            return .{ .err = failed("binary_source_refused", "The file given to binary.path() cannot be opened", e) };
+        const stat = file.stat(io) catch |e| {
             file.close(io);
-            return .{ .err = changed() };
+            return .{ .err = failed("binary_source_refused", "The file given to binary.path() cannot be read", e) };
         };
+        if (stat.kind != .file or (self.inode != null and stat.inode != self.inode.?)) {
+            file.close(io);
+            return .{ .err = gone };
+        }
         if (stat.size != self.size) {
             file.close(io);
             return .{ .err = changed() };
         }
         const reader = h.A().create(PathContent) catch unreachable;
         reader.* = .{ .path = self.path, .size = self.size, .file = file, .left = self.size };
-        return .{ .ok = .{ .ptr = @ptrCast(reader), .readFn = read } };
+        if (self.reader) |prev| close(@ptrCast(prev));
+        self.reader = reader;
+        return .{ .ok = .{ .ptr = @ptrCast(reader), .readFn = read, .closeFn = close } };
+    }
+
+    fn close(p: *anyopaque) void {
+        const self: *PathContent = @ptrCast(@alignCast(p));
+        if (self.file) |f| f.close(h.IO());
+        self.file = null;
+    }
+
+    fn release(p: *anyopaque) void {
+        const self: *PathContent = @ptrCast(@alignCast(p));
+        if (self.reader) |r| close(@ptrCast(r));
+        self.reader = null;
     }
 
     // Exactly the stat'd size, or the source changed under the transfer.
@@ -61,15 +111,16 @@ const PathContent = struct {
         const io = h.IO();
         const file = self.file orelse return .{ .n = 0 };
         if (0 == self.left) {
-            file.close(io);
-            self.file = null;
+            close(p);
             return .{ .n = 0 };
         }
         const want: usize = @intCast(@min(@as(u64, buf.len), @min(self.left, 65536)));
-        const n = file.readStreaming(io, &.{buf[0..want]}) catch 0;
+        const n = file.readStreaming(io, &.{buf[0..want]}) catch |e| {
+            close(p);
+            return .{ .err = failed("binary_source_refused", "The file given to binary.path() cannot be read", e) };
+        };
         if (0 == n) {
-            file.close(io);
-            self.file = null;
+            close(p);
             return .{ .err = changed() };
         }
         self.left -= n;
@@ -83,7 +134,9 @@ fn source(path: []const u8, name: ?[]const u8, ty: ?[]const u8) Res(binary.Binar
         return .{ .err = mk("binary_source_refused", "The file given to binary.path() cannot be read.") };
     if (stat.kind != .file) return .{ .err = mk("binary_source_refused", "The path given to binary.path() is not a file.") };
     const content = h.A().create(PathContent) catch unreachable;
-    content.* = .{ .path = h.A().dupe(u8, path) catch path, .size = stat.size };
+    // Windows reports no inode: there only the size holds the source.
+    const inode: ?File.INode = if (builtin.os.tag == .windows) null else stat.inode;
+    content.* = .{ .path = h.A().dupe(u8, path) catch path, .size = stat.size, .inode = inode };
     var src = binary.BinarySource.bytes("", name orelse Path.basename(path), ty);
     src.content = .{
         .ptr = @ptrCast(content),
@@ -91,6 +144,7 @@ fn source(path: []const u8, name: ?[]const u8, ty: ?[]const u8) Res(binary.Binar
         .size = stat.size,
         .replayable = true,
         .openFn = PathContent.open,
+        .releaseFn = PathContent.release,
     };
     return .{ .ok = src };
 }
@@ -99,9 +153,19 @@ fn source(path: []const u8, name: ?[]const u8, ty: ?[]const u8) Res(binary.Binar
 // file is kept unless overwrite.
 fn target(path: []const u8, overwrite: bool) Res([]const u8) {
     if (0 == path.len) return .{ .err = mk("binary_path_refused", "save() takes the path of the file to write.") };
+    // std.Io treats a name past the limit as its own bug and panics in a
+    // debug build: a long name is refused before any call sees it.
+    var names = std.mem.splitAny(u8, path, "/\\");
+    while (names.next()) |name| {
+        if (255 < name.len) return .{ .err = failed("binary_path_refused", "The destination cannot be inspected", error.NameTooLong) };
+    }
+    const parent = Path.dirname(path) orelse ".";
+    const dir = Dir.cwd().statFile(h.IO(), parent, .{}) catch |e|
+        return .{ .err = failed("binary_path_refused", "The destination's directory cannot be used", e) };
+    if (dir.kind != .directory) return .{ .err = mk("binary_path_refused", "The destination's directory is not a directory.") };
     const stat = Dir.cwd().statFile(h.IO(), path, .{ .follow_symlinks = false }) catch |e| switch (e) {
         error.FileNotFound => return .{ .ok = path },
-        else => return .{ .err = mk("binary_path_refused", "The destination cannot be inspected.") },
+        else => return .{ .err = failed("binary_path_refused", "The destination cannot be inspected", e) },
     };
     if (stat.kind != .file) {
         const what = switch (stat.kind) {
@@ -163,7 +227,7 @@ const PartSink = struct {
     fn write(p: *anyopaque, chunk: []const u8) ?*SdkError {
         const self: *PartSink = @ptrCast(@alignCast(p));
         const file = self.file orelse return null;
-        file.writeStreamingAll(h.IO(), chunk) catch return mk("binary_path_refused", "The file could not be written.");
+        file.writeStreamingAll(h.IO(), chunk) catch |e| return failed("binary_path_refused", "The download cannot be written", e);
         return null;
     }
 
@@ -174,7 +238,7 @@ const PartSink = struct {
             if (cwd.statFile(io, self.target, .{ .follow_symlinks = false })) |stat| {
                 if (stat.kind != .file) return mk("binary_path_refused", "The destination became a link or a directory.");
             } else |_| {}
-            cwd.rename(self.part, cwd, self.target, io) catch return mk("binary_path_refused", "The file could not be placed.");
+            cwd.rename(self.part, cwd, self.target, io) catch |e| return failed("binary_path_refused", "The download cannot be moved into place", e);
             return null;
         }
         cwd.hardLink(self.part, cwd, self.target, io, .{}) catch |e| switch (e) {
@@ -184,7 +248,7 @@ const PartSink = struct {
                 if (cwd.statFile(io, self.target, .{ .follow_symlinks = false })) |_| {
                     return exists();
                 } else |_| {}
-                cwd.rename(self.part, cwd, self.target, io) catch return mk("binary_path_refused", "The file could not be placed.");
+                cwd.rename(self.part, cwd, self.target, io) catch |re| return failed("binary_path_refused", "The download cannot be moved into place", re);
                 return null;
             },
         };
@@ -196,7 +260,7 @@ const PartSink = struct {
         const self: *PartSink = @ptrCast(@alignCast(p));
         const io = h.IO();
         if (self.file) |file| {
-            file.sync(io) catch return mk("binary_path_refused", "The file could not be written.");
+            file.sync(io) catch |e| return failed("binary_path_refused", "The download cannot be written", e);
             file.close(io);
             self.file = null;
         }
@@ -216,8 +280,8 @@ const PartSink = struct {
 
 fn sink(file: []const u8, overwrite: bool) Res(feature.ChunkSink) {
     const part = partName(file);
-    const handle = Dir.cwd().createFile(h.IO(), part, .{ .exclusive = true, .permissions = OWNER_ONLY }) catch
-        return .{ .err = mk("binary_path_refused", "The file could not be created.") };
+    const handle = Dir.cwd().createFile(h.IO(), part, .{ .exclusive = true, .permissions = OWNER_ONLY }) catch |e|
+        return .{ .err = failed("binary_path_refused", "The partial file cannot be created", e) };
     const s = h.A().create(PartSink) catch unreachable;
     s.* = .{ .file = handle, .part = part, .target = file, .overwrite = overwrite };
     return .{ .ok = .{ .ptr = @ptrCast(s), .write = PartSink.write, .commit = PartSink.commit, .abort = PartSink.abort } };

@@ -42,6 +42,19 @@ func makeFetchDefUtil(ctx *core.Context) (map[string]any, error) {
 		fetchdef["transfer"] = ctx.Transfer
 	}
 
+	// The core read, without the binary feature, asks for the bytes as stored.
+	if nil != ctx.Transfer && "read" == ctx.Transfer.Direction && nil == ctx.Transfer.Receive {
+		headers := map[string]any{}
+		given, _ := fetchdef["headers"].(map[string]any)
+		for name, value := range given {
+			if "accept-encoding" != strings.ToLower(name) {
+				headers[name] = value
+			}
+		}
+		headers["accept-encoding"] = "identity"
+		fetchdef["headers"] = headers
+	}
+
 	if plan, ok := spec.Body.(*core.BodyPlan); ok {
 		if plan.Spent() {
 			return nil, ctx.MakeError("binary_source_spent", "A stream source is read once, "+

@@ -10,7 +10,7 @@ use std::rc::Rc;
 use crate::core::context::Context;
 use crate::core::error::ProjectNameError;
 use crate::feature::binary::{ChunkSink, FsPlugin};
-use crate::utility::binary::{io_error, BinarySource, SourceContent};
+use crate::utility::binary::{io_error, io_name, BinarySource, SourceContent};
 
 type Res<T> = Result<T, ProjectNameError>;
 
@@ -26,10 +26,46 @@ fn exists() -> ProjectNameError {
     err("binary_exists", "The destination exists; pass overwrite: true to replace it.")
 }
 
-// A local file the caller named in their own code, sized when named.
+// A file system failure as the SDK's own error, named by its errno alone:
+// a platform message holds the path. The cause is kept, unserialised.
+fn failed(code: &str, what: &str, e: std::io::Error) -> ProjectNameError {
+    let mut out = err(code, &format!("{} ({}).", what, io_name(&e)));
+    out.cause = Some(Rc::new(e));
+    out
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+const NONBLOCK: i32 = 0x4;
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "x86",
+    target_arch = "arm", target_arch = "riscv64")))]
+const NONBLOCK: i32 = 0o4000;
+// Elsewhere the check of the path just before the open is all there is: a
+// FIFO put there between the two can still block the open.
+#[cfg(not(any(target_os = "macos", target_os = "ios", all(target_os = "linux", any(target_arch = "x86_64",
+    target_arch = "aarch64", target_arch = "x86", target_arch = "arm", target_arch = "riscv64")))))]
+const NONBLOCK: i32 = 0;
+
+// The file a path named, as its device and inode; none where the platform
+// has no inode, and then only the size holds it.
+fn file_id(meta: &fs::Metadata) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some((meta.dev(), meta.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        None
+    }
+}
+
+// A local file the caller named in their own code, sized and identified
+// when named.
 struct PathContent {
     path: PathBuf,
     size: u64,
+    id: Option<(u64, u64)>,
 }
 
 impl SourceContent for PathContent {
@@ -45,11 +81,29 @@ impl SourceContent for PathContent {
         true
     }
 
+    // Opened without blocking, and the open file is what is checked.
     fn open(&self, _ctx: &Context) -> Res<Box<dyn Read>> {
-        let file = File::open(&self.path)
-            .map_err(|_| err("binary_source_refused", "The file given to binary.path() cannot be read."))?;
-        let size = file.metadata().map(|m| m.len()).map_err(|_| changed())?;
-        if size != self.size {
+        let gone = || err("binary_source_refused", "The path given to binary.path() is no longer the file it named.");
+        if !fs::metadata(&self.path).map(|m| m.is_file()).unwrap_or(true) {
+            return Err(gone());
+        }
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(NONBLOCK);
+        }
+        let file = options
+            .open(&self.path)
+            .map_err(|e| failed("binary_source_refused", "The file given to binary.path() cannot be opened", e))?;
+        let meta = file
+            .metadata()
+            .map_err(|e| failed("binary_source_refused", "The file given to binary.path() cannot be read", e))?;
+        if !meta.is_file() || (self.id.is_some() && file_id(&meta) != self.id) {
+            return Err(gone());
+        }
+        if meta.len() != self.size {
             return Err(changed());
         }
         Ok(Box::new(Exact { file, left: self.size }))
@@ -68,7 +122,9 @@ impl Read for Exact {
             return Ok(0);
         }
         let want = buf.len().min(self.left.min(65536) as usize);
-        let n = self.file.read(&mut buf[..want])?;
+        let n = self.file.read(&mut buf[..want]).map_err(|e| {
+            io_error(failed("binary_source_refused", "The file given to binary.path() cannot be read", e))
+        })?;
         if 0 == n {
             return Err(io_error(changed()));
         }
@@ -127,7 +183,7 @@ impl Drop for PartSink {
 
 impl PartSink {
     fn place(&self) -> Res<()> {
-        let io = |e: std::io::Error| err("binary_path_refused", &format!("The file could not be placed ({:?}).", e.kind()));
+        let io = |e: std::io::Error| failed("binary_path_refused", "The download cannot be moved into place", e);
         if self.overwrite {
             if let Ok(meta) = fs::symlink_metadata(&self.target) {
                 if meta.file_type().is_symlink() || !meta.is_file() {
@@ -153,17 +209,14 @@ impl PartSink {
 impl ChunkSink for PartSink {
     fn write(&mut self, chunk: &[u8]) -> Res<()> {
         match self.file.as_mut() {
-            Some(file) => file
-                .write_all(chunk)
-                .map_err(|e| err("binary_path_refused", &format!("The file could not be written ({:?}).", e.kind()))),
+            Some(file) => file.write_all(chunk).map_err(|e| failed("binary_path_refused", "The download cannot be written", e)),
             None => Ok(()),
         }
     }
 
     fn commit(&mut self) -> Res<()> {
         if let Some(file) = self.file.take() {
-            file.sync_all()
-                .map_err(|e| err("binary_path_refused", &format!("The file could not be written ({:?}).", e.kind())))?;
+            file.sync_all().map_err(|e| failed("binary_path_refused", "The download cannot be written", e))?;
         }
         self.settled = true;
         let placed = self.place();
@@ -193,7 +246,7 @@ impl FsPlugin for Plugin {
             return Err(err("binary_source_refused", "The path given to binary.path() is not a file."));
         }
         let base = Path::new(path).file_name().map(|n| n.to_string_lossy().to_string());
-        let content = PathContent { path: PathBuf::from(path), size: meta.len() };
+        let content = PathContent { path: PathBuf::from(path), size: meta.len(), id: file_id(&meta) };
         Ok(BinarySource::from_content(Rc::new(content), name.or(base.as_deref()), ty))
     }
 
@@ -205,10 +258,16 @@ impl FsPlugin for Plugin {
         }
         let file = std::path::absolute(path)
             .map_err(|_| err("binary_path_refused", "The destination cannot be inspected."))?;
+        let parent = file.parent().unwrap_or(Path::new("/"));
+        let dir = fs::metadata(parent)
+            .map_err(|e| failed("binary_path_refused", "The destination's directory cannot be used", e))?;
+        if !dir.is_dir() {
+            return Err(err("binary_path_refused", "The destination's directory is not a directory."));
+        }
         match fs::symlink_metadata(&file) {
             Err(e) if ErrorKind::NotFound == e.kind() => {}
             Err(e) => {
-                return Err(err("binary_path_refused", &format!("The destination cannot be inspected ({:?}).", e.kind())))
+                return Err(err("binary_path_refused", &format!("The destination cannot be inspected ({}).", io_name(&e))))
             }
             Ok(meta) => {
                 let ft = meta.file_type();
@@ -250,8 +309,7 @@ impl FsPlugin for Plugin {
     fn sink(&self, file: &str, overwrite: bool) -> Res<Box<dyn ChunkSink>> {
         let target = PathBuf::from(file);
         let part = part_name(&target);
-        let handle = create_part(&part)
-            .map_err(|e| err("binary_path_refused", &format!("The file could not be created ({:?}).", e.kind())))?;
+        let handle = create_part(&part).map_err(|e| failed("binary_path_refused", "The partial file cannot be created", e))?;
         Ok(Box::new(PartSink { file: Some(handle), part, target, overwrite, settled: false }))
     }
 }

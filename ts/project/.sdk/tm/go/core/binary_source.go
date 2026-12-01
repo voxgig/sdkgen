@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	vs "github.com/voxgig/struct"
 )
@@ -128,14 +129,21 @@ func (m BinaryMaker) make(plugin string, kind string, value any,
 }
 
 // An error a plugin raises names its own code; it becomes the SDK's error.
+// A platform error under it is named by its errno alone, and kept unseen.
 func BinaryError(ctx *Context, err error) error {
-	if coded, ok := err.(interface{ BinaryCode() string }); ok {
-		if nil == ctx {
-			return NewProjectNameError(coded.BinaryCode(), err.Error(), nil)
-		}
-		return ctx.MakeError(coded.BinaryCode(), err.Error())
+	coded, ok := err.(interface{ BinaryCode() string })
+	if !ok {
+		return err
 	}
-	return err
+	msg := err.Error()
+	var cause error
+	if caused, ok := err.(interface{ BinaryCause() error }); ok && nil != caused.BinaryCause() {
+		cause = caused.BinaryCause()
+		msg += " (" + ErrorName(cause) + ")."
+	}
+	made := NewProjectNameError(coded.BinaryCode(), msg, ctx)
+	made.Cause = cause
+	return made
 }
 
 // A source of any kind, the bytes source included.
@@ -162,6 +170,9 @@ type Transfer struct {
 	IfMatch     string
 	IfNoneMatch string
 	AcceptWhole bool
+	// A Stream() hands its body to the caller once the headers arrive: the
+	// record has no byte count.
+	Streamed bool
 	ReprDigest  string
 	Info        map[string]any
 	Bytes       []byte
@@ -252,6 +263,9 @@ type BodyPlan struct {
 	Type  string
 	// What a source failed with while the transport read it.
 	Failure error
+
+	mu      sync.Mutex
+	readers []*planReader
 }
 
 func (p *BodyPlan) Size() (int64, bool) {
@@ -307,22 +321,51 @@ func (p *BodyPlan) Open(ctx *Context) io.ReadCloser {
 		transfer.Attempt++
 		transfer.Count = 0
 	}
-	return &planReader{plan: p, ctx: ctx, transfer: transfer}
+	reader := &planReader{plan: p, ctx: ctx, transfer: transfer}
+	p.mu.Lock()
+	p.readers = append(p.readers, reader)
+	p.mu.Unlock()
+	return reader
+}
+
+// Once a request ends, every reader opened for it is closed, and a source
+// no reader reached is let go: a caller's stream is closed, read or not.
+func (p *BodyPlan) Release() {
+	p.mu.Lock()
+	readers := p.readers
+	p.readers = nil
+	p.mu.Unlock()
+	for _, reader := range readers {
+		reader.Close()
+	}
+	for _, part := range p.Parts {
+		if releaser, ok := part.(interface{ Release() }); ok {
+			releaser.Release()
+		}
+	}
 }
 
 type planReader struct {
 	plan     *BodyPlan
 	ctx      *Context
 	transfer *Transfer
+	mu       sync.Mutex
 	at       int
 	current  io.Reader
 	closer   io.Closer
+	closed   bool
 }
 
 func (r *planReader) Read(buf []byte) (int, error) {
 	for {
-		if nil != r.current {
-			n, err := r.current.Read(buf)
+		r.mu.Lock()
+		current, closed := r.current, r.closed
+		r.mu.Unlock()
+		if closed {
+			return 0, io.ErrClosedPipe
+		}
+		if nil != current {
+			n, err := current.Read(buf)
 			if 0 < n {
 				r.count(n)
 			}
@@ -350,9 +393,18 @@ func (r *planReader) Read(buf []byte) (int, error) {
 				r.plan.Failure = BinaryError(r.ctx, err)
 				return 0, r.plan.Failure
 			}
+			r.mu.Lock()
+			if r.closed {
+				r.mu.Unlock()
+				rc.Close()
+				return 0, io.ErrClosedPipe
+			}
 			r.current, r.closer = rc, rc
+			r.mu.Unlock()
 		} else if data, ok := part.([]byte); ok && 0 < len(data) {
+			r.mu.Lock()
 			r.current = bytes.NewReader(data)
+			r.mu.Unlock()
 		}
 	}
 }
@@ -365,13 +417,19 @@ func (r *planReader) count(n int) {
 }
 
 func (r *planReader) closeCurrent() {
-	if nil != r.closer {
-		r.closer.Close()
-	}
+	r.mu.Lock()
+	closer := r.closer
 	r.current, r.closer = nil, nil
+	r.mu.Unlock()
+	if nil != closer {
+		closer.Close()
+	}
 }
 
 func (r *planReader) Close() error {
+	r.mu.Lock()
+	r.closed = true
+	r.mu.Unlock()
 	r.closeCurrent()
 	return nil
 }

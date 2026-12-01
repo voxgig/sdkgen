@@ -62,10 +62,13 @@ pub const Transfer = struct {
     tick: ?Tick = null,
     // Polled between chunks; set means the caller cancelled.
     cancel: ?*std.atomic.Value(bool) = null,
+    signal: Value = .{ .null = {} },
     // A download stream() defers until the operation is done.
     chunks: ?binary.Reader = null,
     // The limit that lapsed while a body moved, which a read reports.
     lapse: ?*err.ProjectNameError = null,
+    // A stream() handed to its caller: recorded with no byte count.
+    streamed: bool = false,
 
     pub fn make(slot: []const u8, direction: []const u8) *Transfer {
         const t = h.A().create(Transfer) catch unreachable;
@@ -73,7 +76,9 @@ pub const Transfer = struct {
         return t;
     }
 
+    // The call's signal cancels a transfer as its flag does.
     pub fn cancelled(self: *const Transfer) bool {
+        if (signal_cancelled(self.signal)) return true;
         const c = self.cancel orelse return false;
         return c.load(.seq_cst);
     }
@@ -101,6 +106,8 @@ pub const ByteRange = union(enum) {
 pub const DigestInfo = struct {
     algorithm: []const u8,
     verified: bool,
+    // Why a digest was not compared: `coded`.
+    reason: ?[]const u8 = null,
 };
 
 pub const RangeInfo = struct {

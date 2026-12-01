@@ -9,9 +9,13 @@ import secrets
 import stat as statmod
 
 from projectname_sdk.core.binary_source import BinarySourceBase
+from projectname_sdk.utility.transfer import cut_utf8, error_name
 
 
 CHUNK = 65536
+
+# Windows has no such flag: there a source's size is what binds it.
+_NONBLOCK = getattr(os, "O_NONBLOCK", 0)
 
 # Where a hard link cannot be made: the rename fallback.
 _NO_LINK = (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EXDEV, errno.ENOSYS, errno.EACCES)
@@ -31,13 +35,14 @@ class BinaryPathSource(BinarySourceBase):
         super().__init__(opts)
         try:
             info = os.stat(path)
-        except OSError:
+        except (OSError, ValueError):
             raise ctx.make_error("binary_source_refused",
                                  "The file given to binary.path() cannot be read.") from None
         if not statmod.S_ISREG(info.st_mode):
             raise ctx.make_error("binary_source_refused", "The path given to binary.path() is not a file.")
         self._path = path
         self._size = info.st_size
+        self._id = info
 
     @property
     def size(self):
@@ -46,31 +51,43 @@ class BinaryPathSource(BinarySourceBase):
     def open(self, ctx):
         return self._read(ctx)
 
+    # The open never blocks, so a FIFO put in its place is refused rather
+    # than waited on, and what is checked is the file opened.
     def _read(self, ctx):
         def changed():
             return ctx.make_error("binary_source_refused", "The file given to binary.path() "
                                   "changed size since it was named.")
-        with open(self._path, "rb") as file:
-            if os.fstat(file.fileno()).st_size != self._size:
+        try:
+            fd = os.open(self._path, os.O_RDONLY | _NONBLOCK | getattr(os, "O_BINARY", 0))
+        except (OSError, ValueError) as err:
+            raise _failed(ctx, "binary_source_refused",
+                          "The file given to binary.path() cannot be opened", err) from err
+        with os.fdopen(fd, "rb") as file:
+            info = os.fstat(fd)
+            if not statmod.S_ISREG(info.st_mode) or not os.path.samestat(info, self._id):
+                raise ctx.make_error("binary_source_refused", "The path given to binary.path() is "
+                                     "no longer the file it named.")
+            if info.st_size != self._size:
                 raise changed()
             left = self._size
             while 0 < left:
-                chunk = file.read(min(CHUNK, left))
+                try:
+                    chunk = file.read(min(CHUNK, left))
+                except (OSError, ValueError) as err:
+                    raise _failed(ctx, "binary_source_refused",
+                                  "The file given to binary.path() cannot be read", err) from err
                 if not chunk:
                     raise changed()
                 left -= len(chunk)
                 yield chunk
 
 
-# The longest prefix of text within max bytes of UTF-8, never inside a character.
-def _cut_utf8(text, max):
-    raw = text.encode("utf-8", "surrogateescape")
-    if len(raw) <= max:
-        return text
-    end = max
-    while 0 < end and 0x80 == raw[end] & 0xC0:
-        end -= 1
-    return raw[:end].decode("utf-8", "surrogateescape")
+# A file system failure as the SDK's own error, named by its errno alone:
+# a platform message holds the path. The cause is kept, unserialised.
+def _failed(ctx, code, what, err):
+    made = ctx.make_error(code, what + " (" + error_name(err) + ").")
+    made.__cause__ = err
+    return made
 
 
 def _exists(ctx):
@@ -85,28 +102,39 @@ class _FileSink:
         self._ctx = ctx
         self._file = file
         self._overwrite = overwrite
-        self._part = os.path.join(os.path.dirname(file), "." + _cut_utf8(os.path.basename(file), 232) + "." +
+        self._part = os.path.join(os.path.dirname(file), "." + cut_utf8(os.path.basename(file), 232) + "." +
                                   secrets.token_hex(8) + ".part")
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
         try:
             self._fd = os.open(self._part, flags, 0o600)
-        except OSError:
-            raise ctx.make_error("binary_path_refused",
-                                 "The destination's directory cannot be written.") from None
+        except (OSError, ValueError) as err:
+            raise _failed(ctx, "binary_path_refused", "The partial file cannot be created", err) from err
 
     def write(self, chunk):
         view = memoryview(chunk)
-        while view:
-            written = os.write(self._fd, view)
-            view = view[written:]
+        try:
+            while view:
+                written = os.write(self._fd, view)
+                view = view[written:]
+        except (OSError, ValueError) as err:
+            raise _failed(self._ctx, "binary_path_refused", "The download cannot be written",
+                          err) from err
 
     def commit(self):
         try:
             os.fsync(self._fd)
-        finally:
+        except (OSError, ValueError) as err:
             self._close()
+            self._remove()
+            raise _failed(self._ctx, "binary_path_refused", "The download cannot be written",
+                          err) from err
+        self._close()
         try:
             self._place()
+        except (OSError, ValueError) as err:
+            self._remove()
+            raise _failed(self._ctx, "binary_path_refused", "The download cannot be moved into place",
+                          err) from err
         except BaseException:
             self._remove()
             raise
@@ -167,11 +195,18 @@ class _FsPlugin:
             raise ctx.make_error("binary_path_refused", "save() takes the path of the file to write.")
         file = os.path.abspath(path)
         try:
+            parent = os.stat(os.path.dirname(file))
+        except (OSError, ValueError) as err:
+            raise _failed(ctx, "binary_path_refused", "The destination's directory cannot be used",
+                          err) from err
+        if not statmod.S_ISDIR(parent.st_mode):
+            raise ctx.make_error("binary_path_refused", "The destination's directory is not a directory.")
+        try:
             info = os.lstat(file)
         except FileNotFoundError:
             return file
-        except OSError:
-            raise ctx.make_error("binary_path_refused", "The destination cannot be inspected.") from None
+        except (OSError, ValueError) as err:
+            raise _failed(ctx, "binary_path_refused", "The destination cannot be inspected", err) from err
         if not statmod.S_ISREG(info.st_mode):
             what = "link" if statmod.S_ISLNK(info.st_mode) else \
                 "directory" if statmod.S_ISDIR(info.st_mode) else "special file"

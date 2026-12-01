@@ -38,7 +38,10 @@ class ProjectNameMakeRequest
         }
 
         if ($ctx->ctrl->explain) {
-            $ctx->ctrl->explain['fetchdef'] = $fetchdef;
+            // The transfer record can come to hold the bytes it read: never shown.
+            $shown = $fetchdef;
+            unset($shown['transfer'], $shown['reopen']);
+            $ctx->ctrl->explain['fetchdef'] = $shown;
         }
 
         $spec->step = 'prerequest';
@@ -67,6 +70,9 @@ class ProjectNameMakeRequest
         // A source that failed while the transport read it says why; the
         // transport's own report names only itself.
         $failure = $spec->body instanceof ProjectNameBodyPlan ? $spec->body->failure : null;
+        if ($spec->body instanceof ProjectNameBodyPlan) {
+            $spec->body->release();
+        }
         if (null !== $failure && null !== $response->err) {
             $response->err = $failure;
         }

@@ -1976,6 +1976,30 @@ func TestFeatureTransferBytes(t *testing.T) {
 			t.Fatal("the audit holds the bytes")
 		}
 	})
+
+	streamed := func(h *fhHarness) {
+		h.op(fhOpSpec{entity: "episode", op: "load", reqmatch: audio, ctrl: map[string]any{
+			"transfer": &core.Transfer{Slot: "audio", Direction: "read", Streamed: true}}})
+	}
+
+	t.Run("A6-a-streamed-transfer-is-recorded-as-handed-over-with-no-byte-count", func(t *testing.T) {
+		fhSkipWithout(t, "metrics", "audit")
+		{
+			f := feat.NewMetricsFeature()
+			streamed(fhMake(nil, fhF(f, nil)))
+			if nil != f.Total.Bytes {
+				t.Fatalf("total %+v", f.Total.Bytes)
+			}
+		}
+		{
+			f := feat.NewAuditFeature()
+			streamed(fhMake(nil, fhF(f, nil)))
+			_, moved := f.Records[0]["bytes"]
+			if 1 != len(f.Records) || true != f.Records[0]["streamed"] || moved || "audio" != f.Records[0]["slot"] {
+				t.Fatalf("records %v", f.Records)
+			}
+		}
+	})
 }
 
 func TestFeatureValidateContent(t *testing.T) {

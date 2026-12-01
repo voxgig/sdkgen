@@ -10,6 +10,8 @@ use rustls::{DigitallySignedStruct, SignatureScheme};
 use crate::core::context::Context;
 use crate::core::error::ProjectNameError;
 use crate::core::helpers::{call_vfn, get_str, getp, getpath, ja, jo, json_thunk, setp};
+use crate::core::response::header_value;
+use crate::utility::transfer::{next_hop, redirect_refused, Hop, HopAsk};
 use crate::utility::voxgigstruct::Value;
 
 // One agent per `proxy` annotation (set by the proxy feature), TLS trust
@@ -217,8 +219,6 @@ fn lapse_of(ctx: &Context, err: &ureq::Error, limits: Option<(u64, u64)>) -> Opt
     })
 }
 
-const REDIRECT_STATUS: [u16; 5] = [301, 302, 303, 307, 308];
-
 const GETONLY_ENV: &str = "VOXGIG_GETONLY_GUARD";
 
 // A GET-only live run refuses any other method before it is sent. The error
@@ -297,6 +297,7 @@ fn default_http_fetch(
     let limits = transfer.as_ref().map(|_| crate::utility::transfer::transfer_limits(ctx));
     let agent = agent_for(fetchdef, &trust, limits)?;
     let manual = get_str(fetchdef, "redirect").as_deref() == Some("manual");
+    let governed = crate::utility::transfer::governed(ctx);
 
     let mut headers: Vec<(String, String)> = Vec::new();
     let sent_headers = getp(fetchdef, "headers");
@@ -359,51 +360,49 @@ fn default_http_fetch(
             }
         };
 
-        // A file transfer decides each hop for itself.
-        if let Some(t) = &transfer {
+        // A file transfer, or a request that carries a file, decides each
+        // hop by the rule every transport shares.
+        if governed && !manual {
             let status = resp.status();
             let location = resp.header("location").map(|l| l.to_string());
-            let target = location.as_deref().and_then(|l| redirect_target(&agent, &url, l));
-            let (next, cross) = match target {
-                Some(t) if !manual && REDIRECT_STATUS.contains(&status) && hops < REDIRECT_MAX => t,
-                _ => break resp,
-            };
-            // As the platform does: a 303, or a 301 or 302 to a POST, becomes a GET.
-            let toget = if 303 == status {
-                !method.eq_ignore_ascii_case("GET") && !method.eq_ignore_ascii_case("HEAD")
-            } else {
-                method.eq_ignore_ascii_case("POST") && 307 != status && 308 != status
-            };
-            if cross {
-                crate::utility::transfer::register_capability(ctx, &next);
-            }
             let streamed = ctx.plan.borrow().clone();
-            let upload = "write" == t.borrow().direction || body.is_some() || streamed.is_some();
-            let spent = !toget && streamed.as_ref().map_or(false, |p| !p.replayable());
-            let hosts = crate::utility::transfer::transfer_hosts(ctx);
-            let why = crate::utility::transfer::hop_refusal(&url, &next, upload, &hosts)
-                .or(if spent { Some("its body, a stream, cannot be sent again") } else { None });
-            if let Some(why) = why {
-                return Err(crate::utility::transfer::redirect_refused(ctx, status, why));
+            let ask = HopAsk {
+                url: &url,
+                method: &method,
+                status,
+                location: location.as_deref(),
+                hops,
+                body: body.is_some() || streamed.is_some(),
+                replayable: streamed.as_ref().map_or(true, |p| p.replayable()),
+                redirected: false,
+                final_url: None,
+            };
+            match next_hop(ctx, &ask) {
+                Hop::Answer => break resp,
+                Hop::Refuse(why) => return Err(redirect_refused(ctx, status, why)),
+                Hop::Follow { next, method: next_method, toget, cross } => {
+                    if toget {
+                        headers.retain(|(name, _)| !name.to_ascii_lowercase().starts_with("content-"));
+                        body = None;
+                    } else {
+                        // A replayable plan opens afresh for the hop; bytes go again as they are.
+                        plan = streamed;
+                    }
+                    if cross {
+                        headers.retain(|(name, value)| !is_credential(ctx, name, value));
+                    }
+                    if let Some(refused) = getonly_refusal(&next, &next_method) {
+                        return Err(refused);
+                    }
+                    url = next;
+                    method = next_method;
+                    hops += 1;
+                    continue;
+                }
             }
-            if toget {
-                headers.retain(|(name, _)| !name.to_ascii_lowercase().starts_with("content-"));
-                body = None;
-            } else {
-                // A replayable plan opens afresh for the hop; bytes go again as they are.
-                plan = streamed;
-            }
-            if cross {
-                headers.retain(|(name, value)| !is_credential(ctx, name, value));
-            }
-            let next_method = if toget { "GET".to_string() } else { method.clone() };
-            if let Some(refused) = getonly_refusal(&next, &next_method) {
-                return Err(refused);
-            }
-            url = next;
-            method = next_method;
-            hops += 1;
-            continue;
+        }
+        if governed {
+            break resp;
         }
 
         let hop = if manual || REDIRECT_MAX <= hops {
@@ -526,11 +525,16 @@ fn raw_response(
             _ => resp.into_reader(),
         };
         let reader: Box<dyn Read> = if gzip { Box::new(flate2::read::GzDecoder::new(reader)) } else { reader };
-        reader
-            .take(max as u64 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|e| crate::utility::binary::sdk_error(&e)
-                .unwrap_or_else(|| ProjectNameError::new("fetch_body", &format!("{}", e))))?;
+        let file = ctx.transfer().is_some()
+            && getp(&getp(&ctx.point.borrow(), "response"), "binary") == Value::Bool(true);
+        if let Err(e) = reader.take(max as u64 + 1).read_to_end(&mut bytes) {
+            let declared = declared.map(|n| n as u64);
+            return Err(match crate::utility::binary::sdk_error(&e) {
+                Some(found) => found,
+                None if file => crate::utility::transfer::body_failure(e, bytes.len() as u64, declared),
+                None => ProjectNameError::new("fetch_body", &format!("{}", e)),
+            });
+        }
     }
     // A failure is read as any other: as JSON, else as unreadable.
     let (body, parsed) = match String::from_utf8(bytes) {
@@ -667,15 +671,97 @@ pub fn fetcher_util(
             };
             setp(fetchdef, "body", body);
         }
-        let out = call_vfn(
-            &sys_fetch,
-            &ja(vec![Value::str(fullurl), fetchdef.clone()]),
-        );
-        if let Some(msg) = get_str(&out, "__err__") {
-            return Err(ctx.make_error("fetch_system", &msg));
+        if !crate::utility::transfer::governed(ctx) {
+            let out = call_vfn(&sys_fetch, &ja(vec![Value::str(fullurl), fetchdef.clone()]));
+            if let Some(msg) = get_str(&out, "__err__") {
+                return Err(ctx.make_error("fetch_system", &msg));
+            }
+            return Ok(out);
         }
-        return Ok(out);
+        return supplied_hops(ctx, &sys_fetch, fullurl, fetchdef);
     }
 
     Err(ctx.make_error("fetch_invalid", "system.fetch is not a valid function"))
+}
+
+fn copy_map(map: &Value) -> Value {
+    let out = Value::empty_map();
+    if let Value::Map(m) = map {
+        for (k, v) in m.borrow().iter() {
+            setp(&out, k, v.clone());
+        }
+    }
+    out
+}
+
+// A supplied fetch is asked not to follow, and the hop rule runs around it:
+// a 3xx it returns is decided here, and an answer that shows it followed a
+// redirect itself is refused. Values hold no body to release.
+fn supplied_hops(
+    ctx: &Rc<Context>,
+    fetch: &Value,
+    fullurl: &str,
+    fetchdef: &Value,
+) -> Result<Value, ProjectNameError> {
+    let mut url = fullurl.to_string();
+    let mut def = copy_map(fetchdef);
+    setp(&def, "redirect", Value::str("manual"));
+    let plan = ctx.plan.borrow().clone();
+    let mut hops = 0;
+    loop {
+        let out = call_vfn(fetch, &ja(vec![Value::str(url.clone()), def.clone()]));
+        if let Some(msg) = get_str(&out, "__err__") {
+            return Err(ctx.make_error("fetch_system", &msg));
+        }
+        let status = match getp(&out, "status") {
+            Value::Num(n) if (0.0..=999.0).contains(&n) => n as u16,
+            _ => 0,
+        };
+        let location = header_value(&getp(&out, "headers"), "location");
+        let method = get_str(&def, "method").unwrap_or_else(|| "GET".to_string());
+        let final_url = get_str(&out, "url");
+        let ask = HopAsk {
+            url: &url,
+            method: &method,
+            status,
+            location: Some(location.as_str()),
+            hops,
+            body: !getp(&def, "body").is_nullish(),
+            replayable: plan.as_ref().map_or(true, |p| p.replayable()),
+            redirected: getp(&out, "redirected") == Value::Bool(true),
+            final_url: final_url.as_deref(),
+        };
+        match next_hop(ctx, &ask) {
+            Hop::Answer => return Ok(out),
+            Hop::Refuse(why) => return Err(redirect_refused(ctx, status, why)),
+            Hop::Follow { next, method: next_method, toget, cross } => {
+                let headers = Value::empty_map();
+                if let Value::Map(m) = getp(&def, "headers") {
+                    for (name, value) in m.borrow().iter() {
+                        let text = value.as_str().unwrap_or_default().to_string();
+                        let dropped = (toget && name.to_ascii_lowercase().starts_with("content-"))
+                            || (cross && is_credential(ctx, name, &text));
+                        if !dropped {
+                            setp(&headers, name, value.clone());
+                        }
+                    }
+                }
+                let nextdef = copy_map(&def);
+                setp(&nextdef, "method", Value::str(next_method.clone()));
+                setp(&nextdef, "headers", headers);
+                if toget {
+                    if let Value::Map(m) = &nextdef {
+                        m.borrow_mut().shift_remove("body");
+                        m.borrow_mut().shift_remove("reopen");
+                    }
+                }
+                if let Some(refused) = getonly_refusal(&next, &next_method) {
+                    return Err(refused);
+                }
+                url = next;
+                def = nextdef;
+                hops += 1;
+            }
+        }
+    }
 }

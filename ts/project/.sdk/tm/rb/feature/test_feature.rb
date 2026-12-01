@@ -247,6 +247,8 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
             "type" => plain && seed["type"].is_a?(String) ? seed["type"] : OCTET,
           }
           stored["digest"] = seed["digest"] if plain && seed["digest"].is_a?(String)
+          # A seed that names no type is served as the operation declares.
+          stored["untyped"] = true unless plain && seed["type"].is_a?(String)
           @bytes[[entity.to_s, id.to_s, slot == "$body" ? "" : slot.to_s]] = stored
         end
       end
@@ -372,6 +374,8 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
     explain_slot(ctx, stored)
 
     size = stored["data"].bytesize
+    media = ProjectNameStruct.getpath(ctx.point, "response.media")
+    type = stored["untyped"] == true && media.is_a?(String) ? media : stored["type"]
     tags = { "etag" => stored["etag"], "accept-ranges" => "bytes", "repr-digest" => stored["digest"] }
     failed = ProjectNameTestFeature.precondition(stored, headers, true)
     return ProjectNameTestFeature.bytes_answer(412, "Precondition Failed", {}) if failed == 412
@@ -386,10 +390,10 @@ class ProjectNameTestFeature < ProjectNameBaseFeature
     unless range.nil?
       first, last = range
       return ProjectNameTestFeature.bytes_answer(206, "Partial Content", tags.merge(
-        "content-type" => stored["type"], "content-length" => (last - first + 1).to_s,
+        "content-type" => type, "content-length" => (last - first + 1).to_s,
         "content-range" => "bytes #{first}-#{last}/#{size}"), stored["data"].byteslice(first, last - first + 1))
     end
-    ProjectNameTestFeature.bytes_answer(200, "OK", tags.merge("content-type" => stored["type"],
+    ProjectNameTestFeature.bytes_answer(200, "OK", tags.merge("content-type" => type,
       "content-length" => size.to_s), stored["data"])
   end
 

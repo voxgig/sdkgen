@@ -236,11 +236,13 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
             for entity, ids in seeds.items():
                 for eid, slots in (ids or {}).items():
                     for slot, seed in (slots or {}).items():
-                        stored = {"type": "application/octet-stream"}
+                        # Seeded with no type: served as the type the point declares.
+                        stored = {"type": "application/octet-stream", "untyped": True}
                         if isinstance(seed, dict):
                             stored["data"] = _seed_bytes(seed.get("data"))
                             if isinstance(seed.get("type"), str):
                                 stored["type"] = seed["type"]
+                                stored.pop("untyped")
                             if isinstance(seed.get("digest"), str):
                                 stored["digest"] = seed["digest"]
                         else:
@@ -305,8 +307,10 @@ class ProjectNameTestFeature(ProjectNameBaseFeature):
         if cond == 304:
             return _bytes_answer(304, "Not Modified", {"etag": stored["etag"]}, None), None
 
+        declared = vs.getpath(ctx.point, "response.media")
+        mtype = declared if stored.get("untyped") and isinstance(declared, str) else stored["type"]
         tags = {"etag": stored["etag"], "accept-ranges": "bytes", "repr-digest": stored["digest"],
-                "content-type": stored["type"]}
+                "content-type": mtype}
         if_range = _header(headers, "if-range").strip()
         if if_range == "" or if_range == stored["etag"]:
             bounds = _range_of(_header(headers, "range"), size)

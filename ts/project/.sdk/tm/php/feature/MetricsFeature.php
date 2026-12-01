@@ -104,7 +104,7 @@ class ProjectNameMetricsFeature extends ProjectNameBaseFeature
 
         // Bytes a file transfer moved, beside the counts; never the bytes.
         $moved = ProjectNameTransfer::moved($ctx);
-        if (null !== $moved) {
+        if (null !== $moved && is_int($moved['bytes'] ?? null)) {
             $way = 'read' === $moved['direction'] ? 'read' : 'written';
             $this->_bytes($client->_metrics['total'], $way, $moved['bytes']);
             $this->_bytes($client->_metrics['ops'][$key], $way, $moved['bytes']);

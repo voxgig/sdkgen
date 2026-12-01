@@ -191,6 +191,20 @@ class ProjectNameBodyPlan implements \JsonSerializable
         return false;
     }
 
+    // A request that ended before its body was read whole lets its sources
+    // go: a caller's stream is closed, a file closed.
+    public function release(): void
+    {
+        foreach ($this->parts as $part) {
+            if (is_object($part) && method_exists($part, 'release')) {
+                try {
+                    $part->release();
+                } catch (\Throwable $_e) {
+                }
+            }
+        }
+    }
+
     public function open(ProjectNameContext $ctx): ProjectNameBodyReader
     {
         return new ProjectNameBodyReader($this, $ctx);
@@ -293,8 +307,12 @@ class ProjectNameBodyReader implements \JsonSerializable
         if (null !== $transfer) {
             $transfer['count'] = ($transfer['count'] ?? 0) + strlen($chunk);
             $tick = $transfer['tick'] ?? null;
+            // A report that fails is the caller's, never the body's.
             if (is_callable($tick)) {
-                $tick(false);
+                try {
+                    $tick(false);
+                } catch (\Throwable $_e) {
+                }
             }
         }
         return $chunk;
@@ -315,6 +333,19 @@ class ProjectNameBodyReader implements \JsonSerializable
 class ProjectNameBinaryUtility
 {
     private const MAXDEPTH = 32;
+
+    // A string cut to at most `max` bytes of UTF-8, never inside a character.
+    public static function cutUtf8(string $text, int $max): string
+    {
+        $out = '';
+        foreach (mb_str_split($text, 1, 'UTF-8') as $char) {
+            if ($max < strlen($out) + strlen($char)) {
+                break;
+            }
+            $out .= $char;
+        }
+        return $out;
+    }
 
     public static function isSource(mixed $value): bool
     {

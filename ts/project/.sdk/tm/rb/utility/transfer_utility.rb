@@ -2,6 +2,7 @@
 require 'uri'
 require_relative 'struct/voxgig_struct'
 require_relative '../core/error'
+require_relative 'media'
 
 module ProjectNameUtilities
   # A file transfer is bounded by connect and idle time, never by a deadline
@@ -28,17 +29,125 @@ module ProjectNameUtilities
     found.is_a?(Hash) ? found : {}
   end
 
-  def self.transfer_limit(value, fallback)
-    n = Float(value.to_s, exception: false)
-    !value.nil? && !n.nil? && n.finite? && n >= 0 ? n : fallback
+  # What an error answer to a file point is read to; the rest is let go.
+  ERROR_BODY_MAX = 65536
+
+  # The largest whole number every target holds exactly.
+  MAX_SAFE = 9007199254740991
+
+  # A header or a range number past MAX_SAFE.
+  UNFIT = :unfit
+
+  # A numeric option: a whole number within MAX_SAFE, at least `min`;
+  # anything else, a string included, takes the default and never "no limit".
+  def self.numeric_option(value, fallback, min = 0)
+    whole = value.is_a?(Integer) || (value.is_a?(Float) && value.finite? && value == value.floor)
+    whole && min <= value && value <= MAX_SAFE ? value.to_i : fallback
+  end
+
+  # A numeric header, digits only: its value, nil when absent or not all
+  # digits, UNFIT past MAX_SAFE.
+  def self.header_integer(headers, name)
+    text = header_value(headers, name).strip
+    return nil unless text.match?(/\A\d+\z/)
+    n = text.to_i
+    n <= MAX_SAFE ? n : UNFIT
+  end
+
+  # `bytes <first>-<last>/<total or *>`, digits only and within MAX_SAFE,
+  # first <= last < total; nil for anything else.
+  def self.content_range(header)
+    m = header.to_s.strip.match(/\Abytes (\d+)-(\d+)\/(\d+|\*)\z/)
+    return nil if m.nil?
+    first = m[1].to_i
+    last = m[2].to_i
+    total = m[3] == "*" ? nil : m[3].to_i
+    return nil if MAX_SAFE < first || MAX_SAFE < last || last < first ||
+      (!total.nil? && (MAX_SAFE < total || total <= last))
+    total.nil? ? { "first" => first, "last" => last } : { "first" => first, "last" => last, "total" => total }
+  end
+
+  # A 206's range is the one asked for: `{ start, length }` from its start to
+  # its end, or the file's end; `{ last }` the file's last bytes, all of them.
+  def self.range_answered?(asked, answered)
+    return false if asked.nil? || answered.nil?
+    total = answered["total"]
+    unless asked["last"].nil?
+      return !total.nil? && answered["last"] == total - 1 && answered["first"] == [0, total - asked["last"]].max
+    end
+    stop = asked["start"] + asked["length"] - 1
+    answered["first"] == asked["start"] && answered["last"] == (total.nil? ? stop : [stop, total - 1].min)
+  end
+
+  # A failure while a body was read, as the SDK's own: one it already coded
+  # stands; anything else is a truncated transfer, the cause kept unseen.
+  def self.body_failure(ctx, err, count, total = nil)
+    code = err.is_a?(ProjectNameError) ? err.code.to_s : ""
+    return err if code.start_with?("binary_") || code == "timeout" || code == "request_aborted"
+    failed = ctx.make_error("binary_truncated", "The transfer stopped after #{count}" \
+      "#{total.nil? ? '' : " of #{total}"} bytes.")
+    failed.failure = err
+    failed
+  end
+
+  def self.essence(type)
+    type.to_s.split(";").first.to_s.strip.downcase
+  end
+
+  # The codings an answer lists, "" where it lists none but identity.
+  def self.content_coding(headers)
+    header_value(headers, "content-encoding").split(",").map { |c| c.strip.downcase }
+      .reject { |c| c.empty? || c == "identity" }.join(", ")
+  end
+
+  # A declared type, or a `type/*` or `*/*` pattern, that the answered one is.
+  def self.declared_type?(point, answered)
+    res = ProjectNameStruct.getprop(point, "response")
+    alts = ProjectNameStruct.getprop(res, "alternatives")
+    declared = ([ProjectNameStruct.getprop(res, "media")] +
+      (alts.is_a?(Array) ? alts.map { |a| ProjectNameStruct.getprop(a, "media") } : []))
+      .map { |m| essence(m) }.reject(&:empty?)
+    !answered.empty? && declared.any? { |media|
+      media == answered || media == "*/*" || (media.end_with?("/*") && answered.start_with?(media[0...-1]))
+    }
+  end
+
+  # What a file answer must be before a byte of it is taken: uncoded where
+  # `identity` holds, and of a type the operation declares. Its essence.
+  def self.answered_file(ctx, headers, identity)
+    coding = content_coding(headers)
+    if !coding.empty? && identity
+      raise ctx.make_error("binary_type_unexpected", "The server answered a file compressed " \
+        "(content-encoding #{coding}), which a file transfer never decodes.")
+    end
+    type = essence(header_value(headers, "content-type"))
+    unless declared_type?(ctx.point, type)
+      raise ctx.make_error("binary_type_unexpected", "The server answered " +
+        (type.empty? ? "no media type" : type) + " where the operation declares " +
+        essence(ProjectNameStruct.getpath(ctx.point, "response.media")) + ".")
+    end
+    type
+  end
+
+  # A body's count against its declared length: past it as it arrives, short
+  # of it at the end.
+  def self.length_failure(ctx, count, length, ended)
+    return nil if length.nil?
+    if length < count
+      return ctx.make_error("binary_truncated", "The server sent more than the #{length} bytes it declared.")
+    end
+    if ended && count != length
+      return ctx.make_error("binary_truncated", "The server sent #{count} of the #{length} bytes it declared.")
+    end
+    nil
   end
 
   # Zero switches a limit off.
   def self.transfer_limits(ctx)
     opts = binary_options(ctx)
     {
-      "connect" => transfer_limit(opts["connect"], TRANSFER_CONNECT),
-      "idle" => transfer_limit(opts["idle"], TRANSFER_IDLE),
+      "connect" => numeric_option(opts["connect"], TRANSFER_CONNECT),
+      "idle" => numeric_option(opts["idle"], TRANSFER_IDLE),
     }
   end
 
@@ -54,9 +163,13 @@ module ProjectNameUtilities
   end
 
   # The bytes a transfer moved, for a record of it; never the bytes themselves.
+  # A stream handed to the caller is read after the record: it has no count.
   def self.transfer_moved(ctx)
     transfer = transfer_of(ctx)
     return nil unless transfer.is_a?(Hash)
+    if transfer["streamed"] == true
+      return { "slot" => transfer["slot"].to_s, "direction" => transfer["direction"].to_s, "streamed" => true }
+    end
     bytes = transfer["count"]
     unless bytes.is_a?(Numeric)
       body = transfer["direction"] == "read" ? transfer["bytes"] :

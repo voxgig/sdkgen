@@ -499,3 +499,75 @@ class ProjectNameCodecOriginsTest < Minitest::Test
     end
   end
 end
+
+
+# The core read of a slot, with the binary feature off: the same type,
+# identity and length rules as the feature's, by the same functions.
+class ProjectNameCodecCoreReadTest < Minitest::Test
+  C = ProjectNameCodecTest
+  FILE = ("CORE-" + "c" * 95).b
+
+  READS = C.accessors.keys.sort.flat_map do |ename|
+    accessor = C.accessors[ename]
+    points = C::CONFIG["entity"][ename].dig("op", "load", "points") || []
+    points.select { |p| p.dig("response", "kind") == "raw" && p.dig("response", "binary") == true }
+      .map { |p| { "accessor" => accessor, "point" => p } }
+  end
+  READ = READS.first
+
+  def core(status, headers, body)
+    sent = []
+    fetch = lambda do |_url, fetchdef|
+      sent << fetchdef["headers"]
+      res = { "status" => status, "statusText" => "OK", "headers" => headers }
+      res[body.is_a?(String) ? "body" : "stream"] = body
+      [res, nil]
+    end
+    client = ProjectNameSDK.new({ "base" => "http://api.test", "system" => { "fetch" => fetch } })
+    ent = client.public_send(READ["accessor"])
+    ent.data_set(C.params(READ["point"]))
+    ent.match_set(C.params(READ["point"]))
+    [sent, C.handle(ent, (READ["point"]["select"] || {})["$action"])]
+  end
+
+  def refusal
+    yield
+    raise "expected a refusal"
+  rescue ProjectNameError => e
+    e
+  end
+
+  def test_h31_the_core_read_refuses_a_coded_answer_another_type_and_a_short_body
+    skip "this SDK has no binary read" if READ.nil?
+    media = READ["point"]["response"]["media"].to_s
+    typed = { "content-type" => media, "content-length" => FILE.bytesize.to_s }
+
+    sent, whole = core(200, typed.merge("content-encoding" => "identity, IDENTITY"), FILE)
+    assert_equal FILE, whole.bytes
+    asked = (sent[0] || {}).select { |k, _| k.to_s.downcase == "accept-encoding" }.values
+    assert_equal ["identity"], asked
+
+    coded = refusal { core(200, typed.merge("content-encoding" => "gzip"), FILE)[1].bytes }
+    assert_equal "binary_type_unexpected", coded.code, coded.message
+    assert_includes coded.message, "content-encoding gzip"
+
+    other = refusal { core(200, { "content-type" => "text/html" }, "<b>x")[1].bytes }
+    assert_equal "binary_type_unexpected", other.code, other.message
+
+    short = refusal { core(200, typed.merge("content-length" => "200"), FILE)[1].bytes }
+    assert_equal "binary_truncated", short.code, short.message
+    assert_includes short.message, "100 of the 200 bytes"
+
+    broken = Enumerator.new do |y|
+      y << FILE.byteslice(0, 40)
+      raise IOError, "socket hang up"
+    end
+    failed = refusal { core(200, typed, broken)[1].bytes }
+    assert_equal "binary_truncated", failed.code, failed.message
+    refute_includes failed.message, "socket hang up"
+
+    notmodified = refusal { core(304, typed, nil)[1].bytes }
+    assert_equal "request_status", notmodified.code
+    assert_equal 304, notmodified.status
+  end
+end

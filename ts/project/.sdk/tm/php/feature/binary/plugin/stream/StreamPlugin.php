@@ -11,6 +11,7 @@ class ProjectNameBinaryStreamSource extends ProjectNameBinarySourceBase
 {
     private const CHUNK = 65536;
     private bool $spent = false;
+    private bool $ended = false;
 
     public function __construct(ProjectNameContext $ctx, private mixed $stream, array $opts = [])
     {
@@ -32,6 +33,21 @@ class ProjectNameBinaryStreamSource extends ProjectNameBinarySourceBase
     public function kind(): string
     {
         return 'stream';
+    }
+
+    // A request that ended before this source was read to its end closes
+    // the caller's stream.
+    public function release(): void
+    {
+        if ($this->ended) {
+            return;
+        }
+        $this->ended = true;
+        if (is_resource($this->stream)) {
+            @fclose($this->stream);
+        } elseif (is_object($this->stream) && method_exists($this->stream, 'close')) {
+            $this->stream->close();
+        }
     }
 
     public function size(): ?int
@@ -66,19 +82,31 @@ class ProjectNameBinaryStreamSource extends ProjectNameBinarySourceBase
             }
             return $chunk;
         };
-        if (is_resource($this->stream)) {
-            while (!feof($this->stream)) {
-                $piece = fread($this->stream, self::CHUNK);
-                if (false === $piece || '' === $piece) {
-                    break;
+        try {
+            if (is_resource($this->stream)) {
+                while (!feof($this->stream)) {
+                    $piece = fread($this->stream, self::CHUNK);
+                    if (false === $piece || '' === $piece) {
+                        break;
+                    }
+                    yield $take($piece);
                 }
-                yield $take($piece);
+            } else {
+                foreach ($this->stream as $chunk) {
+                    yield $take(ProjectNameBinaryUtility::toBytes($chunk));
+                }
             }
-        } else {
-            foreach ($this->stream as $chunk) {
-                yield $take(ProjectNameBinaryUtility::toBytes($chunk));
-            }
+        } catch (ProjectNameError $err) {
+            throw $err;
+        } catch (\Throwable $err) {
+            // The caller's own text can name a path: only its class is told.
+            $parts = explode('\\', get_class($err));
+            $failed = $ctx->make_error('binary_source_refused', 'The stream source failed while it was ' .
+                'sent (' . end($parts) . ').');
+            $failed->cause = $err;
+            throw $failed;
         }
+        $this->ended = true;
         if (null !== $size && $count !== $size) {
             throw $ctx->make_error('binary_source_refused', "A stream source gave {$count} of the {$size} " .
                 'bytes it declared.');
@@ -108,7 +136,16 @@ class ProjectNameBinaryReadStream implements \IteratorAggregate
             return;
         }
         $this->taken = true;
-        yield from $this->chunks;
+        $done = false;
+        try {
+            yield from $this->chunks;
+            $done = true;
+        } finally {
+            // A reader that stopped early lets the response go.
+            if (!$done) {
+                $this->cancel();
+            }
+        }
         ($this->transfer['tick'])(true);
     }
 

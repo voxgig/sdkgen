@@ -48,9 +48,11 @@ pub struct Transfer {
     // progress counter the body plan and the copy call.
     pub receive: Option<ReceiveFn>,
     pub tick: Option<Rc<dyn Fn(bool)>>,
-    // Polled between chunks; set means the caller cancelled.
+    // Polled between chunks, beside the call's signal.
     pub cancel: Option<Arc<AtomicBool>>,
+    pub signal: Option<Value>,
     pub chunks: Option<Box<dyn Read>>,
+    pub streamed: bool,
 }
 
 pub type ReceiveFn = Rc<dyn Fn(&Rc<Context>, &Rc<RefCell<Response>>) -> Result<(), ProjectNameError>>;
@@ -62,6 +64,7 @@ impl Transfer {
 
     pub fn cancelled(&self) -> bool {
         self.cancel.as_ref().map_or(false, |c| c.load(Ordering::SeqCst))
+            || self.signal.as_ref().map_or(false, crate::core::helpers::cancelled)
     }
 }
 
@@ -83,6 +86,7 @@ pub enum ByteRange {
 pub struct DigestInfo {
     pub algorithm: String,
     pub verified: bool,
+    pub reason: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

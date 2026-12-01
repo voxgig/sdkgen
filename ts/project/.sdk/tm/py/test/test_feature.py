@@ -1267,6 +1267,16 @@ class TestTransferBytes:
         assert "list" == records[3]["op"] and "slot" not in records[3] and "bytes" not in records[3]
         assert "abc" not in json.dumps(records, default=str)
 
+    @pytest.mark.skipif(not (has_feature("metrics") and has_feature("audit")),
+                        reason="metrics or audit not in this SDK")
+    def test_a6_a_streamed_transfer_is_recorded_as_handed_over_with_no_byte_count(self):
+        h = make_client([{"name": "metrics", "options": {}}, {"name": "audit", "options": {}}])
+        h.op(op="load", entity="episode", reqmatch={"$action": "audio", "id": "e1"},
+             ctrl={"transfer": {"slot": "audio", "direction": "read", "count": 0, "streamed": True}})
+        assert "bytes" not in h.client._metrics["total"]
+        record = h.client._audit["records"][0]
+        assert True is record.get("streamed") and "bytes" not in record and "audio" == record["slot"]
+
 
 @pytest.mark.skipif(not has_feature("validate"), reason="validate not in this SDK")
 class TestValidateContent:

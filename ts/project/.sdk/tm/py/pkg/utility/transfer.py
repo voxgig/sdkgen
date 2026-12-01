@@ -1,6 +1,9 @@
 # ProjectName SDK utility: transfer
 
 from __future__ import annotations
+import errno as errnos
+import math
+import re
 import threading
 import time
 from urllib.parse import parse_qsl, urlsplit
@@ -40,16 +43,155 @@ def binary_options(ctx):
     return opts if isinstance(opts, dict) else {}
 
 
-def _limit(value, fallback):
-    if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value:
-        return int(value)
-    return fallback
+# The largest whole number every target holds exactly: no length, offset or
+# range past it is taken.
+MAX_SAFE_INTEGER = 2 ** 53 - 1
+
+_CONTENT_RANGE = re.compile(r"bytes ([0-9]+)-([0-9]+)/([0-9]+|\*)")
+
+
+# A whole number within MAX_SAFE_INTEGER, at least `least`; anything else, a
+# string included, takes the default and never "no limit".
+def numeric_option(value, fallback, least=0):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return fallback
+    if isinstance(value, float):
+        if not math.isfinite(value) or value != math.floor(value):
+            return fallback
+        value = int(value)
+    return value if least <= value <= MAX_SAFE_INTEGER else fallback
+
+
+# A numeric header: digits only. (None, False) where it is absent or not
+# all digits; (None, True) where it is digits past MAX_SAFE_INTEGER.
+def header_integer(headers, name):
+    from projectname_sdk.utility.media import header_value
+    text = header_value(headers, name).strip()
+    if not re.fullmatch(r"[0-9]+", text):
+        return None, False
+    n = int(text)
+    return (None, True) if MAX_SAFE_INTEGER < n else (n, False)
+
+
+# `bytes <first>-<last>/<total or *>`, digits only and within a safe
+# integer, first <= last < total; None for anything else.
+def content_range(header):
+    m = _CONTENT_RANGE.fullmatch(str(header or "").strip())
+    if m is None:
+        return None
+    first, last = int(m.group(1)), int(m.group(2))
+    total = None if "*" == m.group(3) else int(m.group(3))
+    if MAX_SAFE_INTEGER < max(first, last) or last < first or \
+            (total is not None and (MAX_SAFE_INTEGER < total or total <= last)):
+        return None
+    return {"first": first, "last": last, "total": total}
+
+
+# A 206's range is the one asked for: { start, length } from its start to
+# its end, or the file's end; { last } the file's last bytes, all of them.
+def range_answered(asked, answered):
+    if asked is None or answered is None:
+        return False
+    total = answered["total"]
+    if asked.get("last") is not None:
+        return total is not None and answered["last"] == total - 1 and \
+            answered["first"] == max(0, total - asked["last"])
+    end = asked["start"] + asked["length"] - 1
+    return answered["first"] == asked["start"] and \
+        answered["last"] == (end if total is None else min(end, total - 1))
+
+
+# A platform failure named by its errno, else by its class: never by its
+# text, which holds the path.
+def error_name(err):
+    number = getattr(err, "errno", None)
+    if isinstance(number, int) and number in errnos.errorcode:
+        return errnos.errorcode[number]
+    return type(err).__name__
+
+
+# A failure while a body was read, as the SDK's own: one it already coded
+# stands; anything else is a truncated transfer, the cause kept unseen.
+def body_failure(ctx, err, count, total=None):
+    code = str(getattr(err, "code", "") or "")
+    if getattr(err, "is_sdk_error", False) and (code.startswith("binary_") or
+                                                code in ("timeout", "request_aborted")):
+        return err
+    failed = ctx.make_error("binary_truncated", "The transfer stopped after " + str(count) +
+                            ("" if total is None else " of " + str(total)) + " bytes.")
+    failed.__cause__ = err
+    return failed
+
+
+def essence(mtype):
+    return str("" if mtype is None else mtype).split(";")[0].strip().lower()
+
+
+# The codings an answer lists, "" where it lists none but identity.
+def content_coding(headers):
+    from projectname_sdk.utility.media import header_value
+    codings = [c.strip().lower() for c in header_value(headers, "content-encoding").split(",")]
+    return ", ".join(c for c in codings if "" != c and "identity" != c)
+
+
+# A declared type, or a `type/*` or `*/*` pattern, that the answered one is.
+def declared_type(point, answered):
+    res = (point or {}).get("response") or {}
+    declared = [res.get("media")] + [alt.get("media") for alt in (res.get("alternatives") or [])
+                                     if isinstance(alt, dict)]
+    declared = [m for m in (essence(d) for d in declared) if "" != m]
+    return "" != answered and any(
+        media == answered or "*/*" == media or
+        (media.endswith("/*") and answered.startswith(media[:-1])) for media in declared)
+
+
+# What a file answer must be before a byte of it is taken: uncoded where
+# identity holds, and of a type the operation declares. Its essence.
+def answered_file(ctx, headers, identity):
+    from projectname_sdk.utility.media import header_value
+    coding = content_coding(headers)
+    if "" != coding and identity:
+        raise ctx.make_error("binary_type_unexpected", "The server answered a file compressed "
+                             "(content-encoding " + coding + "), which a file transfer never decodes.")
+    mtype = essence(header_value(headers, "content-type"))
+    if not declared_type(getattr(ctx, "point", None), mtype):
+        raise ctx.make_error("binary_type_unexpected", "The server answered " +
+                             ("no media type" if "" == mtype else mtype) +
+                             " where the operation declares " +
+                             essence(((ctx.point or {}).get("response") or {}).get("media")) + ".")
+    return mtype
+
+
+# A body's count against its declared length: past it as it arrives, short
+# of it at the end.
+def length_failure(ctx, count, length, ended):
+    if length is None:
+        return None
+    if length < count:
+        return ctx.make_error("binary_truncated", "The server sent more than the " + str(length) +
+                              " bytes it declared.")
+    if ended and count != length:
+        return ctx.make_error("binary_truncated", "The server sent " + str(count) + " of the " +
+                              str(length) + " bytes it declared.")
+    return None
+
+
+# The longest prefix of text within max bytes of UTF-8, never inside a character.
+def cut_utf8(text, max):
+    raw = text.encode("utf-8", "surrogateescape")
+    if len(raw) <= max:
+        return text
+    end = max
+    while 0 < end and 0x80 == raw[end] & 0xC0:
+        end -= 1
+    return raw[:end].decode("utf-8", "surrogateescape")
 
 
 # Zero switches a limit off.
 def transfer_limits(ctx):
     opts = binary_options(ctx)
-    return _limit(opts.get("connect"), TRANSFER_CONNECT), _limit(opts.get("idle"), TRANSFER_IDLE)
+    return numeric_option(opts.get("connect"), TRANSFER_CONNECT), \
+        numeric_option(opts.get("idle"), TRANSFER_IDLE)
 
 
 def _hosts(ctx):
@@ -197,6 +339,16 @@ class _TickingBody:
                 return
             yield chunk
 
+    @property
+    def closed(self):
+        return getattr(self._inner, "closed", True)
+
+    def abort(self):
+        abort = getattr(self._inner, "abort", None)
+        if callable(abort):
+            abort()
+        self.close()
+
     def close(self):
         if self._release is not None:
             self._release()
@@ -276,13 +428,40 @@ def timed_transfer(ctx, fetchdef, send):
     return answer, None
 
 
+# A transfer's body is let go the moment its call's signal is set, so a read
+# blocked on the network returns at once rather than at the idle limit.
+def watch_signal(signal, res, err):
+    wait = getattr(signal, "wait", None)
+    body = None
+    if isinstance(res, dict):
+        body = res.get("body") if callable(getattr(res.get("body"), "read", None)) else res.get("stream")
+    if err is not None or not callable(wait) or not hasattr(body, "closed"):
+        return res, err
+
+    def watch():
+        while not body.closed:
+            if wait(0.05):
+                abort = getattr(body, "abort", None) or getattr(body, "close", None)
+                try:
+                    abort()
+                except Exception:
+                    pass
+                return
+
+    threading.Thread(target=watch, daemon=True).start()
+    return res, err
+
+
 # What a file transfer moved, for a record of it; never the bytes themselves.
+# A stream handed to the caller is read after the record: it has no count.
 def transfer_moved(ctx):
     transfer = getattr(ctx, "transfer", None)
     if not isinstance(transfer, dict):
         transfer = getattr(getattr(ctx, "ctrl", None), "transfer", None)
     if not isinstance(transfer, dict):
         return None
+    if transfer.get("streamed") is True:
+        return {"slot": transfer.get("slot"), "direction": transfer.get("direction"), "streamed": True}
     count = transfer.get("count")
     if isinstance(count, (int, float)) and not isinstance(count, bool):
         moved = int(count)

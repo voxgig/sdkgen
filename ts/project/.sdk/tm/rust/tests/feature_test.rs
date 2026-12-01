@@ -3079,6 +3079,9 @@ fn feature_metrics_and_audit_count_the_bytes_a_transfer_moved() {
             if "read" == t.direction && "first" == t.slot {
                 t.attempt = 1;
                 t.count = 5;
+            } else if "handed" == t.slot {
+                t.attempt = 1;
+                t.streamed = true;
             } else if "read" == t.direction {
                 t.bytes = Some(b"abc".to_vec());
             }
@@ -3096,6 +3099,7 @@ fn feature_metrics_and_audit_count_the_bytes_a_transfer_moved() {
         body: Value::str("wxyz"), ..Default::default()
     });
     h.op(FhOpSpec { entity: "episode".into(), op: "list".into(), ..Default::default() });
+    h.op(FhOpSpec { entity: "episode".into(), op: "load".into(), ctrl: transfer("handed", "read"), ..Default::default() });
 
     let m = mf.borrow();
     assert_eq!(m.total.bytes, Some((8, 4)));
@@ -3110,7 +3114,9 @@ fn feature_metrics_and_audit_count_the_bytes_a_transfer_moved() {
         ("load".to_string(), Value::str("audio"), Value::Num(3.0)),
         ("update".to_string(), Value::str("audio"), Value::Num(4.0)),
         ("list".to_string(), Value::Noval, Value::Noval),
+        ("load".to_string(), Value::str("handed"), Value::Noval),
     ]);
+    assert_eq!(getp(a.records.last().unwrap(), "streamed"), Value::Bool(true), "a stream is recorded as handed over");
 }
 
 #[test]

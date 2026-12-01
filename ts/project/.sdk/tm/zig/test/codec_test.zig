@@ -593,3 +593,107 @@ test "codec: every body point round-trips through system.fetch" {
     std.debug.print("codec: ran {d} case(s), {d} failed\n", .{ ran, failed });
     try std.testing.expectEqual(@as(usize, 0), failed);
 }
+
+// A file read in core holds the type, identity and length rules, by the
+// functions the feature uses: answered from a script.
+var core_headers: []const [2][]const u8 = &.{};
+var core_body: []const u8 = "";
+var core_broken = false;
+var core_sent: Value = .{ .null = {} };
+
+const Broken = struct {
+    n: usize = 0,
+    fn next(p: *anyopaque, _: std.mem.Allocator, _: Value) anyerror!Value {
+        const self: *Broken = @ptrCast(@alignCast(p));
+        self.n += 1;
+        return if (1 == self.n) h.vstr("c" ** 40) else h.vnull();
+    }
+};
+
+fn coreFetch(_: *anyopaque, _: std.mem.Allocator, arg: Value) anyerror!Value {
+    core_sent = h.getp(h.get_elem(arg, h.vnum(1), h.vnull()), "headers");
+    const headers = h.omap();
+    for (core_headers) |p| h.setp(headers, p[0], h.vstr(p[1]));
+    const out = h.jo(&.{ .{ "status", h.vnum(200) }, .{ "statusText", h.vstr("OK") }, .{ "headers", headers } });
+    if (core_broken) {
+        const b = A().create(Broken) catch unreachable;
+        b.* = .{};
+        h.setp(out, "stream", h.callable(@ptrCast(b), Broken.next));
+    } else {
+        h.setp(out, "body", h.vstr(core_body));
+    }
+    return out;
+}
+
+test "codec: core read" {
+    const config = sdk.make_config();
+    const entmap = h.getp(config, "entity");
+    var found: ?struct { ename: []const u8, point: Value } = null;
+    for (keys(entmap)) |ename| {
+        for (items(h.getp(h.getp(h.getp(h.getp(entmap, ename), "op"), "load"), "points"))) |point| {
+            const res = h.getp(point, "response");
+            if (found == null and eql(h.get_str(res, "kind") orelse "", "raw") and h.getp(res, "binary") == .bool and h.getp(res, "binary").bool) {
+                found = .{ .ename = ename, .point = point };
+            }
+        }
+    }
+    const read = found orelse {
+        std.debug.print("codec: core read skipped, this SDK has no binary read\n", .{});
+        return;
+    };
+    const media = h.get_str(h.getp(read.point, "response"), "media") orelse "";
+    const file = "CORE-" ++ "c" ** 95;
+    const opts = h.jo(&.{
+        .{ "base", h.vstr("http://codec.local") },
+        .{ "system", h.jo(&.{.{ "fetch", h.callable(@ptrCast(&fetch_anchor), coreFetch) }}) },
+    });
+    const cl = switch (sdk.SDK.new(opts)) {
+        .ok => |c| c,
+        .err => |e| std.debug.panic("{s}", .{e.msg}),
+    };
+    const e = ents.entity(cl, read.ename) orelse return error.NoEntity;
+    e.set(e.ptr, params(read.point));
+    const bytes = e.bytes orelse return error.NoSlot;
+    const slot = action(read.point) orelse "";
+
+    core_body = file;
+    core_headers = &.{ .{ "content-type", media }, .{ "content-length", "100" }, .{ "content-encoding", "identity, IDENTITY" } };
+    switch (bytes(e.ptr, slot, h.vnull(), h.vnull())) {
+        .ok => |got| try std.testing.expectEqualStrings(file, got),
+        .err => |x| std.debug.panic("identity listed twice: {s}", .{x.msg}),
+    }
+    try std.testing.expectEqualStrings("identity", header(core_sent, "accept-encoding"));
+
+    core_headers = &.{ .{ "content-type", media }, .{ "content-encoding", "gzip" } };
+    const coded = switch (bytes(e.ptr, slot, h.vnull(), h.vnull())) {
+        .ok => return error.CodedTaken,
+        .err => |x| x,
+    };
+    try std.testing.expectEqualStrings("binary_type_unexpected", coded.code);
+    try std.testing.expect(std.mem.indexOf(u8, coded.msg, "content-encoding gzip") != null);
+
+    core_headers = &.{.{ "content-type", "text/html" }};
+    core_body = "<b>x";
+    try expectCode("binary_type_unexpected", switch (bytes(e.ptr, slot, h.vnull(), h.vnull())) {
+        .ok => null,
+        .err => |x| x,
+    });
+
+    core_body = file;
+    core_headers = &.{ .{ "content-type", media }, .{ "content-length", "200" } };
+    const short = switch (bytes(e.ptr, slot, h.vnull(), h.vnull())) {
+        .ok => return error.ShortTaken,
+        .err => |x| x,
+    };
+    try std.testing.expectEqualStrings("binary_truncated", short.code);
+    try std.testing.expect(std.mem.indexOf(u8, short.msg, "100 of the 200 bytes") != null);
+
+    core_broken = true;
+    defer core_broken = false;
+    core_headers = &.{ .{ "content-type", media }, .{ "content-length", "100" } };
+    try expectCode("binary_truncated", switch (bytes(e.ptr, slot, h.vnull(), h.vnull())) {
+        .ok => null,
+        .err => |x| x,
+    });
+    std.debug.print("codec: core read ran 5 case(s), 0 failed\n", .{});
+}

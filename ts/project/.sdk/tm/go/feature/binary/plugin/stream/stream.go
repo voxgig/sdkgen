@@ -6,16 +6,21 @@ package stream
 import (
 	"encoding/json"
 	"io"
+	"strconv"
 )
 
-// A refusal with the SDK error code the feature raises it under.
+// A refusal with the SDK error code the feature raises it under. A caller's
+// stream that fails keeps its error as the cause, unseen: its text is the
+// caller's, and may name anything.
 type Refusal struct {
-	Code string
-	Msg  string
+	Code  string
+	Msg   string
+	Cause error
 }
 
 func (r *Refusal) Error() string      { return r.Msg }
 func (r *Refusal) BinaryCode() string { return r.Code }
+func (r *Refusal) BinaryCause() error { return r.Cause }
 
 type plugin struct{}
 
@@ -40,14 +45,13 @@ type Source struct {
 func (plugin) Source(value any, opts map[string]any) (any, error) {
 	reader, ok := value.(io.Reader)
 	if !ok {
-		return nil, &Refusal{"binary_source_refused", "Binary.Stream() takes an io.Reader."}
+		return nil, &Refusal{Code: "binary_source_refused", Msg: "Binary.Stream() takes an io.Reader."}
 	}
 	src := &Source{reader: reader}
 	if size, given := opts["size"]; given && nil != size {
 		n, whole := wholeNumber(size)
 		if !whole {
-			return nil, &Refusal{"binary_source_refused",
-				"The size given to Binary.Stream() is not a whole number of bytes."}
+			return nil, &Refusal{Code: "binary_source_refused", Msg: "The size given to Binary.Stream() is not a whole number of bytes."}
 		}
 		src.size, src.sized = n, true
 	}
@@ -88,11 +92,21 @@ func (s *Source) MarshalJSON() ([]byte, error) {
 
 func (s *Source) Open() (io.ReadCloser, error) {
 	if s.spent {
-		return nil, &Refusal{"binary_source_spent",
-			"A stream source is read once, and this one has been: build a new one to send it again."}
+		return nil, &Refusal{Code: "binary_source_spent", Msg: "A stream source is read once, and this one has been: build a new one to send it again."}
 	}
 	s.spent = true
 	return &sizedReader{src: s}, nil
+}
+
+// A request that never read this source still lets the caller's stream go.
+func (s *Source) Release() {
+	if s.spent {
+		return
+	}
+	s.spent = true
+	if closer, ok := s.reader.(io.Closer); ok {
+		closer.Close()
+	}
 }
 
 // Holds a stream to the size it declared, in both directions.
@@ -104,11 +118,18 @@ type sizedReader struct {
 func (r *sizedReader) Read(buf []byte) (int, error) {
 	n, err := r.src.reader.Read(buf)
 	r.count += int64(n)
+	size := strconv.FormatInt(r.src.size, 10)
 	if r.src.sized && r.src.size < r.count {
-		return n, &Refusal{"binary_source_refused", "A stream source gave more than the bytes it declared."}
+		return n, &Refusal{Code: "binary_source_refused",
+			Msg: "A stream source gave more than the " + size + " bytes it declared."}
 	}
 	if io.EOF == err && r.src.sized && r.count != r.src.size {
-		return n, &Refusal{"binary_source_refused", "A stream source gave fewer than the bytes it declared."}
+		return n, &Refusal{Code: "binary_source_refused", Msg: "A stream source gave " +
+			strconv.FormatInt(r.count, 10) + " of the " + size + " bytes it declared."}
+	}
+	if nil != err && io.EOF != err {
+		return n, &Refusal{Code: "binary_source_refused", Msg: "The stream source failed while it was sent",
+			Cause: err}
 	}
 	return n, err
 }
@@ -191,5 +212,5 @@ func (plugin) Sink(target any) (any, error) {
 			return err
 		}}, nil
 	}
-	return nil, &Refusal{"binary_sink_required", "Pipe() takes an io.Writer or a func([]byte) error."}
+	return nil, &Refusal{Code: "binary_sink_required", Msg: "Pipe() takes an io.Writer or a func([]byte) error."}
 }

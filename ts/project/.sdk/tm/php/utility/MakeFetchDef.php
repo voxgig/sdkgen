@@ -32,6 +32,21 @@ class ProjectNameMakeFetchDef
         if (null !== $ctx->transfer) {
             $fetchdef['transfer'] = $ctx->transfer;
         }
+
+        // The core read of a file asks for its bytes as stored.
+        $transfer = $ctx->transfer;
+        if (null !== $transfer && 'read' === ($transfer['direction'] ?? null) &&
+            !is_callable($transfer['receive'] ?? null)) {
+            $headers = [];
+            foreach ($spec->headers ?? [] as $name => $value) {
+                if ('accept-encoding' !== strtolower((string)$name)) {
+                    $headers[$name] = $value;
+                }
+            }
+            $headers['accept-encoding'] = 'identity';
+            $spec->headers = $headers;
+            $fetchdef['headers'] = $headers;
+        }
         if (null !== $ctx->ctrl->signal) {
             $fetchdef['signal'] = $ctx->ctrl->signal;
         }

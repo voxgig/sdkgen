@@ -81,7 +81,7 @@ class ProjectNameMetricsFeature(ProjectNameBaseFeature):
         self._bump(op_bucket, ok, dur)
 
         moved = transfer_moved(ctx)
-        if moved is not None:
+        if moved is not None and isinstance(moved.get("bytes"), int):
             way = "read" if moved["direction"] == "read" else "written"
             for bucket in (metrics["total"], op_bucket):
                 tally = bucket.setdefault("bytes", {"read": 0, "written": 0})

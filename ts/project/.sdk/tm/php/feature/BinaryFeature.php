@@ -6,6 +6,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/BaseFeature.php';
 require_once __DIR__ . '/../utility/BinaryUtility.php';
 require_once __DIR__ . '/../utility/Media.php';
+require_once __DIR__ . '/../utility/TransferUtility.php';
 
 // Moves an entity's bytes through its binary handle: ranges, conditional
 // requests, verified downloads into memory or a plugin's sink, uploads from
@@ -17,7 +18,14 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
 {
     private const PROGRESS_INTERVAL = 0.1;
     private const DIGESTS = ['sha-512', 'sha-256'];
-    private const DEFAULT_MAX_BUFFER = 16777216;
+    private const DIGEST_VALUE =
+        '/^:(?:[A-Za-z0-9+\/]{4})*(?:[A-Za-z0-9+\/]{2}==|[A-Za-z0-9+\/]{3}=|[A-Za-z0-9+\/]{4}):$/D';
+    private const MAX_BUFFER = 16777216;
+    private const MAX_BYTES = 1073741824;
+    // Controls (C0, C1), line and paragraph separators, format characters
+    // (the bidirectional and zero-width ones among them), and the characters
+    // a file system reserves.
+    private const UNSAFE_NAME = '/[\x{0000}-\x{001f}\x{007f}-\x{009f}\x{2028}\x{2029}\p{Cf}:*?"<>|]/u';
 
     private array $options = [];
     public array $plugins = [];
@@ -64,7 +72,8 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
     }
 
     // The name a server gives a file, made safe to join to a directory: its
-    // base name, without control or reserved characters, never `.` or `..`.
+    // base name, without control or reserved characters, never a dotfile,
+    // `.` or `..`.
     public static function safeName(mixed $name): ?string
     {
         if (!is_string($name) || !mb_check_encoding($name, 'UTF-8')) {
@@ -72,78 +81,97 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
         }
         $parts = preg_split('/[\\\\\/]/', $name);
         $base = (string)end($parts);
-        $base = (string)preg_replace('/[\x00-\x1f\x7f:*?"<>|]/', '', $base);
-        $base = (string)preg_replace('/[. ]+$/', '', $base);
-        if ('' === trim(str_replace('.', '', $base))) {
+        $base = (string)preg_replace(self::UNSAFE_NAME, '', $base);
+        $base = (string)preg_replace('/^\.+/', '', $base);
+        $base = (string)preg_replace('/[. ]+$/D', '', $base);
+        if ('' === (string)preg_replace('/[\s.]/u', '', $base)) {
             return null;
         }
         if (1 === preg_match('/^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)/i', $base)) {
             $base = '_' . $base;
         }
-        while (255 < strlen($base)) {
-            $base = mb_substr($base, 0, mb_strlen($base, 'UTF-8') - 1, 'UTF-8');
-        }
-        return $base;
+        return ProjectNameBinaryUtility::cutUtf8($base, 255);
     }
 
-    // RFC 6266: an extended `filename*` wins over a plain `filename`.
-    public static function dispositionName(string $header): ?string
+    // The parameters after a Content-Disposition type, by lowercased name:
+    // each value a token or a quoted string, so a quoted value never holds a
+    // parameter. The first of a repeated name counts.
+    public static function dispositionParams(string $header): array
     {
-        if (1 === preg_match("/filename\\*\\s*=\\s*[^']*'[^']*'([^;]*)/i", $header, $ext)) {
-            $named = self::safeName(rawurldecode(trim($ext[1])));
-            if (null !== $named) {
-                return $named;
+        $params = [];
+        $len = strlen($header);
+        $at = strpos($header, ';');
+        while (false !== $at) {
+            $eq = strpos($header, '=', $at + 1);
+            $semi = strpos($header, ';', $at + 1);
+            if (false === $eq) {
+                break;
+            }
+            if (false !== $semi && $semi < $eq) {
+                $at = $semi;
+                continue;
+            }
+            $name = strtolower(trim(substr($header, $at + 1, $eq - $at - 1)));
+            $i = $eq + 1;
+            while ($i < $len && (' ' === $header[$i] || "\t" === $header[$i])) {
+                $i++;
+            }
+            $value = '';
+            if ($i < $len && '"' === $header[$i]) {
+                for ($i++; $i < $len && '"' !== $header[$i]; $i++) {
+                    if ('\\' === $header[$i] && $i + 1 < $len) {
+                        $i++;
+                    }
+                    $value .= $header[$i];
+                }
+                $at = $i < $len ? strpos($header, ';', $i) : false;
+            } else {
+                $at = $i < $len ? strpos($header, ';', $i) : false;
+                $value = trim(false === $at ? substr($header, $i) : substr($header, $i, $at - $i));
+            }
+            if (!array_key_exists($name, $params)) {
+                $params[$name] = $value;
             }
         }
-        if (1 !== preg_match('/filename\s*=\s*(?:"((?:[^"\\\\]|\\\\.)*)"|([^;]*))/i', $header, $plain)) {
-            return null;
-        }
-        return self::safeName(isset($plain[2]) ? trim($plain[2]) :
-            preg_replace('/\\\\(.)/', '$1', $plain[1]));
+        return $params;
     }
 
-    // Digest fields: the strongest SHA-2 digest offered, if any.
+    // RFC 6266: an extended `filename*` wins over a plain `filename`. An
+    // extended value that does not decode to UTF-8 is no name.
+    public static function dispositionName(string $header): ?string
+    {
+        $params = self::dispositionParams($header);
+        if (1 === preg_match("/^utf-8'[^']*'(.*)$/isD", $params['filename*'] ?? '', $ext) &&
+            1 !== preg_match('/%(?![0-9A-Fa-f]{2})/', $ext[1])) {
+            $decoded = rawurldecode($ext[1]);
+            if (mb_check_encoding($decoded, 'UTF-8')) {
+                return self::safeName($decoded);
+            }
+        }
+        return self::safeName($params['filename'] ?? null);
+    }
+
+    // Digest fields: the strongest SHA-2 digest offered, if any. An offered
+    // SHA-2 value that is not `:<base64>:` fails closed: it is answered as
+    // invalid, never as no digest. The last of a repeated key counts.
     public static function offeredDigest(string $header): ?array
     {
         $found = [];
         foreach (explode(',', $header) as $item) {
-            if (1 === preg_match('/^\s*([a-z0-9-]+)\s*=\s*:([A-Za-z0-9+\/=]*):\s*$/i', $item, $m)) {
+            if (1 === preg_match('/^\s*([a-z0-9-]+)\s*=\s*(.*?)\s*$/isD', $item, $m)) {
                 $found[strtolower($m[1])] = $m[2];
             }
         }
-        foreach (self::DIGESTS as $alg) {
-            if (isset($found[$alg])) {
-                return ['algorithm' => $alg, 'value' => $found[$alg]];
+        $offered = array_values(array_filter(self::DIGESTS, fn ($alg) => array_key_exists($alg, $found)));
+        foreach ($offered as $alg) {
+            if (1 !== preg_match(self::DIGEST_VALUE, (string)$found[$alg])) {
+                return ['algorithm' => $alg, 'value' => '', 'invalid' => true];
             }
         }
-        return null;
-    }
-
-    public static function essence(mixed $type): string
-    {
-        return strtolower(trim(explode(';', is_string($type) ? $type : '')[0]));
-    }
-
-    // A declared type, or a `type/*` or `*/*` pattern, that the answered one is.
-    public static function declaredType(mixed $point, string $answered): bool
-    {
-        $res = \Voxgig\Struct\Struct::getprop($point, 'response');
-        $alts = \Voxgig\Struct\Struct::getprop($res, 'alternatives');
-        $declared = [\Voxgig\Struct\Struct::getprop($res, 'media')];
-        foreach (is_array($alts) ? $alts : [] as $alt) {
-            $declared[] = \Voxgig\Struct\Struct::getprop($alt, 'media');
+        if ([] === $offered) {
+            return null;
         }
-        if ('' === $answered) {
-            return false;
-        }
-        foreach ($declared as $media) {
-            $media = self::essence($media);
-            if ('' !== $media && ($media === $answered || '*/*' === $media ||
-                (str_ends_with($media, '/*') && str_starts_with($answered, substr($media, 0, -1))))) {
-                return true;
-            }
-        }
-        return false;
+        return ['algorithm' => $offered[0], 'value' => substr($found[$offered[0]], 1, -1)];
     }
 
     public static function rangeHeader(array $range): string
@@ -154,10 +182,12 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
 
     public static function validRange(mixed $range): bool
     {
-        $whole = fn ($n, int $min): bool => is_int($n) && $min <= $n;
+        $safe = ProjectNameTransfer::MAX_SAFE;
+        $whole = fn ($n, int $min): bool => is_int($n) && $min <= $n && $n <= $safe;
         return is_array($range) && (
             ($whole($range['last'] ?? null, 1) && !isset($range['start']) && !isset($range['length'])) ||
-            ($whole($range['start'] ?? null, 0) && $whole($range['length'] ?? null, 1) && !isset($range['last'])));
+            ($whole($range['start'] ?? null, 0) && $whole($range['length'] ?? null, 1) && !isset($range['last']) &&
+                $range['start'] <= $safe - $range['length'] + 1));
     }
 
     // Every chunk of a response body, as bytes: from its reader where it has one.
@@ -188,6 +218,36 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
             @fclose($reader);
         } elseif (is_object($reader) && method_exists($reader, 'close')) {
             $reader->close();
+        }
+    }
+
+    // A stream() completes its operation before it is read, so a failure
+    // while it is read takes the operation's prefix here, as any other
+    // call's does.
+    public static function reported(ProjectNameContext $ctx, iterable $chunks): \Generator
+    {
+        try {
+            yield from $chunks;
+        } catch (ProjectNameError $err) {
+            $name = (string)($ctx->op?->name ?? '');
+            $prefix = 'ProjectNameSDK: ' . ('' === $name || '_' === $name ? 'unknown operation' : $name) . ': ';
+            if (str_starts_with($err->msg, $prefix)) {
+                throw $err;
+            }
+            $out = new ProjectNameError($err->sdk_code, $prefix . $err->msg);
+            $out->status = $err->status;
+            $out->cause = $err->cause;
+            throw $out;
+        }
+    }
+
+    // An upload whose body went from memory counts its bytes as sent once
+    // the answer arrives, before anything records the count.
+    private static function sent(\ArrayObject $transfer): void
+    {
+        if (0 === $transfer['attempt']) {
+            $transfer['attempt'] = 1;
+            $transfer['count'] = $transfer['total'] ?? 0;
         }
     }
 
@@ -242,6 +302,7 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
         if (!is_object($transfer) || !isset($this->mine[$transfer]) || 'write' !== $transfer['direction']) {
             return;
         }
+        self::sent($transfer);
         $info = ['status' => $ctx->result?->status, 'size' => $transfer['count']];
         $etag = ProjectNameMedia::headerValue($ctx->result?->headers, 'etag');
         if ('' !== $etag) {
@@ -295,13 +356,24 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
         $this->allowed($call);
         $into = ($plugin['directory'])($this->root($call), $dir);
         $this->read($call, $opts, $ctrl, 'sink', function ($ctx, $transfer) use ($plugin, $into, $opts) {
-            $name = $transfer['info']['name'] ?? self::safeName($opts['name'] ?? null);
+            $given = $transfer['info']['name'] ?? null;
+            $name = $given ?? self::safeName($opts['name'] ?? null);
             if (null === $name) {
                 throw $ctx->make_error('binary_path_refused', 'The server gave no usable file name, and ' .
                     'saveInto() was given none in its name option.');
             }
-            $file = ($plugin['target'])($ctx, ($plugin['inside'])($ctx, $into, $name), $opts);
-            return ($plugin['sink'])($ctx, $file, $opts);
+            // overwrite is the caller's say over the caller's own name only.
+            $own = null === $given ? $opts : array_merge($opts ?? [], ['overwrite' => false]);
+            try {
+                $file = ($plugin['target'])($ctx, ($plugin['inside'])($ctx, $into, $name), $own);
+            } catch (ProjectNameError $err) {
+                if (null === $given || 'binary_exists' !== $err->sdk_code) {
+                    throw $err;
+                }
+                throw $ctx->make_error('binary_exists', "The server named the file \"{$name}\", and a file of " .
+                    'that name exists: a name the server gives never replaces a file.');
+            }
+            return ($plugin['sink'])($ctx, $file, $own);
         });
         return $call['entity'];
     }
@@ -321,10 +393,7 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
             array_merge($call['select'], [ProjectNameMedia::RAW_BODY => $source]),
             array_merge($ctrl ?? [], ['transfer' => $transfer]));
 
-        if (0 === $transfer['attempt']) {
-            $transfer['attempt'] = 1;
-            $transfer['count'] = $transfer['total'] ?? 0;
-        }
+        self::sent($transfer);
         $this->finish($call, $transfer);
         return $call['entity'];
     }
@@ -395,11 +464,15 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
                 return;
             }
             $last = $now;
-            $progress([
-                'slot' => $transfer['slot'], 'direction' => $transfer['direction'],
-                'count' => $transfer['count'], 'total' => $transfer['total'] ?? null,
-                'attempt' => $transfer['attempt'], 'restarted' => 1 < $transfer['attempt'],
-            ]);
+            // A report to the caller never changes the transfer it reports on.
+            try {
+                $progress([
+                    'slot' => $transfer['slot'], 'direction' => $transfer['direction'],
+                    'count' => $transfer['count'], 'total' => $transfer['total'] ?? null,
+                    'attempt' => $transfer['attempt'], 'restarted' => 1 < $transfer['attempt'],
+                ]);
+            } catch (\Throwable $_e) {
+            }
         };
         $this->mine[$transfer] = true;
         return $transfer;
@@ -418,6 +491,9 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
             $transfer['range'] = $range;
         }
         $transfer['acceptWhole'] = true === ($opts['acceptWhole'] ?? null);
+        if ('defer' === $mode) {
+            $transfer['streamed'] = true;
+        }
         $transfer['receive'] = fn ($ctx, $response) => $this->receive($ctx, $response, $transfer, $sink, $mode);
 
         $call['entity']->{$call['op']}($call['select'], array_merge($ctrl ?? [], ['transfer' => $transfer]));
@@ -430,8 +506,8 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
 
     private function finish(array $call, \ArrayObject $transfer): void
     {
-        ($transfer['tick'])(true);
         $this->record($call, $transfer);
+        ($transfer['tick'])(true);
     }
 
     private function record(array $call, \ArrayObject $transfer): void
@@ -457,7 +533,7 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
 
         $chunks = $this->verified($ctx, $response, $transfer, $expect);
         if ('defer' === $mode || null === $sink) {
-            $transfer['chunks'] = $chunks;
+            $transfer['chunks'] = self::reported($ctx, $chunks);
             $transfer['cancel'] = fn () => self::cancelBody($response);
             return;
         }
@@ -493,22 +569,16 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
         $status = (int)($response?->status ?? 0);
         $info = ['status' => $status];
         $transfer['status'] = $status;
+        $transfer['info'] = $info;
 
-        $encoding = self::essence($value('content-encoding'));
-        $encoded = '' !== $encoding && 'identity' !== $encoding;
-        if ($encoded && false !== ($this->options['identity'] ?? null)) {
-            $transfer['info'] = $info;
-            throw $ctx->make_error('binary_type_unexpected', 'The server answered a file compressed ' .
-                "(content-encoding {$encoding}), which a file transfer never decodes.");
+        // Only a 200, or a 206 to a range, carries the file; any other
+        // answer is its status's error, before a sink exists.
+        if (200 !== $status && 206 !== $status) {
+            throw $ctx->make_error('request_status', "request: {$status}: " . ($response?->status_text ?? ''));
         }
 
-        $type = self::essence($value('content-type'));
-        if (!self::declaredType($ctx->point, $type)) {
-            $transfer['info'] = $info;
-            throw $ctx->make_error('binary_type_unexpected', 'The server answered ' .
-                ('' === $type ? 'no media type' : $type) . ' where the operation declares ' .
-                self::essence(\Voxgig\Struct\Struct::getpath($ctx->point, 'response.media')) . '.');
-        }
+        $type = ProjectNameTransfer::answeredFile($ctx, $headers, false !== ($this->options['identity'] ?? null));
+        $encoded = '' !== ProjectNameTransfer::contentCoding($headers);
         $info['type'] = $type;
 
         $etag = $value('etag');
@@ -519,73 +589,70 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
         if (null !== $name) {
             $info['name'] = $name;
         }
+        $transfer['info'] = $info;
 
-        $lengthText = trim($value('content-length'));
-        $declared = 1 === preg_match('/^\d+$/D', $lengthText) && !$encoded ? (int)$lengthText : null;
+        $declared = $encoded ? null : ProjectNameTransfer::headerInteger($headers, 'content-length');
+        if (ProjectNameTransfer::UNFIT === $declared) {
+            throw $ctx->make_error('binary_too_large', 'response: body declares a length that does not fit ' .
+                'a safe integer');
+        }
         $length = $declared;
         $range = $transfer['range'] ?? null;
 
         if (206 === $status) {
-            $m = null;
-            $matched = 1 === preg_match('/^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/iD', trim($value('content-range')), $m);
-            $first = $matched ? (int)$m[1] : null;
-            $lastbyte = $matched ? (int)$m[2] : null;
-            $total = !$matched || '*' === $m[3] ? null : (int)$m[3];
-            if (!$matched || null === $range) {
-                $asked = false;
-            } elseif (isset($range['last'])) {
-                $asked = null === $total ? $lastbyte - $first + 1 <= $range['last'] :
-                    $lastbyte === $total - 1 && $lastbyte - $first + 1 === min($range['last'], $total);
-            } else {
-                $asked = $first === $range['start'] && $first <= $lastbyte &&
-                    ($lastbyte === $range['start'] + $range['length'] - 1 ||
-                        (null !== $total && $lastbyte === $total - 1 &&
-                            $lastbyte < $range['start'] + $range['length'] - 1));
-            }
-            if (!$asked) {
-                $transfer['info'] = $info;
+            $answered = ProjectNameTransfer::contentRange($value('content-range'));
+            if (!ProjectNameTransfer::rangeAnswered($range, $answered)) {
                 throw $ctx->make_error('binary_truncated', null === $range ?
                     'The server answered part of a file where the whole was asked for.' :
                     'The server answered a range other than the one asked for (' .
                     str_replace('bytes=', '', self::rangeHeader($range)) . ').');
             }
-            $length = $lastbyte - $first + 1;
-            $info['range'] = ['start' => $first, 'end' => $lastbyte];
-            if (null !== $total) {
-                $info['range']['total'] = $total;
-                $info['size'] = $total;
+            $length = $answered['last'] - $answered['first'] + 1;
+            $info['range'] = ['start' => $answered['first'], 'end' => $answered['last']];
+            if (isset($answered['total'])) {
+                $info['range']['total'] = $answered['total'];
+                $info['size'] = $answered['total'];
             }
         } elseif (null !== $range && true !== $transfer['acceptWhole']) {
-            $transfer['info'] = $info;
             throw $ctx->make_error('binary_range_ignored', 'The server answered the whole file where a ' .
                 'range was asked for; pass acceptWhole: true to take it.');
         } elseif (null !== $declared) {
             $info['size'] = $declared;
         }
+        $transfer['info'] = $info;
 
         $transfer['total'] = $length;
 
         $memory = 'memory' === $mode;
-        $max = $this->maxBuffer($ctx);
+        $max = ProjectNameTransfer::numericOption($ctx->options['maxBuffer'] ?? null, self::MAX_BUFFER);
         if ($memory && null !== $length && $length > $max) {
-            $transfer['info'] = $info;
             throw $ctx->make_error('binary_too_large', "response: body of {$length} bytes exceeds " .
                 "maxBuffer ({$max} bytes)");
         }
 
         $offered = 206 === $status ? null : $value('repr-digest');
-        $digest = self::offeredDigest($value('content-digest'));
-        if (null === $digest && null !== $offered) {
-            $digest = self::offeredDigest($offered);
+        $named = self::offeredDigest($value('content-digest'));
+        if (null === $named && null !== $offered) {
+            $named = self::offeredDigest($offered);
+        }
+        // Both digest fields cover the coded bytes (RFC 9530), and a coded
+        // answer reaches the SDK decoded: neither can be compared.
+        $digest = $encoded ? null : $named;
+        if (true === ($digest['invalid'] ?? null)) {
+            throw $ctx->make_error('binary_digest_mismatch', "The server's {$digest['algorithm']} digest is " .
+                'not a base64 value.');
         }
         if (null === $digest && true === ($this->options['requireDigest'] ?? null)) {
-            $transfer['info'] = $info;
-            throw $ctx->make_error('binary_digest_required', 'The server offered no SHA-256 or SHA-512 ' .
-                'digest, and this SDK requires one (option requireDigest).');
+            throw $ctx->make_error('binary_digest_required', $encoded ? 'The server answered a coded file, ' .
+                'whose digest cannot be verified, and this SDK requires one (option requireDigest).' :
+                'The server offered no SHA-256 or SHA-512 digest, and this SDK requires one ' .
+                '(option requireDigest).');
+        }
+        if ($encoded && null !== $named && true !== ($named['invalid'] ?? null)) {
+            $info['digest'] = ['algorithm' => $named['algorithm'], 'verified' => false, 'reason' => 'coded'];
         }
         if (null !== $digest) {
             if (!isset($this->plugins['digest']) && true === ($this->options['requireDigest'] ?? null)) {
-                $transfer['info'] = $info;
                 throw $ctx->make_error('binary_feature_inactive', 'A digest cannot be verified without the ' .
                     "binary feature's digest plugin, which this SDK does not have active.");
             }
@@ -595,16 +662,11 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
 
         return [
             'length' => $length,
-            'cap' => $memory ? $max : (null === $length ? (int)($this->options['maxBytes'] ?? 1073741824) : null),
+            'cap' => $memory ? $max : (null === $length ?
+                ProjectNameTransfer::numericOption($this->options['maxBytes'] ?? null, self::MAX_BYTES) : null),
             'capName' => $memory ? 'maxBuffer' : 'maxBytes',
             'digest' => isset($this->plugins['digest']) ? $digest : null,
         ];
-    }
-
-    private function maxBuffer(ProjectNameContext $ctx): int
-    {
-        $val = $ctx->options['maxBuffer'] ?? null;
-        return is_numeric($val) && 0 <= (float)$val ? (int)floor((float)$val) : self::DEFAULT_MAX_BUFFER;
     }
 
     // The body's chunks, counted and hashed as they pass; the last one fails
@@ -617,28 +679,56 @@ class ProjectNameBinaryFeature extends ProjectNameBaseFeature
         $transfer['attempt'] = $transfer['attempt'] + 1;
         $transfer['count'] = 0;
 
-        foreach (self::bodyChunks($response) as $chunk) {
-            $transfer['count'] = $transfer['count'] + strlen($chunk);
-            if (null !== $expect['length'] && $expect['length'] < $transfer['count']) {
-                throw $ctx->make_error('binary_truncated', "The server sent more than the {$expect['length']} " .
-                    'bytes it declared.');
+        $body = self::bodyChunks($response);
+        $ended = false;
+        $first = true;
+        try {
+            while (true) {
+                try {
+                    if ($first) {
+                        $first = false;
+                    } else {
+                        $body->next();
+                    }
+                    $more = $body->valid();
+                } catch (\Throwable $err) {
+                    $ended = true;
+                    ProjectNameBinaryUtility::cancelled($ctx);
+                    throw ProjectNameTransfer::bodyFailure($ctx, $err, $transfer['count'], $expect['length']);
+                }
+                if (!$more) {
+                    $ended = true;
+                    break;
+                }
+                $chunk = (string)$body->current();
+                $transfer['count'] = $transfer['count'] + strlen($chunk);
+                $over = ProjectNameTransfer::lengthFailure($ctx, $transfer['count'], $expect['length'], false);
+                if (null !== $over) {
+                    throw $over;
+                }
+                if (null !== $expect['cap'] && $expect['cap'] < $transfer['count']) {
+                    throw $ctx->make_error('binary_too_large', "response: body is longer than {$expect['capName']} " .
+                        "({$expect['cap']} bytes)");
+                }
+                if (null !== $hasher) {
+                    ($hasher['update'])($chunk);
+                }
+                ($transfer['tick'])(false);
+                yield $chunk;
+                // Checked before the next chunk is asked of the transport.
+                ProjectNameBinaryUtility::cancelled($ctx);
             }
-            if (null !== $expect['cap'] && $expect['cap'] < $transfer['count']) {
-                throw $ctx->make_error('binary_too_large', "response: body is longer than {$expect['capName']} " .
-                    "({$expect['cap']} bytes)");
+        } finally {
+            // Left before its end, by a refusal or a reader that stopped: the
+            // response is let go.
+            if (!$ended) {
+                self::cancelBody($response);
             }
-            if (null !== $hasher) {
-                ($hasher['update'])($chunk);
-            }
-            ($transfer['tick'])(false);
-            yield $chunk;
-            // Checked before the next chunk is asked of the transport.
-            ProjectNameBinaryUtility::cancelled($ctx);
         }
 
-        if (null !== $expect['length'] && $transfer['count'] !== $expect['length']) {
-            throw $ctx->make_error('binary_truncated', "The server sent {$transfer['count']} of the " .
-                "{$expect['length']} bytes it declared.");
+        $short = ProjectNameTransfer::lengthFailure($ctx, $transfer['count'], $expect['length'], true);
+        if (null !== $short) {
+            throw $short;
         }
 
         if (null !== $hasher) {

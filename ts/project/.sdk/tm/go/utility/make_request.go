@@ -38,8 +38,15 @@ func makeRequestUtil(ctx *core.Context) (*core.Response, error) {
 		return response, nil
 	}
 
+	// The transfer record later holds a read's bytes: the record never has it.
 	if ctx.Ctrl.Explain != nil {
-		ctx.Ctrl.Explain["fetchdef"] = fetchdef
+		shown := map[string]any{}
+		for k, v := range fetchdef {
+			if "transfer" != k && "reopen" != k {
+				shown[k] = v
+			}
+		}
+		ctx.Ctrl.Explain["fetchdef"] = shown
 	}
 
 	spec.Step = "prerequest"
@@ -74,6 +81,11 @@ func makeRequestUtil(ctx *core.Context) (*core.Response, error) {
 	if plan, ok := spec.Body.(*core.BodyPlan); ok && nil != plan.Failure && nil != response.Err &&
 		!aborted(ctx) {
 		response.Err = plan.Failure
+	}
+
+	// A source the request did not take to its end is let go.
+	if plan, ok := spec.Body.(*core.BodyPlan); ok {
+		plan.Release()
 	}
 
 	spec.Step = "postrequest"

@@ -11,6 +11,7 @@ require 'json'
 require_relative 'base_feature'
 require_relative '../utility/binary_utility'
 require_relative '../utility/media'
+require_relative '../utility/transfer_utility'
 
 class ProjectNameBinaryFeature < ProjectNameBaseFeature
   PROGRESS_INTERVAL = 0.1
@@ -19,7 +20,13 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
   # the record itself weakly too, and lose it at a collection.
   INFO = :@_binary_info
   DIGESTS = ["sha-512", "sha-256"].freeze
-  DEFAULT_MAX_BUFFER = 16777216
+  DIGEST_VALUE = %r{\A:(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{4}):\z}
+  MAX_BUFFER = 16777216
+  MAX_BYTES = 1073741824
+  # Controls (C0, C1), line and paragraph separators, format characters (the
+  # bidirectional and zero-width ones among them), and the characters a file
+  # system reserves.
+  UNSAFE_NAME = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\p{Cf}:*?"<>|]/
 
   def initialize
     super
@@ -54,55 +61,86 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
   end
 
   # The name a server gives a file, made safe to join to a directory: its
-  # base name, without control or reserved characters, never `.` or `..`.
+  # base name, without control or reserved characters, never a dotfile, `.`
+  # or `..`.
   def self.safe_name(name)
-    return nil unless name.is_a?(String) && name.valid_encoding?
+    return nil unless name.is_a?(String)
+    name = name.dup.force_encoding(Encoding::UTF_8)
+    return nil unless name.valid_encoding?
     base = name.split(/[\\\/]/, -1).last.to_s
-    base = base.gsub(/[\u0000-\u001f\u007f:*?"<>|]/, "").sub(/[. ]+\z/, "")
-    return nil if base.delete(".").strip.empty?
+    base = base.gsub(UNSAFE_NAME, "").sub(/\A\.+/, "").sub(/[. ]+\z/, "")
+    return nil if base.gsub(/[[:space:].]/, "").empty?
     base = "_" + base if base.match?(/\A(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|\z)/i)
-    base = base[0...-1] while base.bytesize > 255
-    base
+    ProjectNameUtilities.cut_utf8(base, 255)
   end
 
-  # RFC 6266: an extended `filename*` wins over a plain `filename`.
-  def self.disposition_name(header)
-    ext = header.to_s.match(/filename\*\s*=\s*[^']*'[^']*'([^;]*)/i)
-    unless ext.nil?
-      text = ext[1].strip.gsub(/%([0-9A-Fa-f]{2})/) { Regexp.last_match(1).hex.chr }
-      named = safe_name(text.force_encoding(Encoding::UTF_8))
-      return named unless named.nil?
+  # The parameters after a Content-Disposition type, by lowercased name: each
+  # value a token or a quoted string, so a quoted value never holds a
+  # parameter. The first of a repeated name counts.
+  def self.disposition_params(header)
+    params = {}
+    at = header.index(";")
+    until at.nil?
+      eq = header.index("=", at + 1)
+      semi = header.index(";", at + 1)
+      break if eq.nil?
+      if !semi.nil? && semi < eq
+        at = semi
+        next
+      end
+      name = header[(at + 1)...eq].strip.downcase
+      i = eq + 1
+      i += 1 while header[i] == " " || header[i] == "\t"
+      value = +""
+      if header[i] == '"'
+        i += 1
+        while i < header.length && header[i] != '"'
+          i += 1 if header[i] == "\\" && i + 1 < header.length
+          value << header[i]
+          i += 1
+        end
+        at = header.index(";", i)
+      else
+        at = header.index(";", i)
+        value = header[i...(at.nil? ? header.length : at)].to_s.strip
+      end
+      params[name] = value unless params.key?(name)
     end
-    plain = header.to_s.match(/filename\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;]*))/i)
-    return nil if plain.nil?
-    safe_name(plain[1].nil? ? plain[2].strip : plain[1].gsub(/\\(.)/, '\1'))
+    params
   end
 
-  # Digest fields: the strongest SHA-2 digest offered, if any.
+  # RFC 6266: an extended `filename*` wins over a plain `filename`. An
+  # extended value that does not decode to UTF-8 is no name.
+  def self.disposition_name(header)
+    text = header.to_s
+    text = text.dup.force_encoding(Encoding::UTF_8)
+    return nil unless text.valid_encoding?
+    params = disposition_params(text)
+    ext = params["filename*"].to_s.match(/\Autf-8'[^']*'(.*)\z/im)
+    unless ext.nil?
+      encoded = ext[1]
+      unless encoded.match?(/%(?![0-9A-Fa-f]{2})/)
+        decoded = encoded.gsub(/%([0-9A-Fa-f]{2})/) { Regexp.last_match(1).hex.chr }.force_encoding(Encoding::UTF_8)
+        return safe_name(decoded) if decoded.valid_encoding?
+      end
+    end
+    safe_name(params["filename"])
+  end
+
+  # Digest fields: the strongest SHA-2 digest offered, if any. An offered
+  # SHA-2 value that is not `:<base64>:` fails closed: it is answered as
+  # invalid, never as no digest. The last of a repeated key counts.
   def self.offered_digest(header)
     found = {}
     header.to_s.split(",").each do |item|
-      m = item.match(/\A\s*([a-z0-9-]+)\s*=\s*:([A-Za-z0-9+\/=]*):\s*\z/i)
+      m = item.match(/\A\s*([a-z0-9-]+)\s*=\s*(.*?)\s*\z/i)
       found[m[1].downcase] = m[2] unless m.nil?
     end
-    algorithm = DIGESTS.find { |alg| found.key?(alg) }
-    algorithm.nil? ? nil : { "algorithm" => algorithm, "value" => found[algorithm] }
-  end
-
-  def self.essence(type)
-    type.to_s.split(";").first.to_s.strip.downcase
-  end
-
-  # A declared type, or a `type/*` or `*/*` pattern, that the answered one is.
-  def self.declared_type?(point, answered)
-    res = ProjectNameStruct.getprop(point, "response")
-    alts = ProjectNameStruct.getprop(res, "alternatives")
-    declared = ([ProjectNameStruct.getprop(res, "media")] +
-      (alts.is_a?(Array) ? alts.map { |a| ProjectNameStruct.getprop(a, "media") } : []))
-      .map { |m| essence(m) }.reject(&:empty?)
-    !answered.empty? && declared.any? { |media|
-      media == answered || media == "*/*" || (media.end_with?("/*") && answered.start_with?(media[0...-1]))
-    }
+    offered = DIGESTS.select { |alg| found.key?(alg) }
+    bad = offered.find { |alg| !found[alg].match?(DIGEST_VALUE) }
+    return { "algorithm" => bad, "value" => "", "invalid" => true } unless bad.nil?
+    algorithm = offered.first
+    algorithm.nil? ? nil : { "algorithm" => algorithm, "value" => found[algorithm][1...-1] }
   end
 
   def self.range_header(range)
@@ -111,10 +149,12 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
   end
 
   def self.valid_range?(range)
-    whole = ->(n, min) { n.is_a?(Integer) && min <= n }
+    safe = ProjectNameUtilities::MAX_SAFE
+    whole = ->(n, min) { n.is_a?(Integer) && min <= n && n <= safe }
     return false unless range.is_a?(Hash)
     (whole.call(range["last"], 1) && range["start"].nil? && range["length"].nil?) ||
-      (whole.call(range["start"], 0) && whole.call(range["length"], 1) && range["last"].nil?)
+      (whole.call(range["start"], 0) && whole.call(range["length"], 1) && range["last"].nil? &&
+        range["start"] <= safe - range["length"] + 1)
   end
 
   # Every chunk of a response body, as bytes: from its reader where it has one.
@@ -141,6 +181,27 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
     reader.close if !reader.is_a?(String) && reader.respond_to?(:close)
   rescue StandardError
     nil
+  end
+
+  # A stream() completes its operation before it is read, so a failure while
+  # it is read takes the operation's prefix here, as any other call's does.
+  def self.reported(ctx, chunks)
+    name = ctx.op.respond_to?(:name) ? ctx.op.name.to_s : ""
+    prefix = "ProjectNameSDK: #{name.empty? || name == '_' ? 'unknown operation' : name}: "
+    Enumerator.new do |out|
+      chunks.each { |chunk| out << chunk }
+    rescue ProjectNameError => e
+      e.msg = prefix + e.msg.to_s unless e.msg.to_s.start_with?(prefix)
+      raise e
+    end
+  end
+
+  # An upload whose body went from memory counts its bytes as sent once the
+  # answer arrives, before anything records the count.
+  def self.sent(transfer)
+    return unless transfer["attempt"] == 0
+    transfer["attempt"] = 1
+    transfer["count"] = transfer["total"] || 0
   end
 
   # A plain operation that moves bytes is held to the switches too; a
@@ -176,6 +237,7 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
   def PreDone(ctx)
     transfer = ctx.transfer
     return if transfer.nil? || !@mine.key?(transfer) || transfer["direction"] != "write"
+    self.class.sent(transfer)
     result = ctx.result
     info = { "status" => result&.status, "size" => transfer["count"] }
     etag = ProjectNameUtilities.header_value(result&.headers, "etag")
@@ -223,13 +285,22 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
     allowed(call)
     into = plugin["directory"].call(root(call), dir)
     read(call, opts, ctrl, "sink", lambda { |ctx, transfer|
-      name = transfer["info"]["name"] || self.class.safe_name(opt(opts, "name"))
+      given = transfer["info"]["name"]
+      name = given || self.class.safe_name(opt(opts, "name"))
       if name.nil?
         raise ctx.make_error("binary_path_refused", "The server gave no usable file name, and " \
           "save_into() was given none in its name option.")
       end
-      file = plugin["target"].call(ctx, plugin["inside"].call(ctx, into, name), opts)
-      plugin["sink"].call(ctx, file, opts)
+      # overwrite is the caller's say over the caller's own name only.
+      own = given.nil? ? opts : (opts.is_a?(Hash) ? opts : {}).reject { |k, _| k.to_s == "overwrite" }
+      file = begin
+        plugin["target"].call(ctx, plugin["inside"].call(ctx, into, name), own)
+      rescue ProjectNameError => e
+        raise e unless !given.nil? && e.code == "binary_exists"
+        raise ctx.make_error("binary_exists", "The server named the file \"#{name}\", and a file of " \
+          "that name exists: a name the server gives never replaces a file.")
+      end
+      plugin["sink"].call(ctx, file, own)
     })
     call["entity"]
   end
@@ -249,10 +320,7 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
     call["entity"].public_send(call["op"], call["select"].merge(ProjectNameUtilities::RAW_BODY => source),
       (ctrl || {}).merge("transfer" => transfer))
 
-    if transfer["attempt"] == 0
-      transfer["attempt"] = 1
-      transfer["count"] = transfer["total"] || 0
-    end
+    self.class.sent(transfer)
     finish(call, transfer)
     call["entity"]
   end
@@ -318,10 +386,15 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
       now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       next unless progress.respond_to?(:call) && (final == true || last.nil? || PROGRESS_INTERVAL <= now - last)
       last = now
-      progress.call({
-        "slot" => transfer["slot"], "direction" => transfer["direction"], "count" => transfer["count"],
-        "total" => transfer["total"], "attempt" => transfer["attempt"], "restarted" => transfer["attempt"] > 1,
-      })
+      # A report to the caller never changes the transfer it reports on.
+      begin
+        progress.call({
+          "slot" => transfer["slot"], "direction" => transfer["direction"], "count" => transfer["count"],
+          "total" => transfer["total"], "attempt" => transfer["attempt"], "restarted" => transfer["attempt"] > 1,
+        })
+      rescue StandardError
+        nil
+      end
     end
     @mine[transfer] = true
     transfer
@@ -340,6 +413,7 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
     transfer = make_transfer(call, opts, ctrl)
     transfer["range"] = range unless range.nil?
     transfer["acceptWhole"] = opt(opts, "acceptWhole") == true
+    transfer["streamed"] = true if mode == "defer"
     transfer["receive"] = ->(ctx, response) { receive(ctx, response, transfer, sink, mode) }
 
     call["entity"].public_send(call["op"], call["select"], (ctrl || {}).merge("transfer" => transfer))
@@ -349,8 +423,8 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
   end
 
   def finish(call, transfer)
-    transfer["tick"].call(true)
     record(call, transfer)
+    transfer["tick"].call(true)
   end
 
   def record(call, transfer)
@@ -371,7 +445,7 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
 
     chunks = verified(ctx, response, transfer, expect)
     if mode == "defer" || sink.nil?
-      transfer["chunks"] = chunks
+      transfer["chunks"] = self.class.reported(ctx, chunks)
       transfer["cancel"] = -> { self.class.cancel_body(response) }
       return
     end
@@ -382,17 +456,22 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
       self.class.cancel_body(response)
       raise
     end
+    # Whatever ends the copy before its commit, an exception or a non-local
+    # exit, removes what the sink wrote.
+    done = false
     begin
       chunks.each { |chunk| out["write"].call(chunk) }
       out["commit"].call
-    rescue StandardError
-      begin
-        out["abort"].call
-      rescue StandardError
-        nil
+      done = true
+    ensure
+      unless done
+        begin
+          out["abort"].call
+        rescue StandardError
+          nil
+        end
+        self.class.cancel_body(response)
       end
-      self.class.cancel_body(response)
-      raise
     end
   end
 
@@ -406,19 +485,14 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
     transfer["info"] = info
     value = ->(name) { ProjectNameUtilities.header_value(headers, name) }
 
-    encoding = self.class.essence(value.call("content-encoding"))
-    encoded = !encoding.empty? && encoding != "identity"
-    if encoded && @options["identity"] != false
-      raise ctx.make_error("binary_type_unexpected", "The server answered a file compressed " \
-        "(content-encoding #{encoding}), which a file transfer never decodes.")
+    # Only a 200, or a 206 to a range, carries the file; any other answer is
+    # its status's error, before a sink exists.
+    if status != 200 && status != 206
+      raise ctx.make_error("request_status", "request: #{status}: #{response.status_text}")
     end
 
-    type = self.class.essence(value.call("content-type"))
-    unless self.class.declared_type?(ctx.point, type)
-      raise ctx.make_error("binary_type_unexpected", "The server answered " +
-        (type.empty? ? "no media type" : type) + " where the operation declares " +
-        self.class.essence(ProjectNameStruct.getpath(ctx.point, "response.media")) + ".")
-    end
+    type = ProjectNameUtilities.answered_file(ctx, headers, @options["identity"] != false)
+    encoded = !ProjectNameUtilities.content_coding(headers).empty?
     info["type"] = type
 
     etag = value.call("etag")
@@ -426,32 +500,25 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
     name = self.class.disposition_name(value.call("content-disposition"))
     info["name"] = name unless name.nil?
 
-    length_text = value.call("content-length").strip
-    declared = length_text.match?(/\A\d+\z/) && !encoded ? length_text.to_i : nil
+    declared = encoded ? nil : ProjectNameUtilities.header_integer(headers, "content-length")
+    if declared == ProjectNameUtilities::UNFIT
+      raise ctx.make_error("binary_too_large", "response: body declares a length that does not fit " \
+        "a safe integer")
+    end
     length = declared
     range = transfer["range"]
 
     if status == 206
-      m = value.call("content-range").strip.match(/\Abytes\s+(\d+)-(\d+)\/(\d+|\*)\z/i)
-      first = m.nil? ? nil : m[1].to_i
-      lastbyte = m.nil? ? nil : m[2].to_i
-      total = m.nil? || m[3] == "*" ? nil : m[3].to_i
-      asked = if m.nil? || range.nil?
-                false
-              elsif !range["last"].nil?
-                total.nil? ? lastbyte - first + 1 <= range["last"] :
-                  lastbyte == total - 1 && lastbyte - first + 1 == [range["last"], total].min
-              else
-                first == range["start"] && first <= lastbyte &&
-                  (lastbyte == range["start"] + range["length"] - 1 ||
-                    (!total.nil? && lastbyte == total - 1 && lastbyte < range["start"] + range["length"] - 1))
-              end
-      unless asked
+      answered = ProjectNameUtilities.content_range(value.call("content-range"))
+      unless ProjectNameUtilities.range_answered?(range, answered)
         raise ctx.make_error("binary_truncated", range.nil? ?
           "The server answered part of a file where the whole was asked for." :
           "The server answered a range other than the one asked for " \
           "(#{self.class.range_header(range).sub('bytes=', '')}).")
       end
+      first = answered["first"]
+      lastbyte = answered["last"]
+      total = answered["total"]
       length = lastbyte - first + 1
       info["range"] = { "start" => first, "end" => lastbyte }
       info["range"]["total"] = total unless total.nil?
@@ -466,18 +533,30 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
     transfer["total"] = length
 
     memory = mode == "memory"
-    max = max_buffer(ctx)
+    max = ProjectNameUtilities.numeric_option(ctx.options.is_a?(Hash) ? ctx.options["maxBuffer"] : nil, MAX_BUFFER)
     if memory && !length.nil? && length > max
       raise ctx.make_error("binary_too_large", "response: body of #{length} bytes exceeds " \
         "maxBuffer (#{max} bytes)")
     end
 
     offered = status == 206 ? nil : value.call("repr-digest")
-    digest = self.class.offered_digest(value.call("content-digest"))
-    digest = self.class.offered_digest(offered) if digest.nil? && !offered.nil?
+    named = self.class.offered_digest(value.call("content-digest"))
+    named = self.class.offered_digest(offered) if named.nil? && !offered.nil?
+    # Both digest fields cover the coded bytes (RFC 9530), and a coded answer
+    # reaches the SDK decoded: neither can be compared.
+    digest = encoded ? nil : named
+    if !digest.nil? && digest["invalid"] == true
+      raise ctx.make_error("binary_digest_mismatch", "The server's #{digest['algorithm']} digest is " \
+        "not a base64 value.")
+    end
     if digest.nil? && @options["requireDigest"] == true
-      raise ctx.make_error("binary_digest_required", "The server offered no SHA-256 or SHA-512 " \
-        "digest, and this SDK requires one (option requireDigest).")
+      raise ctx.make_error("binary_digest_required", encoded ? "The server answered a coded file, " \
+        "whose digest cannot be verified, and this SDK requires one (option requireDigest)." :
+        "The server offered no SHA-256 or SHA-512 digest, and this SDK requires one " \
+        "(option requireDigest).")
+    end
+    if encoded && !named.nil? && named["invalid"] != true
+      info["digest"] = { "algorithm" => named["algorithm"], "verified" => false, "reason" => "coded" }
     end
     unless digest.nil?
       if @plugins["digest"].nil? && @options["requireDigest"] == true
@@ -489,15 +568,10 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
 
     {
       "length" => length,
-      "cap" => memory ? max : length.nil? ? (@options["maxBytes"] || 1073741824).to_i : nil,
+      "cap" => memory ? max : length.nil? ? ProjectNameUtilities.numeric_option(@options["maxBytes"], MAX_BYTES) : nil,
       "capName" => memory ? "maxBuffer" : "maxBytes",
       "digest" => @plugins["digest"].nil? ? nil : digest,
     }
-  end
-
-  def max_buffer(ctx)
-    n = Float(ctx.options.is_a?(Hash) ? ctx.options["maxBuffer"].to_s : "", exception: false)
-    n.nil? || n.negative? ? DEFAULT_MAX_BUFFER : n.floor
   end
 
   # The body's chunks, counted and hashed as they pass; the last one fails
@@ -508,12 +582,22 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
     transfer["attempt"] += 1
     transfer["count"] = 0
     Enumerator.new do |out|
-      self.class.body_chunks(response).each do |chunk|
-        transfer["count"] += chunk.bytesize
-        if !expect["length"].nil? && expect["length"] < transfer["count"]
-          raise ctx.make_error("binary_truncated", "The server sent more than the " \
-            "#{expect['length']} bytes it declared.")
+      body = self.class.body_chunks(response)
+      ended = false
+      loop do
+        chunk = begin
+          body.next
+        rescue StopIteration
+          ended = true
+          break
+        rescue StandardError => e
+          ended = true
+          ProjectNameUtilities.binary_cancelled!(ctx)
+          raise ProjectNameUtilities.body_failure(ctx, e, transfer["count"], expect["length"])
         end
+        transfer["count"] += chunk.bytesize
+        more = ProjectNameUtilities.length_failure(ctx, transfer["count"], expect["length"], false)
+        raise more unless more.nil?
         if !expect["cap"].nil? && expect["cap"] < transfer["count"]
           raise ctx.make_error("binary_too_large", "response: body is longer than " \
             "#{expect['capName']} (#{expect['cap']} bytes)")
@@ -525,10 +609,8 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
         ProjectNameUtilities.binary_cancelled!(ctx)
       end
 
-      if !expect["length"].nil? && transfer["count"] != expect["length"]
-        raise ctx.make_error("binary_truncated", "The server sent #{transfer['count']} of the " \
-          "#{expect['length']} bytes it declared.")
-      end
+      short = ProjectNameUtilities.length_failure(ctx, transfer["count"], expect["length"], true)
+      raise short unless short.nil?
 
       unless hasher.nil?
         unless hasher.digest == digest["value"]
@@ -537,6 +619,10 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
         end
         transfer["info"]["digest"]["verified"] = true
       end
+    ensure
+      # Left before its end, by a refusal or a reader that stopped: the
+      # response is let go.
+      self.class.cancel_body(response) unless ended
     end
   end
 

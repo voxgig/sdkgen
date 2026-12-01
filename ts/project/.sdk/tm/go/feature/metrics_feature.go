@@ -93,7 +93,7 @@ func (f *MetricsFeature) record(ctx *core.Context, ok bool) {
 	f.bump(f.Total, ok, dur)
 	f.bump(op, ok, dur)
 
-	if moved := transferMoved(ctx); nil != moved {
+	if moved := transferMoved(ctx); nil != moved && !moved.streamed {
 		for _, bucket := range []*MetricsBucket{f.Total, op} {
 			if nil == bucket.Bytes {
 				bucket.Bytes = &MetricsBytes{}

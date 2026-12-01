@@ -7,6 +7,7 @@ const err = @import("../../core/error.zig");
 const ctxmod = @import("../../core/context.zig");
 const binary = @import("../../core/binary.zig");
 const response_mod = @import("../../core/response.zig");
+const transfer = @import("../../core/transfer.zig");
 
 const Value = h.Value;
 const Context = ctxmod.Context;
@@ -32,16 +33,16 @@ fn too_large(ctx: *Context, code: []const u8, max: usize, declared: ?usize) err.
 }
 
 // The whole body, refused past the bound: by its declared length before a
-// byte is taken, else by the count.
-pub fn read_bounded(ctx: *Context, response: *Response, max: usize, code: []const u8) err.E![]const u8 {
-    const length = std.mem.trim(u8, header(response.headers, "content-length"), " \t");
-    if (0 < length.len) {
-        for (length) |c| {
-            if (!std.ascii.isDigit(c)) break;
-        } else {
-            const declared = std.fmt.parseInt(usize, length, 10) catch std.math.maxInt(usize);
-            if (max < declared) return too_large(ctx, code, max, declared);
-        }
+// byte is taken, else by the count. A file is also held to its declared
+// length, and a read that fails is a truncated transfer.
+pub fn read_bounded(ctx: *Context, response: *Response, max: usize, code: []const u8, file: bool) err.E![]const u8 {
+    const stated: ?u64 = switch (transfer.headerInteger(response.headers, "content-length")) {
+        .unfit => return too_large(ctx, code, max, null),
+        .value => |n| n,
+        .absent => null,
+    };
+    if (stated) |n| {
+        if (max < n) return too_large(ctx, code, max, @intCast(@min(n, std.math.maxInt(usize))));
     }
     // A body handed over as a stream is read no further than the bound.
     const body: []const u8 = if (response.stream == .function) blk: {
@@ -49,13 +50,17 @@ pub fn read_bounded(ctx: *Context, response: *Response, max: usize, code: []cons
         while (out.items.len <= max) {
             const chunk = h.call_vfn(response.stream, h.vnull());
             if (chunk != .string) {
-                if (ctx.transfer()) |t| {
-                    if (t.lapse) |lapse| return ctx.fail_err(lapse);
-                }
+                const lapse: ?*err.ProjectNameError = if (ctx.transfer()) |t| t.lapse else null;
+                if (response.cancel == .function) _ = h.call_vfn(response.cancel, h.vnull());
+                if (file) return ctx.fail_err(transfer.bodyFailure(lapse, out.items.len, stated));
+                if (lapse) |l| return ctx.fail_err(l);
                 return ctx.fail("response_body_read", "response: body could not be read");
             }
             if (0 == chunk.string.len) break;
             out.appendSlice(h.A(), chunk.string) catch {};
+            if (file) {
+                if (transfer.lengthFailure(out.items.len, stated, false)) |e| return ctx.fail_err(e);
+            }
         }
         break :blk out.items;
     } else switch (response.body) {
@@ -64,6 +69,9 @@ pub fn read_bounded(ctx: *Context, response: *Response, max: usize, code: []cons
         else => |v| h.stringify(v),
     };
     if (max < body.len) return too_large(ctx, code, max, null);
+    if (file) {
+        if (transfer.lengthFailure(body.len, stated, true)) |e| return ctx.fail_err(e);
+    }
     return body;
 }
 
@@ -85,14 +93,28 @@ pub fn read_raw(ctx: *Context) err.E!void {
 
     if (h.getp(rs, "binary") == .bool and h.getp(rs, "binary").bool) {
         result.body = h.vnull();
-        if (ctx.ctrl.transfer) |transfer| {
-            if (std.mem.eql(u8, transfer.direction, "read")) {
-                transfer.bytes = try read_bounded(ctx, response, max, "binary_too_large");
+        if (ctx.ctrl.transfer) |t| {
+            if (std.mem.eql(u8, t.direction, "read")) {
+                // A file is a 200's body, uncoded and of a declared type.
+                if (200 != response.status) {
+                    if (response.cancel == .function) _ = h.call_vfn(response.cancel, h.vnull());
+                    const e = err.ProjectNameError.make("request_status", std.fmt.allocPrint(h.A(), "request: {d}: {s}", .{ response.status, response.status_text }) catch "");
+                    e.status = response.status;
+                    return ctx.fail_err(e);
+                }
+                switch (transfer.answeredFile(ctx.point, response.headers, true)) {
+                    .err => |e| {
+                        if (response.cancel == .function) _ = h.call_vfn(response.cancel, h.vnull());
+                        return ctx.fail_err(e);
+                    },
+                    .ok => {},
+                }
+                t.bytes = try read_bounded(ctx, response, max, "binary_too_large", true);
             }
         }
         return;
     }
 
-    const bytes = try read_bounded(ctx, response, max, "response_too_large");
+    const bytes = try read_bounded(ctx, response, max, "response_too_large", false);
     result.body = h.jo(&.{.{ binary.RAW_BODY, h.vstr(bytes) }});
 }

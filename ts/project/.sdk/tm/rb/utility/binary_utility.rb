@@ -155,6 +155,19 @@ class ProjectNameBodyPlan
     ProjectNameBodyReader.new(self, ctx)
   end
 
+  # A request that ended before its body was read whole lets its sources go:
+  # a caller's stream is closed, a file closed.
+  def release
+    @parts.each do |part|
+      next unless part.respond_to?(:release)
+      begin
+        part.release
+      rescue StandardError
+        nil
+      end
+    end
+  end
+
   def to_h
     desc = { "binary$" => "stream" }
     desc["size"] = size unless size.nil?
@@ -256,7 +269,12 @@ class ProjectNameBodyReader
     unless @transfer.nil?
       @transfer["count"] = (@transfer["count"] || 0) + chunk.bytesize
       tick = @transfer["tick"]
-      tick.call(false) if tick.respond_to?(:call)
+      # A report that fails is the caller's, never the body's.
+      begin
+        tick.call(false) if tick.respond_to?(:call)
+      rescue StandardError
+        nil
+      end
     end
     chunk
   end
@@ -268,6 +286,18 @@ module ProjectNameUtilities
   def self.binary_opt(opts, key)
     return nil unless opts.is_a?(Hash)
     opts.key?(key) ? opts[key] : opts[key.to_sym]
+  end
+
+  # A string cut to at most `max` bytes of UTF-8, never inside a character.
+  def self.cut_utf8(text, max)
+    out = +""
+    size = 0
+    text.each_char do |char|
+      size += char.bytesize
+      break if max < size
+      out << char
+    end
+    out
   end
 
   def self.bytes?(value)

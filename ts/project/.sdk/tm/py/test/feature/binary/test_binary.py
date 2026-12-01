@@ -15,6 +15,8 @@ import io
 import json
 import os
 import re
+import shutil
+import sys
 import tempfile
 import threading
 import weakref
@@ -133,8 +135,22 @@ def _sha(alg, body):
     return alg + "=:" + base64.b64encode(hashlib.new(alg.replace("-", ""), body).digest()).decode() + ":"
 
 
+_TMPDIRS = []
+
+
 def _tmpdir():
-    return tempfile.mkdtemp(prefix="binary-test-")
+    made = tempfile.mkdtemp(prefix="binary-test-")
+    _TMPDIRS.append(made)
+    return made
+
+
+# Every directory a case made is removed when the module ends, passed or
+# failed.
+@pytest.fixture(scope="module", autouse=True)
+def _cleanup():
+    yield
+    while _TMPDIRS:
+        shutil.rmtree(_TMPDIRS.pop(), ignore_errors=True)
 
 
 # One plain exchange with the listener: status, reason, headers and body.
@@ -618,8 +634,8 @@ def _write_cases(slot):
             def broken():
                 yield bytes(65536)
                 raise RuntimeError("the source broke mid-send")
-            err = _refused(lambda: h.put(sdk.binary.stream(broken())))
-            assert "the source broke mid-send" in str(err), str(err)
+            err = _refused(lambda: h.put(sdk.binary.stream(broken())), "binary_source_refused")
+            assert "the source broke mid-send" not in _err_text(err), str(err)
     else:
         @add("binary.stream() names the stream plugin")
         def _(net):
@@ -960,4 +976,920 @@ def test_binary_store(store, name, run):
         run()
     except BaseException:
         store["failed"] += 1
+        raise
+
+
+# What a server, the path or a caller's callback may do to a transfer, each
+# case on a scripted system.fetch unless it names a listener.
+class _Scripted:
+    def __init__(self, reply, drain=False):
+        self.reply = reply
+        self.drain = drain
+        self.calls = []
+
+    def fetch(self, fullurl, fetchdef):
+        size = 0
+        body = fetchdef.get("body")
+        if self.drain and body is not None:
+            data = b"".join(iter(lambda: body.read(65536), b"")) if callable(getattr(body, "read", None)) \
+                else body if isinstance(body, bytes) else str(body).encode("utf-8")
+            size = len(data)
+        self.calls.append({"url": fullurl, "def": fetchdef, "size": size})
+        return self.reply(fullurl, fetchdef, len(self.calls)), None
+
+
+def _answer(status, headers=None, body=None):
+    res = {"status": status, "statusText": http.client.responses.get(status, ""),
+           "headers": {k.lower(): v for k, v in (headers or {}).items()}}
+    if status not in (204, 304) and body is not None:
+        res["stream"] = io.BytesIO(body) if isinstance(body, bytes) else \
+            io.BytesIO(body.encode("utf-8")) if isinstance(body, str) else body
+    return res
+
+
+def _json_answer(status, text):
+    return {"status": status, "statusText": http.client.responses.get(status, ""),
+            "headers": {"content-type": "application/json"}, "json": lambda: json.loads(text),
+            "body": text}
+
+
+def _media(slot):
+    return (slot["point"].get("response") or {}).get("media") or "application/octet-stream"
+
+
+def _via(scripted, opts=None, sdkopts=None):
+    return _client("http://api.test", opts, dict(sdkopts or {}, system={"fetch": scripted.fetch}))
+
+
+# A body that counts what its consumer pulled, and whether it was closed.
+class _Counted:
+    def __init__(self, chunks, size):
+        self.chunks, self.size, self.pulls, self.closed = chunks, size, 0, False
+
+    def read(self, _size=-1):
+        if self.closed:
+            raise ValueError("read of a closed body")
+        self.pulls += 1
+        return b"" if self.chunks < self.pulls else bytes([self.pulls & 255]) * self.size
+
+    def close(self):
+        self.closed = True
+
+
+# A body that gives head and then fails with a platform error naming a path.
+class _Failing:
+    def __init__(self, head):
+        self.head, self.done = head, False
+
+    def read(self, _size=-1):
+        if not self.done:
+            self.done = True
+            return self.head
+        raise ConnectionResetError("read /local/x: connection reset by peer")
+
+
+class _Closing(io.BytesIO):
+    was_closed = False
+
+    def close(self):
+        self.was_closed = True
+        super().close()
+
+
+# A caller's stream that records being closed and yields forever.
+class _Endless:
+    def __init__(self):
+        self.produced, self.closed = 0, False
+
+    def read(self, _size=-1):
+        if self.closed:
+            raise ValueError("read of a closed stream")
+        self.produced += 1
+        return bytes(1024)
+
+    def close(self):
+        self.closed = True
+
+
+def _err_text(err):
+    return str(err) + repr(err) + json.dumps({"result": getattr(err, "result", None),
+                                              "spec": getattr(err, "spec", None)}, default=str)
+
+
+def _partials(directory):
+    return [n for n in os.listdir(directory) if n.endswith(".part")]
+
+
+def _mkfifo(path):
+    try:
+        os.mkfifo(path)
+        return True
+    except (AttributeError, OSError):
+        return False
+
+
+def _settle(until):
+    for _ in range(200):
+        if until():
+            return
+        threading.Event().wait(0.005)
+
+
+def _hardening_cases(stall_base):
+    out = []
+    file = b"FILE-" + b"x" * 995
+
+    def add(name):
+        def wrap(fn):
+            out.append((name, fn))
+            return fn
+        return wrap
+
+    def scripted(reply, drain=False):
+        return _Scripted(lambda u, d, n: reply(u, d, n), drain)
+
+    if FOUND["read"]:
+        read = FOUND["read"][0]
+        media = _media(read)
+
+        def typed(extra=None):
+            return dict({"content-type": media}, **(extra or {}))
+
+        @add("H1: a 204, a 300 and a redirect past the hop limit are their status errors")
+        def _():
+            for status in (204, 300):
+                s = scripted(lambda u, d, n: _answer(status, typed(), "CHOICES"))
+                err = _refused(lambda: _handle(_via(s), read)[1].bytes(), "request_status")
+                assert status == err.status, (status, err.status)
+            loop = scripted(lambda u, d, n: _answer(302, typed({"location": u}), "NOT-THE-FILE"))
+            err = _refused(lambda: _handle(_via(loop), read)[1].bytes(), "request_status")
+            assert 302 == err.status and 6 == len(loop.calls), (err.status, len(loop.calls))
+
+        @add("H2: a Content-Range other than the range asked, or unparsable, is refused")
+        def _():
+            for rng, header in (({"last": 10}, "bytes 0-9/*"), ({"start": 0, "length": 10}, "bytes 0-9/5"),
+                                ({"start": 5, "length": 3}, "bytes 7-5/*"),
+                                ({"start": 0, "length": 10}, "bytes 0-9/99999999999999999999"),
+                                ({"start": 0, "length": 10}, "bytes +0-9/10"),
+                                ({"start": 0, "length": 10}, "bytes 0x0-9/10")):
+                s = scripted(lambda u, d, n: _answer(206, typed({"content-range": header,
+                                                                 "content-length": "10"}), file[:10]))
+                _refused(lambda: _handle(_via(s), read)[1].bytes({"range": rng}), "binary_truncated")
+            s = scripted(lambda u, d, n: _answer(206, typed({"content-range": "bytes 0-9/1000",
+                                                             "content-length": "10"}), file[:10]))
+            assert file[:10] == _handle(_via(s), read)[1].bytes({"range": {"start": 0, "length": 10}})
+
+        @add("H3: a Content-Length not all digits is undeclared; one that does not fit is too large")
+        def _():
+            s = scripted(lambda u, d, n: _answer(200, typed({"content-length": "0x10"}), file))
+            assert len(file) == len(_handle(_via(s), read)[1].bytes())
+            for length in ("99999999999999999999", "9007199254740993"):
+                s = scripted(lambda u, d, n: _answer(200, typed({"content-length": length}), file))
+                err = _refused(lambda: _handle(_via(s), read)[1].bytes(), "binary_too_large")
+                assert "does not fit a safe integer" in str(err), str(err)
+
+        @add("H4: a body that ends before its declared length is binary_truncated, its cause unseen")
+        def _():
+            s = scripted(lambda u, d, n: _answer(200, typed({"content-length": "10"}), _Failing(bytes(5))))
+            err = _refused(lambda: _handle(_via(s), read)[1].bytes(), "binary_truncated")
+            assert "/local/x" not in _err_text(err), _err_text(err)
+
+        @add("H5: a numeric option out of range takes its default; a range past 2^53 is invalid")
+        def _():
+            if has("stream"):
+                for bad in (-1, float("nan"), float("inf"), 1.5):
+                    s = scripted(lambda u, d, n: _answer(200, typed(), file))
+                    assert file == b"".join(_handle(_via(s, {"maxBytes": bad}), read)[1].stream()), bad
+            for bad in (-1, 1.5, float("nan")):
+                s = scripted(lambda u, d, n: _answer(200, typed(), file))
+                assert file == _handle(_via(s, {"idle": bad, "connect": bad}), read)[1].bytes(), bad
+            s = scripted(lambda u, d, n: _answer(200, typed(), file))
+            _refused(lambda: _handle(_via(s), read)[1].bytes(
+                {"range": {"start": 2 ** 53 - 1, "length": 2}}), "binary_range_invalid")
+            assert 0 == len(s.calls)
+
+        @add("H6: a digest that does not parse fails closed; of two, the last counts")
+        def _():
+            s = scripted(lambda u, d, n: _answer(200, typed({"repr-digest": "sha-256=:not base64!:"}), file))
+            err = _refused(lambda: _handle(_via(s), read)[1].bytes(), "binary_digest_mismatch")
+            assert "sha-256 digest is not a base64 value" in str(err), str(err)
+            s = scripted(lambda u, d, n: _answer(200, typed({"repr-digest": _sha("sha-256", b"x") + ", " +
+                                                             _sha("sha-256", file)}), file))
+            _ent, h = _handle(_via(s), read)
+            assert file == h.bytes()
+            assert has("digest") == h.info()["digest"]["verified"]
+
+        @add("H7: an error answer to a file point is read to 64 KiB, the rest cancelled")
+        def _():
+            body = _Counted(1024, 1024)
+            s = scripted(lambda u, d, n: _answer(500, {"content-type": "application/json"}, body))
+            err = _refused(lambda: _handle(_via(s), read)[1].bytes())
+            assert 500 == err.status, err.status
+            assert body.pulls <= 64 + 3 and body.closed, (body.pulls, body.closed)
+
+        @add("H13: the explain record never holds the transfer record")
+        def _():
+            canary = b"H13-CANARY-" + b"z" * 40
+            s = scripted(lambda u, d, n: _answer(200, typed(), canary))
+            explain = {}
+            _handle(_via(s), read)[1].bytes(None, {"explain": explain})
+            assert explain.get("fetchdef") is not None, explain
+            assert "transfer" not in explain["fetchdef"] and "reopen" not in explain["fetchdef"]
+            assert canary.decode() not in json.dumps(explain, default=str)
+
+        @add("H16: a refused or abandoned download releases its body")
+        def _():
+            wrong = _Counted(10, 100)
+            s = scripted(lambda u, d, n: _answer(200, {"content-type": "text/html"}, wrong))
+            _refused(lambda: _handle(_via(s), read)[1].bytes(), "binary_type_unexpected")
+            assert wrong.closed, "the refused body was not closed"
+            if has("stream"):
+                left = _Counted(10, 100)
+                s = scripted(lambda u, d, n: _answer(200, typed(), left))
+                reader = _handle(_via(s), read)[1].stream()
+                for _c in reader:
+                    break
+                reader.close()
+                assert left.closed, "an abandoned stream() did not close its body"
+
+        @add("H17: the feature knows its records by identity, without keeping them")
+        def _():
+            seen = []
+
+            def fetch(_u, d):
+                seen.append(weakref.ref(d["transfer"]))
+                return _answer(200, typed(), file), None
+            sdk = _client("http://api.test", None, {"system": {"fetch": fetch}})
+            _ent, h = _handle(sdk, read)
+            h.bytes()
+            gc.collect()
+            assert seen and seen[0]() is None, "the transfer record is still retained"
+            assert h.info() is not None
+
+        if has("stream"):
+            @add("H42: a stream() that was never read is let go by cancel()")
+            def _():
+                for times in (1, 2):
+                    body = _Counted(64, 1024)
+                    s = scripted(lambda u, d, n: _answer(200, typed(), body))
+                    reader = _handle(_via(s), read)[1].stream()
+                    for _i in range(times):
+                        reader.cancel()
+                    assert body.closed and 0 == body.pulls, (times, body.closed, body.pulls)
+
+            @add("H19: a slow reader holds the download back")
+            def _():
+                body = _Counted(64, 1024)
+                s = scripted(lambda u, d, n: _answer(200, typed(), body))
+                reader = _handle(_via(s), read)[1].stream()
+                taken = 0
+                for _c in reader:
+                    taken += 1
+                    if 3 <= taken:
+                        break
+                assert body.pulls <= taken + 3, (body.pulls, taken)
+                reader.close()
+
+        @add("H20: a supplied fetch is asked not to follow, and its own redirect is refused")
+        def _():
+            hop = scripted(lambda u, d, n: _answer(302, typed({"location": "http://elsewhere.test/f"}), ""))
+            _refused(lambda: _handle(_via(hop), read)[1].bytes(), "binary_redirect_refused")
+            assert "manual" == hop.calls[0]["def"].get("redirect"), hop.calls[0]["def"].get("redirect")
+            for extra in ({"redirected": True, "url": "http://elsewhere.test/f"},
+                          {"url": "http://elsewhere.test/f"}):
+                s = scripted(lambda u, d, n: dict(_answer(200, typed(), file), **extra))
+                _refused(lambda: _handle(_via(s), read)[1].bytes(), "binary_redirect_refused")
+
+        @add("H22: a progress callback that throws or returns a failing coroutine never changes a read")
+        def _():
+            def throwing(_p):
+                raise RuntimeError("CALLER-CALLBACK")
+
+            async def rejecting(_p):
+                raise RuntimeError("CALLER-CALLBACK")
+            import warnings
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                for progress in (throwing, rejecting):
+                    s = scripted(lambda u, d, n: _answer(200, typed(), file))
+                    assert file == _handle(_via(s), read)[1].bytes(None, {"progress": progress})
+                    assert 1 == len(s.calls)
+                    if has("stream"):
+                        t = scripted(lambda u, d, n: _answer(200, typed(), file))
+                        assert file == b"".join(_handle(_via(t), read)[1].stream(None, {"progress": progress}))
+                gc.collect()
+            assert [] == [str(w.message) for w in caught if "never awaited" in str(w.message)]
+
+        @add("H29: a coded answer is never digest-verified; identity listed twice is identity")
+        def _():
+            coded = gzip.compress(file)
+            digests = {"content-encoding": "gzip", "content-digest": _sha("sha-256", coded),
+                       "repr-digest": _sha("sha-256", coded)}
+            s = scripted(lambda u, d, n: _answer(200, typed(digests), file))
+            _ent, h = _handle(_via(s, {"identity": False}), read)
+            assert file == h.bytes()
+            assert {"algorithm": "sha-256", "verified": False, "reason": "coded"} == h.info()["digest"]
+            s = scripted(lambda u, d, n: _answer(200, typed(digests), file))
+            _refused(lambda: _handle(_via(s, {"identity": False, "requireDigest": True}), read)[1].bytes(),
+                     "binary_digest_required")
+            for listed in ("identity, identity", " IDENTITY ,identity"):
+                s = scripted(lambda u, d, n: _answer(200, typed({"content-encoding": listed,
+                                                                 "repr-digest": _sha("sha-256", file)}), file))
+                _ent, h = _handle(_via(s), read)
+                assert file == h.bytes(), listed
+                assert has("digest") == h.info()["digest"]["verified"], listed
+
+        @add("A11: a slot name is never a key of a plain table, nor is a digest name")
+        def _():
+            s = scripted(lambda u, d, n: _answer(200, typed({"repr-digest": "__proto__=:AAAA:, constructor=x, " +
+                                                             _sha("sha-256", file)}), file))
+            _ent, h = _handle(_via(s), read)
+            h.bytes()
+            assert has("digest") == h.info()["digest"]["verified"]
+            named = next((r for r in FOUND["read"] if "" != r["slot"]), None)
+            if named is not None:
+                t = scripted(lambda u, d, n: _answer(200, {"content-type": _media(named)}, file))
+                ent, _h = _handle(_via(t), named)
+                ent.binary(named["slot"]).bytes()
+                for name in ("toString", "__proto__", "__class__", "get"):
+                    _refused(lambda: ent.binary(name).info(), "binary_slot_unknown")
+
+        @add("A11: an unread body is closed, a 304 and a refusal alike")
+        def _():
+            for status in (304, 200):
+                body = _Closing(bytes(10))
+                s = scripted(lambda u, d, n: dict(_answer(200, {"content-type": media if 304 == status
+                                                                else "text/html"}), status=status, stream=body))
+                _refused(lambda: _handle(_via(s), read)[1].bytes())
+                assert body.was_closed, "the body of a %d was not closed" % status
+
+        if has("stream") and has("digest"):
+            @add("A6: a stream() that fails while it is read is the SDK's error, with its prefix")
+            def _():
+                s = scripted(lambda u, d, n: _answer(200, typed({"repr-digest": _sha("sha-256", b"other")}), file))
+                reader = _handle(_via(s), read)[1].stream()
+                err = _refused(lambda: b"".join(reader), "binary_digest_mismatch")
+                assert re.match(r"^\w+SDK: \w+: The file does not match", str(err)), str(err)
+                assert 1 == str(err).count("SDK: "), str(err)
+
+    if FOUND["read"] and has("fs"):
+        read = FOUND["read"][0]
+        media = _media(read)
+
+        def typed(extra=None):
+            return dict({"content-type": media}, **(extra or {}))
+
+        @add("H1: a 304 to a conditional save leaves the file and creates nothing")
+        def _():
+            directory = _tmpdir()
+            dest = os.path.join(directory, "keep.wav")
+            with open(dest, "w") as f:
+                f.write("PRECIOUS-LOCAL-COPY")
+            s = scripted(lambda u, d, n: _answer(304, typed({"etag": '"v1"'})))
+            err = _refused(lambda: _handle(_via(s), read)[1].save(
+                dest, {"overwrite": True, "ifNoneMatch": '"v1"'}), "request_status")
+            assert 304 == err.status
+            with open(dest) as f:
+                assert "PRECIOUS-LOCAL-COPY" == f.read()
+            assert [] == _partials(directory)
+
+        @add("H8 H9: a missing directory and a long name are refused before any request, naming no path")
+        def _():
+            directory = _tmpdir()
+            for dest, secret in ((os.path.join(directory, "no-such-sub", "x.wav"), "no-such-sub"),
+                                 (os.path.join(directory, "n" * 300 + ".wav"), "nnnnnnnnnn")):
+                s = scripted(lambda u, d, n: _answer(200, typed(), file))
+                explain = {}
+                err = _refused(lambda: _handle(_via(s), read)[1].save(dest, None, {"explain": explain}),
+                               "binary_path_refused")
+                assert 0 == len(s.calls)
+                text = _err_text(err) + json.dumps(explain, default=str)
+                assert directory not in text and secret not in text, text
+            blocker = os.path.join(directory, "a-file")
+            with open(blocker, "w") as f:
+                f.write("x")
+            s = scripted(lambda u, d, n: _answer(200, typed(), file))
+            err = _refused(lambda: _handle(_via(s), read)[1].save(os.path.join(blocker, "x.wav")),
+                           "binary_path_refused")
+            assert 0 == len(s.calls) and directory not in _err_text(err)
+            assert "directory is not a directory" in str(err), str(err)
+
+        @add("H9: a special file is never a destination, nor a source")
+        def _():
+            directory = _tmpdir()
+            fifo = os.path.join(directory, "pipe")
+            if _mkfifo(fifo):
+                s = scripted(lambda u, d, n: _answer(200, typed(), file))
+                _refused(lambda: _handle(_via(s), read)[1].save(fifo, {"overwrite": True}),
+                         "binary_path_refused")
+                assert 0 == len(s.calls)
+            else:
+                print("binary: hardening: no FIFO can be made here; the destination half is not run")
+            if os.path.exists("/dev/zero"):
+                _refused(lambda: _client("http://api.test").binary.path("/dev/zero"), "binary_source_refused")
+
+        @add("H10: a server name of 250 bytes saves whole; of 300, cut at a character")
+        def _():
+            for name in ("a" * 246 + ".wav", "\u00e9" * 150 + ".wav"):
+                directory = _tmpdir()
+                header = "attachment; filename*=UTF-8''" + quote(name, safe="")
+                s = scripted(lambda u, d, n: _answer(200, typed({"content-disposition": header}), file))
+                try:
+                    name.encode(sys.getfilesystemencoding())
+                except UnicodeEncodeError:
+                    err = _refused(lambda: _handle(_via(s), read)[1].save_into(directory),
+                                   "binary_path_refused")
+                    assert directory not in _err_text(err) and [] == os.listdir(directory), str(err)
+                    print("binary: hardening: this file system encoding cannot hold the wide name; "
+                          "it is refused")
+                    continue
+                _handle(_via(s), read)[1].save_into(directory)
+                saved = os.listdir(directory)
+                assert 1 == len(saved) and len(saved[0].encode("utf-8")) <= 255, saved
+                assert name.startswith(saved[0]), saved
+
+        @add("H11 A11: controls, format characters and dotfiles never reach a saved name; the header is read parameter by parameter")
+        def _():
+            table = (
+                ('attachment; filename=".bashrc"', "bashrc"),
+                ("attachment; filename*=UTF-8''" + quote("invoice\u202etxt.exe", safe=""), "invoicetxt.exe"),
+                ("attachment; filename*=UTF-8''" + quote("a\u0085b\u2028c.wav", safe=""), "abc.wav"),
+                ("attachment; filename=\"plain.wav\"; filename*=UTF-8''bad%ZZ.wav", "plain.wav"),
+                ("attachment; filename=\"plain.wav\"; filename*=UTF-8''bad%FF.wav", "plain.wav"),
+                ("attachment; filename*=UTF-8''%E3%80%80", None),
+                ("attachment; filename*=UTF-8''" + quote("invoice\u061ctxt.exe", safe=""), "invoicetxt.exe"),
+                ("attachment; filename*=UTF-8''" + quote("pay\u200bpal.exe", safe=""), "paypal.exe"),
+                ("attachment; filename*=UTF-8''" + quote("\ufeffreport.pdf", safe=""), "report.pdf"),
+                ("attachment; filename*=UTF-8''" + quote("\u200b", safe=""), None),
+                ("attachment; filename=\"safe.txt; filename*=UTF-8''evil.exe\"", "safe.txt; filename=UTF-8''evil.exe"),
+                ('attachment; xfilename="chosen.exe"', None),
+                ("attachment; filename=\"a.wav\"; xfilename*=UTF-8''b.wav", "a.wav"),
+            )
+            for header, want in table:
+                directory = _tmpdir()
+                s = scripted(lambda u, d, n: _answer(200, typed({"content-disposition": header}), file))
+                if want is None:
+                    _refused(lambda: _handle(_via(s), read)[1].save_into(directory), "binary_path_refused")
+                else:
+                    _handle(_via(s), read)[1].save_into(directory)
+                    assert [want] == os.listdir(directory), (header, os.listdir(directory))
+
+        @add("H12 H22: a progress callback that throws is ignored; a body that breaks leaves no partial")
+        def _():
+            directory = _tmpdir()
+            s = scripted(lambda u, d, n: _answer(200, typed({"etag": '"k1"'}), file))
+            _ent, h = _handle(_via(s), read)
+            seen = []
+
+            def progress(_p):
+                seen.append((h.info() or {}).get("status"))
+                raise RuntimeError("CALLER-CALLBACK")
+            h.save(os.path.join(directory, "p.wav"), None, {"progress": progress})
+            assert ["p.wav"] == os.listdir(directory) and 1 == len(s.calls)
+            with open(os.path.join(directory, "p.wav"), "rb") as f:
+                assert file == f.read()
+            assert 200 == seen[-1], "the final report came before the record"
+            broken = _tmpdir()
+            t = scripted(lambda u, d, n: _answer(200, typed({"content-length": str(len(file))}),
+                                                 _Failing(file[:100])))
+            _refused(lambda: _handle(_via(t), read)[1].save(os.path.join(broken, "p.wav")),
+                     "binary_truncated")
+            assert [] == os.listdir(broken)
+
+        @add("H14: a cancel from another thread interrupts a stalled save, and leaves nothing")
+        def _():
+            import time
+            directory = _tmpdir()
+            signal = threading.Event()
+            fired = []
+
+            def progress(_p):
+                if not fired:
+                    fired.append(True)
+                    threading.Timer(0.05, signal.set).start()
+            _ent, h = _handle(_client(stall_base), read)
+            began = time.monotonic()
+            _refused(lambda: h.save(os.path.join(directory, "s.wav"), None,
+                                    {"signal": signal, "progress": progress}), "request_aborted")
+            assert time.monotonic() - began < 10, "the stalled read was not interrupted"
+            assert [] == os.listdir(directory)
+
+        @add("H27: a name the server gives never replaces a file, whatever overwrite says")
+        def _():
+            directory = _tmpdir()
+            with open(os.path.join(directory, "keep-me.cfg"), "w") as f:
+                f.write("LOCAL")
+            s = scripted(lambda u, d, n: _answer(200, typed({"content-disposition":
+                                                             'attachment; filename="keep-me.cfg"'}), file))
+            err = _refused(lambda: _handle(_via(s), read)[1].save_into(
+                directory, {"overwrite": True, "name": "mine.bin"}), "binary_exists")
+            assert "keep-me.cfg" in str(err) and "server" in str(err) and directory not in str(err), str(err)
+            with open(os.path.join(directory, "keep-me.cfg")) as f:
+                assert "LOCAL" == f.read()
+            assert ["keep-me.cfg"] == os.listdir(directory)
+            with open(os.path.join(directory, "mine.bin"), "w") as f:
+                f.write("OLD")
+            t = scripted(lambda u, d, n: _answer(200, typed(), file))
+            _handle(_via(t), read)[1].save_into(directory, {"overwrite": True, "name": "mine.bin"})
+            with open(os.path.join(directory, "mine.bin"), "rb") as f:
+                assert file == f.read()
+
+    if FOUND["write"]:
+        write = FOUND["write"][0]
+
+        def ok200(u, d, n):
+            return _json_answer(200, "{}")
+
+        if has("fs"):
+            @add("H8: a path source removed after it was made fails naming no path")
+            def _():
+                directory = _tmpdir()
+                src = os.path.join(directory, "secret-source-name.wav")
+                with open(src, "wb") as f:
+                    f.write(file)
+                sdk = _via(_Scripted(ok200, True))
+                source = sdk.binary.path(src)
+                os.unlink(src)
+                err = _refused(lambda: _handle(sdk, write)[1].put(source), "binary_source_refused")
+                text = _err_text(err)
+                assert directory not in text and "secret-source-name" not in text, text
+
+            @add("H37: a path source replaced by a FIFO or another file is refused, without blocking")
+            def _():
+                import time
+                directory = _tmpdir()
+                src = os.path.join(directory, "src.bin")
+                sdk = _via(_Scripted(ok200, True))
+                with open(src, "wb") as f:
+                    f.write(file)
+                same = sdk.binary.path(src)
+                with open(src + ".new", "wb") as f:
+                    f.write(b"\x01" * len(file))
+                os.replace(src + ".new", src)
+                _refused(lambda: _handle(sdk, write)[1].put(same), "binary_source_refused")
+                fifo = sdk.binary.path(src)
+                os.unlink(src)
+                if not _mkfifo(src):
+                    print("binary: hardening: no FIFO can be made here; the FIFO half is not run")
+                    return
+                done = []
+
+                def run():
+                    done.append(_refused(lambda: _handle(sdk, write)[1].put(fifo)))
+                began = time.monotonic()
+                worker = threading.Thread(target=run, daemon=True)
+                worker.start()
+                worker.join(5)
+                if worker.is_alive():
+                    fd = os.open(src, os.O_WRONLY | getattr(os, "O_NONBLOCK", 0))
+                    os.close(fd)
+                    worker.join(5)
+                    raise AssertionError("the open blocked")
+                assert time.monotonic() - began < 5
+                assert "binary_source_refused" == done[0].code, str(done[0])
+
+        if has("stream"):
+            @add("a stream source declaring more bytes than it yields, or fewer, is refused")
+            def _():
+                for size, said in ((10, "gave 5 of the 10 bytes"), (3, "more than the 3 bytes")):
+                    sdk = _via(_Scripted(ok200, True))
+                    source = sdk.binary.stream(iter([bytes(5)]), {"size": size})
+                    err = _refused(lambda: _handle(sdk, write)[1].put(source), "binary_source_refused")
+                    assert said in str(err), str(err)
+
+            @add("H15: an upload answered early releases its stream source")
+            def _():
+                caller = _Endless()
+                sdk = _via(_Scripted(lambda u, d, n: _json_answer(413, "{}")))
+                err = _refused(lambda: _handle(sdk, write)[1].put(sdk.binary.stream(caller)))
+                assert 413 == err.status, err.status
+                assert caller.closed, "the caller's stream was not closed"
+
+            @add("H19: a slow transport holds the upload back")
+            def _():
+                caller = _Endless()
+                seen = []
+
+                def reply(u, d, n):
+                    d["body"].read(1024)
+                    d["body"].read(1024)
+                    seen.append(caller.produced)
+                    return _json_answer(413, "{}")
+                sdk = _via(_Scripted(reply))
+                _refused(lambda: _handle(sdk, write)[1].put(sdk.binary.stream(caller)))
+                assert seen and seen[0] <= 2 + 3, seen
+
+        @add("H22 B10: a progress callback that throws never changes a put; info() has the bytes sent")
+        def _():
+            sdk = _via(_Scripted(ok200, True))
+            _ent, h = _handle(sdk, write)
+            sizes = []
+
+            def progress(_p):
+                sizes.append((h.info() or {}).get("size"))
+                raise RuntimeError("CALLER-CALLBACK")
+            h.put(bytes(300), None, {"progress": progress})
+            assert 300 == h.info()["size"] and sizes and 300 == sizes[-1], (h.info(), sizes)
+            if has("stream"):
+                h.put(sdk.binary.stream(iter([bytes(400)]), {"size": 400}), None, {"progress": progress})
+                assert 400 == h.info()["size"], h.info()
+
+    if FOUND["multipart"]:
+        multi = FOUND["multipart"][0]
+        field = next(f for f in multi["point"]["body"]["fields"] if f.get("binary") is True)
+        select = {} if _action(multi["point"]) is None else {"$action": _action(multi["point"])}
+
+        @add("H21: a multipart create answered 302 is refused; a 303 is followed")
+        def _():
+            for status in (302, 301):
+                sdk = _via(_Scripted(lambda u, d, n: _answer(status, {"location": "/elsewhere"}, "")
+                                     if "POST" == d.get("method") else _json_answer(200, '{"id":"p1"}'), True))
+                _refused(lambda: getattr(getattr(sdk, multi["accessor"])(), multi["op"])(
+                    dict(_params(multi["point"]), **select, **{field["name"]: sdk.binary.bytes(file)})),
+                    "binary_redirect_refused")
+            see = _Scripted(lambda u, d, n: _answer(303, {"location": "/done"}, "")
+                            if "POST" == d.get("method") else _json_answer(200, '{"id":"p1"}'), True)
+            sdk = _via(see)
+            getattr(getattr(sdk, multi["accessor"])(), multi["op"])(
+                dict(_params(multi["point"]), **select, **{field["name"]: sdk.binary.bytes(file)}))
+            assert ["POST", "GET"] == [c["def"].get("method") for c in see.calls]
+
+    return out
+
+
+BIG = 1048576
+CUT = 200000
+
+
+def _whole():
+    return bytes((i * 13 + 5) & 255 for i in range(BIG))
+
+
+def _serve(handler):
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, "http://127.0.0.1:" + str(server.server_address[1])
+
+
+def _transport_cases(early_base, flood_base):
+    out = []
+    file = b"FILE-" + b"y" * 995
+
+    def add(name):
+        def wrap(fn):
+            out.append((name, fn))
+            return fn
+        return wrap
+
+    if FOUND["read"]:
+        read = FOUND["read"][0]
+        media = _media(read)
+
+        def typed(extra=None):
+            return dict({"content-type": media}, **(extra or {}))
+
+        if has("stream"):
+            @add("H23: a body closed early under a slow reader fails the call, not the process")
+            def _():
+                import time
+                took = [0]
+
+                def write(chunk):
+                    took[0] += len(chunk)
+                    time.sleep(0.015)
+                _refused(lambda: _handle(_client(early_base), read)[1].pipe(write), "binary_truncated")
+                assert took[0] < BIG, took[0]
+
+        if has("fs"):
+            @add("H23: a body closed early fails a save and leaves nothing behind")
+            def _():
+                directory = _tmpdir()
+                _refused(lambda: _handle(_client(early_base), read)[1].save(
+                    os.path.join(directory, "early.bin")), "binary_truncated")
+                assert [] == os.listdir(directory)
+
+        @add("H28: a suffix range is answered whole, or refused")
+        def _():
+            s = _Scripted(lambda u, d, n: _answer(206, typed({"content-range": "bytes 998-999/1000",
+                                                              "content-length": "2"}), file[:2]))
+            _refused(lambda: _handle(_via(s), read)[1].bytes({"range": {"last": 100}}), "binary_truncated")
+            s = _Scripted(lambda u, d, n: _answer(206, typed({"content-range": "bytes 0-69/70",
+                                                              "content-length": "70"}), file[:70]))
+            assert file[:70] == _handle(_via(s), read)[1].bytes({"range": {"last": 100}})
+
+        if has("stream"):
+            @add("H30: the idle limit times the network, not a reader that waits")
+            def _():
+                import time
+                opts = {"idle": 200}
+                got = 0
+                for chunk in _handle(_client(flood_base, opts), read)[1].stream():
+                    got += len(chunk)
+                    time.sleep(0.3)
+                assert CUT == got, got
+                piped = [0]
+
+                def write(chunk):
+                    piped[0] += len(chunk)
+                    time.sleep(0.3)
+                _handle(_client(flood_base, opts), read)[1].pipe(write)
+                assert CUT == piped[0], piped[0]
+                unread = _handle(_client(flood_base, opts), read)[1].stream()
+                time.sleep(0.5)
+                assert CUT == len(b"".join(unread))
+
+        @add("A11: a redirect's body is closed, followed or refused")
+        def _():
+            hop_body = _Closing(b"x")
+            hop = _Scripted(lambda u, d, n: _answer(200, typed(), file) if u.endswith("/g") else
+                            dict(_answer(302, {"location": "/g"}), stream=hop_body))
+            assert file == _handle(_via(hop), read)[1].bytes()
+            away_body = _Closing(b"x")
+            away = _Scripted(lambda u, d, n: dict(_answer(302, {"location": "http://elsewhere.test/f"}),
+                                                  stream=away_body))
+            _refused(lambda: _handle(_via(away), read)[1].bytes(), "binary_redirect_refused")
+            assert hop_body.was_closed and away_body.was_closed, (hop_body.was_closed, away_body.was_closed)
+
+    # A request that carries a file follows a 307 or 308 by the upload rule,
+    # or fails; the redirect is never its answer.
+    def redirected(send, mtype):
+        for status in (307, 308):
+            near = _Scripted(lambda u, d, n: _json_answer(200, '{"id":"p1"}') if u.endswith("/moved") else
+                             _answer(status, {"location": "/moved"}, ""), True)
+            sdk = _via(near)
+            if has("fs"):
+                path = os.path.join(_tmpdir(), "up.bin")
+                with open(path, "wb") as f:
+                    f.write(file)
+                source = sdk.binary.path(path, {"type": mtype})
+            else:
+                source = sdk.binary.bytes(file, {"type": mtype})
+            send(sdk, source)
+            assert 2 == len(near.calls) and "http://api.test/moved" == near.calls[1]["url"], near.calls
+            assert near.calls[0]["size"] == near.calls[1]["size"] and len(file) <= near.calls[1]["size"]
+            for location in ("https://elsewhere.test/moved", None):
+                far = _Scripted(lambda u, d, n: _answer(status, {} if location is None else
+                                                        {"location": location}, ""), True)
+                sdk = _via(far)
+                _refused(lambda: send(sdk, sdk.binary.bytes(file, {"type": mtype})), "binary_redirect_refused")
+                assert 1 == len(far.calls)
+
+    if FOUND["multipart"]:
+        multi = FOUND["multipart"][0]
+        field = next(f for f in multi["point"]["body"]["fields"] if f.get("binary") is True)
+        select = {} if _action(multi["point"]) is None else {"$action": _action(multi["point"])}
+
+        @add("H34: a multipart create answered 307 or 308 follows by the upload rule, or fails")
+        def _():
+            redirected(lambda sdk, source: getattr(getattr(sdk, multi["accessor"])(), multi["op"])(
+                dict(_params(multi["point"]), **select, **{field["name"]: source})),
+                field.get("media") or "application/octet-stream")
+
+    if FOUND["write"]:
+        write = FOUND["write"][0]
+        select = {} if "" == write["slot"] else {"$action": write["slot"]}
+
+        @add("H34: a plain operation sending a file as $body follows a 307 or 308 by the upload rule, or fails")
+        def _():
+            redirected(lambda sdk, source: getattr(getattr(sdk, write["accessor"])(), write["op"])(
+                dict(_params(write["point"]), **select, **{"$body": source})),
+                (write["point"].get("body") or {}).get("media") or "application/octet-stream")
+
+    return out
+
+
+# A listener that declares a file, sends its first bytes, and then waits for
+# its client to go.
+class _StallHandler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        media = _media(FOUND["read"][0]) if FOUND["read"] else "application/octet-stream"
+        self.send_response(200)
+        self.send_header("content-type", media)
+        self.send_header("content-length", str(SIZE))
+        self.end_headers()
+        self.wfile.write(bytes(1000))
+        self.wfile.flush()
+        HARDENING["stopping"].wait(10)
+        self.close_connection = True
+
+    def log_message(self, *args):
+        pass
+
+
+HARDENING = {"ran": 0, "failed": 0, "stopping": threading.Event()}
+
+
+@pytest.fixture(scope="module")
+def hardening():
+    server, base = _serve(_StallHandler)
+    HARDENING["base"] = base
+    yield HARDENING
+    HARDENING["stopping"].set()
+    server.shutdown()
+    server.server_close()
+    print("binary: hardening ran " + str(HARDENING["ran"]) + " case(s), " + str(HARDENING["failed"]) +
+          " failed")
+
+
+HARDENING_CASES = _hardening_cases(None)
+
+
+def test_this_sdk_has_a_slot_to_harden():
+    assert 0 < len(HARDENING_CASES), "no binary slot was found"
+
+
+@pytest.mark.parametrize("name", [c[0] for c in HARDENING_CASES])
+def test_binary_hardening(hardening, name):
+    run = next(c[1] for c in _hardening_cases(hardening["base"]) if c[0] == name)
+    hardening["ran"] += 1
+    try:
+        run()
+    except BaseException:
+        hardening["failed"] += 1
+        raise
+
+
+# A raw listener, no HTTP library: it declares the whole file, sends part of
+# it, and closes the connection once that part is flushed.
+def _early_listener():
+    import socket
+    data = _whole()
+    media = _media(FOUND["read"][0]) if FOUND["read"] else "application/octet-stream"
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    sock.listen(8)
+
+    def serve():
+        while True:
+            try:
+                conn, _addr = sock.accept()
+            except OSError:
+                return
+            threading.Thread(target=answer, args=(conn,), daemon=True).start()
+
+    def answer(conn):
+        with conn:
+            head = b""
+            while b"\r\n\r\n" not in head:
+                part = conn.recv(65536)
+                if not part:
+                    return
+                head += part
+            conn.sendall(("HTTP/1.1 200 OK\r\ncontent-type: " + media + "\r\ncontent-length: " +
+                          str(BIG) + "\r\netag: \"t1\"\r\naccept-ranges: bytes\r\nrepr-digest: " +
+                          _sha("sha-256", data) + "\r\nconnection: close\r\n\r\n").encode("latin-1"))
+            try:
+                conn.sendall(data[:CUT])
+            except OSError:
+                pass
+
+    threading.Thread(target=serve, daemon=True).start()
+    return sock, "http://127.0.0.1:" + str(sock.getsockname()[1])
+
+
+class _FloodHandler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        media = _media(FOUND["read"][0]) if FOUND["read"] else "application/octet-stream"
+        self.send_response(200)
+        self.send_header("content-type", media)
+        self.send_header("content-length", str(CUT))
+        self.end_headers()
+        self.wfile.write(_whole()[:CUT])
+
+    def log_message(self, *args):
+        pass
+
+
+TRANSPORT = {"ran": 0, "failed": 0}
+
+
+@pytest.fixture(scope="module")
+def transport():
+    early, early_base = _early_listener()
+    flood, flood_base = _serve(_FloodHandler)
+    TRANSPORT["bases"] = (early_base, flood_base)
+    yield TRANSPORT
+    early.close()
+    flood.shutdown()
+    flood.server_close()
+    print("binary: transport ran " + str(TRANSPORT["ran"]) + " case(s), " + str(TRANSPORT["failed"]) +
+          " failed")
+
+
+TRANSPORT_CASES = _transport_cases(None, None)
+
+
+def test_this_sdk_has_a_slot_to_send_over_the_wire():
+    assert 0 < len(TRANSPORT_CASES), "no binary slot was found"
+
+
+@pytest.mark.parametrize("name", [c[0] for c in TRANSPORT_CASES])
+def test_binary_transport(transport, name):
+    run = next(c[1] for c in _transport_cases(*transport["bases"]) if c[0] == name)
+    transport["ran"] += 1
+    try:
+        run()
+    except BaseException:
+        transport["failed"] += 1
         raise

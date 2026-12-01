@@ -133,9 +133,14 @@ pub fn BinaryHandle(comptime Ent: type) type {
             return .{ .ok = self.entity };
         }
 
+        pub const InfoResult = union(enum) { ok: ?control_mod.TransferInfo, err: *SdkError };
+
         // What the server said of the last completed transfer of this slot.
-        pub fn info(self: Self) ?control_mod.TransferInfo {
-            return self.entity.binary_info.get(self.slot);
+        // An unknown slot is refused, not answered empty.
+        pub fn info(self: Self) InfoResult {
+            if (self.def == null) return .{ .err = SdkError.make("binary_slot_unknown",
+                fmt("Entity \"{s}\" has no binary slot \"{s}\".", .{ self.entity.name, self.slot })) };
+            return .{ .ok = self.entity.binary_info.get(self.slot) };
         }
 
         fn reader(self: Self, what: []const u8, opts: Value, ctrl: control_mod.BinaryCtrl) StreamResult {

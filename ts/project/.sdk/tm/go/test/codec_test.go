@@ -547,6 +547,7 @@ func TestCodec(t *testing.T) {
 	}
 
 	t.Run("binary: origins", codecOrigins)
+	t.Run("codec: core read", codecCoreRead)
 }
 
 // A reader of zero bytes, a chunk at a time, that counts the chunks pulled.
@@ -1503,4 +1504,131 @@ func (codecEndless) Read(buf []byte) (int, error) {
 		buf[i] = 'z'
 	}
 	return len(buf), nil
+}
+
+// Without the binary feature, a slot's Bytes() holds the same type, identity
+// and length rules as the feature, through the same functions.
+func codecCoreRead(t *testing.T) {
+	probe, err := sdk.NewProjectNameSDK(map[string]any{"base": "http://127.0.0.1:1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	acc := codecAccessors(probe)
+	entities, _ := probe.GetRootCtx().Config["entity"].(map[string]any)
+	names := []string{}
+	for name := range entities {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var accessor string
+	var point map[string]any
+	for _, ename := range names {
+		if _, ok := acc[ename]; !ok || nil != point {
+			continue
+		}
+		points, _ := vsPath(entities[ename], "op", "load", "points").([]any)
+		for _, p := range points {
+			pm, _ := p.(map[string]any)
+			rs, _ := pm["response"].(map[string]any)
+			if "raw" == rs["kind"] && true == rs["binary"] && nil == point {
+				accessor, point = acc[ename], pm
+			}
+		}
+	}
+	if nil == point {
+		t.Skip("this SDK has no binary read")
+	}
+	file := []byte("CORE-" + strings.Repeat("c", 95))
+	media, _ := vsPath(point, "response", "media").(string)
+
+	core := func(status int, headers map[string]string, body io.Reader) ([]byte, []map[string]any, error) {
+		sent := []map[string]any{}
+		fetch := func(_ string, def map[string]any) (map[string]any, error) {
+			given, _ := def["headers"].(map[string]any)
+			sent = append(sent, given)
+			hm := map[string]any{}
+			for k, v := range headers {
+				hm[k] = v
+			}
+			return map[string]any{"status": status, "statusText": "OK", "headers": hm, "stream": body}, nil
+		}
+		client, err := sdk.NewProjectNameSDK(map[string]any{"base": "http://api.test",
+			"system": map[string]any{"fetch": fetch}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ent := codecEntity(client, accessor)
+		ent.Data(codecParams(point))
+		ent.Match(codecParams(point))
+		got, err := codecBinary(t, ent, codecAction(point)).Bytes(context.Background(), nil, nil)
+		return got, sent, err
+	}
+	typed := func(extra map[string]string) map[string]string {
+		out := map[string]string{"content-type": media, "content-length": fmt.Sprint(len(file))}
+		for k, v := range extra {
+			out[k] = v
+		}
+		return out
+	}
+	coded := func(err error) string {
+		if perr, ok := err.(*sdk.ProjectNameError); ok {
+			return perr.Code
+		}
+		return ""
+	}
+
+	t.Run("H31: the core read refuses a coded answer, another type and a short body", func(t *testing.T) {
+		got, sent, err := core(200, typed(map[string]string{"content-encoding": "identity, IDENTITY"}),
+			strings.NewReader(string(file)))
+		if nil != err || string(file) != string(got) {
+			t.Fatalf("%q %v", got, err)
+		}
+		asked := []string{}
+		for name, value := range sent[0] {
+			if strings.EqualFold("accept-encoding", name) {
+				asked = append(asked, fmt.Sprint(value))
+			}
+		}
+		if 1 != len(asked) || "identity" != asked[0] {
+			t.Fatalf("asked %v", asked)
+		}
+
+		_, _, err = core(200, typed(map[string]string{"content-encoding": "gzip"}), strings.NewReader(string(file)))
+		if "binary_type_unexpected" != coded(err) || !strings.Contains(err.Error(), "content-encoding gzip") {
+			t.Fatalf("coded: %v", err)
+		}
+
+		_, _, err = core(200, map[string]string{"content-type": "text/html"}, strings.NewReader("<b>x"))
+		if "binary_type_unexpected" != coded(err) {
+			t.Fatalf("type: %v", err)
+		}
+
+		_, _, err = core(200, typed(map[string]string{"content-length": "200"}), strings.NewReader(string(file)))
+		if "binary_truncated" != coded(err) || !strings.Contains(err.Error(), "100 of the 200 bytes") {
+			t.Fatalf("short: %v", err)
+		}
+
+		broken := io.MultiReader(strings.NewReader(string(file[:40])), codecBroken{})
+		_, _, err = core(200, typed(nil), broken)
+		if "binary_truncated" != coded(err) || strings.Contains(err.Error(), "socket hang up") {
+			t.Fatalf("broken: %v", err)
+		}
+	})
+}
+
+type codecBroken struct{}
+
+func (codecBroken) Read([]byte) (int, error) {
+	return 0, fmt.Errorf("socket hang up")
+}
+
+func vsPath(value any, path ...string) any {
+	for _, key := range path {
+		m, ok := value.(map[string]any)
+		if !ok {
+			return nil
+		}
+		value = m[key]
+	}
+	return value
 }

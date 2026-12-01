@@ -7,9 +7,11 @@ use std::io::Read;
 use std::rc::Rc;
 
 use crate::core::context::Context;
+use crate::core::control::ByteRange;
 use crate::core::error::ProjectNameError;
-use crate::core::helpers::{getp, getpath, jo};
-use crate::utility::binary::io_error;
+use crate::core::helpers::{get_str, getp, getpath, jo};
+use crate::core::response::header_value;
+use crate::utility::binary::{io_error, sdk_error};
 use crate::utility::voxgigstruct::Value;
 
 pub const TRANSFER_CONNECT: u64 = 10000;
@@ -27,9 +29,22 @@ fn binary_options(ctx: &Rc<Context>) -> Value {
     getpath(&["feature", "binary"], &options)
 }
 
-fn limit(value: &Value, fallback: u64) -> u64 {
+pub const SAFE_MAX: u64 = 9007199254740991;
+
+pub const ERROR_BODY_MAX: u64 = 65536;
+
+// A numeric option: a whole number within a safe integer, at least `min`;
+// anything else takes the default and never "no limit".
+pub fn numeric_option(value: &Value, fallback: u64, min: u64) -> u64 {
     match value {
-        Value::Num(n) if n.is_finite() && 0.0 <= *n => *n as u64,
+        Value::Num(n) if n.is_finite() && 0.0 == n.fract() && 0.0 <= *n && *n <= SAFE_MAX as f64 => {
+            let n = *n as u64;
+            if min <= n {
+                n
+            } else {
+                fallback
+            }
+        }
         _ => fallback,
     }
 }
@@ -38,9 +53,170 @@ fn limit(value: &Value, fallback: u64) -> u64 {
 pub fn transfer_limits(ctx: &Rc<Context>) -> (u64, u64) {
     let opts = binary_options(ctx);
     (
-        limit(&getp(&opts, "connect"), TRANSFER_CONNECT),
-        limit(&getp(&opts, "idle"), TRANSFER_IDLE),
+        numeric_option(&getp(&opts, "connect"), TRANSFER_CONNECT, 0),
+        numeric_option(&getp(&opts, "idle"), TRANSFER_IDLE, 0),
     )
+}
+
+pub enum HeaderInt {
+    Absent,
+    Value(u64),
+    Unfit,
+}
+
+// A numeric header, digits only: absent when missing or not all digits,
+// unfit when it does not fit the integer.
+pub fn header_integer(headers: &Value, name: &str) -> HeaderInt {
+    let text = header_value(headers, name);
+    let text = text.trim();
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return HeaderInt::Absent;
+    }
+    match text.parse::<u64>() {
+        Ok(n) => HeaderInt::Value(n),
+        Err(_) => HeaderInt::Unfit,
+    }
+}
+
+fn digits(text: &str) -> Option<u64> {
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse::<u64>().ok().filter(|n| *n <= SAFE_MAX)
+}
+
+// `bytes <first>-<last>/<total or *>`, digits only and within a safe integer,
+// first <= last < total; None for anything else.
+pub fn content_range(header: &str) -> Option<(u64, u64, Option<u64>)> {
+    let rest = header.trim().strip_prefix("bytes ")?;
+    let (span, total) = rest.split_once('/')?;
+    let (first, last) = span.split_once('-')?;
+    let (first, last) = (digits(first)?, digits(last)?);
+    let total = if "*" == total { None } else { Some(digits(total)?) };
+    if last < first || total.map_or(false, |t| t <= last) {
+        return None;
+    }
+    Some((first, last, total))
+}
+
+// A 206's range is the one asked for: `{ start, length }` from its start to
+// its end, or the file's end; `{ last }` the file's last bytes, all of them.
+// A range was validated before the request, so its end fits.
+pub fn range_answered(asked: &Option<ByteRange>, answered: Option<(u64, u64, Option<u64>)>) -> bool {
+    let (Some(asked), Some((first, last, total))) = (asked, answered) else {
+        return false;
+    };
+    match asked {
+        ByteRange::Last(n) => match total {
+            Some(total) => last == total - 1 && first == total.saturating_sub(*n),
+            None => false,
+        },
+        ByteRange::Span { start, length } => {
+            let end = start + length - 1;
+            first == *start && last == total.map_or(end, |t| end.min(t - 1))
+        }
+    }
+}
+
+// A failure while a body was read, as the SDK's own: one it already coded
+// stands; anything else is a truncated transfer, the cause kept unseen.
+pub fn body_failure(e: std::io::Error, count: u64, total: Option<u64>) -> ProjectNameError {
+    if let Some(found) = sdk_error(&e) {
+        if found.code.starts_with("binary_") || "timeout" == found.code || "request_aborted" == found.code {
+            return found;
+        }
+    }
+    let mut failed = ProjectNameError::new(
+        "binary_truncated",
+        &format!(
+            "The transfer stopped after {}{} bytes.",
+            count,
+            total.map(|t| format!(" of {}", t)).unwrap_or_default()
+        ),
+    );
+    failed.cause = Some(Rc::new(e));
+    failed
+}
+
+pub fn essence(media: &str) -> String {
+    media.split(';').next().unwrap_or("").trim().to_ascii_lowercase()
+}
+
+// The codings an answer lists, '' where it lists none but identity.
+pub fn content_coding(headers: &Value) -> String {
+    header_value(headers, "content-encoding")
+        .split(',')
+        .map(|c| c.trim().to_ascii_lowercase())
+        .filter(|c| !c.is_empty() && "identity" != c)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+// A declared type, or a `type/*` or `*/*` pattern, that the answered one is.
+pub fn declared_type(point: &Value, answered: &str) -> bool {
+    let res = getp(point, "response");
+    let mut declared: Vec<String> = Vec::new();
+    if let Some(m) = get_str(&res, "media") {
+        declared.push(essence(&m));
+    }
+    if let Value::List(alts) = getp(&res, "alternatives") {
+        for alt in alts.borrow().iter() {
+            if let Some(m) = get_str(alt, "media") {
+                declared.push(essence(&m));
+            }
+        }
+    }
+    !answered.is_empty()
+        && declared.iter().filter(|m| !m.is_empty()).any(|m| {
+            m == answered || "*/*" == m || (m.ends_with("/*") && answered.starts_with(&m[..m.len() - 1]))
+        })
+}
+
+// What a file answer must be before a byte of it is taken: uncoded where
+// `identity` holds, and of a type the operation declares. Its essence.
+pub fn answered_file(ctx: &Context, headers: &Value, identity: bool) -> Result<String, ProjectNameError> {
+    let coding = content_coding(headers);
+    if !coding.is_empty() && identity {
+        return Err(ctx.make_error(
+            "binary_type_unexpected",
+            &format!(
+                "The server answered a file compressed (content-encoding {}), which a file transfer never decodes.",
+                coding
+            ),
+        ));
+    }
+    let ty = essence(&header_value(headers, "content-type"));
+    let point = ctx.point.borrow().clone();
+    if !declared_type(&point, &ty) {
+        return Err(ctx.make_error(
+            "binary_type_unexpected",
+            &format!(
+                "The server answered {} where the operation declares {}.",
+                if ty.is_empty() { "no media type" } else { ty.as_str() },
+                essence(&get_str(&getp(&point, "response"), "media").unwrap_or_default())
+            ),
+        ));
+    }
+    Ok(ty)
+}
+
+// A body's count against its declared length: past it as it arrives, short
+// of it at the end.
+pub fn length_failure(count: u64, length: Option<u64>, ended: bool) -> Option<ProjectNameError> {
+    let length = length?;
+    if length < count {
+        return Some(ProjectNameError::new(
+            "binary_truncated",
+            &format!("The server sent more than the {} bytes it declared.", length),
+        ));
+    }
+    if ended && count != length {
+        return Some(ProjectNameError::new(
+            "binary_truncated",
+            &format!("The server sent {} of the {} bytes it declared.", count, length),
+        ));
+    }
+    None
 }
 
 pub fn transfer_hosts(ctx: &Rc<Context>) -> Vec<String> {
@@ -125,6 +301,110 @@ pub fn cross_origin(from: &str, to: &str) -> bool {
         (Some(f), Some(t)) => !same_origin(&f, &t),
         _ => true,
     }
+}
+
+pub const REDIRECT_MAX: usize = 5;
+const REDIRECT_STATUS: [u16; 5] = [301, 302, 303, 307, 308];
+const FILE_REDIRECT: [u16; 4] = [301, 302, 307, 308];
+
+// A request whose body was built from a binary source.
+pub fn carries_file(ctx: &Context) -> bool {
+    ctx.sources
+        .borrow()
+        .as_ref()
+        .map_or(false, |s| s.iter().any(|(_, l)| matches!(l, crate::utility::binary::Lifted::Source(_))))
+}
+
+// A transfer, or a request that carries a file: held to the hop rule
+// whatever transport sends it.
+pub fn governed(ctx: &Context) -> bool {
+    ctx.transfer().is_some() || carries_file(ctx)
+}
+
+// One answer of a governed request, as the hop rule reads it.
+pub struct HopAsk<'a> {
+    pub url: &'a str,
+    pub method: &'a str,
+    pub status: u16,
+    pub location: Option<&'a str>,
+    pub hops: usize,
+    pub body: bool,
+    pub replayable: bool,
+    // Set where the transport says it followed a redirect itself.
+    pub redirected: bool,
+    pub final_url: Option<&'a str>,
+}
+
+pub enum Hop {
+    Answer,
+    Refuse(&'static str),
+    Follow { next: String, method: String, toget: bool, cross: bool },
+}
+
+// What a governed request does with an answer: takes it, refuses it, or
+// asks again where it points. Every transport's hop loop asks this.
+pub fn next_hop(ctx: &Rc<Context>, ask: &HopAsk) -> Hop {
+    let followed = ask.final_url.map_or(false, |u| !u.is_empty() && cross_origin(ask.url, u));
+    if ask.redirected || followed {
+        return Hop::Refuse("the transport followed a redirect itself");
+    }
+    let transfer = ctx.transfer();
+    let file = carries_file(ctx);
+    let filed = transfer.is_none() && file && FILE_REDIRECT.contains(&ask.status);
+    let unfollowed = |why: &'static str| if filed { Hop::Refuse(why) } else { Hop::Answer };
+
+    let Some(location) = ask.location.filter(|l| !l.is_empty()) else {
+        return unfollowed("it names no location");
+    };
+    if !REDIRECT_STATUS.contains(&ask.status) {
+        return Hop::Answer;
+    }
+    if REDIRECT_MAX <= ask.hops {
+        return unfollowed("it is past the redirect limit");
+    }
+    let joined = ureq::request("GET", ask.url)
+        .request_url()
+        .ok()
+        .and_then(|from| from.as_url().join(location).ok());
+    let Some(next) = joined.map(|u| u.to_string()) else {
+        return unfollowed("its location is not a URL");
+    };
+
+    // As the platform does: a 303, or a 301 or 302 to a POST, becomes a GET.
+    let among = |names: &[&str]| names.iter().any(|m| ask.method.eq_ignore_ascii_case(m));
+    let toget = if 303 == ask.status {
+        !among(&["GET", "HEAD"])
+    } else {
+        among(&["POST"]) && 307 != ask.status && 308 != ask.status
+    };
+    if toget && 303 != ask.status && file {
+        return Hop::Refuse("it would send the request again without its file");
+    }
+
+    let cross = cross_origin(ask.url, &next);
+    let direction = match &transfer {
+        Some(t) => Some(t.borrow().direction.clone()),
+        None if ask.body && file => Some("write".to_string()),
+        None => None,
+    };
+    match direction {
+        Some(direction) => {
+            if cross {
+                register_capability(ctx, &next);
+            }
+            let upload = "write" == direction || ask.body;
+            let spent = ask.body && !toget && !ask.replayable;
+            let why = hop_refusal(ask.url, &next, upload, &transfer_hosts(ctx))
+                .or(if spent { Some("its body, a stream, cannot be sent again") } else { None });
+            if let Some(why) = why {
+                return Hop::Refuse(why);
+            }
+        }
+        None if ask.body && cross => return Hop::Answer,
+        None => {}
+    }
+    let method = if toget { "GET".to_string() } else { ask.method.to_string() };
+    Hop::Follow { next, method, toget, cross }
 }
 
 pub fn redirect_refused(ctx: &Context, status: u16, why: &str) -> ProjectNameError {
@@ -240,9 +520,13 @@ impl Read for IdleReader {
 }
 
 // The bytes a transfer moved, for a record of it; never the bytes themselves.
-pub fn transfer_moved(ctx: &Rc<Context>) -> Option<(String, String, u64)> {
+// A stream handed to the caller is read after the record: it has no count.
+pub fn transfer_moved(ctx: &Rc<Context>) -> Option<(String, String, Option<u64>)> {
     let transfer = ctx.transfer()?;
     let t = transfer.borrow();
+    if t.streamed {
+        return Some((t.slot.clone(), t.direction.clone(), None));
+    }
     let bytes = if 0 < t.attempt || 0 < t.count {
         t.count
     } else if "read" == t.direction {
@@ -252,5 +536,5 @@ pub fn transfer_moved(ctx: &Rc<Context>) -> Option<(String, String, u64)> {
         spec.map(|s| crate::utility::media::body_bytes(&s.borrow().body).map(|b| b.len() as u64).unwrap_or(0))
             .unwrap_or(0)
     };
-    Some((t.slot.clone(), t.direction.clone(), bytes))
+    Some((t.slot.clone(), t.direction.clone(), Some(bytes)))
 }
