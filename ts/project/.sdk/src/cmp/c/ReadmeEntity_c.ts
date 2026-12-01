@@ -1,12 +1,13 @@
 
-import { cmp, each, Content, canonKey, canonScalarKey, entityIdField, entityOps, matchExampleItems, requestExampleItems, fact, entityListVar } from '@voxgig/sdkgen'
+import { cmp, each, Content, canonKey, entityIdField, entityOps, matchExampleItems, requestExampleItems, fact, entityListVar, entitySlots, ReadmeEntityFiles } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
 
-import { cIdent, cVarName, cListMatch, cString } from './utility_c'
+import { cIdent, cVarName, cListMatch, cString, cLit } from './utility_c'
+import { fileLang } from './fileexample_c'
 
 
 // Canonical type sentinel -> a C type name for the field/param tables. The
@@ -21,18 +22,6 @@ function cType(type: any): string {
   if ('ARRAY' === k) return 'voxgig_value* (list)'
   if ('OBJECT' === k) return 'voxgig_value* (map)'
   return 'voxgig_value*'
-}
-
-
-// A type-correct C expression constructing a voxgig struct Value.
-function cLit(type: any, placeholder: string = 'example'): string {
-  const k = canonScalarKey(type)
-  if ('NULL' === k) return 'v_null()'
-  if ('INTEGER' === k || 'NUMBER' === k) return 'v_num(1)'
-  if ('BOOLEAN' === k) return 'v_bool(true)'
-  if ('ARRAY' === k) return 'v_list()'
-  if ('OBJECT' === k) return 'v_map()'
-  return `v_str(${cString(placeholder)})`
 }
 
 
@@ -66,6 +55,9 @@ const ReadmeEntity = cmp(function ReadmeEntity(props: any) {
   if (0 === publishedEntities.length) {
     return
   }
+
+  // The README shows one entity's files: the first that has a slot.
+  const filer = publishedEntities.find((e: any) => 0 < entitySlots(e).length)
 
   Content(`
 
@@ -189,6 +181,10 @@ Entity* ${evar} = ${acc}(client, NULL);
       Content(`\`\`\`
 
 `)
+    }
+
+    if (entity === filer) {
+      ReadmeEntityFiles({ target, entity, lang: fileLang(model, entity, target) })
     }
   })
 })

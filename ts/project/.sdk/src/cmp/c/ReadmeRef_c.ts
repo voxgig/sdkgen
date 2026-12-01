@@ -1,13 +1,14 @@
 
-import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, clientOptions, requiredItems } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures } from '@voxgig/sdkgen'
+import { cmp, each, Content, codecTier, canonKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, clientOptions, requiredItems } from '@voxgig/sdkgen'
+import { ReadmeRefFeatures, ReadmeRefFiles } from '@voxgig/sdkgen'
 
 import {
   KIT,
   getModelPath,
 } from '@voxgig/apidef'
 
-import { cIdent, cVarName, cListMatch, cString } from './utility_c'
+import { cIdent, cVarName, cListMatch, cString, cLit } from './utility_c'
+import { fileLang } from './fileexample_c'
 
 
 // Canonical type sentinel -> a C type name for the field/param tables.
@@ -20,18 +21,6 @@ function cType(type: any): string {
   if ('ARRAY' === k) return 'voxgig_value* (list)'
   if ('OBJECT' === k) return 'voxgig_value* (map)'
   return 'voxgig_value*'
-}
-
-
-// A type-correct C expression constructing a voxgig struct Value.
-function cLit(type: any, placeholder: string = 'example'): string {
-  const k = canonScalarKey(type)
-  if ('NULL' === k) return 'v_null()'
-  if ('INTEGER' === k || 'NUMBER' === k) return 'v_num(1)'
-  if ('BOOLEAN' === k) return 'v_bool(true)'
-  if ('ARRAY' === k) return 'v_list()'
-  if ('OBJECT' === k) return 'v_map()'
-  return `v_str(${cString(placeholder)})`
 }
 
 
@@ -151,8 +140,9 @@ ${Name}SDK* client = test_sdk(NULL, NULL);
     publishedEntities.map((ent: any) => {
       Content(`#### \`Entity* ${ident}_${cVarName(ent.name)}(${Name}SDK* client, voxgig_value* entopts)\`
 
-Create a new \`${ent.Name}\` entity instance. Pass \`NULL\` for no initial
-options.
+Create a new \`${ent.Name}\` entity instance, with empty data and match.
+\`entopts\` is a map of the instance's options, such as \`active\`, kept on
+its context; pass \`NULL\` for none.
 
 `)
     })
@@ -348,6 +338,7 @@ Entity* result = ${evar}->vt->${opname}(${evar}, ${cmapExpr(updatePairs)}, NULL,
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
             const note = bodyNote(ent.op[opname], {
               tier: codecTier(target),
+              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
               values: 'a string value holding the bytes, such as `voxgig_new_string_n`',
               source: 'a `BinaryField` beside the data, through `entity_' + opname +
                 '_with(e, data, sources, n, ctrl, &err)`, its source made by ' +
@@ -357,6 +348,9 @@ Entity* result = ${evar}->vt->${opname}(${evar}, ${cmapExpr(updatePairs)}, NULL,
           }
         })
       }
+
+
+      ReadmeRefFiles({ target, entity: ent, lang: fileLang(model, ent, target) })
 
 
       // Common methods

@@ -1,6 +1,6 @@
 
 import { cmp, each, Content, codecTier, canonKey, canonScalarKey, File, isAuthActive, entityIdField, entityOps, bodyNote, matchExampleItems, requestExampleItems, featureDocs, fact, clientOptions, requiredItems } from '@voxgig/sdkgen'
-import { ReadmeRefFeatures } from '@voxgig/sdkgen'
+import { ReadmeRefFeatures, ReadmeRefFiles } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -8,6 +8,7 @@ import {
 } from '@voxgig/apidef'
 
 import { cljListMatch, cljString } from './utility_clojure'
+import { fileLang } from './fileexample_clojure'
 
 
 // A type-correct Clojure literal for a field's canonical type.
@@ -140,7 +141,7 @@ Create a test client with mock features active. Both arguments may be \`nil\`.
     publishedEntities.map((ent: any) => {
       Content(`#### \`(api/${ent.name} client data)\`
 
-Create a new \`${ent.Name}\` entity instance. Pass \`nil\` for no initial data.
+Create a new \`${ent.Name}\` entity instance, with empty data and match. \`data\` is the entity's options, a map in which \`"active"\` defaults to \`true\`, not its record; pass \`nil\` for none.
 
 `)
     })
@@ -338,6 +339,7 @@ ${updateLines}      ;; ${'patch' === opname ? 'Only the fields to change' : 'Fie
           if ('create' === opname || 'update' === opname || 'patch' === opname) {
             const note = bodyNote(ent.op[opname], {
               tier: codecTier(target),
+              feature: featureDocs(model, target).some((f: any) => 'binary' === f.name),
               values: 'a byte array, a `String` or an `InputStream`',
               source: 'a source made by `(api/binary-bytes data {:name name :type type})`',
               once: 'an `InputStream`',
@@ -346,6 +348,9 @@ ${updateLines}      ;; ${'patch' === opname ? 'Only the fields to change' : 'Fie
           }
         })
       }
+
+
+      ReadmeRefFiles({ target, entity: ent, lang: fileLang(model, ent, target) })
 
 
       // Common methods
