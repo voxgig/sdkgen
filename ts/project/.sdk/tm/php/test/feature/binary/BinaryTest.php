@@ -1890,7 +1890,7 @@ class BinaryTest extends TestCase
                     $r = self::resumed($k, fn () => is_int($over) ? self::krest($over) : self::krest(5000, $over));
                     $this->assertSame('binary_resume_invalid', $r['err']?->sdk_code, $what);
                     $this->assertSame($before, ($k['bytes'])(), $what);
-                    $this->assertFileDoesNotExist($k['file'], $what);
+                    $this->assertFalse(file_exists($k['file']), $what);
                 }
                 $r = self::resumed($k, fn () => self::answer(200, self::typed(['etag' => '"k2"',
                     'content-length' => (string)self::KSIZE]), $full), ['restart' => false]);
@@ -1913,7 +1913,7 @@ class BinaryTest extends TestCase
                 $r = self::resumed($k, fn () => self::krest(5000, [], substr($full, 5000) . str_repeat("\0", 100)));
                 $this->assertSame('binary_truncated', $r['err']?->sdk_code);
                 $this->assertSame(1, $r['calls']);
-                $this->assertFileDoesNotExist($k['file']);
+                $this->assertFalse(file_exists($k['file']));
                 $dir = self::tmpdir();
                 $fetch = self::scripted(fn ($_u, $_d, $n) => 1 === $n ? self::kcut(5000) : self::krest(6000), $calls);
                 $this->assertSame('binary_truncated', self::refused(fn () => self::h(self::via($fetch), $read)
@@ -1931,7 +1931,7 @@ class BinaryTest extends TestCase
                         ['keepPartial' => true]));
                     $this->assertSame('binary_type_unexpected', $err->sdk_code, $what);
                     $this->assertCount(2, $calls, $what);
-                    $this->assertFileDoesNotExist($dir . '/g.bin', $what);
+                    $this->assertFalse(file_exists($dir . '/g.bin'), $what);
                     $this->assertSame(substr($full, 0, 5000), file_get_contents($dir . '/' . ($err->resume['part'] ?? '')),
                         $what . ': the continuation was written');
 
@@ -1948,7 +1948,7 @@ class BinaryTest extends TestCase
                     $r = self::resumed($k, fn () => self::krest(5000, $over));
                     $this->assertSame('binary_type_unexpected', $r['err']?->sdk_code, $what);
                     $this->assertSame($before, ($k['bytes'])(), $what);
-                    $this->assertFileDoesNotExist($k['file'], $what);
+                    $this->assertFalse(file_exists($k['file']), $what);
                 }
                 return;
             case 'H41 resumed digest':
@@ -1958,14 +1958,14 @@ class BinaryTest extends TestCase
                 $k = self::kept();
                 $r = self::resumed($k, fn () => self::krest(5000, ['content-digest' => $wrong]));
                 $this->assertSame('binary_digest_mismatch', $r['err']?->sdk_code, 'a wrong digest of the part passed');
-                $this->assertFileDoesNotExist($k['file']);
+                $this->assertFalse(file_exists($k['file']));
 
                 $k = self::kept();
                 $before = ($k['bytes'])();
                 $r = self::resumed($k, fn () => self::krest(5000, ['content-digest' => $part('sha-256')]),
                     ['requireDigest' => true]);
                 $this->assertSame('binary_digest_required', $r['err']?->sdk_code, 'a digest of the part stood for the file');
-                $this->assertFileDoesNotExist($k['file']);
+                $this->assertFalse(file_exists($k['file']));
                 $this->assertSame($before, ($k['bytes'])());
 
                 $k = self::kept();
@@ -1985,7 +1985,7 @@ class BinaryTest extends TestCase
                 $k = self::kept();
                 $r = self::resumed($k, fn () => self::krest(5000, ['repr-digest' => $wrong]));
                 $this->assertSame('binary_digest_mismatch', $r['err']?->sdk_code);
-                $this->assertFileDoesNotExist($k['file']);
+                $this->assertFalse(file_exists($k['file']));
 
                 $dir = self::tmpdir();
                 $fetch = self::scripted(fn ($_u, $_d, $n) => 1 === $n ? self::kcut(5000) :
@@ -2043,7 +2043,7 @@ class BinaryTest extends TestCase
                 unset($bare['sha256']);
                 $this->assertSame('binary_resume_invalid', $resume(null, $bare), 'no hash');
                 $this->assertSame($before, ($k['bytes'])());
-                $this->assertFileDoesNotExist($k['file']);
+                $this->assertFalse(file_exists($k['file']));
                 return;
             case 'H25 swapped partial':
                 $k = self::kept();
@@ -2070,7 +2070,7 @@ class BinaryTest extends TestCase
                 $this->assertTrue($swapped, 'no progress was reported');
                 $this->assertSame('binary_resume_invalid', $err->sdk_code);
                 $this->assertSame('VICTIM', file_get_contents($victim));
-                $this->assertFileDoesNotExist($k['file'], 'the destination was written');
+                $this->assertFalse(file_exists($k['file']), 'the destination was written');
                 return;
             case 'H26 token on error':
                 $dir = self::tmpdir();
