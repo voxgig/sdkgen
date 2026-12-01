@@ -497,6 +497,7 @@ func makeRequestUtil(_ ctx: Context) throws -> Response {
     m.entries["err"] = .nat(ctx.makeError("request_no_response", "response: undefined"))
     response = Response(m)
   } else if let fm = fetched.asMap {
+    registerLocation(ctx, url, fetched)
     response = Response(fm)
   } else {
     response.err = ctx.makeError("request_invalid_response", "response: invalid type")

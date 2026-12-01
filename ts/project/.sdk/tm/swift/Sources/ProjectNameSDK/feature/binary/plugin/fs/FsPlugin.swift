@@ -419,9 +419,14 @@ extension BinaryPlugin {
 
     override var replayable: Bool { true }
 
-    // Opened without blocking, so a FIFO put in its place cannot hold the
-    // process, and checked on the open descriptor, not by its name.
     override func chunks(_ ctx: Context) throws -> () throws -> Data? {
+      return try openAt(ctx, 0)
+    }
+
+    // Opened without blocking, so a FIFO put in its place cannot hold the
+    // process, and checked on the open descriptor, not by its name. Read at
+    // a position, so a reader from an offset seeks.
+    override func openAt(_ ctx: Context, _ offset: Int64) throws -> () throws -> Data? {
       let changed = {
         ctx.makeError("binary_source_refused", "The file given to BinarySource.path() changed size " +
           "since it was named.")
@@ -444,36 +449,54 @@ extension BinaryPlugin {
         throw changed()
       }
       hold(fd)
-      var current: Int32? = fd
-      var left = declared
-      let finish = { [weak self] in
-        if let one = current {
-          current = nil
-          self?.drop(one)
-        }
-      }
-      return { [weak self] in
-        guard let one = current, self?.holds(one) == true else {
+      let reading = Reading(self, fd)
+      var at = Swift.max(0, Swift.min(offset, declared))
+      return {
+        guard let one = reading.fd, reading.source.holds(one) else {
           return nil
         }
+        let left = reading.source.declared - at
         if left <= 0 {
-          finish()
+          reading.finish()
           return nil
         }
-        var buf = [UInt8](repeating: 0, count: Int(min(Int64(65536), left)))
-        let got = buf.withUnsafeMutableBytes { read(one, $0.baseAddress, $0.count) }
+        var buf = [UInt8](repeating: 0, count: Int(Swift.min(Int64(65536), left)))
+        let got = buf.withUnsafeMutableBytes { pread(one, $0.baseAddress, $0.count, off_t(at)) }
         if got < 0 {
           let number = errno
-          finish()
+          reading.finish()
           throw BinaryPlugin.failed(ctx, "binary_source_refused",
             "The file given to BinarySource.path() cannot be read", number)
         }
         if got == 0 {
-          finish()
+          reading.finish()
           throw changed()
         }
-        left -= Int64(got)
+        at += Int64(got)
         return Data(buf[0..<got])
+      }
+    }
+
+    // One reader's descriptor: closed at its end, or when the reader is
+    // dropped before it, as a session's slice is.
+    private final class Reading {
+      let source: PathSource
+      private(set) var fd: Int32?
+
+      init(_ source: PathSource, _ fd: Int32) {
+        self.source = source
+        self.fd = fd
+      }
+
+      func finish() {
+        if let one = fd {
+          fd = nil
+          source.drop(one)
+        }
+      }
+
+      deinit {
+        finish()
       }
     }
 

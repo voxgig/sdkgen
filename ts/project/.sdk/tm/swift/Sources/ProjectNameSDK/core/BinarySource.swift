@@ -30,6 +30,28 @@ open class BinarySourceBase: CustomStringConvertible {
     return { nil }
   }
 
+  // A reader from an offset. A source that cannot seek reads past the bytes
+  // before it, and is read once either way.
+  open func openAt(_ ctx: Context, _ offset: Int64) throws -> () throws -> Data? {
+    let next = try chunks(ctx)
+    var skip = offset
+    return {
+      while let chunk = try next() {
+        if skip <= 0 {
+          return chunk
+        }
+        if Int64(chunk.count) <= skip {
+          skip -= Int64(chunk.count)
+          continue
+        }
+        let rest = Data(chunk.dropFirst(Int(skip)))
+        skip = 0
+        return rest
+      }
+      return nil
+    }
+  }
+
   // What the source holds open is let go: a request that ended before its
   // body was read leaves nothing of the caller's open.
   open func release() {}
@@ -64,7 +86,11 @@ public final class BinarySource: BinarySourceBase {
   public override var replayable: Bool { true }
 
   public override func chunks(_ ctx: Context) throws -> () throws -> Data? {
-    let data = self.data
+    return try openAt(ctx, 0)
+  }
+
+  public override func openAt(_ ctx: Context, _ offset: Int64) throws -> () throws -> Data? {
+    let data = 0 < offset ? Data(self.data.dropFirst(Int(Swift.min(offset, Int64(self.data.count))))) : self.data
     var sent = false
     return {
       if sent {
@@ -296,4 +322,8 @@ public protocol BinaryTransfers: AnyObject {
   func put(_ call: BinaryCall, _ source: Any, _ opts: VMap?, _ ctrl: VMap?) throws
   func info(_ entity: AnyObject, _ slot: String) -> VMap?
   func token(_ entity: AnyObject, _ slot: String) -> VMap?
+  // An upload session entity's send(), token() and resume().
+  func sessionSend(_ entity: ProjectNameEntityBase, _ source: Any, _ opts: VMap?, _ ctrl: VMap?) throws
+  func sessionToken(_ entity: ProjectNameEntityBase) -> VMap
+  func sessionResume(_ entity: ProjectNameEntityBase, _ token: VMap) throws -> ProjectNameEntityBase
 }

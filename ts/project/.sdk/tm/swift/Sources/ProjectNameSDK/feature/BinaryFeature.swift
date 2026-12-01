@@ -25,6 +25,8 @@ public struct BinaryPlugin {
   // resume: the token check, and the receive step of a save() that resumes.
   var check: ((Context, Value, String, VMap, String) throws -> VMap)? = nil
   var receive: ((ResumeEnv, Context, Response, VMap, Expect, PartSink) throws -> Void)? = nil
+  // session-tus, session-rufh: an upload session's wire dialect.
+  var session: Dialect? = nil
 
   public init(name: String) {
     self.name = name
@@ -92,6 +94,19 @@ public struct BinaryPlugin {
     let sha256: () -> String
     let commit: () throws -> Void
     let abort: () -> Void
+  }
+
+  // What an upload session sends and reads, by lowercase header name. A
+  // dialect with no completeOf completes by the offset alone.
+  struct Dialect {
+    let dialect: String
+    let revision: String
+    let offsetHeaders: () -> [String: String]
+    let appendHeaders: (Int64, Int64, Bool) -> [String: String]
+    let offsetOf: (VMap) -> HeaderInteger
+    let sizeOf: (VMap) -> HeaderInteger
+    let limitOf: ((VMap) -> Int64?)?
+    let completeOf: ((VMap) -> Bool?)?
   }
 
   // What the resume plugin's loop needs of the feature for one call, as plain
@@ -230,6 +245,12 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
       headers.entries[name] = .string(value)
     }
 
+    for (name, value) in gpath(transfer, "session", "headers").asMap?.entries ?? [:] {
+      if let text = value.asString {
+        setHeader(name, text)
+      }
+    }
+
     if transfer.entries["direction"]?.asString == "read" {
       if let range = transfer.entries["range"]?.asMap {
         setHeader("range", BinaryFeature.rangeHeader(range))
@@ -254,6 +275,10 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
 
   // What an upload's answer says of the stored version.
   public override func preDone(_ ctx: Context) {
+    if let transfer = ctx.transfer, let session = gp(transfer, "session").asMap {
+      session.entries["answer"] = .map(BinaryFeature.headerMap(ctx.result?.headers))
+    }
+    sessionCreated(ctx)
     guard let transfer = ctx.transfer, isMine(transfer),
       transfer.entries["direction"]?.asString == "write"
     else {
@@ -269,6 +294,63 @@ public final class BinaryFeature: BaseFeature, BinaryTransfers {
     }
     transfer.entries["status"] = info.entries["status"]
     transfer.entries["info"] = .map(info)
+  }
+
+  public func sessionSend(_ entity: ProjectNameEntityBase, _ source: Any, _ opts: VMap?, _ ctrl: VMap?) throws {
+    try SessionRun(self, entity).send(source, opts, ctrl)
+  }
+
+  public func sessionToken(_ entity: ProjectNameEntityBase) -> VMap {
+    return SessionRun(self, entity).token()
+  }
+
+  public func sessionResume(_ entity: ProjectNameEntityBase, _ token: VMap) throws -> ProjectNameEntityBase {
+    return try SessionRun(self, entity).resume(token)
+  }
+
+  func dialectPlugin(_ name: String) -> BinaryPlugin.Dialect? {
+    return plugins[name]?.session
+  }
+
+  func option(_ name: String) -> Value {
+    return fopt(options, name)
+  }
+
+  func refusesWrite(_ ctx: Context) -> ProjectNameError? {
+    return fopt(options, "write") == .bool(false) ? denied(ctx, "write") : nil
+  }
+
+  // A session's own run of an operation: marked as this feature's, so its
+  // dialect's headers are sent; it reports no progress of its own.
+  func sessionTransfer(_ dialect: String, _ phase: String, _ headers: [String: String]) -> VMap {
+    let sent = VMap()
+    for (name, value) in headers {
+      sent.entries[name] = .string(value)
+    }
+    let transfer = vm(
+      ("slot", .string("")), ("direction", .string("write")), ("count", .int(0)), ("attempt", .int(0)),
+      ("session", .map(vm(("dialect", .string(dialect)), ("phase", .string(phase)), ("headers", .map(sent))))))
+    transfer.entries["mark$"] = .nat(Mark(self))
+    return transfer
+  }
+
+  // A create of a session entity says where the session is.
+  private func sessionCreated(_ ctx: Context) {
+    guard ctx.op?.name == "create", let entity = ctx.entity as? ProjectNameEntityBase,
+      entity.binarySession != nil, let result = ctx.result, result.ok, let url = ctx.spec?.url
+    else {
+      return
+    }
+    SessionRun.located(entity, url, Response.headerValue(.map(result.headers), "location"))
+  }
+
+  // An answer's headers, plain, by lowercase name.
+  static func headerMap(_ headers: VMap?) -> VMap {
+    let out = VMap()
+    for (name, value) in headers?.entries ?? [:] {
+      out.entries[name.lowercased()] = .string(value.asString ?? stringify(value))
+    }
+    return out
   }
 
   public func bytes(_ call: BinaryCall, _ opts: VMap?, _ ctrl: VMap?) throws -> Data {

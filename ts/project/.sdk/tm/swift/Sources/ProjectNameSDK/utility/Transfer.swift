@@ -282,6 +282,21 @@ func registerCapability(_ ctx: Context?, _ url: String) {
   }
 }
 
+// A Location an answer gives on another origin than the request's names a
+// resource there, such as an upload session: a capability from the moment
+// the answer arrives.
+func registerLocation(_ ctx: Context?, _ requested: String, _ answer: Value) {
+  let location = Response.headerValue(gp(answer, "headers"), "location")
+  guard !location.isEmpty, let to = resolveLocation(requested, location),
+    let source = URLComponents(string: requested), let target = URLComponents(string: to)
+  else {
+    return
+  }
+  if originKey(source) != originKey(target) {
+    registerCapability(ctx, to)
+  }
+}
+
 private func isLoopback(_ parts: URLComponents) -> Bool {
   return loopbackHosts.contains((parts.host ?? "").lowercased())
 }

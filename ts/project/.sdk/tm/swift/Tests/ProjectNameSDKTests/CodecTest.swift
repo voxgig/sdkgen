@@ -419,7 +419,8 @@ final class CodecTest: XCTestCase {
             })
           }
 
-          if rbkind == "raw" && writes {
+          // An upload session's append is its driver's, not a slot.
+          if rbkind == "raw" && writes && !session(make) {
             let binary = gp(rb, "binary").asBool == true
             out.append(Case(name: label + " sends a raw " + (binary ? "binary" : "text") + " body") { net in
               net.answer("application/json", Data("{\"id\":\"p1\"}".utf8))
@@ -916,6 +917,13 @@ final class CodecTest: XCTestCase {
     }
   }
 
+  // The generated marker of an upload session entity.
+  static let probe = ProjectNameSDK(vm(("base", .string("http://127.0.0.1:1"))))
+
+  static func session(_ make: (ProjectNameSDK) -> ProjectNameEntityBase) -> Bool {
+    return make(probe).binarySession != nil
+  }
+
   static let originSecret = "ORIGIN-SECRET-w2e3r4t5"
   static let capability = "CAPSIG-q1w2e3r4t5"
 
@@ -924,7 +932,7 @@ final class CodecTest: XCTestCase {
     var out: [(make: (ProjectNameSDK) -> ProjectNameEntityBase, slot: String, point: VMap, way: String)] = []
     let entities = gp(SdkConfig.sharedConfig(), "entity").asMap ?? VMap()
     for ename in sorted(entities.entries.keys) {
-      guard let make = CodecEntities.entities[ename] else { continue }
+      guard let make = CodecEntities.entities[ename], !session(make) else { continue }
       let ops = gp(entities.entries[ename] ?? .noval, "op").asMap ?? VMap()
       for opname in ["load", "update", "patch", "create"] {
         for pointv in gp(ops.entries[opname] ?? .noval, "points").asList?.items ?? [] {

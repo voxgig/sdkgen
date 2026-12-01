@@ -15420,7 +15420,7 @@ const SESSION_LINE = /binary: session ran (\d+) case\(s\), (\d+) failed/
 
 // The targets whose binary suite drives upload sessions, in both dialects:
 // their lane generates the session entities and turns the dialect plugins on.
-const SESSION_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'ts', 'zig']
+const SESSION_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift', 'ts', 'zig']
 
 const SESSION_PLUGINS = ['session-rufh', 'session-tus']
 
@@ -15824,6 +15824,10 @@ final class BinaryOffProbe: XCTestCase {
     attempt { _ = try handle?.stream(nil, nil) }
     attempt { _ = try BinarySource.path(client, "x") }
     attempt { _ = try BinarySource.stream(client, [Data]()) }
+    // An upload session's send, where the SDK has the session entity.
+    if let make = CodecEntities.entities["upload"], let session = CodecEntities.session(make(client)) {
+      attempt { _ = try session.send(Data("x".utf8), nil, nil) }
+    }
     print("BINARY-OFF " + codes.joined(separator: ","))
   }
 }

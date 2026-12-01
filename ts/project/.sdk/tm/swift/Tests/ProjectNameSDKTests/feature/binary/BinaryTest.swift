@@ -193,6 +193,59 @@ final class BinaryTest: XCTestCase {
     var fileName = "take.bin"
     private var resume: Resume? = nil
 
+    // Upload sessions, both dialects, each by its create's path: what each
+    // holds, and what a case counts.
+    struct Kept {
+      var size: Int
+      var bytes: Data
+      var dialect: String
+      var location: String
+    }
+    private var uploads: [String: Kept] = [:]
+    private var sessionPaths: [String: String] = [:]
+    private var elsewhere = ""
+    private var patched: [(headers: [String: String], length: Int)] = []
+    private var offsetReads = 0
+
+    func sessions(_ paths: [String: String], _ other: String) {
+      lock.lock()
+      sessionPaths = paths
+      elsewhere = other
+      lock.unlock()
+    }
+
+    func sessionReset(_ given: String? = nil) {
+      lock.lock()
+      fault = given
+      patched = []
+      offsetReads = 0
+      lock.unlock()
+    }
+
+    func plant(_ given: String?) {
+      lock.lock()
+      fault = given
+      lock.unlock()
+    }
+
+    func upload(_ id: String) -> Kept? {
+      lock.lock()
+      defer { lock.unlock() }
+      return uploads[id]
+    }
+
+    var patches: [(headers: [String: String], length: Int)] {
+      lock.lock()
+      defer { lock.unlock() }
+      return patched
+    }
+
+    var reads: Int {
+      lock.lock()
+      defer { lock.unlock() }
+      return offsetReads
+    }
+
     // What the resume block's file does per request: each answer in turn
     // sends `cuts` bytes of its body and closes; `retagAfter` requests in,
     // the file is version 2.
@@ -368,6 +421,105 @@ final class BinaryTest: XCTestCase {
       answer(conn, status, out, part.prefix(cut), false)
     }
 
+    // The session's record: 201 with its Location from a POST, its offset
+    // from a GET, an append from a PATCH that carries the dialect's headers
+    // and the offset held, else 409. A drop keeps the first part of an
+    // append's body and closes with no answer.
+    private func serveSession(_ conn: Int32, _ method: String, _ url: String, _ headers: [String: String],
+      _ rest: [UInt8], _ dialect: String, _ fault: String?)
+    {
+      let body = BinaryTest.requestBody(conn, headers, rest)
+      let own: [(String, String)] = dialect == "tus" ? [("tus-resumable", "1.0.0")] : []
+      let json: [(String, String)] = [("content-type", "application/json")]
+      lock.lock()
+      if method == "POST" {
+        let spec = (try? JSON.parse(String(decoding: body, as: UTF8.self))) ?? .noval
+        let size = Int(numericOption(gp(spec, "size"), 0))
+        let id = "s\(uploads.count)"
+        let location = (fault == "elsewhere" ? elsewhere : "") + url + "/" + id
+        uploads[id] = Kept(size: size, bytes: Data(), dialect: dialect, location: location)
+        lock.unlock()
+        answer(conn, 201, json + [("location", location)] + own,
+          Data("{\"id\":\"\(id)\",\"size\":\(size),\"offset\":0}".utf8))
+        return
+      }
+      let id = url.components(separatedBy: "/").last ?? ""
+      guard var held = uploads[id], fault != "expire", !(fault == "lapse" && method == "PATCH") else {
+        lock.unlock()
+        answer(conn, 404, json, Data("{\"error\":\"gone\"}".utf8))
+        return
+      }
+      if method == "GET" {
+        offsetReads += 1
+        lock.unlock()
+        var out = json + own
+        if held.dialect == "ietf" {
+          out.append(("upload-offset", String(held.bytes.count)))
+        }
+        if fault == "limit" {
+          out.append(("upload-limit", "max-append-size=1024"))
+        }
+        answer(conn, 200, out,
+          Data("{\"id\":\"\(id)\",\"size\":\(held.size),\"offset\":\(held.bytes.count)}".utf8))
+        return
+      }
+      if method == "DELETE" {
+        uploads[id] = nil
+        lock.unlock()
+        answer(conn, 204, own, Data())
+        return
+      }
+      if fault == "drop" {
+        held.bytes.append(body.prefix(600))
+        uploads[id] = held
+        lock.unlock()
+        return
+      }
+      patched.append((headers: headers, length: body.count))
+      let type = headers["content-type"] ?? ""
+      let offset = Int(headers["upload-offset"] ?? "") ?? -1
+      if held.dialect == "tus" && (headers["tus-resumable"] != "1.0.0" || type != "application/offset+octet-stream") {
+        lock.unlock()
+        answer(conn, 412, own, Data())
+        return
+      }
+      if held.dialect == "ietf" &&
+        (headers["upload-draft-interop-version"] != "10" || type != "application/partial-upload")
+      {
+        lock.unlock()
+        answer(conn, 400, [], Data())
+        return
+      }
+      if fault == "advance" {
+        held.bytes.append(body.prefix(100))
+      }
+      var said: [(String, String)] = own
+      said.append(("upload-offset", String(held.bytes.count)))
+      if offset != held.bytes.count {
+        uploads[id] = held
+        lock.unlock()
+        if held.dialect == "ietf" {
+          said.append(("upload-complete", "?0"))
+        }
+        answer(conn, 409, said, Data())
+        return
+      }
+      held.bytes.append(body)
+      uploads[id] = held
+      lock.unlock()
+      let complete = held.bytes.count == held.size
+      if held.dialect == "ietf" && complete != (headers["upload-complete"] == "?1") {
+        answer(conn, 400, [], Data())
+        return
+      }
+      said = own
+      said.append(("upload-offset", String(held.bytes.count)))
+      if held.dialect == "ietf" {
+        said.append(("upload-complete", complete ? "?1" : "?0"))
+      }
+      answer(conn, 204, said, Data())
+    }
+
     private func handle(_ conn: Int32) {
       var got: [UInt8] = []
       var buf = [UInt8](repeating: 0, count: 65536)
@@ -390,10 +542,24 @@ final class BinaryTest: XCTestCase {
         headers[String(line[..<colon]).lowercased()] =
           String(line[line.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
       }
-      let sent = BinaryTest.requestBody(conn, headers, Array(got[(at + 4)...]))
       let method = first.first ?? ""
       let target = 1 < first.count ? first[1] : ""
       let url = target.components(separatedBy: "?").first ?? target
+
+      // An upload session's request takes the case's fault as it arrives.
+      lock.lock()
+      let dialect = sessionPaths.first(where: { url == $0.key || url.hasPrefix($0.key + "/") })?.value
+      let planned = self.fault
+      if dialect != nil && method == "PATCH" && (planned == "drop" || planned == "advance") {
+        self.fault = nil
+      }
+      lock.unlock()
+      if let dialect = dialect {
+        serveSession(conn, method, url, headers, Array(got[(at + 4)...]), dialect, planned)
+        return
+      }
+
+      let sent = BinaryTest.requestBody(conn, headers, Array(got[(at + 4)...]))
       // Everything a case planned for this request is read as it arrives,
       // under the lock, before a byte of the answer is sent.
       lock.lock()
@@ -517,7 +683,8 @@ final class BinaryTest: XCTestCase {
     var multipart: [Slot] = []
     let entities = gp(SdkConfig.sharedConfig(), "entity").asMap ?? VMap()
     for ename in sortedKeys(entities) {
-      guard let make = CodecEntities.entities[ename] else { continue }
+      // An upload session's append is its driver's, not a slot.
+      guard let make = CodecEntities.entities[ename], make(probe).binarySession == nil else { continue }
       let ops = gp(entities.entries[ename] ?? .noval, "op").asMap ?? VMap()
       for opname in sortedKeys(ops) {
         for pointv in gp(ops.entries[opname] ?? .noval, "points").asList?.items ?? [] {
@@ -546,6 +713,10 @@ final class BinaryTest: XCTestCase {
     }
     return (read: read, write: write, multipart: multipart)
   }
+
+  // A client that sends nothing: it makes the entities whose marker says
+  // which are upload sessions.
+  static let probe = ProjectNameSDK(vm(("base", .string("http://127.0.0.1:1"))))
 
   static let noSlot = "binary: skipped, this SDK declares no binary slot"
   // Lazily initialised: the first test that skips prints the line.
@@ -3470,6 +3641,810 @@ final class BinaryTest: XCTestCase {
     }
   }
 
+  // Upload sessions: every session entity, in its dialect, against the
+  // listener's session routes and, for what a server, a token or the caller
+  // may not do to a send(), a scripted system.fetch.
+
+  struct SessionRef {
+    let entity: String
+    let make: (ProjectNameSDK) -> ProjectNameEntityBase
+    let path: String
+    let dialect: String
+  }
+
+  struct SessionCase {
+    let name: String
+    let run: (SessionRef, Server) throws -> Void
+  }
+
+  static let sessionSize = 5000
+
+  static func sessionContent(_ seed: Int) -> Data {
+    return Data((0..<sessionSize).map { UInt8(truncatingIfNeeded: $0 * 13 + seed) })
+  }
+
+  // The entities whose generated marker says they are upload sessions.
+  static func sessionRefs() -> [SessionRef] {
+    var out: [SessionRef] = []
+    let entities = gp(SdkConfig.sharedConfig(), "entity").asMap ?? VMap()
+    for ename in sortedKeys(entities) {
+      guard let make = CodecEntities.entities[ename], let def = make(probe).binarySession,
+        let dialect = gp(def, "dialect").asString,
+        let create = gpath(entities.entries[ename] ?? .noval, "op", "create", "points").asList?.items.first?.asMap
+      else {
+        continue
+      }
+      out.append(SessionRef(entity: ename, make: make, path: url(create), dialect: dialect))
+    }
+    return out
+  }
+
+  static func sessionOf(_ ent: ProjectNameEntityBase) throws -> CodecEntities.AnySession {
+    guard let found = CodecEntities.session(ent) else {
+      throw Failed(description: "no session surface for " + ent.getName())
+    }
+    return found
+  }
+
+  static func pluginOf(_ ref: SessionRef) -> String {
+    return ref.dialect == "tus" ? "session-tus" : "session-rufh"
+  }
+
+  static func sessionOpts(_ pairs: (String, Value)...) -> VMap {
+    return vm(("session", .map(VMap(pairs))))
+  }
+
+  static func opened(_ sdk: ProjectNameSDK, _ ref: SessionRef, _ size: Int = sessionSize) throws
+    -> ProjectNameEntityBase
+  {
+    let ent = ref.make(sdk)
+    _ = try ent.create(vm(("size", .int(Int64(size)))), nil)
+    return ent
+  }
+
+  static func idOf(_ ent: ProjectNameEntityBase) -> String {
+    return gp(ent.data(nil), "id").asString ?? ""
+  }
+
+  static func stored(_ net: Server, _ ent: ProjectNameEntityBase) -> Data? {
+    return net.upload(idOf(ent))?.bytes
+  }
+
+  static func viaJson(_ token: VMap) throws -> VMap {
+    guard let back = try JSON.parse(jsonify(.map(token), indent: 0)).asMap else {
+      throw Failed(description: "the token is not a JSON object")
+    }
+    return back
+  }
+
+  static func sha256Of(_ data: Data) -> String {
+    let hash = BinarySource.Sha256()
+    hash.update(data)
+    return hash.finish()
+  }
+
+  static func masked(_ sdk: ProjectNameSDK, _ pairs: (String, Value)...) -> String {
+    return jsonify(sdk.getUtility().clean(sdk.getRootCtx(), .map(VMap(pairs))), indent: 0)
+  }
+
+  static func conflicted(_ what: () throws -> Void, _ why: String) throws -> ProjectNameError {
+    guard let err = refused(what) else {
+      throw Failed(description: why + ": no error")
+    }
+    try check(err.code == "binary_session_conflict", why + ": " + seenIn(err))
+    try check(err.status == 409, why + ": status \(err.status)")
+    return err
+  }
+
+  // A session server that keeps one upload and answers as its dialect does,
+  // unless the case's script answers first.
+  final class SessionScript {
+    let dialect: String
+    var size = 0
+    var bytes = Data()
+    var patches = 0
+    var reads = 0
+    var puts: [String] = []
+    var complete = false
+    var read: ((SessionScript) -> Value?)? = nil
+    var append: ((SessionScript, Int, Data, Bool) -> Value?)? = nil
+
+    init(_ dialect: String) {
+      self.dialect = dialect
+    }
+
+    func done(_ yes: Bool) -> [(String, String)] {
+      return dialect == "ietf" ? [("upload-complete", yes ? "?1" : "?0")] : []
+    }
+
+    // An answer as the transport gives one: its headers, and its body as
+    // text and as the JSON the pipeline reads.
+    func say(_ status: Int, _ headers: [(String, String)], _ body: String? = nil) -> Value {
+      let own: [(String, String)] = dialect == "tus" ? [("tus-resumable", "1.0.0")] : []
+      if let text = body {
+        return BinaryTest.jsonReply(status, text, own + headers)
+      }
+      return BinaryTest.reply(status, [("content-type", "application/json")] + own + headers)
+    }
+
+    func record(_ offset: Int) -> String {
+      return "{\"id\":\"s1\",\"size\":\(size),\"offset\":\(offset)}"
+    }
+
+    var fetch: SystemFetch {
+      return { [self] url, def in take(url, def) }
+    }
+
+    private func take(_ url: String, _ def: VMap) -> Value {
+      let method = (gp(def, "method").asString ?? "GET").uppercased()
+      var body = Data()
+      let given = gp(def, "body")
+      if let reader = given.asNative as? () throws -> Data? {
+        do {
+          while let chunk = try reader() {
+            body.append(chunk)
+          }
+        } catch {
+          return .map(vm(("err", .nat(error))))
+        }
+      } else if let data = bytesOf(given) {
+        body = data
+      } else if let text = given.asString {
+        body = Data(text.utf8)
+      }
+      let headers = gp(def, "headers")
+      if method == "POST" {
+        let spec = (try? JSON.parse(String(decoding: body, as: UTF8.self))) ?? .noval
+        size = Int(numericOption(gp(spec, "size"), 0))
+        complete = dialect == "tus" && 0 == size
+        let path = URLComponents(string: url)?.path ?? ""
+        return say(201, [("location", path + "/s1")], record(0))
+      }
+      if method == "GET" {
+        reads += 1
+        if let scripted = read?(self) {
+          return scripted
+        }
+        return say(200, [("upload-offset", String(bytes.count))] + done(complete), record(bytes.count))
+      }
+      patches += 1
+      let marked = Response.headerValue(headers, "upload-complete")
+      puts.append(marked)
+      let offset = Int(Response.headerValue(headers, "upload-offset")) ?? -1
+      let last = marked == "?1"
+      if let scripted = append?(self, offset, body, last) {
+        return scripted
+      }
+      if offset != bytes.count {
+        return say(409, [("upload-offset", String(bytes.count))])
+      }
+      bytes.append(body)
+      complete = bytes.count == size && (dialect == "tus" || last)
+      return say(204, [("upload-offset", String(bytes.count))] + done(complete))
+    }
+  }
+
+  static func scriptedOpen(_ ref: SessionRef, _ s: SessionScript, _ opts: VMap? = nil,
+    _ size: Int = sessionSize, _ sdkopts: VMap? = nil) throws -> (sdk: ProjectNameSDK, ent: ProjectNameEntityBase)
+  {
+    let options = VMap(sdkopts?.entries ?? [:])
+    options.entries["system"] = .map(vm(("fetch", .nat(s.fetch))))
+    let sdk = at("http://api.test", opts, options)
+    return (sdk: sdk, ent: try opened(sdk, ref, size))
+  }
+
+  // A caller's stream, closed by the SDK when it lets the stream go.
+  static func callerStream(_ size: Int) -> InputStream {
+    return InputStream(data: Data((0..<size).map { UInt8(truncatingIfNeeded: $0 / 500) }))
+  }
+
+  // A session the server dropped after its first append, and its token.
+  static func droppedSession(_ ref: SessionRef, _ content: Data) throws -> (s: SessionScript, token: VMap) {
+    let s = SessionScript(ref.dialect)
+    s.append = { s, _, _, _ in 2 == s.patches ? s.say(500, [], "{}") : nil }
+    let opened = try scriptedOpen(ref, s, sessionOpts(("chunk", .int(1000)), ("attempts", .int(1))))
+    let session = try sessionOf(opened.ent)
+    try check(refused { _ = try session.send(content, nil, nil) } != nil, "the dropped send succeeded")
+    return (s: s, token: try viaJson(try session.token()))
+  }
+
+  static func sessionCases() -> [SessionCase] {
+    var out: [SessionCase] = []
+    func add(_ name: String, _ run: @escaping (SessionRef, Server) throws -> Void) {
+      out.append(SessionCase(name: name, run: run))
+    }
+    let first = sessionRefs().first?.entity
+
+    add("send() moves the whole source in chunks, with the dialect's own headers") { ref, net in
+      let sdk = client(net, sessionOpts(("chunk", .int(1000))))
+      let ent = try opened(sdk, ref)
+      let seen = Reports()
+      let sent = try sessionOf(ent).send(sessionContent(1), nil, vm(("progress", .nat(seen.report))))
+      try check(sent === ent, "send() did not resolve to the entity")
+      try check(stored(net, ent) == sessionContent(1), "the upload is not what was sent")
+      let patches = net.patches
+      try check(patches.count == 5, "appends \(patches.count)")
+      if ref.dialect == "tus" {
+        try check(patches.last?.headers["tus-resumable"] == "1.0.0", "no Tus-Resumable on the last append")
+      } else {
+        try check(patches.last?.headers["upload-complete"] == "?1", "the last append is not complete")
+        try check(patches.first?.headers["upload-complete"] == "?0", "the first append is complete")
+      }
+      try check(seen.last?.entries["count"] == .int(Int64(sessionSize)), "the last report is not the whole")
+    }
+
+    add("a dropped append resumes from the offset the server holds") { ref, net in
+      if !has("fs") {
+        return
+      }
+      let file = tmpdir() + "/up.bin"
+      try sessionContent(2).write(to: URL(fileURLWithPath: file))
+      let sdk = client(net, sessionOpts(("chunk", .int(2000))))
+      let ent = try opened(sdk, ref)
+      net.plant("drop")
+      _ = try sessionOf(ent).send(try BinarySource.path(sdk, file), nil, nil)
+      try check(stored(net, ent) == sessionContent(2), "the upload is not the file")
+    }
+
+    add("a stream source that failed after bytes left is spent, never buffered") { ref, net in
+      if !has("stream") {
+        return
+      }
+      let sdk = client(net, sessionOpts(("chunk", .int(2000))))
+      let ent = try opened(sdk, ref)
+      net.plant("drop")
+      let content = sessionContent(3)
+      let parts = stride(from: 0, to: content.count, by: 500).map { content.subdata(in: $0..<($0 + 500)) }
+      let src = try BinarySource.stream(sdk, parts, size: Int64(content.count))
+      let err = refused { _ = try sessionOf(ent).send(src, nil, nil) }
+      try check(code(err) == "binary_source_spent", code(err))
+      try check(net.reads == 1, "offset reads \(net.reads)")
+    }
+
+    add("a 409 moves the append to the offset read after it") { ref, net in
+      let sdk = client(net, sessionOpts(("chunk", .int(1000))))
+      let ent = try opened(sdk, ref)
+      net.plant("advance")
+      _ = try sessionOf(ent).send(sessionContent(4), nil, nil)
+      try check(stored(net, ent) == sessionContent(4), "the upload is not what was sent")
+      try check(net.reads == 2, "offset reads \(net.reads)")
+    }
+
+    add("an expired session is final, with its status") { ref, net in
+      for lapse in ["expire", "lapse"] {
+        let sdk = client(net)
+        let ent = try opened(sdk, ref)
+        net.plant(lapse)
+        let err = refused { _ = try sessionOf(ent).send(sessionContent(5), nil, nil) }
+        try check(code(err) == "binary_session_expired", lapse + ": " + code(err))
+        try check(err?.status == 404, lapse + ": status \(err?.status ?? 0)")
+      }
+    }
+
+    add("a token resumes the session in another client") { ref, net in
+      let sdk = client(net, sessionOpts(("chunk", .int(2000)), ("attempts", .int(1))))
+      let ent = try opened(sdk, ref)
+      net.plant("drop")
+      let session = try sessionOf(ent)
+      try check(refused { _ = try session.send(sessionContent(6), nil, nil) } != nil, "the dropped send succeeded")
+      let token = try viaJson(try session.token())
+      try check(token.entries["binary$"] == .string("session"), "binary$")
+      try check(token.entries["entity"] == .string(ref.entity), "entity")
+      let again = ref.make(client(net, sessionOpts(("chunk", .int(2000)))))
+      let resumed = try sessionOf(again).resume(token)
+      _ = try sessionOf(resumed).send(sessionContent(6), nil, nil)
+      let id = token.entries["match"]?.asMap?.entries["id"]?.asString ?? ""
+      try check(net.upload(id)?.bytes == sessionContent(6), "the resumed upload is not what was sent")
+    }
+
+    add("a token for another entity, or none, is refused") { ref, net in
+      let session = try sessionOf(ref.make(client(net)))
+      let tokens: [VMap] = [
+        VMap(),
+        vm(("binary$", .string("session")), ("entity", .string("other")), ("dialect", .string(ref.dialect)),
+          ("match", .map(VMap())), ("offset", .int(0))),
+        vm(("binary$", .string("session")), ("entity", .string(ref.entity)), ("dialect", .string(ref.dialect)),
+          ("match", .map(vm(("id", .map(VMap()))))), ("offset", .int(0))),
+        vm(("binary$", .string("session")), ("entity", .string(ref.entity)), ("dialect", .string(ref.dialect)),
+          ("match", .map(VMap())), ("offset", .int(-1))),
+      ]
+      for token in tokens {
+        let err = refused { _ = try session.resume(token) }
+        try check(code(err) == "binary_resume_invalid", jsonify(.map(token), indent: 0) + ": " + code(err))
+      }
+    }
+
+    add("a session on another origin is refused, and its URL is a secret") { ref, net in
+      let sdk = client(net)
+      net.plant("elsewhere")
+      let ent = try opened(sdk, ref)
+      net.plant(nil)
+      let told = net.upload(idOf(ent))?.location ?? ""
+      try check(!told.isEmpty && !masked(sdk, ("told", .string(told))).contains(told), "the Location was not masked")
+      let session = try sessionOf(ent)
+      let err = refused { _ = try session.send(sessionContent(7), nil, nil) }
+      try check(code(err) == "binary_redirect_refused", code(err))
+      let url = try session.token().entries["url"]?.asString ?? ""
+      try check(url == told, "token url " + url)
+      try check(!masked(sdk, ("url", .string(url))).contains(url), "the token's URL was not masked")
+    }
+
+    add("write: false refuses before any request") { ref, net in
+      let ent = try opened(client(net, vm(("write", .bool(false)))), ref)
+      net.sessionReset()
+      let err = refused { _ = try sessionOf(ent).send(sessionContent(8), nil, nil) }
+      try check(code(err) == "binary_denied", code(err))
+      try check(net.patches.isEmpty, "appends \(net.patches.count)")
+    }
+
+    add("a server's max-append-size bounds each append") { ref, net in
+      if ref.dialect != "ietf" {
+        return
+      }
+      let sdk = client(net, sessionOpts(("chunk", .int(4000))))
+      let ent = try opened(sdk, ref)
+      net.plant("limit")
+      _ = try sessionOf(ent).send(sessionContent(9), nil, nil)
+      let sizes = net.patches.map { $0.length }
+      try check(sizes.allSatisfy { $0 <= 1024 }, "append sizes \(sizes)")
+      try check(stored(net, ent) == sessionContent(9), "the upload is not what was sent")
+    }
+
+    add("send() names the dialect's plugin when the SDK lacks it") { ref, net in
+      if has(pluginOf(ref)) {
+        return
+      }
+      let ent = try opened(client(net), ref)
+      let err = refused { _ = try sessionOf(ent).send(sessionContent(10), nil, nil) }
+      try check(code(err) == "binary_feature_inactive", code(err))
+      try check(err?.message.contains(pluginOf(ref) + " plugin") == true, err?.message ?? "none")
+    }
+
+    add("H32: an append answered with an offset past what it sent is refused for good") { ref, _ in
+      let s = SessionScript(ref.dialect)
+      s.append = { s, _, body, _ in
+        s.bytes.append(body)
+        return s.say(204, [("upload-offset", String(sessionSize))])
+      }
+      let opened = try scriptedOpen(ref, s, sessionOpts(("chunk", .int(1000))))
+      _ = try conflicted({ _ = try sessionOf(opened.ent).send(sessionContent(11), nil, nil) }, "past what was sent")
+      try check(s.patches == 1, "appends \(s.patches)")
+      try check(s.bytes.count == 1000, "held \(s.bytes.count)")
+    }
+
+    add("H32: an offset read past the size is refused before any append") { ref, _ in
+      let s = SessionScript(ref.dialect)
+      s.read = { s in s.say(200, [("upload-offset", "999999")], s.record(999999)) }
+      let opened = try scriptedOpen(ref, s, sessionOpts(("chunk", .int(1000))))
+      _ = try conflicted({ _ = try sessionOf(opened.ent).send(sessionContent(12), nil, nil) }, "read past the size")
+      try check(s.patches == 0, "appends \(s.patches)")
+    }
+
+    add("H32: an offset that does not fit a safe integer is refused, read or answered") { ref, _ in
+      let huge = "99999999999999999999"
+      let read = SessionScript(ref.dialect)
+      read.read = { s in s.say(200, [("upload-offset", huge)], "{\"id\":\"s1\",\"size\":\(s.size)}") }
+      let first = try scriptedOpen(ref, read)
+      _ = try conflicted({ _ = try sessionOf(first.ent).send(sessionContent(13), nil, nil) }, "read")
+      try check(read.patches == 0, "appends \(read.patches)")
+      let answered = SessionScript(ref.dialect)
+      answered.append = { s, _, _, _ in s.say(204, [("upload-offset", huge)]) }
+      let second = try scriptedOpen(ref, answered, sessionOpts(("chunk", .int(1000))))
+      let err = try conflicted({ _ = try sessionOf(second.ent).send(sessionContent(13), nil, nil) }, "answered")
+      try check(err.message.contains("safe integer"), err.message)
+      try check(answered.patches == 1, "appends \(answered.patches)")
+    }
+
+    add("H32: a 409 is judged by the offset read after it, never by its own header") { ref, _ in
+      let s = SessionScript(ref.dialect)
+      s.append = { s, _, _, _ in s.say(409, [("upload-offset", String(sessionSize))]) }
+      let opened = try scriptedOpen(ref, s, sessionOpts(("chunk", .int(1000)), ("attempts", .int(3))))
+      try check(refused { _ = try sessionOf(opened.ent).send(sessionContent(14), nil, nil) } != nil, "it succeeded")
+      try check(s.bytes.isEmpty, "held \(s.bytes.count)")
+      try check(s.patches == 3, "appends \(s.patches)")
+      try check(s.reads == 3, "offset reads \(s.reads)")
+    }
+
+    add("H32: an append answered without the offset it reached is refused") { ref, _ in
+      let s = SessionScript(ref.dialect)
+      s.append = { s, _, body, _ in
+        s.bytes.append(body)
+        return s.say(204, [])
+      }
+      let opened = try scriptedOpen(ref, s, sessionOpts(("chunk", .int(1000))))
+      let err = try conflicted({ _ = try sessionOf(opened.ent).send(sessionContent(15), nil, nil) }, "no offset")
+      try check(err.message.contains("without the offset"), err.message)
+      try check(s.patches == 1, "appends \(s.patches)")
+    }
+
+    add("H32: an offset short of what was sent is continued from") { ref, _ in
+      let s = SessionScript(ref.dialect)
+      s.append = { s, offset, body, last in
+        if offset != s.bytes.count {
+          return nil
+        }
+        s.bytes.append(body.count <= 100 ? body : body.prefix(body.count - 100))
+        s.complete = s.bytes.count == s.size && (ref.dialect == "tus" || last)
+        return s.say(204, [("upload-offset", String(s.bytes.count))] + s.done(s.complete))
+      }
+      let opened = try scriptedOpen(ref, s, sessionOpts(("chunk", .int(1000))))
+      _ = try sessionOf(opened.ent).send(sessionContent(16), nil, nil)
+      try check(s.bytes == sessionContent(16), "held \(s.bytes.count)")
+    }
+
+    add("H32: an append the server takes no bytes of is a failure") { ref, _ in
+      let s = SessionScript(ref.dialect)
+      s.append = { s, _, _, _ in
+        20 < s.patches ? s.say(410, [], "{}") :
+          s.say(204, [("upload-offset", String(s.bytes.count))] + s.done(false))
+      }
+      let opened = try scriptedOpen(ref, s, sessionOpts(("chunk", .int(1000)), ("attempts", .int(3))))
+      _ = try conflicted({ _ = try sessionOf(opened.ent).send(sessionContent(17), nil, nil) }, "no advance")
+      try check(s.patches == 3, "appends \(s.patches)")
+    }
+
+    add("H32: an empty source completes the session the dialect's way") { ref, _ in
+      let s = SessionScript(ref.dialect)
+      let opened = try scriptedOpen(ref, s, nil, 0)
+      try check(try sessionOf(opened.ent).send(Data(), nil, nil) === opened.ent, "send() did not resolve to the entity")
+      try check(s.puts == (ref.dialect == "ietf" ? ["?1"] : []), "appends \(s.puts)")
+      try check(s.complete, "the server does not hold the upload complete")
+    }
+
+    add("H32: the IETF upload ends only when the server says it is complete") { ref, _ in
+      if ref.dialect != "ietf" {
+        return
+      }
+      let unconfirmed = SessionScript(ref.dialect)
+      unconfirmed.append = { s, offset, body, last in
+        if offset != s.bytes.count {
+          return nil
+        }
+        s.bytes.append(body)
+        var said: [(String, String)] = [("upload-offset", String(s.bytes.count))]
+        if last {
+          said.append(("upload-complete", "?0"))
+        }
+        return s.say(204, said)
+      }
+      let first = try scriptedOpen(ref, unconfirmed, sessionOpts(("chunk", .int(1000))))
+      _ = try conflicted({ _ = try sessionOf(first.ent).send(sessionContent(18), nil, nil) }, "unconfirmed")
+      try check(unconfirmed.reads == 2, "offset reads \(unconfirmed.reads)")
+
+      let confirmed = SessionScript(ref.dialect)
+      confirmed.append = { s, offset, body, last in
+        if offset != s.bytes.count {
+          return nil
+        }
+        s.bytes.append(body)
+        s.complete = last
+        return last ? s.say(200, [("upload-complete", "?1")], "{\"id\":\"s1\"}") :
+          s.say(204, [("upload-offset", String(s.bytes.count))])
+      }
+      let second = try scriptedOpen(ref, confirmed, sessionOpts(("chunk", .int(1000))))
+      try check(try sessionOf(second.ent).send(sessionContent(18), nil, nil) === second.ent, "not the entity")
+      try check(confirmed.bytes == sessionContent(18), "held \(confirmed.bytes.count)")
+    }
+
+    add("H33: a server that rewinds after every success fails within attempts") { ref, _ in
+      let s = SessionScript(ref.dialect)
+      s.append = { s, offset, body, _ in
+        if 50 < s.patches {
+          return nil
+        }
+        if 0 != offset {
+          s.bytes = Data()
+          return s.say(409, [("upload-offset", "0")])
+        }
+        s.bytes = body
+        return s.say(204, [("upload-offset", String(s.bytes.count))] + s.done(false))
+      }
+      let opened = try scriptedOpen(ref, s, sessionOpts(("chunk", .int(1000)), ("attempts", .int(3))))
+      _ = try conflicted({ _ = try sessionOf(opened.ent).send(sessionContent(19), nil, nil) }, "rewinds")
+      try check(s.patches <= 6, "appends sent: \(s.patches)")
+    }
+
+    // A swift progress callback cannot throw: what H22 leaves it is that a
+    // report changes nothing, and the last one sees the session's record.
+    add("H22: send()'s progress reports change nothing, and the last sees its record") { ref, _ in
+      var sources: [(String, (ProjectNameSDK) throws -> Any)] = [("bytes", { _ in sessionContent(20) })]
+      if has("stream") {
+        sources.append(("stream", { sdk in
+          let content = sessionContent(20)
+          let parts = stride(from: 0, to: content.count, by: 500).map { content.subdata(in: $0..<($0 + 500)) }
+          return try BinarySource.stream(sdk, parts, size: Int64(sessionSize))
+        }))
+      }
+      for (kind, make) in sources {
+        let s = SessionScript(ref.dialect)
+        let opened = try scriptedOpen(ref, s, sessionOpts(("chunk", .int(1000))))
+        let session = try sessionOf(opened.ent)
+        let calls = Tally()
+        let seen = Reports()
+        let progress: (VMap) -> Void = { report in
+          calls.add()
+          let offset = (try? session.token())?.entries["offset"] ?? .noval
+          seen.report(vm(("count", report.entries["count"] ?? .noval), ("offset", offset)))
+        }
+        let sent = try session.send(try make(opened.sdk), nil, vm(("progress", .nat(progress))))
+        try check(sent === opened.ent, kind + ": not the entity")
+        try check(s.bytes == sessionContent(20), kind + ": held \(s.bytes.count)")
+        try check(s.reads == 1, kind + ": offset reads \(s.reads)")
+        try check(0 < calls.value, kind + ": no report")
+        try check(seen.last?.entries["count"] == .int(Int64(sessionSize)) &&
+          seen.last?.entries["offset"] == .int(Int64(sessionSize)),
+          kind + ": the last report did not see the record: " + jsonify(.map(seen.last ?? VMap()), indent: 0))
+      }
+    }
+
+    add("H22: a progress callback does not cut a put()'s body") { ref, _ in
+      guard ref.entity == first, let write = slots().write.first else {
+        return
+      }
+      let content = Data(repeating: 7, count: 70000)
+      let file = tmpdir() + "/up.bin"
+      try content.write(to: URL(fileURLWithPath: file))
+      var sources: [(String, (ProjectNameSDK) throws -> BinarySourceBase)] = []
+      if has("stream") {
+        sources.append(("stream", { sdk in
+          let parts = stride(from: 0, to: content.count, by: 7000).map { content.subdata(in: $0..<($0 + 7000)) }
+          return try BinarySource.stream(sdk, parts, size: Int64(content.count))
+        }))
+      }
+      if has("fs") {
+        sources.append(("path", { sdk in try BinarySource.path(sdk, file) }))
+      }
+      for (kind, make) in sources {
+        let s = Scripted { _, _, _ in jsonReply(200, "{}") }
+        let sdk = at("http://api.test", nil, vm(("system", .map(vm(("fetch", .nat(s.fetch)))))))
+        let (ent, h) = try handleOf(sdk, write)
+        let calls = Tally()
+        let progress: (VMap) -> Void = { _ in calls.add() }
+        let got = try h.put(try make(sdk), nil, vm(("progress", .nat(progress))))
+        try check(got === ent, kind + ": put() did not resolve to the entity")
+        try check(s.sizes == [content.count], kind + ": bodies \(s.sizes)")
+        try check(0 < calls.value, kind + ": no report")
+      }
+    }
+
+    add("H35: send() lets the caller's stream go, whatever the end") { ref, _ in
+      if !has("stream") {
+        return
+      }
+      for status in [410, 413] {
+        let s = SessionScript(ref.dialect)
+        s.append = { s, _, _, _ in s.say(status, [], "{}") }
+        let opened = try scriptedOpen(ref, s, sessionOpts(("chunk", .int(1000))))
+        let caller = callerStream(sessionSize)
+        let source = try BinarySource.stream(opened.sdk, caller, size: Int64(sessionSize))
+        try check(refused { _ = try sessionOf(opened.ent).send(source, nil, nil) } != nil, "\(status): it succeeded")
+        try check(caller.streamStatus == .closed, "\(status): the caller's stream was kept")
+      }
+      let unread = SessionScript(ref.dialect)
+      unread.read = { s in s.say(410, [], "{}") }
+      let early = try scriptedOpen(ref, unread)
+      let caller = callerStream(sessionSize)
+      let err = refused {
+        _ = try sessionOf(early.ent).send(try BinarySource.stream(early.sdk, caller, size: Int64(sessionSize)), nil, nil)
+      }
+      try check(code(err) == "binary_session_expired", code(err))
+      try check(caller.streamStatus == .closed, "the unread stream was kept")
+
+      let s = SessionScript(ref.dialect)
+      let opened = try scriptedOpen(ref, s, sessionOpts(("chunk", .int(1000))), 3000)
+      let longer = callerStream(sessionSize)
+      let sent = try sessionOf(opened.ent).send(try BinarySource.stream(opened.sdk, longer), vm(("size", .int(3000))), nil)
+      try check(sent === opened.ent, "not the entity")
+      try check(s.bytes.count == 3000, "held \(s.bytes.count)")
+      try check(longer.streamStatus == .closed, "the longer stream was kept after the send")
+    }
+
+    add("H36: a resumed session refuses a source of another size") { ref, _ in
+      let dropped = try droppedSession(ref, sessionContent(21))
+      try check(dropped.token.entries["offset"] == .int(1000), "token offset")
+      let s = dropped.s
+      let again = try sessionOf(ref.make(at("http://api.test", nil,
+        vm(("system", .map(vm(("fetch", .nat(s.fetch)))))))))
+      let patches = s.patches
+      let bigger = sessionContent(21) + sessionContent(21)
+      var err = refused { _ = try sessionOf(try again.resume(dropped.token)).send(bigger, nil, nil) }
+      try check(code(err) == "binary_resume_invalid", "bigger: " + code(err))
+      err = refused {
+        _ = try sessionOf(try again.resume(dropped.token)).send(sessionContent(21), vm(("size", .int(6000))), nil)
+      }
+      try check(code(err) == "binary_resume_invalid", "size option: " + code(err))
+      try check(s.patches == patches, "appends \(s.patches - patches)")
+
+      let fresh = SessionScript(ref.dialect)
+      let freshOpened = try scriptedOpen(ref, fresh)
+      err = refused { _ = try sessionOf(freshOpened.ent).send(sessionContent(21), vm(("size", .int(6000))), nil) }
+      try check(code(err) == "binary_source_refused", "fresh: " + code(err))
+      let told = SessionScript(ref.dialect)
+      told.read = { s in s.say(200, [("upload-offset", "0"), ("upload-length", "6000")], s.record(0)) }
+      let toldOpened = try scriptedOpen(ref, told)
+      err = refused { _ = try sessionOf(toldOpened.ent).send(sessionContent(21), nil, nil) }
+      try check(code(err) == "binary_source_refused", "told: " + code(err))
+      try check(fresh.patches + told.patches == 0, "appends \(fresh.patches + told.patches)")
+    }
+
+    add("H36: a resumed session refuses a source of other content, and takes its own") { ref, _ in
+      let dropped = try droppedSession(ref, sessionContent(22))
+      let prefix = sessionContent(22).prefix(1000)
+      try check(dropped.token.entries["sha256"] == .string(sha256Of(Data(prefix))), "token sha256")
+      let s = dropped.s
+      let again = try sessionOf(ref.make(at("http://api.test", sessionOpts(("chunk", .int(1000))),
+        vm(("system", .map(vm(("fetch", .nat(s.fetch)))))))))
+      let patches = s.patches
+      let err = refused { _ = try sessionOf(try again.resume(dropped.token)).send(sessionContent(23), nil, nil) }
+      try check(code(err) == "binary_resume_invalid", code(err))
+      try check(s.patches == patches, "appends \(s.patches - patches)")
+      let resumed = try again.resume(dropped.token)
+      try check(try sessionOf(resumed).send(sessionContent(22), nil, nil) === resumed, "not the entity")
+      try check(s.bytes == sessionContent(22), "held \(s.bytes.count)")
+      try check(try sessionOf(resumed).token().entries["sha256"] == .string(sha256Of(sessionContent(22))),
+        "the token does not bind the whole file")
+    }
+
+    add("H39: a token naming credentials, another scheme or an unlisted origin is refused") { ref, _ in
+      func token(_ extra: (String, Value)) -> VMap {
+        let made = vm(("binary$", .string("session")), ("entity", .string(ref.entity)),
+          ("dialect", .string(ref.dialect)), ("match", .map(vm(("id", .string("s1"))))), ("offset", .int(0)),
+          ("size", .int(10)))
+        made.entries[extra.0] = extra.1
+        return made
+      }
+      let session = try sessionOf(ref.make(at("http://api.test", vm(("hosts", .list([.string("cdn.test")]))))))
+      let refusedTokens: [(String, Value)] = [
+        ("url", .string("http://user:pw@api.test/upload/s1")),
+        ("url", .string("ftp://api.test/upload/s1")),
+        ("url", .string("ftp://cdn.test/upload/s1")),
+        ("url", .string("javascript:alert(1)")),
+        ("url", .string("http://elsewhere.test/upload/s1")),
+        ("offset", .int(11)),
+        ("sha256", .string("not a digest")),
+      ]
+      for extra in refusedTokens {
+        let err = refused { _ = try session.resume(token(extra)) }
+        try check(code(err) == "binary_resume_invalid", extra.0 + " " + jsonify(extra.1, indent: 0) + ": " + code(err))
+      }
+      for url in ["http://api.test/upload/s1", "https://cdn.test/upload/s1"] {
+        let resumed = try sessionOf(try session.resume(token(("url", .string(url)))))
+        try check(try resumed.token().entries["url"] == .string(url), url)
+      }
+    }
+
+    add("H39: resume() makes the token's URL and record a secret of the client") { ref, _ in
+      let sdk = at("http://api.test")
+      let url = "http://api.test/upload/s1?sig=CAPSIG-r5t6y7u8i9"
+      let id = "CAPID-o9i8u7y6t5"
+      _ = try sessionOf(ref.make(sdk)).resume(vm(("binary$", .string("session")), ("entity", .string(ref.entity)),
+        ("dialect", .string(ref.dialect)), ("match", .map(vm(("id", .string(id))))), ("offset", .int(0)),
+        ("url", .string(url))))
+      let seen = masked(sdk, ("url", .string(url)), ("id", .string(id)))
+      try check(!seen.contains("CAPSIG") && !seen.contains(id), seen)
+    }
+
+    add("H39: an append limit below the floor is refused; a limit of zero is none") { ref, _ in
+      if ref.dialect != "ietf" {
+        return
+      }
+      for (limit, appends) in [("500", 0), ("0", 5)] {
+        let s = SessionScript(ref.dialect)
+        s.read = { s in
+          s.say(200, [("upload-offset", String(s.bytes.count)), ("upload-limit", "max-append-size=" + limit)] +
+            s.done(s.complete), s.record(s.bytes.count))
+        }
+        let opened = try scriptedOpen(ref, s, sessionOpts(("chunk", .int(1000))))
+        if limit == "500" {
+          let err = try conflicted({ _ = try sessionOf(opened.ent).send(sessionContent(24), nil, nil) }, "limit")
+          try check(err.message.contains("500"), err.message)
+        } else {
+          _ = try sessionOf(opened.ent).send(sessionContent(24), nil, nil)
+        }
+        try check(s.patches == appends, "max-append-size=" + limit + ": appends \(s.patches)")
+      }
+    }
+
+    add("a chunk option of 0 takes the default chunk") { ref, _ in
+      let s = SessionScript(ref.dialect)
+      let opened = try scriptedOpen(ref, s, sessionOpts(("chunk", .int(0))))
+      _ = try sessionOf(opened.ent).send(sessionContent(25), nil, nil)
+      try check(s.patches == 1, "appends \(s.patches)")
+      try check(s.bytes == sessionContent(25), "held \(s.bytes.count)")
+    }
+
+    add("a source in a field the operation does not declare binary is refused, unsent") { ref, _ in
+      let s = SessionScript(ref.dialect)
+      let sdk = at("http://api.test", nil, vm(("system", .map(vm(("fetch", .nat(s.fetch)))))))
+      let err = refused {
+        _ = try ref.make(sdk).create(vm(("size", .int(5)), ("note", .nat(BinarySource.bytes("x")))), nil)
+      }
+      try check(code(err) == "binary_source_refused", code(err))
+      try check(s.size == 0, "the create was sent")
+    }
+
+    add("a source that changes, says more than it has, or is spent is refused") { ref, _ in
+      guard ref.entity == first, let write = slots().write.first else {
+        return
+      }
+      if has("stream") {
+        let more = Scripted { _, _, _ in jsonReply(200, "{}") }
+        let sdk = at("http://api.test", nil, vm(("system", .map(vm(("fetch", .nat(more.fetch)))))))
+        let over = try BinarySource.stream(sdk, [Data(count: 4000)], size: 3000)
+        let err = refused { _ = try handleOf(sdk, write).h.put(over, nil, nil) }
+        try check(code(err) == "binary_source_refused", code(err))
+        try check(err?.message.contains("more than the 3000 bytes") == true, err?.message ?? "none")
+
+        let twice = Scripted { _, _, _ in jsonReply(200, "{}") }
+        let again = at("http://api.test", nil, vm(("system", .map(vm(("fetch", .nat(twice.fetch)))))))
+        let once = try BinarySource.stream(again, [Data(count: 100)], size: 100)
+        _ = try handleOf(again, write).h.put(once, nil, nil)
+        let spent = refused { _ = try handleOf(again, write).h.put(once, nil, nil) }
+        try check(code(spent) == "binary_source_spent", code(spent))
+        try check(twice.sizes == [100], "bodies \(twice.sizes)")
+      }
+      if has("fs") {
+        let s = Scripted { _, _, _ in jsonReply(200, "{}") }
+        let sdk = at("http://api.test", nil, vm(("system", .map(vm(("fetch", .nat(s.fetch)))))))
+        let file = tmpdir() + "/grows.bin"
+        try Data(repeating: 1, count: 3000).write(to: URL(fileURLWithPath: file))
+        let named = try BinarySource.path(sdk, file)
+        guard let grow = FileHandle(forWritingAtPath: file) else {
+          throw Failed(description: "the file cannot be opened to grow")
+        }
+        grow.seekToEndOfFile()
+        grow.write(Data(repeating: 2, count: 10))
+        grow.closeFile()
+        let err = refused { _ = try handleOf(sdk, write).h.put(named, nil, nil) }
+        try check(code(err) == "binary_source_refused", code(err))
+        try check(err?.message.contains("changed size") == true, err?.message ?? "none")
+      }
+    }
+
+    return out
+  }
+
+  // Every case for each session entity; a case that is one dialect's only
+  // returns at once on the other's, and still counts as run. Without the
+  // dialect's plugin only the case that names it runs.
+  static func sessionRun(_ found: [SessionRef]) -> [String] {
+    let net = Server()
+    let other = Server()
+    defer {
+      net.stop()
+      other.stop()
+    }
+    var paths: [String: String] = [:]
+    for ref in found {
+      paths[ref.path] = ref.dialect
+    }
+    net.sessions(paths, other.base)
+    var ran = 0
+    var failures: [String] = []
+    for ref in found {
+      for kase in sessionCases() {
+        let named = kase.name.hasPrefix("send() names")
+        if named == has(pluginOf(ref)) {
+          continue
+        }
+        ran += 1
+        net.sessionReset()
+        let label = ref.entity + " (" + ref.dialect + "): " + kase.name
+        do {
+          try kase.run(ref, net)
+          print("ok " + label)
+        } catch {
+          failures.append(label + ": " + errMessage(error))
+        }
+      }
+    }
+    print("binary: session ran \(ran) case(s), \(failures.count) failed")
+    for failure in failures {
+      print("FAILED " + failure)
+    }
+    return failures
+  }
+
   // Each block prints its counted line; in an SDK with no binary slot
   // neither runs, and neither line is printed.
   static func counted(_ label: String, _ cases: [Case]) -> [String] {
@@ -3512,5 +4487,14 @@ final class BinaryTest: XCTestCase {
     let failures = BinaryTest.counted("transport", cases)
     XCTAssertTrue(0 < cases.count, "no binary slot to send over the wire")
     XCTAssertEqual(failures, [])
+  }
+
+  // An SDK with no upload session entity prints no session line.
+  func testUploadSessions() throws {
+    let found = BinaryTest.sessionRefs()
+    if found.isEmpty {
+      throw XCTSkip("binary: this SDK has no upload session entity")
+    }
+    XCTAssertEqual(BinaryTest.sessionRun(found), [])
   }
 }
