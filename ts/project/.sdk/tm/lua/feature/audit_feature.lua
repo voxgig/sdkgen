@@ -99,6 +99,7 @@ function AuditFeature:_emit(ctx, outcome)
   local record = ctx.utility.clean(ctx, {
     slot = moved ~= nil and moved.slot or nil,
     bytes = moved ~= nil and moved.bytes or nil,
+    streamed = moved ~= nil and moved.streamed or nil,
     seq = self.seq,
     ts = self:_now(),
     actor = actor,

@@ -128,6 +128,19 @@ function M.plan(parts, mtype)
   return setmetatable({ parts = parts, type = mtype }, BodyPlan)
 end
 
+-- Text cut to at most `max` bytes of UTF-8, before a lead byte: never inside
+-- a character.
+function M.cut_utf8(text, max)
+  if #text <= max then
+    return text
+  end
+  local at = max
+  while 0 < at and (string.byte(text, at + 1) & 0xC0) == 0x80 do
+    at = at - 1
+  end
+  return string.sub(text, 1, at)
+end
+
 function M.is_plan(value)
   return getmetatable(value) == BodyPlan
 end
@@ -213,6 +226,16 @@ function BodyPlan:open(ctx)
       end
     end
     return chunk
+  end
+end
+
+-- Every source of the plan let go: a caller's stream not read to its end is
+-- closed, whatever ended the request.
+function BodyPlan:release()
+  for _, part in ipairs(self.parts) do
+    if type(part) == "table" and type(part.release) == "function" then
+      pcall(part.release, part)
+    end
   end
 end
 

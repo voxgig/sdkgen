@@ -3,6 +3,9 @@
 local vs = require("utility.struct.struct")
 local unreadable_body = require("utility.unreadable_body")
 
+-- What an error answer to a file point is read to.
+local ERROR_BODY_MAX = 65536
+
 local function result_body_util(ctx)
   local response = ctx.response
   local result = ctx.result
@@ -15,6 +18,31 @@ local function result_body_util(ctx)
     local err = raw(ctx)
     if err ~= nil then
       result.err = err
+    end
+    return result
+  end
+
+  -- An error answer to a file point is read to a bound, the rest cancelled.
+  if result ~= nil and response ~= nil and response.err == nil and 400 <= (result.status or 0)
+      and vs.getpath(ctx.point, "response.binary") == true and type(response.stream) == "function" then
+    local parts, count = {}, 0
+    while count < ERROR_BODY_MAX do
+      local ok, chunk = pcall(response.stream)
+      if not ok or chunk == nil then
+        break
+      end
+      parts[#parts + 1] = chunk
+      count = count + #chunk
+    end
+    if type(response.cancel) == "function" then
+      pcall(response.cancel)
+    end
+    local text = string.sub(table.concat(parts), 1, ERROR_BODY_MAX)
+    if string.find(text, "%S") then
+      local decoded, _, jerr = require("dkjson").decode(text)
+      if jerr == nil and decoded ~= nil then
+        result.body = decoded
+      end
     end
     return result
   end

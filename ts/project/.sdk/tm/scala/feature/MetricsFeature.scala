@@ -100,7 +100,7 @@ class MetricsFeature extends BaseFeature("metrics", "0.0.1", true) {
 
     // Bytes a file transfer moved, beside the counts; never the bytes.
     val moved = Transfer.moved(ctx)
-    if (moved != null) {
+    if (moved != null && 0 <= moved._3) {
       val way = if ("read" == moved._2) "read" else "written"
       for (bucket <- Seq(this.total, op)) {
         if (bucket.bytes == null) {

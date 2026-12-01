@@ -56,6 +56,19 @@ local function make_fetch_def_util(ctx)
   if type(ctx.transfer) == "table" then
     fetchdef["transfer"] = ctx.transfer
   end
+  -- The core read, without the binary feature, asks for the bytes as stored.
+  local transfer = ctx.transfer
+  if type(transfer) == "table" and transfer.direction == "read"
+      and type(transfer.receive) ~= "function" then
+    local headers = {}
+    for k, v in pairs(fetchdef.headers or {}) do
+      if string.lower(tostring(k)) ~= "accept-encoding" then
+        headers[k] = v
+      end
+    end
+    headers["accept-encoding"] = "identity"
+    fetchdef.headers = headers
+  end
   if ctx.ctrl ~= nil and type(ctx.ctrl.signal) == "function" then
     fetchdef["signal"] = ctx.ctrl.signal
   end

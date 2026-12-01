@@ -4,7 +4,7 @@ import java.io.{ByteArrayOutputStream, InputStream}
 import java.nio.charset.StandardCharsets
 import java.util.{ArrayList, Collections, LinkedHashMap, WeakHashMap, List => JList, Map => JMap}
 import SCALAPACKAGE.core._
-import SCALAPACKAGE.utility.Media
+import SCALAPACKAGE.utility.{Media, Transfer}
 import SCALAPACKAGE.utility.struct.Struct
 
 // Where a download is written: a plugin's file, a caller's stream, memory.
@@ -51,15 +51,16 @@ final class BinaryExpect(val length: Long, val cap: Long, val capName: String,
 
 
 // A response body's chunks, counted and hashed as they pass; the last read
-// fails when the count or the digest is not what the answer declared. The
-// caller's cancel flag is read before each chunk.
+// fails when the count or the digest is not what the answer declared. A read
+// waits on the network under the caller's signal: cancelled, the body is
+// closed and the read fails at once.
 final class BinaryChunks(ctx: Context, response: Response, transfer: JMap[String, Object],
     expect: BinaryExpect, hasher: BinaryHasher) {
 
   private val CHUNK = 65536
   private var input: InputStream = null
   private var whole: Array[Byte] = null
-  private var finished = false
+  @volatile private var finished = false
 
   locally {
     BinaryFeature.bump(transfer, "attempt", 1)
@@ -81,52 +82,72 @@ final class BinaryChunks(ctx: Context, response: Response, transfer: JMap[String
     }
   }
 
+  private def cancelled: Boolean = ctx.ctrl != null && ctx.ctrl.cancelled
+
+  private def readSome(buf: Array[Byte]): Int = {
+    val signal = if (ctx.ctrl == null) null else ctx.ctrl.signal
+    if (signal == null) return input.read(buf)
+    val task = Transfer.pool.submit(new java.util.concurrent.Callable[Integer] {
+      def call(): Integer = java.lang.Integer.valueOf(input.read(buf))
+    })
+    while (true) {
+      try return task.get(10, java.util.concurrent.TimeUnit.MILLISECONDS).intValue
+      catch {
+        case _: java.util.concurrent.TimeoutException =>
+          if (cancelled) {
+            close()
+            task.cancel(true)
+            throw Control.abortedError(ctx)
+          }
+        case e: java.util.concurrent.ExecutionException => throw e.getCause
+      }
+    }
+    -1
+  }
+
   // The next chunk, or null once the body has ended and verified.
   def next(): Array[Byte] = {
     if (finished) return null
-    if (ctx.ctrl != null && ctx.ctrl.cancelled) {
-      close()
-      throw Control.abortedError(ctx)
-    }
-    val chunk: Array[Byte] =
-      if (input != null) {
-        val buf = new Array[Byte](CHUNK)
-        val n = input.read(buf)
-        if (n < 0) null else java.util.Arrays.copyOf(buf, n)
+    try {
+      if (cancelled) throw Control.abortedError(ctx)
+      val chunk: Array[Byte] =
+        if (input != null) {
+          val buf = new Array[Byte](CHUNK)
+          val n =
+            try readSome(buf)
+            catch { case err: Throwable =>
+              throw Transfer.bodyFailure(ctx, err, BinaryFeature.num(transfer.get("count")), expect.length) }
+          if (n < 0) null else java.util.Arrays.copyOf(buf, n)
+        }
+        else if (whole != null) { val w = whole; whole = null; if (0 < w.length) w else null }
+        else null
+      if (cancelled) throw Control.abortedError(ctx)
+
+      if (chunk == null) {
+        finish()
+        return null
       }
-      else if (whole != null) { val w = whole; whole = null; if (0 < w.length) w else null }
-      else null
 
-    if (chunk == null) {
-      finish()
-      return null
+      val count = BinaryFeature.num(transfer.get("count")) + chunk.length
+      transfer.put("count", java.lang.Long.valueOf(count))
+      val more = Transfer.lengthFailure(ctx, count, expect.length, false)
+      if (more != null) throw more
+      if (0 <= expect.cap && expect.cap < count) {
+        throw ctx.makeError("binary_too_large", "response: body is longer than " +
+          expect.capName + " (" + expect.cap + " bytes)")
+      }
+      if (hasher != null) hasher.update(chunk)
+      BinaryFeature.tick(transfer, false)
+      chunk
     }
-
-    val count = BinaryFeature.num(transfer.get("count")) + chunk.length
-    transfer.put("count", java.lang.Long.valueOf(count))
-    if (0 <= expect.length && expect.length < count) {
-      close()
-      throw ctx.makeError("binary_truncated", "The server sent more than the " +
-        expect.length + " bytes it declared.")
-    }
-    if (0 <= expect.cap && expect.cap < count) {
-      close()
-      throw ctx.makeError("binary_too_large", "response: body is longer than " +
-        expect.capName + " (" + expect.cap + " bytes)")
-    }
-    if (hasher != null) hasher.update(chunk)
-    BinaryFeature.tick(transfer, false)
-    chunk
+    catch { case err: Throwable => close(); throw err }
   }
 
   private def finish(): Unit = {
     finished = true
     close()
-    val count = BinaryFeature.num(transfer.get("count"))
-    if (0 <= expect.length && count != expect.length) {
-      throw ctx.makeError("binary_truncated", "The server sent " + count +
-        " of the " + expect.length + " bytes it declared.")
-    }
+    val short = Transfer.lengthFailure(ctx, BinaryFeature.num(transfer.get("count")), expect.length, true)
+    if (short != null) throw short
     if (hasher != null) {
       if (hasher.digest() != expect.value) {
         throw ctx.makeError("binary_digest_mismatch", "The file does not match its " +
@@ -139,7 +160,7 @@ final class BinaryChunks(ctx: Context, response: Response, transfer: JMap[String
 
   def close(): Unit = {
     finished = true
-    if (input != null) try input.close() catch { case _: Exception => }
+    BinaryFeature.cancel(response)
   }
 }
 
@@ -171,11 +192,13 @@ class BinaryFeature extends BaseFeature("binary", "0.1.0", true) with BinaryTran
         val attempt = BinaryFeature.num(transfer.get("attempt"))
         p.put("attempt", java.lang.Integer.valueOf(attempt.toInt))
         p.put("restarted", java.lang.Boolean.valueOf(1 < attempt))
-        progress match {
+        // A report to the caller never changes the transfer it reports on.
+        try progress match {
           case f: Function1[_, _] => f.asInstanceOf[JMap[String, Object] => Any](p)
           case c: java.util.function.Consumer[_] => c.asInstanceOf[java.util.function.Consumer[JMap[String, Object]]].accept(p)
           case _ =>
         }
+        catch { case e: Throwable if scala.util.control.NonFatal(e) => }
       }
     }
   }
@@ -248,6 +271,7 @@ class BinaryFeature extends BaseFeature("binary", "0.1.0", true) with BinaryTran
   override def preDone(ctx: Context): Unit = {
     val transfer = ctx.transfer
     if (!mine(transfer) || "write" != transfer.get("direction")) return
+    BinaryFeature.sent(transfer)
     val info = new LinkedHashMap[String, Object]()
     val status = if (ctx.result == null) -1 else ctx.result.status
     info.put("status", java.lang.Integer.valueOf(status))
@@ -273,7 +297,7 @@ class BinaryFeature extends BaseFeature("binary", "0.1.0", true) with BinaryTran
 
   def stream(call: BinaryCall, opts: JMap[String, Object], ctrl: JMap[String, Object]): InputStream = {
     val plugin = pluginOf[BinaryStreamPlugin](call, "stream", "stream()")
-    val transfer = read(call, opts, ctrl, null, "defer")
+    val transfer = read(call, opts, ctrl, null, "defer", streamed = true)
     record(call, transfer)
     transfer.get("chunks") match {
       case chunks: BinaryChunks => plugin.readable(chunks, transfer)
@@ -309,8 +333,21 @@ class BinaryFeature extends BaseFeature("binary", "0.1.0", true) with BinaryTran
         throw ctx.makeError("binary_path_refused", "The server gave no usable file name, and " +
           "saveInto() was given none in its name option.")
       }
-      val file = plugin.target(ctx, plugin.inside(ctx, into, chosen), opts)
-      plugin.sink(ctx, file, opts)
+      // overwrite is the caller's say over the caller's own name only.
+      val served = Helpers.toMapAny(transfer.get("info")).get("name").isInstanceOf[String]
+      val own = if (!served) opts else {
+        val o = if (opts == null) new LinkedHashMap[String, Object]() else new LinkedHashMap[String, Object](opts)
+        o.put("overwrite", java.lang.Boolean.FALSE)
+        o
+      }
+      val file =
+        try plugin.target(ctx, plugin.inside(ctx, into, chosen), own)
+        catch {
+          case err: SdkError if served && "binary_exists" == err.code =>
+            throw ctx.makeError("binary_exists", "The server named the file \"" + chosen + "\", and a file of " +
+              "that name exists: a name the server gives never replaces a file.")
+        }
+      plugin.sink(ctx, file, own)
     }, "sink")
     call.entity
   }
@@ -332,10 +369,7 @@ class BinaryFeature extends BaseFeature("binary", "0.1.0", true) with BinaryTran
     reqdata.put(Media.RawBody, source)
     run(call, reqdata, withTransfer(ctrl, transfer))
 
-    if (0 == BinaryFeature.num(transfer.get("attempt"))) {
-      transfer.put("attempt", java.lang.Integer.valueOf(1))
-      transfer.put("count", java.lang.Long.valueOf(BinaryFeature.num(transfer.get("total"))))
-    }
+    BinaryFeature.sent(transfer)
     finish(call, transfer)
     call.entity
   }
@@ -398,7 +432,8 @@ class BinaryFeature extends BaseFeature("binary", "0.1.0", true) with BinaryTran
   }
 
   private def read(call: BinaryCall, opts: JMap[String, Object], ctrl: JMap[String, Object],
-      sink: (Context, JMap[String, Object]) => BinarySink, mode: String): JMap[String, Object] = {
+      sink: (Context, JMap[String, Object]) => BinarySink, mode: String,
+      streamed: Boolean = false): JMap[String, Object] = {
     allowed(call)
     val range = if (opts == null) null else Helpers.toMapAny(opts.get("range"))
     if (opts != null && opts.get("range") != null && !BinaryFeature.validRange(range)) {
@@ -409,6 +444,7 @@ class BinaryFeature extends BaseFeature("binary", "0.1.0", true) with BinaryTran
     if (range != null) transfer.put("range", new LinkedHashMap[String, Object](range))
     transfer.put("acceptWhole", java.lang.Boolean.valueOf(opts != null &&
       java.lang.Boolean.TRUE == opts.get("acceptWhole")))
+    if (streamed) transfer.put("streamed", java.lang.Boolean.TRUE)
     val receive: (Context, Response) => Unit = (ctx, response) => this.receive(ctx, response, transfer, sink, mode)
     transfer.put("receive", receive)
 
@@ -418,9 +454,10 @@ class BinaryFeature extends BaseFeature("binary", "0.1.0", true) with BinaryTran
     transfer
   }
 
+  // The record first, so the last report sees info().
   private def finish(call: BinaryCall, transfer: JMap[String, Object]): Unit = {
-    BinaryFeature.tick(transfer, true)
     record(call, transfer)
+    BinaryFeature.tick(transfer, true)
   }
 
   private def record(call: BinaryCall, transfer: JMap[String, Object]): Unit = {
@@ -482,19 +519,17 @@ class BinaryFeature extends BaseFeature("binary", "0.1.0", true) with BinaryTran
     transfer.put("status", java.lang.Integer.valueOf(status))
     transfer.put("info", info)
 
-    val encoding = BinaryFeature.essence(header("content-encoding"))
-    val encoded = encoding.nonEmpty && "identity" != encoding
-    if (encoded && java.lang.Boolean.FALSE != options.get("identity")) {
-      throw ctx.makeError("binary_type_unexpected", "The server answered a file compressed (" +
-        "content-encoding " + encoding + "), which a file transfer never decodes.")
+    // Only a 200, or a 206 to a range, carries the file; any other answer is
+    // its status's error, before a sink exists.
+    if (200 != status && 206 != status) {
+      val err = ctx.makeError("request_status", "request: " + status + ": " +
+        (if (response == null) "" else response.statusText))
+      err.status = status
+      throw err
     }
 
-    val mediaType = BinaryFeature.essence(header("content-type"))
-    if (!BinaryFeature.declaredType(ctx.point, mediaType)) {
-      throw ctx.makeError("binary_type_unexpected", "The server answered " +
-        (if (mediaType.isEmpty) "no media type" else mediaType) + " where the operation declares " +
-        BinaryFeature.essence(Struct.getprop(Struct.getprop(ctx.point, "response"), "media")) + ".")
-    }
+    val mediaType = Transfer.answeredFile(ctx, headers, java.lang.Boolean.FALSE != options.get("identity"))
+    val encoded = Transfer.contentCoding(headers).nonEmpty
     info.put("type", mediaType)
 
     val etag = header("etag")
@@ -502,35 +537,24 @@ class BinaryFeature extends BaseFeature("binary", "0.1.0", true) with BinaryTran
     val name = BinaryFeature.dispositionName(header("content-disposition"))
     if (name != null) info.put("name", name)
 
-    val lengthText = header("content-length").trim
-    val declared = if (lengthText.matches("[0-9]+") && !encoded) BinaryFeature.parseLong(lengthText) else -1L
+    val stated = if (encoded) Transfer.Undeclared else Transfer.headerInteger(headers, "content-length")
+    if (Transfer.Unfit == stated) {
+      throw ctx.makeError("binary_too_large", "response: body declares a length that does not fit " +
+        "a safe integer")
+    }
+    val declared = stated
     var length = declared
     val range = Helpers.toMapAny(transfer.get("range"))
 
     if (206 == status) {
-      val m = "(?i)^bytes\\s+(\\d+)-(\\d+)/(\\d+|\\*)$".r.findFirstMatchIn(header("content-range").trim)
-      val first = m.map(x => BinaryFeature.parseLong(x.group(1))).getOrElse(-1L)
-      val lastbyte = m.map(x => BinaryFeature.parseLong(x.group(2))).getOrElse(-1L)
-      val total = m.map(x => if ("*" == x.group(3)) -1L else BinaryFeature.parseLong(x.group(3))).getOrElse(-1L)
-      val asked = m.isDefined && range != null && {
-        if (range.get("last") != null) {
-          val last = BinaryFeature.num(range.get("last"))
-          if (total < 0) lastbyte - first + 1 <= last
-          else lastbyte == total - 1 && lastbyte - first + 1 == Math.min(last, total)
-        }
-        else {
-          val start = BinaryFeature.num(range.get("start"))
-          val end = start + BinaryFeature.num(range.get("length")) - 1
-          first == start && first <= lastbyte &&
-            (lastbyte == end || (0 <= total && lastbyte == total - 1 && lastbyte < end))
-        }
-      }
-      if (!asked) {
+      val answered = Transfer.contentRange(header("content-range"))
+      if (!Transfer.rangeAnswered(range, answered)) {
         throw ctx.makeError("binary_truncated", if (range == null)
           "The server answered part of a file where the whole was asked for."
         else "The server answered a range other than the one asked for (" +
           BinaryFeature.rangeHeader(range).replace("bytes=", "") + ").")
       }
+      val (first, lastbyte, total) = answered
       length = lastbyte - first + 1
       val r = new LinkedHashMap[String, Object]()
       r.put("start", java.lang.Long.valueOf(first))
@@ -555,12 +579,27 @@ class BinaryFeature extends BaseFeature("binary", "0.1.0", true) with BinaryTran
     }
 
     val content = BinaryFeature.offeredDigest(header("content-digest"))
-    val digest = if (content != null) content
+    val named = if (content != null) content
       else if (206 == status) null else BinaryFeature.offeredDigest(header("repr-digest"))
+    // Both digest fields cover the coded bytes, and a coded answer is read
+    // decoded: neither can be compared.
+    val digest = if (encoded) null else named
+    if (digest != null && digest._2 == null) {
+      throw ctx.makeError("binary_digest_mismatch", "The server's " + digest._1 +
+        " digest is not a base64 value.")
+    }
     val require = java.lang.Boolean.TRUE == options.get("requireDigest")
     if (digest == null && require) {
-      throw ctx.makeError("binary_digest_required", "The server offered no SHA-256 or SHA-512 " +
-        "digest, and this SDK requires one (option requireDigest).")
+      throw ctx.makeError("binary_digest_required", if (encoded) "The server answered a coded file, " +
+        "whose digest cannot be verified, and this SDK requires one (option requireDigest)."
+        else "The server offered no SHA-256 or SHA-512 digest, and this SDK requires one (option requireDigest).")
+    }
+    if (encoded && named != null && named._2 != null) {
+      val d = new LinkedHashMap[String, Object]()
+      d.put("algorithm", named._1)
+      d.put("verified", java.lang.Boolean.FALSE)
+      d.put("reason", "coded")
+      info.put("digest", d)
     }
     if (digest != null) {
       if (!plugins.containsKey("digest") && require) {
@@ -573,10 +612,7 @@ class BinaryFeature extends BaseFeature("binary", "0.1.0", true) with BinaryTran
       info.put("digest", d)
     }
 
-    val maxBytes = options.get("maxBytes") match {
-      case n: java.lang.Number => n.longValue
-      case _ => BinaryFeature.MaxBytes
-    }
+    val maxBytes = Transfer.numericOption(options.get("maxBytes"), BinaryFeature.MaxBytes)
     val verify = digest != null && plugins.containsKey("digest")
     new BinaryExpect(length,
       if (memory) max else if (length < 0) maxBytes else -1L,
@@ -637,9 +673,15 @@ object BinaryFeature {
     case _ =>
   }
 
-  def parseLong(s: String): Long =
-    try s.toLong catch { case _: NumberFormatException => Long.MaxValue }
+  // An upload whose body went from memory counts its bytes as sent once the
+  // answer arrives, before anything records the count.
+  def sent(transfer: JMap[String, Object]): Unit =
+    if (0 == num(transfer.get("attempt"))) {
+      transfer.put("attempt", java.lang.Integer.valueOf(1))
+      transfer.put("count", java.lang.Long.valueOf(num(transfer.get("total"))))
+    }
 
+  // A body that is not read is let go.
   def cancel(response: Response): Unit = if (response != null) {
     for (body <- Seq(response.stream, response.body)) body match {
       case in: InputStream => try in.close() catch { case _: Exception => }
@@ -647,86 +689,141 @@ object BinaryFeature {
     }
   }
 
-  def maxBuffer(ctx: Context): Long = {
-    for (v <- Seq(Struct.getprop(ctx.options, "maxBuffer"), Schema.optspec.get("maxBuffer"))) v match {
-      case n: java.lang.Number if 0 <= n.doubleValue => return n.longValue
-      case _ =>
-    }
-    16777216L
-  }
+  def maxBuffer(ctx: Context): Long =
+    Transfer.numericOption(Struct.getprop(ctx.options, "maxBuffer"),
+      Transfer.numericOption(Schema.optspec.get("maxBuffer"), 16777216L))
+
+  private def unsafe(cp: Int): Boolean =
+    cp <= 0x1f || (0x7f <= cp && cp <= 0x9f) || cp == 0x2028 || cp == 0x2029 ||
+      Character.getType(cp) == Character.FORMAT || (cp < 0x80 && ":*?\"<>|".indexOf(cp) >= 0)
+
+  private def space(cp: Int): Boolean =
+    (0x9 <= cp && cp <= 0xd) || cp == 0x20 || cp == 0xa0 || cp == 0x1680 || (0x2000 <= cp && cp <= 0x200a) ||
+      cp == 0x2028 || cp == 0x2029 || cp == 0x202f || cp == 0x205f || cp == 0x3000 || cp == 0xfeff
 
   // The name a server gives a file, made safe to join to a directory: its base
-  // name, without control or reserved characters, never `.` or `..`.
+  // name, without control, format or reserved characters, never a dotfile,
+  // `.` or `..`.
   def safeName(name: Object): String = name match {
     case s: String =>
-      var base = s.split("[\\\\/]", -1).last
-        .replaceAll("[\\u0000-\\u001f\\u007f:*?\"<>|]", "")
-        .replaceAll("[. ]+$", "")
-      if (base.replace(".", "").trim.isEmpty) null
+      val kept = new java.lang.StringBuilder
+      s.split("[\\\\/]", -1).last.codePoints.forEach(cp => if (!unsafe(cp)) kept.appendCodePoint(cp))
+      var base = kept.toString.replaceAll("^\\.+", "").replaceAll("[. ]+$", "")
+      if (base.codePoints.allMatch(cp => cp == '.' || space(cp))) null
       else {
         if (base.matches("(?i)^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\\..*)?$")) base = "_" + base
-        while (255 < base.getBytes(StandardCharsets.UTF_8).length) {
-          base = base.substring(0, base.offsetByCodePoints(base.length, -1))
-        }
-        base
+        Transfer.cutUtf8(base, 255)
       }
     case _ => null
   }
 
-  // RFC 6266: an extended `filename*` wins over a plain `filename`.
-  def dispositionName(header: String): String = {
-    val ext = "(?i)filename\\*\\s*=\\s*[^']*'[^']*'([^;]*)".r.findFirstMatchIn(header)
-    if (ext.isDefined) {
-      val decoded = try java.net.URLDecoder.decode(ext.get.group(1).trim.replace("+", "%2B"),
-        StandardCharsets.UTF_8) catch { case _: IllegalArgumentException => null }
-      if (decoded != null) return safeName(decoded)
+  // The parameters after a Content-Disposition type, by lowercased name: each
+  // value a token or a quoted string, so a quoted value never holds a
+  // parameter. The first of a repeated name counts.
+  def dispositionParams(header: String): JMap[String, String] = {
+    val params = new LinkedHashMap[String, String]()
+    var at = header.indexOf(';')
+    while (0 <= at) {
+      val eq = header.indexOf('=', at + 1)
+      val semi = header.indexOf(';', at + 1)
+      if (eq < 0) at = -1
+      else if (0 <= semi && semi < eq) at = semi
+      else {
+        val name = header.substring(at + 1, eq).trim.toLowerCase(java.util.Locale.ROOT)
+        var i = eq + 1
+        while (i < header.length && (header.charAt(i) == ' ' || header.charAt(i) == '\t')) i += 1
+        val value = new java.lang.StringBuilder
+        if (i < header.length && header.charAt(i) == '"') {
+          i += 1
+          while (i < header.length && header.charAt(i) != '"') {
+            if (header.charAt(i) == '\\' && i + 1 < header.length) i += 1
+            value.append(header.charAt(i))
+            i += 1
+          }
+          at = header.indexOf(';', i)
+        }
+        else {
+          at = header.indexOf(';', i)
+          value.append(header.substring(i, if (at < 0) header.length else at).trim)
+        }
+        if (!params.containsKey(name)) params.put(name, value.toString)
+      }
     }
-    "(?i)filename\\s*=\\s*(?:\"((?:[^\"\\\\]|\\\\.)*)\"|([^;]*))".r.findFirstMatchIn(header) match {
-      case Some(m) =>
-        safeName(if (m.group(1) != null) m.group(1).replaceAll("\\\\(.)", "$1") else m.group(2).trim)
-      case None => null
-    }
+    params
   }
 
-  // Digest fields: the strongest SHA-2 digest offered, if any.
+  // Each `%` with two hex digits, and the result strict UTF-8; null else.
+  private def decodeStrict(text: String): String = {
+    val out = new java.io.ByteArrayOutputStream()
+    var i = 0
+    while (i < text.length) {
+      val c = text.charAt(i)
+      if (c == '%') {
+        if (i + 2 >= text.length) return null
+        val h = Character.digit(text.charAt(i + 1), 16)
+        val l = Character.digit(text.charAt(i + 2), 16)
+        if (h < 0 || l < 0) return null
+        out.write(h * 16 + l)
+        i += 3
+      }
+      else {
+        out.write(String.valueOf(c).getBytes(StandardCharsets.UTF_8))
+        i += 1
+      }
+    }
+    try StandardCharsets.UTF_8.newDecoder()
+      .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+      .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+      .decode(java.nio.ByteBuffer.wrap(out.toByteArray)).toString
+    catch { case _: java.nio.charset.CharacterCodingException => null }
+  }
+
+  // RFC 6266: an extended `filename*` wins over a plain `filename`.
+  def dispositionName(header: String): String = {
+    val params = dispositionParams(header)
+    val ext = params.get("filename*")
+    if (ext != null && ext.toLowerCase(java.util.Locale.ROOT).startsWith("utf-8'")) {
+      val q = ext.indexOf('\'', 6)
+      if (0 <= q) {
+        val decoded = decodeStrict(ext.substring(q + 1))
+        if (decoded != null) return safeName(decoded)
+      }
+    }
+    safeName(params.get("filename"))
+  }
+
+  private val DigestValue =
+    "^:(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{4}):$".r
+
+  // Digest fields: the strongest SHA-2 digest offered, if any. A value that
+  // is not `:<base64>:` fails closed (its value null); the last of a
+  // repeated key counts.
   def offeredDigest(header: String): (String, String) = {
     val found = new LinkedHashMap[String, String]()
     for (item <- header.split(",")) {
-      "(?i)^\\s*([a-z0-9-]+)\\s*=\\s*:([A-Za-z0-9+/=]*):\\s*$".r.findFirstMatchIn(item) match {
+      "(?i)^\\s*([a-z0-9-]+)\\s*=\\s*(.*?)\\s*$".r.findFirstMatchIn(item) match {
         case Some(m) => found.put(m.group(1).toLowerCase(java.util.Locale.ROOT), m.group(2))
         case None =>
       }
     }
-    Digests.find(found.containsKey).map(alg => (alg, found.get(alg))).orNull
-  }
-
-  def essence(mediaType: Object): String =
-    (if (mediaType == null) "" else String.valueOf(mediaType)).split(";", 2)(0).trim.toLowerCase(java.util.Locale.ROOT)
-
-  // A declared type, or a `type/*` or `*/*` pattern, that the answered one is.
-  def declaredType(point: Object, answered: String): Boolean = {
-    val res = Struct.getprop(point, "response")
-    val alts = Struct.getprop(res, "alternatives") match {
-      case l: JList[_] => l.toArray.toSeq.map(alt => Struct.getprop(alt, "media"))
-      case _ => Seq.empty
+    val offered = Digests.filter(found.containsKey)
+    offered.find(alg => DigestValue.findFirstIn(found.get(alg)).isEmpty) match {
+      case Some(bad) => (bad, null)
+      case None => offered.headOption.map(alg => (alg, found.get(alg).drop(1).dropRight(1))).orNull
     }
-    val declared = (Struct.getprop(res, "media") +: alts).map(essence).filter(_.nonEmpty)
-    answered.nonEmpty && declared.exists(media => media == answered || "*/*" == media ||
-      (media.endsWith("/*") && answered.startsWith(media.dropRight(1))))
   }
 
   def rangeHeader(range: JMap[String, Object]): String =
     if (range.get("last") != null) "bytes=-" + num(range.get("last"))
     else "bytes=" + num(range.get("start")) + "-" + (num(range.get("start")) + num(range.get("length")) - 1)
 
-  private def whole(v: Object, min: Long): Boolean = v match {
-    case n @ (_: java.lang.Integer | _: java.lang.Long | _: java.lang.Short) => min <= n.asInstanceOf[java.lang.Number].longValue
-    case d: java.lang.Double => !d.isInfinite && d == Math.floor(d) && Math.abs(d) < 9007199254740992.0 && min <= d
-    case _ => false
-  }
-
-  def validRange(range: JMap[String, Object]): Boolean =
+  def validRange(range: JMap[String, Object]): Boolean = {
+    def whole(key: String, min: Long): Boolean =
+      range.get(key) != null && 0 <= Transfer.numericOption(range.get(key), -1L, min)
     range != null && (
-      (whole(range.get("last"), 1) && range.get("start") == null && range.get("length") == null) ||
-        (whole(range.get("start"), 0) && whole(range.get("length"), 1) && range.get("last") == null))
+      (whole("last", 1) && range.get("start") == null && range.get("length") == null) ||
+        (whole("start", 0) && whole("length", 1) && range.get("last") == null &&
+          Transfer.numericOption(range.get("start"), 0L) <=
+            Transfer.MaxSafe - Transfer.numericOption(range.get("length"), 0L) + 1))
+  }
 }

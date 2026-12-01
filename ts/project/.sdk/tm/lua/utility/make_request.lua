@@ -35,8 +35,15 @@ local function make_request_util(ctx)
     return response, nil
   end
 
+  -- Not the transfer record, which later holds an in-memory read's bytes.
   if ctx.ctrl.explain ~= nil then
-    ctx.ctrl.explain["fetchdef"] = fetchdef
+    local shown = {}
+    for k, v in pairs(fetchdef) do
+      if k ~= "transfer" and k ~= "reopen" then
+        shown[k] = v
+      end
+    end
+    ctx.ctrl.explain["fetchdef"] = shown
   end
 
   spec.step = "prerequest"
@@ -69,8 +76,11 @@ local function make_request_util(ctx)
 
   -- A source that failed while the transport read it says why; the
   -- transport's own report names only itself.
-  if binary.is_plan(spec.body) and spec.body.failure ~= nil and response.err ~= nil then
-    response.err = spec.body.failure
+  if binary.is_plan(spec.body) then
+    if spec.body.failure ~= nil and response.err ~= nil then
+      response.err = spec.body.failure
+    end
+    spec.body:release()
   end
 
   spec.step = "postrequest"

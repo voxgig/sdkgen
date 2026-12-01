@@ -57,6 +57,27 @@ sub header_value {
   return '';
 }
 
+our $MAX_SAFE = 9007199254740991;
+
+# Digits within 2^53 - 1, compared as text so a long one never becomes a
+# float first.
+sub safe_digits {
+  my ($text) = @_;
+  return 0 unless defined $text && !ref $text && "$text" =~ /\A\d+\z/;
+  (my $bare = "$text") =~ s/\A0+(?=\d)//;
+  return length($bare) < 16 || (16 == length($bare) && $bare le "$MAX_SAFE") ? 1 : 0;
+}
+
+# A numeric header: its number when all digits; undef when not (undeclared);
+# with the second answer true when the digits do not fit.
+sub header_integer {
+  my ($headers, $name) = @_;
+  my $text = header_value($headers, $name);
+  $text =~ s/\A\s+|\s+\z//g;
+  return (undef, 0) unless $text =~ /\A\d+\z/;
+  return safe_digits($text) ? (0 + $text, 0) : (undef, 1);
+}
+
 # The declared JSON type alone, else every declared type in the model's
 # order; undef when no success response declares a body.
 # Every response type a point declares, in model order.

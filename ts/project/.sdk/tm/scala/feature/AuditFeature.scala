@@ -91,7 +91,8 @@ class AuditFeature extends BaseFeature("audit", "0.0.1", true) {
     val moved = Transfer.moved(ctx)
     if (moved != null) {
       raw.put("slot", moved._1)
-      raw.put("bytes", java.lang.Long.valueOf(moved._3))
+      if (moved._3 < 0) raw.put("streamed", java.lang.Boolean.TRUE)
+      else raw.put("bytes", java.lang.Long.valueOf(moved._3))
     }
     val record =
       if (ctx.utility == null || ctx.utility.clean == null) raw

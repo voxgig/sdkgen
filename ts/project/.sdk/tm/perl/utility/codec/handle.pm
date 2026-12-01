@@ -90,6 +90,7 @@ sub saveInto {
 # What the server said of the last completed transfer of this slot.
 sub info {
   my ($self) = @_;
+  $self->_known;
   my $feature = $self->_feature;
   return $feature ? $feature->info($self->{entity}, $self->{slot}) : undef;
 }
@@ -112,6 +113,13 @@ sub _call {
     select => ('' eq $def->{action} ? {} : { '$action' => $def->{action} }),
     direction => $way,
   };
+}
+
+sub _known {
+  my ($self) = @_;
+  die $self->_error('binary_slot_unknown', "Entity \"" . $self->{entity}->get_name
+    . "\" has no binary slot \"$self->{slot}\".") unless defined $self->{def};
+  return;
 }
 
 sub _direction {

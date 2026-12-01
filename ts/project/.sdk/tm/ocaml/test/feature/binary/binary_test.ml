@@ -226,11 +226,18 @@ let tmpdir () =
   made := dir :: !made;
   dir
 
-let cleanup () =
-  List.iter (fun dir ->
-      (try Array.iter (fun f -> try Unix.unlink (Filename.concat dir f) with _ -> ()) (Sys.readdir dir)
-       with _ -> ());
-      try Unix.rmdir dir with _ -> ()) !made
+let rec remove path =
+  match Unix.lstat path with
+  | st when st.Unix.st_kind = Unix.S_DIR ->
+    (try Array.iter (fun f -> remove (Filename.concat path f)) (Sys.readdir path) with _ -> ());
+    (try Unix.rmdir path with _ -> ())
+  | _ -> (try Unix.unlink path with _ -> ())
+  | exception _ -> ()
+
+(* Every directory a case made goes, however the run ends. *)
+let cleanup () = List.iter remove !made; made := []
+
+let () = at_exit cleanup
 
 let listing dir = List.sort compare (Array.to_list (Sys.readdir dir))
 
@@ -694,7 +701,9 @@ let join_cases (s : slot) =
             if !first then (first := false; Some (String.make 65536 'x'))
             else failwith "the source broke mid-send") in
         let e = refused (fun () -> h.bh_put src) in
-        check ("message: " ^ e.err_msg) (contains e.err_msg "the source broke mid-send"));
+        check_eq "code" e.err_code "binary_source_refused";
+        check ("message: " ^ e.err_msg) (contains e.err_msg "The stream source failed while it was sent (");
+        check ("its own text: " ^ e.err_msg) (not (contains e.err_msg "the source broke mid-send")));
     add "a stream source moves past maxBuffer" (fun () ->
         arrivals := [];
         let cl = join_client ~sdk:[("maxBuffer", Num 1024.)] (recording (fun d -> pull (getp d "body"))) in
@@ -901,11 +910,767 @@ let store_cases (reads : slot list) (writes : slot list) =
     writes;
   !out
 
+(* ---- the hardening and transport blocks, on a scripted system.fetch ---- *)
+
+let cancels = ref 0
+let pulled = ref 0
+let calls = ref 0
+let defs : (string * value) list ref = ref []
+let script : (int -> string -> value -> value) ref = ref (fun _ _ _ -> Noval)
+
+(* An answer whose body is read a chunk at a time; it fails with `broken`
+ * once its chunks run out, and counts each cancel. *)
+let reply ?(status = 200) ?(text = "OK") ?(headers = []) ?(extra = []) ?broken
+    (media : string) (chunks : string list) : value =
+  let q = ref chunks in
+  jo ([("status", vint_of status); ("statusText", Str text);
+       ("headers", jo ((if media = "" then [] else [("content-type", Str media)])
+                       @ List.map (fun (k, v) -> (k, Str v)) headers));
+       ("stream", Func (fun _ _ _ _ -> match !q with
+            | c :: rest -> q := rest; incr pulled; Str c
+            | [] -> (match broken with Some m -> failwith m | None -> Noval)));
+       ("cancel", Func (fun _ _ _ _ -> incr cancels; Noval));
+       ("json", Func (fun _ _ _ _ -> Sdk_json.json_read "{\"id\":\"p1\"}"))] @ extra)
+
+let record_reply () = reply "application/json" ["{\"id\":\"p1\"}"]
+
+let scripted = Func (fun _ args _ _ ->
+    let url = match getelem args (Num 0.) with Str u -> u | _ -> "" in
+    let def = getelem args (Num 1.) in
+    incr calls;
+    defs := !defs @ [(url, def)];
+    !script !calls url def)
+
+let sclient ?(opts = []) ?(sdk = []) () : sdk_client =
+  Sdk_client.make (jo ([("base", Str "http://api.test"); ("system", jo [("fetch", scripted)]);
+                        ("feature", jo [("binary", jo (("active", Bool true) :: opts))])] @ sdk))
+
+let media_of (s : slot) = get_str_d (getp s.s_point "response") "media" "application/octet-stream"
+
+let err_status e = match getp e.err_result "status" with Num n -> int_of_float n | _ -> -1
+
+let shown e = e.err_msg ^ jsonify e.err_result ^ jsonify e.err_spec
+
+let sink_to (b : Buffer.t) = Sink_fn (Buffer.add_string b)
+
+let raising = jo [("progress", Func (fun _ _ _ _ -> failwith "CALLER-CALLBACK"))]
+
+let fifo dir name =
+  let path = Filename.concat dir name in
+  match Unix.mkfifo path 0o600 with
+  | () -> Some path
+  | exception _ -> None
+
+let utf8_valid = String.is_valid_utf_8
+
+let open_fds () =
+  if Sys.file_exists "/proc/self/fd" then Some (Array.length (Sys.readdir "/proc/self/fd")) else None
+
+let saved_into (s : slot) (disposition : string) : string list * sdk_error option =
+  let dir = tmpdir () in
+  script := (fun _ _ _ -> reply ~headers:[("content-disposition", disposition)] (media_of s) ["abc"]);
+  let (_, h) = handle (sclient ()) s in
+  match h.bh_save_into dir with
+  | _ -> (listing dir, None)
+  | exception Sdk_error_exc e -> (listing dir, Some e)
+
+let hardening_cases (r : slot option) (w : slot option) (m : slot option) =
+  let out = ref [] in
+  let add name run = out := !out @ [(name, run)] in
+  (match r with
+   | None -> ()
+   | Some r ->
+     let media = media_of r in
+     let body = String.init 5000 (fun i -> Char.chr (i land 255)) in
+     add "H1: a 204, a 300 and a redirect past the hop limit are their status errors" (fun () ->
+         List.iter (fun (status, loc) ->
+             calls := 0;
+             script := (fun _ _ _ -> reply ~status ~headers:(match loc with Some l -> [("location", l)] | None -> [])
+                           media []);
+             let (_, h) = handle (sclient ()) r in
+             let e = refused (fun () -> h.bh_bytes ()) in
+             check_eq "code" e.err_code "request_status";
+             check ("status " ^ string_of_int status) (err_status e = status))
+           [(204, None); (300, None); (302, Some "/again")];
+         check ("hops: " ^ string_of_int !calls) (!calls = 6));
+
+     if has "fs" then
+       add "H1: a 304 to a conditional save leaves the file and creates nothing" (fun () ->
+           let dir = tmpdir () in
+           let path = Filename.concat dir "kept.bin" in
+           write_file path "mine";
+           script := (fun _ _ _ -> reply ~status:304 ~text:"Not Modified" ~headers:[("etag", etag)] media []);
+           let (_, h) = handle (sclient ()) r in
+           let e = refused (fun () -> h.bh_save ~opts:(jo [("overwrite", Bool true); ("ifNoneMatch", Str etag)]) path) in
+           check_eq "code" e.err_code "request_status";
+           check "304" (err_status e = 304);
+           check_eq "kept" (read_file path) "mine";
+           check "nothing created" (listing dir = ["kept.bin"]);
+           check "released" (!cancels >= 1));
+
+     add "H2: a Content-Range other than the range asked, or unparsable, is refused" (fun () ->
+         let ask ?(last = 0) start = jo [("range", if last > 0 then jo [("last", vint_of last)]
+                                          else jo [("start", vint_of start); ("length", Num 10.)])] in
+         let answer cr = script := (fun _ _ _ -> reply ~status:206 ~headers:[("content-range", cr)] media [String.make 10 'x']) in
+         List.iter (fun (opts, cr) ->
+             answer cr;
+             let (_, h) = handle (sclient ()) r in
+             let e = refused (fun () -> h.bh_bytes ~opts ()) in
+             check_eq ("code for " ^ cr) e.err_code "binary_truncated";
+             check ("refused as the range for " ^ cr ^ ": " ^ e.err_msg)
+               (contains e.err_msg "The server answered a range other than the one asked for ("))
+           [(ask ~last:10 0, "bytes 0-9/*"); (ask 0, "bytes 0-9/5"); (ask 0, "bytes 0-9/9"); (ask 5, "bytes 5-2/*"); (ask 5, "bytes 5-2/3");
+            (ask 0, "bytes 0x0-9/10"); (ask 0, "bytes +0-9/10"); (ask 0, "bytes 0-9/99999999999999999999");
+            (ask 0, "bytes 0-9"); (ask 0, "Bytes 0-9/10"); (ask 0, "bytes  0-9/10"); (ask 0, "bytes 0-1_0/20")];
+         answer "bytes 0-9/10";
+         let (_, h) = handle (sclient ()) r in
+         check_eq "read" (h.bh_bytes ~opts:(ask 0) ()) (String.make 10 'x'));
+
+     add "H3: a Content-Length not all digits is undeclared; one that does not fit is too large" (fun () ->
+         List.iter (fun len ->
+             script := (fun _ _ _ -> reply ~headers:[("content-length", len)] media [String.make 100 'y']);
+             let (_, h) = handle (sclient ()) r in
+             check_eq ("whole for " ^ len) (h.bh_bytes ()) (String.make 100 'y')) ["0x10"; "+16"; "1e1"; "1_6"];
+         script := (fun _ _ _ -> reply ~headers:[("content-length", "99999999999999999999")] media [String.make 100 'y']);
+         let (_, h) = handle (sclient ()) r in
+         let e = refused (fun () -> h.bh_bytes ()) in
+         check_eq "code" e.err_code "binary_too_large";
+         check ("message: " ^ e.err_msg) (contains e.err_msg "does not fit a safe integer"));
+
+     add "H4: a body that ends before its declared length is binary_truncated, its cause unseen" (fun () ->
+         script := (fun _ _ _ -> reply ~headers:[("content-length", "5000")] ~broken:"SOCKET-SECRET reset" media
+                       [String.sub body 0 1000]);
+         let (_, h) = handle (sclient ()) r in
+         let e = refused (fun () -> h.bh_bytes ()) in
+         check_eq "code" e.err_code "binary_truncated";
+         check ("message: " ^ e.err_msg) (contains e.err_msg "The transfer stopped after 1000 of 5000 bytes.");
+         check "the cause unseen" (not (contains (shown e) "SOCKET-SECRET"));
+         check "released" (!cancels >= 1));
+
+     add "H5: a numeric option out of range takes its default; a range past 2^53 is invalid" (fun () ->
+         List.iter (fun v ->
+             script := (fun _ _ _ -> reply media [body]);
+             let (_, h) = handle (sclient ~opts:[("maxBytes", v)] ()) r in
+             check_eq "bytes" (h.bh_bytes ()) body;
+             if has "stream" then begin
+               let b = Buffer.create 5000 in
+               ignore (h.bh_pipe (sink_to b));
+               check_eq "pipe" (Buffer.contents b) body
+             end)
+           [Num (-1.); Num Float.infinity; Num 1.5; Num 9007199254740992.];
+         calls := 0;
+         let (_, h) = handle (sclient ()) r in
+         List.iter (fun range ->
+             check_eq "range" (code (fun () -> h.bh_bytes ~opts:(jo [("range", jo range)]) ())) "binary_range_invalid")
+           [[("start", Num 9007199254740991.); ("length", Num 2.)]; [("last", Num 1e300)];
+            [("start", Num 0.); ("length", Num 1e300)]; [("start", Num 1.5); ("length", Num 2.)]];
+         check "no request" (!calls = 0));
+
+     add "H6: a digest that does not parse fails closed; of two, the last counts" (fun () ->
+         let wrong = field "sha-256" "not the body" and right = field "sha-256" body in
+         let answer repr = script := (fun _ _ _ -> reply ~headers:[("repr-digest", repr)] media [body]) in
+         answer "sha-256=:not base64!:";
+         let (_, h) = handle (sclient ()) r in
+         let e = refused (fun () -> h.bh_bytes ()) in
+         check_eq "code" e.err_code "binary_digest_mismatch";
+         check ("message: " ^ e.err_msg) (contains e.err_msg "The server's sha-256 digest is not a base64 value.");
+         answer ("sha-512=:abc:, " ^ right);
+         check_eq "a bad sha-512" (code (fun () -> h.bh_bytes ())) "binary_digest_mismatch";
+         if has "digest" then begin
+           answer (wrong ^ ", " ^ right);
+           check_eq "the last counts" (h.bh_bytes ()) body;
+           answer (right ^ ", " ^ wrong);
+           check_eq "the last counts, wrong" (code (fun () -> h.bh_bytes ())) "binary_digest_mismatch"
+         end);
+
+     add "H7: an error answer to a file point is read to 64 KiB, the rest cancelled" (fun () ->
+         script := (fun _ _ _ -> reply ~status:500 ~text:"Server Error" "application/json"
+                       (List.init 40 (fun _ -> String.make 8192 ' ')));
+         let (_, h) = handle (sclient ()) r in
+         let e = refused (fun () -> h.bh_bytes ()) in
+         check "500" (err_status e = 500);
+         check ("pulled " ^ string_of_int !pulled) (!pulled = 8);
+         check "the rest cancelled" (!cancels = 1));
+
+     add "H13: the explain record never holds the transfer record" (fun () ->
+         let canary = "CANARY-BYTES-q9w8e7" in
+         let content = canary ^ String.make 100 'z' in
+         script := (fun _ _ _ -> reply media [content]);
+         let cl = sclient () in
+         let (_, h) = handle cl r in
+         let look what explain =
+           check (what ^ ": canary") (not (contains (jsonify explain) canary));
+           check (what ^ ": transfer") (is_nullish (getp (getp explain "fetchdef") "transfer"));
+           check (what ^ ": fetchdef") (not (is_nullish (getp explain "fetchdef"))) in
+         let explain = empty_map () in
+         check_eq "bytes" (h.bh_bytes ~ctrl:(jo [("explain", explain)]) ()) content;
+         look "bytes" explain;
+         if has "stream" then begin
+           let explain = empty_map () in
+           let rd = h.bh_stream ~ctrl:(jo [("explain", explain)]) () in
+           let rec go () = match rd.br_read () with Some _ -> go () | None -> () in
+           go ();
+           look "stream" explain
+         end;
+         if has "fs" then begin
+           let explain = empty_map () in
+           ignore (h.bh_save ~ctrl:(jo [("explain", explain)]) (Filename.concat (tmpdir ()) "x.bin"));
+           look "save" explain
+         end);
+
+     add "H16: a refused or abandoned download releases its body" (fun () ->
+         let released what answer run =
+           cancels := 0;
+           script := (fun _ _ _ -> answer ());
+           (try run () with Sdk_error_exc _ -> ());
+           check (what ^ " released") (!cancels = 1) in
+         let (_, h) = handle (sclient ()) r in
+         released "304" (fun () -> reply ~status:304 media ["x"]) (fun () -> ignore (h.bh_bytes ()));
+         released "a wrong type" (fun () -> reply "text/html" ["x"]) (fun () -> ignore (h.bh_bytes ()));
+         released "a 500" (fun () -> reply ~status:500 media ["x"]) (fun () -> ignore (h.bh_bytes ()));
+         released "a body that breaks" (fun () -> reply ~broken:"reset" media ["x"]) (fun () -> ignore (h.bh_bytes ()));
+         released "a range ignored" (fun () -> reply ~headers:[("content-length", "100")] media ["x"])
+           (fun () -> ignore (h.bh_bytes ~opts:(jo [("range", jo [("start", Num 0.); ("length", Num 10.)])]) ()));
+         if has "stream" then
+           released "stream() cancelled" (fun () -> reply media ["a"; "b"; "c"])
+             (fun () -> let rd = h.bh_stream () in ignore (rd.br_read ()); rd.br_cancel ()));
+
+     add "H17: the feature knows its records weakly" (fun () ->
+         script := (fun _ _ _ -> reply media [body]);
+         let cl = sclient () in
+         let finalised = ref false in
+         let run () =
+           let (ent, h) = handle cl r in
+           ignore (h.bh_bytes ());
+           Gc.finalise (fun _ -> finalised := true) ent in
+         run ();
+         defs := [];
+         Gc.full_major (); Gc.full_major ();
+         check "the entity was collected" !finalised);
+
+     if has "stream" then begin
+       add "H19: a slow reader holds the download back" (fun () ->
+           script := (fun _ _ _ -> reply media (List.init 10 (fun _ -> String.make 1000 'd')));
+           let (_, h) = handle (sclient ()) r in
+           let rd = h.bh_stream () in
+           ignore (rd.br_read ());
+           check ("pulled " ^ string_of_int !pulled) (!pulled = 1);
+           rd.br_cancel ());
+
+       add "H42: a stream() that was never read is let go by cancel()" (fun () ->
+           List.iter (fun times ->
+               cancels := 0;
+               script := (fun _ _ _ -> reply media ["a"; "b"]);
+               let (_, h) = handle (sclient ()) r in
+               let rd = h.bh_stream () in
+               for _ = 1 to times do rd.br_cancel () done;
+               check "cancelled" (!cancels = 1);
+               check "unread" (!pulled = 0);
+               check "nothing after" (rd.br_read () = None)) [1; 2]);
+
+       add "A6: a stream() that fails while it is read is the SDK's error, with its prefix" (fun () ->
+           script := (fun _ _ _ -> reply ~headers:[("content-length", "5000")] media ["abc"]);
+           let (_, h) = handle (sclient ()) r in
+           let rd = h.bh_stream () in
+           let rec go () = match rd.br_read () with Some _ -> go () | None -> () in
+           let e = refused go in
+           let prefix = "ProjectNameSDK: load: " in
+           check_eq "code" e.err_code "binary_truncated";
+           check ("prefix: " ^ e.err_msg) (String.length e.err_msg > String.length prefix
+                                           && String.sub e.err_msg 0 (String.length prefix) = prefix);
+           check ("once: " ^ e.err_msg) (not (contains (String.sub e.err_msg 1 (String.length e.err_msg - 1)) prefix)));
+
+       add "A6: a stream() is recorded as handed over, with no byte count" (fun () ->
+           if (Sdk_config.make_feature "metrics").f_name <> "metrics"
+           || (Sdk_config.make_feature "audit").f_name <> "audit" then
+             print_endline "skip A6 record: this SDK has no metrics and audit features"
+           else begin
+             let metrics = ref Noval and audit = ref Noval in
+             let keep cell = Func (fun _ v _ _ -> cell := clone v; Noval) in
+             script := (fun _ _ _ -> reply media [body]);
+             let cl = Sdk_client.make (jo [("base", Str "http://api.test"); ("system", jo [("fetch", scripted)]);
+                                           ("feature", jo [("binary", jo [("active", Bool true)]);
+                                                           ("metrics", jo [("active", Bool true); ("sink", keep metrics)]);
+                                                           ("audit", jo [("active", Bool true); ("sink", keep audit)])])]) in
+             let (_, h) = handle cl r in
+             let rd = h.bh_stream () in
+             let rec go () = match rd.br_read () with Some _ -> go () | None -> () in
+             go ();
+             check "no byte total" (is_nullish (getp (getp !metrics "total") "bytes"));
+             check "streamed" (getp !audit "streamed" = Bool true);
+             check "no bytes" (is_nullish (getp !audit "bytes"));
+             ignore (h.bh_bytes ());
+             check "read counted" (getp (getp (getp !metrics "total") "bytes") "read" = vint_of 5000);
+             check "bytes" (getp !audit "bytes" = vint_of 5000);
+             check "not streamed" (is_nullish (getp !audit "streamed"))
+           end)
+     end;
+
+     add "A11: a slot name is never a key of a plain table" (fun () ->
+         let (ent, _) = handle (sclient ()) r in
+         List.iter (fun name ->
+             check_eq name (code (fun () -> (ent.e_binary (Some name)).bh_info ())) "binary_slot_unknown")
+           ["toString"; "__proto__"; "constructor"]);
+
+     add "H20: a supplied fetch is asked not to follow, and its own redirect is refused" (fun () ->
+         script := (fun _ _ _ -> reply ~extra:[("redirected", Bool true)] media [body]);
+         let (_, h) = handle (sclient ()) r in
+         let e = refused (fun () -> h.bh_bytes ()) in
+         check_eq "code" e.err_code "binary_redirect_refused";
+         check ("message: " ^ e.err_msg) (contains e.err_msg "the transport followed a redirect itself");
+         (match !defs with (_, d) :: _ -> check "manual" (getp d "redirect" = Str "manual") | [] -> raise (Check "no request"));
+         script := (fun _ _ _ -> reply ~extra:[("url", Str "http://elsewhere.test/x")] media [body]);
+         check_eq "final url" (code (fun () -> h.bh_bytes ())) "binary_redirect_refused";
+         check "released" (!cancels = 2));
+
+     add "H22: a progress callback that throws never changes a read" (fun () ->
+         script := (fun _ _ _ -> reply media [body]);
+         let (_, h) = handle (sclient ()) r in
+         check_eq "bytes" (h.bh_bytes ~ctrl:raising ()) body;
+         check "info" ((info_of h).ti_status = 200));
+
+     add "H29: a coded answer is never digest-verified; identity listed twice is identity" (fun () ->
+         let coded = "GZIPPED-BYTES" in
+         let gz = [("content-encoding", "gzip"); ("repr-digest", field "sha-256" coded); ("content-digest", field "sha-256" coded)] in
+         script := (fun _ _ _ -> reply ~headers:gz media [body]);
+         let (_, h) = handle (sclient ~opts:[("identity", Bool false)] ()) r in
+         check_eq "resolves" (h.bh_bytes ()) body;
+         let i = info_of h in
+         check "unverified" (i.ti_digest = Some ("sha-256", false));
+         check "coded" (i.ti_digest_reason = Some "coded");
+         let (_, h) = handle (sclient ~opts:[("identity", Bool false); ("requireDigest", Bool true)] ()) r in
+         check_eq "required" (code (fun () -> h.bh_bytes ())) "binary_digest_required";
+         List.iter (fun enc ->
+             script := (fun _ _ _ -> reply ~headers:[("content-encoding", enc); ("repr-digest", field "sha-256" body)] media [body]);
+             let (_, h) = handle (sclient ()) r in
+             check_eq ("identity " ^ enc) (h.bh_bytes ()) body;
+             check "verified" ((info_of h).ti_digest = Some ("sha-256", has "digest"));
+             check "no reason" ((info_of h).ti_digest_reason = None)) ["identity, identity"; " IDENTITY ,identity"]);
+
+     if has "fs" then begin
+       add "H8 H9: a missing directory and a long name are refused before any request, naming no path" (fun () ->
+           let dir = tmpdir () in
+           write_file (Filename.concat dir "file.txt") "x";
+           let (_, h) = handle (sclient ()) r in
+           List.iter (fun (path, msg) ->
+               calls := 0;
+               let e = refused (fun () -> h.bh_save path) in
+               check_eq "code" e.err_code "binary_path_refused";
+               check ("message: " ^ e.err_msg) (contains e.err_msg msg);
+               check ("no path: " ^ e.err_msg) (not (contains (shown e) dir) && not (contains (shown e) "SECRETDIR"));
+               check "no request" (!calls = 0))
+             [(Filename.concat dir "no-such-SECRETDIR/x.bin", "The destination's directory cannot be used (ENOENT).");
+              (Filename.concat dir "file.txt/x.bin", "The destination's directory is not a directory.");
+              (Filename.concat dir (String.make 300 'n'), "(ENAMETOOLONG).")]);
+
+       add "H8: a path source removed after it was made fails naming no path" (fun () ->
+           match w with
+           | None -> print_endline "skip H8 source: this SDK has no write slot"
+           | Some w ->
+             let dir = tmpdir () in
+             let path = Filename.concat dir "secret-source.bin" in
+             write_file path "content";
+             script := (fun _ _ def -> ignore (pull (getp def "body")); record_reply ());
+             let cl = sclient () in
+             let src = Sdk_binary.path cl path in
+             Sys.remove path;
+             let (_, h) = handle cl w in
+             let e = refused (fun () -> h.bh_put src) in
+             check_eq "code" e.err_code "binary_source_refused";
+             check ("message: " ^ e.err_msg) (contains e.err_msg "cannot be opened (ENOENT).");
+             check ("no path: " ^ shown e) (not (contains (shown e) "secret-source") && not (contains (shown e) dir)));
+
+       add "H9: a special file is never a destination, nor a source" (fun () ->
+           if Sys.os_type = "Win32" then print_endline "skip H9: no FIFO on this platform"
+           else begin
+             let dir = tmpdir () in
+             match fifo dir "pipe" with
+             | None -> print_endline "skip H9: the file system makes no FIFO"
+             | Some path ->
+               calls := 0;
+               let (_, h) = handle (sclient ()) r in
+               check_eq "destination" (code (fun () -> h.bh_save ~opts:(jo [("overwrite", Bool true)]) path)) "binary_path_refused";
+               check_eq "source" (code (fun () -> Sdk_binary.path (sclient ()) path)) "binary_source_refused";
+               check "no request" (!calls = 0)
+           end);
+
+       add "H10: a server name of 250 bytes saves whole; of 300, cut at a character" (fun () ->
+           let long = String.make 246 'a' ^ ".bin" in
+           (match saved_into r ("attachment; filename=\"" ^ long ^ "\"") with
+            | ([name], None) -> check_eq "whole" name long
+            | (l, e) -> raise (Check ("250: " ^ String.concat "," l ^ (match e with Some e -> e.err_msg | None -> ""))));
+           let wide = String.concat "" (List.init 150 (fun _ -> "%C3%A9")) in
+           match saved_into r ("attachment; filename*=UTF-8''" ^ wide) with
+           | ([name], None) ->
+             check ("cut " ^ string_of_int (String.length name)) (String.length name = 254);
+             check "at a character" (utf8_valid name)
+           | (l, e) -> raise (Check ("300: " ^ String.concat "," l ^ (match e with Some e -> e.err_msg | None -> ""))));
+
+       List.iter (fun (label, disposition, expected) ->
+           add (label ^ ": " ^ String.escaped disposition) (fun () ->
+               match saved_into r disposition, expected with
+               | (l, None), Some name -> check ("saved as " ^ String.concat "," l) (l = [name])
+               | ([], Some e), None -> check_eq "no name" e.err_code "binary_path_refused"
+               | (l, e), _ -> raise (Check ("got " ^ String.concat "," l ^ (match e with Some e -> " " ^ e.err_msg | None -> "")))))
+         [("H11", "attachment; filename=\".bashrc\"", Some "bashrc");
+          ("H11", "attachment; filename*=UTF-8''invoice%E2%80%AEtxt.exe", Some "invoicetxt.exe");
+          ("H11", "attachment; filename*=UTF-8''a%C2%85b%E2%80%A8c.wav", Some "abc.wav");
+          ("H11", "attachment; filename=\"plain.wav\"; filename*=UTF-8''bad%ZZ.wav", Some "plain.wav");
+          ("H11", "attachment; filename=\"plain.wav\"; filename*=UTF-8''bad%C3.wav", Some "plain.wav");
+          ("H11", "attachment; filename*=UTF-8''%E3%80%80", None);
+          ("A11", "attachment; filename*=UTF-8''invoice%D8%9Ctxt.exe", Some "invoicetxt.exe");
+          ("A11", "attachment; filename*=UTF-8''pay%E2%80%8Bpal.exe", Some "paypal.exe");
+          ("A11", "attachment; filename*=UTF-8''%EF%BB%BFreport.pdf", Some "report.pdf");
+          ("A11", "attachment; filename*=UTF-8''%E2%80%8B", None);
+          ("A11", "attachment; filename=\"safe.txt; filename*=UTF-8''evil.exe\"", Some "safe.txt; filename=UTF-8''evil.exe");
+          ("A11", "attachment; xfilename=\"chosen.exe\"", None);
+          ("A11", "attachment; filename=\"a.wav\"; xfilename*=UTF-8''b.wav", Some "a.wav")];
+
+       add "H12: a progress callback that throws is ignored; a body that breaks leaves no partial" (fun () ->
+           let dir = tmpdir () in
+           script := (fun _ _ _ -> reply ~headers:[("content-length", "5000")] ~broken:"reset" media ["abc"]);
+           let (_, h) = handle (sclient ()) r in
+           check_eq "code" (code (fun () -> h.bh_save ~ctrl:raising (Filename.concat dir "x.bin"))) "binary_truncated";
+           check "empty" (listing dir = []));
+
+       add "H22: a progress callback that throws never changes a save" (fun () ->
+           let dir = tmpdir () in
+           script := (fun _ _ _ -> reply media [body]);
+           let (ent, h) = handle (sclient ()) r in
+           check "entity" (h.bh_save ~ctrl:raising (Filename.concat dir "x.bin") == ent);
+           check_eq "file" (read_file (Filename.concat dir "x.bin")) body;
+           check "one request" (!calls = 1));
+
+       add "H14: a cancel from another thread interrupts a stalled save, and leaves nothing" (fun () ->
+           let dir = tmpdir () in
+           let stop = ref false and stalled = ref false in
+           script := (fun _ _ _ ->
+               let n = ref 0 in
+               jo [("status", vint_of 200); ("statusText", Str "OK");
+                   ("headers", jo [("content-type", Str media); ("content-length", Str "5000")]);
+                   ("stream", Func (fun _ _ _ _ ->
+                        incr n;
+                        if !n > 1 then begin
+                          (* The read the platform would block in, returning on its own. *)
+                          stalled := true;
+                          let t0 = Unix.gettimeofday () in
+                          while not !stop && Unix.gettimeofday () -. t0 < 3. do Thread.delay 0.01 done
+                        end;
+                        Str (String.make 100 'c')));
+                   ("cancel", Func (fun _ _ _ _ -> incr cancels; Noval))]);
+           let canceller = Thread.create (fun () ->
+               while not !stalled do Thread.delay 0.005 done;
+               Thread.delay 0.05;
+               stop := true) () in
+           let (_, h) = handle (sclient ()) r in
+           let t0 = Unix.gettimeofday () in
+           let e = refused (fun () -> h.bh_save ~ctrl:(jo [("signal", Func (fun _ _ _ _ -> Bool !stop))])
+                               (Filename.concat dir "x.bin")) in
+           Thread.join canceller;
+           check_eq "code" e.err_code "request_aborted";
+           check "promptly" (Unix.gettimeofday () -. t0 < 2.5);
+           check "released" (!cancels = 1);
+           check "empty" (listing dir = []));
+
+       add "H27: a name the server gives never replaces a file, whatever overwrite says" (fun () ->
+           let dir = tmpdir () in
+           write_file (Filename.concat dir "take.bin") "mine";
+           script := (fun _ _ _ -> reply ~headers:[("content-disposition", "attachment; filename=\"take.bin\"")] media [body]);
+           let (_, h) = handle (sclient ()) r in
+           let e = refused (fun () -> h.bh_save_into ~opts:(jo [("overwrite", Bool true)]) dir) in
+           check_eq "code" e.err_code "binary_exists";
+           check ("message: " ^ e.err_msg) (contains e.err_msg "a name the server gives never replaces a file");
+           check_eq "kept" (read_file (Filename.concat dir "take.bin")) "mine";
+           check "nothing else" (listing dir = ["take.bin"]);
+           script := (fun _ _ _ -> reply media [body]);
+           ignore (h.bh_save_into ~opts:(jo [("overwrite", Bool true); ("name", Str "take.bin")]) dir);
+           check_eq "the caller's own name" (read_file (Filename.concat dir "take.bin")) body)
+     end);
+
+  (match w with
+   | None -> ()
+   | Some w ->
+     let content = String.init 3000 (fun i -> Char.chr ((i * 3) land 255)) in
+     let reads_body = (fun _ _ def -> ignore (pull (getp def "body")); record_reply ()) in
+
+     if has "stream" then begin
+       add "H19: a slow transport holds the upload back" (fun () ->
+           let given = ref 0 and most = ref 0 in
+           script := (fun _ _ def ->
+               (match getp def "body" with
+                | Func _ as b ->
+                  let rec go k = match call_vfn b Noval with
+                    | Str _ -> most := max !most (!given - k); go (k + 1)
+                    | _ -> () in
+                  go 1
+                | _ -> ());
+               record_reply ());
+           let cl = sclient () in
+           let q = ref (List.init 10 (fun _ -> String.make 300 'u')) in
+           let src = Sdk_binary.stream cl (fun () -> match !q with [] -> None | c :: t -> incr given; q := t; Some c) in
+           let (_, h) = handle cl w in
+           ignore (h.bh_put src);
+           check ("ahead by " ^ string_of_int !most) (!most = 0);
+           check "all given" (!given = 10));
+
+       add "a stream source declaring more bytes than it yields, or fewer, is refused" (fun () ->
+           script := reads_body;
+           let cl = sclient () in
+           let (_, h) = handle cl w in
+           let src size = let q = ref ["abc"; "de"] in
+             Sdk_binary.stream cl ~size (fun () -> match !q with [] -> None | c :: t -> q := t; Some c) in
+           let e = refused (fun () -> h.bh_put (src 10)) in
+           check_eq "code" e.err_code "binary_source_refused";
+           check ("fewer: " ^ e.err_msg) (contains e.err_msg "A stream source gave 5 of the 10 bytes it declared.");
+           let e = refused (fun () -> h.bh_put (src 3)) in
+           check ("more: " ^ e.err_msg) (contains e.err_msg "A stream source gave more than the 3 bytes it declared."));
+
+       add "H15: an upload answered early releases its stream source" (fun () ->
+           script := (fun _ _ def ->
+               (match getp def "body" with Func _ as b -> ignore (call_vfn b Noval) | _ -> ());
+               json_answer 412 [] "{\"error\":\"precondition\"}");
+           let cl = sclient () in
+           let closed = ref 0 in
+           let q = ref (List.init 5 (fun _ -> "chunk")) in
+           let src = Sdk_binary.stream cl ~close:(fun () -> incr closed)
+               (fun () -> match !q with [] -> None | c :: t -> q := t; Some c) in
+           let (_, h) = handle cl w in
+           ignore (refused (fun () -> h.bh_put src));
+           check "closed once" (!closed = 1))
+     end;
+
+     if has "fs" then
+       add "H15: an upload answered early closes its path source" (fun () ->
+           match open_fds () with
+           | None -> print_endline "skip H15 path: this platform lists no open files"
+           | Some _ ->
+             let path = Filename.concat (tmpdir ()) "up.bin" in
+             write_file path (String.make 200000 'p');
+             script := (fun _ _ def ->
+                 (match getp def "body" with Func _ as b -> ignore (call_vfn b Noval) | _ -> ());
+                 json_answer 412 [] "{\"error\":\"precondition\"}");
+             let cl = sclient () in
+             let (_, h) = handle cl w in
+             let before = open_fds () in
+             for _ = 1 to 5 do ignore (refused (fun () -> h.bh_put (Sdk_binary.path cl path))) done;
+             check "no file left open" (open_fds () = before));
+
+     if has "fs" then
+       add "H37: a path source replaced by a FIFO or another file is refused, without blocking" (fun () ->
+           let dir = tmpdir () in
+           let path = Filename.concat dir "src.bin" in
+           write_file path content;
+           let cl = sclient () in
+           script := reads_body;
+           let (_, h) = handle cl w in
+           let src = Sdk_binary.path cl path in
+           let other = Filename.concat dir "other.bin" in
+           write_file other (String.make (String.length content) 'o');
+           Unix.rename other path;
+           let e = refused (fun () -> h.bh_put src) in
+           check ("another file: " ^ e.err_msg) (contains e.err_msg "is no longer the file it named");
+           if Sys.os_type <> "Win32" then begin
+             let src = Sdk_binary.path cl path in
+             Sys.remove path;
+             match fifo dir "src.bin" with
+             | None -> print_endline "skip H37 FIFO: the file system makes no FIFO"
+             | Some _ ->
+               let e = refused (fun () -> h.bh_put src) in
+               check ("a FIFO: " ^ e.err_msg) (contains e.err_msg "is no longer the file it named")
+           end);
+
+     add "H22 B10: a progress callback that throws never changes a put; info() has the bytes sent" (fun () ->
+         script := reads_body;
+         let (ent, h) = handle (sclient ()) w in
+         check "entity" (h.bh_put ~ctrl:raising (Sdk_binary.bytes content) == ent);
+         check "size" ((info_of h).ti_size = Some (String.length content)));
+
+     add "B10: a put the store answers counts the bytes sent" (fun () ->
+         let cl = Sdk_client.test_with (jo [("entity", jo [(w.s_entity, jo [("p1", jo (params w.s_point))])])])
+             (jo [("feature", jo [("binary", jo [("active", Bool true)])])]) in
+         let (_, h) = handle cl w in
+         ignore (h.bh_put (Sdk_binary.bytes content));
+         check "size" ((info_of h).ti_size = Some (String.length content))));
+
+  (match m with
+   | None -> ()
+   | Some m when has "fs" || has "stream" ->
+     add "H21: a multipart create answered 302 is refused; a 303 is followed" (fun () ->
+         let cl = sclient () in
+         let ent = match Sdk_client.entity cl m.s_entity Noval with Some e -> e | None -> raise (Check "entity") in
+         let fieldname = match getp (getp m.s_point "body") "fields" with
+           | List l -> (match List.find_opt (fun f -> getp f "binary" = Bool true) !l with
+               | Some f -> get_str_d f "name" "" | None -> "")
+           | _ -> "" in
+         let send () =
+           let data = jo (params m.s_point @ select m.s_point) in
+           let sources = [(fieldname, Sdk_binary.bytes ~name:"part.bin" "PART-CONTENT")] in
+           match m.s_op with
+           | "create" -> ent.e_create ~sources data Noval
+           | "patch" -> ent.e_patch ~sources data Noval
+           | _ -> ent.e_update ~sources data Noval in
+         script := (fun n _ def -> ignore (pull (getp def "body"));
+                     if n = 1 then reply ~status:302 ~headers:[("location", "/moved")] "" [] else record_reply ());
+         (match send () with
+          | _ ->
+            let (_, first) = List.hd !defs in
+            check "not a POST" (get_str_d first "method" "" <> "POST")
+          | exception Sdk_error_exc e ->
+            check_eq "code" e.err_code "binary_redirect_refused";
+            check ("message: " ^ e.err_msg) (contains e.err_msg "it would send the request again without its file");
+            check "one request" (!calls = 1));
+         calls := 0; defs := [];
+         script := (fun n _ def -> ignore (pull (getp def "body"));
+                     if n = 1 then reply ~status:303 ~headers:[("location", "/moved")] "" [] else record_reply ());
+         ignore (send ());
+         check "followed" (!calls = 2);
+         check "as a GET" (get_str_d (snd (List.nth !defs 1)) "method" "" = "GET"))
+   | Some _ -> ());
+  !out
+
+let transport_cases (r : slot option) (w : slot option) (m : slot option) =
+  let out = ref [] in
+  let add name run = out := !out @ [(name, run)] in
+  (match r with
+   | None -> ()
+   | Some r ->
+     let media = media_of r in
+     let cut () = reply ~headers:[("content-length", "1048576"); ("etag", "\"cut\""); ("accept-ranges", "bytes")]
+         ~broken:"connection reset by the peer" media (List.init 10 (fun _ -> String.make 20000 'k')) in
+     if has "stream" then
+       add "H23: a body closed early under a slow reader fails the call, not the process" (fun () ->
+           script := (fun _ _ _ -> cut ());
+           let (_, h) = handle (sclient ()) r in
+           let got = ref 0 in
+           let e = refused (fun () -> h.bh_pipe (Sink_fn (fun c -> got := !got + String.length c; Unix.sleepf 0.015))) in
+           check_eq "code" e.err_code "binary_truncated";
+           check "fewer than declared" (!got < 1048576));
+     if has "fs" then
+       add "H23: a body closed early fails a save and leaves nothing behind" (fun () ->
+           let dir = tmpdir () in
+           script := (fun _ _ _ -> cut ());
+           let (_, h) = handle (sclient ()) r in
+           check_eq "code" (code (fun () -> h.bh_save (Filename.concat dir "x.bin"))) "binary_truncated";
+           check "empty" (listing dir = []));
+
+     add "H28: a suffix range is answered whole, or refused" (fun () ->
+         let ask = jo [("range", jo [("last", Num 100.)])] in
+         let answer cr n = script := (fun _ _ _ -> reply ~status:206 ~headers:[("content-range", cr)] media [String.make n 's']) in
+         let (_, h) = handle (sclient ()) r in
+         answer "bytes 998-999/1000" 2;
+         check_eq "a part of the suffix" (code (fun () -> h.bh_bytes ~opts:ask ())) "binary_truncated";
+         answer "bytes 0-69/70" 70;
+         check "a shorter file whole" (String.length (h.bh_bytes ~opts:ask ()) = 70);
+         answer "bytes 900-999/1000" 100;
+         check "the suffix" (String.length (h.bh_bytes ~opts:ask ()) = 100));
+
+     add "H30: the idle limit times the network, not a reader that waits" (fun () ->
+         let clock = ref 0. in
+         let cl = Sdk_client.make (jo [("base", Str "http://api.test"); ("system", jo [("fetch", scripted)]);
+                                       ("feature", jo [("binary", jo [("active", Bool true); ("idle", Num 200.);
+                                                                      ("now", Func (fun _ _ _ _ -> Num !clock))])])]) in
+         let chunks () = List.init 4 (fun _ -> String.make 50000 'i') in
+         script := (fun _ _ _ -> reply media (chunks ()));
+         let (_, h) = handle cl r in
+         if has "stream" then begin
+           let rd = h.bh_stream () in
+           let n = ref 0 in
+           let rec go () = match rd.br_read () with Some c -> n := !n + String.length c; clock := !clock +. 300.; go () | None -> () in
+           go ();
+           check "stream" (!n = 200000);
+           let n = ref 0 in
+           ignore (h.bh_pipe (Sink_fn (fun c -> n := !n + String.length c; clock := !clock +. 300.)));
+           check "pipe" (!n = 200000);
+           let rd = h.bh_stream () in
+           clock := !clock +. 500.;
+           let n = ref 0 in
+           let rec go () = match rd.br_read () with Some c -> n := !n + String.length c; go () | None -> () in
+           go ();
+           check "unread, then read" (!n = 200000)
+         end;
+         if has "fs" then begin
+           let dir = tmpdir () in
+           ignore (h.bh_save (Filename.concat dir "x.bin"));
+           check "save" (String.length (read_file (Filename.concat dir "x.bin")) = 200000)
+         end;
+         script := (fun _ _ _ ->
+             let q = ref (chunks ()) in
+             jo [("status", vint_of 200); ("statusText", Str "OK"); ("headers", jo [("content-type", Str media)]);
+                 ("stream", Func (fun _ _ _ _ -> match !q with
+                      | c :: t -> q := t; if List.length t = 2 then clock := !clock +. 300.; Str c
+                      | [] -> Noval))]);
+         let e = refused (fun () -> h.bh_bytes ()) in
+         check_eq "a network that waits" e.err_code "timeout");
+
+     add "A11: a redirect's body is released, followed or refused" (fun () ->
+         script := (fun n _ _ -> if n = 1 then reply ~status:302 ~headers:[("location", "/moved")] media ["moved"]
+                     else reply media ["here"]);
+         let (_, h) = handle (sclient ()) r in
+         check_eq "followed" (h.bh_bytes ()) "here";
+         check "released" (!cancels = 1);
+         calls := 0; cancels := 0;
+         script := (fun _ _ _ -> reply ~status:302 ~headers:[("location", "ftp://elsewhere.test/x")] media ["moved"]);
+         check_eq "refused" (code (fun () -> h.bh_bytes ())) "binary_redirect_refused";
+         check "released when refused" (!cancels = 1)));
+
+  let filed label send =
+    add label (fun () ->
+        List.iter (fun status ->
+            calls := 0; defs := [];
+            let bodies = ref [] in
+            script := (fun n _ def ->
+                bodies := !bodies @ [pull (getp def "body")];
+                if n = 1 then reply ~status ~headers:[("location", "/moved")] "" [] else record_reply ());
+            ignore (send ());
+            check ("followed " ^ string_of_int status) (!calls = 2);
+            check "the whole body again" (List.length !bodies = 2 && List.nth !bodies 0 = List.nth !bodies 1
+                                          && contains (List.nth !bodies 1) "FILE-CONTENT"))
+          [307; 308];
+        List.iter (fun (headers, why) ->
+            calls := 0;
+            script := (fun _ _ def -> ignore (pull (getp def "body")); reply ~status:307 ~headers "" []);
+            let e = refused send in
+            check_eq "code" e.err_code "binary_redirect_refused";
+            check ("why: " ^ e.err_msg) (contains e.err_msg why);
+            check "one request" (!calls = 1))
+          [([("location", "https://elsewhere.test/moved")], "an upload never follows a redirect to another origin");
+           ([], "it names no location")]) in
+  let source cl =
+    if has "fs" then begin
+      let path = Filename.concat (tmpdir ()) "file.bin" in
+      write_file path "FILE-CONTENT";
+      Sdk_binary.path cl path
+    end else Sdk_binary.bytes "FILE-CONTENT" in
+  let op_of (s : slot) ent ~sources data = match s.s_op with
+    | "create" -> ent.e_create ~sources data Noval
+    | "patch" -> ent.e_patch ~sources data Noval
+    | _ -> ent.e_update ~sources data Noval in
+  (match m with
+   | Some m ->
+     filed "H34: a multipart create answered 307 or 308 follows by the upload rule, or fails" (fun () ->
+         let cl = sclient () in
+         let ent = match Sdk_client.entity cl m.s_entity Noval with Some e -> e | None -> raise (Check "entity") in
+         let fieldname = match getp (getp m.s_point "body") "fields" with
+           | List l -> (match List.find_opt (fun f -> getp f "binary" = Bool true) !l with
+               | Some f -> get_str_d f "name" "" | None -> "")
+           | _ -> "" in
+         op_of m ent ~sources:[(fieldname, source cl)] (jo (params m.s_point @ select m.s_point)))
+   | None -> ());
+  (match w with
+   | Some w ->
+     filed "H34: a plain operation sending a file as $body follows a 307 or 308 by the upload rule, or fails" (fun () ->
+         let cl = sclient () in
+         let ent = match Sdk_client.entity cl w.s_entity Noval with Some e -> e | None -> raise (Check "entity") in
+         op_of w ent ~sources:[(Sdk_binary.raw_body_key, source cl)] (jo (params w.s_point @ select w.s_point)))
+   | None -> ());
+  !out
+
 let run_block label cases =
   let ran = ref 0 and failed = ref 0 in
   List.iter (fun (name, run) ->
       incr ran;
       arrivals := []; fault := ""; served_name := "take.bin"; reads := 0; recorded := [];
+      cancels := 0; pulled := 0; calls := 0; defs := []; script := (fun _ _ _ -> Noval);
       match run () with
       | () -> print_endline ("PASS " ^ name)
       | exception e ->
@@ -932,5 +1697,15 @@ let () =
   let stored = store_cases read write in
   let (sran, sfailed) = run_block "binary: store ran" stored in
   let (ran, failed) = run_block "binary: ran" all in
+  let first l = match l with s :: _ -> Some s | [] -> None in
+  let hardening = hardening_cases (first read) (first write) (first multipart) in
+  if hardening = [] then print_endline "FAIL this SDK has a binary slot to harden: none was found";
+  let (hran, hfailed) = run_block "binary: hardening ran" hardening in
+  (* This SDK ships no transport: these cases run around a scripted
+     system.fetch, and a connection closed early is a body read that fails. *)
+  let transport = transport_cases (first read) (first write) (first multipart) in
+  if transport = [] then print_endline "FAIL this SDK has a binary slot to send over the wire: none was found";
+  let (tran, tfailed) = run_block "binary: transport ran" transport in
   cleanup ();
-  exit (if all = [] || stored = [] || failed > 0 || sfailed > 0 || sran = 0 || ran = 0 then 1 else 0)
+  exit (if all = [] || stored = [] || failed > 0 || sfailed > 0 || sran = 0 || ran = 0
+           || hran = 0 || hfailed > 0 || tran = 0 || tfailed > 0 then 1 else 0)

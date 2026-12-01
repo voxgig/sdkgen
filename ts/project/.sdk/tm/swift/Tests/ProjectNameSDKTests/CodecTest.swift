@@ -661,7 +661,8 @@ final class CodecTest: XCTestCase {
               try check(try handle.bytes(nil, nil) == bytes, "the bytes read back differ")
               try check(!jsonify(ent.data(nil), indent: 0).contains("offline"), "the bytes reached the record")
               let store = client.features.compactMap { $0 as? TestFeature }.first?.slots()
-              let described = gpath(store, ename, "p1", slot).asMap
+              // An unnamed slot's key is the empty string, which a path cannot hold.
+              let described = gpath(store, ename, "p1").asMap?.entries[slot]?.asMap
               try check(described.map { CodecTest.sorted(Array($0.entries.keys)) } == ["etag", "size", "type"],
                 "the store describes " + jsonify(.map(described ?? VMap()), indent: 0))
               try check(gp(described, "size").asInt == Int64(bytes.count), "size")

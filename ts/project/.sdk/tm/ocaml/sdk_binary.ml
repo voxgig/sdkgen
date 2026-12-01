@@ -17,7 +17,8 @@ let bytes ?name ?type_ (data : string) : binary_source =
     bs_spent = (fun () -> false);
     bs_open = (fun () ->
         let given = ref false in
-        fun () -> if !given then None else (given := true; Some data)) }
+        fun () -> if !given then None else (given := true; Some data));
+    bs_release = (fun () -> ()) }
 
 (* A source serialised anywhere is described, never copied, and never names
  * a path. *)
@@ -34,13 +35,13 @@ let inactive (what : string) (plugin : string) : exn =
 
 (* A client's source constructors beyond bytes belong to a plugin of the
  * binary feature, reached through the client while the feature is active. *)
-let stream (client : sdk_client) ?size ?name ?type_ (reader : unit -> string option)
+let stream (client : sdk_client) ?size ?name ?type_ ?close (reader : unit -> string option)
   : binary_source =
   let found = match client.cl_binary with
     | Some api -> List.find_map (function Stream_plugin p -> Some p | _ -> None) api.ba_plugins
     | None -> None in
   match found with
-  | Some p -> p.sm_source ?size ?name ?type_ reader
+  | Some p -> p.sm_source ?size ?name ?type_ ?close reader
   | None -> raise (inactive "binary.stream()" "stream")
 
 let path (client : sdk_client) ?name ?type_ (file : string) : binary_source =
@@ -66,6 +67,9 @@ let plan_replayable (plan : body_plan) : bool =
 
 let plan_spent (plan : body_plan) : bool =
   List.exists (function PSource s -> s.bs_spent () | PBytes _ -> false) plan.bp_parts
+
+let plan_release (plan : body_plan) : unit =
+  List.iter (function PSource s -> (try s.bs_release () with _ -> ()) | PBytes _ -> ()) plan.bp_parts
 
 let describe_plan (plan : body_plan) : value =
   let desc = jo [("binary$", Str "stream")] in
@@ -116,8 +120,9 @@ let plan_open (ctx : ctx) (plan : body_plan) : unit -> string option =
     try next ()
     with
     | Sdk_error_exc e | Body_error e -> plan.bp_failure <- Some e; raise (Sdk_error_exc e)
-    | Failure msg ->
-      let e = mk_error "binary_source_refused" msg in
+    | other ->
+      let e = mk_error "binary_source_refused"
+          ("The stream source failed while it was sent (" ^ Printexc.exn_slot_name other ^ ").") in
       plan.bp_failure <- Some e; raise (Sdk_error_exc e)
 
 let header_value (headers : value) (name : string) : string =
@@ -129,6 +134,159 @@ let header_value (headers : value) (name : string) : string =
      | Noval | Null -> ""
      | v -> js_string v)
   | None -> ""
+
+(* ---- the rules every read of a file is held to, one function each ---- *)
+
+let max_safe = 9007199254740991
+
+let digits (s : string) : bool = s <> "" && String.for_all (fun c -> '0' <= c && c <= '9') s
+
+(* Digits only, within a safe integer; compared before it is read, so no
+ * value can wrap. *)
+let digits_int (s : string) : int option =
+  if not (digits s) then None
+  else begin
+    let n = String.length s in
+    let i = ref 0 in
+    while !i < n - 1 && s.[!i] = '0' do incr i done;
+    if n - !i > 16 then None
+    else
+      let v = int_of_string (String.sub s !i (n - !i)) in
+      if v <= max_safe then Some v else None
+  end
+
+type header_int = Undeclared | Unfit | Declared of int
+
+let header_integer (headers : value) (name : string) : header_int =
+  let text = String.trim (header_value headers name) in
+  if not (digits text) then Undeclared
+  else match digits_int text with Some n -> Declared n | None -> Unfit
+
+(* A whole number within a safe integer and at least `min`; anything else
+ * takes the default, never "no limit". *)
+let numeric_option ?(min = 0) (v : value) (fallback : int) : int =
+  match v with
+  | Num n when Float.is_integer n && float_of_int min <= n && n <= float_of_int max_safe -> int_of_float n
+  | _ -> fallback
+
+(* `bytes <first>-<last>/<total or *>`, first <= last < total. *)
+let content_range (h : string) : (int * int * int option) option =
+  let h = String.trim h in
+  let n = String.length h in
+  if n < 6 || String.sub h 0 6 <> "bytes " then None
+  else
+    let rest = String.sub h 6 (n - 6) in
+    match String.split_on_char '/' rest with
+    | [span; total] ->
+      (match String.split_on_char '-' span with
+       | [a; b] ->
+         (match digits_int a, digits_int b with
+          | Some a, Some b when a <= b ->
+            if total = "*" then Some (a, b, None)
+            else (match digits_int total with
+                | Some t when b < t -> Some (a, b, Some t)
+                | _ -> None)
+          | _ -> None)
+       | _ -> None)
+    | _ -> None
+
+let range_int (range : value) (key : string) : int option =
+  match getp range key with
+  | Num n when Float.is_integer n && 0. <= n && n <= float_of_int max_safe -> Some (int_of_float n)
+  | _ -> None
+
+(* A 206's range is the one asked for: `{ start, length }` to its end or the
+ * file's end; `{ last }` the file's last bytes, all of them. *)
+let range_answered (asked : value) (answered : (int * int * int option) option) : bool =
+  match asked, answered with
+  | Map _, Some (first, last, total) ->
+    (match range_int asked "last" with
+     | Some n ->
+       (match total with
+        | Some t -> last = t - 1 && first = max 0 (t - n)
+        | None -> false)
+     | None ->
+       (match range_int asked "start", range_int asked "length" with
+        | Some start, Some length ->
+          let stop = start + length - 1 in
+          first = start && last = (match total with None -> stop | Some t -> min stop (t - 1))
+        | _ -> false))
+  | _ -> false
+
+let essence (t : string) : string =
+  String.lowercase_ascii (String.trim (List.hd (String.split_on_char ';' t)))
+
+(* The codings an answer lists, "" where it lists none but identity. *)
+let content_coding (headers : value) : string =
+  String.concat ", " (List.filter (fun c -> c <> "" && c <> "identity")
+                        (List.map (fun c -> String.lowercase_ascii (String.trim c))
+                           (String.split_on_char ',' (header_value headers "content-encoding"))))
+
+(* A declared type, or a `type/*` or `*/*` pattern, that the answered one is. *)
+let declared_type (point : value) (answered : string) : bool =
+  let res = getp point "response" in
+  let alts = match getp res "alternatives" with
+    | List r -> List.map (fun a -> match getp a "media" with Str m -> m | _ -> "") !r
+    | _ -> [] in
+  let media = match getp res "media" with Str m -> m | _ -> "" in
+  let declared = List.filter (( <> ) "") (List.map essence (media :: alts)) in
+  answered <> "" && List.exists (fun m ->
+      m = answered || m = "*/*"
+      || (String.length m > 2 && String.sub m (String.length m - 2) 2 = "/*"
+          && String.length answered >= String.length m - 1
+          && String.sub answered 0 (String.length m - 1) = String.sub m 0 (String.length m - 1)))
+    declared
+
+let refused (code : string) (msg : string) = Sdk_error_exc (mk_error code msg)
+
+(* What a file answer must be before a byte of it is taken: uncoded where
+ * `identity` holds, of a type the operation declares. Its essence. *)
+let answered_file (point : value) (headers : value) (identity : bool) : string =
+  let coding = content_coding headers in
+  if coding <> "" && identity then
+    raise (refused "binary_type_unexpected"
+             ("The server answered a file compressed (content-encoding " ^ coding ^
+              "), which a file transfer never decodes."));
+  let t = essence (header_value headers "content-type") in
+  if not (declared_type point t) then
+    raise (refused "binary_type_unexpected"
+             ("The server answered " ^ (if t = "" then "no media type" else t) ^
+              " where the operation declares " ^
+              essence (match getp (getp point "response") "media" with Str m -> m | _ -> "") ^ "."));
+  t
+
+(* A body's count against its declared length: past it as it arrives, short
+ * of it at the end. *)
+let length_failure (count : int) (length : int option) (ended : bool) : sdk_error option =
+  match length with
+  | Some n when n < count ->
+    Some (mk_error "binary_truncated" ("The server sent more than the " ^ string_of_int n ^ " bytes it declared."))
+  | Some n when ended && count <> n ->
+    Some (mk_error "binary_truncated"
+            ("The server sent " ^ string_of_int count ^ " of the " ^ string_of_int n ^ " bytes it declared."))
+  | _ -> None
+
+(* A failure while a body was read, as the SDK's own: one it already coded
+ * stands; anything else is a truncated transfer, its text never shown. *)
+let body_failure (e : exn) (count : int) (total : int option) : sdk_error =
+  match e with
+  | Sdk_error_exc err | Body_error err
+    when (String.length err.err_code > 7 && String.sub err.err_code 0 7 = "binary_")
+         || err.err_code = "timeout" || err.err_code = "request_aborted" -> err
+  | _ ->
+    mk_error "binary_truncated"
+      ("The transfer stopped after " ^ string_of_int count ^
+       (match total with Some t -> " of " ^ string_of_int t | None -> "") ^ " bytes.")
+
+(* Cut at a character boundary, never inside a UTF-8 sequence. *)
+let cut_utf8 (text : string) (max : int) : string =
+  let n = ref (min max (String.length text)) in
+  while !n > 0 && !n < String.length text && Char.code text.[!n] land 0xc0 = 0x80 do decr n done;
+  String.sub text 0 !n
+
+(* A body not read is let go, once. *)
+let cancel_response (response : response) : unit =
+  match response.rs_cancel with Func _ as f -> (try ignore (call_vfn f Noval) with _ -> ()) | _ -> ()
 
 (* The data keys whose values are file content: a multipart or form body's
  * binary fields, and the whole of a raw body. *)
@@ -246,19 +404,23 @@ let body_items (body : value) (data : value) (lifted : (string * lifted) list) :
 
 (* The bytes a transfer moved, for a record of it; never the bytes
  * themselves: its count, else a read's in-memory bytes, else the request
- * body's size. *)
-let transfer_moved (ctx : ctx) : (string * string * int) option =
+ * body's size. A stream handed to the caller is read after the record: it
+ * has no count. *)
+let transfer_moved (ctx : ctx) : (string * string * int option) option =
   match ctx.c_ctrl.ctrl_transfer with
   | Map _ as t ->
     let direction = match getp t "direction" with Str d -> d | _ -> "" in
-    let bytes = match getp t "count" with
-      | Num n -> int_of_float n
-      | _ ->
-        if direction = "read" then (match getp t "bytes" with Str b -> String.length b | _ -> 0)
-        else match ctx.c_spec with
-          | Some sp -> (match sp.sp_plan with
-              | Some plan -> Option.value (plan_size plan) ~default:0
-              | None -> (match sp.sp_body with Str b -> String.length b | _ -> 0))
-          | None -> 0 in
-    Some ((match getp t "slot" with Str sl -> sl | _ -> ""), direction, bytes)
+    let slot = match getp t "slot" with Str sl -> sl | _ -> "" in
+    if getp t "streamed" = Bool true then Some (slot, direction, None)
+    else
+      let bytes = match getp t "count" with
+        | Num n -> int_of_float n
+        | _ ->
+          if direction = "read" then (match getp t "bytes" with Str b -> String.length b | _ -> 0)
+          else match ctx.c_spec with
+            | Some sp -> (match sp.sp_plan with
+                | Some plan -> Option.value (plan_size plan) ~default:0
+                | None -> (match sp.sp_body with Str b -> String.length b | _ -> 0))
+            | None -> 0 in
+      Some (slot, direction, Some bytes)
   | _ -> None

@@ -22,6 +22,7 @@ use Digest::SHA ();
 use MIME::Base64 ();
 use IO::Compress::Gzip ();
 use HTTP::Tiny ();
+use Time::HiRes ();
 
 use ProjectNameSDK;
 
@@ -38,6 +39,7 @@ sub has { $PLUGINS{ $_[0] } ? 1 : 0 }
 my $ETAG = '"v1"';
 my $SIZE = 70000;
 my $CTL = File::Temp::tempdir(CLEANUP => 1);
+my $JSONX = JSON::PP->new->canonical->allow_blessed->convert_blessed->allow_unknown;
 
 
 sub accessors {
@@ -284,6 +286,13 @@ sub answer {
   $h{'repr-digest'} = sha('sha-256', 'corrupt' eq $fault ? 'x' : $file)
     if 'nodigest' ne $fault && 'sha512' ne $fault;
   $h{'content-digest'} = sha('sha-512', $file) if 'sha512' eq $fault;
+
+  # A body declared whole, cut after a part of it, the connection closed.
+  if ('early' eq $fault) {
+    my $big = $file x 16;
+    $send->(200, { %h, 'content-length' => length $big }, substr($big, 0, 200000));
+    return;
+  }
 
   if (($headers{range} // '') =~ /\Abytes=(\d*)-(\d*)\z/ && 'norange' ne $fault) {
     my ($start, $end) = '' eq $1 ? ($SIZE - $2, $SIZE - 1) : ($1, ($2 < $SIZE - 1 ? $2 : $SIZE - 1));
@@ -815,7 +824,7 @@ sub write_cases {
       ok(!exists $seen[0]{reopen}, 'no reopen');
     });
 
-    $add->('a source that breaks mid-send fails with its own error', sub {
+    $add->('a source that fails mid-send under its transfer limits reports its own error', sub {
       my ($base) = @_;
       my $sdk = client($base, { idle => 5000, connect => 5000 });
       my (undef, $h) = handle($sdk, $slot);
@@ -824,7 +833,9 @@ sub write_cases {
         die "the source broke mid-send\n" if $sent++;
         return 'x' x 65536;
       });
-      like("" . refused(sub { $h->put($src) }), qr/the source broke mid-send/, 'its own error');
+      my $err = refused(sub { $h->put($src) });
+      is(code_of($err), 'binary_source_refused', 'refused');
+      unlike(text_of($err), qr/the source broke mid-send/, 'without its own message');
       # The listener records the broken request once it sees the connection
       # end, which must not land in the next case.
       for (1 .. 100) { last if @{ arrivals() }; select(undef, undef, undef, 0.02) }
@@ -1109,6 +1120,819 @@ for my $kase (@CASES) {
     fail($kase->{name} . ': ' . (ref $@ ? code_of($@) . ' ' . "$@" : $@)) unless $done;
   };
   $failed++ unless $ok;
+}
+
+
+# What a server, a supplied transport or the local file system may do to a
+# transfer, each answered by a rule: mostly on a scripted system.fetch, so no
+# case depends on a clock.
+
+sub text_of {
+  my ($err, @more) = @_;
+  my $h = Scalar::Util::blessed($err) && $err->can('to_h') ? $err->to_h : $err;
+  return join "\n", "$err", $JSONX->encode([$h]), map { $JSONX->encode([$_]) } @more;
+}
+
+sub partials { [ grep { /\.part\z/ } @{ listing($_[0]) } ] }
+
+# A system.fetch answering each request from a script, counting them; the
+# request body is read whole only where `drain` says so.
+sub scripted {
+  my ($reply, $drain) = @_;
+  my @calls;
+  my $fetch = sub {
+    my ($url, $def) = @_;
+    my $size = 0;
+    if ($drain && ref $def->{body} eq 'CODE') {
+      while (defined(my $c = $def->{body}->())) { $size += length $c }
+    }
+    elsif (defined $def->{body} && !ref $def->{body}) {
+      $size = length $def->{body};
+    }
+    push @calls, { url => $url, def => { map { ($_ => $def->{$_}) } grep { 'transfer' ne $_ }
+      keys %$def }, size => $size };
+    return ($reply->($url, $def, scalar @calls), undef);
+  };
+  return (\@calls, $fetch);
+}
+
+# An answer of the transport contract: its body a string, or a reader; its
+# cancel recorded in `$seen`.
+sub reply {
+  my ($status, $headers, $body, $seen) = @_;
+  $seen //= {};
+  my $whole = $body;
+  my $stream = ref $body eq 'CODE' ? $body : sub { my $c = $whole; $whole = undef; $c };
+  return { status => $status, statusText => 'X', headers => { %{ $headers || {} } },
+    json => sub { undef }, stream => $stream, cancel => sub { $seen->{cancelled}++ } };
+}
+
+# A body of `$chunks` chunks of `$size` bytes that counts what was pulled.
+sub counted {
+  my ($chunks, $size) = @_;
+  my $seen = { pulls => 0, cancelled => 0 };
+  my $reader = sub {
+    $seen->{pulls}++;
+    return undef if $chunks < $seen->{pulls};
+    return chr($seen->{pulls} & 255) x $size;
+  };
+  return ($seen, $reader);
+}
+
+sub via {
+  my ($fetch, $opts, $sdkopts) = @_;
+  return client('http://api.test', $opts, { %{ $sdkopts || {} }, system => { fetch => $fetch } });
+}
+
+sub json_reply { reply(200, { 'content-type' => 'application/json' }, $_[0] // '{}') }
+
+sub hardening_cases {
+  my @out;
+  my $add = sub { push @out, { name => $_[0], run => $_[1] } };
+  my $read = $FOUND->{read}[0];
+  my ($write) = grep { my $w = $_; grep { $_->{entity} eq $w->{entity} && $_->{slot} eq $w->{slot} }
+    @{ $FOUND->{read} } } @{ $FOUND->{write} };
+  $write //= $FOUND->{write}[0];
+  my $multi = $FOUND->{multipart}[0];
+  my $media = ($read ? $read->{point}{response}{media} : undef) // 'application/octet-stream';
+  my $FILE = 'FILE-' . ('x' x 995);
+  my $typed = sub { +{ 'content-type' => $media, @_ } };
+
+  if ($read) {
+    $add->('H1: a 204, a 300 and a redirect past the hop limit are their status errors', sub {
+      for my $pair ([204, undef], [300, 'CHOICES']) {
+        my ($calls, $fetch) = scripted(sub { reply($pair->[0], $typed->(), $pair->[1]) });
+        my $err = refused(sub { (handle(via($fetch), $read))[1]->bytes });
+        is(code_of($err), 'request_status', $pair->[0]);
+        is($err->{status}, $pair->[0], 'status');
+      }
+      my ($calls, $fetch) = scripted(sub { reply(302, $typed->(location => $_[0]), 'NOT-THE-FILE') });
+      my $err = refused(sub { (handle(via($fetch), $read))[1]->bytes });
+      is(code_of($err), 'request_status', 'past the limit');
+      is($err->{status}, 302, 'status');
+      is(scalar @$calls, 6, 'hops');
+    });
+
+    $add->('H2: a Content-Range other than the range asked, or unparsable, is refused', sub {
+      for my $row ([{ last => 10 }, 'bytes 0-9/*'], [{ start => 0, length => 10 }, 'bytes 0-9/5'],
+        [{ start => 5, length => 3 }, 'bytes 7-5/*'],
+        [{ start => 0, length => 10 }, 'bytes 0-9/99999999999999999999'],
+        [{ start => 0, length => 10 }, 'bytes +0-9/10'], [{ start => 0, length => 10 }, 'bytes 0x0-9/10'],
+        [{ last => 4 }, 'bytes 6-9/abc'], [{ last => 4 }, 'bytes 6-9/0x0a']) {
+        my ($range, $header) = @$row;
+        my (undef, $fetch) = scripted(sub { reply(206, $typed->('content-range' => $header,
+          'content-length' => 10), substr($FILE, 0, 10)) });
+        is(code_of(refused(sub { (handle(via($fetch), $read))[1]->bytes({ range => $range }) })),
+          'binary_truncated', $header);
+      }
+      my (undef, $fetch) = scripted(sub { reply(206, $typed->('content-range' => 'bytes 0-9/1000',
+        'content-length' => 10), substr($FILE, 0, 10)) });
+      is((handle(via($fetch), $read))[1]->bytes({ range => { start => 0, length => 10 } }),
+        substr($FILE, 0, 10), 'the range');
+    });
+
+    $add->('H3: a Content-Length not all digits is undeclared; one that does not fit is too large', sub {
+      my (undef, $hex) = scripted(sub { reply(200, $typed->('content-length' => '0x10'), $FILE) });
+      is(length((handle(via($hex), $read))[1]->bytes), length $FILE, 'undeclared');
+      my (undef, $big) = scripted(sub { reply(200, $typed->('content-length' => '99999999999999999999'),
+        $FILE) });
+      is(code_of(refused(sub { (handle(via($big), $read))[1]->bytes })), 'binary_too_large', 'too large');
+    });
+
+    $add->('H4: a body that ends before its declared length is binary_truncated, its cause unseen', sub {
+      my $n = 0;
+      my (undef, $fetch) = scripted(sub { reply(200, $typed->('content-length' => 10), sub {
+        die "terminated at /local/x\n" if $n++;
+        return "\x00" x 5;
+      }) });
+      my $err = refused(sub { (handle(via($fetch), $read))[1]->bytes });
+      is(code_of($err), 'binary_truncated', 'truncated');
+      unlike(text_of($err), qr{/local/x}, 'the cause unseen');
+    });
+
+    $add->('H5: a numeric option out of range takes its default; a range past 2^53 is invalid', sub {
+      if (has('stream')) {
+        for my $bad (-1, 'NaN', 9**9**9, 1.5) {
+          my (undef, $fetch) = scripted(sub { reply(200, $typed->(), $FILE) });
+          # The options' own validation may refuse a value before any call.
+          my $sdk = eval { via($fetch, { maxBytes => $bad }) };
+          unless ($sdk) {
+            note("H5: maxBytes $bad is refused by the options validation");
+            next;
+          }
+          my $reader = (handle($sdk, $read))[1]->stream;
+          my $n = 0;
+          while (defined(my $c = $reader->read)) { $n += length $c }
+          is($n, length $FILE, "maxBytes $bad");
+        }
+      }
+      my ($calls, $fetch) = scripted(sub { reply(200, $typed->(), $FILE) });
+      is(code_of(refused(sub { (handle(via($fetch), $read))[1]->bytes({
+        range => { start => 9007199254740991, length => 2 } }) })), 'binary_range_invalid', 'range');
+      is(scalar @$calls, 0, 'no request');
+    });
+
+    $add->('H6: a digest that does not parse fails closed; of two, the last counts', sub {
+      my (undef, $bad) = scripted(sub { reply(200, $typed->('repr-digest' => 'sha-256=:not base64!:'),
+        $FILE) });
+      is(code_of(refused(sub { (handle(via($bad), $read))[1]->bytes })), 'binary_digest_mismatch',
+        'refused');
+      my (undef, $twice) = scripted(sub { reply(200, $typed->('repr-digest' => sha('sha-256', 'x')
+        . ', ' . sha('sha-256', $FILE)), $FILE) });
+      my (undef, $h) = handle(via($twice), $read);
+      is($h->bytes, $FILE, 'the file');
+      is($h->info->{digest}{verified} ? 1 : 0, has('digest'), 'verified');
+    });
+
+    $add->('H7: an error answer to a file point is read to 64 KiB, the rest cancelled', sub {
+      my ($seen, $body) = counted(1024, 1024);
+      my (undef, $fetch) = scripted(sub { reply(500, { 'content-type' => 'application/json' }, $body,
+        $seen) });
+      my $err = refused(sub { (handle(via($fetch), $read))[1]->bytes });
+      is($err->{status}, 500, 'status');
+      ok($seen->{pulls} <= 64 + 3, "pulled $seen->{pulls} chunks of the error body");
+      ok($seen->{cancelled}, 'the rest cancelled');
+    });
+
+    $add->('H13: the explain record never holds the transfer record', sub {
+      my $canary = 'H13-CANARY-' . ('z' x 40);
+      my (undef, $fetch) = scripted(sub { reply(200, $typed->(), $canary) });
+      my $explain = {};
+      (handle(via($fetch), $read))[1]->bytes(undef, { explain => $explain });
+      ok(ref $explain->{fetchdef} eq 'HASH', 'an explain record');
+      ok(!exists $explain->{fetchdef}{transfer} && !exists $explain->{fetchdef}{reopen},
+        'the transfer is not shown');
+      unlike($JSONX->encode([$explain]), qr/H13-CANARY/, 'the content is not in the record');
+    });
+
+    $add->('H16: a refused or abandoned download releases its body', sub {
+      my ($wrong, $body) = counted(10, 100);
+      my (undef, $fetch) = scripted(sub { reply(200, { 'content-type' => 'text/html' }, $body, $wrong) });
+      is(code_of(refused(sub { (handle(via($fetch), $read))[1]->bytes })), 'binary_type_unexpected',
+        'refused');
+      ok($wrong->{cancelled}, 'the refused body was cancelled');
+      if (has('stream')) {
+        my ($left, $lbody) = counted(10, 100);
+        my (undef, $t) = scripted(sub { reply(200, $typed->(), $lbody, $left) });
+        my $reader = (handle(via($t), $read))[1]->stream;
+        ok(defined $reader->read, 'a chunk');
+        undef $reader;
+        ok($left->{cancelled}, 'an abandoned stream() cancelled its body');
+      }
+    });
+
+    $add->('H17: the feature knows its records weakly', sub {
+      my $record;
+      my (undef, $fetch) = scripted(sub {
+        $record = $_[1]{transfer};
+        Scalar::Util::weaken($record);
+        reply(200, $typed->(), $FILE);
+      });
+      my ($ent, $h) = handle(via($fetch), $read);
+      is($h->bytes, $FILE, 'read');
+      ok(!defined $record, 'the transfer record is freed with its call');
+      my $info = $h->info;
+      Scalar::Util::weaken($info);
+      undef $h;
+      undef $ent;
+      ok(!defined $info, 'info is freed with the entity');
+    });
+
+    if (has('stream')) {
+      $add->('H42: a stream() that was never read is let go by cancel()', sub {
+        for my $times (1, 2) {
+          my ($seen, $body) = counted(64, 1024);
+          my (undef, $fetch) = scripted(sub { reply(200, $typed->(), $body, $seen) });
+          my $reader = (handle(via($fetch), $read))[1]->stream;
+          $reader->cancel for 1 .. $times;
+          ok($seen->{cancelled}, "$times: the response of an unread stream was let go");
+          is($seen->{pulls}, 0, "$times: nothing read");
+        }
+      });
+
+      $add->('H19: a slow reader holds the download back', sub {
+        my ($seen, $body) = counted(64, 1024);
+        my (undef, $fetch) = scripted(sub { reply(200, $typed->(), $body, $seen) });
+        my $reader = (handle(via($fetch), $read))[1]->stream;
+        $reader->read for 1 .. 3;
+        ok($seen->{pulls} <= 3 + 3, "pulled $seen->{pulls} for 3 read");
+        $reader->cancel;
+      });
+    }
+
+    $add->('H20: a supplied fetch is asked not to follow, and its own redirect is refused', sub {
+      my ($calls, $hop) = scripted(sub { reply(302, $typed->(location => 'http://elsewhere.test/f'), '') });
+      is(code_of(refused(sub { (handle(via($hop), $read))[1]->bytes })), 'binary_redirect_refused',
+        'its 3xx is decided by the hop rule');
+      is($calls->[0]{def}{redirect}, 'manual', 'asked not to follow');
+      my (undef, $followed) = scripted(sub { +{ %{ reply(200, $typed->(), $FILE) }, redirected => 1,
+        url => 'http://elsewhere.test/f' } });
+      is(code_of(refused(sub { (handle(via($followed), $read))[1]->bytes })), 'binary_redirect_refused',
+        'a redirect it followed');
+      my (undef, $moved) = scripted(sub { +{ %{ reply(200, $typed->(), $FILE) },
+        url => 'http://elsewhere.test/f' } });
+      is(code_of(refused(sub { (handle(via($moved), $read))[1]->bytes })), 'binary_redirect_refused',
+        'a final URL on another origin');
+    });
+
+    $add->('H22: a progress callback that dies never changes a read', sub {
+      my ($calls, $fetch) = scripted(sub { reply(200, $typed->(), $FILE) });
+      is((handle(via($fetch), $read))[1]->bytes(undef, { progress => sub { die "CALLER-CALLBACK\n" } }),
+        $FILE, 'the file');
+      is(scalar @$calls, 1, 'one request');
+      if (has('stream')) {
+        my (undef, $t) = scripted(sub { reply(200, $typed->(), $FILE) });
+        my $reader = (handle(via($t), $read))[1]->stream(undef,
+          { progress => sub { die "CALLER-CALLBACK\n" } });
+        my $got = '';
+        while (defined(my $c = $reader->read)) { $got .= $c }
+        is($got, $FILE, 'streamed');
+      }
+    });
+
+    $add->('H29: a coded answer is never digest-verified; identity listed twice is identity', sub {
+      my $coded;
+      IO::Compress::Gzip::gzip(\$FILE => \$coded);
+      my %digests = ('content-digest' => sha('sha-256', $coded), 'repr-digest' => sha('sha-256', $coded));
+      my (undef, $fetch) = scripted(sub { reply(200, $typed->('content-encoding' => 'gzip', %digests),
+        $FILE) });
+      my (undef, $h) = handle(via($fetch, { identity => $JFALSE }), $read);
+      is($h->bytes, $FILE, 'the bytes');
+      is_deeply({ %{ $h->info->{digest} }, verified => ($h->info->{digest}{verified} ? 1 : 0) },
+        { algorithm => 'sha-256', verified => 0, reason => 'coded' }, 'not verified, coded');
+      my (undef, $required) = scripted(sub { reply(200, $typed->('content-encoding' => 'gzip',
+        %digests), $FILE) });
+      is(code_of(refused(sub { (handle(via($required, { identity => $JFALSE,
+        requireDigest => $JTRUE }), $read))[1]->bytes })), 'binary_digest_required', 'required');
+      for my $listed ('identity, identity', ' IDENTITY ,identity') {
+        my (undef, $t) = scripted(sub { reply(200, $typed->('content-encoding' => $listed,
+          'repr-digest' => sha('sha-256', $FILE)), $FILE) });
+        my (undef, $one) = handle(via($t), $read);
+        is($one->bytes, $FILE, $listed);
+        is($one->info->{digest}{verified} ? 1 : 0, has('digest'), "$listed verified");
+      }
+    });
+
+    $add->('A11: a slot name is never a key of a plain table, nor is a digest name', sub {
+      my (undef, $fetch) = scripted(sub { reply(200, $typed->('repr-digest' => '__proto__=:AAAA:, '
+        . 'constructor=x, ' . sha('sha-256', $FILE)), $FILE) });
+      my ($ent, $h) = handle(via($fetch), $read);
+      $h->bytes;
+      is($h->info->{digest}{verified} ? 1 : 0, has('digest'), 'verified');
+      for my $name ('toString', '__proto__', 'constructor', 'DESTROY') {
+        is(code_of(refused(sub { $ent->binary($name)->info })), 'binary_slot_unknown', "$name info");
+      }
+    });
+
+    $add->('A11: an unread body is released, whatever refused it', sub {
+      for my $status (304, 200) {
+        my ($seen, $body) = counted(10, 10);
+        my (undef, $fetch) = scripted(sub { reply($status, { 'content-type' =>
+          (304 == $status ? $media : 'text/html') }, $body, $seen) });
+        refused(sub { (handle(via($fetch), $read))[1]->bytes });
+        ok($seen->{cancelled}, "the body of a $status was released");
+      }
+    });
+
+    if (has('stream') && has('digest')) {
+      $add->("A6: a stream() that fails while it is read is the SDK's error, with its prefix", sub {
+        my (undef, $fetch) = scripted(sub { reply(200, $typed->('repr-digest' => sha('sha-256', 'other')),
+          $FILE) });
+        my $reader = (handle(via($fetch), $read))[1]->stream;
+        my $err = refused(sub { 1 while defined $reader->read });
+        is(code_of($err), 'binary_digest_mismatch', 'mismatch');
+        like("$err", qr/\A\w+SDK: \w+: The file does not match/, 'prefixed once');
+      });
+    }
+  }
+
+  if ($read && has('fs')) {
+    $add->('H1: a 304 to a conditional save leaves the file and creates nothing', sub {
+      my $dir = tmpdir();
+      my $file = "$dir/keep.wav";
+      spew($file, 'PRECIOUS-LOCAL-COPY');
+      my (undef, $fetch) = scripted(sub { reply(304, $typed->(etag => '"v1"')) });
+      my $err = refused(sub { (handle(via($fetch), $read))[1]->save($file,
+        { overwrite => $JTRUE, ifNoneMatch => '"v1"' }) });
+      is(code_of($err), 'request_status', 'status error');
+      is($err->{status}, 304, '304');
+      is(slurp($file), 'PRECIOUS-LOCAL-COPY', 'kept');
+      is_deeply(partials($dir), [], 'no partial');
+    });
+
+    $add->('H8 H9: a missing directory and a long name are refused before any request, naming no path', sub {
+      my $dir = tmpdir();
+      for my $pair (["$dir/no-such-sub/x.wav", 'no-such-sub'], ["$dir/" . ('n' x 300) . '.wav',
+        'nnnnnnnnnn']) {
+        my ($file, $secret) = @$pair;
+        my ($calls, $fetch) = scripted(sub { reply(200, $typed->(), $FILE) });
+        my $explain = {};
+        my $err = refused(sub { (handle(via($fetch), $read))[1]->save($file, undef,
+          { explain => $explain }) });
+        is(code_of($err), 'binary_path_refused', "$err");
+        is(scalar @$calls, 0, 'no request');
+        my $text = text_of($err, $explain);
+        ok(-1 == index($text, $dir) && -1 == index($text, $secret), 'no path: ' . $text);
+      }
+    });
+
+    $add->('H9: a special file is never a destination, nor a source', sub {
+      my $dir = tmpdir();
+      my $fifo = "$dir/pipe";
+      if (POSIX::mkfifo($fifo, 0600)) {
+        my ($calls, $fetch) = scripted(sub { reply(200, $typed->(), $FILE) });
+        is(code_of(refused(sub { (handle(via($fetch), $read))[1]->save($fifo,
+          { overwrite => $JTRUE }) })), 'binary_path_refused', 'a FIFO destination');
+        is(scalar @$calls, 0, 'no request');
+        is(code_of(refused(sub { via($fetch)->binary->path($fifo) })), 'binary_source_refused',
+          'a FIFO source');
+      }
+      else {
+        note('H9: this platform makes no FIFO');
+      }
+      if (-e '/dev/zero') {
+        is(code_of(refused(sub { client('http://api.test')->binary->path('/dev/zero') })),
+          'binary_source_refused', 'a device');
+      }
+    });
+
+    $add->('H10: a server name of 250 bytes saves whole; of 300, cut at a character', sub {
+      for my $name (('a' x 246) . '.wav', ("\x{e9}" x 150) . '.wav') {
+        utf8::upgrade($name);
+        my $dir = tmpdir();
+        my (undef, $fetch) = scripted(sub { reply(200, $typed->('content-disposition' =>
+          "attachment; filename*=UTF-8''" . uri_escape($name)), $FILE) });
+        (handle(via($fetch), $read))[1]->saveInto($dir);
+        my ($saved) = @{ listing($dir) };
+        ok(length($saved) <= 255, 'fits: ' . length $saved);
+        my $text = $saved;
+        ok(utf8::decode($text), 'whole characters');
+        my $want = $name;
+        utf8::encode($want);
+        ok(0 == index($want, $saved =~ s/\.wav\z//r) || $saved eq $want, 'its own name');
+        is_deeply(partials($dir), [], 'no partial');
+      }
+    });
+
+    $add->('H11 A11: controls, format characters and dotfiles never reach a saved name', sub {
+      my $ext = sub { my $s = $_[0]; utf8::upgrade($s); "attachment; filename*=UTF-8''" . uri_escape($s) };
+      for my $row (['attachment; filename=".bashrc"', 'bashrc'],
+        [$ext->("invoice\x{202e}txt.exe"), 'invoicetxt.exe'],
+        [$ext->("a\x{85}b\x{2028}c.wav"), 'abc.wav'],
+        [q{attachment; filename="plain.wav"; filename*=UTF-8''bad%ZZ.wav}, 'plain.wav'],
+        [q{attachment; filename*=UTF-8''%E3%80%80}, undef],
+        [$ext->("invoice\x{61c}txt.exe"), 'invoicetxt.exe'],
+        [$ext->("pay\x{200b}pal.exe"), 'paypal.exe'],
+        [$ext->("\x{feff}report.pdf"), 'report.pdf'],
+        [$ext->("\x{200b}"), undef],
+        [q{attachment; filename="safe.txt; filename*=UTF-8''evil.exe"},
+          q{safe.txt; filename=UTF-8''evil.exe}],
+        ['attachment; xfilename="chosen.exe"', undef],
+        [q{attachment; filename="a.wav"; xfilename*=UTF-8''b.wav}, 'a.wav']) {
+        my ($header, $want) = @$row;
+        my $dir = tmpdir();
+        my (undef, $fetch) = scripted(sub { reply(200, $typed->('content-disposition' => $header),
+          $FILE) });
+        my $h = (handle(via($fetch), $read))[1];
+        if (!defined $want) {
+          is(code_of(refused(sub { $h->saveInto($dir) })), 'binary_path_refused', $header);
+        }
+        else {
+          $h->saveInto($dir);
+          is_deeply(listing($dir), [$want], $header);
+        }
+      }
+    });
+
+    $add->('H12: a progress callback that dies is ignored; a body that breaks, or a callback that '
+      . 'leaves by a loop exit, leaves no partial', sub {
+      my $dir = tmpdir();
+      my (undef, $fetch) = scripted(sub { reply(200, $typed->(), $FILE) });
+      (handle(via($fetch), $read))[1]->save("$dir/p.wav", undef, { progress => sub { die "caller\n" } });
+      is_deeply(listing($dir), ['p.wav'], 'saved');
+      my $broken = tmpdir();
+      my $n = 0;
+      my (undef, $t) = scripted(sub { reply(200, $typed->('content-length' => length $FILE), sub {
+        die "cut\n" if $n++;
+        return substr($FILE, 0, 100);
+      }) });
+      refused(sub { (handle(via($t), $read))[1]->save("$broken/p.wav") });
+      is_deeply(listing($broken), [], 'nothing left by a broken body');
+      my $left = tmpdir();
+      my (undef, $u) = scripted(sub { reply(200, $typed->(), $FILE) });
+      my $h = (handle(via($u), $read))[1];
+      no warnings 'exiting';
+      LEAVE: for my $once (1) {
+        $h->save("$left/p.wav", undef, { progress => sub { last LEAVE } });
+      }
+      is_deeply(listing($left), [], 'nothing left by a callback that left');
+    });
+
+    $add->('H22: a progress callback that dies never changes a save, nor makes it ask again', sub {
+      my $dir = tmpdir();
+      my ($calls, $fetch) = scripted(sub { reply(200, $typed->(etag => '"k1"'), $FILE) });
+      my (undef, $h) = handle(via($fetch), $read);
+      my @seen;
+      $h->save("$dir/g.bin", undef, { progress => sub {
+        push @seen, ($h->info // {})->{status};
+        die "CALLER-CALLBACK\n";
+      } });
+      is(slurp("$dir/g.bin"), $FILE, 'saved');
+      is(scalar @$calls, 1, 'one request');
+      is($seen[-1], 200, 'the final report came after the record');
+      is_deeply(listing($dir), ['g.bin'], 'nothing else');
+    });
+
+    $add->('H27: a name the server gives never replaces a file, whatever overwrite says', sub {
+      my $dir = tmpdir();
+      spew("$dir/keep-me.cfg", 'LOCAL');
+      my (undef, $fetch) = scripted(sub { reply(200, $typed->('content-disposition' =>
+        'attachment; filename="keep-me.cfg"'), $FILE) });
+      my $err = refused(sub { (handle(via($fetch), $read))[1]->saveInto($dir,
+        { overwrite => $JTRUE, name => 'mine.bin' }) });
+      is(code_of($err), 'binary_exists', 'refused');
+      like("$err", qr/keep-me\.cfg.*server|server.*keep-me\.cfg/, 'names the name and the server');
+      ok(-1 == index("$err", $dir), 'no directory');
+      is(slurp("$dir/keep-me.cfg"), 'LOCAL', 'kept');
+      is_deeply(listing($dir), ['keep-me.cfg'], 'nothing else');
+      spew("$dir/mine.bin", 'OLD');
+      my (undef, $t) = scripted(sub { reply(200, $typed->(), $FILE) });
+      (handle(via($t), $read))[1]->saveInto($dir, { overwrite => $JTRUE, name => 'mine.bin' });
+      is(slurp("$dir/mine.bin"), $FILE, "the caller's own name is replaced");
+    });
+
+    $add->('H14: a cancel set while a read is stalled interrupts the save, and leaves nothing', sub {
+      my $dir = tmpdir();
+      set_fault('stall');
+      my $began = Time::HiRes::time();
+      my (undef, $h) = handle(client($BASE), $read);
+      my $err = refused(sub { $h->save("$dir/s.wav", undef,
+        { signal => sub { $began + 0.5 < Time::HiRes::time() } }) });
+      is(code_of($err), 'request_aborted', 'aborted');
+      ok(Time::HiRes::time() - $began < 5, 'the stalled read was interrupted');
+      is_deeply(listing($dir), [], 'nothing left');
+      set_fault();
+    });
+  }
+
+  if ($write) {
+    my $drained = sub { scripted(sub { json_reply() }, 1) };
+
+    if (has('fs')) {
+      $add->('H8: a path source removed after it was made fails naming no path', sub {
+        my $dir = tmpdir();
+        my $src = "$dir/secret-source-name.wav";
+        spew($src, $FILE);
+        my (undef, $fetch) = $drained->();
+        my $sdk = via($fetch);
+        my $source = $sdk->binary->path($src);
+        unlink $src;
+        my $err = refused(sub { (handle($sdk, $write))[1]->put($source) });
+        is(code_of($err), 'binary_source_refused', "$err");
+        my $text = text_of($err);
+        ok(-1 == index($text, $dir) && -1 == index($text, 'secret-source-name'), $text);
+      });
+
+      $add->('H37: a path source replaced by a FIFO or another file is refused, without blocking', sub {
+        my $dir = tmpdir();
+        my $src = "$dir/src.bin";
+        my (undef, $fetch) = $drained->();
+        my $sdk = via($fetch);
+        spew($src, $FILE);
+        my $same = $sdk->binary->path($src);
+        spew("$src.new", "\x01" x length $FILE);
+        rename("$src.new", $src) or die "rename: $!";
+        is(code_of(refused(sub { (handle($sdk, $write))[1]->put($same) })), 'binary_source_refused',
+          'another file of the same size');
+        my $fifo = $sdk->binary->path($src);
+        unlink $src;
+        if (POSIX::mkfifo($src, 0600)) {
+          my $began = Time::HiRes::time();
+          local $SIG{ALRM} = sub { die "BLOCKED\n" };
+          alarm 5;
+          my $err = refused(sub { (handle($sdk, $write))[1]->put($fifo) });
+          alarm 0;
+          is(code_of($err), 'binary_source_refused', 'a FIFO');
+          ok(Time::HiRes::time() - $began < 5, 'the open did not block');
+        }
+        else {
+          note('H37: this platform makes no FIFO');
+        }
+      });
+    }
+
+    if (has('stream')) {
+      $add->('a stream source declaring more bytes than it yields, or fewer, is refused', sub {
+        for my $size (10, 3) {
+          my (undef, $fetch) = $drained->();
+          my $sdk = via($fetch);
+          my $once = "\x00" x 5;
+          my $source = $sdk->binary->stream(sub { my $c = $once; $once = undef; $c }, { size => $size });
+          is(code_of(refused(sub { (handle($sdk, $write))[1]->put($source) })), 'binary_source_refused',
+            "size $size");
+        }
+      });
+
+      $add->('H8: a stream source that fails while it is sent is refused, without its message', sub {
+        my (undef, $fetch) = $drained->();
+        my $sdk = via($fetch);
+        my $n = 0;
+        my $source = $sdk->binary->stream(sub { die "SOURCE-SECRET /local/y\n" if $n++; 'abc' });
+        my $err = refused(sub { (handle($sdk, $write))[1]->put($source) });
+        is(code_of($err), 'binary_source_refused', "$err");
+        unlike(text_of($err), qr/SOURCE-SECRET/, 'its own message is not repeated');
+      });
+
+      $add->('H15: an upload answered early releases its stream source', sub {
+        my (undef, $fetch) = scripted(sub { reply(413, { 'content-type' => 'application/json' }, '{}') });
+        my $sdk = via($fetch);
+        CORE::open(my $fh, '<', \("\x00" x 100000)) or die;
+        my $source = $sdk->binary->stream($fh);
+        is(refused(sub { (handle($sdk, $write))[1]->put($source) })->{status}, 413, '413');
+        ok(!defined fileno($fh) && !Scalar::Util::openhandle($fh), "the caller's handle was closed");
+      });
+
+      $add->('H19: a slow transport holds the upload back', sub {
+        my $produced = 0;
+        my $seen = -1;
+        my (undef, $fetch) = scripted(sub {
+          my $body = $_[1]{body};
+          $body->() for 1 .. 2;
+          $seen = $produced;
+          reply(413, { 'content-type' => 'application/json' }, '{}');
+        });
+        my $sdk = via($fetch);
+        my $source = $sdk->binary->stream(sub { $produced++; "\x00" x 1024 });
+        refused(sub { (handle($sdk, $write))[1]->put($source) });
+        ok(0 <= $seen && $seen <= 2 + 3, "produced $seen chunks for 2 read");
+      });
+    }
+
+    $add->('H22 B10: a progress callback that dies never changes a put; info() has the bytes sent', sub {
+      my (undef, $fetch) = $drained->();
+      my $sdk = via($fetch);
+      my (undef, $h) = handle($sdk, $write);
+      my $calls = 0;
+      my $progress = sub { $calls++; die "CALLER-CALLBACK\n" };
+      $h->put("\x00" x 300, undef, { progress => $progress });
+      is($h->info->{size}, 300, 'from memory');
+      ok(0 < $calls, 'progress called');
+      if (has('stream')) {
+        my $once = "\x00" x 400;
+        $h->put($sdk->binary->stream(sub { my $c = $once; $once = undef; $c }, { size => 400 }), undef,
+          { progress => $progress });
+        is($h->info->{size}, 400, 'a stream');
+      }
+    });
+  }
+
+  if ($multi) {
+    $add->('H21: a multipart create answered 302 is refused; a 303 is followed', sub {
+      my ($field) = grep { $_->{binary} } @{ $multi->{point}{body}{fields} };
+      my $action = action_of($multi->{point});
+      my %select = defined $action ? ('$action' => $action) : ();
+      my $accessor = $multi->{accessor};
+      my $op = $multi->{op};
+      for my $status (302, 301) {
+        my (undef, $fetch) = scripted(sub { 'POST' eq $_[1]{method}
+          ? reply($status, { location => '/elsewhere' }, '') : json_reply('{"id":"p1"}') }, 1);
+        my $sdk = via($fetch);
+        my $err = refused(sub { $sdk->$accessor()->$op({ %{ params($multi->{point}) }, %select,
+          $field->{name} => $sdk->binary->bytes($FILE) }) });
+        is(code_of($err), 'binary_redirect_refused', $status);
+      }
+      my ($calls, $fetch) = scripted(sub { 'POST' eq $_[1]{method}
+        ? reply(303, { location => '/done' }, '') : json_reply('{"id":"p1"}') }, 1);
+      my $sdk = via($fetch);
+      $sdk->$accessor()->$op({ %{ params($multi->{point}) }, %select,
+        $field->{name} => $sdk->binary->bytes($FILE) });
+      is_deeply([ map { $_->{def}{method} } @$calls ], ['POST', 'GET'], 'a 303 is followed as a GET');
+    });
+  }
+
+  # An SDK without a feature makes the base feature for its name.
+  my $featured = sub {
+    my $f = eval { ProjectNameConfig::make_feature($_[0]) };
+    return ref $f && ref($f) !~ /BaseFeature\z/ ? 1 : 0;
+  };
+  if ($read && has('stream') && $featured->('metrics') && $featured->('audit')) {
+    $add->('A6: a stream() is recorded as handed over, with no byte count', sub {
+      my (undef, $fetch) = scripted(sub { reply(200, $typed->('content-length' => length $FILE), $FILE) });
+      my $sdk = ProjectNameSDK->new({ base => 'http://api.test', system => { fetch => $fetch },
+        feature => { binary => { active => $JTRUE }, metrics => { active => $JTRUE },
+          audit => { active => $JTRUE } } });
+      my (undef, $h) = handle($sdk, $read);
+      my $reader = $h->stream;
+      my $size = 0;
+      while (defined(my $c = $reader->read)) { $size += length $c }
+      is($size, length $FILE, 'read');
+      my $records = $sdk->{_audit}{records};
+      ok(!defined $sdk->{_metrics}{total}{bytes}, 'no byte count');
+      ok($records->[-1]{streamed}, 'streamed');
+      ok(!exists $records->[-1]{bytes}, 'no bytes in the entry');
+      is($h->bytes, $FILE, 'then bytes()');
+      is_deeply($sdk->{_metrics}{total}{bytes}, { read => length $FILE, written => 0 }, 'counted');
+      is($records->[-1]{bytes}, length $FILE, 'bytes in the entry');
+      ok(!exists $records->[-1]{streamed}, 'not streamed');
+    });
+  }
+  return @out;
+}
+
+sub transport_cases {
+  my @out;
+  my $add = sub { push @out, { name => $_[0], run => $_[1] } };
+  my $read = $FOUND->{read}[0];
+  my $write = $FOUND->{write}[0];
+  my $multi = $FOUND->{multipart}[0];
+  my $media = ($read ? $read->{point}{response}{media} : undef) // 'application/octet-stream';
+  my $FILE = 'FILE-' . ('y' x 995);
+  my $typed = sub { +{ 'content-type' => $media, @_ } };
+
+  if ($read) {
+    if (has('stream')) {
+      $add->('H23: a body closed early under a slow reader fails the call, not the process', sub {
+        set_fault('early');
+        my $took = 0;
+        my $err = refused(sub { (handle(client($BASE), $read))[1]->pipe(sub {
+          $took += length $_[0];
+          Time::HiRes::sleep(0.015);
+        }) });
+        is(code_of($err), 'binary_truncated', "$err");
+        ok(0 < $took && $took < 200001, "took $took");
+      });
+    }
+
+    if (has('fs')) {
+      $add->('H23: a body closed early fails a save and leaves nothing behind', sub {
+        set_fault('early');
+        my $dir = tmpdir();
+        is(code_of(refused(sub { (handle(client($BASE, { attempts => 1 }), $read))[1]
+          ->save("$dir/early.bin") })), 'binary_truncated', 'truncated');
+        is_deeply(listing($dir), [], 'nothing left');
+      });
+    }
+
+    $add->('H28: a suffix range is answered whole, or refused', sub {
+      my (undef, $short) = scripted(sub { reply(206, $typed->('content-range' => 'bytes 998-999/1000',
+        'content-length' => 2), substr($FILE, 0, 2)) });
+      is(code_of(refused(sub { (handle(via($short), $read))[1]->bytes({ range => { last => 100 } }) })),
+        'binary_truncated', 'a part of the suffix');
+      my (undef, $whole) = scripted(sub { reply(206, $typed->('content-range' => 'bytes 0-69/70',
+        'content-length' => 70), substr($FILE, 0, 70)) });
+      is((handle(via($whole), $read))[1]->bytes({ range => { last => 100 } }), substr($FILE, 0, 70),
+        'the whole of a shorter file');
+    });
+
+    if (has('stream')) {
+      $add->('H30: the idle limit times the network, not a reader that waits', sub {
+        my $opts = { idle => 200 };
+        my $reader = (handle(client($BASE, $opts), $read))[1]->stream;
+        my $got = 0;
+        while (defined(my $c = $reader->read)) {
+          $got += length $c;
+          Time::HiRes::sleep(0.3);
+        }
+        is($got, $SIZE, 'a reader that waits');
+        my $piped = 0;
+        (handle(client($BASE, $opts), $read))[1]->pipe(sub { $piped += length $_[0];
+          Time::HiRes::sleep(0.3) });
+        is($piped, $SIZE, 'a sink that waits');
+        my $unread = (handle(client($BASE, $opts), $read))[1]->stream;
+        Time::HiRes::sleep(0.5);
+        my $late = 0;
+        while (defined(my $c = $unread->read)) { $late += length $c }
+        is($late, $SIZE, 'a stream left unread');
+      });
+    }
+
+    $add->("A11: a redirect's body is released, followed or refused", sub {
+      my %released;
+      my $hopping = sub { my ($name, $location) = @_;
+        my $r = reply(302, { location => $location }, 'x');
+        $r->{cancel} = sub { $released{$name}++ };
+        return $r;
+      };
+      my (undef, $hop) = scripted(sub { $_[0] =~ m{/g\z} ? reply(200, $typed->(), $FILE)
+        : $hopping->('hop', '/g') });
+      is((handle(via($hop), $read))[1]->bytes, $FILE, 'followed');
+      my (undef, $away) = scripted(sub { $hopping->('away', 'http://elsewhere.test/f') });
+      is(code_of(refused(sub { (handle(via($away), $read))[1]->bytes })), 'binary_redirect_refused',
+        'refused');
+      is_deeply([ sort keys %released ], ['away', 'hop'], 'both released');
+    });
+  }
+
+  # A request that carries a file follows a 307 or 308 by the upload rule, or
+  # fails; the redirect is never its answer.
+  my $redirected = sub {
+    my ($send, $type) = @_;
+    for my $status (307, 308) {
+      my ($near, $fetch) = scripted(sub { $_[0] =~ m{/moved\z} ? json_reply('{"id":"p1"}')
+        : reply($status, { location => '/moved' }, '') }, 1);
+      my $sdk = via($fetch);
+      my $source = sub {
+        my ($s) = @_;
+        return $s->binary->bytes($FILE, { type => $type }) unless has('fs');
+        my $dir = tmpdir();
+        spew("$dir/up.bin", $FILE);
+        return $s->binary->path("$dir/up.bin", { type => $type });
+      };
+      $send->($sdk, $source);
+      is(scalar @$near, 2, "$status: two requests");
+      like($near->[1]{url}, qr{\Ahttp://api\.test/moved\z}, "$status: moved");
+      is($near->[1]{size}, $near->[0]{size}, "$status: the whole body again");
+      ok(length($FILE) <= $near->[1]{size}, "$status: the file in it");
+      for my $location ('https://elsewhere.test/moved', undef) {
+        my ($far, $ffetch) = scripted(sub { reply($status, defined $location ? { location => $location }
+          : {}, '') }, 1);
+        my $err = refused(sub { $send->(via($ffetch), sub { $_[0]->binary->bytes($FILE, { type => $type }) }) });
+        is(code_of($err), 'binary_redirect_refused', $status . ' ' . ($location // 'no location'));
+        is(scalar @$far, 1, 'one request');
+      }
+    }
+  };
+
+  if ($multi) {
+    $add->('H34: a multipart create answered 307 or 308 follows by the upload rule, or fails', sub {
+      my ($field) = grep { $_->{binary} } @{ $multi->{point}{body}{fields} };
+      my $action = action_of($multi->{point});
+      my %select = defined $action ? ('$action' => $action) : ();
+      my ($accessor, $op) = ($multi->{accessor}, $multi->{op});
+      $redirected->(sub { my ($sdk, $source) = @_;
+        $sdk->$accessor()->$op({ %{ params($multi->{point}) }, %select, $field->{name} => $source->($sdk) });
+      }, $field->{media} // 'application/octet-stream');
+    });
+  }
+
+  if ($write) {
+    $add->('H34: a plain operation sending a file as $body follows a 307 or 308 by the upload rule, or fails', sub {
+      my $action = action_of($write->{point});
+      my %select = defined $action ? ('$action' => $action) : ();
+      my ($accessor, $op) = ($write->{accessor}, $write->{op});
+      $redirected->(sub { my ($sdk, $source) = @_;
+        $sdk->$accessor()->$op({ %{ params($write->{point}) }, %select, '$body' => $source->($sdk) });
+      }, $write->{point}{body}{media} // 'application/octet-stream');
+    });
+  }
+  return @out;
+}
+
+for my $block (['hardening', \&hardening_cases], ['transport', \&transport_cases]) {
+  my ($name, $make) = @$block;
+  my @cases = $make->();
+  my ($bran, $bfailed) = (0, 0);
+  ok(0 < @cases, "this SDK has a slot for the $name block");
+  for my $kase (@cases) {
+    $bran++;
+    set_fault();
+    my $ok = subtest "$name: $kase->{name}" => sub {
+      my $done = eval { $kase->{run}->(); 1 };
+      fail($kase->{name} . ': ' . (ref $@ ? code_of($@) . ' ' . "$@" : $@)) unless $done;
+    };
+    $bfailed++ unless $ok;
+  }
+  note("binary: $name ran $bran case(s), $bfailed failed");
 }
 
 kill 'TERM', $PID;

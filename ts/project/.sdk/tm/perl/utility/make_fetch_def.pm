@@ -54,6 +54,15 @@ $REGISTRY{make_fetch_def} = sub {
     'headers' => $spec->{headers},
   };
   $fetchdef->{transfer} = $ctx->{transfer} if ref $ctx->{transfer} eq 'HASH';
+
+  # The core read, without the binary feature, asks for the bytes as stored.
+  my $transfer = $ctx->{transfer};
+  if (ref $transfer eq 'HASH' && 'read' eq ($transfer->{direction} // '')
+    && ref $transfer->{receive} ne 'CODE') {
+    my $headers = Voxgig::Struct::ismap($fetchdef->{headers}) ? $fetchdef->{headers} : {};
+    $fetchdef->{headers} = { (map { ($_ => $headers->{$_}) }
+      grep { 'accept-encoding' ne lc $_ } keys %$headers), 'accept-encoding' => 'identity' };
+  }
   $fetchdef->{signal} = $ctx->{ctrl}{signal} if defined $ctx->{ctrl}{signal};
 
   my $body = $spec->{body};

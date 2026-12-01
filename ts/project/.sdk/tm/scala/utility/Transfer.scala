@@ -22,7 +22,7 @@ object Transfer {
 
   private val NullBodyStatus = Set(101, 103, 204, 205, 304)
 
-  private val pool = Executors.newCachedThreadPool(new ThreadFactory {
+  val pool = Executors.newCachedThreadPool(new ThreadFactory {
     def newThread(r: Runnable): Thread = {
       val t = new Thread(r, "sdk-transfer")
       t.setDaemon(true)
@@ -54,9 +54,152 @@ object Transfer {
     }
   }
 
-  private def limit(value: Object, fallback: Long): Long = value match {
-    case n: java.lang.Number if 0 <= n.doubleValue => n.longValue
+  val MaxSafe: Long = 9007199254740991L
+
+  // A whole number within a safe integer and at least `min`; anything else,
+  // a string included, takes the default and never "no limit".
+  def numericOption(value: Object, fallback: Long, min: Long = 0L): Long = value match {
+    case n @ (_: java.lang.Integer | _: java.lang.Long | _: java.lang.Short | _: java.lang.Byte) =>
+      val v = n.asInstanceOf[java.lang.Number].longValue
+      if (min <= v && v <= MaxSafe) v else fallback
+    case n: java.lang.Number =>
+      val d = n.doubleValue
+      if (java.lang.Double.isFinite(d) && d == Math.floor(d) && min <= d && d <= MaxSafe.toDouble) d.toLong
+      else fallback
     case _ => fallback
+  }
+
+  private def limit(value: Object, fallback: Long): Long = numericOption(value, fallback)
+
+  // Digits only, within a safe integer; compared before it is read, so no
+  // value can wrap. -1 for anything else.
+  def digitsLong(s: String): Long = {
+    if (s == null || s.isEmpty || !s.forall(c => '0' <= c && c <= '9')) return -1L
+    val t = s.dropWhile(_ == '0')
+    if (16 < t.length) -1L
+    else if (t.isEmpty) 0L
+    else { val v = t.toLong; if (v <= MaxSafe) v else -1L }
+  }
+
+  val Undeclared: Long = -1L
+  val Unfit: Long = -2L
+
+  // A numeric header: its value, Undeclared (absent or not all digits), or
+  // Unfit (digits that do not fit a safe integer).
+  def headerInteger(headers: Object, name: String): Long = {
+    val text = Response.headerValue(headers, name).trim
+    if (text.isEmpty || !text.forall(c => '0' <= c && c <= '9')) Undeclared
+    else { val v = digitsLong(text); if (v < 0) Unfit else v }
+  }
+
+  // `bytes <first>-<last>/<total or *>`, first <= last < total; null else.
+  def contentRange(header: String): (Long, Long, Long) = {
+    val h = if (header == null) "" else header.trim
+    if (!h.startsWith("bytes ")) return null
+    val slash = h.split("/", -1)
+    if (slash.length != 2) return null
+    val span = slash(0).substring(6).split("-", -1)
+    if (span.length != 2) return null
+    val first = digitsLong(span(0))
+    val last = digitsLong(span(1))
+    if (first < 0 || last < 0 || last < first) return null
+    if ("*" == slash(1)) return (first, last, -1L)
+    val total = digitsLong(slash(1))
+    if (total < 0 || total <= last) null else (first, last, total)
+  }
+
+  private def rangeNum(range: JMap[String, Object], key: String): Long =
+    if (range == null || range.get(key) == null) -1L else numericOption(range.get(key), -1L)
+
+  // A 206's range is the one asked for: `{ start, length }` to its end or the
+  // file's end; `{ last }` the file's last bytes, all of them.
+  def rangeAnswered(asked: JMap[String, Object], answered: (Long, Long, Long)): Boolean = {
+    if (asked == null || answered == null) return false
+    val (first, last, total) = answered
+    if (asked.get("last") != null) {
+      val n = rangeNum(asked, "last")
+      0 <= n && 0 <= total && last == total - 1 && first == Math.max(0L, total - n)
+    }
+    else {
+      val start = rangeNum(asked, "start")
+      val length = rangeNum(asked, "length")
+      if (start < 0 || length < 1) return false
+      val end = start + length - 1
+      first == start && last == (if (total < 0) end else Math.min(end, total - 1))
+    }
+  }
+
+  def essence(mediaType: Object): String =
+    (if (mediaType == null) "" else String.valueOf(mediaType)).split(";", 2)(0).trim.toLowerCase(java.util.Locale.ROOT)
+
+  // The codings an answer lists, "" where it lists none but identity.
+  def contentCoding(headers: Object): String =
+    Response.headerValue(headers, "content-encoding").split(",").map(_.trim.toLowerCase(java.util.Locale.ROOT))
+      .filter(c => c.nonEmpty && "identity" != c).mkString(", ")
+
+  // A declared type, or a `type/*` or `*/*` pattern, that the answered one is.
+  def declaredType(point: Object, answered: String): Boolean = {
+    val res = Struct.getprop(point, "response")
+    val alts = Struct.getprop(res, "alternatives") match {
+      case l: JList[_] => l.toArray.toSeq.map(alt => Struct.getprop(alt, "media"))
+      case _ => Seq.empty
+    }
+    val declared = (Struct.getprop(res, "media") +: alts).map(essence).filter(_.nonEmpty)
+    answered.nonEmpty && declared.exists(media => media == answered || "*/*" == media ||
+      (media.endsWith("/*") && answered.startsWith(media.dropRight(1))))
+  }
+
+  // What a file answer must be before a byte of it is taken: uncoded where
+  // `identity` holds, of a type the operation declares. Its essence.
+  def answeredFile(ctx: Context, headers: Object, identity: Boolean): String = {
+    val coding = contentCoding(headers)
+    if (coding.nonEmpty && identity) {
+      throw ctx.makeError("binary_type_unexpected", "The server answered a file compressed (" +
+        "content-encoding " + coding + "), which a file transfer never decodes.")
+    }
+    val mediaType = essence(Response.headerValue(headers, "content-type"))
+    if (!declaredType(ctx.point, mediaType)) {
+      throw ctx.makeError("binary_type_unexpected", "The server answered " +
+        (if (mediaType.isEmpty) "no media type" else mediaType) + " where the operation declares " +
+        essence(Struct.getprop(Struct.getprop(ctx.point, "response"), "media")) + ".")
+    }
+    mediaType
+  }
+
+  // A body's count against its declared length (-1 when not): past it as it
+  // arrives, short of it at the end.
+  def lengthFailure(ctx: Context, count: Long, length: Long, ended: Boolean): SdkError =
+    if (length < 0) null
+    else if (length < count) ctx.makeError("binary_truncated", "The server sent more than the " +
+      length + " bytes it declared.")
+    else if (ended && count != length) ctx.makeError("binary_truncated", "The server sent " + count +
+      " of the " + length + " bytes it declared.")
+    else null
+
+  // A failure while a body was read, as the SDK's own: one it already coded
+  // stands; anything else is a truncated transfer, its text never shown.
+  def bodyFailure(ctx: Context, err: Throwable, count: Long, total: Long): RuntimeException = err match {
+    case e: SdkError if e.code.startsWith("binary_") || "timeout" == e.code || "request_aborted" == e.code => e
+    case _ =>
+      val failed = ctx.makeError("binary_truncated", "The transfer stopped after " + count +
+        (if (total < 0) "" else " of " + total) + " bytes.")
+      failed.initCause(err)
+      failed
+  }
+
+  // Cut at a character boundary, never inside a UTF-8 sequence.
+  def cutUtf8(text: String, max: Int): String = {
+    val out = new java.lang.StringBuilder
+    var size = 0
+    val points = text.codePoints.iterator
+    var open = true
+    while (open && points.hasNext) {
+      val cp = points.nextInt()
+      size += (if (cp < 0x80) 1 else if (cp < 0x800) 2 else if (cp < 0x10000) 3 else 4)
+      if (max < size) open = false
+      else out.appendCodePoint(cp)
+    }
+    out.toString
   }
 
   // Zero switches a limit off.
@@ -77,10 +220,14 @@ object Transfer {
       (fetchdef != null && fetchdef.get("body") != null)
 
   // The bytes a transfer moved, for a record of it; never the bytes themselves.
+  // A stream handed to the caller is read after the record: -1, no count.
   def moved(ctx: Context): (String, String, Long) = {
     val transfer = transferOf(ctx, null)
     if (transfer == null) return null
     val direction = String.valueOf(transfer.getOrDefault("direction", ""))
+    if (java.lang.Boolean.TRUE == transfer.get("streamed")) {
+      return (String.valueOf(transfer.getOrDefault("slot", "")), direction, -1L)
+    }
     val bytes: Long = transfer.get("count") match {
       case n: java.lang.Number => n.longValue
       case _ =>

@@ -251,6 +251,7 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
                 TestFeature.seedBytes(if (plain != null) plain.get("data") else seed),
                 if (plain != null && plain.get("type").isInstanceOf[String]) plain.get("type").asInstanceOf[String]
                 else "application/octet-stream")
+              stored.untyped = !(plain != null && plain.get("type").isInstanceOf[String])
               if (plain != null && plain.get("digest").isInstanceOf[String]) stored.digest = plain.get("digest").asInstanceOf[String]
               store.synchronized(store.put((entity, id, if ("$body" == slot) "" else slot), stored))
             }
@@ -306,6 +307,10 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
 
     val size = stored.data.length
     val tags = Seq("etag" -> stored.tag, "accept-ranges" -> "bytes", "repr-digest" -> stored.reprDigest)
+    val mediaType = Struct.getpath(ctx.point, java.util.List.of("response", "media")) match {
+      case m: String if stored.untyped => m
+      case _ => stored.mediaType
+    }
 
     TestFeature.precondition(stored, headers, true) match {
       case 412 => return TestFeature.bytesAnswer(412, "Precondition Failed", Nil, null)
@@ -321,12 +326,12 @@ class TestFeature extends BaseFeature("test", "0.0.1", true) {
       case TestFeature.NoRange =>
         TestFeature.bytesAnswer(416, "Range Not Satisfiable", Seq("content-range" -> ("bytes */" + size)), null)
       case (start: Int, end: Int) =>
-        TestFeature.bytesAnswer(206, "Partial Content", tags ++ Seq("content-type" -> stored.mediaType,
+        TestFeature.bytesAnswer(206, "Partial Content", tags ++ Seq("content-type" -> mediaType,
           "content-length" -> String.valueOf(end - start + 1),
           "content-range" -> ("bytes " + start + "-" + end + "/" + size)),
           java.util.Arrays.copyOfRange(stored.data, start, end + 1))
       case _ =>
-        TestFeature.bytesAnswer(200, "OK", tags ++ Seq("content-type" -> stored.mediaType,
+        TestFeature.bytesAnswer(200, "OK", tags ++ Seq("content-type" -> mediaType,
           "content-length" -> String.valueOf(size)), stored.data)
     }
   }
@@ -530,6 +535,8 @@ object TestFeature {
   final class StoredSlot(val data: Array[Byte], val mediaType: String) {
     var etag: String = null
     var digest: String = null
+    // Seeded with no type: answered as the type the point declares.
+    var untyped: Boolean = false
 
     private def sum(): Array[Byte] = MessageDigest.getInstance("SHA-256").digest(data)
 

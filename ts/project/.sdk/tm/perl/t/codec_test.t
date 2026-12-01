@@ -339,7 +339,16 @@ sub cases {
   sub PreResponse {
     my ($self, $ctx) = @_;
     my $res = $ctx->{response};
-    $self->{seen} = { status => $res->{status}, headers => { %{ $res->{headers} || {} } } };
+    # The body as the mock sent it, whatever the core read then takes of it.
+    my $body;
+    if (ref $res->{stream} eq 'CODE') {
+      $body = '';
+      while (defined(my $c = $res->{stream}->())) { $body .= $c }
+      my $again = $body;
+      $res->{stream} = sub { my $c = $again; $again = undef; $c };
+    }
+    $self->{seen} = { status => $res->{status}, headers => { %{ $res->{headers} || {} } },
+      body => $body };
     return;
   }
 }
@@ -360,7 +369,7 @@ sub mock_store_case {
     };
     my $client = $mock->({ entity => { $ename => { d1 => { id => 'd1', %{ params($read) } } } },
       binary => { $ename => { d1 => { ('' eq $slot ? '$body' : $slot) =>
-        { data => '0123456789', type => 'text/plain' } } } } });
+        { data => '0123456789', type => $read->{response}{media} } } } } });
     my $handle = sub {
       my $ent = $client->$accessor();
       my %id = map { ($_ => 'd1') } keys %{ params($read) };
@@ -371,10 +380,10 @@ sub mock_store_case {
     my $get = sub {
       my (%add) = @_;
       $hook->{add} = \%add;
-      my $body = eval { $handle->()->bytes };
+      eval { $handle->()->bytes };
       my $seen = $hook->{seen};
       $hook->{add} = {};
-      return { %$seen, body => $body };
+      return $seen;
     };
     my $put = sub {
       my ($source, %add) = @_;
@@ -1003,5 +1012,73 @@ sub drain {
 
   $net->{stop}->();
 }
+
+# The core read, with the binary feature off, holds a file answer to its
+# coding, its type and its length, by the functions the feature uses.
+subtest 'codec: core read: H31: the core read refuses a coded answer, another type and a short body' => sub {
+  my $acc = accessors($PROBE);
+  my $read;
+  for my $ename (sort keys %{ $CONFIG->{entity} }) {
+    next unless defined $acc->{$ename};
+    for my $point (@{ ($CONFIG->{entity}{$ename}{op}{load} || {})->{points} || [] }) {
+      my $rs = $point->{response};
+      $read //= { accessor => $acc->{$ename}, point => $point }
+        if ref $rs eq 'HASH' && 'raw' eq ($rs->{kind} // '') && $rs->{binary};
+    }
+  }
+  return plan skip_all => 'this SDK has no binary read' unless $read;
+  my $FILE = 'CORE-' . ('c' x 95);
+  my $media = $read->{point}{response}{media};
+  my $core = sub {
+    my ($status, $headers, $body) = @_;
+    my @sent;
+    my $sdk = ProjectNameSDK->new({ base => 'http://api.test', system => { fetch => sub {
+      push @sent, $_[1]{headers};
+      return ({ status => $status, statusText => 'X', headers => $headers, json => sub { undef },
+        stream => ref $body eq 'CODE' ? $body : do { my $b = $body; sub { my $c = $b; $b = undef; $c } } },
+        undef);
+    } } });
+    my $accessor = $read->{accessor};
+    my $ent = $sdk->$accessor();
+    $ent->data_set(params($read->{point}));
+    $ent->match_set(params($read->{point}));
+    my $action = action_of($read->{point});
+    return (\@sent, defined $action ? $ent->binary($action) : $ent->binary);
+  };
+  my $refusal = sub {
+    my $ok = eval { $_[0]->(); 1 };
+    return $@ unless $ok;
+    fail('expected a refusal');
+    return ProjectNameError->new('none', 'no refusal');
+  };
+  my %typed = ('content-type' => $media, 'content-length' => length $FILE);
+
+  my ($sent, $h) = $core->(200, { %typed, 'content-encoding' => 'identity, IDENTITY' }, $FILE);
+  is($h->bytes, $FILE, 'identity listed twice is identity');
+  is_deeply([ map { $sent->[0]{$_} } grep { 'accept-encoding' eq lc $_ } keys %{ $sent->[0] } ],
+    ['identity'], 'the bytes as stored asked for');
+
+  my $coded = $refusal->(sub { ($core->(200, { %typed, 'content-encoding' => 'gzip' }, $FILE))[1]->bytes });
+  is($coded->code, 'binary_type_unexpected', 'coded');
+  like("$coded", qr/content-encoding gzip/, 'names the coding');
+
+  my $other = $refusal->(sub { ($core->(200, { 'content-type' => 'text/html' }, '<b>x'))[1]->bytes });
+  is($other->code, 'binary_type_unexpected', 'another type');
+
+  my $short = $refusal->(sub { ($core->(200, { %typed, 'content-length' => 200 }, $FILE))[1]->bytes });
+  is($short->code, 'binary_truncated', 'short');
+  like("$short", qr/100 of the 200 bytes/, 'counted');
+
+  my $n = 0;
+  my $failed = $refusal->(sub { ($core->(200, \%typed, sub {
+    die "socket hang up\n" if $n++;
+    return substr($FILE, 0, 40);
+  }))[1]->bytes });
+  is($failed->code, 'binary_truncated', 'a read that fails');
+  unlike("$failed", qr/socket hang up/, 'without the platform text');
+
+  my $status = $refusal->(sub { ($core->(304, \%typed, ''))[1]->bytes });
+  is($status->code, 'request_status', 'a 304 is its status');
+};
 
 done_testing();

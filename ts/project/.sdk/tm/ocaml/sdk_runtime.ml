@@ -142,7 +142,11 @@ let new_response (m : value) : response =
     rs_stream = (match getp m "stream", getp m "body" with
         | (Func _ as f), _ | _, (Func _ as f) -> f
         | _ -> Noval);
-    rs_cancel = (match getp m "cancel" with Func _ as f -> f | _ -> Noval) }
+    rs_cancel = (match getp m "cancel" with
+        | Func _ as f ->
+          let done_ = ref false in
+          Func (fun _ _ _ _ -> if !done_ then Noval else (done_ := true; call_vfn f Noval))
+        | _ -> Noval) }
 
 let new_result (m : value) : result =
   { rt_ok = (getp m "ok" = Bool true);
@@ -1382,6 +1386,28 @@ let unreadable_body (ctx : ctx) (status : int) (headers : value) (text : value) 
       ctx_make_error ctx "response_content_type"
         ("response: expected JSON, got " ^ ctype ^ " (" ^ detail ^ ")")
 
+(* What an error answer to a file point is read to; the rest is let go. *)
+let error_body_max = 65536
+
+let error_body_text (response : response) : string =
+  let b = Buffer.create 1024 in
+  let add v = match v with
+    | Str s -> Buffer.add_string b (String.sub s 0 (min (String.length s) (error_body_max - Buffer.length b)))
+    | _ -> () in
+  (try
+     match response.rs_stream with
+     | Func _ as reader ->
+       let rec loop () =
+         if Buffer.length b < error_body_max then
+           match call_vfn reader Noval with
+           | Str _ as v -> add v; loop ()
+           | _ -> () in
+       loop ()
+     | _ -> add response.rs_body
+   with _ -> ());
+  Sdk_binary.cancel_response response;
+  Buffer.contents b
+
 let result_body_util (ctx : ctx) : unit =
   match ctx.c_response, ctx.c_result with
   | Some response, Some result
@@ -1389,6 +1415,14 @@ let result_body_util (ctx : ctx) : unit =
       && result.rt_err = None && response.rs_err = None && result.rt_status < 400
       && Option.is_some (cu ctx).u_codec.cd_raw ->
     (match (cu ctx).u_codec.cd_raw with Some read -> read ctx | None -> ())
+  | Some response, Some result
+    when getp (getp ctx.c_point "response") "binary" = Bool true && result.rt_status >= 400 ->
+    let text = error_body_text response in
+    if String.trim text <> "" then
+      (match Sdk_json.json_read text with
+       | v -> result.rt_body <- v
+       | exception _ -> ());
+    result.rt_text <- Str text
   | Some response, Some result ->
     if is_callable response.rs_json && not (is_noval response.rs_body) then
       result.rt_body <- call_json response.rs_json;
@@ -1755,7 +1789,20 @@ let make_fetch_def_util (ctx : ctx) : (value * sdk_error option) =
        spec.sp_url <- url;
        let fetchdef = jo [("url", Str url); ("method", Str spec.sp_method); ("headers", spec.sp_headers)] in
        (match ctx.c_ctrl.ctrl_transfer with
-        | Map _ as t -> setp fetchdef "transfer" t
+        | Map _ as t ->
+          setp fetchdef "transfer" t;
+          (* The core read asks for the bytes as stored; the feature's own
+             read sets its headers itself. *)
+          (match getp t "direction", getp t "receive" with
+           | Str "read", (Noval | Null) ->
+             let headers = empty_map () in
+             let given = spec.sp_headers in
+             List.iter (fun k ->
+                 if String.lowercase_ascii k <> "accept-encoding" then setp headers k (getp given k))
+               (keysof given);
+             setp headers "accept-encoding" (Str "identity");
+             setp fetchdef "headers" headers
+           | _ -> ())
         | _ -> ());
        (match ctx.c_ctrl.ctrl_signal with Func _ as s -> setp fetchdef "signal" s | _ -> ());
        match spec.sp_plan with
@@ -1791,7 +1838,15 @@ let make_request_util (ctx : ctx) : (response option * sdk_error option) =
           spec.sp_step <- "postrequest";
           (Some !response, None)
         | (fetchdef, None) ->
-          (match ctx.c_ctrl.ctrl_explain with Map _ -> setp ctx.c_ctrl.ctrl_explain "fetchdef" fetchdef | _ -> ());
+          (* The transfer record holds a read's bytes once it ends: explain
+             is given the definition without it. *)
+          (match ctx.c_ctrl.ctrl_explain with
+           | Map _ ->
+             let shown = empty_map () in
+             List.iter (fun k -> if k <> "transfer" && k <> "reopen" then setp shown k (getp fetchdef k))
+               (keysof fetchdef);
+             setp ctx.c_ctrl.ctrl_explain "fetchdef" shown
+           | _ -> ());
           spec.sp_step <- "prerequest";
           let url = match getp fetchdef "url" with Str s -> s | _ -> "" in
           (* A source that failed while the transport read it says why; the
@@ -1799,11 +1854,13 @@ let make_request_util (ctx : ctx) : (response option * sdk_error option) =
           let failure () = match spec.sp_plan with Some p -> p.bp_failure | None -> None in
           let cancelled () = signal_cancelled ctx.c_ctrl.ctrl_signal in
           let aborted () = ctx_make_error ctx "request_aborted" "request aborted" in
+          let release () = match spec.sp_plan with Some p -> Sdk_binary.plan_release p | None -> () in
           let (fetched, fetch_err) =
             if cancelled () then (Noval, Some (aborted ()))
             else
-              try u.u_fetcher ctx url fetchdef
-              with e -> (match failure () with Some f -> (Noval, Some f) | None -> raise e) in
+              Fun.protect ~finally:release (fun () ->
+                  try u.u_fetcher ctx url fetchdef
+                  with e -> (match failure () with Some f -> (Noval, Some f) | None -> raise e)) in
           let fetch_err = match fetch_err, failure () with
             | Some _, Some f -> Some f
             | e, _ -> e in
@@ -1922,8 +1979,8 @@ let getonly_refusal (ctx : ctx) (fullurl : string) (fetchdef : value) : sdk_erro
 let timed_transfer (options : value) (fetchdef : value) (send : value -> value * sdk_error option)
   : value * sdk_error option =
   let bopts = getpath_s options "feature.binary" in
-  let limit key dflt = match getp bopts key with Num n when n >= 0. -> n | _ -> dflt in
-  let connect = limit "connect" 10000. and idle = limit "idle" 30000. in
+  let limit key dflt = float_of_int (Sdk_binary.numeric_option (getp bopts key) dflt) in
+  let connect = limit "connect" 10000 and idle = limit "idle" 30000 in
   if connect <= 0. && idle <= 0. then send fetchdef
   else begin
     let now () = match getp bopts "now" with
@@ -1970,18 +2027,209 @@ let timed_transfer (options : value) (fetchdef : value) (send : value -> value *
            let cancel () = match getp res "cancel" with
              | Func _ as c -> (try ignore (call_vfn c Noval) with _ -> ())
              | _ -> () in
+           (* Idle is the network's: timed from the start of each read to its
+              return, never while the reader holds a chunk. *)
+           let read_tick began =
+             (match !expired with Some e -> raise (Sdk_error_exc e) | None -> ());
+             if idle > 0. && now () -. began > idle then expire "idle" idle in
            List.iter (fun key ->
                match getp res key with
                | Func _ as st ->
                  setp res key (Func (fun _ v _ _ ->
                      (match !expired with Some e -> cancel (); raise (Sdk_error_exc e) | None -> ());
+                     let began = now () in
                      let r = call_vfn st v in
-                     (match r with Str _ -> (try tick () with e -> cancel (); raise e) | _ -> ());
+                     (try read_tick began with e -> cancel (); raise e);
                      r))
                | _ -> ()) ["stream"; "body"];
            (res, err))
       | _ -> (res, err)
   end
+
+(* ---- redirects of a file transfer ----
+ * The SDK ships no transport: a supplied system.fetch is asked not to
+ * follow, and every hop it answers is decided here by the transfer's rule:
+ * credentials stay on their origin, an upload follows no redirect
+ * elsewhere, `hosts` relaxes both, and hops are capped. An answer showing
+ * the fetch followed one itself is refused. *)
+
+let redirect_status = [301; 302; 303; 307; 308]
+let file_redirect = [301; 302; 307; 308]
+let redirect_max = 5
+let credential_headers = ["authorization"; "cookie"; "proxy-authorization"]
+let loopback_hosts = ["127.0.0.1"; "[::1]"; "localhost"]
+
+type url_parts = { u_scheme : string; u_host : string; u_hostname : string; u_rest : string }
+
+let parse_url (u : string) : url_parts option =
+  match String.index_opt u ':' with
+  | Some i when i > 0 && i + 2 < String.length u && String.sub u (i + 1) 2 = "//" ->
+    let scheme = String.lowercase_ascii (String.sub u 0 i) in
+    let after = String.sub u (i + 3) (String.length u - i - 3) in
+    let stop = List.fold_left (fun acc c -> match String.index_opt after c with
+        | Some j -> min acc j | None -> acc) (String.length after) ['/'; '?'; '#'] in
+    let host = String.lowercase_ascii (String.sub after 0 stop) in
+    let hostname =
+      if String.length host > 0 && host.[0] = '[' then
+        (match String.index_opt host ']' with Some j -> String.sub host 0 (j + 1) | None -> host)
+      else (match String.index_opt host ':' with Some j -> String.sub host 0 j | None -> host) in
+    if host = "" then None
+    else Some { u_scheme = scheme; u_host = host; u_hostname = hostname;
+                u_rest = String.sub after stop (String.length after - stop) }
+  | _ -> None
+
+let origin_of (p : url_parts) : string = p.u_scheme ^ "://" ^ p.u_host
+
+(* A Location against the URL it answered. *)
+let resolve_url (base : url_parts) (loc : string) : string =
+  if parse_url loc <> None then loc
+  else if String.length loc >= 2 && String.sub loc 0 2 = "//" then base.u_scheme ^ ":" ^ loc
+  else if String.length loc >= 1 && loc.[0] = '/' then origin_of base ^ loc
+  else
+    let path = List.hd (String.split_on_char '?' base.u_rest) in
+    let dir = match String.rindex_opt path '/' with Some i -> String.sub path 0 (i + 1) | None -> "/" in
+    origin_of base ^ dir ^ loc
+
+let transfer_hosts (options : value) : string list =
+  match getpath_s options "feature.binary.hosts" with
+  | List r -> List.filter_map (function
+      | Str h when String.trim h <> "" -> Some (String.lowercase_ascii (String.trim h))
+      | _ -> None) !r
+  | _ -> []
+
+(* Why a file transfer may not take a hop, or None. *)
+let hop_refusal (options : value) (upload : bool) (from : url_parts) (target : url_parts) : string option =
+  if target.u_scheme <> "http" && target.u_scheme <> "https" then Some "it leaves http and https"
+  else if from.u_scheme = "https" && target.u_scheme = "http" then Some "it leaves https for http"
+  else if origin_of from = origin_of target then None
+  else begin
+    let hosts = transfer_hosts options in
+    let listed = List.mem target.u_hostname hosts || List.mem target.u_host hosts in
+    if upload && not listed then Some "an upload never follows a redirect to another origin"
+    else if hosts <> [] && not listed then
+      Some "its host is not one the binary feature's hosts option names"
+    else if target.u_scheme = "http" && not listed
+            && not (List.mem from.u_hostname loopback_hosts && List.mem target.u_hostname loopback_hosts)
+    then Some "another origin is reached only over https"
+    else None
+  end
+
+let redirect_refused (status : int) (why : string) : sdk_error =
+  mk_error "binary_redirect_refused"
+    ("The file transfer was answered by a redirect (" ^ string_of_int status ^
+     ") that it does not follow: " ^ why ^ ".")
+
+(* A capability URL on another origin is a secret from the moment it is seen:
+ * the whole of it, host with path and query, the query, and each value. *)
+let register_capability (ctx : ctx) (url : string) (p : url_parts) =
+  let add v = if v <> "" then (cu ctx).u_clean_add ctx v in
+  add url;
+  add (p.u_host ^ p.u_rest);
+  match String.index_opt p.u_rest '?' with
+  | Some i ->
+    let q = String.sub p.u_rest (i + 1) (String.length p.u_rest - i - 1) in
+    let q = List.hd (String.split_on_char '#' q) in
+    add q;
+    List.iter (fun pair ->
+        match String.index_opt pair '=' with
+        | Some j -> add (String.sub pair (j + 1) (String.length pair - j - 1))
+        | None -> ()) (String.split_on_char '&' q)
+  | None -> ()
+
+let credential_header (ctx : ctx) (name : string) (v : value) : bool =
+  let cfg = clean_config ctx in
+  List.mem (String.lowercase_ascii name) credential_headers
+  || sensitive_key cfg (Some name)
+  || (match v with Str s -> s <> "" && List.mem s (str_values (getp cfg "values")) | _ -> false)
+
+let carries_file (ctx : ctx) : bool =
+  match ctx.c_sources with Some (_ :: _) -> true | _ -> false
+
+(* A transfer, or a request whose body was built from a binary source. *)
+let governed (ctx : ctx) (fetchdef : value) : bool =
+  (match getp fetchdef "transfer" with Map _ -> true | _ -> false) || carries_file ctx
+
+let follow_redirects (ctx : ctx) (options : value)
+    (send : string -> value -> value * sdk_error option) (fullurl : string) (fetchdef : value)
+  : value * sdk_error option =
+  let copy m = let o = empty_map () in List.iter (fun k -> setp o k (getp m k)) (keysof m); o in
+  let cancel res = match getp res "cancel" with
+    | Func _ as c -> (try ignore (call_vfn c Noval) with _ -> ()) | _ -> () in
+  let transfer = getp fetchdef "transfer" in
+  let tracked = match transfer with Map _ -> true | _ -> false in
+  let rec hop url def hops =
+    match send url def with
+    | (Map _ as res, None) ->
+      let status = match getp res "status" with Num n -> int_of_float n | _ -> 0 in
+      let here = parse_url url in
+      let followed_itself = getp res "redirected" = Bool true
+                            || (match getp res "url", here with
+                                | Str final, Some h when final <> "" ->
+                                  (match parse_url final with
+                                   | Some f -> origin_of f <> origin_of h | None -> true)
+                                | _ -> false) in
+      let unfollowed why = cancel res; (Noval, Some (redirect_refused status why)) in
+      if followed_itself then unfollowed "the transport followed a redirect itself"
+      else begin
+        (* A request that carries a file never resolves on a redirect it leaves. *)
+        let filed = not tracked && carries_file ctx && List.mem status file_redirect in
+        let location = vstring (header_ci (getp res "headers") "location") in
+        if location = "" || not (List.mem status redirect_status) || redirect_max <= hops then
+          (if not filed then (res, None)
+           else unfollowed (if location = "" then "it names no location" else "it is past the redirect limit"))
+        else match here with
+          | None -> if filed then unfollowed "its location is not a URL" else (res, None)
+          | Some h ->
+            let next = resolve_url h location in
+            match parse_url next with
+            | None -> if filed then unfollowed "its location is not a URL" else (res, None)
+            | Some target ->
+              let meth = String.uppercase_ascii (get_str_d def "method" "GET") in
+              let toget = if status = 303 then meth <> "HEAD" && meth <> "GET"
+                else meth = "POST" && status <> 307 && status <> 308 in
+              let cross = origin_of target <> origin_of h in
+              let body = if toget then Noval else getp def "body" in
+              if toget && status <> 303 && carries_file ctx then
+                unfollowed "it would send the request again without its file"
+              else begin
+                let upload = getp transfer "direction" = Str "write" || not (is_nullish body) in
+                let why =
+                  if cross then register_capability ctx next target;
+                  match hop_refusal options upload h target with
+                  | Some w -> Some w
+                  | None ->
+                    (match body with
+                     | Func _ when (match getp def "reopen" with Func _ -> false | _ -> true) ->
+                       Some "its body, a stream, cannot be sent again"
+                     | _ -> None) in
+                match why with
+                | Some w -> unfollowed w
+                | None ->
+                  let body = match body with
+                    | Func _ -> (match getp def "reopen" with Func _ as r -> call_vfn r Noval | _ -> Noval)
+                    | b -> b in
+                  let headers = empty_map () in
+                  let given = getp def "headers" in
+                  List.iter (fun k ->
+                      let v = getp given k in
+                      let dropped = (toget && String.length k >= 8
+                                     && String.lowercase_ascii (String.sub k 0 8) = "content-")
+                                    || (cross && credential_header ctx k v) in
+                      if not dropped then setp headers k v) (keysof given);
+                  let nextdef = copy def in
+                  setp nextdef "method" (Str (if toget then "GET" else meth));
+                  setp nextdef "headers" headers;
+                  (match body with
+                   | Noval | Null -> ignore (delprop nextdef (Str "body"))
+                   | b -> setp nextdef "body" b);
+                  cancel res;
+                  hop next nextdef (hops + 1)
+              end
+      end
+    | other -> other in
+  let def0 = copy fetchdef in
+  setp def0 "redirect" (Str "manual");
+  hop fullurl def0 0
 
 let fetcher_util (ctx : ctx) (fullurl : string) (fetchdef : value) : (value * sdk_error option) =
   let client = cc ctx in
@@ -1997,11 +2245,14 @@ let fetcher_util (ctx : ctx) (fullurl : string) (fetchdef : value) : (value * sd
       let sys_fetch = getpath_s options "system.fetch" in
       match sys_fetch with
       | Func _ ->
-        let send fd =
-          let out = call_vfn sys_fetch (ja [Str fullurl; fd]) in
+        let send_to url fd =
+          let out = call_vfn sys_fetch (ja [Str url; fd]) in
           (match get_str out "__err__" with
            | Some msg -> (Noval, Some (ctx_make_error ctx "fetch_system" msg))
            | None -> (out, None)) in
+        let follows = governed ctx fetchdef
+                      && (match getp fetchdef "redirect" with Str "follow" | Noval | Null -> true | _ -> false) in
+        let send fd = if follows then follow_redirects ctx options send_to fullurl fd else send_to fullurl fd in
         (match getp fetchdef "transfer" with
          | Map _ -> timed_transfer options fetchdef send
          | _ -> send fetchdef)

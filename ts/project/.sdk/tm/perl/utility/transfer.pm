@@ -13,6 +13,7 @@ my $__dir;
 BEGIN { $__dir = File::Basename::dirname(Cwd::abs_path(__FILE__)) }
 require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
+require(Cwd::abs_path("$__dir/media.pm"));
 
 package ProjectNameUtilities;
 
@@ -45,18 +46,119 @@ sub _binary_options {
   return Voxgig::Struct::ismap($b) ? $b : {};
 }
 
-sub _limit {
-  my ($value, $fallback) = @_;
-  return $fallback
-    unless defined $value && !ref $value && Scalar::Util::looks_like_number($value) && 0 <= $value;
-  return 0 + $value;
+# A numeric option: a whole number within 2^53 - 1, at least `$min`;
+# anything else takes the default, never "no limit". Perl reads a string of
+# digits as the number it spells.
+sub numeric_option {
+  my ($value, $fallback, $min) = @_;
+  return safe_digits($value) && ($min // 0) <= $value ? 0 + $value : $fallback;
 }
 
 # Zero switches a limit off.
 sub transfer_limits {
   my ($ctx) = @_;
   my $opts = _binary_options($ctx);
-  return (_limit($opts->{connect}, $TRANSFER_CONNECT), _limit($opts->{idle}, $TRANSFER_IDLE));
+  return (numeric_option($opts->{connect}, $TRANSFER_CONNECT),
+    numeric_option($opts->{idle}, $TRANSFER_IDLE));
+}
+
+# `bytes <first>-<last>/<total or *>`, digits only and within 2^53 - 1,
+# first <= last < total; undef for anything else.
+sub content_range {
+  my ($header) = @_;
+  my $text = defined $header ? "$header" : '';
+  $text =~ s/\A\s+|\s+\z//g;
+  my ($first, $last, $total) = $text =~ m{\Abytes (\d+)-(\d+)/(\d+|\*)\z};
+  return undef unless defined $first && safe_digits($first) && safe_digits($last);
+  $total = undef if '*' eq $total;
+  return undef if $last < $first || (defined $total && (!safe_digits($total) || $total <= $last));
+  return { first => 0 + $first, last => 0 + $last, (defined $total ? (total => 0 + $total) : ()) };
+}
+
+# A 206's range is the one asked for: `{ start, length }` from its start to
+# its end, or the file's end; `{ last }` the file's last bytes, all of them.
+sub range_answered {
+  my ($asked, $answered) = @_;
+  return 0 unless ref $asked eq 'HASH' && ref $answered eq 'HASH';
+  my $total = $answered->{total};
+  if (defined $asked->{last}) {
+    return 0 unless defined $total;
+    my $from = $total - $asked->{last};
+    return $answered->{last} == $total - 1 && $answered->{first} == (0 < $from ? $from : 0) ? 1 : 0;
+  }
+  my $end = $asked->{start} + $asked->{length} - 1;
+  $end = $total - 1 if defined $total && $total - 1 < $end;
+  return $answered->{first} == $asked->{start} && $answered->{last} == $end ? 1 : 0;
+}
+
+# A failure while a body was read, as the SDK's own: one it already coded
+# stands; anything else is a truncated transfer, the cause kept unseen.
+sub body_failure {
+  my ($ctx, $err, $count, $total) = @_;
+  my $code = Scalar::Util::blessed($err) && $err->can('code') ? ($err->code // '') : '';
+  return $err if $code =~ /\Abinary_/ || 'timeout' eq $code || 'request_aborted' eq $code;
+  my $failed = $ctx->make_error('binary_truncated', "The transfer stopped after $count"
+    . (defined $total ? " of $total" : '') . ' bytes.');
+  $failed->cause($err);
+  return $failed;
+}
+
+sub essence {
+  my ($type) = @_;
+  my ($e) = split /;/, (defined $type ? "$type" : '');
+  $e = defined $e ? lc $e : '';
+  $e =~ s/\A\s+|\s+\z//g;
+  return $e;
+}
+
+# The codings an answer lists, '' where it lists none but identity.
+sub content_coding {
+  my ($headers) = @_;
+  return join ', ', grep { '' ne $_ && 'identity' ne $_ }
+    map { my $c = lc $_; $c =~ s/\A\s+|\s+\z//g; $c } split /,/, header_value($headers, 'content-encoding');
+}
+
+# A declared type, or a `type/*` or `*/*` pattern, that the answered one is.
+sub declared_type {
+  my ($point, $answered) = @_;
+  return 0 if '' eq $answered;
+  my $res = ProjectNameHelpers::gp($point, 'response');
+  my $alts = ProjectNameHelpers::gp($res, 'alternatives');
+  my @declared = grep { '' ne $_ } map { essence($_) } (ProjectNameHelpers::gp($res, 'media'),
+    map { ProjectNameHelpers::gp($_, 'media') } (ref $alts eq 'ARRAY' ? @$alts : ()));
+  for my $media (@declared) {
+    return 1 if $media eq $answered || '*/*' eq $media
+      || ($media =~ m{/\*\z} && 0 == index($answered, substr($media, 0, -1)));
+  }
+  return 0;
+}
+
+# What a file answer must be before a byte of it is taken: uncoded where
+# `identity` holds, and of a type the operation declares. Its essence.
+sub answered_file {
+  my ($ctx, $headers, $identity) = @_;
+  my $coding = content_coding($headers);
+  die $ctx->make_error('binary_type_unexpected', 'The server answered a file compressed '
+    . "(content-encoding $coding), which a file transfer never decodes.")
+    if '' ne $coding && $identity;
+  my $type = essence(header_value($headers, 'content-type'));
+  die $ctx->make_error('binary_type_unexpected', 'The server answered '
+    . ('' eq $type ? 'no media type' : $type) . ' where the operation declares '
+    . essence(ProjectNameHelpers::gpath($ctx->{point}, 'response.media')) . '.')
+    unless declared_type($ctx->{point}, $type);
+  return $type;
+}
+
+# A body's count against its declared length: past it as it arrives, short
+# of it at the end.
+sub length_failure {
+  my ($ctx, $count, $length, $ended) = @_;
+  return undef unless defined $length;
+  return $ctx->make_error('binary_truncated', "The server sent more than the $length bytes it "
+    . 'declared.') if $length < $count;
+  return $ctx->make_error('binary_truncated', "The server sent $count of the $length bytes it "
+    . 'declared.') if $ended && $count != $length;
+  return undef;
 }
 
 sub transfer_hosts {
@@ -78,6 +180,9 @@ sub transfer_moved {
   my ($ctx) = @_;
   my $transfer = transfer_of($ctx);
   return undef unless ref $transfer eq 'HASH';
+  my %moved = (slot => '' . ($transfer->{slot} // ''), direction => '' . ($transfer->{direction} // ''));
+  # A stream handed to the caller is read after the record: it has no count.
+  return { %moved, streamed => 1 } if $transfer->{streamed};
   my $bytes = $transfer->{count};
   unless (defined $bytes && !ref $bytes && Scalar::Util::looks_like_number($bytes)) {
     my $body = 'read' eq ($transfer->{direction} // '') ? $transfer->{bytes}
@@ -91,8 +196,7 @@ sub transfer_moved {
       $bytes = 0;
     }
   }
-  return { slot => '' . ($transfer->{slot} // ''), direction => '' . ($transfer->{direction} // ''),
-    bytes => 0 + $bytes };
+  return { %moved, bytes => 0 + $bytes };
 }
 
 # A URL's parts: scheme, host (with any port), host name, port, path, query.

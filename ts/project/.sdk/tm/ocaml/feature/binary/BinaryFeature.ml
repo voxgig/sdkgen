@@ -10,26 +10,67 @@ open Sdk_helpers
 
 let digests = ["sha-512"; "sha-256"]
 
-(* Sys.time is the clock the standard library has without unix; it paces
- * progress calls, nothing else. *)
+(* The progress clock is the standard library's, which has no wall clock
+ * without unix; it paces progress calls, nothing else. *)
 let progress_interval = 0.1
 
 let refuse (code : string) (msg : string) = raise (Sdk_error_exc (mk_error code msg))
 
 let header (headers : value) (name : string) : string = Sdk_binary.header_value headers name
 
-(* ---- names, digests, types, ranges ---- *)
+(* ---- names, digests, ranges ---- *)
 
-let utf8_cut (s : string) (max : int) : string =
-  if String.length s <= max then s
-  else begin
-    let n = ref max in
-    while !n > 0 && Char.code s.[!n] land 0xC0 = 0x80 do decr n done;
-    String.sub s 0 !n
-  end
+(* Code points, strictly (None on invalid UTF-8) or with invalid bytes dropped. *)
+let utf8_decode ?(strict = false) (s : string) : int list option =
+  let n = String.length s in
+  let byte i = Char.code s.[i] in
+  let cont i = i < n && byte i land 0xc0 = 0x80 in
+  let rec go i acc =
+    if i >= n then Some (List.rev acc)
+    else
+      let b = byte i in
+      let seq len lo =
+        if List.for_all cont (List.init (len - 1) (fun k -> i + 1 + k)) then begin
+          let cp = ref (b land (0xff lsr (len + 1))) in
+          for k = 1 to len - 1 do cp := (!cp lsl 6) lor (byte (i + k) land 0x3f) done;
+          if !cp < lo || !cp > 0x10ffff || (!cp >= 0xd800 && !cp <= 0xdfff) then None else Some !cp
+        end else None in
+      let step len lo = match seq len lo with
+        | Some cp -> go (i + len) (cp :: acc)
+        | None -> if strict then None else go (i + 1) acc in
+      if b < 0x80 then go (i + 1) (b :: acc)
+      else if b land 0xe0 = 0xc0 then step 2 0x80
+      else if b land 0xf0 = 0xe0 then step 3 0x800
+      else if b land 0xf8 = 0xf0 then step 4 0x10000
+      else if strict then None else go (i + 1) acc in
+  go 0 []
+
+let utf8_encode (cps : int list) : string =
+  let b = Buffer.create 16 in
+  List.iter (fun cp -> Buffer.add_utf_8_uchar b (Uchar.of_int cp)) cps;
+  Buffer.contents b
+
+(* Unicode's format characters (category Cf). *)
+let format_char (cp : int) : bool =
+  List.exists (fun (lo, hi) -> lo <= cp && cp <= hi)
+    [(0xad, 0xad); (0x600, 0x605); (0x61c, 0x61c); (0x6dd, 0x6dd); (0x70f, 0x70f);
+     (0x890, 0x891); (0x8e2, 0x8e2); (0x180e, 0x180e); (0x200b, 0x200f); (0x202a, 0x202e);
+     (0x2060, 0x2064); (0x2066, 0x206f); (0xfeff, 0xfeff); (0xfff9, 0xfffb); (0x110bd, 0x110bd);
+     (0x110cd, 0x110cd); (0x13430, 0x1343f); (0x1bca0, 0x1bca3); (0x1d173, 0x1d17a);
+     (0xe0001, 0xe0001); (0xe0020, 0xe007f)]
+
+let space_char (cp : int) : bool =
+  (cp >= 0x9 && cp <= 0xd) || cp = 0x20 || cp = 0xa0 || cp = 0x1680 || (cp >= 0x2000 && cp <= 0x200a)
+  || cp = 0x2028 || cp = 0x2029 || cp = 0x202f || cp = 0x205f || cp = 0x3000 || cp = 0xfeff
+
+(* Controls, line and paragraph separators, format characters, and the
+ * characters a file system reserves. *)
+let unsafe_char (cp : int) : bool =
+  cp <= 0x1f || (cp >= 0x7f && cp <= 0x9f) || cp = 0x2028 || cp = 0x2029 || format_char cp
+  || (cp < 0x80 && String.contains ":*?\"<>|" (Char.chr cp))
 
 (* The name a server gives a file, made safe to join to a directory: its base
- * name, without control or reserved characters, never `.` or `..`. *)
+ * name, without control or reserved characters, never a dotfile, `.` or `..`. *)
 let safe_name (name : string option) : string option =
   match name with
   | None -> None
@@ -39,121 +80,132 @@ let safe_name (name : string option) : string option =
       | Some a, None | None, Some a -> a + 1
       | None, None -> 0 in
     let base = String.sub n cut (String.length n - cut) in
-    let b = Buffer.create (String.length base) in
-    String.iter (fun c ->
-        if Char.code c >= 0x20 && Char.code c <> 0x7f && not (String.contains ":*?\"<>|" c)
-        then Buffer.add_char b c) base;
-    let kept = Buffer.contents b in
-    let stop = ref (String.length kept) in
-    while !stop > 0 && (kept.[!stop - 1] = '.' || kept.[!stop - 1] = ' ') do decr stop done;
-    let kept = String.sub kept 0 !stop in
-    if String.trim (String.concat "" (String.split_on_char '.' kept)) = "" then None
+    let cps = List.filter (fun c -> not (unsafe_char c))
+        (Option.value (utf8_decode base) ~default:[]) in
+    let rec lead = function 46 :: rest -> lead rest | l -> l in
+    let rec ending = function (46 | 32) :: rest -> ending rest | l -> l in
+    let cps = List.rev (ending (List.rev (lead cps))) in
+    if List.for_all (fun c -> c = 46 || space_char c) cps then None
     else begin
+      let kept = utf8_encode cps in
       let stem = String.lowercase_ascii (List.hd (String.split_on_char '.' kept)) in
       let reserved = List.mem stem ["con"; "prn"; "aux"; "nul"]
                      || (String.length stem = 4 && (String.sub stem 0 3 = "com" || String.sub stem 0 3 = "lpt")
                          && stem.[3] >= '0' && stem.[3] <= '9') in
-      Some (utf8_cut (if reserved then "_" ^ kept else kept) 255)
+      Some (Sdk_binary.cut_utf8 (if reserved then "_" ^ kept else kept) 255)
     end
 
+(* Each `%` with two hex digits; anything else is not an encoding. *)
 let percent_decode (s : string) : string option =
   let b = Buffer.create (String.length s) in
   let n = String.length s in
+  let hex c = match c with
+    | '0' .. '9' -> Some (Char.code c - 48)
+    | 'a' .. 'f' -> Some (Char.code c - 87)
+    | 'A' .. 'F' -> Some (Char.code c - 55)
+    | _ -> None in
   let rec go i =
     if i >= n then Some (Buffer.contents b)
     else if s.[i] = '%' then
       (if i + 2 < n then
-         match int_of_string_opt ("0x" ^ String.sub s (i + 1) 2) with
-         | Some c -> Buffer.add_char b (Char.chr c); go (i + 3)
-         | None -> None
+         match hex s.[i + 1], hex s.[i + 2] with
+         | Some h, Some l -> Buffer.add_char b (Char.chr (h * 16 + l)); go (i + 3)
+         | _ -> None
        else None)
     else (Buffer.add_char b s.[i]; go (i + 1)) in
   go 0
 
-let find_ci (hay : string) (needle : string) : int option =
-  let h = String.lowercase_ascii hay and n = String.length needle in
-  let rec go i =
-    if i + n > String.length h then None
-    else if String.sub h i n = needle then Some i else go (i + 1) in
-  go 0
+(* The parameters after a Content-Disposition type, by lowercased name: each
+ * value a token or a quoted string, so a quoted value never holds a
+ * parameter. The first of a repeated name counts. *)
+let disposition_params (h : string) : (string * string) list =
+  let n = String.length h in
+  let index_from at c = if at >= n then None else String.index_from_opt h at c in
+  let params = ref [] in
+  let rec loop at =
+    match at with
+    | None -> ()
+    | Some at ->
+      match index_from (at + 1) '=' with
+      | None -> ()
+      | Some eq ->
+        (match index_from (at + 1) ';' with
+         | Some semi when semi < eq -> loop (Some semi)
+         | _ ->
+           let name = String.lowercase_ascii (String.trim (String.sub h (at + 1) (eq - at - 1))) in
+           let i = ref (eq + 1) in
+           while !i < n && (h.[!i] = ' ' || h.[!i] = '\t') do incr i done;
+           let value, next =
+             if !i < n && h.[!i] = '"' then begin
+               let b = Buffer.create 32 in
+               incr i;
+               while !i < n && h.[!i] <> '"' do
+                 if h.[!i] = '\\' && !i + 1 < n then incr i;
+                 Buffer.add_char b h.[!i];
+                 incr i
+               done;
+               (Buffer.contents b, index_from !i ';')
+             end else begin
+               let next = index_from !i ';' in
+               let stop = match next with Some j -> j | None -> n in
+               (String.trim (String.sub h !i (stop - !i)), next)
+             end in
+           if not (List.mem_assoc name !params) then params := !params @ [(name, value)];
+           loop next) in
+  loop (String.index_opt h ';');
+  !params
 
 (* RFC 6266: an extended `filename*` wins over a plain `filename`. *)
-let disposition_name (header : string) : string option =
-  let after at = String.sub header at (String.length header - at) in
-  let upto_semi s = match String.index_opt s ';' with Some i -> String.sub s 0 i | None -> s in
-  let ext = match find_ci header "filename*" with
-    | Some i ->
-      let rest = after (i + 9) in
-      (match String.index_opt rest '=' with
-       | Some e ->
-         let v = String.trim (upto_semi (String.sub rest (e + 1) (String.length rest - e - 1))) in
-         (match String.index_opt v '\'' with
-          | Some q1 ->
-            (match String.index_from_opt v (q1 + 1) '\'' with
-             | Some q2 -> Option.bind (percent_decode (String.sub v (q2 + 1) (String.length v - q2 - 1)))
-                            (fun d -> safe_name (Some d))
-             | None -> None)
-          | None -> None)
+let disposition_name (h : string) : string option =
+  let params = disposition_params h in
+  let ext = match List.assoc_opt "filename*" params with
+    | Some v when String.length v >= 6 && String.lowercase_ascii (String.sub v 0 6) = "utf-8'" ->
+      (match String.index_from_opt v 6 '\'' with
+       | Some q ->
+         (match percent_decode (String.sub v (q + 1) (String.length v - q - 1)) with
+          | Some d when utf8_decode ~strict:true d <> None -> Some d
+          | _ -> None)
        | None -> None)
-    | None -> None in
+    | _ -> None in
   match ext with
-  | Some _ -> ext
-  | None ->
-    let rec plain from =
-      match find_ci (after from) "filename" with
-      | None -> None
-      | Some i ->
-        let at = from + i + 8 in
-        let rest = String.trim (after at) in
-        if String.length rest > 0 && rest.[0] = '*' then plain (at + 1)
-        else if String.length rest > 0 && rest.[0] = '=' then begin
-          let v = String.trim (String.sub rest 1 (String.length rest - 1)) in
-          if String.length v > 0 && v.[0] = '"' then begin
-            let b = Buffer.create 32 in
-            let rec q i =
-              if i >= String.length v || v.[i] = '"' then ()
-              else if v.[i] = '\\' && i + 1 < String.length v then (Buffer.add_char b v.[i + 1]; q (i + 2))
-              else (Buffer.add_char b v.[i]; q (i + 1)) in
-            q 1;
-            safe_name (Some (Buffer.contents b))
-          end
-          else safe_name (Some (String.trim (upto_semi v)))
-        end
-        else plain at in
-    plain 0
+  | Some d -> safe_name (Some d)
+  | None -> safe_name (List.assoc_opt "filename" params)
 
-(* Digest fields: the strongest SHA-2 digest offered, if any. *)
-let offered_digest (field : string) : (string * string) option =
-  let found = List.filter_map (fun item ->
-      let item = String.trim item in
+let base64_value (v : string) : bool =
+  let n = String.length v in
+  n >= 6 && v.[0] = ':' && v.[n - 1] = ':' &&
+  (let inner = String.sub v 1 (n - 2) in
+   let m = String.length inner in
+   let b64 c = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c = '+' || c = '/' in
+   m mod 4 = 0 &&
+   (let pad = if inner.[m - 1] = '=' then (if inner.[m - 2] = '=' then 2 else 1) else 0 in
+    String.for_all b64 (String.sub inner 0 (m - pad))))
+
+type offered = Offered of string * string | Invalid of string
+
+(* Digest fields: the strongest SHA-2 digest offered, if any. A value that
+ * is not `:<base64>:` fails closed; the last of a repeated key counts. *)
+let offered_digest (field : string) : offered option =
+  let found = List.fold_left (fun acc item ->
       match String.index_opt item '=' with
       | Some i ->
         let name = String.lowercase_ascii (String.trim (String.sub item 0 i)) in
         let v = String.trim (String.sub item (i + 1) (String.length item - i - 1)) in
-        let n = String.length v in
-        if n >= 2 && v.[0] = ':' && v.[n - 1] = ':' then Some (name, String.sub v 1 (n - 2)) else None
-      | None -> None) (String.split_on_char ',' field) in
-  List.find_map (fun alg -> Option.map (fun v -> (alg, v)) (List.assoc_opt alg found)) digests
-
-let essence (t : string) : string =
-  String.lowercase_ascii (String.trim (List.hd (String.split_on_char ';' t)))
-
-(* A declared type, or a `type/*` or `*/*` pattern, that the answered one is. *)
-let declared_type (point : value) (answered : string) : bool =
-  let res = getp point "response" in
-  let alts = match getp res "alternatives" with
-    | List r -> List.map (fun a -> get_str_d a "media" "") !r
-    | _ -> [] in
-  let declared = List.filter (( <> ) "") (List.map essence (get_str_d res "media" "" :: alts)) in
-  answered <> "" && List.exists (fun m ->
-      m = answered || m = "*/*"
-      || (String.length m > 2 && String.sub m (String.length m - 2) 2 = "/*"
-          && String.length answered >= String.length m - 1
-          && String.sub answered 0 (String.length m - 1) = String.sub m 0 (String.length m - 1)))
-    declared
+        if name <> "" && String.for_all (fun c -> (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c = '-') name
+        then (name, v) :: List.remove_assoc name acc else acc
+      | None -> acc) [] (String.split_on_char ',' field) in
+  let offered = List.filter (fun alg -> List.mem_assoc alg found) digests in
+  match List.find_opt (fun alg -> not (base64_value (List.assoc alg found))) offered with
+  | Some bad -> Some (Invalid bad)
+  | None ->
+    (match offered with
+     | alg :: _ -> let v = List.assoc alg found in Some (Offered (alg, String.sub v 1 (String.length v - 2)))
+     | [] -> None)
 
 let int_of (v : value) : int option =
-  match v with Num n when Float.is_integer n -> Some (int_of_float n) | _ -> None
+  match v with
+  | Num n when Float.is_integer n && Float.abs n <= float_of_int Sdk_binary.max_safe -> Some (int_of_float n)
+  | _ -> None
 
 let range_header (range : value) : string =
   match int_of (getp range "last") with
@@ -164,32 +216,15 @@ let range_header (range : value) : string =
     "bytes=" ^ string_of_int start ^ "-" ^ string_of_int (start + length - 1)
 
 let valid_range (range : value) : bool =
-  let whole k min = match int_of (getp range k) with Some n -> n >= min | None -> false in
+  let whole k min = match Sdk_binary.range_int range k with Some n -> n >= min | None -> false in
   let absent k = is_nullish (getp range k) in
   match range with
   | Map _ -> (whole "last" 1 && absent "start" && absent "length")
-             || (whole "start" 0 && whole "length" 1 && absent "last")
+             || (whole "start" 0 && whole "length" 1 && absent "last"
+                 && (match Sdk_binary.range_int range "start", Sdk_binary.range_int range "length" with
+                     | Some st, Some len -> st <= Sdk_binary.max_safe - len + 1
+                     | _ -> false))
   | _ -> false
-
-(* "bytes a-b/t", t possibly `*`. *)
-let content_range (h : string) : (int * int * int option) option =
-  let h = String.trim h in
-  if String.length h < 6 || String.lowercase_ascii (String.sub h 0 5) <> "bytes" then None
-  else
-    let rest = String.trim (String.sub h 5 (String.length h - 5)) in
-    match String.split_on_char '/' rest with
-    | [span; total] ->
-      (match String.split_on_char '-' span with
-       | [a; b] ->
-         (match int_of_string_opt a, int_of_string_opt b with
-          | Some a, Some b ->
-            if total = "*" then Some (a, b, None)
-            else Option.map (fun t -> (a, b, Some t)) (int_of_string_opt total)
-          | _ -> None)
-       | _ -> None)
-    | _ -> None
-
-let digits (s : string) : bool = s <> "" && String.for_all (fun c -> c >= '0' && c <= '9') s
 
 (* ---- the transfer ---- *)
 
@@ -205,11 +240,12 @@ type xfer = {
   x_ctrl : value;
   mutable x_info : transfer_info option;
   mutable x_chunks : (unit -> string option) option;
+  mutable x_release : unit -> unit;
 }
 
 let new_info (status : int) : transfer_info =
   { ti_status = status; ti_name = None; ti_size = None; ti_type = None; ti_etag = None;
-    ti_digest = None; ti_range = None }
+    ti_digest = None; ti_digest_reason = None; ti_range = None }
 
 let copy_info (i : transfer_info) : transfer_info = { i with ti_status = i.ti_status }
 
@@ -220,6 +256,27 @@ let opt_str (opts : value) (key : string) : string option =
 
 let cancelled (ctrl : value) : bool =
   match getp ctrl "signal" with Func _ as f -> call_json f = Bool true | _ -> false
+
+let max_buffer_default = 16777216
+let max_bytes_default = 1073741824
+
+(* An upload whose body went from memory counts its bytes as sent once the
+ * answer arrives, before anything records the count. *)
+let sent (tmap : value) =
+  if num (getp tmap "attempt") = 0 then begin
+    setp tmap "attempt" (vint_of 1);
+    setp tmap "count" (match getp tmap "total" with Num _ as t -> t | _ -> vint_of 0)
+  end
+
+let cancel_body (response : response) = Sdk_binary.cancel_response response
+
+(* A stream() completes its operation before it is read, so a failure while
+ * it is read takes the operation's prefix here, as any other call's does. *)
+let reported (op : string) (e : sdk_error) : sdk_error =
+  let prefix = "ProjectNameSDK: " ^ op ^ ": " in
+  if String.length e.err_msg >= String.length prefix
+  && String.sub e.err_msg 0 (String.length prefix) = prefix then e
+  else { e with err_msg = prefix ^ e.err_msg }
 
 let make ?(plugins : binary_plugin list = []) () : feature =
   let f = { f_name = "binary"; f_version = "0.1.0"; f_active = true; f_options = Noval;
@@ -265,6 +322,7 @@ let make ?(plugins : binary_plugin list = []) () : feature =
       guarded (fun () ->
           ent.e_info <- (x.x_call.bc_slot, info) :: List.remove_assoc x.x_call.bc_slot ent.e_info) in
 
+  (* A report to the caller never changes the transfer it reports on. *)
   let tick_of (tmap : value) (ctrl : value) =
     let last = ref neg_infinity in
     fun final ->
@@ -274,23 +332,28 @@ let make ?(plugins : binary_plugin list = []) () : feature =
         if final || now -. !last >= progress_interval then begin
           last := now;
           let attempt = num (getp tmap "attempt") in
-          ignore (call_vfn progress
-                    (jo [("slot", getp tmap "slot"); ("direction", getp tmap "direction");
-                         ("count", vint_of (num (getp tmap "count")));
-                         ("total", getp tmap "total");
-                         ("attempt", vint_of attempt); ("restarted", Bool (attempt > 1))]))
+          try
+            ignore (call_vfn progress
+                      (jo [("slot", getp tmap "slot"); ("direction", getp tmap "direction");
+                           ("count", vint_of (num (getp tmap "count")));
+                           ("total", getp tmap "total");
+                           ("attempt", vint_of attempt); ("restarted", Bool (attempt > 1))]))
+          with _ -> ()
         end
       | _ -> () in
+
+  let tick (x : xfer) final =
+    match getp x.x_map "tick" with Func _ as t -> ignore (call_vfn t (Bool final)) | _ -> () in
 
   let transfer (call : binary_call) (opts : value) (ctrl : value) mode sink : xfer =
     let tmap = jo [("slot", Str call.bc_slot); ("direction", Str call.bc_direction);
                    ("count", vint_of 0); ("attempt", vint_of 0)] in
     List.iter (fun key -> match getp opts key with Str s -> setp tmap key (Str s) | _ -> ())
       ["ifMatch"; "ifNoneMatch"];
-    let tick = tick_of tmap ctrl in
-    setp tmap "tick" (Func (fun _ v _ _ -> tick (v = Bool true); Noval));
+    let report = tick_of tmap ctrl in
+    setp tmap "tick" (Func (fun _ v _ _ -> report (v = Bool true); Noval));
     { x_map = tmap; x_call = call; x_mode = mode; x_sink = sink; x_ctrl = ctrl;
-      x_info = None; x_chunks = None } in
+      x_info = None; x_chunks = None; x_release = (fun () -> ()) } in
 
   let with_transfer (ctrl : value) (tmap : value) : value =
     let out = empty_map () in
@@ -302,9 +365,10 @@ let make ?(plugins : binary_plugin list = []) () : feature =
     guarded (fun () -> flight := x :: !flight);
     Fun.protect ~finally:(fun () -> guarded (fun () -> flight := List.filter (( != ) x) !flight)) fn in
 
+  (* The record first, so the last report sees info(). *)
   let finish (x : xfer) =
-    (match getp x.x_map "tick" with Func _ as t -> ignore (call_vfn t (Bool true)) | _ -> ());
-    record x in
+    record x;
+    tick x true in
 
   (* ---- the checks a download answer must pass, in order ---- *)
 
@@ -315,48 +379,36 @@ let make ?(plugins : binary_plugin list = []) () : feature =
     setp x.x_map "status" (vint_of status);
     x.x_info <- Some info;
 
-    let encoding = essence (header headers "content-encoding") in
-    let encoded = encoding <> "" && encoding <> "identity" in
-    if encoded && flag "identity" true then
-      refuse "binary_type_unexpected"
-        ("The server answered a file compressed (content-encoding " ^ encoding ^
-         "), which a file transfer never decodes.");
+    (* Only a 200, or a 206 to a range, carries the file; any other answer is
+       its status's error, before a sink exists. *)
+    if status <> 200 && status <> 206 then
+      refuse "request_status" ("request: " ^ string_of_int status ^ ": " ^ response.rs_status_text);
 
-    let ctype = essence (header headers "content-type") in
-    if not (declared_type ctx.c_point ctype) then
-      refuse "binary_type_unexpected"
-        ("The server answered " ^ (if ctype = "" then "no media type" else ctype) ^
-         " where the operation declares " ^ essence (get_str_d (getp ctx.c_point "response") "media" "") ^ ".");
+    let ctype = Sdk_binary.answered_file ctx.c_point headers (flag "identity" true) in
+    let encoded = Sdk_binary.content_coding headers <> "" in
     info.ti_type <- Some ctype;
 
     (match header headers "etag" with "" -> () | e -> info.ti_etag <- Some e);
     info.ti_name <- disposition_name (header headers "content-disposition");
 
-    let clen = String.trim (header headers "content-length") in
-    let declared = if digits clen && not encoded then int_of_string_opt clen else None in
+    let declared =
+      if encoded then None
+      else match Sdk_binary.header_integer headers "content-length" with
+        | Sdk_binary.Unfit ->
+          refuse "binary_too_large" "response: body declares a length that does not fit a safe integer"
+        | Sdk_binary.Declared n -> Some n
+        | Sdk_binary.Undeclared -> None in
     let range = getp x.x_map "range" in
     let length =
       if status = 206 then begin
-        let asked = match content_range (header headers "content-range"), range with
-          | Some (a, b, total), (Map _ as r) ->
-            (match int_of (getp r "last") with
-             | Some last ->
-               (match total with
-                | None -> b - a + 1 <= last
-                | Some t -> b = t - 1 && b - a + 1 = min last t)
-             | None ->
-               let start = Option.value (int_of (getp r "start")) ~default:(-1) in
-               let len = Option.value (int_of (getp r "length")) ~default:0 in
-               a = start && a <= b && (b = start + len - 1
-                                       || (match total with Some t -> b = t - 1 && b < start + len - 1 | None -> false)))
-          | _ -> false in
-        if not asked then
+        let answered = Sdk_binary.content_range (header headers "content-range") in
+        if not (Sdk_binary.range_answered range answered) then
           refuse "binary_truncated"
             (match range with
              | Map _ -> "The server answered a range other than the one asked for (" ^
                         String.sub (range_header range) 6 (String.length (range_header range) - 6) ^ ")."
              | _ -> "The server answered part of a file where the whole was asked for.");
-        match content_range (header headers "content-range") with
+        match answered with
         | Some (a, b, total) ->
           info.ti_range <- Some (a, b, total);
           (match total with Some t -> info.ti_size <- Some t | None -> ());
@@ -375,9 +427,8 @@ let make ?(plugins : binary_plugin list = []) () : feature =
     (match length with Some n -> setp x.x_map "total" (vint_of n) | None -> ());
 
     let memory = x.x_mode = Memory in
-    let max_buffer = match getp ctx.c_options "maxBuffer" with
-      | Num n -> int_of_float n
-      | _ -> (match getp (Sdk_schema.opt_spec_value ()) "maxBuffer" with Num n -> int_of_float n | _ -> 16777216) in
+    let max_buffer = Sdk_binary.numeric_option (getp ctx.c_options "maxBuffer")
+        (Sdk_binary.numeric_option (getp (Sdk_schema.opt_spec_value ()) "maxBuffer") max_buffer_default) in
     (match length with
      | Some n when memory && n > max_buffer ->
        refuse "binary_too_large"
@@ -386,24 +437,40 @@ let make ?(plugins : binary_plugin list = []) () : feature =
      | _ -> ());
 
     let repr = if status = 206 then "" else header headers "repr-digest" in
-    let digest = match offered_digest (header headers "content-digest") with
+    let named = match offered_digest (header headers "content-digest") with
       | Some d -> Some d
-      | None -> if repr = "" then None else offered_digest repr in
+      | None -> offered_digest repr in
+    (* Both digest fields cover the coded bytes, and a coded answer is read
+       decoded: neither can be compared. *)
+    let digest = if encoded then None else named in
+    (match digest with
+     | Some (Invalid alg) ->
+       refuse "binary_digest_mismatch" ("The server's " ^ alg ^ " digest is not a base64 value.")
+     | _ -> ());
     let require = flag "requireDigest" false in
     (match digest with
      | None when require ->
        refuse "binary_digest_required"
-         "The server offered no SHA-256 or SHA-512 digest, and this SDK requires one (option requireDigest)."
-     | Some _ when require && Option.is_none digest_p ->
+         (if encoded then "The server answered a coded file, whose digest cannot be verified, and this SDK requires one (option requireDigest)."
+          else "The server offered no SHA-256 or SHA-512 digest, and this SDK requires one (option requireDigest).")
+     | _ -> ());
+    (match encoded, named with
+     | true, Some (Offered (alg, _)) -> info.ti_digest <- Some (alg, false); info.ti_digest_reason <- Some "coded"
+     | _ -> ());
+    (match digest with
+     | Some (Offered _) when require && Option.is_none digest_p ->
        refuse "binary_feature_inactive"
          "A digest cannot be verified without the binary feature's digest plugin, which this SDK does not have active."
-     | Some (alg, _) -> info.ti_digest <- Some (alg, false)
-     | None -> ());
+     | Some (Offered (alg, _)) -> info.ti_digest <- Some (alg, false)
+     | _ -> ());
 
-    let max_bytes = match getp !options "maxBytes" with Num n -> int_of_float n | _ -> 1073741824 in
+    let max_bytes = Sdk_binary.numeric_option (getp !options "maxBytes") max_bytes_default in
     let cap = if memory then Some (max_buffer, "maxBuffer")
       else if length = None then Some (max_bytes, "maxBytes") else None in
-    (length, cap, (match digest_p with Some p -> Option.map (fun d -> (p, d)) digest | None -> None)) in
+    let checked = match digest_p, digest with
+      | Some p, Some (Offered (alg, v)) -> Some (p, (alg, v))
+      | _ -> None in
+    (length, cap, checked) in
 
   let body_chunks (response : response) : unit -> string option =
     let pull f () = match call_vfn f Noval with Str s -> Some s | Noval | Null -> None | v -> Some (Sdk_binary.item_text v) in
@@ -417,67 +484,66 @@ let make ?(plugins : binary_plugin list = []) () : feature =
           | v -> [Sdk_binary.item_text v]) in
       fun () -> match !queue with [] -> None | c :: rest -> queue := rest; Some c in
 
-  let cancel_body (response : response) =
-    match response.rs_cancel with Func _ as f -> (try ignore (call_vfn f Noval) with _ -> ()) | _ -> () in
-
   (* The body's chunks, counted and hashed as they pass; the last read fails
-   * when the count or the digest is not what the answer declared. *)
-  let verified ctx (response : response) (x : xfer) (length, cap, digest) : unit -> string option =
+   * when the count or the digest is not what the answer declared. A read
+   * blocked inside a supplied system.fetch cannot be interrupted from here:
+   * the signal is seen before each read and after each chunk, and a read
+   * the fetch never returns is the fetch's own to time out. *)
+  let verified (response : response) (x : xfer) (length, cap, digest) : unit -> string option =
     let hasher = Option.map (fun ((p : digest_plugin), (alg, _)) -> p.dg_hasher alg) digest in
     setp x.x_map "attempt" (vint_of (num (getp x.x_map "attempt") + 1));
     setp x.x_map "count" (vint_of 0);
     let next = body_chunks response in
     let ended = ref false in
-    let rec read () =
+    let rec pull () =
+      if cancelled x.x_ctrl then refuse "request_aborted" "The file transfer was cancelled.";
+      let got = (try next ()
+                 with e -> raise (Sdk_error_exc (Sdk_binary.body_failure e (num (getp x.x_map "count")) length))) in
+      if cancelled x.x_ctrl then refuse "request_aborted" "The file transfer was cancelled.";
+      match got with
+      | Some "" -> pull ()
+      | Some chunk ->
+        let count = num (getp x.x_map "count") + String.length chunk in
+        setp x.x_map "count" (vint_of count);
+        (match Sdk_binary.length_failure count length false with
+         | Some e -> raise (Sdk_error_exc e)
+         | None -> ());
+        (match cap with
+         | Some (c, what) when c < count ->
+           refuse "binary_too_large"
+             ("response: body is longer than " ^ what ^ " (" ^ string_of_int c ^ " bytes)")
+         | _ -> ());
+        (match hasher with Some h -> h.hs_update chunk | None -> ());
+        tick x false;
+        Some chunk
+      | None ->
+        ended := true;
+        (match Sdk_binary.length_failure (num (getp x.x_map "count")) length true with
+         | Some e -> raise (Sdk_error_exc e)
+         | None -> ());
+        (match hasher, digest, x.x_info with
+         | Some h, Some (_, (alg, value)), Some info ->
+           if h.hs_digest () <> value then
+             refuse "binary_digest_mismatch" ("The file does not match its " ^ alg ^ " digest.");
+           info.ti_digest <- Some (alg, true)
+         | _ -> ());
+        None in
+    fun () ->
       if !ended then None
-      else begin
-        if cancelled x.x_ctrl then begin
-          cancel_body response;
-          refuse "request_aborted" "The file transfer was cancelled."
-        end;
-        match next () with
-        | Some "" -> read ()
-        | Some chunk ->
-          let count = num (getp x.x_map "count") + String.length chunk in
-          setp x.x_map "count" (vint_of count);
-          (match length with
-           | Some n when n < count ->
-             refuse "binary_truncated" ("The server sent more than the " ^ string_of_int n ^ " bytes it declared.")
-           | _ -> ());
-          (match cap with
-           | Some (c, what) when c < count ->
-             refuse "binary_too_large"
-               ("response: body is longer than " ^ what ^ " (" ^ string_of_int c ^ " bytes)")
-           | _ -> ());
-          (match hasher with Some h -> h.hs_update chunk | None -> ());
-          (match getp x.x_map "tick" with Func _ as t -> ignore (call_vfn t Noval) | _ -> ());
-          Some chunk
-        | None ->
-          ended := true;
-          let count = num (getp x.x_map "count") in
-          (match length with
-           | Some n when count <> n ->
-             refuse "binary_truncated"
-               ("The server sent " ^ string_of_int count ^ " of the " ^ string_of_int n ^ " bytes it declared.")
-           | _ -> ());
-          (match hasher, digest, x.x_info with
-           | Some h, Some (_, (alg, value)), Some info ->
-             if h.hs_digest () <> value then
-               refuse "binary_digest_mismatch" ("The file does not match its " ^ alg ^ " digest.");
-             info.ti_digest <- Some (alg, true)
-           | _ -> ());
-          None
-      end in
-    read in
+      else
+        try pull ()
+        with e -> ended := true; cancel_body response; raise e in
 
   let receive ctx (x : xfer) =
     match ctx.c_response with
     | None -> ()
     | Some response ->
       let checks = (try expect ctx response x with e -> cancel_body response; raise e) in
-      let chunks = verified ctx response x checks in
+      let chunks = verified response x checks in
       match x.x_mode, x.x_sink with
-      | Defer, _ | _, None -> x.x_chunks <- Some chunks
+      | Defer, _ | _, None ->
+        x.x_chunks <- Some chunks;
+        x.x_release <- (fun () -> cancel_body response)
       | _, Some sink ->
         let out = (try sink ctx x with e -> cancel_body response; raise e) in
         (try
@@ -526,6 +592,7 @@ let make ?(plugins : binary_plugin list = []) () : feature =
     let tmap = ctx.c_ctrl.ctrl_transfer in
     match List.find_opt (fun x -> x.x_map == tmap) (guarded (fun () -> !flight)), ctx.c_result with
     | Some x, Some result when x.x_call.bc_direction = "write" ->
+      sent tmap;
       let info = new_info result.rt_status in
       info.ti_size <- Some (num (getp tmap "count"));
       (match header result.rt_headers "etag" with "" -> () | e -> info.ti_etag <- Some e);
@@ -533,7 +600,7 @@ let make ?(plugins : binary_plugin list = []) () : feature =
       x.x_info <- Some info
     | _ -> () in
 
-  let read (call : binary_call) (opts : value) (ctrl : value) mode sink : xfer =
+  let read ?(streamed = false) (call : binary_call) (opts : value) (ctrl : value) mode sink : xfer =
     allowed call;
     (match getp opts "range" with
      | Noval | Null -> ()
@@ -544,6 +611,7 @@ let make ?(plugins : binary_plugin list = []) () : feature =
     let x = transfer call opts ctrl mode sink in
     (match getp opts "range" with Map _ as r -> setp x.x_map "range" (clone r) | _ -> ());
     setp x.x_map "acceptWhole" (Bool (getp opts "acceptWhole" = Bool true));
+    if streamed then setp x.x_map "streamed" (Bool true);
     run x (fun () ->
         ignore (call.bc_entity.e_load call.bc_select (with_transfer ctrl x.x_map)));
     if mode <> Defer then finish x;
@@ -574,20 +642,21 @@ let make ?(plugins : binary_plugin list = []) () : feature =
 
     ba_stream = (fun call opts ctrl ->
         ignore (need stream_p "stream" "stream()");
-        let x = read call opts ctrl Defer None in
+        let x = read ~streamed:true call opts ctrl Defer None in
         record x;
         let taken = ref false in
         let chunks = Option.value x.x_chunks ~default:(fun () -> None) in
         { br_read = (fun () ->
               if !taken then None
-              else match chunks () with
+              else match (try chunks () with Sdk_error_exc e -> taken := true; raise (Sdk_error_exc (reported "load" e))) with
                 | Some c -> Some c
                 | None ->
                   taken := true;
-                  (match getp x.x_map "tick" with Func _ as t -> ignore (call_vfn t (Bool true)) | _ -> ());
+                  tick x true;
                   None);
           br_info = (fun () -> Option.map copy_info x.x_info);
-          br_cancel = (fun () -> taken := true) });
+          (* Lets the response go whether or not a chunk was read. *)
+          br_cancel = (fun () -> taken := true; x.x_release ()) });
 
     ba_pipe = (fun call target opts ctrl ->
         let p = need stream_p "stream" "pipe()" in
@@ -616,8 +685,14 @@ let make ?(plugins : binary_plugin list = []) () : feature =
               refuse "binary_path_refused"
                 "The server gave no usable file name, and saveInto() was given none in its name option."
             | Some n ->
-              let file = p.fp_target (p.fp_inside into n) overwrite in
-              p.fp_sink file overwrite)));
+              (* overwrite is the caller's say over the caller's own name only. *)
+              let own = overwrite && given = None in
+              let file = (try p.fp_target (p.fp_inside into n) own
+                          with Sdk_error_exc e when given <> None && e.err_code = "binary_exists" ->
+                            refuse "binary_exists"
+                              ("The server named the file \"" ^ n ^ "\", and a file of that name exists: " ^
+                               "a name the server gives never replaces a file.")) in
+              p.fp_sink file own)));
         call.bc_entity);
 
     ba_put = (fun call src opts ctrl ->
@@ -632,10 +707,7 @@ let make ?(plugins : binary_plugin list = []) () : feature =
           | "create" -> ent.e_create | "patch" -> ent.e_patch | _ -> ent.e_update in
         run x (fun () ->
             ignore (op ~sources:[(Sdk_binary.raw_body_key, src)] call.bc_select (with_transfer ctrl x.x_map)));
-        if num (getp x.x_map "attempt") = 0 then begin
-          setp x.x_map "attempt" (vint_of 1);
-          setp x.x_map "count" (vint_of (Option.value src.bs_size ~default:0))
-        end;
+        sent x.x_map;
         finish x;
         ent);
 

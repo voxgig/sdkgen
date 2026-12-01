@@ -639,7 +639,20 @@ object MakeFetchDef {
     fetchdef.put("headers", spec.headers)
     if (ctx.ctrl != null && ctx.ctrl.signal != null) fetchdef.put("signal", ctx.ctrl.signal)
 
-    if (ctx.transfer != null) fetchdef.put("transfer", ctx.transfer)
+    if (ctx.transfer != null) {
+      fetchdef.put("transfer", ctx.transfer)
+      // The core read asks for the bytes as stored; the feature's own read
+      // sets its headers itself.
+      if ("read" == ctx.transfer.get("direction") && !ctx.transfer.get("receive").isInstanceOf[Function2[_, _, _]]) {
+        val headers = new LinkedHashMap[String, Object]()
+        Helpers.toMapAny(fetchdef.get("headers")) match {
+          case null =>
+          case hm => hm.forEach((k, v) => if ("accept-encoding" != String.valueOf(k).toLowerCase(java.util.Locale.ROOT)) headers.put(k, v))
+        }
+        headers.put("accept-encoding", "identity")
+        fetchdef.put("headers", headers)
+      }
+    }
 
     spec.body match {
       case plan: BodyPlan =>
@@ -693,7 +706,14 @@ object MakeRequest {
         response.err = err; ctx.response = response; spec.step = "postrequest"; return response
     }
 
-    if (ctx.ctrl.explain != null) ctx.ctrl.explain.put("fetchdef", fetchdef)
+    // The transfer record holds a read's bytes once it ends: explain is
+    // given the definition without it.
+    if (ctx.ctrl.explain != null) {
+      val shown = new LinkedHashMap[String, Object](fetchdef)
+      shown.remove("transfer")
+      shown.remove("reopen")
+      ctx.ctrl.explain.put("fetchdef", shown)
+    }
 
     spec.step = "prerequest"
 
@@ -705,6 +725,10 @@ object MakeRequest {
       fetched = utility.fetcher(ctx, url match { case s: String => s; case _ => "" }, fetchdef)
     }
     catch { case err: RuntimeException => fetchErr = err }
+    finally spec.body match {
+      case plan: BodyPlan => plan.release()
+      case _ =>
+    }
 
     // A request that failed once its signal was done failed because of it,
     // whatever the transport threw for it. Otherwise a source that failed
@@ -716,7 +740,8 @@ object MakeRequest {
         case plan: BodyPlan if plan.failure != null =>
           plan.failure match {
             case e: RuntimeException => e
-            case e => ctx.makeError("binary_source_refused", String.valueOf(e.getMessage))
+            case e => ctx.makeError("binary_source_refused", "The stream source failed while it was sent (" +
+              e.getClass.getSimpleName + ").")
           }
         case _ => fetchErr
       }

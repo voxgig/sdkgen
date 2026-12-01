@@ -96,7 +96,8 @@ sub _emit {
   my $moved = ProjectNameUtilities::transfer_moved($ctx);
   if ($moved) {
     $entry->{slot} = $moved->{slot};
-    $entry->{bytes} = $moved->{bytes};
+    $entry->{bytes} = $moved->{bytes} if defined $moved->{bytes};
+    $entry->{streamed} = Voxgig::Struct::JTRUE() if $moved->{streamed};
   }
   my $record = $ctx->{utility}{clean}->($ctx, $entry);
 

@@ -59,11 +59,24 @@ local function file_for(url)
 end
 
 
+-- Every directory a case makes, removed when the suite ends, a failed case
+-- included.
+local MADE = {}
+
 local function tmpdir()
   local name = os.tmpname()
   os.remove(name)
   assert(os.execute("mkdir -p '" .. name .. "'"))
+  MADE[#MADE + 1] = name
   return name
+end
+
+
+local function cleanup()
+  for _, dir in ipairs(MADE) do
+    os.execute("rm -rf '" .. dir .. "'")
+  end
+  MADE = {}
 end
 
 
@@ -208,6 +221,11 @@ while true do
         h["transfer-encoding"] = "chunked"
         send(200, h, string.format("%X\r\n", 1000) .. file:sub(1, 1000) .. "\r\n" ..
           string.format("%X\r\n", #file - 1000) .. file:sub(1001) .. "\r\n0\r\n\r\n")
+      elseif fault == "early" then
+        -- A body declared whole, cut after a part of it, the connection closed.
+        local big = string.rep(file, 16)
+        h["content-length"] = #big
+        send(200, h, big:sub(1, 200000))
       elseif fault == "stall" then
         h["content-length"] = #file
         send(200, h, file:sub(1, 1000))
@@ -424,6 +442,18 @@ local function short_fetch()
     return { status = code, statusText = "OK", headers = h, json = function() return nil end,
       stream = function() local c = once once = nil return c end }, nil
   end
+end
+
+
+local function text_of(err, ...)
+  local parts = { tostring(type(err) == "table" and err.msg or err) }
+  if type(err) == "table" and type(err.to_json) == "function" then
+    parts[#parts + 1] = err:to_json()
+  end
+  for _, extra in ipairs({ ... }) do
+    parts[#parts + 1] = json.encode(extra, { exception = function() return "null" end })
+  end
+  return table.concat(parts, "\n")
 end
 
 
@@ -881,7 +911,7 @@ local function write_cases(slot)
       assert.is_nil(seen[1].reopen)
     end)
 
-    add("a source that breaks mid-send fails with its own error", function(base)
+    add("a source that fails mid-send under its transfer limits reports its own error", function(base)
       local c = client(base, { idle = 5000, connect = 5000 })
       local _, h = handle(c, slot)
       local sent = 0
@@ -891,7 +921,8 @@ local function write_cases(slot)
         return string.rep("x", 65536)
       end)
       local err = refused(function() return h:put(src) end)
-      assert.is_truthy(msg_of(err):find("the source broke mid-send", 1, true), msg_of(err))
+      assert.are.equal("binary_source_refused", code_of(err), msg_of(err))
+      assert.is_nil(text_of(err):find("the source broke mid-send", 1, true), msg_of(err))
       -- The listener records the broken request once it sees the connection
       -- end, which must not land in the next case.
       for _ = 1, 100 do
@@ -1156,6 +1187,900 @@ local function store_cases()
 end
 
 
+-- What a server, a supplied transport or the local file system may do to a
+-- transfer, each answered by a rule: mostly on a scripted system.fetch, so no
+-- case depends on a clock.
+
+-- A SHA-256 digest field, without the digest plugin a trimmed SDK lacks.
+local function sha256_field(body)
+  local s = require("utility.sha")
+  return "sha-256=:" .. s.base64(s.sha256(body)) .. ":"
+end
+
+
+local function partials(dir)
+  local out = {}
+  for _, name in ipairs(listing(dir)) do
+    if name:match("%.part$") then out[#out + 1] = name end
+  end
+  return out
+end
+
+
+local function uri_escape(s)
+  return (s:gsub("[^%w%-_%.!~%*'%(%)]", function(c) return string.format("%%%02X", c:byte()) end))
+end
+
+
+-- A system.fetch answering each request from a script, counting them; the
+-- request body is read whole only where `drain` says so.
+local function scripted(reply, drain)
+  local calls = {}
+  local fetch = function(url, def)
+    local size = 0
+    if drain and type(def.body) == "function" then
+      while true do
+        local c, berr = def.body()
+        if c == nil then
+          if berr ~= nil then return nil, berr end
+          break
+        end
+        size = size + #c
+      end
+    elseif type(def.body) == "string" then
+      size = #def.body
+    end
+    local shown = {}
+    for k, v in pairs(def) do
+      if k ~= "transfer" then shown[k] = v end
+    end
+    calls[#calls + 1] = { url = url, def = shown, size = size }
+    return reply(url, def, #calls), nil
+  end
+  return calls, fetch
+end
+
+
+-- An answer of the transport contract: its body a string, or a reader; its
+-- cancel recorded in `seen`.
+local function reply(status, headers, body, seen)
+  seen = seen or {}
+  local whole = body
+  local stream = type(body) == "function" and body or function()
+    local c = whole
+    whole = nil
+    return c
+  end
+  local h = {}
+  for k, v in pairs(headers or {}) do h[k] = tostring(v) end
+  return { status = status, statusText = "X", headers = h, json = function() return nil end,
+    stream = stream, cancel = function() seen.cancelled = (seen.cancelled or 0) + 1 end }
+end
+
+
+-- A body of `chunks` chunks of `size` bytes that counts what was pulled.
+local function counted(chunks, size)
+  local seen = { pulls = 0 }
+  local reader = function()
+    seen.pulls = seen.pulls + 1
+    if chunks < seen.pulls then return nil end
+    return string.rep(string.char(seen.pulls & 255), size)
+  end
+  return seen, reader
+end
+
+
+local function via(fetch, opts, sdkopts)
+  local o = {}
+  for k, v in pairs(sdkopts or {}) do o[k] = v end
+  o.system = { fetch = fetch }
+  return client("http://api.test", opts, o)
+end
+
+
+local function json_reply(body)
+  return reply(200, { ["content-type"] = "application/json" }, body or "{}")
+end
+
+
+local function mkfifo(path)
+  return os.execute("mkfifo '" .. path .. "' 2>/dev/null") == true
+end
+
+
+local function hardening_cases(listener)
+  local out = {}
+  local function add(name, run) out[#out + 1] = { name = name, run = run } end
+  local read = FOUND.read[1]
+  local write
+  for _, w in ipairs(FOUND.write) do
+    for _, r in ipairs(FOUND.read) do
+      if write == nil and r.entity == w.entity and r.slot == w.slot then write = w end
+    end
+  end
+  write = write or FOUND.write[1]
+  local multi = FOUND.multipart[1]
+  local media = read ~= nil and read.point.response.media or "application/octet-stream"
+  local FILE = "FILE-" .. string.rep("x", 995)
+  local function typed(extra)
+    local h = { ["content-type"] = media }
+    for k, v in pairs(extra or {}) do h[k] = v end
+    return h
+  end
+  local function hbytes(fetch, opts, bopts, ctrl)
+    local _, h = handle(via(fetch, opts), read)
+    return h:bytes(bopts, ctrl)
+  end
+
+  if read ~= nil then
+    add("H1: a 204, a 300 and a redirect past the hop limit are their status errors", function()
+      for _, pair in ipairs({ { 204 }, { 300, "CHOICES" } }) do
+        local _, fetch = scripted(function() return reply(pair[1], typed(), pair[2]) end)
+        local err = refused(function() return hbytes(fetch) end)
+        assert.are.equal("request_status", code_of(err))
+        assert.are.equal(pair[1], err.status)
+      end
+      local calls, fetch = scripted(function(url) return reply(302, typed({ location = url }), "NOT-THE-FILE") end)
+      local err = refused(function() return hbytes(fetch) end)
+      assert.are.equal("request_status", code_of(err))
+      assert.are.equal(302, err.status)
+      assert.are.equal(6, #calls)
+    end)
+
+    add("H2: a Content-Range other than the range asked, or unparsable, is refused", function()
+      for _, row in ipairs({
+        { { last = 10 }, "bytes 0-9/*" }, { { start = 0, length = 10 }, "bytes 0-9/5" },
+        { { start = 5, length = 3 }, "bytes 7-5/*" },
+        { { start = 0, length = 10 }, "bytes 0-9/99999999999999999999" },
+        { { start = 0, length = 10 }, "bytes +0-9/10" }, { { start = 0, length = 10 }, "bytes 0x0-9/10" },
+        { { last = 4 }, "bytes 6-9/abc" }, { { last = 4 }, "bytes 6-9/0x0a" },
+      }) do
+        local _, fetch = scripted(function() return reply(206, typed({ ["content-range"] = row[2],
+          ["content-length"] = 10 }), FILE:sub(1, 10)) end)
+        assert.are.equal("binary_truncated", code_of(refused(function()
+          return hbytes(fetch, nil, { range = row[1] }) end)), row[2])
+      end
+      local _, fetch = scripted(function() return reply(206, typed({ ["content-range"] = "bytes 0-9/1000",
+        ["content-length"] = 10 }), FILE:sub(1, 10)) end)
+      assert.are.equal(FILE:sub(1, 10), assert(hbytes(fetch, nil, { range = { start = 0, length = 10 } })))
+    end)
+
+    add("H3: a Content-Length not all digits is undeclared; one that does not fit is too large", function()
+      local _, hex = scripted(function() return reply(200, typed({ ["content-length"] = "0x10" }), FILE) end)
+      assert.are.equal(#FILE, #assert(hbytes(hex)))
+      local _, big = scripted(function() return reply(200, typed({ ["content-length"] = "99999999999999999999" }),
+        FILE) end)
+      assert.are.equal("binary_too_large", code_of(refused(function() return hbytes(big) end)))
+    end)
+
+    add("H4: a body that ends before its declared length is binary_truncated, its cause unseen", function()
+      local n = 0
+      local _, fetch = scripted(function() return reply(200, typed({ ["content-length"] = 10 }), function()
+        n = n + 1
+        if n > 1 then return nil, "terminated at /local/x" end
+        return string.rep("\0", 5)
+      end) end)
+      local err = refused(function() return hbytes(fetch) end)
+      assert.are.equal("binary_truncated", code_of(err))
+      assert.is_nil(text_of(err):find("/local/x", 1, true))
+      local m = 0
+      local _, raising = scripted(function() return reply(200, typed({ ["content-length"] = 10 }), function()
+        m = m + 1
+        if m > 1 then error("terminated at /local/y", 0) end
+        return string.rep("\0", 5)
+      end) end)
+      local rerr = refused(function() return hbytes(raising) end)
+      assert.are.equal("binary_truncated", code_of(rerr))
+      assert.is_nil(text_of(rerr):find("/local/y", 1, true))
+    end)
+
+    add("H5: a numeric option out of range takes its default; a range past 2^53 is invalid", function()
+      if has("stream") then
+        for _, bad in ipairs({ -1, 0 / 0, math.huge, 1.5 }) do
+          local _, fetch = scripted(function() return reply(200, typed(), FILE) end)
+          local ok, c = pcall(via, fetch, { maxBytes = bad })
+          if not ok then
+            print("H5: maxBytes " .. tostring(bad) .. " is refused by the options validation")
+          else
+            local _, h = handle(c, read)
+            local reader = assert(h:stream())
+            local n = 0
+            while true do
+              local chunk = reader:read()
+              if chunk == nil then break end
+              n = n + #chunk
+            end
+            assert.are.equal(#FILE, n, "maxBytes " .. tostring(bad))
+          end
+        end
+      end
+      local calls, fetch = scripted(function() return reply(200, typed(), FILE) end)
+      assert.are.equal("binary_range_invalid", code_of(refused(function()
+        return hbytes(fetch, nil, { range = { start = 9007199254740991, length = 2 } }) end)))
+      assert.are.equal(0, #calls)
+    end)
+
+    add("H6: a digest that does not parse fails closed; of two, the last counts", function()
+      local _, bad = scripted(function() return reply(200, typed({ ["repr-digest"] = "sha-256=:not base64!:" }),
+        FILE) end)
+      assert.are.equal("binary_digest_mismatch", code_of(refused(function() return hbytes(bad) end)))
+      local _, twice = scripted(function() return reply(200, typed({ ["repr-digest"] = sha256_field("x") ..
+        ", " .. sha256_field(FILE) }), FILE) end)
+      local _, h = handle(via(twice), read)
+      assert.are.equal(FILE, assert(h:bytes()))
+      assert.are.equal(has("digest"), h:info().digest ~= nil and h:info().digest.verified == true)
+    end)
+
+    add("H7: an error answer to a file point is read to 64 KiB, the rest cancelled", function()
+      local seen, body = counted(1024, 1024)
+      local _, fetch = scripted(function() return reply(500, { ["content-type"] = "application/json" }, body,
+        seen) end)
+      local err = refused(function() return hbytes(fetch) end)
+      assert.are.equal(500, err.status)
+      assert.is_true(seen.pulls <= 64 + 3, "pulled " .. seen.pulls)
+      assert.is_truthy(seen.cancelled, "the rest was not cancelled")
+    end)
+
+    add("H13: the explain record never holds the transfer record", function()
+      local canary = "H13-CANARY-" .. string.rep("z", 40)
+      local _, fetch = scripted(function() return reply(200, typed(), canary) end)
+      local explain = {}
+      assert(hbytes(fetch, nil, nil, { explain = explain }))
+      assert.are.equal("table", type(explain.fetchdef))
+      assert.is_nil(explain.fetchdef.transfer)
+      assert.is_nil(explain.fetchdef.reopen)
+      assert.is_nil(text_of("", explain):find("H13-CANARY", 1, true))
+    end)
+
+    add("H16: a refused or abandoned download releases its body", function()
+      local wrong, body = counted(10, 100)
+      local _, fetch = scripted(function() return reply(200, { ["content-type"] = "text/html" }, body, wrong) end)
+      assert.are.equal("binary_type_unexpected", code_of(refused(function() return hbytes(fetch) end)))
+      assert.is_truthy(wrong.cancelled, "the refused body was not cancelled")
+      if has("stream") then
+        local left, lbody = counted(10, 100)
+        local _, t = scripted(function() return reply(200, typed(), lbody, left) end)
+        local _, h = handle(via(t), read)
+        local reader = assert(h:stream())
+        assert.is_truthy(reader:read())
+        reader = nil
+        collectgarbage()
+        collectgarbage()
+        assert.is_truthy(left.cancelled, "an abandoned stream() did not cancel its body")
+      end
+    end)
+
+    add("H17: the feature knows its records weakly", function()
+      local feature = rawget(client("http://api.test"), "_binary")
+      assert.are.equal("k", getmetatable(feature._mine).__mode)
+      assert.are.equal("k", getmetatable(feature._info).__mode)
+    end)
+
+    if has("stream") then
+      add("H42: a stream() that was never read is let go by cancel()", function()
+        for _, times in ipairs({ 1, 2 }) do
+          local seen, body = counted(64, 1024)
+          local _, fetch = scripted(function() return reply(200, typed(), body, seen) end)
+          local _, h = handle(via(fetch), read)
+          local reader = assert(h:stream())
+          for _ = 1, times do reader:cancel() end
+          assert.is_truthy(seen.cancelled, times .. ": the response of an unread stream was kept")
+          assert.are.equal(0, seen.pulls)
+        end
+      end)
+
+      add("H19: a slow reader holds the download back", function()
+        local seen, body = counted(64, 1024)
+        local _, fetch = scripted(function() return reply(200, typed(), body, seen) end)
+        local _, h = handle(via(fetch), read)
+        local reader = assert(h:stream())
+        for _ = 1, 3 do reader:read() end
+        assert.is_true(seen.pulls <= 3 + 3, "pulled " .. seen.pulls .. " for 3 read")
+        reader:cancel()
+      end)
+    end
+
+    add("H20: a supplied fetch is asked not to follow, and its own redirect is refused", function()
+      local calls, hop = scripted(function() return reply(302, typed({ location = "http://elsewhere.test/f" }), "") end)
+      assert.are.equal("binary_redirect_refused", code_of(refused(function() return hbytes(hop) end)))
+      assert.are.equal("manual", calls[1].def.redirect)
+      local _, followed = scripted(function()
+        local r = reply(200, typed(), FILE)
+        r.redirected = true
+        r.url = "http://elsewhere.test/f"
+        return r
+      end)
+      assert.are.equal("binary_redirect_refused", code_of(refused(function() return hbytes(followed) end)))
+      local _, moved = scripted(function()
+        local r = reply(200, typed(), FILE)
+        r.url = "http://elsewhere.test/f"
+        return r
+      end)
+      assert.are.equal("binary_redirect_refused", code_of(refused(function() return hbytes(moved) end)))
+    end)
+
+    add("H22: a progress callback that errors never changes a read", function()
+      local calls, fetch = scripted(function() return reply(200, typed(), FILE) end)
+      assert.are.equal(FILE, assert(hbytes(fetch, nil, nil, { progress = function() error("CALLER-CALLBACK") end })))
+      assert.are.equal(1, #calls)
+      if has("stream") then
+        local _, t = scripted(function() return reply(200, typed(), FILE) end)
+        local _, h = handle(via(t), read)
+        local reader = assert(h:stream(nil, { progress = function() error("CALLER-CALLBACK") end }))
+        local got = {}
+        while true do
+          local c = reader:read()
+          if c == nil then break end
+          got[#got + 1] = c
+        end
+        assert.are.equal(FILE, table.concat(got))
+      end
+    end)
+
+    add("H29: a coded answer is never digest-verified; identity listed twice is identity", function()
+      local coded = "GZIP-BYTES-" .. FILE
+      local digests = { ["content-digest"] = sha256_field(coded), ["repr-digest"] = sha256_field(coded) }
+      local function headers(extra)
+        local h = typed(digests)
+        for k, v in pairs(extra) do h[k] = v end
+        return h
+      end
+      local _, fetch = scripted(function() return reply(200, headers({ ["content-encoding"] = "gzip" }), FILE) end)
+      local _, h = handle(via(fetch, { identity = false }), read)
+      assert.are.equal(FILE, assert(h:bytes()))
+      assert.are.same({ algorithm = "sha-256", verified = false, reason = "coded" }, h:info().digest)
+      local _, required = scripted(function() return reply(200, headers({ ["content-encoding"] = "gzip" }), FILE) end)
+      assert.are.equal("binary_digest_required", code_of(refused(function()
+        return hbytes(required, { identity = false, requireDigest = true }) end)))
+      for _, listed in ipairs({ "identity, identity", " IDENTITY ,identity" }) do
+        local _, t = scripted(function() return reply(200, typed({ ["content-encoding"] = listed,
+          ["repr-digest"] = sha256_field(FILE) }), FILE) end)
+        local _, one = handle(via(t), read)
+        assert.are.equal(FILE, assert(one:bytes()), listed)
+        assert.are.equal(has("digest"), one:info().digest ~= nil and one:info().digest.verified == true, listed)
+      end
+    end)
+
+    add("A11: a slot name is never a key of a plain table, nor is a digest name", function()
+      local _, fetch = scripted(function() return reply(200, typed({ ["repr-digest"] = "__index=:AAAA:, " ..
+        "__proto__=x, " .. sha256_field(FILE) }), FILE) end)
+      local ent, h = handle(via(fetch), read)
+      assert(h:bytes())
+      assert.are.equal(has("digest"), h:info().digest ~= nil and h:info().digest.verified == true)
+      for _, name in ipairs({ "__index", "__gc", "toString", "__proto__" }) do
+        assert.are.equal("binary_slot_unknown", code_of(refused(function() return ent:binary(name):info() end)), name)
+      end
+    end)
+
+    add("A11: an unread body is released, whatever refused it", function()
+      for _, status in ipairs({ 304, 200 }) do
+        local seen, body = counted(10, 10)
+        local _, fetch = scripted(function() return reply(status, { ["content-type"] =
+          status == 304 and media or "text/html" }, body, seen) end)
+        refused(function() return hbytes(fetch) end)
+        assert.is_truthy(seen.cancelled, "the body of a " .. status .. " was not released")
+      end
+    end)
+
+    if has("stream") and has("digest") then
+      add("A6: a stream() that fails while it is read is the SDK's error, with its prefix", function()
+        local _, fetch = scripted(function() return reply(200, typed({ ["repr-digest"] = sha256_field("other") }),
+          FILE) end)
+        local _, h = handle(via(fetch), read)
+        local reader = assert(h:stream())
+        local err = refused(function() while reader:read() ~= nil do end end)
+        assert.are.equal("binary_digest_mismatch", code_of(err))
+        assert.is_truthy(msg_of(err):match("^%w+SDK: %w+: The file does not match"), msg_of(err))
+      end)
+    end
+  end
+
+  if read ~= nil and has("fs") then
+    add("H1: a 304 to a conditional save leaves the file and creates nothing", function()
+      local dir = tmpdir()
+      local file = dir .. "/keep.wav"
+      spew(file, "PRECIOUS-LOCAL-COPY")
+      local _, fetch = scripted(function() return reply(304, typed({ etag = '"v1"' })) end)
+      local _, h = handle(via(fetch), read)
+      local err = refused(function() return h:save(file, { overwrite = true, ifNoneMatch = '"v1"' }) end)
+      assert.are.equal("request_status", code_of(err))
+      assert.are.equal(304, err.status)
+      assert.are.equal("PRECIOUS-LOCAL-COPY", slurp(file))
+      assert.are.same({}, partials(dir))
+    end)
+
+    add("H8 H9: a missing directory and a long name are refused before any request, naming no path", function()
+      local dir = tmpdir()
+      for _, pair in ipairs({ { dir .. "/no-such-sub/x.wav", "no-such-sub" },
+        { dir .. "/" .. string.rep("n", 300) .. ".wav", "nnnnnnnnnn" } }) do
+        local calls, fetch = scripted(function() return reply(200, typed(), FILE) end)
+        local explain = {}
+        local _, h = handle(via(fetch), read)
+        local err = refused(function() return h:save(pair[1], nil, { explain = explain }) end)
+        assert.are.equal("binary_path_refused", code_of(err), msg_of(err))
+        assert.are.equal(0, #calls)
+        local text = text_of(err, explain)
+        assert.is_nil(text:find(dir, 1, true), text)
+        assert.is_nil(text:find(pair[2], 1, true), text)
+      end
+    end)
+
+    add("H9: a special file is never a destination, nor a source, and never blocks", function()
+      local dir = tmpdir()
+      local fifo = dir .. "/pipe"
+      if mkfifo(fifo) then
+        local calls, fetch = scripted(function() return reply(200, typed(), FILE) end)
+        local _, h = handle(via(fetch), read)
+        assert.are.equal("binary_path_refused", code_of(refused(function()
+          return h:save(fifo, { overwrite = true }) end)))
+        assert.are.equal(0, #calls)
+        assert.are.equal("binary_source_refused", code_of(refused(function()
+          return via(fetch).binary.path(fifo) end)))
+      else
+        print("H9: this platform makes no FIFO")
+      end
+      for _, dev in ipairs({ "/dev/zero", "/proc/self/status" }) do
+        if io.open(dev, "rb") ~= nil then
+          assert.are.equal("binary_source_refused", code_of(refused(function()
+            return client("http://api.test").binary.path(dev) end)), dev)
+        end
+      end
+    end)
+
+    add("H10: a server name of 250 bytes saves whole; of 300, cut at a character", function()
+      for _, name in ipairs({ string.rep("a", 246) .. ".wav", string.rep("\u{e9}", 150) .. ".wav" }) do
+        local dir = tmpdir()
+        local _, fetch = scripted(function() return reply(200, typed({ ["content-disposition"] =
+          "attachment; filename*=UTF-8''" .. uri_escape(name) }), FILE) end)
+        local _, h = handle(via(fetch), read)
+        assert(h:saveInto(dir))
+        local saved = listing(dir)[1]
+        assert.is_true(#saved <= 255, tostring(#saved))
+        assert.is_truthy(utf8.len(saved), "whole characters")
+        local stem = saved:gsub("%.wav$", "")
+        assert.is_true(name:sub(1, #stem) == stem or saved == name, saved)
+        assert.are.same({}, partials(dir))
+      end
+    end)
+
+    add("H11 A11: controls, format characters and dotfiles never reach a saved name", function()
+      local function ext(s) return "attachment; filename*=UTF-8''" .. uri_escape(s) end
+      for _, row in ipairs({
+        { 'attachment; filename=".bashrc"', "bashrc" },
+        { ext("invoice\u{202e}txt.exe"), "invoicetxt.exe" },
+        { ext("a\u{85}b\u{2028}c.wav"), "abc.wav" },
+        { "attachment; filename=\"plain.wav\"; filename*=UTF-8''bad%ZZ.wav", "plain.wav" },
+        { "attachment; filename*=UTF-8''%E3%80%80", false },
+        { ext("invoice\u{61c}txt.exe"), "invoicetxt.exe" },
+        { ext("pay\u{200b}pal.exe"), "paypal.exe" },
+        { ext("\u{feff}report.pdf"), "report.pdf" },
+        { ext("\u{200b}"), false },
+        { "attachment; filename=\"safe.txt; filename*=UTF-8''evil.exe\"", "safe.txt; filename=UTF-8''evil.exe" },
+        { 'attachment; xfilename="chosen.exe"', false },
+        { "attachment; filename=\"a.wav\"; xfilename*=UTF-8''b.wav", "a.wav" },
+      }) do
+        local dir = tmpdir()
+        local _, fetch = scripted(function() return reply(200, typed({ ["content-disposition"] = row[1] }), FILE) end)
+        local _, h = handle(via(fetch), read)
+        if row[2] == false then
+          assert.are.equal("binary_path_refused", code_of(refused(function() return h:saveInto(dir) end)), row[1])
+        else
+          assert(h:saveInto(dir))
+          assert.are.same({ row[2] }, listing(dir), row[1])
+        end
+      end
+    end)
+
+    add("H12: a progress callback that errors is ignored; a body that breaks, or a call left in an " ..
+      "abandoned coroutine, leaves no partial", function()
+      local dir = tmpdir()
+      local _, fetch = scripted(function() return reply(200, typed(), FILE) end)
+      local _, h = handle(via(fetch), read)
+      assert(h:save(dir .. "/p.wav", nil, { progress = function() error("caller") end }))
+      assert.are.same({ "p.wav" }, listing(dir))
+      local broken = tmpdir()
+      local n = 0
+      local _, t = scripted(function() return reply(200, typed({ ["content-length"] = #FILE }), function()
+        n = n + 1
+        if n > 1 then return nil, "cut" end
+        return FILE:sub(1, 100)
+      end) end)
+      local _, bh = handle(via(t), read)
+      refused(function() return bh:save(broken .. "/p.wav") end)
+      assert.are.same({}, listing(broken))
+      local left = tmpdir()
+      local _, u = scripted(function() return reply(200, typed(), FILE) end)
+      local co = coroutine.create(function()
+        local _, ch = handle(via(u), read)
+        return ch:save(left .. "/p.wav", nil, { progress = function() coroutine.yield("left") end })
+      end)
+      assert.are.equal("left", select(2, coroutine.resume(co)))
+      co = nil
+      collectgarbage()
+      collectgarbage()
+      assert.are.same({}, listing(left))
+    end)
+
+    add("H22: a progress callback that errors never changes a save, nor makes it ask again", function()
+      local dir = tmpdir()
+      local calls, fetch = scripted(function() return reply(200, typed({ etag = '"k1"' }), FILE) end)
+      local _, h = handle(via(fetch), read)
+      local seen = {}
+      assert(h:save(dir .. "/g.bin", nil, { progress = function()
+        seen[#seen + 1] = (h:info() or {}).status or false
+        error("CALLER-CALLBACK")
+      end }))
+      assert.are.equal(FILE, slurp(dir .. "/g.bin"))
+      assert.are.equal(1, #calls)
+      assert.are.equal(200, seen[#seen], "the final report came before the record")
+      assert.are.same({ "g.bin" }, listing(dir))
+    end)
+
+    add("H27: a name the server gives never replaces a file, whatever overwrite says", function()
+      local dir = tmpdir()
+      spew(dir .. "/keep-me.cfg", "LOCAL")
+      local _, fetch = scripted(function() return reply(200, typed({ ["content-disposition"] =
+        'attachment; filename="keep-me.cfg"' }), FILE) end)
+      local _, h = handle(via(fetch), read)
+      local err = refused(function() return h:saveInto(dir, { overwrite = true, name = "mine.bin" }) end)
+      assert.are.equal("binary_exists", code_of(err))
+      assert.is_truthy(msg_of(err):find("keep-me.cfg", 1, true) and msg_of(err):find("server", 1, true))
+      assert.is_nil(msg_of(err):find(dir, 1, true))
+      assert.are.equal("LOCAL", slurp(dir .. "/keep-me.cfg"))
+      assert.are.same({ "keep-me.cfg" }, listing(dir))
+      spew(dir .. "/mine.bin", "OLD")
+      local _, t = scripted(function() return reply(200, typed(), FILE) end)
+      local _, th = handle(via(t), read)
+      assert(th:saveInto(dir, { overwrite = true, name = "mine.bin" }))
+      assert.are.equal(FILE, slurp(dir .. "/mine.bin"))
+    end)
+
+    add("H14: a cancel set while a read is stalled interrupts the save, and leaves nothing", function()
+      local socket = require("socket")
+      local dir = tmpdir()
+      set_fault("stall")
+      local began = socket.gettime()
+      local _, h = handle(client(listener), read)
+      local err = refused(function() return h:save(dir .. "/s.wav", nil,
+        { signal = function() return began + 0.5 < socket.gettime() end }) end)
+      assert.are.equal("request_aborted", code_of(err))
+      assert.is_true(socket.gettime() - began < 5, "the stalled read was not interrupted")
+      assert.are.same({}, listing(dir))
+      set_fault()
+    end)
+  end
+
+  if write ~= nil then
+    local function drained() return scripted(function() return json_reply() end, true) end
+
+    if has("fs") then
+      add("H8: a path source removed after it was made fails naming no path", function()
+        local dir = tmpdir()
+        local src = dir .. "/secret-source-name.wav"
+        spew(src, FILE)
+        local _, fetch = drained()
+        local c = via(fetch)
+        local source = c.binary.path(src)
+        os.remove(src)
+        local _, h = handle(c, write)
+        local err = refused(function() return h:put(source) end)
+        assert.are.equal("binary_source_refused", code_of(err), msg_of(err))
+        local text = text_of(err)
+        assert.is_nil(text:find(dir, 1, true), text)
+        assert.is_nil(text:find("secret-source-name", 1, true), text)
+      end)
+
+      add("H37: a path source replaced by a FIFO is refused, without blocking", function()
+        local dir = tmpdir()
+        local src = dir .. "/src.bin"
+        local _, fetch = drained()
+        local c = via(fetch)
+        spew(src, FILE)
+        local fifo = c.binary.path(src)
+        os.remove(src)
+        if mkfifo(src) then
+          local _, h = handle(c, write)
+          assert.are.equal("binary_source_refused", code_of(refused(function() return h:put(fifo) end)))
+        else
+          print("H37: this platform makes no FIFO")
+        end
+      end)
+    end
+
+    if has("stream") then
+      add("a stream source declaring more bytes than it yields, or fewer, is refused", function()
+        for _, size in ipairs({ 10, 3 }) do
+          local _, fetch = drained()
+          local c = via(fetch)
+          local once = string.rep("\0", 5)
+          local source = c.binary.stream(function() local x = once once = nil return x end, { size = size })
+          local _, h = handle(c, write)
+          assert.are.equal("binary_source_refused", code_of(refused(function() return h:put(source) end)),
+            "size " .. size)
+        end
+      end)
+
+      add("H8: a stream source that fails while it is sent is refused, without its message", function()
+        local _, fetch = drained()
+        local c = via(fetch)
+        local n = 0
+        local source = c.binary.stream(function()
+          n = n + 1
+          if n > 1 then error("SOURCE-SECRET /local/y", 0) end
+          return "abc"
+        end)
+        local _, h = handle(c, write)
+        local err = refused(function() return h:put(source) end)
+        assert.are.equal("binary_source_refused", code_of(err), msg_of(err))
+        assert.is_nil(text_of(err):find("SOURCE-SECRET", 1, true))
+      end)
+
+      add("H15: an upload answered early releases its stream source", function()
+        local _, fetch = scripted(function() return reply(413, { ["content-type"] = "application/json" }, "{}") end)
+        local c = via(fetch)
+        local fh = io.tmpfile()
+        fh:write(string.rep("\0", 100000))
+        fh:seek("set", 0)
+        local source = c.binary.stream(fh)
+        local _, h = handle(c, write)
+        assert.are.equal(413, refused(function() return h:put(source) end).status)
+        assert.are.equal("closed file", io.type(fh))
+      end)
+
+      add("H19: a slow transport holds the upload back", function()
+        local produced, seen = 0, -1
+        local _, fetch = scripted(function(_, def)
+          def.body()
+          def.body()
+          seen = produced
+          return reply(413, { ["content-type"] = "application/json" }, "{}")
+        end)
+        local c = via(fetch)
+        local source = c.binary.stream(function() produced = produced + 1 return string.rep("\0", 1024) end)
+        local _, h = handle(c, write)
+        refused(function() return h:put(source) end)
+        assert.is_true(0 <= seen and seen <= 2 + 3, "produced " .. seen)
+      end)
+    end
+
+    add("H22 B10: a progress callback that errors never changes a put; info() has the bytes sent", function()
+      local _, fetch = drained()
+      local c = via(fetch)
+      local _, h = handle(c, write)
+      local calls = 0
+      local function progress() calls = calls + 1 error("CALLER-CALLBACK") end
+      assert(h:put(string.rep("\0", 300), nil, { progress = progress }))
+      assert.are.equal(300, h:info().size)
+      assert.is_true(0 < calls)
+      if has("stream") then
+        local once = string.rep("\0", 400)
+        assert(h:put(c.binary.stream(function() local x = once once = nil return x end, { size = 400 }), nil,
+          { progress = progress }))
+        assert.are.equal(400, h:info().size)
+      end
+    end)
+  end
+
+  if multi ~= nil then
+    add("H21: a multipart create answered 302 is refused; a 303 is followed", function()
+      local field
+      for _, f in ipairs(multi.point.body.fields) do if f.binary == true and field == nil then field = f end end
+      local action = action_of(multi.point)
+      local function data(c)
+        local d = params(multi.point)
+        if action ~= nil then d["$action"] = action end
+        d[field.name] = c.binary.bytes(FILE)
+        return d
+      end
+      for _, status in ipairs({ 302, 301 }) do
+        local _, fetch = scripted(function(_, def) return def.method == "POST"
+          and reply(status, { location = "/elsewhere" }, "") or json_reply('{"id":"p1"}') end, true)
+        local c = via(fetch)
+        local ent = c[multi.accessor](c)
+        assert.are.equal("binary_redirect_refused", code_of(refused(function()
+          return ent[multi.op](ent, data(c)) end)), tostring(status))
+      end
+      local calls, fetch = scripted(function(_, def) return def.method == "POST"
+        and reply(303, { location = "/done" }, "") or json_reply('{"id":"p1"}') end, true)
+      local c = via(fetch)
+      local ent = c[multi.accessor](c)
+      assert(ent[multi.op](ent, data(c)))
+      assert.are.same({ "POST", "GET" }, { calls[1].def.method, calls[2] and calls[2].def.method })
+    end)
+  end
+
+  local function featured(name)
+    local ok, f = pcall(function() return require("features")[name] end)
+    return ok and f ~= nil
+  end
+  if read ~= nil and has("stream") and featured("metrics") and featured("audit") then
+    add("A6: a stream() is recorded as handed over, with no byte count", function()
+      local _, fetch = scripted(function() return reply(200, typed({ ["content-length"] = #FILE }), FILE) end)
+      local c = sdk.new({ base = "http://api.test", system = { fetch = fetch },
+        feature = { binary = { active = true }, metrics = { active = true }, audit = { active = true } } })
+      local _, h = handle(c, read)
+      local reader = assert(h:stream())
+      local size = 0
+      while true do
+        local chunk = reader:read()
+        if chunk == nil then break end
+        size = size + #chunk
+      end
+      assert.are.equal(#FILE, size)
+      local records = rawget(c, "_audit").records
+      assert.is_nil(rawget(c, "_metrics").total.bytes)
+      assert.is_true(records[#records].streamed == true)
+      assert.is_nil(records[#records].bytes)
+      assert.are.equal(FILE, assert(h:bytes()))
+      assert.are.same({ read = #FILE, written = 0 }, rawget(c, "_metrics").total.bytes)
+      assert.are.equal(#FILE, records[#records].bytes)
+      assert.is_nil(records[#records].streamed)
+    end)
+  end
+  return out
+end
+
+
+local function transport_cases(listener)
+  local out = {}
+  local function add(name, run) out[#out + 1] = { name = name, run = run } end
+  local read = FOUND.read[1]
+  local write = FOUND.write[1]
+  local multi = FOUND.multipart[1]
+  local media = read ~= nil and read.point.response.media or "application/octet-stream"
+  local FILE = "FILE-" .. string.rep("y", 995)
+  local function typed(extra)
+    local h = { ["content-type"] = media }
+    for k, v in pairs(extra or {}) do h[k] = v end
+    return h
+  end
+
+  if read ~= nil then
+    if has("stream") then
+      add("H23: a body closed early under a slow reader fails the call, not the process", function()
+        local socket = require("socket")
+        set_fault("early")
+        local took = 0
+        local _, h = handle(client(listener), read)
+        local err = refused(function() return h:pipe(function(chunk)
+          took = took + #chunk
+          socket.sleep(0.015)
+        end) end)
+        assert.are.equal("binary_truncated", code_of(err), msg_of(err))
+        assert.is_true(0 < took and took <= 200000, "took " .. took)
+      end)
+    end
+
+    if has("fs") then
+      add("H23: a body closed early fails a save and leaves nothing behind", function()
+        set_fault("early")
+        local dir = tmpdir()
+        local _, h = handle(client(listener, { attempts = 1 }), read)
+        assert.are.equal("binary_truncated", code_of(refused(function() return h:save(dir .. "/early.bin") end)))
+        assert.are.same({}, listing(dir))
+      end)
+    end
+
+    add("H28: a suffix range is answered whole, or refused", function()
+      local _, short = scripted(function() return reply(206, typed({ ["content-range"] = "bytes 998-999/1000",
+        ["content-length"] = 2 }), FILE:sub(1, 2)) end)
+      local _, sh = handle(via(short), read)
+      assert.are.equal("binary_truncated", code_of(refused(function() return sh:bytes({ range = { last = 100 } }) end)))
+      local _, whole = scripted(function() return reply(206, typed({ ["content-range"] = "bytes 0-69/70",
+        ["content-length"] = 70 }), FILE:sub(1, 70)) end)
+      local _, wh = handle(via(whole), read)
+      assert.are.equal(FILE:sub(1, 70), assert(wh:bytes({ range = { last = 100 } })))
+    end)
+
+    if has("stream") then
+      add("H30: the idle limit times the network, not a reader that waits", function()
+        local socket = require("socket")
+        local opts = { idle = 200 }
+        local _, h = handle(client(listener, opts), read)
+        local reader = assert(h:stream())
+        local got = 0
+        while true do
+          local chunk = reader:read()
+          if chunk == nil then break end
+          got = got + #chunk
+          socket.sleep(0.3)
+        end
+        assert.are.equal(SIZE, got)
+        local piped = 0
+        local _, ph = handle(client(listener, opts), read)
+        assert(ph:pipe(function(chunk) piped = piped + #chunk socket.sleep(0.3) end))
+        assert.are.equal(SIZE, piped)
+        local _, uh = handle(client(listener, opts), read)
+        local unread = assert(uh:stream())
+        socket.sleep(0.5)
+        local late = 0
+        while true do
+          local chunk = unread:read()
+          if chunk == nil then break end
+          late = late + #chunk
+        end
+        assert.are.equal(SIZE, late)
+      end)
+    end
+
+    add("A11: a redirect's body is released, followed or refused", function()
+      local released = {}
+      local function hopping(name, location)
+        local r = reply(302, { location = location }, "x")
+        r.cancel = function() released[name] = true end
+        return r
+      end
+      local _, hop = scripted(function(url) return url:match("/g$") and reply(200, typed(), FILE)
+        or hopping("hop", "/g") end)
+      local _, hh = handle(via(hop), read)
+      assert.are.equal(FILE, assert(hh:bytes()))
+      local _, away = scripted(function() return hopping("away", "http://elsewhere.test/f") end)
+      local _, ah = handle(via(away), read)
+      assert.are.equal("binary_redirect_refused", code_of(refused(function() return ah:bytes() end)))
+      assert.is_true(released.hop == true and released.away == true)
+    end)
+  end
+
+  -- A request that carries a file follows a 307 or 308 by the upload rule, or
+  -- fails; the redirect is never its answer.
+  local function redirected(send, mtype)
+    for _, status in ipairs({ 307, 308 }) do
+      local near, fetch = scripted(function(url) return url:match("/moved$") and reply(200,
+        { ["content-type"] = "application/json" }, '{"id":"p1"}') or reply(status, { location = "/moved" }, "") end,
+        true)
+      local c = via(fetch)
+      assert(send(c, function(s)
+        if not has("fs") then return s.binary.bytes(FILE, { type = mtype }) end
+        local dir = tmpdir()
+        spew(dir .. "/up.bin", FILE)
+        return s.binary.path(dir .. "/up.bin", { type = mtype })
+      end))
+      assert.are.equal(2, #near, status .. ": two requests")
+      assert.are.equal("http://api.test/moved", near[2].url)
+      assert.are.equal(near[1].size, near[2].size)
+      assert.is_true(#FILE <= near[2].size)
+      for _, location in ipairs({ "https://elsewhere.test/moved", false }) do
+        local far, ffetch = scripted(function() return reply(status, location and { location = location } or {}, "") end,
+          true)
+        local err = refused(function() return send(via(ffetch), function(s)
+          return s.binary.bytes(FILE, { type = mtype }) end) end)
+        assert.are.equal("binary_redirect_refused", code_of(err), status .. " " .. tostring(location))
+        assert.are.equal(1, #far)
+      end
+    end
+  end
+
+  if multi ~= nil then
+    add("H34: a multipart create answered 307 or 308 follows by the upload rule, or fails", function()
+      local field
+      for _, f in ipairs(multi.point.body.fields) do if f.binary == true and field == nil then field = f end end
+      local action = action_of(multi.point)
+      redirected(function(c, source)
+        local d = params(multi.point)
+        if action ~= nil then d["$action"] = action end
+        d[field.name] = source(c)
+        local ent = c[multi.accessor](c)
+        return ent[multi.op](ent, d)
+      end, field.media or "application/octet-stream")
+    end)
+  end
+
+  if write ~= nil then
+    add("H34: a plain operation sending a file as $body follows a 307 or 308 by the upload rule, or fails", function()
+      local action = action_of(write.point)
+      redirected(function(c, source)
+        local d = params(write.point)
+        if action ~= nil then d["$action"] = action end
+        d["$body"] = source(c)
+        local ent = c[write.accessor](c)
+        return ent[write.op](ent, d)
+      end, write.point.body.media or "application/octet-stream")
+    end)
+  end
+  return out
+end
+
+
 describe("binary: store", function()
   if NO_SLOT then
     pending("this SDK declares no binary slot")
@@ -1184,6 +2109,7 @@ end)
 describe("binary", function()
   if NO_SLOT then
     pending("this SDK declares no binary slot")
+    cleanup()
     return
   end
   local CASES = {}
@@ -1208,10 +2134,19 @@ describe("binary", function()
   local base = "http://127.0.0.1:" .. tostring(port)
   local ran, failed = 0, 0
 
+  local blocks = {
+    { name = "hardening", cases = hardening_cases(base), ran = 0, failed = 0 },
+    { name = "transport", cases = transport_cases(base), ran = 0, failed = 0 },
+  }
+
   teardown(function()
     spew(CTL .. "/stop", "")
     proc:close()
     print("binary: ran " .. ran .. " case(s), " .. failed .. " failed")
+    for _, block in ipairs(blocks) do
+      print("binary: " .. block.name .. " ran " .. block.ran .. " case(s), " .. block.failed .. " failed")
+    end
+    cleanup()
   end)
 
   it("this SDK has a binary slot to drive", function()
@@ -1229,5 +2164,22 @@ describe("binary", function()
         error(err, 0)
       end
     end)
+  end
+
+  for _, block in ipairs(blocks) do
+    it("this SDK has a slot for the " .. block.name .. " block", function()
+      assert.is_true(0 < #block.cases, "no binary slot was found")
+    end)
+    for _, kase in ipairs(block.cases) do
+      it(block.name .. ": " .. kase.name, function()
+        block.ran = block.ran + 1
+        set_fault()
+        local ok, err = pcall(kase.run)
+        if not ok then
+          block.failed = block.failed + 1
+          error(err, 0)
+        end
+      end)
+    end
   end
 end)

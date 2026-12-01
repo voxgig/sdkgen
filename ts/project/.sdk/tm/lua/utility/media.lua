@@ -52,6 +52,33 @@ function M.header_value(headers, name)
   return ""
 end
 
+M.MAX_SAFE = 9007199254740991
+
+-- Digits within 2^53 - 1, compared as text so a long one is never read as a
+-- float or wrapped first.
+function M.safe_digits(text)
+  if type(text) ~= "string" or string.match(text, "^%d+$") == nil then
+    return false
+  end
+  local bare = string.match(text, "^0*(%d.*)$")
+  return #bare < 16 or (#bare == 16 and bare <= "9007199254740991")
+end
+
+
+-- A numeric header: its integer when all digits; nil when not (undeclared);
+-- with the second answer true when the digits do not fit.
+function M.header_integer(headers, name)
+  local text = string.match(M.header_value(headers, name), "^%s*(.-)%s*$")
+  if string.match(text, "^%d+$") == nil then
+    return nil, false
+  end
+  if not M.safe_digits(text) then
+    return nil, true
+  end
+  return math.tointeger(tonumber(text)), false
+end
+
+
 -- Every response type a point declares, in model order.
 function M.declared_media(point)
   local res = vs.getprop(point, "response")

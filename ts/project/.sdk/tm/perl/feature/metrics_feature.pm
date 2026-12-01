@@ -107,7 +107,7 @@ sub _record {
 
   # Bytes a file transfer moved, beside the counts; never the bytes.
   my $moved = ProjectNameUtilities::transfer_moved($ctx);
-  if ($moved) {
+  if ($moved && defined $moved->{bytes}) {
     my $way = 'read' eq $moved->{direction} ? 'read' : 'written';
     for my $bucket ($m->{total}, $op) {
       $bucket->{bytes} //= { 'read' => 0, 'written' => 0 };

@@ -14,6 +14,14 @@ function BinaryStreamSource:size() return self._size end
 function BinaryStreamSource:replayable() return false end
 function BinaryStreamSource:spent() return self._spent end
 
+-- A caller's file handle not read to its end is closed when the request ends.
+function BinaryStreamSource:release()
+  local stream = self._stream
+  if not self._ended and io.type(stream) == "file" then
+    pcall(stream.close, stream)
+  end
+end
+
 
 local function new_source(ctx, stream, opts)
   opts = type(opts) == "table" and opts or {}
@@ -48,7 +56,17 @@ function BinaryStreamSource:open(ctx)
     if done then
       return nil
     end
-    local chunk = next_chunk()
+    local ok, chunk = pcall(next_chunk)
+    if not ok then
+      -- The caller's own failure is named by its code alone: its message is
+      -- the caller's, and may hold anything.
+      local code = type(chunk) == "table" and type(chunk.code) == "string" and chunk.code or nil
+      if code ~= nil and string.match(code, "^binary_") then
+        error(chunk, 0)
+      end
+      error(ctx:make_error("binary_source_refused", "The stream source failed while it was sent (" ..
+        (code ~= nil and code ~= "" and code or "Error") .. ")."), 0)
+    end
     if chunk ~= nil then
       chunk = tostring(chunk)
       count = count + #chunk
@@ -59,6 +77,7 @@ function BinaryStreamSource:open(ctx)
       return chunk
     end
     done = true
+    self._ended = true
     if size ~= nil and count ~= size then
       error(ctx:make_error("binary_source_refused", "A stream source gave " ..
         string.format("%d", count) .. " of the " .. string.format("%d", size) ..
@@ -85,7 +104,11 @@ function BinaryReadStream:read()
   if self._done then
     return nil
   end
-  local chunk = self._chunks()
+  local ok, chunk = pcall(self._chunks)
+  if not ok then
+    self:cancel()
+    error(chunk, 0)
+  end
   if chunk ~= nil then
     return chunk
   end
@@ -95,8 +118,21 @@ function BinaryReadStream:read()
 end
 
 
+-- Lets the response go, read or not; cancelling again is harmless.
 function BinaryReadStream:cancel()
   self._done = true
+  local release = self._transfer.release
+  if type(release) == "function" then
+    pcall(release)
+  end
+end
+
+
+-- A reader dropped before its end lets the response go too.
+BinaryReadStream.__gc = function(self)
+  if not self._done then
+    self:cancel()
+  end
 end
 
 

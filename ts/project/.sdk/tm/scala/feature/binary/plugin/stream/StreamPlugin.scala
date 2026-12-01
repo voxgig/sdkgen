@@ -44,6 +44,19 @@ final class BinaryStreamSource(ctx: Context, stream: Object, size0: Long, name0:
       private var count = 0L
       private var ended = false
 
+      // A caller's stream that fails is reported by what failed, never by
+      // its text.
+      private def guarded[T](step: => T): T =
+        try step
+        catch {
+          case e: SdkError => throw e
+          case e: Throwable =>
+            throw octx.makeError("binary_source_refused", "The stream source failed while it was sent (" +
+              e.getClass.getSimpleName + ").")
+        }
+
+      private def more(): Boolean = guarded(chunks.hasNext)
+
       override def read(): Int = {
         val one = new Array[Byte](1)
         if (read(one, 0, 1) < 0) -1 else one(0) & 0xff
@@ -51,7 +64,7 @@ final class BinaryStreamSource(ctx: Context, stream: Object, size0: Long, name0:
 
       override def read(buf: Array[Byte], off: Int, len: Int): Int = {
         while (at >= current.length) {
-          if (ended || !chunks.hasNext) {
+          if (ended || !more()) {
             ended = true
             if (0 <= declared && count != declared) {
               throw octx.makeError("binary_source_refused", "A stream source gave " + count +
@@ -59,7 +72,7 @@ final class BinaryStreamSource(ctx: Context, stream: Object, size0: Long, name0:
             }
             return -1
           }
-          current = chunks.next()
+          current = guarded(chunks.next())
           at = 0
           count += current.length
           if (0 <= declared && declared < count) {
@@ -75,6 +88,7 @@ final class BinaryStreamSource(ctx: Context, stream: Object, size0: Long, name0:
 
       override def close(): Unit = stream match {
         case in: InputStream => in.close()
+        case c: AutoCloseable => c.close()
         case _ =>
       }
     }
@@ -99,7 +113,9 @@ final class BinaryReadStream(chunks: BinaryChunks, transfer: JMap[String, Object
   override def read(buf: Array[Byte], off: Int, len: Int): Int = {
     while (at >= current.length) {
       if (ended) return -1
-      val next = chunks.next()
+      val next =
+        try chunks.next()
+        catch { case e: SdkError => ended = true; throw StreamPlugin.reported(e) }
       if (next == null) {
         ended = true
         BinaryFeature.tick(transfer, true)
@@ -125,6 +141,18 @@ final class BinaryReadStream(chunks: BinaryChunks, transfer: JMap[String, Object
 object StreamPlugin extends BinaryStreamPlugin {
 
   val name: String = "stream"
+
+  // A stream() completes its operation before it is read, so a failure while
+  // it is read takes the operation's prefix here, as any other call's does.
+  def reported(e: SdkError): SdkError = {
+    val prefix = "ProjectNameSDK: load: "
+    if (e.getMessage != null && e.getMessage.startsWith(prefix)) e
+    else {
+      val out = new SdkError(e.code, prefix + e.getMessage, e.ctx)
+      out.status = e.status
+      out
+    }
+  }
 
   def accepts(stream: Object): Boolean = stream match {
     case _: InputStream | _: java.util.Iterator[_] | _: Iterator[_] | _: java.lang.Iterable[_] | _: Iterable[_] => true

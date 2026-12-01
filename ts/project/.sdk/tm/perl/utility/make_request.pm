@@ -43,7 +43,12 @@ $REGISTRY{make_request} = sub {
     return ($response, undef);
   }
 
-  $ctx->{ctrl}{explain}{fetchdef} = $fetchdef if $ctx->{ctrl}{explain};
+  # Not the transfer record, which later holds an in-memory read's bytes.
+  if ($ctx->{ctrl}{explain}) {
+    my %shown = %$fetchdef;
+    delete @shown{qw(transfer reopen)};
+    $ctx->{ctrl}{explain}{fetchdef} = \%shown;
+  }
 
   $spec->{step} = 'prerequest';
   my $url = defined $fetchdef->{url} ? $fetchdef->{url} : '';
@@ -74,9 +79,9 @@ $REGISTRY{make_request} = sub {
   # A source that failed while the transport read it says why; the
   # transport's own report names only itself.
   my $plan = $spec->{body};
-  if (Scalar::Util::blessed($plan) && $plan->isa('ProjectNameBodyPlan')
-    && defined $plan->failure && defined $response->{err}) {
-    $response->{err} = $plan->failure;
+  if (Scalar::Util::blessed($plan) && $plan->isa('ProjectNameBodyPlan')) {
+    $response->{err} = $plan->failure if defined $plan->failure && defined $response->{err};
+    $plan->release;
   }
 
   $spec->{step} = 'postrequest';

@@ -448,11 +448,182 @@ let file_cases (base : string) (port : int) : (string * (unit -> unit)) list =
     (List.sort compare (keysof entities));
   !out
 
+(* A slot's transfer and another origin, through the client's own handle and
+ * a scripted fetch with two logical origins: a download follows bare of
+ * every credential, an upload is refused, and the Location's query never
+ * reaches a diagnostic. *)
+let origins_cases () : (string * (unit -> unit)) list * (unit -> unit) =
+  let secret = "ORIGIN-SECRET-w2e3r4t5" and capability = "CAPSIG-q1w2e3r4t5" in
+  let api = "http://127.0.0.1:1" and other = "http://localhost:2" in
+  let refused = ref 0 and followed = ref 0 and leaked = ref 0 in
+  let seen : (string * string * (string * string) list) list ref = ref [] in
+  let starts p u = String.length u >= String.length p && String.sub u 0 (String.length p) = p in
+  let fetch ~self = Func (fun _ args _ _ ->
+      let url = match getelem args (Num 0.) with Str u -> u | _ -> "" in
+      let def = getelem args (Num 1.) in
+      let meth = get_str_d def "method" "GET" in
+      let hs = getp def "headers" in
+      let pairs = List.map (fun k -> (String.lowercase_ascii k, match getp hs k with Str v -> v | v -> js_string v)) (keysof hs) in
+      let where = if starts other url then "other" else "api" in
+      seen := !seen @ [(where, meth, pairs)];
+      if self then
+        jo [("status", vint_of 200); ("statusText", Str "OK"); ("redirected", Bool true);
+            ("url", Str (other ^ "/far")); ("headers", jo [("content-type", Str "application/octet-stream")]);
+            ("body", Str "FAR-BYTES"); ("json", json_thunk Noval)]
+      else if where = "other" then
+        jo [("status", vint_of 200); ("statusText", Str "OK");
+            ("headers", jo [("content-type", Str (Option.value (List.assoc_opt "x-want" pairs) ~default:"application/octet-stream"))]);
+            ("body", Str (if meth = "GET" then "FAR-BYTES" else "{}"));
+            ("json", json_thunk (empty_map ()))]
+      else
+        jo [("status", vint_of (if meth = "GET" then 302 else 307)); ("statusText", Str "Found");
+            ("headers", jo [("location", Str (other ^ "/far?sig=" ^ capability))]);
+            ("json", json_thunk Noval)]) in
+  let client ?(self = false) want =
+    Sdk_client.make (jo [("base", Str api); ("system", jo [("fetch", fetch ~self)]);
+                         ("clean", jo [("values", Str secret)]);
+                         ("headers", jo [("authorization", Str ("Bearer " ^ secret)); ("x-want", Str want)])]) in
+  let bare () =
+    check "the API itself was sent the credential"
+      (List.exists (fun (w, _, h) -> w = "api" && contains (Option.value (List.assoc_opt "authorization" h) ~default:"") secret) !seen);
+    List.iter (fun (w, _, h) ->
+        if w = "other" && List.exists (fun (_, v) -> contains v secret) h then incr leaked) !seen;
+    check "a credential reached another origin" (!leaked = 0) in
+  let config = Sdk_config.make_config () in
+  let entities = getp config "entity" in
+  let out = ref [] in
+  List.iter (fun ename ->
+      List.iter (fun opname ->
+          let pts = match getp (getp (getp (getp entities ename) "op") opname) "points" with List r -> !r | _ -> [] in
+          List.iter (fun point ->
+              let rs = getp point "response" and rb = getp point "body" in
+              let read = opname = "load" && getp rs "kind" = Str "raw" && getp rs "binary" = Bool true in
+              let write = opname <> "load" && getp rb "kind" = Str "raw" && getp rb "binary" = Bool true in
+              let slot = action point in
+              let handle cl = match Sdk_client.entity cl ename Noval with
+                | Some ent -> at_params ent point; ent.e_binary slot
+                | None -> raise (Check "entity") in
+              let label = ename ^ " slot \"" ^ Option.value slot ~default:"" ^ "\": " in
+              if read then begin
+                out := !out @ [(label ^ "a download follows to another origin, bare", fun () ->
+                    seen := [];
+                    let h = handle (client (get_str_d rs "media" "application/octet-stream")) in
+                    check_eq "bytes" (h.bh_bytes ()) "FAR-BYTES";
+                    check "where" (List.map (fun (w, _, _) -> w) !seen = ["api"; "other"]);
+                    bare ();
+                    incr followed)];
+                out := !out @ [(label ^ "a fetch that followed a redirect by itself is refused", fun () ->
+                    seen := [];
+                    let h = handle (client ~self:true (get_str_d rs "media" "")) in
+                    let e = refusal (fun () -> h.bh_bytes ()) in
+                    check_eq "code" e.err_code "binary_redirect_refused";
+                    incr refused)]
+              end;
+              if write then
+                out := !out @ [(label ^ "an upload never follows to another origin", fun () ->
+                    seen := [];
+                    let explain = empty_map () in
+                    let h = handle (client "application/json") in
+                    let e = refusal (fun () ->
+                        h.bh_put ~ctrl:(jo [("explain", explain)]) (Sdk_binary.bytes ?type_:(get_str rb "media") "UP")) in
+                    check_eq "code" e.err_code "binary_redirect_refused";
+                    check "upload rule" (contains e.err_msg "an upload never follows");
+                    check "where" (List.map (fun (w, _, _) -> w) !seen = ["api"]);
+                    check "explain" (not (is_nullish (getp explain "fetchdef")) && not (is_nullish (getp explain "err")));
+                    check "the Location reached a diagnostic"
+                      (not (contains (e.err_msg ^ jsonify e.err_result ^ jsonify e.err_spec ^ jsonify explain) capability));
+                    incr refused)]) pts)
+        ["load"; "update"; "patch"; "create"])
+    (List.sort compare (keysof entities));
+  (!out, fun () ->
+      Printf.printf "binary: origins refused %d redirect(s), followed %d, leaked %d credential(s)\n%!"
+        !refused !followed !leaked)
+
+
+(* The core read, the binary feature off: a file is a 200's body, as stored,
+ * of a declared type and its declared length, whatever system.fetch did. *)
+let core_cases () : (string * (unit -> unit)) list =
+  let entities = getp (Sdk_config.make_config ()) "entity" in
+  let found = List.find_map (fun ename ->
+      let pts = match getp (getp (getp (getp entities ename) "op") "load") "points" with List r -> !r | _ -> [] in
+      List.find_map (fun p ->
+          let rs = getp p "response" in
+          if getp rs "kind" = Str "raw" && getp rs "binary" = Bool true then Some (ename, p) else None) pts)
+      (List.sort compare (keysof entities)) in
+  match found with
+  | None -> []
+  | Some (ename, point) ->
+    let media = get_str_d (getp point "response") "media" "application/octet-stream" in
+    let sent = ref [] and cancels = ref 0 in
+    let answer = ref (fun () -> Noval) in
+    let fetch = Func (fun _ args _ _ ->
+        let def = getelem args (Num 1.) in
+        let hs = getp def "headers" in
+        sent := List.map (fun k -> (String.lowercase_ascii k, match getp hs k with Str v -> v | v -> js_string v)) (keysof hs);
+        !answer ()) in
+    let reply ?(status = 200) ?(headers = []) ?broken chunks =
+      answer := (fun () ->
+          let q = ref chunks in
+          jo [("status", vint_of status); ("statusText", Str "OK");
+              ("headers", jo (List.map (fun (k, v) -> (k, Str v)) (("content-type", media) :: headers)));
+              ("stream", Func (fun _ _ _ _ -> match !q with
+                   | c :: t -> q := t; Str c
+                   | [] -> (match broken with Some m -> failwith m | None -> Noval)));
+              ("cancel", Func (fun _ _ _ _ -> incr cancels; Noval))]) in
+    let read () =
+      cancels := 0;
+      let cl = Sdk_client.make (jo [("base", Str "http://core.test"); ("system", jo [("fetch", fetch)])]) in
+      match Sdk_client.entity cl ename Noval with
+      | Some ent -> at_params ent point; (ent.e_binary (action point)).bh_bytes ()
+      | None -> raise (Check "entity") in
+    let label = "H31 " ^ ename ^ ": " in
+    [(label ^ "an answer listing only identity is the file, asked for as stored", fun () ->
+         reply ~headers:[("content-encoding", "identity, IDENTITY")] ["stored"];
+         check_eq "bytes" (read ()) "stored";
+         check "asked as stored" (List.assoc_opt "accept-encoding" !sent = Some "identity"));
+     (label ^ "a coded answer is refused", fun () ->
+         reply ~headers:[("content-encoding", "gzip")] ["decoded"];
+         let e = refusal read in
+         check_eq "code" e.err_code "binary_type_unexpected";
+         check ("message: " ^ e.err_msg) (contains e.err_msg "content-encoding gzip");
+         check "released" (!cancels = 1));
+     (label ^ "an undeclared type is refused", fun () ->
+         answer := (fun () -> jo [("status", vint_of 200); ("statusText", Str "OK");
+                                  ("headers", jo [("content-type", Str "text/html")]); ("body", Str "<html>")]);
+         check_eq "code" (refusal read).err_code "binary_type_unexpected");
+     (label ^ "a body short of its declared length is truncated", fun () ->
+         reply ~headers:[("content-length", "200")] [String.make 100 'x'];
+         let e = refusal read in
+         check_eq "code" e.err_code "binary_truncated";
+         check ("message: " ^ e.err_msg) (contains e.err_msg "100 of the 200 bytes"));
+     (label ^ "a body longer than its declared length is truncated", fun () ->
+         reply ~headers:[("content-length", "10")] [String.make 100 'x'];
+         let e = refusal read in
+         check ("message: " ^ e.err_msg) (e.err_code = "binary_truncated" && contains e.err_msg "more than the 10 bytes"));
+     (label ^ "a read that fails is truncated, its text unseen", fun () ->
+         reply ~headers:[("content-length", "100")] ~broken:"PLATFORM-TEXT reset" [String.make 40 'x'];
+         let e = refusal read in
+         check_eq "code" e.err_code "binary_truncated";
+         check ("message: " ^ e.err_msg) (contains e.err_msg "The transfer stopped after 40 of 100 bytes.");
+         check "unseen" (not (contains (e.err_msg ^ jsonify e.err_result) "PLATFORM-TEXT")));
+     (label ^ "a length that does not fit is too large; one not all digits is undeclared", fun () ->
+         reply ~headers:[("content-length", "99999999999999999999")] ["x"];
+         check_eq "unfit" (refusal read).err_code "binary_too_large";
+         reply ~headers:[("content-length", "0x1")] ["xyz"];
+         check_eq "undeclared" (read ()) "xyz");
+     (label ^ "only a 200 carries the file", fun () ->
+         List.iter (fun status ->
+             reply ~status ["x"];
+             let e = refusal read in
+             check_eq ("code " ^ string_of_int status) e.err_code "request_status";
+             check "status" (getp e.err_result "status" = vint_of status)) [204; 206; 304])]
+
 let () =
   let port = listen () in
   let base = "http://127.0.0.1:" ^ string_of_int port in
   let client () = Sdk_client.make (jo [("base", Str base); ("system", jo [("fetch", fetch port)])]) in
-  let all = cases client @ file_cases base port in
+  let (origins, origins_line) = origins_cases () in
+  let all = cases client @ file_cases base port @ core_cases () @ origins in
   let ran = ref 0 and failed = ref 0 in
   if all = [] then print_endline "FAIL this SDK has a point to drive: no form, multipart or raw point was found";
   List.iter (fun (name, run) ->
@@ -464,5 +635,7 @@ let () =
         incr failed;
         print_endline ("FAIL " ^ name ^ " :: " ^
                        (match e with Check m -> m | e -> Printexc.to_string e))) all;
+  if origins <> [] then origins_line ()
+  else print_endline "binary: origins skipped, this SDK declares no binary slot";
   Printf.printf "codec: ran %d case(s), %d failed\n%!" !ran !failed;
   exit (if all = [] || !failed > 0 then 1 else 0)

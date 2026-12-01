@@ -36,6 +36,14 @@ sub size { $_[0]->{size} }
 sub replayable { 0 }
 sub spent { $_[0]->{spent} }
 
+# A caller's filehandle not read to its end is closed when the request ends.
+sub release {
+  my ($self) = @_;
+  my $stream = $self->{stream};
+  close($stream) if !$self->{ended} && ref $stream ne 'CODE' && Scalar::Util::openhandle($stream);
+  return;
+}
+
 sub open {
   my ($self, $ctx) = @_;
   die $ctx->make_error('binary_source_spent', 'A stream source is read once, and this one has '
@@ -51,7 +59,16 @@ sub open {
   my $done = 0;
   return sub {
     return undef if $done;
-    my $chunk = $next->();
+    my $chunk = eval { $next->() };
+    if (my $err = $@) {
+      # The caller's own failure is named by its class or code alone: its
+      # message is the caller's, and may hold anything.
+      my $code = Scalar::Util::blessed($err) && $err->can('code') ? $err->code : undef;
+      die $err if defined $code && $code =~ /\Abinary_/;
+      my $what = defined $code && '' ne $code ? $code : Scalar::Util::blessed($err) || 'Error';
+      die $ctx->make_error('binary_source_refused', "The stream source failed while it was sent "
+        . "($what).");
+    }
     if (defined $chunk) {
       $chunk = ProjectNameBinary::to_bytes($chunk);
       $count += length $chunk;
@@ -60,6 +77,7 @@ sub open {
       return $chunk;
     }
     $done = 1;
+    $self->{ended} = 1;
     die $ctx->make_error('binary_source_refused', "A stream source gave $count of the $size "
       . 'bytes it declared.') if defined $size && $count != $size;
     return undef;
@@ -82,16 +100,31 @@ sub info { $_[0]->{transfer}{info} }
 sub read {
   my ($self) = @_;
   return undef if $self->{done};
-  my $chunk = $self->{chunks}->();
+  my $chunk = eval { $self->{chunks}->() };
+  if (my $err = $@) {
+    $self->cancel;
+    die $err;
+  }
   return $chunk if defined $chunk;
   $self->{done} = 1;
   $self->{transfer}{tick}->(1);
   return undef;
 }
 
+# Lets the response go, read or not; cancelling again is harmless.
 sub cancel {
   my ($self) = @_;
   $self->{done} = 1;
+  my $release = $self->{transfer}{release};
+  eval { $release->(); 1 } if ref $release eq 'CODE';
+  return;
+}
+
+# A reader dropped before its end lets the response go too.
+sub DESTROY {
+  my ($self) = @_;
+  local ($!, $@);
+  $self->cancel unless $self->{done};
   return;
 }
 

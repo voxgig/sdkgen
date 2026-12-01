@@ -82,6 +82,8 @@ let make (ent : entity_obj) (slots : (string * slot_def) list) (slot : string op
     bh_save_into = (fun ?opts ?(ctrl = Noval) dir ->
         let api = feature "saveInto" in api.ba_save_into (call "read") dir (opts_of opts) ctrl);
     bh_info = (fun () ->
+        if def = None then
+          fail "binary_slot_unknown" ("Entity \"" ^ ent.e_name ^ "\" has no binary slot \"" ^ name ^ "\".");
         match ent.e_client.cl_binary with
         | Some api -> api.ba_info ent name
         | None -> None);

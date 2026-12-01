@@ -278,7 +278,22 @@ local function store_hook()
     local res = ctx.response
     local headers = {}
     for k, v in pairs(res.headers or {}) do headers[k] = v end
-    self.seen = { status = res.status, headers = headers }
+    -- The body as the mock sent it, whatever the core read then takes of it.
+    local body
+    if type(res.stream) == "function" then
+      local parts = {}
+      while true do
+        local c = res.stream()
+        if c == nil then break end
+        parts[#parts + 1] = c
+      end
+      body = table.concat(parts)
+      local again = body
+      res.stream = function() local c = again again = nil return c end
+    elseif type(res.body) == "string" then
+      body = res.body
+    end
+    self.seen = { status = res.status, headers = headers, body = body }
   end
   return hook
 end
@@ -305,7 +320,7 @@ local function mock_store_case(ename, accessor, read, write)
     end
     local client = mock({ entity = { [ename] = { d1 = merge({ id = "d1" }, idmap) } },
       binary = { [ename] = { d1 = { [slot == "" and "$body" or slot] =
-        { data = "0123456789", type = "text/plain" } } } } })
+        { data = "0123456789", type = read.response.media } } } } })
     local handle = function(c)
       local ent = (c or client)[accessor](c or client)
       ent:data_set(merge({ id = "d1" }, idmap))
@@ -314,9 +329,9 @@ local function mock_store_case(ename, accessor, read, write)
     end
     local get = function(add)
       hook.add = add or {}
-      local body = handle():bytes()
+      handle():bytes()
       hook.add = {}
-      return { status = hook.seen.status, headers = hook.seen.headers, body = body }
+      return hook.seen
     end
     local put = function(source, add)
       hook.add = add or {}
@@ -1101,5 +1116,86 @@ describe("binary: limits", function()
     assert.are.equal("xxxxxxxx", drain(res))
     res = fetch({ idle = 80 }, "/stall-body", read, { timeout = { active = true, ms = 50 } })
     timeout(fails(function() drain(res) end), "idle", 80)
+  end)
+end)
+
+
+-- The core read, with the binary feature off, holds a file answer to its
+-- coding, its type and its length, by the functions the feature uses.
+describe("codec: core read", function()
+  it("H31: the core read refuses a coded answer, another type and a short body", function()
+    local acc = accessors(PROBE)
+    local read
+    for _, ename in ipairs(sorted(CONFIG.entity)) do
+      local load = acc[ename] ~= nil and (CONFIG.entity[ename].op or {}).load or nil
+      for _, point in ipairs(load ~= nil and load.points or {}) do
+        local rs = point.response
+        if read == nil and type(rs) == "table" and rs.kind == "raw" and rs.binary == true then
+          read = { accessor = acc[ename], point = point }
+        end
+      end
+    end
+    if read == nil then
+      print("codec: core read: this SDK has no binary read")
+      return
+    end
+    local FILE = "CORE-" .. string.rep("c", 95)
+    local media = read.point.response.media
+    local function core(status, headers, body)
+      local sent = {}
+      local c = sdk.new({ base = "http://api.test", system = { fetch = function(_, def)
+        sent[#sent + 1] = def.headers
+        local once = body
+        return { status = status, statusText = "X", headers = headers, json = function() return nil end,
+          stream = type(body) == "function" and body or function() local x = once once = nil return x end }, nil
+      end } })
+      local ent = c[read.accessor](c)
+      ent:data_set(params(read.point))
+      ent:match_set(params(read.point))
+      local action = action_of(read.point)
+      return sent, action ~= nil and ent:binary(action) or ent:binary()
+    end
+    local function refusal(fn)
+      local ok, out, err = pcall(fn)
+      if not ok then return out end
+      assert.is_not_nil(err, "expected a refusal")
+      return err
+    end
+    local function typed(extra)
+      local h = { ["content-type"] = media, ["content-length"] = tostring(#FILE) }
+      for k, v in pairs(extra or {}) do h[k] = v end
+      return h
+    end
+
+    local sent, h = core(200, typed({ ["content-encoding"] = "identity, IDENTITY" }), FILE)
+    assert.are.equal(FILE, assert(h:bytes()))
+    local asked = {}
+    for k, v in pairs(sent[1] or {}) do
+      if string.lower(k) == "accept-encoding" then asked[#asked + 1] = v end
+    end
+    assert.are.same({ "identity" }, asked)
+
+    local coded = refusal(function() return select(2, core(200, typed({ ["content-encoding"] = "gzip" }), FILE)):bytes() end)
+    assert.are.equal("binary_type_unexpected", code_of(coded))
+    assert.is_truthy(tostring(coded.msg):find("content-encoding gzip", 1, true))
+
+    local other = refusal(function() return select(2, core(200, { ["content-type"] = "text/html" }, "<b>x")):bytes() end)
+    assert.are.equal("binary_type_unexpected", code_of(other))
+
+    local short = refusal(function() return select(2, core(200, typed({ ["content-length"] = "200" }), FILE)):bytes() end)
+    assert.are.equal("binary_truncated", code_of(short))
+    assert.is_truthy(tostring(short.msg):find("100 of the 200 bytes", 1, true), tostring(short.msg))
+
+    local n = 0
+    local failed = refusal(function() return select(2, core(200, typed(), function()
+      n = n + 1
+      if n > 1 then return nil, "socket hang up" end
+      return FILE:sub(1, 40)
+    end)):bytes() end)
+    assert.are.equal("binary_truncated", code_of(failed))
+    assert.is_nil(tostring(failed.msg):find("socket hang up", 1, true))
+
+    local status = refusal(function() return select(2, core(304, typed(), nil)):bytes() end)
+    assert.are.equal("request_status", code_of(status))
   end)
 end)

@@ -72,6 +72,10 @@ class BinaryHandle[E <: SdkEntity](entity: E, entctx: Context, slots: JMap[Strin
 
   // What the server said of the last completed transfer of this slot.
   def info(): JMap[String, Object] = {
+    if (slotdef == null) {
+      throw entctx.makeError("binary_slot_unknown", "Entity \"" + entity.getName() +
+        "\" has no binary slot \"" + slot + "\".")
+    }
     val f = feature(null)
     if (f == null) null else f.info(entity, slot)
   }

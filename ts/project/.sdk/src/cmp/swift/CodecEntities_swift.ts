@@ -1,6 +1,6 @@
 import {
   cmp, each, File, Content,
-  codecsUsed, entityClassName, entityCollection, entitySlots, targetFeatures,
+  entityClassName, entityCollection, entitySlots,
 } from '@voxgig/sdkgen'
 
 import {
@@ -13,15 +13,12 @@ import { swiftString } from './utility_swift'
 
 // The codec and binary suites are templates, and swift cannot find an
 // accessor or a method by name at run time, so the entities they drive and
-// their binary handles are generated beside them. A type of its own, since
-// either suite ships without the other. Emitted when either one does.
+// their binary handles are generated beside them. A type of its own, and
+// always emitted: either suite ships without the other, and the binary
+// suite ships wherever the model does not switch the feature off.
 const CodecEntities = cmp(function CodecEntities(props: any) {
   const { model } = props.ctx$
   const { target } = props
-
-  const used = codecsUsed(model)
-  const binary = null != targetFeatures(model, target).binary
-  if (!binary && !Object.values(used).some((u: any) => true === u)) return
 
   const Name = model.const.Name
   const entityColl = entityCollection(model)

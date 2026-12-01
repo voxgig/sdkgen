@@ -1,6 +1,7 @@
 -- ProjectName SDK utility: transfer
 
 local vs = require("utility.struct.struct")
+local media = require("utility.media")
 
 local M = {}
 
@@ -41,18 +42,160 @@ local function binary_options(ctx)
 end
 
 
-local function limit(value, fallback)
-  if type(value) ~= "number" or value < 0 then
+-- A numeric option: a whole number within 2^53 - 1, at least `min`;
+-- anything else, a string included, takes the default and never "no limit".
+function M.numeric_option(value, fallback, min)
+  local n = math.type(value) == "float" and math.tointeger(value) or value
+  if math.type(n) ~= "integer" or n < (min or 0) or n > media.MAX_SAFE then
     return fallback
   end
-  return value
+  return n
 end
 
 
 -- Zero switches a limit off.
 function M.limits(ctx)
   local opts = binary_options(ctx)
-  return limit(opts.connect, M.CONNECT), limit(opts.idle, M.IDLE)
+  return M.numeric_option(opts.connect, M.CONNECT), M.numeric_option(opts.idle, M.IDLE)
+end
+
+
+-- `bytes <first>-<last>/<total or *>`, digits only and within 2^53 - 1,
+-- first <= last < total; nil for anything else.
+function M.content_range(header)
+  local text = string.match(tostring(header or ""), "^%s*(.-)%s*$")
+  local first, last, total = string.match(text, "^bytes (%d+)%-(%d+)/(%d+)$")
+  if first == nil then
+    first, last = string.match(text, "^bytes (%d+)%-(%d+)/%*$")
+  end
+  if first == nil or not media.safe_digits(first) or not media.safe_digits(last)
+      or (total ~= nil and not media.safe_digits(total)) then
+    return nil
+  end
+  first, last = math.tointeger(tonumber(first)), math.tointeger(tonumber(last))
+  total = total ~= nil and math.tointeger(tonumber(total)) or nil
+  if last < first or (total ~= nil and total <= last) then
+    return nil
+  end
+  return { first = first, last = last, total = total }
+end
+
+
+-- A 206's range is the one asked for: `{ start, length }` from its start to
+-- its end, or the file's end; `{ last }` the file's last bytes, all of them.
+function M.range_answered(asked, answered)
+  if type(asked) ~= "table" or type(answered) ~= "table" then
+    return false
+  end
+  local total = answered.total
+  if asked.last ~= nil then
+    return total ~= nil and answered.last == total - 1
+      and answered.first == math.max(0, total - asked.last)
+  end
+  local finish = asked.start + asked.length - 1
+  if total ~= nil then
+    finish = math.min(finish, total - 1)
+  end
+  return answered.first == asked.start and answered.last == finish
+end
+
+
+local function code_of(err)
+  return type(err) == "table" and type(err.code) == "string" and err.code or ""
+end
+
+
+-- A failure while a body was read, as the SDK's own: one it already coded
+-- stands; anything else is a truncated transfer, the cause kept unseen.
+function M.body_failure(ctx, err, count, total)
+  local code = code_of(err)
+  if string.match(code, "^binary_") or code == "timeout" or code == "request_aborted" then
+    return err
+  end
+  local failed = ctx:make_error("binary_truncated", "The transfer stopped after " ..
+    string.format("%d", count) .. (total ~= nil and " of " .. string.format("%d", total) or "") ..
+    " bytes.")
+  if type(failed.cause) == "function" then
+    failed:cause(err)
+  end
+  return failed
+end
+
+
+function M.essence(mtype)
+  local e = string.match(tostring(mtype or ""), "^[^;]*") or ""
+  return string.lower((string.gsub(e, "^%s*(.-)%s*$", "%1")))
+end
+
+
+-- The codings an answer lists, "" where it lists none but identity.
+function M.content_coding(headers)
+  local out = {}
+  for item in string.gmatch(media.header_value(headers, "content-encoding"), "[^,]+") do
+    local c = string.lower((string.gsub(item, "^%s*(.-)%s*$", "%1")))
+    if c ~= "" and c ~= "identity" then
+      out[#out + 1] = c
+    end
+  end
+  return table.concat(out, ", ")
+end
+
+
+-- A declared type, or a `type/*` or `*/*` pattern, that the answered one is.
+function M.declared_type(point, answered)
+  if answered == "" then
+    return false
+  end
+  local res = vs.getprop(point, "response")
+  local declared = { M.essence(vs.getprop(res, "media")) }
+  local alts = vs.getprop(res, "alternatives")
+  for _, alt in ipairs(type(alts) == "table" and alts or {}) do
+    declared[#declared + 1] = M.essence(vs.getprop(alt, "media"))
+  end
+  for _, m in ipairs(declared) do
+    if m ~= "" and (m == answered or m == "*/*"
+        or (m:sub(-2) == "/*" and answered:sub(1, #m - 1) == m:sub(1, -2))) then
+      return true
+    end
+  end
+  return false
+end
+
+
+-- What a file answer must be before a byte of it is taken: uncoded where
+-- `identity` holds, and of a type the operation declares. Its essence, else
+-- nil and the error.
+function M.answered_file(ctx, headers, identity)
+  local coding = M.content_coding(headers)
+  if coding ~= "" and identity then
+    return nil, ctx:make_error("binary_type_unexpected", "The server answered a file compressed " ..
+      "(content-encoding " .. coding .. "), which a file transfer never decodes.")
+  end
+  local mtype = M.essence(media.header_value(headers, "content-type"))
+  if not M.declared_type(ctx.point, mtype) then
+    return nil, ctx:make_error("binary_type_unexpected", "The server answered " ..
+      (mtype == "" and "no media type" or mtype) .. " where the operation declares " ..
+      M.essence(vs.getpath(ctx.point, "response.media")) .. ".")
+  end
+  return mtype, nil
+end
+
+
+-- A body's count against its declared length: past it as it arrives, short
+-- of it at the end.
+function M.length_failure(ctx, count, length, ended)
+  if length == nil then
+    return nil
+  end
+  if length < count then
+    return ctx:make_error("binary_truncated", "The server sent more than the " ..
+      string.format("%d", length) .. " bytes it declared.")
+  end
+  if ended and count ~= length then
+    return ctx:make_error("binary_truncated", "The server sent " .. string.format("%d", count) ..
+      " of the " .. string.format("%d", length) .. " bytes it declared.")
+  end
+  return nil
 end
 
 
@@ -83,6 +226,11 @@ function M.moved(ctx)
   local transfer = M.transfer_of(ctx)
   if type(transfer) ~= "table" then
     return nil
+  end
+  -- A stream handed to the caller is read after the record: it has no count.
+  if transfer.streamed == true then
+    return { slot = tostring(transfer.slot or ""), direction = tostring(transfer.direction or ""),
+      streamed = true }
   end
   local bytes = transfer.count
   if type(bytes) ~= "number" then
@@ -244,6 +392,13 @@ end
 -- The limits the transport applies to a fetch definition, or nil.
 function M.limits_of(fetchdef)
   return LIMITS[fetchdef]
+end
+
+
+-- A copy of a fetch definition keeps the limits it is sent under.
+function M.carry_limits(from, to)
+  LIMITS[to] = LIMITS[from]
+  return to
 end
 
 

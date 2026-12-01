@@ -125,6 +125,21 @@ sub to_bytes {
   return $bytes;
 }
 
+# Text cut to at most `$max` bytes of UTF-8, before a lead byte: never inside
+# a character.
+sub cut_utf8 {
+  my ($text, $max) = @_;
+  my $wide = utf8::is_utf8($text);
+  my $bytes = $text;
+  utf8::encode($bytes) if $wide;
+  return $text if $max >= length $bytes;
+  my $at = $max;
+  $at-- while 0 < $at && 0x80 == (ord(substr($bytes, $at, 1)) & 0xC0);
+  $bytes = substr($bytes, 0, $at);
+  utf8::decode($bytes) if $wide;
+  return $bytes;
+}
+
 
 # A body that streams from its sources, read part by part per attempt: only a
 # source of the binary feature's plugins makes one. Parts are literal bytes
@@ -204,6 +219,16 @@ sub open {
     }
     return $chunk;
   };
+}
+
+# Every source of the plan let go: a caller's stream not read to its end is
+# closed, whatever ended the request.
+sub release {
+  my ($self) = @_;
+  for my $part (@{ $self->{parts} }) {
+    eval { $part->release; 1 } if Scalar::Util::blessed($part) && $part->can('release');
+  }
+  return;
 }
 
 sub TO_JSON {

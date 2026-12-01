@@ -842,14 +842,14 @@ let metrics_feature () : feature =
       bump (getp m "total") ok dur; bump opb ok dur;
       (* Bytes a file transfer moved, beside the counts; never the bytes. *)
       (match Sdk_binary.transfer_moved ctx with
-       | Some (_, way, n) ->
+       | Some (_, way, Some n) ->
          List.iter (fun b ->
              let bytes = match getp b "bytes" with
                | Map _ as x -> x
                | _ -> let x = jo [("read", Num 0.); ("written", Num 0.)] in setp b "bytes" x; x in
              bump_num bytes (if way = "read" then "read" else "written") (float_of_int n))
            [getp m "total"; opb]
-       | None -> ());
+       | Some (_, _, None) | None -> ());
       (match getp !options "sink" with
        | Func _ as fn -> (try ignore (call_vfn fn ((cu ctx).u_clean ctx m)) with _ -> ())
        | _ -> ())
@@ -1046,7 +1046,8 @@ let audit_feature () : feature =
         ("status", (match ctx.c_result with Some r -> vint_of r.rt_status | None -> Noval));
         ("correlationId", Str ctx.c_id) ] @ action_fields ctx
         @ (match Sdk_binary.transfer_moved ctx with
-            | Some (slot, _, n) -> [("slot", Str slot); ("bytes", vint_of n)]
+            | Some (slot, _, Some n) -> [("slot", Str slot); ("bytes", vint_of n)]
+            | Some (slot, _, None) -> [("slot", Str slot); ("streamed", Bool true)]
             | None -> []))) in
       let records = getp (audit ctx) "records" in
       (match records with List r -> r := !r @ [record] | _ -> ());
@@ -1911,6 +1912,8 @@ let netsim_feature () : feature =
 type stored_slot = {
   sd_data : string;
   sd_type : string;
+  (* Seeded with no type: answered as the type the point declares. *)
+  sd_untyped : bool;
   mutable sd_etag : string option;
   mutable sd_digest : string option;
 }
@@ -2257,6 +2260,7 @@ let test_feature () : feature =
                 Hashtbl.replace store (ename, id, if slot = "$body" then "" else slot)
                   { sd_data = seed_bytes (if plain then getp seed "data" else seed);
                     sd_type = (match getp seed "type" with Str t when plain -> t | _ -> "application/octet-stream");
+                    sd_untyped = (match getp seed "type" with Str _ when plain -> false | _ -> true);
                     sd_etag = None;
                     sd_digest = (match getp seed "digest" with Str d when plain -> Some d | _ -> None) })
               (keysof slots)) (keysof ids)) (keysof seeds) in
@@ -2298,7 +2302,7 @@ let test_feature () : feature =
         else if not (digest_holds (vstr_of (header_ci headers "repr-digest")) data) then
           respond fctx 400 Noval (Some (jo [("statusText", Str "Digest Mismatch")]))
         else begin
-          let st = tagged { sd_data = data; sd_etag = None; sd_digest = None;
+          let st = tagged { sd_data = data; sd_etag = None; sd_digest = None; sd_untyped = false;
                             sd_type = (match String.trim (vstr_of (header_ci headers "content-type")) with
                                 | "" -> "application/octet-stream" | t -> t) } in
           Hashtbl.replace store key st;
@@ -2311,6 +2315,9 @@ let test_feature () : feature =
         | None -> respond fctx 404 Noval (Some (jo [("statusText", Str "Not found")]))
         | Some st ->
           explain_slot fctx st;
+          let st = match getp (getp fctx.c_point "response") "media" with
+            | Str m when st.sd_untyped -> { st with sd_type = m }
+            | _ -> st in
           let size = String.length st.sd_data in
           let etag = Option.get st.sd_etag in
           let tags = [("etag", Str etag); ("accept-ranges", Str "bytes");
@@ -2348,7 +2355,7 @@ let test_feature () : feature =
       List.iter (fun (name, ctype, data) ->
           if List.mem name binary then
             Hashtbl.replace store (entity, vstr_of id, name)
-              (tagged { sd_data = data; sd_type = Option.value ctype ~default:"application/octet-stream";
+              (tagged { sd_data = data; sd_type = Option.value ctype ~default:"application/octet-stream"; sd_untyped = false;
                         sd_etag = None; sd_digest = None })) parts;
       answer () in
   let make_mock entity =

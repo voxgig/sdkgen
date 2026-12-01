@@ -11,6 +11,7 @@
 local vs = require("utility.struct.struct")
 local media = require("utility.media")
 local binary = require("utility.binary_source")
+local xfer = require("utility.transfer")
 local BaseFeature = require("feature.base_feature")
 
 local BinaryFeature = {}
@@ -21,6 +22,15 @@ setmetatable(BinaryFeature, { __index = BaseFeature })
 local PROGRESS_INTERVAL = 0.1
 
 local DIGESTS = { "sha-512", "sha-256" }
+
+local function raise(err)
+  error(err, 0)
+end
+
+local reported
+
+local MAX_BUFFER = 16777216
+local MAX_BYTES = 1073741824
 
 
 local function now()
@@ -100,12 +110,6 @@ function BinaryFeature:_off(name)
 end
 
 
-local function essence(mtype)
-  local e = string.match(tostring(mtype or ""), "^[^;]*") or ""
-  return string.lower((string.gsub(e, "^%s*(.-)%s*$", "%1")))
-end
-
-
 local function range_header(range)
   if range.last ~= nil then
     return "bytes=-" .. string.format("%d", range.last)
@@ -116,108 +120,187 @@ end
 
 
 local function whole(n, min)
-  return type(n) == "number" and n == math.floor(n) and min <= n
+  return xfer.numeric_option(n, nil, min) ~= nil
 end
 
 
+-- Whole numbers, and an end within 2^53 - 1.
 local function valid_range(range)
   if type(range) ~= "table" then
     return false
   end
   return (whole(range.last, 1) and range.start == nil and range.length == nil)
-    or (whole(range.start, 0) and whole(range.length, 1) and range.last == nil)
+    or (whole(range.start, 0) and whole(range.length, 1) and range.last == nil
+      and range.start <= media.MAX_SAFE - range.length + 1)
 end
 
 
--- A declared type, or a `type/*` or `*/*` pattern, that the answered one is.
-local function declared_type(point, answered)
-  if answered == "" then
-    return false
+local RESERVED = { con = true, prn = true, aux = true, nul = true }
+
+-- Code points a saved name never holds: controls (C0, C1), the line and
+-- paragraph separators, and the format characters (Unicode's Cf, the
+-- bidirectional and zero-width ones among them).
+local FORMAT = {
+  { 0x00AD, 0x00AD }, { 0x0600, 0x0605 }, { 0x061C, 0x061C }, { 0x06DD, 0x06DD },
+  { 0x070F, 0x070F }, { 0x0890, 0x0891 }, { 0x08E2, 0x08E2 }, { 0x180E, 0x180E },
+  { 0x200B, 0x200F }, { 0x2028, 0x202E }, { 0x2060, 0x2064 }, { 0x2066, 0x206F },
+  { 0xFEFF, 0xFEFF }, { 0xFFF9, 0xFFFB }, { 0x110BD, 0x110BD }, { 0x110CD, 0x110CD },
+  { 0x13430, 0x1343F }, { 0x1BCA0, 0x1BCA3 }, { 0x1D173, 0x1D17A }, { 0xE0001, 0xE0001 },
+  { 0xE0020, 0xE007F },
+}
+
+local function unsafe(cp)
+  if cp <= 0x1F or (0x7F <= cp and cp <= 0x9F) then
+    return true
   end
-  local res = vs.getprop(point, "response")
-  local declared = { essence(vs.getprop(res, "media")) }
-  local alts = vs.getprop(res, "alternatives")
-  for _, alt in ipairs(type(alts) == "table" and alts or {}) do
-    declared[#declared + 1] = essence(vs.getprop(alt, "media"))
-  end
-  for _, m in ipairs(declared) do
-    if m ~= "" and (m == answered or m == "*/*"
-        or (m:sub(-2) == "/*" and answered:sub(1, #m - 1) == m:sub(1, -2))) then
+  for _, r in ipairs(FORMAT) do
+    if r[1] <= cp and cp <= r[2] then
       return true
     end
   end
   return false
 end
 
+-- Unicode white space, which alone is no name.
+local SPACE = { [0x09] = true, [0x0A] = true, [0x0B] = true, [0x0C] = true, [0x0D] = true,
+  [0x20] = true, [0x85] = true, [0xA0] = true, [0x1680] = true, [0x2028] = true,
+  [0x2029] = true, [0x202F] = true, [0x205F] = true, [0x3000] = true }
+for cp = 0x2000, 0x200A do SPACE[cp] = true end
 
-local RESERVED = { con = true, prn = true, aux = true, nul = true }
 
 -- The name a server gives a file, made safe to join to a directory: its base
--- name, without control or reserved characters, never `.` or `..`.
+-- name, without control, format or reserved characters, never a dotfile, `.`
+-- or `..`. A name that is not UTF-8 is no name.
 function BinaryFeature.safe_name(name)
-  if type(name) ~= "string" then
+  if type(name) ~= "string" or utf8.len(name) == nil then
     return nil
   end
   local base = string.match(name, "([^/\\]*)$") or ""
-  base = string.gsub(base, '[%c\127:%*%?"<>|]', "")
+  local kept = {}
+  local bare = false
+  for _, cp in utf8.codes(base) do
+    if not unsafe(cp) and not string.find(':*?"<>|', utf8.char(cp), 1, true) then
+      kept[#kept + 1] = utf8.char(cp)
+      bare = bare or not (SPACE[cp] or cp == 0x2E)
+    end
+  end
+  if not bare then
+    return nil
+  end
+  base = table.concat(kept)
+  base = string.gsub(base, "^%.+", "")
   base = string.gsub(base, "[%. ]+$", "")
-  local bare = string.gsub(string.gsub(base, "%.", ""), "^%s*(.-)%s*$", "%1")
-  if bare == "" then
+  if base == "" then
     return nil
   end
   local stem = string.lower(string.match(base, "^[^%.]*"))
   if RESERVED[stem] or string.match(stem, "^com%d$") or string.match(stem, "^lpt%d$") then
     base = "_" .. base
   end
-  while 255 < #base do
-    local cut = utf8.offset(base, -1) or #base
-    base = string.sub(base, 1, cut - 1)
-  end
-  return base
+  return binary.cut_utf8(base, 255)
 end
 
 
--- RFC 6266: an extended `filename*` wins over a plain `filename`.
+-- The parameters after a Content-Disposition type, by lowercased name: each
+-- value a token or a quoted string, so a quoted value never holds a parameter.
+-- The first of a repeated name counts.
+function BinaryFeature.disposition_params(header)
+  local params = {}
+  local at = string.find(header, ";", 1, true)
+  while at ~= nil do
+    local eq = string.find(header, "=", at + 1, true)
+    local semi = string.find(header, ";", at + 1, true)
+    if eq == nil then
+      break
+    end
+    if semi ~= nil and semi < eq then
+      at = semi
+    else
+      local name = string.lower((string.gsub(string.sub(header, at + 1, eq - 1), "^%s*(.-)%s*$", "%1")))
+      local i = eq + 1
+      while string.sub(header, i, i) == " " or string.sub(header, i, i) == "\t" do
+        i = i + 1
+      end
+      local value
+      if string.sub(header, i, i) == '"' then
+        local out = {}
+        i = i + 1
+        while i <= #header and string.sub(header, i, i) ~= '"' do
+          if string.sub(header, i, i) == "\\" and i < #header then
+            i = i + 1
+          end
+          out[#out + 1] = string.sub(header, i, i)
+          i = i + 1
+        end
+        value = table.concat(out)
+        at = string.find(header, ";", i, true)
+      else
+        at = string.find(header, ";", i, true)
+        value = string.gsub(string.sub(header, i, at ~= nil and at - 1 or #header), "^%s*(.-)%s*$", "%1")
+      end
+      if params[name] == nil then
+        params[name] = value
+      end
+    end
+  end
+  return params
+end
+
+
+-- RFC 6266: an extended `filename*` wins over a plain `filename`; one that
+-- does not decode, as an escape or as UTF-8, is no name.
 function BinaryFeature.disposition_name(header)
   if type(header) ~= "string" or header == "" then
     return nil
   end
-  local ext = string.match(header, "[Ff][Ii][Ll][Ee][Nn][Aa][Mm][Ee]%*%s*=%s*[^']*'[^']*'([^;]*)")
-  if ext ~= nil then
-    local raw = string.gsub(string.gsub(ext, "^%s*(.-)%s*$", "%1"), "%%(%x%x)",
-      function(h) return string.char(tonumber(h, 16)) end)
+  local params = BinaryFeature.disposition_params(header)
+  local ext = string.match(params["filename*"] or "", "^[Uu][Tt][Ff]%-8'[^']*'(.*)$")
+  if ext ~= nil and string.find(ext, "%%%X") == nil and string.find(ext, "%%%x%X") == nil
+      and string.find(ext, "%%.?$") == nil then
+    local raw = string.gsub(ext, "%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end)
     if utf8.len(raw) ~= nil then
       return BinaryFeature.safe_name(raw)
     end
   end
-  local quoted = string.match(header, '[Ff][Ii][Ll][Ee][Nn][Aa][Mm][Ee]%s*=%s*"(.-[^\\])"')
-    or string.match(header, '[Ff][Ii][Ll][Ee][Nn][Aa][Mm][Ee]%s*=%s*"()"') and ""
-  if quoted ~= nil then
-    return BinaryFeature.safe_name((string.gsub(quoted, "\\(.)", "%1")))
-  end
-  local plain = string.match(header, "[Ff][Ii][Ll][Ee][Nn][Aa][Mm][Ee]%s*=%s*([^;]*)")
-  if plain ~= nil then
-    return BinaryFeature.safe_name((string.gsub(plain, "^%s*(.-)%s*$", "%1")))
-  end
-  return nil
+  return BinaryFeature.safe_name(params.filename)
 end
 
 
--- Digest fields: the strongest SHA-2 digest offered, if any.
+local DIGEST_VALUE = "^:[%w%+/]*=?=?:$"
+
+-- An offered value is `:<base64>:`, padded, nothing else.
+local function base64_value(value)
+  if string.match(value, DIGEST_VALUE) == nil then
+    return false
+  end
+  local body = string.sub(value, 2, -2)
+  local pad = string.match(body, "=*$")
+  return #body % 4 == 0 and #body > 0 and string.find(string.sub(body, 1, #body - #pad), "=") == nil
+end
+
+
+-- Digest fields: the strongest SHA-2 digest offered, if any. An offered
+-- SHA-2 value that is not `:<base64>:` fails closed, answered as invalid,
+-- never as no digest. The last of a repeated key counts.
 function BinaryFeature.offered_digest(header)
   if type(header) ~= "string" or header == "" then
     return nil
   end
   local found = {}
   for item in string.gmatch(header, "[^,]+") do
-    local alg, value = string.match(item, "^%s*([%w%-]+)%s*=%s*:([%w%+/=]*):%s*$")
+    local alg, value = string.match(item, "^%s*([%w%-]+)%s*=%s*(.-)%s*$")
     if alg ~= nil then
       found[string.lower(alg)] = value
     end
   end
   for _, alg in ipairs(DIGESTS) do
+    if found[alg] ~= nil and not base64_value(found[alg]) then
+      return { algorithm = alg, value = "", invalid = true }
+    end
+  end
+  for _, alg in ipairs(DIGESTS) do
     if found[alg] ~= nil then
-      return { algorithm = alg, value = found[alg] }
+      return { algorithm = alg, value = string.sub(found[alg], 2, -2) }
     end
   end
   return nil
@@ -296,12 +379,23 @@ function BinaryFeature:PreRequest(ctx)
 end
 
 
+-- An upload whose body went from memory counts its bytes as sent once the
+-- answer arrives, before anything records the count.
+local function sent(transfer)
+  if transfer.attempt == 0 then
+    transfer.attempt = 1
+    transfer.count = transfer.total or 0
+  end
+end
+
+
 -- What an upload's answer says of the stored version.
 function BinaryFeature:PreDone(ctx)
   local transfer = ctx.transfer
   if type(transfer) ~= "table" or not self._mine[transfer] or transfer.direction ~= "write" then
     return
   end
+  sent(transfer)
   local result = ctx.result or {}
   local info = { status = result.status, size = transfer.count }
   local etag = media.header_value(result.headers, "etag")
@@ -313,9 +407,6 @@ function BinaryFeature:PreDone(ctx)
 end
 
 
-local function raise(err)
-  error(err, 0)
-end
 
 
 function BinaryFeature:_allowed(call)
@@ -384,8 +475,8 @@ end
 
 
 function BinaryFeature:_finish(call, transfer)
-  transfer.tick(true)
   self:_record(call, transfer)
+  transfer.tick(true)
 end
 
 
@@ -401,6 +492,28 @@ end
 local function cancel_body(response)
   if type(response) == "table" and type(response.cancel) == "function" then
     pcall(response.cancel)
+  end
+end
+
+
+-- A stream()'s chunks: a coded error raised while the caller reads gets the
+-- SDK's prefix, once, as one raised in the operation does. No hook runs.
+reported = function(ctx, chunks)
+  local op = type(ctx.op) == "table" and ctx.op.name or nil
+  if op == nil or op == "" then
+    op = "unknown operation"
+  end
+  local prefix = "ProjectNameSDK: " .. op .. ": "
+  return function()
+    local ok, chunk = pcall(chunks)
+    if not ok then
+      if type(chunk) == "table" and type(chunk.msg) == "string"
+          and string.sub(chunk.msg, 1, #prefix) ~= prefix then
+        chunk.msg = prefix .. chunk.msg
+      end
+      error(chunk, 0)
+    end
+    return chunk
   end
 end
 
@@ -432,6 +545,9 @@ function BinaryFeature:_read(call, opts, ctrl, sink, mode)
     transfer.range = { start = range.start, length = range.length, last = range.last }
   end
   transfer.acceptWhole = type(opts) == "table" and opts.acceptWhole == true
+  if mode == "defer" then
+    transfer.streamed = true
+  end
   local signal = type(ctrl) == "table" and type(ctrl.signal) == "function" and ctrl.signal or nil
   transfer.receive = function(ctx, response)
     return self:_receive(ctx, response, transfer, sink, mode, signal)
@@ -455,7 +571,8 @@ function BinaryFeature:_receive(ctx, response, transfer, sink, mode, signal)
 
   local chunks = self:_verified(ctx, response, transfer, expect, signal)
   if mode == "defer" or sink == nil then
-    transfer.chunks = chunks
+    transfer.chunks = reported(ctx, chunks)
+    transfer.release = function() cancel_body(response) end
     return
   end
 
@@ -492,19 +609,18 @@ function BinaryFeature:_expect(ctx, response, transfer, mode)
   transfer.status = status
   transfer.info = info
 
-  local encoding = essence(hv("content-encoding"))
-  local encoded = encoding ~= "" and encoding ~= "identity"
-  if encoded and not self:_off("identity") then
-    raise(ctx:make_error("binary_type_unexpected", "The server answered a file compressed " ..
-      "(content-encoding " .. encoding .. "), which a file transfer never decodes."))
+  -- Only a 200, or a 206 to a range, carries the file; any other answer is
+  -- its status's error, before a sink exists.
+  if status ~= 200 and status ~= 206 then
+    raise(ctx:make_error("request_status", "request: " .. tostring(status) .. ": " ..
+      tostring(response.statusText or response.status_text or "")))
   end
 
-  local mtype = essence(hv("content-type"))
-  if not declared_type(ctx.point, mtype) then
-    raise(ctx:make_error("binary_type_unexpected", "The server answered " ..
-      (mtype == "" and "no media type" or mtype) .. " where the operation declares " ..
-      essence(vs.getpath(ctx.point, "response.media")) .. "."))
+  local mtype, refusal = xfer.answered_file(ctx, headers, not self:_off("identity"))
+  if refusal ~= nil then
+    raise(refusal)
   end
+  local encoded = xfer.content_coding(headers) ~= ""
   info.type = mtype
 
   local etag = hv("etag")
@@ -516,40 +632,29 @@ function BinaryFeature:_expect(ctx, response, transfer, mode)
     info.name = name
   end
 
-  local cl = string.match(hv("content-length"), "^%s*(%d+)%s*$")
-  local declared = (cl ~= nil and not encoded) and tonumber(cl) or nil
+  local declared, unfit = nil, false
+  if not encoded then
+    declared, unfit = media.header_integer(headers, "content-length")
+  end
+  if unfit then
+    raise(ctx:make_error("binary_too_large", "response: body declares a length that does not " ..
+      "fit a safe integer"))
+  end
   local length = declared
   local range = transfer.range
 
   if status == 206 then
-    local first, lastbyte, total = string.match(hv("content-range"),
-      "^%s*[Bb][Yy][Tt][Ee][Ss]%s+(%d+)%-(%d+)/(%S+)%s*$")
-    first, lastbyte = tonumber(first), tonumber(lastbyte)
-    total = tonumber(total)
-    local asked = false
-    if range ~= nil and first ~= nil and lastbyte ~= nil then
-      if range.last ~= nil then
-        if total ~= nil then
-          asked = lastbyte == total - 1 and lastbyte - first + 1 == math.min(range.last, total)
-        else
-          asked = lastbyte - first + 1 <= range.last
-        end
-      else
-        local want = range.start + range.length - 1
-        asked = first == range.start and first <= lastbyte and (lastbyte == want
-          or (total ~= nil and lastbyte == total - 1 and lastbyte < want))
-      end
-    end
-    if not asked then
+    local answered = xfer.content_range(hv("content-range"))
+    if not xfer.range_answered(range, answered) then
       raise(ctx:make_error("binary_truncated", range == nil and
         "The server answered part of a file where the whole was asked for." or
         "The server answered a range other than the one asked for (" ..
         string.sub(range_header(range), 7) .. ")."))
     end
-    length = lastbyte - first + 1
-    info.range = { start = first, ["end"] = lastbyte, total = total }
-    if total ~= nil then
-      info.size = total
+    length = answered.last - answered.first + 1
+    info.range = { start = answered.first, ["end"] = answered.last, total = answered.total }
+    if answered.total ~= nil then
+      info.size = answered.total
     end
   elseif range ~= nil and not transfer.acceptWhole then
     raise(ctx:make_error("binary_range_ignored", "The server answered the whole file where a " ..
@@ -561,20 +666,31 @@ function BinaryFeature:_expect(ctx, response, transfer, mode)
   transfer.total = length
 
   local memory = mode == "memory"
-  local max = vs.getprop(ctx.options, "maxBuffer")
-  max = type(max) == "number" and max or 16777216
+  local max = xfer.numeric_option(vs.getprop(ctx.options, "maxBuffer"), MAX_BUFFER)
   if memory and length ~= nil and length > max then
     raise(ctx:make_error("binary_too_large", "response: body of " .. string.format("%d", length) ..
       " bytes exceeds maxBuffer (" .. string.format("%d", max) .. " bytes)"))
   end
 
   local offered = status ~= 206 and hv("repr-digest") or nil
-  local digest = BinaryFeature.offered_digest(hv("content-digest"))
+  local named = BinaryFeature.offered_digest(hv("content-digest"))
     or (offered ~= nil and BinaryFeature.offered_digest(offered) or nil)
+  -- Both digest fields cover the coded bytes (RFC 9530), and a coded answer
+  -- reaches the SDK decoded: neither can be compared.
+  local digest = not encoded and named or nil
+  if digest ~= nil and digest.invalid then
+    raise(ctx:make_error("binary_digest_mismatch", "The server's " .. digest.algorithm ..
+      " digest is not a base64 value."))
+  end
   local require_digest = self.options.requireDigest == true
   if digest == nil and require_digest then
-    raise(ctx:make_error("binary_digest_required", "The server offered no SHA-256 or SHA-512 " ..
-      "digest, and this SDK requires one (option requireDigest)."))
+    raise(ctx:make_error("binary_digest_required", encoded and "The server answered a coded " ..
+      "file, whose digest cannot be verified, and this SDK requires one (option requireDigest)."
+      or "The server offered no SHA-256 or SHA-512 digest, and this SDK requires one " ..
+      "(option requireDigest)."))
+  end
+  if encoded and named ~= nil and not named.invalid then
+    info.digest = { algorithm = named.algorithm, verified = false, reason = "coded" }
   end
   if digest ~= nil then
     if self.plugins.digest == nil and require_digest then
@@ -584,7 +700,7 @@ function BinaryFeature:_expect(ctx, response, transfer, mode)
     info.digest = { algorithm = digest.algorithm, verified = false }
   end
 
-  local maxbytes = type(self.options.maxBytes) == "number" and self.options.maxBytes or 1073741824
+  local maxbytes = xfer.numeric_option(self.options.maxBytes, MAX_BYTES)
   return {
     length = length,
     cap = memory and max or (length == nil and maxbytes or nil),
@@ -602,27 +718,31 @@ function BinaryFeature:_verified(ctx, response, transfer, expect, signal)
   transfer.count = 0
   local next_chunk = body_chunks(response)
   local done = false
+  local function fail(err)
+    done = true
+    cancel_body(response)
+    raise(err)
+  end
 
   return function()
     if done then
       return nil
     end
     if signal ~= nil and signal() then
-      done = true
-      cancel_body(response)
-      raise(ctx:make_error("request_aborted", "request aborted"))
+      fail(ctx:make_error("request_aborted", "request aborted"))
     end
-    local chunk, failed = next_chunk()
+    local ok, chunk, failed = pcall(next_chunk)
+    if not ok then
+      failed, chunk = chunk, nil
+    end
     if chunk ~= nil then
       transfer.count = transfer.count + #chunk
-      if expect.length ~= nil and expect.length < transfer.count then
-        done = true
-        raise(ctx:make_error("binary_truncated", "The server sent more than the " ..
-          string.format("%d", expect.length) .. " bytes it declared."))
+      local more = xfer.length_failure(ctx, transfer.count, expect.length, false)
+      if more ~= nil then
+        fail(more)
       end
       if expect.cap ~= nil and expect.cap < transfer.count then
-        done = true
-        raise(ctx:make_error("binary_too_large", "response: body is longer than " ..
+        fail(ctx:make_error("binary_too_large", "response: body is longer than " ..
           expect.capname .. " (" .. string.format("%d", expect.cap) .. " bytes)"))
       end
       if hasher ~= nil then
@@ -632,14 +752,14 @@ function BinaryFeature:_verified(ctx, response, transfer, expect, signal)
       return chunk
     end
 
-    done = true
-    if failed ~= nil and expect.length == nil then
-      raise(failed)
+    if failed ~= nil then
+      fail(signal ~= nil and signal() and ctx:make_error("request_aborted", "request aborted")
+        or xfer.body_failure(ctx, failed, transfer.count, expect.length))
     end
-    if expect.length ~= nil and transfer.count ~= expect.length then
-      raise(ctx:make_error("binary_truncated", "The server sent " ..
-        string.format("%d", transfer.count) .. " of the " .. string.format("%d", expect.length) ..
-        " bytes it declared."))
+    done = true
+    local short = xfer.length_failure(ctx, transfer.count, expect.length, true)
+    if short ~= nil then
+      raise(short)
     end
     if hasher ~= nil then
       if hasher.digest() ~= expect.digest.value then
@@ -696,13 +816,30 @@ function BinaryFeature:saveInto(call, dir, opts, ctrl)
   self:_allowed(call)
   local into = plugin.directory(call.entity._entctx, dir)
   self:_read(call, opts, ctrl, function(ctx, transfer)
-    local name = transfer.info.name or BinaryFeature.safe_name(type(opts) == "table" and opts.name or nil)
+    local given = transfer.info.name
+    local name = given or BinaryFeature.safe_name(type(opts) == "table" and opts.name or nil)
     if name == nil then
       raise(ctx:make_error("binary_path_refused", "The server gave no usable file name, and " ..
         "saveInto() was given none in its name option."))
     end
-    local file = plugin.target(ctx, plugin.inside(ctx, into, name), opts)
-    return plugin.sink(ctx, file, opts)
+    -- overwrite is the caller's say over the caller's own name only.
+    local own = opts
+    if given ~= nil then
+      own = {}
+      for k, v in pairs(type(opts) == "table" and opts or {}) do
+        own[k] = v
+      end
+      own.overwrite = false
+    end
+    local ok, file = pcall(plugin.target, ctx, plugin.inside(ctx, into, name), own)
+    if not ok then
+      if given ~= nil and type(file) == "table" and file.code == "binary_exists" then
+        raise(ctx:make_error("binary_exists", 'The server named the file "' .. name .. '", and a ' ..
+          "file of that name exists: a name the server gives never replaces a file."))
+      end
+      raise(file)
+    end
+    return plugin.sink(ctx, file, own)
   end, "sink")
   return call.entity, nil
 end
@@ -728,10 +865,7 @@ function BinaryFeature:put(call, source, opts, ctrl)
   data[media.RAW_BODY] = source
   self:_run(call, data, ctrl, transfer)
 
-  if transfer.attempt == 0 then
-    transfer.attempt = 1
-    transfer.count = transfer.total or 0
-  end
+  sent(transfer)
   self:_finish(call, transfer)
   return call.entity, nil
 end

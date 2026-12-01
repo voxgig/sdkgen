@@ -110,7 +110,7 @@ function MetricsFeature:_record(ctx, ok)
 
   -- Bytes a file transfer moved, beside the counts; never the bytes.
   local moved = require("utility.transfer").moved(ctx)
-  if moved ~= nil then
+  if moved ~= nil and moved.bytes ~= nil then
     local way = moved.direction == "read" and "read" or "written"
     for _, bucket in ipairs({ m.total, op }) do
       bucket.bytes = bucket.bytes or { read = 0, written = 0 }

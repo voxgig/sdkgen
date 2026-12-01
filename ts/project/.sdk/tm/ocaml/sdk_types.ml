@@ -48,6 +48,9 @@ type binary_source = {
   bs_replayable : bool;
   bs_spent : unit -> bool;
   bs_open : unit -> (unit -> string option);
+  (* Lets go of whatever an unfinished read holds: a file closed, the
+   * caller's stream told it is no longer read. *)
+  bs_release : unit -> unit;
 }
 
 (* A body sent from its sources as the transport reads it: literal bytes
@@ -329,6 +332,8 @@ and transfer_info = {
   mutable ti_type : string option;
   mutable ti_etag : string option;
   mutable ti_digest : (string * bool) option;
+  (* Why an offered digest was not compared: "coded". *)
+  mutable ti_digest_reason : string option;
   mutable ti_range : (int * int * int option) option;
 }
 
@@ -368,7 +373,7 @@ and sink_ops = {
 }
 
 and stream_plugin = {
-  sm_source : ?size:int -> ?name:string -> ?type_:string -> (unit -> string option) -> binary_source;
+  sm_source : ?size:int -> ?name:string -> ?type_:string -> ?close:(unit -> unit) -> (unit -> string option) -> binary_source;
   sm_sink : binary_sink -> sink_ops;
 }
 

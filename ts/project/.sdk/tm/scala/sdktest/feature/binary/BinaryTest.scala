@@ -247,7 +247,7 @@ object SdkBinaryTestMain {
 
   private def code(what: => Any): String = refused(what).code
 
-  private def tmpdir(): Path = Files.createTempDirectory("binary-test-")
+  private def tmpdir(): Path = { val d = Files.createTempDirectory("binary-test-"); made.add(d); d }
 
   private def listing(dir: Path): Seq[String] = {
     val s = Files.list(dir)
@@ -723,14 +723,16 @@ object SdkBinaryTestMain {
         check(!seen.get(0).containsKey("reopen"), "a stream source offered a reopen")
       }
 
-      add("G3 a source that breaks mid-send fails with its own error") { net =>
+      add("G3 a source that breaks mid-send fails as the source's, naming what failed, never its text") { net =>
         val sdk = client(net.base, om("idle" -> I(5000), "connect" -> I(5000)))
         val (_, h) = handle(sdk, slot)
         val broken = Iterator.tabulate(3) { i =>
           if (0 == i) new Array[Byte](65536) else throw new RuntimeException("the source broke mid-send")
         }
         val err = try { call(h, "put", sdk.binary.stream(broken), null, null); null } catch { case e: Throwable => unwrapped(e) }
-        check(err != null && String.valueOf(err.getMessage).contains("the source broke mid-send"), String.valueOf(err))
+        check(err != null && String.valueOf(err.getMessage).contains("The stream source failed while it was sent (RuntimeException)."),
+          String.valueOf(err))
+        check(!String.valueOf(err.getMessage).contains("the source broke mid-send"), String.valueOf(err))
       }
 
       add("G5 a stream source moves past maxBuffer") { net =>
@@ -940,6 +942,18 @@ object SdkBinaryTestMain {
         same("verified", B(false), prop(info(h).get("digest"), "verified"))
       }
     }
+    add("S10 a slot seeded with no type answers the type the operation declares") {
+      val values = new ArrayList[Object]()
+      seed.foreach(b => values.add(I(b & 0xff)))
+      val id = params(slot.point).values().toArray.headOption.map(String.valueOf).getOrElse("p1")
+      val sdk = ProjectNameSDK.testSDK(om(
+        "entity" -> om(slot.entity -> om(id -> om("id" -> id))),
+        "binary" -> om(slot.entity -> om(id -> om((if ("" == slot.slot) "$body" else slot.slot) -> values)))),
+        om("feature" -> om("binary" -> om("active" -> B(true)))))
+      val (_, h) = handle(sdk, slot)
+      same("bytes", seed, bytes(h))
+      same("type", media, info(h).get("type"))
+    }
     if (has("stream")) add("S5 stream() and pipe()") {
       val (_, h) = handle(mock(), slot)
       same("stream", seed, readAll(call(h, "stream", null, null).asInstanceOf[InputStream]))
@@ -981,7 +995,898 @@ object SdkBinaryTestMain {
     out.toSeq
   }
 
+  // ---- the hardening and transport blocks ----
+
+  // Every directory a case makes, removed however the run ends.
+  private val made = new java.util.concurrent.ConcurrentLinkedQueue[Path]()
+
+  private def scratch(): Path = tmpdir()
+
+  private def removeAll(): Unit = {
+    var d = made.poll()
+    while (d != null) {
+      try {
+        val walk = Files.walk(d)
+        try walk.sorted(java.util.Comparator.reverseOrder[Path]()).forEach(p => try Files.deleteIfExists(p) catch { case _: Exception => })
+        finally walk.close()
+      }
+      catch { case _: Exception => }
+      d = made.poll()
+    }
+  }
+
+  // A body read a chunk at a time; it fails with `broken` once its chunks run
+  // out, and counts what was pulled and each first close.
+  final class Chunked(chunks: Seq[Array[Byte]], broken: String, script: Script) extends InputStream {
+    private val q = scala.collection.mutable.Queue[Array[Byte]](chunks*)
+    private var current: Array[Byte] = Array.emptyByteArray
+    private var at = 0
+    @volatile private var closed = false
+    def isClosed: Boolean = closed
+    override def read(): Int = {
+      val one = new Array[Byte](1)
+      if (read(one, 0, 1) < 0) -1 else one(0) & 0xff
+    }
+    override def read(buf: Array[Byte], off: Int, len: Int): Int = {
+      if (closed) throw new java.io.IOException("closed")
+      if (0 == len) return 0
+      if (at >= current.length) {
+        if (q.isEmpty) {
+          if (broken != null) throw new java.io.IOException(broken)
+          return -1
+        }
+        current = q.dequeue()
+        at = 0
+        script.pulled.incrementAndGet()
+      }
+      val n = Math.min(len, current.length - at)
+      System.arraycopy(current, at, buf, off, n)
+      at += n
+      n
+    }
+    override def close(): Unit = if (!closed) { closed = true; script.cancels.incrementAndGet() }
+  }
+
+  // A scripted system.fetch: each call answered by the case's script.
+  final class Script {
+    @volatile var answer: (Int, String, JMap[String, Object]) => Object = (_, _, _) => null
+    val defs = new ArrayList[(String, JMap[String, Object])]()
+    val calls = new java.util.concurrent.atomic.AtomicInteger()
+    val cancels = new java.util.concurrent.atomic.AtomicInteger()
+    val pulled = new java.util.concurrent.atomic.AtomicInteger()
+    val fetch: BiFunction[String, JMap[String, Object], Object] = (url, d) => {
+      val n = calls.incrementAndGet()
+      defs.synchronized(defs.add((url, d)))
+      answer(n, url, d)
+    }
+
+    def reply(media: String, chunks: Seq[Array[Byte]], status: Int = 200, headers: Seq[(String, String)] = Nil,
+        broken: String = null, extra: Seq[(String, Object)] = Nil): JMap[String, Object] = {
+      val hs = new LinkedHashMap[String, Object]()
+      if (media != null) hs.put("content-type", media)
+      headers.foreach { case (k, v) => hs.put(k, v) }
+      val json: Supplier[Object] = () => SCALAPACKAGE.utility.Json.parse("{\"id\":\"p1\"}")
+      merge(om("status" -> I(status), "statusText" -> "OK", "headers" -> hs, "json" -> json,
+        "stream" -> new Chunked(chunks, broken, this)), om(extra*))
+    }
+
+    def record(): JMap[String, Object] = {
+      val json: Supplier[Object] = () => SCALAPACKAGE.utility.Json.parse("{\"id\":\"p1\"}")
+      om("status" -> I(200), "statusText" -> "OK", "headers" -> om("content-type" -> "application/json"),
+        "json" -> json, "body" -> "{\"id\":\"p1\"}")
+    }
+
+    def lastDef: JMap[String, Object] = defs.synchronized(defs.get(defs.size - 1)._2)
+  }
+
+  private def sclient(script: Script, opts: JMap[String, Object] = om(), sdkopts: JMap[String, Object] = om()): ProjectNameSDK =
+    client("http://api.test", opts, merge(om("system" -> om("fetch" -> script.fetch)), sdkopts))
+
+  private def drain(body: Object): Array[Byte] = body match {
+    case in: InputStream => in.readAllBytes()
+    case b: Array[Byte] => b
+    case s: String => s.getBytes(StandardCharsets.UTF_8)
+    case _ => Array.emptyByteArray
+  }
+
+  private def mediaOf(slot: Slot): String = prop(slot.point.get("response"), "media") match {
+    case s: String => s
+    case _ => "application/octet-stream"
+  }
+
+  private def shown(e: SdkError): String = e.getMessage + " " + String.valueOf(e.result) + " " + String.valueOf(e.spec)
+
+  private def contains(hay: String, needle: String): Boolean = hay != null && hay.contains(needle)
+
+  private def raising: JMap[String, Object] = om("progress" -> ((_: JMap[String, Object]) => throw new RuntimeException("CALLER-CALLBACK")))
+
+  private def B8(s: String): Array[Byte] = s.getBytes(StandardCharsets.UTF_8)
+
+  private def fifo(dir: Path, name: String): Path = {
+    val p = dir.resolve(name)
+    try {
+      val made = new ProcessBuilder("mkfifo", p.toString).redirectErrorStream(true).start()
+      if (made.waitFor() == 0 && Files.exists(p)) p else null
+    }
+    catch { case _: Exception => null }
+  }
+
+  private def savedInto(script: Script, slot: Slot, disposition: String): (Seq[String], SdkError) = {
+    val dir = scratch()
+    script.answer = (_, _, _) => script.reply(mediaOf(slot), Seq(B8("abc")), headers = Seq("content-disposition" -> disposition))
+    val (_, h) = handle(sclient(script), slot)
+    try { call(h, "saveInto", dir.toString, null, null); (listing(dir), null) }
+    catch { case e: SdkError => (listing(dir), e) }
+  }
+
+  // In a frame of its own, so that no local of the caller keeps the entity.
+  private var readers: Seq[Slot] = Nil
+
+  private def readThenForget(sdk: ProjectNameSDK, r: Slot): java.lang.ref.WeakReference[Object] = {
+    val (ent, h) = handle(sdk, r)
+    bytes(h)
+    new java.lang.ref.WeakReference[Object](ent)
+  }
+
+  private def hardeningCases(r: Option[Slot], w: Option[Slot], m: Option[Slot]): Seq[(String, Script => Unit)] = {
+    val out = scala.collection.mutable.ArrayBuffer[(String, Script => Unit)]()
+    def add(name: String)(run: Script => Unit): Unit = out += ((name, run))
+
+    r.foreach { r =>
+      val media = mediaOf(r)
+      val body = Array.tabulate[Byte](5000)(i => i.toByte)
+
+      add("H1: a 204, a 300 and a redirect past the hop limit are their status errors") { s =>
+        for ((status, loc) <- Seq((204, null), (300, null), (302, "/again"))) {
+          s.answer = (_, _, _) => s.reply(media, Nil, status = status,
+            headers = if (loc == null) Nil else Seq("location" -> loc))
+          val (_, h) = handle(sclient(s), r)
+          val e = refused(bytes(h))
+          same("code", "request_status", e.code)
+          same("status " + status, I(status), I(e.status))
+        }
+        same("hops", I(1 + 1 + 6), I(s.calls.get))
+      }
+
+      if (has("fs")) add("H1: a 304 to a conditional save leaves the file and creates nothing") { s =>
+        val dir = scratch()
+        val path = dir.resolve("kept.bin")
+        Files.write(path, B8("mine"))
+        s.answer = (_, _, _) => s.reply(media, Nil, status = 304, headers = Seq("etag" -> ETAG))
+        val (_, h) = handle(sclient(s), r)
+        val e = refused(call(h, "save", path.toString, om("overwrite" -> B(true), "ifNoneMatch" -> ETAG), null))
+        same("code", "request_status", e.code)
+        same("304", I(304), I(e.status))
+        same("kept", "mine", new String(Files.readAllBytes(path), StandardCharsets.UTF_8))
+        same("listing", Seq("kept.bin"), listing(dir))
+        check(1 <= s.cancels.get, "the body was not released")
+      }
+
+      add("H2: a Content-Range other than the range asked, or unparsable, is refused") { s =>
+        def ask(start: Int, last: Int = 0) = om("range" -> (if (0 < last) om("last" -> I(last))
+          else om("start" -> I(start), "length" -> I(10))))
+        for ((opts, cr) <- Seq((ask(0, 10), "bytes 0-9/*"), (ask(0), "bytes 0-9/5"), (ask(0), "bytes 0-9/9"),
+            (ask(5), "bytes 5-2/*"), (ask(5), "bytes 5-2/3"), (ask(0), "bytes 0x0-9/10"), (ask(0), "bytes +0-9/10"),
+            (ask(0), "bytes 0-9/99999999999999999999"), (ask(0), "bytes 0-99999999999999999999/*"),
+            (ask(0), "bytes 0-9"), (ask(0), "Bytes 0-9/10"), (ask(0), "bytes  0-9/10"), (ask(0), "bytes 0-1_0/20"))) {
+          s.answer = (_, _, _) => s.reply(media, Seq(Array.fill[Byte](10)('x')), status = 206, headers = Seq("content-range" -> cr))
+          val (_, h) = handle(sclient(s), r)
+          same("code for " + cr, "binary_truncated", code(bytes(h, opts)))
+        }
+        s.answer = (_, _, _) => s.reply(media, Seq(Array.fill[Byte](10)('x')), status = 206, headers = Seq("content-range" -> "bytes 0-9/10"))
+        val (_, h) = handle(sclient(s), r)
+        same("read", Array.fill[Byte](10)('x'), bytes(h, ask(0)))
+      }
+
+      add("H3: a Content-Length not all digits is undeclared; one that does not fit is too large") { s =>
+        for (len <- Seq("0x10", "+16", "1e1", "1_6")) {
+          s.answer = (_, _, _) => s.reply(media, Seq(Array.fill[Byte](100)('y')), headers = Seq("content-length" -> len))
+          val (_, h) = handle(sclient(s), r)
+          same("whole for " + len, Array.fill[Byte](100)('y'), bytes(h))
+        }
+        s.answer = (_, _, _) => s.reply(media, Seq(Array.fill[Byte](100)('y')), headers = Seq("content-length" -> "99999999999999999999"))
+        val (_, h) = handle(sclient(s), r)
+        val e = refused(bytes(h))
+        same("code", "binary_too_large", e.code)
+        check(contains(e.getMessage, "does not fit a safe integer"), e.getMessage)
+      }
+
+      add("H4: a body that ends before its declared length is binary_truncated, its cause unseen") { s =>
+        s.answer = (_, _, _) => s.reply(media, Seq(body.take(1000)), headers = Seq("content-length" -> "5000"),
+          broken = "SOCKET-SECRET reset")
+        val (_, h) = handle(sclient(s), r)
+        val e = refused(bytes(h))
+        same("code", "binary_truncated", e.code)
+        check(contains(e.getMessage, "The transfer stopped after 1000 of 5000 bytes."), e.getMessage)
+        check(!contains(shown(e), "SOCKET-SECRET"), shown(e))
+        check(1 <= s.cancels.get, "the body was not released")
+      }
+
+      add("H5: a numeric option out of range takes its default; a range past 2^53 is invalid") { s =>
+        for (v <- Seq[Object](I(-1), java.lang.Double.valueOf(Double.NaN), java.lang.Double.valueOf(Double.PositiveInfinity),
+            java.lang.Double.valueOf(1.5), java.lang.Long.valueOf(9007199254740992L))) {
+          s.answer = (_, _, _) => s.reply(media, Seq(body))
+          val (_, h) = handle(sclient(s, om("maxBytes" -> v)), r)
+          same("bytes " + v, body, bytes(h))
+          if (has("stream")) {
+            val got = new ByteArrayOutputStream()
+            call(h, "pipe", ((c: Array[Byte]) => got.write(c)), null, null)
+            same("pipe " + v, body, got.toByteArray)
+          }
+        }
+        val before = s.calls.get
+        val (_, h) = handle(sclient(s), r)
+        for (range <- Seq(om("start" -> java.lang.Long.valueOf(9007199254740991L), "length" -> I(2)),
+            om("last" -> java.lang.Double.valueOf(1e300)), om("start" -> I(0), "length" -> java.lang.Double.valueOf(1e300)),
+            om("start" -> java.lang.Double.valueOf(1.5), "length" -> I(2)))) {
+          same("range " + range, "binary_range_invalid", code(bytes(h, om("range" -> range))))
+        }
+        same("no request", I(before), I(s.calls.get))
+      }
+
+      add("H6: a digest that does not parse fails closed; of two, the last counts") { s =>
+        val right = sha("sha-256", body)
+        val wrong = sha("sha-256", B8("not the body"))
+        def answer(repr: String): Unit = s.answer = (_, _, _) => s.reply(media, Seq(body), headers = Seq("repr-digest" -> repr))
+        answer("sha-256=:not base64!:")
+        val (_, h) = handle(sclient(s), r)
+        val e = refused(bytes(h))
+        same("code", "binary_digest_mismatch", e.code)
+        check(contains(e.getMessage, "The server's sha-256 digest is not a base64 value."), e.getMessage)
+        answer("sha-512=:abc:, " + right)
+        same("a bad sha-512", "binary_digest_mismatch", code(bytes(h)))
+        if (has("digest")) {
+          answer(wrong + ", " + right)
+          same("the last counts", body, bytes(h))
+          answer(right + ", " + wrong)
+          same("the last counts, wrong", "binary_digest_mismatch", code(bytes(h)))
+        }
+      }
+
+      add("H7: an error answer to a file point is read to 64 KiB, the rest cancelled") { s =>
+        s.answer = (_, _, _) => s.reply("application/json", Seq.fill(40)(Array.fill[Byte](8192)(' ')), status = 500)
+        val (_, h) = handle(sclient(s), r)
+        val e = refused(bytes(h))
+        same("500", I(500), I(e.status))
+        same("pulled", I(8), I(s.pulled.get))
+        same("released", I(1), I(s.cancels.get))
+      }
+
+      add("H13: the explain record never holds the transfer record") { s =>
+        val canary = "CANARY-BYTES-q9w8e7"
+        val content = B8(canary + ("z" * 100))
+        s.answer = (_, _, _) => s.reply(media, Seq(content))
+        val (_, h) = handle(sclient(s), r)
+        def look(what: String, explain: JMap[String, Object]): Unit = {
+          val fd = Helpers.toMapAny(explain.get("fetchdef"))
+          check(fd != null, what + ": no fetchdef")
+          check(!fd.containsKey("transfer") && !fd.containsKey("reopen"), what + ": the transfer record")
+          check(!contains(String.valueOf(explain), canary), what + ": the canary")
+        }
+        val explain = om()
+        same("bytes", content, bytes(h, null, om("explain" -> explain)))
+        look("bytes", explain)
+        if (has("stream")) {
+          val e2 = om()
+          readAll(call(h, "stream", null, om("explain" -> e2)).asInstanceOf[InputStream])
+          look("stream", e2)
+        }
+        if (has("fs")) {
+          val e3 = om()
+          call(h, "save", scratch().resolve("x.bin").toString, null, om("explain" -> e3))
+          look("save", e3)
+        }
+      }
+
+      add("H16: a refused or abandoned download releases its body") { s =>
+        val (_, h) = handle(sclient(s), r)
+        def released(what: String, answer: () => Object, run: => Any): Unit = {
+          s.cancels.set(0)
+          s.answer = (_, _, _) => answer()
+          try run catch { case _: SdkError => }
+          same(what + " released", I(1), I(s.cancels.get))
+        }
+        released("304", () => s.reply(media, Seq(B8("x")), status = 304), bytes(h))
+        released("a wrong type", () => s.reply("text/html", Seq(B8("x"))), bytes(h))
+        released("a 500", () => s.reply(media, Seq(B8("x")), status = 500), bytes(h))
+        released("a body that breaks", () => s.reply(media, Seq(B8("x")), broken = "reset"), bytes(h))
+        released("a range ignored", () => s.reply(media, Seq(B8("x"))), bytes(h, om("range" -> om("start" -> I(0), "length" -> I(10)))))
+        if (has("stream")) released("stream() cancelled", () => s.reply(media, Seq(B8("a"), B8("b"))), {
+          val in = call(h, "stream", null, null).asInstanceOf[InputStream]
+          in.read()
+          in.close()
+        })
+      }
+
+      add("H17: the feature knows its records weakly") { s =>
+        s.answer = (_, _, _) => s.reply(media, Seq(body))
+        val sdk = sclient(s)
+        val ref = readThenForget(sdk, r)
+        s.defs.synchronized(s.defs.clear())
+        for (_ <- 1 to 5 if ref.get != null) { System.gc(); Thread.sleep(20) }
+        check(ref.get == null, "the entity was kept")
+      }
+
+      if (has("stream")) {
+        add("H19: a slow reader holds the download back") { s =>
+          s.answer = (_, _, _) => s.reply(media, Seq.fill(10)(Array.fill[Byte](1000)('d')))
+          val (_, h) = handle(sclient(s), r)
+          val in = call(h, "stream", null, null).asInstanceOf[InputStream]
+          in.read(new Array[Byte](10))
+          same("pulled", I(1), I(s.pulled.get))
+          in.close()
+        }
+
+        add("H42: a stream() that was never read is let go by cancel()") { s =>
+          for (times <- Seq(1, 2)) {
+            s.cancels.set(0)
+            s.pulled.set(0)
+            s.answer = (_, _, _) => s.reply(media, Seq(B8("a"), B8("b")))
+            val (_, h) = handle(sclient(s), r)
+            val in = call(h, "stream", null, null)
+            for (_ <- 1 to times) call(in, "cancel")
+            same("cancelled", I(1), I(s.cancels.get))
+            same("unread", I(0), I(s.pulled.get))
+            same("nothing after", I(-1), I(in.asInstanceOf[InputStream].read()))
+          }
+        }
+
+        add("A6: a stream() that fails while it is read is the SDK's error, with its prefix") { s =>
+          s.answer = (_, _, _) => s.reply(media, Seq(B8("abc")), headers = Seq("content-length" -> "5000"))
+          val (_, h) = handle(sclient(s), r)
+          val e = refused(readAll(call(h, "stream", null, null).asInstanceOf[InputStream]))
+          val prefix = "ProjectNameSDK: load: "
+          same("code", "binary_truncated", e.code)
+          check(e.getMessage.startsWith(prefix), e.getMessage)
+          check(!e.getMessage.substring(1).contains(prefix), e.getMessage)
+        }
+
+        add("A6: a stream() is recorded as handed over, with no byte count") { s =>
+          var metrics: JMap[String, Object] = null
+          var audit: JMap[String, Object] = null
+          val keepM: java.util.function.Consumer[JMap[String, Object]] = m => metrics = m
+          val keepA: java.util.function.Consumer[JMap[String, Object]] = a => audit = a
+          s.answer = (_, _, _) => s.reply(media, Seq(body))
+          val sdk = new ProjectNameSDK(om("base" -> "http://api.test", "system" -> om("fetch" -> s.fetch),
+            "feature" -> om("binary" -> om("active" -> B(true)), "metrics" -> om("active" -> B(true), "sink" -> keepM),
+              "audit" -> om("active" -> B(true), "sink" -> keepA))))
+          val (_, h) = handle(sdk, r)
+          readAll(call(h, "stream", null, null).asInstanceOf[InputStream])
+          if (metrics == null || audit == null) println("skip A6 record: this SDK has no metrics and audit features on")
+          else {
+            check(prop(metrics.get("total"), "bytes") == null, "a byte total: " + metrics)
+            same("streamed", B(true), audit.get("streamed"))
+            check(audit.get("bytes") == null, "bytes: " + audit)
+            bytes(h)
+            same("read counted", I(5000), prop(prop(metrics.get("total"), "bytes"), "read"))
+            same("bytes", I(5000), audit.get("bytes"))
+            check(audit.get("streamed") == null, "streamed: " + audit)
+          }
+        }
+      }
+
+      add("A11: a slot name is never a key of a plain table") { s =>
+        val named = (readers :+ r).map(one => handle(sclient(s), one)._1)
+          .find(ent => ent.getClass.getMethods.exists(m => m.getName == "binary" && 1 == m.getParameterCount))
+        named match {
+          case None => println("skip A11 slot names: no entity here takes a slot name")
+          case Some(ent) =>
+            val binary = ent.getClass.getMethods.find(m => m.getName == "binary" && 1 == m.getParameterCount).get
+            for (name <- Seq("toString", "__proto__", "constructor")) {
+              val h = binary.invoke(ent, name)
+              same(name, "binary_slot_unknown", code(info(h)))
+            }
+        }
+      }
+
+      add("H20: a supplied fetch is asked not to follow, and its own redirect is refused") { s =>
+        s.answer = (_, _, _) => s.reply(media, Seq(body), extra = Seq("redirected" -> B(true)))
+        val (_, h) = handle(sclient(s), r)
+        val e = refused(bytes(h))
+        same("code", "binary_redirect_refused", e.code)
+        check(contains(e.getMessage, "the transport followed a redirect itself"), e.getMessage)
+        same("manual", "manual", s.lastDef.get("redirect"))
+        s.answer = (_, _, _) => s.reply(media, Seq(body), extra = Seq("url" -> "http://elsewhere.test/x"))
+        same("final url", "binary_redirect_refused", code(bytes(h)))
+        same("released", I(2), I(s.cancels.get))
+      }
+
+      add("H22: a progress callback that throws never changes a read") { s =>
+        s.answer = (_, _, _) => s.reply(media, Seq(body))
+        val (_, h) = handle(sclient(s), r)
+        same("bytes", body, bytes(h, null, raising))
+        same("info", I(200), info(h).get("status"))
+      }
+
+      add("H29: a coded answer is never digest-verified; identity listed twice is identity") { s =>
+        val coded = B8("GZIPPED-BYTES")
+        s.answer = (_, _, _) => s.reply(media, Seq(body), headers = Seq("content-encoding" -> "gzip",
+          "repr-digest" -> sha("sha-256", coded), "content-digest" -> sha("sha-256", coded)))
+        val (_, h) = handle(sclient(s, om("identity" -> B(false))), r)
+        same("resolves", body, bytes(h))
+        val d = Helpers.toMapAny(info(h).get("digest"))
+        same("algorithm", "sha-256", d.get("algorithm"))
+        same("unverified", B(false), d.get("verified"))
+        same("coded", "coded", d.get("reason"))
+        val (_, h2) = handle(sclient(s, om("identity" -> B(false), "requireDigest" -> B(true))), r)
+        same("required", "binary_digest_required", code(bytes(h2)))
+        for (enc <- Seq("identity, identity", " IDENTITY ,identity")) {
+          s.answer = (_, _, _) => s.reply(media, Seq(body), headers = Seq("content-encoding" -> enc, "repr-digest" -> sha("sha-256", body)))
+          val (_, h3) = handle(sclient(s), r)
+          same("identity " + enc, body, bytes(h3))
+          same("verified", B(has("digest")), prop(info(h3).get("digest"), "verified"))
+          check(prop(info(h3).get("digest"), "reason") == null, "a reason")
+        }
+      }
+
+      if (has("fs")) {
+        add("H8 H9: a missing directory and a long name are refused before any request, naming no path") { s =>
+          val dir = scratch()
+          Files.write(dir.resolve("file.txt"), B8("x"))
+          val (_, h) = handle(sclient(s), r)
+          for ((path, msg) <- Seq((dir.resolve("no-such-SECRETDIR").resolve("x.bin"), "The destination's directory cannot be used (ENOENT)."),
+              (dir.resolve("file.txt").resolve("x.bin"), "The destination's directory is not a directory."),
+              (dir.resolve("n" * 300), "(ENAMETOOLONG)."))) {
+            val before = s.calls.get
+            val e = refused(call(h, "save", path.toString, null, null))
+            same("code", "binary_path_refused", e.code)
+            check(contains(e.getMessage, msg), e.getMessage)
+            check(!contains(shown(e), dir.toString) && !contains(shown(e), "SECRETDIR"), shown(e))
+            same("no request", I(before), I(s.calls.get))
+          }
+        }
+
+        add("H9: a special file is never a destination, nor a source") { s =>
+          val dir = scratch()
+          fifo(dir, "pipe") match {
+            case null => println("skip H9: no FIFO here")
+            case path =>
+              val sdk = sclient(s)
+              val (_, h) = handle(sdk, r)
+              same("destination", "binary_path_refused", code(call(h, "save", path.toString, om("overwrite" -> B(true)), null)))
+              same("source", "binary_source_refused", code(sdk.binary.path(path.toString)))
+              same("no request", I(0), I(s.calls.get))
+          }
+        }
+
+        add("H10: a server name of 250 bytes saves whole; of 300, cut at a character") { s =>
+          val long = "a" * 246 + ".bin"
+          savedInto(s, r, "attachment; filename=\"" + long + "\"") match {
+            case (Seq(name), null) => same("whole", long, name)
+            case other => throw new AssertionError("250: " + other)
+          }
+          if (!"é".equals(new String("é".getBytes(StandardCharsets.UTF_8), java.nio.charset.Charset.defaultCharset())) ||
+              !"UTF-8".equalsIgnoreCase(System.getProperty("sun.jnu.encoding", ""))) {
+            println("skip H10 multi-byte: the JVM cannot form such a path in this locale")
+          }
+          else savedInto(s, r, "attachment; filename*=UTF-8''" + "%C3%A9" * 150) match {
+            case (Seq(name), null) => same("cut", I(254), I(name.getBytes(StandardCharsets.UTF_8).length))
+            case other => throw new AssertionError("300: " + other)
+          }
+        }
+
+        for ((label, disposition, expected) <- Seq(
+            ("H11", "attachment; filename=\".bashrc\"", "bashrc"),
+            ("H11", "attachment; filename*=UTF-8''invoice%E2%80%AEtxt.exe", "invoicetxt.exe"),
+            ("H11", "attachment; filename*=UTF-8''a%C2%85b%E2%80%A8c.wav", "abc.wav"),
+            ("H11", "attachment; filename=\"plain.wav\"; filename*=UTF-8''bad%ZZ.wav", "plain.wav"),
+            ("H11", "attachment; filename=\"plain.wav\"; filename*=UTF-8''bad%C3.wav", "plain.wav"),
+            ("H11", "attachment; filename*=UTF-8''%E3%80%80", null),
+            ("A11", "attachment; filename*=UTF-8''invoice%D8%9Ctxt.exe", "invoicetxt.exe"),
+            ("A11", "attachment; filename*=UTF-8''pay%E2%80%8Bpal.exe", "paypal.exe"),
+            ("A11", "attachment; filename*=UTF-8''%EF%BB%BFreport.pdf", "report.pdf"),
+            ("A11", "attachment; filename*=UTF-8''%E2%80%8B", null),
+            ("A11", "attachment; filename=\"safe.txt; filename*=UTF-8''evil.exe\"", "safe.txt; filename=UTF-8''evil.exe"),
+            ("A11", "attachment; xfilename=\"chosen.exe\"", null),
+            ("A11", "attachment; filename=\"a.wav\"; xfilename*=UTF-8''b.wav", "a.wav"))) {
+          add(label + ": " + disposition) { s =>
+            savedInto(s, r, disposition) match {
+              case (Seq(name), null) if expected != null => same("saved as", expected, name)
+              case (Seq(), e) if expected == null && e != null => same("no name", "binary_path_refused", e.code)
+              case other => throw new AssertionError("got " + other)
+            }
+          }
+        }
+
+        add("H12: a progress callback that throws is ignored; a body that breaks leaves no partial") { s =>
+          val dir = scratch()
+          s.answer = (_, _, _) => s.reply(media, Seq(B8("abc")), headers = Seq("content-length" -> "5000"), broken = "reset")
+          val (_, h) = handle(sclient(s), r)
+          same("code", "binary_truncated", code(call(h, "save", dir.resolve("x.bin").toString, null, raising)))
+          same("empty", Seq(), listing(dir))
+        }
+
+        add("H22: a progress callback that throws never changes a save") { s =>
+          val dir = scratch()
+          s.answer = (_, _, _) => s.reply(media, Seq(body))
+          val (ent, h) = handle(sclient(s), r)
+          check(call(h, "save", dir.resolve("x.bin").toString, null, raising) eq ent, "not the entity")
+          same("file", body, Files.readAllBytes(dir.resolve("x.bin")))
+          same("one request", I(1), I(s.calls.get))
+        }
+
+        add("H14: a cancel from another thread interrupts a stalled save, and leaves nothing") { s =>
+          val dir = scratch()
+          val stalled = new CountDownLatch(1)
+          val signal = new java.util.concurrent.CompletableFuture[Object]()
+          s.answer = (_, _, _) => {
+            val hs = om("content-type" -> media, "content-length" -> "5000")
+            val in = new InputStream {
+              private var n = 0
+              override def read(): Int = throw new java.io.IOException("one byte")
+              override def read(buf: Array[Byte], off: Int, len: Int): Int = {
+                n += 1
+                if (1 < n) { stalled.countDown(); Thread.sleep(20000) }
+                buf(off) = 'c'
+                1
+              }
+              override def close(): Unit = s.cancels.incrementAndGet()
+            }
+            om("status" -> I(200), "statusText" -> "OK", "headers" -> hs, "stream" -> in)
+          }
+          val t = new Thread(() => { stalled.await(); Thread.sleep(50); signal.complete("stop"); () })
+          t.setDaemon(true)
+          t.start()
+          val (_, h) = handle(sclient(s), r)
+          val t0 = System.nanoTime()
+          same("code", "request_aborted", code(call(h, "save", dir.resolve("x.bin").toString, null, om("signal" -> signal))))
+          check((System.nanoTime() - t0) / 1000000L < 3000, "not prompt")
+          check(1 <= s.cancels.get, "the body was not closed")
+          same("empty", Seq(), listing(dir))
+        }
+
+        add("H27: a name the server gives never replaces a file, whatever overwrite says") { s =>
+          val dir = scratch()
+          Files.write(dir.resolve("take.bin"), B8("mine"))
+          s.answer = (_, _, _) => s.reply(media, Seq(body), headers = Seq("content-disposition" -> "attachment; filename=\"take.bin\""))
+          val (_, h) = handle(sclient(s), r)
+          val e = refused(call(h, "saveInto", dir.toString, om("overwrite" -> B(true)), null))
+          same("code", "binary_exists", e.code)
+          check(contains(e.getMessage, "a name the server gives never replaces a file"), e.getMessage)
+          same("kept", "mine", new String(Files.readAllBytes(dir.resolve("take.bin")), StandardCharsets.UTF_8))
+          same("nothing else", Seq("take.bin"), listing(dir))
+          s.answer = (_, _, _) => s.reply(media, Seq(body))
+          call(h, "saveInto", dir.toString, om("overwrite" -> B(true), "name" -> "take.bin"), null)
+          same("the caller's own name", body, Files.readAllBytes(dir.resolve("take.bin")))
+        }
+      }
+    }
+
+    w.foreach { w =>
+      val content = Array.tabulate[Byte](3000)(i => (i * 3).toByte)
+      def readsBody(s: Script): (Int, String, JMap[String, Object]) => Object = (_, _, d) => { drain(d.get("body")); s.record() }
+
+      if (has("stream")) {
+        add("H19: a slow transport holds the upload back") { s =>
+          var handed = 0
+          var most = 0
+          s.answer = (_, _, d) => {
+            d.get("body") match {
+              case in: InputStream =>
+                var k = 0
+                val buf = new Array[Byte](300)
+                while (0 <= in.read(buf)) { k += 1; most = Math.max(most, handed - k) }
+              case _ =>
+            }
+            s.record()
+          }
+          val sdk = sclient(s)
+          val src = sdk.binary.stream(Iterator.fill(10)({ handed += 1; Array.fill[Byte](300)('u') }))
+          call(handle(sdk, w)._2, "put", src, null, null)
+          same("ahead by", I(0), I(most))
+          same("all given", I(10), I(handed))
+        }
+
+        add("a stream source declaring more bytes than it yields, or fewer, is refused") { s =>
+          s.answer = readsBody(s)
+          val sdk = sclient(s)
+          val (_, h) = handle(sdk, w)
+          val e = refused(call(h, "put", sdk.binary.stream(Iterator(B8("abc"), B8("de")), 10L), null, null))
+          same("code", "binary_source_refused", e.code)
+          check(contains(e.getMessage, "A stream source gave 5 of the 10 bytes it declared."), e.getMessage)
+          val e2 = refused(call(h, "put", sdk.binary.stream(Iterator(B8("abc"), B8("de")), 3L), null, null))
+          check(contains(e2.getMessage, "A stream source gave more than the 3 bytes it declared."), e2.getMessage)
+        }
+
+        add("H15: an upload answered early releases its stream source") { s =>
+          s.answer = (_, _, d) => {
+            d.get("body") match { case in: InputStream => in.read(new Array[Byte](5)); case _ => }
+            val json: Supplier[Object] = () => null
+            om("status" -> I(412), "statusText" -> "Precondition Failed", "headers" -> om("content-type" -> "application/json"),
+              "json" -> json, "body" -> "{}")
+          }
+          val sdk = sclient(s)
+          val closed = new java.util.concurrent.atomic.AtomicInteger()
+          val caller = new ByteArrayInputStream(Array.fill[Byte](200000)('c')) {
+            override def close(): Unit = closed.incrementAndGet()
+          }
+          refused(call(handle(sdk, w)._2, "put", sdk.binary.stream(caller), null, null))
+          same("closed", I(1), I(closed.get))
+        }
+
+        add("H8: a caller's stream that fails is reported by what failed, never its text") { s =>
+          s.answer = readsBody(s)
+          val sdk = sclient(s)
+          val broken = new InputStream {
+            override def read(): Int = throw new java.io.IOException("SOURCE-SECRET text")
+          }
+          val e = refused(call(handle(sdk, w)._2, "put", sdk.binary.stream(broken), null, null))
+          same("code", "binary_source_refused", e.code)
+          check(contains(e.getMessage, "The stream source failed while it was sent (IOException)."), e.getMessage)
+          check(!contains(shown(e), "SOURCE-SECRET"), shown(e))
+        }
+      }
+
+      if (has("fs")) {
+        add("H8: a path source removed after it was made fails naming no path") { s =>
+          val dir = scratch()
+          val path = dir.resolve("secret-source.bin")
+          Files.write(path, B8("content"))
+          s.answer = readsBody(s)
+          val sdk = sclient(s)
+          val src = sdk.binary.path(path.toString)
+          Files.delete(path)
+          val e = refused(call(handle(sdk, w)._2, "put", src, null, null))
+          same("code", "binary_source_refused", e.code)
+          check(contains(e.getMessage, "cannot be opened (ENOENT)."), e.getMessage)
+          check(!contains(shown(e), "secret-source") && !contains(shown(e), dir.toString), shown(e))
+        }
+
+        add("H37: a path source replaced by a FIFO or another file is refused, without blocking") { s =>
+          val dir = scratch()
+          val path = dir.resolve("src.bin")
+          Files.write(path, content)
+          s.answer = readsBody(s)
+          val sdk = sclient(s)
+          val (_, h) = handle(sdk, w)
+          val src = sdk.binary.path(path.toString)
+          val other = dir.resolve("other.bin")
+          Files.write(other, Array.fill[Byte](content.length)('o'))
+          Files.move(other, path, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+          val e = refused(call(h, "put", src, null, null))
+          check(contains(e.getMessage, "is no longer the file it named"), e.getMessage)
+          val src2 = sdk.binary.path(path.toString)
+          Files.delete(path)
+          fifo(dir, "src.bin") match {
+            case null => println("skip H37 FIFO: no FIFO here")
+            case _ =>
+              val e2 = refused(call(h, "put", src2, null, null))
+              check(contains(e2.getMessage, "is no longer the file it named"), e2.getMessage)
+          }
+        }
+      }
+
+      add("H22 B10: a progress callback that throws never changes a put; info() has the bytes sent") { s =>
+        s.answer = readsBody(s)
+        val sdk = sclient(s)
+        val (ent, h) = handle(sdk, w)
+        check(call(h, "put", sdk.binary.bytes(content), null, raising) eq ent, "not the entity")
+        same("size", I(content.length), info(h).get("size"))
+      }
+
+      add("B10: a put the store answers counts the bytes sent") { s =>
+        val id = params(w.point).values().toArray.headOption.map(String.valueOf).getOrElse("p1")
+        val sdk = ProjectNameSDK.testSDK(om("entity" -> om(w.entity -> om(id -> om("id" -> id)))),
+          om("feature" -> om("binary" -> om("active" -> B(true)))))
+        val (_, h) = handle(sdk, w)
+        call(h, "put", sdk.binary.bytes(content), null, null)
+        same("size", I(content.length), info(h).get("size"))
+      }
+    }
+
+    m.foreach { m =>
+      if (has("fs") || has("stream")) add("H21: a multipart create answered 302 is refused; a 303 is followed") { s =>
+        val field = listOf(prop(m.point, "body").asInstanceOf[JMap[String, Object]].get("fields"))
+          .find(f => java.lang.Boolean.TRUE == prop(f, "binary")).map(f => String.valueOf(prop(f, "name"))).getOrElse("")
+        def send(): Any = {
+          val sdk = sclient(s)
+          val ent = entity(sdk, m.entity)
+          call(ent, m.op, merge(params(m.point), select(m.slot), om(field -> sdk.binary.bytes(B8("PART-CONTENT"), "part.bin"))), null)
+        }
+        s.answer = (n, _, d) => { drain(d.get("body")); if (1 == n) s.reply(null, Nil, status = 302, headers = Seq("location" -> "/moved")) else s.record() }
+        val method = try { send(); null } catch { case e: SdkError => e }
+        val first = String.valueOf(s.defs.synchronized(s.defs.get(0))._2.get("method"))
+        if ("POST" == first) {
+          check(method != null, "the 302 was followed")
+          same("code", "binary_redirect_refused", method.code)
+          check(contains(method.getMessage, "it would send the request again without its file"), method.getMessage)
+          same("one request", I(1), I(s.calls.get))
+        }
+        s.calls.set(0)
+        s.defs.synchronized(s.defs.clear())
+        s.answer = (n, _, d) => { drain(d.get("body")); if (1 == n) s.reply(null, Nil, status = 303, headers = Seq("location" -> "/moved")) else s.record() }
+        send()
+        same("followed", I(2), I(s.calls.get))
+        same("as a GET", "GET", s.defs.synchronized(s.defs.get(1))._2.get("method"))
+      }
+    }
+    out.toSeq
+  }
+
+  private def transportCases(r: Option[Slot], w: Option[Slot], m: Option[Slot]): Seq[(String, Script => Unit)] = {
+    val out = scala.collection.mutable.ArrayBuffer[(String, Script => Unit)]()
+    def add(name: String)(run: Script => Unit): Unit = out += ((name, run))
+
+    r.foreach { r =>
+      val media = mediaOf(r)
+
+      // A raw listener: a declared length, part of the body, then the socket
+      // closed, whatever the reader is doing.
+      def cutListener(): java.net.ServerSocket = {
+        val server = new java.net.ServerSocket(0, 50, java.net.InetAddress.getLoopbackAddress)
+        val t = new Thread(() => {
+          try while (!server.isClosed) {
+            val sock = server.accept()
+            try {
+              val in = sock.getInputStream
+              val head = new StringBuilder
+              while (!head.endsWith("\r\n\r\n")) { val c = in.read(); if (c < 0) throw new java.io.EOFException(); head.append(c.toChar) }
+              val o = sock.getOutputStream
+              o.write(("HTTP/1.1 200 OK\r\ncontent-type: " + media + "\r\ncontent-length: 1048576\r\n" +
+                "etag: \"cut\"\r\naccept-ranges: bytes\r\nconnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII))
+              o.write(Array.fill[Byte](200000)('k'))
+              o.flush()
+            }
+            catch { case _: Exception => }
+            finally sock.close()
+          }
+          catch { case _: Exception => }
+        })
+        t.setDaemon(true)
+        t.start()
+        server
+      }
+
+      if (has("stream")) add("H23: a body closed early under a slow reader fails the call, not the process") { s =>
+        val server = cutListener()
+        val uncaught = new java.util.concurrent.atomic.AtomicReference[Throwable]()
+        val before = Thread.getDefaultUncaughtExceptionHandler
+        Thread.setDefaultUncaughtExceptionHandler((_, e) => uncaught.set(e))
+        try {
+          val (_, h) = handle(client("http://127.0.0.1:" + server.getLocalPort), r)
+          var got = 0L
+          val e = refused(call(h, "pipe", ((c: Array[Byte]) => { got += c.length; Thread.sleep(15) }), null, null))
+          same("code", "binary_truncated", e.code)
+          check(got < 1048576, "all declared bytes taken")
+          check(uncaught.get == null, "uncaught: " + uncaught.get)
+        }
+        finally { Thread.setDefaultUncaughtExceptionHandler(before); server.close() }
+      }
+
+      if (has("fs")) add("H23: a body closed early fails a save and leaves nothing behind") { s =>
+        val server = cutListener()
+        try {
+          val dir = scratch()
+          val (_, h) = handle(client("http://127.0.0.1:" + server.getLocalPort), r)
+          same("code", "binary_truncated", code(call(h, "save", dir.resolve("x.bin").toString, null, null)))
+          same("empty", Seq(), listing(dir))
+        }
+        finally server.close()
+      }
+
+      add("H28: a suffix range is answered whole, or refused") { s =>
+        val ask = om("range" -> om("last" -> I(100)))
+        def answer(cr: String, n: Int): Unit =
+          s.answer = (_, _, _) => s.reply(media, Seq(Array.fill[Byte](n)('s')), status = 206, headers = Seq("content-range" -> cr))
+        val (_, h) = handle(sclient(s), r)
+        answer("bytes 998-999/1000", 2)
+        same("a part of the suffix", "binary_truncated", code(bytes(h, ask)))
+        answer("bytes 0-69/70", 70)
+        same("a shorter file whole", I(70), I(bytes(h, ask).length))
+        answer("bytes 900-999/1000", 100)
+        same("the suffix", I(100), I(bytes(h, ask).length))
+      }
+
+      // The listener sends at once; the reader waits several times the idle
+      // limit between reads, and the limit must not fire.
+      add("H30: the idle limit times the network, not a reader that waits") { s =>
+        val server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/", (ex: HttpExchange) => {
+          try {
+            ex.getRequestBody.readAllBytes()
+            ex.getResponseHeaders.set("Content-Type", media)
+            ex.sendResponseHeaders(200, 200000)
+            ex.getResponseBody.write(Array.fill[Byte](200000)('i'))
+          }
+          catch { case _: Exception => }
+          finally ex.close()
+        })
+        server.start()
+        try {
+          val base = "http://127.0.0.1:" + server.getAddress.getPort
+          val (_, h) = handle(client(base, om("idle" -> I(200))), r)
+          if (has("stream")) {
+            val in = call(h, "stream", null, null).asInstanceOf[InputStream]
+            val buf = new Array[Byte](65536)
+            var n = 0L
+            var k = in.read(buf)
+            while (0 <= k) { n += k; Thread.sleep(1000); k = in.read(buf) }
+            same("stream", I(200000), I(n.toInt))
+            var p = 0L
+            call(h, "pipe", ((c: Array[Byte]) => { p += c.length; Thread.sleep(1000) }), null, null)
+            same("pipe", I(200000), I(p.toInt))
+            val late = call(h, "stream", null, null).asInstanceOf[InputStream]
+            Thread.sleep(1500)
+            same("unread, then read", I(200000), I(readAll(late).length))
+          }
+          else same("bytes", I(200000), I(bytes(h).length))
+        }
+        finally server.stop(0)
+      }
+
+      add("A11: a redirect's body is released, followed or refused") { s =>
+        var moved: JMap[String, Object] = null
+        s.answer = (n, _, _) => if (1 == n) { moved = s.reply(media, Seq(B8("moved")), status = 302, headers = Seq("location" -> "/moved")); moved }
+          else s.reply(media, Seq(B8("here")))
+        val (_, h) = handle(sclient(s), r)
+        same("followed", B8("here"), bytes(h))
+        check(moved.get("stream").asInstanceOf[Chunked].isClosed, "the redirect's body was not released")
+        s.cancels.set(0)
+        s.answer = (_, _, _) => s.reply(media, Seq(B8("moved")), status = 302, headers = Seq("location" -> "ftp://elsewhere.test/x"))
+        same("refused", "binary_redirect_refused", code(bytes(h)))
+        same("released when refused", I(1), I(s.cancels.get))
+      }
+    }
+
+    def filed(label: String)(send: (ProjectNameSDK, Object) => Any): Unit = add(label) { s =>
+      def source(sdk: ProjectNameSDK): Object =
+        if (has("fs")) {
+          val path = scratch().resolve("file.bin")
+          Files.write(path, B8("FILE-CONTENT"))
+          sdk.binary.path(path.toString)
+        }
+        else sdk.binary.bytes(B8("FILE-CONTENT"))
+      for (status <- Seq(307, 308)) {
+        s.calls.set(0)
+        val bodies = new ArrayList[String]()
+        s.answer = (n, _, d) => {
+          bodies.add(new String(drain(d.get("body")), StandardCharsets.ISO_8859_1))
+          if (1 == n) s.reply(null, Nil, status = status, headers = Seq("location" -> "/moved")) else s.record()
+        }
+        val sdk = sclient(s)
+        send(sdk, source(sdk))
+        same("followed " + status, I(2), I(s.calls.get))
+        check(bodies.get(0) == bodies.get(1) && bodies.get(1).contains("FILE-CONTENT"), "the whole body again: " + bodies)
+      }
+      for ((headers, why) <- Seq((Seq("location" -> "https://elsewhere.test/moved"), "an upload never follows a redirect to another origin"),
+          (Seq[(String, String)](), "it names no location"))) {
+        s.calls.set(0)
+        s.answer = (_, _, d) => { drain(d.get("body")); s.reply(null, Nil, status = 307, headers = headers) }
+        val sdk = sclient(s)
+        val e = refused(send(sdk, source(sdk)))
+        same("code", "binary_redirect_refused", e.code)
+        check(contains(e.getMessage, why), e.getMessage)
+        same("one request", I(1), I(s.calls.get))
+      }
+    }
+
+    m.foreach { m =>
+      val field = listOf(prop(m.point, "body").asInstanceOf[JMap[String, Object]].get("fields"))
+        .find(f => java.lang.Boolean.TRUE == prop(f, "binary")).map(f => String.valueOf(prop(f, "name"))).getOrElse("")
+      filed("H34: a multipart create answered 307 or 308 follows by the upload rule, or fails") { (sdk, src) =>
+        call(entity(sdk, m.entity), m.op, merge(params(m.point), select(m.slot), om(field -> src)), null)
+      }
+    }
+    w.foreach { w =>
+      filed("H34: a plain operation sending a file as $body follows a 307 or 308 by the upload rule, or fails") { (sdk, src) =>
+        call(entity(sdk, w.entity), w.op, merge(params(w.point), select(w.slot), om("$body" -> src)), null)
+      }
+    }
+    out.toSeq
+  }
+
+  private def runBlock(label: String, cases: Seq[(String, Script => Unit)]): (Int, Int) = {
+    var failed = 0
+    for ((name, run) <- cases) {
+      try { run(new Script()); println("ok " + name) }
+      catch { case e: Throwable => failed += 1; println("FAILED " + name + ": " + unwrapped(e)) }
+    }
+    println(label + " " + cases.size + " case(s), " + failed + " failed")
+    (cases.size, failed)
+  }
+
   def main(args: Array[String]): Unit = {
+    Runtime.getRuntime.addShutdownHook(new Thread(() => removeAll()))
     val (read, write, multipart) = slots()
     // An SDK need not declare a binary slot; the binary lanes require the
     // counted lines, so a skip there still fails them.
@@ -990,6 +1895,7 @@ object SdkBinaryTestMain {
       return
     }
     writers = write
+    readers = read
 
     val store = storeCases(read)
     val storeFailures = new ArrayList[String]()
@@ -1021,6 +1927,15 @@ object SdkBinaryTestMain {
     failures.forEach(f => println("FAILED " + f))
     println("binary: ran " + ran + " case(s), " + failures.size() + " failed")
     if (all.isEmpty) println("FAILED this SDK has no binary slot to drive")
-    if (all.isEmpty || store.isEmpty || 0 < failures.size() || 0 < storeFailures.size()) System.exit(1)
+
+    val hardening = hardeningCases(read.headOption, write.headOption, multipart.headOption)
+    if (hardening.isEmpty) println("FAILED this SDK has a binary slot to harden: none was found")
+    val (hran, hfailed) = try runBlock("binary: hardening ran", hardening) finally removeAll()
+    val transport = transportCases(read.headOption, write.headOption, multipart.headOption)
+    if (transport.isEmpty) println("FAILED this SDK has a binary slot to send over the wire: none was found")
+    val (tran, tfailed) = try runBlock("binary: transport ran", transport) finally removeAll()
+
+    if (all.isEmpty || store.isEmpty || 0 < failures.size() || 0 < storeFailures.size() ||
+        0 == hran || 0 < hfailed || 0 == tran || 0 < tfailed) System.exit(1)
   }
 }

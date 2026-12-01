@@ -4,6 +4,7 @@ local vs = require("utility.struct.struct")
 local json = require("dkjson")
 local tls = require("utility.tls")
 local transfer = require("utility.transfer")
+local media = require("utility.media")
 
 local getonly_refusal = require("utility.getonly")
 
@@ -211,7 +212,8 @@ end
 -- read gives, however short. `cancel` closes the connection.
 local IDLE = 60
 
-local function stream_once(http, fullurl, method, headers, body_str, body_source, create, idle_limit)
+local function stream_once(http, fullurl, method, headers, body_str, body_source, create, idle_limit,
+    signal)
   local idle_after = idle_limit or IDLE
   local url = require("socket.url")
   local parsed = url.parse(fullurl, { path = "/", scheme = "http" })
@@ -252,7 +254,9 @@ local function stream_once(http, fullurl, method, headers, body_str, body_source
   local sock = h.c
   sock:settimeout(0.1)
   local done = method == "HEAD" or code == 204 or code == 304
-  local left = tonumber(rheaders["content-length"])
+  -- The feature's rule: a length not all digits, or too long to fit, is
+  -- undeclared, and the body is read to the connection's end.
+  local left = require("utility.media").header_integer(rheaders, "content-length")
   local chunked = string.find(string.lower(rheaders["transfer-encoding"] or ""), "chunked") ~= nil
   local inchunk = 0
   local function close()
@@ -273,6 +277,10 @@ local function stream_once(http, fullurl, method, headers, body_str, body_source
       end
       if err ~= "timeout" then
         return ""
+      end
+      -- A stalled read looks at the call's signal as it waits.
+      if type(signal) == "function" and signal() == true then
+        error("request aborted", 0)
       end
       idle = idle + 0.1
       if idle_after <= idle then
@@ -409,7 +417,7 @@ local function send_once(fullurl, fetchdef, trust)
   local mark = fetchdef["transfer"]
   if type(mark) == "table" and mark.direction == "read" and type(http.open) == "function" then
     return stream_once(http, fullurl, method, headers, body_str, body_source, create,
-      limits ~= nil and limits.idle > 0 and limits.idle / 1000 or nil)
+      limits ~= nil and limits.idle > 0 and limits.idle / 1000 or nil, fetchdef["signal"])
   end
 
   -- A bound in milliseconds, for a caller beneath the timeout feature;
@@ -502,12 +510,42 @@ local function is_credential(ctx, name, value)
   return type(secret) == "function" and secret(ctx, name, value) == true
 end
 
+local FILE_REDIRECT = { [301] = true, [302] = true, [307] = true, [308] = true }
+
+
+local function carries_file(ctx)
+  return type(ctx) == "table" and type(ctx.sources) == "table" and next(ctx.sources) ~= nil
+end
+
+
+-- A transfer, or a request whose body was built from a binary source.
+local function governed(ctx, fetchdef)
+  return transfer.transfer_of(ctx, fetchdef) ~= nil or carries_file(ctx)
+end
+
+
+local function release(res)
+  if type(res) == "table" and type(res.cancel) == "function" then
+    pcall(res.cancel)
+  end
+end
+
+
+local function resolve(url, location)
+  local ok, out = pcall(require("socket.url").absolute, url, (string.gsub(location, "%s", "")))
+  if not ok or type(out) ~= "string" then
+    return nil
+  end
+  return (string.gsub(out, "#.*$", ""))
+end
+
+
 -- luasocket follows no 308 and refuses a relative Location from https, so a
 -- GET or HEAD follows a redirect here, unless the fetch definition says
 -- "manual", each hop passing the GET-only guard first; past REDIRECT_MAX hops,
 -- or where a body would go to another origin, the 3xx is the answer. Another
--- origin is not sent the credentials. A file transfer decides each hop for
--- itself, whatever its method.
+-- origin is not sent the credentials. A governed request always says
+-- "manual": follow_redirects decides its hops, around whatever fetch is used.
 local function default_http_fetch(ctx, fullurl, fetchdef)
   local trust, untrusted = tls.trust(type(ctx) == "table" and ctx.client ~= nil
     and ctx.client:options_map() or {})
@@ -515,8 +553,7 @@ local function default_http_fetch(ctx, fullurl, fetchdef)
     return nil, untrusted
   end
   local method = string.upper(tostring(fetchdef["method"] or "GET"))
-  local mark = transfer.transfer_of(ctx, fetchdef)
-  local follow = (method == "GET" or method == "HEAD" or mark ~= nil) and fetchdef["redirect"] ~= "manual"
+  local follow = (method == "GET" or method == "HEAD") and fetchdef["redirect"] ~= "manual"
   local url = fullurl
   local hops = 0
   while true do
@@ -530,45 +567,12 @@ local function default_http_fetch(ctx, fullurl, fetchdef)
         or not REDIRECT_STATUS[res.status] then
       return res, err
     end
-    if type(res.cancel) == "function" then
-      res.cancel()
+    local nexturl = resolve(url, location)
+    if nexturl == nil then
+      return res, err
     end
-    local nexturl = string.gsub(require("socket.url").absolute(url, (string.gsub(location, "%s", ""))), "#.*$", "")
-    local cross = origin(nexturl) ~= origin(url)
-    if mark ~= nil then
-      -- As a browser does: a 303, or a 301 or 302 to a POST, becomes a GET.
-      local status = res.status
-      local toget = (status == 303 and method ~= "GET" and method ~= "HEAD")
-        or (method == "POST" and status ~= 307 and status ~= 308)
-      if cross then
-        transfer.register_capability(ctx, nexturl)
-      end
-      local body, spent = nil, false
-      if fetchdef["body"] ~= nil and not toget then
-        body, spent = transfer.resend_body(fetchdef)
-      end
-      local why = transfer.hop_refusal(ctx, mark, fetchdef, url, nexturl)
-        or (spent and "its body, a stream, cannot be sent again" or nil)
-      if why ~= nil then
-        return nil, transfer.redirect_refused(ctx, status, why)
-      end
-      local copy = {}
-      for k, v in pairs(fetchdef) do
-        copy[k] = v
-      end
-      local headers = {}
-      for k, v in pairs(fetchdef["headers"] or {}) do
-        local lk = string.lower(tostring(k))
-        if not (toget and string.find(lk, "^content%-")) and not (cross and is_credential(ctx, k, v)) then
-          headers[k] = v
-        end
-      end
-      copy["headers"] = headers
-      copy["method"] = toget and "GET" or method
-      copy["body"] = body
-      method = copy["method"]
-      fetchdef = copy
-    elseif cross then
+    release(res)
+    if origin(nexturl) ~= origin(url) then
       if fetchdef["body"] ~= nil then
         return res, err
       end
@@ -586,6 +590,112 @@ local function default_http_fetch(ctx, fullurl, fetchdef)
       fetchdef = copy
     end
     url = nexturl
+    hops = hops + 1
+  end
+end
+
+
+-- The hop rule of a governed request, around any fetch: the transport is
+-- asked not to follow, and a redirect it followed anyway is refused. A
+-- request that carries a file never resolves on a redirect it leaves.
+local function follow_redirects(ctx, fetch, fullurl, fetchdef)
+  local url = fullurl
+  local def = {}
+  for k, v in pairs(fetchdef) do
+    def[k] = v
+  end
+  def["redirect"] = "manual"
+  transfer.carry_limits(fetchdef, def)
+  local hops = 0
+  while true do
+    local res, err = fetch(url, def)
+    if err ~= nil or type(res) ~= "table" then
+      return res, err
+    end
+    local status = res.status
+    local function unfollowed(why)
+      release(res)
+      return nil, transfer.redirect_refused(ctx, status, why)
+    end
+
+    if res.redirected == true or (type(res.url) == "string" and res.url ~= ""
+        and origin(res.url) ~= origin(url)) then
+      return unfollowed("the transport followed a redirect itself")
+    end
+
+    local filed = transfer.transfer_of(ctx, def) == nil and carries_file(ctx)
+      and FILE_REDIRECT[status] == true
+    local location = media.header_value(res.headers, "location")
+    if location == "" or not REDIRECT_STATUS[status] or REDIRECT_MAX <= hops then
+      if not filed then
+        return res, nil
+      end
+      return unfollowed(location == "" and "it names no location" or "it is past the redirect limit")
+    end
+    local nexturl = resolve(url, location)
+    if nexturl == nil or transfer.parse_url(nexturl) == nil then
+      if not filed then
+        return res, nil
+      end
+      return unfollowed("its location is not a URL")
+    end
+
+    -- As a browser does: a 303, or a 301 or 302 to a POST, becomes a GET.
+    local method = string.upper(tostring(def["method"] or "GET"))
+    local toget = (status == 303 and method ~= "GET" and method ~= "HEAD")
+      or (status ~= 303 and method == "POST" and status ~= 307 and status ~= 308)
+    local cross = origin(nexturl) ~= origin(url)
+    local body = not toget and def["body"] or nil
+
+    if toget and status ~= 303 and carries_file(ctx) then
+      return unfollowed("it would send the request again without its file")
+    end
+
+    -- A file transfer, or a body that carries a file, decides each hop for itself.
+    local mark = transfer.transfer_of(ctx, def)
+      or (body ~= nil and carries_file(ctx) and { direction = "write" } or nil)
+    if mark ~= nil then
+      if cross then
+        transfer.register_capability(ctx, nexturl)
+      end
+      local resent, spent = nil, false
+      if body ~= nil then
+        resent, spent = transfer.resend_body(def)
+      end
+      local why = transfer.hop_refusal(ctx, mark, def, url, nexturl)
+        or (spent and "its body, a stream, cannot be sent again" or nil)
+      if why ~= nil then
+        return unfollowed(why)
+      end
+      body = resent
+    elseif body ~= nil and (cross or transfer.is_stream_body(body)) then
+      return res, nil
+    end
+
+    local headers = {}
+    for k, v in pairs(def["headers"] or {}) do
+      local lk = string.lower(tostring(k))
+      if not (toget and string.find(lk, "^content%-")) and not (cross and is_credential(ctx, k, v)) then
+        headers[k] = v
+      end
+    end
+    local nextdef = {}
+    for k, v in pairs(def) do
+      nextdef[k] = v
+    end
+    nextdef["headers"] = headers
+    nextdef["method"] = toget and "GET" or method
+    nextdef["body"] = body
+    transfer.carry_limits(def, nextdef)
+
+    local refused = getonly_refusal(nexturl, nextdef["method"])
+    if refused then
+      return nil, refused
+    end
+
+    release(res)
+    url = nexturl
+    def = nextdef
     hops = hops + 1
   end
 end
@@ -611,11 +721,20 @@ local function fetcher_util(ctx, fullurl, fetchdef)
     return nil, ctx:make_error("fetch_invalid", "system.fetch is not a valid function")
   end
 
-  local send = function(def)
+  local base = function(url, def)
     if sys_fetch ~= nil then
-      return sys_fetch(fullurl, def)
+      return sys_fetch(url, def)
     end
-    return default_http_fetch(ctx, fullurl, def)
+    return default_http_fetch(ctx, url, def)
+  end
+  -- A transfer, or a request carrying a file, is held to the hop rule
+  -- whatever fetch sends it.
+  local is_governed = governed(ctx, fetchdef)
+  local send = function(def)
+    if is_governed and (def["redirect"] == nil or def["redirect"] == "follow") then
+      return follow_redirects(ctx, base, fullurl, def)
+    end
+    return base(fullurl, def)
   end
   if transfer.transfer_of(ctx, fetchdef) ~= nil then
     return transfer.timed_transfer(ctx, fetchdef, send)

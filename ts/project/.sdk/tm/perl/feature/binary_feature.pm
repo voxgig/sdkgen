@@ -24,6 +24,7 @@ require(Cwd::abs_path("$__dir/../core/helpers.pm"));
 require(Cwd::abs_path("$__dir/base_feature.pm"));
 require(Cwd::abs_path("$__dir/../utility/binary_source.pm"));
 require(Cwd::abs_path("$__dir/../utility/media.pm"));
+require(Cwd::abs_path("$__dir/../utility/transfer.pm"));
 
 package ProjectNameBinaryFeature;
 
@@ -32,6 +33,11 @@ our @ISA = ('ProjectNameBaseFeature');
 my $PROGRESS_INTERVAL = 0.1;
 
 my @DIGESTS = ('sha-512', 'sha-256');
+
+my $DIGEST_VALUE = qr{\A:(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{4}):\z};
+
+my $MAX_BUFFER = 16777216;
+my $MAX_BYTES = 1073741824;
 
 # The transfers this feature made, and the last transfer's info per entity
 # and slot, keyed by the object so neither keeps it alive.
@@ -121,6 +127,7 @@ sub PreDone {
   my ($self, $ctx) = @_;
   my $transfer = $ctx->{transfer};
   return unless ref $transfer eq 'HASH' && $MINE{$transfer} && 'write' eq $transfer->{direction};
+  _sent($transfer);
   my $result = $ctx->{result};
   my $info = { status => ($result ? $result->{status} : undef), size => $transfer->{count} };
   my $etag = ProjectNameUtilities::header_value($result ? $result->{headers} : undef, 'etag');
@@ -176,11 +183,20 @@ sub saveInto {
   my $into = $plugin->{directory}->($call->{entity}{_entctx}, $dir);
   $self->_read($call, $opts, $ctrl, sub {
     my ($ctx, $transfer) = @_;
-    my $name = $transfer->{info}{name} // safe_name(ref $opts eq 'HASH' ? $opts->{name} : undef);
+    my $given = $transfer->{info}{name};
+    my $name = $given // safe_name(ref $opts eq 'HASH' ? $opts->{name} : undef);
     die $ctx->make_error('binary_path_refused', 'The server gave no usable file name, and '
       . 'saveInto() was given none in its name option.') unless defined $name;
-    my $file = $plugin->{target}->($ctx, $plugin->{inside}->($ctx, $into, $name), $opts);
-    return $plugin->{sink}->($ctx, $file, $opts);
+    # overwrite is the caller's say over the caller's own name only.
+    my $own = !defined $given ? $opts : { %{ ref $opts eq 'HASH' ? $opts : {} }, overwrite => 0 };
+    my $file = eval { $plugin->{target}->($ctx, $plugin->{inside}->($ctx, $into, $name), $own) };
+    if (my $err = $@) {
+      die $ctx->make_error('binary_exists', "The server named the file \"$name\", and a file of "
+        . 'that name exists: a name the server gives never replaces a file.')
+        if defined $given && 'binary_exists' eq _code($err);
+      die $err;
+    }
+    return $plugin->{sink}->($ctx, $file, $own);
   }, 'sink');
   return $call->{entity};
 }
@@ -200,12 +216,20 @@ sub put {
   $call->{entity}->$op({ %{ $call->{select} }, $ProjectNameUtilities::RAW_BODY => $source },
     { %{ $ctrl || {} }, transfer => $transfer });
 
+  _sent($transfer);
+  $self->_finish($call, $transfer);
+  return $call->{entity};
+}
+
+# An upload whose body went from memory counts its bytes as sent once the
+# answer arrives, before anything records the count.
+sub _sent {
+  my ($transfer) = @_;
   if (0 == $transfer->{attempt}) {
     $transfer->{attempt} = 1;
     $transfer->{count} = $transfer->{total} // 0;
   }
-  $self->_finish($call, $transfer);
-  return $call->{entity};
+  return;
 }
 
 sub _moves {
@@ -288,6 +312,7 @@ sub _read {
   $transfer->{range} = { %$range } if defined $range;
   $transfer->{acceptWhole} = ref $opts eq 'HASH' && ProjectNameHelpers::is_true($opts->{acceptWhole})
     ? 1 : 0;
+  $transfer->{streamed} = 1 if 'defer' eq $mode;
   my $signal = ref $ctrl eq 'HASH' && ref $ctrl->{signal} eq 'CODE' ? $ctrl->{signal} : undef;
   my $held = $transfer;
   Scalar::Util::weaken($held);
@@ -305,8 +330,8 @@ sub _read {
 
 sub _finish {
   my ($self, $call, $transfer) = @_;
-  $transfer->{tick}->(1);
   $self->_record($call, $transfer);
+  $transfer->{tick}->(1);
   return;
 }
 
@@ -328,7 +353,8 @@ sub _receive {
 
   my $chunks = $self->_verified($ctx, $response, $transfer, $expect, $signal);
   if ('defer' eq $mode || !$sink) {
-    $transfer->{chunks} = $chunks;
+    $transfer->{chunks} = _reported($ctx, $chunks);
+    $transfer->{release} = sub { _cancel_body($response) };
     return;
   }
 
@@ -364,17 +390,14 @@ sub _expect {
   $transfer->{status} = $status;
   $transfer->{info} = $info;
 
-  my $encoding = _essence($hv->('content-encoding'));
-  my $encoded = '' ne $encoding && 'identity' ne $encoding;
-  die $ctx->make_error('binary_type_unexpected', "The server answered a file compressed "
-    . "(content-encoding $encoding), which a file transfer never decodes.")
-    if $encoded && !$self->_option_off('identity');
+  # Only a 200, or a 206 to a range, carries the file; any other answer is
+  # its status's error, before a sink exists.
+  die $ctx->make_error('request_status', "request: $status: " . ($response->{status_text} // ''))
+    if 200 != $status && 206 != $status;
 
-  my $type = _essence($hv->('content-type'));
-  die $ctx->make_error('binary_type_unexpected', 'The server answered '
-    . ('' eq $type ? 'no media type' : $type) . ' where the operation declares '
-    . _essence(ProjectNameHelpers::gpath($ctx->{point}, 'response.media')) . '.')
-    unless _declared_type($ctx->{point}, $type);
+  my $type = ProjectNameUtilities::answered_file($ctx, $headers,
+    !$self->_option_off('identity'));
+  my $encoded = '' ne ProjectNameUtilities::content_coding($headers);
   $info->{type} = $type;
 
   my $etag = $hv->('etag');
@@ -382,40 +405,25 @@ sub _expect {
   my $name = disposition_name($hv->('content-disposition'));
   $info->{name} = $name if defined $name;
 
-  my $cl = $hv->('content-length');
-  $cl =~ s/^\s+|\s+$//g;
-  my $declared = $cl =~ /\A\d+\z/ && !$encoded ? 0 + $cl : undef;
+  my ($declared, $unfit) = $encoded ? (undef, 0)
+    : ProjectNameUtilities::header_integer($headers, 'content-length');
+  die $ctx->make_error('binary_too_large', 'response: body declares a length that does not fit '
+    . 'a safe integer') if $unfit;
   my $length = $declared;
   my $range = $transfer->{range};
 
   if (206 == $status) {
-    my $cr = $hv->('content-range');
-    $cr =~ s/^\s+|\s+$//g;
-    my ($first, $lastbyte, $total) = $cr =~ /\Abytes\s+(\d+)-(\d+)\/(\d+|\*)\z/i;
-    $total = undef if defined $total && '*' eq $total;
-    my $asked = 0;
-    if (defined $range && defined $first) {
-      if (defined $range->{last}) {
-        $asked = defined $total
-          ? ($lastbyte == $total - 1 && $lastbyte - $first + 1 == _min($range->{last}, $total))
-          : ($lastbyte - $first + 1 <= $range->{last});
-      }
-      else {
-        my $want = $range->{start} + $range->{length} - 1;
-        $asked = $first == $range->{start} && $first <= $lastbyte
-          && ($lastbyte == $want || (defined $total && $lastbyte == $total - 1 && $lastbyte < $want));
-      }
-    }
-    unless ($asked) {
+    my $answered = ProjectNameUtilities::content_range($hv->('content-range'));
+    unless (ProjectNameUtilities::range_answered($range, $answered)) {
       die $ctx->make_error('binary_truncated', !defined $range
         ? 'The server answered part of a file where the whole was asked for.'
         : 'The server answered a range other than the one asked for ('
           . substr(_range_header($range), 6) . ').');
     }
-    $length = $lastbyte - $first + 1;
-    $info->{range} = { start => 0 + $first, end => 0 + $lastbyte,
-      (defined $total ? (total => 0 + $total) : ()) };
-    $info->{size} = 0 + $total if defined $total;
+    $length = $answered->{last} - $answered->{first} + 1;
+    $info->{range} = { start => $answered->{first}, end => $answered->{last},
+      (defined $answered->{total} ? (total => $answered->{total}) : ()) };
+    $info->{size} = $answered->{total} if defined $answered->{total};
   }
   elsif (defined $range && !$transfer->{acceptWhole}) {
     die $ctx->make_error('binary_range_ignored', 'The server answered the whole file where a '
@@ -429,16 +437,26 @@ sub _expect {
 
   my $memory = 'memory' eq $mode;
   my $max = ProjectNameUtilities->can('max_buffer') ? ProjectNameUtilities::max_buffer($ctx)
-    : ProjectNameHelpers::gp($ctx->{options}, 'maxBuffer') // 16777216;
+    : ProjectNameUtilities::numeric_option(ProjectNameHelpers::gp($ctx->{options}, 'maxBuffer'),
+      $MAX_BUFFER);
   die $ctx->make_error('binary_too_large', "response: body of $length bytes exceeds maxBuffer "
     . "($max bytes)") if $memory && defined $length && $length > $max;
 
   my $offered = 206 == $status ? undef : $hv->('repr-digest');
-  my $digest = offered_digest($hv->('content-digest'))
+  my $named = offered_digest($hv->('content-digest'))
     // (defined $offered ? offered_digest($offered) : undef);
+  # Both digest fields cover the coded bytes (RFC 9530), and a coded answer
+  # reaches the SDK decoded: neither can be compared.
+  my $digest = $encoded ? undef : $named;
+  die $ctx->make_error('binary_digest_mismatch', "The server's $digest->{algorithm} digest is not a "
+    . 'base64 value.') if $digest && $digest->{invalid};
   my $require = ProjectNameHelpers::is_true($self->{options}{requireDigest});
-  die $ctx->make_error('binary_digest_required', 'The server offered no SHA-256 or SHA-512 '
-    . 'digest, and this SDK requires one (option requireDigest).') if !$digest && $require;
+  die $ctx->make_error('binary_digest_required', $encoded ? 'The server answered a coded file, '
+    . 'whose digest cannot be verified, and this SDK requires one (option requireDigest).'
+    : 'The server offered no SHA-256 or SHA-512 digest, and this SDK requires one '
+    . '(option requireDigest).') if !$digest && $require;
+  $info->{digest} = { algorithm => $named->{algorithm}, verified => Voxgig::Struct::JFALSE(),
+    reason => 'coded' } if $encoded && $named && !$named->{invalid};
   if ($digest) {
     die $ctx->make_error('binary_feature_inactive', 'A digest cannot be verified without the '
       . "binary feature's digest plugin, which this SDK does not have active.")
@@ -446,11 +464,10 @@ sub _expect {
     $info->{digest} = { algorithm => $digest->{algorithm}, verified => Voxgig::Struct::JFALSE() };
   }
 
-  my $maxbytes = $self->{options}{maxBytes};
   return {
     length => $length,
-    cap => ($memory ? $max : !defined $length ? (defined $maxbytes ? 0 + $maxbytes : 1073741824)
-      : undef),
+    cap => ($memory ? $max : !defined $length
+      ? ProjectNameUtilities::numeric_option($self->{options}{maxBytes}, $MAX_BYTES) : undef),
     capname => ($memory ? 'maxBuffer' : 'maxBytes'),
     digest => ($self->{plugins}{digest} ? $digest : undef),
   };
@@ -469,38 +486,37 @@ sub _verified {
   my $held = $transfer;
   Scalar::Util::weaken($held);
   $transfer = undef;
+  my $fail = sub {
+    my ($err) = @_;
+    $done = 1;
+    _cancel_body($response);
+    die $err;
+  };
 
   return sub {
     return undef if $done;
-    if ($signal && $signal->()) {
-      $done = 1;
-      _cancel_body($response);
-      die $ctx->make_error('request_aborted', 'request aborted');
+    $fail->($ctx->make_error('request_aborted', 'request aborted')) if $signal && $signal->();
+    my $chunk = eval { $next->() };
+    if (my $err = $@) {
+      $fail->($signal && $signal->() ? $ctx->make_error('request_aborted', 'request aborted')
+        : ProjectNameUtilities::body_failure($ctx, $err, $held->{count}, $expect->{length}));
     }
-    my $chunk = $next->();
     if (defined $chunk) {
       $chunk = ProjectNameBinary::to_bytes($chunk);
       $held->{count} += length $chunk;
-      if (defined $expect->{length} && $expect->{length} < $held->{count}) {
-        $done = 1;
-        die $ctx->make_error('binary_truncated', "The server sent more than the "
-          . "$expect->{length} bytes it declared.");
-      }
-      if (defined $expect->{cap} && $expect->{cap} < $held->{count}) {
-        $done = 1;
-        die $ctx->make_error('binary_too_large', "response: body is longer than "
-          . "$expect->{capname} ($expect->{cap} bytes)");
-      }
+      my $more = ProjectNameUtilities::length_failure($ctx, $held->{count}, $expect->{length}, 0);
+      $fail->($more) if $more;
+      $fail->($ctx->make_error('binary_too_large', "response: body is longer than "
+        . "$expect->{capname} ($expect->{cap} bytes)"))
+        if defined $expect->{cap} && $expect->{cap} < $held->{count};
       $hasher->{update}->($chunk) if $hasher;
       $held->{tick}->();
       return $chunk;
     }
 
     $done = 1;
-    if (defined $expect->{length} && $held->{count} != $expect->{length}) {
-      die $ctx->make_error('binary_truncated', "The server sent $held->{count} of the "
-        . "$expect->{length} bytes it declared.");
-    }
+    my $short = ProjectNameUtilities::length_failure($ctx, $held->{count}, $expect->{length}, 1);
+    die $short if $short;
     if ($hasher) {
       die $ctx->make_error('binary_digest_mismatch', 'The file does not match its '
         . "$expect->{digest}{algorithm} digest.")
@@ -547,27 +563,28 @@ sub _cancel_body {
 
 sub _min { $_[0] < $_[1] ? $_[0] : $_[1] }
 
-sub _essence {
-  my ($type) = @_;
-  my ($e) = split /;/, (defined $type ? "$type" : '');
-  $e = defined $e ? lc $e : '';
-  $e =~ s/^\s+|\s+$//g;
-  return $e;
+sub _code {
+  my ($err) = @_;
+  return Scalar::Util::blessed($err) && $err->can('code') ? ($err->code // '') : '';
 }
 
-# A declared type, or a `type/*` or `*/*` pattern, that the answered one is.
-sub _declared_type {
-  my ($point, $answered) = @_;
-  return 0 if '' eq $answered;
-  my $res = ProjectNameHelpers::gp($point, 'response');
-  my $alts = ProjectNameHelpers::gp($res, 'alternatives');
-  my @declared = grep { '' ne $_ } map { _essence($_) } (ProjectNameHelpers::gp($res, 'media'),
-    map { ProjectNameHelpers::gp($_, 'media') } (ref $alts eq 'ARRAY' ? @$alts : ()));
-  for my $media (@declared) {
-    return 1 if $media eq $answered || '*/*' eq $media
-      || ($media =~ m{/\*\z} && index($answered, substr($media, 0, -1)) == 0);
-  }
-  return 0;
+# A stream()'s chunks: a coded error thrown while the caller reads gets the
+# SDK's prefix, once, as one raised in the operation does. No hook runs.
+sub _reported {
+  my ($ctx, $chunks) = @_;
+  my $op = ref $ctx->{op} ? $ctx->{op}{name} : undef;
+  $op = 'unknown operation' if !defined $op || '' eq $op;
+  my $prefix = "ProjectNameSDK: $op: ";
+  return sub {
+    my $chunk = eval { $chunks->() };
+    if (my $err = $@) {
+      $err->{msg} = $prefix . $err->{msg}
+        if Scalar::Util::blessed($err) && $err->isa('ProjectNameError')
+          && 0 != index($err->{msg} // '', $prefix);
+      die $err;
+    }
+    return $chunk;
+  };
 }
 
 sub _range_header {
@@ -578,69 +595,114 @@ sub _range_header {
 
 sub _whole {
   my ($n, $min) = @_;
-  return defined $n && !ref $n && "$n" =~ /\A\d+\z/ && $min <= $n ? 1 : 0;
+  return ProjectNameUtilities::safe_digits($n) && $min <= $n ? 1 : 0;
 }
 
+# Whole numbers, and an end within 2^53 - 1.
 sub _valid_range {
   my ($range) = @_;
   return 0 unless ref $range eq 'HASH';
   return 1 if _whole($range->{last}, 1) && !defined $range->{start} && !defined $range->{length};
-  return 1 if _whole($range->{start}, 0) && _whole($range->{length}, 1) && !defined $range->{last};
+  return 1 if _whole($range->{start}, 0) && _whole($range->{length}, 1) && !defined $range->{last}
+    && $range->{start} <= $ProjectNameUtilities::MAX_SAFE - $range->{length} + 1;
   return 0;
 }
 
+# Controls (C0, C1), line and paragraph separators, format characters (the
+# bidirectional and zero-width ones among them), and the characters a file
+# system reserves.
+my $UNSAFE_NAME = qr/[\x{0}-\x{1f}\x{7f}-\x{9f}\x{2028}\x{2029}\p{Cf}:*?"<>|]/;
+
 # The name a server gives a file, made safe to join to a directory: its base
-# name, without control or reserved characters, never `.` or `..`.
+# name, without control or reserved characters, never a dotfile, `.` or `..`.
 sub safe_name {
   my ($name) = @_;
   return undef unless defined $name && !ref $name;
-  my ($base) = "$name" =~ m{([^/\\]*)\z};
+  my $base = "$name";
+  utf8::upgrade($base);
+  ($base) = $base =~ m{([^/\\]*)\z};
   $base //= '';
-  $base =~ s/[\x00-\x1f\x7f:*?"<>|]//g;
+  $base =~ s/$UNSAFE_NAME//g;
+  $base =~ s/\A\.+//;
   $base =~ s/[. ]+\z//;
-  (my $bare = $base) =~ s/\.//g;
-  $bare =~ s/^\s+|\s+$//g;
+  (my $bare = $base) =~ s/[\s.]//g;
   return undef if '' eq $bare;
   $base = "_$base" if $base =~ /\A(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|\z)/i;
-  chop $base while 255 < length(Encode::encode('UTF-8', $base));
-  return $base;
+  return ProjectNameBinary::cut_utf8($base, 255);
 }
 
-# RFC 6266: an extended `filename*` wins over a plain `filename`.
+# The parameters after a Content-Disposition type, by lowercased name: each
+# value a token or a quoted string, so a quoted value never holds a parameter.
+# The first of a repeated name counts.
+sub disposition_params {
+  my ($header) = @_;
+  my %params;
+  my $at = index($header, ';');
+  while (0 <= $at) {
+    my $eq = index($header, '=', $at + 1);
+    my $semi = index($header, ';', $at + 1);
+    last if $eq < 0;
+    if (0 <= $semi && $semi < $eq) {
+      $at = $semi;
+      next;
+    }
+    my $name = lc substr($header, $at + 1, $eq - $at - 1);
+    $name =~ s/\A\s+|\s+\z//g;
+    my $i = $eq + 1;
+    $i++ while $i < length($header) && substr($header, $i, 1) =~ /[ \t]/;
+    my $value = '';
+    if ('"' eq substr($header, $i, 1)) {
+      for ($i++; $i < length($header) && '"' ne substr($header, $i, 1); $i++) {
+        $i++ if '\\' eq substr($header, $i, 1) && $i + 1 < length $header;
+        $value .= substr($header, $i, 1);
+      }
+      $at = index($header, ';', $i);
+    }
+    else {
+      $at = index($header, ';', $i);
+      $value = substr($header, $i, $at < 0 ? length($header) - $i : $at - $i);
+      $value =~ s/\A\s+|\s+\z//g;
+    }
+    $params{$name} //= $value;
+  }
+  return \%params;
+}
+
+# RFC 6266: an extended `filename*` wins over a plain `filename`; one that
+# does not decode, as an escape or as UTF-8, is no name.
 sub disposition_name {
   my ($header) = @_;
   return undef unless defined $header && length $header;
-  if ($header =~ /filename\*\s*=\s*[^']*'[^']*'([^;]*)/i) {
-    (my $raw = $1) =~ s/^\s+|\s+$//g;
-    $raw =~ s/%([0-9A-Fa-f]{2})/chr(hex $1)/ge;
-    my $text = eval { Encode::decode('UTF-8', $raw, Encode::FB_CROAK()) };
-    return safe_name($text) if defined $text;
-  }
-  if ($header =~ /filename\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;]*))/i) {
-    my $plain = defined $1 ? $1 : $2;
-    if (defined $1) {
-      $plain =~ s/\\(.)/$1/g;
+  my $params = disposition_params("$header");
+  if (($params->{'filename*'} // '') =~ /\Autf-8'[^']*'(.*)\z/is) {
+    my $raw = $1;
+    if ($raw !~ /%(?![0-9A-Fa-f]{2})/) {
+      $raw =~ s/%([0-9A-Fa-f]{2})/chr(hex $1)/ge;
+      my $text = eval { Encode::decode('UTF-8', $raw, Encode::FB_CROAK()) };
+      return safe_name($text) if defined $text;
     }
-    else {
-      $plain =~ s/^\s+|\s+$//g;
-    }
-    return safe_name($plain);
   }
-  return undef;
+  my $plain = $params->{filename};
+  return undef unless defined $plain;
+  my $text = eval { Encode::decode('UTF-8', "$plain", Encode::FB_CROAK()) };
+  return safe_name($text // $plain);
 }
 
-# Digest fields: the strongest SHA-2 digest offered, if any.
+# Digest fields: the strongest SHA-2 digest offered, if any. An offered
+# SHA-2 value that is not `:<base64>:` fails closed, answered as invalid,
+# never as no digest. The last of a repeated key counts.
 sub offered_digest {
   my ($header) = @_;
   return undef unless defined $header && length $header;
   my %found;
   for my $item (split /,/, $header) {
-    $found{ lc $1 } = $2 if $item =~ /\A\s*([a-z0-9-]+)\s*=\s*:([A-Za-z0-9+\/=]*):\s*\z/i;
+    $found{ lc $1 } = $2 if $item =~ /\A\s*([a-z0-9-]+)\s*=\s*(.*?)\s*\z/i;
   }
-  for my $algorithm (@DIGESTS) {
-    return { algorithm => $algorithm, value => $found{$algorithm} } if defined $found{$algorithm};
-  }
-  return undef;
+  my @offered = grep { defined $found{$_} } @DIGESTS;
+  my ($bad) = grep { $found{$_} !~ $DIGEST_VALUE } @offered;
+  return { algorithm => $bad, value => '', invalid => 1 } if defined $bad;
+  return undef unless @offered;
+  return { algorithm => $offered[0], value => substr($found{ $offered[0] }, 1, -1) };
 }
 
 1;

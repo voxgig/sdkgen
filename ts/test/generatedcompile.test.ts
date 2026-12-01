@@ -13513,8 +13513,9 @@ const CODEC_LINE = /codec: ran (\d+) case\(s\), (\d+) failed/
 const ORIGINS_LINE = /binary: origins refused (\d+) redirect\(s\), followed (\d+), leaked (\d+) credential\(s\)/
 
 // The targets whose codec suite also proves the rule for other origins. One
-// that ships no transport follows no redirect and never joins.
-const ORIGINS_TARGETS = ['c', 'clojure', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift', 'ts']
+// that ships no transport joins once its own redirect rule runs around the
+// supplied fetch.
+const ORIGINS_TARGETS = ['c', 'clojure', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'swift', 'ts']
 
 const CODEC_LANES: CodecLane[] = [
   {
@@ -14199,7 +14200,7 @@ const RESUME_LINE = /binary: resume ran (\d+) case\(s\), (\d+) failed/
 
 // The targets whose binary suite holds the hardening rules H1 to H21: their
 // lane requires the hardening line. Another joins as its hardening lands.
-const HARDENED_TARGETS = ['go', 'js', 'php', 'py', 'rb', 'rust', 'ts', 'zig']
+const HARDENED_TARGETS = ['go', 'js', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'ts', 'zig']
 
 const HARDENED_LINE = /binary: hardening ran (\d+) case\(s\), (\d+) failed/
 
@@ -14549,7 +14550,7 @@ const BINARY_OFF_PROBE_CLOJURE = `
 
 
 // The swift twin of BINARY_OFF_PROBE, as a test of the generated SDK. Swift
-// finds no accessor by name, so the handle is the codec suite's.
+// finds no accessor by name, so the handle is the generated table's.
 const BINARY_OFF_PROBE_SWIFT = `import Foundation
 import XCTest
 
@@ -14569,7 +14570,7 @@ final class BinaryOffProbe: XCTestCase {
         codes.append("other")
       }
     }
-    let handle = CodecTest.handle(client.Episode(), "audio")
+    let handle = CodecEntities.handle(client.Episode(), "audio")
     attempt { _ = try handle?.save("x", nil, nil) }
     attempt { _ = try handle?.stream(nil, nil) }
     attempt { _ = try BinarySource.path(client, "x") }

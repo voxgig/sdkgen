@@ -7,6 +7,7 @@ import java.lang.reflect.{InvocationTargetException, Method}
 import java.net.InetSocketAddress
 import java.nio.charset.StandardCharsets
 import java.util.{ArrayList, LinkedHashMap, List => JList, Map => JMap}
+import java.util.function.BiFunction
 
 import com.sun.net.httpserver.{HttpExchange, HttpServer}
 
@@ -319,8 +320,118 @@ object SdkCodecTestMain {
     out.toSeq
   }
 
+  // The core read, the binary feature off: a file is a 200's body, as
+  // stored, of a declared type and its declared length, whatever
+  // system.fetch did.
+  private def coreCases(): Seq[CodecCase] = {
+    val probe = new ProjectNameSDK(om("base" -> "http://127.0.0.1:1"))
+    val access = accessors(probe)
+    val entities = mapOf(Config.sharedConfig().get("entity"))
+    if (entities == null) return Seq.empty
+    val found = entities.keySet().toArray(Array.empty[String]).sorted.filter(access.contains).flatMap { ename =>
+      val load = mapOf(mapOf(mapOf(entities.get(ename)).get("op")).get("load"))
+      (if (load == null) Seq.empty else listOf(load.get("points")).map(mapOf)).filter { p =>
+        val rs = mapOf(p.get("response"))
+        rs != null && "raw" == rs.get("kind") && java.lang.Boolean.TRUE == rs.get("binary")
+      }.map(p => (ename, p))
+    }.headOption
+    found match {
+      case None => Seq.empty
+      case Some((ename, point)) =>
+        val media = String.valueOf(mapOf(point.get("response")).get("media"))
+        var sent: JMap[String, Object] = null
+        var cancels = 0
+        var answer: () => JMap[String, Object] = () => null
+        def reply(status: Int, headers: Seq[(String, String)], chunks: Seq[Array[Byte]], broken: String = null): Unit =
+          answer = () => {
+            val hs = new LinkedHashMap[String, Object]()
+            hs.put("content-type", media)
+            headers.foreach { case (k, v) => hs.put(k, v) }
+            val q = scala.collection.mutable.Queue[Array[Byte]](chunks*)
+            val in = new java.io.InputStream {
+              private var cur: Array[Byte] = Array.emptyByteArray
+              private var at = 0
+              override def read(): Int = throw new java.io.IOException("one byte")
+              override def read(b: Array[Byte], off: Int, len: Int): Int = {
+                if (at >= cur.length) {
+                  if (q.isEmpty) { if (broken != null) throw new java.io.IOException(broken); return -1 }
+                  cur = q.dequeue(); at = 0
+                }
+                val n = Math.min(len, cur.length - at)
+                System.arraycopy(cur, at, b, off, n); at += n; n
+              }
+              override def close(): Unit = cancels += 1
+            }
+            om("status" -> java.lang.Integer.valueOf(status), "statusText" -> "OK", "headers" -> hs, "stream" -> in)
+          }
+        val fetch: BiFunction[String, JMap[String, Object], Object] = (_, d) => { sent = mapOf(d.get("headers")); answer() }
+        def read(): Array[Byte] = {
+          cancels = 0
+          val c = new ProjectNameSDK(om("base" -> "http://core.test", "system" -> om("fetch" -> fetch)))
+          val ent = access(ename).invoke(c, Seq[Object](null)*).asInstanceOf[SdkEntity]
+          ent.data(params(point))
+          ent.matchArgs(params(point))
+          call(handle(ent, actionOf(point)), "bytes", null, null).asInstanceOf[Array[Byte]]
+        }
+        def refusal(): SdkError = try { read(); throw new AssertionError("expected a refusal") }
+          catch { case e: SdkError => e; case e: java.lang.reflect.InvocationTargetException => unwrapped(e).asInstanceOf[SdkError] }
+        def b(s: String) = s.getBytes(StandardCharsets.UTF_8)
+        def add(name: String)(run: => Unit): CodecCase = CodecCase("H31 " + ename + ": " + name, _ => run)
+        Seq(
+          add("an answer listing only identity is the file, asked for as stored") {
+            reply(200, Seq("content-encoding" -> "identity, IDENTITY"), Seq(b("stored")))
+            same("bytes", "stored", new String(read(), StandardCharsets.UTF_8))
+            same("asked as stored", "identity", sent.get("accept-encoding"))
+          },
+          add("a coded answer is refused") {
+            reply(200, Seq("content-encoding" -> "gzip"), Seq(b("decoded")))
+            val e = refusal()
+            same("code", "binary_type_unexpected", e.code)
+            check(e.getMessage.contains("content-encoding gzip"), e.getMessage)
+            check(1 <= cancels, "not released")
+          },
+          add("an undeclared type is refused") {
+            answer = () => om("status" -> java.lang.Integer.valueOf(200), "statusText" -> "OK",
+              "headers" -> om("content-type" -> "text/html"), "body" -> "<html>")
+            same("code", "binary_type_unexpected", refusal().code)
+          },
+          add("a body short of its declared length is truncated") {
+            reply(200, Seq("content-length" -> "200"), Seq(new Array[Byte](100)))
+            val e = refusal()
+            same("code", "binary_truncated", e.code)
+            check(e.getMessage.contains("100 of the 200 bytes"), e.getMessage)
+          },
+          add("a body longer than its declared length is truncated") {
+            reply(200, Seq("content-length" -> "10"), Seq(new Array[Byte](100)))
+            val e = refusal()
+            check("binary_truncated" == e.code && e.getMessage.contains("more than the 10 bytes"), e.getMessage)
+          },
+          add("a read that fails is truncated, its text unseen") {
+            reply(200, Seq("content-length" -> "100"), Seq(new Array[Byte](40)), "PLATFORM-TEXT reset")
+            val e = refusal()
+            same("code", "binary_truncated", e.code)
+            check(e.getMessage.contains("The transfer stopped after 40 of 100 bytes."), e.getMessage)
+            check(!(e.getMessage + e.result).contains("PLATFORM-TEXT"), e.getMessage)
+          },
+          add("a length that does not fit is too large; one not all digits is undeclared") {
+            reply(200, Seq("content-length" -> "99999999999999999999"), Seq(b("x")))
+            same("unfit", "binary_too_large", refusal().code)
+            reply(200, Seq("content-length" -> "0x1"), Seq(b("xyz")))
+            same("undeclared", "xyz", new String(read(), StandardCharsets.UTF_8))
+          },
+          add("only a 200 carries the file") {
+            for (status <- Seq(204, 206, 304)) {
+              reply(status, Nil, Seq(b("x")))
+              val e = refusal()
+              same("code " + status, "request_status", e.code)
+              same("status", java.lang.Integer.valueOf(status), java.lang.Integer.valueOf(e.status))
+            }
+          })
+    }
+  }
+
   def main(args: Array[String]): Unit = {
-    val all = cases() ++ CodecJoins.cases()
+    val all = cases() ++ coreCases() ++ CodecJoins.cases()
     val failures = new ArrayList[String]()
     var ran = 0
 
@@ -483,7 +594,7 @@ object CodecJoins {
           case "/trickle" =>
             ex.getRequestBody.readAllBytes()
             ex.sendResponseHeaders(200, 0)
-            for (_ <- 1 to 8) { ex.getResponseBody.write('x'); ex.getResponseBody.flush(); Thread.sleep(25) }
+            for (_ <- 1 to 8) { ex.getResponseBody.write('x'); ex.getResponseBody.flush(); Thread.sleep(80) }
           case _ => ex.sendResponseHeaders(200, -1)
         }
       }
@@ -656,8 +767,10 @@ object CodecJoins {
           om("method" -> "PUT", "body" -> endless, "transfer" -> om("direction" -> "write")))._2)
         same("timeout", "idle 100", timeoutOf(err))
       },
+      // An idle limit several times the trickle's gap, for a loaded machine,
+      // and shorter than the whole body takes: it is no whole-exchange deadline.
       add("L5 a trickle within idle arrives") {
-        same("body", "xxxxxxxx", text(Helpers.toMapAny(get(client("idle" -> I(80)), "/trickle")).get("body")))
+        same("body", "xxxxxxxx", text(Helpers.toMapAny(get(client("idle" -> I(600)), "/trickle")).get("body")))
       },
       add("L6 a record request is not timed") {
         same("body", "xxxxxxxx", text(Helpers.toMapAny(get(client("connect" -> I(1), "idle" -> I(1)), "/trickle", false)).get("body")))
@@ -670,13 +783,14 @@ object CodecJoins {
           f.init(ctx, om("active" -> java.lang.Boolean.TRUE, "ms" -> I(50)))
           ctx
         }
-        val c = client("idle" -> I(80))
+        // The idle limit outlasts the trickle's gap several times over.
+        val c = client("idle" -> I(600))
         val ctx = timed(c)
         val res = ctx.utility.fetcher(ctx, limitsBase + "/trickle", om("method" -> "GET", "transfer" -> om("direction" -> "read")))
         same("trickle", "xxxxxxxx", text(Helpers.toMapAny(res).get("body")))
         val ctx2 = timed(c)
         val stalled = ctx2.utility.fetcher(ctx2, limitsBase + "/stall-body", om("method" -> "GET", "transfer" -> om("direction" -> "read")))
-        same("stall", "idle 80", timeoutOf(refused(text(Helpers.toMapAny(stalled).get("body")))))
+        same("stall", "idle 600", timeoutOf(refused(text(Helpers.toMapAny(stalled).get("body")))))
         val ctx3 = timed(c)
         val err = refused(ctx3.utility.fetcher(ctx3, limitsBase + "/silent", om("method" -> "GET")))
         same("code", "timeout", err.code)

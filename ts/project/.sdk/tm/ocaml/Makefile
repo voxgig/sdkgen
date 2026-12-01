@@ -105,8 +105,8 @@ CLEAN_TESTS = $(sort $(wildcard test/clean_test.ml))
 # Wildcard so an absent file is simply skipped, never a missing-target error.
 DOC_TESTS = $(sort $(wildcard test/readme_examples_test.ml))
 
-# Requests on several threads at once on one client. Only this executable
-# links the threads library; the SDK itself never does.
+# Requests on several threads at once on one client. Test executables link
+# the threads library; the SDK itself never does.
 CONCURRENCY_SRC = $(RUNTIME) sdk_config.ml $(ENTITIES) sdk_client.ml sdk_error.ml \
   test/testutil.ml test/concurrency_test.ml
 
@@ -203,7 +203,7 @@ run_codec_test: $(CODEC_SUITE) $(FEATURE_OBJ)
 	  $(CODEC_SUITE) $(FEATURE_OBJ) $(FEATURE_LINK) -o run_codec_test
 
 run_binary_test: $(BINARY_SUITE) $(FEATURE_OBJ)
-	$(OCAMLC) $(INC) -I +unix unix.cma $(filter-out unix.cma,$(FEATURE_LIB)) \
+	$(OCAMLC) $(INC) -I +unix -I +threads unix.cma threads.cma $(filter-out unix.cma,$(FEATURE_LIB)) \
 	  $(BINARY_SUITE) $(FEATURE_OBJ) $(FEATURE_LINK) -o run_binary_test
 
 # Type-check the SDK library (a clean compile means it is sound).

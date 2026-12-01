@@ -90,6 +90,18 @@ final class BodyPlan(val parts: Seq[Object], val mediaType: String) {
     case _ => false
   }
 
+  private val opened = new java.util.concurrent.ConcurrentLinkedQueue[InputStream]()
+
+  // Lets go of every reader an attempt opened and did not finish: a file
+  // closed, the caller's stream closed.
+  def release(): Unit = {
+    var in = opened.poll()
+    while (in != null) {
+      try in.close() catch { case _: Exception => }
+      in = opened.poll()
+    }
+  }
+
   // One attempt's body, at constant memory: counted into the transfer, and
   // stopped between chunks when the caller cancels.
   def open(ctx: Context): InputStream = {
@@ -131,10 +143,12 @@ final class BodyPlan(val parts: Seq[Object], val mediaType: String) {
                 case b: Array[Byte] => new ByteArrayInputStream(b)
                 case _ => new ByteArrayInputStream(Array.emptyByteArray)
               }
+              opened.add(current)
             }
             got = current.read(buf, off, len)
             if (got < 0) {
               current.close()
+              opened.remove(current)
               current = null
             }
             else if (0 == got && 0 < len) got = -1

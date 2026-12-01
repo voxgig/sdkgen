@@ -177,6 +177,10 @@ end
 
 -- What the server said of the last completed transfer of this slot.
 function BinaryHandle:info()
+  if self._def == nil then
+    return nil, self:_error("binary_slot_unknown", 'Entity "' .. self._entity:get_name() ..
+      '" has no binary slot "' .. self._slot .. '".')
+  end
   local feature = self:_feature()
   return feature ~= nil and feature:info(self._entity, self._slot) or nil
 end
