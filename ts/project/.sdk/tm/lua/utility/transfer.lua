@@ -516,4 +516,131 @@ function M.timed_transfer(ctx, fetchdef, send)
 end
 
 
+local BODY_FAULTS = { "cut", "stall", "corrupt" }
+
+
+-- A body faulted as `apply` says, as a reader: each chunk split at the
+-- marks, so a cut or a stall falls on its byte.
+local function faulty_body(ctx, raw, apply, sleep)
+  local cut = apply.cut ~= nil and M.numeric_option(apply.cut.after, 0) or nil
+  local stall = apply.stall ~= nil and M.numeric_option(apply.stall.after, 0) or nil
+  local corrupt = apply.corrupt ~= nil and M.numeric_option(apply.corrupt.at, 0) or nil
+  local marks = {}
+  if cut ~= nil then marks[#marks + 1] = cut end
+  if stall ~= nil then marks[#marks + 1] = stall end
+  local stalled = false
+  local at = 0
+  local held = ""
+  local ended = false
+  local function cutting()
+    return ctx:make_error("netsim_cut", "Simulated connection cut after " ..
+      string.format("%d", cut) .. " bytes")
+  end
+  local function source()
+    if type(raw) == "string" then
+      local whole = raw
+      raw = nil
+      return whole
+    end
+    if type(raw) ~= "function" then
+      return nil
+    end
+    local chunk, err = raw()
+    if chunk == nil and err ~= nil then
+      error(err, 0)
+    end
+    return chunk
+  end
+
+  return function()
+    while held == "" do
+      if ended then
+        return nil
+      end
+      local chunk = source()
+      if chunk == nil then
+        ended = true
+        if cut ~= nil and cut <= at then
+          error(cutting(), 0)
+        end
+        return nil
+      end
+      held = chunk
+    end
+    local mark = nil
+    for _, m in ipairs(marks) do
+      if at < m and m < at + #held and (mark == nil or m < mark) then
+        mark = m
+      end
+    end
+    local piece = mark == nil and held or string.sub(held, 1, mark - at)
+    held = mark == nil and "" or string.sub(held, mark - at + 1)
+    if corrupt ~= nil and at <= corrupt and corrupt < at + #piece then
+      local i = corrupt - at + 1
+      piece = string.sub(piece, 1, i - 1) .. string.char(string.byte(piece, i) ~ 0xff) ..
+        string.sub(piece, i + 1)
+    end
+    if cut ~= nil and cut <= at then
+      ended = true
+      held = ""
+      error(cutting(), 0)
+    end
+    if stall ~= nil and not stalled and stall <= at then
+      stalled = true
+      sleep(M.numeric_option(apply.stall.ms, 0))
+    end
+    at = at + #piece
+    return piece
+  end
+end
+
+
+-- Faults inside an answer's body, for a simulated network: the body fails
+-- after N bytes, waits T ms after N bytes, or has byte N flipped. Each kind
+-- applies to the next `times` answers (default 1) to a file transfer that
+-- have a 2xx status and a body; any other answer passes untouched and
+-- leaves the count as it was.
+function M.body_faults(spec, sleep)
+  spec = type(spec) == "table" and spec or nil
+  local left = {}
+  for _, kind in ipairs(BODY_FAULTS) do
+    local fault = spec ~= nil and spec[kind] or nil
+    left[kind] = type(fault) == "table" and M.numeric_option(fault.times, 1) or 0
+  end
+
+  return function(ctx, res, fetchdef)
+    if spec == nil or type(res) ~= "table" or M.transfer_of(ctx, fetchdef) == nil then
+      return res
+    end
+    local raw = res.stream
+    if raw == nil then
+      raw = res.body
+    end
+    local status = res.status
+    if not (type(raw) == "string" or type(raw) == "function") or type(status) ~= "number"
+        or status < 200 or 300 <= status then
+      return res
+    end
+    local apply = nil
+    for _, kind in ipairs(BODY_FAULTS) do
+      if 0 < left[kind] then
+        left[kind] = left[kind] - 1
+        apply = apply or {}
+        apply[kind] = spec[kind]
+      end
+    end
+    if apply == nil then
+      return res
+    end
+    local out = {}
+    for k, v in pairs(res) do
+      out[k] = v
+    end
+    out.body = nil
+    out.stream = faulty_body(ctx, raw, apply, sleep)
+    return out
+  end
+end
+
+
 return M

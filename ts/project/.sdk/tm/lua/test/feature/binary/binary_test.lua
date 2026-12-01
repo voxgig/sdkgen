@@ -205,12 +205,17 @@ while true do
       end
       if fault == "sha512" then h["content-digest"] = sha("sha-512", file) end
       local a, b = (headers.range or ""):match("^bytes=(%d*)%-(%d*)$")
+      -- A body closed early is the whole file sixteen times, its rest served
+      -- by range, with no digest.
+      local whole = fault == "early" and string.rep(file, 16) or file
+      if fault == "early" then h["repr-digest"] = nil end
       if a and fault ~= "norange" then
+        local n = #whole
         local s, e
-        if a == "" then s, e = SIZE - tonumber(b), SIZE - 1 else s, e = tonumber(a), math.min(tonumber(b), SIZE - 1) end
+        if a == "" then s, e = n - tonumber(b), n - 1 else s, e = tonumber(a), math.min(tonumber(b) or n - 1, n - 1) end
         if fault == "badrange" then s, e = s + 1, e + 1 end
-        local part = file:sub(s + 1, e + 1)
-        h["content-range"] = "bytes " .. s .. "-" .. e .. "/" .. SIZE
+        local part = whole:sub(s + 1, e + 1)
+        h["content-range"] = "bytes " .. s .. "-" .. e .. "/" .. n
         h["content-length"] = #part
         send(206, h, part)
       elseif fault == "gzip" then
@@ -223,9 +228,8 @@ while true do
           string.format("%X\r\n", #file - 1000) .. file:sub(1001) .. "\r\n0\r\n\r\n")
       elseif fault == "early" then
         -- A body declared whole, cut after a part of it, the connection closed.
-        local big = string.rep(file, 16)
-        h["content-length"] = #big
-        send(200, h, big:sub(1, 200000))
+        h["content-length"] = #whole
+        send(200, h, whole:sub(1, 200000))
       elseif fault == "stall" then
         h["content-length"] = #file
         send(200, h, file:sub(1, 1000))
@@ -1748,6 +1752,313 @@ local function hardening_cases(listener)
       assert.are.same({}, listing(dir))
       set_fault()
     end)
+
+    -- A kept partial and its continuation: a 20000-byte file under "k1",
+    -- broken at an offset, then answered from there.
+    if has("resume") then
+      local RSIZE = 20000
+      local fullb = {}
+      for i = 0, RSIZE - 1 do fullb[#fullb + 1] = string.char((i * 11 + 17) & 255) end
+      local FULL = table.concat(fullb)
+      -- A 200 under "k1" that gives `at` bytes and then fails.
+      local function cut(at, extra)
+        local h = typed({ etag = '"k1"', ["content-length"] = RSIZE })
+        for k, v in pairs(extra or {}) do h[k] = v end
+        local pulls = 0
+        return reply(200, h, function()
+          pulls = pulls + 1
+          if pulls == 1 then return FULL:sub(1, at) end
+          return nil, "cut"
+        end)
+      end
+      -- A 206 for the rest of the file from `first`, each header overridable,
+      -- or left out when given as false.
+      local function rest(first, over, body)
+        local h = typed({ etag = '"k1"', ["content-range"] = "bytes " .. first .. "-" .. (RSIZE - 1) ..
+          "/" .. RSIZE, ["content-length"] = RSIZE - first })
+        for k, v in pairs(over or {}) do h[k] = v or nil end
+        return reply(206, h, body or FULL:sub(first + 1))
+      end
+      -- A save broken at `at` bytes that kept its partial.
+      local function kept(at)
+        local dir = tmpdir()
+        local file = dir .. "/k.bin"
+        local _, fetch = scripted(function() return cut(at or 5000) end)
+        local _, h = handle(via(fetch, { attempts = 1 }), read)
+        local err = refused(function() return h:save(file, { keepPartial = true }) end)
+        local token = h:token()
+        local part = dir .. "/" .. tostring(token and token.part)
+        return { dir = dir, file = file, err = err, token = token, part = part, h = h,
+          bytes = function() return slurp(part) end }
+      end
+      local function exists(path)
+        local f = io.open(path, "rb")
+        if f ~= nil then f:close() end
+        return f ~= nil
+      end
+      local function with(token, over)
+        local out = {}
+        for k, v in pairs(token) do out[k] = v end
+        for k, v in pairs(over) do out[k] = v end
+        return out
+      end
+
+      add("H24: a token resume takes a 206 only as its continuation; the partial is left as it was", function()
+        local k = kept()
+        assert.are.equal("binary_truncated", code_of(k.err))
+        local before = k.bytes()
+        local others = {
+          { "no etag", function() return rest(5000, { etag = false }) end },
+          { "a weak etag", function() return rest(5000, { etag = 'W/"k1"' }) end },
+          { "another etag", function() return rest(5000, { etag = '"k2"' }) end },
+          { "another first byte", function() return rest(4000) end },
+          { "another total", function() return rest(5000, { ["content-range"] = "bytes 5000-19999/30000" }) end },
+          { "no total", function() return rest(5000, { ["content-range"] = "bytes 5000-19999/*" }) end },
+        }
+        for _, other in ipairs(others) do
+          local _, fetch = scripted(other[2])
+          local _, h = handle(via(fetch), read)
+          local err = refused(function() return h:save(k.file, { resume = k.token }) end)
+          assert.are.equal("binary_resume_invalid", code_of(err), other[1])
+          assert.are.equal(before, k.bytes(), other[1])
+          assert.is_false(exists(k.file), other[1])
+        end
+        local _, whole = scripted(function() return reply(200, typed({ etag = '"k2"',
+          ["content-length"] = RSIZE }), FULL) end)
+        local _, wh = handle(via(whole, { restart = false }), read)
+        assert.are.equal("binary_changed", code_of(refused(function() return wh:save(k.file,
+          { resume = k.token }) end)))
+        assert.are.equal(before, k.bytes())
+        local elsewhere = with(k.token, { match = with(k.token.match, { other = "p2" }) })
+        local calls, fetch = scripted(function() return rest(5000) end)
+        local _, eh = handle(via(fetch), read)
+        assert.are.equal("binary_resume_invalid", code_of(refused(function() return eh:save(k.file,
+          { resume = elsewhere }) end)))
+        assert.are.equal(0, #calls)
+        local _, t = scripted(function() return rest(5000, { ["content-digest"] =
+          sha256_field(FULL:sub(5001)) }) end)
+        local _, th = handle(via(t), read)
+        assert(th:save(k.file, { resume = k.token }))
+        assert.are.equal(FULL, slurp(k.file))
+        local info = th:info() or {}
+        assert.is_true(info.digest == nil or info.digest.verified ~= true, "a digest of the part verified the file")
+        assert.are.same({}, partials(k.dir))
+      end)
+
+      add("H24: a continuation that sends more than it declared, or starts elsewhere, is final", function()
+        local k = kept()
+        local more, mfetch = scripted(function() return rest(5000, {}, FULL:sub(5001) .. string.rep("\0", 100)) end)
+        local _, mh = handle(via(mfetch), read)
+        assert.are.equal("binary_truncated", code_of(refused(function() return mh:save(k.file,
+          { resume = k.token }) end)))
+        assert.are.equal(1, #more)
+        assert.is_false(exists(k.file))
+        local dir = tmpdir()
+        local calls, fetch = scripted(function(_, _, n) if n == 1 then return cut(5000) end return rest(6000) end)
+        local _, h = handle(via(fetch), read)
+        assert.are.equal("binary_truncated", code_of(refused(function() return h:save(dir .. "/g.bin") end)))
+        assert.are.equal(2, #calls)
+        assert.are.same({}, listing(dir))
+      end)
+
+      add("H40: a continuation is checked as the first answer is: its media type and its coding", function()
+        local wrongs = {
+          { "another media type", { ["content-type"] = "text/html" } },
+          { "a coded answer", { ["content-encoding"] = "gzip" } },
+        }
+        for _, wrong in ipairs(wrongs) do
+          local name, over = wrong[1], wrong[2]
+          local dir = tmpdir()
+          local file = dir .. "/g.bin"
+          local calls, fetch = scripted(function(_, _, n) if n == 1 then return cut(5000) end
+            return rest(5000, over) end)
+          local _, h = handle(via(fetch), read)
+          local err = refused(function() return h:save(file, { keepPartial = true }) end)
+          assert.are.equal("binary_type_unexpected", code_of(err), name)
+          assert.are.equal(2, #calls, name)
+          assert.is_false(exists(file), name)
+          assert.are.equal(FULL:sub(1, 5000), slurp(dir .. "/" .. tostring(err.resume and err.resume.part)),
+            name .. ": the continuation was written")
+
+          local bare = tmpdir()
+          local _, t = scripted(function(_, _, n) if n == 1 then return cut(5000) end return rest(5000, over) end)
+          local _, th = handle(via(t), read)
+          assert.are.equal("binary_type_unexpected", code_of(refused(function() return th:save(bare .. "/g.bin") end)),
+            name)
+          assert.are.same({}, listing(bare), name)
+
+          local k = kept()
+          local before = k.bytes()
+          local _, u = scripted(function() return rest(5000, over) end)
+          local _, uh = handle(via(u), read)
+          assert.are.equal("binary_type_unexpected", code_of(refused(function() return uh:save(k.file,
+            { resume = k.token }) end)), name)
+          assert.are.equal(before, k.bytes(), name)
+          assert.is_false(exists(k.file), name)
+        end
+      end)
+
+      if has("digest") then
+        add("H41: a digest on a resumed download is verified, or it does not count", function()
+          local function part(alg) return sha(alg, FULL:sub(5001)) end
+          local wrong = sha("sha-256", "another file")
+          local function resumed(over, opts)
+            local k = kept()
+            local before = k.bytes()
+            local _, fetch = scripted(function() return rest(5000, over) end)
+            local _, h = handle(via(fetch, opts), read)
+            local ok, out, err = pcall(h.save, h, k.file, { resume = k.token })
+            return { k = k, h = h, err = (not ok) and out or err, before = before }
+          end
+
+          local r = resumed({ ["content-digest"] = wrong })
+          assert.are.equal("binary_digest_mismatch", code_of(r.err), "a wrong digest of the part passed")
+          assert.is_false(exists(r.k.file))
+
+          r = resumed({ ["content-digest"] = part("sha-256") }, { requireDigest = true })
+          assert.are.equal("binary_digest_required", code_of(r.err), "a digest of the part stood for the file")
+          assert.is_false(exists(r.k.file))
+          assert.are.equal(r.before, r.k.bytes())
+
+          r = resumed({ ["content-digest"] = part("sha-256") })
+          assert.is_nil(r.err, text_of(r.err))
+          local info = r.h:info() or {}
+          assert.is_true(info.digest == nil or info.digest.verified ~= true, "a digest of the part verified the file")
+
+          for _, alg in ipairs({ "sha-256", "sha-512" }) do
+            r = resumed({ ["repr-digest"] = sha(alg, FULL) }, { requireDigest = true })
+            assert.is_nil(r.err, alg .. ": " .. text_of(r.err))
+            assert.are.equal(FULL, slurp(r.k.file), alg)
+            assert.are.same({ algorithm = alg, verified = true }, r.h:info().digest, alg)
+          end
+
+          r = resumed({ ["repr-digest"] = wrong })
+          assert.are.equal("binary_digest_mismatch", code_of(r.err))
+          assert.is_false(exists(r.k.file))
+
+          local dir = tmpdir()
+          local _, s = scripted(function(_, _, n) if n == 1 then return cut(5000) end
+            return rest(5000, { ["content-digest"] = wrong }) end)
+          local _, sh = handle(via(s), read)
+          assert.are.equal("binary_digest_mismatch", code_of(refused(function() return sh:save(dir .. "/g.bin") end)),
+            "a continuation's wrong digest passed")
+          assert.are.same({}, listing(dir))
+          local _, t = scripted(function(_, _, n)
+            if n == 1 then return cut(5000, { ["repr-digest"] = sha("sha-256", FULL) }) end
+            return rest(5000, { ["content-digest"] = part("sha-256") })
+          end)
+          local _, th = handle(via(t), read)
+          assert(th:save(dir .. "/g.bin"))
+          assert.are.equal(FULL, slurp(dir .. "/g.bin"))
+          assert.is_true(th:info().digest.verified)
+        end)
+      end
+
+      -- A link is made by the platform and seen by a library, or the case
+      -- that needs one says so and runs without it.
+      local function links()
+        local ok, lfs = pcall(require, "lfs")
+        if not ok or type(lfs) ~= "table" or type(lfs.symlinkattributes) ~= "function" then
+          return false
+        end
+        local dir = tmpdir()
+        spew(dir .. "/a", "a")
+        if os.execute("ln -s '" .. dir .. "/a' '" .. dir .. "/l' 2>/dev/null") ~= true then
+          return false
+        end
+        local seen = lfs.symlinkattributes(dir .. "/l")
+        return type(seen) == "table" and seen.mode == "link"
+      end
+
+      add("H25: a kept partial that is a link, has another name, or other content is refused", function()
+        local k = kept()
+        assert.is_true(type(k.token.sha256) == "string", "the token binds no content")
+        local before = k.bytes()
+        local victim = tmpdir() .. "/victim.bin"
+        local function resume(file, token)
+          local calls, fetch = scripted(function() return rest(5000) end)
+          local _, h = handle(via(fetch), read)
+          local err = refused(function() return h:save(file or k.file, { resume = token or k.token }) end)
+          assert.are.equal(0, #calls)
+          return code_of(err)
+        end
+
+        if links() then
+          spew(victim, before)
+          assert(os.rename(k.part, k.part .. ".away"))
+          assert(os.execute("ln -s '" .. victim .. "' '" .. k.part .. "'"))
+          assert.are.equal("binary_resume_invalid", resume(), "a link")
+          assert.are.equal(before, slurp(victim))
+          os.remove(k.part)
+          assert(os.rename(k.part .. ".away", k.part))
+
+          assert(os.execute("ln '" .. k.part .. "' '" .. victim .. ".hard'"))
+          assert.are.equal("binary_resume_invalid", resume(), "a second link")
+          os.remove(victim .. ".hard")
+        else
+          print("H25: a link or a second name is not seen here: those checks did not run")
+        end
+
+        local other = before:sub(1, 100) .. string.char(before:byte(101) ~ 0xff) .. before:sub(102)
+        spew(k.part, other)
+        assert.are.equal("binary_resume_invalid", resume(), "other content")
+        assert.are.equal(other, k.bytes())
+        spew(k.part, before)
+
+        assert.are.equal("binary_resume_invalid", resume(k.dir .. "/z.bin"), "another destination")
+        assert.are.equal("binary_resume_invalid", resume(k.dir .. "/k"), "a destination it prefixes")
+        assert.are.equal("binary_resume_invalid", resume(k.file, with(k.token, { sha256 = false })), "no hash")
+        assert.are.equal(before, k.bytes())
+        assert.is_false(exists(k.file))
+      end)
+
+      if links() then
+        add("H25: a partial swapped for a link while it is written is never moved into place", function()
+          local k = kept()
+          local victim = tmpdir() .. "/victim.bin"
+          spew(victim, "VICTIM")
+          local swapped = false
+          local _, fetch = scripted(function() return rest(5000) end)
+          local _, h = handle(via(fetch), read)
+          local err = refused(function() return h:save(k.file, { resume = k.token }, {
+            progress = function()
+              if swapped then return end
+              swapped = true
+              assert(os.rename(k.part, k.part .. ".away"))
+              assert(os.execute("ln -s '" .. victim .. "' '" .. k.part .. "'"))
+            end,
+          }) end)
+          assert.is_true(swapped, "no progress was reported")
+          assert.are.equal("binary_resume_invalid", code_of(err), text_of(err))
+          assert.are.equal("VICTIM", slurp(victim))
+          assert.is_false(exists(k.file), "the destination was written")
+        end)
+      else
+        print("H25: a link is not seen here: the swapped partial case did not run")
+      end
+
+      add("H26: a failed save's token is on its error, and a later save of the slot keeps it", function()
+        local dir = tmpdir()
+        local _, fetch = scripted(function(_, def, n)
+          if n == 1 then return cut(7000) end
+          local ranged = false
+          for name in pairs(def.headers or {}) do ranged = ranged or string.lower(name) == "range" end
+          if ranged then return rest(7000) end
+          return reply(200, typed({ etag = '"k1"', ["content-length"] = RSIZE }), FULL)
+        end)
+        local _, h = handle(via(fetch, { attempts = 1 }), read)
+        local err = refused(function() return h:save(dir .. "/a.bin", { keepPartial = true }) end)
+        assert.are.equal(7000, err.resume and err.resume.offset, text_of(err))
+        assert.is_nil(text_of(err, err.resume):find(dir, 1, true), "the error names a path")
+        assert.are.same(err.resume, h:token())
+        assert(h:save(dir .. "/b.bin"))
+        assert.are.same(err.resume, h:token())
+        assert(h:save(dir .. "/a.bin", { resume = err.resume }))
+        assert.are.equal(FULL, slurp(dir .. "/a.bin"))
+        assert.is_nil(h:token())
+        assert.are.same({ "a.bin", "b.bin" }, listing(dir))
+      end)
+    end
   end
 
   if write ~= nil then
@@ -1959,6 +2270,21 @@ local function transport_cases(listener)
         assert.are.equal("binary_truncated", code_of(refused(function() return h:save(dir .. "/early.bin") end)))
         assert.are.same({}, listing(dir))
       end)
+
+      if has("resume") then
+        add("H23: a body closed early is asked again from where it stopped, and completes", function()
+          set_fault("early")
+          local file = tmpdir() .. "/resumed.bin"
+          local _, h = handle(client(listener), read)
+          assert(h:save(file))
+          local asked = arrivals()
+          assert.are.equal(2, #asked)
+          assert.is_nil(asked[1].headers.range)
+          local at = tonumber((asked[2].headers.range or ""):match("^bytes=(%d+)%-"))
+          assert.is_true(at ~= nil and 0 < at and at <= 200000, tostring(asked[2].headers.range))
+          assert.is_true(string.rep(file_for(url_of(read.point)), 16) == slurp(file), "the file is not whole")
+        end)
+      end
     end
 
     add("H28: a suffix range is answered whole, or refused", function()
@@ -2000,6 +2326,31 @@ local function transport_cases(listener)
           late = late + #chunk
         end
         assert.are.equal(SIZE, late)
+      end)
+    end
+
+    local fok, features = pcall(require, "features")
+    if fok and type(features) == "table" and features.netsim ~= nil then
+      add("H38: a simulated body fault touches a transfer and nothing else", function()
+        local body = '{"id":"p1","pad":"' .. string.rep("z", 40) .. '"}'
+        local _, fetch = scripted(function(url)
+          if url:match("/plain$") then
+            local r = reply(200, { ["content-type"] = "application/json" }, body)
+            r.json = function() return json.decode(body) end
+            return r
+          end
+          return reply(200, typed(), FILE)
+        end)
+        local c = sdk.new({ base = "http://api.test", system = { fetch = fetch },
+          feature = { binary = { active = true },
+            netsim = { active = true, body = { cut = { after = 10 }, corrupt = { at = 2 } } } } })
+        local plain = c:direct({ path = "/plain" })
+        assert.is_true(plain.ok)
+        assert.are.same({ id = "p1", pad = string.rep("z", 40) }, plain.data)
+        local _, h = handle(c, read)
+        assert.are.equal("binary_truncated", code_of(refused(function() return h:bytes() end)))
+        local _, again = handle(c, read)
+        assert.are.equal(FILE, assert(again:bytes()))
       end)
     end
 
@@ -2181,5 +2532,379 @@ describe("binary", function()
         end
       end)
     end
+  end
+end)
+
+
+-- A listener for the resume cases, as a script of its own: one file of SIZE
+-- bytes per version, cut, re-tagged or made to ignore a range as the plan
+-- says. It serves one connection at a time and reads the plan as a request
+-- arrives, before it answers a byte, so a late answer never takes the next
+-- case's plan.
+local RESUME_LISTENER = [==[
+local socket = require("socket")
+local CTL, SIZE, MEDIA = arg[1], tonumber(arg[2]), arg[3]
+local ok, digest = pcall(dofile, "feature/binary/plugin/digest/digest_plugin.lua")
+local function hex(s) return (s:gsub(".", function(c) return string.format("%02x", c:byte()) end)) end
+local files, digests = {}, {}
+local function version(v)
+  if files[v] == nil then
+    local out = {}
+    for i = 0, SIZE - 1 do out[#out + 1] = string.char((i * 7 + v * 31) & 255) end
+    files[v] = table.concat(out)
+    if ok then
+      local h = digest.binaryDigest.hasher("sha-256")
+      h.update(files[v])
+      digests[v] = "sha-256=:" .. h.digest() .. ":"
+    end
+  end
+  return files[v], digests[v]
+end
+local server = assert(socket.bind("127.0.0.1", 0))
+local _, port = server:getsockname()
+io.write(port, "\n")
+io.flush()
+server:settimeout(0.2)
+local gen, cuts, count = nil, {}, 0
+while true do
+  local stop = io.open(CTL .. "/stop", "rb")
+  if stop then stop:close() break end
+  local conn = server:accept()
+  if conn then
+    conn:settimeout(10)
+    conn:receive("*l")
+    local headers = {}
+    while true do
+      local h = conn:receive("*l")
+      if h == nil or h == "" then break end
+      local k, v = h:match("^([^:]+):%s*(.*)$")
+      if k then headers[k:lower()] = v end
+    end
+    local pf = io.open(CTL .. "/plan", "rb")
+    local plan = load(pf:read("a"))()
+    pf:close()
+    if plan.gen ~= gen then
+      gen, cuts, count = plan.gen, { table.unpack(plan.cuts) }, 0
+    end
+    count = count + 1
+    local hs = {}
+    for k, v in pairs(headers) do hs[#hs + 1] = hex(k) .. "=" .. hex(v) end
+    local log = io.open(CTL .. "/arrivals", "ab")
+    log:write(table.concat(hs, ","), "\n")
+    log:close()
+    local v = (plan.retagAfter ~= nil and plan.retagAfter < count) and 2 or 1
+    local tag = function(n) return (plan.weak and "W/" or "") .. '"r' .. n .. '"' end
+    local body, repr = version(v)
+    local h = { ["content-type"] = MEDIA, etag = tag(v), ["accept-ranges"] = "bytes" }
+    if repr then h["repr-digest"] = repr end
+    local a, b = (headers.range or ""):match("^bytes=(%d+)%-(%d*)$")
+    local honour = a ~= nil and not plan.norange and (headers["if-range"] == nil or headers["if-range"] == tag(v))
+    local status, part = 200, body
+    if honour or (plan.lie and a ~= nil) then
+      local s = tonumber(a)
+      local e = b == "" and SIZE - 1 or tonumber(b)
+      part = body:sub(s + 1, e + 1)
+      status = 206
+      h["content-range"] = "bytes " .. s .. "-" .. e .. "/" .. SIZE
+    end
+    h["content-length"] = #part
+    local cut = table.remove(cuts, 1)
+    local out = { "HTTP/1.1 " .. status .. " X\r\n" }
+    for k, val in pairs(h) do out[#out + 1] = k .. ": " .. val .. "\r\n" end
+    out[#out + 1] = "Connection: close\r\n\r\n"
+    conn:send(table.concat(out) .. (cut == nil and part or part:sub(1, cut)))
+    conn:close()
+  end
+end
+]==]
+
+
+local function resume_version(v)
+  local out = {}
+  for i = 0, SIZE - 1 do out[#out + 1] = string.char((i * 7 + v * 31) & 255) end
+  return table.concat(out)
+end
+
+
+describe("binary: resume", function()
+  if NO_SLOT then
+    pending("this SDK declares no binary slot")
+    return
+  end
+  local read = FOUND.read[1]
+  local ran, failed = 0, 0
+  local cases = {}
+  local function add(name, run) cases[#cases + 1] = { name = name, run = run } end
+  local ctl, proc, base
+  local gen = 0
+  local plan = {}
+
+  local function arrived()
+    local out = {}
+    local f = io.open(ctl .. "/arrivals", "rb")
+    for line in f:lines() do
+      local headers = {}
+      for k, v in line:gmatch("(%x*)=(%x*)") do headers[unhex(k)] = unhex(v) end
+      out[#out + 1] = headers
+    end
+    f:close()
+    return out
+  end
+
+  local function planned(over)
+    gen = gen + 1
+    plan = { cuts = {}, weak = false, norange = false, lie = false }
+    for k, v in pairs(over or {}) do plan[k] = v end
+    local parts = { "gen = " .. gen }
+    for k, v in pairs(plan) do
+      if type(v) == "table" then
+        local items = {}
+        for _, n in ipairs(v) do items[#items + 1] = tostring(n) end
+        parts[#parts + 1] = k .. " = { " .. table.concat(items, ", ") .. " }"
+      else
+        parts[#parts + 1] = k .. " = " .. tostring(v)
+      end
+    end
+    spew(ctl .. "/arrivals", "")
+    spew(ctl .. "/plan", "return { " .. table.concat(parts, ", ") .. " }")
+  end
+
+  if read ~= nil and has("fs") and has("resume") then
+    add("a cut body is asked again from where it stopped, If-Range on its validator", function()
+      planned({ cuts = { 1000 } })
+      local _, h = handle(client(base), read)
+      local file = tmpdir() .. "/r.bin"
+      local seen = {}
+      assert(h:save(file, nil, { progress = function(p) seen[#seen + 1] = p end }))
+      assert.is_true(resume_version(1) == slurp(file), "the file is not version 1")
+      local got = arrived()
+      assert.are.equal(2, #got)
+      assert.are.equal("bytes=1000-" .. (SIZE - 1), got[2].range)
+      assert.are.equal('"r1"', got[2]["if-range"])
+      local last = seen[#seen]
+      assert.are.equal(SIZE, last.count)
+      assert.are.equal(2, last.attempt)
+      assert.are.equal(false, last.restarted)
+      assert.are.same({}, partials(file:match("^(.*)/")))
+    end)
+
+    add("three cuts at different offsets still make one whole file", function()
+      planned({ cuts = { 500, 20000, 9000 } })
+      local _, h = handle(client(base), read)
+      local file = tmpdir() .. "/r.bin"
+      assert(h:save(file))
+      assert.is_true(resume_version(1) == slurp(file), "the file is not version 1")
+      local got = arrived()
+      assert.are.equal(4, #got)
+      assert.are.same({ "bytes=500-69999", "bytes=20500-69999", "bytes=29500-69999" },
+        { got[2].range, got[3].range, got[4].range })
+    end)
+
+    add("a server that ignores the range restarts the file from zero, and says so", function()
+      planned({ cuts = { 4000 }, norange = true })
+      local _, h = handle(client(base), read)
+      local file = tmpdir() .. "/r.bin"
+      local seen = {}
+      assert(h:save(file, nil, { progress = function(p) seen[#seen + 1] = p end }))
+      assert.is_true(resume_version(1) == slurp(file), "the file is not version 1")
+      assert.are.equal(true, seen[#seen].restarted)
+    end)
+
+    add("a file that changes between attempts is never joined: it restarts whole", function()
+      planned({ cuts = { 30000 }, retagAfter = 1 })
+      local _, h = handle(client(base), read)
+      local file = tmpdir() .. "/r.bin"
+      assert(h:save(file))
+      assert.is_true(resume_version(2) == slurp(file), "the file is not version 2")
+      assert.are.equal('"r1"', arrived()[2]["if-range"])
+    end)
+
+    add("with restart: false a changed file fails binary_changed, and leaves nothing", function()
+      planned({ cuts = { 30000 }, retagAfter = 1 })
+      local _, h = handle(client(base, { restart = false }), read)
+      local dir = tmpdir()
+      assert.are.equal("binary_changed", code_of(refused(function() return h:save(dir .. "/r.bin") end)))
+      assert.are.same({}, listing(dir))
+    end)
+
+    add("a server that answers a resume with another version is refused", function()
+      planned({ cuts = { 30000 }, retagAfter = 1, lie = true })
+      local _, h = handle(client(base), read)
+      local dir = tmpdir()
+      assert.are.equal("binary_truncated", code_of(refused(function() return h:save(dir .. "/r.bin") end)))
+      assert.are.same({}, listing(dir))
+    end)
+
+    add("a weak validator means no resume: one request, and the failure is final", function()
+      planned({ cuts = { 1000 }, weak = true })
+      local _, h = handle(client(base), read)
+      local dir = tmpdir()
+      refused(function() return h:save(dir .. "/r.bin", { keepPartial = true }) end)
+      assert.are.equal(1, #arrived())
+      assert.are.same({}, listing(dir))
+      assert.is_nil(h:token())
+    end)
+
+    add("the attempts option bounds the loop", function()
+      planned({ cuts = { 100, 100, 100, 100 } })
+      local _, h = handle(client(base, { attempts = 3 }), read)
+      local dir = tmpdir()
+      refused(function() return h:save(dir .. "/r.bin") end)
+      assert.are.equal(3, #arrived())
+      assert.are.same({}, listing(dir))
+    end)
+
+    if has("digest") then
+      add("the digest is verified over the whole resumed file", function()
+        planned({ cuts = { 33333 } })
+        local _, h = handle(client(base), read)
+        assert(h:save(tmpdir() .. "/r.bin"))
+        assert.are.same({ algorithm = "sha-256", verified = true }, h:info().digest)
+      end)
+    end
+
+    add("a kept partial resumes in another client from its token", function()
+      planned({ cuts = { 5000 } })
+      local dir = tmpdir()
+      local file = dir .. "/r.bin"
+      local _, first = handle(client(base, { attempts = 1 }), read)
+      refused(function() return first:save(file, { keepPartial = true }) end)
+      local token = first:token()
+      assert.are.equal(5000, token.offset)
+      assert.are.equal(SIZE, token.size)
+      assert.are.equal('"r1"', token.etag)
+      assert.is_nil(json.encode(token):find(dir, 1, true), "the token names a path")
+      assert.are.equal(1, #partials(dir))
+
+      local _, other = handle(client(base), read)
+      local function with(over)
+        local out = {}
+        for k, v in pairs(token) do out[k] = v end
+        for k, v in pairs(over) do out[k] = v end
+        return out
+      end
+      for _, bad in ipairs({ with({ slot = "other" }), with({ offset = 4000 }), with({ etag = 'W/"r1"' }),
+        with({ part = "../x.part" }) }) do
+        assert.are.equal("binary_resume_invalid", code_of(refused(function() return other:save(file,
+          { resume = bad }) end)))
+      end
+      assert.are.equal(1, #arrived())
+      assert(other:save(file, { resume = token }))
+      assert.is_true(resume_version(1) == slurp(file), "the file is not version 1")
+      local got = arrived()
+      assert.are.equal("bytes=5000-69999", got[2].range)
+      assert.are.equal('"r1"', got[2]["if-range"])
+      assert.are.same({}, partials(dir))
+    end)
+
+    if has("stream") then
+      add("stream() is not resumed: a cut stream fails once", function()
+        planned({ cuts = { 1000 } })
+        local _, h = handle(client(base), read)
+        local reader = assert(h:stream())
+        refused(function()
+          while true do
+            local chunk, err = reader:read()
+            if err ~= nil then return nil, err end
+            if chunk == nil then break end
+          end
+          return true
+        end)
+        assert.are.equal(1, #arrived())
+      end)
+    end
+  elseif read ~= nil and has("fs") then
+    add("without the resume plugin a cut save fails once, and a token is refused", function()
+      planned({ cuts = { 1000 } })
+      local _, h = handle(client(base), read)
+      local dir = tmpdir()
+      refused(function() return h:save(dir .. "/r.bin", { keepPartial = true }) end)
+      assert.are.equal(1, #arrived())
+      assert.are.same({}, listing(dir))
+      local err = refused(function() return h:save(dir .. "/r.bin", { resume = { ["binary$"] = "resume" } }) end)
+      assert.are.equal("binary_feature_inactive", code_of(err))
+      assert.is_truthy(msg_of(err):find("resume plugin", 1, true), msg_of(err))
+    end)
+  end
+
+  -- The same loop against the store and its simulated faults: no socket.
+  if read ~= nil and has("fs") and has("resume") then
+    local seed = resume_version(3)
+    local function offline(net, opts)
+      local fopts = { active = true }
+      for k, v in pairs(opts or {}) do fopts[k] = v end
+      -- The seed is text: an options merge walks a list element by element.
+      local c = sdk.test({
+        entity = { [read.entity] = { p1 = params(read.point) } },
+        binary = { [read.entity] = { p1 = { [read.slot == "" and "$body" or read.slot] = {
+          data = seed, type = read.point.response.media } } } },
+        net = net,
+      }, { feature = { binary = fopts } })
+      local _, h = handle(c, read)
+      return h
+    end
+
+    add("offline: a cut in the store's answer is resumed to the whole file", function()
+      local h = offline({ body = { cut = { after = 12345, times = 2 } } })
+      local file = tmpdir() .. "/r.bin"
+      assert(h:save(file))
+      assert.is_true(seed == slurp(file), "the file is not the seed")
+      if has("digest") then
+        assert.is_true(h:info().digest.verified)
+      end
+    end)
+
+    if has("digest") then
+      add("offline: a corrupt byte fails the digest, and nothing is kept", function()
+        local h = offline({ body = { corrupt = { at = 777 } } })
+        local dir = tmpdir()
+        assert.are.equal("binary_digest_mismatch", code_of(refused(function() return h:save(dir .. "/r.bin",
+          { keepPartial = true }) end)))
+        assert.are.same({}, listing(dir))
+      end)
+    end
+
+    add("offline: a stall shorter than the idle limit is waited through", function()
+      local slept = {}
+      local h = offline({ sleep = function(ms) slept[#slept + 1] = ms end,
+        body = { stall = { after = 100, ms = 5 } } })
+      local file = tmpdir() .. "/r.bin"
+      assert(h:save(file))
+      assert.is_true(seed == slurp(file), "the file is not the seed")
+      assert.are.same({ 5 }, slept)
+    end)
+  end
+
+  setup(function()
+    ctl = tmpdir()
+    planned()
+    local media = read ~= nil and read.point.response.media or "application/octet-stream"
+    spew(ctl .. "/listener.lua", RESUME_LISTENER)
+    proc = assert(io.popen(interpreter() .. " " .. ctl .. "/listener.lua " .. ctl .. " " .. SIZE ..
+      " '" .. media .. "'", "r"))
+    base = "http://127.0.0.1:" .. tostring(proc:read("*l"))
+  end)
+
+  teardown(function()
+    spew(ctl .. "/stop", "")
+    proc:close()
+    print("binary: resume ran " .. ran .. " case(s), " .. failed .. " failed")
+    cleanup()
+  end)
+
+  it("this SDK has a save() to resume, or says why not", function()
+    assert.is_true(0 < #cases or read == nil or not has("fs"), "no resume case was built")
+  end)
+
+  for _, kase in ipairs(cases) do
+    it(kase.name, function()
+      ran = ran + 1
+      planned()
+      local ok, err = pcall(kase.run)
+      if not ok then
+        failed = failed + 1
+        error(err, 0)
+      end
+    end)
   end
 end)

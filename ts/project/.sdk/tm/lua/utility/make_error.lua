@@ -67,6 +67,11 @@ local function make_error_util(ctx, err)
     sdk_err.code = ctx.utility.clean(ctx, err.code)
   end
 
+  -- A failed download's resume token belongs to the call that failed.
+  if type(err) == "table" and type(err.resume) == "table" then
+    sdk_err.resume = ctx.utility.clean(ctx, err.resume)
+  end
+
   ctx.ctrl.err = sdk_err
 
   -- Fire PreUnexpected so features hooked on it record error paths that

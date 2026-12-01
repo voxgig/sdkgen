@@ -3,9 +3,9 @@
 -- Moves an entity's bytes through its binary handle: ranges, conditional
 -- requests, verified downloads into memory or a plugin's sink, uploads from
 -- any source, progress and cancellation. Each call is one run of the
--- entity's own operation. The plugins (stream, fs, digest) are read from the
--- generated config_plugins table, never required here, so a trimmed one
--- leaves nothing behind. Refusals are raised (`error(err, 0)`); the handle
+-- entity's own operation. The plugins (stream, fs, digest, resume) are read
+-- from the generated config_plugins table, never required here, so a
+-- trimmed one leaves nothing behind. Refusals are raised (`error(err, 0)`); the handle
 -- answers them as `nil, err`.
 
 local vs = require("utility.struct.struct")
@@ -62,6 +62,8 @@ function BinaryFeature.new()
   -- entity and slot; weak keys, so neither keeps one alive.
   self._mine = setmetatable({}, { __mode = "k" })
   self._info = setmetatable({}, { __mode = "k" })
+  -- The last kept partial's token per entity and slot.
+  self._tokens = setmetatable({}, { __mode = "k" })
   return self
 end
 
@@ -102,6 +104,30 @@ function BinaryFeature:info(entity, slot)
   local slots = self._info[entity]
   local info = slots ~= nil and slots[slot] or nil
   return info ~= nil and vs.clone(info) or nil
+end
+
+
+-- The resume token of the slot's last download that kept its partial.
+function BinaryFeature:token(entity, slot)
+  local slots = self._tokens[entity]
+  local token = slots ~= nil and slots[slot] or nil
+  return token ~= nil and vs.clone(token) or nil
+end
+
+
+function BinaryFeature:_keep_token(entity, slot, token)
+  local slots = self._tokens[entity] or {}
+  slots[slot] = vs.clone(token)
+  self._tokens[entity] = slots
+end
+
+
+-- Only the call whose partial the cell names clears it.
+function BinaryFeature:_drop_token(entity, slot, part)
+  local slots = self._tokens[entity]
+  if slots ~= nil and slots[slot] ~= nil and slots[slot].part == part then
+    slots[slot] = nil
+  end
 end
 
 
@@ -370,6 +396,9 @@ function BinaryFeature:PreRequest(ctx)
   elseif transfer.repr_digest ~= nil then
     set("repr-digest", transfer.repr_digest)
   end
+  if transfer.direction == "read" and transfer.ifRange ~= nil then
+    set("if-range", transfer.ifRange)
+  end
   if transfer.ifMatch ~= nil then
     set("if-match", transfer.ifMatch)
   end
@@ -447,7 +476,8 @@ function BinaryFeature:_transfer(call, opts, ctrl)
       -- A callback that errors is the caller's own; cancelling is the signal's job.
       pcall(progress, {
         slot = transfer.slot, direction = transfer.direction, count = transfer.count,
-        total = transfer.total, attempt = transfer.attempt, restarted = 1 < transfer.attempt,
+        total = transfer.total, attempt = transfer.attempt,
+        restarted = (transfer.restarted == nil and 1 < transfer.attempt) or transfer.restarted == true,
       })
     end
   end
@@ -533,6 +563,18 @@ local function body_chunks(response)
 end
 
 
+-- What the resume plugin's loop needs of this module.
+local RESUME_ENV = {
+  body_chunks = body_chunks,
+  cancel_body = cancel_body,
+  offered_digest = function(header) return BinaryFeature.offered_digest(header) end,
+  header_value = media.header_value,
+}
+
+-- A resume's own transfer fields, out of reach of a caller's options.
+local RESUMING = {}
+
+
 function BinaryFeature:_read(call, opts, ctrl, sink, mode)
   self:_allowed(call)
   local range = type(opts) == "table" and opts.range or nil
@@ -545,6 +587,15 @@ function BinaryFeature:_read(call, opts, ctrl, sink, mode)
     transfer.range = { start = range.start, length = range.length, last = range.last }
   end
   transfer.acceptWhole = type(opts) == "table" and opts.acceptWhole == true
+  transfer.keepPartial = type(opts) == "table" and opts.keepPartial == true
+  local resuming = type(opts) == "table" and opts[RESUMING] or nil
+  if resuming ~= nil then
+    transfer.ifRange = resuming.ifRange
+    transfer.resumeFrom = resuming.resumeFrom
+  end
+  if self.plugins.resume ~= nil then
+    transfer.record = self:_record_of(call)
+  end
   if mode == "defer" then
     transfer.streamed = true
   end
@@ -569,9 +620,8 @@ function BinaryFeature:_receive(ctx, response, transfer, sink, mode, signal)
     raise(expect)
   end
 
-  local chunks = self:_verified(ctx, response, transfer, expect, signal)
   if mode == "defer" or sink == nil then
-    transfer.chunks = reported(ctx, chunks)
+    transfer.chunks = reported(ctx, self:_verified(ctx, response, transfer, expect, signal))
     transfer.release = function() cancel_body(response) end
     return
   end
@@ -581,6 +631,13 @@ function BinaryFeature:_receive(ctx, response, transfer, sink, mode, signal)
     cancel_body(response)
     raise(out)
   end
+
+  -- A sink that can be kept is resumed through, where the plugin is.
+  local resume = self.plugins.resume
+  if resume ~= nil and type(out.keep) == "function" then
+    return resume.receive(self, RESUME_ENV, ctx, response, transfer, expect, out)
+  end
+  local chunks = self:_verified(ctx, response, transfer, expect, signal)
   local cok, err = pcall(function()
     while true do
       local chunk = chunks()
@@ -646,7 +703,9 @@ function BinaryFeature:_expect(ctx, response, transfer, mode)
   if status == 206 then
     local answered = xfer.content_range(hv("content-range"))
     if not xfer.range_answered(range, answered) then
-      raise(ctx:make_error("binary_truncated", range == nil and
+      raise(transfer.resumeFrom ~= nil and ctx:make_error("binary_resume_invalid", "The resume " ..
+        "token does not fit this download: the server answered a range other than the rest of " ..
+        "the file.") or ctx:make_error("binary_truncated", range == nil and
         "The server answered part of a file where the whole was asked for." or
         "The server answered a range other than the one asked for (" ..
         string.sub(range_header(range), 7) .. ")."))
@@ -683,7 +742,9 @@ function BinaryFeature:_expect(ctx, response, transfer, mode)
       " digest is not a base64 value."))
   end
   local require_digest = self.options.requireDigest == true
-  if digest == nil and require_digest then
+  -- A resume's partial answer: the plugin asks for a digest of the whole file.
+  local resuming = status == 206 and transfer.resumeFrom ~= nil
+  if digest == nil and require_digest and not resuming then
     raise(ctx:make_error("binary_digest_required", encoded and "The server answered a coded " ..
       "file, whose digest cannot be verified, and this SDK requires one (option requireDigest)."
       or "The server offered no SHA-256 or SHA-512 digest, and this SDK requires one " ..
@@ -706,6 +767,7 @@ function BinaryFeature:_expect(ctx, response, transfer, mode)
     cap = memory and max or (length == nil and maxbytes or nil),
     capname = memory and "maxBuffer" or "maxBytes",
     digest = self.plugins.digest ~= nil and digest or nil,
+    coded = encoded,
   }
 end
 
@@ -805,15 +867,60 @@ end
 function BinaryFeature:save(call, path, opts, ctrl)
   local plugin = self:_plugin(call, "fs", "save()")
   self:_allowed(call)
+  local resume = self:_resume_from(call, opts)
   local file = plugin.target(call.entity._entctx, path, opts)
-  self:_read(call, opts, ctrl, function(ctx) return plugin.sink(ctx, file, opts) end, "sink")
+  local kept = resume ~= nil and plugin.resumePart(call.entity._entctx, file, resume.token) or nil
+  local ok, err = pcall(self._read, self, call, resume ~= nil and resume.opts or opts, ctrl,
+    function(ctx) return plugin.sink(ctx, file, opts, kept) end, "sink")
+  if kept ~= nil then
+    pcall(kept.close)
+  end
+  if not ok then
+    raise(err)
+  end
   return call.entity, nil
+end
+
+
+-- The entity and record a call is for, as a resume token names them.
+function BinaryFeature:_record_of(call)
+  local entity = call.entity
+  return {
+    entity = type(entity.get_name) == "function" and entity:get_name() or nil,
+    match = type(entity.match_get) == "function" and entity:match_get() or {},
+  }
+end
+
+
+-- A save asked to continue a kept partial: its token checked against this
+-- call, and the request it makes, from the offset, only if unchanged.
+function BinaryFeature:_resume_from(call, opts)
+  if type(opts) ~= "table" or opts.resume == nil then
+    return nil
+  end
+  local plugin = self:_plugin(call, "resume", "save() with a resume token")
+  local record = self:_record_of(call)
+  local token = plugin.check(call.entity._entctx, opts.resume, {
+    entity = record.entity, match = record.match, slot = call.slot,
+  })
+  local own = {}
+  for k, v in pairs(opts) do
+    own[k] = v
+  end
+  own.range = { start = token.offset, length = token.size - token.offset }
+  own.acceptWhole = true
+  own[RESUMING] = { ifRange = token.etag, resumeFrom = token }
+  return { token = token, opts = own }
 end
 
 
 function BinaryFeature:saveInto(call, dir, opts, ctrl)
   local plugin = self:_plugin(call, "fs", "saveInto()")
   self:_allowed(call)
+  if type(opts) == "table" and opts.resume ~= nil then
+    raise(call.entity._entctx:make_error("binary_resume_invalid", "saveInto() takes no resume " ..
+      "token: resume with save() and the path the partial belongs to."))
+  end
   local into = plugin.directory(call.entity._entctx, dir)
   self:_read(call, opts, ctrl, function(ctx, transfer)
     local given = transfer.info.name

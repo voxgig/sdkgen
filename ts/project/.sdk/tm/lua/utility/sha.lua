@@ -114,11 +114,12 @@ end
 
 
 -- A hash fed chunk by chunk: `size` is the block size, `block` the
--- compression, `word` the pack format of a state word.
-local function hash(init, size, block, word, lenfmt)
+-- compression, `word` the pack format of a state word; `held` and `count`
+-- carry a copy's unhashed tail and length.
+local function hash(init, size, block, word, lenfmt, held, count)
   local h = { table.unpack(init) }
-  local pending = ""
-  local total = 0
+  local pending = held or ""
+  local total = count or 0
   local out = {}
 
   function out.update(chunk)
@@ -130,6 +131,11 @@ local function hash(init, size, block, word, lenfmt)
       at = at + size
     end
     pending = string.sub(pending, at)
+  end
+
+  -- Another hash holding the same state, so a digest can be read mid-stream.
+  function out.copy()
+    return hash(h, size, block, word, lenfmt, pending, total)
   end
 
   function out.raw()

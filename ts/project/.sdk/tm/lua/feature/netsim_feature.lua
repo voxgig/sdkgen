@@ -12,6 +12,7 @@
 --   rand = seed / 0x80000000
 
 local BaseFeature = require("feature.base_feature")
+local xfer = require("utility.transfer")
 
 local NetsimFeature = {}
 NetsimFeature.__index = NetsimFeature
@@ -32,6 +33,7 @@ function NetsimFeature.new()
   self.options = nil
   self.calls = 0
   self.seed = 1
+  self._faults = function(_, res) return res end
   return self
 end
 
@@ -51,6 +53,8 @@ function NetsimFeature:init(ctx, options)
     seed = 1
   end
   self.seed = seed
+  local sim = self
+  self._faults = xfer.body_faults(self.options["body"], function(ms) sim:_sleep(ms) end)
 
   if not self.active then
     return
@@ -133,7 +137,11 @@ function NetsimFeature:_simulate(ctx, fullurl, fetchdef, inner)
   if self:_sleep(latency, fetchdef) then
     return nil, self:_aborted(ctx)
   end
-  return inner(ctx, fullurl, fetchdef)
+  local res, err = inner(ctx, fullurl, fetchdef)
+  if err ~= nil then
+    return res, err
+  end
+  return self._faults(ctx, res, fetchdef), nil
 end
 
 

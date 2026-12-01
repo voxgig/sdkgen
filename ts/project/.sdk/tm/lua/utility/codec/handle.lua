@@ -186,4 +186,16 @@ function BinaryHandle:info()
 end
 
 
+
+-- The resume token of this slot's last download that kept its partial.
+function BinaryHandle:token()
+  if self._def == nil then
+    return nil, self:_error("binary_slot_unknown", 'Entity "' .. self._entity:get_name() ..
+      '" has no binary slot "' .. self._slot .. '".')
+  end
+  local feature = self:_feature()
+  return feature ~= nil and feature:token(self._entity, self._slot) or nil
+end
+
+
 return BinaryHandle

@@ -4,6 +4,7 @@ local vs = require("utility.struct.struct")
 local BaseFeature = require("feature.base_feature")
 local helpers = require("core.helpers")
 local media = require("utility.media")
+local xfer = require("utility.transfer")
 local sha = require("utility.sha")
 
 local TestFeature = {}
@@ -685,8 +686,9 @@ end
 -- Wrap a transport with simulated network conditions: latency (fixed or
 -- {min,max}, sampled at the midpoint), a budget of first-N failures
 -- (`failTimes` -> `failStatus`), first-N connection errors
--- (`errorTimes`), or a hard `offline` outage. Counter-driven, so
--- simulations are deterministic across a test.
+-- (`errorTimes`), a hard `offline` outage, or faults inside a transfer's
+-- body (`body`). Counter-driven, so simulations are deterministic across a
+-- test.
 function TestFeature:make_netsim(net, inner)
   local test_self = self
   test_self._netcalls = 0
@@ -713,6 +715,8 @@ function TestFeature:make_netsim(net, inner)
   local function sleep(ms, fetchdef)
     return test_self:_wait(ms, net["sleep"], fetchdef)
   end
+
+  local faults = xfer.body_faults(net["body"], function(ms) sleep(ms) end)
 
   return function(fctx, fullurl, fetchdef)
     test_self._netcalls = test_self._netcalls + 1
@@ -751,7 +755,11 @@ function TestFeature:make_netsim(net, inner)
     if sleep(pick_latency(), fetchdef) then
       return nil, test_self:_aborted(fctx)
     end
-    return inner(fctx, fullurl, fetchdef)
+    local res, err = inner(fctx, fullurl, fetchdef)
+    if err ~= nil then
+      return res, err
+    end
+    return faults(fctx, res, fetchdef), nil
   end
 end
 
