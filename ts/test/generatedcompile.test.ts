@@ -13752,6 +13752,7 @@ const CODEC_LANES: CodecLane[] = [
     target: 'c',
     runner: 'tests/codec_test.c',
     needs: 'make, sh and a C compiler with POSIX sockets',
+    session: /(^|\/)entity\/(upload|part)\.c$/,
     prepare: (sdkroot) => {
       const built = run(toolchain('make')!, ['CC=' + cCompiler(), 'tests/codec_test.out'], sdkroot)
       return built.ok ? null : 'the generated SDK or its codec suite does not build:\n' + tail(built.out)
@@ -14227,7 +14228,7 @@ const SESSION_LINE = /binary: session ran (\d+) case\(s\), (\d+) failed/
 
 // The targets whose binary suite drives upload sessions, in both dialects:
 // their lane generates the session entities and turns the dialect plugins on.
-const SESSION_TARGETS = ['csharp', 'go', 'java', 'js', 'kotlin', 'lua', 'perl', 'php', 'py', 'rb', 'rust', 'ts', 'zig']
+const SESSION_TARGETS = ['c', 'csharp', 'go', 'java', 'js', 'kotlin', 'lua', 'perl', 'php', 'py', 'rb', 'rust', 'ts', 'zig']
 
 const SESSION_PLUGINS = ['session-rufh', 'session-tus']
 
@@ -14743,13 +14744,19 @@ static size_t none(void* user, uint8_t* buf, size_t n) {
 int main(void) {
   Entity* ent = sdk_entity(test_sdk(NULL, NULL), "episode", NULL);
   BinaryHandle h = entity_binary(ent, "audio");
-  PNError* errs[4] = { NULL, NULL, NULL, NULL };
+  PNError* errs[5] = { NULL, NULL, NULL, NULL, NULL };
+  int n = 4;
   binary_handle_save(&h, "x", NULL, NULL, &errs[0]);
   binary_handle_stream(&h, NULL, NULL, &errs[1]);
   binary_path(test_sdk(NULL, NULL), "x", NULL, NULL, &errs[2]);
   binary_stream(test_sdk(NULL, NULL), none, NULL, -1, NULL, NULL, &errs[3]);
+  // An upload session's send, where the SDK has the session entity.
+  Entity* up = sdk_entity(test_sdk(NULL, NULL), "upload", NULL);
+  if (NULL != up && NULL != up->vt->session) {
+    entity_session_send(up, binary_bytes("x", 1, NULL, NULL), NULL, NULL, &errs[n++]);
+  }
   printf("BINARY-OFF");
-  for (int i = 0; i < 4; i++) printf("%s%s", 0 == i ? " " : ",", NULL == errs[i] ? "none" : errs[i]->code);
+  for (int i = 0; i < n; i++) printf("%s%s", 0 == i ? " " : ",", NULL == errs[i] ? "none" : errs[i]->code);
   printf("\\n");
   return 0;
 }

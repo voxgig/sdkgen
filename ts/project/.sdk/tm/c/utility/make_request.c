@@ -116,6 +116,7 @@ Response* make_request_util(Context* ctx, PNError** err) {
     response->err = ferr;
     out_response = response;
   } else if (voxgig_is_map(fetched)) {
+    transfer_register_location(ctx, url, getp(fetched, "headers"));
     out_response = response_new(fetched);
   } else if (v_is_noval(fetched) || v_is_null(fetched)) {
     Response* r = response_new(voxgig_new_map());

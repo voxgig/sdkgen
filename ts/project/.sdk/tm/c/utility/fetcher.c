@@ -123,6 +123,10 @@ static char* resolve_location(const char* base, const char* raw) {
   return out;
 }
 
+char* transfer_resolve_location(const char* base, const char* location) {
+  return NULL == base || NULL == location ? NULL : resolve_location(base, location);
+}
+
 static int same_origin(const char* a, const char* b) {
   const char* as = strstr(a, "://");
   const char* bs = strstr(b, "://");

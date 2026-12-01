@@ -169,6 +169,8 @@ struct BinaryReader {
   bool spent;       // not replayable, and read
   // Starts one attempt: NULL, or why it cannot.
   PNError* (*start)(BinaryReader* r, Context* ctx);
+  // Starts one attempt at a byte offset; NULL for a reader read once.
+  PNError* (*start_at)(BinaryReader* r, Context* ctx, int64_t offset);
   // Up to n bytes into buf: their count, 0 at the end, *err on a failure.
   size_t (*read)(BinaryReader* r, Context* ctx, uint8_t* buf, size_t n, PNError** err);
   void (*close)(BinaryReader* r);
@@ -335,6 +337,75 @@ BinaryResumeToken* binary_handle_token(BinaryHandle* h, PNError** err);
 // (err may be NULL).
 bool binary_handle_info(BinaryHandle* h, BinaryInfo* out, PNError** err);
 
+// ---- upload sessions ---------------------------------------------------------
+
+// Header names and values as plain strings, each malloc'd and owned by the
+// list: what a session run sends, and what its answer said (names lower case).
+typedef struct BinaryHeader {
+  char* name;
+  char* value;
+} BinaryHeader;
+typedef struct BinaryHeaders {
+  BinaryHeader* items;
+  size_t n;
+} BinaryHeaders;
+// Adds a header, replacing one of the same name in any case.
+void binary_headers_set(BinaryHeaders* h, const char* name, const char* value);
+// The value of a header, any case; NULL when absent.
+const char* binary_headers_get(const BinaryHeaders* h, const char* name);
+void binary_headers_clear(BinaryHeaders* h);
+
+// An offset or a length a session states: digits only, around spaces.
+// TRANSFER_INT_* as transfer_header_integer, but a value fits when it fits
+// an int64_t, the transfer record's own integer.
+int binary_session_integer(const char* text, int64_t* out);
+
+// An upload session entity's model fact (entitySession): its dialect ("tus"
+// or "ietf") and the operations that append and read the offset.
+typedef struct BinarySessionDef {
+  const char* dialect;
+  const char* append;
+  const char* offset;
+} BinarySessionDef;
+
+// What the binary feature keeps of one session entity instance; the
+// feature's own type, held on the instance.
+typedef struct BinarySessionState BinarySessionState;
+
+// An upload session's token: plain data, a capability. Every string is
+// malloc'd and owned by the token; match is the record's match as JSON text,
+// keys sorted, scalar values only. size -1: not known; url and sha256 NULL:
+// none.
+typedef struct BinarySessionToken {
+  char* entity;
+  char* dialect;
+  char* match;
+  int64_t offset;
+  int64_t size;
+  char* url;
+  char* sha256;
+} BinarySessionToken;
+BinarySessionToken* binary_session_token_copy(const BinarySessionToken* t);
+void binary_session_token_free(BinarySessionToken* t);
+// The token as JSON text, malloc'd, and back from len bytes of text: NULL
+// for text that is not a session token's, or whose numbers do not fit.
+char* binary_session_token_json(const BinarySessionToken* t);
+BinarySessionToken* binary_session_token_parse(const char* json, size_t len);
+// JSON text of len bytes as a value, read within them: NULL for anything
+// that is not one JSON value, or holds an integer that does not fit.
+voxgig_value* binary_json_scan(const char* json, size_t len);
+
+// An upload session entity's driver, through the binary feature. send()
+// sends the whole source from the server's offset and resolves to the
+// entity; opts: size, chunk; ctrl: signal, explain, progress. token() is
+// the caller's to free. resume() answers a new instance of the entity.
+// Without the feature each fails binary_feature_inactive; on an entity
+// that is no session, unsupported_op.
+Entity* entity_session_send(Entity* e, BinarySource source, voxgig_value* opts,
+                            voxgig_value* ctrl, PNError** err);
+BinarySessionToken* entity_session_token(Entity* e, PNError** err);
+Entity* entity_session_resume(Entity* e, const BinarySessionToken* token, PNError** err);
+
 // ---- the binary feature's seam ----------------------------------------------
 
 // A handle's call, as the feature receives it.
@@ -371,6 +442,11 @@ typedef struct BinaryApi {
                          const BinaryResumeToken* token, voxgig_value* opts, voxgig_value* ctrl,
                          PNError** err);
   BinaryResumeToken* (*token)(void* feature, Entity* entity, const char* slot);
+  Entity* (*session_send)(void* feature, Entity* entity, BinarySource source, voxgig_value* opts,
+                          voxgig_value* ctrl, PNError** err);
+  BinarySessionToken* (*session_token)(void* feature, Entity* entity, PNError** err);
+  Entity* (*session_resume)(void* feature, Entity* entity, const BinarySessionToken* token,
+                            PNError** err);
 } BinaryApi;
 
 // The transfer record: the handle's call, as the operation's own pipeline
@@ -405,6 +481,12 @@ struct BinaryTransfer {
   PNError* (*receive)(BinaryTransfer* t, Context* ctx, Response* response);
   void (*tick)(BinaryTransfer* t, bool final);
   void* feature;
+  // An upload session's run: its dialect, its phase ("offset" or "append"),
+  // the headers it sends, and the answer's headers, kept as they arrive.
+  const char* session_dialect; // NULL: not a session's run
+  const char* session_phase;
+  BinaryHeaders session_headers;
+  BinaryHeaders session_answer;
 };
 
 // The record as a function value for ctrl.transfer, and back: NULL for any
@@ -727,6 +809,10 @@ typedef struct EntityVT {
   const BinarySlotDef* (*binary_slots)(Entity*, size_t* n);
   // The client the entity is bound to.
   ProjectNameSDK* (*client)(Entity*);
+  // An upload session entity's fact, else NULL; and where the binary
+  // feature keeps its record of this instance.
+  const BinarySessionDef* session;
+  BinarySessionState** (*session_state)(Entity*);
 } EntityVT;
 
 // The vtable calls, NULL-safe for an entity whose vtable predates them.
@@ -1095,6 +1181,17 @@ PNError* transfer_redirect_refused(Context* ctx, int64_t status, const char* why
 // Registers a URL on another origin with clean: whole, host and path, its
 // query and each query value.
 void transfer_register_capability(Context* ctx, const char* url);
+// A Location an answer gives on another origin than the request's is a
+// capability from the moment the answer arrives; a same-origin one is not.
+void transfer_register_location(Context* ctx, const char* requested, voxgig_value* headers);
+// A Location resolved against the URL that answered with it, malloc'd; NULL
+// when the base has no scheme.
+char* transfer_resolve_location(const char* base, const char* location);
+// A URL's scheme://host[:port] (lower case, no default port, no userinfo)
+// into out; false when it is not a URL with a host.
+bool transfer_origin(const char* url, char* out, size_t cap);
+// A URL whose host the binary feature's hosts option names.
+bool transfer_host_listed(Context* ctx, const char* url);
 // A method that may be sent again, or a request the idempotency feature keyed.
 bool transfer_idempotent(Context* ctx, voxgig_value* fetchdef);
 // The bytes the call's transfer moved, never the bytes; false for none;

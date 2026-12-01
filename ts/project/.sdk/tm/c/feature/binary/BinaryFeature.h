@@ -94,6 +94,39 @@ typedef struct BinaryPlugin {
                     const char* match, const char* slot);
   PNError* (*receive)(const BinaryResumeEnv* env, Context* ctx, Response* response,
                       BinaryTransfer* t, BinaryExpect* expect, BinarySink* out);
+  // session-tus, session-rufh: an upload session's wire dialect, over
+  // headers named in lower case. offset_of and size_of answer TRANSFER_INT_*.
+  const char* dialect;
+  const char* revision;
+  void (*offset_headers)(BinaryHeaders* out);
+  void (*append_headers)(int64_t offset, int64_t length, bool last, BinaryHeaders* out);
+  int (*offset_of)(const BinaryHeaders* answer, int64_t* out);
+  int (*size_of)(const BinaryHeaders* answer, int64_t* out);
+  // Only a dialect that has them: the largest append a server takes (-1:
+  // none), and whether it holds the upload complete (1, 0, -1: not said).
+  int64_t (*limit_of)(const BinaryHeaders* answer);
+  int (*complete_of)(const BinaryHeaders* answer);
 } BinaryPlugin;
+
+// What the session driver needs of the feature, as plain values: the
+// driver never names the feature, nor a plugin.
+typedef struct BinarySessionHost {
+  void* feature;
+  voxgig_value* options;
+  // The plugin of that name, else NULL.
+  const BinaryPlugin* (*plugin)(void* feature, const char* name);
+  // A transfer record the feature's hooks treat as their own.
+  void (*own)(BinaryTransfer* t);
+} BinarySessionHost;
+
+// The driver (session.c). send(), token() and resume() of a session entity;
+// done() is PreDone's, where a create says where its session is.
+Entity* binary_session_send(const BinarySessionHost* host, Entity* entity, BinarySource source,
+                            voxgig_value* opts, voxgig_value* ctrl, PNError** err);
+BinarySessionToken* binary_session_token(const BinarySessionHost* host, Entity* entity,
+                                         PNError** err);
+Entity* binary_session_resume(const BinarySessionHost* host, Entity* entity,
+                              const BinarySessionToken* token, PNError** err);
+void binary_session_done(Context* ctx);
 
 #endif

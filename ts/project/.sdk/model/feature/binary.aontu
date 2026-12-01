@@ -194,6 +194,7 @@ main: kit: feature: binary: {
       def: csharp: { 'BinarySessionTusPlugin.Instance': 'feature/binary/plugin/session-tus/TusPlugin.cs' }
       def: rust: { 'session_tus::plugin': 'feature/binary/plugin/session_tus/mod.rs' }
       def: zig: { 'session-tus': 'feature/binary/plugin/session-tus/tus.zig' }
+      def: c: { binary_session_tus_plugin: 'feature/binary/plugin/session-tus/tus.c' }
     }
 
     'session-rufh': {
@@ -218,6 +219,7 @@ main: kit: feature: binary: {
       def: csharp: { 'BinarySessionRufhPlugin.Instance': 'feature/binary/plugin/session-rufh/RufhPlugin.cs' }
       def: rust: { 'session_rufh::plugin': 'feature/binary/plugin/session_rufh/mod.rs' }
       def: zig: { 'session-rufh': 'feature/binary/plugin/session-rufh/rufh.zig' }
+      def: c: { binary_session_rufh_plugin: 'feature/binary/plugin/session-rufh/rufh.c' }
     }
   }
 

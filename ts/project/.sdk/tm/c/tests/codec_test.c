@@ -1046,7 +1046,10 @@ int main(void) {
   const char** enames = sorted_keys(entities, &ne);
   for (size_t i = 0; NULL != CLIENT && i < ne; i++) {
     const char* ename = enames[i];
-    if (NULL == sdk_entity(CLIENT, ename, NULL)) continue;
+    Entity* probe = sdk_entity(CLIENT, ename, NULL);
+    if (NULL == probe) continue;
+    // An upload session's append is its driver's, not a slot.
+    bool session = NULL != probe->vt->session;
     voxgig_value* ops = getp(getp(entities, ename), "op");
     size_t no = 0;
     const char** onames = sorted_keys(ops, &no);
@@ -1066,11 +1069,12 @@ int main(void) {
         if (writes && (0 == strcmp(rbk, "form") || 0 == strcmp(rbk, "multipart"))) {
           encoded_case(ename, op, point, label);
         }
-        if (writes && 0 == strcmp(rbk, "raw")) {
+        if (writes && 0 == strcmp(rbk, "raw") && !session) {
           raw_send_case(ename, op, point, label);
           bare_stream_case(ename, op, point, label);
         }
-        if (0 == strcmp(op, "load") && v_str_eq(getp(getp(point, "response"), "kind"), "raw")) {
+        if (0 == strcmp(op, "load") && !session &&
+            v_str_eq(getp(getp(point, "response"), "kind"), "raw")) {
           raw_read_case(ename, point, label);
           bool bin = false;
           if (get_bool(getp(point, "response"), "binary", &bin) && bin) core_cases(ename, point, label);
@@ -1089,7 +1093,8 @@ int main(void) {
   int apifd = listen_loopback(&apiport);
   for (size_t i = 0; NULL != CLIENT && i < ne; i++) {
     const char* ename = enames[i];
-    if (NULL == sdk_entity(CLIENT, ename, NULL)) continue;
+    Entity* probe = sdk_entity(CLIENT, ename, NULL);
+    if (NULL == probe || NULL != probe->vt->session) continue;
     voxgig_value* ops = getp(getp(entities, ename), "op");
     size_t no = 0;
     const char** onames = sorted_keys(ops, &no);

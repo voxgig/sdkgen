@@ -116,10 +116,25 @@ static PNError* path_open(BinaryReader* r, Context* ctx) {
   return NULL;
 }
 
+// From an offset: the file opened and checked as from its start, then
+// read at the offset.
+static PNError* path_open_at(BinaryReader* r, Context* ctx, int64_t offset) {
+  PathReader* p = (PathReader*)r;
+  PNError* err = path_open(r, ctx);
+  if (NULL != err) return err;
+  if (offset < 0 || r->size < offset) return changed(ctx);
+  if (0 < offset && (off_t)offset != lseek(p->fd, (off_t)offset, SEEK_SET)) {
+    return failed(ctx, "binary_source_refused", "The file given to binary.path() cannot be read",
+      errno);
+  }
+  p->left = r->size - offset;
+  return NULL;
+}
+
 static size_t path_read(BinaryReader* r, Context* ctx, uint8_t* buf, size_t n, PNError** err) {
   PathReader* p = (PathReader*)r;
   *err = NULL;
-  if (0 == p->left) return 0;
+  if (0 == n || 0 == p->left) return 0;
   size_t want = (int64_t)n < p->left ? n : (size_t)p->left;
   if (CHUNK < want) want = CHUNK;
   ssize_t got;
@@ -186,6 +201,7 @@ static BinarySource path_source(Context* ctx, const char* path, const char* name
   p->base.size = (int64_t)st.st_size;
   p->base.replayable = true;
   p->base.start = path_open;
+  p->base.start_at = path_open_at;
   p->base.read = path_read;
   p->base.close = path_close;
   p->base.destroy = path_destroy;
@@ -715,7 +731,14 @@ static void release(BinaryKept* kept) {
 #endif
 
 static const BinaryPlugin FS_PLUGIN = {
-  "fs", NULL, path_source, target, directory, inside, sink, NULL, resume_part, release, NULL, NULL,
+  .name = "fs",
+  .path_source = path_source,
+  .target = target,
+  .directory = directory,
+  .inside = inside,
+  .sink = sink,
+  .resume_part = resume_part,
+  .release = release,
 };
 
 void* binary_fs_plugin(void) {

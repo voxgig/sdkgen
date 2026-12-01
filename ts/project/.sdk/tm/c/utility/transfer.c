@@ -429,6 +429,27 @@ void transfer_register_capability(Context* ctx, const char* url) {
   free(tail);
 }
 
+void transfer_register_location(Context* ctx, const char* requested, voxgig_value* headers) {
+  const char* location = response_header(headers, "location");
+  if (NULL == requested || NULL == location || '\0' == location[0]) return;
+  char* to = transfer_resolve_location(requested, location);
+  if (NULL != to && !transfer_same_origin(requested, to)) transfer_register_capability(ctx, to);
+  free(to);
+}
+
+bool transfer_origin(const char* url, char* out, size_t cap) {
+  HopUrl u;
+  if (!hop_url(url, &u)) return false;
+  snprintf(out, cap, "%s", u.origin);
+  return true;
+}
+
+bool transfer_host_listed(Context* ctx, const char* url) {
+  HopUrl u;
+  size_t count = 0;
+  return hop_url(url, &u) && host_listed(ctx, &u, &count);
+}
+
 bool transfer_idempotent(Context* ctx, voxgig_value* fetchdef) {
   static const char* SAFE[] = { "GET", "HEAD", "OPTIONS", "PUT", "DELETE", "TRACE", NULL };
   const char* method = get_str(fetchdef, "method");

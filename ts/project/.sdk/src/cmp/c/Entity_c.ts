@@ -4,7 +4,7 @@ import * as Path from 'node:path'
 import {
   cmp, camelify,
   File, Content, Folder, Fragment,
-  entityClassName, entityCollection, entitySlots,
+  entityClassName, entityCollection, entitySlots, entitySession,
 } from '@voxgig/sdkgen'
 
 import {
@@ -96,6 +96,28 @@ BinaryHandle ${evar}_binary(Entity* e, const char* slot) {
 }
 `)
 
+      const session = entitySession(entity)
+      const sessionDriver = ({ indent }: any) => null == session ? undefined :
+        Content({ indent }, `static const BinarySessionDef ${evar}_SESSION = { ${cstr(session.dialect)}, ${cstr(session.append)}, ${cstr(session.offset)} };
+
+// An upload session: send() moves a whole source through the entity's own
+// operations, from the offset the server holds, and resolves to the entity.
+Entity* ${evar}_send(Entity* e, BinarySource source, voxgig_value* opts, voxgig_value* ctrl,
+                     PNError** err) {
+  return entity_session_send(e, source, opts, ctrl, err);
+}
+
+// What resumes this session in another process: plain data, and a capability.
+BinarySessionToken* ${evar}_token(Entity* e, PNError** err) {
+  return entity_session_token(e, err);
+}
+
+// A new instance of this entity, ready to send() from the token's session.
+Entity* ${evar}_resume(Entity* e, const BinarySessionToken* token, PNError** err) {
+  return entity_session_resume(e, token, err);
+}
+`)
+
       Fragment({
         from: ff + 'Entity.fragment.c',
         replace: {
@@ -113,6 +135,8 @@ BinaryHandle ${evar}_binary(Entity* e, const char* slot) {
           ...opfrags,
 
           '#BinarySlot': binarySlot,
+          '#SessionDriver': sessionDriver,
+          SESSION_DEF_REF: null == session ? 'NULL' : '&' + evar + '_SESSION',
         }
       })
 

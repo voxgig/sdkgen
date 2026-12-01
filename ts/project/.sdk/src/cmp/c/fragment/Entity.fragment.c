@@ -16,6 +16,8 @@ typedef struct entyvar_entity {
   Context* entctx;
   // Set when a remove marks this instance deleted.
   bool deleted;
+  // The binary feature's record of this instance, where it is a session.
+  BinarySessionState* session;
 } entyvar_entity;
 
 typedef void (*entyvar_postdone_fn)(entyvar_entity* self, Context* ctx);
@@ -283,6 +285,12 @@ static voxgig_value* entyvar_matchv(Entity* e, voxgig_value* args) {
 
 // #BinarySlot
 
+// #SessionDriver
+
+static BinarySessionState** entyvar_session_state(Entity* e) {
+  return &((entyvar_entity*)e)->session;
+}
+
 // A remove resolves to the entity, marked deleted. The instance KEEPS the
 // data it held - a caller can still read what was deleted - but it is no
 // longer a live record.
@@ -312,4 +320,6 @@ static const EntityVT entyvar_VT = {
   entyvar_patch_with,
   entyvar_binary_slots,
   entyvar_client,
+  SESSION_DEF_REF,
+  entyvar_session_state,
 };

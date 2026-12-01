@@ -29,7 +29,8 @@ static bool hasher(const char* algorithm, BinaryHasher* out) {
 }
 
 static const BinaryPlugin DIGEST_PLUGIN = {
-  "digest", NULL, NULL, NULL, NULL, NULL, NULL, hasher, NULL, NULL, NULL, NULL,
+  .name = "digest",
+  .hasher = hasher,
 };
 
 void* binary_digest_plugin(void) {

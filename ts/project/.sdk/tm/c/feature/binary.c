@@ -40,6 +40,8 @@ typedef struct {
   const BinaryPlugin* fs;
   const BinaryPlugin* digest;
   const BinaryPlugin* resume;
+  const BinaryPlugin* session_tus;
+  const BinaryPlugin* session_rufh;
   BinaryApi api;
   InfoEntry* infos;
   size_t ninfo;
@@ -1349,6 +1351,10 @@ static void pre_request(BinaryFeature* f, Context* ctx) {
   if (!voxgig_is_map(ctx->spec->headers)) ctx->spec->headers = voxgig_new_map();
   voxgig_value* headers = ctx->spec->headers;
 
+  for (size_t i = 0; i < t->session_headers.n; i++) {
+    header_set(headers, t->session_headers.items[i].name, t->session_headers.items[i].value);
+  }
+
   if (0 == strcmp(t->direction, "read")) {
     if (t->ranged) {
       char rt[64];
@@ -1364,9 +1370,31 @@ static void pre_request(BinaryFeature* f, Context* ctx) {
   if (NULL != t->if_none_match) header_set(headers, "if-none-match", t->if_none_match);
 }
 
+// The headers of a session run's answer, plain, names in lower case.
+static void session_answer(BinaryTransfer* t, voxgig_value* headers) {
+  binary_headers_clear(&t->session_answer);
+  if (!voxgig_is_map(headers)) return;
+  voxgig_map* m = voxgig_as_map(headers);
+  for (size_t i = 0; i < m->len; i++) {
+    voxgig_value* v = m->entries[i].value;
+    if (!voxgig_is_string(v)) continue;
+    char name[128];
+    size_t n = 0;
+    for (const char* k = m->entries[i].key; '\0' != *k && n + 1 < sizeof(name); k++) {
+      name[n++] = (char)tolower((unsigned char)*k);
+    }
+    name[n] = '\0';
+    binary_headers_set(&t->session_answer, name, voxgig_as_string(v));
+  }
+}
+
 // What an upload's answer says of the stored version.
 static void pre_done(Context* ctx) {
   BinaryTransfer* t = ctx->transfer;
+  if (NULL != t && t->tick == tick && NULL != t->session_dialect && NULL != ctx->result) {
+    session_answer(t, ctx->result->headers);
+  }
+  binary_session_done(ctx);
   if (NULL == t || t->tick != tick || 0 != strcmp(t->direction, "write") || NULL == ctx->result) {
     return;
   }
@@ -1382,12 +1410,45 @@ static void pre_done(Context* ctx) {
 
 // ---- the api and the feature ---------------------------------------------------
 
-static bool api_has(void* feature, const char* plugin) {
+static const BinaryPlugin* plugin_named(void* feature, const char* name) {
   BinaryFeature* f = (BinaryFeature*)feature;
-  return (0 == strcmp(plugin, "stream") && NULL != f->stream) ||
-    (0 == strcmp(plugin, "fs") && NULL != f->fs) ||
-    (0 == strcmp(plugin, "digest") && NULL != f->digest) ||
-    (0 == strcmp(plugin, "resume") && NULL != f->resume);
+  return 0 == strcmp(name, "stream") ? f->stream : 0 == strcmp(name, "fs") ? f->fs :
+    0 == strcmp(name, "digest") ? f->digest : 0 == strcmp(name, "resume") ? f->resume :
+    0 == strcmp(name, "session-tus") ? f->session_tus :
+    0 == strcmp(name, "session-rufh") ? f->session_rufh : NULL;
+}
+
+static bool api_has(void* feature, const char* plugin) {
+  return NULL != plugin_named(feature, plugin);
+}
+
+// ---- upload sessions -------------------------------------------------------------
+
+static void own(BinaryTransfer* t) {
+  t->tick = tick;
+  t->feature = NULL;
+}
+
+static BinarySessionHost host_of(void* feature) {
+  BinarySessionHost host = { feature, ((BinaryFeature*)feature)->options, plugin_named, own };
+  return host;
+}
+
+static Entity* api_session_send(void* feature, Entity* e, BinarySource source, voxgig_value* opts,
+                                voxgig_value* ctrl, PNError** err) {
+  BinarySessionHost host = host_of(feature);
+  return binary_session_send(&host, e, source, opts, ctrl, err);
+}
+
+static BinarySessionToken* api_session_token(void* feature, Entity* e, PNError** err) {
+  BinarySessionHost host = host_of(feature);
+  return binary_session_token(&host, e, err);
+}
+
+static Entity* api_session_resume(void* feature, Entity* e, const BinarySessionToken* token,
+                                  PNError** err) {
+  BinarySessionHost host = host_of(feature);
+  return binary_session_resume(&host, e, token, err);
 }
 
 static BinarySource api_stream_source(void* feature, Context* ctx, BinaryReadFn read, void* user,
@@ -1417,6 +1478,8 @@ static void binary_init(Feature* feature, Context* ctx, voxgig_value* options) {
     else if (0 == strcmp(p->name, "fs")) f->fs = p;
     else if (0 == strcmp(p->name, "digest")) f->digest = p;
     else if (0 == strcmp(p->name, "resume")) f->resume = p;
+    else if (0 == strcmp(p->name, "session-tus")) f->session_tus = p;
+    else if (0 == strcmp(p->name, "session-rufh")) f->session_rufh = p;
   }
   if (!f->active || NULL == ctx->client) return;
   BinaryApi* api = &f->api;
@@ -1433,6 +1496,9 @@ static void binary_init(Feature* feature, Context* ctx, voxgig_value* options) {
   api->info = info_of;
   api->save_resume = api_save_resume;
   api->token = token_of;
+  api->session_send = api_session_send;
+  api->session_token = api_session_token;
+  api->session_resume = api_session_resume;
   ctx->client->binary = api;
 }
 
