@@ -683,8 +683,9 @@ defmodule ProjectName.Feature.Test do
   end
 
   # Counter-driven network simulation over the mock transport.
-  defp make_netsim(f, net, inner) do
+  def make_netsim(f, net, inner) do
     S.setprop(f, "_netcalls", 0)
+    faults = ProjectName.Transfer.body_faults(S.getprop(net, "body"), &ProjectName.Feature.wait(f, &1, nil, S.getprop(net, "sleep")))
 
     # Injectable sleep lives in the `net` block (net.sleep), not feature opts.
     fn fctx, url, fetchdef ->
@@ -709,9 +710,12 @@ defmodule ProjectName.Feature.Test do
             S.jm(["statusText", "Simulated Failure", "headers", S.jm([])]))
 
         true ->
-          if netsleep.(pick_latency(net)),
-            do: ProjectName.Feature.aborted(fctx),
-            else: inner.(fctx, url, fetchdef)
+          if netsleep.(pick_latency(net)) do
+            ProjectName.Feature.aborted(fctx)
+          else
+            {res, err} = inner.(fctx, url, fetchdef)
+            {faults.(fctx, res, fetchdef), err}
+          end
       end
 
       if ProjectName.Feature.aborted?(fetchdef), do: ProjectName.Feature.aborted(fctx), else: out

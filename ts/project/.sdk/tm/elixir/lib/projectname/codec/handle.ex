@@ -83,6 +83,17 @@ defmodule ProjectName.BinaryHandle do
     end
   end
 
+  # The resume token of this slot's last download that kept its partial,
+  # if any: plain data, passed back to save/4 as its resume option.
+  def token(%__MODULE__{} = h) do
+    if h.def == nil, do: direction(h, "read")
+
+    case feature(h) do
+      nil -> nil
+      f -> S.getprop(f, "token").(h.entity, h.slot)
+    end
+  end
+
   # Options as a map with string keys.
   def options(nil), do: %{}
   def options(opts) when is_list(opts), do: Map.new(opts, fn {k, v} -> {to_string(k), norm(v)} end)

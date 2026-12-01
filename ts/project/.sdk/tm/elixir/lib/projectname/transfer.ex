@@ -341,6 +341,111 @@ defmodule ProjectName.Transfer do
       to_string(status) <> ") that it does not follow: " <> why <> ".")
   end
 
+  # A struct node as plain data: maps with string keys, and lists.
+  def plain(v) do
+    cond do
+      S.ismap(v) -> Map.new(H.entries(v), fn {k, x} -> {to_string(k), plain(x)} end)
+      S.islist(v) -> Enum.map(H.entries(v), fn {_, x} -> plain(x) end)
+      is_map(v) and not is_struct(v) -> Map.new(v, fn {k, x} -> {to_string(k), plain(x)} end)
+      is_list(v) -> Enum.map(v, &plain/1)
+      true -> v
+    end
+  end
+
+  @faults ["cut", "stall", "corrupt"]
+
+  # Faults inside an answer's body, for a simulated network: the body fails
+  # after N bytes, waits T ms after N bytes, or has byte N flipped. Each kind
+  # applies to the next `times` answers (default 1) to a file transfer that
+  # have a 2xx status and a body stream; any other answer passes untouched
+  # and leaves the count as it was.
+  def body_faults(spec, sleep) do
+    left = S.jm([])
+
+    Enum.each(@faults, fn kind ->
+      fault = if S.ismap(spec), do: S.getprop(spec, kind)
+      S.setprop(left, kind, if(S.ismap(fault), do: numeric_option(S.getprop(fault, "times"), 1), else: 0))
+    end)
+
+    fn ctx, res, fetchdef ->
+      stream = if S.ismap(res), do: S.getprop(res, "stream")
+      status = if S.ismap(res), do: S.getprop(res, "status")
+
+      if not S.ismap(spec) or of(ctx, fetchdef) == nil or stream == nil or is_binary(stream) or
+           not (is_integer(status) and status >= 200 and status < 300) do
+        res
+      else
+        apply =
+          for kind <- @faults, (n = S.getprop(left, kind)) > 0, into: %{} do
+            S.setprop(left, kind, n - 1)
+            {kind, S.getprop(spec, kind)}
+          end
+
+        if apply != %{}, do: S.setprop(res, "stream", faulty(ctx, stream, apply, sleep))
+        res
+      end
+    end
+  end
+
+  # Each chunk split at the marks, so a cut or a stall falls on its byte;
+  # the actions run as the body is read.
+  defp faulty(ctx, stream, apply, sleep) do
+    num = fn kind, key -> if apply[kind] == nil, do: nil, else: numeric_option(S.getprop(apply[kind], key), 0) end
+    f = %{cut: num.("cut", "after"), stall: num.("stall", "after"), corrupt: num.("corrupt", "at"),
+      ms: num.("stall", "ms") || 0}
+    marks = Enum.reject([f.cut, f.stall], &is_nil/1)
+
+    actions =
+      Stream.transform(stream, fn -> {0, false} end,
+        fn chunk, {at, stalled} ->
+          {acts, at, stalled} = split(IO.iodata_to_binary(chunk), at, stalled, f, marks, [])
+          {acts, {at, stalled}}
+        end,
+        fn {at, _} = st -> {if(f.cut != nil and f.cut <= at, do: [:cut], else: []), st} end,
+        fn _ -> :ok end)
+
+    out =
+      Stream.flat_map(actions, fn
+        {:piece, piece} -> [piece]
+        {:sleep, ms} ->
+          sleep.(ms)
+          []
+
+        :cut -> raise Context.make_error(ctx, "netsim_cut", "Simulated connection cut after #{f.cut} bytes")
+      end)
+
+    # A reducing function, so a struct node holds it as a value.
+    fn acc, fun -> Enumerable.reduce(out, acc, fun) end
+  end
+
+  defp split("", at, stalled, _f, _marks, acts), do: {Enum.reverse(acts), at, stalled}
+
+  defp split(chunk, at, stalled, f, marks, acts) do
+    size = byte_size(chunk)
+
+    if f.cut != nil and f.cut <= at do
+      {Enum.reverse([:cut | acts]), at, stalled}
+    else
+      mark = marks |> Enum.filter(&(at < &1 and &1 < at + size)) |> Enum.min(fn -> nil end)
+      n = if mark == nil, do: size, else: mark - at
+      <<piece::binary-size(n), rest::binary>> = chunk
+
+      piece =
+        if f.corrupt != nil and at <= f.corrupt and f.corrupt < at + n do
+          i = f.corrupt - at
+          <<a::binary-size(i), b, c::binary>> = piece
+          <<a::binary, Bitwise.bxor(b, 0xFF), c::binary>>
+        else
+          piece
+        end
+
+      {acts, stalled} =
+        if f.stall != nil and not stalled and f.stall <= at, do: {[{:sleep, f.ms} | acts], true}, else: {acts, stalled}
+
+      split(rest, at + n, stalled, f, marks, [{:piece, piece} | acts])
+    end
+  end
+
   def timeout_error(ctx, kind, ms) do
     err =
       Context.make_error(ctx, "timeout", "File transfer " <>

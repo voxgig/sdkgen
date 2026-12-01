@@ -115,6 +115,7 @@ main: kit: feature: binary: {
         'src/feature/binary/plugin/resume/'
         'feature/binary/plugin/resume/'
         'pkg/feature/binary/plugin/resume/'
+        'lib/projectname/feature/binary/plugin/resume/'
       ]
       def: ts: { binaryResume: 'src/feature/binary/plugin/resume/ResumePlugin.ts' }
       def: js: { binaryResume: 'src/feature/binary/plugin/resume/ResumePlugin.js' }
@@ -127,6 +128,8 @@ main: kit: feature: binary: {
       def: perl: { binaryResume: 'feature/binary/plugin/resume/resume_plugin.pm' }
       def: lua: { binaryResume: 'feature/binary/plugin/resume/resume_plugin.lua' }
       def: kotlin: { binaryResume: 'feature/binary/plugin/resume/ResumePlugin.kt' }
+      def: elixir: { 'ProjectName.Feature.Binary.Plugin.Resume.plugin': 'lib/projectname/feature/binary/plugin/resume/resume.ex' }
+      def: csharp: { 'BinaryResumePlugin.Instance': 'feature/binary/plugin/resume/ResumePlugin.cs' }
     }
 
     digest: {
@@ -168,10 +171,13 @@ main: kit: feature: binary: {
       path: [
         'src/feature/binary/plugin/session-tus/'
         'feature/binary/plugin/session-tus/'
+        'pkg/feature/binary/plugin/session_tus/'
+        'feature/binary/plugin/session_tus/'
       ]
       def: ts: { binarySessionTus: 'src/feature/binary/plugin/session-tus/TusPlugin.ts' }
       def: js: { binarySessionTus: 'src/feature/binary/plugin/session-tus/TusPlugin.js' }
       def: rb: { ProjectNameBinarySessionTusPlugin: 'feature/binary/plugin/session-tus/tus_plugin.rb' }
+      def: py: { binary_session_tus: 'pkg/feature/binary/plugin/session_tus/tus_plugin.py' }
     }
 
     'session-rufh': {
@@ -180,10 +186,13 @@ main: kit: feature: binary: {
       path: [
         'src/feature/binary/plugin/session-rufh/'
         'feature/binary/plugin/session-rufh/'
+        'pkg/feature/binary/plugin/session_rufh/'
+        'feature/binary/plugin/session_rufh/'
       ]
       def: ts: { binarySessionRufh: 'src/feature/binary/plugin/session-rufh/RufhPlugin.ts' }
       def: js: { binarySessionRufh: 'src/feature/binary/plugin/session-rufh/RufhPlugin.js' }
       def: rb: { ProjectNameBinarySessionRufhPlugin: 'feature/binary/plugin/session-rufh/rufh_plugin.rb' }
+      def: py: { binary_session_rufh: 'pkg/feature/binary/plugin/session_rufh/rufh_plugin.py' }
     }
   }
 

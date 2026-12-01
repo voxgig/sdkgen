@@ -170,6 +170,91 @@ defmodule ProjectName.FeatureTest do
     end
   end
 
+  # The body faults of netsim and of the test feature's net block, one
+  # implementation behind both: each fetcher is driven on its own answers.
+  defp body_fault_fetchers(net, status \\ 200, body \\ :split) do
+    inner = fn _c, _u, _d ->
+      stream = if body == :split, do: ["abcde", "fghij"], else: body
+      base = ["status", status, "statusText", "OK", "headers", S.jm([]), "json", fn -> nil end]
+      {S.jm(base ++ if(stream == nil, do: [], else: ["stream", stream])), nil}
+    end
+
+    netsim =
+      if FH.has_feature("netsim") do
+        h = harness([fspec("netsim", net)], %{server: inner})
+        [{"netsim", h.rootctx, S.getprop(h.utility, "fetcher")}]
+      else
+        []
+      end
+
+    testf = ProjectName.Feature.Test.new()
+    netsim ++ [{"test", harness([]).rootctx, ProjectName.Feature.Test.make_netsim(testf, H.deep(net), inner)}]
+  end
+
+  defp moving, do: S.jm(["transfer", S.jm(["slot", "", "direction", "read"])])
+
+  # What a body yields before it fails, and the failure's code.
+  defp drained({res, _}) do
+    {:ok, got} = Agent.start_link(fn -> "" end)
+
+    try do
+      Enum.each(S.getprop(res, "stream"), fn chunk -> Agent.update(got, &(&1 <> chunk)) end)
+      {Agent.get(got, & &1), nil}
+    rescue
+      e in ProjectName.Error -> {Agent.get(got, & &1), e.code}
+    end
+  end
+
+  test "netsim body cut fails the body once after its bytes" do
+    for {name, ctx, f} <- body_fault_fetchers(%{"body" => %{"cut" => %{"after" => 4, "times" => 1}}}) do
+      {res, _} = out = f.(ctx, "u", moving())
+      assert S.getprop(res, "status") == 200, name
+      assert drained(out) == {"abcd", "netsim_cut"}, name
+      assert drained(f.(ctx, "u", moving())) == {"abcdefghij", nil}, name
+    end
+  end
+
+  test "netsim body corrupt flips its byte for times answers" do
+    flipped = "abcdef" <> <<Bitwise.bxor(?g, 0xFF)>> <> "hij"
+
+    for {name, ctx, f} <- body_fault_fetchers(%{"body" => %{"corrupt" => %{"at" => 6, "times" => 2}}}) do
+      for _ <- 1..2, do: assert(drained(f.(ctx, "u", moving())) == {flipped, nil}, name)
+      assert drained(f.(ctx, "u", moving())) == {"abcdefghij", nil}, name
+    end
+  end
+
+  test "netsim body stall waits through the injected sleep" do
+    {:ok, slept} = Agent.start_link(fn -> [] end)
+    net = %{"sleep" => fn ms -> Agent.update(slept, &(&1 ++ [ms])) end, "body" => %{"stall" => %{"after" => 3, "ms" => 250}}}
+
+    for {name, ctx, f} <- body_fault_fetchers(net) do
+      Agent.update(slept, fn _ -> [] end)
+      assert drained(f.(ctx, "u", moving())) == {"abcdefghij", nil}, name
+      assert Agent.get(slept, & &1) == [250], name
+    end
+  end
+
+  test "netsim body fault leaves an error and an empty answer untouched" do
+    net = %{"body" => %{"cut" => %{"after" => 1}}}
+
+    for {name, ctx, f} <- body_fault_fetchers(net, 404) do
+      assert drained(f.(ctx, "u", moving())) == {"abcdefghij", nil}, name
+    end
+
+    for {name, ctx, f} <- body_fault_fetchers(net, 200, nil) do
+      {res, _} = f.(ctx, "u", moving())
+      assert S.getprop(res, "stream") == nil, name
+    end
+  end
+
+  test "netsim body fault touches only a transfer, counted fail closed" do
+    for {name, ctx, f} <- body_fault_fetchers(%{"body" => %{"cut" => %{"after" => 2, "times" => -1}}}) do
+      assert drained(f.(ctx, "u", S.jm([]))) == {"abcdefghij", nil}, name
+      assert drained(f.(ctx, "u", moving())) == {"ab", "netsim_cut"}, name
+      assert drained(f.(ctx, "u", moving())) == {"abcdefghij", nil}, name
+    end
+  end
+
   # === retry ===
 
   test "retry retries transient failures then succeeds" do

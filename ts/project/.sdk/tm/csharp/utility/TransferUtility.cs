@@ -774,4 +774,160 @@ public static partial class SdkUtility
         public override void SetLength(long value) => throw new NotSupportedException();
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
+
+    // Faults inside an answer's body, for a simulated network: the body fails
+    // after N bytes, waits T ms after N bytes, or has byte N flipped. Each kind
+    // applies to the next `times` answers (default 1) to a file transfer that
+    // have a 2xx status and a body of bytes or a stream; any other answer passes
+    // untouched and leaves the count as it was.
+    internal static Func<Context, object?, Dictionary<string, object?>?, object?> BodyFaults(object? spec,
+        Action<int> sleep)
+    {
+        var faults = spec as Dictionary<string, object?>;
+        var left = new Dictionary<string, long>();
+        foreach (var kind in new[] { "cut", "stall", "corrupt" })
+        {
+            left[kind] = faults?.GetValueOrDefault(kind) is Dictionary<string, object?> fault
+                ? NumericOption(fault.GetValueOrDefault("times"), 1, 1) : 0;
+        }
+
+        return (ctx, res, fetchdef) =>
+        {
+            if (faults == null || TransferOf(ctx, fetchdef) == null || res is not Dictionary<string, object?> answer)
+            {
+                return res;
+            }
+            var key = answer.GetValueOrDefault("stream") != null ? "stream" : "body";
+            var raw = answer.GetValueOrDefault(key);
+            var status = answer.GetValueOrDefault("status") is int code ? code : -1;
+            if (raw is not (Stream or byte[]) || status < 200 || 300 <= status)
+            {
+                return res;
+            }
+            var apply = new Dictionary<string, Dictionary<string, object?>>();
+            lock (left)
+            {
+                foreach (var kind in left.Keys.ToList())
+                {
+                    if (0 < left[kind])
+                    {
+                        left[kind]--;
+                        apply[kind] = (Dictionary<string, object?>)faults[kind]!;
+                    }
+                }
+            }
+            if (0 == apply.Count)
+            {
+                return res;
+            }
+            var body = new FaultyBody(ctx, raw as Stream ?? new MemoryStream((byte[])raw, false), apply, sleep);
+            return new Dictionary<string, object?>(answer)
+            {
+                ["body"] = body,
+                [key] = body,
+            };
+        };
+    }
+
+    // A body read up to each mark and no further in one read, so a cut or a
+    // stall falls on its byte whatever the chunking.
+    private sealed class FaultyBody : Stream
+    {
+        private readonly Context? _ctx;
+        private readonly Stream _source;
+        private readonly Action<int> _sleep;
+        private readonly long? _cut;
+        private readonly long? _stall;
+        private readonly long _stallMs;
+        private readonly long? _corrupt;
+        private bool _stalled;
+        private long _at;
+
+        public FaultyBody(Context? ctx, Stream source, Dictionary<string, Dictionary<string, object?>> apply,
+            Action<int> sleep)
+        {
+            _ctx = ctx;
+            _source = source;
+            _sleep = sleep;
+            _cut = Mark(apply.GetValueOrDefault("cut"), "after");
+            _stall = Mark(apply.GetValueOrDefault("stall"), "after");
+            _stallMs = NumericOption(apply.GetValueOrDefault("stall")?.GetValueOrDefault("ms"), 0);
+            _corrupt = Mark(apply.GetValueOrDefault("corrupt"), "at");
+        }
+
+        private static long? Mark(Dictionary<string, object?>? fault, string key)
+        {
+            return fault == null ? null : NumericOption(fault.GetValueOrDefault(key), 0);
+        }
+
+        private Exception Cut()
+        {
+            var msg = "Simulated connection cut after " + _cut + " bytes";
+            return _ctx != null ? _ctx.MakeError("netsim_cut", msg) : new IOException(msg);
+        }
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => _at;
+            set => throw new NotSupportedException();
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (0 == count)
+            {
+                return 0;
+            }
+            if (_cut <= _at)
+            {
+                throw Cut();
+            }
+            if (_stall <= _at && !_stalled)
+            {
+                _stalled = true;
+                _sleep((int)Math.Min(int.MaxValue, _stallMs));
+            }
+            var limit = count;
+            foreach (var mark in new[] { _cut, _stall })
+            {
+                if (mark is { } m && _at < m)
+                {
+                    limit = (int)Math.Min(limit, m - _at);
+                }
+            }
+            var n = _source.Read(buffer, offset, limit);
+            if (n <= 0)
+            {
+                if (_cut <= _at)
+                {
+                    throw Cut();
+                }
+                return 0;
+            }
+            if (_corrupt is { } c && _at <= c && c < _at + n)
+            {
+                buffer[offset + (int)(c - _at)] ^= 0xff;
+            }
+            _at += n;
+            return n;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _source.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
 }

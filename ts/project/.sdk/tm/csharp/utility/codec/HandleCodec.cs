@@ -63,7 +63,8 @@ public class ProjectNameBinaryHandle<E> : IBinaryHandle where E : ProjectNameEnt
         return _entity;
     }
 
-    // The body as it arrives, at constant memory.
+    // The body as it arrives, at constant memory. A broken body fails once:
+    // only Save() resumes.
     public System.IO.Stream Stream(Dictionary<string, object?>? opts = null,
         Dictionary<string, object?>? ctrl = null)
     {
@@ -84,7 +85,8 @@ public class ProjectNameBinaryHandle<E> : IBinaryHandle where E : ProjectNameEnt
         return _entity;
     }
 
-    // The body written to the caller's path; resolves to the entity.
+    // The body written to the caller's path, asked again from where it broke
+    // where the resume plugin is; resolves to the entity.
     public E Save(string path, Dictionary<string, object?>? opts = null,
         Dictionary<string, object?>? ctrl = null)
     {
@@ -105,6 +107,13 @@ public class ProjectNameBinaryHandle<E> : IBinaryHandle where E : ProjectNameEnt
     {
         Known();
         return _entity.GetClient()._binary?.Info(_entity, _slot);
+    }
+
+    // The resume token of this slot's last download kept partial, if any.
+    public Dictionary<string, object?>? Token()
+    {
+        Known();
+        return _entity.GetClient()._binary?.Token(_entity, _slot);
     }
 
     IEntity IBinaryHandle.Put(object? source, Dictionary<string, object?>? opts,

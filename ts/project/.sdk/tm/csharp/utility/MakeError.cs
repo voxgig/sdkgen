@@ -49,6 +49,7 @@ public static partial class SdkUtility
         {
             sdkErr.Timeout = raised.Timeout;
             sdkErr.Cause = raised.Cause;
+            sdkErr.Resume = CleanUtil(ctx, raised.Resume) as Dictionary<string, object?>;
         }
 
         // Promote the HTTP status to the top level, so a consumer can branch on

@@ -202,6 +202,11 @@ defmodule ProjectName.BinaryFeature do
           answered = Transfer.content_range(header(headers, "content-range"))
 
           if not Transfer.range_answered?(range, answered) do
+            if S.getprop(transfer, "resumeFrom") != nil do
+              fail(ctx, "binary_resume_invalid", "The resume token does not fit this download: the server " <>
+                "answered a range other than the rest of the file.")
+            end
+
             fail(ctx, "binary_truncated", if(range == nil,
               do: "The server answered part of a file where the whole was asked for.",
               else: "The server answered a range other than the one asked for (" <>
@@ -234,7 +239,9 @@ defmodule ProjectName.BinaryFeature do
 
     offered = if status == 206, do: "", else: header(headers, "repr-digest")
     digest = offered_digest(header(headers, "content-digest")) || offered_digest(offered)
-    require = S.getprop(opts, "requireDigest") == true
+    # A resume's partial answer: the plugin asks for a digest of the whole file.
+    require = S.getprop(opts, "requireDigest") == true and
+      not (status == 206 and S.getprop(transfer, "resumeFrom") != nil)
 
     if digest != nil and digest["invalid"] == true and not encoded do
       fail(ctx, "binary_digest_mismatch", "The server's " <> digest["algorithm"] <> " digest is not a base64 value.")
@@ -270,6 +277,7 @@ defmodule ProjectName.BinaryFeature do
     S.setprop(transfer, "info", info)
 
     %{
+      coded: encoded,
       length: length,
       cap: cond do
         memory -> max
@@ -333,17 +341,34 @@ defmodule ProjectName.BinaryFeature do
 
   # Takes a checked answer: into the sink a mode names, or, deferred, as the
   # transfer's chunks for a reader. :ok, or {:error, err}.
-  def receive_body(f, ctx, response, transfer, sink, mode) do
+  def receive_body(f, ctx, response, transfer, sink, mode, call) do
     try do
       expect = expect(f, ctx, response, transfer, mode)
-      chunks = verified(f, ctx, response, transfer, expect)
+      resume = (S.getprop(f, "plugins") || %{})["resume"]
 
-      if mode == "defer" or sink == nil do
-        S.setprop(transfer, "chunks", chunks)
-        S.setprop(transfer, "cancel", fn -> cancel(response) end)
-        :ok
-      else
-        copy(ctx, response, chunks, sink.(ctx, transfer))
+      cond do
+        mode == "defer" or sink == nil ->
+          S.setprop(transfer, "chunks", verified(f, ctx, response, transfer, expect))
+          S.setprop(transfer, "cancel", fn -> cancel(response) end)
+          :ok
+
+        true ->
+          out =
+            try do
+              sink.(ctx, transfer)
+            rescue
+              e ->
+                cancel(response)
+                reraise e, __STACKTRACE__
+            end
+
+          # A sink that can be kept is resumed through, where the plugin is.
+          if resume != nil and Map.has_key?(out, :keep) do
+            resume.receive.(resume_env(f, call), ctx, response, transfer, expect, out)
+            :ok
+          else
+            copy(ctx, response, verified(f, ctx, response, transfer, expect), out)
+          end
       end
     rescue
       e ->
@@ -354,6 +379,26 @@ defmodule ProjectName.BinaryFeature do
         cancel(response)
         :erlang.raise(kind, value, __STACKTRACE__)
     end
+  end
+
+  # What the resume plugin's loop needs of this module and of the call.
+  defp resume_env(f, call) do
+    opts = S.getprop(f, "options")
+    digest = (S.getprop(f, "plugins") || %{})["digest"]
+
+    %{
+      body_chunks: &body_chunks/1,
+      cancel: &cancel/1,
+      offered_digest: &offered_digest/1,
+      header: &header/2,
+      option: fn name -> S.getprop(opts, name) end,
+      hasher: if(digest == nil, do: nil, else: digest.hasher),
+      expect: fn ctx, response, transfer -> expect(f, ctx, response, transfer, "sink") end,
+      entity: call.name,
+      match: call.match,
+      keep_token: fn slot, token -> ProjectName.Feature.Binary.keep_token(call.entity, slot, token) end,
+      drop_token: fn slot, part -> ProjectName.Feature.Binary.drop_token(call.entity, slot, part) end
+    }
   end
 
   defp copy(ctx, response, chunks, out) do

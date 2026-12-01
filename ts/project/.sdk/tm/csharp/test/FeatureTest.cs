@@ -168,6 +168,142 @@ public class FeatureNetsimTest
         Assert.True(res.Ok, $"inactive netsim must not simulate: {res.Err}");
         Assert.Equal(0, f.Calls);
     }
+
+    // Faults inside a body: abcdefghij served in chunks of 5.
+    private sealed class Chunked : Stream
+    {
+        private readonly byte[] _all = Encoding.ASCII.GetBytes("abcdefghij");
+        private int _at;
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            var n = Math.Min(Math.Min(count, 5), _all.Length - _at);
+            Array.Copy(_all, _at, buffer, offset, n);
+            _at += n;
+            return n;
+        }
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => _at; set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    private static (FhHarness H, List<int> Slept) Faulted(Dictionary<string, object?> body, int status = 200,
+        bool bodied = true)
+    {
+        var slept = new List<int>();
+        FetcherFunc server = (_, _, _) => new Dictionary<string, object?>
+        {
+            ["status"] = status,
+            ["statusText"] = "OK",
+            ["headers"] = new Dictionary<string, object?>(),
+            ["body"] = bodied ? new Chunked() : null,
+        };
+        var h = Fh.Make(server, (new NetsimFeature(), new Dictionary<string, object?>
+        {
+            ["body"] = body,
+            ["sleep"] = (Action<int>)slept.Add,
+        }));
+        return (h, slept);
+    }
+
+    private static Dictionary<string, object?> Fetched(FhHarness h, bool transfer = true)
+    {
+        var def = new Dictionary<string, object?>
+        {
+            ["method"] = "GET",
+            ["headers"] = new Dictionary<string, object?>(),
+        };
+        if (transfer)
+        {
+            def["transfer"] = new Dictionary<string, object?> { ["direction"] = "read", ["slot"] = "f" };
+        }
+        return (Dictionary<string, object?>)h.Utility.Fetcher(h.Rootctx, "http://api.test/f", def)!;
+    }
+
+    // What a body reads, and the code it fails with, if any.
+    private static (string Text, string? Code) Drained(Dictionary<string, object?> answer)
+    {
+        var got = new MemoryStream();
+        if (answer.GetValueOrDefault("body") is not Stream body)
+        {
+            return ("", null);
+        }
+        var buf = new byte[64];
+        try
+        {
+            for (var n = body.Read(buf, 0, buf.Length); 0 < n; n = body.Read(buf, 0, buf.Length))
+            {
+                got.Write(buf, 0, n);
+            }
+        }
+        catch (Exception err)
+        {
+            return (Encoding.Latin1.GetString(got.ToArray()), Fh.ErrCode(err));
+        }
+        return (Encoding.Latin1.GetString(got.ToArray()), null);
+    }
+
+    private static Dictionary<string, object?> Fault(string kind, params (string, object?)[] fields)
+    {
+        var fault = new Dictionary<string, object?>();
+        foreach (var (k, v) in fields)
+        {
+            fault[k] = v;
+        }
+        return new Dictionary<string, object?> { [kind] = fault };
+    }
+
+    [Fact]
+    public void BodyCutFailsAfterItsBytesOnce()
+    {
+        if (Fh.SkipWithout("netsim")) return;
+        var (h, _) = Faulted(Fault("cut", ("after", 4), ("times", 1)));
+        var first = Fetched(h);
+        Assert.Equal(200, first["status"]);
+        Assert.Equal(("abcd", "netsim_cut"), Drained(first));
+        Assert.Equal(("abcdefghij", (string?)null), Drained(Fetched(h)));
+    }
+
+    [Fact]
+    public void BodyCorruptFlipsItsByteForItsTimes()
+    {
+        if (Fh.SkipWithout("netsim")) return;
+        var (h, _) = Faulted(Fault("corrupt", ("at", 6), ("times", 2)));
+        var flipped = "abcdef" + (char)('g' ^ 0xff) + "hij";
+        Assert.Equal((flipped, (string?)null), Drained(Fetched(h)));
+        Assert.Equal((flipped, (string?)null), Drained(Fetched(h)));
+        Assert.Equal(("abcdefghij", (string?)null), Drained(Fetched(h)));
+    }
+
+    [Fact]
+    public void BodyStallWaitsThroughTheInjectedSleep()
+    {
+        if (Fh.SkipWithout("netsim")) return;
+        var (h, slept) = Faulted(Fault("stall", ("after", 3), ("ms", 250)));
+        Assert.Equal(("abcdefghij", (string?)null), Drained(Fetched(h)));
+        Assert.Equal(new List<int> { 250 }, slept);
+    }
+
+    [Fact]
+    public void BodyFaultLeavesAnErrorAnswerABodilessOneAndARecordRequestAlone()
+    {
+        if (Fh.SkipWithout("netsim")) return;
+        var cut = Fault("cut", ("after", 1), ("times", -1));
+        Assert.Equal(("abcdefghij", (string?)null), Drained(Fetched(Faulted(cut, 404).H)));
+        var bare = Fetched(Faulted(cut, 200, false).H);
+        Assert.Null(bare["body"]);
+        var (h, _) = Faulted(cut);
+        Assert.Equal(("abcdefghij", (string?)null), Drained(Fetched(h, false)));
+        Assert.Equal(("a", "netsim_cut"), Drained(Fetched(h)));
+        Assert.Equal(("abcdefghij", (string?)null), Drained(Fetched(h)));
+    }
 }
 
 // --- retry ------------------------------------------------------------------

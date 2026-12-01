@@ -35,6 +35,7 @@ defmodule ProjectName.Feature.Netsim do
       end
 
     S.setprop(f, "seed", seed)
+    S.setprop(f, "faults", ProjectName.Transfer.body_faults(S.getprop(Feature.opts(f), "body"), &Feature.wait(f, &1, nil)))
 
     if active do
       utility = S.getprop(ctx, "utility")
@@ -129,9 +130,12 @@ defmodule ProjectName.Feature.Netsim do
           latency = pick_latency(f)
           S.setprop(applied, "latency", latency)
           track(f, ctx, applied)
-          if Feature.wait(f, latency, fetchdef),
-            do: Feature.aborted(ctx),
-            else: inner.(ctx, url, fetchdef)
+          if Feature.wait(f, latency, fetchdef) do
+            Feature.aborted(ctx)
+          else
+            {res, err} = inner.(ctx, url, fetchdef)
+            {S.getprop(f, "faults").(ctx, res, fetchdef), err}
+          end
         end
     end
   end

@@ -51,12 +51,12 @@ class BinaryPathSource(BinarySourceBase):
     def size(self):
         return self._size
 
-    def open(self, ctx):
-        return self._read(ctx)
+    def open_at(self, ctx, offset):
+        return self._read(ctx, offset)
 
     # The open never blocks, so a FIFO put in its place is refused rather
     # than waited on, and what is checked is the file opened.
-    def _read(self, ctx):
+    def _read(self, ctx, offset):
         def changed():
             return ctx.make_error("binary_source_refused", "The file given to binary.path() "
                                   "changed size since it was named.")
@@ -72,7 +72,8 @@ class BinaryPathSource(BinarySourceBase):
                                      "no longer the file it named.")
             if info.st_size != self._size:
                 raise changed()
-            left = self._size
+            left = self._size - offset
+            file.seek(offset)
             while 0 < left:
                 try:
                     chunk = file.read(min(CHUNK, left))

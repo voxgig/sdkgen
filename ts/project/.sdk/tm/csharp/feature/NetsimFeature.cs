@@ -16,6 +16,7 @@ public class NetsimFeature : BaseFeature
     private ProjectNameSDK? _client;
     private Dictionary<string, object?>? _options;
     private long _seed;
+    private Func<Context, object?, Dictionary<string, object?>?, object?> _faults = (_, res, _) => res;
 
     // Activity tracking (mirrors the ts client._netsim record).
     public int Calls;
@@ -39,6 +40,8 @@ public class NetsimFeature : BaseFeature
         {
             _seed = 1;
         }
+
+        _faults = Util.SdkUtility.BodyFaults(Opt(options, "body"), ms => FWait(_options, null, ms));
 
         if (!Active)
         {
@@ -120,7 +123,7 @@ public class NetsimFeature : BaseFeature
         applied["latency"] = latency;
         Track(ctx, applied);
         SleepMs(ctx, fetchdef, latency);
-        return inner(ctx, url, fetchdef);
+        return _faults(ctx, inner(ctx, url, fetchdef), fetchdef);
     }
 
     // PickLatency yields ms: a fixed number, or a uniform sample from {min,max}.

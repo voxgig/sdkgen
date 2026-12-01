@@ -33,6 +33,10 @@ class BinarySourceBase:
 
     # A fresh iterator of the content's chunks, for one attempt.
     def open(self, ctx):
+        return self.open_at(ctx, 0)
+
+    # The same, from a byte offset of the content.
+    def open_at(self, ctx, offset):
         raise NotImplementedError
 
     def to_json(self):
@@ -60,8 +64,8 @@ class BinarySource(BinarySourceBase):
     def size(self):
         return len(self.data)
 
-    def open(self, ctx):
-        return iter([bytes(self.data)])
+    def open_at(self, ctx, offset):
+        return iter([bytes(self.data[offset:])])
 
 
 def is_bytes(value):

@@ -6,7 +6,7 @@ import math
 import re
 import threading
 import time
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl, urljoin, urlsplit
 
 from projectname_sdk.utility.voxgig_struct import voxgig_struct as vs
 
@@ -194,7 +194,7 @@ def transfer_limits(ctx):
         numeric_option(opts.get("idle"), TRANSFER_IDLE)
 
 
-def _hosts(ctx):
+def transfer_hosts(ctx):
     hosts = binary_options(ctx).get("hosts")
     if not isinstance(hosts, list):
         return []
@@ -205,7 +205,7 @@ def _upload(transfer, fetchdef):
     return (transfer or {}).get("direction") == "write" or (fetchdef or {}).get("body") is not None
 
 
-def _origin(parts):
+def transfer_origin(parts):
     return (parts.scheme, (parts.hostname or "").lower(),
             parts.port or {"http": 80, "https": 443}.get(parts.scheme))
 
@@ -224,6 +224,22 @@ def register_capability(ctx, url):
             add(ctx, value)
 
 
+# A Location an answer gives on another origin than the request's names a
+# resource there, such as an upload session: a capability from the moment
+# the answer arrives.
+def register_location(ctx, requested, response):
+    from projectname_sdk.utility.media import header_value
+    location = header_value((response or {}).get("headers"), "location")
+    if "" == location:
+        return
+    try:
+        target = urljoin(str(requested), location)
+        if transfer_origin(urlsplit(target)) != transfer_origin(urlsplit(str(requested))):
+            register_capability(ctx, target)
+    except ValueError:
+        pass
+
+
 def _loopback(parts):
     return (parts.hostname or "").lower() in _LOOPBACK
 
@@ -235,9 +251,9 @@ def hop_refusal(ctx, transfer, fetchdef, from_url, to_url):
         return "it leaves http and https"
     if src.scheme == "https" and dst.scheme == "http":
         return "it leaves https for http"
-    if _origin(src) == _origin(dst):
+    if transfer_origin(src) == transfer_origin(dst):
         return None
-    hosts = _hosts(ctx)
+    hosts = transfer_hosts(ctx)
     host = (dst.hostname or "").lower()
     listed = host in hosts or dst.netloc.lower() in hosts
     if _upload(transfer, fetchdef) and not listed:

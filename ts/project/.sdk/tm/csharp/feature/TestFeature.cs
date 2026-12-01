@@ -271,6 +271,7 @@ public class TestFeature : BaseFeature
     private FetcherFunc MakeNetsim(Dictionary<string, object?> net, FetcherFunc inner)
     {
         _netcalls = 0;
+        var faults = SdkUtility.BodyFaults(net.GetValueOrDefault("body"), ms => FWait(net, null, ms));
 
         int PickLatency()
         {
@@ -331,7 +332,7 @@ public class TestFeature : BaseFeature
                 };
             }
             SleepMs(ctx, fetchdef, PickLatency());
-            return inner(ctx, url, fetchdef);
+            return faults(ctx, inner(ctx, url, fetchdef), fetchdef);
         };
     }
 

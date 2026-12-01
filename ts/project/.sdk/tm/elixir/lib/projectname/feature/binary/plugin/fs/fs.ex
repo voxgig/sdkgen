@@ -16,7 +16,8 @@ defmodule ProjectName.Feature.Binary.Plugin.Fs do
       target: &target/3,
       directory: &directory/2,
       inside: &inside/3,
-      sink: &sink/3
+      sink: &sink/4,
+      resume_part: &resume_part/3
     }
   end
 
@@ -201,77 +202,231 @@ defmodule ProjectName.Feature.Binary.Plugin.Fs do
     file
   end
 
+  # The start of every partial of a destination, so a token's partial
+  # belongs to one destination.
+  defp part_prefix(file), do: "." <> ProjectName.BinaryFeature.cut_utf8(Path.basename(file), 232) <> "."
+
   # The base inside the partial's name is cut so the whole fits a 255-byte name.
   defp part_name(file) do
-    Path.join(Path.dirname(file), "." <> ProjectName.BinaryFeature.cut_utf8(Path.basename(file), 232) <> "." <>
-      Base.encode16(:crypto.strong_rand_bytes(8), case: :lower) <> ".part")
+    Path.join(Path.dirname(file), part_prefix(file) <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower) <> ".part")
   end
 
-  # A temporary file beside the destination, owner-only from its creation:
-  # it is made in a directory of its own that only the owner can enter, and
-  # renamed beside the destination once narrowed, so no other user can ever
-  # open it. It is moved into place whole or removed. Where the platform has
-  # no file mode (Windows) the modes change nothing.
-  def sink(ctx, file, opts) do
+  # What follows a destination's prefix in the name of its partial.
+  @part_tail ~r/^[0-9a-f]{16}\.part\z/
+
+  defp info(target) do
+    case :file.read_file_info(target) do
+      {:ok, i} -> {:ok, File.Stat.from_record(i)}
+      err -> err
+    end
+  end
+
+  defp lstat(path) do
+    case :file.read_link_info(path) do
+      {:ok, i} -> {:ok, File.Stat.from_record(i)}
+      err -> err
+    end
+  end
+
+  defp close(io) do
+    :file.close(io)
+    :ok
+  rescue
+    _ -> :ok
+  end
+
+  # The partial a resume token names, checked on the open handle: this
+  # destination's own, a regular file with one name, holding the bytes the
+  # token binds. Erlang opens no file without following a link and has no
+  # getuid: the name is read before and after the open and must be the same
+  # file, and the owner is not compared.
+  def resume_part(ctx, file, token) do
+    refused = fn why -> Context.make_error(ctx, "binary_resume_invalid", "The resume token does not fit this download: " <> why <> ".") end
+    alone = "its partial file is not a file of this download alone"
+    name = token["part"]
+    prefix = part_prefix(file)
+
+    if not is_binary(name) or not String.starts_with?(name, prefix) or
+         not Regex.match?(@part_tail, binary_part(name, byte_size(prefix), byte_size(name) - byte_size(prefix))) do
+      raise refused.("it names no partial file of this destination")
+    end
+
+    part = Path.join(Path.dirname(file), name)
+
+    case lstat(part) do
+      {:ok, %File.Stat{type: :regular, links: 1}} -> :ok
+      {:ok, _} -> raise refused.(alone)
+      {:error, reason} -> raise refused.("its partial file cannot be opened (" <> errno(reason) <> ")")
+    end
+
+    io =
+      case :file.open(part, [:read, :write, :raw, :binary]) do
+        {:ok, io} -> io
+        {:error, reason} -> raise refused.("its partial file cannot be opened (" <> errno(reason) <> ")")
+      end
+
+    try do
+      stat =
+        case info(io) do
+          {:ok, st} -> st
+          {:error, reason} -> raise refused.("its partial file cannot be opened (" <> errno(reason) <> ")")
+        end
+
+      if stat.type != :regular or stat.links != 1, do: raise(refused.(alone))
+
+      case lstat(part) do
+        {:ok, %File.Stat{type: :regular} = named} -> if not same_file?(named, stat), do: raise(refused.(alone))
+        _ -> raise refused.(alone)
+      end
+
+      if stat.size != token["offset"] do
+        raise refused.("its partial file holds #{stat.size} bytes, not #{token["offset"]}")
+      end
+
+      hash = hash_range(io, 0, stat.size, :crypto.hash_init(:sha256))
+
+      if Base.encode64(:crypto.hash_final(hash)) != token["sha256"] do
+        raise refused.("its partial file does not hold the bytes it was kept with")
+      end
+
+      %{part: part, io: io, id: stat, size: stat.size, hash: hash, close: fn -> close(io) end}
+    rescue
+      e ->
+        close(io)
+        reraise e, __STACKTRACE__
+    end
+  end
+
+  defp errno(reason), do: if(is_atom(reason), do: String.upcase(Atom.to_string(reason)), else: "Error")
+
+  defp hash_range(_io, at, size, hash) when at >= size, do: hash
+
+  defp hash_range(io, at, size, hash) do
+    case :file.pread(io, at, min(@chunk, size - at)) do
+      {:ok, data} -> hash_range(io, at + byte_size(data), size, :crypto.hash_update(hash, data))
+      _ -> hash
+    end
+  end
+
+  # A partial beside the destination, fresh or kept, moved into place whole,
+  # removed, or kept for a resume; a running SHA-256 of what it holds binds a
+  # token. Only the file this sink wrote is ever moved into place or removed.
+  def sink(ctx, file, opts, kept \\ nil) do
+    {part, io, id} = if kept != nil, do: {kept.part, kept.io, kept.id}, else: fresh(ctx, file)
+    writing = fn reason -> failed(ctx, "binary_path_refused", "The download cannot be written", reason) end
+
+    ours = fn path ->
+      case lstat(path) do
+        {:ok, %File.Stat{type: :regular} = now} -> same_file?(now, id)
+        _ -> false
+      end
+    end
+
+    replaced = fn ->
+      Context.make_error(ctx, if(kept == nil, do: "binary_path_refused", else: "binary_resume_invalid"),
+        "The partial file was replaced while it was written.")
+    end
+
+    abort = fn _st ->
+      close(io)
+      if ours.(part), do: File.rm(part)
+      :ok
+    end
+
+    %{
+      state: %{pos: if(kept == nil, do: 0, else: kept.size), hash: if(kept == nil, do: :crypto.hash_init(:sha256), else: kept.hash)},
+      part: Path.basename(part),
+      size: fn st -> st.pos end,
+      write: fn st, chunk ->
+        case :file.pwrite(io, st.pos, chunk) do
+          :ok -> %{st | pos: st.pos + IO.iodata_length(chunk), hash: :crypto.hash_update(st.hash, chunk)}
+          {:error, reason} -> raise writing.(reason)
+        end
+      end,
+      truncate: fn st ->
+        with {:ok, _} <- :file.position(io, 0), :ok <- :file.truncate(io) do
+          %{st | pos: 0, hash: :crypto.hash_init(:sha256)}
+        else
+          {:error, reason} -> raise writing.(reason)
+        end
+      end,
+      sha256: fn st -> Base.encode64(:crypto.hash_final(st.hash)) end,
+      # The partial's bytes so far, for a digest carried over from a token.
+      read: fn st ->
+        Stream.unfold(0, fn at ->
+          if at >= st.pos do
+            nil
+          else
+            case :file.pread(io, at, min(@chunk, st.pos - at)) do
+              {:ok, data} -> {data, at + byte_size(data)}
+              _ -> nil
+            end
+          end
+        end)
+      end,
+      keep: fn _st ->
+        :file.sync(io)
+        close(io)
+      end,
+      commit: fn _st ->
+        try do
+          case :file.sync(io) do
+            :ok -> :ok
+            {:error, reason} -> raise writing.(reason)
+          end
+
+          close(io)
+          if not ours.(part), do: raise(replaced.())
+          place(ctx, part, file, opts)
+
+          if not ours.(file) do
+            File.rm(file)
+            raise replaced.()
+          end
+
+          :ok
+        rescue
+          e ->
+            abort.(nil)
+            reraise e, __STACKTRACE__
+        end
+      end,
+      abort: abort
+    }
+  end
+
+  # Owner-only from its creation: made in a directory only the owner can
+  # enter, and renamed beside the destination once narrowed. Where the
+  # platform has no file mode (Windows) the modes change nothing.
+  defp fresh(ctx, file) do
     part = part_name(file)
     private = Path.join(Path.dirname(file), "." <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower) <> ".tmp")
     made = fn r -> if r == :ok, do: :ok, else: raise(failed(ctx, "binary_path_refused", "The partial file cannot be created", elem(r, 1))) end
 
-    io =
+    try do
+      made.(File.mkdir(private))
+      made.(File.chmod(private, 0o700))
+      inner = Path.join(private, "p")
+      {r, io} = case :file.open(inner, [:read, :write, :exclusive, :binary, :raw]) do
+        {:ok, io} -> {:ok, io}
+        err -> {err, nil}
+      end
+      made.(r)
+
       try do
-        made.(File.mkdir(private))
-        made.(File.chmod(private, 0o700))
-        inner = Path.join(private, "p")
-        {r, io} = case File.open(inner, [:write, :exclusive, :binary, :raw]) do
-          {:ok, io} -> {:ok, io}
-          err -> {err, nil}
-        end
-        made.(r)
-
-        try do
-          made.(File.chmod(inner, 0o600))
-          made.(File.rename(inner, part))
-          io
-        rescue
-          e ->
-            File.close(io)
-            File.rm(inner)
-            reraise e, __STACKTRACE__
-        end
-      after
-        File.rmdir(private)
+        made.(File.chmod(inner, 0o600))
+        {:ok, id} = info(io)
+        made.(File.rename(inner, part))
+        {part, io, id}
+      rescue
+        e ->
+          close(io)
+          File.rm(inner)
+          reraise e, __STACKTRACE__
       end
-
-    %{
-      state: io,
-      write: fn io, chunk ->
-        case :file.write(io, chunk) do
-          :ok -> io
-          {:error, reason} -> raise failed(ctx, "binary_path_refused", "The download cannot be written", reason)
-        end
-      end,
-      commit: fn io ->
-        try do
-          case :file.sync(io) do
-            :ok -> :ok
-            {:error, reason} -> raise failed(ctx, "binary_path_refused", "The download cannot be written", reason)
-          end
-
-          File.close(io)
-          place(ctx, part, file, opts)
-        rescue
-          e ->
-            File.close(io)
-            File.rm(part)
-            reraise e, __STACKTRACE__
-        end
-      end,
-      abort: fn io ->
-        File.close(io)
-        File.rm(part)
-        :ok
-      end
-    }
+    after
+      File.rmdir(private)
+    end
   end
 
   defp place(ctx, part, file, opts) do

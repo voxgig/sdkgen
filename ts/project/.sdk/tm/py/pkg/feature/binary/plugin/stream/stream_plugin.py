@@ -42,12 +42,14 @@ class BinaryStreamSource(BinarySourceBase):
     def spent(self):
         return self._spent
 
-    def open(self, ctx):
+    # From an offset, the bytes before it are read and dropped: a stream
+    # cannot seek, and is read once either way.
+    def open_at(self, ctx, offset):
         if self._spent:
             raise ctx.make_error("binary_source_spent", "A stream source is read once, and this "
                                  "one has been: build a new one to send it again.")
         self._spent = True
-        return self._read(ctx)
+        return self._read(ctx, offset)
 
     # A request that never read this source still lets the caller's go.
     def release(self):
@@ -56,7 +58,7 @@ class BinaryStreamSource(BinarySourceBase):
         self._spent = True
         _let_go(self._stream)
 
-    def _read(self, ctx):
+    def _read(self, ctx, offset):
         count = 0
         ended = False
         chunks = _chunks(self._stream)
@@ -77,7 +79,9 @@ class BinaryStreamSource(BinarySourceBase):
                 if self._size is not None and self._size < count:
                     raise ctx.make_error("binary_source_refused", "A stream source gave more than the " +
                                          str(self._size) + " bytes it declared.")
-                yield chunk
+                skip = max(0, offset - (count - len(chunk)))
+                if skip < len(chunk):
+                    yield chunk if 0 == skip else chunk[skip:]
         finally:
             if not ended:
                 _let_go(self._stream)

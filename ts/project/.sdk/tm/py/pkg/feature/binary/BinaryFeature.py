@@ -10,6 +10,7 @@ import unicodedata
 from urllib.parse import unquote
 
 from projectname_sdk.feature.base_feature import ProjectNameBaseFeature
+from projectname_sdk.feature.binary.BinarySession import BinarySessions, session_answer
 from projectname_sdk.core.binary_source import is_bytes, is_source, is_stream, to_bytes
 from projectname_sdk.utility.media import RAW_BODY, header_value
 from projectname_sdk.utility.transfer import (
@@ -256,6 +257,7 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
         self.active = True
         self._options = {}
         self._plugins = {}
+        self._sessions = BinarySessions(self, _report)
 
     def init(self, ctx, options):
         # The config imports the plugins, so it is read once the feature runs.
@@ -271,6 +273,10 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
         plugin = self._plugins.get("stream") if "stream" == kind else \
             self._plugins.get("fs") if "path" == kind else None
         return None if plugin is None else plugin.source
+
+    # An upload session entity's driver: send(), token() and resume().
+    def session(self, entity, sdef):
+        return self._sessions.driver(entity, sdef)
 
     def info(self, entity, slot):
         info = (getattr(entity, "_binary_info", None) or {}).get(slot)
@@ -314,6 +320,9 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
                 del headers[key]
             headers[name] = str(value)
 
+        for name, value in ((transfer.get("session") or {}).get("headers") or {}).items():
+            put(str(name).lower(), value)
+
         if "read" == transfer["direction"]:
             if transfer.get("range") is not None:
                 put("range", _range_header(transfer["range"]))
@@ -332,6 +341,8 @@ class ProjectNameBinaryFeature(ProjectNameBaseFeature):
     # What an upload's answer says of the stored version.
     def PreDone(self, ctx):
         transfer = getattr(ctx, "transfer", None)
+        session_answer(transfer, None if ctx.result is None else ctx.result.headers)
+        self._sessions.done(ctx)
         if not self._owns(transfer) or "write" != transfer["direction"]:
             return
         _sent(transfer)

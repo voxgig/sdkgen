@@ -43,6 +43,11 @@ def _accessors(client):
     return out
 
 
+# An upload session entity, by the model fact its class carries.
+def _session(accessor):
+    return getattr(getattr(PROBE, accessor)(), "BINARY_SESSION", None) is not None
+
+
 # A value for each path parameter a point names.
 def _params(point):
     out = {}
@@ -168,7 +173,8 @@ def _cases():
                             assert _sent(_multipart(arrived), expect) == expect
                     out.append((label + " sends a " + rb["kind"] + " body", run))
 
-                if "raw" == rb.get("kind") and writes:
+                # An upload session's append is its driver's, not a slot.
+                if "raw" == rb.get("kind") and writes and not _session(accessor):
                     def run(client, net, accessor=accessor, opname=opname, point=point, rb=rb,
                             label=label):
                         net.answer("application/json", b'{"id":"p1"}')
@@ -188,6 +194,7 @@ def _cases():
                     kind = "binary" if rb.get("binary") is True else "text"
                     out.append((label + " sends a raw " + kind + " body", run))
 
+                if "raw" == rb.get("kind") and writes:
                     def run(client, net, accessor=accessor, opname=opname, point=point):
                         bounded = ProjectNameSDK({"base": client.options_map().get("base"),
                                                   "maxBuffer": 1024})
@@ -770,7 +777,7 @@ def _handle_origins(origins, api, counts):
     acc = _accessors(probe)
     slots = []
     for ename in sorted(CONFIG.get("entity") or {}):
-        if ename not in acc:
+        if ename not in acc or _session(acc[ename]):
             continue
         ops = CONFIG["entity"][ename].get("op") or {}
         for opname in ("load", "update", "patch", "create"):
@@ -897,7 +904,7 @@ def test_binary_limits():
 def _core_read():
     acc = _accessors(PROBE)
     for ename in sorted(CONFIG.get("entity") or {}):
-        if acc.get(ename) is None:
+        if acc.get(ename) is None or _session(acc[ename]):
             continue
         for point in ((CONFIG["entity"][ename].get("op") or {}).get("load") or {}).get("points") or []:
             res = point.get("response") or {}

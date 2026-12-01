@@ -5,6 +5,7 @@ from projectname_sdk.core.control import signal_set
 from projectname_sdk.core.response import ProjectNameResponse
 from projectname_sdk.core.result import ProjectNameResult
 from projectname_sdk.core.binary_source import BodyPlan
+from projectname_sdk.utility.transfer import register_location
 
 
 def make_request_util(ctx):
@@ -58,6 +59,7 @@ def make_request_util(ctx):
             "err": ctx.make_error("request_no_response", "response: undefined"),
         })
     elif isinstance(fetched, dict):
+        register_location(ctx, url, fetched)
         response = ProjectNameResponse(fetched)
     else:
         response.err = ctx.make_error("request_invalid_response", "response: invalid type")

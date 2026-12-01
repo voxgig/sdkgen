@@ -14199,7 +14199,7 @@ const BINARY_PLUGINS = ['digest', 'fs', 'resume', 'stream']
 
 // The targets whose binary suite resumes a broken save(): their lane
 // requires the resume line. Another joins as its resume port lands.
-const RESUME_TARGETS = ['go', 'java', 'js', 'kotlin', 'lua', 'perl', 'php', 'py', 'rb', 'rust', 'ts']
+const RESUME_TARGETS = ['csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'perl', 'php', 'py', 'rb', 'rust', 'ts']
 
 const RESUME_LINE = /binary: resume ran (\d+) case\(s\), (\d+) failed/
 
@@ -14221,7 +14221,7 @@ const SESSION_LINE = /binary: session ran (\d+) case\(s\), (\d+) failed/
 
 // The targets whose binary suite drives upload sessions, in both dialects:
 // their lane generates the session entities and turns the dialect plugins on.
-const SESSION_TARGETS = ['js', 'rb', 'ts']
+const SESSION_TARGETS = ['js', 'py', 'rb', 'ts']
 
 const SESSION_PLUGINS = ['session-rufh', 'session-tus']
 
@@ -14816,7 +14816,8 @@ const BINARY_LANES: BinaryLane[] = [
     },
     probe: (sdkroot, _script) => {
       const pkg = Fs.readdirSync(sdkroot).find((f) => f.endsWith('_sdk'))!
-      Fs.writeFileSync(Path.join(sdkroot, 'zz_probe.py'), BINARY_OFF_PROBE_PY.replace('SDKPKG', pkg))
+      Fs.writeFileSync(Path.join(sdkroot, 'zz_probe.py'), BINARY_OFF_PROBE_PY.replace('SDKPKG', pkg)
+        .replace('print("BINARY-OFF', 'if hasattr(client, "Upload"):\n    tryit(lambda: client.Upload().send(b"x"))\nprint("BINARY-OFF'))
       return run((toolchain('python3') || toolchain('python'))!, ['zz_probe.py'], sdkroot, pythonEnv())
     },
   },

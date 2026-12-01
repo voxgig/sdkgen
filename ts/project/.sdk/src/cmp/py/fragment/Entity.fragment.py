@@ -56,6 +56,7 @@ class EntyClass:
         return EntyClass(self._client, opts)
 
 # #BinarySlot
+# #SessionDriver
 
     # A record never holds a binary source: one anywhere in args is refused,
     # and the record is left as it was.

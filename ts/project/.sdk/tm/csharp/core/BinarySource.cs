@@ -393,6 +393,7 @@ public interface IBinaryTransfers
     void SaveInto(BinaryCall call, string? dir, Dictionary<string, object?>? opts, Dictionary<string, object?>? ctrl);
     void Put(BinaryCall call, object? source, Dictionary<string, object?>? opts, Dictionary<string, object?>? ctrl);
     Dictionary<string, object?>? Info(object entity, string slot);
+    Dictionary<string, object?>? Token(object entity, string slot);
 }
 
 // A download stream()'s reader: what the server said of the file.
@@ -413,6 +414,7 @@ public interface IBinaryHandle
     IEntity Save(string path, Dictionary<string, object?>? opts = null, Dictionary<string, object?>? ctrl = null);
     IEntity SaveInto(string dir, Dictionary<string, object?>? opts = null, Dictionary<string, object?>? ctrl = null);
     Dictionary<string, object?>? Info();
+    Dictionary<string, object?>? Token();
 }
 
 // An encoded request body and the content type it must be sent with.

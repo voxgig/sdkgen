@@ -62,6 +62,7 @@ public partial class BinaryTest
         "stream" => Plugins.Any(p => p is IBinaryStreamPlugin),
         "fs" => Plugins.Any(p => p is IBinaryFsPlugin),
         "digest" => Plugins.Any(p => p is IBinaryDigestPlugin),
+        "resume" => Plugins.Any(p => p is IBinaryResumePlugin),
         _ => false,
     };
 

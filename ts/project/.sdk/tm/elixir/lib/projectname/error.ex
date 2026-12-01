@@ -6,8 +6,9 @@
 
 defmodule ProjectName.Error do
   # `timeout` holds a transfer limit's kind and ms; `cause` the failure an
-  # error stands in for. Neither is printed.
-  defexception [:code, :msg, :sdk, :ctx, :result, :spec, :timeout, :cause, is_sdk_error: true]
+  # error stands in for. Neither is printed. `resume` is a failed download's
+  # resume token, plain data.
+  defexception [:code, :msg, :sdk, :ctx, :result, :spec, :timeout, :cause, :resume, is_sdk_error: true]
 
   @impl true
   def message(%__MODULE__{msg: msg}), do: msg || ""

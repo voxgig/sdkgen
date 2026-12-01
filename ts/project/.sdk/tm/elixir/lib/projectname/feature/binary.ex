@@ -23,6 +23,7 @@ defmodule ProjectName.Feature.Binary do
     F.install(f, "PreDone", fn ctx -> pre_done(f, ctx) end)
     F.install(f, "source", fn kind -> source(f, kind) end)
     F.install(f, "info", fn ent, slot -> Map.get(S.getprop(ent, "_binary_info") || %{}, slot) end)
+    F.install(f, "token", fn ent, slot -> Map.get(S.getprop(ent, "_binary_token") || %{}, slot) end)
     F.install(f, "bytes", fn c, opts, ctrl -> bytes(f, c, opts, ctrl) end)
     F.install(f, "stream", fn c, opts, ctrl -> stream(f, c, opts, ctrl) end)
     F.install(f, "pipe", fn c, sink, opts, ctrl -> pipe(f, c, sink, opts, ctrl) end)
@@ -79,6 +80,7 @@ defmodule ProjectName.Feature.Binary do
         if S.getprop(transfer, "direction") == "read" do
           range = S.getprop(transfer, "range")
           if range != nil, do: set.("range", BinaryFeature.range_header(range))
+          if S.getprop(transfer, "ifRange") != nil, do: set.("if-range", S.getprop(transfer, "ifRange"))
           if option(f, "identity") != false, do: set.("accept-encoding", "identity")
         else
           digest = S.getprop(transfer, "reprDigest")
@@ -198,7 +200,7 @@ defmodule ProjectName.Feature.Binary do
             "count" => S.getprop(t, "count"),
             "total" => S.getprop(t, "total"),
             "attempt" => attempt,
-            "restarted" => attempt > 1
+            "restarted" => if(is_boolean(S.getprop(t, "restarted")), do: S.getprop(t, "restarted"), else: attempt > 1)
           })
         rescue
           _ -> :ok
@@ -213,7 +215,7 @@ defmodule ProjectName.Feature.Binary do
     t
   end
 
-  defp read(f, c, opts, ctrl, sink, mode) do
+  defp read(f, c, opts, ctrl, sink, mode, resuming \\ nil) do
     allowed(f, c)
     range = opts["range"]
 
@@ -226,9 +228,17 @@ defmodule ProjectName.Feature.Binary do
     if mode == "defer", do: S.setprop(t, "streamed", true)
     if range != nil, do: S.setprop(t, "range", range)
     S.setprop(t, "acceptWhole", opts["acceptWhole"] == true)
+    S.setprop(t, "keepPartial", opts["keepPartial"] == true)
+
+    if resuming != nil do
+      S.setprop(t, "ifRange", resuming["etag"])
+      S.setprop(t, "resumeFrom", resuming)
+    end
+
+    call = %{entity: c.entity, name: to_string(S.getprop(c.entity, "_name")), match: match(c), slot: c.slot}
 
     S.setprop(t, "receive", fn ctx, response ->
-      BinaryFeature.receive_body(f, ctx, response, t, sink, mode)
+      BinaryFeature.receive_body(f, ctx, response, t, sink, mode, call)
     end)
 
     BinaryHandle.run(c, c.select, ctrl, t)
@@ -289,14 +299,57 @@ defmodule ProjectName.Feature.Binary do
   defp save(f, c, path, opts, ctrl) do
     p = plugin(f, c, "fs", "save()")
     allowed(f, c)
+    token = resume_from(f, c, opts)
     file = p.target.(entctx(c), path, opts)
-    read(f, c, opts, ctrl, fn ctx, _t -> p.sink.(ctx, file, opts) end, "sink")
+    kept = if token != nil, do: p.resume_part.(entctx(c), file, token)
+
+    try do
+      if token == nil do
+        read(f, c, opts, ctrl, fn ctx, _t -> p.sink.(ctx, file, opts, nil) end, "sink")
+      else
+        # The rest of the file from the token's offset, taken whole only to restart.
+        ranged = Map.merge(opts, %{"range" => %{"start" => token["offset"], "length" => token["size"] - token["offset"]},
+          "acceptWhole" => true})
+        read(f, c, ranged, ctrl, fn ctx, _t -> p.sink.(ctx, file, opts, kept) end, "sink", token)
+      end
+    after
+      if kept != nil, do: kept.close.()
+    end
+
     c.entity
+  end
+
+  # A save asked to continue a kept partial: its token checked against this
+  # call before anything else.
+  defp resume_from(f, c, opts) do
+    if opts["resume"] != nil do
+      p = plugin(f, c, "resume", "save() with a resume token")
+      p.check.(entctx(c), opts["resume"], %{entity: to_string(S.getprop(c.entity, "_name")), match: match(c), slot: c.slot})
+    end
+  end
+
+  defp match(c), do: ProjectName.Transfer.plain(S.getprop(c.entity, "_match") || S.jm([]))
+
+  # A slot's resume token is kept on the entity, as its info is, and a call
+  # forgets it only when it is that call's own partial.
+  def keep_token(entity, slot, token),
+    do: S.setprop(entity, "_binary_token", Map.put(S.getprop(entity, "_binary_token") || %{}, slot, token))
+
+  def drop_token(entity, slot, part) do
+    tokens = S.getprop(entity, "_binary_token") || %{}
+    if Map.get(tokens, slot)["part"] == part, do: S.setprop(entity, "_binary_token", Map.delete(tokens, slot))
+    :ok
   end
 
   defp save_into(f, c, dir, opts, ctrl) do
     p = plugin(f, c, "fs", "save_into()")
     allowed(f, c)
+
+    if opts["resume"] != nil do
+      raise Context.make_error(entctx(c), "binary_resume_invalid", "save_into() takes no resume " <>
+        "token: resume with save() and the path the partial belongs to.")
+    end
+
     into = p.directory.(entctx(c), dir)
 
     read(f, c, opts, ctrl, fn ctx, t ->
@@ -324,7 +377,7 @@ defmodule ProjectName.Feature.Binary do
             end
         end
 
-      p.sink.(ctx, file, opts)
+      p.sink.(ctx, file, opts, nil)
     end, "sink")
 
     c.entity

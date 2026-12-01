@@ -324,6 +324,34 @@ public partial class BinaryTest
         }
     }
 
+    // Whether the fs plugin reads a file's type and identity here: never on
+    // Windows, nor where the runtime's status layout fails its own check.
+    private static bool Identity() => Plugins.OfType<IBinaryFsPlugin>().Any(p => p.FileIdentity);
+
+    // A second name for a file, where the platform makes one; .NET has no call
+    // for it.
+    private static bool HardLink(string path, string link)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return false;
+        }
+        try
+        {
+            using var made = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ln")
+            {
+                ArgumentList = { path, link },
+                UseShellExecute = false,
+            });
+            made?.WaitForExit();
+            return 0 == made?.ExitCode && File.Exists(link);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
     // A FIFO where the platform itself makes one; Windows has none, and an
     // emulated mkfifo there leaves a plain file.
     private static bool Mkfifo(string path)
@@ -369,10 +397,10 @@ public partial class BinaryTest
 
     private static bool Present(string feature)
     {
+        // An unknown name makes the base feature, never an error.
         try
         {
-            SdkConfig.MakeFeature(feature);
-            return true;
+            return feature == SdkConfig.MakeFeature(feature).Name;
         }
         catch (Exception)
         {
@@ -817,7 +845,11 @@ public partial class BinaryTest
                 var sdk = Via(s);
                 var (_, h) = HandleOf(sdk, read);
                 var fifo = Path.Combine(dir, "pipe");
-                if (Mkfifo(fifo))
+                if (!Identity())
+                {
+                    Console.WriteLine("binary: hardening: this platform reports no file type; the special file case is not run");
+                }
+                else if (Mkfifo(fifo))
                 {
                     var err = RefusedAs("binary_path_refused", () => h.Save(fifo, Map(("overwrite", true))));
                     Check(err.Message.Contains("special file"), err.Message);
@@ -827,7 +859,7 @@ public partial class BinaryTest
                 {
                     Console.WriteLine("binary: hardening: this platform makes no FIFO; the FIFO half is not run");
                 }
-                if (File.Exists("/dev/null") && !OperatingSystem.IsWindows())
+                if (File.Exists("/dev/null") && Identity())
                 {
                     RefusedAs("binary_path_refused", () => h.Save("/dev/null", Map(("overwrite", true))));
                     RefusedAs("binary_source_refused", () => BinarySource.Path(sdk, "/dev/zero"));
@@ -940,6 +972,294 @@ public partial class BinaryTest
                 hn.SaveInto(dir, Map(("overwrite", true), ("name", "taken.bin")));
                 Check(File.ReadAllBytes(Path.Combine(dir, "taken.bin")).SequenceEqual(file), "the caller's own name");
             });
+
+            if (Has("resume"))
+            {
+                const int rsize = 20000;
+                var full = new byte[rsize];
+                for (var i = 0; i < rsize; i++)
+                {
+                    full[i] = (byte)((i * 11 + 17) & 255);
+                }
+                // A first answer that breaks after `at` bytes.
+                Dictionary<string, object?> Cut(int at, params (string, string)[] extra) =>
+                    Answer(200, T(new[] { ("etag", "\"k1\""), ("content-length", rsize.ToString()) }.Concat(extra)
+                        .ToArray()), new Failing(full[..at]));
+                // A 206 for the rest of the file from `first`, each header
+                // overridable, or left out when given as null.
+                Dictionary<string, object?> Rest(int first, (string, string?)[]? over = null, byte[]? body = null)
+                {
+                    var headers = T(("etag", "\"k1\""), ("content-range", "bytes " + first + "-" + (rsize - 1) + "/" + rsize),
+                        ("content-length", (rsize - first).ToString()));
+                    foreach (var (name, value) in over ?? Array.Empty<(string, string?)>())
+                    {
+                        if (value == null)
+                        {
+                            headers.Remove(name);
+                        }
+                        else
+                        {
+                            headers[name] = value;
+                        }
+                    }
+                    return Answer(206, headers, body ?? full[first..]);
+                }
+                // A save broken at `at` bytes that kept its partial.
+                (string Dir, string File, ProjectNameError Err, Dictionary<string, object?> Token, string Part,
+                    Func<byte[]> Bytes) Kept(int at = 5000)
+                {
+                    var dir = Tmpdir();
+                    var dest = Path.Combine(dir, "k.bin");
+                    var (_, h) = HandleOf(Via(new Script((_, _, _) => Cut(at)), Map(("attempts", 1))), read);
+                    var err = Refused(() => h.Save(dest, Map(("keepPartial", true))));
+                    var token = h.Token() ?? throw new Failed("no token was kept: " + err.Code + " " + err.Message);
+                    var part = Path.Combine(dir, (string)token["part"]!);
+                    return (dir, dest, err, token, part, () => File.ReadAllBytes(part));
+                }
+                ProjectNameError Resumed(Script s, string file, Dictionary<string, object?> token,
+                    Dictionary<string, object?>? opts = null) =>
+                    Refused(() => HandleOf(Via(s, opts), read).H.Save(file, Map(("resume", token))));
+
+                Add("H24: a token resume takes a 206 only as its continuation; the partial is left as it was", () =>
+                {
+                    var k = Kept();
+                    Check("binary_truncated" == k.Err.Code, k.Err.Code);
+                    var before = k.Bytes();
+                    var others = new (string, Func<Dictionary<string, object?>>)[]
+                    {
+                        ("no etag", () => Rest(5000, new (string, string?)[] { ("etag", null) })),
+                        ("a weak etag", () => Rest(5000, new (string, string?)[] { ("etag", "W/\"k1\"") })),
+                        ("another etag", () => Rest(5000, new (string, string?)[] { ("etag", "\"k2\"") })),
+                        ("another first byte", () => Rest(4000)),
+                        ("another total", () => Rest(5000, new (string, string?)[] { ("content-range", "bytes 5000-19999/30000") })),
+                        ("no total", () => Rest(5000, new (string, string?)[] { ("content-range", "bytes 5000-19999/*") })),
+                    };
+                    foreach (var (name, reply) in others)
+                    {
+                        var err = Resumed(new Script((_, _, _) => reply()), k.File, k.Token);
+                        Check("binary_resume_invalid" == err.Code, name + ": " + err.Code + " " + err.Message);
+                        Check(k.Bytes().SequenceEqual(before), name + ": the partial changed");
+                        Check(!File.Exists(k.File), name + ": the destination was written");
+                    }
+                    var whole = new Script((_, _, _) => Answer(200, T(("etag", "\"k2\""), ("content-length", rsize.ToString())), full));
+                    Check("binary_changed" == Resumed(whole, k.File, k.Token, Map(("restart", false))).Code, "restart: false");
+                    Check(k.Bytes().SequenceEqual(before), "the partial changed");
+                    var match = new Dictionary<string, object?>((Dictionary<string, object?>)k.Token["match"]!)
+                    {
+                        ["other"] = "p2",
+                    };
+                    var s = new Script((_, _, _) => Rest(5000));
+                    Check("binary_resume_invalid" == Resumed(s, k.File, With(k.Token, "match", match)).Code, "another match");
+                    Check(0 == s.Count, s.Count + " request(s) sent");
+                    var t = new Script((_, _, _) => Rest(5000, new (string, string?)[] { ("content-digest", Sha("sha-256", full[5000..])) }));
+                    var (_, h) = HandleOf(Via(t), read);
+                    h.Save(k.File, Map(("resume", k.Token)));
+                    Check(File.ReadAllBytes(k.File).SequenceEqual(full), "the file differs");
+                    Check(!Equals(true, DigestOf(h)?["verified"]), "a digest of the part verified the file");
+                    Check(0 == Partials(k.Dir).Length, string.Join(",", Entries(k.Dir)));
+                });
+
+                Add("H24: a continuation that sends more than it declared, or starts elsewhere, is final", () =>
+                {
+                    var k = Kept();
+                    var more = new Script((_, _, _) => Rest(5000, null, full[5000..].Concat(new byte[100]).ToArray()));
+                    Check("binary_truncated" == Resumed(more, k.File, k.Token).Code, "more than declared");
+                    Check(1 == more.Count, more.Count + " requests");
+                    Check(!File.Exists(k.File), "the destination was written");
+                    var dir = Tmpdir();
+                    var s = new Script((_, _, n) => 1 == n ? Cut(5000) : Rest(6000));
+                    RefusedAs("binary_truncated", () => HandleOf(Via(s), read).H.Save(Path.Combine(dir, "g.bin")));
+                    Check(2 == s.Count, s.Count + " requests");
+                    Check(0 == Entries(dir).Length, string.Join(",", Entries(dir)));
+                });
+
+                Add("H40: a continuation is checked as the first answer is: its media type and its coding", () =>
+                {
+                    foreach (var (name, over) in new[]
+                    {
+                        ("another media type", ("content-type", (string?)"text/html")),
+                        ("a coded answer", ("content-encoding", (string?)"gzip")),
+                    })
+                    {
+                        var overs = new[] { over };
+                        var dir = Tmpdir();
+                        var dest = Path.Combine(dir, "g.bin");
+                        var s = new Script((_, _, n) => 1 == n ? Cut(5000) : Rest(5000, overs));
+                        var err = Refused(() => HandleOf(Via(s), read).H.Save(dest, Map(("keepPartial", true))));
+                        Check("binary_type_unexpected" == err.Code, name + ": " + err.Code + " " + err.Message);
+                        Check(2 == s.Count, name + ": " + s.Count + " requests");
+                        Check(!File.Exists(dest), name + ": the destination was written");
+                        var part = Path.Combine(dir, err.Resume?.GetValueOrDefault("part") as string ?? "none");
+                        Check(File.Exists(part) && File.ReadAllBytes(part).SequenceEqual(full[..5000]),
+                            name + ": the continuation was written");
+
+                        var bare = Tmpdir();
+                        var t = new Script((_, _, n) => 1 == n ? Cut(5000) : Rest(5000, overs));
+                        RefusedAs("binary_type_unexpected", () => HandleOf(Via(t), read).H.Save(Path.Combine(bare, "g.bin")));
+                        Check(0 == Entries(bare).Length, name + ": " + string.Join(",", Entries(bare)));
+
+                        var k = Kept();
+                        var before = k.Bytes();
+                        var u = new Script((_, _, _) => Rest(5000, overs));
+                        Check("binary_type_unexpected" == Resumed(u, k.File, k.Token).Code, name + ": from a token");
+                        Check(k.Bytes().SequenceEqual(before), name + ": the partial changed");
+                        Check(!File.Exists(k.File), name + ": the destination was written");
+                    }
+                });
+
+                if (Has("digest"))
+                {
+                    Add("H41: a digest on a resumed download is verified, or it does not count", () =>
+                    {
+                        string Part(string alg) => Sha(alg, full[5000..]);
+                        var wrong = Sha("sha-256", Encoding.ASCII.GetBytes("another file"));
+                        (ProjectNameError? Err, IBinaryHandle H, string File, Func<byte[]> Bytes, byte[] Before)
+                            ResumedWith((string, string?) over, Dictionary<string, object?>? opts = null)
+                        {
+                            var k = Kept();
+                            var before = k.Bytes();
+                            var (_, h) = HandleOf(Via(new Script((_, _, _) => Rest(5000, new[] { over })), opts), read);
+                            ProjectNameError? err = null;
+                            try
+                            {
+                                h.Save(k.File, Map(("resume", k.Token)));
+                            }
+                            catch (ProjectNameError e)
+                            {
+                                err = e;
+                            }
+                            return (err, h, k.File, k.Bytes, before);
+                        }
+
+                        var r = ResumedWith(("content-digest", wrong));
+                        Check("binary_digest_mismatch" == r.Err?.Code, "a wrong digest of the part passed: " + r.Err?.Code);
+                        Check(!File.Exists(r.File), "the destination was written");
+
+                        r = ResumedWith(("content-digest", Part("sha-256")), Map(("requireDigest", true)));
+                        Check("binary_digest_required" == r.Err?.Code, "a digest of the part stood for the file: " + r.Err?.Code);
+                        Check(!File.Exists(r.File), "the destination was written");
+                        Check(r.Bytes().SequenceEqual(r.Before), "the partial changed");
+
+                        r = ResumedWith(("content-digest", Part("sha-256")));
+                        Check(r.Err == null, r.Err?.Code + " " + r.Err?.Message);
+                        Check(!Equals(true, DigestOf(r.H)?["verified"]), "a digest of the part verified the file");
+
+                        foreach (var alg in new[] { "sha-256", "sha-512" })
+                        {
+                            r = ResumedWith(("repr-digest", Sha(alg, full)), Map(("requireDigest", true)));
+                            Check(r.Err == null, alg + ": " + r.Err?.Code + " " + r.Err?.Message);
+                            Check(File.ReadAllBytes(r.File).SequenceEqual(full), alg + ": the file differs");
+                            var d = DigestOf(r.H);
+                            Check(2 == d?.Count && alg.Equals(d["algorithm"]) && Equals(true, d["verified"]), alg + ": " + Text(d));
+                        }
+
+                        r = ResumedWith(("repr-digest", wrong));
+                        Check("binary_digest_mismatch" == r.Err?.Code, "a wrong digest of the file passed: " + r.Err?.Code);
+                        Check(!File.Exists(r.File), "the destination was written");
+
+                        var dir = Tmpdir();
+                        var s = new Script((_, _, n) => 1 == n ? Cut(5000) :
+                            Rest(5000, new (string, string?)[] { ("content-digest", wrong) }));
+                        RefusedAs("binary_digest_mismatch", () => HandleOf(Via(s), read).H.Save(Path.Combine(dir, "g.bin")));
+                        Check(0 == Entries(dir).Length, string.Join(",", Entries(dir)));
+                        var t = new Script((_, _, n) => 1 == n ? Cut(5000, ("repr-digest", Sha("sha-256", full))) :
+                            Rest(5000, new (string, string?)[] { ("content-digest", Part("sha-256")) }));
+                        var (_, h) = HandleOf(Via(t), read);
+                        h.Save(Path.Combine(dir, "g.bin"));
+                        Check(File.ReadAllBytes(Path.Combine(dir, "g.bin")).SequenceEqual(full), "the file differs");
+                        Check(Equals(true, DigestOf(h)?["verified"]), Text(h.Info()));
+                    });
+                }
+
+                Add("H25: a kept partial that is a link, has another name, or other content is refused", () =>
+                {
+                    var k = Kept();
+                    Check(k.Token.GetValueOrDefault("sha256") is string, "the token binds no content");
+                    var before = k.Bytes();
+                    var victim = Path.Combine(Tmpdir(), "victim.bin");
+                    string Resume(string? file = null, Dictionary<string, object?>? token = null)
+                    {
+                        var s = new Script((_, _, _) => Rest(5000));
+                        var err = Resumed(s, file ?? k.File, token ?? k.Token);
+                        Check(0 == s.Count, s.Count + " request(s) sent");
+                        return err.Code;
+                    }
+
+                    File.WriteAllBytes(victim, before);
+                    File.Move(k.Part, k.Part + ".away");
+                    File.CreateSymbolicLink(k.Part, victim);
+                    Check("binary_resume_invalid" == Resume(), "a link");
+                    Check(File.ReadAllBytes(victim).SequenceEqual(before), "the victim changed");
+                    File.Delete(k.Part);
+                    File.Move(k.Part + ".away", k.Part);
+
+                    if (!Identity() || !HardLink(k.Part, victim + ".hard"))
+                    {
+                        Console.WriteLine("binary: hardening: this platform reports no link count here; the second link row is not run");
+                    }
+                    else
+                    {
+                        Check("binary_resume_invalid" == Resume(), "a second link");
+                        File.Delete(victim + ".hard");
+                    }
+
+                    var other = (byte[])before.Clone();
+                    other[100] ^= 0xff;
+                    File.WriteAllBytes(k.Part, other);
+                    Check("binary_resume_invalid" == Resume(), "other content");
+                    Check(k.Bytes().SequenceEqual(other), "the partial changed");
+                    File.WriteAllBytes(k.Part, before);
+
+                    Check("binary_resume_invalid" == Resume(Path.Combine(k.Dir, "z.bin")), "another destination");
+                    Check("binary_resume_invalid" == Resume(Path.Combine(k.Dir, "k")), "a destination it prefixes");
+                    Check("binary_resume_invalid" == Resume(null, With(k.Token, "sha256", null)), "no hash");
+                    Check(k.Bytes().SequenceEqual(before), "the partial changed");
+                    Check(!File.Exists(k.File), "the destination was written");
+                });
+
+                Add("H25: a partial swapped for a link while it is written is never moved into place", () =>
+                {
+                    var k = Kept();
+                    var victim = Path.Combine(Tmpdir(), "victim.bin");
+                    File.WriteAllText(victim, "VICTIM");
+                    var swapped = false;
+                    var s = new Script((_, _, _) => Rest(5000));
+                    var err = Refused(() => HandleOf(Via(s), read).H.Save(k.File, Map(("resume", k.Token)), Progress(_ =>
+                    {
+                        if (swapped)
+                        {
+                            return;
+                        }
+                        swapped = true;
+                        File.Move(k.Part, k.Part + ".away");
+                        File.CreateSymbolicLink(k.Part, victim);
+                    })));
+                    Check(swapped, "no progress was reported");
+                    Check("binary_resume_invalid" == err.Code, err.Code + " " + err.Message);
+                    Check("VICTIM" == File.ReadAllText(victim), "the victim changed");
+                    Check(!File.Exists(k.File), "the destination was written");
+                });
+
+                Add("H26: a failed save's token is on its error, and a later save of the slot keeps it", () =>
+                {
+                    var dir = Tmpdir();
+                    var s = new Script((_, def, n) => 1 == n ? Cut(7000) :
+                        (def.GetValueOrDefault("headers") as Dictionary<string, object?>)?.Keys
+                            .Any(key => "range" == key.ToLowerInvariant()) == true ? Rest(7000) :
+                        Answer(200, T(("etag", "\"k1\"")), full));
+                    var (_, h) = HandleOf(Via(s, Map(("attempts", 1))), read);
+                    var err = Refused(() => h.Save(Path.Combine(dir, "a.bin"), Map(("keepPartial", true))));
+                    Check(Equals(7000L, err.Resume?.GetValueOrDefault("offset")), Text(err.Resume));
+                    Check(!ErrText(err).Contains(dir), "the error names a path");
+                    Check(Text(h.Token()) == Text(err.Resume), Text(h.Token()) + " " + Text(err.Resume));
+                    h.Save(Path.Combine(dir, "b.bin"));
+                    Check(Text(h.Token()) == Text(err.Resume), "a later save dropped the token");
+                    h.Save(Path.Combine(dir, "a.bin"), Map(("resume", err.Resume)));
+                    Check(File.ReadAllBytes(Path.Combine(dir, "a.bin")).SequenceEqual(full), "the file differs");
+                    Check(h.Token() == null, Text(h.Token()));
+                    Check(Entries(dir).SequenceEqual(new[] { "a.bin", "b.bin" }), string.Join(",", Entries(dir)));
+                });
+            }
         }
 
         if (0 < writes.Count)
@@ -965,7 +1285,7 @@ public partial class BinaryTest
 
                 Add("H37: a path source replaced by a FIFO or another file is refused, without blocking", () =>
                 {
-                    if (OperatingSystem.IsWindows())
+                    if (!Identity())
                     {
                         Console.WriteLine("binary: hardening: this platform reports no file identity; the replaced-file case is not run");
                         return;
@@ -1103,6 +1423,8 @@ public partial class BinaryTest
         private readonly int _cut;
         public readonly string Base;
         public int Requests;
+        // The first byte each request asked for, "" for the whole file.
+        public readonly List<string> Asked = new();
 
         public Cutting(byte[] file, string media, int cut)
         {
@@ -1144,6 +1466,24 @@ public partial class BinaryTest
                                     return;
                                 }
                                 head.Append((char)b);
+                            }
+                            var range = Regex.Match(head.ToString(), "\r\nrange: *bytes=(\\d+)-", RegexOptions.IgnoreCase);
+                            lock (Asked)
+                            {
+                                Asked.Add(range.Success ? range.Groups[1].Value : "");
+                            }
+                            if (range.Success)
+                            {
+                                var start = int.Parse(range.Groups[1].Value);
+                                stream.Write(Encoding.ASCII.GetBytes("HTTP/1.1 206 Partial Content\r\ncontent-type: " +
+                                    _media + "\r\ncontent-length: " + (_file.Length - start) + "\r\ncontent-range: bytes " +
+                                    start + "-" + (_file.Length - 1) + "/" + _file.Length +
+                                    "\r\netag: \"cut1\"\r\nconnection: close\r\n\r\n"));
+                                stream.Write(_file, start, _file.Length - start);
+                                stream.Flush();
+                                conn.Client.Shutdown(SocketShutdown.Send);
+                                stream.ReadByte();
+                                return;
                             }
                             var answer = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\ncontent-type: " + _media +
                                 "\r\ncontent-length: " + _file.Length + "\r\netag: \"cut1\"\r\nconnection: close\r\n\r\n");
@@ -1274,6 +1614,45 @@ public partial class BinaryTest
                     var (_, h) = HandleOf(Live(cut.Base, Map(("attempts", 1))), read);
                     RefusedAs("binary_truncated", () => h.Save(Path.Combine(dir, "x.bin")));
                     Check(0 == Entries(dir).Length, string.Join(",", Entries(dir)));
+                });
+            }
+
+            if (Has("fs") && Has("resume"))
+            {
+                Add("H23: a body closed early is asked again from where it stopped, and completes", () =>
+                {
+                    using var cut = new Cutting(big, media, 200000);
+                    var dest = Path.Combine(Tmpdir(), "resumed.bin");
+                    var (_, h) = HandleOf(Live(cut.Base), read);
+                    h.Save(dest);
+                    List<string> asked;
+                    lock (cut.Asked)
+                    {
+                        asked = cut.Asked.ToList();
+                    }
+                    Check(2 == asked.Count && "" == asked[0], Text(asked));
+                    Check(0 < long.Parse(asked[1]) && long.Parse(asked[1]) <= 200000, Text(asked));
+                    Check(Sha("sha-256", File.ReadAllBytes(dest)) == Sha("sha-256", big), "the file differs");
+                });
+            }
+
+            if (Present("netsim"))
+            {
+                Add("H38: a simulated body fault touches a transfer and nothing else", () =>
+                {
+                    var s = new Script((url, _, _) => url.EndsWith("/json")
+                        ? Map(("status", 200), ("statusText", "OK"),
+                            ("headers", Map(("content-type", "application/json"))),
+                            ("json", (Func<object?>)(() => Map(("name", "whole")))),
+                            ("body", Encoding.UTF8.GetBytes("{\"name\":\"whole\"}")))
+                        : Answer(200, T(), file));
+                    var sdk = Via(s, null, Map(("netsim", Map(("active", true), ("body", Map(
+                        ("cut", Map(("after", 10))), ("corrupt", Map(("at", 2)))))))));
+                    var res = sdk.Direct(Map(("path", "json")));
+                    Check(Equals(true, res["ok"]) && Text(res["data"]) == "{\"name\":\"whole\"}", Text(res));
+                    var (_, h) = HandleOf(sdk, read);
+                    RefusedAs("binary_truncated", () => h.Bytes());
+                    Check(h.Bytes().SequenceEqual(file), "the next read is not whole");
                 });
             }
 

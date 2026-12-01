@@ -79,6 +79,11 @@ def _action(point):
     return (point.get("select") or {}).get("$action")
 
 
+# An upload session entity's model fact, as its class carries it.
+def _session_of(accessor):
+    return getattr(getattr(PROBE, accessor)(), "BINARY_SESSION", None)
+
+
 # The slots: an action's (or the entity's own) raw binary load, and its raw
 # binary upload by update, patch or create.
 def _slots():
@@ -87,7 +92,8 @@ def _slots():
     entities = CONFIG.get("entity") or {}
     for ename in sorted(entities):
         accessor = acc.get(ename)
-        if accessor is None:
+        # An upload session's append is a raw binary write of its driver's.
+        if accessor is None or _session_of(accessor) is not None:
             continue
         ops = entities[ename].get("op") or {}
         for opname in sorted(ops):
@@ -2517,4 +2523,803 @@ def test_binary_transport(transport, name):
         run()
     except BaseException:
         transport["failed"] += 1
+        raise
+
+
+# Every upload session entity this SDK has, sent through the binary feature's
+# session driver in its dialect, against a listener that serves both dialects
+# by path and misbehaves when a case asks it to.
+SESSION_SIZE = 5000
+SESSION = {"ran": 0, "failed": 0}
+
+
+def _sessions():
+    acc = _accessors(PROBE)
+    out = []
+    for ename in sorted(CONFIG.get("entity") or {}):
+        accessor = acc.get(ename)
+        fact = None if accessor is None else _session_of(accessor)
+        points = (((CONFIG["entity"][ename].get("op") or {}).get("create") or {}).get("points") or [])
+        if fact is None or not points:
+            continue
+        out.append({"entity": ename, "accessor": accessor, "dialect": fact.get("dialect"),
+                    "path": "/" + "/".join(str(p) for p in points[0].get("parts") or [])})
+    return out
+
+
+SESSIONS = _sessions()
+
+
+def _session_content(seed):
+    return bytes((i * 13 + seed) & 255 for i in range(SESSION_SIZE))
+
+
+def _session_plugin(ref):
+    return "session-tus" if "tus" == ref["dialect"] else "session-rufh"
+
+
+class _SessionNet:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.base = ""
+        self.other = ""
+        self.reset()
+
+    def reset(self):
+        with self.lock:
+            self.fault = None
+            self.patches = []
+            self.reads = []
+
+    def set_fault(self, fault):
+        with self.lock:
+            self.fault = fault
+
+    # What a case planned for this request, taken as it arrives: a one-shot
+    # fault is spent on the request that takes it.
+    def arrive(self, method):
+        with self.lock:
+            fault = self.fault
+            if fault in ("drop", "advance") and "PATCH" == method:
+                self.fault = None
+            return fault
+
+
+SNET = _SessionNet()
+KEPT = {}
+
+
+def _session_dialect(url):
+    return next((r["dialect"] for r in SESSIONS if url.startswith(r["path"])), None)
+
+
+class _SessionHandler(http.server.BaseHTTPRequestHandler):
+    def _any(self):
+        import socket
+        url = self.path.split("?")[0]
+        fault = SNET.arrive(self.command)
+        dialect = _session_dialect(url)
+        own = {"tus-resumable": "1.0.0"} if "tus" == dialect else {}
+        length = int(self.headers.get("content-length") or 0)
+        sid = url.rsplit("/", 1)[-1]
+
+        if "drop" == fault and "PATCH" == self.command:
+            got = self.rfile.read(min(1000, length))
+            with SNET.lock:
+                if sid in KEPT:
+                    KEPT[sid]["bytes"] += got[:600]
+            try:
+                self.connection.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            self.close_connection = True
+            return
+
+        body = self.rfile.read(length) if 0 < length else b""
+        headers = {k.lower(): v for k, v in self.headers.items()}
+
+        if "POST" == self.command:
+            spec = json.loads(body.decode("utf-8") or "{}")
+            with SNET.lock:
+                sid = "s" + str(len(KEPT))
+                location = (SNET.other if "elsewhere" == fault else "") + url + "/" + sid
+                KEPT[sid] = {"id": sid, "size": int(spec.get("size")), "bytes": b"",
+                             "dialect": dialect, "location": location}
+            return self._json(201, dict(own, location=location), {"id": sid, "size": int(spec.get("size")),
+                                                                  "offset": 0})
+
+        k = KEPT.get(sid)
+        if k is None or "expire" == fault or ("lapse" == fault and "PATCH" == self.command):
+            return self._json(404, {}, {"error": "gone"})
+        if "GET" == self.command:
+            with SNET.lock:
+                SNET.reads.append(sid)
+            out = dict(own)
+            if "ietf" == k["dialect"]:
+                out["upload-offset"] = str(len(k["bytes"]))
+            if "limit" == fault:
+                out["upload-limit"] = "max-append-size=1024"
+            return self._json(200, out, {"id": sid, "size": k["size"], "offset": len(k["bytes"])})
+        if "DELETE" == self.command:
+            with SNET.lock:
+                KEPT.pop(sid, None)
+            return self._send(204, own, b"")
+
+        with SNET.lock:
+            SNET.patches.append({"headers": headers, "length": len(body)})
+        ctype = headers.get("content-type", "")
+        offset = int(headers.get("upload-offset") or -1)
+        if "tus" == k["dialect"] and ("1.0.0" != headers.get("tus-resumable") or
+                                      "application/offset+octet-stream" != ctype):
+            return self._send(412, own, b"")
+        if "ietf" == k["dialect"] and ("10" != headers.get("upload-draft-interop-version") or
+                                       "application/partial-upload" != ctype):
+            return self._send(400, {}, b"")
+        if "advance" == fault:
+            k["bytes"] += body[:100]
+        ietf = "ietf" == k["dialect"]
+        if offset != len(k["bytes"]):
+            return self._send(409, dict(own, **{"upload-offset": str(len(k["bytes"]))},
+                                        **({"upload-complete": "?0"} if ietf else {})), b"")
+        k["bytes"] += body
+        complete = len(k["bytes"]) == k["size"]
+        if ietf and complete != ("?1" == headers.get("upload-complete")):
+            return self._send(400, {}, b"")
+        return self._send(204, dict(own, **{"upload-offset": str(len(k["bytes"]))},
+                                    **({"upload-complete": "?1" if complete else "?0"} if ietf else {})), b"")
+
+    def _json(self, status, headers, body):
+        self._send(status, dict(headers, **{"content-type": "application/json"}),
+                   json.dumps(body).encode("utf-8"))
+
+    def _send(self, status, headers, body):
+        self.send_response(status)
+        for k, v in dict(headers, **{"content-length": str(len(body))}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        if body:
+            self.wfile.write(body)
+
+    do_GET = do_POST = do_PATCH = do_DELETE = _any
+
+    def log_message(self, *args):
+        pass
+
+
+class _ElsewhereHandler(http.server.BaseHTTPRequestHandler):
+    def _any(self):
+        self.send_response(500)
+        self.send_header("content-length", "0")
+        self.end_headers()
+
+    do_GET = do_POST = do_PATCH = _any
+
+    def log_message(self, *args):
+        pass
+
+
+def _opened(sdk, ref, size=SESSION_SIZE):
+    ent = getattr(sdk, ref["accessor"])()
+    ent.create({"size": size})
+    return ent
+
+
+def _stored(ent):
+    return (KEPT.get(ent.data_get().get("id")) or {}).get("bytes")
+
+
+def _cleaned(sdk, value):
+    return json.dumps(sdk.get_utility().clean(sdk.get_root_ctx(), value))
+
+
+def _conflicted(fn, why):
+    err = _refused(fn)
+    assert "binary_session_conflict" == getattr(err, "code", None), (why, str(err))
+    assert 409 == err.status, why
+    return err
+
+
+def _ietf_done(ref, done):
+    return {"upload-complete": "?1" if done else "?0"} if "ietf" == ref["dialect"] else {}
+
+
+def _header_of(headers, name):
+    return next((str(v) for k, v in (headers or {}).items() if name == str(k).lower()), "")
+
+
+def _body_of(body):
+    if body is None:
+        return b""
+    if callable(getattr(body, "read", None)):
+        return b"".join(iter(lambda: body.read(65536), b""))
+    return body if isinstance(body, bytes) else str(body).encode("utf-8")
+
+
+# A session server that keeps one upload and answers as its dialect does,
+# unless the case's script answers first.
+class _ScriptedSession:
+    def __init__(self, ref, read=None, append=None):
+        self.ref, self.read, self.append = ref, read, append
+        self.size, self.bytes, self.patches, self.reads = 0, b"", 0, 0
+        self.puts, self.complete = [], False
+
+    def say(self, status, headers=None, body=None):
+        text = None if body is None else json.dumps(body)
+        res = {"status": status, "statusText": http.client.responses.get(status, ""),
+               "headers": dict({"content-type": "application/json"},
+                               **({"tus-resumable": "1.0.0"} if "tus" == self.ref["dialect"] else {}),
+                               **{k.lower(): v for k, v in (headers or {}).items()})}
+        if text is not None:
+            res["json"] = lambda: json.loads(text)
+            res["body"] = text
+        return res
+
+    def fetch(self, fullurl, fetchdef):
+        method = str(fetchdef.get("method") or "GET").upper()
+        body = _body_of(fetchdef.get("body"))
+        tus = "tus" == self.ref["dialect"]
+        if "POST" == method:
+            self.size = int(json.loads(body.decode("utf-8") or "{}").get("size"))
+            self.complete = tus and 0 == self.size
+            return self.say(201, {"location": urlsplit(fullurl).path + "/s1"},
+                            {"id": "s1", "size": self.size, "offset": 0}), None
+        if "GET" == method:
+            self.reads += 1
+            said = None if self.read is None else self.read(self)
+            return (self.say(*said) if said is not None else self.say(
+                200, dict({"upload-offset": str(len(self.bytes))}, **_ietf_done(self.ref, self.complete)),
+                {"id": "s1", "size": self.size, "offset": len(self.bytes)})), None
+        self.patches += 1
+        headers = fetchdef.get("headers")
+        self.puts.append(_header_of(headers, "upload-complete"))
+        offset = int(_header_of(headers, "upload-offset") or -1)
+        last = "?1" == _header_of(headers, "upload-complete")
+        said = None if self.append is None else self.append(self, offset, body, last)
+        if said is not None:
+            return self.say(*said), None
+        if offset != len(self.bytes):
+            return self.say(409, {"upload-offset": str(len(self.bytes))}), None
+        self.bytes += body
+        self.complete = len(self.bytes) == self.size and (tus or last)
+        return self.say(204, dict({"upload-offset": str(len(self.bytes))},
+                                  **_ietf_done(self.ref, self.complete))), None
+
+
+def _scripted_open(ref, s, opts=None, size=SESSION_SIZE, sdkopts=None):
+    sdk = _client("http://api.test", opts, dict(sdkopts or {}, system={"fetch": s.fetch}))
+    return sdk, _opened(sdk, ref, size)
+
+
+# A caller's stream that says whether it was let go.
+class _CallerStream:
+    def __init__(self, total):
+        self.total, self.given, self.closed = total, 0, False
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if self.total <= self.given:
+            raise StopIteration
+        chunk = bytes([self.given & 255]) * 500
+        self.given += 500
+        return chunk
+
+    def close(self):
+        self.closed = True
+
+
+def _session_stream(sdk, content, step=500):
+    return sdk.binary.stream((content[i:i + step] for i in range(0, len(content), step)),
+                             {"size": len(content)})
+
+
+def _sha256_of(data):
+    return base64.b64encode(hashlib.sha256(data).digest()).decode("ascii")
+
+
+def _session_cases():
+    out = []
+
+    def add(name):
+        def wrap(fn):
+            out.append((name, fn))
+            return fn
+        return wrap
+
+    @add("send() moves the whole source in chunks, with the dialect's own headers")
+    def _(ref):
+        sdk = _client(SNET.base, {"session": {"chunk": 1000}})
+        ent = _opened(sdk, ref)
+        seen = []
+        assert ent.send(_session_content(1), None, {"progress": seen.append}) is ent
+        assert _stored(ent) == _session_content(1)
+        assert 5 == len(SNET.patches)
+        last = SNET.patches[-1]["headers"]
+        if "tus" == ref["dialect"]:
+            assert "1.0.0" == last.get("tus-resumable")
+        else:
+            assert "?1" == last.get("upload-complete")
+            assert "?0" == SNET.patches[0]["headers"].get("upload-complete")
+        assert SESSION_SIZE == seen[-1]["count"]
+
+    @add("a dropped append resumes from the offset the server holds")
+    def _(ref):
+        if not has("fs"):
+            return
+        file = os.path.join(_tmpdir(), "up.bin")
+        with open(file, "wb") as f:
+            f.write(_session_content(2))
+        sdk = _client(SNET.base, {"session": {"chunk": 2000}})
+        ent = _opened(sdk, ref)
+        SNET.set_fault("drop")
+        ent.send(sdk.binary.path(file))
+        assert _stored(ent) == _session_content(2)
+
+    @add("a stream source that failed after bytes left is spent, never buffered")
+    def _(ref):
+        if not has("stream"):
+            return
+        sdk = _client(SNET.base, {"session": {"chunk": 2000}})
+        ent = _opened(sdk, ref)
+        SNET.set_fault("drop")
+        _refused(lambda: ent.send(_session_stream(sdk, _session_content(3))), "binary_source_spent")
+        assert 1 == len(SNET.reads), SNET.reads
+
+    @add("a 409 moves the append to the offset read after it")
+    def _(ref):
+        sdk = _client(SNET.base, {"session": {"chunk": 1000}})
+        ent = _opened(sdk, ref)
+        SNET.set_fault("advance")
+        ent.send(_session_content(4))
+        assert _stored(ent) == _session_content(4)
+        assert 2 == len(SNET.reads), SNET.reads
+
+    @add("an expired session is final, with its status")
+    def _(ref):
+        for lapse in ("expire", "lapse"):
+            sdk = _client(SNET.base)
+            ent = _opened(sdk, ref)
+            SNET.set_fault(lapse)
+            err = _refused(lambda: ent.send(_session_content(5)), "binary_session_expired")
+            assert 404 == err.status, lapse
+
+    @add("a token resumes the session in another client")
+    def _(ref):
+        sdk = _client(SNET.base, {"session": {"chunk": 2000, "attempts": 1}})
+        ent = _opened(sdk, ref)
+        SNET.set_fault("drop")
+        _refused(lambda: ent.send(_session_content(6)))
+        token = json.loads(json.dumps(ent.token()))
+        assert "session" == token["binary$"]
+        assert ref["entity"] == token["entity"]
+        again = getattr(_client(SNET.base, {"session": {"chunk": 2000}}), ref["accessor"])().resume(token)
+        again.send(_session_content(6))
+        assert KEPT[token["match"]["id"]]["bytes"] == _session_content(6)
+
+    @add("a token for another entity, or none, is refused")
+    def _(ref):
+        ent = getattr(_client(SNET.base), ref["accessor"])()
+        for token in [None,
+                      {"binary$": "session", "entity": "other", "dialect": ref["dialect"], "match": {},
+                       "offset": 0},
+                      {"binary$": "session", "entity": ref["entity"], "dialect": ref["dialect"],
+                       "match": {"id": {}}, "offset": 0},
+                      {"binary$": "session", "entity": ref["entity"], "dialect": ref["dialect"],
+                       "match": {}, "offset": -1}]:
+            _refused(lambda: ent.resume(token), "binary_resume_invalid")
+
+    @add("a session on another origin is refused, and its URL is a secret")
+    def _(ref):
+        sdk = _client(SNET.base)
+        SNET.set_fault("elsewhere")
+        ent = _opened(sdk, ref)
+        SNET.set_fault(None)
+        told = KEPT[ent.data_get()["id"]]["location"]
+        assert told not in _cleaned(sdk, {"told": told})
+        _refused(lambda: ent.send(_session_content(7)), "binary_redirect_refused")
+        url = ent.token()["url"]
+        assert url.startswith(SNET.other), url
+        assert url not in _cleaned(sdk, {"url": url})
+
+    @add("write: false refuses before any request")
+    def _(ref):
+        ent = _opened(_client(SNET.base, {"write": False}), ref)
+        SNET.reset()
+        _refused(lambda: ent.send(_session_content(8)), "binary_denied")
+        assert 0 == len(SNET.patches)
+
+    @add("a server's max-append-size bounds each append")
+    def _(ref):
+        if "ietf" != ref["dialect"]:
+            return
+        sdk = _client(SNET.base, {"session": {"chunk": 4000}})
+        ent = _opened(sdk, ref)
+        SNET.set_fault("limit")
+        ent.send(_session_content(9))
+        assert all(p["length"] <= 1024 for p in SNET.patches), [p["length"] for p in SNET.patches]
+        assert _stored(ent) == _session_content(9)
+
+    @add("send() names the dialect's plugin when the SDK lacks it")
+    def _(ref):
+        if has(_session_plugin(ref)):
+            return
+        ent = _opened(_client(SNET.base), ref)
+        err = _refused(lambda: ent.send(_session_content(10)), "binary_feature_inactive")
+        assert _session_plugin(ref) + " plugin" in str(err), str(err)
+
+    # What a session server, a token or the caller's own code may not do to
+    # a send(): each case scripts the server on system.fetch, so none
+    # depends on the listener above or on a clock.
+
+    @add("H32: an append answered with an offset past what it sent is refused for good")
+    def _(ref):
+        def append(s, _offset, body, _last):
+            s.bytes += body
+            return 204, {"upload-offset": str(SESSION_SIZE)}
+        s = _ScriptedSession(ref, append=append)
+        _, ent = _scripted_open(ref, s, {"session": {"chunk": 1000}})
+        _conflicted(lambda: ent.send(_session_content(11)), "offset past the bytes sent")
+        assert 1 == s.patches
+        assert 1000 == len(s.bytes)
+
+    @add("H32: an offset read past the size is refused before any append")
+    def _(ref):
+        s = _ScriptedSession(ref, read=lambda s: (200, {"upload-offset": "999999"},
+                                                  {"id": "s1", "size": s.size, "offset": 999999}))
+        _, ent = _scripted_open(ref, s, {"session": {"chunk": 1000}})
+        _conflicted(lambda: ent.send(_session_content(12)), "read past the size")
+        assert 0 == s.patches
+
+    @add("H32: an offset that does not fit a safe integer is refused, read or answered")
+    def _(ref):
+        huge = "99999999999999999999"
+        read = _ScriptedSession(ref, read=lambda s: (200, {"upload-offset": huge},
+                                                     {"id": "s1", "size": s.size}))
+        _, ent = _scripted_open(ref, read)
+        _conflicted(lambda: ent.send(_session_content(13)), "read")
+        assert 0 == read.patches
+        answered = _ScriptedSession(ref, append=lambda s, o, b, l: (204, {"upload-offset": huge}))
+        _, ent = _scripted_open(ref, answered, {"session": {"chunk": 1000}})
+        err = _conflicted(lambda: ent.send(_session_content(13)), "answered")
+        assert "safe integer" in str(err), str(err)
+        assert 1 == answered.patches
+
+    @add("H32: a 409 is judged by the offset read after it, never by its own header")
+    def _(ref):
+        s = _ScriptedSession(ref, append=lambda s, o, b, l: (409, {"upload-offset": str(SESSION_SIZE)}))
+        _, ent = _scripted_open(ref, s, {"session": {"chunk": 1000, "attempts": 3}})
+        _refused(lambda: ent.send(_session_content(14)))
+        assert 0 == len(s.bytes)
+        assert 3 == s.patches
+        assert 3 == s.reads
+
+    @add("H32: an append answered without the offset it reached is refused")
+    def _(ref):
+        def append(s, _offset, body, _last):
+            s.bytes += body
+            return (204,)
+        s = _ScriptedSession(ref, append=append)
+        _, ent = _scripted_open(ref, s, {"session": {"chunk": 1000}})
+        err = _conflicted(lambda: ent.send(_session_content(15)), "no offset")
+        assert "without the offset" in str(err), str(err)
+        assert 1 == s.patches
+
+    @add("H32: an offset short of what was sent is continued from")
+    def _(ref):
+        def append(s, offset, body, last):
+            if offset != len(s.bytes):
+                return None
+            s.bytes += body if len(body) <= 100 else body[:len(body) - 100]
+            s.complete = len(s.bytes) == s.size and ("tus" == ref["dialect"] or last)
+            return 204, dict({"upload-offset": str(len(s.bytes))}, **_ietf_done(ref, s.complete))
+        s = _ScriptedSession(ref, append=append)
+        _, ent = _scripted_open(ref, s, {"session": {"chunk": 1000}})
+        ent.send(_session_content(16))
+        assert s.bytes == _session_content(16)
+
+    @add("H32: an append the server takes no bytes of is a failure")
+    def _(ref):
+        s = _ScriptedSession(ref, append=lambda s, o, b, l: (410, None, {}) if 20 < s.patches else
+                             (204, dict({"upload-offset": str(len(s.bytes))}, **_ietf_done(ref, False))))
+        _, ent = _scripted_open(ref, s, {"session": {"chunk": 1000, "attempts": 3}})
+        _conflicted(lambda: ent.send(_session_content(17)), "no advance")
+        assert 3 == s.patches
+
+    @add("H32: an empty source completes the session the dialect's way")
+    def _(ref):
+        s = _ScriptedSession(ref)
+        _, ent = _scripted_open(ref, s, {}, 0)
+        assert ent.send(b"") is ent
+        assert s.puts == (["?1"] if "ietf" == ref["dialect"] else [])
+        assert s.complete, "the server does not hold the upload complete"
+
+    @add("H32: the IETF upload ends only when the server says it is complete")
+    def _(ref):
+        if "ietf" != ref["dialect"]:
+            return
+
+        def unconfirmed(s, offset, body, last):
+            if offset != len(s.bytes):
+                return None
+            s.bytes += body
+            return 204, dict({"upload-offset": str(len(s.bytes))},
+                             **({"upload-complete": "?0"} if last else {}))
+        first = _ScriptedSession(ref, append=unconfirmed)
+        _, ent = _scripted_open(ref, first, {"session": {"chunk": 1000}})
+        _conflicted(lambda: ent.send(_session_content(18)), "unconfirmed")
+        assert 2 == first.reads
+
+        def confirmed(s, offset, body, last):
+            if offset != len(s.bytes):
+                return None
+            s.bytes += body
+            s.complete = last
+            return (200, {"upload-complete": "?1"}, {"id": "s1"}) if last else \
+                (204, {"upload-offset": str(len(s.bytes))})
+        second = _ScriptedSession(ref, append=confirmed)
+        _, ent = _scripted_open(ref, second, {"session": {"chunk": 1000}})
+        assert ent.send(_session_content(18)) is ent
+        assert second.bytes == _session_content(18)
+
+    @add("H33: a server that rewinds after every success fails within attempts")
+    def _(ref):
+        def append(s, offset, body, _last):
+            if 50 < s.patches:
+                return None
+            if 0 != offset:
+                s.bytes = b""
+                return 409, {"upload-offset": "0"}
+            s.bytes = bytes(body)
+            return 204, dict({"upload-offset": str(len(s.bytes))}, **_ietf_done(ref, False))
+        s = _ScriptedSession(ref, append=append)
+        _, ent = _scripted_open(ref, s, {"session": {"chunk": 1000, "attempts": 3}})
+        _conflicted(lambda: ent.send(_session_content(19)), "rewinds")
+        assert s.patches <= 6, "appends sent: " + str(s.patches)
+
+    @add("H22: a progress callback that throws, or rejects, changes nothing in send()")
+    def _(ref):
+        sources = [("bytes", lambda sdk: _session_content(20))]
+        if has("stream"):
+            sources.append(("stream", lambda sdk: _session_stream(sdk, _session_content(20))))
+
+        def throws(_state):
+            raise RuntimeError("caller bug")
+
+        async def rejects(_state):
+            raise RuntimeError("caller bug")
+
+        for kind, make in sources:
+            for progress in (throws, rejects):
+                s = _ScriptedSession(ref)
+                sdk, ent = _scripted_open(ref, s, {"session": {"chunk": 1000}})
+                calls = []
+
+                def counted(state, progress=progress, calls=calls):
+                    calls.append(state)
+                    return progress(state)
+                assert ent.send(make(sdk), None, {"progress": counted}) is ent, kind
+                assert s.bytes == _session_content(20), kind
+                assert 1 == s.reads, kind
+                assert 0 < len(calls), kind
+
+    @add("H22: a progress callback that throws does not cut a put()'s body")
+    def _(ref):
+        write = FOUND["write"][0] if FOUND["write"] else None
+        if ref is not SESSIONS[0] or write is None:
+            return
+        content = bytes([7]) * 70000
+        file = os.path.join(_tmpdir(), "up.bin")
+        with open(file, "wb") as f:
+            f.write(content)
+        sources = []
+        if has("stream"):
+            sources.append(("stream", lambda sdk: _session_stream(sdk, content, 7000)))
+        if has("fs"):
+            sources.append(("path", lambda sdk: sdk.binary.path(file)))
+        for kind, make in sources:
+            arrived = []
+
+            def fetch(_url, fetchdef, arrived=arrived):
+                arrived.append(len(_body_of(fetchdef.get("body"))))
+                return _json_answer(200, "{}"), None
+            sdk = _client("http://api.test", {}, {"system": {"fetch": fetch}})
+            ent, h = _handle(sdk, write)
+
+            def throws(_state):
+                raise RuntimeError("caller bug")
+            assert h.put(make(sdk), None, {"progress": throws}) is ent, kind
+            assert [len(content)] == arrived, kind
+
+    @add("H35: send() lets the caller's stream go, whatever the end")
+    def _(ref):
+        if not has("stream"):
+            return
+        for status in (410, 413):
+            s = _ScriptedSession(ref, append=lambda s, o, b, l, status=status: (status, None, {}))
+            sdk, ent = _scripted_open(ref, s, {"session": {"chunk": 1000}})
+            caller = _CallerStream(SESSION_SIZE)
+            _refused(lambda: ent.send(sdk.binary.stream(caller, {"size": SESSION_SIZE})))
+            assert caller.closed, str(status) + ": the caller's stream was kept"
+
+        unread = _ScriptedSession(ref, read=lambda s: (410, None, {}))
+        sdk, ent = _scripted_open(ref, unread)
+        caller = _CallerStream(SESSION_SIZE)
+        _refused(lambda: ent.send(sdk.binary.stream(caller, {"size": SESSION_SIZE})),
+                 "binary_session_expired")
+        assert caller.closed, "the unread stream was kept"
+
+        s = _ScriptedSession(ref)
+        sdk, ent = _scripted_open(ref, s, {"session": {"chunk": 1000}}, 3000)
+        caller = _CallerStream(SESSION_SIZE)
+        assert ent.send(sdk.binary.stream(caller), {"size": 3000}) is ent
+        assert 3000 == len(s.bytes)
+        assert caller.closed, "the longer stream was kept after the send"
+
+    # A session the server dropped after its first append, and its token.
+    def dropped(ref, content):
+        s = _ScriptedSession(ref, append=lambda s, o, b, l: (500, None, {}) if 2 == s.patches else None)
+        _, ent = _scripted_open(ref, s, {"session": {"chunk": 1000, "attempts": 1}})
+        _refused(lambda: ent.send(content))
+        return s, json.loads(json.dumps(ent.token()))
+
+    @add("H36: a resumed session refuses a source of another size")
+    def _(ref):
+        s, token = dropped(ref, _session_content(21))
+        assert 1000 == token["offset"]
+        again = getattr(_client("http://api.test", {}, {"system": {"fetch": s.fetch}}), ref["accessor"])()
+        patches = s.patches
+        bigger = _session_content(21) * 2
+        _refused(lambda: again.resume(token).send(bigger), "binary_resume_invalid")
+        _refused(lambda: again.resume(token).send(_session_content(21), {"size": 6000}),
+                 "binary_resume_invalid")
+        assert patches == s.patches
+
+        fresh = _ScriptedSession(ref)
+        _, ent = _scripted_open(ref, fresh)
+        _refused(lambda: ent.send(_session_content(21), {"size": 6000}), "binary_source_refused")
+        told = _ScriptedSession(ref, read=lambda s: (200, {"upload-offset": "0", "upload-length": "6000"},
+                                                     {"id": "s1", "size": s.size, "offset": 0}))
+        _, ent = _scripted_open(ref, told)
+        _refused(lambda: ent.send(_session_content(21)), "binary_source_refused")
+        assert 0 == fresh.patches + told.patches
+
+    @add("H36: a resumed session refuses a source of other content, and takes its own")
+    def _(ref):
+        s, token = dropped(ref, _session_content(22))
+        assert _sha256_of(_session_content(22)[:1000]) == token["sha256"]
+        again = getattr(_client("http://api.test", {"session": {"chunk": 1000}},
+                                {"system": {"fetch": s.fetch}}), ref["accessor"])()
+        patches = s.patches
+        _refused(lambda: again.resume(token).send(_session_content(23)), "binary_resume_invalid")
+        assert patches == s.patches
+        resumed = again.resume(token)
+        assert resumed.send(_session_content(22)) is resumed
+        assert s.bytes == _session_content(22)
+        assert _sha256_of(_session_content(22)) == resumed.token()["sha256"]
+
+    @add("H39: a token naming credentials, another scheme or an unlisted origin is refused")
+    def _(ref):
+        def token(**extra):
+            return dict({"binary$": "session", "entity": ref["entity"], "dialect": ref["dialect"],
+                         "match": {"id": "s1"}, "offset": 0, "size": 10}, **extra)
+        ent = getattr(_client("http://api.test", {"hosts": ["cdn.test"]}), ref["accessor"])()
+        for extra in [{"url": "http://user:pw@api.test/upload/s1"}, {"url": "ftp://api.test/upload/s1"},
+                      {"url": "ftp://cdn.test/upload/s1"}, {"url": "javascript:alert(1)"},
+                      {"url": "http://elsewhere.test/upload/s1"}, {"offset": 11},
+                      {"sha256": "not a digest"}]:
+            err = _refused(lambda: ent.resume(token(**extra)))
+            assert "binary_resume_invalid" == getattr(err, "code", None), (extra, str(err))
+        for url in ("http://api.test/upload/s1", "https://cdn.test/upload/s1"):
+            assert url == ent.resume(token(url=url)).token()["url"]
+
+    @add("H39: resume() makes the token's URL and record a secret of the client")
+    def _(ref):
+        sdk = _client("http://api.test")
+        url = "http://api.test/upload/s1?sig=CAPSIG-r5t6y7u8i9"
+        sid = "CAPID-o9i8u7y6t5"
+        getattr(sdk, ref["accessor"])().resume({"binary$": "session", "entity": ref["entity"],
+                                               "dialect": ref["dialect"], "match": {"id": sid},
+                                               "offset": 0, "url": url})
+        seen = _cleaned(sdk, {"url": url, "id": sid})
+        assert "CAPSIG" not in seen and sid not in seen, seen
+
+    @add("H39: an append limit below the floor is refused; a limit of zero is none")
+    def _(ref):
+        if "ietf" != ref["dialect"]:
+            return
+        for limit, patches in (("500", 0), ("0", 5)):
+            s = _ScriptedSession(ref, read=lambda s, limit=limit: (
+                200, dict({"upload-offset": str(len(s.bytes)), "upload-limit": "max-append-size=" + limit},
+                          **_ietf_done(ref, s.complete)),
+                {"id": "s1", "size": s.size, "offset": len(s.bytes)}))
+            _, ent = _scripted_open(ref, s, {"session": {"chunk": 1000}})
+            if "500" == limit:
+                assert "500" in str(_conflicted(lambda: ent.send(_session_content(24)), "limit"))
+            else:
+                ent.send(_session_content(24))
+            assert patches == s.patches, "max-append-size=" + limit
+
+    @add("a chunk option of 0 takes the default chunk")
+    def _(ref):
+        s = _ScriptedSession(ref)
+        _, ent = _scripted_open(ref, s, {"session": {"chunk": 0}})
+        ent.send(_session_content(25))
+        assert 1 == s.patches
+        assert s.bytes == _session_content(25)
+
+    @add("a source in a field the operation does not declare binary is refused, unsent")
+    def _(ref):
+        s = _ScriptedSession(ref)
+        sdk = _client("http://api.test", {}, {"system": {"fetch": s.fetch}})
+        _refused(lambda: getattr(sdk, ref["accessor"])().create({"size": 5, "note": sdk.binary.bytes("x")}),
+                 "binary_source_refused")
+        assert 0 == s.size
+
+    @add("a source that changes, says more than it has, or is spent is refused")
+    def _(ref):
+        write = FOUND["write"][0] if FOUND["write"] else None
+        if ref is not SESSIONS[0] or write is None:
+            return
+        calls = []
+
+        def fetch(_url, fetchdef):
+            calls.append(len(_body_of(fetchdef.get("body"))))
+            return _json_answer(200, "{}"), None
+        sdk = _client("http://api.test", {}, {"system": {"fetch": fetch}})
+        if has("stream"):
+            more = sdk.binary.stream(iter([bytes(4000)]), {"size": 3000})
+            err = _refused(lambda: _handle(sdk, write)[1].put(more), "binary_source_refused")
+            assert "more than the 3000 bytes" in str(err), str(err)
+
+            calls.clear()
+            once = sdk.binary.stream(iter([bytes(100)]), {"size": 100})
+            _handle(sdk, write)[1].put(once)
+            _refused(lambda: _handle(sdk, write)[1].put(once), "binary_source_spent")
+            assert [100] == calls
+        if has("fs"):
+            file = os.path.join(_tmpdir(), "grows.bin")
+            with open(file, "wb") as f:
+                f.write(bytes([1]) * 3000)
+            named = sdk.binary.path(file)
+            with open(file, "ab") as f:
+                f.write(bytes([2]) * 10)
+            err = _refused(lambda: _handle(sdk, write)[1].put(named), "binary_source_refused")
+            assert "changed size" in str(err), str(err)
+
+    return out
+
+
+# A case that is one dialect's only, or needs a plugin the SDK lacks,
+# returns at once and still counts as run; the plugin-naming case runs only
+# where the dialect's plugin is absent.
+SESSION_CASES = [(r["entity"] + " (" + r["dialect"] + "): " + name, r, fn)
+                 for r in SESSIONS for name, fn in _session_cases()
+                 if name.startswith("send() names") != has(_session_plugin(r))]
+
+
+@pytest.fixture(scope="module")
+def session():
+    server, SNET.base = _serve(_SessionHandler)
+    elsewhere = http.server.ThreadingHTTPServer(("localhost", 0), _ElsewhereHandler)
+    elsewhere.daemon_threads = True
+    threading.Thread(target=elsewhere.serve_forever, daemon=True).start()
+    SNET.other = "http://localhost:" + str(elsewhere.server_address[1])
+    yield SNET
+    server.shutdown()
+    server.server_close()
+    elsewhere.shutdown()
+    elsewhere.server_close()
+    print("binary: session ran " + str(SESSION["ran"]) + " case(s), " + str(SESSION["failed"]) +
+          " failed")
+
+
+@pytest.mark.parametrize("name,ref,run", SESSION_CASES, ids=[c[0] for c in SESSION_CASES])
+def test_binary_session(session, name, ref, run):
+    SESSION["ran"] += 1
+    session.reset()
+    try:
+        run(ref)
+    except BaseException:
+        SESSION["failed"] += 1
         raise

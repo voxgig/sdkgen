@@ -1136,7 +1136,8 @@ defmodule ProjectName.BinaryTestSlots do
       write: Enum.find(all, & &1.write),
       multipart: Enum.find(all, & &1.multipart),
       plugins: plugins,
-      metrics: featured.("metrics") and featured.("audit")
+      metrics: featured.("metrics") and featured.("audit"),
+      netsim: S.getprop(S.getprop(ProjectName.Config.make_config(), "feature"), "netsim") != nil
     }
   end
 end
@@ -1193,7 +1194,17 @@ defmodule ProjectName.BinaryHardeningTest do
                   "H14: a cancel from another process interrupts a stalled save, and leaves nothing",
                   "H22: a progress callback that raises never changes a save, nor makes it ask again",
                   "H27: a name the server gives never replaces a file, whatever overwrite says"
-                ],
+                ] ++
+                  if("resume" in @plugins,
+                    do: ["H22: a progress callback that throws is not a broken body to the resume loop",
+                      "H24: a token resume takes a 206 only as its continuation; the partial is left as it was",
+                      "H24: a continuation that sends more than it declared, or starts elsewhere, is final",
+                      "H40: a continuation is checked as the first answer is: its media type and its coding"] ++
+                      if("digest" in @plugins, do: ["H41: a digest on a resumed download is verified, or it does not count"], else: []) ++
+                      ["H25: a kept partial that is a link, has another name, or other content is refused",
+                       "H25: a partial swapped for a link while it is written is never moved into place",
+                       "H26: a failed save's token is on its error, and a later save of the slot keeps it"],
+                    else: []),
                 else: []),
             else: []) ++
             if(@w != nil,
@@ -1362,6 +1373,38 @@ defmodule ProjectName.BinaryHardeningTest do
   end
 
   defp unix?, do: match?({:unix, _}, :os.type())
+
+  @rsize 20000
+  @full for(i <- 0..(@rsize - 1), into: <<>>, do: <<Bitwise.band(i * 11 + 17, 255)>>)
+
+  # The first `at` bytes of the file, and then a broken connection.
+  defp cut(at, headers \\ []) do
+    body = lazy(Stream.concat([binary_part(@full, 0, at)], Stream.map([1], fn _ -> raise "connection cut" end)))
+    answer(200, typed([{"etag", "\"k1\""}, {"content-length", "#{@rsize}"} | headers]), body)
+  end
+
+  # A 206 for the rest of the file from `first`, each header overridable, or
+  # left out when given as nil.
+  defp rest(first, over \\ %{}, body \\ nil) do
+    base = %{"content-type" => @r.media, "etag" => "\"k1\"", "content-range" => "bytes #{first}-#{@rsize - 1}/#{@rsize}",
+      "content-length" => "#{@rsize - first}"}
+    headers = Enum.reject(Map.merge(base, over), fn {_, v} -> v == nil end)
+    answer(206, Enum.sort(headers), body || binary_part(@full, first, @rsize - first))
+  end
+
+  # A save broken at `at` bytes that kept its partial.
+  defp kept(at \\ 5000) do
+    dir = tmpdir()
+    file = Path.join(dir, "k.bin")
+    {f, _} = scripted(fn _, _, _ -> cut(at) end)
+    hh = h(via(f, [{"attempts", 1}]))
+    err = refused(fn -> BinaryHandle.save(hh, file, keepPartial: true) end)
+    token = BinaryHandle.token(hh)
+    part = Path.join(dir, to_string(token["part"]))
+    %{dir: dir, file: file, err: err, token: token, part: part}
+  end
+
+  defp held(k), do: File.read!(k.part)
 
   # ---- read cases -----------------------------------------------------------
 
@@ -1784,6 +1827,254 @@ defmodule ProjectName.BinaryHardeningTest do
 
   # ---- write cases ----------------------------------------------------------
 
+  defp run("H22: a progress callback that throws is not a broken body to the resume loop", _base) do
+    file = Path.join(tmpdir(), "g.bin")
+    {f, c} = scripted(fn _, _, n -> if n == 1, do: cut(5000), else: rest(5000) end)
+    BinaryHandle.save(h(via(f)), file, nil, progress: fn _ -> throw(:caller) end)
+    assert File.read!(file) == @full
+    assert length(calls(c)) == 2
+  end
+
+  defp run("H24: a token resume takes a 206 only as its continuation; the partial is left as it was", _base) do
+    k = kept()
+    assert k.err.code == "binary_truncated"
+    before = held(k)
+
+    others = [
+      {"no etag", fn -> rest(5000, %{"etag" => nil}) end},
+      {"a weak etag", fn -> rest(5000, %{"etag" => "W/\"k1\""}) end},
+      {"another etag", fn -> rest(5000, %{"etag" => "\"k2\""}) end},
+      {"another first byte", fn -> rest(4000) end},
+      {"another total", fn -> rest(5000, %{"content-range" => "bytes 5000-19999/30000"}) end},
+      {"no total", fn -> rest(5000, %{"content-range" => "bytes 5000-19999/*"}) end}
+    ]
+
+    for {name, reply} <- others do
+      {f, _} = scripted(fn _, _, _ -> reply.() end)
+      err = refused(fn -> BinaryHandle.save(h(via(f)), k.file, resume: k.token) end)
+      assert err.code == "binary_resume_invalid", name <> ": " <> err.msg
+      assert held(k) == before, name
+      refute File.exists?(k.file), name
+    end
+
+    {whole, _} = scripted(fn _, _, _ -> answer(200, typed([{"etag", "\"k2\""}, {"content-length", "#{@rsize}"}]), @full) end)
+    assert refused(fn -> BinaryHandle.save(h(via(whole, [{"restart", false}])), k.file, resume: k.token) end).code ==
+             "binary_changed"
+    assert held(k) == before
+
+    elsewhere = Map.put(k.token, "match", Map.put(k.token["match"], "other", "p2"))
+    {f, c} = scripted(fn _, _, _ -> rest(5000) end)
+    assert refused(fn -> BinaryHandle.save(h(via(f)), k.file, resume: elsewhere) end).code == "binary_resume_invalid"
+    assert calls(c) == []
+
+    {t, _} = scripted(fn _, _, _ -> rest(5000, %{"content-digest" => sha("sha-256", binary_part(@full, 5000, @rsize - 5000))}) end)
+    hh = h(via(t))
+    BinaryHandle.save(hh, k.file, resume: k.token)
+    assert File.read!(k.file) == @full
+    assert BinaryHandle.info(hh)["digest"]["verified"] != true, "a digest of the part verified the file"
+    assert partials(k.dir) == []
+  end
+
+  defp run("H24: a continuation that sends more than it declared, or starts elsewhere, is final", _base) do
+    k = kept()
+    {more, mc} = scripted(fn _, _, _ -> rest(5000, %{}, binary_part(@full, 5000, @rsize - 5000) <> :binary.copy(<<0>>, 100)) end)
+    assert refused(fn -> BinaryHandle.save(h(via(more)), k.file, resume: k.token) end).code == "binary_truncated"
+    assert length(calls(mc)) == 1
+    refute File.exists?(k.file)
+    dir = tmpdir()
+    {f, c} = scripted(fn _, _, n -> if n == 1, do: cut(5000), else: rest(6000) end)
+    assert refused(fn -> BinaryHandle.save(h(via(f)), Path.join(dir, "g.bin")) end).code == "binary_truncated"
+    assert length(calls(c)) == 2
+    assert File.ls!(dir) == []
+  end
+
+  defp run("H40: a continuation is checked as the first answer is: its media type and its coding", _base) do
+    for {name, over} <- [{"another media type", %{"content-type" => "text/html"}}, {"a coded answer", %{"content-encoding" => "gzip"}}] do
+      dir = tmpdir()
+      file = Path.join(dir, "g.bin")
+      {f, c} = scripted(fn _, _, n -> if n == 1, do: cut(5000), else: rest(5000, over) end)
+      err = refused(fn -> BinaryHandle.save(h(via(f)), file, keepPartial: true) end)
+      assert err.code == "binary_type_unexpected", name
+      assert length(calls(c)) == 2, name
+      refute File.exists?(file), name
+      assert File.read!(Path.join(dir, to_string(err.resume["part"]))) == binary_part(@full, 0, 5000),
+             name <> ": the continuation was written"
+
+      bare = tmpdir()
+      {g, _} = scripted(fn _, _, n -> if n == 1, do: cut(5000), else: rest(5000, over) end)
+      assert refused(fn -> BinaryHandle.save(h(via(g)), Path.join(bare, "g.bin")) end).code == "binary_type_unexpected", name
+      assert File.ls!(bare) == [], name
+
+      k = kept()
+      before = held(k)
+      {u, _} = scripted(fn _, _, _ -> rest(5000, over) end)
+      assert refused(fn -> BinaryHandle.save(h(via(u)), k.file, resume: k.token) end).code == "binary_type_unexpected", name
+      assert held(k) == before, name
+      refute File.exists?(k.file), name
+    end
+  end
+
+  defp run("H41: a digest on a resumed download is verified, or it does not count", _base) do
+    part = fn alg -> sha(alg, binary_part(@full, 5000, @rsize - 5000)) end
+    wrong = sha("sha-256", "another file")
+
+    resumed = fn over, opts ->
+      k = kept()
+      before = held(k)
+      {f, _} = scripted(fn _, _, _ -> rest(5000, over) end)
+      hh = h(via(f, opts))
+
+      err =
+        try do
+          BinaryHandle.save(hh, k.file, resume: k.token)
+          nil
+        rescue
+          e in ProjectName.Error -> e
+        end
+
+      %{k: k, h: hh, err: err, before: before}
+    end
+
+    r = resumed.(%{"content-digest" => wrong}, [])
+    assert r.err.code == "binary_digest_mismatch", "a wrong digest of the part passed"
+    refute File.exists?(r.k.file)
+
+    r = resumed.(%{"content-digest" => part.("sha-256")}, [{"requireDigest", true}])
+    assert r.err.code == "binary_digest_required", "a digest of the part stood for the file"
+    refute File.exists?(r.k.file)
+    assert held(r.k) == r.before
+
+    r = resumed.(%{"content-digest" => part.("sha-256")}, [])
+    assert r.err == nil
+    assert BinaryHandle.info(r.h)["digest"]["verified"] != true, "a digest of the part verified the file"
+
+    for alg <- ["sha-256", "sha-512"] do
+      r = resumed.(%{"repr-digest" => sha(alg, @full)}, [{"requireDigest", true}])
+      assert r.err == nil, alg
+      assert File.read!(r.k.file) == @full, alg
+      assert BinaryHandle.info(r.h)["digest"] == %{"algorithm" => alg, "verified" => true}, alg
+    end
+
+    r = resumed.(%{"repr-digest" => wrong}, [])
+    assert r.err.code == "binary_digest_mismatch"
+    refute File.exists?(r.k.file)
+
+    dir = tmpdir()
+    {f, _} = scripted(fn _, _, n -> if n == 1, do: cut(5000), else: rest(5000, %{"content-digest" => wrong}) end)
+    assert refused(fn -> BinaryHandle.save(h(via(f)), Path.join(dir, "g.bin")) end).code == "binary_digest_mismatch",
+           "a continuation's wrong digest passed"
+    assert File.ls!(dir) == []
+
+    {t, _} =
+      scripted(fn _, _, n ->
+        if n == 1, do: cut(5000, [{"repr-digest", sha("sha-256", @full)}]), else: rest(5000, %{"content-digest" => part.("sha-256")})
+      end)
+
+    hh = h(via(t))
+    BinaryHandle.save(hh, Path.join(dir, "g.bin"))
+    assert File.read!(Path.join(dir, "g.bin")) == @full
+    assert BinaryHandle.info(hh)["digest"]["verified"] == true
+  end
+
+  defp run("H25: a kept partial that is a link, has another name, or other content is refused", _base) do
+    k = kept()
+    assert is_binary(k.token["sha256"]), "the token binds no content"
+    before = held(k)
+    victim = Path.join(tmpdir(), "victim.bin")
+
+    resume = fn file, token ->
+      {f, c} = scripted(fn _, _, _ -> rest(5000) end)
+      err = refused(fn -> BinaryHandle.save(h(via(f)), file, resume: token) end)
+      assert calls(c) == []
+      err.code
+    end
+
+    File.write!(victim, before)
+    File.rename!(k.part, k.part <> ".away")
+
+    if File.ln_s(victim, k.part) == :ok do
+      assert resume.(k.file, k.token) == "binary_resume_invalid", "a link"
+      assert File.read!(victim) == before
+      File.rm!(k.part)
+    else
+      IO.puts("binary: H25 has no symbolic link on this platform")
+    end
+
+    File.rename!(k.part <> ".away", k.part)
+
+    if File.ln(k.part, victim <> ".hard") == :ok do
+      assert resume.(k.file, k.token) == "binary_resume_invalid", "a second link"
+      File.rm!(victim <> ".hard")
+    else
+      IO.puts("binary: H25 has no hard link on this platform")
+    end
+
+    <<a::binary-size(100), b, c::binary>> = before
+    other = <<a::binary, Bitwise.bxor(b, 0xFF), c::binary>>
+    File.write!(k.part, other)
+    assert resume.(k.file, k.token) == "binary_resume_invalid", "other content"
+    assert held(k) == other
+    File.write!(k.part, before)
+
+    assert resume.(Path.join(k.dir, "z.bin"), k.token) == "binary_resume_invalid", "another destination"
+    assert resume.(Path.join(k.dir, Path.basename(k.file, Path.extname(k.file))), k.token) == "binary_resume_invalid",
+           "a destination it prefixes"
+    assert resume.(k.file, Map.delete(k.token, "sha256")) == "binary_resume_invalid", "no hash"
+    assert held(k) == before
+    refute File.exists?(k.file)
+  end
+
+  defp run("H25: a partial swapped for a link while it is written is never moved into place", _base) do
+    k = kept()
+    victim = Path.join(tmpdir(), "victim.bin")
+    File.write!(victim, "VICTIM")
+    {swapped, swap} = flag()
+    {f, _} = scripted(fn _, _, _ -> rest(5000) end)
+
+    err =
+      refused(fn ->
+        BinaryHandle.save(h(via(f)), k.file, [resume: k.token], progress: fn _ ->
+          if not up?(swapped) do
+            swap.()
+            File.rename!(k.part, k.part <> ".away")
+            File.ln_s!(victim, k.part)
+          end
+        end)
+      end)
+
+    assert up?(swapped), "no progress was reported"
+    assert err.code == "binary_resume_invalid", err.msg
+    assert File.read!(victim) == "VICTIM"
+    refute File.exists?(k.file), "the destination was written"
+  end
+
+  defp run("H26: a failed save's token is on its error, and a later save of the slot keeps it", _base) do
+    dir = tmpdir()
+
+    {f, _} =
+      scripted(fn _, d, n ->
+        ranged = Enum.any?(ProjectName.Helpers.entries(S.getprop(d, "headers")), fn {k, _} -> String.downcase(to_string(k)) == "range" end)
+
+        cond do
+          n == 1 -> cut(7000)
+          ranged -> rest(7000)
+          true -> answer(200, typed([{"etag", "\"k1\""}]), @full)
+        end
+      end)
+
+    hh = h(via(f, [{"attempts", 1}]))
+    err = refused(fn -> BinaryHandle.save(hh, Path.join(dir, "a.bin"), keepPartial: true) end)
+    assert err.resume["offset"] == 7000
+    refute String.contains?(inspect(err) <> inspect(err.resume), dir), "the error names a path"
+    assert BinaryHandle.token(hh) == err.resume
+    BinaryHandle.save(hh, Path.join(dir, "b.bin"))
+    assert BinaryHandle.token(hh) == err.resume
+    BinaryHandle.save(hh, Path.join(dir, "a.bin"), resume: err.resume)
+    assert File.read!(Path.join(dir, "a.bin")) == @full
+    assert BinaryHandle.token(hh) == nil
+    assert Enum.sort(File.ls!(dir)) == ["a.bin", "b.bin"]
+  end
+
   defp run("H22 B10: a progress callback that raises never changes a put; info() has the bytes sent", _base) do
     for p <- [fn _ -> raise "CALLER-CALLBACK" end, fn _ -> throw(:caller) end] do
       {f, _} = scripted(&ok_json/3)
@@ -1994,8 +2285,11 @@ defmodule ProjectName.BinaryTransportTest do
               if("stream" in @plugins, do: ["H23: a body closed early under a slow reader fails the call, not the process",
                 "H30: the idle limit times the network, not a reader that waits"], else: []) ++
                 if("fs" in @plugins, do: ["H23: a body closed early fails a save and leaves nothing behind"], else: []) ++
+                if("fs" in @plugins and "resume" in @plugins,
+                  do: ["H23: a body closed early is asked again from where it stopped, and completes"], else: []) ++
                 ["H28: a suffix range is answered whole, or refused",
-                 "A11: a redirect's body is released, followed or refused"],
+                 "A11: a redirect's body is released, followed or refused"] ++
+                if(@found.netsim, do: ["H38: a simulated body fault touches a transfer and nothing else"], else: []),
             else: []) ++
             if(@m != nil, do: ["H34: a multipart create answered 307 or 308 follows by the upload rule, or fails"], else: []) ++
             if(@w != nil, do: ["H34: a plain operation sending a file as $body follows a 307 or 308 by the upload rule, or fails"], else: []))
@@ -2007,6 +2301,8 @@ defmodule ProjectName.BinaryTransportTest do
   setup_all do
     whole()
     {:ok, tally} = Agent.start(fn -> %{ran: 0, passed: 0, dirs: []} end)
+    {:ok, asked} = Agent.start(fn -> [] end)
+    :persistent_term.put({__MODULE__, :asked}, asked)
     {:ok, listen} = :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
     {:ok, port} = :inet.port(listen)
     spawn(fn -> accept(listen) end)
@@ -2157,9 +2453,41 @@ defmodule ProjectName.BinaryTransportTest do
 
   defp run("H23: a body closed early fails a save and leaves nothing behind", base) do
     dir = tmpdir()
-    err = refused(fn -> BinaryHandle.save(h(client(base <> "/early")), Path.join(dir, "early.bin")) end)
+    err = refused(fn -> BinaryHandle.save(h(client(base <> "/early", [{"attempts", 1}])), Path.join(dir, "early.bin")) end)
     assert err.code == "binary_truncated", err.msg
     assert File.ls!(dir) == []
+  end
+
+  defp run("H23: a body closed early is asked again from where it stopped, and completes", base) do
+    asked = :persistent_term.get({__MODULE__, :asked})
+    Agent.update(asked, fn _ -> [] end)
+    file = Path.join(tmpdir(), "resumed.bin")
+    BinaryHandle.save(h(client(base <> "/early")), file)
+    got = Agent.get(asked, & &1)
+    assert length(got) == 2, inspect(got)
+    assert hd(got) == ""
+    n = String.to_integer(Enum.at(got, 1))
+    assert n > 0 and n <= @cut, inspect(got)
+    assert :crypto.hash(:sha256, File.read!(file)) == :crypto.hash(:sha256, whole())
+  end
+
+  defp run("H38: a simulated body fault touches a transfer and nothing else", _base) do
+    {f, _} = scripted(fn url, _, _ ->
+      if String.contains?(url, "/plain"),
+        do: json(~s({"id":"p1","pad":") <> String.duplicate("z", 40) <> ~s("})),
+        else: answer(200, typed(), @file_)
+    end)
+
+    sdk =
+      ProjectName.new(jmap([{"base", "http://api.test"}, {"system", jmap([{"fetch", f}])},
+        {"feature", jmap([{"binary", jmap([{"active", true}])},
+          {"netsim", ProjectName.Helpers.deep(%{"active" => true, "body" => %{"cut" => %{"after" => 10}, "corrupt" => %{"at" => 2}}})}])}]))
+
+    plain = ProjectName.direct(sdk, ProjectName.Helpers.deep(%{"path" => "/plain"}))
+    assert S.getprop(plain, "ok") == true
+    assert S.getprop(S.getprop(plain, "data"), "pad") == String.duplicate("z", 40)
+    assert refused(fn -> BinaryHandle.bytes(h(sdk)) end).code == "binary_truncated"
+    assert BinaryHandle.bytes(h(sdk)) == @file_
   end
 
   defp run("H28: a suffix range is answered whole, or refused", _base) do
@@ -2269,16 +2597,28 @@ defmodule ProjectName.BinaryTransportTest do
     end
   end
 
-  # /early declares a mebibyte and closes after the first part of it; /flood
-  # sends its whole body at once.
+  # /early declares a mebibyte and closes after the first part of it, and
+  # answers a range with the rest of it whole; /flood sends its whole body at
+  # once.
   defp serve(sock) do
     head = read_head(sock, "")
     media = if @r != nil, do: @r.media, else: "application/octet-stream"
     early = String.contains?(hd(String.split(head, "\r\n")), "/early")
-    size = if early, do: @big, else: @cut
-    :gen_tcp.send(sock, "HTTP/1.1 200 OK\r\nContent-Type: #{media}\r\nContent-Length: #{size}\r\nETag: \"t1\"\r\n" <>
-      "Connection: close\r\n\r\n")
-    :gen_tcp.send(sock, binary_part(whole(), 0, @cut))
+    range = Regex.run(~r/\r\nrange: *bytes=(\d+)-/i, head)
+    if early, do: Agent.update(:persistent_term.get({__MODULE__, :asked}), &(&1 ++ [if(range == nil, do: "", else: Enum.at(range, 1))]))
+
+    if early and range != nil do
+      start = String.to_integer(Enum.at(range, 1))
+      :gen_tcp.send(sock, "HTTP/1.1 206 Partial Content\r\nContent-Type: #{media}\r\nContent-Length: #{@big - start}\r\n" <>
+        "ETag: \"t1\"\r\nContent-Range: bytes #{start}-#{@big - 1}/#{@big}\r\nConnection: close\r\n\r\n")
+      :gen_tcp.send(sock, binary_part(whole(), start, @big - start))
+    else
+      size = if early, do: @big, else: @cut
+      :gen_tcp.send(sock, "HTTP/1.1 200 OK\r\nContent-Type: #{media}\r\nContent-Length: #{size}\r\nETag: \"t1\"\r\n" <>
+        "Connection: close\r\n\r\n")
+      :gen_tcp.send(sock, binary_part(whole(), 0, @cut))
+    end
+
     :gen_tcp.close(sock)
   end
 
@@ -2289,6 +2629,397 @@ defmodule ProjectName.BinaryTransportTest do
       case :gen_tcp.recv(sock, 0, 5000) do
         {:ok, data} -> read_head(sock, acc <> data)
         _ -> acc
+      end
+    end
+  end
+end
+
+# A save() whose body breaks, resumed against a listener that honours Range
+# and If-Range, cuts an answer short where a case asks, changes its file
+# between requests, or lies about the version it answers; then the same
+# loop against the test feature's store and its simulated body faults.
+defmodule ProjectName.BinaryResumeTest do
+  use ExUnit.Case, async: false
+
+  alias Voxgig.Struct, as: S
+  alias ProjectName.BinaryHandle
+
+  @found ProjectName.BinaryTestSlots.found()
+  @plugins @found.plugins
+  @r @found.read
+  @size 70000
+
+  @resuming @r != nil and "fs" in @plugins and "resume" in @plugins
+
+  @cases (cond do
+            @resuming ->
+              ["a cut body is asked again from where it stopped, If-Range on its validator",
+               "three cuts at different offsets still make one whole file",
+               "a server that ignores the range restarts the file from zero, and says so",
+               "a file that changes between attempts is never joined: it restarts whole",
+               "with restart: false a changed file fails binary_changed, and leaves nothing",
+               "a server that answers a resume with another version is refused",
+               "a weak validator means no resume: one request, and the failure is final",
+               "the attempts option bounds the loop"] ++
+                if("digest" in @plugins, do: ["the digest is verified over the whole resumed file"], else: []) ++
+                ["a kept partial resumes in another client from its token"] ++
+                if("stream" in @plugins, do: ["stream() is not resumed: a cut stream fails once"], else: []) ++
+                ["offline: a cut in the store's answer is resumed to the whole file"] ++
+                if("digest" in @plugins, do: ["offline: a corrupt byte fails the digest, and nothing is kept"], else: []) ++
+                ["offline: a stall shorter than the idle limit is waited through"]
+
+            @r != nil and "fs" in @plugins ->
+              ["without the resume plugin a cut save fails once, and a token is refused"]
+
+            true ->
+              []
+          end)
+
+  if @found.read == nil and @found.write == nil and @found.multipart == nil do
+    @moduletag skip: "this SDK declares no binary slot"
+  end
+
+  setup_all do
+    {:ok, plan} = Agent.start(fn -> %{plan: fresh(), gets: [], ran: 0, failed: 0, dirs: []} end)
+    {:ok, listen} = :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
+    {:ok, port} = :inet.port(listen)
+    spawn(fn -> accept(listen, plan) end)
+
+    on_exit(fn ->
+      %{ran: ran, failed: failed, dirs: dirs} = Agent.get(plan, & &1)
+      if @r != nil, do: IO.puts("binary: resume ran #{ran} case(s), #{failed} failed")
+      Enum.each(dirs, &File.rm_rf/1)
+      :gen_tcp.close(listen)
+      Agent.stop(plan)
+    end)
+
+    %{plan: plan, base: "http://127.0.0.1:#{port}"}
+  end
+
+  test "this SDK has a save() to resume, or says why not" do
+    assert @cases != [] or @r == nil or "fs" not in @plugins, "no resume case was built"
+  end
+
+  for name <- @cases do
+    @tag timeout: 120_000
+    test name, %{plan: plan, base: base} do
+      Agent.update(plan, &%{&1 | plan: fresh(), gets: [], ran: &1.ran + 1})
+      Process.put(:plan, plan)
+
+      try do
+        run(unquote(name), base)
+      rescue
+        e ->
+          Agent.update(plan, &%{&1 | failed: &1.failed + 1})
+          reraise e, __STACKTRACE__
+      end
+    end
+  end
+
+  # ---- helpers ----------------------------------------------------------------
+
+  defp fresh, do: %{cuts: [], version: 1, weak: false, norange: false, lie: false, retag_after: nil}
+
+  defp plan(over), do: Agent.update(Process.get(:plan), &%{&1 | plan: Map.merge(&1.plan, over)})
+  defp gets, do: Agent.get(Process.get(:plan), & &1.gets)
+
+  defp jmap(pairs), do: S.jm(Enum.flat_map(pairs, fn {k, v} -> [k, v] end))
+
+  defp version(v) do
+    case :persistent_term.get({__MODULE__, v}, nil) do
+      nil ->
+        bytes = for(i <- 0..(@size - 1), into: <<>>, do: <<Bitwise.band(i * 7 + v * 31, 255)>>)
+        :persistent_term.put({__MODULE__, v}, bytes)
+        bytes
+
+      bytes ->
+        bytes
+    end
+  end
+
+  defp client(base, opts \\ []) do
+    ProjectName.new(jmap([{"base", base}, {"feature", jmap([{"binary", jmap([{"active", true} | opts])}])}]))
+  end
+
+  defp h(sdk) do
+    ent = apply(ProjectName, String.to_atom(@r.entity), [sdk, nil])
+    mod = S.getprop(ent, "_module")
+    mod.data_set(ent, jmap(Enum.map(@r.params, &{&1, "p1"})))
+    mod.match_set(ent, jmap(Enum.map(@r.params, &{&1, "p1"})))
+    if @r.slot == "", do: mod.binary(ent), else: mod.binary(ent, @r.slot)
+  end
+
+  defp refused(fun) do
+    try do
+      fun.()
+      flunk("expected a refusal")
+    rescue
+      e in ProjectName.Error -> e
+    end
+  end
+
+  defp tmpdir do
+    dir = Path.join(System.tmp_dir!(), "binary-resume-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower))
+    File.mkdir_p!(dir)
+    Agent.update(Process.get(:plan), &%{&1 | dirs: [dir | &1.dirs]})
+    dir
+  end
+
+  defp partials(dir), do: Enum.filter(File.ls!(dir), &(String.ends_with?(&1, ".part") or String.ends_with?(&1, ".tmp")))
+
+  defp recorder do
+    {:ok, seen} = Agent.start_link(fn -> [] end)
+    {seen, fn p -> Agent.update(seen, &(&1 ++ [p])) end}
+  end
+
+  # ---- cases ------------------------------------------------------------------
+
+  defp run("a cut body is asked again from where it stopped, If-Range on its validator", base) do
+    plan(%{cuts: [1000]})
+    file = Path.join(tmpdir(), "r.bin")
+    {seen, progress} = recorder()
+    BinaryHandle.save(h(client(base)), file, nil, progress: progress)
+    assert File.read!(file) == version(1)
+    assert length(gets()) == 2
+    assert Enum.at(gets(), 1)["range"] == "bytes=1000-#{@size - 1}"
+    assert Enum.at(gets(), 1)["if-range"] == "\"r1\""
+    last = List.last(Agent.get(seen, & &1))
+    assert {last["count"], last["attempt"], last["restarted"]} == {@size, 2, false}
+    assert partials(Path.dirname(file)) == []
+  end
+
+  defp run("three cuts at different offsets still make one whole file", base) do
+    plan(%{cuts: [500, 20000, 9000]})
+    file = Path.join(tmpdir(), "r.bin")
+    BinaryHandle.save(h(client(base)), file)
+    assert File.read!(file) == version(1)
+    assert length(gets()) == 4
+    assert Enum.map(tl(gets()), & &1["range"]) == ["bytes=500-69999", "bytes=20500-69999", "bytes=29500-69999"]
+  end
+
+  defp run("a server that ignores the range restarts the file from zero, and says so", base) do
+    plan(%{cuts: [4000], norange: true})
+    file = Path.join(tmpdir(), "r.bin")
+    {seen, progress} = recorder()
+    BinaryHandle.save(h(client(base)), file, nil, progress: progress)
+    assert File.read!(file) == version(1)
+    assert List.last(Agent.get(seen, & &1))["restarted"] == true
+  end
+
+  defp run("a file that changes between attempts is never joined: it restarts whole", base) do
+    plan(%{cuts: [30000], retag_after: 1})
+    file = Path.join(tmpdir(), "r.bin")
+    BinaryHandle.save(h(client(base)), file)
+    assert File.read!(file) == version(2)
+    assert Enum.at(gets(), 1)["if-range"] == "\"r1\""
+  end
+
+  defp run("with restart: false a changed file fails binary_changed, and leaves nothing", base) do
+    plan(%{cuts: [30000], retag_after: 1})
+    dir = tmpdir()
+    assert refused(fn -> BinaryHandle.save(h(client(base, [{"restart", false}])), Path.join(dir, "r.bin")) end).code ==
+             "binary_changed"
+    assert File.ls!(dir) == []
+  end
+
+  defp run("a server that answers a resume with another version is refused", base) do
+    plan(%{cuts: [30000], retag_after: 1, lie: true})
+    dir = tmpdir()
+    assert refused(fn -> BinaryHandle.save(h(client(base)), Path.join(dir, "r.bin")) end).code == "binary_truncated"
+    assert File.ls!(dir) == []
+  end
+
+  defp run("a weak validator means no resume: one request, and the failure is final", base) do
+    plan(%{cuts: [1000], weak: true})
+    hh = h(client(base))
+    dir = tmpdir()
+    refused(fn -> BinaryHandle.save(hh, Path.join(dir, "r.bin"), keepPartial: true) end)
+    assert length(gets()) == 1
+    assert File.ls!(dir) == []
+    assert BinaryHandle.token(hh) == nil
+  end
+
+  defp run("the attempts option bounds the loop", base) do
+    plan(%{cuts: [100, 100, 100, 100]})
+    dir = tmpdir()
+    refused(fn -> BinaryHandle.save(h(client(base, [{"attempts", 3}])), Path.join(dir, "r.bin")) end)
+    assert length(gets()) == 3
+    assert File.ls!(dir) == []
+  end
+
+  defp run("the digest is verified over the whole resumed file", base) do
+    plan(%{cuts: [33333]})
+    hh = h(client(base))
+    BinaryHandle.save(hh, Path.join(tmpdir(), "r.bin"))
+    assert BinaryHandle.info(hh)["digest"] == %{"algorithm" => "sha-256", "verified" => true}
+  end
+
+  defp run("a kept partial resumes in another client from its token", base) do
+    plan(%{cuts: [5000]})
+    dir = tmpdir()
+    file = Path.join(dir, "r.bin")
+    first = h(client(base, [{"attempts", 1}]))
+    refused(fn -> BinaryHandle.save(first, file, keepPartial: true) end)
+    token = BinaryHandle.token(first)
+    assert {token["offset"], token["size"], token["etag"]} == {5000, @size, "\"r1\""}
+    refute String.contains?(inspect(token), dir), "the token names a path"
+    assert length(partials(dir)) == 1
+
+    other = h(client(base))
+
+    for bad <- [Map.put(token, "slot", "other"), Map.put(token, "offset", 4000), Map.put(token, "etag", "W/\"r1\""),
+                Map.put(token, "part", "../x.part")] do
+      assert refused(fn -> BinaryHandle.save(other, file, resume: bad) end).code == "binary_resume_invalid", inspect(bad)
+    end
+
+    assert length(gets()) == 1
+    BinaryHandle.save(other, file, resume: token)
+    assert File.read!(file) == version(1)
+    assert Enum.at(gets(), 1)["range"] == "bytes=5000-69999"
+    assert Enum.at(gets(), 1)["if-range"] == "\"r1\""
+    assert partials(dir) == []
+  end
+
+  defp run("stream() is not resumed: a cut stream fails once", base) do
+    plan(%{cuts: [1000]})
+    reader = BinaryHandle.stream(h(client(base)))
+    refused(fn -> Enum.to_list(reader) end)
+    assert length(gets()) == 1
+  end
+
+  defp run("without the resume plugin a cut save fails once, and a token is refused", base) do
+    plan(%{cuts: [1000]})
+    hh = h(client(base))
+    dir = tmpdir()
+    refused(fn -> BinaryHandle.save(hh, Path.join(dir, "r.bin"), keepPartial: true) end)
+    assert length(gets()) == 1
+    assert File.ls!(dir) == []
+    err = refused(fn -> BinaryHandle.save(hh, Path.join(dir, "r.bin"), resume: %{"binary$" => "resume"}) end)
+    assert err.code == "binary_feature_inactive"
+    assert String.contains?(err.msg, "resume plugin"), err.msg
+  end
+
+  defp run("offline: a cut in the store's answer is resumed to the whole file", _base) do
+    hh = offline(%{"body" => %{"cut" => %{"after" => 12345, "times" => 2}}})
+    file = Path.join(tmpdir(), "r.bin")
+    BinaryHandle.save(hh, file)
+    assert File.read!(file) == version(3)
+    if "digest" in @plugins, do: assert(BinaryHandle.info(hh)["digest"]["verified"] == true)
+  end
+
+  defp run("offline: a corrupt byte fails the digest, and nothing is kept", _base) do
+    hh = offline(%{"body" => %{"corrupt" => %{"at" => 777}}})
+    dir = tmpdir()
+    assert refused(fn -> BinaryHandle.save(hh, Path.join(dir, "r.bin"), keepPartial: true) end).code ==
+             "binary_digest_mismatch"
+    assert File.ls!(dir) == []
+  end
+
+  defp run("offline: a stall shorter than the idle limit is waited through", _base) do
+    {:ok, slept} = Agent.start_link(fn -> [] end)
+    hh = offline(%{"sleep" => fn ms -> Agent.update(slept, &(&1 ++ [ms])) end, "body" => %{"stall" => %{"after" => 100, "ms" => 5}}})
+    file = Path.join(tmpdir(), "r.bin")
+    BinaryHandle.save(hh, file)
+    assert File.read!(file) == version(3)
+    assert Agent.get(slept, & &1) == [5]
+  end
+
+  # The store seeded with version 3, as text: an options merge walks a list
+  # element by element.
+  defp offline(net) do
+    ids = Map.new(@r.params, &{&1, "p1"})
+    key = if @r.slot == "", do: "$body", else: @r.slot
+
+    sdk =
+      ProjectName.test(
+        ProjectName.Helpers.deep(%{"entity" => %{@r.entity => %{"p1" => ids}},
+          "binary" => %{@r.entity => %{"p1" => %{key => %{"data" => version(3), "type" => @r.media}}}},
+          "net" => net}),
+        S.jm(["feature", S.jm(["binary", S.jm(["active", true])])]))
+
+    h(sdk)
+  end
+
+  # ---- the listener -----------------------------------------------------------
+
+  defp accept(listen, plan) do
+    case :gen_tcp.accept(listen) do
+      {:ok, sock} ->
+        pid = spawn(fn -> receive(do: (:go -> serve(sock, plan))) end)
+        :gen_tcp.controlling_process(sock, pid)
+        send(pid, :go)
+        accept(listen, plan)
+
+      _ ->
+        :ok
+    end
+  end
+
+  # What a case planned for a request is read when it arrives, in one step,
+  # before a byte of the answer.
+  defp serve(sock, plan) do
+    [head | _] = String.split(read_head(sock, ""), "\r\n\r\n")
+    [_ | lines] = String.split(head, "\r\n")
+
+    headers =
+      for line <- lines, [k, v] <- [String.split(line, ":", parts: 2)], into: %{},
+        do: {String.downcase(k), String.trim(v)}
+
+    p =
+      Agent.get_and_update(plan, fn st ->
+        gets = st.gets ++ [headers]
+        p = st.plan
+        p = if p.retag_after != nil and p.retag_after < length(gets), do: %{p | version: 2}, else: p
+        {cut, rest} = if p.cuts == [], do: {nil, []}, else: {hd(p.cuts), tl(p.cuts)}
+        {Map.put(p, :cut, cut), %{st | gets: gets, plan: %{p | cuts: rest}}}
+      end)
+
+    body = version(p.version)
+    tag = if(p.weak, do: "W/", else: "") <> "\"r#{p.version}\""
+    media = if @r != nil, do: @r.media, else: "application/octet-stream"
+    range = Regex.run(~r/^bytes=(\d+)-(\d*)$/, Map.get(headers, "range", ""))
+    if_range = headers["if-range"]
+    honour = range != nil and not p.norange and (if_range == nil or if_range == tag)
+
+    {status, part, extra} =
+      if honour or (p.lie and range != nil) do
+        [_, a, b] = range
+        start = String.to_integer(a)
+        stop = if b == "", do: @size - 1, else: String.to_integer(b)
+        {206, binary_part(body, start, stop - start + 1), [{"content-range", "bytes #{start}-#{stop}/#{@size}"}]}
+      else
+        {200, body, []}
+      end
+
+    digest = "sha-256=:" <> Base.encode64(:crypto.hash(:sha256, body)) <> ":"
+
+    lines =
+      [{"content-type", media}, {"etag", tag}, {"accept-ranges", "bytes"}, {"repr-digest", digest},
+       {"content-length", "#{byte_size(part)}"}, {"connection", "close"}] ++ extra
+
+    :gen_tcp.send(sock, "HTTP/1.1 #{status} X\r\n" <> Enum.map_join(lines, "", fn {k, v} -> k <> ": " <> v <> "\r\n" end) <> "\r\n")
+
+    if p.cut == nil do
+      :gen_tcp.send(sock, part)
+      :gen_tcp.close(sock)
+    else
+      # :httpc holds body bytes that arrive with the headers until more
+      # follow, so the bytes go apart, and the connection is then reset.
+      Process.sleep(20)
+      :gen_tcp.send(sock, binary_part(part, 0, p.cut))
+      Process.sleep(50)
+      :inet.setopts(sock, linger: {true, 0})
+      :gen_tcp.close(sock)
+    end
+  end
+
+  defp read_head(sock, acc) do
+    if String.contains?(acc, "\r\n\r\n") do
+      acc
+    else
+      case :gen_tcp.recv(sock, 0, 5000) do
+        {:ok, data} -> read_head(sock, acc <> data)
+        _ -> acc <> "\r\n\r\n"
       end
     end
   end

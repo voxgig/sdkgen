@@ -526,7 +526,8 @@ defmodule ProjectName.Utility do
       | code: clean_code(cfg, err.code),
         msg: clean_string(cfg, strof(err.msg)),
         result: clean_field(cfg, bin, err.result, "result"),
-        spec: clean_field(cfg, bin, err.spec, "spec")
+        spec: clean_field(cfg, bin, err.spec, "spec"),
+        resume: if(err.resume == nil, do: nil, else: ProjectName.Transfer.plain(clean_field(cfg, bin, err.resume, "resume")))
     }
   end
 
@@ -1667,7 +1668,8 @@ defmodule ProjectName.Utility do
     sdk_err =
       if match?(%ProjectName.Error{}, err) do
         %{sdk_err | code: if(is_binary(err.code), do: clean(ctx, err.code), else: err.code),
-          timeout: err.timeout, cause: err.cause}
+          timeout: err.timeout, cause: err.cause,
+          resume: if(err.resume == nil, do: nil, else: ProjectName.Transfer.plain(clean(ctx, err.resume)))}
       else
         sdk_err
       end

@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 
 using Microsoft.Win32.SafeHandles;
 
@@ -15,6 +16,8 @@ namespace ProjectNameSdk.Feature;
 public sealed class BinaryFsPlugin : IBinaryFsPlugin
 {
     public static readonly BinaryFsPlugin Instance = new();
+
+    public bool FileIdentity => FileStat.Reads;
 
     public BinarySourceBase Source(Context ctx, object? path, string? name, string? type)
     {
@@ -96,9 +99,9 @@ public sealed class BinaryFsPlugin : IBinaryFsPlugin
         return file;
     }
 
-    public IBinarySink Sink(Context ctx, string file, bool overwrite)
+    public IBinarySink Sink(Context ctx, string file, bool overwrite, IDisposable? kept = null)
     {
-        return new FileSink(ctx, file, overwrite);
+        return new FileSink(ctx, file, overwrite, kept as Kept);
     }
 
     internal static ProjectNameError Exists(Context ctx)
@@ -106,30 +109,177 @@ public sealed class BinaryFsPlugin : IBinaryFsPlugin
         return ctx.MakeError("binary_exists", "The destination exists; pass overwrite: true to replace it.");
     }
 
+    private static readonly Regex PartTail = new("^[0-9a-f]{16}\\.part$");
+
+    private const int Chunk = 65536;
+
+    // A kept partial opened for a resume: its handle, identity and the hash of
+    // what it holds, shared with the sink that continues it.
+    internal sealed class Kept : IDisposable
+    {
+        public required string Part;
+        public required FileStream Handle;
+        public FileStat.Status? Id;
+        public required IncrementalHash Hash;
+        public long Size;
+
+        public void Dispose()
+        {
+            try
+            {
+                Handle.Dispose();
+            }
+            catch (Exception)
+            {
+            }
+        }
+    }
+
+    // The partial a resume token names, opened before any request and checked
+    // on the open handle: this destination's own, never through a link, a
+    // regular file with one name, of the process's user, holding exactly the
+    // bytes the token binds. Everything after uses the handle.
+    public IDisposable ResumePart(Context ctx, string file, Dictionary<string, object?> token)
+    {
+        ProjectNameError Refused(string why) => ctx.MakeError("binary_resume_invalid",
+            "The resume token does not fit this download: " + why + ".");
+        var name = token.GetValueOrDefault("part") as string;
+        var prefix = PartPrefix(file);
+        if (name == null || !name.StartsWith(prefix, StringComparison.Ordinal) ||
+            !PartTail.IsMatch(name.Substring(prefix.Length)))
+        {
+            throw Refused("it names no partial file of this destination");
+        }
+        var offset = Convert.ToInt64(token["offset"]);
+        var part = Path.Combine(Path.GetDirectoryName(file) ?? ".", name);
+
+        // FileStream has no no-follow flag: the name is checked as a regular
+        // file just before the open, and held to the opened file after it.
+        // The window between the two is the platform's.
+        var named = FileStat.Of(part, false);
+        if (named is { } n)
+        {
+            if (0 != n.Errno)
+            {
+                throw Refused("its partial file cannot be opened (" + SdkUtility.ErrnoName(n.Errno) + ")");
+            }
+            if (FileStat.Lnk == n.Type)
+            {
+                throw Refused("its partial file cannot be opened (ELOOP)");
+            }
+            if (FileStat.Reg != n.Type)
+            {
+                throw Refused("its partial file is not a file of this download alone");
+            }
+        }
+        else if (new FileInfo(part).LinkTarget != null)
+        {
+            throw Refused("its partial file cannot be opened (ELOOP)");
+        }
+
+        FileStream handle;
+        try
+        {
+            handle = new FileStream(part, new FileStreamOptions
+            {
+                Mode = FileMode.Open,
+                Access = FileAccess.ReadWrite,
+                Share = FileShare.None,
+                BufferSize = 0,
+            });
+        }
+        catch (Exception err)
+        {
+            throw Refused("its partial file cannot be opened (" + SdkUtility.ErrorName(err) + ")");
+        }
+        try
+        {
+            var held = FileStat.Of(handle.SafeFileHandle);
+            if (held is { } h && (0 != h.Errno || FileStat.Reg != h.Type || named is not { } was ||
+                !FileStat.Same(h, was)))
+            {
+                throw Refused("its partial file is not a file of this download alone");
+            }
+            if (FileStat.OwnerOf(handle.SafeFileHandle) is { } owner &&
+                (1 != owner.Links || FileStat.Euid() != owner.Uid))
+            {
+                throw Refused("its partial file is not a file of this download alone");
+            }
+            if (named == null && new FileInfo(part).LinkTarget != null)
+            {
+                throw Refused("its partial file is not a file of this download alone");
+            }
+            var size = handle.Length;
+            if (size != offset)
+            {
+                throw Refused("its partial file holds " + size + " bytes, not " + offset);
+            }
+            var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            var buf = new byte[Chunk];
+            for (long at = 0; at < size;)
+            {
+                var got = RandomAccess.Read(handle.SafeFileHandle, buf.AsSpan(0, (int)Math.Min(Chunk, size - at)), at);
+                if (0 == got)
+                {
+                    break;
+                }
+                hash.AppendData(buf, 0, got);
+                at += got;
+            }
+            if (Convert.ToBase64String(hash.GetCurrentHash()) != token.GetValueOrDefault("sha256") as string)
+            {
+                throw Refused("its partial file does not hold the bytes it was kept with");
+            }
+            return new Kept { Part = part, Handle = handle, Id = held, Hash = hash, Size = size };
+        }
+        catch (Exception)
+        {
+            handle.Dispose();
+            throw;
+        }
+    }
+
     // A temporary file beside the destination, owner-only and created afresh,
-    // moved into place whole or removed. Windows has no file mode: there the
-    // creation is exclusive and nothing more.
-    private sealed class FileSink : IBinarySink
+    // or a kept partial already opened, moved into place whole or removed, or
+    // kept for a later resume. Writes are positioned, and a running SHA-256 of
+    // what the partial holds binds a token. Windows has no file mode: there
+    // the creation is exclusive and nothing more.
+    private sealed class FileSink : IBinaryPartSink
     {
         private readonly Context _ctx;
         private readonly string _file;
         private readonly string _part;
         private readonly bool _overwrite;
+        private readonly bool _resumed;
         private readonly FileStream _out;
+        private readonly FileStat.Status? _id;
+        private IncrementalHash _hash;
+        private long _position;
         private bool _open = true;
 
-        public FileSink(Context ctx, string file, bool overwrite)
+        public FileSink(Context ctx, string file, bool overwrite, Kept? kept)
         {
             _ctx = ctx;
             _file = file;
             _overwrite = overwrite;
+            if (kept != null)
+            {
+                _resumed = true;
+                _part = kept.Part;
+                _out = kept.Handle;
+                _id = kept.Id;
+                _hash = kept.Hash;
+                _position = kept.Size;
+                return;
+            }
             _part = Path.Combine(Path.GetDirectoryName(file) ?? ".", PartPrefix(file) +
                 Convert.ToHexString(RandomNumberGenerator.GetBytes(8)).ToLowerInvariant() + ".part");
             var options = new FileStreamOptions
             {
                 Mode = FileMode.CreateNew,
-                Access = FileAccess.Write,
+                Access = FileAccess.ReadWrite,
                 Share = FileShare.None,
+                BufferSize = 0,
             };
             if (!OperatingSystem.IsWindows())
             {
@@ -143,18 +293,64 @@ public sealed class BinaryFsPlugin : IBinaryFsPlugin
             {
                 throw FileStat.Failed(ctx, "binary_path_refused", "The partial file cannot be created", err);
             }
+            _id = FileStat.Of(_out.SafeFileHandle);
+            _hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         }
+
+        public string Part => Path.GetFileName(_part);
+
+        public long Size => _position;
 
         public void Write(byte[] chunk)
         {
             try
             {
-                _out.Write(chunk, 0, chunk.Length);
+                RandomAccess.Write(_out.SafeFileHandle, chunk, _position);
             }
             catch (Exception err)
             {
                 throw FileStat.Failed(_ctx, "binary_path_refused", "The download cannot be written", err);
             }
+            _position += chunk.Length;
+            _hash.AppendData(chunk);
+        }
+
+        public void Truncate()
+        {
+            _out.SetLength(0);
+            _position = 0;
+            _hash.Dispose();
+            _hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        }
+
+        public string Sha256() => Convert.ToBase64String(_hash.GetCurrentHash());
+
+        // The partial's bytes so far, for a digest carried over from a token.
+        public IEnumerable<byte[]> Read()
+        {
+            for (long at = 0; at < _position;)
+            {
+                var buf = new byte[(int)Math.Min(Chunk, _position - at)];
+                var got = RandomAccess.Read(_out.SafeFileHandle, buf, at);
+                if (0 == got)
+                {
+                    yield break;
+                }
+                at += got;
+                yield return got == buf.Length ? buf : buf.AsSpan(0, got).ToArray();
+            }
+        }
+
+        public void Keep()
+        {
+            try
+            {
+                _out.Flush(true);
+            }
+            catch (Exception)
+            {
+            }
+            Close();
         }
 
         public void Commit()
@@ -180,12 +376,15 @@ public sealed class BinaryFsPlugin : IBinaryFsPlugin
             catch (Exception)
             {
             }
-            try
+            if (Ours(_part))
             {
-                File.Delete(_part);
-            }
-            catch (Exception)
-            {
+                try
+                {
+                    File.Delete(_part);
+                }
+                catch (Exception)
+                {
+                }
             }
         }
 
@@ -198,8 +397,42 @@ public sealed class BinaryFsPlugin : IBinaryFsPlugin
             }
         }
 
+        // Only the file this sink wrote is ever moved into place or removed.
+        private bool Ours(string path)
+        {
+            if (FileStat.Of(path, false) is { } now)
+            {
+                return 0 == now.Errno && FileStat.Reg == now.Type && _id is { } id && FileStat.Same(now, id);
+            }
+            var info = new FileInfo(path);
+            return info.Exists && info.LinkTarget == null;
+        }
+
+        private ProjectNameError Replaced() => _ctx.MakeError(_resumed ? "binary_resume_invalid" : "binary_path_refused",
+            "The partial file was replaced while it was written.");
+
         // No hard-link API here: a move that never replaces, else a checked one.
         private void Place()
+        {
+            if (!Ours(_part))
+            {
+                throw Replaced();
+            }
+            Move();
+            if (!Ours(_file))
+            {
+                try
+                {
+                    File.Delete(_file);
+                }
+                catch (Exception)
+                {
+                }
+                throw Replaced();
+            }
+        }
+
+        private void Move()
         {
             var kind = FileStat.Kind(_file);
             try
@@ -266,12 +499,101 @@ internal static class FileStat
     [DllImport("libSystem.Native", EntryPoint = "SystemNative_FStat", SetLastError = true)]
     private static extern int NativeFStat(SafeFileHandle fd, byte[] buf);
 
+    [DllImport("libc", EntryPoint = "statx", SetLastError = true)]
+    private static extern int NativeStatx(int dirfd, [MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags,
+        uint mask, byte[] buf);
+
+    [DllImport("libc", EntryPoint = "geteuid")]
+    private static extern uint NativeEuid();
+
+    private const int EmptyPath = 0x1000;
+    private const uint OwnerMask = 0x4 | 0x8 | 0x100;
+
+    internal readonly record struct Owner(long Links, long Uid, long Ino);
+
+    private static readonly Lazy<bool> Trusted = new(Layout, LazyThreadSafetyMode.ExecutionAndPublication);
+
+    private static bool _counts;
+
+    internal static bool Reads => !OperatingSystem.IsWindows() && Trusted.Value;
+
     private static Status? Call(Func<byte[], int> stat)
     {
-        if (OperatingSystem.IsWindows())
+        if (!Reads)
         {
             return null;
         }
+        return Raw(stat);
+    }
+
+    // The status layout is the runtime's own, not a contract: a runtime that
+    // moves a field would read a wrong type or an inode of 0, which Same takes
+    // for any file. So the layout is tried on files whose answers are known,
+    // and where one answer is wrong the managed checks stand, as on Windows.
+    private static bool Layout()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return false;
+        }
+        const int size = 4099;
+        var tmp = Path.GetTempPath();
+        var stem = Path.Combine(tmp, ".filestat." + Convert.ToHexString(RandomNumberGenerator.GetBytes(8)));
+        var a = stem + ".a";
+        var b = stem + ".b";
+        try
+        {
+            if (Raw(buf => NativeStat(tmp, buf)) is not { Errno: 0, Type: Dir })
+            {
+                return false;
+            }
+            using (var fa = new FileStream(a, FileMode.CreateNew, FileAccess.ReadWrite))
+            using (var fb = new FileStream(b, FileMode.CreateNew, FileAccess.ReadWrite))
+            {
+                fa.Write(new byte[size]);
+                fa.Flush();
+                fb.WriteByte(1);
+                fb.Flush();
+                var named = Raw(buf => NativeLStat(a, buf));
+                var held = Raw(buf => NativeFStat(fa.SafeFileHandle, buf));
+                var other = Raw(buf => NativeFStat(fb.SafeFileHandle, buf));
+                var holds = named is { Errno: 0, Type: Reg, Size: size } n &&
+                    held is { Errno: 0, Type: Reg, Size: size } h &&
+                    other is { Errno: 0, Type: Reg } o &&
+                    0 != n.Ino && n.Dev == h.Dev && n.Ino == h.Ino && o.Ino != n.Ino;
+                try
+                {
+                    _counts = holds && RawOwner(fa.SafeFileHandle) is { Links: 1 } owner &&
+                        owner.Ino == named!.Value.Ino && owner.Uid == Euid();
+                }
+                catch (Exception)
+                {
+                    _counts = false;
+                }
+                return holds;
+            }
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+        finally
+        {
+            foreach (var f in new[] { a, b })
+            {
+                try
+                {
+                    File.Delete(f);
+                }
+                catch (Exception)
+                {
+                }
+            }
+        }
+    }
+
+    private static Status? Raw(Func<byte[], int> stat)
+    {
         var buf = new byte[256];
         try
         {
@@ -287,6 +609,51 @@ internal static class FileStat
         return new Status(0, BitConverter.ToInt32(buf, 4) & 0xF000, BitConverter.ToInt64(buf, 16),
             BitConverter.ToInt64(buf, 88), BitConverter.ToInt64(buf, 104));
     }
+
+    // The link count and owner of an open file, through statx, whose layout is
+    // the kernel's own; null where there is no statx or the status shim is
+    // not trusted.
+    internal static Owner? OwnerOf(SafeFileHandle handle)
+    {
+        return Reads && _counts ? RawOwner(handle) : null;
+    }
+
+    private static Owner? RawOwner(SafeFileHandle handle)
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return null;
+        }
+        var buf = new byte[256];
+        var added = false;
+        try
+        {
+            handle.DangerousAddRef(ref added);
+            if (0 != NativeStatx((int)handle.DangerousGetHandle(), "", EmptyPath, OwnerMask, buf))
+            {
+                return null;
+            }
+        }
+        catch (Exception err) when (err is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return null;
+        }
+        finally
+        {
+            if (added)
+            {
+                handle.DangerousRelease();
+            }
+        }
+        if (OwnerMask != (BitConverter.ToUInt32(buf, 0) & OwnerMask))
+        {
+            return null;
+        }
+        return new Owner(BitConverter.ToUInt32(buf, 16), BitConverter.ToUInt32(buf, 20),
+            (long)BitConverter.ToUInt64(buf, 32));
+    }
+
+    internal static long Euid() => NativeEuid();
 
     internal static Status? Of(string path, bool follow)
     {

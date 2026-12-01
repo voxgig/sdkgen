@@ -21,6 +21,21 @@ public interface IBinarySink
     void Abort();
 }
 
+// A sink whose partial file can be kept for a later resume.
+public interface IBinaryPartSink : IBinarySink
+{
+    // The partial's base name.
+    string Part { get; }
+    long Size { get; }
+    void Truncate();
+    // The partial's bytes so far.
+    IEnumerable<byte[]> Read();
+    // Closed, the file left in place.
+    void Keep();
+    // The SHA-256 of what the partial holds, base64.
+    string Sha256();
+}
+
 public interface IBinaryHasher
 {
     void Update(byte[] chunk);
@@ -42,13 +57,49 @@ public interface IBinaryFsPlugin
     string Target(Context ctx, string? path, bool overwrite);
     string Folder(Context ctx, string? dir);
     string Inside(Context ctx, string dir, string name);
-    IBinarySink Sink(Context ctx, string file, bool overwrite);
+    // The partial a resume token names, opened and checked before any request.
+    IDisposable ResumePart(Context ctx, string file, Dictionary<string, object?> token);
+    // A fresh partial beside the file, or the kept one ResumePart opened.
+    IBinarySink Sink(Context ctx, string file, bool overwrite, IDisposable? kept = null);
+
+    // Whether this platform reports a file's type and identity, so that a
+    // FIFO, a special file or a replaced file is told apart by them.
+    bool FileIdentity { get; }
 }
 
 public interface IBinaryDigestPlugin
 {
     IBinaryHasher Hasher(string algorithm);
 }
+
+// The resume plugin: the token check and the loop of a Save() that survives a
+// broken body.
+public interface IBinaryResumePlugin
+{
+    Dictionary<string, object?> Check(Context ctx, object? token, string entity, object? match, string slot);
+    void Receive(BinaryResumeEnv env, Context ctx, Response response, Dictionary<string, object?> transfer,
+        BinaryExpect expect, IBinaryPartSink out_);
+}
+
+// What a body must add up to: its declared length, else a bound named by the
+// option that sets it; the digest to verify; whether it is coded.
+public sealed record BinaryExpect(long? Length, long? Cap, string CapName, string? Algorithm, string? Value,
+    bool Coded);
+
+// What the resume plugin's loop needs of this feature for one call, as plain
+// values, so the plugin never names the feature's own methods. Built from the
+// call's context, so nothing a transfer record keeps holds the entity.
+public sealed record BinaryResumeEnv(
+    Dictionary<string, object?> Options,
+    Func<string, IBinaryHasher>? Hasher,
+    Func<Context, Response, Dictionary<string, object?>, BinaryExpect> Expect,
+    Func<string, (string Algorithm, string Value, bool Invalid)?> OfferedDigest,
+    Func<Context, Response, IEnumerable<byte[]>> BodyChunks,
+    Action<Response> CancelBody,
+    string Entity,
+    object? Match,
+    Action<Dictionary<string, object?>> KeepToken,
+    Action<string> DropToken);
 
 public class BinaryFeature : BaseFeature, IBinaryTransfers
 {
@@ -67,14 +118,14 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
     private const long MaxBuffer = 16777216L;
     private const long MaxBytes = 1073741824L;
 
-    private sealed record Expected(long? Length, long? Cap, string CapName, string? Algorithm, string? Value);
-
     private Dictionary<string, object?> _options = new();
     private IBinaryStreamPlugin? _stream;
     private IBinaryFsPlugin? _fs;
     private IBinaryDigestPlugin? _digest;
+    private IBinaryResumePlugin? _resume;
     private readonly ConditionalWeakTable<Dictionary<string, object?>, object> _mine = new();
     private readonly ConditionalWeakTable<object, Dictionary<string, Dictionary<string, object?>>> _info = new();
+    private readonly ConditionalWeakTable<object, Dictionary<string, Dictionary<string, object?>>> _tokens = new();
 
     public BinaryFeature()
     {
@@ -92,6 +143,7 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
             _stream = plugin as IBinaryStreamPlugin ?? _stream;
             _fs = plugin as IBinaryFsPlugin ?? _fs;
             _digest = plugin as IBinaryDigestPlugin ?? _digest;
+            _resume = plugin as IBinaryResumePlugin ?? _resume;
         }
         if (Active && ctx.Client != null)
         {
@@ -106,6 +158,7 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
             "stream" => _stream != null,
             "fs" => _fs != null,
             "digest" => _digest != null,
+            "resume" => _resume != null,
             _ => false,
         };
     }
@@ -125,6 +178,45 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
         lock (slots)
         {
             return slots.TryGetValue(slot, out var info) ? StructUtils.Clone(info) as Dictionary<string, object?> : null;
+        }
+    }
+
+    public Dictionary<string, object?>? Token(object entity, string slot)
+    {
+        if (!_tokens.TryGetValue(entity, out var slots))
+        {
+            return null;
+        }
+        lock (slots)
+        {
+            return slots.TryGetValue(slot, out var token) ? StructUtils.Clone(token) as Dictionary<string, object?> : null;
+        }
+    }
+
+    // The slot's last kept partial, a convenience: the call that kept it also
+    // has it on its error.
+    private void KeepToken(object entity, string slot, Dictionary<string, object?> token)
+    {
+        var slots = _tokens.GetValue(entity, _ => new Dictionary<string, Dictionary<string, object?>>());
+        lock (slots)
+        {
+            slots[slot] = token;
+        }
+    }
+
+    // A call forgets the slot's token only when it is that call's own partial.
+    private void DropToken(object entity, string slot, string part)
+    {
+        if (!_tokens.TryGetValue(entity, out var slots))
+        {
+            return;
+        }
+        lock (slots)
+        {
+            if (slots.TryGetValue(slot, out var token) && Equals(token.GetValueOrDefault("part"), part))
+            {
+                slots.Remove(slot);
+            }
         }
     }
 
@@ -164,6 +256,10 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
             if (!Equals(Opt(_options, "identity"), false))
             {
                 Set("accept-encoding", "identity");
+            }
+            if (transfer.GetValueOrDefault("ifRange") is string ifRange)
+            {
+                Set("if-range", ifRange);
             }
         }
         else if (transfer.GetValueOrDefault("reprDigest") is string repr)
@@ -235,9 +331,39 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
     {
         var plugin = Plugin(call, _fs, "fs", "Save()");
         Allowed(call);
+        var token = ResumeFrom(call, opts);
         var overwrite = Equals(Opt(opts, "overwrite"), true);
         var file = plugin.Target(call.Ctx, path, overwrite);
-        Read(call, opts, ctrl, (ctx, _) => plugin.Sink(ctx, file, overwrite), "sink");
+        using var kept = token == null ? null : plugin.ResumePart(call.Ctx, file, token);
+        var asked = opts;
+        Dictionary<string, object?>? resuming = null;
+        if (token != null)
+        {
+            var offset = Convert.ToInt64(token["offset"]);
+            asked = new Dictionary<string, object?>(opts!)
+            {
+                ["range"] = new Dictionary<string, object?>
+                {
+                    ["start"] = offset,
+                    ["length"] = Convert.ToInt64(token["size"]) - offset,
+                },
+                ["acceptWhole"] = true,
+            };
+            resuming = new Dictionary<string, object?> { ["ifRange"] = token["etag"], ["resumeFrom"] = token };
+        }
+        Read(call, asked, ctrl, (ctx, _) => plugin.Sink(ctx, file, overwrite, kept), "sink", resuming);
+    }
+
+    // A save asked to continue a kept partial: its token checked against this
+    // call, before any file is touched or request made.
+    private Dictionary<string, object?>? ResumeFrom(BinaryCall call, Dictionary<string, object?>? opts)
+    {
+        if (Opt(opts, "resume") is not { } given)
+        {
+            return null;
+        }
+        var plugin = Plugin(call, _resume, "resume", "Save() with a resume token");
+        return plugin.Check(call.Ctx, given, call.Entity.GetName(), call.Entity.Match(), call.Slot);
     }
 
     public void SaveInto(BinaryCall call, string? dir, Dictionary<string, object?>? opts,
@@ -245,6 +371,11 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
     {
         var plugin = Plugin(call, _fs, "fs", "SaveInto()");
         Allowed(call);
+        if (Opt(opts, "resume") != null)
+        {
+            throw call.Ctx.MakeError("binary_resume_invalid", "SaveInto() takes no resume token: resume " +
+                "with Save() and the path the partial belongs to.");
+        }
         var overwrite = Equals(Opt(opts, "overwrite"), true);
         var into = plugin.Folder(call.Ctx, dir);
         Read(call, opts, ctrl, (ctx, transfer) =>
@@ -384,7 +515,8 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
                         ["count"] = Long(transfer, "count"),
                         ["total"] = transfer.GetValueOrDefault("total"),
                         ["attempt"] = Long(transfer, "attempt"),
-                        ["restarted"] = 1 < Long(transfer, "attempt"),
+                        ["restarted"] = transfer.GetValueOrDefault("restarted") is bool restarted
+                            ? restarted : 1 < Long(transfer, "attempt"),
                     });
                 }
                 catch (Exception)
@@ -398,7 +530,7 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
 
     private Dictionary<string, object?> Read(BinaryCall call, Dictionary<string, object?>? opts,
         Dictionary<string, object?>? ctrl, Func<Context, Dictionary<string, object?>, IBinarySink>? sink,
-        string mode)
+        string mode, Dictionary<string, object?>? resuming = null)
     {
         Allowed(call);
         var range = Opt(opts, "range");
@@ -412,7 +544,12 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
         {
             transfer["range"] = new Dictionary<string, object?>(asked);
         }
+        foreach (var kv in resuming ?? new Dictionary<string, object?>())
+        {
+            transfer[kv.Key] = kv.Value;
+        }
         transfer["acceptWhole"] = Equals(Opt(opts, "acceptWhole"), true);
+        transfer["keepPartial"] = Equals(Opt(opts, "keepPartial"), true);
         if ("defer" == mode)
         {
             transfer["streamed"] = true;
@@ -461,7 +598,7 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
     private void Receive(Context ctx, Response response, Dictionary<string, object?> transfer,
         Func<Context, Dictionary<string, object?>, IBinarySink>? sink, string mode)
     {
-        Expected expect;
+        BinaryExpect expect;
         try
         {
             expect = ExpectOf(ctx, response, transfer, mode);
@@ -492,6 +629,14 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
             throw;
         }
 
+        // A sink that can be kept is resumed through, where the plugin is.
+        if (_resume != null && out_ is IBinaryPartSink part)
+        {
+            chunks.Dispose();
+            _resume.Receive(ResumeEnv(ctx, transfer), ctx, response, transfer, expect, part);
+            return;
+        }
+
         try
         {
             while (chunks.MoveNext())
@@ -513,6 +658,21 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
             CancelBody(response);
             throw;
         }
+    }
+
+    private BinaryResumeEnv ResumeEnv(Context ctx, Dictionary<string, object?> transfer)
+    {
+        var digest = _digest;
+        object entity = ctx.Entity!;
+        var slot = transfer.GetValueOrDefault("slot") as string ?? "";
+        return new BinaryResumeEnv(_options,
+            digest == null ? null : digest.Hasher,
+            (c, response, t) => ExpectOf(c, response, t, "sink"),
+            OfferedDigest, BodyChunks, CancelBody,
+            ctx.Entity?.GetName() ?? "",
+            StructUtils.Clone(ctx.Entity?.Match()),
+            token => KeepToken(entity, slot, token),
+            part => DropToken(entity, slot, part));
     }
 
     // A coded error raised while the caller reads a stream() carries the
@@ -555,7 +715,7 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
 
     // The checks an answer must pass before a byte of it is taken, and what its
     // body must then add up to.
-    private Expected ExpectOf(Context ctx, Response response, Dictionary<string, object?> transfer, string mode)
+    private BinaryExpect ExpectOf(Context ctx, Response response, Dictionary<string, object?> transfer, string mode)
     {
         var headers = response.Headers;
         var status = response.Status;
@@ -604,7 +764,9 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
             var answered = Util.SdkUtility.ContentRange(Response.HeaderValue(headers, "content-range"));
             if (!Util.SdkUtility.RangeAnswered(range, answered))
             {
-                throw ctx.MakeError("binary_truncated", range == null
+                throw transfer.GetValueOrDefault("resumeFrom") != null ? ctx.MakeError("binary_resume_invalid",
+                    "The resume token does not fit this download: the server answered a range other than the " +
+                    "rest of the file.") : ctx.MakeError("binary_truncated", range == null
                     ? "The server answered part of a file where the whole was asked for."
                     : "The server answered a range other than the one asked for (" +
                     RangeHeader(range).Replace("bytes=", "") + ").");
@@ -649,7 +811,9 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
                 " digest is not a base64 value.");
         }
         var requireDigest = Equals(Opt(_options, "requireDigest"), true);
-        if (digest == null && requireDigest)
+        // A resume's partial answer: the plugin asks for a digest of the whole file.
+        var resuming = 206 == status && transfer.GetValueOrDefault("resumeFrom") != null;
+        if (digest == null && requireDigest && !resuming)
         {
             throw ctx.MakeError("binary_digest_required", encoded ? "The server answered a coded file, " +
                 "whose digest cannot be verified, and this SDK requires one (option requireDigest)." :
@@ -679,17 +843,18 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
             };
         }
 
-        return new Expected(length,
+        return new BinaryExpect(length,
             memory ? max : length == null ? Util.SdkUtility.NumericOption(Opt(_options, "maxBytes"), MaxBytes) : null,
             memory ? "maxBuffer" : "maxBytes",
             _digest == null ? null : digest?.Algorithm,
-            _digest == null ? null : digest?.Value);
+            _digest == null ? null : digest?.Value,
+            encoded);
     }
 
     // The body's chunks, counted and hashed as they pass; the last read fails
     // when the count or the digest is not what the answer declared.
     private IEnumerable<byte[]> Verified(Context ctx, Response response, Dictionary<string, object?> transfer,
-        Expected expect)
+        BinaryExpect expect)
     {
         var hasher = expect.Algorithm == null ? null : _digest!.Hasher(expect.Algorithm);
         var tick = transfer.GetValueOrDefault("tick") as Action<bool>;
