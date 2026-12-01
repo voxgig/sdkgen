@@ -447,6 +447,17 @@ function exampleVarName(name: string, lang: string): string {
 }
 
 
+// A file example's variable for its entity: the entity's usual example name,
+// unless the example declares that name for something of its own.
+function fileExampleVarName(name: string, lang: string, locals: string[]): string {
+  let v = exampleVarName(name, lang)
+  while (locals.includes(v)) {
+    v += '_'
+  }
+  return v
+}
+
+
 // Plurals go on a fixed noun, never on an entity name.
 function entityItemsPhrase(name: string): string {
   return 'the ' + name + ' items'
@@ -521,6 +532,7 @@ export {
   isReservedName,
   safeVarName,
   exampleVarName,
+  fileExampleVarName,
   entityItemsPhrase,
   entityListVar,
   phpEntityAccessor,

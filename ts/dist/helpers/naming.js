@@ -3,6 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.isReservedName = isReservedName;
 exports.safeVarName = safeVarName;
 exports.exampleVarName = exampleVarName;
+exports.fileExampleVarName = fileExampleVarName;
 exports.entityItemsPhrase = entityItemsPhrase;
 exports.entityListVar = entityListVar;
 exports.phpEntityAccessor = phpEntityAccessor;
@@ -380,6 +381,15 @@ function exampleVarName(name, lang) {
         return v + '_';
     if ((EXAMPLE_GLOBALS[lang] || []).includes(v))
         return v + '_';
+    return v;
+}
+// A file example's variable for its entity: the entity's usual example name,
+// unless the example declares that name for something of its own.
+function fileExampleVarName(name, lang, locals) {
+    let v = exampleVarName(name, lang);
+    while (locals.includes(v)) {
+        v += '_';
+    }
     return v;
 }
 // Plurals go on a fixed noun, never on an entity name.

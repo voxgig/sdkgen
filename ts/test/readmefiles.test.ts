@@ -6,6 +6,7 @@ import { memfs } from 'memfs'
 
 import {
   ReadmeRefFiles, ReadmeEntityFiles, bodyNote, fileMethods, slotMedia, entitySlots,
+  fileExampleVarName,
 } from '../dist/sdkgen.js'
 import { ReadmeFeatures } from '../dist/cmp/ReadmeFeatures.js'
 import { ReadmeRefSession } from '../dist/cmp/ReadmeFiles.js'
@@ -272,5 +273,16 @@ describe('readme files', () => {
       ['test', 'log', 'binary'])
     strictEqual(await render(without, () => ReadmeRefSession({
       target: without.main.kit.target.ts, entity: entity(without, 'upload'), lang: RESUMING })), '')
+  })
+
+  // An entity called what an example calls its handle or its content would be
+  // declared again by the example that shows it.
+  test('a file example names its entity apart from its own variables', () => {
+    const locals = ['client', 'client_', 'handle', 'content']
+    strictEqual(fileExampleVarName('artwork', 'ts', locals), 'artwork')
+    strictEqual(fileExampleVarName('content', 'ts', locals), 'content_')
+    strictEqual(fileExampleVarName('handle', 'go', locals), 'handle_')
+    strictEqual(fileExampleVarName('client', 'ts', locals), 'client__')
+    strictEqual(fileExampleVarName('content', 'ts', []), 'content')
   })
 })
