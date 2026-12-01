@@ -774,7 +774,10 @@ int main() {
 
   Value entities = getp(sharedConfig(), "entity");
   for (const auto& ename : sortedKeys(entities)) {
-    if (!CLIENT->entityByName(ename)) continue;
+    SdkEntityPtr probe = CLIENT->entityByName(ename);
+    if (!probe) continue;
+    // An upload session's append is its driver's, not a slot.
+    bool session = nullptr != binarySessionOf(probe.get());
     Value ops = getp(getp(entities, ename), "op");
     for (const auto& op : sortedKeys(ops)) {
       bool writes = "create" == op || "update" == op || "patch" == op;
@@ -787,14 +790,14 @@ int main() {
         try {
           if (writes && ("form" == rbk || "multipart" == rbk)) encodedCase(ename, op, point, label);
           if (writes && "raw" == rbk) {
-            rawSendCase(ename, op, point, label);
+            if (!session) rawSendCase(ename, op, point, label);
             bareStreamCase(ename, op, point, label);
           }
           if ("load" == op && "raw" == as_str(getp(getp(point, "response"), "kind"))) {
             rawReadCase(ename, point, label);
-            if (is_true(getp(getp(point, "response"), "binary"))) coreCases(ename, point, label);
+            if (is_true(getp(getp(point, "response"), "binary")) && !session) coreCases(ename, point, label);
           }
-          originCases(ename, op, point, label);
+          if (!session) originCases(ename, op, point, label);
         } catch (const SdkErrorPtr& err) {
           report(false, label, err->code + ": " + err->msg);
         }

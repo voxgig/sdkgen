@@ -201,6 +201,7 @@ main: kit: feature: binary: {
       def: ocaml: { 'Tus_plugin.plugin': 'feature/binary/plugin/session_tus/tus_plugin.ml' }
       def: scala: { 'SCALAPACKAGE.feature.binary.TusPlugin': 'feature/binary/plugin/session_tus/TusPlugin.scala' }
       def: clojure: { 'sdk.feature.binary.plugin.session-tus.tus/plugin': 'feature/binary/sdk/feature/binary/plugin/session_tus/tus.clj' }
+      def: cpp: { binarySessionTusPlugin: 'feature/binary/plugin/session-tus/TusPlugin.hpp' }
     }
 
     'session-rufh': {
@@ -232,6 +233,7 @@ main: kit: feature: binary: {
       def: ocaml: { 'Rufh_plugin.plugin': 'feature/binary/plugin/session_rufh/rufh_plugin.ml' }
       def: scala: { 'SCALAPACKAGE.feature.binary.RufhPlugin': 'feature/binary/plugin/session_rufh/RufhPlugin.scala' }
       def: clojure: { 'sdk.feature.binary.plugin.session-rufh.rufh/plugin': 'feature/binary/sdk/feature/binary/plugin/session_rufh/rufh.clj' }
+      def: cpp: { binarySessionRufhPlugin: 'feature/binary/plugin/session-rufh/RufhPlugin.hpp' }
     }
   }
 

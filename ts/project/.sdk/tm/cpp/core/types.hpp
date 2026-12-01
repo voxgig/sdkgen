@@ -183,6 +183,93 @@ struct BinaryResumeToken {
   }
 };
 
+// An upload session's token: plain data, and a capability. `size` is -1
+// where it is not known; an empty `url` or `sha256` is none. Request data is
+// a closed value union, so the token is a record of its own.
+struct BinarySessionToken {
+  std::string entity;
+  std::string dialect;
+  std::map<std::string, std::string> match;
+  int64_t offset = 0;
+  int64_t size = -1;
+  std::string url;
+  std::string sha256;
+
+  Value toValue() const {
+    Value m = vmap();
+    for (const auto& kv : match) map_put(m, kv.first, Value(kv.second));
+    Value v = vmap({ { "binary$", Value("session") }, { "entity", Value(entity) },
+      { "dialect", Value(dialect) }, { "match", m }, { "offset", Value(offset) } });
+    if (0 <= size) map_put(v, "size", Value(size));
+    if (!url.empty()) map_put(v, "url", Value(url));
+    if (!sha256.empty()) map_put(v, "sha256", Value(sha256));
+    return v;
+  }
+
+  std::string json() const { return vs::jsonify(toValue(), 0); }
+
+  // A token read back from its value form: nothing where the struct cannot
+  // hold it (not a session's, a match that is not a map of scalars, a number
+  // that is not whole, a size below zero). An offset below zero is held, and
+  // resume() refuses it.
+  static std::optional<BinarySessionToken> fromValue(const Value& v) {
+    if (!v.is_map() || "session" != as_str(getp(v, "binary$"))) return std::nullopt;
+    auto whole = [](const Value& n, int64_t& out) {
+      if (n.is_int()) {
+        out = n.as_int();
+        return true;
+      }
+      if (n.is_double() && n.as_double() == static_cast<double>(static_cast<int64_t>(n.as_double())) &&
+          n.as_double() < 9007199254740992.0 && -9007199254740992.0 < n.as_double()) {
+        out = static_cast<int64_t>(n.as_double());
+        return true;
+      }
+      return false;
+    };
+    auto text = [](const Value& t) { return t.is_undef() || t.is_string(); };
+    Value entity = getp(v, "entity"), dialect = getp(v, "dialect"), match = getp(v, "match");
+    Value url = getp(v, "url"), sha = getp(v, "sha256"), size = getp(v, "size");
+    if (!entity.is_string() || !dialect.is_string() || !match.is_map() || !text(url) || !text(sha)) {
+      return std::nullopt;
+    }
+    BinarySessionToken t;
+    for (const auto& kv : *match.as_map()) {
+      if (kv.second.is_map() || kv.second.is_list()) return std::nullopt;
+      if (!is_nullish(kv.second)) t.match[kv.first] = BinaryResumeToken::matchText(kv.second);
+    }
+    if (!whole(getp(v, "offset"), t.offset)) return std::nullopt;
+    if (!is_nullish(size) && (!whole(size, t.size) || t.size < 0)) return std::nullopt;
+    t.entity = entity.as_string();
+    t.dialect = dialect.as_string();
+    t.url = as_str(url);
+    t.sha256 = as_str(sha);
+    return t;
+  }
+
+  static std::optional<BinarySessionToken> parse(const std::string& json) {
+    return fromValue(vs::parse_json(json));
+  }
+};
+
+// What the SDK knows of one upload session, kept on its entity instance for
+// as long as that lives: where the create said it is, and how far it has
+// gone. -1 and "" are not known.
+struct BinarySessionState {
+  std::string location;
+  std::string origin;
+  int64_t size = -1;
+  int64_t offset = -1;
+  std::string sha256;
+  bool resumed = false;
+};
+
+// A session entity's model fact: its dialect and the operations it runs.
+struct BinarySessionDef {
+  std::string dialect;
+  std::string append;
+  std::string offset;
+};
+
 // ---- SdkError ---------------------------------------------------------
 
 class SdkError : public std::runtime_error {
@@ -290,6 +377,15 @@ public:
   bool replayable = false;
   bool spent = false;   // not replayable, and read
   virtual void start(const CtxPtr& ctx) = 0;
+  // An attempt from `offset`: a source that can be read again opens there; a
+  // stream reads past the bytes before it, once. start() is startAt(0).
+  virtual void startAt(const CtxPtr& ctx, int64_t offset) {
+    if (0 != offset) {
+      throw std::make_shared<SdkError>("binary_source_refused", "This source cannot be opened at "
+        "an offset.", ctx.get());
+    }
+    start(ctx);
+  }
   // The next chunk, empty at the end.
   virtual std::string read(const CtxPtr& ctx) = 0;
   virtual void close() {}
@@ -387,6 +483,15 @@ struct BinaryTransfer {
   bool keepPartial = false;
   std::optional<bool> restarted;
   std::optional<BinaryResumeToken> resumeFrom;
+  // An upload session's run: the dialect's headers, lowercase, which the
+  // feature sends, and the answer's headers, which it records.
+  struct Session {
+    std::string dialect;
+    std::string phase; // "offset" | "append"
+    std::map<std::string, std::string> headers;
+    std::optional<std::map<std::string, std::string>> answer;
+  };
+  std::optional<Session> session;
   // A stream() handed to the caller: its bytes are read after the record,
   // so it carries no count.
   bool streamed = false;
@@ -1138,6 +1243,33 @@ public:
   std::map<std::string, BinaryInfo> binaryInfo;
   // Each slot's last kept partial's token, for as long as the entity lives.
   std::map<std::string, BinaryResumeToken> binaryToken;
+  // An upload session entity's record: a member, where ts keeps a WeakMap,
+  // so it goes with the instance.
+  BinarySessionState binarySession;
+};
+
+// The mark of an upload session entity, and its surface: send() moves a
+// whole source through the entity's own operations, token() is what resumes
+// the session elsewhere, resume() a new instance from a token.
+class BinarySessionEntity {
+public:
+  virtual ~BinarySessionEntity() = default;
+  virtual const BinarySessionDef& sessionDef() const = 0;
+  virtual SdkEntityPtr send(BinarySource source, const Value& opts = Value::undef(),
+                            const Value& ctrl = Value::undef()) = 0;
+  virtual BinarySessionToken token() = 0;
+  virtual SdkEntityPtr resume(const BinarySessionToken& token) = 0;
+};
+
+// An entity as a session, or null.
+inline BinarySessionEntity* binarySessionOf(SdkEntity* entity) {
+  return dynamic_cast<BinarySessionEntity*>(entity);
+}
+
+// A session's call, as the binary feature receives it.
+struct BinarySessionCall {
+  SdkEntityPtr entity;
+  BinarySessionDef def;
 };
 
 // A handle's call, as the binary feature receives it.
@@ -1174,7 +1306,23 @@ struct BinaryApi {
   std::function<SdkEntityPtr(const BinaryCall&, const std::string& path, const BinaryResumeToken& token,
                              const Value& opts, const Value& ctrl)> saveResume;
   std::function<std::optional<BinaryResumeToken>(const SdkEntity* entity, const std::string& slot)> token;
+  // An upload session's driver.
+  std::function<SdkEntityPtr(const BinarySessionCall&, BinarySource, const Value& opts,
+                             const Value& ctrl)> sessionSend;
+  std::function<BinarySessionToken(const BinarySessionCall&)> sessionToken;
+  std::function<SdkEntityPtr(const BinarySessionCall&, const BinarySessionToken&)> sessionResume;
 };
+
+// The binary feature's API for a session entity, or binary_feature_inactive.
+inline BinaryApi* binarySessionApi(SdkEntity* entity) {
+  SdkClient* client = entity->sdkClient();
+  BinaryApi* api = nullptr == client ? nullptr : client->binary.get();
+  if (nullptr == api) {
+    throw std::make_shared<SdkError>("binary_feature_inactive", "Entity \"" + entity->getName() +
+      "\" is an upload session: send(), token() and resume() need the binary feature.", nullptr);
+  }
+  return api;
+}
 
 // ---- EntityBase (shared entity runtime + runOp) -----------------------
 

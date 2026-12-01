@@ -13768,6 +13768,8 @@ const CODEC_LANES: CodecLane[] = [
     target: 'cpp',
     runner: 'test/codec_test.cpp',
     needs: 'make and a C++17 compiler',
+    // cpp names an entity's source after the entity alone.
+    session: /(^|\/)entity\/(upload|part)\.hpp$/,
     prepare: (sdkroot) => {
       const built = run(toolchain('make')!, ['CXX=' + cleanCxx(), 'test/codec_test.out'], sdkroot)
       return built.ok ? null : 'the generated SDK or its codec suite does not build:\n' + tail(built.out)
@@ -14231,7 +14233,7 @@ const SESSION_LINE = /binary: session ran (\d+) case\(s\), (\d+) failed/
 
 // The targets whose binary suite drives upload sessions, in both dialects:
 // their lane generates the session entities and turns the dialect plugins on.
-const SESSION_TARGETS = ['c', 'clojure', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'ts', 'zig']
+const SESSION_TARGETS = ['c', 'clojure', 'cpp', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'ts', 'zig']
 
 const SESSION_PLUGINS = ['session-rufh', 'session-tus']
 
@@ -14807,8 +14809,12 @@ int main() {
   std::cout << "BINARY-OFF " << codeOf([&]() { h.save("x"); }) << ","
             << codeOf([&]() { h.stream(); }) << ","
             << codeOf([&]() { binary::path(*client, "x"); }) << ","
-            << codeOf([&]() { binary::stream(*client, []() { return std::optional<std::string>(); }); })
-            << "\\n";
+            << codeOf([&]() { binary::stream(*client, []() { return std::optional<std::string>(); }); });
+  SdkEntityPtr upload = client->entityByName("upload");
+  if (BinarySessionEntity* up = binarySessionOf(upload.get())) {
+    std::cout << "," << codeOf([&]() { up->send(binary::bytes(std::string("x"))); });
+  }
+  std::cout << "\\n";
   return 0;
 }
 `

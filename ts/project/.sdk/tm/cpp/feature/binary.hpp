@@ -22,6 +22,7 @@
 #include "base.hpp"
 #include "options.hpp"
 #include "binary/BinaryFeature.hpp"
+#include "binary/BinarySession.hpp"
 
 namespace sdk {
 
@@ -308,6 +309,8 @@ public:
   BinaryPluginPtr fsPlugin;
   BinaryPluginPtr digestPlugin;
   BinaryPluginPtr resumePlugin;
+  BinaryPluginPtr tusPlugin;
+  BinaryPluginPtr rufhPlugin;
 
   BinaryFeature() : BaseFeature("binary", "0.1.0", true) {}
 
@@ -320,6 +323,8 @@ public:
       else if ("fs" == p->name) fsPlugin = p;
       else if ("digest" == p->name) digestPlugin = p;
       else if ("resume" == p->name) resumePlugin = p;
+      else if ("session-tus" == p->name) tusPlugin = p;
+      else if ("session-rufh" == p->name) rufhPlugin = p;
     }
     if (!active || nullptr == ctx->client) return;
     ctx->client->binary = makeApi(ctx);
@@ -340,6 +345,9 @@ public:
     if (!t || t->owner != this || !ctx->spec) return;
     if (!ctx->spec->headers.is_map()) ctx->spec->headers = vmap();
     Value headers = ctx->spec->headers;
+    if (t->session) {
+      for (const auto& kv : t->session->headers) binaryfeature::headerSet(headers, kv.first, kv.second);
+    }
     if ("read" == t->direction) {
       if (t->ranged) binaryfeature::headerSet(headers, "range", binaryfeature::rangeText(*t));
       if (on("identity")) binaryfeature::headerSet(headers, "accept-encoding", "identity");
@@ -354,6 +362,10 @@ public:
   // What an upload's answer says of the stored version.
   void preDone(CtxPtr ctx) override {
     BinaryTransferPtr t = ctx->transfer;
+    if (active) {
+      if (t && t->owner == this) binarysession::answer(ctx, t);
+      binarysession::done(ctx);
+    }
     if (!active || !t || t->owner != this || "write" != t->direction || !ctx->result) return;
     sent(*t);
     BinaryInfo info;
@@ -985,13 +997,26 @@ private:
     return call.entity;
   }
 
+  // What an upload session's driver needs of this feature.
+  binarysession::Env sessionEnv() {
+    binarysession::Env env;
+    env.options = options;
+    env.tus = tusPlugin;
+    env.rufh = rufhPlugin;
+    env.owner = this;
+    env.write = on("write");
+    env.denied = [this](const CtxPtr& c) { return denied(c, "write"); };
+    return env;
+  }
+
   std::shared_ptr<BinaryApi> makeApi(const CtxPtr& ctx) {
     auto api = std::make_shared<BinaryApi>();
     BinaryFeature* self = this;
     CtxPtr root = ctx;
     api->has = [self](const std::string& plugin) {
       return ("stream" == plugin && self->streamPlugin) || ("fs" == plugin && self->fsPlugin) ||
-        ("digest" == plugin && self->digestPlugin) || ("resume" == plugin && self->resumePlugin);
+        ("digest" == plugin && self->digestPlugin) || ("resume" == plugin && self->resumePlugin) ||
+        ("session-tus" == plugin && self->tusPlugin) || ("session-rufh" == plugin && self->rufhPlugin);
     };
     api->streamSource = [self, root](std::function<std::optional<std::string>()> read,
                                      int64_t size, std::optional<std::string> name,
@@ -1022,6 +1047,13 @@ private:
       auto it = e->binaryToken.find(slot);
       if (it == e->binaryToken.end()) return std::nullopt;
       return it->second;
+    };
+    api->sessionSend = [self](const BinarySessionCall& c, BinarySource s, const Value& o, const Value& k) {
+      return binarysession::send(self->sessionEnv(), c, std::move(s), o, k);
+    };
+    api->sessionToken = [](const BinarySessionCall& c) { return binarysession::token(c); };
+    api->sessionResume = [](const BinarySessionCall& c, const BinarySessionToken& token) {
+      return binarysession::resume(c, token);
     };
     api->info = [](const SdkEntity* e, const std::string& slot) -> std::optional<BinaryInfo> {
       auto it = e->binaryInfo.find(slot);

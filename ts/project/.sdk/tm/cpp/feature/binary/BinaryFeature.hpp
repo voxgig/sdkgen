@@ -82,8 +82,22 @@ struct BinaryResumeEnv {
   std::function<void(const std::string& part)> dropToken;
 };
 
+// An answer's headers, by lowercase name.
+using BinaryHeaders = std::map<std::string, std::string>;
+
 struct BinaryPlugin {
   std::string name;
+  // session-tus, session-rufh: an upload session's wire dialect. A number
+  // read from a header is util::digitsOf's: -1 not stated, -2 does not fit.
+  std::string dialect;
+  std::string revision;
+  std::function<BinaryHeaders()> offsetHeaders;
+  std::function<BinaryHeaders(int64_t offset, int64_t length, bool last)> appendHeaders;
+  std::function<int64_t(const BinaryHeaders&)> offsetOf;
+  std::function<int64_t(const BinaryHeaders&)> sizeOf;
+  // Empty where the dialect has none: -1 is no limit; nullopt no statement.
+  std::function<int64_t(const BinaryHeaders&)> limitOf;
+  std::function<std::optional<bool>(const BinaryHeaders&)> completeOf;
   // stream: a source read once from the caller's function.
   std::function<BinarySource(const CtxPtr&, std::function<std::optional<std::string>()> read,
                              int64_t size, std::optional<std::string> name,

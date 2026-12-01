@@ -618,6 +618,16 @@ inline std::string joinUrl(const std::string& base, const std::string& location)
   return out + lquery;
 }
 
+// A Location an answer gives on another origin than the request's names a
+// resource there, such as an upload session: a capability from the moment
+// the answer arrives.
+inline void registerLocation(const CtxPtr& ctx, const std::string& requested, const Value& res) {
+  std::string location = headerValue(getp(res, "headers"), "location");
+  if (location.empty()) return;
+  std::string to = joinUrl(requested, location);
+  if (!to.empty() && originOf(to) && !sameOrigin(requested, to)) registerCapability(ctx, to);
+}
+
 // A request whose body was built from a binary source.
 inline bool carriesFile(const CtxPtr& ctx) {
   return ctx && ((ctx->given && !ctx->given->empty()) ||

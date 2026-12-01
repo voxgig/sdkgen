@@ -5,6 +5,7 @@
 #ifndef SDK_FEATURE_BINARY_STREAM_PLUGIN_HPP
 #define SDK_FEATURE_BINARY_STREAM_PLUGIN_HPP
 
+#include <algorithm>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -26,9 +27,30 @@ public:
     }
     spent = true;
     count = 0;
+    skip = 0;
+  }
+
+  // The bytes before the offset are read and dropped: a stream cannot seek,
+  // and is read once either way.
+  void startAt(const CtxPtr& ctx, int64_t offset) override {
+    start(ctx);
+    skip = offset;
   }
 
   std::string read(const CtxPtr& ctx) override {
+    std::string chunk = pull(ctx);
+    while (0 < skip && !chunk.empty()) {
+      std::size_t drop = static_cast<std::size_t>(std::min<int64_t>(skip, chunk.size()));
+      skip -= static_cast<int64_t>(drop);
+      chunk = drop < chunk.size() ? chunk.substr(drop) : pull(ctx);
+    }
+    return chunk;
+  }
+
+private:
+  int64_t skip = 0;
+
+  std::string pull(const CtxPtr& ctx) {
     std::string chunk;
     while (chunk.empty()) {
       std::optional<std::string> got;

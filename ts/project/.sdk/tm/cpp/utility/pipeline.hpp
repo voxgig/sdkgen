@@ -1562,6 +1562,7 @@ inline ResponsePtr makeRequest(CtxPtr ctx) {
     response = std::make_shared<Response>();
     response->err = e;
   } else if (fetched.is_map()) {
+    util::registerLocation(ctx, url.is_string() ? url.as_string() : "", fetched);
     response = std::make_shared<Response>(fetched);
   } else {
     response->err = ctx->makeError("request_invalid_response", "response: invalid type");

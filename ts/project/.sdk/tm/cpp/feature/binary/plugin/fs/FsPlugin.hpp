@@ -119,6 +119,17 @@ public:
     left = size;
   }
 
+  void startAt(const CtxPtr& ctx, int64_t offset) override {
+    start(ctx);
+    if (0 == offset) return;
+    if (offset < 0 || size < offset || static_cast<off_t>(offset) != lseek(fd, static_cast<off_t>(offset), SEEK_SET)) {
+      int e = errno;
+      close();
+      throw failed(ctx, "binary_source_refused", "The file given to binary.path() cannot be read", e);
+    }
+    left = size - offset;
+  }
+
   std::string read(const CtxPtr& ctx) override {
     if (0 == left) return std::string();
     std::string buf(static_cast<std::size_t>(std::min<int64_t>(left, CHUNK)), '\0');

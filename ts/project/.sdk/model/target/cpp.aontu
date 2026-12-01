@@ -8,7 +8,7 @@ main: kit: target: cpp: {
   base: 'BASE'
   srcfeature: false
 
-  codec: tier: 'streamed'
+  codec: tier: 'resumable'
 
   provides: { sekreto: true, schema: true, binary: true }
 

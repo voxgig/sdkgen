@@ -220,7 +220,11 @@ bool isBinary(const Value& side) {
 
 void findSlots() {
   Value entities = getp(sharedConfig(), "entity");
+  ProjectNameSDK probe(vmap({ { "base", Value("http://127.0.0.1:1") } }));
   for (const auto& ename : sortedKeys(entities)) {
+    // An upload session's append is its driver's, not a slot.
+    SdkEntityPtr e = probe.entityByName(ename);
+    if (e && nullptr != binarySessionOf(e.get())) continue;
     Value ops = getp(getp(entities, ename), "op");
     for (const auto& op : sortedKeys(ops)) {
       bool writes = "update" == op || "patch" == op || "create" == op;
@@ -3108,6 +3112,888 @@ void resumeCases() {
   std::cout << "binary: resume ran " << RES_RAN << " case(s), " << RES_FAILED << " failed\n";
 }
 
+// ---- the session block (upload sessions, both dialects) ----------------------
+//
+// This SDK ships no transport: the session listener is a scripted
+// system.fetch that keeps each upload in this process and answers one call at
+// a time, reading the case's fault as the call arrives, so no answer outlives
+// its case and there is no window between cases. Where the reference cuts a
+// socket, the fetch reads part of the append's body and then fails.
+
+int SES_RAN = 0;
+int SES_FAILED = 0;
+
+constexpr std::size_t SESSION_SIZE = 5000;
+
+std::string sessionContent(int seed) {
+  std::string buf(SESSION_SIZE, '\0');
+  for (std::size_t i = 0; i < SESSION_SIZE; i++) buf[i] = static_cast<char>((i * 13 + seed) & 255);
+  return buf;
+}
+
+struct SessionRef {
+  std::string entity;
+  std::string path;
+  std::string dialect;
+};
+
+std::vector<SessionRef> FOUND;
+
+void findSessions() {
+  auto probe = client();
+  Value entities = getp(sharedConfig(), "entity");
+  for (const auto& ename : sortedKeys(entities)) {
+    SdkEntityPtr e = probe->entityByName(ename);
+    BinarySessionEntity* s = e ? binarySessionOf(e.get()) : nullptr;
+    Value points = getp(getp(getp(getp(entities, ename), "op"), "create"), "points");
+    if (nullptr == s || !points.is_list() || points.as_list()->empty()) continue;
+    FOUND.push_back({ ename, urlOf((*points.as_list())[0]), s->sessionDef().dialect });
+  }
+}
+
+BinarySessionEntity* sess(const SdkEntityPtr& e) {
+  BinarySessionEntity* s = binarySessionOf(e.get());
+  if (nullptr == s) throw Fail{ "not a session entity" };
+  return s;
+}
+
+std::string pluginOf(const SessionRef& ref) { return "tus" == ref.dialect ? "session-tus" : "session-rufh"; }
+
+std::shared_ptr<ProjectNameSDK> sessionClient(const std::string& base, Value fetch,
+                                              const Value& binary = Value::undef()) {
+  Value opts = vmap({ { "active", Value(true) } });
+  if (binary.is_map()) {
+    for (const auto& kv : *binary.as_map()) map_put(opts, kv.first, kv.second);
+  }
+  static std::vector<std::shared_ptr<ProjectNameSDK>> keep;
+  keep.push_back(std::make_shared<ProjectNameSDK>(vmap({ { "base", Value(base) },
+    { "system", vmap({ { "fetch", fetch } }) }, { "feature", vmap({ { "binary", opts } }) } })));
+  return keep.back();
+}
+
+Value fetchOf(std::function<Value(const std::string&, const Value&)> fn) {
+  return Value(vs::Injector([fn](vs::Injection&, const Value& args, const std::string&, const Value&) -> Value {
+    return fn(as_str(vs::getelem(args, Value(int64_t(0)))), vs::getelem(args, Value(int64_t(1))));
+  }));
+}
+
+struct Req {
+  std::string method;
+  std::string path;
+  std::map<std::string, std::string> headers;
+  Value body;
+};
+
+Req reqOf(const std::string& url, const Value& def) {
+  Req r;
+  r.method = as_str(getp(def, "method"));
+  std::size_t scheme = url.find("://");
+  std::size_t slash = url.find('/', std::string::npos == scheme ? 0 : scheme + 3);
+  r.path = std::string::npos == slash ? "/" : url.substr(slash);
+  r.path = r.path.substr(0, r.path.find('?'));
+  Value headers = getp(def, "headers");
+  if (headers.is_map()) {
+    for (const auto& kv : *headers.as_map()) r.headers[lower(kv.first)] = util::itemText(kv.second);
+  }
+  r.body = mapget(def, "body");
+  return r;
+}
+
+std::string hdr(const Req& r, const std::string& name) {
+  auto it = r.headers.find(name);
+  return r.headers.end() == it ? std::string() : it->second;
+}
+
+// A body's first `limit` bytes as a transport reads them; a source's failure
+// is the transport's, and goes on up.
+std::string bodyOf(const Value& body, std::size_t limit = std::string::npos) {
+  if (body.is_string()) return body.as_string();
+  std::string out;
+  while (body.is_injector() && out.size() < limit) {
+    vs::Injection inj(Value::undef(), Value::undef());
+    Value chunk = body.as_injector()(inj, Value::undef(), std::string(""), Value::undef());
+    if (!chunk.is_string() || chunk.as_string().empty()) break;
+    out += chunk.as_string();
+  }
+  return out;
+}
+
+std::string lastSegment(const std::string& path) {
+  std::size_t at = path.rfind('/');
+  return std::string::npos == at ? path : path.substr(at + 1);
+}
+
+Value said(int status, Value headers, const Value& body = Value::undef()) {
+  Value out = vmap({ { "status", Value(status) }, { "statusText", Value(std::to_string(status)) },
+    { "headers", headers }, { "json", json_thunk(body) } });
+  if (!body.is_undef()) map_put(out, "body", Value(vs::jsonify(body, 0)));
+  return out;
+}
+
+SdkErrorPtr hangup() {
+  return std::make_shared<SdkError>("request_failed", "socket hang up", nullptr);
+}
+
+// ---- the listener: every session of both dialects, by path ----
+
+struct Upload {
+  int64_t size = 0;
+  std::string bytes;
+  std::string dialect;
+  std::string location;
+};
+
+struct Patch {
+  std::map<std::string, std::string> headers;
+  std::size_t length;
+};
+
+std::map<std::string, Upload> KEPT;
+std::string SFAULT;
+std::vector<Patch> PATCHES;
+int OFFSET_READS = 0;
+const std::string SESSION_BASE = "http://127.0.0.1:1";
+const std::string ELSEWHERE = "http://localhost:9";
+
+Value sessionListener(const std::string& url, const Value& def) {
+  Req r = reqOf(url, def);
+  std::string dialect;
+  for (const auto& f : FOUND) {
+    if (0 == r.path.compare(0, f.path.size(), f.path)) dialect = f.dialect;
+  }
+  auto own = [&]() {
+    Value h = vmap({ { "content-type", Value("application/json") } });
+    if ("tus" == dialect) map_put(h, "tus-resumable", Value("1.0.0"));
+    return h;
+  };
+  if ("POST" == r.method) {
+    Value spec = vs::parse_json(bodyOf(r.body));
+    std::string id = "s" + std::to_string(KEPT.size());
+    std::string location = ("elsewhere" == SFAULT ? ELSEWHERE : std::string()) + r.path + "/" + id;
+    int64_t size = getp(spec, "size").is_number() ? static_cast<int64_t>(getp(spec, "size").as_double()) : 0;
+    KEPT[id] = Upload{ size, std::string(), dialect, location };
+    Value h = own();
+    map_put(h, "location", Value(location));
+    return said(201, h, vmap({ { "id", Value(id) }, { "size", Value(size) }, { "offset", Value(0) } }));
+  }
+  std::string id = lastSegment(r.path);
+  auto it = KEPT.find(id);
+  if (KEPT.end() == it || "expire" == SFAULT || ("lapse" == SFAULT && "PATCH" == r.method)) {
+    return said(404, vmap({ { "content-type", Value("application/json") } }), vmap({ { "error", Value("gone") } }));
+  }
+  Upload& k = it->second;
+  int64_t held = static_cast<int64_t>(k.bytes.size());
+  if ("GET" == r.method) {
+    OFFSET_READS++;
+    Value h = own();
+    if ("ietf" == k.dialect) map_put(h, "upload-offset", Value(std::to_string(held)));
+    if ("limit" == SFAULT) map_put(h, "upload-limit", Value("max-append-size=1024"));
+    return said(200, h, vmap({ { "id", Value(id) }, { "size", Value(k.size) }, { "offset", Value(held) } }));
+  }
+  if ("DELETE" == r.method) {
+    KEPT.erase(it);
+    return said(204, own());
+  }
+  if ("drop" == SFAULT) {
+    SFAULT = "";
+    std::string part = bodyOf(r.body, 1000);
+    k.bytes += part.substr(0, 600);
+    throw hangup();
+  }
+  std::string body = bodyOf(r.body);
+  PATCHES.push_back({ r.headers, body.size() });
+  std::string type = hdr(r, "content-type");
+  int64_t offset = util::digitsOf(hdr(r, "upload-offset"));
+  if ("tus" == k.dialect && ("1.0.0" != hdr(r, "tus-resumable") || "application/offset+octet-stream" != type)) {
+    return said(412, own());
+  }
+  if ("ietf" == k.dialect && ("10" != hdr(r, "upload-draft-interop-version") ||
+      "application/partial-upload" != type)) {
+    return said(400, vmap());
+  }
+  if ("advance" == SFAULT) {
+    SFAULT = "";
+    k.bytes += body.substr(0, 100);
+  }
+  if (offset != static_cast<int64_t>(k.bytes.size())) {
+    Value h = own();
+    map_put(h, "upload-offset", Value(std::to_string(k.bytes.size())));
+    if ("ietf" == k.dialect) map_put(h, "upload-complete", Value("?0"));
+    return said(409, h);
+  }
+  k.bytes += body;
+  bool complete = static_cast<int64_t>(k.bytes.size()) == k.size;
+  if ("ietf" == k.dialect && complete != ("?1" == hdr(r, "upload-complete"))) return said(400, vmap());
+  Value h = own();
+  map_put(h, "upload-offset", Value(std::to_string(k.bytes.size())));
+  if ("ietf" == k.dialect) map_put(h, "upload-complete", Value(complete ? "?1" : "?0"));
+  return said(204, h);
+}
+
+std::shared_ptr<ProjectNameSDK> listening(const Value& binary = Value::undef()) {
+  return sessionClient(SESSION_BASE, fetchOf(sessionListener), binary);
+}
+
+Value chunked(int64_t chunk, int64_t attempts = 0) {
+  Value s = vmap({ { "chunk", Value(chunk) } });
+  if (0 < attempts) map_put(s, "attempts", Value(attempts));
+  return vmap({ { "session", s } });
+}
+
+SdkEntityPtr opened(const std::shared_ptr<ProjectNameSDK>& sdk, const SessionRef& ref,
+                    int64_t size = SESSION_SIZE) {
+  SdkEntityPtr ent = sdk->entityByName(ref.entity);
+  ent->create(vmap({ { "size", Value(size) } }), Value::undef());
+  return ent;
+}
+
+std::string storedOf(const SdkEntityPtr& ent) {
+  auto it = KEPT.find(as_str(getp(ent->data(), "id")));
+  return KEPT.end() == it ? std::string("(none)") : it->second.bytes;
+}
+
+// A stream source of the content in 500-byte chunks.
+BinarySource streamOf(const std::shared_ptr<ProjectNameSDK>& sdk, const std::string& content,
+                      int64_t size, std::shared_ptr<std::size_t> given = nullptr) {
+  if (!given) given = std::make_shared<std::size_t>(0);
+  return binary::stream(*sdk, [content, given]() -> std::optional<std::string> {
+    if (content.size() <= *given) return std::nullopt;
+    std::string chunk = content.substr(*given, 500);
+    *given += chunk.size();
+    return chunk;
+  }, size);
+}
+
+Value progressOf(std::shared_ptr<std::vector<Value>> seen, bool fails = false) {
+  return Value(vs::Injector([seen, fails](vs::Injection&, const Value& p, const std::string&, const Value&) -> Value {
+    seen->push_back(p);
+    if (fails) throw std::runtime_error("caller bug");
+    return Value::undef();
+  }));
+}
+
+// ---- the scripted server: one upload, each case's script answering first ----
+
+struct Scripted {
+  std::string dialect;
+  int64_t size = 0;
+  std::string bytes;
+  int patches = 0;
+  int reads = 0;
+  bool created = false;
+  bool complete = false;
+  std::vector<std::string> puts;
+  std::function<std::optional<Value>(Scripted&)> read;
+  std::function<std::optional<Value>(Scripted&, int64_t offset, const std::string& body, bool last)> append;
+
+  Value own(Value extra = vmap()) const {
+    Value h = vmap({ { "content-type", Value("application/json") } });
+    if ("tus" == dialect) map_put(h, "tus-resumable", Value("1.0.0"));
+    for (const auto& kv : *extra.as_map()) map_put(h, kv.first, kv.second);
+    return h;
+  }
+
+  Value done(bool flag) const {
+    return "ietf" == dialect ? vmap({ { "upload-complete", Value(flag ? "?1" : "?0") } }) : vmap();
+  }
+
+  Value offsetHeaders(Value extra = vmap()) const {
+    Value h = done(complete);
+    map_put(h, "upload-offset", Value(std::to_string(bytes.size())));
+    for (const auto& kv : *extra.as_map()) map_put(h, kv.first, kv.second);
+    return own(h);
+  }
+
+  Value record() const {
+    return vmap({ { "id", Value("s1") }, { "size", Value(size) },
+      { "offset", Value(static_cast<int64_t>(bytes.size())) } });
+  }
+};
+using ScriptedPtr = std::shared_ptr<Scripted>;
+
+ScriptedPtr scriptedSession(const SessionRef& ref) {
+  auto s = std::make_shared<Scripted>();
+  s->dialect = ref.dialect;
+  return s;
+}
+
+Value scriptedFetch(const ScriptedPtr& s) {
+  return fetchOf([s](const std::string& url, const Value& def) -> Value {
+    Req r = reqOf(url, def);
+    std::string body = bodyOf(r.body);
+    if ("POST" == r.method) {
+      Value spec = vs::parse_json(body);
+      s->size = getp(spec, "size").is_number() ? static_cast<int64_t>(getp(spec, "size").as_double()) : 0;
+      s->created = true;
+      s->complete = "tus" == s->dialect && 0 == s->size;
+      return said(201, s->own(vmap({ { "location", Value(r.path + "/s1") } })), s->record());
+    }
+    if ("GET" == r.method) {
+      s->reads++;
+      if (s->read) {
+        if (std::optional<Value> told = s->read(*s)) return *told;
+      }
+      return said(200, s->offsetHeaders(), s->record());
+    }
+    s->patches++;
+    s->puts.push_back(hdr(r, "upload-complete"));
+    int64_t offset = util::digitsOf(hdr(r, "upload-offset"));
+    bool last = "?1" == hdr(r, "upload-complete");
+    if (s->append) {
+      if (std::optional<Value> told = s->append(*s, offset, body, last)) return *told;
+    }
+    if (offset != static_cast<int64_t>(s->bytes.size())) return said(409, s->offsetHeaders());
+    s->bytes += body;
+    s->complete = static_cast<int64_t>(s->bytes.size()) == s->size && ("tus" == s->dialect || last);
+    return said(204, s->offsetHeaders());
+  });
+}
+
+struct Open {
+  std::shared_ptr<ProjectNameSDK> sdk;
+  SdkEntityPtr ent;
+};
+
+Open scriptedOpen(const SessionRef& ref, const ScriptedPtr& s, const Value& binary = Value::undef(),
+                  int64_t size = SESSION_SIZE) {
+  auto sdk = sessionClient("http://api.test", scriptedFetch(s), binary);
+  return { sdk, opened(sdk, ref, size) };
+}
+
+void conflicted(const SdkErrorPtr& err, const std::string& why) {
+  expect(err && "binary_session_conflict" == err->code && 409 == err->status,
+    why + ": " + (err ? err->code + " " + std::to_string(err->status) + ": " + err->msg : std::string("none")));
+}
+
+std::string sha256Of(const std::string& bytes) {
+  std::string raw = sha2::sha_of("sha-256", bytes);
+  return sha2::base64(reinterpret_cast<const uint8_t*>(raw.data()), raw.size());
+}
+
+// ---- the cases ----
+
+using SessionCase = std::function<void(const SessionRef&)>;
+std::vector<std::pair<std::string, SessionCase>> SESSION_CASES;
+
+void addSession(const std::string& name, SessionCase fn) { SESSION_CASES.push_back({ name, std::move(fn) }); }
+
+void sessionCases() {
+  findSessions();
+  if (FOUND.empty()) return;
+
+  addSession("send() moves the whole source in chunks, with the dialect's own headers", [](const SessionRef& ref) {
+    auto sdk = listening(chunked(1000));
+    SdkEntityPtr ent = opened(sdk, ref);
+    auto seen = std::make_shared<std::vector<Value>>();
+    expect(ent == sess(ent)->send(binary::bytes(sessionContent(1)), Value::undef(),
+      vmap({ { "progress", progressOf(seen) } })), "send() did not resolve to the entity");
+    expect(storedOf(ent) == sessionContent(1), "the upload is not stored whole");
+    expect(5 == PATCHES.size(), std::to_string(PATCHES.size()) + " appends");
+    if ("tus" == ref.dialect) {
+      expect("1.0.0" == PATCHES.back().headers["tus-resumable"], "no tus-resumable on the last append");
+    } else {
+      expect("?1" == PATCHES.back().headers["upload-complete"] && "?0" == PATCHES[0].headers["upload-complete"],
+        "upload-complete was not ?0 first and ?1 last");
+    }
+    expect(!seen->empty() && 5000 == getp(seen->back(), "count").as_int(), "the last progress count");
+  });
+
+  addSession("a dropped append resumes from the offset the server holds", [](const SessionRef& ref) {
+    if (!files()) return;
+    Scratch d;
+    std::string file = d.dir + "/up.bin";
+    writeFile(file, sessionContent(2));
+    auto sdk = listening(chunked(2000));
+    SdkEntityPtr ent = opened(sdk, ref);
+    SFAULT = "drop";
+    sess(ent)->send(binary::path(*sdk, file));
+    expect(storedOf(ent) == sessionContent(2), "the upload is not stored whole");
+  });
+
+  addSession("a stream source that failed after bytes left is spent, never buffered", [](const SessionRef& ref) {
+    if (!has("stream")) return;
+    auto sdk = listening(chunked(2000));
+    SdkEntityPtr ent = opened(sdk, ref);
+    SFAULT = "drop";
+    expectCode(refused([&]() { sess(ent)->send(streamOf(sdk, sessionContent(3), SESSION_SIZE)); }),
+      "binary_source_spent");
+    expect(1 == OFFSET_READS, std::to_string(OFFSET_READS) + " offset reads");
+  });
+
+  addSession("a 409 moves the append to the offset read after it", [](const SessionRef& ref) {
+    auto sdk = listening(chunked(1000));
+    SdkEntityPtr ent = opened(sdk, ref);
+    SFAULT = "advance";
+    sess(ent)->send(binary::bytes(sessionContent(4)));
+    expect(storedOf(ent) == sessionContent(4), "the upload is not stored whole");
+    expect(2 == OFFSET_READS, std::to_string(OFFSET_READS) + " offset reads");
+  });
+
+  addSession("an expired session is final, with its status", [](const SessionRef& ref) {
+    for (const char* lapse : { "expire", "lapse" }) {
+      auto sdk = listening();
+      SdkEntityPtr ent = opened(sdk, ref);
+      SFAULT = lapse;
+      SdkErrorPtr err = refused([&]() { sess(ent)->send(binary::bytes(sessionContent(5))); });
+      expectCode(err, "binary_session_expired");
+      expect(404 == err->status, std::string(lapse) + ": status " + std::to_string(err->status));
+    }
+  });
+
+  addSession("a token resumes the session in another client", [](const SessionRef& ref) {
+    auto sdk = listening(chunked(2000, 1));
+    SdkEntityPtr ent = opened(sdk, ref);
+    SFAULT = "drop";
+    expect(nullptr != refused([&]() { sess(ent)->send(binary::bytes(sessionContent(6))); }), "it did not fail");
+    std::optional<BinarySessionToken> token = BinarySessionToken::parse(sess(ent)->token().json());
+    expect(token && ref.entity == token->entity, "the token: " + sess(ent)->token().json());
+    expect("session" == as_str(getp(token->toValue(), "binary$")), "the token's mark");
+    SdkEntityPtr again = sess(listening(chunked(2000))->entityByName(ref.entity))->resume(*token);
+    sess(again)->send(binary::bytes(sessionContent(6)));
+    expect(KEPT[token->match["id"]].bytes == sessionContent(6), "the upload is not stored whole");
+  });
+
+  addSession("a token for another entity, or none, is refused", [](const SessionRef& ref) {
+    SdkEntityPtr ent = listening()->entityByName(ref.entity);
+    expect(!BinarySessionToken::parse("null"), "null was read as a token");
+    expect(!BinarySessionToken::parse("{\"binary$\":\"session\",\"entity\":\"" + ref.entity + "\",\"dialect\":\"" +
+      ref.dialect + "\",\"match\":{\"id\":{}},\"offset\":0}"), "a match that is not scalars was read");
+    BinarySessionToken other{ "other", ref.dialect, {}, 0, -1, "", "" };
+    BinarySessionToken back{ ref.entity, ref.dialect, {}, -1, -1, "", "" };
+    for (const auto& token : { other, back }) {
+      expectCode(refused([&]() { sess(ent)->resume(token); }), "binary_resume_invalid");
+    }
+  });
+
+  addSession("a session on another origin is refused, and its URL is a secret", [](const SessionRef& ref) {
+    auto sdk = listening();
+    SFAULT = "elsewhere";
+    SdkEntityPtr ent = opened(sdk, ref);
+    SFAULT = "";
+    std::string told = KEPT[as_str(getp(ent->data(), "id"))].location;
+    expect(!contains(vs::jsonify(util::clean(sdk->rootctx, vmap({ { "told", Value(told) } })), 0), told),
+      "the create's Location was not a secret");
+    expectCode(refused([&]() { sess(ent)->send(binary::bytes(sessionContent(7))); }), "binary_redirect_refused");
+    std::string url = sess(ent)->token().url;
+    expect(0 == url.compare(0, ELSEWHERE.size(), ELSEWHERE), "the token's url: " + url);
+    expect(!contains(vs::jsonify(util::clean(sdk->rootctx, vmap({ { "url", Value(url) } })), 0), url),
+      "the token's url was not a secret");
+  });
+
+  addSession("write: false refuses before any request", [](const SessionRef& ref) {
+    SdkEntityPtr ent = opened(listening(vmap({ { "write", Value(false) } })), ref);
+    PATCHES.clear();
+    expectCode(refused([&]() { sess(ent)->send(binary::bytes(sessionContent(8))); }), "binary_denied");
+    expect(PATCHES.empty(), "an append was sent");
+  });
+
+  addSession("a server's max-append-size bounds each append", [](const SessionRef& ref) {
+    if ("ietf" != ref.dialect) return;
+    auto sdk = listening(chunked(4000));
+    SdkEntityPtr ent = opened(sdk, ref);
+    SFAULT = "limit";
+    sess(ent)->send(binary::bytes(sessionContent(9)));
+    for (const auto& p : PATCHES) expect(p.length <= 1024, "an append of " + std::to_string(p.length));
+    expect(storedOf(ent) == sessionContent(9), "the upload is not stored whole");
+  });
+
+  addSession("send() names the dialect's plugin when the SDK lacks it", [](const SessionRef& ref) {
+    if (has(pluginOf(ref))) return;
+    SdkEntityPtr ent = opened(listening(), ref);
+    SdkErrorPtr err = refused([&]() { sess(ent)->send(binary::bytes(sessionContent(10))); });
+    expectCode(err, "binary_feature_inactive");
+    expect(contains(err->msg, pluginOf(ref) + " plugin"), err->msg);
+  });
+
+  addSession("H32: an append answered with an offset past what it sent is refused for good", [](const SessionRef& ref) {
+    auto s = scriptedSession(ref);
+    s->append = [](Scripted& s, int64_t, const std::string& body, bool) -> std::optional<Value> {
+      s.bytes += body;
+      return said(204, s.own(vmap({ { "upload-offset", Value(std::to_string(SESSION_SIZE)) } })));
+    };
+    Open o = scriptedOpen(ref, s, chunked(1000));
+    conflicted(refused([&]() { sess(o.ent)->send(binary::bytes(sessionContent(11))); }), "offset past the bytes sent");
+    expect(1 == s->patches && 1000 == s->bytes.size(), std::to_string(s->patches) + " appends");
+  });
+
+  addSession("H32: an offset read past the size is refused before any append", [](const SessionRef& ref) {
+    auto s = scriptedSession(ref);
+    s->read = [](Scripted& s) -> std::optional<Value> {
+      Value rec = s.record();
+      map_put(rec, "offset", Value(999999));
+      return said(200, s.own(vmap({ { "upload-offset", Value("999999") } })), rec);
+    };
+    Open o = scriptedOpen(ref, s, chunked(1000));
+    conflicted(refused([&]() { sess(o.ent)->send(binary::bytes(sessionContent(12))); }), "read past the size");
+    expect(0 == s->patches, "an append was sent");
+  });
+
+  addSession("H32: an offset that does not fit a safe integer is refused, read or answered", [](const SessionRef& ref) {
+    const std::string huge = "99999999999999999999";
+    auto read = scriptedSession(ref);
+    read->read = [huge](Scripted& s) -> std::optional<Value> {
+      return said(200, s.own(vmap({ { "upload-offset", Value(huge) } })), vmap({ { "id", Value("s1") }, { "size", Value(s.size) } }));
+    };
+    Open first = scriptedOpen(ref, read);
+    conflicted(refused([&]() { sess(first.ent)->send(binary::bytes(sessionContent(13))); }), "read");
+    expect(0 == read->patches, "an append was sent");
+    auto answered = scriptedSession(ref);
+    answered->append = [huge](Scripted& s, int64_t, const std::string&, bool) -> std::optional<Value> {
+      return said(204, s.own(vmap({ { "upload-offset", Value(huge) } })));
+    };
+    Open second = scriptedOpen(ref, answered, chunked(1000));
+    SdkErrorPtr err = refused([&]() { sess(second.ent)->send(binary::bytes(sessionContent(13))); });
+    conflicted(err, "answered");
+    expect(contains(err->msg, "safe integer"), err->msg);
+    expect(1 == answered->patches, std::to_string(answered->patches) + " appends");
+  });
+
+  addSession("H32: a 409 is judged by the offset read after it, never by its own header", [](const SessionRef& ref) {
+    auto s = scriptedSession(ref);
+    s->append = [](Scripted& s, int64_t, const std::string&, bool) -> std::optional<Value> {
+      return said(409, s.own(vmap({ { "upload-offset", Value(std::to_string(SESSION_SIZE)) } })));
+    };
+    Open o = scriptedOpen(ref, s, chunked(1000, 3));
+    expect(nullptr != refused([&]() { sess(o.ent)->send(binary::bytes(sessionContent(14))); }), "it did not fail");
+    expect(s->bytes.empty() && 3 == s->patches && 3 == s->reads,
+      std::to_string(s->patches) + " appends, " + std::to_string(s->reads) + " reads");
+  });
+
+  addSession("H32: an append answered without the offset it reached is refused", [](const SessionRef& ref) {
+    auto s = scriptedSession(ref);
+    s->append = [](Scripted& s, int64_t, const std::string& body, bool) -> std::optional<Value> {
+      s.bytes += body;
+      return said(204, s.own());
+    };
+    Open o = scriptedOpen(ref, s, chunked(1000));
+    SdkErrorPtr err = refused([&]() { sess(o.ent)->send(binary::bytes(sessionContent(15))); });
+    conflicted(err, "no offset");
+    expect(contains(err->msg, "without the offset"), err->msg);
+    expect(1 == s->patches, std::to_string(s->patches) + " appends");
+  });
+
+  addSession("H32: an offset short of what was sent is continued from", [](const SessionRef& ref) {
+    auto s = scriptedSession(ref);
+    s->append = [](Scripted& s, int64_t offset, const std::string& body, bool last) -> std::optional<Value> {
+      if (offset != static_cast<int64_t>(s.bytes.size())) return std::nullopt;
+      s.bytes += body.size() <= 100 ? body : body.substr(0, body.size() - 100);
+      s.complete = static_cast<int64_t>(s.bytes.size()) == s.size && ("tus" == s.dialect || last);
+      return said(204, s.offsetHeaders());
+    };
+    Open o = scriptedOpen(ref, s, chunked(1000));
+    sess(o.ent)->send(binary::bytes(sessionContent(16)));
+    expect(s->bytes == sessionContent(16), "the upload is not stored whole");
+  });
+
+  addSession("H32: an append the server takes no bytes of is a failure", [](const SessionRef& ref) {
+    auto s = scriptedSession(ref);
+    s->append = [](Scripted& s, int64_t, const std::string&, bool) -> std::optional<Value> {
+      if (20 < s.patches) return said(410, s.own(), vmap());
+      Value h = s.done(false);
+      map_put(h, "upload-offset", Value(std::to_string(s.bytes.size())));
+      return said(204, s.own(h));
+    };
+    Open o = scriptedOpen(ref, s, chunked(1000, 3));
+    conflicted(refused([&]() { sess(o.ent)->send(binary::bytes(sessionContent(17))); }), "no advance");
+    expect(3 == s->patches, std::to_string(s->patches) + " appends");
+  });
+
+  addSession("H32: an empty source completes the session the dialect's way", [](const SessionRef& ref) {
+    auto s = scriptedSession(ref);
+    Open o = scriptedOpen(ref, s, Value::undef(), 0);
+    expect(o.ent == sess(o.ent)->send(binary::bytes(std::string())), "send() did not resolve to the entity");
+    expect(("ietf" == ref.dialect ? std::vector<std::string>{ "?1" } : std::vector<std::string>{}) == s->puts,
+      std::to_string(s->puts.size()) + " appends");
+    expect(s->complete, "the server does not hold the upload complete");
+  });
+
+  addSession("H32: the IETF upload ends only when the server says it is complete", [](const SessionRef& ref) {
+    if ("ietf" != ref.dialect) return;
+    auto unconfirmed = scriptedSession(ref);
+    unconfirmed->append = [](Scripted& s, int64_t offset, const std::string& body, bool last) -> std::optional<Value> {
+      if (offset != static_cast<int64_t>(s.bytes.size())) return std::nullopt;
+      s.bytes += body;
+      Value h = vmap({ { "upload-offset", Value(std::to_string(s.bytes.size())) } });
+      if (last) map_put(h, "upload-complete", Value("?0"));
+      return said(204, s.own(h));
+    };
+    Open first = scriptedOpen(ref, unconfirmed, chunked(1000));
+    conflicted(refused([&]() { sess(first.ent)->send(binary::bytes(sessionContent(18))); }), "unconfirmed");
+    expect(2 == unconfirmed->reads, std::to_string(unconfirmed->reads) + " reads");
+
+    auto confirmed = scriptedSession(ref);
+    confirmed->append = [](Scripted& s, int64_t offset, const std::string& body, bool last) -> std::optional<Value> {
+      if (offset != static_cast<int64_t>(s.bytes.size())) return std::nullopt;
+      s.bytes += body;
+      s.complete = last;
+      if (last) return said(200, s.own(vmap({ { "upload-complete", Value("?1") } })), vmap({ { "id", Value("s1") } }));
+      return said(204, s.own(vmap({ { "upload-offset", Value(std::to_string(s.bytes.size())) } })));
+    };
+    Open second = scriptedOpen(ref, confirmed, chunked(1000));
+    expect(second.ent == sess(second.ent)->send(binary::bytes(sessionContent(18))), "send() did not resolve");
+    expect(confirmed->bytes == sessionContent(18), "the upload is not stored whole");
+  });
+
+  addSession("H33: a server that rewinds after every success fails within attempts", [](const SessionRef& ref) {
+    auto s = scriptedSession(ref);
+    s->append = [](Scripted& s, int64_t offset, const std::string& body, bool) -> std::optional<Value> {
+      if (50 < s.patches) return std::nullopt;
+      if (0 != offset) {
+        s.bytes.clear();
+        return said(409, s.own(vmap({ { "upload-offset", Value("0") } })));
+      }
+      s.bytes = body;
+      Value h = s.done(false);
+      map_put(h, "upload-offset", Value(std::to_string(s.bytes.size())));
+      return said(204, s.own(h));
+    };
+    Open o = scriptedOpen(ref, s, chunked(1000, 3));
+    conflicted(refused([&]() { sess(o.ent)->send(binary::bytes(sessionContent(19))); }), "rewinds");
+    expect(s->patches <= 6, "appends sent: " + std::to_string(s->patches));
+  });
+
+  addSession("H22: a progress callback that throws, or rejects, changes nothing in send()", [](const SessionRef& ref) {
+    for (const char* kind : { "bytes", "stream" }) {
+      if ("stream" == std::string(kind) && !has("stream")) continue;
+      auto s = scriptedSession(ref);
+      Open o = scriptedOpen(ref, s, chunked(1000));
+      auto seen = std::make_shared<std::vector<Value>>();
+      BinarySource src = "bytes" == std::string(kind) ? binary::bytes(sessionContent(20))
+        : streamOf(o.sdk, sessionContent(20), SESSION_SIZE);
+      expect(o.ent == sess(o.ent)->send(src, Value::undef(), vmap({ { "progress", progressOf(seen, true) } })),
+        std::string(kind) + ": send() did not resolve to the entity");
+      expect(s->bytes == sessionContent(20), std::string(kind) + ": the upload is not stored whole");
+      expect(1 == s->reads, std::string(kind) + ": " + std::to_string(s->reads) + " reads");
+      expect(!seen->empty(), std::string(kind) + ": the callback was not called");
+    }
+  });
+
+  addSession("H22: a progress callback that throws does not cut a put()'s body", [](const SessionRef& ref) {
+    if (ref.entity != FOUND[0].entity || WRITES.empty()) return;
+    const Slot& write = WRITES[0];
+    std::string content(70000, '\7');
+    Scratch d;
+    std::string file = d.dir + "/up.bin";
+    writeFile(file, content);
+    for (const char* kind : { "stream", "path" }) {
+      if ("stream" == std::string(kind) ? !has("stream") : !files()) continue;
+      auto arrived = std::make_shared<std::vector<std::size_t>>();
+      auto sdk = sessionClient("http://api.test", fetchOf([arrived](const std::string&, const Value& def) {
+        arrived->push_back(bodyOf(mapget(def, "body")).size());
+        return said(200, vmap({ { "content-type", Value("application/json") } }), vmap());
+      }));
+      BinarySource src = "stream" == std::string(kind) ? streamOf(sdk, content, static_cast<int64_t>(content.size()))
+        : binary::path(*sdk, file);
+      SdkEntityPtr e = entityOf(sdk, write);
+      auto h = binaryHandle(e, write.slot.empty() ? std::nullopt : std::optional<std::string>(write.slot));
+      auto seen = std::make_shared<std::vector<Value>>();
+      expect(e == h.put(src, Value::undef(), vmap({ { "progress", progressOf(seen, true) } })),
+        std::string(kind) + ": put() did not resolve to the entity");
+      expect((std::vector<std::size_t>{ content.size() }) == *arrived, std::string(kind) + ": the body arrived cut");
+    }
+  });
+
+  addSession("H35: send() lets the caller's stream go, whatever the end", [](const SessionRef& ref) {
+    if (!has("stream")) return;
+    // A stream source has nothing to cancel: let go, it is spent, and its
+    // read function is not called again.
+    for (int status : { 410, 413 }) {
+      auto s = scriptedSession(ref);
+      s->append = [status](Scripted& s, int64_t, const std::string&, bool) -> std::optional<Value> {
+        return said(status, s.own(), vmap());
+      };
+      Open o = scriptedOpen(ref, s, chunked(1000));
+      auto given = std::make_shared<std::size_t>(0);
+      BinarySource src = streamOf(o.sdk, sessionContent(21), SESSION_SIZE, given);
+      expect(nullptr != refused([&]() { sess(o.ent)->send(src); }), std::to_string(status) + ": it did not fail");
+      std::size_t before = *given;
+      expect(src.reader->spent, std::to_string(status) + ": the caller's stream was kept");
+      expectCode(refused([&]() { sess(o.ent)->send(src); }), "binary_source_spent");
+      expect(before == *given, std::to_string(status) + ": the stream was read after it was let go");
+    }
+    auto unread = scriptedSession(ref);
+    unread->read = [](Scripted& s) -> std::optional<Value> { return said(410, s.own(), vmap()); };
+    Open early = scriptedOpen(ref, unread);
+    auto given = std::make_shared<std::size_t>(0);
+    BinarySource caller = streamOf(early.sdk, sessionContent(21), SESSION_SIZE, given);
+    expectCode(refused([&]() { sess(early.ent)->send(caller); }), "binary_session_expired");
+    expect(caller.reader->spent && 0 == *given, "the unread stream was kept");
+
+    auto s = scriptedSession(ref);
+    Open o = scriptedOpen(ref, s, chunked(1000), 3000);
+    auto longer = std::make_shared<std::size_t>(0);
+    BinarySource src = streamOf(o.sdk, sessionContent(21), -1, longer);
+    expect(o.ent == sess(o.ent)->send(src, vmap({ { "size", Value(3000) } })), "send() did not resolve");
+    expect(3000 == s->bytes.size() && 3000 == *longer, "sent " + std::to_string(s->bytes.size()));
+    expect(src.reader->spent, "the longer stream was kept after the send");
+  });
+
+  // A session the server dropped after its first append, and its token.
+  auto dropped = [](const SessionRef& ref, const std::string& content) {
+    auto s = scriptedSession(ref);
+    s->append = [](Scripted& s, int64_t, const std::string&, bool) -> std::optional<Value> {
+      return 2 == s.patches ? std::optional<Value>(said(500, s.own(), vmap())) : std::nullopt;
+    };
+    Open o = scriptedOpen(ref, s, chunked(1000, 1));
+    expect(nullptr != refused([&]() { sess(o.ent)->send(binary::bytes(content)); }), "the drop did not fail");
+    return std::make_pair(s, *BinarySessionToken::parse(sess(o.ent)->token().json()));
+  };
+
+  addSession("H36: a resumed session refuses a source of another size", [dropped](const SessionRef& ref) {
+    auto d = dropped(ref, sessionContent(22));
+    ScriptedPtr s = d.first;
+    BinarySessionToken token = d.second;
+    expect(1000 == token.offset, "the token's offset " + std::to_string(token.offset));
+    SdkEntityPtr again = sessionClient("http://api.test", scriptedFetch(s))->entityByName(ref.entity);
+    int patches = s->patches;
+    std::string bigger = sessionContent(22) + sessionContent(22);
+    expectCode(refused([&]() { sess(sess(again)->resume(token))->send(binary::bytes(bigger)); }), "binary_resume_invalid");
+    expectCode(refused([&]() {
+      sess(sess(again)->resume(token))->send(binary::bytes(sessionContent(22)), vmap({ { "size", Value(6000) } }));
+    }), "binary_resume_invalid");
+    expect(patches == s->patches, "an append was sent");
+
+    auto fresh = scriptedSession(ref);
+    Open o = scriptedOpen(ref, fresh);
+    expectCode(refused([&]() { sess(o.ent)->send(binary::bytes(sessionContent(22)), vmap({ { "size", Value(6000) } })); }),
+      "binary_source_refused");
+    auto told = scriptedSession(ref);
+    told->read = [](Scripted& s) -> std::optional<Value> {
+      return said(200, s.own(vmap({ { "upload-offset", Value("0") }, { "upload-length", Value("6000") } })), s.record());
+    };
+    Open t = scriptedOpen(ref, told);
+    expectCode(refused([&]() { sess(t.ent)->send(binary::bytes(sessionContent(22))); }), "binary_source_refused");
+    expect(0 == fresh->patches + told->patches, "an append was sent");
+  });
+
+  addSession("H36: a resumed session refuses a source of other content, and takes its own", [dropped](const SessionRef& ref) {
+    auto d = dropped(ref, sessionContent(23));
+    ScriptedPtr s = d.first;
+    BinarySessionToken token = d.second;
+    expect(sha256Of(sessionContent(23).substr(0, 1000)) == token.sha256, "the token's sha256: " + token.sha256);
+    SdkEntityPtr again = sessionClient("http://api.test", scriptedFetch(s), chunked(1000))->entityByName(ref.entity);
+    int patches = s->patches;
+    expectCode(refused([&]() { sess(sess(again)->resume(token))->send(binary::bytes(sessionContent(24))); }),
+      "binary_resume_invalid");
+    expect(patches == s->patches, "an append was sent");
+    SdkEntityPtr resumed = sess(again)->resume(token);
+    expect(resumed == sess(resumed)->send(binary::bytes(sessionContent(23))), "send() did not resolve");
+    expect(s->bytes == sessionContent(23), "the upload is not stored whole");
+    expect(sha256Of(sessionContent(23)) == sess(resumed)->token().sha256, "the next token's sha256");
+  });
+
+  addSession("H39: a token naming credentials, another scheme or an unlisted origin is refused", [](const SessionRef& ref) {
+    auto token = [&ref](const std::string& url, int64_t offset = 0, const std::string& sha = "") {
+      return BinarySessionToken{ ref.entity, ref.dialect, { { "id", "s1" } }, offset, 10, url, sha };
+    };
+    SdkEntityPtr ent = sessionClient("http://api.test", fetchOf(sessionListener),
+      vmap({ { "hosts", vlist({ Value("cdn.test") }) } }))->entityByName(ref.entity);
+    for (const auto& bad : { token("http://user:pw@api.test/upload/s1"), token("ftp://api.test/upload/s1"),
+        token("ftp://cdn.test/upload/s1"), token("javascript:alert(1)"), token("http://elsewhere.test/upload/s1"),
+        token("", 11), token("", 0, "not a digest") }) {
+      expectCode(refused([&]() { sess(ent)->resume(bad); }), "binary_resume_invalid");
+    }
+    for (const char* url : { "http://api.test/upload/s1", "https://cdn.test/upload/s1" }) {
+      expect(url == sess(sess(ent)->resume(token(url)))->token().url, std::string("refused ") + url);
+    }
+  });
+
+  addSession("H39: resume() makes the token's URL and record a secret of the client", [](const SessionRef& ref) {
+    auto sdk = sessionClient("http://api.test", fetchOf(sessionListener));
+    std::string url = "http://api.test/upload/s1?sig=CAPSIG-r5t6y7u8i9";
+    std::string id = "CAPID-o9i8u7y6t5";
+    sess(sdk->entityByName(ref.entity))->resume(BinarySessionToken{ ref.entity, ref.dialect, { { "id", id } }, 0, -1, url, "" });
+    std::string seen = vs::jsonify(util::clean(sdk->rootctx, vmap({ { "url", Value(url) }, { "id", Value(id) } })), 0);
+    expect(!contains(seen, "CAPSIG") && !contains(seen, id), seen);
+  });
+
+  addSession("H39: an append limit below the floor is refused; a limit of zero is none", [](const SessionRef& ref) {
+    if ("ietf" != ref.dialect) return;
+    for (const auto& [limit, patches] : std::vector<std::pair<std::string, int>>{ { "500", 0 }, { "0", 5 } }) {
+      auto s = scriptedSession(ref);
+      std::string l = limit;
+      s->read = [l](Scripted& s) -> std::optional<Value> {
+        return said(200, s.offsetHeaders(vmap({ { "upload-limit", Value("max-append-size=" + l) } })), s.record());
+      };
+      Open o = scriptedOpen(ref, s, chunked(1000));
+      if ("500" == limit) {
+        SdkErrorPtr err = refused([&]() { sess(o.ent)->send(binary::bytes(sessionContent(25))); });
+        conflicted(err, "limit");
+        expect(contains(err->msg, "500"), err->msg);
+      } else {
+        sess(o.ent)->send(binary::bytes(sessionContent(25)));
+      }
+      expect(patches == s->patches, "max-append-size=" + limit + ": " + std::to_string(s->patches) + " appends");
+    }
+  });
+
+  addSession("a chunk option of 0 takes the default chunk", [](const SessionRef& ref) {
+    auto s = scriptedSession(ref);
+    Open o = scriptedOpen(ref, s, chunked(0));
+    sess(o.ent)->send(binary::bytes(sessionContent(26)));
+    expect(1 == s->patches && s->bytes == sessionContent(26), std::to_string(s->patches) + " appends");
+  });
+
+  addSession("a source in a field the operation does not declare binary is refused, unsent", [](const SessionRef& ref) {
+    auto s = scriptedSession(ref);
+    auto sdk = sessionClient("http://api.test", scriptedFetch(s));
+    expectCode(refused([&]() {
+      sdk->entityByName(ref.entity)->createWith(vmap({ { "size", Value(5) } }),
+        BinarySources{ { "note", binary::bytes(std::string("x")) } }, Value::undef());
+    }), "binary_source_refused");
+    expect(!s->created, "the create was sent");
+  });
+
+  addSession("a source that changes, says more than it has, or is spent is refused", [](const SessionRef& ref) {
+    if (ref.entity != FOUND[0].entity || WRITES.empty()) return;
+    const Slot& write = WRITES[0];
+    auto calls = std::make_shared<std::vector<std::size_t>>();
+    auto sdk = sessionClient("http://api.test", fetchOf([calls](const std::string&, const Value& def) {
+      calls->push_back(bodyOf(mapget(def, "body")).size());
+      return said(200, vmap({ { "content-type", Value("application/json") } }), vmap());
+    }));
+    auto put = [&](BinarySource src) {
+      binaryHandle(entityOf(sdk, write), write.slot.empty() ? std::nullopt : std::optional<std::string>(write.slot))
+        .put(std::move(src));
+    };
+    if (has("stream")) {
+      SdkErrorPtr err = refused([&]() { put(streamOf(sdk, std::string(4000, '\0'), 3000)); });
+      expectCode(err, "binary_source_refused");
+      expect(contains(err->msg, "more than the 3000 bytes"), err->msg);
+      calls->clear();
+      BinarySource once = streamOf(sdk, std::string(100, '\0'), 100);
+      put(once);
+      expectCode(refused([&]() { put(once); }), "binary_source_spent");
+      expect((std::vector<std::size_t>{ 100 }) == *calls, "the spent source was sent");
+    }
+    if (files()) {
+      Scratch d;
+      std::string file = d.dir + "/grows.bin";
+      writeFile(file, std::string(3000, '\1'));
+      BinarySource named = binary::path(*sdk, file);
+      std::ofstream(file, std::ios::binary | std::ios::app) << std::string(10, '\2');
+      SdkErrorPtr err = refused([&]() { put(named); });
+      expectCode(err, "binary_source_refused");
+      expect(contains(err->msg, "changed size"), err->msg);
+    }
+  });
+
+  for (const auto& ref : FOUND) {
+    for (const auto& kase : SESSION_CASES) {
+      const std::string& name = kase.first;
+      const SessionCase& fn = kase.second;
+      bool named = 0 == name.rfind("send() names", 0);
+      if (named == has(pluginOf(ref))) continue;
+      SFAULT = "";
+      PATCHES.clear();
+      OFFSET_READS = 0;
+      runBlock(SES_RAN, SES_FAILED, "session", ref.entity + " (" + ref.dialect + "): " + name,
+        [&]() { fn(ref); });
+    }
+  }
+  std::cout << "binary: session ran " << SES_RAN << " case(s), " << SES_FAILED << " failed\n";
+}
+
 void hardCases() {
   for (std::size_t i = 0; i < 256; i++) CONTENT += static_cast<char>((i * 31 + 7) & 255);
   READ0 = READS.empty() ? nullptr : &READS[0];
@@ -3218,11 +4104,12 @@ int main() {
 
   hardCases();
   resumeCases();
+  sessionCases();
 
   std::cout << "binary: ran " << RAN << " case(s), " << FAILED << " failed\n";
   if (0 == RAN) std::cerr << "binary: this SDK has no binary slot to drive\n";
   return 0 < RAN && 0 == FAILED && 0 < STORE_RAN && 0 == STORE_FAILED && 0 < HARD_RAN &&
-    0 == HARD_FAILED && 0 < WIRE_RAN && 0 == WIRE_FAILED && 0 == RES_FAILED &&
+    0 == HARD_FAILED && 0 < WIRE_RAN && 0 == WIRE_FAILED && 0 == RES_FAILED && 0 == SES_FAILED &&
     (0 < RES_RAN || READS.empty() || !files()) ? 0 : 1;
 }
 
