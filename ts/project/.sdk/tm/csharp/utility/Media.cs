@@ -167,25 +167,8 @@ public static partial class SdkUtility
     // The bound on a body held in memory: the client's maxBuffer, else the schema's.
     internal static long MaxBuffer(Context ctx)
     {
-        foreach (var val in new[]
-        {
-            StructUtils.GetProp(ctx.Options, "maxBuffer"),
-            SdkSchema.Optspec.GetValueOrDefault("maxBuffer"),
-        })
-        {
-            var n = val switch
-            {
-                int i => i,
-                long l => l,
-                double d when double.IsFinite(d) => (long)d,
-                _ => -1L,
-            };
-            if (0 <= n)
-            {
-                return n;
-            }
-        }
-        return RawMaxBuffer;
+        var fallback = NumericOption(SdkSchema.Optspec.GetValueOrDefault("maxBuffer"), RawMaxBuffer);
+        return NumericOption(StructUtils.GetProp(ctx.Options, "maxBuffer"), fallback);
     }
 
     // The whole of a bare stream, or null once past `max` bytes, read no further.

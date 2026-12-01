@@ -251,37 +251,16 @@ public static partial class SdkUtility
             var cross = !SameOrigin(here, next);
             var body = toget ? null : def.GetValueOrDefault("body");
 
-            // A file transfer decides each hop for itself.
-            var transfer = TransferOf(ctx, def);
-            if (transfer != null)
+            // As HttpClient refused to: from https to any other scheme.
+            if (here.Scheme == Uri.UriSchemeHttps && next.Scheme != Uri.UriSchemeHttps)
             {
-                if (cross)
-                {
-                    RegisterCapability(ctx, next);
-                }
-                var resent = body == null ? (Body: (object?)null, Spent: false) : ResendBody(def);
-                var why = HopRefusal(ctx, transfer, def, here, next) ??
-                    (resent.Spent ? "its body, a stream, cannot be sent again" : null);
-                if (why != null)
-                {
-                    Release(res);
-                    throw RedirectRefused(ctx, status, why);
-                }
-                body = resent.Body;
+                return res;
             }
-            else
-            {
-                // As HttpClient refused to: from https to any other scheme.
-                if (here.Scheme == Uri.UriSchemeHttps && next.Scheme != Uri.UriSchemeHttps)
-                {
-                    return res;
-                }
 
-                // A stream is read once, so it cannot be sent again either.
-                if (body != null && (cross || body is Stream))
-                {
-                    return res;
-                }
+            // A stream is read once, so it cannot be sent again either.
+            if (body != null && (cross || body is Stream))
+            {
+                return res;
             }
             Release(res);
 
@@ -317,11 +296,168 @@ public static partial class SdkUtility
         }
     }
 
-    private static void Release(Dictionary<string, object?> res)
+    // A body that is not read is let go, whatever carries it.
+    internal static void Release(Dictionary<string, object?> res)
     {
-        if (res.GetValueOrDefault("body") is Stream unread)
+        foreach (var key in new[] { "stream", "body" })
         {
-            unread.Dispose();
+            try
+            {
+                (res.GetValueOrDefault(key) as IDisposable)?.Dispose();
+            }
+            catch (Exception)
+            {
+            }
+        }
+    }
+
+    private static readonly int[] FileRedirect = { 301, 302, 307, 308 };
+
+    // A transfer, or a request whose body was built from a binary source.
+    private static bool Governed(Context? ctx, Dictionary<string, object?> fetchdef)
+    {
+        return TransferOf(ctx, fetchdef) != null || CarriesFile(ctx);
+    }
+
+    private static bool CarriesFile(Context? ctx)
+    {
+        return 0 < (ctx?.Sources?.Count ?? 0);
+    }
+
+    private static string? OriginOf(string text)
+    {
+        return Uri.TryCreate(text, UriKind.Absolute, out var url)
+            ? url.Scheme + "://" + url.Host.ToLowerInvariant() + ":" + url.Port : null;
+    }
+
+    // Followed here, whatever fetch sends the request, for a transfer or a
+    // request carrying a file: each hop passes the transfer's rule and the
+    // GET-only guard; a redirect the fetch followed itself is refused, and one
+    // that leaves a file behind is never the answer.
+    private static object? FollowRedirects(Context? ctx, Func<string, Dictionary<string, object?>, object?> fetch,
+        string fullurl, Dictionary<string, object?> fetchdef)
+    {
+        var current = fullurl;
+        var def = new Dictionary<string, object?>(fetchdef) { ["redirect"] = "manual" };
+
+        for (var hops = 0; ; hops++)
+        {
+            var got = fetch(current, def);
+            if (got is not Dictionary<string, object?> res)
+            {
+                return got;
+            }
+            var status = Helpers.ToInt(res.GetValueOrDefault("status"));
+            ProjectNameError Refuse(string why)
+            {
+                Release(res);
+                return RedirectRefused(ctx, status, why);
+            }
+
+            if (true.Equals(res.GetValueOrDefault("redirected")) ||
+                (res.GetValueOrDefault("url") is string final && "" != final &&
+                    OriginOf(final) != OriginOf(current)))
+            {
+                throw Refuse("the transport followed a redirect itself");
+            }
+
+            var filed = TransferOf(ctx, def) == null && CarriesFile(ctx) && FileRedirect.Contains(status);
+            var location = Response.HeaderValue(res.GetValueOrDefault("headers"), "location");
+            if ("" == location || !RedirectStatus.Contains(status) || 300 == status || RedirectMax <= hops)
+            {
+                if (!filed)
+                {
+                    return res;
+                }
+                throw Refuse("" == location ? "it names no location" : "it is past the redirect limit");
+            }
+
+            if (!Uri.TryCreate(current, UriKind.Absolute, out var here) ||
+                !Uri.TryCreate(here, location, out var next))
+            {
+                if (!filed)
+                {
+                    return res;
+                }
+                throw Refuse("its location is not a URL");
+            }
+
+            // As the platform does: a 303, or a 301 or 302 to a POST, becomes a GET.
+            var method = (def.GetValueOrDefault("method") as string is { Length: > 0 } m ? m : "GET")
+                .ToUpperInvariant();
+            var toget = 303 == status ? "HEAD" != method && "GET" != method
+                : "POST" == method && 307 != status && 308 != status;
+            var cross = !SameOrigin(here, next);
+            var body = toget ? null : def.GetValueOrDefault("body");
+
+            if (toget && 303 != status && CarriesFile(ctx))
+            {
+                throw Refuse("it would send the request again without its file");
+            }
+
+            var transfer = TransferOf(ctx, def);
+            if (transfer == null && body != null && CarriesFile(ctx))
+            {
+                transfer = new Dictionary<string, object?> { ["direction"] = "write" };
+            }
+            if (transfer != null)
+            {
+                if (cross)
+                {
+                    RegisterCapability(ctx, next);
+                }
+                var resent = body == null ? (Body: (object?)null, Spent: false) : ResendBody(def);
+                var why = HopRefusal(ctx, transfer, def, here, next) ??
+                    (resent.Spent ? "its body, a stream, cannot be sent again" : null);
+                if (why != null)
+                {
+                    throw Refuse(why);
+                }
+                body = resent.Body;
+            }
+            else if (body != null && (cross || body is Stream))
+            {
+                return res;
+            }
+
+            var headers = new Dictionary<string, object?>();
+            if (def.GetValueOrDefault("headers") is Dictionary<string, object?> held)
+            {
+                foreach (var kv in held)
+                {
+                    var dropped =
+                        (toget && kv.Key.StartsWith("content-", StringComparison.OrdinalIgnoreCase)) ||
+                        (cross && IsCredential(ctx, kv.Key, kv.Value));
+                    if (!dropped)
+                    {
+                        headers[kv.Key] = kv.Value;
+                    }
+                }
+            }
+
+            var nextdef = new Dictionary<string, object?>(def)
+            {
+                ["method"] = toget ? "GET" : method,
+                ["headers"] = headers,
+            };
+            if (body == null)
+            {
+                nextdef.Remove("body");
+                nextdef.Remove("reopen");
+            }
+            else
+            {
+                nextdef["body"] = body;
+            }
+
+            var refused = GetOnlyRefusal(next.AbsoluteUri, (string)nextdef["method"]!);
+            Release(res);
+            if (refused != null)
+            {
+                throw refused;
+            }
+            current = next.AbsoluteUri;
+            def = nextdef;
         }
     }
 
@@ -436,7 +572,9 @@ public static partial class SdkUtility
         }
 
         using var held = resp;
-        var bodyText = resp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+        var bodyText = raw && 400 <= status && IsBinaryPoint(ctx)
+            ? BoundedText(resp.Content.ReadAsStream(), ErrorBodyMax)
+            : resp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
 
         object? jsonBody = null;
         var unreadable = false;
@@ -506,23 +644,30 @@ public static partial class SdkUtility
 
         var sysFetch = StructUtils.GetPath(options, StructUtils.Jt("system", "fetch"));
 
-        Func<Dictionary<string, object?>, object?> send;
+        Func<string, Dictionary<string, object?>, object?> fetch;
         if (sysFetch == null)
         {
-            send = def => DefaultHttpFetch(fullurl, def, ctx);
+            fetch = (url, def) => DefaultHttpFetch(url, def, ctx);
         }
         else if (sysFetch is Func<string, Dictionary<string, object?>, Dictionary<string, object?>> fetchFunc)
         {
-            send = def => fetchFunc(fullurl, def);
+            fetch = (url, def) => fetchFunc(url, def);
         }
         else if (sysFetch is Func<string, Dictionary<string, object?>, object?> fetchFuncAny)
         {
-            send = def => fetchFuncAny(fullurl, def);
+            fetch = (url, def) => fetchFuncAny(url, def);
         }
         else
         {
             throw ctx.MakeError("fetch_invalid", "system.fetch is not a valid function");
         }
+
+        // A transfer, or a request carrying a file, is held to the hop rule
+        // whatever fetch sends it; a supplied fetch is asked not to follow.
+        var redirect = fetchdef.GetValueOrDefault("redirect") as string ?? "";
+        var follows = Governed(ctx, fetchdef) && ("" == redirect || "follow" == redirect);
+        Func<Dictionary<string, object?>, object?> send = def =>
+            follows ? FollowRedirects(ctx, fetch, fullurl, def) : fetch(fullurl, def);
 
         return TransferOf(ctx, fetchdef) == null ? send(fetchdef) : TimedTransfer(ctx, fetchdef, send);
     }

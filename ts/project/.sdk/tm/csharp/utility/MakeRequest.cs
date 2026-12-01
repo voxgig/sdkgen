@@ -48,9 +48,13 @@ public static partial class SdkUtility
             return response;
         }
 
+        // The transfer record comes to hold a download's bytes.
         if (ctx.Ctrl.Explain != null)
         {
-            ctx.Ctrl.Explain["fetchdef"] = fetchdef;
+            var shown = new Dictionary<string, object?>(fetchdef);
+            shown.Remove("transfer");
+            shown.Remove("reopen");
+            ctx.Ctrl.Explain["fetchdef"] = shown;
         }
 
         spec.Step = "prerequest";
@@ -104,6 +108,11 @@ public static partial class SdkUtility
             !ctx.Ctrl.Cancelled)
         {
             response.Err = plan.Failure;
+        }
+
+        if (spec.Body is BodyPlan ended)
+        {
+            ended.Release();
         }
 
         spec.Step = "postrequest";

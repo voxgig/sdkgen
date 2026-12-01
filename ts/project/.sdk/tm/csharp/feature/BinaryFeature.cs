@@ -59,15 +59,13 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
 
     private static readonly Regex ReservedStem =
         new("^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\\.|$)", RegexOptions.IgnoreCase);
-    private static readonly Regex NameUnsafe = new("[\\u0000-\\u001f\\u007f:*?\"<>|]");
-    private static readonly Regex ExtName = new("filename\\*\\s*=\\s*[^']*'[^']*'([^;]*)", RegexOptions.IgnoreCase);
-    private static readonly Regex PlainName =
-        new("filename\\s*=\\s*(?:\"((?:[^\"\\\\]|\\\\.)*)\"|([^;]*))", RegexOptions.IgnoreCase);
-    private static readonly Regex DigestItem =
-        new("^\\s*([a-z0-9-]+)\\s*=\\s*:([A-Za-z0-9+/=]*):\\s*$", RegexOptions.IgnoreCase);
-    private static readonly Regex ContentRange =
-        new("^bytes\\s+(\\d+)-(\\d+)/(\\d+|\\*)$", RegexOptions.IgnoreCase);
-    private static readonly Regex Digits = new("^[0-9]+$");
+    private static readonly Regex DigestItem = new("^\\s*([a-z0-9-]+)\\s*=\\s*(.*?)\\s*$", RegexOptions.IgnoreCase);
+    private static readonly Regex DigestValue = new("^:(?:[A-Za-z0-9+/]{4})*" +
+        "(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{4}):$");
+    private static readonly Regex ExtValue = new("^utf-8'[^']*'(.*)$", RegexOptions.IgnoreCase);
+
+    private const long MaxBuffer = 16777216L;
+    private const long MaxBytes = 1073741824L;
 
     private sealed record Expected(long? Length, long? Cap, string CapName, string? Algorithm, string? Value);
 
@@ -120,8 +118,14 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
 
     public Dictionary<string, object?>? Info(object entity, string slot)
     {
-        return _info.TryGetValue(entity, out var slots) && slots.TryGetValue(slot, out var info)
-            ? StructUtils.Clone(info) as Dictionary<string, object?> : null;
+        if (!_info.TryGetValue(entity, out var slots))
+        {
+            return null;
+        }
+        lock (slots)
+        {
+            return slots.TryGetValue(slot, out var info) ? StructUtils.Clone(info) as Dictionary<string, object?> : null;
+        }
     }
 
     // A plain operation that moves bytes is held to the switches too; a
@@ -186,6 +190,7 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
         {
             return;
         }
+        Sent(transfer);
         var info = new Dictionary<string, object?>
         {
             ["status"] = ctx.Result?.Status,
@@ -245,13 +250,26 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
         Read(call, opts, ctrl, (ctx, transfer) =>
         {
             var info = transfer.GetValueOrDefault("info") as Dictionary<string, object?>;
-            var name = info?.GetValueOrDefault("name") as string ?? SafeName(Opt(opts, "name") as string);
+            var given = info?.GetValueOrDefault("name") as string;
+            var name = given ?? SafeName(Opt(opts, "name") as string);
             if (name == null)
             {
                 throw ctx.MakeError("binary_path_refused", "The server gave no usable file name, and " +
                     "SaveInto() was given none in its name option.");
             }
-            return plugin.Sink(ctx, plugin.Target(ctx, plugin.Inside(ctx, into, name), overwrite), overwrite);
+            // overwrite is the caller's say over the caller's own name only.
+            var own = given == null && overwrite;
+            string file;
+            try
+            {
+                file = plugin.Target(ctx, plugin.Inside(ctx, into, name), own);
+            }
+            catch (ProjectNameError err) when (given != null && "binary_exists" == err.Code)
+            {
+                throw ctx.MakeError("binary_exists", "The server named the file \"" + name + "\", and a " +
+                    "file of that name exists: a name the server gives never replaces a file.");
+            }
+            return plugin.Sink(ctx, file, own);
         }, "sink");
     }
 
@@ -275,11 +293,7 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
         var reqdata = new Dictionary<string, object?>(call.Select) { ["$body"] = source };
         call.Run(reqdata, WithTransfer(ctrl, transfer));
 
-        if (0L == Long(transfer, "attempt"))
-        {
-            transfer["attempt"] = 1L;
-            transfer["count"] = transfer.GetValueOrDefault("total") as long? ?? 0L;
-        }
+        Sent(transfer);
         Finish(call, transfer);
     }
 
@@ -360,15 +374,22 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
             if (progress != null && (final || ProgressInterval <= now - last))
             {
                 last = now;
-                progress(new Dictionary<string, object?>
+                // A report to the caller never changes the transfer it reports on.
+                try
                 {
-                    ["slot"] = transfer["slot"],
-                    ["direction"] = transfer["direction"],
-                    ["count"] = Long(transfer, "count"),
-                    ["total"] = transfer.GetValueOrDefault("total"),
-                    ["attempt"] = Long(transfer, "attempt"),
-                    ["restarted"] = 1 < Long(transfer, "attempt"),
-                });
+                    progress(new Dictionary<string, object?>
+                    {
+                        ["slot"] = transfer["slot"],
+                        ["direction"] = transfer["direction"],
+                        ["count"] = Long(transfer, "count"),
+                        ["total"] = transfer.GetValueOrDefault("total"),
+                        ["attempt"] = Long(transfer, "attempt"),
+                        ["restarted"] = 1 < Long(transfer, "attempt"),
+                    });
+                }
+                catch (Exception)
+                {
+                }
             }
         });
         _mine.AddOrUpdate(transfer, true);
@@ -392,6 +413,10 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
             transfer["range"] = new Dictionary<string, object?>(asked);
         }
         transfer["acceptWhole"] = Equals(Opt(opts, "acceptWhole"), true);
+        if ("defer" == mode)
+        {
+            transfer["streamed"] = true;
+        }
         transfer["receive"] = (Action<Context, Response>)((ctx, response) =>
             Receive(ctx, response, transfer, sink, mode));
 
@@ -404,10 +429,21 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
         return transfer;
     }
 
+    // The record is written before the last report, which may read it.
     private void Finish(BinaryCall call, Dictionary<string, object?> transfer)
     {
-        (transfer["tick"] as Action<bool>)?.Invoke(true);
         Record(call, transfer);
+        (transfer["tick"] as Action<bool>)?.Invoke(true);
+    }
+
+    // A body from memory went whole in one request.
+    private static void Sent(Dictionary<string, object?> transfer)
+    {
+        if (0L == Long(transfer, "attempt"))
+        {
+            transfer["attempt"] = 1L;
+            transfer["count"] = transfer.GetValueOrDefault("total") as long? ?? 0L;
+        }
     }
 
     private void Record(BinaryCall call, Dictionary<string, object?> transfer)
@@ -415,7 +451,10 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
         if (transfer.GetValueOrDefault("info") is Dictionary<string, object?> info)
         {
             var slots = _info.GetValue(call.Entity, _ => new Dictionary<string, Dictionary<string, object?>>());
-            slots[call.Slot] = info;
+            lock (slots)
+            {
+                slots[call.Slot] = info;
+            }
         }
     }
 
@@ -436,7 +475,9 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
         var chunks = Verified(ctx, response, transfer, expect).GetEnumerator();
         if ("defer" == mode || sink == null)
         {
-            transfer["chunks"] = chunks;
+            transfer["chunks"] = Reported(ctx, chunks).GetEnumerator();
+            // An enumerator never started runs no finally of its own.
+            transfer["release"] = (Action)(() => CancelBody(response));
             return;
         }
 
@@ -474,6 +515,33 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
         }
     }
 
+    // A coded error raised while the caller reads a stream() carries the
+    // operation's prefix, as one raised by the operation does.
+    private static IEnumerable<byte[]> Reported(Context ctx, IEnumerator<byte[]> chunks)
+    {
+        var prefix = "ProjectNameSDK: " + (string.IsNullOrEmpty(ctx.Op?.Name) ? "unknown operation"
+            : ctx.Op!.Name) + ": ";
+        using (chunks)
+        {
+            while (true)
+            {
+                try
+                {
+                    if (!chunks.MoveNext())
+                    {
+                        yield break;
+                    }
+                }
+                catch (ProjectNameError err) when (!err.Message.StartsWith(prefix))
+                {
+                    err.SetMessage(prefix + err.Message);
+                    throw;
+                }
+                yield return chunks.Current;
+            }
+        }
+    }
+
     private static void CancelBody(Response response)
     {
         try
@@ -495,21 +563,15 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
         transfer["status"] = status;
         transfer["info"] = info;
 
-        var encoding = Essence(Response.HeaderValue(headers, "content-encoding"));
-        var encoded = "" != encoding && "identity" != encoding;
-        if (encoded && !Equals(Opt(_options, "identity"), false))
+        // Only a 200, or a 206 to a range, carries the file; any other answer is
+        // its status's error, before a sink exists.
+        if (200 != status && 206 != status)
         {
-            throw ctx.MakeError("binary_type_unexpected", "The server answered a file compressed (" +
-                "content-encoding " + encoding + "), which a file transfer never decodes.");
+            throw ctx.MakeError("request_status", "request: " + status + ": " + response.StatusText);
         }
 
-        var type = Essence(Response.HeaderValue(headers, "content-type"));
-        if (!DeclaredType(ctx.Point, type))
-        {
-            throw ctx.MakeError("binary_type_unexpected", "The server answered " +
-                ("" == type ? "no media type" : type) + " where the operation declares " +
-                Essence(StructUtils.GetProp(StructUtils.GetProp(ctx.Point, "response"), "media") as string) + ".");
-        }
+        var type = Util.SdkUtility.AnsweredFile(ctx, headers, !Equals(Opt(_options, "identity"), false));
+        var encoded = "" != Util.SdkUtility.ContentCoding(headers);
         info["type"] = type;
 
         var etag = Response.HeaderValue(headers, "etag");
@@ -523,47 +585,36 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
             info["name"] = name;
         }
 
-        var lengthText = Response.HeaderValue(headers, "content-length").Trim();
-        long? declared = Digits.IsMatch(lengthText) && !encoded && long.TryParse(lengthText, out var n) ? n : null;
+        long? declared = null;
+        if (!encoded)
+        {
+            var (stated, fits) = Util.SdkUtility.HeaderInteger(headers, "content-length");
+            if (!fits)
+            {
+                throw ctx.MakeError("binary_too_large", "response: body declares a length that does not fit " +
+                    "a safe integer");
+            }
+            declared = stated;
+        }
         var length = declared;
         var range = transfer.GetValueOrDefault("range") as Dictionary<string, object?>;
 
         if (206 == status)
         {
-            var m = ContentRange.Match(Response.HeaderValue(headers, "content-range").Trim());
-            long first = m.Success ? long.Parse(m.Groups[1].Value) : -1;
-            long lastbyte = m.Success ? long.Parse(m.Groups[2].Value) : -2;
-            long? total = !m.Success || "*" == m.Groups[3].Value ? null : long.Parse(m.Groups[3].Value);
-            var asked = false;
-            if (m.Success && range != null)
-            {
-                if (range.GetValueOrDefault("last") is { } lastv)
-                {
-                    var last = Convert.ToInt64(lastv);
-                    asked = total == null ? lastbyte - first + 1 <= last :
-                        lastbyte == total - 1 && lastbyte - first + 1 == Math.Min(last, total.Value);
-                }
-                else
-                {
-                    var start = Convert.ToInt64(range["start"]);
-                    var end = start + Convert.ToInt64(range["length"]) - 1;
-                    asked = first == start && first <= lastbyte &&
-                        (lastbyte == end || (total != null && lastbyte == total - 1 && lastbyte < end));
-                }
-            }
-            if (!asked)
+            var answered = Util.SdkUtility.ContentRange(Response.HeaderValue(headers, "content-range"));
+            if (!Util.SdkUtility.RangeAnswered(range, answered))
             {
                 throw ctx.MakeError("binary_truncated", range == null
                     ? "The server answered part of a file where the whole was asked for."
                     : "The server answered a range other than the one asked for (" +
                     RangeHeader(range).Replace("bytes=", "") + ").");
             }
-            length = lastbyte - first + 1;
-            var span = new Dictionary<string, object?> { ["start"] = first, ["end"] = lastbyte };
-            if (total != null)
+            length = answered!.Last - answered.First + 1;
+            var span = new Dictionary<string, object?> { ["start"] = answered.First, ["end"] = answered.Last };
+            if (answered.Total != null)
             {
-                span["total"] = total;
-                info["size"] = total;
+                span["total"] = answered.Total;
+                info["size"] = answered.Total;
             }
             info["range"] = span;
         }
@@ -580,20 +631,39 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
         transfer["total"] = length;
 
         var memory = "memory" == mode;
-        var max = Convert.ToInt64(StructUtils.GetProp(ctx.Options, "maxBuffer") ?? 16777216L);
+        var max = Util.SdkUtility.NumericOption(StructUtils.GetProp(ctx.Options, "maxBuffer"), MaxBuffer);
         if (memory && length != null && length > max)
         {
             throw ctx.MakeError("binary_too_large", "response: body of " + length +
                 " bytes exceeds maxBuffer (" + max + " bytes)");
         }
 
-        var digest = OfferedDigest(Response.HeaderValue(headers, "content-digest")) ??
+        var named = OfferedDigest(Response.HeaderValue(headers, "content-digest")) ??
             (206 == status ? null : OfferedDigest(Response.HeaderValue(headers, "repr-digest")));
+        // Both digest fields cover the coded bytes (RFC 9530), and a coded
+        // answer is read as the transport decoded it: neither can be compared.
+        var digest = encoded ? null : named;
+        if (digest is { Invalid: true })
+        {
+            throw ctx.MakeError("binary_digest_mismatch", "The server's " + digest.Value.Algorithm +
+                " digest is not a base64 value.");
+        }
         var requireDigest = Equals(Opt(_options, "requireDigest"), true);
         if (digest == null && requireDigest)
         {
-            throw ctx.MakeError("binary_digest_required", "The server offered no SHA-256 or SHA-512 " +
-                "digest, and this SDK requires one (option requireDigest).");
+            throw ctx.MakeError("binary_digest_required", encoded ? "The server answered a coded file, " +
+                "whose digest cannot be verified, and this SDK requires one (option requireDigest)." :
+                "The server offered no SHA-256 or SHA-512 digest, and this SDK requires one " +
+                "(option requireDigest).");
+        }
+        if (encoded && named is { Invalid: false })
+        {
+            info["digest"] = new Dictionary<string, object?>
+            {
+                ["algorithm"] = named.Value.Algorithm,
+                ["verified"] = false,
+                ["reason"] = "coded",
+            };
         }
         if (digest != null)
         {
@@ -609,9 +679,8 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
             };
         }
 
-        var maxBytes = Convert.ToInt64(Opt(_options, "maxBytes") ?? 1073741824L);
         return new Expected(length,
-            memory ? max : length == null ? maxBytes : null,
+            memory ? max : length == null ? Util.SdkUtility.NumericOption(Opt(_options, "maxBytes"), MaxBytes) : null,
             memory ? "maxBuffer" : "maxBytes",
             _digest == null ? null : digest?.Algorithm,
             _digest == null ? null : digest?.Value);
@@ -628,29 +697,42 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
         transfer["count"] = 0L;
         long count = 0;
 
-        foreach (var chunk in BodyChunks(ctx, response))
+        using (var body = BodyChunks(ctx, response).GetEnumerator())
         {
-            count += chunk.LongLength;
-            transfer["count"] = count;
-            if (expect.Length != null && expect.Length < count)
+            while (true)
             {
-                throw ctx.MakeError("binary_truncated", "The server sent more than the " +
-                    expect.Length + " bytes it declared.");
+                try
+                {
+                    if (!body.MoveNext())
+                    {
+                        break;
+                    }
+                }
+                catch (Exception err)
+                {
+                    throw Util.SdkUtility.BodyFailure(ctx, err, count, expect.Length);
+                }
+                var chunk = body.Current;
+                count += chunk.LongLength;
+                transfer["count"] = count;
+                if (Util.SdkUtility.LengthFailure(ctx, count, expect.Length, false) is { } more)
+                {
+                    throw more;
+                }
+                if (expect.Cap != null && expect.Cap < count)
+                {
+                    throw ctx.MakeError("binary_too_large", "response: body is longer than " +
+                        expect.CapName + " (" + expect.Cap + " bytes)");
+                }
+                hasher?.Update(chunk);
+                tick?.Invoke(false);
+                yield return chunk;
             }
-            if (expect.Cap != null && expect.Cap < count)
-            {
-                throw ctx.MakeError("binary_too_large", "response: body is longer than " +
-                    expect.CapName + " (" + expect.Cap + " bytes)");
-            }
-            hasher?.Update(chunk);
-            tick?.Invoke(false);
-            yield return chunk;
         }
 
-        if (expect.Length != null && count != expect.Length)
+        if (Util.SdkUtility.LengthFailure(ctx, count, expect.Length, true) is { } shorter)
         {
-            throw ctx.MakeError("binary_truncated", "The server sent " + count + " of the " +
-                expect.Length + " bytes it declared.");
+            throw shorter;
         }
 
         if (hasher != null)
@@ -749,17 +831,30 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
         return alg + "=:" + hasher.Digest() + ":";
     }
 
-    // The name a server gives a file, made safe to join to a directory: its base
-    // name, without control or reserved characters, never `.` or `..`.
+    // The name a server gives a file, made safe to join to a directory: its
+    // base name, without controls (C0, C1), line and paragraph separators,
+    // format characters or the characters a file system reserves; never a
+    // dotfile, `.` or `..`.
     public static string? SafeName(string? name)
     {
         if (name == null)
         {
             return null;
         }
-        var parts = name.Split('/', '\\');
-        var base_ = NameUnsafe.Replace(parts[^1], "").TrimEnd('.', ' ');
-        if ("" == base_.Replace(".", "").Trim())
+        var kept = new StringBuilder();
+        foreach (var rune in name.Split('/', '\\')[^1].EnumerateRunes())
+        {
+            var v = rune.Value;
+            if (v <= 0x1f || (0x7f <= v && v <= 0x9f) || 0x2028 == v || 0x2029 == v ||
+                System.Globalization.UnicodeCategory.Format == Rune.GetUnicodeCategory(rune) ||
+                (v < 0x80 && ":*?\"<>|".Contains((char)v)))
+            {
+                continue;
+            }
+            kept.Append(rune.ToString());
+        }
+        var base_ = kept.ToString().TrimStart('.').TrimEnd('.', ' ');
+        if (base_.EnumerateRunes().All(r => '.' == r.Value || Rune.IsWhiteSpace(r)))
         {
             return null;
         }
@@ -767,39 +862,111 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
         {
             base_ = "_" + base_;
         }
-        while (255 < Encoding.UTF8.GetByteCount(base_))
-        {
-            base_ = base_.Substring(0, base_.Length - 1);
-        }
-        return base_;
+        return Util.SdkUtility.CutUtf8(base_, 255);
     }
 
-    // RFC 6266: an extended `filename*` wins over a plain `filename`.
+    // The parameters after a Content-Disposition type, by lowercased name:
+    // each value a token or a quoted string, so a quoted value never holds a
+    // parameter. The first of a repeated name counts.
+    public static Dictionary<string, string> DispositionParams(string header)
+    {
+        var found = new Dictionary<string, string>(StringComparer.Ordinal);
+        var at = header.IndexOf(';');
+        while (0 <= at)
+        {
+            var eq = header.IndexOf('=', at + 1);
+            var semi = header.IndexOf(';', at + 1);
+            if (eq < 0)
+            {
+                break;
+            }
+            if (0 <= semi && semi < eq)
+            {
+                at = semi;
+                continue;
+            }
+            var key = header.Substring(at + 1, eq - at - 1).Trim().ToLowerInvariant();
+            var i = eq + 1;
+            while (i < header.Length && (' ' == header[i] || '\t' == header[i]))
+            {
+                i++;
+            }
+            var value = new StringBuilder();
+            if (i < header.Length && '"' == header[i])
+            {
+                for (i++; i < header.Length && '"' != header[i]; i++)
+                {
+                    if ('\\' == header[i] && i + 1 < header.Length)
+                    {
+                        i++;
+                    }
+                    value.Append(header[i]);
+                }
+                at = header.IndexOf(';', Math.Min(i, header.Length));
+            }
+            else
+            {
+                at = header.IndexOf(';', i);
+                value.Append((at < 0 ? header.Substring(i) : header.Substring(i, at - i)).Trim());
+            }
+            found.TryAdd(key, value.ToString());
+        }
+        return found;
+    }
+
+    // RFC 6266: an extended `filename*` wins over a plain `filename`; one that
+    // does not decode as UTF-8 falls back to it.
     public static string? DispositionName(string header)
     {
-        var ext = ExtName.Match(header);
-        if (ext.Success)
+        var given = DispositionParams(header);
+        var ext = ExtValue.Match(given.GetValueOrDefault("filename*") ?? "");
+        if (ext.Success && Decoded(ext.Groups[1].Value) is { } decoded)
         {
-            var decoded = SafeName(Uri.UnescapeDataString(ext.Groups[1].Value.Trim()));
-            if (decoded != null)
-            {
-                return decoded;
-            }
+            return SafeName(decoded);
         }
-        var plain = PlainName.Match(header);
-        if (!plain.Success)
+        return SafeName(given.GetValueOrDefault("filename"));
+    }
+
+    // Percent-decoding that refuses a bad escape or bad UTF-8.
+    private static string? Decoded(string text)
+    {
+        var bytes = new List<byte>();
+        for (var i = 0; i < text.Length; i++)
+        {
+            if ('%' != text[i])
+            {
+                if (0x80 <= text[i])
+                {
+                    bytes.AddRange(Encoding.UTF8.GetBytes(text[i].ToString()));
+                    continue;
+                }
+                bytes.Add((byte)text[i]);
+                continue;
+            }
+            if (text.Length < i + 3 || !byte.TryParse(text.AsSpan(i + 1, 2),
+                System.Globalization.NumberStyles.AllowHexSpecifier, null, out var b))
+            {
+                return null;
+            }
+            bytes.Add(b);
+            i += 2;
+        }
+        try
+        {
+            return new UTF8Encoding(false, true).GetString(bytes.ToArray());
+        }
+        catch (ArgumentException)
         {
             return null;
         }
-        return SafeName(plain.Groups[1].Success
-            ? Regex.Replace(plain.Groups[1].Value, "\\\\(.)", "$1")
-            : plain.Groups[2].Value.Trim());
     }
 
-    // Digest fields: the strongest SHA-2 digest offered, if any.
-    public static (string Algorithm, string Value)? OfferedDigest(string header)
+    // Digest fields: the strongest SHA-2 digest offered, if any. An offered
+    // SHA-2 value that is not `:<base64>:` fails closed: it is answered as
+    // invalid, never as no digest. The last of a repeated key counts.
+    public static (string Algorithm, string Value, bool Invalid)? OfferedDigest(string header)
     {
-        var found = new Dictionary<string, string>();
+        var found = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var item in header.Split(','))
         {
             var m = DigestItem.Match(item);
@@ -808,32 +975,13 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
                 found[m.Groups[1].Value.ToLowerInvariant()] = m.Groups[2].Value;
             }
         }
-        foreach (var alg in Digests)
+        var offered = Digests.Where(found.ContainsKey).ToList();
+        var bad = offered.FirstOrDefault(alg => !DigestValue.IsMatch(found[alg]));
+        if (bad != null)
         {
-            if (found.TryGetValue(alg, out var value))
-            {
-                return (alg, value);
-            }
+            return (bad, "", true);
         }
-        return null;
-    }
-
-    private static string Essence(string? type)
-    {
-        return (type ?? "").Split(';')[0].Trim().ToLowerInvariant();
-    }
-
-    // A declared type, or a `type/*` or `*/*` pattern, that the answered one is.
-    private static bool DeclaredType(object? point, string answered)
-    {
-        var res = StructUtils.GetProp(point, "response");
-        var declared = new List<string> { Essence(StructUtils.GetProp(res, "media") as string) };
-        if (StructUtils.GetProp(res, "alternatives") is List<object?> alts)
-        {
-            declared.AddRange(alts.Select(alt => Essence(StructUtils.GetProp(alt, "media") as string)));
-        }
-        return "" != answered && declared.Where(m => "" != m).Any(media => media == answered ||
-            "*/*" == media || (media.EndsWith("/*") && answered.StartsWith(media.Substring(0, media.Length - 1))));
+        return 0 == offered.Count ? null : (offered[0], found[offered[0]][1..^1], false);
     }
 
     private static string RangeHeader(Dictionary<string, object?> range)
@@ -852,17 +1000,18 @@ public class BinaryFeature : BaseFeature, IBinaryTransfers
         {
             return false;
         }
-        static bool Whole(object? n, long min) => n switch
+        static long? Whole(object? n, long min) => n switch
         {
-            int i => min <= i,
-            long l => min <= l,
-            _ => false,
+            int i when min <= i => i,
+            long l when min <= l && l <= Util.SdkUtility.MaxSafeInteger => l,
+            _ => null,
         };
         var start = r.GetValueOrDefault("start");
         var length = r.GetValueOrDefault("length");
         var last = r.GetValueOrDefault("last");
-        return (Whole(last, 1) && start == null && length == null) ||
-            (Whole(start, 0) && Whole(length, 1) && last == null);
+        return (Whole(last, 1) != null && start == null && length == null) ||
+            (Whole(start, 0) is long s && Whole(length, 1) is long n && last == null &&
+                s <= Util.SdkUtility.MaxSafeInteger - n + 1);
     }
 
     // A download kept in memory, joined when it completes.

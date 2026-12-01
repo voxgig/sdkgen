@@ -103,6 +103,7 @@ public class ProjectNameBinaryHandle<E> : IBinaryHandle where E : ProjectNameEnt
     // What the server said of the last completed transfer of this slot.
     public Dictionary<string, object?>? Info()
     {
+        Known();
         return _entity.GetClient()._binary?.Info(_entity, _slot);
     }
 
@@ -164,20 +165,22 @@ public class ProjectNameBinaryHandle<E> : IBinaryHandle where E : ProjectNameEnt
             : new Dictionary<string, object?> { ["$action"] = def.Action };
     }
 
+    private ProjectNameBinarySlot Known()
+    {
+        return _def ?? throw _ctx.MakeError("binary_slot_unknown", "Entity \"" + _entity.GetName() +
+            "\" has no binary slot \"" + _slot + "\".");
+    }
+
     private ProjectNameBinarySlot Direction(string way)
     {
-        if (_def == null)
-        {
-            throw _ctx.MakeError("binary_slot_unknown", "Entity \"" + _entity.GetName() +
-                "\" has no binary slot \"" + _slot + "\".");
-        }
-        if (("read" == way ? _def.Read : _def.Write) == null)
+        var def = Known();
+        if (("read" == way ? def.Read : def.Write) == null)
         {
             throw _ctx.MakeError("binary_slot_direction", "The binary slot \"" + _slot +
                 "\" of entity \"" + _entity.GetName() + "\" cannot be " +
                 ("read" == way ? "read" : "written") + ".");
         }
-        return _def;
+        return def;
     }
 
     private ProjectNameError Inactive(string what)

@@ -725,12 +725,15 @@ public class CodecTest
                     Dictionary<string, object?> H(params (string, string)[] pairs) =>
                         pairs.ToDictionary(p => p.Item1, p => (object?)p.Item2);
 
+                    // The core read takes a 200 alone: a range a caller's header asks
+                    // for is answered 206 and refused by its status. The partial
+                    // bodies are the binary suite's store cases.
                     Assert.Equal("0123456789", Read(H()));
-                    Assert.Equal("234", Read(H(("range", "bytes=2-4"))));
-                    Assert.Equal("789", Read(H(("range", "bytes=7-"))));
-                    Assert.Equal("789", Read(H(("range", "bytes=-3"))));
-                    Assert.Equal("89", Read(H(("range", "bytes=8-20"))));
-                    Assert.Equal("0123456789", Read(H(("range", "bytes=-20"))));
+                    Assert.Equal(206, Read(H(("range", "bytes=2-4"))));
+                    Assert.Equal(206, Read(H(("range", "bytes=7-"))));
+                    Assert.Equal(206, Read(H(("range", "bytes=-3"))));
+                    Assert.Equal(206, Read(H(("range", "bytes=8-20"))));
+                    Assert.Equal(206, Read(H(("range", "bytes=-20"))));
                     Assert.Equal(416, Read(H(("range", "bytes=10-"))));
                     Assert.Equal(416, Read(H(("range", "bytes=-0"))));
                     Assert.Equal("0123456789", Read(H(("range", "bytes=4-2"))));
@@ -742,7 +745,7 @@ public class CodecTest
                     Assert.Equal("0123456789", Read(H(("if-match", etag))));
                     Assert.Equal(412, Read(H(("if-match", "W/" + etag))));
                     Assert.Equal("0123456789", Read(H(("range", "bytes=0-0"), ("if-range", "\"other\""))));
-                    Assert.Equal("0", Read(H(("range", "bytes=0-0"), ("if-range", etag))));
+                    Assert.Equal(206, Read(H(("range", "bytes=0-0"), ("if-range", etag))));
 
                     if (writePoint.Point == null)
                     {
@@ -1280,5 +1283,118 @@ public class CodecTest
         mode = "stall-body";
         Lapses("idle", 60, new Dictionary<string, object?> { ["idle"] = 60 });
         _out.WriteLine("limits: connect and idle held");
+    }
+
+    private sealed class BrokenAfter : Stream
+    {
+        private readonly byte[] _head;
+        private bool _given;
+
+        public BrokenAfter(byte[] head)
+        {
+            _head = head;
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (_given)
+            {
+                throw new IOException("socket hang up");
+            }
+            _given = true;
+            Array.Copy(_head, 0, buffer, offset, _head.Length);
+            return _head.Length;
+        }
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    // codec: core read. With the binary feature off, a slot's Bytes() asks
+    // for the bytes as stored and refuses a coded answer, another type and a
+    // body that is not its declared length, by the feature's own rules.
+    [Fact]
+    public void TheCoreReadHoldsTheFileRules()
+    {
+        var read = Slots().FirstOrDefault(s => "read" == s.Way);
+        if (read.Accessor == null)
+        {
+            _out.WriteLine("codec: core read: this SDK has no binary read");
+            return;
+        }
+        var file = Latin1.GetBytes("CORE-" + new string('c', 95));
+        var media = (read.Point["response"] as Dictionary<string, object?>)!["media"] as string ?? "";
+
+        (byte[]? Got, List<Dictionary<string, object?>> Sent, ProjectNameError? Err) Core(int status,
+            Dictionary<string, string> headers, Stream body)
+        {
+            var sent = new List<Dictionary<string, object?>>();
+            Func<string, Dictionary<string, object?>, Dictionary<string, object?>> fetch = (_, def) =>
+            {
+                sent.Add(new Dictionary<string, object?>(def.GetValueOrDefault("headers") as Dictionary<string, object?>
+                    ?? new Dictionary<string, object?>()));
+                return new Dictionary<string, object?>
+                {
+                    ["status"] = status,
+                    ["statusText"] = "OK",
+                    ["headers"] = headers.ToDictionary(kv => kv.Key, kv => (object?)kv.Value),
+                    ["stream"] = body,
+                };
+            };
+            var client = new ProjectNameSDK(new Dictionary<string, object?>
+            {
+                ["base"] = "http://api.test",
+                ["system"] = new Dictionary<string, object?> { ["fetch"] = fetch },
+            });
+            var ent = (ProjectNameEntityBase)read.Accessor.Invoke(client, new object?[] { null })!;
+            ent.Data(Params(read.Point));
+            ent.Match(Params(read.Point));
+            try
+            {
+                return ((byte[])Call(Handle(ent, read.Slot == "" ? null : read.Slot), "Bytes", null, null)!, sent, null);
+            }
+            catch (ProjectNameError err)
+            {
+                return (null, sent, err);
+            }
+        }
+        Dictionary<string, string> Typed(params (string, string)[] extra)
+        {
+            var out_ = new Dictionary<string, string> { ["content-type"] = media, ["content-length"] = file.Length.ToString() };
+            foreach (var (k, v) in extra)
+            {
+                out_[k] = v;
+            }
+            return out_;
+        }
+
+        var (got, asked, failed) = Core(200, Typed(("content-encoding", "identity, IDENTITY")), new MemoryStream(file));
+        Assert.True(failed == null && got!.SequenceEqual(file), failed?.Message);
+        Assert.Equal(new object?[] { "identity" }, asked[0]
+            .Where(kv => string.Equals("accept-encoding", kv.Key, StringComparison.OrdinalIgnoreCase))
+            .Select(kv => kv.Value).ToArray());
+
+        var coded = Core(200, Typed(("content-encoding", "gzip")), new MemoryStream(file)).Err;
+        Assert.True("binary_type_unexpected" == coded?.Code && coded.Message.Contains("content-encoding gzip"),
+            coded?.Message);
+
+        var typed = Core(200, new Dictionary<string, string> { ["content-type"] = "text/html" },
+            new MemoryStream(Latin1.GetBytes("<b>x"))).Err;
+        Assert.Equal("binary_type_unexpected", typed?.Code);
+
+        var shorter = Core(200, Typed(("content-length", "200")), new MemoryStream(file)).Err;
+        Assert.True("binary_truncated" == shorter?.Code && shorter.Message.Contains("100 of the 200 bytes"),
+            shorter?.Message);
+
+        var broken = Core(200, Typed(), new BrokenAfter(file[..40])).Err;
+        Assert.True("binary_truncated" == broken?.Code && !broken.Message.Contains("socket hang up"), broken?.Message);
+        _out.WriteLine("codec: core read held");
     }
 }

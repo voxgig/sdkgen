@@ -32,6 +32,12 @@ public abstract class BinarySourceBase
 
     public abstract IEnumerable<byte[]> Open(Context ctx);
 
+    // What the source holds of the caller's, let go when a request ends
+    // before the source is read to its end.
+    public virtual void Release()
+    {
+    }
+
     public Dictionary<string, object?> Describe()
     {
         var desc = new Dictionary<string, object?> { ["binary$"] = Kind };
@@ -191,6 +197,8 @@ public sealed class BodyPlan
 
     public bool Spent => Parts.Any(part => part is BinarySourceBase source && source.Spent);
 
+    private readonly List<System.IO.Stream> _opened = new();
+
     public System.IO.Stream Open(Context ctx)
     {
         var transfer = ctx.Transfer;
@@ -199,7 +207,43 @@ public sealed class BodyPlan
             transfer["attempt"] = Convert.ToInt64(transfer.GetValueOrDefault("attempt") ?? 0L) + 1;
             transfer["count"] = 0L;
         }
-        return new PlanStream(this, ctx, transfer);
+        var stream = new PlanStream(this, ctx, transfer);
+        lock (_opened)
+        {
+            _opened.Add(stream);
+        }
+        return stream;
+    }
+
+    // Every reader the plan opened, then every source it holds.
+    public void Release()
+    {
+        List<System.IO.Stream> opened;
+        lock (_opened)
+        {
+            opened = _opened.ToList();
+            _opened.Clear();
+        }
+        foreach (var stream in opened)
+        {
+            try
+            {
+                stream.Dispose();
+            }
+            catch (Exception)
+            {
+            }
+        }
+        foreach (var part in Parts.OfType<BinarySourceBase>())
+        {
+            try
+            {
+                part.Release();
+            }
+            catch (Exception)
+            {
+            }
+        }
     }
 
     public Dictionary<string, object?> Describe()

@@ -23,6 +23,7 @@ public class TestFeature : BaseFeature
     {
         public byte[] Data = Array.Empty<byte>();
         public string Type = "application/octet-stream";
+        public bool Untyped;
         public string? Etag;
         public string? Digest;
     }
@@ -580,6 +581,7 @@ public class TestFeature : BaseFeature
                             {
                                 Data = SeedBytes(plain != null ? plain.GetValueOrDefault("data") : slot.Value),
                                 Type = plain?.GetValueOrDefault("type") as string ?? "application/octet-stream",
+                                Untyped = plain?.GetValueOrDefault("type") is not string,
                                 Digest = plain?.GetValueOrDefault("digest") as string,
                             };
                     }
@@ -680,7 +682,10 @@ public class TestFeature : BaseFeature
             ["etag"] = stored.Etag,
             ["accept-ranges"] = "bytes",
             ["repr-digest"] = stored.Digest,
-            ["content-type"] = stored.Type,
+            // A seed with no type is served as the type the point declares.
+            ["content-type"] = stored.Untyped &&
+                StructUtils.GetProp(StructUtils.GetProp(ctx.Point, "response"), "media") is string declared
+                ? declared : stored.Type,
         };
         var ifRange = Header(headers, "if-range").Trim();
         var range = ifRange == "" || ifRange == stored.Etag ? RangeOf(Header(headers, "range"), size) : null;

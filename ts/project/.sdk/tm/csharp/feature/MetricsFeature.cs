@@ -120,18 +120,18 @@ public class MetricsFeature : BaseFeature
         Bump(op, ok, dur);
 
         // Bytes a file transfer moved, beside the counts; never the bytes.
-        if (SdkUtility.TransferMoved(ctx) is { } moved)
+        if (SdkUtility.TransferMoved(ctx) is { Bytes: long count } moved)
         {
             foreach (var bucket in new[] { Total, op })
             {
                 bucket.Bytes ??= new MetricsBytes();
                 if ("read" == moved.Direction)
                 {
-                    bucket.Bytes.Read += moved.Bytes;
+                    bucket.Bytes.Read += count;
                 }
                 else
                 {
-                    bucket.Bytes.Written += moved.Bytes;
+                    bucket.Bytes.Written += count;
                 }
             }
         }

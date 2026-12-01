@@ -34,6 +34,18 @@ public static partial class SdkUtility
             fetchdef["transfer"] = ctx.Transfer;
         }
 
+        // The core read of a file asks for the bytes as stored.
+        if (TransferOf(ctx) is { } transfer && "read".Equals(transfer.GetValueOrDefault("direction")) &&
+            transfer.GetValueOrDefault("receive") == null)
+        {
+            foreach (var key in spec.Headers.Keys.Where(k =>
+                string.Equals(k, "accept-encoding", StringComparison.OrdinalIgnoreCase)).ToList())
+            {
+                spec.Headers.Remove(key);
+            }
+            spec.Headers["accept-encoding"] = "identity";
+        }
+
         if (spec.Body is BodyPlan plan)
         {
             if (plan.Spent)

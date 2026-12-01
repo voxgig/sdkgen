@@ -2132,6 +2132,34 @@ public class FeatureFileTransferTest
         Assert.Null(f.Ops["episode.list"].Bytes);
     }
 
+    // A stream() hands its body over: recorded with no byte count.
+    [Fact]
+    public void AStreamedTransferIsRecordedAsHandedOver()
+    {
+        if (Fh.SkipWithout("metrics") || Fh.SkipWithout("audit")) return;
+        var metrics = new MetricsFeature();
+        var audit = new AuditFeature();
+        var h = Fh.Make(null, (metrics, null), (audit, null));
+        var audio = new Dictionary<string, object?> { ["$action"] = "audio" };
+        h.Op(new FhOpSpec { Entity = "episode", Op = "load", Reqmatch = audio,
+            Ctrl = new Dictionary<string, object?> { ["transfer"] = new Dictionary<string, object?>
+            {
+                ["slot"] = "audio", ["direction"] = "read", ["count"] = 0L, ["streamed"] = true,
+            } } });
+        Assert.Null(metrics.Total.Bytes);
+        Assert.Equal(true, audit.Records[0].GetValueOrDefault("streamed"));
+        Assert.False(audit.Records[0].ContainsKey("bytes"));
+        h.Op(new FhOpSpec { Entity = "episode", Op = "load", Reqmatch = audio,
+            Ctrl = new Dictionary<string, object?> { ["transfer"] = new Dictionary<string, object?>
+            {
+                ["slot"] = "audio", ["direction"] = "read", ["count"] = 6L,
+            } } });
+        Assert.Equal(6, metrics.Total.Bytes?.Read);
+        Assert.Equal(0, metrics.Total.Bytes?.Written);
+        Assert.Equal(6L, audit.Records[1]["bytes"]);
+        Assert.False(audit.Records[1].ContainsKey("streamed"));
+    }
+
     [Fact]
     public void AuditRecordsTheSlotAndBytesOfATransfer()
     {

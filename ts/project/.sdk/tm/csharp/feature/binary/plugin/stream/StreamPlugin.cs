@@ -83,6 +83,7 @@ public sealed class BinaryStreamSource : BinarySourceBase
     private readonly object _stream;
     private readonly long? _size;
     private bool _spent;
+    private bool _ended;
 
     public BinaryStreamSource(Context ctx, object? stream, long? size, string? name, string? type)
         : base("stream", name, type)
@@ -117,8 +118,24 @@ public sealed class BinaryStreamSource : BinarySourceBase
         }
         _spent = true;
         long count = 0;
-        foreach (var chunk in Chunks())
+        using var chunks = Chunks().GetEnumerator();
+        while (true)
         {
+            try
+            {
+                if (!chunks.MoveNext())
+                {
+                    break;
+                }
+            }
+            catch (Exception err) when (err is not ProjectNameError)
+            {
+                var failed = ctx.MakeError("binary_source_refused", "The stream source failed while it " +
+                    "was sent (" + Util.SdkUtility.ErrorName(err) + ").");
+                failed.Cause = err;
+                throw failed;
+            }
+            var chunk = chunks.Current;
             count += chunk.LongLength;
             if (_size != null && _size < count)
             {
@@ -127,10 +144,21 @@ public sealed class BinaryStreamSource : BinarySourceBase
             }
             yield return chunk;
         }
+        _ended = true;
         if (_size != null && count != _size)
         {
             throw ctx.MakeError("binary_source_refused", "A stream source gave " + count + " of the " +
                 _size + " bytes it declared.");
+        }
+    }
+
+    // The caller's stream, left part read or unread, is closed.
+    public override void Release()
+    {
+        if (!_ended && _stream is System.IO.Stream stream)
+        {
+            _ended = true;
+            stream.Dispose();
         }
     }
 
@@ -217,6 +245,7 @@ public sealed class BinaryReadStream : System.IO.Stream, IBinaryInfo
         {
             _done = true;
             _chunks.Dispose();
+            (_transfer.GetValueOrDefault("release") as Action)?.Invoke();
         }
         base.Dispose(disposing);
     }

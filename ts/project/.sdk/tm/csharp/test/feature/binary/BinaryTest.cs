@@ -20,7 +20,7 @@ using ProjectNameSdk.Feature;
 
 namespace ProjectNameSdk.Test;
 
-public class BinaryTest
+public partial class BinaryTest
 {
     private readonly ITestOutputHelper _out;
 
@@ -494,11 +494,38 @@ public class BinaryTest
         throw new Failed("expected a refusal");
     }
 
+    private static readonly List<string> Made = new();
+
+    // Every directory a case makes is removed when its block ends.
     private static string Tmpdir()
     {
         var dir = Path.Combine(Path.GetTempPath(), "binary-test-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
+        lock (Made)
+        {
+            Made.Add(dir);
+        }
         return dir;
+    }
+
+    private static void Sweep()
+    {
+        List<string> made;
+        lock (Made)
+        {
+            made = Made.ToList();
+            Made.Clear();
+        }
+        foreach (var dir in made)
+        {
+            try
+            {
+                Directory.Delete(dir, true);
+            }
+            catch (Exception)
+            {
+            }
+        }
     }
 
     private static string[] Entries(string dir) =>
@@ -1070,7 +1097,9 @@ public class BinaryTest
                 var sdk = Client(net, Map(("idle", 5000), ("connect", 5000)));
                 var (_, h) = HandleOf(sdk, slot);
                 var err = Refused(() => h.Put(BinarySource.Stream(sdk, Breaking())));
-                Check(err.Message.Contains("the source broke mid-send"), err.Message);
+                Check("binary_source_refused" == err.Code, err.Code + " " + err.Message);
+                Check(!(err.Message + JsonSerializer.Serialize(err.ToRecord())).Contains("the source broke mid-send"),
+                    err.Message);
             });
 
             Add("Put() streams a source once, and refuses it spent", net =>
@@ -1168,19 +1197,26 @@ public class BinaryTest
 
         var ran = 0;
         var failures = new List<string>();
-        foreach (var kase in cases)
+        try
         {
-            ran++;
-            net.Reset();
-            try
+            foreach (var kase in cases)
             {
-                kase.Run(net);
-                _out.WriteLine("ok " + kase.Name);
+                ran++;
+                net.Reset();
+                try
+                {
+                    kase.Run(net);
+                    _out.WriteLine("ok " + kase.Name);
+                }
+                catch (Exception err)
+                {
+                    failures.Add(kase.Name + ": " + Unwrapped(err));
+                }
             }
-            catch (Exception err)
-            {
-                failures.Add(kase.Name + ": " + Unwrapped(err));
-            }
+        }
+        finally
+        {
+            Sweep();
         }
 
         var line = "binary: ran " + ran + " case(s), " + failures.Count + " failed";
@@ -1240,6 +1276,20 @@ public class BinaryTest
                 Check(Regex.IsMatch(info["etag"] as string ?? "", "^\"[0-9a-f]{32}\"$"), Text(info["etag"]));
                 Check(Equals(Has("digest"), (info.GetValueOrDefault("digest") as Dictionary<string, object?>)
                     ?.GetValueOrDefault("verified")), Text(info));
+            });
+
+            Add(slot, "an untyped seed is served as the type the point declares", () =>
+            {
+                var sdk = ProjectNameSDK.TestSDK(Map(
+                    ("entity", Map((slot.Entity, Map(("p1", Params(slot.Point)))))),
+                    ("binary", Map((slot.Entity, Map(("p1", Map(("" == slot.Name ? "$body" : slot.Name,
+                        Map(("data", Seeded(slot).Select(b => (object?)(int)b).ToList())))))))))),
+                    Map(("feature", Map(("binary", Map(("active", true)))))));
+                var (_, h) = HandleOf(sdk, slot);
+                Check(h.Bytes().SequenceEqual(Seeded(slot)), "the seed differs");
+                var media = ((slot.Point.GetValueOrDefault("response") as Dictionary<string, object?>)?
+                    .GetValueOrDefault("media") as string ?? "").Split(';')[0].Trim().ToLowerInvariant();
+                Check(Equals(media, h.Info()?["type"]), Text(h.Info()));
             });
 
             Add(slot, "Info() still answers after a collection, while the entity lives", () =>
@@ -1374,17 +1424,24 @@ public class BinaryTest
         }
         var cases = StoreCases();
         var failures = new List<string>();
-        foreach (var (name, run) in cases)
+        try
         {
-            try
+            foreach (var (name, run) in cases)
             {
-                run();
-                _out.WriteLine("ok " + name);
+                try
+                {
+                    run();
+                    _out.WriteLine("ok " + name);
+                }
+                catch (Exception err)
+                {
+                    failures.Add(name + ": " + Unwrapped(err));
+                }
             }
-            catch (Exception err)
-            {
-                failures.Add(name + ": " + Unwrapped(err));
-            }
+        }
+        finally
+        {
+            Sweep();
         }
 
         var line = "binary: store ran " + cases.Count + " case(s), " + failures.Count + " failed";
