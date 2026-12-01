@@ -18,8 +18,8 @@
 ;; Not a map: a source is never read as data, copied or merged. Every source
 ;; answers its size when known, whether it can be read again for another
 ;; attempt, and a fresh reader of its content: `open` is a function of the
-;; context giving a seq of byte arrays, set by the plugin that built the
-;; source; a bytes source holds its `data`. `spent` is the atom a source
+;; context (and an offset to start from) giving a seq of byte arrays, set by
+;; the plugin that built the source; a bytes source holds its `data`. `spent` is the atom a source
 ;; read once sets.
 (deftype BinarySource [kind data name type size replayable open spent]
   Object
@@ -39,6 +39,14 @@
 
 (defn open-source [^BinarySource src ctx]
   (if (in-memory? src) [(.-data src)] ((.-open src) ctx)))
+
+;; The content from an offset, for one attempt: bytes slice, a plugin's
+;; source opens there (its `open` also takes the offset).
+(defn open-at [^BinarySource src ctx offset]
+  (if (in-memory? src)
+    (let [^bytes b (.-data src)]
+      [(java.util.Arrays/copyOfRange b (int (min offset (alength b))) (alength b))])
+    ((.-open src) ctx offset)))
 
 ;; A source serialised anywhere is described, never copied, and never names
 ;; a path.

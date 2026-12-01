@@ -27,22 +27,30 @@
       (raise ctx "binary_source_refused" "The size given to binary-stream is not a whole number of bytes."))
     (sdk.binary_source.BinarySource.
      "stream" nil (when (string? nm) nm) (when (and (string? t) (not= "" t)) t) size false
-     (fn [octx]
-       (when @spent
-         (raise octx "binary_source_spent" "A stream source is read once, and this one has been: build a new one to send it again."))
-       (reset! spent true)
-       ;; A caller's stream is let go when the request ends, read or not.
-       (when (instance? java.io.InputStream stream) (core/on-release! octx #(.close ^java.io.InputStream stream)))
-       (letfn [(step [cs n]
-                 (lazy-seq
-                  (if-let [cs (seq cs)]
-                    (let [^bytes chunk (first cs) n (+ n (alength chunk))]
-                      (when (and (some? size) (> n size))
-                        (raise octx "binary_source_refused" (str "A stream source gave more than the " size " bytes it declared.")))
-                      (cons chunk (step (rest cs) n)))
-                    (when (and (some? size) (not= n size))
-                      (raise octx "binary_source_refused" (str "A stream source gave " n " of the " size " bytes it declared."))))))]
-         (step (chunks-of stream) 0)))
+     ;; From an offset, the bytes before it are read and dropped: a stream
+     ;; cannot seek, and is read once either way.
+     (fn open
+       ([octx] (open octx 0))
+       ([octx offset]
+        (when @spent
+          (raise octx "binary_source_spent" "A stream source is read once, and this one has been: build a new one to send it again."))
+        (reset! spent true)
+        ;; A caller's stream is let go when the request ends, read or not.
+        (when (instance? java.io.InputStream stream) (core/on-release! octx #(.close ^java.io.InputStream stream)))
+        (letfn [(step [cs n]
+                  (lazy-seq
+                   (if-let [cs (seq cs)]
+                     (let [^bytes chunk (first cs) n (+ n (alength chunk))
+                           skip (max 0 (- offset (- n (alength chunk))))]
+                       (when (and (some? size) (> n size))
+                         (raise octx "binary_source_refused" (str "A stream source gave more than the " size " bytes it declared.")))
+                       (if (< skip (alength chunk))
+                         (cons (if (zero? skip) chunk (java.util.Arrays/copyOfRange chunk (int skip) (alength chunk)))
+                               (step (rest cs) n))
+                         (step (rest cs) n)))
+                     (when (and (some? size) (not= n size))
+                       (raise octx "binary_source_refused" (str "A stream source gave " n " of the " size " bytes it declared."))))))]
+          (step (chunks-of stream) 0))))
      spent)))
 
 ;; A download as it arrives, one chunk in memory: a seq whose last read

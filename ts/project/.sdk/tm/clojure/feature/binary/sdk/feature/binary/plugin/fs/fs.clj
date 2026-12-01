@@ -59,39 +59,41 @@
     (when-not (.isRegularFile named) (raise ctx "binary_source_refused" "The path given to binary-path is not a file."))
     (sdk.binary_source.BinarySource.
      "path" nil (if (string? nm) nm (str (.getFileName p))) (when (and (string? t) (not= "" t)) t) (.size named) true
-     (fn [octx] (read-file octx p named))
+     (fn ([octx] (read-file octx p named 0)) ([octx offset] (read-file octx p named offset)))
      nil)))
 
-;; Exactly the file named at construction, in chunks. Its type is read again
-;; just before the open, which a FIFO would block (the JVM opens no file
-;; without blocking), so the remaining window is the platform's; the file
-;; key and size are read once more after it. The stream is let go when the
-;; request ends, read or not.
-(defn- read-file [ctx ^Path p ^java.nio.file.attribute.BasicFileAttributes named]
+;; Exactly the file named at construction, in chunks, from an offset (its
+;; channel positioned there). Its type is read again just before the open,
+;; which a FIFO would block (the JVM opens no file without blocking), so the
+;; remaining window is the platform's; the file key and size are read once
+;; more after it. The channel is let go when the request ends, read or not.
+(defn- read-file [ctx ^Path p ^java.nio.file.attribute.BasicFileAttributes named offset]
   (let [refuse #(raise ctx "binary_source_refused" %)
         size (.size named)]
     (lazy-seq
      (let [^java.nio.file.attribute.BasicFileAttributes before
            (guard ctx "binary_source_refused" "The file given to binary-path cannot be opened" (attrs p true))
            _ (when-not (.isRegularFile before) (refuse "The path given to binary-path is no longer the file it named."))
-           in (guard ctx "binary_source_refused" "The file given to binary-path cannot be opened"
-                     (Files/newInputStream p (make-array java.nio.file.OpenOption 0)))
-           _ (core/on-release! ctx #(.close ^java.io.InputStream in))
+           ^java.nio.channels.SeekableByteChannel ch
+           (guard ctx "binary_source_refused" "The file given to binary-path cannot be opened"
+                  (Files/newByteChannel p (make-array java.nio.file.OpenOption 0)))
+           _ (core/on-release! ctx #(.close ch))
            ^java.nio.file.attribute.BasicFileAttributes now
            (guard ctx "binary_source_refused" "The file given to binary-path cannot be read" (attrs p true))]
        (when-not (and (.isRegularFile now) (= (.fileKey now) (.fileKey named)))
-         (.close in) (refuse "The path given to binary-path is no longer the file it named."))
+         (.close ch) (refuse "The path given to binary-path is no longer the file it named."))
        (when (not= size (.size now))
-         (.close in) (refuse "The file given to binary-path changed size since it was named."))
+         (.close ch) (refuse "The file given to binary-path changed size since it was named."))
+       (guard ctx "binary_source_refused" "The file given to binary-path cannot be read" (.position ch (long (min offset size))))
        ((fn step [left]
           (lazy-seq
-           (if (zero? left)
-             (do (.close in) nil)
-             (let [buf (byte-array (min CHUNK left))
-                   n (guard ctx "binary_source_refused" "The file given to binary-path cannot be read" (.read in buf))]
-               (when (neg? n) (.close in) (refuse "The file given to binary-path changed size since it was named."))
-               (cons (java.util.Arrays/copyOf buf n) (step (- left n)))))))
-        size)))))
+           (if (<= left 0)
+             (do (.close ch) nil)
+             (let [buf (java.nio.ByteBuffer/allocate (int (min CHUNK left)))
+                   n (guard ctx "binary_source_refused" "The file given to binary-path cannot be read" (.read ch buf))]
+               (when (<= n 0) (.close ch) (refuse "The file given to binary-path changed size since it was named."))
+               (cons (java.util.Arrays/copyOf (.array buf) n) (step (- left n)))))))
+        (- size (min offset size)))))))
 
 (defn- kind-name [^Path p]
   (cond (Files/isSymbolicLink p) "link" (Files/isDirectory p NOFOLLOW) "directory" :else "special file"))

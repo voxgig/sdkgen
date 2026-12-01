@@ -121,13 +121,11 @@ constant memory, and verifies what it downloads. A target below `streamed`
 sends a binary body from memory, and its reference says it does not stream
 a body yet.
 
-The `ts`, `js`, `go`, `py`, `rb`, `php`, `java`, `kotlin`, `scala`, `csharp`,
-`rust`, `c`, `zig`, `perl`, `elixir`, `ocaml` and `lua` targets are at the
-`resumable` tier as well: with the feature's `resume` plugin, `save()`
-continues a
-download that broke, and with a session dialect plugin, an upload session's
-`send()` continues an upload from the offset the server holds. Another
-target reaches the tier when it carries both.
+Every bundled SDK target but `cpp` and `swift` is at the `resumable` tier
+as well: with the feature's `resume` plugin, `save()` continues a download
+that broke, and with a session dialect plugin, an upload session's `send()`
+continues an upload from the offset the server holds. Another target
+reaches the tier when it carries both.
 
 | `err.code` | Meaning |
 | --- | --- |

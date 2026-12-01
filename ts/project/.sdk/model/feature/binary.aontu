@@ -181,6 +181,7 @@ main: kit: feature: binary: {
         'pkg/feature/binary/plugin/session_tus/'
         'feature/binary/plugin/session_tus/'
         'lib/projectname/feature/binary/plugin/session-tus/'
+        'feature/binary/sdk/feature/binary/plugin/session_tus/'
       ]
       def: ts: { binarySessionTus: 'src/feature/binary/plugin/session-tus/TusPlugin.ts' }
       def: js: { binarySessionTus: 'src/feature/binary/plugin/session-tus/TusPlugin.js' }
@@ -199,6 +200,7 @@ main: kit: feature: binary: {
       def: elixir: { 'ProjectName.Feature.Binary.Plugin.SessionTus.plugin': 'lib/projectname/feature/binary/plugin/session-tus/tus.ex' }
       def: ocaml: { 'Tus_plugin.plugin': 'feature/binary/plugin/session_tus/tus_plugin.ml' }
       def: scala: { 'SCALAPACKAGE.feature.binary.TusPlugin': 'feature/binary/plugin/session_tus/TusPlugin.scala' }
+      def: clojure: { 'sdk.feature.binary.plugin.session-tus.tus/plugin': 'feature/binary/sdk/feature/binary/plugin/session_tus/tus.clj' }
     }
 
     'session-rufh': {
@@ -210,6 +212,7 @@ main: kit: feature: binary: {
         'pkg/feature/binary/plugin/session_rufh/'
         'feature/binary/plugin/session_rufh/'
         'lib/projectname/feature/binary/plugin/session-rufh/'
+        'feature/binary/sdk/feature/binary/plugin/session_rufh/'
       ]
       def: ts: { binarySessionRufh: 'src/feature/binary/plugin/session-rufh/RufhPlugin.ts' }
       def: js: { binarySessionRufh: 'src/feature/binary/plugin/session-rufh/RufhPlugin.js' }
@@ -228,6 +231,7 @@ main: kit: feature: binary: {
       def: elixir: { 'ProjectName.Feature.Binary.Plugin.SessionRufh.plugin': 'lib/projectname/feature/binary/plugin/session-rufh/rufh.ex' }
       def: ocaml: { 'Rufh_plugin.plugin': 'feature/binary/plugin/session_rufh/rufh_plugin.ml' }
       def: scala: { 'SCALAPACKAGE.feature.binary.RufhPlugin': 'feature/binary/plugin/session_rufh/RufhPlugin.scala' }
+      def: clojure: { 'sdk.feature.binary.plugin.session-rufh.rufh/plugin': 'feature/binary/sdk/feature/binary/plugin/session_rufh/rufh.clj' }
     }
   }
 

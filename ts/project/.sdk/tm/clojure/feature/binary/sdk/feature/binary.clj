@@ -13,6 +13,7 @@
             [sdk.core :as core]
             [sdk.binary-source :as binary]
             [sdk.feature.binary.BinaryFeature :as engine]
+            [sdk.feature.binary.BinarySession :as session]
             [voxgig.struct :as vs]))
 
 (def ^:private PROGRESS-INTERVAL 100)
@@ -68,6 +69,7 @@
 
       (and (mine? t) (some? (core/oget ctx :spec)))
       (let [headers (core/oget (core/oget ctx :spec) :headers)]
+        (doseq [[k v] (get (get t "session") "headers")] (set-header headers k v))
         (if (= "read" (get t "direction"))
           (do (when-let [r (get t "range")] (set-header headers "range" (engine/range-header r)))
               (when-not (false? (option fa "identity")) (set-header headers "accept-encoding" "identity")))
@@ -87,6 +89,8 @@
 ;; What an upload's answer says of the stored version.
 (defn- pre-done [_fa ctx]
   (let [^java.util.Map t (core/oget ctx :transfer)]
+    (when (mine? t) (session/session-answer t (some-> (core/oget ctx :result) (core/oget :headers))))
+    (session/done ctx)
     (when (and (mine? t) (= "write" (get t "direction")))
       (sent t)
       (let [result (core/oget ctx :result)
@@ -296,6 +300,13 @@
     (finish fa c t)
     (:entity c)))
 
+;; What the session driver needs of the feature.
+(defn- session-env [fa]
+  {:plugins (fn [] (:plugins @fa))
+   :options (fn [] (:options @fa))
+   :denied denied
+   :transfer (fn [] (transfer {:slot "" :direction "write"} {} nil))})
+
 (defn- init! [fa ctx options]
   (swap! fa assoc :options options :active (true? (vs/getprop options "active")) :client (core/oget ctx :client))
   (when (:active @fa)
@@ -323,5 +334,7 @@
             "pipe" (fn [c sink opts ctrl] (pipe* fa c sink opts ctrl))
             "save" (fn [c path opts ctrl] (save* fa c path opts ctrl))
             "save-into" (fn [c dir opts ctrl] (save-into* fa c dir opts ctrl))
-            "put" (fn [c src opts ctrl] (put* fa c src opts ctrl)))
+            "put" (fn [c src opts ctrl] (put* fa c src opts ctrl))
+            ;; An upload session entity's driver: send, token and resume.
+            "session" (fn [ent def ops] (session/driver (session-env fa) ent def ops)))
      fa)))

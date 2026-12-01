@@ -13,10 +13,12 @@ import {
 } from '@voxgig/sdkgen'
 
 
-// The entity's active file flow, or nil.
+// The entity's active file flow, or nil. An upload session has none: its
+// bytes move through send.
 function fileFlowOf(model: any, entity: any): any {
   const flow = getModelPath(model, `main.${KIT}.flow.File${nom(entity, 'Name')}Flow`, { required: false })
-  return null != flow && true === flow.active && 'file' === flow.kind ? flow : undefined
+  return null != flow && true === flow.active && 'file' === flow.kind &&
+    (null == entity.session || false === entity.session.active) ? flow : undefined
 }
 
 

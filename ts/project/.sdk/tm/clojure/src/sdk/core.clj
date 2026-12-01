@@ -1814,6 +1814,8 @@
     (oset! ctx :releases nil)
     (doseq [f fs] (try (f) (catch Throwable _ nil)))))
 
+(declare transfer-register-location)
+
 (defn u-make-request [ctx]
   (if (some? (out-get ctx "request"))
     ;; A PreRequest feature hook may short-circuit by storing an error here.
@@ -1860,6 +1862,7 @@
                         ;; The transport runs to its end: a request whose signal
                         ;; cancelled meanwhile is cancelled, whatever it returned.
                         fetch-err (if (cancelled? signal) (aborted) fetch-err)
+                        _ (when (and (nil? fetch-err) (vs/ismap fetched)) (transfer-register-location ctx url fetched))
                         resp (cond
                                fetch-err (do (oset! response :err fetch-err) response)
                                (nil? fetched) (make-response (vs/jm "err" (ctx-error ctx "request_no_response" "response: undefined")))
@@ -2570,6 +2573,21 @@
     (doseq [pair (str/split q #"&") :let [[_ v] (str/split pair #"=" 2)] :when (some? v)]
       (add v)
       (add (try (java.net.URLDecoder/decode ^String v "UTF-8") (catch Exception _ v))))))
+
+;; A Location an answer gives on another origin than the request's names a
+;; resource there, such as an upload session: a capability from the moment
+;; the answer arrives, before any hook sees it.
+(declare origin-of resolve-location)
+
+(defn transfer-register-location [ctx requested response]
+  (let [location (header (vs/getprop response "headers") "location")]
+    (when (not= "" location)
+      (try
+        (let [from (URI/create (str requested))
+              to (resolve-location from location)]
+          (when (not= (origin-of to) (origin-of from))
+            (transfer-register-capability ctx (str to))))
+        (catch Exception _ nil)))))
 
 (defn- loopback? [^URI uri] (contains? LOOPBACK (str/lower-case (str (.getHost uri)))))
 

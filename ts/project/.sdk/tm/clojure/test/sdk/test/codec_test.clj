@@ -27,6 +27,8 @@
 
 (defn- entries [node] (if (vs/ismap node) (sort-by key (into {} node)) []))
 
+(declare session?)
+
 ;; Each case: {:label :kind :entity :op :point}.
 (defn- cases []
   (vec (for [[ename ent] (entries (vs/getprop (config/make-config) "entity"))
@@ -37,7 +39,8 @@
                    action (vs/getprop (vs/getprop point "select") "$action")]
              :when (case kind
                      :encoded (and (#{"form" "multipart"} code) (WRITES opname))
-                     (:rawsend :bare) (and (= "raw" code) (WRITES opname))
+                     ;; An upload session's append is its driver's, not a slot.
+                     (:rawsend :bare) (and (= "raw" code) (WRITES opname) (not (session? ename)))
                      :rawread (and (= "raw" code) (= "load" opname)))]
          {:label (str ename "." opname (when action (str ":" action)) " " (name kind))
           :kind kind :entity ename :op opname :action action :point point})))
@@ -70,6 +73,9 @@
            c))))
 
 (defn- ens [ename sym] (requiring-resolve (symbol (str "sdk.entity." ename) sym)))
+
+;; An upload session entity, by the definition its namespace carries.
+(defn- session? [ename] (some? (some-> (ens ename "SESSION") deref)))
 
 (defn- params [point]
   (vec (for [part (let [p (vs/getprop point "parts")] (if (vs/islist p) (vec p) []))
@@ -319,7 +325,7 @@
                    way (cond
                          (and (= "load" opname) (= "raw" (vs/getprop rs "kind")) (true? (vs/getprop rs "binary"))) :read
                          (and (not= "load" opname) (= "raw" (vs/getprop rb "kind")) (true? (vs/getprop rb "binary"))) :write)]
-             :when way]
+             :when (and way (not (session? ename)))]
          {:entity ename :way way :point point :action (vs/getprop (vs/getprop point "select") "$action")
           :media (vs/getprop (if (= :read way) rs rb) "media")})))
 
@@ -609,7 +615,7 @@
   (first (for [[ename ent] (sort-by key (into {} (vs/getprop (config/make-config) "entity")))
                p (let [ps (vs/getpath ent "op.load.points")] (if (vs/islist ps) (vec ps) []))
                :let [rs (vs/getprop p "response")]
-               :when (and (= "raw" (vs/getprop rs "kind")) (true? (vs/getprop rs "binary")))]
+               :when (and (= "raw" (vs/getprop rs "kind")) (true? (vs/getprop rs "binary")) (not (session? ename)))]
            {:entity ename :action (vs/getprop (vs/getprop p "select") "$action") :media (vs/getprop rs "media")
             :params (vec (keep #(second (re-matches #"^\{(.+)\}$" (str %))) (let [x (vs/getprop p "parts")] (if (vs/islist x) x []))))})))
 

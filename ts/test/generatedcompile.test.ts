@@ -13720,6 +13720,8 @@ const CODEC_LANES: CodecLane[] = [
     target: 'clojure',
     runner: 'test/sdk/test/codec_test.clj',
     needs: 'the clojure CLI (`clojure`)',
+    // A session entity's source is its namespace's file.
+    session: /(^|\/)src\/sdk\/entity\/(upload|part)\.clj$/,
     // sdk.test-runner requires the codec suite where it shipped and prints
     // its line; --sdk-only skips the corpus steps.
     command: () => {
@@ -14229,7 +14231,7 @@ const SESSION_LINE = /binary: session ran (\d+) case\(s\), (\d+) failed/
 
 // The targets whose binary suite drives upload sessions, in both dialects:
 // their lane generates the session entities and turns the dialect plugins on.
-const SESSION_TARGETS = ['c', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'ts', 'zig']
+const SESSION_TARGETS = ['c', 'clojure', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'ts', 'zig']
 
 const SESSION_PLUGINS = ['session-rufh', 'session-tus']
 
@@ -14596,9 +14598,13 @@ const BINARY_OFF_PROBE_CLOJURE = `
 (let [c (client/make-sdk (vs/jm "base" "http://127.0.0.1:1"))
       h (ep/binary (ep/make c nil) "audio")
       code (fn [f] (try (f) "none" (catch Throwable e (or (:code (core/ex->sdk e)) (str e)))))]
-  (println (str "BINARY-OFF " (clojure.string/join "," [(code #(handle/save h "x")) (code #(handle/stream h))
-                                                         (code #(client/binary-path c "x"))
-                                                         (code #(client/binary-stream c [(.getBytes "x")]))])))
+  (println (str "BINARY-OFF " (clojure.string/join "," (concat [(code #(handle/save h "x")) (code #(handle/stream h))
+                                                                 (code #(client/binary-path c "x"))
+                                                                 (code #(client/binary-stream c [(.getBytes "x")]))]
+                                                                (when-let [send (try (requiring-resolve 'sdk.entity.upload/send)
+                                                                                     (catch Throwable _ nil))]
+                                                                  [(code #(send ((requiring-resolve 'sdk.entity.upload/make) c nil)
+                                                                                (byte-array 0)))])))))
   (shutdown-agents))
 `
 

@@ -24,8 +24,12 @@
 
 (defn- entries [node] (if (vs/ismap node) (sort-by key (into {} node)) []))
 
+(declare session-entity?)
+
+;; An upload session's append is its driver's, not a slot.
 (defn- slots []
   (let [all (for [[ename ent] (entries (vs/getprop (config/make-config) "entity"))
+                  :when (not (session-entity? ename))
                   [opname op] (entries (vs/getprop ent "op"))
                   point (let [p (vs/getprop op "points")] (if (vs/islist p) (vec p) []))
                   :let [action (vs/getprop (vs/getprop point "select") "$action")
@@ -558,7 +562,7 @@
 
 (declare run-store)
 
-(declare run-cases run-block hardening-cases transport-cases run-resume)
+(declare run-cases run-block hardening-cases transport-cases run-resume run-session)
 
 ;; An SDK built with every feature need not declare a binary slot: the suite
 ;; says so and runs nothing, and the binary lane, which requires the counted
@@ -597,7 +601,8 @@
     (run-store rec has found)
     (run-block rec "hardening" "this SDK has a slot to harden" (hardening-cases has found))
     (run-block rec "transport" "this SDK has a slot to send over the wire" (transport-cases has found))
-    (run-resume rec has found)))
+    (run-resume rec has found)
+    (run-session rec has found)))
 
 
 ;; ---- the store meets the feature, offline ----------------------------------------
@@ -1854,3 +1859,718 @@
         (try (.close ss) (catch Throwable _ nil))
         (clean-dirs!)))
     (println (str "binary: resume ran " @ran " case(s), " @failed " failed"))))
+
+
+;; ---- session -----------------------------------------------------------------
+;;
+;; Every upload session entity this SDK has, driven by send against a
+;; listener that speaks the entity's dialect (tus 1.0.0, or the IETF draft
+;; "Resumable Uploads for HTTP", revision 15) and misbehaves per case: drops
+;; the connection mid-append, moves the offset on, expires the session, or
+;; puts it on another origin. Then what a session server, a token or the
+;; caller's own code may not do to a send, each scripted on system.fetch.
+
+;; An upload session entity, by the definition its namespace carries.
+(defn- session-entity? [ename] (some? (some-> (ens ename "SESSION") deref)))
+
+(def ^:private SESSION-SIZE 5000)
+
+(defn- session-content ^bytes [seed]
+  (let [b (byte-array SESSION-SIZE)]
+    (dotimes [i SESSION-SIZE] (aset-byte b i (unchecked-byte (bit-and (+ (* i 13) seed) 255))))
+    b))
+
+(defn- sessions []
+  (vec (for [[ename ent] (entries (vs/getprop (config/make-config) "entity"))
+             :when (session-entity? ename)
+             :let [create (first (let [p (vs/getpath ent "op.create.points")] (if (vs/islist p) (vec p) [])))]
+             :when (some? create)]
+         {:entity ename
+          :dialect (get @(ens ename "SESSION") "dialect")
+          :path (str "/" (str/join "/" (map str (let [p (vs/getprop create "parts")] (if (vs/islist p) p [])))))})))
+
+(defn- s-make [c ref] ((ens (:entity ref) "make") c nil))
+(defn- s-send [ref ent & args] (apply (ens (:entity ref) "send") ent args))
+(defn- s-token [ref ent] ((ens (:entity ref) "token") ent))
+(defn- s-resume [ref ent token] ((ens (:entity ref) "resume") ent token))
+(defn- s-create [ref ent size] ((ens (:entity ref) "create") ent (jmap [["size" size]]) nil) ent)
+(defn- s-id [ent] (get ((:data-get ent)) "id"))
+
+(defn- session-opts [& pairs] [["session" (jmap (partition 2 pairs))]])
+
+(defn- json-of [v] (core/json-parse (vs/jsonify v (vs/jm "indent" 0))))
+
+(defn- cleaned ^String [c v]
+  (vs/jsonify (core/ucall (client/get-root-ctx c) :clean v) (vs/jm "indent" 0)))
+
+(defn- sha256-of [^bytes b]
+  (.encodeToString (java.util.Base64/getEncoder) (.digest (java.security.MessageDigest/getInstance "SHA-256") b)))
+
+(defn- concat-bytes ^bytes [^bytes a ^bytes b]
+  (let [out (byte-array (+ (alength a) (alength b)))]
+    (System/arraycopy a 0 out 0 (alength a))
+    (System/arraycopy b 0 out (alength a) (alength b))
+    out))
+
+(defn- chunks-of [^bytes b n] (mapv #(slice b % (min n (- (alength b) %))) (range 0 (alength b) n)))
+
+(defn- read-exactly ^bytes [^java.io.InputStream in n]
+  (let [out (java.io.ByteArrayOutputStream.) buf (byte-array 8192)]
+    (loop [left n]
+      (if (pos? left)
+        (let [r (.read in buf 0 (int (min left (alength buf))))]
+          (if (neg? r) (.toByteArray out) (do (.write out buf 0 r) (recur (- left r)))))
+        (.toByteArray out)))))
+
+(defn- write-answer [^java.net.Socket s status headers body]
+  (let [b (if (nil? body) (byte-array 0) (.getBytes (vs/jsonify body (vs/jm "indent" 0)) "UTF-8"))
+        o (.getOutputStream s)]
+    (.write o (.getBytes (str "HTTP/1.1 " status " X\r\n"
+                              (apply str (for [[k v] headers] (str k ": " v "\r\n")))
+                              "content-length: " (alength b) "\r\nconnection: close\r\n\r\n") "ISO-8859-1"))
+    (.write o b)
+    (.flush o)))
+
+(defn- read-request-head [^java.io.InputStream in]
+  (let [line (fn [] (let [sb (StringBuilder.)]
+                      (loop []
+                        (let [c (.read in)]
+                          (cond (neg? c) (when (pos? (.length sb)) (str sb))
+                                (= 10 c) (str/replace (str sb) #"\r$" "")
+                                :else (do (.append sb (char c)) (recur)))))))
+        first-line (line)]
+    (when first-line
+      (let [[method target] (str/split first-line #" ")]
+        (loop [headers {}]
+          (let [l (line)]
+            (if (or (nil? l) (= "" l))
+              {:method method :url (first (str/split (str target) #"\?")) :headers headers}
+              (let [i (.indexOf ^String l ":")]
+                (recur (if (pos? i) (assoc headers (str/lower-case (subs l 0 i)) (str/trim (subs l (inc i)))) headers))))))))))
+
+;; A ServerSocket answering each connection on a thread of its own. A
+;; request takes its case's fault in one step under one lock when it
+;; arrives, before a byte is answered; the store changes under the same lock.
+(defn- session-listener [net found]
+  (let [ss (java.net.ServerSocket. 0 50 (java.net.InetAddress/getByName "127.0.0.1"))
+        lock (Object.)
+        dialect-of (fn [url] (some #(when (or (= url (:path %)) (str/starts-with? url (str (:path %) "/"))) (:dialect %)) found))]
+    (future
+      (loop []
+        (when-let [s (try (.accept ss) (catch Throwable _ nil))]
+          (future
+            (try
+              (let [in (.getInputStream ^java.net.Socket s)]
+                (when-let [{:keys [method url headers]} (read-request-head in)]
+                  (let [fault (locking lock
+                                (let [f @(:fault net)]
+                                  (when (and (= "PATCH" method) (#{"drop" "advance"} f)) (reset! (:fault net) nil))
+                                  (if (and (#{"drop" "advance"} f) (not= "PATCH" method)) nil f)))
+                        dialect (dialect-of url)
+                        own (if (= "tus" dialect) {"tus-resumable" "1.0.0"} {})
+                        length (Long/parseLong (or (get headers "content-length") "0"))
+                        id (last (str/split url #"/"))]
+                    (if (= "drop" fault)
+                      (let [body (read-exactly in 1000)]
+                        (locking lock
+                          (when-let [k (get @(:kept net) id)]
+                            (swap! (:kept net) assoc-in [id :bytes] (concat-bytes (:bytes k) (slice body 0 600))))))
+                      (let [body (read-exactly in length)
+                            [status hs answer]
+                            (locking lock
+                              (let [k (get @(:kept net) id)]
+                                (cond
+                                  (= "POST" method)
+                                  (let [size (long (get (core/json-parse (String. ^bytes body "UTF-8")) "size"))
+                                        sid (str "s" (count @(:kept net)))
+                                        location (str (if (= "elsewhere" fault) @(:other net) "") url "/" sid)]
+                                    (swap! (:kept net) assoc sid {:size size :bytes (byte-array 0) :dialect dialect :location location})
+                                    [201 (merge {"content-type" "application/json" "location" location} own)
+                                     {"id" sid "size" size "offset" 0}])
+
+                                  (or (nil? k) (= "expire" fault) (and (= "lapse" fault) (= "PATCH" method)))
+                                  [404 {"content-type" "application/json"} {"error" "gone"}]
+
+                                  (= "GET" method)
+                                  (do (swap! (:reads net) conj id)
+                                      [200 (cond-> (merge {"content-type" "application/json"} own)
+                                             (= "ietf" (:dialect k)) (assoc "upload-offset" (str (alength ^bytes (:bytes k))))
+                                             (= "limit" fault) (assoc "upload-limit" "max-append-size=1024"))
+                                       {"id" id "size" (:size k) "offset" (alength ^bytes (:bytes k))}])
+
+                                  (= "DELETE" method)
+                                  (do (swap! (:kept net) dissoc id) [204 own nil])
+
+                                  :else
+                                  (let [_ (swap! (:patches net) conj {:headers headers :length (alength ^bytes body)})
+                                        type (get headers "content-type" "")
+                                        offset (Long/parseLong (or (get headers "upload-offset") "-1"))]
+                                    (cond
+                                      (and (= "tus" (:dialect k)) (or (not= "1.0.0" (get headers "tus-resumable"))
+                                                                      (not= "application/offset+octet-stream" type)))
+                                      [412 own nil]
+                                      (and (= "ietf" (:dialect k)) (or (not= "10" (get headers "upload-draft-interop-version"))
+                                                                       (not= "application/partial-upload" type)))
+                                      [400 {} nil]
+                                      :else
+                                      (let [held (if (= "advance" fault) (concat-bytes (:bytes k) (slice body 0 100)) (:bytes k))]
+                                        (swap! (:kept net) assoc-in [id :bytes] held)
+                                        (if (not= offset (alength ^bytes held))
+                                          [409 (cond-> (assoc own "upload-offset" (str (alength ^bytes held)))
+                                                 (= "ietf" (:dialect k)) (assoc "upload-complete" "?0")) nil]
+                                          (let [now (concat-bytes held body)
+                                                complete (= (alength now) (:size k))]
+                                            (if (and (= "ietf" (:dialect k)) (not= complete (= "?1" (get headers "upload-complete"))))
+                                              [400 {} nil]
+                                              (do (swap! (:kept net) assoc-in [id :bytes] now)
+                                                  [204 (cond-> (assoc own "upload-offset" (str (alength now)))
+                                                         (= "ietf" (:dialect k)) (assoc "upload-complete" (if complete "?1" "?0")))
+                                                   nil]))))))))))]
+                        (write-answer s status hs answer))))))
+              (catch Throwable _ nil)
+              (finally (try (.close ^java.net.Socket s) (catch Throwable _ nil)))))
+          (recur))))
+    ss))
+
+(defn- other-listener []
+  (let [ss (java.net.ServerSocket. 0 50 (java.net.InetAddress/getByName "localhost"))]
+    (future
+      (loop []
+        (when-let [s (try (.accept ss) (catch Throwable _ nil))]
+          (future (try (read-request-head (.getInputStream ^java.net.Socket s)) (write-answer s 500 {} nil)
+                       (catch Throwable _ nil) (finally (try (.close ^java.net.Socket s) (catch Throwable _ nil)))))
+          (recur))))
+    ss))
+
+;; A session server that keeps one upload and answers as its dialect does,
+;; unless the case's script answers first.
+(defn- scripted-session
+  ([ref] (scripted-session ref {}))
+  ([ref script]
+   (let [s (atom {:size 0 :bytes (byte-array 0) :patches 0 :reads 0 :puts [] :complete false})
+         tus (= "tus" (:dialect ref))
+         say (fn [{:keys [status headers body]}]
+               (let [text (when (some? body) (vs/jsonify body (vs/jm "indent" 0)))
+                     parsed (when text (core/json-parse text))
+                     m (vs/jm "status" status "statusText" "X"
+                              "headers" (jmap (concat [["content-type" "application/json"]]
+                                                      (when tus [["tus-resumable" "1.0.0"]]) headers))
+                              "json" (fn [] parsed))]
+                 (when text (.put ^java.util.Map m "body" text))
+                 m))
+         header (fn [fd nm] (or (some (fn [item] (when (= nm (str/lower-case (str (vs/getprop item 0)))) (str (vs/getprop item 1))))
+                                      (or (vs/items (vs/getprop fd "headers")) []))
+                                ""))
+         body-of (fn [fd] (let [b (vs/getprop fd "body")]
+                            (cond (nil? b) (byte-array 0)
+                                  (bytes? b) b
+                                  (string? b) (.getBytes ^String b "UTF-8")
+                                  (instance? java.io.InputStream b) (.readAllBytes ^java.io.InputStream b)
+                                  :else (byte-array 0))))
+         done (fn [c] (if tus [] [["upload-complete" (if c "?1" "?0")]]))
+         fetch (fn [url fd]
+                 (let [method (str/upper-case (str (or (vs/getprop fd "method") "GET")))
+                       body (body-of fd)]
+                   [(cond
+                      (= "POST" method)
+                      (let [size (long (get (core/json-parse (String. ^bytes body "UTF-8")) "size"))]
+                        (swap! s assoc :size size :complete (and tus (zero? size)))
+                        (say {:status 201 :headers [["location" (str (.getPath (java.net.URI. url)) "/s1")]]
+                              :body {"id" "s1" "size" size "offset" 0}}))
+
+                      (= "GET" method)
+                      (do (swap! s update :reads inc)
+                          (say (or (when-let [r (:read script)] (r s))
+                                   {:status 200 :headers (concat [["upload-offset" (str (alength ^bytes (:bytes @s)))]]
+                                                                 (done (:complete @s)))
+                                    :body {"id" "s1" "size" (:size @s) "offset" (alength ^bytes (:bytes @s))}})))
+
+                      :else
+                      (let [_ (swap! s #(-> % (update :patches inc) (update :puts conj (header fd "upload-complete"))))
+                            offset (Long/parseLong (let [o (header fd "upload-offset")] (if (= "" o) "-1" o)))
+                            last? (= "?1" (header fd "upload-complete"))]
+                        (say (or (when-let [a (:append script)] (a s offset body last?))
+                                 (if (not= offset (alength ^bytes (:bytes @s)))
+                                   {:status 409 :headers [["upload-offset" (str (alength ^bytes (:bytes @s)))]]}
+                                   (do (swap! s (fn [m] (let [b (concat-bytes (:bytes m) body)]
+                                                          (assoc m :bytes b :complete (and (= (alength b) (:size m)) (or tus last?))))))
+                                       {:status 204 :headers (concat [["upload-offset" (str (alength ^bytes (:bytes @s)))]]
+                                                                     (done (:complete @s)))}))))))
+                    nil]))]
+     (swap! s assoc :fetch fetch)
+     s)))
+
+(defn- scripted-open
+  ([ref s] (scripted-open ref s [] SESSION-SIZE []))
+  ([ref s opts] (scripted-open ref s opts SESSION-SIZE []))
+  ([ref s opts size] (scripted-open ref s opts size []))
+  ([ref s opts size sdkopts]
+   (let [c (sdk "http://api.test" opts (cons ["system" (jmap [["fetch" (:fetch @s)]])] sdkopts))]
+     [c (s-create ref (s-make c ref) size)])))
+
+(defn- conflicted [f why]
+  (let [err (refused f)]
+    (t/is-eq (:code err) "binary_session_conflict" (str why ": " (:msg err)))
+    (t/is-eq (:status err) 409 why)
+    err))
+
+;; A caller's stream that says whether it was let go.
+(defn- caller-stream [total]
+  (let [seen (atom {:closed false :given 0})]
+    [(proxy [java.io.InputStream] []
+       (read
+         ([] (throw (UnsupportedOperationException.)))
+         ([b] (.read ^java.io.InputStream this b 0 (alength ^bytes b)))
+         ([b off len]
+          (let [given (:given @seen)]
+            (if (<= total given)
+              -1
+              (let [n (int (min len 500 (- total given)))]
+                (java.util.Arrays/fill ^bytes b (int off) (int (+ off n)) (unchecked-byte (bit-and given 255)))
+                (swap! seen update :given + n)
+                n)))))
+       (close [] (swap! seen assoc :closed true)))
+     seen]))
+
+(defn- ietf-done [ref c] (if (= "ietf" (:dialect ref)) [["upload-complete" (if c "?1" "?0")]] []))
+
+(declare session-dropped)
+
+(defn- session-cases [has found net base]
+  (let [stored (fn [ent] (:bytes (get @(:kept net) (s-id ent))))
+        opened (fn [c ref] (s-create ref (s-make c ref) SESSION-SIZE))
+        client (fn ([] (sdk base)) ([opts] (sdk base opts)))
+        plugin (fn [ref] (if (= "tus" (:dialect ref)) "session-tus" "session-rufh"))
+        write (first (:write found))
+        refs (sessions)]
+    [["send() moves the whole source in chunks, with the dialect's own headers"
+      (fn [ref]
+        (let [c (client (session-opts "chunk" 1000))
+              ent (opened c ref)
+              seen (atom [])]
+          (t/is-true (identical? ent (s-send ref ent (session-content 1) nil {"progress" #(swap! seen conj %)})) "the entity")
+          (t/is-true (same? (stored ent) (session-content 1)) "stored")
+          (t/is-eq (count @(:patches net)) 5 "appends")
+          (let [last-h (:headers (last @(:patches net)))]
+            (if (= "tus" (:dialect ref))
+              (t/is-eq (get last-h "tus-resumable") "1.0.0" "tus")
+              (do (t/is-eq (get last-h "upload-complete") "?1" "last")
+                  (t/is-eq (get-in (first @(:patches net)) [:headers "upload-complete"]) "?0" "first"))))
+          (t/is-eq (get (last @seen) "count") SESSION-SIZE "the last progress")))]
+
+     ["a dropped append resumes from the offset the server holds"
+      (fn [ref]
+        (when (has "fs")
+          (let [file (str (tmpdir) "/up.bin")
+                _ (write-file file (session-content 2))
+                c (client (session-opts "chunk" 2000))
+                ent (opened c ref)]
+            (reset! (:fault net) "drop")
+            (s-send ref ent (client/binary-path c file))
+            (t/is-true (same? (stored ent) (session-content 2)) "stored"))))]
+
+     ["a stream source that failed after bytes left is spent, never buffered"
+      (fn [ref]
+        (when (has "stream")
+          (let [c (client (session-opts "chunk" 2000))
+                ent (opened c ref)]
+            (reset! (:fault net) "drop")
+            (t/is-eq (:code (refused #(s-send ref ent (client/binary-stream c (chunks-of (session-content 3) 500) {:size SESSION-SIZE}))))
+                     "binary_source_spent" "code")
+            (t/is-eq (count @(:reads net)) 1 "offset reads"))))]
+
+     ["a 409 moves the append to the offset read after it"
+      (fn [ref]
+        (let [c (client (session-opts "chunk" 1000))
+              ent (opened c ref)]
+          (reset! (:fault net) "advance")
+          (s-send ref ent (session-content 4))
+          (t/is-true (same? (stored ent) (session-content 4)) "stored")
+          (t/is-eq (count @(:reads net)) 2 "offset reads")))]
+
+     ["an expired session is final, with its status"
+      (fn [ref]
+        (doseq [lapse ["expire" "lapse"]]
+          (let [ent (opened (client) ref)]
+            (reset! (:fault net) lapse)
+            (let [err (refused #(s-send ref ent (session-content 5)))]
+              (t/is-eq (:code err) "binary_session_expired" lapse)
+              (t/is-eq (:status err) 404 lapse)))))]
+
+     ["a token resumes the session in another client"
+      (fn [ref]
+        (let [ent (opened (client (session-opts "chunk" 2000 "attempts" 1)) ref)]
+          (reset! (:fault net) "drop")
+          (refused #(s-send ref ent (session-content 6)))
+          (let [token (json-of (s-token ref ent))
+                again (s-resume ref (s-make (client (session-opts "chunk" 2000)) ref) token)]
+            (t/is-eq (get token "binary$") "session" "binary$")
+            (t/is-eq (get token "entity") (:entity ref) "entity")
+            (s-send ref again (session-content 6))
+            (t/is-true (same? (:bytes (get @(:kept net) (get (get token "match") "id"))) (session-content 6)) "stored"))))]
+
+     ["a token for another entity, or none, is refused"
+      (fn [ref]
+        (let [ent (s-make (client) ref)]
+          (doseq [token [nil
+                         {"binary$" "session" "entity" "other" "dialect" (:dialect ref) "match" {} "offset" 0}
+                         {"binary$" "session" "entity" (:entity ref) "dialect" (:dialect ref) "match" {"id" {}} "offset" 0}
+                         {"binary$" "session" "entity" (:entity ref) "dialect" (:dialect ref) "match" {} "offset" -1}]]
+            (t/is-eq (:code (refused #(s-resume ref ent token))) "binary_resume_invalid" (pr-str token)))))]
+
+     ["a session on another origin is refused, and its URL is a secret"
+      (fn [ref]
+        (let [c (client)]
+          (reset! (:fault net) "elsewhere")
+          (let [ent (opened c ref)
+                _ (reset! (:fault net) nil)
+                told (:location (get @(:kept net) (s-id ent)))]
+            (t/is-false (str/includes? (cleaned c (jmap [["told" told]])) told) "the Location before token()")
+            (t/is-eq (:code (refused #(s-send ref ent (session-content 7)))) "binary_redirect_refused" "code")
+            (let [url (get (s-token ref ent) "url")]
+              (t/is-true (str/starts-with? (str url) @(:other net)) (str url))
+              (t/is-false (str/includes? (cleaned c (jmap [["url" url]])) url) "the token's URL")))))]
+
+     ["write: false refuses before any request"
+      (fn [ref]
+        (let [ent (opened (client [["write" false]]) ref)]
+          (reset! (:patches net) [])
+          (t/is-eq (:code (refused #(s-send ref ent (session-content 8)))) "binary_denied" "code")
+          (t/is-eq (count @(:patches net)) 0 "appends")))]
+
+     ["a server's max-append-size bounds each append"
+      (fn [ref]
+        (when (= "ietf" (:dialect ref))
+          (let [ent (opened (client (session-opts "chunk" 4000)) ref)]
+            (reset! (:fault net) "limit")
+            (s-send ref ent (session-content 9))
+            (t/is-true (every? #(<= (:length %) 1024) @(:patches net)) (pr-str (map :length @(:patches net))))
+            (t/is-true (same? (stored ent) (session-content 9)) "stored"))))]
+
+     ["send() names the dialect's plugin when the SDK lacks it"
+      (fn [ref]
+        (when-not (has (plugin ref))
+          (let [err (refused #(s-send ref (opened (client) ref) (session-content 10)))]
+            (t/is-eq (:code err) "binary_feature_inactive" "code")
+            (t/is-true (str/includes? (:msg err) (str (plugin ref) " plugin")) (:msg err)))))]
+
+     ["H32: an append answered with an offset past what it sent is refused for good"
+      (fn [ref]
+        (let [s (scripted-session ref {:append (fn [s _ body _]
+                                                 (swap! s update :bytes concat-bytes body)
+                                                 {:status 204 :headers [["upload-offset" (str SESSION-SIZE)]]})})
+              [_ ent] (scripted-open ref s (session-opts "chunk" 1000))]
+          (conflicted #(s-send ref ent (session-content 11)) "offset past the bytes sent")
+          (t/is-eq (:patches @s) 1 "appends")
+          (t/is-eq (alength ^bytes (:bytes @s)) 1000 "held")))]
+
+     ["H32: an offset read past the size is refused before any append"
+      (fn [ref]
+        (let [s (scripted-session ref {:read (fn [s] {:status 200 :headers [["upload-offset" "999999"]]
+                                                      :body {"id" "s1" "size" (:size @s) "offset" 999999}})})
+              [_ ent] (scripted-open ref s (session-opts "chunk" 1000))]
+          (conflicted #(s-send ref ent (session-content 12)) "read past the size")
+          (t/is-eq (:patches @s) 0 "appends")))]
+
+     ["H32: an offset that does not fit a safe integer is refused, read or answered"
+      (fn [ref]
+        (let [huge "99999999999999999999"
+              read (scripted-session ref {:read (fn [s] {:status 200 :headers [["upload-offset" huge]] :body {"id" "s1" "size" (:size @s)}})})
+              [_ ent] (scripted-open ref read)]
+          (conflicted #(s-send ref ent (session-content 13)) "read")
+          (t/is-eq (:patches @read) 0 "appends after the read")
+          (let [answered (scripted-session ref {:append (fn [_ _ _ _] {:status 204 :headers [["upload-offset" huge]]})})
+                [_ ent] (scripted-open ref answered (session-opts "chunk" 1000))]
+            (t/is-true (str/includes? (:msg (conflicted #(s-send ref ent (session-content 13)) "answered")) "safe integer") "message")
+            (t/is-eq (:patches @answered) 1 "appends"))))]
+
+     ["H32: a 409 is judged by the offset read after it, never by its own header"
+      (fn [ref]
+        (let [s (scripted-session ref {:append (fn [_ _ _ _] {:status 409 :headers [["upload-offset" (str SESSION-SIZE)]]})})
+              [_ ent] (scripted-open ref s (session-opts "chunk" 1000 "attempts" 3))]
+          (refused #(s-send ref ent (session-content 14)))
+          (t/is-eq (alength ^bytes (:bytes @s)) 0 "held")
+          (t/is-eq (:patches @s) 3 "appends")
+          (t/is-eq (:reads @s) 3 "offset reads")))]
+
+     ["H32: an append answered without the offset it reached is refused"
+      (fn [ref]
+        (let [s (scripted-session ref {:append (fn [s _ body _] (swap! s update :bytes concat-bytes body) {:status 204})})
+              [_ ent] (scripted-open ref s (session-opts "chunk" 1000))]
+          (t/is-true (str/includes? (:msg (conflicted #(s-send ref ent (session-content 15)) "no offset")) "without the offset") "message")
+          (t/is-eq (:patches @s) 1 "appends")))]
+
+     ["H32: an offset short of what was sent is continued from"
+      (fn [ref]
+        (let [s (scripted-session ref {:append (fn [s offset ^bytes body last?]
+                                                 (when (= offset (alength ^bytes (:bytes @s)))
+                                                   (let [taken (if (<= (alength body) 100) body (slice body 0 (- (alength body) 100)))]
+                                                     (swap! s (fn [m] (let [b (concat-bytes (:bytes m) taken)]
+                                                                        (assoc m :bytes b :complete (and (= (alength b) (:size m))
+                                                                                                         (or (= "tus" (:dialect ref)) last?))))))
+                                                     {:status 204 :headers (concat [["upload-offset" (str (alength ^bytes (:bytes @s)))]]
+                                                                                   (ietf-done ref (:complete @s)))})))})
+              [_ ent] (scripted-open ref s (session-opts "chunk" 1000))]
+          (s-send ref ent (session-content 16))
+          (t/is-true (same? (:bytes @s) (session-content 16)) "held")))]
+
+     ["H32: an append the server takes no bytes of is a failure"
+      (fn [ref]
+        (let [s (scripted-session ref {:append (fn [s _ _ _]
+                                                 (if (< 20 (:patches @s))
+                                                   {:status 410 :body {}}
+                                                   {:status 204 :headers (concat [["upload-offset" (str (alength ^bytes (:bytes @s)))]]
+                                                                                 (ietf-done ref false))}))})
+              [_ ent] (scripted-open ref s (session-opts "chunk" 1000 "attempts" 3))]
+          (conflicted #(s-send ref ent (session-content 17)) "no advance")
+          (t/is-eq (:patches @s) 3 "appends")))]
+
+     ["H32: an empty source completes the session the dialect's way"
+      (fn [ref]
+        (let [s (scripted-session ref)
+              [_ ent] (scripted-open ref s [] 0)]
+          (t/is-true (identical? ent (s-send ref ent (byte-array 0))) "the entity")
+          (t/is-eq (:puts @s) (if (= "ietf" (:dialect ref)) ["?1"] []) "appends")
+          (t/is-true (:complete @s) "the server does not hold the upload complete")))]
+
+     ["H32: the IETF upload ends only when the server says it is complete"
+      (fn [ref]
+        (when (= "ietf" (:dialect ref))
+          (let [unconfirmed (scripted-session ref {:append (fn [s offset body last?]
+                                                             (when (= offset (alength ^bytes (:bytes @s)))
+                                                               (swap! s update :bytes concat-bytes body)
+                                                               {:status 204 :headers (concat [["upload-offset" (str (alength ^bytes (:bytes @s)))]]
+                                                                                             (when last? [["upload-complete" "?0"]]))}))})
+                [_ ent] (scripted-open ref unconfirmed (session-opts "chunk" 1000))]
+            (conflicted #(s-send ref ent (session-content 18)) "unconfirmed")
+            (t/is-eq (:reads @unconfirmed) 2 "offset reads"))
+          (let [confirmed (scripted-session ref {:append (fn [s offset body last?]
+                                                           (when (= offset (alength ^bytes (:bytes @s)))
+                                                             (swap! s #(-> % (update :bytes concat-bytes body) (assoc :complete last?)))
+                                                             (if last?
+                                                               {:status 200 :headers [["upload-complete" "?1"]] :body {"id" "s1"}}
+                                                               {:status 204 :headers [["upload-offset" (str (alength ^bytes (:bytes @s)))]]})))})
+                [_ ent] (scripted-open ref confirmed (session-opts "chunk" 1000))]
+            (t/is-true (identical? ent (s-send ref ent (session-content 18))) "the entity")
+            (t/is-true (same? (:bytes @confirmed) (session-content 18)) "held"))))]
+
+     ["H33: a server that rewinds after every success fails within attempts"
+      (fn [ref]
+        (let [s (scripted-session ref {:append (fn [s offset body _]
+                                                 (when-not (< 50 (:patches @s))
+                                                   (if (not= 0 offset)
+                                                     (do (swap! s assoc :bytes (byte-array 0))
+                                                         {:status 409 :headers [["upload-offset" "0"]]})
+                                                     (do (swap! s assoc :bytes body)
+                                                         {:status 204 :headers (concat [["upload-offset" (str (alength ^bytes body))]]
+                                                                                       (ietf-done ref false))}))))})
+              [_ ent] (scripted-open ref s (session-opts "chunk" 1000 "attempts" 3))]
+          (conflicted #(s-send ref ent (session-content 19)) "rewinds")
+          (t/is-true (<= (:patches @s) 6) (str "appends sent: " (:patches @s)))))]
+
+     ["H22: a progress callback that throws changes nothing in send()"
+      (fn [ref]
+        (doseq [[kind make] (concat [["bytes" (fn [_] (session-content 20))]]
+                                    (when (has "stream")
+                                      [["stream" (fn [c] (client/binary-stream c (chunks-of (session-content 20) 500) {:size SESSION-SIZE}))]]))
+                fail [(fn [_] (throw (RuntimeException. "caller bug")))
+                      (fn [_] (throw (AssertionError. "caller bug")))]]
+          (let [s (scripted-session ref)
+                [c ent] (scripted-open ref s (session-opts "chunk" 1000))
+                calls (atom 0)]
+            (t/is-true (identical? ent (s-send ref ent (make c) nil {"progress" (fn [p] (swap! calls inc) (fail p))})) kind)
+            (t/is-true (same? (:bytes @s) (session-content 20)) kind)
+            (t/is-eq (:reads @s) 1 kind)
+            (t/is-true (pos? @calls) kind))))]
+
+     ["H22: a progress callback that throws does not cut a put()'s body"
+      (fn [ref]
+        (when (and (= ref (first refs)) (some? write))
+          (let [content (byte-array 70000 (byte 7))
+                file (str (tmpdir) "/up.bin")]
+            (write-file file content)
+            (doseq [[kind make] (concat (when (has "stream")
+                                          [["stream" (fn [c] (client/binary-stream c (chunks-of content 7000) {:size 70000}))]])
+                                        (when (has "fs") [["path" (fn [c] (client/binary-path c file))]]))]
+              (let [arrived (atom [])
+                    c (via (fn [_ fd]
+                             (let [b (vs/getprop fd "body")]
+                               (swap! arrived conj (cond (instance? java.io.InputStream b) (alength (.readAllBytes ^java.io.InputStream b))
+                                                         (bytes? b) (alength ^bytes b)
+                                                         :else 0)))
+                             [(json-answer 200 "{}") nil]))
+                    [ent h] (handle-of c write)]
+                (t/is-true (identical? ent (handle/put h (make c) nil {"progress" (fn [_] (throw (RuntimeException. "caller bug")))})) kind)
+                (t/is-eq @arrived [70000] kind))))))]
+
+     ["H35: send() lets the caller's stream go, whatever the end"
+      (fn [ref]
+        (when (has "stream")
+          (doseq [status [410 413]]
+            (let [s (scripted-session ref {:append (fn [_ _ _ _] {:status status :body {}})})
+                  [c ent] (scripted-open ref s (session-opts "chunk" 1000))
+                  [in seen] (caller-stream SESSION-SIZE)]
+              (refused #(s-send ref ent (client/binary-stream c in {:size SESSION-SIZE})))
+              (t/is-true (:closed @seen) (str status ": the caller's stream was kept"))))
+          (let [unread (scripted-session ref {:read (fn [_] {:status 410 :body {}})})
+                [c ent] (scripted-open ref unread)
+                [in seen] (caller-stream SESSION-SIZE)]
+            (t/is-eq (:code (refused #(s-send ref ent (client/binary-stream c in {:size SESSION-SIZE})))) "binary_session_expired" "code")
+            (t/is-true (:closed @seen) "the unread stream was kept"))
+          (let [s (scripted-session ref)
+                [c ent] (scripted-open ref s (session-opts "chunk" 1000) 3000)
+                [in seen] (caller-stream SESSION-SIZE)]
+            (t/is-true (identical? ent (s-send ref ent (client/binary-stream c in) {:size 3000})) "the entity")
+            (t/is-eq (alength ^bytes (:bytes @s)) 3000 "held")
+            (t/is-true (:closed @seen) "the longer stream was kept after the send"))))]
+
+     ["H36: a resumed session refuses a source of another size"
+      (fn [ref]
+        (let [[s token] (session-dropped ref (session-content 21))
+              again (s-make (sdk "http://api.test" [] [["system" (jmap [["fetch" (:fetch @s)]])]]) ref)
+              patches (:patches @s)]
+          (t/is-eq (long (get token "offset")) 1000 "the token's offset")
+          (t/is-eq (:code (refused #(s-send ref (s-resume ref again token) (concat-bytes (session-content 21) (session-content 21)))))
+                   "binary_resume_invalid" "bigger")
+          (t/is-eq (:code (refused #(s-send ref (s-resume ref again token) (session-content 21) {:size 6000})))
+                   "binary_resume_invalid" "size option")
+          (t/is-eq (:patches @s) patches "appends")
+          (let [fresh (scripted-session ref)
+                [_ ent] (scripted-open ref fresh)
+                told (scripted-session ref {:read (fn [s] {:status 200 :headers [["upload-offset" "0"] ["upload-length" "6000"]]
+                                                           :body {"id" "s1" "size" (:size @s) "offset" 0}})})
+                [_ opened] (scripted-open ref told)]
+            (t/is-eq (:code (refused #(s-send ref ent (session-content 21) {:size 6000}))) "binary_source_refused" "fresh")
+            (t/is-eq (:code (refused #(s-send ref opened (session-content 21)))) "binary_source_refused" "told")
+            (t/is-eq (+ (:patches @fresh) (:patches @told)) 0 "appends"))))]
+
+     ["H36: a resumed session refuses a source of other content, and takes its own"
+      (fn [ref]
+        (let [[s token] (session-dropped ref (session-content 22))
+              again (s-make (sdk "http://api.test" (session-opts "chunk" 1000) [["system" (jmap [["fetch" (:fetch @s)]])]]) ref)
+              patches (:patches @s)]
+          (t/is-eq (get token "sha256") (sha256-of (slice (session-content 22) 0 1000)) "the token's digest")
+          (t/is-eq (:code (refused #(s-send ref (s-resume ref again token) (session-content 23)))) "binary_resume_invalid" "other content")
+          (t/is-eq (:patches @s) patches "appends")
+          (let [resumed (s-resume ref again token)]
+            (t/is-true (identical? resumed (s-send ref resumed (session-content 22))) "the entity")
+            (t/is-true (same? (:bytes @s) (session-content 22)) "held")
+            (t/is-eq (get (s-token ref resumed) "sha256") (sha256-of (session-content 22)) "the next digest"))))]
+
+     ["H39: a token naming credentials, another scheme or an unlisted origin is refused"
+      (fn [ref]
+        (let [token (fn [extra] (merge {"binary$" "session" "entity" (:entity ref) "dialect" (:dialect ref)
+                                        "match" {"id" "s1"} "offset" 0 "size" 10} extra))
+              ent (s-make (sdk "http://api.test" [["hosts" (vs/jt "cdn.test")]]) ref)]
+          (doseq [extra [{"url" "http://user:pw@api.test/upload/s1"} {"url" "ftp://api.test/upload/s1"}
+                         {"url" "ftp://cdn.test/upload/s1"} {"url" "javascript:alert(1)"}
+                         {"url" "http://elsewhere.test/upload/s1"} {"offset" 11} {"sha256" "not a digest"}]]
+            (t/is-eq (:code (refused #(s-resume ref ent (token extra)))) "binary_resume_invalid" (pr-str extra)))
+          (doseq [url ["http://api.test/upload/s1" "https://cdn.test/upload/s1"]]
+            (t/is-eq (get (s-token ref (s-resume ref ent (token {"url" url}))) "url") url url))))]
+
+     ["H39: resume() makes the token's URL and record a secret of the client"
+      (fn [ref]
+        (let [c (sdk "http://api.test")
+              url "http://api.test/upload/s1?sig=CAPSIG-r5t6y7u8i9"
+              id "CAPID-o9i8u7y6t5"]
+          (s-resume ref (s-make c ref) {"binary$" "session" "entity" (:entity ref) "dialect" (:dialect ref)
+                                        "match" {"id" id} "offset" 0 "url" url})
+          (let [seen (cleaned c (jmap [["url" url] ["id" id]]))]
+            (t/is-true (not (or (str/includes? seen "CAPSIG") (str/includes? seen id))) seen))))]
+
+     ["H39: an append limit below the floor is refused; a limit of zero is none"
+      (fn [ref]
+        (when (= "ietf" (:dialect ref))
+          (doseq [[limit patches] [["500" 0] ["0" 5]]]
+            (let [s (scripted-session ref {:read (fn [s] {:status 200
+                                                          :headers (concat [["upload-offset" (str (alength ^bytes (:bytes @s)))]
+                                                                            ["upload-limit" (str "max-append-size=" limit)]]
+                                                                           (ietf-done ref (:complete @s)))
+                                                          :body {"id" "s1" "size" (:size @s) "offset" (alength ^bytes (:bytes @s))}})})
+                  [_ ent] (scripted-open ref s (session-opts "chunk" 1000))]
+              (if (= "500" limit)
+                (t/is-true (str/includes? (:msg (conflicted #(s-send ref ent (session-content 24)) "limit")) "500") "names the limit")
+                (s-send ref ent (session-content 24)))
+              (t/is-eq (:patches @s) patches (str "max-append-size=" limit))))))]
+
+     ["a chunk option of 0 takes the default chunk"
+      (fn [ref]
+        (let [s (scripted-session ref)
+              [_ ent] (scripted-open ref s (session-opts "chunk" 0))]
+          (s-send ref ent (session-content 25))
+          (t/is-eq (:patches @s) 1 "appends")
+          (t/is-true (same? (:bytes @s) (session-content 25)) "held")))]
+
+     ["a source in a field the operation does not declare binary is refused, unsent"
+      (fn [ref]
+        (let [s (scripted-session ref)
+              c (sdk "http://api.test" [] [["system" (jmap [["fetch" (:fetch @s)]])]])
+              err (refused #((ens (:entity ref) "create") (s-make c ref) (jmap [["size" 5] ["note" (binary/bytes "x")]]) nil))]
+          (t/is-eq (:code err) "binary_source_refused" "code")
+          (t/is-eq (:size @s) 0 "nothing created")))]
+
+     ["a source that changes, says more than it has, or is spent is refused"
+      (fn [ref]
+        (when (and (= ref (first refs)) (some? write))
+          (let [calls (atom [])
+                c (via (fn [_ fd]
+                         (let [b (vs/getprop fd "body")]
+                           (swap! calls conj (cond (instance? java.io.InputStream b) (alength (.readAllBytes ^java.io.InputStream b))
+                                                   (bytes? b) (alength ^bytes b)
+                                                   :else 0)))
+                         [(json-answer 200 "{}") nil]))
+                h (fn [] (second (handle-of c write)))]
+            (when (has "stream")
+              (let [err (refused #(handle/put (h) (client/binary-stream c [(byte-array 4000)] {:size 3000})))]
+                (t/is-eq (:code err) "binary_source_refused" "more")
+                (t/is-true (str/includes? (:msg err) "more than the 3000 bytes") (:msg err)))
+              (reset! calls [])
+              (let [once (client/binary-stream c [(byte-array 100)] {:size 100})]
+                (handle/put (h) once)
+                (t/is-eq (:code (refused #(handle/put (h) once))) "binary_source_spent" "spent")
+                (t/is-eq @calls [100] "sent once")))
+            (when (has "fs")
+              (let [file (str (tmpdir) "/grows.bin")]
+                (write-file file (byte-array 3000 (byte 1)))
+                (let [named (client/binary-path c file)]
+                  (java.nio.file.Files/write (.toPath (io/file file)) (byte-array 10 (byte 2))
+                                             ^"[Ljava.nio.file.OpenOption;" (into-array java.nio.file.OpenOption [java.nio.file.StandardOpenOption/APPEND]))
+                  (let [err (refused #(handle/put (h) named))]
+                    (t/is-eq (:code err) "binary_source_refused" "grows")
+                    (t/is-true (str/includes? (:msg err) "changed size") (:msg err)))))))))]]))
+
+;; A session the server dropped after its first append, and its token.
+(defn- session-dropped [ref content]
+  (let [s (scripted-session ref {:append (fn [s _ _ _] (when (= 2 (:patches @s)) {:status 500 :body {}}))})
+        [_ ent] (scripted-open ref s (session-opts "chunk" 1000 "attempts" 1))]
+    (refused #(s-send ref ent content))
+    [s (json-of (s-token ref ent))]))
+
+(defn- run-session [rec has found]
+  (let [refs (sessions)]
+    (when (seq refs)
+      (let [net {:fault (atom nil) :kept (atom {}) :patches (atom []) :reads (atom []) :other (atom "")}
+            ss (session-listener net refs)
+            other (other-listener)
+            _ (reset! (:other net) (str "http://localhost:" (.getLocalPort ^java.net.ServerSocket other)))
+            base (str "http://127.0.0.1:" (.getLocalPort ^java.net.ServerSocket ss))
+            cases (session-cases has found net base)
+            plugin (fn [ref] (if (= "tus" (:dialect ref)) "session-tus" "session-rufh"))
+            ran (atom 0) failed (atom 0)]
+        (try
+          (doseq [ref refs
+                  [nm f] cases
+                  :let [named (str/starts-with? nm "send() names")]
+                  :when (not= named (has (plugin ref)))]
+            (reset! (:fault net) nil)
+            (reset! (:patches net) [])
+            (reset! (:reads net) [])
+            (swap! ran inc)
+            (t/run-check (fn [n ok? msg] (when-not ok? (swap! failed inc)) (rec n ok? msg))
+                         (str "binary: session: " (:entity ref) " (" (:dialect ref) "): " nm) #(f ref)))
+          (finally
+            (try (.close ss) (catch Throwable _ nil))
+            (try (.close other) (catch Throwable _ nil))
+            (clean-dirs!)))
+        (println (str "binary: session ran " @ran " case(s), " @failed " failed"))))))
