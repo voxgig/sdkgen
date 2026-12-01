@@ -7417,7 +7417,7 @@ const CLEAN_CAPABILITY_LINE =
   /clean: capability swept (\d+) surface\(s\), (\d+) leak\(s\)(: no transport follows a redirect here)?/
 
 // The targets whose sweep carries the capability canary.
-const CAPABILITY_TARGETS = ['go', 'java', 'js', 'lua', 'php', 'py', 'rb', 'ts']
+const CAPABILITY_TARGETS = ['go', 'java', 'js', 'lua', 'perl', 'php', 'py', 'rb', 'ts']
 
 // The targets whose transport is a library a machine may lack: only their
 // sweep may say that it had no redirect to follow.
