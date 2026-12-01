@@ -200,9 +200,17 @@ private func testBuildArgs(_ ctx: Context, _ op: Operation, _ args: VMap?) -> Va
   return .map(q)
 }
 
+// A load point that answers bytes under no action: the entity's unnamed read.
+private func testUnnamedRead(_ load: Value) -> Bool {
+  return gpath(load, "select", "$action").asString == nil && gpath(load, "response", "kind").asString == "raw" &&
+    gpath(load, "response", "binary").asBool == true
+}
+
 // What a point moves: bytes out of a slot, bytes into one, or a multipart
-// body whose binary fields each fill a slot.
-private func testSlotKind(_ point: VMap?, _ opname: String) -> String? {
+// body whose binary fields each fill a slot. A raw binary write is a slot's
+// when named by its action, or unnamed beside the entity's unnamed read; any
+// other is the operation's own body, and a record call like any other.
+private func testSlotKind(_ point: VMap?, _ opname: String, _ loads: [Value]) -> String? {
   let writes = opname == "create" || opname == "update" || opname == "patch"
   if opname == "load" && gpath(point, "response", "kind").asString == "raw" &&
     gpath(point, "response", "binary").asBool == true
@@ -210,7 +218,10 @@ private func testSlotKind(_ point: VMap?, _ opname: String) -> String? {
     return "read"
   }
   if writes && gpath(point, "body", "kind").asString == "raw" && gpath(point, "body", "binary").asBool == true {
-    return "write"
+    let named = gpath(point, "select", "$action").asString != nil
+    if named || loads.contains(where: { testUnnamedRead($0) }) {
+      return "write"
+    }
   }
   if writes && gpath(point, "body", "kind").asString == "multipart" &&
     (gpath(point, "body", "fields").asList?.items ?? []).contains(where: { gp($0, "binary").asBool == true })
@@ -481,7 +492,8 @@ public final class TestFeature: BaseFeature {
         entity.entries[op.entity] = .map(entmap)
       }
 
-      let slotkind = testSlotKind(ctx2.point, op.name)
+      let loads = gpath(ctx2.config, "entity", op.entity, "op", "load", "points").asList?.items ?? []
+      let slotkind = testSlotKind(ctx2.point, op.name, loads)
       if slotkind == "read" || slotkind == "write" {
         return try self.slotAnswer(ctx2, op, entmap, _fetchdef, slotkind!)
       }

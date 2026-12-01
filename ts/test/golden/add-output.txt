@@ -2216,7 +2216,7 @@ src/cmp/swift/ReadmeTopQuick_swift.ts 94a0219faf3f
 src/cmp/swift/ReadmeTopTest_swift.ts 62e7c83c57b1
 src/cmp/swift/Schema_swift.ts de5a4a02dc8d
 src/cmp/swift/SdkError_swift.ts eb21c3a56459
-src/cmp/swift/TestClean_swift.ts e85c078d9aaa
+src/cmp/swift/TestClean_swift.ts 16d65da32017
 src/cmp/swift/TestDirect_swift.ts 7c109e9c9f5d
 src/cmp/swift/TestEntity_swift.ts 19ff74409880
 src/cmp/swift/Test_swift.ts 4d8e9b8155ce
@@ -2261,7 +2261,7 @@ tm/swift/Sources/ProjectNameSDK/core/Types.swift b9ccbf883682
 tm/swift/Sources/ProjectNameSDK/core/Utility.swift 7ac67e0b8ed6
 tm/swift/Sources/ProjectNameSDK/feature/BaseFeature.swift 37dd198da054
 tm/swift/Sources/ProjectNameSDK/feature/FeatureOptions.swift ca4271b7cb6a
-tm/swift/Sources/ProjectNameSDK/feature/TestFeature.swift 71116d9bb81d
+tm/swift/Sources/ProjectNameSDK/feature/TestFeature.swift 9abd4cdd98d8
 tm/swift/Sources/ProjectNameSDK/utility/Binary.swift d86c8839895e
 tm/swift/Sources/ProjectNameSDK/utility/Feature.swift cd51fa259b26
 tm/swift/Sources/ProjectNameSDK/utility/Fetcher.swift 1ac06116fb32
@@ -2280,7 +2280,7 @@ tm/swift/Sources/ProjectNameSDK/utility/codec/FormCodec.swift fa5e8315d00c
 tm/swift/Sources/ProjectNameSDK/utility/codec/HandleCodec.swift f40dadc08401
 tm/swift/Sources/ProjectNameSDK/utility/codec/MultipartCodec.swift c9792b35a8a4
 tm/swift/Sources/ProjectNameSDK/utility/codec/RawCodec.swift c9c7e8df73f3
-tm/swift/Tests/ProjectNameSDKTests/CodecTest.swift 86fda1ea186e
+tm/swift/Tests/ProjectNameSDKTests/CodecTest.swift e8dee201067e
 tm/swift/Tests/ProjectNameSDKTests/ConcurrencyTest.swift 16d55c5bf990
 tm/swift/Tests/ProjectNameSDKTests/CustomUtilityTest.swift d761ef0813c8
 tm/swift/Tests/ProjectNameSDKTests/ExistsTest.swift b003ca8c07eb

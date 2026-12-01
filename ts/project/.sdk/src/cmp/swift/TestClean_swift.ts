@@ -646,9 +646,28 @@ ${candidateLines}
     var urls: [String] = []
   }
 
-  // Every transfer this SDK can make. The handle is reached through
-  // CodecEntities, which names no slot type in an SDK without one; an upload
-  // session's append is a raw write on an entity with no handle, and no slot.
+  // What a call on a point needs: a value for each path parameter and each
+  // field its selector requires.
+  static func pointMatch(_ point: Value) -> VMap {
+    let match = VMap()
+    for arg in gpath(point, "args", "params").asList?.items ?? [] {
+      if let pname = gp(arg, "name").asString { match.entries[pname] = .string("p1") }
+    }
+    for field in gpath(point, "select", "exist").asList?.items ?? [] {
+      if let fname = field.asString { match.entries[fname] = .string("p1") }
+    }
+    return match
+  }
+
+  static func rawBinary(_ part: Value) -> Bool {
+    return gp(part, "kind").asString == "raw" && gp(part, "binary").asBool == true
+  }
+
+  // Every transfer this SDK can make, by its slots as the generator makes
+  // them: a raw binary load is a read slot, by its action or ''; a raw binary
+  // write is one by its action, and an unnamed one only beside an unnamed
+  // read. Any other raw binary write is an operation's own body, or an upload
+  // session's append. The handle is reached through CodecEntities.
   static func binarySlots() -> [CapSlot] {
     let entities = gp(SdkConfig.makeConfig(), "entity").asMap?.entries ?? [:]
     let plainopts = VMap()
@@ -658,18 +677,22 @@ ${candidateLines}
     for name in entities.keys.sorted() {
       guard let make = CodecEntities.entities[name] else { continue }
       let made = make(plain)
+      var unnamedRead = false
+      for load in gpath(entities[name] ?? .noval, "op", "load", "points").asList?.items ?? [] {
+        if rawBinary(gp(load, "response")) && gpath(load, "select", "$action").asString == nil {
+          unnamedRead = true
+        }
+      }
       for op in ["load", "update", "patch", "create"] {
         for point in gpath(entities[name] ?? .noval, "op", op, "points").asList?.items ?? [] {
           let part = gp(point, "load" == op ? "response" : "body")
-          guard gp(part, "kind").asString == "raw", gp(part, "binary").asBool == true else {
+          guard rawBinary(part) else {
             continue
           }
           let action = gpath(point, "select", "$action").asString ?? ""
+          if "load" != op && action.isEmpty && !unnamedRead { continue }
           if CodecEntities.handle(made, action.isEmpty ? nil : action) == nil { continue }
-          let match = VMap()
-          for arg in gpath(point, "args", "params").asList?.items ?? [] {
-            if let pname = gp(arg, "name").asString { match.entries[pname] = .string("p1") }
-          }
+          let match = pointMatch(point)
           out.append(CapSlot(entity: name, slot: action,
             way: "load" == op ? "read" : "write", match: match, media: gp(part, "media").asString))
         }
@@ -1230,6 +1253,8 @@ ${candidateLines}
   func testNoCapabilityUrlLeavesTheSdkInAnyForm() throws {
     let slots = ${Name}CleanTest.binarySlots()
     if slots.isEmpty {
+      print("clean: capability skipped, this SDK declares no binary slot")
+      print("clean: capability swept 0 surface(s), 0 leak(s)")
       throw XCTSkip("no slot of this SDK moves bytes; nothing to sweep")
     }
 

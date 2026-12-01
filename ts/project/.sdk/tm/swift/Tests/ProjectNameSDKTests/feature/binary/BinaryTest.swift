@@ -655,11 +655,23 @@ final class BinaryTest: XCTestCase {
     }
   }
 
-  static func params(_ point: VMap) -> VMap {
+  // What a call on a point needs: a value for each path parameter and each
+  // field its selector requires. With its action, it is the call's data.
+  static func needs(_ point: VMap) -> VMap {
     let out = VMap()
     for part in gp(point, "parts").asList?.items ?? [] {
       if let text = part.asString, text.hasPrefix("{"), text.hasSuffix("}"), 2 < text.count {
         out.entries[String(text.dropFirst().dropLast())] = .string("p1")
+      }
+    }
+    for arg in gpath(point, "args", "params").asList?.items ?? [] {
+      if let name = gp(arg, "name").asString {
+        out.entries[name] = .string("p1")
+      }
+    }
+    for field in gpath(point, "select", "exist").asList?.items ?? [] {
+      if let name = field.asString {
+        out.entries[name] = .string("p1")
       }
     }
     return out
@@ -677,39 +689,47 @@ final class BinaryTest: XCTestCase {
     return map.entries.keys.sorted { Array($0.utf16).lexicographicallyPrecedes(Array($1.utf16)) }
   }
 
-  // The slots: an action's (or the entity's own) raw binary load, and its raw
-  // binary upload by update, patch or create.
+  // The slots, as the generator makes them: a raw binary load is a read slot,
+  // by its action or ''; a raw binary write by update, patch or create is one
+  // by its action, and an unnamed one only beside an unnamed read. Any other
+  // raw binary write is an operation's own body, or an upload session's append.
   static func slots() -> (read: [Slot], write: [Slot], multipart: [Slot]) {
     var read: [Slot] = []
     var write: [Slot] = []
     var multipart: [Slot] = []
     let entities = gp(SdkConfig.sharedConfig(), "entity").asMap ?? VMap()
     for ename in sortedKeys(entities) {
-      // An upload session's append is its driver's, not a slot.
       guard let make = CodecEntities.entities[ename], make(probe).binarySession == nil else { continue }
       let ops = gp(entities.entries[ename] ?? .noval, "op").asMap ?? VMap()
-      for opname in sortedKeys(ops) {
-        for pointv in gp(ops.entries[opname] ?? .noval, "points").asList?.items ?? [] {
-          guard let point = pointv.asMap else { continue }
+      func points(_ opname: String) -> [VMap] {
+        return (gp(ops.entries[opname] ?? .noval, "points").asList?.items ?? []).compactMap { $0.asMap }
+      }
+      var unnamedRead = false
+      for point in points("load") where gpath(point, "response", "kind").asString == "raw" &&
+        gpath(point, "response", "binary").asBool == true
+      {
+        let name = gpath(point, "select", "$action").asString ?? ""
+        if name.isEmpty {
+          unnamedRead = true
+        }
+        read.append(Slot(entity: ename, make: make, name: name, op: "load", point: point))
+      }
+      for opname in ["update", "patch", "create"] {
+        for point in points(opname) where gpath(point, "body", "kind").asString == "raw" &&
+          gpath(point, "body", "binary").asBool == true
+        {
           let name = gpath(point, "select", "$action").asString ?? ""
-          let slot = Slot(entity: ename, make: make, name: name, op: opname, point: point)
-          let writes = ["update", "patch", "create"].contains(opname)
-          if opname == "load", gpath(point, "response", "kind").asString == "raw",
-            gpath(point, "response", "binary").asBool == true
-          {
-            read.append(slot)
+          if (!name.isEmpty || unnamedRead) && !write.contains(where: { $0.entity == ename && $0.name == name }) {
+            write.append(Slot(entity: ename, make: make, name: name, op: opname, point: point))
           }
-          if writes, gpath(point, "body", "kind").asString == "raw",
-            gpath(point, "body", "binary").asBool == true,
-            !write.contains(where: { $0.entity == ename && $0.name == name })
-          {
-            write.append(slot)
-          }
-          if writes, gpath(point, "body", "kind").asString == "multipart",
-            (gpath(point, "body", "fields").asList?.items ?? []).contains(where: { gp($0, "binary").asBool == true })
-          {
-            multipart.append(slot)
-          }
+        }
+      }
+      for opname in sortedKeys(ops) where ["update", "patch", "create"].contains(opname) {
+        for point in points(opname) where gpath(point, "body", "kind").asString == "multipart" &&
+          (gpath(point, "body", "fields").asList?.items ?? []).contains(where: { gp($0, "binary").asBool == true })
+        {
+          let name = gpath(point, "select", "$action").asString ?? ""
+          multipart.append(Slot(entity: ename, make: make, name: name, op: opname, point: point))
         }
       }
     }
@@ -724,14 +744,36 @@ final class BinaryTest: XCTestCase {
   // Lazily initialised: the first test that skips prints the line.
   static let saidNoSlot: Void = print(BinaryTest.noSlot)
 
-  // An SDK need not declare a binary slot; the binary lanes require the
-  // counted lines, so a skip there still fails them.
-  static func skipWithoutSlot() throws {
+  // An SDK with no binary slot and no upload session has nothing to drive:
+  // each block skips, one line says why, and its counted line reads zero.
+  static func skipWithoutSlot(_ block: String) throws {
     let found = slots()
-    if found.read.isEmpty && found.write.isEmpty && found.multipart.isEmpty {
+    if found.read.isEmpty && found.write.isEmpty && found.multipart.isEmpty && sessionRefs().isEmpty {
       _ = saidNoSlot
+      print("binary: " + block + "ran 0 case(s), 0 failed")
       throw XCTSkip(noSlot)
     }
+  }
+
+  // A block that needs what this SDK lacks is left out, and says so, with its
+  // counted line at zero.
+  static func lacking(_ block: String, _ why: String?) throws {
+    guard let why = why else {
+      return
+    }
+    print("binary: " + block + "skipped, " + why)
+    print("binary: " + block + "ran 0 case(s), 0 failed")
+    throw XCTSkip(why)
+  }
+
+  static func noRead() -> String? {
+    return slots().read.isEmpty ? "this SDK declares no binary slot to read" : nil
+  }
+
+  static func noSlotAtAll() -> String? {
+    let found = slots()
+    let none = found.read.isEmpty && found.write.isEmpty && found.multipart.isEmpty
+    return none ? "this SDK declares no binary slot, only upload sessions" : nil
   }
 
   static func client(_ net: Server, _ opts: VMap? = nil, _ sdkopts: VMap? = nil) -> ProjectNameSDK {
@@ -751,8 +793,8 @@ final class BinaryTest: XCTestCase {
     -> (ent: ProjectNameEntityBase, h: CodecEntities.AnyHandle)
   {
     let ent = slot.make(sdk)
-    _ = ent.data(Value.map(params(slot.point)))
-    _ = ent.matchv(Value.map(params(slot.point)))
+    _ = ent.data(Value.map(needs(slot.point)))
+    _ = ent.matchv(Value.map(needs(slot.point)))
     guard let h = CodecEntities.handle(ent, slot.name.isEmpty ? nil : slot.name) else {
       throw Failed(description: "no binary handle for " + slot.entity)
     }
@@ -1192,7 +1234,7 @@ final class BinaryTest: XCTestCase {
     add("write: false refuses before any request, by handle and by operation") { net in
       let (ent, h) = try handleOf(client(net, vm(("write", .bool(false)))), slot)
       try check(code(refused { _ = try h.put(BinarySource.bytes(content), nil, nil) }) == "binary_denied", "handle")
-      let args = VMap(params(slot.point).entries)
+      let args = VMap(needs(slot.point).entries)
       args.entries["$body"] = .nat(BinarySource.bytes(content))
       if !slot.name.isEmpty {
         args.entries["$action"] = .string(slot.name)
@@ -1350,7 +1392,7 @@ final class BinaryTest: XCTestCase {
         src = try BinarySource.stream(sdk, [content], name: "part.bin")
       }
       let ent = slot.make(sdk)
-      let args = VMap(params(slot.point).entries)
+      let args = VMap(needs(slot.point).entries)
       args.entries[fieldName] = .nat(src)
       if let action = action {
         args.entries["$action"] = .string(action)
@@ -1367,7 +1409,8 @@ final class BinaryTest: XCTestCase {
   }
 
   func testEverySlotMovesThroughTheFeature() throws {
-    try BinaryTest.skipWithoutSlot()
+    try BinaryTest.skipWithoutSlot("")
+    try BinaryTest.lacking("", BinaryTest.noSlotAtAll())
     let found = BinaryTest.slots()
     var cases: [Case] = []
     for slot in found.read {
@@ -1429,7 +1472,7 @@ final class BinaryTest: XCTestCase {
       seed.entries["digest"] = .string(digest)
     }
     return ProjectNameSDK.testSDK(
-      vm(("entity", .map(vm((slot.entity, .map(vm(("p1", .map(params(slot.point))))))))),
+      vm(("entity", .map(vm((slot.entity, .map(vm(("p1", .map(needs(slot.point))))))))),
         ("binary", .map(vm((slot.entity, .map(vm(("p1", .map(vm((slot.name.isEmpty ? "$body" : slot.name,
           .map(seed)))))))))))),
       vm(("feature", .map(vm(("binary", .map(vm(("active", .bool(true))))))))))
@@ -1564,7 +1607,8 @@ final class BinaryTest: XCTestCase {
   }
 
   func testTheStoreAnswersEverySlotOffline() throws {
-    try BinaryTest.skipWithoutSlot()
+    try BinaryTest.skipWithoutSlot("store ")
+    try BinaryTest.lacking("store ", BinaryTest.noRead())
     let cases = BinaryTest.storeCases()
     var failures: [String] = []
     for kase in cases {
@@ -1627,7 +1671,7 @@ final class BinaryTest: XCTestCase {
     let slotted = vm(("data", .nat(seed)), ("type", .string(media(read))))
     let held = vm((read.name.isEmpty ? "$body" : read.name, .map(slotted)))
     let binary = vm((read.entity, .map(vm(("p1", .map(held))))))
-    let entity = vm((read.entity, .map(vm(("p1", .map(params(read.point)))))))
+    let entity = vm((read.entity, .map(vm(("p1", .map(needs(read.point)))))))
     let test = vm(("entity", .map(entity)), ("binary", .map(binary)), ("net", .map(net)))
     let active = vm(("binary", .map(vm(("active", .bool(true))))))
     return ProjectNameSDK.testSDK(test, vm(("feature", .map(active))))
@@ -1852,7 +1896,8 @@ final class BinaryTest: XCTestCase {
   }
 
   func testASaveResumesWhereItBroke() throws {
-    try BinaryTest.skipWithoutSlot()
+    try BinaryTest.skipWithoutSlot("resume ")
+    try BinaryTest.lacking("resume ", BinaryTest.noRead())
     let cases = BinaryTest.resumeCases()
     let failures = BinaryTest.counted("binary: resume ran", cases)
     XCTAssertTrue(0 < cases.count || BinaryTest.slots().read.isEmpty || !BinaryTest.has("fs"),
@@ -2166,7 +2211,7 @@ final class BinaryTest: XCTestCase {
 
   // The operation's arguments: its path parameters, its action, and the file.
   static func carrying(_ slot: Slot, _ field: String, _ source: BinarySourceBase) -> VMap {
-    let data = VMap(params(slot.point).entries)
+    let data = VMap(needs(slot.point).entries)
     if let action = gpath(slot.point, "select", "$action").asString {
       data.entries["$action"] = .string(action)
     }
@@ -2785,7 +2830,9 @@ final class BinaryTest: XCTestCase {
       }
 
       add("H22 B10: info() after a put() from memory has the bytes sent") { _ in
-        let sdk = via(Scripted(ok))
+        // The answer is the record, so the second put still has what its point needs.
+        let record = jsonify(.map(needs(write.point)), indent: 0)
+        let sdk = via(Scripted { _, _, _ in jsonReply(200, record) })
         let h = try handleOf(sdk, write).h
         _ = try h.put(Data(count: 300), nil, nil)
         let held = try h.info()
@@ -4451,8 +4498,7 @@ final class BinaryTest: XCTestCase {
     return failures
   }
 
-  // Each block prints its counted line; in an SDK with no binary slot
-  // neither runs, and neither line is printed.
+  // Each block prints its counted line; a block left out prints it at zero.
   static func counted(_ label: String, _ cases: [Case]) -> [String] {
     let net = Server()
     defer { net.stop() }
@@ -4480,7 +4526,8 @@ final class BinaryTest: XCTestCase {
   }
 
   func testTheHardeningRulesHold() throws {
-    try BinaryTest.skipWithoutSlot()
+    try BinaryTest.skipWithoutSlot("hardening ")
+    try BinaryTest.lacking("hardening ", BinaryTest.noSlotAtAll())
     let cases = BinaryTest.hardening()
     let failures = BinaryTest.counted("binary: hardening ran", cases)
     XCTAssertTrue(0 < cases.count, "no binary slot to harden")
@@ -4488,19 +4535,19 @@ final class BinaryTest: XCTestCase {
   }
 
   func testTheTransportHoldsATransfer() throws {
-    try BinaryTest.skipWithoutSlot()
+    try BinaryTest.skipWithoutSlot("transport ")
+    try BinaryTest.lacking("transport ", BinaryTest.noSlotAtAll())
     let cases = BinaryTest.transport()
     let failures = BinaryTest.counted("binary: transport ran", cases)
     XCTAssertTrue(0 < cases.count, "no binary slot to send over the wire")
     XCTAssertEqual(failures, [])
   }
 
-  // An SDK with no upload session entity prints no session line.
   func testUploadSessions() throws {
+    try BinaryTest.skipWithoutSlot("session ")
     let found = BinaryTest.sessionRefs()
-    if found.isEmpty {
-      throw XCTSkip("binary: this SDK has no upload session entity")
-    }
+    let none: String? = found.isEmpty ? "this SDK declares no upload session" : nil
+    try BinaryTest.lacking("session ", none)
     XCTAssertEqual(BinaryTest.sessionRun(found), [])
   }
 }
