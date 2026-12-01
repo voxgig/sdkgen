@@ -1133,7 +1133,7 @@ src/cmp/lua/ReadmeTopHowto_lua.ts b5c1700d9d0e
 src/cmp/lua/ReadmeTopQuick_lua.ts 065f0c2f3774
 src/cmp/lua/ReadmeTopTest_lua.ts a5647e458051
 src/cmp/lua/Schema_lua.ts e64ff9cff3b1
-src/cmp/lua/TestClean_lua.ts cc98876748eb
+src/cmp/lua/TestClean_lua.ts 570fb0a943c2
 src/cmp/lua/TestDirect_lua.ts 24a0315b486d
 src/cmp/lua/TestEntity_lua.ts 901e7acab965
 src/cmp/lua/Test_lua.ts c206f43dff79
@@ -1323,7 +1323,7 @@ src/cmp/perl/ReadmeTopHowto_perl.ts bc584abfa1e1
 src/cmp/perl/ReadmeTopQuick_perl.ts 12c39df36b88
 src/cmp/perl/ReadmeTopTest_perl.ts 621449ecb182
 src/cmp/perl/Schema_perl.ts 0591817e7773
-src/cmp/perl/TestClean_perl.ts 944568defc3d
+src/cmp/perl/TestClean_perl.ts 3d6d11542db6
 src/cmp/perl/TestDirect_perl.ts 0ac77492224e
 src/cmp/perl/TestEntity_perl.ts dcae5279321f
 src/cmp/perl/Test_perl.ts cb7b4d57d5d1

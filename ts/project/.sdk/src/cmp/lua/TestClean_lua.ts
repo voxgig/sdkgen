@@ -891,7 +891,11 @@ end
 -- origin is one a write may follow to when listed.
 local function capability_sdk(sinks, listed, cleanopts)
   local feature = diagnostics(sinks)
-  feature.binary = { active = false, hosts = listed and { CAP_HOST } or {} }
+  -- An empty table is a map to the option check, so no host is no option.
+  feature.binary = { active = false }
+  if listed then
+    feature.binary.hosts = { CAP_HOST }
+  end
   local clean = { values = CANARY.value }
   for k, v in pairs(cleanopts or {}) do
     clean[k] = v

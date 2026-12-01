@@ -647,6 +647,10 @@ sub binary_slots {
   };
   my (@out, %seen);
   for my $entname (sort keys %found) {
+    # An upload session's append is a raw write on an entity with no handle.
+    my $accessor = $found{$entname};
+    my $made = eval { $plain->$accessor() };
+    next unless defined $made && $made->can('binary');
     my $ops = eval { $entities->{$entname}{op} };
     for my $op (ref $ops eq 'HASH' ? sort keys %$ops : ()) {
       my $points = ref $ops->{$op} eq 'HASH' ? $ops->{$op}{points} : undef;
