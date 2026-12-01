@@ -215,12 +215,7 @@ inline bool digestValue(const std::string& v) {
   return true;
 }
 
-struct Offered {
-  std::string algorithm;
-  std::string value;
-  // The offered SHA-2 value is not `:<base64>:`: it fails closed.
-  bool invalid = false;
-};
+using Offered = BinaryOffered;
 
 // Digest fields: the strongest SHA-2 digest offered, if any. The last of a
 // repeated algorithm counts.
@@ -312,6 +307,7 @@ public:
   BinaryPluginPtr streamPlugin;
   BinaryPluginPtr fsPlugin;
   BinaryPluginPtr digestPlugin;
+  BinaryPluginPtr resumePlugin;
 
   BinaryFeature() : BaseFeature("binary", "0.1.0", true) {}
 
@@ -323,6 +319,7 @@ public:
       if ("stream" == p->name) streamPlugin = p;
       else if ("fs" == p->name) fsPlugin = p;
       else if ("digest" == p->name) digestPlugin = p;
+      else if ("resume" == p->name) resumePlugin = p;
     }
     if (!active || nullptr == ctx->client) return;
     ctx->client->binary = makeApi(ctx);
@@ -346,6 +343,7 @@ public:
     if ("read" == t->direction) {
       if (t->ranged) binaryfeature::headerSet(headers, "range", binaryfeature::rangeText(*t));
       if (on("identity")) binaryfeature::headerSet(headers, "accept-encoding", "identity");
+      if (t->ifRange) binaryfeature::headerSet(headers, "if-range", *t->ifRange);
     } else if (t->reprDigest) {
       binaryfeature::headerSet(headers, "repr-digest", *t->reprDigest);
     }
@@ -370,13 +368,7 @@ public:
 private:
   enum class Mode { Memory, Sink, Defer };
 
-  // What a body must add up to: its declared length, else a cap.
-  struct Expect {
-    int64_t length = -1;
-    int64_t cap = -1;
-    std::string capName;
-    std::optional<binaryfeature::Offered> digest;
-  };
+  using Expect = BinaryExpect;
 
   // A download's body, counted and hashed as it passes; its last read fails
   // when the count or the digest is not what the answer declared.
@@ -445,7 +437,7 @@ private:
       *last = now;
       Value p = vmap({ { "slot", Value(raw->slot) }, { "direction", Value(raw->direction) },
         { "count", Value(static_cast<long long>(raw->count)) },
-        { "attempt", Value(raw->attempt) }, { "restarted", Value(1 < raw->attempt) } });
+        { "attempt", Value(raw->attempt) }, { "restarted", Value(raw->restarted ? *raw->restarted : 1 < raw->attempt) } });
       if (0 <= raw->total) map_put(p, "total", Value(static_cast<long long>(raw->total)));
       vs::Injection inj(Value::undef(), Value::undef());
       // A report to the caller never changes the transfer it reports on.
@@ -528,6 +520,10 @@ private:
       std::optional<util::ContentRange> answered =
         util::contentRange(util::trimmed(headerValue(headers, "content-range")));
       if (!answered || !util::rangeAnswered(t, *answered)) {
+        if (t.resumeFrom) {
+          throw ctx->makeError("binary_resume_invalid", "The resume token does not fit this "
+            "download: the server answered a range other than the rest of the file.");
+        }
         throw ctx->makeError("binary_truncated", !t.ranged
           ? std::string("The server answered part of a file where the whole was asked for.")
           : "The server answered a range other than the one asked for (" +
@@ -564,7 +560,9 @@ private:
         " digest is not a base64 value.");
     }
     bool require = fopt::foptBool(options, "requireDigest", false);
-    if (!digest && require) {
+    // A resume's partial answer: the plugin asks for a digest of the whole file.
+    bool resuming = 206 == response->status && t.resumeFrom;
+    if (!digest && require && !resuming) {
       throw ctx->makeError("binary_digest_required", encoded
         ? "The server answered a coded file, whose digest cannot be verified, and this SDK "
           "requires one (option requireDigest)."
@@ -591,6 +589,7 @@ private:
       ? util::numericOption(getp(options, "maxBytes"), 1073741824LL) : -1;
     out.capName = memory ? "maxBuffer" : "maxBytes";
     if (digest && digestPlugin) out.digest = digest;
+    out.coded = encoded;
     return out;
   }
 
@@ -648,7 +647,7 @@ private:
   // The feature's copy of a download, called by the raw reader.
   void receive(const CtxPtr& ctx, const BinaryTransferPtr& t, Mode mode,
                std::function<BinarySink(const CtxPtr&, BinaryTransfer&)> makeSink,
-               std::shared_ptr<Verified>* deferred) {
+               std::shared_ptr<Verified>* deferred, const std::shared_ptr<BinaryResumeEnv>& env = nullptr) {
     ResponsePtr response = ctx->response;
     ctx->result->body = Value::undef();
     Expect expect;
@@ -669,6 +668,11 @@ private:
     } catch (...) {
       response->cancelBody();
       throw;
+    }
+    // A sink that can be kept is resumed through, where the plugin is.
+    if (env && sink.keep) {
+      resumePlugin->receive(*env, ctx, response, *t, expect, sink);
+      return;
     }
     try {
       for (std::string chunk; !(chunk = verifiedRead(*v)).empty();) sink.write(chunk);
@@ -777,6 +781,7 @@ private:
     out->status = err->status;
     out->cause = err->cause;
     out->timeout = err->timeout;
+    out->resume = err->resume;
     return out;
   }
 
@@ -798,20 +803,98 @@ private:
     return call.entity;
   }
 
+  // What the resume plugin's loop needs of this feature, for one call.
+  std::shared_ptr<BinaryResumeEnv> resumeEnv(const BinaryCall& call, const BinaryTransferPtr& t) {
+    if (!resumePlugin) return nullptr;
+    auto out = std::make_shared<BinaryResumeEnv>();
+    BinaryResumeEnv& env = *out;
+    SdkEntityPtr entity = call.entity;
+    env.entity = entity->getName();
+    env.match = BinaryResumeToken::matchOf(entity->match());
+    env.options = options;
+    env.digest = static_cast<bool>(digestPlugin);
+    BinaryFeature* self = this;
+    BinaryTransfer* raw = t.get();
+    env.expect = [self, raw](const CtxPtr& c, const ResponsePtr& res) {
+      bool ranged = raw->ranged;
+      raw->ranged = false;
+      try {
+        Expect ex = self->expectOf(c, res, *raw, Mode::Sink);
+        raw->ranged = ranged;
+        return ex;
+      } catch (...) {
+        raw->ranged = ranged;
+        throw;
+      }
+    };
+    env.offeredDigest = [](const std::string& h) { return binaryfeature::offeredDigest(h); };
+    BinaryPluginPtr digest = digestPlugin;
+    env.hasher = [digest](const std::string& algorithm) -> std::optional<BinaryHasher> {
+      return digest ? digest->hasher(algorithm) : std::nullopt;
+    };
+    std::string slot = t->slot;
+    env.keepToken = [entity, slot](const BinaryResumeToken& token) { entity->binaryToken[slot] = token; };
+    // A call forgets the slot's token only when it names that call's partial.
+    env.dropToken = [entity, slot](const std::string& part) {
+      auto it = entity->binaryToken.find(slot);
+      if (it != entity->binaryToken.end() && it->second.part == part) entity->binaryToken.erase(it);
+    };
+    return out;
+  }
+
   SdkEntityPtr save(const BinaryCall& call, const std::string& path, const Value& opts,
                     const Value& ctrl) {
+    Value given = getp(opts, "resume");
+    if (is_nullish(given)) return saveFrom(call, path, nullptr, opts, ctrl);
+    if (!resumePlugin) throw missing(call, "resume", "save() with a resume token");
+    std::optional<BinaryResumeToken> token = BinaryResumeToken::fromValue(given);
+    if (!token) {
+      throw entCtx(call)->makeError("binary_resume_invalid", "The resume token does not fit this "
+        "download: it is not a resume token.");
+    }
+    return saveFrom(call, path, &*token, opts, ctrl);
+  }
+
+  // A save, or one asked to continue a kept partial: its token checked
+  // against this call and its partial before any request, which asks from
+  // the offset, only if unchanged.
+  SdkEntityPtr saveFrom(const BinaryCall& call, const std::string& path, const BinaryResumeToken* token,
+                        const Value& opts, const Value& ctrl) {
     if (!fsPlugin) throw missing(call, "fs", "save()");
     allowed(call);
+    if (token) {
+      if (!resumePlugin) throw missing(call, "resume", "save() with a resume token");
+      resumePlugin->check(entCtx(call), *token, call.entity->getName(),
+        BinaryResumeToken::matchOf(call.entity->match()), call.slot);
+    }
     bool overwrite = is_true(getp(opts, "overwrite"));
     std::string file = fsPlugin->target(entCtx(call), path, overwrite);
-    auto t = readCall(call, opts, ctrl);
-    BinaryPluginPtr fs = fsPlugin;
-    t->receive = [this, t, fs, file, overwrite](const CtxPtr& ctx) {
-      receive(ctx, t, Mode::Sink, [fs, file, overwrite](const CtxPtr& c, BinaryTransfer&) {
-        return fs->sink(c, file, overwrite);
-      }, nullptr);
-    };
-    readRun(call, t, ctrl, false);
+    BinaryKeptPtr kept = token ? fsPlugin->resumePart(entCtx(call), file, *token) : nullptr;
+    try {
+      auto t = readCall(call, opts, ctrl);
+      t->keepPartial = is_true(getp(opts, "keepPartial"));
+      if (token) {
+        t->ranged = true;
+        t->start = token->offset;
+        t->length = token->size - token->offset;
+        t->last = 0;
+        t->acceptWhole = true;
+        t->ifRange = token->etag;
+        t->resumeFrom = *token;
+      }
+      BinaryPluginPtr fs = fsPlugin;
+      auto env = resumeEnv(call, t);
+      t->receive = [this, t, fs, file, overwrite, kept, env](const CtxPtr& ctx) {
+        receive(ctx, t, Mode::Sink, [fs, file, overwrite, kept](const CtxPtr& c, BinaryTransfer&) {
+          return fs->sink(c, file, overwrite, kept);
+        }, nullptr, env);
+      };
+      readRun(call, t, ctrl, false);
+    } catch (...) {
+      if (kept) kept->close();
+      throw;
+    }
+    if (kept) kept->close();
     return call.entity;
   }
 
@@ -819,6 +902,10 @@ private:
                         const Value& ctrl) {
     if (!fsPlugin) throw missing(call, "fs", "saveInto()");
     allowed(call);
+    if (!is_nullish(getp(opts, "resume"))) {
+      throw entCtx(call)->makeError("binary_resume_invalid", "saveInto() takes no resume token: "
+        "resume with save() and the path the partial belongs to.");
+    }
     bool overwrite = is_true(getp(opts, "overwrite"));
     std::string into = fsPlugin->directory(entCtx(call), dir);
     Value given = getp(opts, "name");
@@ -826,7 +913,9 @@ private:
       given.is_string() ? binaryfeature::safeName(given.as_string()) : std::nullopt;
     auto t = readCall(call, opts, ctrl);
     BinaryPluginPtr fs = fsPlugin;
-    t->receive = [this, t, fs, into, overwrite, fallback](const CtxPtr& ctx) {
+    t->keepPartial = is_true(getp(opts, "keepPartial"));
+    auto env = resumeEnv(call, t);
+    t->receive = [this, t, fs, into, overwrite, fallback, env](const CtxPtr& ctx) {
       receive(ctx, t, Mode::Sink, [fs, into, overwrite, fallback](const CtxPtr& c,
           BinaryTransfer& tr) {
         std::optional<std::string> name = tr.info ? tr.info->name : std::nullopt;
@@ -840,13 +929,13 @@ private:
         bool replace = overwrite && !served;
         try {
           std::string file = fs->target(c, fs->inside(c, into, *name), replace);
-          return fs->sink(c, file, replace);
+          return fs->sink(c, file, replace, nullptr);
         } catch (const SdkErrorPtr& err) {
           if (!served || "binary_exists" != err->code) throw;
           throw c->makeError("binary_exists", "The server named the file \"" + *name + "\", and a "
             "file of that name exists: a name the server gives never replaces a file.");
         }
-      }, nullptr);
+      }, nullptr, env);
     };
     readRun(call, t, ctrl, false);
     return call.entity;
@@ -902,7 +991,7 @@ private:
     CtxPtr root = ctx;
     api->has = [self](const std::string& plugin) {
       return ("stream" == plugin && self->streamPlugin) || ("fs" == plugin && self->fsPlugin) ||
-        ("digest" == plugin && self->digestPlugin);
+        ("digest" == plugin && self->digestPlugin) || ("resume" == plugin && self->resumePlugin);
     };
     api->streamSource = [self, root](std::function<std::optional<std::string>()> read,
                                      int64_t size, std::optional<std::string> name,
@@ -926,6 +1015,13 @@ private:
     };
     api->saveInto = [self](const BinaryCall& c, const std::string& d, const Value& o, const Value& k) {
       return self->saveInto(c, d, o, k);
+    };
+    api->saveResume = [self](const BinaryCall& c, const std::string& p, const BinaryResumeToken& token,
+                             const Value& o, const Value& k) { return self->saveFrom(c, p, &token, o, k); };
+    api->token = [](const SdkEntity* e, const std::string& slot) -> std::optional<BinaryResumeToken> {
+      auto it = e->binaryToken.find(slot);
+      if (it == e->binaryToken.end()) return std::nullopt;
+      return it->second;
     };
     api->info = [](const SdkEntity* e, const std::string& slot) -> std::optional<BinaryInfo> {
       auto it = e->binaryInfo.find(slot);

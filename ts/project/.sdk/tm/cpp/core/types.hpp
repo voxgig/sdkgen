@@ -105,6 +105,84 @@ SdkErrorPtr unsupportedOp(const std::string& opname, const std::string& entityna
 
 } // namespace Helpers
 
+// ---- the resume token -------------------------------------------------
+
+// A kept partial download's token: plain data, never bytes or a path.
+// `part` is the partial's base name beside the destination; `sha256` binds
+// its content; `match` holds the record's match, each value as its text.
+// Request data is a closed value union, so the token is a record of its own,
+// and its value and JSON forms are helpers.
+struct BinaryResumeToken {
+  std::string entity;
+  std::map<std::string, std::string> match;
+  std::string slot;
+  std::string part;
+  int64_t offset = 0;
+  int64_t size = 0;
+  std::string etag;
+  std::string sha256;
+
+  bool operator==(const BinaryResumeToken& o) const {
+    return entity == o.entity && match == o.match && slot == o.slot && part == o.part &&
+      offset == o.offset && size == o.size && etag == o.etag && sha256 == o.sha256;
+  }
+  bool operator!=(const BinaryResumeToken& o) const { return !(*this == o); }
+
+  // A match's value as the token holds it.
+  static std::string matchText(const Value& v) {
+    return v.is_string() ? v.as_string() : vs::jsonify(v, 0);
+  }
+
+  static std::map<std::string, std::string> matchOf(const Value& match) {
+    std::map<std::string, std::string> out;
+    if (match.is_map()) {
+      for (const auto& kv : *match.as_map()) {
+        if (!kv.second.is_undef()) out[kv.first] = matchText(kv.second);
+      }
+    }
+    return out;
+  }
+
+  Value toValue() const {
+    Value m = vmap();
+    for (const auto& kv : match) map_put(m, kv.first, Value(kv.second));
+    return vmap({ { "binary$", Value("resume") }, { "entity", Value(entity) }, { "match", m },
+      { "slot", Value(slot) }, { "part", Value(part) }, { "offset", Value(offset) },
+      { "size", Value(size) }, { "etag", Value(etag) }, { "sha256", Value(sha256) } });
+  }
+
+  std::string json() const { return vs::jsonify(toValue(), 0); }
+
+  // A token read back from its value form: nothing where the value is not a
+  // resume token's. A number that is not a whole one reads as -1, which no
+  // check passes.
+  static std::optional<BinaryResumeToken> fromValue(const Value& v) {
+    if (!v.is_map() || "resume" != as_str(getp(v, "binary$"))) return std::nullopt;
+    auto whole = [](const Value& n) -> int64_t {
+      if (n.is_int()) return n.as_int();
+      if (n.is_double() && n.as_double() == static_cast<double>(static_cast<int64_t>(n.as_double())) &&
+          n.as_double() < 9007199254740992.0 && -9007199254740992.0 < n.as_double()) {
+        return static_cast<int64_t>(n.as_double());
+      }
+      return -1;
+    };
+    BinaryResumeToken t;
+    t.entity = as_str(getp(v, "entity"));
+    t.match = matchOf(getp(v, "match"));
+    t.slot = as_str(getp(v, "slot"));
+    t.part = as_str(getp(v, "part"));
+    t.offset = whole(getp(v, "offset"));
+    t.size = whole(getp(v, "size"));
+    t.etag = as_str(getp(v, "etag"));
+    t.sha256 = as_str(getp(v, "sha256"));
+    return t;
+  }
+
+  static std::optional<BinaryResumeToken> parse(const std::string& json) {
+    return fromValue(vs::parse_json(json));
+  }
+};
+
 // ---- SdkError ---------------------------------------------------------
 
 class SdkError : public std::runtime_error {
@@ -124,6 +202,9 @@ public:
   Value timeout = Value::undef();
   // The failure this error reports, else null.
   std::shared_ptr<SdkError> cause;
+  // A failed save()'s token, where it kept its partial; never named `token`,
+  // which the clean sweep masks whole.
+  std::shared_ptr<BinaryResumeToken> resume;
 
   SdkError(const std::string& code_, const std::string& msg_, Context* ctx_)
       : std::runtime_error(msg_), code(code_), msg(msg_), ctx(ctx_) {}
@@ -142,6 +223,7 @@ public:
     map_put(o, "status", Value(status));
     if (!result.is_undef()) map_put(o, "result", result);
     if (!spec.is_undef()) map_put(o, "spec", spec);
+    if (resume) map_put(o, "resume", resume->toValue());
     return o;
   }
 
@@ -298,6 +380,13 @@ struct BinaryTransfer {
   bool acceptWhole = false;
   std::optional<std::string> reprDigest;
   std::optional<BinaryInfo> info;
+  // A resume's own fields: If-Range on a read, the partial kept on a final
+  // failure, whether the last answer restarted the file, and the token a
+  // save() continues.
+  std::optional<std::string> ifRange;
+  bool keepPartial = false;
+  std::optional<bool> restarted;
+  std::optional<BinaryResumeToken> resumeFrom;
   // A stream() handed to the caller: its bytes are read after the record,
   // so it carries no count.
   bool streamed = false;
@@ -1047,6 +1136,8 @@ public:
   // What the last completed transfer of each slot recorded: it lives exactly
   // as long as the entity.
   std::map<std::string, BinaryInfo> binaryInfo;
+  // Each slot's last kept partial's token, for as long as the entity lives.
+  std::map<std::string, BinaryResumeToken> binaryToken;
 };
 
 // A handle's call, as the binary feature receives it.
@@ -1079,6 +1170,10 @@ struct BinaryApi {
   std::function<SdkEntityPtr(const BinaryCall&, const std::string& dir, const Value& opts,
                              const Value& ctrl)> saveInto;
   std::function<std::optional<BinaryInfo>(const SdkEntity* entity, const std::string& slot)> info;
+  // save() continuing the partial a token names (resume plugin).
+  std::function<SdkEntityPtr(const BinaryCall&, const std::string& path, const BinaryResumeToken& token,
+                             const Value& opts, const Value& ctrl)> saveResume;
+  std::function<std::optional<BinaryResumeToken>(const SdkEntity* entity, const std::string& slot)> token;
 };
 
 // ---- EntityBase (shared entity runtime + runOp) -----------------------
@@ -1879,7 +1974,8 @@ inline std::string Response::readChunk(const CtxPtr& ctx) {
     Value chunk = stream.as_injector()(inj, Value::undef(), std::string(""), Value::undef());
     if (chunk.is_map()) {
       Value why = getp(chunk, "error");
-      throw ctx->makeError("response_body_read",
+      Value code = getp(chunk, "code");
+      throw ctx->makeError(code.is_string() ? code.as_string() : std::string("response_body_read"),
         why.is_string() ? why.as_string() : std::string("response: body could not be read"));
     }
     return chunk.is_string() ? chunk.as_string() : std::string();

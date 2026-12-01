@@ -136,6 +136,7 @@ main: kit: feature: binary: {
       def: c: { binary_resume_plugin: 'feature/binary/plugin/resume/resume.c' }
       def: zig: { resume: 'feature/binary/plugin/resume/resume.zig' }
       def: clojure: { 'sdk.feature.binary.plugin.resume.resume/plugin': 'feature/binary/sdk/feature/binary/plugin/resume/resume.clj' }
+      def: cpp: { binaryResumePlugin: 'feature/binary/plugin/resume/ResumePlugin.hpp' }
     }
 
     digest: {

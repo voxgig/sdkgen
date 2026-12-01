@@ -76,6 +76,15 @@ public:
     return need("save")->save(call(direction(true), true), path, opts, ctrl);
   }
 
+  // A save that continues the partial a token names, from its offset
+  // (resume plugin). save() takes the same token as opts `resume`, in its
+  // value form.
+  SdkEntityPtr saveResume(const std::string& path, const BinaryResumeToken& token,
+                          const Value& opts = Value::undef(), const Value& ctrl = Value::undef()) {
+    BinaryApi* api = need("save");
+    return api->saveResume(call(direction(true), true), path, token, opts, ctrl);
+  }
+
   SdkEntityPtr saveInto(const std::string& dir, const Value& opts = Value::undef(),
                         const Value& ctrl = Value::undef()) {
     return need("saveInto")->saveInto(call(direction(true), true), dir, opts, ctrl);
@@ -90,6 +99,16 @@ public:
     }
     BinaryApi* api = feature();
     return nullptr == api ? std::nullopt : api->info(entity_.get(), slot_);
+  }
+
+  // The resume token of this slot's last kept partial, if any.
+  std::optional<BinaryResumeToken> token() {
+    if (!def_) {
+      throw error("binary_slot_unknown", "Entity \"" + entity_->getName() +
+        "\" has no binary slot \"" + slot_ + "\".");
+    }
+    BinaryApi* api = feature();
+    return nullptr == api ? std::nullopt : api->token(entity_.get(), slot_);
   }
 
 private:

@@ -408,8 +408,10 @@ Value answer(const std::string& fullurl, const Value& def) {
       map_put(h, "content-length", Value(std::to_string(SIZE)));
     }
     if ("stall" == FAULT) stallAt = 1000;
-    if (SHORT) sent = sent.substr(0, sent.size() - 1);
   }
+  // Every answer is a byte short, a resume's too, as the reference's
+  // shortFetch: a save that resumes still fails.
+  if (SHORT) sent = sent.substr(0, sent.size() - 1);
   map_put(out, "headers", h);
   map_put(out, "stream", reader(sent, stallAt));
   return out;
@@ -2440,6 +2442,672 @@ void a11RedirectBody() {
   expect(1 == CALLS && bodies[0]->cancelled, "a refused redirect's body was kept");
 }
 
+// ---- a resumed save(): the hardening and transport cases (H23 to H26, H40, H41)
+
+// A temporary directory, removed with everything in it when the case ends.
+struct Scratch {
+  std::string dir = tmpdir();
+  ~Scratch() {
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+  }
+};
+
+std::vector<std::string> partials(const std::string& dir) {
+  std::vector<std::string> out;
+  for (const auto& e : entries(dir)) {
+    if (5 < e.size() && 0 == e.compare(e.size() - 5, 5, ".part")) out.push_back(e);
+  }
+  return out;
+}
+
+bool exists(const std::string& path) {
+  std::error_code ec;
+  return std::filesystem::exists(std::filesystem::symlink_status(path, ec));
+}
+
+std::string asked(int call, const std::string& name) {
+  return headerValue(getp(CALL_DEF[static_cast<std::size_t>(call)], "headers"), name);
+}
+
+const std::size_t RSIZE = 20000;
+
+const std::string& rfull() {
+  static const std::string full = []() {
+    std::string out(RSIZE, '\0');
+    for (std::size_t i = 0; i < RSIZE; i++) out[i] = static_cast<char>((i * 11 + 17) & 255);
+    return out;
+  }();
+  return full;
+}
+
+using Over = std::vector<std::pair<std::string, std::optional<std::string>>>;
+
+Value overridden(Value h, const Over& over) {
+  for (const auto& kv : over) {
+    if (kv.second) map_put(h, kv.first, Value(*kv.second));
+    else map_remove(h, kv.first);
+  }
+  return h;
+}
+
+// The whole file, broken after `at` bytes.
+Value cutAt(std::size_t at, const Over& over = {}) {
+  Value h = overridden(vmap({ { "content-type", Value(READ0->media) }, { "etag", Value("\"k1\"") },
+    { "content-length", Value(std::to_string(RSIZE)) } }), over);
+  BODY_FAIL_AT = at;
+  Value res = answerOf(200, h, rfull());
+  BODY_FAIL_AT = std::string::npos;
+  return res;
+}
+
+// A 206 for the rest of the file from `first`, each header overridable, or
+// left out when given none.
+Value restFrom(std::size_t first, const Over& over = {}, std::optional<std::string> body = std::nullopt) {
+  Value h = overridden(vmap({ { "content-type", Value(READ0->media) }, { "etag", Value("\"k1\"") },
+    { "content-range", Value("bytes " + std::to_string(first) + "-" + std::to_string(RSIZE - 1) + "/" +
+      std::to_string(RSIZE)) },
+    { "content-length", Value(std::to_string(RSIZE - first)) } }), over);
+  return answerOf(206, h, body ? *body : rfull().substr(first));
+}
+
+Value keepOpts() { return vmap({ { "keepPartial", Value(true) } }); }
+
+// A save broken at `at` bytes that kept its partial.
+struct Kept {
+  std::shared_ptr<Scratch> scratch;
+  std::string dir;
+  std::string file;
+  SdkErrorPtr err;
+  BinaryResumeToken token;
+  std::string part;
+  std::string bytes() const { return readFile(part); }
+};
+
+Kept kept(std::size_t at = 5000) {
+  Kept k;
+  k.scratch = std::make_shared<Scratch>();
+  k.dir = k.scratch->dir;
+  k.file = k.dir + "/k.bin";
+  auto h = readHandle(scripted([at](int, const std::string&, const Value&) { return cutAt(at); },
+    vmap({ { "attempts", Value(1) } })));
+  k.err = refused([&]() { h.save(k.file, keepOpts()); });
+  std::optional<BinaryResumeToken> t = h.token();
+  expect(t.has_value(), "the broken save kept no token: " + said(k.err));
+  k.token = *t;
+  k.part = k.dir + "/" + t->part;
+  return k;
+}
+
+Script answers(std::function<Value()> fn) {
+  return [fn](int, const std::string&, const Value&) { return fn(); };
+}
+
+void h24Continuation() {
+  Kept k = kept();
+  expectCode(k.err, "binary_truncated");
+  std::string before = k.bytes();
+  const std::vector<std::pair<std::string, std::function<Value()>>> others = {
+    { "no etag", []() { return restFrom(5000, { { "etag", std::nullopt } }); } },
+    { "a weak etag", []() { return restFrom(5000, { { "etag", std::string("W/\"k1\"") } }); } },
+    { "another etag", []() { return restFrom(5000, { { "etag", std::string("\"k2\"") } }); } },
+    { "another first byte", []() { return restFrom(4000); } },
+    { "another total", []() {
+      return restFrom(5000, { { "content-range", std::string("bytes 5000-19999/30000") } }); } },
+    { "no total", []() { return restFrom(5000, { { "content-range", std::string("bytes 5000-19999/*") } }); } },
+  };
+  for (const auto& other : others) {
+    auto h = readHandle(scripted(answers(other.second)));
+    SdkErrorPtr err = refused([&]() { h.saveResume(k.file, k.token); });
+    expect(err && "binary_resume_invalid" == err->code, other.first + ": " + said(err));
+    expect(k.bytes() == before, other.first + ": the partial changed");
+    expect(!exists(k.file), other.first + ": the destination was written");
+  }
+  auto whole = readHandle(scripted(answers([]() {
+    return answerOf(200, vmap({ { "content-type", Value(READ0->media) }, { "etag", Value("\"k2\"") },
+      { "content-length", Value(std::to_string(RSIZE)) } }), rfull());
+  }), vmap({ { "restart", Value(false) } })));
+  expectCode(refused([&]() { whole.saveResume(k.file, k.token); }), "binary_changed");
+  expect(k.bytes() == before, "a whole answer under restart: false changed the partial");
+  BinaryResumeToken elsewhere = k.token;
+  elsewhere.match["other"] = "p2";
+  auto other = readHandle(scripted(answers([]() { return restFrom(5000); })));
+  expectCode(refused([&]() { other.saveResume(k.file, elsewhere); }), "binary_resume_invalid");
+  expect(0 == CALLS, "a token for another record made a request");
+  auto h = readHandle(scripted(answers([]() {
+    return restFrom(5000, { { "content-digest", digestField(0, rfull().substr(5000)) } });
+  })));
+  h.saveResume(k.file, k.token);
+  expect(readFile(k.file) == rfull(), "the resumed file differs");
+  expect(!h.info()->verified, "a digest of the part verified the file");
+  expect(partials(k.dir).empty(), "a partial was left");
+}
+
+void h24Final() {
+  Kept k = kept();
+  auto more = readHandle(scripted(answers([]() {
+    return restFrom(5000, {}, rfull().substr(5000) + std::string(100, '\0'));
+  })));
+  expectCode(refused([&]() { more.saveResume(k.file, k.token); }), "binary_truncated");
+  expect(1 == CALLS, "more than declared was asked again: " + std::to_string(CALLS));
+  expect(!exists(k.file), "the destination was written");
+  Scratch s;
+  auto h = readHandle(scripted([](int call, const std::string&, const Value&) {
+    return 0 == call ? cutAt(5000) : restFrom(6000);
+  }));
+  expectCode(refused([&]() { h.save(s.dir + "/g.bin"); }), "binary_truncated");
+  expect(2 == CALLS, "a continuation from elsewhere: " + std::to_string(CALLS) + " requests");
+  expect(entries(s.dir).empty(), "something was left");
+}
+
+void h40Continuation() {
+  const std::vector<std::pair<std::string, Over>> wrongs = {
+    { "another media type", { { "content-type", std::string("text/html") } } },
+    { "a coded answer", { { "content-encoding", std::string("gzip") } } },
+  };
+  for (const auto& wrong : wrongs) {
+    const std::string& name = wrong.first;
+    Over over = wrong.second;
+    auto broken = [over](int call, const std::string&, const Value&) {
+      return 0 == call ? cutAt(5000) : restFrom(5000, over);
+    };
+    Scratch s;
+    auto h = readHandle(scripted(broken));
+    SdkErrorPtr err = refused([&]() { h.save(s.dir + "/g.bin", keepOpts()); });
+    expect(err && "binary_type_unexpected" == err->code, name + ": " + said(err));
+    expect(2 == CALLS, name + ": " + std::to_string(CALLS) + " requests");
+    expect(!exists(s.dir + "/g.bin"), name + ": the destination was written");
+    expect(err->resume && readFile(s.dir + "/" + err->resume->part) == rfull().substr(0, 5000),
+      name + ": the continuation was written");
+
+    Scratch bare;
+    auto b = readHandle(scripted(broken));
+    expectCode(refused([&]() { b.save(bare.dir + "/g.bin"); }), "binary_type_unexpected");
+    expect(entries(bare.dir).empty(), name + ": something was left");
+
+    Kept k = kept();
+    std::string before = k.bytes();
+    auto u = readHandle(scripted(answers([over]() { return restFrom(5000, over); })));
+    expectCode(refused([&]() { u.saveResume(k.file, k.token); }), "binary_type_unexpected");
+    expect(k.bytes() == before, name + ": the partial changed");
+    expect(!exists(k.file), name + ": the destination was written");
+  }
+}
+
+void h41Digest() {
+  auto part = [](int wide) { return digestField(wide, rfull().substr(5000)); };
+  std::string wrong = digestField(0, "another file");
+  struct Resumed {
+    Kept k;
+    std::optional<BinaryHandle> h;
+    SdkErrorPtr err;
+    std::string before;
+  };
+  auto resumed = [](const Over& over, const Value& opts = Value::undef()) {
+    Resumed r;
+    r.k = kept();
+    r.before = r.k.bytes();
+    r.h = readHandle(scripted(answers([over]() { return restFrom(5000, over); }), opts));
+    r.err = refused([&]() { r.h->saveResume(r.k.file, r.k.token); });
+    return r;
+  };
+  Value require = vmap({ { "requireDigest", Value(true) } });
+
+  Resumed r = resumed({ { "content-digest", wrong } });
+  expectCode(r.err, "binary_digest_mismatch");
+  expect(!exists(r.k.file), "a wrong digest of the part left a destination");
+
+  r = resumed({ { "content-digest", part(0) } }, require);
+  expectCode(r.err, "binary_digest_required");
+  expect(!exists(r.k.file) && r.k.bytes() == r.before, "a digest of the part stood for the file");
+
+  r = resumed({ { "content-digest", part(0) } });
+  expect(!r.err, said(r.err));
+  expect(!r.h->info()->verified, "a digest of the part verified the file");
+
+  for (int wide : { 0, 1 }) {
+    std::string alg = wide ? "sha-512" : "sha-256";
+    r = resumed({ { "repr-digest", digestField(wide, rfull()) } }, require);
+    expect(!r.err, alg + ": " + said(r.err));
+    expect(readFile(r.k.file) == rfull(), alg + ": the file differs");
+    auto info = r.h->info();
+    expect(info && info->digest == alg && info->verified, alg + ": the whole file was not verified");
+  }
+
+  r = resumed({ { "repr-digest", wrong } });
+  expectCode(r.err, "binary_digest_mismatch");
+  expect(!exists(r.k.file), "a wrong digest of the file left a destination");
+
+  Scratch s;
+  auto h = readHandle(scripted([wrong](int call, const std::string&, const Value&) {
+    return 0 == call ? cutAt(5000) : restFrom(5000, { { "content-digest", wrong } });
+  }));
+  expectCode(refused([&]() { h.save(s.dir + "/g.bin"); }), "binary_digest_mismatch");
+  expect(entries(s.dir).empty(), "a continuation's wrong digest left something");
+  auto t = readHandle(scripted([part](int call, const std::string&, const Value&) {
+    return 0 == call ? cutAt(5000, { { "repr-digest", digestField(0, rfull()) } })
+      : restFrom(5000, { { "content-digest", part(0) } });
+  }));
+  t.save(s.dir + "/g.bin");
+  expect(readFile(s.dir + "/g.bin") == rfull(), "the resumed file differs");
+  expect(t.info()->verified, "the whole file's digest was not verified");
+}
+
+// A link is made only where the platform makes one.
+bool linked(const std::string& to, const std::string& at) {
+#if defined(_WIN32)
+  return false;
+#else
+  return 0 == symlink(to.c_str(), at.c_str());
+#endif
+}
+
+void h25Refused() {
+  Kept k = kept();
+  expect(!k.token.sha256.empty(), "the token binds no content");
+  std::string before = k.bytes();
+  Scratch v;
+  std::string victim = v.dir + "/victim.bin";
+  auto codeOf = [&](const std::string& file, const BinaryResumeToken& token) {
+    auto h = readHandle(scripted(answers([]() { return restFrom(5000); })));
+    SdkErrorPtr err = refused([&]() { h.saveResume(file, token); });
+    expect(0 == CALLS, "a refused token made a request");
+    return err ? err->code : std::string("none");
+  };
+
+  writeFile(victim, before);
+  std::filesystem::rename(k.part, k.part + ".away");
+  if (linked(victim, k.part)) {
+    expect("binary_resume_invalid" == codeOf(k.file, k.token), "a link");
+    expect(readFile(victim) == before, "the link's target changed");
+    std::filesystem::remove(k.part);
+  } else {
+    std::cout << "binary: H25's link case skipped, this platform made no link\n";
+  }
+  std::filesystem::rename(k.part + ".away", k.part);
+
+  std::error_code ec;
+  std::filesystem::create_hard_link(k.part, victim + ".hard", ec);
+  if (!ec) {
+    expect("binary_resume_invalid" == codeOf(k.file, k.token), "a second link");
+    std::filesystem::remove(victim + ".hard");
+  } else {
+    std::cout << "binary: H25's hard link case skipped, this platform made no hard link\n";
+  }
+
+  std::string other = before;
+  other[100] = static_cast<char>(other[100] ^ 0xff);
+  writeFile(k.part, other);
+  expect("binary_resume_invalid" == codeOf(k.file, k.token), "other content");
+  expect(k.bytes() == other, "the partial was written");
+  writeFile(k.part, before);
+
+  expect("binary_resume_invalid" == codeOf(k.dir + "/z.bin", k.token), "another destination");
+  expect("binary_resume_invalid" == codeOf(k.dir + "/k", k.token), "a destination it prefixes");
+  BinaryResumeToken unbound = k.token;
+  unbound.sha256.clear();
+  expect("binary_resume_invalid" == codeOf(k.file, unbound), "no hash");
+  expect(k.bytes() == before, "the partial changed");
+  expect(!exists(k.file), "the destination was written");
+}
+
+void h25Swapped() {
+  Kept k = kept();
+  Scratch v;
+  std::string victim = v.dir + "/victim.bin";
+  writeFile(victim, "VICTIM");
+  if (!linked(victim, v.dir + "/probe")) {
+    std::cout << "binary: H25's swap case skipped, this platform made no link\n";
+    return;
+  }
+  auto swapped = std::make_shared<bool>(false);
+  std::string part = k.part;
+  Value progress = Value(vs::Injector([swapped, part, victim](vs::Injection&, const Value&,
+                                                              const std::string&, const Value&) -> Value {
+    if (*swapped) return Value::undef();
+    *swapped = true;
+    std::filesystem::rename(part, part + ".away");
+    linked(victim, part);
+    return Value::undef();
+  }));
+  auto h = readHandle(scripted(answers([]() { return restFrom(5000); })));
+  SdkErrorPtr err = refused([&]() { h.saveResume(k.file, k.token, Value::undef(),
+    vmap({ { "progress", progress } })); });
+  expect(*swapped, "no progress was reported");
+  expectCode(err, "binary_resume_invalid");
+  expect("VICTIM" == readFile(victim), "the victim changed");
+  expect(!exists(k.file), "the destination was written");
+}
+
+void h26Token() {
+  Scratch s;
+  auto h = readHandle(scripted([](int call, const std::string&, const Value& def) {
+    if (0 == call) return cutAt(7000);
+    if (!headerValue(getp(def, "headers"), "range").empty()) return restFrom(7000);
+    return answerOf(200, vmap({ { "content-type", Value(READ0->media) }, { "etag", Value("\"k1\"") },
+      { "content-length", Value(std::to_string(RSIZE)) } }), rfull());
+  }, vmap({ { "attempts", Value(1) } })));
+  SdkErrorPtr err = refused([&]() { h.save(s.dir + "/a.bin", keepOpts()); });
+  expect(err && err->resume && 7000 == err->resume->offset, "no token on the error: " + said(err));
+  expect(!contains(err->to_string(), s.dir), "the error names a path");
+  expect(h.token() == *err->resume, "the slot's token is not the error's");
+  h.save(s.dir + "/b.bin");
+  expect(h.token() == *err->resume, "a later save dropped the token");
+  h.saveResume(s.dir + "/a.bin", *err->resume);
+  expect(readFile(s.dir + "/a.bin") == rfull(), "the resumed file differs");
+  expect(!h.token(), "a completed resume kept its token");
+  expect((std::vector<std::string>{ "a.bin", "b.bin" }) == entries(s.dir), "the directory");
+}
+
+// A declared megabyte, its first answer broken after CUT bytes, the rest
+// answered from where it was asked.
+void h23Resumed() {
+  std::string whole(DECLARED, '\0');
+  for (std::size_t i = 0; i < DECLARED; i++) whole[i] = static_cast<char>((i * 13 + 5) & 255);
+  auto h = readHandle(scripted([whole](int call, const std::string&, const Value& def) {
+    Value head = vmap({ { "content-type", Value(READ0->media) }, { "etag", Value("\"w1\"") } });
+    if (0 == call) {
+      map_put(head, "content-length", Value(std::to_string(DECLARED)));
+      BODY_FAIL_AT = CUT;
+      Value res = answerOf(200, head, whole);
+      BODY_FAIL_AT = std::string::npos;
+      return res;
+    }
+    long start = 0;
+    std::sscanf(headerValue(getp(def, "headers"), "range").c_str(), "bytes=%ld-", &start);
+    map_put(head, "content-range", Value("bytes " + std::to_string(start) + "-" +
+      std::to_string(DECLARED - 1) + "/" + std::to_string(DECLARED)));
+    map_put(head, "content-length", Value(std::to_string(DECLARED - static_cast<std::size_t>(start))));
+    return answerOf(206, head, whole.substr(static_cast<std::size_t>(start)));
+  }));
+  Scratch s;
+  h.save(s.dir + "/resumed.bin");
+  expect(2 == CALLS, std::to_string(CALLS) + " requests");
+  expect(asked(0, "range").empty(), "the first request asked a range");
+  long start = 0;
+  std::sscanf(asked(1, "range").c_str(), "bytes=%ld-", &start);
+  expect(0 < start && start <= static_cast<long>(CUT), "the second request: " + asked(1, "range"));
+  expect(readFile(s.dir + "/resumed.bin") == whole, "the resumed file differs");
+}
+
+
+// ---- the resume block (RS1 to RS11, RO1 to RO3) ------------------------------
+//
+// The listener is a scripted system.fetch that answers one call at a time, as
+// it arrives, reading the case's plan in that step: no answer outlives its
+// case, so there is no window between cases.
+
+int RES_RAN = 0;
+int RES_FAILED = 0;
+
+struct ResumePlan {
+  std::vector<std::size_t> cuts;
+  int version = 1;
+  bool weak = false;
+  bool norange = false;
+  bool lie = false;
+  int retagAfter = -1;
+};
+
+ResumePlan RPLAN;
+
+void resumed(const std::string& name, const std::function<void()>& fn) {
+  RPLAN = ResumePlan();
+  runBlock(RES_RAN, RES_FAILED, "resume", name, fn);
+}
+
+std::string versionOf(int v) {
+  std::string out(SIZE, '\0');
+  for (std::size_t i = 0; i < SIZE; i++) out[i] = static_cast<char>((i * 7 + v * 31) & 255);
+  return out;
+}
+
+std::string rtag(int v) {
+  return (RPLAN.weak ? "W/\"r" : "\"r") + std::to_string(v) + "\"";
+}
+
+Value resumeListener(int call, const std::string&, const Value& def) {
+  if (0 <= RPLAN.retagAfter && RPLAN.retagAfter < call + 1) RPLAN.version = 2;
+  std::string body = versionOf(RPLAN.version);
+  Value h = vmap({ { "content-type", Value(READ0->media) }, { "etag", Value(rtag(RPLAN.version)) },
+    { "accept-ranges", Value("bytes") }, { "repr-digest", Value(digestField(0, body)) } });
+  std::string range = headerValue(getp(def, "headers"), "range");
+  std::string ifRange = headerValue(getp(def, "headers"), "if-range");
+  long a = -1, b = -1;
+  int got = std::sscanf(range.c_str(), "bytes=%ld-%ld", &a, &b);
+  if (1 == got) b = static_cast<long>(SIZE) - 1;
+  bool parsed = 1 <= got && 0 <= a;
+  bool honour = parsed && !RPLAN.norange && (ifRange.empty() || ifRange == rtag(RPLAN.version));
+  int status = 200;
+  std::string part = body;
+  if (honour || (RPLAN.lie && parsed)) {
+    part = body.substr(static_cast<std::size_t>(a), static_cast<std::size_t>(b - a + 1));
+    status = 206;
+    map_put(h, "content-range", Value("bytes " + std::to_string(a) + "-" + std::to_string(b) + "/" +
+      std::to_string(SIZE)));
+  }
+  map_put(h, "content-length", Value(std::to_string(part.size())));
+  if (!RPLAN.cuts.empty()) {
+    BODY_FAIL_AT = RPLAN.cuts.front();
+    RPLAN.cuts.erase(RPLAN.cuts.begin());
+  }
+  Value res = answerOf(status, h, part);
+  BODY_FAIL_AT = std::string::npos;
+  return res;
+}
+
+BinaryHandle listened(const Value& opts = Value::undef()) {
+  return readHandle(scripted(resumeListener, opts));
+}
+
+Value recorder(std::shared_ptr<std::vector<Value>> seen) {
+  return Value(vs::Injector([seen](vs::Injection&, const Value& p, const std::string&, const Value&) -> Value {
+    seen->push_back(p);
+    return Value::undef();
+  }));
+}
+
+std::shared_ptr<ProjectNameSDK> resumeOffline(const std::string& seed, const Value& net) {
+  Value testopts = vmap({ { "entity", vmap({ { READ0->entity, vmap({ { "p1", params(READ0->point) } }) } }) },
+    { "binary", vmap({ { READ0->entity, vmap({ { "p1", vmap({ { keyOf(*READ0), vmap({
+      { "data", Value(seed) }, { "type", Value(READ0->media) } }) } }) } }) } }) },
+    { "net", net } });
+  static std::vector<std::shared_ptr<ProjectNameSDK>> keep;
+  keep.push_back(ProjectNameSDK::testSDK(testopts,
+    vmap({ { "feature", vmap({ { "binary", vmap({ { "active", Value(true) } }) } }) } })));
+  return keep.back();
+}
+
+void resumeCases() {
+  if (nullptr == READ0 || !files()) return;
+  if (has("resume")) {
+    resumed("a cut body is asked again from where it stopped, If-Range on its validator", []() {
+      RPLAN.cuts = { 1000 };
+      Scratch s;
+      auto seen = std::make_shared<std::vector<Value>>();
+      listened().save(s.dir + "/r.bin", Value::undef(), vmap({ { "progress", recorder(seen) } }));
+      expect(readFile(s.dir + "/r.bin") == versionOf(1), "the file is not v1");
+      expect(2 == CALLS, std::to_string(CALLS) + " requests");
+      expect("bytes=1000-69999" == asked(1, "range"), "range " + asked(1, "range"));
+      expect("\"r1\"" == asked(1, "if-range"), "if-range " + asked(1, "if-range"));
+      Value last = seen->empty() ? Value::undef() : seen->back();
+      expect(70000 == getp(last, "count").as_int() && 2 == getp(last, "attempt").as_int() &&
+        is_false(getp(last, "restarted")), "the last progress: " + vs::jsonify(last, 0));
+      expect(partials(s.dir).empty(), "a partial was left");
+    });
+
+    resumed("three cuts at different offsets still make one whole file", []() {
+      RPLAN.cuts = { 500, 20000, 9000 };
+      Scratch s;
+      listened().save(s.dir + "/r.bin");
+      expect(readFile(s.dir + "/r.bin") == versionOf(1), "the file is not v1");
+      expect(4 == CALLS, std::to_string(CALLS) + " requests");
+      expect("bytes=500-69999" == asked(1, "range") && "bytes=20500-69999" == asked(2, "range") &&
+        "bytes=29500-69999" == asked(3, "range"), "the ranges asked");
+    });
+
+    resumed("a server that ignores the range restarts the file from zero, and says so", []() {
+      RPLAN.cuts = { 4000 };
+      RPLAN.norange = true;
+      Scratch s;
+      auto seen = std::make_shared<std::vector<Value>>();
+      listened().save(s.dir + "/r.bin", Value::undef(), vmap({ { "progress", recorder(seen) } }));
+      expect(readFile(s.dir + "/r.bin") == versionOf(1), "the file is not v1");
+      expect(!seen->empty() && is_true(getp(seen->back(), "restarted")), "the last progress did not restart");
+    });
+
+    resumed("a file that changes between attempts is never joined: it restarts whole", []() {
+      RPLAN.cuts = { 30000 };
+      RPLAN.retagAfter = 1;
+      Scratch s;
+      listened().save(s.dir + "/r.bin");
+      expect(readFile(s.dir + "/r.bin") == versionOf(2), "the file is not v2");
+      expect("\"r1\"" == asked(1, "if-range"), "if-range " + asked(1, "if-range"));
+    });
+
+    resumed("with restart: false a changed file fails binary_changed, and leaves nothing", []() {
+      RPLAN.cuts = { 30000 };
+      RPLAN.retagAfter = 1;
+      Scratch s;
+      auto h = listened(vmap({ { "restart", Value(false) } }));
+      expectCode(refused([&]() { h.save(s.dir + "/r.bin"); }), "binary_changed");
+      expect(entries(s.dir).empty(), "something was left");
+    });
+
+    resumed("a server that answers a resume with another version is refused", []() {
+      RPLAN.cuts = { 30000 };
+      RPLAN.retagAfter = 1;
+      RPLAN.lie = true;
+      Scratch s;
+      auto h = listened();
+      expectCode(refused([&]() { h.save(s.dir + "/r.bin"); }), "binary_truncated");
+      expect(entries(s.dir).empty(), "something was left");
+    });
+
+    resumed("a weak validator means no resume: one request, and the failure is final", []() {
+      RPLAN.cuts = { 1000 };
+      RPLAN.weak = true;
+      Scratch s;
+      auto h = listened();
+      expect(nullptr != refused([&]() { h.save(s.dir + "/r.bin", keepOpts()); }), "it did not fail");
+      expect(1 == CALLS, std::to_string(CALLS) + " requests");
+      expect(entries(s.dir).empty(), "something was left");
+      expect(!h.token(), "a token was kept");
+    });
+
+    resumed("the attempts option bounds the loop", []() {
+      RPLAN.cuts = { 100, 100, 100, 100 };
+      Scratch s;
+      auto h = listened(vmap({ { "attempts", Value(3) } }));
+      expect(nullptr != refused([&]() { h.save(s.dir + "/r.bin"); }), "it did not fail");
+      expect(3 == CALLS, std::to_string(CALLS) + " requests");
+      expect(entries(s.dir).empty(), "something was left");
+    });
+
+    if (has("digest")) {
+      resumed("the digest is verified over the whole resumed file", []() {
+        RPLAN.cuts = { 33333 };
+        Scratch s;
+        auto h = listened();
+        h.save(s.dir + "/r.bin");
+        auto info = h.info();
+        expect(info && "sha-256" == info->digest && info->verified, "the digest was not verified");
+      });
+    }
+
+    resumed("a kept partial resumes in another client from its token", []() {
+      RPLAN.cuts = { 5000 };
+      Scratch s;
+      std::string file = s.dir + "/r.bin";
+      auto first = listened(vmap({ { "attempts", Value(1) } }));
+      expect(nullptr != refused([&]() { first.save(file, keepOpts()); }), "it did not fail");
+      std::optional<BinaryResumeToken> token = first.token();
+      expect(token && 5000 == token->offset && 70000 == token->size && "\"r1\"" == token->etag,
+        "the token: " + (token ? token->json() : std::string("none")));
+      expect(!contains(token->json(), s.dir), "the token names a path");
+      expect(1 == partials(s.dir).size(), "no single partial");
+
+      auto other = listened();
+      BinaryResumeToken slot = *token, early = *token, weak = *token, away = *token;
+      slot.slot = "other";
+      early.offset = 4000;
+      weak.etag = "W/\"r1\"";
+      away.part = "../x.part";
+      expectCode(refused([&]() { other.save(file, vmap({ { "resume", slot.toValue() } })); }),
+        "binary_resume_invalid");
+      for (const auto& bad : { early, weak, away }) {
+        expectCode(refused([&]() { other.saveResume(file, bad); }), "binary_resume_invalid");
+      }
+      expect(0 == CALLS, "a bad token made a request");
+      other.save(file, vmap({ { "resume", BinaryResumeToken::parse(token->json())->toValue() } }));
+      expect(readFile(file) == versionOf(1), "the file is not v1");
+      expect("bytes=5000-69999" == asked(0, "range") && "\"r1\"" == asked(0, "if-range"),
+        "the resume asked " + asked(0, "range") + " if-range " + asked(0, "if-range"));
+      expect(partials(s.dir).empty(), "a partial was left");
+    });
+
+    if (has("stream")) {
+      resumed("stream() is not resumed: a cut stream fails once", []() {
+        RPLAN.cuts = { 1000 };
+        auto rs = listened().stream();
+        expect(nullptr != refused([&]() { while (!rs->next().empty()) {} }), "the stream did not fail");
+        expect(1 == CALLS, std::to_string(CALLS) + " requests");
+      });
+    }
+
+    // The same loop against the store and its simulated faults: no listener.
+    std::string seed = versionOf(3);
+    resumed("offline: a cut in the store's answer is resumed to the whole file", [seed]() {
+      auto h = readHandle(resumeOffline(seed, vmap({ { "body", vmap({ { "cut",
+        vmap({ { "after", Value(12345) }, { "times", Value(2) } }) } }) } })));
+      Scratch s;
+      h.save(s.dir + "/r.bin");
+      expect(readFile(s.dir + "/r.bin") == seed, "the file is not the seed");
+      if (has("digest")) expect(h.info()->verified, "the digest was not verified");
+    });
+
+    if (has("digest")) {
+      resumed("offline: a corrupt byte fails the digest, and nothing is kept", [seed]() {
+        auto h = readHandle(resumeOffline(seed, vmap({ { "body", vmap({ { "corrupt",
+          vmap({ { "at", Value(777) } }) } }) } })));
+        Scratch s;
+        expectCode(refused([&]() { h.save(s.dir + "/r.bin", keepOpts()); }), "binary_digest_mismatch");
+        expect(entries(s.dir).empty(), "something was left");
+      });
+    }
+
+    resumed("offline: a stall shorter than the idle limit is waited through", [seed]() {
+      auto slept = std::make_shared<std::vector<int64_t>>();
+      Value sleep = Value(vs::Injector([slept](vs::Injection&, const Value& args, const std::string&,
+                                               const Value&) -> Value {
+        slept->push_back(vs::getelem(args, Value(int64_t(0))).as_int());
+        return Value::undef();
+      }));
+      auto h = readHandle(resumeOffline(seed, vmap({ { "sleep", sleep }, { "body", vmap({ { "stall",
+        vmap({ { "after", Value(100) }, { "ms", Value(5) } }) } }) } })));
+      Scratch s;
+      h.save(s.dir + "/r.bin");
+      expect(readFile(s.dir + "/r.bin") == seed, "the file is not the seed");
+      expect((std::vector<int64_t>{ 5 }) == *slept, "the stall did not sleep 5 ms once");
+    });
+  } else {
+    resumed("without the resume plugin a cut save fails once, and a token is refused", []() {
+      RPLAN.cuts = { 1000 };
+      Scratch s;
+      auto h = listened();
+      expect(nullptr != refused([&]() { h.save(s.dir + "/r.bin", keepOpts()); }), "it did not fail");
+      expect(1 == CALLS, std::to_string(CALLS) + " requests");
+      expect(entries(s.dir).empty(), "something was left");
+      SdkErrorPtr err = refused([&]() {
+        h.save(s.dir + "/r.bin", vmap({ { "resume", vmap({ { "binary$", Value("resume") } }) } }));
+      });
+      expectCode(err, "binary_feature_inactive");
+      expect(contains(err->msg, "resume plugin"), err->msg);
+    });
+  }
+  std::cout << "binary: resume ran " << RES_RAN << " case(s), " << RES_FAILED << " failed\n";
+}
+
 void hardCases() {
   for (std::size_t i = 0; i < 256; i++) CONTENT += static_cast<char>((i * 31 + 7) & 255);
   READ0 = READS.empty() ? nullptr : &READS[0];
@@ -2477,6 +3145,17 @@ void hardCases() {
       hard("H14: a cancel from another thread ends a stalled save, and leaves nothing", h14Cancel);
       hard("H22: a progress callback that throws never changes a save; its last report sees info()", h22Save);
       hard("H27: a name the server gives never replaces a file, whatever overwrite says", h27ServerName);
+      if (has("resume")) {
+        hard("H24: a token resume takes a 206 only as its continuation; the partial is left as it was",
+          h24Continuation);
+        hard("H24: a continuation that sends more than it declared, or starts elsewhere, is final", h24Final);
+        hard("H40: a continuation is checked as the first answer is: its media type and its coding",
+          h40Continuation);
+        if (has("digest")) hard("H41: a digest on a resumed download is verified, or it does not count", h41Digest);
+        hard("H25: a kept partial that is a link, has another name, or other content is refused", h25Refused);
+        hard("H25: a partial swapped for a link while it is written is never moved into place", h25Swapped);
+        hard("H26: a failed save's token is on its error, and a later save of the slot keeps it", h26Token);
+      }
     }
   }
   if (nullptr != WRITE0) {
@@ -2501,6 +3180,9 @@ void hardCases() {
       wire("H30: the idle limit times the network, not a reader that waits", h30IdleReader);
     }
     if (files()) wire("H23: a body that fails mid-way fails a save and leaves nothing behind", h23CutSave);
+    if (files() && has("resume")) {
+      wire("H23: a body closed early is asked again from where it stopped, and completes", h23Resumed);
+    }
     wire("H28: a suffix range is answered whole, or refused", h28Suffix);
     wire("A11: a redirect's body is let go, followed or refused", a11RedirectBody);
   }
@@ -2535,11 +3217,13 @@ int main() {
   std::cout << "binary: store ran " << STORE_RAN << " case(s), " << STORE_FAILED << " failed\n";
 
   hardCases();
+  resumeCases();
 
   std::cout << "binary: ran " << RAN << " case(s), " << FAILED << " failed\n";
   if (0 == RAN) std::cerr << "binary: this SDK has no binary slot to drive\n";
   return 0 < RAN && 0 == FAILED && 0 < STORE_RAN && 0 == STORE_FAILED && 0 < HARD_RAN &&
-    0 == HARD_FAILED && 0 < WIRE_RAN && 0 == WIRE_FAILED ? 0 : 1;
+    0 == HARD_FAILED && 0 < WIRE_RAN && 0 == WIRE_FAILED && 0 == RES_FAILED &&
+    (0 < RES_RAN || READS.empty() || !files()) ? 0 : 1;
 }
 
 #endif

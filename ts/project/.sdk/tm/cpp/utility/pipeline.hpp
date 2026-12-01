@@ -445,6 +445,14 @@ inline void cleanError(CtxPtr ctx, const SdkErrorPtr& err) {
   err->code = cleanString(cfg, err->code);
   err->result = cleanValue(cfg, err->result, bin);
   err->spec = cleanValue(cfg, err->spec, bin);
+  if (err->resume) {
+    auto t = std::make_shared<BinaryResumeToken>(*err->resume);
+    for (std::string* field : { &t->entity, &t->slot, &t->part, &t->etag, &t->sha256 }) {
+      *field = cleanString(cfg, *field);
+    }
+    for (auto& kv : t->match) kv.second = cleanString(cfg, kv.second);
+    err->resume = t;
+  }
 }
 
 // Every scalar under a sensitive name, at any depth and of any shape, is
@@ -537,6 +545,7 @@ inline Value makeError(CtxPtr ctx, SdkErrorPtr err) {
   sdkErr->status = result->status;
   sdkErr->cause = err->cause;
   sdkErr->timeout = err->timeout;
+  sdkErr->resume = err->resume;
   cleanError(ctx, sdkErr);
 
   if (ctx->ctrl->explain.is_map()) {

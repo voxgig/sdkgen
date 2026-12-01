@@ -708,5 +708,140 @@ inline Hop nextHop(const CtxPtr& ctx, const std::string& url, const Value& def, 
 }
 
 
+// ---- faults inside a body (netsim's and the test feature's `body`) -------------
+
+// `body: { cut: { after, times }, stall: { after, ms, times }, corrupt: { at,
+// times } }`, each kind counted down per answer it applied to. The stall
+// waits through the options' `sleep`.
+class BodyFaults {
+public:
+  BodyFaults(const Value& spec, const Value& options) : spec_(spec.is_map() ? spec : Value::undef()),
+      options_(options) {
+    for (int i = 0; i < 3; i++) {
+      Value fault = getp(spec_, KINDS[i]);
+      left_[i] = fault.is_map() ? numericOption(getp(fault, "times"), 1) : 0;
+    }
+  }
+
+  // A transfer's 2xx answer with a body of bytes or a stream, its body
+  // faulted by each kind with times left; any other answer passes untouched
+  // and spends nothing.
+  Value apply(const CtxPtr& ctx, const Value& res, const Value& fetchdef) {
+    if (!spec_.is_map() || !res.is_map()) return res;
+    TransferView view = transferView(ctx, fetchdef);
+    Value s = getp(res, "status");
+    int status = s.is_number() ? static_cast<int>(s.as_double()) : 0;
+    if (!view.present || status < 200 || 300 <= status) return res;
+    Value stream = mapget(res, "stream");
+    Value body = getp(res, "body");
+    // A JSON answer carries text too: a whole body is the file's only on a read.
+    bool bytes = body.is_string() && "read" == view.direction;
+    if (!stream.is_injector() && !bytes) return res;
+    auto b = std::make_shared<Faulty>();
+    bool any = false;
+    {
+      std::lock_guard<std::mutex> hold(lock_);
+      int64_t* marks[3] = { &b->cut, &b->stall, &b->corrupt };
+      for (int i = 0; i < 3; i++) {
+        if (0 < left_[i]) {
+          left_[i]--;
+          *marks[i] = numericOption(getp(getp(spec_, KINDS[i]), 2 == i ? "at" : "after"), 0);
+          any = true;
+        }
+      }
+    }
+    if (!any) return res;
+    if (0 <= b->stall) b->stallMs = numericOption(getp(getp(spec_, "stall"), "ms"), 0);
+    b->inner = stream.is_injector() ? stream : Value::undef();
+    if (!stream.is_injector()) b->whole = body;
+    b->sleep = fopt::foptSleep(options_);
+    Value out = vmap();
+    for (const auto& kv : *res.as_map()) map_put(out, kv.first, kv.second);
+    map_put(out, "stream", Value(vs::Injector([b](vs::Injection&, const Value& arg, const std::string&,
+                                                   const Value&) -> Value { return b->next(arg); })));
+    return out;
+  }
+
+private:
+  static constexpr const char* KINDS[3] = { "cut", "stall", "corrupt" };
+
+  struct Faulty {
+    Value inner = Value::undef();
+    Value whole = Value::undef();
+    int64_t cut = -1;
+    int64_t stall = -1;
+    int64_t corrupt = -1;
+    int64_t stallMs = 0;
+    int64_t at = 0;
+    bool stalled = false;
+    std::string chunk;
+    std::size_t chunkAt = 0;
+    fopt::SleepFn sleep;
+
+    Value cutError() const {
+      return vmap({ { "error", Value("Simulated connection cut after " + std::to_string(cut) + " bytes") },
+        { "code", Value("netsim_cut") } });
+    }
+
+    // The next piece: each chunk split at the marks, so a cut or a stall
+    // falls on its byte whatever the chunking.
+    Value next(const Value& arg) {
+      if (arg.is_string() && "cancel" == arg.as_string()) {
+        if (inner.is_injector()) callValue(inner, Value("cancel"));
+        inner = Value::undef();
+        whole = Value::undef();
+        chunk.clear();
+        chunkAt = 0;
+        return Value::undef();
+      }
+      while (chunk.size() <= chunkAt) {
+        Value got = Value::undef();
+        if (inner.is_injector()) {
+          got = callValue(inner, Value::undef());
+          if (got.is_map()) return got;
+        } else if (whole.is_string()) {
+          got = whole;
+          whole = Value::undef();
+        }
+        if (!got.is_string() || got.as_string().empty()) {
+          chunk.clear();
+          chunkAt = 0;
+          if (0 <= cut && cut <= at) return cutError();
+          return Value::undef();
+        }
+        chunk = got.as_string();
+        chunkAt = 0;
+      }
+      if (0 <= cut && cut <= at) return cutError();
+      if (0 <= stall && !stalled && stall <= at) {
+        stalled = true;
+        if (sleep) sleep(static_cast<int>(stallMs));
+      }
+      int64_t len = static_cast<int64_t>(chunk.size() - chunkAt);
+      int64_t mark = -1;
+      for (int64_t m : { cut, stall }) {
+        if (at < m && m < at + len && (mark < 0 || m < mark)) mark = m;
+      }
+      int64_t take = mark < 0 ? len : mark - at;
+      std::string piece = chunk.substr(chunkAt, static_cast<std::size_t>(take));
+      if (0 <= corrupt && at <= corrupt && corrupt < at + take) {
+        piece[static_cast<std::size_t>(corrupt - at)] =
+          static_cast<char>(piece[static_cast<std::size_t>(corrupt - at)] ^ 0xff);
+      }
+      chunkAt += static_cast<std::size_t>(take);
+      at += take;
+      return Value(piece);
+    }
+  };
+
+  Value spec_;
+  Value options_;
+  int64_t left_[3] = { 0, 0, 0 };
+  std::mutex lock_;
+};
+
+using BodyFaultsPtr = std::shared_ptr<BodyFaults>;
+
+
 }  // namespace util
 }  // namespace sdk

@@ -695,7 +695,8 @@ private:
   makeNetsim(const Value& net,
              std::function<Value(CtxPtr, const std::string&, const Value&)> inner) {
     netcalls = 0;
-    return [this, net, inner](CtxPtr ctx, const std::string& url, const Value& fetchdef) -> Value {
+    auto faults = std::make_shared<util::BodyFaults>(getp(net, "body"), net);
+    return [this, net, inner, faults](CtxPtr ctx, const std::string& url, const Value& fetchdef) -> Value {
       netcalls++;
       int call = netcalls;
 
@@ -720,7 +721,7 @@ private:
         return out;
       }
       netSleep(ctx, fetchdef, net, pickLatency(net));
-      return inner(ctx, url, fetchdef);
+      return faults->apply(ctx, inner(ctx, url, fetchdef), fetchdef);
     };
   }
 

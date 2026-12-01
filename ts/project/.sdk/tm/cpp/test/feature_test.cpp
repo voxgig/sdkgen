@@ -159,6 +159,108 @@ static void netsim_inactiveDoesNotWrap() {
   ASSERT_EQ(f->calls, 0, "expected 0 simulated calls");
 }
 
+// Faults inside a body: a body `abcdefghij` in chunks, read through
+// netsim on a call that carries a transfer.
+static Value twoChunks(int status) {
+  Value out = fhResponse(status, Value::undef(), vmap());
+  auto n = std::make_shared<int>(0);
+  map_put(out, "stream", Value(vs::Injector([n](vs::Injection&, const Value& arg, const std::string&,
+                                                const Value&) -> Value {
+    if (arg.is_string() && "cancel" == arg.as_string()) return Value::undef();
+    const char* parts[] = { "abcde", "fghij" };
+    return *n < 2 ? Value(std::string(parts[(*n)++])) : Value::undef();
+  })));
+  return out;
+}
+
+struct BodyRead {
+  std::string got;
+  std::string code;
+};
+
+static BodyRead readBody(const FhOpResult& res) {
+  BodyRead out;
+  try {
+    for (std::string c; !(c = res.ctx->response->readChunk(res.ctx)).empty();) out.got += c;
+  } catch (const SdkErrorPtr& err) {
+    out.code = err->code;
+  }
+  return out;
+}
+
+static FhOpResult transferOp(const std::shared_ptr<FhHarness>& h) {
+  return h->op(fhOp("load").setCtrl(fhMap({{"transfer", fhMap({{"direction", Value("read")}})}})));
+}
+
+static std::shared_ptr<FhHarness> faulted(const Value& body, const Value& extra = Value::undef()) {
+  Value opts = fhMap({{"body", body}});
+  if (extra.is_map()) {
+    for (const auto& kv : *extra.as_map()) map_put(opts, kv.first, kv.second);
+  }
+  return fhMake([](CtxPtr, const std::string&, const Value&) -> Value { return twoChunks(200); },
+                {FF(std::make_shared<NetsimFeature>(), opts)});
+}
+
+static void netsim_bodyCutAfterBytes() {
+  if (!have({"netsim"})) return;
+  auto h = faulted(fhMap({{"cut", fhMap({{"after", Value(4)}, {"times", Value(1)}})}}));
+  FhOpResult res = transferOp(h);
+  ASSERT_TRUE(res.ok, "a cut body still answers 200");
+  BodyRead first = readBody(res);
+  ASSERT_EQ(first.got, std::string("abcd"), "the cut body's bytes");
+  ASSERT_EQ(first.code, std::string("netsim_cut"), "the cut's code");
+  BodyRead next = readBody(transferOp(h));
+  ASSERT_TRUE(next.code.empty() && "abcdefghij" == next.got, "the next body is whole");
+}
+
+static void netsim_bodyCorruptAt() {
+  if (!have({"netsim"})) return;
+  auto h = faulted(fhMap({{"corrupt", fhMap({{"at", Value(6)}, {"times", Value(2)}})}}));
+  std::string flipped = std::string("abcdef") + static_cast<char>('g' ^ 0xff) + "hij";
+  ASSERT_EQ(readBody(transferOp(h)).got, flipped, "the first answer's byte 6");
+  ASSERT_EQ(readBody(transferOp(h)).got, flipped, "the second answer's byte 6");
+  ASSERT_EQ(readBody(transferOp(h)).got, std::string("abcdefghij"), "the third answer is whole");
+}
+
+static void netsim_bodyStallSleeps() {
+  if (!have({"netsim"})) return;
+  auto slept = std::make_shared<std::vector<long long>>();
+  vs::Injector fn = [slept](vs::Injection&, const Value& args, const std::string&, const Value&) {
+    slept->push_back(vs::getelem(args, Value(int64_t(0))).as_int());
+    return Value::undef();
+  };
+  auto h = faulted(fhMap({{"stall", fhMap({{"after", Value(3)}, {"ms", Value(250)}})}}),
+                   fhMap({{"sleep", Value(fn)}}));
+  ASSERT_EQ(readBody(transferOp(h)).got, std::string("abcdefghij"), "a stalled body is whole");
+  ASSERT_TRUE(1 == slept->size() && 250 == (*slept)[0], "the stall slept 250 ms once");
+}
+
+// An error answer, an answer without a body and a call without a transfer
+// pass untouched and spend nothing; times -1 is the default 1.
+static void netsim_bodyFaultsOnlyTransfers() {
+  if (!have({"netsim"})) return;
+  int call = 0;
+  auto h = fhMake([&call](CtxPtr, const std::string&, const Value&) -> Value {
+    call++;
+    if (1 == call) return twoChunks(404);
+    if (2 == call) {
+      Value out = fhResponse(200, Value::undef(), vmap());
+      map_remove(out, "body");
+      return out;
+    }
+    return twoChunks(200);
+  }, {FF(std::make_shared<NetsimFeature>(),
+         fhMap({{"body", fhMap({{"cut", fhMap({{"after", Value(1)}, {"times", Value(-1)}})}})}}))});
+  FhOpResult missing = transferOp(h);
+  ASSERT_FALSE(missing.ok, "the 404 is its status");
+  transferOp(h);
+  FhOpResult plain = h->op(fhOp("load"));
+  ASSERT_EQ(readBody(plain).got, std::string("abcdefghij"), "a call without a transfer was faulted");
+  BodyRead cut = readBody(transferOp(h));
+  ASSERT_TRUE("a" == cut.got && "netsim_cut" == cut.code, "the fault was spent before a transfer's body");
+  ASSERT_EQ(readBody(transferOp(h)).got, std::string("abcdefghij"), "times -1 counted more than once");
+}
+
 // ============================ retry ====================================
 
 static void retry_retriesTransientThenSucceeds() {
@@ -1661,6 +1763,10 @@ int main() {
   T_RUN(netsim_offlineFailsEveryCall);
   T_RUN(netsim_rateLimitTimes429RetryAfter);
   T_RUN(netsim_inactiveDoesNotWrap);
+  T_RUN(netsim_bodyCutAfterBytes);
+  T_RUN(netsim_bodyCorruptAt);
+  T_RUN(netsim_bodyStallSleeps);
+  T_RUN(netsim_bodyFaultsOnlyTransfers);
 
   T_RUN(retry_retriesTransientThenSucceeds);
   T_RUN(retry_givesUpAfterBudget);
