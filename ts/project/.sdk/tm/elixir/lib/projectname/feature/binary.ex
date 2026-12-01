@@ -30,6 +30,7 @@ defmodule ProjectName.Feature.Binary do
     F.install(f, "save", fn c, path, opts, ctrl -> save(f, c, path, opts, ctrl) end)
     F.install(f, "save_into", fn c, dir, opts, ctrl -> save_into(f, c, dir, opts, ctrl) end)
     F.install(f, "put", fn c, src, opts, ctrl -> put(f, c, src, opts, ctrl) end)
+    F.install(f, "session", fn ent, def -> ProjectName.BinarySession.driver(f, ent, def) end)
     f
   end
 
@@ -77,6 +78,9 @@ defmodule ProjectName.Feature.Binary do
         headers = S.getprop(S.getprop(ctx, "spec"), "headers")
         set = fn name, value -> set_header(headers, name, value) end
 
+        session = S.getprop(transfer, "session")
+        if S.ismap(session), do: Enum.each(ProjectName.Transfer.plain(S.getprop(session, "headers")) || %{}, fn {k, v} -> set.(k, v) end)
+
         if S.getprop(transfer, "direction") == "read" do
           range = S.getprop(transfer, "range")
           if range != nil, do: set.("range", BinaryFeature.range_header(range))
@@ -104,6 +108,8 @@ defmodule ProjectName.Feature.Binary do
   # What an upload's answer says of the stored version.
   defp pre_done(_f, ctx) do
     transfer = S.getprop(ctx, "transfer")
+    ProjectName.BinarySession.answer(transfer, S.getprop(S.getprop(ctx, "result"), "headers"))
+    ProjectName.BinarySession.done(ctx)
 
     if S.ismap(transfer) and S.getprop(transfer, "owner") == "binary" and
          S.getprop(transfer, "direction") == "write" do
@@ -147,7 +153,7 @@ defmodule ProjectName.Feature.Binary do
     end
   end
 
-  defp denied(ctx, way) do
+  def denied(ctx, way) do
     Context.make_error(ctx, "binary_denied", "This SDK's binary feature is set not to " <>
       if(way == "read", do: "download", else: "upload") <> " bytes (option " <> way <> ": false).")
   end
@@ -169,7 +175,7 @@ defmodule ProjectName.Feature.Binary do
     end
   end
 
-  defp ctrl_get(ctrl, key) do
+  def ctrl_get(ctrl, key) do
     cond do
       S.ismap(ctrl) -> S.getprop(ctrl, key)
       is_list(ctrl) -> Keyword.get(ctrl, String.to_atom(key))

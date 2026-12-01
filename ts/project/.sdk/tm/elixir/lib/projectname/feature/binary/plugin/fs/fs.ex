@@ -49,7 +49,7 @@ defmodule ProjectName.Feature.Binary.Plugin.Fs do
       type: if(is_binary(type) and type != "", do: type, else: nil),
       size: stat.size,
       replayable: true,
-      open: fn octx -> read(octx, path, stat) end
+      open: fn octx, offset -> read(octx, path, stat, offset) end
     }
   end
 
@@ -63,10 +63,10 @@ defmodule ProjectName.Feature.Binary.Plugin.Fs do
   # No inode on the platform (0) counts as the same file.
   defp same_file?(a, b), do: a.inode == 0 or b.inode == 0 or (a.inode == b.inode and a.major_device == b.major_device)
 
-  # Exactly the file named at construction, in chunks. Its type is read
-  # again just before the open, which a FIFO would block, so the remaining
-  # window is the platform's; the open handle is then checked.
-  defp read(ctx, path, named) do
+  # Exactly the file named at construction, in chunks, from an offset. Its
+  # type is read again just before the open, which a FIFO would block, so the
+  # remaining window is the platform's; the open handle is then checked.
+  defp read(ctx, path, named, offset) do
     refuse = fn msg -> raise Context.make_error(ctx, "binary_source_refused", msg) end
 
     Stream.resource(
@@ -97,7 +97,8 @@ defmodule ProjectName.Feature.Binary.Plugin.Fs do
                 refuse.("The file given to Binary.path() changed size since it was named.")
 
               true ->
-                {io, named.size}
+                at(ctx, io, offset)
+                {io, named.size - offset}
             end
 
           {:error, reason} ->
@@ -118,6 +119,23 @@ defmodule ProjectName.Feature.Binary.Plugin.Fs do
       end,
       fn {io, _} -> File.close(io) end
     )
+  end
+
+  defp at(_ctx, _io, 0), do: :ok
+
+  defp at(ctx, io, offset) do
+    case :file.position(io, offset) do
+      {:ok, ^offset} ->
+        :ok
+
+      {:ok, _} ->
+        File.close(io)
+        raise Context.make_error(ctx, "binary_source_refused", "The file given to Binary.path() changed size since it was named.")
+
+      {:error, reason} ->
+        File.close(io)
+        raise failed(ctx, "binary_source_refused", "The file given to Binary.path() cannot be read", reason)
+    end
   end
 
   # The caller's destination, checked whole before any request: its

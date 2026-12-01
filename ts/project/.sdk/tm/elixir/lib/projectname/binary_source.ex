@@ -6,10 +6,10 @@
 
 defmodule ProjectName.BinarySource do
   # Every source answers its size when known, whether it can be read again
-  # for another attempt, and a fresh reader of its content: `open` is a
-  # function of the context giving an enumerable of binaries, set by the
-  # plugin that built the source; a bytes source holds its `data`. `spent`
-  # is a counter a source read once marks.
+  # for another attempt, and a fresh reader of its content from an offset:
+  # `open` is a function of the context and the offset giving an enumerable
+  # of binaries, set by the plugin that built the source; a bytes source
+  # holds its `data`. `spent` is a counter a source read once marks.
   defstruct kind: "bytes", data: "", name: nil, type: nil, size: nil, replayable: true,
             open: nil, spent: nil
 
@@ -21,8 +21,17 @@ defmodule ProjectName.BinarySource do
 
   def in_memory?(%__MODULE__{kind: kind}), do: kind == "bytes"
 
-  def open(%__MODULE__{kind: "bytes", data: data}, _ctx), do: [data]
-  def open(%__MODULE__{open: open}, ctx), do: open.(ctx)
+  def open(%__MODULE__{} = src, ctx), do: open_at(src, ctx, 0)
+
+  def open_at(%__MODULE__{kind: "bytes", data: data}, _ctx, offset),
+    do: [binary_part(data, offset, byte_size(data) - offset)]
+
+  def open_at(%__MODULE__{open: open}, ctx, offset), do: open.(ctx, offset)
+
+  # A source read once is let go: one never read is marked spent, so nothing
+  # reads it later.
+  def release(%__MODULE__{spent: nil}), do: :ok
+  def release(%__MODULE__{spent: ref}), do: :counters.put(ref, 1, 1)
 
   # A source serialised anywhere is described, never copied, and never names
   # a path.

@@ -180,6 +180,7 @@ main: kit: feature: binary: {
         'feature/binary/plugin/session-tus/'
         'pkg/feature/binary/plugin/session_tus/'
         'feature/binary/plugin/session_tus/'
+        'lib/projectname/feature/binary/plugin/session-tus/'
       ]
       def: ts: { binarySessionTus: 'src/feature/binary/plugin/session-tus/TusPlugin.ts' }
       def: js: { binarySessionTus: 'src/feature/binary/plugin/session-tus/TusPlugin.js' }
@@ -195,6 +196,7 @@ main: kit: feature: binary: {
       def: rust: { 'session_tus::plugin': 'feature/binary/plugin/session_tus/mod.rs' }
       def: zig: { 'session-tus': 'feature/binary/plugin/session-tus/tus.zig' }
       def: c: { binary_session_tus_plugin: 'feature/binary/plugin/session-tus/tus.c' }
+      def: elixir: { 'ProjectName.Feature.Binary.Plugin.SessionTus.plugin': 'lib/projectname/feature/binary/plugin/session-tus/tus.ex' }
     }
 
     'session-rufh': {
@@ -205,6 +207,7 @@ main: kit: feature: binary: {
         'feature/binary/plugin/session-rufh/'
         'pkg/feature/binary/plugin/session_rufh/'
         'feature/binary/plugin/session_rufh/'
+        'lib/projectname/feature/binary/plugin/session-rufh/'
       ]
       def: ts: { binarySessionRufh: 'src/feature/binary/plugin/session-rufh/RufhPlugin.ts' }
       def: js: { binarySessionRufh: 'src/feature/binary/plugin/session-rufh/RufhPlugin.js' }
@@ -220,6 +223,7 @@ main: kit: feature: binary: {
       def: rust: { 'session_rufh::plugin': 'feature/binary/plugin/session_rufh/mod.rs' }
       def: zig: { 'session-rufh': 'feature/binary/plugin/session-rufh/rufh.zig' }
       def: c: { binary_session_rufh_plugin: 'feature/binary/plugin/session-rufh/rufh.c' }
+      def: elixir: { 'ProjectName.Feature.Binary.Plugin.SessionRufh.plugin': 'lib/projectname/feature/binary/plugin/session-rufh/rufh.ex' }
     }
   }
 

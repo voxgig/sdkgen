@@ -20,8 +20,17 @@ defmodule ProjectName.BinaryFeatureTest do
             sorted = fn node -> Enum.sort_by(ents.(node), &elem(&1, 0)) end
             writes = ["update", "patch", "create"]
 
+            # An upload session's append is its driver's, not a slot.
+            probe = ProjectName.new(S.jm(["base", "http://127.0.0.1:1"]))
+
+            session? = fn ename ->
+              mod = S.getprop(apply(ProjectName, String.to_atom(ename), [probe, nil]), "_module")
+              Code.ensure_loaded?(mod) and function_exported?(mod, :binary_session, 0)
+            end
+
             all =
               for {ename, ent} <- sorted.(S.getprop(ProjectName.Config.make_config(), "entity")),
+                  not session?.(ename),
                   {opname, op} <- sorted.(S.getprop(ent, "op")),
                   {_, point} <- ents.(S.getprop(op, "points")) do
                 action = S.getprop(S.getprop(point, "select"), "$action")
@@ -1095,6 +1104,7 @@ defmodule ProjectName.BinaryTestSlots do
 
     all =
       for {ename, ent} <- sorted.(S.getprop(ProjectName.Config.make_config(), "entity")),
+          not session?(ename),
           {opname, op} <- sorted.(S.getprop(ent, "op")),
           {_, point} <- ents.(S.getprop(op, "points")) do
         action = S.getprop(S.getprop(point, "select"), "$action")
@@ -1123,22 +1133,26 @@ defmodule ProjectName.BinaryTestSlots do
         do: ProjectName.Config.feature_plugins("binary") |> Enum.map(& &1.name),
         else: []
 
-    featured = fn name ->
-      try do
-        function_exported?(ProjectName.Config, :make_feature, 1) and ProjectName.Config.make_feature(name) != nil
-      rescue
-        _ -> false
-      end
-    end
+    # A feature the SDK has, made as the client makes it; a name it lacks
+    # makes the base feature.
+    featured = fn name -> S.getprop(ProjectName.Features.make_feature(name), "name") == name end
 
     %{
       read: Enum.find(all, & &1.read),
       write: Enum.find(all, & &1.write),
       multipart: Enum.find(all, & &1.multipart),
       plugins: plugins,
-      metrics: featured.("metrics") and featured.("audit"),
+      recorders: Enum.filter(["audit", "metrics"], featured),
       netsim: S.getprop(S.getprop(ProjectName.Config.make_config(), "feature"), "netsim") != nil
     }
+  end
+
+  # An upload session entity, by the mark its module carries: its append is
+  # its driver's, not a slot.
+  def session?(ename) do
+    probe = ProjectName.new(S.jm(["base", "http://127.0.0.1:1"]))
+    mod = S.getprop(apply(ProjectName, String.to_atom(ename), [probe, nil]), "_module")
+    Code.ensure_loaded?(mod) and function_exported?(mod, :binary_session, 0)
   end
 end
 
@@ -1179,7 +1193,7 @@ defmodule ProjectName.BinaryHardeningTest do
               if("stream" in @plugins,
                 do: ["H19: a slow reader holds the download back", "H42: a stream() that was never read is let go by cancel()"] ++
                   if("digest" in @plugins, do: ["A6: a stream() that fails while it is read is the SDK's error, with its prefix"], else: []) ++
-                  if(@found.metrics, do: ["A6: a stream() is recorded as handed over, with no byte count"], else: []),
+                  if(@found.recorders != [], do: ["A6: a stream() is recorded as handed over, with no byte count"], else: []),
                 else: []) ++
               if("fs" in @plugins,
                 do: [
@@ -1642,23 +1656,33 @@ defmodule ProjectName.BinaryHardeningTest do
   defp run("A6: a stream() is recorded as handed over, with no byte count", _base) do
     {f, _} = scripted(fn _, _, _ -> answer(200, typed([{"content-length", "#{byte_size(@file_)}"}]), @file_) end)
 
+    # Each recording feature this SDK has, checked on its own.
+    on = @found.recorders
+
     sdk =
       ProjectName.new(jmap([{"base", "http://api.test"}, {"system", jmap([{"fetch", f}])},
-        {"feature", jmap([{"binary", jmap([{"active", true}])}, {"metrics", jmap([{"active", true}])},
-          {"audit", jmap([{"active", true}])}])}]))
+        {"feature", jmap([{"binary", jmap([{"active", true}])} | Enum.map(on, &{&1, jmap([{"active", true}])})])}]))
 
     hh = h(sdk)
     assert IO.iodata_to_binary(Enum.to_list(BinaryHandle.stream(hh))) == @file_
     total = S.getprop(S.getprop(sdk, "_metrics"), "total")
     records = S.getprop(S.getprop(sdk, "_audit"), "records")
     last = fn -> S.getelem(records, S.size(records) - 1) end
-    assert S.getprop(total, "bytes") == nil
-    assert S.getprop(last.(), "streamed") == true
-    refute S.haskey(last.(), "bytes")
+
+    if "metrics" in on, do: assert(S.getprop(total, "bytes") == nil)
+
+    if "audit" in on do
+      assert S.getprop(last.(), "streamed") == true
+      refute S.haskey(last.(), "bytes")
+    end
+
     assert BinaryHandle.bytes(hh) == @file_
-    assert S.getprop(S.getprop(total, "bytes"), "read") == byte_size(@file_)
-    assert S.getprop(last.(), "bytes") == byte_size(@file_)
-    refute S.haskey(last.(), "streamed")
+    if "metrics" in on, do: assert(S.getprop(S.getprop(total, "bytes"), "read") == byte_size(@file_))
+
+    if "audit" in on do
+      assert S.getprop(last.(), "bytes") == byte_size(@file_)
+      refute S.haskey(last.(), "streamed")
+    end
   end
 
   defp run("H1: a 304 to a conditional save leaves the file and creates nothing", _base) do
@@ -3010,6 +3034,910 @@ defmodule ProjectName.BinaryResumeTest do
       Process.sleep(50)
       :inet.setopts(sock, linger: {true, 0})
       :gen_tcp.close(sock)
+    end
+  end
+
+  defp read_head(sock, acc) do
+    if String.contains?(acc, "\r\n\r\n") do
+      acc
+    else
+      case :gen_tcp.recv(sock, 0, 5000) do
+        {:ok, data} -> read_head(sock, acc <> data)
+        _ -> acc <> "\r\n\r\n"
+      end
+    end
+  end
+end
+
+# Every upload session entity this SDK has, sent against a local listener
+# that serves both dialects by path and misbehaves when a case asks it to,
+# and against a session scripted on system.fetch. The entities are found by
+# the mark their modules carry, never by a function named send.
+defmodule ProjectName.BinarySessionTest do
+  use ExUnit.Case, async: false
+
+  alias Voxgig.Struct, as: S
+  alias ProjectName.{Binary, BinaryHandle}
+
+  @size 5000
+
+  @found (fn ->
+            alias ProjectName.Helpers, as: H
+            ents = fn node -> if S.isnode(node), do: H.entries(node), else: [] end
+            probe = ProjectName.new(S.jm(["base", "http://127.0.0.1:1"]))
+
+            for {ename, ent} <- Enum.sort_by(ents.(S.getprop(ProjectName.Config.make_config(), "entity")), &elem(&1, 0)),
+                function_exported?(ProjectName, String.to_atom(ename), 2),
+                mod = S.getprop(apply(ProjectName, String.to_atom(ename), [probe, nil]), "_module"),
+                Code.ensure_loaded?(mod) and function_exported?(mod, :binary_session, 0),
+                {_, create} <- Enum.take(ents.(S.getpath(ent, "op.create.points")), 1) do
+              parts = Enum.map(ents.(S.getprop(create, "parts")), &to_string(elem(&1, 1)))
+              %{entity: ename, path: "/" <> Enum.join(parts, "/"), dialect: mod.binary_session()["dialect"]}
+            end
+          end).()
+
+  @plugins ProjectName.BinaryTestSlots.found().plugins
+  @w ProjectName.BinaryTestSlots.found().write
+
+  @cases [
+    "send() moves the whole source in chunks, with the dialect's own headers",
+    "a dropped append resumes from the offset the server holds",
+    "a stream source that failed after bytes left is spent, never buffered",
+    "a 409 moves the append to the offset read after it",
+    "an expired session is final, with its status",
+    "a token resumes the session in another client",
+    "a token for another entity, or none, is refused",
+    "a session on another origin is refused, and its URL is a secret",
+    "write: false refuses before any request",
+    "a server's max-append-size bounds each append",
+    "send() names the dialect's plugin when the SDK lacks it",
+    "H32: an append answered with an offset past what it sent is refused for good",
+    "H32: an offset read past the size is refused before any append",
+    "H32: an offset that does not fit a safe integer is refused, read or answered",
+    "H32: a 409 is judged by the offset read after it, never by its own header",
+    "H32: an append answered without the offset it reached is refused",
+    "H32: an offset short of what was sent is continued from",
+    "H32: an append the server takes no bytes of is a failure",
+    "H32: an empty source completes the session the dialect's way",
+    "H32: the IETF upload ends only when the server says it is complete",
+    "H33: a server that rewinds after every success fails within attempts",
+    "H22: a progress callback that throws, or rejects, changes nothing in send()",
+    "H22: a progress callback that throws does not cut a put()'s body",
+    "H35: send() lets the caller's stream go, whatever the end",
+    "H36: a resumed session refuses a source of another size",
+    "H36: a resumed session refuses a source of other content, and takes its own",
+    "H39: a token naming credentials, another scheme or an unlisted origin is refused",
+    "H39: resume() makes the token's URL and record a secret of the client",
+    "H39: an append limit below the floor is refused; a limit of zero is none",
+    "a chunk option of 0 takes the default chunk",
+    "a source in a field the operation does not declare binary is refused, unsent",
+    "a source that changes, says more than it has, or is spent is refused"
+  ]
+
+  defp plugin(ref), do: if(ref.dialect == "tus", do: "session-tus", else: "session-rufh")
+
+  # A case that is one dialect's only still runs, and returns at once on the
+  # other's entity; the named case runs only where the plugin is absent.
+  @runs (for ref <- @found, name <- @cases,
+             String.starts_with?(name, "send() names") !=
+               (if(ref.dialect == "tus", do: "session-tus", else: "session-rufh") in @plugins),
+             do: {ref, name})
+
+  if @found == [] do
+    @moduletag skip: "this SDK has no upload session entity"
+  end
+
+  setup_all do
+    {:ok, st} = Agent.start(fn -> %{kept: %{}, fault: nil, patches: [], reads: [], ran: 0, failed: 0, dirs: []} end)
+    {:ok, listen} = :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
+    {:ok, port} = :inet.port(listen)
+    {:ok, other} = :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
+    {:ok, oport} = :inet.port(other)
+    base = "http://127.0.0.1:#{port}"
+    elsewhere = "http://localhost:#{oport}"
+    spawn(fn -> accept(listen, &serve(&1, st, elsewhere)) end)
+    spawn(fn -> accept(other, &refuse/1) end)
+
+    on_exit(fn ->
+      %{ran: ran, failed: failed, dirs: dirs} = Agent.get(st, & &1)
+      if @found != [], do: IO.puts("binary: session ran #{ran} case(s), #{failed} failed")
+      Enum.each(dirs, &File.rm_rf/1)
+      :gen_tcp.close(listen)
+      :gen_tcp.close(other)
+      Agent.stop(st)
+    end)
+
+    %{st: st, base: base, other: elsewhere}
+  end
+
+  for {ref, name} <- @runs do
+    @tag timeout: 120_000
+    test ref.entity <> " (" <> ref.dialect <> "): " <> name, %{st: st} = env do
+      Agent.update(st, &%{&1 | fault: nil, patches: [], reads: [], ran: &1.ran + 1})
+      Process.put(:st, st)
+
+      try do
+        run(unquote(name), unquote(Macro.escape(ref)), env)
+      rescue
+        e ->
+          Agent.update(st, &%{&1 | failed: &1.failed + 1})
+          reraise e, __STACKTRACE__
+      end
+    end
+  end
+
+  # ---- helpers ----------------------------------------------------------------
+
+  defp jmap(pairs), do: S.jm(Enum.flat_map(pairs, fn {k, v} -> [k, v] end))
+
+  defp has(p), do: p in @plugins
+
+  defp content(seed), do: for(i <- 0..(@size - 1), into: <<>>, do: <<Bitwise.band(i * 13 + seed, 255)>>)
+
+  defp client(base, opts \\ [], sdkopts \\ []) do
+    ProjectName.new(jmap([{"base", base} | sdkopts] ++ [{"feature", jmap([{"binary", jmap([{"active", true} | opts])}])}]))
+  end
+
+  defp session(chunk, more \\ []), do: [{"session", jmap([{"chunk", chunk} | more])}]
+
+  defp entity(sdk, ref) do
+    ent = apply(ProjectName, String.to_atom(ref.entity), [sdk, nil])
+    {ent, S.getprop(ent, "_module")}
+  end
+
+  defp opened(sdk, ref, size \\ @size) do
+    {ent, mod} = entity(sdk, ref)
+    mod.create(ent, jmap([{"size", size}]))
+    {ent, mod}
+  end
+
+  defp id(ent, mod), do: S.getprop(mod.data_get(ent), "id")
+
+  defp fault(f), do: Agent.update(Process.get(:st), &%{&1 | fault: f})
+  defp patches, do: Agent.get(Process.get(:st), & &1.patches)
+  defp reads, do: Agent.get(Process.get(:st), & &1.reads)
+  defp kept(id), do: Agent.get(Process.get(:st), & &1.kept[id])
+  defp stored(ent, mod), do: (kept(id(ent, mod)) || %{bytes: nil}).bytes
+
+  defp refused(fun) do
+    try do
+      fun.()
+      flunk("expected a refusal")
+    rescue
+      e in ProjectName.Error -> e
+    end
+  end
+
+  defp status(err), do: ProjectName.Error.status(err)
+
+  defp conflicted(fun, why) do
+    err = refused(fun)
+    assert err.code == "binary_session_conflict", why <> ": " <> err.msg
+    assert status(err) == 409, why
+    err
+  end
+
+  defp tmpdir do
+    dir = Path.join(System.tmp_dir!(), "binary-session-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower))
+    File.mkdir_p!(dir)
+    Agent.update(Process.get(:st), &%{&1 | dirs: [dir | &1.dirs]})
+    dir
+  end
+
+  defp chunks(bytes, n), do: for(i <- 0..(div(byte_size(bytes) - 1, n))//1, do: binary_part(bytes, i * n, min(n, byte_size(bytes) - i * n)))
+
+  defp clean(sdk, v), do: ProjectName.Utility.clean(S.getprop(sdk, "_rootctx"), v)
+
+  # A token through JSON, as another process would hold it.
+  defp through_json(token), do: ProjectName.Json.parse(S.jsonify(ProjectName.Helpers.deep(token), S.jm(["indent", 0])))
+
+  # ---- a session scripted on system.fetch -------------------------------------
+
+  defp ietf_done(ref, done), do: if(ref.dialect == "ietf", do: %{"upload-complete" => if(done, do: "?1", else: "?0")}, else: %{})
+
+  defp said(ref, status, headers, body) do
+    text = if body == nil, do: "", else: S.jsonify(ProjectName.Helpers.deep(body), S.jm(["indent", 0]))
+    own = if ref.dialect == "tus", do: %{"tus-resumable" => "1.0.0"}, else: %{}
+    hs = Map.merge(Map.merge(%{"content-type" => "application/json"}, own), headers || %{})
+
+    S.jm(["status", status, "statusText", "X", "headers", jmap(Enum.to_list(hs)),
+      "json", fn -> if(body == nil, do: nil, else: ProjectName.Json.parse(text)) end, "body", text])
+  end
+
+  defp body_of(nil), do: ""
+  defp body_of(b) when is_binary(b), do: b
+  defp body_of(b), do: IO.iodata_to_binary(Enum.to_list(b))
+
+  # A session server that keeps one upload and answers as its dialect does,
+  # unless the case's script answers first: read.(s) gives an answer or nil;
+  # append.(s, offset, body, last) gives {answer, s} or nil.
+  defp scripted(ref, script \\ %{}) do
+    {:ok, agent} = Agent.start(fn -> %{size: 0, bytes: "", patches: 0, reads: 0, puts: [], complete: false} end)
+
+    fetch = fn url, fetchdef ->
+      method = String.upcase(to_string(S.getprop(fetchdef, "method") || "GET"))
+      headers = S.getprop(fetchdef, "headers")
+      body = body_of(S.getprop(fetchdef, "body"))
+
+      res =
+        Agent.get_and_update(agent, fn s ->
+          case method do
+            "POST" ->
+              size = ProjectName.Transfer.plain(ProjectName.Json.parse(body))["size"]
+              s = %{s | size: size, complete: ref.dialect == "tus" and size == 0}
+              {{201, %{"location" => URI.parse(url).path <> "/s1"}, %{"id" => "s1", "size" => size, "offset" => 0}}, s}
+
+            "GET" ->
+              s = %{s | reads: s.reads + 1}
+              given = if script[:read], do: script[:read].(s)
+
+              {given || {200, Map.merge(%{"upload-offset" => "#{byte_size(s.bytes)}"}, ietf_done(ref, s.complete)),
+                %{"id" => "s1", "size" => s.size, "offset" => byte_size(s.bytes)}}, s}
+
+            _ ->
+              h = &ProjectName.Transfer.header(headers, &1)
+              offset = String.to_integer(h.("upload-offset"))
+              last = h.("upload-complete") == "?1"
+              s = %{s | patches: s.patches + 1, puts: s.puts ++ [h.("upload-complete")]}
+
+              case if(script[:append], do: script[:append].(s, offset, body, last)) do
+                {given, s} ->
+                  {given, s}
+
+                nil when offset != byte_size(s.bytes) ->
+                  {{409, %{"upload-offset" => "#{byte_size(s.bytes)}"}, nil}, s}
+
+                nil ->
+                  bytes = s.bytes <> body
+                  complete = byte_size(bytes) == s.size and (ref.dialect == "tus" or last)
+                  {{204, Map.merge(%{"upload-offset" => "#{byte_size(bytes)}"}, ietf_done(ref, complete)), nil},
+                    %{s | bytes: bytes, complete: complete}}
+              end
+          end
+        end)
+
+      {status, hs, b} = res
+      {said(ref, status, hs, b), nil}
+    end
+
+    {fetch, agent}
+  end
+
+  defp seen(agent), do: Agent.get(agent, & &1)
+
+  defp scripted_open(ref, fetch, opts \\ [], size \\ @size) do
+    sdk = client("http://api.test", opts, [{"system", jmap([{"fetch", fetch}])}])
+    {ent, mod} = opened(sdk, ref, size)
+    {sdk, ent, mod}
+  end
+
+  # A caller's stream that says whether it was started and let go.
+  defp caller_stream(total) do
+    {:ok, seen} = Agent.start(fn -> %{started: false, released: false} end)
+
+    stream =
+      Stream.resource(
+        fn -> Agent.update(seen, &%{&1 | started: true}); 0 end,
+        fn given -> if given >= total, do: {:halt, given}, else: {[:binary.copy(<<rem(given, 256)>>, 500)], given + 500} end,
+        fn _ -> Agent.update(seen, &%{&1 | released: true}) end
+      )
+
+    {seen, stream}
+  end
+
+  defp let_go?(seen) do
+    s = Agent.get(seen, & &1)
+    not s.started or s.released
+  end
+
+  # A session the server dropped after its first append, and its token.
+  defp dropped(ref, bytes) do
+    {fetch, agent} = scripted(ref, %{append: fn s, _o, _b, _l -> if s.patches == 2, do: {{500, %{}, %{}}, s} end})
+    {_sdk, ent, mod} = scripted_open(ref, fetch, session(1000, [{"attempts", 1}]))
+    refused(fn -> mod.send(ent, bytes) end)
+    {fetch, agent, through_json(mod.token(ent))}
+  end
+
+  defp sha256(bytes), do: Base.encode64(:crypto.hash(:sha256, bytes))
+
+  defp put_handle(sdk) do
+    ent = apply(ProjectName, String.to_atom(@w.entity), [sdk, nil])
+    mod = S.getprop(ent, "_module")
+    ids = jmap(Enum.map(@w.params, &{&1, "p1"}))
+    mod.data_set(ent, ids)
+    mod.match_set(ent, jmap(Enum.map(@w.params, &{&1, "p1"})))
+    {ent, if(@w.slot == "", do: mod.binary(ent), else: mod.binary(ent, @w.slot))}
+  end
+
+  defp put_fetch do
+    {:ok, arrived} = Agent.start(fn -> [] end)
+
+    fetch = fn _url, fetchdef ->
+      n = byte_size(body_of(S.getprop(fetchdef, "body")))
+      Agent.update(arrived, &(&1 ++ [n]))
+      {S.jm(["status", 200, "statusText", "OK", "headers", jmap([{"content-type", "application/json"}]),
+        "json", fn -> ProjectName.Json.parse("{}") end, "body", "{}"]), nil}
+    end
+
+    {fetch, arrived}
+  end
+
+  # ---- cases: the listener ----------------------------------------------------
+
+  defp run("send() moves the whole source in chunks, with the dialect's own headers", ref, %{base: base}) do
+    {:ok, got} = Agent.start(fn -> [] end)
+    {ent, mod} = opened(client(base, session(1000)), ref)
+    assert mod.send(ent, content(1), nil, progress: fn p -> Agent.update(got, &(&1 ++ [p])) end) == ent
+    assert stored(ent, mod) == content(1)
+    ps = patches()
+    assert length(ps) == 5
+    last = List.last(ps).headers
+
+    if ref.dialect == "tus" do
+      assert last["tus-resumable"] == "1.0.0"
+    else
+      assert last["upload-complete"] == "?1"
+      assert hd(ps).headers["upload-complete"] == "?0"
+    end
+
+    assert List.last(Agent.get(got, & &1))["count"] == @size
+  end
+
+  defp run("a dropped append resumes from the offset the server holds", ref, %{base: base}) do
+    if has("fs") do
+      file = Path.join(tmpdir(), "up.bin")
+      File.write!(file, content(2))
+      sdk = client(base, session(2000))
+      {ent, mod} = opened(sdk, ref)
+      fault(:drop)
+      mod.send(ent, Binary.path(sdk, file))
+      assert stored(ent, mod) == content(2)
+    end
+  end
+
+  defp run("a stream source that failed after bytes left is spent, never buffered", ref, %{base: base}) do
+    if has("stream") do
+      sdk = client(base, session(2000))
+      {ent, mod} = opened(sdk, ref)
+      fault(:drop)
+      src = Binary.stream(sdk, chunks(content(3), 500), size: @size)
+      assert refused(fn -> mod.send(ent, src) end).code == "binary_source_spent"
+      assert length(reads()) == 1
+    end
+  end
+
+  defp run("a 409 moves the append to the offset read after it", ref, %{base: base}) do
+    {ent, mod} = opened(client(base, session(1000)), ref)
+    fault(:advance)
+    mod.send(ent, content(4))
+    assert stored(ent, mod) == content(4)
+    assert length(reads()) == 2
+  end
+
+  defp run("an expired session is final, with its status", ref, %{base: base}) do
+    for lapse <- [:expire, :lapse] do
+      {ent, mod} = opened(client(base), ref)
+      fault(lapse)
+      err = refused(fn -> mod.send(ent, content(5)) end)
+      assert err.code == "binary_session_expired", inspect(lapse)
+      assert status(err) == 404, inspect(lapse)
+    end
+  end
+
+  defp run("a token resumes the session in another client", ref, %{base: base}) do
+    {ent, mod} = opened(client(base, session(2000, [{"attempts", 1}])), ref)
+    fault(:drop)
+    refused(fn -> mod.send(ent, content(6)) end)
+    token = through_json(mod.token(ent))
+    plain = ProjectName.Transfer.plain(token)
+    assert plain["binary$"] == "session"
+    assert plain["entity"] == ref.entity
+    {other, omod} = entity(client(base, session(2000)), ref)
+    again = omod.resume(other, token)
+    omod.send(again, content(6))
+    assert kept(plain["match"]["id"]).bytes == content(6)
+  end
+
+  defp run("a token for another entity, or none, is refused", ref, %{base: base}) do
+    {ent, mod} = entity(client(base), ref)
+    t = %{"binary$" => "session", "entity" => ref.entity, "dialect" => ref.dialect, "match" => %{}, "offset" => 0}
+
+    for token <- [nil, %{t | "entity" => "other"}, %{t | "match" => %{"id" => %{}}}, %{t | "offset" => -1}] do
+      assert refused(fn -> mod.resume(ent, token) end).code == "binary_resume_invalid", inspect(token)
+    end
+  end
+
+  defp run("a session on another origin is refused, and its URL is a secret", ref, %{base: base, other: other}) do
+    sdk = client(base)
+    fault(:elsewhere)
+    {ent, mod} = opened(sdk, ref)
+    fault(nil)
+    told = kept(id(ent, mod)).location
+    refute clean(sdk, told) =~ told
+    assert refused(fn -> mod.send(ent, content(7)) end).code == "binary_redirect_refused"
+    url = mod.token(ent)["url"]
+    assert String.starts_with?(url, other), url
+    refute clean(sdk, url) =~ url
+  end
+
+  defp run("write: false refuses before any request", ref, %{base: base}) do
+    {ent, mod} = opened(client(base, [{"write", false}]), ref)
+    Agent.update(Process.get(:st), &%{&1 | patches: []})
+    assert refused(fn -> mod.send(ent, content(8)) end).code == "binary_denied"
+    assert patches() == []
+  end
+
+  defp run("a server's max-append-size bounds each append", ref, %{base: base}) do
+    if ref.dialect == "ietf" do
+      {ent, mod} = opened(client(base, session(4000)), ref)
+      fault(:limit)
+      mod.send(ent, content(9))
+      assert Enum.all?(patches(), &(&1.length <= 1024)), inspect(Enum.map(patches(), & &1.length))
+      assert stored(ent, mod) == content(9)
+    end
+  end
+
+  defp run("send() names the dialect's plugin when the SDK lacks it", ref, %{base: base}) do
+    {ent, mod} = opened(client(base), ref)
+    err = refused(fn -> mod.send(ent, content(10)) end)
+    assert err.code == "binary_feature_inactive"
+    assert String.contains?(err.msg, plugin(ref) <> " plugin"), err.msg
+  end
+
+  # ---- cases: what a session server, a token or the caller may not do ---------
+
+  defp run("H32: an append answered with an offset past what it sent is refused for good", ref, _env) do
+    {fetch, agent} =
+      scripted(ref, %{append: fn s, _o, body, _l -> {{204, %{"upload-offset" => "#{@size}"}, nil}, %{s | bytes: s.bytes <> body}} end})
+
+    {_, ent, mod} = scripted_open(ref, fetch, session(1000))
+    conflicted(fn -> mod.send(ent, content(11)) end, "offset past the bytes sent")
+    assert seen(agent).patches == 1
+    assert byte_size(seen(agent).bytes) == 1000
+  end
+
+  defp run("H32: an offset read past the size is refused before any append", ref, _env) do
+    {fetch, agent} =
+      scripted(ref, %{read: fn s -> {200, %{"upload-offset" => "999999"}, %{"id" => "s1", "size" => s.size, "offset" => 999_999}} end})
+
+    {_, ent, mod} = scripted_open(ref, fetch, session(1000))
+    conflicted(fn -> mod.send(ent, content(12)) end, "read past the size")
+    assert seen(agent).patches == 0
+  end
+
+  defp run("H32: an offset that does not fit a safe integer is refused, read or answered", ref, _env) do
+    huge = "99999999999999999999"
+    {fetch, agent} = scripted(ref, %{read: fn s -> {200, %{"upload-offset" => huge}, %{"id" => "s1", "size" => s.size}} end})
+    {_, ent, mod} = scripted_open(ref, fetch)
+    conflicted(fn -> mod.send(ent, content(13)) end, "read")
+    assert seen(agent).patches == 0
+
+    {fetch, agent} = scripted(ref, %{append: fn s, _o, _b, _l -> {{204, %{"upload-offset" => huge}, nil}, s} end})
+    {_, ent, mod} = scripted_open(ref, fetch, session(1000))
+    assert conflicted(fn -> mod.send(ent, content(13)) end, "answered").msg =~ "safe integer"
+    assert seen(agent).patches == 1
+  end
+
+  defp run("H32: a 409 is judged by the offset read after it, never by its own header", ref, _env) do
+    {fetch, agent} = scripted(ref, %{append: fn s, _o, _b, _l -> {{409, %{"upload-offset" => "#{@size}"}, nil}, s} end})
+    {_, ent, mod} = scripted_open(ref, fetch, session(1000, [{"attempts", 3}]))
+    refused(fn -> mod.send(ent, content(14)) end)
+    s = seen(agent)
+    assert {s.bytes, s.patches, s.reads} == {"", 3, 3}
+  end
+
+  defp run("H32: an append answered without the offset it reached is refused", ref, _env) do
+    {fetch, agent} = scripted(ref, %{append: fn s, _o, body, _l -> {{204, %{}, nil}, %{s | bytes: s.bytes <> body}} end})
+    {_, ent, mod} = scripted_open(ref, fetch, session(1000))
+    assert conflicted(fn -> mod.send(ent, content(15)) end, "no offset").msg =~ "without the offset"
+    assert seen(agent).patches == 1
+  end
+
+  defp run("H32: an offset short of what was sent is continued from", ref, _env) do
+    {fetch, agent} =
+      scripted(ref, %{append: fn s, offset, body, last ->
+        if offset == byte_size(s.bytes) do
+          taken = if byte_size(body) <= 100, do: body, else: binary_part(body, 0, byte_size(body) - 100)
+          bytes = s.bytes <> taken
+          complete = byte_size(bytes) == s.size and (ref.dialect == "tus" or last)
+          {{204, Map.merge(%{"upload-offset" => "#{byte_size(bytes)}"}, ietf_done(ref, complete)), nil},
+            %{s | bytes: bytes, complete: complete}}
+        end
+      end})
+
+    {_, ent, mod} = scripted_open(ref, fetch, session(1000))
+    mod.send(ent, content(16))
+    assert seen(agent).bytes == content(16)
+  end
+
+  defp run("H32: an append the server takes no bytes of is a failure", ref, _env) do
+    {fetch, agent} =
+      scripted(ref, %{append: fn s, _o, _b, _l ->
+        if s.patches > 20,
+          do: {{410, %{}, %{}}, s},
+          else: {{204, Map.merge(%{"upload-offset" => "#{byte_size(s.bytes)}"}, ietf_done(ref, false)), nil}, s}
+      end})
+
+    {_, ent, mod} = scripted_open(ref, fetch, session(1000, [{"attempts", 3}]))
+    conflicted(fn -> mod.send(ent, content(17)) end, "no advance")
+    assert seen(agent).patches == 3
+  end
+
+  defp run("H32: an empty source completes the session the dialect's way", ref, _env) do
+    {fetch, agent} = scripted(ref)
+    {_, ent, mod} = scripted_open(ref, fetch, [], 0)
+    assert mod.send(ent, "") == ent
+    assert seen(agent).puts == if(ref.dialect == "ietf", do: ["?1"], else: [])
+    assert seen(agent).complete, "the server does not hold the upload complete"
+  end
+
+  defp run("H32: the IETF upload ends only when the server says it is complete", ref, _env) do
+    if ref.dialect == "ietf" do
+      {fetch, agent} =
+        scripted(ref, %{append: fn s, offset, body, last ->
+          if offset == byte_size(s.bytes) do
+            bytes = s.bytes <> body
+            {{204, Map.merge(%{"upload-offset" => "#{byte_size(bytes)}"}, if(last, do: %{"upload-complete" => "?0"}, else: %{})), nil},
+              %{s | bytes: bytes}}
+          end
+        end})
+
+      {_, ent, mod} = scripted_open(ref, fetch, session(1000))
+      conflicted(fn -> mod.send(ent, content(18)) end, "unconfirmed")
+      assert seen(agent).reads == 2
+
+      {fetch, agent} =
+        scripted(ref, %{append: fn s, offset, body, last ->
+          if offset == byte_size(s.bytes) do
+            s = %{s | bytes: s.bytes <> body, complete: last}
+
+            if last,
+              do: {{200, %{"upload-complete" => "?1"}, %{"id" => "s1"}}, s},
+              else: {{204, %{"upload-offset" => "#{byte_size(s.bytes)}"}, nil}, s}
+          end
+        end})
+
+      {_, ent, mod} = scripted_open(ref, fetch, session(1000))
+      assert mod.send(ent, content(18)) == ent
+      assert seen(agent).bytes == content(18)
+    end
+  end
+
+  defp run("H33: a server that rewinds after every success fails within attempts", ref, _env) do
+    {fetch, agent} =
+      scripted(ref, %{append: fn s, offset, body, _l ->
+        cond do
+          s.patches > 50 -> nil
+          offset != 0 -> {{409, %{"upload-offset" => "0"}, nil}, %{s | bytes: ""}}
+          true -> {{204, Map.merge(%{"upload-offset" => "#{byte_size(body)}"}, ietf_done(ref, false)), nil}, %{s | bytes: body}}
+        end
+      end})
+
+    {_, ent, mod} = scripted_open(ref, fetch, session(1000, [{"attempts", 3}]))
+    conflicted(fn -> mod.send(ent, content(19)) end, "rewinds")
+    assert seen(agent).patches <= 6, "appends sent: #{seen(agent).patches}"
+  end
+
+  defp run("H22: a progress callback that throws, or rejects, changes nothing in send()", ref, _env) do
+    sources =
+      [{"bytes", fn _sdk -> content(20) end}] ++
+        if(has("stream"), do: [{"stream", fn sdk -> Binary.stream(sdk, chunks(content(20), 500), size: @size) end}], else: [])
+
+    for {kind, make} <- sources, fail <- [fn -> raise "caller bug" end, fn -> throw(:caller_bug) end, fn -> exit(:caller_bug) end] do
+      {fetch, agent} = scripted(ref)
+      {sdk, ent, mod} = scripted_open(ref, fetch, session(1000))
+      {:ok, calls} = Agent.start(fn -> 0 end)
+      progress = fn _ -> Agent.update(calls, &(&1 + 1)) && fail.() end
+      assert mod.send(ent, make.(sdk), nil, progress: progress) == ent, kind
+      assert seen(agent).bytes == content(20), kind
+      assert seen(agent).reads == 1, kind
+      assert Agent.get(calls, & &1) > 0, kind
+    end
+  end
+
+  defp run("H22: a progress callback that throws does not cut a put()'s body", ref, _env) do
+    if ref == hd(@found) and @w != nil do
+      bytes = :binary.copy(<<7>>, 70000)
+      file = Path.join(tmpdir(), "up.bin")
+      File.write!(file, bytes)
+
+      sources =
+        if(has("stream"), do: [{"stream", fn sdk -> Binary.stream(sdk, chunks(bytes, 7000), size: 70000) end}], else: []) ++
+          if(has("fs"), do: [{"path", fn sdk -> Binary.path(sdk, file) end}], else: [])
+
+      for {kind, make} <- sources do
+        {fetch, arrived} = put_fetch()
+        sdk = client("http://api.test", [], [{"system", jmap([{"fetch", fetch}])}])
+        {ent, h} = put_handle(sdk)
+        assert BinaryHandle.put(h, make.(sdk), nil, progress: fn _ -> raise "caller bug" end) == ent, kind
+        assert Agent.get(arrived, & &1) == [70000], kind
+      end
+    end
+  end
+
+  defp run("H35: send() lets the caller's stream go, whatever the end", ref, _env) do
+    if has("stream") do
+      for status <- [410, 413] do
+        {fetch, _} = scripted(ref, %{append: fn s, _o, _b, _l -> {{status, %{}, %{}}, s} end})
+        {sdk, ent, mod} = scripted_open(ref, fetch, session(1000))
+        {seen, stream} = caller_stream(@size)
+        src = Binary.stream(sdk, stream, size: @size)
+        refused(fn -> mod.send(ent, src) end)
+        assert Agent.get(seen, & &1.started) and let_go?(seen), "#{status}: the caller's stream was kept"
+      end
+
+      {fetch, _} = scripted(ref, %{read: fn _s -> {410, %{}, %{}} end})
+      {sdk, ent, mod} = scripted_open(ref, fetch)
+      {seen, stream} = caller_stream(@size)
+      src = Binary.stream(sdk, stream, size: @size)
+      assert refused(fn -> mod.send(ent, src) end).code == "binary_session_expired"
+      assert let_go?(seen) and ProjectName.BinarySource.spent?(src), "the unread stream was kept"
+
+      {fetch, agent} = scripted(ref)
+      {sdk, ent, mod} = scripted_open(ref, fetch, session(1000), 3000)
+      {seen, stream} = caller_stream(@size)
+      assert mod.send(ent, Binary.stream(sdk, stream), size: 3000) == ent
+      assert byte_size(seen(agent).bytes) == 3000
+      assert let_go?(seen), "the longer stream was kept after the send"
+    end
+  end
+
+  defp run("H36: a resumed session refuses a source of another size", ref, _env) do
+    {fetch, agent, token} = dropped(ref, content(21))
+    assert ProjectName.Transfer.plain(token)["offset"] == 1000
+    {again, mod} = entity(client("http://api.test", [], [{"system", jmap([{"fetch", fetch}])}]), ref)
+    sent = seen(agent).patches
+    assert refused(fn -> mod.send(mod.resume(again, token), content(21) <> content(21)) end).code == "binary_resume_invalid"
+    assert refused(fn -> mod.send(mod.resume(again, token), content(21), size: 6000) end).code == "binary_resume_invalid"
+    assert seen(agent).patches == sent
+
+    {fetch, fresh} = scripted(ref)
+    {_, ent, mod} = scripted_open(ref, fetch)
+    assert refused(fn -> mod.send(ent, content(21), size: 6000) end).code == "binary_source_refused"
+
+    {fetch, told} =
+      scripted(ref, %{read: fn s -> {200, %{"upload-offset" => "0", "upload-length" => "6000"}, %{"id" => "s1", "size" => s.size, "offset" => 0}} end})
+
+    {_, ent, mod} = scripted_open(ref, fetch)
+    assert refused(fn -> mod.send(ent, content(21)) end).code == "binary_source_refused"
+    assert seen(fresh).patches + seen(told).patches == 0
+  end
+
+  defp run("H36: a resumed session refuses a source of other content, and takes its own", ref, _env) do
+    {fetch, agent, token} = dropped(ref, content(22))
+    assert ProjectName.Transfer.plain(token)["sha256"] == sha256(binary_part(content(22), 0, 1000))
+    {again, mod} = entity(client("http://api.test", session(1000), [{"system", jmap([{"fetch", fetch}])}]), ref)
+    sent = seen(agent).patches
+    assert refused(fn -> mod.send(mod.resume(again, token), content(23)) end).code == "binary_resume_invalid"
+    assert seen(agent).patches == sent
+    resumed = mod.resume(again, token)
+    assert mod.send(resumed, content(22)) == resumed
+    assert seen(agent).bytes == content(22)
+    assert mod.token(resumed)["sha256"] == sha256(content(22))
+  end
+
+  defp run("H39: a token naming credentials, another scheme or an unlisted origin is refused", ref, _env) do
+    token = fn extra -> Map.merge(%{"binary$" => "session", "entity" => ref.entity, "dialect" => ref.dialect,
+      "match" => %{"id" => "s1"}, "offset" => 0, "size" => 10}, extra) end
+
+    {ent, mod} = entity(client("http://api.test", [{"hosts", S.jt(["cdn.test"])}]), ref)
+
+    for extra <- [%{"url" => "http://user:pw@api.test/upload/s1"}, %{"url" => "ftp://api.test/upload/s1"},
+                  %{"url" => "ftp://cdn.test/upload/s1"}, %{"url" => "javascript:alert(1)"},
+                  %{"url" => "http://elsewhere.test/upload/s1"}, %{"offset" => 11}, %{"sha256" => "not a digest"}] do
+      assert refused(fn -> mod.resume(ent, token.(extra)) end).code == "binary_resume_invalid", inspect(extra)
+    end
+
+    for url <- ["http://api.test/upload/s1", "https://cdn.test/upload/s1"] do
+      assert mod.token(mod.resume(ent, token.(%{"url" => url})))["url"] == url
+    end
+  end
+
+  defp run("H39: resume() makes the token's URL and record a secret of the client", ref, _env) do
+    sdk = client("http://api.test")
+    url = "http://api.test/upload/s1?sig=CAPSIG-r5t6y7u8i9"
+    cap = "CAPID-o9i8u7y6t5"
+    {ent, mod} = entity(sdk, ref)
+    mod.resume(ent, %{"binary$" => "session", "entity" => ref.entity, "dialect" => ref.dialect,
+      "match" => %{"id" => cap}, "offset" => 0, "url" => url})
+
+    shown = clean(sdk, url <> " " <> cap)
+    refute shown =~ "CAPSIG" or shown =~ cap, shown
+  end
+
+  defp run("H39: an append limit below the floor is refused; a limit of zero is none", ref, _env) do
+    if ref.dialect == "ietf" do
+      for {limit, count} <- [{"500", 0}, {"0", 5}] do
+        {fetch, agent} =
+          scripted(ref, %{read: fn s ->
+            {200, Map.merge(%{"upload-offset" => "#{byte_size(s.bytes)}", "upload-limit" => "max-append-size=" <> limit},
+              ietf_done(ref, s.complete)), %{"id" => "s1", "size" => s.size, "offset" => byte_size(s.bytes)}}
+          end})
+
+        {_, ent, mod} = scripted_open(ref, fetch, session(1000))
+
+        if limit == "500",
+          do: assert(conflicted(fn -> mod.send(ent, content(24)) end, "limit").msg =~ "500"),
+          else: mod.send(ent, content(24))
+
+        assert seen(agent).patches == count, "max-append-size=" <> limit
+      end
+    end
+  end
+
+  defp run("a chunk option of 0 takes the default chunk", ref, _env) do
+    {fetch, agent} = scripted(ref)
+    {_, ent, mod} = scripted_open(ref, fetch, session(0))
+    mod.send(ent, content(25))
+    assert seen(agent).patches == 1
+    assert seen(agent).bytes == content(25)
+  end
+
+  defp run("a source in a field the operation does not declare binary is refused, unsent", ref, _env) do
+    {fetch, agent} = scripted(ref)
+    {ent, mod} = entity(client("http://api.test", [], [{"system", jmap([{"fetch", fetch}])}]), ref)
+    err = refused(fn -> mod.create(ent, jmap([{"size", 5}, {"note", Binary.bytes("x")}])) end)
+    assert err.code == "binary_source_refused"
+    assert seen(agent).size == 0
+  end
+
+  defp run("a source that changes, says more than it has, or is spent is refused", ref, _env) do
+    if ref == hd(@found) and @w != nil do
+      {fetch, arrived} = put_fetch()
+      sdk = client("http://api.test", [], [{"system", jmap([{"fetch", fetch}])}])
+
+      if has("stream") do
+        more = Binary.stream(sdk, [:binary.copy(<<0>>, 4000)], size: 3000)
+        err = refused(fn -> BinaryHandle.put(elem(put_handle(sdk), 1), more) end)
+        assert err.code == "binary_source_refused"
+        assert err.msg =~ "more than the 3000 bytes", err.msg
+
+        Agent.update(arrived, fn _ -> [] end)
+        once = Binary.stream(sdk, [:binary.copy(<<0>>, 100)], size: 100)
+        BinaryHandle.put(elem(put_handle(sdk), 1), once)
+        assert refused(fn -> BinaryHandle.put(elem(put_handle(sdk), 1), once) end).code == "binary_source_spent"
+        assert Agent.get(arrived, & &1) == [100]
+      end
+
+      if has("fs") do
+        file = Path.join(tmpdir(), "grows.bin")
+        File.write!(file, :binary.copy(<<1>>, 3000))
+        named = Binary.path(sdk, file)
+        File.write!(file, :binary.copy(<<2>>, 10), [:append])
+        err = refused(fn -> BinaryHandle.put(elem(put_handle(sdk), 1), named) end)
+        assert err.code == "binary_source_refused"
+        assert err.msg =~ "changed size", err.msg
+      end
+    end
+  end
+
+  # ---- the listener -----------------------------------------------------------
+
+  defp accept(listen, serve) do
+    case :gen_tcp.accept(listen) do
+      {:ok, sock} ->
+        pid = spawn(fn -> receive(do: (:go -> serve.(sock))) end)
+        :gen_tcp.controlling_process(sock, pid)
+        Kernel.send(pid, :go)
+        accept(listen, serve)
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp refuse(sock) do
+    read_head(sock, "")
+    :gen_tcp.send(sock, "HTTP/1.1 500 X\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+    :gen_tcp.close(sock)
+  end
+
+  defp dialect_of(url), do: Enum.find_value(@found, fn f -> if String.starts_with?(url, f.path), do: f.dialect end)
+
+  # What a case planned for a request (its fault) is read when it arrives, in
+  # one step, before a byte of the answer.
+  defp serve(sock, st, elsewhere) do
+    [head | rest] = String.split(read_head(sock, ""), "\r\n\r\n", parts: 2)
+    [line | lines] = String.split(head, "\r\n")
+    [method, target | _] = String.split(line, " ")
+    url = hd(String.split(target, "?"))
+    headers = for l <- lines, [k, v] <- [String.split(l, ":", parts: 2)], into: %{}, do: {String.downcase(k), String.trim(v)}
+
+    fault =
+      Agent.get_and_update(st, fn s ->
+        taken = method == "PATCH" and s.fault in [:drop, :advance]
+        {s.fault, if(taken, do: %{s | fault: nil}, else: s)}
+      end)
+
+    size = String.to_integer(Map.get(headers, "content-length", "0"))
+    id = List.last(String.split(url, "/"))
+
+    if fault == :drop and method == "PATCH" do
+      got = read_at_least(sock, Enum.join(rest), min(1000, size))
+      Agent.update(st, fn s ->
+        if s.kept[id], do: put_in(s.kept[id].bytes, s.kept[id].bytes <> binary_part(got, 0, min(600, byte_size(got)))), else: s
+      end)
+
+      :inet.setopts(sock, linger: {true, 0})
+      :gen_tcp.close(sock)
+    else
+      body = read_at_least(sock, Enum.join(rest), size)
+      {status, hs, out} = Agent.get_and_update(st, &answer(&1, method, url, id, headers, body, fault, elsewhere))
+      text = if out == nil, do: "", else: S.jsonify(ProjectName.Helpers.deep(out), S.jm(["indent", 0]))
+      length = if status == 204, do: [], else: [{"content-length", "#{byte_size(text)}"}]
+
+      :gen_tcp.send(sock, "HTTP/1.1 #{status} X\r\n" <>
+        Enum.map_join(hs ++ length ++ [{"connection", "close"}], "", fn {k, v} -> k <> ": " <> v <> "\r\n" end) <>
+        "\r\n" <> text)
+
+      :gen_tcp.close(sock)
+    end
+  end
+
+  defp json, do: [{"content-type", "application/json"}]
+
+  defp answer(s, method, url, id, headers, body, fault, elsewhere) do
+    dialect = dialect_of(url)
+    own = if dialect == "tus", do: [{"tus-resumable", "1.0.0"}], else: []
+    k = s.kept[id]
+
+    cond do
+      method == "POST" ->
+        sid = "s#{map_size(s.kept)}"
+        location = if(fault == :elsewhere, do: elsewhere, else: "") <> url <> "/" <> sid
+        size = ProjectName.Transfer.plain(ProjectName.Json.parse(body))["size"]
+        k = %{size: size, bytes: "", dialect: dialect, location: location}
+        {{201, json() ++ [{"location", location} | own], %{"id" => sid, "size" => size, "offset" => 0}}, put_in(s.kept[sid], k)}
+
+      k == nil or fault == :expire or (fault == :lapse and method == "PATCH") ->
+        {{404, json(), %{"error" => "gone"}}, s}
+
+      method == "GET" ->
+        hs = json() ++ own ++ if(k.dialect == "ietf", do: [{"upload-offset", "#{byte_size(k.bytes)}"}], else: []) ++
+          if(fault == :limit, do: [{"upload-limit", "max-append-size=1024"}], else: [])
+        {{200, hs, %{"id" => id, "size" => k.size, "offset" => byte_size(k.bytes)}}, %{s | reads: s.reads ++ [id]}}
+
+      method == "DELETE" ->
+        {{204, own, nil}, %{s | kept: Map.delete(s.kept, id)}}
+
+      true ->
+        s = %{s | patches: s.patches ++ [%{headers: headers, length: byte_size(body)}]}
+        type = headers["content-type"]
+        offset = String.to_integer(headers["upload-offset"] || "-1")
+        k = if fault == :advance, do: %{k | bytes: k.bytes <> binary_part(body, 0, min(100, byte_size(body)))}, else: k
+        s = put_in(s.kept[id], k)
+        ietf_done = fn done -> if k.dialect == "ietf", do: [{"upload-complete", if(done, do: "?1", else: "?0")}], else: [] end
+
+        cond do
+          k.dialect == "tus" and (headers["tus-resumable"] != "1.0.0" or type != "application/offset+octet-stream") ->
+            {{412, own, nil}, s}
+
+          k.dialect == "ietf" and (headers["upload-draft-interop-version"] != "10" or type != "application/partial-upload") ->
+            {{400, [], nil}, s}
+
+          offset != byte_size(k.bytes) ->
+            {{409, own ++ [{"upload-offset", "#{byte_size(k.bytes)}"}] ++ ietf_done.(false), nil}, s}
+
+          true ->
+            bytes = k.bytes <> body
+            complete = byte_size(bytes) == k.size
+
+            if k.dialect == "ietf" and complete != (headers["upload-complete"] == "?1") do
+              {{400, [], nil}, s}
+            else
+              {{204, own ++ [{"upload-offset", "#{byte_size(bytes)}"}] ++ ietf_done.(complete), nil},
+                put_in(s.kept[id].bytes, bytes)}
+            end
+        end
+    end
+  end
+
+  defp read_at_least(_sock, got, n) when byte_size(got) >= n, do: got
+
+  defp read_at_least(sock, got, n) do
+    case :gen_tcp.recv(sock, 0, 5000) do
+      {:ok, data} -> read_at_least(sock, got <> data, n)
+      _ -> got
     end
   end
 

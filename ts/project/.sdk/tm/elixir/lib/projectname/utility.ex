@@ -1467,6 +1467,7 @@ defmodule ProjectName.Utility do
                 Response.new(S.jm(["err", Context.make_error(ctx, "request_no_response", "response: undefined")]))
 
               S.ismap(fetched) ->
+                ProjectName.Transfer.register_location(ctx, url, fetched)
                 Response.new(fetched)
 
               true ->

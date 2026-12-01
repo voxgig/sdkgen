@@ -45,7 +45,8 @@ const TestEntity = cmp(function TestEntity(props: any) {
   const bad = invalidRequest(entity)
 
   const fileflow = getModelPath(model, `main.${KIT}.flow.File${EName}Flow`, { required: false })
-  const dofile = null != fileflow && true === fileflow.active && 'file' === fileflow.kind
+  const dofile = null != fileflow && true === fileflow.active && 'file' === fileflow.kind &&
+    (null == (entity as any).session || false === (entity as any).session.active)
 
   // Only what the emitted tests call: elixir warns on an unused alias or
   // private function.

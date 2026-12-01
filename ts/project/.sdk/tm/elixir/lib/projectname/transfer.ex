@@ -308,6 +308,25 @@ defmodule ProjectName.Transfer do
     :ok
   end
 
+  # A Location an answer gives on another origin than the request's names a
+  # resource there, such as an upload session: a capability from the moment
+  # the answer arrives.
+  def register_location(ctx, requested, response) do
+    location = header(S.getprop(response, "headers"), "location")
+
+    if location != "" do
+      try do
+        from = URI.parse(to_string(requested))
+        to = URI.merge(from, location)
+        if is_binary(from.host) and origin(to) != origin(from), do: register_capability(ctx, to_string(to))
+      rescue
+        _ -> :ok
+      end
+    end
+
+    :ok
+  end
+
   defp port_part(%URI{port: port, scheme: scheme}) do
     if port == nil or URI.default_port(to_string(scheme)) == port, do: "", else: ":" <> Integer.to_string(port)
   end

@@ -14228,7 +14228,7 @@ const SESSION_LINE = /binary: session ran (\d+) case\(s\), (\d+) failed/
 
 // The targets whose binary suite drives upload sessions, in both dialects:
 // their lane generates the session entities and turns the dialect plugins on.
-const SESSION_TARGETS = ['c', 'csharp', 'go', 'java', 'js', 'kotlin', 'lua', 'perl', 'php', 'py', 'rb', 'rust', 'ts', 'zig']
+const SESSION_TARGETS = ['c', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'perl', 'php', 'py', 'rb', 'rust', 'ts', 'zig']
 
 const SESSION_PLUGINS = ['session-rufh', 'session-tus']
 
@@ -15132,7 +15132,10 @@ const BINARY_LANES: BinaryLane[] = [
     },
     command: () => mixTest([Path.join('test', 'feature', 'binary', 'binary_test.exs')]),
     probe: (sdkroot) => {
-      Fs.writeFileSync(Path.join(sdkroot, 'probe.exs'), BINARY_OFF_PROBE_ELIXIR)
+      // An upload session's send, where the SDK has the session entity.
+      Fs.writeFileSync(Path.join(sdkroot, 'probe.exs'), BINARY_OFF_PROBE_ELIXIR.replace('IO.puts("BINARY-OFF',
+        'codes = if function_exported?(sdk, :upload, 2), do: codes ++ [tryit.(fn -> u = sdk.upload(client, nil); ' +
+        'S.getprop(u, "_module").send(u, "x") end)], else: codes\nIO.puts("BINARY-OFF'))
       return run(toolchain('mix')!, ['run', 'probe.exs'], sdkroot, { ...process.env, MIX_ENV: 'test' })
     },
   },

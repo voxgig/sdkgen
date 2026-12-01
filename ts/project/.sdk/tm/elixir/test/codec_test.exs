@@ -16,13 +16,21 @@ defmodule ProjectName.CodecTest do
             sorted = fn node -> Enum.sort_by(ents.(node), &elem(&1, 0)) end
             writes = ["create", "update", "patch"]
 
+            # An upload session's append is its driver's, not a slot.
+            probe = ProjectName.new(S.jm(["base", "http://127.0.0.1:1"]))
+
+            session? = fn ename ->
+              mod = S.getprop(apply(ProjectName, String.to_atom(ename), [probe, nil]), "_module")
+              Code.ensure_loaded?(mod) and function_exported?(mod, :binary_session, 0)
+            end
+
             for {ename, ent} <- sorted.(S.getprop(ProjectName.Config.make_config(), "entity")),
                 {opname, op} <- sorted.(S.getprop(ent, "op")),
                 {_, point} <- ents.(S.getprop(op, "points")),
                 {kind, side} <- [encoded: "body", rawsend: "body", bare: "body", rawread: "response"],
                 code <- [S.getprop(S.getprop(point, side), "kind")],
                 (kind == :encoded and code in ["form", "multipart"] and opname in writes) or
-                  (kind in [:rawsend, :bare] and code == "raw" and opname in writes) or
+                  (kind in [:rawsend, :bare] and code == "raw" and opname in writes and not session?.(ename)) or
                   (kind == :rawread and code == "raw" and opname == "load") do
               action = S.getprop(S.getprop(point, "select"), "$action")
               label = ename <> "." <> opname <> if(action == nil, do: "", else: ":" <> action)
@@ -435,7 +443,16 @@ defmodule ProjectName.CodecOriginsTest do
             ents = fn node -> if S.isnode(node), do: H.entries(node), else: [] end
             sorted = fn node -> Enum.sort_by(ents.(node), &elem(&1, 0)) end
 
+            # An upload session's append is its driver's, not a slot.
+            probe = ProjectName.new(S.jm(["base", "http://127.0.0.1:1"]))
+
+            session? = fn ename ->
+              mod = S.getprop(apply(ProjectName, String.to_atom(ename), [probe, nil]), "_module")
+              Code.ensure_loaded?(mod) and function_exported?(mod, :binary_session, 0)
+            end
+
             for {ename, ent} <- sorted.(S.getprop(ProjectName.Config.make_config(), "entity")),
+                not session?.(ename),
                 opname <- ["load", "update", "patch", "create"],
                 {_, point} <- ents.(S.getpath(ent, "op." <> opname <> ".points")),
                 rs <- [S.getprop(point, "response")],
@@ -939,9 +956,16 @@ defmodule ProjectName.CodecCoreReadTest do
   @slot (fn ->
            alias ProjectName.Helpers, as: H
            ents = fn node -> if S.isnode(node), do: H.entries(node), else: [] end
+           probe = ProjectName.new(S.jm(["base", "http://127.0.0.1:1"]))
+
+           # An upload session's offset read is its driver's, not a slot.
+           session? = fn ename ->
+             mod = S.getprop(apply(ProjectName, String.to_atom(ename), [probe, nil]), "_module")
+             Code.ensure_loaded?(mod) and function_exported?(mod, :binary_session, 0)
+           end
 
            Enum.find_value(Enum.sort_by(ents.(S.getprop(ProjectName.Config.make_config(), "entity")), &elem(&1, 0)), fn {ename, ent} ->
-             Enum.find_value(ents.(S.getpath(ent, "op.load.points")), fn {_, p} ->
+             Enum.find_value(if(session?.(ename), do: [], else: ents.(S.getpath(ent, "op.load.points"))), fn {_, p} ->
                rs = S.getprop(p, "response")
 
                if S.getprop(rs, "kind") == "raw" and S.getprop(rs, "binary") == true do

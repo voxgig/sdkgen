@@ -31,11 +31,13 @@ defmodule ProjectName.Feature.Binary.Plugin.Stream do
       size: size,
       replayable: false,
       spent: spent,
-      open: fn octx -> open(octx, stream, size, spent) end
+      open: fn octx, offset -> open(octx, stream, size, spent, offset) end
     }
   end
 
-  defp open(ctx, stream, size, spent) do
+  # From an offset, the bytes before it are read and dropped: a stream
+  # cannot seek, and is read once either way.
+  defp open(ctx, stream, size, spent, offset) do
     if :counters.get(spent, 1) > 0 do
       raise Context.make_error(ctx, "binary_source_spent",
         "A stream source is read once, and this one has been: build a new one to send it again.")
@@ -55,7 +57,13 @@ defmodule ProjectName.Feature.Binary.Plugin.Stream do
             "A stream source gave more than the #{size} bytes it declared.")
         end
 
-        {[chunk], count}
+        skip = max(0, offset - (count - byte_size(chunk)))
+
+        cond do
+          skip == 0 -> {[chunk], count}
+          skip < byte_size(chunk) -> {[binary_part(chunk, skip, byte_size(chunk) - skip)], count}
+          true -> {[], count}
+        end
       end,
       fn count ->
         if size != nil and count != size do
