@@ -106,8 +106,8 @@ const content = await episode.binary('audio').bytes()
 ## Turn on the `binary` feature
 
 Everything past a whole read and a whole write in memory is the `binary`
-feature. It ships in the targets at the `streamed` codec tier, which are
-`ts` and `js` today
+feature. It ships in the targets at the `streamed` codec tier, which is
+every bundled SDK target
 ([`codec.tier`](../reference/model.md#mainkittargetname)). Add it to the
 project from its `.sdk/` folder:
 
@@ -126,6 +126,11 @@ main: kit: feature: binary: plugin: { stream: active: true, fs: active: true, di
 | `stream` | `client.binary.stream(...)` sources, `stream()`, `open()` and `pipe()` |
 | `fs` | `client.binary.path(...)` sources, `save()` and `saveInto()` |
 | `digest` | SHA-256 and SHA-512 checks of a download, and a digest sent with an upload |
+| `resume` | A `save()` that continues a download that broke, and the token that continues it later |
+| `session-tus`, `session-rufh` | `send()`, `token()` and `resume()` on an upload session, in the `tus` 1.0.0 protocol or the IETF resumable upload draft |
+
+The first three ship in every bundled SDK target. A target at the
+`resumable` codec tier has the others too.
 
 A plugin left off is not generated, and a method that needs it fails with
 `binary_feature_inactive`, naming the plugin. Then switch the feature on
@@ -288,6 +293,85 @@ const client = new MyapiSDK({ feature: { binary: { active: true, requireDigest: 
 
 With `identity: false`, a compressed answer is not digest-verified:
 `info().digest.reason` is `'coded'`, and `requireDigest` refuses it.
+
+## Resume a download that broke
+
+With the `resume` plugin, a `save()` whose body breaks part-way asks again
+for the rest and appends it, up to `attempts` times in all (five unless you
+change it). Nothing changes in the call. A resume never joins two versions
+of a file: it needs a strong `ETag`, and a file that changed on the server
+restarts from zero, or fails with `binary_changed` when the feature's
+`restart` option is `false`.
+
+To carry on later, in another run of the program, ask a failed save to
+keep its partial file, and keep the token its error carries:
+
+```ts
+let token: any
+try {
+  await audio.save('./pilot.wav', { keepPartial: true })
+}
+catch (err: any) {
+  token = err.resume
+}
+```
+
+The token is plain data that names the record, the slot, the partial file
+beside the destination, and the SHA-256 of the bytes it holds. It holds no
+bytes and no path, so it can be stored as JSON. Pass it back to a save of
+the same record to the same destination, from this client or another:
+
+```ts
+const later = client.Episode()
+later.match({ id: 'e01' })
+await later.binary('audio').save('./pilot.wav', { resume: token })
+```
+
+Before any request, the SDK opens the partial without following a link
+and checks that it is the file the token names: a regular file with one
+name, as long as the token's offset, holding the bytes the token binds. It
+then takes
+the server's answer only as the rest of that version. Anything else fails
+with `binary_resume_invalid`, and the partial is left as it was. See
+[Resuming a download](../reference/features.md#resuming-a-download) for
+every check.
+
+## Send a large file in an upload session
+
+An API that takes a large file in pieces has an entity for the upload
+itself, which the model marks as a session. It is an ordinary entity, with
+three more methods. `create` opens the session and `send()` moves the file:
+
+```ts
+const up = await client.Upload().create({ episode_id: 'e01', slot: 'audio', size })
+await up.send(client.binary.path('./big.wav'), undefined, { progress })
+```
+
+`send()` reads the offset the server holds, appends from it in chunks of
+`session.chunk` bytes, and after a failed append reads the offset again and
+carries on. It resolves only when the server confirms that the upload is
+complete, and gives up after `session.attempts` failures in a row. A file,
+bytes or a string is sent again from any offset. A stream is read once, so
+an append that fails after its bytes left ends the call with
+`binary_source_spent`.
+
+To carry on in another run of the program, keep the session's token and
+resume from it:
+
+```ts
+const token = up.token()
+
+const next = client.Upload().resume(token)
+await next.send(client.binary.path('./big.wav'))
+```
+
+The token lets its holder write to the session, so store it as you would a
+credential: the SDK registers it as a secret and writes it nowhere. A
+resumed session takes the same file or refuses it. A source of another
+size, or one whose first bytes are not the bytes the server acknowledged,
+fails with `binary_resume_invalid` before any append. See
+[Upload sessions](../reference/features.md#upload-sessions) for what the
+server's answers must be.
 
 ## Change the limits
 

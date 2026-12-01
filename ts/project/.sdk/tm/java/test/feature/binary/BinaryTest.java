@@ -99,7 +99,7 @@ public class BinaryTest {
 
   private static final ProjectNameSDK PROBE = client(Map.of(), Map.of());
 
-  private static Map<String, Object> config() {
+  static Map<String, Object> config() {
     return PROBE.getRootCtx().config;
   }
 
@@ -124,7 +124,7 @@ public class BinaryTest {
     return client(Map.of(), Map.of());
   }
 
-  private static Map<String, Method> accessors() {
+  static Map<String, Method> accessors() {
     Map<String, Method> out = new TreeMap<>();
     Map<String, Object> entities = (Map<String, Object>) config().get("entity");
     for (Method m : ProjectNameSDK.class.getMethods()) {
@@ -180,6 +180,10 @@ public class BinaryTest {
     out.put("multipart", new ArrayList<>());
     Map<String, Object> entities = (Map<String, Object>) config().get("entity");
     for (Map.Entry<String, Method> ae : accessors().entrySet()) {
+      // An upload session's raw append is its driver's, not a slot.
+      if (isSession(ae.getValue())) {
+        continue;
+      }
       Map<String, Object> ops = new TreeMap<>(mapOf(entities.get(ae.getKey()), "op"));
       for (Map.Entry<String, Object> oe : ops.entrySet()) {
         String opname = oe.getKey();
@@ -211,6 +215,15 @@ public class BinaryTest {
       }
     }
     return out;
+  }
+
+  private static boolean isSession(Method accessor) {
+    try {
+      return BinaryUpload.session(accessor.invoke(PROBE, new Object[] {null}));
+    }
+    catch (ReflectiveOperationException | RuntimeException e) {
+      return false;
+    }
   }
 
   // A handle, by reflection: an SDK whose model has no slot ships no handle.
@@ -1352,6 +1365,10 @@ public class BinaryTest {
           + BinaryHardening.WIRE[1] + " failed");
       System.out.println("binary: resume ran " + BinaryResume.TALLY[0] + " case(s), "
           + BinaryResume.TALLY[1] + " failed");
+      if (!BinaryUpload.sessions().isEmpty()) {
+        System.out.println("binary: session ran " + BinaryUpload.TALLY[0] + " case(s), "
+            + BinaryUpload.TALLY[1] + " failed");
+      }
     }
     stalled.countDown();
     if (server != null) {
@@ -1359,6 +1376,7 @@ public class BinaryTest {
     }
     BinaryHardening.close();
     BinaryResume.close();
+    BinaryUpload.close();
     removeTmpdirs();
   }
 
@@ -1391,6 +1409,12 @@ public class BinaryTest {
   public Stream<DynamicTest> resume() {
     Assumptions.assumeFalse(noSlot(), NO_SLOT);
     return BinaryHardening.counted(BinaryResume.cases(), BinaryResume.TALLY);
+  }
+
+  @TestFactory
+  public Stream<DynamicTest> session() {
+    Assumptions.assumeFalse(noSlot(), NO_SLOT);
+    return BinaryHardening.counted(BinaryUpload.cases(), BinaryUpload.TALLY);
   }
 
   @Test

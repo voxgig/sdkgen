@@ -520,6 +520,8 @@ done:;
   free(file);
 }
 
+static void (*SERVE)(int c, int out) = serve_one;
+
 static int listen_loopback(int* port) {
   struct sockaddr_in addr;
   socklen_t len = sizeof(addr);
@@ -553,7 +555,7 @@ static void start(const char* fault, const char* name) {
     for (;;) {
       int c = accept(LISTEN, NULL, NULL);
       if (c < 0) _exit(1);
-      serve_one(c, fds[1]);
+      SERVE(c, fds[1]);
       close(c);
     }
   }
@@ -3241,7 +3243,7 @@ static bool h23_cut(void) {
 static bool h23_cut_save(void) {
   if (!has("fs")) return true;
   start("cut", NULL);
-  ProjectNameSDK* sdk = client(NULL, NULL);
+  ProjectNameSDK* sdk = client(cmap(1, "attempts", v_int(1)), NULL);
   BinaryHandle h = read_handle(sdk);
   char* dir = tmpdir();
   char file[512];
@@ -3337,6 +3339,1102 @@ static bool h19_slow_transport(void) {
   binary_source_free(&src);
   EXPECT(NULL == err, NULL == err ? "" : err->msg);
   EXPECT(8 == PACED.given && !PACED.ahead, "the upload ran ahead of the transport");
+  return true;
+}
+
+// ---- the resume block: a broken save() asked again -------------------------------
+//
+// The listener is the forked child the other blocks use: it serves one
+// connection at a time in one process, and reads what a case planned (its
+// cuts, its version) as each request arrives, so no request can take
+// another's plan.
+
+typedef struct {
+  int cuts[8];
+  int ncuts;
+  int version;
+  int retag_after; // -1: never
+  bool weak;
+  bool norange;
+  bool lie;
+} ResumePlan;
+
+static ResumePlan RPLAN;
+static int RSERVED = 0;
+
+static uint8_t* version_of(int v) {
+  uint8_t* buf = (uint8_t*)malloc(SIZE);
+  for (size_t i = 0; i < SIZE; i++) buf[i] = (uint8_t)((i * 7 + (size_t)v * 31) & 255);
+  return buf;
+}
+
+static void serve_resume(int c, int out) {
+  Bytes req = { NULL, 0 };
+  while (NULL == req.data || NULL == strstr(req.data, "\r\n\r\n")) {
+    if (fill(c, &req) <= 0) return;
+  }
+  size_t hlen = (size_t)(strstr(req.data, "\r\n\r\n") - req.data) + 4;
+  uint32_t lens[2] = { (uint32_t)hlen, 0 };
+  write_all(out, lens, sizeof(lens));
+  write_all(out, req.data, hlen);
+
+  RSERVED++;
+  if (0 <= RPLAN.retag_after && RPLAN.retag_after < RSERVED) RPLAN.version = 2;
+  int cut = RSERVED <= RPLAN.ncuts ? RPLAN.cuts[RSERVED - 1] : -1;
+  char url[256] = "";
+  sscanf(req.data, "%*15s %255s", url);
+  char* q = strchr(url, '?');
+  if (NULL != q) *q = '\0';
+
+  uint8_t* body = version_of(RPLAN.version);
+  char tag[32];
+  snprintf(tag, sizeof(tag), "%s\"r%d\"", RPLAN.weak ? "W/" : "", RPLAN.version);
+  char field[160];
+  digest_field(0, body, SIZE, field);
+  char hv[256];
+  char ifr[256];
+  long a = -1, b = -1;
+  bool range = NULL != header_in(req.data, "range", hv, sizeof(hv));
+  if (range) {
+    char end[32] = "";
+    if (1 > sscanf(hv, "bytes=%ld-%31s", &a, end)) range = false;
+    else b = '\0' == end[0] ? SIZE - 1 : strtol(end, NULL, 10);
+  }
+  bool conditional = NULL != header_in(req.data, "if-range", ifr, sizeof(ifr));
+  bool honour = range && !RPLAN.norange && (!conditional || 0 == strcmp(ifr, tag));
+  const uint8_t* part = body;
+  long len = SIZE;
+  char line[1024];
+  if (honour || (RPLAN.lie && range)) {
+    part = body + a;
+    len = b - a + 1;
+    snprintf(line, sizeof(line), "HTTP/1.1 206 Partial Content\r\ncontent-type: %s\r\netag: %s\r\n"
+      "accept-ranges: bytes\r\nrepr-digest: %s\r\ncontent-range: bytes %ld-%ld/%d\r\n"
+      "content-length: %ld\r\nconnection: close\r\n\r\n", media_for(url), tag, field, a, b, SIZE,
+      len);
+  } else {
+    snprintf(line, sizeof(line), "HTTP/1.1 200 OK\r\ncontent-type: %s\r\netag: %s\r\n"
+      "accept-ranges: bytes\r\nrepr-digest: %s\r\ncontent-length: %d\r\nconnection: close\r\n\r\n",
+      media_for(url), tag, field, SIZE);
+  }
+  write_all(c, line, strlen(line));
+  write_all(c, part, 0 <= cut && cut < len ? (size_t)cut : (size_t)len);
+  free(body);
+  free(req.data);
+}
+
+static void start_resume(const ResumePlan* plan) {
+  RPLAN = *plan;
+  RSERVED = 0;
+  SERVE = serve_resume;
+  start(NULL, NULL);
+  SERVE = serve_one;
+}
+
+static ResumePlan plan_of(int ncuts, const int* cuts) {
+  ResumePlan p;
+  memset(&p, 0, sizeof(p));
+  p.version = 1;
+  p.retag_after = -1;
+  p.ncuts = ncuts;
+  for (int i = 0; i < ncuts && i < 8; i++) p.cuts[i] = cuts[i];
+  return p;
+}
+
+static int RESUME_RAN = 0;
+static int RESUME_FAILED = 0;
+
+static void resumed(const char* name, bool (*fn)(void)) {
+  run_block(&RESUME_RAN, &RESUME_FAILED, "resume", name, fn);
+}
+
+static bool asked_with(size_t i, const char* name, const char* want) {
+  char got[256];
+  return NULL != arrived_header(i, name, got, sizeof(got)) && 0 == strcmp(got, want);
+}
+
+static int64_t progress_int(const char* key) {
+  int64_t n = -1;
+  get_i64(LAST_PROGRESS, key, &n);
+  return n;
+}
+
+static bool progress_restarted(void) {
+  bool b = false;
+  get_bool(LAST_PROGRESS, "restarted", &b);
+  return b;
+}
+
+// A save() through a fresh client against the planned listener, into a new
+// directory: what it failed with, the requests, and the directory left.
+typedef struct {
+  PNError* err;
+  bool same;     // the file is the version wanted
+  size_t left;   // entries left in the directory
+  size_t asked;  // requests
+} Saved;
+
+static Saved save_planned(const ResumePlan* plan, voxgig_value* binopts, voxgig_value* opts,
+                          int want_version) {
+  start_resume(plan);
+  BinaryHandle h = read_handle(client(binopts, NULL));
+  char* dir = tmpdir();
+  char file[512];
+  snprintf(file, sizeof(file), "%s/r.bin", dir);
+  LAST_PROGRESS = NULL;
+  Saved out;
+  memset(&out, 0, sizeof(out));
+  binary_handle_save(&h, file, opts, cmap(1, "progress", vfn(progress_fn, NULL)), &out.err);
+  stop();
+  uint8_t* want = version_of(want_version);
+  out.same = file_is(file, want, SIZE);
+  free(want);
+  out.left = entries(dir, NULL, 0);
+  out.asked = NARRIVED;
+  rmtree(dir);
+  return out;
+}
+
+static bool rs1_cut(void) {
+  ResumePlan p = plan_of(1, (int[]){ 1000 });
+  Saved r = save_planned(&p, NULL, NULL, 1);
+  EXPECT(NULL == r.err, r.err->msg);
+  EXPECT(r.same, "the file is not version 1");
+  EXPECT(2 == r.asked, "not two requests");
+  EXPECT(asked_with(1, "range", "bytes=1000-69999"), "the second request's range");
+  EXPECT(asked_with(1, "if-range", "\"r1\""), "the second request's if-range");
+  EXPECT(SIZE == progress_int("count") && 2 == progress_int("attempt") && !progress_restarted(),
+    "the last progress");
+  EXPECT(1 == r.left, "a partial was left");
+  return true;
+}
+
+static bool rs2_cuts(void) {
+  ResumePlan p = plan_of(3, (int[]){ 500, 20000, 9000 });
+  Saved r = save_planned(&p, NULL, NULL, 1);
+  EXPECT(NULL == r.err, r.err->msg);
+  EXPECT(r.same, "the file is not version 1");
+  EXPECT(4 == r.asked, "not four requests");
+  EXPECT(asked_with(1, "range", "bytes=500-69999") && asked_with(2, "range", "bytes=20500-69999") &&
+    asked_with(3, "range", "bytes=29500-69999"), "the ranges asked");
+  return true;
+}
+
+static bool rs3_norange(void) {
+  ResumePlan p = plan_of(1, (int[]){ 4000 });
+  p.norange = true;
+  Saved r = save_planned(&p, NULL, NULL, 1);
+  EXPECT(NULL == r.err, r.err->msg);
+  EXPECT(r.same, "the file is not version 1, once");
+  EXPECT(progress_restarted(), "the last progress does not say restarted");
+  return true;
+}
+
+static bool rs4_retag(void) {
+  ResumePlan p = plan_of(1, (int[]){ 30000 });
+  p.retag_after = 1;
+  Saved r = save_planned(&p, NULL, NULL, 2);
+  EXPECT(NULL == r.err, r.err->msg);
+  EXPECT(r.same, "the file is not version 2 byte for byte");
+  EXPECT(asked_with(1, "if-range", "\"r1\""), "the second request's if-range");
+  return true;
+}
+
+static bool rs5_no_restart(void) {
+  ResumePlan p = plan_of(1, (int[]){ 30000 });
+  p.retag_after = 1;
+  Saved r = save_planned(&p, cmap(1, "restart", v_bool(false)), NULL, 2);
+  EXPECT_CODE(r.err, "binary_changed");
+  EXPECT(0 == r.left, "something was left");
+  return true;
+}
+
+static bool rs6_lie(void) {
+  ResumePlan p = plan_of(1, (int[]){ 30000 });
+  p.retag_after = 1;
+  p.lie = true;
+  Saved r = save_planned(&p, NULL, NULL, 2);
+  EXPECT_CODE(r.err, "binary_truncated");
+  EXPECT(0 == r.left, "something was left");
+  return true;
+}
+
+static bool rs7_weak(void) {
+  ResumePlan p = plan_of(1, (int[]){ 1000 });
+  p.weak = true;
+  start_resume(&p);
+  BinaryHandle h = read_handle(client(NULL, NULL));
+  char* dir = tmpdir();
+  char file[512];
+  snprintf(file, sizeof(file), "%s/r.bin", dir);
+  PNError* err = NULL;
+  binary_handle_save(&h, file, cmap(1, "keepPartial", v_bool(true)), NULL, &err);
+  stop();
+  BinaryResumeToken* token = binary_handle_token(&h, NULL);
+  size_t left = entries(dir, NULL, 0);
+  rmtree(dir);
+  binary_resume_token_free(token);
+  EXPECT(NULL != err, "the save did not fail");
+  EXPECT(1 == NARRIVED, "not one request");
+  EXPECT(0 == left, "something was left");
+  EXPECT(NULL == token, "a token was kept");
+  return true;
+}
+
+static bool rs8_attempts(void) {
+  ResumePlan p = plan_of(4, (int[]){ 100, 100, 100, 100 });
+  Saved r = save_planned(&p, cmap(1, "attempts", v_int(3)), NULL, 1);
+  EXPECT(NULL != r.err, "the save did not fail");
+  EXPECT(3 == r.asked, "not three requests");
+  EXPECT(0 == r.left, "something was left");
+  return true;
+}
+
+static bool rs9_digest(void) {
+  ResumePlan p = plan_of(1, (int[]){ 33333 });
+  start_resume(&p);
+  BinaryHandle h = read_handle(client(NULL, NULL));
+  char* dir = tmpdir();
+  char file[512];
+  snprintf(file, sizeof(file), "%s/r.bin", dir);
+  PNError* err = NULL;
+  binary_handle_save(&h, file, NULL, NULL, &err);
+  stop();
+  BinaryInfo info;
+  bool known = binary_handle_info(&h, &info, NULL);
+  rmtree(dir);
+  EXPECT(NULL == err, err->msg);
+  EXPECT(known && 0 == strcmp(info.digest, "sha-256") && info.verified,
+    "the digest was not verified over the whole file");
+  return true;
+}
+
+static BinaryResumeToken* with_field(const BinaryResumeToken* t, const char* key, const char* s,
+                                     int64_t n) {
+  BinaryResumeToken* out = binary_resume_token_copy(t);
+  char** field = 0 == strcmp(key, "slot") ? &out->slot : 0 == strcmp(key, "etag") ? &out->etag :
+    0 == strcmp(key, "part") ? &out->part : 0 == strcmp(key, "sha256") ? &out->sha256 :
+    0 == strcmp(key, "match") ? &out->match : NULL;
+  if (NULL != field) {
+    free(*field);
+    *field = NULL == s ? NULL : strdup(s);
+  } else {
+    out->offset = n;
+  }
+  return out;
+}
+
+static bool rs10_token(void) {
+  ResumePlan p = plan_of(1, (int[]){ 5000 });
+  start_resume(&p);
+  char* dir = tmpdir();
+  char file[512];
+  snprintf(file, sizeof(file), "%s/r.bin", dir);
+  BinaryHandle first = read_handle(client(cmap(1, "attempts", v_int(1)), NULL));
+  PNError* err = NULL;
+  binary_handle_save(&first, file, cmap(1, "keepPartial", v_bool(true)), NULL, &err);
+  BinaryResumeToken* token = binary_handle_token(&first, NULL);
+  char* json = NULL == token ? NULL : binary_resume_token_json(token);
+  size_t parts = entries(dir, NULL, 0);
+  bool fits = NULL != token && 5000 == token->offset && SIZE == token->size &&
+    0 == strcmp(token->etag, "\"r1\"") && NULL == strstr(json, dir);
+
+  BinaryHandle other = read_handle(client(NULL, NULL));
+  int refused = 0;
+  BinaryResumeToken* bad[4] = { NULL, NULL, NULL, NULL };
+  if (NULL != token) {
+    bad[0] = with_field(token, "slot", "other", 0);
+    bad[1] = with_field(token, "offset", NULL, 4000);
+    bad[2] = with_field(token, "etag", "W/\"r1\"", 0);
+    bad[3] = with_field(token, "part", "../x.part", 0);
+  }
+  for (int i = 0; i < 4 && NULL != token; i++) {
+    PNError* e = NULL;
+    binary_handle_save_resume(&other, file, bad[i], NULL, NULL, &e);
+    if (NULL != e && 0 == strcmp(e->code, "binary_resume_invalid")) refused++;
+    binary_resume_token_free(bad[i]);
+  }
+  PNError* again = NULL;
+  if (NULL != token) binary_handle_save_resume(&other, file, token, NULL, NULL, &again);
+  stop();
+  uint8_t* want = version_of(1);
+  bool same = file_is(file, want, SIZE);
+  free(want);
+  size_t left = entries(dir, NULL, 0);
+  rmtree(dir);
+  free(json);
+  binary_resume_token_free(token);
+  EXPECT(NULL != err, "the first save did not fail");
+  EXPECT(fits, "the token");
+  EXPECT(1 == parts, "not one partial");
+  EXPECT(4 == refused, "a token that does not fit was taken");
+  EXPECT(NULL == again, again->msg);
+  EXPECT(2 == NARRIVED, "a refused token made a request");
+  EXPECT(same, "the resumed file is not version 1");
+  EXPECT(asked_with(1, "range", "bytes=5000-69999") && asked_with(1, "if-range", "\"r1\""),
+    "the resume's range");
+  EXPECT(1 == left, "a partial was left");
+  return true;
+}
+
+static bool rs11_stream(void) {
+  ResumePlan p = plan_of(1, (int[]){ 1000 });
+  start_resume(&p);
+  BinaryHandle h = read_handle(client(NULL, NULL));
+  PNError* err = NULL;
+  BinaryReadStream* rs = binary_handle_stream(&h, NULL, NULL, &err);
+  uint8_t buf[4096];
+  if (NULL != rs) {
+    while (0 < binary_read_stream_read(rs, buf, sizeof(buf), &err)) {}
+    binary_read_stream_free(rs);
+  }
+  stop();
+  EXPECT(NULL != err, "a cut stream() did not fail");
+  EXPECT(1 == NARRIVED, "a stream() was asked again");
+  return true;
+}
+
+static bool rs_without_plugin(void) {
+  ResumePlan p = plan_of(1, (int[]){ 1000 });
+  start_resume(&p);
+  BinaryHandle h = read_handle(client(NULL, NULL));
+  char* dir = tmpdir();
+  char file[512];
+  snprintf(file, sizeof(file), "%s/r.bin", dir);
+  PNError* err = NULL;
+  binary_handle_save(&h, file, cmap(1, "keepPartial", v_bool(true)), NULL, &err);
+  stop();
+  size_t left = entries(dir, NULL, 0);
+  BinaryResumeToken token;
+  memset(&token, 0, sizeof(token));
+  PNError* refused = NULL;
+  binary_handle_save_resume(&h, file, &token, NULL, NULL, &refused);
+  rmtree(dir);
+  EXPECT(NULL != err, "a cut save did not fail");
+  EXPECT(1 == NARRIVED, "not one request");
+  EXPECT(0 == left, "something was left");
+  EXPECT_CODE(refused, "binary_feature_inactive");
+  EXPECT(NULL != strstr(refused->msg, "resume plugin"), refused->msg);
+  return true;
+}
+
+// The same loop against the store and its simulated faults: no socket.
+static voxgig_value* SLEPT = NULL;
+
+static voxgig_value* record_sleep(void* ud, voxgig_value* ms) {
+  (void)ud;
+  voxgig_list_push(voxgig_as_list(SLEPT), voxgig_retain(ms));
+  return voxgig_new_undef();
+}
+
+static ProjectNameSDK* offline_net(voxgig_value* net) {
+  uint8_t* seed = version_of(3);
+  voxgig_value* data = cmap(2, "data", voxgig_new_string_n((const char*)seed, SIZE), "type",
+    v_str(READ0->media));
+  free(seed);
+  voxgig_value* testopts = cmap(3,
+    "entity", cmap(1, READ0->entity, cmap(1, "p1", params(READ0->point))),
+    "binary", cmap(1, READ0->entity, cmap(1, "p1", cmap(1, key_of(READ0), data))),
+    "net", net);
+  return test_sdk(testopts, cmap(1, "feature", cmap(1, "binary", cmap(1, "active", v_bool(true)))));
+}
+
+static bool offline_save(voxgig_value* net, voxgig_value* opts, PNError** err, BinaryInfo* info,
+                         size_t* left) {
+  BinaryHandle h = read_handle(offline_net(net));
+  char* dir = tmpdir();
+  char file[512];
+  snprintf(file, sizeof(file), "%s/r.bin", dir);
+  *err = NULL;
+  binary_handle_save(&h, file, opts, NULL, err);
+  uint8_t* seed = version_of(3);
+  bool same = file_is(file, seed, SIZE);
+  free(seed);
+  memset(info, 0, sizeof(*info));
+  binary_handle_info(&h, info, NULL);
+  *left = entries(dir, NULL, 0);
+  rmtree(dir);
+  return same;
+}
+
+static bool ro1_cut(void) {
+  PNError* err = NULL;
+  BinaryInfo info;
+  size_t left = 0;
+  bool same = offline_save(cmap(1, "body", cmap(1, "cut", cmap(2, "after", v_int(12345), "times",
+    v_int(2)))), NULL, &err, &info, &left);
+  EXPECT(NULL == err, err->msg);
+  EXPECT(same, "the file is not the seed");
+  EXPECT(!has("digest") || info.verified, "the digest was not verified");
+  return true;
+}
+
+static bool ro2_corrupt(void) {
+  PNError* err = NULL;
+  BinaryInfo info;
+  size_t left = 0;
+  offline_save(cmap(1, "body", cmap(1, "corrupt", cmap(1, "at", v_int(777)))),
+    cmap(1, "keepPartial", v_bool(true)), &err, &info, &left);
+  EXPECT_CODE(err, "binary_digest_mismatch");
+  EXPECT(0 == left, "something was left");
+  return true;
+}
+
+static bool ro3_stall(void) {
+  SLEPT = voxgig_new_list();
+  PNError* err = NULL;
+  BinaryInfo info;
+  size_t left = 0;
+  bool same = offline_save(cmap(2, "sleep", vfn(record_sleep, NULL), "body", cmap(1, "stall",
+    cmap(2, "after", v_int(100), "ms", v_int(5)))), NULL, &err, &info, &left);
+  voxgig_list* slept = voxgig_as_list(SLEPT);
+  EXPECT(NULL == err, err->msg);
+  EXPECT(same, "the file is not the seed");
+  EXPECT(1 == slept->len && 5 == to_int(slept->items[0]), "sleep was not called with [5]");
+  return true;
+}
+
+static bool h23_cut_resumed(void) {
+  ResumePlan p = plan_of(1, (int[]){ 20000 });
+  Saved r = save_planned(&p, NULL, NULL, 1);
+  char range[64] = "";
+  arrived_header(1, "range", range, sizeof(range));
+  char none[64];
+  long from = 0;
+  sscanf(range, "bytes=%ld-", &from);
+  EXPECT(NULL == r.err, r.err->msg);
+  EXPECT(2 == r.asked, "not two requests");
+  EXPECT(NULL == arrived_header(0, "range", none, sizeof(none)), "the first request asked a range");
+  EXPECT(0 < from && from <= 20000, "the second request did not ask from where it stopped");
+  EXPECT(r.same, "the file is not whole");
+  return true;
+}
+
+// ---- H24, H40, H41, H25, H26: a resume against scripted answers ----------------
+
+#define RSIZE 20000
+
+static uint8_t FULL[RSIZE];
+
+static voxgig_value* typed_headers(void) {
+  return cmap(1, "content-type", v_str(READ0->media));
+}
+
+static void override(voxgig_value* headers, voxgig_value* over) {
+  if (!voxgig_is_map(over)) return;
+  voxgig_map* m = voxgig_as_map(over);
+  for (size_t i = 0; i < m->len; i++) {
+    voxgig_value* key = voxgig_new_string(m->entries[i].key);
+    voxgig_delprop(headers, key);
+    voxgig_release(key);
+    if (voxgig_is_string(m->entries[i].value)) {
+      setp(headers, m->entries[i].key, voxgig_retain(m->entries[i].value));
+    }
+  }
+}
+
+// A 200 of the whole file, broken after `at` bytes.
+static voxgig_value* cut_at(size_t at, voxgig_value* over) {
+  voxgig_value* h = typed_headers();
+  setp(h, "etag", v_str("\"k1\""));
+  setp(h, "content-length", v_str("20000"));
+  override(h, over);
+  size_t was = BODY_FAIL_AT;
+  BODY_FAIL_AT = at;
+  voxgig_value* out = answer(200, h, FULL, RSIZE);
+  BODY_FAIL_AT = was;
+  return out;
+}
+
+// A 206 for the rest from `first`, each header overridable or left out
+// (null), with `extra` bytes past what it declares.
+static voxgig_value* rest_from(size_t first, voxgig_value* over, size_t extra) {
+  voxgig_value* h = typed_headers();
+  char text[64];
+  setp(h, "etag", v_str("\"k1\""));
+  snprintf(text, sizeof(text), "bytes %zu-%d/%d", first, RSIZE - 1, RSIZE);
+  setp(h, "content-range", v_str(text));
+  snprintf(text, sizeof(text), "%zu", RSIZE - first);
+  setp(h, "content-length", v_str(text));
+  override(h, over);
+  uint8_t* body = (uint8_t*)calloc(1, RSIZE - first + extra + 1);
+  memcpy(body, FULL + first, RSIZE - first);
+  voxgig_value* out = answer(206, h, body, RSIZE - first + extra);
+  free(body);
+  return out;
+}
+
+static size_t CUT_AT = 5000;
+static voxgig_value* CUT_OVER = NULL;
+static size_t REST_FIRST = 5000;
+static voxgig_value* REST_OVER = NULL;
+static size_t REST_EXTRA = 0;
+static const char* WHOLE_ETAG = "\"k2\"";
+
+static voxgig_value* s_cut(int call, const char* url, voxgig_value* def) {
+  (void)call; (void)url; (void)def;
+  return cut_at(CUT_AT, CUT_OVER);
+}
+
+static voxgig_value* s_rest(int call, const char* url, voxgig_value* def) {
+  (void)call; (void)url; (void)def;
+  return rest_from(REST_FIRST, REST_OVER, REST_EXTRA);
+}
+
+static voxgig_value* s_cut_then_rest(int call, const char* url, voxgig_value* def) {
+  return 0 == call ? s_cut(call, url, def) : s_rest(call, url, def);
+}
+
+static voxgig_value* s_whole(int call, const char* url, voxgig_value* def) {
+  (void)call; (void)url; (void)def;
+  voxgig_value* h = typed_headers();
+  setp(h, "etag", v_str(WHOLE_ETAG));
+  setp(h, "content-length", v_str("20000"));
+  return answer(200, h, FULL, RSIZE);
+}
+
+static void script_reset(void) {
+  CUT_AT = 5000;
+  CUT_OVER = NULL;
+  REST_FIRST = 5000;
+  REST_OVER = NULL;
+  REST_EXTRA = 0;
+}
+
+// A save broken at CUT_AT bytes that kept its partial.
+typedef struct {
+  char* dir;
+  char file[512];
+  char part[600];
+  PNError* err;
+  BinaryResumeToken* token;
+} Kept;
+
+static Kept kept_partial(void) {
+  Kept k;
+  memset(&k, 0, sizeof(k));
+  k.dir = tmpdir();
+  snprintf(k.file, sizeof(k.file), "%s/k.bin", k.dir);
+  BinaryHandle h = read_handle(scripted(s_cut, cmap(1, "attempts", v_int(1)), NULL));
+  binary_handle_save(&h, k.file, cmap(1, "keepPartial", v_bool(true)), NULL, &k.err);
+  k.token = binary_handle_token(&h, NULL);
+  snprintf(k.part, sizeof(k.part), "%s/%s", k.dir, NULL == k.token || NULL == k.token->part ? "" :
+    k.token->part);
+  return k;
+}
+
+static void kept_free(Kept* k) {
+  binary_resume_token_free(k->token);
+  rmtree(k->dir);
+}
+
+static Bytes read_all(const char* path) {
+  Bytes b = { NULL, 0 };
+  FILE* f = fopen(path, "rb");
+  if (NULL == f) return b;
+  char chunk[8192];
+  for (size_t n; 0 < (n = fread(chunk, 1, sizeof(chunk), f));) add(&b, chunk, n);
+  fclose(f);
+  return b;
+}
+
+static bool bytes_same(Bytes a, Bytes b) {
+  bool same = a.len == b.len && (0 == a.len || 0 == memcmp(a.data, b.data, a.len));
+  free(a.data);
+  free(b.data);
+  return same;
+}
+
+static bool exists(const char* path) {
+  struct stat st;
+  return 0 == lstat(path, &st);
+}
+
+// The token used through a fresh scripted client: the code it fails with.
+static PNError* resume_with(voxgig_value* (*fn)(int, const char*, voxgig_value*),
+                            voxgig_value* binopts, const char* file,
+                            const BinaryResumeToken* token, voxgig_value* ctrl, BinaryInfo* info) {
+  BinaryHandle h = read_handle(scripted(fn, binopts, NULL));
+  PNError* err = NULL;
+  binary_handle_save_resume(&h, file, token, NULL, ctrl, &err);
+  if (NULL != info) {
+    memset(info, 0, sizeof(*info));
+    binary_handle_info(&h, info, NULL);
+  }
+  return err;
+}
+
+static char* sha_field(int wide, const uint8_t* data, size_t n) {
+  char* out = (char*)malloc(160);
+  digest_field(wide, data, n, out);
+  return out;
+}
+
+static voxgig_value* over1(const char* name, const char* value) {
+  return cmap(1, name, NULL == value ? v_null() : v_str(value));
+}
+
+static bool h24_continuation(void) {
+  script_reset();
+  Kept k = kept_partial();
+  bool ok = code_is(k.err, "binary_truncated") && NULL != k.token;
+  if (!ok) {
+    kept_free(&k);
+    WHY = "no partial was kept";
+    return false;
+  }
+  Bytes before = read_all(k.part);
+  const char* names[] = { "no etag", "a weak etag", "another etag", "another first byte",
+    "another total", "no total" };
+  voxgig_value* overs[] = { over1("etag", NULL), over1("etag", "W/\"k1\""), over1("etag", "\"k2\""),
+    NULL, over1("content-range", "bytes 5000-19999/30000"),
+    over1("content-range", "bytes 5000-19999/*") };
+  const char* failed_on = NULL;
+  for (int i = 0; i < 6 && NULL == failed_on; i++) {
+    REST_FIRST = 3 == i ? 4000 : 5000;
+    REST_OVER = overs[i];
+    PNError* err = resume_with(s_rest, NULL, k.file, k.token, NULL, NULL);
+    Bytes b = { (char*)malloc(before.len + 1), before.len };
+    memcpy(b.data, before.data, before.len);
+    if (!code_is(err, "binary_resume_invalid") || !bytes_same(read_all(k.part), b) ||
+        exists(k.file)) {
+      failed_on = names[i];
+    }
+  }
+  script_reset();
+  PNError* changed = resume_with(s_whole, cmap(1, "restart", v_bool(false)), k.file, k.token, NULL,
+    NULL);
+  Bytes b = { (char*)malloc(before.len + 1), before.len };
+  memcpy(b.data, before.data, before.len);
+  bool unchanged = bytes_same(read_all(k.part), b);
+
+  BinaryResumeToken* elsewhere = with_field(k.token, "match", "{\"id\":\"p1\",\"other\":\"p2\"}", 0);
+  PNError* other = resume_with(s_rest, NULL, k.file, elsewhere, NULL, NULL);
+  int asked = CALLS;
+  binary_resume_token_free(elsewhere);
+
+  uint8_t* part = FULL + 5000;
+  char* digest = sha_field(0, part, RSIZE - 5000);
+  REST_OVER = over1("content-digest", digest);
+  BinaryInfo info;
+  PNError* saved = resume_with(s_rest, NULL, k.file, k.token, NULL, &info);
+  free(digest);
+  bool whole = file_is(k.file, FULL, RSIZE);
+  size_t left = entries(k.dir, NULL, 0);
+  free(before.data);
+  kept_free(&k);
+  script_reset();
+  if (NULL != failed_on) {
+    snprintf(WHYBUF, sizeof(WHYBUF), "a 206 with %s was taken", failed_on);
+    WHY = WHYBUF;
+    return false;
+  }
+  EXPECT_CODE(changed, "binary_changed");
+  EXPECT(unchanged, "the partial changed");
+  EXPECT_CODE(other, "binary_resume_invalid");
+  EXPECT(0 == asked, "a token for another record made a request");
+  EXPECT(NULL == saved, saved->msg);
+  EXPECT(whole, "the continuation did not complete the file");
+  EXPECT(!info.verified, "a digest of the part verified the file");
+  EXPECT(1 == left, "a partial was left");
+  return true;
+}
+
+static bool h24_final(void) {
+  script_reset();
+  Kept k = kept_partial();
+  REST_EXTRA = 100;
+  PNError* more = resume_with(s_rest, NULL, k.file, k.token, NULL, NULL);
+  int asked = CALLS;
+  bool none = !exists(k.file);
+  kept_free(&k);
+  script_reset();
+  char* dir = tmpdir();
+  char file[512];
+  snprintf(file, sizeof(file), "%s/g.bin", dir);
+  REST_FIRST = 6000;
+  BinaryHandle h = read_handle(scripted(s_cut_then_rest, NULL, NULL));
+  PNError* err = NULL;
+  binary_handle_save(&h, file, NULL, NULL, &err);
+  int calls = CALLS;
+  size_t left = entries(dir, NULL, 0);
+  rmtree(dir);
+  script_reset();
+  EXPECT_CODE(more, "binary_truncated");
+  EXPECT(1 == asked, "more than one request for a continuation too long");
+  EXPECT(none, "a destination was written");
+  EXPECT_CODE(err, "binary_truncated");
+  EXPECT(2 == calls, "not two requests for a continuation that starts elsewhere");
+  EXPECT(0 == left, "something was left");
+  return true;
+}
+
+static bool h40_checked(void) {
+  const char* names[] = { "another media type", "a coded answer" };
+  voxgig_value* overs[] = { over1("content-type", "text/html"), over1("content-encoding", "gzip") };
+  for (int i = 0; i < 2; i++) {
+    script_reset();
+    REST_OVER = overs[i];
+    char* dir = tmpdir();
+    char file[512];
+    snprintf(file, sizeof(file), "%s/g.bin", dir);
+    BinaryHandle h = read_handle(scripted(s_cut_then_rest, NULL, NULL));
+    PNError* err = NULL;
+    binary_handle_save(&h, file, cmap(1, "keepPartial", v_bool(true)), NULL, &err);
+    int calls = CALLS;
+    bool none = !exists(file);
+    char part[600] = "";
+    if (NULL != err && NULL != err->resume) snprintf(part, sizeof(part), "%s/%s", dir, err->resume->part);
+    Bytes first = { (char*)malloc(5000), 5000 };
+    memcpy(first.data, FULL, 5000);
+    bool kept = '\0' != part[0] && bytes_same(read_all(part), first);
+    rmtree(dir);
+
+    char* bare = tmpdir();
+    snprintf(file, sizeof(file), "%s/g.bin", bare);
+    h = read_handle(scripted(s_cut_then_rest, NULL, NULL));
+    PNError* plain = NULL;
+    binary_handle_save(&h, file, NULL, NULL, &plain);
+    size_t left = entries(bare, NULL, 0);
+    rmtree(bare);
+
+    script_reset();
+    Kept k = kept_partial();
+    Bytes before = read_all(k.part);
+    REST_OVER = overs[i];
+    PNError* token = resume_with(s_rest, NULL, k.file, k.token, NULL, NULL);
+    bool unchanged = bytes_same(read_all(k.part), before);
+    bool nofile = !exists(k.file);
+    kept_free(&k);
+    script_reset();
+
+    bool ok = code_is(err, "binary_type_unexpected") && 2 == calls && none && kept &&
+      code_is(plain, "binary_type_unexpected") && 0 == left &&
+      code_is(token, "binary_type_unexpected") && unchanged && nofile;
+    if (!ok) {
+      snprintf(WHYBUF, sizeof(WHYBUF), "%s: calls %d, kept %d, left %zu, unchanged %d, codes %s %s %s",
+        names[i], calls, kept, left, unchanged, NULL == err ? "-" : err->code,
+        NULL == plain ? "-" : plain->code, NULL == token ? "-" : token->code);
+      WHY = WHYBUF;
+      return false;
+    }
+  }
+  return true;
+}
+
+static bool h41_digest(void) {
+  if (!has("digest")) return true;
+  uint8_t* part = FULL + 5000;
+  char* part256 = sha_field(0, part, RSIZE - 5000);
+  char* whole256 = sha_field(0, FULL, RSIZE);
+  char* whole512 = sha_field(1, FULL, RSIZE);
+  char* wrong = sha_field(0, (const uint8_t*)"another file", 12);
+  const char* why = NULL;
+
+  struct { const char* name; const char* value; bool require; const char* code; } cases[] = {
+    { "content-digest", wrong, false, "binary_digest_mismatch" },
+    { "content-digest", part256, true, "binary_digest_required" },
+    { "content-digest", part256, false, NULL },
+    { "repr-digest", whole256, true, NULL },
+    { "repr-digest", whole512, true, NULL },
+    { "repr-digest", wrong, false, "binary_digest_mismatch" },
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]) && NULL == why; i++) {
+    script_reset();
+    Kept k = kept_partial();
+    Bytes before = read_all(k.part);
+    REST_OVER = over1(cases[i].name, cases[i].value);
+    BinaryInfo info;
+    PNError* err = resume_with(s_rest, cases[i].require ? cmap(1, "requireDigest", v_bool(true)) :
+      NULL, k.file, k.token, NULL, &info);
+    bool written = exists(k.file);
+    bool whole = file_is(k.file, FULL, RSIZE);
+    bool unchanged = bytes_same(read_all(k.part), before);
+    kept_free(&k);
+    if (NULL != cases[i].code) {
+      if (!code_is(err, cases[i].code) || written) why = WHYBUF;
+      if (1 == i && !unchanged) why = "the partial changed under requireDigest";
+    } else if (NULL != err) {
+      snprintf(WHYBUF, sizeof(WHYBUF), "case %zu: %s", i, err->msg);
+      why = WHYBUF;
+    } else if (!whole) {
+      why = "the resumed file is not whole";
+    } else if (2 == i && info.verified) {
+      why = "a digest of the part verified the file";
+    } else if (2 < i && (!info.verified || 0 != strcmp(info.digest, 3 == i ? "sha-256" : "sha-512"))) {
+      why = "a whole file's digest was not verified";
+    }
+  }
+
+  script_reset();
+  char* dir = tmpdir();
+  char file[512];
+  snprintf(file, sizeof(file), "%s/g.bin", dir);
+  REST_OVER = over1("content-digest", wrong);
+  BinaryHandle h = read_handle(scripted(s_cut_then_rest, NULL, NULL));
+  PNError* err = NULL;
+  binary_handle_save(&h, file, NULL, NULL, &err);
+  size_t left = entries(dir, NULL, 0);
+  bool mismatch = code_is(err, "binary_digest_mismatch");
+  CUT_OVER = over1("repr-digest", whole256);
+  REST_OVER = over1("content-digest", part256);
+  h = read_handle(scripted(s_cut_then_rest, NULL, NULL));
+  PNError* ok = NULL;
+  binary_handle_save(&h, file, NULL, NULL, &ok);
+  BinaryInfo info;
+  memset(&info, 0, sizeof(info));
+  binary_handle_info(&h, &info, NULL);
+  bool whole = file_is(file, FULL, RSIZE);
+  rmtree(dir);
+  script_reset();
+  free(part256);
+  free(whole256);
+  free(whole512);
+  free(wrong);
+  EXPECT(NULL == why, why);
+  EXPECT(mismatch, "a continuation's wrong digest passed");
+  EXPECT(0 == left, "something was left");
+  EXPECT(NULL == ok, ok->msg);
+  EXPECT(whole && info.verified, "the whole file's digest was not verified across a resume");
+  return true;
+}
+
+// A link is made only where the platform really makes one.
+static bool linked(const char* to, const char* at) {
+  struct stat st;
+  return 0 == symlink(to, at) && 0 == lstat(at, &st) && S_ISLNK(st.st_mode);
+}
+
+static bool h25_reopened(void) {
+  script_reset();
+  Kept k = kept_partial();
+  if (NULL == k.token) {
+    kept_free(&k);
+    WHY = "no partial was kept";
+    return false;
+  }
+  bool hashed = NULL != k.token->sha256;
+  Bytes before = read_all(k.part);
+  char* vdir = tmpdir();
+  char victim[512];
+  snprintf(victim, sizeof(victim), "%s/victim.bin", vdir);
+  write_file(victim, before.data, before.len);
+  char away[700];
+  snprintf(away, sizeof(away), "%s.away", k.part);
+  const char* why = NULL;
+
+  rename(k.part, away);
+  if (linked(victim, k.part)) {
+    PNError* err = resume_with(s_rest, NULL, k.file, k.token, NULL, NULL);
+    if (!code_is(err, "binary_resume_invalid") || 0 != CALLS) why = "a link was taken";
+    if (!file_is(victim, before.data, before.len)) why = "the victim changed";
+    unlink(k.part);
+  } else {
+    printf("binary: H25's link case skipped, this platform made no symbolic link\n");
+  }
+  rename(away, k.part);
+
+  char hard[600];
+  snprintf(hard, sizeof(hard), "%s.hard", victim);
+  if (0 == link(k.part, hard)) {
+    PNError* err = resume_with(s_rest, NULL, k.file, k.token, NULL, NULL);
+    if (NULL == why && (!code_is(err, "binary_resume_invalid") || 0 != CALLS)) {
+      why = "a second link was taken";
+    }
+    unlink(hard);
+  }
+
+  Bytes other = { (char*)malloc(before.len), before.len };
+  memcpy(other.data, before.data, before.len);
+  other.data[100] = (char)(other.data[100] ^ 0xff);
+  write_file(k.part, other.data, other.len);
+  PNError* content = resume_with(s_rest, NULL, k.file, k.token, NULL, NULL);
+  if (NULL == why && (!code_is(content, "binary_resume_invalid") || 0 != CALLS)) {
+    why = "other content was taken";
+  }
+  if (NULL == why && !file_is(k.part, other.data, other.len)) why = "the partial was written";
+  free(other.data);
+  write_file(k.part, before.data, before.len);
+
+  char dest[600];
+  snprintf(dest, sizeof(dest), "%s/z.bin", k.dir);
+  PNError* elsewhere = resume_with(s_rest, NULL, dest, k.token, NULL, NULL);
+  if (NULL == why && (!code_is(elsewhere, "binary_resume_invalid") || 0 != CALLS)) {
+    why = "another destination took the partial";
+  }
+  snprintf(dest, sizeof(dest), "%s/k", k.dir);
+  PNError* prefixed = resume_with(s_rest, NULL, dest, k.token, NULL, NULL);
+  if (NULL == why && (!code_is(prefixed, "binary_resume_invalid") || 0 != CALLS)) {
+    why = "a destination it prefixes took the partial";
+  }
+  BinaryResumeToken* unbound = with_field(k.token, "sha256", NULL, 0);
+  PNError* nohash = resume_with(s_rest, NULL, k.file, unbound, NULL, NULL);
+  binary_resume_token_free(unbound);
+  if (NULL == why && (!code_is(nohash, "binary_resume_invalid") || 0 != CALLS)) {
+    why = "a token without a hash was taken";
+  }
+  bool unchanged = file_is(k.part, before.data, before.len);
+  bool nofile = !exists(k.file);
+  free(before.data);
+  rmtree(vdir);
+  kept_free(&k);
+  script_reset();
+  EXPECT(hashed, "the token binds no content");
+  EXPECT(NULL == why, why);
+  EXPECT(unchanged, "the partial changed");
+  EXPECT(nofile, "a destination was written");
+  return true;
+}
+
+static const char* SWAP_PART = NULL;
+static const char* SWAP_VICTIM = NULL;
+static bool SWAPPED = false;
+static bool SWAP_LINKED = false;
+
+static voxgig_value* swapping(void* ud, voxgig_value* p) {
+  (void)ud; (void)p;
+  if (SWAPPED) return voxgig_new_undef();
+  SWAPPED = true;
+  char away[700];
+  snprintf(away, sizeof(away), "%s.away", SWAP_PART);
+  rename(SWAP_PART, away);
+  SWAP_LINKED = linked(SWAP_VICTIM, SWAP_PART);
+  return voxgig_new_undef();
+}
+
+static bool h25_swapped(void) {
+  script_reset();
+  Kept k = kept_partial();
+  char* vdir = tmpdir();
+  char victim[512];
+  snprintf(victim, sizeof(victim), "%s/victim.bin", vdir);
+  write_file(victim, "VICTIM", 6);
+  SWAP_PART = k.part;
+  SWAP_VICTIM = victim;
+  SWAPPED = false;
+  SWAP_LINKED = false;
+  PNError* err = resume_with(s_rest, NULL, k.file, k.token,
+    cmap(1, "progress", vfn(swapping, NULL)), NULL);
+  bool untouched = file_is(victim, "VICTIM", 6);
+  bool nofile = !exists(k.file);
+  rmtree(vdir);
+  kept_free(&k);
+  script_reset();
+  if (SWAPPED && !SWAP_LINKED) {
+    printf("binary: H25's swap case skipped, this platform made no symbolic link\n");
+    return true;
+  }
+  EXPECT(SWAPPED, "no progress was reported");
+  EXPECT_CODE(err, "binary_resume_invalid");
+  EXPECT(untouched, "the victim was written");
+  EXPECT(nofile, "the destination was written");
+  return true;
+}
+
+static voxgig_value* s_kept_then_whole(int call, const char* url, voxgig_value* def) {
+  if (0 == call) return cut_at(7000, NULL);
+  voxgig_value* range = getp(getp(def, "headers"), "range");
+  if (voxgig_is_string(range)) return rest_from(7000, NULL, 0);
+  WHOLE_ETAG = "\"k1\"";
+  voxgig_value* out = s_whole(call, url, def);
+  WHOLE_ETAG = "\"k2\"";
+  return out;
+}
+
+static bool same_token(const BinaryResumeToken* a, const BinaryResumeToken* b) {
+  if (NULL == a || NULL == b) return a == b;
+  char* x = binary_resume_token_json(a);
+  char* y = binary_resume_token_json(b);
+  bool same = 0 == strcmp(x, y);
+  free(x);
+  free(y);
+  return same;
+}
+
+static bool h26_on_error(void) {
+  script_reset();
+  char* dir = tmpdir();
+  char a[512];
+  char b[512];
+  snprintf(a, sizeof(a), "%s/a.bin", dir);
+  snprintf(b, sizeof(b), "%s/b.bin", dir);
+  BinaryHandle h = read_handle(scripted(s_kept_then_whole, cmap(1, "attempts", v_int(1)), NULL));
+  PNError* err = NULL;
+  binary_handle_save(&h, a, cmap(1, "keepPartial", v_bool(true)), NULL, &err);
+  BinaryResumeToken* resume = NULL == err ? NULL : binary_resume_token_copy(err->resume);
+  char* shown = NULL == err ? NULL : pn_error_str(err);
+  bool offset = NULL != resume && 7000 == resume->offset;
+  bool pathless = NULL != shown && NULL == strstr(shown, dir) && NULL != strstr(shown, "resume");
+  BinaryResumeToken* cell = binary_handle_token(&h, NULL);
+  bool first = same_token(cell, resume);
+  binary_resume_token_free(cell);
+  PNError* other = NULL;
+  binary_handle_save(&h, b, NULL, NULL, &other);
+  cell = binary_handle_token(&h, NULL);
+  bool kept = same_token(cell, resume);
+  binary_resume_token_free(cell);
+  PNError* again = NULL;
+  if (NULL != resume) binary_handle_save_resume(&h, a, resume, NULL, NULL, &again);
+  bool whole = file_is(a, FULL, RSIZE);
+  cell = binary_handle_token(&h, NULL);
+  bool dropped = NULL == cell;
+  binary_resume_token_free(cell);
+  char only[256];
+  size_t left = entries(dir, only, sizeof(only));
+  bool named = 2 == left && exists(a) && exists(b);
+  rmtree(dir);
+  free(shown);
+  binary_resume_token_free(resume);
+  EXPECT(offset, "the error carries no token at its offset");
+  EXPECT(pathless, "the error names a path, or shows no token");
+  EXPECT(first, "token() is not the error's token");
+  EXPECT(NULL == other, other->msg);
+  EXPECT(kept, "a later save of the slot dropped the token");
+  EXPECT(NULL == again, again->msg);
+  EXPECT(whole, "the resumed file is not whole");
+  EXPECT(dropped, "the token outlived its partial");
+  EXPECT(named, "the directory holds more than the two files");
+  return true;
+}
+
+// H38: a body fault touches a transfer and nothing else.
+static voxgig_value* s_json_then_file(int call, const char* url, voxgig_value* def) {
+  (void)url; (void)def;
+  if (0 == call) {
+    voxgig_value* h = cmap(1, "content-type", v_str("application/json"));
+    const char* json = "{\"id\":\"p1\",\"name\":\"abcdefghijklmnop\"}";
+    voxgig_value* out = answer(200, h, json, strlen(json));
+    setp(out, "body", v_str(json));
+    setp(out, "json", json_thunk(json_parse(json)));
+    return out;
+  }
+  return answer(200, file_headers(sizeof(CONTENT)), CONTENT, sizeof(CONTENT));
+}
+
+static bool h38_faults(void) {
+  Feature* probe = make_feature("netsim");
+  if (0 != strcmp(probe->vt->name(probe), "netsim")) {
+    printf("binary: H38's case skipped, this SDK has no netsim feature\n");
+    return true;
+  }
+  voxgig_value* netsim = cmap(2, "active", v_bool(true), "body", cmap(2,
+    "cut", cmap(1, "after", v_int(10)), "corrupt", cmap(1, "at", v_int(2))));
+  ProjectNameSDK* sdk = scripted(s_json_then_file, NULL, cmap(1, "feature", cmap(2,
+    "binary", cmap(1, "active", v_bool(true)), "netsim", netsim)));
+  PNError* err = NULL;
+  voxgig_value* data = sdk_direct(sdk, cmap(2, "path", v_str("/x"), "method", v_str("GET")), &err);
+  bool whole = NULL == err && NULL != strstr(voxgig_jsonify(data, NULL), "abcdefghijklmnop");
+  BinaryHandle h = read_handle(sdk);
+  size_t len = 0;
+  PNError* cut = NULL;
+  free(binary_handle_bytes(&h, NULL, NULL, &len, &cut));
+  PNError* next = NULL;
+  uint8_t* got = binary_handle_bytes(&h, NULL, NULL, &len, &next);
+  bool clean = NULL != got && sizeof(CONTENT) == len && 0 == memcmp(got, CONTENT, len);
+  free(got);
+  EXPECT(whole, NULL == err ? "the JSON call took the fault" : err->msg);
+  EXPECT_CODE(cut, "binary_truncated");
+  EXPECT(NULL == next && clean, "the next bytes() was not whole");
   return true;
 }
 
@@ -3517,6 +4615,24 @@ int main(void) {
   if (NULL != PART0) {
     hard("H21: a multipart create answered 302 is refused; a 303 is followed", h21_multipart_302);
   }
+  for (size_t i = 0; i < RSIZE; i++) FULL[i] = (uint8_t)((i * 11 + 17) & 255);
+  if (NULL != READ0 && has("fs") && has("resume")) {
+    hard("H24: a token resume takes a 206 only as its continuation; the partial is left as it was",
+      h24_continuation);
+    hard("H24: a continuation that sends more than it declared, or starts elsewhere, is final",
+      h24_final);
+    hard("H40: a continuation is checked as the first answer is: its media type and its coding",
+      h40_checked);
+    if (has("digest")) {
+      hard("H41: a digest on a resumed download is verified, or it does not count", h41_digest);
+    }
+    hard("H25: a kept partial that is a link, has another name, or other content is refused",
+      h25_reopened);
+    hard("H25: a partial swapped for a link while it is written is never moved into place",
+      h25_swapped);
+    hard("H26: a failed save's token is on its error, and a later save of the slot keeps it",
+      h26_on_error);
+  }
   printf("binary: hardening ran %d case(s), %d failed\n", HARD_RAN, HARD_FAILED);
   CHECK(0 < HARD_RAN && 0 == HARD_FAILED, "every hardening case passes");
 
@@ -3526,6 +4642,11 @@ int main(void) {
       wire("H30: the idle limit times the network, not a reader that waits", h30_idle_reader);
     }
     if (has("fs")) wire("H23: a body closed early fails a save and leaves nothing behind", h23_cut_save);
+    if (has("fs") && has("resume")) {
+      wire("H23: a body closed early is asked again from where it stopped, and completes",
+        h23_cut_resumed);
+    }
+    wire("H38: a simulated body fault touches a transfer and nothing else", h38_faults);
     wire("H28: a suffix range is answered whole, or refused", h28_suffix);
   }
   if (NULL != PART0) {
@@ -3538,6 +4659,34 @@ int main(void) {
   printf("binary: transport ran %d case(s), %d failed\n", WIRE_RAN, WIRE_FAILED);
   CHECK(0 < WIRE_RAN && 0 == WIRE_FAILED, "every transport case passes");
   CHECK(0 < STORE_RAN && 0 == STORE_FAILED, "every store case passes");
+
+  if (NULL != READ0 && has("fs") && has("resume")) {
+    resumed("a cut body is asked again from where it stopped, If-Range on its validator", rs1_cut);
+    resumed("three cuts at different offsets still make one whole file", rs2_cuts);
+    resumed("a server that ignores the range restarts the file from zero, and says so", rs3_norange);
+    resumed("a file that changes between attempts is never joined: it restarts whole", rs4_retag);
+    resumed("with restart: false a changed file fails binary_changed, and leaves nothing",
+      rs5_no_restart);
+    resumed("a server that answers a resume with another version is refused", rs6_lie);
+    resumed("a weak validator means no resume: one request, and the failure is final", rs7_weak);
+    resumed("the attempts option bounds the loop", rs8_attempts);
+    if (has("digest")) resumed("the digest is verified over the whole resumed file", rs9_digest);
+    resumed("a kept partial resumes in another client from its token", rs10_token);
+    if (has("stream")) resumed("stream() is not resumed: a cut stream fails once", rs11_stream);
+    resumed("offline: a cut in the store's answer is resumed to the whole file", ro1_cut);
+    if (has("digest")) {
+      resumed("offline: a corrupt byte fails the digest, and nothing is kept", ro2_corrupt);
+    }
+    resumed("offline: a stall shorter than the idle limit is waited through", ro3_stall);
+  } else if (NULL != READ0 && has("fs")) {
+    resumed("without the resume plugin a cut save fails once, and a token is refused",
+      rs_without_plugin);
+  }
+  if (NULL != READ0) {
+    printf("binary: resume ran %d case(s), %d failed\n", RESUME_RAN, RESUME_FAILED);
+    CHECK(0 < RESUME_RAN || !has("fs"), "this SDK has a save() to resume");
+    CHECK(0 == RESUME_FAILED, "every resume case passes");
+  }
 
   printf("binary: ran %d case(s), %d failed\n", RAN, FAILED);
   CHECK(0 < RAN, "this SDK has a binary slot to drive");

@@ -16,8 +16,9 @@ require(Cwd::abs_path("$__dir/../core/context.pm"));
 
 
 # What every source answers: its size when known, whether it can be read
-# again for another attempt, and a fresh reader of its content: a coderef
-# answering the next chunk of bytes, undef at the end, dying on a failure.
+# again for another attempt, and a fresh reader of its content (`open`, or
+# `open_at` from an offset): a coderef answering the next chunk of bytes,
+# undef at the end, dying on a failure.
 # A source serialised anywhere is described, never copied, and never names
 # a path.
 package ProjectNameBinarySourceBase;
@@ -70,8 +71,13 @@ sub size { length $_[0]->{data} }
 sub replayable { 1 }
 
 sub open {
-  my ($self) = @_;
-  my $data = $self->{data};
+  my ($self, $ctx) = @_;
+  return $self->open_at($ctx, 0);
+}
+
+sub open_at {
+  my ($self, $ctx, $offset) = @_;
+  my $data = substr($self->{data}, $offset // 0);
   return sub { my $out = $data; $data = undef; return $out };
 }
 

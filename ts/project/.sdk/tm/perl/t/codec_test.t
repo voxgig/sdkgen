@@ -39,6 +39,12 @@ sub accessors {
 }
 
 # A value for each path parameter a point names.
+# An upload session's append is its driver's, not a slot.
+sub is_session {
+  my ($accessor) = @_;
+  return $PROBE->$accessor()->can('resume') ? 1 : 0;
+}
+
 sub params {
   my ($point) = @_;
   my %out;
@@ -229,7 +235,7 @@ sub cases {
           } };
         }
 
-        if (ref $rb eq 'HASH' && $writes && 'raw' eq ($rb->{kind} // '')) {
+        if (ref $rb eq 'HASH' && $writes && 'raw' eq ($rb->{kind} // '') && !is_session($accessor)) {
           my $binary = truthy($rb->{binary});
           push @out, { name => "$label sends a raw " . ($binary ? 'binary' : 'text') . ' body',
             run => sub {
@@ -803,7 +809,7 @@ sub drain {
   my @slots;
   my $acc = accessors($PROBE);
   for my $ename (sort keys %{ $CONFIG->{entity} }) {
-    next unless defined $acc->{$ename};
+    next unless defined $acc->{$ename} && !is_session($acc->{$ename});
     my $ops = $CONFIG->{entity}{$ename}{op} || {};
     for my $opname (qw(load update patch create)) {
       for my $point (@{ ($ops->{$opname} || {})->{points} || [] }) {
@@ -1019,7 +1025,7 @@ subtest 'codec: core read: H31: the core read refuses a coded answer, another ty
   my $acc = accessors($PROBE);
   my $read;
   for my $ename (sort keys %{ $CONFIG->{entity} }) {
-    next unless defined $acc->{$ename};
+    next unless defined $acc->{$ename} && !is_session($acc->{$ename});
     for my $point (@{ ($CONFIG->{entity}{$ename}{op}{load} || {})->{points} || [] }) {
       my $rs = $point->{response};
       $read //= { accessor => $acc->{$ename}, point => $point }

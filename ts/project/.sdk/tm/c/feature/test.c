@@ -985,6 +985,7 @@ typedef struct {
   voxgig_value* net;
   Fetcher* inner;
   int64_t calls;
+  TransferFaults* faults;
 } TestNetsimState;
 
 static int64_t test_pick_latency(voxgig_value* net) {
@@ -1046,7 +1047,8 @@ static voxgig_value* test_netsim_fn(Fetcher* self, Context* ctx, const char* url
     *err = context_make_error(ctx, "request_aborted", "request aborted");
     return NULL;
   }
-  return st->inner->fn(st->inner, ctx, url, fetchdef, err);
+  voxgig_value* res = st->inner->fn(st->inner, ctx, url, fetchdef, err);
+  return NULL == *err ? transfer_faults_apply(st->faults, ctx, res, fetchdef) : res;
 }
 
 // ---- fixture id normalisation (walk callback) -----------------------------
@@ -1116,6 +1118,7 @@ static void test_init(Feature* f, Context* ctx, voxgig_value* options) {
     ns->net = net;
     ns->inner = test_fetcher;
     ns->calls = 0;
+    ns->faults = transfer_faults_new(getp(net, "body"), net);
     Fetcher* wrapped = (Fetcher*)calloc(1, sizeof(Fetcher));
     wrapped->fn = test_netsim_fn;
     wrapped->state = ns;

@@ -217,7 +217,10 @@ describe('codec tier', () => {
       for (const name of RESUMABLE_PLUGINS) {
         ok(resumable.includes(name), t + ': no ' + name + ' plugin')
       }
-      const suite = readFileSync(Path.join(TM, t, shipped.suites[0]), 'utf8')
+      // A suite may be split over the files of its directory.
+      const dir = shipped.suites[0].slice(0, shipped.suites[0].lastIndexOf('/') + 1)
+      const suite = walk(Path.join(TM, t)).filter((f) => f.startsWith(dir))
+        .map((f) => readFileSync(Path.join(TM, t, f), 'utf8')).join('\n')
       for (const line of RESUMABLE_LINES) {
         ok(suite.includes(line), t + ': its binary suite never prints ' + line)
       }

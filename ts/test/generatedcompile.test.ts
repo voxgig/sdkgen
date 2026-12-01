@@ -14201,7 +14201,7 @@ const BINARY_PLUGINS = ['digest', 'fs', 'resume', 'stream']
 
 // The targets whose binary suite resumes a broken save(): their lane
 // requires the resume line. Another joins as its resume port lands.
-const RESUME_TARGETS = ['csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'ts']
+const RESUME_TARGETS = ['c', 'csharp', 'elixir', 'go', 'java', 'js', 'kotlin', 'lua', 'ocaml', 'perl', 'php', 'py', 'rb', 'rust', 'scala', 'ts']
 
 const RESUME_LINE = /binary: resume ran (\d+) case\(s\), (\d+) failed/
 
@@ -14223,7 +14223,7 @@ const SESSION_LINE = /binary: session ran (\d+) case\(s\), (\d+) failed/
 
 // The targets whose binary suite drives upload sessions, in both dialects:
 // their lane generates the session entities and turns the dialect plugins on.
-const SESSION_TARGETS = ['go', 'js', 'php', 'py', 'rb', 'ts']
+const SESSION_TARGETS = ['go', 'java', 'js', 'perl', 'php', 'py', 'rb', 'ts']
 
 const SESSION_PLUGINS = ['session-rufh', 'session-tus']
 
@@ -14457,6 +14457,13 @@ for my $fn (sub { $ent->binary('audio')->save('x') }, sub { $ent->binary('audio'
   my $ok = eval { $fn->(); 1 };
   push @codes, $ok ? 'none' : (ref $@ && $@->can('code') ? $@->code : "$@");
 }
+# An upload session's send(), where the SDK has a session entity.
+my ($session) = grep { ref $_ && $_->can('resume') }
+  map { my $m = $_; eval { $client->$m() } } grep { /^[A-Z]/ && !/^[A-Z_]+$/ && $cls->can($_) } do { no strict 'refs'; sort keys %{$cls . '::'} };
+if ($session) {
+  my $ok = eval { $session->send('x'); 1 };
+  push @codes, $ok ? 'none' : (ref $@ && $@->can('code') ? $@->code : "$@");
+}
 print 'BINARY-OFF ' . join(',', @codes) . "\\n";
 `
 
@@ -14644,6 +14651,14 @@ public class BinaryOffProbe {
     tryit(codes, () -> h.getClass().getMethod("stream").invoke(h));
     tryit(codes, () -> client.binary.path("x"));
     tryit(codes, () -> client.binary.stream(List.of()));
+    for (java.lang.reflect.Method m : client.getClass().getMethods()) {
+      if (1 == m.getParameterCount() && Map.class == m.getParameterTypes()[0]
+          && "upload".equalsIgnoreCase(m.getName())) {
+        Object up = m.invoke(client, new Object[] {null});
+        tryit(codes, () -> up.getClass().getMethod("send", Object.class, Map.class, Map.class)
+            .invoke(up, new byte[0], null, null));
+      }
+    }
     System.out.println("BINARY-OFF " + String.join(",", codes));
   }
 }

@@ -8,6 +8,23 @@
 #include <string.h>
 #include <stdio.h>
 
+static char* cleaned(Context* ctx, const char* s) {
+  return NULL == s ? NULL : clean_str(ctx, s);
+}
+
+// The failed call's resume token, on the error that reaches the caller.
+static BinaryResumeToken* cleaned_token(Context* ctx, const BinaryResumeToken* t) {
+  if (NULL == t) return NULL;
+  BinaryResumeToken* out = binary_resume_token_copy(t);
+  char** fields[] = { &out->entity, &out->match, &out->slot, &out->part, &out->etag, &out->sha256 };
+  for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); i++) {
+    char* raw = *fields[i];
+    *fields[i] = cleaned(ctx, raw);
+    free(raw);
+  }
+  return out;
+}
+
 voxgig_value* make_error_util(Context* ctx, PNError* err, PNError** out) {
   Operation* op = ctx->op;
   const char* opname = op->name;
@@ -51,6 +68,7 @@ voxgig_value* make_error_util(Context* ctx, PNError* err, PNError** out) {
   sdk_err->status = result->status;
   sdk_err->cause = use->cause;
   sdk_err->timeout = use->timeout;
+  sdk_err->resume = cleaned_token(ctx, use->resume);
 
   c->err = sdk_err;
 

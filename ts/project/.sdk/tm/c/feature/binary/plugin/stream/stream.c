@@ -82,7 +82,7 @@ static BinarySource stream_source(Context* ctx, BinaryReadFn read, void* user, i
 }
 
 static const BinaryPlugin STREAM_PLUGIN = {
-  "stream", stream_source, NULL, NULL, NULL, NULL, NULL, NULL,
+  "stream", stream_source, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
 };
 
 void* binary_stream_plugin(void) {

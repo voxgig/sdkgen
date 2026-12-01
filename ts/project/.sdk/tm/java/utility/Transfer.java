@@ -332,12 +332,34 @@ public final class Transfer {
     }
   }
 
+  // A Location an answer gives on another origin than the request's names a
+  // resource there, such as an upload session: a capability from the moment
+  // the answer arrives.
+  static void registerLocation(Context ctx, Object requested, Object response) {
+    Object headers = response instanceof Map ? ((Map<String, Object>) response).get("headers")
+        : null;
+    String location = JAVAPACKAGE.core.Response.headerValue(headers, "location");
+    if (location.isEmpty()) {
+      return;
+    }
+    try {
+      URI from = new URI(String.valueOf(requested));
+      URI to = from.resolve(location);
+      if (to.getHost() != null && !origin(to).equals(origin(from))) {
+        registerCapability(ctx, to);
+      }
+    }
+    catch (Exception err) {
+      // Not a URL: nothing to register.
+    }
+  }
+
   private static boolean loopback(URI url) {
     String host = url.getHost();
     return host != null && LOOPBACK.contains(host.toLowerCase(Locale.ROOT));
   }
 
-  private static String origin(URI uri) {
+  public static String origin(URI uri) {
     String scheme = String.valueOf(uri.getScheme()).toLowerCase(Locale.ROOT);
     int port = uri.getPort() < 0 ? ("https".equals(scheme) ? 443 : 80) : uri.getPort();
     return scheme + "://" + String.valueOf(uri.getHost()).toLowerCase(Locale.ROOT) + ":" + port;

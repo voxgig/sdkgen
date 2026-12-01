@@ -13,6 +13,7 @@ require(Cwd::abs_path("$__dir/../lib/Voxgig/Struct.pm"));
 require(Cwd::abs_path("$__dir/../core/response.pm"));
 require(Cwd::abs_path("$__dir/../core/result.pm"));
 require(Cwd::abs_path("$__dir/../core/helpers.pm"));
+require(Cwd::abs_path("$__dir/fetcher.pm"));
 
 package ProjectNameUtilities;
 
@@ -70,6 +71,7 @@ $REGISTRY{make_request} = sub {
     });
   }
   elsif (Voxgig::Struct::ismap($fetched)) {
+    ProjectNameUtilities::register_location($ctx, $url, $fetched);
     $response = ProjectNameResponse->new($fetched);
   }
   else {

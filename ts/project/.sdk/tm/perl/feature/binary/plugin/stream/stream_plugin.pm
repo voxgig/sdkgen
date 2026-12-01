@@ -46,6 +46,14 @@ sub release {
 
 sub open {
   my ($self, $ctx) = @_;
+  return $self->open_at($ctx, 0);
+}
+
+# From an offset, the bytes before it are read and dropped: a stream cannot
+# seek, and is read once either way.
+sub open_at {
+  my ($self, $ctx, $offset) = @_;
+  $offset //= 0;
   die $ctx->make_error('binary_source_spent', 'A stream source is read once, and this one has '
     . 'been: build a new one to send it again.') if $self->{spent};
   $self->{spent} = 1;
@@ -57,7 +65,7 @@ sub open {
   my $size = $self->{size};
   my $count = 0;
   my $done = 0;
-  return sub {
+  my $read = sub {
     return undef if $done;
     my $chunk = eval { $next->() };
     if (my $err = $@) {
@@ -81,6 +89,21 @@ sub open {
     die $ctx->make_error('binary_source_refused', "A stream source gave $count of the $size "
       . 'bytes it declared.') if defined $size && $count != $size;
     return undef;
+  };
+  return $read unless $offset;
+  my $skip = $offset;
+  return sub {
+    while (0 < $skip) {
+      my $chunk = $read->();
+      return undef unless defined $chunk;
+      if (length $chunk > $skip) {
+        $chunk = substr($chunk, $skip);
+        $skip = 0;
+        return $chunk;
+      }
+      $skip -= length $chunk;
+    }
+    return $read->();
   };
 }
 

@@ -26,6 +26,12 @@ typedef struct {
 } InfoEntry;
 
 typedef struct {
+  Entity* entity;
+  char* slot;
+  BinaryResumeToken* token;
+} TokenEntry;
+
+typedef struct {
   Feature base;
   char* name;
   bool active;
@@ -33,20 +39,16 @@ typedef struct {
   const BinaryPlugin* stream;
   const BinaryPlugin* fs;
   const BinaryPlugin* digest;
+  const BinaryPlugin* resume;
   BinaryApi api;
   InfoEntry* infos;
   size_t ninfo;
+  TokenEntry* tokens;
+  size_t ntoken;
 } BinaryFeature;
 
-// What a body must add up to: its declared length, else a cap named by the
-// option that sets it.
-typedef struct {
-  int64_t length; // -1: undeclared
-  int64_t cap;    // -1: none
-  const char* cap_name;
-  char algorithm[16]; // "" when nothing is verified
-  char* value;
-} Expect;
+typedef BinaryExpect Expect;
+
 
 typedef struct Call Call;
 
@@ -84,6 +86,10 @@ struct Call {
   voxgig_value* opts;
   // A deferred read's body, for stream().
   Verified* deferred;
+  // A save() continuing a token: the partial checked before the request,
+  // which its sink takes, and the token's copy.
+  BinaryKept* kept;
+  BinaryResumeToken* resume;
 };
 
 struct BinaryReadStream {
@@ -455,7 +461,7 @@ static void tick(BinaryTransfer* t, bool final) {
     "count", v_int(t->count),
     "total", 0 <= t->total ? v_int(t->total) : voxgig_new_undef(),
     "attempt", v_int(t->attempt),
-    "restarted", v_bool(1 < t->attempt));
+    "restarted", v_bool(0 <= t->restarted ? 1 == t->restarted : 1 < t->attempt));
   call_vfn(c->progress, p);
 }
 
@@ -472,6 +478,48 @@ static void record(BinaryFeature* f, Entity* e, const char* slot, const BinaryTr
   f->infos[f->ninfo].slot = strdup(slot);
   f->infos[f->ninfo].info = t->info;
   f->ninfo++;
+}
+
+static TokenEntry* token_cell(BinaryFeature* f, Entity* e, const char* slot) {
+  for (size_t i = 0; i < f->ntoken; i++) {
+    if (f->tokens[i].entity == e && 0 == strcmp(f->tokens[i].slot, slot)) return &f->tokens[i];
+  }
+  f->tokens = (TokenEntry*)realloc(f->tokens, (f->ntoken + 1) * sizeof(TokenEntry));
+  TokenEntry* cell = &f->tokens[f->ntoken++];
+  cell->entity = e;
+  cell->slot = strdup(slot);
+  cell->token = NULL;
+  return cell;
+}
+
+// The slot's last kept partial, a convenience: the call that kept it also
+// has it on its error.
+static void keep_token(void* call, BinaryResumeToken* token) {
+  Call* c = (Call*)call;
+  TokenEntry* cell = token_cell(c->f, c->hcall->entity, c->hcall->slot);
+  binary_resume_token_free(cell->token);
+  cell->token = token;
+}
+
+// A call forgets the slot's token only when it is that call's own partial.
+static void drop_token(void* call, const char* part) {
+  Call* c = (Call*)call;
+  TokenEntry* cell = token_cell(c->f, c->hcall->entity, c->hcall->slot);
+  if (NULL != cell->token && NULL != part && NULL != cell->token->part &&
+      0 == strcmp(cell->token->part, part)) {
+    binary_resume_token_free(cell->token);
+    cell->token = NULL;
+  }
+}
+
+static BinaryResumeToken* token_of(void* feature, Entity* e, const char* slot) {
+  BinaryFeature* f = (BinaryFeature*)feature;
+  for (size_t i = 0; i < f->ntoken; i++) {
+    if (f->tokens[i].entity == e && 0 == strcmp(f->tokens[i].slot, slot)) {
+      return binary_resume_token_copy(f->tokens[i].token);
+    }
+  }
+  return NULL;
 }
 
 static bool info_of(void* feature, Entity* e, const char* slot, BinaryInfo* out) {
@@ -513,6 +561,7 @@ static Call* call_new(BinaryFeature* f, BinaryCall* hcall, voxgig_value* opts, v
   c->t.total = -1;
   c->t.feature = c;
   c->t.tick = tick;
+  c->t.restarted = -1;
   c->last_tick = -PROGRESS_INTERVAL;
   c->t.if_match = get_str(opts, "ifMatch");
   c->t.if_none_match = get_str(opts, "ifNoneMatch");
@@ -522,6 +571,8 @@ static Call* call_new(BinaryFeature* f, BinaryCall* hcall, voxgig_value* opts, v
 }
 
 static void call_free(Call* c) {
+  if (NULL != c->kept) c->f->fs->release(c->kept);
+  binary_resume_token_free(c->resume);
   free((char*)c->own.slot);
   free(c);
 }
@@ -585,6 +636,7 @@ static PNError* expect_of(Call* c, Context* ctx, Response* response, Expect* out
   char coding[128];
   transfer_content_coding(headers, coding, sizeof(coding));
   bool encoded = '\0' != coding[0];
+  out->coded = encoded;
   snprintf(t->info.etag, sizeof(t->info.etag), "%s", response_header(headers, "etag"));
   disposition_name(response_header(headers, "content-disposition"), t->info.name);
 
@@ -607,6 +659,10 @@ static PNError* expect_of(Call* c, Context* ctx, Response* response, Expect* out
     if (!transfer_content_range(cr, &answered) || !transfer_range_answered(t, &answered)) {
       char msg[192];
       char rt[64];
+      if (NULL != t->resume_from) {
+        return err_of(ctx, "binary_resume_invalid", "The resume token does not fit this download: "
+          "the server answered a range other than the rest of the file.");
+      }
       if (t->ranged) {
         range_text(t, rt, sizeof(rt));
         snprintf(msg, sizeof(msg), "The server answered a range other than the one asked for "
@@ -656,7 +712,9 @@ static PNError* expect_of(Call* c, Context* ctx, Response* response, Expect* out
     return err_of(ctx, "binary_digest_mismatch", msg);
   }
   bool require = fopt_bool(f->options, "requireDigest", false);
-  if (!digest && require) {
+  // A resume's partial answer: the plugin asks for a digest of the whole file.
+  bool resuming = 206 == response->status && NULL != t->resume_from;
+  if (!digest && require && !resuming) {
     free(value);
     return err_of(ctx, "binary_digest_required", encoded
       ? "The server answered a coded file, whose digest cannot be verified, and this SDK "
@@ -847,7 +905,7 @@ static PNError* make_sink(Call* c, Context* ctx, BinarySink* out) {
     char* file = fs->target(ctx, inside, replace, &err);
     free(inside);
     if (NULL == err) {
-      err = fs->sink(ctx, file, replace, out);
+      err = fs->sink(ctx, file, replace, NULL, out);
       free(file);
     }
     if (NULL != err && served && 0 == strcmp(err->code, "binary_exists")) {
@@ -858,7 +916,18 @@ static PNError* make_sink(Call* c, Context* ctx, BinarySink* out) {
     }
     return err;
   }
-  return fs->sink(ctx, c->path, overwrite, out);
+  return fs->sink(ctx, c->path, overwrite, c->kept, out);
+}
+
+// ---- what the resume plugin is handed ------------------------------------------
+
+static PNError* env_expect(void* call, Context* ctx, Response* response, BinaryExpect* out) {
+  return expect_of((Call*)call, ctx, response, out);
+}
+
+static bool env_hasher(void* call, const char* algorithm, BinaryHasher* out) {
+  const BinaryPlugin* digest = ((Call*)call)->f->digest;
+  return NULL != digest && digest->hasher(algorithm, out);
 }
 
 // The feature's copy of a download, called by the raw reader.
@@ -872,19 +941,35 @@ static PNError* receive(BinaryTransfer* t, Context* ctx, Response* response) {
     return err;
   }
 
-  Verified* v = verified_new(c, ctx, response, &expect);
   if (MODE_DEFER == c->mode) {
-    c->deferred = v;
+    c->deferred = verified_new(c, ctx, response, &expect);
     return NULL;
   }
 
   BinarySink sink;
+  memset(&sink, 0, sizeof(sink));
   err = make_sink(c, ctx, &sink);
   if (NULL != err) {
-    verified_free(v);
+    free(expect.value);
     response_body_cancel(response);
     return err;
   }
+
+  // A sink that can be kept is resumed through, where the plugin is.
+  if (NULL != c->f->resume && NULL != sink.keep) {
+    Entity* e = c->hcall->entity;
+    char* match = binary_match_json(e->vt->matchv(e, NULL));
+    BinaryResumeEnv env = {
+      c, e->vt->get_name(e), match, c->f->options, NULL != c->f->digest,
+      env_expect, offered_digest, env_hasher, keep_token, drop_token,
+    };
+    err = c->f->resume->receive(&env, ctx, response, &c->t, &expect, &sink);
+    free(match);
+    free(expect.value);
+    return err;
+  }
+
+  Verified* v = verified_new(c, ctx, response, &expect);
 
   uint8_t* buf = (uint8_t*)malloc(CHUNK);
   for (;;) {
@@ -926,6 +1011,9 @@ static Call* read_call(BinaryFeature* f, BinaryCall* hcall, voxgig_value* opts,
   bool whole_ok = false;
   get_bool(opts, "acceptWhole", &whole_ok);
   c->t.accept_whole = whole_ok;
+  bool keep = false;
+  get_bool(opts, "keepPartial", &keep);
+  c->t.keep_partial = keep;
   c->t.receive = receive;
   c->mode = mode;
   return c;
@@ -1074,6 +1162,59 @@ static Entity* api_save(void* feature, BinaryCall* hcall, const char* path, voxg
   return NULL == *err ? hcall->entity : NULL;
 }
 
+// A save asked to continue a kept partial: its token checked against this
+// call, the partial checked before any request, and the request from the
+// offset, taken whole only if the file changed.
+static Entity* api_save_resume(void* feature, BinaryCall* hcall, const char* path,
+                               const BinaryResumeToken* token, voxgig_value* opts,
+                               voxgig_value* ctrl, PNError** err) {
+  BinaryFeature* f = (BinaryFeature*)feature;
+  if (NULL == f->fs) {
+    *err = plugin_missing(hcall, "fs", "save()");
+    return NULL;
+  }
+  *err = allowed(f, hcall);
+  if (NULL != *err) return NULL;
+  if (NULL == f->resume) {
+    *err = plugin_missing(hcall, "resume", "save() with a resume token");
+    return NULL;
+  }
+  Context* ctx = ent_ctx(hcall);
+  Entity* e = hcall->entity;
+  char* match = binary_match_json(e->vt->matchv(e, NULL));
+  *err = f->resume->check(ctx, token, e->vt->get_name(e), match, hcall->slot);
+  free(match);
+  if (NULL != *err) return NULL;
+  char* file = f->fs->target(ctx, path, fopt_bool(opts, "overwrite", false), err);
+  if (NULL != *err) return NULL;
+  BinaryKept* kept = NULL;
+  *err = f->fs->resume_part(ctx, file, token, &kept);
+  if (NULL != *err) {
+    free(file);
+    return NULL;
+  }
+  Call* c = read_call(f, hcall, opts, ctrl, MODE_SINK, err);
+  if (NULL == c) {
+    f->fs->release(kept);
+    free(file);
+    return NULL;
+  }
+  c->kept = kept;
+  c->resume = binary_resume_token_copy(token);
+  c->t.ranged = true;
+  c->t.last = 0;
+  c->t.start = token->offset;
+  c->t.length = token->size - token->offset;
+  c->t.accept_whole = true;
+  c->t.if_range = c->resume->etag;
+  c->t.resume_from = c->resume;
+  c->path = file;
+  read_run(c, ctrl, err);
+  call_free(c);
+  free(file);
+  return NULL == *err ? hcall->entity : NULL;
+}
+
 static Entity* api_save_into(void* feature, BinaryCall* hcall, const char* dir,
                              voxgig_value* opts, voxgig_value* ctrl, PNError** err) {
   BinaryFeature* f = (BinaryFeature*)feature;
@@ -1215,6 +1356,7 @@ static void pre_request(BinaryFeature* f, Context* ctx) {
       header_set(headers, "range", rt);
     }
     if (option_on(f, "identity")) header_set(headers, "accept-encoding", "identity");
+    if (NULL != t->if_range) header_set(headers, "if-range", t->if_range);
   } else if (NULL != t->repr_digest) {
     header_set(headers, "repr-digest", t->repr_digest);
   }
@@ -1244,7 +1386,8 @@ static bool api_has(void* feature, const char* plugin) {
   BinaryFeature* f = (BinaryFeature*)feature;
   return (0 == strcmp(plugin, "stream") && NULL != f->stream) ||
     (0 == strcmp(plugin, "fs") && NULL != f->fs) ||
-    (0 == strcmp(plugin, "digest") && NULL != f->digest);
+    (0 == strcmp(plugin, "digest") && NULL != f->digest) ||
+    (0 == strcmp(plugin, "resume") && NULL != f->resume);
 }
 
 static BinarySource api_stream_source(void* feature, Context* ctx, BinaryReadFn read, void* user,
@@ -1273,6 +1416,7 @@ static void binary_init(Feature* feature, Context* ctx, voxgig_value* options) {
     if (0 == strcmp(p->name, "stream")) f->stream = p;
     else if (0 == strcmp(p->name, "fs")) f->fs = p;
     else if (0 == strcmp(p->name, "digest")) f->digest = p;
+    else if (0 == strcmp(p->name, "resume")) f->resume = p;
   }
   if (!f->active || NULL == ctx->client) return;
   BinaryApi* api = &f->api;
@@ -1287,6 +1431,8 @@ static void binary_init(Feature* feature, Context* ctx, voxgig_value* options) {
   api->save = api_save;
   api->save_into = api_save_into;
   api->info = info_of;
+  api->save_resume = api_save_resume;
+  api->token = token_of;
   ctx->client->binary = api;
 }
 

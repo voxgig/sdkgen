@@ -592,3 +592,144 @@ voxgig_value* transfer_timed_fetch(Context* ctx, voxgig_value* fetchdef,
   }
   return res;
 }
+
+// ---- faults inside a body (netsim's and the test feature's `body`) -------------
+
+struct TransferFaults {
+  voxgig_value* spec;
+  voxgig_value* options;
+  int64_t left[3]; // cut, stall, corrupt
+};
+
+static const char* const FAULT_KINDS[3] = { "cut", "stall", "corrupt" };
+
+TransferFaults* transfer_faults_new(voxgig_value* spec, voxgig_value* options) {
+  TransferFaults* f = (TransferFaults*)calloc(1, sizeof(TransferFaults));
+  f->spec = voxgig_is_map(spec) ? spec : NULL;
+  f->options = options;
+  for (int i = 0; i < 3; i++) {
+    voxgig_value* fault = NULL == f->spec ? NULL : getp(f->spec, FAULT_KINDS[i]);
+    f->left[i] = voxgig_is_map(fault) ? transfer_numeric_option(getp(fault, "times"), 1, 0) : 0;
+  }
+  return f;
+}
+
+typedef struct {
+  Context* ctx;
+  voxgig_value* options;
+  voxgig_value* inner;  // the answer's stream, else NULL
+  voxgig_value* whole;  // its body, read once, when it has no stream
+  int64_t cut, stall, corrupt; // -1: none
+  int64_t stall_ms;
+  int64_t at;
+  bool stalled;
+  voxgig_value* chunk;
+  size_t chunk_at;
+} FaultyBody;
+
+static voxgig_value* cut_error(FaultyBody* b) {
+  char msg[96];
+  snprintf(msg, sizeof(msg), "Simulated connection cut after %lld bytes", (long long)b->cut);
+  return cmap(2, "error", v_str(msg), "code", v_str("netsim_cut"));
+}
+
+// The next piece of the body: each chunk split at the marks, so a cut or a
+// stall falls on its byte whatever the chunking.
+static voxgig_value* faulty_next(void* ud, voxgig_value* arg) {
+  FaultyBody* b = (FaultyBody*)ud;
+  if (v_str_eq(arg, "cancel")) {
+    if (NULL != b->inner) call_vfn(b->inner, v_str("cancel"));
+    b->inner = NULL;
+    b->whole = NULL;
+    b->chunk = NULL;
+    return voxgig_new_undef();
+  }
+  while (NULL == b->chunk || voxgig_string_len(b->chunk) <= b->chunk_at) {
+    voxgig_value* next = NULL;
+    if (NULL != b->inner) {
+      next = call_vfn(b->inner, voxgig_new_undef());
+      if (voxgig_is_map(next)) return next;
+    } else if (NULL != b->whole) {
+      next = b->whole;
+      b->whole = NULL;
+    }
+    if (NULL == next || !voxgig_is_string(next) || 0 == voxgig_string_len(next)) {
+      b->chunk = NULL;
+      if (0 <= b->cut && b->cut <= b->at) return cut_error(b);
+      return voxgig_new_undef();
+    }
+    b->chunk = next;
+    b->chunk_at = 0;
+  }
+  size_t len = voxgig_string_len(b->chunk) - b->chunk_at;
+  int64_t mark = -1;
+  int64_t marks[2] = { b->cut, b->stall };
+  for (int i = 0; i < 2; i++) {
+    if (b->at < marks[i] && marks[i] < b->at + (int64_t)len && (mark < 0 || marks[i] < mark)) {
+      mark = marks[i];
+    }
+  }
+  size_t take = mark < 0 ? len : (size_t)(mark - b->at);
+  if (0 <= b->cut && b->cut <= b->at) return cut_error(b);
+  if (0 <= b->stall && !b->stalled && b->stall <= b->at) {
+    b->stalled = true;
+    fopt_sleep_call(b->options, b->stall_ms);
+  }
+  char* piece = (char*)malloc(take + 1);
+  memcpy(piece, voxgig_as_string(b->chunk) + b->chunk_at, take);
+  if (0 <= b->corrupt && b->at <= b->corrupt && b->corrupt < b->at + (int64_t)take) {
+    piece[b->corrupt - b->at] = (char)(piece[b->corrupt - b->at] ^ 0xff);
+  }
+  b->chunk_at += take;
+  b->at += (int64_t)take;
+  voxgig_value* out = voxgig_new_string_n(piece, take);
+  free(piece);
+  return out;
+}
+
+// A transfer's 2xx answer with a body of bytes or a stream, its body
+// faulted by each kind with times left; any other answer passes untouched
+// and spends nothing.
+voxgig_value* transfer_faults_apply(TransferFaults* f, Context* ctx, voxgig_value* res,
+                                    voxgig_value* fetchdef) {
+  TransferView view;
+  int64_t status = 0;
+  if (NULL == f || NULL == f->spec || !voxgig_is_map(res) || !transfer_view(ctx, fetchdef, &view) ||
+      !fres_status(res, &status) || status < 200 || 300 <= status) {
+    return res;
+  }
+  voxgig_value* stream = getp(res, "stream");
+  voxgig_value* body = getp(res, "body");
+  // Bytes ride in a string here, and a JSON answer carries one too: a whole
+  // body is the file's only on a read.
+  bool bytes = voxgig_is_string(body) && 0 == strcmp(view.direction, "read");
+  if (!voxgig_is_func(stream) && !bytes) return res;
+  int64_t mark[3] = { -1, -1, -1 };
+  bool any = false;
+  for (int i = 0; i < 3; i++) {
+    if (0 < f->left[i]) {
+      f->left[i]--;
+      voxgig_value* fault = getp(f->spec, FAULT_KINDS[i]);
+      mark[i] = transfer_numeric_option(getp(fault, 0 == i || 1 == i ? "after" : "at"), 0, 0);
+      any = true;
+    }
+  }
+  if (!any) return res;
+  FaultyBody* b = (FaultyBody*)calloc(1, sizeof(FaultyBody));
+  b->ctx = ctx;
+  b->options = f->options;
+  b->inner = voxgig_is_func(stream) ? stream : NULL;
+  b->whole = NULL == b->inner ? body : NULL;
+  b->cut = mark[0];
+  b->stall = mark[1];
+  b->corrupt = mark[2];
+  b->stall_ms = 0 <= mark[1]
+    ? transfer_numeric_option(getp(getp(f->spec, "stall"), "ms"), 0, 0) : 0;
+  voxgig_value* out = voxgig_new_map();
+  voxgig_map* m = voxgig_as_map(res);
+  for (size_t i = 0; i < m->len; i++) {
+    setp(out, m->entries[i].key, voxgig_retain(m->entries[i].value));
+  }
+  setp(out, "stream", vfn(faulty_next, b));
+  return out;
+}

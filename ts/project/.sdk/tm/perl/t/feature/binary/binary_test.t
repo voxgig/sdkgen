@@ -82,7 +82,8 @@ sub slots {
   my $out = { read => [], write => [], multipart => [] };
   for my $ename (sort keys %{ $CONFIG->{entity} }) {
     my $accessor = $acc->{$ename};
-    next unless defined $accessor;
+    # An upload session's append is its driver's, not a slot.
+    next unless defined $accessor && !$PROBE->$accessor()->can('resume');
     my $ops = $CONFIG->{entity}{$ename}{op} || {};
     for my $opname (sort keys %$ops) {
       for my $point (@{ $ops->{$opname}{points} || [] }) {
@@ -2549,6 +2550,914 @@ sub resume_cases {
   kill 'TERM', $rpid;
   waitpid($rpid, 0);
   note("binary: resume ran $rran case(s), $rfailed failed");
+}
+
+
+# Upload sessions: each session entity this SDK has, driven through send(),
+# token() and resume() against a listener that serves both dialects by path,
+# and against a scripted system.fetch for what a server may not do.
+my $SESSION_SIZE = 5000;
+my $SCTL = File::Temp::tempdir(CLEANUP => 1);
+my $SJSON = JSON::PP->new->canonical;
+
+sub session_content {
+  my ($seed) = @_;
+  return join('', map { chr(($_ * 13 + $seed) & 255) } 0 .. $SESSION_SIZE - 1);
+}
+
+sub sessions {
+  my $acc = accessors($PROBE);
+  my @out;
+  for my $ename (sort keys %{ $CONFIG->{entity} }) {
+    my $accessor = $acc->{$ename};
+    next unless defined $accessor && $PROBE->$accessor()->can('resume');
+    my $dialect = eval { client('http://127.0.0.1:1')->$accessor()->token->{dialect} } // '';
+    my $create = ((($CONFIG->{entity}{$ename}{op} || {})->{create} || {})->{points} || [])->[0];
+    next unless $create && '' ne $dialect;
+    push @out, { entity => $ename, accessor => $accessor, dialect => $dialect,
+      path => '/' . join('/', @{ $create->{parts} || [] }) };
+  }
+  return @out;
+}
+
+# The listener's state is in files under one lock, as each connection is a
+# process of its own.
+sub slocked {
+  my ($fn) = @_;
+  open(my $lock, '>>', "$SCTL/lock") or die "lock: $!";
+  flock($lock, 2);
+  my @out = $fn->();
+  close $lock;
+  return @out;
+}
+
+sub sstate { -e "$SCTL/state" ? $SJSON->decode(slurp("$SCTL/state")) : { n => 0, kept => {} } }
+
+sub sbytes {
+  my ($id) = @_;
+  return defined $id && -e "$SCTL/$id.bin" ? slurp("$SCTL/$id.bin") : undef;
+}
+
+sub slog {
+  my ($name, $entry) = @_;
+  open(my $log, '>>:raw', "$SCTL/$name") or die "$name: $!";
+  print {$log} $SJSON->encode($entry) . "\n";
+  close $log;
+  return;
+}
+
+sub slogged {
+  my ($name) = @_;
+  my ($text) = slocked(sub { -e "$SCTL/$name" ? slurp("$SCTL/$name") : '' });
+  return [ map { $SJSON->decode($_) } grep { length } split /\n/, $text ];
+}
+
+sub splan {
+  my ($fault) = @_;
+  slocked(sub {
+    spew("$SCTL/plan", $SJSON->encode({ fault => $fault // '' }));
+    spew("$SCTL/patches", '');
+    spew("$SCTL/reads", '');
+  });
+  return;
+}
+
+# A request body, read until `$limit` bytes when one is given.
+sub sbody {
+  my ($conn, $headers, $limit) = @_;
+  my $body = '';
+  my $enough = sub { defined $limit && $limit <= length $body };
+  if (defined $headers->{'content-length'}) {
+    while (length $body < $headers->{'content-length'} && !$enough->()) {
+      my $n = sysread($conn, my $buf, $headers->{'content-length'} - length $body);
+      last unless $n;
+      $body .= $buf;
+    }
+    return $body;
+  }
+  return $body unless ($headers->{'transfer-encoding'} // '') =~ /chunked/i;
+  my $raw = '';
+  my $more = sub { my $n = sysread($conn, my $buf, 65536); $raw .= $buf if $n; $n };
+  while (!$enough->()) {
+    until ($raw =~ /\A([0-9A-Fa-f]+)[^\r\n]*\r\n/) { return $body unless $more->() }
+    my $len = hex $1;
+    my $need = length($&) + $len + 2;
+    while (length $raw < $need) { return $body unless $more->() }
+    last unless $len;
+    $raw =~ s/\A[0-9A-Fa-f]+[^\r\n]*\r\n//;
+    $body .= substr($raw, 0, $len, '');
+    $raw =~ s/\A\r\n//;
+  }
+  return $body;
+}
+
+sub sanswer {
+  my ($conn, $paths, $other) = @_;
+  my $head = '';
+  while ($head !~ /\r\n\r\n/) {
+    my $n = sysread($conn, my $buf, 1);
+    return unless $n;
+    $head .= $buf;
+  }
+  my ($line, @lines) = split /\r\n/, $head;
+  my ($method, $target) = split / /, $line;
+  my %headers = map { my ($k, $v) = split /:\s*/, $_, 2; (lc $k => $v) } grep { length } @lines;
+  my ($url) = split /\?/, $target;
+  my ($ref) = grep { 0 == index($url, $_->{path}) } @$paths;
+  my $dialect = $ref ? $ref->{dialect} : '';
+
+  # What the case planned for this request is taken as it arrives, in one
+  # step under the lock, before a byte is answered; a one-shot fault is
+  # spent by the request that takes it.
+  my ($fault) = slocked(sub {
+    my $plan = $SJSON->decode(slurp("$SCTL/plan"));
+    my $f = $plan->{fault} // '';
+    spew("$SCTL/plan", $SJSON->encode({ %$plan, fault => '' }))
+      if 'PATCH' eq $method && ('drop' eq $f || 'advance' eq $f);
+    return $f;
+  });
+
+  my $drop = 'drop' eq $fault && 'PATCH' eq $method;
+  my $body = sbody($conn, \%headers, $drop ? 1000 : undef);
+  my $own = 'tus' eq $dialect ? { 'tus-resumable' => '1.0.0' } : {};
+  my $json = { 'content-type' => 'application/json' };
+
+  my ($status, $hdrs, $out) = slocked(sub {
+    my $state = sstate();
+    if ('POST' eq $method) {
+      my $spec = eval { $SJSON->decode('' eq $body ? '{}' : $body) } || {};
+      my $id = 's' . $state->{n}++;
+      my $location = ('elsewhere' eq $fault ? $other : '') . "$url/$id";
+      $state->{kept}{$id} = { size => 0 + ($spec->{size} // 0), dialect => $dialect,
+        location => $location };
+      spew("$SCTL/$id.bin", '');
+      spew("$SCTL/state", $SJSON->encode($state));
+      return (201, { %$json, location => $location, %$own },
+        $SJSON->encode({ id => $id, size => $state->{kept}{$id}{size}, offset => 0 }));
+    }
+    my ($id) = $url =~ m{/([^/]+)\z};
+    my $k = defined $id ? $state->{kept}{$id} : undef;
+    if ($drop) {
+      spew("$SCTL/$id.bin", sbytes($id) . substr($body, 0, 600)) if $k;
+      return ();
+    }
+    return (404, $json, '{"error":"gone"}')
+      if !$k || 'expire' eq $fault || ('lapse' eq $fault && 'PATCH' eq $method);
+    my $bytes = sbytes($id);
+    if ('GET' eq $method) {
+      slog('reads', { id => $id });
+      return (200, { %$json, %$own,
+        ('ietf' eq $k->{dialect} ? ('upload-offset' => length $bytes) : ()),
+        ('limit' eq $fault ? ('upload-limit' => 'max-append-size=1024') : ()) },
+        $SJSON->encode({ id => $id, size => $k->{size}, offset => length $bytes }));
+    }
+    if ('DELETE' eq $method) {
+      delete $state->{kept}{$id};
+      spew("$SCTL/state", $SJSON->encode($state));
+      return (204, $own, '');
+    }
+    slog('patches', { headers => \%headers, length => length $body });
+    my $type = $headers{'content-type'} // '';
+    my $offset = $headers{'upload-offset'} // '';
+    return (412, $own, '') if 'tus' eq $k->{dialect}
+      && ('1.0.0' ne ($headers{'tus-resumable'} // '') || 'application/offset+octet-stream' ne $type);
+    return (400, {}, '') if 'ietf' eq $k->{dialect}
+      && ('10' ne ($headers{'upload-draft-interop-version'} // '') || 'application/partial-upload' ne $type);
+    if ('advance' eq $fault) {
+      $bytes .= substr($body, 0, 100);
+      spew("$SCTL/$id.bin", $bytes);
+    }
+    return (409, { %$own, 'upload-offset' => length $bytes,
+      ('ietf' eq $k->{dialect} ? ('upload-complete' => '?0') : ()) }, '')
+      if $offset !~ /\A\d+\z/ || $offset != length $bytes;
+    $bytes .= $body;
+    spew("$SCTL/$id.bin", $bytes);
+    my $complete = length $bytes == $k->{size} ? 1 : 0;
+    return (400, {}, '')
+      if 'ietf' eq $k->{dialect} && $complete != ('?1' eq ($headers{'upload-complete'} // '') ? 1 : 0);
+    return (204, { %$own, 'upload-offset' => length $bytes,
+      ('ietf' eq $k->{dialect} ? ('upload-complete' => $complete ? '?1' : '?0') : ()) }, '');
+  });
+  return unless defined $status;
+  $hdrs = { %$hdrs, 'content-length' => length $out } unless 204 == $status;
+  print {$conn} "HTTP/1.1 $status X\r\n" . join('', map { "$_: $hdrs->{$_}\r\n" } sort keys %$hdrs)
+    . "Connection: close\r\n\r\n" . $out;
+  return;
+}
+
+sub slisten {
+  my ($paths, $other) = @_;
+  my $listen = IO::Socket::INET->new(LocalAddr => '127.0.0.1', LocalPort => 0,
+    Listen => 16, Proto => 'tcp', ReuseAddr => 1) or die "listen: $!";
+  my $port = $listen->sockport;
+  my $pid = fork();
+  die "fork: $!" unless defined $pid;
+  if (0 == $pid) {
+    local $SIG{CHLD} = 'IGNORE';
+    while (my $conn = $listen->accept) {
+      my $child = fork();
+      if (defined $child && 0 == $child) {
+        local $SIG{PIPE} = 'IGNORE';
+        alarm 20;
+        eval { sanswer($conn, $paths, $other) };
+        close $conn;
+        POSIX::_exit(0);
+      }
+      close $conn;
+    }
+    POSIX::_exit(0);
+  }
+  close $listen;
+  return ($pid, "http://127.0.0.1:$port");
+}
+
+sub body_of {
+  my ($body) = @_;
+  return '' unless defined $body;
+  return "$body" unless ref $body eq 'CODE';
+  my $out = '';
+  while (defined(my $c = $body->())) { $out .= $c }
+  return $out;
+}
+
+# A session server on system.fetch that keeps one upload and answers as its
+# dialect does, unless the case's script answers first.
+sub scripted_session {
+  my ($ref, $script) = @_;
+  $script //= {};
+  my $s = { size => 0, bytes => '', patches => 0, reads => 0, puts => [], complete => 0 };
+  my $say = sub {
+    my ($said) = @_;
+    my $text = defined $said->{body} ? $SJSON->encode($said->{body}) : '';
+    my $parsed = defined $said->{body} ? $said->{body} : undef;
+    return { status => $said->{status}, statusText => 'X', headers => {
+      'content-type' => 'application/json',
+      ('tus' eq $ref->{dialect} ? ('tus-resumable' => '1.0.0') : ()),
+      %{ $said->{headers} || {} } }, json => sub { $parsed }, body => $text };
+  };
+  $s->{fetch} = sub {
+    my ($url, $def) = @_;
+    my $method = uc($def->{method} // 'GET');
+    my $body = body_of($def->{body});
+    my $sent = $def->{headers} || {};
+    if ('POST' eq $method) {
+      $s->{size} = 0 + (($SJSON->decode('' eq $body ? '{}' : $body))->{size} // 0);
+      $s->{complete} = 'tus' eq $ref->{dialect} && 0 == $s->{size} ? 1 : 0;
+      my ($path) = $url =~ m{\A[^:]+://[^/]+([^?]*)};
+      return ($say->({ status => 201, headers => { location => "$path/s1" },
+        body => { id => 's1', size => $s->{size}, offset => 0 } }), undef);
+    }
+    if ('GET' eq $method) {
+      $s->{reads}++;
+      my $said = $script->{read} ? $script->{read}->($s) : undef;
+      return ($say->($said // { status => 200,
+        headers => { 'upload-offset' => length $s->{bytes}, ietf_done($ref, $s->{complete}) },
+        body => { id => 's1', size => $s->{size}, offset => length $s->{bytes} } }), undef);
+    }
+    $s->{patches}++;
+    push @{ $s->{puts} }, header_of($sent, 'upload-complete');
+    my $offset = 0 + (header_of($sent, 'upload-offset') || 0);
+    my $last = '?1' eq header_of($sent, 'upload-complete') ? 1 : 0;
+    my $scripted = $script->{append} ? $script->{append}->($s, $offset, $body, $last) : undef;
+    return ($say->($scripted), undef) if $scripted;
+    return ($say->({ status => 409, headers => { 'upload-offset' => length $s->{bytes} } }), undef)
+      if $offset != length $s->{bytes};
+    $s->{bytes} .= $body;
+    $s->{complete} = length $s->{bytes} == $s->{size} && ('tus' eq $ref->{dialect} || $last) ? 1 : 0;
+    return ($say->({ status => 204, headers => { 'upload-offset' => length $s->{bytes},
+      ietf_done($ref, $s->{complete}) } }), undef);
+  };
+  return $s;
+}
+
+sub header_of {
+  my ($headers, $name) = @_;
+  my ($key) = grep { $name eq lc $_ } keys %{ $headers || {} };
+  return defined $key ? "$headers->{$key}" : '';
+}
+
+sub ietf_done {
+  my ($ref, $done) = @_;
+  return 'ietf' eq $ref->{dialect} ? ('upload-complete' => $done ? '?1' : '?0') : ();
+}
+
+sub scripted_open {
+  my ($ref, $s, $opts, $size, $sdkopts) = @_;
+  my $sdk = client('http://api.test', $opts, { %{ $sdkopts || {} }, system => { fetch => $s->{fetch} } });
+  my $accessor = $ref->{accessor};
+  my $ent = $sdk->$accessor();
+  $ent->create({ size => $size // $SESSION_SIZE });
+  return ($sdk, $ent);
+}
+
+sub sha256_of { MIME::Base64::encode_base64(Digest::SHA::sha256($_[0]), '') }
+
+sub conflicted {
+  my ($what, $why) = @_;
+  my $err = refused($what);
+  is(code_of($err), 'binary_session_conflict', "$why: $err");
+  is($err->{status}, 409, $why);
+  return $err;
+}
+
+# A caller's filehandle that says whether it was let go.
+sub caller_stream {
+  my ($total) = @_;
+  my $buf = join('', map { chr($_ & 255) x 500 } 1 .. $total / 500);
+  open(my $fh, '<', \$buf) or die "stream: $!";
+  return $fh;
+}
+
+sub session_cases {
+  my ($base, $other, $first) = @_;
+  my @out;
+  my $add = sub { push @out, { name => $_[0], run => $_[1] } };
+  my $stored = sub { sbytes($_[0]->data_get->{id}) // '' };
+  my $opened = sub {
+    my ($sdk, $ref) = @_;
+    my $accessor = $ref->{accessor};
+    my $ent = $sdk->$accessor();
+    $ent->create({ size => $SESSION_SIZE });
+    return $ent;
+  };
+  my $plugin = sub { 'tus' eq $_[0]{dialect} ? 'session-tus' : 'session-rufh' };
+  my $content = sub {
+    my ($sdk, $seed) = @_;
+    my $all = session_content($seed);
+    my $at = 0;
+    return $sdk->binary->stream(sub {
+      return undef if $at >= length $all;
+      my $c = substr($all, $at, 500);
+      $at += 500;
+      return $c;
+    }, { size => length $all });
+  };
+
+  $add->("send() moves the whole source in chunks, with the dialect's own headers", sub {
+    my ($ref) = @_;
+    my $sdk = client($base, { session => { chunk => 1000 } });
+    my $ent = $opened->($sdk, $ref);
+    my @seen;
+    is($ent->send(session_content(1), undef, { progress => sub { push @seen, $_[0] } }), $ent,
+      'send() resolves to the entity');
+    ok($stored->($ent) eq session_content(1), 'stored equal');
+    my $patches = slogged('patches');
+    is(scalar @$patches, 5, 'five appends');
+    if ('tus' eq $ref->{dialect}) {
+      is($patches->[-1]{headers}{'tus-resumable'}, '1.0.0', 'tus header on the last');
+    }
+    else {
+      is($patches->[-1]{headers}{'upload-complete'}, '?1', 'the last says complete');
+      is($patches->[0]{headers}{'upload-complete'}, '?0', 'the first does not');
+    }
+    is($seen[-1]{count}, $SESSION_SIZE, 'the last report counts the whole');
+  });
+
+  $add->('a dropped append resumes from the offset the server holds', sub {
+    my ($ref) = @_;
+    return pass('no fs plugin') unless has('fs');
+    my $dir = tmpdir();
+    my $file = File::Spec->catfile($dir, 'up.bin');
+    spew($file, session_content(2));
+    my $sdk = client($base, { session => { chunk => 2000 } });
+    my $ent = $opened->($sdk, $ref);
+    splan('drop');
+    $ent->send($sdk->binary->path($file));
+    ok($stored->($ent) eq session_content(2), 'stored equal');
+  });
+
+  $add->('a stream source that failed after bytes left is spent, never buffered', sub {
+    my ($ref) = @_;
+    return pass('no stream plugin') unless has('stream');
+    my $sdk = client($base, { session => { chunk => 2000 } });
+    my $ent = $opened->($sdk, $ref);
+    splan('drop');
+    is(code_of(refused(sub { $ent->send($content->($sdk, 3)) })), 'binary_source_spent', 'spent');
+    is(scalar @{ slogged('reads') }, 1, 'one offset read');
+  });
+
+  $add->('a 409 moves the append to the offset read after it', sub {
+    my ($ref) = @_;
+    my $sdk = client($base, { session => { chunk => 1000 } });
+    my $ent = $opened->($sdk, $ref);
+    splan('advance');
+    $ent->send(session_content(4));
+    ok($stored->($ent) eq session_content(4), 'stored equal');
+    is(scalar @{ slogged('reads') }, 2, 'two offset reads');
+  });
+
+  $add->('an expired session is final, with its status', sub {
+    my ($ref) = @_;
+    for my $lapse (qw(expire lapse)) {
+      my $sdk = client($base);
+      my $ent = $opened->($sdk, $ref);
+      splan($lapse);
+      my $err = refused(sub { $ent->send(session_content(5)) });
+      is(code_of($err), 'binary_session_expired', $lapse);
+      is($err->{status}, 404, $lapse);
+    }
+  });
+
+  $add->('a token resumes the session in another client', sub {
+    my ($ref) = @_;
+    my $sdk = client($base, { session => { chunk => 2000, attempts => 1 } });
+    my $ent = $opened->($sdk, $ref);
+    splan('drop');
+    ok(defined refused(sub { $ent->send(session_content(6)) }), 'the first send fails');
+    my $token = JSON::PP->new->decode(JSON::PP->new->encode($ent->token));
+    is($token->{'binary$'}, 'session', 'a session token');
+    is($token->{entity}, $ref->{entity}, 'for this entity');
+    my $accessor = $ref->{accessor};
+    my $again = client($base, { session => { chunk => 2000 } })->$accessor()->resume($token);
+    $again->send(session_content(6));
+    ok((sbytes($token->{match}{id}) // '') eq session_content(6), 'stored equal');
+  });
+
+  $add->('a token for another entity, or none, is refused', sub {
+    my ($ref) = @_;
+    my $accessor = $ref->{accessor};
+    my $ent = client($base)->$accessor();
+    for my $token (undef,
+      { 'binary$' => 'session', entity => 'other', dialect => $ref->{dialect}, match => {}, offset => 0 },
+      { 'binary$' => 'session', entity => $ref->{entity}, dialect => $ref->{dialect},
+        match => { id => {} }, offset => 0 },
+      { 'binary$' => 'session', entity => $ref->{entity}, dialect => $ref->{dialect}, match => {},
+        offset => -1 }) {
+      is(code_of(refused(sub { $ent->resume($token) })), 'binary_resume_invalid',
+        $JSONX->encode([$token]));
+    }
+  });
+
+  $add->('a session on another origin is refused, and its URL is a secret', sub {
+    my ($ref) = @_;
+    my $sdk = client($base);
+    splan('elsewhere');
+    my $ent = $opened->($sdk, $ref);
+    splan();
+    my $told = sstate()->{kept}{ $ent->data_get->{id} }{location};
+    my $root = $sdk->get_root_ctx;
+    my $clean = sub { $JSONX->encode($root->{utility}{clean}->($root, $_[0])) };
+    ok(0 > index($clean->({ told => $told }), $told), 'the Location is a secret before token()');
+    is(code_of(refused(sub { $ent->send(session_content(7)) })), 'binary_redirect_refused', 'refused');
+    my $url = $ent->token->{url};
+    ok(0 == index($url, $other), $url);
+    ok(0 > index($clean->({ url => $url }), $url), 'the token URL is a secret');
+  });
+
+  $add->('write: false refuses before any request', sub {
+    my ($ref) = @_;
+    my $ent = $opened->(client($base, { write => $JFALSE }), $ref);
+    splan();
+    is(code_of(refused(sub { $ent->send(session_content(8)) })), 'binary_denied', 'denied');
+    is(scalar @{ slogged('patches') }, 0, 'no append');
+  });
+
+  $add->("a server's max-append-size bounds each append", sub {
+    my ($ref) = @_;
+    return pass('tus has no append limit') unless 'ietf' eq $ref->{dialect};
+    my $sdk = client($base, { session => { chunk => 4000 } });
+    my $ent = $opened->($sdk, $ref);
+    splan('limit');
+    $ent->send(session_content(9));
+    my @lengths = map { $_->{length} } @{ slogged('patches') };
+    ok(!grep({ $_ > 1024 } @lengths), "append lengths: @lengths");
+    ok($stored->($ent) eq session_content(9), 'stored equal');
+  });
+
+  $add->("send() names the dialect's plugin when the SDK lacks it", sub {
+    my ($ref) = @_;
+    return pass('the plugin is here') if has($plugin->($ref));
+    my $ent = $opened->(client($base), $ref);
+    my $err = refused(sub { $ent->send(session_content(10)) });
+    is(code_of($err), 'binary_feature_inactive', 'inactive');
+    ok(0 <= index("$err", $plugin->($ref) . ' plugin'), "$err");
+  });
+
+  $add->('H32: an append answered with an offset past what it sent is refused for good', sub {
+    my ($ref) = @_;
+    my $s = scripted_session($ref, { append => sub {
+      my ($s, undef, $body) = @_;
+      $s->{bytes} .= $body;
+      return { status => 204, headers => { 'upload-offset' => $SESSION_SIZE } };
+    } });
+    my (undef, $ent) = scripted_open($ref, $s, { session => { chunk => 1000 } });
+    conflicted(sub { $ent->send(session_content(11)) }, 'offset past the bytes sent');
+    is($s->{patches}, 1, 'one append');
+    is(length $s->{bytes}, 1000, 'the server holds one');
+  });
+
+  $add->('H32: an offset read past the size is refused before any append', sub {
+    my ($ref) = @_;
+    my $s = scripted_session($ref, { read => sub {
+      my ($s) = @_;
+      return { status => 200, headers => { 'upload-offset' => '999999' },
+        body => { id => 's1', size => $s->{size}, offset => 999999 } };
+    } });
+    my (undef, $ent) = scripted_open($ref, $s, { session => { chunk => 1000 } });
+    conflicted(sub { $ent->send(session_content(12)) }, 'read past the size');
+    is($s->{patches}, 0, 'no append');
+  });
+
+  $add->('H32: an offset that does not fit a safe integer is refused, read or answered', sub {
+    my ($ref) = @_;
+    my $huge = '99999999999999999999';
+    my $read = scripted_session($ref, { read => sub {
+      return { status => 200, headers => { 'upload-offset' => $huge },
+        body => { id => 's1', size => $_[0]{size} } };
+    } });
+    my (undef, $first) = scripted_open($ref, $read);
+    conflicted(sub { $first->send(session_content(13)) }, 'read');
+    is($read->{patches}, 0, 'no append');
+    my $answered = scripted_session($ref, { append => sub {
+      return { status => 204, headers => { 'upload-offset' => $huge } };
+    } });
+    my (undef, $second) = scripted_open($ref, $answered, { session => { chunk => 1000 } });
+    like(conflicted(sub { $second->send(session_content(13)) }, 'answered')->msg, qr/safe integer/,
+      'the answer does not fit');
+    is($answered->{patches}, 1, 'one append');
+  });
+
+  $add->('H32: a 409 is judged by the offset read after it, never by its own header', sub {
+    my ($ref) = @_;
+    my $s = scripted_session($ref, { append => sub {
+      return { status => 409, headers => { 'upload-offset' => $SESSION_SIZE } };
+    } });
+    my (undef, $ent) = scripted_open($ref, $s, { session => { chunk => 1000, attempts => 3 } });
+    refused(sub { $ent->send(session_content(14)) });
+    is(length $s->{bytes}, 0, 'nothing stored');
+    is($s->{patches}, 3, 'three appends');
+    is($s->{reads}, 3, 'three reads');
+  });
+
+  $add->('H32: an append answered without the offset it reached is refused', sub {
+    my ($ref) = @_;
+    my $s = scripted_session($ref, { append => sub {
+      my ($s, undef, $body) = @_;
+      $s->{bytes} .= $body;
+      return { status => 204 };
+    } });
+    my (undef, $ent) = scripted_open($ref, $s, { session => { chunk => 1000 } });
+    like(conflicted(sub { $ent->send(session_content(15)) }, 'no offset')->msg, qr/without the offset/,
+      'without the offset');
+    is($s->{patches}, 1, 'one append');
+  });
+
+  $add->('H32: an offset short of what was sent is continued from', sub {
+    my ($ref) = @_;
+    my $s = scripted_session($ref, { append => sub {
+      my ($s, $offset, $body, $last) = @_;
+      return undef if $offset != length $s->{bytes};
+      $s->{bytes} .= length $body <= 100 ? $body : substr($body, 0, length($body) - 100);
+      $s->{complete} = length $s->{bytes} == $s->{size} && ('tus' eq $ref->{dialect} || $last) ? 1 : 0;
+      return { status => 204, headers => { 'upload-offset' => length $s->{bytes},
+        ietf_done($ref, $s->{complete}) } };
+    } });
+    my (undef, $ent) = scripted_open($ref, $s, { session => { chunk => 1000 } });
+    $ent->send(session_content(16));
+    ok($s->{bytes} eq session_content(16), 'the whole file arrives');
+  });
+
+  $add->('H32: an append the server takes no bytes of is a failure', sub {
+    my ($ref) = @_;
+    my $s = scripted_session($ref, { append => sub {
+      my ($s) = @_;
+      return 20 < $s->{patches} ? { status => 410, body => {} }
+        : { status => 204, headers => { 'upload-offset' => length $s->{bytes}, ietf_done($ref, 0) } };
+    } });
+    my (undef, $ent) = scripted_open($ref, $s, { session => { chunk => 1000, attempts => 3 } });
+    conflicted(sub { $ent->send(session_content(17)) }, 'no advance');
+    is($s->{patches}, 3, 'three appends');
+  });
+
+  $add->("H32: an empty source completes the session the dialect's way", sub {
+    my ($ref) = @_;
+    my $s = scripted_session($ref);
+    my (undef, $ent) = scripted_open($ref, $s, {}, 0);
+    is($ent->send(''), $ent, 'send() resolves to the entity');
+    is_deeply($s->{puts}, 'ietf' eq $ref->{dialect} ? ['?1'] : [], 'the appends');
+    ok($s->{complete}, 'the server holds the upload complete');
+  });
+
+  $add->('H32: the IETF upload ends only when the server says it is complete', sub {
+    my ($ref) = @_;
+    return pass('tus says complete by the offset') unless 'ietf' eq $ref->{dialect};
+    my $unconfirmed = scripted_session($ref, { append => sub {
+      my ($s, $offset, $body, $last) = @_;
+      return undef if $offset != length $s->{bytes};
+      $s->{bytes} .= $body;
+      return { status => 204, headers => { 'upload-offset' => length $s->{bytes},
+        ($last ? ('upload-complete' => '?0') : ()) } };
+    } });
+    my (undef, $first) = scripted_open($ref, $unconfirmed, { session => { chunk => 1000 } });
+    conflicted(sub { $first->send(session_content(18)) }, 'unconfirmed');
+    is($unconfirmed->{reads}, 2, 'the offset read again');
+
+    my $confirmed = scripted_session($ref, { append => sub {
+      my ($s, $offset, $body, $last) = @_;
+      return undef if $offset != length $s->{bytes};
+      $s->{bytes} .= $body;
+      $s->{complete} = $last;
+      return $last ? { status => 200, headers => { 'upload-complete' => '?1' }, body => { id => 's1' } }
+        : { status => 204, headers => { 'upload-offset' => length $s->{bytes} } };
+    } });
+    my (undef, $second) = scripted_open($ref, $confirmed, { session => { chunk => 1000 } });
+    is($second->send(session_content(18)), $second, 'complete');
+    ok($confirmed->{bytes} eq session_content(18), 'stored equal');
+  });
+
+  $add->('H33: a server that rewinds after every success fails within attempts', sub {
+    my ($ref) = @_;
+    my $s = scripted_session($ref, { append => sub {
+      my ($s, $offset, $body) = @_;
+      return undef if 50 < $s->{patches};
+      if (0 != $offset) {
+        $s->{bytes} = '';
+        return { status => 409, headers => { 'upload-offset' => '0' } };
+      }
+      $s->{bytes} = $body;
+      return { status => 204, headers => { 'upload-offset' => length $s->{bytes}, ietf_done($ref, 0) } };
+    } });
+    my (undef, $ent) = scripted_open($ref, $s, { session => { chunk => 1000, attempts => 3 } });
+    conflicted(sub { $ent->send(session_content(19)) }, 'rewinds');
+    ok($s->{patches} <= 6, "appends sent: $s->{patches}");
+  });
+
+  $add->('H22: a progress callback that dies changes nothing in send()', sub {
+    my ($ref) = @_;
+    my @sources = (['bytes', sub { session_content(20) }]);
+    push @sources, ['stream', sub { $content->($_[0], 20) }] if has('stream');
+    for my $source (@sources) {
+      my ($kind, $make) = @$source;
+      for my $progress (sub { die "caller bug\n" }, sub { die { caller => 'bug' } }) {
+        my $s = scripted_session($ref);
+        my ($sdk, $ent) = scripted_open($ref, $s, { session => { chunk => 1000 } });
+        my $calls = 0;
+        is($ent->send($make->($sdk), undef, { progress => sub { $calls++; $progress->() } }), $ent, $kind);
+        ok($s->{bytes} eq session_content(20), "$kind: stored equal");
+        is($s->{reads}, 1, "$kind: one offset read");
+        ok(0 < $calls, "$kind: the callback was called");
+      }
+    }
+  });
+
+  $add->("H22: a progress callback that dies does not cut a put()'s body", sub {
+    my ($ref) = @_;
+    my $write = $FOUND->{write}[0];
+    return pass('not this entity, or no write slot') if $ref->{entity} ne $first || !$write;
+    my $body = "\x07" x 70000;
+    my $dir = tmpdir();
+    my $file = File::Spec->catfile($dir, 'up.bin');
+    spew($file, $body);
+    my @sources;
+    if (has('stream')) {
+      push @sources, ['stream', sub {
+        my $at = 0;
+        $_[0]->binary->stream(sub {
+          return undef if $at >= length $body;
+          my $c = substr($body, $at, 7000);
+          $at += 7000;
+          return $c;
+        }, { size => length $body });
+      }];
+    }
+    push @sources, ['path', sub { $_[0]->binary->path($file) }] if has('fs');
+    for my $source (@sources) {
+      my ($kind, $make) = @$source;
+      my @arrived;
+      my $sdk = via(sub {
+        push @arrived, length body_of($_[1]{body});
+        return (json_reply(), undef);
+      });
+      my ($ent, $h) = handle($sdk, $write);
+      is($h->put($make->($sdk), undef, { progress => sub { die "caller bug\n" } }), $ent, $kind);
+      is_deeply(\@arrived, [length $body], "$kind: the body arrived whole, once");
+    }
+  });
+
+  $add->("H35: send() lets the caller's stream go, whatever the end", sub {
+    my ($ref) = @_;
+    return pass('no stream plugin') unless has('stream');
+    for my $status (410, 413) {
+      my $s = scripted_session($ref, { append => sub { { status => $status, body => {} } } });
+      my ($sdk, $ent) = scripted_open($ref, $s, { session => { chunk => 1000 } });
+      my $fh = caller_stream($SESSION_SIZE);
+      ok(defined refused(sub { $ent->send($sdk->binary->stream($fh, { size => $SESSION_SIZE })) }),
+        "$status: refused");
+      ok(!defined Scalar::Util::openhandle($fh), "$status: the caller's stream was let go");
+    }
+    my $unread = scripted_session($ref, { read => sub { { status => 410, body => {} } } });
+    my ($esdk, $early) = scripted_open($ref, $unread);
+    my $fh = caller_stream($SESSION_SIZE);
+    is(code_of(refused(sub { $early->send($esdk->binary->stream($fh, { size => $SESSION_SIZE })) })),
+      'binary_session_expired', 'expired before a read');
+    ok(!defined Scalar::Util::openhandle($fh), 'the unread stream was let go');
+
+    my $s = scripted_session($ref);
+    my ($sdk, $ent) = scripted_open($ref, $s, { session => { chunk => 1000 } }, 3000);
+    my $longer = caller_stream($SESSION_SIZE);
+    is($ent->send($sdk->binary->stream($longer), { size => 3000 }), $ent, 'sent');
+    is(length $s->{bytes}, 3000, 'the session size arrived');
+    ok(!defined Scalar::Util::openhandle($longer), 'the longer stream was let go after the send');
+  });
+
+  # A session the server dropped after its first append, and its token.
+  my $dropped = sub {
+    my ($ref, $body) = @_;
+    my $s = scripted_session($ref, { append => sub {
+      2 == $_[0]{patches} ? { status => 500, body => {} } : undef
+    } });
+    my (undef, $ent) = scripted_open($ref, $s, { session => { chunk => 1000, attempts => 1 } });
+    ok(defined refused(sub { $ent->send($body) }), 'the first send fails');
+    return ($s, JSON::PP->new->decode(JSON::PP->new->encode($ent->token)));
+  };
+
+  $add->('H36: a resumed session refuses a source of another size', sub {
+    my ($ref) = @_;
+    my ($s, $token) = $dropped->($ref, session_content(21));
+    is($token->{offset}, 1000, 'the token holds the offset');
+    my $accessor = $ref->{accessor};
+    my $again = client('http://api.test', {}, { system => { fetch => $s->{fetch} } })->$accessor();
+    my $patches = $s->{patches};
+    is(code_of(refused(sub { $again->resume($token)->send(session_content(21) x 2) })),
+      'binary_resume_invalid', 'a bigger source');
+    is(code_of(refused(sub { $again->resume($token)->send(session_content(21), { size => 6000 }) })),
+      'binary_resume_invalid', 'another size option');
+    is($s->{patches}, $patches, 'no append');
+
+    my $fresh = scripted_session($ref);
+    my (undef, $ent) = scripted_open($ref, $fresh);
+    is(code_of(refused(sub { $ent->send(session_content(21), { size => 6000 }) })),
+      'binary_source_refused', 'a fresh session and another size option');
+    my $told = scripted_session($ref, { read => sub {
+      return { status => 200, headers => { 'upload-offset' => '0', 'upload-length' => '6000' },
+        body => { id => 's1', size => $_[0]{size}, offset => 0 } };
+    } });
+    my (undef, $opened) = scripted_open($ref, $told);
+    is(code_of(refused(sub { $opened->send(session_content(21)) })), 'binary_source_refused',
+      'a server stating another length');
+    is($fresh->{patches} + $told->{patches}, 0, 'no append');
+  });
+
+  $add->('H36: a resumed session refuses a source of other content, and takes its own', sub {
+    my ($ref) = @_;
+    my ($s, $token) = $dropped->($ref, session_content(22));
+    is($token->{sha256}, sha256_of(substr(session_content(22), 0, 1000)), 'the token binds the bytes');
+    my $accessor = $ref->{accessor};
+    my $again = client('http://api.test', { session => { chunk => 1000 } },
+      { system => { fetch => $s->{fetch} } })->$accessor();
+    my $patches = $s->{patches};
+    is(code_of(refused(sub { $again->resume($token)->send(session_content(23)) })),
+      'binary_resume_invalid', 'other content');
+    is($s->{patches}, $patches, 'no append');
+    my $resumed = $again->resume($token);
+    is($resumed->send(session_content(22)), $resumed, 'its own content');
+    ok($s->{bytes} eq session_content(22), 'stored equal');
+    is($resumed->token->{sha256}, sha256_of(session_content(22)), 'the next token binds the whole');
+  });
+
+  $add->('H39: a token naming credentials, another scheme or an unlisted origin is refused', sub {
+    my ($ref) = @_;
+    my $token = sub { { 'binary$' => 'session', entity => $ref->{entity}, dialect => $ref->{dialect},
+      match => { id => 's1' }, offset => 0, size => 10, %{ $_[0] } } };
+    my $accessor = $ref->{accessor};
+    my $ent = client('http://api.test', { hosts => ['cdn.test'] })->$accessor();
+    for my $extra ({ url => 'http://user:pw@api.test/upload/s1' }, { url => 'ftp://api.test/upload/s1' },
+      { url => 'ftp://cdn.test/upload/s1' }, { url => 'javascript:alert(1)' },
+      { url => 'http://elsewhere.test/upload/s1' }, { offset => 11 }, { sha256 => 'not a digest' }) {
+      is(code_of(refused(sub { $ent->resume($token->($extra)) })), 'binary_resume_invalid',
+        $JSONX->encode([$extra]));
+    }
+    for my $url ('http://api.test/upload/s1', 'https://cdn.test/upload/s1') {
+      is($ent->resume($token->({ url => $url }))->token->{url}, $url, $url);
+    }
+  });
+
+  $add->("H39: resume() makes the token's URL and record a secret of the client", sub {
+    my ($ref) = @_;
+    my $sdk = client('http://api.test');
+    my $url = 'http://api.test/upload/s1?sig=CAPSIG-r5t6y7u8i9';
+    my $id = 'CAPID-o9i8u7y6t5';
+    my $accessor = $ref->{accessor};
+    $sdk->$accessor()->resume({ 'binary$' => 'session', entity => $ref->{entity},
+      dialect => $ref->{dialect}, match => { id => $id }, offset => 0, url => $url });
+    my $root = $sdk->get_root_ctx;
+    my $seen = $JSONX->encode($root->{utility}{clean}->($root, { url => $url, id => $id }));
+    ok(0 > index($seen, 'CAPSIG') && 0 > index($seen, $id), $seen);
+  });
+
+  $add->('H39: an append limit below the floor is refused; a limit of zero is none', sub {
+    my ($ref) = @_;
+    return pass('tus has no append limit') unless 'ietf' eq $ref->{dialect};
+    for my $pair (['500', 0], ['0', 5]) {
+      my ($limit, $patches) = @$pair;
+      my $s = scripted_session($ref, { read => sub {
+        my ($s) = @_;
+        return { status => 200, headers => { 'upload-offset' => length $s->{bytes},
+          'upload-limit' => "max-append-size=$limit", ietf_done($ref, $s->{complete}) },
+          body => { id => 's1', size => $s->{size}, offset => length $s->{bytes} } };
+      } });
+      my (undef, $ent) = scripted_open($ref, $s, { session => { chunk => 1000 } });
+      if ('500' eq $limit) {
+        ok(0 <= index(conflicted(sub { $ent->send(session_content(24)) }, 'limit')->msg, '500'),
+          'the conflict names the limit');
+      }
+      else {
+        $ent->send(session_content(24));
+      }
+      is($s->{patches}, $patches, "max-append-size=$limit");
+    }
+  });
+
+  $add->('a chunk option of 0 takes the default chunk', sub {
+    my ($ref) = @_;
+    my $s = scripted_session($ref);
+    my (undef, $ent) = scripted_open($ref, $s, { session => { chunk => 0 } });
+    $ent->send(session_content(25));
+    is($s->{patches}, 1, 'one append');
+    ok($s->{bytes} eq session_content(25), 'stored equal');
+  });
+
+  $add->('a source in a field the operation does not declare binary is refused, unsent', sub {
+    my ($ref) = @_;
+    my $s = scripted_session($ref);
+    my $sdk = client('http://api.test', {}, { system => { fetch => $s->{fetch} } });
+    my $accessor = $ref->{accessor};
+    is(code_of(refused(sub { $sdk->$accessor()->create({ size => 5, note => $sdk->binary->bytes('x') }) })),
+      'binary_source_refused', 'refused');
+    is($s->{size}, 0, 'no create arrived');
+  });
+
+  $add->('a source that changes, says more than it has, or is spent is refused', sub {
+    my ($ref) = @_;
+    my $write = $FOUND->{write}[0];
+    return pass('not this entity, or no write slot') if $ref->{entity} ne $first || !$write;
+    my @calls;
+    my $sdk = via(sub {
+      push @calls, length body_of($_[1]{body});
+      return (json_reply(), undef);
+    });
+    if (has('stream')) {
+      my $once = 0;
+      my $more = $sdk->binary->stream(sub { $once++ ? undef : "\0" x 4000 }, { size => 3000 });
+      my (undef, $h) = handle($sdk, $write);
+      my $err = refused(sub { $h->put($more) });
+      is(code_of($err), 'binary_source_refused', 'more than declared');
+      like("$err", qr/more than the 3000 bytes/, "$err");
+
+      @calls = ();
+      my $given = 0;
+      my $single = $sdk->binary->stream(sub { $given++ ? undef : "\0" x 100 }, { size => 100 });
+      (undef, $h) = handle($sdk, $write);
+      $h->put($single);
+      (undef, $h) = handle($sdk, $write);
+      is(code_of(refused(sub { $h->put($single) })), 'binary_source_spent', 'spent');
+      is_deeply(\@calls, [100], 'sent once');
+    }
+    if (has('fs')) {
+      my $dir = tmpdir();
+      my $file = File::Spec->catfile($dir, 'grows.bin');
+      spew($file, "\x01" x 3000);
+      my $named = $sdk->binary->path($file);
+      open(my $fh, '>>:raw', $file) or die "append: $!";
+      print {$fh} "\x02" x 10;
+      close $fh;
+      my (undef, $h) = handle($sdk, $write);
+      my $err = refused(sub { $h->put($named) });
+      is(code_of($err), 'binary_source_refused', 'changed');
+      like("$err", qr/changed size/, "$err");
+    }
+  });
+
+  return @out;
+}
+
+{
+  my @found = sessions();
+  my $hold = IO::Socket::INET->new(LocalAddr => 'localhost', LocalPort => 0, Listen => 1,
+    Proto => 'tcp', ReuseAddr => 1) or die "listen: $!";
+  my $other = 'http://localhost:' . $hold->sockport;
+  splan();
+  my ($spid, $sbase) = slisten(\@found, $other);
+  my @cases = session_cases($sbase, $other, @found ? $found[0]{entity} : '');
+  my ($sran, $sfailed) = (0, 0);
+  for my $ref (@found) {
+    my $plugin = 'tus' eq $ref->{dialect} ? 'session-tus' : 'session-rufh';
+    for my $kase (@cases) {
+      my $named = 0 == index($kase->{name}, 'send() names') ? 1 : 0;
+      next if $named == has($plugin);
+      $sran++;
+      splan();
+      my $ok = subtest "session: $ref->{entity} ($ref->{dialect}): $kase->{name}" => sub {
+        my $done = eval { $kase->{run}->($ref); 1 };
+        fail($kase->{name} . ': ' . (ref $@ ? code_of($@) . ' ' . "$@" : $@)) unless $done;
+      };
+      $sfailed++ unless $ok;
+    }
+  }
+  kill 'TERM', $spid;
+  waitpid($spid, 0);
+  close $hold;
+  note("binary: session ran $sran case(s), $sfailed failed");
 }
 
 kill 'TERM', $PID;

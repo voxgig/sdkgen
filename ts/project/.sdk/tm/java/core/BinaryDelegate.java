@@ -47,4 +47,19 @@ public interface BinaryDelegate {
 
   /** The resume token of the slot's last kept partial, or null. */
   Map<String, Object> token(Object entity, String slot);
+
+  /** An entity whose model declares an upload session. */
+  interface SessionEntity {}
+
+  /** An upload session entity's send(), token() and resume(). */
+  interface Session {
+    Object send(Object source, Map<String, Object> opts, Map<String, Object> ctrl);
+
+    Map<String, Object> token();
+
+    SdkEntity resume(Object token);
+  }
+
+  /** The driver of one upload session entity instance. */
+  Session session(SdkEntity entity, Context entctx, Map<String, Object> def);
 }

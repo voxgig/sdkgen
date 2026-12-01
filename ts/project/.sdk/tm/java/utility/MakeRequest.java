@@ -81,6 +81,7 @@ final class MakeRequest {
       response = new Response(resmap);
     }
     else if (fetched instanceof Map) {
+      Transfer.registerLocation(ctx, url, fetched);
       response = new Response((Map<String, Object>) fetched);
     }
     else {

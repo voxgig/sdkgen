@@ -59,10 +59,16 @@ sub TO_JSON {
   return $desc;
 }
 
-# Opened without blocking, so a FIFO put in its place cannot hold the
-# process; the open handle is what is checked.
 sub open {
   my ($self, $ctx) = @_;
+  return $self->open_at($ctx, 0);
+}
+
+# Opened without blocking, so a FIFO put in its place cannot hold the
+# process; the open handle is what is checked.
+sub open_at {
+  my ($self, $ctx, $offset) = @_;
+  $offset //= 0;
   my $changed = sub {
     $ctx->make_error('binary_source_refused', 'The file given to binary->path() changed size '
       . 'since it was named.');
@@ -82,7 +88,13 @@ sub open {
     close $fh;
     die $changed->();
   }
-  my $left = $self->{size};
+  unless (defined sysseek($fh, $offset, 0)) {
+    my $err = ProjectNameFeaturePlugins::_failed($ctx, 'binary_source_refused',
+      'The file given to binary->path() cannot be read');
+    close $fh;
+    die $err;
+  }
+  my $left = $self->{size} - $offset;
   return sub {
     if (0 >= $left) {
       close $fh if $fh;

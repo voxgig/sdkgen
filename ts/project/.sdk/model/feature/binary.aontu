@@ -132,6 +132,7 @@ main: kit: feature: binary: {
       def: csharp: { 'BinaryResumePlugin.Instance': 'feature/binary/plugin/resume/ResumePlugin.cs' }
       def: scala: { 'SCALAPACKAGE.feature.binary.ResumePlugin': 'feature/binary/plugin/resume/ResumePlugin.scala' }
       def: ocaml: { 'Resume_plugin.plugin': 'feature/binary/plugin/resume/resume_plugin.ml' }
+      def: c: { binary_resume_plugin: 'feature/binary/plugin/resume/resume.c' }
     }
 
     digest: {
@@ -182,6 +183,8 @@ main: kit: feature: binary: {
       def: py: { binary_session_tus: 'pkg/feature/binary/plugin/session_tus/tus_plugin.py' }
       def: php: { 'ProjectNameBinarySessionTusPlugin::plugin': 'feature/binary/plugin/session-tus/TusPlugin.php' }
       def: go: { 'sessiontus.Plugin': 'feature/binary/plugin/session-tus/tus.go' }
+      def: java: { 'TusPlugin.PLUGIN': 'feature/binary/plugin/session_tus/TusPlugin.java' }
+      def: perl: { binarySessionTus: 'feature/binary/plugin/session-tus/tus_plugin.pm' }
     }
 
     'session-rufh': {
@@ -199,6 +202,8 @@ main: kit: feature: binary: {
       def: py: { binary_session_rufh: 'pkg/feature/binary/plugin/session_rufh/rufh_plugin.py' }
       def: php: { 'ProjectNameBinarySessionRufhPlugin::plugin': 'feature/binary/plugin/session-rufh/RufhPlugin.php' }
       def: go: { 'sessionrufh.Plugin': 'feature/binary/plugin/session-rufh/rufh.go' }
+      def: java: { 'RufhPlugin.PLUGIN': 'feature/binary/plugin/session_rufh/RufhPlugin.java' }
+      def: perl: { binarySessionRufh: 'feature/binary/plugin/session-rufh/rufh_plugin.pm' }
     }
   }
 

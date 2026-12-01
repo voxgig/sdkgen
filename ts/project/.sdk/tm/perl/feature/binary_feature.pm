@@ -3,9 +3,10 @@
 # Moves an entity's bytes through its binary handle: ranges, conditional
 # requests, verified downloads into memory or a plugin's sink, uploads from
 # any source, progress and cancellation. Each call is one run of the
-# entity's own operation. The plugins (stream, fs, digest, resume) are read
-# from the config's plugin table, never required here, so a trimmed one
-# leaves nothing behind.
+# entity's own operation. The plugins (stream, fs, digest, resume, the
+# session dialects) are read from the config's plugin table, never required
+# here, so a trimmed one leaves nothing behind. An upload session's driver is
+# the feature's own.
 
 use strict;
 use warnings;
@@ -25,6 +26,7 @@ require(Cwd::abs_path("$__dir/base_feature.pm"));
 require(Cwd::abs_path("$__dir/../utility/binary_source.pm"));
 require(Cwd::abs_path("$__dir/../utility/media.pm"));
 require(Cwd::abs_path("$__dir/../utility/transfer.pm"));
+require(Cwd::abs_path("$__dir/binary/binary_session.pm"));
 
 package ProjectNameBinaryFeature;
 
@@ -61,6 +63,7 @@ sub new {
   $self->{active} = 0;
   $self->{options} = {};
   $self->{plugins} = {};
+  $self->{sessions} = ProjectNameBinarySessions->new($self);
   return $self;
 }
 
@@ -86,6 +89,18 @@ sub source {
   my $plugin = 'stream' eq $kind ? $self->{plugins}{stream}
     : 'path' eq $kind ? $self->{plugins}{fs} : undef;
   return $plugin ? $plugin->{source} : undef;
+}
+
+# An upload session entity's driver: send(), token() and resume().
+sub session {
+  my ($self, $entity, $sdef) = @_;
+  return $self->{sessions}->driver($entity, $sdef);
+}
+
+# A transfer record of this feature's, for one run of a session's operation.
+sub _session_transfer {
+  my ($self) = @_;
+  return $self->_transfer({ slot => '', direction => 'write' }, undef, undef);
 }
 
 sub info {
@@ -142,6 +157,10 @@ sub PreRequest {
     $headers->{$name} = "$value";
   };
 
+  my $session = $transfer->{session};
+  my $own = ref $session eq 'HASH' && ref $session->{headers} eq 'HASH' ? $session->{headers} : {};
+  $set->(lc $_, $own->{$_}) for sort keys %$own;
+
   if ('read' eq $transfer->{direction}) {
     $set->('range', _range_header($transfer->{range})) if defined $transfer->{range};
     $set->('accept-encoding', 'identity') unless $self->_option_off('identity');
@@ -159,6 +178,8 @@ sub PreRequest {
 sub PreDone {
   my ($self, $ctx) = @_;
   my $transfer = $ctx->{transfer};
+  ProjectNameBinarySession::answer($transfer, $ctx->{result} ? $ctx->{result}{headers} : undef);
+  $self->{sessions}->done($ctx);
   return unless ref $transfer eq 'HASH' && $MINE{$transfer} && 'write' eq $transfer->{direction};
   _sent($transfer);
   my $result = $ctx->{result};

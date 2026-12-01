@@ -115,6 +115,11 @@ public final class FsPlugin implements BinaryFeature.Files {
     // platform's.
     @Override
     public InputStream open(Context ctx) {
+      return openAt(ctx, 0);
+    }
+
+    @Override
+    public InputStream openAt(Context ctx, long offset) {
       FileChannel file;
       try {
         if (!Files.readAttributes(this.path, BasicFileAttributes.class).isRegularFile()) {
@@ -134,6 +139,7 @@ public final class FsPlugin implements BinaryFeature.Files {
         if (file.size() != this.size) {
           throw changed(ctx);
         }
+        file.position(Math.min(Math.max(0, offset), this.size));
       }
       catch (IOException | RuntimeException err) {
         try {
@@ -148,7 +154,7 @@ public final class FsPlugin implements BinaryFeature.Files {
                 err);
       }
       InputStream stream = java.nio.channels.Channels.newInputStream(file);
-      long expected = this.size;
+      long expected = Math.max(0, this.size - Math.max(0, offset));
 
       return new InputStream() {
         private long left = expected;
@@ -164,6 +170,9 @@ public final class FsPlugin implements BinaryFeature.Files {
         public int read(byte[] buf, int off, int len) throws IOException {
           if (this.left <= 0) {
             return -1;
+          }
+          if (0 == len) {
+            return 0;
           }
           int n;
           try {

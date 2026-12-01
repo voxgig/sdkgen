@@ -170,6 +170,12 @@ Sha2* sha2_new(const char* algorithm) {
   return (Sha2*)s;
 }
 
+Sha2* sha2_copy(const Sha2* state) {
+  Sha2State* out = (Sha2State*)malloc(sizeof(Sha2State));
+  memcpy(out, state, sizeof(Sha2State));
+  return (Sha2*)out;
+}
+
 char* sha2_base64(const char* algorithm, const uint8_t* data, size_t len) {
   Sha2* h = sha2_new(algorithm);
   if (NULL == h) return NULL;

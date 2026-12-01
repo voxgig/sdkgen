@@ -139,6 +139,39 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
       Consumer<Response> cancelBody, String entity, Map<String, Object> match,
       TokenKeeper keepToken, Consumer<String> dropToken) {}
 
+  /**
+   * An upload session dialect: what its offset reads and appends carry, and
+   * how its answers read, over header maps with lowercase names. An offset
+   * or size is -1 when absent and Transfer.UNFIT past a safe integer.
+   */
+  public interface Dialect extends Plugin {
+    String dialect();
+
+    String revision();
+
+    Map<String, String> offsetHeaders();
+
+    Map<String, String> appendHeaders(long offset, long length, boolean last);
+
+    long offsetOf(Map<String, String> headers);
+
+    long sizeOf(Map<String, String> headers);
+
+    /** The largest append the server takes, or -1. */
+    default long limitOf(Map<String, String> headers) {
+      return -1;
+    }
+
+    /** Whether the dialect says completion itself, through completeOf. */
+    default boolean signals() {
+      return false;
+    }
+
+    default Boolean completeOf(Map<String, String> headers) {
+      return null;
+    }
+  }
+
   /** The digest plugin: SHA-256 and SHA-512. */
   public interface Digests extends Plugin {
     Hasher hasher(String algorithm);
@@ -203,6 +236,8 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
       Collections.synchronizedMap(new WeakHashMap<>());
   private final Map<Object, Map<String, Map<String, Object>>> tokens =
       Collections.synchronizedMap(new WeakHashMap<>());
+  private final JAVAPACKAGE.feature.binary.BinarySession sessions =
+      new JAVAPACKAGE.feature.binary.BinarySession(this);
 
   public BinaryFeature() {
     this.version = "0.1.0";
@@ -241,6 +276,33 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
       return files::source;
     }
     return null;
+  }
+
+  @Override
+  public Session session(JAVAPACKAGE.core.SdkEntity entity, Context entctx,
+      Map<String, Object> def) {
+    return this.sessions.driver(entity, entctx, def);
+  }
+
+  /** The feature's options, for its session driver. */
+  public Map<String, Object> options() {
+    return this.options;
+  }
+
+  /** An active plugin by name, or null. */
+  public Plugin plugin(String name) {
+    return this.plugins.get(name);
+  }
+
+  /** A transfer record of this feature's, for one run of a session's operation. */
+  public Map<String, Object> sessionTransfer() {
+    Map<String, Object> transfer = new LinkedHashMap<>();
+    transfer.put("slot", "");
+    transfer.put("direction", "write");
+    transfer.put("count", 0L);
+    transfer.put("attempt", 0);
+    transfer.put("tick", new Tick(transfer, null));
+    return transfer;
   }
 
   @Override
@@ -305,6 +367,13 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
     }
 
     Map<String, Object> headers = ctx.spec.headers;
+    Object session = transfer.get("session");
+    Object sent = session instanceof Map ? ((Map<String, Object>) session).get("headers") : null;
+    if (sent instanceof Map) {
+      for (Map.Entry<String, Object> e : ((Map<String, Object>) sent).entrySet()) {
+        set(headers, e.getKey(), e.getValue());
+      }
+    }
     if ("read".equals(transfer.get("direction"))) {
       Object range = transfer.get("range");
       if (range instanceof Map) {
@@ -333,6 +402,9 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
   @Override
   public void preDone(Context ctx) {
     Map<String, Object> transfer = ctx.transfer;
+    JAVAPACKAGE.feature.binary.BinarySession.answer(transfer,
+        ctx.result == null ? null : ctx.result.headers);
+    this.sessions.done(ctx);
     if (!mine(transfer) || !"write".equals(transfer.get("direction"))) {
       return;
     }
@@ -538,7 +610,7 @@ public class BinaryFeature extends BaseFeature implements BinaryDelegate {
     return null;
   }
 
-  private static SdkError denied(Context ctx, String way) {
+  public static SdkError denied(Context ctx, String way) {
     return ctx.makeError("binary_denied", "This SDK's binary feature is set not to "
         + ("read".equals(way) ? "download" : "upload") + " bytes (option " + way + ": false).");
   }

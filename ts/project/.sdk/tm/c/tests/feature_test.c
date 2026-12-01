@@ -198,6 +198,168 @@ static void test_netsim_inactive_does_not_wrap(void) {
   CHECK_INT_EQ(fh_track_int(f, "calls"), 0, "inactive netsim: 0 calls");
 }
 
+
+// ---- faults inside a body (netsim's `body`) ---------------------------------
+
+typedef struct {
+  int status;
+  bool bodied;
+} FaultReply;
+
+typedef struct {
+  const char* chunks[2];
+  int at;
+} TwoChunks;
+
+static voxgig_value* two_chunks(void* ud, voxgig_value* arg) {
+  TwoChunks* t = (TwoChunks*)ud;
+  if (v_str_eq(arg, "cancel") || 2 <= t->at) return voxgig_new_undef();
+  return v_str(t->chunks[t->at++]);
+}
+
+// `abcdefghij` in two chunks of five, as a streaming transport answers.
+static voxgig_value* rep_abcdefghij(void* ud, int64_t n, voxgig_value* fd, Context* ctx,
+                                    PNError** e) {
+  (void)n; (void)fd; (void)ctx;
+  *e = NULL;
+  FaultReply* r = (FaultReply*)ud;
+  voxgig_value* res = fh_response(r->status, v_undef(), v_undef());
+  if (r->bodied) {
+    TwoChunks* t = (TwoChunks*)calloc(1, sizeof(TwoChunks));
+    t->chunks[0] = "abcde";
+    t->chunks[1] = "fghij";
+    setp(res, "stream", vfn(two_chunks, t));
+  } else {
+    setp(res, "body", v_undef());
+  }
+  return res;
+}
+
+// One call through netsim's fetcher, its body read whole: what was read, and
+// the code it failed with ("" for none).
+static voxgig_value* fault_call(FhHarness* h, bool transfer, int64_t* status, char* code,
+                                size_t cap) {
+  voxgig_value* fd = cmap(2, "method", v_str("GET"), "headers", v_map());
+  if (transfer) setp(fd, "transfer", cmap(2, "slot", v_str(""), "direction", v_str("read")));
+  PNError* err = NULL;
+  voxgig_value* res = h->utility->fetcher->fn(h->utility->fetcher, h->rootctx, "http://api.test/f",
+    fd, &err);
+  code[0] = '\0';
+  if (NULL != err) {
+    snprintf(code, cap, "%s", err->code);
+    return v_str("");
+  }
+  Response* r = response_new(res);
+  *status = r->status;
+  char got[64];
+  size_t n = 0;
+  uint8_t buf[64];
+  for (size_t k; n < sizeof(got) - 1 && 0 < (k = response_body_read(r, buf, sizeof(buf), &err));) {
+    memcpy(got + n, buf, k);
+    n += k;
+  }
+  if (NULL != err) snprintf(code, cap, "%s", err->code);
+  return voxgig_new_string_n(got, n);
+}
+
+static FhHarness fault_harness(FaultReply* reply, voxgig_value* body, voxgig_value* sleep) {
+  voxgig_value* opts = cmap(1, "body", body);
+  if (NULL != sleep) setp(opts, "sleep", sleep);
+  FhFeat feats[] = {{feature_netsim_new(), opts}};
+  return fh_make(fh_recorder(rep_abcdefghij, reply, NULL), feats, 1);
+}
+
+static bool read_is(voxgig_value* got, const char* want, size_t n) {
+  return voxgig_is_string(got) && n == voxgig_string_len(got) &&
+    0 == memcmp(voxgig_as_string(got), want, n);
+}
+
+static void test_netsim_body_cut(void) {
+  if (!fh_present("netsim")) return;
+  FaultReply reply = { 200, true };
+  FhHarness h = fault_harness(&reply, cmap(1, "cut", cmap(2, "after", v_num(4), "times",
+    v_num(1))), NULL);
+  int64_t status = 0;
+  char code[64];
+  voxgig_value* got = fault_call(&h, true, &status, code, sizeof(code));
+  CHECK_INT_EQ(status, 200, "netsim cut: the answer arrived");
+  CHECK(read_is(got, "abcd", 4), "netsim cut: abcd before the cut");
+  CHECK_STR_EQ(code, "netsim_cut", "netsim cut: netsim_cut");
+  got = fault_call(&h, true, &status, code, sizeof(code));
+  CHECK(read_is(got, "abcdefghij", 10) && '\0' == code[0], "netsim cut: the next call reads whole");
+}
+
+static void test_netsim_body_corrupt(void) {
+  if (!fh_present("netsim")) return;
+  FaultReply reply = { 200, true };
+  FhHarness h = fault_harness(&reply, cmap(1, "corrupt", cmap(2, "at", v_num(6), "times",
+    v_num(2))), NULL);
+  char flipped[10];
+  memcpy(flipped, "abcdefghij", 10);
+  flipped[6] = (char)(flipped[6] ^ 0xff);
+  int64_t status = 0;
+  char code[64];
+  for (int i = 0; i < 2; i++) {
+    voxgig_value* got = fault_call(&h, true, &status, code, sizeof(code));
+    CHECK(read_is(got, flipped, 10) && '\0' == code[0], "netsim corrupt: byte 6 flipped");
+  }
+  voxgig_value* got = fault_call(&h, true, &status, code, sizeof(code));
+  CHECK(read_is(got, "abcdefghij", 10), "netsim corrupt: the third reads whole");
+}
+
+static voxgig_value* SLEPT_MS = NULL;
+
+static voxgig_value* record_ms(void* ud, voxgig_value* ms) {
+  (void)ud;
+  voxgig_list_push(voxgig_as_list(SLEPT_MS), voxgig_retain(ms));
+  return v_undef();
+}
+
+static void test_netsim_body_stall(void) {
+  if (!fh_present("netsim")) return;
+  SLEPT_MS = v_list();
+  FaultReply reply = { 200, true };
+  FhHarness h = fault_harness(&reply, cmap(1, "stall", cmap(2, "after", v_num(3), "ms",
+    v_num(250))), vfn(record_ms, NULL));
+  int64_t status = 0;
+  char code[64];
+  voxgig_value* got = fault_call(&h, true, &status, code, sizeof(code));
+  voxgig_list* slept = voxgig_as_list(SLEPT_MS);
+  CHECK(read_is(got, "abcdefghij", 10), "netsim stall: whole");
+  CHECK(1 == slept->len && 250 == to_int(slept->items[0]), "netsim stall: sleep called with [250]");
+}
+
+static void test_netsim_body_untouched(void) {
+  if (!fh_present("netsim")) return;
+  int64_t status = 0;
+  char code[64];
+  FaultReply missing = { 404, true };
+  FhHarness h = fault_harness(&missing, cmap(1, "cut", cmap(1, "after", v_num(1))), NULL);
+  voxgig_value* got = fault_call(&h, true, &status, code, sizeof(code));
+  CHECK(read_is(got, "abcdefghij", 10) && '\0' == code[0], "netsim cut: a 404 is untouched");
+  FaultReply bare = { 200, false };
+  h = fault_harness(&bare, cmap(1, "cut", cmap(1, "after", v_num(1))), NULL);
+  got = fault_call(&h, true, &status, code, sizeof(code));
+  CHECK(read_is(got, "", 0) && '\0' == code[0], "netsim cut: a 200 without a body is untouched");
+}
+
+// H38: no transfer, the same answer back; `times: -1` counts as 1.
+static void test_netsim_body_transfer_only(void) {
+  if (!fh_present("netsim")) return;
+  FaultReply reply = { 200, true };
+  FhHarness h = fault_harness(&reply, cmap(1, "cut", cmap(2, "after", v_num(2), "times",
+    v_num(-1))), NULL);
+  int64_t status = 0;
+  char code[64];
+  voxgig_value* got = fault_call(&h, false, &status, code, sizeof(code));
+  CHECK(read_is(got, "abcdefghij", 10) && '\0' == code[0], "H38: no transfer, untouched");
+  got = fault_call(&h, true, &status, code, sizeof(code));
+  CHECK(read_is(got, "ab", 2), "H38: a transfer is cut after 2");
+  CHECK_STR_EQ(code, "netsim_cut", "H38: netsim_cut");
+  got = fault_call(&h, true, &status, code, sizeof(code));
+  CHECK(read_is(got, "abcdefghij", 10) && '\0' == code[0], "H38: times -1 counts as 1");
+}
+
 // =============================================================================
 // retry
 // =============================================================================
@@ -2039,6 +2201,11 @@ int main(void) {
   RUN(test_netsim_offline_fails_every_call);
   RUN(test_netsim_rate_limit_times_429_retry_after);
   RUN(test_netsim_inactive_does_not_wrap);
+  RUN(test_netsim_body_cut);
+  RUN(test_netsim_body_corrupt);
+  RUN(test_netsim_body_stall);
+  RUN(test_netsim_body_untouched);
+  RUN(test_netsim_body_transfer_only);
   // retry
   RUN(test_retry_retries_transient_then_succeeds);
   RUN(test_retry_gives_up_after_budget);

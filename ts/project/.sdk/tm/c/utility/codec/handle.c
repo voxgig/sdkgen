@@ -205,3 +205,28 @@ bool binary_handle_info(BinaryHandle* h, BinaryInfo* out, PNError** err) {
   BinaryApi* api = feature_of(h);
   return NULL != api && api->info(api->feature, h->entity, h->slot, out);
 }
+
+Entity* binary_handle_save_resume(BinaryHandle* h, const char* path,
+                                  const BinaryResumeToken* token, voxgig_value* opts,
+                                  voxgig_value* ctrl, PNError** err) {
+  *err = direction(h, true);
+  BinaryApi* api = NULL == *err ? feature_of(h) : NULL;
+  if (NULL == *err && NULL == api) *err = inactive(h, "save");
+  if (NULL != *err) return NULL;
+  BinaryCall call = call_of(h, true);
+  return api->save_resume(api->feature, &call, path, token, opts, ctrl, err);
+}
+
+BinaryResumeToken* binary_handle_token(BinaryHandle* h, PNError** err) {
+  if (NULL != err) *err = NULL;
+  if (NULL == h->def) {
+    const char* entity = h->entity->vt->get_name(h->entity);
+    if (NULL != err) {
+      *err = handle_error("binary_slot_unknown", "Entity \"%s\" has no binary slot \"%s\".%s",
+        entity, h->slot, "");
+    }
+    return NULL;
+  }
+  BinaryApi* api = feature_of(h);
+  return NULL == api ? NULL : api->token(api->feature, h->entity, h->slot);
+}

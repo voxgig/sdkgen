@@ -32,6 +32,12 @@ public final class BinarySource extends BinarySourceBase {
     return new ByteArrayInputStream(this.data);
   }
 
+  @Override
+  public InputStream openAt(Context ctx, long offset) {
+    int from = (int) Math.min(Math.max(0, offset), this.data.length);
+    return new ByteArrayInputStream(this.data, from, this.data.length - from);
+  }
+
   static byte[] toBytes(Object data) {
     if (data instanceof byte[]) {
       return (byte[]) data;

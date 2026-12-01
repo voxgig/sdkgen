@@ -54,6 +54,8 @@ typedef struct Fetcher Fetcher;
 // Error (mirrors core/error.rs ProjectNameError)
 // ===========================================================================
 
+typedef struct BinaryResumeToken BinaryResumeToken;
+
 typedef struct PNError {
   char* sdk;   // "ProjectName"
   char* code;  // machine code
@@ -63,6 +65,8 @@ typedef struct PNError {
   int status;           // HTTP status, -1 when there was no response
   voxgig_value* timeout; // a file transfer's lapsed limit: {kind, ms}, else NULL
   struct PNError* cause; // the failure this error reports, else NULL
+  // A failed save()'s token, where it kept its partial: owned by the error.
+  BinaryResumeToken* resume;
 } PNError;
 
 PNError* pn_error_new(const char* code, const char* msg);
@@ -295,6 +299,37 @@ Entity* binary_handle_save(BinaryHandle* h, const char* path, voxgig_value* opts
                            voxgig_value* ctrl, PNError** err);
 Entity* binary_handle_save_into(BinaryHandle* h, const char* dir, voxgig_value* opts,
                                 voxgig_value* ctrl, PNError** err);
+// A kept partial's resume token: plain data, never bytes or a path. Every
+// string is malloc'd and owned by the token; match is the record's match as
+// JSON text, its keys sorted; part is the partial's base name.
+struct BinaryResumeToken {
+  char* entity;
+  char* match;
+  char* slot;
+  char* part;
+  int64_t offset;
+  int64_t size;
+  char* etag;
+  char* sha256;
+};
+BinaryResumeToken* binary_resume_token_copy(const BinaryResumeToken* t);
+void binary_resume_token_free(BinaryResumeToken* t);
+// The token as JSON text and back: malloc'd; parse answers NULL for text
+// that is not a resume token's.
+char* binary_resume_token_json(const BinaryResumeToken* t);
+BinaryResumeToken* binary_resume_token_parse(const char* json);
+// A match as the token holds it, malloc'd.
+char* binary_match_json(voxgig_value* match);
+// save() continuing the partial a token names (resume plugin): checked
+// before any request, then asked from its offset with If-Range. opts and
+// ctrl as save()'s; the token is borrowed.
+Entity* binary_handle_save_resume(BinaryHandle* h, const char* path,
+                                  const BinaryResumeToken* token, voxgig_value* opts,
+                                  voxgig_value* ctrl, PNError** err);
+// A copy of the token of this slot's last kept partial, the caller's to
+// free; NULL when there is none, and for a slot the entity does not have,
+// with binary_slot_unknown in *err (err may be NULL).
+BinaryResumeToken* binary_handle_token(BinaryHandle* h, PNError** err);
 // The last completed transfer of this slot: false when there is none, and
 // for a slot the entity does not have, with binary_slot_unknown in *err
 // (err may be NULL).
@@ -332,6 +367,10 @@ typedef struct BinaryApi {
   Entity* (*save_into)(void* feature, BinaryCall* call, const char* dir, voxgig_value* opts,
                        voxgig_value* ctrl, PNError** err);
   bool (*info)(void* feature, Entity* entity, const char* slot, BinaryInfo* out);
+  Entity* (*save_resume)(void* feature, BinaryCall* call, const char* path,
+                         const BinaryResumeToken* token, voxgig_value* opts, voxgig_value* ctrl,
+                         PNError** err);
+  BinaryResumeToken* (*token)(void* feature, Entity* entity, const char* slot);
 } BinaryApi;
 
 // The transfer record: the handle's call, as the operation's own pipeline
@@ -355,6 +394,13 @@ struct BinaryTransfer {
   // A stream() handed to the caller: the bytes are read after the record,
   // so it carries no count.
   bool streamed;
+  // A resume: the If-Range validator sent, whether a final failure keeps
+  // the partial, restarted as the resume plugin set it (-1: not set), and
+  // the token continued (borrowed).
+  const char* if_range;
+  bool keep_partial;
+  int restarted;
+  const BinaryResumeToken* resume_from;
   // The feature's copy of a response body, called by the raw reader.
   PNError* (*receive)(BinaryTransfer* t, Context* ctx, Response* response);
   void (*tick)(BinaryTransfer* t, bool final);
@@ -1060,6 +1106,14 @@ typedef voxgig_value* (*TransferSend)(void* user, voxgig_value* fetchdef, PNErro
 voxgig_value* transfer_timed_fetch(Context* ctx, voxgig_value* fetchdef,
                                    TransferSend send, void* user, PNError** err);
 
+// Faults inside a body: `spec` is { cut: { after, times }, stall: { after,
+// ms, times }, corrupt: { at, times } }, each counted down per answer it
+// applied to; a stall sleeps through options' `sleep` where it has one.
+typedef struct TransferFaults TransferFaults;
+TransferFaults* transfer_faults_new(voxgig_value* spec, voxgig_value* options);
+voxgig_value* transfer_faults_apply(TransferFaults* f, Context* ctx, voxgig_value* res,
+                                    voxgig_value* fetchdef);
+
 // SHA-256 and SHA-512 (utility/sha2.c). sha2_new answers NULL for any other
 // algorithm name; sha2_finish writes the digest, answers its length and
 // frees the state. The strings are malloc'd for the caller.
@@ -1067,6 +1121,8 @@ typedef struct Sha2 Sha2;
 Sha2* sha2_new(const char* algorithm);
 void sha2_update(Sha2* h, const uint8_t* data, size_t len);
 size_t sha2_finish(Sha2* h, uint8_t out[64]);
+// A copy of the running state, to finish while the original goes on.
+Sha2* sha2_copy(const Sha2* h);
 char* sha2_base64(const char* algorithm, const uint8_t* data, size_t len);
 char* base64_encode(const uint8_t* in, size_t n);
 

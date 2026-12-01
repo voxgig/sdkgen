@@ -34,6 +34,7 @@ typedef struct {
   NetsimTrack* track;
   voxgig_value* options;
   Fetcher* inner;
+  TransferFaults* faults;
 } NetsimState;
 
 // A deterministic 0..1 pseudo-random via a linear congruential generator.
@@ -166,7 +167,8 @@ static voxgig_value* netsim_fetch(Fetcher* self, Context* ctx, const char* url,
     *err = context_make_error(ctx, "request_aborted", "request aborted");
     return NULL;
   }
-  return st->inner->fn(st->inner, ctx, url, fetchdef, err);
+  voxgig_value* res = st->inner->fn(st->inner, ctx, url, fetchdef, err);
+  return NULL == *err ? transfer_faults_apply(st->faults, ctx, res, fetchdef) : res;
 }
 
 static const char* netsim_name(Feature* f) { return ((NetsimFeature*)f)->name; }
@@ -190,6 +192,7 @@ static void netsim_init(Feature* f, Context* ctx, voxgig_value* options) {
   st->track = nf->track;
   st->options = options;
   st->inner = util->fetcher;
+  st->faults = transfer_faults_new(getp(options, "body"), options);
 
   Fetcher* wrapped = (Fetcher*)calloc(1, sizeof(Fetcher));
   wrapped->fn = netsim_fetch;

@@ -255,6 +255,21 @@ sub register_capability {
   return;
 }
 
+# A Location an answer gives on another origin than the request's names a
+# resource there, such as an upload session: a capability from the moment
+# the answer arrives.
+sub register_location {
+  my ($ctx, $requested, $response) = @_;
+  my $location = ref $response eq 'HASH' ? header_value($response->{headers}, 'location') : '';
+  return if '' eq $location;
+  my $to = resolve_location("$requested", $location);
+  my $from = parse_url("$requested");
+  my $at = defined $to ? parse_url($to) : undef;
+  return unless $from && $at;
+  register_capability($ctx, $to) if _url_origin($from) ne _url_origin($at);
+  return;
+}
+
 sub _loopback {
   my ($u) = @_;
   return (grep { $_ eq $u->{hostname} } @LOOPBACK) ? 1 : 0;

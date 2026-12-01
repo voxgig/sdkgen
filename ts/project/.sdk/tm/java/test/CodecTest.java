@@ -77,6 +77,17 @@ public class CodecTest {
     return PROBE.getRootCtx().config;
   }
 
+  // An upload session entity: its raw append is its driver's, not a slot.
+  private static boolean isSession(Method accessor) {
+    try {
+      return accessor.invoke(PROBE, new Object[] {null})
+          instanceof JAVAPACKAGE.core.BinaryDelegate.SessionEntity;
+    }
+    catch (ReflectiveOperationException | RuntimeException e) {
+      return false;
+    }
+  }
+
   // Entity name to the client method that builds one.
   private static Map<String, Method> accessors() {
     Map<String, Method> out = new TreeMap<>();
@@ -368,28 +379,31 @@ public class CodecTest {
                   assertEquals(1024, arrived().body().length);
                 }));
             boolean bin = Boolean.TRUE.equals(rb.get("binary"));
-            out.add(new Case(label + " sends a raw " + (bin ? "binary" : "text") + " body",
-                (client) -> {
-                  answer(200, "application/json", json());
-                  SdkEntity ent = (SdkEntity) accessor.invoke(client, new Object[] {null});
-                  ent.data(params(point));
-                  ent.match(params(point));
-                  if (bin) {
-                    Object h = handle(ent, action(point));
-                    Object got = call(h, "put", new Class<?>[] {Object.class},
-                        client.binary.bytes(content(label), null, (String) rb.get("media")));
-                    assertSame(ent, got);
-                    assertArrayEquals(content(label), arrived().body());
-                  }
-                  else {
-                    Map<String, Object> data = select(point);
-                    data.put("$body", "text \"" + label + "\"\n");
-                    call(ent, opname, new Class<?>[] {Map.class, Map.class}, data, null);
-                    assertEquals("text \"" + label + "\"\n",
-                        new String(arrived().body(), StandardCharsets.UTF_8));
-                  }
-                  assertEquals(rb.get("media"), arrived().type());
-                }));
+            // An upload session's append is its driver's, not a slot.
+            if (!isSession(accessor)) {
+                out.add(new Case(label + " sends a raw " + (bin ? "binary" : "text") + " body",
+                  (client) -> {
+                    answer(200, "application/json", json());
+                    SdkEntity ent = (SdkEntity) accessor.invoke(client, new Object[] {null});
+                    ent.data(params(point));
+                    ent.match(params(point));
+                    if (bin) {
+                      Object h = handle(ent, action(point));
+                      Object got = call(h, "put", new Class<?>[] {Object.class},
+                          client.binary.bytes(content(label), null, (String) rb.get("media")));
+                      assertSame(ent, got);
+                      assertArrayEquals(content(label), arrived().body());
+                    }
+                    else {
+                      Map<String, Object> data = select(point);
+                      data.put("$body", "text \"" + label + "\"\n");
+                      call(ent, opname, new Class<?>[] {Map.class, Map.class}, data, null);
+                      assertEquals("text \"" + label + "\"\n",
+                          new String(arrived().body(), StandardCharsets.UTF_8));
+                    }
+                    assertEquals(rb.get("media"), arrived().type());
+                  }));
+            }
           }
 
           if ("raw".equals(rs.get("kind")) && "load".equals(opname)) {
@@ -719,6 +733,9 @@ public class CodecTest {
     List<DynamicTest> out = new ArrayList<>();
     for (Map.Entry<String, Method> ae : accessors().entrySet()) {
       Method accessor = ae.getValue();
+      if (isSession(accessor)) {
+        continue;
+      }
       Map<String, Object> ops = (Map<String, Object>) ((Map<String, Object>) entities
           .get(ae.getKey())).getOrDefault("op", Map.of());
       for (String opname : List.of("load", "update", "patch", "create")) {
@@ -962,6 +979,9 @@ public class CodecTest {
     String accessor = null;
     Map<String, Object> entities = (Map<String, Object>) config().get("entity");
     for (Map.Entry<String, Method> ae : accessors().entrySet()) {
+      if (isSession(ae.getValue())) {
+        continue;
+      }
       Map<String, Object> ops = (Map<String, Object>) ((Map<String, Object>) entities
           .get(ae.getKey())).getOrDefault("op", Map.of());
       Object pts = ((Map<String, Object>) ops.getOrDefault("load", Map.of())).get("points");

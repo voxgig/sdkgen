@@ -8,13 +8,36 @@
 #include "sdk.h"
 
 // Where a download is copied: each chunk (borrowed for the call), then
-// commit or abort. The state is the sink maker's, released by commit or abort.
+// commit or abort. The state is the sink maker's, released by commit, abort
+// or keep.
 typedef struct BinarySink {
   void* state;
   PNError* (*write)(void* state, const uint8_t* chunk, size_t len);
   PNError* (*commit)(void* state);
   void (*abort)(void* state);
+  // The fs plugin's partial, which the resume plugin continues or keeps;
+  // NULL in every other sink. keep closes it and leaves the file; part is
+  // its base name; read hands each chunk of what it holds to `each`; sha256
+  // is the running digest of what it holds, as base64, malloc'd.
+  void (*keep)(void* state);
+  const char* (*part)(void* state);
+  PNError* (*truncate)(void* state);
+  PNError* (*read)(void* state, void (*each)(void* user, const uint8_t* chunk, size_t len),
+                   void* user);
+  char* (*sha256)(void* state);
 } BinarySink;
+
+// What a body must add up to: its declared length (-1: undeclared), else a
+// cap named by the option that sets it; the digest to verify ("" for none,
+// value malloc'd), and whether the answer was coded.
+typedef struct BinaryExpect {
+  int64_t length;
+  int64_t cap;
+  const char* cap_name;
+  char algorithm[16];
+  char* value;
+  bool coded;
+} BinaryExpect;
 
 // A hash fed chunk by chunk; finish answers it as base64, malloc'd for the
 // caller, and releases the state.
@@ -23,6 +46,26 @@ typedef struct BinaryHasher {
   void (*update)(void* state, const uint8_t* data, size_t len);
   char* (*finish)(void* state);
 } BinaryHasher;
+
+// A kept partial, opened and checked by the fs plugin; its sink takes it.
+typedef struct BinaryKept BinaryKept;
+
+// What the resume plugin's loop needs of the feature, as plain values: the
+// plugin never names the feature. `call` is the feature's, passed back.
+typedef struct BinaryResumeEnv {
+  void* call;
+  const char* entity;
+  const char* match;
+  voxgig_value* options;
+  bool digest;
+  // The checks a whole answer passes before a byte of it is taken.
+  PNError* (*expect)(void* call, Context* ctx, Response* response, BinaryExpect* out);
+  bool (*offered_digest)(const char* header, char* algorithm, char** value, bool* invalid);
+  bool (*hasher)(void* call, const char* algorithm, BinaryHasher* out);
+  // The slot's token: kept (taken), or dropped where it names this partial.
+  void (*keep_token)(void* call, BinaryResumeToken* token);
+  void (*drop_token)(void* call, const char* part);
+} BinaryResumeEnv;
 
 typedef struct BinaryPlugin {
   const char* name;
@@ -36,9 +79,21 @@ typedef struct BinaryPlugin {
   char* (*target)(Context* ctx, const char* path, bool overwrite, PNError** err);
   char* (*directory)(Context* ctx, const char* dir, PNError** err);
   char* (*inside)(Context* ctx, const char* dir, const char* name, PNError** err);
-  PNError* (*sink)(Context* ctx, const char* file, bool overwrite, BinarySink* out);
+  PNError* (*sink)(Context* ctx, const char* file, bool overwrite, BinaryKept* kept,
+                   BinarySink* out);
   // digest: false for an algorithm it does not hash.
   bool (*hasher)(const char* algorithm, BinaryHasher* out);
+  // fs: the partial a token names, checked before any request; release
+  // closes one no sink took.
+  PNError* (*resume_part)(Context* ctx, const char* file, const BinaryResumeToken* token,
+                          BinaryKept** out);
+  void (*release)(BinaryKept* kept);
+  // resume: a token checked against the call, and a save()'s receive step,
+  // which takes the sink and releases it.
+  PNError* (*check)(Context* ctx, const BinaryResumeToken* token, const char* entity,
+                    const char* match, const char* slot);
+  PNError* (*receive)(const BinaryResumeEnv* env, Context* ctx, Response* response,
+                      BinaryTransfer* t, BinaryExpect* expect, BinarySink* out);
 } BinaryPlugin;
 
 #endif

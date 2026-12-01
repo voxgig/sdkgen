@@ -34,6 +34,29 @@ public abstract class BinarySourceBase {
   /** A fresh reader of the content, for one attempt. */
   public abstract InputStream open(Context ctx);
 
+  /**
+   * A fresh reader of the content from an offset, for one attempt. This
+   * reads the bytes before it and drops them; a source that can seek says so.
+   */
+  public InputStream openAt(Context ctx, long offset) {
+    InputStream in = open(ctx);
+    try {
+      byte[] buf = new byte[8192];
+      for (long left = offset; 0 < left; ) {
+        int n = in.read(buf, 0, (int) Math.min(buf.length, left));
+        if (n < 0) {
+          break;
+        }
+        left -= n;
+      }
+    }
+    catch (java.io.IOException err) {
+      throw ctx.makeError("binary_source_refused", "The source could not be read to the "
+          + "offset " + offset + ".");
+    }
+    return in;
+  }
+
   /** Lets go of what the source holds once its request has ended. */
   public void release() {}
 
