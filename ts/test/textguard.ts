@@ -175,7 +175,11 @@ function targetWords(name: string, model: any): RegExp[] {
 function featureWords(name: string, model: any): RegExp[] {
   const f = model.main[KIT].feature[name] || {}
   const out = [word('`' + name + '`'), word(pascal(name) + 'Feature')]
-  if ('string' === typeof f.title && '' !== f.title) out.push(word(f.title))
+  // A title straight after a dot is a member of that name, as an accessor
+  // called `Binary` is, and not the feature.
+  if ('string' === typeof f.title && '' !== f.title) {
+    out.push(new RegExp('(?<!\\.)' + word(f.title).source))
+  }
   return out
 }
 
