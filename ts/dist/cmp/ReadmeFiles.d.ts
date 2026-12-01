@@ -1,4 +1,6 @@
 type FileMethod = 'bytes' | 'put' | 'info' | 'stream' | 'open' | 'pipe' | 'save' | 'saveInto';
+type ResumeMethod = 'token';
+type SessionMethod = 'send' | 'token' | 'resume';
 type FileMethodDoc = {
     name: string;
     sig: string;
@@ -9,18 +11,27 @@ type FileLang = {
     fence: string;
     data: string;
     handle: (slot: string) => string;
-    methods: Record<FileMethod, FileMethodDoc>;
+    methods: Record<FileMethod, FileMethodDoc> & Partial<Record<ResumeMethod, FileMethodDoc>>;
     control?: string;
     read?: string;
     write?: string;
+    resumeOption?: {
+        keep: string;
+        resume: string;
+        error: string;
+    };
+    resume?: string;
+    session?: Record<SessionMethod, FileMethodDoc>;
+    sessionExample?: string;
 };
 declare function fileMethods(model: any, target: any): {
     feature: boolean;
     plugins: string[];
-    methods: FileMethod[];
+    methods: (FileMethod | ResumeMethod)[];
 };
 declare const ReadmeRefFiles: import("jostraca").Component<any, never, never>;
+declare const ReadmeRefSession: import("jostraca").Component<any, never, never>;
 declare const ReadmeEntityFiles: import("jostraca").Component<any, never, never>;
 declare const ReadmeFeatureFiles: import("jostraca").Component<any, never, never>;
-export type { FileLang, FileMethod, FileMethodDoc, };
-export { ReadmeRefFiles, ReadmeEntityFiles, ReadmeFeatureFiles, fileMethods, };
+export type { FileLang, FileMethod, FileMethodDoc, ResumeMethod, SessionMethod, };
+export { ReadmeRefFiles, ReadmeRefSession, ReadmeEntityFiles, ReadmeFeatureFiles, fileMethods, };

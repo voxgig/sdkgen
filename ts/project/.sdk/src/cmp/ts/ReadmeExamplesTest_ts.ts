@@ -1,5 +1,5 @@
 
-import { cmp, Content, File, fact, featureDocs } from '@voxgig/sdkgen'
+import { cmp, Content, File, fact, featureDocs, entitySession } from '@voxgig/sdkgen'
 
 import {
   KIT,
@@ -37,14 +37,18 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
   })
   // The records and slot content the file examples read.
   const files = fileSeed(model, Object.values(entity)
-    .filter((e: any) => e && false !== e.active && 'string' === typeof e.name))
+    .filter((e: any) => e && false !== e.active && 'string' === typeof e.name), target)
   for (const [name, records] of Object.entries(files.entity)) {
     seedEntities[name] = { ...seedEntities[name], ...records }
   }
   const seedLiteral = JSON.stringify({
     entity: seedEntities,
     ...(0 < Object.keys(files.binary).length ? { binary: files.binary } : {}),
+    ...(null == files.net ? {} : { net: files.net }),
   })
+  const sessions = Object.values(entity)
+    .filter((e: any) => e && false !== e.active && null != entitySession(e))
+    .map((e: any) => e.Name).sort()
   // The examples of an SDK with the binary feature turn it on.
   const sdkopts = featureDocs(model, target).some((f: any) => 'binary' === f.name) ?
     ' + \', \' + JSON.stringify({ feature: { binary: { active: true } } })' : ''
@@ -64,7 +68,9 @@ const ReadmeExamplesTest = cmp(function ReadmeExamplesTest(props: any) {
 //      drives \`client.\`) is rewritten to seeded test mode, transpiled to
 //      JS, and run offline. A programming error (undefined method,
 //      wrong-arg-count, bad symbol) fails the test; only an expected domain
-//      error (a 404 / "Not found" for an unseeded id) is tolerated.
+//      error (a 404 / "Not found" for an unseeded id) is tolerated. A block
+//      that drives an upload session is type-checked only: the mock answers
+//      no session.
 //  (3) COMPLETENESS — every block is partitioned into exactly one of
 //      { executed, typechecked-only, illustration } and the counts must sum
 //      to the total. A block that does NOT type-check is allowed ONLY if it
@@ -101,6 +107,10 @@ const SEEDED_CTOR = SDK_NAME + '.test(' + SEED_ARG${sdkopts} + ')'
 // hyphens (@voxgig-sdk/multifon-client-sdk).
 const CLIENT = /(?<![\\w$.\\-\\/'"\`])client(?![\\w$\\-\\/'"\`])/
 const CLIENT_CALL = new RegExp(CLIENT.source + '\\\\s*\\\\.')
+
+// A block that drives an upload session, which the mock does not answer.
+const SESSION_CALL: RegExp | null = ${0 === sessions.length ? 'null' :
+    "/\\bclient\\.(?:" + sessions.join('|') + ")\\(\\)[\\s\\S]*\\.(?:send|resume)\\(/"}
 
 
 // The three docs this gate covers, resolved relative to dist-test/.
@@ -165,11 +175,16 @@ function isIllustrationShape(code: string): boolean {
 // \`<Sdk>SDK.test\`) or drives a \`client.\` — those are the blocks the execute
 // gate rewrites to seeded test mode and runs.
 function isRunnable(code: string): boolean {
-  return (
+  return !drivesSession(code) && (
     /new\\s+${Name}SDK\\b/.test(code) ||
     /\\b${Name}SDK\\.test\\b/.test(code) ||
     CLIENT_CALL.test(code)
   )
+}
+
+
+function drivesSession(code: string): boolean {
+  return null != SESSION_CALL && SESSION_CALL.test(code)
 }
 
 
@@ -411,6 +426,10 @@ async function executeBlocks(blocks: string[]): Promise<string[]> {
       continue
     }
 
+    // A file example writes where it runs: a directory of its own, removed after.
+    const cwd = process.cwd()
+    const dir = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'readme-run-'))
+    process.chdir(dir)
     try {
       await runner(${Name}SDK, silentConsole)
     } catch (err: any) {
@@ -423,6 +442,9 @@ async function executeBlocks(blocks: string[]): Promise<string[]> {
         continue
       }
       failures.push('snippet ' + i + ' threw at runtime: ' + msg)
+    } finally {
+      process.chdir(cwd)
+      Fs.rmSync(dir, { recursive: true, force: true })
     }
   }
 
@@ -455,6 +477,8 @@ describe('README examples', () => {
       let typecheckedOnly = 0
       let illustration = 0
       const unrecognized: string[] = []
+      const ran: number[] = []
+      const sessionOnly: number[] = []
 
       blocks.forEach((b, i) => {
         const typechecks = !failing.has(i)
@@ -468,8 +492,12 @@ describe('README examples', () => {
             indentBlock((diagnostics.get(i) || []).join('\\n')))
         } else if (typechecks && runnable) {
           executed++
+          ran.push(i)
         } else {
           typecheckedOnly++
+          if (drivesSession(b)) {
+            sessionOnly.push(i)
+          }
         }
       })
 
@@ -478,6 +506,9 @@ describe('README examples', () => {
       console.log('README examples [' + doc.label + ']: total=' + blocks.length +
         ' executed=' + executed + ' typechecked=' + typecheckedOnly +
         ' illustration=' + illustration)
+      console.log('README examples [' + doc.label + ']: executed blocks ' +
+        (0 === ran.length ? 'none' : ran.join(', ')) + (0 === sessionOnly.length ? '' :
+          '; type-checked only, as the mock answers no upload session: ' + sessionOnly.join(', ')))
 
       assert.strictEqual(unrecognized.length, 0,
         'These ' + doc.label + ' \`\`\`ts blocks neither type-check nor match the ' +

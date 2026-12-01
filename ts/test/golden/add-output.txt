@@ -885,7 +885,7 @@ src/cmp/js/TestEntity_js.ts 0150a8ec4bb1
 src/cmp/js/TestLive_js.ts 24a5ecd8e756
 src/cmp/js/TestMain_js.ts 8b45d4d8db1a
 src/cmp/js/Test_js.ts 212a62b03e50
-src/cmp/js/fileexample_js.ts efb4e133ec84
+src/cmp/js/fileexample_js.ts 66218d540662
 src/cmp/js/fragment/Config.data.fragment.js 6fa799d1949c
 src/cmp/js/fragment/Config.fragment.js 213303866508
 src/cmp/js/fragment/Direct.test.fragment.js 7226783d88c6
@@ -1674,7 +1674,7 @@ src/cmp/rb/Main_rb.ts b3debc78ff56
 src/cmp/rb/Package_rb.ts 2391c7fb8c9b
 src/cmp/rb/PrepareAuth_rb.ts c28da81cb58f
 src/cmp/rb/ReadmeEntity_rb.ts 35fee75d4e36
-src/cmp/rb/ReadmeExamplesTest_rb.ts 77243a39908f
+src/cmp/rb/ReadmeExamplesTest_rb.ts cb51a7ba3378
 src/cmp/rb/ReadmeExplanation_rb.ts 413dee3011ac
 src/cmp/rb/ReadmeHowto_rb.ts 6965d02b7160
 src/cmp/rb/ReadmeInstall_rb.ts 9b902d4a86c9
@@ -1690,7 +1690,7 @@ src/cmp/rb/TestClean_rb.ts 4def2f9cb728
 src/cmp/rb/TestDirect_rb.ts 2c1ba7b5178d
 src/cmp/rb/TestEntity_rb.ts 1b1722432731
 src/cmp/rb/Test_rb.ts a98c4dcbd2fb
-src/cmp/rb/fileexample_rb.ts f23b678baab2
+src/cmp/rb/fileexample_rb.ts bf52f5b62327
 src/cmp/rb/fragment/Entity.fragment.rb 2c84ec2a5a3b
 src/cmp/rb/fragment/EntityCreateOp.fragment.rb 840cd7b4a2be
 src/cmp/rb/fragment/EntityListOp.fragment.rb 932618c88bfc
@@ -2217,7 +2217,7 @@ src/cmp/ts/Package_ts.ts 02b0be2013fd
 src/cmp/ts/PrepareAuth_ts.ts e1215917a43c
 src/cmp/ts/ReadmeEntity_ts.ts 1dc3d65a5bb5
 src/cmp/ts/ReadmeExampleTest_ts.ts 12829706c57a
-src/cmp/ts/ReadmeExamplesTest_ts.ts ac918045acc4
+src/cmp/ts/ReadmeExamplesTest_ts.ts 1bd8c71c86cb
 src/cmp/ts/ReadmeExplanation_ts.ts b4826fdb74b9
 src/cmp/ts/ReadmeHowto_ts.ts 9595f6cf37e2
 src/cmp/ts/ReadmeInstall_ts.ts 45f7a559d8d1
@@ -2237,7 +2237,7 @@ src/cmp/ts/TestEntity_ts.ts 6d4949eb4b02
 src/cmp/ts/TestLive_ts.ts 5ca769523b5f
 src/cmp/ts/TestMain_ts.ts 8b45d4d8db1a
 src/cmp/ts/Test_ts.ts e5c125bcc0dd
-src/cmp/ts/fileexample_ts.ts 1118dd180943
+src/cmp/ts/fileexample_ts.ts d01abc9151a9
 src/cmp/ts/fragment/Config.data.fragment.ts 8689b1457f2f
 src/cmp/ts/fragment/Config.fragment.ts 23d0e5cd7698
 src/cmp/ts/fragment/Direct.test.fragment.ts 944038625983

@@ -8,15 +8,17 @@ import {
   ReadmeRefFiles, ReadmeEntityFiles, bodyNote, fileMethods, slotMedia, entitySlots,
 } from '../dist/sdkgen.js'
 import { ReadmeFeatures } from '../dist/cmp/ReadmeFeatures.js'
+import { ReadmeRefSession } from '../dist/cmp/ReadmeFiles.js'
 
 import { makeModel } from './generateharness'
-import { CODEC_MODEL } from './codeccases'
+import { CODEC_MODEL, SESSION_MODEL } from './codeccases'
 
 
 const PLUGINS = ['digest', 'fs', 'stream']
 
-const withPlugins = (plugins: string[]) =>
-  CODEC_MODEL + '\n' + plugins.map((p) => `main: kit: feature: binary: plugin: ${p}: active: true`).join('\n')
+const withPlugins = (plugins: string[], extra = '') =>
+  CODEC_MODEL + '\n' + extra + '\n' +
+  plugins.map((p) => `main: kit: feature: binary: plugin: '${p}': active: true`).join('\n')
 
 
 // A stand-in for a target's own spelling, so a test can tell which of its
@@ -30,6 +32,20 @@ const LANG: any = {
   write: 'WRITE-EXAMPLE',
   methods: Object.fromEntries(['bytes', 'put', 'info', 'stream', 'open', 'pipe', 'save', 'saveInto']
     .map((m) => [m, { name: m.toUpperCase(), sig: m + '-sig', returns: 'R|' + m, desc: m + '-desc' }])),
+}
+
+
+// The same, with the rows and examples of a resumed download and an upload
+// session.
+const RESUMING: any = {
+  ...LANG,
+  methods: { ...LANG.methods, token: { name: 'TOKEN', sig: 'token-sig', returns: 'R|token', desc: 'token-desc' } },
+  resumeOption: { keep: 'KEEP', resume: 'RESUME-OPT', error: 'ERR-TOKEN' },
+  resume: 'RESUME-EXAMPLE',
+  session: Object.fromEntries(['send', 'token', 'resume']
+    .map((m) => ['s' + m, m]).map(([k, m]) =>
+      [m, { name: k.toUpperCase(), sig: k + '-sig', returns: 'R|' + k, desc: k + '-desc' }])),
+  sessionExample: 'SESSION-EXAMPLE',
 }
 
 
@@ -168,5 +184,80 @@ describe('readme files', () => {
     const off = makeModel(['ts'], undefined, CODEC_MODEL, ['test', 'log'])
     const without = await render(off, () => ReadmeFeatures({ target: off.main.kit.target.ts }))
     ok(!without.includes('file content'), without)
+  })
+
+
+  test('the resume plugin adds the handle\'s token', () => {
+    const model = makeModel(['ts'], undefined, withPlugins(['fs', 'resume']), ['test', 'log', 'binary'])
+    deepStrictEqual(fileMethods(model, model.main.kit.target.ts), {
+      feature: true, plugins: ['fs', 'resume'],
+      methods: ['bytes', 'put', 'info', 'save', 'saveInto', 'token'],
+    })
+  })
+
+
+  test('with the resume plugin, the reference shows the token, how a download resumes, and an example', async () => {
+    const model = makeModel(['ts'], undefined, withPlugins(['fs', 'resume']), ['test', 'log', 'binary'])
+    const target = model.main.kit.target.ts
+    const out = await render(model, () =>
+      ReadmeRefFiles({ target, entity: entity(model, 'episode'), lang: RESUMING }))
+    const flat = out.replace(/\s+/g, ' ')
+
+    ok(out.includes('| `token-sig` | `R\\|token` | token-desc |'), out)
+    ok(flat.includes('INFO and TOKEN answer nothing, and every other method fails'), out)
+    ok(flat.includes('With the `resume` plugin, a SAVE whose download breaks asks again'), out)
+    ok(flat.includes('With KEEP, a SAVE that fails for good'), out)
+    ok(flat.includes('which TOKEN returns and ERR-TOKEN carries'), out)
+    ok(flat.includes('to SAVE as its RESUME-OPT option, from this client or another'), out)
+    ok(out.includes('Resume a download:\n\n```zz\nRESUME-EXAMPLE\n```'), out)
+    ok(!out.includes('Upload session'), out)
+  })
+
+
+  test('without the resume plugin, or a target\'s rows for it, the reference says nothing of resuming', async () => {
+    const without = makeModel(['ts'], undefined, withPlugins(['fs']), ['test', 'log', 'binary'])
+    const off = await render(without, () =>
+      ReadmeRefFiles({ target: without.main.kit.target.ts, entity: entity(without, 'episode'), lang: RESUMING }))
+    ok(!/token|TOKEN|resum|RESUME|KEEP/.test(off), off)
+
+    const model = makeModel(['ts'], undefined, withPlugins(['fs', 'resume']), ['test', 'log', 'binary'])
+    const unported = await render(model, () =>
+      ReadmeRefFiles({ target: model.main.kit.target.ts, entity: entity(model, 'episode'), lang: LANG }))
+    const before = await render(without, () =>
+      ReadmeRefFiles({ target: without.main.kit.target.ts, entity: entity(without, 'episode'), lang: LANG }))
+    strictEqual(unported.replace('`fs` and `resume` plugins', '`fs` plugin'), before)
+  })
+
+
+  test('a session entity gets its upload session section, only with its dialect\'s plugin', async () => {
+    const model = makeModel(['ts'], undefined,
+      withPlugins(['fs', 'resume', 'session-tus'], SESSION_MODEL), ['test', 'log', 'binary'])
+    const target = model.main.kit.target.ts
+    const upload = await render(model, () =>
+      ReadmeRefSession({ target, entity: entity(model, 'upload'), lang: RESUMING }))
+    ok(upload.startsWith('### Upload session\n'), upload)
+    strictEqual(await render(model, () =>
+      ReadmeRefFiles({ target, entity: entity(model, 'upload'), lang: RESUMING })), upload)
+    ok(upload.replace(/\s+/g, ' ').includes('an upload that survives a broken connection, in `tus` 1.0.0.'), upload)
+    for (const m of ['ssend', 'stoken', 'sresume']) {
+      ok(upload.includes('| `' + m + '-sig` | `R\\|' + m + '` | ' + m + '-desc |'), m + ':\n' + upload)
+    }
+    ok(upload.includes('SSEND finishes only when the server confirms'), upload)
+    ok(upload.includes('```zz\nSESSION-EXAMPLE\n```'), upload)
+
+    // The IETF dialect's plugin is not active, so its entity gets nothing.
+    strictEqual(await render(model, () =>
+      ReadmeRefSession({ target, entity: entity(model, 'part'), lang: RESUMING })), '')
+    // An entity with a slot is no session.
+    strictEqual(await render(model, () =>
+      ReadmeRefSession({ target, entity: entity(model, 'episode'), lang: RESUMING })), '')
+    // A target that supplies no session rows shows none.
+    strictEqual(await render(model, () =>
+      ReadmeRefSession({ target, entity: entity(model, 'upload'), lang: LANG })), '')
+
+    const without = makeModel(['ts'], undefined, withPlugins(['fs'], SESSION_MODEL),
+      ['test', 'log', 'binary'])
+    strictEqual(await render(without, () => ReadmeRefSession({
+      target: without.main.kit.target.ts, entity: entity(without, 'upload'), lang: RESUMING })), '')
   })
 })

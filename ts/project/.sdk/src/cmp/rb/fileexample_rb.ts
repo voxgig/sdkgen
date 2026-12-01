@@ -1,9 +1,11 @@
 import {
   entityIdField, entitySlots, slotMedia, matchExampleItems, requestExampleItems, litString,
-  canonScalarKey, exampleVarName, entityClassName, entityCollection, fileMethods,
+  canonScalarKey, exampleVarName, entityClassName, entityCollection, fileMethods, entitySession,
 } from '@voxgig/sdkgen'
 
 import type { FileLang } from '@voxgig/sdkgen'
+
+import { KIT, getModelPath } from '@voxgig/apidef'
 
 
 type Item = { name: string, code: string, value: any }
@@ -72,6 +74,17 @@ function fileLang(model: any, ent: any, target: any): FileLang {
     (null == writeType ? '' : ', { "type" => ' + litString('rb', writeType) + ' }') + ')' +
     (feature && digest ? ', { "digest" => "sha-256" }' : '') + ')'
 
+  const resume = null == reader ? undefined : opened +
+    eVar + ' = client.' + ent.Name + '\n' +
+    eVar + '.match_set(' + hashLiteral(fileIdentity(ent, String(reader.read), 'read')) + ')\n\n' +
+    'handle = ' + handle(reader.name) + '\n' +
+    'begin\n' +
+    '  handle.save(' + litString('rb', ent.name + '.bin') + ', { "keepPartial" => true })\n' +
+    'rescue ' + model.const.Name + 'Error => err\n' +
+    '  raise if err.resume.nil?\n' +
+    '  handle.save(' + litString('rb', ent.name + '.bin') + ', { "resume" => err.resume })\n' +
+    'end'
+
   return {
     fence: 'ruby',
     data: '`data_get`',
@@ -82,6 +95,10 @@ function fileLang(model: any, ent: any, target: any): FileLang {
         '"attempt", "restarted" }` at most every 100 ms and once at the end.' : '.'),
     read,
     write,
+    resumeOption: { keep: '`"keepPartial" => true`', resume: '`"resume"`', error: '`err.resume`' },
+    resume,
+    session: sessionMethods(cls),
+    sessionExample: sessionExample(model, ent, eVar, opened),
     methods: {
       bytes: {
         name: '`bytes`',
@@ -142,17 +159,87 @@ function fileLang(model: any, ent: any, target: any): FileLang {
         desc: 'As `save`, into `dir` under the server\'s file name made safe, else the ' +
           '`"name"` option.',
       },
+      token: {
+        name: '`token`',
+        sig: 'token',
+        returns: 'Hash | nil',
+        desc: 'The resume token of this slot\'s last download kept partial, as plain data, ' +
+          'if any.',
+      },
     },
   }
 }
 
 
+function sessionMethods(cls: string): FileLang['session'] {
+  return {
+    send: {
+      name: '`send`',
+      sig: 'send(source, opts = nil, ctrl = nil)',
+      returns: cls,
+      desc: 'Sends a source from the offset the server holds, in appends of at most the ' +
+        'feature\'s `session.chunk` bytes, and returns the entity. The control takes the ' +
+        'handle\'s `"signal"` and `"progress"`.',
+    },
+    token: {
+      name: '`token`',
+      sig: 'token',
+      returns: 'Hash',
+      desc: 'Plain data that resumes this session in another client or process: the entity, ' +
+        'its match, the offset, the size, and the session URL where the server gave one. It is ' +
+        'a capability, registered as a secret.',
+    },
+    resume: {
+      name: '`resume`',
+      sig: 'resume(token)',
+      returns: cls,
+      desc: 'A new instance of the entity, ready to `send` from the token\'s offset. A token ' +
+        'for another entity or dialect, or a malformed one, fails with `binary_resume_invalid`.',
+    },
+  }
+}
+
+
+// A session opened by its create, sent, and on failure resumed from its token.
+function sessionExample(model: any, ent: any, eVar: string, opened: string): string | undefined {
+  if (null == entitySession(ent) || null == ent.op?.create) {
+    return undefined
+  }
+  const items = fileIdentity(ent, 'create', 'write')
+    .map((it) => 'size' === it.name ? { ...it, code: '4', value: 4 } : it)
+  return opened +
+    'content = client.binary.bytes("\\x01\\x02\\x03\\x04".b)\n' +
+    eVar + ' = client.' + ent.Name + '.create(' + hashLiteral(items) + ')\n\n' +
+    'begin\n' +
+    '  ' + eVar + '.send(content)\n' +
+    'rescue ' + model.const.Name + 'Error\n' +
+    '  token = ' + eVar + '.token\n' +
+    '  client.' + ent.Name + '.resume(token).send(content)\n' +
+    'end'
+}
+
+
+// The attempts one save makes, the first included.
+function attempts(model: any): number {
+  const n = getModelPath(model, `main.${KIT}.feature.binary.config.options.attempts`, { required: false })
+  return Number.isSafeInteger(n) && 0 < n ? n : 5
+}
+
+
 // What the examples read, for the test that runs them: each entity with a
 // slot gets the record its examples address, and each slot it reads holds
-// content of the declared media type.
-function fileSeed(model: any, entities: any[]): { entity: Record<string, any>, binary: Record<string, any> } {
+// content of the declared media type. Where a download resumes, the mock
+// cuts the first save's every attempt short, so its example has a token to
+// resume from.
+function fileSeed(model: any, entities: any[], target: any): {
+  entity: Record<string, any>, binary: Record<string, any>, net?: Record<string, any>
+} {
   const entity: Record<string, any> = {}
   const binary: Record<string, any> = {}
+  const { plugins } = fileMethods(model, target)
+  const resumes = plugins.includes('fs') && plugins.includes('resume')
+  const content = resumes ? 'Example file content, long enough to break and resume a download.' :
+    'Example file content.'
   for (const ent of entities) {
     const slots = entitySlots(ent)
     const idF = entityIdField(ent)
@@ -178,12 +265,13 @@ function fileSeed(model: any, entities: any[]): { entity: Record<string, any>, b
     for (const s of slots.filter((s: any) => null != s.read)) {
       binary[ent.name] = binary[ent.name] || { [String(id)]: {} }
       binary[ent.name][String(id)]['' === s.name ? '$body' : s.name] = {
-        data: 'Example file content.',
+        data: content,
         type: slotMedia(ent, s).read || 'application/octet-stream',
       }
     }
   }
-  return { entity, binary }
+  return resumes && 0 < Object.keys(binary).length ?
+    { entity, binary, net: { body: { cut: { after: 8, times: attempts(model) } } } } : { entity, binary }
 }
 
 

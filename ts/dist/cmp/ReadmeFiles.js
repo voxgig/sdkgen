@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.ReadmeFeatureFiles = exports.ReadmeEntityFiles = exports.ReadmeRefFiles = void 0;
+exports.ReadmeFeatureFiles = exports.ReadmeEntityFiles = exports.ReadmeRefSession = exports.ReadmeRefFiles = void 0;
 exports.fileMethods = fileMethods;
 const jostraca_1 = require("jostraca");
 const component_1 = require("../helpers/component");
@@ -12,6 +12,12 @@ const CORE_METHODS = ['bytes', 'put'];
 const PLUGIN_METHODS = {
     stream: ['stream', 'open', 'pipe'],
     fs: ['save', 'saveInto'],
+    resume: ['token'],
+};
+// The plugin that speaks each session dialect, and how prose names it.
+const SESSION_DIALECT = {
+    tus: { plugin: 'session-tus', name: '`tus` 1.0.0' },
+    ietf: { plugin: 'session-rufh', name: 'the IETF draft "Resumable Uploads for HTTP"' },
 };
 // The handle methods a target's SDK carries: the two of core, then what the
 // binary feature and the plugins the project turned on add.
@@ -44,19 +50,26 @@ function slotMediaCell(media) {
 }
 // What the handle does while the binary feature is inactive, or, in an SDK
 // without it, all it does.
-function coreSentence(lang, feature) {
+function coreSentence(lang, feature, token) {
     const m = lang.methods;
+    const quiet = [m.info.name, ...(token && null != m.token ? [m.token.name] : [])];
     return feature ?
         'While the `binary` feature is inactive, ' + m.bytes.name + ' reads the whole content ' +
             'and refuses a range, ' + m.put.name + ' sends its source without conditions, ' +
-            m.info.name + ' answers nothing, and every other method fails with ' +
-            '`binary_feature_inactive`.' :
+            codeListOf(quiet) + (1 === quiet.length ? ' answers' : ' answer') + ' nothing, and every ' +
+            'other method fails with `binary_feature_inactive`.' :
         m.bytes.name + ' reads the whole content into memory, within the client\'s `maxBuffer` ' +
             'option, and ' + m.put.name + ' sends content held in memory.';
 }
-// A section of an entity's REFERENCE entry: its slots, the handle's methods,
-// and a read and a write. Called from inside a target's own reference.
+// The sections of an entity's REFERENCE entry on its files: its slots, or
+// the upload session it is. Called from inside a target's own reference.
 const ReadmeRefFiles = (0, component_1.cmp)(function ReadmeRefFiles(props) {
+    ReadmeRefSlots(props);
+    ReadmeRefSession(props);
+});
+exports.ReadmeRefFiles = ReadmeRefFiles;
+// An entity's slots, the handle's methods, and a read and a write.
+const ReadmeRefSlots = (0, component_1.cmp)(function ReadmeRefSlots(props) {
     const { target, entity, ctx$ } = props;
     const lang = props.lang;
     const slots = (0, opShape_1.entitySlots)(entity);
@@ -87,13 +100,12 @@ hook and every active feature applies to it.
 | Method | Resolves to | Description |
 | --- | --- | --- |
 `);
-    for (const key of methods) {
-        const m = lang.methods[key];
-        (0, jostraca_1.Content)(`| \`${m.sig}\` | \`${m.returns.replace(/\|/g, '\\|')}\` | ${m.desc} |
-`);
+    const shown = methods.filter((key) => null != lang.methods[key]);
+    for (const key of shown) {
+        methodRow(lang.methods[key]);
     }
     (0, jostraca_1.Content)(`
-${coreSentence(lang, feature)}${feature && 0 < plugins.length ? ' This SDK carries the ' +
+${coreSentence(lang, feature, shown.includes('token'))}${feature && 0 < plugins.length ? ' This SDK carries the ' +
         (0, FeatureDocs_1.codeList)(plugins) + ' plugin' + (1 === plugins.length ? '' : 's') + ' of the feature.' : ''}${null == lang.control ? '' : '\n' + lang.control}
 A slot the entity does not have fails with \`binary_slot_unknown\`, and a
 read or a write the slot does not offer with \`binary_slot_direction\`.
@@ -117,8 +129,90 @@ ${lang.write}
 
 `);
     }
+    if (shown.includes('save') && shown.includes('token') && null != lang.resumeOption &&
+        slots.some((s) => null != s.read)) {
+        ReadmeRefResume({ lang });
+    }
 });
-exports.ReadmeRefFiles = ReadmeRefFiles;
+function methodRow(m) {
+    (0, jostraca_1.Content)(`| \`${m.sig}\` | \`${m.returns.replace(/\|/g, '\\|')}\` | ${m.desc} |
+`);
+}
+// How a broken download is continued, where the resume plugin is active.
+const ReadmeRefResume = (0, component_1.cmp)(function ReadmeRefResume(props) {
+    const lang = props.lang;
+    const m = lang.methods;
+    const opt = lang.resumeOption;
+    const save = m.save.name;
+    const token = m.token.name;
+    (0, jostraca_1.Content)(`With the \`resume\` plugin, a ${save} whose download breaks asks again for
+the rest, from the offset written so far, up to the feature's \`attempts\`
+option in all; a file that changed meanwhile restarts from zero, or fails
+with \`binary_changed\` where the \`restart\` option is off.
+With ${opt.keep}, a ${save} that fails for good leaves its partial
+file and a resume token, which ${token} returns and ${opt.error} carries.
+Passed to ${save} as its ${opt.resume} option, from this client or another,
+the token continues the download once the server answers the same
+version and the partial holds the bytes the token binds.
+
+`);
+    if (null != lang.resume) {
+        (0, jostraca_1.Content)(`Resume a download:
+
+\`\`\`${lang.fence}
+${lang.resume}
+\`\`\`
+
+`);
+    }
+});
+// A session entity's upload that survives a broken connection, driven by its
+// own methods.
+const ReadmeRefSession = (0, component_1.cmp)(function ReadmeRefSession(props) {
+    const { target, entity, ctx$ } = props;
+    const lang = props.lang;
+    const session = (0, opShape_1.entitySession)(entity);
+    const dialect = null == session ? undefined : SESSION_DIALECT[session.dialect];
+    if (null == lang.session || null == dialect || !(0, codec_1.atTier)(target, 'encoded') ||
+        !fileMethods(ctx$.model, target).plugins.includes(dialect.plugin)) {
+        return;
+    }
+    const m = lang.session;
+    (0, jostraca_1.Content)(`### Upload session
+
+This entity is an upload session: an upload that survives a broken
+connection, in ${dialect.name}.
+Beside its operations it has three methods, which drive the upload through the entity's own operations, so
+every pipeline hook and every active feature applies to each request.
+
+| Method | Resolves to | Description |
+| --- | --- | --- |
+`);
+    for (const key of ['send', 'token', 'resume']) {
+        methodRow(m[key]);
+    }
+    (0, jostraca_1.Content)(`
+${m.send.name} finishes only when the server confirms the whole upload, and
+after a failed append it reads the offset the server holds and carries on
+from there; the feature's \`session.attempts\` option bounds a whole
+${m.send.name}, counting both the failures in a row and each offset the server
+moves back. A resumed session refuses, with \`binary_resume_invalid\`
+before any append, content whose size differs from the session's, or whose
+bytes up to the token's offset, where they can be read again, differ from
+those the token binds.
+
+`);
+    if (null != lang.sessionExample) {
+        (0, jostraca_1.Content)(`Send content, and resume the upload from its token:
+
+\`\`\`${lang.fence}
+${lang.sessionExample}
+\`\`\`
+
+`);
+    }
+});
+exports.ReadmeRefSession = ReadmeRefSession;
 // The README's look at one entity's files: what its slots are, and one call.
 const ReadmeEntityFiles = (0, component_1.cmp)(function ReadmeEntityFiles(props) {
     const { target, entity } = props;
