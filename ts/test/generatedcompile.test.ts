@@ -7484,7 +7484,8 @@ main: kit: flow: BasicScanFlow: {
 
 // Two of the three also template the server URL on a variable the spec
 // gives no usable default, which the sweep's client must still be built with.
-const CLEAN_MODELS: { name: string, server: string, extra: string, features?: string[] }[] = [
+const CLEAN_MODELS: { name: string, server: string, extra: string, features?: string[],
+  mixed?: boolean }[] = [
   {
     name: 'header',
     server: 'no server variable',
@@ -7500,6 +7501,8 @@ main: kit: config: auth: { active: true, prefix: '', in: 'query', name: 'api_key
 main: kit: info: servers: [{ url: 'https://api.example.test/bot{token}', variables: { token: { default: '' } } }]
 `,
   },
+  // This one also holds entities of every other shape and ships the binary
+  // feature, for the targets whose sweep takes any shape.
   {
     name: 'basic',
     server: 'server variable with no declaration',
@@ -7507,6 +7510,7 @@ main: kit: info: servers: [{ url: 'https://api.example.test/bot{token}', variabl
 main: kit: config: auth: { active: true, prefix: 'Basic', basic: true, in: 'header', name: 'Authorization' }
 main: kit: info: servers: [{ url: 'http://{{base_url}}' }]
 `,
+    mixed: true,
   },
   // No feature that records traffic: each sweep's clean-off controls must
   // then see a body and a response through the SDK's own surfaces.
@@ -7978,8 +7982,10 @@ describe('the canary sweep runs from a generated SDK', () => {
         async (t) => {
           const sdkroot = Path.join(tmp, lane.target + '-' + auth.name +
             (null == auth.features ? '' : '-bare'))
-          await cleanSweep(t, lane, sdkroot, auth.extra + CLEAN_BINARY,
-            auth.features ?? CLEAN_FEATURES, auth.name + ' auth')
+          const shaped = true === auth.mixed && SHAPE_TARGETS.includes(lane.target)
+          await cleanSweep(t, lane, sdkroot, auth.extra + CLEAN_BINARY + (shaped ? CLEAN_MIXED : ''),
+            shaped ? [...CLEAN_FEATURES, 'binary'] : auth.features ?? CLEAN_FEATURES,
+            auth.name + ' auth')
         })
     }
   }
@@ -13891,7 +13897,7 @@ describe('the body codecs run from a generated SDK', () => {
       // A session entity's raw append is not a slot: the suite must pass beside one.
       const sessions = SESSION_TARGETS.includes(lane.target)
       const files = await generateTo(lane.target, sdkroot,
-        CODEC_MODEL + (sessions ? '\n' + SESSION_MODEL : ''))
+        CODEC_MODEL + (sessions ? '\n' + SESSION_MODEL : '') + mixed(lane.target))
 
       ok(null != files[lane.runner], 'the codec suite was not generated into the SDK: expected ' +
         lane.runner + ' among ' + Object.keys(files).length + ' files')
@@ -15623,8 +15629,8 @@ describe('the binary feature runs from a generated SDK', () => {
     test(lane.target + ': binary lane: every slot moves through the feature', async (t) => {
       const sdkroot = Path.join(tmp, lane.target)
       const files = await generateTo(lane.target, sdkroot,
-        binaryModel(lanePlugins(lane.target), SESSION_TARGETS.includes(lane.target)),
-        ['test', 'log', 'binary'])
+        binaryModel(lanePlugins(lane.target), SESSION_TARGETS.includes(lane.target)) +
+          mixed(lane.target), ['test', 'log', 'binary'])
 
       ok(null != files[lane.runner], 'the binary suite was not generated into the SDK: expected ' +
         lane.runner + ' among ' + Object.keys(files).length + ' files')
@@ -17426,6 +17432,15 @@ const BINARY_NONE_LINE = /binary: skipped, this SDK declares no binary slot/
 
 const shapePlugins = (names: string[]) =>
   names.map((p) => `main: kit: feature: binary: plugin: '${p}': active: true`).join('\n')
+
+// The other shapes at once, beside a lane's own model: for a target whose
+// suites take any shape, every run of its lanes then holds them.
+const MIXED = [CLEAN_BINARY, SHAPE_POSTER, SHAPE_MEMO, SHAPE_DROP, SHAPE_DOC].join('\n')
+
+const mixed = (target: string) => SHAPE_TARGETS.includes(target) ? '\n' + MIXED : ''
+
+const CLEAN_MIXED = '\n' + [SHAPE_POSTER, SHAPE_MEMO, SHAPE_DROP, SHAPE_DOC, SESSION_MODEL].join('\n') +
+  '\n' + shapePlugins([...BINARY_PLUGINS, ...SESSION_PLUGINS])
 
 
 describe('a generated suite passes whatever its API holds', () => {
