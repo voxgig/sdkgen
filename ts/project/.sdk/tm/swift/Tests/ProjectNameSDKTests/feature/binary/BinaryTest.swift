@@ -1852,7 +1852,7 @@ final class BinaryTest: XCTestCase {
   func testASaveResumesWhereItBroke() throws {
     try BinaryTest.skipWithoutSlot()
     let cases = BinaryTest.resumeCases()
-    let failures = BinaryTest.counted("resume", cases)
+    let failures = BinaryTest.counted("binary: resume ran", cases)
     XCTAssertTrue(0 < cases.count || BinaryTest.slots().read.isEmpty || !BinaryTest.has("fs"),
       "no resume case was built")
     XCTAssertEqual(failures, [])
@@ -4466,7 +4466,7 @@ final class BinaryTest: XCTestCase {
         failures.append(kase.name + ": " + errMessage(error))
       }
     }
-    print("binary: " + label + " ran \(cases.count) case(s), \(failures.count) failed")
+    print(label + " \(cases.count) case(s), \(failures.count) failed")
     for failure in failures {
       print("FAILED " + failure)
     }
@@ -4476,7 +4476,7 @@ final class BinaryTest: XCTestCase {
   func testTheHardeningRulesHold() throws {
     try BinaryTest.skipWithoutSlot()
     let cases = BinaryTest.hardening()
-    let failures = BinaryTest.counted("hardening", cases)
+    let failures = BinaryTest.counted("binary: hardening ran", cases)
     XCTAssertTrue(0 < cases.count, "no binary slot to harden")
     XCTAssertEqual(failures, [])
   }
@@ -4484,7 +4484,7 @@ final class BinaryTest: XCTestCase {
   func testTheTransportHoldsATransfer() throws {
     try BinaryTest.skipWithoutSlot()
     let cases = BinaryTest.transport()
-    let failures = BinaryTest.counted("transport", cases)
+    let failures = BinaryTest.counted("binary: transport ran", cases)
     XCTAssertTrue(0 < cases.count, "no binary slot to send over the wire")
     XCTAssertEqual(failures, [])
   }

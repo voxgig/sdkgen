@@ -2188,7 +2188,7 @@ tm/scala/utility/struct/voxgig_struct.scala 892a44ca533c
 model/feature/feature-index.aontu 0351fe150e6a
 model/feature/test.aontu c55d3697c9da
 model/sdk.aontu deb90c7d4659
-model/target/swift.aontu 0fab1879e1ff
+model/target/swift.aontu 3d0e38be116a
 model/target/target-index.aontu 92d61f40cdbf
 src/cmp/swift/CodecEntities_swift.ts 6a18dbbf7f10
 src/cmp/swift/CodecIndex_swift.ts 917abf78c5dd
