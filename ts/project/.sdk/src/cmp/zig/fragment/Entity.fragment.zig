@@ -49,6 +49,7 @@ pub const EntyClass = struct {
     deleted: bool = false,
     binary_info: binmod.SlotInfos = .empty,
     binary_tokens: binmod.SlotTokens = .empty,
+    // #SessionField
 
     pub fn new(client: *sdk.ProjectNameSDK, entopts_in: Value) *EntyClass {
         const entopts: Value = switch (entopts_in) {
@@ -282,6 +283,7 @@ pub const EntyClass = struct {
         .make = v_make,
         .data = v_data,
         .matchv = v_matchv,
+        // #SessionVtable
     };
 
     pub fn asEntity(self: *EntyClass) Entity {
@@ -329,4 +331,6 @@ pub const EntyClass = struct {
     // #RemoveOp
 
     // #BinarySlot
+
+    // #SessionDriver
 };

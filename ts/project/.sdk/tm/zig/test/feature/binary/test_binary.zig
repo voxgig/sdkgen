@@ -412,6 +412,10 @@ fn slots() Found {
     var out: Found = .{};
     const entmap = h.getp(sdk.make_config(), "entity");
     for (keys(entmap)) |ename| {
+        // An upload session's append is its driver's, not a slot.
+        if (ents.entity(plain(), ename)) |e| {
+            if (e.session != null) continue;
+        }
         const ops = h.getp(h.getp(entmap, ename), "op");
         for (keys(ops)) |opname| {
             for (items(h.getp(h.getp(ops, opname), "points"))) |point| {
@@ -449,6 +453,8 @@ fn has(plugin: []const u8) bool {
     if (eql(plugin, "stream")) return p.stream != null;
     if (eql(plugin, "fs")) return p.fs != null;
     if (eql(plugin, "resume")) return p.@"resume" != null;
+    if (eql(plugin, "session-tus")) return p.session_tus != null;
+    if (eql(plugin, "session-rufh")) return p.session_rufh != null;
     return p.digest != null;
 }
 
@@ -3446,4 +3452,1019 @@ fn tH38() !void {
     _ = try okOf(e.op(e.ptr, "load", params(s.point), h.vnull(), .{}));
     try expectCode(e.xbytes.?(e.ptr, s.slot, h.vnull(), .{}), "binary_truncated", "the slot's first read");
     try check(eql(try okOf(e.xbytes.?(e.ptr, s.slot, h.vnull(), .{})), seed), "the next read is not whole");
+}
+
+
+// Upload sessions, in both dialects, for each session entity this SDK has.
+// This target ships no transport: the session listener is a system.fetch in
+// one thread that answers one call at a time, and keeps each session's
+// offset, its bytes and the fault a case planned in this suite's own memory,
+// so a case's plan is read as its request arrives, before a byte is answered.
+// A connection dropped mid-append is a fetch that fails after it consumed
+// part of the request body: the stream contract has no error slot, so a
+// broken body is a failed read.
+const SESSION_SIZE: usize = 5000;
+const ELSEWHERE = "http://elsewhere.local";
+
+const SessionRef = struct { entity: []const u8, dialect: []const u8, path: []const u8 };
+
+fn sessionContent(seed: usize) []const u8 {
+    const out = A().alloc(u8, SESSION_SIZE) catch unreachable;
+    for (out, 0..) |*b, i| b.* = @truncate(i * 13 + seed);
+    return out;
+}
+
+// The session entities, by the driver the generated table gives them.
+fn sessionsFound() []const SessionRef {
+    var out: std.ArrayList(SessionRef) = .empty;
+    const entmap = h.getp(sdk.make_config(), "entity");
+    for (keys(entmap)) |ename| {
+        const e = ents.entity(plain(), ename) orelse continue;
+        const ops = e.session orelse continue;
+        const create = items(h.getp(h.getp(h.getp(h.getp(entmap, ename), "op"), "create"), "points"));
+        if (0 == create.len) continue;
+        out.append(A(), .{ .entity = ename, .dialect = ops.dialect, .path = urlOf(create[0]) }) catch {};
+    }
+    return out.items;
+}
+
+fn pluginOf(ref: SessionRef) []const u8 {
+    return if (eql(ref.dialect, "tus")) "session-tus" else "session-rufh";
+}
+
+fn num(n: usize) []const u8 {
+    return fmt("{d}", .{n});
+}
+
+fn cat(a: []const [2][]const u8, b: []const [2][]const u8) []const [2][]const u8 {
+    var out: std.ArrayList([2][]const u8) = .empty;
+    out.appendSlice(A(), a) catch {};
+    out.appendSlice(A(), b) catch {};
+    return out.items;
+}
+
+fn ietfDone(dialect: []const u8, done: bool) []const [2][]const u8 {
+    if (!eql(dialect, "ietf")) return &.{};
+    return if (done) &.{.{ "upload-complete", "?1" }} else &.{.{ "upload-complete", "?0" }};
+}
+
+fn sanswer(dialect: []const u8, status: i64, extra: []const [2][]const u8, body: ?Value) Value {
+    const headers = hdrs(&.{.{ "content-type", "application/json" }});
+    if (eql(dialect, "tus")) h.setp(headers, "tus-resumable", h.vstr("1.0.0"));
+    for (extra) |p| h.setp(headers, p[0], h.vstr(p[1]));
+    const out = answer(status, "x", headers);
+    if (body) |b| {
+        h.setp(out, "body", h.vstr(h.jsonify_compact(b)));
+        h.setp(out, "json", h.json_thunk(b));
+    }
+    return out;
+}
+
+fn srecord(id: []const u8, size: usize, offset: usize) Value {
+    return h.jo(&.{ .{ "id", h.vstr(id) }, .{ "size", h.vnum(@intCast(size)) }, .{ "offset", h.vnum(@intCast(offset)) } });
+}
+
+fn lastSeg(url: []const u8) []const u8 {
+    return url[(std.mem.lastIndexOfScalar(u8, url, '/') orelse 0) + 1 ..];
+}
+
+fn sizeIn(body: []const u8) usize {
+    const v = std.json.parseFromSliceLeaky(std.json.Value, A(), body, .{}) catch return 0;
+    if (v != .object) return 0;
+    const n = v.object.get("size") orelse return 0;
+    return if (n == .integer and 0 <= n.integer) @intCast(n.integer) else 0;
+}
+
+const SKept = struct {
+    id: []const u8,
+    size: usize,
+    bytes: std.ArrayList(u8) = .empty,
+    dialect: []const u8,
+    location: []const u8,
+};
+
+const SPatch = struct { headers: Value, length: usize };
+
+var sfound: []const SessionRef = &.{};
+var skept: std.ArrayList(*SKept) = .empty;
+var sfault: []const u8 = "";
+var spatches: std.ArrayList(SPatch) = .empty;
+var sreads: usize = 0;
+var sfetch_anchor: u8 = 0;
+
+fn skeptOf(id: []const u8) ?*SKept {
+    for (skept.items) |k| {
+        if (eql(k.id, id)) return k;
+    }
+    return null;
+}
+
+fn sdialect(url: []const u8) []const u8 {
+    for (sfound) |ref| {
+        if (std.mem.startsWith(u8, url, ref.path)) return ref.dialect;
+    }
+    return "";
+}
+
+fn sessionFetch(_: *anyopaque, _: std.mem.Allocator, arg: Value) anyerror!Value {
+    const first = h.get_elem(arg, h.vnum(0), h.vnull());
+    const url = pathOf(if (first == .string) first.string else "");
+    const def = h.get_elem(arg, h.vnum(1), h.vnull());
+    const method = h.get_str(def, "method") orelse "GET";
+    const headers = h.getp(def, "headers");
+    const dialect = sdialect(url);
+    const own: []const [2][]const u8 = &.{};
+
+    var body: std.ArrayList(u8) = .empty;
+    const given = h.getp(def, "body");
+    if (given == .function) {
+        while (true) {
+            const chunk = h.call_vfn(given, h.vnull());
+            if (chunk != .string) return h.jo(&.{.{ "__err__", h.vstr("the upload's body could not be read") }});
+            if (0 == chunk.string.len) break;
+            body.appendSlice(A(), chunk.string) catch {};
+            if (eql(sfault, "drop") and eql(method, "PATCH") and 1000 <= body.items.len) {
+                sfault = "";
+                if (skeptOf(lastSeg(url))) |k| k.bytes.appendSlice(A(), body.items[0..600]) catch {};
+                return h.jo(&.{.{ "__err__", h.vstr("the connection was dropped") }});
+            }
+        }
+    } else if (given == .string) {
+        body.appendSlice(A(), given.string) catch {};
+    }
+
+    if (eql(method, "POST")) {
+        const id = fmt("s{d}", .{skept.items.len});
+        const location = if (eql(sfault, "elsewhere")) fmt("{s}{s}/{s}", .{ ELSEWHERE, url, id }) else fmt("{s}/{s}", .{ url, id });
+        const k = A().create(SKept) catch unreachable;
+        k.* = .{ .id = id, .size = sizeIn(body.items), .dialect = dialect, .location = location };
+        skept.append(A(), k) catch {};
+        return sanswer(dialect, 201, &.{.{ "location", location }}, srecord(id, k.size, 0));
+    }
+    const id = lastSeg(url);
+    const k = skeptOf(id) orelse return sanswer(dialect, 404, own, h.jo(&.{.{ "error", h.vstr("gone") }}));
+    if (eql(sfault, "expire") or (eql(sfault, "lapse") and eql(method, "PATCH"))) {
+        return sanswer(dialect, 404, own, h.jo(&.{.{ "error", h.vstr("gone") }}));
+    }
+    if (eql(method, "GET")) {
+        sreads += 1;
+        var extra: std.ArrayList([2][]const u8) = .empty;
+        if (eql(k.dialect, "ietf")) extra.append(A(), .{ "upload-offset", num(k.bytes.items.len) }) catch {};
+        if (eql(sfault, "limit")) extra.append(A(), .{ "upload-limit", "max-append-size=1024" }) catch {};
+        return sanswer(dialect, 200, extra.items, srecord(id, k.size, k.bytes.items.len));
+    }
+    if (eql(method, "DELETE")) return sanswer(dialect, 204, own, null);
+
+    spatches.append(A(), .{ .headers = headers, .length = body.items.len }) catch {};
+    const ty = headerOf(headers, "content-type") orelse "";
+    const offset = std.fmt.parseInt(usize, headerOf(headers, "upload-offset") orelse "", 10) catch std.math.maxInt(usize);
+    if (eql(k.dialect, "tus") and (!eql(headerOf(headers, "tus-resumable") orelse "", "1.0.0") or
+        !eql(ty, "application/offset+octet-stream")))
+    {
+        return sanswer(dialect, 412, own, null);
+    }
+    if (eql(k.dialect, "ietf") and (!eql(headerOf(headers, "upload-draft-interop-version") orelse "", "10") or
+        !eql(ty, "application/partial-upload")))
+    {
+        return sanswer(dialect, 400, own, null);
+    }
+    if (eql(sfault, "advance")) {
+        sfault = "";
+        k.bytes.appendSlice(A(), body.items[0..@min(100, body.items.len)]) catch {};
+    }
+    if (offset != k.bytes.items.len) {
+        return sanswer(dialect, 409, cat(&.{.{ "upload-offset", num(k.bytes.items.len) }}, ietfDone(k.dialect, false)), null);
+    }
+    k.bytes.appendSlice(A(), body.items) catch {};
+    const complete = k.bytes.items.len == k.size;
+    if (eql(k.dialect, "ietf") and complete != eql(headerOf(headers, "upload-complete") orelse "", "?1")) {
+        return sanswer(dialect, 400, own, null);
+    }
+    return sanswer(dialect, 204, cat(&.{.{ "upload-offset", num(k.bytes.items.len) }}, ietfDone(k.dialect, complete)), null);
+}
+
+fn sclient(opts: Value) *sdk.SDK {
+    return via(h.callable(@ptrCast(&sfetch_anchor), sessionFetch), opts, h.vnull());
+}
+
+fn sopts(chunk: ?i64, attempts: ?i64) Value {
+    const session = h.omap();
+    if (chunk) |c| h.setp(session, "chunk", h.vnum(c));
+    if (attempts) |a| h.setp(session, "attempts", h.vnum(a));
+    return h.jo(&.{.{ "session", session }});
+}
+
+fn sizeOpt(n: usize) Value {
+    return h.jo(&.{.{ "size", h.vnum(@intCast(n)) }});
+}
+
+fn bytesSrc(data: []const u8) sdk.BinarySource {
+    return sdk.BinarySource.bytes(data, null, null);
+}
+
+fn sentity(cl: *sdk.SDK, ref: SessionRef) !ents.CodecEntity {
+    return ents.entity(cl, ref.entity) orelse error.NoEntity;
+}
+
+fn opened(cl: *sdk.SDK, ref: SessionRef, size: usize) !ents.CodecEntity {
+    const e = try sentity(cl, ref);
+    _ = try okOf(e.op(e.ptr, "create", sizeOpt(size), h.vnull(), .{}));
+    return e;
+}
+
+fn sendOf(e: ents.CodecEntity, src: sdk.BinarySource, opts: Value, ctrl: Ctrl) ents.Same {
+    return e.session.?.send(e.ptr, src, opts, ctrl);
+}
+
+fn sent(e: ents.CodecEntity, src: sdk.BinarySource, opts: Value, ctrl: Ctrl) !void {
+    try check(try okOf(sendOf(e, src, opts, ctrl)), "send() did not resolve to the entity");
+}
+
+fn tokenOfSession(e: ents.CodecEntity, a: std.mem.Allocator) !control.SessionToken {
+    return switch (e.session.?.token(e.ptr, a)) {
+        .err => |x| fail("token(): {s}", .{x.msg}),
+        .ok => |t| t,
+    };
+}
+
+fn resumed(e: ents.CodecEntity, tok: *const control.SessionToken) ents.Resumed {
+    return e.session.?.@"resume"(e.ptr, tok);
+}
+
+fn idOf(e: ents.CodecEntity) []const u8 {
+    return h.get_str(e.record(e.ptr), "id") orelse "";
+}
+
+fn stored(e: ents.CodecEntity) []const u8 {
+    const k = skeptOf(idOf(e)) orelse return "";
+    return k.bytes.items;
+}
+
+fn masked(cl: *sdk.SDK, v: Value) []const u8 {
+    return h.jsonify_compact(cl.get_utility().clean(cl.get_root_ctx(), v));
+}
+
+fn sha256Of(bytes: []const u8) []const u8 {
+    var out: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(bytes, &out, .{});
+    const enc = std.base64.standard.Encoder;
+    const text = A().alloc(u8, enc.calcSize(out.len)) catch unreachable;
+    return enc.encode(text, &out);
+}
+
+// A caller's stream, a reader of its content a step at a time, that says
+// whether it was let go.
+const CallerStream = struct {
+    data: []const u8,
+    at: usize = 0,
+    step: usize = 500,
+    closed: bool = false,
+
+    fn read(p: *anyopaque, buf: []u8) sdk.binary.ReadResult {
+        const self: *CallerStream = @ptrCast(@alignCast(p));
+        const n = @min(self.step, buf.len, self.data.len - self.at);
+        @memcpy(buf[0..n], self.data[self.at .. self.at + n]);
+        self.at += n;
+        return .{ .n = n };
+    }
+
+    fn close(p: *anyopaque) void {
+        const self: *CallerStream = @ptrCast(@alignCast(p));
+        self.closed = true;
+    }
+
+    fn make(data: []const u8, step: usize) *CallerStream {
+        const c = A().create(CallerStream) catch unreachable;
+        c.* = .{ .data = data, .step = step };
+        return c;
+    }
+
+    fn reader(self: *CallerStream) sdk.binary.Reader {
+        return .{ .ptr = @ptrCast(self), .readFn = read, .closeFn = close };
+    }
+};
+
+fn streamSrc(cl: *sdk.SDK, data: []const u8, size: ?u64, step: usize) !struct { src: sdk.BinarySource, caller: *CallerStream } {
+    const caller = CallerStream.make(data, step);
+    return .{ .src = try okOf(cl.Binary().stream(caller.reader(), size, null, null)), .caller = caller };
+}
+
+fn ss1(ref: SessionRef) !void {
+    const e = try opened(sclient(sopts(1000, null)), ref, SESSION_SIZE);
+    var seen: Seen = .{};
+    try sent(e, bytesSrc(sessionContent(1)), h.vnull(), seen.ctrl());
+    try check(eql(stored(e), sessionContent(1)), "the stored bytes differ");
+    try eqNum(spatches.items.len, 5, "appends");
+    const last = spatches.items[spatches.items.len - 1].headers;
+    if (eql(ref.dialect, "tus")) {
+        try eqStr(headerOf(last, "tus-resumable"), "1.0.0", "tus-resumable");
+    } else {
+        try eqStr(headerOf(last, "upload-complete"), "?1", "the last upload-complete");
+        try eqStr(headerOf(spatches.items[0].headers, "upload-complete"), "?0", "the first upload-complete");
+    }
+    try eqNum((seen.last() orelse return fail("no progress", .{})).count, @as(u64, SESSION_SIZE), "count");
+}
+
+fn ss2(ref: SessionRef) !void {
+    if (!has("fs")) return;
+    const path = join(tmpdir(), "up.bin");
+    writeFile(path, sessionContent(2));
+    const cl = sclient(sopts(2000, null));
+    const e = try opened(cl, ref, SESSION_SIZE);
+    sfault = "drop";
+    try sent(e, try okOf(cl.Binary().path(path, null, null)), h.vnull(), .{});
+    try check(eql(stored(e), sessionContent(2)), "the stored bytes differ");
+}
+
+fn ss3(ref: SessionRef) !void {
+    if (!has("stream")) return;
+    const cl = sclient(sopts(2000, null));
+    const e = try opened(cl, ref, SESSION_SIZE);
+    sfault = "drop";
+    const s = try streamSrc(cl, sessionContent(3), SESSION_SIZE, 500);
+    try expectCode(sendOf(e, s.src, h.vnull(), .{}), "binary_source_spent", "a dropped stream");
+    try eqNum(sreads, 1, "offset reads");
+}
+
+fn ss4(ref: SessionRef) !void {
+    const e = try opened(sclient(sopts(1000, null)), ref, SESSION_SIZE);
+    sfault = "advance";
+    try sent(e, bytesSrc(sessionContent(4)), h.vnull(), .{});
+    try check(eql(stored(e), sessionContent(4)), "the stored bytes differ");
+    try eqNum(sreads, 2, "offset reads");
+}
+
+fn ss5(ref: SessionRef) !void {
+    for ([_][]const u8{ "expire", "lapse" }) |lapse| {
+        const e = try opened(sclient(h.vnull()), ref, SESSION_SIZE);
+        sfault = lapse;
+        const x = try errOf(sendOf(e, bytesSrc(sessionContent(5)), h.vnull(), .{}));
+        try eqStr(x.code, "binary_session_expired", lapse);
+        try eqNum(x.status, 404, lapse);
+    }
+}
+
+fn ss6(ref: SessionRef) !void {
+    const e = try opened(sclient(sopts(2000, 1)), ref, SESSION_SIZE);
+    sfault = "drop";
+    _ = try errOf(sendOf(e, bytesSrc(sessionContent(6)), h.vnull(), .{}));
+    // The caller's copies, on the testing allocator: freed, or the suite fails.
+    const ta = std.testing.allocator;
+    var tok = try tokenOfSession(e, ta);
+    defer tok.deinit(ta);
+    const text = try tok.toJson(ta);
+    defer ta.free(text);
+    try check(std.mem.indexOf(u8, text, "\"binary$\":\"session\"") != null, text);
+    var back = switch (control.SessionToken.fromJson(ta, text)) {
+        .err => |x| return fail("fromJson: {s}", .{x.msg}),
+        .ok => |t| t,
+    };
+    defer back.deinit(ta);
+    try eqStr(back.entity, ref.entity, "entity");
+    const again = try sentity(sclient(sopts(2000, null)), ref);
+    const next = try okOf(resumed(again, &back));
+    try sent(next, bytesSrc(sessionContent(6)), h.vnull(), .{});
+    const id = if (0 < back.match.len) back.match[0].value else "";
+    try check(eql((skeptOf(id) orelse return fail("no session {s}", .{id})).bytes.items, sessionContent(6)), "the stored bytes differ");
+}
+
+fn ss7(ref: SessionRef) !void {
+    const e = try sentity(sclient(h.vnull()), ref);
+    const texts = [_][]const u8{
+        "null",
+        fmt("{{\"binary$\":\"session\",\"entity\":\"{s}\",\"dialect\":\"{s}\",\"match\":{{\"id\":{{}}}},\"offset\":0}}", .{ ref.entity, ref.dialect }),
+        fmt("{{\"binary$\":\"session\",\"entity\":\"{s}\",\"dialect\":\"{s}\",\"match\":{{}},\"offset\":-1}}", .{ ref.entity, ref.dialect }),
+    };
+    for (texts) |text| {
+        switch (control.SessionToken.fromJson(A(), text)) {
+            .ok => |t| try expectCode(resumed(e, &t), "binary_resume_invalid", text),
+            .err => |x| try eqStr(x.code, "binary_resume_invalid", text),
+        }
+    }
+    const other: control.SessionToken = .{ .entity = "other", .dialect = ref.dialect };
+    try expectCode(resumed(e, &other), "binary_resume_invalid", "another entity");
+}
+
+fn ss8(ref: SessionRef) !void {
+    const cl = sclient(h.vnull());
+    sfault = "elsewhere";
+    const e = try opened(cl, ref, SESSION_SIZE);
+    sfault = "";
+    const told = (skeptOf(idOf(e)) orelse return fail("no session", .{})).location;
+    try check(std.mem.indexOf(u8, masked(cl, h.jo(&.{.{ "told", h.vstr(told) }})), told) == null, "the create's Location is not a secret");
+    try expectCode(sendOf(e, bytesSrc(sessionContent(7)), h.vnull(), .{}), "binary_redirect_refused", "another origin");
+    const tok = try tokenOfSession(e, A());
+    try check(std.mem.startsWith(u8, tok.url, ELSEWHERE), tok.url);
+    try check(std.mem.indexOf(u8, masked(cl, h.jo(&.{.{ "url", h.vstr(tok.url) }})), tok.url) == null, "the token's url is not a secret");
+}
+
+fn ss9(ref: SessionRef) !void {
+    const e = try opened(sclient(h.jo(&.{.{ "write", h.vbool(false) }})), ref, SESSION_SIZE);
+    spatches.clearRetainingCapacity();
+    try expectCode(sendOf(e, bytesSrc(sessionContent(8)), h.vnull(), .{}), "binary_denied", "write: false");
+    try eqNum(spatches.items.len, 0, "appends");
+}
+
+fn ss10(ref: SessionRef) !void {
+    if (!eql(ref.dialect, "ietf")) return;
+    const e = try opened(sclient(sopts(4000, null)), ref, SESSION_SIZE);
+    sfault = "limit";
+    try sent(e, bytesSrc(sessionContent(9)), h.vnull(), .{});
+    for (spatches.items) |p| try check(p.length <= 1024, num(p.length));
+    try check(eql(stored(e), sessionContent(9)), "the stored bytes differ");
+}
+
+fn ss11(ref: SessionRef) !void {
+    if (has(pluginOf(ref))) return;
+    const e = try opened(sclient(h.vnull()), ref, SESSION_SIZE);
+    const x = try errOf(sendOf(e, bytesSrc(sessionContent(10)), h.vnull(), .{}));
+    try eqStr(x.code, "binary_feature_inactive", x.msg);
+    try check(std.mem.indexOf(u8, x.msg, fmt("{s} plugin", .{pluginOf(ref)})) != null, x.msg);
+}
+
+// What a session server, a token or the caller's own code may not do to a
+// send(): each case scripts the server on system.fetch, so none depends on
+// the listener above or on a clock.
+const Said = struct { status: i64, headers: []const [2][]const u8 = &.{}, body: ?Value = null };
+
+const SS = struct {
+    dialect: []const u8,
+    size: usize = 0,
+    bytes: std.ArrayList(u8) = .empty,
+    patches: usize = 0,
+    reads: usize = 0,
+    puts: std.ArrayList([]const u8) = .empty,
+    complete: bool = false,
+    on_read: ?*const fn (s: *SS) ?Said = null,
+    on_append: ?*const fn (s: *SS, offset: usize, body: []const u8, last: bool) ?Said = null,
+
+    fn say(self: *SS, said: Said) Value {
+        return sanswer(self.dialect, said.status, said.headers, said.body);
+    }
+
+    fn done(self: *SS, complete: bool) []const [2][]const u8 {
+        return cat(&.{.{ "upload-offset", num(self.bytes.items.len) }}, ietfDone(self.dialect, complete));
+    }
+
+    fn call(p: *anyopaque, _: std.mem.Allocator, arg: Value) anyerror!Value {
+        const self: *SS = @ptrCast(@alignCast(p));
+        const first = h.get_elem(arg, h.vnum(0), h.vnull());
+        const url = pathOf(if (first == .string) first.string else "");
+        const def = h.get_elem(arg, h.vnum(1), h.vnull());
+        const method = h.get_str(def, "method") orelse "GET";
+        const headers = h.getp(def, "headers");
+        var body: std.ArrayList(u8) = .empty;
+        const given = h.getp(def, "body");
+        if (given == .function) {
+            while (true) {
+                const chunk = h.call_vfn(given, h.vnull());
+                if (chunk != .string) return h.jo(&.{.{ "__err__", h.vstr("the upload's body could not be read") }});
+                if (0 == chunk.string.len) break;
+                body.appendSlice(A(), chunk.string) catch {};
+            }
+        } else if (given == .string) {
+            body.appendSlice(A(), given.string) catch {};
+        }
+        if (eql(method, "POST")) {
+            self.size = sizeIn(body.items);
+            self.complete = eql(self.dialect, "tus") and 0 == self.size;
+            return self.say(.{ .status = 201, .headers = &.{.{ "location", fmt("{s}/s1", .{url}) }}, .body = srecord("s1", self.size, 0) });
+        }
+        if (eql(method, "GET")) {
+            self.reads += 1;
+            if (self.on_read) |f| {
+                if (f(self)) |said| return self.say(said);
+            }
+            return self.say(.{ .status = 200, .headers = self.done(self.complete), .body = srecord("s1", self.size, self.bytes.items.len) });
+        }
+        self.patches += 1;
+        self.puts.append(A(), headerOf(headers, "upload-complete") orelse "") catch {};
+        const offset = std.fmt.parseInt(usize, headerOf(headers, "upload-offset") orelse "", 10) catch std.math.maxInt(usize);
+        const last = eql(headerOf(headers, "upload-complete") orelse "", "?1");
+        if (self.on_append) |f| {
+            if (f(self, offset, body.items, last)) |said| return self.say(said);
+        }
+        if (offset != self.bytes.items.len) {
+            return self.say(.{ .status = 409, .headers = &.{.{ "upload-offset", num(self.bytes.items.len) }} });
+        }
+        self.bytes.appendSlice(A(), body.items) catch {};
+        self.complete = self.bytes.items.len == self.size and (eql(self.dialect, "tus") or last);
+        return self.say(.{ .status = 204, .headers = self.done(self.complete) });
+    }
+
+    fn fetch(self: *SS) Value {
+        return h.callable(@ptrCast(self), call);
+    }
+};
+
+fn scripted(ref: SessionRef) *SS {
+    const s = A().create(SS) catch unreachable;
+    s.* = .{ .dialect = ref.dialect };
+    return s;
+}
+
+fn scriptedOpen(ref: SessionRef, s: *SS, opts: Value, size: usize, sdkopts: Value) !struct { cl: *sdk.SDK, e: ents.CodecEntity } {
+    const cl = via(s.fetch(), opts, sdkopts);
+    return .{ .cl = cl, .e = try opened(cl, ref, size) };
+}
+
+fn conflicted(r: ents.Same, why: []const u8) !*Err {
+    const x = try errOf(r);
+    try eqStr(x.code, "binary_session_conflict", fmt("{s}: {s}", .{ why, x.msg }));
+    try eqNum(x.status, 409, why);
+    return x;
+}
+
+fn sh32Past(ref: SessionRef) !void {
+    const s = scripted(ref);
+    s.on_append = struct {
+        fn f(self: *SS, _: usize, body: []const u8, _: bool) ?Said {
+            self.bytes.appendSlice(A(), body) catch {};
+            return .{ .status = 204, .headers = &.{.{ "upload-offset", "5000" }} };
+        }
+    }.f;
+    const o = try scriptedOpen(ref, s, sopts(1000, null), SESSION_SIZE, h.vnull());
+    _ = try conflicted(sendOf(o.e, bytesSrc(sessionContent(11)), h.vnull(), .{}), "offset past the bytes sent");
+    try eqNum(s.patches, 1, "appends");
+    try eqNum(s.bytes.items.len, 1000, "held");
+}
+
+fn sh32ReadPast(ref: SessionRef) !void {
+    const s = scripted(ref);
+    s.on_read = struct {
+        fn f(self: *SS) ?Said {
+            return .{ .status = 200, .headers = &.{.{ "upload-offset", "999999" }}, .body = srecord("s1", self.size, 999999) };
+        }
+    }.f;
+    const o = try scriptedOpen(ref, s, sopts(1000, null), SESSION_SIZE, h.vnull());
+    _ = try conflicted(sendOf(o.e, bytesSrc(sessionContent(12)), h.vnull(), .{}), "read past the size");
+    try eqNum(s.patches, 0, "appends");
+}
+
+const HUGE = "99999999999999999999";
+
+fn sh32Unfit(ref: SessionRef) !void {
+    const read = scripted(ref);
+    read.on_read = struct {
+        fn f(self: *SS) ?Said {
+            return .{ .status = 200, .headers = &.{.{ "upload-offset", HUGE }}, .body = h.jo(&.{ .{ "id", h.vstr("s1") }, .{ "size", h.vnum(@intCast(self.size)) } }) };
+        }
+    }.f;
+    const first = try scriptedOpen(ref, read, h.vnull(), SESSION_SIZE, h.vnull());
+    _ = try conflicted(sendOf(first.e, bytesSrc(sessionContent(13)), h.vnull(), .{}), "read");
+    try eqNum(read.patches, 0, "appends");
+    const answered = scripted(ref);
+    answered.on_append = struct {
+        fn f(_: *SS, _: usize, _: []const u8, _: bool) ?Said {
+            return .{ .status = 204, .headers = &.{.{ "upload-offset", HUGE }} };
+        }
+    }.f;
+    const second = try scriptedOpen(ref, answered, sopts(1000, null), SESSION_SIZE, h.vnull());
+    const x = try conflicted(sendOf(second.e, bytesSrc(sessionContent(13)), h.vnull(), .{}), "answered");
+    try check(std.mem.indexOf(u8, x.msg, "safe integer") != null, x.msg);
+    try eqNum(answered.patches, 1, "appends");
+}
+
+fn sh32Judged(ref: SessionRef) !void {
+    const s = scripted(ref);
+    s.on_append = struct {
+        fn f(_: *SS, _: usize, _: []const u8, _: bool) ?Said {
+            return .{ .status = 409, .headers = &.{.{ "upload-offset", "5000" }} };
+        }
+    }.f;
+    const o = try scriptedOpen(ref, s, sopts(1000, 3), SESSION_SIZE, h.vnull());
+    _ = try errOf(sendOf(o.e, bytesSrc(sessionContent(14)), h.vnull(), .{}));
+    try eqNum(s.bytes.items.len, 0, "held");
+    try eqNum(s.patches, 3, "appends");
+    try eqNum(s.reads, 3, "offset reads");
+}
+
+fn sh32NoOffset(ref: SessionRef) !void {
+    const s = scripted(ref);
+    s.on_append = struct {
+        fn f(self: *SS, _: usize, body: []const u8, _: bool) ?Said {
+            self.bytes.appendSlice(A(), body) catch {};
+            return .{ .status = 204 };
+        }
+    }.f;
+    const o = try scriptedOpen(ref, s, sopts(1000, null), SESSION_SIZE, h.vnull());
+    const x = try conflicted(sendOf(o.e, bytesSrc(sessionContent(15)), h.vnull(), .{}), "no offset");
+    try check(std.mem.indexOf(u8, x.msg, "without the offset") != null, x.msg);
+    try eqNum(s.patches, 1, "appends");
+}
+
+fn sh32Short(ref: SessionRef) !void {
+    const s = scripted(ref);
+    s.on_append = struct {
+        fn f(self: *SS, offset: usize, body: []const u8, last: bool) ?Said {
+            if (offset != self.bytes.items.len) return null;
+            const taken = if (body.len <= 100) body else body[0 .. body.len - 100];
+            self.bytes.appendSlice(A(), taken) catch {};
+            self.complete = self.bytes.items.len == self.size and (eql(self.dialect, "tus") or last);
+            return .{ .status = 204, .headers = self.done(self.complete) };
+        }
+    }.f;
+    const o = try scriptedOpen(ref, s, sopts(1000, null), SESSION_SIZE, h.vnull());
+    try sent(o.e, bytesSrc(sessionContent(16)), h.vnull(), .{});
+    try check(eql(s.bytes.items, sessionContent(16)), "the stored bytes differ");
+}
+
+fn sh32NoBytes(ref: SessionRef) !void {
+    const s = scripted(ref);
+    s.on_append = struct {
+        fn f(self: *SS, _: usize, _: []const u8, _: bool) ?Said {
+            if (20 < self.patches) return .{ .status = 410, .body = h.omap() };
+            return .{ .status = 204, .headers = self.done(false) };
+        }
+    }.f;
+    const o = try scriptedOpen(ref, s, sopts(1000, 3), SESSION_SIZE, h.vnull());
+    _ = try conflicted(sendOf(o.e, bytesSrc(sessionContent(17)), h.vnull(), .{}), "no advance");
+    try eqNum(s.patches, 3, "appends");
+}
+
+fn sh32Empty(ref: SessionRef) !void {
+    const s = scripted(ref);
+    const o = try scriptedOpen(ref, s, h.vnull(), 0, h.vnull());
+    try sent(o.e, bytesSrc(""), h.vnull(), .{});
+    if (eql(ref.dialect, "ietf")) {
+        try eqNum(s.puts.items.len, 1, "appends");
+        try eqStr(s.puts.items[0], "?1", "upload-complete");
+    } else {
+        try eqNum(s.puts.items.len, 0, "appends");
+    }
+    try check(s.complete, "the server does not hold the upload complete");
+}
+
+fn sh32Ietf(ref: SessionRef) !void {
+    if (!eql(ref.dialect, "ietf")) return;
+    const unconfirmed = scripted(ref);
+    unconfirmed.on_append = struct {
+        fn f(self: *SS, offset: usize, body: []const u8, last: bool) ?Said {
+            if (offset != self.bytes.items.len) return null;
+            self.bytes.appendSlice(A(), body) catch {};
+            return .{ .status = 204, .headers = cat(&.{.{ "upload-offset", num(self.bytes.items.len) }}, if (last) &.{.{ "upload-complete", "?0" }} else &.{}) };
+        }
+    }.f;
+    const first = try scriptedOpen(ref, unconfirmed, sopts(1000, null), SESSION_SIZE, h.vnull());
+    _ = try conflicted(sendOf(first.e, bytesSrc(sessionContent(18)), h.vnull(), .{}), "unconfirmed");
+    try eqNum(unconfirmed.reads, 2, "offset reads");
+
+    const confirmed = scripted(ref);
+    confirmed.on_append = struct {
+        fn f(self: *SS, offset: usize, body: []const u8, last: bool) ?Said {
+            if (offset != self.bytes.items.len) return null;
+            self.bytes.appendSlice(A(), body) catch {};
+            self.complete = last;
+            if (last) return .{ .status = 200, .headers = &.{.{ "upload-complete", "?1" }}, .body = h.jo(&.{.{ "id", h.vstr("s1") }}) };
+            return .{ .status = 204, .headers = cat(&.{.{ "upload-offset", num(self.bytes.items.len) }}, &.{}) };
+        }
+    }.f;
+    const second = try scriptedOpen(ref, confirmed, sopts(1000, null), SESSION_SIZE, h.vnull());
+    try sent(second.e, bytesSrc(sessionContent(18)), h.vnull(), .{});
+    try check(eql(confirmed.bytes.items, sessionContent(18)), "the stored bytes differ");
+}
+
+fn sh33(ref: SessionRef) !void {
+    const s = scripted(ref);
+    s.on_append = struct {
+        fn f(self: *SS, offset: usize, body: []const u8, _: bool) ?Said {
+            if (50 < self.patches) return null;
+            if (0 != offset) {
+                self.bytes.clearRetainingCapacity();
+                return .{ .status = 409, .headers = &.{.{ "upload-offset", "0" }} };
+            }
+            self.bytes.clearRetainingCapacity();
+            self.bytes.appendSlice(A(), body) catch {};
+            return .{ .status = 204, .headers = self.done(false) };
+        }
+    }.f;
+    const o = try scriptedOpen(ref, s, sopts(1000, 3), SESSION_SIZE, h.vnull());
+    _ = try conflicted(sendOf(o.e, bytesSrc(sessionContent(19)), h.vnull(), .{}), "rewinds");
+    try check(s.patches <= 6, fmt("appends sent: {d}", .{s.patches}));
+}
+
+// zig's progress callback answers nothing, so it cannot fail: the case holds
+// that its reports, on every source, leave the send as it would have been.
+fn sh22Send(ref: SessionRef) !void {
+    for ([_]bool{ false, true }) |streamed| {
+        if (streamed and !has("stream")) continue;
+        const s = scripted(ref);
+        const o = try scriptedOpen(ref, s, sopts(1000, null), SESSION_SIZE, h.vnull());
+        const src = if (streamed) (try streamSrc(o.cl, sessionContent(20), SESSION_SIZE, 500)).src else bytesSrc(sessionContent(20));
+        var seen: Seen = .{};
+        try sent(o.e, src, h.vnull(), seen.ctrl());
+        try check(eql(s.bytes.items, sessionContent(20)), "the stored bytes differ");
+        try eqNum(s.reads, 1, "offset reads");
+        try check(0 < seen.list.items.len, "no progress");
+    }
+}
+
+var arrived_lengths: std.ArrayList(usize) = .empty;
+
+fn lengthAnswer(_: *Script, _: []const u8, def: Value) Value {
+    const b = h.getp(def, "body");
+    var n: usize = 0;
+    if (b == .function) {
+        while (true) {
+            const chunk = h.call_vfn(b, h.vnull());
+            if (chunk != .string) return h.jo(&.{.{ "__err__", h.vstr("the upload's body could not be read") }});
+            if (0 == chunk.string.len) break;
+            n += chunk.string.len;
+        }
+    } else if (b == .string) n = b.string.len;
+    arrived_lengths.append(A(), n) catch {};
+    return json(200, "OK", null, "{}");
+}
+
+fn sh22Put(ref: SessionRef) !void {
+    const write = hw orelse return;
+    if (!eql(ref.entity, sfound[0].entity)) return;
+    const body = A().alloc(u8, 70000) catch unreachable;
+    @memset(body, 7);
+    const path = join(tmpdir(), "up.bin");
+    writeFile(path, body);
+    for ([_]bool{ true, false }) |streamed| {
+        if (streamed and !has("stream")) continue;
+        if (!streamed and !has("fs")) continue;
+        arrived_lengths.clearRetainingCapacity();
+        const cl = via(scriptWith(lengthAnswer).fetch(), h.vnull(), h.vnull());
+        const src = if (streamed) (try streamSrc(cl, body, body.len, 7000)).src else try okOf(cl.Binary().path(path, null, null));
+        const e = try ent(cl, write);
+        var seen: Seen = .{};
+        try check(try okOf(e.xput.?(e.ptr, write.slot, src, h.vnull(), seen.ctrl())), "put() did not resolve to the entity");
+        try eqNum(arrived_lengths.items.len, 1, "requests");
+        try eqNum(arrived_lengths.items[0], body.len, "arrived");
+    }
+}
+
+fn sh35(ref: SessionRef) !void {
+    if (!has("stream")) return;
+    for ([_]i64{ 410, 413 }) |status| {
+        const s = scripted(ref);
+        s.on_append = if (410 == status) &struct {
+            fn f(_: *SS, _: usize, _: []const u8, _: bool) ?Said {
+                return .{ .status = 410, .body = h.omap() };
+            }
+        }.f else &struct {
+            fn f(_: *SS, _: usize, _: []const u8, _: bool) ?Said {
+                return .{ .status = 413, .body = h.omap() };
+            }
+        }.f;
+        const o = try scriptedOpen(ref, s, sopts(1000, null), SESSION_SIZE, h.vnull());
+        const st = try streamSrc(o.cl, sessionContent(21), SESSION_SIZE, 500);
+        _ = try errOf(sendOf(o.e, st.src, h.vnull(), .{}));
+        try check(st.caller.closed, fmt("{d}: the caller's stream was kept", .{status}));
+    }
+    const unread = scripted(ref);
+    unread.on_read = struct {
+        fn f(_: *SS) ?Said {
+            return .{ .status = 410, .body = h.omap() };
+        }
+    }.f;
+    const early = try scriptedOpen(ref, unread, h.vnull(), SESSION_SIZE, h.vnull());
+    const never = try streamSrc(early.cl, sessionContent(21), SESSION_SIZE, 500);
+    try expectCode(sendOf(early.e, never.src, h.vnull(), .{}), "binary_session_expired", "an expired read");
+    try check(never.caller.closed, "the unread stream was kept");
+
+    const s = scripted(ref);
+    const o = try scriptedOpen(ref, s, sopts(1000, null), 3000, h.vnull());
+    const longer = try streamSrc(o.cl, sessionContent(21), null, 500);
+    try sent(o.e, longer.src, sizeOpt(3000), .{});
+    try eqNum(s.bytes.items.len, 3000, "held");
+    try check(longer.caller.closed, "the longer stream was kept after the send");
+}
+
+// A session the server dropped after its first append, and its token.
+fn dropped(ref: SessionRef, data: []const u8) !struct { s: *SS, tok: control.SessionToken } {
+    const s = scripted(ref);
+    s.on_append = struct {
+        fn f(self: *SS, _: usize, _: []const u8, _: bool) ?Said {
+            return if (2 == self.patches) .{ .status = 500, .body = h.omap() } else null;
+        }
+    }.f;
+    const o = try scriptedOpen(ref, s, sopts(1000, 1), SESSION_SIZE, h.vnull());
+    _ = try errOf(sendOf(o.e, bytesSrc(data), h.vnull(), .{}));
+    return .{ .s = s, .tok = try tokenOfSession(o.e, A()) };
+}
+
+fn sh36Size(ref: SessionRef) !void {
+    const d = try dropped(ref, sessionContent(21));
+    try eqNum(d.tok.offset, 1000, "offset");
+    const again = try sentity(via(d.s.fetch(), h.vnull(), h.vnull()), ref);
+    const patches = d.s.patches;
+    const bigger = cat2(sessionContent(21), sessionContent(21));
+    try expectCode(sendOf(try okOf(resumed(again, &d.tok)), bytesSrc(bigger), h.vnull(), .{}), "binary_resume_invalid", "a bigger source");
+    try expectCode(sendOf(try okOf(resumed(again, &d.tok)), bytesSrc(sessionContent(21)), sizeOpt(6000), .{}), "binary_resume_invalid", "a size option");
+    try eqNum(d.s.patches, patches, "appends");
+
+    const fresh = scripted(ref);
+    const fo = try scriptedOpen(ref, fresh, h.vnull(), SESSION_SIZE, h.vnull());
+    try expectCode(sendOf(fo.e, bytesSrc(sessionContent(21)), sizeOpt(6000), .{}), "binary_source_refused", "a fresh size option");
+    const told = scripted(ref);
+    told.on_read = struct {
+        fn f(self: *SS) ?Said {
+            return .{ .status = 200, .headers = &.{ .{ "upload-offset", "0" }, .{ "upload-length", "6000" } }, .body = srecord("s1", self.size, 0) };
+        }
+    }.f;
+    const t = try scriptedOpen(ref, told, h.vnull(), SESSION_SIZE, h.vnull());
+    try expectCode(sendOf(t.e, bytesSrc(sessionContent(21)), h.vnull(), .{}), "binary_source_refused", "a stated length");
+    try eqNum(fresh.patches + told.patches, 0, "appends");
+}
+
+fn cat2(a: []const u8, b: []const u8) []const u8 {
+    const out = A().alloc(u8, a.len + b.len) catch unreachable;
+    @memcpy(out[0..a.len], a);
+    @memcpy(out[a.len..], b);
+    return out;
+}
+
+fn sh36Content(ref: SessionRef) !void {
+    const d = try dropped(ref, sessionContent(22));
+    try eqStr(d.tok.sha256, sha256Of(sessionContent(22)[0..1000]), "the token's digest");
+    const again = try sentity(via(d.s.fetch(), sopts(1000, null), h.vnull()), ref);
+    const patches = d.s.patches;
+    try expectCode(sendOf(try okOf(resumed(again, &d.tok)), bytesSrc(sessionContent(23)), h.vnull(), .{}), "binary_resume_invalid", "other content");
+    try eqNum(d.s.patches, patches, "appends");
+    const next = try okOf(resumed(again, &d.tok));
+    try sent(next, bytesSrc(sessionContent(22)), h.vnull(), .{});
+    try check(eql(d.s.bytes.items, sessionContent(22)), "the stored bytes differ");
+    try eqStr((try tokenOfSession(next, A())).sha256, sha256Of(sessionContent(22)), "the next token's digest");
+}
+
+fn sh39Refused(ref: SessionRef) !void {
+    const e = try sentity(sclient(h.jo(&.{.{ "hosts", h.ja(&.{h.vstr("cdn.test")}) }})), ref);
+    const base: control.SessionToken = .{ .entity = ref.entity, .dialect = ref.dialect, .match = &.{.{ .key = "id", .value = "s1" }}, .offset = 0, .size = 10 };
+    var bad = [_]control.SessionToken{ base, base, base, base, base, base, base };
+    bad[0].url = "http://user:pw@binary.local/upload/s1";
+    bad[1].url = "ftp://binary.local/upload/s1";
+    bad[2].url = "ftp://cdn.test/upload/s1";
+    bad[3].url = "javascript:alert(1)";
+    bad[4].url = "http://elsewhere.test/upload/s1";
+    bad[5].offset = 11;
+    bad[6].sha256 = "not a digest";
+    for (bad, 0..) |b, i| try expectCode(resumed(e, &b), "binary_resume_invalid", fmt("token {d}", .{i}));
+    for ([_][]const u8{ BASE ++ "/upload/s1", "https://cdn.test/upload/s1" }) |url| {
+        var good = base;
+        good.url = url;
+        const next = try okOf(resumed(e, &good));
+        try eqStr((try tokenOfSession(next, A())).url, url, "the token's url");
+    }
+}
+
+fn sh39Secret(ref: SessionRef) !void {
+    const cl = sclient(h.vnull());
+    const url = BASE ++ "/upload/s1?sig=CAPSIG-r5t6y7u8i9";
+    const id = "CAPID-o9i8u7y6t5";
+    const tok: control.SessionToken = .{ .entity = ref.entity, .dialect = ref.dialect, .match = &.{.{ .key = "id", .value = id }}, .url = url };
+    _ = try okOf(resumed(try sentity(cl, ref), &tok));
+    const seen = masked(cl, h.jo(&.{ .{ "url", h.vstr(url) }, .{ "id", h.vstr(id) } }));
+    try check(std.mem.indexOf(u8, seen, "CAPSIG") == null and std.mem.indexOf(u8, seen, id) == null, seen);
+}
+
+fn sh39Floor(ref: SessionRef) !void {
+    if (!eql(ref.dialect, "ietf")) return;
+    for ([_]struct { []const u8, usize }{ .{ "500", 0 }, .{ "0", 5 } }) |pair| {
+        const s = scripted(ref);
+        s.on_read = if (eql(pair[0], "500")) &struct {
+            fn f(self: *SS) ?Said {
+                return .{ .status = 200, .headers = cat(self.done(self.complete), &.{.{ "upload-limit", "max-append-size=500" }}), .body = srecord("s1", self.size, self.bytes.items.len) };
+            }
+        }.f else &struct {
+            fn f(self: *SS) ?Said {
+                return .{ .status = 200, .headers = cat(self.done(self.complete), &.{.{ "upload-limit", "max-append-size=0" }}), .body = srecord("s1", self.size, self.bytes.items.len) };
+            }
+        }.f;
+        const o = try scriptedOpen(ref, s, sopts(1000, null), SESSION_SIZE, h.vnull());
+        if (eql(pair[0], "500")) {
+            const x = try conflicted(sendOf(o.e, bytesSrc(sessionContent(24)), h.vnull(), .{}), "limit");
+            try check(std.mem.indexOf(u8, x.msg, "500") != null, x.msg);
+        } else {
+            try sent(o.e, bytesSrc(sessionContent(24)), h.vnull(), .{});
+        }
+        try eqNum(s.patches, pair[1], fmt("max-append-size={s}", .{pair[0]}));
+    }
+}
+
+fn sChunkZero(ref: SessionRef) !void {
+    const s = scripted(ref);
+    const o = try scriptedOpen(ref, s, sopts(0, null), SESSION_SIZE, h.vnull());
+    try sent(o.e, bytesSrc(sessionContent(25)), h.vnull(), .{});
+    try eqNum(s.patches, 1, "appends");
+    try check(eql(s.bytes.items, sessionContent(25)), "the stored bytes differ");
+}
+
+fn sUndeclared(ref: SessionRef) !void {
+    const s = scripted(ref);
+    const e = try sentity(via(s.fetch(), h.vnull(), h.vnull()), ref);
+    const sources = A().alloc(sdk.binary.SourceEntry, 1) catch unreachable;
+    sources[0] = .{ .name = "note", .source = bytesSrc("x") };
+    const x = switch (e.op(e.ptr, "create", sizeOpt(5), h.vnull(), .{ .sources = sources })) {
+        .err => |x| x,
+        .ok => return fail("not refused", .{}),
+    };
+    try eqStr(x.code, "binary_source_refused", x.msg);
+    try eqNum(s.size, 0, "a create arrived");
+}
+
+fn sSources(ref: SessionRef) !void {
+    const write = hw orelse return;
+    if (!eql(ref.entity, sfound[0].entity)) return;
+    arrived_lengths.clearRetainingCapacity();
+    const cl = via(scriptWith(lengthAnswer).fetch(), h.vnull(), h.vnull());
+    const e = try ent(cl, write);
+    if (has("stream")) {
+        const more = A().alloc(u8, 4000) catch unreachable;
+        @memset(more, 0);
+        const src = (try streamSrc(cl, more, 3000, 4000)).src;
+        const x = try errOf(e.xput.?(e.ptr, write.slot, src, h.vnull(), .{}));
+        try eqStr(x.code, "binary_source_refused", x.msg);
+        try check(std.mem.indexOf(u8, x.msg, "more than the 3000 bytes") != null, x.msg);
+
+        arrived_lengths.clearRetainingCapacity();
+        const hundred = A().alloc(u8, 100) catch unreachable;
+        @memset(hundred, 0);
+        const once = (try streamSrc(cl, hundred, 100, 100)).src;
+        _ = try okOf(e.xput.?(e.ptr, write.slot, once, h.vnull(), .{}));
+        try expectCode(e.xput.?(e.ptr, write.slot, once, h.vnull(), .{}), "binary_source_spent", "a spent stream");
+        try eqNum(arrived_lengths.items.len, 1, "requests");
+        try eqNum(arrived_lengths.items[0], 100, "arrived");
+    }
+    if (has("fs")) {
+        const path = join(tmpdir(), "grows.bin");
+        const first = A().alloc(u8, 3000) catch unreachable;
+        @memset(first, 1);
+        writeFile(path, first);
+        const named = try okOf(cl.Binary().path(path, null, null));
+        writeFile(path, cat2(first, "\x02\x02\x02\x02\x02\x02\x02\x02\x02\x02"));
+        const x = try errOf(e.xput.?(e.ptr, write.slot, named, h.vnull(), .{}));
+        try eqStr(x.code, "binary_source_refused", x.msg);
+        try check(std.mem.indexOf(u8, x.msg, "changed size") != null, x.msg);
+    }
+}
+
+const SCase = struct { name: []const u8, run: *const fn (ref: SessionRef) anyerror!void };
+
+const SESSION_CASES = [_]SCase{
+    .{ .name = "send() moves the whole source in chunks, with the dialect's own headers", .run = ss1 },
+    .{ .name = "a dropped append resumes from the offset the server holds", .run = ss2 },
+    .{ .name = "a stream source that failed after bytes left is spent, never buffered", .run = ss3 },
+    .{ .name = "a 409 moves the append to the offset read after it", .run = ss4 },
+    .{ .name = "an expired session is final, with its status", .run = ss5 },
+    .{ .name = "a token resumes the session in another client", .run = ss6 },
+    .{ .name = "a token for another entity, or none, is refused", .run = ss7 },
+    .{ .name = "a session on another origin is refused, and its URL is a secret", .run = ss8 },
+    .{ .name = "write: false refuses before any request", .run = ss9 },
+    .{ .name = "a server's max-append-size bounds each append", .run = ss10 },
+    .{ .name = "send() names the dialect's plugin when the SDK lacks it", .run = ss11 },
+    .{ .name = "H32: an append answered with an offset past what it sent is refused for good", .run = sh32Past },
+    .{ .name = "H32: an offset read past the size is refused before any append", .run = sh32ReadPast },
+    .{ .name = "H32: an offset that does not fit a safe integer is refused, read or answered", .run = sh32Unfit },
+    .{ .name = "H32: a 409 is judged by the offset read after it, never by its own header", .run = sh32Judged },
+    .{ .name = "H32: an append answered without the offset it reached is refused", .run = sh32NoOffset },
+    .{ .name = "H32: an offset short of what was sent is continued from", .run = sh32Short },
+    .{ .name = "H32: an append the server takes no bytes of is a failure", .run = sh32NoBytes },
+    .{ .name = "H32: an empty source completes the session the dialect's way", .run = sh32Empty },
+    .{ .name = "H32: the IETF upload ends only when the server says it is complete", .run = sh32Ietf },
+    .{ .name = "H33: a server that rewinds after every success fails within attempts", .run = sh33 },
+    .{ .name = "H22: a progress callback that throws, or rejects, changes nothing in send()", .run = sh22Send },
+    .{ .name = "H22: a progress callback that throws does not cut a put()'s body", .run = sh22Put },
+    .{ .name = "H35: send() lets the caller's stream go, whatever the end", .run = sh35 },
+    .{ .name = "H36: a resumed session refuses a source of another size", .run = sh36Size },
+    .{ .name = "H36: a resumed session refuses a source of other content, and takes its own", .run = sh36Content },
+    .{ .name = "H39: a token naming credentials, another scheme or an unlisted origin is refused", .run = sh39Refused },
+    .{ .name = "H39: resume() makes the token's URL and record a secret of the client", .run = sh39Secret },
+    .{ .name = "H39: an append limit below the floor is refused; a limit of zero is none", .run = sh39Floor },
+    .{ .name = "a chunk option of 0 takes the default chunk", .run = sChunkZero },
+    .{ .name = "a source in a field the operation does not declare binary is refused, unsent", .run = sUndeclared },
+    .{ .name = "a source that changes, says more than it has, or is spent is refused", .run = sSources },
+};
+
+test "binary: session" {
+    const found = sessionsFound();
+    if (0 == found.len) return;
+    defer cleanup();
+    sfound = found;
+    const write = slots().write;
+    hw = if (0 < write.items.len) write.items[0] else null;
+
+    var ran: usize = 0;
+    var failed: usize = 0;
+    for (found) |ref| {
+        for (SESSION_CASES) |c| {
+            const named = std.mem.startsWith(u8, c.name, "send() names");
+            if (named == has(pluginOf(ref))) continue;
+            ran += 1;
+            sfault = "";
+            spatches.clearRetainingCapacity();
+            sreads = 0;
+            c.run(ref) catch |e| {
+                failed += 1;
+                std.debug.print("binary: FAILED {s} ({s}): {s}: {s}\n", .{ ref.entity, ref.dialect, c.name, @errorName(e) });
+                continue;
+            };
+            std.debug.print("binary: ok {s} ({s}): {s}\n", .{ ref.entity, ref.dialect, c.name });
+        }
+    }
+    std.debug.print("binary: session ran {d} case(s), {d} failed\n", .{ ran, failed });
+    try std.testing.expectEqual(@as(usize, 0), failed);
 }

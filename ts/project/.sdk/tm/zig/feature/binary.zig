@@ -16,6 +16,7 @@ const response_mod = @import("../core/response.zig");
 const sup = @import("support.zig");
 const transfer = @import("../core/transfer.zig");
 pub const table = @import("binary/plugins.zig");
+const session = @import("binary/session.zig");
 
 const Value = h.Value;
 const Context = types.Context;
@@ -130,11 +131,27 @@ pub const ResumeEnv = struct {
     }
 };
 
+// An upload session's wire dialect, over the answer's headers. Pinned to one
+// revision by name: a later revision is a new plugin.
+pub const SessionPlugin = struct {
+    name: []const u8,
+    dialect: []const u8,
+    revision: []const u8,
+    offsetHeaders: *const fn () []const [2][]const u8,
+    appendHeaders: *const fn (offset: u64, length: u64, last: bool) []const [2][]const u8,
+    offsetOf: *const fn (headers: Value) transfer.HeaderInt,
+    sizeOf: *const fn (headers: Value) transfer.HeaderInt,
+    limitOf: ?*const fn (headers: Value) ?u64 = null,
+    completeOf: ?*const fn (headers: Value) ?bool = null,
+};
+
 pub const Plugins = struct {
     stream: ?StreamPlugin = null,
     fs: ?FsPlugin = null,
     digest: ?DigestPlugin = null,
     @"resume": ?ResumePlugin = null,
+    session_tus: ?SessionPlugin = null,
+    session_rufh: ?SessionPlugin = null,
 };
 
 // Unicode's format characters (category Cf), the bidirectional and
@@ -384,7 +401,7 @@ fn parse_range(opts: Value) RangeParse {
     return invalid;
 }
 
-fn denied(way: []const u8) *SdkError {
+pub fn denied(way: []const u8) *SdkError {
     return mk("binary_denied", fmt("This SDK's binary feature is set not to {s} bytes (option {s}: false).", .{
         if (std.mem.eql(u8, way, "read")) "download" else "upload", way,
     }));
@@ -403,6 +420,17 @@ pub const Expect = struct {
     cap_name: []const u8,
     digest: ?Offered,
 };
+
+// A transfer of this feature's own that reports no progress of its own.
+pub fn quietTransfer(ctrl: BinaryCtrl) *Transfer {
+    const t = Transfer.make("", "write");
+    t.cancel = ctrl.cancel;
+    t.signal = h.getp(ctrl.ctrl, "signal");
+    const st = h.A().create(TickState) catch unreachable;
+    st.* = .{ .progress = null };
+    t.tick = .{ .ptr = @ptrCast(st), .call = TickState.call };
+    return t;
+}
 
 const TickState = struct {
     progress: ?control.ProgressFn,
@@ -557,7 +585,7 @@ pub const Core = struct {
     plugins: Plugins = .{},
     ext: binary.BinaryExt = undefined,
 
-    fn allows(self: *Core, way: []const u8) bool {
+    pub fn allows(self: *Core, way: []const u8) bool {
         return sup.fopt_bool(self.options, way, true);
     }
 
@@ -839,6 +867,9 @@ pub const Core = struct {
             .saveResume = extSaveResume,
             .saveInto = extSaveInto,
             .put = extPut,
+            .sessionSend = session.send,
+            .sessionToken = session.token,
+            .sessionResume = session.@"resume",
         };
     }
 };
@@ -1101,6 +1132,9 @@ pub const BinaryFeature = struct {
         if (t.tick == null) return;
         const spec = ctx.spec orelse return;
         const headers = spec.headers;
+        if (t.session) |wire| {
+            for (wire.headers) |pair| set_header(headers, pair[0], pair[1]);
+        }
         if (std.mem.eql(u8, t.direction, "read")) {
             if (t.range) |r| set_header(headers, "range", range_header(r));
             if (t.if_range) |v| set_header(headers, "if-range", v);
@@ -1114,6 +1148,12 @@ pub const BinaryFeature = struct {
 
     // What an upload's answer says of the stored version.
     fn preDone(_: *BinaryFeature, ctx: *Context) void {
+        if (ctx.transfer()) |t| {
+            if (t.session) |wire| {
+                if (ctx.result) |r| wire.answer = r.headers;
+            }
+        }
+        session.done(ctx);
         const t = ctx.transfer() orelse return;
         if (t.tick == null or !std.mem.eql(u8, t.direction, "write")) return;
         sent(t);

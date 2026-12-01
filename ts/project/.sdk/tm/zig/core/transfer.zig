@@ -382,9 +382,9 @@ const FILE_REDIRECT = [_]i64{ 301, 302, 307, 308 };
 const CREDENTIAL_HEADERS = [_][]const u8{ "authorization", "cookie", "proxy-authorization" };
 
 // The scheme, the host as a URL writes it, and its port when named.
-const Origin = struct { scheme: []const u8, hostname: []const u8, host: []const u8 };
+pub const Origin = struct { scheme: []const u8, hostname: []const u8, host: []const u8 };
 
-fn originOf(url: []const u8) ?Origin {
+pub fn originOf(url: []const u8) ?Origin {
     const sep = std.mem.indexOf(u8, url, "://") orelse return null;
     const scheme = std.ascii.allocLowerString(h.A(), url[0..sep]) catch return null;
     const rest = url[sep + 3 ..];
@@ -402,7 +402,7 @@ fn originOf(url: []const u8) ?Origin {
     return .{ .scheme = scheme, .hostname = hostname, .host = host };
 }
 
-fn sameOrigin(a: Origin, b: Origin) bool {
+pub fn sameOrigin(a: Origin, b: Origin) bool {
     return std.mem.eql(u8, a.scheme, b.scheme) and std.mem.eql(u8, a.host, b.host);
 }
 
@@ -471,8 +471,17 @@ fn registerCapability(ctx: *Context, url: []const u8) void {
     }
 }
 
+// A Location an answer gives on another origin than the request's is a
+// secret from the moment it arrives, whatever feature is on.
+pub fn registerLocation(ctx: *Context, requested: []const u8, headers: Value) void {
+    const location = header(headers, "location");
+    if (0 == location.len) return;
+    const to = joinUrl(requested, location) orelse return;
+    if (crossOrigin(requested, to)) registerCapability(ctx, to);
+}
+
 // Where a Location leads from the URL that answered with it.
-fn joinUrl(base: []const u8, location: []const u8) ?[]const u8 {
+pub fn joinUrl(base: []const u8, location: []const u8) ?[]const u8 {
     for (location) |c| {
         if (c <= 0x20 or c == 0x7f) return null;
     }

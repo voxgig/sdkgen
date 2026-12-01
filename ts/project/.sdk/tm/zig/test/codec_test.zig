@@ -493,6 +493,12 @@ fn runCase(c: Case) !void {
     }
 }
 
+// An upload session's append is its driver's, not a slot.
+fn isSession(ename: []const u8) bool {
+    const e = ents.entity(client(), ename) orelse return false;
+    return e.session != null;
+}
+
 fn cases() []const Case {
     const config = sdk.make_config();
     var out: std.ArrayList(Case) = .empty;
@@ -514,7 +520,7 @@ fn cases() []const Case {
                     c.kind = .encoded;
                     out.append(A(), c) catch {};
                 }
-                if (eql(rbkind, "raw") and writes) {
+                if (eql(rbkind, "raw") and writes and !isSession(ename)) {
                     var c = base;
                     c.kind = .raw_write;
                     out.append(A(), c) catch {};
@@ -630,6 +636,7 @@ test "codec: core read" {
     const entmap = h.getp(config, "entity");
     var found: ?struct { ename: []const u8, point: Value } = null;
     for (keys(entmap)) |ename| {
+        if (isSession(ename)) continue;
         for (items(h.getp(h.getp(h.getp(h.getp(entmap, ename), "op"), "load"), "points"))) |point| {
             const res = h.getp(point, "response");
             if (found == null and eql(h.get_str(res, "kind") orelse "", "raw") and h.getp(res, "binary") == .bool and h.getp(res, "binary").bool) {
@@ -776,6 +783,7 @@ test "codec: another origin" {
     var followed: usize = 0;
     var failed: usize = 0;
     for (keys(entmap)) |ename| {
+        if (isSession(ename)) continue;
         const ops = h.getp(h.getp(entmap, ename), "op");
         for (keys(ops)) |op| {
             for (items(h.getp(h.getp(ops, op), "points"))) |point| {

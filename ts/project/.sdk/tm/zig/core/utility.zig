@@ -1632,7 +1632,10 @@ pub fn make_request_util(ctx: *Context) E!*Response {
     var out_resp: *Response = response;
     if (fetched) |fv| {
         switch (fv) {
-            .object => out_resp = Response.make(fv),
+            .object => {
+                transfer_mod.registerLocation(ctx, url, h.getp(fv, "headers"));
+                out_resp = Response.make(fv);
+            },
             .null => {
                 const r = Response.make(h.omap());
                 r.err = ctx.make_error("request_no_response", "response: undefined");

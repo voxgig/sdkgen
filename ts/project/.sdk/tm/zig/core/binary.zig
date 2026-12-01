@@ -8,6 +8,7 @@ const err = @import("error.zig");
 const control_mod = @import("control.zig");
 const ctxmod = @import("context.zig");
 const schema = @import("schema.zig");
+const types = @import("types.zig");
 
 const Value = h.Value;
 const Context = ctxmod.Context;
@@ -56,6 +57,9 @@ pub const SourceContent = struct {
     replayable: bool,
     spentFn: ?*const fn (ptr: *anyopaque) bool = null,
     openFn: *const fn (ptr: *anyopaque) OpenResult,
+    // A fresh reader from an offset; a source without one is read from its
+    // start and skips there, once.
+    openAtFn: ?*const fn (ptr: *anyopaque, offset: u64) OpenResult = null,
     // Lets go of what the source holds once its request has ended, read or not.
     releaseFn: ?*const fn (ptr: *anyopaque) void = null,
 };
@@ -104,6 +108,39 @@ pub const BinarySource = struct {
     pub fn open(self: BinarySource) OpenResult {
         if (self.content) |c| return c.openFn(c.ptr);
         return .{ .ok = bytesReader(self.data) };
+    }
+
+    // A reader of the content from `offset`, for one attempt.
+    pub fn openAt(self: BinarySource, offset: u64) OpenResult {
+        const c = self.content orelse
+            return .{ .ok = bytesReader(self.data[@intCast(@min(offset, @as(u64, self.data.len)))..]) };
+        if (c.openAtFn) |f| return f(c.ptr, offset);
+        const reader = switch (c.openFn(c.ptr)) {
+            .err => |e| return .{ .err = e },
+            .ok => |r| r,
+        };
+        var left = offset;
+        var buf: [16384]u8 = undefined;
+        while (0 < left) {
+            const want: usize = @intCast(@min(left, @as(u64, buf.len)));
+            switch (reader.read(buf[0..want])) {
+                .err => |e| {
+                    reader.close();
+                    return .{ .err = e };
+                },
+                .n => |n| {
+                    if (0 == n) break;
+                    left -= n;
+                },
+            }
+        }
+        return .{ .ok = reader };
+    }
+
+    // Lets go of what the source holds; a stream never read is let go too.
+    pub fn release(self: BinarySource) void {
+        const c = self.content orelse return;
+        if (c.releaseFn) |f| f(c.ptr);
     }
 
     // A source serialised anywhere is described, never copied, and never
@@ -282,6 +319,41 @@ pub const SlotInfos = std.StringHashMapUnmanaged(control_mod.TransferInfo);
 // The token of each slot's last kept partial, kept beside the infos.
 pub const SlotTokens = std.StringHashMapUnmanaged(control_mod.ResumeToken);
 
+// An upload session as the entity's model fact says: its dialect and the
+// operations that append and read its offset.
+pub const SessionDef = struct {
+    dialect: []const u8,
+    append: []const u8,
+    offset: []const u8,
+};
+
+// What the SDK knows of one upload session, kept on its entity instance and
+// gone with it: where the create said it is, and how far it has gone.
+pub const SessionState = struct {
+    location: ?[]const u8 = null,
+    origin: ?[]const u8 = null,
+    size: ?u64 = null,
+    offset: ?u64 = null,
+    sha256: ?[]const u8 = null,
+    resumed: bool = false,
+};
+
+// The call a session entity hands the feature: its record, its fact, its
+// context, and one run of one of its own operations.
+pub const SessionCall = struct {
+    state: *SessionState,
+    def: SessionDef,
+    entity_name: []const u8,
+    ctx: *Context,
+    entity: types.Entity,
+    run_ptr: *anyopaque,
+    run: *const fn (ptr: *anyopaque, op: []const u8, ctrl: Value, opwith: OpWith) ?*SdkError,
+
+    pub fn runOp(self: SessionCall, op: []const u8, ctrl: Value, opwith: OpWith) ?*SdkError {
+        return self.run(self.run_ptr, op, ctrl, opwith);
+    }
+};
+
 // The call a binary handle hands the feature: the slot, its direction and
 // point selection, and one run of the entity's own operation.
 pub const BinaryCall = struct {
@@ -354,6 +426,10 @@ pub const BinaryExt = struct {
     saveResume: *const fn (ptr: *anyopaque, call: BinaryCall, path: []const u8, token: *const control_mod.ResumeToken, opts: Value, ctrl: control_mod.BinaryCtrl) ?*SdkError,
     saveInto: *const fn (ptr: *anyopaque, call: BinaryCall, dir: []const u8, opts: Value, ctrl: control_mod.BinaryCtrl) ?*SdkError,
     put: *const fn (ptr: *anyopaque, call: BinaryCall, source: BinarySource, opts: Value, ctrl: control_mod.BinaryCtrl) ?*SdkError,
+    sessionSend: *const fn (ptr: *anyopaque, call: SessionCall, source: BinarySource, opts: Value, ctrl: control_mod.BinaryCtrl) ?*SdkError,
+    sessionToken: *const fn (ptr: *anyopaque, call: SessionCall) control_mod.SessionToken,
+    // Checks a token and makes `call`'s fresh instance the session it names.
+    sessionResume: *const fn (ptr: *anyopaque, call: SessionCall, token: *const control_mod.SessionToken) ?*SdkError,
 };
 
 // A client's source constructors, `client.binary()`. Those beyond bytes

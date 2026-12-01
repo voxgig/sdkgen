@@ -76,6 +76,8 @@ pub const Transfer = struct {
     resume_from: ?*const ResumeToken = null,
     keep_partial: bool = false,
     restarted: ?bool = null,
+    // One run of an upload session's offset read or append.
+    session: ?*SessionWire = null,
 
     pub fn make(slot: []const u8, direction: []const u8) *Transfer {
         const t = h.A().create(Transfer) catch unreachable;
@@ -226,6 +228,164 @@ pub const ResumeToken = struct {
             .sha256 = text_of(v.object, "sha256"),
         };
         return .{ .ok = view.clone(a) catch return invalid("it is not a resume token") };
+    }
+};
+
+// What an upload session's run sends beyond its operation, and the headers
+// of the answer it got, which the driver reads.
+pub const SessionWire = struct {
+    dialect: []const u8,
+    phase: []const u8,
+    headers: []const [2][]const u8,
+    answer: Value = .{ .null = {} },
+};
+
+// The token of an upload session: plain data, and a capability. `url` is the
+// create's absolute Location, `sha256` the digest of the bytes the server has
+// acknowledged (both "" when there is none). A copy handed to a caller is
+// freed with `deinit` on its allocator.
+pub const SessionToken = struct {
+    entity: []const u8 = "",
+    dialect: []const u8 = "",
+    match: []const MatchPair = &.{},
+    offset: u64 = 0,
+    size: ?u64 = null,
+    url: []const u8 = "",
+    sha256: []const u8 = "",
+
+    pub fn clone(self: SessionToken, a: std.mem.Allocator) std.mem.Allocator.Error!SessionToken {
+        var out: SessionToken = .{ .offset = self.offset, .size = self.size };
+        errdefer out.deinit(a);
+        const pairs = try a.alloc(MatchPair, self.match.len);
+        for (pairs) |*p| p.* = .{ .key = "", .value = "" };
+        out.match = pairs;
+        for (self.match, 0..) |m, i| {
+            pairs[i].key = try a.dupe(u8, m.key);
+            pairs[i].value = try a.dupe(u8, m.value);
+        }
+        out.entity = try a.dupe(u8, self.entity);
+        out.dialect = try a.dupe(u8, self.dialect);
+        out.url = try a.dupe(u8, self.url);
+        out.sha256 = try a.dupe(u8, self.sha256);
+        return out;
+    }
+
+    pub fn deinit(self: *SessionToken, a: std.mem.Allocator) void {
+        for (self.match) |m| {
+            a.free(m.key);
+            a.free(m.value);
+        }
+        a.free(self.match);
+        a.free(self.entity);
+        a.free(self.dialect);
+        a.free(self.url);
+        a.free(self.sha256);
+        self.* = .{};
+    }
+
+    pub fn toJson(self: SessionToken, a: std.mem.Allocator) std.mem.Allocator.Error![]u8 {
+        var aw: std.Io.Writer.Allocating = .init(a);
+        errdefer aw.deinit();
+        var s: std.json.Stringify = .{ .writer = &aw.writer };
+        self.jsonWrite(&s) catch return error.OutOfMemory;
+        return aw.toOwnedSlice();
+    }
+
+    fn jsonWrite(self: SessionToken, s: *std.json.Stringify) std.json.Stringify.Error!void {
+        try s.beginObject();
+        try s.objectField("binary$");
+        try s.write("session");
+        try s.objectField("entity");
+        try s.write(self.entity);
+        try s.objectField("dialect");
+        try s.write(self.dialect);
+        try s.objectField("match");
+        try s.beginObject();
+        for (self.match) |m| {
+            try s.objectField(m.key);
+            try s.write(m.value);
+        }
+        try s.endObject();
+        try s.objectField("offset");
+        try s.write(self.offset);
+        if (self.size) |n| {
+            try s.objectField("size");
+            try s.write(n);
+        }
+        if (0 < self.url.len) {
+            try s.objectField("url");
+            try s.write(self.url);
+        }
+        if (0 < self.sha256.len) {
+            try s.objectField("sha256");
+            try s.write(self.sha256);
+        }
+        try s.endObject();
+    }
+
+    pub const Read = union(enum) { ok: SessionToken, err: *err.ProjectNameError };
+
+    // A token read back from its JSON form: what the struct cannot hold is
+    // refused here, the rest by the entity's resume. A match value is a
+    // scalar, kept as its text; an offset or a size past u64 does not fit.
+    pub fn fromJson(a: std.mem.Allocator, text: []const u8) Read {
+        const invalid = struct {
+            fn f(why: []const u8) Read {
+                return .{ .err = err.ProjectNameError.make("binary_resume_invalid", std.fmt.allocPrint(h.A(), "The resume token {s}.", .{why}) catch why) };
+            }
+        }.f;
+        var parsed = std.json.parseFromSlice(std.json.Value, a, text, .{}) catch return invalid("is not an upload session's");
+        defer parsed.deinit();
+        const v = parsed.value;
+        if (v != .object) return invalid("is not an upload session's");
+        const tag = v.object.get("binary$") orelse return invalid("is not an upload session's");
+        if (tag != .string or !std.mem.eql(u8, tag.string, "session")) return invalid("is not an upload session's");
+        const text_of = struct {
+            fn f(o: std.json.ObjectMap, k: []const u8) ?[]const u8 {
+                const x = o.get(k) orelse return "";
+                return switch (x) {
+                    .string => |s| s,
+                    .null => "",
+                    else => null,
+                };
+            }
+        }.f;
+        var pairs: std.ArrayList(MatchPair) = .empty;
+        defer pairs.deinit(a);
+        var texts: std.ArrayList([]u8) = .empty;
+        defer {
+            for (texts.items) |t| a.free(t);
+            texts.deinit(a);
+        }
+        const m = v.object.get("match") orelse return invalid("names no record");
+        if (m != .object) return invalid("names no record");
+        var it = m.object.iterator();
+        while (it.next()) |kv| {
+            const value: []const u8 = switch (kv.value_ptr.*) {
+                .string => |s| s,
+                .null => continue,
+                .integer, .float, .number_string, .bool => blk: {
+                    const t = std.json.Stringify.valueAlloc(a, kv.value_ptr.*, .{}) catch return invalid("names no record");
+                    texts.append(a, t) catch return invalid("names no record");
+                    break :blk t;
+                },
+                else => return invalid("names no record"),
+            };
+            pairs.append(a, .{ .key = kv.key_ptr.*, .value = value }) catch return invalid("names no record");
+        }
+        sortPairs(pairs.items);
+        const offset = jsonWhole(v.object.get("offset")) orelse return invalid("holds no whole offset and size");
+        const size: ?u64 = if (v.object.get("size")) |sv| (if (sv == .null) null else jsonWhole(sv) orelse return invalid("holds no whole offset and size")) else null;
+        const view: SessionToken = .{
+            .entity = text_of(v.object, "entity") orelse return invalid("is for another entity or dialect"),
+            .dialect = text_of(v.object, "dialect") orelse return invalid("is for another entity or dialect"),
+            .match = pairs.items,
+            .offset = offset,
+            .size = size,
+            .url = text_of(v.object, "url") orelse return invalid("holds a session URL that is not http or https"),
+            .sha256 = text_of(v.object, "sha256") orelse return invalid("holds a digest that is not a SHA-256 value"),
+        };
+        return .{ .ok = view.clone(a) catch return invalid("is not an upload session's") };
     }
 };
 

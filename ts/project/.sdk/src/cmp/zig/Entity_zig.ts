@@ -4,7 +4,7 @@ import * as Path from 'node:path'
 import {
   cmp, camelify,
   File, Content, Folder, Fragment,
-  entityClassName, entityCollection, entitySlots,
+  entityClassName, entityCollection, entitySlots, entitySession,
 } from '@voxgig/sdkgen'
 
 import {
@@ -28,6 +28,10 @@ const Entity = cmp(function Entity(props: any) {
   }
 
   const ff = Path.normalize(__dirname + '/../../../src/cmp/zig/fragment/')
+
+  // An upload session's fact, as the generator reads it; none when the
+  // entity is not one.
+  const session = entitySession(entity)
 
   Folder({ name: 'entity' }, () => {
 
@@ -88,6 +92,18 @@ pub fn ${opname}_with(self: *${cls}, _${arg}: Value, _ctrl: Value, _opwith: binm
           ...opfrags,
 
           '#BinarySlot': ({ indent }: any) => BinarySlots({ entity, cls, indent }),
+
+          '#SessionField': ({ indent }: any) => null == session ? undefined :
+            Content({ indent }, `// What the binary feature knows of this upload session.
+binary_session: binmod.SessionState = .{},
+`),
+
+          '#SessionVtable': ({ indent }: any) => null == session ? undefined :
+            Content({ indent }, `.session = v_session,
+`),
+
+          '#SessionDriver': ({ indent }: any) => null == session ? undefined :
+            SessionDriver({ session, cls, indent }),
         }
       })
 
@@ -118,6 +134,43 @@ ${rows}
 
 pub fn binary(self: *${cls}, slot: []const u8) handle.BinaryHandle(${cls}) {
     return handle.BinaryHandle(${cls}).make(self, &BINARY_SLOTS, slot);
+}
+`)
+})
+
+
+// An upload session entity's send(), token() and resume().
+const SessionDriver = cmp(function SessionDriver(props: any) {
+  const { session, cls, indent } = props
+  Content({ indent }, `const session_handle = @import("../utility/codec/handle.zig");
+const session_control = @import("../core/control.zig");
+
+// The upload session this entity is, as its model fact says.
+pub const BINARY_SESSION = binmod.SessionDef{ .dialect = ${JSON.stringify(session.dialect)}, ` +
+    `.append = ${JSON.stringify(session.append)}, .offset = ${JSON.stringify(session.offset)} };
+
+fn v_session(p: *anyopaque) *binmod.SessionState {
+    return &e_of(p).binary_session;
+}
+
+// Moves a whole source through the entity's own operations, from the offset
+// the server holds; it takes what binary("").put() takes, and resolves to the
+// entity once the server holds every byte.
+pub fn send(self: *${cls}, source: binmod.BinarySource, opts: Value, ctrl: session_control.BinaryCtrl) EntResult {
+    return session_handle.Session(${cls}).send(self, &BINARY_SESSION, source, opts, ctrl);
+}
+
+// What resumes this session in another process: plain data, and a
+// capability. A copy owned by \`a\`: free it with deinit.
+pub fn token(self: *${cls}, a: std.mem.Allocator) session_handle.SessionTokenResult {
+    return session_handle.Session(${cls}).token(self, &BINARY_SESSION, a);
+}
+
+// A new instance of this entity, ready to send, from a token. \`resume\` is a
+// zig keyword: the name is written \`@"resume"\` to keep it the one every
+// target gives this call.
+pub fn @"resume"(self: *${cls}, from: *const session_control.SessionToken) EntResult {
+    return session_handle.Session(${cls}).@"resume"(self, &BINARY_SESSION, from);
 }
 `)
 })

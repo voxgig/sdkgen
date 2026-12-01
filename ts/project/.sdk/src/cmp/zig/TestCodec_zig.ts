@@ -1,6 +1,6 @@
 import {
   cmp, each, File, Content,
-  codecsUsed, entityCollection, entitySlots, targetFeatures, Folder,
+  codecsUsed, entityCollection, entitySlots, entitySession, targetFeatures, Folder,
 } from '@voxgig/sdkgen'
 
 import { zigVarName } from './utility_zig'
@@ -99,6 +99,26 @@ const TestCodec = cmp(function TestCodec(props: any) {
             .ok => |got| .{ .ok = got == of(p) },
         };
     }`
+    const session = entitySession(e)
+    const driver = null == session ? '' : `
+    fn send(p: *anyopaque, src: sdk.BinarySource, opts: Value, ctrl: Ctrl) Same {
+        return switch (of(p).send(src, opts, ctrl)) {
+            .err => |x| .{ .err = x },
+            .ok => |got| .{ .ok = got == of(p) },
+        };
+    }
+    fn token(p: *anyopaque, a: std.mem.Allocator) SessionTok {
+        return switch (of(p).token(a)) {
+            .err => |x| .{ .err = x },
+            .ok => |t| .{ .ok = t },
+        };
+    }
+    fn resumed(p: *anyopaque, from: *const sdk.control.SessionToken) Resumed {
+        return switch (of(p).@"resume"(from)) {
+            .err => |x| .{ .err = x },
+            .ok => |next| .{ .ok = wrap(next) },
+        };
+    }`
     return `const ent_${m} = struct {
     const T = @typeInfo(@typeInfo(@TypeOf(sdk.SDK.${m})).@"fn".return_type.?).pointer.child;
     const slots = [_]SlotInfo{ ${rows} };
@@ -119,13 +139,21 @@ ${CODEC_OPS.map((op, i) => `        ${0 === i ? '' : '} else '}if (std.mem.eql(u
         _ = of(p).asEntity().data(val);
         _ = of(p).asEntity().matchv(val);
     }${handle}
+    fn record(p: *anyopaque) Value {
+        return of(p).asEntity().data(null);
+    }${driver}
     fn make(client: *sdk.SDK) CodecEntity {
+        return wrap(client.${m}(h.vnull()));
+    }
+    fn wrap(e: *T) CodecEntity {
         return .{
-            .ptr = @ptrCast(client.${m}(h.vnull())),
+            .ptr = @ptrCast(e),
             .op = op,
             .set = set,
+            .record = record,
             .slots = &slots,
-${0 === slots.length ? '' : `            .bytes = bytes,
+${null == session ? '' : `            .session = .{ .dialect = T.BINARY_SESSION.dialect, .send = send, .token = token, .@"resume" = resumed },
+`}${0 === slots.length ? '' : `            .bytes = bytes,
             .put = put,
             .inactive = inactive,
             .xbytes = xbytes,
@@ -188,6 +216,25 @@ fn errOf(r: anytype) ?*Err {
     };
 }
 
+// An upload session's token, a copy owned by the allocator given.
+pub const SessionTok = union(enum) {
+    ok: sdk.control.SessionToken,
+    err: *Err,
+};
+
+pub const Resumed = union(enum) {
+    ok: CodecEntity,
+    err: *Err,
+};
+
+// The driver of an upload session entity: its presence is what marks one.
+pub const SessionOps = struct {
+    dialect: []const u8,
+    send: *const fn (*anyopaque, sdk.BinarySource, Value, Ctrl) Same,
+    token: *const fn (*anyopaque, std.mem.Allocator) SessionTok,
+    @"resume": *const fn (*anyopaque, *const sdk.control.SessionToken) Resumed,
+};
+
 pub const SlotInfo = struct {
     name: []const u8,
     read: bool,
@@ -198,7 +245,9 @@ pub const CodecEntity = struct {
     ptr: *anyopaque,
     op: *const fn (*anyopaque, []const u8, Value, Value, sdk.OpWith) Out,
     set: *const fn (*anyopaque, Value) void,
+    record: *const fn (*anyopaque) Value,
     slots: []const SlotInfo,
+    session: ?SessionOps = null,
     bytes: ?*const fn (*anyopaque, []const u8, Value, Value) Bytes = null,
     put: ?*const fn (*anyopaque, []const u8, sdk.BinarySource, Value) Same = null,
     inactive: ?*const fn (*anyopaque, []const u8) [3]?*Err = null,

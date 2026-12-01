@@ -280,6 +280,8 @@ pub fn plugins() binary.Plugins {
         .fs = ${slot('fs')},
         .digest = ${slot('digest')},
         .@"resume" = ${slot('resume')},
+        .session_tus = ${slot('session-tus')},
+        .session_rufh = ${slot('session-rufh')},
     };
 }
 `)

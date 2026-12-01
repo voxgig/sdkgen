@@ -60,6 +60,7 @@ const PathContent = struct {
     inode: ?File.INode = null,
     file: ?File = null,
     left: u64 = 0,
+    at: u64 = 0,
     // The reader each open made, so a request that ends early closes it.
     reader: ?*PathContent = null,
 
@@ -67,6 +68,11 @@ const PathContent = struct {
     // blocking, so the path's kind is checked just before the open: a FIFO
     // put there between the two can still block it.
     fn open(p: *anyopaque) binary.OpenResult {
+        return openAt(p, 0);
+    }
+
+    // Read at a position from `offset`, which every platform std.Io serves.
+    fn openAt(p: *anyopaque, offset: u64) binary.OpenResult {
         const self: *PathContent = @ptrCast(@alignCast(p));
         const io = h.IO();
         const gone = mk("binary_source_refused", "The path given to binary.path() is no longer the file it named.");
@@ -88,7 +94,8 @@ const PathContent = struct {
             return .{ .err = changed() };
         }
         const reader = h.A().create(PathContent) catch unreachable;
-        reader.* = .{ .path = self.path, .size = self.size, .file = file, .left = self.size };
+        const at = @min(offset, self.size);
+        reader.* = .{ .path = self.path, .size = self.size, .file = file, .left = self.size - at, .at = at };
         if (self.reader) |prev| close(@ptrCast(prev));
         self.reader = reader;
         return .{ .ok = .{ .ptr = @ptrCast(reader), .readFn = read, .closeFn = close } };
@@ -110,13 +117,14 @@ const PathContent = struct {
     fn read(p: *anyopaque, buf: []u8) binary.ReadResult {
         const self: *PathContent = @ptrCast(@alignCast(p));
         const io = h.IO();
+        if (0 == buf.len) return .{ .n = 0 };
         const file = self.file orelse return .{ .n = 0 };
         if (0 == self.left) {
             close(p);
             return .{ .n = 0 };
         }
         const want: usize = @intCast(@min(@as(u64, buf.len), @min(self.left, 65536)));
-        const n = file.readStreaming(io, &.{buf[0..want]}) catch |e| {
+        const n = file.readPositional(io, &.{buf[0..want]}, self.at) catch |e| {
             close(p);
             return .{ .err = failed("binary_source_refused", "The file given to binary.path() cannot be read", e) };
         };
@@ -125,6 +133,7 @@ const PathContent = struct {
             return .{ .err = changed() };
         }
         self.left -= n;
+        self.at += n;
         return .{ .n = n };
     }
 };
@@ -145,6 +154,7 @@ fn source(path: []const u8, name: ?[]const u8, ty: ?[]const u8) Res(binary.Binar
         .size = stat.size,
         .replayable = true,
         .openFn = PathContent.open,
+        .openAtFn = PathContent.openAt,
         .releaseFn = PathContent.release,
     };
     return .{ .ok = src };

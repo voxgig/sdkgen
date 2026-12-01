@@ -13696,6 +13696,8 @@ const CODEC_LANES: CodecLane[] = [
     target: 'zig',
     runner: 'test/codec_test.zig',
     needs: 'zig 0.16, which the generated build.zig requires',
+    // zig names an entity's source after the entity alone.
+    session: /(^|\/)entity\/(upload|part)\.zig$/,
     // The suite prints its line with std.debug.print; `run` merges stderr
     // into the output it hands back.
     command: () => {
@@ -14225,7 +14227,7 @@ const SESSION_LINE = /binary: session ran (\d+) case\(s\), (\d+) failed/
 
 // The targets whose binary suite drives upload sessions, in both dialects:
 // their lane generates the session entities and turns the dialect plugins on.
-const SESSION_TARGETS = ['csharp', 'go', 'java', 'js', 'kotlin', 'lua', 'perl', 'php', 'py', 'rb', 'rust', 'ts']
+const SESSION_TARGETS = ['csharp', 'go', 'java', 'js', 'kotlin', 'lua', 'perl', 'php', 'py', 'rb', 'rust', 'ts', 'zig']
 
 const SESSION_PLUGINS = ['session-rufh', 'session-tus']
 
@@ -14536,11 +14538,22 @@ test "probe" {
     };
     const e = ents.entity(client, "episode").?;
     const off = e.inactive.?(e.ptr, "audio");
-    std.debug.print("BINARY-OFF {s},{s},{s},{s}\\n", .{
+    // An upload session's send(), where the SDK has a session entity.
+    const session: []const u8 = blk: {
+        const u = ents.entity(client, "upload") orelse break :blk "";
+        const ops = u.session orelse break :blk "";
+        break :blk switch (ops.send(u.ptr, sdk.BinarySource.bytes("x", null, null), sdk.h.vnull(), .{})) {
+            .err => |x| x.code,
+            .ok => "none",
+        };
+    };
+    std.debug.print("BINARY-OFF {s},{s},{s},{s}{s}{s}\\n", .{
         if (off[0]) |x| x.code else "none",
         if (off[1]) |x| x.code else "none",
         code(client.Binary().path("x", null, null)),
         code(client.Binary().stream(sdk.binary.bytesReader(""), null, null, null)),
+        if (0 < session.len) "," else "",
+        session,
     });
 }
 `

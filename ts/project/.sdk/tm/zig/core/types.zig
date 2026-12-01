@@ -56,7 +56,14 @@ pub const Entity = struct {
         make: *const fn (*anyopaque) Entity,
         data: *const fn (*anyopaque, ?Value) Value,
         matchv: *const fn (*anyopaque, ?Value) Value,
+        // An upload session entity's record; none on any other entity.
+        session: ?*const fn (*anyopaque) *@import("binary.zig").SessionState = null,
     };
+
+    pub fn sessionState(self: Entity) ?*@import("binary.zig").SessionState {
+        const f = self.vtable.session orelse return null;
+        return f(self.ptr);
+    }
 
     pub fn get_name(self: Entity) []const u8 {
         return self.vtable.get_name(self.ptr);
