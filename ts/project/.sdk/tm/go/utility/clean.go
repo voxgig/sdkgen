@@ -797,6 +797,9 @@ func cleanUtil(ctx *core.Context, val any) any {
 		v.Code = c.cleanString(v.Code)
 		v.Result = c.item(v.Result, 0)
 		v.Spec = c.item(v.Spec, 0)
+		if nil != v.Resume {
+			v.Resume, _ = c.item(v.Resume, 0).(map[string]any)
+		}
 		return v
 	case error:
 		return &cleanedError{msg: c.cleanString(v.Error()), cause: v}

@@ -46,6 +46,7 @@ type handle interface {
 	Save(gctx context.Context, path string, opts map[string]any, ctrl map[string]any) (sdk.ProjectNameEntityBase, error)
 	SaveInto(gctx context.Context, dir string, opts map[string]any, ctrl map[string]any) (sdk.ProjectNameEntityBase, error)
 	Info() (map[string]any, error)
+	Token() (map[string]any, error)
 }
 
 type slot struct {

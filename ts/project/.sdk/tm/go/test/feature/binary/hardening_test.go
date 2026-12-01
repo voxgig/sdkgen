@@ -1168,7 +1168,7 @@ func hardeningCases(reads []slot, writes []slot, multiparts []slot, stallBase st
 		})
 	}
 
-	return out
+	return append(out, resumeHardeningCases(reads)...)
 }
 
 func utf8Valid(text string) bool {
@@ -1200,8 +1200,28 @@ func whole() []byte {
 }
 
 // A raw listener, no HTTP library: it declares the whole file, sends part of
-// it, and closes the connection once that part is flushed.
+// it, and closes the connection once that part is flushed. A range is
+// answered whole, from where it starts; asked holds each request's start.
+type earlyAsked struct {
+	mu     sync.Mutex
+	starts []string
+}
+
+func (a *earlyAsked) list() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]string(nil), a.starts...)
+}
+
+var earlyRange = regexp.MustCompile(`(?i)^range:\s*bytes=(\d+)-`)
+
 func earlyListener(t *testing.T, media string) string {
+	base, _ := earlyListenerAsked(t, media)
+	return base
+}
+
+func earlyListenerAsked(t *testing.T, media string) (string, *earlyAsked) {
+	asked := &earlyAsked{}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if nil != err {
 		t.Fatal(err)
@@ -1217,11 +1237,26 @@ func earlyListener(t *testing.T, media string) string {
 			go func(conn net.Conn) {
 				defer conn.Close()
 				head := bufio.NewReader(conn)
+				start := ""
 				for {
 					line, err := head.ReadString('\n')
 					if nil != err || "\r\n" == line {
 						break
 					}
+					if m := earlyRange.FindStringSubmatch(line); nil != m {
+						start = m[1]
+					}
+				}
+				asked.mu.Lock()
+				asked.starts = append(asked.starts, start)
+				asked.mu.Unlock()
+				if "" != start {
+					from, _ := strconv.Atoi(start)
+					fmt.Fprintf(conn, "HTTP/1.1 206 Partial Content\r\ncontent-type: %s\r\ncontent-length: %d\r\n"+
+						"etag: \"t1\"\r\naccept-ranges: bytes\r\nrepr-digest: %s\r\ncontent-range: bytes %d-%d/%d\r\n"+
+						"connection: close\r\n\r\n", media, bigSize-from, sha("sha-256", data), from, bigSize-1, bigSize)
+					conn.Write(data[from:])
+					return
 				}
 				fmt.Fprintf(conn, "HTTP/1.1 200 OK\r\ncontent-type: %s\r\ncontent-length: %d\r\n"+
 					"etag: \"t1\"\r\naccept-ranges: bytes\r\nrepr-digest: %s\r\nconnection: close\r\n\r\n",
@@ -1230,7 +1265,7 @@ func earlyListener(t *testing.T, media string) string {
 			}(conn)
 		}
 	}()
-	return "http://" + ln.Addr().String()
+	return "http://" + ln.Addr().String(), asked
 }
 
 func floodListener(t *testing.T, media string) string {
@@ -1276,12 +1311,29 @@ func transportCases(reads []slot, writes []slot, multiparts []slot) []kase {
 		if has["fs"] {
 			add("H23: a body closed early fails a save and leaves nothing behind", func(t *testing.T) {
 				dir := tmpdir(t)
-				_, h := handleOf(t, newClient(t, earlyListener(t, media), nil, nil), read)
+				_, h := handleOf(t, newClient(t, earlyListener(t, media), map[string]any{"attempts": 1}, nil), read)
 				_, err := h.Save(bg(), filepath.Join(dir, "early.bin"), nil, nil)
 				refused(t, err, "binary_truncated")
 				if 0 != len(entries(t, dir)) {
 					t.Fatalf("left %v", entries(t, dir))
 				}
+			})
+		}
+
+		if has["fs"] && has["resume"] {
+			add("H23: a body closed early is asked again from where it stopped, and completes", func(t *testing.T) {
+				base, asked := earlyListenerAsked(t, media)
+				file := filepath.Join(tmpdir(t), "resumed.bin")
+				_, h := handleOf(t, newClient(t, base, nil, nil), read)
+				if _, err := h.Save(bg(), file, nil, nil); nil != err {
+					t.Fatal(err)
+				}
+				starts := asked.list()
+				from, _ := strconv.Atoi(starts[len(starts)-1])
+				if 2 != len(starts) || "" != starts[0] || from <= 0 || cutAt < from {
+					t.Fatalf("asked %v", starts)
+				}
+				mustEqualFile(t, file, whole())
 			})
 		}
 

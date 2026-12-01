@@ -42,7 +42,14 @@ type fsPlugin interface {
 	Target(path string, overwrite bool) (string, error)
 	Directory(dir string) (string, error)
 	Inside(dir string, name string) (string, error)
-	Sink(file string, overwrite bool) (any, error)
+	Sink(file string, overwrite bool, kept any) (any, error)
+	ResumePart(file string, part string, offset int64, sum string) (any, error)
+}
+
+// The loop lives in the plugin; it is handed each save as a resumeJob.
+type resumePlugin interface {
+	Check(token any, entity string, match map[string]any, slot string) (map[string]any, error)
+	Receive(job any) error
 }
 
 type digestPlugin interface {
@@ -53,6 +60,16 @@ type sink interface {
 	Write(chunk []byte) error
 	Commit() error
 	Abort()
+}
+
+// A file sink that can be kept, and so resumed.
+type partialSink interface {
+	sink
+	Truncate() error
+	Read() func() ([]byte, error)
+	Sha256() string
+	Part() string
+	Keep()
 }
 
 // Controls (C0, C1), line and paragraph separators, format characters (the
@@ -290,6 +307,12 @@ type infoHolder interface {
 	SetBinaryInfo(slot string, info map[string]any)
 }
 
+// So does the token of the slot's last kept partial.
+type tokenHolder interface {
+	BinaryToken(slot string) map[string]any
+	SetBinaryToken(slot string, token map[string]any)
+}
+
 func New() *BinaryFeature {
 	return &BinaryFeature{Version: "0.1.0", Name: "binary", Active: true}
 }
@@ -330,7 +353,7 @@ func (f *BinaryFeature) Init(ctx *core.Context, options map[string]any) {
 // The names of the plugins this SDK was generated with and holds active.
 func (f *BinaryFeature) Plugins() []string {
 	out := []string{}
-	for _, name := range []string{"digest", "fs", "stream"} {
+	for _, name := range []string{"digest", "fs", "resume", "stream"} {
 		if nil != f.plugins[name] {
 			out = append(out, name)
 		}
@@ -365,6 +388,31 @@ func (f *BinaryFeature) Info(entity any, slot string) map[string]any {
 		return copyInfo(holder.BinaryInfo(slot))
 	}
 	return nil
+}
+
+// The resume token of the slot's last download kept partial, a copy, or nil.
+func (f *BinaryFeature) Token(entity any, slot string) map[string]any {
+	if holder, ok := entity.(tokenHolder); ok {
+		return copyInfo(holder.BinaryToken(slot))
+	}
+	return nil
+}
+
+// The slot's last kept partial, a convenience: the call that kept it also
+// has it on its error.
+func (f *BinaryFeature) keepToken(entity any, slot string, token map[string]any) {
+	if holder, ok := entity.(tokenHolder); ok {
+		holder.SetBinaryToken(slot, token)
+	}
+}
+
+// A call forgets the slot's token only when it is that call's own partial.
+func (f *BinaryFeature) dropToken(entity any, slot string, part string) {
+	if holder, ok := entity.(tokenHolder); ok {
+		if kept := holder.BinaryToken(slot); nil != kept && part == kept["part"] {
+			holder.SetBinaryToken(slot, nil)
+		}
+	}
 }
 
 // TransferInfo is plain data, handed out as a copy.
@@ -411,6 +459,9 @@ func (f *BinaryFeature) PreRequest(ctx *core.Context) {
 		if optBool(f.options, "identity", true) {
 			set("accept-encoding", "identity")
 		}
+		if "" != transfer.IfRange {
+			set("if-range", transfer.IfRange)
+		}
 	} else if "" != transfer.ReprDigest {
 		set("repr-digest", transfer.ReprDigest)
 	}
@@ -445,7 +496,7 @@ func (f *BinaryFeature) Bytes(gctx context.Context, call *core.BinaryCall, opts,
 	ctrl map[string]any) ([]byte, error) {
 	transfer, err := f.read(gctx, call, opts, ctrl, func(_ *core.Context, into *core.Transfer) (sink, error) {
 		return &memorySink{into: into}, nil
-	}, "memory")
+	}, "memory", nil)
 	if nil != err {
 		return nil, err
 	}
@@ -461,7 +512,7 @@ func (f *BinaryFeature) Stream(gctx context.Context, call *core.BinaryCall, opts
 	if nil != err {
 		return nil, err
 	}
-	transfer, err := f.read(gctx, call, opts, ctrl, nil, "defer")
+	transfer, err := f.read(gctx, call, opts, ctrl, nil, "defer", nil)
 	if nil != err {
 		return nil, err
 	}
@@ -490,7 +541,7 @@ func (f *BinaryFeature) Pipe(gctx context.Context, call *core.BinaryCall, target
 	}
 	_, err = f.read(gctx, call, opts, ctrl, func(*core.Context, *core.Transfer) (sink, error) {
 		return made.(sink), nil
-	}, "sink")
+	}, "sink", nil)
 	return err
 }
 
@@ -503,19 +554,67 @@ func (f *BinaryFeature) Save(gctx context.Context, call *core.BinaryCall, path s
 	if err := f.allowed(call); nil != err {
 		return err
 	}
+	from, err := f.resumeFrom(call, opts)
+	if nil != err {
+		return err
+	}
 	overwrite := optBool(opts, "overwrite", false)
 	file, err := plugin.Target(path, overwrite)
 	if nil != err {
 		return core.BinaryError(call.Ctx, err)
 	}
+	var kept any
+	if nil != from {
+		offset, size := from["offset"].(int64), from["size"].(int64)
+		kept, err = plugin.ResumePart(file, from["part"].(string), offset, from["sha256"].(string))
+		if nil != err {
+			return core.BinaryError(call.Ctx, err)
+		}
+		if closer, ok := kept.(io.Closer); ok {
+			defer closer.Close()
+		}
+		asked := map[string]any{}
+		for k, v := range opts {
+			asked[k] = v
+		}
+		asked["range"] = map[string]any{"start": offset, "length": size - offset}
+		asked["acceptWhole"] = true
+		opts = asked
+	}
 	_, err = f.read(gctx, call, opts, ctrl, func(ctx *core.Context, _ *core.Transfer) (sink, error) {
-		made, err := plugin.Sink(file, overwrite)
+		made, err := plugin.Sink(file, overwrite, kept)
 		if nil != err {
 			return nil, core.BinaryError(ctx, err)
 		}
 		return &fsSink{ctx: ctx, inner: made.(sink)}, nil
-	}, "sink")
+	}, "sink", from)
 	return err
+}
+
+// A save asked to continue a kept partial: its token checked against this
+// call before any request.
+func (f *BinaryFeature) resumeFrom(call *core.BinaryCall, opts map[string]any) (map[string]any, error) {
+	given, ok := opts["resume"]
+	if !ok || nil == given {
+		return nil, nil
+	}
+	plugin, ok := f.plugins["resume"].(resumePlugin)
+	if !ok {
+		return nil, f.inactive(call, "Save() with a resume token", "resume")
+	}
+	token, err := plugin.Check(given, call.Entity.GetName(), matchOf(call.Entity), call.Slot)
+	if nil != err {
+		return nil, core.BinaryError(call.Ctx, err)
+	}
+	return token, nil
+}
+
+func matchOf(entity core.ProjectNameEntityBase) map[string]any {
+	match, _ := entity.Match().(map[string]any)
+	if nil == match {
+		match = map[string]any{}
+	}
+	return match
 }
 
 func (f *BinaryFeature) SaveInto(gctx context.Context, call *core.BinaryCall, dir string, opts,
@@ -526,6 +625,10 @@ func (f *BinaryFeature) SaveInto(gctx context.Context, call *core.BinaryCall, di
 	}
 	if err := f.allowed(call); nil != err {
 		return err
+	}
+	if given, ok := opts["resume"]; ok && nil != given {
+		return call.Ctx.MakeError("binary_resume_invalid", "SaveInto() takes no resume token: resume "+
+			"with Save() and the path the partial belongs to.")
 	}
 	into, err := plugin.Directory(dir)
 	if nil != err {
@@ -557,12 +660,12 @@ func (f *BinaryFeature) SaveInto(gctx context.Context, call *core.BinaryCall, di
 			}
 			return nil, core.BinaryError(ctx, err)
 		}
-		made, err := plugin.Sink(file, overwrite)
+		made, err := plugin.Sink(file, overwrite, nil)
 		if nil != err {
 			return nil, core.BinaryError(ctx, err)
 		}
 		return &fsSink{ctx: ctx, inner: made.(sink)}, nil
-	}, "sink")
+	}, "sink", nil)
 	return err
 }
 
@@ -674,9 +777,13 @@ func (f *BinaryFeature) transfer(call *core.BinaryCall, opts map[string]any,
 			if transfer.HasTotal {
 				total = transfer.Total
 			}
+			restarted := 1 < transfer.Attempt
+			if nil != transfer.Restarted {
+				restarted = *transfer.Restarted
+			}
 			report(progress, map[string]any{
 				"slot": transfer.Slot, "direction": transfer.Direction, "count": transfer.Count,
-				"total": total, "attempt": transfer.Attempt, "restarted": 1 < transfer.Attempt,
+				"total": total, "attempt": transfer.Attempt, "restarted": restarted,
 			})
 		}
 	}
@@ -704,7 +811,8 @@ func (f *BinaryFeature) control(gctx context.Context, ctrl map[string]any,
 }
 
 func (f *BinaryFeature) read(gctx context.Context, call *core.BinaryCall, opts, ctrl map[string]any,
-	makeSink func(*core.Context, *core.Transfer) (sink, error), mode string) (*core.Transfer, error) {
+	makeSink func(*core.Context, *core.Transfer) (sink, error), mode string,
+	from map[string]any) (*core.Transfer, error) {
 	if err := f.allowed(call); nil != err {
 		return nil, err
 	}
@@ -720,9 +828,14 @@ func (f *BinaryFeature) read(gctx context.Context, call *core.BinaryCall, opts, 
 	transfer := f.transfer(call, opts, ctrl)
 	transfer.Range = asked
 	transfer.AcceptWhole = optBool(opts, "acceptWhole", false)
+	transfer.KeepPartial = optBool(opts, "keepPartial", false)
+	if nil != from {
+		transfer.IfRange, _ = from["etag"].(string)
+		transfer.ResumeFrom = from
+	}
 	transfer.Streamed = "defer" == mode
 	transfer.Receive = func(ctx *core.Context, response *core.Response) error {
-		return f.receive(gctx, ctx, response, transfer, makeSink, mode)
+		return f.receive(gctx, ctx, call, response, transfer, makeSink, mode)
 	}
 
 	if _, err := core.RunBinaryCall(call, call.Select, f.control(gctx, ctrl, transfer)); nil != err {
@@ -749,7 +862,8 @@ func (f *BinaryFeature) record(call *core.BinaryCall, transfer *core.Transfer) {
 	}
 }
 
-func (f *BinaryFeature) receive(gctx context.Context, ctx *core.Context, response *core.Response,
+func (f *BinaryFeature) receive(gctx context.Context, ctx *core.Context, call *core.BinaryCall,
+	response *core.Response,
 	transfer *core.Transfer, makeSink func(*core.Context, *core.Transfer) (sink, error),
 	mode string) error {
 	next, closeBody := bodyChunks(response)
@@ -776,6 +890,14 @@ func (f *BinaryFeature) receive(gctx context.Context, ctx *core.Context, respons
 	if nil != err {
 		closeBody()
 		return err
+	}
+
+	// A sink that can be kept is resumed through, where the plugin is.
+	if plugin, ok := f.plugins["resume"].(resumePlugin); ok {
+		if file, ok := out.(*fsSink); ok && file.keepable() {
+			return core.BinaryError(ctx, plugin.Receive(&resumeJob{f: f, gctx: gctx, ctx: ctx, call: call,
+				transfer: transfer, first: response, expect: expect, out: file}))
+		}
 	}
 	for {
 		chunk, err := chunks()
@@ -846,6 +968,10 @@ func (f *BinaryFeature) expect(ctx *core.Context, response *core.Response, trans
 	if 206 == status {
 		answered := core.ContentRange(headerValue(headers, "content-range"))
 		if !core.RangeAnswered(asked, answered) {
+			if nil != transfer.ResumeFrom {
+				return nil, ctx.MakeError("binary_resume_invalid", "The resume token does not fit this "+
+					"download: the server answered a range other than the rest of the file.")
+			}
 			msg := "The server answered part of a file where the whole was asked for."
 			if nil != asked {
 				msg = "The server answered a range other than the one asked for (" +
@@ -899,7 +1025,9 @@ func (f *BinaryFeature) expect(ctx *core.Context, response *core.Response, trans
 			" digest is not a base64 value.")
 	}
 	requireDigest := optBool(f.options, "requireDigest", false)
-	if "" == algorithm && requireDigest {
+	// A resume's partial answer: the plugin asks for a digest of the whole file.
+	resuming := 206 == status && nil != transfer.ResumeFrom
+	if "" == algorithm && requireDigest && !resuming {
 		if encoded {
 			return nil, ctx.MakeError("binary_digest_required", "The server answered a coded file, "+
 				"whose digest cannot be verified, and this SDK requires one (option requireDigest).")
@@ -1076,4 +1204,29 @@ func (s *fsSink) Commit() error {
 		return core.BinaryError(s.ctx, err)
 	}
 	return nil
+}
+
+func (s *fsSink) keepable() bool {
+	_, ok := s.inner.(partialSink)
+	return ok
+}
+
+func (s *fsSink) partial() partialSink {
+	return s.inner.(partialSink)
+}
+
+func (s *fsSink) Truncate() error { return core.BinaryError(s.ctx, s.partial().Truncate()) }
+func (s *fsSink) Sha256() string  { return s.partial().Sha256() }
+func (s *fsSink) Part() string    { return s.partial().Part() }
+func (s *fsSink) Keep()           { s.partial().Keep() }
+
+func (s *fsSink) Read() func() ([]byte, error) {
+	next := s.partial().Read()
+	return func() ([]byte, error) {
+		chunk, err := next()
+		if nil != err && io.EOF != err {
+			return nil, core.BinaryError(s.ctx, err)
+		}
+		return chunk, err
+	}
 }

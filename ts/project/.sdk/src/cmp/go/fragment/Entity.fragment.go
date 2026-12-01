@@ -19,8 +19,10 @@ type EntyClass struct {
 	match   map[string]any
 	entctx  *core.Context
 	deleted bool
-	// What the last transfer of each binary slot recorded.
-	binaryInfo map[string]map[string]any
+	// What the last transfer of each binary slot recorded, and the token of
+	// its last kept partial.
+	binaryInfo  map[string]map[string]any
+	binaryToken map[string]map[string]any
 }
 
 func NewEntyClass(client *core.ProjectNameSDK, entopts map[string]any) *EntyClass {
@@ -93,6 +95,21 @@ func (e *EntyClass) SetBinaryInfo(slot string, info map[string]any) {
 		e.binaryInfo = map[string]map[string]any{}
 	}
 	e.binaryInfo[slot] = info
+}
+
+func (e *EntyClass) BinaryToken(slot string) map[string]any {
+	return e.binaryToken[slot]
+}
+
+func (e *EntyClass) SetBinaryToken(slot string, token map[string]any) {
+	if nil == token {
+		delete(e.binaryToken, slot)
+		return
+	}
+	if nil == e.binaryToken {
+		e.binaryToken = map[string]map[string]any{}
+	}
+	e.binaryToken[slot] = token
 }
 
 // Deleted reports whether a remove has marked this instance deleted.

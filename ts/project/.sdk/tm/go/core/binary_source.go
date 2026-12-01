@@ -170,6 +170,13 @@ type Transfer struct {
 	IfMatch     string
 	IfNoneMatch string
 	AcceptWhole bool
+	// A save's resume: the validator its request names in If-Range, the
+	// token it continues, whether a final failure keeps its partial, and
+	// whether its last answer restarted the file.
+	IfRange     string
+	ResumeFrom  map[string]any
+	KeepPartial bool
+	Restarted   *bool
 	// A Stream() hands its body to the caller once the headers arrive: the
 	// record has no byte count.
 	Streamed bool
@@ -253,6 +260,7 @@ type BinarySeam interface {
 	Save(gctx context.Context, call *BinaryCall, path string, opts, ctrl map[string]any) error
 	SaveInto(gctx context.Context, call *BinaryCall, dir string, opts, ctrl map[string]any) error
 	Info(entity any, slot string) map[string]any
+	Token(entity any, slot string) map[string]any
 	Source(kind string) func(ctx *Context, value any, opts map[string]any) (BinarySourceBase, error)
 }
 

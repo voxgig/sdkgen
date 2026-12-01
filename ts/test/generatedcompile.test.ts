@@ -14194,7 +14194,7 @@ const BINARY_PLUGINS = ['digest', 'fs', 'resume', 'stream']
 
 // The targets whose binary suite resumes a broken save(): their lane
 // requires the resume line. Another joins as its resume port lands.
-const RESUME_TARGETS = ['js', 'py', 'rb', 'ts']
+const RESUME_TARGETS = ['go', 'js', 'py', 'rb', 'ts']
 
 const RESUME_LINE = /binary: resume ran (\d+) case\(s\), (\d+) failed/
 
@@ -14783,7 +14783,7 @@ const BINARY_LANES: BinaryLane[] = [
       const go = toolchain('go')
       return null == go ? null : {
         bin: go,
-        args: ['test', './test/feature/binary/', '-run', '^TestBinary(Store|Hardening|Transport)?$', '-v', '-count=1'],
+        args: ['test', './test/feature/binary/', '-run', '^TestBinary(Store|Hardening|Transport|Resume)?$', '-v', '-count=1'],
       }
     },
     probe: (sdkroot, _script) => {

@@ -18,7 +18,8 @@ type ProjectNameError struct {
 	Timeout map[string]any `json:"-"`
 	// What failed before this error stood in for it, such as the error the
 	// caller's own fetcher returned, raw; never serialised.
-	Cause error `json:"-"`
+	Cause  error          `json:"-"`
+	Resume map[string]any `json:",omitempty"`
 }
 
 func NewProjectNameError(code string, msg string, ctx *Context) *ProjectNameError {

@@ -159,6 +159,18 @@ func (h *BinaryHandle) Info() (map[string]any, error) {
 	return nil, nil
 }
 
+// The resume token of this slot's last download kept partial, a copy, or
+// nil. An unknown slot is refused, as Info() refuses it.
+func (h *BinaryHandle) Token() (map[string]any, error) {
+	if nil == h.def {
+		return nil, h.unknown()
+	}
+	if seam := h.seam(); nil != seam {
+		return seam.Token(h.entity, h.slot), nil
+	}
+	return nil, nil
+}
+
 func (h *BinaryHandle) unknown() error {
 	return h.error("binary_slot_unknown", "Entity \""+h.entity.GetName()+"\" has no binary slot \""+
 		h.slot+"\".")

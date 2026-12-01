@@ -5,13 +5,19 @@ package fs
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"hash"
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"unicode/utf8"
 )
@@ -213,16 +219,6 @@ func (plugin) Inside(dir string, name string) (string, error) {
 	return file, nil
 }
 
-// A temporary file beside the destination, owner-only and created afresh,
-// moved into place whole or removed. Where the platform has no file mode
-// (Windows) the mode is ignored and the exclusive creation still holds.
-type fileSink struct {
-	file      string
-	part      string
-	handle    *os.File
-	overwrite bool
-}
-
 // The longest prefix of text within max bytes, never inside a character.
 // core.CutUTF8 is the same cut: this plugin imports nothing of the SDK.
 func cutUTF8(text string, max int) string {
@@ -236,24 +232,196 @@ func cutUTF8(text string, max int) string {
 	return text[:end]
 }
 
-func (plugin) Sink(file string, overwrite bool) (any, error) {
+const chunkSize = 65536
+
+// The start of every partial file of a destination.
+func partPrefix(file string) string {
+	return "." + cutUTF8(filepath.Base(file), 232) + "."
+}
+
+var partNameRe = regexp.MustCompile(`^\.[^/\\]+\.[0-9a-f]{16}\.part$`)
+
+// An idempotent close, shared by a kept partial and the sink that takes it.
+type closer struct {
+	handle *os.File
+	once   sync.Once
+	err    error
+}
+
+func (c *closer) Close() error {
+	c.once.Do(func() { c.err = c.handle.Close() })
+	return c.err
+}
+
+// A kept partial, opened and checked: what a sink continues.
+type Kept struct {
+	part   string
+	handle *os.File
+	id     os.FileInfo
+	size   int64
+	hash   hash.Hash
+	close  *closer
+}
+
+func (k *Kept) Close() error {
+	return k.close.Close()
+}
+
+func invalid(why string) error {
+	return &Refusal{Code: "binary_resume_invalid", Msg: "The resume token does not fit this download: " +
+		why + "."}
+}
+
+// The partial a resume token names, opened before any request and checked
+// on the open handle: this destination's own, never through a link, a
+// regular file with one name, of the process's user, holding exactly the
+// bytes the token binds. Everything after uses the handle.
+func (plugin) ResumePart(file string, name string, offset int64, sum string) (any, error) {
+	if !partNameRe.MatchString(name) || !strings.HasPrefix(name, partPrefix(file)) {
+		return nil, invalid("it names no partial file of this destination")
+	}
+	part := filepath.Join(filepath.Dir(file), name)
+	handle, err := os.OpenFile(part, os.O_RDWR|noFollow, 0)
+	if nil != err {
+		return nil, &Refusal{Code: "binary_resume_invalid", Msg: "The resume token does not fit this " +
+			"download: its partial file cannot be opened", Cause: err}
+	}
+	kept := &Kept{part: part, handle: handle, close: &closer{handle: handle}}
+	taken := false
+	defer func() {
+		if !taken {
+			kept.Close()
+		}
+	}()
+	stat, err := handle.Stat()
+	if nil != err || !stat.Mode().IsRegular() || !alone(stat) {
+		return nil, invalid("its partial file is not a file of this download alone")
+	}
+	// Where the open cannot refuse a link, the name is held to the file
+	// that was opened.
+	named, err := os.Lstat(part)
+	if nil != err || 0 != named.Mode()&os.ModeSymlink || !os.SameFile(named, stat) {
+		return nil, invalid("its partial file is not a file of this download alone")
+	}
+	if stat.Size() != offset {
+		return nil, invalid("its partial file holds " + strconv.FormatInt(stat.Size(), 10) +
+			" bytes, not " + strconv.FormatInt(offset, 10))
+	}
+	digest := sha256.New()
+	buf := make([]byte, chunkSize)
+	for at := int64(0); at < stat.Size(); {
+		n, rerr := handle.ReadAt(buf, at)
+		digest.Write(buf[:n])
+		at += int64(n)
+		if nil != rerr {
+			break
+		}
+	}
+	if base64.StdEncoding.EncodeToString(digest.Sum(nil)) != sum {
+		return nil, invalid("its partial file does not hold the bytes it was kept with")
+	}
+	kept.id, kept.size, kept.hash = stat, stat.Size(), digest
+	taken = true
+	return kept, nil
+}
+
+// A temporary file beside the destination, owner-only and created afresh,
+// or a kept partial already opened, moved into place whole or removed, or
+// kept for a later resume. A running SHA-256 of what it holds binds a token.
+// Where the platform has no file mode (Windows) the mode is ignored and the
+// exclusive creation still holds.
+type fileSink struct {
+	file      string
+	part      string
+	handle    *os.File
+	close     *closer
+	id        os.FileInfo
+	resumed   bool
+	position  int64
+	hash      hash.Hash
+	overwrite bool
+}
+
+func (plugin) Sink(file string, overwrite bool, kept any) (any, error) {
+	if from, ok := kept.(*Kept); ok && nil != from {
+		return &fileSink{file: file, part: from.part, handle: from.handle, close: from.close, id: from.id,
+			resumed: true, position: from.size, hash: from.hash, overwrite: overwrite}, nil
+	}
 	buf := make([]byte, 8)
 	if _, err := rand.Read(buf); nil != err {
 		return nil, err
 	}
-	part := filepath.Join(filepath.Dir(file), "."+cutUTF8(filepath.Base(file), 232)+"."+hex.EncodeToString(buf)+".part")
+	part := filepath.Join(filepath.Dir(file), partPrefix(file)+hex.EncodeToString(buf)+".part")
 	handle, err := os.OpenFile(part, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if nil != err {
 		return nil, failed("binary_path_refused", "The partial file cannot be created", err)
 	}
-	return &fileSink{file: file, part: part, handle: handle, overwrite: overwrite}, nil
+	id, err := handle.Stat()
+	if nil != err {
+		handle.Close()
+		os.Remove(part)
+		return nil, failed("binary_path_refused", "The partial file cannot be created", err)
+	}
+	return &fileSink{file: file, part: part, handle: handle, close: &closer{handle: handle}, id: id,
+		hash: sha256.New(), overwrite: overwrite}, nil
+}
+
+func (s *fileSink) Part() string {
+	return filepath.Base(s.part)
+}
+
+func (s *fileSink) Size() int64 {
+	return s.position
 }
 
 func (s *fileSink) Write(chunk []byte) error {
-	if _, err := s.handle.Write(chunk); nil != err {
+	if _, err := s.handle.WriteAt(chunk, s.position); nil != err {
 		return failed("binary_path_refused", "The download cannot be written", err)
 	}
+	s.position += int64(len(chunk))
+	s.hash.Write(chunk)
 	return nil
+}
+
+func (s *fileSink) Truncate() error {
+	if err := s.handle.Truncate(0); nil != err {
+		return failed("binary_path_refused", "The download cannot be written", err)
+	}
+	s.position = 0
+	s.hash = sha256.New()
+	return nil
+}
+
+func (s *fileSink) Sha256() string {
+	return base64.StdEncoding.EncodeToString(s.hash.Sum(nil))
+}
+
+// The partial's bytes so far, for a digest carried over from a token.
+func (s *fileSink) Read() func() ([]byte, error) {
+	at := int64(0)
+	return func() ([]byte, error) {
+		if s.position <= at {
+			return nil, io.EOF
+		}
+		buf := make([]byte, chunkSize)
+		if left := s.position - at; left < chunkSize {
+			buf = buf[:left]
+		}
+		n, err := s.handle.ReadAt(buf, at)
+		at += int64(n)
+		if 0 < n {
+			return buf[:n], nil
+		}
+		if nil == err {
+			err = io.ErrUnexpectedEOF
+		}
+		return nil, failed("binary_path_refused", "The download cannot be written", err)
+	}
+}
+
+func (s *fileSink) Keep() {
+	s.handle.Sync()
+	s.close.Close()
 }
 
 func (s *fileSink) Commit() error {
@@ -261,12 +429,12 @@ func (s *fileSink) Commit() error {
 		s.Abort()
 		return failed("binary_path_refused", "The download cannot be written", err)
 	}
-	if err := s.handle.Close(); nil != err {
+	if err := s.close.Close(); nil != err {
 		s.Abort()
 		return failed("binary_path_refused", "The download cannot be written", err)
 	}
 	if err := s.place(); nil != err {
-		os.Remove(s.part)
+		s.Abort()
 		if _, coded := err.(*Refusal); coded {
 			return err
 		}
@@ -275,9 +443,37 @@ func (s *fileSink) Commit() error {
 	return nil
 }
 
+// Only the file this sink wrote is ever moved into place or removed.
+func (s *fileSink) ours(path string) bool {
+	now, err := os.Lstat(path)
+	return nil == err && now.Mode().IsRegular() && os.SameFile(now, s.id)
+}
+
+func (s *fileSink) replaced() error {
+	code := "binary_path_refused"
+	if s.resumed {
+		code = "binary_resume_invalid"
+	}
+	return &Refusal{Code: code, Msg: "The partial file was replaced while it was written."}
+}
+
+func (s *fileSink) place() error {
+	if !s.ours(s.part) {
+		return s.replaced()
+	}
+	if err := s.move(); nil != err {
+		return err
+	}
+	if !s.ours(s.file) {
+		os.Remove(s.file)
+		return s.replaced()
+	}
+	return nil
+}
+
 // No clobber by default: a hard link fails where the destination exists.
 // Where links are not supported, the check and the rename stand in.
-func (s *fileSink) place() error {
+func (s *fileSink) move() error {
 	if s.overwrite {
 		if stat, err := os.Lstat(s.file); nil == err && !stat.Mode().IsRegular() {
 			return &Refusal{Code: "binary_path_refused", Msg: "The destination became a link or a directory."}
@@ -298,6 +494,8 @@ func (s *fileSink) place() error {
 }
 
 func (s *fileSink) Abort() {
-	s.handle.Close()
-	os.Remove(s.part)
+	s.close.Close()
+	if s.ours(s.part) {
+		os.Remove(s.part)
+	}
 }
