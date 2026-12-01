@@ -558,7 +558,7 @@
 
 (declare run-store)
 
-(declare run-cases run-block hardening-cases transport-cases)
+(declare run-cases run-block hardening-cases transport-cases run-resume)
 
 ;; An SDK built with every feature need not declare a binary slot: the suite
 ;; says so and runs nothing, and the binary lane, which requires the counted
@@ -596,7 +596,8 @@
     (println (str "binary: ran " @ran " case(s), " @failed " failed"))
     (run-store rec has found)
     (run-block rec "hardening" "this SDK has a slot to harden" (hardening-cases has found))
-    (run-block rec "transport" "this SDK has a slot to send over the wire" (transport-cases has found))))
+    (run-block rec "transport" "this SDK has a slot to send over the wire" (transport-cases has found))
+    (run-resume rec has found)))
 
 
 ;; ---- the store meets the feature, offline ----------------------------------------
@@ -823,6 +824,222 @@
 
 (defn- pct [^String s] (str/replace (java.net.URLEncoder/encode s "UTF-8") "+" "%20"))
 
+;; A token resume and a resume inside one save, against a scripted fetch: a
+;; file of RSIZE bytes whose first answer breaks where a case says.
+(def ^:private RSIZE 20000)
+
+(def ^:private RFULL (let [b (byte-array RSIZE)] (dotimes [i RSIZE] (aset-byte b i (unchecked-byte (+ (* i 13) 5)))) b))
+
+(defn- linked? [f] (try (f) true (catch Throwable _ false)))
+
+(defn- resume-hardening [has found]
+  (let [r (first (:read found))
+        h (fn ([c] (second (handle-of c r))))
+        headers (fn [base over] (vec (remove (comp nil? second) (merge base over))))
+        cut (fn cut
+              ([n] (cut n {}))
+              ([n over] (answer 200 (headers {"content-type" (:media r) "etag" "\"k1\"" "content-length" (str RSIZE)} over)
+                                (lazy-seq (cons (slice RFULL 0 n) (lazy-seq (throw (java.io.IOException. "cut"))))))))
+        rest* (fn rest* ([from] (rest* from {} nil))
+                ([from over] (rest* from over nil))
+                ([from over body]
+                 (let [body (or body (slice RFULL from (- RSIZE from)))]
+                   (answer 206 (headers {"content-type" (:media r) "etag" "\"k1\"" "content-length" (str (alength ^bytes body))
+                                         "content-range" (str "bytes " from "-" (dec RSIZE) "/" RSIZE)} over)
+                           body))))
+        read-bytes (fn [p] (java.nio.file.Files/readAllBytes (.toPath (io/file p))))
+        exists? (fn [p] (.exists (io/file p)))
+        ;; A partial kept part-way, with its token.
+        kept (fn []
+               (let [d (htmp) f (str d "/g.bin")
+                     [fetch _] (scripted (fn [_ _ _] (cut 5000)))
+                     hh (h (via fetch [["attempts" 1]]))
+                     e (refused #(handle/save hh f {:keepPartial true}))
+                     token (handle/token hh)
+                     part (str d "/" (get token "part"))]
+                 {:err e :dir d :file f :token token :part part :bytes #(read-bytes part)}))
+        range-of (fn [call] (vs/getprop (vs/getprop (:def call) "headers") "range"))]
+    (vec
+     (concat
+      (when (and r (has "fs") (has "resume"))
+        [["H24: a token resume takes a 206 only as its continuation; the partial is left as it was"
+          (fn []
+            (let [k (kept)
+                  before ((:bytes k))]
+              (t/is-eq (:code (:err k)) "binary_truncated" "first")
+              (doseq [[nm reply] [["no etag" #(rest* 5000 {"etag" nil})]
+                                  ["a weak etag" #(rest* 5000 {"etag" "W/\"k1\""})]
+                                  ["another etag" #(rest* 5000 {"etag" "\"k2\""})]
+                                  ["another first byte" #(rest* 4000)]
+                                  ["another total" #(rest* 5000 {"content-range" "bytes 5000-19999/30000"})]
+                                  ["no total" #(rest* 5000 {"content-range" "bytes 5000-19999/*"})]]]
+                (let [[f _] (scripted (fn [_ _ _] (reply)))]
+                  (t/is-eq (:code (refused #(handle/save (h (via f)) (:file k) {:resume (:token k)}))) "binary_resume_invalid" nm)
+                  (t/is-true (same? ((:bytes k)) before) nm)
+                  (t/is-false (exists? (:file k)) nm)))
+              (let [[f _] (scripted (fn [_ _ _] (answer 200 (headers {"content-type" (:media r) "etag" "\"k2\"" "content-length" (str RSIZE)} {}) RFULL)))]
+                (t/is-eq (:code (refused #(handle/save (h (via f [["restart" false]])) (:file k) {:resume (:token k)}))) "binary_changed" "changed")
+                (t/is-true (same? ((:bytes k)) before) "changed: the partial"))
+              (let [elsewhere (assoc (:token k) "match" (assoc (get (:token k) "match") "other" "p2"))
+                    [f calls] (scripted (fn [_ _ _] (rest* 5000)))]
+                (t/is-eq (:code (refused #(handle/save (h (via f)) (:file k) {:resume elsewhere}))) "binary_resume_invalid" "another record")
+                (t/is-eq (count @calls) 0 "a request"))
+              (let [[f _] (scripted (fn [_ _ _] (rest* 5000 {"content-digest" (sha "sha-256" (slice RFULL 5000 (- RSIZE 5000)))})))
+                    hh (h (via f))]
+                (handle/save hh (:file k) {:resume (:token k)})
+                (t/is-true (same? (read-bytes (:file k)) RFULL) "the file")
+                (t/is-false (true? (get-in (handle/info hh) ["digest" "verified"])) "a digest of the part verified the file")
+                (t/is-eq (partials (:dir k)) [] "partials"))))]
+         ["H24: a continuation that sends more than it declared, or starts elsewhere, is final"
+          (fn []
+            (let [k (kept)
+                  [f calls] (scripted (fn [_ _ _] (rest* 5000 {} (byte-array (concat (seq (slice RFULL 5000 (- RSIZE 5000))) (repeat 100 (byte 0)))))))]
+              (t/is-eq (:code (refused #(handle/save (h (via f)) (:file k) {:resume (:token k)}))) "binary_truncated" "more")
+              (t/is-eq (count @calls) 1 "requests")
+              (t/is-false (exists? (:file k)) "the destination"))
+            (let [d (htmp)
+                  [f calls] (scripted (fn [_ _ n] (if (= 1 n) (cut 5000) (rest* 6000))))]
+              (t/is-eq (:code (refused #(handle/save (h (via f)) (str d "/g.bin")))) "binary_truncated" "elsewhere")
+              (t/is-eq (count @calls) 2 "requests")
+              (t/is-eq (ls d) [] "files")))]
+         ["H40: a continuation is checked as the first answer is: its media type and its coding"
+          (fn []
+            (doseq [[nm over] [["another media type" {"content-type" "text/html"}] ["a coded answer" {"content-encoding" "gzip"}]]]
+              (let [d (htmp) f (str d "/g.bin")
+                    [fetch calls] (scripted (fn [_ _ n] (if (= 1 n) (cut 5000) (rest* 5000 over))))
+                    e (refused #(handle/save (h (via fetch)) f {:keepPartial true}))]
+                (t/is-eq (:code e) "binary_type_unexpected" nm)
+                (t/is-eq (count @calls) 2 nm)
+                (t/is-false (exists? f) nm)
+                (t/is-true (same? (read-bytes (str d "/" (get (:resume e) "part"))) (slice RFULL 0 5000)) (str nm ": the continuation was written")))
+              (let [d (htmp)
+                    [fetch _] (scripted (fn [_ _ n] (if (= 1 n) (cut 5000) (rest* 5000 over))))]
+                (t/is-eq (:code (refused #(handle/save (h (via fetch)) (str d "/g.bin")))) "binary_type_unexpected" nm)
+                (t/is-eq (ls d) [] nm))
+              (let [k (kept)
+                    before ((:bytes k))
+                    [fetch _] (scripted (fn [_ _ _] (rest* 5000 over)))]
+                (t/is-eq (:code (refused #(handle/save (h (via fetch)) (:file k) {:resume (:token k)}))) "binary_type_unexpected" nm)
+                (t/is-true (same? ((:bytes k)) before) nm)
+                (t/is-false (exists? (:file k)) nm))))]
+         ["H25: a kept partial that is a link, has another name, or other content is refused"
+          (fn []
+            (let [k (kept)
+                  before ((:bytes k))
+                  victim (str (htmp) "/victim.bin")
+                  path #(.toPath (io/file %))
+                  resume (fn resume ([] (resume (:file k) (:token k)))
+                           ([file token]
+                            (let [[f calls] (scripted (fn [_ _ _] (rest* 5000)))
+                                  e (refused #(handle/save (h (via f)) file {:resume token}))]
+                              (t/is-eq (count @calls) 0 "a request")
+                              (:code e))))]
+              (t/is-true (string? (get (:token k) "sha256")) "the token binds no content")
+              (write-file victim before)
+              (java.nio.file.Files/move (path (:part k)) (path (str (:part k) ".away")) (make-array java.nio.file.CopyOption 0))
+              (if (linked? #(java.nio.file.Files/createSymbolicLink (path (:part k)) (path victim) (make-array java.nio.file.attribute.FileAttribute 0)))
+                (do (t/is-eq (resume) "binary_resume_invalid" "a link")
+                    (t/is-true (same? (read-bytes victim) before) "the victim")
+                    (java.nio.file.Files/delete (path (:part k))))
+                (println "binary: H25 makes no symbolic link on this platform"))
+              (java.nio.file.Files/move (path (str (:part k) ".away")) (path (:part k)) (make-array java.nio.file.CopyOption 0))
+              (if (linked? #(java.nio.file.Files/createLink (path (str victim ".hard")) (path (:part k))))
+                (do (t/is-eq (resume) "binary_resume_invalid" "a second link")
+                    (java.nio.file.Files/delete (path (str victim ".hard"))))
+                (println "binary: H25 makes no hard link on this platform"))
+              (let [other (aclone ^bytes before)]
+                (aset-byte other 100 (unchecked-byte (bit-xor (aget other 100) 0xff)))
+                (write-file (:part k) other)
+                (t/is-eq (resume) "binary_resume_invalid" "other content")
+                (t/is-true (same? ((:bytes k)) other) "other content: the partial")
+                (write-file (:part k) before))
+              (t/is-eq (resume (str (:dir k) "/z.bin") (:token k)) "binary_resume_invalid" "another destination")
+              (t/is-eq (resume (str (:dir k) "/g") (:token k)) "binary_resume_invalid" "a destination it prefixes")
+              (t/is-eq (resume (:file k) (dissoc (:token k) "sha256")) "binary_resume_invalid" "no hash")
+              (t/is-true (same? ((:bytes k)) before) "the partial")
+              (t/is-false (exists? (:file k)) "the destination")))]
+         ["H25: a partial swapped for a link while it is written is never moved into place"
+          (fn []
+            (let [k (kept)
+                  victim (str (htmp) "/victim.bin")
+                  path #(.toPath (io/file %))
+                  swapped (atom false)
+                  linkable (linked? #(let [p (path (str victim ".probe"))]
+                                       (java.nio.file.Files/createSymbolicLink p (path victim) (make-array java.nio.file.attribute.FileAttribute 0))
+                                       (java.nio.file.Files/delete p)))]
+              (write-file victim (.getBytes "VICTIM"))
+              (if-not linkable
+                (println "binary: H25 makes no symbolic link on this platform")
+                (let [[f _] (scripted (fn [_ _ _] (rest* 5000)))
+                      e (refused #(handle/save (h (via f)) (:file k) {:resume (:token k)}
+                                               {"progress" (fn [_]
+                                                             (when (compare-and-set! swapped false true)
+                                                               (java.nio.file.Files/move (path (:part k)) (path (str (:part k) ".away")) (make-array java.nio.file.CopyOption 0))
+                                                               (java.nio.file.Files/createSymbolicLink (path (:part k)) (path victim) (make-array java.nio.file.attribute.FileAttribute 0))))}))]
+                  (t/is-true @swapped "no progress was reported")
+                  (t/is-eq (:code e) "binary_resume_invalid" (:msg e))
+                  (t/is-eq (slurp victim) "VICTIM" "the victim")
+                  (t/is-false (exists? (:file k)) "the destination was written")))))]
+         ["H26: a failed save's token is on its error, and a later save of the slot keeps it"
+          (fn []
+            (let [d (htmp)
+                  [f _] (scripted (fn [_ def n] (cond (= 1 n) (cut 7000)
+                                                      (some? (range-of {:def def})) (rest* 7000)
+                                                      :else (answer 200 (headers {"content-type" (:media r) "etag" "\"k1\"" "content-length" (str RSIZE)} {}) RFULL))))
+                  hh (h (via f [["attempts" 1]]))
+                  e (refused #(handle/save hh (str d "/a.bin") {:keepPartial true}))]
+              (t/is-eq (get (:resume e) "offset") 7000 "offset")
+              (t/is-false (str/includes? (pr-str e) d) "the error names a path")
+              (t/is-deep (handle/token hh) (:resume e) "token")
+              (handle/save hh (str d "/b.bin"))
+              (t/is-deep (handle/token hh) (:resume e) "token after another save")
+              (handle/save hh (str d "/a.bin") {:resume (:resume e)})
+              (t/is-true (same? (read-bytes (str d "/a.bin")) RFULL) "the file")
+              (t/is-nil (handle/token hh) "token")
+              (t/is-eq (ls d) ["a.bin" "b.bin"] "files")))]])
+      (when (and r (has "fs") (has "resume") (has "digest"))
+        [["H41: a digest on a resumed download is verified, or it does not count"
+          (fn []
+            (let [part (fn [alg] (sha alg (slice RFULL 5000 (- RSIZE 5000))))
+                  wrong (sha "sha-256" (.getBytes "another file"))
+                  resumed (fn resumed ([over] (resumed over []))
+                            ([over opts]
+                             (let [k (kept)
+                                   before ((:bytes k))
+                                   [f _] (scripted (fn [_ _ _] (rest* 5000 over)))
+                                   hh (h (via f opts))
+                                   e (try (handle/save hh (:file k) {:resume (:token k)}) nil
+                                          (catch Throwable e (or (core/ex->sdk e) (throw e))))]
+                               {:k k :h hh :err e :before before})))]
+              (let [x (resumed {"content-digest" wrong})]
+                (t/is-eq (:code (:err x)) "binary_digest_mismatch" "a wrong digest of the part passed")
+                (t/is-false (exists? (:file (:k x))) "destination"))
+              (let [x (resumed {"content-digest" (part "sha-256")} [["requireDigest" true]])]
+                (t/is-eq (:code (:err x)) "binary_digest_required" "a digest of the part stood for the file")
+                (t/is-false (exists? (:file (:k x))) "destination")
+                (t/is-true (same? ((:bytes (:k x))) (:before x)) "the partial"))
+              (let [x (resumed {"content-digest" (part "sha-256")})]
+                (t/is-nil (:err x) "error")
+                (t/is-false (true? (get-in (handle/info (:h x)) ["digest" "verified"])) "a digest of the part verified the file"))
+              (doseq [alg ["sha-256" "sha-512"]]
+                (let [x (resumed {"repr-digest" (sha alg RFULL)} [["requireDigest" true]])]
+                  (t/is-nil (:err x) alg)
+                  (t/is-true (same? (read-bytes (:file (:k x))) RFULL) alg)
+                  (t/is-eq (get (handle/info (:h x)) "digest") {"algorithm" alg "verified" true} alg)))
+              (let [x (resumed {"repr-digest" wrong})]
+                (t/is-eq (:code (:err x)) "binary_digest_mismatch" "whole")
+                (t/is-false (exists? (:file (:k x))) "destination"))
+              (let [d (htmp)
+                    [f _] (scripted (fn [_ _ n] (if (= 1 n) (cut 5000) (rest* 5000 {"content-digest" wrong}))))]
+                (t/is-eq (:code (refused #(handle/save (h (via f)) (str d "/g.bin")))) "binary_digest_mismatch" "a continuation's wrong digest passed")
+                (t/is-eq (ls d) [] "files")
+                (let [[g _] (scripted (fn [_ _ n] (if (= 1 n) (cut 5000 {"repr-digest" (sha "sha-256" RFULL)})
+                                                     (rest* 5000 {"content-digest" (part "sha-256")}))))
+                      hh (h (via g))]
+                  (handle/save hh (str d "/g.bin"))
+                  (t/is-true (same? (read-bytes (str d "/g.bin")) RFULL) "the file")
+                  (t/is-eq (get-in (handle/info hh) ["digest" "verified"]) true "verified")))))]])))))
+
 (defn- hardening-cases [has found]
   (let [r (first (:read found))
         w (or (some (fn [x] (when (some #(and (= (:entity %) (:entity x)) (= (:slot %) (:slot x))) (:read found)) x)) (:write found))
@@ -840,6 +1057,7 @@
                           (t/is-eq (ls d) [want] header))))))]
     (vec
      (concat
+      (resume-hardening has found)
       (when r
         [["H1: a 204, a 300 and a redirect past the hop limit are their status errors"
           (fn []
@@ -1232,9 +1450,12 @@
 (def ^:private BIG 1048576)
 (def ^:private CUT 200000)
 
+(def ^:private early-asked (atom []))
+
 (defn- raw-listener
   "Answers /early with a mebibyte declared and the first part of it, then
-  closes; /flood with its whole body at once."
+  closes; /flood with its whole body at once; /resumable as /early, and a
+  range of it with the rest, recording each Range asked."
   [media]
   (let [ss (java.net.ServerSocket. 0 50 (java.net.InetAddress/getByName "127.0.0.1"))
         whole (let [b (byte-array BIG)] (dotimes [i BIG] (aset-byte b i (unchecked-byte (+ (* i 13) 5)))) b)]
@@ -1244,19 +1465,34 @@
           (future
             (try
               (let [in (java.io.BufferedReader. (java.io.InputStreamReader. (.getInputStream s) "ISO-8859-1"))
-                    line (.readLine in)]
-                (loop [] (let [l (.readLine in)] (when (and l (not= "" l)) (recur))))
-                (let [early (str/includes? (str line) "/early")
-                      o (.getOutputStream s)]
-                  (.write o (.getBytes (str "HTTP/1.1 200 OK\r\ncontent-type: " media "\r\ncontent-length: " (if early BIG CUT)
-                                            "\r\netag: \"t1\"\r\nconnection: close\r\n\r\n") "ISO-8859-1"))
-                  (.write o whole 0 CUT)
-                  (.flush o)))
+                    line (.readLine in)
+                    asked (loop [asked ""]
+                            (let [l (.readLine in)]
+                              (if (and l (not= "" l))
+                                (recur (if-let [[_ v] (re-matches #"(?i)range:\s*(.*)" l)] (str/trim v) asked))
+                                asked)))
+                    from (some->> (re-matches #"bytes=(\d+)-\d*" asked) second Long/parseLong)
+                    resumable (str/includes? (str line) "/resumable")
+                    early (or resumable (str/includes? (str line) "/early"))
+                    o (.getOutputStream s)]
+                (when resumable (swap! early-asked conj (if from (str from) "")))
+                (if (and resumable from)
+                  (do (.write o (.getBytes (str "HTTP/1.1 206 Partial Content\r\ncontent-type: " media "\r\ncontent-length: " (- BIG from)
+                                                "\r\ncontent-range: bytes " from "-" (dec BIG) "/" BIG
+                                                "\r\netag: \"t1\"\r\nconnection: close\r\n\r\n") "ISO-8859-1"))
+                      (.write o whole (int from) (int (- BIG from))))
+                  (do (.write o (.getBytes (str "HTTP/1.1 200 OK\r\ncontent-type: " media "\r\ncontent-length: " (if early BIG CUT)
+                                                "\r\netag: \"t1\"\r\nconnection: close\r\n\r\n") "ISO-8859-1"))
+                      (.write o whole 0 CUT)))
+                (.flush o))
               (catch Throwable _ nil)
               (finally (try (.close s) (catch Throwable _ nil)))))
           (recur))))
     (swap! listeners conj ss)
     ss))
+
+;; Whether the SDK carries a feature, read off its own config.
+(defn- feature-on? [nm] (some? (vs/getprop (vs/getprop (config/make-config) "feature") nm)))
 
 (defn- transport-cases [has found]
   (let [r (first (:read found))
@@ -1312,6 +1548,32 @@
                     e (refused #(handle/save (h (sdk (str (base) "/early"))) (str d "/early.bin")))]
                 (t/is-eq (:code e) "binary_truncated" (:msg e))
                 (t/is-eq (ls d) [] "files")))]])
+        (when (and r (has "fs") (has "resume"))
+          [["H23: a body closed early is asked again from where it stopped, and completes"
+            (fn []
+              (reset! early-asked [])
+              (let [f (str (htmp) "/resumed.bin")
+                    whole (let [b (byte-array BIG)] (dotimes [i BIG] (aset-byte b i (unchecked-byte (+ (* i 13) 5)))) b)]
+                (handle/save (h (sdk (str (base) "/resumable"))) f)
+                (t/is-eq (count @early-asked) 2 (pr-str @early-asked))
+                (t/is-eq (first @early-asked) "" "the first request asked a range")
+                (t/is-true (< 0 (Long/parseLong (second @early-asked)) (inc CUT)) (pr-str @early-asked))
+                (t/is-eq (sha "sha-256" (java.nio.file.Files/readAllBytes (.toPath (io/file f)))) (sha "sha-256" whole) "the file")))]])
+        (when (and r (feature-on? "netsim"))
+          [["H38: a simulated body fault touches a transfer and nothing else"
+            (fn []
+              (let [[f _] (scripted (fn [url _ _] (if (str/ends-with? url "/ping") (json-answer 200 "{\"x\":\"whole\"}")
+                                                      (answer 200 (typed ["content-length" (str (alength HFILE))]) HFILE))))
+                    c (client/make-sdk (jmap [["base" "http://api.test"] ["system" (jmap [["fetch" f]])]
+                                              ["feature" (jmap [["binary" (jmap [["active" true]])]
+                                                                ["netsim" (jmap [["active" true]
+                                                                                 ["body" (jmap [["cut" (jmap [["after" 10]])]
+                                                                                                ["corrupt" (jmap [["at" 2]])]])]])]])]]))
+                    res (client/direct c (jmap [["path" "/ping"]]))]
+                (t/is-eq (vs/getprop res "ok") true "the JSON call")
+                (t/is-eq (vs/getprop (vs/getprop res "data") "x") "whole" "the JSON call's data")
+                (t/is-eq (:code (refused #(handle/bytes (h c)))) "binary_truncated" "the first read")
+                (t/is-true (same? (handle/bytes (h c)) HFILE) "the next read")))]])
         (when r
           [["H28: a suffix range is answered whole, or refused"
             (fn []
@@ -1343,3 +1605,252 @@
                                            ((ens (:entity w) (:op w)) ent (jmap (concat (params w) (select w) [["$body" (source c)]])) nil)))
                           "application/octet-stream"))]])))
       (finally nil))))
+
+;; ---- resume ----------------------------------------------------------------
+;;
+;; A broken save() asked again from where it stopped, against a listener
+;; that cuts each answer where a case says, honours a range only under its
+;; current validator, and changes the file between requests; then the same
+;; loop against the test feature's store and its simulated body faults.
+
+(defn- version ^bytes [v]
+  (let [b (byte-array SIZE)]
+    (dotimes [i SIZE] (aset-byte b i (unchecked-byte (bit-and (+ (* i 7) (* v 31)) 255))))
+    b))
+
+(defn- read-head [^java.io.InputStream in]
+  (let [line (fn [] (let [sb (StringBuilder.)]
+                      (loop []
+                        (let [c (.read in)]
+                          (cond (neg? c) (when (pos? (.length sb)) (str sb))
+                                (= 10 c) (str/replace (str sb) #"\r$" "")
+                                :else (do (.append sb (char c)) (recur)))))))
+        first-line (line)]
+    (when first-line
+      (loop [headers {}]
+        (let [l (line)]
+          (if (or (nil? l) (= "" l))
+            headers
+            (let [i (.indexOf ^String l ":")]
+              (recur (if (pos? i) (assoc headers (str/lower-case (subs l 0 i)) (str/trim (subs l (inc i)))) headers)))))))))
+
+;; A ServerSocket answering each connection on a thread of its own. A
+;; request takes everything its case planned for it (its cut, the version)
+;; in one step under one lock when it arrives, before a byte is answered.
+(defn- resume-listener [media plan gets]
+  (let [ss (java.net.ServerSocket. 0 50 (java.net.InetAddress/getByName "127.0.0.1"))
+        lock (Object.)]
+    (future
+      (loop []
+        (when-let [s (try (.accept ss) (catch Throwable _ nil))]
+          (future
+            (try
+              (when-let [req (read-head (.getInputStream ^java.net.Socket s))]
+                (let [[status headers body cut]
+                      (locking lock
+                        (let [n (count (swap! gets conj req))
+                              _ (when (and (:retag-after @plan) (< (:retag-after @plan) n)) (swap! plan assoc :version 2))
+                              {:keys [cuts weak norange lie] v :version} @plan
+                              _ (swap! plan update :cuts #(vec (rest %)))
+                              body (version v)
+                              tag (str (when weak "W/") "\"r" v "\"")
+                              rng (re-matches #"bytes=(\d+)-(\d*)" (str (get req "range")))
+                              if-range (get req "if-range")
+                              honour (and rng (not norange) (or (nil? if-range) (= if-range tag)))
+                              base [["content-type" media] ["etag" tag] ["accept-ranges" "bytes"]
+                                    ["repr-digest" (sha "sha-256" body)]]]
+                          (if (or honour (and lie rng))
+                            (let [a (Long/parseLong (nth rng 1))
+                                  b (if (= "" (nth rng 2)) (dec SIZE) (Long/parseLong (nth rng 2)))]
+                              [206 (conj base ["content-range" (str "bytes " a "-" b "/" SIZE)])
+                               (java.util.Arrays/copyOfRange body (int a) (int (inc b))) (first cuts)])
+                            [200 base body (first cuts)])))
+                      o (.getOutputStream ^java.net.Socket s)]
+                  (.write o (.getBytes (str "HTTP/1.1 " status (if (= 206 status) " Partial Content" " OK") "\r\n"
+                                            (apply str (for [[k v] headers] (str k ": " v "\r\n")))
+                                            "content-length: " (alength ^bytes body) "\r\nconnection: close\r\n\r\n") "ISO-8859-1"))
+                  (if (nil? cut)
+                    (.write o ^bytes body)
+                    (do (.write o ^bytes body 0 (int (min cut (alength ^bytes body))))
+                        (.flush o)
+                        (Thread/sleep 20)))
+                  (.flush o)))
+              (catch Throwable _ nil)
+              (finally (try (.close ^java.net.Socket s) (catch Throwable _ nil)))))
+          (recur))))
+    ss))
+
+(defn- resume-cases [has found plan gets base]
+  (let [r (first (:read found))
+        h (fn [c] (second (handle-of c r)))
+        client (fn ([] (sdk base)) ([opts] (sdk base opts)))
+        file-in (fn [d] (str d "/r.bin"))
+        read-file (fn [f] (java.nio.file.Files/readAllBytes (.toPath (io/file f))))
+        range-of (fn [i] (get (nth @gets i) "range"))]
+    (vec
+     (concat
+      (when (and r (has "fs") (has "resume"))
+        (concat
+         [["a cut body is asked again from where it stopped, If-Range on its validator"
+           (fn []
+             (swap! plan assoc :cuts [1000])
+             (let [d (htmp) f (file-in d) seen (atom [])]
+               (handle/save (h (client)) f nil {"progress" #(swap! seen conj %)})
+               (t/is-true (same? (read-file f) (version 1)) "the file")
+               (t/is-eq (count @gets) 2 "requests")
+               (t/is-eq (range-of 1) (str "bytes=1000-" (dec SIZE)) "range")
+               (t/is-eq (get (nth @gets 1) "if-range") "\"r1\"" "if-range")
+               (let [p (last @seen)]
+                 (t/is-eq (get p "count") SIZE "count")
+                 (t/is-eq (get p "attempt") 2 "attempt")
+                 (t/is-eq (get p "restarted") false "restarted"))
+               (t/is-eq (partials d) [] "partials")))]
+          ["three cuts at different offsets still make one whole file"
+           (fn []
+             (swap! plan assoc :cuts [500 20000 9000])
+             (let [f (file-in (htmp))]
+               (handle/save (h (client)) f)
+               (t/is-true (same? (read-file f) (version 1)) "the file")
+               (t/is-eq (count @gets) 4 "requests")
+               (t/is-eq (mapv range-of [1 2 3]) ["bytes=500-69999" "bytes=20500-69999" "bytes=29500-69999"] "ranges")))]
+          ["a server that ignores the range restarts the file from zero, and says so"
+           (fn []
+             (swap! plan assoc :cuts [4000] :norange true)
+             (let [f (file-in (htmp)) seen (atom [])]
+               (handle/save (h (client)) f nil {"progress" #(swap! seen conj %)})
+               (t/is-true (same? (read-file f) (version 1)) "the file")
+               (t/is-eq (get (last @seen) "restarted") true "restarted")))]
+          ["a file that changes between attempts is never joined: it restarts whole"
+           (fn []
+             (swap! plan assoc :cuts [30000] :retag-after 1)
+             (let [f (file-in (htmp))]
+               (handle/save (h (client)) f)
+               (t/is-true (same? (read-file f) (version 2)) "the file")
+               (t/is-eq (get (nth @gets 1) "if-range") "\"r1\"" "if-range")))]
+          ["with restart: false a changed file fails binary_changed, and leaves nothing"
+           (fn []
+             (swap! plan assoc :cuts [30000] :retag-after 1)
+             (let [d (htmp)]
+               (t/is-eq (:code (refused #(handle/save (h (client [["restart" false]])) (file-in d)))) "binary_changed" "code")
+               (t/is-eq (ls d) [] "files")))]
+          ["a server that answers a resume with another version is refused"
+           (fn []
+             (swap! plan assoc :cuts [30000] :retag-after 1 :lie true)
+             (let [d (htmp)]
+               (t/is-eq (:code (refused #(handle/save (h (client)) (file-in d)))) "binary_truncated" "code")
+               (t/is-eq (ls d) [] "files")))]
+          ["a weak validator means no resume: one request, and the failure is final"
+           (fn []
+             (swap! plan assoc :cuts [1000] :weak true)
+             (let [d (htmp) hh (h (client))]
+               (refused #(handle/save hh (file-in d) {:keepPartial true}))
+               (t/is-eq (count @gets) 1 "requests")
+               (t/is-eq (ls d) [] "files")
+               (t/is-nil (handle/token hh) "token")))]
+          ["the attempts option bounds the loop"
+           (fn []
+             (swap! plan assoc :cuts [100 100 100 100])
+             (let [d (htmp)]
+               (refused #(handle/save (h (client [["attempts" 3]])) (file-in d)))
+               (t/is-eq (count @gets) 3 "requests")
+               (t/is-eq (ls d) [] "files")))]]
+         (when (has "digest")
+           [["the digest is verified over the whole resumed file"
+             (fn []
+               (swap! plan assoc :cuts [33333])
+               (let [hh (h (client))]
+                 (handle/save hh (file-in (htmp)))
+                 (t/is-eq (get (handle/info hh) "digest") {"algorithm" "sha-256" "verified" true} "digest")))]])
+         [["a kept partial resumes in another client from its token"
+           (fn []
+             (swap! plan assoc :cuts [5000])
+             (let [d (htmp) f (file-in d)
+                   first-h (h (client [["attempts" 1]]))]
+               (refused #(handle/save first-h f {:keepPartial true}))
+               (let [token (handle/token first-h)]
+                 (t/is-eq (get token "offset") 5000 "offset")
+                 (t/is-eq (get token "size") SIZE "size")
+                 (t/is-eq (get token "etag") "\"r1\"" "etag")
+                 (t/is-false (str/includes? (pr-str token) d) "the token names a path")
+                 (t/is-eq (count (partials d)) 1 "one partial")
+                 (let [other (h (client))]
+                   (doseq [bad [(assoc token "slot" "other") (assoc token "offset" 4000)
+                                (assoc token "etag" "W/\"r1\"") (assoc token "part" "../x.part")]]
+                     (t/is-eq (:code (refused #(handle/save other f {:resume bad}))) "binary_resume_invalid" (pr-str bad)))
+                   (t/is-eq (count @gets) 1 "a refused token made a request")
+                   (handle/save other f {:resume token})
+                   (t/is-true (same? (read-file f) (version 1)) "the file")
+                   (t/is-eq (range-of 1) "bytes=5000-69999" "range")
+                   (t/is-eq (get (nth @gets 1) "if-range") "\"r1\"" "if-range")
+                   (t/is-eq (partials d) [] "partials")))))]]
+         (when (has "stream")
+           [["stream() is not resumed: a cut stream fails once"
+             (fn []
+               (swap! plan assoc :cuts [1000])
+               (let [reader (handle/stream (h (client)))]
+                 (refused #(dorun reader))
+                 (t/is-eq (count @gets) 1 "requests")))]])))
+      (when (and r (has "fs") (not (has "resume")))
+        [["without the resume plugin a cut save fails once, and a token is refused"
+          (fn []
+            (swap! plan assoc :cuts [1000])
+            (let [d (htmp) hh (h (client))]
+              (refused #(handle/save hh (file-in d) {:keepPartial true}))
+              (t/is-eq (count @gets) 1 "requests")
+              (t/is-eq (ls d) [] "files")
+              (let [e (refused #(handle/save hh (file-in d) {:resume {"binary$" "resume"}}))]
+                (t/is-eq (:code e) "binary_feature_inactive" "code")
+                (t/is-true (str/includes? (:msg e) "resume plugin") (:msg e)))))]])
+      ;; The same loop against the store and its simulated faults: no socket.
+      (when (and r (has "fs") (has "resume"))
+        (let [seed (version 3)
+              offline (fn [net]
+                        (h (client/test-sdk (vs/jm "entity" (vs/jm (:entity r) (vs/jm "p1" (jmap (params r))))
+                                                   "binary" (vs/jm (:entity r) (vs/jm "p1" (vs/jm (if (= "" (:slot r)) "$body" (:slot r))
+                                                                                                  (vs/jm "data" seed "type" (:media r)))))
+                                                   "net" net)
+                                            (vs/jm "feature" (vs/jm "binary" (vs/jm "active" true))))))]
+          (concat
+           [["offline: a cut in the store's answer is resumed to the whole file"
+             (fn []
+               (let [hh (offline (vs/jm "body" (vs/jm "cut" (vs/jm "after" 12345 "times" 2))))
+                     f (file-in (htmp))]
+                 (handle/save hh f)
+                 (t/is-true (same? (read-file f) seed) "the file")
+                 (when (has "digest") (t/is-eq (get-in (handle/info hh) ["digest" "verified"]) true "verified"))))]]
+           (when (has "digest")
+             [["offline: a corrupt byte fails the digest, and nothing is kept"
+               (fn []
+                 (let [hh (offline (vs/jm "body" (vs/jm "corrupt" (vs/jm "at" 777))))
+                       d (htmp)]
+                   (t/is-eq (:code (refused #(handle/save hh (file-in d) {:keepPartial true}))) "binary_digest_mismatch" "code")
+                   (t/is-eq (ls d) [] "files")))]])
+           [["offline: a stall shorter than the idle limit is waited through"
+             (fn []
+               (let [slept (atom [])
+                     hh (offline (vs/jm "sleep" (fn [ms] (swap! slept conj ms)) "body" (vs/jm "stall" (vs/jm "after" 100 "ms" 5))))
+                     f (file-in (htmp))]
+                 (handle/save hh f)
+                 (t/is-true (same? (read-file f) seed) "the file")
+                 (t/is-eq @slept [5] "slept")))]])))))))
+
+(defn- run-resume [rec has found]
+  (let [plan (atom {})
+        gets (atom [])
+        fresh {:cuts [] :version 1 :weak false :norange false :lie false :retag-after nil}
+        ss (resume-listener (or (:media (first (:read found))) "application/octet-stream") plan gets)
+        cases (resume-cases has found plan gets (str "http://127.0.0.1:" (.getLocalPort ^java.net.ServerSocket ss)))
+        ran (atom 0) failed (atom 0)]
+    (t/run-check rec "binary: resume: this SDK has a save() to resume, or says why not"
+                 #(t/is-true (or (seq cases) (empty? (:read found)) (not (has "fs"))) "no resume case was built"))
+    (try
+      (doseq [[nm f] cases]
+        (reset! plan fresh)
+        (reset! gets [])
+        (swap! ran inc)
+        (t/run-check (fn [n ok? msg] (when-not ok? (swap! failed inc)) (rec n ok? msg))
+                     (str "binary: resume: " nm) f))
+      (finally
+        (try (.close ss) (catch Throwable _ nil))
+        (clean-dirs!)))
+    (println (str "binary: resume ran " @ran " case(s), " @failed " failed"))))

@@ -39,4 +39,42 @@
 
   (t/run-check rec "netsim-plain-test-sdk-works"
     (fn [] (t/is-some (client/test-sdk nil nil) "sdk created")))
+
+  ;; Faults inside a body: the one function netsim and the net block share.
+  (let [answer (fn answer ([] (answer 200 true)) ([status body?]
+                                           (cond-> (vs/jm "status" status "headers" (vs/jm))
+                                             body? (doto (.put "stream" [(.getBytes "abcde") (.getBytes "fghij")])))))
+        transfer (vs/jm "transfer" (vs/jm "slot" "" "direction" "read"))
+        read-all (fn [res] (let [out (java.io.ByteArrayOutputStream.)]
+                             (try (doseq [^bytes c (vs/getprop res "stream")] (.write out c))
+                                  [(String. (.toByteArray out) "ISO-8859-1") nil]
+                                  (catch Throwable e [(String. (.toByteArray out) "ISO-8859-1") (:code (core/ex->sdk e))]))))]
+    (t/run-check rec "netsim-body-cut"
+      (fn [] (let [f (core/body-faults (vs/jm "cut" (vs/jm "after" 4 "times" 1)) nil)]
+               (t/is-eq (read-all (f nil (answer) transfer)) ["abcd" "netsim_cut"] "cut")
+               (t/is-eq (read-all (f nil (answer) transfer)) ["abcdefghij" nil] "the next call"))))
+    (t/run-check rec "netsim-body-corrupt"
+      (fn [] (let [f (core/body-faults (vs/jm "corrupt" (vs/jm "at" 6 "times" 2)) nil)
+                   flipped (str "abcdef" (char (bit-xor (int \g) 0xff)) "hij")]
+               (t/is-eq (read-all (f nil (answer) transfer)) [flipped nil] "first")
+               (t/is-eq (read-all (f nil (answer) transfer)) [flipped nil] "second")
+               (t/is-eq (read-all (f nil (answer) transfer)) ["abcdefghij" nil] "third"))))
+    (t/run-check rec "netsim-body-stall"
+      (fn [] (let [slept (atom [])
+                   f (core/body-faults (vs/jm "stall" (vs/jm "after" 3 "ms" 250)) (fn [ms] (swap! slept conj ms)))]
+               (t/is-eq (read-all (f nil (answer) transfer)) ["abcdefghij" nil] "whole")
+               (t/is-eq @slept [250] "slept"))))
+    (t/run-check rec "netsim-body-untouched"
+      (fn [] (let [f (core/body-faults (vs/jm "cut" (vs/jm "after" 1)) nil)
+                   missing (answer 404 true)
+                   empty (answer 200 false)]
+               (t/is-true (identical? missing (f nil missing transfer)) "a 404 with a body")
+               (t/is-true (identical? empty (f nil empty transfer)) "a 200 without one")
+               (t/is-eq (read-all (f nil (answer) transfer)) ["a" "netsim_cut"] "nothing was spent"))))
+    (t/run-check rec "netsim-body-only-a-transfer"
+      (fn [] (let [f (core/body-faults (vs/jm "cut" (vs/jm "after" 2 "times" -1)) nil)
+                   plain (answer)]
+               (t/is-true (identical? plain (f nil plain (vs/jm))) "no transfer")
+               (t/is-eq (read-all (f nil (answer) transfer)) ["ab" "netsim_cut"] "times -1 counts as 1")
+               (t/is-eq (read-all (f nil (answer) transfer)) ["abcdefghij" nil] "spent")))))
   nil)

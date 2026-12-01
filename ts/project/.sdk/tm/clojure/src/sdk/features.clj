@@ -581,7 +581,12 @@
                                :else (let [mn (long (or (mget l "min") 0))
                                            mx (if (nil? (mget l "max")) mn (long (mget l "max")))]
                                        (if (<= mx mn) mn (+ mn (bit-shift-right (- mx mn) 1)))))))
-        do-sleep (fn [ms fetchdef] (cancel-wait fa ms fetchdef (mget net "sleep")))]
+        do-sleep (fn [ms fetchdef] (cancel-wait fa ms fetchdef (mget net "sleep")))
+        faults (let [b (mget net "body")] (when (vs/ismap b) (core/body-faults b (mget net "sleep"))))
+        inner (if (nil? faults) inner
+                  (fn [fctx fullurl fetchdef]
+                    (let [[res err] (inner fctx fullurl fetchdef)]
+                      [(if (some? res) (faults fctx res fetchdef) res) err])))]
     (fn [fctx fullurl fetchdef]
       (swap! fa update :netcalls inc)
       (let [call (:netcalls @fa)
@@ -1898,7 +1903,10 @@
                       [(respond fail-status nil (vs/jm "statusText" "Simulated Failure")) nil])
                   (let [latency (pick-latency)]
                     (.put ^java.util.Map applied "latency" latency) (track! ctx applied)
-                    (if (do-sleep latency) (aborted ctx) (inner ctx url fetchdef))))))))
+                    (if (do-sleep latency) (aborted ctx)
+                        (let [[res err] (inner ctx url fetchdef)
+                              faults (:body-faults @fa)]
+                          [(if (and (some? res) faults) (faults ctx res fetchdef) res) err]))))))))
         simulate (fn [ctx url fetchdef inner]
                    (let [out (simulate ctx url fetchdef inner)]
                      (if (aborted? fetchdef) (aborted ctx) out)))]
@@ -1908,7 +1916,9 @@
                     (let [seed0 (long (or (mget options "seed") 0))]
                       (swap! fa assoc :client (core/oget ctx :client)
                              :options (if (vs/ismap options) options (vs/jm)) :active (opts-active? options)
-                             :seed (if (= 0 seed0) 1 seed0) :calls 0))
+                             :seed (if (= 0 seed0) 1 seed0) :calls 0
+                             :body-faults (let [b (mget options "body")]
+                                            (when (vs/ismap b) (core/body-faults b (mget options "sleep"))))))
                     (when (active? fa)
                       (wrap-fetcher! ctx (fn [fctx url fd inner] (simulate fctx url fd inner))))))
     fa))

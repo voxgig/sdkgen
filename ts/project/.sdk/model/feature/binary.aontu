@@ -116,6 +116,7 @@ main: kit: feature: binary: {
         'feature/binary/plugin/resume/'
         'pkg/feature/binary/plugin/resume/'
         'lib/projectname/feature/binary/plugin/resume/'
+        'feature/binary/sdk/feature/binary/plugin/resume/'
       ]
       def: ts: { binaryResume: 'src/feature/binary/plugin/resume/ResumePlugin.ts' }
       def: js: { binaryResume: 'src/feature/binary/plugin/resume/ResumePlugin.js' }
@@ -134,6 +135,7 @@ main: kit: feature: binary: {
       def: ocaml: { 'Resume_plugin.plugin': 'feature/binary/plugin/resume/resume_plugin.ml' }
       def: c: { binary_resume_plugin: 'feature/binary/plugin/resume/resume.c' }
       def: zig: { resume: 'feature/binary/plugin/resume/resume.zig' }
+      def: clojure: { 'sdk.feature.binary.plugin.resume.resume/plugin': 'feature/binary/sdk/feature/binary/plugin/resume/resume.clj' }
     }
 
     digest: {

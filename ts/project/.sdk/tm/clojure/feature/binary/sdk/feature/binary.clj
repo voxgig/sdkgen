@@ -72,6 +72,7 @@
           (do (when-let [r (get t "range")] (set-header headers "range" (engine/range-header r)))
               (when-not (false? (option fa "identity")) (set-header headers "accept-encoding" "identity")))
           (when-let [d (get t "reprDigest")] (set-header headers "repr-digest" d)))
+        (when-let [v (get t "ifRange")] (set-header headers "if-range" v))
         (when-let [v (get t "ifMatch")] (set-header headers "if-match" v))
         (when-let [v (get t "ifNoneMatch")] (set-header headers "if-none-match" v)))
 
@@ -109,11 +110,13 @@
             (let [now (System/currentTimeMillis)]
               (when (and (fn? progress) (or final (nil? @last) (>= (- now @last) PROGRESS-INTERVAL)))
                 (reset! last now)
-                (let [attempt (get t "attempt")]
+                (let [attempt (get t "attempt")
+                      restarted (get t "restarted")]
                   ;; A report to the caller never changes the transfer it reports on.
                   (try
                     (progress {"slot" (get t "slot") "direction" (get t "direction") "count" (get t "count")
-                               "total" (get t "total") "attempt" attempt "restarted" (> attempt 1)})
+                               "total" (get t "total") "attempt" attempt
+                               "restarted" (if (boolean? restarted) restarted (> attempt 1))})
                     (catch Throwable _ nil)))))))
     t))
 
@@ -129,6 +132,39 @@
   (record fa c t)
   ((get t "tick") true))
 
+;; A save's own resume fields, out of reach of a caller's options, whose
+;; keys are strings.
+(def ^:private RESUMING ::resuming)
+
+;; Plain data with string keys, whatever map or list carried it.
+(defn- plain [v]
+  (cond
+    (instance? java.util.Map v) (into {} (map (fn [^java.util.Map$Entry e]
+                                                (let [k (.getKey e)] [(if (keyword? k) (name k) (str k)) (plain (.getValue e))]))
+                                              (.entrySet ^java.util.Map v)))
+    (instance? java.util.List v) (mapv plain v)
+    :else v))
+
+(defn- entity-name [c] ((:get-name (:entity c))))
+
+(defn- entity-match [c] (plain (or (when-let [m (:match-get (:entity c))] (m)) {})))
+
+;; The slot's last kept partial lives on its entity's context, as its info
+;; does: a convenience, since the call that kept it has it on its error.
+(defn- keep-token [c slot token]
+  (core/oupd! (entctx c) :binary-token assoc slot token))
+
+;; A call forgets the slot's token only when it is that call's own partial.
+(defn- drop-token [c slot part]
+  (core/oupd! (entctx c) :binary-token
+              (fn [m] (if (= part (get-in m [slot "part"])) (dissoc m slot) m))))
+
+;; What the resume plugin needs of the call.
+(defn- call-env [c]
+  {:entity (entity-name c) :match (entity-match c)
+   :keep-token (fn [slot token] (keep-token c slot token))
+   :drop-token (fn [slot part] (drop-token c slot part))})
+
 (defn- read [fa c opts ctrl sink mode]
   (allowed fa c)
   (let [r (get opts "range")]
@@ -139,7 +175,9 @@
       (when (= "defer" mode) (.put t "streamed" true))
       (when (some? r) (.put t "range" r))
       (.put t "acceptWhole" (true? (get opts "acceptWhole")))
-      (.put t "receive" (fn [ctx response] (engine/receive-body fa ctx response t sink mode)))
+      (.put t "keepPartial" (true? (get opts "keepPartial")))
+      (doseq [[k v] (get opts RESUMING)] (.put t k v))
+      (.put t "receive" (fn [ctx response] (engine/receive-body fa ctx response t sink mode (call-env c))))
       (run-handle c (:select c) ctrl t)
       (when-not (= "defer" mode) (finish fa c t))
       t)))
@@ -180,16 +218,35 @@
     (read fa c opts ctrl (fn [_ _] target) "sink")
     (:entity c)))
 
+;; A save asked to continue a kept partial: its token checked against this
+;; call, and the request it makes, from the offset, only if unchanged.
+(defn- resume-from [fa c opts]
+  (when (some? (get opts "resume"))
+    (let [p (plugin fa c "resume" "save() with a resume token")
+          token ((:check p) (entctx c) (get opts "resume") {:entity (entity-name c) :match (entity-match c) :slot (:slot c)})]
+      {:token token
+       :opts (assoc opts
+                    "range" {"start" (get token "offset") "length" (- (get token "size") (get token "offset"))}
+                    "acceptWhole" true
+                    RESUMING {"ifRange" (get token "etag") "resumeFrom" token})})))
+
 (defn- save* [fa c path opts ctrl]
   (let [p (plugin fa c "fs" "save()")]
     (allowed fa c)
-    (let [file ((:target p) (entctx c) path opts)]
-      (read fa c opts ctrl (fn [ctx _] ((:sink p) ctx file opts)) "sink")
+    (let [resume (resume-from fa c opts)
+          file ((:target p) (entctx c) path opts)
+          kept (when resume ((:resume-part p) (entctx c) file (:token resume)))]
+      (try
+        (read fa c (or (:opts resume) opts) ctrl (fn [ctx _] ((:sink p) ctx file opts kept)) "sink")
+        (finally (when kept (try ((:close kept)) (catch Throwable _ nil)))))
       (:entity c))))
 
 (defn- save-into* [fa c dir opts ctrl]
   (let [p (plugin fa c "fs" "save-into()")]
     (allowed fa c)
+    (when (some? (get opts "resume"))
+      (raise (entctx c) "binary_resume_invalid" (str "save-into() takes no resume token: resume with save() and the "
+                                                     "path the partial belongs to.")))
     (let [into ((:directory p) (entctx c) dir)]
       (read fa c opts ctrl
             (fn [ctx t]
@@ -260,6 +317,7 @@
                                   "path" (:source (get (:plugins @fa) "fs"))
                                   nil))
             "info" (fn [ent slot] (get (core/oget (:_entctx ent) :binary-info) slot))
+            "token" (fn [ent slot] (get (core/oget (:_entctx ent) :binary-token) slot))
             "bytes" (fn [c opts ctrl] (bytes* fa c opts ctrl))
             "stream" (fn [c opts ctrl] (stream* fa c opts ctrl))
             "pipe" (fn [c sink opts ctrl] (pipe* fa c sink opts ctrl))

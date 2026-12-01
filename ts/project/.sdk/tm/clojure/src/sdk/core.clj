@@ -2068,10 +2068,12 @@
       (when-let [ex (oget (oget ctx :ctrl) :explain)] (.put ^java.util.Map ex "err" (vs/jm "message" msg)))
       ;; Cleaned COPIES of the result and spec, never the live objects.
       (let [code (when (sdk-error? err) (ucall ctx :clean (:code err)))
-            sdk-err (assoc (make-error-obj code msg ctx)
-                           :result (ucall ctx :clean result)
-                           :spec (ucall ctx :clean spec)
-                           :status (to-int (oget result :status)))]
+            sdk-err (cond-> (assoc (make-error-obj code msg ctx)
+                                   :result (ucall ctx :clean result)
+                                   :spec (ucall ctx :clean spec)
+                                   :status (to-int (oget result :status)))
+                      ;; A failed download's resume token is the caller's to keep.
+                      (and (sdk-error? err) (some? (:resume err))) (assoc :resume (ucall ctx :clean (:resume err))))]
         (oset! (oget ctx :ctrl) :err sdk-err)
         ;; Fire PreUnexpected so features hooked on it close/record error paths
         ;; that never reach PreDone (e.g. a PrePoint short-circuit). Fires
@@ -2441,6 +2443,71 @@
     (when (fn? c) (try (c) (catch Throwable _ nil)))
     (when (instance? java.io.Closeable in) (try (.close ^java.io.Closeable in) (catch Throwable _ nil)))
     nil))
+
+(defn- input-chunks [^java.io.InputStream in]
+  (lazy-seq
+   (let [buf (byte-array 65536) n (.read in buf)]
+     (when-not (neg? n) (cons (java.util.Arrays/copyOf buf n) (input-chunks in))))))
+
+;; A body's chunks with the faults that apply: split at each mark, so a fault
+;; falls on its byte whatever the chunking.
+(defn- faulted [ctx chunks cut stall corrupt sleep]
+  (let [marks (sort (distinct (keep identity [(:after cut) (:after stall) (:at corrupt) (some-> (:at corrupt) inc)])))]
+    (letfn [(step [cs pos stalled]
+              (lazy-seq
+               (let [stalled (or stalled (when (and stall (<= (:after stall) pos)) (sleep (:ms stall)) true))]
+                 (when (and cut (<= (:after cut) pos))
+                   (sdk-throw (ctx-error ctx "netsim_cut" (str "Simulated connection cut after " (:after cut) " bytes"))))
+                 (when-let [s (seq cs)]
+                   (let [^bytes c (first s)
+                         n (alength c)
+                         k (or (some #(when (< pos % (+ pos n)) (- % pos)) marks) n)
+                         head (if (= k n) c (java.util.Arrays/copyOfRange c 0 (int k)))
+                         more (if (= k n) (rest s) (cons (java.util.Arrays/copyOfRange c (int k) n) (rest s)))
+                         at (:at corrupt)
+                         head (if (and corrupt (<= pos at) (< at (+ pos k)))
+                                (let [b (aclone head) i (- at pos)] (aset-byte b i (unchecked-byte (bit-xor (aget b i) 0xff))) b)
+                                head)]
+                     (cons head (step more (+ pos k) stalled)))))))]
+      (step chunks 0 false))))
+
+;; Faults inside the body of an answer to a file transfer, the one shape
+;; netsim and the test feature's net block share: {cut {after times} stall
+;; {after ms times} corrupt {at times}}. Each kind counts down per answer it
+;; applies to; an answer that is not a transfer's 2xx with a body spends none.
+(defn body-faults [spec sleep]
+  (let [num (fn [m k d] (numeric-option (vs/getprop m k) d))
+        kinds (into {} (for [k ["cut" "stall" "corrupt"]
+                             :let [m (vs/getprop spec k)]
+                             :when (vs/ismap m)]
+                         [k {:after (num m "after" 0) :ms (num m "ms" 0) :at (num m "at" 0) :times (num m "times" 1)}]))
+        left (atom (into {} (map (fn [[k v]] [k (:times v)]) kinds)))
+        sleep (if (fn? sleep) sleep (fn [ms] (when (pos? ms) (Thread/sleep (long ms)))))]
+    (fn [ctx res fetchdef]
+      (let [status (when (vs/ismap res) (vs/getprop res "status"))
+            stream (when (vs/ismap res) (vs/getprop res "stream"))
+            body (when (vs/ismap res) (vs/getprop res "body"))
+            chunks (cond (instance? java.io.InputStream stream) (input-chunks stream)
+                         (some? stream) (map #(if (bytes? %) % (.getBytes (str %) "UTF-8")) stream)
+                         (bytes? body) [body]
+                         :else nil)]
+        (if (or (empty? kinds) (nil? chunks) (not (and (number? status) (<= 200 status 299)))
+                (nil? (transfer-of ctx fetchdef)))
+          res
+          (let [applied (into {} (for [k (keys kinds)
+                                       :let [spent (atom false)]
+                                       :when (do (swap! left (fn [m] (if (pos? (get m k 0))
+                                                                       (do (reset! spent true) (update m k dec)) m)))
+                                                 @spent)]
+                                   [k (get kinds k)]))]
+            (if (empty? applied)
+              res
+              (let [out (java.util.LinkedHashMap. ^java.util.Map res)]
+                (.put out "stream" (faulted ctx chunks (get applied "cut") (get applied "stall") (get applied "corrupt") sleep))
+                (.remove out "body")
+                (when (instance? java.io.Closeable stream)
+                  (.put out "cancel" (fn [] (try (.close ^java.io.Closeable stream) (catch Throwable _ nil)))))
+                out))))))))
 
 (defn transfer-hosts [ctx]
   (let [l (vs/getpath (ctx-options ctx) "feature.binary.hosts")]

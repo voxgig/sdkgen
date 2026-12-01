@@ -1,7 +1,8 @@
 ;; ProjectName SDK binary feature, fs plugin: path sources, save and
 ;; save-into, atomic writes. The only code in this SDK that opens a file.
 (ns sdk.feature.binary.plugin.fs.fs
-  (:require [sdk.core :as core]
+  (:require [clojure.string :as str]
+            [sdk.core :as core]
             [sdk.binary-source :as binary]
             [sdk.feature.binary.BinaryFeature :as engine])
   (:import [java.nio.file Files LinkOption Path Paths StandardCopyOption StandardOpenOption
@@ -28,6 +29,7 @@
       (and reason (re-find #"(?i)name too long" reason)) "ENAMETOOLONG"
       (and reason (re-find #"(?i)not a directory" reason)) "ENOTDIR"
       (and reason (re-find #"(?i)no space" reason)) "ENOSPC"
+      (and reason (re-find #"(?i)symbolic links" reason)) "ELOOP"
       :else (.getSimpleName (class e)))))
 
 (defn- failed [ctx code what ^Throwable e]
@@ -128,11 +130,16 @@
       (str file)
       (raise ctx "binary_path_refused" "The file name does not stay inside the directory."))))
 
-;; The base inside the partial's name is cut so the whole fits a 255-byte name.
+;; The start of every partial file of a destination. The base inside the
+;; partial's name is cut so the whole fits a 255-byte name.
+(defn- part-prefix [^Path file] (str "." (engine/cut-utf8 (str (.getFileName file)) 232) "."))
+
+(def ^:private PART-TAIL #"[0-9a-f]{16}\.part")
+
 (defn- part-of ^Path [^Path file]
   (let [bs (byte-array 8)]
     (.nextBytes (java.security.SecureRandom.) bs)
-    (.resolveSibling file (str "." (engine/cut-utf8 (str (.getFileName file)) 232) "." (apply str (map #(format "%02x" (bit-and (int %) 0xff)) bs)) ".part"))))
+    (.resolveSibling file (str (part-prefix file) (apply str (map #(format "%02x" (bit-and (int %) 0xff)) bs)) ".part"))))
 
 ;; Owner-only where the file system is POSIX; elsewhere (Windows) the mode is
 ;; left to the platform and exclusive creation still holds.
@@ -142,6 +149,16 @@
                 (into-array FileAttribute [(PosixFilePermissions/asFileAttribute (PosixFilePermissions/fromString "rw-------"))])
                 (make-array FileAttribute 0))]
     (Files/createFile part attrs)))
+
+;; A file key the platform does not give counts as the same file.
+(defn- same-file? [a b] (or (nil? a) (nil? b) (= a b)))
+
+(defn- lstat [^Path p] (try (attrs p false) (catch Throwable _ nil)))
+
+;; The file a sink wrote, still under its name: never a link, never another.
+(defn- ours? [^Path p id]
+  (let [^java.nio.file.attribute.BasicFileAttributes now (lstat p)]
+    (and (some? now) (.isRegularFile now) (same-file? (.fileKey now) id))))
 
 (defn- place [ctx ^Path part ^Path file opts]
   (guard ctx "binary_path_refused" "The download cannot be moved into place" (place* ctx part file opts)))
@@ -165,26 +182,140 @@
           (try (Files/move part file (make-array java.nio.file.CopyOption 0))
                (catch FileAlreadyExistsException _ (exists ctx))))))))
 
-;; A temporary file beside the destination, created afresh and owner-only,
-;; moved into place whole or removed.
-(defn sink [ctx file opts]
-  (let [^Path file (if (instance? Path file) file (path-of (str file)))
-        part (part-of file)
-        _ (guard ctx "binary_path_refused" "The partial file cannot be created" (create-part part))
-        ch (try (java.nio.channels.FileChannel/open part (into-array java.nio.file.OpenOption [StandardOpenOption/WRITE]))
-                (catch Throwable e
-                  (try (Files/deleteIfExists part) (catch Throwable _ nil))
-                  (failed ctx "binary_path_refused" "The partial file cannot be created" e)))]
-    {:state ch
-     :write (fn [^java.nio.channels.FileChannel ch ^bytes chunk]
-              (guard ctx "binary_path_refused" "The download cannot be written"
-                     (let [buf (java.nio.ByteBuffer/wrap chunk)] (while (.hasRemaining buf) (.write ch buf))))
-              ch)
-     :commit (fn [^java.nio.channels.FileChannel ch]
-               (guard ctx "binary_path_refused" "The download cannot be written" (.force ch true) (.close ch))
-               (place ctx part file opts))
-     :abort (fn [^java.nio.channels.FileChannel ch]
-              (try (.close ch) (catch Throwable _ nil))
-              (try (Files/deleteIfExists part) (catch Throwable _ nil)))}))
+(defn- closer [^java.nio.channels.FileChannel ch]
+  (let [done (atom false)]
+    (fn [] (when (compare-and-set! done false true) (.close ch)))))
 
-(def plugin {:name "fs" :source source :target target :directory directory :inside inside :sink sink})
+(defn- sha256-of [^java.security.MessageDigest md]
+  (.encodeToString (java.util.Base64/getEncoder) (.digest ^java.security.MessageDigest (.clone md))))
+
+;; The process's user where the platform names one.
+(def ^:private uid
+  (delay (try (let [c (Class/forName "com.sun.security.auth.module.UnixSystem")]
+                (.invoke (.getMethod c "getUid" (make-array Class 0)) (.newInstance (.getConstructor c (make-array Class 0)) (object-array 0)) (object-array 0)))
+              (catch Throwable _ nil))))
+
+(defn- unix-attr [^Path p ^String nm]
+  (try (Files/getAttribute p (str "unix:" nm) NOFOLLOW) (catch Throwable _ nil)))
+
+;; The partial a resume token names, opened before any request without
+;; following a link and checked: this destination's own, a regular file with
+;; one name, of the process's user, holding exactly the bytes the token
+;; binds. The JVM gives no attributes of an open channel, so the name is read
+;; before and after the bytes are read through the channel, and must name the
+;; same file each time. Everything after uses the channel.
+(defn resume-part [ctx file token]
+  (let [refused #(raise ctx "binary_resume_invalid" (str "The resume token does not fit this download: " % "."))
+        ^Path file (if (instance? Path file) file (path-of (str file)))
+        nm (get token "part")
+        prefix (part-prefix file)]
+    (when-not (and (string? nm) (str/starts-with? nm prefix) (re-matches PART-TAIL (subs nm (count prefix))))
+      (refused "it names no partial file of this destination"))
+    (let [part (.resolveSibling file ^String nm)
+          ch (try (java.nio.channels.FileChannel/open part (into-array java.nio.file.OpenOption
+                                                                       [StandardOpenOption/READ StandardOpenOption/WRITE LinkOption/NOFOLLOW_LINKS]))
+                  (catch Throwable e (refused (str "its partial file cannot be opened (" (errno e) ")"))))
+          close (closer ch)]
+      (try
+        (let [alone "its partial file is not a file of this download alone"
+              ^java.nio.file.attribute.BasicFileAttributes named (lstat part)
+              nlink (unix-attr part "nlink")
+              owner (unix-attr part "uid")]
+          (when-not (and named (.isRegularFile named) (or (nil? nlink) (= 1 (long nlink)))
+                         (or (nil? owner) (nil? @uid) (= (long owner) (long @uid))))
+            (refused alone))
+          (let [size (.size ch)
+                offset (get token "offset")
+                md (java.security.MessageDigest/getInstance "SHA-256")]
+            (when (or (not= size (.size named)))
+              (refused alone))
+            (when-not (= size offset)
+              (refused (str "its partial file holds " size " bytes, not " offset)))
+            (let [buf (java.nio.ByteBuffer/allocate CHUNK)]
+              (loop [at 0]
+                (when (< at size)
+                  (.clear buf)
+                  (let [n (.read ch buf (long at))]
+                    (when (pos? n)
+                      (.update md (.array buf) 0 n)
+                      (recur (+ at n)))))))
+            (let [^java.nio.file.attribute.BasicFileAttributes again (lstat part)]
+              (when-not (and again (.isRegularFile again) (= (.fileKey again) (.fileKey named)) (= size (.size again)))
+                (refused alone)))
+            (when-not (= (sha256-of md) (get token "sha256"))
+              (refused "its partial file does not hold the bytes it was kept with"))
+            {:part part :channel ch :id (.fileKey named) :size size :hash md :close close}))
+        (catch Throwable e
+          (try (close) (catch Throwable _ nil))
+          (throw e))))))
+
+;; A temporary file beside the destination, created afresh and owner-only,
+;; or a kept partial already opened; written at its own positions, moved into
+;; place whole, removed, or kept for a later resume. A running SHA-256 of what
+;; it holds binds a token.
+(defn sink
+  ([ctx file opts] (sink ctx file opts nil))
+  ([ctx file opts kept]
+   (let [^Path file (if (instance? Path file) file (path-of (str file)))
+         part (or (:part kept) (part-of file))
+         _ (when-not kept (guard ctx "binary_path_refused" "The partial file cannot be created" (create-part part)))
+         ^java.nio.channels.FileChannel ch
+         (or (:channel kept)
+             (try (java.nio.channels.FileChannel/open part (into-array java.nio.file.OpenOption [StandardOpenOption/WRITE StandardOpenOption/READ]))
+                  (catch Throwable e
+                    (try (Files/deleteIfExists part) (catch Throwable _ nil))
+                    (failed ctx "binary_path_refused" "The partial file cannot be created" e))))
+         close (or (:close kept) (closer ch))
+         id (if kept (:id kept)
+                (let [^java.nio.file.attribute.BasicFileAttributes a (lstat part)]
+                  (when (nil? a)
+                    (try (close) (catch Throwable _ nil))
+                    (raise ctx "binary_path_refused" "The partial file cannot be created (ENOENT)."))
+                  (.fileKey a)))
+         hash (atom (or (:hash kept) (java.security.MessageDigest/getInstance "SHA-256")))
+         position (atom (long (or (:size kept) 0)))
+         replaced #(raise ctx (if kept "binary_resume_invalid" "binary_path_refused")
+                          "The partial file was replaced while it was written.")]
+     {:state ch
+      :part (str (.getFileName ^Path part))
+      :size (fn [] @position)
+      :write (fn [ch ^bytes chunk]
+               (guard ctx "binary_path_refused" "The download cannot be written"
+                      (let [buf (java.nio.ByteBuffer/wrap chunk)]
+                        (while (.hasRemaining buf)
+                          (swap! position + (.write ^java.nio.channels.FileChannel ch buf (long @position))))))
+               (.update ^java.security.MessageDigest @hash chunk)
+               ch)
+      :truncate (fn [ch]
+                  (guard ctx "binary_path_refused" "The download cannot be written" (.truncate ^java.nio.channels.FileChannel ch 0))
+                  (reset! position 0)
+                  (reset! hash (java.security.MessageDigest/getInstance "SHA-256"))
+                  ch)
+      :sha256 (fn [] (sha256-of @hash))
+      ;; The partial's bytes so far, for a digest carried over from a token.
+      :read (fn []
+              (let [end @position]
+                ((fn step [at]
+                   (lazy-seq
+                    (when (< at end)
+                      (let [buf (java.nio.ByteBuffer/allocate (int (min CHUNK (- end at))))
+                            n (.read ch buf (long at))]
+                        (when (pos? n)
+                          (cons (java.util.Arrays/copyOf (.array buf) n) (step (+ at n))))))))
+                 0)))
+      :keep (fn [ch]
+              (try (.force ^java.nio.channels.FileChannel ch true) (catch Throwable _ nil))
+              (try (close) (catch Throwable _ nil)))
+      :commit (fn [ch]
+                (guard ctx "binary_path_refused" "The download cannot be written" (.force ^java.nio.channels.FileChannel ch true) (close))
+                (when-not (ours? part id) (replaced))
+                (place ctx part file opts)
+                (when-not (ours? file id)
+                  (try (Files/deleteIfExists file) (catch Throwable _ nil))
+                  (replaced)))
+      :abort (fn [_]
+               (try (close) (catch Throwable _ nil))
+               (when (ours? part id)
+                 (try (Files/deleteIfExists part) (catch Throwable _ nil))))})))
+
+(def plugin {:name "fs" :source source :target target :directory directory :inside inside :sink sink :resume-part resume-part})

@@ -152,10 +152,13 @@
           (= 206 status)
           (let [answered (core/content-range (header headers "content-range"))]
             (when-not (core/range-answered? r answered)
-              (fail ctx "binary_truncated"
-                    (if (nil? r) "The server answered part of a file where the whole was asked for."
-                        (str "The server answered a range other than the one asked for ("
-                             (str/replace (range-header r) "bytes=" "") ")."))))
+              (if (some? (get transfer "resumeFrom"))
+                (fail ctx "binary_resume_invalid" (str "The resume token does not fit this download: the server answered "
+                                                       "a range other than the rest of the file."))
+                (fail ctx "binary_truncated"
+                      (if (nil? r) "The server answered part of a file where the whole was asked for."
+                          (str "The server answered a range other than the one asked for ("
+                               (str/replace (range-header r) "bytes=" "") ").")))))
             (let [{a :first b :last t :total} answered]
               [(inc (- b a)) (cond-> (assoc info "range" (cond-> {"start" a "end" b} (some? t) (assoc "total" t)))
                                (some? t) (assoc "size" t))]))
@@ -173,14 +176,16 @@
             (fail ctx "binary_too_large" (str "response: body of " length " bytes exceeds maxBuffer (" (long mx) " bytes)")))
         offered (if (= 206 status) "" (header headers "repr-digest"))
         digest (or (offered-digest (header headers "content-digest")) (offered-digest offered))
-        require (true? (vs/getprop opts "requireDigest"))]
+        require (true? (vs/getprop opts "requireDigest"))
+        ;; A resume's partial answer: the resume plugin asks for a digest of the whole file.
+        resuming (and (= 206 status) (some? (get transfer "resumeFrom")))]
     (when (and (get digest "invalid") (not encoded))
       (fail ctx "binary_digest_mismatch" (str "The server's " (get digest "algorithm") " digest is not a base64 value.")))
     (cond
-      (and encoded require)
+      (and encoded require (not resuming))
       (fail ctx "binary_digest_required" (str "The server answered a coded file, whose digest cannot be verified, "
                                               "and this SDK requires one (option requireDigest)."))
-      (and (nil? digest) require)
+      (and (nil? digest) require (not resuming))
       (fail ctx "binary_digest_required" (str "The server offered no SHA-256 or SHA-512 digest, and this SDK "
                                               "requires one (option requireDigest)."))
       (and (some? digest) (nil? (get plugins "digest")) require)
@@ -194,6 +199,7 @@
     {:length length
      :cap (cond memory mx (nil? length) (core/numeric-option (vs/getprop opts "maxBytes") 1073741824) :else nil)
      :cap-name (if memory "maxBuffer" "maxBytes")
+     :coded encoded
      :digest (when (and (some? (get plugins "digest")) (not encoded) (not (get digest "invalid"))) digest)}))
 
 ;; The body's chunks, counted and hashed as they pass; the last read fails
@@ -253,17 +259,30 @@
         (cancel response)
         (error-of ctx e)))))
 
+;; What the resume plugin's loop needs of this namespace, beside what the
+;; feature gives it of the call.
+(defn- resume-env [fa env]
+  (assoc env
+         :body-chunks body-chunks :cancel cancel :offered-digest offered-digest :header header
+         :expect (fn [ctx response transfer] (expect fa ctx response transfer "sink"))
+         :hasher (:hasher (get (:plugins @fa) "digest"))
+         :option (fn [k] (vs/getprop (:options @fa) k))))
+
 ;; Takes a checked answer: into the sink a mode names, or, deferred, as the
-;; transfer's chunks for a reader. nil, or the error.
-(defn receive-body [fa ctx response ^java.util.Map transfer sink mode]
+;; transfer's chunks for a reader. A sink that can be kept is resumed
+;; through, where the resume plugin is. nil, or the error.
+(defn receive-body [fa ctx response ^java.util.Map transfer sink mode & [env]]
   (try
     (let [ex (expect fa ctx response transfer mode)
-          chunks (verified fa ctx response transfer ex)]
+          resume (get (:plugins @fa) "resume")]
       (if (or (= "defer" mode) (nil? sink))
-        (do (.put transfer "chunks" chunks)
+        (do (.put transfer "chunks" (verified fa ctx response transfer ex))
             (.put transfer "cancel" (fn [] (cancel response)))
             nil)
-        (copy ctx response chunks (sink ctx transfer))))
+        (let [out (sink ctx transfer)]
+          (if (and resume (fn? (:keep out)))
+            ((:receive resume) (resume-env fa env) ctx response transfer ex out)
+            (copy ctx response (verified fa ctx response transfer ex) out)))))
     (catch Throwable e
       (cancel response)
       (error-of ctx e))))

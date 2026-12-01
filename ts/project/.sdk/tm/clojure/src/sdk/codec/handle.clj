@@ -131,3 +131,8 @@
 (defn info [h]
   (when (nil? (:def h)) (direction h "read"))
   (when-let [f (feature h)] ((method f "info") (:entity h) (:slot h))))
+
+;; The resume token of this slot's last download kept partial, if any.
+(defn token [h]
+  (when (nil? (:def h)) (direction h "read"))
+  (when-let [f (feature h)] ((method f "token") (:entity h) (:slot h))))
