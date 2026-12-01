@@ -200,6 +200,19 @@ module ProjectNameUtilities
     nil
   end
 
+  # A Location an answer gives on another origin than the request's names a
+  # resource there, such as an upload session: a capability from the moment
+  # the answer arrives.
+  def self.register_location(ctx, requested, response)
+    location = header_value(response.is_a?(Hash) ? response["headers"] : nil, "location")
+    return if location.empty?
+    from = URI.parse(requested.to_s)
+    to = from.merge(location)
+    register_capability(ctx, to) if transfer_origin(from) != transfer_origin(to)
+  rescue URI::Error, ArgumentError
+    nil
+  end
+
   def self.transfer_origin(uri)
     [uri.scheme.to_s.downcase, uri.host.to_s.downcase, uri.port]
   end

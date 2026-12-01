@@ -48,6 +48,11 @@ class ProjectNameBinaryPathSource < ProjectNameBinarySourceBase
   # The open file is what is checked: a regular file, the one named, of the
   # size it had.
   def open(ctx)
+    open_at(ctx, 0)
+  end
+
+  # From an offset: the open file is moved there before it is read.
+  def open_at(ctx, offset)
     path = @path
     size = @size
     id = @id
@@ -69,7 +74,8 @@ class ProjectNameBinaryPathSource < ProjectNameBinarySourceBase
             "longer the file it named.")
         end
         raise changed.call if stat.size != size
-        left = size
+        file.seek(offset)
+        left = size - offset
         while 0 < left
           piece = begin
             file.read([CHUNK, left].min)

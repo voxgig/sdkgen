@@ -3595,7 +3595,7 @@ function tail(out: string, lines = 40): string {
 // A long suite's tail shows how it ended, not which case failed: the lines
 // that name a failure, each with what follows it as far as its message, and
 // then the tail.
-const FAILED_CASE = /^\s*(not ok\b|✖|#\s+Failed test\b|\S.*\bFAIL(ED|URE)?\b|-{3} FAIL\b|Failed\s|\s*\d+\) )/
+const FAILED_CASE = /^\s*(not ok\b|✖|#\s+Failed test\b|FAIL(ED|URE)?\b|\S.*\bFAIL(ED|URE)?\b|-{3} FAIL\b|Failed\s|\d+\) |.*\berror(\[\w+\])?:|\[\S*error\S*\])/
 
 function failedTail(out: string, lines = 60): string {
   const all = out.split(/\r?\n/)
@@ -13507,6 +13507,9 @@ type CodecLane = {
   needs: string
   prepare?: (sdkroot: string) => string | null
   command: () => { bin: string, args: string[], env?: NodeJS.ProcessEnv } | null
+  // Where a session entity's source lands, when not at a name the default
+  // pattern knows.
+  session?: RegExp
 }
 
 const CODEC_LINE = /codec: ran (\d+) case\(s\), (\d+) failed/
@@ -13788,8 +13791,9 @@ describe('the body codecs run from a generated SDK', () => {
       ok(null != files[lane.runner], 'the codec suite was not generated into the SDK: expected ' +
         lane.runner + ' among ' + Object.keys(files).length + ' files')
       if (sessions) {
+        // A session entity's own source, by the name each target gives it.
         const surface = Object.entries(files).filter(([f, text]) =>
-          /(Upload|Part)Entity\.[jt]s$/.test(f) && /\bsend\(source/.test(text))
+          (lane.session ?? /(upload|part)_?entity\.\w+$/i).test(f) && /\bsend\b/i.test(text))
         strictEqual(surface.length, 2, 'the ' + lane.target + ' codec SDK has no session entity')
       }
 
@@ -14217,7 +14221,7 @@ const SESSION_LINE = /binary: session ran (\d+) case\(s\), (\d+) failed/
 
 // The targets whose binary suite drives upload sessions, in both dialects:
 // their lane generates the session entities and turns the dialect plugins on.
-const SESSION_TARGETS = ['js', 'ts']
+const SESSION_TARGETS = ['js', 'rb', 'ts']
 
 const SESSION_PLUGINS = ['session-rufh', 'session-tus']
 
@@ -14852,7 +14856,8 @@ const BINARY_LANES: BinaryLane[] = [
       return { bin: rb, args: [Path.join('test', 'feature', 'binary', 'binary_test.rb')], env: rubyEnv() }
     },
     probe: (sdkroot) => {
-      Fs.writeFileSync(Path.join(sdkroot, 'probe.rb'), BINARY_OFF_PROBE_RB)
+      Fs.writeFileSync(Path.join(sdkroot, 'probe.rb'), BINARY_OFF_PROBE_RB.replace('puts "BINARY-OFF',
+        'tryit.call { client.Upload.send("x") } if client.respond_to?(:Upload)\nputs "BINARY-OFF'))
       return run(toolchain('ruby')!, ['probe.rb'], sdkroot, rubyEnv())
     },
   },

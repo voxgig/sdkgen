@@ -2,6 +2,7 @@
 require_relative '../core/response'
 require_relative '../core/result'
 require_relative 'binary_utility'
+require_relative 'transfer_utility'
 module ProjectNameUtilities
   MakeRequest = ->(ctx) {
     # A PreRequest hook refuses the operation by placing its error here.
@@ -45,6 +46,7 @@ module ProjectNameUtilities
     elsif fetched.nil?
       response = ProjectNameResponse.new({ "err" => ctx.make_error("request_no_response", "response: undefined") })
     elsif fetched.is_a?(Hash)
+      ProjectNameUtilities.register_location(ctx, url, fetched)
       response = ProjectNameResponse.new(fetched)
     else
       response.err = ctx.make_error("request_invalid_response", "response: invalid type")

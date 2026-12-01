@@ -3,15 +3,17 @@
 # Moves an entity's bytes through its binary handle: ranges, conditional
 # requests, verified downloads into memory or a plugin's sink, uploads from
 # any source, progress and cancellation. Each call is one run of the
-# entity's own operation. The plugins (stream, fs, digest) are read from the
-# config's plugin table, never required here, so a trimmed one leaves
-# nothing behind.
+# entity's own operation. The plugins (stream, fs, digest, resume and the
+# session dialects) are read from the config's plugin table, never required
+# here, so a trimmed one leaves nothing behind. An upload session's driver is
+# the feature's own.
 
 require 'json'
 require_relative 'base_feature'
 require_relative '../utility/binary_utility'
 require_relative '../utility/media'
 require_relative '../utility/transfer_utility'
+require_relative 'binary/binary_session'
 
 class ProjectNameBinaryFeature < ProjectNameBaseFeature
   PROGRESS_INTERVAL = 0.1
@@ -38,6 +40,7 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
     @options = {}
     @plugins = {}
     @mine = ObjectSpace::WeakMap.new
+    @sessions = ProjectNameBinarySessions.new(self)
   end
 
   attr_reader :plugins, :options
@@ -55,6 +58,20 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
   def source(kind)
     plugin = kind == "stream" ? @plugins["stream"] : kind == "path" ? @plugins["fs"] : nil
     plugin.nil? ? nil : plugin["source"]
+  end
+
+  # An upload session entity's driver: send(), token() and resume().
+  def session(entity, sdef)
+    @sessions.driver(entity, sdef)
+  end
+
+  # A transfer record of this feature's, for one run of a session's operation.
+  def _session_transfer
+    make_transfer({ "slot" => "", "direction" => "write" }, nil, nil)
+  end
+
+  def _denied(ctx, way)
+    denied(ctx, way)
   end
 
   def info(entity, slot)
@@ -248,6 +265,11 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
       headers[name] = value.to_s
     end
 
+    session = transfer["session"]
+    (session.is_a?(Hash) && session["headers"].is_a?(Hash) ? session["headers"] : {}).each do |name, value|
+      set.call(name.to_s.downcase, value)
+    end
+
     if transfer["direction"] == "read"
       set.call("range", self.class.range_header(transfer["range"])) unless transfer["range"].nil?
       set.call("if-range", transfer["ifRange"]) unless transfer["ifRange"].nil?
@@ -263,6 +285,8 @@ class ProjectNameBinaryFeature < ProjectNameBaseFeature
   # What an upload's answer says of the stored version.
   def PreDone(ctx)
     transfer = ctx.transfer
+    ProjectNameBinarySession.answer(transfer, ctx.result&.headers)
+    @sessions.done(ctx)
     return if transfer.nil? || !@mine.key?(transfer) || transfer["direction"] != "write"
     self.class.sent(transfer)
     result = ctx.result

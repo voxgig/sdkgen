@@ -165,9 +165,11 @@ main: kit: feature: binary: {
       needs: {}
       path: [
         'src/feature/binary/plugin/session-tus/'
+        'feature/binary/plugin/session-tus/'
       ]
       def: ts: { binarySessionTus: 'src/feature/binary/plugin/session-tus/TusPlugin.ts' }
       def: js: { binarySessionTus: 'src/feature/binary/plugin/session-tus/TusPlugin.js' }
+      def: rb: { ProjectNameBinarySessionTusPlugin: 'feature/binary/plugin/session-tus/tus_plugin.rb' }
     }
 
     'session-rufh': {
@@ -175,9 +177,11 @@ main: kit: feature: binary: {
       needs: {}
       path: [
         'src/feature/binary/plugin/session-rufh/'
+        'feature/binary/plugin/session-rufh/'
       ]
       def: ts: { binarySessionRufh: 'src/feature/binary/plugin/session-rufh/RufhPlugin.ts' }
       def: js: { binarySessionRufh: 'src/feature/binary/plugin/session-rufh/RufhPlugin.js' }
+      def: rb: { ProjectNameBinarySessionRufhPlugin: 'feature/binary/plugin/session-rufh/rufh_plugin.rb' }
     }
   }
 

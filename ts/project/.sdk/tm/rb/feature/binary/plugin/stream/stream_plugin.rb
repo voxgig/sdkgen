@@ -48,6 +48,12 @@ class ProjectNameBinaryStreamSource < ProjectNameBinarySourceBase
   end
 
   def open(ctx)
+    open_at(ctx, 0)
+  end
+
+  # From an offset, the bytes before it are read and dropped: a stream
+  # cannot seek, and is read once either way.
+  def open_at(ctx, offset)
     if @spent
       raise ctx.make_error("binary_source_spent", "A stream source is read once, and this one " \
         "has been: build a new one to send it again.")
@@ -64,7 +70,8 @@ class ProjectNameBinaryStreamSource < ProjectNameBinarySourceBase
           raise ctx.make_error("binary_source_refused", "A stream source gave more than the " \
             "#{size} bytes it declared.")
         end
-        out << bytes
+        skip = [0, offset - (count - bytes.bytesize)].max
+        out << (skip.zero? ? bytes : bytes.byteslice(skip..)) if offset.zero? || skip < bytes.bytesize
       end
       begin
         if stream.respond_to?(:read) && !stream.is_a?(Enumerator)

@@ -72,8 +72,13 @@ class ProjectNameBinarySource < ProjectNameBinarySourceBase
   end
 
   # Each chunk of the content for one attempt.
-  def open(_ctx)
-    [@data].each
+  def open(ctx)
+    open_at(ctx, 0)
+  end
+
+  # The content from an offset, for one attempt.
+  def open_at(_ctx, offset)
+    [@data.byteslice(offset..) || "".b].each
   end
 end
 

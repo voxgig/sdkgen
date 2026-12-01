@@ -143,6 +143,11 @@ class ProjectNameCodecTest < Minitest::Test
     end
   end
 
+  # An upload session entity: its raw append is its driver's, not a slot.
+  def self.session?(accessor)
+    PROBE.public_send(accessor).respond_to?(:resume)
+  end
+
   def self.cases
     out = []
     acc = accessors
@@ -178,7 +183,7 @@ class ProjectNameCodecTest < Minitest::Test
             end]
           end
 
-          if rb["kind"] == "raw" && writes
+          if rb["kind"] == "raw" && writes && !session?(accessor)
             out << ["#{label} sends a raw #{true == rb['binary'] ? 'binary' : 'text'} body", lambda do |t, client|
               @@answer = { "body" => JSON.generate({ "id" => "p1" }) }
               ent = client.public_send(accessor)
@@ -432,7 +437,7 @@ class ProjectNameCodecOriginsTest < Minitest::Test
     acc = C.accessors
     out = []
     C::CONFIG["entity"].keys.sort.each do |ename|
-      next if acc[ename].nil?
+      next if acc[ename].nil? || C.session?(acc[ename])
       ops = C::CONFIG["entity"][ename]["op"] || {}
       ["load", "update", "patch", "create"].each do |opname|
         ((ops[opname] || {})["points"] || []).each do |point|
@@ -509,6 +514,7 @@ class ProjectNameCodecCoreReadTest < Minitest::Test
 
   READS = C.accessors.keys.sort.flat_map do |ename|
     accessor = C.accessors[ename]
+    next [] if C.session?(accessor)
     points = C::CONFIG["entity"][ename].dig("op", "load", "points") || []
     points.select { |p| p.dig("response", "kind") == "raw" && p.dig("response", "binary") == true }
       .map { |p| { "accessor" => accessor, "point" => p } }

@@ -42,6 +42,8 @@ module ProjectName
 
     # #BinarySlot
 
+    # #SessionDriver
+
     # The entity serialises and prints as its data (clean honours `to_h`),
     # never as the client it holds or the match it absorbed: a query
     # credential comes back in resmatch.

@@ -218,6 +218,11 @@ class ProjectNameBinaryTest < Minitest::Test
     out
   end
 
+  # An upload session entity: its raw append is the session's, not a slot.
+  def self.session?(ent)
+    ent.respond_to?(:resume)
+  end
+
   # The slots: an action's (or the entity's own) raw binary load, and its raw
   # binary upload by update, patch or create.
   def self.slots
@@ -225,7 +230,7 @@ class ProjectNameBinaryTest < Minitest::Test
     out = { "read" => [], "write" => [], "multipart" => [] }
     CONFIG["entity"].keys.sort.each do |ename|
       accessor = acc[ename]
-      next if accessor.nil?
+      next if accessor.nil? || session?(PROBE.public_send(accessor))
       ops = CONFIG["entity"][ename]["op"] || {}
       ops.keys.sort.each do |opname|
         (ops[opname]["points"] || []).each do |point|
@@ -2490,6 +2495,816 @@ class ProjectNameBinaryTransportTest < Minitest::Test
         @@failed += 1
         raise
       end
+    end
+  end
+end
+
+
+# Upload sessions: every session entity this SDK has, in its dialect, against
+# a listener that serves both dialects by path and misbehaves when a case
+# asks it to, and against a scripted system.fetch.
+class ProjectNameBinarySessionTest < Minitest::Test
+  T = ProjectNameBinaryTest
+  SIZE = 5000
+
+  @@ran = 0
+  @@failed = 0
+
+  def self.content(seed)
+    (0...SIZE).map { |i| (i * 13 + seed) & 255 }.pack("C*")
+  end
+
+  def self.client(base, opts = {}, sdkopts = {})
+    ProjectNameSDK.new({ "base" => base }.merge(sdkopts)
+      .merge("feature" => { "binary" => { "active" => true }.merge(opts) }))
+  end
+
+  def self.sessions
+    acc = T.accessors
+    out = []
+    T::CONFIG["entity"].keys.sort.each do |ename|
+      accessor = acc[ename]
+      next if accessor.nil? || !T.session?(T::PROBE.public_send(accessor))
+      dialect = begin
+        client("http://127.0.0.1:1").public_send(accessor).token["dialect"]
+      rescue StandardError
+        nil
+      end
+      create = ((T::CONFIG["entity"][ename]["op"] || {}).dig("create", "points") || [])[0]
+      next if create.nil? || dialect.nil?
+      out << { "entity" => ename, "accessor" => accessor, "dialect" => dialect,
+        "path" => "/" + (create["parts"] || []).join("/") }
+    end
+    out
+  end
+
+  FOUND = sessions
+
+  Minitest.after_run do
+    puts "binary: session ran #{@@ran} case(s), #{@@failed} failed" unless FOUND.empty?
+  end
+
+  # The listener. It serves one request per connection, and takes what the
+  # case planned for a request (its fault) under the lock as the request
+  # arrives, before it answers a byte.
+  LOCK = Mutex.new
+  PLAN = { "fault" => nil }
+  KEPT = {}
+  PATCHES = []
+  READS = []
+  REASONS = { 200 => "OK", 201 => "Created", 204 => "No Content", 400 => "Bad Request",
+    404 => "Not Found", 409 => "Conflict", 412 => "Precondition Failed", 500 => "Internal Server Error" }.freeze
+
+  def self.dialect_of(url)
+    FOUND.find { |f| url.start_with?(f["path"] + "/") || url == f["path"] }&.dig("dialect")
+  end
+
+  def self.reply(sock, status, headers, body = nil)
+    text = body.nil? ? "" : JSON.generate(body)
+    head = { "content-type" => "application/json" }.merge(headers).merge("content-length" => text.bytesize)
+    sock.write("HTTP/1.1 #{status} #{REASONS[status] || 'X'}\r\n" +
+      head.map { |k, v| "#{k}: #{v}\r\n" }.join + "connection: close\r\n\r\n" + text)
+  end
+
+  # What the listener answers, decided under the lock.
+  def self.respond(method, url, headers, body, fault)
+    dialect = dialect_of(url)
+    own = dialect == "tus" ? { "tus-resumable" => "1.0.0" } : {}
+    id = url[%r{/([^/]+)\z}, 1].to_s
+    if method == "POST"
+      spec = JSON.parse(body.empty? ? "{}" : body)
+      id = "s#{KEPT.size}"
+      location = fault == "elsewhere" ? OTHER + url + "/" + id : url + "/" + id
+      KEPT[id] = { "id" => id, "size" => spec["size"].to_i, "bytes" => "".b, "dialect" => dialect.to_s,
+        "location" => location }
+      return [201, { "location" => location }.merge(own), { "id" => id, "size" => KEPT[id]["size"], "offset" => 0 }]
+    end
+    k = KEPT[id]
+    if k.nil? || fault == "expire" || (fault == "lapse" && method == "PATCH")
+      return [404, {}, { "error" => "gone" }]
+    end
+    if method == "GET"
+      READS << id
+      out = own.dup
+      out["upload-offset"] = k["bytes"].bytesize.to_s if k["dialect"] == "ietf"
+      out["upload-limit"] = "max-append-size=1024" if fault == "limit"
+      return [200, out, { "id" => id, "size" => k["size"], "offset" => k["bytes"].bytesize }]
+    end
+    PATCHES << { "headers" => headers, "length" => body.bytesize }
+    type = headers["content-type"].to_s
+    offset = headers["upload-offset"].to_s
+    if k["dialect"] == "tus" && (headers["tus-resumable"] != "1.0.0" || type != "application/offset+octet-stream")
+      return [412, own, nil]
+    end
+    if k["dialect"] == "ietf" && (headers["upload-draft-interop-version"] != "10" ||
+        type != "application/partial-upload")
+      return [400, {}, nil]
+    end
+    k["bytes"] << body.byteslice(0, 100) if fault == "advance"
+    if !offset.match?(/\A\d+\z/) || offset.to_i != k["bytes"].bytesize
+      out = own.merge("upload-offset" => k["bytes"].bytesize.to_s)
+      out["upload-complete"] = "?0" if k["dialect"] == "ietf"
+      return [409, out, nil]
+    end
+    k["bytes"] << body
+    complete = k["bytes"].bytesize == k["size"]
+    return [400, {}, nil] if k["dialect"] == "ietf" && complete != (headers["upload-complete"] == "?1")
+    out = own.merge("upload-offset" => k["bytes"].bytesize.to_s)
+    out["upload-complete"] = complete ? "?1" : "?0" if k["dialect"] == "ietf"
+    [204, out, nil]
+  end
+
+  def self.serve(sock)
+    method, url = sock.gets("\r\n").to_s.split(" ")
+    url = url.to_s.split("?").first
+    headers = {}
+    while (line = sock.gets("\r\n")) && line != "\r\n"
+      k, v = line.split(":", 2)
+      headers[k.strip.downcase] = v.to_s.strip
+    end
+    length = headers["content-length"].to_i
+    fault = LOCK.synchronize do
+      planned = PLAN["fault"]
+      PLAN["fault"] = nil if method == "PATCH" && %w[drop advance].include?(planned)
+      planned
+    end
+    if fault == "drop" && method == "PATCH"
+      got = sock.read([1000, length].min).to_s.b
+      LOCK.synchronize do
+        k = KEPT[url[%r{/([^/]+)\z}, 1].to_s]
+        k["bytes"] << got.byteslice(0, 600) unless k.nil?
+      end
+      return
+    end
+    body = length > 0 ? sock.read(length).to_s.b : "".b
+    status, out, data = LOCK.synchronize { respond(method, url, headers, body, fault) }
+    reply(sock, status, out, data)
+  end
+
+  def self.listen(host, &handler)
+    server = TCPServer.new(host, 0)
+    thread = Thread.new do
+      loop do
+        sock = server.accept
+        Thread.new(sock) do |s|
+          handler.call(s)
+        rescue StandardError
+          nil
+        ensure
+          s.close rescue nil
+        end
+      end
+    rescue IOError, SystemCallError
+      nil
+    end
+    [server, thread]
+  end
+
+  SERVER, ACCEPTOR = listen("127.0.0.1") { |s| serve(s) }
+  BASE = "http://127.0.0.1:#{SERVER.addr[1]}"
+  ELSEWHERE, ELSEWHERE_ACCEPTOR = listen("localhost") do |s|
+    s.gets("\r\n")
+    reply(s, 500, {}, nil)
+  end
+  OTHER = "http://localhost:#{ELSEWHERE.addr[1]}"
+
+  Minitest.after_run do
+    [SERVER, ELSEWHERE].each { |s| s.close rescue nil }
+    [ACCEPTOR, ELSEWHERE_ACCEPTOR].each(&:kill)
+  end
+
+  def self.reset
+    LOCK.synchronize do
+      PLAN["fault"] = nil
+      PATCHES.clear
+      READS.clear
+    end
+  end
+
+  def self.fault(name)
+    LOCK.synchronize { PLAN["fault"] = name }
+  end
+
+  def self.opened(sdk, ref, size = SIZE)
+    ent = sdk.public_send(ref["accessor"])
+    ent.create({ "size" => size })
+    ent
+  end
+
+  def self.stored(ent)
+    LOCK.synchronize { KEPT[ent.data_get["id"]]&.dig("bytes")&.dup }
+  end
+
+  def self.plugin(ref)
+    ref["dialect"] == "tus" ? "session-tus" : "session-rufh"
+  end
+
+  def self.refused(&block)
+    T.refused(&block)
+  end
+
+  def self.chunks(content, size)
+    (0...content.bytesize).step(size).map { |i| content.byteslice(i, size) }
+  end
+
+  # A caller's stream that says whether it was let go.
+  class CallerStream
+    attr_reader :closed, :given
+
+    def initialize(total)
+      @total = total
+      @given = 0
+      @closed = false
+    end
+
+    def each
+      while @given < @total && !@closed
+        chunk = ([@given & 255].pack("C") * 500).b
+        @given += 500
+        yield chunk
+      end
+    end
+
+    def close
+      @closed = true
+    end
+  end
+
+  # A session server on system.fetch that keeps one upload and answers as its
+  # dialect does, unless the case's script answers first.
+  class Scripted
+    attr_accessor :size, :bytes, :patches, :reads, :puts, :complete
+
+    def initialize(ref, read: nil, append: nil)
+      @ref = ref
+      @read = read
+      @append = append
+      @size = 0
+      @bytes = "".b
+      @patches = 0
+      @reads = 0
+      @puts = []
+      @complete = false
+    end
+
+    def tus?
+      @ref["dialect"] == "tus"
+    end
+
+    def done(complete)
+      tus? ? {} : { "upload-complete" => complete ? "?1" : "?0" }
+    end
+
+    def say(said)
+      status, headers, body = said
+      out = { "content-type" => "application/json" }
+      out["tus-resumable"] = "1.0.0" if tus?
+      out.merge!(headers || {})
+      res = { "status" => status, "statusText" => REASONS[status] || "X", "headers" => out }
+      unless body.nil?
+        text = JSON.generate(body)
+        res["body"] = text
+        res["json"] = -> { JSON.parse(text) }
+      end
+      [res, nil]
+    end
+
+    def fetch
+      lambda do |url, fetchdef|
+        method = (fetchdef["method"] || "GET").to_s.upcase
+        given = fetchdef["body"]
+        body = given.nil? ? "".b : given.is_a?(String) ? given.b : given.read.to_s.b
+        header = ->(name) { ProjectNameUtilities.header_value(fetchdef["headers"], name) }
+        if method == "POST"
+          @size = JSON.parse(body.empty? ? "{}" : body)["size"].to_i
+          @complete = tus? && @size.zero?
+          return say([201, { "location" => URI.parse(url).path + "/s1" }, { "id" => "s1", "size" => @size, "offset" => 0 }])
+        end
+        if method == "GET"
+          @reads += 1
+          scripted = @read&.call(self)
+          return say(scripted) unless scripted.nil?
+          return say([200, { "upload-offset" => @bytes.bytesize.to_s }.merge(done(@complete)),
+            { "id" => "s1", "size" => @size, "offset" => @bytes.bytesize }])
+        end
+        @patches += 1
+        @puts << header.call("upload-complete")
+        offset = header.call("upload-offset").to_i
+        last = header.call("upload-complete") == "?1"
+        scripted = @append&.call(self, offset, body, last)
+        return say(scripted) unless scripted.nil?
+        return say([409, { "upload-offset" => @bytes.bytesize.to_s }]) if offset != @bytes.bytesize
+        @bytes << body
+        @complete = @bytes.bytesize == @size && (tus? || last)
+        say([204, { "upload-offset" => @bytes.bytesize.to_s }.merge(done(@complete))])
+      rescue StandardError => e
+        [nil, e]
+      end
+    end
+  end
+
+  def self.scripted(ref, **script)
+    Scripted.new(ref, **script)
+  end
+
+  def self.scripted_open(ref, s, opts = {}, size = SIZE, sdkopts = {})
+    sdk = client("http://api.test", opts, sdkopts.merge("system" => { "fetch" => s.fetch }))
+    ent = sdk.public_send(ref["accessor"])
+    ent.create({ "size" => size })
+    [sdk, ent]
+  end
+
+  def self.sha256(bytes)
+    Digest::SHA256.base64digest(bytes)
+  end
+
+  def self.conflicted(t, why, &block)
+    err = refused(&block)
+    t.assert_equal "binary_session_conflict", err.code, "#{why}: #{err.message}"
+    t.assert_equal 409, err.status, why
+    err
+  end
+
+  CASES = []
+
+  def self.add(name, &run)
+    CASES << [name, run]
+  end
+
+  add("send() moves the whole source in chunks, with the dialect's own headers") do |t, ref|
+    sdk = client(BASE, { "session" => { "chunk" => 1000 } })
+    ent = opened(sdk, ref)
+    seen = []
+    t.assert_same ent, ent.send(content(1), nil, { "progress" => ->(p) { seen << p } })
+    t.assert_equal content(1), stored(ent)
+    t.assert_equal 5, PATCHES.length
+    last = PATCHES.last["headers"]
+    if ref["dialect"] == "tus"
+      t.assert_equal "1.0.0", last["tus-resumable"]
+    else
+      t.assert_equal "?1", last["upload-complete"]
+      t.assert_equal "?0", PATCHES.first["headers"]["upload-complete"]
+    end
+    t.assert_equal SIZE, seen.last["count"]
+  end
+
+  add("a dropped append resumes from the offset the server holds") do |t, ref|
+    next unless T.has?("fs")
+    file = File.join(T.tmpdir, "up.bin")
+    File.binwrite(file, content(2))
+    sdk = client(BASE, { "session" => { "chunk" => 2000 } })
+    ent = opened(sdk, ref)
+    fault("drop")
+    ent.send(sdk.binary.path(file))
+    t.assert_equal content(2), stored(ent)
+  end
+
+  add("a stream source that failed after bytes left is spent, never buffered") do |t, ref|
+    next unless T.has?("stream")
+    sdk = client(BASE, { "session" => { "chunk" => 2000 } })
+    ent = opened(sdk, ref)
+    fault("drop")
+    src = sdk.binary.stream(chunks(content(3), 500), { "size" => SIZE })
+    t.assert_equal "binary_source_spent", refused { ent.send(src) }.code
+    t.assert_equal 1, READS.length
+  end
+
+  add("a 409 moves the append to the offset read after it") do |t, ref|
+    sdk = client(BASE, { "session" => { "chunk" => 1000 } })
+    ent = opened(sdk, ref)
+    fault("advance")
+    ent.send(content(4))
+    t.assert_equal content(4), stored(ent)
+    t.assert_equal 2, READS.length
+  end
+
+  add("an expired session is final, with its status") do |t, ref|
+    %w[expire lapse].each do |lapse|
+      sdk = client(BASE)
+      ent = opened(sdk, ref)
+      fault(lapse)
+      err = refused { ent.send(content(5)) }
+      t.assert_equal "binary_session_expired", err.code, lapse
+      t.assert_equal 404, err.status, lapse
+      fault(nil)
+    end
+  end
+
+  add("a token resumes the session in another client") do |t, ref|
+    sdk = client(BASE, { "session" => { "chunk" => 2000, "attempts" => 1 } })
+    ent = opened(sdk, ref)
+    fault("drop")
+    t.refute_nil refused { ent.send(content(6)) }
+    token = JSON.parse(JSON.generate(ent.token))
+    t.assert_equal "session", token["binary$"]
+    t.assert_equal ref["entity"], token["entity"]
+    again = client(BASE, { "session" => { "chunk" => 2000 } }).public_send(ref["accessor"]).resume(token)
+    again.send(content(6))
+    t.assert_equal content(6), LOCK.synchronize { KEPT[token["match"]["id"]]["bytes"].dup }
+  end
+
+  add("a token for another entity, or none, is refused") do |t, ref|
+    ent = client(BASE).public_send(ref["accessor"])
+    [nil,
+     { "binary$" => "session", "entity" => "other", "dialect" => ref["dialect"], "match" => {}, "offset" => 0 },
+     { "binary$" => "session", "entity" => ref["entity"], "dialect" => ref["dialect"], "match" => { "id" => {} },
+       "offset" => 0 },
+     { "binary$" => "session", "entity" => ref["entity"], "dialect" => ref["dialect"], "match" => {},
+       "offset" => -1 }].each do |token|
+      t.assert_equal "binary_resume_invalid", refused { ent.resume(token) }.code, JSON.generate(token)
+    end
+  end
+
+  add("a session on another origin is refused, and its URL is a secret") do |t, ref|
+    sdk = client(BASE)
+    fault("elsewhere")
+    ent = opened(sdk, ref)
+    fault(nil)
+    told = LOCK.synchronize { KEPT[ent.data_get["id"]]["location"] }
+    clean = sdk.get_utility.clean
+    t.refute_includes JSON.generate(clean.call(sdk.get_root_ctx, { "told" => told })), told
+    t.assert_equal "binary_redirect_refused", refused { ent.send(content(7)) }.code
+    url = ent.token["url"]
+    t.assert url.start_with?(OTHER), url
+    t.refute_includes JSON.generate(clean.call(sdk.get_root_ctx, { "url" => url })), url
+  end
+
+  add("write: false refuses before any request") do |t, ref|
+    ent = opened(client(BASE, { "write" => false }), ref)
+    LOCK.synchronize { PATCHES.clear }
+    t.assert_equal "binary_denied", refused { ent.send(content(8)) }.code
+    t.assert_equal 0, PATCHES.length
+  end
+
+  add("a server's max-append-size bounds each append") do |t, ref|
+    next unless ref["dialect"] == "ietf"
+    sdk = client(BASE, { "session" => { "chunk" => 4000 } })
+    ent = opened(sdk, ref)
+    fault("limit")
+    ent.send(content(9))
+    t.assert PATCHES.all? { |p| p["length"] <= 1024 }, PATCHES.map { |p| p["length"] }.inspect
+    t.assert_equal content(9), stored(ent)
+  end
+
+  add("send() names the dialect's plugin when the SDK lacks it") do |t, ref|
+    next if T.has?(plugin(ref))
+    ent = opened(client(BASE), ref)
+    err = refused { ent.send(content(10)) }
+    t.assert_equal "binary_feature_inactive", err.code
+    t.assert_includes err.message, plugin(ref) + " plugin"
+  end
+
+  add("H32: an append answered with an offset past what it sent is refused for good") do |t, ref|
+    s = scripted(ref, append: lambda { |s, _offset, body, _last|
+      s.bytes << body
+      [204, { "upload-offset" => SIZE.to_s }]
+    })
+    _sdk, ent = scripted_open(ref, s, { "session" => { "chunk" => 1000 } })
+    conflicted(t, "offset past the bytes sent") { ent.send(content(11)) }
+    t.assert_equal 1, s.patches
+    t.assert_equal 1000, s.bytes.bytesize
+  end
+
+  add("H32: an offset read past the size is refused before any append") do |t, ref|
+    s = scripted(ref, read: ->(s) { [200, { "upload-offset" => "999999" }, { "id" => "s1", "size" => s.size, "offset" => 999999 }] })
+    _sdk, ent = scripted_open(ref, s, { "session" => { "chunk" => 1000 } })
+    conflicted(t, "read past the size") { ent.send(content(12)) }
+    t.assert_equal 0, s.patches
+  end
+
+  add("H32: an offset that does not fit a safe integer is refused, read or answered") do |t, ref|
+    huge = "99999999999999999999"
+    read = scripted(ref, read: ->(s) { [200, { "upload-offset" => huge }, { "id" => "s1", "size" => s.size }] })
+    _sdk, first = scripted_open(ref, read)
+    conflicted(t, "read") { first.send(content(13)) }
+    t.assert_equal 0, read.patches
+    answered = scripted(ref, append: ->(_s, _offset, _body, _last) { [204, { "upload-offset" => huge }] })
+    _sdk, second = scripted_open(ref, answered, { "session" => { "chunk" => 1000 } })
+    t.assert_match(/safe integer/, conflicted(t, "answered") { second.send(content(13)) }.message)
+    t.assert_equal 1, answered.patches
+  end
+
+  add("H32: a 409 is judged by the offset read after it, never by its own header") do |t, ref|
+    s = scripted(ref, append: ->(_s, _offset, _body, _last) { [409, { "upload-offset" => SIZE.to_s }] })
+    _sdk, ent = scripted_open(ref, s, { "session" => { "chunk" => 1000, "attempts" => 3 } })
+    refused { ent.send(content(14)) }
+    t.assert_equal 0, s.bytes.bytesize
+    t.assert_equal 3, s.patches
+    t.assert_equal 3, s.reads
+  end
+
+  add("H32: an append answered without the offset it reached is refused") do |t, ref|
+    s = scripted(ref, append: lambda { |s, _offset, body, _last|
+      s.bytes << body
+      [204, {}]
+    })
+    _sdk, ent = scripted_open(ref, s, { "session" => { "chunk" => 1000 } })
+    t.assert_match(/without the offset/, conflicted(t, "no offset") { ent.send(content(15)) }.message)
+    t.assert_equal 1, s.patches
+  end
+
+  add("H32: an offset short of what was sent is continued from") do |t, ref|
+    s = scripted(ref, append: lambda { |s, offset, body, last|
+      next nil if offset != s.bytes.bytesize
+      taken = body.bytesize <= 100 ? body : body.byteslice(0, body.bytesize - 100)
+      s.bytes << taken
+      s.complete = s.bytes.bytesize == s.size && (s.tus? || last)
+      [204, { "upload-offset" => s.bytes.bytesize.to_s }.merge(s.done(s.complete))]
+    })
+    _sdk, ent = scripted_open(ref, s, { "session" => { "chunk" => 1000 } })
+    ent.send(content(16))
+    t.assert_equal content(16), s.bytes
+  end
+
+  add("H32: an append the server takes no bytes of is a failure") do |t, ref|
+    s = scripted(ref, append: lambda { |s, _offset, _body, _last|
+      20 < s.patches ? [410, {}, {}] : [204, { "upload-offset" => s.bytes.bytesize.to_s }.merge(s.done(false))]
+    })
+    _sdk, ent = scripted_open(ref, s, { "session" => { "chunk" => 1000, "attempts" => 3 } })
+    conflicted(t, "no advance") { ent.send(content(17)) }
+    t.assert_equal 3, s.patches
+  end
+
+  add("H32: an empty source completes the session the dialect's way") do |t, ref|
+    s = scripted(ref)
+    _sdk, ent = scripted_open(ref, s, {}, 0)
+    t.assert_same ent, ent.send("".b)
+    t.assert_equal(ref["dialect"] == "ietf" ? ["?1"] : [], s.puts)
+    t.assert s.complete, "the server does not hold the upload complete"
+  end
+
+  add("H32: the IETF upload ends only when the server says it is complete") do |t, ref|
+    next unless ref["dialect"] == "ietf"
+    unconfirmed = scripted(ref, append: lambda { |s, offset, body, last|
+      next nil if offset != s.bytes.bytesize
+      s.bytes << body
+      [204, { "upload-offset" => s.bytes.bytesize.to_s }.merge(last ? { "upload-complete" => "?0" } : {})]
+    })
+    _sdk, first = scripted_open(ref, unconfirmed, { "session" => { "chunk" => 1000 } })
+    conflicted(t, "unconfirmed") { first.send(content(18)) }
+    t.assert_equal 2, unconfirmed.reads
+
+    confirmed = scripted(ref, append: lambda { |s, offset, body, last|
+      next nil if offset != s.bytes.bytesize
+      s.bytes << body
+      s.complete = last
+      last ? [200, { "upload-complete" => "?1" }, { "id" => "s1" }] :
+        [204, { "upload-offset" => s.bytes.bytesize.to_s }]
+    })
+    _sdk, second = scripted_open(ref, confirmed, { "session" => { "chunk" => 1000 } })
+    t.assert_same second, second.send(content(18))
+    t.assert_equal content(18), confirmed.bytes
+  end
+
+  add("H33: a server that rewinds after every success fails within attempts") do |t, ref|
+    s = scripted(ref, append: lambda { |s, offset, body, _last|
+      next nil if 50 < s.patches
+      if offset != 0
+        s.bytes = "".b
+        next [409, { "upload-offset" => "0" }]
+      end
+      s.bytes = body.dup
+      [204, { "upload-offset" => s.bytes.bytesize.to_s }.merge(s.done(false))]
+    })
+    _sdk, ent = scripted_open(ref, s, { "session" => { "chunk" => 1000, "attempts" => 3 } })
+    conflicted(t, "rewinds") { ent.send(content(19)) }
+    t.assert s.patches <= 6, "appends sent: #{s.patches}"
+  end
+
+  add("H22: a progress callback that raises, or answers anything, changes nothing in send()") do |t, ref|
+    sources = [["bytes", ->(_sdk) { content(20) }]]
+    if T.has?("stream")
+      sources << ["stream", ->(sdk) { sdk.binary.stream(chunks(content(20), 500), { "size" => SIZE }) }]
+    end
+    sources.each do |kind, make|
+      [-> { raise "caller bug" }, -> { Object.new }].each do |progress|
+        s = scripted(ref)
+        sdk, ent = scripted_open(ref, s, { "session" => { "chunk" => 1000 } })
+        calls = 0
+        t.assert_same ent, ent.send(make.call(sdk), nil, { "progress" => lambda { |_p|
+          calls += 1
+          progress.call
+        } }), kind
+        t.assert_equal content(20), s.bytes, kind
+        t.assert_equal 1, s.reads, kind
+        t.assert 0 < calls, kind
+      end
+    end
+  end
+
+  add("H22: a progress callback that raises does not cut a put()'s body") do |t, ref|
+    write = T::FOUND["write"].first
+    next if ref != FOUND.first || write.nil?
+    whole = ([7].pack("C") * 70000).b
+    file = File.join(T.tmpdir, "up.bin")
+    File.binwrite(file, whole)
+    sources = []
+    sources << ["stream", ->(sdk) { sdk.binary.stream(chunks(whole, 7000), { "size" => whole.bytesize }) }] if T.has?("stream")
+    sources << ["path", ->(sdk) { sdk.binary.path(file) }] if T.has?("fs")
+    sources.each do |kind, make|
+      arrived = []
+      fetch = lambda do |_url, fetchdef|
+        given = fetchdef["body"]
+        arrived << (given.nil? ? 0 : given.is_a?(String) ? given.bytesize : given.read.to_s.bytesize)
+        [{ "status" => 200, "statusText" => "OK", "headers" => { "content-type" => "application/json" },
+           "body" => "{}", "json" => -> { {} } }, nil]
+      end
+      sdk = client("http://api.test", {}, { "system" => { "fetch" => fetch } })
+      ent, h = T.handle(sdk, write)
+      t.assert_same ent, h.put(make.call(sdk), nil, { "progress" => ->(_p) { raise "caller bug" } }), kind
+      t.assert_equal [whole.bytesize], arrived, kind
+    end
+  end
+
+  add("H35: send() lets the caller's stream go, whatever the end") do |t, ref|
+    next unless T.has?("stream")
+    [410, 413].each do |status|
+      s = scripted(ref, append: ->(_s, _offset, _body, _last) { [status, {}, {}] })
+      sdk, ent = scripted_open(ref, s, { "session" => { "chunk" => 1000 } })
+      stream = CallerStream.new(SIZE)
+      t.refute_nil refused { ent.send(sdk.binary.stream(stream, { "size" => SIZE })) }
+      t.assert stream.closed, "#{status}: the caller's stream was kept"
+    end
+    unread = scripted(ref, read: ->(_s) { [410, {}, {}] })
+    sdk, ent = scripted_open(ref, unread)
+    stream = CallerStream.new(SIZE)
+    t.assert_equal "binary_session_expired", refused { ent.send(sdk.binary.stream(stream, { "size" => SIZE })) }.code
+    t.assert stream.closed, "the unread stream was kept"
+
+    s = scripted(ref)
+    sdk, ent = scripted_open(ref, s, { "session" => { "chunk" => 1000 } }, 3000)
+    stream = CallerStream.new(SIZE)
+    t.assert_same ent, ent.send(sdk.binary.stream(stream), { "size" => 3000 })
+    t.assert_equal 3000, s.bytes.bytesize
+    t.assert stream.closed, "the longer stream was kept after the send"
+  end
+
+  # A session the server dropped after its first append, and its token.
+  def self.dropped(t, ref, whole)
+    s = scripted(ref, append: ->(s, _offset, _body, _last) { s.patches == 2 ? [500, {}, {}] : nil })
+    _sdk, ent = scripted_open(ref, s, { "session" => { "chunk" => 1000, "attempts" => 1 } })
+    t.refute_nil refused { ent.send(whole) }
+    [s, JSON.parse(JSON.generate(ent.token))]
+  end
+
+  add("H36: a resumed session refuses a source of another size") do |t, ref|
+    s, token = dropped(t, ref, content(21))
+    t.assert_equal 1000, token["offset"]
+    again = client("http://api.test", {}, { "system" => { "fetch" => s.fetch } }).public_send(ref["accessor"])
+    patches = s.patches
+    t.assert_equal "binary_resume_invalid", refused { again.resume(token).send(content(21) * 2) }.code
+    t.assert_equal "binary_resume_invalid", refused { again.resume(token).send(content(21), { "size" => 6000 }) }.code
+    t.assert_equal patches, s.patches
+
+    fresh = scripted(ref)
+    _sdk, ent = scripted_open(ref, fresh)
+    t.assert_equal "binary_source_refused", refused { ent.send(content(21), { "size" => 6000 }) }.code
+    told = scripted(ref, read: lambda { |s|
+      [200, { "upload-offset" => "0", "upload-length" => "6000" }, { "id" => "s1", "size" => s.size, "offset" => 0 }]
+    })
+    _sdk, opened = scripted_open(ref, told)
+    t.assert_equal "binary_source_refused", refused { opened.send(content(21)) }.code
+    t.assert_equal 0, fresh.patches + told.patches
+  end
+
+  add("H36: a resumed session refuses a source of other content, and takes its own") do |t, ref|
+    s, token = dropped(t, ref, content(22))
+    t.assert_equal sha256(content(22).byteslice(0, 1000)), token["sha256"]
+    again = client("http://api.test", { "session" => { "chunk" => 1000 } },
+      { "system" => { "fetch" => s.fetch } }).public_send(ref["accessor"])
+    patches = s.patches
+    t.assert_equal "binary_resume_invalid", refused { again.resume(token).send(content(23)) }.code
+    t.assert_equal patches, s.patches
+    resumed = again.resume(token)
+    t.assert_same resumed, resumed.send(content(22))
+    t.assert_equal content(22), s.bytes
+    t.assert_equal sha256(content(22)), resumed.token["sha256"]
+  end
+
+  add("H39: a token naming credentials, another scheme or an unlisted origin is refused") do |t, ref|
+    token = lambda do |extra|
+      { "binary$" => "session", "entity" => ref["entity"], "dialect" => ref["dialect"],
+        "match" => { "id" => "s1" }, "offset" => 0, "size" => 10 }.merge(extra)
+    end
+    ent = client("http://api.test", { "hosts" => ["cdn.test"] }).public_send(ref["accessor"])
+    [
+      { "url" => "http://user:pw@api.test/upload/s1" },
+      { "url" => "ftp://api.test/upload/s1" },
+      { "url" => "ftp://cdn.test/upload/s1" },
+      { "url" => "javascript:alert(1)" },
+      { "url" => "http://elsewhere.test/upload/s1" },
+      { "offset" => 11 },
+      { "sha256" => "not a digest" },
+    ].each do |extra|
+      t.assert_equal "binary_resume_invalid", refused { ent.resume(token.call(extra)) }.code, JSON.generate(extra)
+    end
+    ["http://api.test/upload/s1", "https://cdn.test/upload/s1"].each do |url|
+      t.assert_equal url, ent.resume(token.call({ "url" => url })).token["url"]
+    end
+  end
+
+  add("H39: resume() makes the token's URL and record a secret of the client") do |t, ref|
+    sdk = client("http://api.test")
+    url = "http://api.test/upload/s1?sig=CAPSIG-r5t6y7u8i9"
+    id = "CAPID-o9i8u7y6t5"
+    sdk.public_send(ref["accessor"]).resume({ "binary$" => "session", "entity" => ref["entity"],
+      "dialect" => ref["dialect"], "match" => { "id" => id }, "offset" => 0, "url" => url })
+    seen = JSON.generate(sdk.get_utility.clean.call(sdk.get_root_ctx, { "url" => url, "id" => id }))
+    t.assert !seen.include?("CAPSIG") && !seen.include?(id), seen
+  end
+
+  add("H39: an append limit below the floor is refused; a limit of zero is none") do |t, ref|
+    next unless ref["dialect"] == "ietf"
+    [["500", 0], ["0", 5]].each do |limit, patches|
+      s = scripted(ref, read: lambda { |s|
+        [200, { "upload-offset" => s.bytes.bytesize.to_s, "upload-limit" => "max-append-size=#{limit}" }
+          .merge(s.done(s.complete)), { "id" => "s1", "size" => s.size, "offset" => s.bytes.bytesize }]
+      })
+      _sdk, ent = scripted_open(ref, s, { "session" => { "chunk" => 1000 } })
+      if limit == "500"
+        t.assert_includes conflicted(t, "limit") { ent.send(content(24)) }.message, "500"
+      else
+        ent.send(content(24))
+      end
+      t.assert_equal patches, s.patches, "max-append-size=#{limit}"
+    end
+  end
+
+  add("a chunk option of 0 takes the default chunk") do |t, ref|
+    s = scripted(ref)
+    _sdk, ent = scripted_open(ref, s, { "session" => { "chunk" => 0 } })
+    ent.send(content(25))
+    t.assert_equal 1, s.patches
+    t.assert_equal content(25), s.bytes
+  end
+
+  add("a source in a field the operation does not declare binary is refused, unsent") do |t, ref|
+    s = scripted(ref)
+    sdk = client("http://api.test", {}, { "system" => { "fetch" => s.fetch } })
+    err = refused { sdk.public_send(ref["accessor"]).create({ "size" => 5, "note" => sdk.binary.bytes("x") }) }
+    t.assert_equal "binary_source_refused", err.code
+    t.assert_equal 0, s.size
+  end
+
+  add("a source that changes, says more than it has, or is spent is refused") do |t, ref|
+    write = T::FOUND["write"].first
+    next if ref != FOUND.first || write.nil?
+    calls = []
+    fetch = lambda do |_url, fetchdef|
+      given = fetchdef["body"]
+      calls << (given.nil? ? 0 : given.is_a?(String) ? given.bytesize : given.read.to_s.bytesize)
+      [{ "status" => 200, "statusText" => "OK", "headers" => { "content-type" => "application/json" },
+         "body" => "{}", "json" => -> { {} } }, nil]
+    rescue StandardError => e
+      [nil, e]
+    end
+    sdk = client("http://api.test", {}, { "system" => { "fetch" => fetch } })
+    if T.has?("stream")
+      more = sdk.binary.stream([("\0" * 4000).b], { "size" => 3000 })
+      err = refused { T.handle(sdk, write)[1].put(more) }
+      t.assert_equal "binary_source_refused", err.code
+      t.assert_match(/more than the 3000 bytes/, err.message)
+
+      calls.clear
+      once = sdk.binary.stream([("\0" * 100).b], { "size" => 100 })
+      T.handle(sdk, write)[1].put(once)
+      t.assert_equal "binary_source_spent", refused { T.handle(sdk, write)[1].put(once) }.code
+      t.assert_equal [100], calls
+    end
+    if T.has?("fs")
+      file = File.join(T.tmpdir, "grows.bin")
+      File.binwrite(file, ([1].pack("C") * 3000).b)
+      named = sdk.binary.path(file)
+      File.open(file, "ab") { |f| f.write(([2].pack("C") * 10).b) }
+      err = refused { T.handle(sdk, write)[1].put(named) }
+      t.assert_equal "binary_source_refused", err.code
+      t.assert_match(/changed size/, err.message)
+    end
+  end
+
+  def test_this_sdk_has_a_session_to_send_or_none
+    skip "this SDK declares no upload session" if FOUND.empty?
+    refute_empty CASES
+  end
+
+  i = 0
+  FOUND.each do |ref|
+    CASES.each do |name, run|
+      named = name.start_with?("send() names")
+      next if named == T.has?(plugin(ref))
+      define_method("test_session_#{i.to_s.rjust(3, '0')}_#{ref['entity']}_#{ref['dialect']}_#{name.gsub(/\W+/, '_')}") do
+        @@ran += 1
+        self.class.reset
+        begin
+          run.call(self, ref)
+        rescue Minitest::Skip
+          raise
+        rescue StandardError, Minitest::Assertion
+          @@failed += 1
+          raise
+        end
+      end
+      i += 1
     end
   end
 end
